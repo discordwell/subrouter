@@ -4827,7 +4827,7 @@ So there were two causes. First, the drain tier opened only in the last 24 hours
 §110.1 What changed.
 
 1. A third way into the burndown window: the early burndown on the account's pace (`inPaceBurndown`, cause `pace`). An account is in it when all of these hold:
-   - it is this daemon's own account, and it is not chosen for a saved reset, for either meter;
+   - it is this daemon's own account, and it is not chosen for a saved reset. Since §111 an account chosen for its Fable meter is in it off the Fable pool while that meter is not behind its week;
    - `SUBROUTER_EARLY_DRAIN` is on;
    - its reading is fresh, it is not exhausted, and its roll is more than 24 hours and at most `SUBROUTER_EARLY_DRAIN_HOURS` (72) away;
    - the pace tracker measured its own burn, and at that burn the week rolls with more than `SUBROUTER_PACE_WASTE_THRESHOLD` (5 points) unspent. That is spendable less burn now times the hours to the roll, read on the drain's inputs, so the owner's reserve is never counted as waste.
@@ -4866,7 +4866,7 @@ The daemon logs one Info line at startup when either new setting is not the defa
 - With demand under capacity, some budget still expires each week. This changes which budget expires, not whether some does: an idle account near its roll now spends ahead of accounts with more time left.
 - The burn window is 2 hours, so the burn lags. An account can take a few sessions more than it needs before its burn shows them, and reach its limit before its roll. The taper and the 5h brake bound it.
 - Codex accounts are not covered: the tracker measures local Claude accounts only. Accounts held by a peer that runs an older build are not covered either.
-- An account chosen for its Fable meter is not in the pace burndown on any pool, Opus included, because Opus work there would eat the week under its Fable meter (§95.2). The rule as first proposed left out only an account loaded on the pool being ranked.
+- An account chosen for its Fable meter was not in the pace burndown on any pool, Opus included, because Opus work there would eat the week under its Fable meter (§95.2). The rule as first proposed left out only an account loaded on the pool being ranked. Since §111 it is in it off the Fable pool while its Fable meter is not behind its week.
 - The paced raise (§72) now applies in the pace burndown too, because the raise follows the burndown window. §72 left "the raise stays inside the burndown window" open, and §110 widens that window.
 - From 24 to 48 hours before the roll, the refugee cap's burndown term is larger than the normal one: 100 points 30 hours out take 16 refugees, not 10.
 - `sr auto-switch` (`PickSteady`) ranks a pace-burndown account last when it picks the active Claude profile, as it ranks every draining account. Before §110 an idle full account near its roll led that pick on its pace.
@@ -4877,7 +4877,7 @@ The daemon logs one Info line at startup when either new setting is not the defa
 - `TestAnIdleFullAccountDaysFromItsRollTakesTheNewSessionFirst`: the incident, through the pace tracker. 100% left 51.46 hours from its roll, its own burn 0, no saved reset, no live session, against an account chosen for its week with 84% left and a steady account with a full week 138 hours out. It runs once with no pool burn per live session and once with one. On the tree before this change, with only this file added, both fail: with no pool burn the projection is 0 and `danger` is false, and with one the chosen account wins. Now the idle account wins with the pace reason, and its verdict is eligible, `burndown`, cause `pace`, with an allowance of 4.
 - `TestThePaceBurndownActsOnlyOnAMeasuredLocalAccountInsideItsHorizon`: 73 hours out; exactly 24 and 23 hours out (cause `roll`); a burn that spends the week; an unmeasured burn; a reading that is not fresh; at its 5h wall; a peer's account with no verdict; chosen for its week; the switch off; the horizon at 48.
 - `TestThePaceBurndownDrainsAnIdleAccountInsideItsHorizon`: 51 hours, 24 hours and a minute, 72 hours, and 80 hours with the horizon at 96.
-- `TestThePaceBurndownCountsOnlyTheUnreservedWeek`; `TestAMeasuredIdleAccountIsProjectedToWasteItsWeek` (the 36.6-hour line, and a 20-minute series that projects nothing); `TestThePaceBurndownDrainsBehindEarlierRolls`; `TestLeavingThePaceBurndownMovesNoSession`; `TestAPeersPaceBurndownDrainsOnItsOwnersVerdict` (a peer's cause, and a peer that publishes none); `TestPickSteadyRanksAPaceBurndownAccountLast`; `TestAFableChoiceIsNotDrainedOnItsPace`.
+- `TestThePaceBurndownCountsOnlyTheUnreservedWeek`; `TestAMeasuredIdleAccountIsProjectedToWasteItsWeek` (the 36.6-hour line, and a 20-minute series that projects nothing); `TestThePaceBurndownDrainsBehindEarlierRolls`; `TestLeavingThePaceBurndownMovesNoSession`; `TestAPeersPaceBurndownDrainsOnItsOwnersVerdict` (a peer's cause, and a peer that publishes none); `TestPickSteadyRanksAPaceBurndownAccountLast`; `TestAFableChoiceIsNotDrainedOnItsPace`, which §111 replaces.
 
 `internal/proxy/pace_burndown_test.go`: `TestPoolBoardShowsThePaceBurndown` reads a local row that the tracker measured and a box row whose box published the cause, and `TestRoutingCapacityEndgameCoversThePaceBurndown` reads `local_endgame`. Each fails when the cause is read from the raw score. `cmd/subrouter/paced_allowance_test.go` adds `TestEarlyDrainFromEnvironment` and `TestEarlyDrainHoursFromEnvironment`. `srq selftest` checks `·pace` locally and on a peer, both marks in one section, and a cause it does not know.
 
@@ -4890,3 +4890,52 @@ Every sim gives the same output to the digit as before: `TestEndgameSimulation`,
 - Tests: `selectacct/pace_burndown_test.go`, `selectacct/pace_test.go`, `internal/proxy/pace_burndown_test.go`, `cmd/subrouter/paced_allowance_test.go`, `ops/bin/srq` (selftest)
 - Docs: `README.md`, `ops/OPERATING.md`, `ops/KNOWN-ISSUES.md`, `ops/skills/subrouter/SKILL.md`
 - Related: amends §56 (a third way into the burndown window), §72 (the projection reads the account's own burn, and `danger` now starts the pace burndown) and §95.2 (a chosen account now ranks below a pace burndown too). §41's order among draining accounts is unchanged.
+
+## 111. An account chosen for its Fable reset drains on its pace while its Fable meter is not behind its week
+
+Owner, 2026-11-28: "As long as a Fable-chosen account is staying, its Fable usage is staying ahead of its Opus usage so it can end the week with Fable 100% out and then we can use the reset. As long as that's happening that's totally fine To use Opus on it"
+
+What was wrong. §110 kept every account chosen for a saved reset out of the early drain on its pace, for either meter. A Fable choice was kept off Opus and Sonnet work because that work spends the week under its Fable meter. On the owner's pool most accounts hold a Fable reset and are chosen for their Fable meter, so few accounts could join the early drain. On the Opus and Sonnet pools a Fable choice is not loaded, so it ranks there as a steady account. An account chosen for Fable that sat full and idle days from its roll therefore waited below the chosen accounts on those pools, and its week could expire unspent, as `idle-full`'s did in §110.
+
+§111.1 What changed. `inPaceBurndown` reads a choice by its meter:
+
+- No choice: as in §110.
+- A `week` or `codex_week` choice: never in the pace burndown. It is loaded in its holder's order on every pool (§95.2).
+- A `fable` choice on the Fable pool: not in it. It is loaded there in its holder's order.
+- A `fable` choice on any other pool (Opus, Sonnet, Haiku, and the account view that `usage-status` publishes as the row's verdict): in it while its Fable meter is not behind its week (`fableNotBehindWeek`), when every other condition of §110.1 holds. Not behind means that the Fable meter's used share (`FableSpent`, published as `fable_week_spent`) is at least the measured week's used share (1 − `WeeklyRemaining`). Level meters pass, untouched ones included. A week that was not measured keeps the account out.
+
+The comparison is written as `WeeklyRemaining >= 1 - FableSpent`, the form in which both meters are read. Written the other way round, two meters that both read 30% compare unequal in floating point and the account stays out.
+
+When a reading shows the week's used share past the Fable meter's, the account leaves the pace burndown at that reading. It then ranks on its pace again, as a steady account. It also still leaves when its burn would spend the week (§110). Its warm sessions stay in both cases.
+
+Nothing else changes. A Fable choice drains in its last 24 hours like any account, as before. The chosen tier is unchanged. An Opus or Sonnet turn still ranks a Fable choice without the Fable-spent preference (§65). The steady pace clause is unchanged.
+
+§111.2 Peers. For an Opus or Sonnet turn a peer reads the row's top-level verdict, so it drains this account on its holder's answer. For a Fable turn it reads the Fable pool's entry, which still says `chosen`. A peer from before §111 drains the account too, because routing reads `burndown`, not the cause (§110.2).
+
+§111.3 See it.
+
+- `srq pool`: `new=yes (burndown·pace 0/4)` on a row that also ends `chosen Fable #1`.
+- `usage-status`: `normalized.new_session` has `"burndown_cause": "pace"` beside `normalized.reset_choice` with `"meter": "fable"`. The Fable pool's entry, `normalized.pools.claudefable.new_session`, keeps `"reason": "chosen"`.
+- The log: `paced allowance ... in_burndown=true burndown_cause=pace` for the account.
+
+§111.4 Go back. `SUBROUTER_EARLY_DRAIN=0` turns the whole early drain off (§110.5), on the box too. There is no separate switch for this rule.
+
+§111.5 What this leaves open.
+
+- A session admitted while the meters were level stays after the week passes the Fable meter. So the week can run ahead of the Fable meter by what those sessions spend.
+- Steady ranking still sends Opus work to a Fable-chosen account whose week is ahead. Out of the drain, it ranks on its pace like any steady account.
+- An unknown Fable meter reads as untouched (§65), so an account chosen for Fable with no Fable reading joins only while its week is untouched.
+
+§111.6 Tests. `selectacct/pace_burndown_test.go`: `TestAFableChoiceDrainsOnItsPaceOffTheFablePoolWhileItsFableMeterIsNotBehindItsWeek` replaces `TestAFableChoiceIsNotDrainedOnItsPace`. An account chosen for Fable is 51 hours from its roll with its own burn measured at 0. A busy account 30 hours from its roll burns enough to spend its week, so it is in no burndown and its pace leads. Each row checks the chosen account's verdict and which account takes the next new session:
+
+- On the Opus pool, with both meters untouched, with the week 30% used and Fable 60%, and with both at 30%, it is in the pace burndown and goes first. The same holds on the account view, with the week 30% used and Fable 60%.
+- On the Opus pool with the week 30% used and Fable 20%, it is eligible with no burndown, and the busy account goes first.
+- On the Fable pool, in each of those readings, its verdict is `chosen` with no burndown cause.
+- Chosen for its week, on the Opus pool, its verdict is `chosen`.
+
+With §110's clause put back, the four rows that join fail on the verdict (`reason eligible`, no cause). With the verdict check made a log line, the same four fail on the order: the busy account goes first on its pace. With no choice clause at all, the other five rows fail. With the Fable pool's exclusion removed, the Fable pool's two rows that are not behind fail. Written as `FableSpent >= 1 - WeeklyRemaining`, the 30% and 30% row fails.
+
+- Code: `selectacct/scheduler.go` (`inPaceBurndown`, `fableNotBehindWeek`)
+- Tests: `selectacct/pace_burndown_test.go`
+- Docs: `README.md`, `ops/OPERATING.md`, `ops/KNOWN-ISSUES.md`, `ops/skills/subrouter/SKILL.md`
+- Related: amends §110 (a Fable choice off the Fable pool may join the pace burndown). §95.2's loading and §65's ranking are unchanged.
