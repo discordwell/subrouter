@@ -33,7 +33,14 @@ func TestCredentialPlanTypeUsesOnlyCredentialMetadata(t *testing.T) {
 		{name: "max normalized", credential: &CredentialInfo{SubscriptionType: " MAX "}, want: "max"},
 		{name: "pro normalized", credential: &CredentialInfo{SubscriptionType: "Pro"}, want: "pro"},
 		{name: "free from tier", credential: &CredentialInfo{RateLimitTier: "FREE"}, want: "free"},
-		{name: "max vendor tier", credential: &CredentialInfo{RateLimitTier: "default_claude_max_20x"}, want: "max"},
+		// The tier names a Max plan's multiple (PATCHES §113), with or
+		// without a subscription type beside it.
+		{name: "max vendor tier", credential: &CredentialInfo{RateLimitTier: "default_claude_max_20x"}, want: "max 20x"},
+		{name: "max 20x", credential: &CredentialInfo{SubscriptionType: "max", RateLimitTier: "default_claude_max_20x"}, want: "max 20x"},
+		{name: "max 5x", credential: &CredentialInfo{SubscriptionType: "max", RateLimitTier: "default_claude_max_5x"}, want: "max 5x"},
+		{name: "max with a tier that names no multiple", credential: &CredentialInfo{SubscriptionType: "max", RateLimitTier: "default_claude_ai"}, want: "max"},
+		{name: "a multiple not after max", credential: &CredentialInfo{SubscriptionType: "max", RateLimitTier: "default_20x"}, want: "max"},
+		{name: "pro ignores a max tier", credential: &CredentialInfo{SubscriptionType: "pro", RateLimitTier: "default_claude_max_20x"}, want: "pro"},
 		{name: "subscription wins", credential: &CredentialInfo{SubscriptionType: "max", RateLimitTier: "pro"}, want: "max"},
 		{name: "vendor label", credential: &CredentialInfo{RateLimitTier: "enterprise"}, want: "enterprise"},
 		{name: "unsafe vendor label", credential: &CredentialInfo{RateLimitTier: "enterprise\x1b[31m"}, want: "unknown"},

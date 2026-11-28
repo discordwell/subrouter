@@ -170,6 +170,14 @@ func reportCommittedProfileRegistryWrite(operation string, err error) error {
 
 // PlanType returns the subscription label explicitly carried by a Claude
 // credential. It never guesses a plan from token contents or observed usage.
+//
+// A Max plan carries its usage multiple when the credential's rateLimitTier
+// names one: "default_claude_max_20x" is "max 20x", so the status table can
+// tell the $100 plan from the $200 one (PATCHES §113). The owner, 2026-11-28:
+// "It should indicate when it says Pro: basically is it the $20 plan, the
+// $100 plan, or the max plan? Can we do the same for Claude because right now
+// it just says tier 1 plan and it's really just kind of useless?" A tier that
+// names no multiple leaves the plan "max".
 func (credential *CredentialInfo) PlanType() string {
 	if credential == nil {
 		return "unknown"
@@ -181,10 +189,11 @@ func (credential *CredentialInfo) PlanType() string {
 	if plan == "" {
 		return "unknown"
 	}
-	lower := strings.ToLower(plan)
-	for _, part := range strings.FieldsFunc(lower, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }) {
+	for _, part := range planWords(plan) {
 		switch part {
-		case "max", "pro", "free":
+		case "max":
+			return "max" + maxPlanMultiple(credential.RateLimitTier)
+		case "pro", "free":
 			return part
 		}
 	}
@@ -194,6 +203,26 @@ func (credential *CredentialInfo) PlanType() string {
 		return "unknown"
 	}
 	return plan
+}
+
+// planWords splits a credential's plan field into its lower-case words:
+// "default_claude_max_20x" is default, claude, max, 20x.
+func planWords(value string) []string {
+	return strings.FieldsFunc(strings.ToLower(value), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
+}
+
+// maxPlanMultiple is " 20x" for a rateLimitTier that names a Max plan's usage
+// multiple right after "max", and "" for any other tier.
+func maxPlanMultiple(tier string) string {
+	words := planWords(tier)
+	for i := 0; i+1 < len(words); i++ {
+		multiple := words[i+1]
+		if words[i] == "max" && len(multiple) > 1 && strings.HasSuffix(multiple, "x") &&
+			strings.IndexFunc(strings.TrimSuffix(multiple, "x"), func(r rune) bool { return r < '0' || r > '9' }) < 0 {
+			return " " + multiple
+		}
+	}
+	return ""
 }
 
 type RateLimit struct {
