@@ -322,7 +322,7 @@ Fixed by [PATCHES.md §50](PATCHES.md). It affects every build before it with a 
 - **With `SUBROUTER_FABLE_RESERVATION=1` and Fable unspent, early burndown takes 2 sessions at 25% measured and 1 below about 12.5%**, because the taper reads `WeeklyHeadroom`, which carries the Fable reservation only with that switch on (§57). By default it takes the full 4/3/2/1. The drain never takes fewer than 1, so it still reaches the wall, more slowly.
 - **A reserved holder may never burn down early.** The reserve gate reads `WeeklyHeadroom` (less the live debit and, with `SUBROUTER_FABLE_RESERVATION=1`, the Fable reservation), so a reserve above the holder's spendable week keeps it out.
 - **The legacy peer path can keep a 2x up to a body's age past expiry.** A peer on the legacy or `ignoresTargets` path anchors published seconds at now with no body-age gate, so an hour-old last-good body keeps the 2x up to an hour past the grant's expiry. Ranking only.
-- **`sr status` does not show early burndown.** Its Pick column can say `not routable` for a holder being drained. Read `srq pool` (`burndown·reset n/m`, `burndown·pace n/m` since §110, `2x`) or the pool board.
+- **`sr status` does not show why an account drains early.** Since §113 its `Status` cell reads `draining 1/2` on a draining account, from the router's verdict, but not whether the cause is the roll, a held reset or the account's pace. Read `srq pool` (`burndown·reset n/m`, `burndown·pace n/m` since §110, `2x`) or the pool board. A local row read with no daemon answering still prints the CLI's own check, `not routable`.
 - **In shadow mode, the default, nothing claims the reset.** An early-burndown holder stays at its wall until the owner runs `sr claude reset <name>` or the week rolls, and the daemon logs what it would claim (§93). With `SUBROUTER_AUTO_RESET=1` the daemon that holds the account claims the reset there itself, behind the owner's under-1% condition, and the account's turns wait for it on the account (§93.2). It claims only when the claim is worth making (§94.2): a holder in a pool that does not need its reset, or whose roll is too near for a claim to add a quarter of a week, is held back and stays at its wall until a later reading or wall finds the claim worth it.
 
 ## Residual gaps §57 leaves open
@@ -364,7 +364,7 @@ A pre-§59 daemon (with §58) holds a turn whose lookup fails and retries the sa
 
 ## Residual gaps §95 leaves open
 
-- **`sr status` does not show a choice.** Read `srq pool` (`chosen week #1`, or `would choose week #1` in shadow mode) or the pool board.
+- **`sr status` does not show a shadow-mode choice.** Since §113 its `Status` cell reads `chosen week #1` for a choice published in real mode. Read `srq pool` (`would choose week #1` in shadow mode) or the pool board.
 - **A daemon from before §95 ignores a peer's choice.** It places new sessions on its own ranking, so only the holder's own routing loads its chosen accounts. Deploy every daemon before a holder goes to real mode.
 - **The board marks the first peer's choices only**, since it has a panel for the first peer alone (§31's D0). `srq pool` reads every configured peer.
 - **The `paced allowance` log line reports only accounts in their burndown window**, not a chosen account's allowance (§95.2). `srq pool` shows it as `chosen n/m`.
@@ -423,3 +423,11 @@ A pre-§59 daemon (with §58) holds a turn whose lookup fails and retries the sa
 - **A restart forgets the account chosen for Fable.** The first pass after it chooses the claim that adds the most, which may be another account.
 - **The cap is per daemon.** Each daemon chooses among its own accounts, so a pool of three daemons can hold three Fable choices.
 - **An account left out by the cap carries no mark.** `srq pool` and the board mark only the chosen accounts, and the cap's reason shows only in a stop line.
+
+## Residual gaps §113 leaves open
+
+- **The prices are a table that goes stale.** `sr status` names each plan with its monthly list price as of 2026-11 (`usagePlanLabels` in `cmd/subrouter/sr_status_table.go`). A price change, or a plan Anthropic or OpenAI adds, needs an edit there; until then a new plan prints as the provider names it, with no price.
+- **The Codex Pro tiers rest on reports, not documentation.** OpenAI documents no `plan_type` strings. `prolite`, `pro` and `promax` for Pro 100, Pro 200 and Pro 500 come from third-party reports and one live reading of `pro` on an account billed $200; only `promax` was confirmed against a live answer there. If OpenAI names a tier otherwise, that row prints the raw string. Nothing in a Codex credential or usage answer is read beyond `chatgpt_plan_type` and `plan_type`.
+- **A server from before §113 says only `Max`.** It publishes `plan_type` `max` with no multiple, so its Claude rows have no price until it deploys. A Claude credential whose `rateLimitTier` names no multiple says `Max` too.
+- **A row with no verdict prints the CLI's own check.** A local row read while this machine's daemon does not answer, and a row from a server before §31, print `not routable` or nothing where a verdict would say more. `sr status --json` keeps the CLI's check (`protected`) on every row, so its `state` can differ from the table's `Status`.
+- **One Status per row.** The first fact that holds wins, so a spent week hides that the account is the active one, and a draining account does not say it is active.

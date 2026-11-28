@@ -12,13 +12,38 @@ The daemon decides where a session goes, and it publishes that decision. Read it
 - `srq serving` shows which account serves a session.
 - `GET /_subrouter/usage-status` is the JSON both commands read.
 
-`sr status` is a view for the human at the terminal. Its columns explain your own direct login and the CLI's switch recommendation. They do not show the router's ranking.
+`sr status` is a view for the human at the terminal. It does not show the router's ranking. [Read `sr status`](#read-sr-status) explains its columns.
 
 A Codex account enrolled with owner claims has the ID `codex-owner-<hash>`, and its `usage-status` row carries the hash in `email` as well. Its `label` normally holds its login email. `sr status` shows such an account by its login email. `sr plot`, `srq pool`, `srdash` and the pool board name every account by its `label`, or by its ID when it has none, and `srq pool --json` gives both, as `id` and `name`. A command that takes an account, such as `srq dir`, takes the ID.
 
+### Read `sr status`
+
+The Claude and Codex tables print each fact once (§113):
+
+```
+Claude · Max 20x ($200) · % left
+Account              Week  Fable          5h  Rolls  Resets       Status
+───────────────────  ────  ─────────────  ──  ─────  ───────────  ──────────────────
+alpha                100%   100%              6d15h
+bravo                 48%     0%              5d13h               Fable out
+charlie@example.com  100%   100%              4d15h               active
+delta                  1%     0% (2h25m)  0%  3d2h   1 Fable 3/9  5h out, back 2h25m
+echo                   0%    58%              3d     1 Fable 3/9  week out
+foxtrot                7%    80%              1d1h   1 Fable 3/9  draining 0/2
+```
+
+- The title names the provider and, when every account shares it, the plan with its monthly price: `Pro ($20)`, `Max 5x ($100)` or `Max 20x ($200)` for Claude, and `Free`, `Go ($8)`, `Plus ($20)`, `Pro 100`, `Pro 200` or `Pro 500` for Codex. When the plans differ, a `Plan` column follows `Account` instead. A server from before §113 says only `Max`, with no price. A plan the table does not know prints as the provider names it.
+- `Week`, `Fable`, `Opus`, `Sonnet` and `5h` are percent left. `Opus`, `Sonnet` and `5h` appear only when a row has that reading. A Fable, Opus or Sonnet meter that rolls more than an hour apart from the week carries its own time, as `0% (2h25m)`.
+- `Rolls` is the time to the weekly roll. A spent week whose reading is past its roll reads `stale`.
+- `Resets` is the account's saved resets ([Saved resets](#saved-resets)). An account with none left prints nothing.
+- `Status` is the first of these that holds: a dead or unread login (`revoked`, `org disabled`, `error`, `usage throttled`, or for an API key `credit spent, probe in 3h`); a spent meter (`week out`, `5h out, back 2h25m`, `Fable out`; Codex also `limit reached` and `spend cap reached`); the router draining the account (`draining 0/2`, sessions in flight of its allowance); a reset choice published in real mode (`chosen Fable #1`, `chosen week #2`); `active`; the router refusing a new session, in its verdict's words (`below reserve`, `at cap 2/2`, `5h low`, `holdout`). A row with no verdict prints the CLI's own check, `not routable` (below).
+- `Spend`, the server's cost tier, and the spend order in the title appear only when an account is not on its plan, an API key. `Extra usage` appears only when an account has paid usage on.
+
+A Codex table has the same shape with no Fable column. The numbered table of bare `sr` adds `#` in front. On a narrow terminal the saved resets lose their date first, then the wordy columns shrink. `sr status --json` is as it was, apart from a Claude plan that now names its multiple (`max 20x`).
+
 ### The CLI's "protected" is not the router's gate
 
-When an account fails `UsableForNewSession`, the Use column of `sr status` reads `<n>% left, not routable`. `sr status --json` gives the account `"state": "protected"`, unless another state, such as `active` or `cooked`, takes precedence. The table's State column never prints `protected`. The router also routes an account in its burndown window, and there it ranks the account above every healthy one until the account reaches its session allowance (`at_cap`). Burndown covers the last 24 hours before the weekly roll. It also covers an account that holds an unclaimed reset that gives back the week once less than 25% of its week is left (§56). A Fable reset, which clears only the Fable limit, holds nothing (§64). It also covers an account whose own burn would leave budget unspent at a roll up to 72 hours away ([An account that would waste its week drains early](#an-account-that-would-waste-its-week-drains-early), §110). An account at 8% left can be the router's first pick for a new session, and so can an idle one at 100%.
+`sr status` prints the router's verdict in `Status` where a row carries one: every row of a server since §31, and a local row when this machine's daemon answers. A row with no verdict prints the CLI's own check, `not routable` when an account fails `UsableForNewSession`. Before §113 the Use column printed that check on every row, as `<n>% left, not routable`, and the table printed no verdict at all. `sr status --json` gives such an account `"state": "protected"`, unless another state, such as `active` or `cooked`, takes precedence, on every row, verdict or not. The router also routes an account in its burndown window, and there it ranks the account above every healthy one until the account reaches its session allowance (`at_cap`). Burndown covers the last 24 hours before the weekly roll. It also covers an account that holds an unclaimed reset that gives back the week once less than 25% of its week is left (§56). A Fable reset, which clears only the Fable limit, holds nothing (§64). It also covers an account whose own burn would leave budget unspent at a roll up to 72 hours away ([An account that would waste its week drains early](#an-account-that-would-waste-its-week-drains-early), §110). An account at 8% left can be the router's first pick for a new session, and so can an idle one at 100%.
 
 The router's verdict is `normalized.new_session` on each `usage-status` row. `srq pool` prints it as `new=`:
 
@@ -524,7 +549,7 @@ While the daemon serves its socket, the stand-in asks it for `policy_limits` as 
 
 A saved reset clears an account's meters once. Anthropic has granted Claude accounts saved resets of two kinds, and Codex accounts hold rate-limit reset credits. A week reset clears the general week and the Fable meter, and discards what is left of the week. It keeps the week's roll time: on 2026-11-23 a week reset claimed at 100% used left the roll the same instant, and took the week from 100% to 3% or less and the Fable meter from 79% to 3% or less (§94.1). A Fable reset clears only the Fable limit and gives back the part of the week that Fable spent, so it loses nothing left in the week (§64). Each claim spends one for good. Never claim one unless the account owner asked for that claim, and never switch automatic resets to real mode for them (below).
 
-- `sr status` shows a `1x reset` column on Claude and Codex tables (§46). A Claude cell names Fable resets: `2 Fable 3/9`, or `1 +1F 12/10` for a week reset with a Fable reset behind it (§64). A Codex cell shows the soonest expiry the daemon read beside the count, `3 left 12/14` (§91). On a row that `sr` reads itself, the date comes from this machine's daemon, and only when the daemon counted the same credits. A cell ends in `^` while the daemon knows the account's saved resets from the claim just made and not from a reading, such as `1 Fable 3/9^` or `used^` (§102).
+- `sr status` shows a `Resets` column on Claude and Codex tables (§46; titled `1x reset` before §113). A Claude cell names Fable resets: `2 Fable 3/9`, or `1 +1F 12/10` for a week reset with a Fable reset behind it (§64). A Codex cell shows the soonest expiry the daemon read beside the count, `3 left 12/14` (§91). On a row that `sr` reads itself, the date comes from this machine's daemon, and only when the daemon counted the same credits. `?` (Codex: `unknown`) is not read. An account with none left, used, expired or never granted, prints nothing (§113). A cell ends in `^` while the daemon knows the account's saved resets from the claim just made and not from a reading, such as `1 Fable 3/9^`, or `0^` when the claim used the last one (§102).
 - `sr claude reset <name|email>` claims one Claude account's next reset, of either kind, through the daemon that holds it, and says which kind it claimed and what it cleared. It asks first only when more than 10% of the week is left or the week rolls within a day.
 - `sr codex reset <name|email>` redeems one Codex credit at any time.
 - `sr reset [email]` redeems a Codex credit only for an account that is out of quota.
