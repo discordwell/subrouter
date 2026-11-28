@@ -408,6 +408,8 @@ sr status
 sr plot
 ```
 
+`sr status` prints one table per provider. The Claude and Codex tables give each account's week and Fable meter as percent left, the time to its weekly roll, its saved resets, and one Status cell, which prints the router's own verdict where the row carries one. The plan, with its monthly price, is in the title when every account shares it. [ops/OPERATING.md](ops/OPERATING.md#read-sr-status) explains each column (PATCHES §113).
+
 The supported Codex commands include `add`, `add-key`, `import`, `list`, `switch`, `g`, `gui`, `gui-switch`, `remove`, `status`, `usage`, `server`, `add-admin-key`, `admin-keys`, `remove-admin-key`, `attach-project`, `claude`, and `gemini`. The older `subrouter cx <command>` form remains as a compatibility alias.
 
 `sr switch` also syncs compatible ChatGPT Codex credentials into:

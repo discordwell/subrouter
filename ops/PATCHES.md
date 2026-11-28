@@ -5017,3 +5017,109 @@ Each part was taken out of a copy of the working tree in turn, its tests run thr
 - Tests: `internal/proxy/fable_choice_test.go`, `internal/proxy/reset_gate_test.go`, `internal/proxy/reset_choice_test.go` (`choiceAccount.weekUnread`), `cmd/subrouter/auto_reset_test.go` (`TestServeSetsTheFableChoices`)
 - Docs: `ops/OPERATING.md` (Accounts chosen for a reset, the settings table), `ops/skills/subrouter/SKILL.md`, `ops/KNOWN-ISSUES.md` (Residual gaps §112 leaves open)
 - Related: supersedes the choice half of §105 (§105.1's second item, §105.3's first); amends §95.1 (how many are chosen for the Fable meter, and which). §105's decision and last check are unchanged, and so are §95.2's ranking and §96's gap.
+
+## 113. `sr status` says each fact once: the week and the Fable week lead, the plan names its price, and one Status cell says what matters now
+
+The owner, 2026-11-28:
+
+> "when it says tier, the tier looks actually like it's correct, more or less, on Codex. It should indicate when it says Pro: basically is it the $20 plan, the $100 plan, or the max plan? Can we do the same for Claude because right now it just says tier 1 plan and it's really just kind of useless?"
+
+> "Can you just redesign this grid? A lot of the information is repeated."
+
+> "we do need a 5-hour occasionally just to show but the most important things are like 7 days, 7 days of Fable. I guess showing what's active and burn down is fine. I'm just saying it. It feels just kind of janky and more words than necessary."
+
+What was wrong. The Claude table the owner pasted, with the accounts renamed:
+
+```
+Claude profiles · spend order: plan > API credits > 503 (paid extra usage is never used)
+Account            State   Use                        5h        7d          Tier    Fable wk    1x reset     Extra usage
+─────────────────  ──────  ─────────────────────────  ────────  ──────────  ──────  ──────────  ───────────  ───────────
+alpha                      100% left                            100%/6d15h  1 plan  100%/6d15h  used         off
+bravo                      48% left (Fable out)                 48%/5d13h   1 plan  0%/5d13h    used         off
+charlie@example    active  100% left                            100%/4d15h  1 plan  100%/4d15h  used         off
+delta              temp    temp cooked, cannot start  0%/2h25m  1%/3d2h     1 plan  0%/2h25m    1 Fable 3/9  off
+echo               cooked  cooked, cannot switch                0%/3d       1 plan  58%/3d      1 Fable 3/9  off
+foxtrot                    7% left                              7%/1d1h     1 plan  80%/1d1h    1 Fable 3/9  off
+```
+
+`Use` repeated the 7d percent and Fable's state. The roll time was printed in `7d` and again in `Fable wk`. `Tier` read `1 plan` and `Extra usage` read `off` on every row. `State` and `Use` both said cooked. `used` filled the reset column. And `Use` printed the CLI's switch check (`not routable`, §13) where a reader expects the router's answer, so foxtrot, which the router was draining, read only `7% left`.
+
+The same accounts now, as `sr status` prints them from a server's usage-status (`cmd/subrouter/testdata/sr_status_grid_usage_status.json`):
+
+```
+Claude · Max 20x ($200) · % left
+Account              Week  Fable          5h  Rolls  Resets       Status
+───────────────────  ────  ─────────────  ──  ─────  ───────────  ──────────────────
+alpha                100%   100%              6d15h
+bravo                 48%     0%              5d13h               Fable out
+charlie@example.com  100%   100%              4d15h               active
+delta                  1%     0% (2h25m)  0%  3d2h   1 Fable 3/9  5h out, back 2h25m
+echo                   0%    58%              3d     1 Fable 3/9  week out
+foxtrot                7%    80%              1d1h   1 Fable 3/9  draining 0/2
+```
+
+§113.1 The rules. Each Claude and Codex group of `sr status`, bare `sr`, `sr claude list` and the Claude pickers is laid out from one list of columns, each with the test that decides whether a group shows it (`claudeTableColumns`, `codexTableColumns`). The other providers keep their tables.
+
+1. One fact, one place. `Week` and `Fable` are percent left, right-aligned, colored as the 7d cell was. `Rolls` is the time to the weekly roll, printed once (`stale` for a spent week read past its roll). A Fable, Opus or Sonnet meter that rolls more than an hour apart from the week, or on a row with no week, carries its own time: `0% (2h25m)`. There is no `Use` column.
+2. `5h` appears only when a row of the group has a 5h reading, after the model meters, as percent left. When the 5h is spent, `Status` gives its time.
+3. The plan. When every row whose read succeeded has the same plan, it is in the title and there is no column; when they differ, a `Plan` column follows `Account` and the title names none. A row whose read failed says nothing about its plan, so it neither sets nor breaks the share. A shared plan that is `unknown` is left out of the title, since it names nothing. §113.2 has the labels.
+4. Status. One cell, the first of these that holds:
+   - a dead or unread login, in the words the State column used: `revoked`, `org disabled`, `error`, `usage throttled` (a telemetry 429 with no account-wide reading), and for an API key whose credit is spent `credit spent, probe in 3h`;
+   - a spent meter: `week out` (Codex: `limit reached`, `spend cap reached`), `5h out, back 2h25m`, `Fable out` (or `Opus out`, `Fable/Opus out`). A spent 5h comes before a spent Fable meter, because it stops every model;
+   - the router draining the account, `normalized.new_session` with reason `burndown`: `draining 0/2`, sessions in flight of its allowance;
+   - its holder's reset choice published in real mode, `normalized.reset_choice`: `chosen Fable #1`, `chosen week #2` (a Codex choice reads `week`);
+   - `active`;
+   - the router refusing a new session for another reason, in its verdict's words: `below reserve`, `at cap 2/2`, `5h low` (`short_floor`), `5h burn high` (`burn_projection`), `holdout`, `queue closed`, `pin only`, `exhausted`, `login invalid` (`auth_invalid`), any other reason with spaces for its underscores. With no verdict, the CLI's own check, shortened: `not routable`.
+5. `Resets` keeps its readings (`1 left`, `2 Fable 3/9`, `1 +1F 12/10`, `?` for not read, `1 left !elig`, `not elig`, `n/a`; Codex `3 left 12/14`, `avail`, `unknown`). An account with none left, used, expired or never granted, prints nothing, for both providers. When the account's last landed claim used the last one, the cell reads `0^` (§102).
+6. A column that says the same on every row goes. `Spend`, the server's cost tier (`1 plan`, `2 api credits`), and the spend order in the title appear only when a row's tier is not `plan`. A spent key's probe time moved from that cell to `Status`. `Extra usage` appears only when a row's paid usage is on or not known; `off`, with or without Anthropic's reason, on every row prints nothing. `Auto-reload` and `Detail` appear when a row has one, as before. `Detail` now carries only an API key's credit grant: a revoked login's date is on the line under the table, which also names its repair.
+7. The title is `<Provider> · <plan when shared> · % left`, then the spend order under rule 6. `% left` is left out of a group with no percent column, such as one of API keys alone. A title wider than a narrow table is no longer cut to the table's width, only to the terminal's, so the plan is not lost. The `Server:` lines are unchanged.
+8. Row order, the numbered `#` column and the `Switch to (#):` prompt are unchanged. On a narrow terminal the saved resets lose their date first, and `Sonnet` and `Opus` go; then `Account`, `Status`, `Plan`, `Detail`, `Spend` and `Extra usage` shrink to a floor that still reads (12, 12, 10, 12, 10 and 8 columns); then columns go, the saved resets, `Auto-reload`, `Detail`, `Spend` and `Extra usage` in that order, so the saved resets still give way before paid usage (§46); last the wordy columns shrink to their titles. `Week`, `Fable`, `5h` and `Rolls` never shrink or go.
+9. The Codex table has the same shape: `Account`, `Plan` (or the title), `Week`, `5h` when read, `Rolls`, `Resets`, `Status`. A usage-based seat's spend window still fills `Week` and `Rolls`, its month's roll (§42). The CLI's recommendation, the old `rec` marker, is no longer printed; `sr pick` and the line under bare `sr` still name it, and `sr status --json` still says `rec`.
+
+§113.2 The plan label. A Claude credential carries `subscriptionType` (`max`) and `rateLimitTier` (`default_claude_max_20x`). `CredentialInfo.PlanType` returned `max` for both Max plans. It now returns `max 20x` or `max 5x` when the tier names the multiple right after `max`, and `max` when it names none. It still reads only those two fields, never token contents or usage. The daemon publishes it as `plan_type` in usage-status, with no new field: nothing compares `plan_type` or `PlanType()` to `max` (the session status line shows the plan in brackets, `sr status --json` prints it, `srq` and the board do not read it, and a peer does not route on it).
+
+The table names a plan from one map, `usagePlanLabels`, keyed by the lower-cased string a row carries. List prices as of 2026-11:
+
+| Provider | Row carries | Table prints |
+|---|---|---|
+| Claude | `pro`, `max 5x`, `max 20x`, `max` | `Pro ($20)`, `Max 5x ($100)`, `Max 20x ($200)`, `Max` |
+| Codex | `free`, `go`, `plus` | `Free`, `Go ($8)`, `Plus ($20)` |
+| Codex | `prolite`, `pro`, `promax` | `Pro 100`, `Pro 200`, `Pro 500` |
+| both | `api key` | `API key` |
+
+A Codex Pro tier's name carries its price, so it has no bracket. OpenAI's help page "About ChatGPT Pro tiers" names Pro 100, Pro 200 and Pro 500. OpenAI documents no `plan_type` strings: `prolite`, `pro` and `promax` come from third-party reports (openai/codex issue 21216, steipete/CodexBar PR 5206, mstallone/runway PR 137) and one live reading of `pro`, in both `chatgpt_plan_type` and the usage answer's `plan_type`, on an account billed $200; only `promax` was confirmed against a live answer there. `sr status` reads a Codex row's plan from the usage answer's `plan_type` as the provider spells it (the token's `chatgpt_plan_type` is read only by `sr list` and the server's account list), and the map lower-cases it to look it up. A string the map does not know prints as the row carries it, and `unknown` stays `unknown`. A server from before §113 publishes `max`, which prints `Max` with no price.
+
+§113.3 Where the verdict comes from. `normalized.new_session` and `normalized.reset_choice` were decoded from every server row and read by nothing; the row now carries them (`srUsageRow.verdict`, `resetChoice`, read by `usageTableVerdict`). A row this process reads itself, a local Claude profile or Codex login, takes them from this machine's daemon, in the same loopback read of its usage-status snapshot that already gave it a saved-reset block or credit dates (`fillResetsFromLocalDaemon`, 3 s budget, no provider asked). That read now happens whenever such a row has no verdict. A choice this build does not rank on (`Known`) is none. A shadow-mode choice (`would_choose`) is not shown. The local daemon's verdict on its own account is its answer to a peer: a refusal that is not an eviction still takes a local session when nothing better is left (`srq pool` prints it as `fallback`), so on a local row `below reserve` means preferred last, not never.
+
+§113.4 `sr status --json` is unchanged, apart from a Claude `plan` that names the multiple (`max 20x`) because the row now carries it. It keeps the string the row carries, never the table's label, and its `state` is still derived from the CLI's own State and Use words (`usageGridState`, `compactPickReason`), which the other providers' tables still print. So a row's `state` can differ from its `Status` cell: `protected` where Status prints the router's `draining 0/2`. `TestStatusJSONOfTheTableFixtureIsUnchanged` pins the JSON of the six accounts above. It was taken from this tree and compared byte for byte with the same fixture's JSON on the tree before this change (`b26f57fc`): identical, `plan` included, since the fixture's server publishes `max 20x`.
+
+§113.5 Where this departs from the table as first drawn. The design's target for these six accounts showed no `5h` column and a bare `0%` in delta's Fable cell. delta read a 5h, so rule 2 shows the column, and its Fable meter rolls in 2h25m against a week 3d2h away, so rule 1 gives it its time. Its Status reads `5h out, back 2h25m`, so the 5h cell prints its percent alone and the time once. The design listed `Fable out` before `5h out`; a spent 5h stops every model, so it goes first, as the target already showed for delta.
+
+§113.6 What this leaves open.
+
+- The prices are a table that goes stale. A price change, or a plan a provider adds, needs an edit to `usagePlanLabels`; until then the new plan prints as the provider names it.
+- The Codex Pro tiers rest on reports, not documentation (§113.2). Nothing in a Codex credential or usage answer was found beyond `chatgpt_plan_type` and `plan_type` to tell price levels of one plan name apart. If OpenAI spells a tier otherwise, that row prints the raw string.
+- A server from before §113 says only `Max`, as does a Claude credential whose tier names no multiple.
+- A row with no verdict prints the CLI's own check: a local row while no daemon answers, a row from a server before §31. `sr status --json` keeps that check on every row.
+- One Status per row: a spent week hides that the account is the active one.
+- `sr status` does not say why an account drains early (`reset`, `pace`); `srq pool` does.
+
+§113.7 Tests. `cmd/subrouter/sr_status_table_test.go` renders whole tables and compares them:
+
+- `TestStatusTableClaudeGroupSaysEachFactOnce`: the six accounts above through `sr status` against a fixture server, at 120 and 80 columns (80 drops the resets' date).
+- `TestStatusTableNamesThePlanOnceOrPerRow`: `Max 20x ($200)`, `Max 5x ($100)` and `Pro ($20)` in a `Plan` column with a title that names none; one shared plan in the title, with a failed row that does not break the share.
+- `TestStatusTableShowsSpendAndPaidUsageOnlyWhenTheyDiffer`: neither column nor the spend order with every row on its plan and paid usage off; an API key brings `Spend` and the spend order, its probe time in Status; paid usage on brings `Extra usage`.
+- `TestStatusTableShowsThe5hOnlyWhenARowReadIt`.
+- `TestStatusTableStatusSaysWhatMattersNow`: revoked, error, usage throttled, draining, chosen Fable, chosen week, active, below reserve, at cap, a row with no verdict (`not routable`), and a steady row.
+- `TestStatusTableCodexNamesEachPlan`: `prolite`, `pro`, `promax`, `go`, `plus`, `free` and an unknown `edu` in a `Plan` column; `Pro 200` in the title when shared; `Pro 200` and `Free` mixed.
+- `TestStatusTableNamesAServersMaxPlan`: a server's `max` prints `Max`, `max 20x` and `max 5x` their prices.
+- `TestStatusJSONOfTheTableFixtureIsUnchanged` (§113.4).
+
+`internal/agents/claude/store_test.go` (`TestCredentialPlanTypeUsesOnlyCredentialMetadata`) adds the multiples, a tier with none, a multiple not after `max`, and `pro` with a Max tier; its `max vendor tier` case now reads `max 20x`. `internal/proxy/claude_plan_status_test.go` publishes `max 20x` in usage-status. `TestLocalRowsTakeTheDaemonsResetWhenTheirReadHasNone` now also asks that a local row takes the daemon's verdict and that the read stops once every row has both.
+
+The tests that pinned the old table now pin the new one: the golden `sr status` text (`testdata/sr_status_text.golden`), the layout test, the cooked, temporarily cooked and grouping tests, the Claude grid width and schema tests, the Extra usage test (off prints no column), the reset cell tests (`used`, `expired` and `none` print nothing; a claim that used the last one is `0^`), the column order test (`Rolls | Resets ... Extra usage`), the daemon-view tests (the week's percent and its roll in their own cells), the keyed-provider test's Codex half, the hosted dashboard test, and the weekly-roll order test, which now checks the recommendation on the rows and that no `rec` is printed.
+
+- Code: `cmd/subrouter/sr_status_table.go` (new), `cmd/subrouter/sr.go` (`srUsageRow`, `usageGridValues`, `usageGridColumnsForRows`, `printUsageGridGroup`, `usageGridCellText`, the reset cells), `cmd/subrouter/sr_server.go`, `cmd/subrouter/sr_provider_reset.go` (`fillResetsFromLocalDaemon`, `resetLandedCheck`), `cmd/subrouter/sr_status_json.go` (comment), `internal/agents/claude/store.go` (`PlanType`)
+- Tests: as above
+- Docs: `ops/OPERATING.md` (Read `sr status`, the CLI's "protected", the Resets bullet), `ops/KNOWN-ISSUES.md`, `ops/skills/subrouter/SKILL.md`, `README.md`
+- Related: amends §13 (the table prints the router's verdict where a row has one), §46 and §91 (the reset column is `Resets`, and none left prints nothing), §102 (`0^` for `used^`), and §64 (the Fable meter's column).
