@@ -174,22 +174,27 @@ func TestTheChoiceLoadsNothingTowardAClaimTheGateWouldHold(t *testing.T) {
 		"would be held: the week rolls in 14h48m, under 24h")
 }
 
-// §95 loads a Fable holder toward its claim however little of its week is
-// left (§105): with 2% of its week it is chosen for Fable work, as it is with
-// 60%.
-func TestTheChoiceLoadsAFableHolderLowOnItsWeek(t *testing.T) {
-	fabled := func(weekLeft float64) []choiceAccount {
+// §95 loads a Fable holder low on its week toward its claim when its Fable
+// meter is lower still (§112, in place of §105's "however little of its week
+// is left"): with 2% of its week and 2% of its Fable meter it is chosen for
+// Fable work, as it is with 60% of its week and 20% of its Fable meter; with
+// 2% of its week and 20% of its Fable meter it is not.
+func TestTheChoiceLoadsAFableHolderLowOnItsWeekOnlyWithLessFableLeft(t *testing.T) {
+	fabled := func(weekLeft, fableLeft float64) []choiceAccount {
 		return []choiceAccount{
-			{id: "fabled", kind: accounts.ResetKindClaudeFable, week: weekLeft, fable: 0.2, toRoll: 100 * time.Hour, expires: 100 * burnDay,
+			{id: "fabled", kind: accounts.ResetKindClaudeFable, week: weekLeft, fable: fableLeft, toRoll: 100 * time.Hour, expires: 100 * burnDay,
 				weekBurn: 0.5, fableBurn: 1.5},
 			{id: "other", week: 0.6, fable: 0.5, toRoll: 100 * time.Hour, weekBurn: 0.5, fableBurn: 1.5},
 		}
 	}
-	wantChosen(t, "calibration: a Fable holder with 60% of its week", choose(choiceNow, resetCodexHold{}, fabled(0.6)...),
+	wantChosen(t, "calibration: a Fable holder with 60% of its week", choose(choiceNow, resetCodexHold{}, fabled(0.6, 0.2)...),
 		selectacct.ResetChoiceFable, "fabled")
-	got := choose(choiceNow, resetCodexHold{}, fabled(0.02)...)
-	wantChosen(t, "a Fable holder with 2% of its week", got, selectacct.ResetChoiceFable, "fabled")
-	wantWords(t, "a Fable holder with 2% of its week", got.chosen["fabled"].Why, "a claim there adds")
+	got := choose(choiceNow, resetCodexHold{}, fabled(0.02, 0.02)...)
+	wantChosen(t, "a Fable holder with 2% of its week and of its Fable meter", got, selectacct.ResetChoiceFable, "fabled")
+	wantWords(t, "a Fable holder with 2% of its week and of its Fable meter", got.chosen["fabled"].Why, "a claim there adds")
+	got = choose(choiceNow, resetCodexHold{}, fabled(0.02, 0.2)...)
+	wantChosen(t, "a Fable holder with 2% of its week and 20% of its Fable meter", got, selectacct.ResetChoiceFable)
+	wantWords(t, "a Fable holder with 2% of its week and 20% of its Fable meter", got.why["fabled"], "its week would run out before its Fable meter")
 }
 
 // A real claim judges the gate again just before it sends: a roll that came
