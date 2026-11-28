@@ -369,16 +369,48 @@ func TestPickSteadyRanksAPaceBurndownAccountLast(t *testing.T) {
 	}
 }
 
-// An account chosen for its Fable meter is not drained on its pace on the
-// Opus pool either: Opus work there would eat the week its Fable loading
-// needs (PATCHES §95.2).
-func TestAFableChoiceIsNotDrainedOnItsPace(t *testing.T) {
+// PATCHES §111: an account chosen for its Fable reset drains on its pace off
+// the Fable pool while its Fable meter is not behind its week. On the Fable
+// pool it is still loaded in its holder's order, and a week choice is loaded
+// on every pool. The chosen account is 51 hours from its roll with its own
+// burn measured at 0. Beside it a busy account 30 hours from its roll burns
+// enough to spend its week, so it is in no burndown and its pace leads: the
+// chosen account takes the next new session from it only from the drain tier.
+func TestAFableChoiceDrainsOnItsPaceOffTheFablePoolWhileItsFableMeterIsNotBehindItsWeek(t *testing.T) {
 	now := time.Now()
-	idle := resetScore("idle", 1, 1, now.Add(51*time.Hour), time.Time{})
-	scheduler := ownBurns(NewScheduler([]Score{idle}), map[string]float64{"idle": 0}).
-		WithResetChoices(chooseFor(ResetChoiceFable, 1, account.ProviderClaude, "idle")).
-		ForModel("claude-opus")
-	if got := scheduler.NewSessionVerdict(account.ProviderClaude, "idle", now); got.BurndownCause != "" || got.Reason != VerdictEligible {
-		t.Fatalf("Opus pool verdict %+v, want eligible with no burndown", got)
+	for _, tc := range []struct {
+		name                string
+		model               string
+		meter               ResetChoiceMeter
+		weekUsed, fableUsed float64
+		reason, cause       string
+		first, firstReason  string
+	}{
+		{"Opus pool, both meters untouched", "claude-opus", ResetChoiceFable, 0, 0, VerdictBurndown, BurndownCausePace, "fable", reasonPaceBurndown},
+		{"Opus pool, the week 30% used and Fable 60%", "claude-opus", ResetChoiceFable, 0.30, 0.60, VerdictBurndown, BurndownCausePace, "fable", reasonPaceBurndown},
+		{"Opus pool, both meters 30% used", "claude-opus", ResetChoiceFable, 0.30, 0.30, VerdictBurndown, BurndownCausePace, "fable", reasonPaceBurndown},
+		{"Opus pool, the week 30% used and Fable 20%", "claude-opus", ResetChoiceFable, 0.30, 0.20, VerdictEligible, "", "busy", ""},
+		{"the account view usage-status publishes, the week 30% used and Fable 60%", "", ResetChoiceFable, 0.30, 0.60, VerdictBurndown, BurndownCausePace, "fable", reasonPaceBurndown},
+		{"Fable pool, both meters untouched", "claude-fable", ResetChoiceFable, 0, 0, VerdictChosen, "", "fable", reasonChosen},
+		{"Fable pool, the week 30% used and Fable 60%", "claude-fable", ResetChoiceFable, 0.30, 0.60, VerdictChosen, "", "fable", reasonChosen},
+		{"Fable pool, the week 30% used and Fable 20%", "claude-fable", ResetChoiceFable, 0.30, 0.20, VerdictChosen, "", "fable", reasonChosen},
+		{"chosen for its week, Opus pool, both meters untouched", "claude-opus", ResetChoiceWeek, 0, 0, VerdictChosen, "", "fable", reasonChosen},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			chosen := resetScore("fable", 1-tc.weekUsed, 1-tc.weekUsed, now.Add(51*time.Hour), time.Time{})
+			chosen.FableSpent = tc.fableUsed
+			busy := resetScore("busy", 1, 1, now.Add(30*time.Hour), time.Time{})
+			scheduler := ownBurns(NewScheduler([]Score{chosen, busy}), map[string]float64{"fable": 0, "busy": 0.04}).
+				WithResetChoices(chooseFor(tc.meter, 1, account.ProviderClaude, "fable")).
+				ForModel(tc.model)
+			verdict := scheduler.NewSessionVerdict(account.ProviderClaude, "fable", now)
+			if !verdict.Eligible || verdict.Reason != tc.reason || verdict.Burndown != (tc.cause != "") || verdict.BurndownCause != tc.cause {
+				t.Fatalf("verdict %+v, want eligible, reason %q, cause %q", verdict, tc.reason, tc.cause)
+			}
+			if got := scheduler.NewSessionVerdict(account.ProviderClaude, "busy", now); got.Burndown || got.Reason != VerdictEligible {
+				t.Fatalf("fixture drift: the busy account's verdict %+v, want eligible with no burndown", got)
+			}
+			wantFirst(t, "the next new session", scheduler, tc.first, tc.firstReason, claudeAccount("busy"), claudeAccount("fable"))
+		})
 	}
 }
