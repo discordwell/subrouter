@@ -331,6 +331,23 @@ func resetLoadingEnabled() (bool, error) {
 	return false, fmt.Errorf("SUBROUTER_RESET_LOADING=%q: want 1 (the default) or 0", raw)
 }
 
+// fableChoices reads SUBROUTER_FABLE_CHOICES (PATCHES §112): at most how many
+// of its accounts the daemon chooses for their Fable meter outside the expiry
+// window, 0 to 64, 1 when unset; 0 chooses none there. Anything else is an
+// error.
+func fableChoices() (int, error) {
+	raw := os.Getenv("SUBROUTER_FABLE_CHOICES")
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return proxy.DefaultFableChoices, nil
+	}
+	n, err := strconv.Atoi(trimmed)
+	if err != nil || n < 0 || n > 64 {
+		return 0, fmt.Errorf("SUBROUTER_FABLE_CHOICES=%q: want accounts from 0 to 64 (default %d)", raw, proxy.DefaultFableChoices)
+	}
+	return n, nil
+}
+
 // autoResetFoldWarnings names each older path that redeems Codex credits by
 // itself and that SUBROUTER_AUTO_RESET=1 turns off: the failover redeem
 // (SUBROUTER_CODEX_AUTO_RATE_LIMIT_RESET) and the background spender in its
@@ -1297,12 +1314,21 @@ func serve(args []string) error {
 	if err != nil {
 		return err
 	}
+	choices, err := fableChoices()
+	if err != nil {
+		return err
+	}
 	proxy.SetAutoReset(autoReset, autoResetNearEmpty)
 	proxy.SetAutoResetWorth(autoResetWorth)
 	proxy.SetResetLoading(resetLoading)
+	proxy.SetFableChoices(choices)
 	if !resetLoading {
 		slog.Warn("SUBROUTER_RESET_LOADING=0: this daemon chooses no account to run to its limit for a saved reset, and ignores a peer's choice",
 			"reenable", "unset SUBROUTER_RESET_LOADING and restart")
+	}
+	if choices != proxy.DefaultFableChoices {
+		slog.Info("accounts chosen for their Fable meter outside the expiry window set by SUBROUTER_FABLE_CHOICES",
+			"accounts", choices, "default", proxy.DefaultFableChoices)
 	}
 	// §94.2: in real mode only automatic resets spend Codex credits.
 	for _, warning := range autoResetFoldWarnings(autoReset, envTrue("SUBROUTER_CODEX_AUTO_RATE_LIMIT_RESET"), resetCreditAutospend) {

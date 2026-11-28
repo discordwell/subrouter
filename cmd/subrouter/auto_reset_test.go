@@ -260,3 +260,61 @@ func TestServeSetsTheResetLoading(t *testing.T) {
 		t.Fatalf("serve with %s=yes returned %v, want a refusal naming it", name, err)
 	}
 }
+
+// PATCHES §112: SUBROUTER_FABLE_CHOICES unset is 1, a whole number from 0 to
+// 64 is that many accounts, and anything else stops serve with a message
+// naming it. serve sets the proxy's cap either way, and logs one Info line
+// when it is not the default.
+func TestServeSetsTheFableChoices(t *testing.T) {
+	const name = "SUBROUTER_FABLE_CHOICES"
+	for raw, want := range map[string]int{"": 1, " ": 1, "1": 1, "2": 2, "0": 0, " 64 ": 64} {
+		t.Setenv(name, raw)
+		if got, err := fableChoices(); err != nil || got != want {
+			t.Fatalf("%s=%q: got %d err %v, want %d", name, raw, got, err, want)
+		}
+	}
+	for _, raw := range []string{"-1", "65", "x", "1.5", "one"} {
+		t.Setenv(name, raw)
+		if _, err := fableChoices(); err == nil || !strings.Contains(err.Error(), name) {
+			t.Fatalf("%s=%q accepted (err %v)", name, raw, err)
+		}
+	}
+
+	prevMode, prevNearEmpty := proxy.AutoReset()
+	prevWorth, prevLoading, prevChoices := proxy.AutoResetWorth(), proxy.ResetLoading(), proxy.FableChoices()
+	t.Cleanup(func() {
+		proxy.SetAutoReset(prevMode, prevNearEmpty)
+		proxy.SetAutoResetWorth(prevWorth)
+		proxy.SetResetLoading(prevLoading)
+		proxy.SetFableChoices(prevChoices)
+	})
+	clearControlSecretEnv(t)
+	dir := t.TempDir()
+	t.Setenv("SUBROUTER_STATE_DIR", dir)
+	t.Setenv("SUBROUTER_CLOUD_CONFIG", dir)
+	t.Setenv("SUBROUTER_AUTO_RESET", "")
+	t.Setenv("SUBROUTER_AUTO_RESET_NEAR_EMPTY", "")
+	t.Setenv("SUBROUTER_AUTO_RESET_WORTH", "")
+	t.Setenv("SUBROUTER_RESET_LOADING", "")
+	args := []string{"--addr", "127.0.0.1:0", "--fetch-usage=false", "--sr-switch-interval=0"}
+	const setLine = "set by SUBROUTER_FABLE_CHOICES"
+	for raw, want := range map[string]int{"": 1, "2": 2, "0": 0} {
+		t.Setenv(name, raw)
+		// Not what serve should set, so a serve that never sets it is red.
+		proxy.SetFableChoices(want + 1)
+		log := captureDefaultLog(t)
+		if err := serveMustReturn(t, args); err == nil || !strings.Contains(err.Error(), "cmux.com config") {
+			t.Fatalf("%s=%q: serve returned %v, want the deliberate cloud-config failure", name, raw, err)
+		}
+		if got := proxy.FableChoices(); got != want {
+			t.Fatalf("%s=%q: serve set the cap %d, want %d", name, raw, got, want)
+		}
+		if lines := strings.Count(log.String(), setLine); lines != map[bool]int{true: 1}[want != 1] {
+			t.Fatalf("%s=%q: startup logged the line %d times:\n%s", name, raw, lines, log)
+		}
+	}
+	t.Setenv(name, "65")
+	if err := serveMustReturn(t, args); err == nil || !strings.Contains(err.Error(), name) {
+		t.Fatalf("serve with %s=65 returned %v, want a refusal naming it", name, err)
+	}
+}
