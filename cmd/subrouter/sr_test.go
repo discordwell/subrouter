@@ -3477,7 +3477,9 @@ func TestSRDefaultShowsCookedAccountAndDoesNotPromptWhenAllCooked(t *testing.T) 
 	if !strings.Contains(got, "All of your OAuth accounts are cooked") {
 		t.Fatalf("missing all-cooked warning:\n%s", got)
 	}
-	if !strings.Contains(got, "active, cooked") || !strings.Contains(got, "cooked, canno") {
+	// The Status cell names the spent week (PATCHES §113); the State and
+	// Use cells said "active, cooked" and "cooked, cannot switch".
+	if !strings.Contains(got, "week out") {
 		t.Fatalf("missing cooked row state:\n%s", got)
 	}
 	if strings.Contains(got, "Switch to (#):") {
@@ -3518,13 +3520,13 @@ func TestSRDefaultShowsTemporarilyCookedAccountWhenShortWindowConsumed(t *testin
 	}
 
 	got := out.String()
-	if !strings.Contains(got, "active, temp") {
+	// The Status cell names the spent 5h window and when it is back
+	// (PATCHES §113); the State and Use cells said "active, temp" and
+	// "temp cooked, cannot start".
+	if !strings.Contains(got, "5h out, back ") {
 		t.Fatalf("missing temporarily cooked marker:\n%s", got)
 	}
-	if !strings.Contains(got, "temp cooked") {
-		t.Fatalf("missing temporarily cooked reason:\n%s", got)
-	}
-	if strings.Contains(got, "active, cooked") || strings.Contains(got, "All of your OAuth accounts are cooked") {
+	if strings.Contains(got, "week out") || strings.Contains(got, "All of your OAuth accounts are cooked") {
 		t.Fatalf("short-window saturation should not be treated as permanently cooked:\n%s", got)
 	}
 	if strings.Contains(got, "recommended") {
@@ -3978,15 +3980,16 @@ func TestSRStatusListsEachHeadingByWeeklyRollLongestFirst(t *testing.T) {
 
 	requireListedInOrder(t, text, "cx-6d", "cx-3d", "cx-1h", "cl-6d", "cl-3d", "cl-1h")
 	// The recommendation is unchanged by the display order: the Codex account
-	// with the most headroom whose week rolls soonest, now listed last.
+	// with the most headroom whose week rolls soonest, now listed last. The
+	// table no longer prints it (PATCHES §113); `sr status --json` says "rec".
 	var recommended []string
-	for _, line := range strings.Split(text, "\n") {
-		if recStateMarker.MatchString(line) {
-			recommended = append(recommended, strings.TrimSpace(line))
+	for _, row := range rows {
+		if row.gtoRecommended && usageProvider(row) == accounts.ProviderCodex {
+			recommended = append(recommended, row.email)
 		}
 	}
-	if len(recommended) != 1 || !strings.Contains(recommended[0], "cx-1h") {
-		t.Fatalf("rows marked rec = %q, want only cx-1h:\n%s", recommended, text)
+	if len(recommended) != 1 || recommended[0] != "cx-1h" || recStateMarker.MatchString(text) {
+		t.Fatalf("rows recommended = %q, want only cx-1h, and no rec in the table:\n%s", recommended, text)
 	}
 	if target := recommendedUsableUsageRow(rows); target == nil || target.email != "cx-1h" {
 		t.Fatalf("sr pick target = %+v, want cx-1h", target)
@@ -4064,13 +4067,15 @@ func TestDisplayUsageRowsGridWhenForced(t *testing.T) {
 	}, true)
 
 	got := out.String()
-	if !strings.Contains(got, "Account") || !strings.Contains(got, "1x reset") {
+	if !strings.Contains(got, "Account") || !strings.Contains(got, "Week") || !strings.Contains(got, "Rolls") {
 		t.Fatalf("grid header missing:\n%s", got)
 	}
 	if strings.Contains(got, "Spark") {
 		t.Fatalf("grid should not render retired Spark columns:\n%s", got)
 	}
-	if !strings.Contains(got, "lawrence@cmux.com") || !strings.Contains(got, "active rec") || !strings.Contains(got, "used") {
+	// A used reset prints nothing, so the group has no Resets column
+	// (PATCHES §113).
+	if !strings.Contains(got, "lawrence@cmux.com") || !strings.Contains(got, "active") || strings.Contains(got, "used") || strings.Contains(got, "Resets") {
 		t.Fatalf("grid row missing state:\n%s", got)
 	}
 	if strings.Contains(got, "pick") {
@@ -4151,13 +4156,14 @@ func TestUsageGridResetCellStates(t *testing.T) {
 			want: "avail",
 		},
 		{
+			// None left prints nothing (PATCHES §113).
 			name: "consumed",
 			row: srUsageRow{
 				authMode:           accounts.AuthModeOAuth,
 				provider:           accounts.ProviderCodex,
 				complimentaryReset: &accounts.ComplimentaryResetInfo{Known: true, Consumed: true},
 			},
-			want: "used",
+			want: "",
 		},
 		{
 			name: "ineligible",
@@ -4208,9 +4214,13 @@ func TestDisplayUsageRowsGridGroupsProviders(t *testing.T) {
 	}, true)
 
 	got := out.String()
-	codexGroup := strings.Index(got, "Codex accounts")
+	// No row read a meter, so neither title says "% left" (PATCHES §113).
+	if strings.Contains(got, "% left") {
+		t.Fatalf("a title says %% left over no percent column:\n%s", got)
+	}
+	codexGroup := strings.Index(got, "Codex · Pro 200")
 	codexRow := strings.Index(got, "codex@example.com")
-	claudeGroup := strings.Index(got, "Claude profiles")
+	claudeGroup := strings.Index(got, "Claude · Max")
 	claudeRow := strings.Index(got, "claude@example.com")
 	if codexGroup < 0 || codexRow < 0 || claudeGroup < 0 || claudeRow < 0 {
 		t.Fatalf("grouped rows missing labels or accounts:\n%s", got)
@@ -4241,8 +4251,10 @@ func TestDisplayUsageRowsGridUsesClaudeLimitLabels(t *testing.T) {
 	}, false)
 
 	got := out.String()
-	if !strings.Contains(got, "5h") || !strings.Contains(got, "7d") || !strings.Contains(got, "Fable wk") || !strings.Contains(got, "Opus wk") || !strings.Contains(got, "Sonnet wk") {
-		t.Fatalf("Claude grid missing Claude-specific labels:\n%s", got)
+	for _, want := range []string{"Week", "Fable", "Opus", "Sonnet", "5h", "Rolls", "Fable/Opus out"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("Claude grid missing Claude-specific label %q:\n%s", want, got)
+		}
 	}
 	if strings.Contains(got, "Plan") || strings.Contains(got, "unknown") || strings.Contains(got, "Spark") {
 		t.Fatalf("Claude grid should not use an unknown Plan column:\n%s", got)
@@ -4265,25 +4277,29 @@ func TestClaudeUsageGridPrioritizesPopulatedColumnsWithoutTruncatingCore(t *test
 		weeklyReset  time.Duration
 		fableUsed    float64
 		fableReset   time.Duration
-		wantUse      string
+		wantPlan     string
 		want5h       string
-		want7d       string
+		wantWeek     string
+		wantRolls    string
 		wantFable    string
 	}{
+		// PATCHES §113: each meter's percent left once, the week's roll in
+		// Rolls, and a Fable meter that rolls apart from the week with its
+		// own time. The plans differ, so each row names its own.
 		{
 			email: "primary.account@example.test", plan: "max", headroom: .74,
 			sessionReset: 4*time.Hour + 34*time.Minute, weeklyReset: 2*24*time.Hour + 6*time.Hour, fableReset: 24*time.Hour + 8*time.Hour,
-			wantUse: "74% left", want5h: "100%/4h34m", want7d: "100%/2d6h", wantFable: "100%/1d8h",
+			wantPlan: "Max", want5h: "100%", wantWeek: "100%", wantRolls: "2d6h", wantFable: "100% (1d8h)",
 		},
 		{
 			email: "secondary.account@example.test", plan: "pro", headroom: .83,
 			sessionUsed: 11, sessionReset: 3*time.Hour + 21*time.Minute, weeklyUsed: 12, weeklyReset: 24*time.Hour + 5*time.Hour, fableUsed: 13, fableReset: 17 * time.Hour,
-			wantUse: "83% left", want5h: "89%/3h21m", want7d: "88%/1d5h", wantFable: "87%/17h",
+			wantPlan: "Pro ($20)", want5h: "89%", wantWeek: "88%", wantRolls: "1d5h", wantFable: "87% (17h)",
 		},
 		{
 			email: "lab-profile", plan: "free", headroom: .92,
 			sessionUsed: 22, sessionReset: 2*time.Hour + 8*time.Minute, weeklyUsed: 23, weeklyReset: 12 * time.Hour, fableUsed: 24, fableReset: 9 * time.Hour,
-			wantUse: "92% left", want5h: "78%/2h8m", want7d: "77%/12h", wantFable: "76%/9h",
+			wantPlan: "free", want5h: "78%", wantWeek: "77%", wantRolls: "12h", wantFable: "76% (9h)",
 		},
 	}
 	for i, profile := range profiles {
@@ -4311,11 +4327,13 @@ func TestClaudeUsageGridPrioritizesPopulatedColumnsWithoutTruncatingCore(t *test
 			}
 		}
 		wantCells := map[string]string{
-			"Account":  profile.email,
-			"Pick":     profile.wantUse,
-			"5h":       profile.want5h,
-			"7d":       profile.want7d,
-			"Fable wk": profile.wantFable,
+			"Account": profile.email,
+			"Plan":    profile.wantPlan,
+			"Short":   profile.want5h,
+			"Week":    profile.wantWeek,
+			"Rolls":   profile.wantRolls,
+			"Fable":   profile.wantFable,
+			"Status":  "",
 		}
 		for key, want := range wantCells {
 			if cell := renderedUsageGridCell(line, columns, key); cell != want {
@@ -4323,12 +4341,12 @@ func TestClaudeUsageGridPrioritizesPopulatedColumnsWithoutTruncatingCore(t *test
 			}
 		}
 	}
-	for _, want := range []string{"5h", "7d", "Fable wk"} {
+	for _, want := range []string{"5h", "Week", "Fable", "Rolls", "Plan"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("Claude grid missing %q:\n%s", want, got)
 		}
 	}
-	for _, unwanted := range []string{"Plan", "unknown", "Opus wk", "Sonnet wk", "Extra", "Auto-reload", "..."} {
+	for _, unwanted := range []string{"unknown", "Opus", "Sonnet", "Extra", "Auto-reload", "..."} {
 		if strings.Contains(got, unwanted) {
 			t.Fatalf("Claude grid unexpectedly contains %q:\n%s", unwanted, got)
 		}
@@ -4349,7 +4367,7 @@ func TestClaudeUsageGridNarrowSchemaIsDeterministicAndOmitsEmptyColumns(t *testi
 	if first.String() != second.String() {
 		t.Fatalf("narrow schema is not deterministic:\nfirst:\n%s\nsecond:\n%s", first.String(), second.String())
 	}
-	for _, unwanted := range []string{"Fable wk", "Opus wk", "Sonnet wk", "Extra", "Auto-reload"} {
+	for _, unwanted := range []string{"Fable", "Opus", "Sonnet", "Extra", "Auto-reload"} {
 		if strings.Contains(first.String(), unwanted) {
 			t.Fatalf("narrow grid unexpectedly contains empty %q column:\n%s", unwanted, first.String())
 		}
@@ -4363,7 +4381,8 @@ func TestClaudeUsageGridNarrowSchemaIsDeterministicAndOmitsEmptyColumns(t *testi
 	}}
 	var shortOut bytes.Buffer
 	displayUsageRows(&shortOut, shortRows, false)
-	for _, want := range []string{"74% left", "100%/1h", "100%/1d"} {
+	// Week and 5h at 100% left, the week rolling in 1d (PATCHES §113).
+	for _, want := range []string{"Week", "5h", "Rolls", "100%  100%  1d"} {
 		if !strings.Contains(shortOut.String(), want) {
 			t.Fatalf("narrow short-account grid truncated %q:\n%s", want, shortOut.String())
 		}
@@ -4399,7 +4418,7 @@ func TestClaudeUsageGridDropsLowerPriorityPopulatedWindowsBeforeTruncatingCore(t
 	var out bytes.Buffer
 	displayUsageRows(&out, []srUsageRow{row}, false)
 	got := out.String()
-	for _, want := range []string{"74% left", "100%/4h34m", "100%/1d", "5h", "7d", "Fable wk"} {
+	for _, want := range []string{"Week", "Fable", "Opus", "Sonnet", "5h", "Rolls", "1d", "Extra usage", "100%/1d"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("all-window Claude grid truncated priority value %q:\n%s", want, got)
 		}
@@ -4419,7 +4438,7 @@ func TestClaudeUsageGridUsesOneSchemaForMixedRows(t *testing.T) {
 	var out bytes.Buffer
 	displayUsageRows(&out, rows, false)
 	got := out.String()
-	if strings.Count(got, "5h") != 1 || strings.Count(got, "Fable wk") != 1 {
+	if strings.Count(got, "5h") != 1 || strings.Count(got, "Fable") != 1 {
 		t.Fatalf("mixed Claude rows did not share one populated schema:\n%s", got)
 	}
 	assertUsageGridLineWidths(t, got, 137)
@@ -4654,21 +4673,23 @@ func TestClaudeStatusRendersExtraUsageBalanceAndDisabledState(t *testing.T) {
 		name  string
 		extra *accounts.ExtraUsageInfo
 		want  string
+		// hidden: paid usage that is off prints no column (PATCHES §113).
+		hidden bool
 	}{
 		// The $ figure mirrors Claude's "Monthly spend limit: $X of $Y" line:
 		// metered spend used, not remaining and not the prepaid credit balance
 		// (the OAuth usage API never reports one).
 		{name: "enabled", extra: &accounts.ExtraUsageInfo{IsEnabled: true, MonthlyLimit: &limit, UsedCredits: &used}, want: "$7.50/$20.00"},
-		{name: "disabled", extra: &accounts.ExtraUsageInfo{IsEnabled: false, MonthlyLimit: &limit, UsedCredits: &used}, want: "off"},
+		{name: "disabled", extra: &accounts.ExtraUsageInfo{IsEnabled: false, MonthlyLimit: &limit, UsedCredits: &used}, hidden: true},
 		{
 			name:  "spend with auto-reload",
 			extra: &accounts.ExtraUsageInfo{IsEnabled: true, MonthlyLimit: &limit, UsedCredits: &used, AutoReload: &autoReloadOff},
 			want:  "Auto-reload",
 		},
 		{
-			name:  "disabled with reason",
-			extra: &accounts.ExtraUsageInfo{IsEnabled: false, MonthlyLimit: &limit, UsedCredits: &used, DisabledReason: "out_of_credits"},
-			want:  "off · out of credits",
+			name:   "disabled with reason",
+			extra:  &accounts.ExtraUsageInfo{IsEnabled: false, MonthlyLimit: &limit, UsedCredits: &used, DisabledReason: "out_of_credits"},
+			hidden: true,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -4678,6 +4699,12 @@ func TestClaudeStatusRendersExtraUsageBalanceAndDisabledState(t *testing.T) {
 				planType: "max", extraUsage: tc.extra,
 				score: selectacct.Score{AccountID: "claude@example.com", Headroom: 0, ShortHeadroom: 0},
 			}}, false)
+			if tc.hidden {
+				if strings.Contains(out.String(), "Extra usage") || strings.Contains(out.String(), "off") {
+					t.Fatalf("paid usage that is off printed a column:\n%s", out.String())
+				}
+				return
+			}
 			if !strings.Contains(out.String(), tc.want) {
 				t.Fatalf("status output missing %q:\n%s", tc.want, out.String())
 			}
@@ -4726,7 +4753,7 @@ func TestDisplayUsageRowsGridCompactsForNarrowTerminals(t *testing.T) {
 	if strings.HasPrefix(strings.TrimLeft(got, "\n"), "#") {
 		t.Fatalf("non-numbered grid should not render blank # column:\n%s", got)
 	}
-	if !strings.Contains(got, "Use") || !strings.Contains(got, "Claude profiles") {
+	if !strings.Contains(got, "Week") || !strings.Contains(got, "Codex · Pro 200 · % left") || !strings.Contains(got, "Claude · ") {
 		t.Fatalf("narrow grid missing core columns or groups:\n%s", got)
 	}
 	for _, line := range strings.Split(got, "\n") {
@@ -5155,13 +5182,17 @@ func TestKeyedProviderSectionUsesItsOwnColumns(t *testing.T) {
 			t.Fatalf("keyed section should not carry the %q column", unwanted)
 		}
 	}
-	// Codex keeps its own columns untouched.
-	codex := usageGridColumns(&out, false, srUsageRow{provider: accounts.ProviderCodex})
+	// Codex keeps its own table (PATCHES §113).
+	codex := usageGridColumns(&out, false, srUsageRow{provider: accounts.ProviderCodex, authMode: accounts.AuthModeOAuth,
+		windows: []accounts.UsageWindow{
+			{Name: "primary", UsedPercent: 10, LimitWindowSeconds: 5 * 3600, ResetAfterSeconds: 3600},
+			{Name: "secondary", UsedPercent: 20, LimitWindowSeconds: 7 * 86400, ResetAfterSeconds: 86400},
+		}})
 	codexKeys := map[string]bool{}
 	for _, column := range codex {
 		codexKeys[column.Key] = true
 	}
-	for _, want := range []string{"Pick", "5h", "7d"} {
+	for _, want := range []string{"Week", "Short", "Rolls", "Reset"} {
 		if !codexKeys[want] {
 			t.Fatalf("codex section lost its %q column", want)
 		}

@@ -44,7 +44,9 @@ func TestTheResetCellMarksResetsKnownFromAClaim(t *testing.T) {
 		{"claude-claimed", fable + "^", "1 Fable^"},
 		{"claude-read", fable, "1 Fable"},
 		{"codex-claimed", "1 left^", "1 left^"},
-		{"codex-last", "used^", "used^"},
+		// The claim used the last one: "0^", where a reading's none left is
+		// blank (PATCHES §113).
+		{"codex-last", "0^", "0^"},
 		{"codex-read", "1 left", "1 left"},
 	} {
 		var row *srUsageRow

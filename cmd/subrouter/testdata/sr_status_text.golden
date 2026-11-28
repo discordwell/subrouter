@@ -2,21 +2,21 @@ Local (this machine)
 No accounts configured. Run 'subrouter add' to add one.
 Server: team (http://SERVER)
 
-Codex accounts                                                                
-Account          Plan  State   Use                    5h      7d      1x reset
-───────────────  ────  ──────  ─────────────────────  ──────  ──────  ────────
-a1@example.test  pro   rec     63% left, 5h reset 1h  90%/1h  63%/3d  4 left  
-a3@example.test  team  cooked  cooked, cannot switch  100%    0%/2d   unknown 
-a2@example.test  pro   active  20% left, 5h reset 2h  95%/2h  20%/1d  unknown 
+Codex · % left                                                
+Account          Plan     Week    5h  Rolls  Resets   Status  
+───────────────  ───────  ────  ────  ─────  ───────  ────────
+a1@example.test  Pro 200   63%   90%  3d     4 left           
+a3@example.test  team       0%  100%  2d     unknown  week out
+a2@example.test  Pro 200   20%   95%  1d     unknown  active  
 
-Claude profiles                                                                             
-Account    State   Use                        5h          7d         1x reset  Extra usage  
-─────────  ──────  ─────────────────────────  ──────────  ─────────  ────────  ─────────────
-claude-a4  active  73% left                   99%/4h49m   73%/6d16h  ?                      
-claude-a6  temp    temp cooked, cannot start  0%/9m       34%/6d4h   ?                      
-claude-a5          30% left                   80%/1h59m   30%/5d22h  ?         $0.98        
-claude-a7  cooked  cooked, cannot switch      100%/4h59m  0%/4d4h    ?         $12.50/$50.00
-claude-a8  error   usage unavailable                                 ?                      
+Claude · % left                                                     
+Account    Week    5h  Rolls  Resets  Status           Extra usage  
+─────────  ────  ────  ─────  ──────  ───────────────  ─────────────
+claude-a4   73%   99%  6d16h  ?       active                        
+claude-a6   34%    0%  6d4h   ?       5h out, back 9m               
+claude-a5   30%   80%  5d22h  ?                        $0.98        
+claude-a7    0%  100%  4d4h   ?       week out         $12.50/$50.00
+claude-a8                     ?       error                         
 
 Kimi API-key accounts                                               
 Account                 Plan      State       Use                   

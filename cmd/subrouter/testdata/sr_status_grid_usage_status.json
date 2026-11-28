@@ -1,0 +1,341 @@
+[
+ {
+  "id": "alpha",
+  "provider": "claude",
+  "auth_mode": "oauth",
+  "source": "server",
+  "auth_checked": true,
+  "auth_valid": true,
+  "plan_type": "max 20x",
+  "windows": [
+   {
+    "Name": "7d",
+    "UsedPercent": 0,
+    "LimitWindowSeconds": 604800,
+    "ResetAfterSeconds": 573600
+   },
+   {
+    "Name": "oauth-apps-weekly",
+    "UsedPercent": 0,
+    "LimitWindowSeconds": 604800,
+    "ResetAfterSeconds": 573600,
+    "Feature": "claude-fable"
+   }
+  ],
+  "complimentary_reset": {
+   "known": true,
+   "source": "cedar_ember",
+   "remaining": 0,
+   "used": 1,
+   "total": 1,
+   "eligible": true
+  },
+  "extra_usage": {
+   "is_enabled": false
+  },
+  "cost_tier": "plan",
+  "cost_tier_rank": 1,
+  "normalized": {
+   "fresh": true,
+   "usable": true,
+   "headroom": 1.0,
+   "short_headroom": 1,
+   "new_session": {
+    "eligible": true,
+    "reason": "eligible",
+    "burndown": false,
+    "at_cap": false,
+    "evicted": false,
+    "live_sessions": 0,
+    "allowed_sessions": 0,
+    "refugee_cap": 4
+   }
+  }
+ },
+ {
+  "id": "bravo",
+  "provider": "claude",
+  "auth_mode": "oauth",
+  "source": "server",
+  "auth_checked": true,
+  "auth_valid": true,
+  "plan_type": "max 20x",
+  "windows": [
+   {
+    "Name": "7d",
+    "UsedPercent": 52,
+    "LimitWindowSeconds": 604800,
+    "ResetAfterSeconds": 480000
+   },
+   {
+    "Name": "oauth-apps-weekly",
+    "UsedPercent": 100,
+    "LimitWindowSeconds": 604800,
+    "ResetAfterSeconds": 480000,
+    "Feature": "claude-fable"
+   }
+  ],
+  "complimentary_reset": {
+   "known": true,
+   "source": "cedar_ember",
+   "remaining": 0,
+   "used": 1,
+   "total": 1,
+   "eligible": true
+  },
+  "extra_usage": {
+   "is_enabled": false
+  },
+  "cost_tier": "plan",
+  "cost_tier_rank": 1,
+  "normalized": {
+   "fresh": true,
+   "usable": true,
+   "headroom": 0.48,
+   "short_headroom": 1,
+   "new_session": {
+    "eligible": true,
+    "reason": "eligible",
+    "burndown": false,
+    "at_cap": false,
+    "evicted": false,
+    "live_sessions": 0,
+    "allowed_sessions": 0,
+    "refugee_cap": 4
+   }
+  }
+ },
+ {
+  "id": "charlie",
+  "provider": "claude",
+  "auth_mode": "oauth",
+  "source": "server",
+  "auth_checked": true,
+  "auth_valid": true,
+  "plan_type": "max 20x",
+  "windows": [
+   {
+    "Name": "7d",
+    "UsedPercent": 0,
+    "LimitWindowSeconds": 604800,
+    "ResetAfterSeconds": 400800
+   },
+   {
+    "Name": "oauth-apps-weekly",
+    "UsedPercent": 0,
+    "LimitWindowSeconds": 604800,
+    "ResetAfterSeconds": 400800,
+    "Feature": "claude-fable"
+   }
+  ],
+  "complimentary_reset": {
+   "known": true,
+   "source": "cedar_ember",
+   "remaining": 0,
+   "used": 1,
+   "total": 1,
+   "eligible": true
+  },
+  "extra_usage": {
+   "is_enabled": false
+  },
+  "cost_tier": "plan",
+  "cost_tier_rank": 1,
+  "normalized": {
+   "fresh": true,
+   "usable": true,
+   "headroom": 1.0,
+   "short_headroom": 1,
+   "new_session": {
+    "eligible": true,
+    "reason": "eligible",
+    "burndown": false,
+    "at_cap": false,
+    "evicted": false,
+    "live_sessions": 0,
+    "allowed_sessions": 0,
+    "refugee_cap": 4
+   }
+  },
+  "email": "charlie@example.com",
+  "active": true
+ },
+ {
+  "id": "delta",
+  "provider": "claude",
+  "auth_mode": "oauth",
+  "source": "server",
+  "auth_checked": true,
+  "auth_valid": true,
+  "plan_type": "max 20x",
+  "windows": [
+   {
+    "Name": "5h",
+    "UsedPercent": 100,
+    "LimitWindowSeconds": 18000,
+    "ResetAfterSeconds": 8720
+   },
+   {
+    "Name": "7d",
+    "UsedPercent": 99,
+    "LimitWindowSeconds": 604800,
+    "ResetAfterSeconds": 267600
+   },
+   {
+    "Name": "oauth-apps-weekly",
+    "UsedPercent": 100,
+    "LimitWindowSeconds": 604800,
+    "ResetAfterSeconds": 8720,
+    "Feature": "claude-fable"
+   }
+  ],
+  "complimentary_reset": {
+   "known": true,
+   "source": "cedar_ember",
+   "remaining": 1,
+   "used": 0,
+   "total": 1,
+   "eligible": true,
+   "expires_at": "2027-03-09T12:00:00Z",
+   "remaining_by_kind": {
+    "fable": 1
+   }
+  },
+  "extra_usage": {
+   "is_enabled": false
+  },
+  "cost_tier": "plan",
+  "cost_tier_rank": 1,
+  "normalized": {
+   "fresh": true,
+   "usable": true,
+   "headroom": 0.01,
+   "short_headroom": 1,
+   "new_session": {
+    "eligible": false,
+    "reason": "exhausted",
+    "burndown": false,
+    "at_cap": false,
+    "evicted": true,
+    "live_sessions": 0,
+    "allowed_sessions": 0,
+    "refugee_cap": 0
+   }
+  }
+ },
+ {
+  "id": "echo",
+  "provider": "claude",
+  "auth_mode": "oauth",
+  "source": "server",
+  "auth_checked": true,
+  "auth_valid": true,
+  "plan_type": "max 20x",
+  "windows": [
+   {
+    "Name": "7d",
+    "UsedPercent": 100,
+    "LimitWindowSeconds": 604800,
+    "ResetAfterSeconds": 259800
+   },
+   {
+    "Name": "oauth-apps-weekly",
+    "UsedPercent": 42,
+    "LimitWindowSeconds": 604800,
+    "ResetAfterSeconds": 259800,
+    "Feature": "claude-fable"
+   }
+  ],
+  "complimentary_reset": {
+   "known": true,
+   "source": "cedar_ember",
+   "remaining": 1,
+   "used": 0,
+   "total": 1,
+   "eligible": true,
+   "expires_at": "2027-03-09T12:00:00Z",
+   "remaining_by_kind": {
+    "fable": 1
+   }
+  },
+  "extra_usage": {
+   "is_enabled": false
+  },
+  "cost_tier": "plan",
+  "cost_tier_rank": 1,
+  "normalized": {
+   "fresh": true,
+   "usable": true,
+   "headroom": 0.0,
+   "short_headroom": 1,
+   "new_session": {
+    "eligible": false,
+    "reason": "exhausted",
+    "burndown": false,
+    "at_cap": false,
+    "evicted": true,
+    "live_sessions": 0,
+    "allowed_sessions": 0,
+    "refugee_cap": 0
+   }
+  }
+ },
+ {
+  "id": "foxtrot",
+  "provider": "claude",
+  "auth_mode": "oauth",
+  "source": "server",
+  "auth_checked": true,
+  "auth_valid": true,
+  "plan_type": "max 20x",
+  "windows": [
+   {
+    "Name": "7d",
+    "UsedPercent": 93,
+    "LimitWindowSeconds": 604800,
+    "ResetAfterSeconds": 91200
+   },
+   {
+    "Name": "oauth-apps-weekly",
+    "UsedPercent": 20,
+    "LimitWindowSeconds": 604800,
+    "ResetAfterSeconds": 91200,
+    "Feature": "claude-fable"
+   }
+  ],
+  "complimentary_reset": {
+   "known": true,
+   "source": "cedar_ember",
+   "remaining": 1,
+   "used": 0,
+   "total": 1,
+   "eligible": true,
+   "expires_at": "2027-03-09T12:00:00Z",
+   "remaining_by_kind": {
+    "fable": 1
+   }
+  },
+  "extra_usage": {
+   "is_enabled": false
+  },
+  "cost_tier": "plan",
+  "cost_tier_rank": 1,
+  "normalized": {
+   "fresh": true,
+   "usable": true,
+   "headroom": 0.07,
+   "short_headroom": 1,
+   "new_session": {
+    "eligible": true,
+    "reason": "burndown",
+    "burndown": true,
+    "at_cap": false,
+    "evicted": false,
+    "live_sessions": 0,
+    "allowed_sessions": 2,
+    "burndown_cause": "pace",
+    "refugee_cap": 1
+   }
+  }
+ }
+]

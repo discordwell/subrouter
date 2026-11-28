@@ -507,7 +507,7 @@ func TestClaudeStatusTableHasOneExtraUsageColumn(t *testing.T) {
 		}
 	}
 	// Upstream checks the whole table for "?". The fork's Claude table also
-	// carries the 1x reset column (PATCHES §46), which shows "?" for an
+	// carries the Resets column (PATCHES §46, §113), which shows "?" for an
 	// account whose saved-reset state was never read -- these rows carry no
 	// usage read at all. The claim is about the Extra usage cells, so check
 	// those: everything from the column's start rightwards.

@@ -603,9 +603,11 @@ func TestHostedDefaultOutputUsesUsageDashboard(t *testing.T) {
 	}
 	for _, want := range []string{
 		"Credential storage: hosted cmux (Hosted team, team-1)",
-		"Codex accounts",
+		// The Codex table (PATCHES §113): the plan in the title, the week's
+		// percent left in its own column.
+		"Codex · Pro 200 · % left",
 		"hosted@example.com",
-		"75% left",
+		"75%",
 	} {
 		if !strings.Contains(output.String(), want) {
 			t.Fatalf("hosted dashboard missing %q:\n%s", want, output.String())

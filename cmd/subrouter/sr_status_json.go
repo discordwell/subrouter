@@ -19,8 +19,12 @@ type srStatusOptions struct {
 	json bool
 }
 
-// Account states in `sr status --json`. Each is derived from the State and
-// Use columns of the text table, so the two views never disagree.
+// Account states in `sr status --json`. Each is derived from the CLI's own
+// State and Use words (usageGridState, compactPickReason), which the other
+// providers' tables still print. The Claude and Codex tables print one Status
+// cell instead, from the router's verdict where a row carries one (PATCHES
+// §113); this JSON was kept as it was, so a row's "state" can differ from its
+// Status cell.
 const (
 	srStatusStateError     = "error"
 	srStatusStateCooked    = "cooked"

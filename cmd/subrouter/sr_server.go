@@ -1668,7 +1668,7 @@ type remoteServerUsageStatus struct {
 	// means unknown — never treat a missing normalized view as "no headroom".
 	Normalized *proxy.NormalizedUsage `json:"normalized,omitempty"`
 	// Resets is every saved reset the account holds (PATCHES §91.1). The
-	// Codex 1x reset cell shows its soonest read expiry (§91.2).
+	// Codex Resets cell shows its soonest read expiry (§91.2).
 	Resets []accounts.HeldReset `json:"resets,omitzero"`
 	// Burn is the account's burn per meter from its daemon's usage history
 	// (PATCHES §92.2). Decoded so this type takes every field the daemon
@@ -1943,6 +1943,7 @@ func usageRowsFromServerUsageStatuses(statuses []remoteServerUsageStatus) []srUs
 		if status.ProviderModels != nil {
 			row.providerModels = *status.ProviderModels
 		}
+		row.verdict, row.resetChoice = usageTableVerdict(status.Normalized)
 		if status.Provider == accounts.ProviderClaude {
 			// The profile's name on the server, for the re-add hint; email
 			// above prefers the account's address (PATCHES §36).

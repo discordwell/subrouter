@@ -353,7 +353,7 @@ type srUsageRow struct {
 	resets []accounts.HeldReset
 	// resetsFromClaim marks complimentaryReset as known from the account's
 	// last landed claim, not from a reading (the daemon's resets_from_claim,
-	// PATCHES §102): the 1x reset cell ends in "^".
+	// PATCHES §102): the Resets cell ends in "^".
 	resetsFromClaim bool
 	// costTier and costTierRank are the server's Claude cost tier for this
 	// account (see proxy.ClaudeCostOrder); empty when the server predates it.
@@ -362,7 +362,15 @@ type srUsageRow struct {
 	creditsExhaustedUntil time.Time
 	// credit is a Claude API key's grant state; revokedSince marks a Claude
 	// OAuth credential Anthropic revoked.
-	credit       *proxy.ClaudeCreditStatus
+	credit *proxy.ClaudeCreditStatus
+	// verdict is the router's own answer to a new session on the account
+	// (normalized.new_session, PATCHES §31), and resetChoice its holder's
+	// choice, published in real mode, to run it to its limit for its next
+	// saved reset (normalized.reset_choice, §95). A server's row and a row
+	// this machine's daemon read carry them (usageTableVerdict); nil is no
+	// verdict, never "ineligible". The Status cell reads them (§113).
+	verdict      *selectacct.NewSessionVerdict
+	resetChoice  *selectacct.ResetChoice
 	revokedSince time.Time
 	// revokedKind is the server's death kind: "revoked" or
 	// "org_oauth_disallowed".
@@ -3445,8 +3453,8 @@ func displayUsageRowsGrid(out io.Writer, rows []srUsageRow, numbered, perGroupNu
 				fmt.Fprintln(out)
 			}
 			groupLabel := group
-			if usageGridRowsHaveValue(rows[i:end], "Tier") {
-				groupLabel += " · spend order: " + proxy.ClaudeCostOrder
+			if usesUsageTable(row) {
+				groupLabel = usageTableTitle(rows[i:end])
 			}
 			printUsageGridGroup(out, columns, groupLabel, colored)
 			printUsageGridLine(out, columns, func(col usageGridColumn) usageGridCell {
@@ -3483,8 +3491,9 @@ func displayUsageRowsGrid(out io.Writer, rows []srUsageRow, numbered, perGroupNu
 					style(colored, ansiDim, usageRowErrorHint(row)))
 			case revokedClaudeRow(row):
 				// A revoked row is published with no error, so it needs its
-				// own line: the Use cell can only say the verb, and only
-				// this line names the command (PATCHES §36).
+				// own line: the Status cell can only say "revoked", and only
+				// this line gives the date and names the command (PATCHES
+				// §36, §113).
 				fmt.Fprintf(out, "  %s %s: %s%s\n",
 					style(colored, ansiBold+ansiWhite, displayUsageAccountName(row)),
 					style(colored, ansiDim, "["+string(usageProvider(row))+"]"),
@@ -3722,8 +3731,15 @@ func usageRowProviderFailure(row srUsageRow) bool {
 	}
 }
 
+// printUsageGridGroup prints a group's title as wide as its table, or wider
+// when the title needs it and the terminal has room: a Claude or Codex title
+// carries the group's plan (PATCHES §113), which a narrow table must not cut.
 func printUsageGridGroup(out io.Writer, columns []usageGridColumn, label string, colored bool) {
-	fmt.Fprintln(out, style(colored, ansiBold+ansiDim, fitCell(label, usageGridWidth(columns))))
+	width := max(usageGridWidth(columns), runewidth.StringWidth(label))
+	if termWidth := terminalColumns(out); termWidth > 0 {
+		width = min(width, max(termWidth, usageGridWidth(columns)))
+	}
+	fmt.Fprintln(out, style(colored, ansiBold+ansiDim, fitCell(label, width)))
 }
 
 func usageGridColumns(out io.Writer, numbered bool, row srUsageRow) []usageGridColumn {
@@ -3737,41 +3753,19 @@ func usageGridColumnsForRows(out io.Writer, numbered bool, rows []srUsageRow) []
 	row := rows[0]
 	provider := usageProvider(row)
 	termWidth := terminalColumns(out)
-	if provider == accounts.ProviderClaude {
-		return claudeUsageGridColumns(rows, numbered, termWidth)
-	}
-	if provider == accounts.ProviderCodex {
-		columns := []usageGridColumn{}
-		if numbered {
-			columns = append(columns, usageGridColumn{Key: "#", Title: "#", Width: 3})
-		}
-		for _, column := range []usageGridColumn{
-			{Key: "Account", Title: "Account", Width: 48},
-			{Key: "Plan", Title: "Plan", Width: 16},
-			{Key: "State", Title: "State", Width: 0},
-			{Key: "Pick", Title: "Use", Width: 34},
-			{Key: "5h", Title: "5h", Width: 12},
-			{Key: "7d", Title: "7d", Width: 12},
-			{Key: "Reset", Title: "1x reset", Width: 8},
-		} {
-			column.Width = usageGridDesiredWidth(rows, column.Key, column.Title, column.Width)
-			columns = append(columns, column)
-		}
-		shrinkUsageGridColumnsToFit(columns, termWidth, []string{"Account", "Pick", "Plan", "Reset"})
-		return columns
+	if usesUsageTable(row) {
+		return usageTableColumns(rows, numbered, termWidth)
 	}
 	accountWidth := 22
 	planWidth := 8
 	stateWidth := 10
 	pickWidth := 22
-	windowWidth := 9
 	creditsWidth := 7
 	if termWidth < 100 {
 		accountWidth = 20
 		planWidth = 6
 		stateWidth = 14
 		pickWidth = 16
-		windowWidth = 7
 	}
 
 	columns := []usageGridColumn{}
@@ -3860,15 +3854,6 @@ func usageGridColumnsForRows(out io.Writer, numbered bool, rows []srUsageRow) []
 		if usageGridRowsHaveValue(rows, "Credits") {
 			columns = appendUsageGridColumnIfFits(columns, usageGridColumn{Key: "Credits", Title: "$", Width: creditsWidth}, termWidth)
 		}
-	} else {
-		columns = append(columns,
-			usageGridColumn{Key: "5h", Title: "5h", Width: windowWidth},
-			usageGridColumn{Key: "7d", Title: "7d", Width: windowWidth},
-		)
-		columns = appendUsageGridColumnIfFits(columns, usageGridColumn{Key: "Reset", Title: "1x reset", Width: 8}, termWidth)
-		// Codex's credits payload is a provider credit count, not a dollar
-		// amount. Keep it out of the quota table so values such as 62500 are
-		// not presented as "$62500". Use `sr usage` for spend data.
 	}
 
 	extra := termWidth - usageGridWidth(columns)
@@ -3880,107 +3865,8 @@ func usageGridColumnsForRows(out io.Writer, numbered bool, rows []srUsageRow) []
 	extra = widenUsageGridColumnForRows(columns, rows, "Pick", extra, 34)
 	extra = widenUsageGridColumnForRows(columns, rows, "Session", extra, 12)
 	extra = widenUsageGridColumnForRows(columns, rows, "Weekly", extra, 12)
-	extra = widenUsageGridColumnForRows(columns, rows, "Fable wk", extra, 12)
 	extra = widenUsageGridColumnForRows(columns, rows, "State", extra, 20)
-	extra = widenUsageGridColumnForRows(columns, rows, "Opus wk", extra, 12)
-	extra = widenUsageGridColumnForRows(columns, rows, "Sonnet wk", extra, 12)
-	extra = widenUsageGridColumnForRows(columns, rows, "Extra", extra, 12)
 	_ = widenUsageGridColumn(columns, "7d", extra, 12)
-	return columns
-}
-
-func claudeUsageGridColumns(rows []srUsageRow, numbered bool, termWidth int) []usageGridColumn {
-	columns := make([]usageGridColumn, 0, 11)
-	if numbered {
-		columns = append(columns, usageGridColumn{Key: "#", Title: "#", Width: 3})
-	}
-	for _, column := range []usageGridColumn{
-		{Key: "Account", Title: "Account", Width: usageGridDesiredWidth(rows, "Account", "Account", 48)},
-		{Key: "State", Title: "State", Width: usageGridDesiredWidth(rows, "State", "State", 0)},
-		{Key: "Pick", Title: "Use", Width: usageGridDesiredWidth(rows, "Pick", "Use", 30)},
-		{Key: "5h", Title: "5h", Width: usageGridDesiredWidth(rows, "5h", "5h", 12)},
-		{Key: "7d", Title: "7d", Width: usageGridDesiredWidth(rows, "7d", "7d", 12)},
-	} {
-		columns = append(columns, column)
-	}
-	if usageGridRowsHaveValue(rows, "Tier") {
-		columns = append(columns, usageGridColumn{Key: "Tier", Title: "Tier", Width: usageGridDesiredWidth(rows, "Tier", "Tier", 18)})
-	}
-	if usageGridRowsHaveValue(rows, "Detail") {
-		columns = append(columns, usageGridColumn{Key: "Detail", Title: "Detail", Width: usageGridDesiredWidth(rows, "Detail", "Detail", 28)})
-	}
-	// State is intentionally absent from the shrink list. Its values are short
-	// semantic labels, and truncating "active, cooked" to "ac..." loses the
-	// reason a row needs attention. Account, Use, Tier, and Detail can yield
-	// compact cells when a narrow terminal leaves less room.
-	shrinkUsageGridColumnsToFit(columns, termWidth, []string{"Account", "Pick", "Detail", "Tier"})
-	for _, candidate := range []usageGridColumn{
-		{Key: "Fable wk", Title: "Fable wk"},
-		{Key: "Opus wk", Title: "Opus wk"},
-		{Key: "Sonnet wk", Title: "Sonnet wk"},
-		{Key: "Extra", Title: "Extra usage"},
-		{Key: "ExtraAutoReload", Title: "Auto-reload"},
-	} {
-		if !usageGridRowsHaveValue(rows, candidate.Key) {
-			continue
-		}
-		capWidth := 12
-		switch candidate.Key {
-		case "Extra":
-			// "off · spend limit reached" is the widest cell Anthropic's
-			// known reasons produce; dollar cells such as "$21.99/$50.00"
-			// are narrower.
-			capWidth = runewidth.StringWidth("off · spend limit reached")
-		case "ExtraAutoReload":
-			capWidth = 11
-		}
-		candidate.Width = usageGridDesiredWidth(rows, candidate.Key, candidate.Title, capWidth)
-		columns = appendUsageGridColumnIfFits(columns, candidate, termWidth)
-	}
-	// Reserve Detail's space before optional windows, but print it last.
-	for i, column := range columns {
-		if column.Key == "Detail" {
-			copy(columns[i:], columns[i+1:])
-			columns[len(columns)-1] = column
-			break
-		}
-	}
-	return insertClaudeResetColumn(rows, columns, termWidth)
-}
-
-// insertClaudeResetColumn places the saved usage-limit reset (PATCHES §46)
-// after the weekly meters and before paid usage and the Detail column --
-// the same title and cell as Codex's -- once every other column has been
-// fitted: on a narrow terminal it gives way first, dated ("1 left 10/22"),
-// then undated ("1 left"), never pushing out Extra usage, Auto-reload or
-// Detail. Upstream folded the "$" (ExtraSpend) cell into Extra (#529) and
-// prints Detail last, so those are the columns it goes before.
-func insertClaudeResetColumn(rows []srUsageRow, columns []usageGridColumn, termWidth int) []usageGridColumn {
-	if !usageGridRowsHaveValue(rows, "Reset") {
-		return columns
-	}
-	at := len(columns)
-	for i, column := range columns {
-		switch column.Key {
-		case "Extra", "ExtraAutoReload", "Detail":
-			if i < at {
-				at = i
-			}
-		}
-	}
-	for _, candidate := range []usageGridColumn{
-		// "1 left 10/22" is the widest cell.
-		{Key: "Reset", Title: "1x reset", Width: usageGridDesiredWidth(rows, "Reset", "1x reset", 12)},
-		{Key: "ResetShort", Title: "1x reset", Width: usageGridDesiredWidth(rows, "ResetShort", "1x reset", 8)},
-	} {
-		next := make([]usageGridColumn, 0, len(columns)+1)
-		next = append(next, columns[:at]...)
-		next = append(next, candidate)
-		next = append(next, columns[at:]...)
-		if termWidth <= 0 || usageGridWidth(next) <= termWidth {
-			return next
-		}
-	}
 	return columns
 }
 
@@ -4037,30 +3923,35 @@ func widenUsageGridColumnForRows(columns []usageGridColumn, rows []srUsageRow, k
 
 func usageGridValues(row srUsageRow, rowIndex string) map[string]usageGridCell {
 	return map[string]usageGridCell{
-		"#":               {Text: rowIndex, Style: ansiDim},
-		"Account":         {Text: displayUsageAccountName(row), Style: ansiBold + ansiWhite},
-		"Plan":            {Text: usageGridPlan(row), Style: ansiDim},
-		"Login":           {Text: row.accountIdentity, Style: ansiDim},
-		"State":           {Text: usageGridState(row), Style: usageGridStateColor(row)},
-		"Key ID":          {Text: row.keyFingerprint, Style: ansiDim},
-		"Sessions":        {Text: usageGridSessions(row), Style: ansiDim},
-		"Models":          {Text: usageGridModels(row), Style: ansiDim},
-		"Endpoints":       {Text: strings.Join(proxy.ProviderEndpoints(row.provider), " "), Style: ansiDim},
-		"Quota":           {Text: usageGridProviderQuota(row), Style: ansiDim},
-		"Pick":            {Text: compactPickReason(row), Style: usageGridPickColor(row)},
-		"5h":              usageGridProviderShortWindowCell(row),
-		"7d":              usageGridProviderLongWindowCell(row),
-		"Reset":           usageGridResetCell(row),
-		"ResetShort":      usageGridResetCellUndated(row),
-		"Credits":         usageGridCreditsCell(row),
-		"Detail":          usageGridClaudeDetailCell(row),
-		"Session":         usageGridWindowCell(row.windows, isClaudeSessionWindow),
-		"Weekly":          usageGridWindowCell(row.windows, isClaudeWeeklyWindow),
-		"Fable wk":        usageGridWindowCell(row.windows, isClaudeOAuthAppsWeeklyWindow),
-		"Opus wk":         usageGridWindowCell(row.windows, isClaudeOpusWeeklyWindow),
-		"Sonnet wk":       usageGridWindowCell(row.windows, isClaudeSonnetWeeklyWindow),
+		"#":          {Text: rowIndex, Style: ansiDim},
+		"Account":    {Text: displayUsageAccountName(row), Style: ansiBold + ansiWhite},
+		"Plan":       {Text: usagePlanLabel(row), Style: ansiDim},
+		"Login":      {Text: row.accountIdentity, Style: ansiDim},
+		"State":      {Text: usageGridState(row), Style: usageGridStateColor(row)},
+		"Key ID":     {Text: row.keyFingerprint, Style: ansiDim},
+		"Sessions":   {Text: usageGridSessions(row), Style: ansiDim},
+		"Models":     {Text: usageGridModels(row), Style: ansiDim},
+		"Endpoints":  {Text: strings.Join(proxy.ProviderEndpoints(row.provider), " "), Style: ansiDim},
+		"Quota":      {Text: usageGridProviderQuota(row), Style: ansiDim},
+		"Pick":       {Text: compactPickReason(row), Style: usageGridPickColor(row)},
+		"5h":         usageGridProviderShortWindowCell(row),
+		"7d":         usageGridProviderLongWindowCell(row),
+		"Reset":      usageGridResetCell(row),
+		"ResetShort": usageGridResetCellUndated(row),
+		"Credits":    usageGridCreditsCell(row),
+		"Detail":     usageGridClaudeDetailCell(row),
+		"Session":    usageGridWindowCell(row.windows, isClaudeSessionWindow),
+		"Weekly":     usageGridWindowCell(row.windows, isClaudeWeeklyWindow),
+		// The Claude and Codex table's cells (sr_status_table.go, PATCHES §113).
+		"Week":            usageTablePercentCell(row.windows, accountWideWindow(isLongQuotaWindow)),
+		"Fable":           usageTableMeterCell(row, isClaudeOAuthAppsWeeklyWindow),
+		"Opus":            usageTableMeterCell(row, isClaudeOpusWeeklyWindow),
+		"Sonnet":          usageTableMeterCell(row, isClaudeSonnetWeeklyWindow),
+		"Short":           usageTablePercentCell(row.windows, accountWideWindow(isShortQuotaWindow)),
+		"Rolls":           usageTableRollsCell(row),
+		"Status":          usageTableStatusCell(row),
+		"Spend":           usageTableSpendCell(row),
 		"Extra":           usageGridClaudeExtraCell(row),
-		"Tier":            usageGridClaudeTierCell(row),
 		"Credit":          usageGridClaudeCreditCell(row),
 		"ExtraAutoReload": usageGridClaudeExtraAutoReloadCell(row),
 		"AG Gemini 5h": usageGridWindowCell(row.windows, func(window accounts.UsageWindow) bool {
@@ -4116,17 +4007,11 @@ func revokedLabel(row srUsageRow) string {
 	return "revoked"
 }
 
-// usageGridClaudeDetailCell keeps long Claude-only notes out of the core
-// routing columns. The table gives this cell the final compact column, so
-// credits and revoked credentials remain readable without widening Use or
-// truncating State.
+// usageGridClaudeDetailCell is a Claude API key's credit grant, in the
+// table's last column: "$187.20/$200 exp 10-24". A revoked login is named in
+// Status, and the line under the table gives its date and repair (PATCHES
+// §113: one fact, one place).
 func usageGridClaudeDetailCell(row srUsageRow) usageGridCell {
-	if !row.revokedSince.IsZero() {
-		return usageGridCell{
-			Text:  revokedLabel(row) + " " + row.revokedSince.UTC().Format("01-02 15:04Z"),
-			Style: ansiRed,
-		}
-	}
 	credit := row.credit
 	if credit == nil {
 		return usageGridCell{}
@@ -4140,30 +4025,6 @@ func usageGridClaudeDetailCell(row srUsageRow) usageGridCell {
 		style = ansiYellow
 	}
 	return usageGridCell{Text: text, Style: style}
-}
-
-// usageGridClaudeTierCell shows the server's Claude cost tier: "1 plan",
-// "2 api credits", "3 extra usage", and for a key whose credit balance is
-// spent, when one request will probe it again.
-func usageGridClaudeTierCell(row srUsageRow) usageGridCell {
-	if row.costTier == "" {
-		return usageGridCell{}
-	}
-	text := strings.ReplaceAll(row.costTier, "-", " ")
-	if row.costTierRank > 0 {
-		text = strconv.Itoa(row.costTierRank) + " " + text
-	} else if row.credit != nil && row.credit.Promoted {
-		text = "0 " + text + " (deadline)"
-	}
-	if !row.creditsExhaustedUntil.IsZero() {
-		wait := time.Until(row.creditsExhaustedUntil)
-		if wait < 0 {
-			wait = 0
-		}
-		text += ", spent, probe in " + formatDuration(int64(wait.Seconds()))
-		return usageGridCell{Text: text, Style: ansiYellow}
-	}
-	return usageGridCell{Text: text, Style: ansiDim}
 }
 
 // claudeExtraUsageForRow finds the account's paid-usage metadata, whether the
@@ -4365,7 +4226,8 @@ func usageGridResetCellUndated(row srUsageRow) usageGridCell {
 
 // resetFromClaimCell marks a reset cell read from a block the daemon knows
 // from the account's last landed claim, not from a reading: "1 Fable 3/9^",
-// "used^" (PATCHES §102). No automatic claim goes by such a block.
+// "0^" when the claim used the last one (PATCHES §102). No automatic claim
+// goes by such a block.
 func resetFromClaimCell(row srUsageRow, cell usageGridCell) usageGridCell {
 	if row.resetsFromClaim && cell.Text != "" {
 		cell.Text += "^"
@@ -4376,13 +4238,14 @@ func resetFromClaimCell(row srUsageRow, cell usageGridCell) usageGridCell {
 // usageGridClaudeResetCell reads a Claude account's saved usage-limit reset
 // (complimentary_reset with Source "cedar_ember", PATCHES §46): "1 left" (with
 // its use-by date when dated), "1 left !elig" (held, but Anthropic calls the
-// account ineligible), "used", "expired", "none" (no grant), "not elig"
-// (another ineligible_reason), "n/a" (a token that cannot read it), and "?"
-// when nothing was read -- an old daemon, a failed read, Anthropic's own
-// "unavailable", or a usage answer without the block. "?" is never "none".
-// Resets that clear only the Fable limit are named as such (PATCHES §64):
-// "2 Fable 3/9" when every reset left is one, "1 +1F 12/10" (one reset that
-// clears the week, one Fable reset) when both kinds are left.
+// account ineligible), "not elig" (another ineligible_reason), "n/a" (a
+// token that cannot read it), and "?" when nothing was read -- an old daemon,
+// a failed read, Anthropic's own "unavailable", or a usage answer without the
+// block. An account with none left -- used, expired, or never granted --
+// prints nothing (PATCHES §113), so "?" is never "none". Resets that clear
+// only the Fable limit are named as such (PATCHES §64): "2 Fable 3/9" when
+// every reset left is one, "1 +1F 12/10" (one reset that clears the week, one
+// Fable reset) when both kinds are left.
 func usageGridClaudeResetCell(row srUsageRow, dated bool) usageGridCell {
 	if row.authMode != accounts.AuthModeOAuth {
 		return usageGridCell{}
@@ -4426,16 +4289,23 @@ func usageGridClaudeResetCell(row srUsageRow, dated bool) usageGridCell {
 		}
 		return usageGridCell{Text: text, Style: ansiGreen}
 	}
-	if info.Status == "expired" {
-		return usageGridCell{Text: "expired", Style: ansiDim}
-	}
-	if info.Total != nil && *info.Total > 0 {
-		return usageGridCell{Text: "used", Style: ansiYellow}
+	if info.Status == "expired" || (info.Total != nil && *info.Total > 0) {
+		return noResetsLeftCell(row)
 	}
 	if !eligible && info.IneligibleReason != "" && info.IneligibleReason != "no_grant" {
 		return usageGridCell{Text: "not elig", Style: ansiDim}
 	}
-	return usageGridCell{Text: "none", Style: ansiDim}
+	return noResetsLeftCell(row)
+}
+
+// noResetsLeftCell is the reset cell of an account with none left: blank,
+// or "0^" when the account's last landed claim used the last one (PATCHES
+// §102, §113).
+func noResetsLeftCell(row srUsageRow) usageGridCell {
+	if row.resetsFromClaim {
+		return usageGridCell{Text: "0", Style: ansiYellow}
+	}
+	return usageGridCell{}
 }
 
 func usageGridCodexResetCell(row srUsageRow) usageGridCell {
@@ -4458,13 +4328,13 @@ func usageGridCodexResetCell(row srUsageRow) usageGridCell {
 			}
 			return usageGridCell{Text: text, Style: ansiGreen}
 		}
-		return usageGridCell{Text: "used", Style: ansiYellow}
+		return noResetsLeftCell(row)
 	}
 	if info.Available {
 		return usageGridCell{Text: "avail", Style: ansiGreen}
 	}
 	if info.Consumed {
-		return usageGridCell{Text: "used", Style: ansiYellow}
+		return noResetsLeftCell(row)
 	}
 	if strings.TrimSpace(info.Status) != "" {
 		return usageGridCell{Text: compactResetStatus(info.Status), Style: ansiDim}
@@ -4501,11 +4371,18 @@ type usageGridColumn struct {
 	Key   string
 	Title string
 	Width int
+	// Lead is a percent column's width for the percent (PATCHES §113): the
+	// title and each cell's Text stand right-aligned in it, and a cell's
+	// Note follows. 0 is a left-aligned column.
+	Lead int
 }
 
 type usageGridCell struct {
 	Text  string
 	Style string
+	// Note follows Text in a percent column: a meter's own roll time,
+	// "(2h25m)".
+	Note string
 }
 
 func usageGridWidth(columns []usageGridColumn) int {
@@ -4551,13 +4428,28 @@ func printUsageGridLine(out io.Writer, columns []usageGridColumn, value func(usa
 			fmt.Fprint(out, style(colored, rowStyle, "  "))
 		}
 		cell := value(col)
-		text := fitCell(cell.Text, col.Width)
+		text := usageGridCellText(cell, col)
 		if cell.Style != "" || rowStyle != "" {
 			text = style(colored, rowStyle+cell.Style, text)
 		}
 		fmt.Fprint(out, text)
 	}
 	fmt.Fprintln(out)
+}
+
+// usageGridCellText is a cell fitted to its column: left-aligned, or in a
+// percent column its Text right-aligned in the column's Lead and its Note
+// after it.
+func usageGridCellText(cell usageGridCell, col usageGridColumn) string {
+	value := cell.Text
+	if cell.Note != "" {
+		value += " " + cell.Note
+	}
+	if col.Lead <= 0 {
+		return fitCell(value, col.Width)
+	}
+	indent := min(col.Width, max(0, col.Lead-runewidth.StringWidth(cell.Text)))
+	return strings.Repeat(" ", indent) + fitCell(value, col.Width-indent)
 }
 
 func usageGridRowStyle(rowIndex int) string {
