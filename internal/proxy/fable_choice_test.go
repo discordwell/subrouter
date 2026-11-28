@@ -91,3 +91,149 @@ func TestInsideTheExpiryWindowAFableHolderIsChosenWhateverItsWeek(t *testing.T) 
 	wantChosen(t, "inside its window", got, selectacct.ResetChoiceFable, "fabled")
 	wantWords(t, "inside its window", got.chosen["fabled"].Why, "is inside its expiry window")
 }
+
+func setFableChoicesForTest(t *testing.T, n int) {
+	t.Helper()
+	prev := FableChoices()
+	SetFableChoices(n)
+	t.Cleanup(func() { SetFableChoices(prev) })
+}
+
+// fableHolders are three accounts whose next reset is a Fable reset, each
+// with 60% of its week and 30% of its Fable meter left, rolling in 150, 100
+// and 60 hours, among three others, all burning their Fable meters at rate:
+// at 1.1 each reaches its Fable limit in 7.6 hours, where a claim adds 0.93,
+// 0.60 and 0.34 of a week.
+func fableHolders(rate float64, change func(*choiceAccount)) []choiceAccount {
+	var out []choiceAccount
+	for _, hours := range []int{150, 100, 60} {
+		a := choiceAccount{id: fmt.Sprintf("f%d", hours), kind: accounts.ResetKindClaudeFable, week: 0.6, fable: 0.3,
+			toRoll: time.Duration(hours) * time.Hour, expires: 100 * burnDay, fableBurn: rate}
+		if change != nil {
+			change(&a)
+		}
+		out = append(out, a)
+	}
+	for i := range 3 {
+		out = append(out, choiceAccount{id: fmt.Sprintf("other%d", i), week: 0.5, fable: 0.5, toRoll: 100 * time.Hour, fableBurn: rate})
+	}
+	return out
+}
+
+// passesF150 puts f100's roll 200 hours away, so a claim at its wall adds
+// more than f150's.
+func passesF150(a *choiceAccount) {
+	if a.id == "f100" {
+		a.toRoll = 200 * time.Hour
+	}
+}
+
+// 7. Of three Fable holders that qualify, the default chooses one, the one
+// whose claim adds the most, and the other two say the cap left them out. At
+// 2 two are chosen, in order; at 0 none; at 64 all three, as before §112.
+func TestAtMostOneAccountIsChosenForItsFableMeterByDefault(t *testing.T) {
+	got := choose(choiceNow, resetCodexHold{}, fableHolders(1.1, nil)...)
+	wantChosen(t, "the default", got, selectacct.ResetChoiceFable, "f150")
+	wantWords(t, "the default", got.chosen["f150"].Why, "a claim there adds 0.93 of a week")
+	for _, id := range []string{"f100", "f60"} {
+		wantWords(t, "the default", got.why[id], "this daemon chooses at most 1 of its accounts for the Fable meter", "(SUBROUTER_FABLE_CHOICES=1)")
+	}
+
+	setFableChoicesForTest(t, 2)
+	got = choose(choiceNow, resetCodexHold{}, fableHolders(1.1, nil)...)
+	wantChosen(t, "at 2", got, selectacct.ResetChoiceFable, "f150", "f100")
+	wantWords(t, "at 2", got.why["f60"], "at most 2 of its accounts", "(SUBROUTER_FABLE_CHOICES=2)")
+
+	setFableChoicesForTest(t, 0)
+	got = choose(choiceNow, resetCodexHold{}, fableHolders(1.1, nil)...)
+	wantChosen(t, "at 0", got, selectacct.ResetChoiceFable)
+	for _, id := range []string{"f150", "f100", "f60"} {
+		wantWords(t, "at 0", got.why[id], "this daemon chooses no account for the Fable meter outside the expiry window (SUBROUTER_FABLE_CHOICES=0)")
+	}
+
+	setFableChoicesForTest(t, 64)
+	wantChosen(t, "at 64", choose(choiceNow, resetCodexHold{}, fableHolders(1.1, nil)...), selectacct.ResetChoiceFable, "f150", "f100", "f60")
+}
+
+// 8. The account chosen for its Fable meter keeps its choice on a later pass
+// when another's claim comes to add more, as a Codex account does; once it
+// stops qualifying, the next pass chooses the one that adds the most.
+func TestTheAccountChosenForItsFableMeterKeepsItUntilItStopsQualifying(t *testing.T) {
+	p := &gapPasses{}
+	wantChosen(t, "first", p.pass(choiceNow, nil, fableHolders(1.1, nil)...), selectacct.ResetChoiceFable, "f150")
+	wantChosen(t, "calibration: chosen afresh, f100 adds the most",
+		(&gapPasses{}).pass(choiceNow.Add(minutes(5)), nil, fableHolders(1.1, passesF150)...), selectacct.ResetChoiceFable, "f100")
+
+	for _, later := range []time.Duration{minutes(5), 6 * time.Hour} {
+		kept := p.pass(choiceNow.Add(later), nil, fableHolders(1.1, passesF150)...)
+		wantChosen(t, "f100 passes it "+later.String()+" on", kept, selectacct.ResetChoiceFable, "f150")
+		wantWords(t, "the one passed", kept.why["f100"], "an account already chosen, or one whose claim adds more, comes first")
+	}
+
+	stopped := p.pass(choiceNow.Add(7*time.Hour), nil, fableHolders(1.1, func(a *choiceAccount) {
+		passesF150(a)
+		if a.id == "f150" {
+			a.week = 0.2
+		}
+	})...)
+	wantChosen(t, "f150 stops qualifying", stopped, selectacct.ResetChoiceFable, "f100")
+	wantWords(t, "f150 stops qualifying", stopped.why["f150"], "its week would run out before its Fable meter")
+}
+
+// The place a Fable choice keeps through a gap in the pool's need (§96) is
+// the one place the cap allows: back 20 minutes into the gap it is chosen
+// again, and f100, whose claim now adds more, is not chosen beside it.
+func TestAFableChoiceBackFromAGapInNeedTakesTheOnePlace(t *testing.T) {
+	p := &gapPasses{}
+	wantChosen(t, "before the gap", p.pass(choiceNow, nil, fableHolders(1.1, nil)...), selectacct.ResetChoiceFable, "f150")
+	gap := p.pass(choiceNow.Add(minutes(5)), nil, fableHolders(0.5, nil)...)
+	wantChosen(t, "during the gap", gap, selectacct.ResetChoiceFable)
+	wantWords(t, "during the gap", gap.why["f150"], "the pool does not need its saved resets on the Claude Fable", "it keeps its place until")
+
+	back := p.pass(choiceNow.Add(minutes(25)), nil, fableHolders(1.1, passesF150)...)
+	wantChosen(t, "back 20 minutes into the gap", back, selectacct.ResetChoiceFable, "f150")
+	wantWords(t, "back in its place", back.chosen["f150"].Why, "it keeps the place it had before the pool's need paused")
+	wantWords(t, "the one worth more", back.why["f100"], "(SUBROUTER_FABLE_CHOICES=1)")
+}
+
+// 9. With no account chosen for Fable, a week holder and a Codex account are
+// chosen as they are with the default: the cap counts Fable choices only.
+func TestWeekAndCodexChoicesAreTheSameWithNoFableChoices(t *testing.T) {
+	week := append([]choiceAccount{{id: "held", kind: accounts.ResetKindClaudeWeek, week: 0.3, fable: 0.8, toRoll: 100 * time.Hour,
+		expires: 17 * burnDay, weekBurn: 1.2}}, spares(1.2, 3)...)
+	pool := append(append(week, codexHolders(nil)...), fableHolders(1.1, nil)...)
+	before := choose(choiceNow, resetCodexHold{}, pool...)
+	wantChosen(t, "calibration: the default", before, selectacct.ResetChoiceFable, "f150")
+
+	setFableChoicesForTest(t, 0)
+	got := choose(choiceNow, resetCodexHold{}, pool...)
+	wantChosen(t, "at 0", got, selectacct.ResetChoiceFable)
+	wantChosen(t, "at 0", got, selectacct.ResetChoiceWeek, "held")
+	wantChosen(t, "at 0", got, selectacct.ResetChoiceCodexWeek, "c150")
+	for _, id := range []string{"held", "c150"} {
+		if got.chosen[id] != before.chosen[id] {
+			t.Fatalf("%s at 0 is %+v, with the default %+v", id, got.chosen[id], before.chosen[id])
+		}
+	}
+	if got.hold != before.hold {
+		t.Fatalf("the Codex hold at 0 is %+v, with the default %+v", got.hold, before.hold)
+	}
+}
+
+// A Fable holder inside its expiry window is chosen whatever the cap and does
+// not count against it: with f60's reset ending in 20 hours, f60 is chosen
+// first and f150 takes the one place; at 0, f60 alone is chosen.
+func TestAFableHolderInsideItsExpiryWindowIsChosenWhateverTheCap(t *testing.T) {
+	soon := func(a *choiceAccount) {
+		if a.id == "f60" {
+			a.expires = 20 * time.Hour
+		}
+	}
+	got := choose(choiceNow, resetCodexHold{}, fableHolders(1.1, soon)...)
+	wantChosen(t, "the default", got, selectacct.ResetChoiceFable, "f60", "f150")
+	wantWords(t, "the default", got.chosen["f60"].Why, "is inside its expiry window")
+	wantWords(t, "the default", got.why["f100"], "(SUBROUTER_FABLE_CHOICES=1)")
+
+	setFableChoicesForTest(t, 0)
+	wantChosen(t, "at 0", choose(choiceNow, resetCodexHold{}, fableHolders(1.1, soon)...), selectacct.ResetChoiceFable, "f60")
+}

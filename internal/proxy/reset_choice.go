@@ -40,6 +40,29 @@ func SetResetLoading(on bool) { resetLoadingOn.Store(on) }
 // honours a published choice.
 func ResetLoading() bool { return resetLoadingOn.Load() }
 
+// DefaultFableChoices is how many of its accounts a daemon chooses for their
+// Fable meter outside the expiry window when SUBROUTER_FABLE_CHOICES is unset
+// (PATCHES §112). Owner, 2026-11-28: "I think we need to be less aggressive
+// about choosing things for Fable, maybe if it's causing us to, because we
+// have several months to use that. Fable could be costing us in the meantime.
+// We can choose one or two for Fable I guess but I don't know."
+const DefaultFableChoices = 1
+
+var fableChoices atomic.Pointer[int]
+
+// SetFableChoices sets SUBROUTER_FABLE_CHOICES for the process: at most n of
+// the daemon's accounts are chosen for their Fable meter outside the expiry
+// window, and 0 chooses none there.
+func SetFableChoices(n int) { fableChoices.Store(&n) }
+
+// FableChoices is that cap, DefaultFableChoices when serve did not set it.
+func FableChoices() int {
+	if n := fableChoices.Load(); n != nil {
+		return *n
+	}
+	return DefaultFableChoices
+}
+
 // resetPeerRefreshAge is how old a peer's last usage body may be before the
 // background pass reads it again (part I): the pool the choice and §94's
 // decision read must not be one daemon's accounts alone.
@@ -114,6 +137,10 @@ type resetWeighing struct {
 	// (chooseAcrossGaps).
 	waiting bool
 	place   int
+	// incumbent is a qualifier chosen for the same meter at the last pass, or
+	// back in its place from such a gap: under the cap on Fable choices it
+	// keeps its choice ahead of any other (§112).
+	incumbent bool
 }
 
 const resetUnknownToRoll = time.Duration(-1 << 62)
@@ -277,12 +304,14 @@ type resetChoosing struct {
 }
 
 // chooseResets is which of the weighed accounts this daemon chooses, and in
-// what order (PATCHES §95.1). Every Claude account that qualifies is chosen,
-// per meter. Of the Codex accounts that qualify one is chosen at a time, the
-// one whose claim at its wall is worth the most, and it stands for as long as
-// it qualifies, whatever another is worth: "pick one account, burn it to the
-// ground, use its reset, then pick a new account". Every Codex holder inside
-// its expiry window is chosen too.
+// what order (PATCHES §95.1). Every Claude week holder that qualifies is
+// chosen. Of the accounts that qualify for the Fable meter outside their
+// expiry window at most FableChoices are chosen (§112): the incumbents first,
+// then by the order below. Of the Codex accounts that qualify one is chosen
+// at a time, the one whose claim at its wall is worth the most, and it stands
+// for as long as it qualifies, whatever another is worth: "pick one account,
+// burn it to the ground, use its reset, then pick a new account". Every Codex
+// and Fable holder inside its expiry window is chosen too, beyond those.
 // Within a meter, the order is the holders inside their expiry window,
 // soonest expiry first, then the rest by the value of a claim at their wall,
 // highest first, and last the holders whose reset is likely to expire unused;
@@ -291,7 +320,7 @@ type resetChoosing struct {
 func chooseResets(weighed []resetWeighing, hold resetCodexHold, now time.Time) resetChoosing {
 	out := resetChoosing{choices: map[string]selectacct.ResetChoice{}, notChosen: map[string]string{}}
 	byMeter := map[selectacct.ResetChoiceMeter][]resetWeighing{}
-	var codex []resetWeighing
+	var codex, fable []resetWeighing
 	holdWaits := false
 	for _, w := range weighed {
 		switch {
@@ -300,9 +329,36 @@ func chooseResets(weighed []resetWeighing, hold resetCodexHold, now time.Time) r
 			holdWaits = holdWaits || (w.waiting && w.candidate.key == hold.key)
 		case w.meter == selectacct.ResetChoiceCodexWeek:
 			codex = append(codex, w)
+		case w.meter == selectacct.ResetChoiceFable && !w.window:
+			fable = append(fable, w)
 		default:
 			byMeter[w.meter] = append(byMeter[w.meter], w)
 		}
+	}
+	// An incumbent keeps its choice while it qualifies, even when another
+	// would add more, as a Codex account does; a vacancy goes to the claim
+	// worth the most.
+	slices.SortFunc(fable, func(a, b resetWeighing) int {
+		if a.incumbent != b.incumbent {
+			if a.incumbent {
+				return -1
+			}
+			return 1
+		}
+		return compareChosen(a, b)
+	})
+	limit := FableChoices()
+	capped := "this daemon chooses no account for the Fable meter outside the expiry window (SUBROUTER_FABLE_CHOICES=0)"
+	if limit > 0 {
+		capped = fmt.Sprintf("this daemon chooses at most %d of its accounts for the Fable meter outside the expiry window (SUBROUTER_FABLE_CHOICES=%d), and an account already chosen, or one whose claim adds more, comes first",
+			limit, limit)
+	}
+	for i, w := range fable {
+		if i < limit {
+			byMeter[w.meter] = append(byMeter[w.meter], w)
+			continue
+		}
+		out.notChosen[w.candidate.key] = capped
 	}
 	single, since := codexSingle(codex, hold, holdWaits, now)
 	if single != "" {
@@ -407,8 +463,9 @@ type resetGap struct {
 // while it waits, so nothing publishes or ranks it, and a Codex hold on it
 // stands. When it qualifies again before its time is up it takes its old order
 // back, ahead of any account chosen afresh, until that time. A choice that
-// stops for any other reason is dropped at once. It returns the choice and the
-// gaps to keep.
+// stops for any other reason is dropped at once. A qualifier chosen for the
+// same meter at the last pass, or back in its place, is an incumbent (§112).
+// It returns the choice and the gaps to keep.
 func chooseAcrossGaps(weighed []resetWeighing, before map[string]resetChosen, gaps map[string]resetGap,
 	hold resetCodexHold, now time.Time) (resetChoosing, map[string]resetGap) {
 	kept := map[string]resetGap{}
@@ -418,9 +475,10 @@ func chooseAcrossGaps(weighed []resetWeighing, before map[string]resetChosen, ga
 		gap, open := gaps[key]
 		open = open && now.Sub(gap.since) <= resetChoiceGap
 		was, chosen := before[key]
+		w.incumbent = w.qualifies && chosen && was.choice.Meter == w.meter
 		switch {
 		case w.qualifies && open && gap.chosen.choice.Meter == w.meter:
-			w.place = gap.chosen.choice.Order
+			w.place, w.incumbent = gap.chosen.choice.Order, true
 			w.why += fmt.Sprintf("; it keeps the place it had before the pool's need paused, until %s", rfc3339(gap.since.Add(resetChoiceGap)))
 			kept[key] = gap
 		case w.qualifies || !w.onPool:
