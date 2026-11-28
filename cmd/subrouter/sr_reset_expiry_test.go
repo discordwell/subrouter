@@ -122,7 +122,8 @@ func TestALocalCodexRowTakesItsCreditDatesFromThisMachinesDaemon(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]string{"dated@example.com": "3 left " + soon.Local().Format("1/2"), "moved@example.com": "2 left", "spent@example.com": "used"}
+	// An account with no credit left prints nothing (PATCHES §113).
+	want := map[string]string{"dated@example.com": "3 left " + soon.Local().Format("1/2"), "moved@example.com": "2 left", "spent@example.com": ""}
 	if len(rows) != len(want) {
 		t.Fatalf("calibration: %d rows, want the %d stored accounts", len(rows), len(want))
 	}

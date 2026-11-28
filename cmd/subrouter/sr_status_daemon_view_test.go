@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -318,11 +319,15 @@ func TestStatusInAnEndedSessionShowsTheDaemonsRows(t *testing.T) {
 		}
 	}
 	// The daemon's meters, on the rows they belong to.
-	for prefix, want := range map[string]string{"work ": "60%/3d", "a@example.com ": "80%/2d", "b@example.com ": "70%/2d"} {
+	// The week's percent left, then later its roll, each in its own cell
+	// (PATCHES §113).
+	for prefix, want := range map[string]string{"work ": "60% 3d", "a@example.com ": "80% 2d", "b@example.com ": "70% 2d"} {
 		found := false
 		for _, line := range strings.Split(got, "\n") {
 			if strings.HasPrefix(line, prefix) {
-				found = strings.Contains(line, want)
+				week, roll, _ := strings.Cut(want, " ")
+				fields := strings.Fields(line)
+				found = slices.Index(fields, week) > 0 && slices.Index(fields, roll) > slices.Index(fields, week)
 				break
 			}
 		}
@@ -335,7 +340,7 @@ func TestStatusInAnEndedSessionShowsTheDaemonsRows(t *testing.T) {
 			t.Errorf("status shows %q, so this process read accounts itself:\n%s", unwanted, got)
 		}
 	}
-	if banner := strings.Index(got, "read from its daemon"); banner < 0 || banner > strings.Index(got, "Claude profiles") {
+	if banner := strings.Index(got, "read from its daemon"); banner < 0 || banner > strings.Index(got, "Claude · ") {
 		t.Errorf("the banner is not above the table:\n%s", got)
 	}
 	lines := strings.Split(got, "\n")
@@ -553,11 +558,15 @@ func TestStatusInAnEndedSessionReadsTheLoopbackDaemon(t *testing.T) {
 	if len(requests) != 1 || requests[0] != "GET /_subrouter/usage-status auth=" {
 		t.Fatalf("the daemon saw %v; want one GET of usage-status with no credential", requests)
 	}
-	for prefix, want := range map[string]string{"work ": "60%/3d", "a@example.com ": "80%/2d", "b@example.com ": "70%/2d"} {
+	// The week's percent left, then later its roll, each in its own cell
+	// (PATCHES §113).
+	for prefix, want := range map[string]string{"work ": "60% 3d", "a@example.com ": "80% 2d", "b@example.com ": "70% 2d"} {
 		found := false
 		for _, line := range strings.Split(got, "\n") {
 			if strings.HasPrefix(line, prefix) {
-				found = strings.Contains(line, want)
+				week, roll, _ := strings.Cut(want, " ")
+				fields := strings.Fields(line)
+				found = slices.Index(fields, week) > 0 && slices.Index(fields, roll) > slices.Index(fields, week)
 				break
 			}
 		}

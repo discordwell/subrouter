@@ -101,19 +101,20 @@ func assertSRStatusQuotaTable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	claudeStart := strings.Index(got, "Claude profiles")
+	claudeStart := strings.Index(got, "Claude · ")
 	if claudeStart < 0 {
 		t.Fatalf("missing Claude table:\n%s", got)
 	}
 	for _, section := range []string{got[:claudeStart], got[claudeStart:]} {
 		var header string
 		for _, line := range strings.Split(section, "\n") {
-			if strings.Contains(line, "Account") && strings.Contains(line, "State") {
+			if strings.Contains(line, "Account") && strings.Contains(line, "Week") {
 				header = line
 				break
 			}
 		}
-		if !strings.Contains(header, "5h") || !strings.Contains(header, "7d") {
+		// PATCHES §113: the week and its roll, and the 5h when it was read.
+		if !strings.Contains(header, "5h") || !strings.Contains(header, "Week") || !strings.Contains(header, "Rolls") {
 			t.Fatalf("missing explicit quota columns: %q", header)
 		}
 	}
@@ -123,13 +124,13 @@ func assertSRStatusQuotaTable(t *testing.T) {
 			t.Fatalf("Claude table contains %q:\n%s", unwanted, got)
 		}
 	}
-	if !strings.Contains(claude, "State") || !strings.Contains(claude, "active, cooked") {
-		t.Fatalf("Claude state must remain visible without a terminal:\n%s", claude)
+	if !strings.Contains(claude, "Status") || !strings.Contains(claude, "week out") {
+		t.Fatalf("Claude status must remain visible without a terminal:\n%s", claude)
 	}
 	for _, want := range []string{
 		"primary.subscription.account@example.test", "primary.codex.account@example.test",
-		"active, cooked", "revoked", "100%/4h4m", "0%/5d13h",
-		"$187.20/$200 exp 10-24", "revoked 10-09 01:00Z",
+		"week out", "revoked", "5d13h", "spend order: ", "$12.50/$50.00",
+		"$187.20/$200 exp 10-24", "revoked since 10-09 01:00Z",
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("missing %q:\n%s", want, got)
@@ -150,8 +151,8 @@ func assertSRStatusQuotaTable(t *testing.T) {
 // byte, so machine-readable output can be added without moving a column. The
 // golden is this fork's view (upstream merge 2026-11): the local section, then
 // the server's (unnumbered, as printRemoteAccountSections renders it), the
-// Claude 1x reset column (PATCHES §46), "not routable" instead of upstream's
-// flat "protected < 40%" floor, and the §36 repair hint.
+// Claude and Codex tables of PATCHES §113 (the plan in the title, Week, 5h,
+// Rolls, Resets and one Status cell), and the §36 repair hint.
 func TestSRStatusTextMatchesGolden(t *testing.T) {
 	got, err := runSRStatusAgainstFixture(t, []string{"status"})
 	if err != nil {

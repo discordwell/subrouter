@@ -136,8 +136,9 @@ func TestUsageGridResetCellShowsCount(t *testing.T) {
 	}
 	zero := 0
 	row.complimentaryReset = &accounts.ComplimentaryResetInfo{Known: true, Remaining: &zero}
-	if got := usageGridResetCell(row).Text; got != "used" {
-		t.Fatalf("zero-credit cell = %q, want used", got)
+	// None left prints nothing (PATCHES §113).
+	if got := usageGridResetCell(row).Text; got != "" {
+		t.Fatalf("zero-credit cell = %q, want blank", got)
 	}
 }
 

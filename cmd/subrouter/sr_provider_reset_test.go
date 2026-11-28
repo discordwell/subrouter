@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -20,6 +21,7 @@ import (
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 	"github.com/discordwell/subrouter/internal/proxy"
+	"github.com/discordwell/subrouter/selectacct"
 )
 
 // PATCHES §46: the "1x reset" column for Claude, and `sr claude reset` /
@@ -92,20 +94,17 @@ func assertResetColumnBetweenFableAndExtra(t *testing.T, where, table string) {
 	t.Helper()
 	var header string
 	for _, line := range strings.Split(table, "\n") {
-		if strings.Contains(line, "Fable wk") {
+		if strings.Contains(line, "Fable") && strings.Contains(line, "Account") {
 			header = line
 			break
 		}
 	}
-	fable, reset, extra := strings.Index(header, "Fable wk"), strings.Index(header, "1x reset"), strings.Index(header, "Extra usage")
-	if fable < 0 || reset < 0 || extra < 0 || !(fable < reset && reset < extra) {
-		t.Fatalf("%s: header %q; want Fable wk | 1x reset | Extra usage in that order\n%s", where, header, table)
-	}
-	if between := strings.Fields(header[fable+len("Fable wk") : reset]); len(between) != 0 {
-		t.Fatalf("%s: %q sits between Fable wk and 1x reset", where, between)
-	}
-	if between := strings.Fields(header[reset+len("1x reset") : extra]); len(between) != 0 {
-		t.Fatalf("%s: %q sits between 1x reset and Extra usage", where, between)
+	// PATCHES §113: the saved resets follow the week's roll, and paid usage
+	// follows them (after Status, when a row has one).
+	fields := strings.Fields(header)
+	rolls, resets := slices.Index(fields, "Rolls"), slices.Index(fields, "Resets")
+	if slices.Index(fields, "Fable") < 0 || rolls < 0 || resets != rolls+1 || strings.Index(header, "Extra usage") < strings.Index(header, "Resets") {
+		t.Fatalf("%s: header %q; want Fable ... Rolls | Resets ... Extra usage\n%s", where, header, table)
 	}
 	for _, want := range []string{"1 left " + resetUseBy.Local().Format("1/2"), "n/a"} {
 		if !strings.Contains(table, want) {
@@ -167,9 +166,9 @@ func TestClaudeResetColumnDropsTheDateBeforeTheColumn(t *testing.T) {
 	statuses := claudeResetStatuses()[:1]
 	row := srUsageRow{email: "held", provider: accounts.ProviderClaude, authMode: accounts.AuthModeOAuth, planType: "max",
 		windows: statuses[0].Windows, complimentaryReset: statuses[0].ComplimentaryReset}
-	full := claudeUsageGridColumns([]srUsageRow{row}, false, 0)
+	full := usageTableColumns([]srUsageRow{row}, false, 0)
 	width := usageGridWidth(full)
-	narrow := claudeUsageGridColumns([]srUsageRow{row}, false, width-3)
+	narrow := usageTableColumns([]srUsageRow{row}, false, width-3)
 	keys := map[string]bool{}
 	for _, column := range narrow {
 		keys[column.Key] = true
@@ -193,11 +192,13 @@ func TestClaudeResetCellReadings(t *testing.T) {
 		{"not read", nil, "?"},
 		{"setup token", agentclaude.UnreadableResetInfo(), "n/a"},
 		{"held", heldResetInfo(), "1 left " + resetUseBy.Local().Format("1/2")},
-		{"used", &accounts.ComplimentaryResetInfo{Known: true, Source: "cedar_ember", Eligible: boolp(true), Remaining: intp(0), Total: intp(1), Consumed: true}, "used"},
-		{"expired", &accounts.ComplimentaryResetInfo{Known: true, Source: "cedar_ember", Eligible: boolp(true), Remaining: intp(0), Total: intp(1), Status: "expired"}, "expired"},
-		{"no grant", &accounts.ComplimentaryResetInfo{Known: true, Source: "cedar_ember", Eligible: boolp(false), IneligibleReason: "no_grant"}, "none"},
+		// None left -- used, expired, never granted -- prints nothing
+		// (PATCHES §113); they read "used", "expired" and "none" before.
+		{"used", &accounts.ComplimentaryResetInfo{Known: true, Source: "cedar_ember", Eligible: boolp(true), Remaining: intp(0), Total: intp(1), Consumed: true}, ""},
+		{"expired", &accounts.ComplimentaryResetInfo{Known: true, Source: "cedar_ember", Eligible: boolp(true), Remaining: intp(0), Total: intp(1), Status: "expired"}, ""},
+		{"no grant", &accounts.ComplimentaryResetInfo{Known: true, Source: "cedar_ember", Eligible: boolp(false), IneligibleReason: "no_grant"}, ""},
 		{"ineligible", &accounts.ComplimentaryResetInfo{Known: true, Source: "cedar_ember", Eligible: boolp(false), IneligibleReason: "tier"}, "not elig"},
-		{"eligible, no grants", &accounts.ComplimentaryResetInfo{Known: true, Source: "cedar_ember", Eligible: boolp(true)}, "none"},
+		{"eligible, no grants", &accounts.ComplimentaryResetInfo{Known: true, Source: "cedar_ember", Eligible: boolp(true)}, ""},
 	} {
 		row := srUsageRow{provider: accounts.ProviderClaude, authMode: accounts.AuthModeOAuth, complimentaryReset: tc.info}
 		if got := usageGridResetCell(row).Text; got != tc.want {
@@ -1159,7 +1160,8 @@ func TestClaudeResetCellSaysIneligibleInWords(t *testing.T) {
 
 // On a narrow terminal the reset column gives way before Extra usage, $ and
 // Auto-reload: at the width where those fitted before the column existed,
-// they still do.
+// they still do. Since §113 the column first loses its date, and goes only
+// after the Opus and Sonnet meters.
 func TestClaudeResetColumnNeverPushesOutPaidUsage(t *testing.T) {
 	limit, used := 5000.0, 2199.0
 	statuses := claudeResetStatuses()
@@ -1171,7 +1173,7 @@ func TestClaudeResetColumnNeverPushesOutPaidUsage(t *testing.T) {
 			extraUsage: &accounts.ExtraUsageInfo{IsEnabled: true, MonthlyLimit: &limit, UsedCredits: &used},
 		})
 	}
-	full := claudeUsageGridColumns(rows, false, 0)
+	full := usageTableColumns(rows, false, 0)
 	keys := func(columns []usageGridColumn) map[string]bool {
 		out := map[string]bool{}
 		for _, column := range columns {
@@ -1191,7 +1193,7 @@ func TestClaudeResetColumnNeverPushesOutPaidUsage(t *testing.T) {
 		}
 	}
 	width := usageGridWidth(withoutReset)
-	narrow := keys(claudeUsageGridColumns(rows, false, width))
+	narrow := keys(usageTableColumns(rows, false, width))
 	if !narrow["Extra"] {
 		t.Fatalf("at width %d the reset column pushed out paid usage: %v", width, narrow)
 	}
@@ -1202,10 +1204,12 @@ func TestClaudeResetColumnNeverPushesOutPaidUsage(t *testing.T) {
 
 // `sr status` rows whose own read carried no block take the reset this
 // machine's daemon publishes for the same profile -- one loopback read, only
-// when a row needs it.
+// when a row needs it. Since §113 a row also takes the daemon's verdict on a
+// new session there, so a row needs the read until it has both.
 func TestLocalRowsTakeTheDaemonsResetWhenTheirReadHasNone(t *testing.T) {
 	daemonRow := func(id string) remoteServerUsageStatus {
-		return remoteServerUsageStatus{ID: id, Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, ComplimentaryReset: heldResetInfo()}
+		return remoteServerUsageStatus{ID: id, Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, ComplimentaryReset: heldResetInfo(),
+			Normalized: &proxy.NormalizedUsage{NewSession: &selectacct.NewSessionVerdict{Reason: selectacct.VerdictBelowReserve}}}
 	}
 	calls := serveLocalDaemonResets(t, []remoteServerUsageStatus{daemonRow("missing"), daemonRow("known")})
 	own := &accounts.ComplimentaryResetInfo{Known: true, Source: agentclaude.ResetProgram}
@@ -1218,9 +1222,15 @@ func TestLocalRowsTakeTheDaemonsResetWhenTheirReadHasNone(t *testing.T) {
 	if *calls != 1 || rows[0].complimentaryReset == nil || rows[1].complimentaryReset != own || rows[2].complimentaryReset != nil {
 		t.Fatalf("calls %d, rows %+v %+v %+v", *calls, rows[0].complimentaryReset, rows[1].complimentaryReset, rows[2].complimentaryReset)
 	}
+	if rows[0].verdict == nil || rows[1].verdict == nil || rows[2].verdict != nil {
+		t.Fatalf("verdicts %+v %+v %+v; want the daemon's on the rows it read", rows[0].verdict, rows[1].verdict, rows[2].verdict)
+	}
+	if got := usageTableStatusCell(rows[1]).Text; got != "below reserve" {
+		t.Fatalf("status %q, want the daemon's verdict", got)
+	}
 	fillResetsFromLocalDaemon(context.Background(), srRunner{}, rows[1:2])
 	if *calls != 1 {
-		t.Fatal("the daemon was asked although every row had its reset")
+		t.Fatal("the daemon was asked although every row had its reset and verdict")
 	}
 
 	// Against a fake daemon: the real read gives the Claude rows its resets.

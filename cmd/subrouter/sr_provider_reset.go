@@ -781,8 +781,8 @@ func printClaudeResetPreview(out io.Writer, holder resetHolder, preview proxy.Cl
 }
 
 // resetLandedCheck is where a user sees whether a reset whose answer was lost
-// landed: the 1x reset column.
-const resetLandedCheck = "`sr status` shows whether it landed (the 1x reset column)"
+// landed: the Resets column (the 1x reset column before PATCHES §113).
+const resetLandedCheck = "`sr status` shows whether it landed (the Resets column)"
 
 // providerResetShortWaste is how close the 5h window's own reset makes a
 // reset spent only on it mostly wasted.
@@ -1178,20 +1178,30 @@ func (r srRunner) localDaemonResetRows(ctx context.Context) []remoteServerUsageS
 // block, and a Codex row holding credits takes the daemon's resets list
 // (§91.2), so its cell shows the soonest expiry. The list is taken only when
 // the daemon counted as many credits as the row's own read, so it never
-// dates credits the row does not hold. Nothing is asked when no row needs it.
+// dates credits the row does not hold. A Claude or Codex login also takes
+// the daemon's verdict on a new session there and its reset choice, which
+// the Status cell prints in place of the CLI's own check (§113). Nothing is
+// asked when no row needs it.
 func fillResetsFromLocalDaemon(ctx context.Context, r srRunner, rows []srUsageRow) {
-	if !slices.ContainsFunc(rows, needsLocalDaemonResets) {
+	if !slices.ContainsFunc(rows, needsLocalDaemonRow) {
 		return
 	}
 	readCtx, cancel := context.WithTimeout(ctx, localDaemonResetBudget)
 	defer cancel()
 	statuses := fetchLocalDaemonResets(r, readCtx)
 	for i := range rows {
-		if !needsLocalDaemonResets(rows[i]) {
+		needsResets, needsVerdict := needsLocalDaemonResets(rows[i]), needsLocalDaemonVerdict(rows[i])
+		if !needsResets && !needsVerdict {
 			continue
 		}
 		for _, status := range statuses {
 			if status.Provider != rows[i].provider || strings.TrimSpace(status.ID) == "" || status.ID != rows[i].email {
+				continue
+			}
+			if needsVerdict {
+				rows[i].verdict, rows[i].resetChoice = usageTableVerdict(status.Normalized)
+			}
+			if !needsResets {
 				continue
 			}
 			reset := status.ComplimentaryReset
@@ -1204,6 +1214,17 @@ func fillResetsFromLocalDaemon(ctx context.Context, r srRunner, rows []srUsageRo
 			}
 		}
 	}
+}
+
+func needsLocalDaemonRow(row srUsageRow) bool {
+	return needsLocalDaemonResets(row) || needsLocalDaemonVerdict(row)
+}
+
+// needsLocalDaemonVerdict is a Claude or Codex login this process read
+// itself, which carries no verdict of the router's.
+func needsLocalDaemonVerdict(row srUsageRow) bool {
+	return row.err == nil && row.verdict == nil && row.authMode == accounts.AuthModeOAuth &&
+		(row.provider == accounts.ProviderClaude || row.provider == accounts.ProviderCodex)
 }
 
 // needsLocalDaemonResets is a row the daemon can complete: a Claude row whose
