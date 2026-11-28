@@ -408,3 +408,9 @@ A pre-§59 daemon (with §58) holds a turn whose lookup fails and retries the sa
 - **The burn lags by up to 2 hours.** The burn is read over 2 hours, so an account can take a few sessions more than it needs before its burn shows them, and reach its limit before its roll.
 - **Not covered: Codex accounts, and accounts held by a peer from before §110.** The tracker measures local Claude accounts only, and an older peer publishes no `pace` cause, so its idle accounts drain only in their last 24 hours.
 - **An unmeasured account stays out.** For 30 minutes after a restart no account is in early burndown on its pace.
+
+## Residual gaps §111 leaves open
+
+- **The week can run ahead of the Fable meter by what admitted sessions spend.** A session admitted while an account chosen for Fable had its meters level stays after the week passes the Fable meter. Leaving the early burndown changes only where the next new session goes.
+- **Steady ranking still sends Opus work to a Fable-chosen account whose week is ahead.** Out of the drain, it ranks on its pace like any steady account.
+- **An unknown Fable meter reads as untouched.** An account chosen for Fable with no Fable reading joins the early burndown only while its week is untouched.

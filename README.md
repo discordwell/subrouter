@@ -604,8 +604,10 @@ of the accounts chosen for a saved reset and every steady account. When the
 sessions it takes burn fast enough to spend its week by the roll, it leaves
 the window, and its sessions stay. It needs a current reading and 30 minutes
 of its own readings, so an unmeasured account stays out. A peer's account
-drains early only on the peer's own verdict, and an account chosen for a
-saved reset never does. `srq pool` shows it as `burndown·pace n/m`.
+drains early only on the peer's own verdict. An account chosen for its week
+reset never does. One chosen for its Fable reset does on every pool but the
+Fable pool, while its Fable meter is not behind its week (`ops/PATCHES.md`
+§111). `srq pool` shows it as `burndown·pace n/m`.
 `SUBROUTER_EARLY_DRAIN=0` turns it off, and `SUBROUTER_EARLY_DRAIN_HOURS`
 (25 to 168) moves the 72 hours.
 
