@@ -18,6 +18,7 @@ func TestClaudeUsageStatusesRoundTripCredentialPlanTypes(t *testing.T) {
 	store := agentclaude.Store{Dir: t.TempDir()}
 	credentials := map[string]agentclaude.CredentialInfo{
 		"max-account":     {AccessToken: "max-token", RefreshToken: "max-refresh", SubscriptionType: "MAX", ExpiresAt: time.Now().Add(time.Hour).UnixMilli()},
+		"max-20x-account": {AccessToken: "max-20x-token", RefreshToken: "max-20x-refresh", SubscriptionType: "max", RateLimitTier: "default_claude_max_20x", ExpiresAt: time.Now().Add(time.Hour).UnixMilli()},
 		"pro-account":     {AccessToken: "pro-token", RefreshToken: "pro-refresh", RateLimitTier: "Pro", ExpiresAt: time.Now().Add(time.Hour).UnixMilli()},
 		"free-account":    {AccessToken: "free-token", RefreshToken: "free-refresh", SubscriptionType: "free", ExpiresAt: time.Now().Add(time.Hour).UnixMilli()},
 		"unknown-account": {AccessToken: "unknown-token", RefreshToken: "unknown-refresh", ExpiresAt: time.Now().Add(time.Hour).UnixMilli()},
@@ -41,7 +42,9 @@ func TestClaudeUsageStatusesRoundTripCredentialPlanTypes(t *testing.T) {
 	}
 	statuses := ref.UsageStatuses(context.Background())
 	want := map[string]string{
-		"max-account": "max", "pro-account": "pro", "free-account": "free", "unknown-account": "unknown",
+		// A Max plan publishes its multiple when the credential's tier names
+		// one (PATCHES §113); usage-status carries it in plan_type.
+		"max-account": "max", "max-20x-account": "max 20x", "pro-account": "pro", "free-account": "free", "unknown-account": "unknown",
 	}
 	if len(statuses) != len(want) {
 		t.Fatalf("statuses = %+v, want %d Claude rows", statuses, len(want))
