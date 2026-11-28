@@ -3974,7 +3974,7 @@ Who is chosen. The background pass of §93.1 (`RunAutoReset`, every 10 seconds, 
 
 How many, and in what order (`chooseResets`). Per meter:
 - Claude week: every week-reset holder that qualifies, ordered by the value of a claim at its projected wall, highest first, so the holders with the most time left to their roll are loaded first. A tie goes to the longer time from the wall to the roll, then the label.
-- Claude Fable: every account whose next reset is a Fable reset and that qualifies on the Fable meter, in the same order. An account whose next reset is a week reset is never chosen for Fable, whatever its Fable meter reads: that reset is claimed on the week, and the account is weighed on the week.
+- Claude Fable: every account whose next reset is a Fable reset and that qualifies on the Fable meter, in the same order. Since §112, outside the expiry window, at most `SUBROUTER_FABLE_CHOICES` of them (1 by default), the account already chosen first, and only one with as much of its week left as of its Fable meter. An account whose next reset is a week reset is never chosen for Fable, whatever its Fable meter reads: that reset is claimed on the week, and the account is weighed on the week.
 - Codex: one account at a time (`codexSingle`), the one whose claim at its projected wall adds the most. A choice stands for as long as the account qualifies, even when another account's claim comes to add more: in the owner's words, "pick one account, burn it to the ground, use its reset, then pick a new account". When its credit is spent (a reading shows none) or it stops qualifying, the one worth the most is chosen at once.
 
 The expiry burndown (the plan's step 6). Inside a reset kind's expiry window (§94.1's `expiryWindow`: what the pool needs to spend the holders, times 1.5, never under 24 hours), every holder of that kind and date qualifies whatever the need. Within a meter the holders inside their window come first, ordered by expiry, then by value; then the accounts chosen on need, by value. For Codex this lifts one at a time: every Codex holder inside its window is chosen, beside the one account loaded one at a time, which is picked from every Codex account that qualifies and so may be one of them. A holder whose projected wall falls after its reset's expiry is still chosen, last in its meter's order, and its sentence ends `its <kind> is likely to expire unused: even with the pool's whole demand it reaches its limit at <time>, after the reset expires at <time>`.
@@ -4104,7 +4104,7 @@ Residuals. The board has a panel for the first peer only (§31's D0), so it mark
 
 §95 as a whole.
 
-What it does. A saved reset adds work only when an account reaches its limit, so the daemon that holds an account now picks which of its accounts the pool will run to their limit and claim there. In real mode new sessions go to those accounts first, one after another in the holder's order, with their session caps lifted, until each reaches its limit; §93 then claims its next reset in place, behind the owner's under-1% condition and §94's rule, and the account is loaded again or the next one is. Claude week-reset holders are loaded with the most time left to their roll first, an account whose next reset is a Fable reset takes Fable work first, and Codex accounts are loaded one at a time. Before a kind of reset expires, from the moment its expiry window opens, every holder of it is loaded, the soonest expiry first: the expiry burndown. Running work never moves.
+What it does. A saved reset adds work only when an account reaches its limit, so the daemon that holds an account now picks which of its accounts the pool will run to their limit and claim there. In real mode new sessions go to those accounts first, one after another in the holder's order, with their session caps lifted, until each reaches its limit; §93 then claims its next reset in place, behind the owner's under-1% condition and §94's rule, and the account is loaded again or the next one is. Claude week-reset holders are loaded with the most time left to their roll first, an account whose next reset is a Fable reset takes Fable work first (since §112 one per daemon by default, and only while its week can outlast its Fable meter), and Codex accounts are loaded one at a time. Before a kind of reset expires, from the moment its expiry window opens, every holder of it is loaded, the soonest expiry first: the expiry burndown. Running work never moves.
 
 Why. The owner, 2026-11-22: "with resets in hand the aim is to load, not to balance. Pick which accounts will be reset and load work onto them. A little balancing is fine"; for Codex "pick one account, burn it to the ground, use its reset, then pick a new account. Be more aggressive about this than for Claude"; "Fable works the same way: spend the Fable out from under the accounts that will get it back, by moving Fable work onto designated accounts"; "when resets are running out of time, be aggressive: a reset burndown that starts before the weekly burndown would, about 24 hours before a reset expires, loading the holders hard so the resets get used"; and "running work is not moved off". Before §95 every term of the ranking balanced, and §56's 2x was a pace factor a faster spender still beat, so a holder reached its limit late in its week or not at all. On the Codex fixture of §95.2, the chosen account reaches its limit 38.7 hours into its week instead of 109.3.
 
@@ -4612,6 +4612,8 @@ The last two pass with the change taken out as well: they hold what §104 must n
 
 ## 105. A Fable reset does not wait on the account's week
 
+Superseded in part by §112: outside the expiry window §95's choice reads the week again for a Fable reset, and chooses an account for it only with as much of its week left as of its Fable meter (§105.1's second item and §105.3's first). The decision and the claim's last check still read no week, as written here.
+
 The owner, 2026-11-24, of the automatic Fable reset: "it should not matter how much Opus is left. It's just: do we have a Fable reset, is Fable out, and is the week in a reasonable time?" The burn-down toward that claim, §95's loading, should not depend on the week either. So §103's Fable week room is removed. Its 24-hour gate stays: that is "the week in a reasonable time".
 
 §105.1 What changed.
@@ -4620,7 +4622,7 @@ The owner, 2026-11-24, of the automatic Fable reset: "it should not matter how m
 
 In the three places §103 put the gate:
 - The decision (`decideWorth`) reads no week: `autoResetWeekOf` is gone. A Fable reset at its Fable wall, or on a reading at 99.5% of its Fable meter, goes on to the expiry window, last chance, need and value whatever the week reads.
-- §95's choice (`resetPool.weigh`) judges the gate on the roll alone, so an account low on its week is chosen for its Fable reset like any other.
+- §95's choice (`resetPool.weigh`) judges the gate on the roll alone, so an account low on its week is chosen for its Fable reset like any other. §112 superseded this: outside the expiry window the choice also needs the account's week read and with as much left as its Fable meter.
 - The claim's last check (`autoResetFacts.holdBeforeSend`) still takes the claim's own read of the roll when it is newer than the decision's, and holds a roll that came under 24 hours. A newer reading of the week no longer holds a Fable claim.
 
 Removed with them: the type `resetWeek`, the `week` parameters of `resetHoldOf`, `autoResetWorth.hold` and `decideWorth`, the rule step `AutoResetByWeekRoom` (`week_room`), and the rule's field `AutoResetRule.WeekLeft` (`week_left`), which nothing else read.
@@ -4635,7 +4637,7 @@ Removed with them: the type `resetWeek`, the `week` parameters of `resetHoldOf`,
 
 §105.3 What follows from it.
 
-- An account low on its week may now be loaded with Fable work (§95) and have its Fable reset claimed once its Fable meter runs out. If its week runs out before its Fable meter does, it simply reaches its week wall with the Fable reset still held. No reset is spent there: the claim needs Fable out, and a chosen account at its limit takes no new session.
+- An account low on its week may now be loaded with Fable work (§95) and have its Fable reset claimed once its Fable meter runs out. If its week runs out before its Fable meter does, it simply reaches its week wall with the Fable reset still held. No reset is spent there: the claim needs Fable out, and a chosen account at its limit takes no new session. §112 superseded the loading: such an account moved every session on it at once when its week ran out, so outside the expiry window an account is now loaded with Fable work only while its week has as much left as its Fable meter. Its Fable reset is still claimed whatever its week reads.
 - A Fable reset behind a week reset waits for the week reset to be used (the next-grant rule). The account's next claim spends the week reset, and the condition holds that until the week has under 1% left; §95 never chooses such an account for Fable.
 
 §105.4 What an operator sees.
@@ -4647,7 +4649,7 @@ Removed with them: the type `resetWeek`, the `week` parameters of `resetHoldOf`,
 
 `internal/proxy/reset_gate_test.go`, on `fableOutLowWeek`: an account whose next reset is a Fable reset, its Fable meter read a minute ago with nothing left and rolling in 3 days, its week 98% used, the pool's Fable need yes at 1.2, and a claim adding 0.51 of a week.
 - `TestAFableResetIsClaimedWhateverIsLeftOfTheWeek` replaces `TestAFableResetIsClaimedOnlyWithRoomOnTheWeek`: the decision would claim, by `value`, with the week 98% used, not read, or read 7 minutes before, as it does with the week 50% used.
-- `TestTheChoiceLoadsAFableHolderLowOnItsWeek` replaces the Fable half of `TestTheChoiceLoadsNothingTowardAClaimTheGateWouldHold`: a Fable holder with 2% of its week left is chosen for Fable, as one with 60% is.
+- `TestTheChoiceLoadsAFableHolderLowOnItsWeek` replaces the Fable half of `TestTheChoiceLoadsNothingTowardAClaimTheGateWouldHold`: a Fable holder with 2% of its week left is chosen for Fable, as one with 60% is. §112 renamed it `TestTheChoiceLoadsAFableHolderLowOnItsWeekOnlyWithLessFableLeft`: with 20% of its Fable meter left that holder is no longer chosen.
 - `TestTheClaimsLastCheckDoesNotHoldAFableResetOnALowWeek` replaces the week case of `TestTheClaimsLastCheckJudgesTheGateAgain`: a Fable claim decided with half the week left is not held by a newer reading of 2% left.
 
 `TestTheFableClaimSixHoursBeforeTheRollIsHeld` no longer checks `week_left`; the other roll-gate tests are unchanged. With §103's code put back under these tests (`reset_worth.go`, `auto_reset.go` and `reset_choice.go` from before §105), each of the three new tests failed on the week room (held back at 2%, no claim with the week unread or stale; §95's `would be held: the week has 2.0% left, under 25%`; the last check's `§103 holds it on the reading before the claim: the week has 2.0% left`), and every roll-gate test passed. `srq selftest` covers the older daemon's labels and `--json` without `auto_reset_week_left`. `ops/docscheck/roll_gate_docs_test.go` requires the operator guide and the skill to name §105 and the owner's words, and fails on either one still saying that a Fable reset waits for a quarter of the week.
@@ -4659,7 +4661,7 @@ There is no switch. Reverting this section's commits brings the week room back i
 - Code: `internal/proxy/reset_worth.go` (`resetHoldOf`), `internal/proxy/auto_reset.go` (`AutoResetRule`, `AutoResetRuleStep`, `autoResetWorth.hold`, `decideWorth`, `autoResetFacts.holdBeforeSend`), `internal/proxy/reset_choice.go` (`resetPool.weigh`), `ops/bin/srq`
 - Tests: `internal/proxy/reset_gate_test.go`, `ops/docscheck/roll_gate_docs_test.go`, `srq selftest`
 - Docs: `ops/OPERATING.md` (the decision's order, the held-back lines, `rule`, the last check, accounts chosen, the settings table), `ops/skills/subrouter/SKILL.md`, `ops/KNOWN-ISSUES.md` (the gaps of §103's week room resolved; Residual gaps §105 leaves open)
-- Related: supersedes §103's Fable week room (decision 2a, §103.1 item 3); amends §95.1 (which accounts are chosen). §104 is unchanged.
+- Related: supersedes §103's Fable week room (decision 2a, §103.1 item 3); amends §95.1 (which accounts are chosen). §104 is unchanged. Superseded in part by §112 (the choice).
 
 ## 106. The Go module is `github.com/discordwell/subrouter`
 
@@ -4945,3 +4947,73 @@ The cause. The proxy marks the account score fresh and not its pool scores, and 
 - Tests: `selectacct/pace_burndown_test.go`
 - Docs: `README.md`, `ops/OPERATING.md`, `ops/KNOWN-ISSUES.md`, `ops/skills/subrouter/SKILL.md`
 - Related: amends §110 (a Fable choice off the Fable pool may join the pace burndown). §95.2's loading and §65's ranking are unchanged.
+
+## 112. Fewer accounts are chosen for their Fable meter, and only ones whose week can outlast it
+
+The owner, 2026-11-28, of the accounts chosen for a Fable reset: "As long as a Fable-chosen account is staying, its Fable usage is staying ahead of its Opus usage so it can end the week with Fable 100% out and then we can use the reset." And: "I think we need to be less aggressive about choosing things for Fable, maybe if it's causing us to, because we have several months to use that. Fable could be costing us in the meantime. We can choose one or two for Fable I guess but I don't know."
+
+What happened, in invented names. On 2026-11-28 one box had six accounts chosen for their Fable meter. Three of them, `spent-a`, `spent-b` and `spent-c`, had their week 100% used with 48 to 69% of their Fable meter left, and stayed chosen as #1 to #3. They could take no new session, and their Fable meters could not run out before their weeks did. The fourth, `low-week`, had 7% of its week and 49% of its Fable meter left. Its choice read the Fable meter alone: "at the pool's whole demand it reaches its limit in 51m, and a claim there adds 0.70 of a week". Five sessions were sent there over two hours. Its week ran out 30 minutes later with 42% of its Fable meter left, so no Fable claim could follow, and all five sessions were moved to other accounts at once.
+
+There were two causes. First, §105 took the week out of the choice: an account low on its week was chosen for its Fable reset like any other. Second, §95.1 chose every Fable holder that qualified, so Fable work spread over many accounts, and each one spent its week on that work and on the Opus work that ran beside it.
+
+§112.1 What changed.
+
+A. A Fable choice needs as much week left as Fable. Outside the expiry window, an account whose next reset is a Fable reset qualifies only when its week is read and has at least as much left as its Fable meter: week left at least Fable left, which is the same as Fable used at least week used. There is no constant to tune. A week that is not read does not qualify, because nothing is loaded on a guess. Inside the expiry window every holder is chosen, as before.
+
+Why one to one. A whole Fable meter does not cost a fixed share of a week. Fable work alone costs about half: a Fable reset claimed on 2026-11-28 took one account's Fable meter from 100% used to 0 and its week from 52% used to 4%, so 48 points of week for 100 of Fable. Under real load the week moves almost as fast as the Fable meter, because sessions that run Fable also run Opus subagents on the same account. On the same day one account went from 0 to 5% of its week used while its Fable meter went from 0 to 6%, and another went from 93 to 99% of its week while its Fable meter went from 51 to 58%. So the owner's words are the rule: the account's Fable usage stays ahead of its other usage.
+
+The reason reads `its week would run out before its Fable meter: 7.0% of its week is left and 49.0% of its Fable meter, and an account is chosen for its Fable reset only with as much of its week left as of its Fable meter`, or, with the week not read, `its week is not read, and an account is chosen for its Fable reset only with as much of its week left as of its Fable meter`. Neither is a pause in the pool's need, so the account keeps no place (§96): a chosen account whose week falls behind is dropped at once, and its stop line carries the reason.
+
+B. At most `SUBROUTER_FABLE_CHOICES` accounts are chosen for the Fable meter, 1 by default. Outside the expiry window a daemon chooses at most that many of its accounts that qualify for the Fable meter. An account already chosen keeps its choice while it still qualifies, even when another account's claim would add more, as the one Codex account does (§95.1). A vacancy goes to the qualifier whose claim adds the most, in the order §95.1 already uses. A choice back from a gap in the pool's need (§96) takes its old place inside the cap, never beside it. A qualifier left out reads `this daemon chooses at most 1 of its accounts for the Fable meter outside the expiry window (SUBROUTER_FABLE_CHOICES=1), and an account already chosen, or one whose claim adds more, comes first`, or at 0 `this daemon chooses no account for the Fable meter outside the expiry window (SUBROUTER_FABLE_CHOICES=0)`. Holders inside their expiry window are chosen whatever the cap, and they do not count against it.
+
+§112.2 What did not change.
+
+- §105's other two places. The decision (`decideWorth`) and the claim's last check (`autoResetFacts.holdBeforeSend`) still read no week, as the owner asked on 2026-11-24: "it should not matter how much Opus is left. It's just: do we have a Fable reset, is Fable out, and is the week in a reasonable time?" Rule A decides which accounts are loaded toward a Fable claim. It does not decide whether a claim is made.
+- An account nearly out of both meters still qualifies: 10% of its week and 5% of its Fable meter left passes.
+- Week choices and the one Codex account are chosen as before.
+- No ranking changed in `selectacct`. A session that has an account never moves when a choice starts or stops (§95.2).
+- `reset_choice`, `would_choose`, shadow mode and the log lines keep their form.
+
+With §111. An account dropped by rule A is not chosen, so it ranks and drains like any account with no choice: §111's condition, the Fable meter not behind the week, is then moot for it, and it can join the early drain on its pace on every pool. §111's open item, steady ranking sending Opus work to a Fable choice whose week is ahead, is left only for a holder inside its expiry window. An account still chosen under rule A has, by the same comparison, its Fable meter not behind its week, so off the Fable pool it may join the early drain under §111.
+
+§112.3 The setting. `SUBROUTER_FABLE_CHOICES` is a whole number from 0 to 64, and 1 when unset. 0 chooses no account for the Fable meter outside the expiry window. Any other value stops the daemon with a message that names it. At startup the daemon logs one Info line when it is not 1, `accounts chosen for their Fable meter outside the expiry window set by SUBROUTER_FABLE_CHOICES`, with `accounts` and `default`. A change needs a restart. The cap is per daemon, since each daemon chooses only among its own accounts: a pool of three daemons can hold three Fable choices.
+
+§112.4 See it.
+
+- `srq pool` ends fewer rows with `chosen Fable #n`: by default at most one in each daemon's section, plus any holder inside its expiry window.
+- The stop line `reset loading: an account is no longer chosen` carries the reason, such as `its week would run out before its Fable meter: ...`.
+- An account left out by the cap carries no mark. Its reason shows only in a stop line, when it was chosen before.
+
+§112.5 Go back. `SUBROUTER_FABLE_CHOICES=64` and a restart choose every account that qualifies, as before §112. Rule A has no switch: revert its commit to remove it. `SUBROUTER_RESET_LOADING=0` still turns every choice off.
+
+§112.6 What this leaves open.
+
+- An account one point behind is dropped at once, and it is chosen again only when its Fable meter catches up.
+- Inside an expiry window an account that cannot run its Fable meter out is still loaded.
+- A Fable holder left out by the cap takes Fable work only by ordinary ranking.
+- An account already chosen keeps its choice while another account's claim would add more. It gives way only when it stops qualifying.
+- A restart forgets the account chosen. The first pass after it chooses the claim that adds the most, which may be another account, as for the one Codex account.
+
+§112.7 Tests, run through `ops/bin/sr-local-ci` on macOS.
+
+`internal/proxy/fable_choice_test.go`, on usage-status rows weighed against the pool built from them, as §95.1's tests do:
+- `TestAFableHolderWhoseWeekWouldRunOutFirstIsNotChosen`: the incident. A Fable holder with 7% of its week and 49% of its Fable meter left, 31 hours from its roll, among 24 other accounts burning their Fable meters at 3.9, is not chosen, and its reason names the week. With 49% of its week left it is chosen. On the tree before this change the test failed with the incident's own reason: chosen, `at the pool's whole demand it reaches its limit in 51m, and a claim there adds 0.70 of a week`.
+- `TestAFableHolderIsChosenOnlyWithAsMuchOfItsWeekLeftAsOfItsFableMeter`: its week 100% used with 52% of its Fable meter left, and half its week with 60% of its Fable meter, are not chosen; 10% of its week with 5% of its Fable meter, and nothing used on either meter, are; its week not read is not.
+- `TestAFableChoiceWhoseWeekFallsBehindKeepsNoPlace`: a chosen holder whose week falls to 40% with 45% of its Fable meter is dropped, with no place kept.
+- `TestInsideTheExpiryWindowAFableHolderIsChosenWhateverItsWeek`: the incident's holder with its reset ending in 20 hours is chosen.
+- `TestAtMostOneAccountIsChosenForItsFableMeterByDefault`: of three holders whose claims add 0.93, 0.60 and 0.34, the default chooses the first, and the other two name the cap; at 2 the first two are chosen in that order; at 0 none; at 64 all three.
+- `TestTheAccountChosenForItsFableMeterKeepsItUntilItStopsQualifying`: when a second holder's claim comes to add more, the first stays chosen 5 minutes and 6 hours on, while a pass with no last choice takes the second; once the first's week falls behind its Fable meter, the second is chosen.
+- `TestAFableChoiceBackFromAGapInNeedTakesTheOnePlace`: back 20 minutes into a gap, the first takes its place again and the one worth more is not chosen beside it.
+- `TestAFableHolderInsideItsExpiryWindowIsChosenWhateverTheCap`: a holder inside its window is chosen first and another takes the one place; at 0 the window's holder alone is chosen.
+- `TestWeekAndCodexChoicesAreTheSameWithNoFableChoices`: at 0 a week holder and a Codex account are chosen exactly as with the default, with the same Codex hold.
+In `cmd/subrouter/auto_reset_test.go`, `TestServeSetsTheFableChoices`: unset and blank are 1, `2` is 2, `0` is 0, ` 64 ` is 64; `-1`, `65`, `x`, `1.5` and `one` are refused with the name; `serve` sets the cap, and logs the Info line only when it is not 1.
+
+Changed: §105's `TestTheChoiceLoadsAFableHolderLowOnItsWeek` asserted that a Fable holder with 2% of its week and 20% of its Fable meter left is chosen. It is now `TestTheChoiceLoadsAFableHolderLowOnItsWeekOnlyWithLessFableLeft`: that holder is not chosen, and one with 2% of each is. The test fixture `choiceAccount` takes `weekUnread`. No other assertion changed.
+
+Each part was taken out of a copy of the working tree in turn, its tests run through `sr-local-ci`, and the file put back, by a script outside the repository. Each went red for the predicted reason: the week compare dropped (the incident's holder chosen, and the holder with 2% of its week and 20% of its Fable meter); an unread week not refused (the reason named the week at 0.0%, not an unread week); the rule applied inside the window (the window's holder not chosen); the rule as a pause in need (the reason kept a place); equal meters refused (nothing used on either, and 2% of each, not chosen); the cap ignored, and the Fable qualifiers not capped at all (three chosen); the last choice not preferred, and not marked (the second holder chosen 5 minutes on); a place back from a gap taken outside the cap (two chosen); a window holder counted against the cap (the other holder not chosen); `serve` not setting the cap, no Info line, no upper bound, and a default of 2. The same runs with nothing taken out passed. One first attempt proved nothing: taking the cap out as `if true` left the code after it unreachable, and vet stopped the run before any test; the cap read as 64 replaced it.
+
+- Knobs: `SUBROUTER_FABLE_CHOICES` (0 to 64, default 1)
+- Code: `internal/proxy/reset_choice.go` (`DefaultFableChoices`, `SetFableChoices`, `FableChoices`, `resetWeighing.incumbent`, `resetPool.weigh`, `chooseResets`, `chooseAcrossGaps`), `cmd/subrouter/main.go` (`fableChoices`, the Info line)
+- Tests: `internal/proxy/fable_choice_test.go`, `internal/proxy/reset_gate_test.go`, `internal/proxy/reset_choice_test.go` (`choiceAccount.weekUnread`), `cmd/subrouter/auto_reset_test.go` (`TestServeSetsTheFableChoices`)
+- Docs: `ops/OPERATING.md` (Accounts chosen for a reset, the settings table), `ops/skills/subrouter/SKILL.md`, `ops/KNOWN-ISSUES.md` (Residual gaps §112 leaves open)
+- Related: supersedes the choice half of §105 (§105.1's second item, §105.3's first); amends §95.1 (how many are chosen for the Fable meter, and which). §105's decision and last check are unchanged, and so are §95.2's ranking and §96's gap.
