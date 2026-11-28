@@ -387,7 +387,7 @@ A pre-§59 daemon (with §58) holds a turn whose lookup fails and retries the sa
 ## Residual gaps §103 leaves open
 
 - **A hold at the claim's last check reads as a failed claim.** When §103's gate holds a real claim just before it sends (the roll came under 24 hours), nothing is sent, but the decision's verdict is `failed` and `srq pool` shows `CLAIM FAILED`, as for the other last checks of §93.2. The reason says `nothing was sent: §103 holds it on the reading before the claim`.
-- The three gaps of §103's Fable week room are resolved by §105, which removed it: a Fable reset in its last chance is claimed whatever the account's week, §95 no longer reads the week, and a Fable wall no longer needs a fresh week reading.
+- The three gaps of §103's Fable week room are resolved by §105, which removed it: a Fable reset in its last chance is claimed whatever the account's week, §95 no longer reads the week (§112 reads it again for a Fable choice, against the Fable meter), and a Fable wall no longer needs a fresh week reading.
 - **`SUBROUTER_AUTO_RESET_WORTH=0` turns the gate off in the decision and the claim's last check, not in §95's choice.** The gate is a step of §94's rule; with it off the decision is §93's again and claims inside a day of the roll. §95's choice never reads that switch: it keeps the gate, as it keeps §94's value rule, so it chooses and loads no account the gate would hold while the decision would still claim on one at its limit. `SUBROUTER_RESET_LOADING=0` turns the choice off.
 
 ## Residual gaps §104 leaves open
@@ -398,7 +398,7 @@ A pre-§59 daemon (with §58) holds a turn whose lookup fails and retries the sa
 
 ## Residual gaps §105 leaves open
 
-- **An account loaded for its Fable reset can meet its week wall first.** Fable work spends the week too, and §95 now chooses an account for its Fable reset however little of its week is left. If its week runs out before its Fable meter, it waits for its week roll with the Fable reset still held: no reset is spent, since a Fable claim needs the Fable meter out, and a chosen account at its limit takes no new session.
+- **An account loaded for its Fable reset can meet its week wall first.** Resolved by §112 outside the expiry window: §95 chooses an account for its Fable reset only with as much of its week left as of its Fable meter. Inside the window it remains (Residual gaps §112 leaves open).
 - **A Fable reset behind a week reset is not claimed for Fable.** Only the grant Anthropic names next is ever claimed, so an account out of Fable whose next grant is a week reset waits until that week reset is used, as before §103.
 
 ## Residual gaps §110 leaves open
@@ -414,3 +414,12 @@ A pre-§59 daemon (with §58) holds a turn whose lookup fails and retries the sa
 - **The week can run ahead of the Fable meter by what admitted sessions spend.** A session admitted while an account chosen for Fable had its meters level stays after the week passes the Fable meter. Leaving the early burndown changes only where the next new session goes.
 - **Steady ranking still sends Opus work to a Fable-chosen account whose week is ahead.** Out of the drain, it ranks on its pace like any steady account.
 - **An unknown Fable meter reads as untouched.** An account chosen for Fable with no Fable reading joins the early burndown only while its week is untouched.
+
+## Residual gaps §112 leaves open
+
+- **An account one point behind is dropped at once.** It is chosen for its Fable reset again only when its Fable meter catches up with its week.
+- **Inside an expiry window an account that cannot run its Fable meter out is still loaded.** The window loads every holder whatever its week and whatever `SUBROUTER_FABLE_CHOICES` says, so such an account can still meet its week wall with Fable left, and its sessions then move at once.
+- **A Fable holder left out by the cap takes Fable work only by ordinary ranking.** By default one account per daemon is loaded for its Fable meter, and the others spend theirs as the pace ranks them.
+- **A restart forgets the account chosen for Fable.** The first pass after it chooses the claim that adds the most, which may be another account.
+- **The cap is per daemon.** Each daemon chooses among its own accounts, so a pool of three daemons can hold three Fable choices.
+- **An account left out by the cap carries no mark.** `srq pool` and the board mark only the chosen accounts, and the cap's reason shows only in a stop line.
