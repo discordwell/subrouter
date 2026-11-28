@@ -137,12 +137,14 @@ func projectedWall(left float64, demand resetDemand, now time.Time) (time.Time, 
 // qualifies when its next reset is of a known kind whose clock is known,
 // §103's gate would let a claim at the wall it is heading for through (its
 // roll read and at least 24 hours past that wall, or the reset's last chance;
-// the account's week does not enter it, for a Fable reset too, §105), and
-// either the reset is inside its expiry window, or the pool needs its saved
-// resets on the reset's meter and §94's rule would claim at that wall: the
-// reset is in its last chance, or a claim at the projected wall adds at least
-// resetValueFloor of a week. With the wall not known, the gate reads the roll
-// from now. Outside the window the pool's need is read before the gate.
+// the account's week does not enter the gate, for a Fable reset too, §105),
+// and either the reset is inside its expiry window, or the pool needs its
+// saved resets on the reset's meter and §94's rule would claim at that wall:
+// the reset is in its last chance, or a claim at the projected wall adds at
+// least resetValueFloor of a week. Outside the window a Fable reset also needs
+// its account's week read and at least as far from its limit as its Fable
+// meter (§112). With the wall not known, the gate reads the roll from now.
+// Outside the window the pool's need is read before the gate.
 func (p resetPool) weigh(c resetCandidate) resetWeighing {
 	w := resetWeighing{candidate: c, value: -1, toRoll: resetUnknownToRoll}
 	if c.out != "" {
@@ -177,6 +179,7 @@ func (p resetPool) weigh(c resetCandidate) resetWeighing {
 	rate := claimRateOf(c.burn[string(spec.Meter)], poolPressure)
 	meter := autoResetMeter(spec.Meter)
 	reading, read := c.readings[meter]
+	week, weekRead := c.readings[autoResetWeek]
 	rollRead := read && !reading.roll.IsZero()
 	wall, wallKnown := time.Time{}, false
 	if read {
@@ -199,8 +202,7 @@ func (p resetPool) weigh(c resetCandidate) resetWeighing {
 	// meet it: nothing is loaded toward a claim the gate would hold, inside
 	// the expiry window too. Outside the window the pool's need is read first,
 	// so a choice that stops on a pause in need alone keeps its place (§96).
-	// The gate reads the roll alone: an account low on its week is loaded
-	// toward its Fable reset like any other (§105).
+	// The gate reads the roll alone (§105).
 	hold := resetHoldOf(meter, reading.roll.Sub(limit), rollRead, last)
 	held := func(lead string) string {
 		why := "a claim of its " + kind + " at its limit would be held: " + hold.why
@@ -209,11 +211,28 @@ func (p resetPool) weigh(c resetCandidate) resetWeighing {
 		}
 		return lead + ", but " + why
 	}
+	// §112: outside the expiry window a Fable holder is loaded only while its
+	// week can outlast its Fable meter. Owner, 2026-11-28: "As long as a
+	// Fable-chosen account is staying, its Fable usage is staying ahead of its
+	// Opus usage so it can end the week with Fable 100% out and then we can
+	// use the reset." One to one, because under real load the week moves
+	// almost as fast as the Fable meter: sessions that run Fable also run Opus
+	// subagents on the same account. On 2026-11-28 one account went from 0 to
+	// 5% of its week used while its Fable meter went from 0 to 6%, and another
+	// from 93 to 99% while its Fable meter went from 51 to 58%; only a claim
+	// that gave back 48 points of week for 100 of Fable came near half. A week
+	// not read loads nothing on a guess. Neither is a pause in the pool's
+	// need, so the account keeps no place (§96).
 	switch {
 	case w.window && hold.by != "":
 		w.why = held(w.why)
 	case w.window:
 		w.qualifies = true
+	case meter == autoResetFable && !weekRead:
+		w.why = "its week is not read, and an account is chosen for its Fable reset only with as much of its week left as of its Fable meter"
+	case meter == autoResetFable && week.left < reading.left:
+		w.why = fmt.Sprintf("its week would run out before its Fable meter: %.1f%% of its week is left and %.1f%% of its Fable meter, and an account is chosen for its Fable reset only with as much of its week left as of its Fable meter",
+			week.left*100, reading.left*100)
 	case need.Answer == ResetNeedUnknown:
 		w.why, w.onPool = fmt.Sprintf("the pool's burn on the %s is not known yet (%s)", pool.Label, need.Why), true
 	case need.Answer == ResetNeedNo:

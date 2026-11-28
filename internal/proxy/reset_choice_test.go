@@ -23,12 +23,14 @@ var choiceNow = time.Date(2026, 11, 23, 12, 0, 0, 0, time.UTC)
 // before, with week and fable left and rolling toRoll after the pass; the
 // reset it holds next, of kind ("" holds none) and expiring expires after the
 // pass; and its own 24-hour burn on each meter (0 for none). A Claude account
-// unless provider says Codex.
+// unless provider says Codex. weekUnread leaves a Claude week out of the
+// reading.
 type choiceAccount struct {
 	id              string
 	provider        accounts.Provider
 	kind            accounts.ResetKind
 	week, fable     float64
+	weekUnread      bool
 	toRoll, expires time.Duration
 	weekBurn        float64
 	fableBurn       float64
@@ -48,7 +50,10 @@ func (a choiceAccount) row(now time.Time) AccountUsageStatus {
 	if provider == accounts.ProviderCodex {
 		row.Windows = codexWeekRead(100*(1-a.week), int64(roll.Sub(at)/time.Second), at)
 	} else {
-		row.Windows = append(claudeWeek(100*(1-a.week), roll), accounts.UsageWindow{Name: agentclaude.FableWindowName,
+		if !a.weekUnread {
+			row.Windows = claudeWeek(100*(1-a.week), roll)
+		}
+		row.Windows = append(row.Windows, accounts.UsageWindow{Name: agentclaude.FableWindowName,
 			UsedPercent: 100 * (1 - a.fable), LimitWindowSeconds: 7 * 24 * 3600, ResetAt: roll})
 	}
 	burn := UsageBurn{}
