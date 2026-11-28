@@ -1549,15 +1549,26 @@ func (s Score) inResetBurndown(now time.Time) bool {
 // minutes after a restart) stays out: unmeasured fails closed here. The
 // tracker measures local Claude accounts only, and a peer's early burndown is
 // its owner's call, read from its verdict like any other burndown. An account
-// chosen for a saved reset, for either meter, is loaded in its holder's order
-// instead (PATCHES §95.2): a Fable choice is kept off Opus work that would eat
-// the week under its Fable meter.
+// chosen for its week, and one chosen for its Fable meter on the Fable pool,
+// is loaded in its holder's order instead (PATCHES §95.2). On every other
+// pool a Fable choice joins while its Fable meter is not behind its week
+// (fableNotBehindWeek, PATCHES §111), and leaves at the first reading that
+// puts the week ahead.
 //
 // 2026-11-27 owner, approving "an account projected to waste budget joins the
 // drain when that projection appears, not at 24 hours": "Yeah that's a good
 // fix. Go ahead and do it."
 func (s Score) inPaceBurndown(now time.Time) bool {
-	if !EarlyDrain() || s.Remote || s.ResetChoice.Meter != "" || !s.Fresh || s.exhausted() {
+	if !EarlyDrain() || s.Remote || !s.Fresh || s.exhausted() {
+		return false
+	}
+	switch s.ResetChoice.Meter {
+	case "":
+	case ResetChoiceFable:
+		if s.loading || !s.fableNotBehindWeek() {
+			return false
+		}
+	default:
 		return false
 	}
 	seconds := s.weeklyResetSecondsLeft(now)
@@ -1565,6 +1576,21 @@ func (s Score) inPaceBurndown(now time.Time) bool {
 		return false
 	}
 	return s.allowance(now).Danger
+}
+
+// fableNotBehindWeek reports whether the account's Fable meter is not behind
+// its week (PATCHES §111): the Fable meter's used share, FableSpent, is at
+// least the measured week's, 1 - WeeklyRemaining. Level meters pass, untouched
+// ones included. Zero WeeklyRemaining is unmeasured and fails. Written as
+// 1 - FableSpent, the form both meters are read in, so that meters reading
+// the same percentage compare equal.
+//
+// 2026-11-28 owner: "As long as a Fable-chosen account is staying, its Fable
+// usage is staying ahead of its Opus usage so it can end the week with Fable
+// 100% out and then we can use the reset. As long as that's happening that's
+// totally fine To use Opus on it"
+func (s Score) fableNotBehindWeek() bool {
+	return s.WeeklyRemaining > 0 && s.WeeklyRemaining >= 1-s.FableSpent
 }
 
 // inBurndownWindow is the window the drain tier runs in: the 24h roll, a
