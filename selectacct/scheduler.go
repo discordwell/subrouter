@@ -793,6 +793,13 @@ func inheritAccountFacts(modelScore, accountScore Score) Score {
 	// never drain it early -- on the Fable pool, which every Fable request
 	// narrows to.
 	modelScore.ResetHeldUntil = accountScore.ResetHeldUntil
+	// A pool is a slice of its account's usage reading, not a reading of its
+	// own, and the proxy marks the account score alone. Without this the
+	// early drain on an account's pace (inPaceBurndown, PATCHES §110), which
+	// acts only on a fresh reading, never showed in the Fable pool of an
+	// account whose usage answer carries a Fable window: every Fable turn
+	// ranked such an account as steady.
+	modelScore.Fresh = accountScore.Fresh
 	return modelScore
 }
 

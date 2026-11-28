@@ -4910,7 +4910,7 @@ When a reading shows the week's used share past the Fable meter's, the account l
 
 Nothing else changes. A Fable choice drains in its last 24 hours like any account, as before. The chosen tier is unchanged. An Opus or Sonnet turn still ranks a Fable choice without the Fable-spent preference (§65). The steady pace clause is unchanged.
 
-§111.2 Peers. For an Opus or Sonnet turn a peer reads the row's top-level verdict, so it drains this account on its holder's answer. For a Fable turn it reads the Fable pool's entry, which still says `chosen`. A peer from before §111 drains the account too, because routing reads `burndown`, not the cause (§110.2).
+§111.2 Peers. For an Opus or Sonnet turn a peer reads the row's top-level verdict, so it drains this account on its holder's answer. For a Fable turn it reads the Fable pool's entry, which still says `chosen` for this account. An account that is not chosen shows its pace burndown there too (§111.7). A peer from before §111 drains the account too, because routing reads `burndown`, not the cause (§110.2).
 
 §111.3 See it.
 
@@ -4935,7 +4935,13 @@ Nothing else changes. A Fable choice drains in its last 24 hours like any accoun
 
 With §110's clause put back, the four rows that join fail on the verdict (`reason eligible`, no cause). With the verdict check made a log line, the same four fail on the order: the busy account goes first on its pace. With no choice clause at all, the other five rows fail. With the Fable pool's exclusion removed, the Fable pool's two rows that are not behind fail. Written as `FableSpent >= 1 - WeeklyRemaining`, the 30% and 30% row fails.
 
-- Code: `selectacct/scheduler.go` (`inPaceBurndown`, `fableNotBehindWeek`)
+§111.7 The early drain now shows in an account's Fable pool. Found on the live pool on 2026-11-28, the day after §110 went out: an idle account 69 hours from its roll published `burndown` with the `pace` cause as its row's verdict, and plain `eligible` in `normalized.pools.claudefable.new_session`. A Fable turn reads the pool's entry, so every Fable session ranked the account as steady and §110 did nothing for it.
+
+The cause. The proxy marks the account score fresh and not its pool scores, and `inPaceBurndown` acts only on a fresh reading. `inheritAccountFacts` now copies `Fresh` from the account to the pool view, as it copies the roll, the holdout and the reset hold. A pool is a slice of its account's reading, not a reading of its own. §52 made the same copy where the row is published, for the same reason. An Opus or Sonnet turn was not affected on this pool, because those models publish no window and are ranked on the account score.
+
+`TestThePaceBurndownShowsInTheFablePoolOfAnAccountThatPublishesAFableWindow` builds the idle account from a usage answer's windows, with a Fable window and an Opus window, and checks the verdict and the next new session on the account view, the Opus pool and the Fable pool. Without the copy the two pools fail with `reason eligible` and no cause, and the account view passes.
+
+- Code: `selectacct/scheduler.go` (`inPaceBurndown`, `fableNotBehindWeek`, `inheritAccountFacts`)
 - Tests: `selectacct/pace_burndown_test.go`
 - Docs: `README.md`, `ops/OPERATING.md`, `ops/KNOWN-ISSUES.md`, `ops/skills/subrouter/SKILL.md`
 - Related: amends §110 (a Fable choice off the Fable pool may join the pace burndown). §95.2's loading and §65's ranking are unchanged.

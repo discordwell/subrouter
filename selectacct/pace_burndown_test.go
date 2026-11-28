@@ -414,3 +414,25 @@ func TestAFableChoiceDrainsOnItsPaceOffTheFablePoolWhileItsFableMeterIsNotBehind
 		})
 	}
 }
+
+// PATCHES §110, found on the live pool 2026-11-28: an account whose usage
+// answer carries a Fable window has a Fable pool score of its own, and that
+// score was never marked fresh, so the early drain never showed in the
+// verdict a Fable turn reads. An idle account 69 hours from its roll
+// published burndown with the pace cause at its top level and plain eligible
+// in its Fable pool, and every Fable session ranked it as a steady account.
+func TestThePaceBurndownShowsInTheFablePoolOfAnAccountThatPublishesAFableWindow(t *testing.T) {
+	now := time.Now()
+	idle := resetScoreFromWindows(now, "idle", 0, 51*time.Hour, time.Time{})
+	busy := resetScoreFromWindows(now, "busy", 0, 30*time.Hour, time.Time{})
+	for _, model := range []string{"", "claude-opus", "claude-fable"} {
+		t.Run("model "+model, func(t *testing.T) {
+			scheduler := ownBurns(NewScheduler([]Score{idle, busy}), map[string]float64{"idle": 0, "busy": 0.04}).ForModel(model)
+			verdict := scheduler.NewSessionVerdict(account.ProviderClaude, "idle", now)
+			if !verdict.Eligible || verdict.Reason != VerdictBurndown || verdict.BurndownCause != BurndownCausePace {
+				t.Fatalf("verdict %+v, want burndown with the pace cause", verdict)
+			}
+			wantFirst(t, "the next new session", scheduler, "idle", reasonPaceBurndown, claudeAccount("busy"), claudeAccount("idle"))
+		})
+	}
+}
