@@ -34,6 +34,11 @@ import (
 // then keeps the session on its account on the Opus pool. A main-thread Fable
 // turn, and every other model's turn, routes as before.
 //
+// With PATCHES §115 on, a subagent on another model than its session's main
+// model is placed on its own (subagent_placement.go) and never reaches this
+// rewrite. The rewrite still covers §115 switched off, a subagent on the main
+// model, and a session with no main model recorded.
+//
 // The rewrite is claudeOpusBody: only the top-level model changes, so the
 // conversation's earlier Fable thinking blocks travel unchanged, as on every
 // §11 substitution. Anthropic documents that Opus does not read a Fable

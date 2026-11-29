@@ -7953,6 +7953,9 @@ type sessionView struct {
 	// too old to name it -- honestly unknown rather than wrongly local.
 	ServedAccount string `json:"served_account,omitempty"`
 	ServedPeer    string `json:"served_peer,omitempty"`
+	// A subagent placed on its own names its session and agent id (§115).
+	ParentSessionID string `json:"parent_session_id,omitempty"`
+	AgentID         string `json:"agent_id,omitempty"`
 }
 
 // handleSessions lists assignments (GET) or drops one (DELETE, upstream's
@@ -7966,7 +7969,7 @@ func (s Server) handleSessions(w http.ResponseWriter, r *http.Request) {
 		// without transferring the whole retained assignment list (#429).
 		filterAgent := session.NormalizeAgentType(r.URL.Query().Get("agent_type"))
 		filterSession := strings.TrimSpace(r.URL.Query().Get("session_id"))
-		views := s.sessionViews()
+		views := withSubagentParents(s.sessionViews())
 		if filterAgent != "" || filterSession != "" {
 			filtered := views[:0]
 			for _, view := range views {
@@ -8414,12 +8417,20 @@ func (s Server) proxyHandler() http.Handler {
 		// Logged at the turn's first placement decision; a turn that reaches
 		// none logs it here, placed nowhere.
 		defer s.logMainModelRelease(turn, "", "")
+		// A subagent on another model than the session's main model is placed
+		// on its own, under its own session id (PATCHES §115, subagent_placement.go).
+		subagent, ownPlacement := s.subagentOwnPlacement(r, requestProvider, sessionAgentType, sessionID, requestPoolModel,
+			sideChannel, !peerAllowed || boundLease != nil || s.CredentialBroker != nil)
+		if ownPlacement {
+			sessionID = subagent.session
+			defer s.noteSubagentPlaced(subagent)
+		}
 		// A subagent's Fable turn does not move its session: on a pinned
 		// account whose Fable pool is spent but which serves Opus, it is
 		// served there as Opus (claude_subagent_fable.go). A held session's
 		// turn is decided in serveHeldTurn; a local pin is rewritten here, so
 		// selection keeps the session on its account on the Opus pool.
-		turn.subagentFable = opusSubstitutable && !sideChannel && claudeSubagentRequest(r)
+		turn.subagentFable = opusSubstitutable && !sideChannel && !ownPlacement && claudeSubagentRequest(r)
 		if turn.subagentFable && s.pinSubagentFableToOpus(r, sessionAgentType, sessionID) {
 			requestPoolModel, retryPoolModel = agentclaude.OpusFeature, agentclaude.OpusFeature
 			opusSubstituted, fableFallbackConfigured = true, false

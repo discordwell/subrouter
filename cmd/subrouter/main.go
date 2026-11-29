@@ -1303,6 +1303,16 @@ func serve(args []string) error {
 		slog.Info("self-start of unstarted weeks disabled by SUBROUTER_SELF_START_WEEK; an account whose weekly window has not started waits for a session to start it",
 			"reenable", "unset SUBROUTER_SELF_START_WEEK and restart")
 	}
+	// PATCHES §115, the same way as §90.
+	subagentOwnPlacement, err := subagentOwnPlacementEnabled()
+	if err != nil {
+		return err
+	}
+	proxy.SetSubagentOwnPlacement(subagentOwnPlacement)
+	if !subagentOwnPlacement {
+		slog.Info("subagent own placement disabled by SUBROUTER_SUBAGENT_OWN_PLACEMENT; every subagent turn is served on its session's account, as before PATCHES 115",
+			"reenable", "unset SUBROUTER_SUBAGENT_OWN_PLACEMENT and restart")
+	}
 	// PATCHES §91.1, the same way as §90.
 	readCodexResetExpiry, err := readCodexResetExpiryEnabled()
 	if err != nil {
