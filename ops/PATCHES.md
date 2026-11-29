@@ -2063,6 +2063,7 @@ A session is held on one account, and its subagents share its session id, so one
 - Log: `claude subagent fable served as opus on pinned account` (`path` = `pre_send`, `after_refusal` or `local_pin`), `claude subagent fable as opus not served on pinned account`, and an INFO line when a served turn leaves a hold another turn moved.
 - Code: `internal/proxy/claude_subagent_fable.go`, `serveHeldTurn` and `serveHeldAttempt` (`remote_pool_decide.go`), the guarded hold clear and set in `forwardToPeer` (`remote_pool.go`), the handler's local-pin call (`proxy.go`). Tests: `internal/proxy/subagent_fable_pin_test.go`.
 - Related: §65's Fable-spent preference, on by default, steers Opus sessions onto Fable-spent accounts and so makes §71's case the usual one. Since §64 the Opus a subagent's turn is served as is `claude-opus-5-5`.
+- Since §115 a Fable subagent of an Opus or Sonnet session is placed as a session of its own and served real Fable where Fable is left, so §71's rewrite covers only a subagent that rides with its session: with `SUBROUTER_SUBAGENT_OWN_PLACEMENT=0`, a Fable subagent of a Fable session, and a subagent of a session with no main model recorded.
 
 ## 72. A burndown account behind pace takes more sessions, each account caps its refugees by its week, and a full queue takes no new session
 
@@ -5208,3 +5209,93 @@ Each part was taken out of a copy of the working tree in turn, its tests run thr
 - Tests: as above
 - Docs: `ops/OPERATING.md` (A session moves when its main model changes, the settings table), `ops/skills/subrouter/SKILL.md`, `ops/KNOWN-ISSUES.md` (Residual gaps §114 leaves open), `README.md` (Selection policy)
 - Related: amends §20 and §31's warm rule (a main model change releases a warm session) and §49 (a held-only session has a record). §71's subagent rule and §11's Opus stage are unchanged.
+
+## 115. A subagent on another model than its session's main model is placed as a session of its own
+
+Owner, 2026-11-28: "yeah I would really like to have subagents placed separately!"
+
+What was measured, in invented names. On 2026-11-28 the owner's heavy sessions ran Fable on the main thread and spawned many Opus subagents. A subagent sends its session's id, so its Opus turns went to the account the session was placed on for Fable, and spent that account's week. Meanwhile `fable-out`, an account whose Fable meter was spent, with 32% of its week left and 9 hours to its weekly roll, led the drain order for Opus turns and took almost none of them. Its week moved 2 points in 11 hours, and most of what was left would be lost at the roll. Placed on their own, those Opus turns would have gone there.
+
+Why a subagent can move at no cost to its session. A Claude Code subagent has its own conversation, with its own system prompt and messages, and so its own prompt cache. A prompt cache is per model too, so an Opus subagent's turns never read the Fable main thread's cache or keep it warm. Only the account was shared. A fork, a subagent on the main model, starts from the session's prompt prefix, and its cache is on the session's account.
+
+§115.1 What changed.
+
+1. Which turns. A subagent's turn (a Claude `/v1/messages` POST with a non-empty `X-Claude-Code-Agent-Id`, §71.1) is placed on its own when its pool model differs from its session's main model (§114). The main model is the pool model of the session's last main-thread model turn: Fable, Opus or Sonnet. The subagent's pool model is the pool selection ranks the turn on: Fable, Opus or Sonnet, or the model itself for any other model, Haiku included.
+2. Its key. Such a turn is served as the session `<session id>:agent-<agent id>`, in the same session store and the same peer-hold table as every other session. Nothing else is stored. Its first turn finds no pin and no hold under that key, so it is ranked as a new session is: on its own model's pool, across this daemon's accounts and every peer's (§31). Its later turns stay on the account that served it, as a warm session's do, by a local pin or by a hold on the peer. A forced switch (a spent window, a dead credential, a peer's refusal, a peer found down) moves that key alone.
+3. What rides with its session. A subagent on the main model, and every subagent of a session with no main model recorded, is served under the session's id, as before §115. Every session alive at the deploy has no main model until its next main-thread turn. A subagent's side requests (`count_tokens` and the like) follow the session as before.
+4. A subagent that has a pin or a hold of its own keeps it, also after the main model changes to the subagent's model.
+5. Only the daemon the client talks to places a subagent on its own. A turn another daemon forwarded (`X-Pool-Hop` 1 or more) never is, and neither is a turn something else placed: a caller's account pin, a peer's target, a session lease, a credential broker, or the `X-Subrouter-No-Retry` canary. These are the turns for which §114 records no main model.
+6. An agent id longer than 128 characters, or with a character other than a letter, a digit, `.`, `_` or `-`, rides with its session. The id becomes part of a header value and of a key.
+
+§115.2 The main thread. A subagent placed on its own writes nothing under its session's id. The session's pin, its hold, its main model, its `answered_at` and its row in `/_subrouter/sessions` stay as they were. One consequence is new. Those subagents' turns no longer keep the session warm. A main thread that is idle past the warm window while its subagents work elsewhere goes cold, as any idle session does, and its next turn is ranked again. Before §115 their turns kept it warm on an account where its own cache had already expired, since they used another conversation and another model.
+
+§115.3 Load. A subagent placed on its own counts as a session of its own on the account that serves it. While one of its requests is in flight it is one live session there, for the drain allowance (§41, §72), the closed queue (§70), the refugee cap (§67) and the admission gate's per-session counters. Before §115 a fan-out of twenty subagents was one live session on its session's account, so it could pile onto a draining account past its allowance and wait in that account's queue.
+
+What the allowance gives a fan-out, measured on a real box Server with `burn` in its burndown window (week 70% used, 12 hours to its roll, `allowed_sessions` 4) and three steady accounts. Twenty Opus subagents of one Fable session, each started once the one before it was live on the box: `burn` took exactly 4, refused the fifth with `at_cap`, the laptop ranked that turn again, and the other 16 went to `s1`, the next account in drain order. Every turn was answered 200, and the box refused one turn in all. `s2` and `s3` took none: the laptop ranks a box's accounts on the live counts the box last published, and those did not change during the fan-out. Twenty started in the same instant were all placed on `burn`, past its allowance. The box judges a targeted turn's verdict on the live count at selection, and a session counts as live only once its request is under way, so twenty placements made at once all see `burn` under its allowance. On a daemon's own accounts it is the same: twenty at once were live on `burn`, and its admission gate (6 at a time) moved six of them to the steady accounts. This predates §115 (§31's targeted placement, and local selection alike), but §115 makes it common, because a parallel fan-out is now that many new sessions. Before §115 the same fan-out was one session on its session's account and waited in that account's queue.
+
+§115.4 Haiku. A Haiku subagent always differs from the main model, because Haiku is never a main model (§114), so it is placed on its own. Haiku has no model pool, so it is ranked on the account's own windows, which are what it spends, and the Fable-spent preference does not apply to it (§104). It goes where the drain order spends the all-models week next, which is what §115 is for. The cost is a drain slot. Each Haiku subagent in flight is a live session on its account, though it spends little of the week. A Haiku turn is short, so it holds the slot briefly.
+
+§115.5 With §71. A Fable subagent of an Opus or Sonnet session differs from the main model, so it is placed on its own, on the Fable pool, and is served real Fable on an account with Fable left. The main thread stays where it is, which was §71's purpose. §71's rewrite to Opus on the session's account now covers only a subagent that rides with its session: with the switch off, a Fable subagent of a Fable session, and a subagent of a session with no main model recorded. When no account can serve a subagent's model, its turn goes down the chain a new session's turn does, through the Fable fallbacks and §11's Opus substitution.
+
+§115.6 Peers and mixed versions. The origin forwards a turn with `X-Subrouter-Session` naming its session (§31), and for a subagent placed on its own that header names the subagent's key. A peer keys its session store, its live-session counts, its admission counters and its token-usage switch tracking by that header. Its transcripts go to the session's file, because a transcript is filed under the part of the id before the first `:`, and each record's `session_id` names the subagent's key. That is read from the recorder (`transcript.BaseSessionID`); no test here covers it.
+
+The peer must see the subagent's key. A peer that saw the session's id on a turn targeted at another account would take it for the session moving. Its `selectTargetedAccount` finds the session pinned elsewhere, so it pins the session to the subagent's account. The main thread's next targeted turn then finds its own account unpinned and is judged as a new session there, which a draining account at its allowance refuses. The peer's live count for the session would also land on whichever account the pin named last.
+
+- A new origin and an old peer: the old peer serves the subagent's key as a new session, on the target the origin sent. The session's pin and hold there are untouched. While its turn is in flight the subagent is one live session, on its own account.
+- An old origin and a new peer: the old origin sends the subagent's turn under the session's id and the session's target. The new peer never places a forwarded turn on its own (§115.1 rule 5), so it serves the turn there, as before, and its answer names that account, so the old origin's hold stays. One live session, on the session's account.
+- Both on the same side of §115: as above, and as before §115 when both are old.
+
+§115.7 `/_subrouter/sessions`. A subagent placed on its own has a row of its own. Its `session_id` is its key, its `parent_session_id` and `agent_id` name its session and its agent, and it carries its own `account_id`, or `served_by` `remote` with `served_peer` and `served_account`. `?session_id=<session>` still returns only the session's own row, so `srq serving` answers for the main thread as before. The pool board lists a subagent's local pin as a session on its account, under its key, and `srdash` reads no sessions.
+
+§115.8 Records. A subagent's records end the way a session's do. Its hold lapses after an hour with no turn, and the next hold write sweeps it. Its local pin is dropped as any cold session's is, once the store holds more than 512 records. The store never drops a warm record, so a workflow that spawns hundreds of subagents within an hour keeps the store above 512 for that hour, and each new placement rewrites the whole file. The other per-session tables are bounded as before: the admission gate's at 1,024 sessions (idle ones dropped first), the token-usage switch tracking's at 20,000, and the last-seen times swept past 1,024 entries down to the last 24 hours.
+
+§115.9 The log line. `claude subagent placed on its own`, at Info, once, when a subagent is first placed on its own. That is a turn whose key had no pin and no hold before it and has one after it. Fields: `agent`, `session` (the session's own id), `agent_id`, `agent_type` (`X-Claude-Code-Agent-Type`), `main_model`, `model` (the subagent's pool model), `subagent_session` (its key), `account`, and `remote` (the peer's name) when a peer serves it. Every other line about its turns, `proxy request` and `remote pool decision` among them, names its key as `session`.
+
+§115.10 Go back. `SUBROUTER_SUBAGENT_OWN_PLACEMENT=0` and a restart serve every subagent's turn under its session's id, as before §115, with §71 as it was. Unset, `1`, `true`, `yes` or `on` is on; `0`, `false`, `no` or `off` is off; any other value stops `serve` with a message that names it. Off logs `subagent own placement disabled by SUBROUTER_SUBAGENT_OWN_PLACEMENT; ...` once at startup. A subagent placed on its own before the switch went off rides with its session from its next turn, and its records age out.
+
+§115.11 What this leaves open.
+
+- A subagent that began on the main model is placed on its own once the main model changes, and starts on a cold cache there.
+- A main thread idle past the warm window goes cold while its subagents work elsewhere (§115.2).
+- A Haiku subagent takes a drain slot while it runs (§115.4).
+- Subagents started in the same instant all see a draining account under its allowance, on a box and on a daemon's own accounts, so a parallel fan-out lands on it past its taper (§115.3). The fix is a placement that counts as live from the moment it is chosen; it is not made here.
+- The laptop ranks a box's accounts on the live counts the box last published, so a fan-out started one subagent at a time puts every turn past the draining account's allowance on the next account, and none on the one after it.
+- A large fan-out keeps the session store above its cap while its subagents are warm (§115.8).
+- The admission gate's traffic snapshot shows the first 8 characters of a session id, so a subagent's row there shows its session's prefix.
+- `srq serving` names where the main thread is served. It lists no subagent's placement. Read `/_subrouter/sessions` for the rows with `parent_session_id`.
+
+§115.12 Tests.
+
+Through `ops/bin/sr-local-ci` on macOS, on the real handler. The local tests use a daemon with local accounts whose Fable and Opus pools differ. The peer tests use a laptop with no account that can serve and real box Servers measured by their real usage sweep, with a Fable meter in each usage answer.
+
+`internal/proxy/subagent_placement_test.go`:
+- `TestAnOpusSubagentOfAFableSessionIsPlacedOnItsOwnLocally`: the main thread's Fable turn is pinned to `one`; its Opus subagent is served by `two`, which the Opus ranking prefers, and so is its second turn; the main thread's next turn is served by `one`; one log line names `two` and no `remote`; `/_subrouter/sessions` has the subagent's row with `parent_session_id` and `agent_id`, and `?session_id=` the parent's row alone. After the main model changes to Opus, the placed subagent stays on `two`.
+- `TestTwoSubagentsOfOneSessionArePlacedIndependently`: each is ranked when it starts and keeps its own account; a cold one is ranked again.
+- `TestASameModelSubagentRidesOnItsSession`: served on the parent's account, no record of its own, no log line.
+- `TestASubagentOfASessionWithNoMainModelRidesOnIt`: it rides on the session, and §71 serves its Fable turn as Opus on the Fable-spent pinned account.
+- `TestAFableSubagentOfAnOpusSessionGetsRealFableLocally`: real Fable on the account with Fable left; the main thread stays.
+- `TestAPlacedFableSubagentWhoseFableIsSpentMovesAsFable`: a subagent placed on its own whose account's Fable meter is then spent moves to Fable elsewhere, as a session would, and is not served as Opus by §71.
+- `TestSubagentOwnPlacementSwitchedOffRidesOnTheSession`: off, both cases ride on the session, §71 rewrites, and nothing of the subagent's own is recorded or logged.
+- `TestAHaikuSubagentIsPlacedOnTheAccountWideWindows`.
+- `TestSubagentSessionIDSurvivesTheWireAndOnlyPlaceableIDsArePlaced`: the key comes back from `session.ExtractID` through `X-Subrouter-Session`, an all-digit agent id included; an id with a `:` or a space rides on its session.
+- `TestASubagentRecordIsPrunedLikeAnyColdSession`.
+
+`internal/proxy/subagent_placement_peers_test.go`:
+- `TestAnOpusSubagentOfAFableSessionHeldOnABoxIsPlacedOnItsOwn`: the parent is held on `b-fable`; its Opus subagent goes to `b-spent` (Fable spent, most of its week left); the box saw the subagent's key and that target; the parent's hold stays on `b-fable`; the box pins the parent to `b-fable` and the subagent to `b-spent`, after the subagent's turn and after the main thread's next turn; the log line names the account and the remote; the rows are as above.
+- `TestAnOpusSubagentIsPlacedOnAnotherPeer`: with two boxes it goes to the other box, and the parent stays held on the first.
+- `TestAFableSubagentOfAnOpusSessionHeldOnABoxGetsRealFable`: held on a Fable-spent box account, the Fable subagent gets real Fable on the other box account, where §71 sent it as Opus to the held account; off, §71 does.
+- `TestASubagentInFlightIsLiveOnItsOwnAccount`: with its turn held at the upstream, the verdict shows one live session on the subagent's account and none on the parent's, locally and on the box. The box runs this tree's code, but a forwarded turn never reaches §115 there, so it stands for a box from before §115.
+- `TestABoxServesAnOldOriginsSubagentTurnUnderItsSession`: a box sent the turn as an older origin sends it (the parent's id, `X-Pool-Hop` 1, the parent's target or none), holding a main model for the parent that differs from the subagent's, serves it under the parent's key on the parent's account, names that account, and counts one live session there.
+- `TestASubagentWhoseHoldLapsedIsUnlistedAndPlacedAgain`.
+- `TestAFanOutOfSubagentsIsPlacedWithinTheBoxsTaper`: the fan-out of §115.3, started one subagent at a time.
+
+`cmd/subrouter/subagent_placement_test.go`: `TestSubagentOwnPlacementFromEnvironment` and `TestServeSetsTheSubagentOwnPlacement`.
+
+Each part was taken out in turn and the new tests run, and each went red for the reason it should: the session id not rewritten (13 tests); the model compare dropped (`TestASameModelSubagentRidesOnItsSession`, a record and a log line appeared); the recorded main model not required (`TestASubagentOfASessionWithNoMainModelRidesOnIt`, Fable on `two` instead of Opus on `one`); the hop gate dropped (`TestABoxServesAnOldOriginsSubagentTurnUnderItsSession`, untargeted); an existing placement not kept (the local and held placement tests and the two-subagent test); `!ownPlacement` dropped from §71's condition (`TestAPlacedFableSubagentWhoseFableIsSpentMovesAsFable`, kept on its account as Opus); the log line, the row fields, the switch, the agent-id check and `serve` setting the switch (their tests). Sending the parent's id on the wire with everything else kept turned six peer tests red, the held test first with "the box pins the parent to b-spent": the box moved the parent's pin onto the subagent's account, as §115.6 says. The whole `./internal/proxy` package passed: 2,433 of 2,434 top-level tests, one skipped. An earlier run of the same code had one load red, `TestGatewayE5EightyConcurrentTurnsOnTheLocalAccountGetNo503`, which sends no subagent header and passed alone. No existing test changed.
+
+- Knobs: `SUBROUTER_SUBAGENT_OWN_PLACEMENT` (on by default)
+- Log: `claude subagent placed on its own`
+- Code: `internal/proxy/subagent_placement.go` (new), `internal/proxy/proxy.go` (the handler's placement, `sessionView`, `handleSessions`), `internal/proxy/claude_subagent_fable.go` (header comment), `cmd/subrouter/subagent_placement.go` (new), `cmd/subrouter/main.go`
+- Tests: `internal/proxy/subagent_placement_test.go`, `internal/proxy/subagent_placement_peers_test.go`, `cmd/subrouter/subagent_placement_test.go`
+- Docs: `README.md`, `ops/OPERATING.md`, `ops/KNOWN-ISSUES.md` (Residual gaps §115 leaves open), `ops/skills/subrouter/SKILL.md`
+- Related: reads §114's main model; narrows §71 to a subagent that rides with its session; §31's wire is unchanged.
