@@ -60,6 +60,9 @@ type remotePoolTurn struct {
 	// subagentFable: a subagent's Fable turn, which a held account whose
 	// Fable pool is spent serves as Opus (serveHeldAttempt).
 	subagentFable bool
+	// mainModelRelease: this turn released its session on a main model
+	// change (PATCHES §114), not yet logged.
+	mainModelRelease *mainModelRelease
 }
 
 type remotePoolTargetKey struct{ Peer, Account string }
@@ -973,6 +976,13 @@ func crossPoolDecisionLevel(ranking *crossPoolRanking, placement crossPoolPlacem
 func (s Server) logCrossPoolDecision(r *http.Request, agentType, sessionID string, local crossPoolLocal, ranking *crossPoolRanking, placement crossPoolPlacement, reason string, recompute bool) {
 	if s.Logger == nil {
 		return
+	}
+	if ranking != nil {
+		if placement.Peer != nil {
+			s.logMainModelRelease(ranking.turn, placement.Peer.Account, placement.Peer.Peer.name())
+		} else {
+			s.logMainModelRelease(ranking.turn, local.Account, "")
+		}
 	}
 	level := crossPoolDecisionLevel(ranking, placement, recompute)
 	if !s.Logger.Enabled(context.Background(), level) {

@@ -8385,10 +8385,13 @@ func (s Server) proxyHandler() http.Handler {
 		sideChannel := sideChannelRequest(requestProvider, sessionAgentType, sessionID, r)
 		// The client's model, before any rewrite below, on a turn this daemon
 		// places. A turn the Bedrock-primary stage above served is on no pool
-		// account, so it records nothing.
+		// account, so it records nothing. A change of it releases the session
+		// from its pin and its hold for this turn (PATCHES §114).
+		var mainModelRelease *mainModelRelease
 		if mainModel := s.mainModelOfTurn(r, requestProvider, sessionID, requestModel,
 			!peerAllowed || boundLease != nil || s.CredentialBroker != nil); mainModel != "" {
-			s.noteMainModel(sessionAgentType, sessionID, mainModel)
+			mainModelRelease = s.releaseOnMainModelChange(sessionAgentType, sessionID,
+				s.noteMainModel(sessionAgentType, sessionID, mainModel), mainModel)
 		}
 		// What a forward to the peer may do to the session's hold: a model
 		// turn the peer takes sets it; a turn served there for a non-eviction
@@ -8407,6 +8410,10 @@ func (s Server) proxyHandler() http.Handler {
 		// point below that can forward. crossPool is the turn's ranking, set
 		// only when this turn may go to a peer.
 		turn := newRemotePoolTurn(r.Context())
+		turn.mainModelRelease = mainModelRelease
+		// Logged at the turn's first placement decision; a turn that reaches
+		// none logs it here, placed nowhere.
+		defer s.logMainModelRelease(turn, "", "")
 		// A subagent's Fable turn does not move its session: on a pinned
 		// account whose Fable pool is spent but which serves Opus, it is
 		// served there as Opus (claude_subagent_fable.go). A held session's
@@ -8509,6 +8516,7 @@ func (s Server) proxyHandler() http.Handler {
 			// Read at the call: serveHeldTurn above may have ended a hold by
 			// force, which makes this turn a forced switch (P8).
 			selectionOptions.forcedSwitch = turn.forcedSwitch
+			selectionOptions.mainModelChanged = mainModelRelease != nil
 			selectionOptions.crossPool = crossPool
 			account, sessionID, userEmail, localCapacity, err = s.accountForSessionProviderWithOptions(
 				requestProvider,
@@ -8863,6 +8871,9 @@ func (s Server) proxyHandler() http.Handler {
 		// request that is not one of its turns. A turn whose selection was
 		// re-run for the Opus pool acts on the Opus ranking that selection ran
 		// (crossPool was replaced with it above).
+		if crossPool == nil {
+			s.logMainModelRelease(turn, account.ID, "")
+		}
 		if crossPool != nil && s.serveCrossPoolDecision(w, r, sessionAgentType, sessionID, peerHoldMode,
 			crossPoolLocal{Account: account.ID, Capacity: localCapacity}, crossPool) {
 			return
@@ -12686,6 +12697,11 @@ type accountSelectionOptions struct {
 	// local pin is a placeholder with no warmth to protect, so it re-ranks
 	// like a cold session and the cross-pool ranking runs.
 	forcedSwitch bool
+	// mainModelChanged: this main-thread turn asks for another pool model
+	// than the session's main model (PATCHES §114). Its prompt cache is per
+	// model, so its pin has no warmth to protect: it re-ranks as forcedSwitch
+	// does.
+	mainModelChanged bool
 	// crossPool, when set, makes every ranking this selection runs the ONE
 	// cross-pool placement (placeAcrossPools, PATCHES §31 D7): the local
 	// candidates and every eligible peer account, one comparator. Set by the
@@ -12885,7 +12901,7 @@ func (s Server) accountForSessionProviderWithOptions(provider accounts.Provider,
 				if !scheduler.Evicted(schedulerAccountProvider(account.Provider), account.ID) {
 					return account, sessionID, userEmail, routingCapacity{}, nil
 				}
-			} else if !options.forcedSwitch && !pinOnly && (s.reuseStickyAssignmentAcross(agentType, sessionID, account, stickyScheduler, availableAccounts, options.crossPool) ||
+			} else if !options.forcedSwitch && !options.mainModelChanged && !pinOnly && (s.reuseStickyAssignmentAcross(agentType, sessionID, account, stickyScheduler, availableAccounts, options.crossPool) ||
 				// Released by capacity eviction alone, but the pool has no
 				// account that is not shedding and can hold it: stay (§27).
 				// A forced switch (P8: the account refused or cannot serve)
@@ -12991,6 +13007,8 @@ func (s Server) accountForSessionProviderWithOptions(provider accounts.Provider,
 				state = "capacity_evicted"
 			case leave.Kind == switchForced:
 				state = "evicted"
+			case options.mainModelChanged:
+				state = "main_model_changed"
 			}
 			placement, pickErr := s.placeForSession(scheduler, placeableAccounts(availableAccounts, func(candidate accounts.Account) bool {
 				return selectionRefusesAccount(provider, scheduler, candidate)
@@ -13170,6 +13188,8 @@ func (s Server) accountForSessionProviderWithOptions(provider accounts.Provider,
 			moveReason = accountMoveExhausted
 		} else if scheduler.CapacityEvicting(schedulerAccountProvider(provider), previousAccountID) {
 			moveReason = accountMoveCapacity
+		} else if options.mainModelChanged {
+			moveReason = accountMoveMainModel
 		} else if !scheduler.UsableForStickySession(schedulerAccountProvider(provider), previousAccountID) {
 			moveReason = accountMoveRetention
 		}
@@ -13368,6 +13388,7 @@ const (
 	accountMoveCredential accountMoveReason = "credential"
 	accountMoveModel      accountMoveReason = "model_incompatible"
 	accountMoveOverload   accountMoveReason = "overload"
+	accountMoveMainModel  accountMoveReason = "main_model_changed"
 )
 
 // logAccountMove records why a session left the account holding its upstream
