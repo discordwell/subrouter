@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
 )
 
@@ -133,6 +135,24 @@ func TestTheMainModelOutlivesARestart(t *testing.T) {
 	}
 	if model, recorded := restarted.sessionMainModel("claude", mainModelSession); !recorded || model != "claude-fable" {
 		t.Fatalf("after a restart: sessionMainModel = %q, %v; want claude-fable", model, recorded)
+	}
+}
+
+// The main model's record exists before selection places the session's
+// first turn, and names no account: the decision line still calls the
+// session new, not one whose account is gone.
+func TestASessionsFirstTurnIsANewPlacementDespiteItsMainModelRecord(t *testing.T) {
+	box := newVerdictPeer(t, accounts.ProviderClaude, verdictPeerAccount{Score: crossPoolClaudeScore("b1", 0.9, 50*time.Hour)})
+	pool := box.pool().WithName("box")
+	pool.AdminGet(context.Background(), remotePoolUsagePath)
+	laptop := newCrossPoolLaptop(t, []selectacct.Score{crossPoolClaudeScore("one", 0.9, 50*time.Hour)}, pool)
+	front := newProxyTestServer(t, laptop.server.Handler())
+	if status := mainModelTurnAt(t, front.URL, "/v1/messages", mainModelSession, "claude-opus-5-5", nil); status != http.StatusOK {
+		t.Fatalf("turn status %d", status)
+	}
+	decisions := laptop.logLines("remote pool decision")
+	if len(decisions) != 1 || decisions[0]["session_state"] != "new" {
+		t.Fatalf("decision lines %v; want one, session_state new", decisions)
 	}
 }
 
