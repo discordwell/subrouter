@@ -439,3 +439,13 @@ A pre-§59 daemon (with §58) holds a turn whose lookup fails and retries the sa
 - **A subagent follows its main thread's move.** It shares the session's key, so its own cache goes cold too.
 - **A change whose turn is answered nowhere is not tried again.** The model is recorded when the turn is decided. A turn that fails everywhere leaves the session where its failover left it, and the next turn on the same model is no change.
 - **Haiku never sets the main model.** Nothing but the model tells Claude Code's main-thread Haiku requests (titles, summaries) from its turns, so a session that runs only Haiku, or a model outside Fable, Opus and Sonnet, records none.
+
+## Residual gaps §115 leaves open
+
+- **A subagent that began on the main model moves when the main model changes.** It rode with its session while their models matched. From its first turn after the change it is placed on its own, on a cold cache.
+- **A main thread idle past the warm window goes cold while its subagents work elsewhere.** Their turns no longer keep its session warm, so its next turn is ranked again. Its own cache had expired by then too.
+- **A Haiku subagent takes a drain slot while it runs.** Each subagent placed on its own is a live session on its account, though a Haiku turn spends little of the week.
+- **Subagents started in the same instant land on a draining account past its allowance.** A box judges a targeted turn on the live count at selection, and a session is live only once its request is under way, so twenty placements made at once all see the account under its allowance. Measured: twenty at once all went to an account allowed 4, through a box and on a daemon's own accounts. This predates §115, but a parallel fan-out is now that many new sessions.
+- **The laptop ranks a box's accounts on the live counts the box last published.** A fan-out started one subagent at a time puts every turn past the draining account's allowance on the next account in drain order, and none on the one after it.
+- **A large fan-out keeps the session store above its 512-record cap for an hour.** The store never drops a warm record, and every new placement rewrites the whole file.
+- **`srq serving` names the main thread's account only.** It lists no subagent placed on its own. Read `/_subrouter/sessions`, where such a row carries `parent_session_id` and `agent_id`.

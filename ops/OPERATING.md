@@ -135,6 +135,20 @@ To see it, `/_subrouter/sessions` carries `main_model` on each row, and each rel
 
 `SUBROUTER_RELEASE_ON_MODEL_CHANGE=0` and a restart keep a session on its account when its main model changes. The main model is still recorded.
 
+### A subagent on another model is placed on its own
+
+In the owner's words, "yeah I would really like to have subagents placed separately!" A Claude Code subagent sends its session's id. When its model's pool differs from the session's main model, the pool of the session's last main-thread model turn, the daemon serves it as a session of its own, named `<session id>:agent-<agent id>` (§115). Its first turn is ranked as a new session's is, on its own model's pool, across this Mac's accounts and every peer's, so an Opus subagent of a Fable session goes where the drain order spends Opus next. Its later turns stay on the account that served it. The main thread's account, hold and row do not change.
+
+- A subagent on the main model rides with its session, as before. So does every subagent of a session that has had no main-thread model turn since the deploy.
+- A Haiku subagent is always placed on its own, and ranked on the account's own windows.
+- A Fable subagent of an Opus session is served real Fable where Fable is left. §71's rewrite to Opus on the session's account now covers only a subagent that rides with its session.
+- Each subagent placed on its own counts as a live session on its own account, for the drain allowance and the refugee cap.
+- Only the daemon the client talks to places a subagent on its own. A box serves a turn the laptop forwarded under the session id the laptop sent, so a laptop and a box on different builds still serve every turn, and the main thread does not move.
+
+To see it, read `/_subrouter/sessions`: a subagent placed on its own has its own row, whose `session_id` is its key, with `parent_session_id` and `agent_id`. `srq serving` still names the main thread's account. Each placement logs `claude subagent placed on its own` once, with `session`, `agent_id`, `agent_type`, `main_model`, `model`, `subagent_session`, `account` and, for a peer, `remote`.
+
+`SUBROUTER_SUBAGENT_OWN_PLACEMENT=0` and a restart serve every subagent's turn on its session's account again, as before §115.
+
 ### Read the pool's burn
 
 Burn says how fast the pool spends each weekly meter (§92.2). Each daemon keeps a history of its own accounts' meter readings, and from it each account's burn over the last hour, 6 hours and 24 hours: the rise in the meter's used fraction in that time, divided by that time's share of the week. 1.00 spends the budget exactly as fast as the week lasts, 2.00 twice as fast, and 0 not at all. A roll or a claim that gives budget back adds nothing. The meters are Claude's week, Claude's Fable meter and Codex's week. This is not `sr plot`'s burn pace, which divides what each week has spent so far by how much of it has passed: burn reads only the last hours, so a change in demand shows the same day.
@@ -253,7 +267,7 @@ The daemon logs to `~/Library/Logs/subrouter.err.log`. The daemon caps the file 
 grep -h 'proxy request' ~/Library/Logs/subrouter.err.log* | tail -20
 ```
 
-Each `proxy request` line names the `agent`, `session`, `account`, `path`, and `upstream`. A `remote pool decision` line says why a turn went to a peer, with `target_peer`, `target_account`, and `session_state`. A `weekly window not started; this new session starts its clock` line names each account a new session was sent to so that its week starts (§86), and a `weekly window not started; the daemon sent one request to start its clock` line each account the daemon sent its own turn to (§90). A turn kept on its account logs that line at Debug. To see those, set `SUBROUTER_LOG_LEVEL=debug` in the daemon's environment.
+Each `proxy request` line names the `agent`, `session`, `account`, `path`, and `upstream`. A `remote pool decision` line says why a turn went to a peer, with `target_peer`, `target_account`, and `session_state`. A `weekly window not started; this new session starts its clock` line names each account a new session was sent to so that its week starts (§86), and a `weekly window not started; the daemon sent one request to start its clock` line each account the daemon sent its own turn to (§90). A `claude subagent placed on its own` line names where a subagent on another model than its session's went (§115); the lines about its turns name its own key, `<session id>:agent-<agent id>`, as `session`. A turn kept on its account logs that line at Debug. To see those, set `SUBROUTER_LOG_LEVEL=debug` in the daemon's environment.
 
 ## Point clients at the pool
 
@@ -783,7 +797,7 @@ All are on `127.0.0.1:31415` and answer loopback with no token.
 | `GET /_subrouter/health` | Liveness, `claude_socket`, `control_plane_identity`, and the build. |
 | `GET /_subrouter/ready` | 503 while draining. With Codex accounts in the pool, also 503 until their first scores load. |
 | `GET /_subrouter/usage-status` | Each account's `windows` and `normalized` block, with `new_session`. |
-| `GET /_subrouter/sessions` | Each session's account, with `served_by` and, for a peer, `served_peer` and `served_account`. |
+| `GET /_subrouter/sessions` | Each session's account, with `served_by` and, for a peer, `served_peer` and `served_account`. A subagent placed on its own has its own row, with `parent_session_id` and `agent_id` (§115). |
 | `GET /_subrouter/accounts` | The pool: ID, provider, and auth mode. |
 | `GET /_subrouter/pool.json` | The router's order, with `rank` and `reason`. `/_subrouter/pool` is the same as a page. |
 | `GET /_subrouter/peers/usage-status` | Each peer's `usage-status` as the peer link last read it. |
@@ -824,6 +838,7 @@ The daemon reads these from its environment when it starts.
 | `SUBROUTER_RELEASE_ON_MODEL_CHANGE` | on | `0` keeps a session on its account when its main model changes ([A session moves when its main model changes](#a-session-moves-when-its-main-model-changes), §114). The main model is still recorded. A value it does not recognize stops the daemon. |
 | `SUBROUTER_SELF_START_WEEK` | on | `0` stops the daemon from sending one tiny turn itself on its own account whose weekly window has not started (§90). A value it does not recognize stops the daemon. |
 | `SUBROUTER_SELF_START_MODEL` | `gpt-6.2-sol` | The model of that turn (§90). |
+| `SUBROUTER_SUBAGENT_OWN_PLACEMENT` | on | `0` serves every subagent's turn on its session's account again, instead of placing a subagent on another model than its session's main model as a session of its own (§115). A value it does not recognize stops the daemon. |
 | `SUBROUTER_READ_CODEX_RESET_EXPIRY` | on | `0` stops the daemon from reading its own Codex accounts' reset credit list for the credits' expiry dates (§91). A value it does not recognize stops the daemon. |
 | `SUBROUTER_CODEX_AUTO_RATE_LIMIT_RESET` | off | `1` lets failover spend a Codex reset credit, except in real mode of `SUBROUTER_AUTO_RESET`, which turns it off with a Warn at startup (§94.2). |
 | `SUBROUTER_AUTO_RESET` | `shadow` | Automatic resets (§93, [Automatic resets](#automatic-resets)): `shadow` logs what the daemon would claim and claims nothing, `0` is off, `1` claims in place (§93.2), and turns off the failover redeem of `SUBROUTER_CODEX_AUTO_RATE_LIMIT_RESET` and the spending of `--reset-credit-autospend=spend` (§94.2). Only `shadow`, `0` or `1`; any other value stops the daemon. |
@@ -834,6 +849,6 @@ The daemon reads these from its environment when it starts.
 | `SUBROUTER_PUBLIC_ADMIN` | off | On a box, `1` serves admin routes on the public listener to named admin tokens. |
 | `SUBROUTER_USAGE_HISTORY` | on | `0` stops recording this daemon's own meter readings and reset claims in `usage-history.jsonl` (§92.1), and with them the burn figures (§92.2). A value it does not recognize stops the daemon. |
 
-Most of these log an unreadable value and start with the default. Fourteen do not. `SUBROUTER_RESET_HOLD_PRIORITY`, `SUBROUTER_FABLE_RESERVATION`, `SUBROUTER_START_UNSTARTED_WEEK`, `SUBROUTER_RELEASE_ON_MODEL_CHANGE`, `SUBROUTER_SELF_START_WEEK`, `SUBROUTER_READ_CODEX_RESET_EXPIRY` and `SUBROUTER_USAGE_HISTORY` accept only `1` or `0`, or `true` or `false`, `yes` or `no`, `on` or `off`. `SUBROUTER_AUTO_RESET` accepts only `shadow`, `0` or `1`, `SUBROUTER_AUTO_RESET_NEAR_EMPTY`, `SUBROUTER_AUTO_RESET_WORTH`, `SUBROUTER_RESET_LOADING` and `SUBROUTER_EARLY_DRAIN` only `1` or `0`, `SUBROUTER_EARLY_DRAIN_HOURS` only whole hours from 25 to 168, and `SUBROUTER_FABLE_CHOICES` only whole numbers from 0 to 64. Any other value stops `serve` from starting, and on a plain job launchd then restarts it forever. The other on/off settings read any value but `1`, `true`, `yes`, or `on` as off, and log nothing.
+Most of these log an unreadable value and start with the default. Fifteen do not. `SUBROUTER_RESET_HOLD_PRIORITY`, `SUBROUTER_FABLE_RESERVATION`, `SUBROUTER_START_UNSTARTED_WEEK`, `SUBROUTER_RELEASE_ON_MODEL_CHANGE`, `SUBROUTER_SELF_START_WEEK`, `SUBROUTER_SUBAGENT_OWN_PLACEMENT`, `SUBROUTER_READ_CODEX_RESET_EXPIRY` and `SUBROUTER_USAGE_HISTORY` accept only `1` or `0`, or `true` or `false`, `yes` or `no`, `on` or `off`. `SUBROUTER_AUTO_RESET` accepts only `shadow`, `0` or `1`, `SUBROUTER_AUTO_RESET_NEAR_EMPTY`, `SUBROUTER_AUTO_RESET_WORTH`, `SUBROUTER_RESET_LOADING` and `SUBROUTER_EARLY_DRAIN` only `1` or `0`, `SUBROUTER_EARLY_DRAIN_HOURS` only whole hours from 25 to 168, and `SUBROUTER_FABLE_CHOICES` only whole numbers from 0 to 64. Any other value stops `serve` from starting, and on a plain job launchd then restarts it forever. The other on/off settings read any value but `1`, `true`, `yes`, or `on` as off, and log nothing.
 
 The deploy scripts read `SUBROUTER_LABEL`, `SUBROUTER_PLIST`, `SUBROUTER_ADDR` (as `host:port`), and `SUBROUTER_CONTROL_SOCKET` to find the job, and default to the LaunchAgent above.
