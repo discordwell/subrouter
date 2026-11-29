@@ -76,6 +76,10 @@ type Assignment struct {
 	// on (PATCHES §67): its next turn goes home, is placed as a refugee, or
 	// gets the give-up again. An answered turn or a new placement ends it.
 	Waiting *Waiting `json:"waiting,omitempty"`
+	// MainModel is the pool model the client asked for on the session's
+	// last main-thread model turn (NoteMainModel), before any router
+	// rewrite. Empty is none recorded. A placement keeps it.
+	MainModel string `json:"main_model,omitempty"`
 }
 
 // Waiting is a chat's home while it waits for room: the box its cache was
@@ -195,7 +199,7 @@ func (s *Store) Put(agentType, sessionID, accountID, userEmail string) (Assignme
 		UpdatedAt: now,
 	}
 	if existing, ok := s.data[key]; ok {
-		assignment.CreatedAt, assignment.AnsweredAt, assignment.Held = existing.CreatedAt, existing.AnsweredAt, existing.Held
+		assignment.CreatedAt, assignment.AnsweredAt, assignment.Held, assignment.MainModel = existing.CreatedAt, existing.AnsweredAt, existing.Held, existing.MainModel
 		if assignment.UserEmail == "" {
 			assignment.UserEmail = existing.UserEmail
 		}
@@ -244,7 +248,7 @@ func (s *Store) PutRefugee(agentType, sessionID, accountID string, mark Refugee,
 		Refugee:   &mark,
 	}
 	if existing, ok := s.data[key]; ok {
-		assignment.CreatedAt, assignment.UserEmail, assignment.AnsweredAt, assignment.Held = existing.CreatedAt, existing.UserEmail, existing.AnsweredAt, existing.Held
+		assignment.CreatedAt, assignment.UserEmail, assignment.AnsweredAt, assignment.Held, assignment.MainModel = existing.CreatedAt, existing.UserEmail, existing.AnsweredAt, existing.Held, existing.MainModel
 	}
 	s.data[key] = assignment
 	s.pruneLocked()
@@ -370,6 +374,43 @@ func (s *Store) Wait(agentType, sessionID string, home Waiting) error {
 	return s.saveLocked()
 }
 
+// NoteMainModel records model as the session's main model and returns the one
+// recorded before it, empty for none. A session with no assignment gets one
+// that names no account, as Wait gives one: a session a peer serves has no
+// local pin (PATCHES §49), and its main model must still outlive this
+// process. Nothing is written when model is already the one recorded.
+func (s *Store) NoteMainModel(agentType, sessionID, model string) (previous string, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	lock, err := lockSessionStore(s.path)
+	if err != nil {
+		return "", err
+	}
+	defer lock.Close()
+	if err := s.loadLocked(); err != nil {
+		return "", err
+	}
+	normalizedAgent := NormalizeAgentType(agentType)
+	if normalizedAgent == "" {
+		normalizedAgent = "codex"
+	}
+	stickySessionID := StickySessionID(normalizedAgent, sessionID)
+	key := ScopedSessionKey(normalizedAgent, stickySessionID)
+	now := time.Now().UTC()
+	s.noteUsedLocked(key, now)
+	assignment, ok := s.data[key]
+	if ok && assignment.MainModel == model {
+		return model, nil
+	}
+	if !ok {
+		assignment = Assignment{AgentType: normalizedAgent, SessionID: stickySessionID, CreatedAt: now, UpdatedAt: now}
+	}
+	previous, assignment.MainModel = assignment.MainModel, model
+	s.data[key] = assignment
+	s.pruneLocked()
+	return previous, s.saveLocked()
+}
+
 // NoteHeld records a held attempt at now of an existing assignment's chain
 // (HeldChain.HeldAt) and returns the assignment with it. ok is false, and
 // nothing is written, for a session with no assignment. A new chain is
@@ -479,7 +520,7 @@ func (s *Store) CompareAndPut(agentType, sessionID, expectedAccountID, accountID
 		CreatedAt: existing.CreatedAt,
 		UpdatedAt: now,
 	}
-	assignment.AnsweredAt, assignment.Held = existing.AnsweredAt, existing.Held
+	assignment.AnsweredAt, assignment.Held, assignment.MainModel = existing.AnsweredAt, existing.Held, existing.MainModel
 	if assignment.UserEmail == "" {
 		assignment.UserEmail = existing.UserEmail
 	}

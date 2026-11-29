@@ -61,8 +61,9 @@ func TestSessionsListsAPeerHeldSessionWithNoLocalAccount(t *testing.T) {
 	if got.Status != http.StatusOK || got.ServedBy != "b1" || got.Pool != "remote" || got.Peer != "box" {
 		t.Fatalf("calibration: turn status %d served by %q pool %q peer %q; want b1 on box", got.Status, got.ServedBy, got.Pool, got.Peer)
 	}
-	if _, ok := laptop.store.Get("claude", "s1"); ok {
-		t.Fatal("calibration: a zero-account daemon wrote a local assignment")
+	// The only record is the session's main model (PATCHES §114): no account.
+	if record, ok := laptop.store.Get("claude", "s1"); ok && record.AccountID != "" {
+		t.Fatalf("calibration: a zero-account daemon pinned the session to %q", record.AccountID)
 	}
 	if _, hold, ok := laptop.server.peerHold(session.ScopedSessionKey("claude", "s1")); !ok || hold.Account != "b1" {
 		t.Fatalf("calibration: peer hold %+v %v; want b1", hold, ok)
