@@ -575,7 +575,8 @@ func (s Server) handlePoolPrune(w http.ResponseWriter, r *http.Request) {
 	var doomed []session.Ref
 	var labels []string
 	for _, assignment := range s.Sessions.All() {
-		if _, ok := findAccount(localAccounts, assignment.AccountID); ok {
+		// A record that names no account (a wait's, a main model's) is no pin.
+		if _, ok := findAccount(localAccounts, assignment.AccountID); ok || assignment.AccountID == "" {
 			continue
 		}
 		// Never prune a row with in-flight work, however orphaned it looks: the
@@ -1391,6 +1392,10 @@ func (s Server) poolSessions(localAccounts []accounts.Account, boxStatuses []Acc
 	out := make([]poolSession, 0, len(assignments))
 	orphans := 0
 	for _, assignment := range assignments {
+		if assignment.AccountID == "" {
+			// No pin: a wait's or a main model's record.
+			continue
+		}
 		_, held := findAccount(localAccounts, assignment.AccountID)
 		entry := poolSession{
 			AgentType: assignment.AgentType,

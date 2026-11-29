@@ -8034,6 +8034,10 @@ func (s Server) sessionViews() []sessionView {
 			view.ServedBy = "remote"
 			view.ServedAccount = delegation.Account
 			view.ServedPeer = delegation.Peer
+			if assignment.AccountID == "" {
+				// The hold is the session's only placement, as below.
+				view.UpdatedAt = delegation.Until.Add(-remotePoolDelegationTTLFor(assignment.AgentType)).UTC()
+			}
 		case local[assignment.AccountID]:
 			view.ServedBy = "local"
 		default:
@@ -8379,6 +8383,13 @@ func (s Server) proxyHandler() http.Handler {
 		// key) reads where the conversation lives and never moves it: no pin,
 		// no sticky re-pick, no comparator, and a peer hold it only follows.
 		sideChannel := sideChannelRequest(requestProvider, sessionAgentType, sessionID, r)
+		// The client's model, before any rewrite below, on a turn this daemon
+		// places. A turn the Bedrock-primary stage above served is on no pool
+		// account, so it records nothing.
+		if mainModel := s.mainModelOfTurn(r, requestProvider, sessionID, requestModel,
+			!peerAllowed || boundLease != nil || s.CredentialBroker != nil); mainModel != "" {
+			s.noteMainModel(sessionAgentType, sessionID, mainModel)
+		}
 		// What a forward to the peer may do to the session's hold: a model
 		// turn the peer takes sets it; a turn served there for a non-eviction
 		// reason leaves it alone; a side request only ever reads it.
@@ -12716,6 +12727,9 @@ func (s Server) accountForSessionProviderWithOptions(provider accounts.Provider,
 	// where the session was before any branch can reassign it. The same read
 	// seeds the sticky branch below.
 	stored, hasAssignment := s.Sessions.Get(agentType, sessionID)
+	// A record that names no account (a wait's, a main model's) places
+	// nothing: the session is new here.
+	hasAssignment = hasAssignment && stored.AccountID != ""
 	previousAccountID := ""
 	if hasAssignment {
 		previousAccountID = stored.AccountID
