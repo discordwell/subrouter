@@ -287,8 +287,9 @@ func TestABoxHeldChatKeepsItsGiveUpClockWithItsHold(t *testing.T) {
 		t.Fatalf("calibration: status = %d body = %q, want acct-a's answer; logs:\n%s", got.status, got.body, first.logs.String())
 	}
 	first.settle(t, 1)
-	if assignment, ok := first.store.Get("claude", "hold-session"); ok {
-		t.Fatalf("calibration: a local assignment %+v; want the chat on box A alone", assignment)
+	// Its record keeps its main model and names no account (PATCHES §114).
+	if assignment, ok := first.store.Get("claude", "hold-session"); ok && assignment.AccountID != "" {
+		t.Fatalf("calibration: a local pin %+v; want the chat on box A alone", assignment)
 	}
 	boxA.pool.delegations.flush(holdsPath, time.Now())
 

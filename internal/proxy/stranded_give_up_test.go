@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 	"github.com/discordwell/subrouter/session"
 )
 
@@ -345,8 +346,14 @@ func TestAHeldTurnGivesUpAtTheHourNotAtItsNextBackoff(t *testing.T) {
 	rig, _ := strandedOnBoxA(t, policy)
 	// The chat's chain of held turns began a minute before the give-up, with
 	// a held turn of which this is Claude Code's resend. That hold's own
-	// sleep would take the whole minute.
-	policy.heldAttempt(session.ScopedSessionKey("claude", "hold-session"), warmWaitStart)
+	// sleep would take the whole minute. That turn recorded the session's
+	// main model (PATCHES §114), so its record keeps the chain.
+	if _, err := rig.store.NoteMainModel("claude", "hold-session", agentclaude.OpusFeature); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := rig.store.NoteHeld("claude", "hold-session", warmWaitStart, policy.chainGap()); err != nil {
+		t.Fatal(err)
+	}
 
 	clock.set(warmWaitStart.Add(time.Minute - 10*time.Millisecond))
 	resent := rig.sendAsync(t, holdTurnBody)

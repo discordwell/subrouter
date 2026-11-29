@@ -336,7 +336,8 @@ func TestALocalRefugeeIsNotPlacedOnAClosedQueue(t *testing.T) {
 			awaitHeld(t, rig.holdRig, policy, answer, "a refugee with the local queue closed")
 			tries := attempts{count: func() int64 { return int64(rig.countLog("refugee not placed")) }, kick: func() {}}
 			heldFor(t, rig.holdRig, answer, tries, 1, "with one@example.com's queue closed")
-			if _, ok := rig.store.Get("claude", "hold-session"); ok {
+			// Its record keeps its main model and names no account (PATCHES §114).
+			if record, ok := rig.store.Get("claude", "hold-session"); ok && record.AccountID != "" {
 				t.Fatalf("hold-session was pinned on a closed account; logs:\n%s", rig.logs.String())
 			}
 		})
