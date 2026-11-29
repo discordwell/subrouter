@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
@@ -31,8 +32,9 @@ import (
 // is decided before sending, from the peer's cached per-pool verdicts, or
 // after the peer refuses the Fable turn as exhausted. On a local pin
 // (pinSubagentFableToOpus) the request is rewritten before selection, which
-// then keeps the session on its account on the Opus pool. A main-thread Fable
-// turn, and every other model's turn, routes as before.
+// then keeps the session on its account on the Opus pool. Any other Fable
+// turn held there is served as Opus only while no account has Fable left
+// (PATCHES §116), and every other model's turn routes as before.
 //
 // With PATCHES §115 on, a subagent on another model than its session's main
 // model is placed on its own (subagent_placement.go) and never reaches this
@@ -109,21 +111,32 @@ func (s Server) pinSubagentFableToOpus(r *http.Request, agentType, sessionID str
 // while this one was in flight -- is not resent: the session lives elsewhere
 // now. Any other refusal, and an Opus attempt that is refused too, is
 // returned for serveHeldTurn to act on as before.
+//
+// Any other Fable turn on its own key (a main thread, a subagent placed on its
+// own) is served there as Opus the same way, but only while no account
+// anywhere has Fable left (PATCHES §116): that is how it was placed, and the
+// session keeps its account as a local pin keeps it on the Opus pool. With
+// Fable left somewhere the Fable turn is sent as it is, and its refusal moves
+// the session there as Fable.
 func (s Server) serveHeldAttempt(w http.ResponseWriter, r *http.Request, p *RemotePool, agentType, sessionID string, body []byte, mode remotePoolHoldMode, target string, snapshot AdminSnapshot, turn *remotePoolTurn) peerForwardOutcome {
-	if !turn.subagentFable || target == "" || mode != remotePoolHoldSet {
+	if !(turn.subagentFable || turn.fable) || target == "" || mode != remotePoolHoldSet {
 		return s.serveOnePeerAttempt(w, r, p, agentType, sessionID, body, mode, target)
 	}
 	opusBody, from, to, ok := claudeOpusBody(body)
 	if !ok {
 		return s.serveOnePeerAttempt(w, r, p, agentType, sessionID, body, mode, target)
 	}
+	staysAsOpus := func() bool { return true }
+	if !turn.subagentFable {
+		staysAsOpus = sync.OnceValue(func() bool { return !s.fableLeftAnywhere(r, turn, p, target) })
+	}
 	path := "pre_send"
 	var out peerForwardOutcome
-	if p.cachedFableSpentOpusServes(snapshot, target) {
+	if p.cachedFableSpentOpusServes(snapshot, target) && staysAsOpus() {
 		out = s.serveOnePeerAttempt(w, r, p, agentType, sessionID, opusBody, mode, target)
 	} else {
 		out = s.serveOnePeerAttempt(w, r, p, agentType, sessionID, body, mode, target)
-		if out.Served || out.Refusal.Reason != selectacct.VerdictExhausted || out.endedHold == nil {
+		if out.Served || out.Refusal.Reason != selectacct.VerdictExhausted || out.endedHold == nil || !staysAsOpus() {
 			return out
 		}
 		p.delegations.restore(session.ScopedSessionKey(agentType, sessionID), *out.endedHold)
@@ -131,7 +144,10 @@ func (s Server) serveHeldAttempt(w http.ResponseWriter, r *http.Request, p *Remo
 		out = s.serveOnePeerAttempt(w, r, p, agentType, sessionID, opusBody, mode, target)
 	}
 	if s.Logger != nil && !out.clientGone() {
-		message := claudeSubagentFableAsOpusMessage
+		message, notServed := claudeSubagentFableAsOpusMessage, "claude subagent fable as opus not served on pinned account"
+		if !turn.subagentFable {
+			message, notServed = claudeFableAsOpusOnHeldMessage, "claude fable as opus not served on held account"
+		}
 		fields := []any{"agent", agentType, "session", sessionID, "agent_id", claudeSubagentID(r),
 			"remote", p.name(), "account", target, "path", path,
 			"from_model", from, "to_model", to, "status", out.Status}
@@ -141,11 +157,32 @@ func (s Server) serveHeldAttempt(w http.ResponseWriter, r *http.Request, p *Remo
 			if out.Refusal.Reason != "" {
 				reason = out.Refusal.Reason
 			}
-			message, fields = "claude subagent fable as opus not served on pinned account", append(fields, "reason", reason)
+			message, fields = notServed, append(fields, "reason", reason)
 		}
 		s.Logger.Info(message, fields...)
 	}
 	return out
+}
+
+const claudeFableAsOpusOnHeldMessage = "claude fable served as opus on held account; no account has fable left"
+
+// fableLeftAnywhere reports whether an account other than the held one could
+// take this Fable turn as Fable: a local account selection would not refuse on
+// the Fable pool, or a peer account whose published Fable verdict is eligible.
+func (s Server) fableLeftAnywhere(r *http.Request, turn *remotePoolTurn, held *RemotePool, heldAccount string) bool {
+	scheduler := s.selectionScheduler(agentclaude.FableFeature, "")
+	for _, account := range filterAccountsForProvider(s.accountListContext(r.Context()), accounts.ProviderClaude) {
+		if account.AuthMode == accounts.AuthModeOAuth && !selectionRefusesAccount(accounts.ProviderClaude, scheduler, account) {
+			return true
+		}
+	}
+	peers, _, _ := s.fableRankingOfPeers(r, turn).peerCandidates()
+	for _, candidate := range peers {
+		if candidate.Peer != held || candidate.Account != heldAccount {
+			return true
+		}
+	}
+	return false
 }
 
 // cachedFableSpentOpusServes reads a held account's two quota pools off the

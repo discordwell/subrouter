@@ -60,6 +60,10 @@ type remotePoolTurn struct {
 	// subagentFable: a subagent's Fable turn, which a held account whose
 	// Fable pool is spent serves as Opus (serveHeldAttempt).
 	subagentFable bool
+	// fable: any other Fable turn §11 may serve as Opus. A held account whose
+	// Fable pool is spent serves it as Opus when no account has Fable left
+	// (PATCHES §116).
+	fable bool
 	// mainModelRelease: this turn released its session on a main model
 	// change (PATCHES §114), not yet logged.
 	mainModelRelease *mainModelRelease
@@ -426,7 +430,8 @@ type crossPoolRanking struct {
 
 	// targetedOnly drops every LEGACY peer candidate (a peer with no verdicts,
 	// or one seen ignoring a target) from this turn's rankings, recomputes
-	// included. A legacy peer can only be sent an UNTARGETED forward, which it
+	// included, and such a ranking never ends in the untargeted last resort
+	// (Deviation X2). A legacy peer can only be sent an UNTARGETED forward, which it
 	// places by its own pre-§31 rules -- past a burndown account's cap, onto
 	// accounts whose 5h windows are spent (the 9/27 incident) -- so it may win
 	// only where origin/main already consulted it (a new session, an account
@@ -1068,6 +1073,42 @@ func (s Server) logCrossPoolDecision(r *http.Request, agentType, sessionID strin
 // no-account chain, only the cause. It is logged on the decision line and
 // decides nothing.
 func (s Server) serveAcrossPeers(w http.ResponseWriter, r *http.Request, provider accounts.Provider, poolModel, agentType, sessionID string, mode remotePoolHoldMode, turn *remotePoolTurn, local crossPoolLocal) bool {
+	if mode == remotePoolHoldReadOnly {
+		if !s.peerForwardingAllowed(r) {
+			return false
+		}
+		body, ok := replayableForwardBody(r)
+		p := s.firstUsablePeer(r, turn)
+		return ok && p != nil && s.serveOnePeerAttempt(w, r, p, agentType, sessionID, body, mode, "").Served
+	}
+	return s.servePeersAlone(w, r, s.newCrossPoolRanking(r, provider, poolModel, turn), agentType, sessionID, mode, local,
+		"local cannot serve; best eligible peer account")
+}
+
+// serveFableAcrossPeers ranks the peers' accounts alone on the Fable pool for
+// a Fable turn no local account can take as Fable, before §11 rewrites it to
+// Opus (PATCHES §116): a peer account with Fable left serves the client's
+// Fable request, targeted. Only peers that publish verdicts are asked, since
+// nothing else can say whether an account has Fable left, so a turn nothing
+// takes falls through to the Opus stage rather than to the untargeted last
+// resort, which comes after it as before (§50).
+func (s Server) serveFableAcrossPeers(w http.ResponseWriter, r *http.Request, agentType, sessionID string, mode remotePoolHoldMode, turn *remotePoolTurn, local crossPoolLocal) bool {
+	return s.servePeersAlone(w, r, s.fableRankingOfPeers(r, turn), agentType, sessionID, mode, local,
+		"local cannot serve on the Fable pool; best eligible peer account, before Opus")
+}
+
+// fableRankingOfPeers ranks a Fable turn on the Fable pool of the peers that
+// publish verdicts.
+func (s Server) fableRankingOfPeers(r *http.Request, turn *remotePoolTurn) *crossPoolRanking {
+	ranking := s.newCrossPoolRanking(r, accounts.ProviderClaude, agentclaude.FableFeature, turn)
+	ranking.targetedPeersOnly()
+	return ranking
+}
+
+// servePeersAlone is the refusal loop over a ranking of the peers alone:
+// local cannot serve. A ranking that may forward untargeted ends in the last
+// resort when nothing is eligible; a targetedOnly one declines.
+func (s Server) servePeersAlone(w http.ResponseWriter, r *http.Request, ranking *crossPoolRanking, agentType, sessionID string, mode remotePoolHoldMode, local crossPoolLocal, why string) bool {
 	if !s.peerForwardingAllowed(r) {
 		return false
 	}
@@ -1075,11 +1116,7 @@ func (s Server) serveAcrossPeers(w http.ResponseWriter, r *http.Request, provide
 	if !ok {
 		return false
 	}
-	if mode == remotePoolHoldReadOnly {
-		p := s.firstUsablePeer(r, turn)
-		return p != nil && s.serveOnePeerAttempt(w, r, p, agentType, sessionID, body, mode, "").Served
-	}
-	ranking := s.newCrossPoolRanking(r, provider, poolModel, turn)
+	turn := ranking.turn
 	placement, err := ranking.rankPeersOnly()
 	for recompute := turn.failedBefore(); ; recompute = true {
 		if turn.boundReached() {
@@ -1088,9 +1125,12 @@ func (s Server) serveAcrossPeers(w http.ResponseWriter, r *http.Request, provide
 			return false
 		}
 		if err != nil || placement.Peer == nil {
+			if ranking.targetedOnly {
+				return false
+			}
 			return s.serveLastResort(w, r, agentType, sessionID, body, mode, turn, ranking, recompute, local)
 		}
-		s.logCrossPoolDecision(r, agentType, sessionID, local, ranking, placement, "local cannot serve; best eligible peer account", recompute)
+		s.logCrossPoolDecision(r, agentType, sessionID, local, ranking, placement, why, recompute)
 		out := s.attemptCandidate(w, r, agentType, sessionID, body, mode, *placement.Peer, ranking)
 		if out.Served {
 			return true
@@ -1181,6 +1221,15 @@ func (s Server) remotePoolStageAcrossPeers(r *http.Request, provider accounts.Pr
 	return s.transportStageAcrossPools(r, ranking, ranking.rankPeersOnly, nil, crossPoolLocal{}, agentType, sessionID, clientPath, rawQuery, reason)
 }
 
+// fableStageAcrossPeers is serveFableAcrossPeers at the transport level: local
+// failover found no account that serves this Fable turn as Fable, so the
+// peers' accounts are ranked alone on the Fable pool, targeted only, before
+// the Opus substitution (PATCHES §116).
+func (s Server) fableStageAcrossPeers(r *http.Request, agentType, sessionID, clientPath, rawQuery, reason string, turn *remotePoolTurn) (*http.Response, bool) {
+	ranking := s.fableRankingOfPeers(r, turn)
+	return s.transportStageAcrossPools(r, ranking, ranking.rankPeersOnly, nil, crossPoolLocal{}, agentType, sessionID, clientPath, rawQuery, reason)
+}
+
 // forcedSwitchAcrossPools is owner rule P8 inside local failover: the account
 // this turn was on was FORCED off it (a spent window, a dead credential), so
 // where the turn goes is the ONE ranking over next -- local failover's
@@ -1213,7 +1262,7 @@ func (s Server) forcedSwitchAcrossPools(r *http.Request, ranking *crossPoolRanki
 // wins -- or nothing on a peer is eligible, or the bound is reached -- the
 // answer is false and local failover serves the turn on it. With next nil
 // (local failover gave up) the peers are re-ranked alone and the last resort
-// applies.
+// applies, unless the ranking is targetedOnly.
 func (s Server) transportStageAcrossPools(r *http.Request, ranking *crossPoolRanking, first func() (crossPoolPlacement, error), next *accounts.Account, local crossPoolLocal, agentType, sessionID, clientPath, rawQuery, reason string) (*http.Response, bool) {
 	if r == nil || r.GetBody == nil || !s.peerForwardingAllowed(r) {
 		return nil, false
@@ -1259,6 +1308,9 @@ func (s Server) transportStageAcrossPools(r *http.Request, ranking *crossPoolRan
 			return nil, false
 		}
 		if rankErr != nil || placement.Peer == nil {
+			if ranking.targetedOnly {
+				return nil, false
+			}
 			p := s.firstUsablePeer(r, turn)
 			if p == nil {
 				return nil, false
@@ -1324,7 +1376,8 @@ func (s Server) transportStageAcrossPools(r *http.Request, ranking *crossPoolRan
 //
 // A subagent's Fable turn on a held account whose Fable pool is spent but
 // whose Opus pool serves is served there as Opus, and the hold stays
-// (serveHeldAttempt, claude_subagent_fable.go).
+// (serveHeldAttempt, claude_subagent_fable.go). So is any other Fable turn
+// there while no account has Fable left (PATCHES §116).
 func (s Server) serveHeldTurn(w http.ResponseWriter, r *http.Request, provider accounts.Provider, poolModel, agentType, sessionID string, mode remotePoolHoldMode, turn *remotePoolTurn) bool {
 	key := session.ScopedSessionKey(agentType, sessionID)
 	p, hold, ok := s.peerHold(key)

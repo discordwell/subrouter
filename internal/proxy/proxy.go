@@ -8431,6 +8431,7 @@ func (s Server) proxyHandler() http.Handler {
 		// turn is decided in serveHeldTurn; a local pin is rewritten here, so
 		// selection keeps the session on its account on the Opus pool.
 		turn.subagentFable = opusSubstitutable && !sideChannel && !ownPlacement && claudeSubagentRequest(r)
+		turn.fable = opusSubstitutable && !sideChannel && !turn.subagentFable
 		if turn.subagentFable && s.pinSubagentFableToOpus(r, sessionAgentType, sessionID) {
 			requestPoolModel, retryPoolModel = agentclaude.OpusFeature, agentclaude.OpusFeature
 			opusSubstituted, fableFallbackConfigured = true, false
@@ -8685,6 +8686,16 @@ func (s Server) proxyHandler() http.Handler {
 				s.SchedulerRef.NoteUnserved(schedulerAccountProvider(requestProvider))
 			}
 			if fableFallbackConfigured && s.serveRecorded(w, r, sessionAgentType, sessionID, "fable-fallback", s.serveClaudeFableFallback) {
+				return
+			}
+			// No local account takes this turn on the Fable pool, and Bedrock and
+			// the dedicated key, when configured, declined it. A peer account
+			// with Fable left serves it as Fable before anything is rewritten to
+			// Opus (PATCHES §116): the Opus stage below ranks on the Opus pool,
+			// where §65 puts accounts whose Fable is spent first. After a §71
+			// rewrite this is already an Opus turn.
+			if opusSubstitutable && !opusSubstituted && crossPool != nil &&
+				s.serveFableAcrossPeers(w, r, sessionAgentType, sessionID, peerHoldMode, turn, crossPoolLocal{Cause: err.Error()}) {
 				return
 			}
 			// The Fable pool cannot even start this request: every OAuth account is
@@ -9099,7 +9110,7 @@ func (s Server) proxyHandler() http.Handler {
 						return s.claudeFableFallbackResponse(proxyRequest, fallbackBody)
 					}
 				}
-				var opusSubstitute func(reason string) (*http.Response, bool)
+				var fablePeers, opusSubstitute func(reason string) (*http.Response, bool)
 				if opusSubstitutable && !opusSubstituted {
 					// !opusSubstituted: the handler already moved this request onto the
 					// Opus pool, so there is nothing left to substitute - the first of
@@ -9117,6 +9128,9 @@ func (s Server) proxyHandler() http.Handler {
 								s.selectionSchedulerFrom(s.scheduler(), agentclaude.OpusFeature, ""), next,
 								sessionAgentType, sessionID, clientPath, clientQuery, "opus_substitute")
 						}
+						fablePeers = onceRemotePoolStage(func(reason string) (*http.Response, bool) {
+							return s.fableStageAcrossPeers(proxyRequest, sessionAgentType, sessionID, clientPath, clientQuery, reason, turn)
+						})
 					}
 					// The pin a successful Opus answer moves the session from: the
 					// one the retry transport would commit from (expectedAccount).
@@ -9173,6 +9187,7 @@ func (s Server) proxyHandler() http.Handler {
 					upstream:           upstream.Host,
 					maxAttempts:        usageRetryMaxAttempts,
 					fableFallback:      fableFallback,
+					fablePeers:         fablePeers,
 					opusSubstitute:     opusSubstitute,
 					remotePool:         remotePool,
 					crossPool:          failoverCrossPool,
@@ -14689,6 +14704,11 @@ type usageLimitRetryTransport struct {
 	// it also restricts account failover to OAuth accounts so metered API-key
 	// pool accounts never preempt the Bedrock stage.
 	fableFallback func() (*http.Response, bool)
+	// fablePeers, when set, serves this Fable request as Fable on the best
+	// peer account with Fable left, once the local Fable pool and the
+	// Bedrock/API-key stages have given up, before opusSubstitute (PATCHES
+	// §116). Nil unless this turn may go to a peer.
+	fablePeers func(reason string) (*http.Response, bool)
 	// opusSubstitute, when set, re-serves this Fable request from the Opus
 	// quota pool once the Fable pool has given up and the Bedrock/API-key
 	// stages have declined or are unconfigured. It runs at most once per
@@ -14812,10 +14832,11 @@ func failoverLeave(response *http.Response) accountSwitch {
 }
 
 // fableFallbackResponse swaps the pool's give-up response for one served by the
-// Fable fallback chain: Bedrock, then the dedicated API key, then the Opus
-// quota pool on the same subscription, then the peer pool. Returns false when
-// no stage is armed for this request or every stage declined, in which case
-// the caller returns its original response.
+// Fable fallback chain: Bedrock, then the dedicated API key, then a peer
+// account with Fable left (PATCHES §116), then the Opus quota pool on the same
+// subscription, then the peer pool. Returns false when no stage is armed for
+// this request or every stage declined, in which case the caller returns its
+// original response.
 //
 // The Opus and peer stages are this fork's terminal stages: they move the
 // turn (and, on a 2xx, the session's pin or a peer hold) to another
@@ -14835,6 +14856,10 @@ func (t usageLimitRetryTransport) fableFallbackResponse(giveUp *http.Response, a
 		fallback, ok = t.fableFallback()
 	}
 	terminal := localPoolStagesAllowed(reason) && !keyOnly
+	if !ok && t.fablePeers != nil && terminal {
+		fallback, ok = t.fablePeers(reason)
+		stage = "remote_fable"
+	}
 	if !ok && t.opusSubstitute != nil && terminal {
 		// Opus is the chain's last stage: Bedrock and the dedicated API key keep
 		// priority when configured. Overload is excluded on purpose - a 529 is an
@@ -14865,7 +14890,7 @@ func (t usageLimitRetryTransport) fableFallbackResponse(giveUp *http.Response, a
 		// contract asserted by the Fable tests, and it would be actively wrong
 		// on a forwarded Codex request, which is neither Fable nor a chain stage.
 		message := "serving claude fable via fallback chain"
-		if stage == "remote" {
+		if stage == "remote" || stage == "remote_fable" {
 			message = "local pool gave up; forwarded to remote pool"
 		}
 		t.logger.Warn(message,

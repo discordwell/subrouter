@@ -549,7 +549,9 @@ func TestTheOpusTransportStageRanksEveryPoolOnTheOpusPool(t *testing.T) {
 // peers' FABLE pool. The peer must get the request the client sent, byte for
 // byte: it used to get the Opus rewrite, so the first turn of the session ran
 // on Opus and the held turns after it -- forwarded before any rewrite -- on
-// Fable, a model flip and a cold cache one turn in.
+// Fable, a model flip and a cold cache one turn in. Since §116 a peer account
+// with Fable left takes the turn before the Opus stage runs at all, so only
+// the case with no Fable on the peer still reaches the Opus stage and its undo.
 func TestAFailedOpusSubstitutionForwardsTheClientRequestToThePeer(t *testing.T) {
 	const clientBody = `{"model":"claude-fable-5","max_tokens":8,"messages":[]}`
 	fablePeer := func(t *testing.T) *verdictPeer {
@@ -571,6 +573,9 @@ func TestAFailedOpusSubstitutionForwardsTheClientRequestToThePeer(t *testing.T) 
 		// pool, or none -- the untargeted last resort, when no peer account
 		// has Fable left either.
 		target string
+		// opusTried: the handler's Opus stage ran and failed. With Fable left
+		// on p, §116's Fable stage serves the turn before it.
+		opusTried bool
 	}{
 		// A zero-local-account machine: the first turn of every Fable session.
 		{name: "no local accounts", peer: fablePeer, target: "p"},
@@ -578,7 +583,7 @@ func TestAFailedOpusSubstitutionForwardsTheClientRequestToThePeer(t *testing.T) 
 		{name: "local fable and opus spent", local: true, scores: opusPoolScores(0, 0, "one", "two"), peer: fablePeer, target: "p"},
 		// The peer's Fable is spent too: the untargeted forward lets the peer
 		// run its own chain on the request, its own Opus stage included.
-		{name: "no local accounts, peer fable spent", peer: opusPeer, target: ""},
+		{name: "no local accounts, peer fable spent", peer: opusPeer, target: "", opusTried: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			peer := tc.peer(t)
@@ -594,8 +599,8 @@ func TestAFailedOpusSubstitutionForwardsTheClientRequestToThePeer(t *testing.T) 
 					t.Fatalf("turn %d: status %d served by %q, want the peer (target %q); logs:\n%s", turn, status, servedByOf(body), tc.target, logs)
 				}
 			}
-			if !strings.Contains(logs.String(), "claude opus substitution unavailable") {
-				t.Fatalf("calibration: the handler's Opus stage never ran and failed; logs:\n%s", logs)
+			if tried := strings.Contains(logs.String(), "claude opus substitution unavailable"); tried != tc.opusTried {
+				t.Fatalf("calibration: the handler's Opus stage ran and failed: %v, want %v; logs:\n%s", tried, tc.opusTried, logs)
 			}
 			if len(*served) != 0 {
 				t.Fatalf("local upstream served %v; no local account can take Fable or Opus", *served)
