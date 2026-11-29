@@ -1025,6 +1025,8 @@ Clients authenticate by base URL prefix, because agent CLIs can only override ba
 ## Selection policy
 
 On startup, Subrouter fetches current Codex usage for OAuth accounts and scores each account by its most constrained usage window. The scheduler keeps existing sessions sticky. For a new session it protects low-headroom accounts, spends healthy quota that resets soonest, then breaks ties by live assigned-session counts.
+
+A Claude session also moves when its main model changes (`ops/PATCHES.md` §114). The provider keeps a prompt cache per model, so the first turn on a new model has none to lose. The daemon records the pool (Fable, Opus or Sonnet) of each session's last main-thread turn as `main_model`. A main-thread turn on another pool is ranked across every account and peer, as a cold session is, and stays only when the ranking picks its account again. Subagent turns, side requests and Haiku turns never count. `SUBROUTER_RELEASE_ON_MODEL_CHANGE=0` turns the move off, and the model is still recorded.
 If all else ties, subscription OAuth accounts are preferred before API-key accounts.
 
 The daemon refreshes usage scores used for routing every 10 minutes by default. It never rewrites interactive Codex, OpenCode, or pi auth; only an explicit account-manager command such as `sr switch` does that. Configure score refresh with `subrouter serve --sr-switch-interval 5m`, or disable it with `--sr-switch-interval 0`. If `--fetch-usage=false`, scheduled score refresh is disabled because fresh usage is required.
