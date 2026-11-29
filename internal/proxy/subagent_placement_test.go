@@ -230,9 +230,12 @@ func TestAnOpusSubagentOfAFableSessionIsPlacedOnItsOwnLocally(t *testing.T) {
 	}
 
 	// The main model changes to the subagent's model: the subagent was placed
-	// on its own and stays there, wherever the main thread's Opus turn goes.
-	if got := subagentTurn(t, front.URL, subagentParent, subagentOpus, ""); got == "" {
-		t.Fatal("calibration: the main thread's Opus turn named no account")
+	// on its own and stays there. §114's release is off here, so the main
+	// thread keeps one, and a subagent that rode with its session again would
+	// be served there.
+	withReleaseOnModelChange(t, false)
+	if got := subagentTurn(t, front.URL, subagentParent, subagentOpus, ""); got != "one" {
+		t.Fatalf("calibration: with the release off, the main thread's Opus turn was served by %q, want one", got)
 	}
 	if model, _ := laptop.server.sessionMainModel("claude", subagentParent); model != agentclaude.OpusFeature {
 		t.Fatalf("calibration: main model %q, want %s", model, agentclaude.OpusFeature)
