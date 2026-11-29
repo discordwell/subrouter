@@ -215,6 +215,22 @@ func startUnstartedWeekEnabled() (bool, error) {
 	return false, fmt.Errorf("SUBROUTER_START_UNSTARTED_WEEK=%q: want 1 (the default) or 0", raw)
 }
 
+// releaseOnModelChangeEnabled reads SUBROUTER_RELEASE_ON_MODEL_CHANGE, the
+// kill switch of PATCHES §114: a main-thread turn on another pool model than
+// its session's main model is placed as a cold session. Off, the main model is
+// still recorded. Read like SUBROUTER_START_UNSTARTED_WEEK: unset means on,
+// 0/false/no/off turns it off, anything else is an error.
+func releaseOnModelChangeEnabled() (bool, error) {
+	raw := os.Getenv("SUBROUTER_RELEASE_ON_MODEL_CHANGE")
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "1", "true", "yes", "on":
+		return true, nil
+	case "0", "false", "no", "off":
+		return false, nil
+	}
+	return false, fmt.Errorf("SUBROUTER_RELEASE_ON_MODEL_CHANGE=%q: want 1 (the default) or 0", raw)
+}
+
 // selfStartWeekEnabled reads SUBROUTER_SELF_START_WEEK, the kill switch of
 // PATCHES §90: the daemon sends one tiny Codex turn itself on each of its own
 // accounts whose weekly window has not started. Independent of
@@ -1265,6 +1281,16 @@ func serve(args []string) error {
 	if !startUnstartedWeek {
 		slog.Info("unstarted week priority disabled by SUBROUTER_START_UNSTARTED_WEEK; an account whose weekly window has not started ranks on its weekly pace like any other",
 			"reenable", "unset SUBROUTER_START_UNSTARTED_WEEK and restart")
+	}
+	// PATCHES §114, the same way as §86.
+	releaseOnModelChange, err := releaseOnModelChangeEnabled()
+	if err != nil {
+		return err
+	}
+	proxy.SetReleaseOnModelChange(releaseOnModelChange)
+	if !releaseOnModelChange {
+		slog.Info("release on main model change disabled by SUBROUTER_RELEASE_ON_MODEL_CHANGE; a session keeps its account when its main model changes, and the main model is still recorded",
+			"reenable", "unset SUBROUTER_RELEASE_ON_MODEL_CHANGE and restart")
 	}
 	// PATCHES §90, the same way as §86. SUBROUTER_SELF_START_MODEL names the
 	// turn's model; unset, it is proxy.SelfStartDefaultModel.

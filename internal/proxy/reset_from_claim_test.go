@@ -571,7 +571,10 @@ func TestAFableFigureFromBeforeTheClaimIsNoReadingAfterIt(t *testing.T) {
 		"Anthropic-Ratelimit-Unified-7d_oi-Utilization": {"1.0"},
 		"Anthropic-Ratelimit-Unified-7d_oi-Reset":       {strconv.FormatInt(time.Now().Add(72*time.Hour).Unix(), 10)},
 	})
-	if answer := replies.ask("conversation", opusModel, nil); answer.status != http.StatusOK {
+	// A subagent's turn, so the Fable turn below is the session's first
+	// main-thread turn: it records its main model and keeps the pin (PATCHES
+	// §114).
+	if answer := replies.ask("conversation", opusModel, subagentHeaders()); answer.status != http.StatusOK {
 		t.Fatalf("calibration: the reply with the Fable figure got %+v", answer)
 	}
 	if cached, ok := d.server.AccountRef.cachedClaudeSupplemental(d.server.AccountRef.credentialSnapshot(accounts.ProviderClaude, "held"), time.Now()); !ok ||
