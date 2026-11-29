@@ -122,6 +122,19 @@ To see it, `srq pool` prints `burndown·pace n/m` on the account, with a legend 
 
 `SUBROUTER_EARLY_DRAIN=0` turns it off. `SUBROUTER_EARLY_DRAIN_HOURS` moves the 72 hours, to any whole number from 25 to 168. A change needs a restart, on the box too, because this daemon drains a box's account on the box's verdict.
 
+### A session moves when its main model changes
+
+A warm session keeps its account, except when its main model changes (§114). The provider keeps a prompt cache per model, so a turn on a new model has no cache to lose. The daemon records each Claude session's main model: the pool (`claude-fable`, `claude-opus` or `claude-sonnet`) of its last main-thread turn, as the client asked for it. When a main-thread turn asks for another pool, the session's hold on a box ends and its local pin does not keep it. The turn is ranked across the local accounts and every box, on the new model's pool, as a cold session is. If the ranking picks the account the session was on, it stays.
+
+- These never set the main model or move the session: a subagent's turn, a side request such as `count_tokens`, a turn placed elsewhere (an account pin, a box's targeted forward, a lease), the `X-Subrouter-No-Retry` canary, and Haiku. Claude Code sends small Haiku requests on the main thread for titles and summaries, and nothing but the model tells them from a turn.
+- A session's first turn, and a session placed before §114, records the model and moves nothing.
+- The model is kept in `sessions.json` (`main_model`), so a restart, a deploy and a handover keep it. A session that a box serves with no local pin gets a record that names no account.
+- The laptop decides for the sessions it holds on a box. A box from before §114 serves the account the laptop targets.
+
+To see it, `/_subrouter/sessions` carries `main_model` on each row, and each release logs `session released on main model change` (Info) with `from_model`, `to_model`, `from_account`, `from_peer`, `to_account` and `to_peer`. A switch back to a model the session ran minutes ago is ranked like any change, so it can pay a cache write ([KNOWN-ISSUES](KNOWN-ISSUES.md#residual-gaps-114-leaves-open)).
+
+`SUBROUTER_RELEASE_ON_MODEL_CHANGE=0` and a restart keep a session on its account when its main model changes. The main model is still recorded.
+
 ### Read the pool's burn
 
 Burn says how fast the pool spends each weekly meter (§92.2). Each daemon keeps a history of its own accounts' meter readings, and from it each account's burn over the last hour, 6 hours and 24 hours: the rise in the meter's used fraction in that time, divided by that time's share of the week. 1.00 spends the budget exactly as fast as the week lasts, 2.00 twice as fast, and 0 not at all. A roll or a claim that gives budget back adds nothing. The meters are Claude's week, Claude's Fable meter and Codex's week. This is not `sr plot`'s burn pace, which divides what each week has spent so far by how much of it has passed: burn reads only the last hours, so a change in demand shows the same day.
@@ -808,6 +821,7 @@ The daemon reads these from its environment when it starts.
 | `SUBROUTER_FABLE_RESERVATION` | off | `1` holds back weekly budget for Fable (§57). A value it does not recognize stops the daemon. |
 | `SUBROUTER_FABLE_SPENT_PREFERENCE` | on | `0` stops ranking an Opus or Sonnet turn's accounts by their spent Fable meter (§65, §104). A value it does not recognize stops the daemon. |
 | `SUBROUTER_START_UNSTARTED_WEEK` | on | `0` stops giving the next new session first to an account whose weekly window has not started (§86). A value it does not recognize stops the daemon. |
+| `SUBROUTER_RELEASE_ON_MODEL_CHANGE` | on | `0` keeps a session on its account when its main model changes ([A session moves when its main model changes](#a-session-moves-when-its-main-model-changes), §114). The main model is still recorded. A value it does not recognize stops the daemon. |
 | `SUBROUTER_SELF_START_WEEK` | on | `0` stops the daemon from sending one tiny turn itself on its own account whose weekly window has not started (§90). A value it does not recognize stops the daemon. |
 | `SUBROUTER_SELF_START_MODEL` | `gpt-6.2-sol` | The model of that turn (§90). |
 | `SUBROUTER_READ_CODEX_RESET_EXPIRY` | on | `0` stops the daemon from reading its own Codex accounts' reset credit list for the credits' expiry dates (§91). A value it does not recognize stops the daemon. |
@@ -820,6 +834,6 @@ The daemon reads these from its environment when it starts.
 | `SUBROUTER_PUBLIC_ADMIN` | off | On a box, `1` serves admin routes on the public listener to named admin tokens. |
 | `SUBROUTER_USAGE_HISTORY` | on | `0` stops recording this daemon's own meter readings and reset claims in `usage-history.jsonl` (§92.1), and with them the burn figures (§92.2). A value it does not recognize stops the daemon. |
 
-Most of these log an unreadable value and start with the default. Thirteen do not. `SUBROUTER_RESET_HOLD_PRIORITY`, `SUBROUTER_FABLE_RESERVATION`, `SUBROUTER_START_UNSTARTED_WEEK`, `SUBROUTER_SELF_START_WEEK`, `SUBROUTER_READ_CODEX_RESET_EXPIRY` and `SUBROUTER_USAGE_HISTORY` accept only `1` or `0`, or `true` or `false`, `yes` or `no`, `on` or `off`. `SUBROUTER_AUTO_RESET` accepts only `shadow`, `0` or `1`, `SUBROUTER_AUTO_RESET_NEAR_EMPTY`, `SUBROUTER_AUTO_RESET_WORTH`, `SUBROUTER_RESET_LOADING` and `SUBROUTER_EARLY_DRAIN` only `1` or `0`, `SUBROUTER_EARLY_DRAIN_HOURS` only whole hours from 25 to 168, and `SUBROUTER_FABLE_CHOICES` only whole numbers from 0 to 64. Any other value stops `serve` from starting, and on a plain job launchd then restarts it forever. The other on/off settings read any value but `1`, `true`, `yes`, or `on` as off, and log nothing.
+Most of these log an unreadable value and start with the default. Fourteen do not. `SUBROUTER_RESET_HOLD_PRIORITY`, `SUBROUTER_FABLE_RESERVATION`, `SUBROUTER_START_UNSTARTED_WEEK`, `SUBROUTER_RELEASE_ON_MODEL_CHANGE`, `SUBROUTER_SELF_START_WEEK`, `SUBROUTER_READ_CODEX_RESET_EXPIRY` and `SUBROUTER_USAGE_HISTORY` accept only `1` or `0`, or `true` or `false`, `yes` or `no`, `on` or `off`. `SUBROUTER_AUTO_RESET` accepts only `shadow`, `0` or `1`, `SUBROUTER_AUTO_RESET_NEAR_EMPTY`, `SUBROUTER_AUTO_RESET_WORTH`, `SUBROUTER_RESET_LOADING` and `SUBROUTER_EARLY_DRAIN` only `1` or `0`, `SUBROUTER_EARLY_DRAIN_HOURS` only whole hours from 25 to 168, and `SUBROUTER_FABLE_CHOICES` only whole numbers from 0 to 64. Any other value stops `serve` from starting, and on a plain job launchd then restarts it forever. The other on/off settings read any value but `1`, `true`, `yes`, or `on` as off, and log nothing.
 
 The deploy scripts read `SUBROUTER_LABEL`, `SUBROUTER_PLIST`, `SUBROUTER_ADDR` (as `host:port`), and `SUBROUTER_CONTROL_SOCKET` to find the job, and default to the LaunchAgent above.

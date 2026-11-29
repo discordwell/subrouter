@@ -5123,3 +5123,88 @@ The tests that pinned the old table now pin the new one: the golden `sr status` 
 - Tests: as above
 - Docs: `ops/OPERATING.md` (Read `sr status`, the CLI's "protected", the Resets bullet), `ops/KNOWN-ISSUES.md`, `ops/skills/subrouter/SKILL.md`, `README.md`
 - Related: amends §13 (the table prints the router's verdict where a row has one), §46 and §91 (the reset column is `Resets`, and none left prints nothing), §102 (`0^` for `used^`), and §64 (the Fable meter's column).
+
+## 114. A session leaves its account when its main model changes
+
+Owner, 2026-11-28: "so when I change the model, it should trigger unlocking the account!"
+
+What was measured. On 2026-11-28 one account, here `fable-out`, had its Fable meter spent, 32% of its week left and 9 hours to its weekly roll. It led the drain order for Opus turns and took almost none. The owner's sessions are Fable sessions, each pinned to another account, and when the owner switched one to Opus it stayed on the account it had been placed on for Fable. A warm session kept its account whatever model it asked for (§20), and nothing compared a turn's model with the session's earlier one: `session.Assignment` recorded no model.
+
+The provider keeps a prompt cache per model. A turn on a new model finds no cache for it on any account, the session's own included, so moving the session at that turn costs nothing that staying would not.
+
+§114.1 The main model.
+
+1. A Claude session's main model is the pool model the client asked for on the session's last main-thread model turn: `claude-fable`, `claude-opus` or `claude-sonnet`, as selection names the pools (`claudePoolModel`). It is the model the client sent, before any rewrite of the router's own, such as §11's Opus for a spent Fable pool.
+2. A main-thread model turn is a Claude Messages POST of a session that this daemon places. These turns neither set the main model nor release the session: a subagent's turn (`X-Claude-Code-Agent-Id`, §71); a side request, such as `count_tokens`; a turn that something else placed, which is a caller's `X-Subrouter-Account-ID`, a peer's targeted forward (the origin daemon decided), a session lease, or a credential broker; the `X-Subrouter-No-Retry` canary; and a turn that the Bedrock-primary stage serves, which is on no pool account.
+3. Haiku is never a main model. Claude Code sends small Haiku requests on the main thread between turns, for titles and summaries. Nothing in the code or its tests tells them from a main-thread turn except the model: they carry the session's key, hit the same endpoint, and carry no subagent header. The client-boundary transcript lifts `X-Claude-Code-Request-Class` and `X-Claude-Code-Auxiliary-Type` into its metadata (§71), but no test or fixture shows their values on a Haiku request, nothing routes on them, and this machine kept no transcript to read them from. So a Haiku turn neither sets the main model nor releases the session, and neither does any Claude model outside the three pools.
+4. The main model is kept with the session's record in `sessions.json`, as `main_model`, so it outlives a restart, a deploy and the laptop's handover between workers. Every placement keeps it: `Put`, `CompareAndPut`, `PutRefugee` and `Wait`. A session with no local pin, which a box serves (§49), gets a record that names no account. Such a record places nothing. Selection treats the session as new (its decision line says `session_state=new`, not `account_gone`), the pool board neither lists it nor prunes it as an orphan pin, and while a box holds the session `/_subrouter/sessions` takes its row's `updated_at` from the hold, as §49 did.
+
+§114.2 The release.
+
+5. A main-thread model turn on another pool model than the recorded one is placed as a cold session is. Its peer hold ends, on every peer. Its local pin does not keep it: selection skips the warm rule for this one turn and ranks the session across the local accounts and every peer, on the new model's pool, as it does after a hold ends by force (P8). When the ranking picks the account the session was on, it stays.
+6. The first turn of a session, and a session whose record has no main model (every session alive at the deploy), records the model and moves nothing.
+7. A chat waiting for a box that was found down (§67) is placed by its wait, home or as a refugee, as before. Its model change is recorded and releases nothing.
+8. A local move is provisional, as every move is (§25): it is committed when the new account answers 2xx. The model is recorded when the turn is decided, so a change is one release. A turn that is answered nowhere leaves the session where that turn's failover left it, as a cold session's re-rank does.
+
+§114.3 Going back to a model the session ran before. Not done. The exception would prefer, on a switch back, the account that served the model for this session within its cache lifetime, when it can still take the session. The only record of that is the token-usage tracker's (`noteSessionAccountLocked`). It is in memory only and lost on a restart, keyed by a hash of the session and the model, and names an account with no peer. Using it needs a preferred account for a peer's account in the cross-pool ranking, which has none; `X-Subrouter-Preferred-Account-ID` serves local accounts only. So a switch back is ranked like any change. A session that alternates two models every few minutes pays a cache write on each switch back whenever the ranking picks another account. The ranking often picks the same one again, because little it reads changes in minutes, but nothing makes it. `ops/KNOWN-ISSUES.md` records it.
+
+§114.4 Mixed versions. The laptop and the boxes deploy one at a time.
+
+- A new laptop and an old box. The laptop decides. It ends its own hold, ranks, and forwards the turn targeted at the account it chose; the old box serves exactly that account or refuses it (§31), as for any targeted turn. The box decides nothing, so nothing bounces.
+- An old laptop and a new box. The laptop keeps its hold and forwards every held turn targeted. The new box reads a targeted forward as placed elsewhere and neither records nor releases. The session stays where the old laptop holds it, as before §114.
+- An untargeted forward (the laptop's last resort, a legacy hold) is the box's own placement, before and after §114. A new box records its main model and releases it there, among its own accounts, since a forwarded turn is never forwarded again (P7). The laptop then holds the account the box names, and targets it on the next turn. One daemon decides each turn, so a session does not move back and forth.
+- A daemon from before §114 that reads a `sessions.json` with `main_model` ignores the field and drops it on its next write. The new daemon then reads no main model: the session records and stays. An old daemon reads a record that names no account as an assignment whose account is gone, and its pool board lists it as an orphan, as it listed a waiting chat's record before.
+
+§114.5 What else changes.
+
+- A held-only session now has a record. So during a drain its turn is admitted as a pinned session's is, where §49 answered 503 `subrouter is draining`. `DELETE /_subrouter/sessions` removes the record (its main model with it) and leaves the hold. A stranded chat's chain of held turns and its answered time are kept in the record (§67), so the next worker carries them on.
+- A local move on a model change logs `session moved to another account; upstream prompt cache is cold` with `move_reason=main_model_changed`. A session with a local pin, on a daemon with peers, has `session_state=main_model_changed` on its decision line.
+
+§114.6 See it.
+
+- One Info line per release, at the turn's first placement decision: `session released on main model change`, with `agent`, `session`, `from_model`, `to_model`, `from_account`, `from_peer` when the session was held on a peer, `to_account`, and `to_peer` when the ranking sent the turn to a peer. A turn that reaches no placement decision (a fallback stage served it, or nothing could) logs the line when it ends, with `to_account` empty.
+- `/_subrouter/sessions` carries `main_model` on each row that has one.
+
+§114.7 Go back. `SUBROUTER_RELEASE_ON_MODEL_CHANGE=0` and a restart keep a session on its account when its main model changes, as before §114. The main model is still recorded. Unset, or `1`, is on. Any other value stops the daemon with a message that names it. Off, the daemon logs one Info line at startup, `release on main model change disabled by SUBROUTER_RELEASE_ON_MODEL_CHANGE`. The switch acts on the daemon that decides the turn, so on the laptop for a session it holds on a box.
+
+§114.8 What this leaves open.
+
+- A switch back to a model the session ran minutes ago is ranked like any change (§114.3).
+- Codex is not covered. A Codex websocket turn names its model inside the socket, after the account is chosen.
+- A subagent shares its session's key, so it follows the main thread's move, and its own cache goes cold with it.
+- A change whose turn is answered nowhere is not tried again on the next turn (§114.2, item 8).
+- A Haiku-only session, and a session whose main-thread turns all use a model outside the three pools, records nothing.
+
+§114.9 Tests, run through `ops/bin/sr-local-ci` on macOS.
+
+`session/store_main_model_test.go`, `TestMainModelIsPersistedAndKeptByEveryPlacement`: the model is written to the file and read by a new store; a session with no assignment gets a record with no account; `Put`, `CompareAndPut`, `PutRefugee` and `Wait` keep it; the model already recorded leaves the file's modification time alone; a deleted session records again from none.
+
+`internal/proxy/main_model_test.go`:
+- `TestOnlyAMainThreadModelTurnSetsTheSessionsMainModel`: a first Haiku turn records nothing; main-thread Fable, Opus and Sonnet turns set `main_model` in `/_subrouter/sessions`; a subagent's Sonnet and Fable turns, a main-thread Haiku turn, `count_tokens` and the no-retry canary leave it.
+- `TestTheMainModelOutlivesARestart`: a daemon on the same `sessions.json` reads it.
+- `TestASessionsFirstTurnIsANewPlacementDespiteItsMainModelRecord`: the first turn's decision line says `session_state` `new`.
+- `TestAHeldSessionWithNoLocalPinHasItsMainModelRecorded`: on a laptop with no account, served by a box, the row has `main_model`, `served_by` `remote`, the box's account and no local account; the box got the turn targeted and recorded no main model.
+
+`internal/proxy/main_model_release_test.go`, each local case on a laptop whose account `fab` leads the Fable ranking and `opu` the Opus ranking, checked by a calibration turn:
+- `TestAWarmLocalSessionMovesWhereTheNewMainModelIsBestServed`: a warm session on `fab` that switches to Opus is served by `opu`; its row reads `opu` and `claude-opus`; the release line names both models and both accounts and no peer, and the move line says `move_reason` `main_model_changed`; the next Opus turn stays.
+- `TestAModelChangeTheRankingAnswersWithTheSameAccountStays`: with `fab` leading both, the session stays on `fab` and the line says `to_account` `fab`.
+- `TestWithTheReleaseOffAModelChangeKeepsTheAccount`: off, the session stays on `fab`, `claude-opus` is recorded, and no line is logged.
+- `TestASubagentOrHaikuTurnOnAnotherModelMovesNothing`: a subagent's Opus turn and a main-thread Haiku turn are served on `fab` and leave `claude-fable`.
+- `TestASessionWithNoMainModelRecordsItAndStays`: a warm pin with no main model records Opus and stays; the switch to Fable after it releases.
+- `TestAModelChangeAfterARestartReleases`: a restarted daemon, to which the session reads possibly warm, releases it on the change.
+- `TestAChatWaitingForItsBoxIsPlacedByItsWaitOnAModelChange`: a waiting chat is placed as a refugee by its wait, and no release is logged.
+- `TestAHeldSessionMovesToAnotherAccountOnItsBox`: a session held on the box's `b-fab` that switches to Opus is targeted at `b-opu`, and the hold follows; the line names `box` on both sides. Off, the turn goes to `b-fab`.
+- `TestAHeldSessionMovesToAnotherBox`: held on `box-one`, the Opus turn goes to `two-opu` on `box-two`, the first box's hold ends, and the row names `box-two`.
+- `TestAHeldSessionStaysForASubagentTurnAndWhenItHasNoMainModel`: a subagent's Opus turn stays on the held account and leaves the main model; a held session with no record records Opus and stays.
+
+`cmd/subrouter/release_on_model_change_test.go`: `TestReleaseOnModelChangeFromEnvironment` reads unset and blank, `1`, `true`, `YES` and `on` as on, `0`, `false`, `No` and `OFF` as off, and refuses `2`, `maybe` and `disabled` with the name; `TestServeSetsTheReleaseOnModelChange`: `serve` sets it, logs the Info line only when off, and refuses to start on `disabled`.
+
+Changed tests. Five tests assumed what §114 changes. `TestABoxHeldChatKeepsItsGiveUpClockWithItsHold`, `TestALocalAccountTakesTheRefugeesItsWeekAllows` and `TestALocalRefugeeIsNotPlacedOnAClosedQueue` read any record as a local pin; they now ask for a record that names an account. `TestAHeldTurnGivesUpAtTheHourNotAtItsNextBackoff` started its chain of held turns in the process; the earlier turn it stands for now records the main model, so its record keeps the chain, and the test starts it there. `TestAFableFigureFromBeforeTheClaimIsNoReadingAfterIt` sent an Opus turn and then a Fable turn on the main thread, which is now a release that moved the session to the spare account; its first turn is now a subagent's, so the Fable turn is the session's first main-thread turn and keeps the pin. No other assertion changed.
+
+Each part was taken out of a copy of the working tree in turn, its tests run through `sr-local-ci`, by a script outside the repository. Each went red for the predicted reason: `Put` not keeping the model (the record lost it at the first placement); no record for a session with no assignment (the held session's switch went to `b-fab` and recorded nothing); Haiku counted, and a subagent's turn counted (each moved the session to `opu`); `count_tokens` counted, and a turn placed elsewhere counted (the main model became `claude-fable` on the side request and on the canary); a record with no account read as a placement (`session_state` `account_gone`); the pin kept on a change (the switch stayed on `fab`); the hold kept (it stayed on `b-fab`); the switch ignored (off, it moved to `opu`); a release with no model recorded (the first turn after the deploy moved to `opu`); no release line; the line not logged at the decision (`to_account` empty); a waiting chat released (a release line); and `serve` not setting the switch. The same runs with nothing taken out passed.
+
+- Knobs: `SUBROUTER_RELEASE_ON_MODEL_CHANGE` (on by default)
+- Code: `session/store.go` (`Assignment.MainModel`, `NoteMainModel`, the placements that keep it), `internal/proxy/main_model.go` (new: `claudeMainPoolModel`, `mainModelOfTurn`, `noteMainModel`, `sessionMainModel`, `releaseOnMainModelChange`, `logMainModelRelease`, `SetReleaseOnModelChange`), `internal/proxy/proxy.go` (the handler's record and release, `accountSelectionOptions.mainModelChanged`, `accountMoveMainModel`, a record with no account in selection and `sessionViews`), `internal/proxy/remote_pool_decide.go` (`remotePoolTurn.mainModelRelease`, the line in `logCrossPoolDecision`), `internal/proxy/pool_ui.go`, `cmd/subrouter/main.go` (`releaseOnModelChangeEnabled`)
+- Tests: as above
+- Docs: `ops/OPERATING.md` (A session moves when its main model changes, the settings table), `ops/skills/subrouter/SKILL.md`, `ops/KNOWN-ISSUES.md` (Residual gaps §114 leaves open), `README.md` (Selection policy)
+- Related: amends §20 and §31's warm rule (a main model change releases a warm session) and §49 (a held-only session has a record). §71's subagent rule and §11's Opus stage are unchanged.
