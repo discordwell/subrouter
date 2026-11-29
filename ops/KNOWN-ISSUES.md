@@ -449,3 +449,13 @@ A pre-§59 daemon (with §58) holds a turn whose lookup fails and retries the sa
 - **The laptop ranks a box's accounts on the live counts the box last published.** A fan-out started one subagent at a time puts every turn past the draining account's allowance on the next account in drain order, and none on the one after it.
 - **A large fan-out keeps the session store above its 512-record cap for an hour.** The store never drops a warm record, and every new placement rewrites the whole file.
 - **`srq serving` names the main thread's account only.** It lists no subagent placed on its own. Read `/_subrouter/sessions`, where such a row carries `parent_session_id` and `agent_id`.
+
+## Before §116: a Fable turn becomes Opus while a box has Fable left
+
+Fixed by [PATCHES.md §116](PATCHES.md). It affects every build before it on a daemon with peers whose own accounts have their Fable meters spent and can still serve Opus, which is the laptop once its own account's Fable is spent. Each new Fable session, each Fable subagent placed on its own (§115), and each forced switch of a Fable session is rewritten to Opus and ranked on the Opus pool, where an account whose Fable is spent leads (§65). The laptop logs `substituting claude opus for exhausted fable pool` with `stage=pool_selection`, though a box account has Fable left. A turn the Opus ranking sends to a box account whose Fable is spent reaches it as Fable on the next turn, is refused (`remote pool target refused ... reason=exhausted`), and lands on another account, often the laptop's own as Opus.
+
+## Residual gaps §116 leaves open
+
+- **A Fable turn ranked across the peers alone does not load a peer's Fable choice** (Residual gaps §104 leaves open). Since §116 that ranking places every Fable turn the laptop cannot serve on its own Fable, so it covers more of the laptop's Fable sessions.
+- **A peer that publishes no verdicts is not asked about Fable before Opus.** It is reached, as before, only by the untargeted last resort after the Opus stage fails.
+- **A held session placed as Opus moves when Fable comes back anywhere.** While no account has Fable left, its Fable turns go to its account as Opus (§116.1, rule 4). Once one has, the next turn is sent as Fable, refused, and moved there as Fable, on a cold cache. That is the rule (a Fable turn goes where Fable is), but it costs one cache write per session.

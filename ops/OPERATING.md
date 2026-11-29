@@ -149,6 +149,12 @@ To see it, read `/_subrouter/sessions`: a subagent placed on its own has its own
 
 `SUBROUTER_SUBAGENT_OWN_PLACEMENT=0` and a restart serve every subagent's turn on its session's account again, as before §115.
 
+### A Fable turn goes where Fable is left before it becomes Opus
+
+When none of this Mac's accounts has Fable left, a Fable turn is ranked on the Fable pool across every box's accounts before it is rewritten to Opus (§116). A box account with Fable left serves it as Fable, and the session is held there. Only when no account on this Mac or a box has Fable left is the turn rewritten to Opus and ranked on the Opus pool, where an account whose Fable is spent leads (§65). A session placed that way on a box stays there: its next Fable turns are sent to that account as Opus while no account has Fable left. §116 lists the whole order of stages, Bedrock and the API key included.
+
+To see it, a `remote pool decision` line with the reason `local cannot serve on the Fable pool; best eligible peer account, before Opus` names the box account that took the turn. `substituting claude opus for exhausted fable pool` means no account had Fable left, and `claude fable served as opus on held account; no account has fable left` is a held session kept on its account as Opus.
+
 ### Read the pool's burn
 
 Burn says how fast the pool spends each weekly meter (§92.2). Each daemon keeps a history of its own accounts' meter readings, and from it each account's burn over the last hour, 6 hours and 24 hours: the rise in the meter's used fraction in that time, divided by that time's share of the week. 1.00 spends the budget exactly as fast as the week lasts, 2.00 twice as fast, and 0 not at all. A roll or a claim that gives budget back adds nothing. The meters are Claude's week, Claude's Fable meter and Codex's week. This is not `sr plot`'s burn pace, which divides what each week has spent so far by how much of it has passed: burn reads only the last hours, so a change in demand shows the same day.
