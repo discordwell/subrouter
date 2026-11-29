@@ -174,11 +174,13 @@ func TestWithTheReleaseOffAModelChangeKeepsTheAccount(t *testing.T) {
 }
 
 // A subagent's turn on another model, and a Haiku turn on the main thread,
-// move nothing and leave the main model as it was.
+// leave the session on its account and its main model as it was.
 func TestASubagentOrHaikuTurnOnAnotherModelMovesNothing(t *testing.T) {
 	laptop, front := localModelChangeLaptop(t, filepath.Join(t.TempDir(), "sessions.json"), false)
 	requireTurn(t, front, mainModelSession, "claude-fable-5", "", "fab", "the session's first turn, Fable")
-	requireTurn(t, front, mainModelSession, "claude-opus-5-5", fablePinAgentID, "fab", "a subagent's Opus turn")
+	// The subagent is placed on its own, where Opus is best served (§115);
+	// the session stays.
+	requireTurn(t, front, mainModelSession, "claude-opus-5-5", fablePinAgentID, "opu", "a subagent's Opus turn")
 	requireTurn(t, front, mainModelSession, "claude-haiku-4-5-20251001", "", "fab", "a main-thread Haiku turn")
 	requireSessionRow(t, laptop.server, mainModelSession, "fab", "claude-fable")
 	requireTurn(t, front, mainModelSession, "claude-fable-5", "", "fab", "the main thread's next Fable turn")
@@ -319,8 +321,9 @@ func TestAHeldSessionMovesToAnotherBox(t *testing.T) {
 	})
 }
 
-// A held session's subagent turn on another model, and a held session with no
-// record (alive at the deploy), stay on the held account.
+// A held session keeps its hold and its main model through a subagent's turn
+// on another model, and a held session with no record (alive at the deploy)
+// stays on the held account.
 func TestAHeldSessionStaysForASubagentTurnAndWhenItHasNoMainModel(t *testing.T) {
 	t.Run("subagent", func(t *testing.T) {
 		box := newVerdictPeer(t, accounts.ProviderClaude, modelChangePeerAccount("b-fab", 0.9, 0.3), modelChangePeerAccount("b-opu", 0.3, 0.9))
@@ -328,10 +331,13 @@ func TestAHeldSessionStaysForASubagentTurnAndWhenItHasNoMainModel(t *testing.T) 
 		laptop := heldModelChangeLaptop(t, pool)
 		front := newProxyTestServer(t, laptop.server.Handler())
 		requireTurn(t, front.URL, mainModelSession, "claude-fable-5", "", "b-fab", "the session's first turn, Fable")
-		requireTurn(t, front.URL, mainModelSession, "claude-opus-5-5", fablePinAgentID, "b-fab", "a subagent's Opus turn")
+		// The subagent is placed on its own, where Opus is best served
+		// (§115); the session keeps its hold.
+		requireTurn(t, front.URL, mainModelSession, "claude-opus-5-5", fablePinAgentID, "b-opu", "a subagent's Opus turn")
 		if model, _ := laptop.server.sessionMainModel("claude", mainModelSession); model != "claude-fable" {
 			t.Fatalf("main model %q, want claude-fable", model)
 		}
+		requireTurn(t, front.URL, mainModelSession, "claude-fable-5", "", "b-fab", "the main thread's next Fable turn")
 		requireNoReleaseLine(t, laptop)
 	})
 	t.Run("no main model", func(t *testing.T) {
