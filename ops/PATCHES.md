@@ -5172,7 +5172,7 @@ The provider keeps a prompt cache per model. A turn on a new model finds no cach
 
 - A switch back to a model the session ran minutes ago is ranked like any change (§114.3).
 - Codex is not covered. A Codex websocket turn names its model inside the socket, after the account is chosen.
-- A subagent shares its session's key, so it follows the main thread's move, and its own cache goes cold with it.
+- A subagent that rides with its session shares the session's key, so it follows the main thread's move, and its own cache goes cold with it. Since §115 a subagent placed on its own does not.
 - A change whose turn is answered nowhere is not tried again on the next turn (§114.2, item 8).
 - A Haiku-only session, and a session whose main-thread turns all use a model outside the three pools, records nothing.
 
@@ -5292,6 +5292,8 @@ Through `ops/bin/sr-local-ci` on macOS, on the real handler. The local tests use
 `cmd/subrouter/subagent_placement_test.go`: `TestSubagentOwnPlacementFromEnvironment` and `TestServeSetsTheSubagentOwnPlacement`.
 
 Each part was taken out in turn and the new tests run, and each went red for the reason it should: the session id not rewritten (13 tests); the model compare dropped (`TestASameModelSubagentRidesOnItsSession`, a record and a log line appeared); the recorded main model not required (`TestASubagentOfASessionWithNoMainModelRidesOnIt`, Fable on `two` instead of Opus on `one`); the hop gate dropped (`TestABoxServesAnOldOriginsSubagentTurnUnderItsSession`, untargeted); an existing placement not kept (the local and held placement tests and the two-subagent test); `!ownPlacement` dropped from §71's condition (`TestAPlacedFableSubagentWhoseFableIsSpentMovesAsFable`, kept on its account as Opus); the log line, the row fields, the switch, the agent-id check and `serve` setting the switch (their tests). Sending the parent's id on the wire with everything else kept turned six peer tests red, the held test first with "the box pins the parent to b-spent": the box moved the parent's pin onto the subagent's account, as §115.6 says. The whole `./internal/proxy` package passed: 2,433 of 2,434 top-level tests, one skipped. An earlier run of the same code had one load red, `TestGatewayE5EightyConcurrentTurnsOnTheLocalAccountGetNo503`, which sends no subagent header and passed alone. No existing test changed.
+
+Changed tests. Two of §114's tests sent a subagent's Opus turn in a Fable session and expected it on the session's account. `TestASubagentOrHaikuTurnOnAnotherModelMovesNothing` now expects that turn on `opu`, and `TestAHeldSessionStaysForASubagentTurnAndWhenItHasNoMainModel` on the box's `b-opu`, with the main thread's next Fable turn still on `b-fab`. Both still check that the session keeps its account, its hold and its main model, and that nothing is released.
 
 - Knobs: `SUBROUTER_SUBAGENT_OWN_PLACEMENT` (on by default)
 - Log: `claude subagent placed on its own`
