@@ -5067,6 +5067,9 @@ func (s Server) handleAccounts(w http.ResponseWriter, r *http.Request) {
 		Label    string            `json:"label,omitempty"`
 		Email    string            `json:"email,omitempty"`
 		Source   string            `json:"source"`
+		// MovingTo is set on a Claude profile a move marked and has not yet
+		// removed: held here, served and refreshed nowhere here (§117).
+		MovingTo string `json:"moving_to,omitempty"`
 	}
 	availableAccounts := s.accountListContext(r.Context())
 	out := make([]safeAccount, 0, len(availableAccounts))
@@ -5079,6 +5082,21 @@ func (s Server) handleAccounts(w http.ResponseWriter, r *http.Request) {
 			Email:    account.Email,
 			Source:   account.Source,
 		})
+	}
+	if s.AccountRef != nil {
+		for _, profile := range s.AccountRef.claudeStore.ListProfiles() {
+			if profile.MovingTo == "" {
+				continue
+			}
+			out = append(out, safeAccount{
+				ID:       profile.Name,
+				Provider: accounts.ProviderClaude,
+				AuthMode: accounts.AuthModeOAuth,
+				Label:    profile.Name,
+				Source:   s.AccountRef.claudeStore.ClaudeConfigDir(profile.Name),
+				MovingTo: profile.MovingTo,
+			})
+		}
 	}
 	writeJSON(w, out)
 }

@@ -1,0 +1,258 @@
+package main
+
+// PATCHES 117: a move cut short anywhere leaves one place that refreshes the
+// chain. Before, a move that died after the upload -- killed, its connection
+// lost, the server gone mid-check -- left two live holders of one refresh
+// token, and both daemons try a refresh in the same minute before the access
+// token expires. A rerun of the move then sent the copy here again, over a
+// chain the server may have rotated in the meantime.
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"strings"
+	"testing"
+
+	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+)
+
+// requireMarked fails unless the local profile is marked as moving to server.
+func (m *grammarMachine) requireMarked(name, server string) {
+	m.t.Helper()
+	profile, ok := agentclaude.DefaultStore().FindProfile(name)
+	if !ok {
+		m.t.Fatalf("local profile %q is gone", name)
+	}
+	if profile.MovingTo != server {
+		m.t.Fatalf("local profile %q is marked as moving to %q, want %q", name, profile.MovingTo, server)
+	}
+}
+
+// requireLocalRefreshRefused fails unless a forced refresh here is refused
+// without the token endpoint ever seeing the local refresh token.
+func (m *grammarMachine) requireLocalRefreshRefused(name string) {
+	m.t.Helper()
+	endpoint := newFakeClaudeTokenEndpoint()
+	store := agentclaude.DefaultStore()
+	profile, _ := store.FindProfile(name)
+	_, _, err := store.ForceRefreshCredential(context.Background(), &http.Client{Transport: endpoint}, profile)
+	if !errors.Is(err, agentclaude.ErrProfileMoving) {
+		m.t.Fatalf("a forced refresh of the marked profile %q: %v, want ErrProfileMoving", name, err)
+	}
+	if endpoint.issued != 0 || len(endpoint.spentSet) != 0 {
+		m.t.Fatalf("the marked profile %q reached the token endpoint", name)
+	}
+	listed, err := store.ListAccounts(context.Background())
+	if err != nil {
+		m.t.Fatal(err)
+	}
+	for _, account := range listed {
+		if account.ID == name {
+			m.t.Fatalf("the marked profile %q is still listed to serve", name)
+		}
+	}
+}
+
+func (b *grammarBox) importsSeen() int {
+	n := 0
+	for _, request := range b.seen() {
+		if request == http.MethodPost+" "+serverAccountImportPath {
+			n++
+		}
+	}
+	return n
+}
+
+// A move whose check fails after the upload keeps the copy here, marked: it
+// is neither served nor refreshed here, so the server is the only refresher.
+// Run again once the server can use it, the move finishes without a second
+// upload.
+func TestAMoveCutShortAfterTheUploadLeavesOneRefresherAndFinishesWhenRunAgain(t *testing.T) {
+	m := newGrammarMachine(t, true, "home")
+	m.addOAuthProfile("work")
+	box := m.boxes["home"]
+	armBox(box, func(b *grammarBox) { b.unusable = true })
+
+	_, err := m.run("sr", "claude", "move", "work", "home")
+	if err == nil || !strings.Contains(err.Error(), "local copy KEPT") || !strings.Contains(err.Error(), "run the move again") {
+		t.Fatalf("a move whose check failed: %v", err)
+	}
+	if _, ok := box.holds("work"); !ok {
+		t.Fatal("fixture: the box did not receive the upload")
+	}
+	m.requireMarked("work", "home")
+	m.requireLocalRefreshRefused("work")
+
+	armBox(box, func(b *grammarBox) { b.unusable = false; b.requests = nil })
+	out, err := m.run("sr", "claude", "move", "work", "home")
+	if err != nil {
+		t.Fatalf("the move run again: %v\n%s", err, out)
+	}
+	if n := box.importsSeen(); n != 0 {
+		t.Fatalf("the move run again uploaded %d times; the box already held the account\n%s", n, out)
+	}
+	if !strings.Contains(out, "earlier move that did not finish") {
+		t.Fatalf("the move run again did not say it finished an earlier one:\n%s", out)
+	}
+	m.requireNoLocalProfile("work")
+	m.requireRefreshTokenHeldOnce("work")
+}
+
+// The class this patch closes: a rerun of a cut-short move must never send
+// the copy here over a chain the server rotated in between. Before, the
+// rerun uploaded the spent copy and the server was left holding a dead login.
+func TestARerunNeverSendsTheMarkedCopyOverTheServersRotation(t *testing.T) {
+	m := newGrammarMachine(t, true, "home")
+	m.addOAuthProfile("work")
+	box := m.boxes["home"]
+	endpoint := newFakeClaudeTokenEndpoint()
+	armBox(box, func(b *grammarBox) { b.unusable = true })
+	if _, err := m.run("sr", "claude", "move", "work", "home"); err == nil {
+		t.Fatal("fixture: the first move should fail its check")
+	}
+
+	// The server refreshes the chain it was sent, as its sweep does near expiry.
+	armBox(box, func(b *grammarBox) {
+		sent := b.held["work"]
+		access, refresh, ok := endpoint.rotate(sent.RefreshToken)
+		if !ok {
+			t.Fatal("fixture: the box could not rotate the chain")
+		}
+		sent.AccessToken, sent.RefreshToken = access, refresh
+		b.held["work"] = sent
+		b.unusable = false
+		b.requests = nil
+	})
+
+	out, err := m.run("sr", "claude", "move", "work", "home")
+	if err != nil {
+		t.Fatalf("the move run again: %v\n%s", err, out)
+	}
+	if n := box.importsSeen(); n != 0 {
+		t.Fatalf("the rerun sent the copy here over the server's rotated chain (%d uploads)\n%s", n, out)
+	}
+	m.requireNoLocalProfile("work")
+	m.requireOneLiveChain("work", endpoint)
+}
+
+// A move killed after the mark and before the upload is finished by the
+// next run: the server lists nothing of the name, so the copy here is sent.
+func TestAMoveKilledBeforeTheUploadIsFinishedByTheNextRun(t *testing.T) {
+	m := newGrammarMachine(t, true, "home")
+	m.addOAuthProfile("work")
+	if err := agentclaude.DefaultStore().MarkProfileMoving("work", "home"); err != nil {
+		t.Fatal(err)
+	}
+	m.requireLocalRefreshRefused("work")
+
+	out, err := m.run("sr", "claude", "move", "work", "home")
+	if err != nil {
+		t.Fatalf("the move run again: %v\n%s", err, out)
+	}
+	if n := m.boxes["home"].importsSeen(); n != 1 {
+		t.Fatalf("the move run again uploaded %d times, want once\n%s", n, out)
+	}
+	m.requireNoLocalProfile("work")
+	m.requireRefreshTokenHeldOnce("work")
+}
+
+// A rerun while the server lists the account but cannot vouch for it sends
+// nothing and keeps both copies; the one here stays marked.
+func TestARerunWhileTheServerCannotVouchSendsNothing(t *testing.T) {
+	m := newGrammarMachine(t, true, "home")
+	m.addOAuthProfile("work")
+	box := m.boxes["home"]
+	armBox(box, func(b *grammarBox) { b.unusable = true })
+	if _, err := m.run("sr", "claude", "move", "work", "home"); err == nil {
+		t.Fatal("fixture: the first move should fail its check")
+	}
+	armBox(box, func(b *grammarBox) { b.requests = nil })
+
+	_, err := m.run("sr", "claude", "move", "work", "home")
+	if err == nil || !strings.Contains(err.Error(), "cannot vouch") {
+		t.Fatalf("a rerun while the server cannot use the account: %v", err)
+	}
+	if n := box.importsSeen(); n != 0 {
+		t.Fatalf("the rerun uploaded %d times while the server held the account", n)
+	}
+	m.requireMarked("work", "home")
+}
+
+// A marked profile moves only to the server it is marked for.
+func TestAMarkedProfileIsNotSentElsewhere(t *testing.T) {
+	m := noDefaultMachine(t, "home", "box2")
+	m.addOAuthProfile("work")
+	if err := agentclaude.DefaultStore().MarkProfileMoving("work", "home"); err != nil {
+		t.Fatal(err)
+	}
+	_, err := m.run("sr", "claude", "move", "work", "box2")
+	if err == nil || !strings.Contains(err.Error(), "already moving to home") || !strings.Contains(err.Error(), "sr claude move work home") {
+		t.Fatalf("a move of a profile marked for another server: %v", err)
+	}
+	m.requireBoxUntouched("box2", "")
+}
+
+// --cancel takes the mark off only when the server holds no copy, and
+// --force skips that read for a server that is gone.
+func TestCancelAMove(t *testing.T) {
+	t.Run("the server holds it", func(t *testing.T) {
+		m := newGrammarMachine(t, true, "home")
+		m.addOAuthProfile("work")
+		armBox(m.boxes["home"], func(b *grammarBox) { b.unusable = true })
+		if _, err := m.run("sr", "claude", "move", "work", "home"); err == nil {
+			t.Fatal("fixture: the move should fail its check")
+		}
+		_, err := m.run("sr", "claude", "move", "work", "--cancel")
+		if err == nil || !strings.Contains(err.Error(), "home holds work, so the move is not cancelled") {
+			t.Fatalf("cancel while the server holds the account: %v", err)
+		}
+		m.requireMarked("work", "home")
+	})
+	t.Run("the server holds nothing", func(t *testing.T) {
+		m := newGrammarMachine(t, true, "home")
+		m.addOAuthProfile("work")
+		if err := agentclaude.DefaultStore().MarkProfileMoving("work", "home"); err != nil {
+			t.Fatal(err)
+		}
+		out, err := m.run("sr", "claude", "move", "work", "--cancel")
+		if err != nil {
+			t.Fatalf("cancel: %v\n%s", err, out)
+		}
+		m.requireMarked("work", "")
+	})
+	t.Run("the server cannot be read", func(t *testing.T) {
+		m := newGrammarMachine(t, true, "home")
+		m.addOAuthProfile("work")
+		if err := agentclaude.DefaultStore().MarkProfileMoving("work", "home"); err != nil {
+			t.Fatal(err)
+		}
+		m.boxes["home"].Close()
+		_, err := m.run("sr", "claude", "move", "work", "--cancel")
+		if err == nil || !strings.Contains(err.Error(), "--cancel --force") {
+			t.Fatalf("cancel with the server unreadable: %v", err)
+		}
+		m.requireMarked("work", "home")
+		if out, err := m.run("sr", "claude", "move", "work", "--cancel", "--force"); err != nil {
+			t.Fatalf("cancel --force: %v\n%s", err, out)
+		}
+		m.requireMarked("work", "")
+	})
+}
+
+// A credential installed into a marked profile -- an import, as a new login
+// lands -- supersedes the move and clears the mark.
+func TestANewCredentialClearsTheMark(t *testing.T) {
+	m := newGrammarMachine(t, true, "home")
+	m.addOAuthProfile("work")
+	store := agentclaude.DefaultStore()
+	if err := store.MarkProfileMoving("work", "home"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ImportProfileCredential("work", agentclaude.CredentialInfo{
+		AccessToken: "sk-ant-oat01-new", RefreshToken: "sk-ant-ort01-new", ExpiresAt: 4102444800000,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	m.requireMarked("work", "")
+}

@@ -122,6 +122,7 @@ type claudeRunner struct {
 	// provider-first verbs (`sr claude move|rename|remove --server`). nil when
 	// the runner is built without server support.
 	moveToServer     func(ctx context.Context, name, server string) error
+	cancelMove       func(ctx context.Context, name string, force bool) error
 	renameProfile    func(ctx context.Context, oldName, newName string) error
 	removeFromServer func(ctx context.Context, name, server string) error
 	// settleOAuthAdd runs once a browser OAuth add has registered its profile
@@ -247,6 +248,7 @@ func (r srRunner) newClaudeRunner(store claude.Store) claudeRunner {
 		pick:             r.pickClaudeProfile,
 		reset:            r.claudeReset,
 		moveToServer:     r.moveClaudeProfile,
+		cancelMove:       r.cancelClaudeMove,
 		renameProfile:    r.renameClaudeProfile,
 		removeFromServer: r.deleteRemoteAccount,
 		settleOAuthAdd:   r.settleClaudeOAuthAdd,
@@ -1616,20 +1618,35 @@ func (r claudeRunner) run(ctx context.Context, args []string) error {
 		if r.moveToServer == nil {
 			return fmt.Errorf("server move is not available")
 		}
+		const moveUsage = "usage: sr claude move <name> [<server>]\n       sr claude move <name> --cancel [--force]"
 		var positional []string
+		cancel, force := false, false
 		for _, arg := range args[1:] {
 			switch {
 			case arg == "--copy":
 				return fmt.Errorf("sr claude move never keeps a local copy; 'sr claude push <name> --copy' " +
 					"copies a setup token, and a refresh-token profile cannot be copied")
+			case arg == "--cancel":
+				cancel = true
+			case arg == "--force":
+				force = true
 			case strings.HasPrefix(arg, "-"):
-				return fmt.Errorf("unknown option %q\nusage: sr claude move <name> [<server>]", arg)
+				return fmt.Errorf("unknown option %q\n%s", arg, moveUsage)
 			default:
 				positional = append(positional, arg)
 			}
 		}
-		if len(positional) < 1 || len(positional) > 2 {
-			return fmt.Errorf("usage: sr claude move <name> [<server>]")
+		if cancel {
+			if len(positional) != 1 {
+				return errors.New(moveUsage)
+			}
+			if r.cancelMove == nil {
+				return fmt.Errorf("server move is not available")
+			}
+			return r.cancelMove(ctx, positional[0], force)
+		}
+		if force || len(positional) < 1 || len(positional) > 2 {
+			return errors.New(moveUsage)
 		}
 		server := ""
 		if len(positional) == 2 {

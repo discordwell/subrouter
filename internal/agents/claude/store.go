@@ -102,6 +102,54 @@ type Profile struct {
 	CreatedAt string `json:"createdAt"`
 	LastUsed  string `json:"lastUsed,omitempty"`
 	Dir       string `json:"dir"`
+	// MovingTo names the server a move is sending this profile to. The move
+	// marks the profile before its credential leaves and removes the profile
+	// once the server holds it, so a move cut short anywhere leaves the mark.
+	// A marked profile is never refreshed and never served here: the server may
+	// already hold the chain and refresh it, and a refresh token is refreshed
+	// in one place only. A new credential installed into the profile (an
+	// import, a login) clears the mark. ops/PATCHES.md §117.
+	MovingTo    string `json:"movingTo,omitempty"`
+	MovingSince string `json:"movingSince,omitempty"`
+}
+
+// ErrProfileMoving is a refresh refused because the profile is marked as
+// moving to a server (Profile.MovingTo).
+var ErrProfileMoving = errors.New("Claude profile is moving to a server")
+
+// MarkProfileMoving marks a profile as moving to server. Its caller holds the
+// profile's refresh lock, so no refresh is in flight when the mark lands, and
+// every later refresh reads the mark under that lock and is refused.
+func (s Store) MarkProfileMoving(name, server string) error {
+	return s.setProfileMoving(name, server)
+}
+
+// ClearProfileMoving takes the mark off, so the profile serves and refreshes
+// here again. Only a caller that knows the server does not hold the chain may.
+func (s Store) ClearProfileMoving(name string) error {
+	return s.setProfileMoving(name, "")
+}
+
+func (s Store) setProfileMoving(name, server string) error {
+	lock, err := lockProfileRegistry(s.ProfilesPath())
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	data := s.readProfiles()
+	profile, ok := data.Profiles[name]
+	if !ok {
+		return fmt.Errorf("no Claude profile named %q", name)
+	}
+	if profile.MovingTo == server {
+		return nil
+	}
+	profile.MovingTo, profile.MovingSince = server, ""
+	if server != "" {
+		profile.MovingSince = time.Now().UTC().Format(time.RFC3339)
+	}
+	data.Profiles[name] = profile
+	return reportCommittedProfileRegistryWrite("mark profile moving", s.writeProfiles(data))
 }
 
 type profilesFile struct {
@@ -1801,6 +1849,11 @@ func (s Store) ListAccountsKeeping(ctx context.Context, previous func(id string)
 	profiles := s.ListProfiles()
 	out := make([]accounts.Account, 0, len(profiles))
 	for _, profile := range profiles {
+		if profile.MovingTo != "" {
+			// On its way to a server, which may already serve it: not this
+			// machine's to serve (Profile.MovingTo).
+			continue
+		}
 		configDir := s.ClaudeConfigDir(profile.Name)
 		credential, err := s.ReadCredential(ctx, configDir)
 		if err != nil {
@@ -1956,6 +2009,8 @@ func (s Store) RegisterProfile(name, dir string) error {
 	if ok {
 		profile.LastUsed = time.Now().UTC().Format(time.RFC3339)
 		profile.Dir = dir
+		// A login registered into the profile supersedes an unfinished move.
+		profile.MovingTo, profile.MovingSince = "", ""
 	} else {
 		profile = Profile{
 			Name:      name,
@@ -2066,6 +2121,8 @@ func (s Store) ImportProfileCredential(name string, credential CredentialInfo) (
 	}
 	profile.Dir = dir
 	profile.LastUsed = time.Now().UTC().Format(time.RFC3339)
+	// The credential just written supersedes whatever a move was sending.
+	profile.MovingTo, profile.MovingSince = "", ""
 	data.Profiles[name] = profile
 	if data.Active == "" {
 		data.Active = name
@@ -4784,6 +4841,11 @@ func (s Store) refreshProfileCredential(ctx context.Context, client *http.Client
 		return accounts.Account{}, nil, false, fmt.Errorf("Claude profile %q is no longer current", profile.Name)
 	}
 	profile = current
+	if profile.MovingTo != "" {
+		// Read under the refresh lock, which the move held when it set the
+		// mark: no refresh here can start after it.
+		return accounts.Account{}, nil, false, fmt.Errorf("%w: %q is moving to %s, which refreshes it from here on", ErrProfileMoving, profile.Name, profile.MovingTo)
+	}
 	credential, err = s.ReadCredential(ctx, configDir)
 	if err != nil {
 		return accounts.Account{}, nil, false, err
