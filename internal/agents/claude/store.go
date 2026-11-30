@@ -108,7 +108,7 @@ type Profile struct {
 	// A marked profile is never refreshed and never served here: the server may
 	// already hold the chain and refresh it, and a refresh token is refreshed
 	// in one place only. A new credential installed into the profile (an
-	// import, a login) clears the mark. ops/PATCHES.md §117.
+	// import, a login) clears the mark. ops/PATCHES.md §120.
 	MovingTo    string `json:"movingTo,omitempty"`
 	MovingSince string `json:"movingSince,omitempty"`
 }

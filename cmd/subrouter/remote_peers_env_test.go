@@ -38,10 +38,10 @@ func TestRemotePeersFileOverridesSinglePeerEnv(t *testing.T) {
 		writeRemoteKey(t)
 		setSinglePeer(t)
 		t.Setenv("SUBROUTER_REMOTE_POOLS_FILE", "")
-		if pool := remotePoolFromEnv(); pool == nil || pool.URL.Host != "100.64.10.1:31416" {
+		if pool := remotePoolFromEnv(t.TempDir()); pool == nil || pool.URL.Host != "100.64.10.1:31416" {
 			t.Fatalf("single peer = %+v", pool)
 		}
-		if peers := remotePeersFromEnv(&bytes.Buffer{}); peers != nil {
+		if peers := remotePeersFromEnv(&bytes.Buffer{}, t.TempDir()); peers != nil {
 			t.Fatalf("no file, yet %d peers", len(peers))
 		}
 	})
@@ -50,16 +50,33 @@ func TestRemotePeersFileOverridesSinglePeerEnv(t *testing.T) {
 		writeRemoteKey(t)
 		setSinglePeer(t)
 		t.Setenv("SUBROUTER_REMOTE_POOLS_FILE", writeFile(t, valid, 0o600))
-		if pool := remotePoolFromEnv(); pool != nil {
+		if pool := remotePoolFromEnv(t.TempDir()); pool != nil {
 			t.Fatalf("the single peer was armed beside the file: %+v", pool.URL)
 		}
 		var warn bytes.Buffer
-		peers := remotePeersFromEnv(&warn)
+		peers := remotePeersFromEnv(&warn, t.TempDir())
 		if len(peers) != 2 {
 			t.Fatalf("got %d peers from the file, want 2 (%s)", len(peers), warn.String())
 		}
 		if !strings.Contains(warn.String(), "SUBROUTER_REMOTE_POOL_TOKEN") || strings.Contains(warn.String(), envSecret) {
 			t.Fatalf("warning %q must name the ignored variables and never their values", warn.String())
+		}
+	})
+	t.Run("unset, peers.json in the state folder is the peer set (PATCHES §118)", func(t *testing.T) {
+		isolateGate(t)
+		writeRemoteKey(t)
+		setSinglePeer(t)
+		t.Setenv("SUBROUTER_REMOTE_POOLS_FILE", "")
+		stateDir := filepath.Dir(writeFile(t, valid, 0o600))
+		if pool := remotePoolFromEnv(stateDir); pool != nil {
+			t.Fatalf("the single peer was armed beside %s/peers.json: %+v", stateDir, pool.URL)
+		}
+		var warn bytes.Buffer
+		if peers := remotePeersFromEnv(&warn, stateDir); len(peers) != 2 {
+			t.Fatalf("got %d peers from %s/peers.json, want 2 (%s)", len(peers), stateDir, warn.String())
+		}
+		if !strings.Contains(warn.String(), filepath.Join(stateDir, "peers.json")+" exists; ignoring SUBROUTER_REMOTE_POOL,") {
+			t.Fatalf("warning %q must name the file and the ignored variables", warn.String())
 		}
 	})
 	t.Run("an invalid file fails closed, with no fallback to the environment", func(t *testing.T) {
@@ -68,10 +85,10 @@ func TestRemotePeersFileOverridesSinglePeerEnv(t *testing.T) {
 		setSinglePeer(t)
 		t.Setenv("SUBROUTER_REMOTE_POOLS_FILE", writeFile(t, valid, 0o644))
 		var warn bytes.Buffer
-		if peers := remotePeersFromEnv(&warn); peers != nil {
+		if peers := remotePeersFromEnv(&warn, t.TempDir()); peers != nil {
 			t.Fatalf("a world-readable file armed %d peers", len(peers))
 		}
-		if pool := remotePoolFromEnv(); pool != nil {
+		if pool := remotePoolFromEnv(t.TempDir()); pool != nil {
 			t.Fatal("an invalid peers file fell back to the single-peer variables")
 		}
 		if strings.Contains(warn.String(), fileSecret) {
@@ -81,7 +98,7 @@ func TestRemotePeersFileOverridesSinglePeerEnv(t *testing.T) {
 	t.Run("locked machine: no peers from a file either", func(t *testing.T) {
 		isolateGate(t)
 		t.Setenv("SUBROUTER_REMOTE_POOLS_FILE", writeFile(t, valid, 0o600))
-		if peers := remotePeersFromEnv(&bytes.Buffer{}); peers != nil {
+		if peers := remotePeersFromEnv(&bytes.Buffer{}, t.TempDir()); peers != nil {
 			t.Fatalf("a locked daemon armed %d peers", len(peers))
 		}
 	})
@@ -129,8 +146,8 @@ func TestPeerTailnetEnvIsCheckedAgainstTheConfiguredPeers(t *testing.T) {
 			t.Setenv("SUBROUTER_PEER_TAILNET", tc.tailnet)
 			logs := captureWarnings(t)
 
-			peers := remotePeersFromEnv(&bytes.Buffer{})
-			if pool := remotePoolFromEnv(); pool != nil {
+			peers := remotePeersFromEnv(&bytes.Buffer{}, t.TempDir())
+			if pool := remotePoolFromEnv(t.TempDir()); pool != nil {
 				peers = append(peers, pool)
 			}
 			want := 2

@@ -26,8 +26,7 @@ func (e *rotatingEndpoint) RoundTrip(req *http.Request) (*http.Response, error) 
 	}, nil
 }
 
-// A macOS daemon receiving a moved account (PATCHES §117 asks whether account import works
-// there): the import puts the credential in the profile's .credentials.json and no keychain
+// A macOS daemon receiving a moved account (PATCHES §120): the import puts the credential in the profile's .credentials.json and no keychain
 // item, a refresh writes the rotated pair back to that file, and the next read serves it. A
 // keychain item left under the profile could otherwise shadow the file with a spent pair.
 func TestAnImportedProfileOnAKeychainMachineRefreshesIntoItsFile(t *testing.T) {
@@ -67,7 +66,7 @@ func TestAnImportedProfileOnAKeychainMachineRefreshesIntoItsFile(t *testing.T) {
 	}
 }
 
-// A profile marked as moving (PATCHES §117) refuses a refresh before the token endpoint
+// A profile marked as moving (PATCHES §120) refuses a refresh before the token endpoint
 // is asked, on a keychain machine as anywhere.
 func TestAMarkedProfileRefusesARefreshBeforeAskingTheProvider(t *testing.T) {
 	swapKeychain(t, newFakeKeychain())

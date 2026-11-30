@@ -855,6 +855,8 @@ var directSRCommands = map[string]struct{}{
 	"login":            {},
 	"ls":               {},
 	"logout":           {},
+	"peer":             {},
+	"peers":            {},
 	"pick":             {},
 	"plot":             {},
 	"qwen":             {},
@@ -1893,11 +1895,12 @@ func serve(args []string) error {
 		// Gated: without the key the peer pool cannot be armed by environment
 		// alone. This is the daemon half of the gate -- hiding the CLI would be
 		// theatre if an env var still forwarded traffic to another machine.
-		RemotePool: remotePoolFromEnv().PersistHolds(activeGenerationCtx, filepath.Join(filepath.Dir(*sessionPath), "peer-holds.json")),
-		// SUBROUTER_REMOTE_POOLS_FILE lists several peers (PATCHES §31, D0); when
-		// it is set the single-peer variables above are ignored. The first
+		RemotePool: remotePoolFromEnv(filepath.Dir(*sessionPath)).PersistHolds(activeGenerationCtx, filepath.Join(filepath.Dir(*sessionPath), "peer-holds.json")),
+		// SUBROUTER_REMOTE_POOLS_FILE lists several peers (PATCHES §31, D0), and
+		// unset, peers.json in the state dir when it exists (§118); with a peers
+		// file the single-peer variables above are ignored. The first
 		// peer keeps peer-holds.json, every other one peer-holds-<name>.json.
-		RemotePeers:                    proxy.PersistHoldsAt(activeGenerationCtx, remotePeersFromEnv(os.Stderr), filepath.Join(filepath.Dir(*sessionPath), "peer-holds.json")),
+		RemotePeers:                    proxy.PersistHoldsAt(activeGenerationCtx, remotePeersFromEnv(os.Stderr, filepath.Dir(*sessionPath)), filepath.Join(filepath.Dir(*sessionPath), "peer-holds.json")),
 		LocalProxyToken:                localProxyToken,
 		PublicRateLimit:                proxy.RateLimitMode(strings.TrimSpace(*publicRateLimit)),
 		PublicAdmin:                    publicAdmin,
@@ -3182,6 +3185,11 @@ Usage:
   %[1]s server install <name>
   %[1]s server login <name> [--device-auth]
   %[1]s server sync <name> [--device-auth] [--yes]
+
+  %[1]s peer add <name> --url <url> --token-file <path|-> [--fingerprint <sha256>] [--wake-command <cmd>]
+                           Spend another daemon's pool from this one; restart the daemon to use it
+  %[1]s peer remove <name>
+  %[1]s peer list
 
   %[1]s tenant create <name> [--server <name>]     Create an isolated per-tenant account pool
   %[1]s tenant list [--server <name>]

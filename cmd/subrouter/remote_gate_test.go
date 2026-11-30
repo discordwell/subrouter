@@ -302,12 +302,12 @@ func TestRemoteGateLockedDisarmsPeerPoolFromEnv(t *testing.T) {
 	t.Setenv("SUBROUTER_REMOTE_POOL_ALLOW", "*")
 	t.Setenv("SUBROUTER_REMOTE_POOL_FINGERPRINT", "sha256:planted")
 
-	if pool := remotePoolFromEnv(); pool != nil {
+	if pool := remotePoolFromEnv(t.TempDir()); pool != nil {
 		t.Fatalf("locked daemon armed a peer pool: %+v", pool.URL)
 	}
 
 	writeRemoteKey(t)
-	if pool := remotePoolFromEnv(); pool == nil {
+	if pool := remotePoolFromEnv(t.TempDir()); pool == nil {
 		t.Fatal("unlocked daemon did not arm the peer pool")
 	}
 }

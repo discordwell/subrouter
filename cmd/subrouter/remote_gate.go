@@ -24,8 +24,10 @@ package main
 // admin/proxy token split is untouched.
 
 import (
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -181,11 +183,11 @@ func resolveRemoteGateAt(path string, warn io.Writer) remoteGateVerdict {
 // Required for an https:// peer -- without it the dialers fall back to CA
 // validation, which refuses a self-signed box. Ignored for a plain-http tailnet
 // peer, which is what exists today.
-func remotePoolFromEnv() *proxy.RemotePool {
+func remotePoolFromEnv(stateDir string) *proxy.RemotePool {
 	if !remoteUnlocked() {
 		return nil
 	}
-	if remotePeersFilePath() != "" {
+	if daemonPeersFile(stateDir) != "" {
 		// The peers file IS the peer set (PATCHES §31, D0): the single-peer
 		// variables are ignored, never merged, so the daemon routes to exactly
 		// the peers the operator wrote down.
@@ -224,9 +226,35 @@ func remotePeersFilePath() string {
 	return strings.TrimSpace(os.Getenv(remotePeersFileEnv))
 }
 
-// remotePeersFromEnv builds the peer set from SUBROUTER_REMOTE_POOLS_FILE, or
-// returns nil when this machine holds no key or the variable is unset (the
-// single-peer variables then apply, unchanged: remotePoolFromEnv).
+// peersFileDefaultName is the peers file in serve's state folder, which serve
+// reads when SUBROUTER_REMOTE_POOLS_FILE is unset and `sr peer` writes
+// (PATCHES §118).
+const peersFileDefaultName = "peers.json"
+
+// daemonPeersFile is the peers file serve reads: SUBROUTER_REMOTE_POOLS_FILE
+// when set, else daemonPeersFileIn(stateDir).
+func daemonPeersFile(stateDir string) string {
+	if path := remotePeersFilePath(); path != "" {
+		return path
+	}
+	return daemonPeersFileIn(stateDir)
+}
+
+// daemonPeersFileIn is peers.json in stateDir when it exists, else "": with
+// neither the variable nor the file, serve arms what it armed before.
+func daemonPeersFileIn(stateDir string) string {
+	path := filepath.Join(stateDir, peersFileDefaultName)
+	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
+		return ""
+	}
+	return path
+}
+
+// remotePeersFromEnv builds the peer set from the peers file serve reads
+// (daemonPeersFile), or returns nil when this machine holds no key or there is
+// no peers file (the single-peer variables then apply, unchanged:
+// remotePoolFromEnv). Each peer named in the wake file beside it gets its wake
+// command (armPeerWake).
 //
 // Behind the same remote.key gate as the single peer: a file on disk must not
 // arm what an environment variable cannot. Fails CLOSED -- a file that does not
@@ -234,13 +262,19 @@ func remotePeersFilePath() string {
 // the single-peer variables are not consulted as a fallback, because the
 // operator asked for the file. Every message names variables, indexes, peer
 // names and fields; never a URL's credentials, a token or a fingerprint.
-func remotePeersFromEnv(warn io.Writer) []*proxy.RemotePool {
+func remotePeersFromEnv(warn io.Writer, stateDir string) []*proxy.RemotePool {
 	if !remoteUnlocked() {
 		return nil
 	}
-	path := remotePeersFilePath()
+	path := daemonPeersFile(stateDir)
 	if path == "" {
 		return nil
+	}
+	// How messages name the file: the variable, as before, or the default
+	// file by its path.
+	source, present := remotePeersFileEnv, "is set"
+	if remotePeersFilePath() == "" {
+		source, present = path, "exists"
 	}
 	var ignored []string
 	for _, name := range singlePeerEnv {
@@ -249,15 +283,34 @@ func remotePeersFromEnv(warn io.Writer) []*proxy.RemotePool {
 		}
 	}
 	if len(ignored) > 0 {
-		fmt.Fprintf(warn, "subrouter: %s is set; ignoring %s\n", remotePeersFileEnv, strings.Join(ignored, ", "))
+		fmt.Fprintf(warn, "subrouter: %s %s; ignoring %s\n", source, present, strings.Join(ignored, ", "))
 	}
 	peers, err := proxy.LoadRemotePeersFile(path)
 	if err != nil {
-		fmt.Fprintf(warn, "subrouter: %s: %v; no remote peers are configured\n", remotePeersFileEnv, err)
+		fmt.Fprintf(warn, "subrouter: %s: %v; no remote peers are configured\n", source, err)
 		return nil
 	}
 	dialPeersOverTailnet(peers)
+	armPeerWake(peers, proxy.PeerWakeFileFor(path), warn)
 	return peers
+}
+
+// armPeerWake gives each peer the wake command the wake file beside the peers
+// file names for it (PATCHES §119). Unlike the peers file it fails open: a
+// wake file that does not load arms no command and says why, and the peers
+// serve as they would without it.
+func armPeerWake(peers []*proxy.RemotePool, path string, warn io.Writer) {
+	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
+		return
+	}
+	file, err := proxy.ReadPeerWakeFile(path)
+	if err != nil {
+		fmt.Fprintf(warn, "subrouter: %s: %v; no peer has a wake command\n", path, err)
+		return
+	}
+	if unknown := proxy.ArmPeerWake(peers, file); len(unknown) > 0 {
+		fmt.Fprintf(warn, "subrouter: %s names no configured peer %s; their wake commands are ignored\n", path, strings.Join(unknown, ", "))
+	}
 }
 
 // remoteCommands is the ONE list. Dispatch, both help texts, and the tests all
@@ -267,6 +320,8 @@ var remoteCommands = []string{
 	// our self-hosted box
 	"server", "servers",
 	"remote", "remotes",
+	// the peer links this daemon spends other pools through (PATCHES §118)
+	"peer", "peers",
 	"tenant", "tenants",
 	// the cmux hosted vault
 	"login", "logout",

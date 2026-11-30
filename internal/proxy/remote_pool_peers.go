@@ -328,21 +328,105 @@ const (
 
 var remotePeerNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 
-type remotePeersFile struct {
-	Peers []remotePeerEntry `json:"peers"`
+// RemotePeerNameValid reports whether name may name a peer in the peers file.
+func RemotePeerNameValid(name string) bool {
+	return remotePeerNamePattern.MatchString(name)
 }
 
-type remotePeerEntry struct {
+// RemotePeersFile is the peers file: SUBROUTER_REMOTE_POOLS_FILE, or the
+// state folder's peers.json that `subrouter peer` writes (PATCHES §118).
+// A new field here makes every build already deployed refuse the whole file
+// and arm no peer, so per-peer settings an older build can do without live
+// in a file of their own beside it (PeerWakeFile).
+type RemotePeersFile struct {
+	Peers []RemotePeerEntry `json:"peers"`
+}
+
+type RemotePeerEntry struct {
 	Name        string `json:"name"`
 	URL         string `json:"url"`
 	Token       string `json:"token"`
-	Fingerprint string `json:"fingerprint"`
-	Allow       string `json:"allow"`
+	Fingerprint string `json:"fingerprint,omitempty"`
+	Allow       string `json:"allow,omitempty"`
 }
 
-// LoadRemotePeersFile reads SUBROUTER_REMOTE_POOLS_FILE: a regular file, mode
-// 0600 or tighter (the remote.key rule), at most 64 KiB of strict JSON
-// {"peers":[{name,url,token,fingerprint,allow}]}. Names are required, unique
+// LoadRemotePeersFile reads the peers file and builds its peers
+// (ReadRemotePeersFile, then RemotePeersFile.Pools).
+func LoadRemotePeersFile(path string) ([]*RemotePool, error) {
+	file, err := ReadRemotePeersFile(path)
+	if err != nil {
+		return nil, err
+	}
+	return file.Pools()
+}
+
+// ReadRemotePeersFile reads the peers file: a regular file, mode 0600 or
+// tighter (the remote.key rule), at most 64 KiB of strict JSON
+// {"peers":[{name,url,token,fingerprint,allow}]}. Errors never quote the
+// file's contents.
+func ReadRemotePeersFile(path string) (RemotePeersFile, error) {
+	body, err := readPrivateFile(path, "remote peers file", remotePeersFileMaxBytes)
+	if err != nil {
+		return RemotePeersFile{}, err
+	}
+	var file RemotePeersFile
+	if err := decodeStrictJSON(body, &file, "remote peers file", "peers[].name, url, token, fingerprint, allow"); err != nil {
+		return RemotePeersFile{}, err
+	}
+	return file, nil
+}
+
+// readPrivateFile reads a file that holds a secret or a command: a regular
+// file, readable by its owner alone, at most maxBytes. what names it in
+// errors.
+func readPrivateFile(path, what string, maxBytes int64) ([]byte, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", what, errors.Unwrap(err))
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", what)
+	}
+	if perm := info.Mode().Perm(); perm&0o077 != 0 {
+		return nil, fmt.Errorf("%s is mode %04o; chmod 600 it", what, perm)
+	}
+	if info.Size() > maxBytes {
+		return nil, fmt.Errorf("%s is larger than %d bytes", what, maxBytes)
+	}
+	body, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("%s could not be read", what)
+	}
+	return body, nil
+}
+
+// decodeStrictJSON decodes one JSON object into v, refusing unknown fields
+// and trailing data. The decoder's message can quote the offending token,
+// which may be a secret, so an error says only where it went wrong.
+func decodeStrictJSON(body []byte, v any, what, allowed string) error {
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(v); err != nil {
+		var syntax *json.SyntaxError
+		var field *json.UnmarshalTypeError
+		switch {
+		case errors.As(err, &syntax):
+			return fmt.Errorf("%s is not valid JSON (offset %d)", what, syntax.Offset)
+		case errors.As(err, &field):
+			return fmt.Errorf("%s field %q has the wrong type", what, field.Field)
+		case strings.HasPrefix(err.Error(), "json: unknown field"):
+			return fmt.Errorf("%s has an unknown field (allowed: %s)", what, allowed)
+		default:
+			return fmt.Errorf("%s is not valid JSON", what)
+		}
+	}
+	if decoder.More() {
+		return fmt.Errorf("%s has trailing data after the JSON object", what)
+	}
+	return nil
+}
+
+// Pools builds the file's peers. Names are required, unique
 // case-insensitively and match remotePeerNamePattern; URLs parse like
 // SUBROUTER_REMOTE_POOL and are unique; at most 16 peers.
 //
@@ -350,50 +434,7 @@ type remotePeerEntry struct {
 // names the index, the name and the field -- never a token, a fingerprint or a
 // URL's credentials. A half-applied peer list would route to a subset the
 // operator did not write down.
-func LoadRemotePeersFile(path string) ([]*RemotePool, error) {
-	info, err := os.Stat(path)
-	if err != nil {
-		return nil, fmt.Errorf("remote peers file: %w", errors.Unwrap(err))
-	}
-	if !info.Mode().IsRegular() {
-		return nil, errors.New("remote peers file is not a regular file")
-	}
-	if perm := info.Mode().Perm(); perm&0o077 != 0 {
-		return nil, fmt.Errorf("remote peers file is mode %04o; chmod 600 it", perm)
-	}
-	if info.Size() > remotePeersFileMaxBytes {
-		return nil, fmt.Errorf("remote peers file is larger than %d bytes", remotePeersFileMaxBytes)
-	}
-	body, err := os.ReadFile(path)
-	if err != nil {
-		return nil, errors.New("remote peers file could not be read")
-	}
-	return parseRemotePeers(body)
-}
-
-func parseRemotePeers(body []byte) ([]*RemotePool, error) {
-	decoder := json.NewDecoder(bytes.NewReader(body))
-	decoder.DisallowUnknownFields()
-	var file remotePeersFile
-	if err := decoder.Decode(&file); err != nil {
-		// The decoder's message can quote the offending token, which may be a
-		// secret; say only where it went wrong.
-		var syntax *json.SyntaxError
-		var field *json.UnmarshalTypeError
-		switch {
-		case errors.As(err, &syntax):
-			return nil, fmt.Errorf("remote peers file is not valid JSON (offset %d)", syntax.Offset)
-		case errors.As(err, &field):
-			return nil, fmt.Errorf("remote peers file field %q has the wrong type", field.Field)
-		case strings.HasPrefix(err.Error(), "json: unknown field"):
-			return nil, errors.New("remote peers file has an unknown field (allowed: peers[].name, url, token, fingerprint, allow)")
-		default:
-			return nil, errors.New("remote peers file is not valid JSON")
-		}
-	}
-	if decoder.More() {
-		return nil, errors.New("remote peers file has trailing data after the JSON object")
-	}
+func (file RemotePeersFile) Pools() ([]*RemotePool, error) {
 	if len(file.Peers) == 0 {
 		return nil, errors.New("remote peers file lists no peers")
 	}

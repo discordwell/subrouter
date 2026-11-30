@@ -442,8 +442,34 @@ func (w *trafficResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	return http.NewResponseController(w.ResponseWriter).Hijack()
 }
 
-// handleTraffic reports request outcome counts for this worker process. Like
-// /_subrouter/stream-stats it is unauthenticated and carries counts only.
+// requireTrafficReader admits an admin, which includes a loopback caller whose
+// Host names this machine (requireAdmin), and the supervisor reading its own
+// worker for the canary gate over the worker's Unix socket, which presents no
+// credential (PATCHES §117). Everyone else is refused: a router box publishes
+// its private listener through a relay that connects from loopback with the
+// public Host, and the relay must not hand these counts to the internet.
+func (s Server) requireTrafficReader(next http.HandlerFunc) http.HandlerFunc {
+	admin := s.requireAdmin(next)
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !s.publicSurface && localSocketCaller(r) {
+			next(w, r)
+			return
+		}
+		admin(w, r)
+	}
+}
+
+// localSocketCaller reports a request that came in on one of this daemon's
+// Unix sockets and was not forwarded by the supervisor's router for a TCP
+// client, whose address the PROXY header restores (front.NewProxyProtocolListener).
+// Only a process on this machine allowed to open the socket gets here.
+func localSocketCaller(r *http.Request) bool {
+	_, unix := r.Context().Value(http.LocalAddrContextKey).(*net.UnixAddr)
+	return unix
+}
+
+// handleTraffic reports request outcome counts for this worker process: counts
+// only, for requireTrafficReader's callers.
 func (s Server) handleTraffic(w http.ResponseWriter, _ *http.Request) {
 	snapshot := s.Traffic.Snapshot(s.StreamDrops, time.Now())
 	if s.admission != nil {

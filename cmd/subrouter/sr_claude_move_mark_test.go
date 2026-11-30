@@ -1,6 +1,6 @@
 package main
 
-// PATCHES 117: a move cut short anywhere leaves one place that refreshes the
+// PATCHES 120: a move cut short anywhere leaves one place that refreshes the
 // chain. Before, a move that died after the upload -- killed, its connection
 // lost, the server gone mid-check -- left two live holders of one refresh
 // token, and both daemons try a refresh in the same minute before the access

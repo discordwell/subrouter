@@ -5376,11 +5376,140 @@ Changed tests. `TestAFailedOpusSubstitutionForwardsTheClientRequestToThePeer` (�
 - Docs: `ops/OPERATING.md` (A Fable turn goes where Fable is left before it becomes Opus), `ops/skills/subrouter/SKILL.md` (Explain why the router picked an account), `ops/KNOWN-ISSUES.md` (Before §116; Residual gaps §116 leaves open)
 - Related: amends §11 (its stage runs only when no account has Fable left), §52 (the order it left open), §71 (rule 4 widens §71.2 to every Fable turn while no account has Fable left) and §115 (a Fable subagent placed on its own gets Fable on a peer when the laptop's own is spent).
 
-## 117. A move cut short leaves one place that can refresh the chain
+## 117. `/_subrouter/traffic` answers an admin, a loopback caller that names this machine, and the supervisor, and nobody else
+
+What was wrong. The route was mounted with no gate, as an unauthenticated read like `stream-stats`. A box that publishes its private listener through a relay passes every caller in as a loopback peer that keeps the public `Host`. The admin gate refuses such a caller (§29), but this route never asked it, so anyone on the internet read the box's request counts, client versions and account hashes through its URL with a 200.
+
+§117.1 What changed.
+
+1. The route goes through `requireTrafficReader`: `requireAdmin`, which grants a loopback caller whose `Host` names a loopback host or the configured public host, an admin token, a named admin token or tailnet identity, plus one more caller described in item 2. A relay that keeps the public `Host` gets `403 admin request host must be a loopback address`. A remote caller with no credential, or the wrong one, gets `401`.
+2. The supervisor reads each generation's traffic for its canary gate (`generationTraffic`) over the worker's private Unix socket. It sends `PROXY UNKNOWN`, `Host: subrouter-worker` and no credential. A request that arrived on one of the daemon's Unix sockets and was not forwarded by the router for a TCP client (`localSocketCaller`: the connection's local address is a `*net.UnixAddr`) is let through. A client the router forwards keeps its own TCP address from the PROXY header, so the socket is not a credential for that client.
+
+§117.2 What did not change. The payload. The box's keepalive, `curl http://127.0.0.1:31415/_subrouter/traffic`, still gets 200, and so does the release bake's read of `127.0.0.1` (`deploy/macos/release-bake-lib.sh`). `stream-stats` stays unauthenticated and private. The public listener still does not mount the route.
+
+§117.3 Residual risk.
+
+- On a daemon with neither an admin token nor an import token, the tokenless fallback makes every admin route, this one now included, answer any caller that reaches the private listener with no browser metadata and no foreign `Host`. That is upstream's legacy rule (owner decision 8), not new here.
+- A deployment that puts remote callers on one of the daemon's Unix sockets would pass item 2. No shipped deployment does: the relay on a box connects over TCP from loopback.
+- A loopback caller whose `Host` equals the host of `--public-url` passes the loopback rule on every admin route. On a box that sets `--public-url` to the URL its relay publishes, the relay passes the whole admin surface, not only this route. That predates §117 and §117 does not change it.
+
+§117.4 Tests, in `internal/proxy/traffic_gate_test.go`, through `ops/bin/sr-local-ci` on macOS:
+
+- `TestTrafficAnswersOnlyTrustedLoopbackAndAdmin`: loopback naming `127.0.0.1:31415` or `localhost` 200, the relay (loopback, `Host: box.example.com`) 403, a remote caller with no token or a wrong one 401, the admin token from a remote caller or through the relay 200.
+- `TestTrafficAnswersTheSupervisorOverTheWorkerSocket`: the handler serves a real Unix socket behind `front.NewProxyProtocolListener`, with an admin token set. The supervisor's read (`PROXY UNKNOWN`, `Host: subrouter-worker`) gets 200. A remote client the router forwarded over the same socket gets 401.
+
+On the tree before §117, three subtests of the first test fail (the relay, no token and the wrong token, each `= 200`), and the forwarded remote client in the second fails (`= 200, want 401`). The supervisor's read passes there too: it holds what §117 must not break. With `localSocketCaller` made to answer false, the supervisor's read fails with `= 401, want 200`.
+
+- Code: `internal/proxy/traffic_stats.go` (`requireTrafficReader`, `localSocketCaller`), `internal/proxy/proxy.go` (the route)
+- Tests: `internal/proxy/traffic_gate_test.go`
+- Related: §29 (the Host check), §43.1 (public admin), §69 (the supervisor, whose canary reads the route)
+
+## 118. `sr peer` writes the peers file, and serve reads `peers.json` in its state folder when no variable names one
+
+What was wrong. A peer link needed a hand-written JSON file holding a token, mode 0600, and `SUBROUTER_REMOTE_POOLS_FILE` in the daemon's environment (the plist or the worker config), then a deploy. A tool that manages a box could do none of that safely. It would have had to edit the daemon's environment and keep the file strict, and any field a build does not know makes that build refuse the whole file.
+
+§118.1 What changed.
+
+1. `sr peer add <name> --url <url> --token-file <path|-> [--fingerprint <sha256>] [--wake-command <cmd>]`, `sr peer remove <name>` and `sr peer list`, also as `subrouter peer`.
+   - `add` upserts by name, case-insensitively. It keeps an entry's `allow`, which the command does not set, and replaces every other field. An `add` without `--wake-command` removes that peer's wake command.
+   - The token comes from a file, or from stdin for `-`, never from the command line. It is one line of at most 4 KiB with no spaces or control characters, with surrounding whitespace trimmed.
+   - The name must match the peers file's rule, the URL must be absolute `http` or `https` with a host, and a fingerprint must be 64 hex digits. The wake command is split like shell words, with single quotes, double quotes and backslashes and no expansion. A first word with no slash is looked up on the caller's PATH, and the absolute path of an executable file is stored. Every check runs before any file is read or written.
+   - Both files are written whole by rename (`fsutil.WriteFileAtomic`), mode 0600, the peers file first. Before writing, the result is checked as serve will check it (`RemotePeersFile.Pools`). A file left with no entries is removed, because serve refuses a peers file that lists none. An existing file that does not load is reported with `fix or remove it first` and left as it is.
+   - `list` prints NAME, URL (any password masked), the first 16 digits of the fingerprint, ALLOW and WAKE (requoted). It never prints a token.
+   - Each change ends with one line: `The daemon reads peers when it starts; restart it to use this: sr server restart`.
+2. The file is `SUBROUTER_REMOTE_POOLS_FILE` as the daemon's worker config names it, else as the caller's environment names it (the stand-in's rule, now `workerSettings`). Otherwise it is `peers.json` in the folder of the session store serve uses (`SUBROUTER_SESSIONS`, else serve's default, as `subrouter token` finds it). That store must exist (`serveRanWith`, shared with `requireServeStateDir`), so the command never writes a file no daemon reads.
+3. serve reads `peers.json` in its state folder (the folder of `--sessions`) when `SUBROUTER_REMOTE_POOLS_FILE` is unset and the file exists (`daemonPeersFile`). As with the variable, that file is the peer set: the single-peer variables are ignored, and the warning names the file by its path. With neither the variable nor the file, serve arms what it armed before. The stand-in (§79.3) takes the same default when nothing names its peers file.
+4. `peer` and `peers` are in `remoteCommands`. On a machine without `remote.key` they are answered as a typo, `unknown account command "peer"`, and the help leaves them out (§17).
+5. The peers-file types are exported from `internal/proxy` (`RemotePeersFile`, `RemotePeerEntry`, `ReadRemotePeersFile`, `RemotePeerNameValid`), so the command and serve parse one format. Empty `fingerprint` and `allow` are left out when written. Every build reads both spellings.
+
+§118.2 What did not change. The peers-file format and its fail-closed rules. The single-peer variables when there is no peers file. serve reads peers only at start. The command contacts no daemon and no peer.
+
+§118.3 Residual risk.
+
+- A machine that runs on the single-peer variables and has a stray `peers.json` in its state folder now arms the file's peers instead.
+- The command cannot read the LaunchAgent plist. A daemon whose `SUBROUTER_REMOTE_POOLS_FILE` is only in the plist, not in the worker config or the caller's shell, keeps reading its own file while the command edits `peers.json`. The command prints the path it wrote, and `sr status` shows the peers serve armed after the restart.
+- `srq`, `subrouter-quickstart` and `install-standby.sh` still look only at `SUBROUTER_REMOTE_POOLS_FILE`, so they do not see a default `peers.json`.
+- `sr server restart` (`sr daemon restart`) restarts the job outside `deploy-laptop.sh`, which `ops/OPERATING.md` lists as a command to avoid on a supervised laptop.
+
+§118.4 Tests, in `cmd/subrouter/sr_peer_test.go` unless named, run through `ops/bin/sr-local-ci ./cmd/subrouter` on a sandboxed keyed machine. Every `sr` run fails the test if its output holds the token.
+
+- `TestPeerAddListRemove`: add with an upper-case pin. The file is 0600, and the peer set serve builds (`remotePeersFromEnv`) is that peer with its token and pin. `list` shows it, and a second add replaces it. A wake command lands in `peers-wake.json` and not in the peers file, which still loads as the format every build reads. Removing the last peer removes both files, and serve then arms nothing.
+- `TestPeerAddRefusesBadInputBeforeWriting`: fifteen bad inputs, among them names, URLs, token files, an empty stdin, a pin and wake commands. Each is refused naming the problem, and no file appears. A refused add leaves an existing file byte for byte.
+- `TestPeerAddDoesNotOverwriteAFileServeRefuses`, `TestPeerEditsTheFileTheDaemonIsTold` (the variable from the shell and from the worker config), `TestPeerIsUnknownOnAKeylessMachine`, `TestPeerRefusesAStateFolderServeNeverUsed`, `TestWakeCommandSplitsLikeAShellWithoutExpanding`.
+- `cmd/subrouter/remote_peers_env_test.go`: `peers.json` in the state folder is the peer set, and the warning names it. `cmd/subrouter/standby_test.go`: the stand-in takes it when nothing names a file. `TestRemoteGateLockedRefusesEveryRemoteCommand` now covers `peer` and `peers`.
+
+On the tree before §118 these tests do not build: the verb, the exported types and serve's state-folder argument do not exist there. Each part was then broken in turn, and the tests went red for the reason predicted:
+
+- The peers file written 0644: `peers.json is mode 0644, want 0600`.
+- `list` printing the token: `sr [peer list] printed the token`.
+- serve not reading the default file: `a daemon started now arms []`, and the single peer armed beside `peers.json`.
+- The URL scheme check dropped: an `ftp://` add wrote `peers.json`.
+- `peer` taken out of `remoteCommands`: a keyless `sr peer list` answered `No peers in ...`.
+
+Changed tests: `TestDirectSRCommandNames` lists `peer` and `peers`. The callers of `remotePoolFromEnv` and `remotePeersFromEnv` pass a state folder.
+
+- Knobs: `SUBROUTER_REMOTE_POOLS_FILE` (unchanged; unset now means `peers.json` in the state folder)
+- Code: `cmd/subrouter/sr_peer.go`, `cmd/subrouter/remote_gate.go` (`daemonPeersFile`, `remotePeersFromEnv`), `cmd/subrouter/standby.go` (`workerSettings`, the default), `cmd/subrouter/token_command.go` (`serveRanWith`), `cmd/subrouter/sr.go` and `main.go` (dispatch, help), `internal/proxy/remote_pool_peers.go`
+- Tests: as above
+- Docs: `ops/OPERATING.md` (Peer with a box)
+- Related: §17, §31 (D0), §79.3
+
+## 119. A peer with a wake command is started when it does not answer, and the turns that found it stopped are served once it does
+
+What was wrong. A box that stops itself when idle keeps its accounts on its disk. A stopped box's URL took the connection at the provider's edge and never answered (measured: no answer in 40 s). The laptop's daemon then sent the turn into that silence. It waited out the 30 s header timeout, and the turn could never be sent to that peer again (§58's `mayRunPeers`), so a laptop with no account of its own answered 503. Nothing started the box, and only a person could.
+
+§119.1 What changed.
+
+1. A wake file beside the peers file, `peers-wake.json` beside `peers.json` (`PeerWakeFileFor`: the name with `-wake` before the extension). It is mode 0600 and strict, `{"version": 1, "peers": [{"name": "box", "command": ["/abs/tool", "up"]}]}`. A command is an argv of at most 64 arguments whose first is an absolute path, and it runs with no shell. It is not a peers-file field, because a build that predates the field would refuse the whole peers file and arm no peer. An older build never reads this file and loses only the wake. serve loads it after the peers file (`armPeerWake`) and fails open. A file that does not load arms no command and logs why, and a name the peers file lacks is ignored with a warning. Peers without a command are untouched.
+2. Before a turn goes to a peer with a command, `checkAwake` asks whether the peer answered a turn or a health check in the last 10 s with no counted failure since. If not, it asks `GET /_subrouter/health`, which needs no credential, with a 3 s bound, and only a 200 passes. Concurrent turns share one check. A failed check sends nothing, so the forward returns `NeverSent` with a breaker strike, exactly as a failed dial does, and the turn is held (§58) instead of sitting in the edge's silence. Usage reads do not count as answers here: a box that stops when idle stops while this daemon reads its usage, never while it serves turns.
+3. A forward whose check, dial, TLS handshake or response headers fail, and a websocket dial that fails, call `wakeOnSilence`. It starts the command unless a run is going, the last run ended less than 60 s ago, or the failure is this machine having no route.
+4. A run (`runWake`) has a 5-minute bound. Its process group is killed at the bound (unix). It gets the daemon's environment, to which subrouter adds nothing. Its stdout and stderr go to the log a line at a time, at most 20 lines of at most 300 bytes, then one line counting what was left out. One line starts the run and one ends it: `peer wake started remote=box command=...` and `peer wake ended remote=box exit=0|<code>|timeout duration=...`. A run that exits 0 clears the breaker's strikes and cooldown (`clearAfterWake`) and the usage-read backoff (`forgetFailure`), so a held turn reaches the peer on its next attempt instead of after the 30 s cooldown.
+5. The breaker records `lastSuccessAt`, the last answer to a forward or a websocket dial, which a usage body does not move, for item 2.
+
+The bounds: a resume was measured at 6-12 s and a start from nothing at about 40 s, so 5 minutes leaves room. The 60 s gap holds a stream of failing turns to one provider call a minute and leaves room for several runs inside one held turn's 8 minutes. The 10 s window means a busy peer is never checked, and a quiet one costs one round trip on its next turn.
+
+§119.2 What did not change. A peer without a wake command: no check, no run, the same forward. The hold, the breaker's attribution rules (§54, §67) and `mayRunPeers`: a turn that reached a peer that may be running it is still never sent there again. The stand-in has no wake. Nothing in `internal/proxy` names a provider.
+
+§119.3 Residual risk.
+
+- Runs are one at a time per process. During a canary or a drain, two worker generations can each start one.
+- A run is not killed when the daemon exits. It ends on its own or at its bound only while the daemon lives.
+- A peer that stops within 10 s of answering a turn is sent the next turn unchecked. That turn waits out the header timeout and is not held, as before §119, but its failure starts the wake.
+- After a run ends, a held turn waits for its next attempt on the hold's backoff, up to 30 s. Measured once with the production bounds (a 3 s check, the hold's 1 s backoff doubling to 30 s), a silent edge and a wake command that takes 10 s, as a cold resume did: the turn was answered in 16.2, 19.5 and 17.8 s. That is about 3.3 s before the run starts (the 250 ms usage-read wait and the 3 s check), the 10 s run, then 3 to 6 s of backoff. A signal from the run to the held turns would save the last part. This test was not committed.
+- A failed check is a breaker strike. Two in a row open the breaker, and §54's and §67's rules then decide whether the peer's holds are kept, as for failed dials.
+
+§119.4 Tests, in `internal/proxy/peer_wake_test.go` unless named, through `ops/bin/sr-local-ci`. The peer is a box daemon that is up only while a flag file exists. The wake command is a shell script that creates the file. While the box is stopped, the peer either refuses every dial or sits behind an edge that takes each connection, reads its request line and never answers.
+
+- `TestAStoppedPeerIsWokenOnceAndEveryHeldTurnIsServed` (refusing, blackholing): zero local accounts and four turns at once. All four are held, the command runs once, every turn gets the box's 200, and the box saw each session once. No POST reached the stopped edge. There is one start and one end line (`exit=0`) and the command's stdout and stderr in the log. Neither the log nor the command's environment holds the peer token. A turn right after is not checked again. Measured: refusing 1.35 s and blackholing 2.6 s from send to answer, with a script that sleeps 1 s. In the blackholing case each attempt also waits 250 ms for the usage read that sits in the edge, and the first check costs its 300 ms test bound.
+- `TestAFailedWakeLeavesTheTurnAsItWasAndIsNotRerunWithinTheGap`: a command that prints 31 lines and exits 3. The turn gets what it gets with no command, with digits normalized. The log has `exit=3`, 20 output lines and `lines_left_out=11`, and no line over 300 bytes. A turn after the breaker's cooldown, within the gap, runs nothing. Past the gap the command runs again.
+- `TestAHungWakeIsKilledAtItsTimeout`: a script that waits on a `sleep 30` child. The log has `exit=timeout`, and the child is gone.
+- `TestAPeerWithoutAWakeCommandIsNotChecked`, `TestReadPeerWakeFileRefusesWhatServeMustNotRun` (eight refusals).
+- `cmd/subrouter/sr_peer_test.go`: `TestServeRunsTheWakeCommandSrPeerWrote`, where the files `sr peer add --wake-command` wrote, read by `remotePeersFromEnv`, run the command after a refused turn; and `TestServeArmsThePeersWhenTheWakeFileDoesNotLoad`.
+
+On the tree before §119 these tests do not build (`ArmPeerWake` and `ReadPeerWakeFile` do not exist there). Each part was broken in turn, and the tests went red for the reason predicted:
+
+- No health check before a turn: in the blackholing case the turns went into the edge and none was held (`timed out waiting for every turn to be held`).
+- A failed check counted as sent: the same.
+- No single run per peer: `the wake command ran 8 times for 4 turns, want once`.
+- The breaker not cleared after a run: `not every turn was served 15s after the wake`.
+- No gap: `a second turn within the gap ran the wake command again (2 runs)`.
+- No timeout: `timed out waiting for the run to end`.
+- Only the command killed at the bound, not its process group: `timed out waiting for the command's child to be killed`.
+- Output not cut down: `31 output lines logged, want the first 20`.
+- serve not loading the wake file: `the wake command never ran after the peer refused a turn`, and no warning for a bad wake file.
+
+- Knobs: none. A peer without an entry in the wake file is not affected.
+- Log: `peer wake started`, `peer wake output`, `peer wake output truncated`, `peer wake ended`. `remote pool forward failed` gains `health_check_failed`.
+- Code: `internal/proxy/peer_wake.go`, `peer_wake_file.go`, `peer_wake_unix.go`, `peer_wake_other.go`, `internal/proxy/remote_pool.go` (`forwardToPeer`, `serveWebSocketToPeer`, `remotePoolBreaker.lastSuccessAt`), `cmd/subrouter/remote_gate.go` (`armPeerWake`)
+- Tests: as above
+- Docs: `ops/OPERATING.md` (Peer with a box)
+- Related: §58 (the hold, `mayRunPeers`), §54 and §67 (the breaker), §118 (the command that writes the file)
+
+## 120. A move cut short leaves one place that can refresh the chain
 
 What was wrong. `sr claude move` uploads a profile, checks that the server can use it, and then removes the local copy. A move cut short after the upload (killed, its connection lost, the server stopped mid-check) left the chain live in two places. Both daemons refresh a Claude login in the same minute, 60 seconds before its access token expires, so the second one presents a refresh token the first has spent. What Anthropic does with a spent refresh token is not measured; an OAuth server may end the whole chain. A rerun of the move then sent the local copy again, over a chain the server may have rotated in between, and left the server holding a dead login. A check that failed for a reason with no verdict (a sweep cut short, a 429) left the same two holders with no crash at all. The case that prompted this: a tool that moves accounts between a laptop and a rented box over an ssh tunnel, on a network that drops connections in bursts.
 
-§117.1 What changed.
+§120.1 What changed.
 
 1. Before any credential leaves, the move marks the local profile as moving to the server: `movingTo` and `movingSince` in its `claude.json` entry. The mark is set under the profile's refresh lock, in an account transaction of its own that publishes at once, so the daemon reloads without it.
 2. A marked profile is never refreshed. `refreshProfileCredential` reads the registry under the refresh lock and refuses with `ErrProfileMoving` before it reads the credential. It is never served: `ListAccountsKeeping` skips it.
@@ -5397,21 +5526,21 @@ What was wrong. `sr claude move` uploads a profile, checks that the server can u
 9. `GET /_subrouter/accounts` lists a marked profile with `moving_to`, so a caller can see a move that did not finish.
 10. When the local credential was replaced during the move and the server's copy is deleted (§22), the mark comes off, since no other copy remains.
 
-§117.2 What did not change.
+§120.2 What did not change.
 
 - A move that finishes does what it did and prints the same line.
 - The upload, the server's import and the check that the server can use the account.
 - §17, §51, §108 and §109. An OAuth add that moves its login to a server (§109) is a move, so it marks too.
 
-§117.3 Residual risk.
+§120.3 Residual risk.
 
 - Claude Code run straight on a profile (`sr claude run`) refreshes its own credential, under neither subrouter's lock nor the mark. Moving a profile in that use was unsafe before and still is.
-- A build before §117 ignores `movingTo`, and serves and refreshes a marked profile. Finish or cancel every move before rolling back.
+- A build before §120 ignores `movingTo`, and serves and refreshes a marked profile. Finish or cancel every move before rolling back.
 - A marked profile cannot be used on the machine that marked it until the move finishes or is cancelled. With the server gone for good, `--cancel --force` keeps the copy here, which is spent if the server refreshed it before it went.
 - A server that already held an account of the name before the move, and whose upload then failed after it was sent, leaves the profile marked. The server lists the name, and the move cannot tell its older copy from the upload. Run the move again once the server can use it, or remove the server's copy (`sr claude remove <name> --server <server>`) and run it again.
 - The registry check matches the name without case, as the server's import does.
 
-§117.4 Tests.
+§120.4 Tests.
 
 `cmd/subrouter/sr_claude_move_mark_test.go` drives `sr` on a sandboxed keyed machine against the fake server of §108's tests:
 
@@ -5424,7 +5553,7 @@ What was wrong. `sr claude move` uploads a profile, checks that the server can u
 - `TestAMarkedProfileRefusesARefreshBeforeAskingTheProvider`: forced and expiry refreshes are refused before the token endpoint is asked; the expired profile refreshes once the mark is off.
 - `TestAnImportedProfileOnAKeychainMachineRefreshesIntoItsFile`: what a macOS daemon does with a moved account. The import leaves no keychain item, a refresh writes the rotated pair to the profile's `.credentials.json`, and the next read serves it.
 
-Each part of §117 was then taken out in turn by a script outside the repository, and the tests above, with `TestGrammarMoveKeepsTheLocalCopyOnEveryFailure` and `TestMoveNeverLosesTheChainToARefresh`, were run through `sr-local-ci ./cmd/subrouter`. Unchanged, all pass. Each part taken out turned these red:
+Each part of §120 was then taken out in turn by a script outside the repository, and the tests above, with `TestGrammarMoveKeepsTheLocalCopyOnEveryFailure` and `TestMoveNeverLosesTheChainToARefresh`, were run through `sr-local-ci ./cmd/subrouter`. Unchanged, all pass. Each part taken out turned these red:
 
 - No refresh guard, or marked profiles still listed to serve: the cut-short test and the killed-before-the-upload test.
 - No mark before the upload: the cut-short, rotation, cannot-vouch and cancel tests.
