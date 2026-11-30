@@ -1879,6 +1879,9 @@ func (s Store) ListAccountsKeeping(ctx context.Context, previous func(id string)
 		}
 		account, ok := profileAccount(profile, configDir, credential)
 		if !ok {
+			if loginClearedByClaudeCode(credential) {
+				slog.Warn(clearedLoginLog, "profile", profile.Name)
+			}
 			continue
 		}
 		out = append(out, account)
@@ -4716,7 +4719,7 @@ func (s Store) CredentialRefreshState(ctx context.Context, profile Profile, now 
 		return accounts.Account{}, nil, false, err
 	}
 	if credential == nil || credential.AccessToken == "" {
-		return accounts.Account{}, credential, false, fmt.Errorf("Claude profile %q has no access token", profile.Name)
+		return accounts.Account{}, credential, false, noAccessTokenError(profile.Name, credential)
 	}
 	if err := longLivedCredentialError(profile.Name, credential, now); err != nil {
 		return accounts.Account{}, credential, false, err
@@ -4735,14 +4738,17 @@ func (s Store) CredentialRefreshState(ctx context.Context, profile Profile, now 
 // subrouter process on this machine can start a refresh of the profile, and
 // none is still in flight: one that was waits for this lock. A caller that
 // hands the credential on (`sr claude move`) can therefore read it, upload it
-// and remove it with no rotation between the read and the removal. Claude
-// Code refreshing the profile's keychain item itself takes no subrouter lock;
-// RemoveProfileIfCredentialContext's re-read is the check for that.
+// and remove it with no rotation between the read and the removal. hold also
+// runs under Claude Code's own refresh lock on the profile (PATCHES §124), so
+// a Claude Code running on the profile cannot rotate it meanwhile either: its
+// refresh waits and gives up. It does not know the moving mark, though: after
+// a move cut short, one still running refreshes the marked chain here while
+// the server refreshes it there, so a move needs it stopped first.
 //
 // Lock order: the account-disk transaction first, when the caller takes it
-// (`sr` status refreshes under it), then this lock, then the registry and
-// credential locks a removal takes. Nothing takes this lock while holding any
-// of those.
+// (`sr` status refreshes under it), then this lock, then Claude Code's, then
+// the registry and credential locks a removal takes. Nothing takes this lock
+// while holding any of those, and Claude Code takes none of subrouter's.
 func (s Store) HoldProfileRefresh(ctx context.Context, name string, hold func() error) (err error) {
 	if _, ok := s.FindProfile(name); !ok {
 		return fmt.Errorf("Claude profile %q not found", name)
@@ -4763,6 +4769,11 @@ func (s Store) HoldProfileRefresh(ctx context.Context, name string, hold func() 
 		profileInstancePathKey(s.claudeInstancePath(name)) != profileInstancePathKey(instancePath) {
 		return fmt.Errorf("Claude profile %q changed while waiting for its refresh lock", name)
 	}
+	codeLock, err := lockClaudeCode(ctx, instancePath)
+	if err != nil {
+		return fmt.Errorf("take Claude Code's refresh lock on Claude profile %q: %w", name, err)
+	}
+	defer codeLock.release()
 	return hold()
 }
 
@@ -4803,6 +4814,10 @@ var credentialPersistTimeout = 10 * time.Second
 // unrelated ImportProfileCredential call for the same profile; each
 // individual disk read/write still takes the short-lived
 // lockProfileCredential via ReadCredential / writeRefreshedCredentialIfUnchanged.
+//
+// A refresh that is due also takes Claude Code's refresh lock
+// (lockClaudeCode, PATCHES §124) and reads the credential again under it, so
+// a Claude Code running on the profile and this never both rotate one chain.
 func (s Store) refreshProfileCredential(ctx context.Context, client *http.Client, profile Profile, force bool, beforeRefresh func() error) (account accounts.Account, credential *CredentialInfo, didRefresh bool, err error) {
 	configDir := s.claudeInstancePath(profile.Name)
 	// A keychain answer moments old whose token needs no refresh is the answer
@@ -4851,7 +4866,7 @@ func (s Store) refreshProfileCredential(ctx context.Context, client *http.Client
 		return accounts.Account{}, nil, false, err
 	}
 	if credential == nil || credential.AccessToken == "" {
-		return accounts.Account{}, credential, false, fmt.Errorf("Claude profile %q has no access token", profile.Name)
+		return accounts.Account{}, credential, false, noAccessTokenError(profile.Name, credential)
 	}
 	// A setup token cannot be refreshed, forced or otherwise. It stays usable
 	// until its recorded expiry and then fails closed with a terminal error.
@@ -4863,6 +4878,30 @@ func (s Store) refreshProfileCredential(ctx context.Context, client *http.Client
 	}
 	shouldRefresh := credential.RefreshToken != "" &&
 		(force || credentialExpired(credential, 60*time.Second))
+	var codeLock *claudeCodeLock
+	if shouldRefresh {
+		// Claude Code may be refreshing the same login (PATCHES §124). Its
+		// lock is taken only for a refresh, never for the read every turn
+		// makes, and is held until the rotation is written.
+		codeLock, err = lockClaudeCode(ctx, configDir)
+		if err != nil {
+			return accounts.Account{}, credential, false, err
+		}
+		defer codeLock.release()
+		// Read again under it. An access token other than the one this set
+		// out to replace is a rotation Claude Code wrote while this waited:
+		// adopted, forced or not, as Claude Code adopts one of ours.
+		entry := credential.AccessToken
+		credential, err = s.ReadCredential(ctx, configDir)
+		if err != nil {
+			return accounts.Account{}, nil, false, err
+		}
+		if credential == nil || credential.AccessToken == "" {
+			return accounts.Account{}, credential, false, noAccessTokenError(profile.Name, credential)
+		}
+		shouldRefresh = credential.RefreshToken != "" &&
+			(credentialExpired(credential, 60*time.Second) || force && credential.AccessToken == entry)
+	}
 	if !shouldRefresh {
 		account, ok = profileAccount(profile, configDir, credential)
 		if !ok {
@@ -4878,6 +4917,12 @@ func (s Store) refreshProfileCredential(ctx context.Context, client *http.Client
 		if err := beforeRefresh(); err != nil {
 			return accounts.Account{}, credential, false, err
 		}
+	}
+	if !codeLock.held() {
+		// This process stalled past the stale threshold and Claude Code took
+		// its lock over: the chain may be rotating there, and nothing is
+		// presented without the lock.
+		return accounts.Account{}, credential, false, credentialUnchecked(fmt.Errorf("%w: its refresh lock was taken over while this one waited", errClaudeCodeRefreshing))
 	}
 	// No caller reuses this profile's keychain answer from here until the
 	// persist has returned: it holds the token being replaced.
@@ -5034,6 +5079,9 @@ func (s Store) writeRefreshedCredentialIfUnchanged(ctx context.Context, profile 
 			err = closeErr
 		}
 	}()
+	// The re-read and the write run under Claude Code's store lock as well,
+	// as its own read-compare-write does (lockClaudeCodeStore, PATCHES §124).
+	defer lockClaudeCodeStore(ctx, instancePath).release()
 
 	current, err := s.readCredential(ctx, instancePath)
 	if err != nil {
@@ -5623,6 +5671,28 @@ func RefreshCredential(ctx context.Context, client *http.Client, credential Cred
 		credential.ExpiresAt = time.Now().Add(time.Duration(refreshed.ExpiresIn) * time.Second).UnixMilli()
 	}
 	return credential, nil
+}
+
+// loginClearedByClaudeCode reports a stored login with neither token: what
+// Claude Code leaves when the provider refuses its refresh token
+// (invalid_grant). It rewrites the login with an empty access token, an empty
+// refresh token and no expiry, and keeps the rest (PATCHES §124).
+func loginClearedByClaudeCode(credential *CredentialInfo) bool {
+	return credential != nil && credential.AccessToken == "" && credential.RefreshToken == ""
+}
+
+const clearedLoginLog = "Claude profile's login has no tokens: Claude Code clears a login whose refresh token the provider refused; it needs a new login"
+
+// noAccessTokenError is the refusal of a profile whose store holds no access
+// token. A login Claude Code cleared is named, and logged, as a login that
+// needs signing in again. The text keeps "has no access token", which the
+// proxy reads as an account that cannot serve.
+func noAccessTokenError(name string, credential *CredentialInfo) error {
+	if !loginClearedByClaudeCode(credential) {
+		return fmt.Errorf("Claude profile %q has no access token", name)
+	}
+	slog.Warn(clearedLoginLog, "profile", name)
+	return fmt.Errorf("Claude profile %q has no access token: its login was cleared, as Claude Code does when the provider refuses the refresh token, and it needs a new login", name)
 }
 
 func profileAccount(profile Profile, configDir string, credential *CredentialInfo) (accounts.Account, bool) {
