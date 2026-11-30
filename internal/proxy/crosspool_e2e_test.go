@@ -116,6 +116,8 @@ type e2eBoxTurn struct {
 	Status  int
 	Account string
 	Refused string
+	// ClientModel is the X-Subrouter-Client-Model the forward carried.
+	ClientModel string
 }
 
 type e2eBox struct {
@@ -274,6 +276,8 @@ func (b *e2eBox) serve(w http.ResponseWriter, r *http.Request) {
 		Hop:     r.Header.Get(remotePoolHopHeader),
 		Session: r.Header.Get("X-Subrouter-Session"),
 		Body:    string(body),
+
+		ClientModel: r.Header.Get(clientModelHeader),
 	}
 	if legacy || ignoreTarget {
 		r.Header.Del("X-Subrouter-Target-Account")

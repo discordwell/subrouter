@@ -1914,7 +1914,7 @@ func (s Server) wrapTokenUsageBody(response *http.Response, r *http.Request, req
 			sessionModel:    request.sessionModel,
 			placedAccountID: request.placedAccountID,
 			agentID:         request.agentID,
-			requestedModel:  request.requestModel,
+			requestedModel:  clientModel(r),
 			stopReason:      result.stop,
 		}
 		if !request.started.IsZero() {

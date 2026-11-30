@@ -213,6 +213,7 @@ func TestStripSubrouterHeaders(t *testing.T) {
 	req.Header.Set("X-Subrouter-Account", "paid")
 	req.Header.Set("X-Subrouter-Preferred-Account-ID", "preferred")
 	req.Header.Set("X-Subrouter-Model", "GPT-5.3-Codex-Spark")
+	req.Header.Set("X-Subrouter-Client-Model", "claude-fable-5")
 	req.Header.Set("X-Model", "GPT-5.3-Codex-Spark")
 	req.Header.Set("X-Subrouter-No-Retry", "1")
 	req.Header.Set("X-Subrouter-Capacity-Retryable", "1")
@@ -221,7 +222,7 @@ func TestStripSubrouterHeaders(t *testing.T) {
 	req.Header.Set("X-Other", "keep")
 
 	StripSubrouterHeaders(req.Header)
-	for _, header := range []string{"X-Subrouter-Client", "X-Subrouter-Client-Version"} {
+	for _, header := range []string{"X-Subrouter-Client", "X-Subrouter-Client-Version", "X-Subrouter-Client-Model"} {
 		if got := req.Header.Get(header); got != "" {
 			t.Fatalf("%s = %q, want empty", header, got)
 		}
