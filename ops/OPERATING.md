@@ -135,12 +135,16 @@ To see it, `/_subrouter/sessions` carries `main_model` on each row, and each rel
 
 `SUBROUTER_RELEASE_ON_MODEL_CHANGE=0` and a restart keep a session on its account when its main model changes. The main model is still recorded.
 
+### Haiku on a spent week
+
+Haiku, and any Claude model outside the Fable, Opus and Sonnet families, is the other pool (§127). It is ranked on the account's own windows, but a window the usage endpoint reads as 100% does not refuse it: Anthropic admits Haiku on a week it refuses Opus and Sonnet on. Such an account ranks last for Haiku. A rejection of a Haiku turn holds the account for Haiku until the reset the answer names; an Opus, Sonnet or Fable rejection does not. usage-status publishes it among the pools as `claudeother`.
+
 ### A subagent on another model is placed on its own
 
 In the owner's words, "yeah I would really like to have subagents placed separately!" A Claude Code subagent sends its session's id. When its model's pool differs from the session's main model, the pool of the session's last main-thread model turn, the daemon serves it as a session of its own, named `<session id>:agent-<agent id>` (§115). Its first turn is ranked as a new session's is, on its own model's pool, across this Mac's accounts and every peer's, so an Opus subagent of a Fable session goes where the drain order spends Opus next. Its later turns stay on the account that served it. The main thread's account, hold and row do not change.
 
 - A subagent on the main model rides with its session, as before. So does every subagent of a session that has had no main-thread model turn since the deploy.
-- A Haiku subagent is always placed on its own, and ranked on the account's own windows.
+- A Haiku subagent is always placed on its own, and ranked on the other pool: the account's own windows, a full one read as all but spent (§127).
 - A Fable subagent of an Opus session is served real Fable where Fable is left. §71's rewrite to Opus on the session's account now covers only a subagent that rides with its session.
 - Each subagent placed on its own counts as a live session on its own account, for the drain allowance and the refugee cap.
 - Only the daemon the client talks to places a subagent on its own. A box serves a turn the laptop forwarded under the session id the laptop sent, so a laptop and a box on different builds still serve every turn, and the main thread does not move.

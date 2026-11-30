@@ -5841,3 +5841,64 @@ Through `ops/bin/sr-local-ci` on macOS, `./internal/agents/claude` passed whole 
 - Tests: as above
 - Docs: `ops/OPERATING.md` (Move accounts to the box; Run Claude Code on a profile the daemon serves)
 - Related: amends §120.3 (Claude Code on a profile). §120 (the mark and the move's hold), §34 (the keychain answer a 401 forgets), §44 (the persist's compare on the token pair)
+
+## 127. Haiku and the other Claude models are ranked on what Anthropic admits them to
+
+What was wrong. A Claude model outside the Fable, Opus and Sonnet families (Haiku today) belonged to no quota pool: `claudePoolModel` passed it through, `ForModel` found no pool for it, and it was ranked on the account-wide score. On an account whose week the usage endpoint read as 100%, that score is exhausted, so every unpinned Haiku turn got the spent pool's 503 without a request. Anthropic does not refuse it there. Measured 2026-11-30 on one Max account whose week read as `"7d" UsedPercent 100` until 2026-12-03 15:00 UTC, with no 5h reading and the Fable meter at 31%: a Haiku turn pinned to it answered 200 with `anthropic-ratelimit-unified-status: allowed_warning`, `7d-utilization: 0.99`, `representative-claim: seven_day`; the same turn on `claude-opus-4-8` and on `claude-sonnet-4-5` answered a bare 429 `rate_limit_error`. Claude Code sends Haiku on the main thread for titles and summaries, and runs its web-fetch agent on it, so a spent week cost those too.
+
+§127.1 What changed.
+
+1. `claudePoolModel` maps every other Claude model (`haiku`, and any `claude-` name outside the three families) to a fourth pool, `agentclaude.OtherFeature` (`claude-other`, model key `claudeother`). A name that is not Claude's still passes through.
+2. `scoreFromUsageWindows` gives every Claude account that pool: a copy of each account-wide window, its reading capped at 99% (`claudeOtherFullReading`). Anthropic meters the pool on those windows, so they rank it: the most headroom first, a window read as spent last. A reading of 100% no longer refuses it: the reading rounds, and Anthropic admits a cheap model where it refuses the families.
+3. Anthropic's own answer still refuses it. An account-wide rejection of an other-pool turn marks the account and the pool until the reset the answer names. An account-wide mark that a family's rejection sets does not hold the pool: `explicitBlockedUntilLocked` skips it for `claudeother`, and `applyExhaustionMarks` keeps the pool's own score when it zeroes the account's.
+
+§127.2 What did not change.
+
+- Opus, Sonnet and Fable rank as before, and a week read as spent refuses them before any request.
+- A bare 429 marks nothing, for the other pool as for the families (`claudeAccountExhaustedByResponse`).
+- A dead credential holds every pool.
+- The subagent placement line (§115) names the pool for a Haiku subagent, `model=claude-other`, where it named the model; `TestAHaikuSubagentIsPlacedOnTheAccountWideWindows` expects it.
+
+§127.3 Residual risk.
+
+- An account whose week is spent for Haiku too costs one rejected Haiku turn before the mark holds it, until the reset. A bare 429 costs one per turn, as it does for a family today.
+- A Claude family that Anthropic adds before `claudePoolModel` learns its name is ranked in the other pool, so on a spent week it is sent and refused once.
+- One measurement, on one account and one plan. If Anthropic stops admitting Haiku on a spent week, item 3 turns that into one mark per account per reset.
+
+§127.4 Tests. `internal/proxy/claude_other_pool_test.go`:
+
+- `TestAModelOutsideTheFamiliesIsServedOnASpentWeek`: one account, its week read as 100%, its Fable meter at 31%. An unpinned `claude-haiku-4-5` turn is answered 200 from it; Opus, Sonnet and Fable turns get the spent pool's 503, with no request upstream.
+- `TestAnAccountWideMarkHoldsTheFamiliesButNotTheOtherPool`: an Opus rejection with `7d-status: rejected` holds Opus, Sonnet, Fable and the account score, and not the other pool; the other pool's own rejection holds it.
+- `TestClaudePoolModelAliasesVersionedModels`: `claude-haiku-4-5` and `haiku` now map to `claude-other`; third-party names still pass through.
+
+Each part taken out turned its test red:
+
+- Haiku left without a pool: `haiku: status 503 ... no non-exhausted claude accounts available; next account frees up in 3d`.
+- The pool reading a full window as full: the same 503.
+- The account-wide mark checked for the pool, or zeroing its score: `after Opus's rejection, the other pool is held`.
+- No mark of its own on its own rejection: `after the other pool's own rejection, it is not held`.
+
+- Knobs: none.
+- Log: none new; the pool shows as `pool_model=claude-other`.
+- Code: `internal/agents/claude/store.go` (`OtherFeature`), `internal/proxy/proxy.go` (`claudePoolModel`, `scoreFromUsageWindows`, `claudeOtherFullReading`, `markAccountExhaustedFromResponseForAccount`), `selectacct/limits.go` (`claudeOtherPoolKey`), `selectacct/scheduler_ref.go` (`explicitBlockedUntilLocked`, `applyExhaustionMarks`)
+- Tests: as above
+- Docs: `ops/OPERATING.md` (Haiku on a spent week; A subagent on another model is placed on its own)
+- Related: §24 (Opus and Sonnet publish no bucket and rank on the account's), §115 (a Haiku subagent is placed on its own)
+
+## 128. A failed account selection names the accounts it considered and each one's verdict
+
+What was wrong. `account selection failed` logged the pool model, a reason and an error such as `no non-exhausted claude accounts available`. Which accounts it had looked at, and why none would do (a spent week, a spent 5h window, a mark, the owner's holdout, a closed queue, a silent credential store), took a second request to usage-status, read at another moment.
+
+§128.1 What changed. The line carries `considered`: every account of the request's provider, in the account list's order, as `<id>: <verdict>`, joined by `; `. The verdict is read as selection reads the account, on the scheduler narrowed to the request's pool: `credential refused`, `marked unusable until <time>`, `credential store not answering`, `spent: its week until <time>`, `spent: its 5h window until <time>`, `inside its owner's holdout`, `admission queue closed`, `pinned turns only`, `usable, below the floor for new sessions (N% left)`, `usable (N% left)`, or, for a key, `api key`. An id that is an email address is named `account <first 8 hex of its SHA-256>`, so the line holds no address and no secret.
+
+§128.2 What did not change. The 503, its body, its `Retry-After` and `X-Subrouter-Reason` are as they were. The verdicts are computed only when selection has failed.
+
+§128.3 Residual risk. A verdict is read just after selection, not inside it, so a mark or a usage refresh landing in between can show an account as usable that selection refused a moment earlier.
+
+§128.4 Tests. `internal/proxy/selection_verdicts_test.go`, `TestAccountSelectionFailedNamesEachAccountAndItsVerdict`: four spent accounts (a spent week, a spent 5h window, a mark, and a spent week on an email-named account) through the real handler. The line names each with its verdict and its reset, and holds neither the address nor a token. Each part taken out turned it red: no `considered` field; an email-named id as its own label (`an address or a token reached the line`); every account read as usable; a spent 5h window read as a spent week.
+
+- Knobs: none.
+- Log: `account selection failed` gains `considered`.
+- Code: `internal/proxy/selection_verdicts.go`, `internal/proxy/proxy.go` (the log line)
+- Tests: as above
+- Related: §78 and §28 (the spent pool's 503 and its reasons)
