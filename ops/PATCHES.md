@@ -5736,4 +5736,27 @@ With every peer in one round again, both went red: the router was woken once and
 - Knobs: none.
 - Code: `internal/proxy/pinned_peer.go` (`servePinAcrossPeers`, `peersByListing`, `usageLists`)
 - Tests: as above
-- Related: §121 (pins on peers), §119 (the wake)
+- Related: §121 (pins on peers), §119 (the wake), §125 (a daemon behind a relay answers the usage read §124 needs)
+
+## 125. A named peer token reads usage-status on the private listener too
+
+What was wrong. A peer daemon reads `/_subrouter/usage-status` to rank the peer's pool and, since §124, to know which peer holds a pinned account. On the public listener a named `peer` token reads it (§43.1). On the private listener the route was admin only. A daemon published through a relay that connects from loopback, such as a box whose provider publishes its loopback port, has only the private listener: every caller arrives there from loopback naming the public host, so the admin Host check refuses position, and the peer token is not admin. Seen live: the laptop's view of two box peers read `peer returned 403 Forbidden` for both, with no account listed, so a pinned turn woke both stopped boxes where one held the account.
+
+§125.1 What changed. On the private listener, `usage-status` is served to a GET whose bearer is a valid named `peer` token (`requireAdminOrPeerRead`), after the browser fetch metadata check every admin read gets, and logged hourly per caller as a public roster read is (`logRosterRead`). The token is checked with `namedToken`, not `proxyCaller`, whose refusals log and would use up the per-caller log slot a later refusal needs. Everything else falls through to `requireAdmin` as before, and the public listener keeps its own gate.
+
+§125.2 What did not change. Every other admin route on the private listener, the account list and the sessions included. A membership token, the static proxy token and no token on `usage-status` (still refused there). The public listener.
+
+§125.3 Residual risk. A peer token holder now reads this daemon's usage on the private listener, which is what it already reads on the public one. On a laptop daemon that trusts loopback, a peer token adds nothing a loopback caller lacks.
+
+§125.4 Tests, in `internal/proxy/access_tokens_test.go`, through `ops/bin/sr-local-ci`.
+
+- `TestPrivateUsageStatusIsReadableWithAPeerToken`: from a tailnet address, and from loopback naming a public host as a relay presents a caller, a peer token's GET of `usage-status` is served. A membership token, no token, a peer token's POST, a peer token on `/_subrouter/accounts` or `/_subrouter/sessions`, and a peer token on a cross-site browser request are refused.
+
+With the route back on `requireAdmin` it went red as live: `= 401` from the tailnet address and `= 403` from loopback with the public Host.
+
+Changed test: `TestRoleMatrixAcrossListenersAndThePublicAdminFlag` (§43.1) said the peer reads `usage-status` on the public listener only; its two private cells for the named peer are now 200. A first version checked the token with `proxyCaller` and turned `TestPublicAdminCallsAreLoggedByName` red: on the public listener with `--public-admin` the route's admin handler serves admin tokens, `proxyCaller` logged the named admin token's refusal there, and the refusal the test then provokes found its log slot spent.
+
+- Knobs: none.
+- Code: `internal/proxy/proxy.go` (`requireAdminOrPeerRead`, the `usage-status` route)
+- Tests: as above
+- Related: §43.1 (peer tokens on the public listener), §124 (pins asked of the peer that listed the account)
