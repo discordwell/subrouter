@@ -265,3 +265,22 @@ func TestTheVerdictSaysFableHeldOnlyWithTheSwitchOn(t *testing.T) {
 		}
 	}
 }
+
+// The line is read against the week as measured, not the week after the
+// live debits of requests routed since: ten requests debit a fifth of the
+// week, and a debited line would hold a busy account between readings and
+// free it at the next one.
+func TestTheFableLineReadsTheMeasuredWeekNotTheDebitedOne(t *testing.T) {
+	setFableWeekHoldForTest(t, true)
+	now := time.Now()
+	// 60% of the week left over a line at 50%.
+	measured := fableScore(now, "a", fableMeterWindows(40, 0, holdRoll, holdRoll))
+	busy := ApplyLiveDebit(measured, 10)
+	if busy.WeeklyHeadroom > measured.FableWeekHold || busy.WeeklyRemaining <= measured.FableWeekHold {
+		t.Fatalf("calibration: debited week %v and measured week %v around a line at %v; want the debit under the line and the measurement over it",
+			busy.WeeklyHeadroom, busy.WeeklyRemaining, measured.FableWeekHold)
+	}
+	if NewScheduler([]Score{busy}).ForModel("claude-opus").FableHeld(account.ProviderClaude, "a") {
+		t.Fatal("an account with 60% of its week measured left over a line at 50% is held after ten routed requests; want it not held")
+	}
+}
