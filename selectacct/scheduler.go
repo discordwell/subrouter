@@ -153,6 +153,15 @@ type Score struct {
 	// and both rank at 1x. Set on the account score; its model pools inherit
 	// it (inheritAccountFacts). A peer's arrives published.
 	FableSpent float64
+	// FableWeekHold is the share of the account's week, 0..0.5, that its
+	// unspent Fable meter still needs (PATCHES §118): (1 - used) x the week a
+	// full meter costs (claudeFableWeekHold). An Opus or Sonnet turn has room
+	// only above the line it draws, at the owner's reserve plus this share of
+	// the measured week (fableHeld). Zero holds nothing: no Fable meter, an
+	// unread or elapsed one, or a spent one. Set on the account score; its
+	// model pools inherit it. A peer's arrives published, for display: its
+	// owner's verdict says whether the account is held.
+	FableWeekHold float64
 	// Pace is the account's measured weekly burn (PATCHES §72), set by
 	// measuredScore from the pace table SchedulerRef.Get attaches. Zero is
 	// unmeasured, and so is every Remote score: a peer's allowance is read
@@ -170,6 +179,10 @@ type Score struct {
 	// loading is set by the scheduler that reads the score: its ResetChoice
 	// is for a meter the request spends (Scheduler.loads).
 	loading bool
+	// fableHoldBinds is set by the scheduler that reads the score: it ranks
+	// an Opus or Sonnet turn with §118's switch on (Scheduler.holdsForFable),
+	// so the account's Fable line binds (heldForFable).
+	fableHoldBinds bool
 
 	// weeklyDebit and shortDebit are what ApplyLiveDebit took off
 	// WeeklyHeadroom and ShortHeadroom (after its 0.01 floor); zero when
@@ -274,6 +287,9 @@ type Scheduler struct {
 	// fablePool marks a scheduler ForModel scoped to the Fable pool, the only
 	// one an account chosen for its Fable meter is loaded on (PATCHES §95.2).
 	fablePool bool
+	// fableHoldIgnored ranks as if no account were held for Fable: the
+	// ranking FableHoldKeptOff compares against (PATCHES §118).
+	fableHoldIgnored bool
 	// resetChoices is this daemon's choices for its own accounts, keyed by
 	// ScoreKey (WithResetChoices).
 	resetChoices   map[string]ResetChoice
@@ -780,8 +796,10 @@ func inheritAccountFacts(modelScore, accountScore Score) Score {
 	// WeeklyOnly describes the provider's published window set, not the model's.
 	modelScore.WeeklyOnly = accountScore.WeeklyOnly
 	// The Fable meter is the account's: the Opus and Sonnet views that rank
-	// on it carry no Fable window of their own.
+	// on it carry no Fable window of their own. So is the share of the week
+	// it holds back (PATCHES §118).
 	modelScore.FableSpent = accountScore.FableSpent
+	modelScore.FableWeekHold = accountScore.FableWeekHold
 	// Provider: the proxy stamps it on the account score only, and §55's
 	// measured drain inputs cover Claude accounts alone (drainReadsMeasured).
 	// Without it the Fable pool's drain cap would still read the per-request
@@ -1179,6 +1197,7 @@ func (s Scheduler) measuredScore(provider account.Provider, accountID string) Sc
 	if !ok {
 		score = Score{AccountID: accountID, Provider: provider, Headroom: 1, ShortHeadroom: 1}
 	}
+	score.fableHoldBinds = s.holdsForFable()
 	if ok && score.Remote {
 		// A peer's account, merged into this daemon's ranking (PATCHES §31).
 		// Its session counts, live concurrency and holdout are the OWNING

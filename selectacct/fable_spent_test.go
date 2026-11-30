@@ -113,6 +113,9 @@ func TestAnOpusTurnPicksTheFableSpentAccountAtEqualPace(t *testing.T) {
 // account with its Fable untouched still wins at more than twice the pace.
 // The reason names the preference only where it decided.
 func TestTheFableSpentPreferenceIsGradedAndBounded(t *testing.T) {
+	// The pairs grade §65's factor. Several sit under their Fable line, where
+	// §118's hold decides the pair before the pace clause does.
+	setFableWeekHoldForTest(t, false)
 	now := time.Now()
 	roll := int64(72 * 3600)
 	accts := []account.Account{claudeAccount("alpha"), claudeAccount("bravo")}
