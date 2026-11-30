@@ -348,6 +348,7 @@ func TestProxyRecordsClaudeCacheSplitFastModeAndRebuildCauses(t *testing.T) {
 		TokenUsage:   recorder,
 	}.Handler())
 	defer subrouter.Close()
+	var posts int64
 	post := func(reply, model, agent string) {
 		t.Helper()
 		request, _ := http.NewRequest(http.MethodPost, subrouter.URL+"/v1/messages",
@@ -368,6 +369,8 @@ func TestProxyRecordsClaudeCacheSplitFastModeAndRebuildCauses(t *testing.T) {
 		if response.StatusCode != http.StatusOK {
 			t.Fatalf("%s: status %d", reply, response.StatusCode)
 		}
+		posts++
+		awaitTokenUsageRequests(t, recorder, posts)
 	}
 	post("main-rebuild", "claude-opus-5-5", "")
 	post("subagent-fast", "claude-opus-5-5", "agent-1")
