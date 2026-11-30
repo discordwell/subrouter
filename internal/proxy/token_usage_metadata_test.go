@@ -38,6 +38,31 @@ func singleTokenUsageRow(t *testing.T, recorder *TokenUsageRecorder, match func(
 	return found[0]
 }
 
+// awaitTokenUsageRequests waits, at most 5 s, until recorder has counted n
+// requests. The proxy records a turn when it reads the upstream body to its
+// end, which can come after the client has read the whole answer.
+func awaitTokenUsageRequests(t *testing.T, recorder *TokenUsageRecorder, n int64) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		rows, err := recorder.Rows(recorder.clock().Add(-time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got int64
+		for _, row := range rows {
+			got += row.Requests
+		}
+		if got >= n {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%d requests recorded after 5 s, want %d", got, n)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
 // testTokenUsageClock is a settable clock injected at construction.
 type testTokenUsageClock struct{ now time.Time }
 
