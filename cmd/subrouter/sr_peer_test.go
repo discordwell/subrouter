@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -128,13 +129,13 @@ func TestPeerAddListRemove(t *testing.T) {
 	tokenFile := m.file("token", "  "+peerTestToken+"\n", 0o600)
 
 	out := m.mustRun("", "peer", "add", "box", "--url", "https://box.example.com", "--token-file", tokenFile, "--fingerprint", strings.ToUpper(peerTestPin))
-	for _, want := range []string{"saved peer box", m.peersFile(), "restart it to use this: sr server restart"} {
+	for _, want := range []string{"saved peer box", m.peersFile(), "The running daemon picks this up within a second; it does not restart."} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("add said %q; want it to name %q", out, want)
 		}
 	}
 	if lines := strings.Count(strings.TrimSpace(out), "\n") + 1; lines != 2 {
-		t.Fatalf("add printed %d lines, want the saved line and one restart line:\n%s", lines, out)
+		t.Fatalf("add printed %d lines, want the saved line and one line saying the daemon picks it up:\n%s", lines, out)
 	}
 	requirePrivateFile(t, m.peersFile())
 	requireAbsent(t, m.wakeFile())
@@ -322,6 +323,56 @@ func TestServeArmsThePeersWhenTheWakeFileDoesNotLoad(t *testing.T) {
 				t.Fatalf("warning %q, want the wake file named and %q", warn.String(), tc.want)
 			}
 		})
+	}
+}
+
+// A running daemon picks up `sr peer add` and `sr peer remove` with no
+// restart (PATCHES §122): the set serve keeps watches peers.json before it
+// exists, gains the peer within the second it re-reads in, and loses it again.
+func TestARunningDaemonFollowsSrPeerWithoutARestart(t *testing.T) {
+	m := newPeerMachine(t)
+	set := remotePeerSet(io.Discard, m.stateDir, context.Background(), "", nil)
+	if set == nil {
+		t.Fatal("a keyed machine has no peer set")
+	}
+	if _, present := set.Peers(); present {
+		t.Fatal("a daemon with no peers file reads one")
+	}
+	names := func() string {
+		peers, present := set.Peers()
+		if !present {
+			return "(no file)"
+		}
+		var out []string
+		for _, p := range peers {
+			out = append(out, p.Name)
+		}
+		return strings.Join(out, ",")
+	}
+	waitNames := func(want string) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for names() != want {
+			if time.Now().After(deadline) {
+				t.Fatalf("the running daemon's peers are %s, want %s", names(), want)
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	token := m.file("token", peerTestToken, 0o600)
+	m.mustRun("", "peer", "add", "box", "--url", "https://box.example.com", "--token-file", token)
+	waitNames("box")
+	m.mustRun("", "peer", "add", "box2", "--url", "https://box2.example.com", "--token-file", token)
+	waitNames("box,box2")
+	m.mustRun("", "peer", "remove", "box")
+	waitNames("box2")
+	m.mustRun("", "peer", "remove", "box2")
+	waitNames("(no file)")
+
+	// The gate still holds: a machine without remote.key keeps no set.
+	isolateGate(t)
+	if remotePeerSet(io.Discard, m.stateDir, context.Background(), "", nil) != nil {
+		t.Fatal("a keyless machine keeps a peer set")
 	}
 }
 

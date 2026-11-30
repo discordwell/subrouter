@@ -544,7 +544,7 @@ func readToken(path string) (string, State) {
 	return token, ""
 }
 
-// readHolds reads the daemon's peer-holds files, named as PersistHoldsAt names
+// readHolds reads the daemon's peer-holds files, named as the daemon's PeerSet names
 // them: peer-holds.json for the first peer, peer-holds-<name>.json for each
 // other. An entry naming another peer is dropped, and a session two files hold
 // goes to the first, as the daemon reads them (loadFor, peerHold). A hold's

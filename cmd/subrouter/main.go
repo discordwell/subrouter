@@ -1838,6 +1838,9 @@ func serve(args []string) error {
 	// once the private http.Server it shares exists.
 	claudeSock := newClaudeSocket(*claudeSocketFlag, os.Getenv)
 
+	// The peer holds' file; the static single peer keeps it when there is one.
+	peerHoldsPath := filepath.Join(filepath.Dir(*sessionPath), "peer-holds.json")
+	singlePeer := remotePoolFromEnv(filepath.Dir(*sessionPath)).PersistHolds(activeGenerationCtx, peerHoldsPath)
 	server := proxy.Server{
 		StreamDrops:               &proxy.StreamDropStats{},
 		TokenUsage:                tokenUsage,
@@ -1895,12 +1898,13 @@ func serve(args []string) error {
 		// Gated: without the key the peer pool cannot be armed by environment
 		// alone. This is the daemon half of the gate -- hiding the CLI would be
 		// theatre if an env var still forwarded traffic to another machine.
-		RemotePool: remotePoolFromEnv(filepath.Dir(*sessionPath)).PersistHolds(activeGenerationCtx, filepath.Join(filepath.Dir(*sessionPath), "peer-holds.json")),
+		RemotePool: singlePeer,
 		// SUBROUTER_REMOTE_POOLS_FILE lists several peers (PATCHES §31, D0), and
-		// unset, peers.json in the state dir when it exists (§118); with a peers
-		// file the single-peer variables above are ignored. The first
-		// peer keeps peer-holds.json, every other one peer-holds-<name>.json.
-		RemotePeers:                    proxy.PersistHoldsAt(activeGenerationCtx, remotePeersFromEnv(os.Stderr, filepath.Dir(*sessionPath)), filepath.Join(filepath.Dir(*sessionPath), "peer-holds.json")),
+		// unset, peers.json in the state dir (§118); while the file exists the
+		// single-peer variables above are ignored. serve re-reads it, and the
+		// wake file beside it, while it serves (§122). The first peer keeps
+		// peer-holds.json, every other one peer-holds-<name>.json.
+		PeerSet:                        remotePeerSet(os.Stderr, filepath.Dir(*sessionPath), activeGenerationCtx, peerHoldsPath, singlePeer),
 		LocalProxyToken:                localProxyToken,
 		PublicRateLimit:                proxy.RateLimitMode(strings.TrimSpace(*publicRateLimit)),
 		PublicAdmin:                    publicAdmin,
@@ -3185,7 +3189,7 @@ Usage:
   %[1]s server sync <name> [--device-auth] [--yes]
 
   %[1]s peer add <name> --url <url> --token-file <path|-> [--fingerprint <sha256>] [--wake-command <cmd>]
-                           Spend another daemon's pool from this one; restart the daemon to use it
+                           Spend another daemon's pool from this one; the running daemon picks it up
   %[1]s peer remove <name>
   %[1]s peer list
 

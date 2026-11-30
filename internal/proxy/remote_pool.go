@@ -240,8 +240,9 @@ type RemotePool struct {
 	egress  localEgress
 	tailnet *peerTailnet
 	// wake is the peer's wake command and its runs (PATCHES §119); nil for a
-	// peer the wake file names no command for.
-	wake *peerWake
+	// peer the wake file names no command for. A reload of the wake file
+	// swaps it while turns read it (PATCHES §122).
+	wake atomic.Pointer[peerWake]
 }
 
 // remotePoolRoutedTargets is the peer half of the live debit (PATCHES §31, R3

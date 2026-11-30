@@ -294,10 +294,12 @@ func TestPeerHoldsPersistPerPeer(t *testing.T) {
 	second.delegations.set(key, now, warmSessionIdleTTL, "b1", "box2")
 	second.delegations.flush(filepath.Join(dir, "peer-holds-box2.json"), now)
 
-	loaded := PersistHoldsAt(context.Background(), []*RemotePool{
-		NewRemotePool("http://box.example:31416", "", "").WithName("box"),
-		NewRemotePool("http://box2.example:31416", "", "").WithName("box2"),
-	}, path)
+	peersFile := filepath.Join(dir, "peers.json")
+	if err := os.WriteFile(peersFile, []byte(`{"peers":[{"name":"box","url":"http://box.example:31416","token":"t"},`+
+		`{"name":"box2","url":"http://box2.example:31416","token":"t"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loaded, _ := NewPeerSet(PeerSetConfig{Path: peersFile, HoldsPath: path, Generation: context.Background()}).Peers()
 	if hold, ok := loaded[0].delegations.lookup(key, now); !ok || hold.Account != "a1" {
 		t.Fatalf("first peer loaded %+v %v; want a1 from peer-holds.json", hold, ok)
 	}

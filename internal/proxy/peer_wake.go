@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -85,22 +86,22 @@ func newPeerWake(argv []string) *peerWake {
 	return &peerWake{argv: append([]string(nil), argv...), timeout: peerWakeTimeout, gap: peerWakeGap, probeTimeout: peerProbeTimeout}
 }
 
-// ArmPeerWake gives each peer its command from file, by name, and returns the
-// names in file that no peer has, which arm nothing.
-func ArmPeerWake(peers []*RemotePool, file PeerWakeFile) (unknown []string) {
-	byName := map[string]*RemotePool{}
-	for _, p := range peers {
-		byName[strings.ToLower(p.Name)] = p
+// setWake gives the peer argv as its wake command, or none for nil. The same
+// command keeps its runs' state, so a reload re-arms an unchanged peer with
+// it (PATCHES §122).
+func (p *RemotePool) setWake(argv []string) (changed bool) {
+	current := p.wake.Load()
+	switch {
+	case current == nil && argv == nil:
+		return false
+	case current != nil && slices.Equal(current.argv, argv):
+		return false
+	case argv == nil:
+		p.wake.Store(nil)
+	default:
+		p.wake.Store(newPeerWake(argv))
 	}
-	for _, entry := range file.Peers {
-		p := byName[strings.ToLower(entry.Name)]
-		if p == nil {
-			unknown = append(unknown, entry.Name)
-			continue
-		}
-		p.wake = newPeerWake(entry.Command)
-	}
-	return unknown
+	return true
 }
 
 // checkAwake returns nil when a turn may go to the peer: it has no wake
@@ -108,8 +109,8 @@ func ArmPeerWake(peers []*RemotePool, file PeerWakeFile) (unknown []string) {
 // since, or it answers a health check now. Concurrent turns share one check,
 // which runs on its own clock, so a client that leaves ends only its own wait.
 func (p *RemotePool) checkAwake(ctx context.Context) error {
-	w := p.wake
-	if w == nil || p.answeredRecently(time.Now()) {
+	w := p.wake.Load()
+	if w == nil || p.answeredRecently(w, time.Now()) {
 		return nil
 	}
 	w.mu.Lock()
@@ -118,7 +119,7 @@ func (p *RemotePool) checkAwake(ctx context.Context) error {
 		probe = &peerProbe{done: make(chan struct{})}
 		w.probe = probe
 		go func() {
-			probe.err = p.probeHealth(w.probeTimeout)
+			probe.err = p.probeHealth(w)
 			w.mu.Lock()
 			w.probe = nil
 			w.mu.Unlock()
@@ -136,23 +137,23 @@ func (p *RemotePool) checkAwake(ctx context.Context) error {
 
 // answeredRecently reports the peer answering a turn or a health check within
 // peerProbeAfterQuiet of now, with no counted failure after it.
-func (p *RemotePool) answeredRecently(now time.Time) bool {
+func (p *RemotePool) answeredRecently(w *peerWake, now time.Time) bool {
 	p.breaker.mu.Lock()
 	answered, failed := p.breaker.lastSuccessAt, p.breaker.lastFailureAt
 	p.breaker.mu.Unlock()
-	p.wake.mu.Lock()
-	if p.wake.checkedAt.After(answered) {
-		answered = p.wake.checkedAt
+	w.mu.Lock()
+	if w.checkedAt.After(answered) {
+		answered = w.checkedAt
 	}
-	p.wake.mu.Unlock()
+	w.mu.Unlock()
 	return !answered.IsZero() && now.Sub(answered) <= peerProbeAfterQuiet && !failed.After(answered)
 }
 
 // probeHealth asks the peer's daemon for /_subrouter/health, which needs no
 // credential, and returns nil only for its 200: an edge that answers for a
 // stopped box with an error page is not the daemon answering.
-func (p *RemotePool) probeHealth(timeout time.Duration) error {
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+func (p *RemotePool) probeHealth(w *peerWake) error {
+	ctx, cancel := context.WithTimeout(context.Background(), w.probeTimeout)
 	defer cancel()
 	target := *p.URL
 	target.Path = strings.TrimSuffix(target.Path, "/") + "/_subrouter/health"
@@ -172,9 +173,9 @@ func (p *RemotePool) probeHealth(timeout time.Duration) error {
 	}
 	now := time.Now()
 	p.breaker.noteAnswer(now)
-	p.wake.mu.Lock()
-	p.wake.checkedAt = now
-	p.wake.mu.Unlock()
+	w.mu.Lock()
+	w.checkedAt = now
+	w.mu.Unlock()
 	return nil
 }
 
@@ -183,7 +184,7 @@ func (p *RemotePool) probeHealth(timeout time.Duration) error {
 // gap, or err is this machine having no route, which no command on the peer
 // can mend.
 func (p *RemotePool) wakeOnSilence(err error, logger *slog.Logger) {
-	w := p.wake
+	w := p.wake.Load()
 	if w == nil || noRoute(err) {
 		return
 	}
@@ -198,15 +199,14 @@ func (p *RemotePool) wakeOnSilence(err error, logger *slog.Logger) {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	go p.runWake(logger)
+	go p.runWake(w, logger)
 }
 
 // runWake runs the command once, with no shell and the daemon's own
 // environment: subrouter adds nothing to it, no token above all. One line
 // starts the run and one ends it, with the exit and the duration; the
 // command's output lines go between them.
-func (p *RemotePool) runWake(logger *slog.Logger) {
-	w := p.wake
+func (p *RemotePool) runWake(w *peerWake, logger *slog.Logger) {
 	started := time.Now()
 	logger.Warn("peer wake started", "remote", p.name(), "command", w.argv[0])
 	ctx, cancel := context.WithTimeout(context.Background(), w.timeout)
