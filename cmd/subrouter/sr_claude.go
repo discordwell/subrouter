@@ -57,9 +57,8 @@ Usage:
                                 remove the local copy. No server named: the default server, else the only
                                 one; with several and no default it names them and sends nothing.
                                 A move cut short leaves the profile marked as moving, neither served nor
-                                refreshed here; run the move again to finish it
-  sr claude move <name> --cancel [--force]
-                                Take the mark off once the server holds no copy (--force: the server is gone)
+                                refreshed here; run the move again to finish it, or keep it here with
+                                sr claude move <name> --cancel (--force when the server is gone)
   sr claude env [name]          Print CLAUDE_CONFIG_DIR for a local/HTTPS profile (default: the active one)
   sr claude push [name] [<server>] [--copy]
                                 Upload a profile to a server, chosen as for move: a setup token is copied,
