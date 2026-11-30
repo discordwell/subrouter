@@ -2720,6 +2720,36 @@ func (r *AccountRef) storedClaudeCredential(ctx context.Context, account account
 	return stored, true
 }
 
+// claudeRefusalStoreRead bounds adoptReplacedClaudeCredential's read, which
+// runs on the response path with no request clock of its own.
+const claudeRefusalStoreRead = 5 * time.Second
+
+// adoptReplacedClaudeCredential reads the store of a Claude profile whose
+// in-memory credential the provider just refused. A different credential
+// there, not itself known dead, is one another process wrote since: most
+// often Claude Code on the same profile rotating the chain, which ends the old
+// access token at once. It replaces the refused one in memory, so the refusal
+// marks nothing still served and the next turn goes out on the new token with
+// no refresh of its own (PATCHES §124). Marked instead, the account sat out
+// the hour-long credential mark with a live login in its store. No provider
+// request is made.
+func (r *AccountRef) adoptReplacedClaudeCredential(refused accounts.Account) bool {
+	if r == nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), claudeRefusalStoreRead)
+	defer cancel()
+	stored, ok := r.storedClaudeCredential(ctx, refused)
+	if !ok {
+		return false
+	}
+	if _, dead := r.terminalCredFailure(stored); dead {
+		return false
+	}
+	r.replace(stored)
+	return true
+}
+
 func (r *AccountRef) Refresh(ctx context.Context, account accounts.Account) (accounts.Account, error) {
 	if r == nil || account.AuthMode != accounts.AuthModeOAuth {
 		return account, nil
@@ -11516,6 +11546,7 @@ func (s Server) markAccountExhaustedCredentialForAccount(account accounts.Accoun
 	}
 	loaded, generation, credentialRevision := s.AccountRef.CredentialSnapshot()
 	current := false
+	var refused accounts.Account
 	for _, candidate := range loaded {
 		if !sameCredentialProvider(candidate.Provider, account.Provider) || candidate.ID != account.ID {
 			continue
@@ -11528,11 +11559,14 @@ func (s Server) markAccountExhaustedCredentialForAccount(account accounts.Accoun
 			forgetClaudeKeychainAnswer(candidate.Source)
 		}
 		if candidate.CredentialIdentity() == account.CredentialIdentity() {
-			current = true
+			current, refused = true, candidate
 			break
 		}
 	}
 	if !current {
+		return
+	}
+	if refused.Provider == accounts.ProviderClaude && s.AccountRef.adoptReplacedClaudeCredential(refused) {
 		return
 	}
 	s.SchedulerRef.MarkCredentialExhaustedForSnapshot(
