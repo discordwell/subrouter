@@ -85,6 +85,7 @@ srq pool        # per-provider status and each account's new-session verdict
 srq resets      # every saved reset in the pool, soonest expiry first, with when its expiry window opens
 srq selftest    # regression fixtures; needs no daemon
 srq burn        # how fast the pool spends each weekly meter, with its trend
+srq tokens [--window 24h|7d] [--json] [--local|--remote]   # each account's tokens by kind, at API list prices, beside its meters' rise
 ```
 
 To query a daemon over the tailnet, set `SUBROUTER_ADDR`, and `SUBROUTER_ADMIN_TOKEN` or `SUBROUTER_ADMIN_TOKEN_FILE`. Never derive the session id from transcript filenames. `CLAUDE_CODE_SESSION_ID` is in the environment, and a glob of `~/.claude/projects/*/*.jsonl` returns whichever session wrote last.
@@ -171,6 +172,16 @@ To see every reset an account holds, read the `resets` list on its `usage-status
 - A peer named `not counted` publishes no burn (a build from before §92, or its history off) or has not answered for 15 minutes. Its accounts are left out, not read as 0.
 - Each daemon reads only its own accounts' history, `usage-history.jsonl` beside its `sessions.json` (the folder of `--sessions`, `~/.subrouter` by default). A daemon that was down leaves a gap. Nothing ranks or routes on the figures. `SUBROUTER_USAGE_HISTORY=0` turns them off.
 - `resets needed` under a meter says whether the pool needs its saved resets (§94.1). Pressure is the burn of the accounts not at their limit. `yes` at a 24-hour pressure of 1.0 or more, or a 6-hour pressure plus its trend of 1.1 or more; with too little history the 6-hour, then the 1-hour, pressure decides at 1.0; `not known yet` with no figure. Once `yes`, it stays yes until the pressure that decides it falls under 0.9, and for up to 30 minutes with no figure, and reads `still yes: ... and it turns no under 0.9` (§96); each daemon holds its own answer in memory, so a restart answers from the figures alone, and burn.json, the automatic decision and the choice on one daemon read the same answer. burn.json carries it as `need`, with the sentence in `why`, and `held` set on a held yes. An automatic claim outside a reset's expiry window and last chance needs `yes` (§94.2).
+
+## Read an account's tokenomics (§119)
+
+`srq tokens` shows, per account on this daemon and each peer, the tokens it spent over the window (`--window 24h`, the default, or `7d`) by kind: cache reads, 1-hour and 5-minute cache writes (`+u` marks writes that came with no breakdown), uncached input and output. Beside them it gives the rebuilds (turns that wrote more of the cache than they read) with their write tokens, what the tokens would cost at Anthropic's API list prices, the week and Fable meters' rise in points, and the dollars per 1% of the week. The pool line splits the cost by kind and names the rebuilds subrouter caused: `switch` (another account within the hour) and `substitution` (Opus served for the Fable asked for, or back). `first`, `model`, `expired` and `other` are the client's doing, and `untracked` is unknown.
+
+- The source is the `tokenomics` block, keyed `24h` and `7d`, on each own row of `/_subrouter/usage-status`, which the peer link carries. A row without it is a daemon from before §119.
+- The dollars are list prices, not the subscription's cost. A `<model>:fast` label is fast mode at twice the price. Codex models are unpriced and named as such.
+- Each daemon remembers only the threads it served, so a session that moves between daemons reads `first`, and a turn the laptop rewrote to Opus before forwarding it reads `model` on the box. Both undercount subrouter's share.
+- A meter's `covered` under 1 means part of the window had no readings. Its rise sums every increase, and a claimed reset or a roll takes nothing off it, so with claims it can pass 100 points.
+- Each daemon computes the block at most once a minute. Nothing ranks or routes on it.
 
 ## Add an account
 

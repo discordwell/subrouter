@@ -5593,3 +5593,119 @@ Changed tests. Three tests isolate an older clause from the line, which decides 
 - Tests: as in §118.7
 - Docs: `README.md`, `ops/OPERATING.md` (An Opus or Sonnet turn stays off the week an account's Fable needs; Settings), `ops/KNOWN-ISSUES.md` (Before §118; Residual gaps §118 leaves open), `ops/skills/subrouter/SKILL.md`
 - Related: takes over from §65 where an account is under its line (§65's factor orders the accounts on either side of it), and from §57's reservation for the case it was kept for; sits above §60's reserve and lifts with it in the final day; moves a warm session like §27's capacity eviction and §20's holdout; reads §64's Fable meter.
+
+## 119. Each account's tokens by kind, at API list prices, beside what its meters rose
+
+Owner, 2026-11-29: "I want to track, for each account, how many tokens of each type it's spending: how many refreshes, how many caches. I want to track the tokenomics by account and see if it makes sense because I'm on the subscription plan." The owner also plans to run a control account outside subrouter, with Claude Code's defaults, to see whether subrouter costs them: "I feel like I'm using a lot more Claude, more quickly than I remember". Here "refreshes" are cache writes, above all rebuilds (most of the prompt written to the cache again), and "caches" are cache reads.
+
+What was measured before §119, on the laptop daemon's one local Claude account over 24 hours: Fable made 10,386 requests, read 2,014M tokens from the cache, wrote 144M and put out 9.9M; Opus made 8,971 requests, read 1,469M, wrote 49M and put out 5.5M. At Fable 5.2's and Opus 5.5's list prices, with every write at the 1-hour rate, the writes are about 70% of what those tokens would cost at the API. The account's week meter rose 221 points in those 24 hours, with several saved resets claimed. The recorder (`token_usage.go`) already counted cache writes per hour, account and model, but not their lifetime, not fast mode, and not which turns rewrote the cache or why. Nothing put tokens beside the meters they bought.
+
+§119.1 The recorder.
+
+1. Cache writes by lifetime. A row's new `cache_write_5m_input_tokens` and `cache_write_1h_input_tokens` are Anthropic's `usage.cache_creation.ephemeral_5m_input_tokens` and `ephemeral_1h_input_tokens`. `cache_write_input_tokens` stays the total. A response with no `cache_creation` sets neither, and the total minus the two is unsplit. A streamed response's `message_delta` that repeats usage carries final totals, so the split is taken from it as the total is, never added. A `message_delta` that repeats the totals without the breakdown keeps `message_start`'s.
+2. Fast mode. A turn whose usage says `"speed": "fast"` is counted under the model label `<model>:fast`. Fast mode costs twice as much and keeps a prompt cache of its own. The switch counter (`account_switches`) still keys on the model without the suffix, so its counts are unchanged.
+3. Rebuilds. A rebuild is a turn whose usage is in Anthropic's shape (it names cache reads or writes) and whose cache writes exceed its cache reads. A Codex turn, and any other OpenAI-shaped usage, is never one. A row's new `cache_rebuilds` counts rebuilds by cause and `cache_rebuild_write_tokens` their cache writes by cause.
+4. Threads. A thread is a session key and the turn's `X-Claude-Code-Agent-Id` (empty on a main thread), so each subagent is a thread of its own. The recorder remembers each thread's latest turn: when it was sent, the account that served it, the model that answered (without `:fast`) and the model the client asked for. The model asked for is the handler's `requestModel`, read from the client's request before §11's, §71's or §116's rewrite. A turn is sent at its end less its duration, because a cache entry's lifetime runs from the start of the request that wrote or read it. The memory is updated by every successful turn with a tracked session, rebuild or not. It holds 20,000 threads, like the session memory (`tokenUsageMaxSessions`), forgets the least recently seen first, and lives in process memory only. A turn that finishes after a later one leaves the later one as the thread's latest.
+5. The cause of a rebuild is the first of these that matches. They are one table in code, `tokenUsageRebuildCauses`, with whose doing each one is.
+
+| Cause | Rule | Whose |
+|---|---|---|
+| `untracked` | The turn has no tracked session key. | unknown |
+| `first` | The thread is not in memory: a new session, a subagent's first turn, or the first turn since the daemon started or forgot the thread. | client |
+| `switch` | Another account served it than served the thread's latest turn, sent within the hour. | subrouter |
+| `substitution` | Another model answered than answered the thread's latest turn, while the client asked for the same model: subrouter's own rewrite (§11, §71, §116) began or ended. | subrouter |
+| `model` | The client asked for another model than on the thread's latest turn. | client |
+| `expired` | The thread's latest turn was sent more than an hour before, or more than 5 minutes before when this turn wrote only 5-minute entries. | client |
+| `other` | A warm thread on the same account and model: the client changed its prompt's prefix (compaction, an edited system prompt, tools or history, a fast or standard toggle), or the provider dropped the cache. | client |
+
+6. Every new field is additive and omitted when empty. A row written before §119 reads as zero and keeps its shape. The handler passes the agent id to the recorder (`tokenUsageRequest.agentID`). A Codex websocket turn passes neither and is never a rebuild.
+
+§119.2 `tokenomics` on each own row of `/_subrouter/usage-status`. It is attached where `burn` is, so the peer link carries it, for windows `24h` and `7d`:
+
+```json
+"tokenomics": {
+  "24h": {
+    "from": "2026-11-29T05:00:00Z", "to": "2026-11-30T05:34:42Z",
+    "requests": 19411, "requests_without_usage": 0,
+    "tokens": {"uncached_input": 700000, "cache_read": 3483000000, "cache_write_5m": 1000000,
+               "cache_write_1h": 190000000, "cache_write_unsplit": 2000000, "output": 15461000, "reasoning_output": 0},
+    "rebuilds": {"first": {"requests": 120, "write_tokens": 9000000}, "switch": {"requests": 3, "write_tokens": 400000}},
+    "api_usd": {"uncached_input": 5.6, "cache_read": 696.6, "cache_write": 3088.0, "output": 506.0, "total": 4296.2},
+    "unpriced_models": [],
+    "by_model": [{"model": "claude-fable-5-2", "requests": 10386, "tokens": {}, "rebuilds": {"first": {"requests": 80, "write_tokens": 6000000}}, "api_usd": {}}],
+    "meters": {"week": {"rise": 2.21, "covered": 0.98}, "fable": {"rise": 3.05, "covered": 0.98}}
+  },
+  "7d": {}
+}
+```
+
+The example is abbreviated: each `by_model` entry has the full `tokens` and `api_usd`, and `7d` has the same shape as `24h`.
+
+1. `from` is the window's start truncated to the hour, the first hour row counted. `to` is when the block was computed. Tokens sum every client and model of the account.
+2. `uncached_input` is input less cache reads and cache writes, as the recorder normalizes them. A Codex row writes nothing.
+3. `api_usd` sums each kind across the priced models; `cache_write` covers 5-minute, 1-hour and unsplit writes. It is absent when no model in the window is priced. `unpriced_models` names each model whose tokens are in `tokens` and not in `api_usd`. Dollars are rounded to the cent.
+4. `by_model` has one entry per model label, so a `:fast` label is its own, sorted by requests, most first. Each has the same `tokens` keys, its own `rebuilds` by cause, and its own `api_usd`, absent when the model is unpriced. Its `rebuilds` let a reader price the rebuilds at each model's own write price.
+5. `meters` has one entry per meter the account's usage history holds, keyed as the history names it: `week`, `fable` or `week:<feature>`. `rise` is the sum of the meter's increases within segments inside [`from`, `to`], as a fraction of the meter (0.31 is 31 points). A fall, a claimed reset and a roll neither add to it nor take from it, so over a window with claims it can pass 1. `covered` is the share of [`from`, `to`] the series covers. Burn's windows (§92.2) and these read one helper, `meterSpanOver`, cut out of `meterBurn`. Both are rounded to 3 decimals. `meters` is absent with the history off (`SUBROUTER_USAGE_HISTORY=0`) and for an account whose history holds no series.
+6. Collections are always present: `rebuilds` is `{}` and `unpriced_models` and `by_model` are `[]` when empty. An own account with no turns gets a block of zeros.
+7. Each daemon computes the blocks at most once a minute, since peers poll usage-status and each computation reads `token-usage.jsonl`. Within the minute every reader gets the same blocks, with the same `to`. A daemon always runs the recorder; a server built without one publishes no block.
+
+§119.3 Prices. `internal/proxy/token_prices.go` holds Anthropic's API list prices in dollars per million tokens, from the Claude API skill's model table cached 2026-11-03, under a dated comment: input, 5-minute write (1.25x input), 1-hour write (2x input), cache read and output for each of `claude-fable-5-2`, `claude-fable-5-1`, `claude-fable-5`, `claude-opus-5-5`, `claude-opus-5`, `claude-opus-4-8`, `claude-opus-4-7`, `claude-opus-4-6`, `claude-sonnet-5-5`, `claude-sonnet-5`, `claude-sonnet-4-6`, `claude-haiku-5-5` and `claude-haiku-4-5`.
+
+- A label is matched lowercase, without a bracketed suffix (`[1m]`) and without a trailing date (`-20251001`), against a key exactly. So `claude-fable-5-2` never takes `claude-fable-5`'s price, and a model the table does not name, such as a later version, is unpriced rather than priced as an older one.
+- A `:fast` label costs twice every price of its model.
+- An unsplit cache write costs the 1-hour rate, because routed main-thread Claude Code writes 1-hour entries (§21).
+
+§119.4 Not done.
+
+- Haiku 5.5's price above 100K prompt tokens ($0.50 and $2.50) is not applied, because the block prices hourly sums, not prompts.
+- Codex models are unpriced. Bedrock and Azure answers count under the `fallback` account, which is no own row, and have their own cost routes (`bedrock_cost.go`, `azure_codex_cost.go`).
+- Each daemon remembers only the threads it served. A session that moves to another daemon reads `first` there, a client cause, though subrouter moved it.
+- A turn a peer rewrote to Opus before forwarding reaches the serving daemon with Opus in its body, so there a substitution reads `model`.
+- A main thread's Haiku requests (titles, summaries) are turns of the same thread. The rebuild after one compares against it and reads `model`.
+- The thread memory is process memory, so the first rebuild of each thread after a restart reads `first`.
+- The Claude API key credit meter (`claudeAPIListCostUSD`) still prices by family through `bedrockPriceFor` and every write at the 5-minute rate, as before. §119 leaves it as it was.
+
+§119.5 See it.
+
+- `srq tokens [--window 24h|7d] [--json] [--local|--remote]` reads the block from this daemon's `/_subrouter/usage-status` and each peer's from `/_subrouter/peers/usage-status`, as `srq pool` does, and prints each account's tokens, rebuilds, list price and meter rise, with the pool's totals.
+- `curl -fsS http://127.0.0.1:31415/_subrouter/usage-status | python3 -c 'import json,sys; [print(r["id"], json.dumps(r.get("tokenomics", {}).get("24h"))) for r in json.load(sys.stdin)]'` prints each account's 24-hour block.
+- `/_subrouter/token-usage` rows carry `cache_write_5m_input_tokens`, `cache_write_1h_input_tokens`, `cache_rebuilds` and `cache_rebuild_write_tokens`.
+
+§119.6 Tests, run through `ops/bin/sr-local-ci` on macOS.
+
+In `internal/proxy/token_usage_rebuild_test.go`:
+
+- `TestTokenUsageScannerSplitsAnthropicCacheWrites`: Anthropic SSE and JSON bodies, with and without `cache_creation`, fed whole, a byte at a time and 13 bytes at a time. The split lands; a `message_delta` that repeats the final usage counts once; one that repeats the totals without the breakdown keeps `message_start`'s; `speed: fast` is read in both shapes; OpenAI-shaped usage with cache writes is not Anthropic's.
+- `TestTokenUsageRowsCarryTheWriteSplitAndTheFastLabel`: a fast turn and a standard one land on `claude-opus-5-5:fast` and `claude-opus-5-5`, with the split, after a flush and a reload.
+- `TestTokenUsageNamesEachRebuildCause`: each cause through `recordTurn` with a fake clock, with the turn's write tokens under it. `untracked`; `first` for a new session and for a subagent of a known one; `switch` within the hour and `expired` after it; `substitution` as it begins and as it ends; `model`; `expired` after an hour, and after 5 minutes with only 5-minute writes, but `other` after 5 minutes with 1-hour writes; `other` for a turn sent 55 minutes after the last though it finished 70 minutes after; `other` on a warm thread and on a fast-mode turn. First match wins: another account serving a substituted model is `switch`, and another model after two idle hours is `model`.
+- `TestTokenUsageThreadMemoryForgetsTheLeastRecentlySeen`: past 20,000 threads the least recently seen is forgotten, and its next rebuild is `first`.
+- `TestTokenUsageCountsNoRebuildOutsideAnthropicUsage`: a Codex turn that writes more than it reads, and a turn whose usage was not read, count no rebuild.
+- `TestProxyRecordsClaudeCacheSplitFastModeAndRebuildCauses`: five turns through the real handler in front of a fake Claude upstream. The split is on the row and a repeated `message_delta` counts once; a subagent's fast turn lands on its own label as its thread's `first`; the client's change of model reads `model`. The last two show that the handler passes the agent id and the client's model.
+
+In `internal/proxy/tokenomics_test.go`:
+
+- `TestTokenPriceForMatchesTheTable`: a date suffix, a `[1m]` suffix, upper case, `claude-fable-5-2` against `claude-fable-5`, `:fast` at twice the price, and three unpriced labels, a later Fable version among them.
+- `TestTokenomicsSumsAnAccountsTokensAtListPrices`: a Claude account's block from seeded recorder rows and usage history, decoded by the field names §119.2 promises. Tokens by kind across models and hours; dollars by kind with unsplit writes at the 1-hour rate and fast mode at twice; `from`, `to`, the 24-hour and 7-day windows and a turn older than both; rebuilds on the window and on the model; an unpriced model named and without `api_usd`; `by_model` order; the week's rise and coverage and the Fable meter's flat line; another account's own block; and no `meters` with the history off.
+- `TestUsageStatusCarriesEachOwnAccountsTokenomics`: through the usage-status handler of a Codex daemon. Every own row has the block; a Codex model is unpriced, so there is no `api_usd`; the week's rise across a roll counts only its increases, and its coverage over 7 days is the series' 30 hours; an account with no turns reads zeros with empty lists; a turn recorded 30 seconds after a read is not shown and is shown 61 seconds after; and with no recorder no row has the block.
+
+Changed tests. `TestTokenUsageScannerParsesProviderShapes` expects `AnthropicShaped` on its two Anthropic cases. `TestTokenUsageSwitchSessionMemoryEvictsOldest` and `TestProxyRecordsSwitchLatencyStopAndErrors` read the session memory's size through the LRU. Every other assertion is unchanged.
+
+Each rule of §119.1 to §119.3 was then broken in turn, in a copy of the working tree, by a script outside the repository, and the focused tests were run through `sr-local-ci` after each break. Of 40 breaks, each turned a named test red:
+
+- The split: not read from `cache_creation`, added up on a repeated `message_delta`, cleared by a `message_delta` without the breakdown, or left off the row.
+- Fast mode: `speed` not read, no `:fast` label, or a `:fast` label not priced at twice.
+- Rebuilds: counted on OpenAI-shaped usage, counted on any turn with cache writes, a thread keyed without the agent id, a thread memory without a bound, or idle time measured from the finish instead of the send.
+- Each cause taken out of the table in turn (`untracked`, `first`, `switch`, `substitution`, `model`, each of `expired`'s two lifetimes), and `switch` without its hour.
+- The handler passing no agent id, or not the client's model.
+- The block: uncached input not net of the cache, unsplit writes at the 5-minute rate, a date suffix not stripped, a key matched as a prefix, `api_usd` present with nothing priced, no unpriced list, `by_model` in the wrong order or without its rebuilds, the window without rebuilds, `from` not truncated to the hour, a fall counted in the rise, a gap counted as covered, no cache, a cache that never refreshes, no block on usage-status, or an own account with no turns left without one.
+
+Two breaks first went unnoticed. Coverage that counted a gap changed no test, because no seeded series had one; the Claude test's Fable meter now has a 6-hour gap. Building `meters` with the history off changed nothing a reader sees, because an account with no series gives an empty map, which `omitempty` drops; the flag it tested was removed.
+
+The whole of `./internal/proxy` and `./cmd/subrouter` was run through `sr-local-ci` on macOS, preflight included (gofmt, build, vet, vet for linux/amd64). `internal/proxy` passed 2,459 of 2,461 top-level tests, with one skipped and one red under load (`TestRacingRefugeesKeepEachAccountsCap`) that passed alone. `cmd/subrouter` passed 1,771, with four skipped, two on `sr-local-ci`'s list of known keychain refusals, and five that fail the same way on the base commit, fc1a0def, on this Mac: `TestGoCacheTrimsAtOnceAllSucceed`, `TestClaudeAddWarnsWhenTokenBillsAnotherProfilesOrganization`, `TestClaudeReAddDoesNotCompareAgainstItsOwnProfile`, `TestPlotSaysWhyTheRemoteKeyWasRefused` and `TestSupervisorRecreatesDeletedClaudeSocket`. A first run caught one failure of §119's own: `TestUsageStatusWireTypeHasEveryDaemonField` strict-decodes a full usage-status row into the CLI's type, which had no `tokenomics`, and the CLI's type now decodes it. The `ops` docs and public checks pass.
+
+- Knobs: none. `SUBROUTER_USAGE_HISTORY=0` leaves the block without `meters`, as it leaves rows without `burn`.
+- Log: `token usage could not be read for tokenomics` (Warn), when `token-usage.jsonl` cannot be read; the rows then carry no block until the next try.
+- Code: `internal/proxy/token_usage.go` (the split, `:fast`, the counts and rows), `internal/proxy/token_usage_threads.go` (`tokenUsageRebuildCauses`, `noteThreadLocked`), `internal/proxy/token_usage_lru.go` (the bounded memory both the session and the thread memory use), `internal/proxy/token_prices.go` (`tokenPrices`, `tokenPriceFor`), `internal/proxy/tokenomics.go` (`withTokenomics`, `accountTokenomics`), `internal/proxy/usage_burn.go` (`meterSpanOver`, `accountSeries`), `internal/proxy/proxy.go` (the handler passes `agentID`; usage-status attaches the block), `cmd/subrouter/sr_server.go` (`remoteServerUsageStatus` decodes it)
+- Tests: `internal/proxy/token_usage_rebuild_test.go`, `internal/proxy/tokenomics_test.go`; `internal/proxy/token_usage_test.go` and `internal/proxy/token_usage_metadata_test.go` (changed, as above)
+- Docs: `ops/OPERATING.md` (Read an account's tokenomics; `srq tokens`; the usage-status route; `token-usage.jsonl`), `ops/skills/subrouter/SKILL.md` (Read an account's tokenomics), `ops/KNOWN-ISSUES.md` (Residual gaps §119 leaves open)
+- Related: reads §21 (routed main-thread Claude Code writes 1-hour entries, subagents 5-minute ones), §92.2 (burn and the rise share `meterSpanOver`), §11, §71 and §116 (the rewrites `substitution` names), §115 (a subagent placed on its own is a thread of its own).

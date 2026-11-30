@@ -212,6 +212,32 @@ What the figures cannot say. Each account weighs the same, because plan sizes ar
 
 The history is `usage-history.jsonl`, beside `token-usage.jsonl` and `sessions.json` in the folder of the daemon's `--sessions` file (`~/.subrouter` by default; `SUBROUTER_STATE_DIR` does not move it), kept for 35 days. It loads at start, so a restart or a deploy keeps the figures. Each `usage-status` row carries its account's figures as `burn`, outside `normalized`, and `GET /_subrouter/burn.json` gives the pool figure with each account's figures. Nothing ranks or routes on any of it. `SUBROUTER_USAGE_HISTORY=0` turns the history and the figures off.
 
+### Read an account's tokenomics
+
+Tokenomics says, for each account, how many tokens of each kind it spent over the last 24 hours or 7 days, what those tokens would cost at Anthropic's API list prices, and how far its meters rose meanwhile (§119). Put the dollars beside the rise to judge what the subscription buys: an account that spent $400 of list-price tokens for 10 points of its week cost $40 per 1% of the week.
+
+```bash
+srq tokens                     # every account on this daemon and each peer, over 24 hours
+srq tokens --window 7d --json  # 7 days, as JSON
+```
+
+The token kinds:
+
+- Cache reads are the prompt read back from the cache, the cheapest kind.
+- Cache writes are the prompt written to the cache: 1-hour writes cost twice the input price and 5-minute writes 1.25 times. Routed main-thread Claude Code writes 1-hour entries (§21), and subagents write 5-minute ones. Unsplit writes came with no breakdown and are priced at the 1-hour rate.
+- Uncached input is input that neither read nor wrote the cache. Output is the reply, reasoning included.
+
+A rebuild is a turn that wrote more of the cache than it read: most of the prompt written again. Each is counted under its cause. `switch` (another account within the hour) and `substitution` (subrouter served Opus for the Fable asked for, or went back) are subrouter's doing. `first` (a new session, a subagent's first turn, or the first since the daemon started), `model` (the client asked for another model), `expired` (over an hour idle, or 5 minutes with only 5-minute writes) and `other` (the client changed its prompt's prefix, as a compaction does) are the client's. `untracked` is a turn with no session to judge.
+
+What the figures cannot say:
+
+- The prices are the API's, not what the subscription costs. Fast mode counts at twice its model's price, under `<model>:fast`. Codex models are not priced, and each is named as unpriced. Haiku 5.5's higher price above 100K prompt tokens is not applied.
+- Each daemon counts the turns its own accounts serve, and remembers only the threads it served. A session that moves to the other daemon reads `first` there, and a turn the laptop rewrote to Opus before sending it to a box reads `model` on the box. Both are subrouter's doing, counted as the client's. The first rebuild of each thread after a restart reads `first`.
+- A meter's rise needs its usage history: `covered` under 1 means part of the window had no readings. The rise sums every increase, and a claimed reset or a roll takes nothing off it, so over a window with claims it can pass 100 points. Only the few minutes across each claim or roll go uncounted.
+- The block is computed at most once a minute, so `to` can be a minute old.
+
+Each own row of `/_subrouter/usage-status` carries the block as `tokenomics`, keyed `24h` and `7d`, and the peer link carries it to the other daemon. §119.2 lists every field. A daemon from before §119 publishes none, and `srq tokens` says so for its accounts. The counts come from `token-usage.jsonl` (30 days), whose rows carry `cache_write_5m_input_tokens`, `cache_write_1h_input_tokens`, `cache_rebuilds` and `cache_rebuild_write_tokens` since §119. Nothing ranks or routes on any of it.
+
 ## Avoid the dangerous commands
 
 These commands change state that every running client depends on, or spend something that does not come back. Run them only when you mean to.
@@ -265,6 +291,7 @@ env -u CODEX_HOME -u SUBROUTER_CLOUD_CONFIG SUBROUTER_STATE_DIR=$t/state HOME=$t
 | `srq selftest` | The regression fixtures. It needs no daemon. |
 | `srq resets [--json]` | Every saved reset in the pool, soonest expiry first, with when each one's expiry window opens, then the totals per kind and expiry date (§91, §95). |
 | `srq burn [--json]` | How fast the pool spends each weekly meter, with the trend and the share at the limit (§92.2). |
+| `srq tokens [--window 24h\|7d] [--json] [--local\|--remote]` | Each account's tokens by kind, rebuilds by cause, the API list price of its tokens and its meters' rise, with the pool's totals (§119). |
 
 `srq serving` prints `<account>` for a local session, and `<account> on <peer>  [remote]` for one a peer serves, with exit code 0. It prints `unassigned (session ...)` and exits 1 when the daemon has no row for the session. That happens before the session's first model turn, for a client that does not route through subrouter, and after a peer hold lapses.
 
@@ -818,6 +845,7 @@ A session that went to a chosen account stays there, as every warm session does.
 | `~/.config/subrouter/cloud.json` | Written by `sr setup`. It holds the proxy token. |
 | `~/Library/Logs/subrouter.err.log` | The daemon log, with rotated copies `.1` to `.3`. |
 | `~/.subrouter/usage-history.jsonl` | The daemon's own meter readings and reset claims, 35 days, at most 32 MiB (§92). |
+| `~/.subrouter/token-usage.jsonl` | The daemon's own accounts' tokens per hour, model and client, with cache writes by lifetime and rebuilds by cause (§119), 30 days. |
 
 ### Routes
 
@@ -827,7 +855,7 @@ All are on `127.0.0.1:31415` and answer loopback with no token.
 |---|---|
 | `GET /_subrouter/health` | Liveness, `claude_socket`, `control_plane_identity`, and the build. |
 | `GET /_subrouter/ready` | 503 while draining. With Codex accounts in the pool, also 503 until their first scores load. |
-| `GET /_subrouter/usage-status` | Each account's `windows` and `normalized` block, with `new_session`. |
+| `GET /_subrouter/usage-status` | Each account's `windows` and `normalized` block, with `new_session`, and on this daemon's own accounts `burn` (§92.2) and `tokenomics` (§119). |
 | `GET /_subrouter/sessions` | Each session's account, with `served_by` and, for a peer, `served_peer` and `served_account`. A subagent placed on its own has its own row, with `parent_session_id` and `agent_id` (§115). |
 | `GET /_subrouter/accounts` | The pool: ID, provider, and auth mode. |
 | `GET /_subrouter/pool.json` | The router's order, with `rank` and `reason`. `/_subrouter/pool` is the same as a page. |

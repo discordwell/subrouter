@@ -486,3 +486,12 @@ Fixed by [PATCHES.md §118](PATCHES.md). It affects every build before it. An Op
 - **A deciding daemon before §118 ignores `fable_held`.** It places Opus on a box's held accounts as before, and the box serves them. Deploy both daemons.
 - **An early burndown on the account's pace keeps the line.** A held account that Fable does not spend drains on Opus only from its last 24 hours.
 - **A ranking of the peers alone logs no kept-off line.** The decision line's `kept_off_for_fable` names the account instead.
+
+## Residual gaps §119 leaves open
+
+- **The list prices leave some spend out.** Haiku 5.5's price above 100K prompt tokens ($0.50 and $2.50 per million) is not applied, because tokenomics prices hourly sums, not prompts. Codex models are not priced at all. Bedrock and Azure answers count under the `fallback` account, which no row shows, and have cost routes of their own.
+- **A session that moves between daemons reads `first` on the daemon it moves to.** Each daemon remembers only the threads it served. The move is subrouter's, but its rebuild counts as the client's.
+- **A turn the laptop rewrote to Opus before forwarding it reads `model` on the box.** The box sees Opus in the body it received, so subrouter's substitution counts as the client's change of model.
+- **A main thread's Haiku requests make the next rebuild read `model`.** Claude Code's titles and summaries are turns of the main thread, so the thread's latest turn is a Haiku one, and a rebuild after it compares against Haiku. A substitution that begins just after one counts as the client's.
+- **The first rebuild of each thread after a restart reads `first`.** The thread memory is process memory, as the switch counter's is.
+- **The Claude API key credit meter misprices newer models.** `claudeAPIListCostUSD` prices by family through `bedrockPriceFor`, so Opus 5.5 counts at $5 per million input tokens instead of $4, Sonnet 5.5 at $3 instead of $2, and Haiku 5.5 at $1 instead of $0.10, and it prices every cache write at the 5-minute rate. §119's table is exact, but §119 leaves the meter on its own prices.
