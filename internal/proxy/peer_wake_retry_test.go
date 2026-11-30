@@ -117,7 +117,7 @@ func TestAHoldForTheLocalUpstreamKeepsItsBackoffWhenAPeerAnswers(t *testing.T) {
 	waitFor(t, "the turn to be held", func() bool { return policy.Active() == 1 })
 	dials := rig.dials.Load()
 	for range 5 {
-		policy.peerAnswered()
+		policy.peerAnswered("box")
 		time.Sleep(100 * time.Millisecond)
 	}
 	if got := rig.dials.Load(); got != dials {
@@ -126,4 +126,97 @@ func TestAHoldForTheLocalUpstreamKeepsItsBackoffWhenAPeerAnswers(t *testing.T) {
 	cancel()
 	<-done
 	rig.settle(t, 1)
+}
+
+// PATCHES §130: a held turn retries early only when a peer it waits for
+// answers again.
+
+// stoppedPair is two stopped boxes behind silent edges, each with a wake
+// command: router, which last listed acct-a and whose command fails, and
+// mirror, which last listed acct-b and whose command starts it after a second.
+func stoppedPair(t *testing.T, policy *HoldPolicy) (*holdRig, *wakeBox, *wakeBox) {
+	t.Helper()
+	peerA, peerB := newPinPeer(t, "acct-a"), newPinPeer(t, "acct-b")
+	router := newWakeBoxServing(t, blackholing, peerA.recording(peerA.proxy(t)))
+	mirror := newWakeBoxServing(t, blackholing, peerB.recording(peerB.proxy(t)))
+	router.pool.Token, mirror.pool.Token = holdTestProxyToken, holdTestProxyToken
+	router.arm(t, router.script(t, "exit 1"))
+	mirror.arm(t, mirror.script(t, "sleep 1\ntouch "+mirror.flag))
+	router.pool.WithName("router")
+	mirror.pool.WithName("mirror")
+	router.pool.admin.store(remotePoolUsagePath, []byte(`[{"id":"acct-a","provider":"claude"}]`), nil)
+	mirror.pool.admin.store(remotePoolUsagePath, []byte(`[{"id":"acct-b","provider":"claude"}]`), nil)
+	rig := newHoldRig(t, holdRigOptions{hold: policy, upstream: noLocalUpstream(t), exhausted: true,
+		peers: []*RemotePool{router.pool, mirror.pool}})
+	return rig, router, mirror
+}
+
+func pinnedTurn(t *testing.T, rig *holdRig, account string) heldTurn {
+	resp, body, err := rig.turn(t, context.Background(), pinned(account))
+	if err != nil {
+		return heldTurn{status: -1, body: err.Error()}
+	}
+	return heldTurn{resp.StatusCode, body}
+}
+
+// A turn held for router does not retry when mirror's wake ends; the turn
+// held for mirror does, and is served at once.
+func TestAWakeThatEndsRetriesOnlyTheTurnsHeldForItsPeer(t *testing.T) {
+	policy := slowHoldPolicy()
+	rig, router, mirror := stoppedPair(t, policy)
+	forRouter := make(chan heldTurn, 1)
+	go func() { forRouter <- pinnedTurn(t, rig, "acct-a") }()
+	waitFor(t, "the turn for router to be held", func() bool { return policy.Active() == 1 })
+	waitFor(t, "router's failed run to end", func() bool { return rig.countLog(`msg="peer wake ended" remote=router`) == 1 })
+	checks, _ := edgeLines(router)
+
+	flag := flagAppears(t, mirror)
+	got := pinnedTurn(t, rig, "acct-b")
+	answered := time.Now()
+	if got.status != http.StatusOK || !strings.Contains(got.body, "msg_acct-b") {
+		t.Fatalf("the turn for mirror got %d %q; logs:\n%s", got.status, got.body, rig.logs.String())
+	}
+	if gap := answered.Sub(<-flag); gap > time.Second {
+		t.Fatalf("the turn for mirror was served %s after its wake ended; want at once", gap)
+	}
+	time.Sleep(1500 * time.Millisecond)
+	if now, _ := edgeLines(router); now != checks {
+		t.Fatalf("router's edge took %d checks after mirror's wake ended, before the backoff: the turn held for router retried when mirror answered; logs:\n%s",
+			now-checks, rig.logs.String())
+	}
+	if policy.Active() != 1 {
+		t.Fatalf("%d holds active, want the one for router", policy.Active())
+	}
+	select {
+	case got := <-forRouter:
+		t.Fatalf("the turn held for router ended with %d %q", got.status, got.body)
+	default:
+	}
+	rig.settle(t, 1)
+}
+
+// A turn that could reach neither box waits for both: mirror's wake ending
+// retries it at once, and mirror serves it.
+func TestATurnHeldForEveryUnreachablePeerRetriesWhenAnyOfThemAnswers(t *testing.T) {
+	policy := slowHoldPolicy()
+	rig, _, mirror := stoppedPair(t, policy)
+	flag := flagAppears(t, mirror)
+	got := wakeTurn(rig, "both-stopped")
+	answered := time.Now()
+	rig.settle(t, 1)
+	if got.status != http.StatusOK || !strings.Contains(got.body, "msg_acct-b") {
+		t.Fatalf("got %d %q; logs:\n%s", got.status, got.body, rig.logs.String())
+	}
+	var woken time.Time
+	select {
+	case woken = <-flag:
+	default:
+		t.Fatal("the turn was served before mirror's wake ran")
+	}
+	if gap := answered.Sub(woken); gap > 2*time.Second {
+		t.Fatalf("the turn was served %s after mirror's wake ended; want it soon after, not at the 5-10 s backoff; logs:\n%s", gap, rig.logs.String())
+	}
+	if !strings.Contains(rig.logs.String(), "proxy hold started") {
+		t.Fatalf("the turn was never held; logs:\n%s", rig.logs.String())
+	}
 }

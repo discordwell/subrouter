@@ -141,7 +141,7 @@ func (p *RemotePool) setWake(argv []string) (changed bool) {
 // back, so the turns held for a peer retry at once (PATCHES §123). A peer
 // without a wake command that a check found down within peerSkipFor is
 // not asked again: the answer is peerSkipped (PATCHES §129).
-func (p *RemotePool) checkAwake(ctx context.Context, back func()) error {
+func (p *RemotePool) checkAwake(ctx context.Context, back func(peer string)) error {
 	now := time.Now()
 	if p.answeredRecently(now) {
 		return nil
@@ -159,7 +159,7 @@ func (p *RemotePool) checkAwake(ctx context.Context, back func()) error {
 		go func() {
 			probe.err = p.probeHealth()
 			if probe.err == nil && back != nil {
-				back()
+				back(p.name())
 			}
 			h.mu.Lock()
 			h.probe = nil
@@ -269,7 +269,7 @@ func (p *RemotePool) askHealth() (sent bool, err error) {
 // (err), unless it has none, a run is going, the last one ended within the
 // gap, or err is this machine having no route, which no command on the peer
 // can mend. A run that exits 0 calls back (PATCHES §123).
-func (p *RemotePool) wakeOnSilence(err error, logger *slog.Logger, back func()) {
+func (p *RemotePool) wakeOnSilence(err error, logger *slog.Logger, back func(peer string)) {
 	w := p.wake.Load()
 	if w == nil || noRoute(err) {
 		return
@@ -292,7 +292,7 @@ func (p *RemotePool) wakeOnSilence(err error, logger *slog.Logger, back func()) 
 // environment: subrouter adds nothing to it, no token above all. One line
 // starts the run and one ends it, with the exit and the duration; the
 // command's output lines go between them.
-func (p *RemotePool) runWake(w *peerWake, logger *slog.Logger, back func()) {
+func (p *RemotePool) runWake(w *peerWake, logger *slog.Logger, back func(peer string)) {
 	started := time.Now()
 	logger.Warn("peer wake started", "remote", p.name(), "command", w.argv[0])
 	ctx, cancel := context.WithTimeout(context.Background(), w.timeout)
@@ -324,7 +324,7 @@ func (p *RemotePool) runWake(w *peerWake, logger *slog.Logger, back func()) {
 	logger.Log(context.Background(), level, "peer wake ended", "remote", p.name(),
 		"exit", wakeExit(ctx, cmd, err), "duration", time.Since(started).Round(time.Millisecond).String())
 	if err == nil && back != nil {
-		back()
+		back(p.name())
 	}
 }
 

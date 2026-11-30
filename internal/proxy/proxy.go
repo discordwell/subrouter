@@ -8942,8 +8942,8 @@ func (s Server) proxyHandler() http.Handler {
 				// is out, and the 503 goes out at once: like a client that
 				// left, it ends the chat's chain of held turns.
 				if peerAllowed && !sideChannel && heldByAHold(r) {
-					if r.Context().Err() == nil && s.peersUnreachable(r, turn) {
-						holdStranded(w, r, waitsForABox, sessionAgentType, sessionID, "", "", "peers_unreachable:"+reason, "no account can serve this turn and no peer could be reached")
+					if peers := s.peersUnreachable(r, turn); r.Context().Err() == nil && len(peers) > 0 {
+						holdForABox(w, r, sessionAgentType, sessionID, peers, "peers_unreachable:"+reason, "no account can serve this turn and no peer could be reached")
 						return
 					}
 					s.endHeldChain(holdMark{agent: sessionAgentType, session: sessionID, stranded: waitsForABox})
@@ -8952,7 +8952,7 @@ func (s Server) proxyHandler() http.Handler {
 				// the same way: the peer that holds it may be stopped, and is
 				// woken (PATCHES §119, §121).
 				if pinOnPeers == pinUnreached && !sideChannel && heldByAHold(r) && r.Context().Err() == nil {
-					holdStranded(w, r, waitsForABox, sessionAgentType, sessionID, "", "", "peers_unreachable:"+reason, "the pinned account is not on this daemon and no peer could be reached")
+					holdForABox(w, r, sessionAgentType, sessionID, turn.unsentPeerNames(), "peers_unreachable:"+reason, "the pinned account is not on this daemon and no peer could be reached")
 					return
 				}
 				s.writeAccountSelectionUnavailable(w, r, err)
