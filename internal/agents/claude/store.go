@@ -51,6 +51,12 @@ const (
 	FableFeature  = "claude-fable"
 	OpusFeature   = "claude-opus"
 	SonnetFeature = "claude-sonnet"
+	// OtherFeature is the pool of every Claude model outside those three
+	// families (Haiku today). Anthropic meters it on the account-wide windows
+	// but admits it where the families are refused: with the week read as
+	// spent, it answered Haiku "allowed_warning" at 7d utilization 0.99 and
+	// Opus and Sonnet 429 (PATCHES §127).
+	OtherFeature = "claude-other"
 )
 
 var oauthTokenURL = "https://platform.claude.com/v1/oauth/token"

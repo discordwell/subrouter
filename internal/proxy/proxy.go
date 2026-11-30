@@ -4107,6 +4107,12 @@ func claudePoolModel(model string) string {
 			return family.feature
 		}
 	}
+	// Any other Claude model (Haiku, and a family Anthropic adds before this
+	// learns its name) is the other pool, ranked on what Anthropic admits it
+	// to rather than refused with the families' spent week (PATCHES §127).
+	if lower == "haiku" || strings.HasPrefix(lower, "claude-") {
+		return agentclaude.OtherFeature
+	}
 	return model
 }
 
@@ -4272,6 +4278,11 @@ func scoreUsableForNewSession(score selectacct.Score) bool {
 	return score.UsableForNewSession()
 }
 
+// claudeOtherFullReading is the most of an account-wide window the other pool
+// reads as used (PATCHES §127): a window read as spent leaves it 1%, enough to
+// rank last and not be refused.
+const claudeOtherFullReading = 99.0
+
 func scoreFromUsageWindows(provider accounts.Provider, accountID string, windows []accounts.UsageWindow) selectacct.Score {
 	// A cached reading's seconds to reset count from when it was read, and the
 	// score reads them against now: re-anchored first, a reading served from
@@ -4317,6 +4328,23 @@ func scoreFromUsageWindows(provider accounts.Provider, accountID string, windows
 					ResetAfterSeconds:  window.ResetAfterSeconds,
 					ResetAt:            window.ResetAt,
 					Feature:            feature,
+				})
+			}
+			if provider == accounts.ProviderClaude && !accounts.IsSpendWindow(window) {
+				// The other pool (PATCHES §127) draws on the same windows, but a
+				// reading of 100% does not refuse it: Anthropic admitted Haiku on
+				// a week the usage endpoint read as 100% (its own header said
+				// 0.99) while it answered Opus and Sonnet 429. So the other pool
+				// reads a full window as all but spent: last in the ranking,
+				// never refused for it. Anthropic's own rejection of an
+				// other-pool turn still marks it (claudeOtherPoolMarks).
+				limitWindows = append(limitWindows, selectacct.LimitWindow{
+					Name:               window.Name,
+					UsedPercent:        min(window.UsedPercent, claudeOtherFullReading),
+					LimitWindowSeconds: window.LimitWindowSeconds,
+					ResetAfterSeconds:  window.ResetAfterSeconds,
+					ResetAt:            window.ResetAt,
+					Feature:            agentclaude.OtherFeature,
 				})
 			}
 		}
@@ -11513,6 +11541,14 @@ func (s Server) markAccountExhaustedFromResponseForAccount(account accounts.Acco
 		s.SchedulerRef.MarkExhaustedUntil(
 			schedulerAccountProvider(account.Provider), account.ID, "", accountResetAt,
 		)
+		// An account-wide mark does not hold the other pool, which Anthropic
+		// admits where it refuses the families (PATCHES §127). Its own
+		// rejection holds it, as long as the account's.
+		if claudePoolModel(poolKey) == agentclaude.OtherFeature && !poolResetAt.After(accountResetAt) {
+			s.SchedulerRef.MarkExhaustedUntil(
+				schedulerAccountProvider(account.Provider), account.ID, poolKey, accountResetAt,
+			)
+		}
 		if poolKey != "" && poolResetAt.After(accountResetAt) {
 			s.SchedulerRef.MarkExhaustedUntil(
 				schedulerAccountProvider(account.Provider), account.ID, poolKey, poolResetAt,

@@ -447,7 +447,8 @@ func TestSubagentOwnPlacementSwitchedOffRidesOnTheSession(t *testing.T) {
 }
 
 // A Haiku subagent: no session's main model is Haiku, so it is placed on its
-// own, ranked on the account-wide windows.
+// own, ranked on the other pool: the account-wide windows (PATCHES §127). The
+// placement line names the pool.
 func TestAHaikuSubagentIsPlacedOnTheAccountWideWindows(t *testing.T) {
 	setSubagentOwnPlacementForTest(t, true)
 	laptop := newSubagentLaptop(t, subagentScore("one", 0.9, 0.9, 0.3), subagentScore("two", 0.2, 0.2, 0.9))
@@ -461,7 +462,7 @@ func TestAHaikuSubagentIsPlacedOnTheAccountWideWindows(t *testing.T) {
 	if got := subagentTurn(t, front.URL, subagentParent, subagentFable, ""); got != "one" {
 		t.Fatalf("the main thread's next turn was served by %q, want one", got)
 	}
-	requireSubagentPlacedLine(t, laptop.logs.String(), subagentAgentA, agentclaude.FableFeature, subagentHaiku, "two", "")
+	requireSubagentPlacedLine(t, laptop.logs.String(), subagentAgentA, agentclaude.FableFeature, agentclaude.OtherFeature, "two", "")
 }
 
 // The derived key reaches a peer intact through X-Subrouter-Session, an

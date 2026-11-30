@@ -429,10 +429,13 @@ func (r *SchedulerRef) explicitBlockedUntilLocked(
 ) (time.Time, bool) {
 	marks := r.expiryMarksLocked()
 	var until time.Time
-	for _, key := range []string{
-		poolScopedExhaustionKey(provider, accountID, ""),
-		poolScopedExhaustionKey(provider, accountID, model),
-	} {
+	keys := []string{poolScopedExhaustionKey(provider, accountID, model)}
+	if ModelKey(model) != claudeOtherPoolKey {
+		// An account-wide mark holds every pool but the Claude other pool
+		// (claudeOtherPoolKey), which only its own rejection holds.
+		keys = append(keys, poolScopedExhaustionKey(provider, accountID, ""))
+	}
+	for _, key := range keys {
 		if candidate := marks[key]; candidate.After(until) {
 			until = candidate
 		}
@@ -1599,7 +1602,14 @@ func applyExhaustionMarks(base Scheduler, exhaustedUntil map[string]time.Time, n
 		score.Provider = provider
 		score.Headroom = 0
 		score.ShortHeadroom = 0
+		// Every pool falls back to the zeroed account score, but the Claude
+		// other pool keeps its own: an account-wide mark does not hold it
+		// (claudeOtherPoolKey).
+		other, hasOther := score.ModelScores[claudeOtherPoolKey]
 		score.ModelScores = nil
+		if hasOther {
+			score.ModelScores = map[string]Score{claudeOtherPoolKey: other}
+		}
 		next.scores[scoreKey] = score
 		accountWide[scoreKey] = true
 	}
@@ -1608,7 +1618,7 @@ func applyExhaustionMarks(base Scheduler, exhaustedUntil map[string]time.Time, n
 			continue
 		}
 		scoreKey, provider, poolKey, ok := exhaustionKeyParts(key)
-		if !ok || poolKey == "" || accountWide[scoreKey] {
+		if !ok || poolKey == "" || accountWide[scoreKey] && poolKey != claudeOtherPoolKey {
 			continue
 		}
 		score := next.scores[scoreKey]
