@@ -459,7 +459,7 @@ The laptop finds its peers in its peers file. A peer link reads the box's `usage
    ```
 
    This writes `~/.subrouter/peers.json`, mode 0600. If the daemon's environment names `SUBROUTER_REMOTE_POOLS_FILE`, it writes that file instead. `sr peer list` shows the peers without their tokens, and `sr peer remove box` takes one out.
-3. Restart the daemon, which reads peers only when it starts. Add `SUBROUTER_PEER_TAILNET=box=100.64.x.x` to its environment to dial the box over Tailscale first (§68). See [Change the daemon's environment](#change-the-daemons-environment).
+3. Nothing to restart: the running daemon reads the peers file and the wake file again within a second of a change, keeps the peers it already had, and logs `peers file reloaded` with the peers added and removed (§122). To dial the box over Tailscale first, add `SUBROUTER_PEER_TAILNET=box=100.64.x.x` to the daemon's environment (§68), which does need a restart. See [Change the daemon's environment](#change-the-daemons-environment).
 4. Check the link. `srq pool --remote` prints the box's accounts, and `GET /_subrouter/peers/usage-status` shows `reachable` and `as_of` for each peer.
 
 A box that stops itself when idle can be given a wake command: `--wake-command '<absolute path> <args>'` on `sr peer add`. When the box does not answer, the daemon runs the command, with no shell, at most once at a time and not again within a minute of the last run's end, for up to 5 minutes. Turns that found the box stopped are held and served once it answers. A peer with a wake command that has been quiet for 10 seconds must answer `/_subrouter/health` before a turn goes to it. The command lives in `peers-wake.json` beside the peers file, which older builds do not read. The log shows `peer wake started` and `peer wake ended` with the exit and the duration (§119).
@@ -472,7 +472,7 @@ The settings:
 - `SUBROUTER_REMOTE_POOL`, `SUBROUTER_REMOTE_POOL_TOKEN`, `SUBROUTER_REMOTE_POOL_FINGERPRINT`, and `SUBROUTER_REMOTE_POOL_ALLOW` configure a single peer. They are ignored while there is a peers file.
 - `SUBROUTER_PEER_TAILNET` takes `name=IP` pairs, with each IP in `100.64.0.0/10` or `fd7a:115c:a1e0::/48`. While this Mac is on the tailnet, a new connection dials that IP on the URL's port first and falls back to the URL. A malformed value logs one warning and leaves every peer on its URL. The activation script's `--peer-tailnet` writes it into the worker config.
 
-None of these arm without `remote.key`. The daemon reads them when it starts.
+None of these arm without `remote.key`. The daemon reads the variables when it starts, and the peers file again whenever it changes.
 
 ### Move accounts to the box
 

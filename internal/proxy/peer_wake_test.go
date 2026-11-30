@@ -174,11 +174,11 @@ func (w *wakeBox) arm(t *testing.T, argv ...string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if unknown := ArmPeerWake([]*RemotePool{w.pool}, file); len(unknown) != 0 {
-		t.Fatalf("the wake file names peers the box set lacks: %v", unknown)
+	if len(file.Peers) != 1 || !w.pool.setWake(file.Peers[0].Command) {
+		t.Fatalf("the wake file did not arm the box: %+v", file)
 	}
 	// Test-sized: a check of the stopped edge costs this, not 3 s.
-	w.pool.wake.probeTimeout = 300 * time.Millisecond
+	w.pool.wake.Load().probeTimeout = 300 * time.Millisecond
 }
 
 func quoteJSONList(items []string) string {
@@ -349,9 +349,10 @@ func TestAFailedWakeLeavesTheTurnAsItWasAndIsNotRerunWithinTheGap(t *testing.T) 
 		t.Fatalf("a second turn within the gap ran the wake command again (%d runs)", runs)
 	}
 	// Past the gap, the next turn that finds it stopped runs it again.
-	w.pool.wake.mu.Lock()
-	w.pool.wake.endedAt = time.Now().Add(-peerWakeGap - time.Second)
-	w.pool.wake.mu.Unlock()
+	wake := w.pool.wake.Load()
+	wake.mu.Lock()
+	wake.endedAt = time.Now().Add(-peerWakeGap - time.Second)
+	wake.mu.Unlock()
 	bringBack(&atomic.Bool{}, []*RemotePool{w.pool})
 	wakeTurn(rig, "wake-session-3")
 	rig.settle(t, 1)
@@ -364,7 +365,7 @@ func TestAHungWakeIsKilledAtItsTimeout(t *testing.T) {
 	w := newWakeBox(t, refusing)
 	pidFile := filepath.Join(w.dir, "child")
 	w.arm(t, w.script(t, "sleep 30 &\necho $! > "+pidFile+"\nwait"))
-	w.pool.wake.timeout = 2 * time.Second
+	w.pool.wake.Load().timeout = 2 * time.Second
 	rig, _ := wakeRig(t, w, 1500*time.Millisecond)
 	if got := wakeTurn(rig, "wake-session"); got.status == http.StatusOK {
 		t.Fatalf("a turn was served by a peer nothing woke: %q", got.body)

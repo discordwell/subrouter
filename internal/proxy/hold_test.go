@@ -80,6 +80,8 @@ type holdRigOptions struct {
 	exhausted bool
 	// peers, when set, are the configured peers in place of peer.
 	peers []*RemotePool
+	// peerSet, when set, is the daemon's peers file, re-read (PATCHES §122).
+	peerSet *PeerSet
 	// peerDownGrace is Server.PeerDownGrace (PATCHES §67); zero is off.
 	peerDownGrace time.Duration
 	// admission, when set, is the daemon's admission gate, so a test can
@@ -208,6 +210,7 @@ func newHoldRig(t *testing.T, opts holdRigOptions) *holdRig {
 		Hold:             opts.hold,
 		RemotePool:       rig.pool,
 		RemotePeers:      opts.peers,
+		PeerSet:          opts.peerSet,
 		OutageSpill:      opts.spill,
 		PeerDownGrace:    opts.peerDownGrace,
 		admission:        opts.admission,

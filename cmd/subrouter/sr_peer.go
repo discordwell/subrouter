@@ -33,8 +33,8 @@ import (
 // beside it (proxy.PeerWakeFileFor, PATCHES §119), never into the peers file,
 // so a build that predates it still reads the peers file. Both are written
 // whole, mode 0600, by rename. The token is read from a file or stdin, never
-// from the command line, and is never printed. serve reads both files when it
-// starts, so every change says to restart it.
+// from the command line, and is never printed. A running serve re-reads both
+// files within a second (PATCHES §122), so no change needs a restart.
 
 const peerTokenMaxBytes = 4 << 10
 
@@ -84,7 +84,7 @@ func (r srRunner) peer(args []string) error {
 			wakeNote = ", wake command " + quoteArgv(argv)
 		}
 		fmt.Fprintf(r.out, "saved peer %s (%s%s) in %s\n", entry.Name, redactedURL(entry.URL), wakeNote, files.peers)
-		r.printRestart()
+		r.printPickedUp()
 		return nil
 	case "remove", "rm":
 		name, err := parseFlagsOneName(flags, rest, usage)
@@ -109,7 +109,7 @@ func (r srRunner) peer(args []string) error {
 			return err
 		}
 		fmt.Fprintf(r.out, "removed peer %s from %s\n", name, files.peers)
-		r.printRestart()
+		r.printPickedUp()
 		return nil
 	case "list", "ls":
 		if err := parseFlagsNoPositionals(flags, rest); err != nil {
@@ -131,8 +131,8 @@ func (r srRunner) peer(args []string) error {
 	return fmt.Errorf("unknown peer command %q\n%w", verb, usage)
 }
 
-func (r srRunner) printRestart() {
-	fmt.Fprintf(r.out, "The daemon reads peers when it starts; restart it to use this: %s server restart\n", r.programOrSubrouter())
+func (r srRunner) printPickedUp() {
+	fmt.Fprintln(r.out, "The running daemon picks this up within a second; it does not restart.")
 }
 
 // peerEntryFromFlags checks everything `peer add` was given before any file

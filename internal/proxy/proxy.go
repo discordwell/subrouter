@@ -168,7 +168,10 @@ type Server struct {
 	// RemotePeers is every configured peer, in configuration order (PATCHES
 	// §31, D0); when set it supersedes RemotePool. Read both only through
 	// s.peers() (remote_pool_peers.go).
-	RemotePeers       []*RemotePool
+	RemotePeers []*RemotePool
+	// PeerSet is the peers file, re-read while serving (PATCHES §122); while
+	// the file exists its set supersedes both fields above.
+	PeerSet           *PeerSet
 	sessionLeases     *sessionLeaseStore
 	cutoverChallenges *cutoverChallengeRegistry
 	// quotaResetGate serializes automatic rate-limit-reset redemptions across

@@ -147,6 +147,62 @@ type HoldPolicy struct {
 	// (Server.unlinkStranded) when the session store could not save it. A
 	// restart starts it over.
 	waiting map[string]session.Waiting
+
+	// peerBack is closed, and replaced, when a peer answers again: its wake
+	// command exited 0, or it answered a health check (PATCHES §123). A hold
+	// waiting for a peer retries then rather than at its next backoff.
+	peerMu   sync.Mutex
+	peerBack chan struct{}
+}
+
+// peerAnswerSignal is closed the next time a peer answers again.
+func (p *HoldPolicy) peerAnswerSignal() <-chan struct{} {
+	if p == nil {
+		return nil
+	}
+	p.peerMu.Lock()
+	defer p.peerMu.Unlock()
+	if p.peerBack == nil {
+		p.peerBack = make(chan struct{})
+	}
+	return p.peerBack
+}
+
+// peerAnswered wakes every hold waiting for a peer (PATCHES §123).
+func (p *HoldPolicy) peerAnswered() {
+	if p == nil {
+		return
+	}
+	p.peerMu.Lock()
+	defer p.peerMu.Unlock()
+	if p.peerBack != nil {
+		close(p.peerBack)
+		p.peerBack = nil
+	}
+}
+
+// waitsForAPeer is a held attempt that a peer answering again can serve: no
+// peer could be reached, or the chat waits for the box its cache is on.
+func (m holdMark) waitsForAPeer() bool {
+	return m.stranded == waitsForABox || m.peer != ""
+}
+
+// sleepUntilRetry waits d, or less when early is closed first, and reports
+// false when ctx ended.
+func sleepUntilRetry(ctx context.Context, d time.Duration, early <-chan struct{}) bool {
+	if d <= 0 {
+		return true
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return true
+	case <-early:
+		return true
+	case <-ctx.Done():
+		return false
+	}
 }
 
 // strandedHome is the box and account a stranded chat's cache is on.
@@ -881,6 +937,9 @@ func (s Server) holdOnTransientFailure(next http.Handler) http.Handler {
 		// before it runs it (below).
 		endAdmission := func() {}
 		for attemptNo := 1; ; attemptNo++ {
+			// Taken before the attempt, so a peer answering while it runs
+			// still ends the wait after it (PATCHES §123).
+			peerBack := policy.peerAnswerSignal()
 			attempt := &holdAttempt{mayRun: mayRun, retry: attemptNo > 1}
 			hw := newHoldWriter(w, r.Context(), attempt)
 			aborted := runHoldAttempt(next, hw, holdAttemptRequest(r, body, hasBody, attempt), endAdmission)
@@ -950,8 +1009,13 @@ func (s Server) holdOnTransientFailure(next http.Handler) http.Handler {
 					wait = remaining
 				}
 				var admitted bool
+				// A wait for a peer ends when one answers again; every other
+				// wait keeps its backoff (PATCHES §123).
+				if !last.waitsForAPeer() {
+					peerBack = nil
+				}
 				switch {
-				case !sleepForRetry(r.Context(), wait):
+				case !sleepUntilRetry(r.Context(), wait, peerBack):
 					giveUp = "client_canceled"
 				case s.noteAttemptAndGaveUp(last, policy.clock()):
 					// Read after the sleep, not from giveUpAt: a turn of the

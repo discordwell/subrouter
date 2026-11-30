@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -26,9 +25,15 @@ import (
 // its URL host; SUBROUTER_REMOTE_POOLS_FILE lists several.
 
 // peers is every configured peer in configuration order. The ONE reader of
-// Server.RemotePool outside tests: RemotePeers when set, else the single-peer
-// RemotePool, else none.
+// Server.RemotePool outside tests: the peers file's set while the file exists
+// (PeerSet, re-read while serving, PATCHES §122), else RemotePeers when set,
+// else the single-peer RemotePool, else none.
 func (s Server) peers() []*RemotePool {
+	if s.PeerSet != nil {
+		if peers, present := s.PeerSet.Peers(); present {
+			return peers
+		}
+	}
 	if len(s.RemotePeers) > 0 {
 		out := make([]*RemotePool, 0, len(s.RemotePeers))
 		for _, p := range s.RemotePeers {
@@ -465,20 +470,4 @@ func (file RemotePeersFile) Pools() ([]*RemotePool, error) {
 		peers = append(peers, p.WithFingerprint(entry.Fingerprint).WithName(name))
 	}
 	return peers, nil
-}
-
-// PersistHoldsAt keeps each peer's holds in its own file: the first peer in
-// holdsPath (the existing peer-holds.json, so a single-peer daemon is
-// unchanged), every other one in peer-holds-<name>.json beside it. Each stops
-// writing when generation ends (PersistHolds).
-func PersistHoldsAt(generation context.Context, peers []*RemotePool, holdsPath string) []*RemotePool {
-	for i, p := range peers {
-		if i == 0 {
-			p.PersistHolds(generation, holdsPath)
-			continue
-		}
-		ext := filepath.Ext(holdsPath)
-		p.PersistHolds(generation, strings.TrimSuffix(holdsPath, ext)+"-"+p.name()+ext)
-	}
-	return peers
 }
