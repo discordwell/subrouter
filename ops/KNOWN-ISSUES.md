@@ -473,3 +473,16 @@ Fixed by [PATCHES.md §117](PATCHES.md). It affects every build before it, on a 
 - **A refugee placed on a box (§67) is not counted by the laptop** until the box's next body. The refugee cap bounds it.
 - **The pool board's "would a new request go to a peer" row ranks the peers on their bodies alone**, without this daemon's placements since.
 - **One daemon's placements are chosen one at a time.** Each choice reads the session store under one lock, so a large burst waits in line for a few milliseconds a choice.
+
+## Before §118: Opus spends the week an account's Fable needs
+
+Fixed by [PATCHES.md §118](PATCHES.md). It affects every build before it. An Opus or Sonnet turn ranks an account with Fable left on its pace, with §65's factor only reordering, and a warm session stays on its account until the week is spent. On 2026-11-30 six accounts had their week spent with 21% to 69% of their Fable meter left, about three accounts' worth of Fable no turn could spend before the roll, and one account nine hours after its roll had a quarter of its week spent by one Opus session.
+
+## Residual gaps §118 leaves open
+
+- **A pool short of week still loses Fable.** The line never refuses a turn, so Opus demand beyond the share of the week Fable does not need overflows onto held accounts once the others are spent. Simulated at the measured pressures, the hold cut the Fable lost at the rolls by 31% to 43%, and by nothing in a pool short of week by half (§118.4).
+- **A warm session moved off a held account pays one cold-cache turn.** At most once per session per account per week; 22 to 25 sessions a week across 24 accounts in the sim.
+- **k is a constant, 0.5.** If Anthropic changes the Fable limit's share of the week, the line is off until the constant changes. Read the ratio of the week's burn to the Fable meter's on accounts that serve mostly Fable in `srq burn` (0.48 to 0.57 on 2026-11-30). With k above the true cost a held account climbs back above its line and its warm Opus sessions can move again.
+- **A deciding daemon before §118 ignores `fable_held`.** It places Opus on a box's held accounts as before, and the box serves them. Deploy both daemons.
+- **An early burndown on the account's pace keeps the line.** A held account that Fable does not spend drains on Opus only from its last 24 hours.
+- **A ranking of the peers alone logs no kept-off line.** The decision line's `kept_off_for_fable` names the account instead.

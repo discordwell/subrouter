@@ -1428,7 +1428,7 @@ the laptop, `main` and `owner@example.com`).
 - Code: `selectacct/scheduler.go` (`measuredScore`, `Score.reserveReleased`),
   `selectacct/limits.go` (`SetReleaseReserveFinalDay`), `cmd/subrouter/main.go`
   (`releaseReserveFinalDayEnabled`).
-- Related: amends §20 (the holdout is a hard limit) and the drain's reserve gate (§10, §41).
+- Related: amends §20 (the holdout is a hard limit) and the drain's reserve gate (§10, §41). Since §118 an account's Fable line sits above its reserve, and the final day lifts both.
 
 ## 61. Tests never see the developer's HOME, and five reds that were the tests' own
 
@@ -1692,7 +1692,7 @@ ranks unscoped, so the term is inert there. Mixed switches skew cross-pool ranki
 - Code: `selectacct/scheduler.go` (`FableSpentFactor`, `rankingPace`, `ForModel`),
   `selectacct/limits.go` (`claudeFableMeterSpent`, `copiesAccountWindow`),
   `internal/proxy/remote_pool_decide.go` (`inheritPeerAccountFacts`).
-- Related: stacks with §57 when `SUBROUTER_FABLE_RESERVATION=1`; §57 carries a "See §65" note. Until §104 the ranking of the peers' accounts alone (a daemon whose own pool cannot serve the turn) was not scoped to the turn's model, so the factor applied to none of those turns; §104 scopes it for every turn but Fable.
+- Related: stacks with §57 when `SUBROUTER_FABLE_RESERVATION=1`; §57 carries a "See §65" note. Since §118 an Opus or Sonnet turn first ranks an account at or under its Fable line below every account that can take the turn and is not, a clause above the pace clause; this factor still orders the accounts on either side of the line, and it alone never kept Opus off an account with Fable left. Until §104 the ranking of the peers' accounts alone (a daemon whose own pool cannot serve the turn) was not scoped to the turn's model, so the factor applied to none of those turns; §104 scopes it for every turn but Fable.
 
 ## 66. A Codex token OpenAI rejects as expired is refreshed at once, not at its own expiry
 
@@ -5477,3 +5477,119 @@ The new tests pass under `-race`. The whole of `./internal/proxy` and `./cmd/sub
 - Tests: `internal/proxy/live_placement_test.go`, `selectacct/new_session_verdict_test.go`, `cmd/subrouter/live_placement_test.go`; changed, as above: `internal/proxy/crosspool_e2e_test.go`, `internal/proxy/subagent_placement_peers_test.go`, `internal/proxy/codex_cold_rerank_test.go`
 - Docs: `ops/OPERATING.md` (A new session counts on its account from the moment it is placed, the settings table), `ops/skills/subrouter/SKILL.md` (Explain why the router picked an account), `ops/KNOWN-ISSUES.md` (Before §117; Residual gaps §117 leaves open; §115's two gaps marked fixed), `README.md`
 - Related: amends §41 (a verdict peer's live count in a burst), §115.3 and §115.11 (the fan-out at once and one at a time), and §31's E1b test. §72's paced allowance is what the placements fill, and its burn measure (the admission gate's admitted sessions) is unchanged.
+
+## 118. An Opus or Sonnet turn stays off the share of an account's week its unspent Fable meter needs
+
+Owner, 2026-11-29, asked "Hold back week for Fable? Opus would stay off the share of an account's week that its unspent Fable needs, whenever another account can take the turn": "1) yes".
+
+What was measured on the live pool, 2026-11-30 05:00 UTC, in invented names. Six accounts had their week 99% to 100% used with 21% to 69% of their Fable meter unspent, 19 to 82 hours before their roll: about three accounts' worth of weekly Fable that no turn could spend. One account, `fresh`, nine hours after its roll, read its week 28% used and its Fable meter 1%, all from one Opus session placed on it. The pool was short of both meters: the 24-hour pressure (§94) was 3.0 on the week and 4.4 on Fable.
+
+The cause. A Fable turn spends the Fable meter and the week; an Opus or Sonnet turn spends the week alone (§24, §64). Nothing kept an Opus turn off an account whose week its own Fable still needed. §65 ranks an account at up to 2x as its Fable meter fills, which reorders but does not keep Opus off the others: an account with Fable left still leads an Opus ranking whenever its pace does, and a warm session stays there (§20, §35) until the week is spent. §57's reservation, off since 2026-10-15, cut the same accounts' pace for Opus and never kept Opus off them either.
+
+§118.1 The data shape. `Score.FableWeekHold` is the share of the account's week its unspent Fable meter still needs: (1 − used) × k, set beside `FableSpent` from the same window (`claudeFableWeekHold`) and inherited by every model view. k is the week a full Fable meter costs, 0.5, the constant §57 already named (`claudeFableSliceOfWeekly`). Measured: a Fable claim took a week from 100% to 42% used and the meter from 116% to 0 (§64); on 2026-11-30 the burn route's 24-hour and 6-hour windows read the week rising 0.48 to 0.57 of what the Fable meter rose on accounts that served almost only Fable, 0.50 to 0.55 on most, and 0.7 to 1.05 on accounts that also served Opus. A per-account figure from the meters alone reads that mix of models, not what Fable costs, so the constant stays; 0.5 sits at the low end of the measured cost, which keeps a held account under its line while Fable spends it (below). The line is the owner's reserve plus `FableWeekHold`, on the measured week (`WeeklyRemaining`). Measured, not `WeeklyHeadroom`: the live debit takes `LiveDebitPerRequest`, 2% of the week, per routed request, so a debited line would hold a busy account after a few requests and free it at the next reading. The line reads no §57 reservation either, so turning `SUBROUTER_FABLE_RESERVATION` on does not count Fable twice. The verdict carries the answer as `fable_held` (`NewSessionVerdict.FableHeld`), the owner's call: it alone knows its reserve and the reset choices that lift the line.
+
+A held account stays where Fable spends it. A Fable turn spends k × its Fable spend of the week, so the week left less the line does not change while only Fable runs there: an account at its line stays at it until its Fable meter is spent, when the line is zero. Only a non-Fable turn lowers it.
+
+§118.2 The rules.
+
+1. An account with its Fable meter used fraction f, read and live, holds back (1 − f) × 0.5 of its week. An Opus or Sonnet turn has room only above the owner's reserve plus that share. A Fable turn sees the whole week, as before.
+2. A new Opus or Sonnet session is not placed on an account at or under its line while another account, local or on a peer, can take it. The line is a demotion among the accounts that can take a new session, never a refusal: a held account ranks below every routable account that is not held (a comparator clause after the machine slot and before every quota clause, `reasonFableHeld`), and above every account that cannot take a new session. When every account that can take the turn is held, a held one takes it, ranked among the held by the clauses below.
+3. A warm Opus or Sonnet session on an account at or under its line moves once, as it would off a spent window, when another account can take the turn. Selection releases it as capacity eviction does (§27), and the ranking then sends it to the best account that can take the turn and is not held, local or on a peer. With none, it stays, its record touched and not rewritten. A session held on a peer's account leaves on the peer's cached `fable_held` under the same condition: the hold ends, the held account is left out of this turn's ranking only (not marked refused, since it still serves Fable, and Opus when every account is held), and the turn is re-ranked as a forced switch. It moves once: the account it moves to is above its line, and a held account it left stays held while Fable spends it (§118.1).
+4. An account with no Fable meter, an unread one, an elapsed one or a spent one holds back nothing. Missing means unknown, never empty (§13). The null-means-unused placeholder the proxy adds when neither the usage answer nor the probe gave a Fable figure has no reset time, and a real reading always has one, so a Fable window without a reset is unread. A real reading of 0% with a reset holds half the week.
+5. A peer's accounts obey the same line when a hop-0 daemon ranks them. The daemon that holds the account computes the line and publishes `normalized.new_session.fable_held` on the top level and on every pool entry, and `normalized.fable_week_hold` at the top level for display. A deciding daemon on §118 ranks a peer account whose verdict says `fable_held` as it ranks a held local one, for Opus and Sonnet turns. `fable_held` is not part of `eligible`, so a box serves a turn targeted at a held account. A box before §118 publishes no `fable_held`, so its accounts rank as before; a deciding daemon before §118 ignores it and ranks held accounts as before, and the box serves what it sends.
+6. The line lifts where the router spends the week on purpose. In the last 24 hours before the roll (§41, §53) the account is unheld, so the drain spends its week on every model and nothing is left at the roll for the line's sake. So is a week-reset holder in its early burndown (§56), whose claim refills the week and the Fable meter alike, and an account chosen to run its week to its limit for its next saved reset (§95.2). An account chosen for its Fable meter stays held on the Opus pool: its Fable is what the line keeps. An early burndown on the account's pace (§110) does not lift the line. That projection measures a burn the line itself lowers, so lifting there would let Opus in, raise the burn, end the burndown and restore the line, moving every warm Opus session each time; the 24-hour window lifts it in time for the drain. Under an owner's reserve (`SUBROUTER_RESERVED_ACCOUNTS`, §60) the line sits above the reserve, since the reserve stops Fable turns too. In the final day §60 lifts the reserve and the line lifts with it.
+7. Haiku turns, side requests, Fable turns, Codex accounts and every unscoped view are unaffected. The line binds only on a scheduler scoped to the Opus or Sonnet pool (`Scheduler.HoldsForFable`, `nonFableClaudeTurn`). A side request follows its session's pin as before. A Codex account has no Fable meter. The CLI's `Use` column reads `new_session.eligible` or an unscoped score, and neither changes.
+8. `SUBROUTER_FABLE_WEEK_HOLD=0` and a restart turn it off. Unset, `1`, `true`, `yes` or `on` is on; `0`, `false`, `no` or `off` is off; any other value stops `serve` with a message that names it. Off, this daemon holds none of its accounts, publishes no `fable_week_hold` and `fable_held: false`, and ranks a peer's held account as any other. Off logs `fable week hold disabled by SUBROUTER_FABLE_WEEK_HOLD; ...` once at startup. k is not a setting: it is Anthropic's ratio, read off the meters (§118.1), and a change to it is a one-line change with its test.
+9. It is visible. The usage-status row carries `normalized.fable_week_hold` and `normalized.new_session.fable_held`. `srq pool` flags a held account `FABLE-HELD (45% of week)` and explains it in the legend, a peer's as the peer's word. The pool board marks it `FH45` beside the pace, with a legend line, and its state note adds `held for Fable: 45% of its week is kept for its unspent Fable meter, ...`. The ranking reason, in the board and the decision line's `clause`, reads `the other is held for Fable: an Opus or Sonnet turn there spends the week its unspent Fable meter needs`.
+
+§118.3 Why a warm session moves (rule 3). Staying (P8, §35: only a forced switch moves a session) costs the measured case itself: a warm session rarely goes cold, since every turn renews its one-hour warm window, and the one on `fresh` spent 28% of a week in 9 hours, about 3% an hour. Left there it would spend the half of the week `fresh` holds for Fable in about another 16 hours, a full Fable meter lost on that account. Moving costs one cold-cache turn: the conversation's prefix is written to the new account's cache once (on Anthropic's published rates a 1-hour cache write bills 2x the input, a cache read 0.1x), an estimate, not measured here. It happens at most once per warm session per account per week, since a held account stays held while Fable spends it (§118.1). The sim below moved 22 to 25 Opus sessions a week across 24 accounts. The owner's holdout already moves a warm session off a line in the week (§20), and capacity eviction moves one when somewhere better exists and keeps it otherwise (§27); this rule is built the same way.
+
+§118.4 What the rule saves, simulated. `selectacct/fable_week_hold_sim_test.go` places a pool of 24 accounts for three weeks through the real Scheduler, with the hold on and off, and measures the Fable meter left unspent at each roll over the last two. Sessions arrive at random, last 1 to 23 hours, and spend 3% of a week an hour (Opus) or 5% of a Fable meter an hour (Fable). Demand is 0.55 of the pool's week for Opus and 1.1 of its Fable meters for Fable: together 1.12 times the week, which with the hold off gives 24-hour pressures of 2.3 to 3.2 on the week and 4.8 to 5.9 on Fable, and 3.5 to 4.5 accounts at a time with their week spent and 20% or more of their Fable meter left (six of 23 on 2026-11-30). Per week, in accounts' worth of a meter:
+
+| a full Fable meter costs | Fable lost at the rolls, off | on | saved | week lost at the rolls, off / on | Opus sessions moved |
+|---|---|---|---|---|---|
+| 0.50 of a week | 3.94 | 2.26 | 43% | 0.55 / 0.44 | 25 |
+| 0.55 of a week | 4.29 | 2.97 | 31% | 0.32 / 0.36 | 22 |
+
+The saving depends on how short the pool is and how long sessions last. With sessions of 1 to 7 hours it was 10% to 35% (at 0.8 and 1.4 of supply: 1.75 to 1.47), and at 0.9 and 1.4, a pool short of week by half, none (2.62 to 2.45 at 0.50, 3.51 to 3.58 at 0.55). The test fails if the hold saves less than a fifth at the calibrated demand, or leaves more than 0.05 of a week more unspent at the rolls.
+
+What the rule cannot do. With the week short pool-wide, Opus demand beyond the share of the week Fable does not need overflows onto held accounts once the others are spent, since the rule never refuses a turn, and each unit of week it takes there is Fable lost. The sim counts no peers, reserves, 5h brake or saved resets (which refill accounts mid-week and are how the live pool burned above 1.0); it reads every meter every hour where the daemon reads every few minutes in whole percents; demand is Poisson with a fixed mix and a fixed hourly cost per session.
+
+§118.5 What this leaves open.
+
+- A pool short of week overflows Opus onto held accounts (§118.4), and Fable is lost there.
+- A warm session moved off a held account pays one cold-cache turn (§118.3).
+- k is a constant. If Anthropic changes the Fable limit's share of the week, the line is wrong until the constant changes; the burn route (§92.2) shows the ratio as the week's burn over the Fable meter's on accounts that serve mostly Fable. With k above the true cost, a held account climbs back above its line as Fable spends it, and its warm Opus sessions can move again.
+- A deciding daemon before §118 places Opus on a box's held accounts as before. Deploy both daemons.
+- An early burndown on the account's pace keeps the line (rule 6), so a held account Fable does not spend waits for its 24-hour window to drain on Opus.
+- The kept-off line is logged where selection places a new session and where a released session is ranked. A ranking of the peers alone (the laptop with no local account that can serve) logs it on the decision line's `kept_off_for_fable` only.
+
+§118.6 See it.
+
+- `claude new session kept off an account held for fable` at Info, with `kept_off` (the account the ranking would otherwise have chosen, `<peer>/<account>` for a peer's), `to_account` and, for a peer, `to_peer`.
+- `claude session leaving an account held for fable` at Info, with `account`, `to_account` and, for a peer, `to_peer`; the move itself logs `session moved to another account; upstream prompt cache is cold` with `move_reason=fable_held` when it lands on a local account. `claude session stays on an account held for fable; every account that can take the turn is held` at Debug.
+- A session held on a peer: `remote pool hold ended` at Info with `reason=fable_held`, `kind=fable_held`, `source=cached_verdict`.
+- The decision line's `session_state` reads `fable_held` for a released session, and `kept_off_for_fable` names the account the hold kept the turn off.
+
+§118.7 Tests. `selectacct` bare; `internal/proxy` and `cmd/subrouter` through `ops/bin/sr-local-ci` on macOS, on real Servers measured by their real usage sweeps, a box publishing its own verdicts (`newE2EBox`).
+
+`selectacct/fable_week_hold_test.go`:
+- `TestAnOpusOrSonnetTurnGoesToAnAccountAboveItsFableLine`: `held` (48% of its week left, Fable untouched) leads on pace; Opus and Sonnet pick `free` (20% left, Fable 70% used) with `reasonFableHeld`, `FableHoldKeptOff` names `held`; off, `held` wins.
+- `TestTheFableLineLeavesFableHaikuAndUnscopedRankingsAlone`: the Fable, Haiku and unscoped explanations are identical with the switch on and off.
+- `TestAHeldAccountTakesTheTurnWhenNoOtherCan`: against a spent account and one under the short floor, the held account is picked, its verdict eligible and `fable_held`.
+- `TestOnlyAReadUnspentFableMeterHoldsWeek`: no Fable window, the placeholder, an elapsed reading and a spent meter hold 0; untouched 0.5; 60% used 0.2.
+- `TestTheFableLineSitsAboveTheOwnersReserve`, `TestTheFableLineLiftsWhereTheRouterSpendsTheWeek` (roll window, reset burndown and week choice lift it; a Fable choice and a pace burndown do not; in its roll window the account takes the Opus turn), `TestAPeersHeldAccountRanksBelowOnAnOpusTurn`, `TestTheVerdictSaysFableHeldOnlyWithTheSwitchOn`.
+- `selectacct/fable_week_hold_sim_test.go`: `TestTheFableWeekHoldSavesFableInAShortPool` (§118.4).
+
+`internal/proxy/fable_week_hold_test.go`:
+- `TestANewOpusSessionIsKeptOffAnAccountAtItsFableLine`: two new Opus sessions go to `fable-out`, each with a kept-off line naming `fable-left`.
+- `TestANewOpusSessionTakesAHeldAccountWhenNoOtherCan`: with the other account spent, `fable-left` serves it.
+- `TestAWarmOpusSessionLeavesAnAccountThatReachesItsFableLine`, the measured case: a session on `fresh` (28% and 1% used), whose week then reaches 51% used, moves to `out` (Fable spent, a quarter of its week left) on its next turn and stays; one leave line, one move line with `move_reason=fable_held`.
+- `TestAWarmOpusSessionStaysWhenNoOtherAccountCanTakeIt`: it stays, one stay line at Debug.
+- `TestTheFableLineMovesNoHaikuSideRequestOrFableTurn`: a warm Haiku session, a warm Fable session and a `count_tokens` request on `fresh` stay there once it is held.
+- `TestWithTheFableWeekHoldOffNothingIsHeld`: off, the new session goes to `fable-left`, a warm one stays, and usage-status publishes no hold.
+- `TestUsageStatusAndTheBoardSayAnAccountIsHeldForFable`: usage-status `fable_week_hold` 0.5, `fable_held` and eligible for `fable-left`, 0.15 and not held for `fable-out`; the board row's `fable_held`, `fable_week_hold` and state note.
+- `TestABoxAccountAtItsFableLineIsKeptOffANewOpusSession`: the box's verdict on `b-left` is eligible and `fable_held`; the laptop targets `b-out`; the kept-off line names `box/b-left`.
+- `TestABoxAccountAtItsFableLineTakesTheTurnWhenNoOtherCan`: with `b-out` spent the laptop targets `b-left`, and the box serves it.
+- `TestAWarmSessionHeldOnABoxAccountLeavesWhenItReachesItsFableLine` and `TestAWarmSessionHeldOnABoxAccountStaysWhenNoOtherCanTakeIt`.
+- `TestADaemonOnEitherSideOfTheFableHoldKeepsWorking`: a box whose body is stripped of `fable_held` and `fable_week_hold` gets the new session on `b-left`, as before; a turn targeted at the held `b-left`, as a deciding daemon before §118 sends it, is served there.
+
+`cmd/subrouter/fable_week_hold_test.go`: `TestFableWeekHoldFromEnvironment` and `TestServeSetsTheFableWeekHold`. `srq selftest` covers the flag, its legend for this daemon and a peer, `--json`, a section with no held account and values that are not a share. `internal/proxy/pool_ui_page_test.mjs` (`node --test`) runs the board page's own script on rows held, above their line and with no hold, and checks the `FH45` mark and its legend.
+
+Red before §118. The served-by assertions of rule 2 and of rule 3's measured case, locally and on a box, run on `fc1a0def` as a file that names no §118 symbol, through `sr-local-ci`:
+
+```
+--- FAIL: TestRedProofANewOpusSessionIsKeptOffAnAccountAtItsFableLine
+    a new Opus session was served by "fable-left"; want fable-out, above its Fable line
+--- FAIL: TestRedProofAWarmOpusSessionLeavesAnAccountThatReachesItsFableLine
+    turn 2 of the warm session was served by "fresh"; want out, once fresh reached its Fable line
+--- FAIL: TestRedProofABoxAccountAtItsFableLineIsKeptOffANewOpusSession
+    a new Opus session {Status:200 ServedBy:b-left Pool:remote Peer:box ...}; want b-out on box
+--- FAIL: TestRedProofAWarmSessionHeldOnABoxAccountLeavesWhenItReachesItsFableLine
+    turn 2 {Status:200 ServedBy:b-fresh Pool:remote Peer:box ...}; want b-out once b-fresh reached its Fable line
+```
+
+The same file passed on this branch.
+
+Each part was then taken out of a copy of this branch in turn by a script outside the repository, and the tests named were run (`selectacct` bare, the rest through `sr-local-ci`). Each went red for the predicted reason:
+
+- The comparator clause (rules 1, 2, 5): `TestAnOpusOrSonnetTurnGoesToAnAccountAboveItsFableLine`, `TestAPeersHeldAccountRanksBelowOnAnOpusTurn`, `TestANewOpusSessionIsKeptOffAnAccountAtItsFableLine` and `TestABoxAccountAtItsFableLineIsKeptOffANewOpusSession`.
+- A held account refused by selection like a spent one (rule 2, never refused): `TestANewOpusSessionTakesAHeldAccountWhenNoOtherCan`.
+- The local release of a warm session (rule 3): `TestAWarmOpusSessionLeavesAnAccountThatReachesItsFableLine`. The release of a session held on a box: `TestAWarmSessionHeldOnABoxAccountLeavesWhenItReachesItsFableLine`. A box hold ended with no other account to take the turn: `TestAWarmSessionHeldOnABoxAccountStaysWhenNoOtherCanTakeIt`. That one first survived, since the untargeted last resort put the turn back on the same account; the test now also checks the turn reached the box targeted and that no hold ended.
+- An unread placeholder, or an elapsed reading, holding week (rule 4): `TestOnlyAReadUnspentFableMeterHoldsWeek`.
+- A peer's `fable_held` ignored (rule 5): `TestAPeersHeldAccountRanksBelowOnAnOpusTurn` and `TestABoxAccountAtItsFableLineIsKeptOffANewOpusSession`. The verdict without `fable_held`: `TestAHeldAccountTakesTheTurnWhenNoOtherCan`, `TestTheVerdictSaysFableHeldOnlyWithTheSwitchOn`, `TestUsageStatusAndTheBoardSayAnAccountIsHeldForFable` and `TestABoxAccountAtItsFableLineIsKeptOffANewOpusSession`.
+- The line kept in the roll window, in a reset holder's burndown or on a week choice, or lifted in a pace burndown (rule 6): `TestTheFableLineLiftsWhereTheRouterSpendsTheWeek`, each time. The reserve not stacked under the line: `TestTheFableLineSitsAboveTheOwnersReserve`.
+- The line binding every turn, not only Opus and Sonnet (rule 7): `TestTheFableLineLeavesFableHaikuAndUnscopedRankingsAlone` and `TestTheFableLineMovesNoHaikuSideRequestOrFableTurn`.
+- The switch ignored where this daemon ranks (rule 8): `TestAPeersHeldAccountRanksBelowOnAnOpusTurn`; its own accounts are gated once more where the line is drawn, and that gate taken out turned `TestTheVerdictSaysFableHeldOnlyWithTheSwitchOn` and `TestWithTheFableWeekHoldOffNothingIsHeld` red. `serve` not setting the switch: `TestServeSetsTheFableWeekHold`.
+- `fable_week_hold` not published, the board's note dropped (rule 9): `TestUsageStatusAndTheBoardSayAnAccountIsHeldForFable`. The kept-off line not logged: `TestANewOpusSessionIsKeptOffAnAccountAtItsFableLine` and `TestABoxAccountAtItsFableLineIsKeptOffANewOpusSession`.
+
+The whole `./internal/proxy` package, run once through `sr-local-ci` before the docs, had one red, `TestAWarmSessionNeverMovesForAChoice`, which §118 moves on purpose (Changed tests).
+
+Changed tests. Three tests isolate an older clause from the line, which decides first where their fixtures sit under it, and now run with the hold off: `TestTheFableSpentPreferenceIsGradedAndBounded` (§65's factor) and `TestAFableChoiceLoadsOnlyTheFablePool` (§95.2) in `selectacct`, and `TestAWarmSessionNeverMovesForAChoice` (§95.2) in `internal/proxy`, whose `held` account is under its line once its choice ends, so §118 moved its warm Opus session. Every other assertion is unchanged.
+
+- Knobs: `SUBROUTER_FABLE_WEEK_HOLD` (on by default)
+- Log: as in §118.6
+- Code: `selectacct/fable_week_hold.go` (new: `fableHeld`, `heldForFable`, `Scheduler.HoldsForFable`, `Scheduler.FableHeld`, `Scheduler.FableHoldKeptOff`), `selectacct/limits.go` (`claudeFableWeekHold`, `SetFableWeekHold`), `selectacct/scheduler.go` (`Score.FableWeekHold`, `inheritAccountFacts`, `measuredScore`), `selectacct/explain.go` (the clause), `selectacct/new_session_verdict.go` (`FableHeld`), `internal/proxy/fable_week_hold.go` (new: the log lines, `leavesHeldPeerAccount`, `cachedFableHeld`, `anotherAccountTakesWithoutHold`), `internal/proxy/proxy.go` (`NormalizedUsage.FableWeekHold`, `reuseStickyAssignmentAcross`, the leave and new-session sites, `accountMoveFableHeld`), `internal/proxy/remote_pool.go`, `internal/proxy/remote_pool_decide.go` (`crossPoolPlacement.KeptOff`, `mergeAcrossPools`, `serveHeldTurn`, `inheritPeerAccountFacts`, the decision line), `internal/proxy/pool_ui.go` and `pool_ui.html` (the board), `cmd/subrouter/fable_week_hold.go` (new), `cmd/subrouter/main.go`, `ops/bin/srq`
+- Tests: as in §118.7
+- Docs: `README.md`, `ops/OPERATING.md` (An Opus or Sonnet turn stays off the week an account's Fable needs; Settings), `ops/KNOWN-ISSUES.md` (Before §118; Residual gaps §118 leaves open), `ops/skills/subrouter/SKILL.md`
+- Related: takes over from §65 where an account is under its line (§65's factor orders the accounts on either side of it), and from §57's reservation for the case it was kept for; sits above §60's reserve and lifts with it in the final day; moves a warm session like §27's capacity eviction and §20's holdout; reads §64's Fable meter.
