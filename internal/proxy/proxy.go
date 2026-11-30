@@ -2158,6 +2158,11 @@ type AccountUsageStatus struct {
 	// usage history (PATCHES §92.2). Outside normalized: a peer shows it and
 	// ranks on nothing in it. Absent with the history off or no series.
 	Burn UsageBurn `json:"burn,omitempty"`
+	// Tokenomics is what this daemon's own account spent by token kind over
+	// 24 hours and 7 days, at API list prices, beside its meters' rise
+	// (PATCHES §119). Outside normalized, like burn. Absent with the token
+	// recorder off.
+	Tokenomics AccountTokenomics `json:"tokenomics,omitempty"`
 }
 
 // NormalizedUsage is the provider-independent view of an account's capacity, as
@@ -5187,7 +5192,7 @@ func (s Server) handleUsageStatus(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		statuses = s.withResetChoices(s.withAutoResets(s.withHeldResets(s.withNewSessionVerdicts(s.withNormalizedUsage(s.withCodexCapacityMarks(s.withClaudeCostTiers(s.AccountRef.withResetAdvice(withWeeklyCooked(s.withSessionActivity(s.withSessionCounts(s.withRequestTimeExhaustionWindows(s.withClaudeWebBalances(statuses)))))))))))))
-		writeJSON(w, s.withResetWindows(s.AccountRef.withUsageBurn(statuses)))
+		writeJSON(w, s.withResetWindows(s.withTokenomics(s.AccountRef.withUsageBurn(statuses))))
 		return
 	}
 	accounts := s.accountListContext(r.Context())

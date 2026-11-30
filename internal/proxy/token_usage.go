@@ -1138,6 +1138,9 @@ type TokenUsageRecorder struct {
 	// cause of a cache rebuild (PATCHES §119). Process memory only, like
 	// sessions.
 	threads *tokenUsageLRU[tokenUsageThread]
+	// tokenomics is the last tokenomics block per account, recomputed at
+	// most once a minute (PATCHES §119).
+	tokenomics tokenomicsCache
 }
 
 // tokenUsageSessionEntry is one (session, model)'s recent serving accounts.

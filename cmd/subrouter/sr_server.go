@@ -1679,6 +1679,10 @@ type remoteServerUsageStatus struct {
 	// every field the daemon publishes (the §47 wire test).
 	ResetsFromClaim   bool     `json:"resets_from_claim,omitempty"`
 	NotReadSinceClaim []string `json:"not_read_since_claim,omitempty"`
+	// Tokenomics is the account's tokens by kind at API list prices beside
+	// its meters' rise (PATCHES §119). Decoded so this type takes every
+	// field the daemon publishes (the §47 wire test); `srq tokens` shows it.
+	Tokenomics proxy.AccountTokenomics `json:"tokenomics,omitempty"`
 }
 
 func (r srRunner) fetchServerAccountsResponse(ctx context.Context, server srServerConfig) (*http.Response, error) {
