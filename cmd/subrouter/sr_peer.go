@@ -75,7 +75,7 @@ func (r srRunner) peer(args []string) error {
 			return err
 		}
 		peers.Peers = upsertPeer(peers.Peers, entry)
-		wakes.Peers = upsertWake(wakes.Peers, name, argv)
+		wakes.Peers = upsertWake(wakes.Peers, entry.Name, argv)
 		if err := files.save(peers, wakes); err != nil {
 			return err
 		}
@@ -83,7 +83,7 @@ func (r srRunner) peer(args []string) error {
 		if argv != nil {
 			wakeNote = ", wake command " + quoteArgv(argv)
 		}
-		fmt.Fprintf(r.out, "saved peer %s (%s%s) in %s\n", name, redactedURL(entry.URL), wakeNote, files.peers)
+		fmt.Fprintf(r.out, "saved peer %s (%s%s) in %s\n", entry.Name, redactedURL(entry.URL), wakeNote, files.peers)
 		r.printRestart()
 		return nil
 	case "remove", "rm":
