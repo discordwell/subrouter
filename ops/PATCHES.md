@@ -5553,3 +5553,53 @@ Changed tests: `TestPeerOutageHoldLeavesUnheldTurnsAlone` (§58) no longer lists
 - Code: `internal/proxy/pinned_peer.go`, `internal/proxy/proxy.go` (the handler's pin stage and its hold; selection's typed error), `internal/proxy/remote_pool.go` (`forwardToPeer`: the pin on the forward, not-held, relaying a pinned decline; `serveOnePeerAttempt`: a peer's refusal of a pin is not held), `internal/proxy/pool_exhausted.go` (`account_not_found`)
 - Tests: as above; `internal/proxy/peer_wake_test.go` gains `newWakeBoxServing`
 - Related: §31 (a target is not a pin), §58 (the hold), §89 and §28 (a local pin's own answers, unchanged), §119 (the wake)
+
+## 122. serve re-reads its peers file and wake file while it serves
+
+What was wrong. serve read its peers file once, at the start of each worker. Adding or removing a peer meant restarting the daemon, which on a laptop drops every live session's connection. A tool that moves accounts to a box and back changes the peer set as it goes, so it would have had to restart the daemon that serves the person's sessions each time.
+
+§122.1 What changed.
+
+1. serve keeps its peers file in a `PeerSet` (`internal/proxy/peer_set.go`). That is `SUBROUTER_REMOTE_POOLS_FILE`, or, with the variable unset, `peers.json` in the state folder, watched even before it exists. `Server.peers()`, the one reader of the peer list, asks the set first. At most once a second, a read stats the peers file and the wake file beside it. The read that wins the second does the stat, and the others see the set as it stands. Either file changed (another file, another size or another modification time, the `access-tokens.json` rule) is read again.
+2. A peer whose entry is unchanged (name, URL, token, fingerprint, allow) keeps its `RemotePool`: its breaker, its holds, its usage cache, its target marks and its wake state. Its wake command follows the wake file: an identical command keeps its state, a changed one starts fresh, and one taken out leaves none. The wake command is now an atomic pointer, so a reload can swap it while turns read it.
+3. A new or changed entry is a new pool. If `SUBROUTER_PEER_TAILNET` names it, it dials over the tailnet, judged against the whole new set as at the start. Its holds are persisted from then on. The first peer of a read gets `peer-holds.json` while no other peer and no static peer writes it, and every other peer gets `peer-holds-<name>.json`, so no two peers ever write one file, and a peer keeps its file for its life.
+4. A peer no longer listed is dropped. Its holds are written once more and never again, and no turn, held session or usage read reaches it.
+5. A peers file that does not load keeps the last good set and logs why, once per change of the file. At the start there is none, so a bad file arms no peer, as before. A wake file that does not load keeps every kept peer's command and arms none for a new one. A stat that fails is logged once and keeps everything.
+6. A peers file that is gone hands the peer list back to the static peer of the single-peer variables, as at a start with no file. That peer is built only at a start with no peers file, as before, and never reloads.
+7. Each reload that changed something logs one line: `peers file reloaded path=... file=present|absent peers=N added=... removed=... changed=... wake_changed=...`. The start's warnings go where they went before, with the same text.
+8. `sr peer add` and `remove` end with `The running daemon picks this up within a second; it does not restart.`, and the help says the running daemon picks it up.
+9. `PersistHoldsAt` and `ArmPeerWake` are gone: their one caller each was serve's start, which the set now does.
+
+§122.2 What did not change. The file formats, the startup warnings and fail-closed start, the `remote.key` gate (no key, no set), and the static peer. The stand-in already re-read the peers file every few seconds.
+
+§122.3 Residual risk.
+
+- A daemon that predates §122 still needs a restart, and the command's line says otherwise.
+- A changed entry's new pool reads its holds file as it starts, which can be before the old pool's last write lands. A hold made in that moment can be lost, and the session re-ranks.
+- After a reorder, the first peer in the file may not be the one writing `peer-holds.json`. The stand-in reads that file for the first peer, but it keeps only the holds whose peer name matches, so it misses that peer's holds instead of misattributing them.
+- A turn already sent to a peer that is then removed finishes there.
+
+§122.4 Tests, in `internal/proxy/peer_set_test.go` unless named, through `ops/bin/sr-local-ci`. The set is checked on every read so a test needs no wait. The peers are contract boxes behind a real daemon handler.
+
+- `TestARunningDaemonPicksUpAddedAndRemovedPeers`: no file gives the spent pool's 503. With `a` added, a turn goes to a, and a holds the session. With `b` added, a keeps the same pool, its hold and a breaker strike, and the held session stays on a. With `a` removed, the turn goes to b and a gets nothing more. A file with an unknown field keeps b. The file removed gives the 503. The reload lines name `added=a`, `added=b`, `removed=a`, the last good peers staying, and `file=absent ... removed=b`.
+- `TestABadPeersFileAtTheStartArmsNoPeerUntilItIsFixed`: the start's warning text, no peer, and the fixed file read.
+- `TestTheWakeFileReloadsAndAnUnchangedCommandKeepsItsState`: the same command keeps its state across a peers-file reload, a changed one is armed, a bad wake file keeps it, and an empty one takes it away, with `wake_changed=a` logged.
+- `TestAReloadKeepsEachPeersHoldsFileItsOwn`: a in `peer-holds.json` and b, added second, in `peer-holds-b.json`, each written as it was removed, and no second file for a.
+- `cmd/subrouter/sr_peer_test.go`: `TestARunningDaemonFollowsSrPeerWithoutARestart`, where the set serve builds watches a `peers.json` that does not exist yet, gains `box`, then `box,box2`, loses `box`, then has no file, each within the second after `sr peer add` or `remove`. A keyless machine has no set.
+- `TestPeerHoldsPersistPerPeer` (§31) builds its peers through the set in place of `PersistHoldsAt`.
+
+On the tree before §122 these tests do not build (`PeerSet`). Each part was broken in turn, and each break went red as predicted:
+
+- No re-read while serving: the running daemon's peers stayed `(no file)` after `sr peer add`.
+- Every re-read making new pools: `an unchanged peer got a new pool`.
+- A bad file at a re-read arming nothing: the set went empty in place of the last good one.
+- An unchanged wake command replaced: `replaced an unchanged wake command and its state`.
+- A removed peer's holds not written as it goes: `peer-holds.json` stayed empty.
+- The handler not asking the set: a turn after `a` was added got the 503.
+
+- Knobs: none.
+- Log: `peers file reloaded` (Info), and a reload's warnings at Warn.
+- Code: `internal/proxy/peer_set.go`, `internal/proxy/remote_pool_peers.go` (`peers`), `internal/proxy/peer_wake.go` (`setWake`, the atomic pointer), `cmd/subrouter/remote_gate.go` (`remotePeerSet`, `remotePeersFromEnv`), `cmd/subrouter/main.go`, `cmd/subrouter/sr_peer.go`
+- Tests: as above
+- Docs: `ops/OPERATING.md` (Peer with a box)
+- Related: §31 (D0, the peers file), §43 (the reload rule of `access-tokens.json`), §118, §119
