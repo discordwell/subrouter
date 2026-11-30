@@ -8,11 +8,13 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/http/httptrace"
 	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -33,7 +35,12 @@ import (
 //     A run that exits 0 clears the peer's breaker and its usage-read
 //     backoff, so held turns reach it on their next attempt.
 //
-// A peer without a wake command is untouched: no health check, no run.
+// A peer without a wake command gets the same check and no run (PATCHES
+// §129). Nothing here can start it, so a check it took and did not answer
+// finds it down: the turn goes on without it and is not held for it, and
+// turns skip it without a check for peerSkipFor. A check whose request
+// never left (a refused or failed dial) finds nothing down and is a failed
+// dial, as before.
 const (
 	// peerProbeAfterQuiet: a peer that has not answered a turn or a health
 	// check within this, or has failed since, is checked before a turn goes
@@ -45,6 +52,10 @@ const (
 	// peerProbeTimeout bounds the check, as remotePoolAdminTimeout bounds
 	// any other control read: a daemon that is up answers health at once.
 	peerProbeTimeout = 3 * time.Second
+	// peerSkipFor is how long turns skip a peer without a wake command
+	// after a check found it down, before the next turn checks it again: the
+	// breaker's cooldown, so a stopped peer costs one check per cooldown.
+	peerSkipFor = remotePoolCooldown
 	// peerWakeTimeout bounds one run. A resume measured 6-12 s and a box
 	// started from nothing about 40 s; a run still going at 5 minutes is
 	// killed, with its process group, and counts as failed.
@@ -63,17 +74,28 @@ const (
 	peerWakeOutputLineBytes = 300
 )
 
-// peerWake is one peer's wake command and the state of its runs and checks.
+// peerWake is one peer's wake command and the state of its runs.
 type peerWake struct {
 	argv []string
 	// The bounds, per peer so a test can shrink them.
-	timeout, gap, probeTimeout time.Duration
+	timeout, gap time.Duration
+
+	mu      sync.Mutex
+	running bool
+	endedAt time.Time // when the last run ended; zero before the first
+}
+
+// peerHealth is the state of one peer's health checks.
+type peerHealth struct {
+	// probeTimeout bounds a check; zero is peerProbeTimeout. A test shrinks it.
+	probeTimeout time.Duration
 
 	mu        sync.Mutex
-	running   bool
-	endedAt   time.Time  // when the last run ended; zero before the first
 	probe     *peerProbe // the health check in flight, nil when none
 	checkedAt time.Time  // when the peer last answered a health check
+	// downAt is when a check whose request reached the peer last got no
+	// answer in time, or an answer but a 200.
+	downAt time.Time
 }
 
 // peerProbe is one health check, shared by every turn that waits for it.
@@ -82,8 +104,16 @@ type peerProbe struct {
 	err  error
 }
 
+// peerSkipped is a turn's check answered without asking the peer: a peer
+// without a wake command that a check found down within peerSkipFor.
+type peerSkipped struct{ ago time.Duration }
+
+func (e peerSkipped) Error() string {
+	return fmt.Sprintf("a health check found the peer down %s ago", e.ago.Round(time.Second))
+}
+
 func newPeerWake(argv []string) *peerWake {
-	return &peerWake{argv: append([]string(nil), argv...), timeout: peerWakeTimeout, gap: peerWakeGap, probeTimeout: peerProbeTimeout}
+	return &peerWake{argv: append([]string(nil), argv...), timeout: peerWakeTimeout, gap: peerWakeGap}
 }
 
 // setWake gives the peer argv as its wake command, or none for nil. The same
@@ -104,34 +134,40 @@ func (p *RemotePool) setWake(argv []string) (changed bool) {
 	return true
 }
 
-// checkAwake returns nil when a turn may go to the peer: it has no wake
-// command, or it answered within peerProbeAfterQuiet with nothing failed
-// since, or it answers a health check now. Concurrent turns share one check,
-// which runs on its own clock, so a client that leaves ends only its own wait.
-// A check the peer answers calls back, so the turns held for a peer retry at
-// once (PATCHES §123).
-func (p *RemotePool) checkAwake(ctx context.Context, back func()) error {
-	w := p.wake.Load()
-	if w == nil || p.answeredRecently(w, time.Now()) {
+// checkAwake returns nil when a turn may go to the peer: it answered within
+// peerProbeAfterQuiet with nothing failed since, or it answers a health check
+// now. Concurrent turns share one check, which runs on its own clock, so a
+// client that leaves ends only its own wait. A check the peer answers calls
+// back, so the turns held for a peer retry at once (PATCHES §123). A peer
+// without a wake command that a check found down within peerSkipFor is
+// not asked again: the answer is peerSkipped (PATCHES §129).
+func (p *RemotePool) checkAwake(ctx context.Context, back func(peer string)) error {
+	now := time.Now()
+	if p.answeredRecently(now) {
 		return nil
 	}
-	w.mu.Lock()
-	probe := w.probe
+	h := &p.health
+	h.mu.Lock()
+	if down := h.downAt; p.wake.Load() == nil && p.downAtCheckLocked() && now.Sub(down) < peerSkipFor {
+		h.mu.Unlock()
+		return peerSkipped{ago: now.Sub(down)}
+	}
+	probe := h.probe
 	if probe == nil {
 		probe = &peerProbe{done: make(chan struct{})}
-		w.probe = probe
+		h.probe = probe
 		go func() {
-			probe.err = p.probeHealth(w)
+			probe.err = p.probeHealth()
 			if probe.err == nil && back != nil {
-				back()
+				back(p.name())
 			}
-			w.mu.Lock()
-			w.probe = nil
-			w.mu.Unlock()
+			h.mu.Lock()
+			h.probe = nil
+			h.mu.Unlock()
 			close(probe.done)
 		}()
 	}
-	w.mu.Unlock()
+	h.mu.Unlock()
 	select {
 	case <-probe.done:
 		return probe.err
@@ -142,53 +178,98 @@ func (p *RemotePool) checkAwake(ctx context.Context, back func()) error {
 
 // answeredRecently reports the peer answering a turn or a health check within
 // peerProbeAfterQuiet of now, with no counted failure after it.
-func (p *RemotePool) answeredRecently(w *peerWake, now time.Time) bool {
+func (p *RemotePool) answeredRecently(now time.Time) bool {
 	p.breaker.mu.Lock()
 	answered, failed := p.breaker.lastSuccessAt, p.breaker.lastFailureAt
 	p.breaker.mu.Unlock()
-	w.mu.Lock()
-	if w.checkedAt.After(answered) {
-		answered = w.checkedAt
+	p.health.mu.Lock()
+	if p.health.checkedAt.After(answered) {
+		answered = p.health.checkedAt
 	}
-	w.mu.Unlock()
+	p.health.mu.Unlock()
 	return !answered.IsZero() && now.Sub(answered) <= peerProbeAfterQuiet && !failed.After(answered)
+}
+
+// downAtCheck reports a peer that nothing here can start, whose last health
+// check found it down, and that has answered nothing since: a turn neither
+// waits for it nor is held for it (PATCHES §129).
+func (p *RemotePool) downAtCheck() bool {
+	p.health.mu.Lock()
+	defer p.health.mu.Unlock()
+	return p.wake.Load() == nil && p.downAtCheckLocked()
+}
+
+// downAtCheckLocked is downAtCheck's reading of the checks and the breaker, with
+// p.health.mu held and the wake command left to the caller.
+func (p *RemotePool) downAtCheckLocked() bool {
+	down := p.health.downAt
+	if down.IsZero() || !down.After(p.health.checkedAt) {
+		return false
+	}
+	p.breaker.mu.Lock()
+	defer p.breaker.mu.Unlock()
+	return down.After(p.breaker.lastSuccessAt)
 }
 
 // probeHealth asks the peer's daemon for /_subrouter/health, which needs no
 // credential, and returns nil only for its 200: an edge that answers for a
-// stopped box with an error page is not the daemon answering.
-func (p *RemotePool) probeHealth(w *peerWake) error {
-	ctx, cancel := context.WithTimeout(context.Background(), w.probeTimeout)
+// stopped box with an error page is not the daemon answering. A check whose
+// request reached the peer and got no answer in time, or another answer,
+// finds the peer down. One whose request never left (a failed lookup or
+// dial, no route, a TLS handshake) finds nothing: that can be this machine's
+// network, and the breaker's rules judge it as they judge a failed dial
+// (PATCHES §54, §58).
+func (p *RemotePool) probeHealth() error {
+	sent, err := p.askHealth()
+	now := time.Now()
+	p.health.mu.Lock()
+	defer p.health.mu.Unlock()
+	switch {
+	case err == nil:
+		p.health.checkedAt = now
+	case sent:
+		p.health.downAt = now
+	}
+	return err
+}
+
+// askHealth is one check, and whether its request was written to the peer.
+func (p *RemotePool) askHealth() (sent bool, err error) {
+	timeout := p.health.probeTimeout
+	if timeout <= 0 {
+		timeout = peerProbeTimeout
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
+	var wrote atomic.Bool
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		WroteRequest: func(info httptrace.WroteRequestInfo) { wrote.Store(info.Err == nil) },
+	})
 	target := *p.URL
 	target.Path = strings.TrimSuffix(target.Path, "/") + "/_subrouter/health"
 	target.RawQuery = ""
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
 	if err != nil {
-		return err
+		return false, err
 	}
 	resp, err := p.client.Do(req)
 	if err != nil {
-		return fmt.Errorf("health check: %w", err)
+		return wrote.Load(), fmt.Errorf("health check: %w", err)
 	}
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("health check answered %s", resp.Status)
+		return true, fmt.Errorf("health check answered %s", resp.Status)
 	}
-	now := time.Now()
-	p.breaker.noteAnswer(now)
-	w.mu.Lock()
-	w.checkedAt = now
-	w.mu.Unlock()
-	return nil
+	p.breaker.noteAnswer(time.Now())
+	return true, nil
 }
 
 // wakeOnSilence starts the peer's wake command after the peer gave no answer
 // (err), unless it has none, a run is going, the last one ended within the
 // gap, or err is this machine having no route, which no command on the peer
 // can mend. A run that exits 0 calls back (PATCHES §123).
-func (p *RemotePool) wakeOnSilence(err error, logger *slog.Logger, back func()) {
+func (p *RemotePool) wakeOnSilence(err error, logger *slog.Logger, back func(peer string)) {
 	w := p.wake.Load()
 	if w == nil || noRoute(err) {
 		return
@@ -211,7 +292,7 @@ func (p *RemotePool) wakeOnSilence(err error, logger *slog.Logger, back func()) 
 // environment: subrouter adds nothing to it, no token above all. One line
 // starts the run and one ends it, with the exit and the duration; the
 // command's output lines go between them.
-func (p *RemotePool) runWake(w *peerWake, logger *slog.Logger, back func()) {
+func (p *RemotePool) runWake(w *peerWake, logger *slog.Logger, back func(peer string)) {
 	started := time.Now()
 	logger.Warn("peer wake started", "remote", p.name(), "command", w.argv[0])
 	ctx, cancel := context.WithTimeout(context.Background(), w.timeout)
@@ -243,7 +324,7 @@ func (p *RemotePool) runWake(w *peerWake, logger *slog.Logger, back func()) {
 	logger.Log(context.Background(), level, "peer wake ended", "remote", p.name(),
 		"exit", wakeExit(ctx, cmd, err), "duration", time.Since(started).Round(time.Millisecond).String())
 	if err == nil && back != nil {
-		back()
+		back(p.name())
 	}
 }
 

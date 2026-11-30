@@ -42,7 +42,7 @@ func newRealBoxPeer(t *testing.T, box Server) *realBoxPeer {
 	p := &realBoxPeer{}
 	handler := box.Handler()
 	p.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == remotePoolUsagePath {
+		if r.URL.Path == remotePoolUsagePath || r.URL.Path == daemonHealthPath {
 			handler.ServeHTTP(w, r)
 			return
 		}

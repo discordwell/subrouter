@@ -85,6 +85,9 @@ func postClaudeTurn(t *testing.T, handler http.Handler, sessionID string) *http.
 func TestTransientRefreshServesOneTurnOnThePeerWithoutMovingTheSession(t *testing.T) {
 	peerHits := 0
 	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if answeredHealth(w, r) {
+			return
+		}
 		if r.URL.Path == remotePoolUsagePath {
 			// Not a turn: since PATCHES §31 the one-turn serve ranks the
 			// peer's accounts first, which reads its usage body. This peer
@@ -129,6 +132,9 @@ func TestTransientRefreshWithNoPeerFailsTheTurnRetryably(t *testing.T) {
 
 func TestPeerTransientFailureKeepsTheHold(t *testing.T) {
 	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if answeredHealth(w, r) {
+			return
+		}
 		w.Header().Set(remotePoolTransientHeader, "1")
 		http.Error(w, "refresh blip", http.StatusBadGateway)
 	}))
@@ -146,6 +152,9 @@ func TestPeerTransientFailureKeepsTheHold(t *testing.T) {
 
 func TestPeerDeclineStillEndsTheHold(t *testing.T) {
 	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if answeredHealth(w, r) {
+			return
+		}
 		http.Error(w, "no non-exhausted claude accounts", http.StatusServiceUnavailable)
 	}))
 	defer peer.Close()

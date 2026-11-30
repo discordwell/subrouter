@@ -16,10 +16,16 @@ import (
 	"github.com/discordwell/subrouter/selectacct"
 )
 
-// newTestRemotePool points a pool at a test server and returns both.
+// newTestRemotePool points a pool at a test server and returns both. The
+// server answers its health check as a daemon does; handler gets the rest.
 func newTestRemotePool(t *testing.T, handler http.HandlerFunc) (*httptest.Server, Server) {
 	t.Helper()
-	upstream := httptest.NewServer(handler)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if answeredHealth(w, r) {
+			return
+		}
+		handler(w, r)
+	}))
 	t.Cleanup(upstream.Close)
 	pool := NewRemotePool(upstream.URL, "", "")
 	if pool == nil {

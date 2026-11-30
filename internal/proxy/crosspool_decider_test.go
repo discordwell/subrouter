@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -73,8 +74,10 @@ type contractBox struct {
 	// pins: the box's own session -> account pins, for "continuing".
 	pins  map[string]string
 	turns []boxTurn
-	pool  *RemotePool
-	srv   *httptest.Server
+	// checks counts the health checks the box answered; they are not turns.
+	checks atomic.Int64
+	pool   *RemotePool
+	srv    *httptest.Server
 	// provider is the box's accounts' provider; empty is Claude.
 	provider accounts.Provider
 	// withholdUnstarted: a box from before PATCHES §86, which publishes no
@@ -160,6 +163,10 @@ func (b *contractBox) usageBody() []byte {
 }
 
 func (b *contractBox) serve(w http.ResponseWriter, r *http.Request) {
+	if answeredHealth(w, r) {
+		b.checks.Add(1)
+		return
+	}
 	if r.URL.Path == remotePoolUsagePath {
 		b.mu.Lock()
 		delay := b.usageDelay
@@ -1144,6 +1151,9 @@ func TestMutualPeersNeverLoop(t *testing.T) {
 		server := laptop.server
 		c := &counter{}
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if answeredHealth(w, r) {
+				return
+			}
 			if r.URL.Path != remotePoolUsagePath {
 				c.mu.Lock()
 				c.turns = append(c.turns, r.Header.Get(remotePoolHopHeader))

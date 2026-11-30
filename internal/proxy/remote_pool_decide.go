@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -147,6 +149,13 @@ func (t *remotePoolTurn) peerUsable(s Server, p *RemotePool, r *http.Request) bo
 		t.mu.Unlock()
 	}
 	return false
+}
+
+// unsentPeerNames is the peers this turn's requests never left for, sorted.
+func (t *remotePoolTurn) unsentPeerNames() []string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return slices.Sorted(maps.Keys(t.unsentPeers))
 }
 
 // unreached reports a peer this turn could not ask: its request never left
@@ -1181,34 +1190,36 @@ func (s Server) firstUsablePeer(r *http.Request, turn *remotePoolTurn) *RemotePo
 	return nil
 }
 
-// peersUnreachable reports a turn no peer could be asked about: this caller
-// may use at least one peer, no peer answered the turn or may be running it,
-// and every peer it may use either failed before the request left or was
-// skipped for its open breaker.
-func (s Server) peersUnreachable(r *http.Request, turn *remotePoolTurn) bool {
+// peersUnreachable returns the peers of a turn no peer could be asked about,
+// which a hold of it waits for (PATCHES §130), or none: this caller may use at
+// least one peer, no peer answered the turn or may be running it, and every
+// peer it may use either failed before the request left or was skipped for
+// its open breaker. A peer down at its check with nothing here to start it is
+// left out: holding the turn would wait for nothing (PATCHES §129).
+func (s Server) peersUnreachable(r *http.Request, turn *remotePoolTurn) []string {
 	if turn == nil || !s.peerForwardingAllowed(r) {
-		return false
+		return nil
 	}
 	turn.mu.Lock()
 	defer turn.mu.Unlock()
 	if turn.peerReached {
-		return false
+		return nil
 	}
 	now := time.Now()
-	allowed := false
+	var unreached []string
 	for _, p := range s.peers() {
-		if !p.allows(clientRemoteIP(r)) {
+		if !p.allows(clientRemoteIP(r)) || p.downAtCheck() {
 			continue
 		}
 		// The turn booked each peer it skipped for its breaker. One it
 		// never looked at, say a peer that may be running the request, is
 		// read as its breaker stands.
 		if !turn.unsentPeers[p.name()] && p.breaker.allow(now) {
-			return false
+			return nil
 		}
-		allowed = true
+		unreached = append(unreached, p.name())
 	}
-	return allowed
+	return unreached
 }
 
 // remotePoolStageAcrossPeers is the transport-level stage (local failover
