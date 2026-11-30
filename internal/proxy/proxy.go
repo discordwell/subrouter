@@ -9407,6 +9407,7 @@ func (s Server) proxyHandler() http.Handler {
 				// The Claude pool model, or the Codex request model.
 				sessionModel:    retryPoolModel,
 				placedAccountID: account.ID,
+				agentID:         claudeSubagentID(r),
 				started:         requestStarted,
 			}, responseAccount)
 			if credentialLease != nil && responseAccount.ID == account.ID {
