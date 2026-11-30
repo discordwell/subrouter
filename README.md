@@ -613,6 +613,16 @@ Fable pool, while its Fable meter is not behind its week (`ops/PATCHES.md`
 `SUBROUTER_EARLY_DRAIN=0` turns it off, and `SUBROUTER_EARLY_DRAIN_HOURS`
 (25 to 168) moves the 72 hours.
 
+A new session counts as live on the account it is placed on from the moment
+the daemon chooses that account, not only once its request is under way
+(`ops/PATCHES.md` §117). The daemon makes one choice at a time, each on the
+counts with every placement already made, so twenty new sessions started at
+once fill a burndown account to its allowance and the rest go to the next
+accounts in drain order. A daemon counts its own placements on a peer's
+account on top of the peer's last usage body, and the peer judges each turn
+it is sent the same way on its own counts.
+`SUBROUTER_PLACEMENT_LIVE_AT_CHOICE=0` turns this off.
+
 Each account's owner also publishes how many warm refugees the account takes,
 so a refugee goes dark before it drains the account it moved to: one per 10
 points of the week left above the owner's reserve, as the usage meter last read
