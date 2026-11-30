@@ -179,7 +179,7 @@ To see every reset an account holds, read the `resets` list on its `usage-status
 
 - The source is the `tokenomics` block, keyed `24h` and `7d`, on each own row of `/_subrouter/usage-status`, which the peer link carries. A row without it is a daemon from before §119.
 - The dollars are list prices, not the subscription's cost. A `<model>:fast` label is fast mode at twice the price. Codex models are unpriced and named as such.
-- Each daemon remembers only the threads it served, so a session that moves between daemons reads `first`, and a turn the laptop rewrote to Opus before forwarding it reads `model` on the box. Both undercount subrouter's share.
+- Each daemon remembers only the threads it served, so a warm session that moves between daemons reads `first` on the one it lands on, which undercounts subrouter's share. A turn the laptop rewrote to Opus before forwarding it reads `substitution` on the box, because the forward carries the client's model in `X-Subrouter-Client-Model`.
 - A meter's `covered` under 1 means part of the window had no readings. Its rise sums every increase, and a claimed reset or a roll takes nothing off it, so with claims it can pass 100 points.
 - Each daemon computes the block at most once a minute. Nothing ranks or routes on it.
 
