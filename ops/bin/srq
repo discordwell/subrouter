@@ -696,6 +696,24 @@ def _fable_week_spent_percent(norm):
     return round(spent * 100)
 
 
+def _fable_hold(norm):
+    """The Fable week hold (PATCHES §118) as the account's daemon publishes it.
+
+    normalized.fable_week_hold is the share of the week the account's unspent
+    Fable meter still needs, and new_session.fable_held says the account is
+    down to the line that share draws, so an Opus or Sonnet turn goes there
+    only when every account that can take it is held. The held flag is the
+    owner's call: it alone knows its reserve and the reset choices that lift
+    the line. Absent is not held, and all a daemon from before §118 can say.
+    Returns (held, percent of the week held back or None).
+    """
+    hold = norm.get("fable_week_hold") if isinstance(norm, dict) else None
+    percent = round(hold * 100) if type(hold) in (int, float) and hold > 0 else None
+    verdict = norm.get("new_session") if isinstance(norm, dict) else None
+    held = isinstance(verdict, dict) and verdict.get("fable_held") is True
+    return held, percent
+
+
 def _verdicts(norm):
     """Account-wide and Fable-pool verdicts and the reset hold, flattened for summarize()."""
     eligible, reason = new_session_verdict(norm)
@@ -705,8 +723,11 @@ def _verdicts(norm):
     fable_eligible, fable_reason = new_session_verdict(fable)
     fable_live, fable_allowed = _session_counts(fable)
     self_start_sent_at, self_start_sends = _self_start(norm)
+    fable_held, fable_week_hold = _fable_hold(norm)
     return {
         "fable_week_spent_percent": _fable_week_spent_percent(norm),
+        "fable_held": fable_held,
+        "fable_week_hold_percent": fable_week_hold,
         "new_session": eligible,
         "new_session_reason": reason,
         "new_session_evicted": _evicted(norm),
@@ -1015,6 +1036,9 @@ def _render_sections(rows, where, peer=False):
                 if fable_slots:
                     fable_reason, any_slots = f"{fable_reason} {fable_slots}", True
                 flags += f"  FABLE-REFUSED ({fable_reason})"
+            if r["fable_held"]:
+                hold = r["fable_week_hold_percent"]
+                flags += f"  FABLE-HELD ({hold}% of week)" if hold is not None else "  FABLE-HELD"
             if r["limit_reached"]:
                 flags += "  LIMIT-REACHED"
             flags += _auth_flag(r)
@@ -1049,6 +1073,16 @@ def _render_sections(rows, where, peer=False):
                          if peer else
                          "fspent = the Fable meter this daemon publishes: an Opus or Sonnet turn ranks the account at up to"
                          " 2x its weekly pace as it fills, while SUBROUTER_FABLE_SPENT_PREFERENCE is on")
+        if any(r["fable_held"] for r in sub):
+            # The held flag is the owner's verdict; a daemon ranks on it only
+            # with §118's switch on, and only for Opus and Sonnet turns.
+            extra.append("FABLE-HELD (n% of week) = the peer says the account is down to the share of its week its"
+                         " unspent Fable meter needs; an Opus or Sonnet turn goes there only when every account that can"
+                         " take it is held, here only on §118 with its switch on"
+                         if peer else
+                         "FABLE-HELD (n% of week) = down to the share of its week its unspent Fable meter needs: an Opus"
+                         " or Sonnet turn goes there only when every account that can take it is held, while"
+                         " SUBROUTER_FABLE_WEEK_HOLD is on")
         extra.extend(legend for cause, legend in EARLY_BURNDOWN_LEGENDS.items() if cause in marked)
         if show_hold:
             # A peer's 2x is the peer's word that it holds the reset. This
@@ -2285,6 +2319,35 @@ def cmd_selftest(_argv):
     check("zero, a string or a boolean is not a spent meter",
           all(summarize(claude_row(0, True, "eligible", fable_week_spent=v))["fable_week_spent_percent"] is None
               for v in (0, "0.5", True)))
+
+    print("an account held for Fable says so and by how much; an older daemon reads as before (PATCHES §118)")
+    held_row = claude_row(0, True, "eligible", fable_week_hold=0.45)
+    held_row["normalized"]["new_session"]["fable_held"] = True
+    hold_rows = [held_row, claude_row(1, True, "eligible", fable_week_hold=0.15), claude_row(2, True, "eligible")]
+    text = rendered([summarize(r) for r in hold_rows])
+    lines = [ln for ln in text.splitlines() if ln.startswith("  acct")]
+    check("the held account is flagged with its share of the week",
+          len(lines) == 3 and "new=yes  FABLE-HELD (45% of week)" in lines[0])
+    check("an account with a hold above its line, or none, is not flagged",
+          "FABLE-HELD" not in lines[1] and "FABLE-HELD" not in lines[2])
+    check("the legend explains FABLE-HELD",
+          "FABLE-HELD (n% of week) = down to the share of its week its unspent Fable meter needs: an Opus" in text
+          and "SUBROUTER_FABLE_WEEK_HOLD is on" in text)
+    remote = rendered([summarize(r) for r in hold_rows], peer=True)
+    check("peer: the flag is the peer's word, ranked on here only on §118 with its switch on",
+          "FABLE-HELD (45% of week)" in remote and "the peer says the account is down to the share" in remote
+          and "here only on §118 with its switch on" in remote)
+    check("--json carries the flag and the share, and their absence",
+          summarize(hold_rows[0])["fable_held"] is True and summarize(hold_rows[0])["fable_week_hold_percent"] == 45
+          and summarize(hold_rows[2])["fable_held"] is False and summarize(hold_rows[2])["fable_week_hold_percent"] is None)
+    check("a section with no held account prints no legend line",
+          "FABLE-HELD" not in rendered([summarize(claude_row(0, True, "eligible"))]))
+    check("a string or a boolean is no share, and only true is held",
+          all(summarize(claude_row(0, True, "eligible", fable_week_hold=v))["fable_week_hold_percent"] is None
+              for v in (0, "0.5", True))
+          and summarize(dict(held_row, normalized=dict(held_row["normalized"],
+                                                        new_session={"eligible": True, "reason": "eligible",
+                                                                     "fable_held": "yes"})))["fable_held"] is False)
 
     print("regression: codex is weekly-only -- no fake 5h column")
     s = summarize({
