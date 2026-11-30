@@ -5603,3 +5603,37 @@ On the tree before §122 these tests do not build (`PeerSet`). Each part was bro
 - Tests: as above
 - Docs: `ops/OPERATING.md` (Peer with a box)
 - Related: §31 (D0, the peers file), §43 (the reload rule of `access-tokens.json`), §118, §119
+
+## 123. A turn held for a peer retries as soon as the peer answers again
+
+What was wrong. A turn held because no peer could be reached (§58, §121), or held for the box its chat's cache is on (§67), retried on the hold's backoff, which doubles from 1 s to 30 s. A wake command that brought the box back (§119) changed nothing about that wait. Measured with the production bounds and a 10 s wake: 3 to 6 s from the run's end to the answer (§119.3). Seen live: 10 s after a 14 s wake.
+
+§123.1 What changed.
+
+1. The hold policy has one signal, closed and replaced each time a peer answers again (`HoldPolicy.peerAnswered`). Two things close it: a wake command that exits 0, after the breaker and the usage backoff are cleared, and a health check the peer answers (`checkAwake`) on any turn.
+2. Each held attempt takes the signal before it runs, so a peer that answers during the attempt still ends the wait after it. Its wait then ends at the backoff or at the signal, whichever comes first, when the attempt waits for a peer (`holdMark.waitsForAPeer`): no peer could be reached (`waitsForABox`), or the chat waits for the account its cache is on at a peer. The next attempt asks that peer at once.
+3. Every other hold keeps its backoff, such as this daemon's own upstream that cannot be dialed.
+
+§123.2 What did not change. The backoff, the deadline, the give-up rules, what a held attempt does when it runs, and a peer without a wake command, which has no health check and no run, so nothing closes the signal for it.
+
+§123.3 Residual risk.
+
+- The signal is for every peer. A turn held for peer A retries once early when peer B answers, and then waits its backoff again.
+- A health check runs only for a peer with a wake command that has been quiet for 10 s, so a peer that comes back on its own wakes its held turns only when some turn checks it.
+
+§123.4 Tests, in `internal/proxy/peer_wake_retry_test.go`, through `ops/bin/sr-local-ci`. The holds retry no sooner than 5 s after an attempt (base backoff 10 s), so a turn answered sooner was woken.
+
+- `TestAHeldTurnIsServedAsSoonAsTheWakeCommandExits`: a peer that refuses connections until its wake command creates a flag file, its last act. The turn was served 3 ms after the flag appeared. There was one hold and one run.
+- `TestAHealthCheckThePeerAnswersWakesTheTurnsHeldForIt`: a wake command that exits 1. The box comes back on its own, and a new turn's health check finds it. The turn held before it was served 1 ms after that check.
+- `TestAHoldForTheLocalUpstreamKeepsItsBackoffWhenAPeerAnswers`: a turn held because this daemon's upstream refuses every dial makes no attempt while a peer answers five times.
+
+On the tree before §123 these tests do not build (`peerAnswered`). Each part was broken in turn, and each break went red as predicted:
+
+- A run that exits 0 waking no hold: `served 4.458s after the wake command's last act`, the next backoff.
+- A health check that wakes no hold: `the held turn was not served within 1 s of the peer answering its health check`.
+- Every hold woken by a peer: `a peer answering made a hold for the local upstream retry (1 dials -> 6)`.
+
+- Knobs: none.
+- Code: `internal/proxy/hold.go` (`peerAnswerSignal`, `peerAnswered`, `waitsForAPeer`, `sleepUntilRetry`, the hold loop), `internal/proxy/peer_wake.go` (`checkAwake` and `runWake` call back), `internal/proxy/remote_pool.go` (the forward passes `s.Hold.peerAnswered`)
+- Tests: as above
+- Related: amends §119.3 (the wait after a run), §58 and §67 (the hold), §121 (a held pinned turn is a wait for a peer)
