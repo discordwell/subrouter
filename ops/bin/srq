@@ -1580,6 +1580,17 @@ def _window_words(window, now):
     return f"OPEN since {at}" if opens <= now else f"opens {at} {_in_how_long(opens, now)}"
 
 
+def _table(head, rows, right):
+    """A table's lines: its head, then one line per row of cells, each column
+    as wide as its widest cell, the columns named in `right` right-aligned."""
+    widths = [max(len(r[i]) for r in rows + [head]) for i in range(len(head))]
+
+    def fmt(cells):
+        out = [f"{c:>{w}}" if name in right else f"{c:<{w}}" for c, w, name in zip(cells, widths, head)]
+        return ("  " + "  ".join(out)).rstrip()
+    return [fmt(head)] + [fmt(r) for r in rows]
+
+
 def _render_resets(items, notes, now):
     """srq resets as text: one line per reset, then the totals per kind and date."""
     # A window column only where a daemon publishes one, so a pool of daemons
@@ -1625,15 +1636,7 @@ def _render_resets(items, notes, now):
         print(f"({RESETS_FROM_CLAIM_LEGEND})")
     if rows:
         head = ("expires", *(("window",) if windows else ()), "kind", "n", "account", "on", "week", "fable", "rolls", "")
-        right = {i for i, name in enumerate(head) if name in ("n", "week", "fable", "rolls")}
-        widths = [max(len(r[i]) for r in rows + [head]) for i in range(len(head))]
-
-        def fmt(cells):
-            out = [f"{c:>{w}}" if i in right else f"{c:<{w}}" for i, (c, w) in enumerate(zip(cells, widths))]
-            return ("  " + "  ".join(out)).rstrip()
-        print(fmt(head))
-        for r in rows:
-            print(fmt(r))
+        print("\n".join(_table(head, rows, ("n", "week", "fable", "rolls"))))
     totals = []
     for n, kind, day, expiry in reset_totals(items):
         one, many = _reset_kind_words(kind)[1:]
@@ -1645,13 +1648,19 @@ def _render_resets(items, notes, now):
     print("totals: " + ("; ".join(totals) if totals else "no saved resets"))
 
 
-def cmd_resets(argv):
-    """Every saved reset in the pool: this daemon's accounts and those of each
-    peer it reads, from its peers/usage-status (§32), so no peer credential is
-    needed here."""
-    import datetime
-    sources = [("local", _get_list("/_subrouter/usage-status"))]
-    notes = []
+def usage_sources(what, local=True, remote=True):
+    """Every daemon's usage-status rows: this daemon's, then each peer's from
+    its peers/usage-status (§32), so no peer credential is needed here.
+
+    Returns (sources, notes, unreadable): sources is [(where, rows)], notes
+    the lines to print about peers read from an old body or not at all, and
+    unreadable the peers with no rows. `what` names what an unreadable peer's
+    rows would have shown ("its resets are MISSING").
+    """
+    sources = [("local", _get_list("/_subrouter/usage-status"))] if local else []
+    notes, unreadable = [], []
+    if not remote:
+        return sources, notes, unreadable
     try:
         body = _get(PEERS_USAGE_PATH)
         peers = body.get("peers") if isinstance(body, dict) else None
@@ -1664,11 +1673,21 @@ def cmd_resets(argv):
         name = peer.get("name") or _peer_label(peer.get("url"))
         accounts = peer.get("accounts")
         if not isinstance(accounts, list):
-            notes.append(f"{REMOTE_UNREADABLE}  peer {name}: {peer.get('error') or 'no reading'}; its resets are MISSING")
+            notes.append(f"{REMOTE_UNREADABLE}  peer {name}: {peer.get('error') or 'no reading'}; its {what} are MISSING")
+            unreadable.append(f"peer {name}")
             continue
         if peer.get("reachable") is not True:
             notes.append(f"(peer {name}: the last good reading, from {peer.get('as_of')}; its latest read failed: {peer.get('error')})")
         sources.append((f"peer {name}", accounts))
+    return sources, notes, unreadable
+
+
+def cmd_resets(argv):
+    """Every saved reset in the pool: this daemon's accounts and those of each
+    peer it reads, from its peers/usage-status (§32), so no peer credential is
+    needed here."""
+    import datetime
+    sources, notes, _ = usage_sources("resets")
     items = pool_resets(sources)
     if "--json" in argv:
         print(json.dumps({"resets": items, "notes": notes,
