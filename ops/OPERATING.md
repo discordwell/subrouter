@@ -490,6 +490,8 @@ Move Claude accounts one at a time. `sr claude move` uploads the login, waits fo
 sr claude move <name> box
 ```
 
+A move cut short anywhere, killed or with its connection lost, leaves the local profile marked as moving to the box. A marked profile is neither served nor refreshed on the laptop, so the box is the only place its refresh token can rotate. Run the same `sr claude move <name> box` again to finish it: it removes the local copy when the box holds the account and can use it, and sends it again only when the box holds nothing of the name. `sr claude move <name> --cancel` takes the mark off instead, once the box holds no copy; with the box gone for good, `--cancel --force` skips that check (§117).
+
 `sr claude push <name> box` sends a profile to that server too. It copies a setup token and moves a refresh-token profile, as `sr claude move` does. With no server named, both go to the default server, else to the only configured one. With two or more and no default, they send nothing and print the command for each server (§108).
 
 To sign a box's account in again, for example when its status says `re-auth on that server with: sr claude addr <name>`, run `sr claude addr <name>` on the laptop. When exactly one configured server holds a Claude account of that name, the new login moves there as `sr claude move <name> <server>` would, and the laptop keeps no copy. A dead copy on the server counts. With two or more holders it sends nothing and prints the move to each. A server that does not answer within five seconds is named and not checked (§109).

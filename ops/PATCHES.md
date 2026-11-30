@@ -5375,3 +5375,73 @@ Changed tests. `TestAFailedOpusSubstitutionForwardsTheClientRequestToThePeer` (�
 - Tests: `internal/proxy/fable_rank_test.go`; `internal/proxy/crosspool_forced_sites_test.go` (changed, as above)
 - Docs: `ops/OPERATING.md` (A Fable turn goes where Fable is left before it becomes Opus), `ops/skills/subrouter/SKILL.md` (Explain why the router picked an account), `ops/KNOWN-ISSUES.md` (Before §116; Residual gaps §116 leaves open)
 - Related: amends §11 (its stage runs only when no account has Fable left), §52 (the order it left open), §71 (rule 4 widens §71.2 to every Fable turn while no account has Fable left) and §115 (a Fable subagent placed on its own gets Fable on a peer when the laptop's own is spent).
+
+## 117. A move cut short leaves one place that can refresh the chain
+
+What was wrong. `sr claude move` uploads a profile, checks that the server can use it, and then removes the local copy. A move cut short after the upload (killed, its connection lost, the server stopped mid-check) left the chain live in two places. Both daemons refresh a Claude login in the same minute, 60 seconds before its access token expires, so the second one presents a refresh token the first has spent. What Anthropic does with a spent refresh token is not measured; an OAuth server may end the whole chain. A rerun of the move then sent the local copy again, over a chain the server may have rotated in between, and left the server holding a dead login. A check that failed for a reason with no verdict (a sweep cut short, a 429) left the same two holders with no crash at all. The case that prompted this: a tool that moves accounts between a laptop and a rented box over an ssh tunnel, on a network that drops connections in bursts.
+
+§117.1 What changed.
+
+1. Before any credential leaves, the move marks the local profile as moving to the server: `movingTo` and `movingSince` in its `claude.json` entry. The mark is set under the profile's refresh lock, in an account transaction of its own that publishes at once, so the daemon reloads without it.
+2. A marked profile is never refreshed. `refreshProfileCredential` reads the registry under the refresh lock and refuses with `ErrProfileMoving` before it reads the credential. It is never served: `ListAccountsKeeping` skips it.
+3. What can refuse the move without a credential leaving runs before the mark: the refusal of an unpinned plaintext entry with no public path (§51), and the account-import preflight. Those refusals leave the profile as it was.
+4. When the upload or the check fails, the move reads the server's registry (`GET /_subrouter/accounts`). When it lists no Claude account of the name, nothing reached the server: the mark comes off and the profile serves here again, as a failed move always left it. When it lists one, or cannot be read, the profile stays marked, and the error says to run the move again. Every failure still says `local copy KEPT`.
+5. Run on a marked profile, the move finishes what was started. The server's registry decides, not usage-status, which can omit an account the server holds (the comment on `verifyServerHoldsAccount`):
+   - The server lists the account and its usage-status reads it usable: the copy here is removed, with no second upload, and the move says it finished an earlier one.
+   - The server lists nothing of the name: the copy here is sent, checked and removed, as in a first move.
+   - The server lists it and cannot vouch for it: nothing is sent and both copies stay. The one here cannot refresh, so they do not race.
+   - The server cannot be read: nothing changes.
+6. A marked profile moves only to the server it is marked for. A move to another server is refused and names the move to finish.
+7. `sr claude move <name> --cancel` takes the mark off, after reading the server it was moving to. It refuses while that server lists the account or cannot be read. `--force` skips the read, for a server that is gone for good.
+8. A new credential installed into a marked profile clears the mark: `ImportProfileCredential` (every import: the server route, the CLI, a tenant upload) and `RegisterProfile` (a browser login).
+9. `GET /_subrouter/accounts` lists a marked profile with `moving_to`, so a caller can see a move that did not finish.
+10. When the local credential was replaced during the move and the server's copy is deleted (§22), the mark comes off, since no other copy remains.
+
+§117.2 What did not change.
+
+- A move that finishes does what it did and prints the same line.
+- The upload, the server's import and the check that the server can use the account.
+- §17, §51, §108 and §109. An OAuth add that moves its login to a server (§109) is a move, so it marks too.
+
+§117.3 Residual risk.
+
+- Claude Code run straight on a profile (`sr claude run`) refreshes its own credential, under neither subrouter's lock nor the mark. Moving a profile in that use was unsafe before and still is.
+- A build before §117 ignores `movingTo`, and serves and refreshes a marked profile. Finish or cancel every move before rolling back.
+- A marked profile cannot be used on the machine that marked it until the move finishes or is cancelled. With the server gone for good, `--cancel --force` keeps the copy here, which is spent if the server refreshed it before it went.
+- A server that already held an account of the name before the move, and whose upload then failed after it was sent, leaves the profile marked. The server lists the name, and the move cannot tell its older copy from the upload. Run the move again once the server can use it, or remove the server's copy (`sr claude remove <name> --server <server>`) and run it again.
+- The registry check matches the name without case, as the server's import does.
+
+§117.4 Tests.
+
+`cmd/subrouter/sr_claude_move_mark_test.go` drives `sr` on a sandboxed keyed machine against the fake server of §108's tests:
+
+- `TestAMoveCutShortAfterTheUploadLeavesOneRefresherAndFinishesWhenRunAgain`: the server cannot use the account at the check. The profile stays marked, a forced refresh here is refused before the token endpoint sees it, and the profile is not listed to serve. Run again once the server can use it, the move removes the copy here with no second upload.
+- `TestARerunNeverSendsTheMarkedCopyOverTheServersRotation`: after the cut, the server rotates the chain against a fake token endpoint. The rerun sends nothing, and exactly one holder keeps a live refresh token.
+- `TestAMoveKilledBeforeTheUploadIsFinishedByTheNextRun`, `TestARerunWhileTheServerCannotVouchSendsNothing`, `TestAMoveThatLeftNothingOnTheServerLeavesTheProfileServing`, `TestAMarkedProfileIsNotSentElsewhere`, `TestCancelAMove` (server holds it, holds nothing, cannot be read, `--force`), `TestANewCredentialClearsTheMark`.
+
+`internal/agents/claude/import_keychain_test.go`, on the fake keychain seam:
+
+- `TestAMarkedProfileRefusesARefreshBeforeAskingTheProvider`: forced and expiry refreshes are refused before the token endpoint is asked; the expired profile refreshes once the mark is off.
+- `TestAnImportedProfileOnAKeychainMachineRefreshesIntoItsFile`: what a macOS daemon does with a moved account. The import leaves no keychain item, a refresh writes the rotated pair to the profile's `.credentials.json`, and the next read serves it.
+
+Each part of §117 was then taken out in turn by a script outside the repository, and the tests above, with `TestGrammarMoveKeepsTheLocalCopyOnEveryFailure` and `TestMoveNeverLosesTheChainToARefresh`, were run through `sr-local-ci ./cmd/subrouter`. Unchanged, all pass. Each part taken out turned these red:
+
+- No refresh guard, or marked profiles still listed to serve: the cut-short test and the killed-before-the-upload test.
+- No mark before the upload: the cut-short, rotation, cannot-vouch and cancel tests.
+- A rerun that always uploads: the cut-short, rotation and cannot-vouch tests.
+- A failed move that never clears the mark: `TestAMoveThatLeftNothingOnTheServerLeavesTheProfileServing`.
+- A failed move that always clears it: the cut-short, rotation, cannot-vouch and cancel tests.
+- An import that keeps the mark: `TestANewCredentialClearsTheMark`.
+- A cancel that never reads the server: `TestCancelAMove`.
+
+The tests ran under `ops/bin/sr-local-ci` on macOS (`-run 'Move|Grammar|Push|OAuthAdd|Rename|Remove|Public|Cancel|Credential|Marked|Rerun' ./cmd/subrouter`, and the two keychain tests in `./internal/agents/claude`).
+
+The four tests that failed on the first cut of this change (`TestOAuthAddKeepsTheLoginWhenTheMoveFails`, `TestGrammarMoveKeepsTheLocalCopyOnEveryFailure`, and the two unpinned-plaintext refusals of §51) held what a failed move must leave: a usable local copy when nothing was sent. Item 3 and item 4 are what made them pass again; their assertions are unchanged.
+
+Live, on 2026-11-30: a Linux daemon in a container and one on a rented x86_64 box, through an ssh tunnel, with fake credentials and then with a real login. Moves killed after the mark, after the upload, and after the removal, in both directions, and with the box stopped mid-move. Each next run finished the move with one holder, and the real login served a turn after each.
+
+- Knobs: none.
+- Code: `internal/agents/claude/store.go` (`Profile.MovingTo`, `MarkProfileMoving`, `ClearProfileMoving`, `ErrProfileMoving`, the check in `refreshProfileCredential`, `ListAccountsKeeping`, `ImportProfileCredential`, `RegisterProfile`), `cmd/subrouter/sr_claude_move.go` (`moveClaudeProfileTo`, `moveHeldClaudeProfile`, `failedMarkedMove`, `serverListsClaudeAccount`, `removeMovedProfile`, `cancelClaudeMove`, `dropReplacedServerCopy`), `cmd/subrouter/sr_claude.go` (the `move` case and its help), `internal/proxy/proxy.go` (`handleAccounts`)
+- Tests: `cmd/subrouter/sr_claude_move_mark_test.go`, `internal/agents/claude/import_keychain_test.go`
+- Docs: `ops/OPERATING.md` (Move accounts to the box), the help in `cmd/subrouter/sr.go` and `cmd/subrouter/main.go`
+- Related: amends §22 (the move) and §109 (an add's move marks too).

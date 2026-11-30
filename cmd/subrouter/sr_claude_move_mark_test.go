@@ -179,6 +179,27 @@ func TestARerunWhileTheServerCannotVouchSendsNothing(t *testing.T) {
 	m.requireMarked("work", "home")
 }
 
+// A move whose upload the server refused, and whose registry then lists
+// nothing of the name, failed whole: the mark comes off and the profile
+// serves here again, as a failed move always left it.
+func TestAMoveThatLeftNothingOnTheServerLeavesTheProfileServing(t *testing.T) {
+	m := newGrammarMachine(t, true, "home")
+	m.addOAuthProfile("work")
+	armBox(m.boxes["home"], func(b *grammarBox) { b.failImport = true })
+	_, err := m.run("sr", "claude", "move", "work", "home")
+	if err == nil || !strings.Contains(err.Error(), "home does not hold it, so it serves here again") {
+		t.Fatalf("a move whose upload was refused: %v", err)
+	}
+	m.requireMarked("work", "")
+	listed, err := agentclaude.DefaultStore().ListAccounts(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(listed) != 1 || listed[0].ID != "work" {
+		t.Fatalf("after a failed move the profile is not listed to serve: %v", listed)
+	}
+}
+
 // A marked profile moves only to the server it is marked for.
 func TestAMarkedProfileIsNotSentElsewhere(t *testing.T) {
 	m := noDefaultMachine(t, "home", "box2")

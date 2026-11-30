@@ -3108,6 +3108,8 @@ Usage:
                            When exactly one server already holds that name, it MOVES there
   %[1]s claude move <name> [<server>]
                            MOVE a Claude profile to a server: upload, verify, remove the local copy
+  %[1]s claude move <name> --cancel [--force]
+                           Keep a profile whose move did not finish here again
   %[1]s claude rename <old> <new>
                            Re-label a local Claude profile
   %[1]s claude remove <name> --server <server>

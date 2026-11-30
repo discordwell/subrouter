@@ -81,6 +81,8 @@ Usage:
   sr claude move <name> [<server>]
                         MOVE a Claude profile to a server: upload, confirm the
                         server can use it, then remove the local copy
+  sr claude move <name> --cancel [--force]
+                        Keep a profile whose move did not finish here again
   sr claude rename <old> <new>
                         Re-label a local Claude profile
   sr claude remove <name> --server <server>
