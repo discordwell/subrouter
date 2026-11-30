@@ -3,11 +3,9 @@ package proxy
 import (
 	"bufio"
 	"bytes"
-	"container/list"
 	"context"
 	"encoding/json"
 	"errors"
-	"hash/maphash"
 	"io"
 	"log/slog"
 	"net"
@@ -1064,17 +1062,13 @@ type TokenUsageRecorder struct {
 
 	// sessions remembers, under mu, the accounts that recently served each
 	// (session, model), so a turn on an account outside that set counts as
-	// a switch. sessionOrder keeps them least recently seen last, so
-	// eviction is constant time. It is process memory only: the first turn
-	// after a restart is never a switch.
-	sessionSeed  maphash.Seed
-	sessions     map[uint64]*list.Element
-	sessionOrder *list.List
+	// a switch. It is process memory only: the first turn after a restart is
+	// never a switch.
+	sessions *tokenUsageLRU[tokenUsageSessionEntry]
 }
 
 // tokenUsageSessionEntry is one (session, model)'s recent serving accounts.
 type tokenUsageSessionEntry struct {
-	hash     uint64
 	accounts [tokenUsageSessionAccounts]tokenUsageServedAccount
 	count    int
 }
@@ -1147,14 +1141,12 @@ type tokenUsageClientEntry struct {
 // path keeps usage in memory only.
 func NewTokenUsageRecorder(path string, whois TokenUsageWhoIs, options ...TokenUsageRecorderOption) *TokenUsageRecorder {
 	recorder := &TokenUsageRecorder{
-		path:         strings.TrimSpace(path),
-		now:          time.Now,
-		whois:        whois,
-		hours:        map[int64]*tokenUsageHour{},
-		clientCache:  map[string]tokenUsageClientEntry{},
-		sessionSeed:  maphash.MakeSeed(),
-		sessions:     map[uint64]*list.Element{},
-		sessionOrder: list.New(),
+		path:        strings.TrimSpace(path),
+		now:         time.Now,
+		whois:       whois,
+		hours:       map[int64]*tokenUsageHour{},
+		clientCache: map[string]tokenUsageClientEntry{},
+		sessions:    newTokenUsageLRU[tokenUsageSessionEntry](tokenUsageMaxSessions),
 	}
 	for _, option := range options {
 		option(recorder)
@@ -1276,27 +1268,13 @@ func tokenUsageSessionModelKey(sessionKey, sessionModel, rowModel string) string
 // accounts that served it within tokenUsageSwitchWindow, and this account is
 // not among them. The caller holds mu. Every step is constant time.
 func (t *TokenUsageRecorder) noteSessionAccountLocked(key, account string, now time.Time) bool {
-	if t.sessions == nil || t.sessionOrder == nil {
-		t.sessionSeed = maphash.MakeSeed()
-		t.sessions = map[uint64]*list.Element{}
-		t.sessionOrder = list.New()
-	}
-	hash := maphash.String(t.sessionSeed, key)
-	element, found := t.sessions[hash]
-	if !found {
-		for t.sessionOrder.Len() >= tokenUsageMaxSessions {
-			oldest := t.sessionOrder.Back()
-			delete(t.sessions, oldest.Value.(*tokenUsageSessionEntry).hash)
-			t.sessionOrder.Remove(oldest)
-		}
-		entry := &tokenUsageSessionEntry{hash: hash}
-		entry.accounts[0] = tokenUsageServedAccount{account: account, seen: now}
-		entry.count = 1
-		t.sessions[hash] = t.sessionOrder.PushFront(entry)
+	entry := t.sessions.get(key)
+	if entry == nil {
+		added := tokenUsageSessionEntry{count: 1}
+		added.accounts[0] = tokenUsageServedAccount{account: account, seen: now}
+		t.sessions.put(key, added)
 		return false
 	}
-	t.sessionOrder.MoveToFront(element)
-	entry := element.Value.(*tokenUsageSessionEntry)
 	warm, known, oldest := false, -1, 0
 	for index := range entry.count {
 		served := entry.accounts[index]
