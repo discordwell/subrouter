@@ -2147,6 +2147,11 @@ func (s Server) forwardToPeer(pool *RemotePool, r *http.Request, agentType, sess
 		// what keeps a conversation on one of its accounts across turns.
 		outReq.Header.Set("X-Subrouter-Session", sessionID)
 	}
+	// The model the client asked for, which a rewrite to Opus takes out of
+	// the body; the peer's token recorder reads it (PATCHES §119).
+	if model := clientModel(r); model != "" {
+		outReq.Header.Set(clientModelHeader, model)
+	}
 	outReq.Header.Set(remotePoolHopHeader, strconv.Itoa(remotePoolInboundHop(r)+1))
 	if pool.Token != "" {
 		outReq.Header.Set("Authorization", "Bearer "+pool.Token)

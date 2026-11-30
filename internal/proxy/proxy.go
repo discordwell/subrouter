@@ -8166,6 +8166,9 @@ func (s Server) proxyHandler() http.Handler {
 			s.handleHealth(w, r)
 			return
 		}
+		// The client's model, read before the session lease, the realtime
+		// call or a Fable rewrite below can change what r names (PATCHES §119).
+		r = withClientModel(r, s.MaxBodyBytes)
 		agentType := session.ExtractAgentType(r)
 		requestProvider := providerForRequest(agentType, r.URL.Path)
 		if requestProvider == accounts.ProviderCodex && strings.HasPrefix(r.URL.Path, "/v1/live/") && !codexLivePath(r.URL.Path) {
