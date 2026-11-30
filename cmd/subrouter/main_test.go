@@ -557,6 +557,8 @@ func TestDirectSRCommandNames(t *testing.T) {
 		"ls",
 		"oai",
 		"openai",
+		"peer",
+		"peers",
 		"pick",
 		"plot",
 		"qwen",

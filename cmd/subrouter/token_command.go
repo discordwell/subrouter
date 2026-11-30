@@ -183,14 +183,23 @@ func tokenSessionsDefault() string {
 // ones exist, and a revoke would report success while the leaked token still
 // works.
 func requireServeStateDir(sessionPath string) error {
-	for _, candidate := range []string{sessionPath, sessionPath + ".lock"} {
-		if _, err := os.Stat(candidate); err == nil {
-			return nil
-		}
+	if serveRanWith(sessionPath) {
+		return nil
 	}
 	return fmt.Errorf("no session store at %s: serve has never run with that --sessions, so no daemon reads "+
 		"%s. Pass the --sessions serve runs with (on the box, SUBROUTER_SESSIONS in /etc/default/subrouter)",
 		sessionPath, accesstoken.PathIn(filepath.Dir(sessionPath)))
+}
+
+// serveRanWith reports whether serve has run with this --sessions: its store
+// creates <sessions>.lock the moment it opens.
+func serveRanWith(sessionPath string) bool {
+	for _, candidate := range []string{sessionPath, sessionPath + ".lock"} {
+		if _, err := os.Stat(candidate); err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 // parseTokenExpiry reads --expires: a lifetime (90d, 36h, 90m) or an absolute
