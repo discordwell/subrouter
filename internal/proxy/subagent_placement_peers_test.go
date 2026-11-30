@@ -439,12 +439,12 @@ func TestASubagentWhoseHoldLapsedIsUnlistedAndPlacedAgain(t *testing.T) {
 
 // A fan-out of twenty Opus subagents of one Fable session, all in flight at
 // once on the box: each is a new session there, so the box's taper decides.
-// The account in its burndown window takes its published allowed_sessions
-// and refuses the next; the rest go to the next account in drain order, and
-// every turn is served. Each subagent starts once the one before it is live
-// on the box: twenty started in the same instant are all placed on the
-// burndown account, past its allowance (targeted placement re-reads the
-// verdict without a reservation), which this test does not cover.
+// The account in its burndown window takes its published allowed_sessions;
+// the rest go to the steady accounts in drain order, and every turn is
+// served. Each subagent starts once the one before it is live on the box.
+// The laptop counts its own placements on top of the box's body (PATCHES
+// §117), so it stops targeting burn at its allowance and the box refuses
+// nothing; twenty started in the same instant are live_placement_test.go's.
 func TestAFanOutOfSubagentsIsPlacedWithinTheBoxsTaper(t *testing.T) {
 	setSubagentOwnPlacementForTest(t, true)
 	now := time.Now()
@@ -513,8 +513,8 @@ func TestAFanOutOfSubagentsIsPlacedWithinTheBoxsTaper(t *testing.T) {
 	open()
 	wg.Wait()
 
-	if inFlight["burn"] != allowed || !burn.AtCap || inFlight["s1"] != fanOut-allowed {
-		t.Fatalf("in flight on the box: %v, burn %+v; want burn at its %d and the other %d on s1", inFlight, burn, allowed, fanOut-allowed)
+	if inFlight["burn"] != allowed || !burn.AtCap || !inRankOrder(inFlight) {
+		t.Fatalf("in flight on the box: %v, burn %+v; want burn at its %d and the other %d on s1, s2 and s3 in drain order", inFlight, burn, allowed, fanOut-allowed)
 	}
 	served := map[string]int{}
 	for i, got := range results {
@@ -523,8 +523,8 @@ func TestAFanOutOfSubagentsIsPlacedWithinTheBoxsTaper(t *testing.T) {
 		}
 		served[got.ServedBy]++
 	}
-	if served["burn"] != allowed || served["s1"] != fanOut-allowed {
-		t.Fatalf("served %v; want %d on burn and %d on s1", served, allowed, fanOut-allowed)
+	if served["burn"] != allowed || !inRankOrder(served) {
+		t.Fatalf("served %v; want %d on burn and the rest on s1, s2 and s3 in drain order", served, allowed)
 	}
 	refused := 0
 	for _, turn := range box.seen() {
@@ -535,7 +535,7 @@ func TestAFanOutOfSubagentsIsPlacedWithinTheBoxsTaper(t *testing.T) {
 			t.Fatalf("the box answered 503: %+v", turn)
 		}
 	}
-	if refused != 1 {
-		t.Fatalf("the box refused %d targeted turns; want 1, the first past burn's allowance", refused)
+	if refused != 0 {
+		t.Fatalf("the box refused %d targeted turns; want none", refused)
 	}
 }

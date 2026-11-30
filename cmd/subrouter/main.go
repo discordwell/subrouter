@@ -1313,6 +1313,16 @@ func serve(args []string) error {
 		slog.Info("subagent own placement disabled by SUBROUTER_SUBAGENT_OWN_PLACEMENT; every subagent turn is served on its session's account, as before PATCHES 115",
 			"reenable", "unset SUBROUTER_SUBAGENT_OWN_PLACEMENT and restart")
 	}
+	// PATCHES §117, the same way as §115.
+	placementLiveAtChoice, err := placementLiveAtChoiceEnabled()
+	if err != nil {
+		return err
+	}
+	proxy.SetPlacementLiveAtChoice(placementLiveAtChoice)
+	if !placementLiveAtChoice {
+		slog.Info("placement live at choice disabled by SUBROUTER_PLACEMENT_LIVE_AT_CHOICE; a new placement counts as live on its account only once its request is under way, as before PATCHES 117",
+			"reenable", "unset SUBROUTER_PLACEMENT_LIVE_AT_CHOICE and restart")
+	}
 	// PATCHES §91.1, the same way as §90.
 	readCodexResetExpiry, err := readCodexResetExpiryEnabled()
 	if err != nil {

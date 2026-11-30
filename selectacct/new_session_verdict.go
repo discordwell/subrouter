@@ -206,3 +206,27 @@ func (s Scheduler) NewSessionVerdict(provider account.Provider, accountID string
 	}
 	return verdict
 }
+
+// Placed is the verdict once placed more new sessions are live on the account
+// than its owner counted: the placements a decider has made there since the
+// owner's body, which the owner's next body will count (PATCHES §117). The
+// owner's own taper decides, on the higher count: an account that reaches its
+// allowance is at its cap, so it is no longer eligible and no longer ranks as
+// draining. Every other clause is the owner's and stays.
+func (v NewSessionVerdict) Placed(placed int) NewSessionVerdict {
+	if placed <= 0 {
+		return v
+	}
+	v.LiveSessions += placed
+	if v.AllowedSessions <= 0 || v.LiveSessions < v.AllowedSessions || v.AtCap {
+		return v
+	}
+	v.AtCap, v.Burndown = true, false
+	switch v.Reason {
+	case VerdictPinOnly, VerdictExhausted, VerdictHoldout, VerdictQueueClosed:
+		// Clauses that decide before the cap (NewSessionVerdict's order).
+	default:
+		v.Eligible, v.Reason = false, VerdictAtCap
+	}
+	return v
+}

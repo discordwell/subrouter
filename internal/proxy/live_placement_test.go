@@ -3,11 +3,14 @@ package proxy
 import (
 	"context"
 	"net/http"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/selectacct"
 )
 
@@ -151,6 +154,7 @@ func TestTwentyNewSessionsAtOnceTakeOnlyTheDrainingAccountsAllowance(t *testing.
 	inFlight := awaitLive(t, server, burstSize, release)
 	release()
 	served := turns.served(t)
+	t.Logf("live while in flight %v, served %v", inFlight, served)
 
 	if inFlight["burn"] != 4 || !inRankOrder(inFlight) {
 		t.Fatalf("live while in flight %v; want burn at its 4 and the other 16 on s1, s2 and s3 in drain order", inFlight)
@@ -186,6 +190,7 @@ func TestTwentyNewSessionsAtOnceThroughABoxTakeOnlyTheAllowanceUnrefused(t *test
 			refused++
 		}
 	}
+	t.Logf("live on the box while in flight %v, served %v, targeted %v, %d refused", inFlight, served, targeted, refused)
 	if inFlight["burn"] != 4 || !inRankOrder(inFlight) {
 		t.Fatalf("live on the box while in flight %v; want burn at its 4 and the other 16 on s1, s2 and s3 in drain order", inFlight)
 	}
@@ -221,7 +226,475 @@ func TestTwoDaemonsBurstingAtOneBoxGetOnlyItsAllowance(t *testing.T) {
 		}
 	}
 
+	refused := 0
+	for _, turn := range box.seen() {
+		if turn.Refused != "" {
+			refused++
+		}
+	}
+	t.Logf("live on the box while in flight %v, served %v, %d refused", inFlight, served, refused)
 	if inFlight["burn"] != 4 || served["burn"] != 4 {
 		t.Fatalf("burn live %v while in flight and served %v; want 4", inFlight, served)
+	}
+}
+
+func setPlacementLiveAtChoiceForTest(t *testing.T, on bool) {
+	t.Helper()
+	prev := PlacementLiveAtChoice()
+	SetPlacementLiveAtChoice(on)
+	t.Cleanup(func() { SetPlacementLiveAtChoice(prev) })
+}
+
+// inFlightHandler counts the requests its handler is still serving, so a
+// test can wait for a turn to end on the daemon, not only at its client.
+type inFlightHandler struct {
+	next http.Handler
+	mu   sync.Mutex
+	n    int
+}
+
+func (h *inFlightHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	h.mu.Lock()
+	h.n++
+	h.mu.Unlock()
+	defer func() {
+		h.mu.Lock()
+		h.n--
+		h.mu.Unlock()
+	}()
+	h.next.ServeHTTP(w, r)
+}
+
+func (h *inFlightHandler) await(t *testing.T, n int) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		h.mu.Lock()
+		got := h.n
+		h.mu.Unlock()
+		if got == n {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%d requests in flight on the daemon after 10 s, want %d", got, n)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// sendHeld posts the first turn of a new session to url on ctx and returns at
+// once; the turn's result arrives on the channel.
+func sendHeld(ctx context.Context, url, sessionID string) <-chan e2eResult {
+	out := make(chan e2eResult, 1)
+	go func() {
+		got, _ := e2eDoBody(ctx, url, sessionID, e2eModelTurn, nil)
+		out <- got
+	}()
+	return out
+}
+
+// lastDecisionFor is the laptop's last `remote pool decision` line for
+// sessionID.
+func lastDecisionFor(t *testing.T, laptop *e2eLaptop, sessionID string) map[string]any {
+	t.Helper()
+	var last map[string]any
+	for _, line := range laptop.decisions() {
+		if line["session"] == sessionID {
+			last = line
+		}
+	}
+	if last == nil {
+		t.Fatalf("no decision line for %s", sessionID)
+	}
+	return last
+}
+
+// A session whose placement is in flight and whose request is under way
+// counts once on its account: three such sessions on burn are 3 live there,
+// so a fourth new session still finds room on burn.
+func TestAPlacementUnderWayCountsOnceOnItsAccount(t *testing.T) {
+	server, _, upstream, _ := e2eMeasuredServer(t, burstUsage(time.Now()))
+	server.ActiveSessions.startedAt = time.Now().Add(-3 * time.Hour)
+	e2eMeasure(t, server)
+	burstCalibrate(t, server)
+	release := holdUpstream(t, upstream)
+	front := newProxyTestServer(t, server.Handler())
+
+	var held []<-chan e2eResult
+	for i := range 3 {
+		held = append(held, sendHeld(context.Background(), front.URL, "once-"+strconv.Itoa(i)))
+		// At the upstream: its request is under way.
+		awaitUpstreamHits(t, upstream, i+1, release)
+	}
+	if live := liveByAccount(server); live["burn"] != 3 {
+		release()
+		t.Fatalf("three sessions under way on burn count %v; want burn 3", live)
+	}
+	held = append(held, sendHeld(context.Background(), front.URL, "once-3"))
+	awaitUpstreamHits(t, upstream, 4, release)
+	live := liveByAccount(server)
+	release()
+	for i, turn := range held {
+		if got := <-turn; got.Status != http.StatusOK || got.ServedBy != "burn" {
+			t.Fatalf("session %d: %+v; want served on burn", i, got)
+		}
+	}
+	if live["burn"] != 4 {
+		t.Fatalf("live %v; want the fourth session on burn too", live)
+	}
+}
+
+// A decider's placement on a box account counts on top of the box's body only
+// until a body is read after it was chosen: three sessions in flight on burn,
+// then a fresh body that counts them, leave room for a fourth on burn.
+func TestAPlacementOnABoxCountsOnceAfterTheBoxCountsIt(t *testing.T) {
+	box := newE2EBox(t, burstUsage(time.Now()))
+	laptop := newE2ELaptop(t, map[string]string{}, box.newPool().WithName("box"))
+	pool := laptop.server.RemotePool
+	e2ePrime(t, pool)
+	burstCalibrate(t, box.server)
+	release := holdUpstream(t, box.upstream)
+	front := newProxyTestServer(t, laptop.server.Handler())
+
+	var held []<-chan e2eResult
+	for i := range 3 {
+		held = append(held, sendHeld(context.Background(), front.URL, "once-"+strconv.Itoa(i)))
+		// At the box's upstream: under way on the box.
+		awaitUpstreamHits(t, box.upstream, i+1, release)
+	}
+	e2eRefetch(t, pool)
+	held = append(held, sendHeld(context.Background(), front.URL, "once-3"))
+	live := awaitLive(t, box.server, 4, release)
+	release()
+	for i, turn := range held {
+		if got := <-turn; got.Status != http.StatusOK || got.ServedBy != "burn" {
+			t.Fatalf("session %d: %+v; want served on burn", i, got)
+		}
+	}
+	decision := lastDecisionFor(t, laptop, "once-3")
+	if live["burn"] != 4 || decision["target_account"] != "burn" ||
+		decision["target_live_sessions"] != float64(3) || decision["target_placed"] != float64(0) {
+		t.Fatalf("live on the box %v, the fourth session's decision %v; want it on burn, ranked on the body's 3 and none of its own", live, decision)
+	}
+}
+
+// A placement ends with its turn, before any answer: two of four sessions
+// placed on burn through a box leave while the box still holds them, and the
+// decider's next new session finds burn with room for it.
+func TestAPlacementEndsWithItsTurn(t *testing.T) {
+	box := newE2EBox(t, burstUsage(time.Now()))
+	laptop := newE2ELaptop(t, map[string]string{}, box.newPool().WithName("box"))
+	e2ePrime(t, laptop.server.RemotePool)
+	burstCalibrate(t, box.server)
+	release := holdUpstream(t, box.upstream)
+	daemon := &inFlightHandler{next: laptop.server.Handler()}
+	front := newProxyTestServer(t, daemon)
+
+	var held []<-chan e2eResult
+	var cancels []context.CancelFunc
+	for i := range 4 {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancels = append(cancels, cancel)
+		held = append(held, sendHeld(ctx, front.URL, "ends-"+strconv.Itoa(i)))
+		awaitLive(t, box.server, i+1, release)
+	}
+	if live := liveByAccount(box.server); live["burn"] != 4 {
+		release()
+		t.Fatalf("calibration: live on the box %v; want the four on burn", live)
+	}
+	cancels[0]()
+	cancels[1]()
+	daemon.await(t, 2)
+	for deadline := time.Now().Add(10 * time.Second); liveOn(box.server, "burn") != 2; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			release()
+			t.Fatalf("the box still counts %v after two of its turns left", liveByAccount(box.server))
+		}
+	}
+	next := sendHeld(context.Background(), front.URL, "ends-next")
+	awaitLive(t, box.server, 3, release)
+	release()
+	for _, turn := range append(held[2:], next) {
+		if got := <-turn; got.Status != http.StatusOK || got.ServedBy != "burn" {
+			t.Fatalf("a session left in flight: %+v; want served on burn", got)
+		}
+	}
+	decision := lastDecisionFor(t, laptop, "ends-next")
+	if decision["target_account"] != "burn" || decision["target_placed"] != float64(2) {
+		t.Fatalf("the next session's decision %v; want it on burn, counting the two placements still in flight", decision)
+	}
+}
+
+// A placement the peer refuses moves with its turn: refused on burn, which
+// the box's own sessions filled after its body, the turn is placed on s1 and
+// counts there, so the next session ranks s1 with it.
+func TestARefusedPlacementCountsWhereItsTurnGoes(t *testing.T) {
+	box := newE2EBox(t, burstUsage(time.Now()))
+	laptop := newE2ELaptop(t, map[string]string{}, box.newPool().WithName("box"))
+	e2ePrime(t, laptop.server.RemotePool)
+	burstCalibrate(t, box.server)
+	for range 4 {
+		t.Cleanup(box.live(t, "burn"))
+	}
+	release := holdUpstream(t, box.upstream)
+	front := newProxyTestServer(t, laptop.server.Handler())
+
+	first := sendHeld(context.Background(), front.URL, "refused")
+	awaitLive(t, box.server, 5, release)
+	second := sendHeld(context.Background(), front.URL, "after")
+	awaitLive(t, box.server, 6, release)
+	release()
+	for _, turn := range []<-chan e2eResult{first, second} {
+		if got := <-turn; got.Status != http.StatusOK || got.ServedBy != "s1" {
+			t.Fatalf("%+v; want served on s1", got)
+		}
+	}
+	refused := lastDecisionFor(t, laptop, "refused")
+	after := lastDecisionFor(t, laptop, "after")
+	if refused["refused_account"] != "burn" || refused["target_account"] != "s1" ||
+		after["target_account"] != "s1" || after["target_placed"] != float64(1) {
+		t.Fatalf("decisions %v then %v; want the refused turn moved to s1 and counted there by the next", refused, after)
+	}
+}
+
+// A burst leaves nothing counted when it ends: on a daemon's own accounts and
+// through a box, every account is idle again and the next new session goes to
+// burn as the first of the burst did.
+func TestABurstLeavesNothingCountedWhenItEnds(t *testing.T) {
+	server, _, upstream, _ := e2eMeasuredServer(t, burstUsage(time.Now()))
+	server.ActiveSessions.startedAt = time.Now().Add(-3 * time.Hour)
+	e2eMeasure(t, server)
+	release := holdUpstream(t, upstream)
+	local := newProxyTestServer(t, server.Handler())
+	turns := startBurst(local.URL, "local-", burstSize)
+	awaitLive(t, server, burstSize, release)
+	release()
+	turns.served(t)
+
+	box := newE2EBox(t, burstUsage(time.Now()))
+	laptop := newE2ELaptop(t, map[string]string{}, box.newPool().WithName("box"))
+	e2ePrime(t, laptop.server.RemotePool)
+	release = holdUpstream(t, box.upstream)
+	front := newProxyTestServer(t, laptop.server.Handler())
+	turns = startBurst(front.URL, "peer-", burstSize)
+	awaitLive(t, box.server, burstSize, release)
+	release()
+	turns.served(t)
+
+	for name, daemon := range map[string]Server{"local": server, "box": box.server, "laptop": laptop.server} {
+		for account, n := range liveByAccount(daemon) {
+			if n != 0 {
+				t.Fatalf("%s still counts %d live on %s after the burst", name, n, account)
+			}
+		}
+	}
+	if got := e2eTurn(t, server.Handler(), "local-next", nil); got.ServedBy != "burn" {
+		t.Fatalf("the next local session went to %+v; want burn", got)
+	}
+	if got := e2eTurn(t, laptop.server.Handler(), "peer-next", nil); got.ServedBy != "burn" {
+		t.Fatalf("the next session through the box went to %+v; want burn", got)
+	}
+	if decision := lastDecisionFor(t, laptop, "peer-next"); decision["target_placed"] != float64(0) {
+		t.Fatalf("the next session's decision %v; want no placement of the burst counted", decision)
+	}
+}
+
+// A warm session's turn is not a placement: on burn at its allowance, its
+// next turn stays on burn and counts once, through its request under way. And
+// new sessions placed one after another, each answered before the next, rank
+// as they always did: every one on burn.
+func TestAWarmTurnIsNoPlacementAndSequentialSessionsRankAsBefore(t *testing.T) {
+	server, _, upstream, _ := e2eMeasuredServer(t, burstUsage(time.Now()))
+	server.ActiveSessions.startedAt = time.Now().Add(-3 * time.Hour)
+	e2eMeasure(t, server)
+	burstCalibrate(t, server)
+	for i := range 6 {
+		if got := e2eTurn(t, server.Handler(), "seq-"+strconv.Itoa(i), nil); got.Status != http.StatusOK || got.ServedBy != "burn" {
+			t.Fatalf("sequential session %d: %+v; want burn", i, got)
+		}
+	}
+	release := holdUpstream(t, upstream)
+	front := newProxyTestServer(t, server.Handler())
+	var held []<-chan e2eResult
+	for i := range 4 {
+		held = append(held, sendHeld(context.Background(), front.URL, "full-"+strconv.Itoa(i)))
+		awaitLive(t, server, i+1, release)
+	}
+	warm := sendHeld(context.Background(), front.URL, "seq-0")
+	live := awaitLive(t, server, 5, release)
+	release()
+	if got := <-warm; got.Status != http.StatusOK || got.ServedBy != "burn" {
+		t.Fatalf("the warm session's turn: %+v; want it kept on burn", got)
+	}
+	for _, turn := range held {
+		<-turn
+	}
+	if live["burn"] != 5 {
+		t.Fatalf("live %v; want burn's four placements and the warm session once", live)
+	}
+}
+
+// Off (SUBROUTER_PLACEMENT_LIVE_AT_CHOICE=0), a burst lands as before §117:
+// on burn past its allowance, on a daemon's own accounts and through a box.
+// How far past depends on how the twenty selections interleave (twenty of
+// twenty in the measurement of §117).
+func TestPlacementLiveAtChoiceOffPlacesABurstAsBefore(t *testing.T) {
+	setPlacementLiveAtChoiceForTest(t, false)
+	server, _, upstream, _ := e2eMeasuredServer(t, burstUsage(time.Now()))
+	server.ActiveSessions.startedAt = time.Now().Add(-3 * time.Hour)
+	e2eMeasure(t, server)
+	release := holdUpstream(t, upstream)
+	local := newProxyTestServer(t, server.Handler())
+	turns := startBurst(local.URL, "local-", burstSize)
+	localLive := awaitLive(t, server, burstSize, release)
+	release()
+	turns.served(t)
+
+	box := newE2EBox(t, burstUsage(time.Now()))
+	laptop := newE2ELaptop(t, map[string]string{}, box.newPool().WithName("box"))
+	e2ePrime(t, laptop.server.RemotePool)
+	release = holdUpstream(t, box.upstream)
+	front := newProxyTestServer(t, laptop.server.Handler())
+	turns = startBurst(front.URL, "peer-", burstSize)
+	boxLive := awaitLive(t, box.server, burstSize, release)
+	release()
+	turns.served(t)
+
+	t.Logf("off, live on burn %d locally and %d on the box", localLive["burn"], boxLive["burn"])
+	if localLive["burn"] <= 4 || boxLive["burn"] <= 4 {
+		t.Fatalf("off, live on burn %d locally and %d on the box; want past its allowance of 4, as before", localLive["burn"], boxLive["burn"])
+	}
+}
+
+// A turn served on this daemon counts here, wherever its last ranking placed
+// it: refused by two box accounts, the turn's recompute names a third, the
+// refusal bound sends it to the laptop's own account, and it counts there.
+func TestAPlacementServedHereAfterThePeersRefuseCountsHere(t *testing.T) {
+	now := time.Now()
+	box := newE2EBox(t, map[string]string{
+		"p1": e2eUsage(now, 5, 3*time.Hour, 95, 10*time.Hour),
+		"p2": e2eUsage(now, 5, 3*time.Hour, 95, 11*time.Hour),
+		"p3": e2eUsage(now, 5, 3*time.Hour, 95, 12*time.Hour),
+	})
+	laptop := newE2ELaptop(t, map[string]string{"own": e2eUsage(now, 5, 3*time.Hour, 20, 100*time.Hour)}, box.newPool().WithName("box"))
+	e2ePrime(t, laptop.server.RemotePool)
+	for _, account := range []string{"p1", "p2", "p3"} {
+		if got := box.verdict(account); got.Reason != selectacct.VerdictBurndown || got.AllowedSessions != 1 {
+			t.Fatalf("calibration: %s verdict %+v; want burndown allowing 1", account, got)
+		}
+		t.Cleanup(box.live(t, account))
+	}
+	release := holdUpstream(t, laptop.upstream)
+	front := newProxyTestServer(t, laptop.server.Handler())
+
+	held := sendHeld(context.Background(), front.URL, "bounded")
+	awaitUpstreamHit(t, laptop.upstream, "own", release)
+	live := liveOn(laptop.server, "own")
+	release()
+	if got := <-held; got.Status != http.StatusOK || got.ServedBy != "own" {
+		t.Fatalf("%+v; want served on own", got)
+	}
+	reason, _ := lastDecisionFor(t, laptop, "bounded")["reason"].(string)
+	if !strings.Contains(reason, "refusal bound reached") {
+		t.Fatalf("the turn's last decision says %q; want the refusal bound", reason)
+	}
+	if live != 1 {
+		t.Fatalf("own counted %d live while it served the turn; want 1", live)
+	}
+}
+
+// A turn that fails over inside the transport counts on the account that
+// serves it: refused as spent on one, it is live on the next.
+func TestAPlacementFollowsItsTurnThroughAFailover(t *testing.T) {
+	now := time.Now()
+	server, _, upstream, _ := e2eMeasuredServer(t, map[string]string{
+		"first":  e2eUsage(now, 5, 3*time.Hour, 20, 100*time.Hour),
+		"second": e2eUsage(now, 5, 3*time.Hour, 30, 140*time.Hour),
+	})
+	server.ActiveSessions.startedAt = time.Now().Add(-3 * time.Hour)
+	e2eMeasure(t, server)
+	gate := make(chan struct{})
+	var once sync.Once
+	release := func() { once.Do(func() { close(gate) }) }
+	t.Cleanup(release)
+	upstream.setAnswer(func(account string, w http.ResponseWriter) bool {
+		if account == "first" {
+			e2eRejected(w)
+			return true
+		}
+		<-gate
+		return false
+	})
+	front := newProxyTestServer(t, server.Handler())
+	held := sendHeld(context.Background(), front.URL, "failover")
+	awaitUpstreamHit(t, upstream, "second", release)
+	if hits := upstream.accounts(); hits[0] != "first" {
+		release()
+		t.Fatalf("calibration: upstream hits %v; want first refused, then second", hits)
+	}
+	first, second := liveOn(server, "first"), liveOn(server, "second")
+	release()
+	if got := <-held; got.Status != http.StatusOK || got.ServedBy != "second" {
+		t.Fatalf("%+v; want served on second", got)
+	}
+	if first != 0 || second != 1 {
+		t.Fatalf("live first %d, second %d while second served the turn; want 0 and 1", first, second)
+	}
+}
+
+// awaitUpstreamHit waits, at most 10 s, until upstream has seen a turn on
+// account.
+func awaitUpstreamHit(t *testing.T, upstream *e2eUpstream, account string, release func()) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for !slices.Contains(upstream.accounts(), account) {
+		if time.Now().After(deadline) {
+			release()
+			t.Fatalf("no turn reached %s after 10 s: %v", account, upstream.accounts())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// A turn that chooses again is the one being placed: its own earlier
+// placement does not count against it, another turn's does, and a choice that
+// fails leaves the turn placed nowhere.
+func TestATurnChoosingAgainDoesNotCountItsOwnPlacement(t *testing.T) {
+	server, _, _, _ := e2eMeasuredServer(t, burstUsage(time.Now()))
+	e2eMeasure(t, server)
+	burn := localPlacement(accounts.Account{ID: "burn", Provider: accounts.ProviderClaude})
+	onBurn := func(map[string]int) (placedAccount, error) { return burn, nil }
+	other := server.openPlacement("claude", "other")
+	turn := server.openPlacement("claude", "turn")
+	t.Cleanup(other.end)
+	t.Cleanup(turn.end)
+	if err := other.choose(onBurn); err != nil {
+		t.Fatal(err)
+	}
+	if err := turn.choose(onBurn); err != nil {
+		t.Fatal(err)
+	}
+	var seen int
+	if err := turn.choose(func(live map[string]int) (placedAccount, error) {
+		seen = live[burn.key]
+		return placedAccount{}, errTargetIneligible
+	}); err == nil || seen != 1 {
+		t.Fatalf("choosing again read %d on burn (err %v); want 1, the other turn's placement and not its own", seen, err)
+	}
+	if live := liveOn(server, "burn"); live != 1 {
+		t.Fatalf("burn counts %d after the failed choice; want 1, the other turn alone", live)
+	}
+}
+
+// awaitUpstreamHits waits, at most 10 s, until upstream has seen n turns.
+func awaitUpstreamHits(t *testing.T, upstream *e2eUpstream, n int, release func()) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for len(upstream.accounts()) < n {
+		if time.Now().After(deadline) {
+			release()
+			t.Fatalf("%d turns reached the upstream after 10 s, want %d", len(upstream.accounts()), n)
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }
