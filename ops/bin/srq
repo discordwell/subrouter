@@ -31,6 +31,9 @@ Usage:
   srq resets  [--json]     every saved reset in the pool, soonest expiry first
   srq selftest             run the regression fixtures (no daemon needed)
   srq burn    [--json]     how fast the pool spends each weekly meter, with its trend
+  srq tokens  [--json]     each account's tokens by kind, their API list price and
+              [--window 24h|7d]  what they bought on its meters (default 24h)
+              [--local|--remote]  restrict to one side
 """
 
 from __future__ import annotations
@@ -1875,6 +1878,333 @@ def cmd_burn(argv):
     return 0
 
 
+# --- tokens: what each account spends, by kind of token (PATCHES §119) -------
+# Each daemon joins its own accounts' tokens, their API list price and its
+# meters on usage-status (`tokenomics`), so srq only sums and words them.
+
+TOKENS_WINDOWS = ("24h", "7d")
+TOKENS_USAGE = "usage: srq tokens [--window 24h|7d] [--json] [--local|--remote]"
+# A rebuild's cause as the daemon names it (§119), in its order, with whose
+# choice it was. A cause this srq does not know is listed after these.
+REBUILD_CAUSES = {"untracked": "unknown", "first": "client", "switch": "subrouter", "substitution": "subrouter",
+                  "model": "client", "expired": "client", "other": "client"}
+SUBROUTER_CAUSES = tuple(cause for cause, whose in REBUILD_CAUSES.items() if whose == "subrouter")
+# A $ per point of a meter needs the meter to have risen 5 points, read over
+# 90% of the window; below that one reading's noise is most of the figure.
+POINT_MIN_RISE, POINT_MIN_COVERED = 0.05, 0.9
+# Every model's 5-minute write costs 1.25x its input and its 1-hour write 2x
+# (§3), so a 5-minute write token costs this share of a 1-hour one.
+FIVE_MINUTE_SHARE = 1.25 / 2
+COST_KINDS = (("cache_write", "cache writes"), ("cache_read", "cache reads"), ("output", "output"),
+              ("uncached_input", "uncached input"))
+WRITE_KINDS = ("cache_write_5m", "cache_write_1h", "cache_write_unsplit")
+NO_TOKENOMICS = "no tokenomics (its daemon predates §119 or has its token recorder off)"
+TOKENS_HEAD = ("account", "turns", "read", "1h write", "5m write", "uncached", "output", "rebuilds", "API $",
+               "week", "fable", "$/1%wk")
+
+
+def _count(value):
+    """A published count or amount, else 0; a whole count stays whole for --json."""
+    return value if type(value) is int else _figure(value) or 0
+
+
+def _human(n):
+    """A token count in K, M or B, to three figures: 950, 19.4K, 3.48B."""
+    for unit, size in (("B", 1e9), ("M", 1e6), ("K", 1e3)):
+        if n >= size * 0.9995:
+            v = n / size
+            return f"{v:.2f}{unit}" if v < 9.995 else f"{v:.1f}{unit}" if v < 99.95 else f"{v:.0f}{unit}"
+    return f"{n:.0f}"
+
+
+def _usd(value):
+    if value is None:
+        return "-"
+    return f"${value:,.0f}" if value >= 100 else f"${value:.2f}"
+
+
+def _points(meter):
+    """How far a meter rose, in points of 100, ~ where its history covers under 90% of the window."""
+    rise = _figure((meter or {}).get("rise"))
+    if rise is None:
+        return "-"
+    points = rise * 100
+    text = f"{points:.1f}" if points < 9.95 else f"{points:.0f}"
+    return text + ("~" if (_figure(meter.get("covered")) or 0) < POINT_MIN_COVERED else "")
+
+
+def _per_point(usd, meter):
+    """API $ per point a meter rose, or None where nothing priced was spent, the
+    meter rose under 5 points or its history covers under 90% of the window."""
+    rise, covered = _figure((meter or {}).get("rise")), _figure((meter or {}).get("covered"))
+    if not usd or rise is None or covered is None or rise < POINT_MIN_RISE or covered < POINT_MIN_COVERED:
+        return None
+    return usd / (rise * 100)
+
+
+def _tokens_figures(block):
+    """What one account's window implies beyond what its daemon publishes.
+
+    From each priced model's own api_usd, so a :fast model's double price
+    carries through with no price table here: the model's 1-hour write price
+    is its write cost over its writes in 1-hour units. The subrouter-caused
+    rebuild writes are priced at the account's average write price, since a
+    rebuild's model is not published.
+    """
+    fable = premium = write_usd = writes = 0.0
+    for model in block.get("by_model") or []:
+        usd = model.get("api_usd")
+        if not isinstance(usd, dict):
+            continue
+        tokens = model.get("tokens") or {}
+        cost = _count(usd.get("cache_write"))
+        five, hour, unsplit = (_count(tokens.get(k)) for k in WRITE_KINDS)
+        if str(model.get("model") or "").lower().startswith("claude-fable"):
+            fable += _count(usd.get("total"))
+        in_hour_units = FIVE_MINUTE_SHARE * five + hour + unsplit
+        if in_hour_units:
+            premium += hour * cost / in_hour_units * (1 - FIVE_MINUTE_SHARE)
+        write_usd += cost
+        writes += five + hour + unsplit
+    rebuilds = block.get("rebuilds") or {}
+    caused = sum(_count((rebuilds.get(cause) or {}).get("write_tokens")) for cause in SUBROUTER_CAUSES)
+    return {"api_usd": _figure((block.get("api_usd") or {}).get("total")),
+            "fable_usd": round(fable, 2), "one_hour_premium_usd": round(premium, 2),
+            "subrouter_write_tokens": caused,
+            "subrouter_usd": round(caused * write_usd / writes, 2) if writes else 0.0}
+
+
+def _point_stats(entries, key):
+    """The pool's $ per point over the accounts that have one: median, and min
+    and max with their accounts. An account two daemons hold counts once."""
+    import statistics
+    seen, held = set(), []
+    for e in entries:
+        if e[key] is not None and (e["provider"], e["id"]) not in seen:
+            seen.add((e["provider"], e["id"]))
+            held.append(e)
+    if not held:
+        return None
+    held.sort(key=lambda e: e[key])
+    return {"accounts": len(held), "median": round(statistics.median(e[key] for e in held), 2),
+            **{end: {"usd": round(e[key], 2), "account": e["account"], "side": e["side"]}
+               for end, e in (("min", held[0]), ("max", held[-1]))}}
+
+
+def _tokens_pool(provider, entries):
+    """One provider's summary across every daemon: the sums, the cost share by
+    kind, the rebuilds by cause with the part subrouter caused, the 1-hour
+    premium and the $ per point of each meter."""
+    tokens, usd, rebuilds, unpriced, meters, sides = {}, {}, {}, set(), set(), []
+    requests = without_usage = 0
+    for e in entries:
+        block = e["tokenomics"]
+        requests += _count(block.get("requests"))
+        without_usage += _count(block.get("requests_without_usage"))
+        for k, v in (block.get("tokens") or {}).items():
+            tokens[k] = tokens.get(k, 0) + _count(v)
+        for k, v in (block.get("api_usd") or {}).items():
+            usd[k] = round(usd.get(k, 0) + _count(v), 2)
+        for cause, r in (block.get("rebuilds") or {}).items():
+            into = rebuilds.setdefault(cause, {"requests": 0, "write_tokens": 0})
+            into["requests"] += _count((r or {}).get("requests"))
+            into["write_tokens"] += _count((r or {}).get("write_tokens"))
+        unpriced.update(m for m in block.get("unpriced_models") or [] if isinstance(m, str))
+        meters.update(block.get("meters") or {})
+        if e["side"] not in sides:
+            sides.append(e["side"])
+    order = list(REBUILD_CAUSES)
+    total = usd.get("total") or 0
+    caused_usd = round(sum(e["subrouter_usd"] for e in entries), 2)
+    return {"provider": provider, "accounts": len({e["id"] for e in entries}), "sides": sides,
+            "requests": requests, "requests_without_usage": without_usage, "tokens": tokens,
+            "api_usd": usd or None,
+            "cost_share": {k: round(_count(usd.get(k)) / total, 4) for k, _ in COST_KINDS} if total else None,
+            "rebuilds": dict(sorted(rebuilds.items(),
+                                    key=lambda kv: (order.index(kv[0]) if kv[0] in order else len(order), kv[0]))),
+            "subrouter_caused": {"causes": list(SUBROUTER_CAUSES),
+                                 "write_tokens": sum(e["subrouter_write_tokens"] for e in entries),
+                                 "usd": caused_usd, "share": round(caused_usd / total, 4) if total else None},
+            "one_hour_premium_usd": round(sum(e["one_hour_premium_usd"] for e in entries), 2),
+            "meters": sorted(meters),
+            "dollars_per_week_point": _point_stats(entries, "dollars_per_week_point"),
+            "fable_dollars_per_fable_point": _point_stats(entries, "fable_dollars_per_fable_point"),
+            "unpriced_models": sorted(unpriced)}
+
+
+def tokens_report(sources, window, notes=(), unreadable=()):
+    """srq tokens' structure from [(where, usage-status rows)]: each account
+    with its window's tokenomics and what it implies, then one summary per
+    provider across every daemon."""
+    accounts = []
+    for where, rows in sources:
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            block = (row.get("tokenomics") or {}).get(window)
+            entry = {"side": where, "account": account_name(row), "id": row.get("id"), "provider": row.get("provider"),
+                     "tokenomics": block if isinstance(block, dict) else None}
+            if entry["tokenomics"] is not None:
+                entry.update(_tokens_figures(block))
+            accounts.append(entry)
+    counted = [e for e in accounts if e["tokenomics"] is not None]
+    # An account two daemons hold spends one meter: its $ per point counts
+    # what each spent on it, over the reading that covers the window best.
+    held = {}
+    for e in counted:
+        held.setdefault((e["provider"], e["id"]), []).append(e)
+    for group in held.values():
+        def best(name):
+            readings = [(e["tokenomics"].get("meters") or {}).get(name) or {} for e in group]
+            return max(readings, key=lambda m: _figure(m.get("covered")) or 0)
+        week = _per_point(sum(e["api_usd"] or 0 for e in group), best("week"))
+        fable = _per_point(sum(e["fable_usd"] for e in group), best("fable"))
+        for e in group:
+            e["dollars_per_week_point"] = None if week is None else round(week, 2)
+            e["fable_dollars_per_fable_point"] = None if fable is None else round(fable, 2)
+    return {"window": window, "accounts": accounts,
+            "pools": [_tokens_pool(p, [e for e in counted if e["provider"] == p])
+                      for p in sorted({e["provider"] for e in counted if e["provider"]})],
+            "left_out": [{"account": e["account"], "side": e["side"]} for e in accounts if e["tokenomics"] is None],
+            "unreadable": list(unreadable), "notes": list(notes)}
+
+
+def _tokens_span(entries):
+    """The window's span in this machine's time, from the earliest from to the latest to."""
+    starts = [w for w in (_instant(e["tokenomics"].get("from")) for e in entries) if w]
+    ends = [w for w in (_instant(e["tokenomics"].get("to")) for e in entries) if w]
+    if not starts or not ends:
+        return None
+    a, b = min(starts), max(ends)
+    return f"{_month_day(a)} {a.astimezone():%H:%M} to {_month_day(b)} {b.astimezone():%H:%M} local time"
+
+
+def _tokens_section(sub, where, provider, window):
+    """One provider on one daemon: a header, then one line per account, the
+    most API $ first. A column only where some account has a figure in it."""
+    have = [e for e in sub if e["tokenomics"] is not None]
+    head = f"=== {provider} @ {where} ({_burn_accounts(len(sub))}): tokens over the last {window}"
+    span = _tokens_span(have)
+    lines = [head + (f", {span}" if span else "") + ", at API list prices"]
+    rows = []
+    for e in sorted(have, key=lambda e: (e["api_usd"] is None, -(e["api_usd"] or 0),
+                                         -_count(e["tokenomics"].get("requests")), str(e["account"]))):
+        block = e["tokenomics"]
+        t = block.get("tokens") or {}
+        meters = block.get("meters") or {}
+        rebuilds = (block.get("rebuilds") or {}).values()
+        count = sum(_count((r or {}).get("requests")) for r in rebuilds)
+        written = sum(_count((r or {}).get("write_tokens")) for r in rebuilds)
+        rows.append((str(e["account"]), _human(_count(block.get("requests"))), _human(_count(t.get("cache_read"))),
+                     _human(_count(t.get("cache_write_1h"))),
+                     _human(_count(t.get("cache_write_5m"))) + ("+u" if _count(t.get("cache_write_unsplit")) else ""),
+                     _human(_count(t.get("uncached_input"))), _human(_count(t.get("output"))),
+                     f"{count:.0f}/{_human(written)}" if count else "0", _usd(e["api_usd"]),
+                     _points(meters.get("week")), _points(meters.get("fable")), _usd(e["dollars_per_week_point"])))
+    if rows:
+        keep = [i for i in range(len(TOKENS_HEAD)) if i == 0 or any(r[i] not in ("-", "0") for r in rows)]
+        lines.extend(_table(tuple(TOKENS_HEAD[i] for i in keep), [tuple(r[i] for i in keep) for r in rows],
+                            TOKENS_HEAD[1:]))
+    lines.extend(f"  {e['account']}  {NO_TOKENOMICS}" for e in sub if e["tokenomics"] is None)
+    return lines + [""]
+
+
+def _stats_words(stats, meter):
+    if stats is None:
+        return (f"no account's {meter} rose {POINT_MIN_RISE * 100:.0f} points or more with"
+                f" {POINT_MIN_COVERED:.0%} of the window read")
+    lo, hi = stats["min"], stats["max"]
+    return (f"median {_usd(stats['median'])}, min {_usd(lo['usd'])} ({lo['account']} on {lo['side']}),"
+            f" max {_usd(hi['usd'])} ({hi['account']} on {hi['side']}), over {_burn_accounts(stats['accounts'])}")
+
+
+def _tokens_pool_lines(pool, window):
+    import textwrap
+    t, usd = pool["tokens"], pool["api_usd"] or {}
+    turns = f"{_human(pool['requests'])} turns" + (
+        f" ({_human(pool['requests_without_usage'])} with no usage reported)" if pool["requests_without_usage"] else "")
+    kinds = (("read", "cache_read"), ("1h write", "cache_write_1h"), ("5m write", "cache_write_5m"),
+             ("unsplit write", "cache_write_unsplit"), ("uncached", "uncached_input"), ("output", "output"))
+    head = (f"pool {pool['provider']}, last {window}, {_burn_accounts(pool['accounts'])} on {' + '.join(pool['sides'])}: "
+            + ", ".join([turns] + [f"{words} {_human(_count(t.get(k)))}" for words, k in kinds if _count(t.get(k))])
+            + (f"; API {_usd(usd.get('total'))}" if usd else "; nothing priced"))
+    lines = textwrap.wrap(head, 120, subsequent_indent="  ")
+
+    def item(label, text):
+        lines.extend(textwrap.wrap(text, 120, initial_indent=f"  {label:<21} ", subsequent_indent=" " * 24))
+    if pool["cost_share"]:
+        item("cost share of API $", ", ".join(f"{words} {_share(pool['cost_share'][k])}" for k, words in COST_KINDS))
+    caused = pool["subrouter_caused"]
+    if pool["rebuilds"]:
+        text = ", ".join(f"{cause} {r['requests']:.0f}/{_human(r['write_tokens'])}" for cause, r in pool["rebuilds"].items())
+        text += f"; caused by subrouter ({' + '.join(caused['causes'])}): {_human(caused['write_tokens'])} write tokens"
+        if usd:
+            text += f", {_usd(caused['usd'])}, {caused['share'] * 100:.1f}% of API $"
+        item("rebuilds", text)
+    if usd:
+        item("1-hour premium", f"{_usd(pool['one_hour_premium_usd'])}: what the 1h writes cost above the same tokens"
+                               " at the 5-minute rate")
+        if "week" in pool["meters"]:
+            item("$ per 1% of week", _stats_words(pool["dollars_per_week_point"], "week"))
+        if "fable" in pool["meters"]:
+            item("Fable $ per 1% Fable", _stats_words(pool["fable_dollars_per_fable_point"], "Fable meter"))
+    if pool["unpriced_models"]:
+        item("unpriced", f"{', '.join(pool['unpriced_models'])}: their tokens are counted above, their cost is not")
+    return lines + [""]
+
+
+def render_tokens(report):
+    """srq tokens' text for its structure."""
+    import textwrap
+    window = report["window"]
+    lines = list(report["notes"])
+    if report["notes"]:
+        lines.append("")
+    sides = list(dict.fromkeys(e["side"] for e in report["accounts"]))
+    for where in sides:
+        here = [e for e in report["accounts"] if e["side"] == where]
+        for provider in sorted({e["provider"] for e in here if e["provider"]}):
+            lines.extend(_tokens_section([e for e in here if e["provider"] == provider], where, provider, window))
+    if not report["pools"]:
+        lines.append(f"no account has tokenomics for the last {window}: every daemon read predates §119 or has its"
+                     " token recorder off")
+        return "\n".join(lines) + "\n"
+    lines.extend(textwrap.wrap(
+        "(turns = requests; read = cache reads; 1h, 5m write = cache writes kept 1 hour or 5 minutes, +u = it also wrote"
+        " tokens its responses did not split, priced at the 1h rate; uncached = input neither read from nor written to"
+        " the cache; rebuilds = turns that wrote more to the cache than they read, count/their write tokens; API $ = the"
+        " same tokens at API list prices; week, fable = how far each meter rose, in points, ~ = its history covers under"
+        f" {POINT_MIN_COVERED:.0%} of the window; $/1%wk = API $ per point of the week where it rose"
+        f" {POINT_MIN_RISE * 100:.0f} points or more over {POINT_MIN_COVERED:.0%} of the window)",
+        120, subsequent_indent=" "))
+    lines.append("")
+    for pool in report["pools"]:
+        lines.extend(_tokens_pool_lines(pool, window))
+    left_out = [f"{e['account']} on {e['side']} (no tokenomics)" for e in report["left_out"]]
+    left_out += [f"{where} (unreadable)" for where in report["unreadable"]]
+    if left_out:
+        lines.extend(textwrap.wrap("left out: " + "; ".join(left_out), 120, subsequent_indent="  "))
+    return "\n".join(lines) + "\n"
+
+
+def cmd_tokens(argv):
+    window = "24h"
+    for i, arg in enumerate(argv):
+        if arg == "--window":
+            window = argv[i + 1] if i + 1 < len(argv) else ""
+        elif arg.startswith("--window="):
+            window = arg.split("=", 1)[1]
+    if window not in TOKENS_WINDOWS:
+        raise SrqError(TOKENS_USAGE)
+    sources, notes, unreadable = usage_sources("tokens", local="--remote" not in argv, remote="--local" not in argv)
+    report = tokens_report(sources, window, notes, unreadable)
+    if "--json" in argv:
+        print(json.dumps(report, indent=2))
+    else:
+        sys.stdout.write(render_tokens(report))
+    return 0
+
+
 def cmd_selftest(_argv):
     """Fixtures for the two bugs that motivated this tool."""
     failures = []
@@ -3263,6 +3593,176 @@ def cmd_selftest(_argv):
     finally:
         globals().update(saved)
 
+    print("srq tokens: each account's tokens by kind, their API price and what they bought on its meters (PATCHES §119)")
+    # The owner could not see per account how many tokens of each kind it
+    # spends, what that costs at API prices, or what it buys on the meter.
+    # Fixture prices are §3's per million: input, 5m write, 1h write, read, output.
+    list_prices = {"claude-fable-5-2": (8, 10, 16, 0.20, 40), "claude-opus-5-5": (4, 5, 8, 0.20, 20)}
+    day_from, week_from, now_to = "2026-11-28T05:00:00Z", "2026-11-22T05:00:00Z", "2026-11-29T05:34:42Z"
+
+    def model(name, requests, uncached=0, read=0, five=0, hour=0, unsplit=0, output=0):
+        """One by_model entry as a §119 daemon publishes it, tokens in millions."""
+        amounts = {"uncached_input": uncached, "cache_read": read, "cache_write_5m": five, "cache_write_1h": hour,
+                   "cache_write_unsplit": unsplit, "output": output, "reasoning_output": 0}
+        entry = {"model": name, "requests": requests, "tokens": {k: round(v * 1e6) for k, v in amounts.items()}}
+        base, _, speed = name.partition(":")
+        if base in list_prices:
+            p = [x * (2 if speed == "fast" else 1) for x in list_prices[base]]
+            usd = {"uncached_input": uncached * p[0], "cache_read": read * p[3],
+                   "cache_write": five * p[1] + (hour + unsplit) * p[2], "output": output * p[4]}
+            entry["api_usd"] = {k: round(v, 2) for k, v in dict(usd, total=sum(usd.values())).items()}
+        return entry
+
+    def tokenomics(by_model, rebuilds=(), week=None, fable=None):
+        """Both windows of one account as a §119 daemon publishes them: its sums
+        over its models. The 7d window counts five times the turns."""
+        block = {"from": day_from, "to": now_to, "requests": sum(m["requests"] for m in by_model),
+                 "requests_without_usage": 0,
+                 "tokens": {k: sum(m["tokens"][k] for m in by_model) for k in by_model[0]["tokens"]},
+                 "rebuilds": {cause: {"requests": n, "write_tokens": round(w * 1e6)} for cause, n, w in rebuilds},
+                 "by_model": by_model,
+                 "meters": {name: {"rise": m[0], "covered": m[1]} for name, m in (("week", week), ("fable", fable)) if m}}
+        priced = [m["api_usd"] for m in by_model if "api_usd" in m]
+        if priced:
+            block["api_usd"] = {k: round(sum(u[k] for u in priced), 2) for k in priced[0]}
+        if any("api_usd" not in m for m in by_model):
+            block["unpriced_models"] = [m["model"] for m in by_model if "api_usd" not in m]
+        return {"24h": block, "7d": dict(block, requests=block["requests"] * 5, **{"from": week_from})}
+
+    def account(name, provider="claude", label=None, **window):
+        row = {"id": name, "provider": provider, **({"label": label} if label else {})}
+        return dict(row, tokenomics=tokenomics(**window)) if window else row
+
+    local_rows = [
+        account("acct-a", by_model=[model("claude-fable-5-2", 1000, uncached=1, read=1000, five=2, hour=50, output=2),
+                                    model("claude-opus-5-5:fast", 200, uncached=0.5, read=100, hour=5, unsplit=1, output=1)],
+                rebuilds=[("first", 10, 8), ("switch", 2, 3), ("substitution", 1, 1), ("other", 4, 2)],
+                week=(0.40, 0.95), fable=(0.50, 0.95)),
+        account("acct-b"),
+        account("acct-c", "codex", by_model=[model("gpt-6.2-sol", 500, uncached=10, read=40, output=1)], week=(0.20, 1.0))]
+    box_rows = [
+        account("acct-g", by_model=[model("claude-opus-5-5", 100, uncached=0.5, read=50, hour=2, output=0.5)],
+                week=(0.049, 1.0)),
+        account("acct-f", label="acct-f@example.com",
+                by_model=[model("claude-opus-5-5", 400, uncached=1, read=300, hour=12, output=2)],
+                week=(0.10, 0.95), fable=(0.0, 0.95)),
+        account("acct-d", by_model=[model("claude-opus-5-5", 800, uncached=2, read=500, five=4, hour=20, output=4)],
+                rebuilds=[("first", 5, 2), ("switch", 1, 0.5), ("expired", 3, 1)], week=(0.05, 0.9), fable=(0.0, 1.0)),
+        account("acct-e", by_model=[model("claude-fable-5-2", 300, uncached=0.25, read=200, hour=10, output=0.5)],
+                week=(0.10, 0.85), fable=(0.20, 0.95))]
+    token_peers = {"peers": [
+        {"name": "box", "url": "https://box:31416", "reachable": True, "as_of": now_to, "error": "", "accounts": box_rows},
+        {"name": "dead", "url": "https://dead:31416", "reachable": False, "as_of": "", "error": "dial tcp: i/o timeout",
+         "accounts": None}]}
+    reads = []
+
+    def tokens_output(usage, peers, *argv):
+        def fake_get(path):
+            reads.append(path)
+            if path == PEERS_USAGE_PATH:
+                return peers
+            if path == "/_subrouter/usage-status":
+                return usage
+            raise SrqError(f"unexpected read of {path}")
+        saved = globals()["_get"]
+        globals()["_get"] = fake_get
+        out = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out):
+                cmd_tokens(list(argv))
+        finally:
+            globals()["_get"] = saved
+        return out.getvalue()
+
+    def cells(text, name):
+        return next((ln.split() for ln in text.splitlines() if ln.startswith(f"  {name} ")), [])
+
+    def span(start):
+        a, b = _instant(start), _instant(now_to)
+        return f"{_month_day(a)} {a.astimezone():%H:%M} to {_month_day(b)} {b.astimezone():%H:%M} local time"
+
+    text = tokens_output(local_rows, token_peers)
+    lines = text.splitlines()
+    check("srq tokens: a header per provider and side, with the window's span in local time and the price basis",
+          f"=== claude @ local (2 accounts): tokens over the last 24h, {span(day_from)}, at API list prices" in lines
+          and f"=== claude @ peer box (4 accounts): tokens over the last 24h, {span(day_from)}, at API list prices" in lines
+          and any(ln.startswith("=== codex @ local (1 account)") for ln in lines))
+    check("srq tokens: an account's turns, read, 1h and 5m write (+u for unsplit), uncached, output, rebuilds, API $,"
+          " week and Fable rise in points and $ per 1% of week",
+          cells(text, "acct-a") == ["acct-a", "1.20K", "1.10B", "55.0M", "2.00M+u", "1.50M", "3.00M", "17/14.0M",
+                                    "$1,288", "40", "50", "$32.20"])
+    check("srq tokens: a row with no tokenomics says its daemon predates §119",
+          f"  acct-b  {NO_TOKENOMICS}" in lines)
+    box_order = [ln.split()[0] for ln in lines[lines.index(next(ln for ln in lines if "@ peer box" in ln)) + 2:]
+                 if ln.startswith("  acct")]
+    check("srq tokens: a side's accounts by API $, most first", box_order == ["acct-d", "acct-e", "acct-f@example.com", "acct-g"])
+    check("srq tokens: $ per 1% of week where the week rose 5 points over 90% of the window, the bounds counted",
+          cells(text, "acct-d")[-3:] == ["5.0", "0.0", "$73.60"] and cells(text, "acct-f@example.com")[-1] == "$20.00")
+    check("srq tokens: no $ per 1% under 90% read (marked ~) or under 5 points",
+          cells(text, "acct-e")[-3:] == ["10~", "20", "-"] and cells(text, "acct-g")[-3:] == ["4.9", "-", "-"])
+    codex_head = lines[lines.index(next(ln for ln in lines if ln.startswith("=== codex @ local"))) + 1]
+    check("srq tokens: a column only where some account has a figure: a Codex section has no writes, rebuilds or $",
+          codex_head.split() == ["account", "turns", "read", "uncached", "output", "week"]
+          and cells(text, "acct-c") == ["acct-c", "500", "40.0M", "10.0M", "1.00M", "20"])
+    check("srq tokens: the pool's totals across every side, at API list prices",
+          "pool claude, last 24h, 5 accounts on local + peer box: 2.80K turns, read 2.15B, 1h write 99.0M, 5m write 6.00M,"
+          " unsplit write 1.00M, uncached 5.25M, output 10.0M; API $2,116" in " ".join(ln.strip() for ln in lines))
+    check("srq tokens: the cost share by kind, as a share of API $",
+          "  cost share of API $   cache writes 65%, cache reads 21%, output 13%, uncached input 1%" in lines)
+    check("srq tokens: rebuilds by cause, and the subrouter-caused part in write tokens, $ at the write price and share",
+          "first 15/10.0M, switch 3/3.50M, substitution 1/1.00M, expired 3/1.00M, other 4/2.00M; caused by subrouter"
+          " (switch + substitution): 4.50M write tokens, $66.92, 3.2% of API $" in " ".join(ln.strip() for ln in lines))
+    check("srq tokens: the 1-hour premium counts a :fast model at its double price",
+          any(ln.startswith("  1-hour premium        $492: ") for ln in lines))
+    check("srq tokens: the pool's $ per 1% of week, median, min and max with their accounts",
+          "  $ per 1% of week      median $32.20, min $20.00 (acct-f@example.com on peer box), max $73.60 (acct-d on"
+          " peer box), over 3 accounts" in "\n".join(lines).replace("\n" + " " * 24, " "))
+    check("srq tokens: Fable $ per 1% of the Fable meter from the Fable models' cost alone, same bounds",
+          "  Fable $ per 1% Fable  median $16.63, min $11.10 (acct-e on peer box), max $22.16 (acct-a on local), over 2"
+          " accounts" in "\n".join(lines).replace("\n" + " " * 24, " "))
+    check("srq tokens: unpriced models, the accounts left out and an unreadable peer are named",
+          "  unpriced              gpt-6.2-sol: their tokens are counted above, their cost is not" in lines
+          and lines[-1] == "left out: acct-b on local (no tokenomics); peer dead (unreadable)"
+          and f"{REMOTE_UNREADABLE}  peer dead: dial tcp: i/o timeout; its tokens are MISSING" in lines)
+    check("srq tokens: every line fits 120 columns", max(map(len, lines)) <= 120)
+    as_json = json.loads(tokens_output(local_rows, token_peers, "--json"))
+    claude_pool = next(p for p in as_json["pools"] if p["provider"] == "claude")
+    first = as_json["accounts"][0]
+    check("srq tokens --json: each account with its side, provider and the window's tokenomics as published",
+          (first["side"], first["account"], first["provider"]) == ("local", "acct-a", "claude")
+          and first["tokenomics"] == local_rows[0]["tokenomics"]["24h"] and as_json["accounts"][1]["tokenomics"] is None)
+    check("srq tokens --json: the pool summary as computed",
+          claude_pool["subrouter_caused"] == {"causes": ["switch", "substitution"], "write_tokens": 4500000,
+                                              "usd": 66.92, "share": 0.0316}
+          and claude_pool["one_hour_premium_usd"] == 492.0 and claude_pool["dollars_per_week_point"]["median"] == 32.2
+          and as_json["left_out"] == [{"account": "acct-b", "side": "local"}] and as_json["unreadable"] == ["peer dead"])
+    fast_fable = tokens_report([("local", [account("acct-h", by_model=[model("claude-fable-5-2:fast", 10, read=10, output=1)],
+                                                   fable=(0.10, 1.0))])], "24h")
+    check("srq tokens: a :fast Fable model's cost counts on the Fable meter",
+          fast_fable["accounts"][0]["fable_dollars_per_fable_point"] == 8.4)
+    shared = [account("acct-s", by_model=[model("claude-opus-5-5", 100, read=500)], week=(0.10, 0.95)),
+              account("acct-s", by_model=[model("claude-opus-5-5", 100, read=500)], week=(0.10, 1.0))]
+    both = tokens_report([("local", shared[:1]), ("peer box", shared[1:])], "24h")
+    check("srq tokens: an account two daemons hold spends one week: its $ per 1% counts both, once in the pool",
+          [e["dollars_per_week_point"] for e in both["accounts"]] == [20.0, 20.0]
+          and both["pools"][0]["dollars_per_week_point"]["accounts"] == 1 and both["pools"][0]["accounts"] == 1)
+    week_text = tokens_output(local_rows, token_peers, "--window", "7d")
+    check("srq tokens --window 7d: the 7d window, its own span",
+          cells(week_text, "acct-a")[1] == "6.00K" and f"tokens over the last 7d, {span(week_from)}," in week_text)
+    check("srq tokens: an unknown window is refused", raises(lambda: cmd_tokens(["--window", "1h"])))
+    del reads[:]
+    local_only = tokens_output(local_rows, token_peers, "--local")
+    check("srq tokens --local reads and shows this daemon alone", PEERS_USAGE_PATH not in reads
+          and "peer box" not in local_only and "UNREADABLE" not in local_only and "@ local" in local_only)
+    del reads[:]
+    remote_only = tokens_output(local_rows, token_peers, "--remote")
+    check("srq tokens --remote reads and shows the peers alone",
+          "/_subrouter/usage-status" not in reads and "@ local" not in remote_only and "@ peer box" in remote_only)
+    old_daemons = tokens_output([account("acct-a"), account("acct-c", "codex")], {"peers": []}).splitlines()
+    check("srq tokens: daemons from before §119 read as no tokenomics, not as zero",
+          f"  acct-a  {NO_TOKENOMICS}" in old_daemons and old_daemons[-1].startswith("no account has tokenomics")
+          and not any(ln.startswith("pool ") for ln in old_daemons))
+
     print()
     if failures:
         print(f"FAILED: {len(failures)}")
@@ -3272,7 +3772,7 @@ def cmd_selftest(_argv):
 
 
 COMMANDS = {"serving": cmd_serving, "pool": cmd_pool, "dir": cmd_dir,
-            "selftest": cmd_selftest, "resets": cmd_resets, "burn": cmd_burn}
+            "selftest": cmd_selftest, "resets": cmd_resets, "burn": cmd_burn, "tokens": cmd_tokens}
 
 
 def main(argv):
