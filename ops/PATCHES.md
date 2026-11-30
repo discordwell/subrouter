@@ -5774,6 +5774,12 @@ On the tree before §124 the new store tests do not build (`claudeCodeLockWait`,
 
 Through `ops/bin/sr-local-ci` on macOS, `./internal/agents/claude` passed whole (255 top-level tests) and so did `./internal/proxy` (2,470, one skipped). `./cmd/subrouter` failed only what fails on the base: `TestGoCacheTrimsAtOnceAllSucceed`, `TestPlotSaysWhyTheRemoteKeyWasRefused`, `TestSupervisorRecreatesDeletedClaudeSocket`, and the sandbox's refusal of `/usr/bin/security` in `TestClaudeAddWarnsWhenTokenBillsAnotherProfilesOrganization` and `TestClaudeReAddDoesNotCompareAgainstItsOwnProfile`, run on the base to confirm.
 
+§124.5 Run live, 2026-11-30, on a Linux server whose daemon served one Claude profile while `claude remote-control` 2.1.332 ran with `CLAUDE_CONFIG_DIR` set to that profile's directory:
+
+- The daemon's forced refresh (`POST /_subrouter/account-status`) rotated the chain while Remote Control was connected. Remote Control stayed connected: its heartbeats and work polls kept answering 200. They authenticate with the environment's secret and the session's token, not the login. Started again, it registered on the rotated login and started its session's Claude Code child.
+- A running Remote Control did not read the store again when the file changed: strace of it and its children showed no access to the profile's files for 3 minutes after the expiry in the file was set inside its 5-minute margin. It reads the login when it starts, and on a 401.
+- Started again with the login inside its margin, Claude Code refreshed it under its locks, in this order, in 0.55 s: `mkdir .oauth_refresh.lock`, `mkdir <dir>.lock`, `mkdir .storage-write.lock`, write and rename `.credentials.json`, then the three removed. The daemon's next turn answered 200 on the rotated token, and the daemon refreshed nothing.
+
 - Knobs: none.
 - Log: `Claude Code's lock was stale; took it over`, `Claude Code's store lock not taken; writing the rotation without it`, `Claude profile's login has no tokens: Claude Code clears a login whose refresh token the provider refused; it needs a new login` (all Warn, with the lock path or the profile).
 - Code: `internal/agents/claude/claude_code_lock.go`, `internal/agents/claude/store.go` (`refreshProfileCredential`, `HoldProfileRefresh`, `writeRefreshedCredentialIfUnchanged`, `noAccessTokenError`, `ListAccountsKeeping`), `internal/proxy/proxy.go` (`markAccountExhaustedCredentialForAccount`, `adoptReplacedClaudeCredential`)
