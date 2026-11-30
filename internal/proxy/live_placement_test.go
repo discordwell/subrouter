@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -696,5 +697,71 @@ func awaitUpstreamHits(t *testing.T, upstream *e2eUpstream, n int, release func(
 			t.Fatalf("%d turns reached the upstream after 10 s, want %d", len(upstream.accounts()), n)
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// Twenty new Fable sessions at once on a daemon whose accounts have all spent
+// their Fable meter: each turn is substituted to Opus (§11) and selected a
+// second time, and that second selection is a choice too, so burn takes its
+// allowance and no more. Without the turn's placement on the Opus selection
+// every substituted turn reads burn under its allowance.
+func TestTwentyFableSessionsAtOnceSubstitutedToOpusTakeOnlyTheAllowance(t *testing.T) {
+	now := time.Now()
+	fableSpent := func(weeklyUsed float64, weeklyReset time.Duration) string {
+		return claudeUsageJSON(now, 5, 3*time.Hour, weeklyUsed, weeklyReset, claudeFableBucket(now, 100, weeklyReset))
+	}
+	server, _, upstream, _ := e2eMeasuredServer(t, map[string]string{
+		"burn": fableSpent(70, 12*time.Hour),
+		"s1":   fableSpent(20, 100*time.Hour),
+		"s2":   fableSpent(30, 140*time.Hour),
+		"s3":   fableSpent(40, 160*time.Hour),
+	})
+	server.ActiveSessions.startedAt = time.Now().Add(-3 * time.Hour)
+	e2eMeasure(t, server)
+	burstCalibrate(t, server)
+	release := holdUpstream(t, upstream)
+	front := newProxyTestServer(t, server.Handler())
+
+	fableTurn := strings.Replace(e2eModelTurn, "claude-opus-4-8", subagentFable, 1)
+	b := &burst{results: make([]e2eResult, burstSize), errs: make([]error, burstSize)}
+	start := make(chan struct{})
+	for i := range burstSize {
+		b.wg.Add(1)
+		go func() {
+			defer b.wg.Done()
+			<-start
+			b.results[i], b.errs[i] = e2eDoBody(context.Background(), front.URL, "fable-burst-"+strconv.Itoa(i), fableTurn, nil)
+		}()
+	}
+	close(start)
+	// A turn's placement moves from its Fable selection to its Opus one, and
+	// an account's admission queue keeps some turns from the upstream, so
+	// this waits until all twenty are live and the counts have stopped moving.
+	var inFlight map[string]int
+	settled, deadline := time.Now(), time.Now().Add(10*time.Second)
+	for {
+		live := liveByAccount(server)
+		if !maps.Equal(live, inFlight) {
+			inFlight, settled = live, time.Now()
+		}
+		total := 0
+		for _, count := range live {
+			total += count
+		}
+		if total == burstSize && time.Since(settled) > 500*time.Millisecond || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	release()
+	served := b.served(t)
+	t.Logf("live once settled %v, served %v", inFlight, served)
+
+	if inFlight["burn"] != 4 {
+		t.Fatalf("live while in flight %v; want burn at its 4", inFlight)
+	}
+
+	if served["burn"] != 4 || !inRankOrder(served) {
+		t.Fatalf("served %v; want burn at its 4 and the other 16 on s1, s2 and s3 in drain order", served)
 	}
 }
