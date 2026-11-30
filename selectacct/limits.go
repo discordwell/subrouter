@@ -76,7 +76,7 @@ func claudeFableWeekHold(windows []LimitWindow, now time.Time) float64 {
 		read = true
 		used = max(used, clampPercent(window.UsedPercent)/100)
 	}
-	if !read || used >= 1 {
+	if !read {
 		return 0
 	}
 	return (1 - used) * claudeFableSliceOfWeekly
