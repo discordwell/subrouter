@@ -180,7 +180,7 @@ type Score struct {
 	// is for a meter the request spends (Scheduler.loads).
 	loading bool
 	// fableHoldBinds is set by the scheduler that reads the score: it ranks
-	// an Opus or Sonnet turn with §118's switch on (Scheduler.holdsForFable),
+	// an Opus or Sonnet turn with §118's switch on (Scheduler.HoldsForFable),
 	// so the account's Fable line binds (heldForFable).
 	fableHoldBinds bool
 
@@ -1197,7 +1197,7 @@ func (s Scheduler) measuredScore(provider account.Provider, accountID string) Sc
 	if !ok {
 		score = Score{AccountID: accountID, Provider: provider, Headroom: 1, ShortHeadroom: 1}
 	}
-	score.fableHoldBinds = s.holdsForFable()
+	score.fableHoldBinds = s.HoldsForFable()
 	if ok && score.Remote {
 		// A peer's account, merged into this daemon's ranking (PATCHES §31).
 		// Its session counts, live concurrency and holdout are the OWNING

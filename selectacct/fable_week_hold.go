@@ -66,10 +66,10 @@ func (s Score) heldForFable(now time.Time) bool {
 	return s.fableHoldBinds && s.fableHeld(now)
 }
 
-// holdsForFable reports whether this scheduler ranks a turn the Fable line
+// HoldsForFable reports whether this scheduler ranks a turn the Fable line
 // binds: an Opus or Sonnet turn (nonFableClaudeTurn; Haiku, Fable and every
 // unscoped view are left alone) with §118's switch on.
-func (s Scheduler) holdsForFable() bool {
+func (s Scheduler) HoldsForFable() bool {
 	return s.nonFableClaudeTurn && !s.fableHoldIgnored && FableWeekHoldOn()
 }
 
@@ -88,7 +88,7 @@ func (s Scheduler) FableHeld(provider account.Provider, accountID string) bool {
 // false when the hold changed nothing, and on every scheduler it does not
 // bind on.
 func (s Scheduler) FableHoldKeptOff(candidates []account.Account) (keptOff account.Account, ok bool) {
-	if !s.holdsForFable() {
+	if !s.HoldsForFable() {
 		return account.Account{}, false
 	}
 	now := time.Now()
