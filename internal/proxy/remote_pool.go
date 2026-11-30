@@ -239,6 +239,9 @@ type RemotePool struct {
 	// ends the holds on it (localEgressObserver, PATCHES §54).
 	egress  localEgress
 	tailnet *peerTailnet
+	// wake is the peer's wake command and its runs (PATCHES §119); nil for a
+	// peer the wake file names no command for.
+	wake *peerWake
 }
 
 // remotePoolRoutedTargets is the peer half of the live debit (PATCHES §31, R3
@@ -1230,6 +1233,10 @@ type remotePoolBreaker struct {
 	// on a forward or a websocket dial, whatever the status, or a usage body
 	// (PATCHES §67).
 	lastAnswerAt time.Time
+	// lastSuccessAt is the peer's last answer to a forward or a websocket
+	// dial, which a usage body does not move: what says a peer that can be
+	// woken is awake (checkAwake, PATCHES §119).
+	lastSuccessAt time.Time
 	// quietSince is when the silence began: the first counted strike since
 	// that answer, or the first after a gap over remotePoolQuietGapMax; zero
 	// while the peer answers. Both are wall-clock times, so a sleep shows as a
@@ -1260,6 +1267,7 @@ func (b *remotePoolBreaker) success(at time.Time) {
 	b.openUntil = time.Time{}
 	b.seriesStarted = time.Time{}
 	b.unattributed = false
+	b.lastSuccessAt = at
 	b.answeredLocked(at)
 }
 
@@ -2175,7 +2183,17 @@ func (s Server) forwardToPeer(pool *RemotePool, r *http.Request, agentType, sess
 		return out
 	}
 
-	resp, err := pool.client.Do(noteNewConnections(outReq, s.peers()))
+	// A peer that can be woken may be stopped behind an edge that takes the
+	// connection and never answers. One that has been quiet must answer its
+	// health check first (PATCHES §119): a turn sent into that silence could
+	// never be sent to it again (mayRunPeers), while a check it fails has sent
+	// nothing, so the turn is held as for a failed dial.
+	err = pool.checkAwake(r.Context())
+	checkFailed := err != nil
+	var resp *http.Response
+	if !checkFailed {
+		resp, err = pool.client.Do(noteNewConnections(outReq, s.peers()))
+	}
 	if err != nil {
 		// A cancelled client request is not the peer's fault: it must not count
 		// toward opening the breaker, and it must not end the session's hold.
@@ -2202,7 +2220,8 @@ func (s Server) forwardToPeer(pool *RemotePool, r *http.Request, agentType, sess
 		if s.Logger != nil {
 			s.Logger.Warn("remote pool forward failed",
 				"remote", pool.name(), "agent", agentType, "session", sessionID,
-				"target_account", target, "breaker_opened", opened, "peer_down", peerDown, "error", err)
+				"target_account", target, "breaker_opened", opened, "peer_down", peerDown, "error", err,
+				"health_check_failed", checkFailed)
 		}
 		if peerDown {
 			s.logPeerDown(pool, agentType, sessionID)
@@ -2210,10 +2229,11 @@ func (s Server) forwardToPeer(pool *RemotePool, r *http.Request, agentType, sess
 		if keptWhy != "" {
 			s.logHoldsKept(pool, agentType, sessionID, err, keptWhy)
 		}
+		pool.wakeOnSilence(err, s.Logger)
 		_, neverSent, _ := transientNetworkCause(err)
 		return notServed(peerForwardOutcome{
 			Unreachable: true,
-			NeverSent:   neverSent,
+			NeverSent:   neverSent || checkFailed,
 			Switch:      classifyAccountSwitch(accountSwitchEvidence{PeerErr: err, PeerBreakerOpened: opened, PeerOutageUnattributed: opened && !peerDown}),
 		})
 	}
@@ -2616,6 +2636,7 @@ func (s Server) serveWebSocketToPeer(w http.ResponseWriter, r *http.Request, poo
 			out.Switch = classifyAccountSwitch(accountSwitchEvidence{ClientCanceled: true})
 		default:
 			opened, peerDown, keptWhy = pool.breaker.failure(dialStarted, time.Now(), err, &pool.egress, s.PeerDownGrace)
+			pool.wakeOnSilence(err, s.Logger)
 			out.Unreachable = true
 			out.Switch = classifyAccountSwitch(accountSwitchEvidence{PeerErr: err, PeerBreakerOpened: opened, PeerOutageUnattributed: opened && !peerDown})
 		}

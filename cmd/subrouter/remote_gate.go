@@ -253,7 +253,8 @@ func daemonPeersFileIn(stateDir string) string {
 // remotePeersFromEnv builds the peer set from the peers file serve reads
 // (daemonPeersFile), or returns nil when this machine holds no key or there is
 // no peers file (the single-peer variables then apply, unchanged:
-// remotePoolFromEnv).
+// remotePoolFromEnv). Each peer named in the wake file beside it gets its wake
+// command (armPeerWake).
 //
 // Behind the same remote.key gate as the single peer: a file on disk must not
 // arm what an environment variable cannot. Fails CLOSED -- a file that does not
@@ -290,7 +291,26 @@ func remotePeersFromEnv(warn io.Writer, stateDir string) []*proxy.RemotePool {
 		return nil
 	}
 	dialPeersOverTailnet(peers)
+	armPeerWake(peers, proxy.PeerWakeFileFor(path), warn)
 	return peers
+}
+
+// armPeerWake gives each peer the wake command the wake file beside the peers
+// file names for it (PATCHES §119). Unlike the peers file it fails open: a
+// wake file that does not load arms no command and says why, and the peers
+// serve as they would without it.
+func armPeerWake(peers []*proxy.RemotePool, path string, warn io.Writer) {
+	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
+		return
+	}
+	file, err := proxy.ReadPeerWakeFile(path)
+	if err != nil {
+		fmt.Fprintf(warn, "subrouter: %s: %v; no peer has a wake command\n", path, err)
+		return
+	}
+	if unknown := proxy.ArmPeerWake(peers, file); len(unknown) > 0 {
+		fmt.Fprintf(warn, "subrouter: %s names no configured peer %s; their wake commands are ignored\n", path, strings.Join(unknown, ", "))
+	}
 }
 
 // remoteCommands is the ONE list. Dispatch, both help texts, and the tests all

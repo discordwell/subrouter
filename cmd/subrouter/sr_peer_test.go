@@ -4,14 +4,18 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/proxy"
+	"github.com/discordwell/subrouter/session"
 )
 
 // PATCHES §118: `sr peer` writes the peers file serve reads, so a peer link
@@ -248,6 +252,77 @@ func TestPeerAddRefusesBadInputBeforeWriting(t *testing.T) {
 		t.Fatalf("a refused add changed the peers file:\n%s\n->\n%s", before, after)
 	}
 	requireAbsent(t, m.wakeFile())
+}
+
+// The daemon started after `sr peer add --wake-command` runs that command when
+// the peer does not answer (PATCHES §119): the files the command wrote are
+// the ones serve reads, through the code serve runs.
+func TestServeRunsTheWakeCommandSrPeerWrote(t *testing.T) {
+	m := newPeerMachine(t)
+	woken := filepath.Join(m.scratch, "woken")
+	tool := filepath.Join(m.scratch, "wake-tool")
+	if err := os.WriteFile(tool, []byte("#!/bin/sh\ntouch \"$1\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Nothing listens on port 1: the peer refuses every connection.
+	m.mustRun("", "peer", "add", "box", "--url", "http://127.0.0.1:1", "--token-file", m.file("token", peerTestToken, 0o600),
+		"--wake-command", quoteArgv([]string{tool, woken}))
+	store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	daemon := httptest.NewServer(proxy.Server{Sessions: store, RemotePeers: m.armed()}.Handler())
+	t.Cleanup(daemon.Close)
+	req, _ := http.NewRequest(http.MethodPost, daemon.URL+"/v1/messages", strings.NewReader(`{"model":"claude-opus-5-5","messages":[]}`))
+	req.Header.Set("X-Subrouter-Agent", "claude")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if _, err := os.Stat(woken); err == nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the wake command never ran after the peer refused a turn (the turn got %d)", resp.StatusCode)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// A wake file serve cannot use costs only the wake: the peers still arm, and
+// the warning says why.
+func TestServeArmsThePeersWhenTheWakeFileDoesNotLoad(t *testing.T) {
+	m := newPeerMachine(t)
+	m.mustRun("", "peer", "add", "box", "--url", "https://box.example.com", "--token-file", m.file("token", peerTestToken, 0o600))
+	for _, tc := range []struct {
+		name, body string
+		mode       os.FileMode
+		want       string
+	}{
+		{"readable by others", `{"version":1,"peers":[{"name":"box","command":["/bin/true"]}]}`, 0o644, "chmod 600 it; no peer has a wake command"},
+		{"a newer version", `{"version":2,"peers":[]}`, 0o600, "version 2"},
+		{"a peer the peers file lacks", `{"version":1,"peers":[{"name":"gone","command":["/bin/true"]}]}`, 0o600, "names no configured peer gone"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.WriteFile(m.wakeFile(), []byte(tc.body), tc.mode); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(m.wakeFile(), tc.mode); err != nil {
+				t.Fatal(err)
+			}
+			var warn bytes.Buffer
+			peers := remotePeersFromEnv(&warn, m.stateDir)
+			if len(peers) != 1 || peers[0].Name != "box" {
+				t.Fatalf("a bad wake file left %d peers armed, want box", len(peers))
+			}
+			if !strings.Contains(warn.String(), m.wakeFile()) || !strings.Contains(warn.String(), tc.want) {
+				t.Fatalf("warning %q, want the wake file named and %q", warn.String(), tc.want)
+			}
+		})
+	}
 }
 
 // A peers file serve would refuse is reported, never overwritten.
