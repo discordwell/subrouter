@@ -232,7 +232,7 @@ A rebuild is a turn that wrote more of the cache than it read: most of the promp
 What the figures cannot say:
 
 - The prices are the API's, not what the subscription costs. Fast mode counts at twice its model's price, under `<model>:fast`. Codex models are not priced, and each is named as unpriced. Haiku 5.5's higher price above 100K prompt tokens is not applied.
-- Each daemon counts the turns its own accounts serve, and remembers only the threads it served. A session that moves to the other daemon reads `first` there, and a turn the laptop rewrote to Opus before sending it to a box reads `model` on the box. Both are subrouter's doing, counted as the client's. The first rebuild of each thread after a restart reads `first`.
+- Each daemon counts the turns its own accounts serve, and remembers only the threads it served. A warm session that subrouter moves to the other daemon reads `first` there, which counts subrouter's move as the client's. A turn the laptop rewrote to Opus before sending it to a box reads `substitution` on the box, because the forward carries the model the client asked for. The first rebuild of each thread after a restart reads `first`.
 - A meter's rise needs its usage history: `covered` under 1 means part of the window had no readings. The rise sums every increase, and a claimed reset or a roll takes nothing off it, so over a window with claims it can pass 100 points. Only the few minutes across each claim or roll go uncounted.
 - The block is computed at most once a minute, so `to` can be a minute old.
 
