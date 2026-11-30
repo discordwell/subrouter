@@ -428,6 +428,12 @@ func TestAWarmSessionHeldOnABoxAccountStaysWhenNoOtherCanTakeIt(t *testing.T) {
 	if account, held := e2eHold(laptop.server.RemotePool, sessionID); !held || account != "b-fresh" {
 		t.Fatalf("the hold is %q (%v); want b-fresh", account, held)
 	}
+	if turn := lastBoxTurn(t, box); turn.Target != "b-fresh" {
+		t.Fatalf("the box got %+v; want the held turn targeted at b-fresh", turn)
+	}
+	for _, line := range e2eLogLines(laptop.logs, "remote pool hold ended") {
+		t.Fatalf("the hold on b-fresh ended (%v) with no other account to take the turn", line)
+	}
 }
 
 // Rule 5's mixed builds. A box from before §118 publishes no fable_held, so

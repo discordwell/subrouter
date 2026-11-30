@@ -94,15 +94,15 @@ func (s Scheduler) FableHoldKeptOff(candidates []account.Account) (keptOff accou
 	now := time.Now()
 	without := s
 	without.fableHoldIgnored = true
-	unheld, err := without.rankAt(candidates, true, now)
+	rankedWithout, err := without.rankAt(candidates, true, now)
 	if err != nil {
 		return account.Account{}, false
 	}
-	held, err := s.rankAt(candidates, true, now)
-	if err != nil || accountKey(held[0]) == accountKey(unheld[0]) {
+	rankedWith, err := s.rankAt(candidates, true, now)
+	if err != nil || accountKey(rankedWith[0]) == accountKey(rankedWithout[0]) {
 		return account.Account{}, false
 	}
-	return unheld[0], true
+	return rankedWithout[0], true
 }
 
 func accountKey(acct account.Account) string {

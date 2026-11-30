@@ -238,3 +238,18 @@ test('the legend explains every reset mark (PATCHES §91.2)', () => {
   assert.match(entry('ureset') || '', /never claimed automatically/, 'U')
   assert.match(entry('rpart') || '', /no full list/, '~')
 })
+
+// The rows carry the line as TestUsageStatusAndTheBoardSayAnAccountIsHeldForFable checks pool.json sends it.
+test('the board marks an account held for Fable with its share of the week (PATCHES §118)', async () => {
+  const { board, flash } = await render(boardOf([
+    claudeRow('a-held', { fable_held: true, fable_week_hold: 0.45 }),
+    claudeRow('b-room', { fable_week_hold: 0.15 }),
+    claudeRow('c-none', {}),
+  ]))
+  assert.equal(flash, '', 'the page read pool.json')
+  const mark = (id) => [...rowHTML(board, id).matchAll(/class="fhold"[^>]*>([^<]*)</g)].map((m) => m[1])
+  assert.deepEqual(mark('a-held'), ['FH45'], 'a held account shows FH and the share of its week')
+  assert.deepEqual(mark('b-room'), [], 'an account above its line is not marked')
+  assert.deepEqual(mark('c-none'), [], 'an account with no hold is not marked')
+  assert.match(PAGE, /<b class="fhold">FH45<\/b> held for Fable: 45% of its week is kept for its unspent Fable meter/, 'the legend says what FH means')
+})
