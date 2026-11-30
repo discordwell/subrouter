@@ -5906,3 +5906,41 @@ Changed tests and fixtures. Every daemon answers `GET /_subrouter/health` with a
 - Tests: `internal/proxy/peer_health_test.go`, `internal/proxy/fixture_health_test.go`, and the fixtures above
 - Docs: `ops/OPERATING.md` (Peer with a box)
 - Related: amends §119.2 (a peer without a wake command was not checked). §119 (the check), §54 and §58 (a failed dial, held), §67 (a box found down by the breaker), §121 and §124 (pins), §123 (a check answered wakes the holds)
+
+## 130. A held turn retries at once only when a peer it waits for answers again
+
+What was wrong. §123 gave the hold policy one signal for every peer. A wake command that exited 0, or a health check any peer answered, closed it, and every hold waiting for any peer retried at once (§123.3). With two stopped boxes, each holding turns, one box's wake retried the turns held for the other too. Each such attempt checked the other box again, which costs the check's bound against a silent edge, and then waited its backoff from the start.
+
+§130.1 What changed.
+
+1. The policy counts each peer's answers (`peerAnswers`). `peerAnswered(peer)` adds one for that peer and closes the signal, as before.
+2. A held attempt takes a mark before it runs: the signal and the counts (`peerAnswerMark`). When the signal closes, its wait ends only if one of the peers it waits for has answered since the mark (`answeredSince`). Otherwise it takes a new mark and waits out the rest of its backoff.
+3. What a hold waits for (`awaitedPeers`):
+   - A chat stranded on a box, or a refugee, waits for that box (`holdMark.peer`), as before.
+   - A turn no account here can serve and no box could take (`waitsForABox`, now marked by `holdForABox`) waits for the boxes it could not reach (`holdMark.peers`). For an unpinned turn these are the peers `peersUnreachable` now returns. For a pin they are the peers its requests never left for (`unsentPeerNames`).
+   - Every other hold waits for none, as before.
+4. The wake run and the health check call back with the peer's name.
+
+§130.2 What did not change. The backoff, the deadline, the give-up rules, and what a held attempt does when it runs. A hold that waits for several peers retries when any one of them answers.
+
+§130.3 Residual risk.
+
+- A peer renamed by a reload (§122) between the hold and the answer has a new name, and the hold waits out its backoff.
+- A pin that could reach no peer in the first round (§124) waits for those peers only. A second-round peer that comes back is not one it waits for.
+
+§130.4 Tests, in `internal/proxy/peer_wake_retry_test.go`, through `ops/bin/sr-local-ci`. Two stopped boxes behind silent edges, each with a wake command: `router` last listed `acct-a` and its command exits 1; `mirror` last listed `acct-b` and its command brings it up after a second. The holds retry no sooner than 5 s after an attempt.
+
+- `TestAWakeThatEndsRetriesOnlyTheTurnsHeldForItsPeer`: a turn pinned to `acct-a` is held for router. A turn pinned to `acct-b` is held for mirror, which serves it within a second of its wake's end. For 1.5 s after that, router's edge takes no further check, and the turn for router is still held.
+- `TestATurnHeldForEveryUnreachablePeerRetriesWhenAnyOfThemAnswers`: an unpinned turn that could reach neither box is held for both, and mirror serves it soon after its wake ends, not at the 5-10 s backoff.
+- §123's three tests pass unchanged, but for the peer's name on `peerAnswered` in `TestAHoldForTheLocalUpstreamKeepsItsBackoffWhenAPeerAnswers`.
+
+On the tree before §130 the new tests do not build (`peerAnswered` takes no peer there). Each part was taken out in turn by `breaks130.sh` (a script outside the repository), and each went red as predicted:
+
+- Any peer's answer waking every hold that waits for a peer, §123 as it was: `router's edge took 1 checks after mirror's wake ended, before the backoff: the turn held for router retried when mirror answered`.
+- A turn held for want of a box waiting for no peer: four reds, among them `the held turn was served 4.06s after the wake command exited; want it at once` (§123's own test) and `the turn was served 4.71s after mirror's wake ended`.
+- A held pin waiting for no peer: `the turn for mirror was served 5.71s after its wake ended; want at once`.
+
+- Knobs: none.
+- Code: `internal/proxy/hold.go` (`peerAnswers`, `peerAnswerMark`, `peerAnswered`, `answeredSince`, `awaitedPeers`, `sleepUntilRetry`, `holdForABox`, `holdMark.peers`), `internal/proxy/remote_pool_decide.go` (`peersUnreachable` returns its peers, `unsentPeerNames`), `internal/proxy/proxy.go` (the two holds for want of a box), `internal/proxy/peer_wake.go` (the callbacks name the peer)
+- Tests: as above
+- Related: amends §123.3 (the signal was for every peer). §123, §119, §121 and §124 (a held pin), §67 (a chat stranded on its box)
