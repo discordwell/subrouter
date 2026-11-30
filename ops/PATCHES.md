@@ -5707,3 +5707,33 @@ On the tree before §123 these tests do not build (`peerAnswered`). Each part wa
 - Code: `internal/proxy/hold.go` (`peerAnswerSignal`, `peerAnswered`, `waitsForAPeer`, `sleepUntilRetry`, the hold loop), `internal/proxy/peer_wake.go` (`checkAwake` and `runWake` call back), `internal/proxy/remote_pool.go` (the forward passes `s.Hold.peerAnswered`)
 - Tests: as above
 - Related: amends §119.3 (the wait after a run), §58 and §67 (the hold), §121 (a held pinned turn is a wait for a peer)
+
+## 124. A pin goes first to the peer that last listed its account, and wakes no other
+
+What was wrong. A pin to an account this daemon does not have went to every peer in configuration order (§121). A peer that could not be reached was booked and the next one asked, so with two stopped peers that each have a wake command, one pinned turn ran both wake commands, though only one peer holds the account. A daemon with two stopped peers, each holding its own accounts, paid for two resumes on every pinned turn after both stopped, and the peer that did not hold the account then answered "not here".
+
+§124.1 What changed.
+
+1. The peers a pin goes to are asked in two rounds (`peersByListing`). The first round is the peers whose last good usage body (`cachedUsage`, which keeps the last body that decoded across failed reads) has a row whose `id` matches the pin, ignoring case. The second is the rest. Each round keeps configuration order.
+2. A first-round peer that cannot be reached holds the turn (`pinUnreached`) before the second round is asked, so a stopped peer that never listed the account is sent nothing and is not woken.
+3. When every first-round peer says it does not hold the account (a stale listing), the second round is asked as before.
+4. With no listing for the account anywhere, every peer is in one round, as before §124.
+
+§124.2 What did not change. Which turns go to the peers at all, what a peer's answer means, the hold, the wake command and its limits, unpinned turns.
+
+§124.3 Residual risk.
+
+- A listing is as old as the last usage read of that peer. An account that moved from a stopped peer to another since that read wakes the stopped peer once, which then answers "not here", and the turn goes on to the rest.
+- A daemon that has never read a peer's usage asks every peer in one round, as before.
+
+§124.4 Tests, in `internal/proxy/pinned_peer_test.go`, through `ops/bin/sr-local-ci`.
+
+- `TestAPinWakesOnlyThePeerThatListedTheAccount`: two peers, `router` (`acct-a`) and `mirror` (`acct-b`), each behind a silent edge with a wake command (§119), each with a cached usage body listing its own account. A pin to `acct-b` is held once, `mirror`'s command runs once, and `mirror` serves the turn on `acct-b`. `router` gets no health check, no request line and no run.
+- `TestAPinAsksTheRestWhenThePeerThatListedItNoLongerHoldsIt`: peer `a`'s cached body lists `acct-b`, which `b` holds, and `b` comes first in configuration order. `a` is asked first, says it does not hold it, and `b` serves it.
+
+With every peer in one round again, both went red: the router was woken once and checked once (`router, which never listed acct-b, was woken 1 times ...`), and `a` was never asked before `b` (`a asked 0 times`). The whole `./internal/proxy` package passed through `sr-local-ci`: 2,471 of 2,472 top-level tests, one skipped.
+
+- Knobs: none.
+- Code: `internal/proxy/pinned_peer.go` (`servePinAcrossPeers`, `peersByListing`, `usageLists`)
+- Tests: as above
+- Related: §121 (pins on peers), §119 (the wake)
