@@ -8919,7 +8919,8 @@ func (s Server) proxyHandler() http.Handler {
 						"provider", requestProvider,
 						"pool_model", requestPoolModel,
 						"reason", reason,
-						"error", err)
+						"error", err,
+						"considered", s.selectionVerdicts(r.Context(), requestProvider, requestPoolModel))
 				}
 				w.Header().Set(subrouterReasonHeader, reason)
 				// The caller pinned an account inside its owner's holdout. The
