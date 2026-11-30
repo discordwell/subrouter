@@ -1948,11 +1948,14 @@ def _tokens_figures(block):
     From each priced model's own api_usd, so a :fast model's double price
     carries through with no price table here: the model's 1-hour write price
     is its write cost over its writes in 1-hour units. The subrouter-caused
-    rebuild writes are priced at the account's average write price, since a
-    rebuild's model is not published.
+    rebuild writes are priced at each model's own average write price, its
+    write cost over its writes, from the model's rebuilds; an unpriced model's
+    are not priced. A daemon whose models carry no rebuilds has them priced
+    at the account's average write price.
     """
-    fable = premium = write_usd = writes = 0.0
-    for model in block.get("by_model") or []:
+    by_model = block.get("by_model") or []
+    fable = premium = write_usd = writes = caused_usd = 0.0
+    for model in by_model:
         usd = model.get("api_usd")
         if not isinstance(usd, dict):
             continue
@@ -1964,14 +1967,22 @@ def _tokens_figures(block):
         in_hour_units = FIVE_MINUTE_SHARE * five + hour + unsplit
         if in_hour_units:
             premium += hour * cost / in_hour_units * (1 - FIVE_MINUTE_SHARE)
+        if five + hour + unsplit:
+            caused_usd += _subrouter_writes(model.get("rebuilds")) * cost / (five + hour + unsplit)
         write_usd += cost
         writes += five + hour + unsplit
-    rebuilds = block.get("rebuilds") or {}
-    caused = sum(_count((rebuilds.get(cause) or {}).get("write_tokens")) for cause in SUBROUTER_CAUSES)
+    caused = _subrouter_writes(block.get("rebuilds"))
+    if not any(isinstance(model.get("rebuilds"), dict) for model in by_model):
+        caused_usd = caused * write_usd / writes if writes else 0.0
     return {"api_usd": _figure((block.get("api_usd") or {}).get("total")),
             "fable_usd": round(fable, 2), "one_hour_premium_usd": round(premium, 2),
-            "subrouter_write_tokens": caused,
-            "subrouter_usd": round(caused * write_usd / writes, 2) if writes else 0.0}
+            "subrouter_write_tokens": caused, "subrouter_usd": round(caused_usd, 2)}
+
+
+def _subrouter_writes(rebuilds):
+    """The write tokens of the rebuilds subrouter caused, from a rebuilds-by-cause map."""
+    rebuilds = rebuilds if isinstance(rebuilds, dict) else {}
+    return sum(_count((rebuilds.get(cause) or {}).get("write_tokens")) for cause in SUBROUTER_CAUSES)
 
 
 def _point_stats(entries, key):
@@ -3600,11 +3611,18 @@ def cmd_selftest(_argv):
     list_prices = {"claude-fable-5-2": (8, 10, 16, 0.20, 40), "claude-opus-5-5": (4, 5, 8, 0.20, 20)}
     day_from, week_from, now_to = "2026-11-28T05:00:00Z", "2026-11-22T05:00:00Z", "2026-11-29T05:34:42Z"
 
-    def model(name, requests, uncached=0, read=0, five=0, hour=0, unsplit=0, output=0):
-        """One by_model entry as a §119 daemon publishes it, tokens in millions."""
+    def rebuilt(causes):
+        """Rebuilds by cause from (cause, turns, write tokens in millions)."""
+        return {cause: {"requests": n, "write_tokens": round(w * 1e6)} for cause, n, w in causes}
+
+    def model(name, requests, uncached=0, read=0, five=0, hour=0, unsplit=0, output=0, rebuilds=None):
+        """One by_model entry as a §119 daemon publishes it, tokens in millions;
+        without rebuilds it is a daemon's whose models carry none."""
         amounts = {"uncached_input": uncached, "cache_read": read, "cache_write_5m": five, "cache_write_1h": hour,
                    "cache_write_unsplit": unsplit, "output": output, "reasoning_output": 0}
         entry = {"model": name, "requests": requests, "tokens": {k: round(v * 1e6) for k, v in amounts.items()}}
+        if rebuilds is not None:
+            entry["rebuilds"] = rebuilt(rebuilds)
         base, _, speed = name.partition(":")
         if base in list_prices:
             p = [x * (2 if speed == "fast" else 1) for x in list_prices[base]]
@@ -3619,7 +3637,7 @@ def cmd_selftest(_argv):
         block = {"from": day_from, "to": now_to, "requests": sum(m["requests"] for m in by_model),
                  "requests_without_usage": 0,
                  "tokens": {k: sum(m["tokens"][k] for m in by_model) for k in by_model[0]["tokens"]},
-                 "rebuilds": {cause: {"requests": n, "write_tokens": round(w * 1e6)} for cause, n, w in rebuilds},
+                 "rebuilds": rebuilt(rebuilds),
                  "by_model": by_model,
                  "meters": {name: {"rise": m[0], "covered": m[1]} for name, m in (("week", week), ("fable", fable)) if m}}
         priced = [m["api_usd"] for m in by_model if "api_usd" in m]
@@ -3634,8 +3652,11 @@ def cmd_selftest(_argv):
         return dict(row, tokenomics=tokenomics(**window)) if window else row
 
     local_rows = [
-        account("acct-a", by_model=[model("claude-fable-5-2", 1000, uncached=1, read=1000, five=2, hour=50, output=2),
-                                    model("claude-opus-5-5:fast", 200, uncached=0.5, read=100, hour=5, unsplit=1, output=1)],
+        account("acct-a", by_model=[model("claude-fable-5-2", 1000, uncached=1, read=1000, five=2, hour=50, output=2,
+                                          rebuilds=[("first", 8, 6), ("switch", 2, 3), ("other", 3, 1.5)]),
+                                    model("claude-opus-5-5:fast", 200, uncached=0.5, read=100, hour=5, unsplit=1,
+                                          output=1,
+                                          rebuilds=[("first", 2, 2), ("substitution", 1, 1), ("other", 1, 0.5)])],
                 rebuilds=[("first", 10, 8), ("switch", 2, 3), ("substitution", 1, 1), ("other", 4, 2)],
                 week=(0.40, 0.95), fable=(0.50, 0.95)),
         account("acct-b"),
@@ -3709,9 +3730,10 @@ def cmd_selftest(_argv):
           " unsplit write 1.00M, uncached 5.25M, output 10.0M; API $2,116" in " ".join(ln.strip() for ln in lines))
     check("srq tokens: the cost share by kind, as a share of API $",
           "  cost share of API $   cache writes 65%, cache reads 21%, output 13%, uncached input 1%" in lines)
-    check("srq tokens: rebuilds by cause, and the subrouter-caused part in write tokens, $ at the write price and share",
+    check("srq tokens: rebuilds by cause, and the subrouter-caused part in write tokens, $ at each model's write price"
+          " (a daemon whose models carry no rebuilds at its account's) and share",
           "first 15/10.0M, switch 3/3.50M, substitution 1/1.00M, expired 3/1.00M, other 4/2.00M; caused by subrouter"
-          " (switch + substitution): 4.50M write tokens, $66.92, 3.2% of API $" in " ".join(ln.strip() for ln in lines))
+          " (switch + substitution): 4.50M write tokens, $67.06, 3.2% of API $" in " ".join(ln.strip() for ln in lines))
     check("srq tokens: the 1-hour premium counts a :fast model at its double price",
           any(ln.startswith("  1-hour premium        $492: ") for ln in lines))
     check("srq tokens: the pool's $ per 1% of week, median, min and max with their accounts",
@@ -3733,13 +3755,27 @@ def cmd_selftest(_argv):
           and first["tokenomics"] == local_rows[0]["tokenomics"]["24h"] and as_json["accounts"][1]["tokenomics"] is None)
     check("srq tokens --json: the pool summary as computed",
           claude_pool["subrouter_caused"] == {"causes": ["switch", "substitution"], "write_tokens": 4500000,
-                                              "usd": 66.92, "share": 0.0316}
+                                              "usd": 67.06, "share": 0.0317}
           and claude_pool["one_hour_premium_usd"] == 492.0 and claude_pool["dollars_per_week_point"]["median"] == 32.2
           and as_json["left_out"] == [{"account": "acct-b", "side": "local"}] and as_json["unreadable"] == ["peer dead"])
     fast_fable = tokens_report([("local", [account("acct-h", by_model=[model("claude-fable-5-2:fast", 10, read=10, output=1)],
                                                    fable=(0.10, 1.0))])], "24h")
     check("srq tokens: a :fast Fable model's cost counts on the Fable meter",
           fast_fable["accounts"][0]["fable_dollars_per_fable_point"] == 8.4)
+
+    def two_prices(per_model):
+        """Fable 5.2 writes at $16 per million and Opus 5.5 at $8; claude-opus-9 is unpriced."""
+        causes = (lambda *c: list(c)) if per_model else (lambda *c: None)
+        return tokens_report([("local", [account(
+            "acct-m", by_model=[model("claude-fable-5-2", 10, hour=10, rebuilds=causes(("switch", 2, 3))),
+                                model("claude-opus-5-5", 10, hour=10,
+                                      rebuilds=causes(("substitution", 1, 1), ("first", 2, 4))),
+                                model("claude-opus-9", 2, hour=1, rebuilds=causes(("substitution", 1, 1)))],
+            rebuilds=[("switch", 2, 3), ("substitution", 2, 2), ("first", 2, 4)])])], "24h")["accounts"][0]
+    check("srq tokens: subrouter's rebuild writes at each model's own write price, an unpriced model's unpriced",
+          (two_prices(True)["subrouter_write_tokens"], two_prices(True)["subrouter_usd"]) == (5000000, 56.0))
+    check("srq tokens: a daemon whose models carry no rebuilds prices them at the account's average write price",
+          (two_prices(False)["subrouter_write_tokens"], two_prices(False)["subrouter_usd"]) == (5000000, 60.0))
     shared = [account("acct-s", by_model=[model("claude-opus-5-5", 100, read=500)], week=(0.10, 0.95)),
               account("acct-s", by_model=[model("claude-opus-5-5", 100, read=500)], week=(0.10, 1.0))]
     both = tokens_report([("local", shared[:1]), ("peer box", shared[1:])], "24h")
