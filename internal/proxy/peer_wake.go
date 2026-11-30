@@ -108,7 +108,9 @@ func (p *RemotePool) setWake(argv []string) (changed bool) {
 // command, or it answered within peerProbeAfterQuiet with nothing failed
 // since, or it answers a health check now. Concurrent turns share one check,
 // which runs on its own clock, so a client that leaves ends only its own wait.
-func (p *RemotePool) checkAwake(ctx context.Context) error {
+// A check the peer answers calls back, so the turns held for a peer retry at
+// once (PATCHES §123).
+func (p *RemotePool) checkAwake(ctx context.Context, back func()) error {
 	w := p.wake.Load()
 	if w == nil || p.answeredRecently(w, time.Now()) {
 		return nil
@@ -120,6 +122,9 @@ func (p *RemotePool) checkAwake(ctx context.Context) error {
 		w.probe = probe
 		go func() {
 			probe.err = p.probeHealth(w)
+			if probe.err == nil && back != nil {
+				back()
+			}
 			w.mu.Lock()
 			w.probe = nil
 			w.mu.Unlock()
@@ -182,8 +187,8 @@ func (p *RemotePool) probeHealth(w *peerWake) error {
 // wakeOnSilence starts the peer's wake command after the peer gave no answer
 // (err), unless it has none, a run is going, the last one ended within the
 // gap, or err is this machine having no route, which no command on the peer
-// can mend.
-func (p *RemotePool) wakeOnSilence(err error, logger *slog.Logger) {
+// can mend. A run that exits 0 calls back (PATCHES §123).
+func (p *RemotePool) wakeOnSilence(err error, logger *slog.Logger, back func()) {
 	w := p.wake.Load()
 	if w == nil || noRoute(err) {
 		return
@@ -199,14 +204,14 @@ func (p *RemotePool) wakeOnSilence(err error, logger *slog.Logger) {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	go p.runWake(w, logger)
+	go p.runWake(w, logger, back)
 }
 
 // runWake runs the command once, with no shell and the daemon's own
 // environment: subrouter adds nothing to it, no token above all. One line
 // starts the run and one ends it, with the exit and the duration; the
 // command's output lines go between them.
-func (p *RemotePool) runWake(w *peerWake, logger *slog.Logger) {
+func (p *RemotePool) runWake(w *peerWake, logger *slog.Logger, back func()) {
 	started := time.Now()
 	logger.Warn("peer wake started", "remote", p.name(), "command", w.argv[0])
 	ctx, cancel := context.WithTimeout(context.Background(), w.timeout)
@@ -237,6 +242,9 @@ func (p *RemotePool) runWake(w *peerWake, logger *slog.Logger) {
 	}
 	logger.Log(context.Background(), level, "peer wake ended", "remote", p.name(),
 		"exit", wakeExit(ctx, cmd, err), "duration", time.Since(started).Round(time.Millisecond).String())
+	if err == nil && back != nil {
+		back()
+	}
 }
 
 // wakeExit is a run's exit for the log: the code, timeout, a signal, or why

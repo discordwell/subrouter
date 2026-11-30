@@ -2198,7 +2198,7 @@ func (s Server) forwardToPeer(pool *RemotePool, r *http.Request, agentType, sess
 	// health check first (PATCHES §119): a turn sent into that silence could
 	// never be sent to it again (mayRunPeers), while a check it fails has sent
 	// nothing, so the turn is held as for a failed dial.
-	err = pool.checkAwake(r.Context())
+	err = pool.checkAwake(r.Context(), s.Hold.peerAnswered)
 	checkFailed := err != nil
 	var resp *http.Response
 	if !checkFailed {
@@ -2239,7 +2239,7 @@ func (s Server) forwardToPeer(pool *RemotePool, r *http.Request, agentType, sess
 		if keptWhy != "" {
 			s.logHoldsKept(pool, agentType, sessionID, err, keptWhy)
 		}
-		pool.wakeOnSilence(err, s.Logger)
+		pool.wakeOnSilence(err, s.Logger, s.Hold.peerAnswered)
 		_, neverSent, _ := transientNetworkCause(err)
 		return notServed(peerForwardOutcome{
 			Unreachable: true,
@@ -2660,7 +2660,7 @@ func (s Server) serveWebSocketToPeer(w http.ResponseWriter, r *http.Request, poo
 			out.Switch = classifyAccountSwitch(accountSwitchEvidence{ClientCanceled: true})
 		default:
 			opened, peerDown, keptWhy = pool.breaker.failure(dialStarted, time.Now(), err, &pool.egress, s.PeerDownGrace)
-			pool.wakeOnSilence(err, s.Logger)
+			pool.wakeOnSilence(err, s.Logger, s.Hold.peerAnswered)
 			out.Unreachable = true
 			out.Switch = classifyAccountSwitch(accountSwitchEvidence{PeerErr: err, PeerBreakerOpened: opened, PeerOutageUnattributed: opened && !peerDown})
 		}
