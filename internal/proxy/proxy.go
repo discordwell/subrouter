@@ -8797,6 +8797,17 @@ func (s Server) proxyHandler() http.Handler {
 			if err != nil && peerAllowed && s.serveAcrossPeers(w, r, requestProvider, requestPoolModel, sessionAgentType, sessionID, peerHoldMode, turn, crossPoolLocal{Cause: err.Error()}) {
 				return
 			}
+			// The client pinned an account this daemon does not have: the
+			// peers are asked for it, the pin on each forward (PATCHES §121).
+			pinOnPeers := pinNotAsked
+			if err != nil && forcedAccountID != "" && targetAccountID == "" && !noRetry && pinnedAccountNotFound(err) {
+				switch pinOnPeers = s.servePinAcrossPeers(w, r, sessionAgentType, sessionID, forcedAccountID, turn); pinOnPeers {
+				case pinServed:
+					return
+				case pinHeldNowhere:
+					err = pinnedAccountNotFoundError{accountID: forcedAccountID, peersAsked: true}
+				}
+			}
 			if err != nil {
 				if !noRetry && azureCodexConfigured && s.serveRecorded(w, r, sessionAgentType, sessionID, "azure-codex", func(w http.ResponseWriter, r *http.Request) bool {
 					return s.serveAzureCodex(w, r, azureCodexSessionKey, -1, "no_usable_account", true)
@@ -8860,6 +8871,13 @@ func (s Server) proxyHandler() http.Handler {
 						return
 					}
 					s.endHeldChain(holdMark{agent: sessionAgentType, session: sessionID, stranded: waitsForABox})
+				}
+				// A pinned account no reachable peer could be asked for waits
+				// the same way: the peer that holds it may be stopped, and is
+				// woken (PATCHES §119, §121).
+				if pinOnPeers == pinUnreached && !sideChannel && heldByAHold(r) && r.Context().Err() == nil {
+					holdStranded(w, r, waitsForABox, sessionAgentType, sessionID, "", "", "peers_unreachable:"+reason, "the pinned account is not on this daemon and no peer could be reached")
+					return
 				}
 				s.writeAccountSelectionUnavailable(w, r, err)
 				return
@@ -12779,7 +12797,7 @@ func (s Server) accountForSessionProviderWithOptions(provider accounts.Provider,
 	if forcedAccountID != "" {
 		account, ok := findAccount(availableAccounts, forcedAccountID)
 		if !ok {
-			return accounts.Account{}, sessionID, userEmail, routingCapacity{}, fmt.Errorf("requested account %q not found", forcedAccountID)
+			return accounts.Account{}, sessionID, userEmail, routingCapacity{}, pinnedAccountNotFoundError{accountID: forcedAccountID}
 		}
 		if provider == accounts.ProviderCodex && codexOAuthRequiredPath(r.URL.Path) && account.AuthMode != accounts.AuthModeOAuth {
 			return accounts.Account{}, sessionID, userEmail, routingCapacity{}, fmt.Errorf("requested account %q cannot be used for ChatGPT backend paths", forcedAccountID)

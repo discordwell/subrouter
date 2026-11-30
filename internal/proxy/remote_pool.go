@@ -2080,6 +2080,9 @@ type peerForwardOutcome struct {
 	// so the peer cannot be running it.
 	Unreachable bool
 	NeverSent   bool
+	// PinNotHeld: the turn carried a client's pin (peerPin), and the peer
+	// answered that it does not hold that account (PATCHES §121).
+	PinNotHeld bool
 }
 
 // clientGone reports an attempt that ended because the client cancelled.
@@ -2137,6 +2140,12 @@ func (s Server) forwardToPeer(pool *RemotePool, r *http.Request, agentType, sess
 	outReq.Header.Del(remotePoolTargetAccountHeader)
 	if target != "" {
 		outReq.Header.Set(remotePoolTargetAccountHeader, target)
+	}
+	// A client's pin crosses only as this daemon puts it back, for an
+	// account it does not have (PATCHES §121).
+	pin := peerPin(r.Context())
+	if pin != "" {
+		outReq.Header.Set("X-Subrouter-Account", pin)
 	}
 
 	// X-Subrouter-Agent is load-bearing, not a nicety. The peer derives the
@@ -2248,6 +2257,14 @@ func (s Server) forwardToPeer(pool *RemotePool, r *http.Request, agentType, sess
 
 	sideRequest := mode == remotePoolHoldReadOnly
 	verdict := classifyAccountSwitch(accountSwitchEvidence{PeerStatus: resp.StatusCode, PeerHeader: resp.Header})
+	if pin != "" && pinNotHeldBy(resp, pin) {
+		resp.Body.Close()
+		if s.Logger != nil {
+			s.Logger.Info("remote pool does not hold the pinned account",
+				"remote", pool.name(), "agent", agentType, "session", sessionID, "account", pin)
+		}
+		return notServed(peerForwardOutcome{Switch: verdict, Status: resp.StatusCode, PinNotHeld: true})
+	}
 	if refusal, refused := readTargetRefusal(resp); refused {
 		// The owning daemon will not serve the target -- refused before
 		// upstream, or its account evicted by the answer it passed through. A
@@ -2271,7 +2288,10 @@ func (s Server) forwardToPeer(pool *RemotePool, r *http.Request, agentType, sess
 		return notServed(out)
 	}
 
+	// A pinned turn has nowhere else to go: the peer that holds its account
+	// answers it, a decline included (PATCHES §121).
 	switch {
+	case pin != "":
 	case verdict.Kind == switchForced:
 		// peer_declined: the peer exhausted its own pool (a legacy peer's 429/503,
 		// or a lifecycle 503). Drop the delegation so the next turn re-decides
@@ -2456,7 +2476,10 @@ func (s Server) serveOnePeerAttempt(w http.ResponseWriter, r *http.Request, pool
 	w.Header().Set(subrouterPoolHeader, "remote")
 	w.Header().Set(subrouterPeerHeader, pool.name())
 	hideServingAccount(r, w.Header())
-	if holdableUpstreamStatus(resp.StatusCode) {
+	// A peer refusing a pinned account itself (its selection's 503) is that
+	// pin's answer, not an upstream failure to wait out (PATCHES §121).
+	pinRefused := peerPin(r.Context()) != "" && resp.Header.Get(subrouterReasonHeader) == "account_selection"
+	if holdableUpstreamStatus(resp.StatusCode) && !pinRefused {
 		// The peer's own upstream failed (its 502 "upstream request failed",
 		// a provider 5xx it already retried): this daemon holds the turn and
 		// asks again (PATCHES §58). A peer never holds a forwarded request

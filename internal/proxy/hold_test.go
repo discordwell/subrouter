@@ -1598,9 +1598,10 @@ func TestSpentPoolNeverHoldsATurnAPeerMayBeRunning(t *testing.T) {
 
 // What the peer outage never holds, with its one peer refusing every dial
 // and its breaker open: a side request (count_tokens), a canary
-// (X-Subrouter-No-Retry), a turn pinned to an account, a caller the peer is
-// not for, and a daemon with no peer. Their spent pool answers at once as
-// it always did.
+// (X-Subrouter-No-Retry), a caller the peer is not for, and a daemon with no
+// peer. Their spent pool answers at once as it always did. A turn pinned to
+// an account this daemon does not have is held since PATCHES §121, because
+// the peer that cannot be reached may hold it (pinned_peer_test.go).
 func TestPeerOutageHoldLeavesUnheldTurnsAlone(t *testing.T) {
 	cases := []struct {
 		name      string
@@ -1611,7 +1612,6 @@ func TestPeerOutageHoldLeavesUnheldTurnsAlone(t *testing.T) {
 	}{
 		{"count_tokens", "/v1/messages/count_tokens", nil, peerAnswer, ""},
 		{"canary", "/v1/messages", http.Header{subrouterNoRetryHeader: {"1"}}, peerAnswer, ""},
-		{"pinned account", "/v1/messages", http.Header{"X-Subrouter-Account-ID": {"nobody@example.com"}}, peerAnswer, ""},
 		{"peer not for this caller", "/v1/messages", nil, peerAnswer, "100.64.0.0/10"},
 		{"no peer", "/v1/messages", nil, nil, ""},
 	}

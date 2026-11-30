@@ -1,0 +1,153 @@
+package proxy
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+
+	"github.com/gorilla/websocket"
+)
+
+// A client's account pin on a peer (PATCHES §121). A pin (X-Subrouter-Account
+// or X-Subrouter-Account-ID) names one account and is served by it or fails.
+// It used to fail with "requested account not found" whenever this daemon did
+// not hold the account, so a client pinned to an account that moved to a box
+// lost it the moment it moved. Now a pin that no local account matches goes
+// to the peers, each in turn, with the pin on the forward: a peer that says it
+// does not hold the account means the next one, and any other answer is the
+// answer. A pin to a local account is never forwarded, a §31 target is not a
+// pin, and a lease, X-Subrouter-No-Retry or a request another daemon forwarded
+// keeps today's answer. Peers that cannot be reached hold the turn (PATCHES
+// §58), so a stopped peer is woken (§119) and serves it once it answers.
+
+// pinNotHeldReason is X-Subrouter-Reason on the 503 a daemon answers for a
+// pin to an account it does not have.
+const pinNotHeldReason = "account_not_found"
+
+// pinnedAccountNotFoundError is selection finding no local account for a
+// client pin. peersAsked: every peer the caller may use said it does not
+// hold it either.
+type pinnedAccountNotFoundError struct {
+	accountID  string
+	peersAsked bool
+}
+
+func (e pinnedAccountNotFoundError) Error() string {
+	if e.peersAsked {
+		return fmt.Sprintf("requested account %q not found here or on any peer", e.accountID)
+	}
+	return fmt.Sprintf("requested account %q not found", e.accountID)
+}
+
+func pinnedAccountNotFound(err error) bool {
+	var notFound pinnedAccountNotFoundError
+	return errors.As(err, &notFound)
+}
+
+type peerPinKey struct{}
+
+// withPeerPin marks r's forwards to carry account as the client's pin.
+func withPeerPin(r *http.Request, account string) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), peerPinKey{}, account))
+}
+
+// peerPin is the pin a forward of this request carries, or "".
+func peerPin(ctx context.Context) string {
+	pin, _ := ctx.Value(peerPinKey{}).(string)
+	return pin
+}
+
+// pinOnPeers is what asking the peers for a pinned account came to.
+type pinOnPeers int
+
+const (
+	// pinNotAsked: no peer was asked, or the turn ended in a way that leaves
+	// the local answer standing (the client left, or a peer may be running
+	// the turn, so it is neither sent again nor held).
+	pinNotAsked pinOnPeers = iota
+	// pinServed: a peer's answer went to the client.
+	pinServed
+	// pinHeldNowhere: every peer the caller may use said it does not hold
+	// the account.
+	pinHeldNowhere
+	// pinUnreached: a peer that may hold the account could not be asked; the
+	// turn is held.
+	pinUnreached
+)
+
+// servePinAcrossPeers asks each peer this caller may use, in configuration
+// order, for the pinned account, untargeted, until one serves it.
+func (s Server) servePinAcrossPeers(w http.ResponseWriter, r *http.Request, agentType, sessionID, account string, turn *remotePoolTurn) pinOnPeers {
+	// A socket's refused upgrade is not relayed, so a pinned upgrade keeps
+	// the local answer.
+	if !s.peerForwardingAllowed(r) || websocket.IsWebSocketUpgrade(r) {
+		return pinNotAsked
+	}
+	body, ok := replayableForwardBody(r)
+	if !ok {
+		return pinNotAsked
+	}
+	pinned := withPeerPin(r, account)
+	asked, unreached := false, false
+	for _, p := range s.peers() {
+		if !s.peerOpenTo(p, r) {
+			continue
+		}
+		if turn.mayRun.has(p.name()) {
+			return pinNotAsked
+		}
+		if !turn.peerUsable(s, p, r) {
+			unreached = true
+			continue
+		}
+		out := s.serveOnePeerAttempt(w, pinned, p, agentType, sessionID, body, remotePoolHoldNone, "")
+		switch {
+		case out.Served:
+			return pinServed
+		case out.clientGone():
+			return pinNotAsked
+		case out.PinNotHeld:
+			asked = true
+		case out.Unreachable:
+			turn.recordFailure(p.name(), "", out)
+			if !out.NeverSent {
+				return pinNotAsked
+			}
+			unreached = true
+		default:
+			return pinNotAsked
+		}
+	}
+	switch {
+	case unreached:
+		return pinUnreached
+	case asked:
+		return pinHeldNowhere
+	}
+	return pinNotAsked
+}
+
+// pinNotHeldBy reports a peer's answer that it does not hold pin: its 503
+// with pinNotHeldReason, or, from a daemon that predates that reason, its 503
+// whose text says so. What it reads of the body stays for the client.
+func pinNotHeldBy(resp *http.Response, pin string) bool {
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		return false
+	}
+	if resp.Header.Get(subrouterReasonHeader) == pinNotHeldReason {
+		return true
+	}
+	if resp.Header.Get(subrouterReasonHeader) != "account_selection" {
+		return false
+	}
+	head, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<10))
+	resp.Body = struct {
+		io.Reader
+		io.Closer
+	}{io.MultiReader(bytes.NewReader(head), resp.Body), resp.Body}
+	return strings.HasPrefix(string(head), pinnedAccountNotFoundError{accountID: pin}.Error())
+}
