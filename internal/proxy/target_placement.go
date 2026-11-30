@@ -69,6 +69,10 @@ func (e *targetRefusedError) Error() string {
 
 func (e *targetRefusedError) Unwrap() error { return e.cause }
 
+// errTargetIneligible is a targeted turn's new-session verdict refusing it,
+// inside the choice that would have placed it.
+var errTargetIneligible = errors.New("target not eligible for a new session")
+
 // targetAccountFromRequest reads the peer's target off the request as this
 // daemon received it. session.StripSubrouterHeaders removes the header from
 // everything this daemon sends onward, so it never reaches upstream and never
@@ -219,8 +223,9 @@ func (s Server) selectTargetedAccount(provider accounts.Provider, agentType, ses
 		}
 	}
 	continuing := pinned && (options.sideChannel || warm)
-	verdict := scheduler.NewSessionVerdict(scoreProvider, target.ID, time.Now())
+	var verdict selectacct.NewSessionVerdict
 	if continuing {
+		verdict = scheduler.NewSessionVerdict(scoreProvider, target.ID, time.Now())
 		if scheduler.Evicted(scoreProvider, target.ID) {
 			reason := selectacct.VerdictExhausted
 			if !scheduler.Exhausted(scoreProvider, target.ID) {
@@ -228,7 +233,16 @@ func (s Server) selectTargetedAccount(provider accounts.Provider, agentType, ses
 			}
 			return refuse(reason, true, &verdict)
 		}
-	} else if !verdict.Eligible {
+	} else if err := options.placement.choose(func(live map[string]int) (placedAccount, error) {
+		// Judged on the live counts as they stand, every placement in flight
+		// included, and placed in the same step (PATCHES §117): however many
+		// deciders target the account at once, it takes its allowance.
+		verdict = withLiveCounts(scheduler, live).NewSessionVerdict(scoreProvider, target.ID, time.Now())
+		if !verdict.Eligible {
+			return placedAccount{}, errTargetIneligible
+		}
+		return localPlacement(target), nil
+	}); err != nil {
 		return refuse(verdict.Reason, false, &verdict)
 	}
 	// The machine-sharing policy, exactly as the selection tail applies it:

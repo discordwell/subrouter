@@ -599,12 +599,12 @@ func e2eLocalAccount(servedBy string) bool {
 
 // E1b (P1): with chip-5 idle its expiring week outranks the roomy local pool,
 // so the first session is TARGETED there and pinned. A second session while
-// the first is still in flight asks for chip-5 on the same (now stale) cached
-// verdict; the box counts its live session, refuses at its cap before
-// contacting Anthropic, and the laptop recomputes -- nothing else on the box
-// is eligible, so it lands local. The cap that applies on the box is the cap
-// the laptop is held to.
-func TestE2EBurndownPeerWinsUnderItsCapAndItsCapRefusesTheNext(t *testing.T) {
+// the first is still in flight reads chip-5 on the same cached verdict, with
+// the laptop's own placement there counted on top (PATCHES §117): chip-5 is at
+// its cap, nothing else on the box is eligible, and it lands local without
+// asking the box. The cap that applies on the box is the cap the laptop is
+// held to. Before §117 the box refused it at_cap.
+func TestE2EBurndownPeerWinsUnderItsCapAndTheNextStaysLocal(t *testing.T) {
 	box := e2eIncidentBox(t)
 	laptop := newE2ELaptop(t, e2eIncidentLocal(), box.newPool())
 	e2ePrime(t, laptop.server.RemotePool)
@@ -661,18 +661,17 @@ func TestE2EBurndownPeerWinsUnderItsCapAndItsCapRefusesTheNext(t *testing.T) {
 	if len(s1) != 1 || s1[0].Target != "chip-5" || s1[0].Status != http.StatusOK {
 		t.Fatalf("box turns for s1 %+v; want one, targeted at chip-5 and served", s1)
 	}
-	if len(s2) != 1 || s2[0].Target != "chip-5" || s2[0].Status != http.StatusConflict || s2[0].Refused != selectacct.VerdictAtCap {
-		t.Fatalf("box turns for s2 %+v; want one targeted at chip-5 and refused at_cap", s2)
+	if len(s2) != 0 {
+		t.Fatalf("box turns for s2 %+v; want none: the laptop counts s1 on chip-5 and holds itself to the cap", s2)
 	}
 	if hits := box.upstream.accounts(); len(hits) != 1 {
-		t.Fatalf("box upstream hits %v; the refusal must come before Anthropic is contacted", hits)
+		t.Fatalf("box upstream hits %v; want s1's alone", hits)
 	}
 	if assignment, ok := box.store.Get("claude", "s1"); !ok || assignment.AccountID != "chip-5" {
 		t.Fatalf("box pin for s1 = %+v; want chip-5", assignment)
 	}
-	refused := e2eLogLines(laptop.logs, "remote pool target refused")
-	if len(refused) != 1 || refused[0]["target_account"] != "chip-5" || refused[0]["reason"] != selectacct.VerdictAtCap {
-		t.Fatalf("refusal lines %v; want one naming chip-5 and at_cap", refused)
+	if refused := e2eLogLines(laptop.logs, "remote pool target refused"); len(refused) != 0 {
+		t.Fatalf("refusal lines %v; want none", refused)
 	}
 }
 

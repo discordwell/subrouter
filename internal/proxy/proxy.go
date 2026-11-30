@@ -444,6 +444,11 @@ type ActiveSessions struct {
 	// forcedRerank marks sessions whose NEXT turn is a forced switch the
 	// current connection could not act on (markForcedRerank).
 	forcedRerank map[string]time.Time
+	// placing makes a choice one step: the live counts it reads and the
+	// placement it records (turnPlacement.choose, PATCHES §117).
+	placing sync.Mutex
+	// placed is every turn's placement in flight, under mu.
+	placed map[*turnPlacement]bool
 }
 
 // forcedRerankTTL bounds how long a forced re-rank waits for the session's
@@ -8425,6 +8430,12 @@ func (s Server) proxyHandler() http.Handler {
 			sessionID = subagent.session
 			defer s.noteSubagentPlaced(subagent)
 		}
+		// The turn's placement in flight (PATCHES §117), on a turn that counts
+		// as live once under way; a side request places nothing.
+		if !sideChannel && activeSessionRequest(sessionAgentType, r) {
+			turn.placement = s.openPlacement(sessionAgentType, sessionID)
+			defer turn.placement.end()
+		}
 		// A subagent's Fable turn does not move its session: on a pinned
 		// account whose Fable pool is spent but which serves Opus, it is
 		// served there as Opus (claude_subagent_fable.go). A held session's
@@ -8458,7 +8469,7 @@ func (s Server) proxyHandler() http.Handler {
 		selectionOptions := accountSelectionOptions{
 			oauthOnly: modelCatalogRequest, preferredAccountID: preferredAccountID,
 			pendingSessionCommit: &pendingSessionCommit, pendingSessionMoveReason: &pendingSessionMoveReason,
-			sideChannel: sideChannel,
+			sideChannel: sideChannel, placement: turn.placement,
 		}
 		// HTTP placements hand the pending debit to the existing routed-request
 		// boundary below. WebSocket connection/turn accounting has a separate
@@ -8729,7 +8740,7 @@ func (s Server) proxyHandler() http.Handler {
 					var opusSelectionPending bool
 					opusAccount, opusSession, opusEmail, opusCapacity, opusErr :=
 						s.accountForSessionProviderWithOptions(requestProvider, sessionAgentType, sessionID, r,
-							accountSelectionOptions{crossPool: opusRanking, pendingSessionCommit: &opusSelectionPending})
+							accountSelectionOptions{crossPool: opusRanking, pendingSessionCommit: &opusSelectionPending, placement: turn.placement})
 					opusPending := false
 					if opusErr == nil {
 						opusAccount, opusPending, opusErr = s.refreshSelectedAccount(
@@ -9195,6 +9206,7 @@ func (s Server) proxyHandler() http.Handler {
 					expectedAccount:    pendingSessionExpectedAccount,
 					pendingMoveReason:  pendingSessionMoveReason,
 					peerForwarded:      remotePoolInboundHop(r) > 0,
+					placement:          turn.placement,
 				}
 				usageFailoverInstalled = true
 			}
@@ -12734,6 +12746,11 @@ type accountSelectionOptions struct {
 	// proxy handler only for a turn that may go to a peer; nil ranks this
 	// daemon's own pool alone.
 	crossPool *crossPoolRanking
+	// placement is the turn's placement in flight (PATCHES §117): each
+	// ranking selection runs, and a targeted turn's verdict, is chosen and
+	// recorded in one step. Nil ranks on the scheduler's counts and records
+	// nothing.
+	placement *turnPlacement
 }
 
 // The trailing bool reports whether the SELECTED account is below
@@ -12990,7 +13007,7 @@ func (s Server) accountForSessionProviderWithOptions(provider accounts.Provider,
 					// the one ranking: this account against every eligible
 					// peer account.
 					stickyCapacity = s.routingCapacityFor(base, scheduler, account)
-					if _, err := s.placeForSession(scheduler, []accounts.Account{account}, options.crossPool, "cold"); err != nil {
+					if _, err := s.placeForSession(scheduler, []accounts.Account{account}, options.crossPool, options.placement, "cold"); err != nil {
 						options.crossPool.invalidate()
 					}
 				default:
@@ -13038,7 +13055,7 @@ func (s Server) accountForSessionProviderWithOptions(provider accounts.Provider,
 			}
 			placement, pickErr := s.placeForSession(scheduler, placeableAccounts(availableAccounts, func(candidate accounts.Account) bool {
 				return selectionRefusesAccount(provider, scheduler, candidate)
-			}), options.crossPool, state)
+			}), options.crossPool, options.placement, state)
 			if pickErr != nil {
 				return accounts.Account{}, sessionID, userEmail, routingCapacity{}, pickErr
 			}
@@ -13095,7 +13112,7 @@ func (s Server) accountForSessionProviderWithOptions(provider accounts.Provider,
 		// placeableAccounts as at the sticky site above (PATCHES section 28).
 		placement, err := s.placeForSession(scheduler, placeableAccounts(availableAccounts, func(candidate accounts.Account) bool {
 			return selectionRefusesAccount(provider, scheduler, candidate)
-		}), options.crossPool, state)
+		}), options.crossPool, options.placement, state)
 		if err != nil {
 			return accounts.Account{}, sessionID, userEmail, routingCapacity{}, err
 		}
@@ -13201,7 +13218,7 @@ func (s Server) accountForSessionProviderWithOptions(provider accounts.Provider,
 		if hasAssignment {
 			state = "cold"
 		}
-		if _, err := s.placeForSession(scheduler, []accounts.Account{account}, options.crossPool, state); err != nil {
+		if _, err := s.placeForSession(scheduler, []accounts.Account{account}, options.crossPool, options.placement, state); err != nil {
 			options.crossPool.invalidate()
 		}
 	}
@@ -13679,7 +13696,7 @@ func (s Server) migrateIdleSessionAcross(agentType, sessionID string, account ac
 	if !known || idle < warmSessionIdleTTL {
 		return false
 	}
-	placement, err := s.placeForSession(scheduler, availableAccounts, ranking, "cold")
+	placement, err := s.placeForSession(scheduler, availableAccounts, ranking, nil, "cold")
 	if err != nil {
 		return false
 	}
@@ -13692,7 +13709,7 @@ func (s Server) migrateIdleSessionAcross(agentType, sessionID string, account ac
 		// depend on the peers, so this is decided before the answer is used.
 		ranking.targetedPeersOnly()
 		if placement.Peer != nil && placement.Peer.Legacy {
-			if placement, err = s.placeForSession(scheduler, availableAccounts, ranking, "cold"); err != nil {
+			if placement, err = s.placeForSession(scheduler, availableAccounts, ranking, nil, "cold"); err != nil {
 				return false
 			}
 		}
@@ -14687,6 +14704,9 @@ type usageLimitRetryTransport struct {
 	// It never waits for an automatic claim (§93.2): the forwarder gives up
 	// on headers after remotePoolResponseHeaderTimeout.
 	peerForwarded bool
+	// placement is the turn's placement in flight (PATCHES §117), moved to
+	// the account each attempt is sent on.
+	placement *turnPlacement
 	// sleep waits for the backoff duration or until the context is cancelled.
 	// Injectable for tests; nil means a real timer wait.
 	sleep func(context.Context, time.Duration) error
@@ -15821,6 +15841,9 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 			}
 		}
 		addressed := accounts.Account{ID: accountID, Provider: t.provider, CredentialVersion: accountCredential}
+		// The turn counts where this attempt is sent, after any failover or
+		// spill (PATCHES §117).
+		t.placement.servedLocally(addressed)
 		response, err := a.send(base, attemptReq, addressed)
 		if !admissionRejected(err) {
 			sentOn[accountID] = struct{}{}

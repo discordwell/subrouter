@@ -96,3 +96,60 @@ func TestNewSessionVerdictCapsAnEndgameAccountOnLiveSessions(t *testing.T) {
 		t.Fatalf("chip-5 carrying its one allowed session must refuse a new one without evicting: %+v", busy)
 	}
 }
+
+// PATCHES §117: a decider that has placed n sessions on a peer's account
+// since its body reads the owner's verdict as the owner would judge it with n
+// more live: Placed(n) on the verdict at L live is the verdict at L+n live.
+func TestAPlacedVerdictIsTheOwnersVerdictOnTheHigherCount(t *testing.T) {
+	rng := rand.New(rand.NewSource(117))
+	now := time.Now()
+	capped, chosen := 0, 0
+	for i := 0; i < 5000; i++ {
+		score := Score{
+			AccountID:              "a",
+			Provider:               account.ProviderClaude,
+			Headroom:               float64(rng.Intn(5)) / 4,
+			ShortHeadroom:          float64(rng.Intn(21)) / 20,
+			ShortWindowSeconds:     int64(rng.Intn(2)) * 18000,
+			ShortResetAfterSeconds: int64(rng.Intn(18001)),
+			WeeklyHeadroom:         float64(rng.Intn(21)) / 20,
+			WeeklyRemaining:        float64(rng.Intn(21)) / 20,
+			WeeklyOnly:             rng.Intn(5) == 0,
+			Fresh:                  true,
+		}
+		if rng.Intn(3) > 0 {
+			score.WeeklyResetAt = now.Add(time.Duration(rng.Intn(3*86400)) * time.Second)
+		}
+		reserves := map[string]float64{}
+		if rng.Intn(3) == 0 {
+			reserves["a"] = float64(rng.Intn(5)) / 10
+		}
+		key := ScoreKey(account.ProviderClaude, "a")
+		closed := map[string]bool{key: rng.Intn(6) == 0}
+		// Chosen for a saved reset (PATCHES §95.2) a third of the time.
+		choices := map[string]ResetChoice{}
+		if rng.Intn(3) == 0 {
+			choices[key] = ResetChoice{Meter: ResetChoiceWeek, Order: 1}
+		}
+		verdictAt := func(live int) NewSessionVerdict {
+			return NewScheduler([]Score{score}).WithReserves(reserves).
+				WithLiveSessionCounts(map[string]int{key: live}).WithClosedAccounts(closed).
+				WithResetChoices(choices).NewSessionVerdict(account.ProviderClaude, "a", now)
+		}
+		live, placed := rng.Intn(5), rng.Intn(6)
+		got, want := verdictAt(live).Placed(placed), verdictAt(live+placed)
+		if got != want {
+			t.Fatalf("Placed(%d) at %d live: %+v; the owner at %d live says %+v for %+v", placed, live, got, live+placed, want, score)
+		}
+		if !verdictAt(live).AtCap && want.AtCap {
+			capped++
+			if want.Reason == VerdictAtCap && verdictAt(live).Reason == VerdictChosen {
+				chosen++
+			}
+		}
+	}
+	if capped == 0 || chosen == 0 {
+		t.Fatalf("placements capped %d verdicts, %d of them chosen for a reset; both halves of Placed need some", capped, chosen)
+	}
+	t.Logf("verdicts the placements capped: %d, chosen for a reset: %d", capped, chosen)
+}
