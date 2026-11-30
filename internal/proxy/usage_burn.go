@@ -83,87 +83,114 @@ type UsageBurn map[string]UsageMeterBurn
 
 // accountBurn is account's figures at now, one per meter its series holds.
 func (h *UsageHistory) accountBurn(provider, account string, now time.Time) UsageBurn {
-	if h == nil {
-		return nil
-	}
-	since := now.Add(-usageBurnSpan - usageBurnMaxGap).UnixMicro()
-	type meterSeries struct {
-		meter  string
-		points []usageMeterReading
-		latest usageMeterReading
-	}
-	var found []meterSeries
-	h.mu.Lock()
-	for key, series := range h.series {
-		if key.provider != provider || key.account != account || len(series.points) == 0 {
-			continue
-		}
-		// One point before the oldest window, so a stretch across its start
-		// is read too.
-		start := sort.Search(len(series.points), func(i int) bool { return series.points[i].At >= since })
-		start = max(start-1, 0)
-		found = append(found, meterSeries{key.meter, append([]usageMeterReading(nil), series.points[start:]...), series.latest})
-	}
-	h.mu.Unlock()
+	found := h.accountSeries(provider, account, now.Add(-usageBurnSpan))
 	if len(found) == 0 {
 		return nil
 	}
 	out := UsageBurn{}
 	for _, series := range found {
-		// Claims only name a segment's cause; its bounds are the points'.
-		out[series.meter] = meterBurn(usageSegments(series.points, nil), series.latest, now)
+		out[series.meter] = meterBurn(series.segments(), series.latest, now)
 	}
 	return out
 }
 
-// meterBurn reads each window from one meter's segments. Burn sums the rise
-// between consecutive points of one segment, the part of each stretch inside
-// the window, so a fall or a jump where a segment starts adds nothing.
-// Coverage is the time inside the window between consecutive points no more
-// than usageBurnMaxGap apart, up to the newest reading.
+// usageAccountSeries is a copy of one meter's series of one account.
+type usageAccountSeries struct {
+	meter  string
+	points []usageMeterReading
+	latest usageMeterReading
+}
+
+// segments splits the series. Claims only name a segment's cause; its bounds
+// are the points'.
+func (series usageAccountSeries) segments() []usageSegment { return usageSegments(series.points, nil) }
+
+// accountSeries copies each meter series account holds from usageBurnMaxGap
+// before since on, with one point before that, so a stretch across since is
+// read too.
+func (h *UsageHistory) accountSeries(provider, account string, since time.Time) []usageAccountSeries {
+	if h == nil {
+		return nil
+	}
+	from := since.Add(-usageBurnMaxGap).UnixMicro()
+	var found []usageAccountSeries
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for key, series := range h.series {
+		if key.provider != provider || key.account != account || len(series.points) == 0 {
+			continue
+		}
+		start := sort.Search(len(series.points), func(i int) bool { return series.points[i].At >= from })
+		start = max(start-1, 0)
+		found = append(found, usageAccountSeries{key.meter, append([]usageMeterReading(nil), series.points[start:]...), series.latest})
+	}
+	return found
+}
+
+// meterBurn reads each window from one meter's segments.
 func meterBurn(segments []usageSegment, latest usageMeterReading, now time.Time) UsageMeterBurn {
 	out := UsageMeterBurn{}
 	end := now.UnixMicro()
 	for _, window := range usageBurnWindows {
 		to := end - window.before.Microseconds()
-		from := to - window.length.Microseconds()
-		var rise, covered, atLimit float64
-		cover := func(left usageMeterReading, at int64) {
-			if at-left.At > usageBurnMaxGap.Microseconds() {
-				return
-			}
-			inside := overlapMicros(left.At, at, from, to)
-			covered += inside
-			if left.Used >= usageBurnAtLimit {
-				atLimit += inside
-			}
-		}
-		var prev *usageMeterReading
-		for _, segment := range segments {
-			for i := range segment.Points {
-				point := segment.Points[i]
-				if prev != nil && point.At > prev.At {
-					if i > 0 {
-						rise += (point.Used - prev.Used) * overlapMicros(prev.At, point.At, from, to) / float64(point.At-prev.At)
-					}
-					cover(*prev, point.At)
-				}
-				prev = &segment.Points[i]
-			}
-		}
-		if prev != nil && latest.At > prev.At {
-			cover(*prev, latest.At)
-		}
+		span := meterSpanOver(segments, latest, to-window.length.Microseconds(), to)
 		length := float64(window.length.Microseconds())
-		figure := UsageBurnFigure{Covered: roundBurn(covered / length)}
-		if covered >= usageBurnMinCover*length {
-			burn := roundBurn(math.Max(0, rise) / (length / float64(usageMeterLength.Microseconds())))
+		figure := UsageBurnFigure{Covered: roundBurn(span.covered / length)}
+		if span.covered >= usageBurnMinCover*length {
+			burn := roundBurn(math.Max(0, span.rise) / (length / float64(usageMeterLength.Microseconds())))
 			figure.Burn = &burn
-			figure.AtLimit = roundBurn(atLimit / covered)
+			figure.AtLimit = roundBurn(span.atLimit / span.covered)
 		}
 		out[window.name] = figure
 	}
 	return out
+}
+
+// usageMeterSpan is how one meter moved over a span: the burn of a window
+// (§92.2) and the rise in tokenomics (§119) both read it.
+type usageMeterSpan struct {
+	// rise sums the change in used between consecutive points of one
+	// segment, the part of each stretch inside the span, so a fall or a
+	// jump where a segment starts adds nothing.
+	rise float64
+	// covered is the time inside the span, in microseconds, between
+	// consecutive points no more than usageBurnMaxGap apart, up to the
+	// newest reading; atLimit is the part of it read at or above
+	// usageBurnAtLimit.
+	covered, atLimit float64
+}
+
+// meterSpanOver reads one meter's segments over [from, to], in Unix
+// microseconds.
+func meterSpanOver(segments []usageSegment, latest usageMeterReading, from, to int64) usageMeterSpan {
+	var span usageMeterSpan
+	cover := func(left usageMeterReading, at int64) {
+		if at-left.At > usageBurnMaxGap.Microseconds() {
+			return
+		}
+		inside := overlapMicros(left.At, at, from, to)
+		span.covered += inside
+		if left.Used >= usageBurnAtLimit {
+			span.atLimit += inside
+		}
+	}
+	var prev *usageMeterReading
+	for _, segment := range segments {
+		for i := range segment.Points {
+			point := segment.Points[i]
+			if prev != nil && point.At > prev.At {
+				if i > 0 {
+					span.rise += (point.Used - prev.Used) * overlapMicros(prev.At, point.At, from, to) / float64(point.At-prev.At)
+				}
+				cover(*prev, point.At)
+			}
+			prev = &segment.Points[i]
+		}
+	}
+	if prev != nil && latest.At > prev.At {
+		cover(*prev, latest.At)
+	}
+	return span
 }
 
 // overlapMicros is how much of [a, b] lies inside [from, to].
