@@ -5851,6 +5851,7 @@ What was wrong. A Claude model outside the Fable, Opus and Sonnet families (Haik
 1. `claudePoolModel` maps every other Claude model (`haiku`, and any `claude-` name outside the three families) to a fourth pool, `agentclaude.OtherFeature` (`claude-other`, model key `claudeother`). A name that is not Claude's still passes through.
 2. `scoreFromUsageWindows` gives every Claude account that pool: a copy of each account-wide window, its reading capped at 99% (`claudeOtherFullReading`). Anthropic meters the pool on those windows, so they rank it: the most headroom first, a window read as spent last. A reading of 100% no longer refuses it: the reading rounds, and Anthropic admits a cheap model where it refuses the families.
 3. Anthropic's own answer still refuses it. An account-wide rejection of an other-pool turn marks the account and the pool until the reset the answer names. An account-wide mark that a family's rejection sets does not hold the pool: `explicitBlockedUntilLocked` skips it for `claudeother`, and `applyExhaustionMarks` keeps the pool's own score when it zeroes the account's.
+4. An other-pool answer's quota headers are not learned for the account. Anthropic admits that pool where it refuses the families, so the reading it sends with it says nothing about them: found live, Haiku's 200 carried `7d-utilization: 0.99`, the daemon took it as the account's week (headroom 0.01 where the usage endpoint's 100% gave 0), and the next unpinned Opus turn on the account went to Anthropic and got its 429.
 
 §127.2 What did not change.
 
@@ -5867,7 +5868,7 @@ What was wrong. A Claude model outside the Fable, Opus and Sonnet families (Haik
 
 §127.4 Tests. `internal/proxy/claude_other_pool_test.go`:
 
-- `TestAModelOutsideTheFamiliesIsServedOnASpentWeek`: one account, its week read as 100%, its Fable meter at 31%. An unpinned `claude-haiku-4-5` turn is answered 200 from it; Opus, Sonnet and Fable turns get the spent pool's 503, with no request upstream.
+- `TestAModelOutsideTheFamiliesIsServedOnASpentWeek`: one account, its week read as 100%, its Fable meter at 31%, on a daemon that learns an answer's quota headers. An unpinned `claude-haiku-4-5` turn is answered 200 from it, with the headers Anthropic sent (`7d-utilization: 0.99`); Opus, Sonnet and Fable turns in the same session then get the spent pool's 503, with no request upstream.
 - `TestAnAccountWideMarkHoldsTheFamiliesButNotTheOtherPool`: an Opus rejection with `7d-status: rejected` holds Opus, Sonnet, Fable and the account score, and not the other pool; the other pool's own rejection holds it.
 - `TestClaudePoolModelAliasesVersionedModels`: `claude-haiku-4-5` and `haiku` now map to `claude-other`; third-party names still pass through.
 
@@ -5877,10 +5878,11 @@ Each part taken out turned its test red:
 - The pool reading a full window as full: the same 503.
 - The account-wide mark checked for the pool, or zeroing its score: `after Opus's rejection, the other pool is held`.
 - No mark of its own on its own rejection: `after the other pool's own rejection, it is not held`.
+- The other pool's answer learned for the account: `claude-opus-4-8: status 200`, the turn sent upstream.
 
 - Knobs: none.
 - Log: none new; the pool shows as `pool_model=claude-other`.
-- Code: `internal/agents/claude/store.go` (`OtherFeature`), `internal/proxy/proxy.go` (`claudePoolModel`, `scoreFromUsageWindows`, `claudeOtherFullReading`, `markAccountExhaustedFromResponseForAccount`), `selectacct/limits.go` (`claudeOtherPoolKey`), `selectacct/scheduler_ref.go` (`explicitBlockedUntilLocked`, `applyExhaustionMarks`)
+- Code: `internal/agents/claude/store.go` (`OtherFeature`), `internal/proxy/proxy.go` (`claudePoolModel`, `scoreFromUsageWindows`, `claudeOtherFullReading`, `markAccountExhaustedFromResponseForAccount`, the answer's quota headers learned only for a family turn), `selectacct/limits.go` (`claudeOtherPoolKey`), `selectacct/scheduler_ref.go` (`explicitBlockedUntilLocked`, `applyExhaustionMarks`)
 - Tests: as above
 - Docs: `ops/OPERATING.md` (Haiku on a spent week; A subagent on another model is placed on its own)
 - Related: §24 (Opus and Sonnet publish no bucket and rank on the account's), §115 (a Haiku subagent is placed on its own)

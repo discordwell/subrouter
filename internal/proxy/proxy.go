@@ -9479,11 +9479,14 @@ func (s Server) proxyHandler() http.Handler {
 			hideServingAccount(r, response.Header)
 			if requestProvider == accounts.ProviderClaude && s.AccountRef != nil && responseAccount.ID != "" &&
 				response.StatusCode >= 200 && response.StatusCode < 300 &&
-				!claudeResponseRejected(response.Header) {
+				!claudeResponseRejected(response.Header) && requestPoolModel != agentclaude.OtherFeature {
 				// Learn usable model quota from an ordinary response. No
 				// additional upstream request is made at this boundary (#544).
 				// Only a pool account's answer: a fallback stage's headers
-				// describe no account here.
+				// describe no account here. Not an other-pool answer (PATCHES
+				// §127): Anthropic admits that pool where it refuses the
+				// families, so its account-wide reading (Haiku's 0.99 on a
+				// week read as 100%) would let an Opus turn through to a 429.
 				observed, ok, generation, orderAt := s.AccountRef.observeClaudeQuotaHeaders(responseAccount, response.Header, requestStarted)
 				if ok {
 					s.mergeClaudeResponseQuotaScore(responseAccount, observed, generation, responseAccount.CredentialIdentity(), orderAt)
