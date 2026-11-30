@@ -75,17 +75,30 @@ const (
 	tokenUsageSessionAccounts = 4
 	// tokenUsageMaxLabelLength bounds a stop reason label.
 	tokenUsageMaxLabelLength = 48
+	// tokenUsageFastSuffix ends the model label of a fast-mode turn.
+	tokenUsageFastSuffix = ":fast"
 )
 
 // tokenUsage is the usage one response reported, normalized to OpenAI
 // semantics: InputTokens is every prompt token, and cached reads and cache
 // writes are subsets of it. ReasoningOutputTokens is a subset of OutputTokens.
+// The 5-minute and 1-hour writes are subsets of CacheWriteInputTokens, set
+// only from an Anthropic cache_creation breakdown; what neither covers is
+// unsplit.
 type tokenUsage struct {
-	InputTokens           int64
-	CachedInputTokens     int64
-	CacheWriteInputTokens int64
-	OutputTokens          int64
-	ReasoningOutputTokens int64
+	InputTokens             int64
+	CachedInputTokens       int64
+	CacheWriteInputTokens   int64
+	CacheWrite5mInputTokens int64
+	CacheWrite1hInputTokens int64
+	OutputTokens            int64
+	ReasoningOutputTokens   int64
+	// AnthropicShaped is usage in Anthropic's shape, which names cache reads
+	// or writes: the only kind of turn that can be a cache rebuild.
+	AnthropicShaped bool
+	// Fast is a turn the usage block says ran in fast mode, which is priced
+	// apart and keeps its own prompt cache.
+	Fast bool
 }
 
 // tokenUsageWire accepts the three usage shapes the proxy sees: OpenAI
@@ -95,7 +108,14 @@ type tokenUsageWire struct {
 	OutputTokens             *int64 `json:"output_tokens"`
 	CacheReadInputTokens     *int64 `json:"cache_read_input_tokens"`
 	CacheCreationInputTokens *int64 `json:"cache_creation_input_tokens"`
-	InputTokensDetails       *struct {
+	// CacheCreation splits Anthropic's cache writes by lifetime.
+	CacheCreation *struct {
+		Ephemeral5mInputTokens *int64 `json:"ephemeral_5m_input_tokens"`
+		Ephemeral1hInputTokens *int64 `json:"ephemeral_1h_input_tokens"`
+	} `json:"cache_creation"`
+	// Speed is "fast" on an Anthropic fast-mode turn.
+	Speed              string `json:"speed"`
+	InputTokensDetails *struct {
 		CachedTokens     int64 `json:"cached_tokens"`
 		CacheWriteTokens int64 `json:"cache_write_tokens"`
 	} `json:"input_tokens_details"`
@@ -119,6 +139,10 @@ func (w *tokenUsageWire) anthropic() bool {
 func (w *tokenUsageWire) any() bool {
 	return w != nil && (w.InputTokens != nil || w.OutputTokens != nil || w.PromptTokens != nil ||
 		w.CompletionTokens != nil || w.anthropic())
+}
+
+func (w *tokenUsageWire) fast() bool {
+	return strings.EqualFold(strings.TrimSpace(w.Speed), "fast")
 }
 
 func int64Value(value *int64) int64 {
@@ -145,12 +169,19 @@ func (w *tokenUsageWire) normalize() tokenUsage {
 	if w.anthropic() {
 		read := int64Value(w.CacheReadInputTokens)
 		write := int64Value(w.CacheCreationInputTokens)
-		return tokenUsage{
+		usage := tokenUsage{
 			InputTokens:           int64Value(w.InputTokens) + read + write,
 			CachedInputTokens:     read,
 			CacheWriteInputTokens: write,
 			OutputTokens:          int64Value(w.OutputTokens),
+			AnthropicShaped:       true,
+			Fast:                  w.fast(),
 		}
+		if w.CacheCreation != nil {
+			usage.CacheWrite5mInputTokens = int64Value(w.CacheCreation.Ephemeral5mInputTokens)
+			usage.CacheWrite1hInputTokens = int64Value(w.CacheCreation.Ephemeral1hInputTokens)
+		}
+		return usage
 	}
 	usage := tokenUsage{InputTokens: int64Value(w.InputTokens), OutputTokens: int64Value(w.OutputTokens)}
 	if w.InputTokensDetails != nil {
@@ -316,6 +347,16 @@ func (a *tokenUsageAccumulator) observe(eventType string, wire *tokenUsageWire, 
 			a.usage.InputTokens = next.InputTokens
 			a.usage.CachedInputTokens = next.CachedInputTokens
 			a.usage.CacheWriteInputTokens = next.CacheWriteInputTokens
+			a.usage.AnthropicShaped = a.usage.AnthropicShaped || next.AnthropicShaped
+		}
+		// The write split and the speed, when repeated, are final totals
+		// too; a delta that leaves them out keeps message_start's.
+		if wire.CacheCreation != nil {
+			a.usage.CacheWrite5mInputTokens = next.CacheWrite5mInputTokens
+			a.usage.CacheWrite1hInputTokens = next.CacheWrite1hInputTokens
+		}
+		if wire.Speed != "" {
+			a.usage.Fast = wire.fast()
 		}
 	default:
 		a.usage = next
@@ -864,6 +905,16 @@ type TokenUsageRow struct {
 	CacheWriteInputTokens int64  `json:"cache_write_input_tokens"`
 	OutputTokens          int64  `json:"output_tokens"`
 	ReasoningOutputTokens int64  `json:"reasoning_output_tokens"`
+	// The part of cache_write_input_tokens Anthropic split out as 5-minute
+	// and 1-hour writes (PATCHES §119). A turn with no breakdown adds to
+	// neither; the rest of the total is unsplit.
+	CacheWrite5mInputTokens int64 `json:"cache_write_5m_input_tokens,omitempty"`
+	CacheWrite1hInputTokens int64 `json:"cache_write_1h_input_tokens,omitempty"`
+	// CacheRebuilds counts, by cause, the turns that wrote more of the
+	// prompt cache than they read (tokenUsageRebuildCauses), and
+	// CacheRebuildWriteTokens those turns' cache writes.
+	CacheRebuilds           map[string]int64 `json:"cache_rebuilds,omitempty"`
+	CacheRebuildWriteTokens map[string]int64 `json:"cache_rebuild_write_tokens,omitempty"`
 	// AccountSwitches counts turns served by an account outside the set of
 	// accounts that served the same (session, model) within
 	// tokenUsageSwitchWindow, so they could not read a warm prompt cache.
@@ -906,8 +957,12 @@ type tokenUsageCounts struct {
 	InputTokens              int64
 	CachedInputTokens        int64
 	CacheWriteInputTokens    int64
+	CacheWrite5mInputTokens  int64
+	CacheWrite1hInputTokens  int64
 	OutputTokens             int64
 	ReasoningOutputTokens    int64
+	CacheRebuilds            map[string]int64
+	CacheRebuildWriteTokens  map[string]int64
 	AccountSwitches          int64
 	AccountSwitchInputTokens int64
 	AccountSwitchesInRequest int64
@@ -923,8 +978,12 @@ func (c *tokenUsageCounts) add(other tokenUsageCounts) {
 	c.InputTokens += other.InputTokens
 	c.CachedInputTokens += other.CachedInputTokens
 	c.CacheWriteInputTokens += other.CacheWriteInputTokens
+	c.CacheWrite5mInputTokens += other.CacheWrite5mInputTokens
+	c.CacheWrite1hInputTokens += other.CacheWrite1hInputTokens
 	c.OutputTokens += other.OutputTokens
 	c.ReasoningOutputTokens += other.ReasoningOutputTokens
+	c.CacheRebuilds = addTokenUsageLabelCounts(c.CacheRebuilds, other.CacheRebuilds)
+	c.CacheRebuildWriteTokens = addTokenUsageLabelCounts(c.CacheRebuildWriteTokens, other.CacheRebuildWriteTokens)
 	c.AccountSwitches += other.AccountSwitches
 	c.AccountSwitchInputTokens += other.AccountSwitchInputTokens
 	c.AccountSwitchesInRequest += other.AccountSwitchesInRequest
@@ -969,7 +1028,9 @@ func addTokenUsageLabelCounts(dst, src map[string]int64) map[string]int64 {
 
 func (c tokenUsageCounts) zero() bool {
 	return c.Requests == 0 && c.RequestsWithoutUsage == 0 && c.InputTokens == 0 && c.CachedInputTokens == 0 &&
-		c.CacheWriteInputTokens == 0 && c.OutputTokens == 0 && c.ReasoningOutputTokens == 0 &&
+		c.CacheWriteInputTokens == 0 && c.CacheWrite5mInputTokens == 0 && c.CacheWrite1hInputTokens == 0 &&
+		c.OutputTokens == 0 && c.ReasoningOutputTokens == 0 &&
+		len(c.CacheRebuilds) == 0 && len(c.CacheRebuildWriteTokens) == 0 &&
 		c.AccountSwitches == 0 && c.AccountSwitchInputTokens == 0 && c.AccountSwitchesInRequest == 0 &&
 		c.TTFB == (tokenUsageLatency{}) && c.Duration == (tokenUsageLatency{}) &&
 		len(c.StopReasons) == 0 && len(c.UpstreamErrors) == 0
@@ -989,6 +1050,10 @@ func tokenUsageRowFor(key tokenUsageKey, counts tokenUsageCounts) TokenUsageRow 
 		CacheWriteInputTokens:    counts.CacheWriteInputTokens,
 		OutputTokens:             counts.OutputTokens,
 		ReasoningOutputTokens:    counts.ReasoningOutputTokens,
+		CacheWrite5mInputTokens:  counts.CacheWrite5mInputTokens,
+		CacheWrite1hInputTokens:  counts.CacheWrite1hInputTokens,
+		CacheRebuilds:            addTokenUsageLabelCounts(nil, counts.CacheRebuilds),
+		CacheRebuildWriteTokens:  addTokenUsageLabelCounts(nil, counts.CacheRebuildWriteTokens),
 		AccountSwitches:          counts.AccountSwitches,
 		AccountSwitchInputTokens: counts.AccountSwitchInputTokens,
 		AccountSwitchesInRequest: counts.AccountSwitchesInRequest,
@@ -1022,8 +1087,12 @@ func tokenUsageKeyForRow(row TokenUsageRow) (tokenUsageKey, tokenUsageCounts, bo
 			InputTokens:              row.InputTokens,
 			CachedInputTokens:        row.CachedInputTokens,
 			CacheWriteInputTokens:    row.CacheWriteInputTokens,
+			CacheWrite5mInputTokens:  row.CacheWrite5mInputTokens,
+			CacheWrite1hInputTokens:  row.CacheWrite1hInputTokens,
 			OutputTokens:             row.OutputTokens,
 			ReasoningOutputTokens:    row.ReasoningOutputTokens,
+			CacheRebuilds:            addTokenUsageLabelCounts(nil, row.CacheRebuilds),
+			CacheRebuildWriteTokens:  addTokenUsageLabelCounts(nil, row.CacheRebuildWriteTokens),
 			AccountSwitches:          row.AccountSwitches,
 			AccountSwitchInputTokens: row.AccountSwitchInputTokens,
 			AccountSwitchesInRequest: row.AccountSwitchesInRequest,
@@ -1065,6 +1134,10 @@ type TokenUsageRecorder struct {
 	// a switch. It is process memory only: the first turn after a restart is
 	// never a switch.
 	sessions *tokenUsageLRU[tokenUsageSessionEntry]
+	// threads remembers, under mu, each thread's latest turn, to name the
+	// cause of a cache rebuild (PATCHES §119). Process memory only, like
+	// sessions.
+	threads *tokenUsageLRU[tokenUsageThread]
 }
 
 // tokenUsageSessionEntry is one (session, model)'s recent serving accounts.
@@ -1103,11 +1176,16 @@ type tokenUsageTurn struct {
 	// before any retry layer ran. A served account that differs from it
 	// means the switch happened mid-request.
 	placedAccountID string
-	ttfb            time.Duration
-	ttfbOK          bool
-	duration        time.Duration
-	durationOK      bool
-	stopReason      string
+	// agentID names the subagent the turn belongs to (claudeSubagentID),
+	// "" for a main thread; with sessionKey it names the turn's thread.
+	agentID string
+	// requestedModel is the model the client asked for, before any rewrite.
+	requestedModel string
+	ttfb           time.Duration
+	ttfbOK         bool
+	duration       time.Duration
+	durationOK     bool
+	stopReason     string
 	// errorStatus, when non-zero, records an upstream error response
 	// instead of a turn.
 	errorStatus int
@@ -1147,6 +1225,7 @@ func NewTokenUsageRecorder(path string, whois TokenUsageWhoIs, options ...TokenU
 		hours:       map[int64]*tokenUsageHour{},
 		clientCache: map[string]tokenUsageClientEntry{},
 		sessions:    newTokenUsageLRU[tokenUsageSessionEntry](tokenUsageMaxSessions),
+		threads:     newTokenUsageLRU[tokenUsageThread](tokenUsageMaxSessions),
 	}
 	for _, option := range options {
 		option(recorder)
@@ -1188,6 +1267,8 @@ func (t *TokenUsageRecorder) recordTurn(provider, accountID, model, client strin
 			counts.InputTokens = usage.InputTokens
 			counts.CachedInputTokens = usage.CachedInputTokens
 			counts.CacheWriteInputTokens = usage.CacheWriteInputTokens
+			counts.CacheWrite5mInputTokens = usage.CacheWrite5mInputTokens
+			counts.CacheWrite1hInputTokens = usage.CacheWrite1hInputTokens
 			counts.OutputTokens = usage.OutputTokens
 			counts.ReasoningOutputTokens = usage.ReasoningOutputTokens
 		} else {
@@ -1204,24 +1285,40 @@ func (t *TokenUsageRecorder) recordTurn(provider, accountID, model, client strin
 		}
 	}
 	now := t.clock()
+	servedModel := tokenUsageLabel(strings.ToLower(model), "unknown")
 	key := tokenUsageKey{
 		Hour:      now.UTC().Truncate(time.Hour).Unix(),
 		Provider:  tokenUsageLabel(provider, "unknown"),
 		AccountID: tokenUsageLabel(accountID, "unknown"),
-		Model:     tokenUsageLabel(strings.ToLower(model), "unknown"),
+		Model:     servedModel,
 		Client:    tokenUsageLabel(client, tokenUsageUnknownClient),
+	}
+	if ok && usage.Fast {
+		key.Model += tokenUsageFastSuffix
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	// A turn the fallback chain answered has no subscription account and no
 	// cache on one, so it neither counts nor joins the session's set.
 	if turn.errorStatus == 0 && turn.sessionKey != "" && key.AccountID != tokenUsageFallbackAccount &&
-		t.noteSessionAccountLocked(tokenUsageSessionModelKey(turn.sessionKey, turn.sessionModel, key.Model), key.AccountID, now) {
+		t.noteSessionAccountLocked(tokenUsageSessionModelKey(turn.sessionKey, turn.sessionModel, servedModel), key.AccountID, now) {
 		counts.AccountSwitches = 1
 		// The cold part: what the new account could not read from cache.
 		counts.AccountSwitchInputTokens = max(counts.InputTokens-counts.CachedInputTokens, 0)
 		if placed := strings.TrimSpace(turn.placedAccountID); placed != "" && tokenUsageLabel(placed, "unknown") != key.AccountID {
 			counts.AccountSwitchesInRequest = 1
+		}
+	}
+	if turn.errorStatus == 0 {
+		started := now
+		if turn.durationOK {
+			started = now.Add(-turn.duration)
+		}
+		this := tokenUsageThread{started: started, account: key.AccountID, servedModel: servedModel,
+			requestedModel: strings.ToLower(strings.TrimSpace(turn.requestedModel))}
+		if cause := t.noteThreadLocked(turn, this, usage, ok); cause != "" {
+			counts.CacheRebuilds = map[string]int64{cause: 1}
+			counts.CacheRebuildWriteTokens = map[string]int64{cause: usage.CacheWriteInputTokens}
 		}
 	}
 	hour := t.hours[key.Hour]
@@ -1752,6 +1849,8 @@ type tokenUsageRequest struct {
 	sessionModel string
 	// placedAccountID is the account placement picked.
 	placedAccountID string
+	// agentID is the request's X-Claude-Code-Agent-Id, "" on a main thread.
+	agentID string
 	// started is when the request arrived.
 	started time.Time
 }
@@ -1811,6 +1910,8 @@ func (s Server) wrapTokenUsageBody(response *http.Response, r *http.Request, req
 			sessionKey:      request.sessionKey,
 			sessionModel:    request.sessionModel,
 			placedAccountID: request.placedAccountID,
+			agentID:         request.agentID,
+			requestedModel:  request.requestModel,
 			stopReason:      result.stop,
 		}
 		if !request.started.IsZero() {

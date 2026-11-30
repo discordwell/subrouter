@@ -89,7 +89,7 @@ func TestTokenUsageScannerParsesProviderShapes(t *testing.T) {
 				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"secret prompt text\"}}\n\n" +
 				"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":450}}\n\n" +
 				"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
-			want:      tokenUsage{InputTokens: 3212, CachedInputTokens: 3000, CacheWriteInputTokens: 200, OutputTokens: 450},
+			want:      tokenUsage{InputTokens: 3212, CachedInputTokens: 3000, CacheWriteInputTokens: 200, OutputTokens: 450, AnthropicShaped: true},
 			wantModel: "claude-opus-4-5",
 			wantOK:    true,
 		},
@@ -97,7 +97,7 @@ func TestTokenUsageScannerParsesProviderShapes(t *testing.T) {
 			name:        "anthropic json",
 			contentType: "application/json",
 			body:        `{"id":"msg","type":"message","model":"claude-sonnet-4-5","content":[{"type":"text","text":"hi"}],"usage":{"input_tokens":7,"cache_read_input_tokens":100,"cache_creation_input_tokens":0,"output_tokens":9}}`,
-			want:        tokenUsage{InputTokens: 107, CachedInputTokens: 100, OutputTokens: 9},
+			want:        tokenUsage{InputTokens: 107, CachedInputTokens: 100, OutputTokens: 9, AnthropicShaped: true},
 			wantModel:   "claude-sonnet-4-5",
 			wantOK:      true,
 		},
