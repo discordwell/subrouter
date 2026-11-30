@@ -17,7 +17,7 @@ import (
 	"github.com/discordwell/subrouter/internal/accounts"
 )
 
-// PATCHES §124: a Claude Code running on a profile's config directory and
+// PATCHES §126: a Claude Code running on a profile's config directory and
 // subrouter never both rotate one chain. These tests stand in for Claude Code
 // with its lock directories as its 2.1.332 build makes them, and count what
 // reaches the token endpoint.

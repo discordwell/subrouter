@@ -2730,7 +2730,7 @@ const claudeRefusalStoreRead = 5 * time.Second
 // often Claude Code on the same profile rotating the chain, which ends the old
 // access token at once. It replaces the refused one in memory, so the refusal
 // marks nothing still served and the next turn goes out on the new token with
-// no refresh of its own (PATCHES §124). Marked instead, the account sat out
+// no refresh of its own (PATCHES §126). Marked instead, the account sat out
 // the hour-long credential mark with a live login in its store. No provider
 // request is made.
 func (r *AccountRef) adoptReplacedClaudeCredential(refused accounts.Account) bool {
@@ -4569,7 +4569,7 @@ func (s Server) routeTable() []serverRoute {
 		admin("/_subrouter/account-status", s.requireAdmin(s.handleAccountStatus)),
 		{
 			pattern:       "/_subrouter/usage-status",
-			handler:       s.requireAdmin(s.handleUsageStatus),
+			handler:       s.requireAdminOrPeerRead(s.handleUsageStatus),
 			public:        true,
 			publicHandler: s.requireProxyToken(s.handleUsageStatus, true),
 			publicAdmin:   true,
@@ -7559,6 +7559,31 @@ func stripOutboundForwardingHeaders(headers http.Header) {
 	headers.Del("X-Forwarded-Proto")
 	headers.Del("X-Forwarded-Ssl")
 	headers.Del("X-Real-IP")
+}
+
+// requireAdminOrPeerRead is requireAdmin for usage-status, which a named PEER
+// token may also GET on the private listener (PATCHES §125), as it may on the
+// public one (§43.1, requireProxyToken): it is what the peer's daemon ranks
+// this pool on, and what tells it which peer holds a pinned account (§124). A
+// daemon published through a relay has no public listener, so every caller
+// arrives on this one. Browser fetch metadata is checked first, as for any
+// admin read. The token is checked without proxyCaller, whose refusals log:
+// anything but a peer token falls through to requireAdmin untouched. The public
+// listener keeps its own gate (requireProxyToken).
+func (s Server) requireAdminOrPeerRead(next func(http.ResponseWriter, *http.Request)) http.HandlerFunc {
+	admin := s.requireAdmin(next)
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !s.publicSurface && r.Method == http.MethodGet && adminBrowserSignalsAllowed(r) {
+			if got := bearerToken(r.Header.Get("Authorization")); got != "" {
+				if named := s.namedToken(got); named.Verdict == accesstoken.VerdictValid && named.Token.Role == accesstoken.RolePeer {
+					s.logRosterRead(named.Token.Name, r)
+					next(w, r)
+					return
+				}
+			}
+		}
+		admin(w, r)
+	}
 }
 
 func (s Server) requireAdmin(next func(http.ResponseWriter, *http.Request)) http.HandlerFunc {

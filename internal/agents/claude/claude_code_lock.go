@@ -13,7 +13,7 @@ import (
 )
 
 // Claude Code's own refresh lock, which subrouter takes before it rotates a
-// profile's chain (PATCHES §124).
+// profile's chain (PATCHES §126).
 //
 // Claude Code run on a profile's config directory (`sr claude run`, or
 // `claude remote-control` with CLAUDE_CONFIG_DIR set to it) refreshes the same

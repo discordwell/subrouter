@@ -296,3 +296,67 @@ func TestAPinThatMayNotTravelIsNotForwarded(t *testing.T) {
 		})
 	}
 }
+
+// PATCHES §124: two stopped peers, each listing its own account at its last
+// usage read. A pin to the second one's account wakes it alone and is served
+// there; the first, which never listed it, is sent nothing and not woken.
+func TestAPinWakesOnlyThePeerThatListedTheAccount(t *testing.T) {
+	peerA, peerB := newPinPeer(t, "acct-a"), newPinPeer(t, "acct-b")
+	boxA := newWakeBoxServing(t, blackholing, peerA.recording(peerA.proxy(t)))
+	boxB := newWakeBoxServing(t, blackholing, peerB.recording(peerB.proxy(t)))
+	for _, w := range []*wakeBox{boxA, boxB} {
+		w.pool.Token = holdTestProxyToken
+		w.arm(t, w.script(t, "sleep 1\ntouch "+w.flag))
+	}
+	boxA.pool.WithName("router")
+	boxB.pool.WithName("mirror")
+	boxA.pool.admin.store(remotePoolUsagePath, []byte(`[{"id":"acct-a","provider":"claude"}]`), nil)
+	boxB.pool.admin.store(remotePoolUsagePath, []byte(`[{"id":"acct-b","provider":"claude"}]`), nil)
+	var local atomic.Int64
+	rig := newHoldRig(t, holdRigOptions{hold: holdTestPolicy(20 * time.Second), upstream: localAnswering(&local),
+		accounts: []accounts.Account{{ID: "local-1", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok-local-1"}},
+		peers:    []*RemotePool{boxA.pool, boxB.pool}})
+
+	resp, body, err := rig.turn(t, context.Background(), pinned("acct-b"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rig.settle(t, 1)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body, "msg_acct-b") || resp.Header.Get(subrouterPeerHeader) != "mirror" {
+		t.Fatalf("got %d %q from %q; logs:\n%s", resp.StatusCode, body, resp.Header.Get(subrouterPeerHeader), rig.logs.String())
+	}
+	if boxB.runs() != 1 {
+		t.Fatalf("mirror's wake command ran %d times, want once", boxB.runs())
+	}
+	if boxA.runs() != 0 || len(boxA.silentLines()) != 0 || boxA.health.Load() != 0 || len(peerA.turns()) != 0 {
+		t.Fatalf("router, which never listed acct-b, was woken %d times, sent %v, checked %d times and asked %d times; want nothing",
+			boxA.runs(), boxA.silentLines(), boxA.health.Load(), len(peerA.turns()))
+	}
+}
+
+// A listing can be stale: the peer that listed the account says it does not
+// hold it, and the rest are asked after it.
+func TestAPinAsksTheRestWhenThePeerThatListedItNoLongerHoldsIt(t *testing.T) {
+	peerA, peerB := newPinPeer(t, "acct-a"), newPinPeer(t, "acct-b")
+	poolA, poolB := peerA.pool("a"), peerB.pool("b")
+	poolA.admin.store(remotePoolUsagePath, []byte(`[{"id":"acct-b","provider":"claude"}]`), nil)
+	rig := newHoldRig(t, holdRigOptions{hold: holdTestPolicy(10 * time.Second), upstream: noLocalUpstream(t), exhausted: true,
+		peers: []*RemotePool{poolB, poolA}})
+
+	resp, body, err := rig.turn(t, context.Background(), pinned("acct-b"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rig.settle(t, 1)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body, "msg_acct-b") {
+		t.Fatalf("got %d %q; logs:\n%s", resp.StatusCode, body, rig.logs.String())
+	}
+	if len(peerA.turns()) != 1 || peerA.upstream.Load() != 0 || len(peerB.turns()) != 1 {
+		t.Fatalf("a asked %d times (served %d), b asked %d times; want a once and serving none, then b once",
+			len(peerA.turns()), peerA.upstream.Load(), len(peerB.turns()))
+	}
+	logs := rig.logs.String()
+	if a, b := strings.Index(logs, "remote=a"), strings.Index(logs, "remote=b"); a < 0 || b < 0 || a > b {
+		t.Fatalf("a, which listed acct-b, was not asked before b; logs:\n%s", logs)
+	}
+}

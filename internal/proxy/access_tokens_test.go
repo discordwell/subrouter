@@ -111,6 +111,44 @@ func TestPublicRosterRefusesMembershipTokens(t *testing.T) {
 	}
 }
 
+// PATCHES §125: a named peer token GETs usage-status on the private listener
+// too, as it does on the public one, and nothing else there: the account list
+// and the sessions stay admin reads, a membership token reads none of them, and
+// a cross-site browser request is refused whatever it carries. The callers come
+// from a tailnet address and as a relay presents them: from loopback, naming a
+// public host.
+func TestPrivateUsageStatusIsReadableWithAPeerToken(t *testing.T) {
+	server, tokens := namedTokenServer(t)
+	private := server.Handler()
+	for _, remote := range []string{"100.64.0.9:5555", "127.0.0.1:5555"} {
+		for _, tc := range []struct {
+			name, method, path string
+			headers            map[string]string
+			served             bool
+		}{
+			{"peer token", http.MethodGet, "/_subrouter/usage-status", bearer(tokens.peer), true},
+			{"membership token", http.MethodGet, "/_subrouter/usage-status", bearer(tokens.membership), false},
+			{"no token", http.MethodGet, "/_subrouter/usage-status", nil, false},
+			{"peer token, POST", http.MethodPost, "/_subrouter/usage-status", bearer(tokens.peer), false},
+			{"peer token, accounts", http.MethodGet, "/_subrouter/accounts", bearer(tokens.peer), false},
+			{"peer token, sessions", http.MethodGet, "/_subrouter/sessions", bearer(tokens.peer), false},
+			{"peer token, cross-site", http.MethodGet, "/_subrouter/usage-status",
+				map[string]string{"Authorization": "Bearer " + tokens.peer, "Sec-Fetch-Site": "cross-site"}, false},
+		} {
+			req := httptest.NewRequest(tc.method, "http://box-node-x-31415.on.boat.dev"+tc.path, nil)
+			req.RemoteAddr = remote
+			for key, value := range tc.headers {
+				req.Header.Set(key, value)
+			}
+			rec := httptest.NewRecorder()
+			private.ServeHTTP(rec, req)
+			if served := rec.Code == http.StatusOK; served != tc.served {
+				t.Errorf("PRIVATE %s %s with the %s from %s = %d, want served %v", tc.method, tc.path, tc.name, remote, rec.Code, tc.served)
+			}
+		}
+	}
+}
+
 // On the private listener the roster and every other admin route are admin
 // reads. A membership token is not admin; a named admin token is, from either
 // header the static admin token is read from.

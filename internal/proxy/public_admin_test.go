@@ -93,9 +93,10 @@ const (
 // the flag changes exactly the named admin token's public ADMIN cells (the
 // roster and the admin route, never the proxy: it spends privately only) and
 // moves the private-only routes from 404 to 401 for everyone else. The private
-// listener is the same with the flag on as off, and the peer reads
-// usage-status on the public listener only, where the static proxy token it
-// replaces reads it.
+// listener is the same with the flag on as off. The peer reads usage-status on
+// the public listener, where the static proxy token it replaces reads it, and
+// since PATCHES §125 on the private listener too, for a daemon published
+// through a relay.
 func TestRoleMatrixAcrossListenersAndThePublicAdminFlag(t *testing.T) {
 	server, tokens := rolePoolServer(t, okUpstream(t))
 	withFlag := server
@@ -139,7 +140,7 @@ func TestRoleMatrixAcrossListenersAndThePublicAdminFlag(t *testing.T) {
 		}},
 		{"named peer", tokens.peer, row{
 			proxy:    [4]int{codeOK, codeOK, codeOK, codeOK},
-			usage:    [4]int{code401, code401, codeOK, codeOK},
+			usage:    [4]int{codeOK, codeOK, codeOK, codeOK},
 			accounts: [4]int{code401, code401, code403, code403},
 			admin:    [4]int{code401, code401, code404, code401},
 		}},

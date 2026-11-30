@@ -4739,7 +4739,7 @@ func (s Store) CredentialRefreshState(ctx context.Context, profile Profile, now 
 // none is still in flight: one that was waits for this lock. A caller that
 // hands the credential on (`sr claude move`) can therefore read it, upload it
 // and remove it with no rotation between the read and the removal. hold also
-// runs under Claude Code's own refresh lock on the profile (PATCHES §124), so
+// runs under Claude Code's own refresh lock on the profile (PATCHES §126), so
 // a Claude Code running on the profile cannot rotate it meanwhile either: its
 // refresh waits and gives up. It does not know the moving mark, though: after
 // a move cut short, one still running refreshes the marked chain here while
@@ -4816,7 +4816,7 @@ var credentialPersistTimeout = 10 * time.Second
 // lockProfileCredential via ReadCredential / writeRefreshedCredentialIfUnchanged.
 //
 // A refresh that is due also takes Claude Code's refresh lock
-// (lockClaudeCode, PATCHES §124) and reads the credential again under it, so
+// (lockClaudeCode, PATCHES §126) and reads the credential again under it, so
 // a Claude Code running on the profile and this never both rotate one chain.
 func (s Store) refreshProfileCredential(ctx context.Context, client *http.Client, profile Profile, force bool, beforeRefresh func() error) (account accounts.Account, credential *CredentialInfo, didRefresh bool, err error) {
 	configDir := s.claudeInstancePath(profile.Name)
@@ -4880,7 +4880,7 @@ func (s Store) refreshProfileCredential(ctx context.Context, client *http.Client
 		(force || credentialExpired(credential, 60*time.Second))
 	var codeLock *claudeCodeLock
 	if shouldRefresh {
-		// Claude Code may be refreshing the same login (PATCHES §124). Its
+		// Claude Code may be refreshing the same login (PATCHES §126). Its
 		// lock is taken only for a refresh, never for the read every turn
 		// makes, and is held until the rotation is written.
 		codeLock, err = lockClaudeCode(ctx, configDir)
@@ -5080,7 +5080,7 @@ func (s Store) writeRefreshedCredentialIfUnchanged(ctx context.Context, profile 
 		}
 	}()
 	// The re-read and the write run under Claude Code's store lock as well,
-	// as its own read-compare-write does (lockClaudeCodeStore, PATCHES §124).
+	// as its own read-compare-write does (lockClaudeCodeStore, PATCHES §126).
 	defer lockClaudeCodeStore(ctx, instancePath).release()
 
 	current, err := s.readCredential(ctx, instancePath)
@@ -5676,7 +5676,7 @@ func RefreshCredential(ctx context.Context, client *http.Client, credential Cred
 // loginClearedByClaudeCode reports a stored login with neither token: what
 // Claude Code leaves when the provider refuses its refresh token
 // (invalid_grant). It rewrites the login with an empty access token, an empty
-// refresh token and no expiry, and keeps the rest (PATCHES §124).
+// refresh token and no expiry, and keeps the rest (PATCHES §126).
 func loginClearedByClaudeCode(credential *CredentialInfo) bool {
 	return credential != nil && credential.AccessToken == "" && credential.RefreshToken == ""
 }

@@ -5534,7 +5534,7 @@ What was wrong. `sr claude move` uploads a profile, checks that the server can u
 
 §120.3 Residual risk.
 
-- Claude Code run straight on a profile (`sr claude run`) refreshes its own credential without the mark. Since §124 subrouter refreshes and moves only under Claude Code's own lock, but a move cut short still leaves a running Claude Code refreshing the marked chain here. Stop it before a move.
+- Claude Code run straight on a profile (`sr claude run`) refreshes its own credential without the mark. Since §126 subrouter refreshes and moves only under Claude Code's own lock, but a move cut short still leaves a running Claude Code refreshing the marked chain here. Stop it before a move.
 - A build before §120 ignores `movingTo`, and serves and refreshes a marked profile. Finish or cancel every move before rolling back.
 - A marked profile cannot be used on the machine that marked it until the move finishes or is cancelled. With the server gone for good, `--cancel --force` keeps the copy here, which is spent if the server refreshed it before it went.
 - A server that already held an account of the name before the move, and whose upload then failed after it was sent, leaves the profile marked. The server lists the name, and the move cannot tell its older copy from the upload. Run the move again once the server can use it, or remove the server's copy (`sr claude remove <name> --server <server>`) and run it again.
@@ -5708,11 +5708,66 @@ On the tree before §123 these tests do not build (`peerAnswered`). Each part wa
 - Tests: as above
 - Related: amends §119.3 (the wait after a run), §58 and §67 (the hold), §121 (a held pinned turn is a wait for a peer)
 
-## 124. subrouter and Claude Code take turns refreshing a profile they share
+## 124. A pin goes first to the peer that last listed its account, and wakes no other
+
+What was wrong. A pin to an account this daemon does not have went to every peer in configuration order (§121). A peer that could not be reached was booked and the next one asked, so with two stopped peers that each have a wake command, one pinned turn ran both wake commands, though only one peer holds the account. A daemon with two stopped peers, each holding its own accounts, paid for two resumes on every pinned turn after both stopped, and the peer that did not hold the account then answered "not here".
+
+§124.1 What changed.
+
+1. The peers a pin goes to are asked in two rounds (`peersByListing`). The first round is the peers whose last good usage body (`cachedUsage`, which keeps the last body that decoded across failed reads) has a row whose `id` matches the pin, ignoring case. The second is the rest. Each round keeps configuration order.
+2. A first-round peer that cannot be reached holds the turn (`pinUnreached`) before the second round is asked, so a stopped peer that never listed the account is sent nothing and is not woken.
+3. When every first-round peer says it does not hold the account (a stale listing), the second round is asked as before.
+4. With no listing for the account anywhere, every peer is in one round, as before §124.
+
+§124.2 What did not change. Which turns go to the peers at all, what a peer's answer means, the hold, the wake command and its limits, unpinned turns.
+
+§124.3 Residual risk.
+
+- A listing is as old as the last usage read of that peer. An account that moved from a stopped peer to another since that read wakes the stopped peer once, which then answers "not here", and the turn goes on to the rest.
+- A daemon that has never read a peer's usage asks every peer in one round, as before.
+
+§124.4 Tests, in `internal/proxy/pinned_peer_test.go`, through `ops/bin/sr-local-ci`.
+
+- `TestAPinWakesOnlyThePeerThatListedTheAccount`: two peers, `router` (`acct-a`) and `mirror` (`acct-b`), each behind a silent edge with a wake command (§119), each with a cached usage body listing its own account. A pin to `acct-b` is held once, `mirror`'s command runs once, and `mirror` serves the turn on `acct-b`. `router` gets no health check, no request line and no run.
+- `TestAPinAsksTheRestWhenThePeerThatListedItNoLongerHoldsIt`: peer `a`'s cached body lists `acct-b`, which `b` holds, and `b` comes first in configuration order. `a` is asked first, says it does not hold it, and `b` serves it.
+
+With every peer in one round again, both went red: the router was woken once and checked once (`router, which never listed acct-b, was woken 1 times ...`), and `a` was never asked before `b` (`a asked 0 times`). The whole `./internal/proxy` package passed through `sr-local-ci`: 2,471 of 2,472 top-level tests, one skipped.
+
+- Knobs: none.
+- Code: `internal/proxy/pinned_peer.go` (`servePinAcrossPeers`, `peersByListing`, `usageLists`)
+- Tests: as above
+- Related: §121 (pins on peers), §119 (the wake), §125 (a daemon behind a relay answers the usage read §124 needs)
+
+## 125. A named peer token reads usage-status on the private listener too
+
+What was wrong. A peer daemon reads `/_subrouter/usage-status` to rank the peer's pool and, since §124, to know which peer holds a pinned account. On the public listener a named `peer` token reads it (§43.1). On the private listener the route was admin only. A daemon published through a relay that connects from loopback, such as a box whose provider publishes its loopback port, has only the private listener: every caller arrives there from loopback naming the public host, so the admin Host check refuses position, and the peer token is not admin. Seen live: the laptop's view of two box peers read `peer returned 403 Forbidden` for both, with no account listed, so a pinned turn woke both stopped boxes where one held the account.
+
+§125.1 What changed. On the private listener, `usage-status` is served to a GET whose bearer is a valid named `peer` token (`requireAdminOrPeerRead`), after the browser fetch metadata check every admin read gets, and logged hourly per caller as a public roster read is (`logRosterRead`). The token is checked with `namedToken`, not `proxyCaller`, whose refusals log and would use up the per-caller log slot a later refusal needs. Everything else falls through to `requireAdmin` as before, and the public listener keeps its own gate.
+
+§125.2 What did not change. Every other admin route on the private listener, the account list and the sessions included. A membership token, the static proxy token and no token on `usage-status` (still refused there). The public listener.
+
+§125.3 Residual risk. A peer token holder now reads this daemon's usage on the private listener, which is what it already reads on the public one. On a laptop daemon that trusts loopback, a peer token adds nothing a loopback caller lacks.
+
+§125.4 Tests, in `internal/proxy/access_tokens_test.go`, through `ops/bin/sr-local-ci`.
+
+- `TestPrivateUsageStatusIsReadableWithAPeerToken`: from a tailnet address, and from loopback naming a public host as a relay presents a caller, a peer token's GET of `usage-status` is served. A membership token, no token, a peer token's POST, a peer token on `/_subrouter/accounts` or `/_subrouter/sessions`, and a peer token on a cross-site browser request are refused.
+
+With the route back on `requireAdmin` it went red as live: `= 401` from the tailnet address and `= 403` from loopback with the public Host.
+
+Changed test: `TestRoleMatrixAcrossListenersAndThePublicAdminFlag` (§43.1) said the peer reads `usage-status` on the public listener only; its two private cells for the named peer are now 200. A first version checked the token with `proxyCaller` and turned `TestPublicAdminCallsAreLoggedByName` red: on the public listener with `--public-admin` the route's admin handler serves admin tokens, `proxyCaller` logged the named admin token's refusal there, and the refusal the test then provokes found its log slot spent.
+
+- Knobs: none.
+- Code: `internal/proxy/proxy.go` (`requireAdminOrPeerRead`, the `usage-status` route)
+- Tests: as above
+- Related: §43.1 (peer tokens on the public listener), §124 (pins asked of the peer that listed the account)
+
+## 126. subrouter and Claude Code take turns refreshing a profile they share
 
 What was wrong. Claude Code run on a profile's config directory refreshes the same login the daemon serves: `sr claude run`, or `claude remote-control` with `CLAUDE_CONFIG_DIR` set to the profile's instance directory. A refresh rotates the refresh token and ends the old access token at once. subrouter took only its own refresh lock, which Claude Code does not know, so both could refresh one chain, and the second presented a spent refresh token. When Claude Code's refresh is refused (400 `invalid_grant`), it clears the login from the store both read. Measured live with Claude Code 2.1.332: the file kept 183 bytes and neither token. One overlap lost the account until someone signed in again. Claude Code refreshes five minutes before expiry and subrouter one minute before, so an active Claude Code usually went first and an idle one left it to subrouter. Neither order was safe. Separately, a rotation Claude Code made while a turn was in flight got that turn a 401, and the 401 kept the account out of routing for the hour-long credential mark, with a live login in its store.
 
-§124.1 What changed.
+§126.0 Numbering. Built on its own branch from the same base as §124 and §125 and committed there as 124; renumbered 126 when the branches were merged. Its commits' messages say 124.
+
+§126.1 What changed.
 
 1. A refresh that is due takes Claude Code's own refresh lock on the profile's config directory before it presents the refresh token. It takes it as Claude Code 2.1.332 does (proper-lockfile): `mkdir <configDir>/.oauth_refresh.lock`, then `mkdir <realpath(configDir)>.lock` beside the directory. A held legacy lock gives the first one back and waits. A legacy lock that cannot be made for another reason is skipped, as Claude Code skips it. A lock whose mtime is more than 60 s old is stale: removed, if it is still the directory just looked at, and taken.
 2. A lock someone holds is waited for, checked every 100 ms, for up to 10 s or the caller's own deadline. A refresh still waiting then gives up with no verdict (`ErrCredentialUnchecked`): the account is not marked, and the next caller tries again. Claude Code holds the lock for one token exchange, about 0.2 s measured.
@@ -5725,13 +5780,13 @@ What was wrong. Claude Code run on a profile's config directory refreshes the sa
 9. A login Claude Code cleared (neither token in the store) is refused with `Claude profile "<name>" has no access token: its login was cleared, as Claude Code does when the provider refuses the refresh token, and it needs a new login`, logged at Warn with the profile, and left as it is. The proxy reads `has no access token` as an account that cannot serve, as before. A reload does not list the profile, and logs the same line.
 10. No owner record (`.oauth_refresh.lock.owner`) is written. Claude Code's dead-holder takeover needs one that names a pid in a pid namespace it can check, so it never takes the lock from subrouter. A subrouter that dies holding the lock leaves it stale after 60 s, and either side takes it then.
 
-§124.2 What did not change.
+§126.2 What did not change.
 
 - A turn still reads the profile's store before it is sent (`AccountRef.Refresh`), and serves what it holds. A login Claude Code rotated between turns was already served on the next turn. A keychain-only profile on macOS is still served from an answer up to 60 s old, which a 401 forgets (§34).
 - The daemon never forces a refresh after a 401: the 401 marks the credential, or, now, adopts the store's (item 8). A forced refresh is only the status route's `force`, and its entry token is the one it read first.
 - The moving mark (§120) is read under subrouter's refresh lock before Claude Code's lock is taken, so a marked profile is refused at once and nothing on this side refreshes it.
 
-§124.3 Residual risk.
+§126.3 Residual risk.
 
 - Claude Code does not know the moving mark. Stop every Claude Code running on a profile before moving it. The move's two holds keep it from refreshing while the move reads, uploads and removes the login, but after a move cut short, one still running refreshes the marked chain here while the server refreshes it there. After a finished move it finds no login at its next refresh.
 - subrouter's rotation write keeps only the fields it knows, as before. Fields Claude Code adds (`refreshTokenExpiresAt`, `subscriptionTypeSource`, `subscriptionTypeVerifiedAt`, `clientId`) are dropped. A login with its own `clientId` is refreshed with subrouter's client id.
@@ -5741,7 +5796,7 @@ What was wrong. Claude Code run on a profile's config directory refreshes the sa
 - A refresh that waits for Claude Code holds subrouter's refresh lock meanwhile, so that profile's other turns queue behind it for up to 10 s.
 - A turn in flight when Claude Code rotates still gets its 401. With no other account to fail over to, the client sees it. Only the turns after it are served on the new login.
 
-§124.4 Tests. `internal/agents/claude/claude_code_lock_test.go` stands in for Claude Code with its lock directories, named as its 2.1.332 build names them (measured with strace), and counts what reaches the token endpoint:
+§126.4 Tests. `internal/agents/claude/claude_code_lock_test.go` stands in for Claude Code with its lock directories, named as its 2.1.332 build names them (measured with strace), and counts what reaches the token endpoint:
 
 - `TestARefreshWaitsForClaudeCodeAndAdoptsWhatItWrote`: a due refresh while Claude Code holds its lock returns only after the release, serves the login Claude Code wrote, and posts nothing.
 - `TestAStaleClaudeCodeLockIsTakenOver`: both directories two minutes old. The refresh posts once, at once, and leaves no lock.
@@ -5756,7 +5811,7 @@ What was wrong. Claude Code run on a profile's config directory refreshes the sa
 
 `internal/proxy/claude_code_shared_profile_test.go`, `TestTheDaemonServesTheLoginClaudeCodeRotated`, runs a daemon on one file-backed profile against an upstream that refuses an access token once its chain rotates. A rotation between turns is served on the next turn. A rotation during a turn gets that turn its 401, and the next turn is served on the new token. The daemon posts no refresh.
 
-On the tree before §124 the new store tests do not build (`claudeCodeLockWait`, `claudeCodeLockTouch`). The daemon test builds there: its first two turns pass, since each turn already read the file, and its last turn gets a 503. Each part was then taken out in turn by a script outside the repository, and each break went red as predicted:
+On the tree before §126 the new store tests do not build (`claudeCodeLockWait`, `claudeCodeLockTouch`). The daemon test builds there: its first two turns pass, since each turn already read the file, and its last turn gets a 503. Each part was then taken out in turn by a script outside the repository, and each break went red as predicted:
 
 - No Claude Code lock on a refresh: `returned after 11.33625ms, before Claude Code released its lock (400ms)`, a live lock not waited for, and neither directory held during a slow exchange.
 - The lock with no re-read under it: `subrouter posted 1 refreshes; Claude Code had already rotated the chain`, the forced refresh posted, and a login cleared during the wait was refreshed with its spent token.
@@ -5774,7 +5829,7 @@ On the tree before §124 the new store tests do not build (`claudeCodeLockWait`,
 
 Through `ops/bin/sr-local-ci` on macOS, `./internal/agents/claude` passed whole (255 top-level tests) and so did `./internal/proxy` (2,470, one skipped). `./cmd/subrouter` failed only what fails on the base: `TestGoCacheTrimsAtOnceAllSucceed`, `TestPlotSaysWhyTheRemoteKeyWasRefused`, `TestSupervisorRecreatesDeletedClaudeSocket`, and the sandbox's refusal of `/usr/bin/security` in `TestClaudeAddWarnsWhenTokenBillsAnotherProfilesOrganization` and `TestClaudeReAddDoesNotCompareAgainstItsOwnProfile`, run on the base to confirm.
 
-§124.5 Run live, 2026-11-30, on a Linux server whose daemon served one Claude profile while `claude remote-control` 2.1.332 ran with `CLAUDE_CONFIG_DIR` set to that profile's directory:
+§126.5 Run live, 2026-11-30, on a Linux server whose daemon served one Claude profile while `claude remote-control` 2.1.332 ran with `CLAUDE_CONFIG_DIR` set to that profile's directory:
 
 - The daemon's forced refresh (`POST /_subrouter/account-status`) rotated the chain while Remote Control was connected. Remote Control stayed connected: its heartbeats and work polls kept answering 200. They authenticate with the environment's secret and the session's token, not the login. Started again, it registered on the rotated login and started its session's Claude Code child.
 - A running Remote Control did not read the store again when the file changed: strace of it and its children showed no access to the profile's files for 3 minutes after the expiry in the file was set inside its 5-minute margin. It reads the login when it starts, and on a 401.
