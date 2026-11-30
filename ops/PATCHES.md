@@ -5880,6 +5880,10 @@ Each part taken out turned its test red:
 - No mark of its own on its own rejection: `after the other pool's own rejection, it is not held`.
 - The other pool's answer learned for the account: `claude-opus-4-8: status 200`, the turn sent upstream.
 
+Through `ops/bin/sr-local-ci` on macOS, `./selectacct`, `./internal/agents/claude` and `./internal/proxy` passed whole: 3,037 top-level tests, 2 skipped.
+
+§127.5 Run live, 2026-11-30, on a Linux server whose daemon held that one account, reached through its public listener with a membership token: an unpinned `claude-haiku-4-5` turn was answered 200 (`7d-utilization: 0.99`, `allowed_warning`), and the unpinned `claude-opus-4-8` turn after it got `503 pool_exhausted`, `next account frees up in 2d22h`, with no request upstream: the daemon logged one `proxy request`, the Haiku turn's, and for the Opus turn `account selection failed ... considered="<account>: spent: its week until 2026-12-03T14:59:59Z"` (§128). The first run, before item 4, sent that Opus turn upstream to a 429.
+
 - Knobs: none.
 - Log: none new; the pool shows as `pool_model=claude-other`.
 - Code: `internal/agents/claude/store.go` (`OtherFeature`), `internal/proxy/proxy.go` (`claudePoolModel`, `scoreFromUsageWindows`, `claudeOtherFullReading`, `markAccountExhaustedFromResponseForAccount`, the answer's quota headers learned only for a family turn), `selectacct/limits.go` (`claudeOtherPoolKey`), `selectacct/scheduler_ref.go` (`explicitBlockedUntilLocked`, `applyExhaustionMarks`)
