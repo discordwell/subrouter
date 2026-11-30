@@ -830,10 +830,10 @@ Item 1: urgency (`1 / seconds to the roll`) goes through the session spread. An 
 
 For a verdict peer, the spread reads the owner's live count, so one rule orders local and peer draining accounts. No wire change, and either deploy order is safe. A pre-§31 peer is ranked with a live count of 0, so it takes every new session while a local draining account is busy. Upgrade such a peer first. Falling back to raw urgency for a pair with a legacy side was rejected: it would make `compare` non-transitive when a local account, a verdict peer and a legacy peer all drain at once.
 
-Residual risks. A draining account with 18.75 to 75 % spendable above its reserve now takes 4 sessions where it took 1 to 3. The upstream 429 and the forced switch (§31 P8) remain the backstop. The drain applies to Codex accounts too. A verdict peer's live count is only as fresh as its body (10 s), so in a burst its draining account takes every pick after the local leader's first until it refuses `at_cap`. `SessionSpreadWeight` (0.15) also sizes the endgame handoff, so retuning it for steady-state ranking moves where draining accounts alternate. `bin/srq pool` sorts by time-to-roll, which is the idle order only; under load, read `rank`/`reason` on the pool board.
+Residual risks. A draining account with 18.75 to 75 % spendable above its reserve now takes 4 sessions where it took 1 to 3. The upstream 429 and the forced switch (§31 P8) remain the backstop. The drain applies to Codex accounts too. A verdict peer's live count is only as fresh as its body (10 s), so in a burst its draining account took every pick after the local leader's first until it refused `at_cap`. Since §117 the decider counts its own placements made since the body on top of it, and stops at the allowance. `SessionSpreadWeight` (0.15) also sizes the endgame handoff, so retuning it for steady-state ranking moves where draining accounts alternate. `bin/srq pool` sorts by time-to-roll, which is the idle order only; under load, read `rank`/`reason` on the pool board.
 
 - Code: `selectacct/explain.go` (`Score.endgameUrgency`), `selectacct/limits.go` (`claudeEndgameSessionStep`), `selectacct/scheduler.go` (`endgameAllowedSessions`)
-- Related: amends §10 (taper formula, "earliest roll first") and §31 D2. Amended by §55 (a local, unreserved, non-weekly-only Claude account is sized on its last usage reading), §56 (a reset holder's early burndown joins this tier), §60 (no reserve in the last day before the weekly roll), §62 (no 5 h reading means `ShortHeadroom` 1).
+- Related: amends §10 (taper formula, "earliest roll first") and §31 D2. Amended by §55 (a local, unreserved, non-weekly-only Claude account is sized on its last usage reading), §56 (a reset holder's early burndown joins this tier), §60 (no reserve in the last day before the weekly roll), §62 (no 5 h reading means `ShortHeadroom` 1), §117 (a placement is live from its choice, and a decider counts its own placements on a peer's account since the peer's body).
 
 ## 42. Usage-based Codex plans are scored from `spend_control`
 
@@ -5232,7 +5232,7 @@ Why a subagent can move at no cost to its session. A Claude Code subagent has it
 
 §115.3 Load. A subagent placed on its own counts as a session of its own on the account that serves it. While one of its requests is in flight it is one live session there, for the drain allowance (§41, §72), the closed queue (§70), the refugee cap (§67) and the admission gate's per-session counters. Before §115 a fan-out of twenty subagents was one live session on its session's account, so it could pile onto a draining account past its allowance and wait in that account's queue.
 
-What the allowance gives a fan-out, measured on a real box Server with `burn` in its burndown window (week 70% used, 12 hours to its roll, `allowed_sessions` 4) and three steady accounts. Twenty Opus subagents of one Fable session, each started once the one before it was live on the box: `burn` took exactly 4, refused the fifth with `at_cap`, the laptop ranked that turn again, and the other 16 went to `s1`, the next account in drain order. Every turn was answered 200, and the box refused one turn in all. `s2` and `s3` took none: the laptop ranks a box's accounts on the live counts the box last published, and those did not change during the fan-out. Twenty started in the same instant were all placed on `burn`, past its allowance. The box judges a targeted turn's verdict on the live count at selection, and a session counts as live only once its request is under way, so twenty placements made at once all see `burn` under its allowance. On a daemon's own accounts it is the same: twenty at once were live on `burn`, and its admission gate (6 at a time) moved six of them to the steady accounts. This predates §115 (§31's targeted placement, and local selection alike), but §115 makes it common, because a parallel fan-out is now that many new sessions. Before §115 the same fan-out was one session on its session's account and waited in that account's queue.
+What the allowance gives a fan-out, measured on a real box Server with `burn` in its burndown window (week 70% used, 12 hours to its roll, `allowed_sessions` 4) and three steady accounts. Twenty Opus subagents of one Fable session, each started once the one before it was live on the box: `burn` took exactly 4, refused the fifth with `at_cap`, the laptop ranked that turn again, and the other 16 went to `s1`, the next account in drain order. Every turn was answered 200, and the box refused one turn in all. `s2` and `s3` took none: the laptop ranks a box's accounts on the live counts the box last published, and those did not change during the fan-out. Twenty started in the same instant were all placed on `burn`, past its allowance. The box judges a targeted turn's verdict on the live count at selection, and a session counted as live only once its request was under way, so twenty placements made at once all saw `burn` under its allowance. On a daemon's own accounts it was the same: twenty at once were live on `burn`, and its admission gate (6 at a time) moved six of them to the steady accounts. This predates §115 (§31's targeted placement, and local selection alike), but §115 makes it common, because a parallel fan-out is now that many new sessions. Before §115 the same fan-out was one session on its session's account and waited in that account's queue. §117 fixes it: a placement counts as live from the moment it is chosen, so twenty at once put 4 on `burn` and the rest on `s1`, `s2` and `s3` in drain order, and since the laptop counts its own placements on top of the box's body, the box refuses none, started at once or one at a time.
 
 §115.4 Haiku. A Haiku subagent always differs from the main model, because Haiku is never a main model (§114), so it is placed on its own. Haiku has no model pool, so it is ranked on the account's own windows, which are what it spends, and the Fable-spent preference does not apply to it (§104). It goes where the drain order spends the all-models week next, which is what §115 is for. The cost is a drain slot. Each Haiku subagent in flight is a live session on its account, though it spends little of the week. A Haiku turn is short, so it holds the slot briefly.
 
@@ -5259,8 +5259,8 @@ The peer must see the subagent's key. A peer that saw the session's id on a turn
 - A subagent that began on the main model is placed on its own once the main model changes, and starts on a cold cache there.
 - A main thread idle past the warm window goes cold while its subagents work elsewhere (§115.2).
 - A Haiku subagent takes a drain slot while it runs (§115.4).
-- Subagents started in the same instant all see a draining account under its allowance, on a box and on a daemon's own accounts, so a parallel fan-out lands on it past its taper (§115.3). The fix is a placement that counts as live from the moment it is chosen; it is not made here.
-- The laptop ranks a box's accounts on the live counts the box last published, so a fan-out started one subagent at a time puts every turn past the draining account's allowance on the next account, and none on the one after it.
+- Subagents started in the same instant all saw a draining account under its allowance, on a box and on a daemon's own accounts, so a parallel fan-out landed on it past its taper (§115.3). Fixed by §117.
+- The laptop ranked a box's accounts on the live counts the box last published, so a fan-out started one subagent at a time put every turn past the draining account's allowance on the next account, and none on the one after it. Fixed by §117.
 - A large fan-out keeps the session store above its cap while its subagents are warm (§115.8).
 - The admission gate's traffic snapshot shows the first 8 characters of a session id, so a subagent's row there shows its session's prefix.
 - `srq serving` names where the main thread is served. It lists no subagent's placement. Read `/_subrouter/sessions` for the rows with `parent_session_id`.
@@ -5288,7 +5288,7 @@ Through `ops/bin/sr-local-ci` on macOS, on the real handler. The local tests use
 - `TestASubagentInFlightIsLiveOnItsOwnAccount`: with its turn held at the upstream, the verdict shows one live session on the subagent's account and none on the parent's, locally and on the box. The box runs this tree's code, but a forwarded turn never reaches §115 there, so it stands for a box from before §115.
 - `TestABoxServesAnOldOriginsSubagentTurnUnderItsSession`: a box sent the turn as an older origin sends it (the parent's id, `X-Pool-Hop` 1, the parent's target or none), holding a main model for the parent that differs from the subagent's, serves it under the parent's key on the parent's account, names that account, and counts one live session there.
 - `TestASubagentWhoseHoldLapsedIsUnlistedAndPlacedAgain`.
-- `TestAFanOutOfSubagentsIsPlacedWithinTheBoxsTaper`: the fan-out of §115.3, started one subagent at a time.
+- `TestAFanOutOfSubagentsIsPlacedWithinTheBoxsTaper`: the fan-out of §115.3, started one subagent at a time. Changed by §117: the turns past `burn`'s allowance spread over `s1`, `s2` and `s3` in drain order, and the box refuses none.
 
 `cmd/subrouter/subagent_placement_test.go`: `TestSubagentOwnPlacementFromEnvironment` and `TestServeSetsTheSubagentOwnPlacement`.
 
@@ -5301,7 +5301,7 @@ Changed tests. Two of §114's tests sent a subagent's Opus turn in a Fable sessi
 - Code: `internal/proxy/subagent_placement.go` (new), `internal/proxy/proxy.go` (the handler's placement, `sessionView`, `handleSessions`), `internal/proxy/claude_subagent_fable.go` (header comment), `cmd/subrouter/subagent_placement.go` (new), `cmd/subrouter/main.go`
 - Tests: `internal/proxy/subagent_placement_test.go`, `internal/proxy/subagent_placement_peers_test.go`, `cmd/subrouter/subagent_placement_test.go`
 - Docs: `README.md`, `ops/OPERATING.md`, `ops/KNOWN-ISSUES.md` (Residual gaps §115 leaves open), `ops/skills/subrouter/SKILL.md`
-- Related: reads §114's main model; narrows §71 to a subagent that rides with its session; §31's wire is unchanged.
+- Related: reads §114's main model; narrows §71 to a subagent that rides with its session; §31's wire is unchanged. Amended by §117 (a fan-out at once takes a draining account's allowance and no more).
 
 ## 116. A Fable turn is ranked on the Fable pool across every peer before it becomes Opus
 
@@ -5375,3 +5375,104 @@ Changed tests. `TestAFailedOpusSubstitutionForwardsTheClientRequestToThePeer` (�
 - Tests: `internal/proxy/fable_rank_test.go`; `internal/proxy/crosspool_forced_sites_test.go` (changed, as above)
 - Docs: `ops/OPERATING.md` (A Fable turn goes where Fable is left before it becomes Opus), `ops/skills/subrouter/SKILL.md` (Explain why the router picked an account), `ops/KNOWN-ISSUES.md` (Before §116; Residual gaps §116 leaves open)
 - Related: amends §11 (its stage runs only when no account has Fable left), §52 (the order it left open), §71 (rule 4 widens §71.2 to every Fable turn while no account has Fable left) and §115 (a Fable subagent placed on its own gets Fable on a peer when the laptop's own is spent).
+
+## 117. A placement counts as live on its account from the moment it is chosen
+
+Owner, 2026-11-29: "I say yes to burst fix".
+
+What was measured, in invented names, on real Servers measured by their real usage sweep. `burn` is in its burndown window (70% of its week used, 12 hours to its roll, `allowed_sessions` 4), and `s1`, `s2` and `s3` are steady, in that drain order. Twenty new Opus sessions were placed in the same instant, with every turn held at the upstream until all twenty were live. On a daemon's own accounts all twenty were live on `burn`. Its admission gate, 6 at a time, moved six of them to the steady accounts when they reached it, so `burn` served 14. Through a box, from a laptop with no account of its own, the laptop targeted all twenty at `burn`, the box refused none, and all twenty were live there. Every `targeted placement` line on the box read `live_sessions=0`. From two laptops at one box, ten each, all twenty went to `burn`. §115.3 measured the same through a box for twenty subagents of one session.
+
+The cause. A session counted as live only once its request was under way. The scheduler's live count is the sessions in the store whose request is in flight (`SchedulerActiveSessionCounts`), and the handler marks a request in flight (`ActiveSessions.Begin`) after selection, after the session store's write and after the cross-pool decision. Twenty selections that run at once each read the count before any of them is marked, so each read `burn` at 0. A box judges a targeted turn on the same count (`selectTargetedAccount`), so it accepted all twenty. The laptop ranks a box's account on the live count in the box's last usage body, which is up to 10 seconds old (`remotePoolAdminTTL`), and reads the box's `burndown` and `at_cap` as the box published them (§31), so nothing it had placed since that body counted.
+
+§117.1 The rules.
+
+1. A turn that ranks holds one placement: the account its last ranking chose, from that choice until the turn ends. The turns are a session's requests that count as live once under way (a Claude Messages POST, a Codex Responses request or socket), and never a side request. The rankings are those that place a session: a new session, a cold session that leaves its account or is ranked across the peers, a forced switch, a main model change (§114), a refusal's recompute, the Opus stage (§11), the Fable stage across the peers (§116) and the no-account chain.
+2. A choice is one step. It reads the live counts as they stand, every other placement in flight included, ranks, and records its placement before the next choice reads them. A turn's own earlier placement is not counted when it chooses again.
+3. On this daemon's own accounts a placement counts where it was chosen for the turn's whole life, and its session is not counted a second time through its request under way. A session that moves from another account counts where it was chosen, also before the store names that account.
+4. A box judges a targeted turn's new-session verdict on those counts and records the placement in the same step. However many deciders target an account at once, it takes its allowance and refuses the rest `at_cap`.
+5. A decider counts its own placements in flight on a peer's account on top of the peer's usage body, but only those chosen after the body was read, and reads the peer's taper on the sum (`NewSessionVerdict.Placed`). An account they bring to its `allowed_sessions` is at its cap and is not targeted. A placement chosen before the body was read is the body's to count.
+6. A placement ends when its turn ends: answered, failed before the upstream, refused, or with the client gone. A turn that ranks again moves its placement to the new choice, so a peer's refusal moves it to where the recompute sends the turn. A turn served by this daemon counts on the account each upstream attempt is sent to, whatever its last ranking chose: when every peer attempt fails and the turn is served here, when a dead credential fails over, and when a spent account fails over or the admission gate spills the request inside the transport.
+7. A warm session's turn ranks nothing and holds no placement. It counts once its request is under way, as before.
+
+§117.2 What it leaves open.
+
+- A placement chosen while the decider was reading the peer's body may be counted by neither until the next body: the box refuses it `at_cap` if it takes the account past its allowance.
+- A cold session that a daemon with no peers ranks again and keeps on its own account holds no placement. It counts once its request is under way, as a warm one does.
+- A warm session's turn that starts while a choice is being made is not part of that choice, so the choice can read its account one session low, as before §117.
+- Only the transport that replays a Messages or Responses POST moves a placement to the account an attempt is sent to. A Codex socket, or a request too large to replay, that this daemon serves after its ranking chose a peer keeps its placement on the peer's account until it ends, so it counts on no account of this daemon's.
+- A session started on a preferred account (`X-Subrouter-Preferred-Account-ID`) on a daemon with no peers is placed without a ranking. It holds no placement and counts once its request is under way.
+- A refugee placed on a box (§67) is not counted by the laptop until the box's next body. The refugee cap bounds it.
+- The pool board's would-go-to-a-peer row ranks the peers on their bodies without this daemon's placements.
+- Every choice reads the session store under one lock, so one daemon's new placements are chosen one at a time.
+
+§117.3 See it.
+
+- The `remote pool decision` line has `target_live_sessions`, the target's live count as the ranking read it, and `target_placed`, how many of those are this daemon's placements since the peer's body.
+- On a box, the `targeted placement` line's `live_sessions` counts the placements in flight, and a refusal past the allowance is `remote pool target refused` with `reason=at_cap` on the decider.
+- `usage-status` verdicts and `srq pool` count a placement from its choice.
+
+§117.4 Go back. `SUBROUTER_PLACEMENT_LIVE_AT_CHOICE=0` and a restart count a placement as live only once its request is under way, as before §117. Unset, `1`, `true`, `yes` or `on` is on. `0`, `false`, `no` or `off` is off. Any other value stops `serve` with a message that names it. Off logs `placement live at choice disabled by SUBROUTER_PLACEMENT_LIVE_AT_CHOICE; ...` once at startup. The switch acts on every rule above, on a box too: a box with it off judges targeted turns as before, and a laptop with it off counts none of its own placements on a box.
+
+§117.5 Tests, run through `ops/bin/sr-local-ci` on macOS, on real Servers measured by their real usage sweep (`e2eMeasuredServer`, `newE2EBox`), with the fixture above unless a test names its own. Each holds its turns at the upstream until it has read what it checks.
+
+`internal/proxy/live_placement_test.go`:
+
+- `TestTwentyNewSessionsAtOnceTakeOnlyTheDrainingAccountsAllowance`: twenty new sessions at once on a daemon's own accounts. While in flight, `burn` 4, `s1` 10, `s2` 4 and `s3` 2, and each turn is answered 200 where it was placed.
+- `TestTwentyNewSessionsAtOnceThroughABoxTakeOnlyTheAllowanceUnrefused`: the same through a box, from a laptop with no account of its own. The box sees `burn` targeted 4 times and refuses nothing, and the live and served counts are those above.
+- `TestTwoDaemonsBurstingAtOneBoxGetOnlyItsAllowance`: two laptops, ten new sessions each, at once. `burn` is live and served 4 times. Each laptop sent `burn` 4, the box refused the other 4 `at_cap`, and the laptops placed them again.
+- `TestAPlacementUnderWayCountsOnceOnItsAccount`: three sessions under way on `burn` count 3 there, and a fourth new session goes to `burn`.
+- `TestAPlacementOnABoxCountsOnceAfterTheBoxCountsIt`: three sessions placed on `burn` through a box, then a body read after them. The fourth goes to `burn`, and its decision line reads `target_live_sessions` 3 and `target_placed` 0.
+- `TestAPlacementEndsWithItsTurn`: four placed on `burn` through a box, and two of their clients leave while the box holds them. The next new session goes to `burn`, with `target_placed` 2.
+- `TestARefusedPlacementCountsWhereItsTurnGoes`: the box's own four sessions fill `burn` after its body. The laptop's turn is refused `at_cap` and placed on `s1`, and the next new session ranks `s1` with `target_placed` 1.
+- `TestAPlacementServedHereAfterThePeersRefuseCountsHere`: three box accounts allowed 1 each are filled after the body. Two refusals reach the bound, the turn is served on the laptop's own account, and it counts 1 there.
+- `TestAPlacementFollowsItsTurnThroughAFailover`: a turn refused as spent on `first` fails over inside the transport and is live 1 on `second` and 0 on `first`.
+- `TestABurstLeavesNothingCountedWhenItEnds`: after a burst on a daemon's own accounts and one through a box, every account on the daemon, the box and the laptop is at 0 live. The next new session goes to `burn` on each, and the laptop's decision line has `target_placed` 0.
+- `TestAWarmTurnIsNoPlacementAndSequentialSessionsRankAsBefore`: six new sessions, each answered before the next starts, all go to `burn`. With `burn` holding four placements, a warm session's next turn stays on `burn` and counts once: 5 live.
+- `TestATurnChoosingAgainDoesNotCountItsOwnPlacement`: a turn's second choice reads another turn's placement on `burn` and not its own, and a choice that fails leaves only the other turn counted.
+- `TestPlacementLiveAtChoiceOffPlacesABurstAsBefore`: off, both bursts are live on `burn` past its allowance (20 of 20 on each, in the race-detector run).
+
+`selectacct/new_session_verdict_test.go`: `TestAPlacedVerdictIsTheOwnersVerdictOnTheHigherCount`. On 5,000 random scores, `Placed(n)` on the verdict at L live equals the owner's verdict at L+n live. 242 of them were brought to their cap by the placements, 27 of those chosen for a reset.
+
+`cmd/subrouter/live_placement_test.go`: `TestPlacementLiveAtChoiceFromEnvironment` and `TestServeSetsThePlacementLiveAtChoice`, as §115's.
+
+At the commit before the fix (`6538bce6`, the code of `fc1a0def` with the first three tests), the three failed:
+
+```
+live_placement_test.go:156: live while in flight map[burn:20 s1:0 s2:0 s3:0]; want burn at its 4 and the other 16 on s1, s2 and s3 in drain order
+--- FAIL: TestTwentyNewSessionsAtOnceTakeOnlyTheDrainingAccountsAllowance (1.30s)
+live_placement_test.go:190: live on the box while in flight map[burn:20 s1:0 s2:0 s3:0]; want burn at its 4 and the other 16 on s1, s2 and s3 in drain order
+--- FAIL: TestTwentyNewSessionsAtOnceThroughABoxTakeOnlyTheAllowanceUnrefused (0.84s)
+live_placement_test.go:225: burn live map[burn:20 s1:0 s2:0 s3:0] while in flight and served map[burn:20]; want 4
+--- FAIL: TestTwoDaemonsBurstingAtOneBoxGetOnlyItsAllowance (1.07s)
+```
+
+Changed tests. `TestE2EBurndownPeerWinsUnderItsCapAndItsCapRefusesTheNext` (§31's E1b) sent a second session while the first was in flight on a box account allowed 1, and expected the box to refuse it `at_cap`. The laptop now counts the first and keeps the second local without asking the box. The test checks that and is renamed `TestE2EBurndownPeerWinsUnderItsCapAndTheNextStaysLocal`. `TestAFanOutOfSubagentsIsPlacedWithinTheBoxsTaper` (§115) expected the sixteen past `burn`'s allowance on `s1` and one refusal. They now spread over `s1`, `s2` and `s3` in drain order, and nothing is refused. `codex_cold_rerank_test.go` passes the new argument to `placeForSession`. No other assertion changed.
+
+Each part was then taken out of a clone of the branch in turn, by a script outside the repository, and the new and changed tests run through `sr-local-ci`. Each went red for the reason it should:
+
+- A choice ranking on the counts its scheduler read before the lock (rule 2): twenty at once on a daemon's own accounts were all live on `burn` (`TestTwentyNewSessionsAtOnceTakeOnlyTheDrainingAccountsAllowance`), and `TestATurnChoosingAgainDoesNotCountItsOwnPlacement`.
+- Choices made without the lock (rule 2): `burn` 20 on a daemon's own accounts, and 8 from two daemons at one box.
+- No placement recorded (rule 1): ten of the new and changed tests, the three regression tests first.
+- A placed session counted again through its request under way (rule 3): eleven, among them `TestAPlacementUnderWayCountsOnceOnItsAccount` (`burn` 4 and `s1` 2 for three sessions on `burn`).
+- The box judging a targeted turn on the counts from before the choice, recording nothing (rule 4): `TestTwoDaemonsBurstingAtOneBoxGetOnlyItsAllowance`, with `burn` 8 live on the box and nothing refused.
+- No placement counted on top of a peer's body (rule 5): six, among them `TestTwentyNewSessionsAtOnceThroughABoxTakeOnlyTheAllowanceUnrefused` and the E1b test.
+- Placements chosen before the body counted on top of it too (rule 5): `TestAPlacementOnABoxCountsOnceAfterTheBoxCountsIt`, its fourth session sent to `s1`.
+- `Placed` adding the count without the cap (rule 5): `TestAPlacedVerdictIsTheOwnersVerdictOnTheHigherCount`, the burst through a box, the E1b test, the fan-out and `TestABurstLeavesNothingCountedWhenItEnds`.
+- No end with the turn (rule 6): `TestAPlacementEndsWithItsTurn`, `TestABurstLeavesNothingCountedWhenItEnds`, and the sequential sessions of `TestAWarmTurnIsNoPlacementAndSequentialSessionsRankAsBefore`, which filled `burn`.
+- A turn's first placement kept when it ranks again (rule 6): `TestARefusedPlacementCountsWhereItsTurnGoes` and `TestATurnChoosingAgainDoesNotCountItsOwnPlacement`.
+- A turn's own earlier placement counted in its next choice (rule 2): `TestATurnChoosingAgainDoesNotCountItsOwnPlacement`.
+- No move to the account an attempt is sent to (rule 6): `TestAPlacementServedHereAfterThePeersRefuseCountsHere` (2 on `own`) and `TestAPlacementFollowsItsTurnThroughAFailover` (1 on each account).
+- The switch not read: `TestPlacementLiveAtChoiceOffPlacesABurstAsBefore`. `serve` not setting it: `TestServeSetsThePlacementLiveAtChoice`.
+
+A move made where the handler serves a turn locally was in the first version and was taken out: with it gone no test went red, because for every Claude turn the transport's move at each attempt covers the same case. What it alone covered is listed in §117.2.
+
+Rule 7 is what nothing changes. `TestAWarmTurnIsNoPlacementAndSequentialSessionsRankAsBefore` holds it; no part of §117 can be taken out to make a warm turn a placement.
+
+The new tests pass under `-race`. The whole of `./internal/proxy` and `./cmd/subrouter` ran through `sr-local-ci` at load averages up to 157. `./internal/proxy` passed 2,463 of its 2,465 top-level tests, with one skipped and one load red, `TestNoInternalHeaderReachesAnthropicOnABoxServedTurn`, whose calibration timed out reading a box's usage body and which passed alone. `./cmd/subrouter` failed only the five tests that fail on `main` on macOS, the two the sandbox refuses by design, and one load red that passed alone. `selectacct` and `session` under `-race`, the `ops` docs, public and skills checks, and `srq selftest` pass.
+
+- Knobs: `SUBROUTER_PLACEMENT_LIVE_AT_CHOICE` (on by default)
+- Log: `remote pool decision` gains `target_live_sessions` and `target_placed`; `placement live at choice disabled by SUBROUTER_PLACEMENT_LIVE_AT_CHOICE` at startup when off
+- Code: `internal/proxy/live_placement.go` (new: the owner's dated comment, the switch, `turnPlacement`, `choose`, `servedLocally`, `liveSessionCounts`, `placedSince`), `internal/proxy/session_counts.go` (`SchedulerActiveSessionCounts`), `internal/proxy/proxy.go` (`ActiveSessions.placing` and `placed`, the handler opening the turn's placement, `accountSelectionOptions.placement`, `usageLimitRetryTransport.placement`), `internal/proxy/remote_pool_decide.go` (`remotePoolTurn.placement`, `crossPoolRanking.rank` and `placedOn`, `placeForSession`, `decisionCandidates`, `crossPoolCandidate.Placed`, the decision line), `internal/proxy/target_placement.go` (`selectTargetedAccount`), `selectacct/new_session_verdict.go` (`NewSessionVerdict.Placed`), `cmd/subrouter/live_placement.go` (new), `cmd/subrouter/main.go`
+- Tests: `internal/proxy/live_placement_test.go`, `selectacct/new_session_verdict_test.go`, `cmd/subrouter/live_placement_test.go`; changed, as above: `internal/proxy/crosspool_e2e_test.go`, `internal/proxy/subagent_placement_peers_test.go`, `internal/proxy/codex_cold_rerank_test.go`
+- Docs: `ops/OPERATING.md` (A new session counts on its account from the moment it is placed, the settings table), `ops/skills/subrouter/SKILL.md` (Explain why the router picked an account), `ops/KNOWN-ISSUES.md` (Before §117; Residual gaps §117 leaves open; §115's two gaps marked fixed), `README.md`
+- Related: amends §41 (a verdict peer's live count in a burst), §115.3 and §115.11 (the fan-out at once and one at a time), and §31's E1b test. §72's paced allowance is what the placements fill, and its burn measure (the admission gate's admitted sessions) is unchanged.
