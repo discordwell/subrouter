@@ -266,6 +266,11 @@ type crossPoolPlacement struct {
 	// competed: the ranking then is this daemon's own Pick.
 	Clause   string
 	RunnerUp string
+	// KeptOff is the account the Fable week hold kept this turn off (PATCHES
+	// §118): ranked without the hold it would have won, and it is held. A
+	// local account ID or "<peer>/<account>"; empty when the hold changed
+	// nothing.
+	KeptOff string
 }
 
 // crossPoolCandidateLabel names a ranked candidate for the decision line.
@@ -297,7 +302,8 @@ func crossPoolCandidateID(peer, account string) string {
 // With no peers this IS pickRoutingAccount (the box's own selection).
 func placeAcrossPools(scheduler selectacct.Scheduler, local []accounts.Account, peers []crossPoolCandidate) (crossPoolPlacement, error) {
 	if len(peers) == 0 {
-		picked, err := scheduler.Pick(SchedulerAccounts(local))
+		candidates := SchedulerAccounts(local)
+		picked, err := scheduler.Pick(candidates)
 		if err != nil {
 			return crossPoolPlacement{}, err
 		}
@@ -305,13 +311,24 @@ func placeAcrossPools(scheduler selectacct.Scheduler, local []accounts.Account, 
 		if err != nil {
 			return crossPoolPlacement{}, err
 		}
-		return crossPoolPlacement{Local: true, Account: account, HasLocal: true}, nil
+		out := crossPoolPlacement{Local: true, Account: account, HasLocal: true}
+		if kept, ok := scheduler.FableHoldKeptOff(candidates); ok {
+			out.KeptOff = kept.ID
+		}
+		return out, nil
 	}
-	ranked, byID, err := explainAcrossPools(scheduler, local, peers)
+	merged, candidates, byID := mergeAcrossPools(scheduler, local, peers)
+	ranked, err := merged.Explain(candidates)
 	if err != nil || len(ranked) == 0 {
 		return crossPoolPlacement{}, err
 	}
 	out := crossPoolPlacement{Clause: ranked[0].Reason}
+	if kept, ok := merged.FableHoldKeptOff(candidates); ok {
+		out.KeptOff = kept.ID
+		if i, isPeer := byID[kept.ID]; isPeer {
+			out.KeptOff = crossPoolCandidateLabel(peers[i])
+		}
+	}
 	if len(ranked) > 1 {
 		if i, isPeer := byID[ranked[1].Account.ID]; isPeer {
 			out.RunnerUp = crossPoolCandidateLabel(peers[i])
@@ -346,6 +363,15 @@ func placeAcrossPools(scheduler selectacct.Scheduler, local []accounts.Account, 
 // explainAcrossPools ranks local and peer candidates in one list, best first.
 // byID maps each peer candidate's ranked ID to its index in peers.
 func explainAcrossPools(scheduler selectacct.Scheduler, local []accounts.Account, peers []crossPoolCandidate) (ranked []selectacct.Explanation, byID map[string]int, err error) {
+	merged, candidates, byID := mergeAcrossPools(scheduler, local, peers)
+	ranked, err = merged.Explain(candidates)
+	return ranked, byID, err
+}
+
+// mergeAcrossPools is the one list explainAcrossPools ranks: the request's
+// scheduler with every peer candidate merged in as a Remote score, and the
+// candidates, local first.
+func mergeAcrossPools(scheduler selectacct.Scheduler, local []accounts.Account, peers []crossPoolCandidate) (selectacct.Scheduler, []accounts.Account, map[string]int) {
 	// The peers compete in the request's scheduler provider, so their scores
 	// and their placeholder accounts share one ScoreKey space with the local
 	// candidates.
@@ -355,7 +381,7 @@ func explainAcrossPools(scheduler selectacct.Scheduler, local []accounts.Account
 	}
 	merged := scheduler
 	candidates := SchedulerAccounts(local)
-	byID = make(map[string]int, len(peers))
+	byID := make(map[string]int, len(peers))
 	for i, peer := range peers {
 		placeholder := peer.placeholder(provider)
 		score := peer.Score
@@ -364,8 +390,7 @@ func explainAcrossPools(scheduler selectacct.Scheduler, local []accounts.Account
 		candidates = append(candidates, placeholder)
 		byID[placeholder.ID] = i
 	}
-	ranked, err = merged.Explain(candidates)
-	return ranked, byID, err
+	return merged, candidates, byID
 }
 
 // placeholder is the account a peer candidate competes as in the merged
@@ -844,6 +869,7 @@ func inheritPeerAccountFacts(pool, account remotePoolNormalized) remotePoolNorma
 	// The Fable meter is the account's, published at the top level only
 	// (PATCHES §65), like the reset hold below.
 	pool.FableWeekSpent = account.FableWeekSpent
+	pool.FableWeekHold = account.FableWeekHold
 	// Freshness is the account's, always: a pool comes from the same usage
 	// reading. A peer before PATCHES §52 published every measured pool
 	// fresh:false under a fresh account, so the pool's own field is not read.
@@ -1098,6 +1124,7 @@ func (s Server) logCrossPoolDecision(r *http.Request, agentType, sessionID strin
 		"reason", reason,
 		"clause", placement.Clause,
 		"runner_up", placement.RunnerUp,
+		"kept_off_for_fable", placement.KeptOff,
 		"session_state", state,
 		"target_peer", targetPeer,
 		"target_account", targetAccount,
@@ -1497,6 +1524,24 @@ func (s Server) serveHeldTurn(w http.ResponseWriter, r *http.Request, provider a
 				s.Logger.Warn("remote pool hold ended",
 					"remote", p.name(), "agent", agentType, "session", sessionID,
 					"account", target, "reason", sw.Reason, "kind", sw.Kind.String(), "source", "cached_verdict")
+			}
+			return false
+		}
+		// PATCHES §118: an Opus or Sonnet turn leaves a held account its owner
+		// says is held for Fable when another account can take the turn. The
+		// held account is left out of this turn's ranking only: it is not
+		// marked refused, since it still serves Fable turns, and an Opus turn
+		// when every account is held.
+		if s.leavesHeldPeerAccount(r, provider, poolModel, p, snapshot, target, turn) {
+			p.delegations.clear(key)
+			turn.mu.Lock()
+			turn.forcedSwitch = true
+			turn.failed[remotePoolTargetKey{p.name(), target}] = sessionStateFableHeld
+			turn.mu.Unlock()
+			if s.Logger != nil {
+				s.Logger.Info("remote pool hold ended",
+					"remote", p.name(), "agent", agentType, "session", sessionID,
+					"account", target, "reason", sessionStateFableHeld, "kind", "fable_held", "source", "cached_verdict")
 			}
 			return false
 		}

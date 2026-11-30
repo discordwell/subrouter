@@ -1323,6 +1323,16 @@ func serve(args []string) error {
 		slog.Info("placement live at choice disabled by SUBROUTER_PLACEMENT_LIVE_AT_CHOICE; a new placement counts as live on its account only once its request is under way, as before PATCHES 117",
 			"reenable", "unset SUBROUTER_PLACEMENT_LIVE_AT_CHOICE and restart")
 	}
+	// PATCHES §118, the same way as §115.
+	fableWeekHold, err := fableWeekHoldEnabled()
+	if err != nil {
+		return err
+	}
+	selectacct.SetFableWeekHold(fableWeekHold)
+	if !fableWeekHold {
+		slog.Info("fable week hold disabled by SUBROUTER_FABLE_WEEK_HOLD; Opus and Sonnet turns rank every account as before PATCHES 118, and no account here is published as held for Fable",
+			"reenable", "unset SUBROUTER_FABLE_WEEK_HOLD and restart")
+	}
 	// PATCHES §91.1, the same way as §90.
 	readCodexResetExpiry, err := readCodexResetExpiryEnabled()
 	if err != nil {
