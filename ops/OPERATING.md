@@ -444,7 +444,7 @@ The token is shown once.
 
 ### Peer the laptop with a box
 
-The laptop finds its peers in its environment. A peer link reads the box's `usage-status` to rank its accounts, so use the box's public listener with a `peer` token.
+The laptop finds its peers in its peers file. A peer link reads the box's `usage-status` to rank its accounts, so use the box's public listener with a `peer` token.
 
 1. On the box, print the public listener's certificate pin. Pass the same `--sessions` path as the token commands, because `fingerprint` reads no setting from the environment. Bootstrap's output also shows the pin.
 
@@ -452,21 +452,22 @@ The laptop finds its peers in its environment. A peer link reads the box's `usag
    sudo subrouter fingerprint --sessions <sessions-path>
    ```
 
-2. On the laptop, write the peers file. Keep it mode 0600:
+2. On the laptop, add the peer. Put the token in a file, or pass `--token-file -` and type it on stdin. The token never goes on the command line (§118):
 
-   ```json
-   {"peers": [
-     {"name": "box", "url": "https://203.0.113.10:31416", "token": "srk_...", "fingerprint": "<pin>"}
-   ]}
+   ```bash
+   sr peer add box --url https://203.0.113.10:31416 --token-file ~/box.token --fingerprint <pin>
    ```
 
-3. Name the file in the daemon's environment as an absolute path, such as `SUBROUTER_REMOTE_POOLS_FILE=/Users/<you>/.subrouter/peers.json`. Add `SUBROUTER_PEER_TAILNET=box=100.64.x.x` to dial the box over Tailscale first (§68). Then deploy. See [Change the daemon's environment](#change-the-daemons-environment).
+   This writes `~/.subrouter/peers.json`, mode 0600. If the daemon's environment names `SUBROUTER_REMOTE_POOLS_FILE`, it writes that file instead. `sr peer list` shows the peers without their tokens, and `sr peer remove box` takes one out.
+3. Restart the daemon, which reads peers only when it starts. Add `SUBROUTER_PEER_TAILNET=box=100.64.x.x` to its environment to dial the box over Tailscale first (§68). See [Change the daemon's environment](#change-the-daemons-environment).
 4. Check the link. `srq pool --remote` prints the box's accounts, and `GET /_subrouter/peers/usage-status` shows `reachable` and `as_of` for each peer.
+
+A box that stops itself when idle can be given a wake command: `--wake-command '<absolute path> <args>'` on `sr peer add`. When the box does not answer, the daemon runs the command, with no shell, at most once at a time and not again within a minute of the last run's end, for up to 5 minutes. Turns that found the box stopped are held and served once it answers. A peer with a wake command that has been quiet for 10 seconds must answer `/_subrouter/health` before a turn goes to it. The command lives in `peers-wake.json` beside the peers file, which older builds do not read. The log shows `peer wake started` and `peer wake ended` with the exit and the duration (§119).
 
 The settings:
 
-- `SUBROUTER_REMOTE_POOLS_FILE` lists every peer. Each entry has `name`, `url`, and `token`, plus `fingerprint` for an `https` URL and an optional `allow` string. `allow` is a comma-separated list of the CIDRs or IPs of the local callers that may spend the peer's accounts. With no `allow`, or with `*`, every caller can spend them. A file that does not parse, is readable by others, or holds an invalid entry arms no peer at all.
-- `SUBROUTER_REMOTE_POOL`, `SUBROUTER_REMOTE_POOL_TOKEN`, `SUBROUTER_REMOTE_POOL_FINGERPRINT`, and `SUBROUTER_REMOTE_POOL_ALLOW` configure a single peer. They are ignored while `SUBROUTER_REMOTE_POOLS_FILE` is set.
+- The peers file lists every peer: `SUBROUTER_REMOTE_POOLS_FILE`, or, with that unset, `peers.json` in the daemon's state folder when it exists. Each entry has `name`, `url`, and `token`, plus `fingerprint` for an `https` URL and an optional `allow` string. `allow` is a comma-separated list of the CIDRs or IPs of the local callers that may spend the peer's accounts. With no `allow`, or with `*`, every caller can spend them. A file that does not parse, is readable by others, or holds an invalid entry arms no peer at all.
+- `SUBROUTER_REMOTE_POOL`, `SUBROUTER_REMOTE_POOL_TOKEN`, `SUBROUTER_REMOTE_POOL_FINGERPRINT`, and `SUBROUTER_REMOTE_POOL_ALLOW` configure a single peer. They are ignored while there is a peers file.
 - `SUBROUTER_PEER_TAILNET` takes `name=IP` pairs, with each IP in `100.64.0.0/10` or `fd7a:115c:a1e0::/48`. While this Mac is on the tailnet, a new connection dials that IP on the URL's port first and falls back to the URL. A malformed value logs one warning and leaves every peer on its URL. The activation script's `--peer-tailnet` writes it into the worker config.
 
 None of these arm without `remote.key`. The daemon reads them when it starts.
@@ -824,7 +825,7 @@ The daemon reads these from its environment when it starts.
 | `SUBROUTER_LOG_LEVEL` | info | `debug` adds the lines for turns kept on their account. |
 | `SUBROUTER_RESERVED_ACCOUNTS` | unset | Comma-separated account IDs, each optionally `id=fraction`. The router holds back that share of each one's week (default 0.05), so you keep a way in, and releases it in the last 24 hours before the roll (§60). |
 | `SUBROUTER_PIN_ONLY_ACCOUNTS` | unset | Comma-separated IDs of this daemon's accounts that take pinned sessions only: no new session, failover or refugee from the pool, here or from a peer (verdict `pin_only`), no automatic reset, and no part of the pool's figures ([Keep an account for pinned sessions only](#keep-an-account-for-pinned-sessions-only), §98). On the supervised laptop job it goes in `env` in `~/.subrouter/worker-config.json`. Unset or empty lists none. |
-| `SUBROUTER_REMOTE_POOLS_FILE` | unset | The peers file. |
+| `SUBROUTER_REMOTE_POOLS_FILE` | unset | The peers file. Unset, `peers.json` in the state folder when it exists (§118). |
 | `SUBROUTER_REMOTE_POOL` and its `_TOKEN`, `_FINGERPRINT`, `_ALLOW` | unset | A single peer. |
 | `SUBROUTER_PEER_TAILNET` | unset | `name=IP` pairs to dial over Tailscale first (§68). |
 | `SUBROUTER_PEER_DOWN_GRACE` | `15m` | Silence before a box is found down (§67). |
