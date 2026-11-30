@@ -293,6 +293,13 @@ type poolRow struct {
 	// (Score.FableSpentFactor, PATCHES §65), whatever model the board ranked
 	// for. Omitted at 1x: Fable untouched or unknown, or the switch off.
 	FableSpentFactor float64 `json:"fable_spent_factor,omitempty"`
+	// FableWeekHold is the share of the account's week its unspent Fable
+	// meter still needs, and FableHeld says the account is at or under the
+	// line that share draws, so an Opus or Sonnet turn goes here only when
+	// every account that can take it is held (PATCHES §118). FableHeld is the
+	// account's own daemon's verdict. Both omitted with no hold.
+	FableWeekHold float64 `json:"fable_week_hold,omitempty"`
+	FableHeld     bool    `json:"fable_held,omitempty"`
 
 	// Live is CURRENT concurrency and is local-only. LiveKnown false means the
 	// number is unavailable, which must render as "-" and never as 0.
@@ -956,11 +963,34 @@ func applyPoolReadings(row *poolRow, status AccountUsageStatus, scheduler select
 	// pace table nor its reset choices. A box row's scheduler is rebuilt from
 	// windows and cannot measure the box's burn, so a cause the box published
 	// is its own answer and wins.
-	cause := scheduler.NewSessionVerdict(status.Provider, status.ID, now).BurndownCause
+	verdict := scheduler.NewSessionVerdict(status.Provider, status.ID, now)
+	cause := verdict.BurndownCause
 	if status.Normalized != nil && status.Normalized.NewSession != nil && status.Normalized.NewSession.BurndownCause != "" {
 		cause = status.Normalized.NewSession.BurndownCause
 	}
+	// The Fable line is the account's own daemon's call too: it alone knows
+	// the owner's reserve and the reset choices that lift it.
+	if selectacct.FableWeekHoldOn() {
+		row.FableWeekHold = score.FableWeekHold
+	}
+	if status.Normalized != nil && status.Normalized.FableWeekHold > 0 {
+		row.FableWeekHold = status.Normalized.FableWeekHold
+	}
+	row.FableHeld = verdict.FableHeld
+	if status.Normalized != nil && status.Normalized.NewSession != nil {
+		row.FableHeld = status.Normalized.NewSession.FableHeld
+	}
 	row.State, row.StateNote = classifyPoolState(status.Provider, status.ID, score, cause, scheduler, now)
+	if row.FableHeld && row.State == poolStateOK {
+		row.StateNote = fableHeldNote(row.StateNote, row.FableWeekHold)
+	}
+}
+
+// fableHeldNote adds the Fable line to an eligible account's note (PATCHES
+// §118).
+func fableHeldNote(note string, hold float64) string {
+	return note + "; held for Fable: " + formatFloat(math.Round(hold*100)) +
+		"% of its week is kept for its unspent Fable meter, so an Opus or Sonnet turn goes here only when every account that can take it is held"
 }
 
 // noteUnstartedRow says, on a row whose week has not started, what its daemon

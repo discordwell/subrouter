@@ -2246,6 +2246,15 @@ type NormalizedUsage struct {
 	// the account's, and a peer reads a pool entry with its account's
 	// (inheritPeerAccountFacts).
 	FableWeekSpent float64 `json:"fable_week_spent,omitempty"`
+	// FableWeekHold is the share of the account's week its unspent Fable meter
+	// still needs (Score.FableWeekHold, PATCHES §118): an Opus or Sonnet turn
+	// has room only above the owner's reserve plus this share. Whether the
+	// account is at or under that line now is new_session.fable_held, the
+	// owner's call. Published for display, with this daemon's switch on.
+	// Absent is no hold: no Fable meter, an unread or spent one, the switch
+	// off, or a daemon from before §118. Top level only: a peer reads a pool
+	// entry with its account's (inheritPeerAccountFacts).
+	FableWeekHold float64 `json:"fable_week_hold,omitempty"`
 	// WeeklyUnstarted is Score.WeeklyUnstarted: the binding weekly window's
 	// reading gives its whole length as left, so the next new session goes
 	// here first to start its clock (PATCHES §86). A peer ranks the account
@@ -2309,6 +2318,9 @@ func normalizedFromScore(score selectacct.Score, now time.Time) NormalizedUsage 
 		Fresh:               score.Fresh,
 		FableWeekSpent:      score.FableSpent,
 		WeeklyUnstarted:     score.WeeklyUnstarted,
+	}
+	if selectacct.FableWeekHoldOn() {
+		normalized.FableWeekHold = score.FableWeekHold
 	}
 	if !score.WeeklyResetAt.IsZero() {
 		if remaining := score.WeeklyResetAt.Sub(now); remaining > 0 {
@@ -13052,12 +13064,24 @@ func (s Server) accountForSessionProviderWithOptions(provider accounts.Provider,
 				state = "evicted"
 			case options.mainModelChanged:
 				state = "main_model_changed"
+			case scheduler.FableHeld(schedulerAccountProvider(account.Provider), account.ID):
+				state = sessionStateFableHeld
 			}
 			placement, pickErr := s.placeForSession(scheduler, placeableAccounts(availableAccounts, func(candidate accounts.Account) bool {
 				return selectionRefusesAccount(provider, scheduler, candidate)
 			}), options.crossPool, options.placement, state)
 			if pickErr != nil {
 				return accounts.Account{}, sessionID, userEmail, routingCapacity{}, pickErr
+			}
+			if state == sessionStateFableHeld && !options.sideChannel {
+				s.logFableHeldLeave(agentType, sessionID, model, account, placement)
+				if placement.Local && placement.Account.ID == account.ID {
+					// Every account that can take the turn is held too: the
+					// session stays, touched as the sticky path touches it,
+					// with no rewrite of its record.
+					s.touchSessionBestEffort(agentType, sessionID)
+					return account, sessionID, userEmail, routingCapacity{}, nil
+				}
 			}
 			candidate := placement.Account
 			if selectionRefusesAccount(provider, scheduler, candidate) {
@@ -13115,6 +13139,9 @@ func (s Server) accountForSessionProviderWithOptions(provider accounts.Provider,
 		}), options.crossPool, options.placement, state)
 		if err != nil {
 			return accounts.Account{}, sessionID, userEmail, routingCapacity{}, err
+		}
+		if !options.sideChannel {
+			s.logFableHoldKeptOff(agentType, sessionID, model, placement)
 		}
 		account = placement.Account
 	}
@@ -13233,6 +13260,8 @@ func (s Server) accountForSessionProviderWithOptions(provider accounts.Provider,
 			moveReason = accountMoveCapacity
 		} else if options.mainModelChanged {
 			moveReason = accountMoveMainModel
+		} else if scheduler.FableHeld(schedulerAccountProvider(provider), previousAccountID) {
+			moveReason = accountMoveFableHeld
 		} else if !scheduler.UsableForStickySession(schedulerAccountProvider(provider), previousAccountID) {
 			moveReason = accountMoveRetention
 		}
@@ -13432,6 +13461,7 @@ const (
 	accountMoveModel      accountMoveReason = "model_incompatible"
 	accountMoveOverload   accountMoveReason = "overload"
 	accountMoveMainModel  accountMoveReason = "main_model_changed"
+	accountMoveFableHeld  accountMoveReason = "fable_held"
 )
 
 // logAccountMove records why a session left the account holding its upstream
@@ -13611,6 +13641,13 @@ func (s Server) reuseStickyAssignmentAcross(agentType, sessionID string, account
 	// after the hard gate, before activity, so it applies to warm and active
 	// sessions alike. Inert without marks (no failover, no failures, Claude).
 	if scheduler.CapacityEvicting(schedulerAccountProvider(account.Provider), account.ID) {
+		return false
+	}
+	// The Fable week hold (PATCHES §118) releases a warm Opus or Sonnet
+	// session from an account at or under its Fable line, as capacity
+	// eviction does: the ranking then moves it once, to an account that can
+	// take the turn and is not held, and keeps it here when there is none.
+	if scheduler.FableHeld(schedulerAccountProvider(account.Provider), account.ID) {
 		return false
 	}
 	// Warm keeps its account, for both providers. Codex used to skip this and

@@ -110,6 +110,8 @@ tr.row td:last-child{border-radius:0 8px 8px 0}
 .st.active{text-shadow:0 0 9px currentColor}
 /* the reset-hold 2x beside a raw pace (PATCHES §56) */
 .hold{font-family:var(--mono);font-size:9.5px;color:var(--drain)}
+/* an account at its Fable line: Opus and Sonnet go elsewhere first (PATCHES §118) */
+.fhold{font-family:var(--mono);font-size:9.5px;color:var(--drain)}
 /* unclaimed Fable resets, which hold nothing (PATCHES §64) */
 .freset{font-family:var(--mono);font-size:9.5px;color:var(--dim)}
 /* each kind of saved reset with its soonest expiry (PATCHES §91.2) */
@@ -237,6 +239,7 @@ input.filter:focus{border-color:rgba(59,233,199,.5)}
   <span><b class="started">start sent 14:05</b> its daemon sent one tiny request itself at that time to start the week&rsquo;s clock; &times;3 is the third in a row</span>
   <span><b class="st drain">◈</b> drain &mdash; rolls within 24h, budget expires either way; or holds an unclaimed week reset with under 25% of its week left, which the claim would wipe</span>
   <span><b class="hold">2x</b> holds an unclaimed week reset: ranks at twice its pace until it expires or is claimed</span>
+  <span><b class="fhold">FH45</b> held for Fable: 45% of its week is kept for its unspent Fable meter and it is down to that line, so an Opus or Sonnet turn goes here only when every account that can take it is held</span>
   <span><b class="wreset">W1 12/10</b> holds 1 unclaimed week reset, ending 12/10 in this browser&rsquo;s time</span>
   <span><b class="freset">F2 3/9</b> holds 2 unclaimed Fable resets, the soonest ending 3/9: no 2x and no early burndown, since a Fable claim gives back the Fable limit, not the week</span>
   <span><b class="creset">R3 12/14</b> holds 3 Codex reset credits, the soonest ending 12/14; <b>R3 ?</b> its daemon has not read their dates yet; <b>12/14*</b> the date is from the last good read of the credit list</span>
@@ -366,6 +369,7 @@ function claudeCells(r){
     + '<td>'+meter(r.weekly_left, r.state, null)+'</td>'
     + '<td class="num">'+dur(live(r.weekly_roll_s))+'</td>'
     + '<td class="num">'+(r.pace!==undefined?(r.pace*1e7).toFixed(1):"–")+(r.reset_hold?' <span class="hold">2x</span>':'')
+    + (r.fable_held?' <span class="fhold">FH'+Math.round((r.fable_week_hold||0)*100)+'</span>':'')
     + (r.resets ? resetMarks(r) : (r.fable_resets?' <span class="freset">F'+r.fable_resets+'</span>':''))+choiceMark(r)+'</td>';
 }
 function codexCells(r){
