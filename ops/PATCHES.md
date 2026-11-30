@@ -5841,3 +5841,68 @@ Through `ops/bin/sr-local-ci` on macOS, `./internal/agents/claude` passed whole 
 - Tests: as above
 - Docs: `ops/OPERATING.md` (Move accounts to the box; Run Claude Code on a profile the daemon serves)
 - Related: amends §120.3 (Claude Code on a profile). §120 (the mark and the move's hold), §34 (the keychain answer a 401 forgets), §44 (the persist's compare on the token pair)
+
+## 129. A quiet peer without a wake command answers the health check too, and one that takes it and does not answer is skipped at once
+
+§129.0 Numbering. §127 and §128 are taken on another branch; this section and §130 follow them.
+
+What was wrong. A peer without a wake command got no health check (§119.2), so a turn went straight to it however long it had been quiet. Two router boxes peer through their public URLs with no wake command, since neither holds a key that can start the other. When one box's own accounts could not serve a turn and the other box was stopped, the turn went to the stopped box's URL, which takes the connection and never answers (measured 2026-11-30 from the forwarding box: `GET /_subrouter/health` and `POST /v1/messages` each no answer in 60 s). Each such turn waited out the 30 s header timeout. The breaker did not end that:
+
+- The first failure is one strike, and two open it (`remotePoolFailuresToOpen`).
+- The second opens it for the 30 s cooldown, but `whyNotThePeers` cannot blame the peer: the box's own accounts are spent, so its last answer from its own upstream is older than the outage (`why=no_answer`). The opening keeps one strike and every hold.
+- While the breaker is open, a turn has skipped the only peer for its breaker, so `peersUnreachable` holds it (§58, §67) and does not answer it. The first attempt after the cooldown forwards into the silence again.
+
+Measured on two boxes, one stopped, three plain turns 5 s apart: 503 after 30.6 s, 30.6 s and 67.8 s. The third was held 38 s while the breaker was open, then forwarded again for 30 s.
+
+§129.1 What changed.
+
+1. Every peer gets §119's check. Before a turn goes to a peer that has not answered a turn or a check in the last 10 s, with nothing failed since, the peer must answer `GET /_subrouter/health` with a 200 within 3 s. The check's state moved from the wake command to the peer (`peerHealth`), so a peer without a command has it too. A check the peer answers calls back §123's signal, as before.
+2. A check whose request was written to the peer and then got no answer within the bound, or got any answer but a 200, finds the peer down (`downAt`; `askHealth` reads `WroteRequest` from an `httptrace`). A check whose request never left (a failed lookup or dial, no route, a TLS handshake) finds nothing. That failure can be this machine's network, so it stays a failed dial: a `NeverSent` strike, and the turn is held as before (§54, §58).
+3. A peer without a wake command whose last check found it down, and that has answered nothing since, is down at its check (`downAtCheck`; not the breaker's §67 finding). The forward returns unreachable with nothing sent, the turn excludes the peer and goes to its next choice, and the turn is not held for it:
+   - `peersUnreachable` leaves such a peer out. With no other peer, the turn gets its answer at once, the breaker open or not.
+   - A pin's round (§121, §124) does not count it as unreached.
+4. For `peerSkipFor` (30 s, the breaker's cooldown) after a check found it down, a turn skips the peer without a check (`peerSkipped`): no request, no strike, and one Info line. The first turn after that checks it again.
+5. A failed check is a breaker strike, as it already was for a peer with a wake command, so §67 still finds a box down for the chats held on it.
+6. A peer with a wake command is unchanged: a failed check starts the command and the turn is held (§119, §123).
+7. Log: the forward's `remote pool forward failed ... health_check_failed=true` line gains `skipped_for=30s` when the check found a peer without a wake command down, and each turn that skips it logs `remote pool peer skipped; a health check found it down remote=... checked_ago=...` (Info).
+
+§129.2 What did not change.
+
+- A peer with a wake command.
+- A stranded chat on a peer down at its check still waits for its box within §67's grace (`strandedOnPeer`), and the checks' strikes find the box down as failed dials did.
+- A websocket upgrade is not checked.
+- The breaker's rules, peer selection, and the hold's rules for a failed dial.
+
+§129.3 Residual risk.
+
+- A quiet peer costs one health round trip before its next turn, on the pooled connection (idle for up to 10 minutes).
+- A peer whose health route answers anything but a 200 is skipped, checked again every 30 s, and never used. Every subrouter daemon answers it with no credential on both listeners. A proxy in front of a peer that refuses the route breaks the link.
+- A slow upstream on this machine's side that delays a written check past 3 s finds the peer down for 30 s. Turns that local cannot serve then get their answer at once instead of being held.
+- A peer that answers its check and then does not answer the turn waits out the header timeout, as before.
+
+§129.4 Tests.
+
+In `internal/proxy/peer_health_test.go`, through `ops/bin/sr-local-ci`. The stopped peer is §119's box behind an edge that reads each request line and never answers, with no wake command, and the forward's header timeout is cut to 3 s so a turn sent into the edge shows.
+
+- `TestAPeerWithoutAWakeCommandThatDoesNotAnswerIsSkippedAtOnce`: zero local accounts and that one peer, with the hold on. The first turn gets the pool's 503 in 0.8 s, not after the header timeout and not held, and the edge took one health check and no turn. The line says `health_check_failed=true skipped_for=30s`. A second turn gets its 503 at once with no new check and a `remote pool peer skipped` line. Past `peerSkipFor` the next turn checks again. Once the box is up it answers one check and serves the turn, and no wake ran.
+- `TestATurnIsNotHeldForAPeerDownAtItsCheckWhoseBreakerIsOpen`: after two failed checks the breaker is open, and the next turn gets its 503 at once, not held.
+- `TestAPinIsNotHeldForAPeerDownAtItsCheck`: a pin to the account the peer last listed (§124) gets the `not found` 503 at once, twice, with one check.
+- `TestACheckThatNeverLeftFindsNothingDown`: a check that meets a refused dial, no route or a failed lookup leaves the peer not down, and the turn is held to the hold's 502, as before.
+- `TestAQuietPeerWithoutAWakeCommandIsCheckedOnceAndServes`: a peer that is up is checked once for two turns in a row and serves both. It replaces `TestAPeerWithoutAWakeCommandIsNotChecked` (§119.4), which held the old rule.
+
+Each part was taken out in turn by `breaks129.sh` (a script outside the repository), and the tests went red as predicted. Unchanged, all five pass.
+
+- No check for a peer without a wake command: four reds. The first turn `got 503 after 3.52s` (the header timeout), the pin `after 3.00s`, the quiet peer `answered 0 checks`, and with the breaker open the turn `got 502 after 20.00s`: held to its deadline.
+- No skip within `peerSkipFor`: `a turn within peerSkipFor got 503 after 817ms and the edge ["GET /_subrouter/usage-status HTTP/1.1" "GET /_subrouter/health HTTP/1.1" "GET /_subrouter/health HTTP/1.1"]`, and the pin checked twice.
+- A check that never left taken as down: the three cases `timed out waiting for the turn to be held`.
+- `peersUnreachable` waiting for a peer down at its check: `the first turn got 502 after 20.00s`, and the same with the breaker open.
+- A pin's round counting it as unreached: `got 502 "the pinned account is not on this daemon and no peer could be reached" after 20.00s`.
+
+Changed tests and fixtures. Every daemon answers `GET /_subrouter/health` with a 200, and many fixture peers did not: some recorded the check as a turn or its dial as a turn's dial, and some answered every path, health too, with a canned decline, a 401 or a 404, or hung on every path. With §129 those were checked before a turn and found down. A first run of the package with this change had 104 reds of that kind and no other. `fixture_health_test.go` adds `answeredHealth`, which answers the check as a daemon does. Each fixture handler now returns through it first (15 by a script, the rest by hand), and `holdRig.peerChecks` and `contractBox.checks` count the checks, so the tests that count dials count a turn's dials as before. No assertion changed. `TestPeerTransientFailureKeepsTheHold` had been passing on its fixture's failed check; it now reaches the 502 it tests. `TestAFailedWakeLeavesTheTurnAsItWasAndIsNotRerunWithinTheGap` is unchanged: a refused peer with no wake command is still held.
+
+- Knobs: none.
+- Log: `remote pool forward failed` gains `skipped_for`; `remote pool peer skipped; a health check found it down` (Info).
+- Code: `internal/proxy/peer_wake.go` (`peerHealth`, `checkAwake`, `downAtCheck`, `probeHealth`, `askHealth`, `peerSkipped`, `peerSkipFor`), `internal/proxy/remote_pool.go` (`RemotePool.health`, `forwardToPeer`), `internal/proxy/remote_pool_decide.go` (`peersUnreachable`), `internal/proxy/pinned_peer.go` (`servePinAcrossPeers`)
+- Tests: `internal/proxy/peer_health_test.go`, `internal/proxy/fixture_health_test.go`, and the fixtures above
+- Docs: `ops/OPERATING.md` (Peer with a box)
+- Related: amends §119.2 (a peer without a wake command was not checked). §119 (the check), §54 and §58 (a failed dial, held), §67 (a box found down by the breaker), §121 and §124 (pins), §123 (a check answered wakes the holds)
