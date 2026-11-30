@@ -95,6 +95,9 @@ func fablePinBoxAccount(id string, fableSpent bool) verdictPeerAccount {
 }
 
 func (b *fablePinBox) serve(w http.ResponseWriter, r *http.Request) {
+	if answeredHealth(w, r) {
+		return
+	}
 	if r.URL.Path == remotePoolUsagePath {
 		b.mu.Lock()
 		defer b.mu.Unlock()

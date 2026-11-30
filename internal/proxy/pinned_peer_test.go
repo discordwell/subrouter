@@ -67,10 +67,11 @@ func (p *pinPeer) proxy(t *testing.T) http.Handler {
 	return httputil.NewSingleHostReverseProxy(target)
 }
 
-// recording notes every turn that reaches the peer; usage reads are not turns.
+// recording notes every turn that reaches the peer; usage reads and health
+// checks are not turns.
 func (p *pinPeer) recording(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != remotePoolUsagePath {
+		if r.URL.Path != remotePoolUsagePath && r.URL.Path != "/_subrouter/health" {
 			p.mu.Lock()
 			p.seen = append(p.seen, r.Header.Clone())
 			p.mu.Unlock()
@@ -90,10 +91,14 @@ func (p *pinPeer) pool(name string) *RemotePool {
 }
 
 // fakePeer answers every turn with one canned answer, as a daemon of another
-// build would.
+// build would. Like any daemon, it answers its health check.
 func fakePeer(t *testing.T, status int, reason, body string, count *atomic.Int64) *RemotePool {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/_subrouter/health" {
+			_, _ = io.WriteString(w, `{"ok":true}`)
+			return
+		}
 		if r.URL.Path == remotePoolUsagePath {
 			http.Error(w, "admin token required", http.StatusUnauthorized)
 			return

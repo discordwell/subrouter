@@ -1184,7 +1184,8 @@ func (s Server) firstUsablePeer(r *http.Request, turn *remotePoolTurn) *RemotePo
 // peersUnreachable reports a turn no peer could be asked about: this caller
 // may use at least one peer, no peer answered the turn or may be running it,
 // and every peer it may use either failed before the request left or was
-// skipped for its open breaker.
+// skipped for its open breaker. A peer down at its check with nothing here to start
+// it is left out: holding the turn would wait for nothing (PATCHES §129).
 func (s Server) peersUnreachable(r *http.Request, turn *remotePoolTurn) bool {
 	if turn == nil || !s.peerForwardingAllowed(r) {
 		return false
@@ -1197,7 +1198,7 @@ func (s Server) peersUnreachable(r *http.Request, turn *remotePoolTurn) bool {
 	now := time.Now()
 	allowed := false
 	for _, p := range s.peers() {
-		if !p.allows(clientRemoteIP(r)) {
+		if !p.allows(clientRemoteIP(r)) || p.downAtCheck() {
 			continue
 		}
 		// The turn booked each peer it skipped for its breaker. One it

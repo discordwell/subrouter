@@ -208,6 +208,9 @@ func newClaudeSidePeer(t *testing.T, status int) (*RemotePool, *claudeSidePeer) 
 	peer := &claudeSidePeer{}
 	var pool *RemotePool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if answeredHealth(w, r) {
+			return
+		}
 		peer.hits.Add(1)
 		if pool.delegations.active(session.ScopedSessionKey("claude", "s1"), time.Now()) {
 			peer.heldAtArrival.Store(true)

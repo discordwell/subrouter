@@ -59,11 +59,21 @@ func newPipePeerReading(t *testing.T, serve func(conn net.Conn, req *http.Reques
 		mu.Unlock()
 		go func() {
 			defer server.Close()
-			req, err := http.ReadRequest(bufio.NewReader(server))
-			if err != nil {
+			reader := bufio.NewReader(server)
+			for {
+				req, err := http.ReadRequest(reader)
+				if err != nil {
+					return
+				}
+				// The daemon answers its health check and keeps the
+				// connection for the turn that follows.
+				if req.URL.Path == daemonHealthPath {
+					_, _ = io.WriteString(server, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\n\r\n{\"ok\":true}")
+					continue
+				}
+				serve(server, req, hungUp)
 				return
 			}
-			serve(server, req, hungUp)
 		}()
 		return client, nil
 	}, remotePoolWriteStallTimeout)

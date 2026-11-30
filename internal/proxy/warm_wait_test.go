@@ -105,6 +105,12 @@ func newWarmPeerRigGated(t *testing.T, policy *HoldPolicy, localSpent bool, fail
 	return &warmPeerRig{holdRig: rig, boxA: boxA, boxB: boxB, dialsA: dialsA, local: local}
 }
 
+// turnDialsA is box A's dials less the health checks it answered: cutPeer
+// keeps no connection, so each answered check had a dial of its own.
+func (rig *warmPeerRig) turnDialsA() int64 {
+	return rig.dialsA.Load() - rig.boxA.checks.Load()
+}
+
 func fourRefugeeBoxAccount(id string) boxAccount {
 	account := eligibleBoxAccount(id)
 	account.Score.Headroom, account.Score.WeeklyHeadroom, account.Score.WeeklyRemaining = 0.45, 0.45, 0.45
@@ -159,8 +165,9 @@ func TestWarmPeerSessionWaitsForItsAccount(t *testing.T) {
 				}
 				rig.settle(t, 1)
 				rig.answeredByAcctA(t, resp, body)
-				if rig.dialsA.Load() != 2 {
-					t.Fatalf("box A was dialed %d times, want 2: the failed dial and the one that got through", rig.dialsA.Load())
+				if dials := rig.turnDialsA(); dials != 2 {
+					t.Fatalf("box A was dialed %d times besides the %d health checks it answered, want 2: the failed dial and the one that got through",
+						dials, rig.boxA.checks.Load())
 				}
 				logs := rig.logs.String()
 				if rig.countLog("proxy hold started") != 1 || !strings.Contains(logs, "reason=warm_wait:peer_unreachable") ||
@@ -192,8 +199,10 @@ func TestWarmPeerSessionWaitsOutItsPeersOpenBreaker(t *testing.T) {
 			}
 			rig.settle(t, 1)
 			rig.answeredByAcctA(t, resp, body)
-			if rig.dialsA.Load() != 1 {
-				t.Fatalf("box A was dialed %d times, want 1: nothing is dialed while its breaker is open", rig.dialsA.Load())
+			// Only the attempt after the breaker let it may check.
+			if dials, checks := rig.turnDialsA(), rig.boxA.checks.Load(); dials != 1 || checks > 1 {
+				t.Fatalf("box A was dialed %d times besides the %d health checks it answered, want 1 and at most 1: nothing is dialed while its breaker is open",
+					dials, checks)
 			}
 			logs := rig.logs.String()
 			if rig.countLog("proxy hold started") != 1 || !strings.Contains(logs, "reason=warm_wait:peer_breaker_open") ||

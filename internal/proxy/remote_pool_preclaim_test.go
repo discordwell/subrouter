@@ -94,7 +94,10 @@ func TestAClaimThePeerNeverServedIsDropped(t *testing.T) {
 	for _, tc := range cases {
 		for _, transport := range []string{"http", "websocket"} {
 			t.Run(tc.name+"/"+transport, func(t *testing.T) {
-				peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if answeredHealth(w, r) {
+						return
+					}
 					if tc.kind == transientPeer {
 						w.Header().Set(remotePoolTransientHeader, "1")
 						http.Error(w, "refresh reached no verdict", http.StatusBadGateway)
@@ -195,6 +198,9 @@ func spillFixture(t *testing.T, gate bool) (Server, *atomic.Int32, *spillPeer) {
 	var pool *RemotePool
 	peer := &spillPeer{firstArrived: make(chan struct{}), second: make(chan struct{}), gate: gate}
 	peerServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if answeredHealth(w, r) {
+			return
+		}
 		if r.URL.Path == remotePoolUsagePath {
 			_, _ = io.WriteString(w, strongCodexPeer)
 			return

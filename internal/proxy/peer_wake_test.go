@@ -80,6 +80,8 @@ func newWakeBoxServing(t *testing.T, stopped string, daemonHandler http.Handler)
 		target = "http://" + w.edge(t, daemon.Listener.Addr().String())
 	}
 	w.pool = NewRemotePool(target, wakeTestPeerToken, "").WithName("box")
+	// Test-sized: a check of the stopped edge costs this, not 3 s.
+	w.pool.health.probeTimeout = 300 * time.Millisecond
 	transport := w.pool.client.Transport.(*http.Transport)
 	transport.DisableKeepAlives = true
 	if stopped == refusing {
@@ -177,8 +179,6 @@ func (w *wakeBox) arm(t *testing.T, argv ...string) {
 	if len(file.Peers) != 1 || !w.pool.setWake(file.Peers[0].Command) {
 		t.Fatalf("the wake file did not arm the box: %+v", file)
 	}
-	// Test-sized: a check of the stopped edge costs this, not 3 s.
-	w.pool.wake.Load().probeTimeout = 300 * time.Millisecond
 }
 
 func quoteJSONList(items []string) string {
@@ -388,23 +388,6 @@ func TestAHungWakeIsKilledAtItsTimeout(t *testing.T) {
 	})
 	if runs := w.runs(); runs != 1 {
 		t.Fatalf("the wake command ran %d times within the gap, want once", runs)
-	}
-}
-
-// A peer with no wake command is never health-checked and nothing runs: the
-// forward is the one it always was.
-func TestAPeerWithoutAWakeCommandIsNotChecked(t *testing.T) {
-	w := newWakeBox(t, refusing)
-	if err := os.WriteFile(w.flag, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	rig, _ := wakeRig(t, w, 5*time.Second)
-	if got := wakeTurn(rig, "wake-session"); got.status != http.StatusOK {
-		t.Fatalf("got %d %q", got.status, got.body)
-	}
-	rig.settle(t, 1)
-	if w.health.Load() != 0 || rig.countLog("peer wake") != 0 {
-		t.Fatalf("a peer with no wake command was checked %d times; logs:\n%s", w.health.Load(), rig.logs.String())
 	}
 }
 

@@ -592,6 +592,9 @@ func TestTargetedRefreshFailureRefusesInsteadOfFailingOver(t *testing.T) {
 func TestTargetedRequestIsNeverForwardedToThisDaemonsPeer(t *testing.T) {
 	peerHits := 0
 	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if answeredHealth(w, r) {
+			return
+		}
 		if r.URL.Path == remotePoolUsagePath {
 			// Not a turn: the decider half ranks the peer's accounts before
 			// an untargeted no-account forward, which reads its usage body.

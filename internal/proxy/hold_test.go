@@ -56,9 +56,11 @@ type holdRig struct {
 	dials     atomic.Int64
 	handled   chan struct{} // one value per finished handler run
 	// pool is the peer, when the rig has one; peerTurns counts the requests
-	// it served that were not its usage read.
-	pool      *RemotePool
-	peerTurns atomic.Int64
+	// it served that were not its usage read or a health check, and
+	// peerChecks the health checks it answered.
+	pool       *RemotePool
+	peerTurns  atomic.Int64
+	peerChecks atomic.Int64
 }
 
 type holdRigOptions struct {
@@ -140,6 +142,10 @@ func newHoldRig(t *testing.T, opts holdRigOptions) *holdRig {
 	rig := &holdRig{logs: &syncBuffer{}, handled: make(chan struct{}, 64)}
 	if opts.peer != nil {
 		peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if answeredHealth(w, r) {
+				rig.peerChecks.Add(1)
+				return
+			}
 			if r.URL.Path == remotePoolUsagePath {
 				return
 			}
@@ -1315,8 +1321,12 @@ func TestHoldWaitsOutAnOpenPeerBreakerWhenThePoolIsSpent(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || !strings.Contains(body, "msg_peer") {
 		t.Fatalf("status = %d body = %q, want the peer's 200 after its breaker closed; logs:\n%s", resp.StatusCode, body, logs)
 	}
-	if dials.Load() != 1 || rig.peerTurns.Load() != 1 {
-		t.Fatalf("dials = %d peer turns = %d, want 1 each: nothing is dialed while the breaker is open", dials.Load(), rig.peerTurns.Load())
+	// Each health check the peer answered had a dial of its own (cutPeer
+	// keeps no connection), before the turn it cleared; it is not the turn's.
+	// Only the attempt after the breaker closed may check.
+	if turnDials := dials.Load() - rig.peerChecks.Load(); turnDials != 1 || rig.peerChecks.Load() > 1 || rig.peerTurns.Load() != 1 {
+		t.Fatalf("turn dials = %d (dials %d, health checks %d) peer turns = %d, want 1 each: nothing is dialed while the breaker is open",
+			turnDials, dials.Load(), rig.peerChecks.Load(), rig.peerTurns.Load())
 	}
 	if rig.countLog("proxy hold started") != 1 || !strings.Contains(logs, "reason=peers_unreachable:pool_exhausted") ||
 		rig.countLog("outcome=answered status=200 attempts=3 ") != 1 {

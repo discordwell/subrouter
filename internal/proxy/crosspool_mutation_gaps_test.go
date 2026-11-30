@@ -57,6 +57,9 @@ func TestAnUnreachablePeerIsExcludedAsAWhole(t *testing.T) {
 		verdictPeerAccount{Score: crossPoolClaudeScore("u1", 1, 30*time.Hour)},
 		verdictPeerAccount{Score: crossPoolClaudeScore("u2", 0.95, 30*time.Hour)}).usageBody()
 	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if answeredHealth(w, r) {
+			return
+		}
 		if r.URL.Path == remotePoolUsagePath {
 			_, _ = w.Write(body)
 			return

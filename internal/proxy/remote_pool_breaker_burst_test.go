@@ -25,6 +25,9 @@ func blipPeer(t *testing.T) (url string, hits *atomic.Int32, firstArrived <-chan
 	arrived := make(chan struct{})
 	second := make(chan struct{})
 	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if answeredHealth(w, r) {
+			return
+		}
 		if r.URL.Path == remotePoolUsagePath {
 			_, _ = io.WriteString(w, strongCodexPeer)
 			return

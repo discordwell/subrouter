@@ -243,6 +243,9 @@ type RemotePool struct {
 	// peer the wake file names no command for. A reload of the wake file
 	// swaps it while turns read it (PATCHES §122).
 	wake atomic.Pointer[peerWake]
+	// health is the check a quiet peer answers before a turn goes to it,
+	// with or without a wake command (PATCHES §119, §129).
+	health peerHealth
 }
 
 // remotePoolRoutedTargets is the peer half of the live debit (PATCHES §31, R3
@@ -2193,11 +2196,13 @@ func (s Server) forwardToPeer(pool *RemotePool, r *http.Request, agentType, sess
 		return out
 	}
 
-	// A peer that can be woken may be stopped behind an edge that takes the
-	// connection and never answers. One that has been quiet must answer its
-	// health check first (PATCHES §119): a turn sent into that silence could
-	// never be sent to it again (mayRunPeers), while a check it fails has sent
-	// nothing, so the turn is held as for a failed dial.
+	// A peer may be stopped behind an edge that takes the connection and never
+	// answers. One that has been quiet must answer its health check first
+	// (PATCHES §119, §129): a turn sent into that silence waits out the header
+	// timeout and could never be sent to it again (mayRunPeers), while a check
+	// it fails has sent nothing. A peer that can be woken is woken and the
+	// turn held as for a failed dial; one that cannot is skipped, and the
+	// turn goes on without it.
 	err = pool.checkAwake(r.Context(), s.Hold.peerAnswered)
 	checkFailed := err != nil
 	var resp *http.Response
@@ -2211,6 +2216,16 @@ func (s Server) forwardToPeer(pool *RemotePool, r *http.Request, agentType, sess
 		// time the user pressed Esc before the peer's headers arrived.
 		if r.Context().Err() != nil {
 			return notServed(peerForwardOutcome{Switch: classifyAccountSwitch(accountSwitchEvidence{ClientCanceled: true})})
+		}
+		// Down at an earlier check: nothing was tried, so no strike.
+		var skipped peerSkipped
+		if errors.As(err, &skipped) {
+			if s.Logger != nil {
+				s.Logger.Info("remote pool peer skipped; a health check found it down",
+					"remote", pool.name(), "agent", agentType, "session", sessionID, "checked_ago", skipped.ago.Round(time.Millisecond).String())
+			}
+			return notServed(peerForwardOutcome{Unreachable: true, NeverSent: true,
+				Switch: classifyAccountSwitch(accountSwitchEvidence{PeerErr: err})})
 		}
 		// now was taken before the request left: a forward already in flight
 		// when another failure was counted is that same blip, not a new strike.
@@ -2227,11 +2242,17 @@ func (s Server) forwardToPeer(pool *RemotePool, r *http.Request, agentType, sess
 		// machine came back (whyNotThePeers, failure; PATCHES §54), or
 		// within_grace while the peer has been silent for less than the grace
 		// (PATCHES §67).
+		// A peer without a wake command that failed its check is skipped for
+		// peerSkipFor (PATCHES §129), and the line says so.
+		downAtCheck := checkFailed && pool.downAtCheck()
 		if s.Logger != nil {
-			s.Logger.Warn("remote pool forward failed",
-				"remote", pool.name(), "agent", agentType, "session", sessionID,
+			attrs := []any{"remote", pool.name(), "agent", agentType, "session", sessionID,
 				"target_account", target, "breaker_opened", opened, "peer_down", peerDown, "error", err,
-				"health_check_failed", checkFailed)
+				"health_check_failed", checkFailed}
+			if downAtCheck {
+				attrs = append(attrs, "skipped_for", peerSkipFor.String())
+			}
+			s.Logger.Warn("remote pool forward failed", attrs...)
 		}
 		if peerDown {
 			s.logPeerDown(pool, agentType, sessionID)

@@ -104,6 +104,9 @@ func newExchangeRig(t *testing.T, opts exchangeRigOptions) *exchangeRig {
 	}
 	if opts.peer {
 		peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if answeredHealth(w, r) {
+				return
+			}
 			if r.URL.Path == remotePoolUsagePath {
 				return
 			}
