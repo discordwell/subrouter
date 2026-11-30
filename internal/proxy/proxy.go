@@ -4588,9 +4588,9 @@ func (s Server) routeTable() []serverRoute {
 		// Routes merged from upstream after 1f9bf38 (2026-11 merge). All
 		// PRIVATE and none publicAdmin: the opt-in public admin surface is an
 		// allowlist the owner extends route by route (PATCHES §43.1).
-		// traffic is unauthenticated like stream-stats: request outcome
-		// counts, client versions and account hashes, no names (#428).
-		fn("/_subrouter/traffic", s.handleTraffic, false),
+		// traffic is request outcome counts, client versions and account
+		// hashes (#428), for an admin or this machine (PATCHES §117).
+		fn("/_subrouter/traffic", s.requireTrafficReader(s.handleTraffic), false),
 		fn("/_subrouter/claude-key-credit", s.requireAdmin(s.handleClaudeKeyCredit), false),
 		fn("/_subrouter/codex-capacity", s.requireAdmin(s.handleCodexCapacity), false),
 		// Transcript analytics stay with the transcripts: private only
