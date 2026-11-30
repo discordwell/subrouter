@@ -336,6 +336,12 @@ To set it, see [Change the daemon's environment](#change-the-daemons-environment
 2. If `~/.codex/config.toml` sets `openai_base_url` or `chatgpt_base_url`, setup pointed Codex at the daemon, and `codex local` still goes there. Remove those two keys and the two `experimental_realtime_*_base_url` keys.
 3. Set `SUBROUTER_ALLOW_LOOPBACK_PROXY=1` in the daemon's environment, which lets callers on this Mac in without the token. See [Change the daemon's environment](#change-the-daemons-environment). Remote callers still need the token.
 
+### Run Claude Code on a profile the daemon serves
+
+`sr claude run <name>` launches Claude Code in the profile's own config directory. `claude remote-control` on a server with `CLAUDE_CONFIG_DIR` set to that directory does the same. Claude Code then uses the profile's login directly, and both it and the daemon can refresh that login. They take turns: subrouter refreshes only under Claude Code's own refresh lock and reads the login again under it, so whichever comes second uses what the first wrote. A turn in flight when Claude Code refreshes can get one 401, and the turn after it uses the new login. When the provider refuses a refresh Claude Code sends, Claude Code clears the login, and `sr status` then says the profile has no access token and needs a new login (§124).
+
+Stop that Claude Code before you move the profile ([Move accounts to the box](#move-accounts-to-the-box)).
+
 ### Point clients with sr setup instead
 
 If you do not want the shims, `sr setup --storage local` writes the daemon's TCP address and proxy token into `~/.claude/settings.json`, and writes the four Codex base-URL keys into `~/.codex/config.toml`. Claude Code over TCP does not get the first-party features of the socket. A running client can read the changed files mid-session, so run it with no client open. `sr setup --plan` previews the change, and `sr doctor` checks the result.
@@ -492,6 +498,8 @@ Move Claude accounts one at a time. `sr claude move` uploads the login, waits fo
 ```bash
 sr claude move <name> box
 ```
+
+Stop every Claude Code running on the profile before you move it: `sr claude run <name>`, or `claude remote-control` with `CLAUDE_CONFIG_DIR` set to the profile's directory. Claude Code does not know the moving mark below. After a move cut short, one left running refreshes the login here while the box refreshes it there, and after a finished move it loses its login (§124).
 
 A move cut short anywhere, killed or with its connection lost, leaves the local profile marked as moving to the box. A marked profile is neither served nor refreshed on the laptop, so the box is the only place its refresh token can rotate. Run the same `sr claude move <name> box` again to finish it: it removes the local copy when the box holds the account and can use it, and sends it again only when the box holds nothing of the name. `sr claude move <name> --cancel` takes the mark off instead, once the box holds no copy; with the box gone for good, `--cancel --force` skips that check (§120).
 

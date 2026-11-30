@@ -5534,7 +5534,7 @@ What was wrong. `sr claude move` uploads a profile, checks that the server can u
 
 §120.3 Residual risk.
 
-- Claude Code run straight on a profile (`sr claude run`) refreshes its own credential, under neither subrouter's lock nor the mark. Moving a profile in that use was unsafe before and still is.
+- Claude Code run straight on a profile (`sr claude run`) refreshes its own credential without the mark. Since §124 subrouter refreshes and moves only under Claude Code's own lock, but a move cut short still leaves a running Claude Code refreshing the marked chain here. Stop it before a move.
 - A build before §120 ignores `movingTo`, and serves and refreshes a marked profile. Finish or cancel every move before rolling back.
 - A marked profile cannot be used on the machine that marked it until the move finishes or is cancelled. With the server gone for good, `--cancel --force` keeps the copy here, which is spent if the server refreshed it before it went.
 - A server that already held an account of the name before the move, and whose upload then failed after it was sent, leaves the profile marked. The server lists the name, and the move cannot tell its older copy from the upload. Run the move again once the server can use it, or remove the server's copy (`sr claude remove <name> --server <server>`) and run it again.
@@ -5707,3 +5707,76 @@ On the tree before §123 these tests do not build (`peerAnswered`). Each part wa
 - Code: `internal/proxy/hold.go` (`peerAnswerSignal`, `peerAnswered`, `waitsForAPeer`, `sleepUntilRetry`, the hold loop), `internal/proxy/peer_wake.go` (`checkAwake` and `runWake` call back), `internal/proxy/remote_pool.go` (the forward passes `s.Hold.peerAnswered`)
 - Tests: as above
 - Related: amends §119.3 (the wait after a run), §58 and §67 (the hold), §121 (a held pinned turn is a wait for a peer)
+
+## 124. subrouter and Claude Code take turns refreshing a profile they share
+
+What was wrong. Claude Code run on a profile's config directory refreshes the same login the daemon serves: `sr claude run`, or `claude remote-control` with `CLAUDE_CONFIG_DIR` set to the profile's instance directory. A refresh rotates the refresh token and ends the old access token at once. subrouter took only its own refresh lock, which Claude Code does not know, so both could refresh one chain, and the second presented a spent refresh token. When Claude Code's refresh is refused (400 `invalid_grant`), it clears the login from the store both read. Measured live with Claude Code 2.1.332: the file kept 183 bytes and neither token. One overlap lost the account until someone signed in again. Claude Code refreshes five minutes before expiry and subrouter one minute before, so an active Claude Code usually went first and an idle one left it to subrouter. Neither order was safe. Separately, a rotation Claude Code made while a turn was in flight got that turn a 401, and the 401 kept the account out of routing for the hour-long credential mark, with a live login in its store.
+
+§124.1 What changed.
+
+1. A refresh that is due takes Claude Code's own refresh lock on the profile's config directory before it presents the refresh token. It takes it as Claude Code 2.1.332 does (proper-lockfile): `mkdir <configDir>/.oauth_refresh.lock`, then `mkdir <realpath(configDir)>.lock` beside the directory. A held legacy lock gives the first one back and waits. A legacy lock that cannot be made for another reason is skipped, as Claude Code skips it. A lock whose mtime is more than 60 s old is stale: removed, if it is still the directory just looked at, and taken.
+2. A lock someone holds is waited for, checked every 100 ms, for up to 10 s or the caller's own deadline. A refresh still waiting then gives up with no verdict (`ErrCredentialUnchecked`): the account is not marked, and the next caller tries again. Claude Code holds the lock for one token exchange, about 0.2 s measured.
+3. While subrouter holds the lock it touches both directories' mtimes every 5 s, so Claude Code never reads it as stale. Release removes the legacy lock, then the main one, each only while it is still the directory this process made: the same file, with the mtime this process last gave it. One that is gone, or that Claude Code took over after a stall, is left in place.
+4. Under both locks the credential is read again. An access token other than the one the refresh set out to replace is a rotation Claude Code wrote while this waited. It is served, and the token endpoint is not asked, forced or not. Otherwise the refresh goes ahead only while the credential is still due, or when forced. Just before the post the lock is checked again, and a lock that was taken over means nothing is posted.
+5. The lock is taken only for a refresh that is due and for a move, never for the read every turn makes. Lock order: the account-disk transaction when the caller takes it, subrouter's refresh lock, Claude Code's refresh lock, then the credential lock of each read and write. Claude Code takes none of subrouter's locks.
+6. `HoldProfileRefresh`, which a move holds around its mark, upload and removal (§120), takes Claude Code's refresh lock too. A Claude Code on the profile cannot rotate the chain mid-move: its refresh waits, gives up and tries again later. Measured: a holder that kept the lock fresh for 25 s held Claude Code's refresh off for all 25 s (23 mkdir attempts).
+7. The re-read and write of a rotation also take Claude Code's store lock, `<configDir>/.storage-write.lock` (stale after 15 s). Claude Code makes every write to its store under it, including the ones that do not rotate (the plan it records, the account ids, the clear of a refused login). Each of those reads, compares the refresh token, and writes, so a rotation landing between its read and its write was written over with the spent token. The rotation is made by then and its only copy is in hand, so a store lock not taken within 5 s is logged and the rotation is written without it.
+8. A Claude credential the provider refuses (a 401) is checked against the profile's store before it is marked (`adoptReplacedClaudeCredential`). A different credential there, not itself known dead, replaces the refused one in memory, and nothing is marked. The next turn is served on it with no refresh. The read sends nothing to the provider.
+9. A login Claude Code cleared (neither token in the store) is refused with `Claude profile "<name>" has no access token: its login was cleared, as Claude Code does when the provider refuses the refresh token, and it needs a new login`, logged at Warn with the profile, and left as it is. The proxy reads `has no access token` as an account that cannot serve, as before. A reload does not list the profile, and logs the same line.
+10. No owner record (`.oauth_refresh.lock.owner`) is written. Claude Code's dead-holder takeover needs one that names a pid in a pid namespace it can check, so it never takes the lock from subrouter. A subrouter that dies holding the lock leaves it stale after 60 s, and either side takes it then.
+
+§124.2 What did not change.
+
+- A turn still reads the profile's store before it is sent (`AccountRef.Refresh`), and serves what it holds. A login Claude Code rotated between turns was already served on the next turn. A keychain-only profile on macOS is still served from an answer up to 60 s old, which a 401 forgets (§34).
+- The daemon never forces a refresh after a 401: the 401 marks the credential, or, now, adopts the store's (item 8). A forced refresh is only the status route's `force`, and its entry token is the one it read first.
+- The moving mark (§120) is read under subrouter's refresh lock before Claude Code's lock is taken, so a marked profile is refused at once and nothing on this side refreshes it.
+
+§124.3 Residual risk.
+
+- Claude Code does not know the moving mark. Stop every Claude Code running on a profile before moving it. The move's two holds keep it from refreshing while the move reads, uploads and removes the login, but after a move cut short, one still running refreshes the marked chain here while the server refreshes it there. After a finished move it finds no login at its next refresh.
+- subrouter's rotation write keeps only the fields it knows, as before. Fields Claude Code adds (`refreshTokenExpiresAt`, `subscriptionTypeSource`, `subscriptionTypeVerifiedAt`, `clientId`) are dropped. A login with its own `clientId` is refreshed with subrouter's client id.
+- A subrouter stalled for more than 60 s while it holds the lock (a laptop asleep mid-refresh) can have the lock taken over. The check before the post catches a takeover that came before it. One during the exchange cannot be undone, and both sides may rotate.
+- Two contenders that find one stale lock at once can both take it. proper-lockfile has the same window.
+- A Claude Code other than 2.1.332 may lock differently. That version is the one read and measured.
+- A refresh that waits for Claude Code holds subrouter's refresh lock meanwhile, so that profile's other turns queue behind it for up to 10 s.
+- A turn in flight when Claude Code rotates still gets its 401. With no other account to fail over to, the client sees it. Only the turns after it are served on the new login.
+
+§124.4 Tests. `internal/agents/claude/claude_code_lock_test.go` stands in for Claude Code with its lock directories, named as its 2.1.332 build names them (measured with strace), and counts what reaches the token endpoint:
+
+- `TestARefreshWaitsForClaudeCodeAndAdoptsWhatItWrote`: a due refresh while Claude Code holds its lock returns only after the release, serves the login Claude Code wrote, and posts nothing.
+- `TestAStaleClaudeCodeLockIsTakenOver`: both directories two minutes old. The refresh posts once, at once, and leaves no lock.
+- `TestALiveClaudeCodeLockIsWaitedForAndNeverBroken`: a lock kept fresh for the whole wait. The refresh gives up with `ErrCredentialUnchecked`, posts nothing, and leaves both directories.
+- `TestSubrouterTouchesClaudeCodesLockWhileItRefreshes`: both mtimes advance during a slow exchange.
+- `TestARefreshLeavesALockClaudeCodeTookOver` and `TestNoRefreshIsPostedWithoutClaudeCodesLock`: a lock replaced during the exchange is left in place, and one replaced before it means no post.
+- `TestAForcedRefreshAdoptsALoginClaudeCodeRotatedWhileItWaited`: the force adopts with no post. With nothing rotated, a force still refreshes.
+- `TestAMoveHoldsClaudeCodesLock`: during `HoldProfileRefresh` Claude Code's mkdir of either directory fails with EEXIST, and the lock is touched.
+- `TestAMarkedProfileIsRefusedWithoutWaitingForClaudeCode`: `ErrProfileMoving` at once, with Claude Code holding its lock.
+- `TestARotationWaitsForClaudeCodesStoreWrite`: the store still holds the old pair when Claude Code ends its store write, and the rotation lands after it.
+- `TestALoginClaudeCodeClearedNeedsANewLoginAndIsLeftAlone`: cleared before the refresh, and cleared while the refresh waited for the lock. Neither refresh posts, the file is byte-for-byte what Claude Code left, the profile is not listed, the error says it needs a new login, and the log names the profile.
+
+`internal/proxy/claude_code_shared_profile_test.go`, `TestTheDaemonServesTheLoginClaudeCodeRotated`, runs a daemon on one file-backed profile against an upstream that refuses an access token once its chain rotates. A rotation between turns is served on the next turn. A rotation during a turn gets that turn its 401, and the next turn is served on the new token. The daemon posts no refresh.
+
+On the tree before §124 the new store tests do not build (`claudeCodeLockWait`, `claudeCodeLockTouch`). The daemon test builds there: its first two turns pass, since each turn already read the file, and its last turn gets a 503. Each part was then taken out in turn by a script outside the repository, and each break went red as predicted:
+
+- No Claude Code lock on a refresh: `returned after 11.33625ms, before Claude Code released its lock (400ms)`, a live lock not waited for, and neither directory held during a slow exchange.
+- The lock with no re-read under it: `subrouter posted 1 refreshes; Claude Code had already rotated the chain`, the forced refresh posted, and a login cleared during the wait was refreshed with its spent token.
+- A force that never adopts: `posts 1, refreshed true, token "subrouter-access"`.
+- No stale takeover: the refresh waited the whole 10 s and gave up.
+- No touch: no mtime moved during a slow exchange or during a move's hold.
+- Release without the check: `subrouter removed the lock Claude Code had taken over`.
+- No check before the post: the refresh posted after its lock was replaced.
+- A move without the lock: Claude Code's mkdir of both directories succeeded during the hold.
+- The mark read after the lock: `ErrProfileMoving` only after the 10 s wait.
+- No store lock: `the rotation was written while Claude Code held its store lock`.
+- A cleared login not named: `Claude profile "work" has no access token`, with no word of a new login.
+- A 401 marked without reading the store: `503 on "cc-access-1", want 200 on cc-access-2`.
+- A turn served from memory, the per-turn read this section relies on taken out: `401 on "tok-a", want 200 on cc-access-1`.
+
+Through `ops/bin/sr-local-ci` on macOS, `./internal/agents/claude` passed whole (255 top-level tests) and so did `./internal/proxy` (2,470, one skipped). `./cmd/subrouter` failed only what fails on the base: `TestGoCacheTrimsAtOnceAllSucceed`, `TestPlotSaysWhyTheRemoteKeyWasRefused`, `TestSupervisorRecreatesDeletedClaudeSocket`, and the sandbox's refusal of `/usr/bin/security` in `TestClaudeAddWarnsWhenTokenBillsAnotherProfilesOrganization` and `TestClaudeReAddDoesNotCompareAgainstItsOwnProfile`, run on the base to confirm.
+
+- Knobs: none.
+- Log: `Claude Code's lock was stale; took it over`, `Claude Code's store lock not taken; writing the rotation without it`, `Claude profile's login has no tokens: Claude Code clears a login whose refresh token the provider refused; it needs a new login` (all Warn, with the lock path or the profile).
+- Code: `internal/agents/claude/claude_code_lock.go`, `internal/agents/claude/store.go` (`refreshProfileCredential`, `HoldProfileRefresh`, `writeRefreshedCredentialIfUnchanged`, `noAccessTokenError`, `ListAccountsKeeping`), `internal/proxy/proxy.go` (`markAccountExhaustedCredentialForAccount`, `adoptReplacedClaudeCredential`)
+- Tests: as above
+- Docs: `ops/OPERATING.md` (Move accounts to the box; Run Claude Code on a profile the daemon serves)
+- Related: amends §120.3 (Claude Code on a profile). §120 (the mark and the move's hold), §34 (the keychain answer a 401 forgets), §44 (the persist's compare on the token pair)
