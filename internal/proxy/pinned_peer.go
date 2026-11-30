@@ -3,6 +3,7 @@ package proxy
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -79,8 +80,12 @@ const (
 	pinUnreached
 )
 
-// servePinAcrossPeers asks each peer this caller may use, in configuration
-// order, for the pinned account, untargeted, until one serves it.
+// servePinAcrossPeers asks each peer this caller may use for the pinned
+// account, untargeted, until one serves it. The peers whose last usage read
+// listed the account are asked first, in configuration order, then the rest
+// (PATCHES §124). A first-round peer that cannot be reached holds the turn
+// before the rest are asked, so a stopped peer that never listed the account
+// is not woken for it.
 func (s Server) servePinAcrossPeers(w http.ResponseWriter, r *http.Request, agentType, sessionID, account string, turn *remotePoolTurn) pinOnPeers {
 	// A socket's refused upgrade is not relayed, so a pinned upgrade keeps
 	// the local answer.
@@ -92,43 +97,83 @@ func (s Server) servePinAcrossPeers(w http.ResponseWriter, r *http.Request, agen
 		return pinNotAsked
 	}
 	pinned := withPeerPin(r, account)
-	asked, unreached := false, false
-	for _, p := range s.peers() {
-		if !s.peerOpenTo(p, r) {
-			continue
-		}
-		if turn.mayRun.has(p.name()) {
-			return pinNotAsked
-		}
-		if !turn.peerUsable(s, p, r) {
-			unreached = true
-			continue
-		}
-		out := s.serveOnePeerAttempt(w, pinned, p, agentType, sessionID, body, remotePoolHoldNone, "")
-		switch {
-		case out.Served:
-			return pinServed
-		case out.clientGone():
-			return pinNotAsked
-		case out.PinNotHeld:
-			asked = true
-		case out.Unreachable:
-			turn.recordFailure(p.name(), "", out)
-			if !out.NeverSent {
+	asked := false
+	for _, round := range peersByListing(s.peers(), account) {
+		unreached := false
+		for _, p := range round {
+			if !s.peerOpenTo(p, r) {
+				continue
+			}
+			if turn.mayRun.has(p.name()) {
 				return pinNotAsked
 			}
-			unreached = true
-		default:
-			return pinNotAsked
+			if !turn.peerUsable(s, p, r) {
+				unreached = true
+				continue
+			}
+			out := s.serveOnePeerAttempt(w, pinned, p, agentType, sessionID, body, remotePoolHoldNone, "")
+			switch {
+			case out.Served:
+				return pinServed
+			case out.clientGone():
+				return pinNotAsked
+			case out.PinNotHeld:
+				asked = true
+			case out.Unreachable:
+				turn.recordFailure(p.name(), "", out)
+				if !out.NeverSent {
+					return pinNotAsked
+				}
+				unreached = true
+			default:
+				return pinNotAsked
+			}
+		}
+		if unreached {
+			return pinUnreached
 		}
 	}
-	switch {
-	case unreached:
-		return pinUnreached
-	case asked:
+	if asked {
 		return pinHeldNowhere
 	}
 	return pinNotAsked
+}
+
+// peersByListing splits peers, each half in configuration order, into those
+// whose last good usage body lists account and the rest. A round with no peer
+// is dropped, so with no listing at all every peer is in one round, as before
+// §124.
+func peersByListing(peers []*RemotePool, account string) [][]*RemotePool {
+	var listed, rest []*RemotePool
+	for _, p := range peers {
+		if usageLists(p.cachedUsage().Body, account) {
+			listed = append(listed, p)
+		} else {
+			rest = append(rest, p)
+		}
+	}
+	var rounds [][]*RemotePool
+	for _, round := range [][]*RemotePool{listed, rest} {
+		if len(round) > 0 {
+			rounds = append(rounds, round)
+		}
+	}
+	return rounds
+}
+
+// usageLists reports whether a peer's usage-status body has a row for
+// account. A body that does not decode lists nothing.
+func usageLists(body []byte, account string) bool {
+	var rows []remotePoolAccountUsage
+	if len(body) == 0 || json.Unmarshal(body, &rows) != nil {
+		return false
+	}
+	for _, row := range rows {
+		if strings.EqualFold(strings.TrimSpace(row.ID), account) {
+			return true
+		}
+	}
+	return false
 }
 
 // pinNotHeldBy reports a peer's answer that it does not hold pin: its 503
