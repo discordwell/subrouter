@@ -236,6 +236,9 @@ func TestTheFableSpentPreferenceSkipsAnAccountChosenForFable(t *testing.T) {
 // 6. A Fable choice loads the Fable pool only; a week choice loads every pool
 // of the account.
 func TestAFableChoiceLoadsOnlyTheFablePool(t *testing.T) {
+	// bravo, chosen for its Fable meter, is under its Fable line, so on the
+	// Opus pool §118's hold would decide the pair before the choice does.
+	setFableWeekHoldForTest(t, false)
 	now := time.Now()
 	roll := int64(72 * 3600)
 	fast := fableScore(now, "alpha", fableMeterWindows(10, 0, roll, roll))

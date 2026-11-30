@@ -54,7 +54,32 @@ func ScoreFromLimitWindowsAt(accountID string, sessions int, windows []LimitWind
 	}
 	base.ModelScores = modelScores
 	base.FableSpent = claudeFableMeterSpent(windows, now)
+	base.FableWeekHold = claudeFableWeekHold(windows, now)
 	return base
+}
+
+// claudeFableWeekHold is Score.FableWeekHold: the share of the account's week
+// its unspent Fable meter still needs, (1 - used) x claudeFableSliceOfWeekly,
+// read off the window claudeFableMeterSpent reads (PATCHES §118). Only a meter
+// that was read holds anything. The null-means-unused placeholder the proxy
+// adds when neither the usage answer nor the probe gave a Fable figure has no
+// reset time, and a real reading always has one, so a window without a reset
+// is unknown and holds nothing. So does no Fable window, an elapsed one, and a
+// spent meter.
+func claudeFableWeekHold(windows []LimitWindow, now time.Time) float64 {
+	read, used := false, 0.0
+	for _, window := range windows {
+		if limitWindowModelKey(window) != claudeFablePoolKey || !isWeeklyWindow(window) || !liveWindow(window, now) ||
+			copiesAccountWindow(window, windows) || (window.ResetAfterSeconds <= 0 && window.ResetAt.IsZero()) {
+			continue
+		}
+		read = true
+		used = max(used, clampPercent(window.UsedPercent)/100)
+	}
+	if !read || used >= 1 {
+		return 0
+	}
+	return (1 - used) * claudeFableSliceOfWeekly
 }
 
 // claudeFableMeterSpent is Score.FableSpent: the used fraction of the
@@ -117,6 +142,13 @@ const (
 	// measured binding remainder. Turn it back on
 	// (SUBROUTER_FABLE_RESERVATION=1) when a new Fable ships whose weekly limit
 	// binds again, so Fable capacity is worth keeping out of Opus's reach.
+	//
+	// It is also the k of the Fable week hold (PATCHES §118): the share of the
+	// week a full Fable meter costs. Measured: a Fable claim took a week from
+	// 100% to 42% used and the meter from 116% to 0 (§64), and on 2026-11-30
+	// the week rose 0.48 to 0.57 of what the Fable meter rose on accounts that
+	// served almost only Fable. A per-account figure from the meters alone
+	// reads the mix of models an account served, not what Fable costs.
 	claudeFableSliceOfWeekly = 0.5
 	// claudeEndgameWindowSeconds is how close to the weekly roll an account
 	// enters drain mode: unspent budget is about to be lost, so it takes
@@ -233,6 +265,22 @@ func SetFableSpentPreference(on bool) { fableSpentPreferenceOff.Store(!on) }
 
 // FableSpentPreference reports whether §65's Fable-spent preference is on.
 func FableSpentPreference() bool { return !fableSpentPreferenceOff.Load() }
+
+// fableWeekHoldOff is the kill switch of PATCHES §118, inverted like §65's so
+// the zero value is the shipped default: an Opus or Sonnet turn ranks an
+// account at or under its Fable line below every account that is not
+// (Score.heldForFable), and a warm session there leaves it when another
+// account can take the turn. Off, no account of this daemon's is held, and
+// this daemon ranks a peer's held account as any other. The daemon sets it
+// once at startup from SUBROUTER_FABLE_WEEK_HOLD.
+var fableWeekHoldOff atomic.Bool
+
+// SetFableWeekHold turns §118's Fable week hold on or off for this process.
+// The daemon calls it once at startup, before the first scheduler is built.
+func SetFableWeekHold(on bool) { fableWeekHoldOff.Store(!on) }
+
+// FableWeekHoldOn reports whether §118's Fable week hold is on.
+func FableWeekHoldOn() bool { return !fableWeekHoldOff.Load() }
 
 // claudeWeeklyContext carries cross-pool facts every per-pool score needs:
 // whether this is a Claude-family account at all, and how much of the fable
