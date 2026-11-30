@@ -5574,3 +5574,52 @@ Live, on 2026-11-30: a Linux daemon in a container and one on a rented x86_64 bo
 - Tests: `cmd/subrouter/sr_claude_move_mark_test.go`, `internal/agents/claude/import_keychain_test.go`
 - Docs: `ops/OPERATING.md` (Move accounts to the box), the help in `cmd/subrouter/sr.go` and `cmd/subrouter/main.go`
 - Related: amends §22 (the move) and §109 (an add's move marks too).
+
+## 121. A client's pin to an account this daemon does not have is served by the peer that holds it
+
+What was wrong. A client pin (`X-Subrouter-Account` or `X-Subrouter-Account-ID`) names one account, and the daemon serves that account or fails. When the daemon did not hold the account, it failed: `503 requested account "<id>" not found`. The peer chain was off for every pinned turn (`peerAllowed` is false under a pin), and a forward strips every `X-Subrouter-*` header anyway. So a client pinned to an account lost it the moment a tool moved the account to a box, though the box served the same pin when asked directly. Seen on a live laptop: a pinned turn for an account that was only on the box got the 503 from the laptop, and the same turn sent straight to the box with a peer token got a reply.
+
+§121.1 What changed.
+
+1. Selection returns a typed error for a pin no local account matches (`pinnedAccountNotFoundError`), with the same text. Its `X-Subrouter-Reason` is `account_not_found`, which used to be `account_selection`.
+2. Such a pin goes to the peers (`servePinAcrossPeers`), each the caller may use, in configuration order, untargeted. The forward strips the client's headers as before, then sets `X-Subrouter-Account` to the pin (`withPeerPin`, `peerPin`). It sends no §31 target and sets no peer hold (`remotePoolHoldNone`).
+3. A peer's answer that it does not hold the account means the next peer: a 503 with `account_not_found`, or, from a daemon that predates that reason, a 503 with `account_selection` whose text begins `requested account "<id>" not found` (`pinNotHeldBy`). Any other answer is relayed to the client, a decline included, and no further peer is asked. A relayed 503 that is the peer's own refusal of the pinned account (`account_selection`) is its answer and is not held. A peer's upstream failure is held as before (§58).
+4. When every peer the caller may use says it does not hold the account, the 503 reads `requested account "<id>" not found here or on any peer`.
+5. When a peer that may hold the account cannot be asked (its check, dial or TLS fails, or its breaker is open), the turn is held (`peers_unreachable:account_not_found`), as an unpinned turn is when no peer can be reached. A stopped peer's wake command runs (§119), and the turn is served once the peer answers. A peer that may be running the turn (`mayRunPeers`) is never asked again, and that turn is not held.
+6. Never forwarded, as before: a pin to an account this daemon has, a §31 target, a lease, `X-Subrouter-No-Retry`, a request another daemon forwarded, a control-plane call, and a websocket upgrade, whose refused upgrade is not relayed.
+
+§121.2 What did not change. A pin to a local account: served here or refused here, exactly as before. An unpinned turn's forwards. At the peer, a membership token still loses the pin; the peer link uses a peer token.
+
+§121.3 Residual risk.
+
+- Every peer is asked in turn, so a pin no peer holds costs one round trip per peer before its 503.
+- With no hold (a side request, or the hold turned off), a pinned turn whose peers cannot be reached gets the plain `not found` 503.
+- Traffic stats now count a pin to an unknown account under `account_not_found`, not `account_selection`.
+
+§121.4 Tests, in `internal/proxy/pinned_peer_test.go`, through `ops/bin/sr-local-ci`. Each peer is a real daemon (a `Server` with one account and an upstream that names the account it was sent on), and a recording front shows what reached it.
+
+- `TestAPinToAnAccountOnAPeerIsServedThere`: peers a (`acct-a`) and b (`acct-b`) and a local `local-1`. A pin to `acct-b` is answered by b on `acct-b` (`X-Subrouter-Peer: b`). a was asked once and served nothing. b got `X-Subrouter-Account: acct-b` and no target, and the local upstream got nothing. A pin to `local-1` is served here, and no peer is asked. A pin nobody holds asks each peer once more, gets the `here or on any peer` 503 with `account_not_found`, and is not held.
+- `TestAPinReadsAnOlderPeerAndTakesAnyOtherAnswerAsTheAnswer`: an older peer's `not found` text sends the turn on to b. A peer that refuses the pinned account for another reason (`answers only the control plane`) has its 503 relayed after one ask, with b never asked and no hold.
+- `TestAPinnedTurnWaitsForAStoppedPeerAndIsServedOnceItIsWoken`: b sits behind a silent edge with a wake command (§119). The pinned turn is held once, the command runs once with exit 0, and b serves the turn on `acct-b`, seen once. No POST reached the edge. Measured: 1.55 s from send to answer, with a script that sleeps 1 s and a 300 ms check.
+- `TestAPinThatMayNotTravelIsNotForwarded`: with `X-Subrouter-No-Retry`, or forwarded by another daemon, the pin gets today's 503 and no peer is asked.
+
+On the tree before §121 the new tests do not build (`pinNotHeldReason`, `newWakeBoxServing`). Each part was broken in turn, and each break went red as predicted:
+
+- No pinned forwarding: `got 503 "requested account \"acct-b\" not found"`.
+- The pin not put back on the forward: `got 200 {"id":"msg_acct-a"}`, so peer a served its own account.
+- A not-held answer taken as the answer: the same 503.
+- No hold when the peers cannot be reached: answered in 308 ms with the 503.
+- An older peer read only by its reason header: the 503, with the older peer asked once.
+- A pinned decline handled as an unpinned decline: the local 503 in place of the peer's own answer.
+- A no-retry pin forwarded: `got 200` with the peer asked once.
+- A peer's refusal of the pin held as an upstream failure: the refusing peer asked 570 times and the turn held.
+
+A test fixture fix came out of this: a peer built from a hold rig counts each handler run on a buffered channel, and the third break asked a peer hundreds of times, so the test blocked in cleanup. `newPinPeer` drains that channel until the rig closes.
+
+Changed tests: `TestPeerOutageHoldLeavesUnheldTurnsAlone` (§58) no longer lists a turn pinned to an account the daemon does not have. Its one peer cannot be reached and may hold that account, so §121 holds the turn, and `TestAPinnedTurnWaitsForAStoppedPeerAndIsServedOnceItIsWoken` covers it. The whole `./internal/proxy` package otherwise passed through `sr-local-ci`: 2,461 of 2,463 top-level tests, one skipped, and that case red before it was changed.
+
+- Knobs: none.
+- Log: `remote pool does not hold the pinned account` (Info, with `remote` and `account`). A held pinned turn's hold lines name `peers_unreachable:account_not_found`.
+- Code: `internal/proxy/pinned_peer.go`, `internal/proxy/proxy.go` (the handler's pin stage and its hold; selection's typed error), `internal/proxy/remote_pool.go` (`forwardToPeer`: the pin on the forward, not-held, relaying a pinned decline; `serveOnePeerAttempt`: a peer's refusal of a pin is not held), `internal/proxy/pool_exhausted.go` (`account_not_found`)
+- Tests: as above; `internal/proxy/peer_wake_test.go` gains `newWakeBoxServing`
+- Related: §31 (a target is not a pin), §58 (the hold), §89 and §28 (a local pin's own answers, unchanged), §119 (the wake)

@@ -464,6 +464,8 @@ The laptop finds its peers in its peers file. A peer link reads the box's `usage
 
 A box that stops itself when idle can be given a wake command: `--wake-command '<absolute path> <args>'` on `sr peer add`. When the box does not answer, the daemon runs the command, with no shell, at most once at a time and not again within a minute of the last run's end, for up to 5 minutes. Turns that found the box stopped are held and served once it answers. A peer with a wake command that has been quiet for 10 seconds must answer `/_subrouter/health` before a turn goes to it. The command lives in `peers-wake.json` beside the peers file, which older builds do not read. The log shows `peer wake started` and `peer wake ended` with the exit and the duration (§119).
 
+A client pinned to an account (`X-Subrouter-Account`) that this daemon does not have is sent to the peers, each in turn, until one holds it. A pin to a local account never leaves the laptop. When the peer that holds it is stopped, the pinned turn is held and woken like any other (§121).
+
 The settings:
 
 - The peers file lists every peer: `SUBROUTER_REMOTE_POOLS_FILE`, or, with that unset, `peers.json` in the daemon's state folder when it exists. Each entry has `name`, `url`, and `token`, plus `fingerprint` for an `https` URL and an optional `allow` string. `allow` is a comma-separated list of the CIDRs or IPs of the local callers that may spend the peer's accounts. With no `allow`, or with `*`, every caller can spend them. A file that does not parse, is readable by others, or holds an invalid entry arms no peer at all.

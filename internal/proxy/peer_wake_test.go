@@ -50,19 +50,29 @@ const (
 
 func newWakeBox(t *testing.T, stopped string) *wakeBox {
 	t.Helper()
+	box := newContractBox(t, eligibleBoxAccount("acct-a"))
+	w := newWakeBoxServing(t, stopped, http.HandlerFunc(box.serve))
+	w.box = box
+	return w
+}
+
+// newWakeBoxServing is newWakeBox in front of another daemon: daemon answers
+// everything but the health check.
+func newWakeBoxServing(t *testing.T, stopped string, daemonHandler http.Handler) *wakeBox {
+	t.Helper()
 	dir, err := os.MkdirTemp("", "wake")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	w := &wakeBox{box: newContractBox(t, eligibleBoxAccount("acct-a")), flag: filepath.Join(dir, "up"), dir: dir, stopped: stopped}
+	w := &wakeBox{flag: filepath.Join(dir, "up"), dir: dir, stopped: stopped}
 	daemon := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/_subrouter/health" {
 			w.health.Add(1)
 			_, _ = io.WriteString(rw, `{"ok":true}`)
 			return
 		}
-		w.box.serve(rw, r)
+		daemonHandler.ServeHTTP(rw, r)
 	}))
 	t.Cleanup(daemon.Close)
 	target := daemon.URL
