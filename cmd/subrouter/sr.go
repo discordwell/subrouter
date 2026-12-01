@@ -80,7 +80,8 @@ Usage:
                         When exactly one server holds that name, it MOVES there
   sr claude move <name> [<server>]
                         MOVE a Claude profile to a server: upload, confirm the
-                        server can use it, then remove the local copy
+                        server can use it, then remove the local copy;
+                        --cancel [--force] keeps one whose move did not finish
   sr claude rename <old> <new>
                         Re-label a local Claude profile
   sr claude remove <name> --server <server>
@@ -221,6 +222,11 @@ Running agents:
   sr server install <name>
   sr server login <name> [--device-auth]
   sr server sync <name> [--device-auth] [--yes]
+
+  sr peer add <name> --url <url> --token-file <path|-> [--fingerprint <sha256>] [--wake-command <cmd>]
+                        Spend another daemon's pool from this one; the running daemon picks it up
+  sr peer remove <name>
+  sr peer list
 
   sr tenant create <name> [--server <name>]
   sr tenant list [--server <name>]
@@ -725,6 +731,8 @@ func (r srRunner) run(ctx context.Context, args []string) error {
 		return r.remote(ctx, args[1:])
 	case "tenant", "tenants":
 		return r.tenant(ctx, args[1:])
+	case "peer", "peers":
+		return r.peer(args[1:])
 	case "help", "-h", "--help":
 		fmt.Fprint(r.out, r.helpText())
 		return nil
@@ -806,8 +814,9 @@ func shouldRouteSRCommand(command string) bool {
 	switch command {
 	case "server", "servers", "remote", "remotes", "tenant", "tenants", "codex", "claude", "claude-aws", "claude-direct", "spend", "cost", "gemini", "az", "azure", "oai", "openai", "recover", "help", "-h", "--help":
 		return false
-	// Setup, cleanup and doctor act on this machine, never the remote server.
-	case "setup", "cleanup", "daemon", "doctor", "login", "logout", "team", "account", "accounts", "storage":
+	// Setup, cleanup and doctor act on this machine, never the remote server,
+	// and so does peer, which edits this daemon's peers file.
+	case "setup", "cleanup", "daemon", "doctor", "login", "logout", "team", "account", "accounts", "storage", "peer", "peers":
 		return false
 	// Upstream's session and error views read this machine's session ledger
 	// and choose their own server. Routed, a Legacy machine handed them to

@@ -56,8 +56,8 @@ func remotePoolMachine(t *testing.T, withKey, withPeer bool) {
 	t.Setenv(remotePeersFileEnv, "")
 
 	daemon := httptest.NewServer(proxy.Server{
-		RemotePool:  remotePoolFromEnv(),
-		RemotePeers: remotePeersFromEnv(io.Discard),
+		RemotePool:  remotePoolFromEnv(t.TempDir()),
+		RemotePeers: remotePeersFromEnv(io.Discard, t.TempDir()),
 	}.Handler())
 	t.Cleanup(daemon.Close)
 	t.Setenv("SUBROUTER_LOCAL_BASE_URL", daemon.URL+"/v1")

@@ -168,7 +168,10 @@ type Server struct {
 	// RemotePeers is every configured peer, in configuration order (PATCHES
 	// §31, D0); when set it supersedes RemotePool. Read both only through
 	// s.peers() (remote_pool_peers.go).
-	RemotePeers       []*RemotePool
+	RemotePeers []*RemotePool
+	// PeerSet is the peers file, re-read while serving (PATCHES §125); while
+	// the file exists its set supersedes both fields above.
+	PeerSet           *PeerSet
 	sessionLeases     *sessionLeaseStore
 	cutoverChallenges *cutoverChallengeRegistry
 	// quotaResetGate serializes automatic rate-limit-reset redemptions across
@@ -2739,6 +2742,36 @@ func (r *AccountRef) storedClaudeCredential(ctx context.Context, account account
 	return stored, true
 }
 
+// claudeRefusalStoreRead bounds adoptReplacedClaudeCredential's read, which
+// runs on the response path with no request clock of its own.
+const claudeRefusalStoreRead = 5 * time.Second
+
+// adoptReplacedClaudeCredential reads the store of a Claude profile whose
+// in-memory credential the provider just refused. A different credential
+// there, not itself known dead, is one another process wrote since: most
+// often Claude Code on the same profile rotating the chain, which ends the old
+// access token at once. It replaces the refused one in memory, so the refusal
+// marks nothing still served and the next turn goes out on the new token with
+// no refresh of its own (PATCHES §129). Marked instead, the account sat out
+// the hour-long credential mark with a live login in its store. No provider
+// request is made.
+func (r *AccountRef) adoptReplacedClaudeCredential(refused accounts.Account) bool {
+	if r == nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), claudeRefusalStoreRead)
+	defer cancel()
+	stored, ok := r.storedClaudeCredential(ctx, refused)
+	if !ok {
+		return false
+	}
+	if _, dead := r.terminalCredFailure(stored); dead {
+		return false
+	}
+	r.replace(stored)
+	return true
+}
+
 func (r *AccountRef) Refresh(ctx context.Context, account accounts.Account) (accounts.Account, error) {
 	if r == nil || account.AuthMode != accounts.AuthModeOAuth {
 		return account, nil
@@ -4096,6 +4129,12 @@ func claudePoolModel(model string) string {
 			return family.feature
 		}
 	}
+	// Any other Claude model (Haiku, and a family Anthropic adds before this
+	// learns its name) is the other pool, ranked on what Anthropic admits it
+	// to rather than refused with the families' spent week (PATCHES §130).
+	if lower == "haiku" || strings.HasPrefix(lower, "claude-") {
+		return agentclaude.OtherFeature
+	}
 	return model
 }
 
@@ -4261,6 +4300,11 @@ func scoreUsableForNewSession(score selectacct.Score) bool {
 	return score.UsableForNewSession()
 }
 
+// claudeOtherFullReading is the most of an account-wide window the other pool
+// reads as used (PATCHES §130): a window read as spent leaves it 1%, enough to
+// rank last and not be refused.
+const claudeOtherFullReading = 99.0
+
 func scoreFromUsageWindows(provider accounts.Provider, accountID string, windows []accounts.UsageWindow) selectacct.Score {
 	// A cached reading's seconds to reset count from when it was read, and the
 	// score reads them against now: re-anchored first, a reading served from
@@ -4306,6 +4350,23 @@ func scoreFromUsageWindows(provider accounts.Provider, accountID string, windows
 					ResetAfterSeconds:  window.ResetAfterSeconds,
 					ResetAt:            window.ResetAt,
 					Feature:            feature,
+				})
+			}
+			if provider == accounts.ProviderClaude && !accounts.IsSpendWindow(window) {
+				// The other pool (PATCHES §130) draws on the same windows, but a
+				// reading of 100% does not refuse it: Anthropic admitted Haiku on
+				// a week the usage endpoint read as 100% (its own header said
+				// 0.99) while it answered Opus and Sonnet 429. So the other pool
+				// reads a full window as all but spent: last in the ranking,
+				// never refused for it. Anthropic's own rejection of an
+				// other-pool turn still marks it (claudeOtherPoolMarks).
+				limitWindows = append(limitWindows, selectacct.LimitWindow{
+					Name:               window.Name,
+					UsedPercent:        min(window.UsedPercent, claudeOtherFullReading),
+					LimitWindowSeconds: window.LimitWindowSeconds,
+					ResetAfterSeconds:  window.ResetAfterSeconds,
+					ResetAt:            window.ResetAt,
+					Feature:            agentclaude.OtherFeature,
 				})
 			}
 		}
@@ -4558,7 +4619,7 @@ func (s Server) routeTable() []serverRoute {
 		admin("/_subrouter/account-status", s.requireAdmin(s.handleAccountStatus)),
 		{
 			pattern:       "/_subrouter/usage-status",
-			handler:       s.requireAdmin(s.handleUsageStatus),
+			handler:       s.requireAdminOrPeerRead(s.handleUsageStatus),
 			public:        true,
 			publicHandler: s.requireProxyToken(s.handleUsageStatus, true),
 			publicAdmin:   true,
@@ -4610,9 +4671,9 @@ func (s Server) routeTable() []serverRoute {
 		// Routes merged from upstream after 1f9bf38 (2026-11 merge). All
 		// PRIVATE and none publicAdmin: the opt-in public admin surface is an
 		// allowlist the owner extends route by route (PATCHES §43.1).
-		// traffic is unauthenticated like stream-stats: request outcome
-		// counts, client versions and account hashes, no names (#428).
-		fn("/_subrouter/traffic", s.handleTraffic, false),
+		// traffic is request outcome counts, client versions and account
+		// hashes (#428), for an admin or this machine (PATCHES §120).
+		fn("/_subrouter/traffic", s.requireTrafficReader(s.handleTraffic), false),
 		fn("/_subrouter/claude-key-credit", s.requireAdmin(s.handleClaudeKeyCredit), false),
 		fn("/_subrouter/codex-capacity", s.requireAdmin(s.handleCodexCapacity), false),
 		// Transcript analytics stay with the transcripts: private only
@@ -5089,6 +5150,9 @@ func (s Server) handleAccounts(w http.ResponseWriter, r *http.Request) {
 		Label    string            `json:"label,omitempty"`
 		Email    string            `json:"email,omitempty"`
 		Source   string            `json:"source"`
+		// MovingTo is set on a Claude profile a move marked and has not yet
+		// removed: held here, served and refreshed nowhere here (§123).
+		MovingTo string `json:"moving_to,omitempty"`
 	}
 	availableAccounts := s.accountListContext(r.Context())
 	out := make([]safeAccount, 0, len(availableAccounts))
@@ -5101,6 +5165,21 @@ func (s Server) handleAccounts(w http.ResponseWriter, r *http.Request) {
 			Email:    account.Email,
 			Source:   account.Source,
 		})
+	}
+	if s.AccountRef != nil {
+		for _, profile := range s.AccountRef.claudeStore.ListProfiles() {
+			if profile.MovingTo == "" {
+				continue
+			}
+			out = append(out, safeAccount{
+				ID:       profile.Name,
+				Provider: accounts.ProviderClaude,
+				AuthMode: accounts.AuthModeOAuth,
+				Label:    profile.Name,
+				Source:   s.AccountRef.claudeStore.ClaudeConfigDir(profile.Name),
+				MovingTo: profile.MovingTo,
+			})
+		}
 	}
 	writeJSON(w, out)
 }
@@ -7532,6 +7611,31 @@ func stripOutboundForwardingHeaders(headers http.Header) {
 	headers.Del("X-Real-IP")
 }
 
+// requireAdminOrPeerRead is requireAdmin for usage-status, which a named PEER
+// token may also GET on the private listener (PATCHES §128), as it may on the
+// public one (§43.1, requireProxyToken): it is what the peer's daemon ranks
+// this pool on, and what tells it which peer holds a pinned account (§127). A
+// daemon published through a relay has no public listener, so every caller
+// arrives on this one. Browser fetch metadata is checked first, as for any
+// admin read. The token is checked without proxyCaller, whose refusals log:
+// anything but a peer token falls through to requireAdmin untouched. The public
+// listener keeps its own gate (requireProxyToken).
+func (s Server) requireAdminOrPeerRead(next func(http.ResponseWriter, *http.Request)) http.HandlerFunc {
+	admin := s.requireAdmin(next)
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !s.publicSurface && r.Method == http.MethodGet && adminBrowserSignalsAllowed(r) {
+			if got := bearerToken(r.Header.Get("Authorization")); got != "" {
+				if named := s.namedToken(got); named.Verdict == accesstoken.VerdictValid && named.Token.Role == accesstoken.RolePeer {
+					s.logRosterRead(named.Token.Name, r)
+					next(w, r)
+					return
+				}
+			}
+		}
+		admin(w, r)
+	}
+}
+
 func (s Server) requireAdmin(next func(http.ResponseWriter, *http.Request)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		// No up-front rejection (upstream #374's first lines, which git
@@ -8828,6 +8932,17 @@ func (s Server) proxyHandler() http.Handler {
 			if err != nil && peerAllowed && s.serveAcrossPeers(w, r, requestProvider, requestPoolModel, sessionAgentType, sessionID, peerHoldMode, turn, crossPoolLocal{Cause: err.Error()}) {
 				return
 			}
+			// The client pinned an account this daemon does not have: the
+			// peers are asked for it, the pin on each forward (PATCHES §124).
+			pinOnPeers := pinNotAsked
+			if err != nil && forcedAccountID != "" && targetAccountID == "" && !noRetry && pinnedAccountNotFound(err) {
+				switch pinOnPeers = s.servePinAcrossPeers(w, r, sessionAgentType, sessionID, forcedAccountID, turn); pinOnPeers {
+				case pinServed:
+					return
+				case pinHeldNowhere:
+					err = pinnedAccountNotFoundError{accountID: forcedAccountID, peersAsked: true}
+				}
+			}
 			if err != nil {
 				if !noRetry && azureCodexConfigured && s.serveRecorded(w, r, sessionAgentType, sessionID, "azure-codex", func(w http.ResponseWriter, r *http.Request) bool {
 					return s.serveAzureCodex(w, r, azureCodexSessionKey, -1, "no_usable_account", true)
@@ -8863,7 +8978,8 @@ func (s Server) proxyHandler() http.Handler {
 						"provider", requestProvider,
 						"pool_model", requestPoolModel,
 						"reason", reason,
-						"error", err)
+						"error", err,
+						"considered", s.selectionVerdicts(r.Context(), requestProvider, requestPoolModel))
 				}
 				w.Header().Set(subrouterReasonHeader, reason)
 				// The caller pinned an account inside its owner's holdout. The
@@ -8886,11 +9002,18 @@ func (s Server) proxyHandler() http.Handler {
 				// is out, and the 503 goes out at once: like a client that
 				// left, it ends the chat's chain of held turns.
 				if peerAllowed && !sideChannel && heldByAHold(r) {
-					if r.Context().Err() == nil && s.peersUnreachable(r, turn) {
-						holdStranded(w, r, waitsForABox, sessionAgentType, sessionID, "", "", "peers_unreachable:"+reason, "no account can serve this turn and no peer could be reached")
+					if peers := s.peersUnreachable(r, turn); r.Context().Err() == nil && len(peers) > 0 {
+						holdForABox(w, r, sessionAgentType, sessionID, peers, "peers_unreachable:"+reason, "no account can serve this turn and no peer could be reached")
 						return
 					}
 					s.endHeldChain(holdMark{agent: sessionAgentType, session: sessionID, stranded: waitsForABox})
+				}
+				// A pinned account no reachable peer could be asked for waits
+				// the same way: the peer that holds it may be stopped, and is
+				// woken (PATCHES §122, §124).
+				if pinOnPeers == pinUnreached && !sideChannel && heldByAHold(r) && r.Context().Err() == nil {
+					holdForABox(w, r, sessionAgentType, sessionID, turn.unsentPeerNames(), "peers_unreachable:"+reason, "the pinned account is not on this daemon and no peer could be reached")
+					return
 				}
 				s.writeAccountSelectionUnavailable(w, r, err)
 				return
@@ -9388,11 +9511,14 @@ func (s Server) proxyHandler() http.Handler {
 			hideServingAccount(r, response.Header)
 			if requestProvider == accounts.ProviderClaude && s.AccountRef != nil && responseAccount.ID != "" &&
 				response.StatusCode >= 200 && response.StatusCode < 300 &&
-				!claudeResponseRejected(response.Header) {
+				!claudeResponseRejected(response.Header) && requestPoolModel != agentclaude.OtherFeature {
 				// Learn usable model quota from an ordinary response. No
 				// additional upstream request is made at this boundary (#544).
 				// Only a pool account's answer: a fallback stage's headers
-				// describe no account here.
+				// describe no account here. Not an other-pool answer (PATCHES
+				// §130): Anthropic admits that pool where it refuses the
+				// families, so its account-wide reading (Haiku's 0.99 on a
+				// week read as 100%) would let an Opus turn through to a 429.
 				observed, ok, generation, orderAt := s.AccountRef.observeClaudeQuotaHeaders(responseAccount, response.Header, requestStarted)
 				if ok {
 					s.mergeClaudeResponseQuotaScore(responseAccount, observed, generation, responseAccount.CredentialIdentity(), orderAt)
@@ -11451,6 +11577,14 @@ func (s Server) markAccountExhaustedFromResponseForAccount(account accounts.Acco
 		s.SchedulerRef.MarkExhaustedUntil(
 			schedulerAccountProvider(account.Provider), account.ID, "", accountResetAt,
 		)
+		// An account-wide mark does not hold the other pool, which Anthropic
+		// admits where it refuses the families (PATCHES §130). Its own
+		// rejection holds it, as long as the account's.
+		if claudePoolModel(poolKey) == agentclaude.OtherFeature && !poolResetAt.After(accountResetAt) {
+			s.SchedulerRef.MarkExhaustedUntil(
+				schedulerAccountProvider(account.Provider), account.ID, poolKey, accountResetAt,
+			)
+		}
 		if poolKey != "" && poolResetAt.After(accountResetAt) {
 			s.SchedulerRef.MarkExhaustedUntil(
 				schedulerAccountProvider(account.Provider), account.ID, poolKey, poolResetAt,
@@ -11510,6 +11644,7 @@ func (s Server) markAccountExhaustedCredentialForAccount(account accounts.Accoun
 	}
 	loaded, generation, credentialRevision := s.AccountRef.CredentialSnapshot()
 	current := false
+	var refused accounts.Account
 	for _, candidate := range loaded {
 		if !sameCredentialProvider(candidate.Provider, account.Provider) || candidate.ID != account.ID {
 			continue
@@ -11522,11 +11657,14 @@ func (s Server) markAccountExhaustedCredentialForAccount(account accounts.Accoun
 			forgetClaudeKeychainAnswer(candidate.Source)
 		}
 		if candidate.CredentialIdentity() == account.CredentialIdentity() {
-			current = true
+			current, refused = true, candidate
 			break
 		}
 	}
 	if !current {
+		return
+	}
+	if refused.Provider == accounts.ProviderClaude && s.AccountRef.adoptReplacedClaudeCredential(refused) {
 		return
 	}
 	s.SchedulerRef.MarkCredentialExhaustedForSnapshot(
@@ -12817,7 +12955,7 @@ func (s Server) accountForSessionProviderWithOptions(provider accounts.Provider,
 	if forcedAccountID != "" {
 		account, ok := findAccount(availableAccounts, forcedAccountID)
 		if !ok {
-			return accounts.Account{}, sessionID, userEmail, routingCapacity{}, fmt.Errorf("requested account %q not found", forcedAccountID)
+			return accounts.Account{}, sessionID, userEmail, routingCapacity{}, pinnedAccountNotFoundError{accountID: forcedAccountID}
 		}
 		if provider == accounts.ProviderCodex && codexOAuthRequiredPath(r.URL.Path) && account.AuthMode != accounts.AuthModeOAuth {
 			return accounts.Account{}, sessionID, userEmail, routingCapacity{}, fmt.Errorf("requested account %q cannot be used for ChatGPT backend paths", forcedAccountID)

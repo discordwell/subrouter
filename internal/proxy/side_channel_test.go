@@ -70,6 +70,9 @@ func newSidePeer(t *testing.T, status int) (*RemotePool, *sidePeer) {
 	t.Helper()
 	peer := &sidePeer{status: status}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if answeredHealth(w, r) {
+			return
+		}
 		if r.URL.Path == remotePoolUsagePath {
 			_, _ = io.WriteString(w, measuredPeer)
 			return

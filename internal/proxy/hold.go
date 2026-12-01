@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"maps"
 	"math/rand/v2"
 	"net"
 	"net/http"
@@ -147,6 +148,109 @@ type HoldPolicy struct {
 	// (Server.unlinkStranded) when the session store could not save it. A
 	// restart starts it over.
 	waiting map[string]session.Waiting
+
+	// peerBack is closed, and replaced, when a peer answers again: its wake
+	// command exited 0, or it answered a health check (PATCHES §126).
+	// peerAnswers counts each peer's answers, so a hold waiting for some peers
+	// retries then rather than at its next backoff, and a hold waiting for
+	// others does not (PATCHES §133).
+	peerMu      sync.Mutex
+	peerBack    chan struct{}
+	peerAnswers map[string]uint64
+}
+
+// peerAnswerMark is what a held attempt reads before it runs: the signal, and
+// how many times each peer had answered again.
+type peerAnswerMark struct {
+	back    <-chan struct{}
+	answers map[string]uint64
+}
+
+// peerAnswerMark is the signal and the peers' answer counts now.
+func (p *HoldPolicy) peerAnswerMark() peerAnswerMark {
+	if p == nil {
+		return peerAnswerMark{}
+	}
+	p.peerMu.Lock()
+	defer p.peerMu.Unlock()
+	return p.peerAnswerMarkLocked()
+}
+
+func (p *HoldPolicy) peerAnswerMarkLocked() peerAnswerMark {
+	if p.peerBack == nil {
+		p.peerBack = make(chan struct{})
+	}
+	return peerAnswerMark{back: p.peerBack, answers: maps.Clone(p.peerAnswers)}
+}
+
+// peerAnswered wakes the holds waiting for peer (PATCHES §126, §133).
+func (p *HoldPolicy) peerAnswered(peer string) {
+	if p == nil {
+		return
+	}
+	p.peerMu.Lock()
+	defer p.peerMu.Unlock()
+	if p.peerAnswers == nil {
+		p.peerAnswers = map[string]uint64{}
+	}
+	p.peerAnswers[peer]++
+	if p.peerBack != nil {
+		close(p.peerBack)
+		p.peerBack = nil
+	}
+}
+
+// answeredSince reports whether one of peers answered again after mark was
+// taken; when none did, it returns a new mark to wait on.
+func (p *HoldPolicy) answeredSince(mark peerAnswerMark, peers []string) (bool, peerAnswerMark) {
+	p.peerMu.Lock()
+	defer p.peerMu.Unlock()
+	for _, peer := range peers {
+		if p.peerAnswers[peer] > mark.answers[peer] {
+			return true, mark
+		}
+	}
+	return false, p.peerAnswerMarkLocked()
+}
+
+// awaitedPeers is the peers whose answering again can serve a held attempt
+// (PATCHES §126, §133): the box a chat's cache is on, or the boxes a turn no
+// account here can serve could not reach. Every other hold awaits none.
+func (m holdMark) awaitedPeers() []string {
+	switch {
+	case m.peer != "":
+		return []string{m.peer}
+	case m.stranded == waitsForABox:
+		return m.peers
+	}
+	return nil
+}
+
+// sleepUntilRetry waits d, or less when one of peers answers again after mark
+// was taken, and reports false when ctx ended.
+func (p *HoldPolicy) sleepUntilRetry(ctx context.Context, d time.Duration, mark peerAnswerMark, peers []string) bool {
+	if d <= 0 {
+		return true
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	for {
+		var early <-chan struct{}
+		if len(peers) > 0 {
+			early = mark.back
+		}
+		select {
+		case <-timer.C:
+			return true
+		case <-early:
+			var answered bool
+			if answered, mark = p.answeredSince(mark, peers); answered {
+				return true
+			}
+		case <-ctx.Done():
+			return false
+		}
+	}
 }
 
 // strandedHome is the box and account a stranded chat's cache is on.
@@ -448,6 +552,15 @@ func (p *HoldPolicy) forget(sessionKey string) {
 	delete(p.waiting, sessionKey)
 }
 
+// holdForABox marks the attempt as a turn no account here can serve and no
+// box could take (waitsForABox), waiting for peers, the boxes it could not
+// reach, and answers it 502 (PATCHES §67, §133).
+func holdForABox(w http.ResponseWriter, r *http.Request, agentType, sessionID string, peers []string, reason, message string) {
+	noteHoldable(r.Context(), holdMark{status: http.StatusBadGateway, reason: reason,
+		agent: agentType, session: sessionID, stranded: waitsForABox, peers: peers})
+	http.Error(w, message, http.StatusBadGateway)
+}
+
 // holdStranded marks the attempt as a stranded chat's (PATCHES §67) and
 // answers it 502: the hold runs it again, and a client the hold does not
 // carry retries it. peer is the box the account is on, "" for a local one.
@@ -494,6 +607,9 @@ type holdMark struct {
 	account string
 	// stranded: a chat's wait whose chain of holds gives up, or notStranded.
 	stranded strandedWait
+	// peers is the boxes a turn held for want of one (waitsForABox) could
+	// not reach, which it waits for (PATCHES §133).
+	peers []string
 }
 
 // holdAttempt rides one attempt's request context. The handler's failure
@@ -881,6 +997,9 @@ func (s Server) holdOnTransientFailure(next http.Handler) http.Handler {
 		// before it runs it (below).
 		endAdmission := func() {}
 		for attemptNo := 1; ; attemptNo++ {
+			// Taken before the attempt, so a peer answering while it runs
+			// still ends the wait after it (PATCHES §126).
+			peerBack := policy.peerAnswerMark()
 			attempt := &holdAttempt{mayRun: mayRun, retry: attemptNo > 1}
 			hw := newHoldWriter(w, r.Context(), attempt)
 			aborted := runHoldAttempt(next, hw, holdAttemptRequest(r, body, hasBody, attempt), endAdmission)
@@ -950,8 +1069,10 @@ func (s Server) holdOnTransientFailure(next http.Handler) http.Handler {
 					wait = remaining
 				}
 				var admitted bool
+				// A wait for peers ends when one of them answers again; every
+				// other wait keeps its backoff (PATCHES §126, §133).
 				switch {
-				case !sleepForRetry(r.Context(), wait):
+				case !policy.sleepUntilRetry(r.Context(), wait, peerBack, last.awaitedPeers()):
 					giveUp = "client_canceled"
 				case s.noteAttemptAndGaveUp(last, policy.clock()):
 					// Read after the sleep, not from giveUpAt: a turn of the

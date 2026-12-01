@@ -73,7 +73,7 @@ func (f *boxSetFixture) writeToken(t *testing.T, name, token string, mode os.Fil
 	replaceFile(t, f.tokenPath(name), []byte(token+"\n"), mode)
 }
 
-// writeHolds writes a peer-holds file as the daemon's PersistHoldsAt names
+// writeHolds writes a peer-holds file as the daemon's PeerSet names
 // it: peer-holds.json for the first peer, peer-holds-<name>.json for others.
 func (f *boxSetFixture) writeHolds(t *testing.T, file string, holds map[string]map[string]any) {
 	t.Helper()

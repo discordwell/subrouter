@@ -24,8 +24,11 @@ package main
 // admin/proxy token split is untouched.
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -181,11 +184,11 @@ func resolveRemoteGateAt(path string, warn io.Writer) remoteGateVerdict {
 // Required for an https:// peer -- without it the dialers fall back to CA
 // validation, which refuses a self-signed box. Ignored for a plain-http tailnet
 // peer, which is what exists today.
-func remotePoolFromEnv() *proxy.RemotePool {
+func remotePoolFromEnv(stateDir string) *proxy.RemotePool {
 	if !remoteUnlocked() {
 		return nil
 	}
-	if remotePeersFilePath() != "" {
+	if daemonPeersFile(stateDir) != "" {
 		// The peers file IS the peer set (PATCHES §31, D0): the single-peer
 		// variables are ignored, never merged, so the daemon routes to exactly
 		// the peers the operator wrote down.
@@ -224,39 +227,92 @@ func remotePeersFilePath() string {
 	return strings.TrimSpace(os.Getenv(remotePeersFileEnv))
 }
 
-// remotePeersFromEnv builds the peer set from SUBROUTER_REMOTE_POOLS_FILE, or
-// returns nil when this machine holds no key or the variable is unset (the
-// single-peer variables then apply, unchanged: remotePoolFromEnv).
+// peersFileDefaultName is the peers file in serve's state folder, which serve
+// reads when SUBROUTER_REMOTE_POOLS_FILE is unset and `sr peer` writes
+// (PATCHES §121).
+const peersFileDefaultName = "peers.json"
+
+// daemonPeersFile is the peers file serve reads: SUBROUTER_REMOTE_POOLS_FILE
+// when set, else daemonPeersFileIn(stateDir).
+func daemonPeersFile(stateDir string) string {
+	if path := remotePeersFilePath(); path != "" {
+		return path
+	}
+	return daemonPeersFileIn(stateDir)
+}
+
+// daemonPeersFileIn is peers.json in stateDir when it exists, else "": with
+// neither the variable nor the file, serve arms what it armed before.
+func daemonPeersFileIn(stateDir string) string {
+	path := filepath.Join(stateDir, peersFileDefaultName)
+	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
+		return ""
+	}
+	return path
+}
+
+// remotePeerSet is the peer set serve keeps from its peers file (PATCHES §31,
+// D0), re-read while it serves (PATCHES §125): SUBROUTER_REMOTE_POOLS_FILE
+// when set, else peers.json in stateDir, watched even before it exists so the
+// first `sr peer add` arms a peer on the running daemon. Each peer named in
+// the wake file beside it gets its wake command (PATCHES §122). nil when this
+// machine holds no key.
 //
 // Behind the same remote.key gate as the single peer: a file on disk must not
-// arm what an environment variable cannot. Fails CLOSED -- a file that does not
-// parse, is readable by others, or has any invalid entry yields NO peers, and
-// the single-peer variables are not consulted as a fallback, because the
-// operator asked for the file. Every message names variables, indexes, peer
-// names and fields; never a URL's credentials, a token or a fingerprint.
-func remotePeersFromEnv(warn io.Writer) []*proxy.RemotePool {
+// arm what an environment variable cannot. While the file exists it IS the
+// peer set, and the single-peer variables are ignored, never merged. It fails
+// CLOSED at the start -- a file that does not parse, is readable by others, or
+// has any invalid entry yields NO peers, and the single-peer variables are not
+// consulted as a fallback, because the operator asked for the file -- and a
+// later bad read keeps the last good set. Every message names variables,
+// indexes, peer names and fields; never a URL's credentials, a token or a
+// fingerprint. holdsPath is peer-holds.json ("" persists nothing), and
+// singlePeer is the static peer serve built from the single-peer variables,
+// which keeps that file.
+func remotePeerSet(warn io.Writer, stateDir string, generation context.Context, holdsPath string, singlePeer *proxy.RemotePool) *proxy.PeerSet {
 	if !remoteUnlocked() {
 		return nil
 	}
-	path := remotePeersFilePath()
+	path, source, present := remotePeersFilePath(), remotePeersFileEnv, "is set"
 	if path == "" {
-		return nil
+		path = filepath.Join(stateDir, peersFileDefaultName)
+		source, present = path, "exists"
 	}
-	var ignored []string
-	for _, name := range singlePeerEnv {
-		if strings.TrimSpace(os.Getenv(name)) != "" {
-			ignored = append(ignored, name)
+	if daemonPeersFile(stateDir) != "" {
+		var ignored []string
+		for _, name := range singlePeerEnv {
+			if strings.TrimSpace(os.Getenv(name)) != "" {
+				ignored = append(ignored, name)
+			}
+		}
+		if len(ignored) > 0 {
+			fmt.Fprintf(warn, "subrouter: %s %s; ignoring %s\n", source, present, strings.Join(ignored, ", "))
 		}
 	}
-	if len(ignored) > 0 {
-		fmt.Fprintf(warn, "subrouter: %s is set; ignoring %s\n", remotePeersFileEnv, strings.Join(ignored, ", "))
-	}
-	peers, err := proxy.LoadRemotePeersFile(path)
-	if err != nil {
-		fmt.Fprintf(warn, "subrouter: %s: %v; no remote peers are configured\n", remotePeersFileEnv, err)
+	return proxy.NewPeerSet(proxy.PeerSetConfig{
+		Path: path, Source: source,
+		Tailnet: os.Getenv(peerTailnetEnv),
+		OnTailnetError: func(err error) {
+			slog.Warn(peerTailnetEnv+" ignored; every peer dials its URL", "error", err)
+		},
+		HoldsPath: holdsPath, HoldsPathTaken: singlePeer != nil,
+		Generation: generation, Startup: warn, Logger: slog.Default(),
+	})
+}
+
+// remotePeersFromEnv is the peer set a daemon started now arms from its peers
+// file (remotePeerSet), or nil when this machine holds no key or there is no
+// peers file (the single-peer variables then apply, unchanged:
+// remotePoolFromEnv).
+func remotePeersFromEnv(warn io.Writer, stateDir string) []*proxy.RemotePool {
+	set := remotePeerSet(warn, stateDir, context.Background(), "", nil)
+	if set == nil {
 		return nil
 	}
-	dialPeersOverTailnet(peers)
+	peers, present := set.Peers()
+	if !present {
+		return nil
+	}
 	return peers
 }
 
@@ -267,6 +323,8 @@ var remoteCommands = []string{
 	// our self-hosted box
 	"server", "servers",
 	"remote", "remotes",
+	// the peer links this daemon spends other pools through (PATCHES §121)
+	"peer", "peers",
 	"tenant", "tenants",
 	// the cmux hosted vault
 	"login", "logout",

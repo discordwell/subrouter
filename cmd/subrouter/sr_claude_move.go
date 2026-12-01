@@ -160,6 +160,54 @@ func (r srRunner) moveClaudeProfile(ctx context.Context, name, serverName string
 	return r.moveClaudeProfileTo(ctx, name, server)
 }
 
+// cancelClaudeMove is `sr claude move <name> --cancel [--force]`: it takes a
+// move's mark off a profile, so it serves and refreshes here again (§123).
+// That is safe only while the server it was moving to holds no copy, so the
+// server is read first and the mark stays when it lists the account or cannot
+// be read. --force skips the read, for a server that is gone for good: if it
+// refreshed the chain before it went, the copy here is spent.
+func (r srRunner) cancelClaudeMove(ctx context.Context, name string, force bool) error {
+	store := agentclaude.DefaultStore()
+	profile, ok := store.FindProfile(name)
+	if !ok {
+		return fmt.Errorf("no local Claude profile named %q", name)
+	}
+	if profile.MovingTo == "" {
+		fmt.Fprintf(r.out, "%s is not moving; nothing to cancel.\n", name)
+		return nil
+	}
+	program := r.programOrSubrouter()
+	forceHint := fmt.Sprintf("if %s is gone for good, `%s claude move %s --cancel --force` keeps the copy here, which is spent if %s refreshed it", profile.MovingTo, program, name, profile.MovingTo)
+	if !force {
+		server, err := r.resolveServer(profile.MovingTo)
+		if err != nil {
+			return fmt.Errorf("%s is moving to %s, which cannot be found (%v); %s", name, profile.MovingTo, err, forceHint)
+		}
+		r.credentialUploadPublicOnly = unpinnedPlaintextServer(server)
+		listed, err := r.serverListsClaudeAccount(ctx, server, name)
+		if err != nil {
+			return fmt.Errorf("could not read %s's accounts (%v), so %s stays marked as moving there; %s", server.Name, err, name, forceHint)
+		}
+		if listed {
+			return fmt.Errorf("%s holds %s, so the move is not cancelled: finish it with `%s claude move %s %s`, or remove the copy there first with `%s claude remove %s --server %s`",
+				server.Name, name, program, name, server.Name, program, name, server.Name)
+		}
+	}
+	err := proxy.WithAccountDiskMutationPublication(ctx, store.Dir, func(publish func() error) error {
+		return store.HoldProfileRefresh(ctx, name, func() error {
+			if err := publish(); err != nil {
+				return err
+			}
+			return store.ClearProfileMoving(name)
+		})
+	})
+	if err != nil {
+		return fmt.Errorf("cancel the move of %s: %w", name, err)
+	}
+	fmt.Fprintf(r.out, "%s is no longer moving to %s; it serves here again.\n", name, profile.MovingTo)
+	return nil
+}
+
 // settleClaudeOAuthAdd is claudeRunner.settleOAuthAdd. A server whose account
 // died says `re-auth on that server with: sr claude addr <name>`, and run here
 // that login lands here. So when exactly one configured server already holds a
@@ -279,45 +327,171 @@ func (r srRunner) claudeServersHolding(ctx context.Context, name string) (holder
 //
 // This was `sr shove` (and before that `sr export`, which never dispatched).
 // The 2026-09 grammar pass re-homed it provider-first.
+//
+// A move cut short anywhere -- killed, its connection lost, the server gone
+// mid-upload -- must not leave two holders that both refresh (§123). So before
+// anything is sent the profile is marked as moving to the server, in a
+// transaction of its own that publishes at once: from then on this machine
+// neither serves nor refreshes it, and the server is the only place the chain
+// can rotate. Every failure below leaves the mark, and running the move again
+// finishes it (moveHeldClaudeProfile).
 func (r srRunner) moveClaudeProfileTo(ctx context.Context, name string, server srServerConfig) error {
 	store := agentclaude.DefaultStore()
-	if _, ok := store.FindProfile(name); !ok {
+	profile, ok := store.FindProfile(name)
+	if !ok {
 		return fmt.Errorf("no local Claude profile named %q", name)
+	}
+	program := r.programOrSubrouter()
+	if profile.MovingTo != "" && profile.MovingTo != server.Name {
+		return fmt.Errorf("%s is already moving to %s (since %s); finish that move first: %s claude move %s %s",
+			name, profile.MovingTo, profile.MovingSince, program, name, profile.MovingTo)
 	}
 	// An unpinned plaintext entry hears the whole move over its public admin
 	// path only, the check below that decides the local copy's fate included
 	// (PATCHES §51). r is this call's copy.
 	r.credentialUploadPublicOnly = unpinnedPlaintextServer(server)
-	held := false
+	resuming := profile.MovingTo != ""
+	if !resuming {
+		// What can refuse the move without a credential leaving runs before
+		// the mark, so a refusal leaves the profile as it was.
+		if _, publicOK, publicErr := publicAdminFor(server); r.credentialUploadPublicOnly && !publicOK {
+			return fmt.Errorf("move %s -- local copy KEPT: %w", name, r.refusedUnpinnedUpload(server, publicErr))
+		}
+		if err := r.ensureServerAccountImportAvailable(ctx, server); err != nil {
+			return fmt.Errorf("move %s: nothing was uploaded -- local copy KEPT and untouched: %w", name, err)
+		}
+		marked := false
+		err := proxy.WithAccountDiskMutationPublication(ctx, store.Dir, func(publish func() error) error {
+			return store.HoldProfileRefresh(ctx, name, func() error {
+				if err := publish(); err != nil {
+					return err
+				}
+				if err := store.MarkProfileMoving(name, server.Name); err != nil {
+					return err
+				}
+				marked = true
+				return nil
+			})
+		})
+		if !marked {
+			return fmt.Errorf("move %s: nothing was uploaded and the local copy is untouched: %w", name, err)
+		}
+		if err != nil {
+			return fmt.Errorf("move %s: nothing was uploaded; it is marked as moving to %s, so run the move again: %w", name, server.Name, err)
+		}
+	}
 	err := proxy.WithAccountDiskMutationPublication(ctx, store.Dir, func(publish func() error) error {
 		return store.HoldProfileRefresh(ctx, name, func() error {
-			held = true
-			return r.moveHeldClaudeProfile(ctx, store, name, server, publish)
+			return r.moveHeldClaudeProfile(ctx, store, name, server, publish, resuming)
 		})
 	})
 	if errors.Is(err, agentclaude.ErrProfileCredentialReplaced) {
 		return r.dropReplacedServerCopy(ctx, name, server, err)
 	}
-	if err != nil && !held {
-		return fmt.Errorf("move %s: nothing was uploaded and the local copy is untouched: %w", name, err)
-	}
 	return err
 }
 
+// stillMarked is how every failure of a marked move ends: what to run, and
+// why the copy here cannot be used until then.
+func (r srRunner) stillMarked(name string, server srServerConfig) string {
+	return fmt.Sprintf("%s stays marked here as moving to %s, which alone refreshes it; run the move again to finish: %s claude move %s %s",
+		name, server.Name, r.programOrSubrouter(), name, server.Name)
+}
+
 // moveHeldClaudeProfile is the move itself, run while the account transaction
-// and the profile's refresh lock are held.
-func (r srRunner) moveHeldClaudeProfile(ctx context.Context, store agentclaude.Store, name string, server srServerConfig, publish func() error) error {
+// and the profile's refresh lock are held, on a profile marked as moving to
+// server.
+//
+// resuming is a profile an earlier move marked and did not finish. The server
+// may already hold the chain and may have refreshed it since, which spends the
+// copy here, so that copy is sent again only when the server lists no Claude
+// account of the name at all. Listed and usable, the move finishes by removing
+// the copy here. Listed and not usable, it stops and keeps both: the copy here
+// cannot refresh, so nothing races.
+func (r srRunner) moveHeldClaudeProfile(ctx context.Context, store agentclaude.Store, name string, server srServerConfig, publish func() error, resuming bool) error {
+	if resuming {
+		listed, err := r.serverListsClaudeAccount(ctx, server, name)
+		if err != nil {
+			return fmt.Errorf("could not read %s's accounts: %w; %s", server.Name, err, r.stillMarked(name, server))
+		}
+		if listed {
+			if err := r.verifyServerHoldsAccount(ctx, server, name); err != nil {
+				return fmt.Errorf("%s holds %s but cannot vouch for it: %w; %s", server.Name, name, err, r.stillMarked(name, server))
+			}
+			credential, err := store.ReadCredential(ctx, store.ClaudeConfigDir(name))
+			if err != nil || credential == nil {
+				return fmt.Errorf("read %s's copy here before removing it: %v; %s", name, err, r.stillMarked(name, server))
+			}
+			fmt.Fprintf(r.out, "%s already holds %q from an earlier move that did not finish.\n", server.Name, name)
+			return r.removeMovedProfile(ctx, store, name, server, *credential, publish)
+		}
+	}
 	// The RESOLVED server, not a second resolution inside the uploader. When the
 	// upload re-resolved its own default, `--server box2` sent the credential to
 	// box1 and then verified box2.
 	uploaded, err := r.pushClaudeProfileTo(ctx, name, server, claudeUploadForMove)
 	if err != nil {
-		return fmt.Errorf("upload %s to %s (local copy KEPT): %w", name, server.Name, err)
+		return r.failedMarkedMove(ctx, store, name, server, publish, fmt.Sprintf("upload %s to %s failed", name, server.Name), err)
 	}
 	if err := r.verifyServerHoldsAccount(ctx, server, name); err != nil {
-		return fmt.Errorf("%s was uploaded but %s cannot use it -- local copy KEPT: %w",
-			name, server.Name, err)
+		return r.failedMarkedMove(ctx, store, name, server, publish,
+			fmt.Sprintf("%s was uploaded but %s cannot use it", name, server.Name), err)
 	}
+	return r.removeMovedProfile(ctx, store, name, server, uploaded, publish)
+}
+
+// failedMarkedMove ends a move whose upload or check failed. When the server's
+// registry certainly lists no account of the name, nothing of it is there, so
+// the mark comes off and the copy here serves again, as a failed move always
+// left it. When the server lists one, or cannot be read, the upload may have
+// landed and the server may refresh it, so the copy here stays marked.
+func (r srRunner) failedMarkedMove(ctx context.Context, store agentclaude.Store, name string, server srServerConfig, publish func() error, what string, cause error) error {
+	listed, readErr := r.serverListsClaudeAccount(ctx, server, name)
+	if readErr != nil || listed {
+		return fmt.Errorf("%s -- local copy KEPT: %w; %s", what, cause, r.stillMarked(name, server))
+	}
+	err := publish()
+	if err == nil {
+		err = store.ClearProfileMoving(name)
+	}
+	if err != nil && !errors.Is(err, agentclaude.ErrProfileRegistryWriteCommitted) {
+		return fmt.Errorf("%s -- local copy KEPT: %w; its mark could not be cleared (%v), so %s", what, cause, err, r.stillMarked(name, server))
+	}
+	return fmt.Errorf("%s -- local copy KEPT: %w; %s does not hold it, so it serves here again", what, cause, server.Name)
+}
+
+// serverListsClaudeAccount reports whether a server's registry lists a Claude
+// account of this name, matched without case as the server's import matches
+// it. The registry, not usage-status: usage-status can omit an account the
+// server still holds and refreshes (verifyServerHoldsAccount), and sending a
+// marked copy over that account would replace a live chain with a spent one.
+func (r srRunner) serverListsClaudeAccount(ctx context.Context, server srServerConfig, name string) (bool, error) {
+	res, _, err := r.doServerAdmin(ctx, server, serverAdminCall{
+		method:     http.MethodGet,
+		path:       "/_subrouter/accounts",
+		timeout:    15 * time.Second,
+		quiet:      true,
+		publicOnly: r.credentialUploadPublicOnly,
+	})
+	if err != nil {
+		return false, redactServerRequestError(err, server)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return false, fmt.Errorf("HTTP %d", res.StatusCode)
+	}
+	var listed []remoteServerAccount
+	if err := json.NewDecoder(res.Body).Decode(&listed); err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(listed, func(account remoteServerAccount) bool {
+		return account.Provider == accounts.ProviderClaude && strings.EqualFold(account.ID, name)
+	}), nil
+}
+
+// removeMovedProfile removes the copy here once the server holds the account
+// and can use it.
+func (r srRunner) removeMovedProfile(ctx context.Context, store agentclaude.Store, name string, server srServerConfig, uploaded agentclaude.CredentialInfo, publish func() error) error {
 	// The `removed` bool is load-bearing. RemoveProfile returns (false, nil) for
 	// a name that is no longer in the registry, so throwing it away would print
 	// "is now its only owner" in precisely the case where both copies were
@@ -330,7 +504,7 @@ func (r srRunner) moveHeldClaudeProfile(ctx context.Context, store agentclaude.S
 	removeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), claudeProfileReconcileTimeout)
 	defer cancel()
 	removed := false
-	err = publish()
+	err := publish()
 	if err == nil {
 		removed, err = store.RemoveProfileIfCredentialContext(removeCtx, name, uploaded)
 		// As publishAccountDiskMutation reads it: a registry rename that is
@@ -343,9 +517,10 @@ func (r srRunner) moveHeldClaudeProfile(ctx context.Context, store agentclaude.S
 		return err
 	}
 	if err != nil {
-		return fmt.Errorf("%s is on %s but the local copy could not be removed, so it "+
-			"now exists in BOTH places -- run `%s claude remove %s`: %w",
-			name, server.Name, r.programOrSubrouter(), name, err)
+		// The copy here keeps its mark, so it cannot refresh: the two copies do
+		// not race, and running the move again removes this one.
+		return fmt.Errorf("%s is on %s but the local copy could not be removed: %w; %s",
+			name, server.Name, err, r.stillMarked(name, server))
 	}
 	if !removed {
 		return fmt.Errorf("%s is on %s but no local profile named %q was there to remove; "+
@@ -369,8 +544,20 @@ func (r srRunner) dropReplacedServerCopy(ctx context.Context, name string, serve
 	kept := fmt.Sprintf("%s's local credential was replaced while it was being moved, so the local copy was KEPT", name)
 	if err := r.deleteServerClaudeCopy(dropCtx, server, name); err != nil {
 		return fmt.Errorf("%s, but %s still holds the copy it was sent, whose refresh token may be spent: "+
-			"remove that Claude account from %s before it refreshes (not deleted: %v): %w",
+			"remove that Claude account from %s before it refreshes (not deleted: %v); it stays marked here as moving there: %w",
 			kept, server.Name, server.Name, err, cause)
+	}
+	// The server no longer holds any copy, so the newer credential here is the
+	// only one, and it serves and refreshes here again.
+	store := agentclaude.DefaultStore()
+	if err := proxy.WithAccountDiskMutationPublication(dropCtx, store.Dir, func(publish func() error) error {
+		if err := publish(); err != nil {
+			return err
+		}
+		return store.ClearProfileMoving(name)
+	}); err != nil {
+		return fmt.Errorf("%s, and the copy %s was sent was deleted from it, but the move's mark could not be cleared (%v): %w",
+			kept, server.Name, err, cause)
 	}
 	return fmt.Errorf("%s, and the copy %s was sent was deleted from it; run the move again: %w",
 		kept, server.Name, cause)

@@ -56,9 +56,11 @@ type holdRig struct {
 	dials     atomic.Int64
 	handled   chan struct{} // one value per finished handler run
 	// pool is the peer, when the rig has one; peerTurns counts the requests
-	// it served that were not its usage read.
-	pool      *RemotePool
-	peerTurns atomic.Int64
+	// it served that were not its usage read or a health check, and
+	// peerChecks the health checks it answered.
+	pool       *RemotePool
+	peerTurns  atomic.Int64
+	peerChecks atomic.Int64
 }
 
 type holdRigOptions struct {
@@ -80,6 +82,8 @@ type holdRigOptions struct {
 	exhausted bool
 	// peers, when set, are the configured peers in place of peer.
 	peers []*RemotePool
+	// peerSet, when set, is the daemon's peers file, re-read (PATCHES §125).
+	peerSet *PeerSet
 	// peerDownGrace is Server.PeerDownGrace (PATCHES §67); zero is off.
 	peerDownGrace time.Duration
 	// admission, when set, is the daemon's admission gate, so a test can
@@ -138,6 +142,10 @@ func newHoldRig(t *testing.T, opts holdRigOptions) *holdRig {
 	rig := &holdRig{logs: &syncBuffer{}, handled: make(chan struct{}, 64)}
 	if opts.peer != nil {
 		peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if answeredHealth(w, r) {
+				rig.peerChecks.Add(1)
+				return
+			}
 			if r.URL.Path == remotePoolUsagePath {
 				return
 			}
@@ -208,6 +216,7 @@ func newHoldRig(t *testing.T, opts holdRigOptions) *holdRig {
 		Hold:             opts.hold,
 		RemotePool:       rig.pool,
 		RemotePeers:      opts.peers,
+		PeerSet:          opts.peerSet,
 		OutageSpill:      opts.spill,
 		PeerDownGrace:    opts.peerDownGrace,
 		admission:        opts.admission,
@@ -1312,8 +1321,12 @@ func TestHoldWaitsOutAnOpenPeerBreakerWhenThePoolIsSpent(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || !strings.Contains(body, "msg_peer") {
 		t.Fatalf("status = %d body = %q, want the peer's 200 after its breaker closed; logs:\n%s", resp.StatusCode, body, logs)
 	}
-	if dials.Load() != 1 || rig.peerTurns.Load() != 1 {
-		t.Fatalf("dials = %d peer turns = %d, want 1 each: nothing is dialed while the breaker is open", dials.Load(), rig.peerTurns.Load())
+	// Each health check the peer answered had a dial of its own (cutPeer
+	// keeps no connection), before the turn it cleared; it is not the turn's.
+	// Only the attempt after the breaker closed may check.
+	if turnDials := dials.Load() - rig.peerChecks.Load(); turnDials != 1 || rig.peerChecks.Load() > 1 || rig.peerTurns.Load() != 1 {
+		t.Fatalf("turn dials = %d (dials %d, health checks %d) peer turns = %d, want 1 each: nothing is dialed while the breaker is open",
+			turnDials, dials.Load(), rig.peerChecks.Load(), rig.peerTurns.Load())
 	}
 	if rig.countLog("proxy hold started") != 1 || !strings.Contains(logs, "reason=peers_unreachable:pool_exhausted") ||
 		rig.countLog("outcome=answered status=200 attempts=3 ") != 1 {
@@ -1598,9 +1611,10 @@ func TestSpentPoolNeverHoldsATurnAPeerMayBeRunning(t *testing.T) {
 
 // What the peer outage never holds, with its one peer refusing every dial
 // and its breaker open: a side request (count_tokens), a canary
-// (X-Subrouter-No-Retry), a turn pinned to an account, a caller the peer is
-// not for, and a daemon with no peer. Their spent pool answers at once as
-// it always did.
+// (X-Subrouter-No-Retry), a caller the peer is not for, and a daemon with no
+// peer. Their spent pool answers at once as it always did. A turn pinned to
+// an account this daemon does not have is held since PATCHES §124, because
+// the peer that cannot be reached may hold it (pinned_peer_test.go).
 func TestPeerOutageHoldLeavesUnheldTurnsAlone(t *testing.T) {
 	cases := []struct {
 		name      string
@@ -1611,7 +1625,6 @@ func TestPeerOutageHoldLeavesUnheldTurnsAlone(t *testing.T) {
 	}{
 		{"count_tokens", "/v1/messages/count_tokens", nil, peerAnswer, ""},
 		{"canary", "/v1/messages", http.Header{subrouterNoRetryHeader: {"1"}}, peerAnswer, ""},
-		{"pinned account", "/v1/messages", http.Header{"X-Subrouter-Account-ID": {"nobody@example.com"}}, peerAnswer, ""},
 		{"peer not for this caller", "/v1/messages", nil, peerAnswer, "100.64.0.0/10"},
 		{"no peer", "/v1/messages", nil, nil, ""},
 	}

@@ -1489,6 +1489,19 @@ func TestStandbyDefaultsAreTheDaemons(t *testing.T) {
 		t.Fatalf("defaults = %+v\nwant %+v", config, want)
 	}
 
+	// With no variable naming one, serve reads peers.json in its state
+	// folder when it exists, and so does the stand-in (PATCHES §121).
+	defaultPeers := filepath.Join(stateDir, "peers.json")
+	if err := os.WriteFile(defaultPeers, []byte(`{"peers":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if config = parse(); config.PeersFile != defaultPeers {
+		t.Fatalf("with %s and no variable: peers file %q", defaultPeers, config.PeersFile)
+	}
+	if err := os.Remove(defaultPeers); err != nil {
+		t.Fatal(err)
+	}
+
 	env[claudeSocketEnv] = "/somewhere/else/claude.sock"
 	env[remotePeersFileEnv] = "/from/the/environment/peers.json"
 	env[peerTailnetEnv] = "box=100.64.0.1"

@@ -145,6 +145,9 @@ func accountSelectionFailureReason(err error) string {
 	if errors.As(err, &exhausted) {
 		return "pool_exhausted"
 	}
+	if pinnedAccountNotFound(err) {
+		return pinNotHeldReason
+	}
 	return "account_selection"
 }
 

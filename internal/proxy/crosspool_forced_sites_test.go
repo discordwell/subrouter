@@ -112,6 +112,9 @@ func (p *verdictPeer) usageBody() []byte {
 }
 
 func (p *verdictPeer) serve(w http.ResponseWriter, r *http.Request) {
+	if answeredHealth(w, r) {
+		return
+	}
 	if r.URL.Path == remotePoolUsagePath {
 		if p.failUsage.Load() {
 			http.Error(w, "usage sweep failed", http.StatusInternalServerError)

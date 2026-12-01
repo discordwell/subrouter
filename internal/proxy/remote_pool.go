@@ -239,6 +239,13 @@ type RemotePool struct {
 	// ends the holds on it (localEgressObserver, PATCHES §54).
 	egress  localEgress
 	tailnet *peerTailnet
+	// wake is the peer's wake command and its runs (PATCHES §122); nil for a
+	// peer the wake file names no command for. A reload of the wake file
+	// swaps it while turns read it (PATCHES §125).
+	wake atomic.Pointer[peerWake]
+	// health is the check a quiet peer answers before a turn goes to it,
+	// with or without a wake command (PATCHES §122, §132).
+	health peerHealth
 }
 
 // remotePoolRoutedTargets is the peer half of the live debit (PATCHES §31, R3
@@ -1236,6 +1243,10 @@ type remotePoolBreaker struct {
 	// on a forward or a websocket dial, whatever the status, or a usage body
 	// (PATCHES §67).
 	lastAnswerAt time.Time
+	// lastSuccessAt is the peer's last answer to a forward or a websocket
+	// dial, which a usage body does not move: what says a peer that can be
+	// woken is awake (checkAwake, PATCHES §122).
+	lastSuccessAt time.Time
 	// quietSince is when the silence began: the first counted strike since
 	// that answer, or the first after a gap over remotePoolQuietGapMax; zero
 	// while the peer answers. Both are wall-clock times, so a sleep shows as a
@@ -1266,6 +1277,7 @@ func (b *remotePoolBreaker) success(at time.Time) {
 	b.openUntil = time.Time{}
 	b.seriesStarted = time.Time{}
 	b.unattributed = false
+	b.lastSuccessAt = at
 	b.answeredLocked(at)
 }
 
@@ -2078,6 +2090,9 @@ type peerForwardOutcome struct {
 	// so the peer cannot be running it.
 	Unreachable bool
 	NeverSent   bool
+	// PinNotHeld: the turn carried a client's pin (peerPin), and the peer
+	// answered that it does not hold that account (PATCHES §124).
+	PinNotHeld bool
 }
 
 // clientGone reports an attempt that ended because the client cancelled.
@@ -2136,6 +2151,12 @@ func (s Server) forwardToPeer(pool *RemotePool, r *http.Request, agentType, sess
 	if target != "" {
 		outReq.Header.Set(remotePoolTargetAccountHeader, target)
 	}
+	// A client's pin crosses only as this daemon puts it back, for an
+	// account it does not have (PATCHES §124).
+	pin := peerPin(r.Context())
+	if pin != "" {
+		outReq.Header.Set("X-Subrouter-Account", pin)
+	}
 
 	// X-Subrouter-Agent is load-bearing, not a nicety. The peer derives the
 	// provider from agent type and NOT from the path, defaulting to codex; a
@@ -2186,7 +2207,19 @@ func (s Server) forwardToPeer(pool *RemotePool, r *http.Request, agentType, sess
 		return out
 	}
 
-	resp, err := pool.client.Do(noteNewConnections(outReq, s.peers()))
+	// A peer may be stopped behind an edge that takes the connection and never
+	// answers. One that has been quiet must answer its health check first
+	// (PATCHES §122, §132): a turn sent into that silence waits out the header
+	// timeout and could never be sent to it again (mayRunPeers), while a check
+	// it fails has sent nothing. A peer that can be woken is woken and the
+	// turn held as for a failed dial; one that cannot is skipped, and the
+	// turn goes on without it.
+	err = pool.checkAwake(r.Context(), s.Hold.peerAnswered)
+	checkFailed := err != nil
+	var resp *http.Response
+	if !checkFailed {
+		resp, err = pool.client.Do(noteNewConnections(outReq, s.peers()))
+	}
 	if err != nil {
 		// A cancelled client request is not the peer's fault: it must not count
 		// toward opening the breaker, and it must not end the session's hold.
@@ -2194,6 +2227,16 @@ func (s Server) forwardToPeer(pool *RemotePool, r *http.Request, agentType, sess
 		// time the user pressed Esc before the peer's headers arrived.
 		if r.Context().Err() != nil {
 			return notServed(peerForwardOutcome{Switch: classifyAccountSwitch(accountSwitchEvidence{ClientCanceled: true})})
+		}
+		// Down at an earlier check: nothing was tried, so no strike.
+		var skipped peerSkipped
+		if errors.As(err, &skipped) {
+			if s.Logger != nil {
+				s.Logger.Info("remote pool peer skipped; a health check found it down",
+					"remote", pool.name(), "agent", agentType, "session", sessionID, "checked_ago", skipped.ago.Round(time.Millisecond).String())
+			}
+			return notServed(peerForwardOutcome{Unreachable: true, NeverSent: true,
+				Switch: classifyAccountSwitch(accountSwitchEvidence{PeerErr: err})})
 		}
 		// now was taken before the request left: a forward already in flight
 		// when another failure was counted is that same blip, not a new strike.
@@ -2210,10 +2253,17 @@ func (s Server) forwardToPeer(pool *RemotePool, r *http.Request, agentType, sess
 		// machine came back (whyNotThePeers, failure; PATCHES §54), or
 		// within_grace while the peer has been silent for less than the grace
 		// (PATCHES §67).
+		// A peer without a wake command that failed its check is skipped for
+		// peerSkipFor (PATCHES §132), and the line says so.
+		downAtCheck := checkFailed && pool.downAtCheck()
 		if s.Logger != nil {
-			s.Logger.Warn("remote pool forward failed",
-				"remote", pool.name(), "agent", agentType, "session", sessionID,
-				"target_account", target, "breaker_opened", opened, "peer_down", peerDown, "error", err)
+			attrs := []any{"remote", pool.name(), "agent", agentType, "session", sessionID,
+				"target_account", target, "breaker_opened", opened, "peer_down", peerDown, "error", err,
+				"health_check_failed", checkFailed}
+			if downAtCheck {
+				attrs = append(attrs, "skipped_for", peerSkipFor.String())
+			}
+			s.Logger.Warn("remote pool forward failed", attrs...)
 		}
 		if peerDown {
 			s.logPeerDown(pool, agentType, sessionID)
@@ -2221,10 +2271,11 @@ func (s Server) forwardToPeer(pool *RemotePool, r *http.Request, agentType, sess
 		if keptWhy != "" {
 			s.logHoldsKept(pool, agentType, sessionID, err, keptWhy)
 		}
+		pool.wakeOnSilence(err, s.Logger, s.Hold.peerAnswered)
 		_, neverSent, _ := transientNetworkCause(err)
 		return notServed(peerForwardOutcome{
 			Unreachable: true,
-			NeverSent:   neverSent,
+			NeverSent:   neverSent || checkFailed,
 			Switch:      classifyAccountSwitch(accountSwitchEvidence{PeerErr: err, PeerBreakerOpened: opened, PeerOutageUnattributed: opened && !peerDown}),
 		})
 	}
@@ -2239,6 +2290,14 @@ func (s Server) forwardToPeer(pool *RemotePool, r *http.Request, agentType, sess
 
 	sideRequest := mode == remotePoolHoldReadOnly
 	verdict := classifyAccountSwitch(accountSwitchEvidence{PeerStatus: resp.StatusCode, PeerHeader: resp.Header})
+	if pin != "" && pinNotHeldBy(resp, pin) {
+		resp.Body.Close()
+		if s.Logger != nil {
+			s.Logger.Info("remote pool does not hold the pinned account",
+				"remote", pool.name(), "agent", agentType, "session", sessionID, "account", pin)
+		}
+		return notServed(peerForwardOutcome{Switch: verdict, Status: resp.StatusCode, PinNotHeld: true})
+	}
 	if refusal, refused := readTargetRefusal(resp); refused {
 		// The owning daemon will not serve the target -- refused before
 		// upstream, or its account evicted by the answer it passed through. A
@@ -2262,7 +2321,10 @@ func (s Server) forwardToPeer(pool *RemotePool, r *http.Request, agentType, sess
 		return notServed(out)
 	}
 
+	// A pinned turn has nowhere else to go: the peer that holds its account
+	// answers it, a decline included (PATCHES §124).
 	switch {
+	case pin != "":
 	case verdict.Kind == switchForced:
 		// peer_declined: the peer exhausted its own pool (a legacy peer's 429/503,
 		// or a lifecycle 503). Drop the delegation so the next turn re-decides
@@ -2447,7 +2509,10 @@ func (s Server) serveOnePeerAttempt(w http.ResponseWriter, r *http.Request, pool
 	w.Header().Set(subrouterPoolHeader, "remote")
 	w.Header().Set(subrouterPeerHeader, pool.name())
 	hideServingAccount(r, w.Header())
-	if holdableUpstreamStatus(resp.StatusCode) {
+	// A peer refusing a pinned account itself (its selection's 503) is that
+	// pin's answer, not an upstream failure to wait out (PATCHES §124).
+	pinRefused := peerPin(r.Context()) != "" && resp.Header.Get(subrouterReasonHeader) == "account_selection"
+	if holdableUpstreamStatus(resp.StatusCode) && !pinRefused {
 		// The peer's own upstream failed (its 502 "upstream request failed",
 		// a provider 5xx it already retried): this daemon holds the turn and
 		// asks again (PATCHES §58). A peer never holds a forwarded request
@@ -2627,6 +2692,7 @@ func (s Server) serveWebSocketToPeer(w http.ResponseWriter, r *http.Request, poo
 			out.Switch = classifyAccountSwitch(accountSwitchEvidence{ClientCanceled: true})
 		default:
 			opened, peerDown, keptWhy = pool.breaker.failure(dialStarted, time.Now(), err, &pool.egress, s.PeerDownGrace)
+			pool.wakeOnSilence(err, s.Logger, s.Hold.peerAnswered)
 			out.Unreachable = true
 			out.Switch = classifyAccountSwitch(accountSwitchEvidence{PeerErr: err, PeerBreakerOpened: opened, PeerOutageUnattributed: opened && !peerDown})
 		}

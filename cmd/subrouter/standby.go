@@ -360,27 +360,37 @@ func parseStandbyConfig(args []string, getenv func(string) string) (standbyConfi
 	if config.PolicyEvery < time.Minute || config.PolicyEvery >= standbyPolicyMaxAge {
 		return standbyConfig{}, fmt.Errorf("policy-every must be at least 1m and under %s, got %s", standbyPolicyMaxAge, config.PolicyEvery)
 	}
-	// A worker reads its settings from the worker config over the
-	// supervisor's environment (workerEnvironment), so the stand-in does too.
 	// A config the supervisor would refuse costs the stand-in only the two
 	// settings.
-	_, workerEnv, err := resolveWorkerLaunch(supervisorConfig{WorkerConfig: workerConfig})
+	daemonSetting, err := workerSettings(workerConfig, getenv)
 	if err != nil {
 		slog.Warn("standby: the worker config is not read; the environment is used alone", "error", err)
 	}
-	daemonSetting := func(name string) string {
-		if value, ok := workerEnv[name]; ok {
-			return strings.TrimSpace(value)
-		}
-		return strings.TrimSpace(getenv(name))
-	}
 	if config.PeersFile == "" {
 		config.PeersFile = daemonSetting(remotePeersFileEnv)
+	}
+	if config.PeersFile == "" {
+		// serve's own default when the variable is unset (PATCHES §121).
+		config.PeersFile = daemonPeersFileIn(config.StateDir)
 	}
 	if config.Tailnet == "" {
 		config.Tailnet = daemonSetting(peerTailnetEnv)
 	}
 	return config, nil
+}
+
+// workerSettings reads the daemon's settings as a worker sees them: a worker
+// reads the worker config's env over the supervisor's environment
+// (workerEnvironment), here getenv. A worker config that does not load leaves
+// getenv alone, and err says why.
+func workerSettings(workerConfig string, getenv func(string) string) (func(string) string, error) {
+	_, workerEnv, err := resolveWorkerLaunch(supervisorConfig{WorkerConfig: workerConfig})
+	return func(name string) string {
+		if value, ok := workerEnv[name]; ok {
+			return strings.TrimSpace(value)
+		}
+		return strings.TrimSpace(getenv(name))
+	}, err
 }
 
 // standbyCommand is `subrouter standby`.

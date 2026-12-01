@@ -232,6 +232,11 @@ func (b *e2eBox) serve(w http.ResponseWriter, r *http.Request) {
 	legacy, ignoreTarget, delay := b.legacy, b.ignoreTarget, b.usageDelay
 	b.mu.Unlock()
 	handler := b.server.Handler()
+	// The daemon answers its own health check; it is not a turn.
+	if r.URL.Path == daemonHealthPath {
+		handler.ServeHTTP(w, r)
+		return
+	}
 	if r.URL.Path == remotePoolUsagePath {
 		if delay > 0 {
 			select {

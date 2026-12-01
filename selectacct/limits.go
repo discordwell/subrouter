@@ -299,6 +299,14 @@ type claudeWeeklyContext struct {
 // probed, or its unused fallback. A family account's non-fable pools reserve
 // the fable slice of the weekly budget while the Fable reservation is on
 // (PATCHES §57, off by default), and its ranking ignores 5h expiry pressure.
+// claudeOtherPoolKey is the pool of every Claude model outside the families
+// (the proxy's agentclaude.OtherFeature; Haiku today). Anthropic meters it on
+// the account-wide windows but admits it where it refuses the families: with
+// the week read as spent it answered Haiku "allowed_warning" and Opus and
+// Sonnet 429 (PATCHES §130). So an account-wide exhaustion mark, which a
+// family's rejection sets, does not hold it; a mark for the pool itself does.
+const claudeOtherPoolKey = "claudeother"
+
 var claudeFamilyPoolKeys = map[string]bool{
 	claudeFablePoolKey: true,
 	"claudeopus":       true,

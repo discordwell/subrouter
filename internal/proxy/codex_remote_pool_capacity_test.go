@@ -45,6 +45,9 @@ func TestCodexCapacityLayerPassesRemotePoolAnswerThrough(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var peerHits, poolHits atomic.Int32
 			peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if answeredHealth(w, r) {
+					return
+				}
 				if r.URL.Path == remotePoolUsagePath {
 					// An unmeasured peer: the handler places the turn locally,
 					// so the peer is reached only as the usage-limit layer's
