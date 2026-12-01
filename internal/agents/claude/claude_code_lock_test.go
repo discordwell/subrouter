@@ -17,7 +17,7 @@ import (
 	"github.com/discordwell/subrouter/internal/accounts"
 )
 
-// PATCHES §126: a Claude Code running on a profile's config directory and
+// PATCHES §129: a Claude Code running on a profile's config directory and
 // subrouter never both rotate one chain. These tests stand in for Claude Code
 // with its lock directories as its 2.1.332 build makes them, and count what
 // reaches the token endpoint.
@@ -379,7 +379,7 @@ func TestAMoveHoldsClaudeCodesLock(t *testing.T) {
 	assertNoLockLeft(t, configDir)
 }
 
-// A marked profile (§120) is refused at once, before Claude Code's lock, so a
+// A marked profile (§123) is refused at once, before Claude Code's lock, so a
 // Claude Code holding it does not delay the refusal.
 func TestAMarkedProfileIsRefusedWithoutWaitingForClaudeCode(t *testing.T) {
 	store, profile, configDir := dueProfile(t)

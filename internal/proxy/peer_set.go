@@ -16,7 +16,7 @@ import (
 	"time"
 )
 
-// The peers file, re-read while serving (PATCHES §122). A daemon serving a
+// The peers file, re-read while serving (PATCHES §125). A daemon serving a
 // person's live sessions must never be restarted to add or remove a peer, so
 // serve keeps its peers file and the wake file beside it in a PeerSet. At most
 // once a second, a read of the peer list stats both files, and either one
@@ -61,7 +61,7 @@ type PeerSetConfig struct {
 	// Generation ends every peer's persistence with the worker.
 	Generation context.Context
 	// Startup takes the first read's warnings, as serve printed them before
-	// §122; Logger takes every later one and the reload line.
+	// §125; Logger takes every later one and the reload line.
 	Startup io.Writer
 	Logger  *slog.Logger
 }

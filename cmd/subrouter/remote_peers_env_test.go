@@ -62,7 +62,7 @@ func TestRemotePeersFileOverridesSinglePeerEnv(t *testing.T) {
 			t.Fatalf("warning %q must name the ignored variables and never their values", warn.String())
 		}
 	})
-	t.Run("unset, peers.json in the state folder is the peer set (PATCHES §118)", func(t *testing.T) {
+	t.Run("unset, peers.json in the state folder is the peer set (PATCHES §121)", func(t *testing.T) {
 		isolateGate(t)
 		writeRemoteKey(t)
 		setSinglePeer(t)

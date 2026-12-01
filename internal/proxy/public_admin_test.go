@@ -95,7 +95,7 @@ const (
 // moves the private-only routes from 404 to 401 for everyone else. The private
 // listener is the same with the flag on as off. The peer reads usage-status on
 // the public listener, where the static proxy token it replaces reads it, and
-// since PATCHES §125 on the private listener too, for a daemon published
+// since PATCHES §128 on the private listener too, for a daemon published
 // through a relay.
 func TestRoleMatrixAcrossListenersAndThePublicAdminFlag(t *testing.T) {
 	server, tokens := rolePoolServer(t, okUpstream(t))

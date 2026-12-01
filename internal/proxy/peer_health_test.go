@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-// PATCHES §129: a peer without a wake command gets the quiet-peer health
+// PATCHES §132: a peer without a wake command gets the quiet-peer health
 // check too. One that fails it is skipped at once and for peerSkipFor,
 // and no turn is held for it; one that answers is used as before.
 

@@ -150,10 +150,10 @@ type HoldPolicy struct {
 	waiting map[string]session.Waiting
 
 	// peerBack is closed, and replaced, when a peer answers again: its wake
-	// command exited 0, or it answered a health check (PATCHES §123).
+	// command exited 0, or it answered a health check (PATCHES §126).
 	// peerAnswers counts each peer's answers, so a hold waiting for some peers
 	// retries then rather than at its next backoff, and a hold waiting for
-	// others does not (PATCHES §130).
+	// others does not (PATCHES §133).
 	peerMu      sync.Mutex
 	peerBack    chan struct{}
 	peerAnswers map[string]uint64
@@ -183,7 +183,7 @@ func (p *HoldPolicy) peerAnswerMarkLocked() peerAnswerMark {
 	return peerAnswerMark{back: p.peerBack, answers: maps.Clone(p.peerAnswers)}
 }
 
-// peerAnswered wakes the holds waiting for peer (PATCHES §123, §130).
+// peerAnswered wakes the holds waiting for peer (PATCHES §126, §133).
 func (p *HoldPolicy) peerAnswered(peer string) {
 	if p == nil {
 		return
@@ -214,7 +214,7 @@ func (p *HoldPolicy) answeredSince(mark peerAnswerMark, peers []string) (bool, p
 }
 
 // awaitedPeers is the peers whose answering again can serve a held attempt
-// (PATCHES §123, §130): the box a chat's cache is on, or the boxes a turn no
+// (PATCHES §126, §133): the box a chat's cache is on, or the boxes a turn no
 // account here can serve could not reach. Every other hold awaits none.
 func (m holdMark) awaitedPeers() []string {
 	switch {
@@ -554,7 +554,7 @@ func (p *HoldPolicy) forget(sessionKey string) {
 
 // holdForABox marks the attempt as a turn no account here can serve and no
 // box could take (waitsForABox), waiting for peers, the boxes it could not
-// reach, and answers it 502 (PATCHES §67, §130).
+// reach, and answers it 502 (PATCHES §67, §133).
 func holdForABox(w http.ResponseWriter, r *http.Request, agentType, sessionID string, peers []string, reason, message string) {
 	noteHoldable(r.Context(), holdMark{status: http.StatusBadGateway, reason: reason,
 		agent: agentType, session: sessionID, stranded: waitsForABox, peers: peers})
@@ -608,7 +608,7 @@ type holdMark struct {
 	// stranded: a chat's wait whose chain of holds gives up, or notStranded.
 	stranded strandedWait
 	// peers is the boxes a turn held for want of one (waitsForABox) could
-	// not reach, which it waits for (PATCHES §130).
+	// not reach, which it waits for (PATCHES §133).
 	peers []string
 }
 
@@ -998,7 +998,7 @@ func (s Server) holdOnTransientFailure(next http.Handler) http.Handler {
 		endAdmission := func() {}
 		for attemptNo := 1; ; attemptNo++ {
 			// Taken before the attempt, so a peer answering while it runs
-			// still ends the wait after it (PATCHES §123).
+			// still ends the wait after it (PATCHES §126).
 			peerBack := policy.peerAnswerMark()
 			attempt := &holdAttempt{mayRun: mayRun, retry: attemptNo > 1}
 			hw := newHoldWriter(w, r.Context(), attempt)
@@ -1070,7 +1070,7 @@ func (s Server) holdOnTransientFailure(next http.Handler) http.Handler {
 				}
 				var admitted bool
 				// A wait for peers ends when one of them answers again; every
-				// other wait keeps its backoff (PATCHES §123, §130).
+				// other wait keeps its backoff (PATCHES §126, §133).
 				switch {
 				case !policy.sleepUntilRetry(r.Context(), wait, peerBack, last.awaitedPeers()):
 					giveUp = "client_canceled"

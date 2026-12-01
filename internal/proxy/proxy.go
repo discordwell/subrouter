@@ -169,7 +169,7 @@ type Server struct {
 	// §31, D0); when set it supersedes RemotePool. Read both only through
 	// s.peers() (remote_pool_peers.go).
 	RemotePeers []*RemotePool
-	// PeerSet is the peers file, re-read while serving (PATCHES §122); while
+	// PeerSet is the peers file, re-read while serving (PATCHES §125); while
 	// the file exists its set supersedes both fields above.
 	PeerSet           *PeerSet
 	sessionLeases     *sessionLeaseStore
@@ -2730,7 +2730,7 @@ const claudeRefusalStoreRead = 5 * time.Second
 // often Claude Code on the same profile rotating the chain, which ends the old
 // access token at once. It replaces the refused one in memory, so the refusal
 // marks nothing still served and the next turn goes out on the new token with
-// no refresh of its own (PATCHES §126). Marked instead, the account sat out
+// no refresh of its own (PATCHES §129). Marked instead, the account sat out
 // the hour-long credential mark with a live login in its store. No provider
 // request is made.
 func (r *AccountRef) adoptReplacedClaudeCredential(refused accounts.Account) bool {
@@ -4109,7 +4109,7 @@ func claudePoolModel(model string) string {
 	}
 	// Any other Claude model (Haiku, and a family Anthropic adds before this
 	// learns its name) is the other pool, ranked on what Anthropic admits it
-	// to rather than refused with the families' spent week (PATCHES §127).
+	// to rather than refused with the families' spent week (PATCHES §130).
 	if lower == "haiku" || strings.HasPrefix(lower, "claude-") {
 		return agentclaude.OtherFeature
 	}
@@ -4279,7 +4279,7 @@ func scoreUsableForNewSession(score selectacct.Score) bool {
 }
 
 // claudeOtherFullReading is the most of an account-wide window the other pool
-// reads as used (PATCHES §127): a window read as spent leaves it 1%, enough to
+// reads as used (PATCHES §130): a window read as spent leaves it 1%, enough to
 // rank last and not be refused.
 const claudeOtherFullReading = 99.0
 
@@ -4331,7 +4331,7 @@ func scoreFromUsageWindows(provider accounts.Provider, accountID string, windows
 				})
 			}
 			if provider == accounts.ProviderClaude && !accounts.IsSpendWindow(window) {
-				// The other pool (PATCHES §127) draws on the same windows, but a
+				// The other pool (PATCHES §130) draws on the same windows, but a
 				// reading of 100% does not refuse it: Anthropic admitted Haiku on
 				// a week the usage endpoint read as 100% (its own header said
 				// 0.99) while it answered Opus and Sonnet 429. So the other pool
@@ -4650,7 +4650,7 @@ func (s Server) routeTable() []serverRoute {
 		// PRIVATE and none publicAdmin: the opt-in public admin surface is an
 		// allowlist the owner extends route by route (PATCHES §43.1).
 		// traffic is request outcome counts, client versions and account
-		// hashes (#428), for an admin or this machine (PATCHES §117).
+		// hashes (#428), for an admin or this machine (PATCHES §120).
 		fn("/_subrouter/traffic", s.requireTrafficReader(s.handleTraffic), false),
 		fn("/_subrouter/claude-key-credit", s.requireAdmin(s.handleClaudeKeyCredit), false),
 		fn("/_subrouter/codex-capacity", s.requireAdmin(s.handleCodexCapacity), false),
@@ -5129,7 +5129,7 @@ func (s Server) handleAccounts(w http.ResponseWriter, r *http.Request) {
 		Email    string            `json:"email,omitempty"`
 		Source   string            `json:"source"`
 		// MovingTo is set on a Claude profile a move marked and has not yet
-		// removed: held here, served and refreshed nowhere here (§120).
+		// removed: held here, served and refreshed nowhere here (§123).
 		MovingTo string `json:"moving_to,omitempty"`
 	}
 	availableAccounts := s.accountListContext(r.Context())
@@ -7590,9 +7590,9 @@ func stripOutboundForwardingHeaders(headers http.Header) {
 }
 
 // requireAdminOrPeerRead is requireAdmin for usage-status, which a named PEER
-// token may also GET on the private listener (PATCHES §125), as it may on the
+// token may also GET on the private listener (PATCHES §128), as it may on the
 // public one (§43.1, requireProxyToken): it is what the peer's daemon ranks
-// this pool on, and what tells it which peer holds a pinned account (§124). A
+// this pool on, and what tells it which peer holds a pinned account (§127). A
 // daemon published through a relay has no public listener, so every caller
 // arrives on this one. Browser fetch metadata is checked first, as for any
 // admin read. The token is checked without proxyCaller, whose refusals log:
@@ -8902,7 +8902,7 @@ func (s Server) proxyHandler() http.Handler {
 				return
 			}
 			// The client pinned an account this daemon does not have: the
-			// peers are asked for it, the pin on each forward (PATCHES §121).
+			// peers are asked for it, the pin on each forward (PATCHES §124).
 			pinOnPeers := pinNotAsked
 			if err != nil && forcedAccountID != "" && targetAccountID == "" && !noRetry && pinnedAccountNotFound(err) {
 				switch pinOnPeers = s.servePinAcrossPeers(w, r, sessionAgentType, sessionID, forcedAccountID, turn); pinOnPeers {
@@ -8979,7 +8979,7 @@ func (s Server) proxyHandler() http.Handler {
 				}
 				// A pinned account no reachable peer could be asked for waits
 				// the same way: the peer that holds it may be stopped, and is
-				// woken (PATCHES §119, §121).
+				// woken (PATCHES §122, §124).
 				if pinOnPeers == pinUnreached && !sideChannel && heldByAHold(r) && r.Context().Err() == nil {
 					holdForABox(w, r, sessionAgentType, sessionID, turn.unsentPeerNames(), "peers_unreachable:"+reason, "the pinned account is not on this daemon and no peer could be reached")
 					return
@@ -9484,7 +9484,7 @@ func (s Server) proxyHandler() http.Handler {
 				// additional upstream request is made at this boundary (#544).
 				// Only a pool account's answer: a fallback stage's headers
 				// describe no account here. Not an other-pool answer (PATCHES
-				// §127): Anthropic admits that pool where it refuses the
+				// §130): Anthropic admits that pool where it refuses the
 				// families, so its account-wide reading (Haiku's 0.99 on a
 				// week read as 100%) would let an Opus turn through to a 429.
 				observed, ok, generation, orderAt := s.AccountRef.observeClaudeQuotaHeaders(responseAccount, response.Header, requestStarted)
@@ -11545,7 +11545,7 @@ func (s Server) markAccountExhaustedFromResponseForAccount(account accounts.Acco
 			schedulerAccountProvider(account.Provider), account.ID, "", accountResetAt,
 		)
 		// An account-wide mark does not hold the other pool, which Anthropic
-		// admits where it refuses the families (PATCHES §127). Its own
+		// admits where it refuses the families (PATCHES §130). Its own
 		// rejection holds it, as long as the account's.
 		if claudePoolModel(poolKey) == agentclaude.OtherFeature && !poolResetAt.After(accountResetAt) {
 			s.SchedulerRef.MarkExhaustedUntil(

@@ -14,7 +14,7 @@ import (
 	"github.com/discordwell/subrouter/internal/front"
 )
 
-// PATCHES §117: /_subrouter/traffic answers a trusted loopback caller, an
+// PATCHES §120: /_subrouter/traffic answers a trusted loopback caller, an
 // admin, and the supervisor's own read of its worker, and nobody else. A
 // router box publishes its private listener through a relay that connects
 // from 127.0.0.1 but keeps the public Host, so before this anyone on the

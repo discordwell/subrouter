@@ -11,7 +11,7 @@ import (
 	"github.com/discordwell/subrouter/internal/accounts"
 )
 
-// PATCHES §123: a turn held for a peer retries as soon as the peer answers
+// PATCHES §126: a turn held for a peer retries as soon as the peer answers
 // again, and every other hold keeps its backoff.
 
 // slowHoldPolicy retries no sooner than 5 s after an attempt, so a turn
@@ -128,7 +128,7 @@ func TestAHoldForTheLocalUpstreamKeepsItsBackoffWhenAPeerAnswers(t *testing.T) {
 	rig.settle(t, 1)
 }
 
-// PATCHES §130: a held turn retries early only when a peer it waits for
+// PATCHES §133: a held turn retries early only when a peer it waits for
 // answers again.
 
 // stoppedPair is two stopped boxes behind silent edges, each with a wake

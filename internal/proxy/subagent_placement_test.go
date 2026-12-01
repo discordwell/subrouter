@@ -447,7 +447,7 @@ func TestSubagentOwnPlacementSwitchedOffRidesOnTheSession(t *testing.T) {
 }
 
 // A Haiku subagent: no session's main model is Haiku, so it is placed on its
-// own, ranked on the other pool: the account-wide windows (PATCHES §127). The
+// own, ranked on the other pool: the account-wide windows (PATCHES §130). The
 // placement line names the pool.
 func TestAHaikuSubagentIsPlacedOnTheAccountWideWindows(t *testing.T) {
 	setSubagentOwnPlacementForTest(t, true)

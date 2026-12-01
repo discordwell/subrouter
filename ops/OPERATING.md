@@ -137,14 +137,14 @@ To see it, `/_subrouter/sessions` carries `main_model` on each row, and each rel
 
 ### Haiku on a spent week
 
-Haiku, and any Claude model outside the Fable, Opus and Sonnet families, is the other pool (§127). It is ranked on the account's own windows, but a window the usage endpoint reads as 100% does not refuse it: Anthropic admits Haiku on a week it refuses Opus and Sonnet on. Such an account ranks last for Haiku. A rejection of a Haiku turn holds the account for Haiku until the reset the answer names; an Opus, Sonnet or Fable rejection does not. usage-status publishes it among the pools as `claudeother`.
+Haiku, and any Claude model outside the Fable, Opus and Sonnet families, is the other pool (§130). It is ranked on the account's own windows, but a window the usage endpoint reads as 100% does not refuse it: Anthropic admits Haiku on a week it refuses Opus and Sonnet on. Such an account ranks last for Haiku. A rejection of a Haiku turn holds the account for Haiku until the reset the answer names; an Opus, Sonnet or Fable rejection does not. usage-status publishes it among the pools as `claudeother`.
 
 ### A subagent on another model is placed on its own
 
 In the owner's words, "yeah I would really like to have subagents placed separately!" A Claude Code subagent sends its session's id. When its model's pool differs from the session's main model, the pool of the session's last main-thread model turn, the daemon serves it as a session of its own, named `<session id>:agent-<agent id>` (§115). Its first turn is ranked as a new session's is, on its own model's pool, across this Mac's accounts and every peer's, so an Opus subagent of a Fable session goes where the drain order spends Opus next. Its later turns stay on the account that served it. The main thread's account, hold and row do not change.
 
 - A subagent on the main model rides with its session, as before. So does every subagent of a session that has had no main-thread model turn since the deploy.
-- A Haiku subagent is always placed on its own, and ranked on the other pool: the account's own windows, a full one read as all but spent (§127).
+- A Haiku subagent is always placed on its own, and ranked on the other pool: the account's own windows, a full one read as all but spent (§130).
 - A Fable subagent of an Opus session is served real Fable where Fable is left. §71's rewrite to Opus on the session's account now covers only a subagent that rides with its session.
 - Each subagent placed on its own counts as a live session on its own account, for the drain allowance and the refugee cap.
 - Only the daemon the client talks to places a subagent on its own. A box serves a turn the laptop forwarded under the session id the laptop sent, so a laptop and a box on different builds still serve every turn, and the main thread does not move.
@@ -342,7 +342,7 @@ To set it, see [Change the daemon's environment](#change-the-daemons-environment
 
 ### Run Claude Code on a profile the daemon serves
 
-`sr claude run <name>` launches Claude Code in the profile's own config directory. `claude remote-control` on a server with `CLAUDE_CONFIG_DIR` set to that directory does the same. Claude Code then uses the profile's login directly, and both it and the daemon can refresh that login. They take turns: subrouter refreshes only under Claude Code's own refresh lock and reads the login again under it, so whichever comes second uses what the first wrote. A turn in flight when Claude Code refreshes can get one 401, and the turn after it uses the new login. When the provider refuses a refresh Claude Code sends, Claude Code clears the login, and `sr status` then says the profile has no access token and needs a new login (§126).
+`sr claude run <name>` launches Claude Code in the profile's own config directory. `claude remote-control` on a server with `CLAUDE_CONFIG_DIR` set to that directory does the same. Claude Code then uses the profile's login directly, and both it and the daemon can refresh that login. They take turns: subrouter refreshes only under Claude Code's own refresh lock and reads the login again under it, so whichever comes second uses what the first wrote. A turn in flight when Claude Code refreshes can get one 401, and the turn after it uses the new login. When the provider refuses a refresh Claude Code sends, Claude Code clears the login, and `sr status` then says the profile has no access token and needs a new login (§129).
 
 Stop that Claude Code before you move the profile ([Move accounts to the box](#move-accounts-to-the-box)).
 
@@ -462,19 +462,19 @@ The laptop finds its peers in its peers file. A peer link reads the box's `usage
    sudo subrouter fingerprint --sessions <sessions-path>
    ```
 
-2. On the laptop, add the peer. Put the token in a file, or pass `--token-file -` and type it on stdin. The token never goes on the command line (§118):
+2. On the laptop, add the peer. Put the token in a file, or pass `--token-file -` and type it on stdin. The token never goes on the command line (§121):
 
    ```bash
    sr peer add box --url https://203.0.113.10:31416 --token-file ~/box.token --fingerprint <pin>
    ```
 
    This writes `~/.subrouter/peers.json`, mode 0600. If the daemon's environment names `SUBROUTER_REMOTE_POOLS_FILE`, it writes that file instead. `sr peer list` shows the peers without their tokens, and `sr peer remove box` takes one out.
-3. Nothing to restart: the running daemon reads the peers file and the wake file again within a second of a change, keeps the peers it already had, and logs `peers file reloaded` with the peers added and removed (§122). To dial the box over Tailscale first, add `SUBROUTER_PEER_TAILNET=box=100.64.x.x` to the daemon's environment (§68), which does need a restart. See [Change the daemon's environment](#change-the-daemons-environment).
+3. Nothing to restart: the running daemon reads the peers file and the wake file again within a second of a change, keeps the peers it already had, and logs `peers file reloaded` with the peers added and removed (§125). To dial the box over Tailscale first, add `SUBROUTER_PEER_TAILNET=box=100.64.x.x` to the daemon's environment (§68), which does need a restart. See [Change the daemon's environment](#change-the-daemons-environment).
 4. Check the link. `srq pool --remote` prints the box's accounts, and `GET /_subrouter/peers/usage-status` shows `reachable` and `as_of` for each peer.
 
-A box that stops itself when idle can be given a wake command: `--wake-command '<absolute path> <args>'` on `sr peer add`. When the box does not answer, the daemon runs the command, with no shell, at most once at a time and not again within a minute of the last run's end, for up to 5 minutes. Turns that found the box stopped are held, and retried as soon as the command exits 0 or the box answers a health check (§123). Any peer that has been quiet for 10 seconds must answer `/_subrouter/health` before a turn goes to it. A peer without a wake command that takes the check and does not answer it is skipped for 30 seconds, and no turn is held for it (§129). The command lives in `peers-wake.json` beside the peers file, which older builds do not read. The log shows `peer wake started` and `peer wake ended` with the exit and the duration (§119).
+A box that stops itself when idle can be given a wake command: `--wake-command '<absolute path> <args>'` on `sr peer add`. When the box does not answer, the daemon runs the command, with no shell, at most once at a time and not again within a minute of the last run's end, for up to 5 minutes. Turns that found the box stopped are held, and retried as soon as the command exits 0 or the box answers a health check (§126). Any peer that has been quiet for 10 seconds must answer `/_subrouter/health` before a turn goes to it. A peer without a wake command that takes the check and does not answer it is skipped for 30 seconds, and no turn is held for it (§132). The command lives in `peers-wake.json` beside the peers file, which older builds do not read. The log shows `peer wake started` and `peer wake ended` with the exit and the duration (§122).
 
-A client pinned to an account (`X-Subrouter-Account`) that this daemon does not have is sent to the peers, each in turn, until one holds it. A pin to a local account never leaves the laptop. When the peer that holds it is stopped, the pinned turn is held and woken like any other (§121).
+A client pinned to an account (`X-Subrouter-Account`) that this daemon does not have is sent to the peers, each in turn, until one holds it. A pin to a local account never leaves the laptop. When the peer that holds it is stopped, the pinned turn is held and woken like any other (§124).
 
 The settings:
 
@@ -503,9 +503,9 @@ Move Claude accounts one at a time. `sr claude move` uploads the login, waits fo
 sr claude move <name> box
 ```
 
-Stop every Claude Code running on the profile before you move it: `sr claude run <name>`, or `claude remote-control` with `CLAUDE_CONFIG_DIR` set to the profile's directory. Claude Code does not know the moving mark below. After a move cut short, one left running refreshes the login here while the box refreshes it there, and after a finished move it loses its login (§126).
+Stop every Claude Code running on the profile before you move it: `sr claude run <name>`, or `claude remote-control` with `CLAUDE_CONFIG_DIR` set to the profile's directory. Claude Code does not know the moving mark below. After a move cut short, one left running refreshes the login here while the box refreshes it there, and after a finished move it loses its login (§129).
 
-A move cut short anywhere, killed or with its connection lost, leaves the local profile marked as moving to the box. A marked profile is neither served nor refreshed on the laptop, so the box is the only place its refresh token can rotate. Run the same `sr claude move <name> box` again to finish it: it removes the local copy when the box holds the account and can use it, and sends it again only when the box holds nothing of the name. `sr claude move <name> --cancel` takes the mark off instead, once the box holds no copy; with the box gone for good, `--cancel --force` skips that check (§120).
+A move cut short anywhere, killed or with its connection lost, leaves the local profile marked as moving to the box. A marked profile is neither served nor refreshed on the laptop, so the box is the only place its refresh token can rotate. Run the same `sr claude move <name> box` again to finish it: it removes the local copy when the box holds the account and can use it, and sends it again only when the box holds nothing of the name. `sr claude move <name> --cancel` takes the mark off instead, once the box holds no copy; with the box gone for good, `--cancel --force` skips that check (§123).
 
 `sr claude push <name> box` sends a profile to that server too. It copies a setup token and moves a refresh-token profile, as `sr claude move` does. With no server named, both go to the default server, else to the only configured one. With two or more and no default, they send nothing and print the command for each server (§108).
 
@@ -841,7 +841,7 @@ The daemon reads these from its environment when it starts.
 | `SUBROUTER_LOG_LEVEL` | info | `debug` adds the lines for turns kept on their account. |
 | `SUBROUTER_RESERVED_ACCOUNTS` | unset | Comma-separated account IDs, each optionally `id=fraction`. The router holds back that share of each one's week (default 0.05), so you keep a way in, and releases it in the last 24 hours before the roll (§60). |
 | `SUBROUTER_PIN_ONLY_ACCOUNTS` | unset | Comma-separated IDs of this daemon's accounts that take pinned sessions only: no new session, failover or refugee from the pool, here or from a peer (verdict `pin_only`), no automatic reset, and no part of the pool's figures ([Keep an account for pinned sessions only](#keep-an-account-for-pinned-sessions-only), §98). On the supervised laptop job it goes in `env` in `~/.subrouter/worker-config.json`. Unset or empty lists none. |
-| `SUBROUTER_REMOTE_POOLS_FILE` | unset | The peers file. Unset, `peers.json` in the state folder when it exists (§118). |
+| `SUBROUTER_REMOTE_POOLS_FILE` | unset | The peers file. Unset, `peers.json` in the state folder when it exists (§121). |
 | `SUBROUTER_REMOTE_POOL` and its `_TOKEN`, `_FINGERPRINT`, `_ALLOW` | unset | A single peer. |
 | `SUBROUTER_PEER_TAILNET` | unset | `name=IP` pairs to dial over Tailscale first (§68). |
 | `SUBROUTER_PEER_DOWN_GRACE` | `15m` | Silence before a box is found down (§67). |

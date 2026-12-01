@@ -1490,7 +1490,7 @@ func TestStandbyDefaultsAreTheDaemons(t *testing.T) {
 	}
 
 	// With no variable naming one, serve reads peers.json in its state
-	// folder when it exists, and so does the stand-in (PATCHES §118).
+	// folder when it exists, and so does the stand-in (PATCHES §121).
 	defaultPeers := filepath.Join(stateDir, "peers.json")
 	if err := os.WriteFile(defaultPeers, []byte(`{"peers":[]}`), 0o600); err != nil {
 		t.Fatal(err)

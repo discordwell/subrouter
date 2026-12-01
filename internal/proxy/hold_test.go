@@ -82,7 +82,7 @@ type holdRigOptions struct {
 	exhausted bool
 	// peers, when set, are the configured peers in place of peer.
 	peers []*RemotePool
-	// peerSet, when set, is the daemon's peers file, re-read (PATCHES §122).
+	// peerSet, when set, is the daemon's peers file, re-read (PATCHES §125).
 	peerSet *PeerSet
 	// peerDownGrace is Server.PeerDownGrace (PATCHES §67); zero is off.
 	peerDownGrace time.Duration
@@ -1613,7 +1613,7 @@ func TestSpentPoolNeverHoldsATurnAPeerMayBeRunning(t *testing.T) {
 // and its breaker open: a side request (count_tokens), a canary
 // (X-Subrouter-No-Retry), a caller the peer is not for, and a daemon with no
 // peer. Their spent pool answers at once as it always did. A turn pinned to
-// an account this daemon does not have is held since PATCHES §121, because
+// an account this daemon does not have is held since PATCHES §124, because
 // the peer that cannot be reached may hold it (pinned_peer_test.go).
 func TestPeerOutageHoldLeavesUnheldTurnsAlone(t *testing.T) {
 	cases := []struct {

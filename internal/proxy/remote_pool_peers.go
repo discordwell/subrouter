@@ -26,7 +26,7 @@ import (
 
 // peers is every configured peer in configuration order. The ONE reader of
 // Server.RemotePool outside tests: the peers file's set while the file exists
-// (PeerSet, re-read while serving, PATCHES §122), else RemotePeers when set,
+// (PeerSet, re-read while serving, PATCHES §125), else RemotePeers when set,
 // else the single-peer RemotePool, else none.
 func (s Server) peers() []*RemotePool {
 	if s.PeerSet != nil {
@@ -339,7 +339,7 @@ func RemotePeerNameValid(name string) bool {
 }
 
 // RemotePeersFile is the peers file: SUBROUTER_REMOTE_POOLS_FILE, or the
-// state folder's peers.json that `subrouter peer` writes (PATCHES §118).
+// state folder's peers.json that `subrouter peer` writes (PATCHES §121).
 // A new field here makes every build already deployed refuse the whole file
 // and arm no peer, so per-peer settings an older build can do without live
 // in a file of their own beside it (PeerWakeFile).

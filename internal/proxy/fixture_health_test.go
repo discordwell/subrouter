@@ -7,7 +7,7 @@ import (
 
 // daemonHealthPath is the route every subrouter daemon answers 200 on, with
 // no credential, on both listeners. A turn bound for a quiet peer asks it
-// first (PATCHES §119, §129).
+// first (PATCHES §122, §132).
 const daemonHealthPath = "/_subrouter/health"
 
 // answeredHealth answers r as a daemon answers its health check, and reports

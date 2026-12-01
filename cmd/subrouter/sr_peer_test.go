@@ -19,7 +19,7 @@ import (
 	"github.com/discordwell/subrouter/session"
 )
 
-// PATCHES §118: `sr peer` writes the peers file serve reads, so a peer link
+// PATCHES §121: `sr peer` writes the peers file serve reads, so a peer link
 // needs neither a hand-written file nor an environment variable.
 
 const peerTestToken = "srk_peer-test-s3cr3t"
@@ -256,7 +256,7 @@ func TestPeerAddRefusesBadInputBeforeWriting(t *testing.T) {
 }
 
 // The daemon started after `sr peer add --wake-command` runs that command when
-// the peer does not answer (PATCHES §119): the files the command wrote are
+// the peer does not answer (PATCHES §122): the files the command wrote are
 // the ones serve reads, through the code serve runs.
 func TestServeRunsTheWakeCommandSrPeerWrote(t *testing.T) {
 	m := newPeerMachine(t)
@@ -327,7 +327,7 @@ func TestServeArmsThePeersWhenTheWakeFileDoesNotLoad(t *testing.T) {
 }
 
 // A running daemon picks up `sr peer add` and `sr peer remove` with no
-// restart (PATCHES §122): the set serve keeps watches peers.json before it
+// restart (PATCHES §125): the set serve keeps watches peers.json before it
 // exists, gains the peer within the second it re-reads in, and loses it again.
 func TestARunningDaemonFollowsSrPeerWithoutARestart(t *testing.T) {
 	m := newPeerMachine(t)

@@ -20,7 +20,7 @@ import (
 	"github.com/discordwell/subrouter/internal/storepath"
 )
 
-// `sr peer` (PATCHES §118) writes the peers file the daemon reads, so a peer
+// `sr peer` (PATCHES §121) writes the peers file the daemon reads, so a peer
 // link no longer needs a hand-written file and an environment variable:
 //
 //	sr peer add <name> --url <url> --token-file <path|-> [--fingerprint <sha256>] [--wake-command <cmd>]
@@ -30,11 +30,11 @@ import (
 // The file is SUBROUTER_REMOTE_POOLS_FILE when the daemon's settings name one,
 // else peers.json in the state folder serve uses, which serve reads when the
 // variable is unset (daemonPeersFile). A wake command goes to the wake file
-// beside it (proxy.PeerWakeFileFor, PATCHES §119), never into the peers file,
+// beside it (proxy.PeerWakeFileFor, PATCHES §122), never into the peers file,
 // so a build that predates it still reads the peers file. Both are written
 // whole, mode 0600, by rename. The token is read from a file or stdin, never
 // from the command line, and is never printed. A running serve re-reads both
-// files within a second (PATCHES §122), so no change needs a restart.
+// files within a second (PATCHES §125), so no change needs a restart.
 
 const peerTokenMaxBytes = 4 << 10
 

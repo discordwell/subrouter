@@ -229,7 +229,7 @@ func remotePeersFilePath() string {
 
 // peersFileDefaultName is the peers file in serve's state folder, which serve
 // reads when SUBROUTER_REMOTE_POOLS_FILE is unset and `sr peer` writes
-// (PATCHES §118).
+// (PATCHES §121).
 const peersFileDefaultName = "peers.json"
 
 // daemonPeersFile is the peers file serve reads: SUBROUTER_REMOTE_POOLS_FILE
@@ -252,10 +252,10 @@ func daemonPeersFileIn(stateDir string) string {
 }
 
 // remotePeerSet is the peer set serve keeps from its peers file (PATCHES §31,
-// D0), re-read while it serves (PATCHES §122): SUBROUTER_REMOTE_POOLS_FILE
+// D0), re-read while it serves (PATCHES §125): SUBROUTER_REMOTE_POOLS_FILE
 // when set, else peers.json in stateDir, watched even before it exists so the
 // first `sr peer add` arms a peer on the running daemon. Each peer named in
-// the wake file beside it gets its wake command (PATCHES §119). nil when this
+// the wake file beside it gets its wake command (PATCHES §122). nil when this
 // machine holds no key.
 //
 // Behind the same remote.key gate as the single peer: a file on disk must not
@@ -323,7 +323,7 @@ var remoteCommands = []string{
 	// our self-hosted box
 	"server", "servers",
 	"remote", "remotes",
-	// the peer links this daemon spends other pools through (PATCHES §118)
+	// the peer links this daemon spends other pools through (PATCHES §121)
 	"peer", "peers",
 	"tenant", "tenants",
 	// the cmux hosted vault

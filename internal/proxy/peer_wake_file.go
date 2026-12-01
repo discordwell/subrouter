@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-// The wake file (PATCHES §119) gives a peer a command that starts it when it
+// The wake file (PATCHES §122) gives a peer a command that starts it when it
 // does not answer: a box that stops itself when idle, whose URL then never
 // answers. It lives beside the peers file rather than in it because a new
 // peers-file field makes every build already deployed refuse the whole peers

@@ -18,7 +18,7 @@ import (
 	"time"
 )
 
-// Waking a stopped peer (PATCHES §119). A peer can be a box that stops itself
+// Waking a stopped peer (PATCHES §122). A peer can be a box that stops itself
 // when idle, and a stopped box's URL may take the connection at its
 // provider's edge and never answer. A forward sent there waits out the
 // header timeout and is never sent to that peer again (mayRunPeers), and the
@@ -36,7 +36,7 @@ import (
 //     backoff, so held turns reach it on their next attempt.
 //
 // A peer without a wake command gets the same check and no run (PATCHES
-// §129). Nothing here can start it, so a check it took and did not answer
+// §132). Nothing here can start it, so a check it took and did not answer
 // finds it down: the turn goes on without it and is not held for it, and
 // turns skip it without a check for peerSkipFor. A check whose request
 // never left (a refused or failed dial) finds nothing down and is a failed
@@ -118,7 +118,7 @@ func newPeerWake(argv []string) *peerWake {
 
 // setWake gives the peer argv as its wake command, or none for nil. The same
 // command keeps its runs' state, so a reload re-arms an unchanged peer with
-// it (PATCHES §122).
+// it (PATCHES §125).
 func (p *RemotePool) setWake(argv []string) (changed bool) {
 	current := p.wake.Load()
 	switch {
@@ -138,9 +138,9 @@ func (p *RemotePool) setWake(argv []string) (changed bool) {
 // peerProbeAfterQuiet with nothing failed since, or it answers a health check
 // now. Concurrent turns share one check, which runs on its own clock, so a
 // client that leaves ends only its own wait. A check the peer answers calls
-// back, so the turns held for a peer retry at once (PATCHES §123). A peer
+// back, so the turns held for a peer retry at once (PATCHES §126). A peer
 // without a wake command that a check found down within peerSkipFor is
-// not asked again: the answer is peerSkipped (PATCHES §129).
+// not asked again: the answer is peerSkipped (PATCHES §132).
 func (p *RemotePool) checkAwake(ctx context.Context, back func(peer string)) error {
 	now := time.Now()
 	if p.answeredRecently(now) {
@@ -192,7 +192,7 @@ func (p *RemotePool) answeredRecently(now time.Time) bool {
 
 // downAtCheck reports a peer that nothing here can start, whose last health
 // check found it down, and that has answered nothing since: a turn neither
-// waits for it nor is held for it (PATCHES §129).
+// waits for it nor is held for it (PATCHES §132).
 func (p *RemotePool) downAtCheck() bool {
 	p.health.mu.Lock()
 	defer p.health.mu.Unlock()
@@ -268,7 +268,7 @@ func (p *RemotePool) askHealth() (sent bool, err error) {
 // wakeOnSilence starts the peer's wake command after the peer gave no answer
 // (err), unless it has none, a run is going, the last one ended within the
 // gap, or err is this machine having no route, which no command on the peer
-// can mend. A run that exits 0 calls back (PATCHES §123).
+// can mend. A run that exits 0 calls back (PATCHES §126).
 func (p *RemotePool) wakeOnSilence(err error, logger *slog.Logger, back func(peer string)) {
 	w := p.wake.Load()
 	if w == nil || noRoute(err) {

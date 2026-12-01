@@ -445,7 +445,7 @@ func (w *trafficResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 // requireTrafficReader admits an admin, which includes a loopback caller whose
 // Host names this machine (requireAdmin), and the supervisor reading its own
 // worker for the canary gate over the worker's Unix socket, which presents no
-// credential (PATCHES §117). Everyone else is refused: a router box publishes
+// credential (PATCHES §120). Everyone else is refused: a router box publishes
 // its private listener through a relay that connects from loopback with the
 // public Host, and the relay must not hand these counts to the internet.
 func (s Server) requireTrafficReader(next http.HandlerFunc) http.HandlerFunc {

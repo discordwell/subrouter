@@ -111,7 +111,7 @@ func TestPublicRosterRefusesMembershipTokens(t *testing.T) {
 	}
 }
 
-// PATCHES §125: a named peer token GETs usage-status on the private listener
+// PATCHES §128: a named peer token GETs usage-status on the private listener
 // too, as it does on the public one, and nothing else there: the account list
 // and the sessions stay admin reads, a membership token reads none of them, and
 // a cross-site browser request is refused whatever it carries. The callers come

@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-// PATCHES §126: Claude Code running on a profile's config directory rotates
+// PATCHES §129: Claude Code running on a profile's config directory rotates
 // the login in the profile's file. The daemon's next turn sends the access
 // token Claude Code wrote, without a refresh of its own: after a rotation it
 // saw nothing of, and after one that killed the token a turn was using.

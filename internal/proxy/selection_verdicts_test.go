@@ -15,7 +15,7 @@ import (
 	"github.com/discordwell/subrouter/session"
 )
 
-// PATCHES §128. "account selection failed" names every account it considered
+// PATCHES §131. "account selection failed" names every account it considered
 // and why each could not take the turn: its id, or a stand-in for an id that
 // is an email address, and the verdict. No address reaches the line.
 func TestAccountSelectionFailedNamesEachAccountAndItsVerdict(t *testing.T) {

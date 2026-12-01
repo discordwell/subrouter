@@ -13,7 +13,7 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-// A client's account pin on a peer (PATCHES §121). A pin (X-Subrouter-Account
+// A client's account pin on a peer (PATCHES §124). A pin (X-Subrouter-Account
 // or X-Subrouter-Account-ID) names one account and is served by it or fails.
 // It used to fail with "requested account not found" whenever this daemon did
 // not hold the account, so a client pinned to an account that moved to a box
@@ -23,7 +23,7 @@ import (
 // answer. A pin to a local account is never forwarded, a §31 target is not a
 // pin, and a lease, X-Subrouter-No-Retry or a request another daemon forwarded
 // keeps today's answer. Peers that cannot be reached hold the turn (PATCHES
-// §58), so a stopped peer is woken (§119) and serves it once it answers.
+// §58), so a stopped peer is woken (§122) and serves it once it answers.
 
 // pinNotHeldReason is X-Subrouter-Reason on the 503 a daemon answers for a
 // pin to an account it does not have.
@@ -83,7 +83,7 @@ const (
 // servePinAcrossPeers asks each peer this caller may use for the pinned
 // account, untargeted, until one serves it. The peers whose last usage read
 // listed the account are asked first, in configuration order, then the rest
-// (PATCHES §124). A first-round peer that cannot be reached holds the turn
+// (PATCHES §127). A first-round peer that cannot be reached holds the turn
 // before the rest are asked, so a stopped peer that never listed the account
 // is not woken for it.
 func (s Server) servePinAcrossPeers(w http.ResponseWriter, r *http.Request, agentType, sessionID, account string, turn *remotePoolTurn) pinOnPeers {
@@ -108,7 +108,7 @@ func (s Server) servePinAcrossPeers(w http.ResponseWriter, r *http.Request, agen
 				return pinNotAsked
 			}
 			// A peer down at its check, with nothing here to start it, is not waited
-			// for (PATCHES §129).
+			// for (PATCHES §132).
 			if !turn.peerUsable(s, p, r) {
 				unreached = unreached || !p.downAtCheck()
 				continue
@@ -144,7 +144,7 @@ func (s Server) servePinAcrossPeers(w http.ResponseWriter, r *http.Request, agen
 // peersByListing splits peers, each half in configuration order, into those
 // whose last good usage body lists account and the rest. A round with no peer
 // is dropped, so with no listing at all every peer is in one round, as before
-// §124.
+// §127.
 func peersByListing(peers []*RemotePool, account string) [][]*RemotePool {
 	var listed, rest []*RemotePool
 	for _, p := range peers {

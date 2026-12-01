@@ -239,12 +239,12 @@ type RemotePool struct {
 	// ends the holds on it (localEgressObserver, PATCHES §54).
 	egress  localEgress
 	tailnet *peerTailnet
-	// wake is the peer's wake command and its runs (PATCHES §119); nil for a
+	// wake is the peer's wake command and its runs (PATCHES §122); nil for a
 	// peer the wake file names no command for. A reload of the wake file
-	// swaps it while turns read it (PATCHES §122).
+	// swaps it while turns read it (PATCHES §125).
 	wake atomic.Pointer[peerWake]
 	// health is the check a quiet peer answers before a turn goes to it,
-	// with or without a wake command (PATCHES §119, §129).
+	// with or without a wake command (PATCHES §122, §132).
 	health peerHealth
 }
 
@@ -1239,7 +1239,7 @@ type remotePoolBreaker struct {
 	lastAnswerAt time.Time
 	// lastSuccessAt is the peer's last answer to a forward or a websocket
 	// dial, which a usage body does not move: what says a peer that can be
-	// woken is awake (checkAwake, PATCHES §119).
+	// woken is awake (checkAwake, PATCHES §122).
 	lastSuccessAt time.Time
 	// quietSince is when the silence began: the first counted strike since
 	// that answer, or the first after a gap over remotePoolQuietGapMax; zero
@@ -2085,7 +2085,7 @@ type peerForwardOutcome struct {
 	Unreachable bool
 	NeverSent   bool
 	// PinNotHeld: the turn carried a client's pin (peerPin), and the peer
-	// answered that it does not hold that account (PATCHES §121).
+	// answered that it does not hold that account (PATCHES §124).
 	PinNotHeld bool
 }
 
@@ -2146,7 +2146,7 @@ func (s Server) forwardToPeer(pool *RemotePool, r *http.Request, agentType, sess
 		outReq.Header.Set(remotePoolTargetAccountHeader, target)
 	}
 	// A client's pin crosses only as this daemon puts it back, for an
-	// account it does not have (PATCHES §121).
+	// account it does not have (PATCHES §124).
 	pin := peerPin(r.Context())
 	if pin != "" {
 		outReq.Header.Set("X-Subrouter-Account", pin)
@@ -2198,7 +2198,7 @@ func (s Server) forwardToPeer(pool *RemotePool, r *http.Request, agentType, sess
 
 	// A peer may be stopped behind an edge that takes the connection and never
 	// answers. One that has been quiet must answer its health check first
-	// (PATCHES §119, §129): a turn sent into that silence waits out the header
+	// (PATCHES §122, §132): a turn sent into that silence waits out the header
 	// timeout and could never be sent to it again (mayRunPeers), while a check
 	// it fails has sent nothing. A peer that can be woken is woken and the
 	// turn held as for a failed dial; one that cannot is skipped, and the
@@ -2243,7 +2243,7 @@ func (s Server) forwardToPeer(pool *RemotePool, r *http.Request, agentType, sess
 		// within_grace while the peer has been silent for less than the grace
 		// (PATCHES §67).
 		// A peer without a wake command that failed its check is skipped for
-		// peerSkipFor (PATCHES §129), and the line says so.
+		// peerSkipFor (PATCHES §132), and the line says so.
 		downAtCheck := checkFailed && pool.downAtCheck()
 		if s.Logger != nil {
 			attrs := []any{"remote", pool.name(), "agent", agentType, "session", sessionID,
@@ -2311,7 +2311,7 @@ func (s Server) forwardToPeer(pool *RemotePool, r *http.Request, agentType, sess
 	}
 
 	// A pinned turn has nowhere else to go: the peer that holds its account
-	// answers it, a decline included (PATCHES §121).
+	// answers it, a decline included (PATCHES §124).
 	switch {
 	case pin != "":
 	case verdict.Kind == switchForced:
@@ -2499,7 +2499,7 @@ func (s Server) serveOnePeerAttempt(w http.ResponseWriter, r *http.Request, pool
 	w.Header().Set(subrouterPeerHeader, pool.name())
 	hideServingAccount(r, w.Header())
 	// A peer refusing a pinned account itself (its selection's 503) is that
-	// pin's answer, not an upstream failure to wait out (PATCHES §121).
+	// pin's answer, not an upstream failure to wait out (PATCHES §124).
 	pinRefused := peerPin(r.Context()) != "" && resp.Header.Get(subrouterReasonHeader) == "account_selection"
 	if holdableUpstreamStatus(resp.StatusCode) && !pinRefused {
 		// The peer's own upstream failed (its 502 "upstream request failed",

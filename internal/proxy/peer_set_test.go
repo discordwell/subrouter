@@ -15,7 +15,7 @@ import (
 	"github.com/discordwell/subrouter/session"
 )
 
-// PATCHES §122: serve re-reads its peers file and the wake file beside it
+// PATCHES §125: serve re-reads its peers file and the wake file beside it
 // while it serves, so a peer is added or removed without a restart.
 
 func slogTo(w io.Writer) *slog.Logger {
@@ -200,7 +200,7 @@ func TestARunningDaemonPicksUpAddedAndRemovedPeers(t *testing.T) {
 	}
 }
 
-// A peers file that does not parse at the start arms no peer, as before §122,
+// A peers file that does not parse at the start arms no peer, as before §125,
 // and a good one written later is read.
 func TestABadPeersFileAtTheStartArmsNoPeerUntilItIsFixed(t *testing.T) {
 	dir := t.TempDir()

@@ -16,7 +16,7 @@ import (
 	"github.com/discordwell/subrouter/internal/accounts"
 )
 
-// PATCHES §121: a client's pin to an account this daemon does not have is
+// PATCHES §124: a client's pin to an account this daemon does not have is
 // served by the peer that holds it.
 
 // pinPeer is a real peer daemon holding one account, in front of an upstream
@@ -192,7 +192,7 @@ func TestAPinToAnAccountOnAPeerIsServedThere(t *testing.T) {
 	}
 }
 
-// A peer from before §121 says it lacks the account only in its text, and is
+// A peer from before §124 says it lacks the account only in its text, and is
 // read that way. A peer that refuses the pinned account for any other reason
 // has answered: the next peer is not asked, and the turn is not held.
 func TestAPinReadsAnOlderPeerAndTakesAnyOtherAnswerAsTheAnswer(t *testing.T) {
@@ -302,7 +302,7 @@ func TestAPinThatMayNotTravelIsNotForwarded(t *testing.T) {
 	}
 }
 
-// PATCHES §124: two stopped peers, each listing its own account at its last
+// PATCHES §127: two stopped peers, each listing its own account at its last
 // usage read. A pin to the second one's account wakes it alone and is served
 // there; the first, which never listed it, is sent nothing and not woken.
 func TestAPinWakesOnlyThePeerThatListedTheAccount(t *testing.T) {

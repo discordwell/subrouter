@@ -13,7 +13,7 @@ import (
 )
 
 // A failed account selection says which accounts it considered and what each
-// one looked like to it (PATCHES §128). Before, the "account selection failed"
+// one looked like to it (PATCHES §131). Before, the "account selection failed"
 // line carried the pool model and an error such as "no non-exhausted claude
 // accounts available", and finding out whether that meant a spent week, a
 // holdout, a closed queue or a mark took a second request to usage-status.

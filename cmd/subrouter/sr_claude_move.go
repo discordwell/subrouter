@@ -161,7 +161,7 @@ func (r srRunner) moveClaudeProfile(ctx context.Context, name, serverName string
 }
 
 // cancelClaudeMove is `sr claude move <name> --cancel [--force]`: it takes a
-// move's mark off a profile, so it serves and refreshes here again (§120).
+// move's mark off a profile, so it serves and refreshes here again (§123).
 // That is safe only while the server it was moving to holds no copy, so the
 // server is read first and the mark stays when it lists the account or cannot
 // be read. --force skips the read, for a server that is gone for good: if it
@@ -329,7 +329,7 @@ func (r srRunner) claudeServersHolding(ctx context.Context, name string) (holder
 // The 2026-09 grammar pass re-homed it provider-first.
 //
 // A move cut short anywhere -- killed, its connection lost, the server gone
-// mid-upload -- must not leave two holders that both refresh (§120). So before
+// mid-upload -- must not leave two holders that both refresh (§123). So before
 // anything is sent the profile is marked as moving to the server, in a
 // transaction of its own that publishes at once: from then on this machine
 // neither serves nor refreshes it, and the server is the only place the chain

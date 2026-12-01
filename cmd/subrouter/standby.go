@@ -370,7 +370,7 @@ func parseStandbyConfig(args []string, getenv func(string) string) (standbyConfi
 		config.PeersFile = daemonSetting(remotePeersFileEnv)
 	}
 	if config.PeersFile == "" {
-		// serve's own default when the variable is unset (PATCHES §118).
+		// serve's own default when the variable is unset (PATCHES §121).
 		config.PeersFile = daemonPeersFileIn(config.StateDir)
 	}
 	if config.Tailnet == "" {

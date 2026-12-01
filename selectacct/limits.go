@@ -255,7 +255,7 @@ type claudeWeeklyContext struct {
 // (the proxy's agentclaude.OtherFeature; Haiku today). Anthropic meters it on
 // the account-wide windows but admits it where it refuses the families: with
 // the week read as spent it answered Haiku "allowed_warning" and Opus and
-// Sonnet 429 (PATCHES §127). So an account-wide exhaustion mark, which a
+// Sonnet 429 (PATCHES §130). So an account-wide exhaustion mark, which a
 // family's rejection sets, does not hold it; a mark for the pool itself does.
 const claudeOtherPoolKey = "claudeother"
 

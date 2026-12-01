@@ -1900,9 +1900,9 @@ func serve(args []string) error {
 		// theatre if an env var still forwarded traffic to another machine.
 		RemotePool: singlePeer,
 		// SUBROUTER_REMOTE_POOLS_FILE lists several peers (PATCHES §31, D0), and
-		// unset, peers.json in the state dir (§118); while the file exists the
+		// unset, peers.json in the state dir (§121); while the file exists the
 		// single-peer variables above are ignored. serve re-reads it, and the
-		// wake file beside it, while it serves (§122). The first peer keeps
+		// wake file beside it, while it serves (§125). The first peer keeps
 		// peer-holds.json, every other one peer-holds-<name>.json.
 		PeerSet:                        remotePeerSet(os.Stderr, filepath.Dir(*sessionPath), activeGenerationCtx, peerHoldsPath, singlePeer),
 		LocalProxyToken:                localProxyToken,

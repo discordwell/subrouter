@@ -1191,11 +1191,11 @@ func (s Server) firstUsablePeer(r *http.Request, turn *remotePoolTurn) *RemotePo
 }
 
 // peersUnreachable returns the peers of a turn no peer could be asked about,
-// which a hold of it waits for (PATCHES §130), or none: this caller may use at
+// which a hold of it waits for (PATCHES §133), or none: this caller may use at
 // least one peer, no peer answered the turn or may be running it, and every
 // peer it may use either failed before the request left or was skipped for
 // its open breaker. A peer down at its check with nothing here to start it is
-// left out: holding the turn would wait for nothing (PATCHES §129).
+// left out: holding the turn would wait for nothing (PATCHES §132).
 func (s Server) peersUnreachable(r *http.Request, turn *remotePoolTurn) []string {
 	if turn == nil || !s.peerForwardingAllowed(r) {
 		return nil

@@ -20,7 +20,7 @@ import (
 	"time"
 )
 
-// PATCHES §119: a peer that does not answer is woken by its wake command, and
+// PATCHES §122: a peer that does not answer is woken by its wake command, and
 // the turns that found it stopped are held and served once it answers, each
 // sent to it once.
 

@@ -17,7 +17,7 @@ import (
 	"github.com/discordwell/subrouter/session"
 )
 
-// PATCHES §127. On a Claude account whose week the usage endpoint reads as
+// PATCHES §130. On a Claude account whose week the usage endpoint reads as
 // 100%, Anthropic answered Haiku 200 ("allowed_warning", 7d utilization 0.99)
 // and Opus and Sonnet 429. A model outside the Fable, Opus and Sonnet families
 // is the other pool: ranked on the same windows, a full one read as all but
