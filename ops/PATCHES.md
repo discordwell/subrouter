@@ -5731,7 +5731,7 @@ For the client's model across a hop, `internal/proxy`, `session` and `internal/s
 
 ## 120. `/_subrouter/traffic` answers an admin, a loopback caller that names this machine, and the supervisor, and nobody else
 
-§120.0 Numbering. §120 to §133 were built on the `boatrouter-support` branch as §117 to §130 and renumbered when they landed after main's own §117 to §119. Their commit messages use the branch numbers: add 3.
+§120.0 Numbering. §120 to §133 were built on their own branch as §117 to §130 and renumbered when they landed after main's own §117 to §119. Their commit messages use the branch numbers: add 3.
 
 What was wrong. The route was mounted with no gate, as an unauthenticated read like `stream-stats`. A box that publishes its private listener through a relay passes every caller in as a loopback peer that keeps the public `Host`. The admin gate refuses such a caller (§29), but this route never asked it, so anyone on the internet read the box's request counts, client versions and account hashes through its URL with a 200.
 

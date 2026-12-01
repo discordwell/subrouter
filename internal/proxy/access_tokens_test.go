@@ -135,7 +135,7 @@ func TestPrivateUsageStatusIsReadableWithAPeerToken(t *testing.T) {
 			{"peer token, cross-site", http.MethodGet, "/_subrouter/usage-status",
 				map[string]string{"Authorization": "Bearer " + tokens.peer, "Sec-Fetch-Site": "cross-site"}, false},
 		} {
-			req := httptest.NewRequest(tc.method, "http://box-node-x-31415.on.boat.dev"+tc.path, nil)
+			req := httptest.NewRequest(tc.method, "http://box-node-x-31415.relay.example"+tc.path, nil)
 			req.RemoteAddr = remote
 			for key, value := range tc.headers {
 				req.Header.Set(key, value)
