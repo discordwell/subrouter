@@ -62,7 +62,7 @@ On macOS on that build, 14 tests fail every host run and CI cannot see them. Twe
 
 `bin/sr-local-ci` on two 2026-09-29 builds found no real failures. `TestClaudeAdd{DefaultsToSetupTokenAndRecordsExpiry,TokenFlagNeedsNoClaudeCLI}` are "not verified on macOS" because the sandbox refuses the real `/usr/bin/security`. At load average 80 to 160, each run had one load red that passed alone, and both exited 0.
 
-Load-sensitive on macOS at load average 45 to 60: `TestCreateVMTempFilesSurviveInterruptedAndRepeatedMacOSRuns`, `TestPublishFreshVMEmitsAuthenticatedActiveAcceptanceEvidence`, `TestLaunchAgentFunctionalCanaryRunner` (each still failing 1 to 2 times in 3 targeted runs), the two GCP readiness-waiter tests, `TestDeployLockReleasesWhenOwningShellIsKilled`, `TestClaudeSettingsGuardianRemovesFileAfterLauncherSIGKILL`, `TestCrossPoolColdRetainedSessionIsNotSentUntargetedToALegacyPeer` and `TestE2EBurndownPeerWinsUnderItsCapAndItsCapRefusesTheNext`. Most are upstream's unported #419/#420 wall-clock tests. At that load `cmd/subrouter` and `internal/proxy` can exceed `go test`'s default 10-minute timeout, so use `-timeout 40m` (as `bin/sr-local-ci` does; it also re-runs each red alone and files passes as "load/timing reds").
+Load-sensitive on macOS at load average 45 to 60: `TestCreateVMTempFilesSurviveInterruptedAndRepeatedMacOSRuns`, `TestPublishFreshVMEmitsAuthenticatedActiveAcceptanceEvidence`, `TestLaunchAgentFunctionalCanaryRunner` (each still failing 1 to 2 times in 3 targeted runs), the two GCP readiness-waiter tests, `TestDeployLockReleasesWhenOwningShellIsKilled`, `TestClaudeSettingsGuardianRemovesFileAfterLauncherSIGKILL`, `TestCrossPoolColdRetainedSessionIsNotSentUntargetedToALegacyPeer` and `TestE2EBurndownPeerWinsUnderItsCapAndTheNextStaysLocal`. Most are upstream's unported #419/#420 wall-clock tests. At that load `cmd/subrouter` and `internal/proxy` can exceed `go test`'s default 10-minute timeout, so use `-timeout 40m` (as `bin/sr-local-ci` does; it also re-runs each red alone and files passes as "load/timing reds").
 
 A shell from an ended macOS login session fails 336 test names in `cmd/subrouter`, `internal/agents/claude` and `internal/proxy`, nearly all `user: unknown userid <uid>` from Keychain paths (measured 2026-09-30, with `CGO_ENABLED=0`, a temporary `HOME` and the store variables unset). The shell is the cause; `launchctl managername` exits non-zero there. Run from a new Terminal.app window (a new Superset tab shares the ended session).
 
@@ -445,8 +445,8 @@ A pre-§59 daemon (with §58) holds a turn whose lookup fails and retries the sa
 - **A subagent that began on the main model moves when the main model changes.** It rode with its session while their models matched. From its first turn after the change it is placed on its own, on a cold cache.
 - **A main thread idle past the warm window goes cold while its subagents work elsewhere.** Their turns no longer keep its session warm, so its next turn is ranked again. Its own cache had expired by then too.
 - **A Haiku subagent takes a drain slot while it runs.** Each subagent placed on its own is a live session on its account, though a Haiku turn spends little of the week.
-- **Subagents started in the same instant land on a draining account past its allowance.** A box judges a targeted turn on the live count at selection, and a session is live only once its request is under way, so twenty placements made at once all see the account under its allowance. Measured: twenty at once all went to an account allowed 4, through a box and on a daemon's own accounts. This predates §115, but a parallel fan-out is now that many new sessions.
-- **The laptop ranks a box's accounts on the live counts the box last published.** A fan-out started one subagent at a time puts every turn past the draining account's allowance on the next account in drain order, and none on the one after it.
+- **Subagents started in the same instant landed on a draining account past its allowance.** Fixed by §117: see *Before §117* below.
+- **The laptop ranked a box's accounts on the live counts the box last published.** Fixed by §117: it counts its own placements since the box's last body, so a fan-out started one subagent at a time spreads past the draining account in drain order.
 - **A large fan-out keeps the session store above its 512-record cap for an hour.** The store never drops a warm record, and every new placement rewrites the whole file.
 - **`srq serving` names the main thread's account only.** It lists no subagent placed on its own. Read `/_subrouter/sessions`, where such a row carries `parent_session_id` and `agent_id`.
 
@@ -459,3 +459,39 @@ Fixed by [PATCHES.md §116](PATCHES.md). It affects every build before it on a d
 - **A Fable turn ranked across the peers alone does not load a peer's Fable choice** (Residual gaps §104 leaves open). Since §116 that ranking places every Fable turn the laptop cannot serve on its own Fable, so it covers more of the laptop's Fable sessions.
 - **A peer that publishes no verdicts is not asked about Fable before Opus.** It is reached, as before, only by the untargeted last resort after the Opus stage fails.
 - **A held session placed as Opus moves when Fable comes back anywhere.** While no account has Fable left, its Fable turns go to its account as Opus (§116.1, rule 4). Once one has, the next turn is sent as Fable, refused, and moved there as Fable, on a cold cache. That is the rule (a Fable turn goes where Fable is), but it costs one cache write per session.
+
+## Before §117: new sessions placed at once fill a draining account past its allowance
+
+Fixed by [PATCHES.md §117](PATCHES.md). It affects every build before it, on a daemon's own accounts and through a box. A session counted as live only once its request was under way, so new sessions placed in the same instant all read a draining account under its allowance: twenty at once all went to an account allowed 4. A parallel fan-out of subagents is that many new sessions (§115). On a daemon's own accounts the admission gate moved six of the twenty elsewhere when they reached it. Through a box all twenty were served on that account, and every one of the box's `targeted placement` lines read `live_sessions=0`.
+
+## Residual gaps §117 leaves open
+
+- **A placement made while the laptop reads a box's usage body can count on neither side for a moment.** The laptop stops counting its placements once a body read after them arrives, and the box counts a turn once it judges it. The box then refuses a turn past the allowance `at_cap`, and the laptop places it again.
+- **A warm session's turn is not part of a choice.** One that starts while a new session is being placed can leave the choice reading its account one session low, as before §117.
+- **A Codex socket served here after its ranking chose a peer counts on no local account.** Only the transport that replays a POST moves a placement to the account it sends to, so the socket, or a request too large to replay, keeps its placement on the peer's account until it ends.
+- **A session started on a preferred account on a daemon with no peers holds no placement.** `X-Subrouter-Preferred-Account-ID` places it without a ranking, so it counts once its request is under way.
+- **A refugee placed on a box (§67) is not counted by the laptop** until the box's next body. The refugee cap bounds it.
+- **The pool board's "would a new request go to a peer" row ranks the peers on their bodies alone**, without this daemon's placements since.
+- **One daemon's placements are chosen one at a time.** Each choice reads the session store under one lock, so a large burst waits in line for a few milliseconds a choice.
+
+## Before §118: Opus spends the week an account's Fable needs
+
+Fixed by [PATCHES.md §118](PATCHES.md). It affects every build before it. An Opus or Sonnet turn ranks an account with Fable left on its pace, with §65's factor only reordering, and a warm session stays on its account until the week is spent. On 2026-11-30 six accounts had their week spent with 21% to 69% of their Fable meter left, about three accounts' worth of Fable no turn could spend before the roll, and one account nine hours after its roll had a quarter of its week spent by one Opus session.
+
+## Residual gaps §118 leaves open
+
+- **A pool short of week still loses Fable.** The line never refuses a turn, so Opus demand beyond the share of the week Fable does not need overflows onto held accounts once the others are spent. Simulated at the measured pressures, the hold cut the Fable lost at the rolls by 31% to 43%, and by nothing in a pool short of week by half (§118.4).
+- **A warm session moved off a held account pays one cold-cache turn.** At most once per session per account per week; 22 to 25 sessions a week across 24 accounts in the sim.
+- **k is a constant, 0.5.** If Anthropic changes the Fable limit's share of the week, the line is off until the constant changes. Read the ratio of the week's burn to the Fable meter's on accounts that serve mostly Fable in `srq burn` (0.48 to 0.57 on 2026-11-30). With k above the true cost a held account climbs back above its line and its warm Opus sessions can move again.
+- **A deciding daemon before §118 ignores `fable_held`.** It places Opus on a box's held accounts as before, and the box serves them. Deploy both daemons.
+- **An early burndown on the account's pace keeps the line.** A held account that Fable does not spend drains on Opus only from its last 24 hours.
+- **A ranking of the peers alone logs no kept-off line.** The decision line's `kept_off_for_fable` names the account instead.
+
+## Residual gaps §119 leaves open
+
+- **The list prices leave some spend out.** Haiku 5.5's price above 100K prompt tokens ($0.50 and $2.50 per million) is not applied, because tokenomics prices hourly sums, not prompts. Codex models are not priced at all. Bedrock and Azure answers count under the `fallback` account, which no row shows, and have cost routes of their own.
+- **A warm session moved between daemons still reads `first` on the daemon it lands on.** Each daemon remembers only the threads it served. The move is subrouter's, but its rebuild counts as the client's.
+- **A turn a peer from before §119 rewrote to Opus reads `model` where it is served.** Such a peer sends no `X-Subrouter-Client-Model`, so the serving daemon takes the Opus in the body as the model the client asked for. A forward from a §119 peer carries the client's model, and the rebuild reads `substitution`.
+- **A main thread's Haiku requests make the next rebuild read `model`.** Claude Code's titles and summaries are turns of the main thread, so the thread's latest turn is a Haiku one, and a rebuild after it compares against Haiku. A substitution that begins just after one counts as the client's.
+- **The first rebuild of each thread after a restart reads `first`.** The thread memory is process memory, as the switch counter's is.
+- **The Claude API key credit meter misprices newer models.** `claudeAPIListCostUSD` prices by family through `bedrockPriceFor`, so Opus 5.5 counts at $5 per million input tokens instead of $4, Sonnet 5.5 at $3 instead of $2, and Haiku 5.5 at $1 instead of $0.10, and it prices every cache write at the 5-minute rate. §119's table is exact, but §119 leaves the meter on its own prices.

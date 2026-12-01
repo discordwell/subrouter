@@ -104,6 +104,17 @@ type NewSessionVerdict struct {
 	// may be absent: absent is "not in the window", which is also all a daemon
 	// from before PATCHES §56 could have meant.
 	BurndownCause string `json:"burndown_cause,omitempty"`
+	// FableHeld: the account is at or under its Fable line (PATCHES §118), so
+	// an Opus or Sonnet turn here spends the week its unspent Fable meter
+	// needs. Not part of Eligible, and not a refusal: a deciding daemon with
+	// §118 on ranks such an account below every eligible one that is not held
+	// for an Opus or Sonnet turn, and still targets it when every eligible
+	// account is held. The same on the top level and on every pool entry; a
+	// reader applies it to Opus and Sonnet turns only. False with the owner's
+	// switch off. Absent, from a daemon before §118, reads false, so its
+	// accounts rank as before; a reader before §118 ignores it, so it ranks
+	// held accounts as before.
+	FableHeld bool `json:"fable_held"`
 	// RefugeeCap is how many warm refugees the account takes (PATCHES §72),
 	// computed by its owner on its own score (Score.refugeeCap). A peer
 	// places refugees on it up to this cap. Absent, from a daemon older than
@@ -169,6 +180,7 @@ func (s Scheduler) NewSessionVerdict(provider account.Provider, accountID string
 		Evicted:       score.evicted(),
 		LiveSessions:  score.LiveSessions,
 		BurndownCause: score.BurndownCause(now),
+		FableHeld:     score.fableHeld(now),
 	}
 	if score.inBurndownWindow(now) || score.loading {
 		verdict.AllowedSessions = score.endgameAllowedSessions(now)
@@ -205,4 +217,28 @@ func (s Scheduler) NewSessionVerdict(provider account.Provider, accountID string
 		verdict.Reason = VerdictBurnProjection
 	}
 	return verdict
+}
+
+// Placed is the verdict once placed more new sessions are live on the account
+// than its owner counted: the placements a decider has made there since the
+// owner's body, which the owner's next body will count (PATCHES §117). The
+// owner's own taper decides, on the higher count: an account that reaches its
+// allowance is at its cap, so it is no longer eligible and no longer ranks as
+// draining. Every other clause is the owner's and stays.
+func (v NewSessionVerdict) Placed(placed int) NewSessionVerdict {
+	if placed <= 0 {
+		return v
+	}
+	v.LiveSessions += placed
+	if v.AllowedSessions <= 0 || v.LiveSessions < v.AllowedSessions || v.AtCap {
+		return v
+	}
+	v.AtCap, v.Burndown = true, false
+	switch v.Reason {
+	case VerdictPinOnly, VerdictExhausted, VerdictHoldout, VerdictQueueClosed:
+		// Clauses that decide before the cap (NewSessionVerdict's order).
+	default:
+		v.Eligible, v.Reason = false, VerdictAtCap
+	}
+	return v
 }

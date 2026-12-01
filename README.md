@@ -613,6 +613,16 @@ Fable pool, while its Fable meter is not behind its week (`ops/PATCHES.md`
 `SUBROUTER_EARLY_DRAIN=0` turns it off, and `SUBROUTER_EARLY_DRAIN_HOURS`
 (25 to 168) moves the 72 hours.
 
+A new session counts as live on the account it is placed on from the moment
+the daemon chooses that account, not only once its request is under way
+(`ops/PATCHES.md` §117). The daemon makes one choice at a time, each on the
+counts with every placement already made, so twenty new sessions started at
+once fill a burndown account to its allowance and the rest go to the next
+accounts in drain order. A daemon counts its own placements on a peer's
+account on top of the peer's last usage body, and the peer judges each turn
+it is sent the same way on its own counts.
+`SUBROUTER_PLACEMENT_LIVE_AT_CHOICE=0` turns this off.
+
 Each account's owner also publishes how many warm refugees the account takes,
 so a refugee goes dark before it drains the account it moved to: one per 10
 points of the week left above the owner's reserve, as the usage meter last read
@@ -690,6 +700,16 @@ where it went. The main thread does not move. A subagent on the main model
 rides with its session, as before. `/_subrouter/sessions` lists such a
 subagent with `parent_session_id` and `agent_id`, and
 `SUBROUTER_SUBAGENT_OWN_PLACEMENT=0` turns this off (`ops/PATCHES.md` §115).
+
+A Fable turn spends a Claude account's Fable meter and its week; an Opus or
+Sonnet turn spends the week alone. So an account whose Fable meter is read
+and not spent holds back the share of its week that meter still needs, and an
+Opus or Sonnet turn goes to an account at or under that line only when every
+account that can take it is. A warm session there moves once when another
+account can take the turn. It is never refused for the line alone, the line
+lifts in the last 24 hours before the weekly roll, and `srq pool` flags such
+an account `FABLE-HELD`. `SUBROUTER_FABLE_WEEK_HOLD=0` turns this off
+(`ops/PATCHES.md` §118).
 
 Prompt caching does need one client setting. `ANTHROPIC_AUTH_TOKEN` makes Claude Code behave as an API-key client, and an API-key client asks for the 5-minute prompt cache on the main thread; a signed-in subscriber gets the 1-hour cache by default. Without `CLAUDE_CODE_PROMPT_CACHE_TTL=1h`, every pause longer than five minutes re-writes the whole conversation prefix (measured 2026-09-24: zero 1-hour cache tokens through Subrouter until the variable was set). So every Subrouter writer and launcher (`sr setup`, `sr claude`, `sr claude push`, the storage/server switches, `claudemode`) sets `CLAUDE_CODE_PROMPT_CACHE_TTL=1h`, unless you already chose a TTL: an existing `CLAUDE_CODE_PROMPT_CACHE_TTL` (any value, even empty), `FORCE_PROMPT_CACHING_5M`, or a top-level `promptCacheTtl` in the same settings file is left alone. Nothing is written either while the environment a writer runs in holds your own export, `FORCE_PROMPT_CACHING_5M` (any value) or `CLAUDE_CODE_PROMPT_CACHE_TTL` with a value other than `1h`: for a terminal launch Claude Code applies settings.json `env` over the environment it started with, so a written `1h` would beat the export. Such an export reaches only launches from a shell that has it; the desktop app and GUI-launched IDEs never see it and get the 5-minute default. An exported `1h` is no conflict, so it is written anyway and reaches every launch. A writer run inside a Claude Code session (`CLAUDECODE` set) ignores exported values altogether: that environment carries every settings file's `env` and the `1h` that `sr claude` injects, and cannot be told from your shell. (`sr claude` itself only adds the key to the environment of the Claude Code it launches, and never over a value already there.) Subagents are not changed (`CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL` stays unset, so they keep 5m: a 1-hour cache write costs 2x base input, a 5-minute one 1.25x). A `promptCacheTtl` in a project or managed settings file is invisible to these writers, and the env value they write beats it; to override, set `env.CLAUDE_CODE_PROMPT_CACHE_TTL` in the user `settings.json` the writer wrote (`~/.claude/settings.json`, or the profile's `settings.json`) to the value you want (every writer keeps an existing value, even an empty one).
 

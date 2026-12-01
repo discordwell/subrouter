@@ -161,6 +161,15 @@ func (s Scheduler) compare(left, right account.Account, now time.Time, allowEndg
 				}
 			}
 		}
+		// The Fable week hold (PATCHES §118): an Opus or Sonnet turn goes to
+		// an account at or under its Fable line only when every account that
+		// can take it is. Below the machine slot, which is held for a month,
+		// and above every quota clause, the drain included: a held account is
+		// never in its roll window (fableHeld), and its week is what Fable
+		// needs.
+		if leftHeld, rightHeld := leftScore.heldForFable(now), rightScore.heldForFable(now); leftHeld != rightHeld {
+			return rightHeld, reasonFableHeld
+		}
 		// An unstarted week (PATCHES §86): one new session starts a clock
 		// that is otherwise not running, so it outranks the drain and every
 		// rate term below, a peer's account included (the local 2x is a pace

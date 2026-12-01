@@ -37,7 +37,7 @@ func TestOutrankedCodexFixtureStillPassesTheRetentionFloor(t *testing.T) {
 	if !scheduler.UsableForStickySession(accounts.ProviderCodex, "hot") {
 		t.Fatal("hot fails the retention floor; the tests below would not isolate P9")
 	}
-	placement, err := server.placeForSession(scheduler, server.Accounts, nil, "cold")
+	placement, err := server.placeForSession(scheduler, server.Accounts, nil, nil, "cold")
 	if err != nil || placement.Account.ID != "cool" {
 		t.Fatalf("calibration: best local = %q (%v), want cool to outrank hot", placement.Account.ID, err)
 	}

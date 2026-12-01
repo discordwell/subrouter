@@ -153,11 +153,36 @@ To see it, read `/_subrouter/sessions`: a subagent placed on its own has its own
 
 `SUBROUTER_SUBAGENT_OWN_PLACEMENT=0` and a restart serve every subagent's turn on its session's account again, as before §115.
 
+### An Opus or Sonnet turn stays off the week an account's Fable needs
+
+A Fable turn spends an account's Fable meter and its week; an Opus or Sonnet turn spends the week alone. So an account whose Fable meter is read and not spent holds back the share of its week that meter still needs: half its week times the share of the meter left (§118). An Opus or Sonnet turn has room only above that line, which sits above the owner's reserve when there is one. In the owner's words, asked "Hold back week for Fable? Opus would stay off the share of an account's week that its unspent Fable needs, whenever another account can take the turn": "1) yes".
+
+- A new Opus or Sonnet session goes to an account at or under its line only when every account that can take it is. It is never refused for the line alone.
+- A warm Opus or Sonnet session on an account that reaches its line moves once, to an account that can take the turn and is not held, here or on a box. With none, it stays. A session held on a box moves the same way, on the box's published `fable_held`.
+- The line lifts in the last 24 hours before the roll, so the drain spends the whole week; in a week-reset holder's early burndown; and on an account chosen to run its week to its limit for a saved reset.
+- A Fable turn, a Haiku turn, a side request and a Codex account are unaffected. A missing or unread Fable meter holds nothing.
+
+To see it, `srq pool` flags a held account `FABLE-HELD (45% of week)`, the board marks it `FH45` and says so in its state note, and the usage-status row carries `normalized.fable_week_hold` and `normalized.new_session.fable_held`. The ranking reason reads `the other is held for Fable: an Opus or Sonnet turn there spends the week its unspent Fable meter needs`. The daemon logs `claude new session kept off an account held for fable` with the account it kept the session off, and `claude session leaving an account held for fable` when a warm session moves; a session held on a box logs `remote pool hold ended` with `reason=fable_held`. With the week short across the pool, Opus still overflows onto held accounts once the others are spent, and some Fable is lost there.
+
+`SUBROUTER_FABLE_WEEK_HOLD=0` and a restart rank every account as before §118.
+
 ### A Fable turn goes where Fable is left before it becomes Opus
 
 When none of this Mac's accounts has Fable left, a Fable turn is ranked on the Fable pool across every box's accounts before it is rewritten to Opus (§116). A box account with Fable left serves it as Fable, and the session is held there. Only when no account on this Mac or a box has Fable left is the turn rewritten to Opus and ranked on the Opus pool, where an account whose Fable is spent leads (§65). A session placed that way on a box stays there: its next Fable turns are sent to that account as Opus while no account has Fable left. §116 lists the whole order of stages, Bedrock and the API key included.
 
 To see it, a `remote pool decision` line with the reason `local cannot serve on the Fable pool; best eligible peer account, before Opus` names the box account that took the turn. `substituting claude opus for exhausted fable pool` means no account had Fable left, and `claude fable served as opus on held account; no account has fable left` is a held session kept on its account as Opus.
+
+### A new session counts on its account from the moment it is placed
+
+The owner approved this on 2026-11-29: "I say yes to burst fix". A new session counts as a live session on the account it is placed on from the moment the daemon chooses that account, not only once its request is under way (§117). So twenty new sessions that start at once, such as a fan-out of subagents, fill a draining account to its allowance and no further, and the rest go to the next accounts in drain order.
+
+- The daemon chooses one placement at a time. Each choice reads the live counts with every placement already made, and records its own before the next choice reads them.
+- This Mac counts its own placements on a box's account on top of the box's last usage body, until a body read after them counts them, and stops sending new sessions to an account they fill. The box judges each turn it is sent the same way on its own counts, so two Macs at once cannot fill a box account past its allowance either: the box refuses the extra turns `at_cap`, and each Mac places them again.
+- A placement ends with its turn, also when the turn is refused or fails, or its client leaves. A turn that fails over to another account counts there. A warm session's turn is not a placement and counts as before, once its request is under way.
+
+To see it, the `remote pool decision` line has `target_live_sessions`, the box account's live count as this Mac ranked it, and `target_placed`, how many of those are this Mac's own placements since the box's last body. On the box, the `targeted placement` line's `live_sessions` and `allowed_sessions` are what the turn was judged on.
+
+`SUBROUTER_PLACEMENT_LIVE_AT_CHOICE=0` and a restart count a placement as live only once its request is under way, as before §117. The box reads its own copy of the setting.
 
 ### Read the pool's burn
 
@@ -190,6 +215,32 @@ Claude week
 What the figures cannot say. Each account weighs the same, because plan sizes are not known. A pool figure is only as good as each daemon's history: a daemon that was down has a gap, and the rise across it is spread evenly. A meter that reads in whole percents makes the 1-hour figure move in steps of about 1.7.
 
 The history is `usage-history.jsonl`, beside `token-usage.jsonl` and `sessions.json` in the folder of the daemon's `--sessions` file (`~/.subrouter` by default; `SUBROUTER_STATE_DIR` does not move it), kept for 35 days. It loads at start, so a restart or a deploy keeps the figures. Each `usage-status` row carries its account's figures as `burn`, outside `normalized`, and `GET /_subrouter/burn.json` gives the pool figure with each account's figures. Nothing ranks or routes on any of it. `SUBROUTER_USAGE_HISTORY=0` turns the history and the figures off.
+
+### Read an account's tokenomics
+
+Tokenomics says, for each account, how many tokens of each kind it spent over the last 24 hours or 7 days, what those tokens would cost at Anthropic's API list prices, and how far its meters rose meanwhile (§119). Put the dollars beside the rise to judge what the subscription buys: an account that spent $400 of list-price tokens for 10 points of its week cost $40 per 1% of the week.
+
+```bash
+srq tokens                     # every account on this daemon and each peer, over 24 hours
+srq tokens --window 7d --json  # 7 days, as JSON
+```
+
+The token kinds:
+
+- Cache reads are the prompt read back from the cache, the cheapest kind.
+- Cache writes are the prompt written to the cache: 1-hour writes cost twice the input price and 5-minute writes 1.25 times. Routed main-thread Claude Code writes 1-hour entries (§21), and subagents write 5-minute ones. Unsplit writes came with no breakdown and are priced at the 1-hour rate.
+- Uncached input is input that neither read nor wrote the cache. Output is the reply, reasoning included.
+
+A rebuild is a turn that wrote more of the cache than it read: most of the prompt written again. Each is counted under its cause. `switch` (another account within the hour) and `substitution` (subrouter served Opus for the Fable asked for, or went back) are subrouter's doing. `first` (a new session, a subagent's first turn, or the first since the daemon started), `model` (the client asked for another model), `expired` (over an hour idle, or 5 minutes with only 5-minute writes) and `other` (the client changed its prompt's prefix, as a compaction does) are the client's. `untracked` is a turn with no session to judge.
+
+What the figures cannot say:
+
+- The prices are the API's, not what the subscription costs. Fast mode counts at twice its model's price, under `<model>:fast`. Codex models are not priced, and each is named as unpriced. Haiku 5.5's higher price above 100K prompt tokens is not applied.
+- Each daemon counts the turns its own accounts serve, and remembers only the threads it served. A warm session that subrouter moves to the other daemon reads `first` there, which counts subrouter's move as the client's. A turn the laptop rewrote to Opus before sending it to a box reads `substitution` on the box, because the forward carries the model the client asked for. The first rebuild of each thread after a restart reads `first`.
+- A meter's rise needs its usage history: `covered` under 1 means part of the window had no readings. The rise sums every increase, and a claimed reset or a roll takes nothing off it, so over a window with claims it can pass 100 points. Only the few minutes across each claim or roll go uncounted.
+- The block is computed at most once a minute, so `to` can be a minute old.
+
+Each own row of `/_subrouter/usage-status` carries the block as `tokenomics`, keyed `24h` and `7d`, and the peer link carries it to the other daemon. §119.2 lists every field. A daemon from before §119 publishes none, and `srq tokens` says so for its accounts. The counts come from `token-usage.jsonl` (30 days), whose rows carry `cache_write_5m_input_tokens`, `cache_write_1h_input_tokens`, `cache_rebuilds` and `cache_rebuild_write_tokens` since §119. Nothing ranks or routes on any of it.
 
 ## Avoid the dangerous commands
 
@@ -244,6 +295,7 @@ env -u CODEX_HOME -u SUBROUTER_CLOUD_CONFIG SUBROUTER_STATE_DIR=$t/state HOME=$t
 | `srq selftest` | The regression fixtures. It needs no daemon. |
 | `srq resets [--json]` | Every saved reset in the pool, soonest expiry first, with when each one's expiry window opens, then the totals per kind and expiry date (§91, §95). |
 | `srq burn [--json]` | How fast the pool spends each weekly meter, with the trend and the share at the limit (§92.2). |
+| `srq tokens [--window 24h\|7d] [--json] [--local\|--remote]` | Each account's tokens by kind, rebuilds by cause, the API list price of its tokens and its meters' rise, with the pool's totals (§119). |
 
 `srq serving` prints `<account>` for a local session, and `<account> on <peer>  [remote]` for one a peer serves, with exit code 0. It prints `unassigned (session ...)` and exits 1 when the daemon has no row for the session. That happens before the session's first model turn, for a client that does not route through subrouter, and after a peer hold lapses.
 
@@ -810,6 +862,7 @@ A session that went to a chosen account stays there, as every warm session does.
 | `~/.config/subrouter/cloud.json` | Written by `sr setup`. It holds the proxy token. |
 | `~/Library/Logs/subrouter.err.log` | The daemon log, with rotated copies `.1` to `.3`. |
 | `~/.subrouter/usage-history.jsonl` | The daemon's own meter readings and reset claims, 35 days, at most 32 MiB (§92). |
+| `~/.subrouter/token-usage.jsonl` | The daemon's own accounts' tokens per hour, model and client, with cache writes by lifetime and rebuilds by cause (§119), 30 days. |
 
 ### Routes
 
@@ -819,7 +872,7 @@ All are on `127.0.0.1:31415` and answer loopback with no token.
 |---|---|
 | `GET /_subrouter/health` | Liveness, `claude_socket`, `control_plane_identity`, and the build. |
 | `GET /_subrouter/ready` | 503 while draining. With Codex accounts in the pool, also 503 until their first scores load. |
-| `GET /_subrouter/usage-status` | Each account's `windows` and `normalized` block, with `new_session`. |
+| `GET /_subrouter/usage-status` | Each account's `windows` and `normalized` block, with `new_session`, and on this daemon's own accounts `burn` (§92.2) and `tokenomics` (§119). |
 | `GET /_subrouter/sessions` | Each session's account, with `served_by` and, for a peer, `served_peer` and `served_account`. A subagent placed on its own has its own row, with `parent_session_id` and `agent_id` (§115). |
 | `GET /_subrouter/accounts` | The pool: ID, provider, and auth mode. |
 | `GET /_subrouter/pool.json` | The router's order, with `rank` and `reason`. `/_subrouter/pool` is the same as a page. |
@@ -861,7 +914,9 @@ The daemon reads these from its environment when it starts.
 | `SUBROUTER_RELEASE_ON_MODEL_CHANGE` | on | `0` keeps a session on its account when its main model changes ([A session moves when its main model changes](#a-session-moves-when-its-main-model-changes), §114). The main model is still recorded. A value it does not recognize stops the daemon. |
 | `SUBROUTER_SELF_START_WEEK` | on | `0` stops the daemon from sending one tiny turn itself on its own account whose weekly window has not started (§90). A value it does not recognize stops the daemon. |
 | `SUBROUTER_SELF_START_MODEL` | `gpt-6.2-sol` | The model of that turn (§90). |
+| `SUBROUTER_FABLE_WEEK_HOLD` | on | `0` stops keeping an Opus or Sonnet turn off the share of an account's week its unspent Fable meter needs, and stops publishing that line to peers (§118). A value it does not recognize stops the daemon. |
 | `SUBROUTER_SUBAGENT_OWN_PLACEMENT` | on | `0` serves every subagent's turn on its session's account again, instead of placing a subagent on another model than its session's main model as a session of its own (§115). A value it does not recognize stops the daemon. |
+| `SUBROUTER_PLACEMENT_LIVE_AT_CHOICE` | on | `0` counts a new placement as live on its account only once its request is under way, as before §117, so new sessions placed at once can fill a draining account past its allowance ([A new session counts on its account from the moment it is placed](#a-new-session-counts-on-its-account-from-the-moment-it-is-placed)). A value it does not recognize stops the daemon. |
 | `SUBROUTER_READ_CODEX_RESET_EXPIRY` | on | `0` stops the daemon from reading its own Codex accounts' reset credit list for the credits' expiry dates (§91). A value it does not recognize stops the daemon. |
 | `SUBROUTER_CODEX_AUTO_RATE_LIMIT_RESET` | off | `1` lets failover spend a Codex reset credit, except in real mode of `SUBROUTER_AUTO_RESET`, which turns it off with a Warn at startup (§94.2). |
 | `SUBROUTER_AUTO_RESET` | `shadow` | Automatic resets (§93, [Automatic resets](#automatic-resets)): `shadow` logs what the daemon would claim and claims nothing, `0` is off, `1` claims in place (§93.2), and turns off the failover redeem of `SUBROUTER_CODEX_AUTO_RATE_LIMIT_RESET` and the spending of `--reset-credit-autospend=spend` (§94.2). Only `shadow`, `0` or `1`; any other value stops the daemon. |
@@ -872,6 +927,6 @@ The daemon reads these from its environment when it starts.
 | `SUBROUTER_PUBLIC_ADMIN` | off | On a box, `1` serves admin routes on the public listener to named admin tokens. |
 | `SUBROUTER_USAGE_HISTORY` | on | `0` stops recording this daemon's own meter readings and reset claims in `usage-history.jsonl` (§92.1), and with them the burn figures (§92.2). A value it does not recognize stops the daemon. |
 
-Most of these log an unreadable value and start with the default. Fifteen do not. `SUBROUTER_RESET_HOLD_PRIORITY`, `SUBROUTER_FABLE_RESERVATION`, `SUBROUTER_START_UNSTARTED_WEEK`, `SUBROUTER_RELEASE_ON_MODEL_CHANGE`, `SUBROUTER_SELF_START_WEEK`, `SUBROUTER_SUBAGENT_OWN_PLACEMENT`, `SUBROUTER_READ_CODEX_RESET_EXPIRY` and `SUBROUTER_USAGE_HISTORY` accept only `1` or `0`, or `true` or `false`, `yes` or `no`, `on` or `off`. `SUBROUTER_AUTO_RESET` accepts only `shadow`, `0` or `1`, `SUBROUTER_AUTO_RESET_NEAR_EMPTY`, `SUBROUTER_AUTO_RESET_WORTH`, `SUBROUTER_RESET_LOADING` and `SUBROUTER_EARLY_DRAIN` only `1` or `0`, `SUBROUTER_EARLY_DRAIN_HOURS` only whole hours from 25 to 168, and `SUBROUTER_FABLE_CHOICES` only whole numbers from 0 to 64. Any other value stops `serve` from starting, and on a plain job launchd then restarts it forever. The other on/off settings read any value but `1`, `true`, `yes`, or `on` as off, and log nothing.
+Most of these log an unreadable value and start with the default. Seventeen do not. `SUBROUTER_RESET_HOLD_PRIORITY`, `SUBROUTER_FABLE_RESERVATION`, `SUBROUTER_START_UNSTARTED_WEEK`, `SUBROUTER_RELEASE_ON_MODEL_CHANGE`, `SUBROUTER_SELF_START_WEEK`, `SUBROUTER_SUBAGENT_OWN_PLACEMENT`, `SUBROUTER_PLACEMENT_LIVE_AT_CHOICE`, `SUBROUTER_FABLE_WEEK_HOLD`, `SUBROUTER_READ_CODEX_RESET_EXPIRY` and `SUBROUTER_USAGE_HISTORY` accept only `1` or `0`, or `true` or `false`, `yes` or `no`, `on` or `off`. `SUBROUTER_AUTO_RESET` accepts only `shadow`, `0` or `1`, `SUBROUTER_AUTO_RESET_NEAR_EMPTY`, `SUBROUTER_AUTO_RESET_WORTH`, `SUBROUTER_RESET_LOADING` and `SUBROUTER_EARLY_DRAIN` only `1` or `0`, `SUBROUTER_EARLY_DRAIN_HOURS` only whole hours from 25 to 168, and `SUBROUTER_FABLE_CHOICES` only whole numbers from 0 to 64. Any other value stops `serve` from starting, and on a plain job launchd then restarts it forever. The other on/off settings read any value but `1`, `true`, `yes`, or `on` as off, and log nothing.
 
 The deploy scripts read `SUBROUTER_LABEL`, `SUBROUTER_PLIST`, `SUBROUTER_ADDR` (as `host:port`), and `SUBROUTER_CONTROL_SOCKET` to find the job, and default to the LaunchAgent above.

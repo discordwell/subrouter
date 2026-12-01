@@ -1,0 +1,275 @@
+package proxy
+
+import (
+	"sync/atomic"
+	"time"
+
+	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/selectacct"
+	"github.com/discordwell/subrouter/session"
+)
+
+// A placement counts as live on its account from the moment it is chosen
+// (PATCHES §117). Owner, 2026-11-29, approved counting a placement as live
+// when it is chosen ("I say yes to burst fix").
+//
+// A session used to count as live only once its request was under way
+// (ActiveSessions.Begin, after selection), so new sessions placed in the same
+// instant all read a draining account under its allowance. Twenty at once all
+// went to an account allowed 4, on a daemon's own accounts and through a box:
+// the decider ranked the box's accounts on the live counts the box last
+// published, and the box judged each targeted turn on a count that no
+// placement had joined yet.
+//
+// Now a turn that ranks holds one placement, on the account its last ranking
+// chose, from that choice until the turn ends. A choice reads the live counts
+// and records its placement in one step (turnPlacement.choose), so the next
+// choice counts it:
+//
+//   - On this daemon's own accounts, a placement counts where it was chosen,
+//     for the turn's whole life, and its session is not counted a second time
+//     through its request under way (liveSessionCounts).
+//   - A box judges a targeted turn and records its placement in the same step
+//     (selectTargetedAccount), so it holds its accounts to their allowance
+//     whatever its deciders believe.
+//   - On a peer's account, a decider counts its own placements chosen after
+//     the peer's usage body on top of the body's live count, and reads the
+//     peer's taper on the sum (decisionCandidates, NewSessionVerdict.Placed).
+//     A placement chosen before the body was read is the body's to count.
+//
+// A warm session's turn ranks nothing and holds no placement. It counts once
+// its request is under way, as before.
+
+// placementLiveAtChoiceOff is §117's switch for this process: the zero value
+// is on. The daemon sets it once at startup from
+// SUBROUTER_PLACEMENT_LIVE_AT_CHOICE.
+var placementLiveAtChoiceOff atomic.Bool
+
+// SetPlacementLiveAtChoice turns §117 on or off for this process. Off, a
+// placement counts as live only once its request is under way, as before.
+func SetPlacementLiveAtChoice(on bool) {
+	placementLiveAtChoiceOff.Store(!on)
+}
+
+// PlacementLiveAtChoice reports whether §117 is on.
+func PlacementLiveAtChoice() bool {
+	return !placementLiveAtChoiceOff.Load()
+}
+
+// placedAccount is where a placement was chosen: one of this daemon's
+// accounts (peer empty, key its ScoreKey) or a peer's (key provider NUL
+// account, as the peer's verdicts are read). The zero value is nowhere.
+type placedAccount struct {
+	peer string
+	key  string
+}
+
+func localPlacement(account accounts.Account) placedAccount {
+	return placedAccount{key: selectacct.ScoreKey(schedulerAccountProvider(account.Provider), account.ID)}
+}
+
+func peerPlacement(peer, provider, account string) placedAccount {
+	return placedAccount{peer: peer, key: routedTargetKey(provider, account)}
+}
+
+// turnPlacement is one turn's placement in flight. The handler opens it once
+// the turn's session is known and ends it when the turn ends; every ranking
+// the turn makes records into it.
+type turnPlacement struct {
+	active *ActiveSessions
+	store  *session.Store
+	key    string // the session's scoped key
+	// on and at are where the turn's last ranking placed it, and when. Under
+	// active.mu, and meaningful while active.placed holds the turn.
+	on placedAccount
+	at time.Time
+}
+
+// openPlacement is the placement of a turn of agentType's sessionID: nil with
+// §117 off, or with no tracker or session store to count live sessions by,
+// which makes every choice rank on the counts its scheduler carries and record
+// nothing.
+func (s Server) openPlacement(agentType, sessionID string) *turnPlacement {
+	if !PlacementLiveAtChoice() || s.ActiveSessions == nil || s.Sessions == nil || sessionID == "" {
+		return nil
+	}
+	return &turnPlacement{active: s.ActiveSessions, store: s.Sessions, key: session.ScopedSessionKey(agentType, sessionID)}
+}
+
+// choose runs rank on the live counts as they stand, every other placement in
+// flight included, and records its answer as the turn's placement before the
+// next choice reads them. rank gets this daemon's live counts by ScoreKey and
+// reads a peer's through the turn (remotePoolTurn.placedSince). The turn's own
+// earlier placement is not counted: it is the one being chosen again. A rank
+// that fails, or that places the turn where this daemon counts nothing (an
+// untargeted forward), leaves the turn with no placement. On a nil placement
+// rank gets nil and ranks on its scheduler's own counts.
+func (p *turnPlacement) choose(rank func(live map[string]int) (placedAccount, error)) error {
+	if p == nil {
+		_, err := rank(nil)
+		return err
+	}
+	a := p.active
+	a.placing.Lock()
+	defer a.placing.Unlock()
+	a.setPlacement(p, placedAccount{})
+	on, err := rank(liveSessionCounts(p.store, a, p.key))
+	if err != nil {
+		return err
+	}
+	a.setPlacement(p, on)
+	return nil
+}
+
+// servedLocally moves the turn's placement, when it has one, to the account
+// of this daemon that an attempt is sent on (usageLimitRetryTransport): a turn
+// its ranking sent to a peer is served here when the peer attempts end, a
+// selected account whose credential is dead fails over to another, and a spent
+// account fails over, or a request spills, inside the transport. A move is
+// made under the choice lock, so no choice ranks on the counts from before it.
+func (p *turnPlacement) servedLocally(account accounts.Account) {
+	if p == nil {
+		return
+	}
+	a, on := p.active, localPlacement(account)
+	a.mu.Lock()
+	stays := !a.placed[p] || p.on == on
+	a.mu.Unlock()
+	if stays {
+		return
+	}
+	a.placing.Lock()
+	defer a.placing.Unlock()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.placed[p] {
+		p.on = on
+	}
+}
+
+// end ends the turn's placement. The handler defers it.
+func (p *turnPlacement) end() {
+	if p != nil {
+		p.active.setPlacement(p, placedAccount{})
+	}
+}
+
+// setPlacement places p on on, now, or ends its placement for the zero value.
+func (a *ActiveSessions) setPlacement(p *turnPlacement, on placedAccount) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if on == (placedAccount{}) {
+		delete(a.placed, p)
+		return
+	}
+	if a.placed == nil {
+		a.placed = map[*turnPlacement]bool{}
+	}
+	p.on, p.at = on, time.Now()
+	a.placed[p] = true
+}
+
+// inFlight snapshots, under one lock, the session keys with a request under
+// way, the keys with a placement in flight, and how many sessions are placed
+// on each of this daemon's accounts. Sessions keyed except are left out.
+func (a *ActiveSessions) inFlight(except string) (running, placedKeys map[string]bool, local map[string]int) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	running = make(map[string]bool, len(a.counts))
+	for key, count := range a.counts {
+		if count > 0 && key != except {
+			running[key] = true
+		}
+	}
+	placedKeys, local = map[string]bool{}, map[string]int{}
+	// A session counts once on an account, however many of its turns are
+	// placed there.
+	counted := map[placedAccount]map[string]bool{}
+	for p := range a.placed {
+		if p.key == except {
+			continue
+		}
+		placedKeys[p.key] = true
+		if p.on.peer != "" || counted[p.on][p.key] {
+			continue
+		}
+		if counted[p.on] == nil {
+			counted[p.on] = map[string]bool{}
+		}
+		counted[p.on][p.key] = true
+		local[p.on.key]++
+	}
+	return running, placedKeys, local
+}
+
+// placedSince is how many sessions this daemon has placed on on, in flight,
+// with the choice made after bodyAt: the ones a peer's body read at bodyAt
+// cannot have counted. A zero bodyAt counts none.
+func (a *ActiveSessions) placedSince(on placedAccount, bodyAt time.Time) int {
+	if a == nil || bodyAt.IsZero() {
+		return 0
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	sessions := map[string]bool{}
+	for p := range a.placed {
+		if p.on == on && p.at.After(bodyAt) {
+			sessions[p.key] = true
+		}
+	}
+	return len(sessions)
+}
+
+// placedSince is ActiveSessions.placedSince on a peer's account, read through
+// the turn: zero for a turn that holds no placement (§117 off, a side request).
+func (t *remotePoolTurn) placedSince(peer, provider, account string, bodyAt time.Time) int {
+	if t == nil || t.placement == nil {
+		return 0
+	}
+	return t.placement.active.placedSince(peerPlacement(peer, provider, account), bodyAt)
+}
+
+// turnPlacement is the turn's placement; nil for a nil turn.
+func (t *remotePoolTurn) turnPlacement() *turnPlacement {
+	if t == nil {
+		return nil
+	}
+	return t.placement
+}
+
+// liveSessionCounts is the scheduler's live concurrency by ScoreKey: every
+// session with a request under way, on the account its store record names --
+// unless it has a placement in flight, which counts it on the account it was
+// chosen for instead, once. The session keyed except is left out (choose's
+// own). Without a tracker it counts every assignment, as
+// activeSessionCountsByAccount does.
+func liveSessionCounts(store *session.Store, active *ActiveSessions, except string) map[string]int {
+	if active == nil {
+		return SchedulerSessionCounts(store)
+	}
+	counts := map[string]int{}
+	if store == nil {
+		return counts
+	}
+	running, placedKeys, local := active.inFlight(except)
+	for _, assignment := range store.All() {
+		key := session.ScopedSessionKey(assignment.AgentType, assignment.SessionID)
+		if !running[key] || placedKeys[key] {
+			continue
+		}
+		provider := providerForStoredSession(assignment.AgentType)
+		counts[selectacct.ScoreKey(provider, assignment.AccountID)]++
+	}
+	for account, n := range local {
+		counts[account] += n
+	}
+	return counts
+}
+
+// withLiveCounts is scheduler ranking on live, or on its own counts for nil.
+func withLiveCounts(scheduler selectacct.Scheduler, live map[string]int) selectacct.Scheduler {
+	if live == nil {
+		return scheduler
+	}
+	return scheduler.WithLiveSessionCounts(live)
+}

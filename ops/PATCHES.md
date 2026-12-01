@@ -830,10 +830,10 @@ Item 1: urgency (`1 / seconds to the roll`) goes through the session spread. An 
 
 For a verdict peer, the spread reads the owner's live count, so one rule orders local and peer draining accounts. No wire change, and either deploy order is safe. A pre-§31 peer is ranked with a live count of 0, so it takes every new session while a local draining account is busy. Upgrade such a peer first. Falling back to raw urgency for a pair with a legacy side was rejected: it would make `compare` non-transitive when a local account, a verdict peer and a legacy peer all drain at once.
 
-Residual risks. A draining account with 18.75 to 75 % spendable above its reserve now takes 4 sessions where it took 1 to 3. The upstream 429 and the forced switch (§31 P8) remain the backstop. The drain applies to Codex accounts too. A verdict peer's live count is only as fresh as its body (10 s), so in a burst its draining account takes every pick after the local leader's first until it refuses `at_cap`. `SessionSpreadWeight` (0.15) also sizes the endgame handoff, so retuning it for steady-state ranking moves where draining accounts alternate. `bin/srq pool` sorts by time-to-roll, which is the idle order only; under load, read `rank`/`reason` on the pool board.
+Residual risks. A draining account with 18.75 to 75 % spendable above its reserve now takes 4 sessions where it took 1 to 3. The upstream 429 and the forced switch (§31 P8) remain the backstop. The drain applies to Codex accounts too. A verdict peer's live count is only as fresh as its body (10 s), so in a burst its draining account took every pick after the local leader's first until it refused `at_cap`. Since §117 the decider counts its own placements made since the body on top of it, and stops at the allowance. `SessionSpreadWeight` (0.15) also sizes the endgame handoff, so retuning it for steady-state ranking moves where draining accounts alternate. `bin/srq pool` sorts by time-to-roll, which is the idle order only; under load, read `rank`/`reason` on the pool board.
 
 - Code: `selectacct/explain.go` (`Score.endgameUrgency`), `selectacct/limits.go` (`claudeEndgameSessionStep`), `selectacct/scheduler.go` (`endgameAllowedSessions`)
-- Related: amends §10 (taper formula, "earliest roll first") and §31 D2. Amended by §55 (a local, unreserved, non-weekly-only Claude account is sized on its last usage reading), §56 (a reset holder's early burndown joins this tier), §60 (no reserve in the last day before the weekly roll), §62 (no 5 h reading means `ShortHeadroom` 1).
+- Related: amends §10 (taper formula, "earliest roll first") and §31 D2. Amended by §55 (a local, unreserved, non-weekly-only Claude account is sized on its last usage reading), §56 (a reset holder's early burndown joins this tier), §60 (no reserve in the last day before the weekly roll), §62 (no 5 h reading means `ShortHeadroom` 1), §117 (a placement is live from its choice, and a decider counts its own placements on a peer's account since the peer's body).
 
 ## 42. Usage-based Codex plans are scored from `spend_control`
 
@@ -1428,7 +1428,7 @@ the laptop, `main` and `owner@example.com`).
 - Code: `selectacct/scheduler.go` (`measuredScore`, `Score.reserveReleased`),
   `selectacct/limits.go` (`SetReleaseReserveFinalDay`), `cmd/subrouter/main.go`
   (`releaseReserveFinalDayEnabled`).
-- Related: amends §20 (the holdout is a hard limit) and the drain's reserve gate (§10, §41).
+- Related: amends §20 (the holdout is a hard limit) and the drain's reserve gate (§10, §41). Since §118 an account's Fable line sits above its reserve, and the final day lifts both.
 
 ## 61. Tests never see the developer's HOME, and five reds that were the tests' own
 
@@ -1692,7 +1692,7 @@ ranks unscoped, so the term is inert there. Mixed switches skew cross-pool ranki
 - Code: `selectacct/scheduler.go` (`FableSpentFactor`, `rankingPace`, `ForModel`),
   `selectacct/limits.go` (`claudeFableMeterSpent`, `copiesAccountWindow`),
   `internal/proxy/remote_pool_decide.go` (`inheritPeerAccountFacts`).
-- Related: stacks with §57 when `SUBROUTER_FABLE_RESERVATION=1`; §57 carries a "See §65" note. Until §104 the ranking of the peers' accounts alone (a daemon whose own pool cannot serve the turn) was not scoped to the turn's model, so the factor applied to none of those turns; §104 scopes it for every turn but Fable.
+- Related: stacks with §57 when `SUBROUTER_FABLE_RESERVATION=1`; §57 carries a "See §65" note. Since §118 an Opus or Sonnet turn first ranks an account at or under its Fable line below every account that can take the turn and is not, a clause above the pace clause; this factor still orders the accounts on either side of the line, and it alone never kept Opus off an account with Fable left. Until §104 the ranking of the peers' accounts alone (a daemon whose own pool cannot serve the turn) was not scoped to the turn's model, so the factor applied to none of those turns; §104 scopes it for every turn but Fable.
 
 ## 66. A Codex token OpenAI rejects as expired is refreshed at once, not at its own expiry
 
@@ -5232,7 +5232,7 @@ Why a subagent can move at no cost to its session. A Claude Code subagent has it
 
 §115.3 Load. A subagent placed on its own counts as a session of its own on the account that serves it. While one of its requests is in flight it is one live session there, for the drain allowance (§41, §72), the closed queue (§70), the refugee cap (§67) and the admission gate's per-session counters. Before §115 a fan-out of twenty subagents was one live session on its session's account, so it could pile onto a draining account past its allowance and wait in that account's queue.
 
-What the allowance gives a fan-out, measured on a real box Server with `burn` in its burndown window (week 70% used, 12 hours to its roll, `allowed_sessions` 4) and three steady accounts. Twenty Opus subagents of one Fable session, each started once the one before it was live on the box: `burn` took exactly 4, refused the fifth with `at_cap`, the laptop ranked that turn again, and the other 16 went to `s1`, the next account in drain order. Every turn was answered 200, and the box refused one turn in all. `s2` and `s3` took none: the laptop ranks a box's accounts on the live counts the box last published, and those did not change during the fan-out. Twenty started in the same instant were all placed on `burn`, past its allowance. The box judges a targeted turn's verdict on the live count at selection, and a session counts as live only once its request is under way, so twenty placements made at once all see `burn` under its allowance. On a daemon's own accounts it is the same: twenty at once were live on `burn`, and its admission gate (6 at a time) moved six of them to the steady accounts. This predates §115 (§31's targeted placement, and local selection alike), but §115 makes it common, because a parallel fan-out is now that many new sessions. Before §115 the same fan-out was one session on its session's account and waited in that account's queue.
+What the allowance gives a fan-out, measured on a real box Server with `burn` in its burndown window (week 70% used, 12 hours to its roll, `allowed_sessions` 4) and three steady accounts. Twenty Opus subagents of one Fable session, each started once the one before it was live on the box: `burn` took exactly 4, refused the fifth with `at_cap`, the laptop ranked that turn again, and the other 16 went to `s1`, the next account in drain order. Every turn was answered 200, and the box refused one turn in all. `s2` and `s3` took none: the laptop ranks a box's accounts on the live counts the box last published, and those did not change during the fan-out. Twenty started in the same instant were all placed on `burn`, past its allowance. The box judges a targeted turn's verdict on the live count at selection, and a session counted as live only once its request was under way, so twenty placements made at once all saw `burn` under its allowance. On a daemon's own accounts it was the same: twenty at once were live on `burn`, and its admission gate (6 at a time) moved six of them to the steady accounts. This predates §115 (§31's targeted placement, and local selection alike), but §115 makes it common, because a parallel fan-out is now that many new sessions. Before §115 the same fan-out was one session on its session's account and waited in that account's queue. §117 fixes it: a placement counts as live from the moment it is chosen, so twenty at once put 4 on `burn` and the rest on `s1`, `s2` and `s3` in drain order, and since the laptop counts its own placements on top of the box's body, the box refuses none, started at once or one at a time.
 
 §115.4 Haiku. A Haiku subagent always differs from the main model, because Haiku is never a main model (§114), so it is placed on its own. Haiku has no model pool, so it is ranked on the account's own windows, which are what it spends, and the Fable-spent preference does not apply to it (§104). It goes where the drain order spends the all-models week next, which is what §115 is for. The cost is a drain slot. Each Haiku subagent in flight is a live session on its account, though it spends little of the week. A Haiku turn is short, so it holds the slot briefly.
 
@@ -5259,8 +5259,8 @@ The peer must see the subagent's key. A peer that saw the session's id on a turn
 - A subagent that began on the main model is placed on its own once the main model changes, and starts on a cold cache there.
 - A main thread idle past the warm window goes cold while its subagents work elsewhere (§115.2).
 - A Haiku subagent takes a drain slot while it runs (§115.4).
-- Subagents started in the same instant all see a draining account under its allowance, on a box and on a daemon's own accounts, so a parallel fan-out lands on it past its taper (§115.3). The fix is a placement that counts as live from the moment it is chosen; it is not made here.
-- The laptop ranks a box's accounts on the live counts the box last published, so a fan-out started one subagent at a time puts every turn past the draining account's allowance on the next account, and none on the one after it.
+- Subagents started in the same instant all saw a draining account under its allowance, on a box and on a daemon's own accounts, so a parallel fan-out landed on it past its taper (§115.3). Fixed by §117.
+- The laptop ranked a box's accounts on the live counts the box last published, so a fan-out started one subagent at a time put every turn past the draining account's allowance on the next account, and none on the one after it. Fixed by §117.
 - A large fan-out keeps the session store above its cap while its subagents are warm (§115.8).
 - The admission gate's traffic snapshot shows the first 8 characters of a session id, so a subagent's row there shows its session's prefix.
 - `srq serving` names where the main thread is served. It lists no subagent's placement. Read `/_subrouter/sessions` for the rows with `parent_session_id`.
@@ -5288,7 +5288,7 @@ Through `ops/bin/sr-local-ci` on macOS, on the real handler. The local tests use
 - `TestASubagentInFlightIsLiveOnItsOwnAccount`: with its turn held at the upstream, the verdict shows one live session on the subagent's account and none on the parent's, locally and on the box. The box runs this tree's code, but a forwarded turn never reaches §115 there, so it stands for a box from before §115.
 - `TestABoxServesAnOldOriginsSubagentTurnUnderItsSession`: a box sent the turn as an older origin sends it (the parent's id, `X-Pool-Hop` 1, the parent's target or none), holding a main model for the parent that differs from the subagent's, serves it under the parent's key on the parent's account, names that account, and counts one live session there.
 - `TestASubagentWhoseHoldLapsedIsUnlistedAndPlacedAgain`.
-- `TestAFanOutOfSubagentsIsPlacedWithinTheBoxsTaper`: the fan-out of §115.3, started one subagent at a time.
+- `TestAFanOutOfSubagentsIsPlacedWithinTheBoxsTaper`: the fan-out of §115.3, started one subagent at a time. Changed by §117: the turns past `burn`'s allowance spread over `s1`, `s2` and `s3` in drain order, and the box refuses none.
 
 `cmd/subrouter/subagent_placement_test.go`: `TestSubagentOwnPlacementFromEnvironment` and `TestServeSetsTheSubagentOwnPlacement`.
 
@@ -5301,7 +5301,7 @@ Changed tests. Two of §114's tests sent a subagent's Opus turn in a Fable sessi
 - Code: `internal/proxy/subagent_placement.go` (new), `internal/proxy/proxy.go` (the handler's placement, `sessionView`, `handleSessions`), `internal/proxy/claude_subagent_fable.go` (header comment), `cmd/subrouter/subagent_placement.go` (new), `cmd/subrouter/main.go`
 - Tests: `internal/proxy/subagent_placement_test.go`, `internal/proxy/subagent_placement_peers_test.go`, `cmd/subrouter/subagent_placement_test.go`
 - Docs: `README.md`, `ops/OPERATING.md`, `ops/KNOWN-ISSUES.md` (Residual gaps §115 leaves open), `ops/skills/subrouter/SKILL.md`
-- Related: reads §114's main model; narrows §71 to a subagent that rides with its session; §31's wire is unchanged.
+- Related: reads §114's main model; narrows §71 to a subagent that rides with its session; §31's wire is unchanged. Amended by §117 (a fan-out at once takes a draining account's allowance and no more).
 
 ## 116. A Fable turn is ranked on the Fable pool across every peer before it becomes Opus
 
@@ -5375,6 +5375,359 @@ Changed tests. `TestAFailedOpusSubstitutionForwardsTheClientRequestToThePeer` (�
 - Tests: `internal/proxy/fable_rank_test.go`; `internal/proxy/crosspool_forced_sites_test.go` (changed, as above)
 - Docs: `ops/OPERATING.md` (A Fable turn goes where Fable is left before it becomes Opus), `ops/skills/subrouter/SKILL.md` (Explain why the router picked an account), `ops/KNOWN-ISSUES.md` (Before §116; Residual gaps §116 leaves open)
 - Related: amends §11 (its stage runs only when no account has Fable left), §52 (the order it left open), §71 (rule 4 widens §71.2 to every Fable turn while no account has Fable left) and §115 (a Fable subagent placed on its own gets Fable on a peer when the laptop's own is spent).
+
+## 117. A placement counts as live on its account from the moment it is chosen
+
+Owner, 2026-11-29: "I say yes to burst fix".
+
+What was measured, in invented names, on real Servers measured by their real usage sweep. `burn` is in its burndown window (70% of its week used, 12 hours to its roll, `allowed_sessions` 4), and `s1`, `s2` and `s3` are steady, in that drain order. Twenty new Opus sessions were placed in the same instant, with every turn held at the upstream until all twenty were live. On a daemon's own accounts all twenty were live on `burn`. Its admission gate, 6 at a time, moved six of them to the steady accounts when they reached it, so `burn` served 14. Through a box, from a laptop with no account of its own, the laptop targeted all twenty at `burn`, the box refused none, and all twenty were live there. Every `targeted placement` line on the box read `live_sessions=0`. From two laptops at one box, ten each, all twenty went to `burn`. §115.3 measured the same through a box for twenty subagents of one session.
+
+The cause. A session counted as live only once its request was under way. The scheduler's live count is the sessions in the store whose request is in flight (`SchedulerActiveSessionCounts`), and the handler marks a request in flight (`ActiveSessions.Begin`) after selection, after the session store's write and after the cross-pool decision. Twenty selections that run at once each read the count before any of them is marked, so each read `burn` at 0. A box judges a targeted turn on the same count (`selectTargetedAccount`), so it accepted all twenty. The laptop ranks a box's account on the live count in the box's last usage body, which is up to 10 seconds old (`remotePoolAdminTTL`), and reads the box's `burndown` and `at_cap` as the box published them (§31), so nothing it had placed since that body counted.
+
+§117.1 The rules.
+
+1. A turn that ranks holds one placement: the account its last ranking chose, from that choice until the turn ends. The turns are a session's requests that count as live once under way (a Claude Messages POST, a Codex Responses request or socket), and never a side request. The rankings are those that place a session: a new session, a cold session that leaves its account or is ranked across the peers, a forced switch, a main model change (§114), a refusal's recompute, the Opus stage (§11), the Fable stage across the peers (§116) and the no-account chain.
+2. A choice is one step. It reads the live counts as they stand, every other placement in flight included, ranks, and records its placement before the next choice reads them. A turn's own earlier placement is not counted when it chooses again.
+3. On this daemon's own accounts a placement counts where it was chosen for the turn's whole life, and its session is not counted a second time through its request under way. A session that moves from another account counts where it was chosen, also before the store names that account.
+4. A box judges a targeted turn's new-session verdict on those counts and records the placement in the same step. However many deciders target an account at once, it takes its allowance and refuses the rest `at_cap`.
+5. A decider counts its own placements in flight on a peer's account on top of the peer's usage body, but only those chosen after the body was read, and reads the peer's taper on the sum (`NewSessionVerdict.Placed`). An account they bring to its `allowed_sessions` is at its cap and is not targeted. A placement chosen before the body was read is the body's to count.
+6. A placement ends when its turn ends: answered, failed before the upstream, refused, or with the client gone. A turn that ranks again moves its placement to the new choice, so a peer's refusal moves it to where the recompute sends the turn. A turn served by this daemon counts on the account each upstream attempt is sent to, whatever its last ranking chose: when every peer attempt fails and the turn is served here, when a dead credential fails over, and when a spent account fails over or the admission gate spills the request inside the transport.
+7. A warm session's turn ranks nothing and holds no placement. It counts once its request is under way, as before.
+
+§117.2 What it leaves open.
+
+- A placement chosen while the decider was reading the peer's body may be counted by neither until the next body: the box refuses it `at_cap` if it takes the account past its allowance.
+- A cold session that a daemon with no peers ranks again and keeps on its own account holds no placement. It counts once its request is under way, as a warm one does.
+- A warm session's turn that starts while a choice is being made is not part of that choice, so the choice can read its account one session low, as before §117.
+- Only the transport that replays a Messages or Responses POST moves a placement to the account an attempt is sent to. A Codex socket, or a request too large to replay, that this daemon serves after its ranking chose a peer keeps its placement on the peer's account until it ends, so it counts on no account of this daemon's.
+- A session started on a preferred account (`X-Subrouter-Preferred-Account-ID`) on a daemon with no peers is placed without a ranking. It holds no placement and counts once its request is under way.
+- A refugee placed on a box (§67) is not counted by the laptop until the box's next body. The refugee cap bounds it.
+- The pool board's would-go-to-a-peer row ranks the peers on their bodies without this daemon's placements.
+- Every choice reads the session store under one lock, so one daemon's new placements are chosen one at a time.
+
+§117.3 See it.
+
+- The `remote pool decision` line has `target_live_sessions`, the target's live count as the ranking read it, and `target_placed`, how many of those are this daemon's placements since the peer's body.
+- On a box, the `targeted placement` line's `live_sessions` counts the placements in flight, and a refusal past the allowance is `remote pool target refused` with `reason=at_cap` on the decider.
+- `usage-status` verdicts and `srq pool` count a placement from its choice.
+
+§117.4 Go back. `SUBROUTER_PLACEMENT_LIVE_AT_CHOICE=0` and a restart count a placement as live only once its request is under way, as before §117. Unset, `1`, `true`, `yes` or `on` is on. `0`, `false`, `no` or `off` is off. Any other value stops `serve` with a message that names it. Off logs `placement live at choice disabled by SUBROUTER_PLACEMENT_LIVE_AT_CHOICE; ...` once at startup. The switch acts on every rule above, on a box too: a box with it off judges targeted turns as before, and a laptop with it off counts none of its own placements on a box.
+
+§117.5 Tests, run through `ops/bin/sr-local-ci` on macOS, on real Servers measured by their real usage sweep (`e2eMeasuredServer`, `newE2EBox`), with the fixture above unless a test names its own. Each holds its turns at the upstream until it has read what it checks.
+
+`internal/proxy/live_placement_test.go`:
+
+- `TestTwentyNewSessionsAtOnceTakeOnlyTheDrainingAccountsAllowance`: twenty new sessions at once on a daemon's own accounts. While in flight, `burn` 4, `s1` 10, `s2` 4 and `s3` 2, and each turn is answered 200 where it was placed.
+- `TestTwentyNewSessionsAtOnceThroughABoxTakeOnlyTheAllowanceUnrefused`: the same through a box, from a laptop with no account of its own. The box sees `burn` targeted 4 times and refuses nothing, and the live and served counts are those above.
+- `TestTwoDaemonsBurstingAtOneBoxGetOnlyItsAllowance`: two laptops, ten new sessions each, at once. `burn` is live and served 4 times. Each laptop sent `burn` 4, the box refused the other 4 `at_cap`, and the laptops placed them again.
+- `TestTwentyFableSessionsAtOnceSubstitutedToOpusTakeOnlyTheAllowance`: twenty new Fable sessions at once on a daemon whose four accounts have all spent their Fable meter and that has no peer. Each turn is selected on the Fable pool, substituted to Opus (§11) and selected again, and `burn` is live 4 times once the counts stop moving. A turn's first selection can place it on `burn` past the allowance until its Opus selection moves it, so `burn` reads over 4 for an instant and the turns chosen in that instant go to the steady accounts. With the turn's placement taken off the Opus selection, the test was red in 3 runs of 8, with `burn` at 2.
+- `TestAPlacementUnderWayCountsOnceOnItsAccount`: three sessions under way on `burn` count 3 there, and a fourth new session goes to `burn`.
+- `TestAPlacementOnABoxCountsOnceAfterTheBoxCountsIt`: three sessions placed on `burn` through a box, then a body read after them. The fourth goes to `burn`, and its decision line reads `target_live_sessions` 3 and `target_placed` 0.
+- `TestAPlacementEndsWithItsTurn`: four placed on `burn` through a box, and two of their clients leave while the box holds them. The next new session goes to `burn`, with `target_placed` 2.
+- `TestARefusedPlacementCountsWhereItsTurnGoes`: the box's own four sessions fill `burn` after its body. The laptop's turn is refused `at_cap` and placed on `s1`, and the next new session ranks `s1` with `target_placed` 1.
+- `TestAPlacementServedHereAfterThePeersRefuseCountsHere`: three box accounts allowed 1 each are filled after the body. Two refusals reach the bound, the turn is served on the laptop's own account, and it counts 1 there.
+- `TestAPlacementFollowsItsTurnThroughAFailover`: a turn refused as spent on `first` fails over inside the transport and is live 1 on `second` and 0 on `first`.
+- `TestABurstLeavesNothingCountedWhenItEnds`: after a burst on a daemon's own accounts and one through a box, every account on the daemon, the box and the laptop is at 0 live. The next new session goes to `burn` on each, and the laptop's decision line has `target_placed` 0.
+- `TestAWarmTurnIsNoPlacementAndSequentialSessionsRankAsBefore`: six new sessions, each answered before the next starts, all go to `burn`. With `burn` holding four placements, a warm session's next turn stays on `burn` and counts once: 5 live.
+- `TestATurnChoosingAgainDoesNotCountItsOwnPlacement`: a turn's second choice reads another turn's placement on `burn` and not its own, and a choice that fails leaves only the other turn counted.
+- `TestPlacementLiveAtChoiceOffPlacesABurstAsBefore`: off, both bursts are live on `burn` past its allowance (20 of 20 on each, in the race-detector run).
+
+`selectacct/new_session_verdict_test.go`: `TestAPlacedVerdictIsTheOwnersVerdictOnTheHigherCount`. On 5,000 random scores, `Placed(n)` on the verdict at L live equals the owner's verdict at L+n live. 242 of them were brought to their cap by the placements, 27 of those chosen for a reset.
+
+`cmd/subrouter/live_placement_test.go`: `TestPlacementLiveAtChoiceFromEnvironment` and `TestServeSetsThePlacementLiveAtChoice`, as §115's.
+
+At the commit before the fix (`6538bce6`, the code of `fc1a0def` with the first three tests), the three failed:
+
+```
+live_placement_test.go:156: live while in flight map[burn:20 s1:0 s2:0 s3:0]; want burn at its 4 and the other 16 on s1, s2 and s3 in drain order
+--- FAIL: TestTwentyNewSessionsAtOnceTakeOnlyTheDrainingAccountsAllowance (1.30s)
+live_placement_test.go:190: live on the box while in flight map[burn:20 s1:0 s2:0 s3:0]; want burn at its 4 and the other 16 on s1, s2 and s3 in drain order
+--- FAIL: TestTwentyNewSessionsAtOnceThroughABoxTakeOnlyTheAllowanceUnrefused (0.84s)
+live_placement_test.go:225: burn live map[burn:20 s1:0 s2:0 s3:0] while in flight and served map[burn:20]; want 4
+--- FAIL: TestTwoDaemonsBurstingAtOneBoxGetOnlyItsAllowance (1.07s)
+```
+
+Changed tests. `TestE2EBurndownPeerWinsUnderItsCapAndItsCapRefusesTheNext` (§31's E1b) sent a second session while the first was in flight on a box account allowed 1, and expected the box to refuse it `at_cap`. The laptop now counts the first and keeps the second local without asking the box. The test checks that and is renamed `TestE2EBurndownPeerWinsUnderItsCapAndTheNextStaysLocal`. `TestAFanOutOfSubagentsIsPlacedWithinTheBoxsTaper` (§115) expected the sixteen past `burn`'s allowance on `s1` and one refusal. They now spread over `s1`, `s2` and `s3` in drain order, and nothing is refused. `codex_cold_rerank_test.go` passes the new argument to `placeForSession`. No other assertion changed.
+
+Each part was then taken out of a clone of the branch in turn, by a script outside the repository, and the new and changed tests run through `sr-local-ci`. Each went red for the reason it should:
+
+- A choice ranking on the counts its scheduler read before the lock (rule 2): twenty at once on a daemon's own accounts were all live on `burn` (`TestTwentyNewSessionsAtOnceTakeOnlyTheDrainingAccountsAllowance`), and `TestATurnChoosingAgainDoesNotCountItsOwnPlacement`.
+- Choices made without the lock (rule 2): `burn` 20 on a daemon's own accounts, and 8 from two daemons at one box.
+- No placement recorded (rule 1): ten of the new and changed tests, the three regression tests first.
+- A placed session counted again through its request under way (rule 3): eleven, among them `TestAPlacementUnderWayCountsOnceOnItsAccount` (`burn` 4 and `s1` 2 for three sessions on `burn`).
+- The box judging a targeted turn on the counts from before the choice, recording nothing (rule 4): `TestTwoDaemonsBurstingAtOneBoxGetOnlyItsAllowance`, with `burn` 8 live on the box and nothing refused.
+- No placement counted on top of a peer's body (rule 5): six, among them `TestTwentyNewSessionsAtOnceThroughABoxTakeOnlyTheAllowanceUnrefused` and the E1b test.
+- Placements chosen before the body counted on top of it too (rule 5): `TestAPlacementOnABoxCountsOnceAfterTheBoxCountsIt`, its fourth session sent to `s1`.
+- `Placed` adding the count without the cap (rule 5): `TestAPlacedVerdictIsTheOwnersVerdictOnTheHigherCount`, the burst through a box, the E1b test, the fan-out and `TestABurstLeavesNothingCountedWhenItEnds`.
+- No end with the turn (rule 6): `TestAPlacementEndsWithItsTurn`, `TestABurstLeavesNothingCountedWhenItEnds`, and the sequential sessions of `TestAWarmTurnIsNoPlacementAndSequentialSessionsRankAsBefore`, which filled `burn`.
+- A turn's first placement kept when it ranks again (rule 6): `TestARefusedPlacementCountsWhereItsTurnGoes` and `TestATurnChoosingAgainDoesNotCountItsOwnPlacement`.
+- A turn's own earlier placement counted in its next choice (rule 2): `TestATurnChoosingAgainDoesNotCountItsOwnPlacement`.
+- No move to the account an attempt is sent to (rule 6): `TestAPlacementServedHereAfterThePeersRefuseCountsHere` (2 on `own`) and `TestAPlacementFollowsItsTurnThroughAFailover` (1 on each account).
+- The switch not read: `TestPlacementLiveAtChoiceOffPlacesABurstAsBefore`. `serve` not setting it: `TestServeSetsThePlacementLiveAtChoice`.
+
+A move made where the handler serves a turn locally was in the first version and was taken out: with it gone no test went red, because for every Claude turn the transport's move at each attempt covers the same case. What it alone covered is listed in §117.2.
+
+Rule 7 is what nothing changes. `TestAWarmTurnIsNoPlacementAndSequentialSessionsRankAsBefore` holds it; no part of §117 can be taken out to make a warm turn a placement.
+
+The new tests pass under `-race`. The whole of `./internal/proxy` and `./cmd/subrouter` ran through `sr-local-ci` at load averages up to 157. `./internal/proxy` passed 2,463 of its 2,465 top-level tests, with one skipped and one load red, `TestNoInternalHeaderReachesAnthropicOnABoxServedTurn`, whose calibration timed out reading a box's usage body and which passed alone. `./cmd/subrouter` failed only the five tests that fail on `main` on macOS, the two the sandbox refuses by design, and one load red that passed alone. `selectacct` and `session` under `-race`, the `ops` docs, public and skills checks, and `srq selftest` pass.
+
+- Knobs: `SUBROUTER_PLACEMENT_LIVE_AT_CHOICE` (on by default)
+- Log: `remote pool decision` gains `target_live_sessions` and `target_placed`; `placement live at choice disabled by SUBROUTER_PLACEMENT_LIVE_AT_CHOICE` at startup when off
+- Code: `internal/proxy/live_placement.go` (new: the owner's dated comment, the switch, `turnPlacement`, `choose`, `servedLocally`, `liveSessionCounts`, `placedSince`), `internal/proxy/session_counts.go` (`SchedulerActiveSessionCounts`), `internal/proxy/proxy.go` (`ActiveSessions.placing` and `placed`, the handler opening the turn's placement, `accountSelectionOptions.placement`, `usageLimitRetryTransport.placement`), `internal/proxy/remote_pool_decide.go` (`remotePoolTurn.placement`, `crossPoolRanking.rank` and `placedOn`, `placeForSession`, `decisionCandidates`, `crossPoolCandidate.Placed`, the decision line), `internal/proxy/target_placement.go` (`selectTargetedAccount`), `selectacct/new_session_verdict.go` (`NewSessionVerdict.Placed`), `cmd/subrouter/live_placement.go` (new), `cmd/subrouter/main.go`
+- Tests: `internal/proxy/live_placement_test.go`, `selectacct/new_session_verdict_test.go`, `cmd/subrouter/live_placement_test.go`; changed, as above: `internal/proxy/crosspool_e2e_test.go`, `internal/proxy/subagent_placement_peers_test.go`, `internal/proxy/codex_cold_rerank_test.go`
+- Docs: `ops/OPERATING.md` (A new session counts on its account from the moment it is placed, the settings table), `ops/skills/subrouter/SKILL.md` (Explain why the router picked an account), `ops/KNOWN-ISSUES.md` (Before §117; Residual gaps §117 leaves open; §115's two gaps marked fixed), `README.md`
+- Related: amends §41 (a verdict peer's live count in a burst), §115.3 and §115.11 (the fan-out at once and one at a time), and §31's E1b test. §72's paced allowance is what the placements fill, and its burn measure (the admission gate's admitted sessions) is unchanged.
+
+## 118. An Opus or Sonnet turn stays off the share of an account's week its unspent Fable meter needs
+
+Owner, 2026-11-29, asked "Hold back week for Fable? Opus would stay off the share of an account's week that its unspent Fable needs, whenever another account can take the turn": "1) yes".
+
+What was measured on the live pool, 2026-11-30 05:00 UTC, in invented names. Six accounts had their week 99% to 100% used with 21% to 69% of their Fable meter unspent, 19 to 82 hours before their roll: about three accounts' worth of weekly Fable that no turn could spend. One account, `fresh`, nine hours after its roll, read its week 28% used and its Fable meter 1%, all from one Opus session placed on it. The pool was short of both meters: the 24-hour pressure (§94) was 3.0 on the week and 4.4 on Fable.
+
+The cause. A Fable turn spends the Fable meter and the week; an Opus or Sonnet turn spends the week alone (§24, §64). Nothing kept an Opus turn off an account whose week its own Fable still needed. §65 ranks an account at up to 2x as its Fable meter fills, which reorders but does not keep Opus off the others: an account with Fable left still leads an Opus ranking whenever its pace does, and a warm session stays there (§20, §35) until the week is spent. §57's reservation, off since 2026-10-15, cut the same accounts' pace for Opus and never kept Opus off them either.
+
+§118.1 The data shape. `Score.FableWeekHold` is the share of the account's week its unspent Fable meter still needs: (1 − used) × k, set beside `FableSpent` from the same window (`claudeFableWeekHold`) and inherited by every model view. k is the week a full Fable meter costs, 0.5, the constant §57 already named (`claudeFableSliceOfWeekly`). Measured: a Fable claim took a week from 100% to 42% used and the meter from 116% to 0 (§64); on 2026-11-30 the burn route's 24-hour and 6-hour windows read the week rising 0.48 to 0.57 of what the Fable meter rose on accounts that served almost only Fable, 0.50 to 0.55 on most, and 0.7 to 1.05 on accounts that also served Opus. A per-account figure from the meters alone reads that mix of models, not what Fable costs, so the constant stays; 0.5 sits at the low end of the measured cost, which keeps a held account under its line while Fable spends it (below). The line is the owner's reserve plus `FableWeekHold`, on the measured week (`WeeklyRemaining`). Measured, not `WeeklyHeadroom`: the live debit takes `LiveDebitPerRequest`, 2% of the week, per routed request, so a debited line would hold a busy account after a few requests and free it at the next reading. The line reads no §57 reservation either, so turning `SUBROUTER_FABLE_RESERVATION` on does not count Fable twice. The verdict carries the answer as `fable_held` (`NewSessionVerdict.FableHeld`), the owner's call: it alone knows its reserve and the reset choices that lift the line.
+
+A held account stays where Fable spends it. A Fable turn spends k × its Fable spend of the week, so the week left less the line does not change while only Fable runs there: an account at its line stays at it until its Fable meter is spent, when the line is zero. Only a non-Fable turn lowers it.
+
+§118.2 The rules.
+
+1. An account with its Fable meter used fraction f, read and live, holds back (1 − f) × 0.5 of its week. An Opus or Sonnet turn has room only above the owner's reserve plus that share. A Fable turn sees the whole week, as before.
+2. A new Opus or Sonnet session is not placed on an account at or under its line while another account, local or on a peer, can take it. The line is a demotion among the accounts that can take a new session, never a refusal: a held account ranks below every routable account that is not held (a comparator clause after the machine slot and before every quota clause, `reasonFableHeld`), and above every account that cannot take a new session. When every account that can take the turn is held, a held one takes it, ranked among the held by the clauses below.
+3. A warm Opus or Sonnet session on an account at or under its line moves once, as it would off a spent window, when another account can take the turn. Selection releases it as capacity eviction does (§27), and the ranking then sends it to the best account that can take the turn and is not held, local or on a peer. With none, it stays, its record touched and not rewritten. A session held on a peer's account leaves on the peer's cached `fable_held` under the same condition: the hold ends, the held account is left out of this turn's ranking only (not marked refused, since it still serves Fable, and Opus when every account is held), and the turn is re-ranked as a forced switch. It moves once: the account it moves to is above its line, and a held account it left stays held while Fable spends it (§118.1).
+4. An account with no Fable meter, an unread one, an elapsed one or a spent one holds back nothing. Missing means unknown, never empty (§13). The null-means-unused placeholder the proxy adds when neither the usage answer nor the probe gave a Fable figure has no reset time, and a real reading always has one, so a Fable window without a reset is unread. A real reading of 0% with a reset holds half the week.
+5. A peer's accounts obey the same line when a hop-0 daemon ranks them. The daemon that holds the account computes the line and publishes `normalized.new_session.fable_held` on the top level and on every pool entry, and `normalized.fable_week_hold` at the top level for display. A deciding daemon on §118 ranks a peer account whose verdict says `fable_held` as it ranks a held local one, for Opus and Sonnet turns. `fable_held` is not part of `eligible`, so a box serves a turn targeted at a held account. A box before §118 publishes no `fable_held`, so its accounts rank as before; a deciding daemon before §118 ignores it and ranks held accounts as before, and the box serves what it sends.
+6. The line lifts where the router spends the week on purpose. In the last 24 hours before the roll (§41, §53) the account is unheld, so the drain spends its week on every model and nothing is left at the roll for the line's sake. So is a week-reset holder in its early burndown (§56), whose claim refills the week and the Fable meter alike, and an account chosen to run its week to its limit for its next saved reset (§95.2). An account chosen for its Fable meter stays held on the Opus pool: its Fable is what the line keeps. An early burndown on the account's pace (§110) does not lift the line. That projection measures a burn the line itself lowers, so lifting there would let Opus in, raise the burn, end the burndown and restore the line, moving every warm Opus session each time; the 24-hour window lifts it in time for the drain. Under an owner's reserve (`SUBROUTER_RESERVED_ACCOUNTS`, §60) the line sits above the reserve, since the reserve stops Fable turns too. In the final day §60 lifts the reserve and the line lifts with it.
+7. Haiku turns, side requests, Fable turns, Codex accounts and every unscoped view are unaffected. The line binds only on a scheduler scoped to the Opus or Sonnet pool (`Scheduler.HoldsForFable`, `nonFableClaudeTurn`). A side request follows its session's pin as before. A Codex account has no Fable meter. The CLI's `Use` column reads `new_session.eligible` or an unscoped score, and neither changes.
+8. `SUBROUTER_FABLE_WEEK_HOLD=0` and a restart turn it off. Unset, `1`, `true`, `yes` or `on` is on; `0`, `false`, `no` or `off` is off; any other value stops `serve` with a message that names it. Off, this daemon holds none of its accounts, publishes no `fable_week_hold` and `fable_held: false`, and ranks a peer's held account as any other. Off logs `fable week hold disabled by SUBROUTER_FABLE_WEEK_HOLD; ...` once at startup. k is not a setting: it is Anthropic's ratio, read off the meters (§118.1), and a change to it is a one-line change with its test.
+9. It is visible. The usage-status row carries `normalized.fable_week_hold` and `normalized.new_session.fable_held`. `srq pool` flags a held account `FABLE-HELD (45% of week)` and explains it in the legend, a peer's as the peer's word. The pool board marks it `FH45` beside the pace, with a legend line, and its state note adds `held for Fable: 45% of its week is kept for its unspent Fable meter, ...`. The ranking reason, in the board and the decision line's `clause`, reads `the other is held for Fable: an Opus or Sonnet turn there spends the week its unspent Fable meter needs`.
+
+§118.3 Why a warm session moves (rule 3). Staying (P8, §35: only a forced switch moves a session) costs the measured case itself: a warm session rarely goes cold, since every turn renews its one-hour warm window, and the one on `fresh` spent 28% of a week in 9 hours, about 3% an hour. Left there it would spend the half of the week `fresh` holds for Fable in about another 16 hours, a full Fable meter lost on that account. Moving costs one cold-cache turn: the conversation's prefix is written to the new account's cache once (on Anthropic's published rates a 1-hour cache write bills 2x the input, a cache read 0.1x), an estimate, not measured here. It happens at most once per warm session per account per week, since a held account stays held while Fable spends it (§118.1). The sim below moved 22 to 25 Opus sessions a week across 24 accounts. The owner's holdout already moves a warm session off a line in the week (§20), and capacity eviction moves one when somewhere better exists and keeps it otherwise (§27); this rule is built the same way.
+
+§118.4 What the rule saves, simulated. `selectacct/fable_week_hold_sim_test.go` places a pool of 24 accounts for three weeks through the real Scheduler, with the hold on and off, and measures the Fable meter left unspent at each roll over the last two. Sessions arrive at random, last 1 to 23 hours, and spend 3% of a week an hour (Opus) or 5% of a Fable meter an hour (Fable). Demand is 0.55 of the pool's week for Opus and 1.1 of its Fable meters for Fable: together 1.12 times the week, which with the hold off gives 24-hour pressures of 2.3 to 3.2 on the week and 4.8 to 5.9 on Fable, and 3.5 to 4.5 accounts at a time with their week spent and 20% or more of their Fable meter left (six of 23 on 2026-11-30). Per week, in accounts' worth of a meter:
+
+| a full Fable meter costs | Fable lost at the rolls, off | on | saved | week lost at the rolls, off / on | Opus sessions moved |
+|---|---|---|---|---|---|
+| 0.50 of a week | 3.94 | 2.26 | 43% | 0.55 / 0.44 | 25 |
+| 0.55 of a week | 4.29 | 2.97 | 31% | 0.32 / 0.36 | 22 |
+
+The saving depends on how short the pool is and how long sessions last. With sessions of 1 to 7 hours it was 10% to 35% (at 0.8 and 1.4 of supply: 1.75 to 1.47), and at 0.9 and 1.4, a pool short of week by half, none (2.62 to 2.45 at 0.50, 3.51 to 3.58 at 0.55). The test fails if the hold saves less than a fifth at the calibrated demand, or leaves more than 0.05 of a week more unspent at the rolls.
+
+What the rule cannot do. With the week short pool-wide, Opus demand beyond the share of the week Fable does not need overflows onto held accounts once the others are spent, since the rule never refuses a turn, and each unit of week it takes there is Fable lost. The sim counts no peers, reserves, 5h brake or saved resets (which refill accounts mid-week and are how the live pool burned above 1.0); it reads every meter every hour where the daemon reads every few minutes in whole percents; demand is Poisson with a fixed mix and a fixed hourly cost per session.
+
+§118.5 What this leaves open.
+
+- A pool short of week overflows Opus onto held accounts (§118.4), and Fable is lost there.
+- A warm session moved off a held account pays one cold-cache turn (§118.3).
+- k is a constant. If Anthropic changes the Fable limit's share of the week, the line is wrong until the constant changes; the burn route (§92.2) shows the ratio as the week's burn over the Fable meter's on accounts that serve mostly Fable. With k above the true cost, a held account climbs back above its line as Fable spends it, and its warm Opus sessions can move again.
+- A deciding daemon before §118 places Opus on a box's held accounts as before. Deploy both daemons.
+- An early burndown on the account's pace keeps the line (rule 6), so a held account Fable does not spend waits for its 24-hour window to drain on Opus.
+- The kept-off line is logged where selection places a new session and where a released session is ranked. A ranking of the peers alone (the laptop with no local account that can serve) logs it on the decision line's `kept_off_for_fable` only.
+
+§118.6 See it.
+
+- `claude new session kept off an account held for fable` at Info, with `kept_off` (the account the ranking would otherwise have chosen, `<peer>/<account>` for a peer's), `to_account` and, for a peer, `to_peer`.
+- `claude session leaving an account held for fable` at Info, with `account`, `to_account` and, for a peer, `to_peer`; the move itself logs `session moved to another account; upstream prompt cache is cold` with `move_reason=fable_held` when it lands on a local account. `claude session stays on an account held for fable; every account that can take the turn is held` at Debug.
+- A session held on a peer: `remote pool hold ended` at Info with `reason=fable_held`, `kind=fable_held`, `source=cached_verdict`.
+- The decision line's `session_state` reads `fable_held` for a released session, and `kept_off_for_fable` names the account the hold kept the turn off.
+
+§118.7 Tests. `selectacct` bare; `internal/proxy` and `cmd/subrouter` through `ops/bin/sr-local-ci` on macOS, on real Servers measured by their real usage sweeps, a box publishing its own verdicts (`newE2EBox`).
+
+`selectacct/fable_week_hold_test.go`:
+- `TestAnOpusOrSonnetTurnGoesToAnAccountAboveItsFableLine`: `held` (48% of its week left, Fable untouched) leads on pace; Opus and Sonnet pick `free` (20% left, Fable 70% used) with `reasonFableHeld`, `FableHoldKeptOff` names `held`; off, `held` wins.
+- `TestTheFableLineLeavesFableHaikuAndUnscopedRankingsAlone`: the Fable, Haiku and unscoped explanations are identical with the switch on and off.
+- `TestAHeldAccountTakesTheTurnWhenNoOtherCan`: against a spent account and one under the short floor, the held account is picked, its verdict eligible and `fable_held`.
+- `TestOnlyAReadUnspentFableMeterHoldsWeek`: no Fable window, the placeholder, an elapsed reading and a spent meter hold 0; untouched 0.5; 60% used 0.2.
+- `TestTheFableLineSitsAboveTheOwnersReserve`, `TestTheFableLineLiftsWhereTheRouterSpendsTheWeek` (roll window, reset burndown and week choice lift it; a Fable choice and a pace burndown do not; in its roll window the account takes the Opus turn), `TestAPeersHeldAccountRanksBelowOnAnOpusTurn`, `TestTheVerdictSaysFableHeldOnlyWithTheSwitchOn`.
+- `selectacct/fable_week_hold_sim_test.go`: `TestTheFableWeekHoldSavesFableInAShortPool` (§118.4).
+
+`internal/proxy/fable_week_hold_test.go`:
+- `TestANewOpusSessionIsKeptOffAnAccountAtItsFableLine`: two new Opus sessions go to `fable-out`, each with a kept-off line naming `fable-left`.
+- `TestANewOpusSessionTakesAHeldAccountWhenNoOtherCan`: with the other account spent, `fable-left` serves it.
+- `TestAWarmOpusSessionLeavesAnAccountThatReachesItsFableLine`, the measured case: a session on `fresh` (28% and 1% used), whose week then reaches 51% used, moves to `out` (Fable spent, a quarter of its week left) on its next turn and stays; one leave line, one move line with `move_reason=fable_held`.
+- `TestAWarmOpusSessionStaysWhenNoOtherAccountCanTakeIt`: it stays, one stay line at Debug.
+- `TestTheFableLineMovesNoHaikuSideRequestOrFableTurn`: a warm Haiku session, a warm Fable session and a `count_tokens` request on `fresh` stay there once it is held.
+- `TestWithTheFableWeekHoldOffNothingIsHeld`: off, the new session goes to `fable-left`, a warm one stays, and usage-status publishes no hold.
+- `TestUsageStatusAndTheBoardSayAnAccountIsHeldForFable`: usage-status `fable_week_hold` 0.5, `fable_held` and eligible for `fable-left`, 0.15 and not held for `fable-out`; the board row's `fable_held`, `fable_week_hold` and state note.
+- `TestABoxAccountAtItsFableLineIsKeptOffANewOpusSession`: the box's verdict on `b-left` is eligible and `fable_held`; the laptop targets `b-out`; the kept-off line names `box/b-left`.
+- `TestABoxAccountAtItsFableLineTakesTheTurnWhenNoOtherCan`: with `b-out` spent the laptop targets `b-left`, and the box serves it.
+- `TestAWarmSessionHeldOnABoxAccountLeavesWhenItReachesItsFableLine` and `TestAWarmSessionHeldOnABoxAccountStaysWhenNoOtherCanTakeIt`.
+- `TestADaemonOnEitherSideOfTheFableHoldKeepsWorking`: a box whose body is stripped of `fable_held` and `fable_week_hold` gets the new session on `b-left`, as before; a turn targeted at the held `b-left`, as a deciding daemon before §118 sends it, is served there.
+
+`cmd/subrouter/fable_week_hold_test.go`: `TestFableWeekHoldFromEnvironment` and `TestServeSetsTheFableWeekHold`. `srq selftest` covers the flag, its legend for this daemon and a peer, `--json`, a section with no held account and values that are not a share. `internal/proxy/pool_ui_page_test.mjs` (`node --test`) runs the board page's own script on rows held, above their line and with no hold, and checks the `FH45` mark and its legend.
+
+Red before §118. The served-by assertions of rule 2 and of rule 3's measured case, locally and on a box, run on `fc1a0def` as a file that names no §118 symbol, through `sr-local-ci`:
+
+```
+--- FAIL: TestRedProofANewOpusSessionIsKeptOffAnAccountAtItsFableLine
+    a new Opus session was served by "fable-left"; want fable-out, above its Fable line
+--- FAIL: TestRedProofAWarmOpusSessionLeavesAnAccountThatReachesItsFableLine
+    turn 2 of the warm session was served by "fresh"; want out, once fresh reached its Fable line
+--- FAIL: TestRedProofABoxAccountAtItsFableLineIsKeptOffANewOpusSession
+    a new Opus session {Status:200 ServedBy:b-left Pool:remote Peer:box ...}; want b-out on box
+--- FAIL: TestRedProofAWarmSessionHeldOnABoxAccountLeavesWhenItReachesItsFableLine
+    turn 2 {Status:200 ServedBy:b-fresh Pool:remote Peer:box ...}; want b-out once b-fresh reached its Fable line
+```
+
+The same file passed on this branch.
+
+Each part was then taken out of a copy of this branch in turn by a script outside the repository, and the tests named were run (`selectacct` bare, the rest through `sr-local-ci`). Each went red for the predicted reason:
+
+- The comparator clause (rules 1, 2, 5): `TestAnOpusOrSonnetTurnGoesToAnAccountAboveItsFableLine`, `TestAPeersHeldAccountRanksBelowOnAnOpusTurn`, `TestANewOpusSessionIsKeptOffAnAccountAtItsFableLine` and `TestABoxAccountAtItsFableLineIsKeptOffANewOpusSession`.
+- A held account refused by selection like a spent one (rule 2, never refused): `TestANewOpusSessionTakesAHeldAccountWhenNoOtherCan`.
+- The local release of a warm session (rule 3): `TestAWarmOpusSessionLeavesAnAccountThatReachesItsFableLine`. The release of a session held on a box: `TestAWarmSessionHeldOnABoxAccountLeavesWhenItReachesItsFableLine`. A box hold ended with no other account to take the turn: `TestAWarmSessionHeldOnABoxAccountStaysWhenNoOtherCanTakeIt`. That one first survived, since the untargeted last resort put the turn back on the same account; the test now also checks the turn reached the box targeted and that no hold ended.
+- An unread placeholder, or an elapsed reading, holding week (rule 4): `TestOnlyAReadUnspentFableMeterHoldsWeek`.
+- A peer's `fable_held` ignored (rule 5): `TestAPeersHeldAccountRanksBelowOnAnOpusTurn` and `TestABoxAccountAtItsFableLineIsKeptOffANewOpusSession`. The verdict without `fable_held`: `TestAHeldAccountTakesTheTurnWhenNoOtherCan`, `TestTheVerdictSaysFableHeldOnlyWithTheSwitchOn`, `TestUsageStatusAndTheBoardSayAnAccountIsHeldForFable` and `TestABoxAccountAtItsFableLineIsKeptOffANewOpusSession`.
+- The line kept in the roll window, in a reset holder's burndown or on a week choice, or lifted in a pace burndown (rule 6): `TestTheFableLineLiftsWhereTheRouterSpendsTheWeek`, each time. The reserve not stacked under the line: `TestTheFableLineSitsAboveTheOwnersReserve`.
+- The line binding every turn, not only Opus and Sonnet (rule 7): `TestTheFableLineLeavesFableHaikuAndUnscopedRankingsAlone` and `TestTheFableLineMovesNoHaikuSideRequestOrFableTurn`.
+- The switch ignored where this daemon ranks (rule 8): `TestAPeersHeldAccountRanksBelowOnAnOpusTurn`; its own accounts are gated once more where the line is drawn, and that gate taken out turned `TestTheVerdictSaysFableHeldOnlyWithTheSwitchOn` and `TestWithTheFableWeekHoldOffNothingIsHeld` red. `serve` not setting the switch: `TestServeSetsTheFableWeekHold`.
+- `fable_week_hold` not published, the board's note dropped (rule 9): `TestUsageStatusAndTheBoardSayAnAccountIsHeldForFable`. The kept-off line not logged: `TestANewOpusSessionIsKeptOffAnAccountAtItsFableLine` and `TestABoxAccountAtItsFableLineIsKeptOffANewOpusSession`.
+
+The whole `./internal/proxy` package, run once through `sr-local-ci` before the docs, had one red, `TestAWarmSessionNeverMovesForAChoice`, which §118 moves on purpose (Changed tests).
+
+Changed tests. Three tests isolate an older clause from the line, which decides first where their fixtures sit under it, and now run with the hold off: `TestTheFableSpentPreferenceIsGradedAndBounded` (§65's factor) and `TestAFableChoiceLoadsOnlyTheFablePool` (§95.2) in `selectacct`, and `TestAWarmSessionNeverMovesForAChoice` (§95.2) in `internal/proxy`, whose `held` account is under its line once its choice ends, so §118 moved its warm Opus session. Every other assertion is unchanged.
+
+- Knobs: `SUBROUTER_FABLE_WEEK_HOLD` (on by default)
+- Log: as in §118.6
+- Code: `selectacct/fable_week_hold.go` (new: `fableHeld`, `heldForFable`, `Scheduler.HoldsForFable`, `Scheduler.FableHeld`, `Scheduler.FableHoldKeptOff`), `selectacct/limits.go` (`claudeFableWeekHold`, `SetFableWeekHold`), `selectacct/scheduler.go` (`Score.FableWeekHold`, `inheritAccountFacts`, `measuredScore`), `selectacct/explain.go` (the clause), `selectacct/new_session_verdict.go` (`FableHeld`), `internal/proxy/fable_week_hold.go` (new: the log lines, `leavesHeldPeerAccount`, `cachedFableHeld`, `anotherAccountTakesWithoutHold`), `internal/proxy/proxy.go` (`NormalizedUsage.FableWeekHold`, `reuseStickyAssignmentAcross`, the leave and new-session sites, `accountMoveFableHeld`), `internal/proxy/remote_pool.go`, `internal/proxy/remote_pool_decide.go` (`crossPoolPlacement.KeptOff`, `mergeAcrossPools`, `serveHeldTurn`, `inheritPeerAccountFacts`, the decision line), `internal/proxy/pool_ui.go` and `pool_ui.html` (the board), `cmd/subrouter/fable_week_hold.go` (new), `cmd/subrouter/main.go`, `ops/bin/srq`
+- Tests: as in §118.7
+- Docs: `README.md`, `ops/OPERATING.md` (An Opus or Sonnet turn stays off the week an account's Fable needs; Settings), `ops/KNOWN-ISSUES.md` (Before §118; Residual gaps §118 leaves open), `ops/skills/subrouter/SKILL.md`
+- Related: takes over from §65 where an account is under its line (§65's factor orders the accounts on either side of it), and from §57's reservation for the case it was kept for; sits above §60's reserve and lifts with it in the final day; moves a warm session like §27's capacity eviction and §20's holdout; reads §64's Fable meter.
+
+## 119. Each account's tokens by kind, at API list prices, beside what its meters rose
+
+Owner, 2026-11-29: "I want to track, for each account, how many tokens of each type it's spending: how many refreshes, how many caches. I want to track the tokenomics by account and see if it makes sense because I'm on the subscription plan." The owner also plans to run a control account outside subrouter, with Claude Code's defaults, to see whether subrouter costs them: "I feel like I'm using a lot more Claude, more quickly than I remember". Here "refreshes" are cache writes, above all rebuilds (most of the prompt written to the cache again), and "caches" are cache reads.
+
+What was measured before §119, on the laptop daemon's one local Claude account over 24 hours: Fable made 10,386 requests, read 2,014M tokens from the cache, wrote 144M and put out 9.9M; Opus made 8,971 requests, read 1,469M, wrote 49M and put out 5.5M. At Fable 5.2's and Opus 5.5's list prices, with every write at the 1-hour rate, the writes are about 70% of what those tokens would cost at the API. The account's week meter rose 221 points in those 24 hours, with several saved resets claimed. The recorder (`token_usage.go`) already counted cache writes per hour, account and model, but not their lifetime, not fast mode, and not which turns rewrote the cache or why. Nothing put tokens beside the meters they bought.
+
+§119.1 The recorder.
+
+1. Cache writes by lifetime. A row's new `cache_write_5m_input_tokens` and `cache_write_1h_input_tokens` are Anthropic's `usage.cache_creation.ephemeral_5m_input_tokens` and `ephemeral_1h_input_tokens`. `cache_write_input_tokens` stays the total. A response with no `cache_creation` sets neither, and the total minus the two is unsplit. A streamed response's `message_delta` that repeats usage carries final totals, so the split is taken from it as the total is, never added. A `message_delta` that repeats the totals without the breakdown keeps `message_start`'s.
+2. Fast mode. A turn whose usage says `"speed": "fast"` is counted under the model label `<model>:fast`. Fast mode costs twice as much and keeps a prompt cache of its own. The switch counter (`account_switches`) still keys on the model without the suffix, so its counts are unchanged.
+3. Rebuilds. A rebuild is a turn whose usage is in Anthropic's shape (it names cache reads or writes) and whose cache writes exceed its cache reads. A Codex turn, and any other OpenAI-shaped usage, is never one. A row's new `cache_rebuilds` counts rebuilds by cause and `cache_rebuild_write_tokens` their cache writes by cause.
+4. Threads. A thread is a session key and the turn's `X-Claude-Code-Agent-Id` (empty on a main thread), so each subagent is a thread of its own. The recorder remembers each thread's latest turn: when it was sent, the account that served it, the model that answered (without `:fast`) and the model the client asked for. The model asked for is read once, where the proxy handler starts, before the session lease or a rewrite to Opus (§11, §71, §116) can change what the request names (`withClientModel`), and it rides the request's context to the recorder. A turn is sent at its end less its duration, because a cache entry's lifetime runs from the start of the request that wrote or read it. The memory is updated by every successful turn with a tracked session, rebuild or not. It holds 20,000 threads, like the session memory (`tokenUsageMaxSessions`), forgets the least recently seen first, and lives in process memory only. A turn that finishes after a later one leaves the later one as the thread's latest.
+5. The cause of a rebuild is the first of these that matches. They are one table in code, `tokenUsageRebuildCauses`, with whose doing each one is.
+
+| Cause | Rule | Whose |
+|---|---|---|
+| `untracked` | The turn has no tracked session key. | unknown |
+| `first` | The thread is not in memory: a new session, a subagent's first turn, or the first turn since the daemon started or forgot the thread. | client |
+| `switch` | Another account served it than served the thread's latest turn, sent within the hour. | subrouter |
+| `substitution` | Another model answered than answered the thread's latest turn, while the client asked for the same model: subrouter's own rewrite (§11, §71, §116) began or ended. | subrouter |
+| `model` | The client asked for another model than on the thread's latest turn. | client |
+| `expired` | The thread's latest turn was sent more than an hour before, or more than 5 minutes before when this turn wrote only 5-minute entries. | client |
+| `other` | A warm thread on the same account and model: the client changed its prompt's prefix (compaction, an edited system prompt, tools or history, a fast or standard toggle), or the provider dropped the cache. | client |
+
+6. Every new field is additive and omitted when empty. A row written before §119 reads as zero and keeps its shape. The handler passes the agent id to the recorder (`tokenUsageRequest.agentID`). A Codex websocket turn passes neither and is never a rebuild.
+7. The client's model across a hop. A turn the laptop rewrote to Opus reaches the box with Opus in its body, so a daemon's forward to a peer carries the model the client asked for in `X-Subrouter-Client-Model`. On the first hop (no `X-Pool-Hop`, or 0) that model comes from the client's request. A client's own `X-Subrouter-Client-Model` is never read there, and the forward drops it (`session.StripSubrouterHeaders`) before it sets its own. A daemon that receives a forward (hop 1 or more) takes the header, when present, as the model asked for, and a further forward would pass it on. Only token usage reads it. Nothing routes on it: placement, the main model (§114) and the pool still read the body. The header never reaches Anthropic, because every `X-Subrouter-*` header comes off where a request leaves for a provider (§101). Mixed versions: a peer from before §119 sends no header, so a turn it rewrote reads `model` on the daemon that serves it, and the body's model stands in.
+
+§119.2 `tokenomics` on each own row of `/_subrouter/usage-status`. It is attached where `burn` is, so the peer link carries it, for windows `24h` and `7d`:
+
+```json
+"tokenomics": {
+  "24h": {
+    "from": "2026-11-29T05:00:00Z", "to": "2026-11-30T05:34:42Z",
+    "requests": 19411, "requests_without_usage": 0,
+    "tokens": {"uncached_input": 700000, "cache_read": 3483000000, "cache_write_5m": 1000000,
+               "cache_write_1h": 190000000, "cache_write_unsplit": 2000000, "output": 15461000, "reasoning_output": 0},
+    "rebuilds": {"first": {"requests": 120, "write_tokens": 9000000}, "switch": {"requests": 3, "write_tokens": 400000}},
+    "api_usd": {"uncached_input": 5.6, "cache_read": 696.6, "cache_write": 3088.0, "output": 506.0, "total": 4296.2},
+    "unpriced_models": [],
+    "by_model": [{"model": "claude-fable-5-2", "requests": 10386, "tokens": {}, "rebuilds": {"first": {"requests": 80, "write_tokens": 6000000}}, "api_usd": {}}],
+    "meters": {"week": {"rise": 2.21, "covered": 0.98}, "fable": {"rise": 3.05, "covered": 0.98}}
+  },
+  "7d": {}
+}
+```
+
+The example is abbreviated: each `by_model` entry has the full `tokens` and `api_usd`, and `7d` has the same shape as `24h`.
+
+1. `from` is the window's start truncated to the hour, the first hour row counted. `to` is when the block was computed. Tokens sum every client and model of the account.
+2. `uncached_input` is input less cache reads and cache writes, as the recorder normalizes them. A Codex row writes nothing.
+3. `api_usd` sums each kind across the priced models; `cache_write` covers 5-minute, 1-hour and unsplit writes. It is absent when no model in the window is priced. `unpriced_models` names each model whose tokens are in `tokens` and not in `api_usd`. Dollars are rounded to the cent.
+4. `by_model` has one entry per model label, so a `:fast` label is its own, sorted by requests, most first. Each has the same `tokens` keys, its own `rebuilds` by cause, and its own `api_usd`, absent when the model is unpriced. Its `rebuilds` let a reader price the rebuilds at each model's own write price, as `srq tokens` does (§119.5).
+5. `meters` has one entry per meter the account's usage history holds, keyed as the history names it: `week`, `fable` or `week:<feature>`. `rise` is the sum of the meter's increases within segments inside [`from`, `to`], as a fraction of the meter (0.31 is 31 points). A fall, a claimed reset and a roll neither add to it nor take from it, so over a window with claims it can pass 1. `covered` is the share of [`from`, `to`] the series covers. Burn's windows (§92.2) and these read one helper, `meterSpanOver`, cut out of `meterBurn`. Both are rounded to 3 decimals. `meters` is absent with the history off (`SUBROUTER_USAGE_HISTORY=0`) and for an account whose history holds no series.
+6. Collections are always present: `rebuilds` is `{}` and `unpriced_models` and `by_model` are `[]` when empty. An own account with no turns gets a block of zeros.
+7. Each daemon computes the blocks at most once a minute, since peers poll usage-status and each computation reads `token-usage.jsonl`. Within the minute every reader gets the same blocks, with the same `to`. A daemon always runs the recorder; a server built without one publishes no block.
+
+§119.3 Prices. `internal/proxy/token_prices.go` holds Anthropic's API list prices in dollars per million tokens, from the Claude API skill's model table cached 2026-11-03, under a dated comment: input, 5-minute write (1.25x input), 1-hour write (2x input), cache read and output for each of `claude-fable-5-2`, `claude-fable-5-1`, `claude-fable-5`, `claude-opus-5-5`, `claude-opus-5`, `claude-opus-4-8`, `claude-opus-4-7`, `claude-opus-4-6`, `claude-sonnet-5-5`, `claude-sonnet-5`, `claude-sonnet-4-6`, `claude-haiku-5-5` and `claude-haiku-4-5`.
+
+- A label is matched lowercase, without a bracketed suffix (`[1m]`) and without a trailing date (`-20251001`), against a key exactly. So `claude-fable-5-2` never takes `claude-fable-5`'s price, and a model the table does not name, such as a later version, is unpriced rather than priced as an older one.
+- A `:fast` label costs twice every price of its model.
+- An unsplit cache write costs the 1-hour rate, because routed main-thread Claude Code writes 1-hour entries (§21).
+
+§119.4 Not done.
+
+- Haiku 5.5's price above 100K prompt tokens ($0.50 and $2.50) is not applied, because the block prices hourly sums, not prompts.
+- Codex models are unpriced. Bedrock and Azure answers count under the `fallback` account, which is no own row, and have their own cost routes (`bedrock_cost.go`, `azure_codex_cost.go`).
+- Each daemon remembers only the threads it served. A warm session that subrouter moves to another daemon still reads `first` on the one it lands on, a client cause, though subrouter moved it.
+- A main thread's Haiku requests (titles, summaries) are turns of the same thread. The rebuild after one compares against it and reads `model`.
+- The thread memory is process memory, so the first rebuild of each thread after a restart reads `first`.
+- The Claude API key credit meter (`claudeAPIListCostUSD`) still prices by family through `bedrockPriceFor` and every write at the 5-minute rate, as before. §119 leaves it as it was.
+
+§119.5 See it.
+
+- `srq tokens [--window 24h|7d] [--json] [--local|--remote]` reads the block from this daemon's `/_subrouter/usage-status` and each peer's from `/_subrouter/peers/usage-status`, as `srq pool` does, and prints each account's tokens, rebuilds, list price and meter rise, with the pool's totals. It prices the writes of the rebuilds subrouter caused at each model's own average write price, the model's `api_usd.cache_write` over its write tokens, from the model's `rebuilds`. An unpriced model's part counts in tokens and not in dollars. For a daemon whose `by_model` entries carry no `rebuilds`, it uses the account's average write price.
+- `curl -fsS http://127.0.0.1:31415/_subrouter/usage-status | python3 -c 'import json,sys; [print(r["id"], json.dumps(r.get("tokenomics", {}).get("24h"))) for r in json.load(sys.stdin)]'` prints each account's 24-hour block.
+- `/_subrouter/token-usage` rows carry `cache_write_5m_input_tokens`, `cache_write_1h_input_tokens`, `cache_rebuilds` and `cache_rebuild_write_tokens`.
+
+§119.6 Tests, run through `ops/bin/sr-local-ci` on macOS.
+
+In `internal/proxy/token_usage_rebuild_test.go`:
+
+- `TestTokenUsageScannerSplitsAnthropicCacheWrites`: Anthropic SSE and JSON bodies, with and without `cache_creation`, fed whole, a byte at a time and 13 bytes at a time. The split lands; a `message_delta` that repeats the final usage counts once; one that repeats the totals without the breakdown keeps `message_start`'s; `speed: fast` is read in both shapes; OpenAI-shaped usage with cache writes is not Anthropic's.
+- `TestTokenUsageRowsCarryTheWriteSplitAndTheFastLabel`: a fast turn and a standard one land on `claude-opus-5-5:fast` and `claude-opus-5-5`, with the split, after a flush and a reload.
+- `TestTokenUsageNamesEachRebuildCause`: each cause through `recordTurn` with a fake clock, with the turn's write tokens under it. `untracked`; `first` for a new session and for a subagent of a known one; `switch` within the hour and `expired` after it; `substitution` as it begins and as it ends; `model`; `expired` after an hour, and after 5 minutes with only 5-minute writes, but `other` after 5 minutes with 1-hour writes; `other` for a turn sent 55 minutes after the last though it finished 70 minutes after; `other` on a warm thread and on a fast-mode turn. First match wins: another account serving a substituted model is `switch`, and another model after two idle hours is `model`.
+- `TestTokenUsageThreadMemoryForgetsTheLeastRecentlySeen`: past 20,000 threads the least recently seen is forgotten, and its next rebuild is `first`.
+- `TestTokenUsageCountsNoRebuildOutsideAnthropicUsage`: a Codex turn that writes more than it reads, and a turn whose usage was not read, count no rebuild.
+- `TestProxyRecordsClaudeCacheSplitFastModeAndRebuildCauses`: five turns through the real handler in front of a fake Claude upstream. The split is on the row and a repeated `message_delta` counts once; a subagent's fast turn lands on its own label as its thread's `first`; the client's change of model reads `model`. The last two show that the handler passes the agent id and the client's model.
+
+In `internal/proxy/tokenomics_test.go`:
+
+- `TestTokenPriceForMatchesTheTable`: a date suffix, a `[1m]` suffix, upper case, `claude-fable-5-2` against `claude-fable-5`, `:fast` at twice the price, and three unpriced labels, a later Fable version among them.
+- `TestTokenomicsSumsAnAccountsTokensAtListPrices`: a Claude account's block from seeded recorder rows and usage history, decoded by the field names §119.2 promises. Tokens by kind across models and hours; dollars by kind with unsplit writes at the 1-hour rate and fast mode at twice; `from`, `to`, the 24-hour and 7-day windows and a turn older than both; rebuilds on the window and on the model; an unpriced model named and without `api_usd`; `by_model` order; the week's rise and coverage and the Fable meter's flat line; another account's own block; and no `meters` with the history off.
+- `TestUsageStatusCarriesEachOwnAccountsTokenomics`: through the usage-status handler of a Codex daemon. Every own row has the block; a Codex model is unpriced, so there is no `api_usd`; the week's rise across a roll counts only its increases, and its coverage over 7 days is the series' 30 hours; an account with no turns reads zeros with empty lists; a turn recorded 30 seconds after a read is not shown and is shown 61 seconds after; and with no recorder no row has the block.
+
+In `internal/proxy/client_model_test.go`, for the client's model across a hop (§119.1, rule 7):
+
+- `TestAFableTurnTheLaptopRewroteToOpusReachesTheBoxWithTheClientsModel`: a real laptop and a real box, with no Fable left on either. The laptop rewrites three Fable turns to Opus, the first at pool selection and the next two on the held account. Each reaches the box with Opus in its body and `claude-fable-5` in `X-Subrouter-Client-Model`.
+- `TestTheFirstHopReplacesAClientsOwnClientModel`: a client's Opus turn that names Fable in its own header reaches the box with the body's Opus in the header.
+- `TestAForwardPassesOnTheClientModelAPeerSent`: the forward of a turn that arrived at hop 1 passes the peer's header on. A forward from the first hop names the body's model.
+- `TestTheClientModelAPeerSendsNamesTheRebuild`: through the real handler, in front of a fake Anthropic that answers every turn as a rebuild. At hop 1, a Fable turn and then an Opus turn whose header names Fable rebuild for `substitution`. At hop 0 the same turns rebuild for `model`, because a client's own header is not read. Anthropic is never sent the header.
+- `TestALocallyRewrittenTurnRecordsTheClientsModel`: a laptop with no peers serves an Opus turn, then a Fable turn that it rewrites to Opus at pool selection. The second turn rebuilds for `model`. Recording the rewritten Opus would read `other`.
+
+In `ops/bin/srq selftest`: an account with Fable 5.2 and Opus 5.5, whose writes cost $16 and $8 per million, prices subrouter's rebuild writes per model at $56, with an unpriced model's part left out, and at the account's average, $60, when its models carry no rebuilds. The pool check now prices acct-a's part per model: $67.06, against $66.92 at the account's average.
+
+Changed tests. `TestTokenUsageScannerParsesProviderShapes` expects `AnthropicShaped` on its two Anthropic cases. `TestTokenUsageSwitchSessionMemoryEvictsOldest` and `TestProxyRecordsSwitchLatencyStopAndErrors` read the session memory's size through the LRU. `TestProxyRecordsClaudeCacheSplitFastModeAndRebuildCauses` waits for each turn's record before it sends the next (`awaitTokenUsageRequests`). The proxy records a turn when it reads the upstream body to its end, which can come after the client has read the answer, and under load the test once read the last turn's row before it landed. `TestStripSubrouterHeaders` (in `session`) expects `X-Subrouter-Client-Model` gone. The end-to-end box keeps the header each forward carried (`e2eBoxTurn.ClientModel`). Every other assertion is unchanged.
+
+Each rule of §119.1 to §119.3 was then broken in turn, in a copy of the working tree, by a script outside the repository, and the focused tests were run through `sr-local-ci` after each break. Of 40 breaks, each turned a named test red:
+
+- The split: not read from `cache_creation`, added up on a repeated `message_delta`, cleared by a `message_delta` without the breakdown, or left off the row.
+- Fast mode: `speed` not read, no `:fast` label, or a `:fast` label not priced at twice.
+- Rebuilds: counted on OpenAI-shaped usage, counted on any turn with cache writes, a thread keyed without the agent id, a thread memory without a bound, or idle time measured from the finish instead of the send.
+- Each cause taken out of the table in turn (`untracked`, `first`, `switch`, `substitution`, `model`, each of `expired`'s two lifetimes), and `switch` without its hour.
+- The handler passing no agent id, or not the client's model.
+- The block: uncached input not net of the cache, unsplit writes at the 5-minute rate, a date suffix not stripped, a key matched as a prefix, `api_usd` present with nothing priced, no unpriced list, `by_model` in the wrong order or without its rebuilds, the window without rebuilds, `from` not truncated to the hour, a fall counted in the rise, a gap counted as covered, no cache, a cache that never refreshes, no block on usage-status, or an own account with no turns left without one.
+
+Two breaks first went unnoticed. Coverage that counted a gap changed no test, because no seeded series had one; the Claude test's Fable meter now has a 6-hour gap. Building `meters` with the history off changed nothing a reader sees, because an account with no series gives an empty map, which `omitempty` drops; the flag it tested was removed.
+
+The client's model across a hop and srq's price per model were broken the same way. Of 11 breaks, each turned a named test or check red:
+
+- The client's model read again after the rewrite to Opus, the recorder reading the body's model, the forward sending no header, the forward reading the model off the request it sends, the first hop trusting a client's header, a peer's header not read, `StripSubrouterHeaders` keeping the header, and the header left on for Anthropic.
+- srq: every account's part at its average write price, no account's part at it, and an unpriced model's part priced at it.
+
+One break was first written wrong. A recorder that read the model off the request when the turn ends reads an empty model, because the body has been read by then, so every turn matched and the rewritten turn's test passed. The break that reads the model again after the rewrite turned it red.
+
+The whole of `./internal/proxy` and `./cmd/subrouter` was run through `sr-local-ci` on macOS, preflight included (gofmt, build, vet, vet for linux/amd64). `internal/proxy` passed 2,459 of 2,461 top-level tests, with one skipped and one red under load (`TestRacingRefugeesKeepEachAccountsCap`) that passed alone. `cmd/subrouter` passed 1,771, with four skipped, two on `sr-local-ci`'s list of known keychain refusals, and five that fail the same way on the base commit, fc1a0def, on this Mac: `TestGoCacheTrimsAtOnceAllSucceed`, `TestClaudeAddWarnsWhenTokenBillsAnotherProfilesOrganization`, `TestClaudeReAddDoesNotCompareAgainstItsOwnProfile`, `TestPlotSaysWhyTheRemoteKeyWasRefused` and `TestSupervisorRecreatesDeletedClaudeSocket`. A first run caught one failure of §119's own: `TestUsageStatusWireTypeHasEveryDaemonField` strict-decodes a full usage-status row into the CLI's type, which had no `tokenomics`, and the CLI's type now decodes it. The `ops` docs and public checks pass.
+
+For the client's model across a hop, `internal/proxy`, `session` and `internal/standby` were run again through `sr-local-ci` on macOS, preflight included: 2,565 of 2,566 top-level tests passed and one was skipped. The focused tests passed 30 times in a row on a loaded host. `ops/bin/srq selftest` passes.
+
+- Knobs: none. `SUBROUTER_USAGE_HISTORY=0` leaves the block without `meters`, as it leaves rows without `burn`.
+- Log: `token usage could not be read for tokenomics` (Warn), when `token-usage.jsonl` cannot be read; the rows then carry no block until the next try.
+- Code: `internal/proxy/token_usage.go` (the split, `:fast`, the counts and rows; the model asked for is `clientModel`), `internal/proxy/token_usage_threads.go` (`tokenUsageRebuildCauses`, `noteThreadLocked`), `internal/proxy/token_usage_lru.go` (the bounded memory both the session and the thread memory use), `internal/proxy/token_prices.go` (`tokenPrices`, `tokenPriceFor`), `internal/proxy/tokenomics.go` (`withTokenomics`, `accountTokenomics`), `internal/proxy/usage_burn.go` (`meterSpanOver`, `accountSeries`), `internal/proxy/proxy.go` (the handler reads the client's model first and passes `agentID`; usage-status attaches the block), `internal/proxy/client_model.go` (`withClientModel`, `clientModel`, `clientModelHeader`), `internal/proxy/remote_pool.go` (`forwardToPeer` sets the header), `session/extract.go` (`StripSubrouterHeaders` drops it), `ops/bin/srq` (`_tokens_figures` prices subrouter's rebuilds per model), `cmd/subrouter/sr_server.go` (`remoteServerUsageStatus` decodes it)
+- Tests: `internal/proxy/token_usage_rebuild_test.go`, `internal/proxy/tokenomics_test.go`, `internal/proxy/client_model_test.go`, `ops/bin/srq selftest`; `internal/proxy/token_usage_test.go`, `internal/proxy/token_usage_metadata_test.go`, `internal/proxy/crosspool_e2e_test.go` and `session/extract_test.go` (changed, as above)
+- Docs: `ops/OPERATING.md` (Read an account's tokenomics; `srq tokens`; the usage-status route; `token-usage.jsonl`), `ops/skills/subrouter/SKILL.md` (Read an account's tokenomics), `ops/KNOWN-ISSUES.md` (Residual gaps §119 leaves open)
+- Related: reads §21 (routed main-thread Claude Code writes 1-hour entries, subagents 5-minute ones), §92.2 (burn and the rise share `meterSpanOver`), §11, §71 and §116 (the rewrites `substitution` names), §115 (a subagent placed on its own is a thread of its own), §101 (no `X-Subrouter-*` header reaches a provider), §31 (P7: a turn that arrived from a peer is never forwarded again).
 
 ## 120. `/_subrouter/traffic` answers an admin, a loopback caller that names this machine, and the supervisor, and nobody else
 

@@ -702,6 +702,11 @@ type remotePoolNormalized struct {
 	// 1x. The peer publishes it at the top level only; a pool entry takes its
 	// account's.
 	FableWeekSpent float64 `json:"fable_week_spent"`
+	// FableWeekHold is the share of the account's week its unspent Fable
+	// meter needs, as its owner published it (PATCHES §118). Display only:
+	// whether the account is held is its owner's verdict (fable_held).
+	// Absent is none. Top level only; a pool entry takes its account's.
+	FableWeekHold float64 `json:"fable_week_hold"`
 	// ResetChoice is the peer's choice to run this account to its limit for
 	// its next saved reset (PATCHES §95), published in real mode only, which
 	// this daemon ranks on as it ranks a choice of its own unless
@@ -884,6 +889,7 @@ func (n remotePoolNormalized) score(id string, now time.Time) (selectacct.Score,
 		score.LiveSessions = verdict.LiveSessions
 	}
 	score.FableSpent = min(max(n.FableWeekSpent, 0), 1)
+	score.FableWeekHold = min(max(n.FableWeekHold, 0), 1)
 	score.WeeklyUnstarted = n.WeeklyUnstarted
 	if n.ResetChoice != nil && n.ResetChoice.Known() && ResetLoading() {
 		score.ResetChoice = *n.ResetChoice
@@ -2161,6 +2167,11 @@ func (s Server) forwardToPeer(pool *RemotePool, r *http.Request, agentType, sess
 		// Gives the peer a stable key for its own sticky assignment, which is
 		// what keeps a conversation on one of its accounts across turns.
 		outReq.Header.Set("X-Subrouter-Session", sessionID)
+	}
+	// The model the client asked for, which a rewrite to Opus takes out of
+	// the body; the peer's token recorder reads it (PATCHES §119).
+	if model := clientModel(r); model != "" {
+		outReq.Header.Set(clientModelHeader, model)
 	}
 	outReq.Header.Set(remotePoolHopHeader, strconv.Itoa(remotePoolInboundHop(r)+1))
 	if pool.Token != "" {

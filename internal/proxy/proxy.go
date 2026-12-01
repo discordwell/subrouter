@@ -447,6 +447,11 @@ type ActiveSessions struct {
 	// forcedRerank marks sessions whose NEXT turn is a forced switch the
 	// current connection could not act on (markForcedRerank).
 	forcedRerank map[string]time.Time
+	// placing makes a choice one step: the live counts it reads and the
+	// placement it records (turnPlacement.choose, PATCHES §117).
+	placing sync.Mutex
+	// placed is every turn's placement in flight, under mu.
+	placed map[*turnPlacement]bool
 }
 
 // forcedRerankTTL bounds how long a forced re-rank waits for the session's
@@ -2156,6 +2161,11 @@ type AccountUsageStatus struct {
 	// usage history (PATCHES §92.2). Outside normalized: a peer shows it and
 	// ranks on nothing in it. Absent with the history off or no series.
 	Burn UsageBurn `json:"burn,omitempty"`
+	// Tokenomics is what this daemon's own account spent by token kind over
+	// 24 hours and 7 days, at API list prices, beside its meters' rise
+	// (PATCHES §119). Outside normalized, like burn. Absent with the token
+	// recorder off.
+	Tokenomics AccountTokenomics `json:"tokenomics,omitempty"`
 }
 
 // NormalizedUsage is the provider-independent view of an account's capacity, as
@@ -2244,6 +2254,15 @@ type NormalizedUsage struct {
 	// the account's, and a peer reads a pool entry with its account's
 	// (inheritPeerAccountFacts).
 	FableWeekSpent float64 `json:"fable_week_spent,omitempty"`
+	// FableWeekHold is the share of the account's week its unspent Fable meter
+	// still needs (Score.FableWeekHold, PATCHES §118): an Opus or Sonnet turn
+	// has room only above the owner's reserve plus this share. Whether the
+	// account is at or under that line now is new_session.fable_held, the
+	// owner's call. Published for display, with this daemon's switch on.
+	// Absent is no hold: no Fable meter, an unread or spent one, the switch
+	// off, or a daemon from before §118. Top level only: a peer reads a pool
+	// entry with its account's (inheritPeerAccountFacts).
+	FableWeekHold float64 `json:"fable_week_hold,omitempty"`
 	// WeeklyUnstarted is Score.WeeklyUnstarted: the binding weekly window's
 	// reading gives its whole length as left, so the next new session goes
 	// here first to start its clock (PATCHES §86). A peer ranks the account
@@ -2307,6 +2326,9 @@ func normalizedFromScore(score selectacct.Score, now time.Time) NormalizedUsage 
 		Fresh:               score.Fresh,
 		FableWeekSpent:      score.FableSpent,
 		WeeklyUnstarted:     score.WeeklyUnstarted,
+	}
+	if selectacct.FableWeekHoldOn() {
+		normalized.FableWeekHold = score.FableWeekHold
 	}
 	if !score.WeeklyResetAt.IsZero() {
 		if remaining := score.WeeklyResetAt.Sub(now); remaining > 0 {
@@ -5249,7 +5271,7 @@ func (s Server) handleUsageStatus(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		statuses = s.withResetChoices(s.withAutoResets(s.withHeldResets(s.withNewSessionVerdicts(s.withNormalizedUsage(s.withCodexCapacityMarks(s.withClaudeCostTiers(s.AccountRef.withResetAdvice(withWeeklyCooked(s.withSessionActivity(s.withSessionCounts(s.withRequestTimeExhaustionWindows(s.withClaudeWebBalances(statuses)))))))))))))
-		writeJSON(w, s.withResetWindows(s.AccountRef.withUsageBurn(statuses)))
+		writeJSON(w, s.withResetWindows(s.withTokenomics(s.AccountRef.withUsageBurn(statuses))))
 		return
 	}
 	accounts := s.accountListContext(r.Context())
@@ -8248,6 +8270,9 @@ func (s Server) proxyHandler() http.Handler {
 			s.handleHealth(w, r)
 			return
 		}
+		// The client's model, read before the session lease, the realtime
+		// call or a Fable rewrite below can change what r names (PATCHES §119).
+		r = withClientModel(r, s.MaxBodyBytes)
 		agentType := session.ExtractAgentType(r)
 		requestProvider := providerForRequest(agentType, r.URL.Path)
 		if requestProvider == accounts.ProviderCodex && strings.HasPrefix(r.URL.Path, "/v1/live/") && !codexLivePath(r.URL.Path) {
@@ -8529,6 +8554,12 @@ func (s Server) proxyHandler() http.Handler {
 			sessionID = subagent.session
 			defer s.noteSubagentPlaced(subagent)
 		}
+		// The turn's placement in flight (PATCHES §117), on a turn that counts
+		// as live once under way; a side request places nothing.
+		if !sideChannel && activeSessionRequest(sessionAgentType, r) {
+			turn.placement = s.openPlacement(sessionAgentType, sessionID)
+			defer turn.placement.end()
+		}
 		// A subagent's Fable turn does not move its session: on a pinned
 		// account whose Fable pool is spent but which serves Opus, it is
 		// served there as Opus (claude_subagent_fable.go). A held session's
@@ -8562,7 +8593,7 @@ func (s Server) proxyHandler() http.Handler {
 		selectionOptions := accountSelectionOptions{
 			oauthOnly: modelCatalogRequest, preferredAccountID: preferredAccountID,
 			pendingSessionCommit: &pendingSessionCommit, pendingSessionMoveReason: &pendingSessionMoveReason,
-			sideChannel: sideChannel,
+			sideChannel: sideChannel, placement: turn.placement,
 		}
 		// HTTP placements hand the pending debit to the existing routed-request
 		// boundary below. WebSocket connection/turn accounting has a separate
@@ -8833,7 +8864,7 @@ func (s Server) proxyHandler() http.Handler {
 					var opusSelectionPending bool
 					opusAccount, opusSession, opusEmail, opusCapacity, opusErr :=
 						s.accountForSessionProviderWithOptions(requestProvider, sessionAgentType, sessionID, r,
-							accountSelectionOptions{crossPool: opusRanking, pendingSessionCommit: &opusSelectionPending})
+							accountSelectionOptions{crossPool: opusRanking, pendingSessionCommit: &opusSelectionPending, placement: turn.placement})
 					opusPending := false
 					if opusErr == nil {
 						opusAccount, opusPending, opusErr = s.refreshSelectedAccount(
@@ -9318,6 +9349,7 @@ func (s Server) proxyHandler() http.Handler {
 					expectedAccount:    pendingSessionExpectedAccount,
 					pendingMoveReason:  pendingSessionMoveReason,
 					peerForwarded:      remotePoolInboundHop(r) > 0,
+					placement:          turn.placement,
 				}
 				usageFailoverInstalled = true
 			}
@@ -9509,6 +9541,7 @@ func (s Server) proxyHandler() http.Handler {
 				// The Claude pool model, or the Codex request model.
 				sessionModel:    retryPoolModel,
 				placedAccountID: account.ID,
+				agentID:         claudeSubagentID(r),
 				started:         requestStarted,
 			}, responseAccount)
 			if credentialLease != nil && responseAccount.ID == account.ID {
@@ -12872,6 +12905,11 @@ type accountSelectionOptions struct {
 	// proxy handler only for a turn that may go to a peer; nil ranks this
 	// daemon's own pool alone.
 	crossPool *crossPoolRanking
+	// placement is the turn's placement in flight (PATCHES §117): each
+	// ranking selection runs, and a targeted turn's verdict, is chosen and
+	// recorded in one step. Nil ranks on the scheduler's counts and records
+	// nothing.
+	placement *turnPlacement
 }
 
 // The trailing bool reports whether the SELECTED account is below
@@ -13128,7 +13166,7 @@ func (s Server) accountForSessionProviderWithOptions(provider accounts.Provider,
 					// the one ranking: this account against every eligible
 					// peer account.
 					stickyCapacity = s.routingCapacityFor(base, scheduler, account)
-					if _, err := s.placeForSession(scheduler, []accounts.Account{account}, options.crossPool, "cold"); err != nil {
+					if _, err := s.placeForSession(scheduler, []accounts.Account{account}, options.crossPool, options.placement, "cold"); err != nil {
 						options.crossPool.invalidate()
 					}
 				default:
@@ -13173,12 +13211,24 @@ func (s Server) accountForSessionProviderWithOptions(provider accounts.Provider,
 				state = "evicted"
 			case options.mainModelChanged:
 				state = "main_model_changed"
+			case scheduler.FableHeld(schedulerAccountProvider(account.Provider), account.ID):
+				state = sessionStateFableHeld
 			}
 			placement, pickErr := s.placeForSession(scheduler, placeableAccounts(availableAccounts, func(candidate accounts.Account) bool {
 				return selectionRefusesAccount(provider, scheduler, candidate)
-			}), options.crossPool, state)
+			}), options.crossPool, options.placement, state)
 			if pickErr != nil {
 				return accounts.Account{}, sessionID, userEmail, routingCapacity{}, pickErr
+			}
+			if state == sessionStateFableHeld && !options.sideChannel {
+				s.logFableHeldLeave(agentType, sessionID, model, account, placement)
+				if placement.Local && placement.Account.ID == account.ID {
+					// Every account that can take the turn is held too: the
+					// session stays, touched as the sticky path touches it,
+					// with no rewrite of its record.
+					s.touchSessionBestEffort(agentType, sessionID)
+					return account, sessionID, userEmail, routingCapacity{}, nil
+				}
 			}
 			candidate := placement.Account
 			if selectionRefusesAccount(provider, scheduler, candidate) {
@@ -13233,9 +13283,12 @@ func (s Server) accountForSessionProviderWithOptions(provider accounts.Provider,
 		// placeableAccounts as at the sticky site above (PATCHES section 28).
 		placement, err := s.placeForSession(scheduler, placeableAccounts(availableAccounts, func(candidate accounts.Account) bool {
 			return selectionRefusesAccount(provider, scheduler, candidate)
-		}), options.crossPool, state)
+		}), options.crossPool, options.placement, state)
 		if err != nil {
 			return accounts.Account{}, sessionID, userEmail, routingCapacity{}, err
+		}
+		if !options.sideChannel {
+			s.logFableHoldKeptOff(agentType, sessionID, model, placement)
 		}
 		account = placement.Account
 	}
@@ -13339,7 +13392,7 @@ func (s Server) accountForSessionProviderWithOptions(provider accounts.Provider,
 		if hasAssignment {
 			state = "cold"
 		}
-		if _, err := s.placeForSession(scheduler, []accounts.Account{account}, options.crossPool, state); err != nil {
+		if _, err := s.placeForSession(scheduler, []accounts.Account{account}, options.crossPool, options.placement, state); err != nil {
 			options.crossPool.invalidate()
 		}
 	}
@@ -13354,6 +13407,8 @@ func (s Server) accountForSessionProviderWithOptions(provider accounts.Provider,
 			moveReason = accountMoveCapacity
 		} else if options.mainModelChanged {
 			moveReason = accountMoveMainModel
+		} else if scheduler.FableHeld(schedulerAccountProvider(provider), previousAccountID) {
+			moveReason = accountMoveFableHeld
 		} else if !scheduler.UsableForStickySession(schedulerAccountProvider(provider), previousAccountID) {
 			moveReason = accountMoveRetention
 		}
@@ -13553,6 +13608,7 @@ const (
 	accountMoveModel      accountMoveReason = "model_incompatible"
 	accountMoveOverload   accountMoveReason = "overload"
 	accountMoveMainModel  accountMoveReason = "main_model_changed"
+	accountMoveFableHeld  accountMoveReason = "fable_held"
 )
 
 // logAccountMove records why a session left the account holding its upstream
@@ -13734,6 +13790,13 @@ func (s Server) reuseStickyAssignmentAcross(agentType, sessionID string, account
 	if scheduler.CapacityEvicting(schedulerAccountProvider(account.Provider), account.ID) {
 		return false
 	}
+	// The Fable week hold (PATCHES §118) releases a warm Opus or Sonnet
+	// session from an account at or under its Fable line, as capacity
+	// eviction does: the ranking then moves it once, to an account that can
+	// take the turn and is not held, and keeps it here when there is none.
+	if scheduler.FableHeld(schedulerAccountProvider(account.Provider), account.ID) {
+		return false
+	}
 	// Warm keeps its account, for both providers. Codex used to skip this and
 	// re-pick on the 5h burn projection between turns: measured 2026-09-17..24,
 	// 3,700 moves in 39,404 calls for one user, a median 15 s after the
@@ -13817,7 +13880,7 @@ func (s Server) migrateIdleSessionAcross(agentType, sessionID string, account ac
 	if !known || idle < warmSessionIdleTTL {
 		return false
 	}
-	placement, err := s.placeForSession(scheduler, availableAccounts, ranking, "cold")
+	placement, err := s.placeForSession(scheduler, availableAccounts, ranking, nil, "cold")
 	if err != nil {
 		return false
 	}
@@ -13830,7 +13893,7 @@ func (s Server) migrateIdleSessionAcross(agentType, sessionID string, account ac
 		// depend on the peers, so this is decided before the answer is used.
 		ranking.targetedPeersOnly()
 		if placement.Peer != nil && placement.Peer.Legacy {
-			if placement, err = s.placeForSession(scheduler, availableAccounts, ranking, "cold"); err != nil {
+			if placement, err = s.placeForSession(scheduler, availableAccounts, ranking, nil, "cold"); err != nil {
 				return false
 			}
 		}
@@ -14825,6 +14888,9 @@ type usageLimitRetryTransport struct {
 	// It never waits for an automatic claim (§93.2): the forwarder gives up
 	// on headers after remotePoolResponseHeaderTimeout.
 	peerForwarded bool
+	// placement is the turn's placement in flight (PATCHES §117), moved to
+	// the account each attempt is sent on.
+	placement *turnPlacement
 	// sleep waits for the backoff duration or until the context is cancelled.
 	// Injectable for tests; nil means a real timer wait.
 	sleep func(context.Context, time.Duration) error
@@ -15959,6 +16025,9 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 			}
 		}
 		addressed := accounts.Account{ID: accountID, Provider: t.provider, CredentialVersion: accountCredential}
+		// The turn counts where this attempt is sent, after any failover or
+		// spill (PATCHES §117).
+		t.placement.servedLocally(addressed)
 		response, err := a.send(base, attemptReq, addressed)
 		if !admissionRejected(err) {
 			sentOn[accountID] = struct{}{}

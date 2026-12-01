@@ -49,6 +49,9 @@ func (d *autoResetClaude) servedBy(session string) string {
 // stays there when another account becomes chosen, and a session on a chosen
 // account stays when the choice ends. New sessions follow the choice.
 func TestAWarmSessionNeverMovesForAChoice(t *testing.T) {
+	// Once its choice ends, held is under its Fable line, and §118 would move
+	// its warm Opus session for that; this test is about the choice alone.
+	setFableWeekHoldOnForTest(t, false)
 	profiles := choiceProfiles("")
 	profiles["spare"].week = 10
 	d := choiceClaude(t, AutoResetReal, true, nil, profiles)

@@ -26,25 +26,12 @@ func SchedulerSessionCounts(store *session.Store) map[string]int {
 // SchedulerActiveSessionCounts is SchedulerSessionCounts restricted to the
 // sessions with in-flight work -- the scheduler's LIVE concurrency -- and keyed
 // the same provider-scoped way, so a running Claude session never damps a Codex
-// account that happens to share its email. Without an ActiveSessions tracker it
-// counts every assignment, as activeSessionCountsByAccount does.
+// account that happens to share its email. A session with a placement in
+// flight counts on the account it was chosen for, from the choice (PATCHES
+// §117, liveSessionCounts). Without an ActiveSessions tracker it counts every
+// assignment, as activeSessionCountsByAccount does.
 func SchedulerActiveSessionCounts(store *session.Store, active *ActiveSessions) map[string]int {
-	if active == nil {
-		return SchedulerSessionCounts(store)
-	}
-	counts := map[string]int{}
-	if store == nil {
-		return counts
-	}
-	running := active.ActiveKeys()
-	for _, assignment := range store.All() {
-		if !running[session.ScopedSessionKey(assignment.AgentType, assignment.SessionID)] {
-			continue
-		}
-		provider := providerForStoredSession(assignment.AgentType)
-		counts[selectacct.ScoreKey(provider, assignment.AccountID)]++
-	}
-	return counts
+	return liveSessionCounts(store, active, "")
 }
 
 func providerForStoredSession(agentType string) account.Provider {

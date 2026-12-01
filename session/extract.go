@@ -287,6 +287,7 @@ func StripSubrouterHeaders(headers http.Header) {
 	headers.Del("X-Subrouter-Preferred-Account-ID")
 	headers.Del("X-Subrouter-Target-Account")
 	headers.Del("X-Subrouter-Model")
+	headers.Del("X-Subrouter-Client-Model")
 	headers.Del("X-Model")
 	headers.Del("X-Subrouter-Azure")
 	headers.Del("X-Subrouter-No-Retry")

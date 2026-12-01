@@ -38,6 +38,31 @@ func singleTokenUsageRow(t *testing.T, recorder *TokenUsageRecorder, match func(
 	return found[0]
 }
 
+// awaitTokenUsageRequests waits, at most 5 s, until recorder has counted n
+// requests. The proxy records a turn when it reads the upstream body to its
+// end, which can come after the client has read the whole answer.
+func awaitTokenUsageRequests(t *testing.T, recorder *TokenUsageRecorder, n int64) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		rows, err := recorder.Rows(recorder.clock().Add(-time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got int64
+		for _, row := range rows {
+			got += row.Requests
+		}
+		if got >= n {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%d requests recorded after 5 s, want %d", got, n)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
 // testTokenUsageClock is a settable clock injected at construction.
 type testTokenUsageClock struct{ now time.Time }
 
@@ -151,10 +176,10 @@ func TestTokenUsageSwitchSessionMemoryEvictsOldest(t *testing.T) {
 		turn(i, "acct-a")
 	}
 	recorder.mu.Lock()
-	size, ordered := len(recorder.sessions), recorder.sessionOrder.Len()
+	size := recorder.sessions.len()
 	recorder.mu.Unlock()
-	if size != tokenUsageMaxSessions || ordered != size {
-		t.Fatalf("session memory = %d entries (%d ordered), want %d", size, ordered, tokenUsageMaxSessions)
+	if size != tokenUsageMaxSessions {
+		t.Fatalf("session memory = %d entries, want %d", size, tokenUsageMaxSessions)
 	}
 	turn(10, "acct-b") // the oldest kept session
 	if switches, _, _ := tokenUsageSwitchTotals(t, recorder); switches != 1 {
@@ -465,7 +490,7 @@ func TestProxyRecordsSwitchLatencyStopAndErrors(t *testing.T) {
 	// Requests named only by a one-shot Idempotency-Key, or by nothing (the
 	// connection hash), stay out of the session memory.
 	recorder.mu.Lock()
-	tracked := len(recorder.sessions)
+	tracked := recorder.sessions.len()
 	recorder.mu.Unlock()
 	for index, account := range []string{"codex-a", "codex-b", "codex-a"} {
 		request, _ := http.NewRequest(http.MethodPost, subrouter.URL+"/v1/responses", strings.NewReader(`{"model":"gpt-5-codex","input":"hello"}`))
@@ -483,7 +508,7 @@ func TestProxyRecordsSwitchLatencyStopAndErrors(t *testing.T) {
 		_ = response.Body.Close()
 	}
 	recorder.mu.Lock()
-	trackedAfter := len(recorder.sessions)
+	trackedAfter := recorder.sessions.len()
 	recorder.mu.Unlock()
 	if trackedAfter != tracked {
 		t.Fatalf("one-shot requests added %d session entries", trackedAfter-tracked)
