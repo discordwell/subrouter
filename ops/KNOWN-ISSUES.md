@@ -495,3 +495,16 @@ Fixed by [PATCHES.md §118](PATCHES.md). It affects every build before it. An Op
 - **A main thread's Haiku requests make the next rebuild read `model`.** Claude Code's titles and summaries are turns of the main thread, so the thread's latest turn is a Haiku one, and a rebuild after it compares against Haiku. A substitution that begins just after one counts as the client's.
 - **The first rebuild of each thread after a restart reads `first`.** The thread memory is process memory, as the switch counter's is.
 - **The Claude API key credit meter misprices newer models.** `claudeAPIListCostUSD` prices by family through `bedrockPriceFor`, so Opus 5.5 counts at $5 per million input tokens instead of $4, Sonnet 5.5 at $3 instead of $2, and Haiku 5.5 at $1 instead of $0.10, and it prices every cache write at the 5-minute rate. §119's table is exact, but §119 leaves the meter on its own prices.
+
+## Before §134: a pool session reads whatever feature flags another process saved
+
+Fixed by [PATCHES.md §134](PATCHES.md). This affects every `claude-route` before §134. A pool session never fetches Claude Code's feature flags. It reads the copy saved in its config's `.claude.json`, so whichever process wrote that copy last decides the session's flags. On 2026-11-30 a process that was not pooled saved a copy that was not the operator's own login's answer. In that copy, `tengu_saffron_lattice` was enabled with a `planLimitsEndDate`. Claude Code 2.1.332 and 2.1.333 then said "Fable requires usage credits" on every Fable turn, and seven pool sessions were switched to Opus.
+
+## Residual gaps §134 leaves open
+
+- **A session that is already running keeps the flags it started with.** The shim refreshes the copy only before a launch. Whether Claude Code reads the saved copy again while it runs is not tested, so restart a session that was switched.
+- **A process that is not pooled can still write its own answer between two pool launches.** The next pool launch writes over it. Whether pool sessions that are already running read it is not tested.
+- **A `claude` started from a pool session's Bash tool does not ask.** It takes route `inherited` and reads the copy its parent's launch wrote.
+- **A new Claude Code build can hide its client key.** The shim reads the key out of the binary's `return"sdk-...` function. A build without that form, or with two such keys, gets no refresh until the scan learns the new form, and `launch.log` says `flags=skipped (no single GrowthBook client key in <binary>)`.
+- **Each pool launch waits for one request to Anthropic,** about half a second, and up to 3 seconds when the daemon does not answer.
+- **A lock that a crashed Claude Code left behind keeps the refresh off** until a running Claude Code clears it on its next config save.

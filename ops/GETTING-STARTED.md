@@ -174,7 +174,7 @@ claude-route codex pool
 
 A switch changes only new launches. A Claude Code session that is already running keeps its route, so quit Claude Code and start it again. To go back, run `claude-route off` and `claude-route codex off`. For one launch on your own login, type `claude local`.
 
-Pool launches have no advisor tool by default. Your own login has it. To add it to new pool launches, run `claude-route advisor on`. To remove it, run `claude-route advisor off`. "Use claude-route" in [OPERATING.md](OPERATING.md) says what it costs. Pool launches also name the Max plan that every pooled account has, as your own Max login does.
+Pool launches have no advisor tool by default. Your own login has it. To add it to new pool launches, run `claude-route advisor on`. To remove it, run `claude-route advisor off`. "Use claude-route" in [OPERATING.md](OPERATING.md) says what it costs. Pool launches also name the Max plan that every pooled account has, as your own Max login does. Before each pool launch, the shim also writes the feature flags Anthropic serves the daemon's identity account into Claude Code's config. A pool session's model gates then read that login's answer and not a copy another process saved. `claude-route flags off` stops that.
 
 ## Check that it works
 

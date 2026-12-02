@@ -183,6 +183,10 @@ To see every reset an account holds, read the `resets` list on its `usage-status
 - A meter's `covered` under 1 means part of the window had no readings. Its rise sums every increase, and a claimed reset or a roll takes nothing off it, so with claims it can pass 100 points.
 - Each daemon computes the block at most once a minute. Nothing ranks or routes on it.
 
+## A pool session that Claude Code switched from Fable to Opus (§134)
+
+When Claude Code itself says "Fable requires usage credits" and moves a pool session to Opus, the cause is the session's feature flags, not the router. A pool session never fetches its flags. It reads the copy saved in its config's `.claude.json`. Since §134 the `claude` shim writes the flags Anthropic serves the daemon's identity into that copy before each pool launch. The `flags=` field of the launch's line in the shim's `launch.log` (in `~/.claude-route`) says what happened: refreshed, skipped with the reason, or off (`claude-route flags on` turns the refresh back on). A session that started before the refresh keeps its flags, so the operator restarts it. Do not edit the saved copy by hand. The next pool launch writes Anthropic's answer over it.
+
 ## Add an account
 
 Give these commands to the operator to run. Each sign-in needs a person at a browser.

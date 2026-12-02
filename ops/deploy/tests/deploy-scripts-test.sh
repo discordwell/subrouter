@@ -323,6 +323,10 @@ exec "$@"'
   #   FAKE_SV_SOCKET           supervisor-status claude_socket (default serving)
   #   FAKE_SV_YIELD=<reason> <until>  supervisor-status claude_socket_yield
   #   FAKE_DAEMON_SOCKET_WORD  claude_socket in a plain serve's TCP health
+  # The feature flags claude-route asks for (PATCHES §134), at the socket and the port:
+  #   FAKE_FLAGS               a file with the answer to POST /api/eval-authed/<key> (unset: 404)
+  #   FAKE_FLAGS_CODE          its status (default 200)
+  #   FAKE_REQ_BODY            a file each request body (-d) is written to
   stub curl '
 url=""; out=""; fmt=""; auth=""; import=""; failflag=0; sock=""; method=GET; maxtime=""
 while [ $# -gt 0 ]; do
@@ -332,7 +336,7 @@ while [ $# -gt 0 ]; do
     --unix-socket) sock="$2"; shift 2 ;;
     -X) method="$2"; shift 2 ;;
     -m) maxtime="$2"; shift 2 ;;
-    -d) shift 2 ;;
+    -d) [ -z "${FAKE_REQ_BODY:-}" ] || printf "%s" "$2" > "$FAKE_REQ_BODY"; shift 2 ;;
     -H) case "$2" in
           "Authorization: Bearer "*) auth="${2#Authorization: Bearer }" ;;
           "X-Subrouter-Account-Import-Token: "*) import="${2#X-Subrouter-Account-Import-Token: }" ;;
@@ -391,7 +395,11 @@ if [ -n "$sock" ]; then
         late=$(cat "$FAKE_LAUNCHD/socket-late" 2>/dev/null || echo 0)
         if [ "$up" = 1 ] && [ "$late" -gt 0 ]; then echo $((late - 1)) > "$FAKE_LAUNCHD/socket-late"; up=0; fi
         word=serving; [ -n "$sup" ] && word=owned_by_supervisor; word=${FAKE_CLAUDE_WORD:-$word}
-        case "$lpath" in /_subrouter/health) body="{\"ok\": true, \"claude_socket\": \"$word\"${FAKE_PIN_CONTROL_PLANE:+, \"pin_control_plane\": \"$FAKE_PIN_CONTROL_PLANE\"}}" ;; *) code=404 ;; esac ;;
+        case "$lpath" in
+          /_subrouter/health) body="{\"ok\": true, \"claude_socket\": \"$word\"${FAKE_PIN_CONTROL_PLANE:+, \"pin_control_plane\": \"$FAKE_PIN_CONTROL_PLANE\"}}" ;;
+          /api/eval-authed/*) if [ -n "${FAKE_FLAGS:-}" ]; then code=${FAKE_FLAGS_CODE:-200}; body=$(cat "$FAKE_FLAGS"); else code=404; fi ;;
+          *) code=404 ;;
+        esac ;;
       drain)
         { [ -z "$sup" ] && [ -n "$running" ] && [ "$lpath" = /_subrouter/drain-status ]; } || up=0
         turns=${FAKE_TURNS:-0}
@@ -517,6 +525,7 @@ else
       else
         body="{\"account\":{\"email\":\"pool@example.com\"}}"
       fi ;;
+    /api/eval-authed/*) if [ -n "${FAKE_FLAGS:-}" ]; then code=${FAKE_FLAGS_CODE:-200}; body=$(cat "$FAKE_FLAGS"); else code=404; fi ;;
     *) code=404 ;;
   esac
 fi
@@ -4953,6 +4962,218 @@ if begin route-a-launch-inside-a-pool-session-drops-the-plan; then
   run_shim "${parent[@]}" -- auth login;               dropped credentials
   run_shim "${parent[@]}" -- -p hi
   expect_rc 0; expect_line "CLAUDE_ROUTE_ACTIVE=inherited"; expect_line "$PLAN_VAR=max"; expect_line "$NO_ADVISOR_VAR=1"
+  finish
+fi
+
+# 2026-12-01 owner: subrouter substitutes the right answer for a pooled session's feature flags,
+# the way socket mode already does for the account calls (PATCHES §134).
+# A pool or pool-tcp launch asks the daemon for the flags Anthropic serves its identity, and writes
+# their values into the launch's .claude.json: the two saved maps and their two stamps. Any failure
+# changes nothing; claude local, off and the other routes never ask.
+FLAGS_KEY=sdk-TestKey012345678
+FLAGS_VALUES='{"tengu_saffron_lattice": {"enabled": false}, "tengu_velvet_hammer_fable_5": true, "tengu_magical_clock": [], "tengu_old_style": "kept"}'
+# A config laid out as Claude Code writes it, holding flags another login was served, and a copy.
+write_flags_config() { # path
+  mkdir -p "$(dirname "$1")"
+  cat > "$1" <<'JSON'
+{
+  "numStartups": 12,
+  "userID": "0f1e2d3c4b5a",
+  "projects": {
+    "/work": {
+      "lastCost": 0.0000123,
+      "lastAPIDuration": 1e-7,
+      "ratio": 2.50
+    }
+  },
+  "cachedGrowthBookFeatures": {
+    "tengu_saffron_lattice": {
+      "enabled": true,
+      "planLimitsEndDate": "2026-07-20T07:00:00Z"
+    },
+    "tengu_magical_clock": [],
+    "tengu_hazy_horizon": false
+  },
+  "cachedGrowthBookFeaturesAt": 1796000000000,
+  "name": "é é",
+  "cachedFeatureFlags": {
+    "tengu_saffron_lattice": {
+      "enabled": true
+    }
+  },
+  "cachedFeatureFlagsAt": 1796000000000,
+  "cachedExperimentData": {}
+}
+JSON
+  chmod 600 "$1"; cp -p "$1" "$1.orig"
+}
+# The shim in pool mode in front of a Claude Code build that carries a GrowthBook client key and its
+# version, the config above, and the daemon's answer: entries with a value, one with only a default,
+# and two Claude Code skips.
+route_flags_setup() {
+  route_shim_setup; route_shim_pool
+  rm -f "$H/.claude/settings.json"   # it names a route, and a route word refuses then
+  printf '#!/bin/bash\n# // Version: 2.1.999\n# function uW(){return"%s"}\nenv\n' "$FLAGS_KEY" > "$C/real/claude"
+  write_flags_config "$H/.claude.json"
+  cat > "$C/flags.json" <<'JSON'
+{"features": {
+  "tengu_saffron_lattice": {"value": {"enabled": false}, "on": true, "off": false, "source": "force"},
+  "tengu_velvet_hammer_fable_5": {"value": true, "on": true, "off": false, "source": "force"},
+  "tengu_magical_clock": {"value": [], "on": false, "off": true, "source": "defaultValue"},
+  "tengu_old_style": {"defaultValue": "kept"},
+  "tengu_valueless": {"on": false, "source": "unknownFeature"},
+  "tengu_not_an_object": 7
+}}
+JSON
+}
+now_ms() { "$PY3" -c 'import time; print(int(time.time() * 1000))'; }
+expect_config_unchanged() { # path
+  cmp -s "$1.orig" "$1" && ok || bad "$1 changed"
+  [ -e "$1.lock" ] && bad "$1.lock was left behind" || ok
+}
+# The two maps hold the daemon's values and the two stamps are this run's. Every other byte is as it
+# was: with each of the four members' values set to null, both texts are the same. A config that had
+# none of the four keeps its text up to its last value and after it.
+expect_flags_written() { # path start-ms
+  "$PY3" - "$1" "$1.orig" "$2" "$FLAGS_VALUES" > "$C/check" 2>&1 <<'PY' && ok || bad "$1: $(cat "$C/check")"
+import json, os, re, sys, time
+path, orig, t0, want = sys.argv[1], sys.argv[2], int(sys.argv[3]), json.loads(sys.argv[4])
+new, old = open(path).read(), open(orig).read()
+conf, errors = json.loads(new), []
+for k in ("cachedFeatureFlags", "cachedGrowthBookFeatures"):
+    if conf.get(k) != want:
+        errors.append("%s is %r" % (k, conf.get(k)))
+for k in ("cachedFeatureFlagsAt", "cachedGrowthBookFeaturesAt"):
+    if not (type(conf.get(k)) is int and t0 <= conf[k] <= time.time() * 1000):
+        errors.append("%s is %r, not a stamp from this run" % (k, conf.get(k)))
+def neutral(text):
+    dec, out, pos = json.JSONDecoder(), "", 0
+    for m in re.finditer(r'\n  "(cachedFeatureFlags|cachedGrowthBookFeatures)(At)?": ', text):
+        _, end = dec.raw_decode(text, m.end())
+        out, pos = out + text[pos:m.end()] + "null", end
+    return out + text[pos:]
+if "cachedFeatureFlags" in json.loads(old):
+    if neutral(new) != neutral(old):
+        errors.append("a byte outside the four members changed")
+else:
+    at = len(old.rstrip()[:-1].rstrip())
+    if not (new.startswith(old[:at]) and new.endswith(old[at:])):
+        errors.append("the text around the added members changed")
+    if {k: v for k, v in conf.items() if not k.startswith("cached")} != json.loads(old):
+        errors.append("another member changed")
+if os.stat(path).st_mode & 0o777 != os.stat(orig).st_mode & 0o777:
+    errors.append("its mode changed")
+print("; ".join(errors))
+sys.exit(1 if errors else 0)
+PY
+  [ -e "$1.lock" ] && bad "$1.lock was left behind" || ok
+}
+
+if begin route-pool-launch-writes-the-identitys-flags; then
+  route_flags_setup
+  # A dry run asks and says what it would write, and writes nothing.
+  run_shim CLAUDE_ROUTE_DRYRUN=1 FAKE_FLAGS="$C/flags.json" -- -p hi
+  expect_rc 0; expect_line "route=pool"; expect_line "flags=would refresh 4 flags in $H/.claude.json"
+  expect_config_unchanged "$H/.claude.json"
+  t0=$(now_ms)
+  run_shim FAKE_FLAGS="$C/flags.json" FAKE_REQ_BODY="$C/request.json" -- -p hi
+  expect_rc 0; expect_line "CLAUDE_ROUTE_ACTIVE=pool"
+  expect_log "^curl unix $H/.subrouter/claude.sock POST http://api.anthropic.com/api/eval-authed/$FLAGS_KEY\$"
+  expect_flags_written "$H/.claude.json" "$t0"
+  grep -q " route=pool flags=refreshed 4 flags" "$H/.claude-route/launch.log" && ok || bad "launch.log lacks flags=refreshed 4 flags"
+  # What Anthropic is asked: this config's bucket, the launch's plan and the build's version.
+  "$PY3" -c 'import json, sys; a = json.load(open(sys.argv[1]))["attributes"]; sys.exit(0 if (a.get("id"), a.get("subscriptionType"), a.get("appVersion"), a.get("userType")) == ("0f1e2d3c4b5a", "max", "2.1.999", "external") else 1)' "$C/request.json" \
+    && ok || bad "the request's attributes are $(cat "$C/request.json")"
+  # pool-tcp asks the daemon's port, and writes the config CLAUDE_CONFIG_DIR names.
+  write_flags_config "$H/.claude.json"
+  mkdir -p "$H/profile"; printf '{\n  "numStartups": 1,\n  "userID": "aa11"\n}\n' > "$H/profile/.claude.json"
+  chmod 600 "$H/profile/.claude.json"; cp -p "$H/profile/.claude.json" "$H/profile/.claude.json.orig"
+  run_shim CLAUDE_ROUTE_SOCKET=/nonexistent/claude.sock CLAUDE_CONFIG_DIR="$H/profile" FAKE_FLAGS="$C/flags.json" -- -p hi
+  expect_rc 0; expect_line "CLAUDE_ROUTE_ACTIVE=pool-tcp"
+  expect_log "^curl http://$TEST_ADDR/api/eval-authed/$FLAGS_KEY\$"
+  expect_flags_written "$H/profile/.claude.json" "$t0"
+  expect_config_unchanged "$H/.claude.json"
+  finish
+fi
+
+if begin route-a-failed-flag-fetch-changes-nothing; then
+  route_flags_setup
+  printf 'not json' > "$C/garbled.json"; printf '{"features": {}}' > "$C/empty.json"
+  failed() { # dry-run reason, then the env of both runs
+    local why="$1"; shift
+    run_shim CLAUDE_ROUTE_DRYRUN=1 "$@" -- -p hi
+    expect_rc 0; expect_line "route=pool"; expect_out "flags=skipped ($why"
+    run_shim "$@" -- -p hi
+    expect_rc 0; expect_line "CLAUDE_ROUTE_ACTIVE=pool"
+    expect_config_unchanged "$H/.claude.json"
+  }
+  failed "the daemon answered 503)" FAKE_FLAGS="$C/flags.json" FAKE_FLAGS_CODE=503
+  failed "the daemon answered 404)"
+  failed "the daemon's answer is not a flag list" FAKE_FLAGS="$C/garbled.json"
+  failed "the daemon's answer is not a flag list (no flag carries a value))" FAKE_FLAGS="$C/empty.json"
+  # Claude Code holds its config's lock: the shim waits, then leaves it.
+  mkdir "$H/.claude.json.lock"
+  run_shim FAKE_FLAGS="$C/flags.json" -- -p hi
+  expect_rc 0; expect_line "CLAUDE_ROUTE_ACTIVE=pool"
+  cmp -s "$H/.claude.json.orig" "$H/.claude.json" && ok || bad "a held lock did not stop the write"
+  [ -d "$H/.claude.json.lock" ] && ok || bad "the shim removed Claude Code's lock"
+  grep -q "flags=skipped ($H/.claude.json.lock is held)" "$H/.claude-route/launch.log" && ok || bad "launch.log does not say the lock was held"
+  rmdir "$H/.claude.json.lock"
+  # No config: none is made.
+  rm -f "$H/.claude.json"
+  run_shim FAKE_FLAGS="$C/flags.json" -- -p hi
+  expect_rc 0; [ -e "$H/.claude.json" ] && bad "a config was made" || ok
+  write_flags_config "$H/.claude.json"
+  # A build with no client key, or two, asks nothing.
+  : > "$C/log"
+  printf '#!/bin/bash\nenv\n' > "$C/real/claude"
+  failed "no single GrowthBook client key in $C/real/claude)" FAKE_FLAGS="$C/flags.json"
+  printf '#!/bin/bash\n# // Version: 2.1.999\n# return"%s" return"sdk-OtherKey12345678"\nenv\n' "$FLAGS_KEY" > "$C/real/claude"
+  failed "no single GrowthBook client key in $C/real/claude)" FAKE_FLAGS="$C/flags.json"
+  expect_no_log "eval-authed"
+  finish
+fi
+
+if begin route-flags-leave-claude-local-and-the-other-routes-alone; then
+  route_flags_setup
+  for args in "local -p hi" "auth login"; do
+    run_shim CLAUDE_ROUTE_DRYRUN=1 FAKE_FLAGS="$C/flags.json" -- $args
+    expect_rc 0; expect_line "flags=<none>"
+    run_shim FAKE_FLAGS="$C/flags.json" -- $args
+    expect_rc 0
+  done
+  run_shim FAKE_FLAGS="$C/flags.json" CLAUDE_ROUTE=off -- -p hi
+  expect_rc 0; expect_line "CLAUDE_ROUTE_ACTIVE=off"
+  run_shim FAKE_FLAGS="$C/flags.json" ANTHROPIC_BASE_URL=http://example.invalid -- -p hi
+  expect_rc 0; expect_line "CLAUDE_ROUTE_ACTIVE=inherited"
+  expect_config_unchanged "$H/.claude.json"
+  expect_no_log "eval-authed"
+  finish
+fi
+
+if begin route-flags-off-stops-the-write; then
+  route_flags_setup
+  run_route_stub_deploy status
+  expect_out "flags:       on   (new pool launches: first write the feature flags"
+  run_route_stub_deploy flags off
+  expect_rc 0; expect_out "flags: off."
+  [ "$(cat "$H/.claude-route/flags" 2>/dev/null)" = off ] && ok || bad "the flags file holds '$(cat "$H/.claude-route/flags" 2>/dev/null)', want off"
+  run_shim CLAUDE_ROUTE_DRYRUN=1 FAKE_FLAGS="$C/flags.json" -- -p hi
+  expect_rc 0; expect_line "route=pool"; expect_line "flags=off"
+  run_shim FAKE_FLAGS="$C/flags.json" CLAUDE_ROUTE_SOCKET=/nonexistent/claude.sock -- -p hi
+  expect_rc 0; expect_line "CLAUDE_ROUTE_ACTIVE=pool-tcp"
+  run_shim FAKE_FLAGS="$C/flags.json" -- -p hi
+  expect_rc 0; expect_line "CLAUDE_ROUTE_ACTIVE=pool"
+  expect_config_unchanged "$H/.claude.json"; expect_no_log "eval-authed"
+  run_route_stub_deploy status
+  expect_out "flags:       off   (new pool launches: read whatever flags their config holds"
+  run_route_stub_deploy flags
+  expect_rc 1; expect_out "usage: claude-route flags on | flags off"
+  run_route_stub_deploy flags on
+  expect_rc 0; expect_out "flags: on."
+  t0=$(now_ms)
+  run_shim FAKE_FLAGS="$C/flags.json" -- -p hi
+  expect_rc 0; expect_flags_written "$H/.claude.json" "$t0"
   finish
 fi
 

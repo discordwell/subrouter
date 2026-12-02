@@ -53,6 +53,8 @@
 #   claude-route codex pool [--force] | codex off   the same switch for NEW Codex launches (ships off)
 #   claude-route advisor on | advisor off   Claude Code's experimental advisor tool in NEW pool launches
 #                                 (ships off: CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1; claude local is never changed)
+#   claude-route flags on | flags off   whether NEW pool launches first write the feature flags Anthropic
+#                                 serves the daemon's identity into their Claude Code config (ships on)
 #   claude-route uninstall        remove the shims and the PATH lines (the socket stays: socket-off)
 #   claude-route socket-off [--force] [--restart-supervisor]
 #                                 stop serving the socket (refuses while pool sessions use it)
@@ -71,6 +73,8 @@ CODEX_SHIM="$SHIM_DIR/codex"
 MODE_FILE="$ROUTE_HOME/mode"
 CODEX_MODE_FILE="$ROUTE_HOME/codex-mode"
 ADVISOR_FILE="$ROUTE_HOME/advisor"   # on|off; the shim reads it at launch (PATCHES §97)
+FLAGS_FILE="$ROUTE_HOME/flags"       # on|off; the shim reads it at each pool launch (PATCHES §134)
+FLAGS_CLIENT="$ROUTE_HOME/flags-client.tsv"   # the shim's note of each Claude Code build's GrowthBook client key
 LAST_TEST="$ROUTE_HOME/last-test"
 LAST_CODEX_TEST="$ROUTE_HOME/last-codex-test"
 LAST_CODEX_CHECK="$ROUTE_HOME/last-codex-check"
@@ -121,6 +125,7 @@ mode_now() { read_mode "$MODE_FILE"; }
 codex_mode_now() { read_mode "$CODEX_MODE_FILE"; }
 # 2026-11-23 owner: the advisor is an option, off by default.
 advisor_now() { local a=""; [ -f "$ADVISOR_FILE" ] && [ -r "$ADVISOR_FILE" ] && read -r a < "$ADVISOR_FILE"; [ "${a%$'\r'}" = on ] && echo on || echo off; }
+flags_now() { local a=""; [ -f "$FLAGS_FILE" ] && [ -r "$FLAGS_FILE" ] && read -r a < "$FLAGS_FILE"; [ "${a%$'\r'}" = off ] && echo off || echo on; }
 write_mode() { mkdir -p "$ROUTE_HOME" && printf '%s\n' "$2" > "$1.tmp.$$" && mv -f "$1.tmp.$$" "$1"; }
 set_mode() { write_mode "$MODE_FILE" "$1"; }
 set_codex_mode() { write_mode "$CODEX_MODE_FILE" "$1"; }
@@ -437,6 +442,226 @@ resolver_run() { # provider word [--refresh] -> the resolver's one line, fields 
     /usr/bin/perl -e 'alarm 12; exec @ARGV' "$PY" -I -c "$(resolver_py)" "$1" "$2" "$ROUTE_HOME" "$TCP" "${@:3}" 2>/dev/null
 }
 
+# ---------------------------------------------------------------------------
+# The flag helper the claude shim embeds; the shim's refresh_flags says why (PATCHES §134).
+flags_py() {
+    cat <<'FLAGS_PY'
+# claude-route flag helper (PATCHES §134). Prints one line of outcome, or with `ask` the request.
+#   ask <claude binary> <client cache> <config> <plan>
+#       the GrowthBook client key, the User-Agent and the request body, one per line
+#   merge <config> <answer file> [--dry-run]
+#       "refreshed N flags" (or with --dry-run "would refresh N flags in <config>")
+# Anything that stops it prints "skip: <why>" and changes nothing.
+import json, mmap, os, re, sys, tempfile, time
+
+MAPS = ("cachedFeatureFlags", "cachedGrowthBookFeatures")
+STAMPS = ("cachedFeatureFlagsAt", "cachedGrowthBookFeaturesAt")
+KEY_RE = re.compile(rb'return"(sdk-[A-Za-z0-9]{16})"')
+VERSION_RE = re.compile(rb"// Version: ([0-9]+\.[0-9]+\.[0-9]+)")
+
+
+def skip(why):
+    print("skip: " + why)
+    sys.exit(0)
+
+
+def scan(path):
+    """The GrowthBook client keys a Claude Code build returns, and its version."""
+    keys, version = set(), None
+    with open(path, "rb") as f:
+        if os.fstat(f.fileno()).st_size == 0:
+            return keys, version
+        with mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
+            i = m.find(b'return"sdk-')
+            while i >= 0:
+                hit = KEY_RE.match(m, i)
+                if hit:
+                    keys.add(hit.group(1).decode())
+                i = m.find(b'return"sdk-', i + 1)
+            v = m.find(b"// Version: ")
+            hit = VERSION_RE.match(m, v) if v >= 0 else None
+            version = hit.group(1).decode() if hit else None
+    return keys, version
+
+
+def client(binary, cache):
+    """(key, version, path) of the build the launch runs. A scan reads the whole binary, so its
+    result is kept per build (path, size, mtime) in the cache, a miss as "-"."""
+    real = os.path.realpath(binary)
+    st = os.stat(real)
+    ident = [real, str(st.st_size), str(st.st_mtime_ns)]
+    try:
+        with open(cache) as f:
+            row = f.readline().rstrip("\n").split("\t")
+        if row[:3] == ident and len(row) == 5:
+            return (None if row[3] == "-" else row[3]), (None if row[4] == "-" else row[4]), real
+    except OSError:
+        pass
+    keys, version = scan(real)
+    key = next(iter(keys)) if len(keys) == 1 else None
+    try:
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(cache), prefix=".flags-client.")
+        with os.fdopen(fd, "w") as f:
+            f.write("\t".join(ident + [key or "-", version or "-"]) + "\n")
+        os.replace(tmp, cache)
+    except OSError:
+        pass
+    return key, version, real
+
+
+def read_config(path):
+    try:
+        with open(path, "rb") as f:
+            text = f.read().decode("utf-8")
+        conf = json.loads(text)
+    except FileNotFoundError:
+        skip("no %s" % path)
+    except OSError as e:
+        skip("cannot read %s (%s)" % (path, e.strerror))
+    except ValueError:
+        skip("%s is not JSON" % path)
+    if not isinstance(conf, dict):
+        skip("%s is not a JSON object" % path)
+    return text, conf
+
+
+def flag_values(answer):
+    """name -> value, read as Claude Code reads a remote evaluation: an entry's value, else its
+    defaultValue. An entry with neither, or one that is not an object, is left out."""
+    features = answer.get("features") if isinstance(answer, dict) else None
+    if not isinstance(features, dict):
+        raise ValueError("no features object")
+    values = {}
+    for name, f in features.items():
+        if isinstance(f, dict) and ("value" in f or "defaultValue" in f):
+            values[name] = f["value"] if "value" in f else f["defaultValue"]
+    if not values:
+        raise ValueError("no flag carries a value")
+    return values
+
+
+def members(text):
+    """Each top-level member of a JSON object's text as (key, value start, value end), and where
+    its closing brace is. The text has already parsed as an object."""
+    dec, n = json.JSONDecoder(), len(text)
+
+    def ws(i):
+        while i < n and text[i] in " \t\n\r":
+            i += 1
+        return i
+
+    found, i = [], ws(ws(0) + 1)
+    while text[i] != "}":
+        key, i = dec.raw_decode(text, i)
+        start = ws(ws(i) + 1)
+        _, end = dec.raw_decode(text, start)
+        found.append((key, start, end))
+        i = ws(end)
+        if text[i] == ",":
+            i = ws(i + 1)
+    return found, i
+
+
+def layout(value):  # a top-level member's value, indented as JSON.stringify(config, null, 2) does
+    return json.dumps(value, indent=2).replace("\n", "\n  ")
+
+
+def splice(text, values, now):
+    """The config's text with the two maps and their two stamps set. Every other byte stays."""
+    new = dict.fromkeys(MAPS, values)
+    new.update(dict.fromkeys(STAMPS, now))
+    found, close = members(text)
+    edits = [(start, end, layout(new[key])) for key, start, end in found if key in new]
+    missing = [k for k in MAPS + STAMPS if k not in {key for key, _, _ in found}]
+    if missing:
+        items = ",\n  ".join("%s: %s" % (json.dumps(k), layout(new[k])) for k in missing)
+        at = found[-1][2] if found else close
+        edits.append((at, at, (",\n  " if found else "\n  ") + items + ("" if found else "\n")))
+    for start, end, rep in sorted(edits, reverse=True):
+        text = text[:start] + rep + text[end:]
+    return text
+
+
+def replace(path, text):
+    real = os.path.realpath(path)
+    mode = os.stat(real).st_mode & 0o7777
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(real), prefix=".claude-route-flags.")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(text.encode("utf-8"))
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, mode)
+        os.replace(tmp, real)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+mode = sys.argv[1]
+if mode == "ask":
+    binary, cache, config, plan = sys.argv[2:6]
+    try:
+        key, version, real = client(binary, cache)
+    except OSError as e:
+        skip("cannot read %s (%s)" % (binary, e.strerror))
+    if not key:
+        skip("no single GrowthBook client key in %s" % real)
+    if not version:
+        skip("no version in %s" % real)
+    _, conf = read_config(config)
+    attributes = {}
+    if isinstance(conf.get("userID"), str) and conf["userID"]:
+        attributes.update(id=conf["userID"], deviceID=conf["userID"])  # the bucket this config's own fetch uses
+    attributes.update(platform=sys.platform, userType="external")
+    if plan:
+        attributes["subscriptionType"] = plan
+    attributes.update(appVersion=version, entrypoint="cli")
+    print(key)
+    print("claude-cli/%s (external, cli)" % version)
+    print(json.dumps({"attributes": attributes, "forcedVariations": {}, "forcedFeatures": [], "url": ""}, separators=(",", ":")))
+elif mode == "merge":
+    config, answer = sys.argv[2:4]
+    try:
+        with open(answer, "rb") as f:
+            values = flag_values(json.loads(f.read().decode("utf-8")))
+    except (OSError, ValueError) as e:
+        skip("the daemon's answer is not a flag list (%s)" % e)
+    if "--dry-run" in sys.argv[4:]:
+        read_config(config)
+        print("would refresh %d flags in %s" % (len(values), config))
+        sys.exit(0)
+    # Claude Code saves its config under this lock (a directory, as proper-lockfile makes it), so a
+    # save it makes meanwhile is neither lost nor lost to it.
+    lock, deadline = config + ".lock", time.monotonic() + 2
+    while True:
+        try:
+            os.mkdir(lock)
+            break
+        except FileExistsError:
+            if time.monotonic() > deadline:
+                skip("%s is held" % lock)
+            time.sleep(0.05)
+        except OSError as e:
+            skip("cannot lock %s (%s)" % (config, e.strerror))
+    try:
+        text, _ = read_config(config)
+        try:
+            replace(config, splice(text, values, int(time.time() * 1000)))
+        except OSError as e:
+            skip("cannot write %s (%s)" % (config, e.strerror))
+    finally:
+        try:
+            os.rmdir(lock)
+        except OSError:
+            pass
+    print("refreshed %d flags" % len(values))
+FLAGS_PY
+}
+
 # Shell code both shims share, written into each of them.
 shim_common() {
     cat <<'COMMON'
@@ -487,7 +712,9 @@ write_shim() { # $1 = destination
 # Chooses the route for a NEW Claude Code launch, then execs the real binary.
 #   off    the real Claude Code, untouched (your own login)
 #   pool   the local subrouter daemon's Claude socket (first-party mode); if it does
-#          not answer, the daemon's TCP port (pool-tcp); if that does not either, off
+#          not answer, the daemon's TCP port (pool-tcp); if that does not either, off.
+#          Either pool route first writes the feature flags Anthropic serves the daemon's
+#          identity into the launch's .claude.json (refresh_flags below)
 #   credentials  a credential command, $1 = auth, login, logout, setup-token or /login:
 #          the real Claude Code with the route dropped as off drops it, CLAUDE_CONFIG_DIR
 #          kept, so it manages the store its own environment names (sr claude addr
@@ -713,6 +940,53 @@ if [ -z "$route" ]; then
 fi
 [ -n "$bad_route" ] && [ -z "$word" ] && note="unknown CLAUDE_ROUTE=$bad_route (use pool or off); the mode file decided${note:+; $note}"
 
+SHIM
+    printf "IFS= read -r -d '' FLAGS_PY <<'PY' || true\n"
+    flags_py
+    cat <<'SHIM'
+PY
+# 2026-12-01 owner: subrouter substitutes the right answer for a pooled session's feature flags,
+# the way socket mode already does for the account calls.
+# A socket session never fetches Claude Code's feature flags: it reads the copy saved in its
+# config's .claude.json, which any other process may have written. A copy that was not the
+# operator's own login's answer gated every Fable turn behind "usage credits" and switched pool
+# sessions to Opus. So a pool or pool-tcp launch first asks the daemon for the flags Anthropic
+# serves the daemon's identity, as Claude Code asks /api/eval-authed for its own login, and writes
+# their values into that copy: the two saved maps and their two stamps, nothing else. Any failure
+# changes nothing and the launch goes on. $route_home/flags holding off turns it off (PATCHES §134).
+flags_state=""
+flags_post() { # answer-file user-agent body curl-target...
+    curl -q -s --noproxy '*' -m 3 -o "$1" -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
+        -H "User-Agent: $2" -H 'X-Subrouter-Agent: claude' -d "$3" "${@:4}" 2>/dev/null
+}
+refresh_flags() {
+    local a="" cfg out key ua body code ans
+    [ -f "$route_home/flags" ] && [ -r "$route_home/flags" ] && read -r a < "$route_home/flags"
+    if [ "${a%$'\r'}" = off ]; then flags_state=off; return 0; fi
+    cfg="${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json"
+    out="$(/usr/bin/perl -e 'alarm 10; exec @ARGV' /usr/bin/python3 -I -c "$FLAGS_PY" ask "$real" "$route_home/flags-client.tsv" "$cfg" "${CLAUDE_CODE_SUBSCRIPTION_TYPE:-}" 2>/dev/null)"
+    { IFS= read -r key; IFS= read -r ua; IFS= read -r body; } <<< "$out"
+    case "$key" in
+        sdk-*) ;;
+        "skip: "*) flags_state="skipped (${key#skip: })"; return 0 ;;
+        *) flags_state="skipped (the flag helper failed)"; return 0 ;;
+    esac
+    ans="$(mktemp "${TMPDIR:-/tmp}/claude-route-flags.XXXXXX")" || { flags_state="skipped (no temporary file)"; return 0; }
+    if [ "$route" = pool ]; then
+        code="$(flags_post "$ans" "$ua" "$body" --unix-socket "$sock" "http://api.anthropic.com/api/eval-authed/$key")"
+    else
+        code="$(flags_post "$ans" "$ua" "$body" "${tcp%/}/api/eval-authed/$key")"
+    fi
+    case "$code" in
+        200)
+            out="$(/usr/bin/perl -e 'alarm 10; exec @ARGV' /usr/bin/python3 -I -c "$FLAGS_PY" merge "$cfg" "$ans" ${CLAUDE_ROUTE_DRYRUN:+--dry-run} 2>/dev/null)"
+            case "$out" in "skip: "*) flags_state="skipped (${out#skip: })" ;; ?*) flags_state="$out" ;; *) flags_state="skipped (the flag helper failed)" ;; esac ;;
+        ""|000) flags_state="skipped (the daemon did not answer)" ;;
+        *) flags_state="skipped (the daemon answered $code)" ;;
+    esac
+    rm -f "$ans"
+}
+
 set_keys=""
 put() { export "$1=$2"; set_keys="$set_keys $1"; }
 keep() { [ -n "${!1+x}" ] || put "$1" "$2"; }   # only when absent: the user's own value wins
@@ -813,6 +1087,7 @@ case "$route" in
         ;;
 esac
 export CLAUDE_ROUTE_ACTIVE="$route"
+case "$route" in pool|pool-tcp) refresh_flags ;; esac
 [ -n "$advisor_settings" ] && set -- --settings "$advisor_settings" "$@"
 
 if [ -n "${CLAUDE_ROUTE_DRYRUN:-}" ]; then
@@ -827,6 +1102,7 @@ if [ -n "${CLAUDE_ROUTE_DRYRUN:-}" ]; then
         case "$k:$v" in *TOKEN:ssh-placeholder|*TOKEN:subrouter|*:"<unset>") ;; *TOKEN:*|*API_KEY:*) v="<set>" ;; esac
         echo "$k=${v//$nl/\\n}"
     done
+    echo "flags=${flags_state:-<none>}"
     [ -n "$note" ] && echo "note=$note"
     if [ "$route" = refused ]; then echo "refused=$refuse_kind exit=$refuse_rc"; echo "message=$refuse"; exit "$refuse_rc"; fi
     exit 0
@@ -838,7 +1114,7 @@ if [ -d "$route_home" ] && [ -w "$route_home" ]; then
     log="$route_home/launch.log"
     {
         [ "$(stat -f %z "$log" 2>/dev/null || echo 0)" -gt 1048576 ] && mv -f "$log" "$log.1"
-        printf '%s pid=%s mode=%s route=%s%s%s%s%s%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$$" "$mode" "$route" "${word:+ word=$word}" "${pin:+ pin=$pin at=$pin_at}" "${refuse_kind:+ reason=$refuse_kind exit=$refuse_rc}" "${sid:+ sid=$sid}" "${note:+ note=$note}" >> "$log"
+        printf '%s pid=%s mode=%s route=%s%s%s%s%s%s%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$$" "$mode" "$route" "${word:+ word=$word}" "${pin:+ pin=$pin at=$pin_at}" "${refuse_kind:+ reason=$refuse_kind exit=$refuse_rc}" "${sid:+ sid=$sid}" "${flags_state:+ flags=$flags_state}" "${note:+ note=$note}" >> "$log"
     } 2>/dev/null
 fi
 [ "$route" = refused ] && exit "$refuse_rc"
@@ -1179,7 +1455,7 @@ cmd_uninstall() {
         rc_has_block "$f" || continue
         rc_remove_block "$f" && echo "PATH line: removed from $f"
     done
-    rm -rf "$SHIM_DIR" "$MODE_FILE" "$CODEX_MODE_FILE" "$ADVISOR_FILE" "$ACCOUNTS"
+    rm -rf "$SHIM_DIR" "$MODE_FILE" "$CODEX_MODE_FILE" "$ADVISOR_FILE" "$FLAGS_FILE" "$FLAGS_CLIENT" "$ACCOUNTS"
     echo "shims removed. New launches use the real claude and codex; shells opened earlier still list the (now empty) dir, which PATH lookup skips."
     echo "Kept: $ALIASES (yours). The daemon still serves the socket; 'claude-route socket-off' stops that."
 }
@@ -1339,6 +1615,7 @@ cmd_status() {
     [ -x "$SHIM" ] && echo "decision:    $(env -u ANTHROPIC_BASE_URL -u ANTHROPIC_UNIX_SOCKET -u CLAUDE_CODE_OAUTH_TOKEN -u ANTHROPIC_AUTH_TOKEN -u ANTHROPIC_API_KEY -u CLAUDE_ROUTE CLAUDE_ROUTE_DRYRUN=1 "$SHIM" | head -1) (a fresh launch now)"
     echo "last test:   $(cat "$LAST_TEST" 2>/dev/null || echo never)"
     echo "advisor:     $(advisor_now)   (new pool launches: $([ "$(advisor_now)" = on ] && echo "Claude Code's experimental advisor tool, advisor model opus" || echo "no advisor tool; claude-route advisor on adds it"))"
+    echo "flags:       $(flags_now)   (new pool launches: $([ "$(flags_now)" = on ] && echo "first write the feature flags Anthropic serves the daemon's identity into their config; launch.log says how each went" || echo "read whatever flags their config holds; claude-route flags on refreshes them"))"
     echo "-- route words (claude local | claude <account>; codex local | codex <account>) --"
     local hb; hb=$(probe "$TCP/_subrouter/health")
     echo "identity:    $(plist_identity || echo 'none set') (on this build a laptop Claude pin must name it)"
@@ -1417,6 +1694,16 @@ cmd_advisor() {
         off) write_mode "$ADVISOR_FILE" off
             echo "advisor: off. NEW pool launches run without the advisor tool. Running sessions keep what they started with." ;;
         *) die "usage: claude-route advisor on | advisor off" ;;
+    esac
+}
+
+cmd_flags() {
+    case "${1:-}" in
+        on) write_mode "$FLAGS_FILE" on
+            echo "flags: on. NEW pool launches first write the feature flags Anthropic serves the daemon's identity into their Claude Code config. claude local is unchanged. Turn it off: claude-route flags off" ;;
+        off) write_mode "$FLAGS_FILE" off
+            echo "flags: off. NEW pool launches read whatever feature flags their Claude Code config already holds." ;;
+        *) die "usage: claude-route flags on | flags off" ;;
     esac
 }
 
@@ -2041,6 +2328,7 @@ case "${1:-status}" in
     off) cmd_off ;;
     codex) cmd_codex "${2:-}" "${3:-}" ;;
     advisor) cmd_advisor "${2:-}" ;;
+    flags) cmd_flags "${2:-}" ;;
     help|-h|--help) awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0" ;;
     *) die "unknown command '$1' (try: claude-route help)" ;;
 esac

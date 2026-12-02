@@ -439,6 +439,14 @@ var requiredCases = []string{
 	"route-pool-names-the-plan-and-disables-the-advisor-when-off",
 	"route-pool-names-the-plan-without-disable-when-the-advisor-is-on",
 	"route-a-launch-inside-a-pool-session-drops-the-plan",
+	// Both pool routes write the flags Anthropic serves the daemon's
+	// identity into the launch's config, and nothing else; a failure changes
+	// nothing; no other route asks; `claude-route flags off` stops it
+	// (PATCHES §134).
+	"route-pool-launch-writes-the-identitys-flags",
+	"route-a-failed-flag-fetch-changes-nothing",
+	"route-flags-leave-claude-local-and-the-other-routes-alone",
+	"route-flags-off-stops-the-write",
 	// check, check codex and test without the Paradev app launch as a new
 	// terminal does, skip only the cases about its wrapper, and still gate.
 	"route-check-without-paradev-launches-through-the-shim",
