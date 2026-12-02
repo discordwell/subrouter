@@ -535,10 +535,13 @@ func TestAWarmTurnIsNoPlacementAndSequentialSessionsRankAsBefore(t *testing.T) {
 	}
 }
 
-// Off (SUBROUTER_PLACEMENT_LIVE_AT_CHOICE=0), a burst lands as before §117:
-// on burn past its allowance, on a daemon's own accounts and through a box.
-// How far past depends on how the twenty selections interleave (twenty of
-// twenty in the measurement of §117).
+// Off (SUBROUTER_PLACEMENT_LIVE_AT_CHOICE=0), a burst lands as before §117.
+// On a daemon's own accounts it lands on burn past its allowance (twenty of
+// twenty in the measurement of §117). Through a box, how far past depends on
+// the hop's timing: the forwards reach the box spread out, so the box's own
+// selections can see the earlier ones under way, and one CI run (46776806151)
+// saw burn stop at its allowance of 4. So through a box the test reads what
+// off changes there: the laptop's decisions count no placement of the burst.
 func TestPlacementLiveAtChoiceOffPlacesABurstAsBefore(t *testing.T) {
 	setPlacementLiveAtChoiceForTest(t, false)
 	server, _, upstream, _ := e2eMeasuredServer(t, burstUsage(time.Now()))
@@ -562,8 +565,14 @@ func TestPlacementLiveAtChoiceOffPlacesABurstAsBefore(t *testing.T) {
 	turns.served(t)
 
 	t.Logf("off, live on burn %d locally and %d on the box", localLive["burn"], boxLive["burn"])
-	if localLive["burn"] <= 4 || boxLive["burn"] <= 4 {
-		t.Fatalf("off, live on burn %d locally and %d on the box; want past its allowance of 4, as before", localLive["burn"], boxLive["burn"])
+	if localLive["burn"] <= 4 {
+		t.Fatalf("off, live on burn %d locally; want past its allowance of 4, as before", localLive["burn"])
+	}
+	for i := range burstSize {
+		session := "peer-" + strconv.Itoa(i)
+		if placed := lastDecisionFor(t, laptop, session)["target_placed"]; placed != float64(0) {
+			t.Fatalf("off, the decision for %s counted %v placements of the burst; want none, as before", session, placed)
+		}
 	}
 }
 
