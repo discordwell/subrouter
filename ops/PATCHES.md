@@ -6366,3 +6366,113 @@ On the tree before §133 the new tests do not build (`peerAnswered` takes no pee
 - Code: `internal/proxy/hold.go` (`peerAnswers`, `peerAnswerMark`, `peerAnswered`, `answeredSince`, `awaitedPeers`, `sleepUntilRetry`, `holdForABox`, `holdMark.peers`), `internal/proxy/remote_pool_decide.go` (`peersUnreachable` returns its peers, `unsentPeerNames`), `internal/proxy/proxy.go` (the two holds for want of a box), `internal/proxy/peer_wake.go` (the callbacks name the peer)
 - Tests: as above
 - Related: amends §126.3 (the signal was for every peer). §126, §122, §124 and §127 (a held pin), §67 (a chat stranded on its box)
+
+## 134. A pool launch first writes the feature flags Anthropic serves the daemon's identity into its Claude Code config
+
+What was wrong. A pooled Claude Code session (route `pool`, the placeholder `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_UNIX_SOCKET`) never fetches its feature flags. It reads the copy saved in its config's `.claude.json`: `cachedGrowthBookFeatures` and `cachedFeatureFlags`, with their stamps `cachedGrowthBookFeaturesAt` and `cachedFeatureFlagsAt` in epoch milliseconds. Whichever process last wrote that copy decides the session's flags. The evidence, from 2026-12-01:
+
+- The copy in the laptop's `~/.claude.json` kept its 2026-11-30T17:45:52Z stamp through many pooled launches. A launch with `CLAUDE_CODE_GB_BASE_URL` pointed at the daemon sent it no flag request: the daemon's log has no `/api/eval` line from it.
+- That copy was written by a process that was not pooled. It held `tengu_saffron_lattice: {"enabled":true,"planLimitsEndDate":"2026-07-20T07:00:00Z"}`, `tengu_magical_clock: []` and `tengu_hazy_horizon: false`. With those values, Claude Code 2.1.332 and 2.1.333 gate every Fable turn behind "Fable requires usage credits". Seven sessions were switched to Opus from 2026-11-30T15:33Z.
+- The daemon already sends every `/api/*` path upstream as its identity (`SUBROUTER_IDENTITY_ACCOUNT`, the operator's own Max login; `internal/proxy/control_plane.go`). `POST /api/eval-authed/<client key>` through it answered 200 with 1646 flags, in the form `{"features":{name:{"value":...,"on":...,"source":...}}}`. In that answer `tengu_saffron_lattice` was `{"enabled":false}` and `tengu_velvet_hammer_fable_5` was `true`. The attribute-only `/api/eval/<client key>` also answered 1646, and 156 of them differed.
+- Those values (name to value), written by hand into the two saved maps with fresh stamps, made a plain pooled interactive Fable launch run on `claude-fable-5-2`. The copy survived that launch and the running sessions' own config writes.
+
+That authed evaluation is Anthropic's own answer for the operator's own login, which is the login that answers a socket session's account calls. The owner, 2026-12-01 (relayed): subrouter substitutes the right answer, the way socket mode already does for the account calls. The shim marks this with that dated wording. The shim writes only Anthropic's answer, and never makes up or changes a value.
+
+§134.1 The rule. Before it execs Claude Code, a launch on route `pool` or `pool-tcp`, pinned or not, refreshes the saved copy:
+
+1. It finds the build's GrowthBook client key and version (§134.2), and reads the config `${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json`. It never creates a missing config.
+2. It sends `POST /api/eval-authed/<key>` to the daemon at the address the launch uses: the socket for `pool`, the TCP port for `pool-tcp`. The request carries `X-Subrouter-Agent: claude` and `User-Agent: claude-cli/<version> (external, cli)`. It carries no credential, because the daemon supplies its identity's. The body has the shape Claude Code sends: `{"attributes":{...},"forcedVariations":{},"forcedFeatures":[],"url":""}`. The attributes are:
+   - the config's `userID` as `id` and `deviceID`, the bucket the config's own fetch would use;
+   - `platform` and `userType: external`;
+   - the launch's `CLAUDE_CODE_SUBSCRIPTION_TYPE`, which is `max` (§100);
+   - `appVersion` and `entrypoint: cli`.
+
+   curl gives up after 3 seconds.
+3. It reads the answer the way Claude Code reads one: each entry's `value`, else its `defaultValue`. It leaves out an entry with neither, and one that is not an object. An answer with no value counts as no answer.
+4. It takes Claude Code's own config lock, the directory `<config>.lock` that proper-lockfile makes, and waits up to 2 seconds for it. Under the lock it reads the config again. It sets the two maps to the name-to-value list and the two stamps to the time of the write. Then it replaces the file atomically: a temporary file beside it with the same mode, then `rename`. It edits the text in place and does not re-encode the file. Only the values of those four members change. Every other byte stays as it was, including the number formats and escapes Claude Code wrote. A config that lacks the four members gets them after its last member.
+
+Any of these failures changes nothing, and the launch goes on:
+- the switch is off;
+- the build has no single client key, or no version;
+- the config is missing, or is not a JSON object;
+- the daemon gives no answer within 3 seconds, or answers with a status other than 200;
+- the answer is not a flag list;
+- the lock stays held for 2 seconds;
+- the write fails.
+
+The dry run (`CLAUDE_ROUTE_DRYRUN=1`) asks the daemon too, but writes nothing. It prints one of:
+- `flags=would refresh N flags in <config>`;
+- `flags=skipped (<why>)`;
+- `flags=off`;
+- `flags=<none>` on any other route.
+
+A real launch prints nothing about flags. It adds `flags=refreshed N flags` or `flags=skipped (<why>)` to its `launch.log` line.
+
+Routes `off`, `credentials`, `inherited` and `refused` never ask, so `claude local` never asks either.
+
+§134.2 The client key comes from the build that the launch runs. The shim scans the real path of `$real` for `return"sdk-` followed by 16 letters or digits and a closing quote, and for the first `// Version: x.y.z`. It uses the key only when the build holds exactly one such key. Claude Code 2.1.330 to 2.1.334 each hold exactly one, the same key in all five builds, returned by a one-line function (`function uW()` in 2.1.332, `function By()` in 2.1.334). A scan reads the whole binary and takes 0.4 to 1.2 seconds. So the shim keeps each scan's result in `~/.claude-route/flags-client.tsv`, keyed by the build's path, size and mtime, and keeps a failed scan too. If Claude Code changes the key, the scan of the next build finds the new one. If a build holds no key in that form, or holds two, the shim skips the refresh and says why. Pool sessions then read whatever copy is saved, as they did before this section, until the scan is taught the new form.
+
+§134.3 The switch. `claude-route flags off` writes `off` to `~/.claude-route/flags`, and `claude-route flags on` writes `on`. Only `off` turns the refresh off, so with no file the refresh is on. `claude-route status` prints a `flags:` line, and the usage text names the command. `uninstall` removes the file and the key cache.
+
+Readings of the design, each with its reason.
+- The shim writes the copy, not the daemon. The copy lives in each launch's config (`CLAUDE_CONFIG_DIR`), and only the launch knows which config that is. The shim also runs at every launch already, before Claude Code reads the copy.
+- Every launch asks again, with no freshness check. A stamp cannot say who wrote the copy, and between two launches a process that is not pooled can write another login's flags. Asking adds about 0.5 seconds to a launch. Most of that is the round trip to Anthropic, measured at 0.24 to 0.44 seconds with curl.
+- The shim edits the text and does not re-encode the file. Python's encoder writes `1e-07` where JavaScript wrote `1e-7`, and `2.5` where the file said `2.50`. A re-encode would change members it was not asked to touch.
+- Only the four members change:
+  - `cachedExperimentFeatures` and `cachedExperimentData` stay. They describe experiment assignments, and Claude Code reads a flag's value from the two maps. Claude Code 2.1.334 skips logging an exposure whose saved experiment value no longer matches the saved flag.
+  - `cachedFeatureFlagsWithoutPlanAt` stays. Claude Code counts a copy as fetched without a plan only while that stamp equals the copy's stamp. The new stamp differs, which is right, because the request names the plan.
+- Claude Code 2.1.334 never saves 120 of its flags, and ignores them when it reads a saved copy. The shim writes them with the rest. They come from the same answer, and Claude Code ignores them when it reads.
+
+Run live on 2026-12-01, through this branch's shim, from a scratch HOME and route home, against the laptop's daemon. The launches ran Claude Code 2.1.334 on Fable with `-p`. The scratch config held the stale values of the three gate keys above.
+- With `flags off`, the copy stayed stale and the launch answered on `claude-fable-5-2`. This headless launch did not reproduce the switch to Opus on 2.1.334.
+- With the refresh on, `launch.log` said `flags=refreshed 1649 flags`. The saved `tengu_saffron_lattice` became `{"enabled":false}`, stamped at that launch, and the launch answered on `claude-fable-5-2`.
+- Dry runs took 0.46 to 0.63 seconds with the refresh on and 0.03 seconds with it off. On a build not yet scanned, a dry run took 1.59 seconds.
+
+What it cannot do.
+- The shim does not refresh sessions that are already running. Whether a running Claude Code reads the saved copy again is not tested here, so restart a session to be sure it has the new flags.
+- A process that is not pooled can still write its own answer between two pool launches, and the next pool launch writes over it. Your own login on another account can do this, and so can a session whose flag fetch fell back to `/api/eval`.
+- A `claude` started from a pool session's Bash tool takes route `inherited` and does not ask. It reads the copy that its parent's launch wrote.
+- A pinned launch gets the identity's flags, whichever account serves its turns.
+- With `CLAUDE_CODE_CUSTOM_OAUTH_URL` set, Claude Code reads `.claude-custom-oauth.json`, which the shim never writes.
+- A Claude Code that crashes can leave its lock behind. The lock then keeps the refresh off until a running Claude Code clears it, as proper-lockfile clears a stale lock on its next save.
+
+Not changed: the daemon, `claude local`, launches on routes `off`, `credentials` and `inherited`, and the Codex shim.
+
+§134.4 Tests, in `ops/deploy/tests/deploy-scripts-test.sh`. The stand-in daemon is the harness's curl stub. It now answers `POST /api/eval-authed/*` at the socket and at the port from `FAKE_FLAGS`, with the status in `FAKE_FLAGS_CODE`, and keeps the request body in `FAKE_REQ_BODY`. The real Claude Code is a script that carries a client key and a version. The config is laid out as Claude Code writes it and holds another login's flags. Its other members contain `0.0000123`, `1e-7`, `2.50` and `"é é"`.
+- `route-pool-launch-writes-the-identitys-flags`:
+  - A dry run says `would refresh 4 flags` and leaves the file byte-identical.
+  - A pool launch asks the socket for `eval-authed/<key>`. It writes the four values into both maps: two entries with a value, one with only a default, and an empty list. The stamps come from the run. With each map and stamp set to null, the old and new texts are identical, and the file mode is kept.
+  - The request's `id` is the config's, `subscriptionType` is `max`, `appVersion` is the build's, and `userType` is `external`.
+  - A `pool-tcp` launch asks the port and writes the config that `CLAUDE_CONFIG_DIR` names, which held none of the four members. Its text up to its last member, and after it, is unchanged. `$HOME/.claude.json` is untouched.
+- `route-a-failed-flag-fetch-changes-nothing`:
+  - A 503, a 404, an answer that is not JSON, and an answer with no flags each leave the file byte-identical. The launch goes on, and the dry run gives the reason.
+  - A held `<config>.lock` leaves the file byte-identical too, and the shim leaves the lock in place.
+  - A missing config stays missing.
+  - A build with no key, or with two keys, sends no request at all.
+- `route-flags-leave-claude-local-and-the-other-routes-alone`: `claude local`, `auth login`, `CLAUDE_ROUTE=off` and an inherited route send no request and leave the file byte-identical. The dry run says `flags=<none>`.
+- `route-flags-off-stops-the-write`:
+  - `status` says on.
+  - `flags off` writes `off`. Pool and pool-tcp launches then send nothing and change nothing, the dry run says `flags=off`, and `status` says off.
+  - `flags` alone prints the usage and exits 1.
+  - `flags on` brings the write back.
+
+Red and green. All four cases fail with `origin/main`'s `claude-route`: the dry runs lack the `flags=` line, the maps and stamps are unchanged, and `flags off` exits 1. `breaks134.sh`, a script outside the repository, ran each one-change mutant in a scratch copy of the tree. Each mutant failed the predicted case for the predicted reason:
+- the refresh on every route: `claude local`'s config changed;
+- no refresh on `pool-tcp`: no request reached the port, and the profile config had no maps;
+- the whole file re-encoded: `a byte outside the four members changed`;
+- no lock: `a held lock did not stop the write`, and the shim removed Claude Code's lock;
+- the switch ignored: `flags=off` was missing, the config changed, and a request went out;
+- any status taken as an answer: the 503's flags were written;
+- the dry run writing: the config changed on the dry run;
+- `$HOME/.claude.json` used whatever `CLAUDE_CONFIG_DIR` says: the profile config was not written, and the home config was;
+- `on` taken for the value: the maps held `True` and `None`;
+- the first of several keys taken: a build with two keys was asked for flags.
+
+The same four cases pass on the unchanged tree. §97's and §100's cases, and the rest of the claude-route cases, pass with no change.
+
+- Knobs: `~/.claude-route/flags` (`claude-route flags on|off`; on by default)
+- Log: `launch.log` gains `flags=refreshed N flags` or `flags=skipped (<why>)`; the dry run prints `flags=`
+- Code: `ops/bin/claude-route` (`flags_py`, the shim's `refresh_flags` and `flags_post`, the dry run, `launch.log`, `FLAGS_FILE`, `FLAGS_CLIENT`, `flags_now`, `cmd_flags`, `cmd_status`, `cmd_uninstall`, the usage text)
+- Tests: as above; `ops/deploy/tests/deploy_scripts_test.go` requires the four cases
+- Docs: `ops/OPERATING.md` (Use claude-route), `ops/GETTING-STARTED.md`, `ops/KNOWN-ISSUES.md`, `ops/skills/subrouter/SKILL.md`
+- Related: §100 (the plan the request names), §97 (the switch's form), §124 (a pin to a peer's account)
