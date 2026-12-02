@@ -5430,7 +5430,7 @@ The cause. A session counted as live only once its request was under way. The sc
 - `TestABurstLeavesNothingCountedWhenItEnds`: after a burst on a daemon's own accounts and one through a box, every account on the daemon, the box and the laptop is at 0 live. The next new session goes to `burn` on each, and the laptop's decision line has `target_placed` 0.
 - `TestAWarmTurnIsNoPlacementAndSequentialSessionsRankAsBefore`: six new sessions, each answered before the next starts, all go to `burn`. With `burn` holding four placements, a warm session's next turn stays on `burn` and counts once: 5 live.
 - `TestATurnChoosingAgainDoesNotCountItsOwnPlacement`: a turn's second choice reads another turn's placement on `burn` and not its own, and a choice that fails leaves only the other turn counted.
-- `TestPlacementLiveAtChoiceOffPlacesABurstAsBefore`: off, both bursts are live on `burn` past its allowance (20 of 20 on each, in the race-detector run).
+- `TestPlacementLiveAtChoiceOffPlacesABurstAsBefore`: off, the local burst is live on `burn` past its allowance (20 of 20 in the race-detector run), and through a box every one of the laptop's decisions for the burst counts no placement (`target_placed` 0). The box burst's own count depends on the hop's timing: CI run 46776806151 saw `burn` stop at its allowance of 4 there, so the test no longer asserts it. Turned on for the box burst alone, the test fails on the first decision (`peer-0` counted 1).
 
 `selectacct/new_session_verdict_test.go`: `TestAPlacedVerdictIsTheOwnersVerdictOnTheHigherCount`. On 5,000 random scores, `Placed(n)` on the verdict at L live equals the owner's verdict at L+n live. 242 of them were brought to their cap by the placements, 27 of those chosen for a reset.
 
