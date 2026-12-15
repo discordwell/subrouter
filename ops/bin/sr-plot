@@ -459,6 +459,15 @@ def say(text, colour, cols):
         print(("  " if i == 0 else "    ") + c(line, colour))
 
 
+def metered_by_longer_period(a):
+    """Whether the account's plan measures it over a period longer than a week,
+    as the free codex plan's 30 days. Such an account has no week to wait for.
+    2026-12-15, the owner, of a free-plan account whose only window is 30 days:
+    "that one's fine. You can just remove that from my list." """
+    return a.get("provider") == "codex" and any(
+        not w.get("Feature") and (w.get("LimitWindowSeconds") or 0) > 604800 for w in (a.get("windows") or []))
+
+
 def account_name(a):
     """What the page calls an account: its label, else its id. A Codex account
     enrolled with owner claims has an opaque codex-owner-<hash> id and its login
@@ -467,9 +476,9 @@ def account_name(a):
 
 
 def left_notes(left):
-    """Every account not in the numbers, by why: one amber line for the rows a
-    read failed to give, and one dim line for the measured accounts whose plan
-    has no weekly window. 2026-12-14, the owner: "Just because a plan change
+    """The left-out accounts, by why: one amber line for the rows a read failed
+    to give, and one dim line for the measured accounts that report no weekly
+    window. 2026-12-14, the owner: "Just because a plan change
     types shouldn't mean that I get a persistent warning"."""
     notes = []
     for colour, kinds in ((AMBER, ("unmeasured", "auth-invalid", "rolled since the reading")),
@@ -505,7 +514,8 @@ def main():
                     valid = a.get("auth_valid")
                     what = ("unmeasured" if unmeasured(a) or valid is None
                             else "auth-invalid" if valid is False else "no weekly window")
-                    left_out.append((key, what, scope, account_name(a)))
+                    if what != "no weekly window" or not metered_by_longer_period(a):
+                        left_out.append((key, what, scope, account_name(a)))
                 continue
             if a.get("sweep_cut"):
                 stale[key] = True
@@ -1021,18 +1031,21 @@ def _selftest(argv):
     pool = {"Name": "spark/primary", "UsedPercent": 90, "LimitWindowSeconds": 604800, "ResetAfterSeconds": 3600,
             "Feature": "spark"}
     dead = dict(id="dead", provider="claude", auth_mode="oauth", auth_checked=True, auth_valid=False, windows=[])
+    month_dead = dict(plan("month-dead", month), auth_valid=False)
     routes = {U: body(LOCAL_ROWS[:2] + [plan("week-in-secondary", five, week2), plan("month-only", month),
-                                        plan("pool-week-only", pool), dead]), P: http(404)}
+                                        plan("pool-week-only", pool), dead, month_dead]), P: http(404)}
     text, lines, rc, _ = run(routes, boxes=())
     flat = " ".join(text.split())
     notes = getattr(mod, "left_notes", lambda left: [])(
-        {1: ("auth-invalid", "dead"), 2: ("no weekly window", "month-only")})
+        {1: ("auth-invalid", "dead"), 2: ("no weekly window", "pool-week-only")})
     check_all("a codex week counts in either slot, and a plan without one is no warning", [
         ("the week in the secondary slot is in the numbers", note(lines).strip().startswith("3 accounts")),
         ("it is drawn from its week, not its 5 h window", any("week-in-secondary" in l and "22%" in l for l in lines)),
-        ("the failed read is named on a line of its own", "1 auth-invalid — not in the numbers: dead" in flat),
-        ("a 30-day plan and a model pool's week are named as no weekly window",
-         "2 no weekly window — not in the numbers: month-only, pool-week-only" in flat),
+        ("the failed reads are named on a line of their own, a monthly plan's too",
+         "2 auth-invalid — not in the numbers: dead, month-dead" in flat),
+        ("a model pool's week is named as no weekly window",
+         "1 no weekly window — not in the numbers: pool-week-only" in flat),
+        ("a plan metered by the month is not on the page", "month-only" not in text),
         ("the failed read is amber and the plan is dim",
          [colour for _, colour in notes] == [mod.AMBER, mod.DIM]),
     ], text)

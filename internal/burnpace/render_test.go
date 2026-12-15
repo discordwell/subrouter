@@ -433,18 +433,18 @@ func TestDayLabelsCountWallClockHours(t *testing.T) {
 // A read that failed to give an account is amber. A measured account whose
 // plan has no weekly window is named too, and is not a warning.
 func TestAPlanWithNoWeeklyWindowIsNotAWarning(t *testing.T) {
-	month := Row{Provider: "codex", ID: "month-only", AuthMode: "oauth", AuthChecked: true, AuthValid: true,
-		Windows: []Window{{Name: "primary", LimitSeconds: 2592000, ResetAfterSeconds: 2592000}}}
+	fiveHour := Row{Provider: "codex", ID: "five-hour-only", AuthMode: "oauth", AuthChecked: true, AuthValid: true,
+		Windows: []Window{{Name: "primary", LimitSeconds: 18000, ResetAfterSeconds: 900}}}
 	dead := Row{Provider: "claude", ID: "dead", AuthMode: "oauth", AuthChecked: true, Error: "invalid_grant"}
 
-	alone := leftOutNotes(Derive(Snapshot{Local: Answered(append(localRows(), month)...)}, thursday0701))
-	if want := []Note{{Dim, "1 no weekly window — not in the numbers: month-only"}}; !slices.Equal(alone, want) {
+	alone := leftOutNotes(Derive(Snapshot{Local: Answered(append(localRows(), fiveHour)...)}, thursday0701))
+	if want := []Note{{Dim, "1 no weekly window — not in the numbers: five-hour-only"}}; !slices.Equal(alone, want) {
 		t.Fatalf("notes = %v, want %v", alone, want)
 	}
-	both := leftOutNotes(Derive(Snapshot{Local: Answered(append(localRows(), month, dead, cutRow("claude", "cut"))...)}, thursday0701))
+	both := leftOutNotes(Derive(Snapshot{Local: Answered(append(localRows(), fiveHour, dead, cutRow("claude", "cut"))...)}, thursday0701))
 	want := []Note{
 		{Amber, "1 unmeasured · 1 auth-invalid — not in the numbers: cut, dead"},
-		{Dim, "1 no weekly window — not in the numbers: month-only"},
+		{Dim, "1 no weekly window — not in the numbers: five-hour-only"},
 	}
 	if !slices.Equal(both, want) {
 		t.Fatalf("notes = %v, want %v", both, want)

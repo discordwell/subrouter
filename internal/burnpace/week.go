@@ -1,11 +1,17 @@
 package burnpace
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 // weekRule says which of one provider's windows is the week.
 type weekRule struct {
 	provider string
 	isWeek   func(Window) bool
+	// isLongerMeter matches an account-wide window longer than a week. nil
+	// when the provider has none.
+	isLongerMeter func(Window) bool
 }
 
 // weekRules is the whole definition of the week. It also decides which
@@ -17,13 +23,18 @@ type weekRule struct {
 // "secondary", and a plan without one reports the week as "primary". The
 // daemon's burn history reads the same week (usageMeterReadings).
 //
-// Left out on purpose: a codex plan whose only account-wide window is another
-// length (the free plan's 30 days), a usage-based codex seat's 30-day "spend"
-// window, a codex model pool's own week, and claude's "5h", "extra" and
-// model-scoped windows.
+// Never a week: a codex plan's account-wide window of another length (the
+// free plan's 30 days), a usage-based codex seat's 30-day "spend" window, a
+// codex model pool's own week, and claude's "5h", "extra" and model-scoped
+// windows. A row with no week is named on the page, except one metered by a
+// longer period (judgeRow).
 var weekRules = []weekRule{
 	{provider: "claude", isWeek: func(w Window) bool { return w.Name == "7d" }},
-	{provider: "codex", isWeek: func(w Window) bool { return w.Feature == "" && w.LimitSeconds == weekSeconds }},
+	{
+		provider:      "codex",
+		isWeek:        func(w Window) bool { return w.Feature == "" && w.LimitSeconds == weekSeconds },
+		isLongerMeter: func(w Window) bool { return w.Feature == "" && w.LimitSeconds > weekSeconds },
+	},
 }
 
 func weekRuleFor(provider string) (weekRule, bool) {
@@ -48,6 +59,14 @@ func weekOf(row Row) (Window, bool) {
 		}
 	}
 	return Window{}, false
+}
+
+// meteredByLongerPeriod reports whether the row's plan measures the account
+// over a period longer than a week, as the free codex plan's 30 days. Such a
+// row has no week to wait for.
+func meteredByLongerPeriod(row Row) bool {
+	rule, ok := weekRuleFor(row.Provider)
+	return ok && rule.isLongerMeter != nil && slices.ContainsFunc(row.Windows, rule.isLongerMeter)
 }
 
 // rowKind is what one row adds to the page.
@@ -86,6 +105,12 @@ func judgeRow(row Row, shift float64) rowVerdict {
 			return rowVerdict{kind: rowLeftOut, why: LeftUnmeasured}
 		case !row.AuthValid:
 			return rowVerdict{kind: rowLeftOut, why: LeftAuthInvalid}
+		case meteredByLongerPeriod(row):
+			// 2026-12-15, the owner, of a free-plan account whose only
+			// window is 30 days: "that one's fine. You can just remove that
+			// from my list." Still named: a row with no week and no longer
+			// meter, whose week a read should have given.
+			return rowVerdict{kind: rowDropped}
 		default:
 			return rowVerdict{kind: rowLeftOut, why: LeftNoWeeklyWindow}
 		}
