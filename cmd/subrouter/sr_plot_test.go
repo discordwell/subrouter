@@ -480,10 +480,7 @@ func adapterPages(t *testing.T, now time.Time) []adapterPage {
 		), noPeers, box("home", boxRows...))},
 		{golden: "05b-no-weekly-window", reads: read(answered(append(slices.Clone(localRows), remoteServerUsageStatus{
 			ID: "codex-5h", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, AuthChecked: true, AuthValid: true,
-			Windows: []accounts.UsageWindow{
-				{Name: "primary", UsedPercent: 5, LimitWindowSeconds: 18000, ResetAfterSeconds: 900},
-				{Name: "secondary", UsedPercent: 30, LimitWindowSeconds: 604800, ResetAfterSeconds: 200000},
-			},
+			Windows: []accounts.UsageWindow{{Name: "primary", UsedPercent: 5, LimitWindowSeconds: 18000, ResetAfterSeconds: 900}},
 		})...), noPeers, box("home", boxRows...))},
 		{golden: "05c-a-local-unmeasured", reads: read(answered(allCut...), noPeers, box("home", boxRows[:2]...))},
 		{golden: "05c-b-nothing-measured", reads: read(answered(allCut...), noPeers, unread("home", f.noRoute))},

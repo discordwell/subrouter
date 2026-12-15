@@ -2,24 +2,28 @@ package burnpace
 
 import "strings"
 
-// weekRule says which of one provider's windows is the week: the window of
-// that Name, and, when limitSeconds is not 0, of exactly that length.
+// weekRule says which of one provider's windows is the week.
 type weekRule struct {
-	provider     string
-	window       string
-	limitSeconds int64
+	provider string
+	isWeek   func(Window) bool
 }
 
 // weekRules is the whole definition of the week. It also decides which
 // providers can be in the numbers, which providers' left-out rows are named,
 // and the order of the provider rows, so none of those can disagree with it.
 //
-// Left out on purpose: a codex seat whose weekly limit arrives as "secondary"
-// while "primary" is the 5 h window, a usage-based codex seat's 30-day "spend"
-// window, and claude's "5h", "extra" and model-scoped windows.
+// A codex week is the account-wide window of exactly 7 days, in either slot:
+// a plan with a 5 h window reports the 5 h as "primary" and the week as
+// "secondary", and a plan without one reports the week as "primary". The
+// daemon's burn history reads the same week (usageMeterReadings).
+//
+// Left out on purpose: a codex plan whose only account-wide window is another
+// length (the free plan's 30 days), a usage-based codex seat's 30-day "spend"
+// window, a codex model pool's own week, and claude's "5h", "extra" and
+// model-scoped windows.
 var weekRules = []weekRule{
-	{provider: "claude", window: "7d"},
-	{provider: "codex", window: "primary", limitSeconds: 604800},
+	{provider: "claude", isWeek: func(w Window) bool { return w.Name == "7d" }},
+	{provider: "codex", isWeek: func(w Window) bool { return w.Feature == "" && w.LimitSeconds == weekSeconds }},
 }
 
 func weekRuleFor(provider string) (weekRule, bool) {
@@ -39,7 +43,7 @@ func weekOf(row Row) (Window, bool) {
 		return Window{}, false
 	}
 	for _, w := range row.Windows {
-		if w.Name == rule.window && (rule.limitSeconds == 0 || w.LimitSeconds == rule.limitSeconds) {
+		if rule.isWeek(w) {
 			return w, true
 		}
 	}

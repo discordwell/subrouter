@@ -174,6 +174,7 @@ func plotRows(statuses []remoteServerUsageStatus) []burnpace.Row {
 		for _, window := range status.Windows {
 			windows = append(windows, burnpace.Window{
 				Name:              window.Name,
+				Feature:           window.Feature,
 				UsedPercent:       window.UsedPercent,
 				LimitSeconds:      window.LimitWindowSeconds,
 				ResetAfterSeconds: window.ResetAfterSeconds,

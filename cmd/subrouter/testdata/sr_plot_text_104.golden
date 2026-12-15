@@ -3,10 +3,10 @@
   ────────────────────────────────────────────────────────────────────────────────────────────────────
 
   claude   0.73×  ▕██████████████▋     ╎                                                 ▏  ceil 1.43×
-  codex    1.10×  ▕████████████████████╎█                                                ▏  ceil 2.02×
+  codex    0.93×  ▕██████████████████▊ ╎                                                 ▏  ceil 1.89×
                    0×                  1×                                            3.5×
-                   11 accounts, local + home + far-box.example (peer link) · 1 folded
-  1 auth-invalid · 1 no weekly window — not in the numbers: c-gone, x-fern
+                   12 accounts, local + home + far-box.example (peer link) · 1 folded
+  1 auth-invalid — not in the numbers: c-gone
   1 in the numbers on a last-good reading (sweep cut this read)
 
   ceiling · next 168h   claude, 7 accounts

@@ -373,10 +373,14 @@ def scopes_of(results, peers, perr):
 
 
 def weekly(a):
+    """The account's week. A codex week is the account-wide window of exactly
+    7 days, in either slot: a plan with a 5 h window reports the 5 h as
+    "primary" and the week as "secondary", a plan without one reports the week
+    as "primary". A model pool's own week (Feature set) is not the account's."""
     for w in (a.get("windows") or []):
         if a.get("provider") == "claude" and w["Name"] == "7d":
             return w
-        if a.get("provider") == "codex" and w["Name"] == "primary" and w.get("LimitWindowSeconds") == 604800:
+        if a.get("provider") == "codex" and not w.get("Feature") and w.get("LimitWindowSeconds") == 604800:
             return w
     return None
 
@@ -462,12 +466,19 @@ def account_name(a):
     return str(a.get("label") or "").strip() or a.get("id")
 
 
-def left_line(left):
-    """One line for every account not in the numbers, by why."""
-    kinds = ("unmeasured", "auth-invalid", "no weekly window", "rolled since the reading")
-    parts = [f"{n} {k}" for k in kinds for n in [sum(1 for v, _ in left.values() if v == k)] if n]
-    names = ", ".join(sorted(str(n) for _, n in left.values()))
-    return f"{' · '.join(parts)} — not in the numbers: {names}"
+def left_notes(left):
+    """Every account not in the numbers, by why: one amber line for the rows a
+    read failed to give, and one dim line for the measured accounts whose plan
+    has no weekly window. 2026-12-14, the owner: "Just because a plan change
+    types shouldn't mean that I get a persistent warning"."""
+    notes = []
+    for colour, kinds in ((AMBER, ("unmeasured", "auth-invalid", "rolled since the reading")),
+                          (DIM, ("no weekly window",))):
+        parts = [f"{n} {k}" for k in kinds for n in [sum(1 for v, _ in left.values() if v == k)] if n]
+        names = ", ".join(sorted(str(n) for v, n in left.values() if v in kinds))
+        if parts:
+            notes.append((f"{' · '.join(parts)} — not in the numbers: {names}", colour))
+    return notes
 
 
 def main():
@@ -573,8 +584,7 @@ def main():
         return 1
     if not counted:
         say("no scope that answered has a measured account, so there are no numbers to show", AMBER, cols)
-        say(left_line(left), AMBER, cols)
-        for text, colour in bottom:
+        for text, colour in left_notes(left) + bottom:
             say(text, colour, cols)
         print()
         return 1
@@ -614,8 +624,8 @@ def main():
     if len(note) > room:
         note = note[:max(0, room - 1)].rstrip() + "…"
     print(" " * CELL0 + c(note, DIM))
-    if left:
-        say(left_line(left), AMBER, cols)
+    for text, colour in left_notes(left):
+        say(text, colour, cols)
     if stale:
         say(f"{len(stale)} in the numbers on a last-good reading (sweep cut this read)", GREY, cols)
     if conflicts:
@@ -991,9 +1001,7 @@ def _selftest(argv):
 
     # 5b. a measured, valid row with no weekly window read is not "unmeasured"
     fiveh = dict(id="codex-5h", provider="codex", auth_mode="oauth", auth_checked=True, auth_valid=True,
-                 windows=[{"Name": "primary", "UsedPercent": 5, "LimitWindowSeconds": 18000, "ResetAfterSeconds": 900},
-                          {"Name": "secondary", "UsedPercent": 30, "LimitWindowSeconds": 604800,
-                           "ResetAfterSeconds": 200000}])
+                 windows=[{"Name": "primary", "UsedPercent": 5, "LimitWindowSeconds": 18000, "ResetAfterSeconds": 900}])
     routes = {U: body(LOCAL_ROWS + [fiveh]), P: http(404), B: body(BOX_ROWS)}
     text, lines, rc, _ = run(routes)
     line = next((l for l in lines if "codex-5h" in l), "")
@@ -1001,6 +1009,32 @@ def _selftest(argv):
         ("it is not 'unmeasured'", "unmeasured" not in text),
         ("it is named as having no weekly window", "no weekly window" in line),
         ("the headline does not call local partly measured", "measured)" not in title(lines)),
+    ], text)
+
+    # 5b-2. a plan with a 5 h window reports its week as "secondary": four accounts
+    # that changed plan were named "no weekly window" on every page, three with a week
+    def plan(id, *windows):
+        return dict(id=id, provider="codex", auth_mode="oauth", auth_checked=True, auth_valid=True, windows=list(windows))
+    five = {"Name": "primary", "UsedPercent": 0, "LimitWindowSeconds": 18000, "ResetAfterSeconds": 18000, "Feature": ""}
+    week2 = {"Name": "secondary", "UsedPercent": 78, "LimitWindowSeconds": 604800, "ResetAfterSeconds": 342000, "Feature": ""}
+    month = {"Name": "primary", "UsedPercent": 0, "LimitWindowSeconds": 2592000, "ResetAfterSeconds": 2592000, "Feature": ""}
+    pool = {"Name": "spark/primary", "UsedPercent": 90, "LimitWindowSeconds": 604800, "ResetAfterSeconds": 3600,
+            "Feature": "spark"}
+    dead = dict(id="dead", provider="claude", auth_mode="oauth", auth_checked=True, auth_valid=False, windows=[])
+    routes = {U: body(LOCAL_ROWS[:2] + [plan("week-in-secondary", five, week2), plan("month-only", month),
+                                        plan("pool-week-only", pool), dead]), P: http(404)}
+    text, lines, rc, _ = run(routes, boxes=())
+    flat = " ".join(text.split())
+    notes = getattr(mod, "left_notes", lambda left: [])(
+        {1: ("auth-invalid", "dead"), 2: ("no weekly window", "month-only")})
+    check_all("a codex week counts in either slot, and a plan without one is no warning", [
+        ("the week in the secondary slot is in the numbers", note(lines).strip().startswith("3 accounts")),
+        ("it is drawn from its week, not its 5 h window", any("week-in-secondary" in l and "22%" in l for l in lines)),
+        ("the failed read is named on a line of its own", "1 auth-invalid — not in the numbers: dead" in flat),
+        ("a 30-day plan and a model pool's week are named as no weekly window",
+         "2 no weekly window — not in the numbers: month-only, pool-week-only" in flat),
+        ("the failed read is amber and the plan is dim",
+         [colour for _, colour in notes] == [mod.AMBER, mod.DIM]),
     ], text)
 
     # 5c. local answered, but the sweep measured none of it
