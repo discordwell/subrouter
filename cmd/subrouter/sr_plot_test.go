@@ -1825,3 +1825,19 @@ func TestPlotMatchesTheReferenceOnACapturedRead(t *testing.T) {
 	}
 	t.Logf("%d pages of %d scenarios under %s are the reference's bytes", pages, scenarios, root)
 }
+
+// plotRows carries a window's model pool off the wire. Without it a model
+// pool's own week would read as the account's.
+func TestPlotTakesNoModelPoolsWeekAsTheAccounts(t *testing.T) {
+	rows := plotRows([]remoteServerUsageStatus{{
+		ID: "pool-week-only", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, AuthChecked: true, AuthValid: true,
+		Windows: []accounts.UsageWindow{
+			{Name: "spark/primary", Feature: "spark", UsedPercent: 90, LimitWindowSeconds: 604800, ResetAfterSeconds: 3600},
+		},
+	}})
+	m := burnpace.Derive(burnpace.Snapshot{Local: burnpace.Answered(rows...)}, time.Now())
+	want := []burnpace.LeftOut{{Provider: "codex", ID: "pool-week-only", Why: burnpace.LeftNoWeeklyWindow}}
+	if !slices.Equal(m.LeftOut, want) {
+		t.Fatalf("left out = %v, want %v; providers = %v", m.LeftOut, want, m.Providers)
+	}
+}
