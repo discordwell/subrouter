@@ -286,14 +286,12 @@ func accountsLine(m Model, l layout, c paint) string {
 	return spaces(cell0) + c.span(sgrDim, note)
 }
 
-// leftOutNotes names every account that is not in the numbers: one amber
-// sentence for the rows a read failed to give, and one dim sentence for the
-// measured accounts whose plan has no weekly window. The kinds are counted in
-// LeftOutReason's order.
+// leftOutNotes names the left-out accounts: one amber sentence for the rows a
+// read failed to give, and one dim sentence for the measured accounts that
+// report no weekly window. The kinds are counted in LeftOutReason's order.
 //
 // 2026-12-14, the owner: "Just because a plan change types shouldn't mean
-// that I get a persistent warning". A plan with no weekly window is named,
-// never amber.
+// that I get a persistent warning". A missing weekly window is never amber.
 func leftOutNotes(m Model) []Note {
 	var notes []Note
 	for _, tone := range []Tone{Amber, Dim} {

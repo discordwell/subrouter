@@ -367,10 +367,8 @@ func TestWeekRulesAreTheOnlyWeek(t *testing.T) {
 
 	wantLeft := []LeftOut{
 		{Provider: "codex", ID: "five-hour-only", Why: LeftNoWeeklyWindow},
-		{Provider: "codex", ID: "month-primary", Why: LeftNoWeeklyWindow},
 		{Provider: "codex", ID: "pool-week-only", Why: LeftNoWeeklyWindow},
 		{Provider: "codex", ID: "short-primary", Why: LeftNoWeeklyWindow},
-		{Provider: "codex", ID: "spend", Why: LeftNoWeeklyWindow},
 		{Provider: "claude", ID: "weekly", Why: LeftNoWeeklyWindow},
 	}
 	if !slices.Equal(m.LeftOut, wantLeft) {
@@ -415,8 +413,51 @@ func TestACodexWeekIsCountedInEitherSlot(t *testing.T) {
 	if fmt.Sprint(m.Providers) != fmt.Sprint(want) {
 		t.Fatalf("pools = %v, want %v", m.Providers, want)
 	}
-	if left := []LeftOut{{Provider: "codex", ID: "month-only", Why: LeftNoWeeklyWindow}}; !slices.Equal(m.LeftOut, left) {
-		t.Fatalf("left out = %v, want %v", m.LeftOut, left)
+	if len(m.LeftOut) != 0 {
+		t.Fatalf("left out = %v, want none: a plan metered by the month is not on the page", m.LeftOut)
+	}
+}
+
+// A plan metered by a period longer than a week has no week to wait for, so
+// its account is neither counted nor named. Reported 2026-12-15: a free-plan
+// account, whose only window is 30 days, stood on every page as "no weekly
+// window". A row a read failed to give is still named, whatever its plan, and
+// so is a row with no week and no longer meter.
+func TestAPlanMeteredByALongerPeriodIsNotOnThePage(t *testing.T) {
+	month := Window{Name: "primary", LimitSeconds: 2592000, ResetAfterSeconds: 2592000}
+	row := func(id string, windows ...Window) Row {
+		return Row{Provider: "codex", ID: id, AuthMode: "oauth", AuthChecked: true, AuthValid: true, Windows: windows}
+	}
+	dead := row("month-dead", month)
+	dead.AuthValid = false
+	cut := row("month-cut", month)
+	cut.SweepCut = true
+	m := Derive(Snapshot{Local: Answered(
+		row("month-only", month),
+		row("spend-seat", Window{Name: "spend", UsedPercent: 30, LimitSeconds: 2592000, ResetAfterSeconds: 200000}),
+		row("month-and-pool-week", month,
+			Window{Name: "spark/primary", Feature: "spark", UsedPercent: 30, LimitSeconds: 604800, ResetAfterSeconds: 216000}),
+		row("pool-month-only", Window{Name: "spark/primary", Feature: "spark", LimitSeconds: 2592000, ResetAfterSeconds: 2592000}),
+		row("five-hour-only", Window{Name: "primary", UsedPercent: 5, LimitSeconds: 18000, ResetAfterSeconds: 900}),
+		row("no-windows"),
+		dead,
+		cut,
+		row("week", Window{Name: "primary", UsedPercent: 10, LimitSeconds: 604800, ResetAfterSeconds: 216000}),
+	)}, thursday0701)
+
+	wantLeft := []LeftOut{
+		{Provider: "codex", ID: "five-hour-only", Why: LeftNoWeeklyWindow},
+		{Provider: "codex", ID: "month-cut", Why: LeftUnmeasured},
+		{Provider: "codex", ID: "month-dead", Why: LeftAuthInvalid},
+		{Provider: "codex", ID: "no-windows", Why: LeftNoWeeklyWindow},
+		{Provider: "codex", ID: "pool-month-only", Why: LeftNoWeeklyWindow},
+	}
+	if !slices.Equal(m.LeftOut, wantLeft) {
+		t.Fatalf("left out = %v, want %v", m.LeftOut, wantLeft)
+	}
+	want := []Provider{{Name: "codex", Accounts: []Account{{ID: "week", Used: 0.1, ElapsedHours: 108, ResetHours: 60}}}}
+	if fmt.Sprint(m.Providers) != fmt.Sprint(want) {
+		t.Fatalf("pools = %v, want %v", m.Providers, want)
 	}
 }
 
