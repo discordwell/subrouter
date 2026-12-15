@@ -344,9 +344,10 @@ func TestWeekRulesAreTheOnlyWeek(t *testing.T) {
 		return Row{Provider: provider, ID: id, AuthMode: "oauth", AuthChecked: true, AuthValid: true, Windows: windows}
 	}
 	m := Derive(Snapshot{Local: Answered(
-		valid("codex", "five-hour-primary",
-			Window{Name: "primary", UsedPercent: 5, LimitSeconds: 18000, ResetAfterSeconds: 900},
-			Window{Name: "secondary", UsedPercent: 30, LimitSeconds: 604800, ResetAfterSeconds: 200000}),
+		valid("codex", "five-hour-only", Window{Name: "primary", UsedPercent: 5, LimitSeconds: 18000, ResetAfterSeconds: 900}),
+		valid("codex", "month-primary", Window{Name: "primary", UsedPercent: 0, LimitSeconds: 2592000, ResetAfterSeconds: 2592000}),
+		valid("codex", "pool-week-only",
+			Window{Name: "spark/primary", Feature: "spark", UsedPercent: 30, LimitSeconds: 604800, ResetAfterSeconds: 216000}),
 		valid("codex", "spend", Window{Name: "spend", UsedPercent: 30, LimitSeconds: 2592000, ResetAfterSeconds: 200000}),
 		valid("codex", "short-primary", Window{Name: "primary", UsedPercent: 30, LimitSeconds: 604799, ResetAfterSeconds: 200000}),
 		valid("claude", "weekly", Window{Name: "weekly", UsedPercent: 30, LimitSeconds: 604800, ResetAfterSeconds: 200000}),
@@ -355,11 +356,19 @@ func TestWeekRulesAreTheOnlyWeek(t *testing.T) {
 			Window{Name: "7d", UsedPercent: 30, LimitSeconds: 604800, ResetAfterSeconds: 216000}),
 		valid("claude", "no-limit", Window{Name: "7d", UsedPercent: 20, ResetAfterSeconds: 216000}),
 		valid("codex", "week", Window{Name: "primary", UsedPercent: 10, LimitSeconds: 604800, ResetAfterSeconds: 216000}),
+		valid("codex", "week-after-five-hour",
+			Window{Name: "primary", UsedPercent: 5, LimitSeconds: 18000, ResetAfterSeconds: 900},
+			Window{Name: "secondary", UsedPercent: 30, LimitSeconds: 604800, ResetAfterSeconds: 216000}),
+		valid("codex", "week-after-pool",
+			Window{Name: "spark/primary", Feature: "spark", UsedPercent: 90, LimitSeconds: 604800, ResetAfterSeconds: 3600},
+			Window{Name: "primary", UsedPercent: 40, LimitSeconds: 604800, ResetAfterSeconds: 216000}),
 		valid("kimi", "kimi", Window{Name: "7d", UsedPercent: 10, LimitSeconds: 604800, ResetAfterSeconds: 216000}),
 	)}, thursday0701)
 
 	wantLeft := []LeftOut{
-		{Provider: "codex", ID: "five-hour-primary", Why: LeftNoWeeklyWindow},
+		{Provider: "codex", ID: "five-hour-only", Why: LeftNoWeeklyWindow},
+		{Provider: "codex", ID: "month-primary", Why: LeftNoWeeklyWindow},
+		{Provider: "codex", ID: "pool-week-only", Why: LeftNoWeeklyWindow},
 		{Provider: "codex", ID: "short-primary", Why: LeftNoWeeklyWindow},
 		{Provider: "codex", ID: "spend", Why: LeftNoWeeklyWindow},
 		{Provider: "claude", ID: "weekly", Why: LeftNoWeeklyWindow},
@@ -372,10 +381,42 @@ func TestWeekRulesAreTheOnlyWeek(t *testing.T) {
 			{ID: "five-then-week", Used: 0.3, ElapsedHours: 108, ResetHours: 60},
 			{ID: "no-limit", Used: 0.2, ElapsedHours: 108, ResetHours: 60},
 		}},
-		{Name: "codex", Accounts: []Account{{ID: "week", Used: 0.1, ElapsedHours: 108, ResetHours: 60}}},
+		{Name: "codex", Accounts: []Account{
+			{ID: "week", Used: 0.1, ElapsedHours: 108, ResetHours: 60},
+			{ID: "week-after-five-hour", Used: 0.3, ElapsedHours: 108, ResetHours: 60},
+			{ID: "week-after-pool", Used: 0.4, ElapsedHours: 108, ResetHours: 60},
+		}},
 	}
 	if fmt.Sprint(m.Providers) != fmt.Sprint(wantPools) {
 		t.Fatalf("pools = %v, want %v", m.Providers, wantPools)
+	}
+}
+
+// A ChatGPT plan with a 5 h window reports the 5 h as "primary" and the week
+// as "secondary"; a plan without one reports the week as "primary". Four
+// accounts that changed plan were once named "no weekly window" on every page
+// though three of them had a week, in the other slot.
+func TestACodexWeekIsCountedInEitherSlot(t *testing.T) {
+	row := func(id string, windows ...Window) Row {
+		return Row{Provider: "codex", ID: id, AuthMode: "oauth", AuthChecked: true, AuthValid: true, Windows: windows}
+	}
+	m := Derive(Snapshot{Local: Answered(
+		row("week-in-primary", Window{Name: "primary", UsedPercent: 2, LimitSeconds: 604800, ResetAfterSeconds: 579600}),
+		row("week-in-secondary",
+			Window{Name: "primary", UsedPercent: 0, LimitSeconds: 18000, ResetAfterSeconds: 18000},
+			Window{Name: "secondary", UsedPercent: 78, LimitSeconds: 604800, ResetAfterSeconds: 342000}),
+		row("month-only", Window{Name: "primary", UsedPercent: 0, LimitSeconds: 2592000, ResetAfterSeconds: 2592000}),
+	)}, thursday0701)
+
+	want := []Provider{{Name: "codex", Accounts: []Account{
+		{ID: "week-in-primary", Used: 0.02, ElapsedHours: 7, ResetHours: 161},
+		{ID: "week-in-secondary", Used: 0.78, ElapsedHours: 73, ResetHours: 95},
+	}}}
+	if fmt.Sprint(m.Providers) != fmt.Sprint(want) {
+		t.Fatalf("pools = %v, want %v", m.Providers, want)
+	}
+	if left := []LeftOut{{Provider: "codex", ID: "month-only", Why: LeftNoWeeklyWindow}}; !slices.Equal(m.LeftOut, left) {
+		t.Fatalf("left out = %v, want %v", m.LeftOut, left)
 	}
 }
 

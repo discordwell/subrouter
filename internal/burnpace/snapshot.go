@@ -164,7 +164,9 @@ type Row struct {
 
 // Window is one quota window of a Row, in the daemon's own units.
 type Window struct {
-	Name              string
+	Name string
+	// Feature names the model pool a window belongs to; "" is account-wide.
+	Feature           string
 	UsedPercent       float64
 	LimitSeconds      int64
 	ResetAfterSeconds int64 // relative to the reading, not to now

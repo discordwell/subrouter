@@ -270,6 +270,15 @@ var leftOutWords = [...]string{
 // String is the page's wording.
 func (r LeftOutReason) String() string { return word(leftOutWords[:], r, "LeftOutReason") }
 
+// tone is how loud the page is about a row left out for this reason. Only a
+// plan with no weekly window is no fault of a read.
+func (r LeftOutReason) tone() Tone {
+	if r == LeftNoWeeklyWindow {
+		return Dim
+	}
+	return Amber
+}
+
 // Outcome is why a page has, or does not have, numbers.
 type Outcome uint8
 

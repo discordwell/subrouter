@@ -286,24 +286,36 @@ func accountsLine(m Model, l layout, c paint) string {
 	return spaces(cell0) + c.span(sgrDim, note)
 }
 
-// The kinds are counted in LeftOutReason's order.
+// leftOutNotes names every account that is not in the numbers: one amber
+// sentence for the rows a read failed to give, and one dim sentence for the
+// measured accounts whose plan has no weekly window. The kinds are counted in
+// LeftOutReason's order.
+//
+// 2026-12-14, the owner: "Just because a plan change types shouldn't mean
+// that I get a persistent warning". A plan with no weekly window is named,
+// never amber.
 func leftOutNotes(m Model) []Note {
-	if len(m.LeftOut) == 0 {
-		return nil
-	}
-	var count [LeftRolled + 1]int
-	names := make([]string, len(m.LeftOut))
-	for i, lo := range m.LeftOut {
-		count[lo.Why]++
-		names[i] = lo.Name()
-	}
-	var parts []string
-	for why := LeftUnmeasured; why <= LeftRolled; why++ {
-		if count[why] > 0 {
-			parts = append(parts, fmt.Sprintf("%d %s", count[why], why))
+	var notes []Note
+	for _, tone := range []Tone{Amber, Dim} {
+		var count [LeftRolled + 1]int
+		var names []string
+		for _, lo := range m.LeftOut {
+			if lo.Why.tone() == tone {
+				count[lo.Why]++
+				names = append(names, lo.Name())
+			}
+		}
+		var parts []string
+		for why := LeftUnmeasured; why <= LeftRolled; why++ {
+			if count[why] > 0 {
+				parts = append(parts, fmt.Sprintf("%d %s", count[why], why))
+			}
+		}
+		if len(names) > 0 {
+			notes = append(notes, Note{Tone: tone, Text: strings.Join(parts, " · ") + " — not in the numbers: " + strings.Join(names, ", ")})
 		}
 	}
-	return []Note{{Tone: Amber, Text: strings.Join(parts, " · ") + " — not in the numbers: " + strings.Join(names, ", ")}}
+	return notes
 }
 
 // chart draws the next 168 h of p's ceiling at this terminal's resolution.

@@ -214,10 +214,7 @@ func pages() []page {
 			snapshot: Snapshot{
 				Local: Answered(append(localRows(), Row{
 					Provider: "codex", ID: "codex-5h", AuthMode: "oauth", AuthChecked: true, AuthValid: true,
-					Windows: []Window{
-						{Name: "primary", UsedPercent: 5, LimitSeconds: 18000, ResetAfterSeconds: 900},
-						{Name: "secondary", UsedPercent: 30, LimitSeconds: 604800, ResetAfterSeconds: 200000},
-					},
+					Windows: []Window{{Name: "primary", UsedPercent: 5, LimitSeconds: 18000, ResetAfterSeconds: 900}},
 				})...),
 				Boxes: home(Answered(boxRows()...)),
 				Peers: PeersAbsent(),
