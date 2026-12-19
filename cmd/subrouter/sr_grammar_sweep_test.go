@@ -64,3 +64,54 @@ func TestEndedSessionAllowsAccountWordsInAnyCase(t *testing.T) {
 		t.Error("sr codex Migrate-Isolation is allowed in an ended login session")
 	}
 }
+
+// The launcher's guard reads the first word under `sr codex` that the
+// launcher itself would read as the prompt, after the options it skips
+// (codexSubcommandAt), so `sr codex -m o3 move` is refused as `sr codex move`
+// is. It read only the word right after `codex` (PATCHES §136).
+func TestGrammarCodexLauncherGuardSkipsTheLaunchersOptions(t *testing.T) {
+	m := newGrammarMachine(t, false)
+	for _, tc := range []struct {
+		args   []string
+		prompt string
+	}{
+		{[]string{"codex", "-m", "o3", "move"}, "sr codex -m o3 -- move"},
+		{[]string{"codex", "--model=o3", "Rename", "a", "b"}, "sr codex --model=o3 -- Rename"},
+		{[]string{"codex", "-c", "x=1", "--search", "push"}, "sr codex -c x=1 --search -- push"},
+	} {
+		_, err := m.run("sr", tc.args...)
+		word := tc.prompt[strings.LastIndex(tc.prompt, " ")+1:]
+		want := "`sr codex " + word + "` is not a Codex account command (those are: " + strings.Join(codexAccountVerbNames(), ", ") +
+			"). To send \"" + word + "\" to Codex as a prompt: " + tc.prompt
+		if err == nil || err.Error() != want {
+			t.Errorf("sr %s: %v\nwant %s", strings.Join(tc.args, " "), err, want)
+		}
+	}
+	if runs := m.codexInvocations(); len(runs) > 0 {
+		t.Fatalf("the real Codex CLI ran: %v", runs)
+	}
+
+	// The command it names sends the word as the prompt (the launcher puts
+	// its own options before the `--`), and a prompt that is not such a word
+	// still launches.
+	for _, tc := range []struct {
+		args               []string
+		starts, promptEnds string
+	}{
+		{[]string{"codex", "-m", "o3", "--", "move"}, "-m o3 ", " -- move"},
+		{[]string{"codex", "-m", "o3", "fix", "the", "tests"}, "-m o3 fix the tests -c ", ""},
+	} {
+		before := len(m.codexInvocations())
+		if out, err := m.run("sr", tc.args...); err != nil {
+			t.Fatalf("sr %s: %v\n%s", strings.Join(tc.args, " "), err, out)
+		}
+		runs := m.codexInvocations()
+		if len(runs) != before+1 {
+			t.Fatalf("sr %s ran Codex %d times", strings.Join(tc.args, " "), len(runs)-before)
+		}
+		launched := strings.SplitN(runs[before], "|", 2)[0]
+		if !strings.HasPrefix(launched, tc.starts) || !strings.HasSuffix(launched, tc.promptEnds) {
+			t.Fatalf("sr %s ran Codex as %q; want it to start %q and end %q", strings.Join(tc.args, " "), launched, tc.starts, tc.promptEnds)
+		}
+	}
+}
