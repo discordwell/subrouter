@@ -96,34 +96,52 @@ func TestRemoveRefusesABlankOrFlagName(t *testing.T) {
 	})
 }
 
-// A server older than §136 refuses the scoped request, so the command sends it
-// again as that build knows it, which ignores provider=claude and can take a
-// Codex account whose email contains the name. Its reply says it removed from
-// the Codex store, and the command says so plainly, and that the server needs
-// this build, rather than claiming a Claude-only removal.
-func TestClaudeRemoveServerSaysAnOlderBuildRemovedACodexAccount(t *testing.T) {
-	m := newGrammarMachine(t, true, "home")
-	box := m.boxes["home"]
-	box.olderBuild = true
-	box.plant("work")
-	box.plantCodex(t, "worker@example.com", "worker@example.com")
+// olderBuildRefusal is what a removal from a server older than §136 answers:
+// the server refused the provider-scoped request before it touched a store, and
+// the request that build knows ignores the provider.
+const olderBuildRefusal = "server home runs an older build, which removes a Codex account by any part of its email " +
+	"and a Claude account of the same name; nothing was removed. Update server home to this build, then run this command again"
 
-	out, err := m.run("sr", "claude", "remove", "work", "--server", "home")
-	if err == nil || !strings.Contains(err.Error(), `server home also removed a Codex account matching "work"`) ||
-		!strings.Contains(err.Error(), "the server needs this build") {
-		t.Fatalf("an older build's Codex removal was not said: %v\n%s", err, out)
-	}
-	if !strings.Contains(out, "Removed Claude account work from server home.") {
-		t.Fatalf("the Claude half of the removal was not said:\n%s", out)
-	}
+// The regression for a mixed deploy (PATCHES §136): a server older than §136
+// refuses the scoped request, and the request that build knows ignores
+// provider=claude and takes a Codex account whose email contains the name, or
+// fails with HTTP 500 when two do. `sr claude remove --server` knew the server
+// was older and sent that request anyway, then said what it had taken. It
+// refuses instead, as `sr remove` does, and sends nothing more.
+func TestClaudeRemoveServerOnAnOlderBuildRemovesNothing(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		codex []string
+	}{
+		{"one Codex email contains the name", []string{"worker@example.com"}},
+		{"two Codex emails contain the name", []string{"coworker@example.com", "worker@example.com"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := newGrammarMachine(t, true, "home")
+			box := m.boxes["home"]
+			box.olderBuild = true
+			box.plant("work")
+			for _, login := range tc.codex {
+				box.plantCodex(t, login, login)
+			}
 
-	box.plantCodex(t, "worker@example.com", "worker@example.com")
-	out, err = m.run("sr", "claude", "remove", "work", "--server", "home")
-	if err == nil || !strings.Contains(err.Error(), `server home has no Claude account named "work", but it removed a Codex account matching "work"`) {
-		t.Fatalf("an older build that removed only a Codex account: %v\n%s", err, out)
-	}
-	if strings.Contains(out, "Removed Claude account") {
-		t.Fatalf("claimed a Claude removal the server did not report:\n%s", out)
+			out, err := m.run("sr", "claude", "remove", "work", "--server", "home")
+			if err == nil || err.Error() != olderBuildRefusal {
+				t.Fatalf("sr claude remove work --server home on an older build: %v\n%s", err, out)
+			}
+			if strings.Contains(out, "Removed") {
+				t.Fatalf("claimed a removal:\n%s", out)
+			}
+			if keys := box.codexKeys(t); !slices.Equal(keys, tc.codex) {
+				t.Fatalf("the server's Codex accounts are %v, want %v", keys, tc.codex)
+			}
+			if _, ok := box.holds("work"); !ok {
+				t.Fatal("the older build removed the Claude account")
+			}
+			if seen := box.seen(); len(seen) != 1 || seen[0] != http.MethodDelete+" /_subrouter/accounts" {
+				t.Fatalf("the removal sent %v; want the one refused DELETE", seen)
+			}
+		})
 	}
 }
 
@@ -266,8 +284,7 @@ func TestRemoveWithAServerSelectedOnAnOlderBuildRemovesNothing(t *testing.T) {
 		home.requests = nil
 		home.mu.Unlock()
 		out, err := m.run("sr", "remove", name)
-		if err == nil || !strings.Contains(err.Error(), "server home runs an older build") ||
-			!strings.Contains(err.Error(), "nothing was removed") || !strings.Contains(err.Error(), "The server needs this build") {
+		if err == nil || err.Error() != olderBuildRefusal {
 			t.Fatalf("sr remove %s on an older build: %v\n%s", name, err, out)
 		}
 		if strings.Contains(out, "Removed") {
@@ -283,29 +300,6 @@ func TestRemoveWithAServerSelectedOnAnOlderBuildRemovesNothing(t *testing.T) {
 			t.Fatalf("sr remove %s sent %v; want the one refused DELETE", name, seen)
 		}
 	}
-}
-
-// An older build fails a removal with HTTP 500 when more than one of its
-// Codex accounts' emails contain the name. `sr claude remove --server` knows
-// the server is older (it refused the scoped request) and says why, where it
-// used to print a bare HTTP 500.
-func TestClaudeRemoveServerSaysWhyAnOlderBuildFailed(t *testing.T) {
-	m := newGrammarMachine(t, true, "home")
-	home := m.boxes["home"]
-	home.olderBuild = true
-	home.plant("work")
-	home.plantCodex(t, "worker@example.com", "worker@example.com")
-	home.plantCodex(t, "coworker@example.com", "coworker@example.com")
-
-	out, err := m.run("sr", "claude", "remove", "work", "--server", "home")
-	if err == nil || !strings.Contains(err.Error(), `server home runs an older build, which failed the removal of "work" with HTTP 500`) ||
-		!strings.Contains(err.Error(), "The server needs this build") {
-		t.Fatalf("an older build's 500: %v\n%s", err, out)
-	}
-	if keys := home.codexKeys(t); !slices.Equal(keys, []string{"coworker@example.com", "worker@example.com"}) {
-		t.Fatalf("the server's Codex accounts are %v", keys)
-	}
-	requireOnlyDeletes(t, home)
 }
 
 // Keyless (PATCHES 17), no server can be selected: SUBROUTER_CODEX_SERVER and
