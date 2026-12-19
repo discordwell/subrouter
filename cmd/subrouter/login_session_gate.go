@@ -98,7 +98,7 @@ func srVerbAllowedInEndedSession(args []string) bool {
 	case "daemon":
 		return oneOf(sub, "", "status", "logs", "help", "-h", "--help")
 	case "codex":
-		return oneOf(sub, "isolation-check", "reset")
+		return oneOf(codexAccountVerb(args), "isolation-check", "reset")
 	case "claude":
 		return oneOf(sub, "reset", "help", "-h", "--help")
 	case "kimi", "qwen", "agy", "antigravity":
