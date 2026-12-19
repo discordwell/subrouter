@@ -474,3 +474,131 @@ func TestStoreErrorsInTheIsolationCommandsNameTheAccount(t *testing.T) {
 		}
 	})
 }
+
+// --only that answers to two records, one by its stored key and the other
+// by its login email, is refused before anything is attested or a login
+// starts, and names both by a name that selects each alone (PATCHES §136).
+// The legacy record's key is the very email typed, so its stored key cannot
+// tell it apart; its workspace does. It used to pick the record keyed
+// alice@example.com and say nothing of the other.
+func TestOnlyThatNamesTwoRecordsByKeyAndEmailIsRefused(t *testing.T) {
+	root := t.TempDir()
+	home := root + "/home"
+	stateRoot := root + "/state"
+	t.Setenv("HOME", home)
+	t.Setenv("CODEX_HOME", home+"/.codex")
+	t.Setenv("SUBROUTER_STATE_DIR", root+"/candidate")
+	if err := accounts.WriteActiveCodexAuth(testCodexAuth("dave@example.com", "acct-dave")); err != nil {
+		t.Fatal(err)
+	}
+	store := rawCodexStoreForStateRoot(stateRoot)
+	if err := store.SaveStored(accounts.StoredCodexAccount{
+		Email: "alice@example.com", Auth: testCodexAuth("alice@example.com", "1111aaaa-legacy"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	owner := saveOwnerKeyedCodexRecord(t, store, "alice@example.com", "2222bbbb-owner", "")
+	legacyName, ownerName := "alice@example.com (workspace 1111aaaa)", "alice@example.com (workspace 2222bbbb)"
+	client := &http.Client{Transport: attestRoundTripFunc(func(*http.Request) (*http.Response, error) {
+		t.Fatal("an ambiguous --only refreshed a record")
+		return nil, nil
+	})}
+	attest := func(args ...string) (string, error) {
+		t.Helper()
+		var out bytes.Buffer
+		runner := srRunner{program: "sr", store: accounts.DefaultCodexStore(), in: strings.NewReader(""), out: &out, errOut: &out, client: client}
+		err := runner.codexAccount(context.Background(), append([]string{"attest-legacy", "--state-dir", stateRoot}, args...))
+		return out.String(), err
+	}
+
+	text, err := attest("--only", "alice@example.com")
+	want := `--only account "alice@example.com" names 2 Codex accounts; name one of them: "` + legacyName + `", "` + ownerName + `"`
+	if err == nil || err.Error() != want {
+		t.Fatalf("--only alice@example.com: err = %v, want %q\n%s", err, want, text)
+	}
+	for _, record := range []string{"alice@example.com", owner.Email} {
+		if stored, ok, err := store.FindStoredByName(record); err != nil || !ok || stored.OAuthCredentialOrigin != "" {
+			t.Fatalf("an ambiguous --only changed %s: ok=%v err=%v origin=%q", record, ok, err, stored.OAuthCredentialOrigin)
+		}
+	}
+
+	// Each name the refusal gives selects its record alone; the owner key
+	// still does.
+	for name, wantLine := range map[string]string{
+		legacyName:  "  " + legacyName + ": it was stored before isolated logins\n",
+		ownerName:   "  " + ownerName + ": it was stored before isolated logins\n",
+		owner.Email: "  " + ownerName + ": it was stored before isolated logins\n",
+	} {
+		text, err := attest("--dry-run", "--only", name)
+		if err != nil || text != "1 stored Codex OAuth account(s) would be attested:\n"+wantLine {
+			t.Errorf("--dry-run --only %q: err = %v\n%s", name, err, text)
+		}
+	}
+
+	fake := &recordingSRCommandRunner{}
+	var out bytes.Buffer
+	runner := srRunner{program: "sr", store: accounts.DefaultCodexStore(), in: strings.NewReader(""), out: &out, errOut: &out, cmd: fake}
+	err = runner.codexAccount(context.Background(), []string{"enroll-isolated", "--retiring-state-dir", stateRoot, "--only", "ALICE@example.com"})
+	if err == nil || !strings.Contains(err.Error(), "names 2 Codex accounts") || fake.commandCount("codex", "login") != 0 {
+		t.Fatalf("enroll-isolated --only ALICE@example.com: err = %v, logins %d\n%s", err, fake.commandCount("codex", "login"), out.String())
+	}
+}
+
+// attest-legacy's and enroll-isolated's --only and the store's whole-name
+// lookup (FindStoredByName, which sr remove uses) read a name by one rule,
+// accounts.CodexRecordsNamed, and answer alike for every name but one kind
+// (PATCHES §136): a name that is one record's stored key and another's
+// login email, which the store gives to the key and --only refuses.
+func TestOnlyAndTheStoreReadANameAlike(t *testing.T) {
+	store := accounts.CodexStore{Dir: t.TempDir()}
+	for _, record := range []accounts.StoredCodexAccount{
+		{Email: "worker@example.com", Auth: testCodexAuth("worker@example.com", "ws-worker")},
+		{Email: "data@example.com", Auth: testCodexAuth("data@example.com", "ws-data")},
+		{Email: "codex-owner-1111", Auth: testCodexAuth("owner@example.com", "ws-owner-0001")},
+		{Email: "codex-owner-aaaa", Auth: testCodexAuth("shared@example.com", "ws-shared-a")},
+		{Email: "codex-owner-bbbb", Auth: testCodexAuth("shared@example.com", "ws-shared-b")},
+		{Email: "alice@example.com", Auth: testCodexAuth("alice@example.com", "ws-alice-1")},
+		{Email: "codex-owner-cccc", Auth: testCodexAuth("alice@example.com", "ws-alice-2")},
+		{Email: "apikey:work", Auth: accounts.CodexAuthFile{AuthMode: "apikey", OpenAIAPIKey: "sk-work"}},
+	} {
+		if err := store.SaveStored(record); err != nil {
+			t.Fatal(err)
+		}
+	}
+	all, err := store.ListStored()
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer := func(found accounts.StoredCodexAccount, ok bool, err error) string {
+		switch {
+		case errors.Is(err, accounts.ErrAmbiguousStoredName) || (err != nil && strings.Contains(err.Error(), "names ")):
+			return "ambiguous"
+		case err != nil:
+			return "error: " + err.Error()
+		case !ok:
+			return "none"
+		}
+		return found.Email
+	}
+	for _, name := range []string{
+		"worker@example.com", "WORKER@Example.com", "work", "apikey:work", "owner@example.com", "Codex-Owner-1111",
+		"codex-owner-aaaa", "shared@example.com", "shared@example.com (workspace ws-share)",
+		"shared@example.com (workspace ws-shared-b)", "owner@example.com (workspace ws-owner)",
+		"wor", "worker", "a@example.com", "owner", "codex-owner-", "example.com", "  data@example.com  ",
+	} {
+		index, onlyErr := codexRecordNamed(all, strings.TrimSpace(name))
+		only := answer(accounts.StoredCodexAccount{}, false, onlyErr)
+		if onlyErr == nil && index >= 0 {
+			only = all[index].Email
+		}
+		if byStore := answer(store.FindStoredByName(name)); only != byStore {
+			t.Errorf("%q: --only answers %s, the store answers %s", name, only, byStore)
+		}
+	}
+	if found, ok, err := store.FindStoredByName("alice@example.com"); err != nil || !ok || found.Email != "alice@example.com" {
+		t.Errorf("the store: alice@example.com = %q ok=%v err=%v, want the record keyed by it", found.Email, ok, err)
+	}
+	if index, err := codexRecordNamed(all, "alice@example.com"); err == nil || index >= 0 {
+		t.Errorf("--only alice@example.com = %d err=%v, want it refused", index, err)
+	}
+}

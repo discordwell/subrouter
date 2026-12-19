@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/discordwell/subrouter/internal/accounts"
@@ -1028,13 +1029,14 @@ func codexEnrollmentComplete(inventory codexEnrollmentInventory) bool {
 
 // selectCodexRecordsByName is the --only of attest-legacy and enroll-isolated
 // (PATCHES §136): each selector names one record in full, ignoring case,
-// as accounts.CodexRecordsNamed reads a name: its stored key, else its login
+// as accounts.CodexRecordsNamed reads a name: its stored key, its login
 // email, its label, or its login email with its workspace, so a name the
 // command printed selects it. A fragment names nothing. A name two records
-// answer to, such as one email's two workspaces, is refused with their
-// stored keys, which name one each. Two selectors that name one record are
-// a duplicate. It returns the index in records of each selected one, in
-// selector order; notFound completes the error for a name that selects none.
+// answer to, one email's two workspaces or one record's stored key that is
+// another's login email, is refused and names each by a name that selects
+// it alone. Two selectors that name one record are a duplicate. It returns
+// the index in records of each selected one, in selector order; notFound
+// completes the error for a name that selects none.
 func selectCodexRecordsByName(records []accounts.StoredCodexAccount, selectors []string, notFound string) ([]int, error) {
 	selected := make([]int, 0, len(selectors))
 	seen := make(map[int]struct{}, len(selectors))
@@ -1060,24 +1062,39 @@ func selectCodexRecordsByName(records []accounts.StoredCodexAccount, selectors [
 }
 
 // codexRecordNamed is the index of the one record name names in full, -1 for
-// none (accounts.CodexRecordsNamed). A stored key is unique, so it is asked
-// first, as FindStoredByName asks it.
+// none (accounts.CodexRecordsNamed). Unlike FindStoredByName, a stored key
+// does not win over another record's login email or label: --only cannot
+// tell which the person meant (PATCHES §136).
 func codexRecordNamed(records []accounts.StoredCodexAccount, name string) (int, error) {
-	matches, byName := accounts.CodexRecordsNamed(records, name)
-	if len(matches) == 0 {
-		matches = byName
-	}
+	byKey, byName := accounts.CodexRecordsNamed(records, name)
+	matches := append(byKey, byName...)
 	switch len(matches) {
 	case 0:
 		return -1, nil
 	case 1:
 		return matches[0], nil
 	}
-	keys := make([]string, len(matches))
+	names := make([]string, len(matches))
 	for i, index := range matches {
-		keys[i] = records[index].Email
+		names[i] = strconv.Quote(codexRecordSoleName(records, index))
 	}
-	return -1, fmt.Errorf("--only account %q names %d Codex accounts; name one by its stored key: %s", name, len(matches), strings.Join(keys, ", "))
+	return -1, fmt.Errorf("--only account %q names %d Codex accounts; name one of them: %s", name, len(matches), strings.Join(names, ", "))
+}
+
+// codexRecordSoleName is a name that selects records[index] alone as --only
+// reads names: its login email with its workspace, the whole workspace ID
+// when the short one is shared, else its stored key, which --only also takes.
+func codexRecordSoleName(records []accounts.StoredCodexAccount, index int) string {
+	record := records[index]
+	for _, name := range []string{record.InWorkspace(false), record.InWorkspace(true)} {
+		if name == "" {
+			continue
+		}
+		if byKey, byName := accounts.CodexRecordsNamed(records, name); len(byKey)+len(byName) == 1 {
+			return name
+		}
+	}
+	return record.Email
 }
 
 func codexEnrollmentTargets(

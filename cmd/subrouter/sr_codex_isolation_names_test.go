@@ -334,8 +334,8 @@ func rotatingRefreshClient(t *testing.T, owners map[string]string) *http.Client 
 
 // --only on attest-legacy takes the label sr status prints, the login email,
 // in any case, as well as the stored key, and only a whole name: a fragment
-// selects nothing, a name two records share is refused with their stored
-// keys, and two names of one record are a duplicate. It used to take only
+// selects nothing, a name two records share is refused with a name that
+// selects each, and two names of one record are a duplicate. It used to take only
 // the stored key, codex-owner-<hash>, which no view prints. The dry run and
 // each result name the account by its label with its reason.
 func TestCodexAttestLegacyOnlyTakesTheLabel(t *testing.T) {
@@ -401,13 +401,16 @@ func TestCodexAttestLegacyOnlyTakesTheLabel(t *testing.T) {
 		t.Fatalf("attest --only <stored key>: err=%v origin=%q\n%s", err, origin(bob), text)
 	}
 
-	// Two workspaces of one email share the label; the stored keys tell them apart.
+	// Two workspaces of one email share the label; their workspaces tell them
+	// apart, and the refusal names each by a name that selects it alone
+	// (PATCHES §136), not by its stored key (§87).
 	first := saveOwnerKeyedCodexRecord(t, store, "carol@example.com", "acct-c", "")
 	second := saveOwnerKeyedCodexRecord(t, store, "carol@example.com", "acct-x", "")
 	_, err = attest("--only", "carol@example.com")
-	if err == nil || !strings.Contains(err.Error(), `--only account "carol@example.com" names 2 Codex accounts; name one by its stored key: `) ||
-		!strings.Contains(err.Error(), first.Email) || !strings.Contains(err.Error(), second.Email) {
-		t.Fatalf("a shared label: err = %v, want both stored keys named", err)
+	if err == nil || !strings.Contains(err.Error(), `--only account "carol@example.com" names 2 Codex accounts; name one of them: `) ||
+		!strings.Contains(err.Error(), `"carol@example.com (workspace acct-c)"`) || !strings.Contains(err.Error(), `"carol@example.com (workspace acct-x)"`) ||
+		strings.Contains(err.Error(), first.Email) || strings.Contains(err.Error(), second.Email) {
+		t.Fatalf("a shared label: err = %v, want both named by their workspaces", err)
 	}
 	if origin(first) != "" || origin(second) != "" {
 		t.Fatal("an ambiguous --only attested a record")
