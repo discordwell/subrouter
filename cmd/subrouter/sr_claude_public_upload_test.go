@@ -244,6 +244,22 @@ func (h *unpinnedHome) requireNothingSent() {
 	}
 }
 
+// requireOnlyTheNameRead is requireNothingSent for an add, which reads each
+// server's Claude account names before it creates a profile (PATCHES §136):
+// that ordinary admin read, on the private URL as every such read goes, and
+// nothing else.
+func (h *unpinnedHome) requireOnlyTheNameRead() {
+	h.t.Helper()
+	if seen := h.public.seen(); len(seen) > 0 {
+		h.t.Fatalf("the public listener was sent %d requests, want none: %+v", len(seen), seen)
+	}
+	for _, request := range h.private.seen() {
+		if request.method != http.MethodGet || request.path != "/_subrouter/usage-status" {
+			h.t.Fatalf("the box was sent more than the read of its account names: %+v", h.private.seen())
+		}
+	}
+}
+
 // (a) The move: the account-import POST, the one request that carries the
 // credential, reaches the public listener, and so do the preflight before it
 // and the usage-status check after it, which decides whether the local copy
@@ -412,7 +428,7 @@ func TestSetupTokenAddDoesNotCopyToAnUnpinnedPlaintextServer(t *testing.T) {
 		if err != nil {
 			t.Fatalf("add: %v\n%s", err, out)
 		}
-		h.requireNothingSent()
+		h.requireOnlyTheNameRead()
 		if !strings.Contains(out, `Kept "st" on this machine only`) || !strings.Contains(out, "`sr claude push st`") {
 			t.Fatalf("the add did not say the profile stays here and how to copy it:\n%s", out)
 		}
@@ -446,7 +462,7 @@ func TestSetupTokenAddDoesNotCopyToAnUnpinnedPlaintextServer(t *testing.T) {
 		if err != nil {
 			t.Fatalf("add: %v\n%s", err, out)
 		}
-		h.requireNothingSent()
+		h.requireOnlyTheNameRead()
 		_, pushErr := h.sr("claude", "push", "st")
 		const fixes = "pin the node (`sr server add home --url <url> --tailscale-node-id <id>`) or configure the public path (`sr server set-public home`)"
 		if !strings.Contains(out, `Kept "st" on this machine only`) || !strings.Contains(out, fixes) || strings.Contains(out, "copies it there") {
@@ -455,7 +471,7 @@ func TestSetupTokenAddDoesNotCopyToAnUnpinnedPlaintextServer(t *testing.T) {
 		if pushErr == nil || !strings.Contains(pushErr.Error(), fixes) {
 			t.Fatalf("calibration: the push the line warns about was not refused in the same words: %v", pushErr)
 		}
-		h.requireNothingSent()
+		h.requireOnlyTheNameRead()
 		h.requireLocalProfile("st")
 	})
 }

@@ -284,6 +284,9 @@ func (r srRunner) addClaudeToServer(ctx context.Context, server srServerConfig, 
 	}
 	store := claude.DefaultStore()
 	cr := r.newClaudeRunner(store)
+	if options, err = cr.confirmNewProfileName(ctx, options); err != nil {
+		return err
+	}
 	if options.oauth {
 		cr.pushAfterAdd = nil
 		fmt.Fprintf(r.out, "An OAuth login holds a refresh token, so it is not copied to %s. It moves to the one "+

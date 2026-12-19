@@ -1,0 +1,199 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"slices"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/discordwell/subrouter/internal/agents/claude"
+)
+
+// A new account one character from an existing one asks first (PATCHES §136).
+// On 2026-12-19 the owner signed a Claude account in under a name one dropped
+// letter from the name a server held. `sr claude addr` moves a login to a
+// server only when the name matches exactly (PATCHES §109), so the typo made a
+// second profile of the same account, and both daemons served it.
+
+// claudeNearNameReadTimeout bounds the read of every server's Claude names
+// before a login. The read fails open: a server that does not answer is not
+// checked, and the add goes on. A variable so a test can shorten it.
+var claudeNearNameReadTimeout = 5 * time.Second
+
+// nearName is an existing account a new name is one character from, and
+// where it is held: "on this machine" or "on server <name>".
+type nearName struct {
+	name  string
+	where string
+}
+
+// oneCharacterFrom is the first of existing, in the order given, that typed is
+// one character from: one insert, delete, substitution or swap, compared
+// without regard to case. Two names that differ only in their digits (seat3
+// and seat4, box2 and box12) are numbered siblings, not a typo.
+func oneCharacterFrom(typed string, existing []string) (string, bool) {
+	var candidates []string
+	for _, name := range existing {
+		if !numberedSiblings(typed, name) {
+			candidates = append(candidates, name)
+		}
+	}
+	closest := closestNames(typed, candidates, func(distance, _ int) bool { return distance == 1 })
+	if len(closest) == 0 {
+		return "", false
+	}
+	return closest[0], true
+}
+
+// numberedSiblings reports two names that are the same once their digits are
+// taken out.
+func numberedSiblings(a, b string) bool {
+	strip := func(name string) string {
+		return strings.Map(func(r rune) rune {
+			if unicode.IsDigit(r) {
+				return -1
+			}
+			return r
+		}, strings.ToLower(strings.TrimSpace(name)))
+	}
+	return strip(a) == strip(b)
+}
+
+// askDidYouMean asks whether typed was meant to be near, an existing account
+// of provider, and reads the answer: yes for y, Y or Enter, no for n or N.
+// answered is false at the end of input or for any other answer.
+func askDidYouMean(in io.Reader, out io.Writer, provider, typed string, near nearName) (yes, answered bool, err error) {
+	fmt.Fprintf(out, "%q is one character from %q, a %s account %s.\n", typed, near.name, provider, near.where)
+	fmt.Fprintf(out, "Did you mean %q? [Y/n] ", near.name)
+	line, ended, err := readAnswerLine(in)
+	if err != nil {
+		return false, false, err
+	}
+	if ended && line == "" {
+		fmt.Fprintln(out)
+		return false, false, nil
+	}
+	switch strings.TrimSpace(line) {
+	case "", "y", "Y":
+		return true, true, nil
+	case "n", "N":
+		return false, true, nil
+	}
+	return false, false, nil
+}
+
+// readAnswerLine reads one line from in a byte at a time, so a later reader of
+// in (the token prompt, the browser login) loses nothing to a buffer. ended
+// reports the end of input before a newline.
+func readAnswerLine(in io.Reader) (line string, ended bool, err error) {
+	var b strings.Builder
+	one := make([]byte, 1)
+	for {
+		n, readErr := in.Read(one)
+		if n == 1 {
+			if one[0] == '\n' {
+				return strings.TrimSuffix(b.String(), "\r"), false, nil
+			}
+			b.WriteByte(one[0])
+		}
+		if errors.Is(readErr, io.EOF) {
+			return b.String(), true, nil
+		}
+		if readErr != nil {
+			return "", false, readErr
+		}
+	}
+}
+
+// claudeNamesOnServers is the Claude account names of every configured server,
+// read before a login within claudeNearNameReadTimeout. A server that does not
+// answer is left out, and a keyless machine reads none (PATCHES 17).
+func (r srRunner) claudeNamesOnServers(ctx context.Context) []serverClaudeNames {
+	held, _, err := r.claudeServerAccounts(ctx, claudeNearNameReadTimeout)
+	if err != nil {
+		return nil
+	}
+	return held
+}
+
+// confirmNewProfileName runs before a Claude add creates anything: before the
+// browser opens and before a token is read. A name that would make a NEW
+// profile and is one character from an existing Claude account, this
+// machine's or a configured server's, is asked about on a terminal and
+// refused anywhere else; --new skips the question.
+//
+// 2026-12-19: the owner asked that making a new account whose name is one character from an existing one warns first.
+func (r claudeRunner) confirmNewProfileName(ctx context.Context, options claudeAddOptions) (claudeAddOptions, error) {
+	typed := strings.TrimSpace(options.name)
+	if typed == "" || r.ephemeral {
+		return options, nil
+	}
+	if existing, ok := existingClaudeProfile(r.store, typed); ok {
+		if options.isNew {
+			return options, fmt.Errorf("--new: a Claude profile named %q already exists on this machine; without --new the add signs it in again", existing)
+		}
+		return options, nil
+	}
+	if options.isNew || claude.ValidateProfileNameAllowEmail(typed) != nil {
+		return options, nil
+	}
+	near, ok := r.nearClaudeName(ctx, typed)
+	if !ok {
+		return options, nil
+	}
+	// --token - reads the token from stdin, so stdin cannot answer.
+	if !inputIsInteractive(r.in) || options.tokenFromStdin {
+		return options, fmt.Errorf("%q is one character from %q, a Claude account %s; nothing was created. If it is a new account, add --new.",
+			typed, near.name, near.where)
+	}
+	yes, answered, err := askDidYouMean(r.in, r.out, "Claude", typed, near)
+	if err != nil {
+		return options, err
+	}
+	switch {
+	case !answered:
+		return options, fmt.Errorf("nothing was created (answer y to add %q, or n to create a new profile %q)", near.name, typed)
+	case yes:
+		options.name = near.name
+	default:
+		fmt.Fprintf(r.out, "Creating a new profile %q.\n", typed)
+	}
+	return options, nil
+}
+
+// nearClaudeName is the existing Claude account typed is one character from:
+// this machine's profiles first, then each server's accounts, servers by name.
+// A server that holds typed itself makes the add the §109 path, not a new
+// profile, and nothing is asked.
+func (r claudeRunner) nearClaudeName(ctx context.Context, typed string) (nearName, bool) {
+	// By server name: servers.json loads sorted by name.
+	var servers []serverClaudeNames
+	if r.serverClaudeNames != nil {
+		servers = r.serverClaudeNames(ctx)
+	}
+	for _, server := range servers {
+		if slices.Contains(server.names, typed) {
+			return nearName{}, false
+		}
+	}
+	var local []string
+	for _, profile := range r.store.ListProfiles() {
+		local = append(local, profile.Name)
+	}
+	slices.Sort(local)
+	if name, ok := oneCharacterFrom(typed, local); ok {
+		return nearName{name: name, where: "on this machine"}, true
+	}
+	for _, server := range servers {
+		names := slices.Clone(server.names)
+		slices.Sort(names)
+		if name, ok := oneCharacterFrom(typed, names); ok {
+			return nearName{name: name, where: "on server " + server.server}, true
+		}
+	}
+	return nearName{}, false
+}
