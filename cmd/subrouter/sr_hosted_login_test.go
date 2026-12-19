@@ -368,6 +368,11 @@ func TestTeamAndHostedCodexAddHonourThePin(t *testing.T) {
 			{"codex", "add", "hosted@example.com"},
 			{"add", "codex", "--email", "hosted@example.com"},
 			{"account", "add", "codex", "hosted@example.com", "--device-auth"},
+			// The vendor words are the Codex add under every storage, as on
+			// this machine's pool (PATCHES §136); they answered "unknown
+			// provider" here.
+			{"add", "openai", "hosted@example.com"},
+			{"add", "ChatGPT", "--email", "hosted@example.com"},
 		} {
 			runner, _, uploads := newMachine(t, "sr")
 			if err := runner.run(context.Background(), args); err != nil {
