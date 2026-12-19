@@ -3447,21 +3447,14 @@ func TestSRDefaultShowsCookedAccountAndDoesNotPromptWhenAllCooked(t *testing.T) 
 
 	store := accounts.DefaultCodexStore()
 	activeAuth := testCodexAuth("alice@example.com", "acct_active")
-	// An isolated pool login beside the person's own chain of the same
-	// account: a record from before isolated logins, or one whose chain
-	// ~/.codex holds, reads "not serving" first (PATCHES §136), and this
-	// test is about the meter.
 	if err := store.SaveStored(accounts.StoredCodexAccount{
-		Email:                 "alice@example.com",
-		AddedAt:               time.Now().UTC().Format(time.RFC3339),
-		Auth:                  activeAuth,
-		OAuthCredentialOrigin: accounts.CodexOAuthOriginIsolatedServerLogin,
+		Email:   "alice@example.com",
+		AddedAt: time.Now().UTC().Format(time.RFC3339),
+		Auth:    activeAuth,
 	}); err != nil {
 		t.Fatal(err)
 	}
-	personalAuth := testCodexAuth("alice@example.com", "acct_active")
-	personalAuth.Tokens.RefreshToken = "personal-chain-alice"
-	if err := accounts.WriteActiveCodexAuth(personalAuth); err != nil {
+	if err := accounts.WriteActiveCodexAuth(activeAuth); err != nil {
 		t.Fatal(err)
 	}
 
@@ -3500,21 +3493,14 @@ func TestSRDefaultShowsTemporarilyCookedAccountWhenShortWindowConsumed(t *testin
 
 	store := accounts.DefaultCodexStore()
 	activeAuth := testCodexAuth("alice@example.com", "acct_active")
-	// An isolated pool login beside the person's own chain of the same
-	// account: a record from before isolated logins, or one whose chain
-	// ~/.codex holds, reads "not serving" first (PATCHES §136), and this
-	// test is about the meter.
 	if err := store.SaveStored(accounts.StoredCodexAccount{
-		Email:                 "alice@example.com",
-		AddedAt:               time.Now().UTC().Format(time.RFC3339),
-		Auth:                  activeAuth,
-		OAuthCredentialOrigin: accounts.CodexOAuthOriginIsolatedServerLogin,
+		Email:   "alice@example.com",
+		AddedAt: time.Now().UTC().Format(time.RFC3339),
+		Auth:    activeAuth,
 	}); err != nil {
 		t.Fatal(err)
 	}
-	personalAuth := testCodexAuth("alice@example.com", "acct_active")
-	personalAuth.Tokens.RefreshToken = "personal-chain-alice"
-	if err := accounts.WriteActiveCodexAuth(personalAuth); err != nil {
+	if err := accounts.WriteActiveCodexAuth(activeAuth); err != nil {
 		t.Fatal(err)
 	}
 

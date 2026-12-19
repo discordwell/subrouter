@@ -338,9 +338,12 @@ func compactDuration(seconds int64) string {
 // usageTableStatusCell is the Status cell (PATCHES §113): what matters now,
 // in a few words. The first of these that holds:
 //
-//   - a local Codex record the serving daemon refuses: "not serving"
-//     (PATCHES §136). Nothing else about it matters to the pool, which
-//     will not use it whatever its meters say;
+//   - a local Codex record the serving daemon refuses: its spent meter if
+//     one is spent (below), else "not serving" (PATCHES §136). The meter
+//     says when the account is back, which a switch to it needs; the line
+//     under sr status's table still says it does not serve. The pool will
+//     not use it whatever else is true, and in the daemon's rows its error
+//     is the refusal itself;
 //   - a dead or unread login, in the words the State column used:
 //     "revoked", "org disabled", "credit spent, probe in 3h" (an API key
 //     whose credit is spent), "usage throttled", "error";
@@ -358,6 +361,9 @@ func compactDuration(seconds int64) string {
 //     which is not the router's gate (ops/skills/subrouter/SKILL.md).
 func usageTableStatusCell(row srUsageRow) usageGridCell {
 	if row.servingRefusal != "" {
+		if cell, spent := spentMeterStatusCell(row); spent {
+			return cell
+		}
 		return usageGridCell{Text: "not serving", Style: ansiRed}
 	}
 	if !row.revokedSince.IsZero() {
@@ -375,27 +381,8 @@ func usageTableStatusCell(row srUsageRow) usageGridCell {
 	case !throttled && (row.err != nil || (row.authChecked && !row.authValid)):
 		return usageGridCell{Text: "error", Style: ansiRed}
 	}
-	if window, cooked := accounts.WeeklyCookedWindow(slices.DeleteFunc(slices.Clone(row.windows), isClaudeModelMeterWindow)); cooked {
-		text := "week out"
-		switch {
-		case window.Name == "reached":
-			text = "limit reached"
-		case accounts.IsSpendWindow(window):
-			text = "spend cap reached"
-		}
-		return usageGridCell{Text: text, Style: ansiRed}
-	}
-	for _, window := range row.windows {
-		if accountWideWindow(isShortQuotaWindow)(window) && clampUsagePercent(window.UsedPercent) >= 100 {
-			text := "5h out"
-			if window.ResetAfterSeconds > 0 {
-				text += ", back " + compactDuration(window.ResetAfterSeconds)
-			}
-			return usageGridCell{Text: text, Style: ansiYellow}
-		}
-	}
-	if spent := spentClaudeModelMeters(row); len(spent) > 0 {
-		return usageGridCell{Text: strings.Join(spent, "/") + " out", Style: ansiYellow}
+	if cell, spent := spentMeterStatusCell(row); spent {
+		return cell
 	}
 	verdict := row.verdict
 	if verdict != nil && verdict.Reason == selectacct.VerdictBurndown {
@@ -417,6 +404,35 @@ func usageTableStatusCell(row srUsageRow) usageGridCell {
 		return usageGridCell{Text: "not routable"}
 	}
 	return usageGridCell{}
+}
+
+// spentMeterStatusCell is the Status cell's spent-meter words, when a meter
+// of row is spent: "week out" (Codex: "limit reached", "spend cap
+// reached"), "5h out, back 2h25m", "Fable out".
+func spentMeterStatusCell(row srUsageRow) (usageGridCell, bool) {
+	if window, cooked := accounts.WeeklyCookedWindow(slices.DeleteFunc(slices.Clone(row.windows), isClaudeModelMeterWindow)); cooked {
+		text := "week out"
+		switch {
+		case window.Name == "reached":
+			text = "limit reached"
+		case accounts.IsSpendWindow(window):
+			text = "spend cap reached"
+		}
+		return usageGridCell{Text: text, Style: ansiRed}, true
+	}
+	for _, window := range row.windows {
+		if accountWideWindow(isShortQuotaWindow)(window) && clampUsagePercent(window.UsedPercent) >= 100 {
+			text := "5h out"
+			if window.ResetAfterSeconds > 0 {
+				text += ", back " + compactDuration(window.ResetAfterSeconds)
+			}
+			return usageGridCell{Text: text, Style: ansiYellow}, true
+		}
+	}
+	if spent := spentClaudeModelMeters(row); len(spent) > 0 {
+		return usageGridCell{Text: strings.Join(spent, "/") + " out", Style: ansiYellow}, true
+	}
+	return usageGridCell{}, false
 }
 
 // spentClaudeModelMeters names each per-model meter of a Claude row that is
