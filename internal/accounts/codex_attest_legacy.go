@@ -50,6 +50,13 @@ func (s CodexStore) AttestStoredLegacyOAuth(ctx context.Context, client *http.Cl
 	}
 	if account.OAuthCredentialOrigin == CodexOAuthOriginIsolatedServerLogin ||
 		account.OAuthCredentialOrigin == CodexOAuthOriginServerAttested {
+		// A trusted record whose chain ~/.codex holds is still one the daemon
+		// refuses, so it is that, not already isolated (PATCHES §136). The
+		// serving predicate answers, so a broken ~/.codex shares no chain here,
+		// as at the gate.
+		if ReadCodexServingCheck().Refusal(account) == CodexRefusalSharesPersonalLogin {
+			return account, ErrCodexCredentialSharesActiveAuth
+		}
 		return account, ErrCodexCredentialAlreadyIsolated
 	}
 	if err := checkCodexHostClaim(account); err != nil {
