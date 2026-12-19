@@ -1707,7 +1707,7 @@ func (r srRunner) pick(ctx context.Context, opts srSwitchOptions) error {
 		fmt.Fprintf(r.out, "Already using recommended account: %s\n", displayUsageAccountName(*target))
 		return nil
 	}
-	if err := ensureUsageRowSwitchable(*target); err != nil {
+	if err := ensureUsageRowSwitchable(r.programOrSubrouter(), *target); err != nil {
 		return err
 	}
 	displayUsageRows(r.out, []srUsageRow{*target}, false)
@@ -1799,7 +1799,7 @@ func (r srRunner) defaultInteractive(ctx context.Context, opts srSwitchOptions) 
 	}
 	if isNumber {
 		row := rows[index]
-		if err := ensureUsageRowSwitchable(row); err != nil {
+		if err := ensureUsageRowSwitchable(r.programOrSubrouter(), row); err != nil {
 			return err
 		}
 		return r.switchAccount(ctx, row.email, opts)
@@ -2285,6 +2285,9 @@ func (r srRunner) switchAccount(ctx context.Context, selector string, opts srSwi
 	}
 	if !ok {
 		return fmt.Errorf("no account found matching %q", selector)
+	}
+	if err := codexSwitchRefusesProvider(r.programOrSubrouter(), account.DisplayName(), account.ProviderOrDefault()); err != nil {
+		return err
 	}
 	servedBefore := codexServingNow(r.store)
 	var restamped accounts.StoredCodexAccount
@@ -2890,9 +2893,9 @@ func hasSwitchableUsageRows(rows []srUsageRow) bool {
 	return false
 }
 
-func ensureUsageRowSwitchable(row srUsageRow) error {
-	if row.provider != "" && row.provider != accounts.ProviderCodex {
-		return fmt.Errorf("cannot switch to %s with sr; %s credentials are selected by provider routing", row.email, row.provider)
+func ensureUsageRowSwitchable(program string, row srUsageRow) error {
+	if err := codexSwitchRefusesProvider(program, row.email, row.provider); err != nil {
+		return err
 	}
 	if row.cooked {
 		return fmt.Errorf("cannot switch to %s: account is cooked (%s)", row.email, row.cookedReason)

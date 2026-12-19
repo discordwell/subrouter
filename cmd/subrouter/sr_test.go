@@ -1827,7 +1827,7 @@ func TestUsageRowsKeepProviderAPIKeysOutOfCodexSwitching(t *testing.T) {
 	if len(rows) != 1 || rows[0].provider != accounts.ProviderOpenRouter {
 		t.Fatalf("usage rows = %+v, want one OpenRouter row", rows)
 	}
-	if err := ensureUsageRowSwitchable(rows[0]); err == nil {
+	if err := ensureUsageRowSwitchable("sr", rows[0]); err == nil {
 		t.Fatal("OpenRouter API key was switchable as an active Codex credential")
 	}
 }

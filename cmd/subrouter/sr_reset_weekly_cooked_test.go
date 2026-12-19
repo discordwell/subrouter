@@ -229,7 +229,7 @@ func TestSpendReachedAloneReadsCooked(t *testing.T) {
 	if row.tempCooked {
 		t.Fatalf("tempCooked = true (%q); a spend cap does not refill in hours", row.tempCookedReason)
 	}
-	if err := ensureUsageRowSwitchable(row); err == nil || !strings.Contains(err.Error(), "spend cap reached") {
+	if err := ensureUsageRowSwitchable("sr", row); err == nil || !strings.Contains(err.Error(), "spend cap reached") {
 		t.Fatalf("ensureUsageRowSwitchable = %v, want a refusal naming the spend cap", err)
 	}
 	usableNow, candidates, spendCapped := gtoResetCandidates([]srUsageRow{row})
