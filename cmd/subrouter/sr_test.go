@@ -3024,7 +3024,7 @@ func TestSRAddUsesIsolatedLoginAndLeavesActiveAccountUnchanged(t *testing.T) {
 	if added.OAuthCredentialOrigin != accounts.CodexOAuthOriginIsolatedServerLogin {
 		t.Fatalf("OAuth origin = %q, want isolated server login", added.OAuthCredentialOrigin)
 	}
-	if !strings.Contains(out.String(), "Local Codex auth was left unchanged") {
+	if !strings.Contains(out.String(), "Your own Codex login (~/.codex) was not touched.") {
 		t.Fatalf("missing isolation message:\n%s", out.String())
 	}
 }

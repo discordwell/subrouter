@@ -71,8 +71,13 @@ var usagePlanLabels = map[accounts.Provider]map[string]string{
 
 // usagePlanLabel is the row's plan as the table names it.
 func usagePlanLabel(row srUsageRow) string {
-	plan := strings.TrimSpace(usageGridPlan(row))
-	if label, ok := usagePlanLabels[usageProvider(row)][strings.ToLower(plan)]; ok {
+	return planLabel(usageProvider(row), usageGridPlan(row))
+}
+
+// planLabel is a provider's plan string as the table names it.
+func planLabel(provider accounts.Provider, plan string) string {
+	plan = strings.TrimSpace(plan)
+	if label, ok := usagePlanLabels[provider][strings.ToLower(plan)]; ok {
 		return label
 	}
 	return plan
