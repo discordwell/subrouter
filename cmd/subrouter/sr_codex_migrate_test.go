@@ -1224,13 +1224,8 @@ func TestCodexIsolationSummaryIsAggregateAndNoOpWhenClean(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	store := accounts.DefaultCodexStore()
 	saveLegacyCodexAccount(t, store, "private@example.com", "acct-private", "secret-refresh")
-	check := codexIsolationDoctorCheck(store)
-	if check.status != "fail" || !strings.Contains(check.detail, "1 account(s)") || !strings.Contains(check.detail, codexIsolationRemediation) {
-		t.Fatalf("doctor check = %#v", check)
-	}
-	if strings.Contains(check.detail, "private@example.com") || strings.Contains(check.detail, "secret-refresh") {
-		t.Fatalf("doctor leaked account data: %q", check.detail)
-	}
+	// The fork's sr doctor names each account instead of a count:
+	// TestDoctorNamesEachCodexAccountTheDaemonDoesNotServe (PATCHES §136).
 	var status bytes.Buffer
 	if err := printCodexIsolationStatus(&status, store); err != nil {
 		t.Fatal(err)
@@ -1254,28 +1249,6 @@ func TestCodexIsolationSummaryIsAggregateAndNoOpWhenClean(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "No migration needed") {
 		t.Fatalf("no-op output = %q", out.String())
-	}
-}
-
-func TestDoctorReportsAggregateCodexIsolationRemediation(t *testing.T) {
-	isolateCloudConfig(t)
-	local := healthServer(t, 200)
-	t.Setenv("SUBROUTER_LOCAL_BASE_URL", local.URL+"/v1")
-	t.Setenv("HOME", t.TempDir())
-	store := accounts.DefaultCodexStore()
-	saveLegacyCodexAccount(t, store, "private@example.com", "acct-private", "secret-refresh")
-
-	var out bytes.Buffer
-	err := runDoctorWith(context.Background(), &fakeController{present: true}, nil, store, &out)
-	if err == nil {
-		t.Fatal("doctor accepted unisolated Codex account")
-	}
-	got := out.String()
-	if !strings.Contains(got, "FAIL  Codex isolation") || !strings.Contains(got, codexIsolationRemediation) {
-		t.Fatalf("doctor output missing aggregate remediation:\n%s", got)
-	}
-	if strings.Contains(got, "private@example.com") || strings.Contains(got, "secret-refresh") {
-		t.Fatalf("doctor leaked account data:\n%s", got)
 	}
 }
 
