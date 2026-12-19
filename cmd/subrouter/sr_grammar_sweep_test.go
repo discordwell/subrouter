@@ -213,3 +213,39 @@ func TestGrammarCodexEmailAloneIsTheAccountsView(t *testing.T) {
 		}
 	}
 }
+
+// A retired Codex add's pointer keeps the email the user typed, whether it
+// came positionally or with --email (PATCHES §136). With --email the pointer
+// dropped it, and `sr openai add <email>` dropped it either way.
+func TestGrammarRetiredCodexAddPointersKeepTheEmail(t *testing.T) {
+	for _, tc := range []struct {
+		keyed bool
+		args  []string
+		want  string
+	}{
+		{false, []string{"add", "local", "codex", "--email", "a@example.com"}, "`sr add local codex` is retired; use `sr codex add a@example.com`"},
+		{false, []string{"add", "local", "codex", "--device-auth", "--email=a@example.com"}, "`sr add local codex` is retired; use `sr codex add a@example.com`"},
+		{false, []string{"add", "local", "openai", "-email", "a@example.com"}, "`sr add local openai` is retired; use `sr codex add a@example.com`"},
+		{true, []string{"add", "local", "codex", "--email", "a@example.com"}, "`sr add local codex` is retired; use `SUBROUTER_CODEX_SERVER=local sr codex add a@example.com`"},
+		{true, []string{"add", "box2", "codex", "--email", "a@example.com"}, "`sr add box2 codex` is retired; use `SUBROUTER_CODEX_SERVER=box2 sr codex add a@example.com`"},
+		{true, []string{"add", "remote", "codex", "--email=a@example.com"}, "`sr add remote codex` is retired; use `sr codex add a@example.com` with the server selected (`sr remote use <server>`)"},
+		{false, []string{"openai", "add", "a@example.com"}, "`sr openai add` is retired; use `sr codex add a@example.com`"},
+		{false, []string{"chatgpt", "login", "--email", "a@example.com"}, "`sr chatgpt login` is retired; use `sr codex add a@example.com`"},
+		{false, []string{"openai", "add"}, "`sr openai add` is retired; use `sr codex add`"},
+	} {
+		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
+			boxes := []string{}
+			if tc.keyed {
+				boxes = []string{"home", "box2"}
+			}
+			m := newGrammarMachine(t, tc.keyed, boxes...)
+			_, err := m.run("sr", tc.args...)
+			if err == nil || err.Error() != tc.want {
+				t.Fatalf("sr %s: %v\nwant %s", strings.Join(tc.args, " "), err, tc.want)
+			}
+			if runs := m.codexInvocations(); len(runs) > 0 {
+				t.Fatalf("a retired spelling ran Codex: %v", runs)
+			}
+		})
+	}
+}

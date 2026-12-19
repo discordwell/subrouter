@@ -86,7 +86,7 @@ func retiredSpellingError(program string, args []string) error {
 		typed := verb + " " + sub
 		switch {
 		case codexProviderWords[verb] && (sub == "add" || sub == "login"):
-			return retiredError(program, typed, program+" codex add")
+			return retiredError(program, typed, strings.TrimSpace(program+" codex add "+typedCodexEmail(args[2:])))
 		case verb == "anthropic" && sub == "add":
 			return retiredError(program, typed, program+" claude add "+orPlaceholder(firstPositional(args[2:]), "<name>"))
 		case verb == "anthropic" && (sub == "login" || sub == "addr"):
@@ -213,8 +213,8 @@ func (r srRunner) retiredScopedAdd(program string, args []string) error {
 		email := ""
 		if provider != "" {
 			verb = " codex add"
-			if positional := firstPositional(rest); positional != "" {
-				email = " " + positional
+			if typed := typedCodexEmail(rest); typed != "" {
+				email = " " + typed
 			}
 		}
 		switch scope {
@@ -350,6 +350,28 @@ func firstPositional(args []string) string {
 	for i := 0; i < len(args); i++ {
 		switch arg := args[i]; {
 		case arg == "--token" || arg == "--server" || arg == "--email":
+			i++
+		case strings.HasPrefix(arg, "-"):
+		default:
+			return arg
+		}
+	}
+	return ""
+}
+
+// typedCodexEmail is the email a retired Codex add named, positionally or
+// with --email, so that its pointer keeps it (PATCHES §136).
+func typedCodexEmail(args []string) string {
+	for i := 0; i < len(args); i++ {
+		switch arg := args[i]; {
+		case arg == "--email" || arg == "-email":
+			if i+1 < len(args) {
+				return args[i+1]
+			}
+			return ""
+		case strings.HasPrefix(arg, "--email=") || strings.HasPrefix(arg, "-email="):
+			return arg[strings.Index(arg, "=")+1:]
+		case arg == "--token" || arg == "--server":
 			i++
 		case strings.HasPrefix(arg, "-"):
 		default:
