@@ -46,25 +46,19 @@ func (d serverAccountDelete) fromOlderBuild() bool {
 // confirm repeats the name as "<provider>:<name>". A build before §136
 // ignores provider, removes from both stores and matches a Codex record by any
 // unique part of its email; it refuses that confirm before it touches a store,
-// so it never acts on this request. A Codex removal stops there, and nothing
-// is removed. A Claude removal, which that route served before §136, is sent
-// again as the route knows it, and anything it removed besides the Claude
-// account is said plainly.
+// so it never acts on this request. The removal stops there, for either
+// provider, and nothing is removed: the request that build knows can take a
+// Codex account whose email contains a Claude name, and the client knows the
+// server is older before it would send it.
 func (r srRunner) deleteServerAccount(ctx context.Context, server srServerConfig, name string, provider accounts.Provider) error {
 	kind := providerDisplayName(provider)
 	answer, err := r.sendServerAccountDelete(ctx, server, name, string(provider)+":"+name, provider)
 	if err != nil {
 		return err
 	}
-	older := answer.fromOlderBuild()
-	if older && provider == accounts.ProviderCodex {
-		return fmt.Errorf("server %s runs an older build, which removes a Codex account by any part of its email and a Claude account of the same name; nothing was removed. The server needs this build",
-			server.Name)
-	}
-	if older {
-		if answer, err = r.sendServerAccountDelete(ctx, server, name, name, provider); err != nil {
-			return err
-		}
+	if answer.fromOlderBuild() {
+		return fmt.Errorf("server %s runs an older build, which removes a Codex account by any part of its email and a Claude account of the same name; nothing was removed. Update server %s to this build, then run this command again",
+			server.Name, server.Name)
 	}
 	switch answer.status {
 	case http.StatusOK:
@@ -77,12 +71,6 @@ func (r srRunner) deleteServerAccount(ctx context.Context, server srServerConfig
 	case http.StatusConflict:
 		return fmt.Errorf("server %s holds more than one %s account named %q; name one by the ID `%s list --ids` prints; nothing was removed",
 			server.Name, kind, name, r.programOrSubrouter())
-	case http.StatusInternalServerError:
-		if older {
-			return fmt.Errorf("server %s runs an older build, which failed the removal of %q with HTTP 500, as it does when more than one of its Codex accounts' emails contain the name. The server needs this build",
-				server.Name, name)
-		}
-		return fmt.Errorf("delete %s on %s: HTTP 500", name, server.Name)
 	default:
 		return fmt.Errorf("delete %s on %s: HTTP %d", name, server.Name, answer.status)
 	}
@@ -90,26 +78,16 @@ func (r srRunner) deleteServerAccount(ctx context.Context, server srServerConfig
 	if answer.via == viaPublicAdmin {
 		where += " (via public admin)"
 	}
-	removedCodex := slices.Contains(answer.RemovedFrom, string(accounts.ProviderCodex))
-	removedAsked := slices.Contains(answer.RemovedFrom, string(provider))
-	if removedAsked {
-		label := name
-		if provider == accounts.ProviderCodex && answer.CodexLabel != "" {
-			// The name views print for the record (PATCHES §87), so one named
-			// by its stored key is not reported by the key.
-			label = answer.CodexLabel
-		}
-		fmt.Fprintf(r.out, "Removed %s account %s from %s.\n", kind, label, where)
-	}
-	const olderBuild = "it runs an older build, which ignores the provider it is asked to remove from; the server needs this build"
-	switch {
-	case older && removedCodex && removedAsked:
-		return fmt.Errorf("server %s also removed a Codex account matching %q: %s", server.Name, name, olderBuild)
-	case older && removedCodex:
-		return fmt.Errorf("server %s has no %s account named %q, but it removed a Codex account matching %q: %s", server.Name, kind, name, name, olderBuild)
-	case !removedAsked:
+	if !slices.Contains(answer.RemovedFrom, string(provider)) {
 		return fmt.Errorf("server %s answered the removal of %q without saying it removed a %s account", server.Name, name, kind)
 	}
+	label := name
+	if provider == accounts.ProviderCodex && answer.CodexLabel != "" {
+		// The name views print for the record (PATCHES §87), so one named by
+		// its stored key is not reported by the key.
+		label = answer.CodexLabel
+	}
+	fmt.Fprintf(r.out, "Removed %s account %s from %s.\n", kind, label, where)
 	return nil
 }
 
