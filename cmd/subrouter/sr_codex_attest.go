@@ -59,8 +59,7 @@ func (r srRunner) attestLegacyCodexCredentials(ctx context.Context, args []strin
 		return nil
 	}
 	if *dryRun {
-		fmt.Fprintf(r.out, "%d stored Codex OAuth account(s) would be attested:\n", len(targets))
-		printCodexTargetReasons(r.out, targets)
+		r.printAttestLegacyDryRun(targets)
 		return nil
 	}
 
@@ -75,17 +74,9 @@ func (r srRunner) attestLegacyCodexCredentials(ctx context.Context, args []strin
 		case err == nil:
 			attested++
 			fmt.Fprintf(r.out, "  attested %s\n", target.name)
-		case errors.Is(err, accounts.ErrCodexCredentialAlreadyIsolated):
+		case attestLegacySkips(err):
 			skipped++
-			fmt.Fprintf(r.out, "  skipped  %s: already isolated\n", target.name)
-		case errors.Is(err, accounts.ErrCodexCredentialSharesActiveAuth):
-			// Attesting would rotate the chain ~/.codex holds and sign that
-			// login out; an isolated login gives the pool its own.
-			skipped++
-			shared := target
-			shared.refusal = accounts.CodexRefusalSharesPersonalLogin
-			fmt.Fprintf(r.out, "  skipped  %s: %s. Give the pool its own login: %s\n",
-				shared.name, codexNotServingReason(shared), codexAddCommand(r.programOrSubrouter(), shared.pinEmail()))
+			fmt.Fprintf(r.out, "  skipped  %s\n", r.attestLegacySkipLine(target, err))
 		default:
 			failed++
 			fmt.Fprintf(r.out, "  failed   %s: %v\n", target.name, err)
@@ -96,6 +87,61 @@ func (r srRunner) attestLegacyCodexCredentials(ctx context.Context, args []strin
 		return fmt.Errorf("%d stored Codex OAuth account(s) could not be attested", failed)
 	}
 	return nil
+}
+
+// printAttestLegacyDryRun sorts targets as the run will treat them
+// (accounts.CheckAttestLegacy): the records it would attest, those it would
+// skip with the run's reason, and those it cannot attest without trying
+// (PATCHES §136). The dry run listed every target as one it would attest.
+// A heading with no record is left out.
+func (r srRunner) printAttestLegacyDryRun(targets []codexNotServing) {
+	var attest []codexNotServing
+	var skip, fail []string
+	for _, target := range targets {
+		switch err := accounts.CheckAttestLegacy(target.StoredCodexAccount); {
+		case err == nil:
+			attest = append(attest, target)
+		case attestLegacySkips(err):
+			skip = append(skip, r.attestLegacySkipLine(target, err))
+		default:
+			fail = append(fail, fmt.Sprintf("%s: %v", target.name, err))
+		}
+	}
+	if len(attest) > 0 {
+		fmt.Fprintf(r.out, "%d stored Codex OAuth account(s) would be attested:\n", len(attest))
+		printCodexTargetReasons(r.out, attest)
+	}
+	for _, group := range []struct {
+		lines []string
+		what  string
+	}{{skip, "would be skipped"}, {fail, "would fail"}} {
+		if len(group.lines) == 0 {
+			continue
+		}
+		fmt.Fprintf(r.out, "%d stored Codex OAuth account(s) %s:\n", len(group.lines), group.what)
+		for _, line := range group.lines {
+			fmt.Fprintln(r.out, "  "+line)
+		}
+	}
+}
+
+// attestLegacySkips is an attestation answer that leaves a record as it is
+// on purpose, which the run counts as skipped.
+func attestLegacySkips(err error) bool {
+	return errors.Is(err, accounts.ErrCodexCredentialAlreadyIsolated) || errors.Is(err, accounts.ErrCodexCredentialSharesActiveAuth)
+}
+
+// attestLegacySkipLine names a skipped record and why.
+func (r srRunner) attestLegacySkipLine(target codexNotServing, err error) string {
+	if !errors.Is(err, accounts.ErrCodexCredentialSharesActiveAuth) {
+		return target.name + ": already isolated"
+	}
+	// Attesting would rotate the chain ~/.codex holds and sign that login
+	// out; an isolated login gives the pool its own.
+	shared := target
+	shared.refusal = accounts.CodexRefusalSharesPersonalLogin
+	return fmt.Sprintf("%s: %s. Give the pool its own login: %s",
+		shared.name, codexNotServingReason(shared), codexAddCommand(r.programOrSubrouter(), shared.pinEmail()))
 }
 
 func selectCodexAttestTargets(targets []codexNotServing, only stringList) ([]codexNotServing, error) {

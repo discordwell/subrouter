@@ -350,3 +350,71 @@ func TestIsolationCheckJSONListKeysAreIDLabelReason(t *testing.T) {
 		}
 	}
 }
+
+// attest-legacy --dry-run sorts the records as the real run will treat them
+// (PATCHES §136): a record the run attests under "would be attested", one
+// it skips, here a legacy record whose chain ~/.codex holds, under "would be
+// skipped" with the run's reason and remedy, and one it cannot attest
+// without trying, here a record with no refresh token, under "would fail".
+// The dry run listed every one under "would be attested". The real run
+// then does what the dry run said.
+func TestAttestLegacyDryRunListsWhatTheRunWillSkip(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("CODEX_HOME", "")
+	t.Setenv("SUBROUTER_STATE_DIR", "")
+	store := accounts.DefaultCodexStore()
+	save := func(email string, edit func(*accounts.CodexAuthFile)) accounts.CodexAuthFile {
+		t.Helper()
+		auth := testCodexAuth(email, "acct-"+strings.TrimSuffix(email, "@example.com"))
+		if edit != nil {
+			edit(&auth)
+		}
+		if err := store.SaveStored(accounts.StoredCodexAccount{Email: email, Auth: auth}); err != nil {
+			t.Fatal(err)
+		}
+		return auth
+	}
+	save("alice@example.com", nil)
+	bob := save("bob@example.com", nil)
+	save("dave@example.com", func(auth *accounts.CodexAuthFile) { auth.Tokens.RefreshToken = "" })
+	if err := accounts.WriteActiveCodexAuth(bob); err != nil {
+		t.Fatal(err)
+	}
+	client := rotatingRefreshClient(t, map[string]string{"acct-alice": "alice@example.com"})
+	attest := func(args ...string) (string, error) {
+		t.Helper()
+		var out bytes.Buffer
+		runner := srRunner{program: "sr", store: store, in: strings.NewReader(""), out: &out, errOut: &out, client: client}
+		err := runner.codexAccount(context.Background(), append([]string{"attest-legacy"}, args...))
+		return out.String(), err
+	}
+
+	text, err := attest("--dry-run")
+	if err != nil {
+		t.Fatalf("dry run: %v\n%s", err, text)
+	}
+	want := "1 stored Codex OAuth account(s) would be attested:\n" +
+		"  alice@example.com: it was stored before isolated logins\n" +
+		"1 stored Codex OAuth account(s) would be skipped:\n" +
+		"  bob@example.com: it holds the same login as your own Codex login (~/.codex). Give the pool its own login: sr codex add bob@example.com\n" +
+		"1 stored Codex OAuth account(s) would fail:\n" +
+		"  dave@example.com: account \"dave@example.com\" has no refresh token\n"
+	if text != want {
+		t.Fatalf("dry run output:\n%s\nwant:\n%s", text, want)
+	}
+
+	text, err = attest()
+	if err == nil {
+		t.Fatalf("the run attested a record with no refresh token:\n%s", text)
+	}
+	for _, line := range []string{
+		"  attested alice@example.com\n",
+		"  skipped  bob@example.com: it holds the same login as your own Codex login (~/.codex). Give the pool its own login: sr codex add bob@example.com\n",
+		"  failed   dave@example.com: ",
+		"Attested 1, skipped 1, failed 1.",
+	} {
+		if !strings.Contains(text, line) {
+			t.Errorf("the run did not do what the dry run said, missing %q:\n%s", line, text)
+		}
+	}
+}
