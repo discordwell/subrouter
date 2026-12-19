@@ -342,25 +342,9 @@ func resetRowNames(statuses []remoteServerUsageStatus, provider accounts.Provide
 // account is a near miss (a transposed, dropped or wrong letter or two) of
 // names, else "". Only a pointer: nothing is ever claimed from it.
 func resetNameHint(names []string, account string) string {
-	want := strings.ToLower(strings.TrimSpace(account))
-	best, seen := -1, map[string]bool{}
-	var closest []string
-	for _, name := range names {
-		if seen[strings.ToLower(name)] {
-			continue
-		}
-		seen[strings.ToLower(name)] = true
-		distance := resetNameDistance(want, strings.ToLower(name))
-		if distance == 0 || distance > 2 || 3*distance > len([]rune(want)) {
-			continue
-		}
-		switch {
-		case best < 0 || distance < best:
-			best, closest = distance, []string{name}
-		case distance == best:
-			closest = append(closest, name)
-		}
-	}
+	closest := closestNames(account, names, func(distance, letters int) bool {
+		return distance <= 2 && 3*distance <= letters
+	})
 	if len(closest) == 0 {
 		return ""
 	}
@@ -373,33 +357,6 @@ func resetNameHint(names []string, account string) string {
 		quoted[i] = strconvQuote(name)
 	}
 	return "; did you mean " + strings.Join(quoted, " or ") + "? nothing was sent"
-}
-
-// resetNameDistance is the optimal-string-alignment edit distance: an insert,
-// delete, substitution or swap of two neighbours counts one.
-func resetNameDistance(a, b string) int {
-	x, y := []rune(a), []rune(b)
-	d := make([][]int, len(x)+1)
-	for i := range d {
-		d[i] = make([]int, len(y)+1)
-		d[i][0] = i
-	}
-	for j := range d[0] {
-		d[0][j] = j
-	}
-	for i := 1; i <= len(x); i++ {
-		for j := 1; j <= len(y); j++ {
-			cost := 1
-			if x[i-1] == y[j-1] {
-				cost = 0
-			}
-			d[i][j] = min(d[i-1][j]+1, d[i][j-1]+1, d[i-1][j-1]+cost)
-			if i > 1 && j > 1 && x[i-1] == y[j-2] && x[i-2] == y[j-1] {
-				d[i][j] = min(d[i][j], d[i-2][j-2]+1)
-			}
-		}
-	}
-	return d[len(x)][len(y)]
 }
 
 // peerResetHolders names the boxes this machine's daemon sees through its
