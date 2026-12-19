@@ -518,6 +518,9 @@ func (r srRunner) run(ctx context.Context, args []string) error {
 			if isCodexAccountCommand(args) {
 				return r.codexAccount(ctx, args[1:])
 			}
+			// The rest is the launcher, as it is for `sr codex` in
+			// runForProgram, which `cx` never passes through (PATCHES §136).
+			return codexLauncher(r.programOrSubrouter(), args)
 		case "kimi":
 			if len(args) > 1 && (args[1] == "help" || args[1] == "-h" || args[1] == "--help") {
 				return r.kimiCommand(ctx, args[1:])
@@ -648,8 +651,6 @@ func (r srRunner) run(ctx context.Context, args []string) error {
 		return r.sessions(ctx, args[1:])
 	case "recover":
 		return runRecoveryCommand(args[1:], r.out)
-	case "codex":
-		return r.codexAccount(ctx, args[1:])
 	case "qwen":
 		return r.qwen(ctx, args[1:])
 	case "kimi":
