@@ -38,7 +38,7 @@ func (r srRunner) resetAgainstServer(ctx context.Context, args []string, fixedSe
 	flags := flag.NewFlagSet("reset", flag.ContinueOnError)
 	flags.SetOutput(r.errOut)
 	flags.Usage = func() {
-		fmt.Fprintln(r.errOut, "usage: subrouter reset [email] [--all [--yes]] [--gto [-n N]] [--candidates] [--min-wait D] [--local]")
+		fmt.Fprintf(r.errOut, "usage: %s reset [email] [--all [--yes]] [--gto [-n N]] [--candidates] [--min-wait D] [--local]\n", r.programOrSubrouter())
 		fmt.Fprintln(r.errOut, "  Redeem a ChatGPT Pro rate-limit reset credit.")
 		fmt.Fprintln(r.errOut, "  No args: reset the best cooked account with a credit available.")
 		fmt.Fprintln(r.errOut, "  <email>: reset a specific account.")
