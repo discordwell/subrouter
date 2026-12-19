@@ -407,6 +407,12 @@ type srUsageRow struct {
 	claudeSetupToken    bool
 	serverClaudeProfile string
 	hostedAccount       bool
+	// servingChecked marks a Codex row of this machine's store that was asked
+	// the serving daemon's question (accounts.CodexServingCheck, PATCHES
+	// §136); servingRefusal is why the daemon refuses it, "" when it serves.
+	// A server's row is never checked: its store is not here.
+	servingChecked bool
+	servingRefusal accounts.CodexServingRefusal
 }
 
 func cxAlias(args []string) error {
@@ -1602,9 +1608,6 @@ func (r srRunner) status(ctx context.Context, opts srStatusOptions) error {
 		}
 		return writeSRStatusJSON(r.out, rows, "", time.Now())
 	}
-	if err := printCodexIsolationStatus(r.out, r.store); err != nil {
-		return err
-	}
 	// No autoImportIfEmpty here, in statusOne, pick or defaultInteractive
 	// (upstream calls it in all four). Under the isolated-Codex model
 	// (decision 1) ~/.codex is the human's personal login, never a pool chain:
@@ -1612,9 +1615,12 @@ func (r srRunner) status(ctx context.Context, opts srStatusOptions) error {
 	// serve refuses, and a status view is not a request to change the pool.
 	// `sr import` stays the explicit way to do it (PATCHES 19).
 	//
-	// printCodexIsolationStatus above stays in a shell that cannot use macOS
-	// login services (PATCHES §47): it reads the Codex store and ~/.codex
-	// files, nothing else. The local rows below are the daemon's there.
+	// Upstream heads the table with printCodexIsolationStatus, a count of the
+	// records serve refuses. Here each one is named under the local table, by
+	// its label, with its reason and the command that fixes it (PATCHES §136).
+	// Those lines read the Codex store and ~/.codex files, nothing else, so
+	// they stay in a shell that cannot use macOS login services (PATCHES §47),
+	// where the local rows are the daemon's.
 	remote := r.startRemoteAccountSections(ctx)
 	rows, view, err := r.fetchLocalStatusRows(ctx)
 	if err != nil {
@@ -1627,6 +1633,7 @@ func (r srRunner) status(ctx context.Context, opts srStatusOptions) error {
 	}
 	r.displayUsageRowsOrNone(rows)
 	printLocalDaemonViewNotes(r.out, view)
+	printCodexNotServing(r.out, r.programOrSubrouter(), view.notServing)
 	serverRows := r.printRemoteAccountSections(remote)
 	// One total across every pool. The count used to come from the box-only
 	// view, so it undercounted on a machine that also holds local accounts.
@@ -1686,6 +1693,7 @@ func (r srRunner) statusOne(ctx context.Context, selector string) error {
 			view.session.situation(), r.programOrSubrouter())))
 	}
 	displayUsageRows(r.out, matches, false)
+	printCodexNotServing(r.out, r.programOrSubrouter(), codexNotServingIn(matches, view.notServing))
 	return nil
 }
 
