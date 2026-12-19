@@ -2466,12 +2466,12 @@ func (r srRunner) remove(ctx context.Context, selector string) error {
 			root := agentqwen.ConsoleRootForStore(r.store)
 			account, ok, err = removeQwenStoredAccount(
 				func() error { return agentqwen.RemoveConsoleCredentialIn(root, accountID) },
-				func() (accounts.StoredCodexAccount, bool, error) { return r.store.RemoveStoredByName(accountID) },
+				func() (accounts.StoredCodexAccount, bool, error) { return r.store.RemoveStoredKey(accountID) },
 			)
 			return ok, err
 		}
 		var removeErr error
-		account, ok, removeErr = r.store.RemoveStoredByName(accountID)
+		account, ok, removeErr = r.store.RemoveStoredKey(accountID)
 		if removeErr != nil {
 			return false, removeErr
 		}

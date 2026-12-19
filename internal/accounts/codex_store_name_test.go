@@ -2,6 +2,7 @@ package accounts
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -79,39 +80,49 @@ func TestFindStoredByNameRefusesANameTwoRecordsShare(t *testing.T) {
 			t.Errorf("ambiguity %q does not name %s", err, key)
 		}
 	}
-	if _, ok, err := store.RemoveStoredByName("shared@example.com"); ok || err == nil {
-		t.Fatalf("an ambiguous name removed a record: ok=%v err=%v", ok, err)
-	}
-	if all, _ := store.ListStored(); len(all) != 6 {
-		t.Fatalf("an ambiguous name changed the store: %d records, want 6", len(all))
-	}
 }
 
-// RemoveStoredByName unlinks the record the whole name finds and nothing a
-// fragment reaches; RemoveStored's substring fallback, which the daemon's
-// unscoped DELETE still uses, would take worker@ for "worker".
-func TestRemoveStoredByNameRemovesOnlyTheNamedRecord(t *testing.T) {
+// RemoveStoredKey unlinks the record stored under exactly that key and
+// nothing a fragment reaches. A key that is gone by the time the lock is held
+// removes nothing; RemoveStored's substring fallback, which the daemon's
+// unscoped DELETE still uses, would take coworker@ for "worker@example.com"
+// then.
+func TestRemoveStoredKeyRemovesOnlyThatKey(t *testing.T) {
 	store := nameStoreFixture(t)
-	if _, ok, err := store.RemoveStoredByName("worker"); ok || err != nil {
-		t.Fatalf("a fragment removed a record: ok=%v err=%v", ok, err)
-	}
-	if _, ok, _ := store.FindStored("worker@example.com"); !ok {
-		t.Fatal("worker@example.com is gone after a fragment's removal")
-	}
-	removed, ok, err := store.RemoveStoredByName("Worker@example.com")
-	if err != nil || !ok || removed.Email != "worker@example.com" {
-		t.Fatalf("whole-name removal = %+v ok=%v err=%v", removed.Email, ok, err)
-	}
-	all, err := store.ListStored()
-	if err != nil {
+	if err := store.SaveStored(StoredCodexAccount{Email: "coworker@example.com", Provider: ProviderCodex,
+		Auth: CodexAuthFile{AuthMode: "apikey", OpenAIAPIKey: "sk-coworker"}}); err != nil {
 		t.Fatal(err)
 	}
-	for _, account := range all {
-		if account.Email == "worker@example.com" {
-			t.Fatal("the named record is still stored")
+	keys := func() []string {
+		all, err := store.ListStored()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var keys []string
+		for _, account := range all {
+			keys = append(keys, account.Email)
+		}
+		slices.Sort(keys)
+		return keys
+	}
+	before := keys()
+	for _, notAKey := range []string{"worker", "work", "", "owner@example.com"} {
+		if _, ok, err := store.RemoveStoredKey(notAKey); ok || err != nil {
+			t.Fatalf("RemoveStoredKey(%q) removed a record: ok=%v err=%v", notAKey, ok, err)
 		}
 	}
-	if len(all) != 5 {
-		t.Fatalf("%d records left, want 5: the removal took more than the named one", len(all))
+	if !slices.Equal(keys(), before) {
+		t.Fatalf("names that are not keys changed the store: %v", keys())
+	}
+	removed, ok, err := store.RemoveStoredKey("worker@example.com")
+	if err != nil || !ok || removed.Email != "worker@example.com" {
+		t.Fatalf("RemoveStoredKey(worker@example.com) = %q ok=%v err=%v", removed.Email, ok, err)
+	}
+	if _, ok, err := store.RemoveStoredKey("worker@example.com"); ok || err != nil {
+		t.Fatalf("a key already gone removed another record: ok=%v err=%v", ok, err)
+	}
+	want := slices.DeleteFunc(before, func(key string) bool { return key == "worker@example.com" })
+	if got := keys(); !slices.Equal(got, want) {
+		t.Fatalf("store holds %v, want %v", got, want)
 	}
 }
