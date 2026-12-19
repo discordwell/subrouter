@@ -646,10 +646,11 @@ func (r srRunner) run(ctx context.Context, args []string) error {
 		}
 		return r.switchAccount(ctx, selector, opts)
 	case "remove", "rm":
-		if len(args) != 2 {
-			return fmt.Errorf("usage: %s remove <account>", r.programOrSubrouter())
+		name, err := removeTarget(r.programOrSubrouter(), args)
+		if err != nil {
+			return err
 		}
-		return r.remove(ctx, args[1])
+		return r.remove(ctx, name)
 	case "status":
 		opts, err := r.parseStatusArgs(args[1:])
 		if err != nil {
@@ -974,10 +975,11 @@ func (r srRunner) runRemoteAccountCommand(ctx context.Context, server srServerCo
 	case "remove", "rm":
 		// PATCHES §136: the selected server's Codex account, by its whole
 		// name, through the one DELETE the account-import token may send.
-		if len(args) != 2 {
-			return fmt.Errorf("usage: %s remove <account>", r.programOrSubrouter())
+		name, err := removeTarget(r.programOrSubrouter(), args)
+		if err != nil {
+			return err
 		}
-		return r.deleteServerAccount(ctx, server, args[1], accounts.ProviderCodex)
+		return r.deleteServerAccount(ctx, server, name, accounts.ProviderCodex)
 	case "trace", "breadcrumbs", "why", "add-admin-key", "list-admin-keys", "admin-keys", "remove-admin-key", "attach-project":
 		return r.unsupportedRemoteCommand(command, server, "this command has no remote-safe implementation yet")
 	default:

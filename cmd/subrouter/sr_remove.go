@@ -141,6 +141,19 @@ func (r srRunner) sendServerAccountDelete(ctx context.Context, server srServerCo
 	return answer, nil
 }
 
+// removeTarget is the one account `remove` names (PATCHES §136): a single
+// positional that is neither blank nor a flag. Anything else is a usage error
+// before any store or server is read, so `remove --help` or `remove ""` never
+// reaches a server as a name, and a blank name never stands for every account.
+func removeTarget(program string, args []string) (string, error) {
+	if len(args) == 2 {
+		if name := strings.TrimSpace(args[1]); name != "" && !strings.HasPrefix(name, "-") {
+			return name, nil
+		}
+	}
+	return "", fmt.Errorf("usage: %s remove <account>", program)
+}
+
 // storedRemovalMiss is local `sr remove`'s answer when selector names no one
 // record (PATCHES §136): a name two records share says so and points at the
 // IDs; a fragment of a login email or label gets the accounts it is part of,
