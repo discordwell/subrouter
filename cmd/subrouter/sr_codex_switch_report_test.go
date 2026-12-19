@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"context"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/agents/opencode"
+	"github.com/discordwell/subrouter/internal/agents/pi"
 )
 
 // A switch says what it cost (PATCHES §136). Exporting a pool account to
@@ -277,4 +280,33 @@ func testCodexAuthExpiring(email, accountID string, in time.Duration) accounts.C
 
 func originPtr(origin accounts.CodexOAuthCredentialOrigin) *accounts.CodexOAuthCredentialOrigin {
 	return &origin
+}
+
+// `sr switch` exports a credential to ~/.codex, OpenCode and pi as an OpenAI
+// login. Another provider's API key would land there as OPENAI_API_KEY, so it
+// is refused as the picker refuses its row, before anything is written
+// (PATCHES §136). An OpenAI key still switches (TestSRSwitchAPIKeyWritesCodexAuthJSON).
+func TestCodexSwitchRefusesAnotherProvidersAPIKey(t *testing.T) {
+	for _, program := range []string{"sr", "subrouter"} {
+		t.Run(program, func(t *testing.T) {
+			store := newCodexSwitchMachine(t)
+			if _, _, err := store.AddProviderAPIKey(accounts.ProviderOpenRouter, "work", "sk-or-v1-test"); err != nil {
+				t.Fatal(err)
+			}
+			out, err := runCodexSwitch(store, program, "", "switch", "work")
+			want := "cannot switch to openrouter:work with " + program + "; openrouter credentials are selected by provider routing"
+			if err == nil || err.Error() != want {
+				t.Fatalf("%s switch work: %v\n%s\nwant: %s", program, err, out, want)
+			}
+			for _, path := range []string{
+				accounts.DefaultCodexAuthPath(),
+				opencode.DefaultAuthPath(),
+				pi.DefaultAuthPath(),
+			} {
+				if _, statErr := os.Stat(path); !os.IsNotExist(statErr) {
+					t.Errorf("the refused switch wrote %s (%v)", path, statErr)
+				}
+			}
+		})
+	}
 }

@@ -89,3 +89,14 @@ func (r srRunner) printImportServing(servedBefore map[string]bool, imported acco
 	fmt.Fprintf(r.out, "%s is your own Codex login (~/.codex), so the pool does not serve it. To give the pool its own login for it: %s codex add %s\n",
 		imported.LoginEmail(), r.programOrSubrouter(), imported.LoginEmail())
 }
+
+// codexSwitchRefusesProvider refuses to make another provider's API key the
+// active Codex credential: ~/.codex, OpenCode and pi would each take it as an
+// OpenAI key. The picker refuses such a row (ensureUsageRowSwitchable) and
+// `sr switch <key>` refuses it the same way (PATCHES §136).
+func codexSwitchRefusesProvider(program, name string, provider accounts.Provider) error {
+	if provider == "" || provider == accounts.ProviderCodex {
+		return nil
+	}
+	return fmt.Errorf("cannot switch to %s with %s; %s credentials are selected by provider routing", name, program, provider)
+}
