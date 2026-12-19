@@ -85,7 +85,7 @@ func TestCodexAccountPickerUsesSharedHealth(t *testing.T) {
 		t.Fatal("--account with a dead account must be refused")
 	}
 	var out bytes.Buffer
-	picker.display(&out, true)
+	picker.display(&out, "sr", true)
 	if !strings.Contains(out.String(), "Unusable, cannot be picked: 3") {
 		t.Fatalf("display:\n%s", out.String())
 	}

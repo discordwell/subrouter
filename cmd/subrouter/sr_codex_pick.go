@@ -170,7 +170,7 @@ func resolveCodexLaunchAccount(ctx context.Context, server srServerConfig, optio
 		return accountID, true, nil
 	}
 	fmt.Fprintln(out, "Choose one Codex account for this PINNED process. No account failover will occur.")
-	picker.display(out, true)
+	picker.display(out, r.programOrSubrouter(), true)
 	reader := bufio.NewReader(in)
 	for attempt := 0; ; attempt++ {
 		answer, err := promptLine(out, reader, picker.prompt(true))

@@ -111,8 +111,9 @@ func (r srRunner) fetchLocalStatusRows(ctx context.Context) ([]srUsageRow, local
 //
 //   - It shows a Claude row's address beside the profile (the status's Email).
 //     Here the profile alone, as fetchUsageRows shows it.
-//   - Its repair hint says "on that server" (serverClaudeProfile). These
-//     profiles are on this machine.
+//   - Its repair hint says "on that server" (serverClaudeProfile for a
+//     Claude row, fromServer for a Codex one). These accounts are on this
+//     machine.
 //   - It marks Claude rows cooked or temporarily cooked from their windows,
 //     the Codex vocabulary for "cannot switch"; fetchUsageRows never does for
 //     Claude, whose profiles are not switched this way.
@@ -149,6 +150,7 @@ func localRowsFromDaemonUsage(statuses []remoteServerUsageStatus, codexActive, c
 	rows := usageRowsFromServerUsageStatuses(prepared)
 	for i := range rows {
 		row := &rows[i]
+		row.fromServer = false
 		switch {
 		case row.provider == accounts.ProviderClaude:
 			row.claudeProfile, row.serverClaudeProfile = row.email, ""

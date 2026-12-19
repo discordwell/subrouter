@@ -1122,7 +1122,7 @@ func (r srRunner) cloudStatus(ctx context.Context) error {
 			return nil
 		}
 		fmt.Fprintln(r.out)
-		displayUsageRowsPerGroup(r.out, rows)
+		displayUsageRowsPerGroup(r.out, r.programOrSubrouter(), rows)
 		return nil
 	}
 	items, err := client.ListAccounts(ctx)

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -292,5 +293,59 @@ func TestSRStatusFromTheDaemonStillNamesTheRecordTheDaemonRefuses(t *testing.T) 
 	}
 	if !strings.Contains(text, "  carol@example.com does not serve the pool: it was stored before isolated logins.") {
 		t.Errorf("the line does not name carol by her label:\n%s", text)
+	}
+}
+
+// The error footnote of a Codex row names a command that repairs that row
+// (PATCHES §136). It said `re-add with: sr add` for every one, a bare add
+// that prompts for a provider and names no account.
+func TestCodexErrorFootnoteNamesTheAddThatRepairsTheRow(t *testing.T) {
+	t.Setenv("COLUMNS", "200")
+	unlockRemoteGateForTest(t)
+	expired := errors.New("usage fetch failed: 401 Unauthorized")
+	server := usageRowsFromServerUsageStatuses([]remoteServerUsageStatus{{
+		ID: "codex-owner-1a2b", Email: "codex-owner-1a2b", Label: "dana@example.com",
+		Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Error: expired.Error(),
+	}})
+	var out bytes.Buffer
+	displayUsageRows(&out, "cx", append([]srUsageRow{
+		{email: "erin@example.com", displayAccount: "erin@example.com", provider: accounts.ProviderCodex, authMode: accounts.AuthModeOAuth, err: expired},
+		{email: "codex-owner-9f8e", provider: accounts.ProviderCodex, authMode: accounts.AuthModeOAuth, err: expired},
+		{email: "apikey:work", provider: accounts.ProviderCodex, authMode: accounts.AuthModeAPIKey, err: expired},
+		{email: "openrouter:team", provider: "openrouter", authMode: accounts.AuthModeAPIKey, err: expired},
+	}, server...), false)
+	text := out.String()
+	for _, want := range []string{
+		"erin@example.com [codex]: usage fetch failed: 401 Unauthorized (re-add with: cx codex add erin@example.com)",
+		"codex-owner-9f8e [codex]: usage fetch failed: 401 Unauthorized (re-add with: cx codex add)",
+		"work (api key) [codex]: usage fetch failed: 401 Unauthorized (re-add with: cx add-key)",
+		"(re-add with: cx add-key --provider openrouter)",
+		"dana@example.com [codex]: usage fetch failed: 401 Unauthorized (re-add on that server with: cx codex add dana@example.com)",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("footnotes are missing %q:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "re-add with: sr add)") || strings.Contains(text, "cx add)") {
+		t.Errorf("a footnote still names the bare add:\n%s", text)
+	}
+}
+
+// A machine without remote.key names no server (PATCHES §17), not even in a
+// footnote's repair.
+func TestCodexErrorFootnoteNamesNoServerOnAKeylessMachine(t *testing.T) {
+	t.Setenv("COLUMNS", "200")
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("SUBROUTER_STATE_DIR", t.TempDir())
+	resetRemoteGateCache()
+	t.Cleanup(resetRemoteGateCache)
+	rows := usageRowsFromServerUsageStatuses([]remoteServerUsageStatus{{
+		ID: "codex-owner-1a2b", Email: "codex-owner-1a2b", Label: "dana@example.com",
+		Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Error: "usage fetch failed: 401 Unauthorized",
+	}})
+	var out bytes.Buffer
+	displayUsageRows(&out, "sr", rows, false)
+	if text := out.String(); strings.Contains(text, "server") || !strings.Contains(text, "(re-add with: sr codex add dana@example.com)") {
+		t.Fatalf("keyless footnote:\n%s", text)
 	}
 }

@@ -63,7 +63,7 @@ func TestClaudeAccountPickerOrdersByHealthAndDefaultsToHealthiest(t *testing.T) 
 	}
 
 	var out bytes.Buffer
-	picker.display(&out, false)
+	picker.display(&out, "sr", false)
 	text := out.String()
 	for _, want := range []string{
 		"Recommended: 1) healthy-high",
@@ -116,7 +116,7 @@ func TestClaudeAccountPickerWithoutUsageKeepsLegacyBehavior(t *testing.T) {
 		t.Fatalf("pooled Enter without a recommendation is automatic, got %q %v %v", id, chosen, err)
 	}
 	var out bytes.Buffer
-	picker.display(&out, true)
+	picker.display(&out, "sr", true)
 	if !strings.Contains(out.String(), "1) default (profile name)") {
 		t.Fatalf("display = %s", out.String())
 	}
@@ -158,7 +158,7 @@ func TestClaudeAccountPickerResumeAffinity(t *testing.T) {
 		t.Fatalf("Enter = %q, want the account that last ran the session", id)
 	}
 	var out bytes.Buffer
-	picker.display(&out, true)
+	picker.display(&out, "sr", true)
 	for _, want := range []string{"Recommended: 2) healthy-low", "last ran this session, 3m ago", "prompt cache likely warm"} {
 		if !strings.Contains(out.String(), want) {
 			t.Fatalf("display missing %q:\n%s", want, out.String())

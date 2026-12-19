@@ -217,7 +217,7 @@ func newAccountPicker(provider accounts.Provider, eligible []remoteServerAccount
 	return picker
 }
 
-func (p claudeAccountPicker) display(out io.Writer, pinned bool) {
+func (p claudeAccountPicker) display(out io.Writer, program string, pinned bool) {
 	if !pinned {
 		fmt.Fprintln(out, "  0) Automatic current recommendation (the server picks and fails over)")
 	}
@@ -234,7 +234,7 @@ func (p claudeAccountPicker) display(out io.Writer, pinned bool) {
 	for i, entry := range p.entries {
 		rows[i] = entry.row
 	}
-	displayUsageRows(out, rows, true)
+	displayUsageRows(out, program, rows, true)
 	// The table already prints each error with its fix; name the rows that
 	// the picker will refuse.
 	var broken []string

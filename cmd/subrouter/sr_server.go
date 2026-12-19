@@ -1328,7 +1328,7 @@ func (r srRunner) serverStatusFor(ctx context.Context, server srServerConfig) er
 		if len(rows) == 0 {
 			fmt.Fprintln(r.out, r.noAccountsConfigured())
 		} else {
-			displayUsageRowsPerGroup(r.out, rows)
+			displayUsageRowsPerGroup(r.out, r.programOrSubrouter(), rows)
 		}
 		printAccountCountSummary(r.out, rows)
 		printKimiCLIOnlyStatusHint(r.out, rows)
@@ -1521,10 +1521,10 @@ func (r srRunner) pickRemoteAccount(ctx context.Context, server srServerConfig) 
 	}
 	target := recommendedUsableUsageRow(rows)
 	if target == nil {
-		displayUsageRows(r.out, rows, false)
+		displayUsageRows(r.out, r.programOrSubrouter(), rows, false)
 		return fmt.Errorf("no recommended server account has quota for a new session")
 	}
-	displayUsageRows(r.out, []srUsageRow{*target}, false)
+	displayUsageRows(r.out, r.programOrSubrouter(), []srUsageRow{*target}, false)
 	fmt.Fprintf(r.out, "Server %s recommended for new sessions: %s\n", server.Name, displayUsageAccountName(*target))
 	return nil
 }
@@ -1548,7 +1548,7 @@ func (r srRunner) statusOneRemote(ctx context.Context, server srServerConfig, se
 			return fmt.Errorf("no server account found for %s", selector)
 		}
 		fmt.Fprintln(r.out, r.serverHeadingVia(server, via))
-		displayUsageRows(r.out, matches, false)
+		displayUsageRows(r.out, r.programOrSubrouter(), matches, false)
 		return nil
 	}
 	remoteAccounts, via, err := r.fetchServerAccountsVia(ctx, server, true)
@@ -1947,6 +1947,7 @@ func usageRowsFromServerUsageStatuses(statuses []remoteServerUsageStatus) []srUs
 			keyFingerprint:        status.KeyFingerprint,
 			assignedSessions:      status.AssignedSessions,
 			sessionsKnown:         status.SessionsKnown,
+			fromServer:            true,
 		}
 		if status.ProviderModels != nil {
 			row.providerModels = *status.ProviderModels

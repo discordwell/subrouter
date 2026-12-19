@@ -134,7 +134,7 @@ func TestClaudeTablesPutTheResetColumnBetweenFableAndExtraUsage(t *testing.T) {
 		})
 	}
 	var out bytes.Buffer
-	displayUsageRows(&out, local, false)
+	displayUsageRows(&out, "sr", local, false)
 	assertResetColumnBetweenFableAndExtra(t, "local", out.String())
 
 	body, err := json.Marshal(statuses)
@@ -146,7 +146,7 @@ func TestClaudeTablesPutTheResetColumnBetweenFableAndExtraUsage(t *testing.T) {
 		t.Fatal(err)
 	}
 	out.Reset()
-	displayUsageRows(&out, usageRowsFromServerUsageStatuses(decoded), false)
+	displayUsageRows(&out, "sr", usageRowsFromServerUsageStatuses(decoded), false)
 	assertResetColumnBetweenFableAndExtra(t, "server", out.String())
 
 	section := peerAccountSection(proxy.PeerUsageView{
@@ -157,7 +157,7 @@ func TestClaudeTablesPutTheResetColumnBetweenFableAndExtraUsage(t *testing.T) {
 		t.Fatal(section.err)
 	}
 	out.Reset()
-	displayUsageRows(&out, section.rows, false)
+	displayUsageRows(&out, "sr", section.rows, false)
 	assertResetColumnBetweenFableAndExtra(t, "peer", out.String())
 }
 
