@@ -2285,7 +2285,8 @@ func (r srRunner) switchAccount(ctx context.Context, selector string, opts srSwi
 		return fmt.Errorf("no account found matching %q", selector)
 	}
 	err = proxy.WithAccountDiskMutationPublication(ctx, r.store.StoreDir(), func(publish func() error) error {
-		return r.store.SyncActiveToStoreBeforeSave(publish)
+		_, _, syncErr := r.store.SyncActiveToStoreBeforeSave(publish)
+		return syncErr
 	})
 	if err != nil {
 		return err
@@ -2322,7 +2323,7 @@ func (r srRunner) switchAccount(ctx context.Context, selector string, opts srSwi
 	var activated accounts.StoredCodexAccount
 	err = proxy.PublishAccountDiskMutation(ctx, r.store.StoreDir(), func() (bool, error) {
 		var switchErr error
-		activated, switchErr = r.store.SwitchActiveStored(account.Email)
+		activated, _, switchErr = r.store.SwitchActiveStored(account.Email)
 		return switchErr == nil, switchErr
 	})
 	if err != nil {

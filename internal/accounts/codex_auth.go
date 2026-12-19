@@ -99,54 +99,59 @@ func (s CodexStore) DetectActiveAccount() (string, error) {
 }
 
 func (s CodexStore) SyncActiveToStore() error {
-	return s.SyncActiveToStoreBeforeSave(nil)
+	_, _, err := s.SyncActiveToStoreBeforeSave(nil)
+	return err
 }
 
 // SyncActiveToStoreBeforeSave performs its final freshness check while holding
 // the stored-account lock, then calls beforeSave immediately before the first
 // durable credential mutation. A nil hook preserves the legacy call shape.
-func (s CodexStore) SyncActiveToStoreBeforeSave(beforeSave func() error) error {
+//
+// It returns the stored record it re-stamped with ~/.codex's credential as an
+// interactive import, and false when it saved nothing, so a switch can say
+// which record left serving (PATCHES §136).
+func (s CodexStore) SyncActiveToStoreBeforeSave(beforeSave func() error) (restamped StoredCodexAccount, saved bool, err error) {
 	auth, ok, err := ReadActiveCodexAuth()
 	if err != nil || !ok {
-		return err
+		return StoredCodexAccount{}, false, err
 	}
 	if auth.Tokens == nil || auth.Tokens.IDToken == "" {
-		return nil
+		return StoredCodexAccount{}, false, nil
 	}
 	account, found, err := s.ResolveCodexOAuthAccount(auth)
 	if err != nil || !found {
-		return err
+		return StoredCodexAccount{}, false, err
 	}
 	lock, err := s.lockStoredAccount(account.Email)
 	if err != nil {
-		return err
+		return StoredCodexAccount{}, false, err
 	}
 	defer lock.Close()
 	account, found, err = s.findStoredExact(account.Email)
 	if err != nil || !found {
-		return err
+		return StoredCodexAccount{}, false, err
 	}
 	if !SameCodexOAuthIdentity(account.Auth, auth) {
-		return fmt.Errorf("stored Codex workspace changed before active auth sync")
+		return StoredCodexAccount{}, false, fmt.Errorf("stored Codex workspace changed before active auth sync")
 	}
 	if accountAuthNewerThanIncoming(account.Auth, auth) {
 		logCodexAuthStoreSkipped("codex oauth active auth sync skipped", s, account, "stored_auth_newer")
-		return nil
+		return StoredCodexAccount{}, false, nil
 	}
 	previous := account
 	account.Auth = auth
 	account.OAuthCredentialOrigin = CodexOAuthOriginInteractiveImport
 	if beforeSave != nil {
 		if err := beforeSave(); err != nil {
-			return err
+			return StoredCodexAccount{}, false, err
 		}
 	}
 	appendCodexAuthBreadcrumb(context.Background(), s, &account, "active_auth_synced", "active_auth", false, &previous, &account, nil, nil)
 	if err := s.saveStoredUnlocked(account); err != nil {
-		return err
+		return StoredCodexAccount{}, false, err
 	}
 	logCodexAuthStoreUpdated("codex oauth active auth synced", s, previous, account, "active_auth")
-	return nil
+	return account, true, nil
 }
 
 func (s CodexStore) ImportActive() (StoredCodexAccount, bool, error) {

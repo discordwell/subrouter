@@ -196,7 +196,7 @@ func TestSwitchRefusesForeignHostClaim(t *testing.T) {
 
 	t.Setenv(HostIDEnv, "host-b")
 	var foreign *CodexForeignHostClaimError
-	if _, err := store.SwitchActiveStored("copied@example.com"); !errors.As(err, &foreign) {
+	if _, _, err := store.SwitchActiveStored("copied@example.com"); !errors.As(err, &foreign) {
 		t.Fatalf("switch = %v; want CodexForeignHostClaimError", err)
 	}
 	if _, ok, err := ReadActiveCodexAuth(); err != nil || ok {
@@ -204,7 +204,7 @@ func TestSwitchRefusesForeignHostClaim(t *testing.T) {
 	}
 
 	t.Setenv(HostIDEnv, "host-a")
-	if _, err := store.SwitchActiveStored("copied@example.com"); err != nil {
+	if _, _, err := store.SwitchActiveStored("copied@example.com"); err != nil {
 		t.Fatalf("owner switch: %v", err)
 	}
 }

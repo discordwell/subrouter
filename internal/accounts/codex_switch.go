@@ -28,7 +28,7 @@ func DefaultCodexAuthPath() string {
 }
 
 func (s CodexStore) SwitchActive(accountID string) error {
-	_, err := s.SwitchActiveStored(accountID)
+	_, _, err := s.SwitchActiveStored(accountID)
 	return err
 }
 
@@ -36,38 +36,43 @@ func (s CodexStore) SwitchActive(accountID string) error {
 // the exact stored account that was activated. Callers that mirror the active
 // credential to compatible clients must use this returned snapshot rather than
 // one read before SwitchActiveStored acquired the account lock.
-func (s CodexStore) SwitchActiveStored(accountID string) (StoredCodexAccount, error) {
+//
+// demoted reports that exporting the record changed its provenance from one a
+// serving daemon accepts (an isolated login or a server attestation) to the
+// interactive import it refuses, so the caller can say what the switch cost
+// (PATCHES §136).
+func (s CodexStore) SwitchActiveStored(accountID string) (activated StoredCodexAccount, demoted bool, err error) {
 	stored, ok, err := s.FindStored(accountID)
 	if err != nil {
-		return StoredCodexAccount{}, err
+		return StoredCodexAccount{}, false, err
 	}
 	if !ok {
-		return StoredCodexAccount{}, fmt.Errorf("account %q not found", accountID)
+		return StoredCodexAccount{}, false, fmt.Errorf("account %q not found", accountID)
 	}
 	lock, err := s.lockStoredAccount(stored.Email)
 	if err != nil {
-		return StoredCodexAccount{}, err
+		return StoredCodexAccount{}, false, err
 	}
 	defer lock.Close()
 	stored, ok, err = s.findStoredExact(stored.Email)
 	if err != nil {
-		return StoredCodexAccount{}, err
+		return StoredCodexAccount{}, false, err
 	}
 	if !ok {
-		return StoredCodexAccount{}, fmt.Errorf("account %q not found", accountID)
+		return StoredCodexAccount{}, false, fmt.Errorf("account %q not found", accountID)
 	}
 	_, usable := stored.toAccount(stored.SourcePath(s))
 	if !usable {
-		return StoredCodexAccount{}, fmt.Errorf("account %q is not usable", accountID)
+		return StoredCodexAccount{}, false, fmt.Errorf("account %q is not usable", accountID)
 	}
 	// The active Codex login and the tools synced from it redeem the refresh
 	// token themselves, so exporting another host's chain would burn it (#129).
 	if err := checkCodexHostClaim(stored); err != nil {
-		return StoredCodexAccount{}, err
+		return StoredCodexAccount{}, false, err
 	}
 	rawAuth, err := readRawAuth(stored.SourcePath(s))
 	if err != nil {
-		return StoredCodexAccount{}, err
+		return StoredCodexAccount{}, false, err
 	}
 
 	previous := stored
@@ -82,18 +87,18 @@ func (s CodexStore) SwitchActiveStored(accountID string) (StoredCodexAccount, er
 			&previous, &stored, nil, nil,
 		)
 		if err := s.saveStoredUnlocked(stored); err != nil {
-			return StoredCodexAccount{}, err
+			return StoredCodexAccount{}, false, err
 		}
 	}
 	if err := writeCodexActiveAuthLocked(DefaultCodexAuthPath(), rawAuth); err != nil {
 		if downgraded {
 			if rollbackErr := s.saveStoredUnlocked(previous); rollbackErr != nil {
-				return StoredCodexAccount{}, errors.Join(err, fmt.Errorf("restore isolated credential provenance: %w", rollbackErr))
+				return StoredCodexAccount{}, false, errors.Join(err, fmt.Errorf("restore isolated credential provenance: %w", rollbackErr))
 			}
 		}
-		return StoredCodexAccount{}, err
+		return StoredCodexAccount{}, false, err
 	}
-	return stored, nil
+	return stored, downgraded, nil
 }
 
 func (s CodexStore) rawAuthFor(accountID string) (Account, json.RawMessage, error) {
