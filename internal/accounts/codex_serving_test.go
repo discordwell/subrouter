@@ -51,7 +51,13 @@ func writeServingGatePersonalLogin(t *testing.T, personal servingGatePersonalLog
 // the fresh-token shortcut) exactly as the rule below says. The rule is the
 // gate's as it stood before CodexServingCheck existed; this table was written
 // against that code and pins it through the move (PATCHES §136).
+//
+// Every case reaches the gate. A store that writes ~/.codex (the account
+// manager's) keeps a fresh access token before it takes the lock the gate
+// sits behind, so its records carry an expired one, and a record it serves
+// gets as far as the refresh itself (errReachedRefresh).
 func TestServingGateRefusesByOriginAndSharedChainForEveryStoreFlag(t *testing.T) {
+	errReachedRefresh := errors.New("reached the refresh")
 	origins := []CodexOAuthCredentialOrigin{
 		"", // legacy: stored before provenance existed
 		CodexOAuthOriginInteractiveImport,
@@ -86,7 +92,11 @@ func TestServingGateRefusesByOriginAndSharedChainForEveryStoreFlag(t *testing.T)
 						DisableActiveAuthSync: flags.disableActiveSync,
 						RequireIsolatedOAuth:  flags.requireIsolatedOAuth,
 					}
-					record := storedOAuthAccount("alice@example.com", "pool", time.Now().Add(time.Hour))
+					expiry := time.Now().Add(time.Hour)
+					if !flags.disableActiveSync {
+						expiry = time.Now().Add(-time.Hour)
+					}
+					record := storedOAuthAccount("alice@example.com", "pool", expiry)
 					record.OAuthCredentialOrigin = origin
 					if err := store.SaveStored(record); err != nil {
 						t.Fatal(err)
@@ -105,17 +115,22 @@ func TestServingGateRefusesByOriginAndSharedChainForEveryStoreFlag(t *testing.T)
 						wantRefused = shared
 					}
 
-					_, refreshed, err := store.RefreshStoredIfExpired(context.Background(), nil, record)
+					_, refreshed, err := store.RefreshStoredIfExpiredBeforeRefresh(context.Background(), nil, record,
+						func() error { return errReachedRefresh })
 					var unisolated *CodexUnisolatedCredentialError
 					gotRefused := errors.As(err, &unisolated)
-					if err != nil && !gotRefused {
-						t.Fatalf("refresh error = %v, want nil or CodexUnisolatedCredentialError", err)
+					served := err == nil
+					if !flags.disableActiveSync {
+						served = errors.Is(err, errReachedRefresh)
+					}
+					if !gotRefused && !served {
+						t.Fatalf("refresh error = %v, want CodexUnisolatedCredentialError or a served record", err)
 					}
 					if gotRefused != wantRefused {
 						t.Fatalf("refused = %v (err %v), want %v", gotRefused, err, wantRefused)
 					}
 					if refreshed {
-						t.Fatal("a fresh record was refreshed")
+						t.Fatal("a record was refreshed")
 					}
 				})
 			}
