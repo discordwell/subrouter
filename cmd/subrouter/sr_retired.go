@@ -274,9 +274,13 @@ func (r srRunner) retiredScopedRemove(program, verb string, args []string) error
 			prefix = "SUBROUTER_CODEX_SERVER=local "
 		}
 		return retiredError(program, typed, prefix+program+" remove "+name)
+	case codexProviderWords[provider] && scope == "remote":
+		// `sr remove <account>` removes a Codex account from the selected
+		// server (PATCHES §136).
+		return fmt.Errorf("`%s %s` is retired; use `%s remove %s` with the server selected (`%s remote use <server>`)",
+			program, typed, program, name, program)
 	case codexProviderWords[provider]:
-		return fmt.Errorf("`%s %s` is retired and upstream has no remote Codex removal; "+
-			"`%s claude remove <name> --server <server>` removes an account from a server", program, typed, program)
+		return retiredError(program, typed, "SUBROUTER_CODEX_SERVER="+server+" "+program+" remove "+name)
 	default:
 		return retiredError(program, typed, fmt.Sprintf("%s claude remove %s --server %s",
 			program, name, orPlaceholder(server, "<server>")))

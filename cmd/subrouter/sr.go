@@ -971,7 +971,14 @@ func (r srRunner) runRemoteAccountCommand(ctx context.Context, server srServerCo
 		return r.unsupportedRemoteCommand(command, server, "remote servers select accounts per session; use SUBROUTER_CODEX_ACCOUNT_ID for a one-off forced account")
 	case "import":
 		return r.unsupportedRemoteCommand(command, server, "copying a local refresh-token chain to a server is unsafe; use "+r.programOrSubrouter()+" codex add <email> or "+r.programOrSubrouter()+" server sync "+server.Name)
-	case "remove", "rm", "trace", "breadcrumbs", "why", "add-admin-key", "list-admin-keys", "admin-keys", "remove-admin-key", "attach-project":
+	case "remove", "rm":
+		// PATCHES §136: the selected server's Codex account, by its whole
+		// name, through the one DELETE the account-import token may send.
+		if len(args) != 2 {
+			return fmt.Errorf("usage: %s remove <account>", r.programOrSubrouter())
+		}
+		return r.deleteServerAccount(ctx, server, args[1], accounts.ProviderCodex)
+	case "trace", "breadcrumbs", "why", "add-admin-key", "list-admin-keys", "admin-keys", "remove-admin-key", "attach-project":
 		return r.unsupportedRemoteCommand(command, server, "this command has no remote-safe implementation yet")
 	default:
 		if strings.Contains(command, "@") {
