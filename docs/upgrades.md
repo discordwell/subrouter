@@ -358,6 +358,14 @@ ambiguous, or equal roots fail before live mutation. `--preflight-callback
 PATH` adds a deployment-specific executable after the mandatory isolation
 comparison; it cannot replace or bypass the credential gate.
 
+Since `ops/PATCHES.md` §136 the JSON also names the accounts it counts, in
+`accounts_to_migrate`: one `{"id", "label", "reason"}` entry per account, with
+the stored key, the login email, and the reason word `sr status --json` gives
+as `not_serving_reason`. The list is left out when it is empty.
+`accounts_requiring_migration`, `remediation`, `schema_version` and the
+preflight's result are unchanged, so a script that reads the count reads it as
+before.
+
 `SUBROUTER_STATE_DIR` selects the candidate state root and is written into the
 prepared LaunchAgent explicitly; launchd does not inherit the activating
 shell's environment. During migration from a binary that predates credential

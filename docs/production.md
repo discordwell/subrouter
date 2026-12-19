@@ -50,7 +50,7 @@ On startup the server stamps that name onto every Codex OAuth account. From then
 
 - Export the same value in shells that run `sr` against this host's account store, or those commands are refused too.
 - Keep the name stable. Renaming the host or removing the variable locks every claimed account until the old name is restored or each account is signed in again.
-- To move an account, stop serving it on the old host and add it again on the new one with `sr add codex`, `sr server sync --email <email>` or `sr server login`. A fresh login starts a new chain, and the claim moves with it.
+- To move an account, stop serving it on the old host and add it again on the new one with `sr codex add <email>`, `sr server sync --email <email>` or `sr server login`. A fresh login starts a new chain, and the claim moves with it.
 
 Nothing is stamped while `SUBROUTER_HOST_ID` is unset, so hosts that never set it are unaffected.
 
