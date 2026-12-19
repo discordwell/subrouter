@@ -45,34 +45,8 @@ func (s CodexStore) AttestStoredLegacyOAuth(ctx context.Context, client *http.Cl
 	if !found {
 		return StoredCodexAccount{}, fmt.Errorf("account %q was not found", identifier)
 	}
-	if account.IsAPIKey() || account.ProviderOrDefault() != ProviderCodex || account.Auth.Tokens == nil {
-		return account, fmt.Errorf("account %q is not a Codex OAuth account", identifier)
-	}
-	if account.OAuthCredentialOrigin == CodexOAuthOriginIsolatedServerLogin ||
-		account.OAuthCredentialOrigin == CodexOAuthOriginServerAttested {
-		// A trusted record whose chain ~/.codex holds is still one the daemon
-		// refuses, so it is that, not already isolated (PATCHES §136). The
-		// serving predicate answers, so a broken ~/.codex shares no chain here,
-		// as at the gate.
-		if ReadCodexServingCheck().Refusal(account) == CodexRefusalSharesPersonalLogin {
-			return account, ErrCodexCredentialSharesActiveAuth
-		}
-		return account, ErrCodexCredentialAlreadyIsolated
-	}
-	if err := checkCodexHostClaim(account); err != nil {
+	if err := CheckAttestLegacy(account); err != nil {
 		return account, err
-	}
-	shared, err := storedCodexRefreshTokenSharesActive(account.Auth.Tokens.RefreshToken)
-	if err != nil {
-		// Fail closed: without a readable interactive file the chain cannot be
-		// proven private, and rotating it would log a real user out.
-		return account, fmt.Errorf("read interactive Codex auth before attesting %q: %w", identifier, err)
-	}
-	if shared {
-		return account, ErrCodexCredentialSharesActiveAuth
-	}
-	if strings.TrimSpace(account.Auth.Tokens.RefreshToken) == "" {
-		return account, fmt.Errorf("account %q has no refresh token", identifier)
 	}
 
 	previous := account
@@ -102,6 +76,45 @@ func (s CodexStore) AttestStoredLegacyOAuth(ctx context.Context, client *http.Cl
 		return account, err
 	}
 	return account, nil
+}
+
+// CheckAttestLegacy is what AttestStoredLegacyOAuth answers for account
+// before it refreshes anything: ErrCodexCredentialAlreadyIsolated or
+// ErrCodexCredentialSharesActiveAuth for a record it skips, another error
+// for one it cannot attest, nil for one it would refresh. attest-legacy's
+// dry run asks it, so the dry run and the run sort a record alike (PATCHES
+// §136). It reads ~/.codex/auth.json and nothing else.
+func CheckAttestLegacy(account StoredCodexAccount) error {
+	if account.IsAPIKey() || account.ProviderOrDefault() != ProviderCodex || account.Auth.Tokens == nil {
+		return fmt.Errorf("account %q is not a Codex OAuth account", account.Email)
+	}
+	if account.OAuthCredentialOrigin == CodexOAuthOriginIsolatedServerLogin ||
+		account.OAuthCredentialOrigin == CodexOAuthOriginServerAttested {
+		// A trusted record whose chain ~/.codex holds is still one the daemon
+		// refuses, so it is that, not already isolated (PATCHES §136). The
+		// serving predicate answers, so a broken ~/.codex shares no chain here,
+		// as at the gate.
+		if ReadCodexServingCheck().Refusal(account) == CodexRefusalSharesPersonalLogin {
+			return ErrCodexCredentialSharesActiveAuth
+		}
+		return ErrCodexCredentialAlreadyIsolated
+	}
+	if err := checkCodexHostClaim(account); err != nil {
+		return err
+	}
+	shared, err := storedCodexRefreshTokenSharesActive(account.Auth.Tokens.RefreshToken)
+	if err != nil {
+		// Fail closed: without a readable interactive file the chain cannot be
+		// proven private, and rotating it would log a real user out.
+		return fmt.Errorf("read interactive Codex auth before attesting %q: %w", account.Email, err)
+	}
+	if shared {
+		return ErrCodexCredentialSharesActiveAuth
+	}
+	if strings.TrimSpace(account.Auth.Tokens.RefreshToken) == "" {
+		return fmt.Errorf("account %q has no refresh token", account.Email)
+	}
+	return nil
 }
 
 func storedCodexRefreshTokenSharesActive(refreshToken string) (bool, error) {
