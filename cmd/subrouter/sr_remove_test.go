@@ -1,8 +1,10 @@
 package main
 
-// PATCHES §136: removal from a server names its provider. `sr claude remove
-// <name> --server <s>` removes the server's Claude account and no Codex one,
-// and says what the server says it removed. Every test drives runForProgram
+// PATCHES §136: a removal knows its provider and takes a whole name. `sr
+// claude remove <name> --server <s>` removes the server's Claude account and no
+// Codex one; with a server selected, `sr remove <account>` removes that
+// server's Codex account; either says what the server says it removed. Local
+// `sr remove` never removes by a fragment. Every test drives runForProgram,
 // against grammar boxes whose DELETE searches as the real route does.
 
 import (
@@ -249,5 +251,73 @@ func TestRemoveOnAKeylessMachineStaysLocal(t *testing.T) {
 	}
 	if strings.Contains(strings.ToLower(out), "server") {
 		t.Fatalf("a keyless remove named a server:\n%s", out)
+	}
+}
+
+// Local `sr remove` takes a whole name too: a stored key, an API key's label,
+// a login email or the name `sr list` prints, in any case. A fragment used to
+// delete the one record whose email contained it, without asking; now it
+// names the account it is part of and removes nothing (the reset precedent,
+// PATCHES §46.7).
+func TestRemoveTakesOnlyAWholeName(t *testing.T) {
+	m := newGrammarMachine(t, false)
+	plantLocalCodex(t, "worker@example.com", "worker@example.com")
+	plantLocalCodex(t, "alice@example.com", "alice@example.com")
+	plantLocalCodex(t, "malia@example.com", "malia@example.com")
+	plantLocalCodex(t, "codex-owner-3333", "owner@example.com")
+	plantLocalCodex(t, "codex-owner-aaaa", "shared@example.com")
+	plantLocalCodex(t, "codex-owner-bbbb", "shared@example.com")
+	if _, _, err := accounts.DefaultCodexStore().AddAPIKeyForProvider("work", "sk-test-work", accounts.ProviderCodex); err != nil {
+		t.Fatal(err)
+	}
+	all := []string{"alice@example.com", "apikey:work", "codex-owner-3333", "codex-owner-aaaa", "codex-owner-bbbb", "malia@example.com", "worker@example.com"}
+
+	for _, tc := range []struct{ name, want string }{
+		{"wor", `no account is named "wor"; did you mean work or worker@example.com? nothing was removed`},
+		{"worker", "did you mean worker@example.com? nothing was removed"},
+		{"Owner", "did you mean owner@example.com? nothing was removed"},
+		{"ali", "did you mean alice@example.com or malia@example.com? nothing was removed"},
+		{"shared", "did you mean codex-owner-aaaa or codex-owner-bbbb? nothing was removed"},
+		{"zzz", `no account found matching "zzz"`},
+	} {
+		out, err := m.run("sr", "remove", tc.name)
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("sr remove %s: %v\n%s; want %q", tc.name, err, out, tc.want)
+		}
+		if keys := localCodexKeys(t); !slices.Equal(keys, all) {
+			t.Fatalf("sr remove %s removed something: %v", tc.name, keys)
+		}
+	}
+
+	// A login email two workspaces share names neither.
+	if out, err := m.run("sr", "remove", "shared@example.com"); err == nil ||
+		!strings.Contains(err.Error(), "codex-owner-aaaa") || !strings.Contains(err.Error(), "codex-owner-bbbb") ||
+		!strings.Contains(err.Error(), "sr list --ids") || !strings.Contains(err.Error(), "nothing was removed") {
+		t.Fatalf("an ambiguous name: %v\n%s", err, out)
+	}
+	if _, err := m.run("sr", "remove", "worker@example.com", "alice@example.com"); err == nil ||
+		!strings.Contains(err.Error(), "usage: subrouter remove <account>") {
+		t.Fatalf("an extra positional: %v", err)
+	}
+	if keys := localCodexKeys(t); !slices.Equal(keys, all) {
+		t.Fatalf("a refused removal removed something: %v", keys)
+	}
+
+	for _, tc := range []struct{ name, gone string }{
+		{"WORKER@example.com", "worker@example.com"},
+		{"work", "apikey:work"},
+		{"owner@example.com", "codex-owner-3333"},
+		{"codex-owner-aaaa", "codex-owner-aaaa"},
+	} {
+		out, err := m.run("sr", "rm", tc.name)
+		if err != nil || !strings.Contains(out, "Removed account: ") {
+			t.Fatalf("sr rm %s: %v\n%s", tc.name, err, out)
+		}
+		if slices.Contains(localCodexKeys(t), tc.gone) {
+			t.Fatalf("sr rm %s left %s", tc.name, tc.gone)
+		}
+	}
+	if keys := localCodexKeys(t); !slices.Equal(keys, []string{"alice@example.com", "codex-owner-bbbb", "malia@example.com"}) {
+		t.Fatalf("whole-name removals took more than they named: %v", keys)
 	}
 }
