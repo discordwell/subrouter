@@ -96,6 +96,40 @@ func TestGrammarCodexLauncherGuardSkipsTheLaunchersOptions(t *testing.T) {
 		t.Fatalf("the real Codex CLI ran: %v", runs)
 	}
 
+	// An account command after the launcher's options is never a prompt
+	// either: the line names the command without them, and the way to send
+	// the word to Codex. `sr codex -m o3 Reset <email>` launched Codex.
+	for _, tc := range []struct {
+		program string
+		args    []string
+		want    string
+	}{
+		{"sr", []string{"codex", "-m", "o3", "list"}, "`sr codex -m o3 list` puts Codex options before the account command list; " +
+			"run it without them: sr codex list. To send \"list\" to Codex as a prompt: sr codex -m o3 -- list"},
+		{"sr", []string{"codex", "--model=o3", "Reset", "x@example.com"}, "`sr codex --model=o3 Reset x@example.com` puts Codex options " +
+			"before the account command Reset; run it without them: sr codex Reset x@example.com. To send \"Reset\" to Codex as a prompt: " +
+			"sr codex --model=o3 -- Reset"},
+		{"subrouter", []string{"codex", "-c", "x=1", "add", "a@example.com"}, "`subrouter codex -c x=1 add a@example.com` puts Codex " +
+			"options before the account command add; run it without them: subrouter codex add a@example.com. To send \"add\" to Codex " +
+			"as a prompt: subrouter codex -c x=1 -- add"},
+		{"cx", []string{"codex", "-m", "o3", "isolation-check"}, "`cx codex -m o3 isolation-check` puts Codex options before the " +
+			"account command isolation-check; run it without them: cx codex isolation-check. To send \"isolation-check\" to Codex as " +
+			"a prompt: cx codex -m o3 -- isolation-check"},
+	} {
+		var err error
+		if tc.program == "cx" {
+			_, err = m.runCX(tc.args...)
+		} else {
+			_, err = m.run(tc.program, tc.args...)
+		}
+		if err == nil || err.Error() != tc.want {
+			t.Errorf("%s %s: %v\nwant %s", tc.program, strings.Join(tc.args, " "), err, tc.want)
+		}
+	}
+	if runs := m.codexInvocations(); len(runs) > 0 {
+		t.Fatalf("an account command after the launcher's options started the real Codex CLI: %v", runs)
+	}
+
 	// The command it names sends the word as the prompt (the launcher puts
 	// its own options before the `--`), and a prompt that is not such a word
 	// still launches.

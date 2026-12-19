@@ -270,17 +270,29 @@ var codexWordsWithNoCodexMeaning = map[string]bool{
 
 // codexLauncher runs `<program> codex …` (args[0] is "codex") once the fold
 // has taken the account commands out: the Codex launcher, except for such a
-// word, which gets one line and the way to send it as a prompt anyway. The
-// word is the one the launcher would read first, after the options it skips
+// word or an account command after the launcher's own options, which get one
+// line and the way to send the word as a prompt anyway. The word is the one
+// the launcher would read first, after the options it skips
 // (codexFirstPositionalAt). runForProgram (`sr`, `subrouter`) and
 // srRunner.run (`cx`) both end here.
 func codexLauncher(program string, args []string) error {
 	launch := args[1:]
-	if i := codexFirstPositionalAt(launch); i >= 0 && codexWordsWithNoCodexMeaning[strings.ToLower(launch[i])] {
-		word := launch[i]
-		asPrompt := strings.Join(append(append([]string{program, "codex"}, launch[:i]...), "--", word), " ")
+	i := codexFirstPositionalAt(launch)
+	if i < 0 {
+		return codex(launch)
+	}
+	word := launch[i]
+	asPrompt := strings.Join(append(append([]string{program, "codex"}, launch[:i]...), "--", word), " ")
+	switch {
+	case codexWordsWithNoCodexMeaning[strings.ToLower(word)]:
 		return fmt.Errorf("`%s codex %s` is not a Codex account command (those are: %s). To send \"%s\" to Codex as a prompt: %s",
 			program, word, strings.Join(codexAccountVerbNames(), ", "), word, asPrompt)
+	case isCodexVerb(word):
+		// Only ever after options: the fold and the dispatch take `sr codex
+		// <verb>` before the launcher is reached.
+		return fmt.Errorf("`%s codex %s` puts Codex options before the account command %s; run it without them: %s. "+
+			"To send \"%s\" to Codex as a prompt: %s", program, strings.Join(launch, " "), word,
+			strings.Join(append([]string{program, "codex"}, launch[i:]...), " "), word, asPrompt)
 	}
 	return codex(launch)
 }
