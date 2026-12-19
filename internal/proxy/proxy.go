@@ -2142,6 +2142,11 @@ type AccountUsageStatus struct {
 	// republishes the row on every usage-status read, so the score built from
 	// it must say how old its reading is (Score.MeasuredAt, PATCHES.md §29).
 	UsageMeasuredAt time.Time `json:"-"`
+	// CredentialRefused is another internal signal: this pass's error is a
+	// terminal credential verdict (isTerminalCredentialError), such as the
+	// Codex store's isolation gate refusing the record, and not a transient
+	// failure, so the last-good backfill leaves the row as it is (PATCHES §136).
+	CredentialRefused bool `json:"-"`
 	// CapacityMarks is a Codex account's live capacity marks, one per
 	// (model, tier) pool; omitted when it has none.
 	CapacityMarks []AccountCapacityMark `json:"capacity_marks,omitempty"`
@@ -3386,7 +3391,10 @@ func (r *AccountRef) mergeUsageStatusesLocked(out []AccountUsageStatus, epoch ui
 			r.lastGoodUsage[key] = usageStatusSnapshot{status: status, at: snapshotAt}
 			continue
 		}
-		if authLikeUsageError(status.Error) || !status.RevokedSince.IsZero() {
+		// A refused credential is a verdict, not a blip, even when its text
+		// reads like neither: the isolation gate's refusal restored the reading
+		// a record had while it served, error cleared (PATCHES §136).
+		if authLikeUsageError(status.Error) || !status.RevokedSince.IsZero() || status.CredentialRefused {
 			continue
 		}
 		snapshot, ok := r.lastGoodUsage[key]
@@ -3760,6 +3768,8 @@ func (r *AccountRef) usageStatusesLive(ctx context.Context) []AccountUsageStatus
 		if failure, dead := r.terminalCredFailure(credential); dead {
 			status.AuthValid = false
 			status.Error = failure
+			// noteCredResult keeps only a terminal verdict (PATCHES §136).
+			status.CredentialRefused = true
 			out[i] = status
 			continue
 		}
@@ -3791,6 +3801,7 @@ func (r *AccountRef) usageStatusesLive(ctx context.Context) []AccountUsageStatus
 					next.AuthChecked = false
 					next.SweepCut = true
 				}
+				next.CredentialRefused = isTerminalCredentialError(refreshErr)
 				next.Error = refreshErr.Error()
 				out[i] = next
 				return
