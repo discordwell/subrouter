@@ -102,6 +102,7 @@ var codexWordsWithNoCodexMeaning = map[string]bool{
 // codexLauncher runs `<program> codex …` (args[0] is "codex") once the fold
 // has taken the account commands out: the Codex launcher, except for such a
 // word, which gets one line and the way to send it as a prompt anyway.
+// runForProgram (`sr`, `subrouter`) and srRunner.run (`cx`) both end here.
 func codexLauncher(program string, args []string) error {
 	if len(args) > 1 && codexWordsWithNoCodexMeaning[strings.ToLower(args[1])] {
 		word := args[1]

@@ -72,6 +72,7 @@ var (
 		{"serve"}, {"supervise"}, {"front"}, {"listener-transfer"}, {"install-daemon"}, {"install-launchd"},
 		{"install-systemd"}, {"naked"}, {"direct"}, {"accounts"}, {"codex"}, {"codex", "login"}, {"codex", "exec", "hi"},
 		{"token"}, {"drain"}, {"resume"}, {"drain-status"}, {"cx", "switch", "x@example.com"}, {"cx", "claude", "move", "w"},
+		{"cx", "codex"}, {"cx", "codex", "write", "tests"}, {"cx", "codex", "login"},
 	}
 	endedSessionMainAllowed = [][]string{
 		{"help"}, {"probe"}, {"fingerprint"}, {"cx", "status"}, {"cx", "claude", "reset", "w"}, {"status"},
@@ -308,18 +309,22 @@ func TestEndedSessionRefusesBeforeAnythingRuns(t *testing.T) {
 // `cx` reaches srRunner.run without passing runForProgram, so run holds the
 // same gate.
 func TestEndedSessionRefusesInSrRunnerToo(t *testing.T) {
-	home := seedEndedSessionHome(t)
-	endedLoginSession(t, endedSupersetSession())
-	before := snapshotTree(t, home)
-	var out bytes.Buffer
-	runner := srRunner{program: "cx", store: accounts.DefaultCodexStore(), out: &out, errOut: &out, in: strings.NewReader("")}
-	err := runner.run(t.Context(), []string{"claude", "use", "other"})
-	var refusal *loginSessionRefusal
-	if !errors.As(err, &refusal) {
-		t.Fatalf("cx claude use in an ended login session: %v, want the gate's refusal", err)
-	}
-	if after := snapshotTree(t, home); !equalTrees(before, after) {
-		t.Fatalf("cx claude use changed HOME before it was refused:\n%s", diffTrees(before, after))
+	// `cx codex <prompt>` is the Codex launcher there (PATCHES §136), refused
+	// like every launch.
+	for _, args := range [][]string{{"claude", "use", "other"}, {"codex", "write", "tests"}} {
+		home := seedEndedSessionHome(t)
+		endedLoginSession(t, endedSupersetSession())
+		before := snapshotTree(t, home)
+		var out bytes.Buffer
+		runner := srRunner{program: "cx", store: accounts.DefaultCodexStore(), out: &out, errOut: &out, in: strings.NewReader("")}
+		err := runner.run(t.Context(), args)
+		var refusal *loginSessionRefusal
+		if !errors.As(err, &refusal) {
+			t.Fatalf("cx %s in an ended login session: %v, want the gate's refusal", strings.Join(args, " "), err)
+		}
+		if after := snapshotTree(t, home); !equalTrees(before, after) {
+			t.Fatalf("cx %s changed HOME before it was refused:\n%s", strings.Join(args, " "), diffTrees(before, after))
+		}
 	}
 }
 

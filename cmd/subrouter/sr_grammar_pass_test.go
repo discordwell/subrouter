@@ -872,11 +872,17 @@ func TestGrammarKeylessMachineHasNoServerVerbs(t *testing.T) {
 // `sr codex login|logout` are the REAL Codex CLI against the owner's own
 // CODEX_HOME -- the human's personal login -- and never touch the pool.
 func TestGrammarCodexLoginAndLogoutReachTheRealCodexCLI(t *testing.T) {
-	for _, program := range []string{"sr", "subrouter"} {
+	for _, program := range []string{"sr", "subrouter", "cx"} {
 		for _, verb := range []string{"login", "logout"} {
 			t.Run(program+" codex "+verb, func(t *testing.T) {
 				m := newGrammarMachine(t, true, "home")
-				out, err := m.run(program, "codex", verb)
+				var out string
+				var err error
+				if program == "cx" {
+					out, err = m.runCX("codex", verb)
+				} else {
+					out, err = m.run(program, "codex", verb)
+				}
 				if err != nil {
 					t.Fatalf("%s codex %s: %v\n%s", program, verb, err, out)
 				}
@@ -1313,6 +1319,28 @@ func TestGrammarCXSpeaksTheSameGrammar(t *testing.T) {
 	}
 	if _, err := m.runCX("add", "local", "claude", "x"); err == nil || !strings.Contains(err.Error(), "cx claude addr x") {
 		t.Fatalf("cx retired spelling: %v", err)
+	}
+
+	// `cx codex <word>` is `sr codex <word>`: an account verb, the one-line
+	// answer, or the launcher (PATCHES §136). It used to answer "unknown Codex
+	// account command" for everything but the isolation verbs and reset.
+	want, err := m.run("sr", "list")
+	if err != nil || !strings.Contains(want, "fresh@example.com") {
+		t.Fatalf("calibration: sr list: %v\n%s", err, want)
+	}
+	if got, err := m.runCX("codex", "list"); err != nil || got != want {
+		t.Fatalf("cx codex list: %v\n%s\nwant what sr list prints:\n%s", err, got, want)
+	}
+	if _, err := m.runCX("codex", "move"); err == nil || !strings.HasPrefix(err.Error(), "`cx codex move` is not a Codex account command") ||
+		!strings.HasSuffix(err.Error(), "To send \"move\" to Codex as a prompt: cx codex -- move") {
+		t.Fatalf("cx codex move: %v", err)
+	}
+	before := len(m.codexInvocations())
+	if out, err := m.runCX("codex", "write", "tests"); err != nil {
+		t.Fatalf("cx codex write tests: %v\n%s", err, out)
+	}
+	if runs := m.codexInvocations(); len(runs) != before+1 || !strings.HasPrefix(runs[before], "write tests -c ") {
+		t.Fatalf("cx codex write tests ran Codex as %v; want one launch with the prompt", runs[before:])
 	}
 
 	keyed := newGrammarMachine(t, true, "home")
