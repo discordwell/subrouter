@@ -606,6 +606,26 @@ func (r srRunner) cloudSetup(ctx context.Context, args []string) error {
 	return runSetup(ctx, r.store, setupArgs, source, r.out)
 }
 
+// logout is `sr logout`: it revokes this machine's cmux.com session
+// (cloudLogout) and takes no account, as `sr login` takes none (PATCHES §19).
+// It used to ignore its arguments, so `sr logout codex` revoked the cmux.com
+// session and rewrote cloud.json when the operator meant their own Codex CLI
+// (PATCHES §136). Refuse before anything is read.
+func (r srRunner) logout(ctx context.Context, args []string) error {
+	if len(args) > 0 {
+		program := r.programOrSubrouter()
+		takesNone := fmt.Sprintf("`%s logout` revokes this machine's cmux.com session and takes no account", program)
+		switch provider := strings.ToLower(strings.TrimSpace(args[0])); {
+		case codexProviderWords[provider]:
+			return fmt.Errorf("%s; `%s codex logout` signs your own Codex CLI out (~/.codex)", takesNone, program)
+		case claudeProviderWords[provider]:
+			return fmt.Errorf("%s; %s has no Claude logout", takesNone, program)
+		}
+		return fmt.Errorf("unexpected arguments: %s", strings.Join(args, " "))
+	}
+	return r.cloudLogout(ctx)
+}
+
 func (r srRunner) cloudLogout(ctx context.Context) error {
 	path, err := broker.DefaultConfigPath()
 	if err != nil {

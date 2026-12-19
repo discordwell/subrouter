@@ -1512,3 +1512,62 @@ func TestGrammarLoginTakesNoAccount(t *testing.T) {
 		}
 	}
 }
+
+// `sr logout` revokes this machine's cmux.com session and takes no account, as
+// `sr login` signs it in and takes none (PATCHES §19). It used to ignore its
+// arguments, so `sr logout codex` revoked the cmux.com session and rewrote
+// cloud.json when the operator meant their own Codex CLI (PATCHES §136).
+func TestGrammarLogoutTakesNoAccount(t *testing.T) {
+	// `logout` is a remote verb (PATCHES §17): a keyless machine answers it as
+	// a typo before it reads an argument, so the refusal below, which names
+	// cmux.com, is never shown there.
+	keyless := newGrammarMachine(t, false)
+	if _, err := keyless.run("sr", "logout", "codex"); err == nil || strings.Contains(err.Error(), "cmux") {
+		t.Fatalf("keyless sr logout codex: %v", err)
+	}
+
+	m := newGrammarMachine(t, true, "home")
+	path, err := broker.DefaultConfigPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := broker.SaveConfig(path, broker.Config{CredentialSource: broker.CredentialSourceLocal}); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		program string
+		args    []string
+		want    string
+	}{
+		{"sr", []string{"logout", "codex"}, "`sr logout` revokes this machine's cmux.com session and takes no account; `sr codex logout` signs your own Codex CLI out (~/.codex)"},
+		{"sr", []string{"logout", "OpenAI"}, "; `sr codex logout` signs your own Codex CLI out (~/.codex)"},
+		{"subrouter", []string{"logout", "codex"}, "; `subrouter codex logout` signs"},
+		{"cx", []string{"logout", "chatgpt"}, "`cx logout` revokes this machine's cmux.com session and takes no account; `cx codex logout`"},
+		{"sr", []string{"logout", "claude", "work"}, "`sr logout` revokes this machine's cmux.com session and takes no account; sr has no Claude logout"},
+		{"sr", []string{"logout", "anthropic"}, "; sr has no Claude logout"},
+		{"sr", []string{"logout", "stray", "words"}, "unexpected arguments: stray words"},
+	} {
+		var out string
+		if tc.program == "cx" {
+			out, err = m.runCX(tc.args...)
+		} else {
+			out, err = m.run(tc.program, tc.args...)
+		}
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s %s: %v\n%s\nwant %q", tc.program, strings.Join(tc.args, " "), err, out, tc.want)
+		}
+		if strings.Contains(out, "Logged out") {
+			t.Errorf("%s %s logged this machine out:\n%s", tc.program, strings.Join(tc.args, " "), out)
+		}
+	}
+	if after, err := os.ReadFile(path); err != nil || string(after) != string(before) {
+		t.Fatalf("a refused logout rewrote cloud.json (%v):\n%s", err, after)
+	}
+	if runs := m.codexInvocations(); len(runs) > 0 {
+		t.Fatalf("a refused logout ran the real Codex CLI: %v", runs)
+	}
+}
