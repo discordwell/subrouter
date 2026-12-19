@@ -14,6 +14,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/discordwell/subrouter/internal/accounts"
 )
 
 // The owner's names, one dropped letter apart.
@@ -308,4 +310,115 @@ func TestClaudeAddOnAKeylessMachineChecksOnlyThisMachine(t *testing.T) {
 		t.Fatalf("a keyless add reached the server: %v", seen)
 	}
 	m.requireRefreshToken(droppedLetter)
+}
+
+// A Codex pin one character from a login email this machine's pool stores:
+// on a terminal y pins that email and n keeps the typed one; the end of input
+// starts no login; with no terminal one warning line goes to stderr and the
+// typed pin stands. The stub login signs in as fresh@example.com, so the
+// pin's refusal after the login names the pin that was used.
+func TestCodexAddPinOneCharacterFromAStoredLoginAsksFirst(t *testing.T) {
+	const typo = "frseh@example.com"
+	question := fmt.Sprintf("%q is one character from %q, a Codex account on this machine.\nDid you mean %q? [Y/n] ",
+		typo, "fresh@example.com", "fresh@example.com")
+	for _, tc := range []struct {
+		name     string
+		answer   string // "" runs with no terminal
+		wantErr  string
+		wantOut  string
+		launches int
+	}{
+		{"y", "y\n", "", "Signed in again as fresh@example.com", 1},
+		{"Enter", "\n", "", "Signed in again as fresh@example.com", 1},
+		{"n", "n\n", "logged in as fresh@example.com, expected " + typo + "; no account was added", "", 1},
+		{"end of input", "\x00", `nothing was added (answer y to sign in as "fresh@example.com", or n to keep "` + typo + `")`, "", 0},
+		{"no terminal", "", "logged in as fresh@example.com, expected " + typo + "; no account was added",
+			`warning: "` + typo + `" is one character from "fresh@example.com", a Codex account on this machine; the login must sign in as "` + typo + `", as typed.`, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := newGrammarMachine(t, false)
+			m.plantCodexAccount("fresh@example.com")
+			var out string
+			var err error
+			switch tc.answer {
+			case "":
+				out, err = m.run("sr", "codex", "add", typo)
+			case "\x00":
+				out, err = m.runAnswering("", "codex", "add", typo)
+			default:
+				out, err = m.runAnswering(tc.answer, "codex", "add", typo)
+			}
+			if tc.wantErr == "" && err != nil || tc.wantErr != "" && (err == nil || err.Error() != tc.wantErr) {
+				t.Fatalf("got %v\nwant %q\n%s", err, tc.wantErr, out)
+			}
+			if tc.answer != "" && !strings.Contains(out, question) {
+				t.Fatalf("no question\n%s\nin:\n%s", question, out)
+			}
+			if !strings.Contains(out, tc.wantOut) {
+				t.Fatalf("the output does not say %q:\n%s", tc.wantOut, out)
+			}
+			logins := 0
+			for _, run := range m.codexInvocations() {
+				if strings.HasPrefix(run, "login") {
+					logins++
+				}
+			}
+			if logins != tc.launches {
+				t.Fatalf("%d logins ran, want %d: %v", logins, tc.launches, m.codexInvocations())
+			}
+		})
+	}
+
+	// A pin that is a stored login, in any case, or two characters from one,
+	// asks nothing.
+	for _, pin := range []string{"FRESH@example.com", "frsh@exmple.com"} {
+		m := newGrammarMachine(t, false)
+		m.plantCodexAccount("fresh@example.com")
+		out, _ := m.runAnswering("", "codex", "add", pin)
+		if strings.Contains(out, "one character from") {
+			t.Fatalf("pin %s asked:\n%s", pin, out)
+		}
+	}
+}
+
+// With a server selected the question is about the server's Codex accounts,
+// named by login email, and says which server holds it.
+func TestCodexAddPinOneCharacterFromAServerLoginAsksFirst(t *testing.T) {
+	login := testCodexAuthOnPlan("fresh@example.com", "acct_fresh", "plus")
+	held := []remoteServerAccount{{ID: "codex-owner-0123", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Email: "srv@example.com"}}
+	question := "\"svr@example.com\" is one character from \"srv@example.com\", a Codex account on server home.\nDid you mean \"srv@example.com\"? [Y/n] "
+	for _, tc := range []struct {
+		answer string
+		want   string
+	}{
+		{"y\n", "logged in as fresh@example.com, expected srv@example.com; no account was uploaded"},
+		{"n\n", "logged in as fresh@example.com, expected svr@example.com; no account was uploaded"},
+	} {
+		runner, out := newCodexHoldingServer(t, login, held)
+		runner.in = strings.NewReader(tc.answer)
+		err := runner.run(context.Background(), []string{"codex", "add", "svr@example.com"})
+		if err == nil || err.Error() != tc.want {
+			t.Fatalf("answer %q: %v\nwant %s\n%s", tc.answer, err, tc.want, out)
+		}
+		if !strings.Contains(out.String(), question) {
+			t.Fatalf("answer %q: no question\n%s\nin:\n%s", tc.answer, question, out)
+		}
+		if strings.Contains(out.String(), "codex-owner-") {
+			t.Fatalf("a stored key was printed (PATCHES §87):\n%s", out)
+		}
+	}
+
+	runner, out := newCodexHoldingServer(t, login, held)
+	devNull, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer devNull.Close()
+	runner.in = devNull
+	if err := runner.run(context.Background(), []string{"codex", "add", "svr@example.com"}); err == nil {
+		t.Fatalf("a login as another account was uploaded:\n%s", out)
+	}
+	if want := `warning: "svr@example.com" is one character from "srv@example.com", a Codex account on server home;`; !strings.Contains(out.String(), want) {
+		t.Fatalf("no warning %q:\n%s", want, out)
+	}
 }

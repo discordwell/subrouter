@@ -10,6 +10,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/agents/claude"
 )
 
@@ -196,4 +197,77 @@ func (r claudeRunner) nearClaudeName(ctx context.Context, typed string) (nearNam
 		}
 	}
 	return nearName{}, false
+}
+
+// confirmNearCodexPin runs before a pinned Codex login. The pin is checked
+// against the signed-in identity after the login, so a typo cannot add an
+// account; asking first only saves a wasted browser round trip. A pin that is
+// no stored account's login email but one character from one (held, the
+// login emails of the pool the add targets) is asked about on a terminal: yes
+// pins that email, no keeps the typed one. Anywhere else one warning line goes
+// to stderr and the typed pin stands.
+func (r srRunner) confirmNearCodexPin(pin string, held []string, where string) (string, error) {
+	if pin == "" || slices.ContainsFunc(held, func(email string) bool { return strings.EqualFold(email, pin) }) {
+		return pin, nil
+	}
+	sorted := slices.Clone(held)
+	slices.Sort(sorted)
+	name, ok := oneCharacterFrom(pin, sorted)
+	if !ok {
+		return pin, nil
+	}
+	near := nearName{name: name, where: where}
+	if !inputIsInteractive(r.in) {
+		fmt.Fprintf(r.errOut, "warning: %q is one character from %q, a Codex account %s; the login must sign in as %q, as typed.\n",
+			pin, near.name, near.where, pin)
+		return pin, nil
+	}
+	yes, answered, err := askDidYouMean(r.in, r.out, "Codex", pin, near)
+	switch {
+	case err != nil:
+		return "", err
+	case !answered:
+		return "", fmt.Errorf("nothing was added (answer y to sign in as %q, or n to keep %q)", near.name, pin)
+	case yes:
+		return near.name, nil
+	}
+	return pin, nil
+}
+
+// localCodexLoginEmails is the login email of every Codex OAuth account this
+// machine's pool stores.
+func (r srRunner) localCodexLoginEmails() []string {
+	stored, err := r.store.ListStored()
+	if err != nil {
+		return nil
+	}
+	var emails []string
+	for _, account := range stored {
+		if !account.IsAPIKey() && account.ProviderOrDefault() == accounts.ProviderCodex {
+			emails = append(emails, account.LoginEmail())
+		}
+	}
+	return emails
+}
+
+// serverCodexLoginEmails is the login email of every Codex OAuth account
+// server lists, or none when it does not answer.
+func (r srRunner) serverCodexLoginEmails(ctx context.Context, server srServerConfig) []string {
+	held, ok := r.serverAccountList(ctx, server)
+	if !ok {
+		return nil
+	}
+	var emails []string
+	for _, account := range held {
+		if account.Provider != accounts.ProviderCodex || account.AuthMode != accounts.AuthModeOAuth {
+			continue
+		}
+		// An owner-keyed record with no email names no login (PATCHES §87).
+		if email := strings.TrimSpace(account.Email); email != "" {
+			emails = append(emails, email)
+		} else if strings.Contains(account.ID, "@") {
+			emails = append(emails, account.ID)
+		}
+	}
+	return emails
 }
