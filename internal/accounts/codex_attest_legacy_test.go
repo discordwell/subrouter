@@ -72,6 +72,49 @@ func TestAttestStoredLegacyOAuthSkipsAlreadyIsolatedRecords(t *testing.T) {
 	}
 }
 
+// A trusted record the serving daemon still refuses, because ~/.codex holds
+// its chain, is reported as sharing that login, not as already isolated
+// (PATCHES §136): attest-legacy used to skip it as "already isolated", a
+// record the daemon would not serve. It is never rotated, which would sign
+// the person's own Codex login out. With a broken ~/.codex it reads as the
+// daemon's gate reads it: no shared chain, so already isolated.
+func TestAttestStoredLegacyOAuthReportsATrustedRecordThatSharesThePersonalLogin(t *testing.T) {
+	for _, origin := range []CodexOAuthCredentialOrigin{CodexOAuthOriginIsolatedServerLogin, CodexOAuthOriginServerAttested} {
+		t.Run(string(origin), func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			t.Setenv("CODEX_HOME", "")
+			store := CodexStore{Dir: t.TempDir(), DisableActiveAuthSync: true, RequireIsolatedOAuth: true}
+			trusted := storedOAuthAccount("shared@example.com", "shared", time.Now().Add(time.Hour))
+			trusted.OAuthCredentialOrigin = origin
+			if err := store.SaveStored(trusted); err != nil {
+				t.Fatal(err)
+			}
+			if err := WriteActiveCodexAuth(trusted.Auth); err != nil {
+				t.Fatal(err)
+			}
+			client := &http.Client{Transport: codexRoundTripFunc(func(*http.Request) (*http.Response, error) {
+				t.Fatal("a chain ~/.codex holds must not be rotated")
+				return nil, nil
+			})}
+			_, err := store.AttestStoredLegacyOAuth(context.Background(), client, trusted.Email)
+			if !errors.Is(err, ErrCodexCredentialSharesActiveAuth) {
+				t.Fatalf("err = %v, want ErrCodexCredentialSharesActiveAuth", err)
+			}
+			stored, _, _ := store.FindStored(trusted.Email)
+			if stored.OAuthCredentialOrigin != origin || stored.Auth.Tokens.RefreshToken != "shared-refresh" {
+				t.Fatalf("shared record was modified: origin=%q unchanged=%v", stored.OAuthCredentialOrigin, stored.Auth.Tokens.RefreshToken == "shared-refresh")
+			}
+
+			if err := os.WriteFile(DefaultCodexAuthPath(), []byte("{not json"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := store.AttestStoredLegacyOAuth(context.Background(), client, trusted.Email); !errors.Is(err, ErrCodexCredentialAlreadyIsolated) {
+				t.Fatalf("with an unreadable ~/.codex: err = %v, want ErrCodexCredentialAlreadyIsolated", err)
+			}
+		})
+	}
+}
+
 func TestAttestStoredLegacyOAuthRefusesChainSharedWithInteractiveAuth(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	store := CodexStore{Dir: t.TempDir(), DisableActiveAuthSync: true, RequireIsolatedOAuth: true}

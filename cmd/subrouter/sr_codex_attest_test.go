@@ -37,6 +37,42 @@ func attestRefreshClient(t *testing.T, rotate func(email string) accounts.CodexA
 	})}
 }
 
+// A trusted record the daemon refuses because ~/.codex holds its chain is a
+// target of attest-legacy, and attest-legacy said "skipped ...: already
+// isolated" of it, exit 0, about a record that did not serve. It now says the
+// record shares the person's own login, rotates nothing, and the record still
+// does not serve (PATCHES §136).
+func TestCodexAttestLegacyReportsATrustedRecordThatSharesThePersonalLogin(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("CODEX_HOME", "")
+	t.Setenv("SUBROUTER_STATE_DIR", "")
+	store := accounts.DefaultCodexStore()
+	auth := testCodexAuth("alice@example.com", "acct-a")
+	if err := store.SaveStored(accounts.StoredCodexAccount{
+		Email: "alice@example.com", OAuthCredentialOrigin: accounts.CodexOAuthOriginServerAttested, Auth: auth,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := accounts.WriteActiveCodexAuth(auth); err != nil {
+		t.Fatal(err)
+	}
+	client := &http.Client{Transport: attestRoundTripFunc(func(*http.Request) (*http.Response, error) {
+		t.Fatal("a chain ~/.codex holds must not be rotated")
+		return nil, nil
+	})}
+	var out bytes.Buffer
+	runner := srRunner{program: "sr", store: store, in: strings.NewReader(""), out: &out, errOut: &out, client: client}
+	if err := runner.codexAccount(context.Background(), []string{"attest-legacy"}); err != nil {
+		t.Fatalf("attest-legacy: %v\n%s", err, out.String())
+	}
+	if strings.Contains(out.String(), "already isolated") || !strings.Contains(out.String(), "skipped  alice@example.com: it holds the same login as your own Codex login (~/.codex)") {
+		t.Fatalf("attest-legacy output, want the shared login named:\n%s", out.String())
+	}
+	if targets, err := codexIsolationTargets(store); err != nil || len(targets) != 1 {
+		t.Fatalf("targets after = %d, err=%v; the record must still be refused", len(targets), err)
+	}
+}
+
 func TestCodexAttestLegacyRepairsStateRootWithoutLogin(t *testing.T) {
 	root := t.TempDir()
 	home := filepath.Join(root, "home")

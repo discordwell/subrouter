@@ -80,8 +80,15 @@ func (r srRunner) attestLegacyCodexCredentials(ctx context.Context, args []strin
 			skipped++
 			fmt.Fprintf(r.out, "  skipped  %s: already isolated\n", target.Email)
 		case errors.Is(err, accounts.ErrCodexCredentialSharesActiveAuth):
+			// Attesting would rotate the chain ~/.codex holds and sign that
+			// login out; an isolated login gives the pool its own.
 			skipped++
-			fmt.Fprintf(r.out, "  skipped  %s: shares the interactive Codex login; run '%s'\n", target.Email, codexIsolationRemediation)
+			shared := codexNotServing{
+				key: target.Email, label: target.DisplayName(), email: pinnableCodexEmail(target.LoginEmail()),
+				refusal: accounts.CodexRefusalSharesPersonalLogin,
+			}
+			fmt.Fprintf(r.out, "  skipped  %s: %s. Give the pool its own login: %s\n",
+				shared.label, codexNotServingReason(shared), codexAddCommand(r.programOrSubrouter(), shared.email))
 		default:
 			failed++
 			fmt.Fprintf(r.out, "  failed   %s: %v\n", target.Email, err)
