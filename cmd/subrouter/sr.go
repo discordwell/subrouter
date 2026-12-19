@@ -1106,6 +1106,9 @@ func (r srRunner) addCodexPinned(ctx context.Context, deviceAuth bool, expectedE
 	if err != nil {
 		return err
 	}
+	added := newCodexAdded(auth, email, codexAddToThisMachine)
+	added.again = existed
+	added.revived = existed && codexDaemonRefuses(r.store, account)
 	account.Provider = accounts.ProviderCodex
 	account.OAuthCredentialOrigin = accounts.CodexOAuthOriginIsolatedServerLogin
 	account.Auth = auth
@@ -1116,12 +1119,8 @@ func (r srRunner) addCodexPinned(ctx context.Context, deviceAuth bool, expectedE
 	if err != nil {
 		return err
 	}
-	if existed {
-		fmt.Fprintf(r.out, "\nUpdated account: %s\n", account.DisplayName())
-	} else {
-		fmt.Fprintf(r.out, "\nAdded account: %s\n", account.DisplayName())
-	}
-	fmt.Fprintln(r.out, "Local Codex auth was left unchanged.")
+	added.servedElsewhere = codexStoreServedElsewhere(r.store)
+	r.reportCodexAdd(added)
 	return nil
 }
 

@@ -1,0 +1,156 @@
+package main
+
+import (
+	"fmt"
+	"path/filepath"
+	"strings"
+
+	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/broker"
+)
+
+// codexAdded is what a finished Codex add knows to be true (PATCHES §136):
+// the login it stored or uploaded, the pool that now holds it, and what that
+// changed. printCodexAdded and printCodexAddsDone are the one place a Codex
+// add's result is worded, for this machine's pool, a server, team and hosted
+// storage, and each account migrate-isolation signs in again. They replaced
+// five copies of "Local Codex auth was left unchanged.", which named neither
+// the pool nor the plan.
+type codexAdded struct {
+	// label is the login email (§87), never the stored key.
+	label string
+	// plan is the login's plan claim, "" when it carries none.
+	plan string
+	pool codexAddPool
+	// server names the server of a codexAddToServer add.
+	server string
+	// again: the pool already stored this account, and the login replaced
+	// its credential. Only this machine's pool and a shared account's repair
+	// know it; a server or a shared pool does not say.
+	again bool
+	// revived: the record replaced was one the daemon refuses to serve,
+	// judged by codexIsolationTargets before the save.
+	revived bool
+	// servedElsewhere is the account store this machine's daemon serves in
+	// place of the one the add wrote (codexStoreServedElsewhere), or "".
+	servedElsewhere string
+}
+
+type codexAddPool int
+
+const (
+	codexAddToThisMachine codexAddPool = iota
+	codexAddToServer
+	codexAddToTeam
+	codexAddToHosted
+)
+
+// newCodexAdded is the report of a login, with label and plan read from it.
+func newCodexAdded(auth accounts.CodexAuthFile, email string, pool codexAddPool) codexAdded {
+	return codexAdded{label: email, plan: accounts.ExtractChatGPTPlanType(auth), pool: pool}
+}
+
+// sharedCodexPool is the pool a team or hosted add uploads to.
+func sharedCodexPool(client *broker.Client) codexAddPool {
+	if client.Config.HostedReady() {
+		return codexAddToHosted
+	}
+	return codexAddToTeam
+}
+
+func (a codexAdded) where() string {
+	switch a.pool {
+	case codexAddToServer:
+		return "server " + a.server
+	case codexAddToTeam:
+		return "the shared team"
+	case codexAddToHosted:
+		return "hosted cmux"
+	default:
+		return "this machine's pool"
+	}
+}
+
+// headline is the add's first line. The plan is the status table's label for
+// it (planLabel), left out when the login does not say.
+func (a codexAdded) headline() string {
+	account := a.label
+	if plan := planLabel(accounts.ProviderCodex, a.plan); plan != "" && !strings.EqualFold(plan, "unknown") {
+		account += " (" + plan + ")"
+	}
+	if a.again {
+		return fmt.Sprintf("Signed in again as %s: %s has the new login.", account, a.where())
+	}
+	return fmt.Sprintf("Added Codex account %s to %s.", account, a.where())
+}
+
+// printCodexAdded prints the lines of one add that are about its account. A
+// server add's first line is the upload's outcome, a green check as its
+// failure is a red cross, right under the upload's progress line; every
+// other add's first line is set off from the `codex login` output above it.
+func (r srRunner) printCodexAdded(a codexAdded) {
+	if a.pool == codexAddToServer {
+		r.printUploadOutcome(true, a.headline())
+	} else {
+		fmt.Fprintf(r.out, "\n%s\n", a.headline())
+	}
+	switch {
+	case a.servedElsewhere != "":
+		fmt.Fprintf(r.out, "This machine's daemon serves another account store (%s, bound with %s daemon bind-state), so it does not serve this account.\n",
+			a.servedElsewhere, r.programOrSubrouter())
+	case a.revived:
+		fmt.Fprintln(r.out, "It was not serving the pool before, and now it is.")
+	}
+	if a.pool == codexAddToServer {
+		fmt.Fprintf(r.out, "The new %s refresh token is stored on %s, not kept as your local active login.\n", a.label, a.server)
+	}
+}
+
+// printCodexAddsDone closes the report of one or more adds. Every Codex
+// login runs in a throwaway CODEX_HOME (isolatedCodexLogin), so the person's
+// own ~/.codex is never written.
+func (r srRunner) printCodexAddsDone() {
+	fmt.Fprintln(r.out, "Your own Codex login (~/.codex) was not touched.")
+	fmt.Fprintf(r.out, "See it with: %s status\n", r.programOrSubrouter())
+}
+
+// reportCodexAdd is the whole report of a single add.
+func (r srRunner) reportCodexAdd(a codexAdded) {
+	r.printCodexAdded(a)
+	r.printCodexAddsDone()
+}
+
+// codexDaemonRefuses reports whether the daemon refuses to serve the stored
+// record account, by the test migrate-isolation and the status banner use
+// (codexIsolationTargets). A store it cannot read says no: the report claims
+// only what it checked.
+func codexDaemonRefuses(store accounts.CodexStore, account accounts.StoredCodexAccount) bool {
+	targets, err := codexIsolationTargets(store)
+	if err != nil {
+		return false
+	}
+	for _, target := range targets {
+		if strings.EqualFold(strings.TrimSpace(target.Email), strings.TrimSpace(account.Email)) {
+			return true
+		}
+	}
+	return false
+}
+
+// codexStoreServedElsewhere is the account store this machine's daemon
+// serves when `sr daemon bind-state` bound it to one other than store, or "".
+// A binding it cannot read says nothing.
+func codexStoreServedElsewhere(store accounts.CodexStore) string {
+	binding, found, err := readLocalServingStoreBinding(store)
+	if err != nil || !found {
+		return ""
+	}
+	written := store.Dir
+	if resolved, err := filepath.EvalSymlinks(written); err == nil {
+		written = resolved
+	}
+	if filepath.Clean(written) == filepath.Clean(binding.AccountsDir) {
+		return ""
+	}
+	return binding.AccountsDir
+}
