@@ -1,0 +1,89 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/discordwell/subrouter/internal/accounts"
+)
+
+// A spent meter is the first thing a Status cell says, ahead of "not
+// serving" (PATCHES §136): it says when the account is back, which a switch
+// to it needs to know. The realistic state is an account the person uses
+// themselves: a record from before isolated logins whose chain ~/.codex
+// holds. Bare sr shows the meter; sr status shows the meter in the cell and
+// still says under the table that the account does not serve, so nothing
+// is hidden.
+func TestStatusCellPutsASpentMeterAheadOfNotServing(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		primary, second float64
+		cell            string
+	}{
+		{"week out", 0, 100, "week out"},
+		{"5h out", 100, 55, "5h out, back "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			t.Setenv("CODEX_HOME", "")
+			t.Setenv("SUBROUTER_STATE_DIR", "")
+			t.Setenv("COLUMNS", "200")
+			t.Setenv("NO_COLOR", "1")
+			store := accounts.DefaultCodexStore()
+			auth := testCodexAuth("alice@example.com", "acct_active")
+			if err := store.SaveStored(accounts.StoredCodexAccount{
+				Email: "alice@example.com", AddedAt: time.Now().UTC().Format(time.RFC3339), Auth: auth,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := accounts.WriteActiveCodexAuth(auth); err != nil {
+				t.Fatal(err)
+			}
+			run := func(args ...string) string {
+				t.Helper()
+				var out bytes.Buffer
+				runner := srRunner{
+					program: "sr", store: store, in: strings.NewReader(""), out: &out, errOut: &out,
+					kimi: fakeKimiUsageStore{}, grok: &fakeGrokStore{},
+					client: &http.Client{Transport: srRoundTripFunc(func(*http.Request) (*http.Response, error) {
+						return usageResponseWindows(tc.primary, tc.second), nil
+					})},
+				}
+				if err := runner.run(context.Background(), args); err != nil {
+					t.Fatalf("sr %v: %v\n%s", args, err, out.String())
+				}
+				return out.String()
+			}
+
+			for _, args := range [][]string{nil, {"status"}} {
+				text := run(args...)
+				row := tableRowNaming(t, text, "alice@example.com")
+				if !strings.Contains(row, tc.cell) || strings.Contains(row, "not serving") {
+					t.Errorf("sr %v: alice's row = %q, want %q and not \"not serving\":\n%s", args, row, tc.cell, text)
+				}
+			}
+			text := run("status")
+			if want := "  alice@example.com does not serve the pool: it was stored before isolated logins. Give the pool its own login: sr codex add alice@example.com\n"; !strings.Contains(text, want) {
+				t.Errorf("sr status no longer says alice does not serve, want %q:\n%s", want, text)
+			}
+		})
+	}
+}
+
+// tableRowNaming is the table row that names account, numbered (bare sr) or
+// not (sr status).
+func tableRowNaming(t *testing.T, text, account string) string {
+	t.Helper()
+	for _, line := range strings.Split(text, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) > 1 && (fields[0] == account || fields[1] == account) {
+			return line
+		}
+	}
+	t.Fatalf("no table row for %s:\n%s", account, text)
+	return ""
+}
