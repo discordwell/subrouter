@@ -93,9 +93,10 @@ does not serve. These commands show and repair such records:
   `accounts_requiring_migration`, `remediation` and `schema_version` are as
   before.
 - `sr codex migrate-isolation` lists each refused record with its reason, then
-  asks `Sign in as <account> (1/N).` for each, naming the account by its login email. A login as another account is
-  refused, and the record is kept. When it stops early it prints
-  `Not migrated yet:` with what is left.
+  asks `Sign in as <email> (1/N).` for each, naming the account by its login
+  email, as its `sr status` row does. A login as another account is refused,
+  and the record is kept. When it stops early it prints `Not migrated yet:`
+  with what is left.
 - `sr codex attest-legacy` repairs pre-provenance records without a browser:
   it refreshes each one once, requires the provider to rotate the refresh
   token, and stamps it `server-attested-transfer`. That rotation kills every
