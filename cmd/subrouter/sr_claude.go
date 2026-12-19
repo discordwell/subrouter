@@ -1606,18 +1606,22 @@ func (r claudeRunner) run(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-		if len(rest) != 1 {
+		// One name, trimmed before it is matched or sent (PATCHES §136): the
+		// server compares confirm as sent, and a blank name is a fragment of
+		// every profile's.
+		if len(rest) != 1 || strings.TrimSpace(rest[0]) == "" {
 			return errors.New(claudeRemoveUsage())
 		}
+		name := strings.TrimSpace(rest[0])
 		if hasServer {
 			// resolveServer answers `unknown flag: --server` on a keyless
 			// machine, so nothing remote is reached or named there.
 			if r.removeFromServer == nil {
 				return fmt.Errorf("unknown flag: --server")
 			}
-			return r.removeFromServer(ctx, rest[0], server)
+			return r.removeFromServer(ctx, name, server)
 		}
-		return r.remove(ctx, rest[0])
+		return r.remove(ctx, name)
 	case "rename":
 		if len(args) != 3 || strings.HasPrefix(args[1], "-") || strings.HasPrefix(args[2], "-") {
 			return fmt.Errorf("usage: sr claude rename <old> <new>")
@@ -2589,18 +2593,19 @@ func (r claudeRunner) switchProfile(selector string) error {
 	return nil
 }
 
+// remove is local `sr claude remove <name>`: the profile whose whole name is
+// selector, in any case, and never one a fragment reaches (PATCHES §136), as
+// `sr remove` takes a Codex account. MatchProfile's loose match stays with
+// `sr claude switch`.
 func (r claudeRunner) remove(ctx context.Context, selector string) error {
-	profile, ok, err := r.store.MatchProfile(selector)
-	if err != nil {
-		return err
-	}
+	name, ok := wholeNameClaudeProfile(r.store.ListProfiles(), selector)
 	if !ok {
-		return fmt.Errorf("profile %q not found", selector)
+		return claudeRemovalMiss(r.store.ListProfiles(), selector)
 	}
-	if err := r.removeProfileInventory(ctx, profile.Name); err != nil {
+	if err := r.removeProfileInventory(ctx, name); err != nil {
 		return err
 	}
-	fmt.Fprintf(r.out, "Removed Claude profile: %s\n", profile.Name)
+	fmt.Fprintf(r.out, "Removed Claude profile: %s\n", name)
 	return nil
 }
 

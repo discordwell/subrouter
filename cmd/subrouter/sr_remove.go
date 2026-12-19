@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 )
 
 // serverAccountDelete is a server's answer to DELETE /_subrouter/accounts:
@@ -207,4 +208,44 @@ func (r srRunner) storedRemovalName(account accounts.StoredCodexAccount) string 
 		}
 	}
 	return account.LoginEmail()
+}
+
+// wholeNameClaudeProfile is the profile local `sr claude remove` names
+// (PATCHES §136): the one named exactly selector, else the one whose name
+// differs from it only in case. Two such profiles name neither.
+func wholeNameClaudeProfile(profiles []agentclaude.Profile, selector string) (string, bool) {
+	var folded []string
+	for _, profile := range profiles {
+		if profile.Name == selector {
+			return profile.Name, true
+		}
+		if strings.EqualFold(profile.Name, selector) {
+			folded = append(folded, profile.Name)
+		}
+	}
+	if len(folded) == 1 {
+		return folded[0], true
+	}
+	return "", false
+}
+
+// claudeRemovalMiss answers a name no one profile has: the profiles it is part
+// of, as `sr remove` answers a fragment (storedRemovalMiss), and nothing is
+// removed.
+func claudeRemovalMiss(profiles []agentclaude.Profile, selector string) error {
+	fragment := strings.ToLower(selector)
+	var near []string
+	for _, profile := range profiles {
+		if strings.Contains(strings.ToLower(profile.Name), fragment) {
+			near = append(near, profile.Name)
+		}
+	}
+	if len(near) == 0 {
+		return fmt.Errorf("profile %q not found", selector)
+	}
+	slices.Sort(near)
+	if len(near) > 3 {
+		near = near[:3]
+	}
+	return fmt.Errorf("no Claude profile is named %q; did you mean %s? nothing was removed", selector, strings.Join(near, " or "))
 }
