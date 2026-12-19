@@ -176,3 +176,25 @@ func TestAccountDeleteWithoutProviderKeepsItsUnscopedMatch(t *testing.T) {
 	}
 	requireCodexStored(t, codexStore)
 }
+
+// provider=codex means Codex accounts: an OAuth login or an OpenAI API key.
+// Another provider's key shares the stored-credential store, but this route
+// removes only the stored record, and a Qwen Token key keeps a console
+// credential beside it that would be left behind, so the route does not
+// reach those keys.
+func TestAccountDeleteForCodexLeavesOtherProvidersKeys(t *testing.T) {
+	handler, codexStore, _ := providerDeleteServer(t, "apikey:paid")
+	if _, _, err := codexStore.AddProviderAPIKey(accounts.ProviderQwenToken, "plan", "qwen-plan-key"); err != nil {
+		t.Fatal(err)
+	}
+	if rec, _ := deleteAs(t, handler, "import-secret", "qwen-token:plan", "codex"); rec.Code != http.StatusNotFound {
+		t.Fatalf("a Qwen Token key = %d, want 404 (%s)", rec.Code, rec.Body.String())
+	}
+	requireCodexStored(t, codexStore, "apikey:paid", "qwen-token:plan")
+
+	rec, reply := deleteAs(t, handler, "import-secret", "paid", "codex")
+	if rec.Code != http.StatusOK || reply.CodexLabel != "apikey:paid" {
+		t.Fatalf("an OpenAI API key by its label = %d %+v (%s)", rec.Code, reply, rec.Body.String())
+	}
+	requireCodexStored(t, codexStore, "qwen-token:plan")
+}

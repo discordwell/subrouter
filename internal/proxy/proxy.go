@@ -5780,10 +5780,13 @@ func (s Server) handleAccountDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	// provider scopes the removal to one store (PATCHES §136): "claude" the
 	// profile registry alone, "codex" the stored-credential store alone and
-	// only the record the whole name finds (accounts.FindStoredByName).
-	// Without it both stores are tried and the Codex match stays the loose
-	// one (FindStored), as before, so `sr claude remove work --server` from
-	// an older client can still take a Codex record whose email contains
+	// only a Codex account (an OAuth login or an OpenAI API key) the whole
+	// name finds (accounts.FindStoredByName). Another provider's key in that
+	// store is not reached: this route removes only the stored record, and a
+	// Qwen Token key's console credential would be left behind. Without
+	// provider both stores are tried and the Codex match stays the loose one
+	// (FindStored), as before, so `sr claude remove work --server` from an
+	// older client can still take a Codex record whose email contains
 	// "work". An older server ignores the parameter; its reply's
 	// removed_from tells the client.
 	provider := strings.TrimSpace(r.URL.Query().Get("provider"))
@@ -5793,7 +5796,13 @@ func (s Server) handleAccountDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	removeCodex := s.AccountRef.store.RemoveStored
 	if provider == "codex" {
-		removeCodex = s.AccountRef.store.RemoveStoredByName
+		removeCodex = func(name string) (accounts.StoredCodexAccount, bool, error) {
+			account, ok, err := s.AccountRef.store.FindStoredByName(name)
+			if err != nil || !ok || account.ProviderOrDefault() != accounts.ProviderCodex {
+				return accounts.StoredCodexAccount{}, false, err
+			}
+			return s.AccountRef.store.RemoveStoredByName(account.Email)
+		}
 	}
 
 	// A removal is a credential mutation like an import, so it takes the same
