@@ -41,9 +41,12 @@ func TestSwitchActiveDowngradesIsolatedOAuthOriginBeforeExport(t *testing.T) {
 	if err := store.SaveStored(account); err != nil {
 		t.Fatal(err)
 	}
-	activated, err := store.SwitchActiveStored(account.Email)
+	activated, demoted, err := store.SwitchActiveStored(account.Email)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !demoted {
+		t.Fatal("the switch took an isolated login out of serving and did not say so")
 	}
 	if activated.OAuthCredentialOrigin != CodexOAuthOriginInteractiveImport {
 		t.Fatalf("activated OAuth origin = %q, want interactive import", activated.OAuthCredentialOrigin)
@@ -79,12 +82,41 @@ func TestSwitchActiveDowngradesServerAttestedOAuthOriginBeforeExport(t *testing.
 	if err := store.SaveStored(account); err != nil {
 		t.Fatal(err)
 	}
-	activated, err := store.SwitchActiveStored(account.Email)
+	activated, demoted, err := store.SwitchActiveStored(account.Email)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !demoted {
+		t.Fatal("the switch took a server-attested login out of serving and did not say so")
+	}
 	if activated.OAuthCredentialOrigin != CodexOAuthOriginInteractiveImport {
 		t.Fatalf("activated OAuth origin = %q, want interactive import", activated.OAuthCredentialOrigin)
+	}
+}
+
+// A record whose provenance the daemon already refuses, and an API key, keep
+// their provenance on a switch, and the switch does not report a demotion.
+func TestSwitchActiveReportsNoDemotionWhenProvenanceStays(t *testing.T) {
+	oauth := CodexAuthFile{AuthMode: "chatgpt", Tokens: &CodexTokens{AccessToken: "access", RefreshToken: "refresh", IDToken: "id"}}
+	for _, account := range []StoredCodexAccount{
+		{Email: "legacy@example.com", Auth: oauth},
+		{Email: "own@example.com", OAuthCredentialOrigin: CodexOAuthOriginInteractiveImport, Auth: oauth},
+		{Email: "apikey:paid", Auth: CodexAuthFile{AuthMode: "apikey", OpenAIAPIKey: "sk-test"}},
+	} {
+		t.Run(account.Email, func(t *testing.T) {
+			t.Setenv("CODEX_HOME", t.TempDir())
+			store := CodexStore{Dir: t.TempDir()}
+			if err := store.SaveStored(account); err != nil {
+				t.Fatal(err)
+			}
+			activated, demoted, err := store.SwitchActiveStored(account.Email)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if demoted || activated.OAuthCredentialOrigin != account.OAuthCredentialOrigin {
+				t.Fatalf("demoted = %v, origin %q -> %q", demoted, account.OAuthCredentialOrigin, activated.OAuthCredentialOrigin)
+			}
+		})
 	}
 }
 

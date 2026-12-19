@@ -637,6 +637,38 @@ func TestSyncActiveToStoreDoesNotOverwriteNewerStoredToken(t *testing.T) {
 	}
 }
 
+// The sync reports the record it re-stamped with ~/.codex's credential, and
+// nothing when it kept a newer stored credential (PATCHES §136).
+func TestSyncActiveToStoreBeforeSaveReportsTheRecordItRestamped(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	store := CodexStore{Dir: t.TempDir()}
+	stored := storedOAuthAccount("founders@example.com", "stored", time.Now().Add(time.Hour))
+	stored.OAuthCredentialOrigin = CodexOAuthOriginIsolatedServerLogin
+	if err := store.SaveStored(stored); err != nil {
+		t.Fatal(err)
+	}
+	older := storedOAuthAccount("founders@example.com", "older", time.Now().Add(30*time.Minute))
+	if err := WriteActiveCodexAuth(older.Auth); err != nil {
+		t.Fatal(err)
+	}
+	if _, saved, err := store.SyncActiveToStoreBeforeSave(nil); err != nil || saved {
+		t.Fatalf("an older ~/.codex credential: saved = %v, err = %v; want nothing saved", saved, err)
+	}
+
+	interactive := storedOAuthAccount("founders@example.com", "interactive", time.Now().Add(2*time.Hour))
+	if err := WriteActiveCodexAuth(interactive.Auth); err != nil {
+		t.Fatal(err)
+	}
+	restamped, saved, err := store.SyncActiveToStoreBeforeSave(nil)
+	if err != nil || !saved {
+		t.Fatalf("saved = %v, err = %v", saved, err)
+	}
+	if restamped.Email != stored.Email || restamped.OAuthCredentialOrigin != CodexOAuthOriginInteractiveImport ||
+		restamped.Auth.Tokens.RefreshToken != interactive.Auth.Tokens.RefreshToken {
+		t.Fatalf("restamped = %s origin %q refresh %q", restamped.Email, restamped.OAuthCredentialOrigin, restamped.Auth.Tokens.RefreshToken)
+	}
+}
+
 func TestSyncActiveToStoreBeforeSaveStopsBeforeCredentialMutation(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	store := CodexStore{Dir: t.TempDir()}
@@ -650,7 +682,7 @@ func TestSyncActiveToStoreBeforeSaveStopsBeforeCredentialMutation(t *testing.T) 
 		t.Fatal(err)
 	}
 	wantErr := errors.New("publish generation")
-	err := store.SyncActiveToStoreBeforeSave(func() error { return wantErr })
+	_, _, err := store.SyncActiveToStoreBeforeSave(func() error { return wantErr })
 	if !errors.Is(err, wantErr) {
 		t.Fatalf("sync error = %v, want %v", err, wantErr)
 	}

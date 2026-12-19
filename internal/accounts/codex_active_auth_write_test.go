@@ -89,7 +89,7 @@ func TestRefreshSyncDoesNotOverwriteConcurrentSwitch(t *testing.T) {
 	afterActiveCodexAuthSyncRead = func() {
 		afterActiveCodexAuthSyncRead = nil
 		go func() {
-			_, err := store.SwitchActiveStored(other.Email)
+			_, _, err := store.SwitchActiveStored(other.Email)
 			switchDone <- err
 		}()
 		// Either the switch is parked on the write lock this sync holds, or
