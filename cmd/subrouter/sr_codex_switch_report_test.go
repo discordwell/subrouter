@@ -286,6 +286,8 @@ func originPtr(origin accounts.CodexOAuthCredentialOrigin) *accounts.CodexOAuthC
 // login. Another provider's API key would land there as OPENAI_API_KEY, so it
 // is refused as the picker refuses its row, before anything is written
 // (PATCHES §136). An OpenAI key still switches (TestSRSwitchAPIKeyWritesCodexAuthJSON).
+// ~/.codex holds a pool account's own login, so a refusal placed after the
+// switch's pre-sync would leave that account's record overwritten.
 func TestCodexSwitchRefusesAnotherProvidersAPIKey(t *testing.T) {
 	for _, program := range []string{"sr", "subrouter"} {
 		t.Run(program, func(t *testing.T) {
@@ -293,16 +295,32 @@ func TestCodexSwitchRefusesAnotherProvidersAPIKey(t *testing.T) {
 			if _, _, err := store.AddProviderAPIKey(accounts.ProviderOpenRouter, "work", "sk-or-v1-test"); err != nil {
 				t.Fatal(err)
 			}
+			pool := testCodexAuth("alice@example.com", "acct_alice")
+			pool.Tokens.RefreshToken = "pool-chain"
+			saveCodexRecord(t, store, "alice@example.com", accounts.CodexOAuthOriginIsolatedServerLogin, pool)
+			own := testCodexAuth("alice@example.com", "acct_alice")
+			own.Tokens.RefreshToken = "own-chain"
+			if err := accounts.WriteActiveCodexAuth(own); err != nil {
+				t.Fatal(err)
+			}
+			codexBefore, err := os.ReadFile(accounts.DefaultCodexAuthPath())
+			if err != nil {
+				t.Fatal(err)
+			}
 			out, err := runCodexSwitch(store, program, "", "switch", "work")
 			want := "cannot switch to openrouter:work with " + program + "; openrouter credentials are selected by provider routing"
 			if err == nil || err.Error() != want {
 				t.Fatalf("%s switch work: %v\n%s\nwant: %s", program, err, out, want)
 			}
-			for _, path := range []string{
-				accounts.DefaultCodexAuthPath(),
-				opencode.DefaultAuthPath(),
-				pi.DefaultAuthPath(),
-			} {
+			if after, err := os.ReadFile(accounts.DefaultCodexAuthPath()); err != nil || !bytes.Equal(after, codexBefore) {
+				t.Errorf("the refused switch rewrote ~/.codex (%v)", err)
+			}
+			record, found, err := store.FindStored("alice@example.com")
+			if err != nil || !found || record.OAuthCredentialOrigin != accounts.CodexOAuthOriginIsolatedServerLogin ||
+				record.Auth.Tokens.RefreshToken != "pool-chain" {
+				t.Errorf("the refused switch overwrote the pool's alice record: origin %q, found %v, %v", record.OAuthCredentialOrigin, found, err)
+			}
+			for _, path := range []string{opencode.DefaultAuthPath(), pi.DefaultAuthPath()} {
 				if _, statErr := os.Stat(path); !os.IsNotExist(statErr) {
 					t.Errorf("the refused switch wrote %s (%v)", path, statErr)
 				}
