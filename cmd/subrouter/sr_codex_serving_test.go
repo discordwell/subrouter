@@ -226,6 +226,27 @@ func TestSRStatusJSONSaysWhichCodexAccountsServe(t *testing.T) {
 	}
 }
 
+// sr list marks a refused account after its plan.
+func TestSRListMarksCodexAccountsTheDaemonDoesNotServe(t *testing.T) {
+	m := newCodexServingMachine(t)
+	text := m.run(t, "sr", "list")
+	for account, notServing := range map[string]bool{
+		"alice@example.com": false,
+		"bob@example.com":   true,
+		"carol@example.com": true,
+	} {
+		line := ""
+		for _, candidate := range strings.Split(text, "\n") {
+			if strings.HasPrefix(strings.TrimSpace(candidate), account) {
+				line = candidate
+			}
+		}
+		if got := strings.Contains(line, " (not serving) (added "); got != notServing {
+			t.Errorf("%s: marked not serving = %v, want %v: %q", account, got, notServing, line)
+		}
+	}
+}
+
 // sr <email> prints the same reason and remedy for the account it shows,
 // and nothing for an account that serves.
 func TestSRStatusOneNamesWhyItsCodexAccountDoesNotServe(t *testing.T) {

@@ -1426,6 +1426,9 @@ func (r srRunner) list(args []string) error {
 		duplicateNames[localAccountNameKey(account)]++
 	}
 	needsIDsHint := false
+	// The serving daemon's own question (PATCHES §136): `sr status` says why
+	// and what fixes it.
+	serving := accounts.ReadCodexServingCheck()
 	fmt.Fprintln(r.out)
 	for _, account := range all {
 		marker := ""
@@ -1439,6 +1442,9 @@ func (r srRunner) list(args []string) error {
 		plan := ""
 		if planType := account.PlanType(); planType != "" {
 			plan = "  " + planType
+		}
+		if serving.Refusal(account) != "" {
+			plan += " (not serving)"
 		}
 		fmt.Fprintf(r.out, "  %s%s%s (added %s)\n", name, marker, plan, formatDate(account.AddedAt))
 	}
