@@ -984,6 +984,65 @@ func codexEnrollmentComplete(inventory codexEnrollmentInventory) bool {
 	return len(inventory.candidateByEmail) == len(inventory.retiringByEmail)
 }
 
+// selectCodexRecordsByName is the --only of attest-legacy and enroll-isolated
+// (PATCHES §136): each selector names one record in full, ignoring case, by
+// its stored key, else by its login email or its label (DisplayName), so the
+// name sr status prints selects it. A fragment names nothing. A name two
+// records answer to, such as one email's two workspaces, is refused with
+// their stored keys, which name one each. Two selectors that name one record
+// are a duplicate. It returns the index in records of each selected one, in
+// selector order; notFound completes the error for a name that selects none.
+func selectCodexRecordsByName(records []accounts.StoredCodexAccount, selectors []string, notFound string) ([]int, error) {
+	selected := make([]int, 0, len(selectors))
+	seen := make(map[int]struct{}, len(selectors))
+	for _, raw := range selectors {
+		name := strings.TrimSpace(raw)
+		if name == "" {
+			return nil, errors.New("--only account selector must not be empty")
+		}
+		index, err := codexRecordNamed(records, name)
+		if err != nil {
+			return nil, err
+		}
+		if index < 0 {
+			return nil, fmt.Errorf("--only account %q is %s", name, notFound)
+		}
+		if _, duplicate := seen[index]; duplicate {
+			return nil, fmt.Errorf("duplicate --only account selector %q", name)
+		}
+		seen[index] = struct{}{}
+		selected = append(selected, index)
+	}
+	return selected, nil
+}
+
+// codexRecordNamed is the index of the one record name names in full, -1 for
+// none. A stored key is unique, so it is asked first.
+func codexRecordNamed(records []accounts.StoredCodexAccount, name string) (int, error) {
+	for index, record := range records {
+		if strings.EqualFold(strings.TrimSpace(record.Email), name) {
+			return index, nil
+		}
+	}
+	var matches []int
+	for index, record := range records {
+		if strings.EqualFold(strings.TrimSpace(record.LoginEmail()), name) || strings.EqualFold(strings.TrimSpace(record.DisplayName()), name) {
+			matches = append(matches, index)
+		}
+	}
+	switch len(matches) {
+	case 0:
+		return -1, nil
+	case 1:
+		return matches[0], nil
+	}
+	keys := make([]string, len(matches))
+	for i, index := range matches {
+		keys[i] = records[index].Email
+	}
+	return -1, fmt.Errorf("--only account %q names %d Codex accounts; name one by its stored key: %s", name, len(matches), strings.Join(keys, ", "))
+}
+
 func codexEnrollmentTargets(
 	inventory codexEnrollmentInventory,
 	selectors []string,
@@ -991,22 +1050,13 @@ func codexEnrollmentTargets(
 	if len(selectors) == 0 {
 		return append([]accounts.StoredCodexAccount(nil), inventory.retiring...), nil
 	}
-	targets := make([]accounts.StoredCodexAccount, 0, len(selectors))
-	seen := make(map[string]struct{}, len(selectors))
-	for _, raw := range selectors {
-		selector := strings.ToLower(strings.TrimSpace(raw))
-		if selector == "" {
-			return nil, errors.New("--only account selector must not be empty")
-		}
-		if _, duplicate := seen[selector]; duplicate {
-			return nil, fmt.Errorf("duplicate --only account selector %q", strings.TrimSpace(raw))
-		}
-		target, ok := inventory.retiringByEmail[selector]
-		if !ok {
-			return nil, fmt.Errorf("--only account %q is not a retiring Codex OAuth identity", strings.TrimSpace(raw))
-		}
-		seen[selector] = struct{}{}
-		targets = append(targets, target)
+	selected, err := selectCodexRecordsByName(inventory.retiring, selectors, "not a retiring Codex OAuth identity")
+	if err != nil {
+		return nil, err
+	}
+	targets := make([]accounts.StoredCodexAccount, len(selected))
+	for i, index := range selected {
+		targets[i] = inventory.retiring[index]
 	}
 	return targets, nil
 }

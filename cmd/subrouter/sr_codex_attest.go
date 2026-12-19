@@ -59,9 +59,7 @@ func (r srRunner) attestLegacyCodexCredentials(ctx context.Context, args []strin
 	}
 	if *dryRun {
 		fmt.Fprintf(r.out, "%d stored Codex OAuth account(s) would be attested:\n", len(targets))
-		for _, target := range targets {
-			fmt.Fprintf(r.out, "  %s\n", target.Email)
-		}
+		printCodexTargetReasons(r.out, targets)
 		return nil
 	}
 
@@ -75,10 +73,10 @@ func (r srRunner) attestLegacyCodexCredentials(ctx context.Context, args []strin
 		switch {
 		case err == nil:
 			attested++
-			fmt.Fprintf(r.out, "  attested %s\n", target.Email)
+			fmt.Fprintf(r.out, "  attested %s\n", target.DisplayName())
 		case errors.Is(err, accounts.ErrCodexCredentialAlreadyIsolated):
 			skipped++
-			fmt.Fprintf(r.out, "  skipped  %s: already isolated\n", target.Email)
+			fmt.Fprintf(r.out, "  skipped  %s: already isolated\n", target.DisplayName())
 		case errors.Is(err, accounts.ErrCodexCredentialSharesActiveAuth):
 			// Attesting would rotate the chain ~/.codex holds and sign that
 			// login out; an isolated login gives the pool its own.
@@ -89,7 +87,7 @@ func (r srRunner) attestLegacyCodexCredentials(ctx context.Context, args []strin
 				shared.DisplayName(), codexNotServingReason(shared), codexAddCommand(r.programOrSubrouter(), shared.pinEmail()))
 		default:
 			failed++
-			fmt.Fprintf(r.out, "  failed   %s: %v\n", target.Email, err)
+			fmt.Fprintf(r.out, "  failed   %s: %v\n", target.DisplayName(), err)
 		}
 	}
 	fmt.Fprintf(r.out, "\nAttested %d, skipped %d, failed %d.\n", attested, skipped, failed)
@@ -103,26 +101,17 @@ func selectCodexAttestTargets(targets []codexNotServing, only stringList) ([]cod
 	if len(only) == 0 {
 		return targets, nil
 	}
-	byEmail := make(map[string]codexNotServing, len(targets))
-	for _, target := range targets {
-		byEmail[strings.ToLower(strings.TrimSpace(target.Email))] = target
+	records := make([]accounts.StoredCodexAccount, len(targets))
+	for i, target := range targets {
+		records[i] = target.StoredCodexAccount
 	}
-	selected := make([]codexNotServing, 0, len(only))
-	seen := make(map[string]struct{}, len(only))
-	for _, raw := range only {
-		selector := strings.ToLower(strings.TrimSpace(raw))
-		if selector == "" {
-			return nil, errors.New("--only account selector must not be empty")
-		}
-		if _, dup := seen[selector]; dup {
-			return nil, fmt.Errorf("duplicate --only account selector %q", strings.TrimSpace(raw))
-		}
-		seen[selector] = struct{}{}
-		target, ok := byEmail[selector]
-		if !ok {
-			return nil, fmt.Errorf("--only account %q is not a stored Codex OAuth identity that needs attestation", strings.TrimSpace(raw))
-		}
-		selected = append(selected, target)
+	indexes, err := selectCodexRecordsByName(records, only, "not a stored Codex OAuth identity that needs attestation")
+	if err != nil {
+		return nil, err
+	}
+	selected := make([]codexNotServing, len(indexes))
+	for i, index := range indexes {
+		selected[i] = targets[index]
 	}
 	return selected, nil
 }
