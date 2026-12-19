@@ -352,22 +352,25 @@ func TestRemoveTakesOnlyAWholeName(t *testing.T) {
 		{"worker", "did you mean worker@example.com? nothing was removed"},
 		{"Owner", "did you mean owner@example.com? nothing was removed"},
 		{"ali", "did you mean alice@example.com or malia@example.com? nothing was removed"},
-		{"shared", "did you mean codex-owner-aaaa or codex-owner-bbbb? nothing was removed"},
+		{"shared", "did you mean shared@example.com? nothing was removed"},
 		{"zzz", `no account found matching "zzz"`},
 	} {
 		out, err := m.run("sr", "remove", tc.name)
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("sr remove %s: %v\n%s; want %q", tc.name, err, out, tc.want)
 		}
+		if err != nil && strings.Contains(err.Error()+out, "codex-owner-") {
+			t.Errorf("sr remove %s named an account by its stored key (§87): %v\n%s", tc.name, err, out)
+		}
 		if keys := localCodexKeys(t); !slices.Equal(keys, all) {
 			t.Fatalf("sr remove %s removed something: %v", tc.name, keys)
 		}
 	}
 
-	// A login email two workspaces share names neither.
+	// A login email two workspaces share names neither, and points at the
+	// IDs rather than printing them (§87).
 	if out, err := m.run("sr", "remove", "shared@example.com"); err == nil ||
-		!strings.Contains(err.Error(), "codex-owner-aaaa") || !strings.Contains(err.Error(), "codex-owner-bbbb") ||
-		!strings.Contains(err.Error(), "sr list --ids") || !strings.Contains(err.Error(), "nothing was removed") {
+		err.Error() != "more than one account is named \"shared@example.com\"; name one by the ID `sr list --ids` prints; nothing was removed" {
 		t.Fatalf("an ambiguous name: %v\n%s", err, out)
 	}
 	if _, err := m.run("sr", "remove", "worker@example.com", "alice@example.com"); err == nil ||

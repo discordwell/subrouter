@@ -3,7 +3,6 @@ package accounts
 import (
 	"errors"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 )
@@ -67,8 +66,8 @@ func TestFindStoredByNameMatchesOnlyAWholeName(t *testing.T) {
 	}
 }
 
-// A login email two workspaces share is ambiguous, and the answer names both
-// stored keys so either can be chosen by its key.
+// A login email two workspaces share is ambiguous; each record's stored key
+// still selects it alone.
 func TestFindStoredByNameRefusesANameTwoRecordsShare(t *testing.T) {
 	store := nameStoreFixture(t)
 	_, ok, err := store.FindStoredByName("shared@example.com")
@@ -76,8 +75,8 @@ func TestFindStoredByNameRefusesANameTwoRecordsShare(t *testing.T) {
 		t.Fatalf("shared login email: ok=%v err=%v, want ErrAmbiguousStoredName", ok, err)
 	}
 	for _, key := range []string{"codex-owner-aaaa", "codex-owner-bbbb"} {
-		if !strings.Contains(err.Error(), key) {
-			t.Errorf("ambiguity %q does not name %s", err, key)
+		if found, ok, err := store.FindStoredByName(key); err != nil || !ok || found.Email != key {
+			t.Errorf("FindStoredByName(%q) = %q ok=%v err=%v", key, found.Email, ok, err)
 		}
 	}
 }
