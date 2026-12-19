@@ -1192,8 +1192,15 @@ func (r srRunner) parseCodexAddArgs(args []string) (deviceAuth bool, expectedEma
 	usage := fmt.Sprintf("usage: %s codex add [<email>] [--device-auth]", r.programOrSubrouter())
 	pin := func(value string) error {
 		value = strings.TrimSpace(value)
-		if session.NormalizeUserEmail(value) == "" {
+		address := session.NormalizeUserEmail(value)
+		if address == "" {
 			return fmt.Errorf("%s: %q is not an email; a Codex account is pinned by the email it signs in as", usage, value)
+		}
+		// The pin is the address itself: a display form such as `Alice
+		// <a@example.com>` parses, but the login would then be compared
+		// with the whole text and refused only after it ran.
+		if !strings.EqualFold(address, value) {
+			return fmt.Errorf("%s: %q is not a bare email; give the address alone: %s", usage, value, address)
 		}
 		if expectedEmail != "" && !strings.EqualFold(expectedEmail, value) {
 			return fmt.Errorf("%s: two different emails were given, %s and %s", usage, expectedEmail, value)
