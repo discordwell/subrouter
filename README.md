@@ -441,9 +441,9 @@ is stored on the server. A team or hosted add says `to the shared team.` or
 The daemon serves a Codex record only when an isolated login made it, or
 `attest-legacy` proved it isolated, and `~/.codex` does not hold the same
 refresh-token chain. ChatGPT refresh tokens rotate on use, and two holders of
-one chain sign each other out. `sr status` prints
-`not serving` in such a row's `Status` cell, and one line under the table for
-each such account:
+one chain sign each other out. `sr status` prints `not serving` in such a
+row's `Status` cell, or its spent meter while one is spent, and one line
+under the table for each such account:
 
 ```text
 alice@example.com does not serve the pool: it is your own Codex login (~/.codex). Give the pool its own login: sr codex add alice@example.com

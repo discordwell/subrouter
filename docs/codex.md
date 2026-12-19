@@ -78,9 +78,10 @@ usage sweep, so no new session is placed on it.
 `sr codex <verb>` command, what an add prints, and the three reasons a record
 does not serve. These commands show and repair such records:
 
-- `sr status` prints `not serving` in a refused row's `Status` cell, and one
-  line under the local table for each refused account, with its reason and
-  the `sr codex add <email>` that gives the pool its own login.
+- `sr status` prints `not serving` in a refused row's `Status` cell, or its
+  spent meter while one is spent, and one line under the local table for each
+  refused account, with its reason and the `sr codex add <email>` that gives
+  the pool its own login.
   `sr status --json` gives each local Codex account `serving` and, while it
   does not serve, `not_serving_reason` (`personal-login`, `legacy` or
   `shares-personal-login`). `sr list` marks it `(not serving)`, and `sr doctor`
