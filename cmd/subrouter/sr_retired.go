@@ -246,8 +246,7 @@ func (r srRunner) retiredScopedRemove(program, verb string, args []string) error
 			return errors.New("unknown flag: --server")
 		}
 		rest, server := takeServerFlag(args[1:])
-		return retiredError(program, verb+" --server", fmt.Sprintf("%s claude remove %s --server %s",
-			program, orPlaceholder(firstPositional(rest), "<name>"), orPlaceholder(server, "<server>")))
+		return retiredServerRemoval(program, verb+" --server", orPlaceholder(firstPositional(rest), "<name>"), server, false)
 	}
 	if len(args) < 3 {
 		return nil
@@ -282,9 +281,22 @@ func (r srRunner) retiredScopedRemove(program, verb string, args []string) error
 	case codexProviderWords[provider]:
 		return retiredError(program, typed, "SUBROUTER_CODEX_SERVER="+server+" "+program+" remove "+name)
 	default:
-		return retiredError(program, typed, fmt.Sprintf("%s claude remove %s --server %s",
-			program, name, orPlaceholder(server, "<server>")))
+		return retiredServerRemoval(program, typed, name, server, scope == "remote")
 	}
+}
+
+// retiredServerRemoval points a retired server removal that does not say whose
+// account it names at both replacements: since PATCHES §136 `sr claude remove
+// --server` removes only a Claude account, and a Codex account is removed by
+// `sr remove` with the server selected. remote is the `remote` scope word,
+// which meant the default server, so the Codex form needs no server named.
+func retiredServerRemoval(program, typed, name, server string, remote bool) error {
+	codex := fmt.Sprintf("`SUBROUTER_CODEX_SERVER=%s %s remove %s`", orPlaceholder(server, "<server>"), program, name)
+	if remote {
+		codex = fmt.Sprintf("`%s remove %s` with the server selected", program, name)
+	}
+	return fmt.Errorf("`%s %s` is retired; use `%s claude remove %s --server %s` for a Claude account, or %s for a Codex account",
+		program, typed, program, name, orPlaceholder(server, "<server>"), codex)
 }
 
 // hasServerFlag reports whether args spell --server in either form.

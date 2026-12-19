@@ -1381,6 +1381,12 @@ func TestGrammarRetiredSpellingsPointAtTheNewOne(t *testing.T) {
 		{true, []string{"remove", "home", "claude", "work"}, "sr claude remove work --server home"},
 		{true, []string{"remove", "remote", "work"}, "sr claude remove work --server home"},
 		{true, []string{"rm", "work", "--server", "home"}, "sr claude remove work --server home"},
+		// PATCHES §136: `sr claude remove --server` removes only a Claude
+		// account, so a pointer that does not know the provider names the
+		// Codex form too.
+		{true, []string{"remove", "home", "worker@example.com"}, "use `sr claude remove worker@example.com --server home` for a Claude account, or `SUBROUTER_CODEX_SERVER=home sr remove worker@example.com` for a Codex account"},
+		{true, []string{"rm", "worker@example.com", "--server", "home"}, "or `SUBROUTER_CODEX_SERVER=home sr remove worker@example.com` for a Codex account"},
+		{true, []string{"remove", "remote", "work"}, "or `sr remove work` with the server selected for a Codex account"},
 		{true, []string{"remove", "box2", "codex", "a@example.com"}, "use `SUBROUTER_CODEX_SERVER=box2 sr remove a@example.com`"},
 		{true, []string{"remove", "remote", "openai", "a@example.com"}, "use `sr remove a@example.com` with the server selected"},
 		{true, []string{"claude", "add", "work", "--push"}, "--push is retired"},
