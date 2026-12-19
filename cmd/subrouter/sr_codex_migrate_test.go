@@ -1120,10 +1120,22 @@ func TestCodexMigrateIsolationReenrollsExpectedAccountsAndPreservesActiveAuth(t 
 	if targets, err := codexIsolationTargets(store); err != nil || len(targets) != 0 {
 		t.Fatalf("remaining targets = %d, err=%v", len(targets), err)
 	}
-	for _, want := range []string{"Found 2", "Migrated 2 Codex OAuth account(s)", "Local Codex auth was left unchanged"} {
+	// Each account says it as a Codex add does (PATCHES §136); the lines every
+	// add ends with come once, after the summary.
+	for _, want := range []string{
+		"Found 2",
+		"\nSigned in again as alpha@example.com: this machine's pool has the new login.\nIt was not serving the pool before, and now it is.\n",
+		"\nSigned in again as beta@example.com: this machine's pool has the new login.\nIt was not serving the pool before, and now it is.\n",
+	} {
 		if !strings.Contains(out.String(), want) {
 			t.Fatalf("output missing %q:\n%s", want, out.String())
 		}
+	}
+	if want := "\nMigrated 2 Codex OAuth account(s).\nYour own Codex login (~/.codex) was not touched.\nSee it with: subrouter status\n"; !strings.HasSuffix(out.String(), want) {
+		t.Fatalf("output does not end with %q:\n%s", want, out.String())
+	}
+	if n := strings.Count(out.String(), "See it with:"); n != 1 {
+		t.Fatalf("the closing lines came %d times:\n%s", n, out.String())
 	}
 }
 
