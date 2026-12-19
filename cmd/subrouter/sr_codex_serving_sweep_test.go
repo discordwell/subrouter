@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -131,4 +133,71 @@ func TestServerAPIKeyFootnoteSaysOnThatServer(t *testing.T) {
 			t.Fatalf("keyless footnotes:\n%s", text)
 		}
 	})
+}
+
+// A not-serving line names its account exactly as the account's table row
+// and sr status --json do, by the login email (PATCHES §87, §136). The line
+// used DisplayName, which prefers an explicit label and gives an
+// owner-keyed record with no plan claim a "[workspace ...]" suffix the row
+// does not show. The stored key (codex-owner-...) never prints.
+func TestNotServingLineNamesTheAccountAsItsRowDoes(t *testing.T) {
+	m := newCodexServingMachine(t)
+	if err := m.store.SaveStored(accounts.StoredCodexAccount{
+		Email: "gina@example.com", Label: "work", AddedAt: time.Now().UTC().Format(time.RFC3339),
+		Auth: testCodexAuth("gina@example.com", "acct_gina"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	frank := saveOwnerKeyedCodexRecord(t, m.store, "frank@example.com", "acct_frank_workspace", "")
+	if !strings.Contains(frank.DisplayName(), "[workspace") {
+		t.Fatalf("fixture: frank's DisplayName %q has no workspace suffix, so the test cannot tell the names apart", frank.DisplayName())
+	}
+	lines := map[string]string{
+		"gina@example.com":  "  gina@example.com does not serve the pool: it was stored before isolated logins. Give the pool its own login: sr codex add gina@example.com\n",
+		"frank@example.com": "  frank@example.com does not serve the pool: it was stored before isolated logins. Give the pool its own login: sr codex add frank@example.com\n",
+	}
+
+	text := m.run(t, "sr", "status")
+	for account, line := range lines {
+		if row := tableRowNaming(t, text, account); !strings.Contains(row, "not serving") {
+			t.Errorf("%s's row does not say not serving: %q", account, row)
+		}
+		if !strings.Contains(text, line) {
+			t.Errorf("sr status is missing %q:\n%s", line, text)
+		}
+	}
+	if strings.Contains(text, "work does not serve") || strings.Contains(text, "[workspace") || strings.Contains(text, frank.Email) {
+		t.Errorf("sr status names an account other than as its row does:\n%s", text)
+	}
+
+	var status srStatusJSON
+	if err := json.Unmarshal([]byte(m.run(t, "sr", "status", "--json")), &status); err != nil {
+		t.Fatal(err)
+	}
+	labels := map[string]string{}
+	for _, account := range status.Providers["codex"].Accounts {
+		labels[account.ID] = account.Label
+	}
+	if labels["gina@example.com"] != "gina@example.com" || labels[frank.Email] != "frank@example.com" {
+		t.Errorf("sr status --json labels = %v, want the login emails the lines print", labels)
+	}
+
+	one := m.run(t, "sr", "frank@example.com")
+	if !strings.Contains(one, lines["frank@example.com"]) || strings.Contains(one, frank.Email) || strings.Contains(one, "[workspace") {
+		t.Errorf("sr frank@example.com:\n%s", one)
+	}
+
+	var out bytes.Buffer
+	runner := srRunner{program: "sr", store: m.store, in: strings.NewReader(""), out: &out, errOut: &out}
+	if err := runner.codexAccount(context.Background(), []string{"isolation-check"}); !errors.Is(err, errCodexIsolationCheckFailed) {
+		t.Fatalf("isolation-check: %v\n%s", err, out.String())
+	}
+	for _, line := range lines {
+		if !strings.Contains(out.String(), line) {
+			t.Errorf("isolation-check is missing %q:\n%s", line, out.String())
+		}
+	}
+	if strings.Contains(out.String(), frank.Email) || strings.Contains(out.String(), "[workspace") || strings.Contains(out.String(), "work does not serve") {
+		t.Errorf("isolation-check names an account other than as sr status does:\n%s", out.String())
+	}
 }

@@ -635,7 +635,7 @@ func (r srRunner) checkCodexIsolation(args []string) error {
 	}
 	for _, target := range targets {
 		result.AccountsToMigrate = append(result.AccountsToMigrate, codexIsolationAccount{
-			ID: target.Email, Label: target.DisplayName(), Reason: string(target.refusal),
+			ID: target.Email, Label: codexRecordLabel(target.StoredCodexAccount), Reason: string(target.refusal),
 		})
 	}
 	if comparisonRequested {
@@ -719,11 +719,11 @@ func (r srRunner) migrateCodexIsolation(ctx context.Context, args []string) erro
 	daemon := readCodexDaemonStore(r.store)
 
 	for index, target := range targets {
-		fmt.Fprintf(r.out, "\nSign in as %s (%d/%d).\n", target.DisplayName(), index+1, len(targets))
+		fmt.Fprintf(r.out, "\nSign in as %s (%d/%d).\n", target.name, index+1, len(targets))
 		auth, email, loginErr := r.isolatedCodexLogin(ctx, *deviceAuth, "")
 		if loginErr != nil {
 			reportCodexIsolationRemaining(r.out, r.store)
-			return fmt.Errorf("isolated login for %s: %w", target.DisplayName(), loginErr)
+			return fmt.Errorf("isolated login for %s: %w", target.name, loginErr)
 		}
 		unchanged, checkErr := originalActive.unchanged()
 		if checkErr != nil {
@@ -737,7 +737,7 @@ func (r srRunner) migrateCodexIsolation(ctx context.Context, args []string) erro
 		if !accounts.CanReplaceCodexOAuthIdentity(target.Auth, auth) {
 			fmt.Fprintln(r.out, "No stored credential was changed for this login.")
 			reportCodexIsolationRemaining(r.out, r.store)
-			return fmt.Errorf("logged in as %s, expected %s", email, target.DisplayName())
+			return fmt.Errorf("logged in as %s, expected %s", email, target.name)
 		}
 		if isolatedCodexAuthSharesActive(auth) {
 			fmt.Fprintln(r.out, "No stored credential was changed for this login.")
@@ -750,7 +750,7 @@ func (r srRunner) migrateCodexIsolation(ctx context.Context, args []string) erro
 		})
 		if err != nil {
 			reportCodexIsolationRemaining(r.out, r.store)
-			return fmt.Errorf("replace isolated credential for %s: %w", target.DisplayName(), err)
+			return fmt.Errorf("replace isolated credential for %s: %w", target.name, err)
 		}
 		// Every target is a record the daemon refuses to serve
 		// (codexIsolationTargets), and the replacement is an isolated login.
@@ -1168,11 +1168,13 @@ func (r srRunner) enrollCodexIsolation(ctx context.Context, args []string) error
 		fmt.Fprintf(r.out, "Selected %d of %d retiring Codex OAuth account(s); %d require isolated enrollment.\n", len(targets), len(inventory.retiring), len(pending))
 	}
 	fmt.Fprintln(r.out, "Each login uses a temporary CODEX_HOME; local Codex auth and the retiring state tree will not be changed.")
+	names := codexRecordNames(inventory.retiring)
 	for index, target := range pending {
-		fmt.Fprintf(r.out, "\nSign in as %s (%d/%d).\n", target.DisplayName(), index+1, len(pending))
+		name := names[target.Email]
+		fmt.Fprintf(r.out, "\nSign in as %s (%d/%d).\n", name, index+1, len(pending))
 		auth, email, err := r.isolatedCodexLogin(ctx, *deviceAuth, "")
 		if err != nil {
-			return fmt.Errorf("isolated login for %s: %w", target.DisplayName(), err)
+			return fmt.Errorf("isolated login for %s: %w", name, err)
 		}
 		if err := verifyEnrollmentSourcesUnchanged(originalActive, retiringStore.Dir, retiringBefore); err != nil {
 			return err
@@ -1195,7 +1197,7 @@ func (r srRunner) enrollCodexIsolation(ctx context.Context, args []string) error
 			}
 			selector := strings.ToLower(strings.TrimSpace(target.Email))
 			if _, exists := latest.candidateByEmail[selector]; exists {
-				return false, fmt.Errorf("candidate account %s changed during enrollment; rerun to resume", target.DisplayName())
+				return false, fmt.Errorf("candidate account %s changed during enrollment; rerun to resume", name)
 			}
 			if err := validateFreshEnrollmentAuth(auth, email, target, latest); err != nil {
 				return false, err
@@ -1212,9 +1214,9 @@ func (r srRunner) enrollCodexIsolation(ctx context.Context, args []string) error
 			return true, nil
 		})
 		if err != nil {
-			return fmt.Errorf("publish isolated credential for %s: %w", target.DisplayName(), err)
+			return fmt.Errorf("publish isolated credential for %s: %w", name, err)
 		}
-		fmt.Fprintf(r.out, "Enrolled %s (%d remaining).\n", target.DisplayName(), len(pending)-index-1)
+		fmt.Fprintf(r.out, "Enrolled %s (%d remaining).\n", name, len(pending)-index-1)
 	}
 
 	if err := verifyEnrollmentSourcesUnchanged(originalActive, retiringStore.Dir, retiringBefore); err != nil {

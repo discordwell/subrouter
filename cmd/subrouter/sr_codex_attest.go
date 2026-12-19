@@ -74,10 +74,10 @@ func (r srRunner) attestLegacyCodexCredentials(ctx context.Context, args []strin
 		switch {
 		case err == nil:
 			attested++
-			fmt.Fprintf(r.out, "  attested %s\n", target.DisplayName())
+			fmt.Fprintf(r.out, "  attested %s\n", target.name)
 		case errors.Is(err, accounts.ErrCodexCredentialAlreadyIsolated):
 			skipped++
-			fmt.Fprintf(r.out, "  skipped  %s: already isolated\n", target.DisplayName())
+			fmt.Fprintf(r.out, "  skipped  %s: already isolated\n", target.name)
 		case errors.Is(err, accounts.ErrCodexCredentialSharesActiveAuth):
 			// Attesting would rotate the chain ~/.codex holds and sign that
 			// login out; an isolated login gives the pool its own.
@@ -85,10 +85,10 @@ func (r srRunner) attestLegacyCodexCredentials(ctx context.Context, args []strin
 			shared := target
 			shared.refusal = accounts.CodexRefusalSharesPersonalLogin
 			fmt.Fprintf(r.out, "  skipped  %s: %s. Give the pool its own login: %s\n",
-				shared.DisplayName(), codexNotServingReason(shared), codexAddCommand(r.programOrSubrouter(), shared.pinEmail()))
+				shared.name, codexNotServingReason(shared), codexAddCommand(r.programOrSubrouter(), shared.pinEmail()))
 		default:
 			failed++
-			fmt.Fprintf(r.out, "  failed   %s: %v\n", target.DisplayName(), err)
+			fmt.Fprintf(r.out, "  failed   %s: %v\n", target.name, err)
 		}
 	}
 	fmt.Fprintf(r.out, "\nAttested %d, skipped %d, failed %d.\n", attested, skipped, failed)
