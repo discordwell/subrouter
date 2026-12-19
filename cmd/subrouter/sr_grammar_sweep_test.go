@@ -296,3 +296,36 @@ func TestGrammarLogoutHelpPrintsItsUsage(t *testing.T) {
 		t.Fatalf("a logout that only asked for help rewrote cloud.json (%v):\n%s", err, after)
 	}
 }
+
+// The usage errors of the isolation commands name the program typed (PATCHES
+// §136), as the other Codex account verbs do: they said `sr` under cx and
+// subrouter. isolation-check's JSON keeps naming `sr codex migrate-isolation`
+// as its remediation, which deploy scripts read.
+func TestGrammarIsolationUsageNamesTheProgramTyped(t *testing.T) {
+	m := newGrammarMachine(t, false)
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"codex", "isolation-check", "stray"}, "usage: sr codex isolation-check [--json] [--retiring-state-dir PATH] [--allow-shared-active ACCOUNT]..."},
+		{[]string{"codex", "migrate-isolation", "stray"}, "usage: sr codex migrate-isolation [--device-auth]"},
+		{[]string{"codex", "enroll-isolated"}, "usage: sr codex enroll-isolated --retiring-state-dir PATH [--device-auth] [--only ACCOUNT]..."},
+		{[]string{"codex", "attest-legacy", "stray"}, "usage: sr codex attest-legacy [--state-dir PATH] [--dry-run] [--only ACCOUNT]..."},
+	} {
+		for _, program := range []string{"sr", "subrouter", "cx"} {
+			var err error
+			if program == "cx" {
+				_, err = m.runCX(tc.args...)
+			} else {
+				_, err = m.run(program, tc.args...)
+			}
+			want := strings.Replace(tc.want, "usage: sr ", "usage: "+program+" ", 1)
+			if err == nil || err.Error() != want {
+				t.Errorf("%s %s: %v\nwant %s", program, strings.Join(tc.args, " "), err, want)
+			}
+		}
+	}
+	if runs := m.codexInvocations(); len(runs) > 0 {
+		t.Fatalf("the real Codex CLI ran: %v", runs)
+	}
+}

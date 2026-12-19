@@ -20,6 +20,7 @@ import (
 
 const codexIsolationRemediation = "sr codex migrate-isolation"
 const codexIsolatedEnrollmentCommand = "sr codex enroll-isolated"
+const codexIsolationCheckCommand = "sr codex isolation-check"
 const codexIsolationComparisonRemediation = "verify candidate and retiring credential stores before activation"
 const codexIsolationAllowSharedEnv = "SUBROUTER_CODEX_ISOLATION_ALLOW_SHARED"
 
@@ -94,6 +95,13 @@ func codexAccountUsage(program string) string {
 	}
 	last := len(forms) - 1
 	return strings.Join(forms[:last], ", ") + ", or " + forms[last]
+}
+
+// codexCommandFor is command, an `sr codex …` line, under the program typed
+// (PATCHES §136), for a usage error. The JSON remediation and the status
+// banner keep the constant itself.
+func codexCommandFor(program, command string) string {
+	return program + strings.TrimPrefix(command, "sr")
 }
 
 func isCodexIsolationCheckCommand(args []string) bool {
@@ -589,7 +597,8 @@ func (r srRunner) codexAccount(ctx context.Context, args []string) error {
 }
 
 func (r srRunner) checkCodexIsolation(args []string) error {
-	flags := flag.NewFlagSet("sr codex isolation-check", flag.ContinueOnError)
+	command := codexCommandFor(r.programOrSubrouter(), codexIsolationCheckCommand)
+	flags := flag.NewFlagSet(command, flag.ContinueOnError)
 	flags.SetOutput(r.errOut)
 	jsonOutput := flags.Bool("json", false, "print machine-readable JSON")
 	retiringStateDir := flags.String("retiring-state-dir", "", "compare against the retiring service state root")
@@ -599,7 +608,7 @@ func (r srRunner) checkCodexIsolation(args []string) error {
 		return err
 	}
 	if flags.NArg() != 0 {
-		return errors.New("usage: sr codex isolation-check [--json] [--retiring-state-dir PATH] [--allow-shared-active ACCOUNT]...")
+		return fmt.Errorf("usage: %s [--json] [--retiring-state-dir PATH] [--allow-shared-active ACCOUNT]...", command)
 	}
 	comparisonRequested := false
 	flags.Visit(func(parsed *flag.Flag) {
@@ -682,14 +691,15 @@ func (r srRunner) checkCodexIsolation(args []string) error {
 }
 
 func (r srRunner) migrateCodexIsolation(ctx context.Context, args []string) error {
-	flags := flag.NewFlagSet(codexIsolationRemediation, flag.ContinueOnError)
+	command := codexCommandFor(r.programOrSubrouter(), codexIsolationRemediation)
+	flags := flag.NewFlagSet(command, flag.ContinueOnError)
 	flags.SetOutput(r.errOut)
 	deviceAuth := flags.Bool("device-auth", false, "use codex login --device-auth")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
 	if flags.NArg() != 0 {
-		return fmt.Errorf("usage: %s [--device-auth]", codexIsolationRemediation)
+		return fmt.Errorf("usage: %s [--device-auth]", command)
 	}
 	targets, err := codexIsolationTargets(r.store)
 	if err != nil {
@@ -1088,7 +1098,8 @@ func selectedCodexEnrollmentComplete(
 }
 
 func (r srRunner) enrollCodexIsolation(ctx context.Context, args []string) error {
-	flags := flag.NewFlagSet(codexIsolatedEnrollmentCommand, flag.ContinueOnError)
+	command := codexCommandFor(r.programOrSubrouter(), codexIsolatedEnrollmentCommand)
+	flags := flag.NewFlagSet(command, flag.ContinueOnError)
 	flags.SetOutput(r.errOut)
 	retiringStateDir := flags.String("retiring-state-dir", "", "read the retiring service state root")
 	deviceAuth := flags.Bool("device-auth", false, "use codex login --device-auth")
@@ -1098,7 +1109,7 @@ func (r srRunner) enrollCodexIsolation(ctx context.Context, args []string) error
 		return err
 	}
 	if flags.NArg() != 0 || strings.TrimSpace(*retiringStateDir) == "" {
-		return fmt.Errorf("usage: %s --retiring-state-dir PATH [--device-auth] [--only ACCOUNT]...", codexIsolatedEnrollmentCommand)
+		return fmt.Errorf("usage: %s --retiring-state-dir PATH [--device-auth] [--only ACCOUNT]...", command)
 	}
 	candidateRoot, err := normalizeStateRoot(storepath.StateDir())
 	if err != nil {

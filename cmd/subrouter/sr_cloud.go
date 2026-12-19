@@ -1451,7 +1451,7 @@ func (r srRunner) isolatedCodexLogin(
 	forServer string,
 ) (accounts.CodexAuthFile, string, error) {
 	lock, err := accounts.AcquireActiveCodexAuthLock(func() {
-		fmt.Fprintln(r.out, "Another sr add/login is in progress; waiting...")
+		fmt.Fprintf(r.out, "Another %s add/login is in progress; waiting...\n", r.programOrSubrouter())
 	})
 	if err != nil {
 		return accounts.CodexAuthFile{}, "", fmt.Errorf("lock isolated Codex login: %w", err)
