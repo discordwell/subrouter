@@ -150,25 +150,25 @@ func (snapshot activeCodexAuthSnapshot) unchanged() (bool, error) {
 	return snapshot.exists == current.exists && bytes.Equal(snapshot.body, current.body), nil
 }
 
-func codexIsolationTargets(store accounts.CodexStore) ([]accounts.StoredCodexAccount, error) {
+func codexIsolationTargets(store accounts.CodexStore) ([]codexNotServing, error) {
 	return codexIsolationTargetsFromList(store, store.ListStored)
 }
 
-func codexIsolationTargetsReadOnly(store accounts.CodexStore) ([]accounts.StoredCodexAccount, error) {
+func codexIsolationTargetsReadOnly(store accounts.CodexStore) ([]codexNotServing, error) {
 	return codexIsolationTargetsFromList(store, store.ListStoredReadOnly)
 }
 
 func codexIsolationTargetsReadOnlyWithAllowlist(
 	store accounts.CodexStore,
 	allowShared map[string]struct{},
-) ([]accounts.StoredCodexAccount, int, error) {
+) ([]codexNotServing, int, error) {
 	return codexIsolationTargetsFromListWithAllowlist(store, store.ListStoredReadOnly, allowShared)
 }
 
 func codexIsolationTargetsFromList(
 	store accounts.CodexStore,
 	list func() ([]accounts.StoredCodexAccount, error),
-) ([]accounts.StoredCodexAccount, error) {
+) ([]codexNotServing, error) {
 	targets, _, err := codexIsolationTargetsFromListWithAllowlist(store, list, nil)
 	return targets, err
 }
@@ -177,29 +177,26 @@ func codexIsolationTargetsFromListWithAllowlist(
 	store accounts.CodexStore,
 	list func() ([]accounts.StoredCodexAccount, error),
 	allowShared map[string]struct{},
-) ([]accounts.StoredCodexAccount, int, error) {
+) ([]codexNotServing, int, error) {
 	stored, err := list()
 	if err != nil {
 		return nil, 0, err
 	}
 	// The serving daemon's own question (accounts.CodexServingCheck): a target
-	// is a record it refuses.
-	check := accounts.ReadCodexServingCheck()
-	targets := make([]accounts.StoredCodexAccount, 0)
+	// is a record it refuses, with why, as sr status names it.
+	targets := make([]codexNotServing, 0)
 	allowed := 0
-	for _, account := range stored {
-		switch refusal := check.Refusal(account); {
-		case refusal == "":
-		case refusal == accounts.CodexRefusalSharesPersonalLogin && codexIsolationSharedAccountAllowed(account, allowShared):
+	for _, account := range codexServingAnswers(stored).notServing {
+		if account.refusal == accounts.CodexRefusalSharesPersonalLogin && codexIsolationSharedAccountAllowed(account.StoredCodexAccount, allowShared) {
 			// A named, trusted account may be deliberately quarantined while
 			// it still shares the machine's interactive chain. This exception
 			// applies only to the deployment preflight. Serving still rejects
 			// the shared chain, so the account cannot rotate the interactive
 			// credential.
 			allowed++
-		default:
-			targets = append(targets, account)
+			continue
 		}
+		targets = append(targets, account)
 	}
 	return targets, allowed, nil
 }
