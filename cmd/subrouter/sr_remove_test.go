@@ -243,8 +243,7 @@ func TestRemoveWithAServerSelectedTakesOnlyAWholeName(t *testing.T) {
 	home.plantCodex(t, "worker@example.com", "worker@example.com")
 
 	out, err := m.run("sr", "remove", "work")
-	if err == nil || !strings.Contains(err.Error(), `server home has no Codex account named "work"`) ||
-		!strings.Contains(err.Error(), "SUBROUTER_CODEX_SERVER=local sr remove work") {
+	if err == nil || err.Error() != `server home has no Codex account named "work"` {
 		t.Fatalf("a fragment: %v\n%s", err, out)
 	}
 	if keys := home.codexKeys(t); !slices.Equal(keys, []string{"worker@example.com"}) {
@@ -553,5 +552,56 @@ func TestClaudeRemoveServerTrimsTheName(t *testing.T) {
 	if _, err := m.run("sr", "claude", "remove", "  ", "--server", "home"); err == nil ||
 		err.Error() != "usage: sr claude remove <name> [--server <server>]" {
 		t.Fatalf("a blank name with --server: %v", err)
+	}
+}
+
+// With a server selected, `sr remove <name>` for a name the server holds as
+// something other than a Codex account says what it holds and what removes it
+// (PATCHES §136). It used to say the server had no Codex account of that name
+// and suggest removing one from this machine, though the server held it.
+func TestRemoveWithAServerSelectedSaysWhatTheServerHoldsUnderTheName(t *testing.T) {
+	m := newGrammarMachine(t, true, "home")
+	codexStore, claudeStore := startRealRoute(t, m)
+	if _, err := claudeStore.CreateProfile("work"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := codexStore.AddProviderAPIKey(accounts.ProviderQwenToken, "plan", "qwen-test-key"); err != nil {
+		t.Fatal(err)
+	}
+	if err := codexStore.SaveStored(accounts.StoredCodexAccount{
+		Email: "worker@example.com", Provider: accounts.ProviderCodex, Auth: testCodexAuth("worker@example.com", "acct-worker"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	all := []string{"qwen-token:plan", "worker@example.com"}
+
+	for _, tc := range []struct{ name, want string }{
+		{"work", `server home holds "work" as a Claude account, not a Codex account; nothing was removed. ` +
+			"To remove it: sr claude remove work --server home"},
+		{"qwen-token:plan", `server home holds "qwen-token:plan" as a qwen-token API key, not a Codex account; nothing was removed. ` +
+			"sr remove does not remove a qwen-token key from a server"},
+		{"nobody@example.com", `server home has no Codex account named "nobody@example.com"`},
+	} {
+		out, err := m.run("sr", "remove", tc.name)
+		if err == nil || err.Error() != tc.want {
+			t.Fatalf("sr remove %s: %v\n%s\nwant %q", tc.name, err, out, tc.want)
+		}
+		stored, err := codexStore.ListStored()
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys := []string{}
+		for _, account := range stored {
+			keys = append(keys, account.Email)
+		}
+		if !slices.Equal(keys, all) {
+			t.Fatalf("sr remove %s left the server's store %v, want %v", tc.name, keys, all)
+		}
+		if _, ok := claudeStore.FindProfile("work"); !ok {
+			t.Fatalf("sr remove %s took the server's Claude account", tc.name)
+		}
+	}
+	if out, err := m.run("sr", "claude", "remove", "work", "--server", "home"); err != nil || out != "Removed Claude account work from server home.\n" {
+		t.Fatalf("the command the answer named: %v\n%s", err, out)
 	}
 }

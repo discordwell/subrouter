@@ -178,6 +178,19 @@ func (b *grammarBox) serve(w http.ResponseWriter, r *http.Request) {
 			b.deleted = append(b.deleted, name)
 			removedFrom = append(removedFrom, "claude")
 		}
+		if len(removedFrom) == 0 && provider == "codex" {
+			// What the name is held as instead, as the real route says.
+			heldAs := []string{}
+			if account, ok, _ := b.codex.FindStoredByName(name); ok && account.ProviderOrDefault() != accounts.ProviderCodex {
+				heldAs = append(heldAs, string(account.ProviderOrDefault()))
+			}
+			if _, ok := b.held[name]; ok {
+				heldAs = append(heldAs, "claude")
+			}
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": "account not found", "held_as": heldAs})
+			return
+		}
 		if len(removedFrom) == 0 {
 			http.Error(w, `{"error":"not found"}`, http.StatusNotFound)
 			return

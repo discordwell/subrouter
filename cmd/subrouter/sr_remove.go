@@ -64,8 +64,7 @@ func (r srRunner) deleteServerAccount(ctx context.Context, server srServerConfig
 	case http.StatusOK:
 	case http.StatusNotFound:
 		if provider == accounts.ProviderCodex {
-			return fmt.Errorf("server %s has no Codex account named %q; to remove one from this machine instead: SUBROUTER_CODEX_SERVER=local %s remove %s",
-				server.Name, name, r.programOrSubrouter(), name)
+			return r.serverCodexRemovalMiss(server, name, answer.refusal)
 		}
 		return fmt.Errorf("server %s has no %s account named %q", server.Name, kind, name)
 	case http.StatusConflict:
@@ -89,6 +88,34 @@ func (r srRunner) deleteServerAccount(ctx context.Context, server srServerConfig
 	}
 	fmt.Fprintf(r.out, "Removed %s account %s from %s.\n", kind, label, where)
 	return nil
+}
+
+// serverCodexRemovalMiss answers a Codex removal the server found no Codex
+// account for (PATCHES §136): what the server says it holds under the name
+// instead (the 404's held_as), with the command that removes a Claude account
+// or the plain fact that this command does not remove another provider's key
+// from a server. It never suggests a removal from this machine.
+func (r srRunner) serverCodexRemovalMiss(server srServerConfig, name, refusal string) error {
+	var reply struct {
+		HeldAs []string `json:"held_as"`
+	}
+	_ = json.Unmarshal([]byte(refusal), &reply)
+	program := r.programOrSubrouter()
+	var held, remedies []string
+	for _, kind := range reply.HeldAs {
+		if kind == string(accounts.ProviderClaude) {
+			held = append(held, "a Claude account")
+			remedies = append(remedies, fmt.Sprintf("To remove it: %s claude remove %s --server %s", program, name, server.Name))
+			continue
+		}
+		held = append(held, "a "+kind+" API key")
+		remedies = append(remedies, fmt.Sprintf("%s remove does not remove a %s key from a server", program, kind))
+	}
+	if len(held) == 0 {
+		return fmt.Errorf("server %s has no Codex account named %q", server.Name, name)
+	}
+	return fmt.Errorf("server %s holds %q as %s, not a Codex account; nothing was removed. %s",
+		server.Name, name, strings.Join(held, " and as "), strings.Join(remedies, ". "))
 }
 
 // sendServerAccountDelete sends the one DELETE and reads its answer. Upstream's
