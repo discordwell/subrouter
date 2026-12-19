@@ -1286,6 +1286,7 @@ func (r srRunner) importActive(ctx context.Context) error {
 	if !ready {
 		return fmt.Errorf("no active Codex OAuth auth found in %s", accounts.DefaultCodexAuthPath())
 	}
+	servedBefore := codexServingNow(r.store)
 	var account accounts.StoredCodexAccount
 	var existed bool
 	err = proxy.PublishAccountDiskMutation(ctx, r.store.StoreDir(), func() (bool, error) {
@@ -1301,6 +1302,7 @@ func (r srRunner) importActive(ctx context.Context) error {
 	} else {
 		fmt.Fprintf(r.out, "Imported account: %s\n", account.DisplayName())
 	}
+	r.printImportServing(servedBefore, account)
 	return nil
 }
 
@@ -2284,8 +2286,12 @@ func (r srRunner) switchAccount(ctx context.Context, selector string, opts srSwi
 	if !ok {
 		return fmt.Errorf("no account found matching %q", selector)
 	}
+	servedBefore := codexServingNow(r.store)
+	var restamped accounts.StoredCodexAccount
+	var didRestamp bool
 	err = proxy.WithAccountDiskMutationPublication(ctx, r.store.StoreDir(), func(publish func() error) error {
-		_, _, syncErr := r.store.SyncActiveToStoreBeforeSave(publish)
+		var syncErr error
+		restamped, didRestamp, syncErr = r.store.SyncActiveToStoreBeforeSave(publish)
 		return syncErr
 	})
 	if err != nil {
@@ -2321,9 +2327,10 @@ func (r srRunner) switchAccount(ctx context.Context, selector string, opts srSwi
 		return err
 	}
 	var activated accounts.StoredCodexAccount
+	var demoted bool
 	err = proxy.PublishAccountDiskMutation(ctx, r.store.StoreDir(), func() (bool, error) {
 		var switchErr error
-		activated, _, switchErr = r.store.SwitchActiveStored(account.Email)
+		activated, demoted, switchErr = r.store.SwitchActiveStored(account.Email)
 		return switchErr == nil, switchErr
 	})
 	if err != nil {
@@ -2337,6 +2344,7 @@ func (r srRunner) switchAccount(ctx context.Context, selector string, opts srSwi
 		}
 		fmt.Fprintf(r.out, "Synced %s auth: %s\n", result.Tool, result.Path)
 	}
+	r.printSwitchLeftServing(servedBefore, activated, demoted, restamped, didRestamp)
 	if opts.restartCodexGUI {
 		return r.reportCodexGUIRestart(ctx)
 	}
