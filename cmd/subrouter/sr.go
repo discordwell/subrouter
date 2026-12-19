@@ -638,7 +638,7 @@ func (r srRunner) run(ctx context.Context, args []string) error {
 		return r.switchAccount(ctx, selector, opts)
 	case "remove", "rm":
 		if len(args) < 2 {
-			return fmt.Errorf("usage: subrouter remove <account>")
+			return fmt.Errorf("usage: %s remove <account>", r.programOrSubrouter())
 		}
 		return r.remove(ctx, args[1])
 	case "status":
@@ -673,7 +673,7 @@ func (r srRunner) run(ctx context.Context, args []string) error {
 		return r.usage(ctx, days)
 	case "trace", "breadcrumbs", "why":
 		if len(args) < 2 {
-			return fmt.Errorf("usage: subrouter trace <email>")
+			return fmt.Errorf("usage: %s trace <email>", r.programOrSubrouter())
 		}
 		return r.trace(args[1])
 	case "add-admin-key":
@@ -682,12 +682,12 @@ func (r srRunner) run(ctx context.Context, args []string) error {
 		return r.listAdminKeys()
 	case "remove-admin-key":
 		if len(args) < 2 {
-			return fmt.Errorf("usage: subrouter remove-admin-key <label>")
+			return fmt.Errorf("usage: %s remove-admin-key <label>", r.programOrSubrouter())
 		}
 		return r.removeAdminKey(args[1])
 	case "attach-project":
 		if len(args) < 2 {
-			return fmt.Errorf("usage: subrouter attach-project <api-key-label> [--project-id <id-or-name>]")
+			return fmt.Errorf("usage: %s attach-project <api-key-label> [--project-id <id-or-name>]", r.programOrSubrouter())
 		}
 		projectID := ""
 		if idx := indexOf(args, "--project-id"); idx >= 0 && idx+1 < len(args) {
@@ -1412,7 +1412,7 @@ func (r srRunner) list(args []string) error {
 		return err
 	}
 	if len(all) == 0 {
-		fmt.Fprintln(r.out, "No accounts configured. Run 'subrouter add' to add one.")
+		fmt.Fprintln(r.out, r.noAccountsConfigured())
 		return nil
 	}
 	duplicateNames := map[string]int{}
@@ -1625,7 +1625,7 @@ func (r srRunner) status(ctx context.Context, opts srStatusOptions) error {
 	} else {
 		printLocalAccountsHeading(r.out, remote)
 	}
-	displayUsageRows(r.out, rows, false)
+	r.displayUsageRowsOrNone(rows)
 	printLocalDaemonViewNotes(r.out, view)
 	serverRows := r.printRemoteAccountSections(remote)
 	// One total across every pool. The count used to come from the box-only
@@ -1695,7 +1695,7 @@ func (r srRunner) pick(ctx context.Context, opts srSwitchOptions) error {
 		return err
 	}
 	if len(rows) == 0 {
-		return fmt.Errorf("no accounts configured. Run 'subrouter add' to add one")
+		return fmt.Errorf("no accounts configured. Run '%s add' to add one", r.programOrSubrouter())
 	}
 	target := recommendedUsableUsageRow(rows)
 	if target == nil {
@@ -1751,7 +1751,7 @@ func (r srRunner) defaultInteractive(ctx context.Context, opts srSwitchOptions) 
 		// below", and a switch from here would be made blind
 		// (switchingOffLine). `sr switch|g|pick` are refused by the gate.
 		printLocalDaemonViewBanner(r.out, view)
-		displayUsageRows(r.out, rows, false)
+		r.displayUsageRowsOrNone(rows)
 		printLocalDaemonViewNotes(r.out, view)
 		serverRows := r.printRemoteAccountSections(remote)
 		printAccountCountSummary(r.out, append(append([]srUsageRow{}, rows...), serverRows...))
@@ -1759,7 +1759,7 @@ func (r srRunner) defaultInteractive(ctx context.Context, opts srSwitchOptions) 
 		return nil
 	}
 	if len(rows) == 0 {
-		fmt.Fprintln(r.out, "No accounts configured. Run 'subrouter add' to add one.")
+		fmt.Fprintln(r.out, r.noAccountsConfigured())
 		r.printRemoteAccountSections(remote)
 		return nil
 	}
@@ -2528,7 +2528,7 @@ func (r srRunner) listAdminKeys() error {
 		return err
 	}
 	if len(all) == 0 {
-		fmt.Fprintln(r.out, "No admin keys. Run 'subrouter add-admin-key' to add one.")
+		fmt.Fprintf(r.out, "No admin keys. Run '%s add-admin-key' to add one.\n", r.programOrSubrouter())
 		return nil
 	}
 	fmt.Fprintln(r.out)
@@ -2571,7 +2571,7 @@ func (r srRunner) attachProject(ctx context.Context, apiKeyLabel, projectID stri
 		return err
 	}
 	if !ok {
-		return fmt.Errorf("no admin key configured, run 'subrouter add-admin-key' first")
+		return fmt.Errorf("no admin key configured, run '%s add-admin-key' first", r.programOrSubrouter())
 	}
 	projects, err := accounts.ListOpenAIProjects(ctx, r.client, admin.Key)
 	if err != nil {
@@ -2640,7 +2640,7 @@ func (r srRunner) usage(ctx context.Context, days int) error {
 		}
 	}
 	if len(apiAccounts) == 0 {
-		fmt.Fprintln(r.out, "No API-key accounts. Run 'subrouter add-key' first.")
+		fmt.Fprintf(r.out, "No API-key accounts. Run '%s add-key' first.\n", r.programOrSubrouter())
 		return nil
 	}
 	admins, err := r.store.ListAdminKeys()
@@ -2648,7 +2648,7 @@ func (r srRunner) usage(ctx context.Context, days int) error {
 		return err
 	}
 	if len(admins) == 0 {
-		return fmt.Errorf("no admin keys. Run 'subrouter add-admin-key' first")
+		return fmt.Errorf("no admin keys. Run '%s add-admin-key' first", r.programOrSubrouter())
 	}
 
 	fmt.Fprintf(r.out, "Fetching %d-day usage for %d API-key account(s)...\n\n", days, len(apiAccounts))
@@ -3401,9 +3401,28 @@ func gtoReason(row srUsageRow) string {
 	return left
 }
 
+// noAccountsConfigured is what a view of no accounts says, naming the add
+// under the program typed (PATCHES §136).
+func (r srRunner) noAccountsConfigured() string {
+	return fmt.Sprintf("No accounts configured. Run '%s add' to add one.", r.programOrSubrouter())
+}
+
+// displayUsageRowsOrNone is the unnumbered table, or noAccountsConfigured for
+// a view with no rows.
+func (r srRunner) displayUsageRowsOrNone(rows []srUsageRow) {
+	if len(rows) == 0 {
+		fmt.Fprintln(r.out, r.noAccountsConfigured())
+		return
+	}
+	displayUsageRows(r.out, rows, false)
+}
+
+// displayUsageRows renders the table. Its callers say "no accounts" in their
+// own words, which name the program typed (displayUsageRowsOrNone); this
+// line is only a guard, and names no command.
 func displayUsageRows(out io.Writer, rows []srUsageRow, numbered bool) {
 	if len(rows) == 0 {
-		fmt.Fprintln(out, "No accounts configured. Run 'subrouter add' to add one.")
+		fmt.Fprintln(out, "No accounts configured.")
 		return
 	}
 	colored := colorEnabled(out)
@@ -3415,7 +3434,7 @@ func displayUsageRows(out io.Writer, rows []srUsageRow, numbered bool) {
 // picker keeps global numbering because it selects an account by that index.
 func displayUsageRowsPerGroup(out io.Writer, rows []srUsageRow) {
 	if len(rows) == 0 {
-		fmt.Fprintln(out, "No accounts configured. Run 'subrouter add' to add one.")
+		fmt.Fprintln(out, "No accounts configured.")
 		return
 	}
 	colored := colorEnabled(out)

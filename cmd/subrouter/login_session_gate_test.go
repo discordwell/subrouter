@@ -532,7 +532,7 @@ func TestARefusedVerbExitsTwoFromMain(t *testing.T) {
 		{[]string{"subrouter", "claude", "move", "work"}, 2, "subrouter claude move: refused: "},
 		{[]string{"cx", "switch", "x@example.com"}, 2, "cx switch: refused: "},
 		// Calibration: allowed, and fails on its own (no account named).
-		{[]string{"sr", "trace"}, 1, "subrouter: usage: subrouter trace <email>"},
+		{[]string{"sr", "trace"}, 1, "subrouter: usage: sr trace <email>"},
 	} {
 		t.Run(strings.Join(tc.argv, " "), func(t *testing.T) {
 			seedEndedSessionHome(t)

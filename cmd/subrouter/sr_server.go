@@ -1325,7 +1325,11 @@ func (r srRunner) serverStatusFor(ctx context.Context, server srServerConfig) er
 			fresh = enrichClaudeRowsWithWebBalancesFresh(ctx, rows)
 		}
 		fmt.Fprintln(r.out, r.serverHeadingVia(server, via))
-		displayUsageRowsPerGroup(r.out, rows)
+		if len(rows) == 0 {
+			fmt.Fprintln(r.out, r.noAccountsConfigured())
+		} else {
+			displayUsageRowsPerGroup(r.out, rows)
+		}
 		printAccountCountSummary(r.out, rows)
 		printKimiCLIOnlyStatusHint(r.out, rows)
 		for _, section := range sections {

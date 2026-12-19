@@ -1571,3 +1571,57 @@ func TestGrammarLogoutTakesNoAccount(t *testing.T) {
 		t.Fatalf("a refused logout ran the real Codex CLI: %v", runs)
 	}
 }
+
+// The usage and error lines of the Codex account verbs name the program typed
+// (PATCHES §136), as the rest of sr's do (TestAddCodexUsageErrorNamesActualProgram):
+// they used to say `subrouter` under sr and cx.
+func TestGrammarCodexAccountVerbsNameTheProgramTyped(t *testing.T) {
+	m := newGrammarMachine(t, false)
+	for _, tc := range []struct {
+		args []string
+		// want is the line under sr; "sr" in it becomes the program typed.
+		want string
+		// asError: the line is the command's error, not its output.
+		asError bool
+	}{
+		{[]string{"remove"}, "usage: sr remove <account>", true},
+		{[]string{"rm"}, "usage: sr remove <account>", true},
+		{[]string{"trace"}, "usage: sr trace <email>", true},
+		{[]string{"remove-admin-key"}, "usage: sr remove-admin-key <label>", true},
+		{[]string{"attach-project"}, "usage: sr attach-project <api-key-label> [--project-id <id-or-name>]", true},
+		{[]string{"pick"}, "no accounts configured. Run 'sr add' to add one", true},
+		{[]string{"list"}, "No accounts configured. Run 'sr add' to add one.\n", false},
+		{[]string{"status"}, "No accounts configured. Run 'sr add' to add one.\n", false},
+		{[]string{"list-admin-keys"}, "No admin keys. Run 'sr add-admin-key' to add one.\n", false},
+		{[]string{"reset", "--help"}, "usage: sr reset [email]", false},
+	} {
+		for _, program := range []string{"sr", "subrouter", "cx"} {
+			var out string
+			var err error
+			if program == "cx" {
+				out, err = m.runCX(tc.args...)
+			} else {
+				out, err = m.run(program, tc.args...)
+			}
+			want := strings.ReplaceAll(tc.want, "sr ", program+" ")
+			want = strings.ReplaceAll(want, "'sr add", "'"+program+" add")
+			got := out
+			if tc.asError {
+				if err == nil {
+					t.Errorf("%s %s: no error\n%s", program, strings.Join(tc.args, " "), out)
+					continue
+				}
+				got = err.Error()
+			} else if err != nil {
+				t.Errorf("%s %s: %v\n%s", program, strings.Join(tc.args, " "), err, out)
+				continue
+			}
+			if !strings.Contains(got, want) {
+				t.Errorf("%s %s:\n%s\nwant %q", program, strings.Join(tc.args, " "), got, want)
+			}
+			if program != "subrouter" && strings.Contains(got, "subrouter ") {
+				t.Errorf("%s %s names subrouter:\n%s", program, strings.Join(tc.args, " "), got)
+			}
+		}
+	}
+}
