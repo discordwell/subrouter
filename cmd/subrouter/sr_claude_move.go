@@ -682,46 +682,14 @@ func (r srRunner) renameCheckTargets() []srServerConfig {
 }
 
 // deleteRemoteAccount is `sr claude remove <name> --server <server>`: it removes
-// one account from a server and leaves this machine's profile alone. Uses the account-import
-// token when configured: that key can add and remove pool members but cannot
-// enumerate them, and no route anywhere returns a credential.
+// the server's Claude account of that name, and no Codex account, and leaves
+// this machine's profile alone (deleteServerAccount).
 func (r srRunner) deleteRemoteAccount(ctx context.Context, name, serverName string) error {
 	server, err := r.resolveServer(serverName)
 	if err != nil {
 		return err
 	}
-	// Upstream's control-request transport policy (c96c072, f97faf2): the
-	// base URL is verified (HTTPS, loopback, or a verified tailnet node) and the
-	// client is pinned to it, the same way every upstream control request is
-	// built. This request carries the admin or account-import token, and it
-	// used to go out over whatever r.client was, unverified; errors carry the
-	// request URL, so they are redacted before printing.
-	//
-	// When the private URL is out of reach, the same DELETE goes to the box's
-	// public admin path, if the entry has one (PATCHES §43.2).
-	res, via, err := r.doServerAdmin(ctx, server, serverAdminCall{
-		method:  http.MethodDelete,
-		path:    fmt.Sprintf("/_subrouter/accounts?account=%s&confirm=%s", url.QueryEscape(name), url.QueryEscape(name)),
-		timeout: 15 * time.Second,
-		quiet:   true,
-	})
-	if err != nil {
-		return fmt.Errorf("delete %s on %s: %w", name, server.Name, redactServerRequestError(err, server))
-	}
-	defer res.Body.Close()
-	switch res.StatusCode {
-	case http.StatusOK:
-		where := server.Name
-		if via == viaPublicAdmin {
-			where += " (via public admin)"
-		}
-		fmt.Fprintf(r.out, "Removed %q from %s.\n", name, where)
-		return nil
-	case http.StatusNotFound:
-		return fmt.Errorf("%s does not have an account named %q", server.Name, name)
-	default:
-		return fmt.Errorf("delete %s on %s: HTTP %d", name, server.Name, res.StatusCode)
-	}
+	return r.deleteServerAccount(ctx, server, name, accounts.ProviderClaude)
 }
 
 // takeServerFlag pulls `--server <name>` out of an argument list, matching how
