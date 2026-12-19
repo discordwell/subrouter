@@ -1063,7 +1063,7 @@ if [ "$ISOLATION" != ok ]; then
   echo "         for f in $PASSIVE_COPIES; do"
   echo "           sudo test -e \"\$f\" && sudo mv \"\$f\" \"\$f.pre-isolation-$STAMP\"; done"
   echo "    2. $AS_SVC_TEXT $DEST codex attest-legacy"
-  echo "    3. a record it skips as 'shares the interactive Codex login' needs an isolated re-login:"
+  echo "    3. a record it skips because 'it holds the same login as your own Codex login' needs an isolated re-login:"
   echo "         $AS_SVC_TEXT $DEST codex migrate-isolation --device-auth"
   echo "       That needs a codex CLI on this box. Without one: nobody runs Codex as $SVC_USER, so the"
   echo "       shared file is a passive copy -- move it aside (step 1) and rerun step 2 with --only <email>."
