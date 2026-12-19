@@ -246,7 +246,12 @@ func (r srRunner) retiredScopedRemove(program, verb string, args []string) error
 			return errors.New("unknown flag: --server")
 		}
 		rest, server := takeServerFlag(args[1:])
-		return retiredServerRemoval(program, verb+" --server", orPlaceholder(firstPositional(rest), "<name>"), server, false)
+		typedProvider, name := retiredRemovalTarget(rest)
+		typed := verb
+		if typedProvider != "" {
+			typed += " " + typedProvider
+		}
+		return retiredServerRemoval(program, typed+" --server", strings.ToLower(typedProvider), name, server, false)
 	}
 	if len(args) < 3 {
 		return nil
@@ -255,48 +260,85 @@ func (r srRunner) retiredScopedRemove(program, verb string, args []string) error
 	if !ok {
 		return nil
 	}
+	typedProvider, name := retiredRemovalTarget(args[2:])
 	typed := verb + " " + args[1]
-	rest := args[2:]
-	provider := ""
-	if len(rest) > 0 && addProviderWords[strings.ToLower(rest[0])] {
-		provider = strings.ToLower(rest[0])
-		typed += " " + rest[0]
-		rest = rest[1:]
+	if typedProvider != "" {
+		typed += " " + typedProvider
 	}
-	name := orPlaceholder(firstPositional(rest), "<name>")
-	switch {
-	case scope == "local" && claudeProviderWords[provider]:
+	provider := strings.ToLower(typedProvider)
+	if scope != "local" {
+		return retiredServerRemoval(program, typed, provider, name, server, scope == "remote")
+	}
+	if claudeProviderWords[provider] {
 		return retiredError(program, typed, program+" claude remove "+name)
-	case scope == "local":
-		prefix := ""
-		if remoteUnlocked() {
-			prefix = "SUBROUTER_CODEX_SERVER=local "
-		}
-		return retiredError(program, typed, prefix+program+" remove "+name)
-	case codexProviderWords[provider] && scope == "remote":
-		// `sr remove <account>` removes a Codex account from the selected
-		// server (PATCHES §136).
-		return fmt.Errorf("`%s %s` is retired; use `%s remove %s` with the server selected (`%s remote use <server>`)",
-			program, typed, program, name, program)
-	case codexProviderWords[provider]:
-		return retiredError(program, typed, "SUBROUTER_CODEX_SERVER="+server+" "+program+" remove "+name)
-	default:
-		return retiredServerRemoval(program, typed, name, server, scope == "remote")
 	}
+	// "Keep it on this machine" in upstream's grammar is the environment
+	// override, and only a keyed machine can have anything else.
+	prefix := ""
+	if remoteUnlocked() {
+		prefix = "SUBROUTER_CODEX_SERVER=local "
+	}
+	return retiredError(program, typed, prefix+program+retiredRemovalVerb(provider)+name)
 }
 
-// retiredServerRemoval points a retired server removal that does not say whose
-// account it names at both replacements: since PATCHES §136 `sr claude remove
-// --server` removes only a Claude account, and a Codex account is removed by
-// `sr remove` with the server selected. remote is the `remote` scope word,
-// which meant the default server, so the Codex form needs no server named.
-func retiredServerRemoval(program, typed, name, server string, remote bool) error {
-	codex := fmt.Sprintf("`SUBROUTER_CODEX_SERVER=%s %s remove %s`", orPlaceholder(server, "<server>"), program, name)
-	if remote {
-		codex = fmt.Sprintf("`%s remove %s` with the server selected", program, name)
+// retiredRemovalTarget reads a retired removal's tail: its first positional is
+// the account, unless it is a provider word, which then names whose account
+// the next positional is. typedProvider is the word as typed, "" for none.
+func retiredRemovalTarget(args []string) (typedProvider, name string) {
+	first := firstPositional(args)
+	if addProviderWords[strings.ToLower(first)] {
+		typedProvider = first
+		for i, arg := range args {
+			if arg == first {
+				args = args[i+1:]
+				break
+			}
+		}
+		first = firstPositional(args)
 	}
-	return fmt.Errorf("`%s %s` is retired; use `%s claude remove %s --server %s` for a Claude account, or %s for a Codex account",
-		program, typed, program, name, orPlaceholder(server, "<server>"), codex)
+	return typedProvider, orPlaceholder(first, "<name>")
+}
+
+// retiredRemovalVerb is the removal a provider word names, with the spaces
+// around it: `sr codex remove` for a Codex account, `sr kimi remove` for a
+// Kimi one, and the bare `sr remove`, which also takes the Grok subscription
+// on this machine, for anything else.
+func retiredRemovalVerb(provider string) string {
+	switch {
+	case codexProviderWords[provider]:
+		return " codex remove "
+	case provider == "kimi" || provider == "moonshot":
+		return " kimi remove "
+	}
+	return " remove "
+}
+
+// retiredServerRemoval points a retired server removal at the command that
+// removes that provider's account from that server (PATCHES §136): `sr claude
+// remove --server` for a Claude account, which removes only that, and for a
+// Codex or Kimi account its removal with the server selected. A removal that
+// names no provider gets the Claude and Codex forms; a Grok account has no
+// server removal, which is said instead. remote is the `remote` scope word,
+// which meant the default server, so the selected-server forms name none.
+func retiredServerRemoval(program, typed, provider, name, server string, remote bool) error {
+	claudeForm := fmt.Sprintf("`%s claude remove %s --server %s`", program, name, orPlaceholder(server, "<server>"))
+	selected := func(command, how string) string {
+		if remote {
+			return fmt.Sprintf("`%s` with the server selected%s", command, how)
+		}
+		return fmt.Sprintf("`SUBROUTER_CODEX_SERVER=%s %s`", orPlaceholder(server, "<server>"), command)
+	}
+	switch {
+	case claudeProviderWords[provider]:
+		return fmt.Errorf("`%s %s` is retired; use %s", program, typed, claudeForm)
+	case provider == "grok" || provider == "xai":
+		return fmt.Errorf("`%s %s` is retired, and no command removes a Grok account or key from a server", program, typed)
+	case provider != "":
+		return fmt.Errorf("`%s %s` is retired; use %s", program, typed,
+			selected(program+retiredRemovalVerb(provider)+name, fmt.Sprintf(" (`%s remote use <server>`)", program)))
+	}
+	return fmt.Errorf("`%s %s` is retired; use %s for a Claude account, or %s for a Codex account",
+		program, typed, claudeForm, selected(program+" codex remove "+name, ""))
 }
 
 // hasServerFlag reports whether args spell --server in either form.
