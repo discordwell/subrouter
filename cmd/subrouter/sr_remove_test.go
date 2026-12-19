@@ -86,7 +86,7 @@ func TestRemoveRefusesABlankOrFlagName(t *testing.T) {
 		m := newGrammarMachine(t, false)
 		plantLocalCodex(t, "worker@example.com", "worker@example.com")
 		for _, args := range cases {
-			if out, err := m.run("sr", args...); err == nil || err.Error() != "usage: subrouter remove <account>" {
+			if out, err := m.run("sr", args...); err == nil || err.Error() != "usage: sr remove <account>" {
 				t.Fatalf("sr %q: %v\n%s", args, err, out)
 			}
 		}
@@ -378,7 +378,7 @@ func TestRemoveTakesOnlyAWholeName(t *testing.T) {
 		t.Fatalf("an ambiguous name: %v\n%s", err, out)
 	}
 	if _, err := m.run("sr", "remove", "worker@example.com", "alice@example.com"); err == nil ||
-		!strings.Contains(err.Error(), "usage: subrouter remove <account>") {
+		!strings.Contains(err.Error(), "usage: sr remove <account>") {
 		t.Fatalf("an extra positional: %v", err)
 	}
 	if keys := localCodexKeys(t); !slices.Equal(keys, all) {
