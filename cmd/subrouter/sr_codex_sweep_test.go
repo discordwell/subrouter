@@ -53,8 +53,12 @@ func TestCodexAddPinIsABareAddress(t *testing.T) {
 func TestAddWithoutAProviderWordAnswersAlikeEverywhere(t *testing.T) {
 	const want = "unknown provider \"fresh@example.com\"; a Codex account is added with 'sr codex add fresh@example.com'"
 	m := newGrammarMachine(t, false)
-	if _, err := m.run("sr", "add", "fresh@example.com"); err == nil || err.Error() != want {
-		t.Errorf("sr add <email> on this machine's pool: %v\nwant %s", err, want)
+	// An option before the email does not change the answer: the pool read
+	// the option as the provider word and named the bare `sr add codex`.
+	for _, args := range [][]string{{"add", "fresh@example.com"}, {"add", "--device-auth", "fresh@example.com"}} {
+		if _, err := m.run("sr", args...); err == nil || err.Error() != want {
+			t.Errorf("sr %s on this machine's pool: %v\nwant %s", strings.Join(args, " "), err, want)
+		}
 	}
 	if runs := m.codexInvocations(); len(runs) > 0 {
 		t.Errorf("sr add <email> started a login: %v", runs)
@@ -66,6 +70,7 @@ func TestAddWithoutAProviderWordAnswersAlikeEverywhere(t *testing.T) {
 	}{
 		{[]string{"add", "fresh@example.com"}, want},
 		{[]string{"add", "fresh@example.com", "--device-auth"}, want},
+		{[]string{"add", "--device-auth", "fresh@example.com"}, want},
 		{[]string{"add", "qwen"}, "usage: sr codex add [<email>] [--device-auth]: unexpected arguments: qwen"},
 		{[]string{"add", "anthropic-key"}, "usage: sr codex add [<email>] [--device-auth]: unexpected arguments: anthropic-key"},
 	} {

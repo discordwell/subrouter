@@ -1057,8 +1057,10 @@ func (r srRunner) addProvider(ctx context.Context, args []string) error {
 		}
 		return r.kimiLogin(ctx, label)
 	default:
-		if isBareEmail(args[0]) {
-			return addEmailNamesNoProvider(r.programOrSubrouter(), strings.TrimSpace(args[0]))
+		// The first word that is no option, as the selected server's add
+		// reads it, so an option before the email does not change the answer.
+		if word := firstPositional(args); isBareEmail(word) {
+			return addEmailNamesNoProvider(r.programOrSubrouter(), strings.TrimSpace(word))
 		}
 		return fmt.Errorf("unknown provider %q; use '%s add codex', '%s add claude', '%s add kimi', or '%s add grok'",
 			provider, r.program, r.program, r.program, r.program)
