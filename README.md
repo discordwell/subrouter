@@ -344,7 +344,7 @@ Use `--no-codex-config` to change only Subrouter's selected server. Use `sr serv
 The server name is only a local nickname. Use whatever matches your setup, such as `team`, `prod`, or `staging`. For a one-off command, set `SUBROUTER_CODEX_SERVER=team`.
 Rename a local server nickname with `sr server rename <old> <new>`.
 
-Top-level `sr` account commands follow the selected target. If `sr server use team` is active, `sr add`, `sr add-key`, `sr list`, `sr status`, `sr usage`, `sr pick`, `sr reset`, and `sr remove` talk to that server. If the selected target is local, those same commands use the local account store. Commands without a remote-safe implementation fail before editing local auth when a server is selected. Use `SUBROUTER_CODEX_SERVER=local sr <command>` for a one-off local command.
+Top-level `sr` account commands follow the selected target. If `sr server use team` is active, `sr add`, `sr add-key`, `sr list`, `sr usage`, `sr pick`, `sr reset`, and `sr remove` talk to that server, and `sr status` shows the local pool and then each configured server's. If the selected target is local, those same commands use the local account store. Commands without a remote-safe implementation fail before editing local auth when a server is selected. Use `SUBROUTER_CODEX_SERVER=local sr <command>` for a one-off local command.
 
 Set `SUBROUTER_CODEX_USER_EMAIL` to attribute Codex traffic to a teammate:
 
@@ -371,9 +371,10 @@ Codex Desktop is separate from the CLI wrapper. Its app-server reads `CODEX_HOME
 Every Codex account command can be spelled `sr codex <verb>`. The bare verb
 (`sr list`) and the verb-first spelling (`sr list codex`) are the same command,
 and so is `cx <verb>`. With a server selected (`sr server use`, or
-`SUBROUTER_CODEX_SERVER`), `add`, `list`, `status`, `usage`, `pick`, `remove`
-and `reset` act on that server's pool, and a command with no remote form, such
-as `switch` or `import`, refuses (`ops/PATCHES.md` §22, §136).
+`SUBROUTER_CODEX_SERVER`), `add`, `list`, `usage`, `pick`, `remove` and `reset`
+act on that server's pool, and a command with no remote form, such as `switch`
+or `import`, refuses. `status` shows this machine's pool and then each
+configured server's (`ops/PATCHES.md` §22, §136).
 
 | Command | What it does |
 |---|---|
