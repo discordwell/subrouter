@@ -7428,8 +7428,13 @@ func (s Server) scoreAccounts(ctx context.Context, available []accounts.Account)
 				// warm session (agentclaude.ErrCredentialUnchecked). A store that
 				// refused, or stayed silent past its bound, is a verdict: its
 				// text is auth-shaped on purpose and zeroes like a dead login
-				// (agentclaude.ErrCredentialUnavailable).
-				if authLikeUsageError(err.Error()) && !errors.Is(err, agentclaude.ErrCredentialUnchecked) {
+				// (agentclaude.ErrCredentialUnavailable). A terminal credential
+				// error zeroes whatever its text: the Codex store's isolation
+				// gate and host claim refuse in words no auth marker matches, and
+				// noteCredResult above has already marked the account dead, so
+				// this sweep scores it out instead of the next (PATCHES §136).
+				if (authLikeUsageError(err.Error()) || isTerminalCredentialError(err)) &&
+					!errors.Is(err, agentclaude.ErrCredentialUnchecked) {
 					scoreMu.Lock()
 					setZeroScore(scores, scoreByID, schedulerAccountProvider(account.Provider), account.ID)
 					scoreMu.Unlock()

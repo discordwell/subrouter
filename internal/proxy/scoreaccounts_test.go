@@ -376,6 +376,81 @@ func TestScoreAccountsSkipsKnownDeadCredentialWithoutNetwork(t *testing.T) {
 	}
 }
 
+// store-states-18 (PATCHES §136): a Codex record the serving store refuses to
+// refresh kept serve's optimistic start score through its first sweep. The
+// sweep zeroed a refresh error only when its text read like an auth failure,
+// and the isolation gate's and the host claim's refusals ("not proven
+// isolated", "claimed by host") read like none, so only the second sweep's
+// known-dead skip scored the record out, and until then new sessions could be
+// placed on an account that cannot serve.
+func TestScoreAccountsScoresOutARecordTheServingStoreRefusesOnTheFirstSweep(t *testing.T) {
+	const email = "refused@example.com"
+	for _, tc := range []struct {
+		name string
+		// before shapes the record and its machine before it is saved; after
+		// runs once it is saved, just before the sweep.
+		before func(t *testing.T, stored *accounts.StoredCodexAccount)
+		after  func(t *testing.T)
+	}{
+		{name: "your own Codex login, imported into the pool", before: func(_ *testing.T, stored *accounts.StoredCodexAccount) {
+			stored.OAuthCredentialOrigin = accounts.CodexOAuthOriginInteractiveImport
+		}},
+		{name: "a record stored before isolated logins", before: func(_ *testing.T, stored *accounts.StoredCodexAccount) {
+			stored.OAuthCredentialOrigin = ""
+		}},
+		{name: "an isolated login whose chain is your own Codex login's", before: func(t *testing.T, stored *accounts.StoredCodexAccount) {
+			if err := accounts.WriteActiveCodexAuth(stored.Auth); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "an expiring login another host claims", before: func(t *testing.T, stored *accounts.StoredCodexAccount) {
+			stored.Auth.Tokens.AccessToken = proxyTestCodexJWT(email, "expiring-access", time.Now().Add(-time.Minute))
+			t.Setenv(accounts.HostIDEnv, "other-box")
+		}, after: func(t *testing.T) {
+			t.Setenv(accounts.HostIDEnv, "box")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			t.Setenv("SUBROUTER_STATE_DIR", t.TempDir())
+			stored := proxyStoredOAuthAccount(email, "refused", time.Now().Add(8*24*time.Hour))
+			tc.before(t, &stored)
+			store := accounts.CodexStore{Dir: t.TempDir(), DisableActiveAuthSync: true, RequireIsolatedOAuth: true}
+			if err := store.SaveStored(stored); err != nil {
+				t.Fatal(err)
+			}
+			if tc.after != nil {
+				tc.after(t)
+			}
+			pool := storedPoolAccounts(t, store)
+			openAICalls := 0
+			client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				openAICalls++
+				return nil, errors.New("unexpected OpenAI request " + req.URL.String())
+			})}
+			server := Server{
+				AccountRef: NewAccountRef(store, pool, client),
+				// serve's start score for every Codex account (fallbackScores).
+				SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler([]selectacct.Score{
+					{AccountID: pool[0].ID, Provider: accounts.ProviderCodex, Headroom: 1, ShortHeadroom: 1},
+				})),
+			}
+
+			scores, scored := server.ScoreOAuthAccounts(t.Context(), pool)
+			if openAICalls != 0 {
+				t.Fatalf("the sweep sent %d request(s) to OpenAI for a record its store refuses", openAICalls)
+			}
+			if scored != 0 || len(scores) != 1 {
+				t.Fatalf("scores = %+v, scored = %d, want the one record scored out", scores, scored)
+			}
+			if scores[0].Headroom != 0 || scores[0].ShortHeadroom != 0 {
+				t.Fatalf("after the first sweep the refused record has headroom %v and short headroom %v, want 0 and 0",
+					scores[0].Headroom, scores[0].ShortHeadroom)
+			}
+		})
+	}
+}
+
 // A re-authed account must rejoin routing immediately rather than waiting out
 // the fast-fail TTL, so any non-terminal result clears the remembered failure.
 func TestNoteCredResultClearsRememberedFailure(t *testing.T) {
