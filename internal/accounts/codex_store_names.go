@@ -1,6 +1,9 @@
 package accounts
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 // codexWorkspaceShortLen is how much of a ChatGPT workspace ID a view prints
 // to tell two records of one login email apart.
@@ -22,4 +25,46 @@ func (a StoredCodexAccount) InWorkspace(full bool) string {
 		workspace = workspace[:codexWorkspaceShortLen]
 	}
 	return strings.TrimSpace(a.LoginEmail()) + " (workspace " + workspace + ")"
+}
+
+// CodexRecordsNamed is the one rule for which of records a name a person
+// typed names in full, ignoring case and surrounding space (PATCHES §136).
+// byKey is the records whose stored key it is, else, for a name with no "@"
+// that does not start "apikey:", the API key it labels ("work" for
+// "apikey:work"). byName is the others whose login email it is, the name
+// views print for them (DisplayName), or their login email with their
+// workspace (InWorkspace, short or whole). A fragment of any of those names
+// none. FindStoredByName lets a stored key win, so every record keeps one
+// name that selects it alone; attest-legacy's and enroll-isolated's --only
+// refuse a name that byKey and byName both answer.
+func CodexRecordsNamed(records []StoredCodexAccount, name string) (byKey, byName []int) {
+	needle := strings.TrimSpace(name)
+	if needle == "" {
+		return nil, nil
+	}
+	keyed := func(key string) []int {
+		var matches []int
+		for index, record := range records {
+			if strings.EqualFold(strings.TrimSpace(record.Email), key) {
+				matches = append(matches, index)
+			}
+		}
+		return matches
+	}
+	byKey = keyed(needle)
+	if len(byKey) == 0 && !strings.HasPrefix(needle, "apikey:") && !strings.Contains(needle, "@") {
+		byKey = keyed("apikey:" + needle)
+	}
+	for index, record := range records {
+		if slices.Contains(byKey, index) {
+			continue
+		}
+		for _, candidate := range []string{record.LoginEmail(), record.DisplayName(), record.InWorkspace(false), record.InWorkspace(true)} {
+			if candidate = strings.TrimSpace(candidate); candidate != "" && strings.EqualFold(candidate, needle) {
+				byName = append(byName, index)
+				break
+			}
+		}
+	}
+	return byKey, byName
 }
