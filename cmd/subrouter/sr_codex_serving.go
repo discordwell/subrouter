@@ -17,22 +17,25 @@ import (
 // `sr status --json`. accounts.CodexServingCheck is the one predicate; the
 // daemon's gate asks the same one.
 
-// codexNotServing is one stored Codex record the daemon refuses, named as a
-// view names it: by its label, never its stored key (PATCHES §87).
+// codexNotServing is one stored Codex record the daemon refuses, and why. A
+// view names it by DisplayName, its label, never by its stored key (Email,
+// PATCHES §87).
 type codexNotServing struct {
-	// key is the record's stored key, which a local row's email holds.
-	key   string
-	label string
-	// email is the login email `codex add` pins, "" when the record has
-	// none that is an address.
-	email string
+	accounts.StoredCodexAccount
 	// active is the account ~/.codex holds.
 	active  bool
 	refusal accounts.CodexServingRefusal
 }
 
-// codexServingReport is the daemon's answer for every Codex record in this
-// machine's store.
+// pinEmail is the login email `codex add` pins for the record, "" when it
+// has none that is an address.
+func (account codexNotServing) pinEmail() string {
+	return pinnableCodexEmail(account.LoginEmail())
+}
+
+// codexServingReport is the daemon's answer for every Codex record in a
+// store: refusals by stored key, "" for a record it serves, and the records
+// it refuses, in store order.
 type codexServingReport struct {
 	refusals   map[string]accounts.CodexServingRefusal
 	notServing []codexNotServing
@@ -46,9 +49,15 @@ func readCodexServing(store accounts.CodexStore) (codexServingReport, error) {
 	if err != nil {
 		return codexServingReport{}, err
 	}
-	// An unreadable ~/.codex marks nothing active, as the table's own mark.
-	active, _ := store.DetectActiveAccount()
+	return codexServingAnswers(stored), nil
+}
+
+// codexServingAnswers is the daemon's answer for each Codex record of stored.
+// It reads ~/.codex and nothing else, so a read-only inspection
+// (isolation-check) can ask it of a list it read without a lock.
+func codexServingAnswers(stored []accounts.StoredCodexAccount) codexServingReport {
 	check := accounts.ReadCodexServingCheck()
+	active := codexActiveRecord(stored)
 	report := codexServingReport{refusals: make(map[string]accounts.CodexServingRefusal, len(stored))}
 	for _, account := range stored {
 		if account.ProviderOrDefault() != accounts.ProviderCodex {
@@ -60,14 +69,37 @@ func readCodexServing(store accounts.CodexStore) (codexServingReport, error) {
 			continue
 		}
 		report.notServing = append(report.notServing, codexNotServing{
-			key:     account.Email,
-			label:   account.DisplayName(),
-			email:   pinnableCodexEmail(account.LoginEmail()),
-			active:  account.Email == active,
-			refusal: refusal,
+			StoredCodexAccount: account,
+			active:             account.Email == active,
+			refusal:            refusal,
 		})
 	}
-	return report, nil
+	return report
+}
+
+// codexActiveRecord is the stored key of the OAuth record of stored that
+// ~/.codex holds: the table's active mark (CodexStore.DetectActiveAccount),
+// read from a list instead of a locked store. An unreadable ~/.codex, or one
+// that two records answer to, marks none.
+func codexActiveRecord(stored []accounts.StoredCodexAccount) string {
+	auth, ok, err := accounts.ReadActiveCodexAuth()
+	if err != nil || !ok || auth.Tokens == nil || auth.Tokens.IDToken == "" {
+		return ""
+	}
+	if _, err := accounts.CodexOAuthIdentifier(auth); err != nil {
+		return ""
+	}
+	match := ""
+	for _, account := range stored {
+		if account.ProviderOrDefault() != accounts.ProviderCodex || account.IsAPIKey() || !accounts.SameCodexOAuthIdentity(account.Auth, auth) {
+			continue
+		}
+		if match != "" {
+			return ""
+		}
+		match = account.Email
+	}
+	return match
 }
 
 // mark gives each local Codex row the daemon's answer, matched by stored key.
@@ -86,7 +118,7 @@ func (report codexServingReport) mark(rows []srUsageRow) {
 func codexNotServingIn(rows []srUsageRow, notServing []codexNotServing) []codexNotServing {
 	var shown []codexNotServing
 	for _, account := range notServing {
-		if slices.ContainsFunc(rows, func(row srUsageRow) bool { return row.servingChecked && row.email == account.key }) {
+		if slices.ContainsFunc(rows, func(row srUsageRow) bool { return row.servingChecked && row.email == account.Email }) {
 			shown = append(shown, account)
 		}
 	}
@@ -137,20 +169,31 @@ func codexNotServingReason(account codexNotServing) string {
 // gives the pool its own login for it.
 func codexNotServingLine(program string, account codexNotServing) string {
 	return fmt.Sprintf("%s does not serve the pool: %s. Give the pool its own login: %s",
-		account.label, codexNotServingReason(account), codexAddCommand(program, account.email))
+		account.DisplayName(), codexNotServingReason(account), codexAddCommand(program, account.pinEmail()))
 }
 
-// printCodexNotServing follows the local table: one line per refused record
-// and, for two or more, the command that re-logs them all.
+// codexNotServingLines is what sr status, sr doctor and sr codex
+// isolation-check say of the refused records: one line per record and, for
+// two or more, the command that re-logs them all.
+func codexNotServingLines(program string, notServing []codexNotServing) []string {
+	lines := make([]string, 0, len(notServing)+1)
+	for _, account := range notServing {
+		lines = append(lines, codexNotServingLine(program, account))
+	}
+	if len(notServing) >= 2 {
+		lines = append(lines, "All at once: "+program+" codex migrate-isolation")
+	}
+	return lines
+}
+
+// printCodexNotServing follows the local table: codexNotServingLines,
+// indented, then a blank line.
 func printCodexNotServing(out io.Writer, program string, notServing []codexNotServing) {
 	if len(notServing) == 0 {
 		return
 	}
-	for _, account := range notServing {
-		fmt.Fprintln(out, "  "+codexNotServingLine(program, account))
-	}
-	if len(notServing) >= 2 {
-		fmt.Fprintf(out, "  All at once: %s codex migrate-isolation\n", program)
+	for _, line := range codexNotServingLines(program, notServing) {
+		fmt.Fprintln(out, "  "+line)
 	}
 	fmt.Fprintln(out)
 }

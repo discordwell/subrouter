@@ -83,12 +83,10 @@ func (r srRunner) attestLegacyCodexCredentials(ctx context.Context, args []strin
 			// Attesting would rotate the chain ~/.codex holds and sign that
 			// login out; an isolated login gives the pool its own.
 			skipped++
-			shared := codexNotServing{
-				key: target.Email, label: target.DisplayName(), email: pinnableCodexEmail(target.LoginEmail()),
-				refusal: accounts.CodexRefusalSharesPersonalLogin,
-			}
+			shared := target
+			shared.refusal = accounts.CodexRefusalSharesPersonalLogin
 			fmt.Fprintf(r.out, "  skipped  %s: %s. Give the pool its own login: %s\n",
-				shared.label, codexNotServingReason(shared), codexAddCommand(r.programOrSubrouter(), shared.email))
+				shared.DisplayName(), codexNotServingReason(shared), codexAddCommand(r.programOrSubrouter(), shared.pinEmail()))
 		default:
 			failed++
 			fmt.Fprintf(r.out, "  failed   %s: %v\n", target.Email, err)
@@ -101,15 +99,15 @@ func (r srRunner) attestLegacyCodexCredentials(ctx context.Context, args []strin
 	return nil
 }
 
-func selectCodexAttestTargets(targets []accounts.StoredCodexAccount, only stringList) ([]accounts.StoredCodexAccount, error) {
+func selectCodexAttestTargets(targets []codexNotServing, only stringList) ([]codexNotServing, error) {
 	if len(only) == 0 {
 		return targets, nil
 	}
-	byEmail := make(map[string]accounts.StoredCodexAccount, len(targets))
+	byEmail := make(map[string]codexNotServing, len(targets))
 	for _, target := range targets {
 		byEmail[strings.ToLower(strings.TrimSpace(target.Email))] = target
 	}
-	selected := make([]accounts.StoredCodexAccount, 0, len(only))
+	selected := make([]codexNotServing, 0, len(only))
 	seen := make(map[string]struct{}, len(only))
 	for _, raw := range only {
 		selector := strings.ToLower(strings.TrimSpace(raw))
