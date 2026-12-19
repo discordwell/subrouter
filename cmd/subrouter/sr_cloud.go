@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -614,6 +615,11 @@ func (r srRunner) cloudSetup(ctx context.Context, args []string) error {
 func (r srRunner) logout(ctx context.Context, args []string) error {
 	if len(args) > 0 {
 		program := r.programOrSubrouter()
+		usage := fmt.Sprintf("usage: %s logout (revokes this machine's cmux.com session; it takes no arguments)", program)
+		if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
+			fmt.Fprintln(r.out, usage)
+			return nil
+		}
 		takesNone := fmt.Sprintf("`%s logout` revokes this machine's cmux.com session and takes no account", program)
 		switch provider := strings.ToLower(strings.TrimSpace(args[0])); {
 		case codexProviderWords[provider]:
@@ -621,7 +627,14 @@ func (r srRunner) logout(ctx context.Context, args []string) error {
 		case claudeProviderWords[provider]:
 			return fmt.Errorf("%s; %s has no Claude logout", takesNone, program)
 		}
-		return fmt.Errorf("unexpected arguments: %s", strings.Join(args, " "))
+		shown := make([]string, len(args))
+		for i, arg := range args {
+			shown[i] = arg
+			if strings.TrimSpace(arg) == "" || strings.ContainsAny(arg, " \t\n") {
+				shown[i] = strconv.Quote(arg)
+			}
+		}
+		return fmt.Errorf("%s: unexpected arguments: %s", usage, strings.Join(shown, " "))
 	}
 	return r.cloudLogout(ctx)
 }

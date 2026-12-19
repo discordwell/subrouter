@@ -1,8 +1,11 @@
 package main
 
 import (
+	"os"
 	"strings"
 	"testing"
+
+	"github.com/discordwell/subrouter/internal/broker"
 )
 
 // An account word under `sr codex` is the account command whatever its case
@@ -247,5 +250,49 @@ func TestGrammarRetiredCodexAddPointersKeepTheEmail(t *testing.T) {
 				t.Fatalf("a retired spelling ran Codex: %v", runs)
 			}
 		})
+	}
+}
+
+// `sr logout --help` and `-h` print the usage line and succeed, and a blank
+// argument is a usage error that shows it (PATCHES §136). They answered
+// "unexpected arguments: --help" and "unexpected arguments: " with nothing
+// after it. None of them logs this machine out.
+func TestGrammarLogoutHelpPrintsItsUsage(t *testing.T) {
+	m := newGrammarMachine(t, true, "home")
+	path, err := broker.DefaultConfigPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := broker.SaveConfig(path, broker.Config{CredentialSource: broker.CredentialSourceLocal}); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const usage = "usage: sr logout (revokes this machine's cmux.com session; it takes no arguments)"
+	for _, flag := range []string{"--help", "-h"} {
+		out, err := m.run("sr", "logout", flag)
+		if err != nil || out != usage+"\n" {
+			t.Errorf("sr logout %s: %v\n%q\nwant %q", flag, err, out, usage+"\n")
+		}
+	}
+	if out, err := m.runCX("logout", "-h"); err != nil || !strings.HasPrefix(out, "usage: cx logout (") {
+		t.Errorf("cx logout -h: %v\n%s", err, out)
+	}
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"logout", ""}, usage + `: unexpected arguments: ""`},
+		{[]string{"logout", "stray", "words"}, usage + ": unexpected arguments: stray words"},
+		{[]string{"logout", "--help", "x"}, usage + ": unexpected arguments: --help x"},
+	} {
+		if _, err := m.run("sr", tc.args...); err == nil || err.Error() != tc.want {
+			t.Errorf("sr %q: %v\nwant %s", tc.args, err, tc.want)
+		}
+	}
+	if after, err := os.ReadFile(path); err != nil || string(after) != string(before) {
+		t.Fatalf("a logout that only asked for help rewrote cloud.json (%v):\n%s", err, after)
 	}
 }
