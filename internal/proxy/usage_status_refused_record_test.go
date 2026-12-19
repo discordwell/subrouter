@@ -43,21 +43,25 @@ func TestUsageStatusesNeverBackfillARecordTheIsolationGateRefuses(t *testing.T) 
 	if err := store.SaveStored(stored); err != nil {
 		t.Fatal(err)
 	}
-	ref.InvalidateUsageStatusCache()
 	readsBefore := usageReads.Load()
-	second := ref.UsageStatuses(t.Context())
-	if usageReads.Load() != readsBefore {
-		t.Fatal("the sweep read the usage of a record its store refuses")
-	}
-	if len(second) != 1 {
-		t.Fatalf("statuses = %+v, want one row", second)
-	}
-	row := second[0]
-	if row.Error == "" || row.AuthValid {
-		t.Fatalf("the refused record's row reads as healthy: error %q, auth valid %v, windows %+v",
-			row.Error, row.AuthValid, row.Windows)
-	}
-	if len(row.Windows) != 0 {
-		t.Fatalf("the refused record's row was backfilled with the meters it had while it served: %+v", row.Windows)
+	// The first sweep after the refusal meets it at the store; the next meets
+	// the dead mark that sweep left (terminalCredFailure). Neither backfills.
+	for _, sweep := range []string{"the sweep that meets the refusal", "the sweep after it"} {
+		ref.InvalidateUsageStatusCache()
+		statuses := ref.UsageStatuses(t.Context())
+		if usageReads.Load() != readsBefore {
+			t.Fatalf("%s read the usage of a record its store refuses", sweep)
+		}
+		if len(statuses) != 1 {
+			t.Fatalf("%s: statuses = %+v, want one row", sweep, statuses)
+		}
+		row := statuses[0]
+		if row.Error == "" || row.AuthValid {
+			t.Fatalf("%s: the refused record's row reads as healthy: error %q, auth valid %v, windows %+v",
+				sweep, row.Error, row.AuthValid, row.Windows)
+		}
+		if len(row.Windows) != 0 {
+			t.Fatalf("%s: the refused record's row was backfilled with the meters it had while it served: %+v", sweep, row.Windows)
+		}
 	}
 }
