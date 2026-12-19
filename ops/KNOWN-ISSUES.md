@@ -272,7 +272,7 @@ Deploy the holding daemon before the CLI. The one-call `sr claude reset` sends n
 
 Unverified: the sweep asks `?cedar_ember=1` without `skip_spend=1` (it needs `spend`), which Claude Code never sends. If that returns `cedar_ember: null`, the daemon reads the block with `?cedar_ember=1&skip_spend=1` in the background at most once an hour per account, so the column may be up to an hour stale. The owner should confirm the combination with one read-only GET. A claim takes the grant from that cached block only when it is under 30 minutes old and offers a claimable `next_grant_id`. A cached refusal is re-read live, Anthropic's POST answer decides, and a block read before the account's last claim POST or with another token (new login or refresh since) is never used.
 
-The request shape is copied from the 2.1.284 binary and observed working once, not captured on the wire. An `unavailable` answer (`stamp_indeterminate`, `reset_unconfirmed`, or an unknown result) means the claim may have landed. The daemon keeps the request_id for a retry within 10 minutes, in memory only. Check with `sr claude reset <name> --dry-run` before retrying: it never uses a block read before the claim.
+The request shape is copied from the 2.1.284 binary and observed working once, not captured on the wire. An `unavailable` answer (`stamp_indeterminate`, `reset_unconfirmed`, or an unknown result) means the claim may have landed. The daemon keeps the request_id for a retry within 10 minutes, in memory only. Before retrying, check the account's Resets column in `sr status`, as the `may have landed` line says.
 
 ## §43.2 and §46.8: the public admin path from `sr`, and Codex anytime
 
