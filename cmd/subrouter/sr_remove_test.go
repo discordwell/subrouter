@@ -472,3 +472,92 @@ func TestServerRemovalAgainstTheRealRoute(t *testing.T) {
 		t.Fatalf("the server's Codex accounts are %v, want only alice@example.com", keys)
 	}
 }
+
+// startRealRoute points the machine's "home" entry at the real route
+// (internal/proxy handleAccountDelete) over stores of its own, which the test
+// fills, and fails the test if the grammar box answers anything after that.
+func startRealRoute(t *testing.T, m *grammarMachine) (accounts.CodexStore, agentclaude.Store) {
+	t.Helper()
+	root := t.TempDir()
+	codexStore := accounts.CodexStore{Dir: filepath.Join(root, "codex-accounts")}
+	claudeStore := agentclaude.Store{Dir: filepath.Join(root, "claude")}
+	ref, err := proxy.OpenAccountRef(codexStore, claudeStore, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(proxy.Server{AccountRef: ref, AdminToken: "t"}.Handler())
+	t.Cleanup(server.Close)
+	writeServersJSON(t, fmt.Sprintf(`{"default":"home","servers":[{"name":"home","url":%q,"adminToken":"t"}]}`, server.URL))
+	t.Cleanup(func() {
+		if seen := m.boxes["home"].seen(); len(seen) != 0 {
+			t.Errorf("the grammar box answered %v; every request was for the real route", seen)
+		}
+	})
+	return codexStore, claudeStore
+}
+
+// Local `sr claude remove <name>` removes only the profile whose whole name it
+// is, in any case (PATCHES §136), as `sr remove` does. A unique fragment used
+// to be enough, and a blank name is a fragment of every name, so on a machine
+// with one profile `sr claude remove ""` deleted it. `sr claude switch` keeps
+// its loose match.
+func TestClaudeRemoveTakesOnlyAWholeName(t *testing.T) {
+	t.Run("a blank name", func(t *testing.T) {
+		m := newGrammarMachine(t, false)
+		m.addSetupTokenProfile("work")
+		for _, blank := range []string{"", "  "} {
+			if out, err := m.run("sr", "claude", "remove", blank); err == nil || err.Error() != "usage: sr claude remove <name>" {
+				t.Fatalf("sr claude remove %q: %v\n%s", blank, err, out)
+			}
+			m.requireLocalProfile("work")
+		}
+	})
+	t.Run("a fragment", func(t *testing.T) {
+		m := newGrammarMachine(t, false)
+		m.addSetupTokenProfile("work")
+		m.addSetupTokenProfile("personal")
+		for _, tc := range []struct{ name, want string }{
+			{"wor", `no Claude profile is named "wor"; did you mean work? nothing was removed`},
+			{"O", `no Claude profile is named "O"; did you mean personal or work? nothing was removed`},
+			{"zzz", `profile "zzz" not found`},
+		} {
+			out, err := m.run("sr", "claude", "remove", tc.name)
+			if err == nil || err.Error() != tc.want {
+				t.Fatalf("sr claude remove %s: %v\n%s\nwant %q", tc.name, err, out, tc.want)
+			}
+			m.requireLocalProfile("work")
+			m.requireLocalProfile("personal")
+		}
+		if out, err := m.run("sr", "claude", "switch", "pers"); err != nil || !strings.Contains(out, "Active Claude profile: personal\n") {
+			t.Fatalf("sr claude switch pers: %v\n%s", err, out)
+		}
+		if out, err := m.run("sr", "claude", "rm", "WORK"); err != nil || out != "Removed Claude profile: work\n" {
+			t.Fatalf("sr claude rm WORK: %v\n%s", err, out)
+		}
+		m.requireNoLocalProfile("work")
+		m.requireLocalProfile("personal")
+	})
+}
+
+// `sr claude remove " work " --server home` trims the name before it builds
+// the request, as `sr remove` does (PATCHES §136). The real route trims the
+// account but compares confirm as sent, so the padded name was refused with a
+// bare HTTP 400.
+func TestClaudeRemoveServerTrimsTheName(t *testing.T) {
+	m := newGrammarMachine(t, true, "home")
+	_, claudeStore := startRealRoute(t, m)
+	if _, err := claudeStore.CreateProfile("work"); err != nil {
+		t.Fatal(err)
+	}
+	out, err := m.run("sr", "claude", "remove", " work ", "--server", "home")
+	if err != nil || out != "Removed Claude account work from server home.\n" {
+		t.Fatalf("sr claude remove \" work \" --server home: %v\n%s", err, out)
+	}
+	if _, ok := claudeStore.FindProfile("work"); ok {
+		t.Fatal("the server still holds the Claude profile")
+	}
+	if _, err := m.run("sr", "claude", "remove", "  ", "--server", "home"); err == nil ||
+		err.Error() != "usage: sr claude remove <name> [--server <server>]" {
+		t.Fatalf("a blank name with --server: %v", err)
+	}
+}
