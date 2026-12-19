@@ -549,7 +549,7 @@ func TestCodexIsolationJSONCheckAllowsExplicitTrustedSharedActiveException(t *te
 	if err := json.Unmarshal(out.Bytes(), &result); err != nil {
 		t.Fatalf("decode isolation result %q: %v", out.String(), err)
 	}
-	if !result.OK || result.AccountsRequiringMigration != 0 || result.AccountsAllowedShared != 1 {
+	if !result.OK || result.AccountsRequiringMigration != 0 || result.AccountsAllowedShared != 1 || len(result.AccountsToMigrate) != 0 {
 		t.Fatalf("check result = %#v", result)
 	}
 }
@@ -918,7 +918,24 @@ func TestCodexIsolationComparisonFailsClosedAndDoesNotMutate(t *testing.T) {
 			if after := snapshotTestTree(t, root); !reflect.DeepEqual(after, before) {
 				t.Fatalf("comparison mutated state: before=%v after=%v", before, after)
 			}
-			for _, secret := range []string{"account-a", "account-b", "candidate-a", "candidate-b", "retiring-a", "retiring-b", "shared-chain", "candidate-shared", "immutable-candidate", "immutable-retiring", "sk-legacy", "sk-retiring", candidateRoot, retiringRoot} {
+			// The fork names each account it counts, in accounts_to_migrate
+			// (PATCHES §136). Nothing else in the document names one, and no
+			// token, immutable ID, key or root appears anywhere.
+			var document map[string]any
+			if err := json.Unmarshal(output.Bytes(), &document); err != nil {
+				t.Fatal(err)
+			}
+			delete(document, "accounts_to_migrate")
+			rest, err := json.Marshal(document)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range []string{"account-a", "account-b"} {
+				if strings.Contains(string(rest), name) {
+					t.Fatalf("comparison JSON names %q outside accounts_to_migrate: %s", name, output.String())
+				}
+			}
+			for _, secret := range []string{"candidate-a", "candidate-b", "retiring-a", "retiring-b", "shared-chain", "candidate-shared", "immutable-candidate", "immutable-retiring", "sk-legacy", "sk-retiring", candidateRoot, retiringRoot} {
 				if secret != "" && strings.Contains(output.String(), secret) {
 					t.Fatalf("comparison JSON leaked %q: %s", secret, output.String())
 				}

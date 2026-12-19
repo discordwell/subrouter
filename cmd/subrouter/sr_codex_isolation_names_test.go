@@ -3,6 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -103,4 +106,85 @@ func TestDoctorNamesEachCodexAccountTheDaemonDoesNotServe(t *testing.T) {
 		t.Errorf("doctor output wants %q after the account rows:\n%s", allAtOnce, got)
 	}
 	assertNamesNoKeyOrToken(t, got, alice, bob, carol)
+}
+
+// sr codex isolation-check names each account it fails on, as sr status
+// does, and --json lists them in accounts_to_migrate (id, label, reason),
+// additive: the count, the remediation and the schema version stay, the
+// deploy scripts' parse of the count still reads it, and a passing check has
+// no list. The text used to say "N account(s) require migration".
+func TestCodexIsolationCheckNamesEachAccountItFailsOn(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("CODEX_HOME", "")
+	t.Setenv("SUBROUTER_STATE_DIR", "")
+	store := accounts.DefaultCodexStore()
+	alice := saveOwnerKeyedCodexRecord(t, store, "alice@example.com", "acct-a", "")
+	bob := saveOwnerKeyedCodexRecord(t, store, "bob@example.com", "acct-b", accounts.CodexOAuthOriginInteractiveImport)
+	carol := saveOwnerKeyedCodexRecord(t, store, "carol@example.com", "acct-c", accounts.CodexOAuthOriginIsolatedServerLogin)
+	if err := accounts.WriteActiveCodexAuth(bob.Auth); err != nil {
+		t.Fatal(err)
+	}
+	check := func(args ...string) (string, error) {
+		t.Helper()
+		var out bytes.Buffer
+		runner := srRunner{program: "sr", store: store, in: strings.NewReader(""), out: &out, errOut: &out}
+		err := runner.codexAccount(context.Background(), append([]string{"isolation-check"}, args...))
+		return out.String(), err
+	}
+
+	text, err := check()
+	if !errors.Is(err, errCodexIsolationCheckFailed) {
+		t.Fatalf("isolation-check error = %v, want the preflight failure", err)
+	}
+	want := "Codex credential isolation preflight failed:\n" +
+		"  alice@example.com does not serve the pool: it was stored before isolated logins. Give the pool its own login: sr codex add alice@example.com\n" +
+		"  bob@example.com does not serve the pool: it is your own Codex login (~/.codex). Give the pool its own login: sr codex add bob@example.com\n" +
+		"  All at once: sr codex migrate-isolation\n"
+	if alice.Email > bob.Email {
+		want = "Codex credential isolation preflight failed:\n" +
+			"  bob@example.com does not serve the pool: it is your own Codex login (~/.codex). Give the pool its own login: sr codex add bob@example.com\n" +
+			"  alice@example.com does not serve the pool: it was stored before isolated logins. Give the pool its own login: sr codex add alice@example.com\n" +
+			"  All at once: sr codex migrate-isolation\n"
+	}
+	if text != want {
+		t.Fatalf("isolation-check text:\n%s\nwant:\n%s", text, want)
+	}
+	assertNamesNoKeyOrToken(t, text, alice, bob, carol)
+
+	raw, err := check("--json")
+	if !errors.Is(err, errCodexIsolationCheckFailed) {
+		t.Fatalf("isolation-check --json error = %v, want the preflight failure", err)
+	}
+	var result codexIsolationCheckResult
+	if err := json.Unmarshal([]byte(raw), &result); err != nil {
+		t.Fatalf("decode %q: %v", raw, err)
+	}
+	if result.SchemaVersion != 1 || result.OK || result.AccountsRequiringMigration != 2 || result.Remediation != codexIsolationRemediation {
+		t.Fatalf("isolation-check --json = %#v", result)
+	}
+	listed := map[string]codexIsolationAccount{}
+	for _, account := range result.AccountsToMigrate {
+		listed[account.Label] = account
+	}
+	wantListed := map[string]codexIsolationAccount{
+		"alice@example.com": {ID: alice.Email, Label: "alice@example.com", Reason: "legacy"},
+		"bob@example.com":   {ID: bob.Email, Label: "bob@example.com", Reason: "personal-login"},
+	}
+	if len(result.AccountsToMigrate) != 2 || !reflect.DeepEqual(listed, wantListed) {
+		t.Fatalf("accounts_to_migrate = %#v, want %#v", result.AccountsToMigrate, wantListed)
+	}
+	// deploy-laptop.sh and deploy-box.sh read the count with sed.
+	if !strings.Contains(raw, `"accounts_requiring_migration":2,`) {
+		t.Fatalf("the count the deploy scripts parse moved:\n%s", raw)
+	}
+
+	for _, record := range []accounts.StoredCodexAccount{alice, bob} {
+		if _, _, err := store.RemoveStored(record.Email); err != nil {
+			t.Fatal(err)
+		}
+	}
+	raw, err = check("--json")
+	if err != nil || strings.Contains(raw, "accounts_to_migrate") {
+		t.Fatalf("a passing check, want no list: err=%v\n%s", err, raw)
+	}
 }
