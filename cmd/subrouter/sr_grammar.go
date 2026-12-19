@@ -135,13 +135,17 @@ var codexWordsWithNoCodexMeaning = map[string]bool{
 
 // codexLauncher runs `<program> codex …` (args[0] is "codex") once the fold
 // has taken the account commands out: the Codex launcher, except for such a
-// word, which gets one line and the way to send it as a prompt anyway.
-// runForProgram (`sr`, `subrouter`) and srRunner.run (`cx`) both end here.
+// word, which gets one line and the way to send it as a prompt anyway. The
+// word is the one the launcher would read first, after the options it skips
+// (codexFirstPositionalAt). runForProgram (`sr`, `subrouter`) and
+// srRunner.run (`cx`) both end here.
 func codexLauncher(program string, args []string) error {
-	if len(args) > 1 && codexWordsWithNoCodexMeaning[strings.ToLower(args[1])] {
-		word := args[1]
-		return fmt.Errorf("`%s codex %s` is not a Codex account command (those are: %s). To send \"%s\" to Codex as a prompt: %s codex -- %s",
-			program, word, strings.Join(codexAccountVerbNames(), ", "), word, program, word)
+	launch := args[1:]
+	if i := codexFirstPositionalAt(launch); i >= 0 && codexWordsWithNoCodexMeaning[strings.ToLower(launch[i])] {
+		word := launch[i]
+		asPrompt := strings.Join(append(append([]string{program, "codex"}, launch[:i]...), "--", word), " ")
+		return fmt.Errorf("`%s codex %s` is not a Codex account command (those are: %s). To send \"%s\" to Codex as a prompt: %s",
+			program, word, strings.Join(codexAccountVerbNames(), ", "), word, asPrompt)
 	}
-	return codex(args[1:])
+	return codex(launch)
 }

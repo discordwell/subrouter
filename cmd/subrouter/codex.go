@@ -1032,10 +1032,21 @@ func codexSubcommand(args []string) string {
 }
 
 func codexSubcommandAt(args []string) (string, int) {
+	if i := codexFirstPositionalAt(args); i >= 0 && isKnownCodexCommand(args[i]) {
+		return args[i], i
+	}
+	return "", -1
+}
+
+// codexFirstPositionalAt is the index of the first argument the launcher
+// reads as a subcommand or the prompt, after the global options it skips, or
+// -1 at `--` or the end. codexSubcommandAt and the launcher's guard under `sr
+// codex` (codexLauncher) both read it (PATCHES §136).
+func codexFirstPositionalAt(args []string) int {
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		if arg == "--" {
-			return "", -1
+			return -1
 		}
 		if strings.HasPrefix(arg, "-") {
 			if isCodexImageOption(arg) {
@@ -1052,12 +1063,9 @@ func codexSubcommandAt(args []string) (string, int) {
 			}
 			continue
 		}
-		if isKnownCodexCommand(arg) {
-			return arg, i
-		}
-		return "", -1
+		return i
 	}
-	return "", -1
+	return -1
 }
 
 func isCodexImageOption(arg string) bool {
