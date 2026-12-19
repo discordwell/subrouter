@@ -549,11 +549,14 @@ func TestGrammarAddrRefusesASetupToken(t *testing.T) {
 // A bare `sr addr` names the Claude login. (`sr addr codex` is the Codex add,
 // TestGrammarCodexAddIsTheIsolatedPoolLogin.)
 func TestGrammarAddrNeedsTheClaudeProvider(t *testing.T) {
-	for _, args := range [][]string{{"addr"}} {
+	for _, args := range [][]string{{"addr"}, {"addr", "a@example.com"}} {
 		m := newGrammarMachine(t, false)
 		_, err := m.run("sr", args...)
-		if err == nil || !strings.Contains(err.Error(), "addr claude") {
+		if err == nil || !strings.Contains(err.Error(), "addr claude") || !strings.Contains(err.Error(), "a Codex account is 'sr codex add <email>'") {
 			t.Errorf("%v: %v", args, err)
+		}
+		if runs := m.codexInvocations(); len(runs) > 0 {
+			t.Errorf("%v: codex ran: %v", args, runs)
 		}
 	}
 }
@@ -987,6 +990,96 @@ func TestGrammarCodexAddEmailPin(t *testing.T) {
 	}
 }
 
+// `sr codex add <email>` pins the account, as every `sr claude` verb takes its
+// account positionally (PATCHES §136): the owner typed it and was told the
+// spelling was retired. --email is the same pin. Two different emails, or a
+// word that is not one, are refused before a browser opens, and the usage
+// names the program typed.
+func TestGrammarCodexAddTakesItsEmailPositionally(t *testing.T) {
+	for _, program := range []string{"sr", "subrouter"} {
+		for _, args := range [][]string{
+			{"codex", "add", "fresh@example.com"},
+			{"add", "codex", "fresh@example.com"},
+			{"codex", "addr", "fresh@example.com"},
+			{"addr", "codex", "Fresh@Example.com"},
+			{"codex", "add", "--device-auth", "fresh@example.com"},
+			{"codex", "add", "fresh@example.com", "--email", "fresh@example.com"},
+		} {
+			t.Run(program+" "+strings.Join(args, " "), func(t *testing.T) {
+				m := newGrammarMachine(t, false)
+				out, err := m.run(program, args...)
+				if err != nil {
+					t.Fatalf("%v: %v\n%s", args, err, out)
+				}
+				if runs := m.codexInvocations(); len(runs) != 1 || !strings.HasPrefix(runs[0], "login") {
+					t.Fatalf("codex ran as %v, want one login", runs)
+				}
+				stored, found, err := accounts.DefaultCodexStore().FindStored("fresh@example.com")
+				if err != nil || !found || stored.OAuthCredentialOrigin != accounts.CodexOAuthOriginIsolatedServerLogin {
+					t.Fatalf("the pinned login did not join the pool: found=%v err=%v %+v", found, err, stored)
+				}
+			})
+		}
+	}
+
+	m := newGrammarMachine(t, false)
+	_, err := m.run("sr", "codex", "add", "other@example.com")
+	if err == nil || !strings.Contains(err.Error(), "logged in as fresh@example.com, expected other@example.com; no account was added") {
+		t.Fatalf("a login as someone else was not refused: %v", err)
+	}
+	if _, found, _ := accounts.DefaultCodexStore().FindStored("fresh@example.com"); found {
+		t.Fatal("a login as someone else was stored")
+	}
+
+	for _, tc := range []struct {
+		program string
+		args    []string
+		want    string
+	}{
+		{"sr", []string{"codex", "add", "a@example.com", "--email", "b@example.com"},
+			"usage: sr codex add [<email>] [--device-auth]: two different emails were given, a@example.com and b@example.com"},
+		{"sr", []string{"add", "codex", "--email=a@example.com", "b@example.com"}, "a@example.com and b@example.com"},
+		{"sr", []string{"codex", "add", "a@example.com", "b@example.com"}, "a@example.com and b@example.com"},
+		{"sr", []string{"codex", "add", "work"}, `"work" is not an email; a Codex account is pinned by the email it signs in as`},
+		{"sr", []string{"codex", "add", "--bogus"}, "usage: sr codex add [<email>] [--device-auth]: flag provided but not defined: --bogus"},
+		{"subrouter", []string{"add", "codex", "--bogus"}, "usage: subrouter codex add [<email>] [--device-auth]"},
+		{"cx", []string{"codex", "add", "--bogus"}, "usage: cx codex add [<email>] [--device-auth]"},
+	} {
+		m := newGrammarMachine(t, false)
+		var err error
+		if tc.program == "cx" {
+			_, err = m.runCX(tc.args...)
+		} else {
+			_, err = m.run(tc.program, tc.args...)
+		}
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s %v: %v, want %q", tc.program, tc.args, err, tc.want)
+		}
+		if runs := m.codexInvocations(); len(runs) > 0 {
+			t.Errorf("%s %v: codex ran before the arguments were refused: %v", tc.program, tc.args, runs)
+		}
+	}
+}
+
+// With a server selected, `sr import` is refused and names the Codex add that
+// gives the server its own login, not the bare `sr add`, which asks for a
+// provider.
+func TestGrammarRemoteImportNamesTheCodexAdd(t *testing.T) {
+	m := newGrammarMachine(t, true, "home")
+	for _, args := range [][]string{{"import"}, {"codex", "import"}} {
+		_, err := m.run("sr", args...)
+		if err == nil || !strings.Contains(err.Error(), "use sr codex add <email> or sr server sync home") {
+			t.Errorf("%v: %v", args, err)
+		}
+	}
+	if runs := m.codexInvocations(); len(runs) > 0 {
+		t.Fatalf("codex ran: %v", runs)
+	}
+	if seen := m.boxes["home"].seen(); len(seen) > 0 {
+		t.Fatalf("the refusal reached the server: %v", seen)
+	}
+}
+
 // The pin is exact (PATCHES §136). `--email sh@example.com` was satisfied by a
 // stored fresh@example.com, of which it is a substring, when the browser signed
 // in as that account. A record stored here still satisfies the pin when its
@@ -1187,16 +1280,15 @@ func TestGrammarRetiredSpellingsPointAtTheNewOne(t *testing.T) {
 		{false, []string{"add", "local", "codex"}, "use `sr codex add`"},
 		{false, []string{"add", "local"}, "use `sr add`"},
 		{true, []string{"add", "box2"}, "SUBROUTER_CODEX_SERVER=box2 sr add"},
-		{true, []string{"add", "local", "codex", "a@example.com"}, "SUBROUTER_CODEX_SERVER=local sr codex add --email a@example.com"},
-		{true, []string{"add", "box2", "codex", "a@example.com"}, "SUBROUTER_CODEX_SERVER=box2 sr codex add --email a@example.com"},
-		{true, []string{"add", "remote", "codex", "a@example.com"}, "sr codex add --email a@example.com"},
+		{true, []string{"add", "local", "codex", "a@example.com"}, "use `SUBROUTER_CODEX_SERVER=local sr codex add a@example.com`"},
+		{true, []string{"add", "box2", "codex", "a@example.com"}, "use `SUBROUTER_CODEX_SERVER=box2 sr codex add a@example.com`"},
+		{true, []string{"add", "remote", "codex", "a@example.com"}, "use `sr codex add a@example.com` with the server selected"},
+		{false, []string{"add", "local", "openai", "a@example.com"}, "use `sr codex add a@example.com`"},
 		{false, []string{"remove", "local", "claude", "work"}, "sr claude remove work"},
 		{true, []string{"remove", "home", "claude", "work"}, "sr claude remove work --server home"},
 		{true, []string{"remove", "remote", "work"}, "sr claude remove work --server home"},
 		{true, []string{"rm", "work", "--server", "home"}, "sr claude remove work --server home"},
 		{true, []string{"remove", "box2", "codex", "a@example.com"}, "upstream has no remote Codex removal"},
-		{false, []string{"codex", "add", "a@example.com"}, "sr add codex --email a@example.com"},
-		{false, []string{"add", "codex", "a@example.com"}, "sr add codex --email a@example.com"},
 		{true, []string{"claude", "add", "work", "--push"}, "--push is retired"},
 		{true, []string{"add", "claude", "work", "--server", "box2"}, "sr claude addr work` then `sr claude move work box2`"},
 		{true, []string{"claude", "add", "work", "--server=box2"}, "sr claude addr work` then `sr claude move work box2`"},
@@ -1412,6 +1504,7 @@ func TestGrammarLoginTakesNoAccount(t *testing.T) {
 	}{
 		{[]string{"login", "claude", "main"}, "sr claude login main"},
 		{[]string{"login", "codex"}, "sr codex add"},
+		{[]string{"login", "codex", "a@example.com"}, "to sign in an account use `sr codex add a@example.com`"},
 		{[]string{"login", "--no-browser", "stray"}, "unexpected arguments: stray"},
 	} {
 		if err := runner.run(context.Background(), tc.args); err == nil || !strings.Contains(err.Error(), tc.want) {

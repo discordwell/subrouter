@@ -214,7 +214,7 @@ func (r srRunner) retiredScopedAdd(program string, args []string) error {
 		if provider != "" {
 			verb = " codex add"
 			if positional := firstPositional(rest); positional != "" {
-				email = " --email " + positional
+				email = " " + positional
 			}
 		}
 		switch scope {
