@@ -49,32 +49,75 @@ also exports `SUBROUTER_CODEX_LAUNCHER="<launcher> codex"` and
 that persist a resume command. The launcher name follows the invoked `sr`,
 `subrouter`, or `cx` alias; unrelated clients can ignore these variables.
 
+`sr codex` hands every word to Codex except the Codex account commands
+(`add`, `list`, `remove`, `switch`, `pick`, `import`, `reset`, `trace`,
+`usage`, `status` and the isolation verbs below), which run in `sr`. A word
+that reads as an account command and means nothing to Codex (`rename`, `move`,
+`push`, `upload`, `env`) gets one line and starts nothing. Put `--` before a
+word to send it to Codex as a prompt: `sr codex -- move`.
+
 ### Pool credentials and your own Codex login
 
 `~/.codex/auth.json` is your own interactive login (Codex.app, plain `codex`),
 and only your own Codex client refreshes it. The daemon never writes it: for
 Codex, the periodic `--sr-switch-interval` sweep only refreshes routing scores.
 
-Each pooled account is a separate login of its own. `sr add codex` runs
-`codex login` under a temporary `CODEX_HOME` and stamps the stored record
-`isolated-server-login`. ChatGPT refresh tokens rotate on use, so two holders
-of one refresh-token chain sign each other out; `serve` therefore refuses to use
-or refresh a stored record that is not proven isolated, or whose refresh token
-is the one in `~/.codex/auth.json`. The refusal is terminal for routing, and it
-applies to a fresh access token too, so a pre-provenance record stops serving
-as soon as a gated daemon starts, not at its next expiry.
+Each pooled account is a separate login of its own. `sr codex add <email>`
+runs `codex login` under a temporary `CODEX_HOME` and stamps the stored record
+`isolated-server-login`. The email pins who must sign in, and a login as
+another account is refused before anything is stored. ChatGPT refresh tokens
+rotate on use, so two holders of one refresh-token chain sign each other out;
+`serve` therefore refuses to use or refresh a stored record that is not proven
+isolated, or whose refresh token is the one in `~/.codex/auth.json`. The
+refusal is terminal for routing, and it applies to a fresh access token too, so
+a pre-provenance record stops serving as soon as a gated daemon starts, not at
+its next expiry. A refused record also scores zero from the daemon's first
+usage sweep, so no new session is placed on it.
 
-- `sr codex isolation-check` counts the records that still need repair.
+[Codex accounts](../README.md#codex-accounts) in the README lists every
+`sr codex <verb>` command, what an add prints, and the three reasons a record
+does not serve. These commands show and repair such records:
+
+- `sr status` prints `not serving` in a refused row's `Status` cell, and one
+  line under the local table for each refused account, with its reason and
+  the `sr codex add <email>` that gives the pool its own login.
+  `sr status --json` gives each local Codex account `serving` and, while it
+  does not serve, `not_serving_reason` (`personal-login`, `legacy` or
+  `shares-personal-login`). `sr list` marks it `(not serving)`, and `sr doctor`
+  prints the same line as a FAIL row.
+- `sr codex isolation-check` names each record that still needs repair, with
+  its reason, and changes nothing. `--json` adds `accounts_to_migrate`, a list
+  of `{"id", "label", "reason"}`: the stored key, the login email, and the
+  reason word `sr status --json` uses. The list is left out when it is empty.
+  `accounts_requiring_migration`, `remediation` and `schema_version` are as
+  before.
+- `sr codex migrate-isolation` lists each refused record with its reason, then
+  asks `Sign in as <account> (1/N).` for each, naming the account by its login email. A login as another account is
+  refused, and the record is kept. When it stops early it prints
+  `Not migrated yet:` with what is left.
 - `sr codex attest-legacy` repairs pre-provenance records without a browser:
   it refreshes each one once, requires the provider to rotate the refresh
   token, and stamps it `server-attested-transfer`. That rotation kills every
   other copy of the chain, including the same account held by another machine.
-  A record whose refresh token is also `~/.codex/auth.json`'s is skipped; it
-  needs an isolated re-login (`sr add codex` or `sr codex migrate-isolation`).
+  A record whose refresh token is also `~/.codex/auth.json`'s is skipped,
+  whatever its origin, with
+  `skipped  <email>: it holds the same login as your own Codex login (~/.codex). Give the pool its own login: sr codex add <email>`.
+  It is never reported as already isolated. Such a record needs an isolated
+  re-login (`sr codex add <email>` or `sr codex migrate-isolation`).
+- `--only` on `attest-legacy` and `enroll-isolated` takes the stored key, the
+  login email or the display name, as a whole name in any case. A fragment
+  selects nothing, and a name two records share is refused.
 - An explicit `sr switch` / `sr g` still copies a pool account into
   `~/.codex/auth.json`, and doing so demotes that record to
-  `interactive-import`, which takes it out of serving. Using an account
-  interactively is an explicit act of taking it out of the pool.
+  `interactive-import`, which takes it out of serving. When `~/.codex` held
+  the login of another pool account, the switch first copies that login into
+  that account's record, which takes it out of serving too. The switch prints
+  one line for each record that served before it, with the
+  `sr codex add <email>` that gives the pool its own login again. Using an
+  account interactively is an explicit act of taking it out of the pool.
+- When `sr daemon bind-state` binds this machine's daemon to another account
+  store, an add says that the daemon serves that store, so it does not serve
+  the account just added.
 
 See [upgrades.md](upgrades.md#credential-origin-rollback-boundary) before
 rolling back to a binary that predates the provenance field.
