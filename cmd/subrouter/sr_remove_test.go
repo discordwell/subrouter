@@ -170,6 +170,15 @@ func plantLocalCodex(t *testing.T, key, login string) {
 	}
 }
 
+// plantLocalClaudeProfile registers a Claude profile on this machine with no
+// credential, so the fixture never waits on the keychain tool.
+func plantLocalClaudeProfile(t *testing.T, name string) {
+	t.Helper()
+	if _, err := agentclaude.DefaultStore().CreateProfile(name); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func localCodexKeys(t *testing.T) []string {
 	t.Helper()
 	stored, err := accounts.DefaultCodexStore().ListStored()
@@ -497,7 +506,7 @@ func startRealRoute(t *testing.T, m *grammarMachine) (accounts.CodexStore, agent
 func TestClaudeRemoveTakesOnlyAWholeName(t *testing.T) {
 	t.Run("a blank name", func(t *testing.T) {
 		m := newGrammarMachine(t, false)
-		m.addSetupTokenProfile("work")
+		plantLocalClaudeProfile(t, "work")
 		for _, blank := range []string{"", "  "} {
 			if out, err := m.run("sr", "claude", "remove", blank); err == nil || err.Error() != "usage: sr claude remove <name>" {
 				t.Fatalf("sr claude remove %q: %v\n%s", blank, err, out)
@@ -507,8 +516,8 @@ func TestClaudeRemoveTakesOnlyAWholeName(t *testing.T) {
 	})
 	t.Run("a fragment", func(t *testing.T) {
 		m := newGrammarMachine(t, false)
-		m.addSetupTokenProfile("work")
-		m.addSetupTokenProfile("personal")
+		plantLocalClaudeProfile(t, "work")
+		plantLocalClaudeProfile(t, "personal")
 		for _, tc := range []struct{ name, want string }{
 			{"wor", `no Claude profile is named "wor"; did you mean work? nothing was removed`},
 			{"O", `no Claude profile is named "O"; did you mean personal or work? nothing was removed`},
@@ -652,7 +661,7 @@ func TestRetiredRemovalPointersNameTheRemovalForTheProviderTyped(t *testing.T) {
 				boxes = []string{"home", "box2"}
 			}
 			m := newGrammarMachine(t, tc.keyed, boxes...)
-			m.addSetupTokenProfile("work")
+			plantLocalClaudeProfile(t, "work")
 			plantLocalCodex(t, "worker@example.com", "worker@example.com")
 			for _, box := range m.boxes {
 				box.plant("work")
