@@ -16,6 +16,10 @@ func TestFoldAccountGrammar(t *testing.T) {
 		"claude add --device-auth": "add claude --device-auth",
 		"claude add work":          "add claude work",
 		"add codex":                "add codex",
+		"add OpenAI a@example.com": "add codex a@example.com",
+		"Add chatgpt":              "add codex",
+		"add Anthropic work":       "add claude work",
+		"add claude work":          "add claude work",
 		// addr is the Claude browser OAuth login.
 		"addr claude work":    "claude addr work",
 		"addr Anthropic work": "claude addr work",
