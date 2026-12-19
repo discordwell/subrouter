@@ -89,7 +89,7 @@ Your own Codex login (~/.codex) was not touched.
 See it with: sr status
 ```
 
-The plan in parentheses is the one the login names. Your own `~/.codex` login does not change. Never run `sr switch` or `sr g` on a pool account: either one makes it your own login, and the pool stops serving it.
+The plan in parentheses is the one the login names. Your own `~/.codex` login does not change. Never run `sr switch` or `sr g` on a pool account. Either one makes it your own login, and the pool stops serving it.
 
 Add each Claude Max account:
 
@@ -264,7 +264,7 @@ A box is a cheap Linux machine on your tailnet that runs a second daemon. The la
 
 1. Create the box and deploy subrouter to it with [ops/deploy/lightsail/README.md](deploy/lightsail/README.md), which uses `ops/deploy/lightsail/deploy-box.sh` and `ops/deploy/lightsail/bootstrap.sh`.
 2. Register the box on the laptop with `sr server add`, as "Move accounts to the box" in [OPERATING.md](OPERATING.md) shows. Leave out `--default`, even when a command you copy has it. That flag points Codex at the daemon in `~/.codex/config.toml`, rewrites `~/.config/subrouter/cloud.json`, and restarts the daemon outside `deploy-laptop.sh`.
-3. Move Claude accounts to the box one at a time with `sr claude move <name> box`. Keep the profile that `SUBROUTER_IDENTITY_ACCOUNT` names on the laptop. If it moves, socket sessions' account calls get 503, and Claude Code withholds WebFetch. Add Codex accounts to the box with `sr server login box`. Each one ends with `✓ Added Codex account <email> (<plan>) to server box.`
+3. Move Claude accounts to the box one at a time with `sr claude move <name> box`. Keep the profile that `SUBROUTER_IDENTITY_ACCOUNT` names on the laptop. If it moves, socket sessions' account calls get 503, and Claude Code withholds WebFetch. Add Codex accounts to the box with `sr server login box`. Each one prints `✓ Added Codex account <email> (<plan>) to server box.`
 4. Peer the laptop with the box. [OPERATING.md](OPERATING.md) has the steps under "Peer the laptop with a box".
 5. Run `srq pool` again. It now prints a section for the box's accounts as well.
 
