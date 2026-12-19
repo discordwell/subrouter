@@ -2522,45 +2522,11 @@ func (r srRunner) serverLoginOne(ctx context.Context, server srServerConfig, dev
 	if err := r.ensureServerAccountImportAvailable(ctx, server); err != nil {
 		return err
 	}
-	// Serialize concurrent `sr add` / server login. Browser OAuth binds a fixed
-	// localhost callback port, and we must not let one login clobber another's
-	// temporary auth capture.
-	lock, err := accounts.AcquireActiveCodexAuthLock(func() {
-		fmt.Fprintln(r.out, "Another sr add/login is in progress; waiting...")
-	})
-	if err != nil {
-		return fmt.Errorf("lock server login: %w", err)
-	}
-	defer func() { _ = lock.Close() }()
-
-	// Run Codex login in an isolated CODEX_HOME so we never rewrite the user's
-	// ~/.codex/auth.json. Swapping that file mid-session makes running Codex
-	// clients fail with "logged out or signed in to another account".
-	loginHome, err := os.MkdirTemp("", "sr-server-login-*")
+	// The one isolated login, which also serializes concurrent logins: browser
+	// OAuth binds a fixed localhost callback port.
+	auth, email, err := r.isolatedCodexLogin(ctx, deviceAuth, server.Name)
 	if err != nil {
 		return err
-	}
-	defer os.RemoveAll(loginHome)
-
-	loginArgs := []string{"login"}
-	if deviceAuth {
-		loginArgs = append(loginArgs, "--device-auth")
-	}
-	fmt.Fprintf(r.out, "Opening Codex OAuth login for server %s...\n", server.Name)
-	if err := r.commandRunner().RunWithEnv(ctx, "codex", loginArgs, []string{"CODEX_HOME=" + loginHome}, r.in, r.out, r.errOut); err != nil {
-		return fmt.Errorf("codex login failed: %w", err)
-	}
-
-	auth, ok, err := accounts.ReadCodexAuthFile(filepath.Join(loginHome, "auth.json"))
-	if err != nil {
-		return err
-	}
-	if !ok || auth.Tokens == nil || auth.Tokens.IDToken == "" {
-		return fmt.Errorf("codex login did not write OAuth auth")
-	}
-	email, err := accounts.ExtractEmailFromJWT(auth.Tokens.IDToken)
-	if err != nil || email == "" {
-		return fmt.Errorf("could not extract email from logged-in auth")
 	}
 	if expectedEmail != "" && !r.codexLoginMatchesExpected(auth, email, expectedEmail) {
 		return fmt.Errorf("logged in as %s, expected %s; no account was uploaded", email, expectedEmail)
@@ -2574,9 +2540,6 @@ func (r srRunner) serverLoginOne(ctx context.Context, server srServerConfig, dev
 		OAuthCredentialOrigin: accounts.CodexOAuthOriginIsolatedServerLogin,
 		AddedAt:               time.Now().UTC().Format(time.RFC3339),
 		Auth:                  auth,
-	}
-	if err := lock.Close(); err != nil {
-		return err
 	}
 
 	stopProgress := r.startServerUploadProgress(email, server.Name)

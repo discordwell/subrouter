@@ -89,6 +89,24 @@ func TestSRAddCodexPinIsExactOnTheServer(t *testing.T) {
 	}
 }
 
+// A server add runs the one isolated login this machine's pool does
+// (PATCHES §136). Its own copy accepted a login with no refresh token and
+// uploaded it, which the server cannot serve.
+func TestSRAddCodexToTheServerNeedsACompleteLogin(t *testing.T) {
+	runner, fake, box := newCodexBoxMachine(t, "fresh@example.com")
+	fake.loginAuth.Tokens.RefreshToken = ""
+	err := runner.run(context.Background(), []string{"codex", "add"})
+	if err == nil || !strings.Contains(err.Error(), "codex login did not write complete OAuth auth") {
+		t.Fatalf("an incomplete login was not refused: %v", err)
+	}
+	if box.imported() {
+		t.Fatal("an incomplete login was uploaded to the server")
+	}
+	if out := runner.out.(*bytes.Buffer).String(); !strings.Contains(out, "Opening isolated Codex OAuth login for server home...") {
+		t.Fatalf("the login does not say which server it is for:\n%s", out)
+	}
+}
+
 // The pin is checked before the login, not after it: a word that is not an
 // email used to walk a whole browser sign-in just to be refused.
 func TestSRAddCodexChecksThePinBeforeSigningIn(t *testing.T) {

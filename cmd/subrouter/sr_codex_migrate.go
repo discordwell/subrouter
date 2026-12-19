@@ -663,7 +663,7 @@ func (r srRunner) migrateCodexIsolation(ctx context.Context, args []string) erro
 
 	for index, target := range targets {
 		fmt.Fprintf(r.out, "\nSign in as %s (%d/%d).\n", target.Email, index+1, len(targets))
-		auth, email, loginErr := r.isolatedCodexLogin(ctx, *deviceAuth)
+		auth, email, loginErr := r.isolatedCodexLogin(ctx, *deviceAuth, "")
 		if loginErr != nil {
 			reportCodexIsolationRemaining(r.out, r.store)
 			return fmt.Errorf("isolated login for %s: %w", target.Email, loginErr)
@@ -1057,7 +1057,7 @@ func (r srRunner) enrollCodexIsolation(ctx context.Context, args []string) error
 	fmt.Fprintln(r.out, "Each login uses a temporary CODEX_HOME; local Codex auth and the retiring state tree will not be changed.")
 	for index, target := range pending {
 		fmt.Fprintf(r.out, "\nSign in as %s (%d/%d).\n", target.Email, index+1, len(pending))
-		auth, email, err := r.isolatedCodexLogin(ctx, *deviceAuth)
+		auth, email, err := r.isolatedCodexLogin(ctx, *deviceAuth, "")
 		if err != nil {
 			return fmt.Errorf("isolated login for %s: %w", target.Email, err)
 		}
