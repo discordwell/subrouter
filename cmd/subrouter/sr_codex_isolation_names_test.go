@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"reflect"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -187,4 +189,117 @@ func TestCodexIsolationCheckNamesEachAccountItFailsOn(t *testing.T) {
 	if err != nil || strings.Contains(raw, "accounts_to_migrate") {
 		t.Fatalf("a passing check, want no list: err=%v\n%s", err, raw)
 	}
+}
+
+// inStoreOrder is records in the order a store lists them: by stored key.
+func inStoreOrder(records ...accounts.StoredCodexAccount) []accounts.StoredCodexAccount {
+	ordered := append([]accounts.StoredCodexAccount(nil), records...)
+	sort.Slice(ordered, func(i, j int) bool { return ordered[i].Email < ordered[j].Email })
+	return ordered
+}
+
+// freshLogin is an isolated login of email's account with a chain of its own.
+func freshLogin(email, accountID string) accounts.CodexAuthFile {
+	auth := testCodexAuth(email, accountID)
+	auth.Tokens.RefreshToken = "isolated-" + accountID
+	return auth
+}
+
+// sr codex migrate-isolation lists the accounts it will sign in, each by its
+// label with its reason, then asks for each login by label. It used to say
+// "Sign in as codex-owner-<hash>", a name no login page shows.
+func TestCodexMigrateIsolationNamesEachAccountItSignsIn(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("CODEX_HOME", "")
+	t.Setenv("SUBROUTER_STATE_DIR", "")
+	store := accounts.DefaultCodexStore()
+	if err := accounts.WriteActiveCodexAuth(testCodexAuth("dave@example.com", "acct-d")); err != nil {
+		t.Fatal(err)
+	}
+	alice := saveOwnerKeyedCodexRecord(t, store, "alice@example.com", "acct-a", "")
+	bob := saveOwnerKeyedCodexRecord(t, store, "bob@example.com", "acct-b", accounts.CodexOAuthOriginInteractiveImport)
+	ordered := inStoreOrder(alice, bob)
+	reasons := map[string]string{
+		alice.Email: "alice@example.com: it was stored before isolated logins",
+		bob.Email:   "bob@example.com: it came from your own Codex login (~/.codex)",
+	}
+	logins := map[string]accounts.CodexAuthFile{
+		alice.Email: freshLogin("alice@example.com", "acct-a"),
+		bob.Email:   freshLogin("bob@example.com", "acct-b"),
+	}
+	fake := &recordingSRCommandRunner{loginAuths: []accounts.CodexAuthFile{logins[ordered[0].Email], logins[ordered[1].Email]}}
+	var out bytes.Buffer
+	runner := srRunner{program: "sr", store: store, in: strings.NewReader(""), out: &out, errOut: &out, cmd: fake}
+	if err := runner.codexAccount(context.Background(), []string{"migrate-isolation"}); err != nil {
+		t.Fatalf("migrate-isolation: %v\n%s", err, out.String())
+	}
+	text := out.String()
+	for _, want := range []string{
+		"Found 2 Codex OAuth account(s) that need isolated re-login:\n  " + reasons[ordered[0].Email] + "\n  " + reasons[ordered[1].Email] + "\n",
+		"\nSign in as " + ordered[0].LoginEmail() + " (1/2).\n",
+		"\nSign in as " + ordered[1].LoginEmail() + " (2/2).\n",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("migrate-isolation output missing %q:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "Sign in as codex-owner-") || strings.Contains(text, "  codex-owner-") {
+		t.Errorf("migrate-isolation names a stored key where it asks for a login:\n%s", text)
+	}
+	if targets, err := codexIsolationTargets(store); err != nil || len(targets) != 0 {
+		t.Fatalf("targets after = %d, err=%v", len(targets), err)
+	}
+}
+
+// When a migration stops, it names what is left, by label with reason, and
+// a wrong login names the account it expected by its label. It used to say
+// "1 account(s) still need migration" and "expected codex-owner-<hash>".
+func TestCodexMigrateIsolationNamesWhatIsLeftWhenItStops(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("CODEX_HOME", "")
+	t.Setenv("SUBROUTER_STATE_DIR", "")
+	store := accounts.DefaultCodexStore()
+	if err := accounts.WriteActiveCodexAuth(testCodexAuth("dave@example.com", "acct-d")); err != nil {
+		t.Fatal(err)
+	}
+	alice := saveOwnerKeyedCodexRecord(t, store, "alice@example.com", "acct-a", "")
+	fake := &recordingSRCommandRunner{loginAuth: freshLogin("wrong@example.com", "acct-w")}
+	var out bytes.Buffer
+	runner := srRunner{program: "sr", store: store, in: strings.NewReader(""), out: &out, errOut: &out, cmd: fake}
+	err := runner.codexAccount(context.Background(), []string{"migrate-isolation"})
+	if err == nil || err.Error() != "logged in as wrong@example.com, expected alice@example.com" {
+		t.Fatalf("error = %v, want the expected account by its label", err)
+	}
+	if want := "No stored credential was changed for this login.\nNot migrated yet:\n  alice@example.com: it was stored before isolated logins\n"; !strings.Contains(out.String(), want) {
+		t.Fatalf("migrate-isolation output missing %q:\n%s", want, out.String())
+	}
+	assertNamesNoKeyOrToken(t, out.String(), alice)
+}
+
+// sr codex enroll-isolated asks for each login by label and names each
+// account it enrolls by label.
+func TestCodexEnrollIsolatedNamesEachAccountItSignsIn(t *testing.T) {
+	root := t.TempDir()
+	home := filepath.Join(root, "home")
+	candidateRoot := filepath.Join(root, "candidate")
+	retiringRoot := filepath.Join(root, "retiring")
+	t.Setenv("HOME", home)
+	t.Setenv("CODEX_HOME", filepath.Join(home, ".codex"))
+	t.Setenv("SUBROUTER_STATE_DIR", candidateRoot)
+	if err := accounts.WriteActiveCodexAuth(testCodexAuth("dave@example.com", "acct-d")); err != nil {
+		t.Fatal(err)
+	}
+	alice := saveOwnerKeyedCodexRecord(t, rawCodexStoreForStateRoot(retiringRoot), "alice@example.com", "acct-a", "")
+	fake := &recordingSRCommandRunner{loginAuth: freshLogin("alice@example.com", "acct-a")}
+	var out bytes.Buffer
+	runner := srRunner{program: "sr", store: accounts.DefaultCodexStore(), in: strings.NewReader(""), out: &out, errOut: &out, cmd: fake}
+	if err := runner.codexAccount(context.Background(), []string{"enroll-isolated", "--retiring-state-dir", retiringRoot}); err != nil {
+		t.Fatalf("enroll-isolated: %v\n%s", err, out.String())
+	}
+	for _, want := range []string{"\nSign in as alice@example.com (1/1).\n", "Enrolled alice@example.com (0 remaining).\n"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("enroll-isolated output missing %q:\n%s", want, out.String())
+		}
+	}
+	assertNamesNoKeyOrToken(t, out.String(), alice)
 }

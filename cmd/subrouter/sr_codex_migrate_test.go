@@ -1181,7 +1181,7 @@ func TestCodexMigrateIsolationWrongIdentityDoesNotReplaceStoredAccount(t *testin
 	if stored.OAuthCredentialOrigin != "" || stored.Auth.Tokens.RefreshToken != "legacy-refresh" {
 		t.Fatal("wrong identity replaced stored credential")
 	}
-	if !strings.Contains(out.String(), "No stored credential was changed") || !strings.Contains(out.String(), "1 account(s) still need migration") {
+	if !strings.Contains(out.String(), "No stored credential was changed") || !strings.Contains(out.String(), "Not migrated yet:\n  expected@example.com: it was stored before isolated logins\n") {
 		t.Fatalf("missing remaining-account report:\n%s", out.String())
 	}
 }

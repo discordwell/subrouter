@@ -34,7 +34,7 @@ func codexServingNow(store accounts.CodexStore) map[string]bool {
 		serving[codexStoredKey(account)] = true
 	}
 	for _, account := range refused {
-		delete(serving, codexStoredKey(account))
+		delete(serving, codexStoredKey(account.StoredCodexAccount))
 	}
 	return serving
 }
