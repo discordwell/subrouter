@@ -117,7 +117,7 @@ func TestCodexLoginToAnUnpinnedPlaintextServerUploadsOverPublicAdminOnly(t *test
 			}
 			for _, want := range []string{
 				"note: sent fresh@example.com to home via public admin (" + h.publicListener.URL + "): its private URL is plain http with no pinned Tailscale node",
-				"Uploaded fresh@example.com to server home.",
+				"Added Codex account fresh@example.com to server home.",
 			} {
 				if !strings.Contains(out, want) {
 					t.Fatalf("output does not say %q:\n%s", want, out)

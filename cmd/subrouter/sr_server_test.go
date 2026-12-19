@@ -874,10 +874,10 @@ func TestSRAddUsesDefaultRemoteServer(t *testing.T) {
 			t.Fatalf("remote add must not execute %s: %#v", forbidden, fake.commands)
 		}
 	}
-	if strings.Contains(out.String(), "Added account:") {
+	if strings.Contains(out.String(), "this machine's pool") {
 		t.Fatalf("top-level add should not add to local account store when a server is selected:\n%s", out.String())
 	}
-	if !strings.Contains(out.String(), "Uploaded fresh@example.com to server team.") {
+	if !strings.Contains(out.String(), "Added Codex account fresh@example.com to server team.") {
 		t.Fatalf("missing server add confirmation:\n%s", out.String())
 	}
 }
@@ -936,7 +936,7 @@ func TestSRAddUsesExplicitRemoteServerWhileTeamStorageIsActive(t *testing.T) {
 			t.Fatalf("remote add must not execute %s: %#v", forbidden, fake.commands)
 		}
 	}
-	if !strings.Contains(out.String(), "Uploaded fresh@example.com to server gcp-staging.") {
+	if !strings.Contains(out.String(), "Added Codex account fresh@example.com to server gcp-staging.") {
 		t.Fatalf("missing server add confirmation:\n%s", out.String())
 	}
 }
@@ -1412,7 +1412,7 @@ func TestSRServerLoginUploadsFreshAuthAndRestoresLocalChain(t *testing.T) {
 			t.Fatalf("server login must never execute %s: %#v", forbidden, fake.commands)
 		}
 	}
-	if !strings.Contains(out.String(), "Local Codex auth was left unchanged.") {
+	if !strings.Contains(out.String(), "Your own Codex login (~/.codex) was not touched.") {
 		t.Fatalf("missing ownership message:\n%s", out.String())
 	}
 	if !strings.Contains(out.String(), "The new bob@example.com refresh token is stored on community, not kept as your local active login.") {
@@ -1560,10 +1560,21 @@ func TestSRServerSyncUploadsMissingLocalOAuthOnly(t *testing.T) {
 		"Invalid on server: none",
 		"Server-only OAuth accounts:\n  old@example.com",
 		"Synced 1 server-owned OAuth account(s) to community",
+		// Each login says it as a Codex add does (PATCHES §136).
+		"\u2713 Added Codex account alice@example.com to server community.\n" +
+			"The new alice@example.com refresh token is stored on community, not kept as your local active login.\n",
 	} {
 		if !strings.Contains(output, want) {
 			t.Fatalf("output missing %q:\n%s", want, output)
 		}
+	}
+	// The lines every add ends with come once, after the summary, not once
+	// per login.
+	if want := "Synced 1 server-owned OAuth account(s) to community.\nYour own Codex login (~/.codex) was not touched.\nSee it with: subrouter status\n"; !strings.HasSuffix(output, want) {
+		t.Fatalf("output does not end with %q:\n%s", want, output)
+	}
+	if n := strings.Count(output, "See it with:"); n != 1 {
+		t.Fatalf("the closing lines came %d times:\n%s", n, output)
 	}
 	if fake.countCommand("codex", "login", "--device-auth") != 1 {
 		t.Fatalf("login command count mismatch: %#v", fake.commands)
@@ -2144,10 +2155,10 @@ func TestParallelServerLoginSerializesAndPreservesLocalAuth(t *testing.T) {
 	if !strings.Contains(combined, "Another sr add/login is in progress; waiting...") {
 		t.Fatalf("expected waiter message for concurrent login:\n%s", combined)
 	}
-	if !strings.Contains(combined, "Uploaded lc+4@cmux.com to server team.") {
+	if !strings.Contains(combined, "Added Codex account lc+4@cmux.com to server team.") {
 		t.Fatalf("missing lc+4 upload:\n%s", combined)
 	}
-	if !strings.Contains(combined, "Uploaded lc+5@cmux.com to server team.") {
+	if !strings.Contains(combined, "Added Codex account lc+5@cmux.com to server team.") {
 		t.Fatalf("missing lc+5 upload:\n%s", combined)
 	}
 	if !strings.Contains(combined, "Uploading lc+4@cmux.com to server team...") ||

@@ -918,7 +918,11 @@ func (r srRunner) runRemoteAccountCommand(ctx context.Context, server srServerCo
 		if err != nil {
 			return err
 		}
-		return r.serverLoginOne(ctx, server, deviceAuth, expectedEmail)
+		if err := r.serverLoginOne(ctx, server, deviceAuth, expectedEmail); err != nil {
+			return err
+		}
+		r.printCodexAddsDone()
+		return nil
 	case "add-key", "add-api-key":
 		return r.addKeyToServer(ctx, server, args[1:])
 	case "list", "ls":
