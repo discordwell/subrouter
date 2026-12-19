@@ -25,8 +25,9 @@ type codexAdded struct {
 	// server names the server of a codexAddToServer add.
 	server string
 	// again: the pool already stored this account, and the login replaced
-	// its credential. Only this machine's pool and a shared account's repair
-	// know it; a server or a shared pool does not say.
+	// its credential. This machine's pool, a server that lists its accounts
+	// (serverHoldsCodexLogin) and a shared account's repair know it; a shared
+	// pool does not say.
 	again bool
 	// revived: the record replaced was one the daemon refuses to serve,
 	// judged by codexIsolationTargets before the save.

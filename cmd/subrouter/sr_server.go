@@ -2552,6 +2552,7 @@ func (r srRunner) serverLoginOne(ctx context.Context, server srServerConfig, dev
 		Auth:                  auth,
 	}
 
+	held := r.serverHoldsCodexLogin(ctx, server, auth)
 	stopProgress := r.startServerUploadProgress(email, server.Name)
 	uploadErr := r.postServerAccountImport(ctx, server, serverAccountImportRequest{
 		Provider: accounts.ProviderCodex,
@@ -2577,13 +2578,53 @@ func (r srRunner) serverLoginOne(ctx context.Context, server srServerConfig, dev
 	if r.credentialUploadPublicOnly {
 		r.notePublicOnlyUpload(email, server, public)
 	}
-	// The server's reply does not say whether it already held this account,
-	// so the report never says "signed in again" here. The caller closes the
-	// report (printCodexAddsDone), once for a sync of several.
+	// The caller closes the report (printCodexAddsDone), once for a sync of
+	// several.
 	added := newCodexAdded(auth, email, codexAddToServer)
 	added.server = server.Name
+	added.again = held
 	r.printCodexAdded(added)
 	return nil
+}
+
+// serverHoldsCodexLogin reports whether server already holds the account auth
+// signs in as, so the report says "signed in again" as this machine's
+// re-login does (PATCHES §136). The import's reply does not say, so it asks
+// the server's account list before the upload, over the path the upload
+// takes, and names the login by the server's own import rule
+// (accounts.CodexIdentifierMatchesAuth). A server that does not answer holds
+// nothing here, and an entry with no admin credential, whose token may import
+// but not list, is not asked.
+func (r srRunner) serverHoldsCodexLogin(ctx context.Context, server srServerConfig, auth accounts.CodexAuthFile) bool {
+	if strings.TrimSpace(server.AdminToken) == "" && server.requestClient == nil && !r.credentialUploadPublicOnly {
+		return false
+	}
+	// Only the report's first line waits on it; the new login waits for the
+	// upload below.
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	res, _, err := r.doServerAdmin(ctx, server, serverAdminCall{
+		method:     http.MethodGet,
+		path:       "/_subrouter/accounts",
+		timeout:    15 * time.Second,
+		quiet:      true,
+		publicOnly: r.credentialUploadPublicOnly,
+	})
+	if err != nil {
+		return false
+	}
+	defer res.Body.Close()
+	var held []remoteServerAccount
+	if res.StatusCode < 200 || res.StatusCode >= 300 || json.NewDecoder(io.LimitReader(res.Body, 4<<20)).Decode(&held) != nil {
+		return false
+	}
+	for _, account := range held {
+		if account.Provider == accounts.ProviderCodex && account.AuthMode == accounts.AuthModeOAuth &&
+			accounts.CodexIdentifierMatchesAuth(account.ID, auth) {
+			return true
+		}
+	}
+	return false
 }
 
 // printUploadOutcome reports a credential upload as one line the user can

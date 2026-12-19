@@ -835,6 +835,12 @@ func TestSRAddUsesDefaultRemoteServer(t *testing.T) {
 	unlockRemoteGateForTest(t)
 	store := accounts.DefaultCodexStore()
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		// The login reads the account list, with the admin token, to say
+		// whether the server already held the account (PATCHES §136).
+		if req.URL.Path == "/_subrouter/accounts" && req.Method == http.MethodGet {
+			_, _ = io.WriteString(w, `[]`)
+			return
+		}
 		if req.URL.Path != serverAccountImportPath {
 			t.Errorf("unexpected path: %s", req.URL.Path)
 			http.Error(w, "unexpected path", http.StatusNotFound)
@@ -1309,6 +1315,12 @@ func TestSRServerLoginUploadsFreshAuthAndRestoresLocalChain(t *testing.T) {
 	var imported accounts.StoredCodexAccount
 	var preflightRequests, importRequests int
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		// The login reads the account list, with the admin token, to say
+		// whether the server already held the account (PATCHES §136).
+		if req.URL.Path == "/_subrouter/accounts" && req.Method == http.MethodGet {
+			_, _ = io.WriteString(w, `[]`)
+			return
+		}
 		if req.URL.Path != "/_subrouter/account-import" {
 			t.Errorf("path = %q, want account import endpoint", req.URL.Path)
 			http.Error(w, "unexpected path", http.StatusNotFound)
