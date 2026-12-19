@@ -92,12 +92,25 @@ func isCodexIsolatedEnrollmentCommand(args []string) bool {
 }
 
 type codexIsolationCheckResult struct {
-	SchemaVersion              int                             `json:"schema_version"`
-	OK                         bool                            `json:"ok"`
-	AccountsRequiringMigration int                             `json:"accounts_requiring_migration"`
-	AccountsAllowedShared      int                             `json:"accounts_allowed_shared_active,omitempty"`
-	Remediation                string                          `json:"remediation,omitempty"`
-	Comparison                 *codexIsolationComparisonResult `json:"comparison,omitempty"`
+	SchemaVersion              int  `json:"schema_version"`
+	OK                         bool `json:"ok"`
+	AccountsRequiringMigration int  `json:"accounts_requiring_migration"`
+	// AccountsToMigrate names the accounts counted above (PATCHES §136):
+	// additive, and absent when there are none.
+	AccountsToMigrate     []codexIsolationAccount         `json:"accounts_to_migrate,omitempty"`
+	AccountsAllowedShared int                             `json:"accounts_allowed_shared_active,omitempty"`
+	Remediation           string                          `json:"remediation,omitempty"`
+	Comparison            *codexIsolationComparisonResult `json:"comparison,omitempty"`
+}
+
+// codexIsolationAccount is one account isolation-check says needs an
+// isolated login: its stored key, which --only also takes, its label, and
+// why the serving daemon refuses it (accounts.CodexServingRefusal, the
+// not_serving_reason of sr status --json).
+type codexIsolationAccount struct {
+	ID     string `json:"id"`
+	Label  string `json:"label"`
+	Reason string `json:"reason"`
 }
 
 type codexIsolationComparisonResult struct {
@@ -590,6 +603,11 @@ func (r srRunner) checkCodexIsolation(args []string) error {
 		AccountsRequiringMigration: len(targets),
 		AccountsAllowedShared:      allowedCount,
 	}
+	for _, target := range targets {
+		result.AccountsToMigrate = append(result.AccountsToMigrate, codexIsolationAccount{
+			ID: target.Email, Label: target.DisplayName(), Reason: string(target.refusal),
+		})
+	}
 	if comparisonRequested {
 		normalizedRetiring, normalizeErr := normalizeStateRoot(*retiringStateDir)
 		if normalizeErr != nil {
@@ -623,10 +641,18 @@ func (r srRunner) checkCodexIsolation(args []string) error {
 		} else {
 			fmt.Fprintln(r.out, "Codex credential isolation preflight passed.")
 		}
-	} else if result.Comparison != nil && !result.Comparison.OK {
-		fmt.Fprintf(r.out, "Codex credential isolation comparison failed: %s.\n", result.Remediation)
 	} else {
-		fmt.Fprintf(r.out, "Codex credential isolation preflight failed: %d account(s) require migration; run '%s'.\n", result.AccountsRequiringMigration, result.Remediation)
+		if result.Comparison != nil && !result.Comparison.OK {
+			fmt.Fprintf(r.out, "Codex credential isolation comparison failed: %s.\n", result.Remediation)
+		} else {
+			fmt.Fprintln(r.out, "Codex credential isolation preflight failed:")
+		}
+		// Each account by its label, with its reason and the command that
+		// fixes it, as sr status names it (PATCHES §136); upstream printed
+		// a count.
+		for _, line := range codexNotServingLines(r.programOrSubrouter(), targets) {
+			fmt.Fprintln(r.out, "  "+line)
+		}
 	}
 	if !result.OK {
 		return errCodexIsolationCheckFailed
