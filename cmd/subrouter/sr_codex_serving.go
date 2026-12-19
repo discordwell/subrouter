@@ -186,6 +186,23 @@ func codexNotServingLines(program string, notServing []codexNotServing) []string
 	return lines
 }
 
+// printCodexTargetReasons lists records by label with reason, for a command
+// whose own work is the remedy (migrate-isolation, attest-legacy).
+func printCodexTargetReasons(out io.Writer, targets []codexNotServing) {
+	for _, target := range targets {
+		fmt.Fprintf(out, "  %s: %s\n", target.DisplayName(), codexNotServingReason(target))
+	}
+}
+
+// codexTargetLabels is the records' labels, comma-separated, for an error.
+func codexTargetLabels(targets []codexNotServing) string {
+	labels := make([]string, len(targets))
+	for i, target := range targets {
+		labels[i] = target.DisplayName()
+	}
+	return strings.Join(labels, ", ")
+}
+
 // printCodexNotServing follows the local table: codexNotServingLines,
 // indented, then a blank line.
 func printCodexNotServing(out io.Writer, program string, notServing []codexNotServing) {
