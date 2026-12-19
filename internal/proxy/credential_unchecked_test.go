@@ -301,23 +301,29 @@ func TestUncheckedCredentialReadPublishesACutNotADeadAccount(t *testing.T) {
 	}
 }
 
-// scoreAccounts zeroes on auth-shaped TEXT ("401", "403", "no access token").
-// An unchecked read is never an auth verdict, whatever its message carries --
-// an instance path or a `security` diagnostic can hold "401" as easily as
-// anything else, and this zero is carried forward as the next sweep's seed.
+// scoreAccounts zeroes on auth-shaped TEXT ("401", "403", "no access token"),
+// and on a terminal credential error, which it also knows partly by its text
+// ("unreadable credential", "reauth required"). An unchecked read is never a
+// verdict, whatever its message carries -- an instance path or a `security`
+// diagnostic can hold either as easily as anything else, and this zero is
+// carried forward as the next sweep's seed.
 func TestScoreAccountsKeepsTheSeedOnAnUncheckedReadWhateverItsText(t *testing.T) {
-	account := accounts.Account{ID: "a", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok-a"}
-	server := Server{
-		AccountRef:   &AccountRef{},
-		SchedulerRef: healthyClaudeScheduler("a"),
-		RefreshAccountFn: func(context.Context, accounts.Account) (accounts.Account, error) {
-			return account, fmt.Errorf("%w: read Claude credentials file: open /Users/x/401/.credentials.json: too many open files",
-				agentclaude.ErrCredentialUnchecked)
-		},
-	}
-	scores, _ := server.scoreAccounts(context.Background(), []accounts.Account{account})
-	if len(scores) != 1 || scores[0].Headroom != 0.6 || scores[0].ShortHeadroom != 0.9 {
-		t.Fatalf("scores = %+v, want a's seed kept (headroom 0.6, short 0.9)", scores)
+	for _, detail := range []string{
+		"read Claude credentials file: open /Users/x/401/.credentials.json: too many open files",
+		"security: unreadable credential: the store timed out",
+	} {
+		account := accounts.Account{ID: "a", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok-a"}
+		server := Server{
+			AccountRef:   &AccountRef{},
+			SchedulerRef: healthyClaudeScheduler("a"),
+			RefreshAccountFn: func(context.Context, accounts.Account) (accounts.Account, error) {
+				return account, fmt.Errorf("%w: %s", agentclaude.ErrCredentialUnchecked, detail)
+			},
+		}
+		scores, _ := server.scoreAccounts(context.Background(), []accounts.Account{account})
+		if len(scores) != 1 || scores[0].Headroom != 0.6 || scores[0].ShortHeadroom != 0.9 {
+			t.Fatalf("unchecked read %q: scores = %+v, want a's seed kept (headroom 0.6, short 0.9)", detail, scores)
+		}
 	}
 }
 
