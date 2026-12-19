@@ -14,8 +14,9 @@ import (
 // Codex record the daemon refuses reads "not serving" in its Status cell and
 // in `sr list`, gets a line under the local table naming it, its reason and
 // the command that fixes it, and carries serving/not_serving_reason in
-// `sr status --json`. accounts.CodexServingCheck is the one predicate; the
-// daemon's gate asks the same one.
+// `sr status --json`. sr doctor and the isolation commands name the same
+// records with the same words. accounts.CodexServingCheck is the one
+// predicate; the daemon's gate asks the same one.
 
 // codexNotServing is one stored Codex record the daemon refuses, and why. A
 // view names it by DisplayName, its label, never by its stored key (Email,
