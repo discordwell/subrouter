@@ -73,11 +73,20 @@ type srStatusAccountJSON struct {
 	// CreditsExhaustedUntil is when a Claude API key held out for a spent
 	// credit balance will be probed again.
 	CreditsExhaustedUntil *string `json:"credits_exhausted_until,omitempty"`
+	// Serving is whether the serving daemon would serve this machine's Codex
+	// record (accounts.CodexServingCheck, PATCHES §136), and
+	// NotServingReason why not: "personal-login", "legacy" or
+	// "shares-personal-login". Both are omitted for every other row,
+	// including a server's, whose store is not here; the reason is omitted
+	// while the record serves. Additive: schema_version stays 1.
+	Serving          *bool  `json:"serving,omitempty"`
+	NotServingReason string `json:"not_serving_reason,omitempty"`
 }
 
 type srStatusSummaryJSON struct {
 	// Usable counts accounts that are not cooked, temp, or error, the same
-	// test the text table's State column supports.
+	// test the text table's State column supports, and leaves out a Codex
+	// record the serving daemon refuses (serving false).
 	Usable int `json:"usable"`
 	Total  int `json:"total"`
 	// WeeklyLeftSumPct adds weekly_left_pct over usable accounts; 100 is one
@@ -246,6 +255,11 @@ func srStatusAccountFromRow(row srUsageRow, now time.Time) srStatusAccountJSON {
 		until := row.creditsExhaustedUntil.UTC().Format(time.RFC3339)
 		creditsExhaustedUntil = &until
 	}
+	var serving *bool
+	if row.servingChecked {
+		serves := row.servingRefusal == ""
+		serving = &serves
+	}
 	return srStatusAccountJSON{
 		ID:             id,
 		Label:          displayUsageAccountName(row),
@@ -260,6 +274,8 @@ func srStatusAccountFromRow(row srUsageRow, now time.Time) srStatusAccountJSON {
 
 		CostTier:              costTier,
 		CreditsExhaustedUntil: creditsExhaustedUntil,
+		Serving:               serving,
+		NotServingReason:      string(row.servingRefusal),
 	}
 }
 
@@ -282,7 +298,7 @@ func buildSRStatusJSON(rows []srUsageRow, server string, now time.Time) srStatus
 		}
 		provider.Accounts = append(provider.Accounts, account)
 		provider.Summary.Total++
-		if !srStatusUsableState(account.State) {
+		if !srStatusUsableState(account.State) || (account.Serving != nil && !*account.Serving) {
 			continue
 		}
 		provider.Summary.Usable++

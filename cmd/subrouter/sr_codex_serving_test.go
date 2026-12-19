@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -171,6 +172,57 @@ func TestSRStatusNotServingLinesFollowTheRecordAndTheProgram(t *testing.T) {
 	if !strings.Contains(text, "bob@example.com does not serve the pool") || strings.Contains(text, "All at once") ||
 		strings.Contains(text, "alice@example.com does not serve") {
 		t.Errorf("one refused record, want one line and no all-at-once:\n%s", text)
+	}
+}
+
+// sr status --json carries the daemon's answer on each Codex account:
+// serving, and why not. A refused account is not usable. The state words
+// and the schema version are unchanged.
+func TestSRStatusJSONSaysWhichCodexAccountsServe(t *testing.T) {
+	m := newCodexServingMachine(t)
+	var status srStatusJSON
+	if err := json.Unmarshal([]byte(m.run(t, "sr", "status", "--json")), &status); err != nil {
+		t.Fatal(err)
+	}
+	if status.SchemaVersion != 1 {
+		t.Fatalf("schema_version = %d, want 1", status.SchemaVersion)
+	}
+	codex := status.Providers["codex"]
+	if codex == nil || len(codex.Accounts) != 3 {
+		t.Fatalf("codex accounts = %+v", codex)
+	}
+	want := map[string]struct {
+		serving bool
+		reason  string
+	}{
+		"alice@example.com": {true, ""},
+		"bob@example.com":   {false, "personal-login"},
+		"carol@example.com": {false, "legacy"},
+	}
+	for _, account := range codex.Accounts {
+		w, ok := want[account.ID]
+		if !ok {
+			t.Fatalf("unexpected account %q", account.ID)
+		}
+		if account.Serving == nil || *account.Serving != w.serving || account.NotServingReason != w.reason {
+			t.Errorf("%s: serving=%v reason=%q, want %v %q", account.ID, account.Serving, account.NotServingReason, w.serving, w.reason)
+		}
+		switch account.State {
+		case srStatusStateError, srStatusStateCooked, srStatusStateTemp, srStatusStateActive,
+			srStatusStateRec, srStatusStateProtected, srStatusStateReady, srStatusStateThrottled:
+		default:
+			t.Errorf("%s: state %q is a new word", account.ID, account.State)
+		}
+	}
+	if codex.Summary.Usable != 1 || codex.Summary.Total != 3 {
+		t.Errorf("summary = %+v, want 1 usable of 3", codex.Summary)
+	}
+
+	// The fields are additive: a serving account carries no reason, and the
+	// raw document says so.
+	raw := m.run(t, "sr", "status", "--json")
+	if strings.Count(raw, `"serving": true`) != 1 || strings.Count(raw, `"serving": false`) != 2 || strings.Count(raw, `"not_serving_reason"`) != 2 {
+		t.Errorf("raw JSON serving fields:\n%s", raw)
 	}
 }
 
