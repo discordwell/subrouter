@@ -620,6 +620,61 @@ func (s CodexStore) FindStored(identifier string) (StoredCodexAccount, bool, err
 	return matches[0], true, nil
 }
 
+// ErrAmbiguousStoredName is FindStoredByName's answer for a name that more
+// than one record answers to, such as a login email two workspaces share.
+var ErrAmbiguousStoredName = errors.New("more than one account has that name")
+
+// FindStoredByName finds the one record a person named in full, ignoring
+// case: its stored key, else an API key's label ("work" for "apikey:work"),
+// else its login email or the name views print for it (DisplayName). A
+// fragment never matches, so a command that destroys what it finds cannot
+// land on a record whose email merely contains the name, as FindStored's
+// substring fallback can. A stored key is unique, so it always selects one
+// record; a login email or display name that two records share is
+// ErrAmbiguousStoredName, naming their stored keys.
+func (s CodexStore) FindStoredByName(name string) (StoredCodexAccount, bool, error) {
+	needle := strings.TrimSpace(name)
+	if needle == "" {
+		return StoredCodexAccount{}, false, nil
+	}
+	all, err := s.ListStored()
+	if err != nil {
+		return StoredCodexAccount{}, false, err
+	}
+	byKey := func(key string) []StoredCodexAccount {
+		var matches []StoredCodexAccount
+		for _, account := range all {
+			if strings.EqualFold(strings.TrimSpace(account.Email), key) {
+				matches = append(matches, account)
+			}
+		}
+		return matches
+	}
+	matches := byKey(needle)
+	if len(matches) == 0 && !strings.HasPrefix(needle, "apikey:") && !strings.Contains(needle, "@") {
+		matches = byKey("apikey:" + needle)
+	}
+	if len(matches) == 0 {
+		for _, account := range all {
+			if strings.EqualFold(strings.TrimSpace(account.LoginEmail()), needle) ||
+				strings.EqualFold(strings.TrimSpace(account.DisplayName()), needle) {
+				matches = append(matches, account)
+			}
+		}
+	}
+	switch len(matches) {
+	case 0:
+		return StoredCodexAccount{}, false, nil
+	case 1:
+		return matches[0], true, nil
+	}
+	keys := make([]string, 0, len(matches))
+	for _, match := range matches {
+		keys = append(keys, match.Email)
+	}
+	return StoredCodexAccount{}, false, fmt.Errorf("%w: %q names %s", ErrAmbiguousStoredName, name, strings.Join(keys, ", "))
+}
+
 func (s CodexStore) findStoredExact(identifier string) (StoredCodexAccount, bool, error) {
 	needle := strings.TrimSpace(identifier)
 	if needle == "" {
@@ -907,6 +962,29 @@ func (s CodexStore) migrationBatchActive(batchID string) (bool, error) {
 
 func (s CodexStore) RemoveStored(identifier string) (StoredCodexAccount, bool, error) {
 	account, ok, err := s.FindStored(identifier)
+	if err != nil || !ok {
+		return account, ok, err
+	}
+	lock, err := s.lockStoredAccount(account.Email)
+	if err != nil {
+		return account, false, err
+	}
+	defer lock.Close()
+	account, ok, err = s.findStoredExact(account.Email)
+	if err != nil || !ok {
+		return account, ok, err
+	}
+	if err := os.Remove(account.SourcePath(s)); err != nil {
+		return account, false, err
+	}
+	return account, true, nil
+}
+
+// RemoveStoredByName is RemoveStored for the record FindStoredByName finds,
+// and only that one: never a record a fragment of the name matches. The record
+// is re-read by its stored key under its lock before the unlink.
+func (s CodexStore) RemoveStoredByName(name string) (StoredCodexAccount, bool, error) {
+	account, ok, err := s.FindStoredByName(name)
 	if err != nil || !ok {
 		return account, ok, err
 	}
