@@ -1125,14 +1125,33 @@ func (r srRunner) addCodexPinned(ctx context.Context, deviceAuth bool, expectedE
 	return nil
 }
 
-// codexLoginMatchesExpected mirrors serverLoginOne's pin: the login's email,
-// or the stable owner identity of an already-stored account named by the pin,
-// or the login's Codex OAuth identifier.
+// codexLoginMatchesExpected is the identity pin of a Codex add to this
+// machine's pool or to a server: codexLoginIsPinned, or the login is the owner
+// of a record stored here whose key or login email is exactly the pin (an
+// account whose email changed since it was stored). Never a fragment:
+// FindStored's substring fallback once let a stored data@example.com satisfy
+// a pin of a@example.com.
 func (r srRunner) codexLoginMatchesExpected(auth accounts.CodexAuthFile, email, expected string) bool {
-	if strings.EqualFold(email, expected) {
+	if codexLoginIsPinned(auth, email, expected) {
 		return true
 	}
-	if stored, found, err := r.store.FindStored(expected); err == nil && found && accounts.SameCodexOAuthIdentity(stored.Auth, auth) {
+	stored, err := r.store.ListStored()
+	if err != nil {
+		return false
+	}
+	for _, account := range stored {
+		named := strings.EqualFold(strings.TrimSpace(account.Email), expected) || strings.EqualFold(account.LoginEmail(), expected)
+		if named && accounts.SameCodexOAuthIdentity(account.Auth, auth) {
+			return true
+		}
+	}
+	return false
+}
+
+// codexLoginIsPinned is the pin that needs no store: the login's email, or its
+// Codex OAuth identifier, equals the pin.
+func codexLoginIsPinned(auth accounts.CodexAuthFile, email, expected string) bool {
+	if strings.EqualFold(email, expected) {
 		return true
 	}
 	identifier, err := accounts.CodexOAuthIdentifier(auth)

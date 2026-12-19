@@ -987,6 +987,43 @@ func TestGrammarCodexAddEmailPin(t *testing.T) {
 	}
 }
 
+// The pin is exact (PATCHES §136). `--email sh@example.com` was satisfied by a
+// stored fresh@example.com, of which it is a substring, when the browser signed
+// in as that account. A record stored here still satisfies the pin when its
+// login email is exactly the pin and the login is its owner: an account whose
+// email changed since it was stored.
+func TestGrammarCodexAddPinIsExact(t *testing.T) {
+	m := newGrammarMachine(t, false)
+	m.plantCodexAccount("fresh@example.com")
+	_, err := m.run("sr", "codex", "add", "--email", "sh@example.com")
+	if err == nil || !strings.Contains(err.Error(), "logged in as fresh@example.com, expected sh@example.com") {
+		t.Fatalf("a pin that is a fragment of the signed-in account was not refused: %v", err)
+	}
+	stored, found, err := accounts.DefaultCodexStore().FindStored("fresh@example.com")
+	if err != nil || !found || stored.OAuthCredentialOrigin != "" {
+		t.Fatalf("the refused login replaced the stored record: found=%v err=%v origin=%q", found, err, stored.OAuthCredentialOrigin)
+	}
+
+	m = newGrammarMachine(t, false)
+	renamed := testCodexAuth("fresh@example.com", "acct_fresh")
+	renamed.Tokens.IDToken = testJWT(map[string]any{
+		"exp":                         time.Now().Add(time.Hour).Unix(),
+		"email":                       "old@example.com",
+		"https://api.openai.com/auth": map[string]any{"chatgpt_user_id": "user:fresh@example.com", "chatgpt_account_id": "acct_fresh"},
+	})
+	if err := accounts.DefaultCodexStore().SaveStored(accounts.StoredCodexAccount{
+		Email: "old@example.com", AddedAt: time.Now().UTC().Format(time.RFC3339), Auth: renamed,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := m.run("sr", "codex", "add", "--email", "old@example.com"); err != nil {
+		t.Fatalf("the stored account's own email no longer pins its owner: %v\n%s", err, out)
+	}
+	if _, err := m.run("sr", "codex", "add", "--email", "ld@example.com"); err == nil || !strings.Contains(err.Error(), "expected ld@example.com") {
+		t.Fatalf("a fragment of the stored account's email pinned its owner: %v", err)
+	}
+}
+
 // plantCodexAccount stores a Codex pool account with no CLI run.
 func (m *grammarMachine) plantCodexAccount(email string) {
 	m.t.Helper()

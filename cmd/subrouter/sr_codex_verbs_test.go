@@ -69,6 +69,26 @@ func TestSRAddCodexEmailPinsTheIdentity(t *testing.T) {
 	}
 }
 
+// The server path's pin is exact too (PATCHES §136): a local record of the
+// signed-in account, fresh@example.com, no longer lets the fragment
+// sh@example.com through, and nothing reaches the server.
+func TestSRAddCodexPinIsExactOnTheServer(t *testing.T) {
+	runner, _, box := newCodexBoxMachine(t, "fresh@example.com")
+	if err := runner.store.SaveStored(accounts.StoredCodexAccount{
+		Email: "fresh@example.com", AddedAt: time.Now().UTC().Format(time.RFC3339),
+		Auth: testCodexAuth("fresh@example.com", "acct_fresh"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	err := runner.run(context.Background(), []string{"codex", "add", "--email", "sh@example.com"})
+	if err == nil || !strings.Contains(err.Error(), "logged in as fresh@example.com, expected sh@example.com") {
+		t.Fatalf("a pin that is a fragment of the signed-in account was not refused: %v", err)
+	}
+	if box.imported() {
+		t.Fatal("the refused login was uploaded to the server")
+	}
+}
+
 // The pin is checked before the login, not after it: a word that is not an
 // email used to walk a whole browser sign-in just to be refused.
 func TestSRAddCodexChecksThePinBeforeSigningIn(t *testing.T) {
