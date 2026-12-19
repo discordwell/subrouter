@@ -15,7 +15,7 @@ Subrouter is a local proxy that pools Claude (Pro and Max) and Codex (ChatGPT) s
 
 ### 1. A `not routable` in `sr status` is not the router's gate
 
-Since §113 the Claude and Codex tables of `sr status` say each account's state in one `Status` column. Where a row carries the router's own verdict, `normalized.new_session` on a server's row or on this machine's daemon's, `Status` prints it: `draining 0/2` (sessions in flight of the allowance), a real-mode reset choice such as `chosen Fable #1`, or a refusal in the verdict's words such as `below reserve` or `at cap 2/2`. A row with no verdict, a local row while no daemon answers or a server from before §31, prints the CLI's own check instead: `not routable`. Older builds printed that check on every row in the `Use` column, and upstream says `protected < 40%`. That label answers `UsableForNewSession`, the CLI's switch recommendation. In `sr status --json`, the `protected` state is the same check on every row, and each provider's `summary` counts every account that is not cooked, temp, or error as `usable`. Neither is the router's gate. `Status` also gives a spent meter first (`week out`, `5h out, back 2h25m`, `Fable out`), so a draining account that is out of Fable reads `Fable out`.
+Since §113 the Claude and Codex tables of `sr status` say each account's state in one `Status` column. Where a row carries the router's own verdict, `normalized.new_session` on a server's row or on this machine's daemon's, `Status` prints it: `draining 0/2` (sessions in flight of the allowance), a real-mode reset choice such as `chosen Fable #1`, or a refusal in the verdict's words such as `below reserve` or `at cap 2/2`. A row with no verdict, a local row while no daemon answers or a server from before §31, prints the CLI's own check instead: `not routable`. Older builds printed that check on every row in the `Use` column, and upstream says `protected < 40%`. That label answers `UsableForNewSession`, the CLI's switch recommendation. In `sr status --json`, the `protected` state is the same check on every row, and each provider's `summary` counts every account that is not cooked, temp, or error as `usable`. Neither is the router's gate. Since §136 a local Codex row that the daemon refuses to serve says `not serving`, and in the JSON that account carries `serving` false and `not_serving_reason` (`personal-login`, `legacy`, or `shares-personal-login`), and the `usable` count leaves it out. `Status` also gives a spent meter first (`week out`, `5h out, back 2h25m`, `Fable out`), so a draining account that is out of Fable reads `Fable out`.
 
 The router admits an account when `UsableForNewSession` holds, when the account is drain-eligible (`endgameDrainEligible`), or when a choice published in real mode loads it for a saved reset below its allowance (§95.2, below). An account whose admission queue is closed takes no new session either way, and its verdict reason is `queue_closed` (§72). A drain-eligible account meets all of these conditions:
 
@@ -32,7 +32,7 @@ Bare `sr` prints the usage table and ends at `Switch to (#):`. A stray digit swi
 
 Bare `sr claude` is a launcher. On an install that `sr setup` configured, it starts an interactive Claude Code session through the pool. With no storage setting, it prints the Claude profiles and ends at its own `Switch to (#):` prompt, which has no Escape handling. Either way it can start the daemon first. Never run it. Read the profiles with `sr claude list`.
 
-A Codex switch does more harm than a Claude one. The digit, `sr switch`, `sr use`, `sr g`, and `sr pick` each copy the pool account's credential chain into `~/.codex/auth.json`, OpenCode, and pi. The record then becomes `interactive-import` and stops serving until `sr codex migrate-isolation` enrolls it again. Never switch to a pool account.
+A Codex switch does more harm than a Claude one. The digit, `sr switch`, `sr use`, `sr g`, and `sr pick` each copy the pool account's credential chain into `~/.codex/auth.json`, OpenCode, and pi. The record then becomes `interactive-import` and stops serving. When `~/.codex` held another pool account's login, the switch first copies that login into the account's record, and that one stops serving too. Since §136 the switch prints one line for each record it took out of serving, and each line names `sr codex add <email>`, a browser login that gives the pool its own login again (`sr codex migrate-isolation` does several). Never switch to a pool account.
 
 ### 3. Never run setup, login, and the like against the host
 
@@ -193,7 +193,7 @@ Give these commands to the operator to run. Each sign-in needs a person at a bro
 
 | Goal | Command |
 |---|---|
-| A Codex account into the pool | `sr codex add [--device-auth] [--email <email>]`. It signs in through a throwaway `CODEX_HOME`. |
+| A Codex account into the pool | `sr codex add [<email>] [--device-auth]`. The email pins who must sign in. It signs in through a throwaway `CODEX_HOME`, then names the account, its plan, and the pool it went to. Over a record the daemon refused, it adds `It was not serving the pool before, and now it is.` |
 | A Claude account with browser OAuth (a refresh token) | `sr claude addr [<name>]`. It prints a URL and waits for a pasted code. |
 | A Claude account from a 1-year setup token | `sr claude add <name>`. |
 | A dead Claude account on the box, signed in again | `sr claude addr <name>` on a machine with `remote.key`. When exactly one configured server holds a Claude account of that name, the new login moves there. With two or more it sends nothing and prints the move to each (§109). |
@@ -201,7 +201,13 @@ Give these commands to the operator to run. Each sign-in needs a person at a bro
 | A setup-token Claude profile copied to the box | `sr claude push <name> [<server>]`. It picks the server as `move` does. On a refresh-token profile it moves instead. |
 | The operator's own Codex CLI login | `sr codex login`. It runs the real Codex CLI against `~/.codex`, never a pool account. |
 
+Every Codex account verb can also be spelled `sr codex <verb>`. A Claude add whose new name is one character from an existing profile, or from a server's Claude account, asks first, and without a terminal it refuses unless given --new. Pass --new only when the operator says the account is new. `sr completion` prints a zsh or bash completion script.
+
 A refresh-token Claude profile is never in two places. Anthropic rotates refresh tokens on use, so a copy dies at the next refresh. `sr claude move` uploads the profile, confirms that the server can use it, and only then removes the local copy (§22). `sr claude add` takes a setup token, and `sr claude addr` is the OAuth login.
+
+## Remove an account
+
+Remove an account only when the operator asks. `sr remove <account>` takes only a whole name: the stored key, login email, display name, or API-key label, in any case. A fragment removes nothing and answers `did you mean` with the account it is part of. With a server selected (`SUBROUTER_CODEX_SERVER`), it removes that Codex account from the server. `sr claude remove <name> --server <server>` removes only that server's Claude account. A server older than §136 refuses both, and nothing is removed until it runs this build.
 
 ## Where the docs live
 
