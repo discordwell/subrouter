@@ -80,6 +80,7 @@ var claudeVerbFirstVerbs = map[string]bool{
 //	codex <bare verb> …                            ->  <bare verb> …
 //	<bare verb> codex|openai|chatgpt …             ->  <bare verb> …
 //	<claude verb> claude|anthropic …               ->  claude <claude verb> …
+//	codex <email>, that word alone                 ->  <email>
 //
 // Every Codex add is the same browser OAuth login with a refresh token, so
 // `addr` on Codex is `add`. Anything else is returned as it came. The fold is
@@ -139,8 +140,18 @@ func foldAccountGrammarOnce(args []string) ([]string, string, bool) {
 		return with(first), "codex", true
 	case claudeVerbFirstVerbs[first] && claudeProviderWords[second]:
 		return with("claude", first), "claude", true
+	case first == "codex" && len(args) == 2 && isAccountSelectorWord(args[1]):
+		// `sr <email>` is the account's own view; with any other word after
+		// it, the email is part of a Codex prompt.
+		return args[1:], "codex", true
 	}
 	return args, "", false
+}
+
+// isAccountSelectorWord reports a word `sr <word>` reads as an account: it
+// names one with an @, and a prompt has a space or more words.
+func isAccountSelectorWord(word string) bool {
+	return strings.Contains(word, "@") && !strings.HasPrefix(word, "-") && !strings.ContainsAny(word, " \t\r\n")
 }
 
 // providerOf is the provider a provider word names, "codex" or "claude", or

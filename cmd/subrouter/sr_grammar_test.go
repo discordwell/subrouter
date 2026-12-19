@@ -77,6 +77,9 @@ func TestFoldAccountGrammar(t *testing.T) {
 		"codex -- list":    "codex -- list",
 		"codex move w":     "codex move w",
 		"codex":            "codex",
+		// One email alone is the account's view; more words are a prompt.
+		"codex a@example.com":     "a@example.com",
+		"codex a@example.com why": "codex a@example.com why",
 		// The retired scope words are left to their pointers.
 		"remove local claude work": "remove local claude work",
 		"add local codex":          "add local codex",
