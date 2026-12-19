@@ -36,10 +36,22 @@ foxtrot                7%    80%              1d1h   1 Fable 3/9  draining 0/2
 - `Week`, `Fable`, `Opus`, `Sonnet` and `5h` are percent left. `Opus`, `Sonnet` and `5h` appear only when a row has that reading. A Fable, Opus or Sonnet meter that rolls more than an hour apart from the week carries its own time, as `0% (2h25m)`.
 - `Rolls` is the time to the weekly roll. A spent week whose reading is past its roll reads `stale`.
 - `Resets` is the account's saved resets ([Saved resets](#saved-resets)). An account with none left prints nothing.
-- `Status` is the first of these that holds: a dead or unread login (`revoked`, `org disabled`, `error`, `usage throttled`, or for an API key `credit spent, probe in 3h`); a spent meter (`week out`, `5h out, back 2h25m`, `Fable out`; Codex also `limit reached` and `spend cap reached`); the router draining the account (`draining 0/2`, sessions in flight of its allowance); a reset choice published in real mode (`chosen Fable #1`, `chosen week #2`); `active`; the router refusing a new session, in its verdict's words (`below reserve`, `at cap 2/2`, `5h low`, `holdout`). A row with no verdict prints the CLI's own check, `not routable` (below).
+- `Status` is the first of these that holds: a dead or unread login (`revoked`, `org disabled`, `error`, `usage throttled`, or for an API key `credit spent, probe in 3h`); a spent meter (`week out`, `5h out, back 2h25m`, `Fable out`; Codex also `limit reached` and `spend cap reached`); `not serving`, a local Codex record the daemon refuses ([A Codex account that does not serve](#a-codex-account-that-does-not-serve)); the router draining the account (`draining 0/2`, sessions in flight of its allowance); a reset choice published in real mode (`chosen Fable #1`, `chosen week #2`); `active`; the router refusing a new session, in its verdict's words (`below reserve`, `at cap 2/2`, `5h low`, `holdout`). A row with no verdict prints the CLI's own check, `not routable` (below).
 - `Spend`, the server's cost tier, and the spend order in the title appear only when an account is not on its plan, an API key. `Extra usage` appears only when an account has paid usage on.
 
-A Codex table has the same shape with no Fable column. The numbered table of bare `sr` adds `#` in front. On a narrow terminal the saved resets lose their date first, then the wordy columns shrink. `sr status --json` is as it was, apart from a Claude plan that now names its multiple (`max 20x`).
+A Codex table has the same shape with no Fable column. The numbered table of bare `sr` adds `#` in front. On a narrow terminal the saved resets lose their date first, then the wordy columns shrink. `sr status --json` is as it was, apart from a Claude plan that now names its multiple (`max 20x`), and since §136 two fields on each local Codex account: `serving`, and `not_serving_reason` while it does not serve. An account that does not serve is left out of `summary.usable`.
+
+### A Codex account that does not serve
+
+The daemon serves a stored Codex record only when an isolated login made it, or `sr codex attest-legacy` proved it isolated, and `~/.codex` does not hold the same refresh-token chain (§23). Any other record reads `not serving` in its `Status` cell, and `sr status` prints one line under the local table for each, by its login email:
+
+```
+alice@example.com does not serve the pool: it is your own Codex login (~/.codex). Give the pool its own login: sr codex add alice@example.com
+bob@example.com does not serve the pool: it was stored before isolated logins. Give the pool its own login: sr codex add bob@example.com
+All at once: sr codex migrate-isolation
+```
+
+The reason is `personal-login` for your own login, which a switch or `sr import` made; `legacy` for a record stored before isolated logins; and `shares-personal-login` for an isolated or attested record whose chain `~/.codex` holds. `sr status --json` gives that word as `not_serving_reason`. Run the `sr codex add <email>` the line names, or `sr codex migrate-isolation` for every such record at once. Each is a browser login. `sr list` marks such a record `(not serving)`, and `sr doctor` and `sr codex isolation-check` print the same lines (§136).
 
 ### The CLI's "protected" is not the router's gate
 
@@ -249,7 +261,7 @@ These commands change state that every running client depends on, or spend somet
 | Command | What it does | Instead |
 |---|---|---|
 | bare `sr` | Ends at a `Switch to (#):` prompt. A digit and Enter switch your active account. | `sr status </dev/null`, or `srq`. |
-| `sr switch`, `sr g`, `sr gui`, `sr pick`, or the prompt's digit, on a Codex pool account | Exports that pool login into `~/.codex/auth.json`, OpenCode and pi, which takes the record out of serving (§23). | Leave pool accounts in the pool. Re-enroll a demoted one with `sr codex migrate-isolation`. |
+| `sr switch`, `sr g`, `sr gui`, `sr pick`, or the prompt's digit, on a Codex pool account | Exports that pool login into `~/.codex/auth.json`, OpenCode and pi, which takes the record out of serving (§23). When `~/.codex` held another pool account's login, the switch first copies it into that account's record, which takes that one out too. The switch prints a line for each record that stopped serving (§136). | Leave pool accounts in the pool. Give a demoted one its own login with the `sr codex add <email>` its line names, or run `sr codex migrate-isolation` for several. |
 | `sr setup` | Installs the daemon, mints a proxy token, and can point Claude Code and Codex at the daemon in their config files. Those files override `claude-route`, and the `claude-route` launches they do not override get 401. | `install-daemon` and `claude-route`. See [Fix 401s after `sr setup`](#fix-401s-after-sr-setup). |
 | `sr storage`, `sr login`, `sr logout`, `sr server add`, `sr server use` | Rewrite `cloud.json`, `servers.json`, or the Codex config that clients read. | Run them in an isolated home first, with its own `remote.key` (below). |
 | `sr server add <name> ... --default` | Makes the box the default server for `sr codex`, and writes the four Codex base-URL keys into `~/.codex/config.toml`, so `codex local` still goes to the daemon. It also switches `cloud.json` to legacy storage and restarts the daemon outside `deploy-laptop.sh`. | Leave out `--default`, as in [Move accounts to the box](#move-accounts-to-the-box). |
@@ -568,7 +580,9 @@ To sign a box's account in again, for example when its status says `re-auth on t
 
 Keep the profile that `SUBROUTER_IDENTITY_ACCOUNT` names on the laptop. `sr claude move` does not check for it, and neither does `sr claude addr`: a login under that name moves to the one server that holds the name. With the socket on, moving it leaves `control_plane_identity` `missing` in `/_subrouter/health`. Every socket session's `/api/*` call then gets 503, and Claude Code withholds WebFetch. `claude-route status` shows which profile that is.
 
-`sr server login box` signs a Codex account in directly on the box. `sr claude remove <name> --server box` deletes an account on the box only.
+`sr server login box` signs a Codex account in directly on the box, and so does `SUBROUTER_CODEX_SERVER=box sr codex add <email>`. Either prints `✓ Added Codex account <email> (<plan>) to server box.` and that the new refresh token is stored on the box. The email pins who must sign in.
+
+`sr claude remove <name> --server box` deletes only the box's Claude account of that name. `SUBROUTER_CODEX_SERVER=box sr codex remove <email>` deletes only a Codex account there, by its whole name, and prints `Removed Codex account <email> from server box.` A name the box holds only as a Claude account gets the `sr claude remove` command that removes it. Both send a request that only a build with §136 accepts. A box on an older build refuses it and nothing is removed, so deploy the box before you remove from it with a new laptop build.
 
 When the box's tailnet address is out of reach, `sr` can fall back to the box's public admin path. That needs `SUBROUTER_PUBLIC_ADMIN=1` on the box and a named admin token on the laptop. `sr` reads the token from a file and never prints it:
 
@@ -830,7 +844,7 @@ A session that went to a chosen account stays there, as every warm session does.
 
 **A script says launchd refused to answer, or `sr` fails on the Keychain or TLS in an old terminal.** The terminal outlived a logout (§47). Open a new Terminal.app window.
 
-**`/_subrouter/ready` stays 503 while `/_subrouter/health` is 200.** No Codex record can be scored yet. Run `sr codex isolation-check --json`, and finish the migration it names or remove the dead record ([KNOWN-ISSUES.md](KNOWN-ISSUES.md)).
+**`/_subrouter/ready` stays 503 while `/_subrouter/health` is 200.** No Codex record can be scored yet. Run `sr codex isolation-check`. It names each record the daemon refuses, with its reason and the `sr codex add <email>` that fixes it, and `--json` lists them as `accounts_to_migrate`. Sign those in again, or remove the dead record ([KNOWN-ISSUES.md](KNOWN-ISSUES.md)).
 
 **`sr claude addr` fails with `login finished but was saved outside this profile's credential store`.** A `claude` on your `PATH`, or `CLAUDE_SECURESTORAGE_CONFIG_DIR` in the environment, saved the login to another store (§73). The command removes a profile it created. Run `claude-route install` again to update the shims, then sign in again.
 
@@ -883,6 +897,7 @@ All are on `127.0.0.1:31415` and answer loopback with no token.
 | `POST /_subrouter/reload-accounts` | Re-reads the store. |
 | `GET /_subrouter/drain-status` | Whether the daemon is draining. `sr drain`, `sr resume`, and `sr drain-status` use the drain socket. |
 | `POST /_subrouter/claude-reset` | Claims a saved Claude reset. Use `sr claude reset` only, and only when asked. |
+| `DELETE /_subrouter/accounts` | Removes one account. `confirm` must repeat the account. With `provider=codex` or `provider=claude` (§136), only that provider's store is touched, a Codex account must match its whole name, and `confirm` is `<provider>:<account>`. Use `sr codex remove` or `sr claude remove --server`. |
 | `GET /_subrouter/burn.json` | The pool's burn per meter over this daemon's and every peer's accounts, with the trend, the share at the limit, each account's figures (§92.2), and whether the pool needs its saved resets (`need`, §94.1). |
 
 ### Settings
