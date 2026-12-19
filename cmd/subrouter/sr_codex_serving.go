@@ -19,10 +19,11 @@ import (
 // predicate; the daemon's gate asks the same one.
 
 // codexNotServing is one stored Codex record the daemon refuses, and why. A
-// view names it by DisplayName, its label, never by its stored key (Email,
-// PATCHES §87).
+// view names it by name, never by its stored key (Email, PATCHES §87).
 type codexNotServing struct {
 	accounts.StoredCodexAccount
+	// name is what every view prints for it (codexRecordNames).
+	name string
 	// active is the account ~/.codex holds.
 	active  bool
 	refusal accounts.CodexServingRefusal
@@ -59,6 +60,7 @@ func readCodexServing(store accounts.CodexStore) (codexServingReport, error) {
 func codexServingAnswers(stored []accounts.StoredCodexAccount) codexServingReport {
 	check := accounts.ReadCodexServingCheck()
 	active := codexActiveRecord(stored)
+	names := codexRecordNames(stored)
 	report := codexServingReport{refusals: make(map[string]accounts.CodexServingRefusal, len(stored))}
 	for _, account := range stored {
 		if account.ProviderOrDefault() != accounts.ProviderCodex {
@@ -71,6 +73,7 @@ func codexServingAnswers(stored []accounts.StoredCodexAccount) codexServingRepor
 		}
 		report.notServing = append(report.notServing, codexNotServing{
 			StoredCodexAccount: account,
+			name:               names[account.Email],
 			active:             account.Email == active,
 			refusal:            refusal,
 		})
@@ -126,6 +129,24 @@ func codexNotServingIn(rows []srUsageRow, notServing []codexNotServing) []codexN
 	return shown
 }
 
+// codexRecordLabel is the name the local table and `sr status --json` give
+// a stored Codex OAuth record: its login email (PATCHES §87). It is not
+// DisplayName, which prefers an explicit label and gives an owner-keyed
+// record with no plan claim a "[workspace ...]" suffix the row does not show.
+func codexRecordLabel(account accounts.StoredCodexAccount) string {
+	return strings.TrimSpace(account.LoginEmail())
+}
+
+// codexRecordNames is, by stored key, the name a view that lists stored
+// Codex records prints for each of records: its label (codexRecordLabel).
+func codexRecordNames(records []accounts.StoredCodexAccount) map[string]string {
+	names := make(map[string]string, len(records))
+	for _, record := range records {
+		names[record.Email] = codexRecordLabel(record)
+	}
+	return names
+}
+
 // pinnableCodexEmail is candidate when it is an address `codex add` can pin,
 // else "". A view's name may carry a workspace suffix ("alice@example.com
 // [workspace 1a2b3c4d]"), which is not part of the address.
@@ -170,7 +191,7 @@ func codexNotServingReason(account codexNotServing) string {
 // gives the pool its own login for it.
 func codexNotServingLine(program string, account codexNotServing) string {
 	return fmt.Sprintf("%s does not serve the pool: %s. Give the pool its own login: %s",
-		account.DisplayName(), codexNotServingReason(account), codexAddCommand(program, account.pinEmail()))
+		account.name, codexNotServingReason(account), codexAddCommand(program, account.pinEmail()))
 }
 
 // codexNotServingLines is what sr status, sr doctor and sr codex
@@ -191,7 +212,7 @@ func codexNotServingLines(program string, notServing []codexNotServing) []string
 // whose own work is the remedy (migrate-isolation, attest-legacy).
 func printCodexTargetReasons(out io.Writer, targets []codexNotServing) {
 	for _, target := range targets {
-		fmt.Fprintf(out, "  %s: %s\n", target.DisplayName(), codexNotServingReason(target))
+		fmt.Fprintf(out, "  %s: %s\n", target.name, codexNotServingReason(target))
 	}
 }
 
@@ -199,7 +220,7 @@ func printCodexTargetReasons(out io.Writer, targets []codexNotServing) {
 func codexTargetLabels(targets []codexNotServing) string {
 	labels := make([]string, len(targets))
 	for i, target := range targets {
-		labels[i] = target.DisplayName()
+		labels[i] = target.name
 	}
 	return strings.Join(labels, ", ")
 }
