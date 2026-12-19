@@ -10,11 +10,15 @@ package main
 import (
 	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/proxy"
 )
 
 // requireOnlyDeletes fails when the box saw anything but DELETEs of the
@@ -397,5 +401,74 @@ func TestRemoveTakesOnlyAWholeName(t *testing.T) {
 	}
 	if keys := localCodexKeys(t); !slices.Equal(keys, []string{"alice@example.com", "codex-owner-bbbb", "malia@example.com"}) {
 		t.Fatalf("whole-name removals took more than they named: %v", keys)
+	}
+}
+
+// The client against the real route (internal/proxy handleAccountDelete)
+// rather than the grammar box's model of it, so the two halves of the
+// contract are tested together: the server holds a Claude profile "work" and
+// Codex logins worker@example.com and alice@example.com.
+func TestServerRemovalAgainstTheRealRoute(t *testing.T) {
+	m := newGrammarMachine(t, true, "home")
+	root := t.TempDir()
+	codexStore := accounts.CodexStore{Dir: filepath.Join(root, "codex-accounts")}
+	claudeStore := agentclaude.Store{Dir: filepath.Join(root, "claude")}
+	if _, err := claudeStore.CreateProfile("work"); err != nil {
+		t.Fatal(err)
+	}
+	for _, login := range []string{"worker@example.com", "alice@example.com"} {
+		if err := codexStore.SaveStored(accounts.StoredCodexAccount{
+			Email: login, Provider: accounts.ProviderCodex, Auth: testCodexAuth(login, "acct-"+login),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ref, err := proxy.OpenAccountRef(codexStore, claudeStore, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(proxy.Server{AccountRef: ref, AdminToken: "t"}.Handler())
+	t.Cleanup(server.Close)
+	// The machine's "home" entry now points at the real route.
+	writeServersJSON(t, fmt.Sprintf(`{"default":"home","servers":[{"name":"home","url":%q,"adminToken":"t"}]}`, server.URL))
+	t.Cleanup(func() {
+		if seen := m.boxes["home"].seen(); len(seen) != 0 {
+			t.Errorf("the grammar box answered %v; every request was for the real route", seen)
+		}
+	})
+	codexKeys := func() []string {
+		t.Helper()
+		stored, err := codexStore.ListStored()
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys := []string{}
+		for _, account := range stored {
+			keys = append(keys, account.Email)
+		}
+		return keys
+	}
+
+	out, err := m.run("sr", "claude", "remove", "work", "--server", "home")
+	if err != nil || out != "Removed Claude account work from server home.\n" {
+		t.Fatalf("sr claude remove work --server home: %v\n%s", err, out)
+	}
+	if _, ok := claudeStore.FindProfile("work"); ok {
+		t.Fatal("the server still holds the Claude profile")
+	}
+	if keys := codexKeys(); !slices.Equal(keys, []string{"alice@example.com", "worker@example.com"}) {
+		t.Fatalf("removing Claude work left the server's Codex accounts %v", keys)
+	}
+
+	out, err = m.run("sr", "remove", "work")
+	if err == nil || !strings.Contains(err.Error(), `server home has no Codex account named "work"`) {
+		t.Fatalf("sr remove work: %v\n%s", err, out)
+	}
+	out, err = m.run("sr", "remove", "WORKER@example.com")
+	if err != nil || out != "Removed Codex account worker@example.com from server home.\n" {
+		t.Fatalf("sr remove WORKER@example.com: %v\n%s", err, out)
+	}
+	if keys := codexKeys(); !slices.Equal(keys, []string{"alice@example.com"}) {
+		t.Fatalf("the server's Codex accounts are %v, want only alice@example.com", keys)
 	}
 }
