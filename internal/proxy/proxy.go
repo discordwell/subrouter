@@ -5778,6 +5778,23 @@ func (s Server) handleAccountDelete(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "confirm must repeat the account id", http.StatusBadRequest)
 		return
 	}
+	// provider scopes the removal to one store (PATCHES §136): "claude" the
+	// profile registry alone, "codex" the stored-credential store alone and
+	// only the record the whole name finds (accounts.FindStoredByName).
+	// Without it both stores are tried and the Codex match stays the loose
+	// one (FindStored), as before, so `sr claude remove work --server` from
+	// an older client can still take a Codex record whose email contains
+	// "work". An older server ignores the parameter; its reply's
+	// removed_from tells the client.
+	provider := strings.TrimSpace(r.URL.Query().Get("provider"))
+	if provider != "" && provider != "codex" && provider != "claude" {
+		http.Error(w, "provider must be codex or claude", http.StatusBadRequest)
+		return
+	}
+	removeCodex := s.AccountRef.store.RemoveStored
+	if provider == "codex" {
+		removeCodex = s.AccountRef.store.RemoveStoredByName
+	}
 
 	// A removal is a credential mutation like an import, so it takes the same
 	// path upstream's mutation sites do: the in-process install lock, then the
@@ -5786,11 +5803,18 @@ func (s Server) handleAccountDelete(w http.ResponseWriter, r *http.Request) {
 	// reloads on generation change (the supervisor model) keeps routing to the
 	// removed account until something else bumps the generation.
 	removedFrom := []string{}
+	codexLabel := ""
 	mutate := func() (bool, error) {
-		if _, ok, err := s.AccountRef.store.RemoveStored(id); err != nil {
-			return len(removedFrom) > 0, err
-		} else if ok {
-			removedFrom = append(removedFrom, "codex")
+		if provider != "claude" {
+			if account, ok, err := removeCodex(id); err != nil {
+				return len(removedFrom) > 0, err
+			} else if ok {
+				removedFrom = append(removedFrom, "codex")
+				codexLabel = account.DisplayName()
+			}
+		}
+		if provider == "codex" {
+			return len(removedFrom) > 0, nil
 		}
 		ok, err := s.AccountRef.claudeStore.RemoveProfile(id)
 		if ok {
@@ -5807,6 +5831,12 @@ func (s Server) handleAccountDelete(w http.ResponseWriter, r *http.Request) {
 	}, mutate)
 	// Released before reloadAccounts, which takes installMu itself.
 	s.AccountRef.installMu.Unlock()
+	if errors.Is(removeErr, accounts.ErrAmbiguousStoredName) {
+		// The matches are not named: the import token may delete but must
+		// not enumerate. Each record's stored key still selects it alone.
+		http.Error(w, "more than one account has that name; name one by its id", http.StatusConflict)
+		return
+	}
 	if removeErr != nil {
 		http.Error(w, "remove account", http.StatusInternalServerError)
 		return
@@ -5823,7 +5853,13 @@ func (s Server) handleAccountDelete(w http.ResponseWriter, r *http.Request) {
 	// up to usageStatusCacheTTL; the generation bump also stops a sweep that
 	// started before the removal from publishing it back.
 	s.AccountRef.InvalidateUsageStatusCache()
-	writeJSON(w, map[string]any{"ok": true, "account": id, "removed_from": removedFrom})
+	reply := map[string]any{"ok": true, "account": id, "removed_from": removedFrom}
+	if codexLabel != "" {
+		// The removed Codex record by the name views print (PATCHES §87), so a
+		// client that named it by its stored key never has to print the key.
+		reply["codex_label"] = codexLabel
+	}
+	writeJSON(w, reply)
 }
 
 type kimiAccountImport struct {
