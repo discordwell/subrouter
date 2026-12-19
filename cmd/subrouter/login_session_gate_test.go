@@ -76,13 +76,16 @@ var (
 	endedSessionMainAllowed = [][]string{
 		{"help"}, {"probe"}, {"fingerprint"}, {"cx", "status"}, {"cx", "claude", "reset", "w"}, {"status"},
 		{"codex", "reset", "x@example.com"}, {"codex", "isolation-check"},
+		// The verb-first spelling is the same command (PATCHES §136).
+		{"reset", "codex", "x@example.com"}, {"reset", "OpenAI", "x@example.com"}, {"reset", "claude", "w"},
+		{"cx", "reset", "codex", "x@example.com"},
 	}
 	// The same verbs under the binary's own name, where runForProgram's switch
 	// comes before srRunner.run: there `accounts` is listAccounts (a read of
 	// the Codex store), not sr's team-account verb.
 	endedSessionSubrouterAllowed = [][]string{
 		{"accounts"}, {"help"}, {"status"}, {"list"}, {"claude", "help"}, {"server", "status"}, {"x@example.com"},
-		{"codex", "reset", "x@example.com"},
+		{"codex", "reset", "x@example.com"}, {"reset", "codex", "x@example.com"},
 	}
 	endedSessionSubrouterRefused = [][]string{
 		{"switch", "x@example.com"}, {"codex"}, {"codex", "exec", "hi"}, {"serve"}, {"install-daemon"}, {"claude", "move", "w"},
@@ -102,7 +105,7 @@ func TestEndedSessionAllowList(t *testing.T) {
 		}
 	}
 	for _, args := range endedSessionRefused {
-		if srVerbAllowedInEndedSession(normalizeAddRefreshArgs(normalizeProviderAddArgs(args))) {
+		if srVerbAllowedInEndedSession(foldAccountGrammar(args)) {
 			t.Errorf("sr %s is allowed in an ended login session", strings.Join(args, " "))
 		}
 	}

@@ -447,42 +447,12 @@ func (r srRunner) helpText() string {
 }
 
 // normalizeProviderAddArgs is upstream's (c0af43c): provider-first `add`
-// folds into the verb-first form, so `sr codex add` and `sr claude add` take
-// the same credential-source routing as `sr add codex|claude`. It runs in
-// runForProgram (before the Codex launcher, which would otherwise run `codex
-// add` as a prompt) and in srRunner.run (which is how `cx` reaches it).
+// folds into the verb-first form. foldAccountGrammar (sr_grammar.go) folds
+// this and the fork's other spellings, and is what runForProgram, run and the
+// login-session gate call; this stays, unwired, so upstream edits to it merge.
 func normalizeProviderAddArgs(args []string) []string {
 	if len(args) >= 2 && args[1] == "add" && (args[0] == "codex" || args[0] == "claude") {
 		return append([]string{"add", args[0]}, args[2:]...)
-	}
-	return args
-}
-
-// normalizeAddRefreshArgs folds `sr addr claude …` into `sr claude addr …`.
-// `addr` ("add refresh") is the Claude browser OAuth login: a refresh token,
-// always enrolled on this machine and never uploaded, so unlike `add` it takes
-// no credential-source routing and lives with the other `sr claude` verbs.
-func normalizeAddRefreshArgs(args []string) []string {
-	if len(args) >= 2 && args[0] == "addr" && claudeProviderWords[strings.ToLower(args[1])] {
-		return append([]string{"claude", "addr"}, args[2:]...)
-	}
-	return args
-}
-
-// normalizeProviderResetArgs folds `sr reset <provider> …` into `sr <provider>
-// reset …`, as normalizeProviderAddArgs folds add (PATCHES §22, §46.11).
-// `sr reset` is the older Codex spelling, so it read the provider word as a
-// second account. The fold runs before the credential-source routing: the
-// provider verb finds the daemon that holds the account itself.
-func normalizeProviderResetArgs(args []string) []string {
-	if len(args) < 2 || args[0] != "reset" {
-		return args
-	}
-	switch word := strings.ToLower(args[1]); {
-	case claudeProviderWords[word]:
-		return append([]string{"claude", "reset"}, args[2:]...)
-	case codexProviderWords[word]:
-		return append([]string{"codex", "reset"}, args[2:]...)
 	}
 	return args
 }
@@ -491,7 +461,9 @@ func (r srRunner) run(ctx context.Context, args []string) error {
 	if r.adminReach == nil {
 		r.adminReach = &serverAdminReach{}
 	}
-	args = normalizeProviderResetArgs(normalizeAddRefreshArgs(normalizeProviderAddArgs(args)))
+	// The account grammar's one fold (sr_grammar.go). runForProgram has folded
+	// already; `cx` reaches here without it. The fold is idempotent.
+	args = foldAccountGrammar(args)
 	// Bare sr prints the status table, so `sr --json` is the machine-readable
 	// form of that same view: `sr status --json` (upstream #499).
 	if len(args) == 1 && args[0] == "--json" {
