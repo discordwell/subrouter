@@ -83,3 +83,31 @@ func TestAddWithoutAProviderWordAnswersAlikeEverywhere(t *testing.T) {
 		}
 	}
 }
+
+// An add prints only a plan tier it read (PATCHES §136). Its plan is the
+// login token's chatgpt_plan_type claim, and the one recorded reading of that
+// claim on a Pro account is "pro" on an account billed $200 (§113.2), so
+// "pro" cannot tell Pro 100 from Pro 200 from Pro 500: the add says "Pro".
+// It said "Pro 200", the status table's label for the usage answer's "pro". A
+// claim that reads "unknown" is left out, as an absent one is.
+func TestCodexAddPrintsOnlyThePlanTierItRead(t *testing.T) {
+	for _, tc := range []struct{ claim, want string }{
+		{"pro", "Added Codex account fresh@example.com (Pro) to this machine's pool.\n"},
+		{"PRO", "Added Codex account fresh@example.com (Pro) to this machine's pool.\n"},
+		{"prolite", "Added Codex account fresh@example.com (Pro 100) to this machine's pool.\n"},
+		{"promax", "Added Codex account fresh@example.com (Pro 500) to this machine's pool.\n"},
+		{"plus", "Added Codex account fresh@example.com (Plus ($20)) to this machine's pool.\n"},
+		{"unknown", "Added Codex account fresh@example.com to this machine's pool.\n"},
+		{"Unknown", "Added Codex account fresh@example.com to this machine's pool.\n"},
+	} {
+		m := newGrammarMachine(t, false)
+		m.cannedCodexLogin(testCodexAuthOnPlan("fresh@example.com", "acct_fresh", tc.claim))
+		out, err := m.run("sr", "codex", "add", "fresh@example.com")
+		if err != nil {
+			t.Fatalf("sr codex add on %q: %v\n%s", tc.claim, err, out)
+		}
+		if !strings.Contains(out, "\n"+tc.want) {
+			t.Errorf("an add whose claim reads %q:\n%s\nwant the line %q", tc.claim, out, tc.want)
+		}
+	}
+}

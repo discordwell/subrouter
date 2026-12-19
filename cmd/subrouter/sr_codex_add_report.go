@@ -71,17 +71,35 @@ func (a codexAdded) where() string {
 	}
 }
 
-// headline is the add's first line. The plan is the status table's label for
-// it (planLabel), left out when the login does not say.
+// headline is the add's first line, with the plan its login says
+// (codexClaimPlanLabel), left out when the login does not say.
 func (a codexAdded) headline() string {
 	account := a.label
-	if plan := planLabel(accounts.ProviderCodex, a.plan); plan != "" && !strings.EqualFold(plan, "unknown") {
+	if plan := codexClaimPlanLabel(a.plan); plan != "" {
 		account += " (" + plan + ")"
 	}
 	if a.again {
 		return fmt.Sprintf("Signed in again as %s: %s has the new login.", account, a.where())
 	}
 	return fmt.Sprintf("Added Codex account %s to %s.", account, a.where())
+}
+
+// codexClaimPlanLabel names the plan a login token's chatgpt_plan_type claim
+// says, by the status table's labels (planLabel), but never a tier the claim
+// cannot tell. OpenAI documents none of these strings. The one recorded
+// reading of the claim on a Pro account is "pro", on an account billed $200
+// (PATCHES §113.2); "prolite" and "promax" were reported for the usage
+// answer's plan_type. Nothing says a Pro 100 or Pro 500 login's claim is not
+// also "pro", so "pro" prints "Pro" with no number, while a claim that names
+// its tier prints it. "" and "unknown" print nothing.
+func codexClaimPlanLabel(claim string) string {
+	switch claim = strings.TrimSpace(claim); {
+	case claim == "", strings.EqualFold(claim, "unknown"):
+		return ""
+	case strings.EqualFold(claim, "pro"):
+		return "Pro"
+	}
+	return planLabel(accounts.ProviderCodex, claim)
 }
 
 // printCodexAdded prints the lines of one add that are about its account. A
