@@ -115,3 +115,65 @@ func TestGrammarCodexLauncherGuardSkipsTheLaunchersOptions(t *testing.T) {
 		}
 	}
 }
+
+// A command that names both providers, in any slot the fold reads, is refused
+// with one line that says to name one, and nothing runs (PATCHES §136). The
+// fold applied both rules and the later word won: `sr codex remove claude
+// work` removed the Claude profile `work`.
+func TestGrammarACommandNamingBothProvidersIsRefused(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		// fix is what the line offers after "name one: ".
+		fix string
+	}{
+		{[]string{"codex", "remove", "claude", "work"}, "`sr codex remove work` or `sr claude remove work`"},
+		{[]string{"claude", "remove", "codex", "work"}, "`sr codex remove work` or `sr claude remove work`"},
+		{[]string{"remove", "codex", "claude", "work"}, "`sr codex remove work` or `sr claude remove work`"},
+		{[]string{"rm", "Anthropic", "OpenAI", "work"}, "`sr codex rm work` or `sr claude rm work`"},
+		{[]string{"codex", "switch", "claude", "work"}, "`sr codex switch work` or `sr claude switch work`"},
+		{[]string{"claude", "use", "chatgpt"}, "`sr codex use` or `sr claude use`"},
+		{[]string{"codex", "list", "codex", "claude"}, "`sr codex list` or `sr claude list`"},
+		{[]string{"codex", "add", "claude"}, "`sr codex add` or `sr claude add`"},
+		{[]string{"claude", "add", "codex", "work"}, "`sr codex add work` or `sr claude add work`"},
+		{[]string{"addr", "codex", "claude"}, "`sr codex addr` or `sr claude addr`"},
+		{[]string{"reset", "codex", "anthropic", "x"}, "`sr codex reset x` or `sr claude reset x`"},
+		{[]string{"codex", "reset", "claude"}, "`sr codex reset` or `sr claude reset`"},
+		{[]string{"codex", "trace", "claude"}, "`sr codex trace`"},
+	} {
+		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
+			m := newGrammarMachine(t, false)
+			m.addOAuthProfile("work")
+			m.plantCodexAccount("work@example.com")
+			before := m.claudeInvocations()
+			_, err := m.run("sr", tc.args...)
+			want := "`sr " + strings.Join(tc.args, " ") + "` names two providers, Codex and Claude; name one: " + tc.fix
+			if err == nil || err.Error() != want {
+				t.Errorf("sr %s: %v\nwant %s", strings.Join(tc.args, " "), err, want)
+			}
+			m.requireLocalProfile("work")
+			if !m.holdsCodexAccount("work@example.com") {
+				t.Error("the Codex account was removed")
+			}
+			if runs := m.codexInvocations(); len(runs) > 0 {
+				t.Errorf("the real Codex CLI ran: %v", runs)
+			}
+			if after := m.claudeInvocations(); after != before {
+				t.Errorf("the Claude CLI ran: %s", strings.TrimPrefix(after, before))
+			}
+			m.requireDaemonUntouched()
+		})
+	}
+
+	// cx reaches the same fold without runForProgram, and a spelling that
+	// names one provider twice is still that provider's command.
+	m := newGrammarMachine(t, false)
+	m.addOAuthProfile("work")
+	if _, err := m.runCX("codex", "remove", "claude", "work"); err == nil ||
+		err.Error() != "`cx codex remove claude work` names two providers, Codex and Claude; name one: `cx codex remove work` or `cx claude remove work`" {
+		t.Errorf("cx codex remove claude work: %v", err)
+	}
+	m.requireLocalProfile("work")
+	if out, err := m.run("sr", "claude", "remove", "claude"); err == nil || strings.Contains(err.Error(), "two providers") {
+		t.Errorf("sr claude remove claude is a removal of the profile \"claude\", which does not exist: %v\n%s", err, out)
+	}
+}

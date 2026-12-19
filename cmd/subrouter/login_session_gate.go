@@ -148,7 +148,12 @@ func mainVerbAllowedInEndedSession(program string, args []string) bool {
 // refusal here would name a remote command on a machine that must name none
 // (PATCHES 17).
 func runnerVerbAllowedInEndedSession(args []string) bool {
-	args = foldAccountGrammar(args)
+	args, err := foldAccountGrammar("sr", args)
+	if err != nil {
+		// A spelling that names both providers is refused as a usage error,
+		// before anything runs.
+		return true
+	}
 	if len(args) > 0 && !remoteUnlocked() && isRemoteCommand(args[0]) {
 		return true
 	}

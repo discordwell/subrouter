@@ -83,11 +83,11 @@ func TestFoldAccountGrammar(t *testing.T) {
 	} {
 		args := strings.Fields(input)
 		before := strings.Join(args, " ")
-		got := foldAccountGrammar(args)
+		got := mustFold(t, args)
 		if strings.Join(got, " ") != want {
 			t.Errorf("%q folded to %q, want %q", input, strings.Join(got, " "), want)
 		}
-		if again := strings.Join(foldAccountGrammar(got), " "); again != want {
+		if again := strings.Join(mustFold(t, got), " "); again != want {
 			t.Errorf("%q: a second fold moved %q to %q", input, want, again)
 		}
 		if strings.Join(args, " ") != before {
@@ -107,7 +107,7 @@ func TestCodexLauncherRefusalNamesTheAccountCommands(t *testing.T) {
 		t.Fatal("a table is empty, so this test checks nothing")
 	}
 	for _, name := range names {
-		if folded := foldAccountGrammar([]string{"codex", name}); folded[0] == "codex" && !isCodexAccountCommand(folded) {
+		if folded := mustFold(t, []string{"codex", name}); folded[0] == "codex" && !isCodexAccountCommand(folded) {
 			t.Errorf("the refusal names %q, but `sr codex %s` is neither folded nor answered", name, name)
 		}
 	}
@@ -131,7 +131,7 @@ func TestCodexLauncherRefusalNamesTheAccountCommands(t *testing.T) {
 		if isKnownCodexCommand(word) {
 			t.Errorf("%q is a real Codex CLI command, and the launcher refuses it", word)
 		}
-		if isCodexAccountCommand(args) || strings.Join(foldAccountGrammar(args), " ") != "codex "+word {
+		if isCodexAccountCommand(args) || strings.Join(mustFold(t, args), " ") != "codex "+word {
 			t.Errorf("%q is a Codex account command, and the launcher refuses it", word)
 		}
 	}
@@ -182,8 +182,18 @@ func TestFoldAccountGrammarLeavesCodexCLIWordsAlone(t *testing.T) {
 		if isKnownCodexCommand(verb) {
 			t.Errorf("`codex %s` is a real Codex CLI command, and the fold takes it", verb)
 		}
-		if folded := foldAccountGrammar([]string{"codex", verb}); folded[0] == "codex" {
+		if folded := mustFold(t, []string{"codex", verb}); folded[0] == "codex" {
 			t.Errorf("`codex %s` is in the fold's table, and the fold leaves it", verb)
 		}
 	}
+}
+
+// mustFold is foldAccountGrammar for a spelling that names one provider.
+func mustFold(t *testing.T, args []string) []string {
+	t.Helper()
+	folded, err := foldAccountGrammar("sr", args)
+	if err != nil {
+		t.Fatalf("%q: %v", args, err)
+	}
+	return folded
 }
