@@ -5801,7 +5801,7 @@ func (s Server) handleAccountDelete(w http.ResponseWriter, r *http.Request) {
 			if err != nil || !ok || account.ProviderOrDefault() != accounts.ProviderCodex {
 				return accounts.StoredCodexAccount{}, false, err
 			}
-			return s.AccountRef.store.RemoveStoredByName(account.Email)
+			return s.AccountRef.store.RemoveStoredKey(account.Email)
 		}
 	}
 

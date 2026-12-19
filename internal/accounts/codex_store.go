@@ -965,35 +965,23 @@ func (s CodexStore) RemoveStored(identifier string) (StoredCodexAccount, bool, e
 	if err != nil || !ok {
 		return account, ok, err
 	}
-	lock, err := s.lockStoredAccount(account.Email)
-	if err != nil {
-		return account, false, err
-	}
-	defer lock.Close()
-	account, ok, err = s.findStoredExact(account.Email)
-	if err != nil || !ok {
-		return account, ok, err
-	}
-	if err := os.Remove(account.SourcePath(s)); err != nil {
-		return account, false, err
-	}
-	return account, true, nil
+	return s.RemoveStoredKey(account.Email)
 }
 
-// RemoveStoredByName is RemoveStored for the record FindStoredByName finds,
-// and only that one: never a record a fragment of the name matches. The record
-// is re-read by its stored key under its lock before the unlink.
-func (s CodexStore) RemoveStoredByName(name string) (StoredCodexAccount, bool, error) {
-	account, ok, err := s.FindStoredByName(name)
-	if err != nil || !ok {
-		return account, ok, err
+// RemoveStoredKey removes the record stored under exactly key, re-read under
+// its lock, and nothing else: a key that is gone by then removes nothing, where
+// RemoveStored would fall back to a record whose email contains it. It is the
+// removal for a record FindStoredByName found (PATCHES §136).
+func (s CodexStore) RemoveStoredKey(key string) (StoredCodexAccount, bool, error) {
+	if strings.TrimSpace(key) == "" {
+		return StoredCodexAccount{}, false, nil
 	}
-	lock, err := s.lockStoredAccount(account.Email)
+	lock, err := s.lockStoredAccount(key)
 	if err != nil {
-		return account, false, err
+		return StoredCodexAccount{}, false, err
 	}
 	defer lock.Close()
-	account, ok, err = s.findStoredExact(account.Email)
+	account, ok, err := s.findStoredExact(key)
 	if err != nil || !ok {
 		return account, ok, err
 	}

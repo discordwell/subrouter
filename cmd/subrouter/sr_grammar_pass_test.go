@@ -140,7 +140,7 @@ func (b *grammarBox) serve(w http.ResponseWriter, r *http.Request) {
 					if err != nil || !ok || account.ProviderOrDefault() != accounts.ProviderCodex {
 						return accounts.StoredCodexAccount{}, false, err
 					}
-					return b.codex.RemoveStoredByName(account.Email)
+					return b.codex.RemoveStoredKey(account.Email)
 				}
 			}
 			account, ok, err := remove(name)
