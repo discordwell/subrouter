@@ -1,10 +1,12 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"strings"
 	"testing"
 
+	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 	"github.com/discordwell/subrouter/internal/broker"
 )
 
@@ -134,14 +136,16 @@ func TestGrammarACommandNamingBothProvidersIsRefused(t *testing.T) {
 		{[]string{"remove", "codex", "claude", "work"}, "`sr codex remove work` or `sr claude remove work`"},
 		{[]string{"rm", "Anthropic", "OpenAI", "work"}, "`sr codex rm work` or `sr claude rm work`"},
 		{[]string{"codex", "switch", "claude", "work"}, "`sr codex switch work` or `sr claude switch work`"},
-		{[]string{"claude", "use", "chatgpt"}, "`sr codex use` or `sr claude use`"},
+		{[]string{"codex", "remove", "claude"}, "`sr codex remove` or `sr claude remove`"},
 		{[]string{"codex", "list", "codex", "claude"}, "`sr codex list` or `sr claude list`"},
-		{[]string{"codex", "add", "claude"}, "`sr codex add` or `sr claude add`"},
-		{[]string{"claude", "add", "codex", "work"}, "`sr codex add work` or `sr claude add work`"},
-		{[]string{"addr", "codex", "claude"}, "`sr codex addr` or `sr claude addr`"},
+		{[]string{"codex", "add", "claude", "a@example.com"}, "`sr codex add a@example.com` or `sr claude add a@example.com`"},
+		{[]string{"claude", "add", "codex", "a@example.com"}, "`sr codex add a@example.com` or `sr claude add a@example.com`"},
+		// A Codex add takes only an email, so it is not offered for a name.
+		{[]string{"claude", "add", "codex", "work"}, "`sr claude add work`"},
+		{[]string{"addr", "codex", "claude", "work"}, "`sr claude addr work`"},
 		{[]string{"reset", "codex", "anthropic", "x"}, "`sr codex reset x` or `sr claude reset x`"},
-		{[]string{"codex", "reset", "claude"}, "`sr codex reset` or `sr claude reset`"},
-		{[]string{"codex", "trace", "claude"}, "`sr codex trace`"},
+		{[]string{"codex", "reset", "claude", "x"}, "`sr codex reset x` or `sr claude reset x`"},
+		{[]string{"codex", "trace", "claude", "x"}, "`sr codex trace x`"},
 	} {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
 			m := newGrammarMachine(t, false)
@@ -179,6 +183,107 @@ func TestGrammarACommandNamingBothProvidersIsRefused(t *testing.T) {
 	if out, err := m.run("sr", "claude", "remove", "claude"); err == nil || strings.Contains(err.Error(), "two providers") {
 		t.Errorf("sr claude remove claude is a removal of the profile \"claude\", which does not exist: %v\n%s", err, out)
 	}
+
+	// With the remote key, --server is an option like any other, so the
+	// offers keep it, and the server is not asked. Keyless, the flag is a
+	// typo (TestGrammarKeylessMachineHasNoServerVerbs).
+	keyed := newGrammarMachine(t, true, "home")
+	keyed.addOAuthProfile("work")
+	if _, err := keyed.run("sr", "codex", "remove", "claude", "work", "--server", "home"); err == nil || err.Error() !=
+		"`sr codex remove claude work --server home` names two providers, Codex and Claude; name one: "+
+			"`sr codex remove work --server home` or `sr claude remove work --server home`" {
+		t.Errorf("keyed sr codex remove claude work --server home: %v", err)
+	}
+	if seen := keyed.boxes["home"].seen(); len(seen) > 0 {
+		t.Errorf("the refusal reached the server: %v", seen)
+	}
+	keyed.requireLocalProfile("work")
+}
+
+// A provider word alone in a Claude account slot is the profile's name, and a
+// Claude verb that takes no account, such as help, reads no slot (PATCHES
+// §136). The store refuses those words as new profile names but keeps the
+// profiles that had them already, and the two-provider refusal read every
+// such word as Codex: no spelling could switch, rename or remove such a
+// profile, and `sr claude help codex` was refused.
+func TestGrammarAProviderWordAloneInTheAccountSlotIsTheAccountsName(t *testing.T) {
+	m := newGrammarMachine(t, false)
+	for _, name := range []string{"codex", "openai", "chatgpt"} {
+		m.plantProfileNamedBeforeItWasReserved(name)
+	}
+	for _, args := range [][]string{
+		{"claude", "switch", "chatgpt"},
+		{"claude", "use", "openai"},
+		{"claude", "rename", "openai", "renamed"},
+		{"claude", "remove", "codex"},
+		{"remove", "claude", "chatgpt"},
+	} {
+		if out, err := m.run("sr", args...); err != nil {
+			t.Fatalf("sr %s: %v\n%s", strings.Join(args, " "), err, out)
+		}
+	}
+	m.requireNoLocalProfile("codex")
+	m.requireNoLocalProfile("chatgpt")
+	m.requireLocalProfile("renamed")
+	for _, args := range [][]string{{"claude", "help", "codex"}, {"claude", "--help", "openai"}} {
+		if out, err := m.run("sr", args...); err != nil || !strings.Contains(out, "sr claude") {
+			t.Errorf("sr %s did not print the Claude help: %v\n%s", strings.Join(args, " "), err, out)
+		}
+	}
+	// In a Codex slot the word is the account too, and a Codex add takes only
+	// an email.
+	if _, err := m.run("sr", "codex", "add", "claude"); err == nil || !strings.HasPrefix(err.Error(),
+		`usage: sr codex add [<email>] [--device-auth]: "claude" is not an email`) {
+		t.Errorf("sr codex add claude: %v", err)
+	}
+	if runs := m.codexInvocations(); len(runs) > 0 {
+		t.Fatalf("the real Codex CLI ran: %v", runs)
+	}
+
+	// An option after the word leaves it the name: this removes the server's
+	// Claude account "codex".
+	keyed := newGrammarMachine(t, true, "home")
+	keyed.boxes["home"].plant("codex")
+	if out, err := keyed.run("sr", "claude", "remove", "codex", "--server", "home"); err != nil {
+		t.Fatalf("keyed sr claude remove codex --server home: %v\n%s", err, out)
+	}
+	if _, ok := keyed.boxes["home"].holds("codex"); ok {
+		t.Fatal("the server still holds its Claude account \"codex\"")
+	}
+}
+
+// plantProfileNamedBeforeItWasReserved gives this machine a Claude profile
+// called name, a word the store now refuses for a new profile, as one created
+// before that: an OAuth profile enrolled through the CLI, then renamed in the
+// registry, keeping its directory.
+func (m *grammarMachine) plantProfileNamedBeforeItWasReserved(name string) {
+	m.t.Helper()
+	const standIn = "standin"
+	m.addOAuthProfile(standIn)
+	path := agentclaude.DefaultStore().ProfilesPath()
+	body, err := os.ReadFile(path)
+	if err != nil {
+		m.t.Fatal(err)
+	}
+	var registry map[string]any
+	if err := json.Unmarshal(body, &registry); err != nil {
+		m.t.Fatal(err)
+	}
+	profiles := registry["profiles"].(map[string]any)
+	profile := profiles[standIn].(map[string]any)
+	profile["name"] = name
+	profiles[name] = profile
+	delete(profiles, standIn)
+	if registry["active"] == standIn {
+		registry["active"] = name
+	}
+	if body, err = json.Marshal(registry); err != nil {
+		m.t.Fatal(err)
+	}
+	if err := os.WriteFile(path, body, 0o600); err != nil {
+		m.t.Fatal(err)
+	}
+	m.requireLocalProfile(name)
 }
 
 // `sr codex <email>`, with that one word and nothing after it, is `sr

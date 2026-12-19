@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -109,6 +110,12 @@ func foldAccountGrammar(program string, args []string) ([]string, error) {
 		named[provider] = true
 	}
 	if named["codex"] && named["claude"] {
+		// A keyless machine has no --server (PATCHES 17), and the refusal
+		// would echo it: the flag is a typo there, as it is in the spelling
+		// that names one provider.
+		if !remoteUnlocked() && hasServerFlag(typed) {
+			return nil, errors.New("unknown flag: --server")
+		}
 		return nil, namesBothProvidersError(program, typed)
 	}
 	return args, nil
@@ -174,28 +181,41 @@ func providerOf(word string) string {
 }
 
 // accountSlotProviders is the providers a folded account command names: its
-// own (`add <provider>`, `claude <verb>`, `codex <verb>`) and the word in its
-// account slot, right after the verb. A bare Codex verb names none of its own.
+// own (`add <provider>`, `claude <verb>`, `codex reset`) and a provider word
+// in its account slot, right after a verb the fold reads, when an account
+// follows it (`sr claude remove codex work`). Alone in the slot, or before an
+// option, the word is the account's name: the Claude store refuses provider
+// words only for new profiles, so an older one may be called codex. A bare
+// Codex verb names no provider of its own, and a verb the fold does not read
+// (help, move, push, rename) has no slot here.
 func accountSlotProviders(args []string) []string {
 	if len(args) < 2 {
 		return nil
 	}
 	first, second := strings.ToLower(args[0]), strings.ToLower(args[1])
-	own := ""
+	own, slot := "", 2
 	switch {
 	case first == "add":
 		own = providerOf(second)
-	case first == "claude" && isClaudeVerb(second):
+	case first == "claude" && foldReadsVerb(second):
 		own = "claude"
-	case first == "codex" && isCodexVerb(second):
+	case first == "codex" && foldReadsVerb(second):
 		own = "codex"
 	case isCodexBareAccountVerb(first):
-		return []string{providerOf(second)}
+		slot = 1
+	default:
+		return nil
 	}
-	if own == "" || len(args) < 3 {
-		return []string{own}
+	if slot+1 < len(args) && !strings.HasPrefix(args[slot+1], "-") {
+		return []string{own, providerOf(args[slot])}
 	}
-	return []string{own, providerOf(args[2])}
+	return []string{own}
+}
+
+// foldReadsVerb reports a verb, lower-cased, that the fold reads beside a
+// provider word: add, addr, reset and the bare verbs of either provider.
+func foldReadsVerb(verb string) bool {
+	return slices.Contains(codexAddWords, verb) || verb == "reset" || isCodexBareAccountVerb(verb) || claudeVerbFirstVerbs[verb]
 }
 
 // isCodexVerb reports whether word is a Codex account verb: the fold's or
@@ -213,7 +233,8 @@ func isClaudeVerb(word string) bool {
 
 // namesBothProvidersError refuses a spelling that names both providers and
 // offers it under each provider that has its verb: typed without its
-// provider words.
+// provider words. A Codex add takes only an email, so it is offered only for
+// one, or for none.
 func namesBothProvidersError(program string, typed []string) error {
 	verb, end := "", len(typed)
 	for i, word := range typed {
@@ -227,8 +248,9 @@ func namesBothProvidersError(program string, typed []string) error {
 		verb = word
 	}
 	command := strings.Join(append([]string{verb}, typed[end:]...), " ")
+	account := firstPositional(typed[end:])
 	var offers []string
-	if isCodexVerb(verb) {
+	if isCodexVerb(verb) && (!slices.Contains(codexAddWords, strings.ToLower(verb)) || account == "" || isBareEmail(account)) {
 		offers = append(offers, "`"+program+" codex "+command+"`")
 	}
 	if isClaudeVerb(verb) {

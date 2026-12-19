@@ -922,6 +922,15 @@ func TestGrammarKeylessMachineHasNoServerVerbs(t *testing.T) {
 		{[]string{"claude", "push", "work", "home"}, "unknown command: sr claude push"},
 		{[]string{"claude", "remove", "work", "--server", "home"}, "unknown flag: --server"},
 		{[]string{"remove", "work", "--server", "home"}, "unknown flag: --server"},
+		// A spelling that names both providers is refused (PATCHES §136), but
+		// a keyless machine answers its remote verb or --server as a typo
+		// first, as it does for the spelling that names one.
+		{[]string{"codex", "remove", "claude", "work", "--server", "home"}, "unknown flag: --server"},
+		{[]string{"claude", "remove", "codex", "work", "--server=home"}, "unknown flag: --server"},
+		{[]string{"claude", "move", "codex"}, "unknown command: sr claude move"},
+		{[]string{"claude", "move", "codex", "work"}, "unknown command: sr claude move"},
+		{[]string{"claude", "push", "codex", "work"}, "unknown command: sr claude push"},
+		{[]string{"claude", "upload", "openai"}, "unknown command: sr claude upload"},
 		{[]string{"claude", "add", "st", "--push"}, `unknown option "--push"`},
 		{[]string{"claude", "add", "work", "--server", "home"}, `unknown option "--server"`},
 		{[]string{"add", "claude", "work", "--server=home"}, `unknown option "--server=home"`},
