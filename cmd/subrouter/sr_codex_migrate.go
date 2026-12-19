@@ -51,7 +51,11 @@ func codexAccountCommands() []codexAccountCommand {
 	}
 }
 
+// lookupCodexAccountCommand finds verb in codexAccountCommands without regard
+// to case, as the fold reads `sr codex LIST` (PATCHES §136). Every caller that
+// asks whether a word is one of these commands asks here.
 func lookupCodexAccountCommand(verb string) (codexAccountCommand, bool) {
+	verb = strings.ToLower(verb)
 	for _, command := range codexAccountCommands() {
 		if command.verb == verb {
 			return command, true
@@ -60,15 +64,24 @@ func lookupCodexAccountCommand(verb string) (codexAccountCommand, bool) {
 	return codexAccountCommand{}, false
 }
 
+// codexAccountVerb is the verb of `codex <verb> …`, as codexAccountCommands
+// spells it, when it is one of them, and "" otherwise.
+func codexAccountVerb(args []string) string {
+	if len(args) < 2 || args[0] != "codex" {
+		return ""
+	}
+	command, ok := lookupCodexAccountCommand(args[1])
+	if !ok {
+		return ""
+	}
+	return command.verb
+}
+
 // isCodexAccountCommand reports whether args are `codex <verb>` for a verb of
 // codexAccountCommands. The launcher would otherwise start Codex with the verb
 // as its prompt.
 func isCodexAccountCommand(args []string) bool {
-	if len(args) < 2 || args[0] != "codex" {
-		return false
-	}
-	_, ok := lookupCodexAccountCommand(args[1])
-	return ok
+	return codexAccountVerb(args) != ""
 }
 
 // codexAccountUsage names every command of codexAccountCommands, under the
@@ -84,11 +97,11 @@ func codexAccountUsage(program string) string {
 }
 
 func isCodexIsolationCheckCommand(args []string) bool {
-	return len(args) > 1 && args[0] == "codex" && args[1] == "isolation-check"
+	return codexAccountVerb(args) == "isolation-check"
 }
 
 func isCodexIsolatedEnrollmentCommand(args []string) bool {
-	return len(args) > 1 && args[0] == "codex" && args[1] == "enroll-isolated"
+	return codexAccountVerb(args) == "enroll-isolated"
 }
 
 type codexIsolationCheckResult struct {
