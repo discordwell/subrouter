@@ -265,36 +265,60 @@ var claudeHolderReadTimeout = 15 * time.Second
 // case, so a login sent under another case would land there and then fail
 // the check, with the chain in both places.
 func (r srRunner) claudeServersHolding(ctx context.Context, name string) (holders, unread []string, err error) {
+	held, unread, err := r.claudeServerAccounts(ctx, claudeHolderReadTimeout)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, server := range held {
+		if slices.Contains(server.names, name) {
+			holders = append(holders, server.server)
+		}
+	}
+	return holders, unread, nil
+}
+
+// serverClaudeNames is the IDs of one server's Claude accounts.
+type serverClaudeNames struct {
+	server string
+	names  []string
+}
+
+// claudeServerAccounts reads every configured server's Claude accounts, at
+// once, each within bound: held for the servers that answered, by server
+// name as servers.json loads, unread for those that did not. It is the one read
+// claudeServersHolding and the near-name check before an add share.
+func (r srRunner) claudeServerAccounts(ctx context.Context, bound time.Duration) (held []serverClaudeNames, unread []string, err error) {
 	servers, err := r.configuredRemoteServers()
 	if err != nil {
 		return nil, nil, err
 	}
 	answered := make([]bool, len(servers))
-	holds := make([]bool, len(servers))
+	names := make([][]string, len(servers))
 	var wg sync.WaitGroup
 	for i, server := range servers {
 		wg.Go(func() {
-			readCtx, cancel := context.WithTimeout(ctx, claudeHolderReadTimeout)
+			readCtx, cancel := context.WithTimeout(ctx, bound)
 			defer cancel()
 			// quiet: the reads share one output, and which of a server's
 			// paths answered does not matter here.
 			statuses, ok, _, err := r.fetchServerUsageStatusesAt(readCtx, server, usageStatusRoute, true)
 			answered[i] = ok && err == nil
-			holds[i] = slices.ContainsFunc(statuses, func(status remoteServerUsageStatus) bool {
-				return status.ID == name && status.Provider == accounts.ProviderClaude
-			})
+			for _, status := range statuses {
+				if status.Provider == accounts.ProviderClaude {
+					names[i] = append(names[i], status.ID)
+				}
+			}
 		})
 	}
 	wg.Wait()
 	for i, server := range servers {
-		switch {
-		case !answered[i]:
+		if !answered[i] {
 			unread = append(unread, server.Name)
-		case holds[i]:
-			holders = append(holders, server.Name)
+			continue
 		}
+		held = append(held, serverClaudeNames{server: server.Name, names: names[i]})
 	}
-	return holders, unread, nil
+	return held, unread, nil
 }
 
 // moveClaudeProfileTo MOVES a profile to a server the caller already resolved:

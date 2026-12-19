@@ -133,6 +133,9 @@ type claudeRunner struct {
 	// it to the one configured server that already holds a Claude account of
 	// that name and reports moved. nil without server support.
 	settleOAuthAdd func(ctx context.Context, name string) (moved bool, err error)
+	// serverClaudeNames reads every configured server's Claude account names
+	// before an add, for confirmNewProfileName. nil without server support.
+	serverClaudeNames func(ctx context.Context) []serverClaudeNames
 	// ephemeral is used by hosted account onboarding. OAuth runs in a
 	// temporary store, the credential is uploaded, and no local profile or
 	// trajectory directory survives the command.
@@ -258,6 +261,8 @@ func (r srRunner) newClaudeRunner(store claude.Store) claudeRunner {
 		renameProfile:    r.renameClaudeProfile,
 		removeFromServer: r.deleteRemoteAccount,
 		settleOAuthAdd:   r.settleClaudeOAuthAdd,
+
+		serverClaudeNames: r.claudeNamesOnServers,
 	}
 }
 
@@ -1566,6 +1571,9 @@ func (r claudeRunner) run(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
+		if options, err = r.confirmNewProfileName(ctx, options); err != nil {
+			return err
+		}
 		if options.oauth {
 			return r.addOAuth(ctx, options.name)
 		}
@@ -1581,6 +1589,9 @@ func (r claudeRunner) run(ctx context.Context, args []string) error {
 		if options.token != "" || options.tokenFromStdin || options.setupToken {
 			return fmt.Errorf("sr claude %s is the browser OAuth login and takes no setup token; "+
 				"a setup token is 'sr claude add <name>'", args[0])
+		}
+		if options, err = r.confirmNewProfileName(ctx, options); err != nil {
+			return err
 		}
 		return r.addOAuth(ctx, options.name)
 	case "list", "ls", "status":
@@ -1849,6 +1860,9 @@ type claudeAddOptions struct {
 	// setupToken records an explicit --setup-token, so `addr`/`login` can
 	// refuse it instead of silently running the OAuth login.
 	setupToken bool
+	// isNew (--new) says the name is a new account, so a name one character
+	// from an existing one is not asked about (confirmNewProfileName).
+	isNew bool
 }
 
 // parseClaudeAddArgs accepts `[name] [--token TOKEN|-] [--oauth|--setup-token]`
@@ -1864,6 +1878,8 @@ func parseClaudeAddArgs(args []string) (claudeAddOptions, error) {
 		case arg == "--setup-token":
 			options.oauth = false
 			options.setupToken = true
+		case arg == "--new":
+			options.isNew = true
 		case arg == "--push":
 			// Retired with the house grammar (2026-09). A keyless machine has no
 			// such option at all (PATCHES 17), so it is refused there as any

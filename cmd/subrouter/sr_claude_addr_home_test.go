@@ -165,9 +165,9 @@ func TestOAuthAddMovesPastAServerThatDoesNotAnswer(t *testing.T) {
 		b.onUsageStatus = func() { <-release }
 	})
 	plantDeadCopy(m.boxes["box2"], "work")
-	bound := claudeHolderReadTimeout
-	claudeHolderReadTimeout = time.Second
-	t.Cleanup(func() { claudeHolderReadTimeout = bound })
+	bound, nearBound := claudeHolderReadTimeout, claudeNearNameReadTimeout
+	claudeHolderReadTimeout, claudeNearNameReadTimeout = time.Second, time.Second
+	t.Cleanup(func() { claudeHolderReadTimeout, claudeNearNameReadTimeout = bound, nearBound })
 	started := time.Now()
 	out, err := m.run("sr", "claude", "addr", "work")
 	took := time.Since(started)
@@ -282,7 +282,7 @@ func TestSetupTokenAddIgnoresAServerHoldingItsName(t *testing.T) {
 	if held, ok := m.boxes["home"].holds("st"); !ok || held.AccessToken != testSetupToken {
 		t.Fatalf("the setup token was not copied to the selected server:\n%s", out)
 	}
-	m.requireBoxUntouched("box2", out)
+	m.requireBoxOnlyRead("box2", out)
 	if credential, ok := m.localCredential("st"); !ok || credential.AccessToken != testSetupToken {
 		t.Fatalf("the local profile does not hold the setup token: %+v", credential)
 	}

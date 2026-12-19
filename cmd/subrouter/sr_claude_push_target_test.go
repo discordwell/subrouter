@@ -48,6 +48,18 @@ func (m *grammarMachine) requireBoxUntouched(name, out string) {
 	}
 }
 
+// requireBoxOnlyRead is requireBoxUntouched for an add, which reads each
+// server's Claude account names before it creates a profile (PATCHES §136):
+// the box was asked that and nothing else.
+func (m *grammarMachine) requireBoxOnlyRead(name, out string) {
+	m.t.Helper()
+	for _, request := range m.boxes[name].seen() {
+		if request != "GET /_subrouter/usage-status" {
+			m.t.Fatalf("server %s was sent more than the read of its account names: %v\n%s", name, m.boxes[name].seen(), out)
+		}
+	}
+}
+
 // The owner's command: two servers, no default, the second one named. Only it
 // receives the profile, a setup token as a copy and a refresh token as a move.
 func TestPushToANamedServerWithNoDefault(t *testing.T) {
@@ -189,7 +201,7 @@ func TestSetupTokenAddDoesNotTakeTheOnlyServer(t *testing.T) {
 		t.Fatalf("add: %v\n%s", err, out)
 	}
 	m.requireLocalProfile("st")
-	m.requireBoxUntouched("home", out)
+	m.requireBoxOnlyRead("home", out)
 	if strings.Contains(strings.ToLower(out), "upload") {
 		t.Fatalf("the add attempted an upload:\n%s", out)
 	}
