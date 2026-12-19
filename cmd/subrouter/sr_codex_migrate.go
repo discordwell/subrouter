@@ -737,7 +737,8 @@ func (r srRunner) migrateCodexIsolation(ctx context.Context, args []string) erro
 		if !accounts.CanReplaceCodexOAuthIdentity(target.Auth, auth) {
 			fmt.Fprintln(r.out, "No stored credential was changed for this login.")
 			reportCodexIsolationRemaining(r.out, r.store)
-			return fmt.Errorf("logged in as %s, expected %s", email, target.name)
+			loggedIn, expected := codexWrongLoginNames(email, auth, target)
+			return fmt.Errorf("logged in as %s, expected %s", loggedIn, expected)
 		}
 		if isolatedCodexAuthSharesActive(auth) {
 			fmt.Fprintln(r.out, "No stored credential was changed for this login.")
@@ -776,6 +777,24 @@ func (r srRunner) migrateCodexIsolation(ctx context.Context, args []string) erro
 	fmt.Fprintf(r.out, "\nMigrated %d Codex OAuth account(s).\n", len(targets))
 	r.printCodexAddsDone()
 	return nil
+}
+
+// codexWrongLoginNames names a login that is not the account asked for, and
+// that account. A login of the right email in another workspace names both
+// workspaces (accounts.StoredCodexAccount.InWorkspace), the whole IDs when
+// their first eight characters match; the email alone would say the login
+// was the account it was asked for (PATCHES §136).
+func codexWrongLoginNames(email string, auth accounts.CodexAuthFile, target codexNotServing) (string, string) {
+	if !strings.EqualFold(strings.TrimSpace(email), codexRecordLabel(target.StoredCodexAccount)) {
+		return email, target.name
+	}
+	login := accounts.StoredCodexAccount{Email: email, Auth: auth}
+	full := strings.EqualFold(login.InWorkspace(false), target.InWorkspace(false))
+	loggedIn, expected := login.InWorkspace(full), target.InWorkspace(full)
+	if loggedIn == "" || expected == "" {
+		return email, target.name
+	}
+	return loggedIn, expected
 }
 
 type codexEnrollmentInventory struct {

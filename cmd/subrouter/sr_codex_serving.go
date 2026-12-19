@@ -138,11 +138,35 @@ func codexRecordLabel(account accounts.StoredCodexAccount) string {
 }
 
 // codexRecordNames is, by stored key, the name a view that lists stored
-// Codex records prints for each of records: its label (codexRecordLabel).
+// Codex records prints for each of records: its label (codexRecordLabel)
+// and, only when another Codex OAuth record of records has that label too,
+// the workspace that tells them apart (PATCHES §136): "alice@example.com
+// (workspace 1a2b3c4d)", the whole workspace ID when two of them begin
+// alike (accounts.StoredCodexAccount.InWorkspace). A record with no
+// workspace ID keeps its label.
 func codexRecordNames(records []accounts.StoredCodexAccount) map[string]string {
 	names := make(map[string]string, len(records))
+	sharing := map[string][]accounts.StoredCodexAccount{}
 	for _, record := range records {
 		names[record.Email] = codexRecordLabel(record)
+		if record.ProviderOrDefault() == accounts.ProviderCodex && !record.IsAPIKey() && record.Auth.Tokens != nil {
+			label := strings.ToLower(names[record.Email])
+			sharing[label] = append(sharing[label], record)
+		}
+	}
+	for _, same := range sharing {
+		if len(same) < 2 {
+			continue
+		}
+		short := map[string]int{}
+		for _, record := range same {
+			short[strings.ToLower(record.InWorkspace(false))]++
+		}
+		for _, record := range same {
+			if name := record.InWorkspace(short[strings.ToLower(record.InWorkspace(false))] > 1); name != "" {
+				names[record.Email] = name
+			}
+		}
 	}
 	return names
 }

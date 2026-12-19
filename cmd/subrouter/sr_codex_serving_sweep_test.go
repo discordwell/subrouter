@@ -201,3 +201,117 @@ func TestNotServingLineNamesTheAccountAsItsRowDoes(t *testing.T) {
 		t.Errorf("isolation-check names an account other than as sr status does:\n%s", out.String())
 	}
 }
+
+// Two records that share a label, one email's two workspaces, are told apart
+// wherever a command lists them or asks for a sign-in, by the workspace in
+// parentheses after the label; an account whose label no other record has
+// prints as before (PATCHES §136). No record stores a workspace's name, so
+// it is the workspace ID's first eight characters. The legacy keys
+// email#workspace are the kind migrate-isolation is for. Before, both read
+// "alice@example.com", and a login of the wrong one said "logged in as
+// alice@example.com, expected alice@example.com".
+func TestRecordsThatShareALabelAreToldApartByWorkspace(t *testing.T) {
+	m := newCodexServingMachine(t)
+	for _, key := range []string{"alice@example.com", "bob@example.com", "carol@example.com"} {
+		if _, _, err := m.store.RemoveStored(key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := accounts.WriteActiveCodexAuth(testCodexAuth("dave@example.com", "acct-dave")); err != nil {
+		t.Fatal(err)
+	}
+	first, second := "1111aaaa-0000-4000-8000-000000000001", "2222bbbb-0000-4000-8000-000000000002"
+	for _, workspace := range []string{first, second} {
+		if err := m.store.SaveStored(accounts.StoredCodexAccount{
+			Email: "alice@example.com#" + workspace, AddedAt: time.Now().UTC().Format(time.RFC3339),
+			Auth: testCodexAuth("alice@example.com", workspace),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m.save(t, "erin@example.com", "acct-erin", "")
+	aliceFirst, aliceSecond := "alice@example.com (workspace 1111aaaa)", "alice@example.com (workspace 2222bbbb)"
+
+	status := m.run(t, "sr", "status")
+	for _, want := range []string{
+		"  " + aliceFirst + " does not serve the pool: it was stored before isolated logins. Give the pool its own login: sr codex add alice@example.com\n",
+		"  " + aliceSecond + " does not serve the pool: it was stored before isolated logins. Give the pool its own login: sr codex add alice@example.com\n",
+		"  erin@example.com does not serve the pool: it was stored before isolated logins.",
+	} {
+		if !strings.Contains(status, want) {
+			t.Errorf("sr status is missing %q:\n%s", want, status)
+		}
+	}
+	if strings.Contains(status, "erin@example.com (workspace") {
+		t.Errorf("a label no other record has got a workspace:\n%s", status)
+	}
+
+	var out bytes.Buffer
+	runner := srRunner{program: "sr", store: m.store, in: strings.NewReader(""), out: &out, errOut: &out}
+	if err := runner.codexAccount(context.Background(), []string{"isolation-check"}); !errors.Is(err, errCodexIsolationCheckFailed) {
+		t.Fatalf("isolation-check: %v\n%s", err, out.String())
+	}
+	if !strings.Contains(out.String(), "  "+aliceFirst+" does not serve") || !strings.Contains(out.String(), "  "+aliceSecond+" does not serve") {
+		t.Errorf("isolation-check does not tell the two apart:\n%s", out.String())
+	}
+
+	// A login of the second workspace where the first is asked for.
+	out.Reset()
+	fake := &recordingSRCommandRunner{loginAuth: freshLogin("alice@example.com", second)}
+	runner = srRunner{program: "sr", store: m.store, in: strings.NewReader(""), out: &out, errOut: &out, cmd: fake}
+	err := runner.codexAccount(context.Background(), []string{"migrate-isolation"})
+	text := out.String()
+	for _, want := range []string{
+		"Found 3 Codex OAuth account(s) that need isolated re-login:\n" +
+			"  " + aliceFirst + ": it was stored before isolated logins\n" +
+			"  " + aliceSecond + ": it was stored before isolated logins\n" +
+			"  erin@example.com: it was stored before isolated logins\n",
+		"\nSign in as " + aliceFirst + " (1/3).\n",
+		"Not migrated yet:\n  " + aliceFirst + ": it was stored before isolated logins\n  " + aliceSecond + ": it was stored before isolated logins\n",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("migrate-isolation output is missing %q:\n%s", want, text)
+		}
+	}
+	if err == nil || err.Error() != "logged in as "+aliceSecond+", expected "+aliceFirst {
+		t.Errorf("wrong workspace: err = %v, want both workspaces named", err)
+	}
+}
+
+// enroll-isolated asks for each sign-in by a name that tells one email's
+// two workspaces apart.
+func TestEnrollIsolatedToldApartTwoWorkspacesOfOneEmail(t *testing.T) {
+	root := t.TempDir()
+	home := root + "/home"
+	t.Setenv("HOME", home)
+	t.Setenv("CODEX_HOME", home+"/.codex")
+	t.Setenv("SUBROUTER_STATE_DIR", root+"/candidate")
+	if err := accounts.WriteActiveCodexAuth(testCodexAuth("dave@example.com", "acct-dave")); err != nil {
+		t.Fatal(err)
+	}
+	retiringRoot := root + "/retiring"
+	retiring := rawCodexStoreForStateRoot(retiringRoot)
+	first := saveOwnerKeyedCodexRecord(t, retiring, "alice@example.com", "1111aaaa-ws", "")
+	second := saveOwnerKeyedCodexRecord(t, retiring, "alice@example.com", "2222bbbb-ws", "")
+	ordered := inStoreOrder(first, second)
+	names := map[string]string{first.Email: "alice@example.com (workspace 1111aaaa)", second.Email: "alice@example.com (workspace 2222bbbb)"}
+	fake := &recordingSRCommandRunner{loginAuths: []accounts.CodexAuthFile{
+		freshLogin("alice@example.com", accounts.ExtractChatGPTAccountID(ordered[0].Auth)),
+		freshLogin("alice@example.com", accounts.ExtractChatGPTAccountID(ordered[1].Auth)),
+	}}
+	var out bytes.Buffer
+	runner := srRunner{program: "sr", store: accounts.DefaultCodexStore(), in: strings.NewReader(""), out: &out, errOut: &out, cmd: fake}
+	if err := runner.codexAccount(context.Background(), []string{"enroll-isolated", "--retiring-state-dir", retiringRoot}); err != nil {
+		t.Fatalf("enroll-isolated: %v\n%s", err, out.String())
+	}
+	for _, want := range []string{
+		"\nSign in as " + names[ordered[0].Email] + " (1/2).\n",
+		"Enrolled " + names[ordered[0].Email] + " (1 remaining).\n",
+		"\nSign in as " + names[ordered[1].Email] + " (2/2).\n",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("enroll-isolated output is missing %q:\n%s", want, out.String())
+		}
+	}
+	assertNamesNoKeyOrToken(t, out.String(), first, second)
+}
