@@ -376,6 +376,16 @@ func TestTeamAndHostedCodexAddHonourThePin(t *testing.T) {
 			if uploads() != 1 {
 				t.Fatalf("%s %v: %d uploads, want 1", source, args, uploads())
 			}
+			// The add says which pool it went to, as every Codex add does.
+			pool := "the shared team"
+			if source == broker.CredentialSourceHosted {
+				pool = "hosted cmux"
+			}
+			want := "\nAdded Codex account hosted@example.com to " + pool + ".\n" +
+				"Your own Codex login (~/.codex) was not touched.\nSee it with: sr status\n"
+			if out := runner.out.(*bytes.Buffer).String(); !strings.HasSuffix(out, want) {
+				t.Fatalf("%s %v: the add does not end with what it did:\n%s\nwant it to end with:\n%s", source, args, out, want)
+			}
 		}
 
 		runner, fake, uploads := newMachine(t, "sr")
@@ -473,6 +483,12 @@ func TestCloudCodexRepairUsesFreshIsolatedLogin(t *testing.T) {
 	}
 	if repaired["accountId"] != "shared-codex" || repaired["label"] != "Production Codex" {
 		t.Fatalf("repair = %#v", repaired)
+	}
+	// A repair is a re-login of an account the shared pool holds, and says
+	// so as every Codex add does (PATCHES §136).
+	if want := "\nSigned in again as hosted@example.com: the shared team has the new login.\n" +
+		"Your own Codex login (~/.codex) was not touched.\nSee it with: sr status\n"; !strings.HasSuffix(output.String(), want) {
+		t.Fatalf("the repair does not end with what it did:\n%s\nwant it to end with:\n%s", output.String(), want)
 	}
 	body, err := os.ReadFile(filepath.Join(localCodexHome, "auth.json"))
 	if err != nil {
