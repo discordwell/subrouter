@@ -157,10 +157,12 @@ func removeTarget(program string, args []string) (string, error) {
 // storedRemovalMiss is local `sr remove`'s answer when selector names no one
 // record (PATCHES §136): a name two records share says so and points at the
 // IDs; a fragment of a login email or label gets the accounts it is part of,
-// as reset answers a near miss (PATCHES §46.7), and nothing is removed.
+// as reset answers a near miss (PATCHES §46.7), and nothing is removed. Both
+// name accounts by their labels, never their stored keys (PATCHES §87).
 func (r srRunner) storedRemovalMiss(selector string, findErr error) error {
 	if errors.Is(findErr, accounts.ErrAmbiguousStoredName) {
-		return fmt.Errorf("%w; name one by the ID `%s list --ids` prints; nothing was removed", findErr, r.programOrSubrouter())
+		return fmt.Errorf("more than one account is named %q; name one by the ID `%s list --ids` prints; nothing was removed",
+			selector, r.programOrSubrouter())
 	}
 	if findErr != nil {
 		return findErr
@@ -193,19 +195,16 @@ func (r srRunner) storedRemovalMiss(selector string, findErr error) error {
 	return fmt.Errorf("no account is named %q; did you mean %s? nothing was removed", selector, strings.Join(near, " or "))
 }
 
-// storedRemovalName is the name to suggest for account: the shortest one that
-// `sr remove` resolves to it alone. That is an API key's label, else its login
-// email (PATCHES §87), else, when two workspaces share that email, its stored
-// key, which is what `sr list --ids` prints.
+// storedRemovalName is the name to suggest for account: an API key's label
+// when `sr remove` resolves it to that key alone, else its login email
+// (PATCHES §87). An email two workspaces share is suggested once; removing it
+// then answers with the pointer to the IDs.
 func (r srRunner) storedRemovalName(account accounts.StoredCodexAccount) string {
-	candidates := []string{account.LoginEmail()}
 	if account.IsAPIKey() {
-		candidates = []string{account.APIKeyLabel(), account.LoginEmail()}
-	}
-	for _, name := range candidates {
-		if found, ok, err := r.store.FindStoredByName(name); err == nil && ok && found.Email == account.Email {
-			return name
+		label := account.APIKeyLabel()
+		if found, ok, err := r.store.FindStoredByName(label); err == nil && ok && found.Email == account.Email {
+			return label
 		}
 	}
-	return account.Email
+	return account.LoginEmail()
 }

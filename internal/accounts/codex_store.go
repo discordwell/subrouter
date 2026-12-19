@@ -631,7 +631,7 @@ var ErrAmbiguousStoredName = errors.New("more than one account has that name")
 // land on a record whose email merely contains the name, as FindStored's
 // substring fallback can. A stored key is unique, so it always selects one
 // record; a login email or display name that two records share is
-// ErrAmbiguousStoredName, naming their stored keys.
+// ErrAmbiguousStoredName.
 func (s CodexStore) FindStoredByName(name string) (StoredCodexAccount, bool, error) {
 	needle := strings.TrimSpace(name)
 	if needle == "" {
@@ -668,11 +668,7 @@ func (s CodexStore) FindStoredByName(name string) (StoredCodexAccount, bool, err
 	case 1:
 		return matches[0], true, nil
 	}
-	keys := make([]string, 0, len(matches))
-	for _, match := range matches {
-		keys = append(keys, match.Email)
-	}
-	return StoredCodexAccount{}, false, fmt.Errorf("%w: %q names %s", ErrAmbiguousStoredName, name, strings.Join(keys, ", "))
+	return StoredCodexAccount{}, false, fmt.Errorf("%w: %q", ErrAmbiguousStoredName, name)
 }
 
 func (s CodexStore) findStoredExact(identifier string) (StoredCodexAccount, bool, error) {
