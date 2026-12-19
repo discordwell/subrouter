@@ -6494,3 +6494,186 @@ Both renderers changed together, `internal/burnpace` and `ops/bin/sr-plot`. The 
 - Code: `internal/burnpace` (`week.go`, `snapshot.go`, `model.go`, `render.go`), `cmd/subrouter/sr_plot.go` (`plotRows`), `ops/bin/sr-plot` (`weekly`, `metered_by_longer_period`, `left_notes`)
 - Tests: `TestACodexWeekIsCountedInEitherSlot`, `TestAPlanMeteredByALongerPeriodIsNotOnThePage`, `TestAPlanWithNoWeeklyWindowIsNotAWarning`, `TestPlotTakesNoModelPoolsWeekAsTheAccounts` (fails when `plotRows` drops `Feature`), `TestWeekRulesAreTheOnlyWeek`, `TestSRPlotTextMatchesGolden`, `sr-plot --selftest` ("a codex week counts in either slot, and a plan without one is no warning")
 - Related: §32.1 (what `sr plot` reads), §87.1 (the two renderers in parity), §92 (the burn history's week)
+
+## 136. Every Codex account command can be spelled `sr codex <verb>`, and each one says what it did to the pool
+
+What was wrong. On 2026-12-19 adding one Codex account took the owner four tries:
+
+```
+sr codex addr <email>          the real Codex CLI: error: unexpected argument '<email>' found
+sr addr codex <email>          usage: sr addr claude [<name>] -- addr is the Claude browser OAuth login ...
+sr codex add <email>           `sr add codex <email>` is retired; use `sr add codex --email <email>`
+sr add codex --email <email>   worked, and printed "Updated account: <email>" and "Local Codex auth was left unchanged."
+```
+
+Three causes lay behind it. A provider word moved in three places, each with its own rules, so one spelling meant one thing to `sr`, another to `cx` and a third to the login-session gate. Every word under `sr codex` except five isolation verbs went to the real Codex CLI as its prompt, `sr codex list` included. And the commands did not say what they did. An add named neither the pool nor the plan. A switch that took an account out of serving printed only `Switched to <account>`. `sr status` counted the records the daemon refuses and named none of them. Six readers mapped the code, and six skeptics checked the map, before any of this was built. Each real bug found on the way has a regression test that failed on the code before it.
+
+The rule: a word that reads as an account command is never handed to the real Codex CLI as a prompt, and every Codex account command can be spelled `sr codex <verb>`.
+
+§136.1 One fold. `foldAccountGrammar` in `cmd/subrouter/sr_grammar.go` is now the only place a provider word moves. `runForProgram`, `srRunner.run` (the path `cx` takes) and `runnerVerbAllowedInEndedSession` all call it. It reads the first two words in lower case and repeats until nothing moves, so a second call changes nothing:
+
+| Typed | Becomes |
+|---|---|
+| `codex add …`, `codex addr …`, `addr codex\|openai\|chatgpt …` | `add codex …` |
+| `claude add …` | `add claude …` |
+| `addr claude\|anthropic …` | `claude addr …` |
+| `reset <provider> …` | `<provider> reset …` |
+| `codex <V> …`, for V in `list ls remove rm switch use pick import trace usage status` | `<V> …` |
+| `<V> codex\|openai\|chatgpt …`, for V in the same set | `<V> …` |
+| `<V> claude\|anthropic …`, for V in `list ls remove rm switch use pick status` | `claude <V> …` |
+
+Every Codex add is the same browser OAuth login with a refresh token, so `addr` on Codex is `add`. The fork's `normalizeAddRefreshArgs` and `normalizeProviderResetArgs` are deleted, and their cases are in `TestFoldAccountGrammar`. Upstream's `normalizeProviderAddArgs` stays, no longer called, so upstream edits to it still merge.
+
+The isolation verbs and `reset` keep one table, `codexAccountCommands()`. `isCodexAccountCommand`, `codexAccount` and `codexAccountUsage(program)` all read it, and the usage names the program typed. After the fold, `sr codex rename`, `move`, `push`, `upload` and `env` are account words that mean nothing to Codex. Each answers one line and starts nothing:
+
+```
+`sr codex move` is not a Codex account command (those are: add, list, remove, switch, pick, import, reset, trace, usage, status). To send "move" to Codex as a prompt: sr codex -- move
+```
+
+Every word the real Codex CLI knows (`isKnownCodexCommand`) stays the CLI's. `sr codex login` and `sr codex logout` still run it against your own `~/.codex` (§22, §23). `cx codex <word>` now reaches the same launcher as `sr codex <word>`.
+
+Bugs fixed:
+- `sr remove claude work` read `claude` as a Codex account selector, matched it as a substring of a Codex login, and could remove that record. It now removes the Claude profile `work`.
+- `sr reset codex <x>` was refused in an ended login session (§47), while `sr codex reset <x>` ran there.
+- `cx codex login` and `cx codex logout` answered `unknown Codex account command`.
+
+§136.2 One add, pinned by a positional email. `parseCodexAddArgs` is the one parser for every Codex add: this machine's pool, a selected server, team storage (`cloudAccountAdd`) and hosted storage (`hostedAccountAdd`). It takes `[<email>] [--device-auth]`. `--email <email>` and `--email=<email>` are the same pin. Two different emails are refused before the browser opens, and the error names both. Every usage error reads `usage: <program> codex add [<email>] [--device-auth]`, with the program typed. The owner, 2026-12-19, as the dated comment at the parser records it: "a positional email is the pin. The owner typed "sr codex add <email>" and was told the spelling was retired; every sr claude verb takes its account positionally, and this one now does too. --email stays."
+
+- The pin is exact. `codexLoginMatchesExpected` used `FindStored`, whose substring fallback let a stored `data@example.com` satisfy a pin of `a@example.com` when the browser signed in as that account. It now accepts a login whose email or OAuth identifier is the pin (`codexLoginIsPinned`), or the owner of a record stored here whose key or login email is exactly the pin. The last case keeps the path for an account whose email changed.
+- Team and hosted storage honour the pin by the login's email or OAuth identifier, and refuse a mismatch before the upload: `logged in as X, expected Y; no account was uploaded`. They used to refuse `--email` with a usage line that named another command.
+- `serverLoginOne` (`sr_server.go`) calls `isolatedCodexLogin` and `codexLoginMatchesExpected` instead of its own drifted copies. Its preflight and the §51.5 public-only setup still run before the login. A server login now needs a complete OAuth login (access, refresh and ID token). The copy accepted an ID token alone and uploaded what the server cannot serve. It prints `Opening isolated Codex OAuth login for server <name>...`. The login still runs the literal `codex`, not `SUBROUTER_CODEX_BIN` (KNOWN-ISSUES).
+- The retired pointers name the positional form. `sr add box2 codex a@example.com` points at `SUBROUTER_CODEX_SERVER=box2 sr codex add a@example.com`. The bare `sr addr` usage says `(a Codex account is 'sr codex add <email>')`. The keyed `sr import` with a server selected says `use sr codex add <email> or sr server sync <server>`. A pointer for a spelling with no email keeps `sr codex add` with no placeholder, because the email is optional.
+
+§136.3 An add says what happened. `cmd/subrouter/sr_codex_add_report.go` words every Codex add: this machine's pool, a server, team and hosted storage, and each account `migrate-isolation` signs in again. It replaced five copies of `Local Codex auth was left unchanged.`, which named neither the pool nor the plan. A local add prints:
+
+```
+Added Codex account alice@example.com (Plus ($20)) to this machine's pool.
+Your own Codex login (~/.codex) was not touched.
+See it with: sr status
+```
+
+- The account is named by its login email (§87). The plan is the status table's label for the login's `chatgpt_plan_type` claim (`planLabel`, which `usagePlanLabel` now calls). It is left out when the login carries no plan or reads `unknown`.
+- Signing in again as an account this machine's pool already stores prints `Signed in again as <email> (<plan>): this machine's pool has the new login.` When the record it replaced was one the daemon refuses (`codexIsolationTargets`, read before the save), the next line is `It was not serving the pool before, and now it is.`
+- When a `sr daemon bind-state` binding points this machine's daemon at another account store, that line is instead `This machine's daemon serves another account store (<dir>, bound with sr daemon bind-state), so it does not serve this account.`
+- A server add's first line takes the place of the upload's `✓ Uploaded <email> to server <name>.`, check mark kept: `✓ Added Codex account <email> (<plan>) to server <name>.` The refresh-token line stays. The `Stored as` line is dropped, because the first line carries the plan.
+- Team and hosted adds end `to the shared team.` and `to hosted cmux.` Hosted used to say "the shared team" too. `sr account repair` of a shared Codex account prints `Signed in again as <email>: the shared team has the new login.`
+- `migrate-isolation` prints the re-login lines for each account in place of `Migrated <stored key> (N remaining).`, then `Migrated N Codex OAuth account(s).`. `sr server sync` prints its `Synced N` line. Each then prints the two closing lines once.
+- `See it with:` names the program typed.
+
+A server, team or hosted pool does not say whether it already held the account, so those paths say `Added`. §136.9 changes that for a server.
+
+§136.4 A switch and an import say what they cost. Under the isolated-Codex model (§23), `sr switch`, `sr use`, `sr g`, `sr pick` and the picker's digit export a pool account to `~/.codex`, OpenCode and pi, and that takes the record out of serving. The switch's pre-sync (`SyncActiveToStoreBeforeSave`) can also copy `~/.codex`'s own login over a second pool record, which takes that one out too. Both happened silently. What a switch does is unchanged. `SwitchActiveStored` now reports whether it demoted the record, `SyncActiveToStoreBeforeSave` reports the record it re-stamped, and the CLI prints one line for each record that served before the switch, after the `Synced` lines and before the restart advice:
+
+```
+alice@example.com is now your own Codex login (~/.codex), so the pool no longer serves it. To give the pool its own login for it: sr codex add alice@example.com
+bob@example.com now holds your own Codex login, copied from ~/.codex, so the pool no longer serves it. To give the pool its own login for it: sr codex add bob@example.com
+```
+
+Whether a record served before comes from `codexServingNow`, taken before the switch. A record that did not serve gets no line. `sr import` prints the first sentence for a serving record it overwrote, and otherwise `<email> is your own Codex login (~/.codex), so the pool does not serve it. To give the pool its own login for it: sr codex add <email>`.
+
+Also in this part:
+- `sr switch <selector>` exported another provider's API key, for example an OpenRouter key, into `~/.codex`, OpenCode and pi as `OPENAI_API_KEY`. It now refuses before it writes anything, in the picker's words: `cannot switch to openrouter:work with sr; openrouter credentials are selected by provider routing`. `codexSwitchRefusesProvider` serves the switch and `ensureUsageRowSwitchable` both.
+- `sr logout <anything>` ignored its arguments, revoked the cmux.com session and rewrote `cloud.json`. It now refuses arguments as `sr login` does (§19), through the fork's wrapper `srRunner.logout`, and never reaches upstream's `cloudLogout`. A Codex word gets `` `sr logout` revokes this machine's cmux.com session and takes no account; `sr codex logout` signs your own Codex CLI out (~/.codex) ``. A Claude word gets `…; sr has no Claude logout`. Anything else gets `unexpected arguments: …`.
+- The usage and error lines of the Codex account verbs name the program typed instead of a hard-coded `subrouter`: `remove`, `trace`, `remove-admin-key`, `attach-project`, `reset --help`, the add-key hints, and `No accounts configured. Run '<program> add' to add one.`
+
+§136.5 One serving predicate, shown wherever a Codex record is. `accounts.ReadCodexServingCheck()` in `internal/accounts/codex_serving.go` reads `~/.codex/auth.json` once, and its `Refusal(account)` answers whether the daemon would serve a stored record and, if not, why:
+
+| Refusal | Record | Line under the table |
+|---|---|---|
+| `personal-login` | `interactive-import`: your own login, from a switch or an import | `it is your own Codex login (~/.codex)`, or `it came from your own Codex login (~/.codex)` once `~/.codex` holds another |
+| `legacy` | no `oauthCredentialOrigin`, stored before isolated logins | `it was stored before isolated logins` |
+| `shares-personal-login` | a trusted origin whose refresh-token chain is the one in `~/.codex` | `it holds the same login as your own Codex login (~/.codex)` |
+
+The daemon's gate (`validateServingCredentialIsolation`) and `sr`'s `codexIsolationTargets*` are both written in terms of it, so they cannot disagree. The gate's behaviour is unchanged: a 60-case table over every origin, `~/.codex` state and store flag was written against the old gate and passes on the new one. The predicate never refuses an API-key record, because the daemon never refreshes one.
+
+- `sr status`, `sr <email>` and bare `sr`: a local Codex row the daemon refuses prints `not serving` in its `Status` cell (§113, one short cell, no new column).
+- Under the local table of `sr status`, and under `sr <email>`, upstream's count banner is replaced by one line per refused account, by its label. Two or more add a last line:
+
+  ```
+  alice@example.com does not serve the pool: it is your own Codex login (~/.codex). Give the pool its own login: sr codex add alice@example.com
+  bob@example.com does not serve the pool: it was stored before isolated logins. Give the pool its own login: sr codex add bob@example.com
+  All at once: sr codex migrate-isolation
+  ```
+
+  The lines come from the same rows, so a shell whose login session ended (§47), where the rows come from the daemon, prints them too.
+- `sr status --json`: each local Codex account gains `serving` (a bool) and `not_serving_reason` (`personal-login`, `legacy` or `shares-personal-login`, left out while it serves). A refused account is not counted in `summary.usable`. No new `state` word, and `schema_version` stays 1. A server's rows carry neither field, because their store is not on this machine.
+- `sr list` adds ` (not serving)` after the plan.
+- A Codex row's error footnote said `re-add with: sr add`, a bare add that names no account. A local OAuth row now says `re-add with: sr codex add <login email>`. A server's row says `re-add on that server with: …`, only on a machine with `remote.key` (§17). An API-key row says `sr add-key`, with `--provider <p>` for a keyed provider.
+- Upstream's `printCodexIsolationStatus` is kept, no longer called, so upstream edits still merge.
+
+§136.6 The isolation commands name accounts. Every isolation command names a record by its label, with its reason, instead of a count or the stored key `codex-owner-<hash>`, which no login page shows (§87).
+
+- `sr doctor` gives one FAIL row per refused account, the line `sr status` prints, and an `All at once` row for two or more. Upstream printed `N account(s) need isolated re-login`.
+- A failing `sr codex isolation-check` prints `Codex credential isolation preflight failed:` and those lines. `--json` adds `accounts_to_migrate`, a list of `{"id", "label", "reason"}`, with the stored key, the login email and the `not_serving_reason` word. It is left out when the list is empty, and an account `--allow-shared-active` lets through is not in it. `accounts_requiring_migration`, `remediation` and `schema_version` 1 are unchanged, so the deploy scripts parse the count as before.
+- `sr codex migrate-isolation` lists each account with its reason under `Found N Codex OAuth account(s) that need isolated re-login:` and asks `Sign in as <label> (i/N).`. Its errors name the label. When it stops it prints `Not migrated yet:` with each account and reason.
+- `sr codex enroll-isolated` names the label in `Sign in as`, `Enrolled` and its errors.
+- `--only` on `attest-legacy` and `enroll-isolated` takes the stored key, or else the login email or display name, as a whole name in any case. A fragment selects nothing. A name two records share is refused, and the error names their stored keys.
+- `attest-legacy --dry-run` lists `<label>: <reason>`, and its result lines name the label.
+
+Bug fixed: `AttestStoredLegacyOAuth` answered "already isolated" for every trusted record, even one whose refresh token `~/.codex` holds, so `sr codex attest-legacy` printed `skipped <key>: already isolated` and exited 0 for a record the daemon refuses. It now asks the predicate first. Such a record is `ErrCodexCredentialSharesActiveAuth` and is never rotated, and the CLI prints `skipped  <label>: it holds the same login as your own Codex login (~/.codex). Give the pool its own login: sr codex add <email>`. An unreadable `~/.codex` counts as sharing no chain, as it does at the gate.
+
+§136.7 Removal knows its provider and takes a whole name.
+
+- `DELETE /_subrouter/accounts` takes an optional `provider=codex|claude`. With it, `confirm` must be `<provider>:<account>`. `claude` touches only the Claude profiles. `codex` touches only a Codex account (an OAuth login or an OpenAI API key) whose whole name finds it (`accounts.FindStoredByName`: the stored key, an API key's label, the login email or the display name, in any case), and removes exactly that key (`RemoveStoredKey`). A name two records share gets 409 without naming them, because the import token may delete but must not list. The reply adds `codex_label`, the removed record's display name, and `removed_from` is as before.
+- Without `provider`, the route is unchanged: `confirm` repeats the bare account, both stores are tried, and the Codex match is the loose one, so an older client still works. Every build before §136 checks `confirm` against the bare account before it touches a store, so it refuses a scoped request instead of acting on it. Update a server before the clients that remove from it.
+- `sr claude remove <name> --server <server>` sends `provider=claude` and prints `Removed Claude account <name> from server <server>.` Against an older build, the first build of this part sent the old request again and said afterwards when that server had also removed a Codex account. §136.9 makes it refuse first.
+- With a server selected (the selected server, or `SUBROUTER_CODEX_SERVER`), `sr remove <account>`, and so `sr codex remove <account>`, removes that Codex account from that server with one scoped DELETE and prints `Removed Codex account <label> from server <server>.` It sends no list, which the import token cannot read. Against an older build it removes nothing, exits non-zero, and says `server <server> runs an older build, which removes a Codex account by any part of its email and a Claude account of the same name; nothing was removed. The server needs this build`.
+- Local `sr remove <account>` removes only a whole-name match. A fragment answers `no account is named "<x>"; did you mean <label>? nothing was removed`. A login email that two workspaces share answers `more than one account is named "<email>"; name one by the ID `sr list --ids` prints; nothing was removed`. Neither names a stored key.
+- Every `remove` refuses an extra word, a blank name or a name that starts with `-` as a usage error, before it reads a store or sends a request.
+- The retired `sr remove <server> <name>` and `sr remove <name> --server <server>` pointers name both forms: `sr claude remove <name> --server <server>` for a Claude account, or `SUBROUTER_CODEX_SERVER=<server> sr remove <name>` for a Codex account.
+
+Bugs fixed: `sr claude remove work --server box` could delete a Codex account on `box` whose email contains `work`. No command removed a Codex account from a server. Local `sr remove <fragment>` removed whichever single record contained the fragment.
+
+§136.8 A refused record is scored out at once. `scoreAccounts` zeroed a Codex account on a refresh error only when `authLikeUsageError` matched its text. The isolation gate's refusal (`CodexUnisolatedCredentialError`) and the host claim's (`CodexForeignHostClaimError`) match none of its markers, so a refused record kept serve's optimistic start score (headroom 1) through its first usage sweep, and new sessions could be placed on it until the second. The sweep now also zeroes on `isTerminalCredentialError(err)`. The `ErrCredentialUnchecked` guard still covers both conditions, so a credential read that reached no verdict keeps its seed whatever its text says. Nothing else in scoring changed.
+
+§136.9 The sweep. The checks of §136.1 to §136.8 passed every part and left smaller findings. The coordinating session ruled on each, and three lanes built the rulings beside this record:
+
+- A command that names both providers (`sr codex remove claude work`, `sr claude remove codex x`) is refused with one usage line that says to name one. The later word no longer wins.
+- An account word under `sr codex` is matched in any case (`sr codex Reset <email>`, `sr codex MIGRATE-ISOLATION`), and the launcher guard reads the first word after the flags the launcher itself skips. The names in its refusal come from the fold's verb set and the account-command table.
+- `sr codex <email>`, with that one word only, is `sr <email>`, the account's detail view, not a Codex prompt.
+- A retired pointer keeps the email typed, positionally or with `--email`. With a server selected, `sr add <email>` names `sr codex add <email>`, and a word of another provider (`sr add qwen`) gets the answer it got before §136.
+- A pin that is not a bare email (`Alice <a@example.com>`) is refused before any login. Under team and hosted storage, `sr add openai` and `sr add chatgpt` are the Codex add, as on this machine's pool.
+- An add never prints a plan tier it did not read. A claim that cannot tell Pro 100 from Pro 200 from Pro 500 prints `Pro`, with no number.
+- `sr server sync`, and a server add of an account the server already held, print `Signed in again as <label> (<plan>): server <name> has the new login.`
+- One function answers which store this machine's daemon serves, and whether it can tell. When it cannot tell, or the daemon serves another store, no add, switch or import line claims the pool started or stopped serving an account.
+- A record the switch's pre-sync re-stamped gets its line even when the switch is then refused or fails.
+- `sr logout --help` and `-h` print a usage line and exit 0. `sr logout ""` is a usage error.
+- The usage errors of `migrate-isolation`, `enroll-isolated`, `isolation-check` and `attest-legacy` name the program typed. The JSON `remediation` field stays byte for byte.
+- The `Status` cell puts a spent meter (`week out`, `5h out, back …`) ahead of `not serving`, and `not serving` ahead of the rest.
+- On a machine with `remote.key`, a server's API-key row footnote says `on that server`, as the OAuth and Claude rows do.
+- A not-serving line names the account as its table row and the JSON do. Where two records share a label, a list or a sign-in prompt adds what the login page shows for each, in parentheses: the workspace name, or a short workspace ID.
+- `attest-legacy --dry-run` lists a record the real run will skip under a heading that says so, with its reason. `--only <name>` that answers to two records, one by stored key and one by login email, is refused and names both. A store error in `attest-legacy` or `migrate-isolation` output names the account by its label.
+- `sr claude remove <name> --server <server>` against a server older than §136 removes nothing. It says the server runs an older build, that nothing was removed, and to update the server, and it never sends the unscoped request that could delete a Codex account.
+- With a server selected, `sr remove <name>` for a name the server holds only as a Claude account, or as another provider's key, says what the server holds under that name and the command that removes it (`sr claude remove <name> --server <server>`), or that this route does not remove that provider's keys. It never suggests removing something from this machine.
+- The Claude removal trims the name. Local `sr claude remove <name>` removes only the profile whose whole name matches, in any case. A fragment answers `did you mean <name>? nothing was removed`, and a blank name is a usage error. Before, a unique substring was enough, and with one profile `sr claude remove ""` deleted it. `sr claude switch <fragment>` keeps its loose match.
+
+§136.10 Typo help and tab completion. The owner, 2026-12-19, after signing a Claude account in under a name one letter from the server's copy, which made a second local profile of the same account served by both daemons: "can we add autocomplete and spelling correction, like if you're one character off & making a new account it'll warn you? look at best practices here I want it to just be a little convenient not a huge thing". Two owner decisions of 2026-12-19 follow from it. A new account one character from an existing one warns first. Tab completion and "did you mean" are added, kept small: no new dependency, state file or setting. The rules come from clig.dev, git's `help.autoCorrect` and cobra's completion guide: suggest and never run the suggestion, ask before a guess changes what a state-changing command does, and make the completion script a thin shim over the binary's own tables.
+
+- One distance, reset's optimal-string-alignment distance (`resetNameDistance`, an insert, delete, substitution or swap of neighbours counts one), now shared. Reset keeps its own wording, `did you mean ...? nothing was sent`.
+- A mistyped command gets one suggestion and runs nothing: `unknown command "stauts". Did you mean: sr status`, and `unknown command: sr claude lits. Did you mean: sr claude list` with no help dump. A near miss is distance 1, or 2 for a word of 6 or more letters, and only one nearest candidate is offered. The candidates are the tables dispatch reads, behind the §17 gate, never `--dry-run` and never a hidden verb.
+- `sr codex ad a@example.com` is refused, and nothing is launched: `"ad" is not a Codex account command. Did you mean: sr codex add`, then the line for sending it as a prompt (`sr codex -- ad`). Only a single bare word that is not a Codex CLI command and is distance 1 from a Codex account verb of 3 or more letters is caught. `sr codex "fix the tests"` and every real Codex CLI command launch as before.
+- `sr claude addr <name>` and `sr claude add <name>`, with every spelling the fold makes them, check a NEW profile's name before the browser opens: against this machine's profiles and, with `remote.key`, every configured server's Claude accounts, read with a short bound that fails open. A name distance 1 from an existing one, in any case, asks on a terminal: `"<typed>" is one character from "<existing>", a Claude account on server <server>.` then `Did you mean "<existing>"? [Y/n]`. Enter or `y` carries on as the existing name, so §109 moves the login to the server that holds it. `n` prints `Creating a new profile "<typed>".` and carries on. Without a terminal it refuses and creates nothing. `--new` skips the check, and `--new` on a name that already exists is an error that says the profile exists. Names that differ only in digits (`box2` and `box12`) are siblings, not a typo.
+- `sr codex add <email>` asks the same before the login when the email is distance 1 from a stored login email of the pool it targets. Without a terminal it prints one warning and carries on. The login's identity is still checked after the login, so a typo cannot create an account.
+- `sr completion zsh` and `sr completion bash` print a completion script and nothing else. The script calls the hidden `sr __complete <words so far>`, which answers from the same tables: the `sr` commands, a provider's verbs, account names where a verb takes one, server names only with `remote.key`, and `zsh` and `bash` after `completion`. `__complete` never starts the daemon, opens the Keychain, writes a file, prompts or prints to stderr. Account names come from the local registries and, within about 300 ms, the local daemon's read-only routes. `sr codex completion` stays the real Codex CLI's.
+
+§136.11 Tests, through `ops/bin/sr-local-ci`, and what turned red when each rule was broken on purpose. Every regression below was watched failing on the code before it.
+
+- §136.1. New: `TestFoldAccountGrammar`, `TestGrammarCodexAccountVerbsSpeakProviderFirst`, `TestGrammarCodexRemoveIsTheBareRemove`, `TestGrammarVerbFirstClaudeRemoveRemovesTheClaudeProfile`, `TestGrammarCodexAccountWordWithNoCodexMeaningStartsNothing` and `TestVerbFirstResetRunsInAnEndedLoginSession`. `TestGrammarCodexLoginAndLogoutReachTheRealCodexCLI` gains `cx`. The gate's own fold removed: `TestEndedSessionAllowList` refused `sr reset codex`. One pass of the fold: `codex list codex` folded to `list codex`. The `<V> claude` rule off: `removed an unrelated Codex account whose login contains the provider word`. The launcher guard off: each refused word ran the `codex` stub.
+- §136.2. New: `TestGrammarCodexAddPinIsExact`, `TestSRAddCodexPinIsExactOnTheServer`, `TestSRAddCodexToTheServerNeedsACompleteLogin`, `TestGrammarCodexAddTakesItsEmailPositionally`, `TestGrammarRemoteImportNamesTheCodexAdd` and `TestTeamAndHostedCodexAddHonourThePin`. The pin back on `FindStored`: `not refused: <nil>`. The positional email retired again, two emails with the last one winning, the team and hosted pin check removed, the completeness check relaxed, and `sr` hard-coded in the usage each turned its rows red.
+- §136.3. New: `TestCodexAddSaysWhereTheAccountWent`, `TestCodexReloginSaysWhetherTheAccountNowServes`, `TestCodexAddToAServerSaysWhereTheAccountWent` and `TestCodexAddSaysWhenTheDaemonServesAnotherStore`. Red on: no re-login line, `It was not serving` never or always printed, the binding ignored, the raw plan string, the stored key as the label, `sr` hard-coded, the closing lines once per login (migrate printed them three times), hosted named as the team, and the store comparison without resolving symlinks.
+- §136.4. New: `TestCodexSwitchSaysWhichAccountsLeftThePool`, `TestCodexSwitchSaysNothingOfARecordThatDidNotServe`, `TestCodexPickAndPickerDigitSayWhichAccountLeftThePool`, `TestCodexImportSaysThePoolDoesNotServeIt`, `TestCodexSwitchRefusesAnotherProvidersAPIKey`, `TestGrammarLogoutTakesNoAccount` and `TestGrammarCodexAccountVerbsNameTheProgramTyped`, with the demotion and re-stamp reports in `internal/accounts`. Red on: a line for any demotion without the served-before check, the pre-sync report ignored, the stored key as the name, the lines after the restart advice, the provider guard dropped, and logout ignoring its arguments.
+- §136.5. New: `TestServingGateRefusesByOriginAndSharedChainForEveryStoreFlag` (60 cases, written against the old gate), `TestCodexServingCheckNamesWhyARecordDoesNotServe`, `TestCodexIsolationTargetsAreTheRecordsTheServingStoreRefuses`, `TestSRStatusNamesEachCodexAccountTheDaemonDoesNotServe`, `TestSRStatusNotServingLinesFollowTheRecordAndTheProgram`, `TestSRStatusJSONSaysWhichCodexAccountsServe`, `TestSRListMarksCodexAccountsTheDaemonDoesNotServe`, `TestSRStatusOneNamesWhyItsCodexAccountDoesNotServe`, `TestSRStatusFromTheDaemonStillNamesTheRecordTheDaemonRefuses`, `TestCodexErrorFootnoteNamesTheAddThatRepairsTheRow` and `TestCodexErrorFootnoteNamesNoServerOnAKeylessMachine`. The shared-chain check dropped from `Refusal` turned the gate table and nine older isolation tests red. Letting an interactive import serve, the targets not asking the predicate, the cell or the lines removed, refused accounts counted as usable, the `sr list` mark dropped, the old footnote, and the footnote's `remote.key` gate dropped each turned their tests red.
+- §136.6. Regressions: `TestAttestStoredLegacyOAuthReportsATrustedRecordThatSharesThePersonalLogin` and `TestCodexAttestLegacyReportsATrustedRecordThatSharesThePersonalLogin`. New: `TestDoctorNamesEachCodexAccountTheDaemonDoesNotServe`, `TestCodexIsolationCheckNamesEachAccountItFailsOn`, `TestCodexMigrateIsolationNamesEachAccountItSignsIn`, `TestCodexMigrateIsolationNamesWhatIsLeftWhenItStops`, `TestCodexEnrollIsolatedNamesEachAccountItSignsIn`, `TestCodexAttestLegacyOnlyTakesTheLabel` and `TestCodexEnrollIsolatedOnlyTakesTheLabel`, all with records under owner keys, so a line that names the stored key fails. Red on: the doctor's count back, the stored key in a line or the JSON label, `--only` by key only or by substring, an ambiguous name taking the first match, and no dedupe.
+- §136.7. `internal/accounts/codex_store_name_test.go`, `internal/proxy/account_delete_provider_test.go` and `cmd/subrouter/sr_remove_test.go`, whose `TestServerRemovalAgainstTheRealRoute` runs the CLI against the real handler. Red on: `provider=claude` searching the Codex store (`TestAccountDeleteForClaudeLeavesCodexAccountsAlone`), `provider=codex` on the loose match, 500 for a shared name, a substring fallback in `FindStoredByName`, no provider sent (`TestClaudeRemoveServerLeavesACodexAccountWhoseEmailContainsTheName`), a bare confirm against an older build (`TestRemoveWithAServerSelectedOnAnOlderBuildRemovesNothing`), local remove back on `FindStored` (`TestRemoveTakesOnlyAWholeName`), the old pointer text, `provider=codex` reaching a Qwen Token key, and a blank or flag name reaching a store.
+- §136.8. New: `TestScoreAccountsScoresOutARecordTheServingStoreRefusesOnTheFirstSweep`, with four refusals on a real `CodexStore`. `TestScoreAccountsKeepsTheSeedOnAnUncheckedReadWhateverItsText` gains a text that reads like a terminal credential error. With the fix reverted all four cases kept headroom 1. With the guard moved over the text condition only, every sweep test stayed green until that text was added, and then it went red.
+
+Five tests in `cmd/subrouter` are red under `sr-local-ci` on the Mac at every commit of this work and at its base, and pass in Docker: `TestGoCacheTrimsAtOnceAllSucceed`, `TestClaudeAddWarnsWhenTokenBillsAnotherProfilesOrganization`, `TestClaudeReAddDoesNotCompareAgainstItsOwnProfile`, `TestPlotSaysWhyTheRemoteKeyWasRefused` and `TestSupervisorRecreatesDeletedClaudeSocket`.
+
+§136.12 What did not change. Provider first always works (§22), and the pool comes from ambient state, never a scope word. The retired scope-word spellings stay retired. `sr codex login` and `sr codex logout` run the real Codex CLI. The isolated-Codex model is as §23 left it: the daemon never writes `~/.codex/auth.json`, a switch still exports and still takes the record out of serving, and bare `sr` recommends and never switches by itself. The §17 gate holds: no new line names a server on a machine without `remote.key`. `--dry-run` is named nowhere (§46.11). Reset still names an account exactly (§46.7). `sr status` has no new column (§113). Upstream code the fork leaves unwired stays.
+
+- Knobs: none.
+- Log: none. The daemon's refusal log still names the stored key (KNOWN-ISSUES).
+- Code: `cmd/subrouter/sr_grammar.go` (`foldAccountGrammar`, `codexLauncher`), `cmd/subrouter/sr_codex_migrate.go` (`codexAccountCommands`, `codexIsolationTargets*`, the isolation commands), `cmd/subrouter/sr.go` (`parseCodexAddArgs`, `codexLoginMatchesExpected`, `codexLoginIsPinned`, `switchAccount`, `codexUsageRowRepair`), `cmd/subrouter/sr_cloud.go` (`cloudAccountAdd`, `hostedAccountAdd`, `isolatedCodexLogin`, `srRunner.logout`), `cmd/subrouter/sr_server.go` (`serverLoginOne`), `cmd/subrouter/sr_codex_add_report.go`, `cmd/subrouter/sr_codex_switch_report.go`, `cmd/subrouter/sr_codex_serving.go`, `cmd/subrouter/sr_codex_attest.go`, `cmd/subrouter/sr_status_json.go`, `cmd/subrouter/sr_status_table.go`, `cmd/subrouter/sr_remove.go`, `cmd/subrouter/sr_retired.go`, `internal/accounts/codex_serving.go`, `internal/accounts/codex_auth.go` (`validateServingCredentialIsolation`, `SyncActiveToStoreBeforeSave`), `internal/accounts/codex_switch.go` (`SwitchActiveStored`), `internal/accounts/codex_store.go` (`FindStoredByName`, `RemoveStoredKey`), `internal/proxy/proxy.go` (`handleAccountDelete`, `scoreAccounts`)
+- Tests: as above
+- Docs: `README.md` (Codex accounts), `docs/codex.md`, `ops/OPERATING.md`, `ops/GETTING-STARTED.md`, `ops/KNOWN-ISSUES.md`, `ops/skills/subrouter/SKILL.md`
+- Related: §22 (the grammar), §23 (the isolated-Codex model), §17 (the remote gate), §19 (`sr login` takes no account), §46.7 and §46.11 (reset's names and `--dry-run`), §47 (an ended login session), §51.5 (the server login's route), §87 (labels, not IDs), §109 (a login moves to the server that holds its name), §113 (one Status cell). Amends §22's `--email` as the only Codex pin.
