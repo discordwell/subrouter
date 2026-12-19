@@ -1093,7 +1093,10 @@ Adding a key targets the selected serving server. With a server selected,
 `sr remove` removes only a Codex account there, an OAuth login or an OpenAI
 key. It does not remove a Qwen Token key from a server, because the route
 removes only the stored record and would leave the key's console credential
-behind. On this machine, `sr remove <label>` removes the key.
+behind. On this machine, `sr remove qwen-token:<label>` removes the key and
+its console credential. Removal takes that whole provider-qualified name. The
+bare label removes nothing and answers
+`did you mean qwen-token:<label>? nothing was removed`.
 
 Launch Qwen Code through the selected Token Plan pool with:
 
