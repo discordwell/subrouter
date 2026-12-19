@@ -2137,7 +2137,7 @@ func TestParallelServerLoginSerializesAndPreservesLocalAuth(t *testing.T) {
 		onLogin: func([]string) {
 			go func() {
 				defer close(doneB)
-				runner := srRunner{store: store, out: outB, errOut: outB, cmd: fakeB, client: remote.Client()}
+				runner := srRunner{program: "sr", store: store, out: outB, errOut: outB, cmd: fakeB, client: remote.Client()}
 				errB <- runner.serverLoginOne(context.Background(), server, true, "")
 			}()
 			select {
