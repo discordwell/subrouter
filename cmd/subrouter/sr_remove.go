@@ -15,12 +15,23 @@ import (
 	"github.com/discordwell/subrouter/internal/accounts"
 )
 
-// serverAccountDeleteReply is what DELETE /_subrouter/accounts answers: the
-// stores it removed from, and (since PATCHES §136) the removed Codex record's
-// display name.
-type serverAccountDeleteReply struct {
+// serverAccountDelete is a server's answer to DELETE /_subrouter/accounts:
+// its status, the body of a refusal, and on a 200 the stores it removed from
+// and (since PATCHES §136) the removed Codex record's display name.
+type serverAccountDelete struct {
+	status      int
+	via         serverAdminVia
+	refusal     string
 	RemovedFrom []string `json:"removed_from"`
 	CodexLabel  string   `json:"codex_label"`
+}
+
+// fromOlderBuild reports the refusal a build before PATCHES §136 gives a
+// provider-scoped request: it checks confirm against the bare account name
+// before it touches any store, so "<provider>:<name>" is refused there and
+// nowhere else.
+func (d serverAccountDelete) fromOlderBuild() bool {
+	return d.status == http.StatusBadRequest && strings.Contains(d.refusal, "confirm must repeat the account id")
 }
 
 // deleteServerAccount removes one provider's account from a server, `sr claude
@@ -30,31 +41,31 @@ type serverAccountDeleteReply struct {
 //
 // It sends only the DELETE: the account-import token may remove but cannot
 // list, so the removal never needs a list. provider=<provider> scopes the
-// server to that store and, for Codex, to the record the whole name finds. A
-// build before §136 ignores the parameter, removes from both stores, and
-// matches a Codex record by any unique part of its email. Its reply's
-// removed_from still names what went, so a store this command did not ask for
-// is said plainly, and a Codex removal it reports without codex_label is said
-// to have been matched loosely.
+// server to that store and, for Codex, to the record the whole name finds, and
+// confirm repeats the name as "<provider>:<name>". A build before §136
+// ignores provider, removes from both stores and matches a Codex record by any
+// unique part of its email; it refuses that confirm before it touches a store,
+// so it never acts on this request. A Codex removal stops there, and nothing
+// is removed. A Claude removal, which that route served before §136, is sent
+// again as the route knows it, and anything it removed besides the Claude
+// account is said plainly.
 func (r srRunner) deleteServerAccount(ctx context.Context, server srServerConfig, name string, provider accounts.Provider) error {
-	query := url.Values{"account": {name}, "confirm": {name}, "provider": {string(provider)}}
-	// Upstream's control-request transport policy (c96c072, f97faf2): the
-	// base URL is verified (HTTPS, loopback, or a verified tailnet node) and
-	// the client is pinned to it. When the private URL is out of reach, the
-	// same DELETE goes to the box's public admin path, if the entry has one
-	// (PATCHES §43.2). Errors carry the request URL, so they are redacted.
-	res, via, err := r.doServerAdmin(ctx, server, serverAdminCall{
-		method:  http.MethodDelete,
-		path:    "/_subrouter/accounts?" + query.Encode(),
-		timeout: 15 * time.Second,
-		quiet:   true,
-	})
-	if err != nil {
-		return fmt.Errorf("delete %s on %s: %w", name, server.Name, redactServerRequestError(err, server))
-	}
-	defer res.Body.Close()
 	kind := providerDisplayName(provider)
-	switch res.StatusCode {
+	answer, err := r.sendServerAccountDelete(ctx, server, name, string(provider)+":"+name, provider)
+	if err != nil {
+		return err
+	}
+	older := answer.fromOlderBuild()
+	if older && provider == accounts.ProviderCodex {
+		return fmt.Errorf("server %s runs an older build, which removes a Codex account by any part of its email and a Claude account of the same name; nothing was removed. The server needs this build",
+			server.Name)
+	}
+	if older {
+		if answer, err = r.sendServerAccountDelete(ctx, server, name, name, provider); err != nil {
+			return err
+		}
+	}
+	switch answer.status {
 	case http.StatusOK:
 	case http.StatusNotFound:
 		if provider == accounts.ProviderCodex {
@@ -65,48 +76,69 @@ func (r srRunner) deleteServerAccount(ctx context.Context, server srServerConfig
 	case http.StatusConflict:
 		return fmt.Errorf("server %s holds more than one %s account named %q; name one by the ID `%s list --ids` prints; nothing was removed",
 			server.Name, kind, name, r.programOrSubrouter())
+	case http.StatusInternalServerError:
+		if older {
+			return fmt.Errorf("server %s runs an older build, which failed the removal of %q with HTTP 500, as it does when more than one of its Codex accounts' emails contain the name. The server needs this build",
+				server.Name, name)
+		}
+		return fmt.Errorf("delete %s on %s: HTTP 500", name, server.Name)
 	default:
-		return fmt.Errorf("delete %s on %s: HTTP %d", name, server.Name, res.StatusCode)
+		return fmt.Errorf("delete %s on %s: HTTP %d", name, server.Name, answer.status)
 	}
-	var reply serverAccountDeleteReply
-	// A reply that cannot be read says nothing about where; the 200 still
-	// says something went.
-	_ = json.NewDecoder(io.LimitReader(res.Body, 64<<10)).Decode(&reply)
 	where := "server " + server.Name
-	if via == viaPublicAdmin {
+	if answer.via == viaPublicAdmin {
 		where += " (via public admin)"
 	}
-	if len(reply.RemovedFrom) == 0 {
-		fmt.Fprintf(r.out, "Removed %q from %s.\n", name, where)
-		return nil
-	}
-	removed := map[accounts.Provider]bool{}
-	for _, store := range reply.RemovedFrom {
-		removed[accounts.Provider(store)] = true
-	}
-	switch {
-	case !removed[provider]:
-	case provider == accounts.ProviderCodex && reply.CodexLabel == "":
-		fmt.Fprintf(r.out, "Removed the Codex account matching %q from %s.\n", name, where)
-		fmt.Fprintf(r.errOut, "Warning: server %s runs an older build, which matches a Codex account by any part of its email; "+
-			"the server needs this build.\n", server.Name)
-	case provider == accounts.ProviderCodex:
-		fmt.Fprintf(r.out, "Removed Codex account %s from %s.\n", reply.CodexLabel, where)
-	default:
-		fmt.Fprintf(r.out, "Removed %s account %s from %s.\n", kind, name, where)
-	}
-	other, otherWhat := accounts.ProviderCodex, fmt.Sprintf("a Codex account matching %q", name)
-	if provider == accounts.ProviderCodex {
-		other, otherWhat = accounts.ProviderClaude, fmt.Sprintf("its Claude account named %q", name)
-	}
-	if !removed[other] {
-		return nil
+	removedCodex := slices.Contains(answer.RemovedFrom, string(accounts.ProviderCodex))
+	removedAsked := slices.Contains(answer.RemovedFrom, string(provider))
+	if removedAsked {
+		label := name
+		if provider == accounts.ProviderCodex && answer.CodexLabel != "" {
+			// The name views print for the record (PATCHES §87), so one named
+			// by its stored key is not reported by the key.
+			label = answer.CodexLabel
+		}
+		fmt.Fprintf(r.out, "Removed %s account %s from %s.\n", kind, label, where)
 	}
 	const olderBuild = "it runs an older build, which ignores the provider it is asked to remove from; the server needs this build"
-	if removed[provider] {
-		return fmt.Errorf("server %s also removed %s: %s", server.Name, otherWhat, olderBuild)
+	switch {
+	case older && removedCodex && removedAsked:
+		return fmt.Errorf("server %s also removed a Codex account matching %q: %s", server.Name, name, olderBuild)
+	case older && removedCodex:
+		return fmt.Errorf("server %s has no %s account named %q, but it removed a Codex account matching %q: %s", server.Name, kind, name, name, olderBuild)
+	case !removedAsked:
+		return fmt.Errorf("server %s answered the removal of %q without saying it removed a %s account", server.Name, name, kind)
 	}
-	return fmt.Errorf("server %s has no %s account named %q, but it removed %s: %s", server.Name, kind, name, otherWhat, olderBuild)
+	return nil
+}
+
+// sendServerAccountDelete sends the one DELETE and reads its answer. Upstream's
+// control-request transport policy (c96c072, f97faf2): the base URL is
+// verified (HTTPS, loopback, or a verified tailnet node) and the client is
+// pinned to it. When the private URL is out of reach, the same DELETE goes to
+// the box's public admin path, if the entry has one (PATCHES §43.2). Errors
+// carry the request URL, so they are redacted.
+func (r srRunner) sendServerAccountDelete(ctx context.Context, server srServerConfig, name, confirm string, provider accounts.Provider) (serverAccountDelete, error) {
+	query := url.Values{"account": {name}, "confirm": {confirm}, "provider": {string(provider)}}
+	res, via, err := r.doServerAdmin(ctx, server, serverAdminCall{
+		method:  http.MethodDelete,
+		path:    "/_subrouter/accounts?" + query.Encode(),
+		timeout: 15 * time.Second,
+		quiet:   true,
+	})
+	if err != nil {
+		return serverAccountDelete{}, fmt.Errorf("delete %s on %s: %w", name, server.Name, redactServerRequestError(err, server))
+	}
+	defer res.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(res.Body, 64<<10))
+	answer := serverAccountDelete{status: res.StatusCode, via: via}
+	if res.StatusCode != http.StatusOK {
+		answer.refusal = string(body)
+		return answer, nil
+	}
+	// A reply that cannot be read names no store, which is said as such.
+	_ = json.Unmarshal(body, &answer)
+	return answer, nil
 }
 
 // storedRemovalMiss is local `sr remove`'s answer when selector names no one

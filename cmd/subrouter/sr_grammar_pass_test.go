@@ -62,8 +62,8 @@ type grammarBox struct {
 	others []remoteServerAccount
 	// codex is the box's stored-credential store, which its DELETE searches
 	// as the real route does (plantCodex fills it). olderBuild makes the
-	// DELETE a build before PATCHES §136: it ignores provider and sends no
-	// codex_label.
+	// DELETE a build before PATCHES §136: it ignores provider, takes only the
+	// bare account as confirm, and sends no codex_label.
 	codex      accounts.CodexStore
 	olderBuild bool
 }
@@ -121,14 +121,28 @@ func (b *grammarBox) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = json.NewEncoder(w).Encode(held)
 	case r.URL.Path == "/_subrouter/accounts" && r.Method == http.MethodDelete:
-		// The real route's search (internal/proxy handleAccountDelete):
-		// without provider the Codex store by its loose match, then the Claude
-		// registry by exact name; provider=codex a Codex account by its whole
-		// name only; provider=claude the registry only.
+		// The real route (internal/proxy handleAccountDelete): confirm
+		// repeats the account, as "<provider>:<account>" with provider;
+		// without provider the Codex store by its loose match, then the
+		// Claude registry by exact name; provider=codex a Codex account by
+		// its whole name only; provider=claude the registry only. A build
+		// before §136 ignores provider and takes only the bare confirm.
 		name := r.URL.Query().Get("account")
 		provider := r.URL.Query().Get("provider")
 		if b.olderBuild {
 			provider = ""
+		}
+		confirm := name
+		if provider != "" {
+			confirm = provider + ":" + name
+		}
+		if r.URL.Query().Get("confirm") != confirm && provider == "" {
+			http.Error(w, "confirm must repeat the account id", http.StatusBadRequest)
+			return
+		}
+		if r.URL.Query().Get("confirm") != confirm {
+			http.Error(w, "with provider, confirm must be the provider, a colon and the account id", http.StatusBadRequest)
+			return
 		}
 		removedFrom := []string{}
 		reply := map[string]any{"ok": true, "account": name}
