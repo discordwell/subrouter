@@ -2266,7 +2266,11 @@ func (r srRunner) serverLogin(ctx context.Context, store srServerStore, args []s
 	if err != nil {
 		return err
 	}
-	return r.serverLoginOne(ctx, server, *deviceAuth, "")
+	if err := r.serverLoginOne(ctx, server, *deviceAuth, ""); err != nil {
+		return err
+	}
+	r.printCodexAddsDone()
+	return nil
 }
 
 func (r srRunner) serverSync(ctx context.Context, store srServerStore, args []string) error {
@@ -2419,6 +2423,7 @@ func (r srRunner) serverSync(ctx context.Context, store srServerStore, args []st
 		}
 	}
 	fmt.Fprintf(r.out, "\nSynced %d server-owned OAuth account(s) to %s.\n", len(targets), server.Name)
+	r.printCodexAddsDone()
 	return nil
 }
 
@@ -2567,16 +2572,12 @@ func (r srRunner) serverLoginOne(ctx context.Context, server srServerConfig, dev
 	if r.credentialUploadPublicOnly {
 		r.notePublicOnlyUpload(email, server, public)
 	}
-	r.printUploadOutcome(true, fmt.Sprintf("Uploaded %s to server %s.", email, server.Name))
-	if account.Email != email {
-		stored := account.DisplayName()
-		if plan := account.PlanType(); plan != "" {
-			stored += " (plan: " + plan + ")"
-		}
-		fmt.Fprintf(r.out, "Stored as: %s\n", stored)
-	}
-	fmt.Fprintln(r.out, "Local Codex auth was left unchanged.")
-	fmt.Fprintf(r.out, "The new %s refresh token is stored on %s, not kept as your local active login.\n", email, server.Name)
+	// The server's reply does not say whether it already held this account,
+	// so the report never says "signed in again" here. The caller closes the
+	// report (printCodexAddsDone), once for a sync of several.
+	added := newCodexAdded(auth, email, codexAddToServer)
+	added.server = server.Name
+	r.printCodexAdded(added)
 	return nil
 }
 

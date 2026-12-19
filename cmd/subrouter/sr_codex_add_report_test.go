@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -107,6 +108,33 @@ func TestCodexReloginSaysWhetherTheAccountNowServes(t *testing.T) {
 				t.Fatalf("after the re-login the record still needs isolation: %d targets, %v", len(targets), err)
 			}
 		})
+	}
+}
+
+// A Codex add to a server says it in the upload's own outcome line, keeps the
+// line about where the refresh token lives, and drops the "Stored as" line
+// whose plan the first line now carries.
+func TestCodexAddToAServerSaysWhereTheAccountWent(t *testing.T) {
+	runner, fake, box := newCodexBoxMachine(t, "fresh@example.com")
+	fake.loginAuth = testCodexAuthOnPlan("fresh@example.com", "acct_fresh", "plus")
+	if err := runner.run(context.Background(), []string{"codex", "add", "fresh@example.com"}); err != nil {
+		t.Fatalf("sr codex add on a server: %v\n%s", err, runner.out)
+	}
+	if !box.imported() {
+		t.Fatal("nothing was uploaded")
+	}
+	out := runner.out.(interface{ String() string }).String()
+	want := "\n\u2713 Added Codex account fresh@example.com (Plus ($20)) to server home.\n" +
+		"The new fresh@example.com refresh token is stored on home, not kept as your local active login.\n" +
+		"Your own Codex login (~/.codex) was not touched.\n" +
+		"See it with: sr status\n"
+	if !strings.HasSuffix(out, want) {
+		t.Fatalf("the server add does not end with what it did:\n%s\nwant it to end with:\n%s", out, want)
+	}
+	for _, never := range []string{"Stored as", "Uploaded fresh@example.com", "Local Codex auth", "this machine's pool"} {
+		if strings.Contains(out, never) {
+			t.Errorf("the server add says %q:\n%s", never, out)
+		}
 	}
 }
 
