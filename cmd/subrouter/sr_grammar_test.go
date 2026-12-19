@@ -96,6 +96,54 @@ func TestFoldAccountGrammar(t *testing.T) {
 	}
 }
 
+// The refusal under `sr codex` lists the Codex account commands, and each it
+// names is one: `sr codex <name>` folds out to it or is answered there. The
+// words it refuses are none of them, and not the real Codex CLI's either.
+func TestCodexLauncherRefusalNamesTheAccountCommands(t *testing.T) {
+	for _, name := range codexAccountCommandNames {
+		if folded := foldAccountGrammar([]string{"codex", name}); folded[0] == "codex" && !isCodexAccountCommand(folded) {
+			t.Errorf("the refusal names %q, but `sr codex %s` is neither folded nor answered", name, name)
+		}
+	}
+	for word := range codexWordsWithNoCodexMeaning {
+		args := []string{"codex", word}
+		if isKnownCodexCommand(word) {
+			t.Errorf("%q is a real Codex CLI command, and the launcher refuses it", word)
+		}
+		if isCodexAccountCommand(args) || strings.Join(foldAccountGrammar(args), " ") != "codex "+word {
+			t.Errorf("%q is a Codex account command, and the launcher refuses it", word)
+		}
+	}
+}
+
+// codexAccountUsage is generated from the table codexAccount and
+// isCodexAccountCommand read, under the program typed, and for sr it is the
+// line it always was.
+func TestCodexAccountUsageIsTheTable(t *testing.T) {
+	const sr = "sr codex isolation-check [--json] [--retiring-state-dir PATH] [--allow-shared-active ACCOUNT]..., " +
+		"sr codex migrate-isolation [--device-auth], sr codex enroll-isolated --retiring-state-dir PATH [--device-auth] " +
+		"[--only ACCOUNT]..., sr codex attest-legacy [--state-dir PATH] [--dry-run] [--only ACCOUNT]..., or sr codex reset <name|email>"
+	if got := codexAccountUsage("sr"); got != sr {
+		t.Errorf("sr usage:\n%s\nwant\n%s", got, sr)
+	}
+	cx := codexAccountUsage("cx")
+	for _, command := range codexAccountCommands() {
+		if !strings.Contains(cx, "cx codex "+command.verb+" ") {
+			t.Errorf("cx usage lacks %q: %s", command.verb, cx)
+		}
+		if !isCodexAccountCommand([]string{"codex", command.verb}) {
+			t.Errorf("%q is in the table but not an account command", command.verb)
+		}
+	}
+	if strings.Contains(cx, "sr ") {
+		t.Errorf("cx usage names sr: %s", cx)
+	}
+	err := srRunner{program: "cx"}.codexAccount(t.Context(), []string{"bogus"})
+	if err == nil || !strings.Contains(err.Error(), "usage: "+cx) {
+		t.Errorf("cx codexAccount bogus: %v", err)
+	}
+}
+
 // Every word the real Codex CLI knows stays the CLI's (PATCHES §22): no
 // account verb that `sr codex <verb>` folds away may be one of them.
 func TestFoldAccountGrammarLeavesCodexCLIWordsAlone(t *testing.T) {

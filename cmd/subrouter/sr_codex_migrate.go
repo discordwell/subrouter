@@ -22,16 +22,65 @@ const codexIsolationRemediation = "sr codex migrate-isolation"
 const codexIsolatedEnrollmentCommand = "sr codex enroll-isolated"
 const codexIsolationComparisonRemediation = "verify candidate and retiring credential stores before activation"
 const codexIsolationAllowSharedEnv = "SUBROUTER_CODEX_ISOLATION_ALLOW_SHARED"
-const codexAccountUsage = "sr codex isolation-check [--json] [--retiring-state-dir PATH] [--allow-shared-active ACCOUNT]..., sr codex migrate-isolation [--device-auth], sr codex enroll-isolated --retiring-state-dir PATH [--device-auth] [--only ACCOUNT]..., sr codex attest-legacy [--state-dir PATH] [--dry-run] [--only ACCOUNT]..., or sr codex reset <name|email>"
 
 var errCodexIsolationCheckFailed = errors.New("codex credential isolation preflight failed")
 
+// codexAccountCommand is a Codex account command answered under `sr codex`
+// itself. The other Codex account verbs fold out to their bare form first
+// (foldAccountGrammar), so they never reach here.
+type codexAccountCommand struct {
+	verb string
+	// usage is the arguments after the verb, as codexAccountUsage names them.
+	usage string
+	run   func(r srRunner, ctx context.Context, args []string) error
+}
+
+// codexAccountCommands is the one table isCodexAccountCommand, codexAccount
+// and codexAccountUsage read, in the order the usage names them. A function,
+// not a variable, so the handlers may name the usage without an
+// initialization cycle.
+func codexAccountCommands() []codexAccountCommand {
+	return []codexAccountCommand{
+		{"isolation-check", "[--json] [--retiring-state-dir PATH] [--allow-shared-active ACCOUNT]...",
+			func(r srRunner, _ context.Context, args []string) error { return r.checkCodexIsolation(args) }},
+		{"migrate-isolation", "[--device-auth]", srRunner.migrateCodexIsolation},
+		{"enroll-isolated", "--retiring-state-dir PATH [--device-auth] [--only ACCOUNT]...", srRunner.enrollCodexIsolation},
+		{"attest-legacy", "[--state-dir PATH] [--dry-run] [--only ACCOUNT]...", srRunner.attestLegacyCodexCredentials},
+		// `sr codex reset <account>` (PATCHES §46).
+		{"reset", "<name|email>", srRunner.codexReset},
+	}
+}
+
+func lookupCodexAccountCommand(verb string) (codexAccountCommand, bool) {
+	for _, command := range codexAccountCommands() {
+		if command.verb == verb {
+			return command, true
+		}
+	}
+	return codexAccountCommand{}, false
+}
+
+// isCodexAccountCommand reports whether args are `codex <verb>` for a verb of
+// codexAccountCommands. The launcher would otherwise start Codex with the verb
+// as its prompt.
 func isCodexAccountCommand(args []string) bool {
-	return len(args) > 1 && args[0] == "codex" &&
-		(args[1] == "isolation-check" || args[1] == "migrate-isolation" || args[1] == "enroll-isolated" || args[1] == "attest-legacy" ||
-			// `sr codex reset <account>` (PATCHES §46); the launcher would
-			// otherwise start Codex with "reset" as its prompt.
-			args[1] == "reset")
+	if len(args) < 2 || args[0] != "codex" {
+		return false
+	}
+	_, ok := lookupCodexAccountCommand(args[1])
+	return ok
+}
+
+// codexAccountUsage names every command of codexAccountCommands, under the
+// program the user typed.
+func codexAccountUsage(program string) string {
+	commands := codexAccountCommands()
+	forms := make([]string, len(commands))
+	for i, command := range commands {
+		forms[i] = program + " codex " + command.verb + " " + command.usage
+	}
+	last := len(forms) - 1
+	return strings.Join(forms[:last], ", ") + ", or " + forms[last]
 }
 
 func isCodexIsolationCheckCommand(args []string) bool {
@@ -498,22 +547,13 @@ func reportCodexIsolationRemaining(out io.Writer, store accounts.CodexStore) {
 
 func (r srRunner) codexAccount(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: %s", codexAccountUsage)
+		return fmt.Errorf("usage: %s", codexAccountUsage(r.programOrSubrouter()))
 	}
-	switch args[0] {
-	case "isolation-check":
-		return r.checkCodexIsolation(args[1:])
-	case "migrate-isolation":
-		return r.migrateCodexIsolation(ctx, args[1:])
-	case "enroll-isolated":
-		return r.enrollCodexIsolation(ctx, args[1:])
-	case "attest-legacy":
-		return r.attestLegacyCodexCredentials(ctx, args[1:])
-	case "reset":
-		return r.codexReset(ctx, args[1:])
-	default:
-		return fmt.Errorf("unknown Codex account command %q; usage: %s", args[0], codexAccountUsage)
+	command, ok := lookupCodexAccountCommand(args[0])
+	if !ok {
+		return fmt.Errorf("unknown Codex account command %q; usage: %s", args[0], codexAccountUsage(r.programOrSubrouter()))
 	}
+	return command.run(r, ctx, args[1:])
 }
 
 func (r srRunner) checkCodexIsolation(args []string) error {

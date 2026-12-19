@@ -1,6 +1,9 @@
 package main
 
-import "strings"
+import (
+	"fmt"
+	"strings"
+)
 
 // The account grammar's one fold (PATCHES §22, §46.11, §136).
 //
@@ -81,4 +84,29 @@ func foldAccountGrammarOnce(args []string) ([]string, bool) {
 		return with("claude", first), true
 	}
 	return args, false
+}
+
+// codexAccountCommandNames are the Codex account commands, as the refusal
+// below lists them: add and the bare verbs fold out of `sr codex <verb>`, and
+// reset is answered there (codexAccountCommands).
+var codexAccountCommandNames = []string{"add", "list", "remove", "switch", "pick", "import", "reset", "trace", "usage", "status"}
+
+// codexWordsWithNoCodexMeaning read as account commands (each is a `sr
+// claude` verb) but are neither a Codex account command nor a word the real
+// Codex CLI knows, so `sr codex <word>` would hand the word to Codex as its
+// prompt.
+var codexWordsWithNoCodexMeaning = map[string]bool{
+	"rename": true, "move": true, "push": true, "upload": true, "env": true,
+}
+
+// codexLauncher runs `<program> codex …` (args[0] is "codex") once the fold
+// has taken the account commands out: the Codex launcher, except for such a
+// word, which gets one line and the way to send it as a prompt anyway.
+func codexLauncher(program string, args []string) error {
+	if len(args) > 1 && codexWordsWithNoCodexMeaning[strings.ToLower(args[1])] {
+		word := args[1]
+		return fmt.Errorf("`%s codex %s` is not a Codex account command (those are: %s). To send \"%s\" to Codex as a prompt: %s codex -- %s",
+			program, word, strings.Join(codexAccountCommandNames, ", "), word, program, word)
+	}
+	return codex(args[1:])
 }

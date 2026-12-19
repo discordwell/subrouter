@@ -717,7 +717,7 @@ func runForProgram(program string, args []string) error {
 	case "transcripts":
 		return runTranscriptsCommand(args[1:])
 	case "codex":
-		return codex(args[1:])
+		return codexLauncher(program, args)
 	case "cx":
 		return cxAlias(args[1:])
 	case "install-daemon":

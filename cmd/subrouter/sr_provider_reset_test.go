@@ -1555,7 +1555,7 @@ func TestResetHelpNeverNamesDryRun(t *testing.T) {
 		"sr reset -h":        resetHelp.String(),
 		"sr claude reset -h": providerResetUsage(accounts.ProviderClaude),
 		"sr codex reset -h":  providerResetUsage(accounts.ProviderCodex),
-		"sr codex usage":     codexAccountUsage,
+		"sr codex usage":     codexAccountUsage("sr"),
 	}
 	unlockRemoteGateForTest(t)
 	texts["sr claude reset -h, keyed"] = providerResetUsage(accounts.ProviderClaude)

@@ -1056,6 +1056,51 @@ func TestGrammarCodexRemoveIsTheBareRemove(t *testing.T) {
 	}
 }
 
+// A word that reads as an account command but is neither a Codex account
+// command nor one the real Codex CLI knows is not handed to Codex as its
+// prompt: one line says so and how to send it anyway, and nothing starts
+// (PATCHES §136).
+func TestGrammarCodexAccountWordWithNoCodexMeaningStartsNothing(t *testing.T) {
+	for _, keyed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("keyed=%v", keyed), func(t *testing.T) {
+			m := newGrammarMachine(t, keyed, "home")
+			for _, args := range [][]string{{"codex", "move", "work"}, {"codex", "rename", "a", "b"}, {"codex", "push"},
+				{"codex", "upload", "work"}, {"codex", "env"}, {"codex", "Move"}} {
+				_, err := m.run("sr", args...)
+				want := "`sr codex " + args[1] + "` is not a Codex account command (those are: add, list, remove, switch, pick, " +
+					"import, reset, trace, usage, status). To send \"" + args[1] + "\" to Codex as a prompt: sr codex -- " + args[1]
+				if err == nil || err.Error() != want {
+					t.Errorf("sr %s: %v\nwant %s", strings.Join(args, " "), err, want)
+				}
+			}
+			if _, err := m.run("subrouter", "codex", "push"); err == nil ||
+				!strings.HasPrefix(err.Error(), "`subrouter codex push` is not a Codex account command") ||
+				!strings.HasSuffix(err.Error(), "subrouter codex -- push") {
+				t.Errorf("subrouter codex push: %v", err)
+			}
+			if runs := m.codexInvocations(); len(runs) > 0 {
+				t.Fatalf("the real Codex CLI ran: %v", runs)
+			}
+			m.requireDaemonUntouched()
+			if seen := m.boxes["home"].seen(); len(seen) > 0 {
+				t.Fatalf("reached the server: %v", seen)
+			}
+		})
+	}
+
+	// The way it names does send the word as the prompt.
+	t.Run("sr codex -- move", func(t *testing.T) {
+		m := newGrammarMachine(t, false)
+		if out, err := m.run("sr", "codex", "--", "move"); err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		runs := m.codexInvocations()
+		if len(runs) != 1 || !strings.HasSuffix(strings.SplitN(runs[0], "|", 2)[0], " -- move") {
+			t.Fatalf("Codex ran as %v; want one launch with the prompt after --", runs)
+		}
+	})
+}
+
 // `sr remove claude work` is `sr claude remove work`. Read bare, it took
 // "claude" for a Codex account selector, matched it as a substring of a Codex
 // login and removed that unrelated record, leaving the profile (PATCHES §136).
