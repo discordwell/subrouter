@@ -123,8 +123,8 @@ func (b *grammarBox) serve(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/_subrouter/accounts" && r.Method == http.MethodDelete:
 		// The real route's search (internal/proxy handleAccountDelete):
 		// without provider the Codex store by its loose match, then the Claude
-		// registry by exact name; provider=codex the whole Codex name only;
-		// provider=claude the registry only.
+		// registry by exact name; provider=codex a Codex account by its whole
+		// name only; provider=claude the registry only.
 		name := r.URL.Query().Get("account")
 		provider := r.URL.Query().Get("provider")
 		if b.olderBuild {
@@ -135,7 +135,13 @@ func (b *grammarBox) serve(w http.ResponseWriter, r *http.Request) {
 		if provider != "claude" {
 			remove := b.codex.RemoveStored
 			if provider == "codex" {
-				remove = b.codex.RemoveStoredByName
+				remove = func(name string) (accounts.StoredCodexAccount, bool, error) {
+					account, ok, err := b.codex.FindStoredByName(name)
+					if err != nil || !ok || account.ProviderOrDefault() != accounts.ProviderCodex {
+						return accounts.StoredCodexAccount{}, false, err
+					}
+					return b.codex.RemoveStoredByName(account.Email)
+				}
 			}
 			account, ok, err := remove(name)
 			if errors.Is(err, accounts.ErrAmbiguousStoredName) {
