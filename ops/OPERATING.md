@@ -897,8 +897,9 @@ All are on `127.0.0.1:31415` and answer loopback with no token.
 | `POST /_subrouter/reload-accounts` | Re-reads the store. |
 | `GET /_subrouter/drain-status` | Whether the daemon is draining. `sr drain`, `sr resume`, and `sr drain-status` use the drain socket. |
 | `POST /_subrouter/claude-reset` | Claims a saved Claude reset. Use `sr claude reset` only, and only when asked. |
-| `DELETE /_subrouter/accounts` | Removes one account. `confirm` must repeat the account. With `provider=codex` or `provider=claude` (§136), only that provider's store is touched, a Codex account must match its whole name, and `confirm` is `<provider>:<account>`. Use `sr codex remove` or `sr claude remove --server`. |
 | `GET /_subrouter/burn.json` | The pool's burn per meter over this daemon's and every peer's accounts, with the trend, the share at the limit, each account's figures (§92.2), and whether the pool needs its saved resets (`need`, §94.1). |
+
+`DELETE /_subrouter/accounts` removes one account's credential, which cannot be undone. Unlike the routes above, it needs a credential even on loopback: the account-import token, the admin token, a tailnet identity the daemon allows, or a connection that proved it reads this machine's account store. `confirm` must repeat the account. With `provider=codex` or `provider=claude` (§136), only that provider's store is touched, a Codex account must match its whole name, and `confirm` is `<provider>:<account>`. With `provider=codex`, a name that two records share answers 409 and names neither, because the import token may remove accounts but not list them. The reply carries `removed_from` and, when it removed a Codex record, `codex_label`, the name views print for it. Without `provider`, both stores are tried and a Codex account is matched by any unique part of its email, as before §136. Use `sr codex remove` or `sr claude remove --server` rather than the route.
 
 ### Settings
 
