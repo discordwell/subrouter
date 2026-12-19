@@ -2355,7 +2355,16 @@ func (r srRunner) switchAccount(ctx context.Context, selector string, opts srSwi
 	}
 	servedBefore, servingKnown := codexServingBefore(r.store)
 	var restamped accounts.StoredCodexAccount
-	var didRestamp bool
+	var didRestamp, switched bool
+	// The pre-sync below can take a serving record out of serving before the
+	// switch is refused or fails. It is said then too (PATCHES §136), so a
+	// serving account never leaves the pool silently; a switch that goes
+	// through says it with the rest (printSwitchLeftServing).
+	defer func() {
+		if !switched && didRestamp && servingKnown && servedBefore.served(restamped.Email) {
+			fmt.Fprintln(r.out, r.codexLeftServing(restamped, false))
+		}
+	}()
 	err = proxy.WithAccountDiskMutationPublication(ctx, r.store.StoreDir(), func(publish func() error) error {
 		var syncErr error
 		restamped, didRestamp, syncErr = r.store.SyncActiveToStoreBeforeSave(publish)
@@ -2403,6 +2412,7 @@ func (r srRunner) switchAccount(ctx context.Context, selector string, opts srSwi
 	if err != nil {
 		return err
 	}
+	switched = true
 	fmt.Fprintf(r.out, "Switched to %s\n", activated.DisplayName())
 	for _, result := range syncCodexCompatibleAuth(activated) {
 		if result.Err != nil {

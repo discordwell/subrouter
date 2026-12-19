@@ -1,9 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/discordwell/subrouter/internal/accounts"
 )
 
 // The pin of a Codex add is the address itself (PATCHES §136). A display form
@@ -109,5 +113,58 @@ func TestCodexAddPrintsOnlyThePlanTierItRead(t *testing.T) {
 		if !strings.Contains(out, "\n"+tc.want) {
 			t.Errorf("an add whose claim reads %q:\n%s\nwant the line %q", tc.claim, out, tc.want)
 		}
+	}
+}
+
+// When a switch's pre-sync has copied ~/.codex's login over a pool record
+// that served, the line about that record is printed even when the switch is
+// then refused or fails (PATCHES §136): the record is out of serving either
+// way. It was printed only after a switch that went through, so `sr switch`
+// to a cooked account took a serving account out of the pool silently.
+func TestCodexSwitchThatStopsAfterItsPreSyncStillSaysWhatItCost(t *testing.T) {
+	isolated := accounts.CodexOAuthOriginIsolatedServerLogin
+	for _, tc := range []struct {
+		name, codexHolds, want string
+	}{
+		{"the pre-sync overwrote another pool login", "alice@example.com",
+			"alice@example.com now holds your own Codex login, copied from ~/.codex, so the pool no longer serves it. To give the pool its own login for it: sr codex add alice@example.com\n"},
+		{"the pre-sync overwrote the target", "bob@example.com",
+			"bob@example.com now holds your own Codex login, copied from ~/.codex, so the pool no longer serves it. To give the pool its own login for it: sr codex add bob@example.com\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := newCodexSwitchMachine(t)
+			for _, email := range []string{"alice@example.com", "bob@example.com"} {
+				auth := testCodexAuth(email, "acct_"+strings.SplitN(email, "@", 2)[0])
+				auth.Tokens.RefreshToken = "pool-" + email
+				saveCodexRecord(t, store, email, isolated, auth)
+			}
+			own := testCodexAuth(tc.codexHolds, "acct_"+strings.SplitN(tc.codexHolds, "@", 2)[0])
+			own.Tokens.RefreshToken = "own-" + tc.codexHolds
+			if err := accounts.WriteActiveCodexAuth(own); err != nil {
+				t.Fatal(err)
+			}
+			var out bytes.Buffer
+			runner := srRunner{
+				program: "sr", store: store, in: strings.NewReader(""), out: &out, errOut: &out,
+				// bob's week is spent, so the switch is refused after the pre-sync.
+				client: &http.Client{Transport: srRoundTripFunc(func(*http.Request) (*http.Response, error) {
+					return usageResponseWindows(0, 100), nil
+				})},
+			}
+			err := runner.run(context.Background(), []string{"switch", "bob@example.com"})
+			if err == nil || !strings.Contains(err.Error(), "cannot switch to bob@example.com: account is cooked") {
+				t.Fatalf("calibration: the switch was not refused as cooked: %v\n%s", err, out.String())
+			}
+			record, found, findErr := store.FindStored(tc.codexHolds)
+			if findErr != nil || !found || record.OAuthCredentialOrigin != accounts.CodexOAuthOriginInteractiveImport {
+				t.Fatalf("calibration: the pre-sync did not take %s out of serving: %+v %v %v", tc.codexHolds, record.OAuthCredentialOrigin, found, findErr)
+			}
+			if strings.Count(out.String(), tc.want) != 1 {
+				t.Fatalf("the refused switch does not say once what it cost:\n%s\nwant:\n%s", out.String(), tc.want)
+			}
+			if strings.Contains(out.String(), "is now your own Codex login") {
+				t.Fatalf("the refused switch says ~/.codex took the target:\n%s", out.String())
+			}
+		})
 	}
 }
