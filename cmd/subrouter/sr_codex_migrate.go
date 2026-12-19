@@ -1027,12 +1027,13 @@ func codexEnrollmentComplete(inventory codexEnrollmentInventory) bool {
 }
 
 // selectCodexRecordsByName is the --only of attest-legacy and enroll-isolated
-// (PATCHES §136): each selector names one record in full, ignoring case, by
-// its stored key, else by its login email or its label (DisplayName), so the
-// name sr status prints selects it. A fragment names nothing. A name two
-// records answer to, such as one email's two workspaces, is refused with
-// their stored keys, which name one each. Two selectors that name one record
-// are a duplicate. It returns the index in records of each selected one, in
+// (PATCHES §136): each selector names one record in full, ignoring case,
+// as accounts.CodexRecordsNamed reads a name: its stored key, else its login
+// email, its label, or its login email with its workspace, so a name the
+// command printed selects it. A fragment names nothing. A name two records
+// answer to, such as one email's two workspaces, is refused with their
+// stored keys, which name one each. Two selectors that name one record are
+// a duplicate. It returns the index in records of each selected one, in
 // selector order; notFound completes the error for a name that selects none.
 func selectCodexRecordsByName(records []accounts.StoredCodexAccount, selectors []string, notFound string) ([]int, error) {
 	selected := make([]int, 0, len(selectors))
@@ -1059,18 +1060,12 @@ func selectCodexRecordsByName(records []accounts.StoredCodexAccount, selectors [
 }
 
 // codexRecordNamed is the index of the one record name names in full, -1 for
-// none. A stored key is unique, so it is asked first.
+// none (accounts.CodexRecordsNamed). A stored key is unique, so it is asked
+// first, as FindStoredByName asks it.
 func codexRecordNamed(records []accounts.StoredCodexAccount, name string) (int, error) {
-	for index, record := range records {
-		if strings.EqualFold(strings.TrimSpace(record.Email), name) {
-			return index, nil
-		}
-	}
-	var matches []int
-	for index, record := range records {
-		if strings.EqualFold(strings.TrimSpace(record.LoginEmail()), name) || strings.EqualFold(strings.TrimSpace(record.DisplayName()), name) {
-			matches = append(matches, index)
-		}
+	matches, byName := accounts.CodexRecordsNamed(records, name)
+	if len(matches) == 0 {
+		matches = byName
 	}
 	switch len(matches) {
 	case 0:

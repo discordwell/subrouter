@@ -626,47 +626,29 @@ var ErrAmbiguousStoredName = errors.New("more than one account has that name")
 
 // FindStoredByName finds the one record a person named in full, ignoring
 // case: its stored key, else an API key's label ("work" for "apikey:work"),
-// else its login email or the name views print for it (DisplayName). A
+// else its login email or a name views print for it (CodexRecordsNamed). A
 // fragment never matches, so a command that destroys what it finds cannot
 // land on a record whose email merely contains the name, as FindStored's
 // substring fallback can. A stored key is unique, so it always selects one
 // record; a login email or display name that two records share is
 // ErrAmbiguousStoredName.
 func (s CodexStore) FindStoredByName(name string) (StoredCodexAccount, bool, error) {
-	needle := strings.TrimSpace(name)
-	if needle == "" {
+	if strings.TrimSpace(name) == "" {
 		return StoredCodexAccount{}, false, nil
 	}
 	all, err := s.ListStored()
 	if err != nil {
 		return StoredCodexAccount{}, false, err
 	}
-	byKey := func(key string) []StoredCodexAccount {
-		var matches []StoredCodexAccount
-		for _, account := range all {
-			if strings.EqualFold(strings.TrimSpace(account.Email), key) {
-				matches = append(matches, account)
-			}
-		}
-		return matches
-	}
-	matches := byKey(needle)
-	if len(matches) == 0 && !strings.HasPrefix(needle, "apikey:") && !strings.Contains(needle, "@") {
-		matches = byKey("apikey:" + needle)
-	}
+	matches, byName := CodexRecordsNamed(all, name)
 	if len(matches) == 0 {
-		for _, account := range all {
-			if strings.EqualFold(strings.TrimSpace(account.LoginEmail()), needle) ||
-				strings.EqualFold(strings.TrimSpace(account.DisplayName()), needle) {
-				matches = append(matches, account)
-			}
-		}
+		matches = byName
 	}
 	switch len(matches) {
 	case 0:
 		return StoredCodexAccount{}, false, nil
 	case 1:
-		return matches[0], true, nil
+		return all[matches[0]], true, nil
 	}
 	return StoredCodexAccount{}, false, fmt.Errorf("%w: %q", ErrAmbiguousStoredName, name)
 }
