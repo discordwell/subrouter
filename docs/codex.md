@@ -254,7 +254,7 @@ either names its target or previews first.
   wait. An older server that does not know `best=true` gets the client-side
   pick instead.
 - `sr reset <email>` resets that account. Flags work on either side of the
-  email: `sr reset <email> --dry-run` previews and redeems nothing.
+  email.
 - `sr reset --all` lists what it would redeem, with each account's weekly wait
   and credit expiry, and asks before spending. Without a terminal it refuses;
   pass `--yes` to confirm from a script. It then redeems exactly the listed
