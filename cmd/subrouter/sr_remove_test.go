@@ -605,3 +605,104 @@ func TestRemoveWithAServerSelectedSaysWhatTheServerHoldsUnderTheName(t *testing.
 		t.Fatalf("the command the answer named: %v\n%s", err, out)
 	}
 }
+
+// Every retired removal pointer names, in one whole line, a command that does
+// what the spelling asked, for the provider it named, with the account in the
+// account slot (PATCHES §136). A spelling that named claude with a server or
+// `remote` scope was offered a Codex removal too, and the --server form took
+// a provider word for the account (`sr remove grok x --server home` pointed at
+// removing an account named "grok").
+func TestRetiredRemovalPointersNameTheRemovalForTheProviderTyped(t *testing.T) {
+	const bothForms = "use `sr claude remove %[1]s --server %[2]s` for a Claude account, or `SUBROUTER_CODEX_SERVER=%[2]s sr codex remove %[1]s` for a Codex account"
+	for _, tc := range []struct {
+		keyed bool
+		args  []string
+		want  string
+	}{
+		{false, []string{"remove", "local", "claude", "work"}, "`sr remove local claude` is retired; use `sr claude remove work`"},
+		{true, []string{"remove", "local", "claude", "work"}, "`sr remove local claude` is retired; use `sr claude remove work`"},
+		{false, []string{"remove", "local", "work"}, "`sr remove local` is retired; use `sr remove work`"},
+		{true, []string{"remove", "local", "work"}, "`sr remove local` is retired; use `SUBROUTER_CODEX_SERVER=local sr remove work`"},
+		{true, []string{"rm", "local", "codex", "a@example.com"}, "`sr rm local codex` is retired; use `SUBROUTER_CODEX_SERVER=local sr codex remove a@example.com`"},
+		{false, []string{"remove", "local", "openai", "a@example.com"}, "`sr remove local openai` is retired; use `sr codex remove a@example.com`"},
+		{true, []string{"remove", "local", "kimi", "plan"}, "`sr remove local kimi` is retired; use `SUBROUTER_CODEX_SERVER=local sr kimi remove plan`"},
+		{true, []string{"remove", "local", "grok", "grok-subscription"}, "`sr remove local grok` is retired; use `SUBROUTER_CODEX_SERVER=local sr remove grok-subscription`"},
+		{true, []string{"remove", "home", "claude", "work"}, "`sr remove home claude` is retired; use `sr claude remove work --server home`"},
+		{true, []string{"remove", "remote", "claude", "work"}, "`sr remove remote claude` is retired; use `sr claude remove work --server home`"},
+		{true, []string{"remove", "box2", "Anthropic", "work"}, "`sr remove box2 Anthropic` is retired; use `sr claude remove work --server box2`"},
+		{true, []string{"remove", "home", "worker@example.com"}, "`sr remove home` is retired; " + fmt.Sprintf(bothForms, "worker@example.com", "home")},
+		{true, []string{"remove", "remote", "work"}, "`sr remove remote` is retired; use `sr claude remove work --server home` for a Claude account, " +
+			"or `sr codex remove work` with the server selected for a Codex account"},
+		{true, []string{"remove", "box2", "codex", "a@example.com"}, "`sr remove box2 codex` is retired; use `SUBROUTER_CODEX_SERVER=box2 sr codex remove a@example.com`"},
+		{true, []string{"remove", "remote", "openai", "a@example.com"}, "`sr remove remote openai` is retired; use `sr codex remove a@example.com` with the server selected (`sr remote use <server>`)"},
+		{true, []string{"remove", "home", "kimi", "plan"}, "`sr remove home kimi` is retired; use `SUBROUTER_CODEX_SERVER=home sr kimi remove plan`"},
+		{true, []string{"remove", "home", "grok", "x"}, "`sr remove home grok` is retired, and no command removes a Grok account or key from a server"},
+		{true, []string{"rm", "work", "--server", "home"}, "`sr rm --server` is retired; " + fmt.Sprintf(bothForms, "work", "home")},
+		// The fold drops the provider word of `sr rm codex …` before any
+		// retired check reads it, so this pointer cannot tell it was typed.
+		{true, []string{"rm", "codex", "a@example.com", "--server", "home"}, "`sr rm --server` is retired; " + fmt.Sprintf(bothForms, "a@example.com", "home")},
+		{true, []string{"remove", "--server", "home", "claude", "work"}, "`sr remove claude --server` is retired; use `sr claude remove work --server home`"},
+		{true, []string{"remove", "kimi", "plan", "--server=box2"}, "`sr remove kimi --server` is retired; use `SUBROUTER_CODEX_SERVER=box2 sr kimi remove plan`"},
+		{true, []string{"remove", "grok", "x", "--server", "home"}, "`sr remove grok --server` is retired, and no command removes a Grok account or key from a server"},
+		{true, []string{"rm", "--server", "home"}, "`sr rm --server` is retired; " + fmt.Sprintf(bothForms, "<name>", "home")},
+	} {
+		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
+			boxes := []string{}
+			if tc.keyed {
+				boxes = []string{"home", "box2"}
+			}
+			m := newGrammarMachine(t, tc.keyed, boxes...)
+			m.addSetupTokenProfile("work")
+			plantLocalCodex(t, "worker@example.com", "worker@example.com")
+			for _, box := range m.boxes {
+				box.plant("work")
+				box.plantCodex(t, "worker@example.com", "worker@example.com")
+			}
+			out, err := m.run("sr", tc.args...)
+			if err == nil || err.Error() != tc.want {
+				t.Fatalf("sr %q: %v\n%s\nwant %s", tc.args, err, out, tc.want)
+			}
+			m.requireLocalProfile("work")
+			if keys := localCodexKeys(t); !slices.Equal(keys, []string{"worker@example.com"}) {
+				t.Fatalf("a retired spelling changed this machine's pool: %v", keys)
+			}
+			for name, box := range m.boxes {
+				if seen := box.seen(); len(seen) > 0 {
+					t.Fatalf("a retired spelling reached %s: %v", name, seen)
+				}
+			}
+			if len(m.codexInvocations()) > 0 {
+				t.Fatal("a retired spelling ran the Codex CLI")
+			}
+			m.requireDaemonUntouched()
+		})
+	}
+}
+
+// The Codex form a server removal pointer names does what it says: with
+// SUBROUTER_CODEX_SERVER naming the server, `sr codex remove <account>`
+// removes that server's Codex account and nothing else.
+func TestRetiredRemovalPointersCodexFormRemovesTheServersCodexAccount(t *testing.T) {
+	m := newGrammarMachine(t, true, "home", "box2")
+	box2 := m.boxes["box2"]
+	box2.plant("worker@example.com")
+	box2.plantCodex(t, "worker@example.com", "worker@example.com")
+	plantLocalCodex(t, "worker@example.com", "worker@example.com")
+	t.Setenv("SUBROUTER_CODEX_SERVER", "box2")
+	out, err := m.run("sr", "codex", "remove", "worker@example.com")
+	if err != nil || out != "Removed Codex account worker@example.com from server box2.\n" {
+		t.Fatalf("SUBROUTER_CODEX_SERVER=box2 sr codex remove worker@example.com: %v\n%s", err, out)
+	}
+	if keys := box2.codexKeys(t); len(keys) != 0 {
+		t.Fatalf("box2 still holds %v", keys)
+	}
+	if _, ok := box2.holds("worker@example.com"); !ok {
+		t.Fatal("the Codex removal took box2's Claude account of the same name")
+	}
+	if keys := localCodexKeys(t); !slices.Equal(keys, []string{"worker@example.com"}) {
+		t.Fatalf("this machine's pool is %v", keys)
+	}
+	if seen := m.boxes["home"].seen(); len(seen) != 0 {
+		t.Fatalf("the removal reached home: %v", seen)
+	}
+}
