@@ -182,31 +182,23 @@ func codexIsolationTargetsFromListWithAllowlist(
 	if err != nil {
 		return nil, 0, err
 	}
-	active, activeOK, activeErr := accounts.ReadActiveCodexAuth()
-	if activeErr != nil {
-		// Explicit provenance remains authoritative when interactive auth is
-		// unreadable. Missing provenance still requires migration.
-		activeOK = false
-	}
+	// The serving daemon's own question (accounts.CodexServingCheck): a target
+	// is a record it refuses.
+	check := accounts.ReadCodexServingCheck()
 	targets := make([]accounts.StoredCodexAccount, 0)
 	allowed := 0
 	for _, account := range stored {
-		if account.IsAPIKey() || account.ProviderOrDefault() != accounts.ProviderCodex || account.Auth.Tokens == nil {
-			continue
-		}
-		trusted := account.OAuthCredentialOrigin == accounts.CodexOAuthOriginIsolatedServerLogin ||
-			account.OAuthCredentialOrigin == accounts.CodexOAuthOriginServerAttested
-		sharesActive := activeOK && active.Tokens != nil && active.Tokens.RefreshToken != "" &&
-			active.Tokens.RefreshToken == account.Auth.Tokens.RefreshToken
-		// A named, trusted account may be deliberately quarantined while it
-		// still shares the machine's interactive chain. This exception applies
-		// only to the deployment preflight. Serving still rejects the shared
-		// chain in validateServingCredentialIsolation, so the account cannot
-		// rotate the interactive credential.
-		if !trusted || (sharesActive && !codexIsolationSharedAccountAllowed(account, allowShared)) {
-			targets = append(targets, account)
-		} else if sharesActive {
+		switch refusal := check.Refusal(account); {
+		case refusal == "":
+		case refusal == accounts.CodexRefusalSharesPersonalLogin && codexIsolationSharedAccountAllowed(account, allowShared):
+			// A named, trusted account may be deliberately quarantined while
+			// it still shares the machine's interactive chain. This exception
+			// applies only to the deployment preflight. Serving still rejects
+			// the shared chain, so the account cannot rotate the interactive
+			// credential.
 			allowed++
+		default:
+			targets = append(targets, account)
 		}
 	}
 	return targets, allowed, nil

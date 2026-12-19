@@ -410,29 +410,23 @@ func codexCredentialOriginAllowsActiveAuthSync(origin CodexOAuthCredentialOrigin
 		origin != CodexOAuthOriginServerAttested
 }
 
+// validateServingCredentialIsolation is the serving daemon's gate: a store that
+// never writes ~/.codex refuses what CodexServingCheck refuses. The first
+// result is the reason logged at Debug.
 func (s CodexStore) validateServingCredentialIsolation(account StoredCodexAccount) (string, error) {
-	if !s.DisableActiveAuthSync || account.Auth.Tokens == nil {
+	if !s.DisableActiveAuthSync {
 		return "", nil
 	}
-	if s.RequireIsolatedOAuth &&
-		account.OAuthCredentialOrigin != CodexOAuthOriginIsolatedServerLogin &&
-		account.OAuthCredentialOrigin != CodexOAuthOriginServerAttested {
+	check := ReadCodexServingCheck()
+	check.requireIsolatedOrigin = s.RequireIsolatedOAuth
+	switch check.Refusal(account) {
+	case "":
+		return "", nil
+	case CodexRefusalSharesPersonalLogin:
+		return "shared_active_refresh_token", &CodexUnisolatedCredentialError{}
+	default:
 		return "oauth_origin_not_isolated", &CodexUnisolatedCredentialError{}
 	}
-	active, ok, err := ReadActiveCodexAuth()
-	if err != nil {
-		// Explicit isolated provenance is the serving authority. The active file
-		// is only a defense-in-depth check for a known shared refresh token; an
-		// unrelated malformed or unreadable interactive file must not disable
-		// every isolated account on a shared server.
-		return "", nil
-	}
-	if ok && active.Tokens != nil &&
-		active.Tokens.RefreshToken != "" &&
-		active.Tokens.RefreshToken == account.Auth.Tokens.RefreshToken {
-		return "shared_active_refresh_token", &CodexUnisolatedCredentialError{}
-	}
-	return "", nil
 }
 
 func (s CodexStore) recoverRefreshedAccount(previous StoredCodexAccount) (StoredCodexAccount, bool) {

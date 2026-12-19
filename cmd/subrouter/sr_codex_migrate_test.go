@@ -1309,3 +1309,65 @@ func TestLocalCodexStoreServingDoesNotAssumeUnconfiguredSelectedRemoteIsLocal(t 
 		t.Fatal("selected loopback server was not treated as the local credential store")
 	}
 }
+
+// The account manager's isolation targets are exactly the records the serving
+// daemon's store refuses, for every origin and every state of the person's
+// own Codex login: both read accounts.CodexServingCheck (PATCHES §136).
+func TestCodexIsolationTargetsAreTheRecordsTheServingStoreRefuses(t *testing.T) {
+	origins := []accounts.CodexOAuthCredentialOrigin{
+		"", accounts.CodexOAuthOriginInteractiveImport, accounts.CodexOAuthOriginIsolatedServerLogin,
+		accounts.CodexOAuthOriginServerAttested, "some-later-origin",
+	}
+	for _, origin := range origins {
+		for _, personal := range []string{"none", "same chain", "other chain", "unreadable"} {
+			t.Run(string(origin)+"/"+personal, func(t *testing.T) {
+				t.Setenv("HOME", t.TempDir())
+				t.Setenv("CODEX_HOME", "")
+				t.Setenv("SUBROUTER_STATE_DIR", "")
+				store := accounts.DefaultCodexStore()
+				auth := testCodexAuth("alice@example.com", "acct-alice")
+				record := accounts.StoredCodexAccount{
+					Email: "alice@example.com", AddedAt: time.Now().UTC().Format(time.RFC3339),
+					OAuthCredentialOrigin: origin, Auth: auth,
+				}
+				if err := store.SaveStored(record); err != nil {
+					t.Fatal(err)
+				}
+				switch personal {
+				case "same chain":
+					if err := accounts.WriteActiveCodexAuth(auth); err != nil {
+						t.Fatal(err)
+					}
+				case "other chain":
+					if err := accounts.WriteActiveCodexAuth(testCodexAuth("alice@example.com", "acct-personal")); err != nil {
+						t.Fatal(err)
+					}
+				case "unreadable":
+					path := accounts.DefaultCodexAuthPath()
+					if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+
+				serving := store
+				serving.DisableActiveAuthSync, serving.RequireIsolatedOAuth = true, true
+				_, _, refreshErr := serving.RefreshStoredIfExpired(context.Background(), nil, record)
+				var unisolated *accounts.CodexUnisolatedCredentialError
+				refused := errors.As(refreshErr, &unisolated)
+				if refreshErr != nil && !refused {
+					t.Fatalf("serving refresh error = %v", refreshErr)
+				}
+				targets, err := codexIsolationTargets(store)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if targeted := len(targets) == 1; targeted != refused {
+					t.Fatalf("isolation target = %v, serving store refused = %v", targeted, refused)
+				}
+			})
+		}
+	}
+}

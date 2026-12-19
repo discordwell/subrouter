@@ -122,3 +122,55 @@ func TestServingGateRefusesByOriginAndSharedChainForEveryStoreFlag(t *testing.T)
 		}
 	}
 }
+
+// CodexServingCheck names why the daemon refuses each record it refuses: the
+// person's own login (interactive-import), a record of no trusted provenance
+// (legacy, and an origin this build does not know), or a trusted record
+// whose chain ~/.codex holds. Provenance is asked first, so a personal-login
+// record that ~/.codex also holds reads as the personal login. Records the
+// daemon never refreshes (API keys, other providers, no tokens) serve.
+func TestCodexServingCheckNamesWhyARecordDoesNotServe(t *testing.T) {
+	cases := []struct {
+		origin   CodexOAuthCredentialOrigin
+		personal servingGatePersonalLogin
+		want     CodexServingRefusal
+	}{
+		{CodexOAuthOriginIsolatedServerLogin, personalLoginOtherChain, ""},
+		{CodexOAuthOriginServerAttested, personalLoginMissing, ""},
+		{CodexOAuthOriginIsolatedServerLogin, personalLoginUnreadable, ""},
+		{CodexOAuthOriginInteractiveImport, personalLoginOtherChain, CodexRefusalPersonalLogin},
+		{CodexOAuthOriginInteractiveImport, personalLoginSameChain, CodexRefusalPersonalLogin},
+		{"", personalLoginMissing, CodexRefusalLegacy},
+		{"", personalLoginSameChain, CodexRefusalLegacy},
+		{"some-later-origin", personalLoginOtherChain, CodexRefusalLegacy},
+		{CodexOAuthOriginIsolatedServerLogin, personalLoginSameChain, CodexRefusalSharesPersonalLogin},
+		{CodexOAuthOriginServerAttested, personalLoginSameChain, CodexRefusalSharesPersonalLogin},
+	}
+	for _, tc := range cases {
+		t.Run(string(tc.origin)+"/"+string(tc.personal), func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			t.Setenv("CODEX_HOME", "")
+			record := storedOAuthAccount("alice@example.com", "pool", time.Now().Add(time.Hour))
+			record.OAuthCredentialOrigin = tc.origin
+			writeServingGatePersonalLogin(t, tc.personal, record)
+			if got := ReadCodexServingCheck().Refusal(record); got != tc.want {
+				t.Fatalf("Refusal = %q, want %q", got, tc.want)
+			}
+		})
+	}
+
+	t.Run("records the daemon never refreshes", func(t *testing.T) {
+		t.Setenv("HOME", t.TempDir())
+		t.Setenv("CODEX_HOME", "")
+		apiKey := StoredCodexAccount{Email: "apikey:work", Auth: CodexAuthFile{AuthMode: "apikey", OpenAIAPIKey: "sk-test"}}
+		otherProvider := storedOAuthAccount("bob@example.com", "other", time.Now().Add(time.Hour))
+		otherProvider.Provider = ProviderKimi
+		noTokens := StoredCodexAccount{Email: "carol@example.com"}
+		check := ReadCodexServingCheck()
+		for _, record := range []StoredCodexAccount{apiKey, otherProvider, noTokens} {
+			if got := check.Refusal(record); got != "" {
+				t.Fatalf("Refusal(%s) = %q, want it served", record.Email, got)
+			}
+		}
+	})
+}
