@@ -1170,7 +1170,7 @@ func (r srRunner) addCodexPinned(ctx context.Context, deviceAuth bool, expectedE
 	if err != nil {
 		return err
 	}
-	added.servedElsewhere = codexStoreServedElsewhere(r.store)
+	added.daemon = readCodexDaemonStore(r.store)
 	r.reportCodexAdd(added)
 	return nil
 }
@@ -1340,7 +1340,7 @@ func (r srRunner) importActive(ctx context.Context) error {
 	if !ready {
 		return fmt.Errorf("no active Codex OAuth auth found in %s", accounts.DefaultCodexAuthPath())
 	}
-	servedBefore := codexServingNow(r.store)
+	servedBefore, servingKnown := codexServingBefore(r.store)
 	var account accounts.StoredCodexAccount
 	var existed bool
 	err = proxy.PublishAccountDiskMutation(ctx, r.store.StoreDir(), func() (bool, error) {
@@ -1356,7 +1356,9 @@ func (r srRunner) importActive(ctx context.Context) error {
 	} else {
 		fmt.Fprintf(r.out, "Imported account: %s\n", account.DisplayName())
 	}
-	r.printImportServing(servedBefore, account)
+	if servingKnown {
+		r.printImportServing(servedBefore, account)
+	}
 	return nil
 }
 
@@ -2351,7 +2353,7 @@ func (r srRunner) switchAccount(ctx context.Context, selector string, opts srSwi
 	if err := codexSwitchRefusesProvider(r.programOrSubrouter(), account.DisplayName(), account.ProviderOrDefault()); err != nil {
 		return err
 	}
-	servedBefore := codexServingNow(r.store)
+	servedBefore, servingKnown := codexServingBefore(r.store)
 	var restamped accounts.StoredCodexAccount
 	var didRestamp bool
 	err = proxy.WithAccountDiskMutationPublication(ctx, r.store.StoreDir(), func(publish func() error) error {
@@ -2409,7 +2411,9 @@ func (r srRunner) switchAccount(ctx context.Context, selector string, opts srSwi
 		}
 		fmt.Fprintf(r.out, "Synced %s auth: %s\n", result.Tool, result.Path)
 	}
-	r.printSwitchLeftServing(servedBefore, activated, demoted, restamped, didRestamp)
+	if servingKnown {
+		r.printSwitchLeftServing(servedBefore, activated, demoted, restamped, didRestamp)
+	}
 	if opts.restartCodexGUI {
 		return r.reportCodexGUIRestart(ctx)
 	}

@@ -706,7 +706,7 @@ func (r srRunner) migrateCodexIsolation(ctx context.Context, args []string) erro
 	fmt.Fprintf(r.out, "Found %d Codex OAuth account(s) that need isolated re-login:\n", len(targets))
 	printCodexTargetReasons(r.out, targets)
 	fmt.Fprintln(r.out, "Each login uses a temporary CODEX_HOME; ~/.codex/auth.json will not be changed.")
-	servedElsewhere := codexStoreServedElsewhere(r.store)
+	daemon := readCodexDaemonStore(r.store)
 
 	for index, target := range targets {
 		fmt.Fprintf(r.out, "\nSign in as %s (%d/%d).\n", target.DisplayName(), index+1, len(targets))
@@ -745,7 +745,7 @@ func (r srRunner) migrateCodexIsolation(ctx context.Context, args []string) erro
 		// Every target is a record the daemon refuses to serve
 		// (codexIsolationTargets), and the replacement is an isolated login.
 		added := newCodexAdded(auth, email, codexAddToThisMachine)
-		added.again, added.revived, added.servedElsewhere = true, true, servedElsewhere
+		added.again, added.revived, added.daemon = true, true, daemon
 		r.printCodexAdded(added)
 	}
 

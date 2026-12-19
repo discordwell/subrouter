@@ -30,11 +30,11 @@ type codexAdded struct {
 	// pool does not say.
 	again bool
 	// revived: the record replaced was one the daemon refuses to serve,
-	// judged by codexIsolationTargets before the save.
+	// judged by the serving report (readCodexServing) before the save.
 	revived bool
-	// servedElsewhere is the account store this machine's daemon serves in
-	// place of the one the add wrote (codexStoreServedElsewhere), or "".
-	servedElsewhere string
+	// daemon is which store this machine's daemon serves, as far as the CLI
+	// can tell (readCodexDaemonStore).
+	daemon codexDaemonStore
 }
 
 type codexAddPool int
@@ -114,10 +114,10 @@ func (r srRunner) printCodexAdded(a codexAdded) {
 		fmt.Fprintf(r.out, "\n%s\n", a.headline())
 	}
 	switch {
-	case a.servedElsewhere != "":
+	case a.daemon.elsewhere != "":
 		fmt.Fprintf(r.out, "This machine's daemon serves another account store (%s, bound with %s daemon bind-state), so it does not serve this account.\n",
-			a.servedElsewhere, r.programOrSubrouter())
-	case a.revived:
+			a.daemon.elsewhere, r.programOrSubrouter())
+	case a.revived && a.daemon.servesWritten():
 		fmt.Fprintln(r.out, "It was not serving the pool before, and now it is.")
 	}
 	if a.pool == codexAddToServer {
@@ -140,36 +140,43 @@ func (r srRunner) reportCodexAdd(a codexAdded) {
 }
 
 // codexDaemonRefuses reports whether the daemon refuses to serve the stored
-// record account, by the test migrate-isolation and the status banner use
-// (codexIsolationTargets). A store it cannot read says no: the report claims
-// only what it checked.
+// record account, by the serving report sr status reads (readCodexServing).
+// A store it cannot read says no: the report claims only what it checked.
 func codexDaemonRefuses(store accounts.CodexStore, account accounts.StoredCodexAccount) bool {
-	targets, err := codexIsolationTargets(store)
-	if err != nil {
-		return false
-	}
-	for _, target := range targets {
-		if strings.EqualFold(strings.TrimSpace(target.Email), strings.TrimSpace(account.Email)) {
-			return true
-		}
-	}
-	return false
+	report, err := readCodexServing(store)
+	return err == nil && report.refusals[account.Email] != ""
 }
 
-// codexStoreServedElsewhere is the account store this machine's daemon
-// serves when `sr daemon bind-state` bound it to one other than store, or "".
-// A binding it cannot read says nothing.
-func codexStoreServedElsewhere(store accounts.CodexStore) string {
+// codexDaemonStore is which account store this machine's daemon serves, as
+// far as the CLI can tell (PATCHES §136): the store a command writes, another
+// store `sr daemon bind-state` bound it to (elsewhere), or unknown, when a
+// binding is there and cannot be read. Only when it serves the written store
+// may a line say a record of that store started or stopped serving: the add
+// report, and the lines a switch and an import print, all ask it.
+type codexDaemonStore struct {
+	elsewhere string
+	unknown   bool
+}
+
+func (d codexDaemonStore) servesWritten() bool { return !d.unknown && d.elsewhere == "" }
+
+// readCodexDaemonStore reads the binding of the store a command writes. A
+// binding to that same store (a supervised daemon on the default state) is
+// no binding.
+func readCodexDaemonStore(store accounts.CodexStore) codexDaemonStore {
 	binding, found, err := readLocalServingStoreBinding(store)
-	if err != nil || !found {
-		return ""
+	if err != nil {
+		return codexDaemonStore{unknown: true}
+	}
+	if !found {
+		return codexDaemonStore{}
 	}
 	written := store.Dir
 	if resolved, err := filepath.EvalSymlinks(written); err == nil {
 		written = resolved
 	}
 	if filepath.Clean(written) == filepath.Clean(binding.AccountsDir) {
-		return ""
+		return codexDaemonStore{}
 	}
-	return binding.AccountsDir
+	return codexDaemonStore{elsewhere: binding.AccountsDir}
 }
