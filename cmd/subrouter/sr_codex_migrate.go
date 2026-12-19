@@ -487,18 +487,23 @@ func isolatedCodexAuthSharesActive(auth accounts.CodexAuthFile) bool {
 	return active.Tokens.RefreshToken != "" && active.Tokens.RefreshToken == auth.Tokens.RefreshToken
 }
 
-func codexIsolationDoctorCheck(store accounts.CodexStore) doctorCheck {
+// codexIsolationDoctorChecks is one failed row per record the daemon refuses,
+// by its label with its reason and the command that fixes it, as sr status
+// names it, and the all-at-once row for two or more (PATCHES §136). Upstream
+// printed a count.
+func codexIsolationDoctorChecks(store accounts.CodexStore, program string) []doctorCheck {
 	targets, err := codexIsolationTargets(store)
 	if err != nil {
-		return doctorCheck{"fail", "Codex isolation", err.Error()}
+		return []doctorCheck{{"fail", "Codex isolation", err.Error()}}
 	}
-	if len(targets) > 0 {
-		return doctorCheck{
-			"fail", "Codex isolation",
-			fmt.Sprintf("%d account(s) need isolated re-login; run '%s'", len(targets), codexIsolationRemediation),
-		}
+	if len(targets) == 0 {
+		return []doctorCheck{{"ok", "Codex isolation", "all local OAuth accounts are isolated"}}
 	}
-	return doctorCheck{"ok", "Codex isolation", "all local OAuth accounts are isolated"}
+	var checks []doctorCheck
+	for _, line := range codexNotServingLines(program, targets) {
+		checks = append(checks, doctorCheck{"fail", "Codex isolation", line})
+	}
+	return checks
 }
 
 func localCodexStoreServesLegacy(store accounts.CodexStore) bool {

@@ -453,9 +453,9 @@ func runDoctorWith(ctx context.Context, controller serviceController, controller
 
 		checks = append(checks, remoteAccountImportChecks(ctx, store, client)...)
 		if source == broker.CredentialSourceLocal {
-			checks = append(checks, codexIsolationDoctorCheck(store))
+			checks = append(checks, codexIsolationDoctorChecks(store, programBase())...)
 		} else if source == broker.CredentialSourceLegacy && localCodexStoreServesLegacy(store) {
-			checks = append(checks, codexIsolationDoctorCheck(store))
+			checks = append(checks, codexIsolationDoctorChecks(store, programBase())...)
 		}
 
 		list, listErr := store.List()
