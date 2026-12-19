@@ -1148,6 +1148,13 @@ func (r srRunner) addCodex(ctx context.Context, deviceAuth bool) error {
 // stored, exactly as serverLoginOne checks it for a server add: a browser
 // signed in as someone else cannot enrol itself here either.
 func (r srRunner) addCodexPinned(ctx context.Context, deviceAuth bool, expectedEmail string) error {
+	if expectedEmail != "" {
+		pin, err := r.confirmNearCodexPin(expectedEmail, r.localCodexLoginEmails(), "on this machine")
+		if err != nil {
+			return err
+		}
+		expectedEmail = pin
+	}
 	auth, email, err := r.isolatedCodexLogin(ctx, deviceAuth, "")
 	if err != nil {
 		return err

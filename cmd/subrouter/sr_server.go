@@ -2532,6 +2532,13 @@ func (r srRunner) serverLoginOne(ctx context.Context, server srServerConfig, dev
 	if err := r.ensureServerAccountImportAvailable(ctx, server); err != nil {
 		return err
 	}
+	if expectedEmail != "" {
+		pin, err := r.confirmNearCodexPin(expectedEmail, r.serverCodexLoginEmails(ctx, server), "on server "+server.Name)
+		if err != nil {
+			return err
+		}
+		expectedEmail = pin
+	}
 	// The one isolated login, which also serializes concurrent logins: browser
 	// OAuth binds a fixed localhost callback port.
 	auth, email, err := r.isolatedCodexLogin(ctx, deviceAuth, server.Name)
@@ -2596,11 +2603,28 @@ func (r srRunner) serverLoginOne(ctx context.Context, server srServerConfig, dev
 // nothing here, and an entry with no admin credential, whose token may import
 // but not list, is not asked.
 func (r srRunner) serverHoldsCodexLogin(ctx context.Context, server srServerConfig, auth accounts.CodexAuthFile) bool {
-	if strings.TrimSpace(server.AdminToken) == "" && server.requestClient == nil && !r.credentialUploadPublicOnly {
-		return false
-	}
 	// Only the report's first line waits on it; the new login waits for the
 	// upload below.
+	held, ok := r.serverAccountList(ctx, server)
+	if !ok {
+		return false
+	}
+	for _, account := range held {
+		if account.Provider == accounts.ProviderCodex && account.AuthMode == accounts.AuthModeOAuth &&
+			accounts.CodexIdentifierMatchesAuth(account.ID, auth) {
+			return true
+		}
+	}
+	return false
+}
+
+// serverAccountList is server's account list, asked over the path an upload
+// takes within five seconds, or ok false when it does not answer. An entry
+// with no admin credential, whose token may import but not list, is not asked.
+func (r srRunner) serverAccountList(ctx context.Context, server srServerConfig) ([]remoteServerAccount, bool) {
+	if strings.TrimSpace(server.AdminToken) == "" && server.requestClient == nil && !r.credentialUploadPublicOnly {
+		return nil, false
+	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	res, _, err := r.doServerAdmin(ctx, server, serverAdminCall{
@@ -2611,20 +2635,14 @@ func (r srRunner) serverHoldsCodexLogin(ctx context.Context, server srServerConf
 		publicOnly: r.credentialUploadPublicOnly,
 	})
 	if err != nil {
-		return false
+		return nil, false
 	}
 	defer res.Body.Close()
 	var held []remoteServerAccount
 	if res.StatusCode < 200 || res.StatusCode >= 300 || json.NewDecoder(io.LimitReader(res.Body, 4<<20)).Decode(&held) != nil {
-		return false
+		return nil, false
 	}
-	for _, account := range held {
-		if account.Provider == accounts.ProviderCodex && account.AuthMode == accounts.AuthModeOAuth &&
-			accounts.CodexIdentifierMatchesAuth(account.ID, auth) {
-			return true
-		}
-	}
-	return false
+	return held, true
 }
 
 // printUploadOutcome reports a credential upload as one line the user can
