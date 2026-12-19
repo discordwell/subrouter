@@ -546,9 +546,10 @@ func TestGrammarAddrRefusesASetupToken(t *testing.T) {
 	}
 }
 
-// `sr addr` is Claude-only.
+// A bare `sr addr` names the Claude login. (`sr addr codex` is the Codex add,
+// TestGrammarCodexAddIsTheIsolatedPoolLogin.)
 func TestGrammarAddrNeedsTheClaudeProvider(t *testing.T) {
-	for _, args := range [][]string{{"addr"}, {"addr", "codex"}} {
+	for _, args := range [][]string{{"addr"}} {
 		m := newGrammarMachine(t, false)
 		_, err := m.run("sr", args...)
 		if err == nil || !strings.Contains(err.Error(), "addr claude") {
@@ -899,10 +900,14 @@ func TestGrammarCodexLoginAndLogoutReachTheRealCodexCLI(t *testing.T) {
 }
 
 // `sr codex add` / `sr add codex` join the pool through an isolated login: a
-// throwaway CODEX_HOME, never the owner's.
+// throwaway CODEX_HOME, never the owner's. Every Codex add is that one browser
+// OAuth login, so the `addr` spellings are the same command (PATCHES §136).
 func TestGrammarCodexAddIsTheIsolatedPoolLogin(t *testing.T) {
 	for _, program := range []string{"sr", "subrouter"} {
-		for _, args := range [][]string{{"codex", "add"}, {"add", "codex"}, {"add", "codex", "--device-auth"}} {
+		for _, args := range [][]string{
+			{"codex", "add"}, {"add", "codex"}, {"add", "codex", "--device-auth"},
+			{"codex", "addr"}, {"addr", "codex"}, {"addr", "OpenAI"}, {"addr", "chatgpt", "--device-auth"},
+		} {
 			t.Run(program+" "+strings.Join(args, " "), func(t *testing.T) {
 				m := newGrammarMachine(t, false)
 				out, err := m.run(program, args...)
@@ -932,21 +937,33 @@ func TestGrammarCodexAddIsTheIsolatedPoolLogin(t *testing.T) {
 // --email pins the identity: checked for shape before the browser opens and
 // against the signed-in account before anything is stored.
 func TestGrammarCodexAddEmailPin(t *testing.T) {
-	m := newGrammarMachine(t, false)
-	if out, err := m.run("sr", "codex", "add", "--email", "fresh@example.com"); err != nil {
-		t.Fatalf("matching pin: %v\n%s", err, out)
-	}
-	if _, found, _ := accounts.DefaultCodexStore().FindStored("fresh@example.com"); !found {
-		t.Fatal("a matching login was not stored")
+	for _, args := range [][]string{
+		{"codex", "add", "--email", "fresh@example.com"},
+		{"codex", "addr", "--email", "fresh@example.com"},
+		{"addr", "codex", "--email=fresh@example.com"},
+	} {
+		m := newGrammarMachine(t, false)
+		if out, err := m.run("sr", args...); err != nil {
+			t.Fatalf("%v, a matching pin: %v\n%s", args, err, out)
+		}
+		if _, found, _ := accounts.DefaultCodexStore().FindStored("fresh@example.com"); !found {
+			t.Fatalf("%v: a matching login was not stored", args)
+		}
 	}
 
-	m = newGrammarMachine(t, false)
-	_, err := m.run("sr", "add", "codex", "--email=other@example.com")
-	if err == nil || !strings.Contains(err.Error(), "expected other@example.com") {
-		t.Fatalf("a mismatched login was not refused: %v", err)
-	}
-	if _, found, _ := accounts.DefaultCodexStore().FindStored("fresh@example.com"); found {
-		t.Fatal("a mismatched login was stored")
+	for _, args := range [][]string{
+		{"add", "codex", "--email=other@example.com"},
+		{"codex", "addr", "--email", "other@example.com"},
+		{"addr", "codex", "--email", "other@example.com"},
+	} {
+		m := newGrammarMachine(t, false)
+		_, err := m.run("sr", args...)
+		if err == nil || !strings.Contains(err.Error(), "expected other@example.com") {
+			t.Fatalf("%v: a mismatched login was not refused: %v", args, err)
+		}
+		if _, found, _ := accounts.DefaultCodexStore().FindStored("fresh@example.com"); found {
+			t.Fatalf("%v: a mismatched login was stored", args)
+		}
 	}
 
 	for _, args := range [][]string{
@@ -954,13 +971,111 @@ func TestGrammarCodexAddEmailPin(t *testing.T) {
 		{"codex", "add", "--email"},
 		{"codex", "add", "stray"},
 	} {
-		m = newGrammarMachine(t, false)
+		m := newGrammarMachine(t, false)
 		if _, err := m.run("sr", args...); err == nil {
 			t.Errorf("%v was accepted", args)
 		}
 		if runs := m.codexInvocations(); len(runs) > 0 {
 			t.Errorf("%v: codex ran before the argument was refused: %v", args, runs)
 		}
+	}
+}
+
+// plantCodexAccount stores a Codex pool account with no CLI run.
+func (m *grammarMachine) plantCodexAccount(email string) {
+	m.t.Helper()
+	if err := accounts.DefaultCodexStore().SaveStored(accounts.StoredCodexAccount{
+		Email: email, AddedAt: time.Now().UTC().Format(time.RFC3339),
+		Auth: testCodexAuth(email, "acct_"+strings.SplitN(email, "@", 2)[0]),
+	}); err != nil {
+		m.t.Fatal(err)
+	}
+}
+
+func (m *grammarMachine) holdsCodexAccount(email string) bool {
+	m.t.Helper()
+	stored, err := accounts.DefaultCodexStore().ListStored()
+	if err != nil {
+		m.t.Fatal(err)
+	}
+	for _, account := range stored {
+		if account.Email == email {
+			return true
+		}
+	}
+	return false
+}
+
+// The bare verbs are the Codex account commands, and each can be said
+// provider first: `sr codex list` is `sr list`. Before PATCHES §136 the word
+// after `codex` was handed to the real Codex CLI as its prompt, and `sr list
+// codex` read the provider word as an account.
+func TestGrammarCodexAccountVerbsSpeakProviderFirst(t *testing.T) {
+	m := newGrammarMachine(t, false)
+	m.plantCodexAccount("alice@example.com")
+	want, err := m.run("sr", "list")
+	if err != nil || !strings.Contains(want, "alice@example.com") {
+		t.Fatalf("calibration: sr list: %v\n%s", err, want)
+	}
+	for _, program := range []string{"sr", "subrouter"} {
+		for _, args := range [][]string{{"codex", "list"}, {"codex", "ls"}, {"Codex", "LIST"}, {"list", "codex"}, {"ls", "OpenAI"}} {
+			got, err := m.run(program, args...)
+			if err != nil || got != want {
+				t.Errorf("%s %s: %v\n%s\nwant what sr list prints:\n%s", program, strings.Join(args, " "), err, got, want)
+			}
+		}
+	}
+	if runs := m.codexInvocations(); len(runs) > 0 {
+		t.Fatalf("an account verb started the real Codex CLI: %v", runs)
+	}
+	m.requireDaemonUntouched()
+}
+
+func TestGrammarCodexRemoveIsTheBareRemove(t *testing.T) {
+	for _, args := range [][]string{
+		{"codex", "remove", "alice@example.com"},
+		{"codex", "rm", "alice@example.com"},
+		{"remove", "codex", "alice@example.com"},
+		{"rm", "chatgpt", "alice@example.com"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			m := newGrammarMachine(t, false)
+			m.plantCodexAccount("alice@example.com")
+			m.plantCodexAccount("bob@example.com")
+			out, err := m.run("sr", args...)
+			if err != nil || !strings.Contains(out, "Removed account: alice@example.com") {
+				t.Fatalf("%v\n%s", err, out)
+			}
+			if m.holdsCodexAccount("alice@example.com") || !m.holdsCodexAccount("bob@example.com") {
+				t.Fatal("removed the wrong account")
+			}
+			if runs := m.codexInvocations(); len(runs) > 0 {
+				t.Fatalf("an account verb started the real Codex CLI: %v", runs)
+			}
+		})
+	}
+}
+
+// `sr remove claude work` is `sr claude remove work`. Read bare, it took
+// "claude" for a Codex account selector, matched it as a substring of a Codex
+// login and removed that unrelated record, leaving the profile (PATCHES §136).
+func TestGrammarVerbFirstClaudeRemoveRemovesTheClaudeProfile(t *testing.T) {
+	for _, args := range [][]string{{"remove", "claude", "work"}, {"rm", "Anthropic", "work"}} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			m := newGrammarMachine(t, false)
+			m.addOAuthProfile("work")
+			m.plantCodexAccount("claudette@example.com")
+			if out, err := m.run("sr", args...); err != nil {
+				t.Fatalf("%v\n%s", err, out)
+			}
+			if !m.holdsCodexAccount("claudette@example.com") {
+				t.Fatal("removed an unrelated Codex account whose login contains the provider word")
+			}
+			m.requireNoLocalProfile("work")
+			if runs := m.codexInvocations(); len(runs) > 0 {
+				t.Fatalf("an account verb started the real Codex CLI: %v", runs)
+			}
+		})
 	}
 }
 
