@@ -969,6 +969,14 @@ func (s CodexStore) RemoveStoredKey(key string) (StoredCodexAccount, bool, error
 	return account, true, nil
 }
 
+// FindStoredKey finds the record stored under exactly key, the ID a record is
+// loaded under, and nothing else: a key that is gone finds nothing, where
+// FindStored would fall back to a record whose email contains it. It is the
+// lookup for code that holds a loaded account's ID (PATCHES §136).
+func (s CodexStore) FindStoredKey(key string) (StoredCodexAccount, bool, error) {
+	return s.findStoredExact(key)
+}
+
 // RemoveStoredExact holds the account's credential lock across the final
 // identity check and unlink. A same-ID repair that wins before this lock is
 // rejected; one that starts afterward cannot be unlinked by this deletion.
