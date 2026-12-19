@@ -32,14 +32,54 @@ func TestFoldAccountGrammar(t *testing.T) {
 		"reset --dry-run claude held": "reset --dry-run claude held",
 		"claude reset held":           "claude reset held",
 		"reset held":                  "reset held",
+		// Every Codex add is the one browser OAuth login, so addr is add.
+		"codex addr --email a@example.com": "add codex --email a@example.com",
+		"addr codex":                       "add codex",
+		"addr OpenAI --device-auth":        "add codex --device-auth",
+		"addr chatgpt":                     "add codex",
+		// The bare verbs are the Codex account commands, said provider first
+		// or with the provider word after them.
+		"codex list":                  "list",
+		"codex ls --ids":              "ls --ids",
+		"codex remove a@example.com":  "remove a@example.com",
+		"codex rm a@example.com":      "rm a@example.com",
+		"codex switch a@example.com":  "switch a@example.com",
+		"codex use":                   "use",
+		"codex pick":                  "pick",
+		"codex import":                "import",
+		"codex trace a@example.com":   "trace a@example.com",
+		"codex usage 7":               "usage 7",
+		"codex status --json":         "status --json",
+		"list codex":                  "list",
+		"remove OpenAI a@example.com": "remove a@example.com",
+		"usage chatgpt 7":             "usage 7",
+		"codex list codex":            "list",
+		// A Claude word after a bare verb is the Claude command.
+		"remove claude work":   "claude remove work",
+		"rm Anthropic work":    "claude rm work",
+		"switch claude work":   "claude switch work",
+		"use claude":           "claude use",
+		"list claude":          "claude list",
+		"ls anthropic":         "claude ls",
+		"pick claude":          "claude pick",
+		"status claude":        "claude status",
+		"trace claude":         "trace claude",
+		"import claude":        "import claude",
+		"remove a@example.com": "remove a@example.com",
 		// The vendor aliases in the provider slot stay retired spellings
 		// (sr_retired.go), and the real Codex CLI keeps its own words.
 		"openai add":       "openai add",
+		"openai list":      "openai list",
 		"anthropic add w":  "anthropic add w",
 		"codex login":      "codex login",
 		"codex logout":     "codex logout",
 		"codex exec hello": "codex exec hello",
+		"codex -- list":    "codex -- list",
+		"codex move w":     "codex move w",
 		"codex":            "codex",
+		// The retired scope words are left to their pointers.
+		"remove local claude work": "remove local claude work",
+		"add local codex":          "add local codex",
 	} {
 		args := strings.Fields(input)
 		before := strings.Join(args, " ")
@@ -52,6 +92,21 @@ func TestFoldAccountGrammar(t *testing.T) {
 		}
 		if strings.Join(args, " ") != before {
 			t.Errorf("%q: the fold mutated the caller's arguments", input)
+		}
+	}
+}
+
+// Every word the real Codex CLI knows stays the CLI's (PATCHES §22): no
+// account verb that `sr codex <verb>` folds away may be one of them.
+func TestFoldAccountGrammarLeavesCodexCLIWordsAlone(t *testing.T) {
+	for verb := range codexBareAccountVerbs {
+		if isKnownCodexCommand(verb) {
+			t.Errorf("`codex %s` is a real Codex CLI command, and the fold takes it", verb)
+		}
+	}
+	for _, verb := range []string{"add", "addr"} {
+		if isKnownCodexCommand(verb) {
+			t.Errorf("`codex %s` is a real Codex CLI command, and the fold takes it", verb)
 		}
 	}
 }

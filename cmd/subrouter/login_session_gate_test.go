@@ -143,6 +143,9 @@ func TestEndedSessionRunsTheVerbsItAllows(t *testing.T) {
 		prints  string
 	}{
 		{"subrouter", []string{"accounts"}, "a@example.com"},
+		// `sr codex list` is `sr list` (PATCHES §136), allowed like it.
+		{"sr", []string{"codex", "list"}, "a@example.com"},
+		{"sr", []string{"list", "codex"}, "a@example.com"},
 		{"sr", []string{"server", "status"}, "UNREACHABLE"},
 		{"sr", []string{"daemon", "status"}, "UNREACHABLE"},
 		{"sr", []string{"claude", "help"}, "sr claude"},
