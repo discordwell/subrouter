@@ -44,9 +44,20 @@ type accountDeleteReply struct {
 	CodexLabel  string   `json:"codex_label"`
 }
 
+// deleteAs sends the DELETE a client of this build sends: confirm repeats the
+// account, as "<provider>:<account>" when a provider is named.
 func deleteAs(t *testing.T, h http.Handler, token, account, provider string) (*httptest.ResponseRecorder, accountDeleteReply) {
 	t.Helper()
-	query := url.Values{"account": {account}, "confirm": {account}}
+	confirm := account
+	if provider != "" {
+		confirm = provider + ":" + account
+	}
+	return deleteConfirming(t, h, token, account, provider, confirm)
+}
+
+func deleteConfirming(t *testing.T, h http.Handler, token, account, provider, confirm string) (*httptest.ResponseRecorder, accountDeleteReply) {
+	t.Helper()
+	query := url.Values{"account": {account}, "confirm": {confirm}}
 	if provider != "" {
 		query.Set("provider", provider)
 	}
@@ -197,4 +208,34 @@ func TestAccountDeleteForCodexLeavesOtherProvidersKeys(t *testing.T) {
 		t.Fatalf("an OpenAI API key by its label = %d %+v (%s)", rec.Code, reply, rec.Body.String())
 	}
 	requireCodexStored(t, codexStore, "qwen-token:plan")
+}
+
+// A provider-scoped removal confirms as "<provider>:<account>", and the
+// unscoped route still takes only the bare account. That second rule is the
+// check every build before §136 makes before it touches a store, and it is
+// what keeps a scoped request from such a build: the build ignores provider,
+// so it would remove from both stores by the loose match, but it refuses the
+// tagged confirm first.
+func TestAccountDeleteForAProviderTakesOnlyItsTaggedConfirm(t *testing.T) {
+	handler, codexStore, claudeStore := providerDeleteServer(t, "worker@example.com")
+	for _, tc := range []struct{ account, provider, confirm string }{
+		{"worker@example.com", "codex", "worker@example.com"},
+		{"worker@example.com", "codex", "claude:worker@example.com"},
+		{"work", "claude", "work"},
+		{"work", "claude", "codex:work"},
+		{"work", "", "claude:work"},
+		{"worker@example.com", "", "codex:worker@example.com"},
+	} {
+		rec, _ := deleteConfirming(t, handler, "import-secret", tc.account, tc.provider, tc.confirm)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("account=%s provider=%q confirm=%s: %d, want 400 (%s)", tc.account, tc.provider, tc.confirm, rec.Code, rec.Body.String())
+		}
+	}
+	requireCodexStored(t, codexStore, "worker@example.com")
+	if _, ok := claudeStore.FindProfile("work"); !ok {
+		t.Fatal("a refused confirm removed the Claude profile")
+	}
+	if rec, _ := deleteConfirming(t, handler, "import-secret", "work", "", "claude:work"); !strings.Contains(rec.Body.String(), "confirm must repeat the account id") {
+		t.Fatalf("the unscoped refusal changed its words, which clients read to know an older build: %s", rec.Body.String())
+	}
 }

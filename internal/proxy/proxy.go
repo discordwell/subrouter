@@ -5774,10 +5774,6 @@ func (s Server) handleAccountDelete(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "account is required", http.StatusBadRequest)
 		return
 	}
-	if r.URL.Query().Get("confirm") != id {
-		http.Error(w, "confirm must repeat the account id", http.StatusBadRequest)
-		return
-	}
 	// provider scopes the removal to one store (PATCHES §136): "claude" the
 	// profile registry alone, "codex" the stored-credential store alone and
 	// only a Codex account (an OAuth login or an OpenAI API key) the whole
@@ -5787,11 +5783,22 @@ func (s Server) handleAccountDelete(w http.ResponseWriter, r *http.Request) {
 	// provider both stores are tried and the Codex match stays the loose one
 	// (FindStored), as before, so `sr claude remove work --server` from an
 	// older client can still take a Codex record whose email contains
-	// "work". An older server ignores the parameter; its reply's
-	// removed_from tells the client.
+	// "work".
 	provider := strings.TrimSpace(r.URL.Query().Get("provider"))
 	if provider != "" && provider != "codex" && provider != "claude" {
 		http.Error(w, "provider must be codex or claude", http.StatusBadRequest)
+		return
+	}
+	// With provider, confirm repeats the id as "<provider>:<id>". A build
+	// before §136 ignores provider and refuses any confirm but the bare id
+	// here, before it touches a store, so a client that asked for one store
+	// is refused there instead of getting both stores and the loose match.
+	if provider == "" && r.URL.Query().Get("confirm") != id {
+		http.Error(w, "confirm must repeat the account id", http.StatusBadRequest)
+		return
+	}
+	if provider != "" && r.URL.Query().Get("confirm") != provider+":"+id {
+		http.Error(w, "with provider, confirm must be the provider, a colon and the account id", http.StatusBadRequest)
 		return
 	}
 	removeCodex := s.AccountRef.store.RemoveStored
