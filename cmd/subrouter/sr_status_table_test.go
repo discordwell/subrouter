@@ -51,7 +51,7 @@ func renderUsageTable(t *testing.T, width string, rows []srUsageRow) string {
 	t.Setenv("COLUMNS", width)
 	t.Setenv("NO_COLOR", "1")
 	var out bytes.Buffer
-	displayUsageRows(&out, rows, false)
+	displayUsageRows(&out, "sr", rows, false)
 	return out.String()
 }
 

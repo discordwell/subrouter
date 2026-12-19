@@ -321,7 +321,7 @@ func (r srRunner) printRemoteAccountSections(pending *remoteAccountFetch) []srUs
 		default:
 			// Unnumbered on purpose: a server picks an account per session, so
 			// there is no server row the switch prompt below could act on.
-			displayUsageRows(r.out, section.rows, false)
+			displayUsageRows(r.out, r.programOrSubrouter(), section.rows, false)
 			shown = append(shown, section.rows...)
 		}
 	}

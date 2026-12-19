@@ -157,7 +157,7 @@ func TestLocalRowsFromDaemonUsage(t *testing.T) {
 			}
 		}},
 		{"a failed Claude row is repaired here, not on a server", "broken", func(t *testing.T, row srUsageRow) {
-			hint := usageRowErrorHint(row)
+			hint := usageRowErrorHint(row, "sr")
 			if hint != " (re-auth with: sr claude addr broken)" {
 				t.Fatalf("hint %q, want the local re-auth naming the profile", hint)
 			}

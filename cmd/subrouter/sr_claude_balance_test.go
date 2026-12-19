@@ -500,7 +500,7 @@ func TestClaudeStatusTableHasOneExtraUsageColumn(t *testing.T) {
 	}
 
 	var out bytes.Buffer
-	displayUsageRows(&out, rows, false)
+	displayUsageRows(&out, "sr", rows, false)
 	for _, want := range []string{"Extra usage", "$0.98", "off · spend limit reached"} {
 		if !strings.Contains(out.String(), want) {
 			t.Fatalf("status output missing %q:\n%s", want, out.String())

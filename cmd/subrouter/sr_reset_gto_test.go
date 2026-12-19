@@ -207,7 +207,7 @@ func TestDisplayUsageRowsPerGroupRestartsNumbering(t *testing.T) {
 		{email: "claudeprof", provider: accounts.ProviderClaude},
 	}
 	var out bytes.Buffer
-	displayUsageRowsPerGroup(&out, rows)
+	displayUsageRowsPerGroup(&out, "sr", rows)
 	ansi := regexp.MustCompile(`\x1b\[[0-9;]*m`)
 	nums := map[string]string{}
 	for _, line := range strings.Split(ansi.ReplaceAllString(out.String(), ""), "\n") {

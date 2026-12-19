@@ -34,11 +34,11 @@ func (r srRunner) pickClaudeProfile(ctx context.Context) error {
 	}
 	target := bestClaudeUsageRow(candidates)
 	if target == nil {
-		displayUsageRows(r.out, candidates, false)
+		displayUsageRows(r.out, r.programOrSubrouter(), candidates, false)
 		return fmt.Errorf("no Claude profile has quota for a new session")
 	}
 	active := store.ActiveProfile()
-	displayUsageRows(r.out, []srUsageRow{*target}, false)
+	displayUsageRows(r.out, r.programOrSubrouter(), []srUsageRow{*target}, false)
 	if target.email == active {
 		fmt.Fprintf(r.out, "Already using recommended Claude profile: %s\n", target.email)
 		return nil

@@ -693,7 +693,7 @@ func (r srRunner) pickClaudeProxyAccount(ctx context.Context, route claudeProxyR
 	} else {
 		fmt.Fprintln(r.out, "Choose the initial account for this POOLED Claude process. The choice is only an initial preference; failover remains enabled.")
 	}
-	picker.display(r.out, pinned)
+	picker.display(r.out, r.programOrSubrouter(), pinned)
 	reader := bufio.NewReader(r.in)
 	for attempt := 0; ; attempt++ {
 		answer, err := promptLine(r.out, reader, picker.prompt(pinned))

@@ -789,7 +789,7 @@ func TestLocalClaudeStatusHintNamesTheRepairForTheLogin(t *testing.T) {
 		t.Fatalf("year-token row = %+v, want a re-add error that does not name the setup token", row)
 	}
 	var out bytes.Buffer
-	displayUsageRows(&out, rows, false)
+	displayUsageRows(&out, "sr", rows, false)
 	text := out.String()
 	for _, want := range []string{
 		"(re-auth with: sr claude addr seven-alpha)",
@@ -3989,7 +3989,7 @@ func TestSRStatusListsEachHeadingByWeeklyRollLongestFirst(t *testing.T) {
 
 	rankUsageRows(rows)
 	var out bytes.Buffer
-	displayUsageRows(&out, rows, true)
+	displayUsageRows(&out, "sr", rows, true)
 	text := out.String()
 
 	requireListedInOrder(t, text, "cx-6d", "cx-3d", "cx-1h", "cl-6d", "cl-3d", "cl-1h")
@@ -4029,7 +4029,7 @@ func TestSRStatusListsRowsWithoutAWeeklyResetBelowAndErrorsLast(t *testing.T) {
 
 	rankUsageRows(rows)
 	var out bytes.Buffer
-	displayUsageRows(&out, rows, false)
+	displayUsageRows(&out, "sr", rows, false)
 
 	requireListedInOrder(t, out.String(), "tie-more-left", "tie-less-left", "unknown-roll", "no-week", "broken", "auth-failed")
 }
@@ -4061,7 +4061,7 @@ func TestRenderBarSupportsANSIColors(t *testing.T) {
 func TestDisplayUsageRowsGridWhenForced(t *testing.T) {
 	t.Setenv("COLUMNS", "200")
 	var out bytes.Buffer
-	displayUsageRows(&out, []srUsageRow{
+	displayUsageRows(&out, "sr", []srUsageRow{
 		{
 			email:          "lawrence@cmux.com",
 			planType:       "pro",
@@ -4134,7 +4134,7 @@ func TestUsageRowStaleAgeUsesProviderObservationTime(t *testing.T) {
 
 func TestDisplayUsageRowsDoesNotPrintStaleUsageNote(t *testing.T) {
 	var out bytes.Buffer
-	displayUsageRows(&out, []srUsageRow{{
+	displayUsageRows(&out, "sr", []srUsageRow{{
 		displayAccount: "stale@example.com",
 		provider:       accounts.ProviderCodex,
 		authMode:       accounts.AuthModeOAuth,
@@ -4210,7 +4210,7 @@ func TestUsageGridResetCellStates(t *testing.T) {
 func TestDisplayUsageRowsGridGroupsProviders(t *testing.T) {
 	t.Setenv("COLUMNS", "200")
 	var out bytes.Buffer
-	displayUsageRows(&out, []srUsageRow{
+	displayUsageRows(&out, "sr", []srUsageRow{
 		{
 			email:    "codex@example.com",
 			planType: "pro",
@@ -4247,7 +4247,7 @@ func TestDisplayUsageRowsGridGroupsProviders(t *testing.T) {
 func TestDisplayUsageRowsGridUsesClaudeLimitLabels(t *testing.T) {
 	t.Setenv("COLUMNS", "160")
 	var out bytes.Buffer
-	displayUsageRows(&out, []srUsageRow{
+	displayUsageRows(&out, "sr", []srUsageRow{
 		{
 			email:    "primary@example.test",
 			planType: "claude",
@@ -4329,7 +4329,7 @@ func TestClaudeUsageGridPrioritizesPopulatedColumnsWithoutTruncatingCore(t *test
 		}
 	}
 	var out bytes.Buffer
-	displayUsageRows(&out, rows, false)
+	displayUsageRows(&out, "sr", rows, false)
 	got := out.String()
 	columns := usageGridColumnsForRows(&out, false, rows)
 	for _, profile := range profiles {
@@ -4376,8 +4376,8 @@ func TestClaudeUsageGridNarrowSchemaIsDeterministicAndOmitsEmptyColumns(t *testi
 		windows: []accounts.UsageWindow{{Name: "5h", UsedPercent: 10, ResetAfterSeconds: 3600}, {Name: "7d", UsedPercent: 20, ResetAfterSeconds: 86400}},
 	}}
 	var first, second bytes.Buffer
-	displayUsageRows(&first, rows, false)
-	displayUsageRows(&second, rows, false)
+	displayUsageRows(&first, "sr", rows, false)
+	displayUsageRows(&second, "sr", rows, false)
 	if first.String() != second.String() {
 		t.Fatalf("narrow schema is not deterministic:\nfirst:\n%s\nsecond:\n%s", first.String(), second.String())
 	}
@@ -4394,7 +4394,7 @@ func TestClaudeUsageGridNarrowSchemaIsDeterministicAndOmitsEmptyColumns(t *testi
 		windows: []accounts.UsageWindow{{Name: "5h", UsedPercent: 0, ResetAfterSeconds: 3600}, {Name: "7d", UsedPercent: 0, ResetAfterSeconds: 86400}},
 	}}
 	var shortOut bytes.Buffer
-	displayUsageRows(&shortOut, shortRows, false)
+	displayUsageRows(&shortOut, "sr", shortRows, false)
 	// Week and 5h at 100% left, the week rolling in 1d (PATCHES §113).
 	for _, want := range []string{"Week", "5h", "Rolls", "100%  100%  1d"} {
 		if !strings.Contains(shortOut.String(), want) {
@@ -4404,7 +4404,7 @@ func TestClaudeUsageGridNarrowSchemaIsDeterministicAndOmitsEmptyColumns(t *testi
 	assertUsageGridLineWidths(t, shortOut.String(), 80)
 
 	var worstOut bytes.Buffer
-	displayUsageRows(&worstOut, []srUsageRow{{
+	displayUsageRows(&worstOut, "sr", []srUsageRow{{
 		email: strings.Repeat("a", 36), planType: "enterprise", provider: accounts.ProviderClaude,
 		active: true, err: errors.New("usage unavailable"),
 	}}, false)
@@ -4430,7 +4430,7 @@ func TestClaudeUsageGridDropsLowerPriorityPopulatedWindowsBeforeTruncatingCore(t
 		},
 	}
 	var out bytes.Buffer
-	displayUsageRows(&out, []srUsageRow{row}, false)
+	displayUsageRows(&out, "sr", []srUsageRow{row}, false)
 	got := out.String()
 	for _, want := range []string{"Week", "Fable", "Opus", "Sonnet", "5h", "Rolls", "1d", "Extra usage", "100%/1d"} {
 		if !strings.Contains(got, want) {
@@ -4450,7 +4450,7 @@ func TestClaudeUsageGridUsesOneSchemaForMixedRows(t *testing.T) {
 		{email: "fable@example.com", planType: "free", provider: accounts.ProviderClaude, windows: []accounts.UsageWindow{{Name: "oauth-apps-weekly", UsedPercent: 20, ResetAfterSeconds: 86400}}},
 	}
 	var out bytes.Buffer
-	displayUsageRows(&out, rows, false)
+	displayUsageRows(&out, "sr", rows, false)
 	got := out.String()
 	if strings.Count(got, "5h") != 1 || strings.Count(got, "Fable") != 1 {
 		t.Fatalf("mixed Claude rows did not share one populated schema:\n%s", got)
@@ -4472,7 +4472,7 @@ func TestClaudeUsageGridFitsUnicodeAccountsByDisplayWidth(t *testing.T) {
 		t.Run(width, func(t *testing.T) {
 			t.Setenv("COLUMNS", width)
 			var out bytes.Buffer
-			displayUsageRows(&out, []srUsageRow{row}, false)
+			displayUsageRows(&out, "sr", []srUsageRow{row}, false)
 			got := out.String()
 			if !utf8.ValidString(got) {
 				t.Fatalf("grid split a UTF-8 sequence: %q", got)
@@ -4708,7 +4708,7 @@ func TestClaudeStatusRendersExtraUsageBalanceAndDisabledState(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var out bytes.Buffer
-			displayUsageRows(&out, []srUsageRow{{
+			displayUsageRows(&out, "sr", []srUsageRow{{
 				email: "claude@example.com", provider: accounts.ProviderClaude, authMode: accounts.AuthModeOAuth,
 				planType: "max", extraUsage: tc.extra,
 				score: selectacct.Score{AccountID: "claude@example.com", Headroom: 0, ShortHeadroom: 0},
@@ -4731,7 +4731,7 @@ func srFloatPtr(v float64) *float64 { return &v }
 func TestDisplayUsageRowsGridCompactsForNarrowTerminals(t *testing.T) {
 	t.Setenv("COLUMNS", "80")
 	var out bytes.Buffer
-	displayUsageRows(&out, []srUsageRow{
+	displayUsageRows(&out, "sr", []srUsageRow{
 		{
 			email:          "test@example.invalid",
 			planType:       "pro",
@@ -4785,7 +4785,7 @@ func TestDisplayUsageRowsGridColorsWhenForced(t *testing.T) {
 	t.Setenv("FORCE_COLOR", "1")
 	t.Setenv("COLUMNS", "200")
 	var out bytes.Buffer
-	displayUsageRows(&out, []srUsageRow{
+	displayUsageRows(&out, "sr", []srUsageRow{
 		{
 			email:          "ok@example.com",
 			gtoRecommended: true,
@@ -4862,7 +4862,7 @@ func TestDisplayUsageRowsIgnoresDetailedModeEnv(t *testing.T) {
 	t.Setenv("CX_USAGE_GRID", "0")
 	t.Setenv("COLUMNS", "200")
 	var out bytes.Buffer
-	displayUsageRows(&out, []srUsageRow{
+	displayUsageRows(&out, "sr", []srUsageRow{
 		{
 			email:     "a@example.com",
 			gtoReason: "80% bottleneck left",
@@ -5008,7 +5008,7 @@ func TestRevokedClaudeServerRowNamesTheReauthCommand(t *testing.T) {
 		t.Fatalf("Use = %q, want re-auth for a revoked OAuth login", got)
 	}
 	var out bytes.Buffer
-	displayUsageRows(&out, rows, false)
+	displayUsageRows(&out, "sr", rows, false)
 	text := out.String()
 	if !strings.Contains(text, "chip-6@corp.example [claude]: revoked since 10-09 01:00Z (re-auth on that server with: sr claude addr chip-6)") {
 		t.Fatalf("revoked row names no repair command:\n%s", text)
@@ -5047,7 +5047,7 @@ func TestUsageErrorFootnoteShowsProviderAndReaddCommand(t *testing.T) {
 		t.Fatalf("server rows = %+v, want two rows displaying the account emails", serverRows)
 	}
 	var out bytes.Buffer
-	displayUsageRows(&out, append([]srUsageRow{
+	displayUsageRows(&out, "sr", append([]srUsageRow{
 		{
 			email:    "codex-broken@example.com",
 			authMode: accounts.AuthModeOAuth,
@@ -5075,7 +5075,9 @@ func TestUsageErrorFootnoteShowsProviderAndReaddCommand(t *testing.T) {
 		},
 	}, serverRows...), false)
 	text := out.String()
-	if !strings.Contains(text, "codex-broken@example.com [codex]: usage fetch failed: 401 Unauthorized (re-add with: sr add)") {
+	// A Codex row names the isolated add pinned to its login (PATCHES §136);
+	// it said `sr add`, a bare add that prompts for a provider.
+	if !strings.Contains(text, "codex-broken@example.com [codex]: usage fetch failed: 401 Unauthorized (re-add with: sr codex add codex-broken@example.com)") {
 		t.Fatalf("codex 401 footnote missing provider/re-add hint:\n%s", text)
 	}
 	// The Claude hint names the repair for the row's login, with its name
@@ -5104,7 +5106,7 @@ func TestUsageErrorFootnoteShowsProviderAndReaddCommand(t *testing.T) {
 		Error: "Claude OAuth refresh failed: 400 Bad Request: invalid_grant",
 	}})
 	out.Reset()
-	displayUsageRows(&out, hosted, false)
+	displayUsageRows(&out, "sr", hosted, false)
 	if !strings.Contains(out.String(), "invalid_grant (re-add with: sr add claude)") {
 		t.Fatalf("hosted Claude footnote lost the hosted add:\n%s", out.String())
 	}
@@ -5253,7 +5255,7 @@ func TestKimiSubscriptionSectionShowsIndependentQuotaWindows(t *testing.T) {
 		}
 	}
 
-	displayUsageRows(&out, []srUsageRow{{
+	displayUsageRows(&out, "sr", []srUsageRow{{
 		email:    "kimi-code",
 		provider: accounts.ProviderKimi,
 		authMode: accounts.AuthModeOAuth,
@@ -5372,7 +5374,7 @@ func TestAntigravityStatusUsesAuthAndSessionTruthWithoutFakeQuota(t *testing.T) 
 		t.Fatalf("Antigravity states = %+v", rows)
 	}
 	var out bytes.Buffer
-	displayUsageRows(&out, rows, false)
+	displayUsageRows(&out, "sr", rows, false)
 	text := out.String()
 	for _, want := range []string{"router agy login", "second agy login", "subscription", "ready", "active", "quota not exposed"} {
 		if !strings.Contains(text, want) {
@@ -5413,7 +5415,7 @@ func TestAntigravityStatusPreservesIndependentFamilyQuotaAtRealisticWidth(t *tes
 		t.Fatalf("columns = %+v, constrained four-lane layout should drop Use", columns)
 	}
 	var out bytes.Buffer
-	displayUsageRows(&out, rows, false)
+	displayUsageRows(&out, "sr", rows, false)
 	got := out.String()
 	for _, want := range []string{
 		"verified@example.com", "Google AI Pro", "G 5h", "G wk", "C/G 5h", "C/G wk",
@@ -5581,7 +5583,7 @@ func TestAPIKeyProviderStatusUsesCompactRoutingColumns(t *testing.T) {
 		{email: "deepseek:reserve", provider: accounts.ProviderDeepSeek, authMode: accounts.AuthModeAPIKey, providerHealth: "auth ok", planType: "credits, per token", sessionsKnown: true},
 	}
 	rankUsageRows(rows)
-	displayUsageRows(&out, rows, false)
+	displayUsageRows(&out, "sr", rows, false)
 	text := out.String()
 	for _, want := range []string{"Deepseek accounts", "Account", "Plan", "State", "Use", "credits", "active", "rec", "ready", "quota not exposed"} {
 		if !strings.Contains(text, want) {
@@ -5606,7 +5608,7 @@ func TestQwenStatusKeepsMultipleKeysAsSeparateAccounts(t *testing.T) {
 		rows[i].score = scoreFromWindows(rows[i].email, rows[i].windows)
 	}
 	rankUsageRows(rows)
-	displayUsageRows(&out, rows, false)
+	displayUsageRows(&out, "sr", rows, false)
 	text := out.String()
 	for _, want := range []string{"Lite", "Pro", "active", "rec", "75% left", "60% left", "75%/2d", "90%/1h", "60%/3d", "first@example.com", "second@example.com"} {
 		if !strings.Contains(text, want) {
@@ -5629,7 +5631,7 @@ func TestQwenStatusOmitsUnreportedQuotaWindow(t *testing.T) {
 	}}
 	rows[0].score = scoreFromWindows(rows[0].email, rows[0].windows)
 	rankUsageRows(rows)
-	displayUsageRows(&out, rows, false)
+	displayUsageRows(&out, "sr", rows, false)
 	text := out.String()
 	if strings.Contains(text, "5h") || strings.Contains(text, "unknown") || !strings.Contains(text, "7d") {
 		t.Fatalf("Qwen weekly-only status should omit the unreported 5h window:\n%s", text)
@@ -5639,7 +5641,7 @@ func TestQwenStatusOmitsUnreportedQuotaWindow(t *testing.T) {
 func TestQwenStatusDisambiguatesSharedLoginWithSavedLabel(t *testing.T) {
 	t.Setenv("COLUMNS", "160")
 	var out bytes.Buffer
-	displayUsageRows(&out, []srUsageRow{
+	displayUsageRows(&out, "sr", []srUsageRow{
 		{email: "qwen-token:large", provider: accounts.ProviderQwenToken, authMode: accounts.AuthModeAPIKey, accountIdentity: "same@example.com"},
 		{email: "qwen-token:small", provider: accounts.ProviderQwenToken, authMode: accounts.AuthModeAPIKey, accountIdentity: "same@example.com"},
 	}, false)

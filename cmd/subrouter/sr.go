@@ -407,6 +407,9 @@ type srUsageRow struct {
 	claudeSetupToken    bool
 	serverClaudeProfile string
 	hostedAccount       bool
+	// fromServer marks a row a server published (usageRowsFromServerUsageStatuses);
+	// localRowsFromDaemonUsage clears it on this machine's daemon's rows.
+	fromServer bool
 	// servingChecked marks a Codex row of this machine's store that was asked
 	// the serving daemon's question (accounts.CodexServingCheck, PATCHES
 	// §136); servingRefusal is why the daemon refuses it, "" when it serves.
@@ -1698,7 +1701,7 @@ func (r srRunner) statusOne(ctx context.Context, selector string) error {
 		fmt.Fprintln(r.out, style(colorEnabled(r.out), ansiDim, fmt.Sprintf("(read from this machine's daemon: %s; `%s status` says more)",
 			view.session.situation(), r.programOrSubrouter())))
 	}
-	displayUsageRows(r.out, matches, false)
+	displayUsageRows(r.out, r.programOrSubrouter(), matches, false)
 	printCodexNotServing(r.out, r.programOrSubrouter(), codexNotServingIn(matches, view.notServing))
 	return nil
 }
@@ -1713,18 +1716,18 @@ func (r srRunner) pick(ctx context.Context, opts srSwitchOptions) error {
 	}
 	target := recommendedUsableUsageRow(rows)
 	if target == nil {
-		displayUsageRows(r.out, rows, false)
+		displayUsageRows(r.out, r.programOrSubrouter(), rows, false)
 		return fmt.Errorf("no recommended account has quota for a new session")
 	}
 	if target.active {
-		displayUsageRows(r.out, []srUsageRow{*target}, false)
+		displayUsageRows(r.out, r.programOrSubrouter(), []srUsageRow{*target}, false)
 		fmt.Fprintf(r.out, "Already using recommended account: %s\n", displayUsageAccountName(*target))
 		return nil
 	}
 	if err := ensureUsageRowSwitchable(r.programOrSubrouter(), *target); err != nil {
 		return err
 	}
-	displayUsageRows(r.out, []srUsageRow{*target}, false)
+	displayUsageRows(r.out, r.programOrSubrouter(), []srUsageRow{*target}, false)
 	if err := r.switchAccount(ctx, target.email, opts); err != nil {
 		return err
 	}
@@ -1787,7 +1790,7 @@ func (r srRunner) defaultInteractive(ctx context.Context, opts srSwitchOptions) 
 		fmt.Fprintln(r.out, "All of your OAuth accounts are unavailable for new sessions. Usable windows are exhausted, so sr will keep the current active account and will not switch.")
 	}
 	printLocalAccountsHeading(r.out, remote)
-	displayUsageRows(r.out, rows, true)
+	displayUsageRows(r.out, r.programOrSubrouter(), rows, true)
 	serverRows := r.printRemoteAccountSections(remote)
 	printAccountCountSummary(r.out, append(append([]srUsageRow{}, rows...), serverRows...))
 	if allCooked || allBlocked || !hasSwitchableUsageRows(rows) {
@@ -2698,7 +2701,7 @@ func (r srRunner) usage(ctx context.Context, days int) error {
 	}
 	wg.Wait()
 	rankUsageRows(rows)
-	displayUsageRows(r.out, rows, false)
+	displayUsageRows(r.out, r.programOrSubrouter(), rows, false)
 	return nil
 }
 
@@ -3428,34 +3431,35 @@ func (r srRunner) displayUsageRowsOrNone(rows []srUsageRow) {
 		fmt.Fprintln(r.out, r.noAccountsConfigured())
 		return
 	}
-	displayUsageRows(r.out, rows, false)
+	displayUsageRows(r.out, r.programOrSubrouter(), rows, false)
 }
 
-// displayUsageRows renders the table. Its callers say "no accounts" in their
-// own words, which name the program typed (displayUsageRowsOrNone); this
-// line is only a guard, and names no command.
-func displayUsageRows(out io.Writer, rows []srUsageRow, numbered bool) {
+// displayUsageRows renders the table; program is the name the user typed,
+// which the rows' repair hints name (usageRowErrorHint). Its callers say "no
+// accounts" in their own words (displayUsageRowsOrNone); the line below is
+// only a guard, and names no command.
+func displayUsageRows(out io.Writer, program string, rows []srUsageRow, numbered bool) {
 	if len(rows) == 0 {
 		fmt.Fprintln(out, "No accounts configured.")
 		return
 	}
 	colored := colorEnabled(out)
-	displayUsageRowsGrid(out, rows, numbered, false, colored)
+	displayUsageRowsGrid(out, program, rows, numbered, false, colored)
 }
 
 // displayUsageRowsPerGroup renders the table with numbering that restarts at 1
 // for each provider group. Use for the informational status view; the switch
 // picker keeps global numbering because it selects an account by that index.
-func displayUsageRowsPerGroup(out io.Writer, rows []srUsageRow) {
+func displayUsageRowsPerGroup(out io.Writer, program string, rows []srUsageRow) {
 	if len(rows) == 0 {
 		fmt.Fprintln(out, "No accounts configured.")
 		return
 	}
 	colored := colorEnabled(out)
-	displayUsageRowsGrid(out, rows, true, true, colored)
+	displayUsageRowsGrid(out, program, rows, true, true, colored)
 }
 
-func displayUsageRowsGrid(out io.Writer, rows []srUsageRow, numbered, perGroupNumbers bool, colored bool) {
+func displayUsageRowsGrid(out io.Writer, program string, rows []srUsageRow, numbered, perGroupNumbers bool, colored bool) {
 	fmt.Fprintln(out)
 	identityCounts := map[string]int{}
 	qwenShortWindow := map[string]bool{}
@@ -3540,7 +3544,7 @@ func displayUsageRowsGrid(out io.Writer, rows []srUsageRow, numbered, perGroupNu
 					style(colored, ansiBold+ansiWhite, displayUsageAccountName(row)),
 					style(colored, ansiDim, "["+string(usageProvider(row))+"]"),
 					style(colored, ansiRed, row.err.Error()),
-					style(colored, ansiDim, usageRowErrorHint(row)))
+					style(colored, ansiDim, usageRowErrorHint(row, program)))
 			case revokedClaudeRow(row):
 				// A revoked row is published with no error, so it needs its
 				// own line: the Status cell can only say "revoked", and only
@@ -3666,17 +3670,56 @@ func providerCountNoun(provider accounts.Provider, n int) string {
 	}
 }
 
-func usageRowErrorHint(row srUsageRow) string {
+// usageRowErrorHint is the repair a row's error footnote ends with, naming
+// program, the name the user typed, where the repair is a Codex or keyed
+// command.
+func usageRowErrorHint(row srUsageRow, program string) string {
 	if claudeAccountOnHold(row.err) {
 		return " (restricted by Anthropic; use another account)"
 	}
 	if row.err == nil || !authErrorNeedsReadd(row.err) {
 		return ""
 	}
-	if usageProvider(row) == accounts.ProviderClaude {
+	switch provider := usageProvider(row); {
+	case provider == accounts.ProviderClaude:
 		return " (" + claudeUsageRowRepair(row) + ")"
+	case row.authMode == accounts.AuthModeAPIKey && isKeyedProviderSection(provider):
+		return " (re-add with: " + program + " add-key --provider " + string(provider) + ")"
+	case provider == accounts.ProviderCodex:
+		return " (" + codexUsageRowRepair(row, program) + ")"
 	}
 	return " (re-add with: " + providerReaddCommand(usageProvider(row)) + ")"
+}
+
+// codexUsageRowRepair names the command that gives one Codex row a working
+// credential (PATCHES §136). It said `sr add` for every one: a bare add that
+// prompts for a provider, or without a terminal refuses, and names no
+// account. An API key is replaced with add-key. An OAuth login is the
+// isolated add pinned to the row's login email; a server's row is repaired
+// on that server, as a Claude row is (claudeUsageRowRepair), and only a
+// machine holding remote.key may say so (PATCHES §17). Hosted storage's add
+// is the same command, run against that storage.
+func codexUsageRowRepair(row srUsageRow, program string) string {
+	if row.authMode == accounts.AuthModeAPIKey {
+		return "re-add with: " + program + " add-key"
+	}
+	where := ""
+	if row.fromServer && !row.hostedAccount && remoteUnlocked() {
+		where = " on that server"
+	}
+	return "re-add" + where + " with: " + codexAddCommand(program, codexRowLoginEmail(row))
+}
+
+// codexRowLoginEmail is the login email a Codex row shows or was read
+// with, "" when it has none that is an address: a stored key may be an
+// opaque codex-owner-<hash>, which no add can pin.
+func codexRowLoginEmail(row srUsageRow) string {
+	for _, candidate := range []string{row.loginEmail, row.displayAccount, row.email} {
+		if email := pinnableCodexEmail(candidate); email != "" {
+			return email
+		}
+	}
+	return ""
 }
 
 // claudeUsageRowRepair names the command that revives one Claude row's login,
