@@ -1092,14 +1092,35 @@ func TestCodexMigrateIsolationReenrollsExpectedAccountsAndPreservesActiveAuth(t 
 	if err != nil {
 		t.Fatal(err)
 	}
-	saveLegacyCodexAccount(t, store, "alpha@example.com", "acct-alpha", "legacy-alpha")
-	saveLegacyCodexAccount(t, store, "beta@example.com", "acct-beta", "legacy-beta")
-
-	alpha := testCodexAuth("alpha@example.com", "acct-alpha")
-	alpha.Tokens.RefreshToken = "isolated-alpha"
-	beta := testCodexAuth("beta@example.com", "acct-beta")
-	beta.Tokens.RefreshToken = "isolated-beta"
-	fake := &recordingSRCommandRunner{loginAuths: []accounts.CodexAuthFile{alpha, beta}}
+	// The records are stored under owner keys, as an isolated login stores
+	// them, so a report that named an account by its stored key instead of
+	// its login email would show the key (PATCHES §87, §136).
+	keys := map[string]string{}
+	fresh := map[string]accounts.CodexAuthFile{}
+	for _, record := range []struct{ email, accountID, refresh string }{
+		{"alpha@example.com", "acct-alpha", "legacy-alpha"},
+		{"beta@example.com", "acct-beta", "legacy-beta"},
+	} {
+		auth := testCodexAuth(record.email, record.accountID)
+		auth.Tokens.RefreshToken = record.refresh
+		key, err := accounts.CodexOAuthIdentifier(auth)
+		if err != nil || key == record.email {
+			t.Fatalf("stored key for %s = %q (%v), want one that is not the email", record.email, key, err)
+		}
+		if err := store.SaveStored(accounts.StoredCodexAccount{Email: key, AddedAt: time.Now().UTC().Format(time.RFC3339), Auth: auth}); err != nil {
+			t.Fatal(err)
+		}
+		keys[record.email] = key
+		login := testCodexAuth(record.email, record.accountID)
+		login.Tokens.RefreshToken = "isolated-" + strings.SplitN(record.email, "@", 2)[0]
+		fresh[record.email] = login
+	}
+	// The migration signs the accounts in in store order.
+	targets, err := codexIsolationTargets(store)
+	if err != nil || len(targets) != 2 {
+		t.Fatalf("calibration: targets = %d, err=%v", len(targets), err)
+	}
+	fake := &recordingSRCommandRunner{loginAuths: []accounts.CodexAuthFile{fresh[targets[0].LoginEmail()], fresh[targets[1].LoginEmail()]}}
 	var out bytes.Buffer
 	runner := srRunner{store: store, in: strings.NewReader(""), out: &out, errOut: &out, cmd: fake}
 	if err := runner.codexAccount(context.Background(), []string{"migrate-isolation", "--device-auth"}); err != nil {
@@ -1153,6 +1174,11 @@ func TestCodexMigrateIsolationReenrollsExpectedAccountsAndPreservesActiveAuth(t 
 	}
 	if n := strings.Count(out.String(), "See it with:"); n != 1 {
 		t.Fatalf("the closing lines came %d times:\n%s", n, out.String())
+	}
+	for email, key := range keys {
+		if strings.Contains(out.String(), key) {
+			t.Fatalf("the migration names %s by its stored key %s:\n%s", email, key, out.String())
+		}
 	}
 }
 
