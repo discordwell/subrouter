@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -14,12 +15,50 @@ import (
 // srRunner.run (which is how `cx` reaches it) and the login-session gate all
 // call it, so the three cannot disagree on what a spelling means.
 
+// The Codex account verbs live in two tables: codexAddWords and
+// codexBareAccountVerbs below, which fold out of `sr codex <verb>`, and
+// codexAccountCommands (sr_codex_migrate.go), answered under `sr codex`
+// itself. codexAccountVerbNames lists both. Every `sr` command is
+// directSRCommands (main.go) and every Claude verb is
+// claudeManagementSubcommands (serverfallback.go).
+
+// codexAddWords fold `sr codex <word>` into `sr add codex`: the name, then its
+// alias.
+var codexAddWords = []string{"add", "addr"}
+
 // codexBareAccountVerbs are the Codex account commands spelled bare (`sr
-// list`). `sr codex <verb>` folds to the bare verb; so does `sr <verb> codex`,
-// which used to read the provider word as an account selector.
-var codexBareAccountVerbs = map[string]bool{
-	"list": true, "ls": true, "remove": true, "rm": true, "switch": true, "use": true,
-	"pick": true, "import": true, "trace": true, "usage": true, "status": true,
+// list`), each a name and then its aliases. `sr codex <verb>` folds to the
+// bare verb; so does `sr <verb> codex`, which used to read the provider word
+// as an account selector.
+var codexBareAccountVerbs = [][]string{
+	{"list", "ls"}, {"remove", "rm"}, {"switch", "use"},
+	{"pick"}, {"import"}, {"trace"}, {"usage"}, {"status"},
+}
+
+// isCodexBareAccountVerb reports whether word, lower-cased, is a name or an
+// alias of codexBareAccountVerbs.
+func isCodexBareAccountVerb(word string) bool {
+	for _, verb := range codexBareAccountVerbs {
+		if slices.Contains(verb, word) {
+			return true
+		}
+	}
+	return false
+}
+
+// codexAccountVerbNames is every Codex account command by its name, in the
+// order the launcher's refusal lists them: add and the bare verbs, which fold
+// out of `sr codex <verb>`, then codexAccountCommands. A verb added to either
+// table is listed with no other edit.
+func codexAccountVerbNames() []string {
+	names := []string{codexAddWords[0]}
+	for _, verb := range codexBareAccountVerbs {
+		names = append(names, verb[0])
+	}
+	for _, command := range codexAccountCommands() {
+		names = append(names, command.verb)
+	}
+	return names
 }
 
 // claudeVerbFirstVerbs fold `sr <verb> claude …` into `sr claude <verb> …`.
@@ -65,7 +104,7 @@ func foldAccountGrammarOnce(args []string) ([]string, bool) {
 	rest := args[2:]
 	with := func(head ...string) []string { return append(head, rest...) }
 	switch {
-	case first == "codex" && (second == "add" || second == "addr"),
+	case first == "codex" && slices.Contains(codexAddWords, second),
 		first == "addr" && codexProviderWords[second]:
 		return with("add", "codex"), true
 	case first == "claude" && second == "add":
@@ -76,20 +115,15 @@ func foldAccountGrammarOnce(args []string) ([]string, bool) {
 		return with("claude", "reset"), true
 	case first == "reset" && codexProviderWords[second]:
 		return with("codex", "reset"), true
-	case first == "codex" && codexBareAccountVerbs[second]:
+	case first == "codex" && isCodexBareAccountVerb(second):
 		return with(second), true
-	case codexBareAccountVerbs[first] && codexProviderWords[second]:
+	case isCodexBareAccountVerb(first) && codexProviderWords[second]:
 		return with(first), true
 	case claudeVerbFirstVerbs[first] && claudeProviderWords[second]:
 		return with("claude", first), true
 	}
 	return args, false
 }
-
-// codexAccountCommandNames are the Codex account commands, as the refusal
-// below lists them: add and the bare verbs fold out of `sr codex <verb>`, and
-// reset is answered there (codexAccountCommands).
-var codexAccountCommandNames = []string{"add", "list", "remove", "switch", "pick", "import", "reset", "trace", "usage", "status"}
 
 // codexWordsWithNoCodexMeaning read as account commands (each is a `sr
 // claude` verb) but are neither a Codex account command nor a word the real
@@ -107,7 +141,7 @@ func codexLauncher(program string, args []string) error {
 	if len(args) > 1 && codexWordsWithNoCodexMeaning[strings.ToLower(args[1])] {
 		word := args[1]
 		return fmt.Errorf("`%s codex %s` is not a Codex account command (those are: %s). To send \"%s\" to Codex as a prompt: %s codex -- %s",
-			program, word, strings.Join(codexAccountCommandNames, ", "), word, program, word)
+			program, word, strings.Join(codexAccountVerbNames(), ", "), word, program, word)
 	}
 	return codex(args[1:])
 }

@@ -97,13 +97,34 @@ func TestFoldAccountGrammar(t *testing.T) {
 }
 
 // The refusal under `sr codex` lists the Codex account commands, and each it
-// names is one: `sr codex <name>` folds out to it or is answered there. The
-// words it refuses are none of them, and not the real Codex CLI's either.
+// names is one: `sr codex <name>` folds out to it or is answered there. Every
+// verb of the fold and of codexAccountCommands is named, so a verb added to
+// either table reaches the refusal with no other edit. The words it refuses
+// are none of them, and not the real Codex CLI's either.
 func TestCodexLauncherRefusalNamesTheAccountCommands(t *testing.T) {
-	for _, name := range codexAccountCommandNames {
+	names := codexAccountVerbNames()
+	if len(names) == 0 || len(codexWordsWithNoCodexMeaning) == 0 || len(codexAccountCommands()) == 0 {
+		t.Fatal("a table is empty, so this test checks nothing")
+	}
+	for _, name := range names {
 		if folded := foldAccountGrammar([]string{"codex", name}); folded[0] == "codex" && !isCodexAccountCommand(folded) {
 			t.Errorf("the refusal names %q, but `sr codex %s` is neither folded nor answered", name, name)
 		}
+	}
+	refusal := codexLauncher("sr", []string{"codex", "move"})
+	if refusal == nil {
+		t.Fatal("sr codex move was not refused")
+	}
+	listed := strings.Split(strings.TrimSuffix(strings.SplitN(strings.SplitN(refusal.Error(), "(those are: ", 2)[1], ")", 2)[0], "."), ", ")
+	wantListed := []string{codexAddWords[0]}
+	for _, verb := range codexBareAccountVerbs {
+		wantListed = append(wantListed, verb[0])
+	}
+	for _, command := range codexAccountCommands() {
+		wantListed = append(wantListed, command.verb)
+	}
+	if strings.Join(listed, ", ") != strings.Join(wantListed, ", ") {
+		t.Errorf("the refusal lists %v, want every verb of the fold and the table: %v", listed, wantListed)
 	}
 	for word := range codexWordsWithNoCodexMeaning {
 		args := []string{"codex", word}
@@ -127,6 +148,9 @@ func TestCodexAccountUsageIsTheTable(t *testing.T) {
 		t.Errorf("sr usage:\n%s\nwant\n%s", got, sr)
 	}
 	cx := codexAccountUsage("cx")
+	if len(codexAccountCommands()) == 0 {
+		t.Fatal("the table is empty, so this test checks nothing")
+	}
 	for _, command := range codexAccountCommands() {
 		if !strings.Contains(cx, "cx codex "+command.verb+" ") {
 			t.Errorf("cx usage lacks %q: %s", command.verb, cx)
@@ -147,14 +171,19 @@ func TestCodexAccountUsageIsTheTable(t *testing.T) {
 // Every word the real Codex CLI knows stays the CLI's (PATCHES §22): no
 // account verb that `sr codex <verb>` folds away may be one of them.
 func TestFoldAccountGrammarLeavesCodexCLIWordsAlone(t *testing.T) {
-	for verb := range codexBareAccountVerbs {
+	words := append([]string{}, codexAddWords...)
+	for _, verb := range codexBareAccountVerbs {
+		words = append(words, verb...)
+	}
+	if len(codexAddWords) == 0 || len(codexBareAccountVerbs) == 0 {
+		t.Fatal("a table is empty, so this test checks nothing")
+	}
+	for _, verb := range words {
 		if isKnownCodexCommand(verb) {
 			t.Errorf("`codex %s` is a real Codex CLI command, and the fold takes it", verb)
 		}
-	}
-	for _, verb := range []string{"add", "addr"} {
-		if isKnownCodexCommand(verb) {
-			t.Errorf("`codex %s` is a real Codex CLI command, and the fold takes it", verb)
+		if folded := foldAccountGrammar([]string{"codex", verb}); folded[0] == "codex" {
+			t.Errorf("`codex %s` is in the fold's table, and the fold leaves it", verb)
 		}
 	}
 }
