@@ -78,7 +78,7 @@ import (
 //     installers.
 
 // srVerbAllowedInEndedSession is the allow list for srRunner.run's verbs.
-// args are run's, after its provider-first folds.
+// args are run's, after foldAccountGrammar.
 func srVerbAllowedInEndedSession(args []string) bool {
 	if len(args) == 0 {
 		return true
@@ -143,12 +143,12 @@ func mainVerbAllowedInEndedSession(program string, args []string) bool {
 }
 
 // runnerVerbAllowedInEndedSession judges a verb runForProgram hands to
-// srRunner.run, by run's list and after run's folds. A remote verb on a
+// srRunner.run, by run's list and after run's fold. A remote verb on a
 // keyless machine passes: run answers it as a typo before its own gate, and a
 // refusal here would name a remote command on a machine that must name none
 // (PATCHES 17).
 func runnerVerbAllowedInEndedSession(args []string) bool {
-	args = normalizeAddRefreshArgs(normalizeProviderAddArgs(args))
+	args = foldAccountGrammar(args)
 	if len(args) > 0 && !remoteUnlocked() && isRemoteCommand(args[0]) {
 		return true
 	}

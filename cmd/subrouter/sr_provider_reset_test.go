@@ -1367,32 +1367,6 @@ func TestVerbFirstClaudeResetIsNeverRoutedAsACodexReset(t *testing.T) {
 	}
 }
 
-// The fold is normalizeProviderAddArgs's for reset: `reset <provider> …` is
-// `<provider> reset …`, and nothing else moves.
-func TestProviderResetFoldIsTheAddFold(t *testing.T) {
-	for input, want := range map[string]string{
-		"reset claude held --dry-run": "claude reset held --dry-run",
-		"reset Anthropic held":        "claude reset held",
-		"reset codex a@example.com":   "codex reset a@example.com",
-		"reset OpenAI a@example.com":  "codex reset a@example.com",
-		"reset chatgpt":               "codex reset",
-		"reset":                       "reset",
-		"reset a@example.com":         "reset a@example.com",
-		"reset --dry-run claude held": "reset --dry-run claude held",
-		"claude reset held":           "claude reset held",
-		"reset held":                  "reset held",
-	} {
-		args := strings.Fields(input)
-		before := strings.Join(args, " ")
-		if got := strings.Join(normalizeProviderResetArgs(args), " "); got != want {
-			t.Errorf("%q folded to %q, want %q", input, got, want)
-		}
-		if strings.Join(args, " ") != before {
-			t.Errorf("%q: the fold mutated the caller's arguments", input)
-		}
-	}
-}
-
 // `sr reset codex <email>` is `sr codex reset <email>`, as `sr add codex` is
 // `sr codex add` (§46.11): one anytime redeem of the named account.
 func TestVerbFirstCodexResetIsTheCodexVerb(t *testing.T) {
@@ -1419,6 +1393,36 @@ func TestVerbFirstCodexResetIsTheCodexVerb(t *testing.T) {
 	daemon.mu.Unlock()
 	if len(queries) != 2 || queries[0].Get("email") != "codex@example.com" || queries[0].Get("anytime") != "true" || queries[0].Has("best") {
 		t.Fatalf("queries = %v; want two anytime redeems of the named account", queries)
+	}
+}
+
+// A shell whose login session has ended may claim a reset (PATCHES §47), and
+// `sr reset codex <email>` is the same command as `sr codex reset <email>`
+// there too: the gate reads the folded spelling, as the dispatch does. It
+// used to refuse the verb-first one (PATCHES §136).
+func TestVerbFirstResetRunsInAnEndedLoginSession(t *testing.T) {
+	two := 2
+	daemon := &resetDaemonFake{t: t,
+		statuses: []remoteServerUsageStatus{{
+			ID: "codex@example.com", Email: "codex@example.com", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth,
+			AuthChecked: true, AuthValid: true, ComplimentaryReset: &accounts.ComplimentaryResetInfo{Known: true, Available: true, Remaining: &two},
+			Windows: []accounts.UsageWindow{{Name: "secondary", UsedPercent: 100, LimitWindowSeconds: 604800, ResetAfterSeconds: 200000}},
+		}},
+		codexRedeem: `{"reset":1,"results":[{"email":"codex@example.com","eligible":true,"reset":true,` +
+			`"windows_before":[{"Name":"secondary","UsedPercent":100,"LimitWindowSeconds":604800,"ResetAfterSeconds":200000}],` +
+			`"windows_after":[{"Name":"secondary","UsedPercent":0,"LimitWindowSeconds":604800,"ResetAfterSeconds":604800}]}]}`,
+	}
+	resetMachine(t, daemon)
+	endedLoginSession(t, endedSupersetSession())
+	for _, args := range [][]string{{"codex", "reset", "codex@example.com"}, {"reset", "codex", "codex@example.com"}} {
+		got, err := captureStdout(t, func() error { return runForProgram("sr", args) })
+		var refusal *loginSessionRefusal
+		if errors.As(err, &refusal) {
+			t.Fatalf("sr %s was refused in an ended login session: %v", strings.Join(args, " "), err)
+		}
+		if err != nil || !strings.Contains(got, "codex@example.com (local): reset credit redeemed") {
+			t.Fatalf("sr %s: %v\n%s", strings.Join(args, " "), err, got)
+		}
 	}
 }
 
