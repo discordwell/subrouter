@@ -3,10 +3,13 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
@@ -104,4 +107,60 @@ func (r srRunner) deleteServerAccount(ctx context.Context, server srServerConfig
 		return fmt.Errorf("server %s also removed %s: %s", server.Name, otherWhat, olderBuild)
 	}
 	return fmt.Errorf("server %s has no %s account named %q, but it removed %s: %s", server.Name, kind, name, otherWhat, olderBuild)
+}
+
+// storedRemovalMiss is local `sr remove`'s answer when selector names no one
+// record (PATCHES §136): a name two records share says so and points at the
+// IDs; a fragment of a login email or label gets the accounts it is part of,
+// as reset answers a near miss (PATCHES §46.7), and nothing is removed.
+func (r srRunner) storedRemovalMiss(selector string, findErr error) error {
+	if errors.Is(findErr, accounts.ErrAmbiguousStoredName) {
+		return fmt.Errorf("%w; name one by the ID `%s list --ids` prints; nothing was removed", findErr, r.programOrSubrouter())
+	}
+	if findErr != nil {
+		return findErr
+	}
+	all, err := r.store.ListStored()
+	if err != nil {
+		return err
+	}
+	fragment := strings.ToLower(selector)
+	var near []string
+	for _, account := range all {
+		// The login email and an explicit label, not DisplayName: its
+		// "[workspace ...]" suffix would make "wor" a fragment of every
+		// owner-keyed record.
+		if !strings.Contains(strings.ToLower(account.LoginEmail()), fragment) &&
+			!strings.Contains(strings.ToLower(account.Label), fragment) {
+			continue
+		}
+		if name := r.storedRemovalName(account); !slices.Contains(near, name) {
+			near = append(near, name)
+		}
+	}
+	if len(near) == 0 {
+		return fmt.Errorf("no account found matching %q", selector)
+	}
+	slices.Sort(near)
+	if len(near) > 3 {
+		near = near[:3]
+	}
+	return fmt.Errorf("no account is named %q; did you mean %s? nothing was removed", selector, strings.Join(near, " or "))
+}
+
+// storedRemovalName is the name to suggest for account: the shortest one that
+// `sr remove` resolves to it alone. That is an API key's label, else its login
+// email (PATCHES §87), else, when two workspaces share that email, its stored
+// key, which is what `sr list --ids` prints.
+func (r srRunner) storedRemovalName(account accounts.StoredCodexAccount) string {
+	candidates := []string{account.LoginEmail()}
+	if account.IsAPIKey() {
+		candidates = []string{account.APIKeyLabel(), account.LoginEmail()}
+	}
+	for _, name := range candidates {
+		if found, ok, err := r.store.FindStoredByName(name); err == nil && ok && found.Email == account.Email {
+			return name
+		}
+	}
+	return account.Email
 }

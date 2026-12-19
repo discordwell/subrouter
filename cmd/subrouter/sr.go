@@ -646,7 +646,7 @@ func (r srRunner) run(ctx context.Context, args []string) error {
 		}
 		return r.switchAccount(ctx, selector, opts)
 	case "remove", "rm":
-		if len(args) < 2 {
+		if len(args) != 2 {
 			return fmt.Errorf("usage: %s remove <account>", r.programOrSubrouter())
 		}
 		return r.remove(ctx, args[1])
@@ -2415,7 +2415,7 @@ func (r srRunner) remove(ctx context.Context, selector string) error {
 	}
 	if removeGrok {
 		if selector != "grok-subscription" {
-			if stored, storedOK, storedErr := r.store.FindStored(selector); storedErr != nil {
+			if stored, storedOK, storedErr := r.store.FindStoredByName(selector); storedErr != nil {
 				return storedErr
 			} else if storedOK {
 				return fmt.Errorf("account selector %q matches both %s and the Grok subscription; use the exact account ID or 'grok-subscription'", selector, stored.Email)
@@ -2454,12 +2454,10 @@ func (r srRunner) remove(ctx context.Context, selector string) error {
 		fmt.Fprintf(r.out, "Removed account: %s\n", removed.ID)
 		return nil
 	}
-	account, ok, err := r.store.FindStored(selector)
-	if err != nil {
-		return err
-	}
-	if !ok {
-		return fmt.Errorf("no account found matching %q", selector)
+	// PATCHES §136: a whole name only, never a fragment (FindStoredByName).
+	account, ok, err := r.store.FindStoredByName(selector)
+	if err != nil || !ok {
+		return r.storedRemovalMiss(selector, err)
 	}
 	accountID := account.Email
 	isQwenToken := account.ProviderOrDefault() == accounts.ProviderQwenToken
@@ -2468,12 +2466,12 @@ func (r srRunner) remove(ctx context.Context, selector string) error {
 			root := agentqwen.ConsoleRootForStore(r.store)
 			account, ok, err = removeQwenStoredAccount(
 				func() error { return agentqwen.RemoveConsoleCredentialIn(root, accountID) },
-				func() (accounts.StoredCodexAccount, bool, error) { return r.store.RemoveStored(accountID) },
+				func() (accounts.StoredCodexAccount, bool, error) { return r.store.RemoveStoredByName(accountID) },
 			)
 			return ok, err
 		}
 		var removeErr error
-		account, ok, removeErr = r.store.RemoveStored(accountID)
+		account, ok, removeErr = r.store.RemoveStoredByName(accountID)
 		if removeErr != nil {
 			return false, removeErr
 		}
