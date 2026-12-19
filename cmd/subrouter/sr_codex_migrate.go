@@ -751,7 +751,7 @@ func (r srRunner) migrateCodexIsolation(ctx context.Context, args []string) erro
 		})
 		if err != nil {
 			reportCodexIsolationRemaining(r.out, r.store)
-			return fmt.Errorf("replace isolated credential for %s: %w", target.name, err)
+			return fmt.Errorf("replace isolated credential for %s: %w", target.name, target.storeError(err))
 		}
 		// Every target is a record the daemon refuses to serve
 		// (codexIsolationTargets), and the replacement is an isolated login.

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/discordwell/subrouter/internal/accounts"
@@ -34,6 +35,28 @@ type codexNotServing struct {
 func (account codexNotServing) pinEmail() string {
 	return pinnableCodexEmail(account.LoginEmail())
 }
+
+// storeError is err, from the Codex store about this record, read with the
+// record's name where the store quotes its stored key, as the store's errors
+// do (%q): the store speaks in keys, a person reads names (PATCHES §87).
+// errors.Is and errors.As still see err. nil stays nil.
+func (account codexNotServing) storeError(err error) error {
+	if err == nil {
+		return nil
+	}
+	return codexNamedStoreError{err: err, key: account.Email, name: account.name}
+}
+
+type codexNamedStoreError struct {
+	err       error
+	key, name string
+}
+
+func (e codexNamedStoreError) Error() string {
+	return strings.ReplaceAll(e.err.Error(), strconv.Quote(e.key), strconv.Quote(e.name))
+}
+
+func (e codexNamedStoreError) Unwrap() error { return e.err }
 
 // codexServingReport is the daemon's answer for every Codex record in a
 // store: refusals by stored key, "" for a record it serves, and the records

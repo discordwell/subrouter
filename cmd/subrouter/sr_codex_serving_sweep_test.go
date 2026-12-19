@@ -418,3 +418,59 @@ func TestAttestLegacyDryRunListsWhatTheRunWillSkip(t *testing.T) {
 		}
 	}
 }
+
+// A store error that attest-legacy or migrate-isolation passes on names the
+// account by its name, never its stored key (PATCHES §87, §136): the store
+// quotes the key, codex-owner-<hash>, which no view prints.
+func TestStoreErrorsInTheIsolationCommandsNameTheAccount(t *testing.T) {
+	t.Run("attest-legacy", func(t *testing.T) {
+		t.Setenv("HOME", t.TempDir())
+		t.Setenv("CODEX_HOME", "")
+		t.Setenv("SUBROUTER_STATE_DIR", "")
+		store := accounts.DefaultCodexStore()
+		frank := saveOwnerKeyedCodexRecord(t, store, "frank@example.com", "acct-f", "")
+		frank.Auth.Tokens.RefreshToken = ""
+		if err := store.SaveStored(frank); err != nil {
+			t.Fatal(err)
+		}
+		for _, args := range [][]string{{"--dry-run"}, nil} {
+			var out bytes.Buffer
+			runner := srRunner{program: "sr", store: store, in: strings.NewReader(""), out: &out, errOut: &out}
+			err := runner.codexAccount(context.Background(), append([]string{"attest-legacy"}, args...))
+			text := out.String()
+			if err != nil {
+				text += "\nerror: " + err.Error()
+			}
+			if !strings.Contains(text, `frank@example.com: account "frank@example.com" has no refresh token`) || strings.Contains(text, frank.Email) {
+				t.Errorf("attest-legacy %v, want the store's error naming frank@example.com:\n%s", args, text)
+			}
+		}
+	})
+
+	t.Run("migrate-isolation", func(t *testing.T) {
+		t.Setenv("HOME", t.TempDir())
+		t.Setenv("CODEX_HOME", "")
+		t.Setenv("SUBROUTER_STATE_DIR", "")
+		store := accounts.DefaultCodexStore()
+		if err := accounts.WriteActiveCodexAuth(testCodexAuth("dave@example.com", "acct-d")); err != nil {
+			t.Fatal(err)
+		}
+		frank := saveOwnerKeyedCodexRecord(t, store, "frank@example.com", "acct-f", "")
+		fake := &recordingSRCommandRunner{loginAuth: freshLogin("frank@example.com", "acct-f"), onLogin: func([]string) {
+			// Removed while its login is in the browser.
+			if _, _, err := store.RemoveStored(frank.Email); err != nil {
+				t.Error(err)
+			}
+		}}
+		var out bytes.Buffer
+		runner := srRunner{program: "sr", store: store, in: strings.NewReader(""), out: &out, errOut: &out, cmd: fake}
+		err := runner.codexAccount(context.Background(), []string{"migrate-isolation"})
+		if err == nil {
+			t.Fatalf("migrate-isolation replaced a removed record:\n%s", out.String())
+		}
+		text := out.String() + "\nerror: " + err.Error()
+		if err.Error() != `replace isolated credential for frank@example.com: account "frank@example.com" changed or was removed during migration` || strings.Contains(text, frank.Email) {
+			t.Errorf("migrate-isolation, want the store's error naming frank@example.com:\n%s", text)
+		}
+	})
+}

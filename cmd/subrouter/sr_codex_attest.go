@@ -70,6 +70,7 @@ func (r srRunner) attestLegacyCodexCredentials(ctx context.Context, args []strin
 			_, attestErr := store.AttestStoredLegacyOAuth(ctx, r.client, target.Email)
 			return attestErr == nil, attestErr
 		})
+		err = target.storeError(err)
 		switch {
 		case err == nil:
 			attested++
@@ -98,7 +99,7 @@ func (r srRunner) printAttestLegacyDryRun(targets []codexNotServing) {
 	var attest []codexNotServing
 	var skip, fail []string
 	for _, target := range targets {
-		switch err := accounts.CheckAttestLegacy(target.StoredCodexAccount); {
+		switch err := target.storeError(accounts.CheckAttestLegacy(target.StoredCodexAccount)); {
 		case err == nil:
 			attest = append(attest, target)
 		case attestLegacySkips(err):
