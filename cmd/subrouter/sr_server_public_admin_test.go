@@ -81,7 +81,14 @@ func (b *adminBox) handler() http.HandlerFunc {
 		case "/_subrouter/usage-status":
 			_ = json.NewEncoder(w).Encode(b.statuses)
 		case "/_subrouter/accounts":
-			_, _ = io.WriteString(w, `{"ok":true}`)
+			if req.Method != http.MethodDelete {
+				_, _ = io.WriteString(w, `{"ok":true}`)
+				break
+			}
+			// The route's reply since PATCHES §136: the store it removed
+			// from, the one provider named.
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "account": req.URL.Query().Get("account"),
+				"removed_from": []string{req.URL.Query().Get("provider")}})
 		case "/_subrouter/rate-limit-reset":
 			_, _ = io.WriteString(w, b.codexRedeem)
 		case serverAccountImportPath:
@@ -531,12 +538,13 @@ func TestClaudeRemoveServerThroughPublicAdmin(t *testing.T) {
 	publicURL, pin := box.servePublic(t)
 	setHomeEntry(t, store, publicEntry("http://100.64.0.9:31415", publicURL, pin))
 	out, errOut, err := runSR(t, store, nil, "claude", "remove", "work", "--server", "home")
-	if err != nil || !strings.Contains(out, `Removed "work" from home (via public admin).`) {
+	if err != nil || !strings.Contains(out, `Removed Claude account work from server home (via public admin).`) {
 		t.Fatalf("remove: %v\n%s%s", err, out, errOut)
 	}
 	requests := box.seen()
 	assertOnlyTheNamedToken(t, requests)
-	if requests[0].method != http.MethodDelete || requests[0].query.Get("account") != "work" {
+	if requests[0].method != http.MethodDelete || requests[0].query.Get("account") != "work" ||
+		requests[0].query.Get("provider") != "claude" {
 		t.Fatalf("request = %s %v", requests[0].method, requests[0].query)
 	}
 }

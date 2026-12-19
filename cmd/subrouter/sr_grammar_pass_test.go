@@ -18,6 +18,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -59,6 +60,12 @@ type grammarBox struct {
 	// others are non-Claude accounts the registry and usage-status list
 	// beside what it holds.
 	others []remoteServerAccount
+	// codex is the box's stored-credential store, which its DELETE searches
+	// as the real route does (plantCodex fills it). olderBuild makes the
+	// DELETE a build before PATCHES §136: it ignores provider and sends no
+	// codex_label.
+	codex      accounts.CodexStore
+	olderBuild bool
 }
 
 func (b *grammarBox) serve(w http.ResponseWriter, r *http.Request) {
@@ -107,16 +114,56 @@ func (b *grammarBox) serve(w http.ResponseWriter, r *http.Request) {
 		for name := range b.held {
 			held = append(held, remoteServerAccount{ID: name, Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth})
 		}
+		stored, _ := b.codex.ListStored()
+		for _, account := range stored {
+			held = append(held, remoteServerAccount{ID: account.Email, Provider: accounts.ProviderCodex,
+				AuthMode: accounts.AuthModeOAuth, Email: account.LoginEmail(), Label: account.DisplayName()})
+		}
 		_ = json.NewEncoder(w).Encode(held)
 	case r.URL.Path == "/_subrouter/accounts" && r.Method == http.MethodDelete:
+		// The real route's search (internal/proxy handleAccountDelete):
+		// without provider the Codex store by its loose match, then the Claude
+		// registry by exact name; provider=codex the whole Codex name only;
+		// provider=claude the registry only.
 		name := r.URL.Query().Get("account")
-		if _, ok := b.held[name]; !ok {
+		provider := r.URL.Query().Get("provider")
+		if b.olderBuild {
+			provider = ""
+		}
+		removedFrom := []string{}
+		reply := map[string]any{"ok": true, "account": name}
+		if provider != "claude" {
+			remove := b.codex.RemoveStored
+			if provider == "codex" {
+				remove = b.codex.RemoveStoredByName
+			}
+			account, ok, err := remove(name)
+			if errors.Is(err, accounts.ErrAmbiguousStoredName) {
+				http.Error(w, `{"error":"ambiguous"}`, http.StatusConflict)
+				return
+			}
+			if err != nil {
+				http.Error(w, `{"error":"remove account"}`, http.StatusInternalServerError)
+				return
+			}
+			if ok {
+				removedFrom = append(removedFrom, "codex")
+				if !b.olderBuild {
+					reply["codex_label"] = account.DisplayName()
+				}
+			}
+		}
+		if _, ok := b.held[name]; ok && provider != "codex" {
+			delete(b.held, name)
+			b.deleted = append(b.deleted, name)
+			removedFrom = append(removedFrom, "claude")
+		}
+		if len(removedFrom) == 0 {
 			http.Error(w, `{"error":"not found"}`, http.StatusNotFound)
 			return
 		}
-		delete(b.held, name)
-		b.deleted = append(b.deleted, name)
-		_, _ = w.Write([]byte(`{"ok":true}`))
+		reply["removed_from"] = removedFrom
+		_ = json.NewEncoder(w).Encode(reply)
 	default:
 		http.Error(w, `{"error":"fake box refuses this"}`, http.StatusNotFound)
 	}
@@ -134,6 +181,31 @@ func (b *grammarBox) plant(name string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.held[name] = agentclaude.CredentialInfo{AccessToken: "server-copy-of-" + name}
+}
+
+// plantCodex stores a Codex OAuth account on the box under key, signed in as
+// login.
+func (b *grammarBox) plantCodex(t *testing.T, key, login string) {
+	t.Helper()
+	if err := b.codex.SaveStored(accounts.StoredCodexAccount{
+		Email: key, Provider: accounts.ProviderCodex, Auth: testCodexAuth(login, "acct-"+key),
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// codexKeys is the box's stored Codex keys, sorted.
+func (b *grammarBox) codexKeys(t *testing.T) []string {
+	t.Helper()
+	stored, err := b.codex.ListStored()
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := []string{}
+	for _, account := range stored {
+		keys = append(keys, account.Email)
+	}
+	return keys
 }
 
 func (b *grammarBox) seen() []string {
@@ -229,7 +301,8 @@ func newGrammarMachine(t *testing.T, keyed bool, boxNames ...string) *grammarMac
 
 func startGrammarBox(t *testing.T, name string) *grammarBox {
 	t.Helper()
-	box := &grammarBox{name: name, held: map[string]agentclaude.CredentialInfo{}}
+	box := &grammarBox{name: name, held: map[string]agentclaude.CredentialInfo{},
+		codex: accounts.CodexStore{Dir: filepath.Join(t.TempDir(), "box-codex-accounts")}}
 	box.Server = httptest.NewServer(http.HandlerFunc(box.serve))
 	t.Cleanup(box.Close)
 	return box
