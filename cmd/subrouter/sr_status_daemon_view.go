@@ -54,36 +54,51 @@ type localStatusView struct {
 	// freshnessUnknown is a daemon that publishes no normalized view, and so
 	// cannot say whether a row is fresh.
 	freshnessUnknown bool
+	// notServing is this machine's stored Codex records the serving daemon
+	// refuses (readCodexServing), in either kind of shell.
+	notServing []codexNotServing
 }
 
 func (v localStatusView) fromDaemon() bool { return !v.session.usable }
 
 // fetchLocalStatusRows is the local table: fetchUsageRows in a session that
 // works, the daemon's rows otherwise. A daemon that does not answer, or is too
-// old to, is an error naming both causes -- never a table of unknowns.
+// old to, is an error naming both causes -- never a table of unknowns. Either
+// way each Codex row carries the serving daemon's answer for its record
+// (readCodexServing), and the view the records it refuses.
 func (r srRunner) fetchLocalStatusRows(ctx context.Context) ([]srUsageRow, localStatusView, error) {
 	session := probeLoginSession()
 	view := localStatusView{session: session}
+	var rows []srUsageRow
 	if session.usable {
-		rows, err := r.fetchUsageRows(ctx)
-		return rows, view, err
+		var err error
+		if rows, err = r.fetchUsageRows(ctx); err != nil {
+			return rows, view, err
+		}
+	} else {
+		statuses, available, err := fetchLocalDaemonUsage(r, ctx)
+		switch {
+		case err != nil:
+			return nil, view, fmt.Errorf("%s, so %s cannot read this machine's accounts itself, and this machine's daemon did not answer either (%v). %s",
+				session.situation(), r.programOrSubrouter(), err, session.remedy())
+		case !available:
+			return nil, view, fmt.Errorf("%s, so %s cannot read this machine's accounts itself, and this machine's daemon is too old to report them "+
+				"(it has no /_subrouter/usage-status). %s", session.situation(), r.programOrSubrouter(), session.remedy())
+		}
+		// Both are file reads. An unreadable one marks nothing active rather than
+		// failing the table.
+		codexActive, _ := r.store.DetectActiveAccount()
+		claudeActive := agentclaude.DefaultStore().ActiveProfile()
+		rows, view = localRowsFromDaemonUsage(statuses, codexActive, claudeActive)
+		view.session = session
 	}
-	statuses, available, err := fetchLocalDaemonUsage(r, ctx)
-	switch {
-	case err != nil:
-		return nil, view, fmt.Errorf("%s, so %s cannot read this machine's accounts itself, and this machine's daemon did not answer either (%v). %s",
-			session.situation(), r.programOrSubrouter(), err, session.remedy())
-	case !available:
-		return nil, view, fmt.Errorf("%s, so %s cannot read this machine's accounts itself, and this machine's daemon is too old to report them "+
-			"(it has no /_subrouter/usage-status). %s", session.situation(), r.programOrSubrouter(), session.remedy())
+	serving, err := readCodexServing(r.store)
+	if err != nil {
+		return nil, view, err
 	}
-	// Both are file reads. An unreadable one marks nothing active rather than
-	// failing the table.
-	codexActive, _ := r.store.DetectActiveAccount()
-	claudeActive := agentclaude.DefaultStore().ActiveProfile()
-	rows, adapted := localRowsFromDaemonUsage(statuses, codexActive, claudeActive)
-	adapted.session = session
-	return rows, adapted, nil
+	serving.mark(rows)
+	view.notServing = serving.notServing
+	return rows, view, nil
 }
 
 // localRowsFromDaemonUsage turns the daemon's usage-status into LOCAL rows.

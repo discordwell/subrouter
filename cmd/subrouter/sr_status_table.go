@@ -338,6 +338,9 @@ func compactDuration(seconds int64) string {
 // usageTableStatusCell is the Status cell (PATCHES §113): what matters now,
 // in a few words. The first of these that holds:
 //
+//   - a local Codex record the serving daemon refuses: "not serving"
+//     (PATCHES §136). Nothing else about it matters to the pool, which
+//     will not use it whatever its meters say;
 //   - a dead or unread login, in the words the State column used:
 //     "revoked", "org disabled", "credit spent, probe in 3h" (an API key
 //     whose credit is spent), "usage throttled", "error";
@@ -354,6 +357,9 @@ func compactDuration(seconds int64) string {
 //     before §31 -- says what the CLI's own check says, "not routable",
 //     which is not the router's gate (ops/skills/subrouter/SKILL.md).
 func usageTableStatusCell(row srUsageRow) usageGridCell {
+	if row.servingRefusal != "" {
+		return usageGridCell{Text: "not serving", Style: ansiRed}
+	}
 	if !row.revokedSince.IsZero() {
 		return usageGridCell{Text: revokedLabel(row), Style: ansiRed}
 	}
