@@ -472,7 +472,10 @@ func (r srRunner) run(ctx context.Context, args []string) error {
 	}
 	// The account grammar's one fold (sr_grammar.go). runForProgram has folded
 	// already; `cx` reaches here without it. The fold is idempotent.
-	args = foldAccountGrammar(args)
+	args, err := foldAccountGrammar(r.programOrSubrouter(), args)
+	if err != nil {
+		return err
+	}
 	// Bare sr prints the status table, so `sr --json` is the machine-readable
 	// form of that same view: `sr status --json` (upstream #499).
 	if len(args) == 1 && args[0] == "--json" {

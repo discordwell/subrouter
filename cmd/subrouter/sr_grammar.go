@@ -86,19 +86,37 @@ var claudeVerbFirstVerbs = map[string]bool{
 // idempotent: it repeats until nothing moves (`codex list codex` takes two
 // steps), and every step shortens the arguments or lands on a form no rule
 // reads. It never changes the caller's slice.
-func foldAccountGrammar(args []string) []string {
+//
+// A spelling that names both providers is refused, never folded: each rule
+// moves one provider's word, so applying both let the later word win, and
+// `sr codex remove claude work` removed the Claude profile. The words it
+// reads are those the rules move and the account slot of the form it folds
+// to (accountSlotProviders). program names the command in the refusal.
+func foldAccountGrammar(program string, args []string) ([]string, error) {
+	typed := args
+	named := map[string]bool{}
 	for {
-		next, moved := foldAccountGrammarOnce(args)
+		next, provider, moved := foldAccountGrammarOnce(args)
 		if !moved {
-			return args
+			break
 		}
+		named[provider] = true
 		args = next
 	}
+	for _, provider := range accountSlotProviders(args) {
+		named[provider] = true
+	}
+	if named["codex"] && named["claude"] {
+		return nil, namesBothProvidersError(program, typed)
+	}
+	return args, nil
 }
 
-func foldAccountGrammarOnce(args []string) ([]string, bool) {
+// foldAccountGrammarOnce applies the first rule that reads args, and says
+// which provider's word it moved.
+func foldAccountGrammarOnce(args []string) ([]string, string, bool) {
 	if len(args) < 2 {
-		return args, false
+		return args, "", false
 	}
 	first, second := strings.ToLower(args[0]), strings.ToLower(args[1])
 	rest := args[2:]
@@ -106,23 +124,100 @@ func foldAccountGrammarOnce(args []string) ([]string, bool) {
 	switch {
 	case first == "codex" && slices.Contains(codexAddWords, second),
 		first == "addr" && codexProviderWords[second]:
-		return with("add", "codex"), true
+		return with("add", "codex"), "codex", true
 	case first == "claude" && second == "add":
-		return with("add", "claude"), true
+		return with("add", "claude"), "claude", true
 	case first == "addr" && claudeProviderWords[second]:
-		return with("claude", "addr"), true
+		return with("claude", "addr"), "claude", true
 	case first == "reset" && claudeProviderWords[second]:
-		return with("claude", "reset"), true
+		return with("claude", "reset"), "claude", true
 	case first == "reset" && codexProviderWords[second]:
-		return with("codex", "reset"), true
+		return with("codex", "reset"), "codex", true
 	case first == "codex" && isCodexBareAccountVerb(second):
-		return with(second), true
+		return with(second), "codex", true
 	case isCodexBareAccountVerb(first) && codexProviderWords[second]:
-		return with(first), true
+		return with(first), "codex", true
 	case claudeVerbFirstVerbs[first] && claudeProviderWords[second]:
-		return with("claude", first), true
+		return with("claude", first), "claude", true
 	}
-	return args, false
+	return args, "", false
+}
+
+// providerOf is the provider a provider word names, "codex" or "claude", or
+// "" for any other word.
+func providerOf(word string) string {
+	switch lower := strings.ToLower(word); {
+	case codexProviderWords[lower]:
+		return "codex"
+	case claudeProviderWords[lower]:
+		return "claude"
+	}
+	return ""
+}
+
+// accountSlotProviders is the providers a folded account command names: its
+// own (`add <provider>`, `claude <verb>`, `codex <verb>`) and the word in its
+// account slot, right after the verb. A bare Codex verb names none of its own.
+func accountSlotProviders(args []string) []string {
+	if len(args) < 2 {
+		return nil
+	}
+	first, second := strings.ToLower(args[0]), strings.ToLower(args[1])
+	own := ""
+	switch {
+	case first == "add":
+		own = providerOf(second)
+	case first == "claude" && isClaudeVerb(second):
+		own = "claude"
+	case first == "codex" && isCodexVerb(second):
+		own = "codex"
+	case isCodexBareAccountVerb(first):
+		return []string{providerOf(second)}
+	}
+	if own == "" || len(args) < 3 {
+		return []string{own}
+	}
+	return []string{own, providerOf(args[2])}
+}
+
+// isCodexVerb reports whether word is a Codex account verb: the fold's or
+// codexAccountCommands'. isClaudeVerb reports a `sr claude` verb.
+func isCodexVerb(word string) bool {
+	word = strings.ToLower(word)
+	_, answered := lookupCodexAccountCommand(word)
+	return slices.Contains(codexAddWords, word) || isCodexBareAccountVerb(word) || answered
+}
+
+func isClaudeVerb(word string) bool {
+	_, ok := claudeManagementSubcommands[strings.ToLower(word)]
+	return ok
+}
+
+// namesBothProvidersError refuses a spelling that names both providers and
+// offers it under each provider that has its verb: typed without its
+// provider words.
+func namesBothProvidersError(program string, typed []string) error {
+	verb, end := "", len(typed)
+	for i, word := range typed {
+		if providerOf(word) != "" {
+			continue
+		}
+		if verb != "" {
+			end = i
+			break
+		}
+		verb = word
+	}
+	command := strings.Join(append([]string{verb}, typed[end:]...), " ")
+	var offers []string
+	if isCodexVerb(verb) {
+		offers = append(offers, "`"+program+" codex "+command+"`")
+	}
+	if isClaudeVerb(verb) {
+		offers = append(offers, "`"+program+" claude "+command+"`")
+	}
+	return fmt.Errorf("`%s %s` names two providers, Codex and Claude; name one: %s",
+		program, strings.Join(typed, " "), strings.Join(offers, " or "))
 }
 
 // codexWordsWithNoCodexMeaning read as account commands (each is a `sr

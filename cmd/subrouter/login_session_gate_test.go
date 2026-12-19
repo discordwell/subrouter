@@ -106,7 +106,7 @@ func TestEndedSessionAllowList(t *testing.T) {
 		}
 	}
 	for _, args := range endedSessionRefused {
-		if srVerbAllowedInEndedSession(foldAccountGrammar(args)) {
+		if srVerbAllowedInEndedSession(mustFold(t, args)) {
 			t.Errorf("sr %s is allowed in an ended login session", strings.Join(args, " "))
 		}
 	}
