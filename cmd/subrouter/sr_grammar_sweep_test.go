@@ -1,11 +1,15 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
 
+	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 	"github.com/discordwell/subrouter/internal/broker"
 )
@@ -56,17 +60,51 @@ func TestGrammarCodexAccountWordsIgnoreCase(t *testing.T) {
 }
 
 // A shell whose macOS login session has ended may run `sr codex reset` and
-// `sr codex isolation-check` (PATCHES §47), and so may it in any case.
+// `sr codex isolation-check` (PATCHES §47), and so may it in any case: run
+// there, each spelling answers exactly as its lower-case form does, under sr
+// and under cx, which reaches the gate without runForProgram. A verb the gate
+// refuses is refused in any case too, before anything is written.
 func TestEndedSessionAllowsAccountWordsInAnyCase(t *testing.T) {
-	sandboxHostConfig(t)
-	unlockRemoteGate(t)
-	for _, args := range [][]string{{"codex", "Reset", "x@example.com"}, {"codex", "ISOLATION-CHECK", "--json"}} {
-		if !mainVerbAllowedInEndedSession("sr", args) {
-			t.Errorf("sr %s is refused in an ended login session; its lower-case spelling is allowed", strings.Join(args, " "))
+	answer := func(program string, args []string) (string, error) {
+		if program == "cx" {
+			var out bytes.Buffer
+			runner := srRunner{program: "cx", store: accounts.DefaultCodexStore(), out: &out, errOut: &out, in: strings.NewReader("")}
+			err := runner.run(t.Context(), args)
+			return out.String(), err
+		}
+		return captureStdout(t, func() error { return runForProgram(program, args) })
+	}
+	for _, tc := range []struct{ typed, canonical []string }{
+		{[]string{"codex", "Reset", "x@example.com"}, []string{"codex", "reset", "x@example.com"}},
+		{[]string{"codex", "ISOLATION-CHECK", "--json"}, []string{"codex", "isolation-check", "--json"}},
+	} {
+		for _, program := range []string{"sr", "cx"} {
+			t.Run(program+" "+strings.Join(tc.typed, " "), func(t *testing.T) {
+				seedEndedSessionHome(t)
+				endedLoginSession(t, endedSupersetSession())
+				wantOut, wantErr := answer(program, tc.canonical)
+				var refusal *loginSessionRefusal
+				if errors.As(wantErr, &refusal) {
+					t.Fatalf("calibration: %s %s was refused: %v", program, strings.Join(tc.canonical, " "), wantErr)
+				}
+				gotOut, gotErr := answer(program, tc.typed)
+				if gotOut != wantOut || fmt.Sprint(gotErr) != fmt.Sprint(wantErr) {
+					t.Errorf("%s %s in an ended login session answered\n%s%v\nwant what %s %s answers:\n%s%v", program,
+						strings.Join(tc.typed, " "), gotOut, gotErr, program, strings.Join(tc.canonical, " "), wantOut, wantErr)
+				}
+			})
 		}
 	}
-	if mainVerbAllowedInEndedSession("sr", []string{"codex", "Migrate-Isolation"}) {
-		t.Error("sr codex Migrate-Isolation is allowed in an ended login session")
+
+	home := seedEndedSessionHome(t)
+	endedLoginSession(t, endedSupersetSession())
+	before := snapshotTree(t, home)
+	var refusal *loginSessionRefusal
+	if _, err := answer("sr", []string{"codex", "Migrate-Isolation"}); !errors.As(err, &refusal) {
+		t.Fatalf("sr codex Migrate-Isolation in an ended login session: %v, want the gate's refusal", err)
+	}
+	if after := snapshotTree(t, home); !equalTrees(before, after) {
+		t.Fatalf("sr codex Migrate-Isolation changed HOME before it was refused:\n%s", diffTrees(before, after))
 	}
 }
 
