@@ -3750,7 +3750,7 @@ func usageRowErrorHint(row srUsageRow, program string) string {
 	case provider == accounts.ProviderClaude:
 		return " (" + claudeUsageRowRepair(row) + ")"
 	case row.authMode == accounts.AuthModeAPIKey && isKeyedProviderSection(provider):
-		return " (re-add with: " + program + " add-key --provider " + string(provider) + ")"
+		return " (re-add" + serverRowRepairPlace(row) + " with: " + program + " add-key --provider " + string(provider) + ")"
 	case provider == accounts.ProviderCodex:
 		return " (" + codexUsageRowRepair(row, program) + ")"
 	}
@@ -3767,13 +3767,21 @@ func usageRowErrorHint(row srUsageRow, program string) string {
 // is the same command, run against that storage.
 func codexUsageRowRepair(row srUsageRow, program string) string {
 	if row.authMode == accounts.AuthModeAPIKey {
-		return "re-add with: " + program + " add-key"
+		return "re-add" + serverRowRepairPlace(row) + " with: " + program + " add-key"
 	}
-	where := ""
+	return "re-add" + serverRowRepairPlace(row) + " with: " + codexAddCommand(program, codexRowLoginEmail(row))
+}
+
+// serverRowRepairPlace is " on that server" for a server's row, whose
+// repair runs there, and "" for this machine's rows and hosted storage's,
+// whose add is run here against that storage. Only a machine holding
+// remote.key names a server (PATCHES §17). An API-key row says it too
+// (PATCHES §136), as an OAuth row does.
+func serverRowRepairPlace(row srUsageRow) string {
 	if row.fromServer && !row.hostedAccount && remoteUnlocked() {
-		where = " on that server"
+		return " on that server"
 	}
-	return "re-add" + where + " with: " + codexAddCommand(program, codexRowLoginEmail(row))
+	return ""
 }
 
 // codexRowLoginEmail is the login email a Codex row shows or was read
