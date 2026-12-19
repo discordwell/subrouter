@@ -492,7 +492,7 @@ func (r srRunner) run(ctx context.Context, args []string) error {
 	}
 	if len(args) > 0 && args[0] == "addr" {
 		return fmt.Errorf("usage: %s addr claude [<name>] -- addr is the Claude browser OAuth login "+
-			"(a Codex account is '%s codex add')", r.programOrSubrouter(), r.programOrSubrouter())
+			"(a Codex account is '%s codex add <email>')", r.programOrSubrouter(), r.programOrSubrouter())
 	}
 	// Keep recovery commands available when cloud.json is malformed. Login can
 	// replace it after a successful device flow, while help, doctor, and cleanup
@@ -910,11 +910,11 @@ func (r srRunner) runRemoteAccountCommand(ctx context.Context, server srServerCo
 		if len(loginArgs) > 0 && codexProviderWords[strings.ToLower(loginArgs[0])] {
 			loginArgs = loginArgs[1:]
 		}
-		// --email pins who the server-side login must sign in as. The pin is
+		// The email pins who the server-side login must sign in as. The pin is
 		// checked for shape BEFORE the login and against the signed-in identity
 		// by serverLoginOne, so a browser signed in as someone else cannot enrol
 		// itself on the server.
-		deviceAuth, expectedEmail, err := r.parseCodexAddArgs(command+" codex", loginArgs)
+		deviceAuth, expectedEmail, err := r.parseCodexAddArgs(loginArgs)
 		if err != nil {
 			return err
 		}
@@ -957,7 +957,7 @@ func (r srRunner) runRemoteAccountCommand(ctx context.Context, server srServerCo
 		}
 		return r.unsupportedRemoteCommand(command, server, "remote servers select accounts per session; use SUBROUTER_CODEX_ACCOUNT_ID for a one-off forced account")
 	case "import":
-		return r.unsupportedRemoteCommand(command, server, "copying a local refresh-token chain to a server is unsafe; use "+r.programOrSubrouter()+" add or "+r.programOrSubrouter()+" server sync "+server.Name)
+		return r.unsupportedRemoteCommand(command, server, "copying a local refresh-token chain to a server is unsafe; use "+r.programOrSubrouter()+" codex add <email> or "+r.programOrSubrouter()+" server sync "+server.Name)
 	case "remove", "rm", "trace", "breadcrumbs", "why", "add-admin-key", "list-admin-keys", "admin-keys", "remove-admin-key", "attach-project":
 		return r.unsupportedRemoteCommand(command, server, "this command has no remote-safe implementation yet")
 	default:
@@ -1004,7 +1004,7 @@ func (r srRunner) addProvider(ctx context.Context, args []string) error {
 	}
 	switch provider {
 	case "codex", "openai", "chatgpt":
-		deviceAuth, expectedEmail, err := r.parseCodexAddArgs("add codex", args[1:])
+		deviceAuth, expectedEmail, err := r.parseCodexAddArgs(args[1:])
 		if err != nil {
 			return err
 		}
@@ -1092,8 +1092,8 @@ func (r srRunner) addCodex(ctx context.Context, deviceAuth bool) error {
 
 // addCodexPinned layers the fork's optional identity pin on upstream's
 // isolated add. The pin is checked AFTER the login and BEFORE anything is
-// stored, exactly as serverLoginOne checks it for `sr add <server> codex
-// <email>`: a browser signed in as someone else cannot enrol itself here either.
+// stored, exactly as serverLoginOne checks it for a server add: a browser
+// signed in as someone else cannot enrol itself here either.
 func (r srRunner) addCodexPinned(ctx context.Context, deviceAuth bool, expectedEmail string) error {
 	auth, email, err := r.isolatedCodexLogin(ctx, deviceAuth, "")
 	if err != nil {
@@ -1158,22 +1158,23 @@ func codexLoginIsPinned(auth accounts.CodexAuthFile, email, expected string) boo
 	return err == nil && strings.EqualFold(identifier, expected)
 }
 
-// parseCodexAddArgs reads `[--device-auth] [--email <email>]` for a Codex add,
-// on this machine or a server. Upstream takes no positional argument; the
-// email pin is this fork's, layered on as a flag (owner decision 1): the
-// address is checked for shape BEFORE any login starts, and against the
-// signed-in identity after it and before anything is stored.
-func (r srRunner) parseCodexAddArgs(command string, args []string) (deviceAuth bool, expectedEmail string, err error) {
-	program := r.programOrSubrouter()
-	usage := fmt.Sprintf("usage: %s %s [--device-auth] [--email <email>]", program, command)
-	setEmail := func(value string) error {
-		if expectedEmail != "" {
-			return fmt.Errorf("%s: --email was given twice", usage)
+// parseCodexAddArgs reads `[<email>] [--device-auth]` for a Codex add to this
+// machine's pool or to a server. The email pins who
+// must sign in (the fork's, layered on upstream's argument-free add): it is
+// checked for shape BEFORE any login starts, and against the signed-in
+// identity after it and before anything is stored or uploaded. --email
+// <email> and --email=<email> are the same pin.
+func (r srRunner) parseCodexAddArgs(args []string) (deviceAuth bool, expectedEmail string, err error) {
+	usage := fmt.Sprintf("usage: %s codex add [<email>] [--device-auth]", r.programOrSubrouter())
+	pin := func(value string) error {
+		value = strings.TrimSpace(value)
+		if session.NormalizeUserEmail(value) == "" {
+			return fmt.Errorf("%s: %q is not an email; a Codex account is pinned by the email it signs in as", usage, value)
 		}
-		expectedEmail = strings.TrimSpace(value)
-		if session.NormalizeUserEmail(expectedEmail) == "" {
-			return fmt.Errorf("%q is not an email: --email pins the account by the email it signs in as", value)
+		if expectedEmail != "" && !strings.EqualFold(expectedEmail, value) {
+			return fmt.Errorf("%s: two different emails were given, %s and %s", usage, expectedEmail, value)
 		}
+		expectedEmail = value
 		return nil
 	}
 	for i := 0; i < len(args); i++ {
@@ -1186,20 +1187,22 @@ func (r srRunner) parseCodexAddArgs(command string, args []string) (deviceAuth b
 				return false, "", fmt.Errorf("%s: --email needs an address", usage)
 			}
 			i++
-			if err := setEmail(args[i]); err != nil {
+			if err := pin(args[i]); err != nil {
 				return false, "", err
 			}
 		case strings.HasPrefix(arg, "--email="):
-			if err := setEmail(strings.TrimPrefix(arg, "--email=")); err != nil {
+			if err := pin(strings.TrimPrefix(arg, "--email=")); err != nil {
 				return false, "", err
 			}
 		case strings.HasPrefix(arg, "-"):
 			return false, "", fmt.Errorf("%s: flag provided but not defined: %s", usage, arg)
-		case session.NormalizeUserEmail(arg) != "" && expectedEmail == "":
-			// The positional pin was this fork's old spelling.
-			return false, "", retiredError(program, command+" <email>", fmt.Sprintf("%s %s --email %s", program, command, arg))
 		default:
-			return false, "", fmt.Errorf("%s: unexpected arguments: %s", usage, arg)
+			// 2026-12-19: a positional email is the pin. The owner typed "sr codex add <email>" and
+			// was told the spelling was retired; every sr claude verb takes its account positionally, and this one now
+			// does too. --email stays.
+			if err := pin(arg); err != nil {
+				return false, "", err
+			}
 		}
 	}
 	return deviceAuth, expectedEmail, nil

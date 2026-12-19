@@ -48,24 +48,35 @@ func TestSRAddCodexReachesTheDefaultServer(t *testing.T) {
 	}
 }
 
-// --email pins the identity on the server path too: a browser signed in as
-// someone else cannot enrol itself on the server.
+// The email pins the identity on the server path too, positionally or as
+// --email: a browser signed in as someone else cannot enrol itself on the
+// server.
 func TestSRAddCodexEmailPinsTheIdentity(t *testing.T) {
-	runner, _, box := newCodexBoxMachine(t, "fresh@example.com")
-	if err := runner.run(context.Background(), []string{"codex", "add", "--email", "fresh@example.com"}); err != nil {
-		t.Fatalf("matching email: %v", err)
-	}
-	if !box.imported() {
-		t.Fatal("a matching login was not uploaded")
+	for _, args := range [][]string{
+		{"codex", "add", "--email", "fresh@example.com"},
+		{"codex", "add", "fresh@example.com"},
+	} {
+		runner, _, box := newCodexBoxMachine(t, "fresh@example.com")
+		if err := runner.run(context.Background(), args); err != nil {
+			t.Fatalf("%v, matching email: %v", args, err)
+		}
+		if !box.imported() {
+			t.Fatalf("%v: a matching login was not uploaded", args)
+		}
 	}
 
-	runner, _, box = newCodexBoxMachine(t, "fresh@example.com")
-	err := runner.run(context.Background(), []string{"add", "codex", "--email", "other@example.com"})
-	if err == nil || !strings.Contains(err.Error(), "expected other@example.com") {
-		t.Fatalf("a mismatched login was not refused: %v", err)
-	}
-	if box.imported() {
-		t.Fatal("a mismatched login was uploaded")
+	for _, args := range [][]string{
+		{"add", "codex", "--email", "other@example.com"},
+		{"add", "codex", "other@example.com"},
+	} {
+		runner, _, box := newCodexBoxMachine(t, "fresh@example.com")
+		err := runner.run(context.Background(), args)
+		if err == nil || !strings.Contains(err.Error(), "logged in as fresh@example.com, expected other@example.com; no account was uploaded") {
+			t.Fatalf("%v: a mismatched login was not refused: %v", args, err)
+		}
+		if box.imported() {
+			t.Fatalf("%v: a mismatched login was uploaded", args)
+		}
 	}
 }
 
@@ -172,9 +183,9 @@ func TestLocalSRAddCodexHonoursDeviceAuth(t *testing.T) {
 	}
 }
 
-// On this machine's own pool the pin layers on upstream's isolated login as
-// --email: checked for shape before the browser opens, and against the
-// signed-in identity before anything is stored.
+// On this machine's own pool the pin layers on upstream's isolated login, as
+// a positional email or --email: checked for shape before the browser opens,
+// and against the signed-in identity before anything is stored.
 func TestLocalSRAddCodexEmailPinsTheIdentity(t *testing.T) {
 	newLocalMachine := func(t *testing.T) (srRunner, *recordingSRCommandRunner) {
 		t.Helper()
@@ -189,6 +200,7 @@ func TestLocalSRAddCodexEmailPinsTheIdentity(t *testing.T) {
 	for _, args := range [][]string{
 		{"add", "codex", "--email", "fresh@example.com"},
 		{"codex", "add", "--email=fresh@example.com"},
+		{"add", "codex", "fresh@example.com"},
 	} {
 		runner, _ := newLocalMachine(t)
 		if err := runner.run(context.Background(), args); err != nil {
@@ -218,7 +230,7 @@ func TestLocalSRAddCodexEmailPinsTheIdentity(t *testing.T) {
 	for _, args := range [][]string{
 		{"add", "codex", "someone"},
 		{"add", "codex", "--email", "a@example.com", "--email", "b@example.com"},
-		{"add", "codex", "fresh@example.com"},
+		{"add", "codex", "fresh@example.com", "other@example.com"},
 	} {
 		runner, fake := newLocalMachine(t)
 		if err := runner.run(context.Background(), args); err == nil {
