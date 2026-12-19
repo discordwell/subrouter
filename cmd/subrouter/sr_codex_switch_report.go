@@ -15,28 +15,26 @@ import (
 // these lines say it, one per record, with the add that gives the pool its own
 // login again.
 
-// codexServingNow is the set of this machine's stored Codex records the daemon
-// serves, by stored key, read before a command changes their provenance: every
-// stored record but those codexIsolationTargets names. A store it cannot read
-// serves nothing here, so no line claims a record left serving.
-func codexServingNow(store accounts.CodexStore) map[string]bool {
-	var stored []accounts.StoredCodexAccount
-	refused, err := codexIsolationTargetsFromList(store, func() ([]accounts.StoredCodexAccount, error) {
-		var listErr error
-		stored, listErr = store.ListStoredReadOnly()
-		return stored, listErr
-	})
+// codexServingBefore is the daemon's answer for each record of store, read
+// before a command changes their provenance, from the serving report sr
+// status reads (readCodexServing), and whether a line may say a record
+// started or stopped serving: only when this machine's daemon serves store
+// (readCodexDaemonStore) and the report could be read.
+func codexServingBefore(store accounts.CodexStore) (codexServingReport, bool) {
+	if !readCodexDaemonStore(store).servesWritten() {
+		return codexServingReport{}, false
+	}
+	report, err := readCodexServing(store)
 	if err != nil {
-		return nil
+		return codexServingReport{}, false
 	}
-	serving := make(map[string]bool, len(stored))
-	for _, account := range stored {
-		serving[codexStoredKey(account)] = true
-	}
-	for _, account := range refused {
-		delete(serving, codexStoredKey(account.StoredCodexAccount))
-	}
-	return serving
+	return report, true
+}
+
+// served reports whether the daemon serves the record stored under key.
+func (report codexServingReport) served(key string) bool {
+	refusal, ok := report.refusals[key]
+	return ok && refusal == ""
 }
 
 func codexStoredKey(account accounts.StoredCodexAccount) string {
@@ -60,20 +58,19 @@ func (r srRunner) codexLeftServing(account accounts.StoredCodexAccount, exported
 
 // printSwitchLeftServing says which records a switch took out of serving:
 // activated, when the switch demoted it, and restamped, the record the
-// pre-sync overwrote, when it did; each only if it served before (servedBefore,
-// from codexServingNow). A pre-sync of the switch's own target is said once,
-// as the record ~/.codex now holds.
+// pre-sync overwrote, when it did; each only if it served before (before,
+// from codexServingBefore). A pre-sync of the switch's own target is said
+// once, as the record ~/.codex now holds.
 func (r srRunner) printSwitchLeftServing(
-	servedBefore map[string]bool,
+	before codexServingReport,
 	activated accounts.StoredCodexAccount, demoted bool,
 	restamped accounts.StoredCodexAccount, didRestamp bool,
 ) {
-	activatedKey := codexStoredKey(activated)
-	restampedTarget := didRestamp && codexStoredKey(restamped) == activatedKey
-	if (demoted || restampedTarget) && servedBefore[activatedKey] {
+	restampedTarget := didRestamp && codexStoredKey(restamped) == codexStoredKey(activated)
+	if (demoted || restampedTarget) && before.served(activated.Email) {
 		fmt.Fprintln(r.out, r.codexLeftServing(activated, true))
 	}
-	if didRestamp && !restampedTarget && servedBefore[codexStoredKey(restamped)] {
+	if didRestamp && !restampedTarget && before.served(restamped.Email) {
 		fmt.Fprintln(r.out, r.codexLeftServing(restamped, false))
 	}
 }
@@ -81,8 +78,8 @@ func (r srRunner) printSwitchLeftServing(
 // printImportServing says what `sr import` made of the record it made or
 // overwrote: your own login, which the pool does not serve, and "no longer"
 // when the record it overwrote served before.
-func (r srRunner) printImportServing(servedBefore map[string]bool, imported accounts.StoredCodexAccount) {
-	if servedBefore[codexStoredKey(imported)] {
+func (r srRunner) printImportServing(before codexServingReport, imported accounts.StoredCodexAccount) {
+	if before.served(imported.Email) {
 		fmt.Fprintln(r.out, r.codexLeftServing(imported, true))
 		return
 	}
