@@ -171,6 +171,9 @@ func (r srRunner) claude(ctx context.Context, args []string) error {
 	if len(args) > 0 && args[0] == "proxy-scope" {
 		return r.printClaudeProxyScope(ctx)
 	}
+	if err := r.claudeVerbTypo(args); err != nil {
+		return err
+	}
 	// Opt-in first-party mode over the daemon's Unix socket (PATCHES section
 	// 29, sr_claude_socket.go). Only a LEADING flag counts; without it nothing
 	// below changes.

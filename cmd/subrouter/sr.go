@@ -748,7 +748,7 @@ func (r srRunner) run(ctx context.Context, args []string) error {
 		if strings.Contains(args[0], "@") {
 			return r.statusOne(ctx, args[0])
 		}
-		return fmt.Errorf("unknown account command %q\n%s", args[0], r.helpText())
+		return r.unknownAccountCommand(args[0])
 	}
 }
 
@@ -998,7 +998,7 @@ func (r srRunner) runRemoteAccountCommand(ctx context.Context, server srServerCo
 		if strings.Contains(command, "@") {
 			return r.statusOneRemote(ctx, server, command)
 		}
-		return fmt.Errorf("unknown account command %q\n%s", command, r.helpText())
+		return r.unknownAccountCommand(command)
 	}
 }
 

@@ -742,7 +742,11 @@ func runForProgram(program string, args []string) error {
 		if isDirectSRCommand(args[0]) || strings.Contains(args[0], "@") {
 			return srForProgram(program, args)
 		}
-		return fmt.Errorf("unknown command %q", args[0])
+		unknown := fmt.Sprintf("unknown command %q", args[0])
+		if refusal := refusalNear(unknown, args[0], program+" ", srCommandWords()); refusal != nil {
+			return refusal
+		}
+		return errors.New(unknown)
 	}
 }
 

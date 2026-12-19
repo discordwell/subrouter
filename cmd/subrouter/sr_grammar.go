@@ -3,8 +3,11 @@ package main
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/discordwell/subrouter/internal/agents/claude"
 )
 
 // The account grammar's one fold (PATCHES §22, §46.11, §136).
@@ -231,6 +234,139 @@ func isClaudeVerb(word string) bool {
 	return ok
 }
 
+// isClaudeCommandWord reports a verb `sr claude` dispatches: a Claude verb,
+// or run and proxy, the two that launch and so are not
+// claudeManagementSubcommands.
+func isClaudeCommandWord(word string) bool {
+	return isClaudeVerb(word) || word == "run" || word == "proxy"
+}
+
+// A "did you mean" offers only a command the dispatch would accept here
+// (PATCHES §136): its candidates are the tables above, less every word no help
+// text this machine shows names. That drops aliases (ls, rm, use), internal
+// verbs (breadcrumbs, why) and, on a machine with no remote.key, every remote
+// command and server-only Claude verb, which the shown help strips (PATCHES
+// 17). A suggestion is only ever printed; nothing runs it.
+
+// srCommandWords is every first word `sr` offers: directSRCommands, and codex,
+// the launcher runForProgram dispatches before them.
+func srCommandWords() []string {
+	shown := helpCommandWords(visibleUsageText("sr"), "sr")
+	for word := range helpCommandWords(srRunner{}.helpText(), "sr") {
+		shown[word] = true
+	}
+	var words []string
+	for word := range shown {
+		if isDirectSRCommand(word) || word == "codex" {
+			words = append(words, word)
+		}
+	}
+	slices.Sort(words)
+	return words
+}
+
+// claudeVerbWords is every `sr claude` verb offered the same way.
+func claudeVerbWords() []string {
+	var words []string
+	for word := range helpCommandWords(claudeHelpText(), "sr claude") {
+		if isClaudeCommandWord(word) {
+			words = append(words, word)
+		}
+	}
+	slices.Sort(words)
+	return words
+}
+
+// helpCommandWords is the words a help text shows right after prefix at the
+// start of a line, each alternative of `a|b` on its own. A placeholder
+// (<name>, [args]) or an option is no word.
+func helpCommandWords(text, prefix string) map[string]bool {
+	head := strings.Fields(prefix)
+	words := map[string]bool{}
+	for _, line := range strings.Split(text, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) <= len(head) || !slices.Equal(fields[:len(head)], head) {
+			continue
+		}
+		for _, word := range strings.Split(fields[len(head)], "|") {
+			if commandWordPattern.MatchString(word) {
+				words[word] = true
+			}
+		}
+	}
+	return words
+}
+
+var commandWordPattern = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
+
+// refusalNear is the refusal of a mistyped command word, message, ending with
+// the command it was likely meant to be: prefix and the one of candidates the
+// word is a near miss of. It is nil when the word is an option or a near miss
+// of no single candidate.
+func refusalNear(message, word, prefix string, candidates []string) error {
+	if strings.HasPrefix(word, "-") {
+		return nil
+	}
+	command, ok := commandNearMiss(word, candidates)
+	if !ok {
+		return nil
+	}
+	return errors.New(message + didYouMean(prefix+command))
+}
+
+// unknownAccountCommand is srRunner's refusal of a first word it does not
+// dispatch (`cx stauts`): the command it was likely meant to be, or the help.
+func (r srRunner) unknownAccountCommand(word string) error {
+	message := fmt.Sprintf("unknown account command %q", word)
+	if refusal := refusalNear(message, word, r.programOrSubrouter()+" ", srCommandWords()); refusal != nil {
+		return refusal
+	}
+	return fmt.Errorf("%s\n%s", message, r.helpText())
+}
+
+// claudeVerbTypo refuses `sr claude <word>` when word is a near miss of one
+// Claude verb and no profile answers to it: one line and the verb it was
+// likely meant to be, before any launch path starts the daemon (PATCHES
+// §136). A word a profile answers to launches that profile, as before, and a
+// word near no verb goes on as before.
+func (r srRunner) claudeVerbTypo(args []string) error {
+	if len(args) == 0 || isClaudeCommandWord(args[0]) || strings.ContainsAny(args[0], " \t\r\n") {
+		return nil
+	}
+	program := r.programOrSubrouter()
+	refusal := refusalNear("unknown command: "+program+" claude "+args[0], args[0], program+" claude ", claudeVerbWords())
+	if refusal == nil {
+		return nil
+	}
+	if _, found, err := claude.DefaultStore().MatchProfile(args[0]); found || err != nil {
+		return nil
+	}
+	return refusal
+}
+
+// codexVerbNearMiss is the Codex account verb a word under `sr codex` was
+// likely meant to be, the one case where a guess changes what runs: the
+// launcher would send the word to Codex as its prompt. So it is narrow: a word
+// of two letters or more, one edit from exactly one account verb of three
+// letters or more. The caller has ruled out an option and a word the real
+// Codex CLI knows.
+func codexVerbNearMiss(word string) (string, bool) {
+	if len([]rune(word)) < 2 || strings.ContainsAny(word, " \t\r\n") {
+		return "", false
+	}
+	var verbs []string
+	for _, verb := range codexAccountVerbNames() {
+		if len(verb) >= 3 {
+			verbs = append(verbs, verb)
+		}
+	}
+	closest := closestNames(word, verbs, func(distance, _ int) bool { return distance == 1 })
+	if len(closest) != 1 {
+		return "", false
+	}
+	return closest[0], true
+}
+
 // namesBothProvidersError refuses a spelling that names both providers and
 // offers it under each provider that has its verb: typed without its
 // provider words. A Codex add takes only an email, so it is offered only for
@@ -293,6 +429,12 @@ func codexLauncher(program string, args []string) error {
 		return fmt.Errorf("`%s codex %s` puts Codex options before the account command %s; run it without them: %s. "+
 			"To send \"%s\" to Codex as a prompt: %s", program, strings.Join(launch, " "), word,
 			strings.Join(append([]string{program, "codex"}, launch[i:]...), " "), word, asPrompt)
+	case i == 0 && !isKnownCodexCommand(word):
+		// `sr codex ad <email>` was sent to Codex as the prompt "ad <email>".
+		if verb, ok := codexVerbNearMiss(word); ok {
+			return fmt.Errorf("%q is not a Codex account command%s\nTo send %q to Codex as a prompt: %s",
+				word, didYouMean(program+" codex "+verb), word, asPrompt)
+		}
 	}
 	return codex(launch)
 }
