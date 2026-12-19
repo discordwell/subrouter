@@ -59,6 +59,39 @@ func TestClaudeRemoveServerLeavesACodexAccountWhoseEmailContainsTheName(t *testi
 	m.requireDaemonUntouched()
 }
 
+// A blank name or a flag is not an account: `remove` answers its usage and
+// reads nothing. With a server selected, `sr remove --help` used to send a
+// DELETE for "--help" and then suggest removing "--help" locally; on this
+// machine `sr remove ""` suggested every account as a near miss.
+func TestRemoveRefusesABlankOrFlagName(t *testing.T) {
+	cases := [][]string{{"remove", "--help"}, {"remove", "-h"}, {"rm", ""}, {"remove", "  "}}
+	t.Run("server selected", func(t *testing.T) {
+		m := newGrammarMachine(t, true, "home")
+		home := m.boxes["home"]
+		home.plantCodex(t, "worker@example.com", "worker@example.com")
+		for _, args := range cases {
+			if out, err := m.run("sr", args...); err == nil || err.Error() != "usage: sr remove <account>" {
+				t.Fatalf("sr %q: %v\n%s", args, err, out)
+			}
+		}
+		if seen := home.seen(); len(seen) != 0 {
+			t.Fatalf("a usage error reached the server: %v", seen)
+		}
+	})
+	t.Run("this machine", func(t *testing.T) {
+		m := newGrammarMachine(t, false)
+		plantLocalCodex(t, "worker@example.com", "worker@example.com")
+		for _, args := range cases {
+			if out, err := m.run("sr", args...); err == nil || err.Error() != "usage: subrouter remove <account>" {
+				t.Fatalf("sr %q: %v\n%s", args, err, out)
+			}
+		}
+		if keys := localCodexKeys(t); !slices.Equal(keys, []string{"worker@example.com"}) {
+			t.Fatalf("a usage error changed this machine's pool: %v", keys)
+		}
+	})
+}
+
 // A server older than §136 refuses the scoped request, so the command sends it
 // again as that build knows it, which ignores provider=claude and can take a
 // Codex account whose email contains the name. Its reply says it removed from
