@@ -1357,37 +1357,40 @@ func (r srRunner) hostedCodexAdd(
 	deviceAuth bool,
 	expectedEmail string,
 ) error {
-	upload, email, err := r.isolatedCodexAccountUpload(ctx, deviceAuth, expectedEmail)
+	upload, added, err := r.isolatedCodexAccountUpload(ctx, client, deviceAuth, expectedEmail)
 	if err != nil {
 		return err
 	}
 	if _, err := client.UploadAccount(ctx, upload); err != nil {
 		return err
 	}
-	fmt.Fprintf(r.out, "Added Codex account %s to the shared team.\n", email)
-	fmt.Fprintln(r.out, "Local Codex auth was left unchanged.")
+	// Team and hosted storage do not say whether they already held this
+	// account, so the report never says "signed in again" here.
+	r.reportCodexAdd(added)
 	return nil
 }
 
 // isolatedCodexAccountUpload signs in through the isolated login and builds
-// the upload for team or hosted storage. A non-empty expectedEmail pins the
-// login by its email or OAuth identifier (codexLoginIsPinned): this machine's
-// records say nothing about who is in that pool.
+// the upload for team or hosted storage, with the report of the add. A
+// non-empty expectedEmail pins the login by its email or OAuth identifier
+// (codexLoginIsPinned): this machine's records say nothing about who is in
+// that pool.
 func (r srRunner) isolatedCodexAccountUpload(
 	ctx context.Context,
+	client *broker.Client,
 	deviceAuth bool,
 	expectedEmail string,
-) (broker.AccountUpload, string, error) {
+) (broker.AccountUpload, codexAdded, error) {
 	auth, email, err := r.isolatedCodexLogin(ctx, deviceAuth, "")
 	if err != nil {
-		return nil, "", err
+		return nil, codexAdded{}, err
 	}
 	if expectedEmail != "" && !codexLoginIsPinned(auth, email, expectedEmail) {
-		return nil, "", fmt.Errorf("logged in as %s, expected %s; no account was uploaded", email, expectedEmail)
+		return nil, codexAdded{}, fmt.Errorf("logged in as %s, expected %s; no account was uploaded", email, expectedEmail)
 	}
 	identifier, err := accounts.CodexOAuthIdentifier(auth)
 	if err != nil {
-		return nil, "", err
+		return nil, codexAdded{}, err
 	}
 	return broker.AccountUpload{
 		"provider":              "codex",
@@ -1400,7 +1403,7 @@ func (r srRunner) isolatedCodexAccountUpload(
 			"idToken":      auth.Tokens.IDToken,
 			"accountID":    accounts.ExtractChatGPTAccountID(auth),
 		},
-	}, email, nil
+	}, newCodexAdded(auth, email, sharedCodexPool(client)), nil
 }
 
 // isolatedCodexLogin is the one pool login (§23 decision 1): `codex login` in
@@ -1584,7 +1587,7 @@ func (r srRunner) cloudAccountRepair(
 		return fmt.Errorf("shared account %q not found", accountID)
 	}
 	if target.Kind == "codex" {
-		replacement, _, err := r.isolatedCodexAccountUpload(ctx, *deviceAuth, "")
+		replacement, added, err := r.isolatedCodexAccountUpload(ctx, client, *deviceAuth, "")
 		if err != nil {
 			return err
 		}
@@ -1595,8 +1598,8 @@ func (r srRunner) cloudAccountRepair(
 		if _, err := client.RepairAccount(ctx, accountID, replacement); err != nil {
 			return err
 		}
-		fmt.Fprintf(r.out, "Repaired shared account %s (%s).\n", target.Label, accountID)
-		fmt.Fprintln(r.out, "Local Codex auth was left unchanged.")
+		added.again = true
+		r.reportCodexAdd(added)
 		return restartInstalledDaemon()
 	}
 	local, err := localAccountUploads(ctx, r.store)
