@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -305,6 +306,103 @@ func TestHostedCodexAddUsesTemporaryHomeAndUploadsCredential(t *testing.T) {
 		for _, item := range env {
 			if item == "CODEX_HOME="+localCodexHome {
 				t.Fatalf("Codex login used the real home: %#v", command.envs)
+			}
+		}
+	}
+}
+
+// Team and hosted storage parse a Codex add with the parser every pool uses
+// (PATCHES §136). Both refused --email with a usage line naming another
+// command. Now `sr codex add <email>` and --email pin the login by its email,
+// a login as someone else uploads nothing, and the usage names the program
+// typed.
+func TestTeamAndHostedCodexAddHonourThePin(t *testing.T) {
+	const tenantKey = "srt_0123456789abcdef0123456789abcdef"
+	for _, source := range []broker.CredentialSource{broker.CredentialSourceHosted, broker.CredentialSourceTeam} {
+		newMachine := func(t *testing.T, program string) (srRunner, *recordingSRCommandRunner, func() int) {
+			t.Helper()
+			sandboxHostConfig(t)
+			for _, key := range []string{"SUBROUTER_SERVER", "SUBROUTER_CODEX_SERVER"} {
+				t.Setenv(key, "")
+			}
+			resetRemoteGateCache()
+			t.Cleanup(resetRemoteGateCache)
+			unlockRemoteGateForTest(t)
+			var mu sync.Mutex
+			uploads := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost ||
+					(r.URL.Path != "/t/"+tenantKey+"/_subrouter/accounts" && r.URL.Path != "/api/subrouter/accounts") {
+					http.NotFound(w, r)
+					return
+				}
+				mu.Lock()
+				uploads++
+				mu.Unlock()
+				_ = json.NewEncoder(w).Encode(map[string]any{"account": map[string]string{
+					"id": "hosted@example.com", "kind": "codex", "label": "hosted@example.com",
+				}})
+			}))
+			t.Cleanup(server.Close)
+			config := broker.Config{
+				Version: 1, BaseURL: server.URL, AccessToken: "access", RefreshToken: "refresh",
+				TeamID: "team-1", TeamName: "Team", CredentialSource: source,
+			}
+			if source == broker.CredentialSourceHosted {
+				config.BaseURL, config.HostedURL, config.TenantKey = "https://cmux.com", server.URL, tenantKey
+			}
+			if err := broker.SaveConfig(os.Getenv("SUBROUTER_CLOUD_CONFIG"), config); err != nil {
+				t.Fatal(err)
+			}
+			fake := &recordingSRCommandRunner{loginAuth: testCodexAuth("hosted@example.com", "account-hosted")}
+			var out bytes.Buffer
+			runner := srRunner{program: program, store: accounts.DefaultCodexStore(), in: strings.NewReader(""), out: &out, errOut: &out, cmd: fake}
+			return runner, fake, func() int {
+				mu.Lock()
+				defer mu.Unlock()
+				return uploads
+			}
+		}
+
+		for _, args := range [][]string{
+			{"codex", "add", "hosted@example.com"},
+			{"add", "codex", "--email", "hosted@example.com"},
+			{"account", "add", "codex", "hosted@example.com", "--device-auth"},
+		} {
+			runner, _, uploads := newMachine(t, "sr")
+			if err := runner.run(context.Background(), args); err != nil {
+				t.Fatalf("%s %v: %v\n%s", source, args, err, runner.out)
+			}
+			if uploads() != 1 {
+				t.Fatalf("%s %v: %d uploads, want 1", source, args, uploads())
+			}
+		}
+
+		runner, fake, uploads := newMachine(t, "sr")
+		err := runner.run(context.Background(), []string{"codex", "add", "other@example.com"})
+		if err == nil || !strings.Contains(err.Error(), "logged in as hosted@example.com, expected other@example.com; no account was uploaded") {
+			t.Fatalf("%s: a login as someone else was not refused: %v", source, err)
+		}
+		if !fake.hasCommand("codex", "login") || uploads() != 0 {
+			t.Fatalf("%s: the pin was not checked against a real login before the upload: uploads=%d", source, uploads())
+		}
+
+		for _, tc := range []struct {
+			program string
+			args    []string
+			want    string
+		}{
+			{"sr", []string{"codex", "add", "work"}, `"work" is not an email`},
+			{"subrouter", []string{"add", "codex", "--bogus"}, "usage: subrouter codex add [<email>] [--device-auth]"},
+			{"sr", []string{"account", "add", "codex", "a@example.com", "b@example.com"}, "two different emails were given, a@example.com and b@example.com"},
+		} {
+			runner, fake, uploads := newMachine(t, tc.program)
+			err := runner.run(context.Background(), tc.args)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("%s %s %v: %v, want %q", source, tc.program, tc.args, err, tc.want)
+			}
+			if len(fake.commands) > 0 || uploads() != 0 {
+				t.Errorf("%s %v: ran %v and uploaded %d before refusing", source, tc.args, fake.commands, uploads())
 			}
 		}
 	}

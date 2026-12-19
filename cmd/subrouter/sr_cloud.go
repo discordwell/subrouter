@@ -1227,20 +1227,17 @@ func (r srRunner) cloudAccountAdd(
 	args []string,
 ) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: sr account add <codex|claude|openai-key|anthropic-key>")
+		return fmt.Errorf("usage: %s account add <codex|claude|openai-key|anthropic-key>", r.programOrSubrouter())
 	}
 	if client.Config.HostedReady() {
 		return r.hostedAccountAdd(ctx, client, args)
 	}
 	if args[0] == "codex" {
-		deviceAuth := false
-		for _, arg := range args[1:] {
-			if arg != "--device-auth" {
-				return fmt.Errorf("usage: sr account add codex [--device-auth]")
-			}
-			deviceAuth = true
+		deviceAuth, expectedEmail, err := r.parseCodexAddArgs(args[1:])
+		if err != nil {
+			return err
 		}
-		if err := r.hostedCodexAdd(ctx, client, deviceAuth); err != nil {
+		if err := r.hostedCodexAdd(ctx, client, deviceAuth, expectedEmail); err != nil {
 			return err
 		}
 		return restartInstalledDaemon()
@@ -1328,23 +1325,20 @@ func (r srRunner) hostedAccountAdd(
 ) error {
 	switch args[0] {
 	case "codex":
-		deviceAuth := false
-		for _, arg := range args[1:] {
-			if arg != "--device-auth" {
-				return fmt.Errorf("usage: sr add codex [--device-auth]")
-			}
-			deviceAuth = true
+		deviceAuth, expectedEmail, err := r.parseCodexAddArgs(args[1:])
+		if err != nil {
+			return err
 		}
-		return r.hostedCodexAdd(ctx, client, deviceAuth)
+		return r.hostedCodexAdd(ctx, client, deviceAuth, expectedEmail)
 	case "claude":
 		options, err := parseClaudeAddArgs(args[1:])
 		if err != nil {
-			return fmt.Errorf("usage: sr add claude [name] [--token <token|->] [--oauth]: %w", err)
+			return fmt.Errorf("usage: %s add claude [name] [--token <token|->] [--oauth]: %w", r.programOrSubrouter(), err)
 		}
 		return r.hostedClaudeAdd(ctx, client, options)
 	case "openai-key", "anthropic-key":
 		if len(args) != 1 {
-			return fmt.Errorf("usage: sr add %s", args[0])
+			return fmt.Errorf("usage: %s add %s", r.programOrSubrouter(), args[0])
 		}
 		return r.hostedAPIKeyAdd(ctx, client, args[0])
 	case "grok", "xai":
@@ -1361,8 +1355,9 @@ func (r srRunner) hostedCodexAdd(
 	ctx context.Context,
 	client *broker.Client,
 	deviceAuth bool,
+	expectedEmail string,
 ) error {
-	upload, email, err := r.isolatedCodexAccountUpload(ctx, deviceAuth)
+	upload, email, err := r.isolatedCodexAccountUpload(ctx, deviceAuth, expectedEmail)
 	if err != nil {
 		return err
 	}
@@ -1374,13 +1369,21 @@ func (r srRunner) hostedCodexAdd(
 	return nil
 }
 
+// isolatedCodexAccountUpload signs in through the isolated login and builds
+// the upload for team or hosted storage. A non-empty expectedEmail pins the
+// login by its email or OAuth identifier (codexLoginIsPinned): this machine's
+// records say nothing about who is in that pool.
 func (r srRunner) isolatedCodexAccountUpload(
 	ctx context.Context,
 	deviceAuth bool,
+	expectedEmail string,
 ) (broker.AccountUpload, string, error) {
 	auth, email, err := r.isolatedCodexLogin(ctx, deviceAuth, "")
 	if err != nil {
 		return nil, "", err
+	}
+	if expectedEmail != "" && !codexLoginIsPinned(auth, email, expectedEmail) {
+		return nil, "", fmt.Errorf("logged in as %s, expected %s; no account was uploaded", email, expectedEmail)
 	}
 	identifier, err := accounts.CodexOAuthIdentifier(auth)
 	if err != nil {
@@ -1581,7 +1584,7 @@ func (r srRunner) cloudAccountRepair(
 		return fmt.Errorf("shared account %q not found", accountID)
 	}
 	if target.Kind == "codex" {
-		replacement, _, err := r.isolatedCodexAccountUpload(ctx, *deviceAuth)
+		replacement, _, err := r.isolatedCodexAccountUpload(ctx, *deviceAuth, "")
 		if err != nil {
 			return err
 		}

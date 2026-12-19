@@ -1158,8 +1158,8 @@ func codexLoginIsPinned(auth accounts.CodexAuthFile, email, expected string) boo
 	return err == nil && strings.EqualFold(identifier, expected)
 }
 
-// parseCodexAddArgs reads `[<email>] [--device-auth]` for a Codex add to this
-// machine's pool or to a server. The email pins who
+// parseCodexAddArgs reads `[<email>] [--device-auth]` for every Codex add: to
+// this machine's pool, a server, or team or hosted storage. The email pins who
 // must sign in (the fork's, layered on upstream's argument-free add): it is
 // checked for shape BEFORE any login starts, and against the signed-in
 // identity after it and before anything is stored or uploaded. --email
