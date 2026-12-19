@@ -2829,7 +2829,10 @@ func (r *AccountRef) Refresh(ctx context.Context, account accounts.Account) (acc
 	if accounts.CodexRefreshReason(ctx) == "" {
 		ctx = accounts.WithCodexRefreshReason(ctx, "proxy.account-refresh")
 	}
-	stored, ok, err := r.store.FindStored(account.ID)
+	// The record stored under exactly this account's ID. FindStored's substring
+	// fallback answered a removed a@example.com with data@example.com, whose
+	// token then served the request (PATCHES §136).
+	stored, ok, err := r.store.FindStoredKey(account.ID)
 	if err != nil || !ok {
 		return account, err
 	}
