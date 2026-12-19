@@ -177,3 +177,39 @@ func TestGrammarACommandNamingBothProvidersIsRefused(t *testing.T) {
 		t.Errorf("sr claude remove claude is a removal of the profile \"claude\", which does not exist: %v\n%s", err, out)
 	}
 }
+
+// `sr codex <email>`, with that one word and nothing after it, is `sr
+// <email>`: the account's own view (PATCHES §136). It started Codex with the
+// email as its prompt. Any other word after it is still a prompt.
+func TestGrammarCodexEmailAloneIsTheAccountsView(t *testing.T) {
+	m := newGrammarMachine(t, false)
+	m.plantCodexAccount("alice@example.com")
+	for _, program := range []string{"sr", "subrouter", "cx"} {
+		run := func(args ...string) (string, error) {
+			if program == "cx" {
+				return m.runCX(args...)
+			}
+			return m.run(program, args...)
+		}
+		want, wantErr := run("alice@example.com")
+		if !strings.Contains(want, "alice@example.com") {
+			t.Fatalf("calibration: %s alice@example.com: %v\n%s", program, wantErr, want)
+		}
+		got, err := run("codex", "alice@example.com")
+		if got != want || (err == nil) != (wantErr == nil) {
+			t.Errorf("%s codex alice@example.com: %v\n%s\nwant what %s alice@example.com prints:\n%s", program, err, got, program, want)
+		}
+	}
+	if runs := m.codexInvocations(); len(runs) > 0 {
+		t.Fatalf("the real Codex CLI ran: %v", runs)
+	}
+	for _, args := range [][]string{{"codex", "alice@example.com", "why"}, {"codex", "mail alice@example.com"}} {
+		before := len(m.codexInvocations())
+		if out, err := m.run("sr", args...); err != nil {
+			t.Fatalf("sr %q: %v\n%s", args, err, out)
+		}
+		if runs := m.codexInvocations(); len(runs) != before+1 || !strings.HasPrefix(runs[before], strings.Join(args[1:], " ")+" -c ") {
+			t.Fatalf("sr %q ran Codex as %v; want one launch with the prompt", args, runs[before:])
+		}
+	}
+}
