@@ -1378,7 +1378,7 @@ func (r srRunner) isolatedCodexAccountUpload(
 	ctx context.Context,
 	deviceAuth bool,
 ) (broker.AccountUpload, string, error) {
-	auth, email, err := r.isolatedCodexLogin(ctx, deviceAuth)
+	auth, email, err := r.isolatedCodexLogin(ctx, deviceAuth, "")
 	if err != nil {
 		return nil, "", err
 	}
@@ -1400,9 +1400,16 @@ func (r srRunner) isolatedCodexAccountUpload(
 	}, email, nil
 }
 
+// isolatedCodexLogin is the one pool login (§23 decision 1): `codex login` in
+// a throwaway CODEX_HOME, so ~/.codex/auth.json is never rewritten -- swapping
+// it mid-session makes running Codex clients fail with "logged out or signed
+// in to another account". It returns only a complete OAuth login (access,
+// refresh and ID token), which every pool, local or server, requires.
+// forServer names the server the login is for, or is empty.
 func (r srRunner) isolatedCodexLogin(
 	ctx context.Context,
 	deviceAuth bool,
+	forServer string,
 ) (accounts.CodexAuthFile, string, error) {
 	lock, err := accounts.AcquireActiveCodexAuthLock(func() {
 		fmt.Fprintln(r.out, "Another sr add/login is in progress; waiting...")
@@ -1422,7 +1429,11 @@ func (r srRunner) isolatedCodexLogin(
 	if deviceAuth {
 		loginArgs = append(loginArgs, "--device-auth")
 	}
-	fmt.Fprintln(r.out, "Opening isolated Codex OAuth login...")
+	if forServer != "" {
+		fmt.Fprintf(r.out, "Opening isolated Codex OAuth login for server %s...\n", forServer)
+	} else {
+		fmt.Fprintln(r.out, "Opening isolated Codex OAuth login...")
+	}
 	if err := r.commandRunner().RunWithEnv(
 		ctx,
 		"codex",
