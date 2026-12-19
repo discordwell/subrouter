@@ -505,7 +505,7 @@ func (r srRunner) run(ctx context.Context, args []string) error {
 		case "login":
 			return r.cloudLogin(ctx, args[1:])
 		case "logout":
-			return r.cloudLogout(ctx)
+			return r.logout(ctx, args[1:])
 		case "storage":
 			return r.cloudStorage(args[1:])
 		case "setup":
@@ -605,7 +605,7 @@ func (r srRunner) run(ctx context.Context, args []string) error {
 	case "add":
 		return r.addProvider(ctx, args[1:])
 	case "logout":
-		return r.cloudLogout(ctx)
+		return r.logout(ctx, args[1:])
 	case "team":
 		return r.cloudTeam(ctx, args[1:])
 	case "account", "accounts":
