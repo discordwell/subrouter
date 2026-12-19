@@ -197,7 +197,7 @@ Invariant on top of upstream: a refresh-token credential is never in two places,
 
 - Knobs: `SUBROUTER_CODEX_SERVER` (picks the Codex pool)
 - Code: `sr_claude_upload.go` (`pushClaudeProfileTo`), `sr_retired.go`
-- Related: supersedes §19's grammar; keeps §17's gates.
+- Related: supersedes §19's grammar; keeps §17's gates. §136 makes a positional email the same Codex pin as `--email`, and folds every Codex account verb under `sr codex`.
 
 ## 23. The 2026-09 upstream merge (manaflow-ai/subrouter `1f9bf38`)
 
@@ -1034,7 +1034,7 @@ For the Claude Opus 5.5 launch, Anthropic gave every Pro and Max account one sav
 
 - Knobs: `SUBROUTER_CLAUDE_CODE_VERSION` (default `2.1.284`; a plain `x.y.z` replaces the `User-Agent` version on daemon restart), `SUBROUTER_PUBLIC_ADMIN=1` (off keeps `claude-reset` 404 on `:31416`), `--server <name>` (picks the holding daemon; `local` is this machine), `--yes`/`-y` (answers the waste question; required without a terminal), `--dry-run` (hidden; one preview request that never asks or waits).
 - Code: `internal/agents/claude/reset.go` (`ParseResetStatus`), `internal/proxy/claude_reset.go` (`ClaudeResetPath`), `cmd/subrouter/sr_provider_reset.go`.
-- Related: §56 builds on this (until claimed or expired, the router ranks the account at 2x and drains it early below 25 % of its week). §46.9 reverses §46.4's private-only rule and builds on §43.2's public admin listener. §46.11 supersedes parts of §46.10. §64 adds Fable resets to the cell (`2 Fable 3/9`, `1 +1F 12/10`) and the kind claimed to the claim's line.
+- Related: §136 replaces `normalizeProviderResetArgs` with `foldAccountGrammar`, the one fold of every provider word. §56 builds on this (until claimed or expired, the router ranks the account at 2x and drains it early below 25 % of its week). §46.9 reverses §46.4's private-only rule and builds on §43.2's public admin listener. §46.11 supersedes parts of §46.10. §64 adds Fable resets to the cell (`2 Fable 3/9`, `1 +1F 12/10`) and the kind claimed to the claim's line.
 
 ## 47. Ended macOS login session: `sr status` reads the daemon, verbs that need the session and deploy scripts refuse
 
