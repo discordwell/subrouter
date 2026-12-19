@@ -210,6 +210,37 @@ func TestAccountDeleteForCodexLeavesOtherProvidersKeys(t *testing.T) {
 	requireCodexStored(t, codexStore, "qwen-token:plan")
 }
 
+// A provider=codex removal that finds no Codex account says what the name is
+// held as instead, so the client can name the command that removes it
+// (PATCHES §136): "claude" for a Claude profile of that exact name, another
+// provider's id for its key. A name nothing answers to is held as nothing.
+func TestAccountDeleteForCodexSaysWhatTheNameIsHeldAs(t *testing.T) {
+	handler, codexStore, _ := providerDeleteServer(t, "worker@example.com")
+	if _, _, err := codexStore.AddProviderAPIKey(accounts.ProviderQwenToken, "plan", "qwen-plan-key"); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		want []string
+	}{
+		{"work", []string{"claude"}},
+		{"qwen-token:plan", []string{"qwen-token"}},
+		{"worker", []string{}},
+	} {
+		rec, _ := deleteAs(t, handler, "import-secret", tc.name, "codex")
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("%s = %d, want 404 (%s)", tc.name, rec.Code, rec.Body.String())
+		}
+		var body struct {
+			HeldAs []string `json:"held_as"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || !slices.Equal(body.HeldAs, tc.want) || body.HeldAs == nil {
+			t.Fatalf("%s: body %s (%v), want held_as %v", tc.name, rec.Body.String(), err, tc.want)
+		}
+	}
+	requireCodexStored(t, codexStore, "worker@example.com", "qwen-token:plan")
+}
+
 // A provider-scoped removal confirms as "<provider>:<account>", and the
 // unscoped route still takes only the bare account. That second rule is the
 // check every build before §136 makes before it touches a store, and it is

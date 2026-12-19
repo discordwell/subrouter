@@ -5816,9 +5816,15 @@ func (s Server) handleAccountDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	removeCodex := s.AccountRef.store.RemoveStored
+	// heldAs is what a provider=codex removal found under the name instead of
+	// a Codex account: another provider's key, or a Claude profile.
+	var heldAs []string
 	if provider == "codex" {
 		removeCodex = func(name string) (accounts.StoredCodexAccount, bool, error) {
 			account, ok, err := s.AccountRef.store.FindStoredByName(name)
+			if ok && account.ProviderOrDefault() != accounts.ProviderCodex {
+				heldAs = append(heldAs, string(account.ProviderOrDefault()))
+			}
 			if err != nil || !ok || account.ProviderOrDefault() != accounts.ProviderCodex {
 				return accounts.StoredCodexAccount{}, false, err
 			}
@@ -5869,6 +5875,19 @@ func (s Server) handleAccountDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	if removeErr != nil {
 		http.Error(w, "remove account", http.StatusInternalServerError)
+		return
+	}
+	if len(removedFrom) == 0 && provider == "codex" {
+		// What the name is held as instead, so the client can name the command
+		// that removes it (PATCHES §136). Only the kind of what answers to the
+		// name the caller gave, never another record's name: the import token
+		// still cannot enumerate.
+		if _, ok := s.AccountRef.claudeStore.FindProfile(id); ok {
+			heldAs = append(heldAs, "claude")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotFound)
+		_ = json.NewEncoder(w).Encode(map[string]any{"error": "account not found", "held_as": append([]string{}, heldAs...)})
 		return
 	}
 	if len(removedFrom) == 0 {
