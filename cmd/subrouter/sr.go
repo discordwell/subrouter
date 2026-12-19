@@ -922,6 +922,15 @@ func (r srRunner) runRemoteAccountCommand(ctx context.Context, server srServerCo
 		loginArgs := args[1:]
 		if len(loginArgs) > 0 && codexProviderWords[strings.ToLower(loginArgs[0])] {
 			loginArgs = loginArgs[1:]
+		} else if word := firstPositional(loginArgs); command == "add" && word != "" {
+			// No provider word: upstream's bare `sr add` is the Codex add,
+			// which takes only its flags here. An email answers as it does on
+			// this machine's pool, and any other word as it did before the
+			// add took its email positionally (PATCHES §136).
+			if isBareEmail(word) {
+				return addEmailNamesNoProvider(r.programOrSubrouter(), word)
+			}
+			return fmt.Errorf("usage: %s codex add [<email>] [--device-auth]: unexpected arguments: %s", r.programOrSubrouter(), word)
 		}
 		// The email pins who the server-side login must sign in as. The pin is
 		// checked for shape BEFORE the login and against the signed-in identity
@@ -1048,9 +1057,26 @@ func (r srRunner) addProvider(ctx context.Context, args []string) error {
 		}
 		return r.kimiLogin(ctx, label)
 	default:
+		if isBareEmail(args[0]) {
+			return addEmailNamesNoProvider(r.programOrSubrouter(), strings.TrimSpace(args[0]))
+		}
 		return fmt.Errorf("unknown provider %q; use '%s add codex', '%s add claude', '%s add kimi', or '%s add grok'",
 			provider, r.program, r.program, r.program, r.program)
 	}
+}
+
+// addEmailNamesNoProvider answers `sr add <email>`, on this machine's pool and
+// with a server selected alike (PATCHES §136): an email is no provider, and
+// the Codex add is the one that takes it.
+func addEmailNamesNoProvider(program, email string) error {
+	return fmt.Errorf("unknown provider %q; a Codex account is added with '%s codex add %s'", email, program, email)
+}
+
+// isBareEmail reports an address alone, as a Codex add pins one.
+func isBareEmail(word string) bool {
+	word = strings.TrimSpace(word)
+	address := session.NormalizeUserEmail(word)
+	return address != "" && strings.EqualFold(address, word)
 }
 
 func (r srRunner) grokStore() srGrokStore {

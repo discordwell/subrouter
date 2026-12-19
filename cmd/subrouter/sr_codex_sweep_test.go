@@ -40,3 +40,46 @@ func TestCodexAddPinIsABareAddress(t *testing.T) {
 		t.Error("the server add started a login or uploaded")
 	}
 }
+
+// `sr add <email>` names no provider. With a server selected it answers as it
+// does on this machine's pool, naming the Codex add that takes the email, and
+// a word that is no provider gets the usage error it got before PATCHES §136,
+// not a Codex message about emails. It ran a pinned Codex login to the server
+// and told `sr add qwen` that "qwen" is not an email.
+func TestAddWithoutAProviderWordAnswersAlikeEverywhere(t *testing.T) {
+	const want = "unknown provider \"fresh@example.com\"; a Codex account is added with 'sr codex add fresh@example.com'"
+	m := newGrammarMachine(t, false)
+	if _, err := m.run("sr", "add", "fresh@example.com"); err == nil || err.Error() != want {
+		t.Errorf("sr add <email> on this machine's pool: %v\nwant %s", err, want)
+	}
+	if runs := m.codexInvocations(); len(runs) > 0 {
+		t.Errorf("sr add <email> started a login: %v", runs)
+	}
+
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"add", "fresh@example.com"}, want},
+		{[]string{"add", "fresh@example.com", "--device-auth"}, want},
+		{[]string{"add", "qwen"}, "usage: sr codex add [<email>] [--device-auth]: unexpected arguments: qwen"},
+		{[]string{"add", "anthropic-key"}, "usage: sr codex add [<email>] [--device-auth]: unexpected arguments: anthropic-key"},
+	} {
+		runner, fake, box := newCodexBoxMachine(t, "fresh@example.com")
+		err := runner.run(context.Background(), tc.args)
+		if err == nil || err.Error() != tc.want {
+			t.Errorf("sr %s with a server selected: %v\nwant %s", strings.Join(tc.args, " "), err, tc.want)
+		}
+		if fake.hasCommand("codex", "login") || box.imported() {
+			t.Errorf("sr %s with a server selected started a login or uploaded", strings.Join(tc.args, " "))
+		}
+	}
+
+	// The Codex add itself still reaches the server, with or without a pin.
+	for _, args := range [][]string{{"add", "--device-auth"}, {"add", "codex", "fresh@example.com"}} {
+		runner, _, box := newCodexBoxMachine(t, "fresh@example.com")
+		if err := runner.run(context.Background(), args); err != nil || !box.imported() {
+			t.Errorf("sr %s with a server selected: %v, uploaded %v", strings.Join(args, " "), err, box.imported())
+		}
+	}
+}
