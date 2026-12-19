@@ -315,3 +315,38 @@ func TestEnrollIsolatedToldApartTwoWorkspacesOfOneEmail(t *testing.T) {
 	}
 	assertNamesNoKeyOrToken(t, out.String(), first, second)
 }
+
+// isolation-check --json's accounts_to_migrate entries carry exactly the
+// keys id, label and reason, read from the document as printed, not decoded
+// into the struct that writes it, so a renamed key fails here.
+func TestIsolationCheckJSONListKeysAreIDLabelReason(t *testing.T) {
+	m := newCodexServingMachine(t)
+	var out bytes.Buffer
+	runner := srRunner{program: "sr", store: m.store, in: strings.NewReader(""), out: &out, errOut: &out}
+	if err := runner.codexAccount(context.Background(), []string{"isolation-check", "--json"}); !errors.Is(err, errCodexIsolationCheckFailed) {
+		t.Fatalf("isolation-check --json: %v\n%s", err, out.String())
+	}
+	raw := out.String()
+	if !strings.Contains(raw, `{"id":"carol@example.com","label":"carol@example.com","reason":"legacy"}`) {
+		t.Errorf("raw JSON has no carol entry with keys id, label, reason:\n%s", raw)
+	}
+	var document map[string]any
+	if err := json.Unmarshal([]byte(raw), &document); err != nil {
+		t.Fatal(err)
+	}
+	list, ok := document["accounts_to_migrate"].([]any)
+	if !ok || len(list) != 2 {
+		t.Fatalf("accounts_to_migrate = %#v, want two entries", document["accounts_to_migrate"])
+	}
+	for _, entry := range list {
+		fields, ok := entry.(map[string]any)
+		if !ok || len(fields) != 3 {
+			t.Fatalf("entry %#v, want exactly id, label, reason", entry)
+		}
+		for _, key := range []string{"id", "label", "reason"} {
+			if _, ok := fields[key].(string); !ok {
+				t.Errorf("entry %#v has no string %q", entry, key)
+			}
+		}
+	}
+}
