@@ -190,8 +190,37 @@ var codexAccountArgumentVerbs = map[string]bool{
 // firstPositional reads them.
 var completionValueOptions = []string{"--server", "--email", "--token"}
 
+// completionOptionRefusals are the options a parser refuses beside one
+// already typed: --oauth (or its --login) and --token together.
+var completionOptionRefusals = map[string][]string{
+	"--oauth": {"--token"}, "--login": {"--token"}, "--token": {"--oauth", "--login"},
+}
+
+// endsWithUnknownOption reports typed ending in an option none of the tables
+// above holds, and not as a value (--token -). The next word may be that
+// option's value (codex -m, claude --account), a position a completion cannot
+// know.
+func endsWithUnknownOption(typed []string) bool {
+	n := len(typed)
+	if n == 0 || !strings.HasPrefix(typed[n-1], "-") || strings.Contains(typed[n-1], "=") ||
+		(n > 1 && slices.Contains(completionValueOptions, typed[n-2])) {
+		return false
+	}
+	for _, options := range [][]string{codexAddFlags, claudeAddFlags, claudeAddrFlags, serverFlags} {
+		if slices.Contains(options, typed[n-1]) {
+			return false
+		}
+	}
+	return true
+}
+
 // completionCandidates is every word the position after typed takes.
 func completionCandidates(typed []string, partial string) []string {
+	// After --, every word is the launched CLI's; after an option this does
+	// not know, the word may be its value.
+	if slices.Contains(typed, "--") || endsWithUnknownOption(typed) {
+		return nil
+	}
 	if n := len(typed); n > 0 && slices.Contains(completionValueOptions, typed[n-1]) {
 		switch typed[n-1] {
 		case "--server":
@@ -207,10 +236,18 @@ func completionCandidates(typed []string, partial string) []string {
 	if !ok {
 		return nil
 	}
+	// The options typed, --opt=value as --opt.
+	given := map[string]bool{}
+	for _, word := range typed {
+		if strings.HasPrefix(word, "-") {
+			given[strings.SplitN(word, "=", 2)[0]] = true
+		}
+	}
 	if strings.HasPrefix(partial, "-") {
 		var options []string
 		for _, option := range position.options {
-			if !slices.Contains(typed, option) && (option != "--server" || remoteUnlocked()) {
+			refused := slices.ContainsFunc(completionOptionRefusals[option], func(other string) bool { return given[other] })
+			if !given[option] && !refused && (option != "--server" || remoteUnlocked()) {
 				options = append(options, option)
 			}
 		}
@@ -232,8 +269,9 @@ func completionCandidates(typed []string, partial string) []string {
 	case completeServers:
 		return completionServerNames()
 	case completeClaudeAccounts, completeCodexAccounts:
-		// The names this machine and its daemon hold are not that server's.
-		if hasServerFlag(typed) {
+		// The names this machine and its daemon hold are not that server's,
+		// and a Codex add pinned by --email takes no second email.
+		if given["--server"] || given["--email"] {
 			return nil
 		}
 		return completionAccountNames(position.kind)
@@ -262,12 +300,15 @@ func completionPositionOf(typed []string) (completionPosition, bool) {
 	return completionPositionAfter(folded), true
 }
 
-// completionPositionAfter is the position after the folded words.
+// completionPositionAfter is the position after the folded words, read in
+// the case the dispatch reads them: the command word and a Claude verb as
+// typed, a Codex account word in any case. The fold has already made the
+// words it moves canonical.
 func completionPositionAfter(words []string) completionPosition {
 	if len(words) == 0 {
 		return completionPosition{kind: completeCommands}
 	}
-	verb, rest := strings.ToLower(words[0]), words[1:]
+	verb, rest := words[0], words[1:]
 	switch verb {
 	case "completion":
 		if len(rest) == 0 {
@@ -282,7 +323,7 @@ func completionPositionAfter(words []string) completionPosition {
 			return completionPosition{kind: completeAddWords}
 		}
 		kind, options := completeCodexAccounts, codexAddFlags
-		switch strings.ToLower(rest[0]) {
+		switch rest[0] {
 		case "codex":
 		case "claude":
 			kind, options = completeClaudeAccounts, claudeAddFlags
@@ -291,13 +332,15 @@ func completionPositionAfter(words []string) completionPosition {
 		}
 		if len(rest) > 1 {
 			kind = completeNothing
+			// A positional email is the pin; --email beside it is refused.
+			options = slices.DeleteFunc(slices.Clone(options), func(option string) bool { return option == "--email" })
 		}
 		return completionPosition{kind: kind, options: options}
 	case "claude":
 		if len(rest) == 0 {
 			return completionPosition{kind: completeClaudeVerbs}
 		}
-		shown, ok := claudeAccountVerbs[strings.ToLower(rest[0])]
+		shown, ok := claudeAccountVerbs[rest[0]]
 		if !ok || !slices.Contains(claudeVerbWords(), shown) {
 			return completionPosition{}
 		}
