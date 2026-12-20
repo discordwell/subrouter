@@ -464,6 +464,14 @@ func TestCompleteIsBoring(t *testing.T) {
 		t.Fatal(err)
 	}
 	record := loggingStubs(t)
+	firstWords := strings.Join(m.complete(""), "\n") + "\n"
+	// A legacy store beside the current one: the store that migrates it
+	// would write a marker under HOME on its first read, so a completion
+	// that reads through it is caught. Made last, after the fixture's own
+	// reads.
+	if err := os.MkdirAll(storepath.LegacyCodexDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
 
 	before := homeSnapshot(t, m.home)
 	for _, tc := range []struct {
@@ -476,7 +484,7 @@ func TestCompleteIsBoring(t *testing.T) {
 		{[]string{"sr", "__complete", "codex", "remove", "claude", ""}, ""},
 		{[]string{"sr", "__complete", "status", ""}, ""},
 		// No words at all is the first word, empty.
-		{[]string{"sr", "__complete"}, strings.Join(m.complete(""), "\n") + "\n"},
+		{[]string{"sr", "__complete"}, firstWords},
 	} {
 		stdout, stderr, code := mainChild(t, tc.argv...)
 		if code != 0 || stdout != tc.want || stderr != "" {
@@ -534,9 +542,9 @@ func TestCompleteDoesNotWaitOnASlowDaemon(t *testing.T) {
 	}
 }
 
-// `sr completion zsh` writes nothing but the script even in a shell whose
-// login session has ended (runMainChild's), where most verbs are refused: it
-// reads nothing and changes nothing.
+// `sr completion zsh` prints the script, and nothing else, even in a shell
+// whose login session has ended (runMainChild's), where most verbs are
+// refused. It writes the CLI log, as every command but __complete does.
 func TestCompletionWorksInAnEndedLoginSession(t *testing.T) {
 	newGrammarMachine(t, false)
 	stdout, stderr, code := mainChild(t, "sr", "completion", "zsh")
