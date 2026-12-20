@@ -1469,7 +1469,7 @@ func TestSRServerLoginRejectsUnexpectedEmailWithoutUpload(t *testing.T) {
 		AdminToken: "import-secret",
 	}
 
-	err := runner.serverLoginOne(context.Background(), server, true, "alice@example.com")
+	err := runner.serverLoginOne(context.Background(), server, true, codexLoginPin{email: "alice@example.com", typed: true})
 	if err == nil || !strings.Contains(err.Error(), "expected alice@example.com") {
 		t.Fatalf("error = %v", err)
 	}
@@ -2138,7 +2138,7 @@ func TestParallelServerLoginSerializesAndPreservesLocalAuth(t *testing.T) {
 			go func() {
 				defer close(doneB)
 				runner := srRunner{program: "sr", store: store, out: outB, errOut: outB, cmd: fakeB, client: remote.Client()}
-				errB <- runner.serverLoginOne(context.Background(), server, true, "")
+				errB <- runner.serverLoginOne(context.Background(), server, true, codexLoginPin{})
 			}()
 			select {
 			case <-outB.seen:
@@ -2149,7 +2149,7 @@ func TestParallelServerLoginSerializesAndPreservesLocalAuth(t *testing.T) {
 	}
 
 	runner := srRunner{store: store, out: &outA, errOut: &outA, cmd: fakeA, client: remote.Client()}
-	if err := runner.serverLoginOne(context.Background(), server, true, ""); err != nil {
+	if err := runner.serverLoginOne(context.Background(), server, true, codexLoginPin{}); err != nil {
 		t.Fatalf("login A: %v\n%s", err, outA.String())
 	}
 	if err := <-errB; err != nil {

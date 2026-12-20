@@ -422,3 +422,31 @@ func TestCodexAddPinOneCharacterFromAServerLoginAsksFirst(t *testing.T) {
 		t.Fatalf("no warning %q:\n%s", want, out)
 	}
 }
+
+// `sr server sync` signs the server in as this machine's own accounts, emails
+// the user did not type, so one that is one character from another account
+// the server holds is synced as it is: no question, no warning, and Enter on
+// stdin does not turn the login toward the server's account.
+func TestServerSyncAsksNothingOfTheAccountsItSyncs(t *testing.T) {
+	login := testCodexAuthOnPlan("fresh@example.com", "acct_fresh", "plus")
+	held := []remoteServerAccount{{ID: "codex-owner-0123", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Email: "frseh@example.com"}}
+	for _, args := range [][]string{
+		{"server", "sync", "home", "--yes"},
+		{"server", "sync", "home", "--all", "--yes"},
+		{"server", "sync", "home", "--email", "fresh@example.com", "--yes"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			runner, out := newCodexHoldingServer(t, login, held)
+			runner.in = strings.NewReader("\n")
+			if err := runner.run(context.Background(), args); err != nil {
+				t.Fatalf("sync: %v\n%s", err, out)
+			}
+			if strings.Contains(out.String(), "one character from") {
+				t.Fatalf("sync asked about an account it was not typed:\n%s", out)
+			}
+			if !strings.Contains(out.String(), "Added Codex account fresh@example.com (Plus ($20)) to server home.") {
+				t.Fatalf("sync did not add this machine's account:\n%s", out)
+			}
+		})
+	}
+}

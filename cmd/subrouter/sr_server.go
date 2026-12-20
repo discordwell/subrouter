@@ -2271,7 +2271,7 @@ func (r srRunner) serverLogin(ctx context.Context, store srServerStore, args []s
 	if err != nil {
 		return err
 	}
-	if err := r.serverLoginOne(ctx, server, *deviceAuth, ""); err != nil {
+	if err := r.serverLoginOne(ctx, server, *deviceAuth, codexLoginPin{}); err != nil {
 		return err
 	}
 	r.printCodexAddsDone()
@@ -2423,7 +2423,7 @@ func (r srRunner) serverSync(ctx context.Context, store srServerStore, args []st
 	}
 	for _, email := range targets {
 		fmt.Fprintf(r.out, "\nSign in as %s for server %s.\n", style(colored, ansiBold+ansiMagenta, targetName(email)), server.Name)
-		if err := r.serverLoginOne(ctx, server, *deviceAuth, email); err != nil {
+		if err := r.serverLoginOne(ctx, server, *deviceAuth, codexLoginPin{email: email}); err != nil {
 			return err
 		}
 	}
@@ -2518,7 +2518,18 @@ func printStatusGroup(w io.Writer, label string, emails []string, statuses map[s
 	}
 }
 
-func (r srRunner) serverLoginOne(ctx context.Context, server srServerConfig, deviceAuth bool, expectedEmail string) error {
+// codexLoginPin is who a server's Codex login must sign in as: email, or ""
+// for whoever signs in. typed says the user named the email (`sr codex add
+// <email>`), the one pin a near miss of a login the server holds is asked
+// about first (PATCHES §136); `sr server sync` pins this machine's own stored
+// accounts, which nobody typed.
+type codexLoginPin struct {
+	email string
+	typed bool
+}
+
+func (r srRunner) serverLoginOne(ctx context.Context, server srServerConfig, deviceAuth bool, pin codexLoginPin) error {
+	expectedEmail := pin.email
 	// An unpinned plaintext entry with a usable public admin path hears this
 	// whole upload -- the preflight below and the POST that carries the new
 	// refresh token -- over that path only, never its plaintext URL, as a
@@ -2532,12 +2543,12 @@ func (r srRunner) serverLoginOne(ctx context.Context, server srServerConfig, dev
 	if err := r.ensureServerAccountImportAvailable(ctx, server); err != nil {
 		return err
 	}
-	if expectedEmail != "" {
-		pin, err := r.confirmNearCodexPin(expectedEmail, r.serverCodexLoginEmails(ctx, server), "on server "+server.Name)
+	if pin.typed && expectedEmail != "" {
+		confirmed, err := r.confirmNearCodexPin(expectedEmail, r.serverCodexLoginEmails(ctx, server), "on server "+server.Name)
 		if err != nil {
 			return err
 		}
-		expectedEmail = pin
+		expectedEmail = confirmed
 	}
 	// The one isolated login, which also serializes concurrent logins: browser
 	// OAuth binds a fixed localhost callback port.

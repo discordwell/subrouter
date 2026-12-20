@@ -329,7 +329,7 @@ func TestUnsafeHTTPServerFailsBeforeCodexOAuth(t *testing.T) {
 		Name:       "unsafe",
 		URL:        "http://192.168.1.10:31415",
 		AdminToken: "secret",
-	}, false, "")
+	}, false, codexLoginPin{})
 	if err == nil || !strings.Contains(err.Error(), "must use HTTPS") {
 		t.Fatalf("error = %v, want unsafe plaintext rejection", err)
 	}
