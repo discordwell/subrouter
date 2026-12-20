@@ -66,6 +66,14 @@ ops/bin/sr-local-ci --selftest
 
 To run the whole Go suite on this Mac, isolated from the live pool, logins, and keychain, run `ops/bin/sr-local-ci` from the checkout. It also runs the deploy tests. Name packages to run only those, as in `ops/bin/sr-local-ci ./internal/proxy`. Use `--docker` for the same run on Linux, and `--help` for every option.
 
+On a Mac whose Docker runs in Colima, `--docker` needs its output folder under your home folder. Colima shares only the home folder with its virtual machine, so a folder anywhere else, such as the default `/tmp/sr-local-ci-<time>.XXXX`, is not the folder the container gets: it gets a directory inside the virtual machine that the test user cannot write, and the run stops with `the output directory is not writable by uid <uid> in the container`. Pass `--out` with a new folder under your home folder:
+
+```bash
+ops/bin/sr-local-ci --docker deploy --out "$HOME/sr-local-ci-out"
+```
+
+The checkout is mounted the same way, so keep it under your home folder too.
+
 ## Not here
 
 The §63 code never reached `main` and is not in this repo. The §64 code reached `main` only with the change that ported it on 2026-11-22, after its section was written.
