@@ -34,7 +34,6 @@ type nearName struct {
 	caseOnly bool
 }
 
-// nearness says how typed is near n, for the question and the refusal.
 func (n nearName) nearness(typed string) string {
 	if n.caseOnly {
 		return fmt.Sprintf("%q differs only in letter case from %q", typed, n.name)
@@ -60,8 +59,6 @@ func oneCharacterFrom(typed string, existing []string) (string, bool) {
 	return closest[0], true
 }
 
-// numberedSiblings reports two names that are the same once their digits are
-// taken out.
 func numberedSiblings(a, b string) bool {
 	strip := func(name string) string {
 		return strings.Map(func(r rune) rune {
@@ -187,7 +184,7 @@ func (r claudeRunner) confirmNewProfileName(ctx context.Context, options claudeA
 
 // refuseNewOnAServersName refuses --new on a browser login whose name a
 // configured server holds exactly: §109 would move the new login over that
-// server's account, which --new says this is not (PATCHES §136).
+// server's account, which --new says this is not.
 func (r claudeRunner) refuseNewOnAServersName(ctx context.Context, typed string) error {
 	if r.serverClaudeNames == nil {
 		return nil
@@ -286,8 +283,6 @@ func (r srRunner) confirmNearCodexPin(pin string, held []string, where string) (
 	return pin, nil
 }
 
-// localCodexLoginEmails is the login email of every Codex OAuth account this
-// machine's pool stores.
 func (r srRunner) localCodexLoginEmails() []string {
 	stored, err := r.store.ListStored()
 	if err != nil {
