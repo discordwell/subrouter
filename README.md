@@ -445,7 +445,7 @@ it follows the selected server (`ops/PATCHES.md` §22, §46, §136).
 | Command | What it does |
 |---|---|
 | `sr codex add [<email>] [--device-auth]` | Signs one account in through a throwaway `CODEX_HOME` and stores it in the selected pool. The email pins who must sign in, and a login as anyone else is refused before anything is stored. The email is the address alone, and `--email <email>` is the same pin. An email one character from a stored login of that pool asks first which one you meant; without a terminal it warns and keeps the email typed. `sr add codex`, `sr add openai`, `sr add chatgpt`, `sr codex addr` and `sr addr codex` are the same add. |
-| `sr codex list [--ids]` | Lists the stored accounts. `(not serving)` after the plan marks one the daemon refuses. `--ids` adds each stored key. |
+| `sr codex list [--ids]` | Lists the stored accounts. `(not serving)` after the plan marks one the daemon refuses. Where two records share a login email, each is named `<email> (workspace <id>)`, as in `sr status`. `--ids` adds each stored key. |
 | `sr codex status [--json]` | Shows the usage tables. |
 | `sr codex remove <account>` | Removes one account, named by its whole stored key, login email, display name or API-key label. |
 | `sr codex switch [<email>]` | Makes a pool account your own Codex login in `~/.codex`, OpenCode and pi. If the pool was serving the account's login, it no longer does, and the switch says so. An API key keeps serving. `sr codex use` is the same. |
@@ -481,8 +481,10 @@ Personal and team ChatGPT workspaces can use the same email. Add each workspace
 with a separate `sr codex add <email>` login and select the workspace in the
 browser. New accounts use a stable key derived from the provider user ID and
 workspace ID. Email is display data. Existing identifiers stay valid, including
-after an email change. Use `sr list --ids` when an exact stable identifier is
-needed for a script or removal. Adding, refreshing, or repairing one workspace
+after an email change. `sr status`, `sr status --json` and `sr list` name one
+email's two workspaces `<email> (workspace <id>)`. Use `sr list --ids` when an
+exact stable identifier is needed for a script or removal; `sr list` points at
+it only when two names still collide. Adding, refreshing, or repairing one workspace
 does not replace another workspace's credentials.
 
 ### What an add prints

@@ -90,7 +90,9 @@ does not serve. These commands show and repair such records:
   `sr status --json` gives each local Codex account `serving` and, while it
   does not serve, `not_serving_reason` (`personal-login`, `legacy` or
   `shares-personal-login`). `sr list` marks it `(not serving)`, and `sr doctor`
-  prints the same line as a FAIL row.
+  prints the same line as a FAIL row. Where two records share a login email,
+  the `sr status` row, its `--json` label, the `sr list` line and the line
+  under the table all name each `<email> (workspace <id>)`.
 - `sr codex isolation-check` names each record that still needs repair, with
   its reason, and changes nothing. `--json` adds `accounts_to_migrate`, a list
   of `{"id", "label", "reason"}`: the stored key, the login email, and the
