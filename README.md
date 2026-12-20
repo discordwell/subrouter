@@ -507,11 +507,11 @@ says after its first line that the daemon serves that store and so does not
 serve this account, and never prints the line above. When the binding cannot
 be read, the add says nothing about serving. An add to a server says
 `✓ Added Codex account alice@example.com (Plus ($20)) to server box.` and that
-the new refresh token is stored on the server. A server that already held the account says
-`✓ Signed in again as alice@example.com (Plus ($20)): server box has the new
-login.` To know, the add reads the server's account list first, which needs
-the server's admin token. A team or hosted add says `to the shared team.` or
-`to hosted cmux.`, and never says it signed in again.
+the new refresh token is stored on the server. A server that already held the
+account says `✓ Signed in again as alice@example.com (Plus ($20)): server box
+has the new login.` To know, the add reads the server's account list first,
+which needs the server's admin token. A team or hosted add says
+`to the shared team.` or `to hosted cmux.`, and never says it signed in again.
 
 ### An account that does not serve
 
