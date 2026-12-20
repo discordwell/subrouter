@@ -223,3 +223,41 @@ func TestCodexAccountsHelpOnKeyedAndKeylessMachines(t *testing.T) {
 		}
 	}
 }
+
+// `sr --help` and `subrouter --help` name `completion` (PATCHES §136), and
+// the first word offers it because that help names it. `cx --help` does not
+// name it, and cx's typo help does not offer it: cx does not dispatch it.
+func TestHelpNamesCompletionWhereItIsDispatched(t *testing.T) {
+	for _, keyed := range []bool{true, false} {
+		var m *grammarMachine
+		if keyed {
+			m = newGrammarMachine(t, true, "home")
+		} else {
+			m = newGrammarMachine(t, false)
+		}
+		for _, program := range []string{"sr", "subrouter"} {
+			out, err := m.run(program, "--help")
+			if err != nil {
+				t.Fatalf("%s --help: %v", program, err)
+			}
+			want := "\n  " + program + " completion zsh|bash\n" +
+				strings.Repeat(" ", srHelpColumn+len(program)-len("sr")) + "Print a tab-completion script for zsh or bash\n"
+			if !strings.Contains(out, want) {
+				t.Errorf("keyed=%v %s --help lacks %q:\n%s", keyed, program, want, out)
+			}
+		}
+		out, err := m.runCX("--help")
+		if err != nil {
+			t.Fatalf("cx --help: %v", err)
+		}
+		if strings.Contains(out, "completion") {
+			t.Errorf("keyed=%v cx --help names completion, which cx does not dispatch", keyed)
+		}
+		if got := m.complete("comp"); !slices.Equal(got, []string{"completion"}) {
+			t.Errorf("keyed=%v sr __complete comp = %q", keyed, got)
+		}
+		if _, err := m.runCX("completoin"); err == nil || strings.Contains(err.Error(), "Did you mean") {
+			t.Errorf("keyed=%v cx completoin: %v", keyed, err)
+		}
+	}
+}

@@ -3103,7 +3103,7 @@ Getting started:
   %[1]s doctor             Diagnose login, team vault, daemon, and local egress
   %[1]s cleanup            Remove the local daemon (--yes to apply, --purge for local credentials)
   %[1]s version            Print build version, commit, and build date
-
+%[3]s
 Credential storage:
   %[1]s storage            Show the active credential source
   %[1]s storage hosted     Use credentials hosted for the selected Stack team
@@ -3261,7 +3261,7 @@ Session stickiness:
   set --sr-switch-interval=0 to disable. It never rewrites ~/.codex/auth.json.
   For %[1]s codex, set SUBROUTER_CODEX_USER_EMAIL and/or SUBROUTER_CODEX_ACCOUNT_ID instead.
   The proxy also checks common session headers, query params, and small JSON bodies.
-`, program, helpForProgram(program, srCodexAccountsHelp))
+`, program, helpForProgram(program, srCodexAccountsHelp), helpForProgram(program, srCompletionHelp))
 }
 
 // publicListenerRefusal is the public listener's own startup guard, extracted so
