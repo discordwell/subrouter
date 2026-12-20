@@ -504,3 +504,81 @@ func TestServerSyncAsksNothingOfTheAccountsItSyncs(t *testing.T) {
 		})
 	}
 }
+
+// A name a server holds in another case is a near-duplicate, as one a
+// character away is (PATCHES §136). §109 moves a login only on the exact
+// name, so `sr claude addr Alice` against a server's `alice` asked nothing and
+// made a local twin of the server's account: the owner's mistake again. It
+// now asks the same question, saying how the names differ; Enter signs in as
+// the server's name, n makes the typed profile, and with no terminal nothing
+// is made.
+func TestClaudeAddInAnotherCaseOfAServerAccountAsksFirst(t *testing.T) {
+	typed := strings.ToUpper(serverHeldName[:1]) + serverHeldName[1:]
+	question := fmt.Sprintf("%q differs only in letter case from %q, a Claude account on server box2.\nDid you mean %q? [Y/n] ",
+		typed, serverHeldName, serverHeldName)
+
+	t.Run("Enter signs in as the server's name", func(t *testing.T) {
+		m := noDefaultMachine(t, "home", "box2")
+		plantDeadCopy(m.boxes["box2"], serverHeldName)
+		out, err := m.runAnswering("\n", "claude", "addr", typed)
+		if err != nil {
+			t.Fatalf("add: %v\n%s", err, out)
+		}
+		if !strings.Contains(out, question) {
+			t.Fatalf("the add did not ask\n%s\nbefore the login:\n%s", question, out)
+		}
+		requireMovedTo(t, m, out, serverHeldName, "box2")
+		m.requireNoLocalProfile(typed)
+	})
+
+	t.Run("n creates the typed profile", func(t *testing.T) {
+		m := noDefaultMachine(t, "home", "box2")
+		plantDeadCopy(m.boxes["box2"], serverHeldName)
+		out, err := m.runAnswering("n\n", "claude", "addr", typed)
+		if err != nil {
+			t.Fatalf("add: %v\n%s", err, out)
+		}
+		if !strings.Contains(out, question+fmt.Sprintf("Creating a new profile %q.\n", typed)) {
+			t.Fatalf("the add did not ask, then say it creates the typed profile:\n%s", out)
+		}
+		m.requireRefreshToken(typed)
+	})
+
+	for _, args := range [][]string{
+		{"claude", "addr", typed},
+		{"claude", "add", typed},
+		{"add", "claude", typed, "--oauth"},
+	} {
+		t.Run(strings.Join(args, " ")+", no terminal", func(t *testing.T) {
+			m := noDefaultMachine(t, "home", "box2")
+			plantDeadCopy(m.boxes["box2"], serverHeldName)
+			before := m.claudeInvocations()
+			out, err := m.run("sr", args...)
+			want := fmt.Sprintf("%q differs only in letter case from %q, a Claude account on server box2; nothing was created. "+
+				"If it is a new account, add --new.", typed, serverHeldName)
+			if err == nil || err.Error() != want {
+				t.Fatalf("got %v\nwant %s\n%s", err, want, out)
+			}
+			m.requireNoLogin(before, typed, out)
+			if len(*m.verified) > 0 {
+				t.Fatalf("a setup token was read and verified: %v", *m.verified)
+			}
+			if m.boxes["box2"].sawMethod(http.MethodPost, serverAccountImportPath) {
+				t.Fatalf("something was sent to box2:\n%s", out)
+			}
+		})
+	}
+
+	t.Run("the exact name is the §109 move, unchanged", func(t *testing.T) {
+		m := noDefaultMachine(t, "home", "box2")
+		plantDeadCopy(m.boxes["box2"], serverHeldName)
+		out, err := m.run("sr", "claude", "addr", serverHeldName)
+		if err != nil {
+			t.Fatalf("add: %v\n%s", err, out)
+		}
+		if strings.Contains(out, "Did you mean") {
+			t.Fatalf("the exact name was asked about:\n%s", out)
+		}
+		requireMovedTo(t, m, out, serverHeldName, "box2")
+	})
+}
