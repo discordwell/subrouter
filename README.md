@@ -485,8 +485,8 @@ workspace ID. Email is display data. Existing identifiers stay valid, including
 after an email change. `sr status`, `sr status --json` and `sr list` name one
 email's two workspaces `<email> (workspace <id>)`. Use `sr list --ids` when an
 exact stable identifier is needed for a script or removal; `sr list` points at
-it only when two names still collide. Adding, refreshing, or repairing one workspace
-does not replace another workspace's credentials.
+it only when two names still collide. Adding, refreshing, or repairing one
+workspace does not replace another workspace's credentials.
 
 ### What an add prints
 
