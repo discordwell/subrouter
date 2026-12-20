@@ -118,6 +118,60 @@ func TestClaudeAddOneCharacterFromAServerAccountAsksFirst(t *testing.T) {
 	})
 }
 
+// `sr add claude <name>` with a server selected is upstream's add to that
+// server (addClaudeToServer), and `sr claude add` folds into it. It asks the
+// same question before anything is created: with no terminal the add is
+// refused and nothing reaches either server; on a terminal Enter carries on
+// as the server's name, so the OAuth login moves to the server that holds it.
+func TestClaudeAddToASelectedServerAsksFirst(t *testing.T) {
+	refusal := fmt.Sprintf("%q is one character from %q, a Claude account on server box2; nothing was created. "+
+		"If it is a new account, add --new.", droppedLetter, serverHeldName)
+	for _, args := range [][]string{
+		{"add", "claude", droppedLetter},
+		{"claude", "add", droppedLetter},
+		{"add", "claude", droppedLetter, "--oauth"},
+	} {
+		t.Run(strings.Join(args, " ")+", no terminal", func(t *testing.T) {
+			m := newGrammarMachine(t, true, "home", "box2") // home is the default
+			plantDeadCopy(m.boxes["box2"], serverHeldName)
+			before := m.claudeInvocations()
+			out, err := m.run("sr", args...)
+			if err == nil || err.Error() != refusal {
+				t.Fatalf("got %v\nwant %s\n%s", err, refusal, out)
+			}
+			m.requireNoLogin(before, droppedLetter, out)
+			if len(*m.verified) > 0 {
+				t.Fatalf("a setup token was read and verified: %v", *m.verified)
+			}
+			for _, box := range []string{"home", "box2"} {
+				if m.boxes[box].sawMethod(http.MethodPost, serverAccountImportPath) {
+					t.Fatalf("something was sent to %s:\n%s", box, out)
+				}
+			}
+		})
+	}
+
+	t.Run("Enter, --oauth", func(t *testing.T) {
+		m := newGrammarMachine(t, true, "home", "box2")
+		plantDeadCopy(m.boxes["box2"], serverHeldName)
+		out, err := m.runAnswering("\n", "add", "claude", droppedLetter, "--oauth")
+		if err != nil {
+			t.Fatalf("add: %v\n%s", err, out)
+		}
+		question := fmt.Sprintf("%q is one character from %q, a Claude account on server box2.\nDid you mean %q? [Y/n] ",
+			droppedLetter, serverHeldName, serverHeldName)
+		if !strings.Contains(out, question) {
+			t.Fatalf("the add did not ask\n%s\nin:\n%s", question, out)
+		}
+		// addClaudeToServer's own line: the add took the selected server's path.
+		if !strings.Contains(out, "is not copied to home.") {
+			t.Fatalf("the add did not run as an add to the selected server:\n%s", out)
+		}
+		requireMovedTo(t, m, out, serverHeldName, "box2")
+		m.requireNoLocalProfile(droppedLetter)
+	})
+}
+
 // A local profile one character away: y signs that profile in again, as if
 // its name had been typed; the end of input or any other answer creates
 // nothing and says so; with no terminal, and with the setup token on stdin,
