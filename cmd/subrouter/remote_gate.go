@@ -126,6 +126,15 @@ func remoteUnlocked() bool {
 	return remoteGate().unlocked
 }
 
+// resolveRemoteGateQuietly settles the verdict for this process without the
+// warning a refused key prints, for `__complete`, whose output is candidates
+// and nothing else (sr_completion.go). A verdict already settled stands.
+func resolveRemoteGateQuietly() {
+	remoteGateOnce.Do(func() {
+		remoteGateCurrent = resolveRemoteGate(io.Discard)
+	})
+}
+
 // resetRemoteGateCache is test-only: the Once is the production contract, and
 // tests need to change HOME/SUBROUTER_STATE_DIR between cases.
 func resetRemoteGateCache() {

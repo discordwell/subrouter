@@ -1,0 +1,387 @@
+package main
+
+// Tab completion (PATCHES §136). The owner asked for it on 2026-12-19 with
+// "did you mean", wanting "just a little convenient not a huge thing": no new
+// dependency, no state file, no setting.
+//
+// A shell's completion script is a thin shim, as cobra's are: it asks the
+// hidden `sr __complete <words so far…>` what to offer and offers what that
+// prints. __complete answers from the tables the dispatch
+// reads, behind the filters "did you mean" uses (sr_grammar.go): no word a
+// help this machine shows does not name, so no alias or internal verb, and on
+// a machine with no remote.key no server, remote command or --server (PATCHES
+// 17). So the candidates cannot drift from what the program accepts.
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/discordwell/subrouter/internal/accounts"
+	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+)
+
+// completeCommand is the hidden command a completion script calls. No help
+// names it, and no completion offers it.
+const completeCommand = "__complete"
+
+// runComplete is `<program> __complete <words…>`: args are the words typed
+// after the program, the last the one being completed (empty at a new word).
+// It prints the candidates that start with that word, one per line. It must
+// be boring: it never prompts, writes a file, starts the daemon or opens the
+// Keychain, prints nothing but candidates, and always succeeds; an error, or
+// a position it does not know, offers nothing.
+func runComplete(args []string, out io.Writer) {
+	defer func() { _ = recover() }()
+	// A refused remote.key would be explained on stderr (resolveRemoteGate).
+	resolveRemoteGateQuietly()
+	if len(args) == 0 {
+		args = []string{""}
+	}
+	partial := args[len(args)-1]
+	var lines strings.Builder
+	for _, candidate := range completionCandidates(args[:len(args)-1], partial) {
+		if strings.HasPrefix(candidate, partial) && candidate != "" && !strings.ContainsAny(candidate, " \t\r\n") {
+			lines.WriteString(candidate + "\n")
+		}
+	}
+	_, _ = io.WriteString(out, lines.String())
+}
+
+// completionKind is what the word being completed names.
+type completionKind int
+
+const (
+	completeNothing completionKind = iota
+	completeCommands
+	completeClaudeVerbs
+	completeCodexVerbs
+	completeAddWords
+	completeAddrWords
+	completeClaudeAccounts
+	completeCodexAccounts
+	completeServers
+)
+
+// completionPosition is the word after a folded command: what it names, and
+// the options that command takes, offered for a word that starts with "-".
+type completionPosition struct {
+	kind    completionKind
+	options []string
+}
+
+// Options offered at a word that starts with "-": the add options and
+// --server (design-d.md, D2). Each is one the command's parser takes
+// (TestCompletionOffersOnlyOptionsTheCommandTakes).
+var (
+	codexAddFlags   = []string{"--device-auth", "--email"}
+	claudeAddFlags  = []string{"--new", "--oauth", "--setup-token", "--token"}
+	claudeAddrFlags = []string{"--new"}
+	serverFlags     = []string{"--server"}
+)
+
+// claudeAccountVerbs are the `sr claude` verbs whose first argument is a
+// Claude profile, each with the name its help line shows. A verb whose name
+// this machine's help does not show takes nothing here: move and push reach
+// only a server, so a keyless machine refuses them as typos (PATCHES 17).
+var claudeAccountVerbs = map[string]string{
+	"addr": "addr", "login": "login", "remove": "remove", "rm": "remove",
+	"rename": "rename", "env": "env", "reset": "reset", "switch": "switch",
+	"use": "switch", "run": "run", "move": "move", "push": "push", "upload": "push",
+}
+
+// claudeAccountVerbOptions are the options offered after a Claude verb, by
+// the name its help line shows.
+var claudeAccountVerbOptions = map[string][]string{
+	"addr": claudeAddrFlags, "login": claudeAddrFlags,
+	"remove": serverFlags, "reset": serverFlags,
+}
+
+// codexAccountArgumentVerbs are the bare Codex account commands whose
+// argument is a Codex account (sr remove <account>, sr g [email]).
+var codexAccountArgumentVerbs = map[string]bool{
+	"remove": true, "rm": true, "switch": true, "use": true, "trace": true, "reset": true,
+	"g": true, "gui": true, "gui-switch": true, "gui-use": true,
+}
+
+// completionValueOptions take the next word as their value, as
+// firstPositional reads them.
+var completionValueOptions = []string{"--server", "--email", "--token"}
+
+// completionCandidates is every word the position after typed takes.
+func completionCandidates(typed []string, partial string) []string {
+	if n := len(typed); n > 0 && slices.Contains(completionValueOptions, typed[n-1]) {
+		switch typed[n-1] {
+		case "--server":
+			return completionServerNames()
+		case "--email":
+			if position, ok := completionPositionOf(typed[:n-1]); ok && slices.Contains(position.options, "--email") {
+				return completionAccountNames(completeCodexAccounts)
+			}
+		}
+		return nil
+	}
+	position, ok := completionPositionOf(typed)
+	if !ok {
+		return nil
+	}
+	if strings.HasPrefix(partial, "-") {
+		var options []string
+		for _, option := range position.options {
+			if !slices.Contains(typed, option) && (option != "--server" || remoteUnlocked()) {
+				options = append(options, option)
+			}
+		}
+		return options
+	}
+	switch position.kind {
+	case completeCommands:
+		return srCommandWords()
+	case completeClaudeVerbs:
+		return claudeVerbWords()
+	case completeCodexVerbs:
+		return codexAccountVerbNames()
+	case completeAddWords:
+		return shownWordsAfter("sr add")
+	case completeAddrWords:
+		return shownWordsAfter("sr addr")
+	case completeServers:
+		return completionServerNames()
+	case completeClaudeAccounts, completeCodexAccounts:
+		// The names this machine and its daemon hold are not that server's.
+		if hasServerFlag(typed) {
+			return nil
+		}
+		return completionAccountNames(position.kind)
+	}
+	return nil
+}
+
+// completionPositionOf is the position after typed: its words with the
+// options and their values taken out, folded as the dispatch folds them. A
+// spelling the fold refuses has no position.
+func completionPositionOf(typed []string) (completionPosition, bool) {
+	var words []string
+	for i := 0; i < len(typed); i++ {
+		switch word := typed[i]; {
+		case slices.Contains(completionValueOptions, word):
+			i++
+		case strings.HasPrefix(word, "-"):
+		default:
+			words = append(words, word)
+		}
+	}
+	folded, err := foldAccountGrammar("sr", words)
+	if err != nil {
+		return completionPosition{}, false
+	}
+	return completionPositionAfter(folded), true
+}
+
+// completionPositionAfter is the position after the folded words.
+func completionPositionAfter(words []string) completionPosition {
+	if len(words) == 0 {
+		return completionPosition{kind: completeCommands}
+	}
+	verb, rest := strings.ToLower(words[0]), words[1:]
+	switch verb {
+	case "addr":
+		if len(rest) == 0 {
+			return completionPosition{kind: completeAddrWords}
+		}
+	case "add":
+		if len(rest) == 0 {
+			return completionPosition{kind: completeAddWords}
+		}
+		kind, options := completeCodexAccounts, codexAddFlags
+		switch strings.ToLower(rest[0]) {
+		case "codex":
+		case "claude":
+			kind, options = completeClaudeAccounts, claudeAddFlags
+		default:
+			return completionPosition{}
+		}
+		if len(rest) > 1 {
+			kind = completeNothing
+		}
+		return completionPosition{kind: kind, options: options}
+	case "claude":
+		if len(rest) == 0 {
+			return completionPosition{kind: completeClaudeVerbs}
+		}
+		shown, ok := claudeAccountVerbs[strings.ToLower(rest[0])]
+		if !ok || !slices.Contains(claudeVerbWords(), shown) {
+			return completionPosition{}
+		}
+		position := completionPosition{options: claudeAccountVerbOptions[shown]}
+		switch args := rest[1:]; {
+		case len(args) == 0:
+			position.kind = completeClaudeAccounts
+		case len(args) == 1 && (shown == "move" || shown == "push"):
+			position.kind = completeServers
+		}
+		return position
+	case "codex":
+		if len(rest) == 0 {
+			return completionPosition{kind: completeCodexVerbs}
+		}
+		if strings.ToLower(rest[0]) == "reset" {
+			position := completionPosition{options: serverFlags}
+			if len(rest) == 1 {
+				position.kind = completeCodexAccounts
+			}
+			return position
+		}
+	default:
+		if codexAccountArgumentVerbs[verb] && len(rest) == 0 {
+			return completionPosition{kind: completeCodexAccounts}
+		}
+	}
+	return completionPosition{}
+}
+
+// shownWordsAfter is the words this machine's help shows right after prefix
+// (`sr add` -> codex, claude, grok), sorted.
+func shownWordsAfter(prefix string) []string {
+	shown := helpCommandWords(visibleUsageText("sr"), prefix)
+	for word := range helpCommandWords(srRunner{}.helpText(), prefix) {
+		shown[word] = true
+	}
+	words := make([]string, 0, len(shown))
+	for word := range shown {
+		words = append(words, word)
+	}
+	slices.Sort(words)
+	return words
+}
+
+// completionServerNames is the configured servers, read from servers.json
+// without the legacy store migration, and none without remote.key (PATCHES
+// 17).
+func completionServerNames() []string {
+	if !remoteUnlocked() {
+		return nil
+	}
+	file, err := defaultSRServerStore(accounts.DefaultCodexStoreForReadOnlyInspection()).load()
+	if err != nil {
+		return nil
+	}
+	names := make([]string, 0, len(file.Servers))
+	for _, server := range file.Servers {
+		names = append(names, server.Name)
+	}
+	return names
+}
+
+// completionAccountNames is the Claude profiles or the Codex accounts this
+// machine holds, by the name a command takes: a profile's name, a Codex
+// account's login email and never its stored key (PATCHES §87). They are
+// read from the on-disk registries, without the legacy store migration and
+// without a credential, and from this machine's daemon when it answers in
+// time (daemonAccountNames).
+func completionAccountNames(kind completionKind) []string {
+	var names []string
+	if kind == completeClaudeAccounts {
+		for _, profile := range agentclaude.DefaultStoreForReadOnlyInspection().ListProfiles() {
+			names = append(names, profile.Name)
+		}
+	} else if stored, err := accounts.DefaultCodexStoreForReadOnlyInspection().ListStoredReadOnly(); err == nil {
+		for _, account := range stored {
+			if account.ProviderOrDefault() == accounts.ProviderCodex && !account.IsAPIKey() {
+				names = append(names, account.LoginEmail())
+			}
+		}
+	}
+	claude, codex := daemonAccountNames()
+	if kind == completeClaudeAccounts {
+		names = append(names, claude...)
+	} else {
+		names = append(names, codex...)
+	}
+	return uniqueSortedNames(names, kind == completeCodexAccounts)
+}
+
+// uniqueSortedNames sorts names and keeps one of each, ignoring case. A Codex
+// name without an @ is a stored key standing in for a login with no email,
+// and is left out.
+func uniqueSortedNames(names []string, emailsOnly bool) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, name := range names {
+		name = strings.TrimSpace(name)
+		lower := strings.ToLower(name)
+		if name == "" || seen[lower] || (emailsOnly && !strings.Contains(name, "@")) {
+			continue
+		}
+		seen[lower] = true
+		out = append(out, name)
+	}
+	slices.Sort(out)
+	return out
+}
+
+// completionDaemonBudget bounds the one read of this machine's daemon a
+// completion makes: a key press does not wait on a daemon that is slow.
+const completionDaemonBudget = 300 * time.Millisecond
+
+// daemonAccountNames is the Claude profiles and Codex login emails this
+// machine's daemon serves, which may be a store other than the one on disk
+// here (sr daemon bind-state). It is GET /_subrouter/accounts on loopback,
+// which the daemon answers with no credential: a listing of the accounts it
+// has loaded that refreshes nothing and reaches no other machine
+// (handleAccounts). /_subrouter/peers/usage-status is not read: it starts a
+// read of each peer's usage, which can make the peer sweep its accounts. Any
+// failure, a daemon address off loopback, or no answer within the budget
+// gives nothing; nothing here starts the daemon.
+func daemonAccountNames() (claude, codex []string) {
+	base := localBaseURL()
+	if !loopbackEndpoint(base) {
+		return nil, nil
+	}
+	target, err := url.Parse(base)
+	if err != nil {
+		return nil, nil
+	}
+	target.Path, target.RawPath, target.RawQuery, target.Fragment = "/_subrouter/accounts", "", "", ""
+	ctx, cancel := context.WithTimeout(context.Background(), completionDaemonBudget)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
+	if err != nil {
+		return nil, nil
+	}
+	client := &http.Client{
+		Transport:     &http.Transport{DisableKeepAlives: true},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	response, err := client.Do(request)
+	if err != nil {
+		return nil, nil
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return nil, nil
+	}
+	var listed []struct {
+		ID       string            `json:"id"`
+		Provider accounts.Provider `json:"provider"`
+		AuthMode accounts.AuthMode `json:"auth_mode"`
+		Email    string            `json:"email"`
+	}
+	if err := json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&listed); err != nil {
+		return nil, nil
+	}
+	for _, account := range listed {
+		switch {
+		case account.Provider == accounts.ProviderClaude:
+			claude = append(claude, account.ID)
+		case account.Provider == accounts.ProviderCodex && account.AuthMode == accounts.AuthModeOAuth:
+			codex = append(codex, account.Email)
+		}
+	}
+	return claude, codex
+}
