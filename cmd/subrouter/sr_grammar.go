@@ -398,8 +398,12 @@ func codexVerbNearMiss(word string) (string, bool) {
 // namesBothProvidersError refuses a spelling that names both providers and
 // offers it under each provider that has its verb: typed without its
 // provider words. A Codex add takes only an email, so it is offered only for
-// one, or for none.
+// one, or for none. With --server only reset takes the flag under both
+// providers; any other verb's offer would be retired or refuse the flag, and
+// offering just the provider whose form works would steer a removal to it,
+// so such a spelling gets no offer.
 func namesBothProvidersError(program string, typed []string) error {
+	refusal := fmt.Sprintf("`%s %s` names two providers, Codex and Claude; name one", program, strings.Join(typed, " "))
 	verb, end := "", len(typed)
 	for i, word := range typed {
 		if providerOf(word) != "" {
@@ -411,6 +415,9 @@ func namesBothProvidersError(program string, typed []string) error {
 		}
 		verb = word
 	}
+	if hasServerFlag(typed) && !strings.EqualFold(verb, "reset") {
+		return errors.New(refusal)
+	}
 	command := strings.Join(append([]string{verb}, typed[end:]...), " ")
 	account := firstPositional(typed[end:])
 	var offers []string
@@ -420,8 +427,7 @@ func namesBothProvidersError(program string, typed []string) error {
 	if isClaudeVerb(verb) {
 		offers = append(offers, "`"+program+" claude "+command+"`")
 	}
-	return fmt.Errorf("`%s %s` names two providers, Codex and Claude; name one: %s",
-		program, strings.Join(typed, " "), strings.Join(offers, " or "))
+	return fmt.Errorf("%s: %s", refusal, strings.Join(offers, " or "))
 }
 
 // codexWordsWithNoCodexMeaning read as account commands (each is a `sr

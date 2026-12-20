@@ -256,20 +256,63 @@ func TestGrammarACommandNamingBothProvidersIsRefused(t *testing.T) {
 		t.Errorf("sr claude remove claude is a removal of the profile \"claude\", which does not exist: %v\n%s", err, out)
 	}
 
-	// With the remote key, --server is an option like any other, so the
-	// offers keep it, and the server is not asked. Keyless, the flag is a
-	// typo (TestGrammarKeylessMachineHasNoServerVerbs).
+	// With the remote key, a spelling with --server offers no command that
+	// is itself retired or refused, and the server is not asked
+	// (TestGrammarTwoProviderRefusalWithServerOffersOnlyWhatWorks). Keyless,
+	// the flag is a typo (TestGrammarKeylessMachineHasNoServerVerbs).
 	keyed := newGrammarMachine(t, true, "home")
 	keyed.addOAuthProfile("work")
 	if _, err := keyed.run("sr", "codex", "remove", "claude", "work", "--server", "home"); err == nil || err.Error() !=
-		"`sr codex remove claude work --server home` names two providers, Codex and Claude; name one: "+
-			"`sr codex remove work --server home` or `sr claude remove work --server home`" {
+		"`sr codex remove claude work --server home` names two providers, Codex and Claude; name one" {
 		t.Errorf("keyed sr codex remove claude work --server home: %v", err)
 	}
 	if seen := keyed.boxes["home"].seen(); len(seen) > 0 {
 		t.Errorf("the refusal reached the server: %v", seen)
 	}
 	keyed.requireLocalProfile("work")
+}
+
+// On a keyed machine, the refusal of a spelling that names both providers and
+// carries --server offers only commands that take --server as typed (PATCHES
+// §136): reset, under either provider. Its offers repeated the typed tail
+// without the provider words, so `sr codex remove claude work --server home`
+// offered `sr codex remove work --server home`, a retired spelling, and an add
+// offered a spelling that is retired or refuses the flag. Offering only the
+// provider whose removal takes the flag would steer a removal to it, so any
+// other verb is answered with no offer.
+func TestGrammarTwoProviderRefusalWithServerOffersOnlyWhatWorks(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"codex", "remove", "claude", "work", "--server", "home"},
+			"`sr codex remove claude work --server home` names two providers, Codex and Claude; name one"},
+		{[]string{"claude", "remove", "codex", "work", "--server=home"},
+			"`sr claude remove codex work --server=home` names two providers, Codex and Claude; name one"},
+		{[]string{"claude", "add", "codex", "work", "--server", "home"},
+			"`sr claude add codex work --server home` names two providers, Codex and Claude; name one"},
+		{[]string{"codex", "add", "claude", "a@example.com", "--server", "home"},
+			"`sr codex add claude a@example.com --server home` names two providers, Codex and Claude; name one"},
+		{[]string{"codex", "list", "claude", "work", "--server", "home"},
+			"`sr codex list claude work --server home` names two providers, Codex and Claude; name one"},
+		{[]string{"codex", "reset", "claude", "a@example.com", "--server", "home"},
+			"`sr codex reset claude a@example.com --server home` names two providers, Codex and Claude; name one: " +
+				"`sr codex reset a@example.com --server home` or `sr claude reset a@example.com --server home`"},
+	} {
+		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
+			m := newGrammarMachine(t, true, "home")
+			_, err := m.run("sr", tc.args...)
+			if err == nil || err.Error() != tc.want {
+				t.Fatalf("got %v\nwant %s", err, tc.want)
+			}
+			if seen := m.boxes["home"].seen(); len(seen) > 0 {
+				t.Fatalf("the refusal reached the server: %v", seen)
+			}
+			if runs := m.codexInvocations(); len(runs) > 0 {
+				t.Fatalf("the real Codex CLI ran: %v", runs)
+			}
+		})
+	}
 }
 
 // A provider word alone in a Claude account slot is the profile's name, and a
