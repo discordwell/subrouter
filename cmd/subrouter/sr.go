@@ -940,7 +940,7 @@ func (r srRunner) runRemoteAccountCommand(ctx context.Context, server srServerCo
 		if err != nil {
 			return err
 		}
-		if err := r.serverLoginOne(ctx, server, deviceAuth, expectedEmail); err != nil {
+		if err := r.serverLoginOne(ctx, server, deviceAuth, codexLoginPin{email: expectedEmail, typed: true}); err != nil {
 			return err
 		}
 		r.printCodexAddsDone()
