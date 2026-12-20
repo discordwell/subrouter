@@ -59,14 +59,19 @@ mkdir -p ~/.zfunc
 sr completion zsh > ~/.zfunc/_sr
 ```
 
-Then put the folder on `fpath` before `compinit` runs. Add these lines to
-`~/.zshrc`, or only the first one, above the existing `compinit` line, if the
-file already has one, and open a new terminal:
+Then add these lines at the end of `~/.zshrc` and open a new terminal:
 
 ```bash
 fpath=(~/.zfunc $fpath)
 autoload -Uz compinit && compinit
+compdef _sr sr
 ```
+
+The last line is needed when `compinit` already ran earlier in the file, as it
+does when a tool's own completion script calls it. zsh ships a completion for
+`surfraw` that also claims the name `sr`, and the first claim `compinit` reads
+wins, so without the line Tab offers surfraw's words. To check, run
+`print $_comps[sr]` in a new terminal: it prints `_sr`.
 
 Do not write the script to `${fpath[1]}`: on a stock Mac that is
 `/usr/local/share/zsh/site-functions`, which does not exist.

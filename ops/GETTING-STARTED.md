@@ -78,12 +78,15 @@ mkdir -p ~/.zfunc
 sr completion zsh > ~/.zfunc/_sr
 ```
 
-Then add these two lines to `~/.zshrc`, or only the first one, above the existing `compinit` line, if the file already has one:
+Then add these lines at the end of `~/.zshrc`:
 
 ```bash
 fpath=(~/.zfunc $fpath)
 autoload -Uz compinit && compinit
+compdef _sr sr
 ```
+
+The last line gives `sr` its own completion when `compinit` already ran earlier in the file. zsh ships a completion for `surfraw` that also claims the name `sr`.
 
 Open a new Terminal window, type `sr ` and press Tab: it lists the commands. It completes the commands, Claude profile names, Codex accounts by their login email and the add options. Once you add a box, it completes server names, and once the laptop peers with the box, the box's account names, when this Mac's daemon runs a build that publishes them. In bash, save `sr completion bash` to a file and source that file from `~/.bash_profile`; [README.md](../README.md#tab-completion) says why macOS's bash 3.2 needs a file.
 
