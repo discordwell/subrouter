@@ -33,6 +33,7 @@ import (
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 	"github.com/discordwell/subrouter/internal/broker"
+	"github.com/discordwell/subrouter/internal/proxy"
 	"github.com/discordwell/subrouter/internal/storepath"
 )
 
@@ -66,6 +67,10 @@ type grammarBox struct {
 	// bare account as confirm, and sends no codex_label.
 	codex      accounts.CodexStore
 	olderBuild bool
+	// peerNames, when set, is what a daemon of this build answers on
+	// proxy.PeerAccountNamesPath: the names its peers hold. Unset, the route
+	// is missing, as on a daemon from before it.
+	peerNames []proxy.PeerAccountName
 }
 
 func (b *grammarBox) serve(w http.ResponseWriter, r *http.Request) {
@@ -109,6 +114,8 @@ func (b *grammarBox) serve(w http.ResponseWriter, r *http.Request) {
 			})
 		}
 		_ = json.NewEncoder(w).Encode(statuses)
+	case r.URL.Path == proxy.PeerAccountNamesPath && r.Method == http.MethodGet && b.peerNames != nil:
+		_ = json.NewEncoder(w).Encode(b.peerNames)
 	case r.URL.Path == "/_subrouter/accounts" && r.Method == http.MethodGet:
 		held := append([]remoteServerAccount{}, b.others...)
 		for name := range b.held {

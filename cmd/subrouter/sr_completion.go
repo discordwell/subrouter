@@ -23,10 +23,12 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/proxy"
 )
 
 // completeCommand is the hidden command a completion script calls. No help
@@ -409,7 +411,8 @@ func completionServerNames() []string {
 // account's login email and never its stored key (PATCHES §87). They are
 // read from the on-disk registries, without the legacy store migration and
 // without a credential, and from this machine's daemon when it answers in
-// time (daemonAccountNames).
+// time (daemonAccountNames); on a machine with remote.key, also the names
+// its daemon's peers hold (daemonPeerAccountNames, PATCHES 17).
 func completionAccountNames(kind completionKind) []string {
 	var names []string
 	if kind == completeClaudeAccounts {
@@ -423,11 +426,20 @@ func completionAccountNames(kind completionKind) []string {
 			}
 		}
 	}
-	claude, codex := daemonAccountNames()
+	// One budget for both reads, which run at once.
+	ctx, cancel := context.WithTimeout(context.Background(), completionDaemonBudget)
+	defer cancel()
+	var claude, codex, peerClaude, peerCodex []string
+	var wg sync.WaitGroup
+	wg.Go(func() { claude, codex = daemonAccountNames(ctx) })
+	if remoteUnlocked() {
+		wg.Go(func() { peerClaude, peerCodex = daemonPeerAccountNames(ctx) })
+	}
+	wg.Wait()
 	if kind == completeClaudeAccounts {
-		names = append(names, claude...)
+		names = append(append(names, claude...), peerClaude...)
 	} else {
-		names = append(names, codex...)
+		names = append(append(names, codex...), peerCodex...)
 	}
 	return uniqueSortedNames(names, kind == completeCodexAccounts)
 }
@@ -461,44 +473,15 @@ const completionDaemonBudget = 300 * time.Millisecond
 // which the daemon answers with no credential: a listing of the accounts it
 // has loaded that refreshes nothing and reaches no other machine
 // (handleAccounts). /_subrouter/peers/usage-status is not read: it starts a
-// read of each peer's usage, which can make the peer sweep its accounts. Any
-// failure, a daemon address off loopback, or no answer within the budget
-// gives nothing; nothing here starts the daemon.
-func daemonAccountNames() (claude, codex []string) {
-	base := localBaseURL()
-	if !loopbackEndpoint(base) {
-		return nil, nil
-	}
-	target, err := url.Parse(base)
-	if err != nil {
-		return nil, nil
-	}
-	target.Path, target.RawPath, target.RawQuery, target.Fragment = "/_subrouter/accounts", "", "", ""
-	ctx, cancel := context.WithTimeout(context.Background(), completionDaemonBudget)
-	defer cancel()
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
-	if err != nil {
-		return nil, nil
-	}
-	client := &http.Client{
-		Transport:     &http.Transport{DisableKeepAlives: true},
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
-	response, err := client.Do(request)
-	if err != nil {
-		return nil, nil
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		return nil, nil
-	}
+// read of each peer's usage, which can make the peer sweep its accounts.
+func daemonAccountNames(ctx context.Context) (claude, codex []string) {
 	var listed []struct {
 		ID       string            `json:"id"`
 		Provider accounts.Provider `json:"provider"`
 		AuthMode accounts.AuthMode `json:"auth_mode"`
 		Email    string            `json:"email"`
 	}
-	if err := json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&listed); err != nil {
+	if !daemonGet(ctx, "/_subrouter/accounts", &listed) {
 		return nil, nil
 	}
 	for _, account := range listed {
@@ -510,4 +493,58 @@ func daemonAccountNames() (claude, codex []string) {
 		}
 	}
 	return claude, codex
+}
+
+// daemonPeerAccountNames is the Claude and Codex names this machine's
+// daemon's peers hold, from the usage bodies its peer link last read
+// (proxy.PeerAccountNamesPath): the route starts no read of a peer, reads no
+// credential, and names a Codex account by its login email or label, never
+// its stored key. A daemon from before the route answers 404, and nothing is
+// added.
+func daemonPeerAccountNames(ctx context.Context) (claude, codex []string) {
+	var listed []proxy.PeerAccountName
+	if !daemonGet(ctx, proxy.PeerAccountNamesPath, &listed) {
+		return nil, nil
+	}
+	for _, account := range listed {
+		switch account.Provider {
+		case accounts.ProviderClaude:
+			claude = append(claude, account.Name)
+		case accounts.ProviderCodex:
+			codex = append(codex, account.Name)
+		}
+	}
+	return claude, codex
+}
+
+// daemonGet decodes a GET of path on this machine's daemon, over loopback
+// with no credential, into into. Any failure, a daemon address off loopback,
+// or no answer before ctx ends is false; nothing here starts the daemon.
+func daemonGet(ctx context.Context, path string, into any) bool {
+	base := localBaseURL()
+	if !loopbackEndpoint(base) {
+		return false
+	}
+	target, err := url.Parse(base)
+	if err != nil {
+		return false
+	}
+	target.Path, target.RawPath, target.RawQuery, target.Fragment = path, "", "", ""
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
+	if err != nil {
+		return false
+	}
+	client := &http.Client{
+		Transport:     &http.Transport{DisableKeepAlives: true},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	response, err := client.Do(request)
+	if err != nil {
+		return false
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return false
+	}
+	return json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(into) == nil
 }

@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/proxy"
 	"github.com/discordwell/subrouter/internal/storepath"
 )
 
@@ -331,6 +332,47 @@ func TestCompleteOffersOnlyWhatTheDispatchTakes(t *testing.T) {
 				t.Errorf("offered %q: %q", hidden, tc.offered)
 			}
 		}
+	}
+}
+
+// On a machine with remote.key, an account slot also offers the names this
+// machine's daemon says its peers hold (PATCHES §136), so `sr claude addr
+// <TAB>` offers a server's Claude accounts: the owner's typo was a name one
+// letter from one a server held. A machine without the key does not ask
+// (PATCHES 17), and a daemon from before the route answers 404, which offers
+// what this machine holds, as before (TestCompleteOffersWhatEachPositionTakes).
+func TestCompleteOffersTheNamesServersHold(t *testing.T) {
+	peerNames := []proxy.PeerAccountName{
+		{Peer: "box", Provider: accounts.ProviderClaude, Name: "boxed"},
+		{Peer: "box", Provider: accounts.ProviderCodex, Name: "carol@example.com"},
+		{Peer: "box", Provider: accounts.ProviderClaude, Name: "work"},
+	}
+	keyed := completionMachine(t, true)
+	keyed.daemon.peerNames = peerNames
+	for _, tc := range []struct {
+		words []string
+		want  []string
+	}{
+		{[]string{"claude", "addr", ""}, []string{"boxed", "daemon-only", "personal", "work"}},
+		{[]string{"claude", "remove", "b"}, []string{"boxed"}},
+		{[]string{"remove", ""}, []string{"alice@example.com", "bob@example.com", "carol@example.com"}},
+		{[]string{"codex", "add", "c"}, []string{"carol@example.com"}},
+	} {
+		if got := keyed.complete(tc.words...); !slices.Equal(got, tc.want) {
+			t.Errorf("keyed sr __complete %q = %q, want %q", tc.words, got, tc.want)
+		}
+	}
+	if !keyed.daemon.sawMethod(http.MethodGet, proxy.PeerAccountNamesPath) {
+		t.Error("a keyed completion did not ask the daemon for its peers' names")
+	}
+
+	keyless := completionMachine(t, false)
+	keyless.daemon.peerNames = peerNames
+	if got := keyless.complete("claude", "addr", ""); !slices.Equal(got, claudeNamesHere) {
+		t.Errorf("keyless sr __complete claude addr '' = %q, want %q", got, claudeNamesHere)
+	}
+	if keyless.daemon.sawMethod(http.MethodGet, proxy.PeerAccountNamesPath) {
+		t.Error("a keyless completion asked the daemon for its peers' names")
 	}
 }
 
