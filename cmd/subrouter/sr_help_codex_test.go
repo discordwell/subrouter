@@ -304,3 +304,46 @@ func TestClaudeHelpNamesNewAndTheQuestionItSkips(t *testing.T) {
 		}
 	}
 }
+
+// `sr codex add --help` and `-h` print the add's usage line and succeed, as
+// `sr logout --help` and `sr completion --help` do, and start no login
+// (PATCHES §136). They were a usage error, "flag provided but not defined:
+// --help". With a server selected the server is not asked either.
+func TestCodexAddHelpPrintsItsUsage(t *testing.T) {
+	for _, keyed := range []bool{false, true} {
+		var m *grammarMachine
+		if keyed {
+			m = newGrammarMachine(t, true, "home")
+		} else {
+			m = newGrammarMachine(t, false)
+		}
+		for _, tc := range []struct {
+			program string
+			args    []string
+		}{
+			{"sr", []string{"codex", "add", "--help"}},
+			{"sr", []string{"codex", "add", "-h"}},
+			{"sr", []string{"add", "codex", "--help"}},
+			{"sr", []string{"codex", "addr", "-h"}},
+			{"sr", []string{"add", "openai", "--help"}},
+			{"subrouter", []string{"codex", "add", "--help"}},
+		} {
+			out, err := m.run(tc.program, tc.args...)
+			if want := "usage: " + tc.program + " codex add [<email>] [--device-auth]\n"; err != nil || out != want {
+				t.Errorf("keyed=%v %s %s: %v, printed %q; want %q", keyed, tc.program, strings.Join(tc.args, " "), err, out, want)
+			}
+		}
+		if out, err := m.runCX("add", "codex", "-h"); err != nil || out != "usage: cx codex add [<email>] [--device-auth]\n" {
+			t.Errorf("keyed=%v cx add codex -h: %v, printed %q", keyed, err, out)
+		}
+		if runs := m.codexInvocations(); len(runs) > 0 {
+			t.Errorf("keyed=%v: a Codex login ran: %v", keyed, runs)
+		}
+		m.requireDaemonUntouched()
+		if keyed {
+			if seen := m.boxes["home"].seen(); len(seen) > 0 {
+				t.Errorf("the help reached the server: %v", seen)
+			}
+		}
+	}
+}

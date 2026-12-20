@@ -564,6 +564,13 @@ func (r srRunner) run(ctx context.Context, args []string) error {
 			return runCleanup(r.store, args[1:], r.out)
 		case "doctor":
 			return runDoctor(ctx, r.store, r.out)
+		case "add":
+			// `sr codex add --help`, as the fold spells it: the usage line,
+			// before any storage below can take the add to a login.
+			if len(args) == 3 && args[1] == "codex" && (args[2] == "--help" || args[2] == "-h") {
+				fmt.Fprintln(r.out, codexAddUsage(r.programOrSubrouter()))
+				return nil
+			}
 		case "codex":
 			if isCodexAccountCommand(args) {
 				return r.codexAccount(ctx, args[1:])
@@ -1263,7 +1270,7 @@ func codexLoginIsPinned(auth accounts.CodexAuthFile, email, expected string) boo
 // identity after it and before anything is stored or uploaded. --email
 // <email> and --email=<email> are the same pin.
 func (r srRunner) parseCodexAddArgs(args []string) (deviceAuth bool, expectedEmail string, err error) {
-	usage := fmt.Sprintf("usage: %s codex add [<email>] [--device-auth]", r.programOrSubrouter())
+	usage := codexAddUsage(r.programOrSubrouter())
 	pin := func(value string) error {
 		value = strings.TrimSpace(value)
 		address := session.NormalizeUserEmail(value)
@@ -1311,6 +1318,11 @@ func (r srRunner) parseCodexAddArgs(args []string) (deviceAuth bool, expectedEma
 		}
 	}
 	return deviceAuth, expectedEmail, nil
+}
+
+// codexAddUsage is the usage line of every Codex add.
+func codexAddUsage(program string) string {
+	return "usage: " + program + " codex add [<email>] [--device-auth]"
 }
 
 func (r srRunner) addKey(ctx context.Context, args []string) error {
