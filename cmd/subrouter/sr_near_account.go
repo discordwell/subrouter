@@ -25,11 +25,21 @@ import (
 // checked, and the add goes on. A variable so a test can shorten it.
 var claudeNearNameReadTimeout = 5 * time.Second
 
-// nearName is an existing account a new name is one character from, and
-// where it is held: "on this machine" or "on server <name>".
+// nearName is an existing account a new name is near, and where it is held:
+// "on this machine" or "on server <name>". caseOnly says the two differ only
+// in letter case; otherwise they are one character apart.
 type nearName struct {
-	name  string
-	where string
+	name     string
+	where    string
+	caseOnly bool
+}
+
+// nearness says how typed is near n, for the question and the refusal.
+func (n nearName) nearness(typed string) string {
+	if n.caseOnly {
+		return fmt.Sprintf("%q differs only in letter case from %q", typed, n.name)
+	}
+	return fmt.Sprintf("%q is one character from %q", typed, n.name)
 }
 
 // oneCharacterFrom is the first of existing, in the order given, that typed is
@@ -68,7 +78,7 @@ func numberedSiblings(a, b string) bool {
 // of provider, and reads the answer: yes for y, Y or Enter, no for n or N.
 // answered is false at the end of input or for any other answer.
 func askDidYouMean(in io.Reader, out io.Writer, provider, typed string, near nearName) (yes, answered bool, err error) {
-	fmt.Fprintf(out, "%q is one character from %q, a %s account %s.\n", typed, near.name, provider, near.where)
+	fmt.Fprintf(out, "%s, a %s account %s.\n", near.nearness(typed), provider, near.where)
 	fmt.Fprintf(out, "Did you mean %q? [Y/n] ", near.name)
 	line, ended, err := readAnswerLine(in)
 	if err != nil {
@@ -124,8 +134,9 @@ func (r srRunner) claudeNamesOnServers(ctx context.Context) []serverClaudeNames 
 // confirmNewProfileName runs before a Claude add creates anything: before the
 // browser opens and before a token is read. A name that would make a NEW
 // profile and is one character from an existing Claude account, this
-// machine's or a configured server's, is asked about on a terminal and
-// refused anywhere else; --new skips the question.
+// machine's or a configured server's, or a server's in another letter case,
+// is asked about on a terminal and refused anywhere else; --new skips the
+// question.
 //
 // 2026-12-19: the owner asked that making a new account whose name is one character from an existing one warns first.
 func (r claudeRunner) confirmNewProfileName(ctx context.Context, options claudeAddOptions) (claudeAddOptions, error) {
@@ -148,8 +159,8 @@ func (r claudeRunner) confirmNewProfileName(ctx context.Context, options claudeA
 	}
 	// --token - reads the token from stdin, so stdin cannot answer.
 	if !inputIsInteractive(r.in) || options.tokenFromStdin {
-		return options, fmt.Errorf("%q is one character from %q, a Claude account %s; nothing was created. If it is a new account, add --new.",
-			typed, near.name, near.where)
+		return options, fmt.Errorf("%s, a Claude account %s; nothing was created. If it is a new account, add --new.",
+			near.nearness(typed), near.where)
 	}
 	yes, answered, err := askDidYouMean(r.in, r.out, "Claude", typed, near)
 	if err != nil {
@@ -166,9 +177,11 @@ func (r claudeRunner) confirmNewProfileName(ctx context.Context, options claudeA
 	return options, nil
 }
 
-// nearClaudeName is the existing Claude account typed is one character from:
-// this machine's profiles first, then each server's accounts, servers by name.
-// A server that holds typed itself makes the add the §109 path, not a new
+// nearClaudeName is the existing Claude account nearest typed: a server's
+// account in another letter case (a case-only match here is this machine's
+// profile, which the add signs in again), else one character away, this
+// machine's profiles first, then each server's accounts, servers by name. A
+// server that holds typed itself makes the add the §109 path, not a new
 // profile, and nothing is asked.
 func (r claudeRunner) nearClaudeName(ctx context.Context, typed string) (nearName, bool) {
 	// By server name: servers.json loads sorted by name.
@@ -179,6 +192,13 @@ func (r claudeRunner) nearClaudeName(ctx context.Context, typed string) (nearNam
 	for _, server := range servers {
 		if slices.Contains(server.names, typed) {
 			return nearName{}, false
+		}
+	}
+	for _, server := range servers {
+		for _, name := range server.names {
+			if strings.EqualFold(name, typed) {
+				return nearName{name: name, where: "on server " + server.server, caseOnly: true}, true
+			}
 		}
 	}
 	var local []string
@@ -218,8 +238,8 @@ func (r srRunner) confirmNearCodexPin(pin string, held []string, where string) (
 	}
 	near := nearName{name: name, where: where}
 	if !inputIsInteractive(r.in) {
-		fmt.Fprintf(r.errOut, "warning: %q is one character from %q, a Codex account %s; the login must sign in as %q, as typed.\n",
-			pin, near.name, near.where, pin)
+		fmt.Fprintf(r.errOut, "warning: %s, a Codex account %s; the login must sign in as %q, as typed.\n",
+			near.nearness(pin), near.where, pin)
 		return pin, nil
 	}
 	yes, answered, err := askDidYouMean(r.in, r.out, "Codex", pin, near)
