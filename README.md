@@ -429,8 +429,9 @@ Every Codex account command in the table below can be spelled
 (`sr list codex`) are the same command, and so is `cx <verb>`. After
 `sr codex`, an account word is read in any letter case, and the aliases `ls`,
 `rm`, `use` and `addr` are the commands they stand for. A command that names
-both providers, such as `sr codex remove claude work`, is refused and offers
-the command under each provider.
+both providers, such as `sr codex remove claude work`, is refused and runs
+nothing. The answer names the command under each provider that has the verb,
+or says only to name one.
 
 With a server selected (`sr server use`, or `SUBROUTER_CODEX_SERVER`), `add`,
 `list`, `usage`, `pick` and `remove` act on that server's pool. `switch` with an
