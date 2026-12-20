@@ -245,8 +245,10 @@ const srCodexAccountsHelp = `Codex accounts:
                         Remove one account or API key, named in full
   sr codex switch [<email>]
                         Make a pool account your own Codex login (~/.codex,
-                        OpenCode and pi); the pool stops serving it. With no
-                        email it shows the accounts and asks which
+                        OpenCode and pi). If the pool was serving the
+                        account's login, it no longer does; an API key keeps
+                        serving. With no email it shows the accounts and
+                        asks which
   sr codex pick         Switch to the recommended account, as switch does;
                         fails if none has quota
   sr codex import       Store your own ~/.codex login as an account; the pool

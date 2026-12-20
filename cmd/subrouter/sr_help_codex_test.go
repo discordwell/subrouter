@@ -147,6 +147,12 @@ func TestCodexAccountsHelpOnKeyedAndKeylessMachines(t *testing.T) {
 			"  sr codex list [--ids] List the stored accounts and API keys; --ids adds",
 			"                        exact identifiers",
 			"  sr codex remove <account>",
+			// A switch takes out of serving only a login the pool served
+			// (internal/accounts SwitchActiveStored); an API key keeps serving.
+			"  sr codex switch [<email>]",
+			"                        OpenCode and pi). If the pool was serving the",
+			"                        account's login, it no longer does; an API key keeps",
+			"                        serving. With no email it shows the accounts and",
 			"  sr codex reset <name|email>",
 			"                        sr reset codex <name|email>). It asks first when the",
 			"  sr codex login|logout The Codex CLI's own login and logout, on your ~/.codex,",
@@ -160,6 +166,10 @@ func TestCodexAccountsHelpOnKeyedAndKeylessMachines(t *testing.T) {
 			"  subrouter codex list [--ids] List the stored accounts and API keys; --ids adds",
 			"                               exact identifiers",
 			"  subrouter codex remove <account>",
+			"  subrouter codex switch [<email>]",
+			"                               OpenCode and pi). If the pool was serving the",
+			"                               account's login, it no longer does; an API key keeps",
+			"                               serving. With no email it shows the accounts and",
 			"  subrouter codex reset <name|email>",
 			"                               subrouter reset codex <name|email>). It asks first when the",
 			"  subrouter codex login|logout The Codex CLI's own login and logout, on your ~/.codex,",
@@ -265,15 +275,21 @@ func TestHelpNamesCompletionWhereItIsDispatched(t *testing.T) {
 // `sr claude help` names --new and the question it skips (PATCHES §136): a
 // Claude add whose new name is one character from an existing account asks
 // "Did you mean ...?", and off a terminal refuses with "add --new", which no
-// help named.
+// help named. With remote.key the question also comes for a name that differs
+// from a server's account only in letter case, and the entry says so; without
+// the key no line names a server (PATCHES 17), and a case-only match is this
+// machine's profile, which the add signs in again with no question.
 func TestClaudeHelpNamesNewAndTheQuestionItSkips(t *testing.T) {
-	want := "  sr claude login [name]        Same as 'sr claude addr'\n" +
+	entry := "  sr claude login [name]        Same as 'sr claude addr'\n" +
 		"    --new                       On add, addr or login: the name is a new account, so do not ask\n" +
 		"                                \"Did you mean ...?\" when it is one character from an existing one\n"
 	for _, keyed := range []bool{true, false} {
 		var m *grammarMachine
+		want := entry + "  sr claude list "
 		if keyed {
 			m = newGrammarMachine(t, true, "home")
+			want = entry + "                                or differs only in letter case from a server's account\n" +
+				"  sr claude list "
 		} else {
 			m = newGrammarMachine(t, false)
 		}

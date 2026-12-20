@@ -47,7 +47,8 @@ Usage:
   sr claude login [name]        Same as 'sr claude addr'
     --new                       On add, addr or login: the name is a new account, so do not ask
                                 "Did you mean ...?" when it is one character from an existing one
-  sr claude list                List local managed profiles with auth status and setup-token expiry
+                                or differs only in letter case from a server's account
+  sr claude list               List local managed profiles with auth status and setup-token expiry
   sr claude switch [name]       Switch active local profile
   sr claude remove <name>       Remove a local profile
   sr claude remove <name> --server <server>
