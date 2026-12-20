@@ -314,8 +314,8 @@ func retiredRemovalVerb(provider string) string {
 }
 
 // retiredServerRemoval points a retired server removal at the command that
-// removes that provider's account from that server (PATCHES §136): `sr claude
-// remove --server` for a Claude account, which removes only that, and for a
+// removes that provider's account from that server: `sr claude remove
+// --server` for a Claude account, which removes only that, and for a
 // Codex or Kimi account its removal with the server selected. A removal that
 // names no provider gets the Claude and Codex forms; a Grok account has no
 // server removal, which is said instead. remote is the `remote` scope word,
@@ -402,8 +402,8 @@ func firstPositional(args []string) string {
 }
 
 // typedCodexEmail is the email a retired Codex add named, positionally or
-// with --email, so that its pointer keeps it (PATCHES §136). A word that is no
-// bare email is left out: `sr codex add work` would only be refused.
+// with --email, so that its pointer keeps it. A word that is no bare email is
+// left out: `sr codex add work` would only be refused.
 func typedCodexEmail(args []string) string {
 	email := func(word string) string {
 		if !isBareEmail(word) {

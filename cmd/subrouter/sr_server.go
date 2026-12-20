@@ -2521,8 +2521,8 @@ func printStatusGroup(w io.Writer, label string, emails []string, statuses map[s
 // codexLoginPin is who a server's Codex login must sign in as: email, or ""
 // for whoever signs in. typed says the user named the email (`sr codex add
 // <email>`), the one pin a near miss of a login the server holds is asked
-// about first (PATCHES §136); `sr server sync` pins this machine's own stored
-// accounts, which nobody typed.
+// about first; `sr server sync` pins this machine's own stored accounts, which
+// nobody typed.
 type codexLoginPin struct {
 	email string
 	typed bool
@@ -2607,7 +2607,7 @@ func (r srRunner) serverLoginOne(ctx context.Context, server srServerConfig, dev
 
 // serverHoldsCodexLogin reports whether server already holds the account auth
 // signs in as, so the report says "signed in again" as this machine's
-// re-login does (PATCHES §136). The import's reply does not say, so it asks
+// re-login does. The import's reply does not say, so it asks
 // the server's account list before the upload, over the path the upload
 // takes, and names the login by the server's own import rule
 // (accounts.CodexIdentifierMatchesAuth). A server that does not answer holds

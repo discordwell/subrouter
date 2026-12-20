@@ -74,11 +74,11 @@ type srStatusAccountJSON struct {
 	// credit balance will be probed again.
 	CreditsExhaustedUntil *string `json:"credits_exhausted_until,omitempty"`
 	// Serving is whether the serving daemon would serve this machine's Codex
-	// record (accounts.CodexServingCheck, PATCHES §136), and
-	// NotServingReason why not: "personal-login", "legacy" or
-	// "shares-personal-login". Both are omitted for every other row,
-	// including a server's, whose store is not here; the reason is omitted
-	// while the record serves. Additive: schema_version stays 1.
+	// record (accounts.CodexServingCheck), and NotServingReason why not:
+	// "personal-login", "legacy" or "shares-personal-login". Both are omitted
+	// for every other row, including a server's, whose store is not here; the
+	// reason is omitted while the record serves. Additive: schema_version
+	// stays 1.
 	Serving          *bool  `json:"serving,omitempty"`
 	NotServingReason string `json:"not_serving_reason,omitempty"`
 }
