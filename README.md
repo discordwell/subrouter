@@ -448,7 +448,7 @@ it follows the selected server (`ops/PATCHES.md` §22, §46, §136).
 | `sr codex list [--ids]` | Lists the stored accounts. `(not serving)` after the plan marks one the daemon refuses. `--ids` adds each stored key. |
 | `sr codex status [--json]` | Shows the usage tables. |
 | `sr codex remove <account>` | Removes one account, named by its whole stored key, login email, display name or API-key label. |
-| `sr codex switch [<email>]` | Makes a pool account your own Codex login in `~/.codex`, OpenCode and pi. The pool stops serving it, and the switch says so. `sr codex use` is the same. |
+| `sr codex switch [<email>]` | Makes a pool account your own Codex login in `~/.codex`, OpenCode and pi. If the pool was serving the account's login, it no longer does, and the switch says so. An API key keeps serving. `sr codex use` is the same. |
 | `sr codex pick` | Switches to the recommended account, at the same cost. |
 | `sr codex import` | Stores your own `~/.codex` login as a record. The pool does not serve it. |
 | `sr codex reset <name\|email>` | Spends that account's saved reset credit. It does not come back. |
@@ -546,7 +546,8 @@ while it does not serve, `not_serving_reason`, and leaves it out of
 
 `sr switch`, `sr use`, `sr g`, `sr pick` and the digit at bare `sr`'s prompt
 copy a pool account into `~/.codex/auth.json`, OpenCode and pi. The record
-then becomes your own login, and the pool stops serving it. When `~/.codex`
+then becomes your own login, and the pool stops serving it. An API-key record
+is left as it is and keeps serving. When `~/.codex`
 already holds the login of another pool account, the switch first copies that
 login into the account's record, unless the record's own login is newer, and
 that record stops serving too. The switch prints one line for each record that
