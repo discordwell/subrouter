@@ -15,25 +15,15 @@ import (
 // Provider first always works: `sr <provider> <verb>`. Several verb-first
 // spellings with a provider word mean the same command, and the owner's rule
 // is to FOLD them into the form the dispatch reads, never to refuse them.
-// foldAccountGrammar is the only place a provider word moves. runForProgram,
-// srRunner.run (which is how `cx` reaches it) and the login-session gate all
-// call it, so the three cannot disagree on what a spelling means.
-
-// The Codex account verbs live in two tables: codexAddWords and
-// codexBareAccountVerbs below, which fold out of `sr codex <verb>`, and
-// codexAccountCommands (sr_codex_migrate.go), answered under `sr codex`
-// itself. codexAccountVerbNames lists both. Every `sr` command is
-// directSRCommands (main.go) and every Claude verb is
-// claudeManagementSubcommands (serverfallback.go).
+// foldAccountGrammar is the only place a provider word moves.
 
 // codexAddWords fold `sr codex <word>` into `sr add codex`: the name, then its
 // alias.
 var codexAddWords = []string{"add", "addr"}
 
 // codexBareAccountVerbs are the Codex account commands spelled bare (`sr
-// list`), each a name and then its aliases. `sr codex <verb>` folds to the
-// bare verb; so does `sr <verb> codex`, which used to read the provider word
-// as an account selector.
+// list`), each a name and then its aliases. `sr codex <verb>` and `sr <verb>
+// codex` fold to the bare verb.
 var codexBareAccountVerbs = [][]string{
 	{"list", "ls"}, {"remove", "rm"}, {"switch", "use"},
 	{"pick"}, {"import"}, {"trace"}, {"usage"}, {"status"},
@@ -52,8 +42,7 @@ func isCodexBareAccountVerb(word string) bool {
 
 // codexAccountVerbNames is every Codex account command by its name, in the
 // order the launcher's refusal lists them: add and the bare verbs, which fold
-// out of `sr codex <verb>`, then codexAccountCommands. A verb added to either
-// table is listed with no other edit.
+// out of `sr codex <verb>`, then codexAccountCommands.
 func codexAccountVerbNames() []string {
 	names := []string{codexAddWords[0]}
 	for _, verb := range codexBareAccountVerbs {
@@ -66,8 +55,8 @@ func codexAccountVerbNames() []string {
 }
 
 // claudeVerbFirstVerbs fold `sr <verb> claude …` into `sr claude <verb> …`.
-// Read bare, `sr remove claude work` took "claude" for a Codex account
-// selector, matched it as a substring of a Codex login and removed that record.
+// Read bare, `sr remove claude work` would take "claude" for a Codex account
+// selector.
 var claudeVerbFirstVerbs = map[string]bool{
 	"list": true, "ls": true, "remove": true, "rm": true, "switch": true, "use": true,
 	"pick": true, "status": true,
@@ -94,8 +83,8 @@ var claudeVerbFirstVerbs = map[string]bool{
 // reads. It never changes the caller's slice.
 //
 // A spelling that names both providers is refused, never folded: each rule
-// moves one provider's word, so applying both let the later word win, and
-// `sr codex remove claude work` removed the Claude profile. The words it
+// moves one provider's word, so applying both would let the later word win:
+// `sr codex remove claude work` would remove the Claude profile. The words it
 // reads are those the rules move and the account slot of the form it folds
 // to (accountSlotProviders). program names the command in the refusal.
 func foldAccountGrammar(program string, args []string) ([]string, error) {
@@ -171,8 +160,6 @@ func isAccountSelectorWord(word string) bool {
 	return strings.Contains(word, "@") && !strings.HasPrefix(word, "-") && !strings.ContainsAny(word, " \t\r\n")
 }
 
-// providerOf is the provider a provider word names, "codex" or "claude", or
-// "" for any other word.
 func providerOf(word string) string {
 	switch lower := strings.ToLower(word); {
 	case codexProviderWords[lower]:
@@ -221,8 +208,6 @@ func foldReadsVerb(verb string) bool {
 	return slices.Contains(codexAddWords, verb) || verb == "reset" || isCodexBareAccountVerb(verb) || claudeVerbFirstVerbs[verb]
 }
 
-// isCodexVerb reports whether word is a Codex account verb: the fold's or
-// codexAccountCommands'. isClaudeVerb reports a `sr claude` verb.
 func isCodexVerb(word string) bool {
 	word = strings.ToLower(word)
 	_, answered := lookupCodexAccountCommand(word)
@@ -248,9 +233,9 @@ func isClaudeCommandWordAsTyped(word string) bool {
 	return ok || word == "run" || word == "proxy"
 }
 
-// A "did you mean" offers only a command the dispatch would accept here
-// (PATCHES §136): its candidates are the tables above, less every word no help
-// text this machine shows names. That drops aliases (ls, rm, use), internal
+// A "did you mean" offers only a command the dispatch would accept here:
+// its candidates are the tables above, less every word no help text this
+// machine shows names. That drops aliases (ls, rm, use), internal
 // verbs (breadcrumbs, why) and, on a machine with no remote.key, every remote
 // command and server-only Claude verb, which the shown help strips (PATCHES
 // 17). A suggestion is only ever printed; nothing runs it.
@@ -284,7 +269,6 @@ func programCommandWords() []string {
 	return words
 }
 
-// claudeVerbWords is every `sr claude` verb offered the same way.
 func claudeVerbWords() []string {
 	var words []string
 	for word := range helpCommandWords(claudeHelpText(), "sr claude") {
@@ -374,12 +358,11 @@ func (r srRunner) unknownAccountCommand(word string) error {
 
 // claudeVerbTypo refuses `sr claude <word>` when word is a near miss of one
 // Claude verb and no profile answers to it: one line and the verb it was
-// likely meant to be, before any launch path starts the daemon (PATCHES
-// §136). A word a profile answers to launches that profile, as before, and a
-// word near no verb goes on as before. A verb in another case (`sr claude
-// LIST`) is refused whatever profile answers to it: the dispatch matches
-// verbs as typed, so it was a launch, of Claude, on whichever profile
-// contains the word.
+// likely meant to be, before any launch path starts the daemon. A word a
+// profile answers to launches that profile, and a word near no verb goes on.
+// A verb in another case (`sr claude LIST`) is refused whatever profile
+// answers to it: the dispatch matches verbs as typed, so it would launch
+// Claude on whichever profile contains the word.
 func (r srRunner) claudeVerbTypo(args []string) error {
 	if len(args) == 0 || isClaudeCommandWordAsTyped(args[0]) || strings.ContainsAny(args[0], " \t\r\n") {
 		return nil
@@ -477,8 +460,7 @@ var codexWordsWithNoCodexMeaning = map[string]bool{
 // word or an account command after the launcher's own options, which get one
 // line and the way to send the word as a prompt anyway. The word is the one
 // the launcher would read first, after the options it skips
-// (codexFirstPositionalAt). runForProgram (`sr`, `subrouter`) and
-// srRunner.run (`cx`) both end here.
+// (codexFirstPositionalAt).
 func codexLauncher(program string, args []string) error {
 	launch := args[1:]
 	i := codexFirstPositionalAt(launch)
@@ -498,7 +480,7 @@ func codexLauncher(program string, args []string) error {
 			"To send \"%s\" to Codex as a prompt: %s", program, strings.Join(launch, " "), word,
 			strings.Join(append([]string{program, "codex"}, launch[i:]...), " "), word, asPrompt)
 	case i == 0 && !isKnownCodexCommand(word):
-		// `sr codex ad <email>` was sent to Codex as the prompt "ad <email>".
+		// Without this, `sr codex ad <email>` reaches Codex as the prompt "ad <email>".
 		if verb, ok := codexVerbNearMiss(word); ok {
 			return fmt.Errorf("%q is not a Codex account command%s\nTo send %q to Codex as a prompt: %s",
 				word, didYouMean(program+" codex "+verb), word, asPrompt)
