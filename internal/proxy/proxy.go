@@ -1938,9 +1938,7 @@ func (r *AccountRef) fetchCodexUsageDetails(ctx context.Context, client *http.Cl
 		record(account, started, details, err)
 		return details, false, err
 	}
-	// The exact key, as Refresh looks it up: FindStored's substring fallback
-	// read a removed a@example.com's meters with data@example.com's token
-	// (PATCHES §136).
+
 	stored, ok, findErr := r.store.FindStoredKey(account.ID)
 	if findErr != nil || !ok {
 		return details, false, err
@@ -2148,7 +2146,7 @@ type AccountUsageStatus struct {
 	// CredentialRefused is another internal signal: this pass's error is a
 	// terminal credential verdict (isTerminalCredentialError), such as the
 	// Codex store's isolation gate refusing the record, and not a transient
-	// failure, so the last-good backfill leaves the row as it is (PATCHES §136).
+	// failure, so the last-good backfill leaves the row as it is.
 	CredentialRefused bool `json:"-"`
 	// CapacityMarks is a Codex account's live capacity marks, one per
 	// (model, tier) pool; omitted when it has none.
@@ -2837,9 +2835,7 @@ func (r *AccountRef) Refresh(ctx context.Context, account accounts.Account) (acc
 	if accounts.CodexRefreshReason(ctx) == "" {
 		ctx = accounts.WithCodexRefreshReason(ctx, "proxy.account-refresh")
 	}
-	// The record stored under exactly this account's ID. FindStored's substring
-	// fallback answered a removed a@example.com with data@example.com, whose
-	// token then served the request (PATCHES §136).
+
 	stored, ok, err := r.store.FindStoredKey(account.ID)
 	if err != nil || !ok {
 		return account, err
@@ -3395,8 +3391,7 @@ func (r *AccountRef) mergeUsageStatusesLocked(out []AccountUsageStatus, epoch ui
 			continue
 		}
 		// A refused credential is a verdict, not a blip, even when its text
-		// reads like neither: the isolation gate's refusal restored the reading
-		// a record had while it served, error cleared (PATCHES §136).
+		// reads like neither.
 		if authLikeUsageError(status.Error) || !status.RevokedSince.IsZero() || status.CredentialRefused {
 			continue
 		}
@@ -3771,7 +3766,7 @@ func (r *AccountRef) usageStatusesLive(ctx context.Context) []AccountUsageStatus
 		if failure, dead := r.terminalCredFailure(credential); dead {
 			status.AuthValid = false
 			status.Error = failure
-			// noteCredResult keeps only a terminal verdict (PATCHES §136).
+
 			status.CredentialRefused = true
 			out[i] = status
 			continue
@@ -4676,8 +4671,8 @@ func (s Server) routeTable() []serverRoute {
 		// with a peer credential the caller never presented, so this daemon's
 		// admin token from across the tailnet must not be a way to read it.
 		fn(PeersUsageStatusPath, s.requireAdmin(s.requireLoopback(s.handlePeersUsageStatus)), false),
-		// The names those peers hold, for tab completion (PATCHES §136):
-		// loopback for the same reason, and it starts no peer read.
+		// The names those peers hold, for tab completion: loopback for the
+		// same reason.
 		fn(PeerAccountNamesPath, s.requireAdmin(s.requireLoopback(s.handlePeerAccountNames)), false),
 		// Transcripts are every session's request and response bodies: admin
 		// on the private listener only, and NOT marked publicAdmin, so
@@ -5794,16 +5789,15 @@ func (s Server) handleAccountDelete(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "account is required", http.StatusBadRequest)
 		return
 	}
-	// provider scopes the removal to one store (PATCHES §136): "claude" the
-	// profile registry alone, "codex" the stored-credential store alone and
-	// only a Codex account (an OAuth login or an OpenAI API key) the whole
-	// name finds (accounts.FindStoredByName). Another provider's key in that
-	// store is not reached: this route removes only the stored record, and a
-	// Qwen Token key's console credential would be left behind. Without
-	// provider both stores are tried and the Codex match stays the loose one
-	// (FindStored), as before, so `sr claude remove work --server` from an
-	// older client can still take a Codex record whose email contains
-	// "work".
+	// provider scopes the removal to one store: "claude" the profile registry
+	// alone, "codex" the stored-credential store alone and only a Codex account
+	// (an OAuth login or an OpenAI API key) the whole name finds
+	// (accounts.FindStoredByName). Another provider's key in that store is not
+	// reached: this route removes only the stored record, and a Qwen Token
+	// key's console credential would be left behind. Without provider both
+	// stores are tried and the Codex match stays the loose one (FindStored), as
+	// before, so `sr claude remove work --server` from an older client can
+	// still take a Codex record whose email contains "work".
 	provider := strings.TrimSpace(r.URL.Query().Get("provider"))
 	if provider != "" && provider != "codex" && provider != "claude" {
 		http.Error(w, "provider must be codex or claude", http.StatusBadRequest)
@@ -5885,9 +5879,9 @@ func (s Server) handleAccountDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(removedFrom) == 0 && provider == "codex" {
 		// What the name is held as instead, so the client can name the command
-		// that removes it (PATCHES §136). Only the kind of what answers to the
-		// name the caller gave, never another record's name: the import token
-		// still cannot enumerate.
+		// that removes it. Only the kind of what answers to the name the caller
+		// gave, never another record's name: the import token still cannot
+		// enumerate.
 		if _, ok := s.AccountRef.claudeStore.FindProfile(id); ok {
 			heldAs = append(heldAs, "claude")
 		}
@@ -5910,8 +5904,8 @@ func (s Server) handleAccountDelete(w http.ResponseWriter, r *http.Request) {
 	s.AccountRef.InvalidateUsageStatusCache()
 	reply := map[string]any{"ok": true, "account": id, "removed_from": removedFrom}
 	if codexLabel != "" {
-		// The removed Codex record by the name views print (PATCHES §87), so a
-		// client that named it by its stored key never has to print the key.
+		// The removed Codex record by the name views print, so a client that
+		// named it by its stored key never has to print the key.
 		reply["codex_label"] = codexLabel
 	}
 	writeJSON(w, reply)
@@ -7472,8 +7466,7 @@ func (s Server) scoreAccounts(ctx context.Context, available []accounts.Account)
 				// as the Codex store's isolation gate and host claim, which refuse
 				// in words no auth marker matches, or one of its terminal texts)
 				// zeroes too: noteCredResult above has already marked the account
-				// dead, so this sweep scores it out instead of the next (PATCHES
-				// §136).
+				// dead, so this sweep scores it out instead of the next.
 				if (authLikeUsageError(err.Error()) || isTerminalCredentialError(err)) &&
 					!errors.Is(err, agentclaude.ErrCredentialUnchecked) {
 					scoreMu.Lock()
