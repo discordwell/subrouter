@@ -402,22 +402,29 @@ func firstPositional(args []string) string {
 }
 
 // typedCodexEmail is the email a retired Codex add named, positionally or
-// with --email, so that its pointer keeps it (PATCHES §136).
+// with --email, so that its pointer keeps it (PATCHES §136). A word that is no
+// bare email is left out: `sr codex add work` would only be refused.
 func typedCodexEmail(args []string) string {
+	email := func(word string) string {
+		if !isBareEmail(word) {
+			return ""
+		}
+		return word
+	}
 	for i := 0; i < len(args); i++ {
 		switch arg := args[i]; {
 		case arg == "--email" || arg == "-email":
 			if i+1 < len(args) {
-				return args[i+1]
+				return email(args[i+1])
 			}
 			return ""
 		case strings.HasPrefix(arg, "--email=") || strings.HasPrefix(arg, "-email="):
-			return arg[strings.Index(arg, "=")+1:]
+			return email(arg[strings.Index(arg, "=")+1:])
 		case arg == "--token" || arg == "--server":
 			i++
 		case strings.HasPrefix(arg, "-"):
 		default:
-			return arg
+			return email(arg)
 		}
 	}
 	return ""
