@@ -285,8 +285,7 @@ type serverClaudeNames struct {
 
 // claudeServerAccounts reads every configured server's Claude accounts, at
 // once, each within bound: held for the servers that answered, by server
-// name as servers.json loads, unread for those that did not. It is the one read
-// claudeServersHolding and the near-name check before an add share.
+// name as servers.json loads, unread for those that did not.
 func (r srRunner) claudeServerAccounts(ctx context.Context, bound time.Duration) (held []serverClaudeNames, unread []string, err error) {
 	servers, err := r.configuredRemoteServers()
 	if err != nil {

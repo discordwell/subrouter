@@ -609,9 +609,8 @@ func (r srRunner) cloudSetup(ctx context.Context, args []string) error {
 
 // logout is `sr logout`: it revokes this machine's cmux.com session
 // (cloudLogout) and takes no account, as `sr login` takes none (PATCHES §19).
-// It used to ignore its arguments, so `sr logout codex` revoked the cmux.com
-// session and rewrote cloud.json when the operator meant their own Codex CLI
-// (PATCHES §136). Refuse before anything is read.
+// An argument is refused before anything is read: `sr logout codex` is meant
+// for the operator's own Codex CLI and must not revoke the cmux.com session.
 func (r srRunner) logout(ctx context.Context, args []string) error {
 	if len(args) > 0 {
 		program := r.programOrSubrouter()

@@ -9,13 +9,11 @@ import (
 	"github.com/discordwell/subrouter/internal/broker"
 )
 
-// codexAdded is what a finished Codex add knows to be true (PATCHES §136):
-// the login it stored or uploaded, the pool that now holds it, and what that
-// changed. printCodexAdded and printCodexAddsDone are the one place a Codex
-// add's result is worded, for this machine's pool, a server, team and hosted
-// storage, and each account migrate-isolation signs in again. They replaced
-// five copies of "Local Codex auth was left unchanged.", which named neither
-// the pool nor the plan.
+// codexAdded is what a finished Codex add knows to be true: the login it
+// stored or uploaded, the pool that now holds it, and what that changed.
+// printCodexAdded and printCodexAddsDone are the one place a Codex add's
+// result is worded, for this machine's pool, a server, team and hosted
+// storage, and each account migrate-isolation signs in again.
 type codexAdded struct {
 	// label is the login email (§87), never the stored key.
 	label string
@@ -32,8 +30,7 @@ type codexAdded struct {
 	// revived: the record replaced was one the daemon refuses to serve,
 	// judged by the serving report (readCodexServing) before the save.
 	revived bool
-	// daemon is which store this machine's daemon serves, as far as the CLI
-	// can tell (readCodexDaemonStore).
+
 	daemon codexDaemonStore
 }
 
@@ -46,12 +43,10 @@ const (
 	codexAddToHosted
 )
 
-// newCodexAdded is the report of a login, with label and plan read from it.
 func newCodexAdded(auth accounts.CodexAuthFile, email string, pool codexAddPool) codexAdded {
 	return codexAdded{label: email, plan: accounts.ExtractChatGPTPlanType(auth), pool: pool}
 }
 
-// sharedCodexPool is the pool a team or hosted add uploads to.
 func sharedCodexPool(client *broker.Client) codexAddPool {
 	if client.Config.HostedReady() {
 		return codexAddToHosted
@@ -72,8 +67,6 @@ func (a codexAdded) where() string {
 	}
 }
 
-// headline is the add's first line, with the plan its login says
-// (codexClaimPlanLabel), left out when the login does not say.
 func (a codexAdded) headline() string {
 	account := a.label
 	if plan := codexClaimPlanLabel(a.plan); plan != "" {
@@ -133,7 +126,6 @@ func (r srRunner) printCodexAddsDone() {
 	fmt.Fprintf(r.out, "See it with: %s status\n", r.programOrSubrouter())
 }
 
-// reportCodexAdd is the whole report of a single add.
 func (r srRunner) reportCodexAdd(a codexAdded) {
 	r.printCodexAdded(a)
 	r.printCodexAddsDone()
@@ -148,11 +140,10 @@ func codexDaemonRefuses(store accounts.CodexStore, account accounts.StoredCodexA
 }
 
 // codexDaemonStore is which account store this machine's daemon serves, as
-// far as the CLI can tell (PATCHES §136): the store a command writes, another
-// store `sr daemon bind-state` bound it to (elsewhere), or unknown, when a
-// binding is there and cannot be read. Only when it serves the written store
-// may a line say a record of that store started or stopped serving: the add
-// report, and the lines a switch and an import print, all ask it.
+// far as the CLI can tell: the store a command writes, another store `sr
+// daemon bind-state` bound it to (elsewhere), or unknown, when a binding is
+// there and cannot be read. Only when it serves the written store may a line
+// say a record of that store started or stopped serving.
 type codexDaemonStore struct {
 	elsewhere string
 	unknown   bool

@@ -37,9 +37,8 @@ type codexAccountCommand struct {
 	run   func(r srRunner, ctx context.Context, args []string) error
 }
 
-// codexAccountCommands is the one table isCodexAccountCommand, codexAccount
-// and codexAccountUsage read, in the order the usage names them. A function,
-// not a variable, so the handlers may name the usage without an
+// codexAccountCommands lists the commands in the order the usage names them.
+// A function, not a variable, so the handlers may name the usage without an
 // initialization cycle.
 func codexAccountCommands() []codexAccountCommand {
 	return []codexAccountCommand{
@@ -48,14 +47,13 @@ func codexAccountCommands() []codexAccountCommand {
 		{"migrate-isolation", "[--device-auth]", srRunner.migrateCodexIsolation},
 		{"enroll-isolated", "--retiring-state-dir PATH [--device-auth] [--only ACCOUNT]...", srRunner.enrollCodexIsolation},
 		{"attest-legacy", "[--state-dir PATH] [--dry-run] [--only ACCOUNT]...", srRunner.attestLegacyCodexCredentials},
-		// `sr codex reset <account>` (PATCHES §46).
+
 		{"reset", "<name|email>", srRunner.codexReset},
 	}
 }
 
 // lookupCodexAccountCommand finds verb in codexAccountCommands without regard
-// to case, as the fold reads `sr codex LIST` (PATCHES §136). Every caller that
-// asks whether a word is one of these commands asks here.
+// to case, as the fold reads `sr codex LIST`.
 func lookupCodexAccountCommand(verb string) (codexAccountCommand, bool) {
 	verb = strings.ToLower(verb)
 	for _, command := range codexAccountCommands() {
@@ -98,9 +96,8 @@ func codexAccountUsage(program string) string {
 	return strings.Join(forms[:last], ", ") + ", or " + forms[last]
 }
 
-// codexCommandFor is command, an `sr codex …` line, under the program typed
-// (PATCHES §136), for a usage error. The JSON remediation and the status
-// banner keep the constant itself.
+// codexCommandFor is command, an `sr codex …` line, under the program typed,
+// for a usage error.
 func codexCommandFor(program, command string) string {
 	return program + strings.TrimPrefix(command, "sr")
 }
@@ -117,8 +114,8 @@ type codexIsolationCheckResult struct {
 	SchemaVersion              int  `json:"schema_version"`
 	OK                         bool `json:"ok"`
 	AccountsRequiringMigration int  `json:"accounts_requiring_migration"`
-	// AccountsToMigrate names the accounts counted above (PATCHES §136):
-	// additive, and absent when there are none.
+	// AccountsToMigrate names the accounts counted above: additive, and absent
+	// when there are none.
 	AccountsToMigrate     []codexIsolationAccount         `json:"accounts_to_migrate,omitempty"`
 	AccountsAllowedShared int                             `json:"accounts_allowed_shared_active,omitempty"`
 	Remediation           string                          `json:"remediation,omitempty"`
@@ -524,8 +521,7 @@ func isolatedCodexAuthSharesActive(auth accounts.CodexAuthFile) bool {
 
 // codexIsolationDoctorChecks is one failed row per record the daemon refuses,
 // by its label with its reason and the command that fixes it, as sr status
-// names it, and the all-at-once row for two or more (PATCHES §136). Upstream
-// printed a count.
+// names it, and the all-at-once row for two or more.
 func codexIsolationDoctorChecks(store accounts.CodexStore, program string) []doctorCheck {
 	targets, err := codexIsolationTargets(store)
 	if err != nil {
@@ -556,8 +552,8 @@ func localCodexStoreServesLegacy(store accounts.CodexStore) bool {
 
 // printCodexIsolationStatus is upstream's `sr status` banner: a count of the
 // records serve refuses. The fork's status names each one under the local
-// table instead (printCodexNotServing, PATCHES §136). Kept, with upstream's
-// test, so upstream edits to it merge.
+// table instead (printCodexNotServing). Kept, with upstream's test, so
+// upstream edits to it merge.
 func printCodexIsolationStatus(out io.Writer, store accounts.CodexStore) error {
 	targets, err := codexIsolationTargets(store)
 	if err != nil {
@@ -570,8 +566,7 @@ func printCodexIsolationStatus(out io.Writer, store accounts.CodexStore) error {
 }
 
 // reportCodexIsolationRemaining names, when a migration stops, each account
-// still to migrate, by its label with its reason (PATCHES §136). Upstream
-// printed a count.
+// still to migrate, by its label with its reason.
 func reportCodexIsolationRemaining(out io.Writer, store accounts.CodexStore) {
 	remaining, err := codexIsolationTargets(store)
 	if err != nil {
@@ -678,9 +673,7 @@ func (r srRunner) checkCodexIsolation(args []string) error {
 		} else {
 			fmt.Fprintln(r.out, "Codex credential isolation preflight failed:")
 		}
-		// Each account by its label, with its reason and the command that
-		// fixes it, as sr status names it (PATCHES §136); upstream printed
-		// a count.
+
 		for _, line := range codexNotServingLines(r.programOrSubrouter(), targets) {
 			fmt.Fprintln(r.out, "  "+line)
 		}
@@ -784,7 +777,7 @@ func (r srRunner) migrateCodexIsolation(ctx context.Context, args []string) erro
 // that account. A login of the right email in another workspace names both
 // workspaces (accounts.StoredCodexAccount.InWorkspace), the whole IDs when
 // their first eight characters match; the email alone would say the login
-// was the account it was asked for (PATCHES §136).
+// was the account it was asked for.
 func codexWrongLoginNames(email string, auth accounts.CodexAuthFile, target codexNotServing) (string, string) {
 	if !strings.EqualFold(strings.TrimSpace(email), codexRecordLabel(target.StoredCodexAccount)) {
 		return email, target.name
@@ -1027,9 +1020,9 @@ func codexEnrollmentComplete(inventory codexEnrollmentInventory) bool {
 	return len(inventory.candidateByEmail) == len(inventory.retiringByEmail)
 }
 
-// selectCodexRecordsByName is the --only of attest-legacy and enroll-isolated
-// (PATCHES §136): each selector names one record in full, ignoring case,
-// as accounts.CodexRecordsNamed reads a name: its stored key, its login
+// selectCodexRecordsByName is the --only of attest-legacy and enroll-isolated:
+// each selector names one record in full, ignoring case, as
+// accounts.CodexRecordsNamed reads a name: its stored key, its login
 // email, its label, or its login email with its workspace, so a name the
 // command printed selects it. A fragment names nothing. A name two records
 // answer to, one email's two workspaces or one record's stored key that is
@@ -1064,7 +1057,7 @@ func selectCodexRecordsByName(records []accounts.StoredCodexAccount, selectors [
 // codexRecordNamed is the index of the one record name names in full, -1 for
 // none (accounts.CodexRecordsNamed). Unlike FindStoredByName, a stored key
 // does not win over another record's login email or label: --only cannot
-// tell which the person meant (PATCHES §136).
+// tell which the person meant.
 func codexRecordNamed(records []accounts.StoredCodexAccount, name string) (int, error) {
 	byKey, byName := accounts.CodexRecordsNamed(records, name)
 	matches := append(byKey, byName...)

@@ -92,9 +92,8 @@ func (r srRunner) attestLegacyCodexCredentials(ctx context.Context, args []strin
 
 // printAttestLegacyDryRun sorts targets as the run will treat them
 // (accounts.CheckAttestLegacy): the records it would attest, those it would
-// skip with the run's reason, and those it cannot attest without trying
-// (PATCHES §136). The dry run listed every target as one it would attest.
-// A heading with no record is left out.
+// skip with the run's reason, and those it cannot attest without trying. A
+// heading with no record is left out.
 func (r srRunner) printAttestLegacyDryRun(targets []codexNotServing) {
 	var attest []codexNotServing
 	var skip, fail []string
@@ -132,7 +131,6 @@ func attestLegacySkips(err error) bool {
 	return errors.Is(err, accounts.ErrCodexCredentialAlreadyIsolated) || errors.Is(err, accounts.ErrCodexCredentialSharesActiveAuth)
 }
 
-// attestLegacySkipLine names a skipped record and why.
 func (r srRunner) attestLegacySkipLine(target codexNotServing, err error) string {
 	if !errors.Is(err, accounts.ErrCodexCredentialSharesActiveAuth) {
 		return target.name + ": already isolated"

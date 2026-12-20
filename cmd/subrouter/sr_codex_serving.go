@@ -11,14 +11,6 @@ import (
 	"github.com/discordwell/subrouter/session"
 )
 
-// What sr shows of the serving daemon's isolation gate (PATCHES §136): a local
-// Codex record the daemon refuses reads "not serving" in its Status cell and
-// in `sr list`, gets a line under the local table naming it, its reason and
-// the command that fixes it, and carries serving/not_serving_reason in
-// `sr status --json`. sr doctor and the isolation commands name the same
-// records with the same words. accounts.CodexServingCheck is the one
-// predicate; the daemon's gate asks the same one.
-
 // codexNotServing is one stored Codex record the daemon refuses, and why. A
 // view names it by name, never by its stored key (Email, PATCHES §87).
 type codexNotServing struct {
@@ -129,7 +121,6 @@ func codexActiveRecord(stored []accounts.StoredCodexAccount) string {
 	return match
 }
 
-// mark gives each local Codex row the daemon's answer, matched by stored key.
 func (report codexServingReport) mark(rows []srUsageRow) {
 	for i := range rows {
 		if usageProvider(rows[i]) != accounts.ProviderCodex {
@@ -141,7 +132,6 @@ func (report codexServingReport) mark(rows []srUsageRow) {
 	}
 }
 
-// codexNotServingIn is the refused records that rows show.
 func codexNotServingIn(rows []srUsageRow, notServing []codexNotServing) []codexNotServing {
 	var shown []codexNotServing
 	for _, account := range notServing {
@@ -163,7 +153,7 @@ func codexRecordLabel(account accounts.StoredCodexAccount) string {
 // codexRecordNames is, by stored key, the name a view that lists stored
 // Codex records prints for each of records: its label (codexRecordLabel)
 // and, only when another Codex OAuth record of records has that label too,
-// the workspace that tells them apart (PATCHES §136): "alice@example.com
+// the workspace that tells them apart: "alice@example.com
 // (workspace 1a2b3c4d)", the whole workspace ID when two of them begin
 // alike (accounts.StoredCodexAccount.InWorkspace). A record with no
 // workspace ID keeps its label.
@@ -208,8 +198,6 @@ func pinnableCodexEmail(candidate string) string {
 	return candidate
 }
 
-// codexAddCommand is the isolated add that gives the pool its own login for
-// email; with no address it is the add alone.
 func codexAddCommand(program, email string) string {
 	if email == "" {
 		return program + " codex add"
@@ -234,16 +222,11 @@ func codexNotServingReason(account codexNotServing) string {
 	}
 }
 
-// codexNotServingLine names one refused record, why, and the command that
-// gives the pool its own login for it.
 func codexNotServingLine(program string, account codexNotServing) string {
 	return fmt.Sprintf("%s does not serve the pool: %s. Give the pool its own login: %s",
 		account.name, codexNotServingReason(account), codexAddCommand(program, account.pinEmail()))
 }
 
-// codexNotServingLines is what sr status, sr doctor and sr codex
-// isolation-check say of the refused records: one line per record and, for
-// two or more, the command that re-logs them all.
 func codexNotServingLines(program string, notServing []codexNotServing) []string {
 	lines := make([]string, 0, len(notServing)+1)
 	for _, account := range notServing {
@@ -263,7 +246,6 @@ func printCodexTargetReasons(out io.Writer, targets []codexNotServing) {
 	}
 }
 
-// codexTargetLabels is the records' labels, comma-separated, for an error.
 func codexTargetLabels(targets []codexNotServing) string {
 	labels := make([]string, len(targets))
 	for i, target := range targets {
@@ -272,8 +254,6 @@ func codexTargetLabels(targets []codexNotServing) string {
 	return strings.Join(labels, ", ")
 }
 
-// printCodexNotServing follows the local table: codexNotServingLines,
-// indented, then a blank line.
 func printCodexNotServing(out io.Writer, program string, notServing []codexNotServing) {
 	if len(notServing) == 0 {
 		return
