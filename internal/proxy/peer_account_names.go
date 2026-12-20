@@ -1,10 +1,10 @@
 package proxy
 
-// The account names this daemon's peers hold, for tab completion (PATCHES
-// §136): `sr claude addr <TAB>` offers a server's Claude accounts. Only the
-// peer, the provider and the name, from the usage body the peer link last
-// read (cachedUsage). It starts no read, as /_subrouter/peers/usage-status
-// can: a key press must never make a box sweep its accounts.
+// The account names this daemon's peers hold, for tab completion: `sr claude
+// addr <TAB>` offers a server's Claude accounts. Only the peer, the provider
+// and the name, from the usage body the peer link last read (cachedUsage). It
+// starts no read, as /_subrouter/peers/usage-status can: a key press must
+// never make a box sweep its accounts.
 
 import (
 	"encoding/json"
