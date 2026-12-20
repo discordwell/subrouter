@@ -93,6 +93,26 @@ func TestAddWithoutAProviderWordAnswersAlikeEverywhere(t *testing.T) {
 	}
 }
 
+// `sr add --email <email>` with no provider word, on this machine's pool,
+// answers as `sr add <email>` does (PATCHES §136). It answered `unknown
+// provider "--email"` and named no Codex add.
+func TestAddWithOnlyAnEmailOptionNamesTheCodexAdd(t *testing.T) {
+	const want = "unknown provider \"fresh@example.com\"; a Codex account is added with 'sr codex add fresh@example.com'"
+	m := newGrammarMachine(t, false)
+	for _, args := range [][]string{
+		{"add", "--email", "fresh@example.com"},
+		{"add", "--email=fresh@example.com"},
+		{"add", "--device-auth", "--email", "fresh@example.com"},
+	} {
+		if _, err := m.run("sr", args...); err == nil || err.Error() != want {
+			t.Errorf("sr %s on this machine's pool: %v\nwant %s", strings.Join(args, " "), err, want)
+		}
+	}
+	if runs := m.codexInvocations(); len(runs) > 0 {
+		t.Errorf("sr add --email <email> started a login: %v", runs)
+	}
+}
+
 // An add prints only a plan tier it read (PATCHES §136). Its plan is the
 // login token's chatgpt_plan_type claim, and the one recorded reading of that
 // claim on a Pro account is "pro" on an account billed $200 (§113.2), so
