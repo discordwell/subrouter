@@ -431,8 +431,9 @@ With a server selected (`sr server use`, or `SUBROUTER_CODEX_SERVER`), `add`,
 account and `import` refuse, and `switch` with no account shows that server's
 status. `status` shows this machine's pool and then each configured server's.
 `sr codex reset <account>` is not routed: it finds the one daemon that holds
-the account by its exact name, and `--server <server>` names one. Bare `sr reset` is another command, the redeem of a Codex account that is
-out, and it follows the selected server (`ops/PATCHES.md` §22, §46, §136).
+the account by its exact name, and `--server <server>` names one. Bare
+`sr reset` is another command, the redeem of a Codex account that is out, and
+it follows the selected server (`ops/PATCHES.md` §22, §46, §136).
 
 | Command | What it does |
 |---|---|
