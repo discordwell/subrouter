@@ -848,7 +848,13 @@ A session that went to a chosen account stays there, as every warm session does.
 
 **`/_subrouter/ready` stays 503 while `/_subrouter/health` is 200.** No Codex record can be scored yet. Run `sr codex isolation-check`. It names each record the daemon refuses, with its reason and the `sr codex add <email>` that fixes it, and `--json` lists them as `accounts_to_migrate`. Sign those in again, or remove the dead record ([KNOWN-ISSUES.md](KNOWN-ISSUES.md)).
 
-**A command answers `Did you mean: …` and does nothing.** A mistyped command gets the one command it was likely meant to be, and nothing runs (§136). If it is the command you meant, type it. Read it first: `sr go`, `sr gs` and `sr gh` suggest `sr g`, which switches your active account ([Avoid the dangerous commands](#avoid-the-dangerous-commands)). With no near command, or two equally near, it says the command is unknown and suggests nothing. `sr add <email>` answers `unknown provider "<email>"; a Codex account is added with 'sr codex add <email>'`, and `sr codex <word one letter from an account verb>` names that verb and the `sr codex -- <word>` form that sends the word to Codex as a prompt.
+**A command answers `Did you mean: …` and does nothing.** A mistyped command gets the one command it was likely meant to be, and nothing runs (§136). If it is the command you meant, type it. Read it first: `sr go`, `sr gs` and `sr gh` suggest `sr g`, which switches your active account ([Avoid the dangerous commands](#avoid-the-dangerous-commands)). A word is near a command when it is the same word in another letter case, one edit from it, or two edits for a word of six letters or more, and a blank or one-letter word is near nothing. Not every mistyped word is caught:
+
+- The first word after `sr`, `subrouter` or `cx`. A word near exactly one command gets `Did you mean`. Any other unknown word gets the unknown-command answer and no suggestion. Nothing runs either way.
+- A word after `sr claude`. A word near exactly one Claude verb, or a Claude verb in another letter case such as `sr claude LIST`, gets the answer, and nothing runs. A word a profile answers to launches that profile, unless it is a verb in another case. A word near no verb is not caught: where bare `sr claude` launches Claude Code, that word goes to the launch.
+- A word after `sr codex`. Only a word one edit from a Codex account verb is refused, with the `sr codex -- <word>` form that sends the word to Codex as a prompt, and so are the spellings in the next entry. Every other word goes to the real Codex CLI as its prompt.
+
+`sr add <email>` answers `unknown provider "<email>"; a Codex account is added with 'sr codex add <email>'`.
 
 **A Codex account command is refused and runs nothing.** Account words after `sr codex` are read in any letter case, so `sr codex List` is `sr codex list`. Three spellings are refused, and each answer says what to type instead (§136):
 

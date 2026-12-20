@@ -158,7 +158,6 @@ To see every reset an account holds, read the `resets` list on its `usage-status
 - Never send a request to `/_subrouter/claude-reset` or `/_subrouter/rate-limit-reset` directly.
 - Never show or suggest `--dry-run` to the operator. It is a hidden testing flag (§46.11).
 - Name the account by its exact profile name or email. A near miss gets `did you mean ...? nothing was sent`.
-- When a mistyped command is near exactly one command (the same word in another case, one edit away, or two edits for a word of six letters or more), the answer ends `Did you mean:` and that command, and nothing runs. With no near command, or two equally near, it says only that the command is unknown, and a blank or one-letter word gets no suggestion. `sr codex <word>` one letter from a Codex account verb is refused, with the `sr codex -- <word>` form that sends the word to Codex as a prompt (§136).
 - The command asks y/N only when the week has more than 10% left, rolls within a day, or is unread. Without a terminal it refuses, and `--yes` answers. Pass `--yes` only after the operator answers yes to that question.
 - The command prints one line. If it says `may have landed`, check the `Resets` column in `sr status` before any retry.
 - The daemon that makes a claim records it in `usage-history.jsonl`, with each meter's used fraction and roll time before and after, and logs `reset claim recorded` (§92.1). `SUBROUTER_USAGE_HISTORY=0` turns the record off. A redeem that `sr reset` makes from the CLI itself (`SUBROUTER_CODEX_SERVER=local`, or a machine with no server configured) reaches no daemon and is not recorded.
@@ -203,6 +202,14 @@ Give these commands to the operator to run. Each sign-in needs a person at a bro
 | The operator's own Codex CLI login | `sr codex login`. It runs the real Codex CLI against `~/.codex`, never a pool account. |
 
 Every Codex account verb can also be spelled `sr codex <verb>`, in any letter case after `sr codex`. A command that names both providers, Codex and Claude, is refused and runs nothing, and so is an account command after Codex's own options, such as `sr codex -m o3 list`; each answer names the command to run. A Claude add whose new name is one character from an existing profile, or from a server's Claude account, asks first, and without a terminal, as for an agent, it refuses and ends `If it is a new account, add --new.` Pass `--new` only when the operator says the account is new. `sr completion zsh|bash` prints a completion script. Its hidden helper, `sr __complete <words>`, only reads: this machine's account files and the account names the local daemon lists on loopback.
+
+A mistyped command is caught only where the program can tell it is a mistake (§136). A word is near a command when it is the same word in another letter case, one edit from it, or two edits for a word of six letters or more. A blank or one-letter word is near nothing.
+
+- After `sr`, `subrouter` or `cx`, a first word near exactly one command gets an answer that ends `Did you mean:` and that command. Any other unknown first word gets the unknown-command answer with no suggestion. Nothing runs either way.
+- After `sr claude`, a word near exactly one Claude verb gets the same answer, and nothing runs, unless a profile answers to the word: that profile then launches. A Claude verb in another letter case is always refused, and nothing runs. A word near no verb is not caught. Where bare `sr claude` launches Claude Code, that word goes to the launch.
+- After `sr codex`, only a word one edit from a Codex account verb is refused, with the `sr codex -- <word>` form that sends the word to Codex as a prompt. The spellings above, and `rename`, `move`, `push`, `upload` and `env`, which mean nothing to Codex, are refused too. Every other word goes to the real Codex CLI as its prompt.
+
+So never type a command under `sr claude` or `sr codex` to find out whether it exists. Read `sr --help` or `sr claude help` instead.
 
 A refresh-token Claude profile is never in two places. Anthropic rotates refresh tokens on use, so a copy dies at the next refresh. `sr claude move` uploads the profile, confirms that the server can use it, and only then removes the local copy (§22). `sr claude add` takes a setup token, and `sr claude addr` is the OAuth login.
 
