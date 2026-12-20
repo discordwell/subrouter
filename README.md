@@ -46,10 +46,11 @@ This fork has no `sr update` or `sr rollback`, no `sr doctor` version check, and
 `sr completion zsh` and `sr completion bash` print a tab-completion script for
 `sr` on standard output. The script asks the binary what to offer
 (`sr __complete`), so it stays in step with the build you run. It completes
-the commands, each provider's verbs, Claude profile names, Codex accounts by
-their login email, and the add options. Server names and `--server` appear
-only on a machine with `remote.key`, and the account names a server holds only
-when this machine's daemon runs a build that publishes them.
+the commands, the Claude and Codex verbs, Claude profile names, Codex accounts
+by their login email, and the add options. Server names, `--server` and the
+account names a server holds appear only on a machine with `remote.key`, and
+those account names only when this machine's daemon peers with that server and
+runs a build that publishes them.
 
 For zsh, the macOS shell, save the script in a folder of your own:
 
@@ -80,6 +81,10 @@ sr completion bash > ~/.sr-completion.bash
 ```bash
 source ~/.sr-completion.bash
 ```
+
+If `~/.bash_profile` does not exist yet, creating it stops bash from reading
+`~/.profile`. If you have a `~/.profile`, add `source ~/.profile` to the new
+file as well.
 
 macOS's `/bin/bash` is version 3.2, where `source <(sr completion bash)`
 registers nothing. `eval "$(sr completion bash)"` works there too. On bash 4.1
@@ -171,8 +176,9 @@ For a sensitive migration, choose one credential layout deliberately:
   selected accounts. A partial candidate cannot pass the full activation
   preflight. `--only` takes the login email, the stored key, or
   `<email> (workspace <id>)` as the commands print it, as a whole name in any
-  case. A name that two records answer to is refused, and the error gives a
-  name that selects each.
+  case. A name that two records answer to is refused, and the error names
+  each record, by a name that selects it alone where one exists
+  ([KNOWN-ISSUES.md](ops/KNOWN-ISSUES.md) has the case where none does).
 - An ordinary in-place upgrade keeps the original store and uses
   `sr codex migrate-isolation` when needed. It does not provide an independent
   credential rollback guarantee.
@@ -495,11 +501,12 @@ account the pool already stores says `Signed in again as alice@example.com
 (Plus ($20)): this machine's pool has the new login.` When the stored record
 was one the daemon refused, the next line is `It was not serving the pool
 before, and now it is.` When `sr daemon bind-state` binds this machine's
-daemon to another account store, that line says the daemon serves that store
-and so does not serve this account, and when the binding cannot be read the
-add says nothing about serving. An add to a server says `✓ Added Codex account
-alice@example.com (Plus ($20)) to server box.` and that the new refresh token
-is stored on the server. A server that already held the account says
+daemon to another account store, every add on this machine, a first add too,
+says after its first line that the daemon serves that store and so does not
+serve this account, and never prints the line above. When the binding cannot
+be read, the add says nothing about serving. An add to a server says
+`✓ Added Codex account alice@example.com (Plus ($20)) to server box.` and that
+the new refresh token is stored on the server. A server that already held the account says
 `✓ Signed in again as alice@example.com (Plus ($20)): server box has the new
 login.` To know, the add reads the server's account list first, which needs
 the server's admin token. A team or hosted add says `to the shared team.` or
@@ -697,8 +704,10 @@ that holds it. `n` creates the new profile. Without a terminal the add is
 refused and creates nothing; add `--new` when the name really is a new
 account. `--new` on a name this machine already holds is refused. Names that
 differ only in their digits, such as `box2` and `box12`, are not asked about.
-A name a server holds in another letter case is asked about too, and `--new`
-on a name a server holds exactly is refused. See `ops/PATCHES.md` §136.
+A name a server holds in another letter case is asked about too. `--new` on a
+browser login, `sr claude addr`, `sr claude login` or `sr claude add --oauth`,
+with a name a server holds exactly is refused, since that login would move to
+the server. See `ops/PATCHES.md` §136.
 
 `sr claude list` reports only isolated local managed profiles and their local
 login state. `sr claude run <profile>` launches one of those profiles directly
