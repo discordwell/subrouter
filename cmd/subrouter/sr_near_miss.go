@@ -90,7 +90,6 @@ func commandNearMiss(typed string, candidates []string) (string, bool) {
 	return closest[0], true
 }
 
-// didYouMean is the clause a refusal of a mistyped command ends with.
 func didYouMean(command string) string {
 	return ". Did you mean: " + command
 }

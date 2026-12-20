@@ -37,8 +37,7 @@ func (d serverAccountDelete) fromOlderBuild() bool {
 
 // deleteServerAccount removes one provider's account from a server, `sr claude
 // remove <name> --server <server>` for Claude and `sr remove <account>` with a
-// server selected for Codex, and says what the server says it removed
-// (PATCHES §136).
+// server selected for Codex, and says what the server says it removed.
 //
 // It sends only the DELETE: the account-import token may remove but cannot
 // list, so the removal never needs a list. provider=<provider> scopes the
@@ -91,10 +90,10 @@ func (r srRunner) deleteServerAccount(ctx context.Context, server srServerConfig
 }
 
 // serverCodexRemovalMiss answers a Codex removal the server found no Codex
-// account for (PATCHES §136): what the server says it holds under the name
-// instead (the 404's held_as), with the command that removes a Claude account
-// or the plain fact that this command does not remove another provider's key
-// from a server. It never suggests a removal from this machine.
+// account for: what the server says it holds under the name instead (the
+// 404's held_as), with the command that removes a Claude account or the plain
+// fact that this command does not remove another provider's key from a
+// server. It never suggests a removal from this machine.
 func (r srRunner) serverCodexRemovalMiss(server srServerConfig, name, refusal string) error {
 	var reply struct {
 		HeldAs []string `json:"held_as"`
@@ -147,8 +146,8 @@ func (r srRunner) sendServerAccountDelete(ctx context.Context, server srServerCo
 	return answer, nil
 }
 
-// removeTarget is the one account `remove` names (PATCHES §136): a single
-// positional that is neither blank nor a flag. Anything else is a usage error
+// removeTarget is the one account `remove` names: a single positional that
+// is neither blank nor a flag. Anything else is a usage error
 // before any store or server is read, so `remove --help` or `remove ""` never
 // reaches a server as a name, and a blank name never stands for every account.
 func removeTarget(program string, args []string) (string, error) {
@@ -161,10 +160,10 @@ func removeTarget(program string, args []string) (string, error) {
 }
 
 // storedRemovalMiss is local `sr remove`'s answer when selector names no one
-// record (PATCHES §136): a name two records share says so and points at the
-// IDs; a fragment of a login email or label gets the accounts it is part of,
-// as reset answers a near miss (PATCHES §46.7), and nothing is removed. Both
-// name accounts by their labels, never their stored keys (PATCHES §87).
+// record: a name two records share says so and points at the IDs; a fragment
+// of a login email or label gets the accounts it is part of, as reset answers
+// a near miss (PATCHES §46.7), and nothing is removed. Both name accounts by
+// their labels, never their stored keys (PATCHES §87).
 func (r srRunner) storedRemovalMiss(selector string, findErr error) error {
 	if errors.Is(findErr, accounts.ErrAmbiguousStoredName) {
 		return fmt.Errorf("more than one account is named %q; name one by the ID `%s list --ids` prints; nothing was removed",
@@ -215,9 +214,9 @@ func (r srRunner) storedRemovalName(account accounts.StoredCodexAccount) string 
 	return account.LoginEmail()
 }
 
-// wholeNameClaudeProfile is the profile local `sr claude remove` names
-// (PATCHES §136): the one named exactly selector, else the one whose name
-// differs from it only in case. Two such profiles name neither.
+// wholeNameClaudeProfile is the profile local `sr claude remove` names: the
+// one named exactly selector, else the one whose name differs from it only in
+// case. Two such profiles name neither.
 func wholeNameClaudeProfile(profiles []agentclaude.Profile, selector string) (string, bool) {
 	var folded []string
 	for _, profile := range profiles {
