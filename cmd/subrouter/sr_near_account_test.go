@@ -582,3 +582,41 @@ func TestClaudeAddInAnotherCaseOfAServerAccountAsksFirst(t *testing.T) {
 		requireMovedTo(t, m, out, serverHeldName, "box2")
 	})
 }
+
+// --new on a name a configured server holds exactly is refused before any
+// login (PATCHES §136). It went ahead, and §109 then moved the new login over
+// the server's account: --new says the name is a new account, and that one is
+// not. The refusal says which server holds it and that the same command
+// without --new signs that account in again there.
+func TestClaudeAddNewOnANameAServerHoldsIsRefused(t *testing.T) {
+	want := fmt.Sprintf("--new: server box2 already has a Claude account named %q; nothing was created. "+
+		"The same command without --new signs that account in again there.", serverHeldName)
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T) *grammarMachine
+		args  []string
+	}{
+		{"claude addr", func(t *testing.T) *grammarMachine { return noDefaultMachine(t, "home", "box2") },
+			[]string{"claude", "addr", serverHeldName, "--new"}},
+		{"claude add --oauth", func(t *testing.T) *grammarMachine { return noDefaultMachine(t, "home", "box2") },
+			[]string{"claude", "add", "--new", serverHeldName, "--oauth"}},
+		{"add claude --oauth, a server selected", func(t *testing.T) *grammarMachine { return newGrammarMachine(t, true, "home", "box2") },
+			[]string{"add", "claude", serverHeldName, "--oauth", "--new"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := tc.setup(t)
+			plantDeadCopy(m.boxes["box2"], serverHeldName)
+			before := m.claudeInvocations()
+			out, err := m.runAnswering("\n", tc.args...)
+			if err == nil || err.Error() != want {
+				t.Fatalf("got %v\nwant %s\n%s", err, want, out)
+			}
+			m.requireNoLogin(before, serverHeldName, out)
+			for boxName, box := range m.boxes {
+				if box.sawMethod(http.MethodPost, serverAccountImportPath) {
+					t.Fatalf("something was sent to %s:\n%s", boxName, out)
+				}
+			}
+		})
+	}
+}
