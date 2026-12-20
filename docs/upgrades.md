@@ -165,7 +165,9 @@ one of three credential layouts:
    useful for those checks, but the complete-inventory preflight still blocks
    full activation. `ACCOUNT` is the login email, the stored key, or
    `<email> (workspace <id>)` as the commands print it, as a whole name. A name
-   two records answer to is refused, and the error gives a name for each.
+   two records answer to is refused, and the error names each record, by a
+   name that selects it alone where one exists
+   ([KNOWN-ISSUES.md](../ops/KNOWN-ISSUES.md) has the case where none does).
 3. **Ordinary in-place upgrade:** keep the original state root and use
    `sr codex migrate-isolation` when required. This avoids a second inventory,
    but it does not provide an independent credential rollback guarantee.
