@@ -180,8 +180,10 @@ func TestListHidesStableCodexKeysUnlessRequested(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := out.String()
-	if !strings.Contains(text, "owner@example.com") || !strings.Contains(text, "sr list --ids") {
-		t.Fatalf("default list = %q, want email and IDs hint", text)
+	// One email's two workspaces are told apart by workspace, as sr status
+	// names them (PATCHES §136), so no IDs hint is needed to tell them apart.
+	if !strings.Contains(text, "owner@example.com (workspace workspace-one)") || !strings.Contains(text, "owner@example.com (workspace workspace-two)") {
+		t.Fatalf("default list = %q, want email with each workspace", text)
 	}
 	if strings.Contains(text, "codex-owner-1") || strings.Contains(text, "codex-owner-2") {
 		t.Fatalf("default list leaked stable IDs: %q", text)
@@ -192,8 +194,29 @@ func TestListHidesStableCodexKeysUnlessRequested(t *testing.T) {
 		t.Fatal(err)
 	}
 	text = out.String()
-	if !strings.Contains(text, "] [codex-owner-1]") || !strings.Contains(text, "] [codex-owner-2]") {
+	if !strings.Contains(text, ") [codex-owner-1]") || !strings.Contains(text, ") [codex-owner-2]") {
 		t.Fatalf("ID list = %q, want explicit stable IDs", text)
+	}
+
+	// Two records no workspace tells apart still share a name, and the list
+	// points at --ids.
+	for _, key := range []string{"codex-owner-3", "codex-owner-4"} {
+		if err := store.SaveStored(accounts.StoredCodexAccount{
+			Email: key, AddedAt: "2026-01-01T00:00:00Z", Auth: testCodexAuth("same@example.com", ""),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out.Reset()
+	if err := runner.list(nil); err != nil {
+		t.Fatal(err)
+	}
+	text = out.String()
+	if strings.Count(text, "  same@example.com (") != 2 || !strings.Contains(text, "sr list --ids") {
+		t.Fatalf("default list = %q, want the shared email and the IDs hint", text)
+	}
+	if strings.Contains(text, "codex-owner-3") || strings.Contains(text, "codex-owner-4") {
+		t.Fatalf("default list leaked stable IDs: %q", text)
 	}
 }
 

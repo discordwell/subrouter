@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -600,5 +601,96 @@ func TestOnlyAndTheStoreReadANameAlike(t *testing.T) {
 	}
 	if index, err := codexRecordNamed(all, "alice@example.com"); err == nil || index >= 0 {
 		t.Errorf("--only alice@example.com = %d err=%v, want it refused", index, err)
+	}
+}
+
+// Where two Codex records share a label, the `sr status` table row and the
+// `sr list` line name each as its not-serving line does, with its workspace
+// (PATCHES §136): a line names its account exactly as its row does. Both rows
+// printed the bare email, and `sr list` printed it twice and sent the reader
+// to --ids. A label no other record has prints as before.
+func TestSharedLabelRowsCarryTheWorkspaceInStatusAndList(t *testing.T) {
+	m := newCodexServingMachine(t)
+	for _, key := range []string{"alice@example.com", "bob@example.com", "carol@example.com"} {
+		if _, _, err := m.store.RemoveStored(key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := accounts.WriteActiveCodexAuth(testCodexAuth("dave@example.com", "acct-dave")); err != nil {
+		t.Fatal(err)
+	}
+	first, second := "1111aaaa-0000-4000-8000-000000000001", "2222bbbb-0000-4000-8000-000000000002"
+	for _, workspace := range []string{first, second} {
+		if err := m.store.SaveStored(accounts.StoredCodexAccount{
+			Email: "alice@example.com#" + workspace, AddedAt: time.Now().UTC().Format(time.RFC3339),
+			Auth: testCodexAuth("alice@example.com", workspace),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m.save(t, "erin@example.com", "acct-erin", "")
+	aliceFirst, aliceSecond := "alice@example.com (workspace 1111aaaa)", "alice@example.com (workspace 2222bbbb)"
+
+	// A table row is a line that ends with its Status cell, not a sentence.
+	rowNamed := func(out, name string) bool {
+		for _, line := range strings.Split(out, "\n") {
+			if strings.HasPrefix(strings.TrimSpace(line), name+" ") && !strings.Contains(line, "does not serve") {
+				return true
+			}
+		}
+		return false
+	}
+	status := m.run(t, "sr", "status")
+	for _, name := range []string{aliceFirst, aliceSecond, "erin@example.com"} {
+		if !rowNamed(status, name) {
+			t.Errorf("sr status has no table row named %q:\n%s", name, status)
+		}
+	}
+	if rowNamed(status, "alice@example.com") && !rowNamed(status, aliceFirst) {
+		t.Errorf("a shared label's row is the bare email:\n%s", status)
+	}
+	if strings.Contains(status, "erin@example.com (workspace") {
+		t.Errorf("a label no other record has got a workspace:\n%s", status)
+	}
+	// sr status --json labels each account as its row does.
+	statusJSON := m.run(t, "sr", "status", "--json")
+	for _, want := range []string{`"label": "` + aliceFirst + `"`, `"label": "` + aliceSecond + `"`, `"label": "erin@example.com"`} {
+		if !strings.Contains(statusJSON, want) {
+			t.Errorf("sr status --json is missing %s:\n%s", want, statusJSON)
+		}
+	}
+
+	list := m.run(t, "sr", "list")
+	for _, want := range []string{"  " + aliceFirst + " (not serving)", "  " + aliceSecond + " (not serving)", "  erin@example.com (not serving)"} {
+		if !strings.Contains(list, want) {
+			t.Errorf("sr list is missing %q:\n%s", want, list)
+		}
+	}
+	if strings.Contains(list, "share a display name") {
+		t.Errorf("sr list sent the reader to --ids for names it now tells apart:\n%s", list)
+	}
+
+	// A row's repair still pins the bare login email, not its name.
+	failing, ok, err := m.store.FindStoredKey("alice@example.com#" + first)
+	if err != nil || !ok {
+		t.Fatalf("fixture: %v %v", ok, err)
+	}
+	var out bytes.Buffer
+	runner := srRunner{
+		program: "sr", store: m.store, in: strings.NewReader(""), out: &out, errOut: &out,
+		kimi: fakeKimiUsageStore{}, grok: &fakeGrokStore{},
+		client: &http.Client{Transport: srRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if req.Header.Get("Authorization") == "Bearer "+failing.Auth.Tokens.AccessToken {
+				return &http.Response{StatusCode: http.StatusUnauthorized, Status: "401 Unauthorized",
+					Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"error":{"code":"invalid_token"}}`))}, nil
+			}
+			return usageResponse(10), nil
+		})},
+	}
+	if err := runner.run(context.Background(), []string{"status"}); err != nil {
+		t.Fatalf("sr status: %v\n%s", err, out.String())
+	}
+	if !strings.Contains(out.String(), "re-add with: sr codex add alice@example.com)") || strings.Contains(out.String(), "codex add alice@example.com (workspace") {
+		t.Errorf("the failing row's repair does not pin the bare login email:\n%s", out.String())
 	}
 }

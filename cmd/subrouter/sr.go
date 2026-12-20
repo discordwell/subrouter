@@ -333,7 +333,8 @@ type srUsageRow struct {
 	sessionsKnown     bool
 	// email retains the saved selector; displayAccount is the human account name.
 	email string
-	// loginEmail is the account's login email when the server reports one;
+	// loginEmail is the account's login email: a local Codex record's, whose
+	// displayAccount may carry a workspace, or a server's when it reports one;
 	// email may instead hold a stable ID or profile name.
 	loginEmail string
 	// accountID is the server's routing ID for the row, when known.
@@ -1481,9 +1482,18 @@ func (r srRunner) list(args []string) error {
 		fmt.Fprintln(r.out, r.noAccountsConfigured())
 		return nil
 	}
+	// A record whose label another record shares is named with its
+	// workspace, as `sr status` names it (PATCHES §136).
+	names := codexRecordNames(all)
+	nameKey := func(account accounts.StoredCodexAccount) string {
+		if name := names[account.Email]; name != codexRecordLabel(account) {
+			return string(account.ProviderOrDefault()) + "\x00" + strings.ToLower(name)
+		}
+		return localAccountNameKey(account)
+	}
 	duplicateNames := map[string]int{}
 	for _, account := range all {
-		duplicateNames[localAccountNameKey(account)]++
+		duplicateNames[nameKey(account)]++
 	}
 	needsIDsHint := false
 	// The serving daemon's own question (PATCHES §136): `sr status` says why
@@ -1496,7 +1506,13 @@ func (r srRunner) list(args []string) error {
 			marker = " *"
 		}
 		name := localAccountDisplayName(account, showIDs)
-		if duplicateNames[localAccountNameKey(account)] > 1 && !showIDs {
+		if workspaceName := names[account.Email]; workspaceName != codexRecordLabel(account) {
+			name = workspaceName
+			if showIDs {
+				name += " [" + account.Email + "]"
+			}
+		}
+		if duplicateNames[nameKey(account)] > 1 && !showIDs {
 			needsIDsHint = true
 		}
 		plan := ""
@@ -1975,14 +1991,17 @@ func (r srRunner) fetchUsageRows(ctx context.Context) ([]srUsageRow, error) {
 	}
 
 	rows := make([]srUsageRow, len(all))
+	// A record whose label another record shares is named with its
+	// workspace, as its not-serving line names it (PATCHES §136).
+	names := codexRecordNames(all)
 	var wg sync.WaitGroup
 	for i, account := range all {
 		i, account := i, account
-		display := ""
+		display, login := "", ""
 		if !account.IsAPIKey() {
-			display = strings.TrimSpace(account.LoginEmail())
+			display, login = names[account.Email], strings.TrimSpace(account.LoginEmail())
 		}
-		rows[i] = srUsageRow{email: account.Email, displayAccount: display, active: account.Email == active, provider: account.ProviderOrDefault()}
+		rows[i] = srUsageRow{email: account.Email, displayAccount: display, loginEmail: login, active: account.Email == active, provider: account.ProviderOrDefault()}
 		if account.IsAPIKey() {
 			rowProvider := rows[i].provider
 			rows[i].authMode = accounts.AuthModeAPIKey
@@ -2073,7 +2092,9 @@ func (r srRunner) fetchUsageRows(ctx context.Context) ([]srUsageRow, error) {
 				rows[i].score = selectacct.Score{AccountID: account.Email, Headroom: 0, ShortHeadroom: 0}
 				return
 			}
-			rows[i].displayAccount = refreshed.LoginEmail()
+			if display == codexRecordLabel(account) {
+				rows[i].displayAccount = refreshed.LoginEmail()
+			}
 			acct := accountFromStored(refreshed)
 			details, err := accounts.FetchCodexUsageDetails(ctx, r.client, acct)
 			if err != nil {
