@@ -120,8 +120,9 @@ does not serve. These commands show and repair such records:
   login email, the display name or `<email> (workspace <id>)`, as a whole name
   in any case. A fragment selects nothing. A name two records answer to, one
   email's two workspaces or one record's stored key that is another's login
-  email, is refused before anything starts, and the error gives a name that
-  selects each.
+  email, is refused before anything starts, and the error names each record,
+  by a name that selects it alone where one exists
+  ([KNOWN-ISSUES.md](../ops/KNOWN-ISSUES.md) has the case where none does).
 - An explicit `sr switch` / `sr g` still copies a pool account into
   `~/.codex/auth.json`, and doing so demotes that record to
   `interactive-import`, which takes it out of serving. When `~/.codex` held
