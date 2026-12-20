@@ -163,7 +163,9 @@ one of three credential layouts:
 2. **Selected isolated validation only:** repeat `--only ACCOUNT` to enroll
    explicit accounts for offline or canary validation. A partial candidate is
    useful for those checks, but the complete-inventory preflight still blocks
-   full activation.
+   full activation. `ACCOUNT` is the login email, the stored key, or
+   `<email> (workspace <id>)` as the commands print it, as a whole name. A name
+   two records answer to is refused, and the error gives a name for each.
 3. **Ordinary in-place upgrade:** keep the original state root and use
    `sr codex migrate-isolation` when required. This avoids a second inventory,
    but it does not provide an independent credential rollback guarantee.
