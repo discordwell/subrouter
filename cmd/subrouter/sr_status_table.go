@@ -339,7 +339,7 @@ func compactDuration(seconds int64) string {
 // in a few words. The first of these that holds:
 //
 //   - a local Codex record the serving daemon refuses: its spent meter if
-//     one is spent (below), else "not serving" (PATCHES §136). The meter
+//     one is spent (below), else "not serving". The meter
 //     says when the account is back, which a switch to it needs; the line
 //     under sr status's table still says it does not serve. The pool will
 //     not use it whatever else is true, and in the daemon's rows its error
@@ -406,9 +406,6 @@ func usageTableStatusCell(row srUsageRow) usageGridCell {
 	return usageGridCell{}
 }
 
-// spentMeterStatusCell is the Status cell's spent-meter words, when a meter
-// of row is spent: "week out" (Codex: "limit reached", "spend cap
-// reached"), "5h out, back 2h25m", "Fable out".
 func spentMeterStatusCell(row srUsageRow) (usageGridCell, bool) {
 	if window, cooked := accounts.WeeklyCookedWindow(slices.DeleteFunc(slices.Clone(row.windows), isClaudeModelMeterWindow)); cooked {
 		text := "week out"
