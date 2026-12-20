@@ -272,8 +272,9 @@ func completionCandidates(typed []string, partial string) []string {
 		return completionServerNames()
 	case completeClaudeAccounts, completeCodexAccounts:
 		// The names this machine and its daemon hold are not that server's,
-		// and a Codex add pinned by --email takes no second email.
-		if given["--server"] || given["--email"] {
+		// a Codex add pinned by --email takes no second email, and --new
+		// says the name is a new one, which no name listed here is.
+		if given["--server"] || given["--email"] || given["--new"] {
 			return nil
 		}
 		return completionAccountNames(position.kind)
