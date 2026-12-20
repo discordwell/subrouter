@@ -1938,7 +1938,10 @@ func (r *AccountRef) fetchCodexUsageDetails(ctx context.Context, client *http.Cl
 		record(account, started, details, err)
 		return details, false, err
 	}
-	stored, ok, findErr := r.store.FindStored(account.ID)
+	// The exact key, as Refresh looks it up: FindStored's substring fallback
+	// read a removed a@example.com's meters with data@example.com's token
+	// (PATCHES §136).
+	stored, ok, findErr := r.store.FindStoredKey(account.ID)
 	if findErr != nil || !ok {
 		return details, false, err
 	}
