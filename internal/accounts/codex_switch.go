@@ -39,8 +39,7 @@ func (s CodexStore) SwitchActive(accountID string) error {
 //
 // demoted reports that exporting the record changed its provenance from one a
 // serving daemon accepts (an isolated login or a server attestation) to the
-// interactive import it refuses, so the caller can say what the switch cost
-// (PATCHES §136).
+// interactive import it refuses, so the caller can say what the switch cost.
 func (s CodexStore) SwitchActiveStored(accountID string) (activated StoredCodexAccount, demoted bool, err error) {
 	stored, ok, err := s.FindStored(accountID)
 	if err != nil {

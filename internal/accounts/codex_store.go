@@ -949,7 +949,7 @@ func (s CodexStore) RemoveStored(identifier string) (StoredCodexAccount, bool, e
 // RemoveStoredKey removes the record stored under exactly key, re-read under
 // its lock, and nothing else: a key that is gone by then removes nothing, where
 // RemoveStored would fall back to a record whose email contains it. It is the
-// removal for a record FindStoredByName found (PATCHES §136).
+// removal for a record FindStoredByName found.
 func (s CodexStore) RemoveStoredKey(key string) (StoredCodexAccount, bool, error) {
 	if strings.TrimSpace(key) == "" {
 		return StoredCodexAccount{}, false, nil
@@ -972,7 +972,7 @@ func (s CodexStore) RemoveStoredKey(key string) (StoredCodexAccount, bool, error
 // FindStoredKey finds the record stored under exactly key, the ID a record is
 // loaded under, and nothing else: a key that is gone finds nothing, where
 // FindStored would fall back to a record whose email contains it. It is the
-// lookup for code that holds a loaded account's ID (PATCHES §136).
+// lookup for code that holds a loaded account's ID.
 func (s CodexStore) FindStoredKey(key string) (StoredCodexAccount, bool, error) {
 	return s.findStoredExact(key)
 }
