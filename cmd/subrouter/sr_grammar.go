@@ -274,9 +274,12 @@ func srCommandWords() []string {
 
 // programCommandWords is every first word `sr` and `subrouter` offer:
 // srCommandWords, and completion, which runForProgram answers itself and
-// srRunner.run (`cx`) does not.
+// srRunner.run (`cx`) does not, as the help they print names it.
 func programCommandWords() []string {
-	words := append(srCommandWords(), "completion")
+	words := srCommandWords()
+	if helpCommandWords(visibleUsageText("sr"), "sr")["completion"] {
+		words = append(words, "completion")
+	}
 	slices.Sort(words)
 	return words
 }

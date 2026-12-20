@@ -278,6 +278,13 @@ const srCodexAccountsHelp = `Codex accounts:
                         The same commands without the word codex
 `
 
+// srCompletionHelp is usageText's line for `completion`, which
+// programCommandWords offers because the help names it. srHelp, which `cx
+// --help` prints, leaves it out: cx does not dispatch completion.
+const srCompletionHelp = `  sr completion zsh|bash
+                        Print a tab-completion script for zsh or bash
+`
+
 // srRunner deliberately has no useServingAPI switch. Upstream (977e933, #293)
 // routes add/list/status/remove over HTTP to a separate serving store and
 // starts the local daemon to do it; this fork's daemon and CLI share one
