@@ -265,6 +265,15 @@ func srCommandWords() []string {
 	return words
 }
 
+// programCommandWords is every first word `sr` and `subrouter` offer:
+// srCommandWords, and completion, which runForProgram answers itself and
+// srRunner.run (`cx`) does not.
+func programCommandWords() []string {
+	words := append(srCommandWords(), "completion")
+	slices.Sort(words)
+	return words
+}
+
 // claudeVerbWords is every `sr claude` verb offered the same way.
 func claudeVerbWords() []string {
 	var words []string

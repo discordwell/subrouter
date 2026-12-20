@@ -4,9 +4,9 @@ package main
 // "did you mean", wanting "just a little convenient not a huge thing": no new
 // dependency, no state file, no setting.
 //
-// A shell's completion script is a thin shim, as cobra's are: it asks the
-// hidden `sr __complete <words so far…>` what to offer and offers what that
-// prints. __complete answers from the tables the dispatch
+// `sr completion zsh|bash` prints a script that is a thin shim, as cobra's
+// are: it asks the hidden `sr __complete <words so far…>` what to offer and
+// offers what that prints. __complete answers from the tables the dispatch
 // reads, behind the filters "did you mean" uses (sr_grammar.go): no word a
 // help this machine shows does not name, so no alias or internal verb, and on
 // a machine with no remote.key no server, remote command or --server (PATCHES
@@ -15,9 +15,12 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -29,6 +32,79 @@ import (
 // completeCommand is the hidden command a completion script calls. No help
 // names it, and no completion offers it.
 const completeCommand = "__complete"
+
+// completionShells are the shells `completion` writes a script for.
+var completionShells = []string{"bash", "zsh"}
+
+func completionUsage(program string) string {
+	return "usage: " + program + " completion zsh|bash"
+}
+
+// completionProgramPattern is a program name a script can register for and
+// call without quoting.
+var completionProgramPattern = regexp.MustCompile(`^[A-Za-z0-9._+-]+$`)
+
+// completionCommand is `<program> completion <shell>`: the script for the
+// program typed on out, and nothing else.
+func completionCommand(program string, args []string, out io.Writer) error {
+	if len(args) == 1 && (args[0] == "-h" || args[0] == "--help" || args[0] == "help") {
+		_, err := fmt.Fprintln(out, completionUsage(program))
+		return err
+	}
+	if len(args) != 1 || !slices.Contains(completionShells, args[0]) {
+		return errors.New(completionUsage(program))
+	}
+	if !completionProgramPattern.MatchString(program) {
+		return fmt.Errorf("a completion script registers for the program's name, and %q is not one a shell can call unquoted", program)
+	}
+	script := zshCompletionScript
+	if args[0] == "bash" {
+		script = bashCompletionScript
+	}
+	function := "_" + strings.NewReplacer(".", "_", "+", "_", "-", "_").Replace(program)
+	_, err := io.WriteString(out, strings.NewReplacer("PROGRAM", program, "FUNCTION", function).Replace(script))
+	return err
+}
+
+// zshCompletionScript is cobra's layout: the #compdef line and the trailing
+// funcstack test make one file work both autoloaded from $fpath and sourced.
+const zshCompletionScript = `#compdef PROGRAM
+compdef FUNCTION PROGRAM
+
+# zsh completion for PROGRAM, written by "PROGRAM completion zsh". It asks
+# "PROGRAM __complete" what to offer, so it stays in step with PROGRAM itself.
+# Save it as FUNCTION in a directory on $fpath, or source it after compinit.
+
+FUNCTION() {
+  local line
+  local -a candidates
+  for line in "${(@f)$(PROGRAM __complete "${(@Q)words[2,CURRENT]}" 2>/dev/null)}"; do
+    [[ -n $line ]] && candidates+=("${line%%$'\t'*}")
+  done
+  (( ${#candidates} )) && compadd -- "${candidates[@]}"
+}
+
+if [ "$funcstack[1]" = "FUNCTION" ]; then
+  FUNCTION "$@"
+fi
+`
+
+const bashCompletionScript = `# bash completion for PROGRAM, written by "PROGRAM completion bash". It asks
+# "PROGRAM __complete" what to offer, so it stays in step with PROGRAM itself.
+# Save it as PROGRAM under bash-completion's completions directory
+# (~/.local/share/bash-completion/completions), or source it from ~/.bashrc.
+
+FUNCTION() {
+    local line
+    COMPREPLY=()
+    while IFS= read -r line; do
+        line=${line%%$'\t'*}
+        [[ -n $line ]] && COMPREPLY+=("$line")
+    done < <(PROGRAM __complete "${COMP_WORDS[@]:1:COMP_CWORD}" 2>/dev/null)
+}
+
+complete -F FUNCTION PROGRAM
+`
 
 // runComplete is `<program> __complete <words…>`: args are the words typed
 // after the program, the last the one being completed (empty at a new word).
@@ -61,6 +137,7 @@ const (
 	completeCommands
 	completeClaudeVerbs
 	completeCodexVerbs
+	completeShells
 	completeAddWords
 	completeAddrWords
 	completeClaudeAccounts
@@ -141,11 +218,13 @@ func completionCandidates(typed []string, partial string) []string {
 	}
 	switch position.kind {
 	case completeCommands:
-		return srCommandWords()
+		return programCommandWords()
 	case completeClaudeVerbs:
 		return claudeVerbWords()
 	case completeCodexVerbs:
 		return codexAccountVerbNames()
+	case completeShells:
+		return completionShells
 	case completeAddWords:
 		return shownWordsAfter("sr add")
 	case completeAddrWords:
@@ -190,6 +269,10 @@ func completionPositionAfter(words []string) completionPosition {
 	}
 	verb, rest := strings.ToLower(words[0]), words[1:]
 	switch verb {
+	case "completion":
+		if len(rest) == 0 {
+			return completionPosition{kind: completeShells}
+		}
 	case "addr":
 		if len(rest) == 0 {
 			return completionPosition{kind: completeAddrWords}

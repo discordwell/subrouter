@@ -1,9 +1,9 @@
 package main
 
-// Tab completion (PATCHES §136): the hidden `sr __complete <words…>` answers
-// a shell's completion script from the dispatch's own tables, behind the
-// filters "did you mean" uses. It must be boring: no prompt, no file, no
-// daemon start, no Keychain, nothing on stderr, exit 0.
+// Tab completion (PATCHES §136): `sr completion zsh|bash` prints a shim, and
+// the hidden `sr __complete <words…>` answers it from the dispatch's own
+// tables, behind the filters "did you mean" uses. It must be boring: no
+// prompt, no file, no daemon start, no Keychain, nothing on stderr, exit 0.
 
 import (
 	"bytes"
@@ -35,6 +35,119 @@ func (m *grammarMachine) complete(words ...string) []string {
 		m.t.Fatalf("sr __complete %q: %v\n%s", words, err, out)
 	}
 	return strings.Fields(out)
+}
+
+// The script is for the program typed: it registers for that name and asks
+// that name's __complete, and it is the whole output.
+func TestCompletionPrintsAScriptForTheProgramTyped(t *testing.T) {
+	for _, tc := range []struct {
+		program, shell string
+		want           []string
+	}{
+		{"sr", "zsh", []string{"#compdef sr\ncompdef _sr sr\n", `sr __complete "${(@Q)words[2,CURRENT]}"`, "\n  _sr \"$@\"\n"}},
+		{"sr", "bash", []string{"\n_sr() {\n", `< <(sr __complete "${COMP_WORDS[@]:1:COMP_CWORD}"`, "\ncomplete -F _sr sr\n"}},
+		{"subrouter", "zsh", []string{"#compdef subrouter\ncompdef _subrouter subrouter\n", `subrouter __complete "${(@Q)words[2,CURRENT]}"`}},
+		{"subrouter", "bash", []string{`< <(subrouter __complete "${COMP_WORDS[@]:1:COMP_CWORD}"`, "\ncomplete -F _subrouter subrouter\n"}},
+	} {
+		t.Run(tc.program+" "+tc.shell, func(t *testing.T) {
+			m := newGrammarMachine(t, false)
+			out, err := m.run(tc.program, "completion", tc.shell)
+			if err != nil {
+				t.Fatalf("%v\n%s", err, out)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(out, want) {
+					t.Errorf("the script lacks %q:\n%s", want, out)
+				}
+			}
+			if tc.program == "subrouter" && (strings.Contains(out, "sr __complete") || strings.Contains(out, "_sr")) {
+				t.Errorf("subrouter's script names sr:\n%s", out)
+			}
+			if first := strings.SplitN(out, "\n", 2)[0]; !strings.HasPrefix(first, "#") {
+				t.Errorf("the output does not start with the script: %q", first)
+			}
+			m.requireDaemonUntouched()
+		})
+	}
+}
+
+// `sr completion` with no shell, another word or more words is a usage error
+// that names the two shells, and prints nothing else.
+func TestCompletionWithoutOneOfItsShellsIsAUsageError(t *testing.T) {
+	m := newGrammarMachine(t, false)
+	for _, tc := range []struct {
+		program string
+		args    []string
+	}{
+		{"sr", nil},
+		{"sr", []string{"fish"}},
+		{"sr", []string{"zsh", "bash"}},
+		{"sr", []string{"Zsh"}},
+		{"subrouter", nil},
+		{"subrouter", []string{"powershell"}},
+	} {
+		out, err := m.run(tc.program, append([]string{"completion"}, tc.args...)...)
+		if want := "usage: " + tc.program + " completion zsh|bash"; err == nil || err.Error() != want || out != "" {
+			t.Errorf("%s completion %q: %v, printed %q; want the error %q and nothing printed", tc.program, tc.args, err, out, want)
+		}
+	}
+	out, err := m.run("sr", "completion", "--help")
+	if err != nil || out != "usage: sr completion zsh|bash\n" {
+		t.Errorf("sr completion --help: %v\n%q", err, out)
+	}
+}
+
+// A mistyped `completion` is answered as every other mistyped command is,
+// under the programs that have it; `cx` does not dispatch it, so it is not
+// offered there.
+func TestMistypedCompletionNamesIt(t *testing.T) {
+	m := newGrammarMachine(t, false)
+	for _, program := range []string{"sr", "subrouter"} {
+		_, err := m.run(program, "completoin", "zsh")
+		if want := `unknown command "completoin". Did you mean: ` + program + ` completion`; err == nil || err.Error() != want {
+			t.Errorf("%s completoin zsh: %v\nwant %s", program, err, want)
+		}
+	}
+	if _, err := m.runCX("completoin"); err == nil || strings.Contains(err.Error(), "Did you mean") {
+		t.Errorf("cx completoin: %v", err)
+	}
+}
+
+// `sr codex completion` is the real Codex CLI's own command, as before.
+func TestCodexCompletionStaysTheRealCodexCLIs(t *testing.T) {
+	m := newGrammarMachine(t, false)
+	if out, err := m.run("sr", "codex", "completion", "zsh"); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	runs := m.codexInvocations()
+	if len(runs) != 1 || !strings.Contains(runs[0], "completion zsh") {
+		t.Fatalf("the real Codex CLI did not get `completion zsh`: %v", runs)
+	}
+}
+
+// Each shell that is here accepts its script. Nothing runs it: the Go tests
+// never drive a shell's completion machinery.
+func TestCompletionScriptsParse(t *testing.T) {
+	m := newGrammarMachine(t, false)
+	for _, shell := range []string{"bash", "zsh"} {
+		t.Run(shell, func(t *testing.T) {
+			path, err := exec.LookPath(shell)
+			if err != nil {
+				t.Skipf("no %s here", shell)
+			}
+			script, runErr := m.run("sr", "completion", shell)
+			if runErr != nil {
+				t.Fatal(runErr)
+			}
+			file := filepath.Join(t.TempDir(), "_sr")
+			if err := os.WriteFile(file, []byte(script), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if out, err := exec.Command(path, "-n", file).CombinedOutput(); err != nil {
+				t.Fatalf("%s -n refuses the script: %v\n%s\n%s", shell, err, out, script)
+			}
+		})
+	}
 }
 
 // completionMachine is a machine holding Claude profiles work and personal,
@@ -77,6 +190,9 @@ func TestCompleteOffersWhatEachPositionTakes(t *testing.T) {
 		want  []string
 	}{
 		{[]string{"stat"}, []string{"status"}},
+		{[]string{"comp"}, []string{"completion"}},
+		{[]string{"completion", ""}, []string{"bash", "zsh"}},
+		{[]string{"completion", "z"}, []string{"zsh"}},
 		{[]string{"claude", "mo"}, []string{"move"}},
 		{[]string{"claude", "re"}, []string{"remove", "rename", "reset"}},
 		{[]string{"codex", "re"}, []string{"remove", "reset"}},
@@ -137,7 +253,7 @@ func TestCompleteOffersWhatEachPositionTakes(t *testing.T) {
 	}
 
 	first := keyed.complete("")
-	for _, want := range []string{"add", "claude", "codex", "remove", "server", "status", "switch"} {
+	for _, want := range []string{"add", "claude", "codex", "completion", "remove", "server", "status", "switch"} {
 		if !slices.Contains(first, want) {
 			t.Errorf("the first word does not offer %q: %q", want, first)
 		}
@@ -154,7 +270,7 @@ func TestCompleteOffersWhatEachPositionTakes(t *testing.T) {
 		offered, hidden []string
 	}{
 		{first, []string{"__complete", "ls", "rm", "use", "breadcrumbs", "why"}},
-		{codexVerbs, []string{"ls", "rm", "use", "login", "logout", "exec"}},
+		{codexVerbs, []string{"ls", "rm", "use", "login", "logout", "exec", "completion"}},
 		{keyed.complete("claude", ""), []string{"ls", "rm", "use", "upload"}},
 	} {
 		for _, hidden := range tc.hidden {
@@ -184,6 +300,7 @@ func TestCompleteOffersNothingRemoteWithoutTheKey(t *testing.T) {
 		{[]string{"tenant", "list", "--server", ""}, nil},
 		{[]string{"claude", "remove", ""}, claudeNamesHere},
 		{[]string{"remove", ""}, codexNamesHere},
+		{[]string{"completion", ""}, []string{"bash", "zsh"}},
 	} {
 		if got := m.complete(tc.words...); !slices.Equal(got, tc.want) {
 			t.Errorf("keyless sr __complete %q = %q, want %q", tc.words, got, tc.want)
@@ -414,5 +531,16 @@ func TestCompleteDoesNotWaitOnASlowDaemon(t *testing.T) {
 	}
 	if elapsed > 3*time.Second {
 		t.Fatalf("the completion waited %s on a daemon that does not answer", elapsed)
+	}
+}
+
+// `sr completion zsh` writes nothing but the script even in a shell whose
+// login session has ended (runMainChild's), where most verbs are refused: it
+// reads nothing and changes nothing.
+func TestCompletionWorksInAnEndedLoginSession(t *testing.T) {
+	newGrammarMachine(t, false)
+	stdout, stderr, code := mainChild(t, "sr", "completion", "zsh")
+	if code != 0 || !strings.HasPrefix(stdout, "#compdef sr\n") || stderr != "" {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 }
