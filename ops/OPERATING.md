@@ -242,14 +242,22 @@ srq tokens --window 7d --json  # 7 days, as JSON
 The token kinds:
 
 - Cache reads are the prompt read back from the cache, the cheapest kind.
-- Cache writes are the prompt written to the cache: 1-hour writes cost twice the input price and 5-minute writes 1.25 times. Routed main-thread Claude Code writes 1-hour entries (§21), and subagents write 5-minute ones. Unsplit writes came with no breakdown and are priced at the 1-hour rate.
+- Cache writes are the prompt written to the cache: at the API's prices 1-hour writes cost twice the input price and 5-minute writes 1.25 times. Routed main-thread Claude Code writes 1-hour entries (§21). Subagents write 5-minute ones unless you set `subagentPromptCacheTtl` to `1h`, which a subscription should (below, §137). Unsplit writes came with no breakdown and are priced at the 1-hour rate.
 - Uncached input is input that neither read nor wrote the cache. Output is the reply, reasoning included.
 
 A rebuild is a turn that wrote more of the cache than it read: most of the prompt written again. Each is counted under its cause. `switch` (another account within the hour) and `substitution` (subrouter served Opus for the Fable asked for, or went back) are subrouter's doing. `first` (a new session, a subagent's first turn, or the first since the daemon started), `model` (the client asked for another model), `expired` (over an hour idle, or 5 minutes with only 5-minute writes) and `other` (the client changed its prompt's prefix, as a compaction does) are the client's. `untracked` is a turn with no session to judge.
 
+When `expired` is a large share of the rebuilds, and the writes beside it are 5-minute ones, the pool's subagents are on Claude Code's default. A subagent that waits more than 5 minutes on a build, a test run or a `sleep` then writes its whole context again. Set the 1-hour cache for subagents, in the `settings.json` each Claude Code reads (`~/.claude/settings.json`, on every machine that sends turns to the pool):
+
+```json
+{ "subagentPromptCacheTtl": "1h" }
+```
+
+It covers Agent-tool subagents, workflow agents and background helpers, and a running session takes it without a restart. `CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL=1h` in the environment does the same for sessions started after it. Subrouter does not write either: its writers set the main thread's TTL only (§21). On a subscription's included usage a 1-hour write moved the meters the same as a 5-minute write in three measurements (§137), so the list-price difference is not a cost there. An account in paid extra usage is billed at list prices.
+
 What the figures cannot say:
 
-- The prices are the API's, not what the subscription costs. Fast mode counts at twice its model's price, under `<model>:fast`. Codex models are not priced, and each is named as unpriced. Haiku 5.5's higher price above 100K prompt tokens is not applied.
+- The prices are the API's, not what the subscription costs. The `1-hour premium` line is the list-price difference between a 1-hour and a 5-minute write. The subscription's meters did not charge it (§137). Fast mode counts at twice its model's price, under `<model>:fast`. Codex models are not priced, and each is named as unpriced. Haiku 5.5's higher price above 100K prompt tokens is not applied.
 - Each daemon counts the turns its own accounts serve, and remembers only the threads it served. A warm session that subrouter moves to the other daemon reads `first` there, which counts subrouter's move as the client's. A turn the laptop rewrote to Opus before sending it to a box reads `substitution` on the box, because the forward carries the model the client asked for. The first rebuild of each thread after a restart reads `first`.
 - A meter's rise needs its usage history: `covered` under 1 means part of the window had no readings. The rise sums every increase, and a claimed reset or a roll takes nothing off it, so over a window with claims it can pass 100 points. Only the few minutes across each claim or roll go uncounted.
 - The block is computed at most once a minute, so `to` can be a minute old.
