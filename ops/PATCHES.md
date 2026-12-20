@@ -173,7 +173,7 @@ Owner rule, 2026-09-24, for both providers: a warm session (in flight, last turn
 - Websocket turns now set a peer hold after a successful upgrade.
 - Forwards `claim` the hold before sending, so concurrent turns cannot split between pools.
 - One blip no longer counts twice and clears every hold, and the breaker cooldown starts when the failure is seen.
-- Routed Claude Code asked for the 5m cache, because Claude Code treats `ANTHROPIC_AUTH_TOKEN` as an API-key client (0 one-hour tokens through Subrouter); a probe with `CLAUDE_CODE_PROMPT_CACHE_TTL=1h` wrote `ephemeral_1h=74,253`. Writers and launchers now set `1h` unless the user already chose. A choice is `CLAUDE_CODE_PROMPT_CACHE_TTL` or `FORCE_PROMPT_CACHING_5M` in the settings file's env (any value) or a top-level `promptCacheTtl`, or, only with `CLAUDECODE` unset, an exported `FORCE_PROMPT_CACHING_5M` or an exported TTL other than `1h`. Subagents keep 5m on purpose.
+- Routed Claude Code asked for the 5m cache, because Claude Code treats `ANTHROPIC_AUTH_TOKEN` as an API-key client (0 one-hour tokens through Subrouter); a probe with `CLAUDE_CODE_PROMPT_CACHE_TTL=1h` wrote `ephemeral_1h=74,253`. Writers and launchers now set `1h` unless the user already chose. A choice is `CLAUDE_CODE_PROMPT_CACHE_TTL` or `FORCE_PROMPT_CACHING_5M` in the settings file's env (any value) or a top-level `promptCacheTtl`, or, only with `CLAUDECODE` unset, an exported `FORCE_PROMPT_CACHING_5M` or an exported TTL other than `1h`. The writers never touch the subagent TTL, and until §137 this line said subagents keep 5m on purpose. §137 measures why they should ask for 1h on a subscription, and names the setting.
 
 Both daemons must be redeployed for the side-request fix to hold on the peer.
 
@@ -1882,7 +1882,8 @@ while another turn of its chat is being placed is not held, and is served as bef
 turns of a waiting chat restarted at the same moment may each be placed.
 
 **Open owner options.** An uncapped overflow move before the hold deadline (declined under
-D2); a refugee activity window shorter than the warm window; `subagentPromptCacheTtl=1h`;
+D2); a refugee activity window shorter than the warm window; `subagentPromptCacheTtl=1h` (taken
+on 2026-12-20, §137);
 whether brand-new sessions (a workflow relaunching a dead agent under a new session id)
 should prefer another box over the laptop during an outage: they keep the new-session
 ranking, where a box account must be twice as good on weekly pace
@@ -5727,7 +5728,7 @@ For the client's model across a hop, `internal/proxy`, `session` and `internal/s
 - Code: `internal/proxy/token_usage.go` (the split, `:fast`, the counts and rows; the model asked for is `clientModel`), `internal/proxy/token_usage_threads.go` (`tokenUsageRebuildCauses`, `noteThreadLocked`), `internal/proxy/token_usage_lru.go` (the bounded memory both the session and the thread memory use), `internal/proxy/token_prices.go` (`tokenPrices`, `tokenPriceFor`), `internal/proxy/tokenomics.go` (`withTokenomics`, `accountTokenomics`), `internal/proxy/usage_burn.go` (`meterSpanOver`, `accountSeries`), `internal/proxy/proxy.go` (the handler reads the client's model first and passes `agentID`; usage-status attaches the block), `internal/proxy/client_model.go` (`withClientModel`, `clientModel`, `clientModelHeader`), `internal/proxy/remote_pool.go` (`forwardToPeer` sets the header), `session/extract.go` (`StripSubrouterHeaders` drops it), `ops/bin/srq` (`_tokens_figures` prices subrouter's rebuilds per model), `cmd/subrouter/sr_server.go` (`remoteServerUsageStatus` decodes it)
 - Tests: `internal/proxy/token_usage_rebuild_test.go`, `internal/proxy/tokenomics_test.go`, `internal/proxy/client_model_test.go`, `ops/bin/srq selftest`; `internal/proxy/token_usage_test.go`, `internal/proxy/token_usage_metadata_test.go`, `internal/proxy/crosspool_e2e_test.go` and `session/extract_test.go` (changed, as above)
 - Docs: `ops/OPERATING.md` (Read an account's tokenomics; `srq tokens`; the usage-status route; `token-usage.jsonl`), `ops/skills/subrouter/SKILL.md` (Read an account's tokenomics), `ops/KNOWN-ISSUES.md` (Residual gaps §119 leaves open)
-- Related: reads §21 (routed main-thread Claude Code writes 1-hour entries, subagents 5-minute ones), §92.2 (burn and the rise share `meterSpanOver`), §11, §71 and §116 (the rewrites `substitution` names), §115 (a subagent placed on its own is a thread of its own), §101 (no `X-Subrouter-*` header reaches a provider), §31 (P7: a turn that arrived from a peer is never forwarded again).
+- Related: reads §21 (routed main-thread Claude Code writes 1-hour entries, subagents 5-minute ones unless the client sets `subagentPromptCacheTtl`, §137), §92.2 (burn and the rise share `meterSpanOver`), §11, §71 and §116 (the rewrites `substitution` names), §115 (a subagent placed on its own is a thread of its own), §101 (no `X-Subrouter-*` header reaches a provider), §31 (P7: a turn that arrived from a peer is never forwarded again).
 
 ## 120. `/_subrouter/traffic` answers an admin, a loopback caller that names this machine, and the supervisor, and nobody else
 
@@ -6732,3 +6733,39 @@ Five tests in `cmd/subrouter` are red under `sr-local-ci` on the Mac at every co
 - Tests: as above
 - Docs: `README.md` (Codex accounts, tab completion), `docs/codex.md`, `docs/upgrades.md`, `docs/local-egress.md`, `docs/production.md`, `ops/OPERATING.md`, `ops/GETTING-STARTED.md`, `ops/KNOWN-ISSUES.md`, `ops/README.md`, `ops/skills/subrouter/SKILL.md`
 - Related: §22 (the grammar), §23 (the isolated-Codex model), §17 (the remote gate), §19 (`sr login` takes no account), §46.7 and §46.11 (reset's names and `--dry-run`), §47 (an ended login session), §51.5 (the server login's route), §87 (labels, not IDs), §109 (a login moves to the server that holds its name), §113 (one Status cell), §113.2 (the one recorded Pro claim). Amends §22's `--email` as the only Codex pin.
+
+## 137. Subagents on a subscription should ask for the 1-hour cache: the plan's meters charge a 1-hour write like a 5-minute one
+
+Owner, 2026-12-20: "like does it *actually* save money to do 1h? ... IDK if they bill at the same rate for 5m cache as 1h cache. They don't for API". After the measurement: "I do think that we should add the setting" and "I would like you to change the subrouter documentation".
+
+What was wrong. §21 ended "Subagents keep 5m on purpose", and the comment in `sr_claude_upload.go` gave the reason: a 1-hour write costs twice the input price. That is the API's list price. `ops/OPERATING.md` repeated it without saying whose price it was. No one had checked it against what a subscription's meters charge, and the owner's machines ran with subagents on the 5-minute default.
+
+§137.1 What the meters charge. Three measurements on Max 20x accounts, each with fresh cache writes whose TTL was read back from the usage each request returned:
+
+| Date | Model | Writes | Result |
+|---|---|---|---|
+| 2026-11-19 | Sonnet | 752 writes of 100K tokens, arms 5m, 1h, 5m | 27.55M tokens moved the 7-day meter 5 points at either TTL. Ratio 1h to 5m 0.95, range about 0.9 to 1.05 |
+| 2026-11-24 | Opus | 113 runs an arm, one write of about 160K tokens each | 5.26 ± 0.16 points at 5m, 5.15 ± 0.13 at 1h. Ratio 0.98, 95% interval 0.79 to 1.17. A quiet 75 minutes after the 1-hour writes moved nothing |
+| 2026-12-20 | Fable | 30 prompts of about 295K unique tokens, blocks 5m, 1h, 5m, 1h | 4.25M tokens at 5m moved the Fable meter 11 points and the week 6. 4.20M at 1h moved them 9 and 5 |
+
+At list prices a 1-hour write costs 1.6 times a 5-minute one, which would have moved the Fable meter about 17 points for the 1-hour blocks, and the 7-day meter about 8 points in the Sonnet test. The list ratio is ruled out for all three models. "Exactly equal" is good to about 10% for Sonnet and 20% for Opus; the Fable test reads whole points on one account and only rules out the list ratio.
+
+§137.2 What the 5-minute default cost. Over the 7 days to 2026-12-20 one pool of 23 accounts served turns worth $50.2k at list prices. Turns that rebuilt an expired cache were $12.0k of that, 24%, and their share of a day's spend rose from 2 to 3% on 2026-12-01 and 02 to 19 to 26% on 2026-12-17 to 20 as more work moved to subagents and workflow agents. On the laptop, 0 of 308,156 subagent requests in 31 days asked for the 1-hour cache, while its main threads asked for it on nearly every request (§21). In those 7 days the laptop's subagents and workflow agents had 1,783 expiries after an idle gap of 5 minutes to an hour, and rewrote about 400K tokens at each. A sample of 388 of them: 382 followed a Bash tool call, and 224 of those calls held a `sleep`. 1,063 of the 1,783 gaps were 540 to 612 seconds long: a wait sized to Claude Code's 10-minute Bash limit. With the 1-hour cache each of those turns is a cache read.
+
+§137.3 What to set. `"subagentPromptCacheTtl": "1h"` at the top level of the `settings.json` Claude Code reads, on every machine that sends turns to the pool. It covers Agent-tool subagents, workflow agents and background helpers. `CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL=1h` in the environment does the same. Claude Code resolves a subagent's TTL as `FORCE_PROMPT_CACHING_5M`, then that variable, then the setting, then the agent's own frontmatter. A running session takes the setting without a restart: in the 9 hours after the key was added on the laptop, 9,789 of 9,791 subagent requests from sessions that had started before it asked for `1h`.
+
+§137.4 What subrouter does. Nothing in the code changed. The writers and launchers still set the main thread's TTL only and never touch the subagent key, and `TestClaudeCacheTTLWriterAsksForOneHourOnAFreshFile` still checks that. The two comments that gave the list price as the reason now say the key is the user's and point here. `srq tokens` still prints the `1-hour premium`, the list-price difference, and `ops/OPERATING.md` now says the meters did not charge it.
+
+When 5 minutes is right. Paid extra usage is billed at list prices, where the 1-hour write does cost 1.6 times as much. Claude Code's own help says it ignores `1h` while a subscription is in overage; that was not measured here.
+
+What this does not settle:
+- Each measurement used one account, one model and one day, and the meters report whole points.
+- A charge made when a 1-hour entry expires is ruled out for Opus only (the 75-minute tail).
+- Cache reads were not measured here. The Opus campaign put a read at about 0.54 of its list price on the meter, 95% interval 0.19 to 0.89.
+- A wait longer than an hour still rewrites the context.
+- Not done: writing the subagent key from `sr setup`, `sr claude` and the other writers, with the same "unless the user already chose" rule as §21. Until then a new install has subagents on 5 minutes, and only the docs say otherwise.
+
+- Knobs: none of subrouter's. Claude Code's `subagentPromptCacheTtl` and `CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL`.
+- Code: comments only, in `cmd/subrouter/sr_claude_upload.go` and `cmd/subrouter/claude_cache_ttl_test.go`
+- Docs: `README.md` (prompt caching), `ops/OPERATING.md` (the token kinds), `ops/skills/subrouter/SKILL.md`, §21, §119
+- Related: §21 (the main thread's 1 hour), §119 (`srq tokens`, where `expired` and the write kinds are read)

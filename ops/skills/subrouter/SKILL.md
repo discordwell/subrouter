@@ -183,6 +183,7 @@ To see every reset an account holds, read the `resets` list on its `usage-status
 - Each daemon remembers only the threads it served, so a warm session that moves between daemons reads `first` on the one it lands on, which undercounts subrouter's share. A turn the laptop rewrote to Opus before forwarding it reads `substitution` on the box, because the forward carries the client's model in `X-Subrouter-Client-Model`.
 - A meter's `covered` under 1 means part of the window had no readings. Its rise sums every increase, and a claimed reset or a roll takes nothing off it, so with claims it can pass 100 points.
 - Each daemon computes the block at most once a minute. Nothing ranks or routes on it.
+- A large `expired` count beside 5-minute writes means subagents on Claude Code's default TTL. A subscription's meters charge a 1-hour write like a 5-minute one, so the fix is `"subagentPromptCacheTtl": "1h"` in the client's `settings.json`, which a running session takes without a restart (§137). Subrouter does not write that key.
 
 ## A pool session that Claude Code switched from Fable to Opus (§134)
 

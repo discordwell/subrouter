@@ -433,7 +433,10 @@ func urlPort(raw string) string {
 // CLAUDE_CODE_PROMPT_CACHE_TTL, then the promptCacheTtl setting. Env beats the
 // setting, so writing the env key over a user's promptCacheTtl would override
 // them: all three count as a decision. CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL is
-// never touched; subagents stay on 5m by design (a 1h write costs 2x base).
+// never touched: the subagent TTL stays the user's. Until 2026-12-20 this comment
+// gave the list price as the reason (a 1h write costs 2x base). A subscription's
+// meters do not charge that difference, so the docs now tell a subscriber to set
+// subagentPromptCacheTtl to 1h themselves (PATCHES §137).
 const (
 	claudePromptCacheTTLEnv       = "CLAUDE_CODE_PROMPT_CACHE_TTL"
 	claudeForcePromptCaching5mEnv = "FORCE_PROMPT_CACHING_5M"

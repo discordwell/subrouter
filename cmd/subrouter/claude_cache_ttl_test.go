@@ -69,7 +69,7 @@ func TestClaudeCacheTTLWriterAsksForOneHourOnAFreshFile(t *testing.T) {
 	if got, ok := env[claudePromptCacheTTLEnv]; !ok || got != "1h" {
 		t.Fatalf("%s = %v (present %v), want \"1h\":\n%s", claudePromptCacheTTLEnv, got, ok, body)
 	}
-	// Subagents stay on 5m by design: a 1h write costs 2x base, 5m 1.25x.
+	// The subagent TTL is the user's to set (PATCHES §137 says to set it to 1h on a subscription).
 	if _, ok := env["CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL"]; ok {
 		t.Fatalf("the writer set the subagent TTL, which must stay the user's:\n%s", body)
 	}
