@@ -41,6 +41,53 @@ make build
 
 This fork has no `sr update` or `sr rollback`, no `sr doctor` version check, and no `subrouter-deploy.sh` (`ops/PATCHES.md` §23). To update a release install, run the install command again. `ops/deploy/macos/deploy-laptop.sh` deploys a build to the laptop, and `ops/deploy/lightsail/deploy-box.sh` to the box. A `make build` binary reports its mainline as `local-build`. See [docs/upgrades.md](docs/upgrades.md).
 
+### Tab completion
+
+`sr completion zsh` and `sr completion bash` print a tab-completion script for
+`sr` on standard output. The script asks the binary what to offer
+(`sr __complete`), so it stays in step with the build you run. It completes
+the commands, each provider's verbs, Claude profile names, Codex accounts by
+their login email, and the add options. Server names and `--server` appear
+only on a machine with `remote.key`, and the account names a server holds only
+when this machine's daemon runs a build that publishes them.
+
+For zsh, the macOS shell, save the script in a folder of your own:
+
+```bash
+mkdir -p ~/.zfunc
+sr completion zsh > ~/.zfunc/_sr
+```
+
+Then put the folder on `fpath` before `compinit` runs. Add these lines to
+`~/.zshrc`, or only the first one, above the existing `compinit` line, if the
+file already has one, and open a new terminal:
+
+```bash
+fpath=(~/.zfunc $fpath)
+autoload -Uz compinit && compinit
+```
+
+Do not write the script to `${fpath[1]}`: on a stock Mac that is
+`/usr/local/share/zsh/site-functions`, which does not exist.
+
+For bash, save the script and source it from the file your login shell reads,
+`~/.bash_profile` on a Mac, where Terminal starts bash as a login shell:
+
+```bash
+sr completion bash > ~/.sr-completion.bash
+```
+
+```bash
+source ~/.sr-completion.bash
+```
+
+macOS's `/bin/bash` is version 3.2, where `source <(sr completion bash)`
+registers nothing. `eval "$(sr completion bash)"` works there too. On bash 4.1
+or later with bash-completion 2, you can save the script as
+`~/.local/share/bash-completion/completions/sr` instead. For `subrouter`, run
+`subrouter completion zsh|bash` and save the script as `_subrouter` or
+`subrouter`.
+
 ### Local macOS daemon
 
 On macOS, install Subrouter as a loopback-only LaunchAgent:
@@ -111,7 +158,7 @@ When `SUBROUTER_ADMIN_TOKEN` or `--admin-token` is set, non-loopback requests to
 
 A server with neither credential configured rejects every account import, including `sr add`. That state is reported as `"account_import": "disabled"` by `/_subrouter/health` and logged as a warning at startup, and `sr doctor` runs the same preflight `sr add` runs against the selected server.
 
-Serving processes accept and refresh only Codex OAuth credentials created by an isolated Subrouter login. This keeps proxy refresh-token chains independent from interactive `~/.codex/auth.json`. After upgrading a local store that contains older accounts without provenance metadata, run `sr codex migrate-isolation` (or add `--device-auth`) once; it enumerates the affected accounts, requires each login to match the expected identity, and leaves the active Codex login unchanged. For a shared server use `sr server sync <name> --all`, or repair an individual hosted credential with `sr account repair <account-id>`. Complete this migration before starting the upgraded serving process: upgraded serving rejects affected credentials immediately rather than continuing to use them until their access tokens expire. `sr status`, `sr doctor` and `sr codex isolation-check` name each local record that still needs it, by its login email, with its reason and the `sr codex add <email>` that fixes it, and print no credential material.
+Serving processes accept and refresh only Codex OAuth credentials created by an isolated Subrouter login. This keeps proxy refresh-token chains independent from interactive `~/.codex/auth.json`. After upgrading a local store that contains older accounts without provenance metadata, run `sr codex migrate-isolation` (or add `--device-auth`) once; it enumerates the affected accounts, requires each login to match the expected identity, and leaves the active Codex login unchanged. For a shared server use `sr server sync <name> --all`, or repair an individual hosted credential with `sr account repair <account-id>`. Complete this migration before starting the upgraded serving process: upgraded serving rejects affected credentials immediately rather than continuing to use them until their access tokens expire. `sr status`, `sr doctor` and `sr codex isolation-check` name each local record that still needs it, by its login email (with `(workspace <id>)` added where two records share one), with its reason and the `sr codex add <email>` that fixes it, and print no credential material.
 
 Canary preflight has one explicit quarantine exception for a trusted server-attested account that is known to share the machine's interactive refresh chain but is already excluded from routing. Pass `--allow-shared-active ACCOUNT` to `sr codex isolation-check`, or set the host-local `SUBROUTER_CODEX_ISOLATION_ALLOW_SHARED` environment variable to a comma-separated list. Each entry is a stored key, as `sr list --ids` prints it, or an immutable ChatGPT account ID. A login email works only where it is the stored key, which it is not for an account enrolled with owner claims (`codex-owner-<hash>`). This exception changes only the preflight result; serving still rejects the shared chain before refresh. Keep the selector in private host configuration and never commit it to a public repository.
 
@@ -122,7 +169,10 @@ For a sensitive migration, choose one credential layout deliberately:
   service independently usable until the routed canaries pass.
 - For offline or canary validation only, repeat `--only ACCOUNT` to enroll
   selected accounts. A partial candidate cannot pass the full activation
-  preflight.
+  preflight. `--only` takes the login email, the stored key, or
+  `<email> (workspace <id>)` as the commands print it, as a whole name in any
+  case. A name that two records answer to is refused, and the error gives a
+  name that selects each.
 - An ordinary in-place upgrade keeps the original store and uses
   `sr codex migrate-isolation` when needed. It does not provide an independent
   credential rollback guarantee.
@@ -368,17 +418,25 @@ Codex Desktop is separate from the CLI wrapper. Its app-server reads `CODEX_HOME
 
 ## Codex accounts
 
-Every Codex account command can be spelled `sr codex <verb>`. The bare verb
-(`sr list`) and the verb-first spelling (`sr list codex`) are the same command,
-and so is `cx <verb>`. With a server selected (`sr server use`, or
-`SUBROUTER_CODEX_SERVER`), `add`, `list`, `usage`, `pick`, `remove` and `reset`
-act on that server's pool, and a command with no remote form, such as `switch`
-or `import`, refuses. `status` shows this machine's pool and then each
-configured server's (`ops/PATCHES.md` §22, §136).
+Every Codex account command in the table below can be spelled
+`sr codex <verb>`. The bare verb (`sr list`) and the verb-first spelling
+(`sr list codex`) are the same command, and so is `cx <verb>`. After
+`sr codex`, an account word is read in any letter case, and the aliases `ls`,
+`rm`, `use` and `addr` are the commands they stand for. A command that names
+both providers, such as `sr codex remove claude work`, is refused and offers
+the command under each provider.
+
+With a server selected (`sr server use`, or `SUBROUTER_CODEX_SERVER`), `add`,
+`list`, `usage`, `pick` and `remove` act on that server's pool. `switch` with an
+account and `import` refuse, and `switch` with no account shows that server's
+status. `status` shows this machine's pool and then each configured server's.
+`sr codex reset <account>` is not routed: it finds the one daemon that holds
+the account by its exact name, and `--server <server>` names one. Bare `sr reset` is another command, the redeem of a Codex account that is
+out, and it follows the selected server (`ops/PATCHES.md` §22, §46, §136).
 
 | Command | What it does |
 |---|---|
-| `sr codex add [<email>] [--device-auth]` | Signs one account in through a throwaway `CODEX_HOME` and stores it in the selected pool. The email pins who must sign in, and a login as anyone else is refused before anything is stored. `--email <email>` is the same pin. `sr add codex`, `sr codex addr` and `sr addr codex` are the same add. |
+| `sr codex add [<email>] [--device-auth]` | Signs one account in through a throwaway `CODEX_HOME` and stores it in the selected pool. The email pins who must sign in, and a login as anyone else is refused before anything is stored. The email is the address alone, and `--email <email>` is the same pin. An email one character from a stored login of that pool asks first which one you meant; without a terminal it warns and keeps the email typed. `sr add codex`, `sr add openai`, `sr add chatgpt`, `sr codex addr` and `sr addr codex` are the same add. |
 | `sr codex list [--ids]` | Lists the stored accounts. `(not serving)` after the plan marks one the daemon refuses. `--ids` adds each stored key. |
 | `sr codex status [--json]` | Shows the usage tables. |
 | `sr codex remove <account>` | Removes one account, named by its whole stored key, login email, display name or API-key label. |
@@ -401,11 +459,15 @@ exceptions, which start nothing:
   (`rename`, `move`, `push`, `upload`, `env`) is answered with one line.
 - A single word one letter from an account verb, such as `sr codex ad`, gets
   `Did you mean: sr codex add`.
+- An account command after Codex's own options, such as
+  `sr codex -m o3 list`, is answered with the command without them.
 - `sr codex <email>`, with no other word, shows that account, as `sr <email>`
   does.
 
 To send such a word to Codex as a prompt, put `--` before it:
-`sr codex -- move`.
+`sr codex -- move`. `sr codex g`, `sr codex gui` and `sr codex add-key` are
+not among the account words, and they reach Codex as prompts. Use `sr g` and
+`sr add-key`.
 
 Personal and team ChatGPT workspaces can use the same email. Add each workspace
 with a separate `sr codex add <email>` login and select the workspace in the
@@ -431,16 +493,23 @@ say which tier prints `Pro`, with no number. Signing in again as an
 account the pool already stores says `Signed in again as alice@example.com
 (Plus ($20)): this machine's pool has the new login.` When the stored record
 was one the daemon refused, the next line is `It was not serving the pool
-before, and now it is.` An add to a server says `✓ Added Codex account
+before, and now it is.` When `sr daemon bind-state` binds this machine's
+daemon to another account store, that line says the daemon serves that store
+and so does not serve this account, and when the binding cannot be read the
+add says nothing about serving. An add to a server says `✓ Added Codex account
 alice@example.com (Plus ($20)) to server box.` and that the new refresh token
-is stored on the server. A team or hosted add says `to the shared team.` or
-`to hosted cmux.`
+is stored on the server. A server that already held the account says
+`✓ Signed in again as alice@example.com (Plus ($20)): server box has the new
+login.` To know, the add reads the server's account list first, which needs
+the server's admin token. A team or hosted add says `to the shared team.` or
+`to hosted cmux.`, and never says it signed in again.
 
 ### An account that does not serve
 
-The daemon serves a Codex record only when an isolated login made it, or
-`attest-legacy` proved it isolated, and `~/.codex` does not hold the same
-refresh-token chain. ChatGPT refresh tokens rotate on use, and two holders of
+The daemon serves a Codex OAuth record only when an isolated login made it,
+or a server attested it (`attest-legacy`, or a box's attested transfer), and
+`~/.codex` does not hold the same refresh-token chain. An API-key record is
+never refused. ChatGPT refresh tokens rotate on use, and two holders of
 one chain sign each other out. `sr status` prints `not serving` in such a
 row's `Status` cell, or its spent meter while one is spent, and one line
 under the table for each such account:
@@ -470,17 +539,21 @@ while it does not serve, `not_serving_reason`, and leaves it out of
 copy a pool account into `~/.codex/auth.json`, OpenCode and pi. The record
 then becomes your own login, and the pool stops serving it. When `~/.codex`
 already holds the login of another pool account, the switch first copies that
-login into the account's record, and that record stops serving too. The switch
-prints one line for each record that served before it:
+login into the account's record, unless the record's own login is newer, and
+that record stops serving too. The switch prints one line for each record that
+served before it. The line for a record that first copy overwrote is printed
+even when the switch is then refused or fails:
 
 ```text
 alice@example.com is now your own Codex login (~/.codex), so the pool no longer serves it. To give the pool its own login for it: sr codex add alice@example.com
 bob@example.com now holds your own Codex login, copied from ~/.codex, so the pool no longer serves it. To give the pool its own login for it: sr codex add bob@example.com
 ```
 
-`sr import` says the same of the record it makes or overwrites. `sr switch`
-refuses an API key of a provider other than Codex, because `~/.codex`, OpenCode
-and pi would take it as an OpenAI key.
+`sr import` says the same of the record it makes or overwrites. When this
+machine's daemon serves another account store, or the CLI cannot tell which,
+neither command prints these lines. `sr switch` refuses an API key of a
+provider other than Codex, because `~/.codex`, OpenCode and pi would take it as
+an OpenAI key.
 
 A switch writes compatible ChatGPT Codex credentials into these files:
 
@@ -504,9 +577,12 @@ at the IDs `sr list --ids` prints.
 With a server selected, the same command removes that Codex account from the
 server and prints `Removed Codex account alice@example.com from server box.`
 The server must run a build with `ops/PATCHES.md` §136. An older server
-refuses the request, nothing is removed, and the command says the server needs
-this build. For a name the server holds only as a Claude account, the command
-says so and names `sr claude remove <name> --server <server>`.
+refuses the request, nothing is removed, and the command says the server runs
+an older build and to update it. For a name the server holds only as a Claude
+account, the command says so and names `sr claude remove <name> --server
+<server>`. For another provider's key, such as a Qwen Token key, it says that
+`sr remove` does not remove that key from a server. It never suggests a
+removal on this machine.
 
 `sr claude remove <name> --server <server>` removes only the server's Claude
 account of that name, never a Codex one. Against an older server it removes
@@ -563,11 +639,11 @@ Claude profiles are also native Go and use the same Subrouter store:
 sr add claude <profile>                 # 1-year setup token (default)
 sr add claude <profile> --token -       # paste an existing setup token on stdin
 sr claude login <profile>               # classic browser OAuth login (refresh token)
-sr claude addr [<profile>]              # this fork: same as `sr claude login` ("add refresh")
+sr claude addr [<profile>] [--new]      # this fork: same as `sr claude login` ("add refresh")
 sr claude move <profile> [<server>]     # this fork: MOVE to a server (upload, verify, drop local)
 sr claude push <profile> [<server>] [--copy]  # copy a setup token to a server; a refresh token MOVES
 sr claude rename <old> <new>            # this fork: re-label a local profile
-sr claude remove <profile> [--server <server>]
+sr claude remove <profile> [--server <server>]  # the whole name; --server: only that server's Claude account
 sr claude list
 sr claude switch <profile>
 sr claude env [<profile>]               # CLAUDE_CONFIG_DIR export for that profile (default: active)
@@ -605,6 +681,23 @@ Both verbs take the server to send to. With no server named, they go to the
 default server, else to the only configured one. With two or more and no
 default, they send nothing and print the command for each server. See
 `ops/PATCHES.md` §108.
+
+`sr claude addr`, `sr claude login` and `sr claude add` with a name that would
+make a NEW profile ask first when the name is one character from an existing
+Claude account, this machine's or, with `remote.key`, a configured server's:
+
+```text
+"alce@example.com" is one character from "alice@example.com", a Claude account on server box2.
+Did you mean "alice@example.com"? [Y/n]
+```
+
+Enter or `y` carries on as the existing name, so the login moves to the server
+that holds it. `n` creates the new profile. Without a terminal the add is
+refused and creates nothing; add `--new` when the name really is a new
+account. `--new` on a name this machine already holds is refused. Names that
+differ only in their digits, such as `box2` and `box12`, are not asked about.
+A name a server holds in another letter case is asked about too, and `--new`
+on a name a server holds exactly is refused. See `ops/PATCHES.md` §136.
 
 `sr claude list` reports only isolated local managed profiles and their local
 login state. `sr claude run <profile>` launches one of those profiles directly
