@@ -109,7 +109,7 @@ func (s CodexStore) SyncActiveToStore() error {
 //
 // It returns the stored record it re-stamped with ~/.codex's credential as an
 // interactive import, and false when it saved nothing, so a switch can say
-// which record left serving (PATCHES §136).
+// which record left serving.
 func (s CodexStore) SyncActiveToStoreBeforeSave(beforeSave func() error) (restamped StoredCodexAccount, saved bool, err error) {
 	auth, ok, err := ReadActiveCodexAuth()
 	if err != nil || !ok {

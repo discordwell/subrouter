@@ -82,8 +82,8 @@ func (s CodexStore) AttestStoredLegacyOAuth(ctx context.Context, client *http.Cl
 // before it refreshes anything: ErrCodexCredentialAlreadyIsolated or
 // ErrCodexCredentialSharesActiveAuth for a record it skips, another error
 // for one it cannot attest, nil for one it would refresh. attest-legacy's
-// dry run asks it, so the dry run and the run sort a record alike (PATCHES
-// §136). It reads ~/.codex/auth.json and nothing else.
+// dry run asks it, so the dry run and the run sort a record alike. It reads
+// ~/.codex/auth.json and nothing else.
 func CheckAttestLegacy(account StoredCodexAccount) error {
 	if account.IsAPIKey() || account.ProviderOrDefault() != ProviderCodex || account.Auth.Tokens == nil {
 		return fmt.Errorf("account %q is not a Codex OAuth account", account.Email)
@@ -91,9 +91,8 @@ func CheckAttestLegacy(account StoredCodexAccount) error {
 	if account.OAuthCredentialOrigin == CodexOAuthOriginIsolatedServerLogin ||
 		account.OAuthCredentialOrigin == CodexOAuthOriginServerAttested {
 		// A trusted record whose chain ~/.codex holds is still one the daemon
-		// refuses, so it is that, not already isolated (PATCHES §136). The
-		// serving predicate answers, so a broken ~/.codex shares no chain here,
-		// as at the gate.
+		// refuses, so it is that, not already isolated. The serving predicate
+		// answers, so a broken ~/.codex shares no chain here, as at the gate.
 		if ReadCodexServingCheck().Refusal(account) == CodexRefusalSharesPersonalLogin {
 			return ErrCodexCredentialSharesActiveAuth
 		}
