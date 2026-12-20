@@ -315,6 +315,46 @@ func TestGrammarTwoProviderRefusalWithServerOffersOnlyWhatWorks(t *testing.T) {
 	}
 }
 
+// A two-provider refusal offers each command with its verb in lower case
+// (PATCHES §136). It repeated the verb as typed, and the dispatch reads a
+// Claude verb only in lower case, so `sr codex LIST claude` offered `sr claude
+// LIST`, which is refused as an unknown command.
+func TestGrammarTwoProviderRefusalOffersTheVerbInLowerCase(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		fix  string
+	}{
+		{[]string{"codex", "LIST", "claude"}, "`sr codex list` or `sr claude list`"},
+		{[]string{"Remove", "Codex", "Claude", "work"}, "`sr codex remove work` or `sr claude remove work`"},
+		{[]string{"claude", "Switch", "openai", "Work"}, "`sr codex switch Work` or `sr claude switch Work`"},
+	} {
+		m := newGrammarMachine(t, false)
+		_, err := m.run("sr", tc.args...)
+		want := "`sr " + strings.Join(tc.args, " ") + "` names two providers, Codex and Claude; name one: " + tc.fix
+		if err == nil || err.Error() != want {
+			t.Errorf("sr %s: %v\nwant %s", strings.Join(tc.args, " "), err, want)
+		}
+	}
+
+	// The Claude offer is a command the dispatch runs.
+	m := newGrammarMachine(t, false)
+	m.addOAuthProfile("work")
+	if out, err := m.run("sr", "claude", "list"); err != nil || !strings.Contains(out, "work") {
+		t.Errorf("sr claude list: %v\n%s", err, out)
+	}
+
+	// With the remote key, reset is offered with --server, in lower case too.
+	keyed := newGrammarMachine(t, true, "home")
+	_, err := keyed.run("sr", "codex", "Reset", "claude", "x", "--server", "home")
+	if want := "`sr codex Reset claude x --server home` names two providers, Codex and Claude; name one: " +
+		"`sr codex reset x --server home` or `sr claude reset x --server home`"; err == nil || err.Error() != want {
+		t.Errorf("keyed sr codex Reset claude x --server home: %v\nwant %s", err, want)
+	}
+	if seen := keyed.boxes["home"].seen(); len(seen) > 0 {
+		t.Errorf("the refusal reached the server: %v", seen)
+	}
+}
+
 // A provider word alone in a Claude account slot is the profile's name, and a
 // Claude verb that takes no account, such as help, reads no slot (PATCHES
 // §136). The store refuses those words as new profile names but keeps the
