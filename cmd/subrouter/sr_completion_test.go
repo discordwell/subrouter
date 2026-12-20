@@ -368,6 +368,43 @@ func TestCompleteOffersNoNameAfterNew(t *testing.T) {
 	}
 }
 
+// Under claude or codex, an option before the verb makes the command a
+// launch, and completion offers nothing after it (PATCHES §136). The dispatch
+// reads `sr claude --new remove` as a launch of Claude Code with those words,
+// and refuses `sr codex --email x list` as an account command after Codex's
+// own options. Completion offered the verbs and names there, because --new,
+// --token, --email and --server are add options it knows.
+func TestCompleteOffersNothingAfterAnOptionBeforeTheVerb(t *testing.T) {
+	keyed := completionMachine(t, true)
+	for _, words := range [][]string{
+		{"claude", "--new", ""},
+		{"claude", "--new", "re"},
+		{"claude", "--token", "x", ""},
+		{"claude", "--oauth", ""},
+		{"claude", "--new", "remove", ""},
+		{"claude", "--server", ""},
+		{"claude", "--server", "box", ""},
+		{"codex", "--email", "x", ""},
+		{"codex", "--device-auth", "re"},
+		{"codex", "--server", "b"},
+	} {
+		if got := keyed.complete(words...); len(got) > 0 {
+			t.Errorf("keyed sr __complete %q = %q, want nothing", words, got)
+		}
+	}
+	// Right after the command word, the verbs are offered.
+	for _, tc := range []struct {
+		words, want []string
+	}{
+		{[]string{"claude", "re"}, []string{"remove", "rename", "reset"}},
+		{[]string{"codex", "re"}, []string{"remove", "reset"}},
+	} {
+		if got := keyed.complete(tc.words...); !slices.Equal(got, tc.want) {
+			t.Errorf("keyed sr __complete %q = %q, want %q", tc.words, got, tc.want)
+		}
+	}
+}
+
 // On a machine with remote.key, an account slot also offers the names this
 // machine's daemon says its peers hold (PATCHES §136), so `sr claude addr
 // <TAB>` offers a server's Claude accounts: the owner's typo was a name one
