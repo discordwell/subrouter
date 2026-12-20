@@ -285,11 +285,11 @@ func TestClaudeHelpNamesNewAndTheQuestionItSkips(t *testing.T) {
 		"                                \"Did you mean ...?\" when it is one character from an existing one\n"
 	for _, keyed := range []bool{true, false} {
 		var m *grammarMachine
-		want := entry + "  sr claude list "
+		want := entry + "  sr claude list                List "
 		if keyed {
 			m = newGrammarMachine(t, true, "home")
 			want = entry + "                                or differs only in letter case from a server's account\n" +
-				"  sr claude list "
+				"  sr claude list                List "
 		} else {
 			m = newGrammarMachine(t, false)
 		}
