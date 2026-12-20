@@ -31,6 +31,12 @@ func TestMistypedCommandNamesTheCommandItWasLikelyMeantToBe(t *testing.T) {
 		{"cx", []string{"claude", "lits"}, "unknown command: cx claude lits. Did you mean: cx claude list"},
 		{"sr", []string{"claude", "mvoe", "work"}, "unknown command: sr claude mvoe. Did you mean: sr claude move"},
 		{"sr", []string{"claude", "lgoin"}, "unknown command: sr claude lgoin. Did you mean: sr claude login"},
+		// A command in another case is the same near miss: it has no typo,
+		// and nothing about it is guessed.
+		{"sr", []string{"Status"}, `unknown command "Status". Did you mean: sr status`},
+		{"sr", []string{"STATUS"}, `unknown command "STATUS". Did you mean: sr status`},
+		{"cx", []string{"Status"}, `unknown account command "Status". Did you mean: cx status`},
+		{"sr", []string{"Codex", "ad", "a@example.com"}, `unknown command "Codex". Did you mean: sr codex`},
 	} {
 		t.Run(tc.program+" "+strings.Join(tc.args, " "), func(t *testing.T) {
 			m := newGrammarMachine(t, true, "home")
@@ -88,9 +94,11 @@ func TestClaudeProfileNamedLikeAVerbStillLaunches(t *testing.T) {
 
 // With no single near miss the answer is what it was: a word near nothing, a
 // word as near two commands (add and addr), a near miss of a command no help
-// shows (breadcrumbs is an alias of trace) and, on a machine with no
-// remote.key, a near miss of a remote command, which is answered as any typo
-// and names nothing remote (PATCHES 17).
+// shows (breadcrumbs is an alias of trace), a blank or one-letter word, which
+// is one edit from g, the command that switches the account (`sr "$ACCOUNT"`
+// with the variable unset must not be told to run it), and, on a machine with
+// no remote.key, a near miss of a remote command, which is answered as any
+// typo and names nothing remote (PATCHES 17).
 func TestCommandWithNoSingleNearMissIsAnsweredAsBefore(t *testing.T) {
 	keyed := newGrammarMachine(t, true, "home")
 	for _, tc := range []struct {
@@ -101,9 +109,18 @@ func TestCommandWithNoSingleNearMissIsAnsweredAsBefore(t *testing.T) {
 		{[]string{"adr", "claude"}, `unknown command "adr"`},
 		{[]string{"breadcrums", "a@example.com"}, `unknown command "breadcrums"`},
 		{[]string{"--stauts"}, `unknown command "--stauts"`},
+		{[]string{""}, `unknown command ""`},
+		{[]string{" "}, `unknown command " "`},
+		{[]string{"h"}, `unknown command "h"`},
+		{[]string{"G"}, `unknown command "G"`},
 	} {
 		if _, err := keyed.run("sr", tc.args...); err == nil || err.Error() != tc.want {
-			t.Errorf("sr %s: %v\nwant %s", strings.Join(tc.args, " "), err, tc.want)
+			t.Errorf("sr %q: %v\nwant %s", tc.args, err, tc.want)
+		}
+	}
+	for _, word := range []string{"", "h"} {
+		if _, err := keyed.runCX(word); err == nil || !strings.HasPrefix(err.Error(), "unknown account command \""+word+"\"\nsr - Manage") {
+			t.Errorf("cx %q: %v", word, err)
 		}
 	}
 	// Legacy storage reaches claudeRunner, which answers with the help.
@@ -116,7 +133,7 @@ func TestCommandWithNoSingleNearMissIsAnsweredAsBefore(t *testing.T) {
 	}
 
 	keyless := newGrammarMachine(t, false)
-	for _, args := range [][]string{{"tenat", "list"}, {"servr"}, {"peerr", "list"}} {
+	for _, args := range [][]string{{"tenat", "list"}, {"servr"}, {"peerr", "list"}, {""}, {"h"}} {
 		_, err := keyless.run("sr", args...)
 		if want := `unknown command "` + args[0] + `"`; err == nil || err.Error() != want {
 			t.Errorf("keyless sr %s: %v\nwant %s", strings.Join(args, " "), err, want)
