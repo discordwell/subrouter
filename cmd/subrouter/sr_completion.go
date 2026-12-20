@@ -219,8 +219,11 @@ func endsWithUnknownOption(typed []string) bool {
 // completionCandidates is every word the position after typed takes.
 func completionCandidates(typed []string, partial string) []string {
 	// After --, every word is the launched CLI's; after an option this does
-	// not know, the word may be its value.
-	if slices.Contains(typed, "--") || endsWithUnknownOption(typed) {
+	// not know, the word may be its value. Under claude or codex, an option
+	// before the verb makes the words after it the launched CLI's: the
+	// dispatch launches with them, or refuses an account verb after them.
+	launchOption := len(typed) > 1 && (typed[0] == "claude" || typed[0] == "codex") && strings.HasPrefix(typed[1], "-")
+	if slices.Contains(typed, "--") || endsWithUnknownOption(typed) || launchOption {
 		return nil
 	}
 	if n := len(typed); n > 0 && slices.Contains(completionValueOptions, typed[n-1]) {
