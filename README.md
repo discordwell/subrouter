@@ -705,10 +705,27 @@ that holds it. `n` creates the new profile. Without a terminal the add is
 refused and creates nothing; add `--new` when the name really is a new
 account. `--new` on a name this machine already holds is refused. Names that
 differ only in their digits, such as `box2` and `box12`, are not asked about.
-A name a server holds in another letter case is asked about too. `--new` on a
-browser login, `sr claude addr`, `sr claude login` or `sr claude add --oauth`,
-with a name a server holds exactly is refused, since that login would move to
-the server. See `ops/PATCHES.md` §136.
+A name that differs from a server's account only in letter case is asked about
+too, with its own first line:
+
+```text
+"Alice" differs only in letter case from "alice", a Claude account on server box2.
+Did you mean "alice"? [Y/n]
+```
+
+A name this machine holds in another letter case signs that profile in again,
+and `--new` on it is refused. `--new` skips the question. `--new` on a browser
+login, `sr claude addr`, `sr claude login` or `sr claude add --oauth`, with a
+name a server holds exactly is refused before the browser opens, since that
+login would move to the server:
+
+```text
+--new: server box2 already has a Claude account named "alice"; nothing was created. The same command without --new signs that account in again there.
+```
+
+With two or more such servers the line names them all and ends at
+`nothing was created.` A setup-token `sr claude add <name> --new` is not
+refused there. See `ops/PATCHES.md` §136.
 
 `sr claude list` reports only isolated local managed profiles and their local
 login state. `sr claude run <profile>` launches one of those profiles directly
