@@ -4676,6 +4676,9 @@ func (s Server) routeTable() []serverRoute {
 		// with a peer credential the caller never presented, so this daemon's
 		// admin token from across the tailnet must not be a way to read it.
 		fn(PeersUsageStatusPath, s.requireAdmin(s.requireLoopback(s.handlePeersUsageStatus)), false),
+		// The names those peers hold, for tab completion (PATCHES §136):
+		// loopback for the same reason, and it starts no peer read.
+		fn(PeerAccountNamesPath, s.requireAdmin(s.requireLoopback(s.handlePeerAccountNames)), false),
 		// Transcripts are every session's request and response bodies: admin
 		// on the private listener only, and NOT marked publicAdmin, so
 		// --public-admin never mounts them on :31416 (the owner's package
