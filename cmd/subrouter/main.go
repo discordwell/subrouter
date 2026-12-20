@@ -77,6 +77,8 @@ func configureDefaultLogger(program string, args []string) {
 
 func shouldKeepProcessLogger(_ string, args []string) bool {
 	return isCodexIsolationCheckCommand(args) ||
+		// A completion writes no file (sr_completion.go).
+		(len(args) > 0 && args[0] == completeCommand) ||
 		(len(args) > 0 && (args[0] == "serve" || args[0] == "supervise" || args[0] == "standby" || args[0] == "front" || args[0] == "listener-transfer")) ||
 		// The drain verbs run as root on the box (`sudo subrouter drain`), where
 		// the CLI log would create /root/.subrouter for one HTTP request.

@@ -676,6 +676,9 @@ func runHiddenSessionCommand(program string, args []string) (bool, error) {
 		return true, runSessionNotify(program, args[1:])
 	case sessionRefreshCommand:
 		return true, runSessionRefresh(program, args[1:])
+	case completeCommand:
+		runComplete(args[1:], os.Stdout)
+		return true, nil
 	}
 	return false, nil
 }
