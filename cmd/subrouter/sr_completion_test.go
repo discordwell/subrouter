@@ -251,6 +251,59 @@ func TestCompleteOffersWhatEachPositionTakes(t *testing.T) {
 			t.Errorf("keyed sr __complete %q = %q, want %q", tc.words, got, tc.want)
 		}
 	}
+}
+
+// A completion offers nothing where the dispatch takes no such word, and no
+// option the parser refuses (PATCHES §136): after `--`, every word is the
+// launched CLI's; after a launcher option that takes a value (codex -m, claude
+// --account), the word is that value; the command word and a Claude verb are
+// matched as typed, as the dispatch matches them, while a Codex account word
+// is not; an option typed as --opt=value is typed; and --email beside a
+// positional email, or --oauth beside --token, is refused by the parser.
+func TestCompleteOffersOnlyWhatTheDispatchTakes(t *testing.T) {
+	keyed := completionMachine(t, true)
+	for _, tc := range []struct {
+		words []string
+		want  []string
+	}{
+		// After --, and after a launcher option.
+		{[]string{"codex", "--", "li"}, nil},
+		{[]string{"codex", "--", ""}, nil},
+		{[]string{"codex", "--", "remove", ""}, nil},
+		{[]string{"claude", "--", "remove", ""}, nil},
+		{[]string{"codex", "-m", ""}, nil},
+		{[]string{"codex", "--account", ""}, nil},
+		{[]string{"claude", "--account", ""}, nil},
+		{[]string{"codex", "--oss", "li"}, nil},
+		{[]string{"codex", "-m", "o3", "li"}, nil},
+		// Case, as the dispatch reads it after its fold.
+		{[]string{"CLAUDE", "REMOVE", ""}, nil},
+		{[]string{"claude", "REMOVE", ""}, nil},
+		{[]string{"claude", "Addr", ""}, nil},
+		{[]string{"CODEX", "re"}, nil},
+		{[]string{"CODEX", "reset", ""}, nil},
+		{[]string{"Completion", ""}, nil},
+		{[]string{"REMOVE", ""}, nil},
+		{[]string{"codex", "Reset", ""}, codexNamesHere},
+		{[]string{"Remove", "codex", ""}, codexNamesHere},
+		{[]string{"ADD", "Claude", "w"}, []string{"work"}},
+		// Options already typed, and options the parser refuses beside them.
+		{[]string{"claude", "remove", "work", "--server=box", "--"}, nil},
+		{[]string{"add", "codex", "--email=alice@example.com", "--"}, []string{"--device-auth"}},
+		{[]string{"codex", "add", "alice@example.com", "--"}, []string{"--device-auth"}},
+		{[]string{"codex", "add", "--email", "alice@example.com", ""}, nil},
+		{[]string{"claude", "add", "work", "--token", "-", "--"}, []string{"--new", "--setup-token"}},
+		{[]string{"claude", "add", "work", "--token=-", "--"}, []string{"--new", "--setup-token"}},
+		{[]string{"claude", "add", "work", "--oauth", "--"}, []string{"--new", "--setup-token"}},
+		{[]string{"add", "claude", "work", "--new", "--"}, []string{"--oauth", "--setup-token", "--token"}},
+		// The add options that take no value leave the account slot open.
+		{[]string{"codex", "add", "--device-auth", "a"}, []string{"alice@example.com"}},
+		{[]string{"claude", "addr", "--new", "w"}, []string{"work"}},
+	} {
+		if got := keyed.complete(tc.words...); !slices.Equal(got, tc.want) {
+			t.Errorf("keyed sr __complete %q = %q, want %q", tc.words, got, tc.want)
+		}
+	}
 
 	first := keyed.complete("")
 	for _, want := range []string{"add", "claude", "codex", "completion", "remove", "server", "status", "switch"} {
