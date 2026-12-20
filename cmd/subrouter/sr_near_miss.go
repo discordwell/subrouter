@@ -65,11 +65,23 @@ func closestNames(typed string, candidates []string, near func(distance, letters
 }
 
 // commandNearMiss is the one candidate a mistyped command word is a near miss
-// of: one edit away, or two for a word of six letters or more. With two or
+// of: the same word in another case (sr Status), one edit away, or two for a
+// word of six letters or more. A word of under two letters is a near miss of
+// nothing: blank (an unset variable) or one letter, it is one edit from g,
+// which switches the account, and holds no typo to guess from. With two or
 // more equally near there is no guess to offer (git suggests only when it
 // finds one), and ok is false.
 func commandNearMiss(typed string, candidates []string) (string, bool) {
-	closest := closestNames(typed, candidates, func(distance, letters int) bool {
+	word := strings.TrimSpace(typed)
+	if len([]rune(word)) < 2 {
+		return "", false
+	}
+	for _, name := range candidates {
+		if name != word && strings.EqualFold(name, word) {
+			return name, true
+		}
+	}
+	closest := closestNames(word, candidates, func(distance, letters int) bool {
 		return distance == 1 || (distance == 2 && letters >= 6)
 	})
 	if len(closest) != 1 {
