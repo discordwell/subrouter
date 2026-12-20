@@ -226,10 +226,9 @@ The subrouter cx <command> form is kept as a compatibility alias.
 `
 
 // srCodexAccountsHelp is the Codex accounts section of both help texts,
-// srHelp and usageText (PATCHES §136). It is written for sr, so a help line
-// names `sr codex …` as ops/skills's check reads it, and helpForProgram lays
-// it out for the program typed. Each `sr codex` verb is one of the fold's or
-// codexAccountCommands' (TestHelpNamesOnlyCodexAccountCommandsThatExist).
+// srHelp and usageText. It is written for sr, so a help line names `sr codex
+// …` as ops/skills's check reads it, and helpForProgram lays it out for the
+// program typed.
 const srCodexAccountsHelp = `Codex accounts:
   sr codex add [<email>] [--device-auth]
                         Sign an account in to the pool with a browser login of
@@ -449,9 +448,9 @@ type srUsageRow struct {
 	// localRowsFromDaemonUsage clears it on this machine's daemon's rows.
 	fromServer bool
 	// servingChecked marks a Codex row of this machine's store that was asked
-	// the serving daemon's question (accounts.CodexServingCheck, PATCHES
-	// §136); servingRefusal is why the daemon refuses it, "" when it serves.
-	// A server's row is never checked: its store is not here.
+	// the serving daemon's question (accounts.CodexServingCheck);
+	// servingRefusal is why the daemon refuses it, "" when it serves. A
+	// server's row is never checked: its store is not here.
 	servingChecked bool
 	servingRefusal accounts.CodexServingRefusal
 }
@@ -494,9 +493,8 @@ func (r srRunner) helpText() string {
 }
 
 // normalizeProviderAddArgs is upstream's (c0af43c): provider-first `add`
-// folds into the verb-first form. foldAccountGrammar (sr_grammar.go) folds
-// this and the fork's other spellings, and is what runForProgram, run and the
-// login-session gate call; this stays, unwired, so upstream edits to it merge.
+// folds into the verb-first form. foldAccountGrammar folds this and the
+// fork's other spellings; this stays, unwired, so upstream edits to it merge.
 func normalizeProviderAddArgs(args []string) []string {
 	if len(args) >= 2 && args[1] == "add" && (args[0] == "codex" || args[0] == "claude") {
 		return append([]string{"add", args[0]}, args[2:]...)
@@ -508,8 +506,8 @@ func (r srRunner) run(ctx context.Context, args []string) error {
 	if r.adminReach == nil {
 		r.adminReach = &serverAdminReach{}
 	}
-	// The account grammar's one fold (sr_grammar.go). runForProgram has folded
-	// already; `cx` reaches here without it. The fold is idempotent.
+	// runForProgram has folded already; `cx` reaches here without it. The fold
+	// is idempotent.
 	args, err := foldAccountGrammar(r.programOrSubrouter(), args)
 	if err != nil {
 		return err
@@ -576,7 +574,7 @@ func (r srRunner) run(ctx context.Context, args []string) error {
 				return r.codexAccount(ctx, args[1:])
 			}
 			// The rest is the launcher, as it is for `sr codex` in
-			// runForProgram, which `cx` never passes through (PATCHES §136).
+			// runForProgram, which `cx` never passes through.
 			return codexLauncher(r.programOrSubrouter(), args)
 		case "kimi":
 			if len(args) > 1 && (args[1] == "help" || args[1] == "-h" || args[1] == "--help") {
@@ -970,8 +968,7 @@ func (r srRunner) runRemoteAccountCommand(ctx context.Context, server srServerCo
 		} else if word := firstPositional(loginArgs); command == "add" && word != "" {
 			// No provider word: upstream's bare `sr add` is the Codex add,
 			// which takes only its flags here. An email answers as it does on
-			// this machine's pool, and any other word as it did before the
-			// add took its email positionally (PATCHES §136).
+			// this machine's pool.
 			if isBareEmail(word) {
 				return addEmailNamesNoProvider(r.programOrSubrouter(), word)
 			}
@@ -1030,8 +1027,8 @@ func (r srRunner) runRemoteAccountCommand(ctx context.Context, server srServerCo
 	case "import":
 		return r.unsupportedRemoteCommand(command, server, "copying a local refresh-token chain to a server is unsafe; use "+r.programOrSubrouter()+" codex add <email> or "+r.programOrSubrouter()+" server sync "+server.Name)
 	case "remove", "rm":
-		// PATCHES §136: the selected server's Codex account, by its whole
-		// name, through the one DELETE the account-import token may send.
+		// The selected server's Codex account, by its whole name, through the
+		// one DELETE the account-import token may send.
 		name, err := removeTarget(r.programOrSubrouter(), args)
 		if err != nil {
 			return err
@@ -1114,8 +1111,8 @@ func (r srRunner) addProvider(ctx context.Context, args []string) error {
 }
 
 // addEmailNamesNoProvider answers `sr add <email>`, on this machine's pool and
-// with a server selected alike (PATCHES §136): an email is no provider, and
-// the Codex add is the one that takes it.
+// with a server selected alike: an email is no provider, and the Codex add is
+// the one that takes it.
 func addEmailNamesNoProvider(program, email string) error {
 	return fmt.Errorf("unknown provider %q; a Codex account is added with '%s codex add %s'", email, program, email)
 }
@@ -1234,7 +1231,7 @@ func (r srRunner) addCodexPinned(ctx context.Context, deviceAuth bool, expectedE
 // machine's pool or to a server: codexLoginIsPinned, or the login is the owner
 // of a record stored here whose key or login email is exactly the pin (an
 // account whose email changed since it was stored). Never a fragment:
-// FindStored's substring fallback once let a stored data@example.com satisfy
+// FindStored's substring fallback would let a stored data@example.com satisfy
 // a pin of a@example.com.
 func (r srRunner) codexLoginMatchesExpected(auth accounts.CodexAuthFile, email, expected string) bool {
 	if codexLoginIsPinned(auth, email, expected) {
@@ -1320,7 +1317,6 @@ func (r srRunner) parseCodexAddArgs(args []string) (deviceAuth bool, expectedEma
 	return deviceAuth, expectedEmail, nil
 }
 
-// codexAddUsage is the usage line of every Codex add.
 func codexAddUsage(program string) string {
 	return "usage: " + program + " codex add [<email>] [--device-auth]"
 }
@@ -1531,8 +1527,7 @@ func (r srRunner) list(args []string) error {
 		fmt.Fprintln(r.out, r.noAccountsConfigured())
 		return nil
 	}
-	// A record whose label another record shares is named with its
-	// workspace, as `sr status` names it (PATCHES §136).
+
 	names := codexRecordNames(all)
 	nameKey := func(account accounts.StoredCodexAccount) string {
 		if name := names[account.Email]; name != codexRecordLabel(account) {
@@ -1545,8 +1540,8 @@ func (r srRunner) list(args []string) error {
 		duplicateNames[nameKey(account)]++
 	}
 	needsIDsHint := false
-	// The serving daemon's own question (PATCHES §136): `sr status` says why
-	// and what fixes it.
+	// The list only marks a refused record: `sr status` says why and what
+	// fixes it.
 	serving := accounts.ReadCodexServingCheck()
 	fmt.Fprintln(r.out)
 	for _, account := range all {
@@ -1745,13 +1740,6 @@ func (r srRunner) status(ctx context.Context, opts srStatusOptions) error {
 	// importing it on an empty store stamped an interactive-import record that
 	// serve refuses, and a status view is not a request to change the pool.
 	// `sr import` stays the explicit way to do it (PATCHES 19).
-	//
-	// Upstream heads the table with printCodexIsolationStatus, a count of the
-	// records serve refuses. Here each one is named under the local table, by
-	// its label, with its reason and the command that fixes it (PATCHES §136).
-	// Those lines read the Codex store and ~/.codex files, nothing else, so
-	// they stay in a shell that cannot use macOS login services (PATCHES §47),
-	// where the local rows are the daemon's.
 	remote := r.startRemoteAccountSections(ctx)
 	rows, view, err := r.fetchLocalStatusRows(ctx)
 	if err != nil {
@@ -2040,8 +2028,7 @@ func (r srRunner) fetchUsageRows(ctx context.Context) ([]srUsageRow, error) {
 	}
 
 	rows := make([]srUsageRow, len(all))
-	// A record whose label another record shares is named with its
-	// workspace, as its not-serving line names it (PATCHES §136).
+
 	names := codexRecordNames(all)
 	var wg sync.WaitGroup
 	for i, account := range all {
@@ -2437,9 +2424,9 @@ func (r srRunner) switchAccount(ctx context.Context, selector string, opts srSwi
 	var restamped accounts.StoredCodexAccount
 	var didRestamp, switched bool
 	// The pre-sync below can take a serving record out of serving before the
-	// switch is refused or fails. It is said then too (PATCHES §136), so a
-	// serving account never leaves the pool silently; a switch that goes
-	// through says it with the rest (printSwitchLeftServing).
+	// switch is refused or fails. It is said then too, so a serving account
+	// never leaves the pool silently; a switch that goes through says it with
+	// the rest (printSwitchLeftServing).
 	defer func() {
 		if !switched && didRestamp && servingKnown && servedBefore.served(restamped.Email) {
 			fmt.Fprintln(r.out, r.codexLeftServing(restamped, false))
@@ -2586,7 +2573,7 @@ func (r srRunner) remove(ctx context.Context, selector string) error {
 		fmt.Fprintf(r.out, "Removed account: %s\n", removed.ID)
 		return nil
 	}
-	// PATCHES §136: a whole name only, never a fragment (FindStoredByName).
+
 	account, ok, err := r.store.FindStoredByName(selector)
 	if err != nil || !ok {
 		return r.storedRemovalMiss(selector, err)
@@ -3555,14 +3542,10 @@ func gtoReason(row srUsageRow) string {
 	return left
 }
 
-// noAccountsConfigured is what a view of no accounts says, naming the add
-// under the program typed (PATCHES §136).
 func (r srRunner) noAccountsConfigured() string {
 	return fmt.Sprintf("No accounts configured. Run '%s add' to add one.", r.programOrSubrouter())
 }
 
-// displayUsageRowsOrNone is the unnumbered table, or noAccountsConfigured for
-// a view with no rows.
 func (r srRunner) displayUsageRowsOrNone(rows []srUsageRow) {
 	if len(rows) == 0 {
 		fmt.Fprintln(r.out, r.noAccountsConfigured())
@@ -3829,9 +3812,7 @@ func usageRowErrorHint(row srUsageRow, program string) string {
 }
 
 // codexUsageRowRepair names the command that gives one Codex row a working
-// credential (PATCHES §136). It said `sr add` for every one: a bare add that
-// prompts for a provider, or without a terminal refuses, and names no
-// account. An API key is replaced with add-key. An OAuth login is the
+// credential. An API key is replaced with add-key. An OAuth login is the
 // isolated add pinned to the row's login email; a server's row is repaired
 // on that server, as a Claude row is (claudeUsageRowRepair), and only a
 // machine holding remote.key may say so (PATCHES §17). Hosted storage's add
@@ -3846,8 +3827,7 @@ func codexUsageRowRepair(row srUsageRow, program string) string {
 // serverRowRepairPlace is " on that server" for a server's row, whose
 // repair runs there, and "" for this machine's rows and hosted storage's,
 // whose add is run here against that storage. Only a machine holding
-// remote.key names a server (PATCHES §17). An API-key row says it too
-// (PATCHES §136), as an OAuth row does.
+// remote.key names a server (PATCHES §17).
 func serverRowRepairPlace(row srUsageRow) string {
 	if row.fromServer && !row.hostedAccount && remoteUnlocked() {
 		return " on that server"
