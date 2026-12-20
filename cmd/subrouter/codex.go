@@ -1040,8 +1040,7 @@ func codexSubcommandAt(args []string) (string, int) {
 
 // codexFirstPositionalAt is the index of the first argument the launcher
 // reads as a subcommand or the prompt, after the global options it skips, or
-// -1 at `--` or the end. codexSubcommandAt and the launcher's guard under `sr
-// codex` (codexLauncher) both read it (PATCHES §136).
+// -1 at `--` or the end.
 func codexFirstPositionalAt(args []string) int {
 	for i := 0; i < len(args); i++ {
 		arg := args[i]

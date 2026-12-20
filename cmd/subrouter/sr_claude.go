@@ -1610,9 +1610,8 @@ func (r claudeRunner) run(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-		// One name, trimmed before it is matched or sent (PATCHES §136): the
-		// server compares confirm as sent, and a blank name is a fragment of
-		// every profile's.
+		// One name, trimmed before it is matched or sent: the server compares
+		// confirm as sent, and a blank name is a fragment of every profile's.
 		if len(rest) != 1 || strings.TrimSpace(rest[0]) == "" {
 			return errors.New(claudeRemoveUsage())
 		}
@@ -2598,9 +2597,7 @@ func (r claudeRunner) switchProfile(selector string) error {
 }
 
 // remove is local `sr claude remove <name>`: the profile whose whole name is
-// selector, in any case, and never one a fragment reaches (PATCHES §136), as
-// `sr remove` takes a Codex account. MatchProfile's loose match stays with
-// `sr claude switch`.
+// selector, in any case, and never one a fragment reaches.
 func (r claudeRunner) remove(ctx context.Context, selector string) error {
 	name, ok := wholeNameClaudeProfile(r.store.ListProfiles(), selector)
 	if !ok {

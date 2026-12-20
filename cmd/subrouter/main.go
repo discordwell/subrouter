@@ -643,11 +643,11 @@ func run(args []string) error {
 }
 
 func runForProgram(program string, args []string) error {
-	// The account grammar's one fold (sr_grammar.go), before the `codex` case
-	// below: that case is the Codex launcher, which would run `codex add` as a
-	// prompt. `sr codex login|logout` are deliberately NOT folded: they reach
-	// the real Codex CLI against ~/.codex -- the human's own login under
-	// upstream's isolated-Codex model, never a pooled account (owner decision 1).
+	// The account grammar's one fold, before the `codex` case below: that case
+	// is the Codex launcher, which would run `codex add` as a prompt. `sr codex
+	// login|logout` are deliberately NOT folded: they reach the real Codex CLI
+	// against ~/.codex -- the human's own login under upstream's isolated-Codex
+	// model, never a pooled account (owner decision 1).
 	args, err := foldAccountGrammar(program, args)
 	if err != nil {
 		return err

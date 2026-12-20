@@ -7,13 +7,12 @@ import (
 	"github.com/discordwell/subrouter/internal/accounts"
 )
 
-// A switch or an import says what it cost the pool (PATCHES §136). Under the
-// isolated-Codex model (owner decision 1) exporting a pool account to ~/.codex
-// takes it out of serving, the switch's pre-sync can overwrite a second pool
-// record with ~/.codex's own login, and `sr import` makes or overwrites a
-// record from that login; the daemon refuses all of them. The behaviour stays;
-// these lines say it, one per record, with the add that gives the pool its own
-// login again.
+// A switch or an import says what it cost the pool. Under the isolated-Codex
+// model (owner decision 1) exporting a pool account to ~/.codex takes it out
+// of serving, the switch's pre-sync can overwrite a second pool record with
+// ~/.codex's own login, and `sr import` makes or overwrites a record from that
+// login; the daemon refuses all of them. The behaviour stays; these lines say
+// it, one per record, with the add that gives the pool its own login again.
 
 // codexServingBefore is the daemon's answer for each record of store, read
 // before a command changes their provenance, from the serving report sr
@@ -31,7 +30,6 @@ func codexServingBefore(store accounts.CodexStore) (codexServingReport, bool) {
 	return report, true
 }
 
-// served reports whether the daemon serves the record stored under key.
 func (report codexServingReport) served(key string) bool {
 	refusal, ok := report.refusals[key]
 	return ok && refusal == ""
@@ -89,8 +87,7 @@ func (r srRunner) printImportServing(before codexServingReport, imported account
 
 // codexSwitchRefusesProvider refuses to make another provider's API key the
 // active Codex credential: ~/.codex, OpenCode and pi would each take it as an
-// OpenAI key. The picker refuses such a row (ensureUsageRowSwitchable) and
-// `sr switch <key>` refuses it the same way (PATCHES §136).
+// OpenAI key.
 func codexSwitchRefusesProvider(program, name string, provider accounts.Provider) error {
 	if provider == "" || provider == accounts.ProviderCodex {
 		return nil
