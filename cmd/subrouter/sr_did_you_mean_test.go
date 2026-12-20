@@ -7,6 +7,7 @@ package main
 // is what it was.
 
 import (
+	"fmt"
 	"regexp"
 	"strings"
 	"testing"
@@ -150,6 +151,65 @@ func TestCommandWithNoSingleNearMissIsAnsweredAsBefore(t *testing.T) {
 				t.Errorf("keyless sr %s named %q: %v", strings.Join(args, " "), token, err)
 			}
 		}
+	}
+}
+
+// `sr claude LIST`, or any Claude verb in another case, never launches Claude
+// (PATCHES §136). The dispatch matches verbs as typed, so it took the word for
+// a profile and launched Claude. It is answered as `sr Status` is, with the
+// verb as the help spells it; an alias (ls), or a verb this machine's help
+// does not show (move, on a machine with no remote.key), offers nothing, and
+// still nothing runs.
+func TestClaudeVerbInAnotherCaseNeverLaunches(t *testing.T) {
+	for _, tc := range []struct {
+		keyed   bool
+		program string
+		args    []string
+		want    string
+	}{
+		{true, "sr", []string{"claude", "LIST"}, "unknown command: sr claude LIST. Did you mean: sr claude list"},
+		{true, "sr", []string{"claude", "List"}, "unknown command: sr claude List. Did you mean: sr claude list"},
+		{true, "subrouter", []string{"claude", "LIST"}, "unknown command: subrouter claude LIST. Did you mean: subrouter claude list"},
+		{true, "cx", []string{"claude", "LIST"}, "unknown command: cx claude LIST. Did you mean: cx claude list"},
+		{true, "sr", []string{"claude", "Remove", "work"}, "unknown command: sr claude Remove. Did you mean: sr claude remove"},
+		{true, "sr", []string{"claude", "ADDR", "a@example.com"}, "unknown command: sr claude ADDR. Did you mean: sr claude addr"},
+		{true, "sr", []string{"claude", "Run", "work"}, "unknown command: sr claude Run. Did you mean: sr claude run"},
+		{true, "sr", []string{"claude", "MOVE", "work"}, "unknown command: sr claude MOVE. Did you mean: sr claude move"},
+		{true, "sr", []string{"claude", "LS"}, "unknown command: sr claude LS\nsr claude - Manage local profiles"},
+		{false, "sr", []string{"claude", "LIST"}, "unknown command: sr claude LIST. Did you mean: sr claude list"},
+		{false, "sr", []string{"claude", "MOVE", "work"}, "unknown command: sr claude MOVE\nsr claude - Manage local profiles"},
+	} {
+		t.Run(fmt.Sprintf("keyed=%v %s %s", tc.keyed, tc.program, strings.Join(tc.args, " ")), func(t *testing.T) {
+			var m *grammarMachine
+			if tc.keyed {
+				m = newGrammarMachine(t, true, "home")
+			} else {
+				m = newGrammarMachine(t, false)
+			}
+			// A profile the word is part of: the launch took it.
+			m.addOAuthProfile("worklist")
+			before := m.claudeInvocations()
+			var out string
+			var err error
+			if tc.program == "cx" {
+				out, err = m.runCX(tc.args...)
+			} else {
+				out, err = m.run(tc.program, tc.args...)
+			}
+			if err == nil || !strings.HasPrefix(err.Error(), tc.want) {
+				t.Fatalf("got %v\nwant %s\n%s", err, tc.want, out)
+			}
+			if !strings.Contains(tc.want, "\n") && err.Error() != tc.want {
+				t.Fatalf("got %v\nwant exactly %s", err, tc.want)
+			}
+			if !tc.keyed && strings.Contains(strings.ToLower(err.Error()), "did you mean: sr claude move") {
+				t.Fatalf("a keyless machine offered a remote verb: %v", err)
+			}
+			if runs := strings.TrimPrefix(m.claudeInvocations(), before); runs != "" {
+				t.Fatalf("the real Claude CLI ran: %s", runs)
+			}
+			m.requireDaemonUntouched()
+		})
 	}
 }
 

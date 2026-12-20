@@ -241,6 +241,13 @@ func isClaudeCommandWord(word string) bool {
 	return isClaudeVerb(word) || word == "run" || word == "proxy"
 }
 
+// isClaudeCommandWordAsTyped is isClaudeCommandWord in the case the dispatch
+// matches: exactly as typed.
+func isClaudeCommandWordAsTyped(word string) bool {
+	_, ok := claudeManagementSubcommands[word]
+	return ok || word == "run" || word == "proxy"
+}
+
 // A "did you mean" offers only a command the dispatch would accept here
 // (PATCHES §136): its candidates are the tables above, less every word no help
 // text this machine shows names. That drops aliases (ls, rm, use), internal
@@ -337,13 +344,25 @@ func (r srRunner) unknownAccountCommand(word string) error {
 // Claude verb and no profile answers to it: one line and the verb it was
 // likely meant to be, before any launch path starts the daemon (PATCHES
 // §136). A word a profile answers to launches that profile, as before, and a
-// word near no verb goes on as before.
+// word near no verb goes on as before. A verb in another case (`sr claude
+// LIST`) is refused whatever profile answers to it: the dispatch matches
+// verbs as typed, so it was a launch, of Claude, on whichever profile
+// contains the word.
 func (r srRunner) claudeVerbTypo(args []string) error {
-	if len(args) == 0 || isClaudeCommandWord(args[0]) || strings.ContainsAny(args[0], " \t\r\n") {
+	if len(args) == 0 || isClaudeCommandWordAsTyped(args[0]) || strings.ContainsAny(args[0], " \t\r\n") {
 		return nil
 	}
 	program := r.programOrSubrouter()
-	refusal := refusalNear("unknown command: "+program+" claude "+args[0], args[0], program+" claude ", claudeVerbWords())
+	message := "unknown command: " + program + " claude " + args[0]
+	refusal := refusalNear(message, args[0], program+" claude ", claudeVerbWords())
+	if !strings.HasPrefix(args[0], "-") && isClaudeCommandWord(strings.ToLower(args[0])) {
+		if refusal != nil {
+			return refusal
+		}
+		// An alias, or a verb this machine's help does not show: no guess
+		// to offer (PATCHES 17), and still no launch.
+		return fmt.Errorf("%s\n%s", message, claudeHelpText())
+	}
 	if refusal == nil {
 		return nil
 	}
