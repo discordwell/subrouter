@@ -261,3 +261,30 @@ func TestHelpNamesCompletionWhereItIsDispatched(t *testing.T) {
 		}
 	}
 }
+
+// `sr claude help` names --new and the question it skips (PATCHES §136): a
+// Claude add whose new name is one character from an existing account asks
+// "Did you mean ...?", and off a terminal refuses with "add --new", which no
+// help named.
+func TestClaudeHelpNamesNewAndTheQuestionItSkips(t *testing.T) {
+	want := "  sr claude login [name]        Same as 'sr claude addr'\n" +
+		"    --new                       On add, addr or login: the name is a new account, so do not ask\n" +
+		"                                \"Did you mean ...?\" when it is one character from an existing one\n"
+	for _, keyed := range []bool{true, false} {
+		var m *grammarMachine
+		if keyed {
+			m = newGrammarMachine(t, true, "home")
+		} else {
+			m = newGrammarMachine(t, false)
+		}
+		for _, program := range []string{"sr", "subrouter"} {
+			out, err := m.run(program, "claude", "help")
+			if err != nil {
+				t.Fatalf("%s claude help: %v", program, err)
+			}
+			if !strings.Contains(out, want) {
+				t.Errorf("keyed=%v %s claude help lacks %q:\n%s", keyed, program, want, out)
+			}
+		}
+	}
+}
