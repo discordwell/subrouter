@@ -1590,6 +1590,7 @@ func (r claudeRunner) run(ctx context.Context, args []string) error {
 			return fmt.Errorf("sr claude %s is the browser OAuth login and takes no setup token; "+
 				"a setup token is 'sr claude add <name>'", args[0])
 		}
+		options.oauth = true
 		if options, err = r.confirmNewProfileName(ctx, options); err != nil {
 			return err
 		}

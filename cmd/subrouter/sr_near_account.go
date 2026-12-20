@@ -136,7 +136,9 @@ func (r srRunner) claudeNamesOnServers(ctx context.Context) []serverClaudeNames 
 // profile and is one character from an existing Claude account, this
 // machine's or a configured server's, or a server's in another letter case,
 // is asked about on a terminal and refused anywhere else; --new skips the
-// question.
+// question. --new on a name that exists is refused: this machine's in any
+// case, or, for a browser login, which §109 moves to a server holding its
+// name, a server's exact name.
 //
 // 2026-12-19: the owner asked that making a new account whose name is one character from an existing one warns first.
 func (r claudeRunner) confirmNewProfileName(ctx context.Context, options claudeAddOptions) (claudeAddOptions, error) {
@@ -150,7 +152,13 @@ func (r claudeRunner) confirmNewProfileName(ctx context.Context, options claudeA
 		}
 		return options, nil
 	}
-	if options.isNew || claude.ValidateProfileNameAllowEmail(typed) != nil {
+	if claude.ValidateProfileNameAllowEmail(typed) != nil {
+		return options, nil
+	}
+	if options.isNew {
+		if options.oauth {
+			return options, r.refuseNewOnAServersName(ctx, typed)
+		}
 		return options, nil
 	}
 	near, ok := r.nearClaudeName(ctx, typed)
@@ -175,6 +183,30 @@ func (r claudeRunner) confirmNewProfileName(ctx context.Context, options claudeA
 		fmt.Fprintf(r.out, "Creating a new profile %q.\n", typed)
 	}
 	return options, nil
+}
+
+// refuseNewOnAServersName refuses --new on a browser login whose name a
+// configured server holds exactly: §109 would move the new login over that
+// server's account, which --new says this is not (PATCHES §136).
+func (r claudeRunner) refuseNewOnAServersName(ctx context.Context, typed string) error {
+	if r.serverClaudeNames == nil {
+		return nil
+	}
+	var holders []string
+	for _, server := range r.serverClaudeNames(ctx) {
+		if slices.Contains(server.names, typed) {
+			holders = append(holders, server.server)
+		}
+	}
+	switch len(holders) {
+	case 0:
+		return nil
+	case 1:
+		return fmt.Errorf("--new: server %s already has a Claude account named %q; nothing was created. "+
+			"The same command without --new signs that account in again there.", holders[0], typed)
+	}
+	return fmt.Errorf("--new: servers %s already have a Claude account named %q; nothing was created.",
+		strings.Join(holders, ", "), typed)
 }
 
 // nearClaudeName is the existing Claude account nearest typed: a server's
