@@ -910,6 +910,7 @@ All are on `127.0.0.1:31415` and answer loopback with no token.
 | `GET /_subrouter/accounts` | The pool: ID, provider, and auth mode. |
 | `GET /_subrouter/pool.json` | The router's order, with `rank` and `reason`. `/_subrouter/pool` is the same as a page. |
 | `GET /_subrouter/peers/usage-status` | Each peer's `usage-status` as the peer link last read it. |
+| `GET /_subrouter/peers/account-names` | The accounts this daemon's peers hold, as a list of `peer`, `provider` and `name`, for tab completion (§136). The names come from the usage body the peer link last read for each peer: a Claude account by its profile name, and a Codex browser login by its login email or label, never its stored key. It starts no read of a peer and reads no credential. Loopback only: a tailnet caller gets 403 even with the admin token, the public listener does not serve it, and any method but GET gets 405. |
 | `POST /_subrouter/reload-accounts` | Re-reads the store. |
 | `GET /_subrouter/drain-status` | Whether the daemon is draining. `sr drain`, `sr resume`, and `sr drain-status` use the drain socket. |
 | `POST /_subrouter/claude-reset` | Claims a saved Claude reset. Use `sr claude reset` only, and only when asked. |

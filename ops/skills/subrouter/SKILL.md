@@ -73,6 +73,7 @@ Loopback callers need no token. Routes are hyphenated, and a guessed route such 
 | `/_subrouter/sessions` | Each `session_id` with its `account_id` and `served_by`, plus `served_peer` and `served_account` for a session that a peer serves (§49). A subagent placed on its own has its own row, with `parent_session_id` and `agent_id` (§115). |
 | `/_subrouter/pool.json` | The router's own ranking, as `rank` and `reason`. |
 | `/_subrouter/peers/usage-status` | Each peer's usage-status as this daemon's peer link last read it, with `reachable` and `as_of`. Loopback only (§32). |
+| `/_subrouter/peers/account-names` | The `peer`, `provider` and `name` of each account the peers hold, from those same last reads. It starts no read of a peer. Loopback only, for tab completion (§136). |
 | `/_subrouter/burn.json` | The pool's burn per meter, over this daemon's and every peer's accounts (§92.2). |
 | `/_subrouter/accounts` | The account registry. |
 | `/_subrouter/health`, `/_subrouter/ready` | Liveness, and readiness to serve. |
