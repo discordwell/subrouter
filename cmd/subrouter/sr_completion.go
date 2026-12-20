@@ -35,7 +35,6 @@ import (
 // names it, and no completion offers it.
 const completeCommand = "__complete"
 
-// completionShells are the shells `completion` writes a script for.
 var completionShells = []string{"bash", "zsh"}
 
 func completionUsage(program string) string {
@@ -155,8 +154,7 @@ type completionPosition struct {
 }
 
 // Options offered at a word that starts with "-": the add options and
-// --server (design-d.md, D2). Each is one the command's parser takes
-// (TestCompletionOffersOnlyOptionsTheCommandTakes).
+// --server.
 var (
 	codexAddFlags   = []string{"--device-auth", "--email"}
 	claudeAddFlags  = []string{"--new", "--oauth", "--setup-token", "--token"}
@@ -216,7 +214,6 @@ func endsWithUnknownOption(typed []string) bool {
 	return true
 }
 
-// completionCandidates is every word the position after typed takes.
 func completionCandidates(typed []string, partial string) []string {
 	// After --, every word is the launched CLI's; after an option this does
 	// not know, the word may be its value. Under claude or codex, an option
