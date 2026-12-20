@@ -315,6 +315,35 @@ func helpCommandWords(text, prefix string) map[string]bool {
 
 var commandWordPattern = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
 
+// srHelpColumn is where srHelp's descriptions start, after "  sr " and a
+// command of up to 19 more characters; a longer command has its description
+// on the next line.
+const srHelpColumn = 24
+
+// helpForProgram is help text written for sr, as srHelp holds it, laid out
+// for the program typed: each sr word becomes program, and each continuation
+// line moves as far as the command lines did, so it stays under their text.
+func helpForProgram(program, text string) string {
+	if program == "sr" {
+		return text
+	}
+	column := strings.Repeat(" ", srHelpColumn)
+	moved := strings.Repeat(" ", srHelpColumn+len(program)-len("sr"))
+	lines := strings.Split(text, "\n")
+	for i, line := range lines {
+		if rest, ok := strings.CutPrefix(line, column); ok {
+			line = moved + rest
+		}
+		lines[i] = srWordPattern.ReplaceAllStringFunc(line, func(word string) string {
+			return strings.Replace(word, "sr", program, 1)
+		})
+	}
+	return strings.Join(lines, "\n")
+}
+
+// srWordPattern is the program's name in help text: sr as a word of its own.
+var srWordPattern = regexp.MustCompile(`(^|[ (])sr\b`)
+
 // refusalNear is the refusal of a mistyped command word, message, ending with
 // the command it was likely meant to be: prefix and the one of candidates the
 // word is a near miss of. It is nil when the word is an option or a near miss

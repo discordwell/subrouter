@@ -3128,16 +3128,15 @@ Team vault management:
   %[1]s account remove <id>
   %[1]s logout             Revoke this machine's cmux.com session
 
+%[2]s
 Usage:
   %[1]s                    Show usage across all configured providers
                            Local accounts first, then each configured server
                            and each peer server this machine's daemon reaches;
                            set SR_STATUS_SERVERS=0 to stay local-only
   %[1]s add                Add an account; asks whether it is Codex or Claude
-  %[1]s add codex [--device-auth] [--email <email>]
-                           Add a Codex account to the pool (isolated OAuth login; same as
-                           %[1]s codex add). --email pins who must sign in
-  %[1]s codex login|logout Run the real Codex CLI against ~/.codex (your own login, never the pool)
+  %[1]s add codex [<email>] [--device-auth]
+                           The same as %[1]s codex add
   %[1]s add claude <name>  Add a Claude profile from a 1-year setup token (same as %[1]s claude add)
                            With a selected server the token is also copied there
   %[1]s addr claude [<name>]
@@ -3152,13 +3151,9 @@ Usage:
   %[1]s claude remove <name> --server <server>
                            Remove a Claude account from a server
   %[1]s add-key            Add an API key account
-  %[1]s import             Import current ~/.codex/auth.json account
-  %[1]s list [--ids]       List accounts; --ids adds exact identifiers
-  %[1]s switch [email]     Switch active Codex account and sync OpenCode/pi
   %[1]s g [email]          Switch active account, sync OpenCode/pi, and restart Codex.app
   %[1]s gui [email]        Switch active account, sync OpenCode/pi, and restart Codex.app
   %[1]s gui-switch [email] Switch active account, sync OpenCode/pi, and restart Codex.app
-  %[1]s remove <account>   Remove an account
   %[1]s status [--json]    Show usage across all configured providers (non-interactive)
   %[1]s plot               Chart 7-day burn pace per provider, with its ceiling
                            and the unspent accounts expiring soonest
@@ -3176,24 +3171,11 @@ Usage:
   %[1]s kimi list          List Kimi CLI and managed subscription accounts
   %[1]s kimi remove <label>
                            Remove one managed Kimi subscription account
-  %[1]s pick               Switch to the recommended account, failing if none has quota
   %[1]s reset [email]      Redeem a rate-limit reset credit (best candidate, or --all)
   %[1]s claude reset <name|email>
                            Claim a Claude account's one saved usage-limit reset now (same as
                            %[1]s reset claude <name|email>); asks first only when the week has
                            more than 10%% left or rolls within a day
-  %[1]s codex reset <name|email>
-                           The same for one Codex account's reset credit (same as
-                           %[1]s reset codex <name|email>)
-  %[1]s usage [days]       Refresh and show API-key spend
-  %[1]s trace <email>      Show OAuth refresh breadcrumbs for an account
-  %[1]s codex isolation-check [--json] [--retiring-state-dir PATH] [--allow-shared-active ACCOUNT]...
-                           Check serving credential isolation without changing credentials
-  %[1]s codex migrate-isolation [--device-auth]
-                           Re-enroll legacy Codex OAuth accounts without changing local Codex auth
-  %[1]s codex enroll-isolated --retiring-state-dir PATH [--device-auth] [--only ACCOUNT]...
-                           Enroll the full isolated candidate by default; repeat --only for
-                           validation-only accounts (partial candidates cannot activate)
 
   %[1]s remote -v          List local, cmux hosted, and self-hosted remotes
   %[1]s remote use local   Route agents through this computer
@@ -3279,7 +3261,7 @@ Session stickiness:
   set --sr-switch-interval=0 to disable. It never rewrites ~/.codex/auth.json.
   For %[1]s codex, set SUBROUTER_CODEX_USER_EMAIL and/or SUBROUTER_CODEX_ACCOUNT_ID instead.
   The proxy also checks common session headers, query params, and small JSON bodies.
-`, program)
+`, program, helpForProgram(program, srCodexAccountsHelp))
 }
 
 // publicListenerRefusal is the public listener's own startup guard, extracted so
