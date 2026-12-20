@@ -430,8 +430,9 @@ func codexVerbNearMiss(word string) (string, bool) {
 // namesBothProvidersError refuses a spelling that names both providers and
 // offers it under each provider that has its verb: typed without its
 // provider words, and with the verb in lower case, the one case the dispatch
-// reads a Claude verb in (`sr claude LIST` is refused). A Codex add takes only
-// an email, so it is offered only for one, or for none. With --server only
+// reads every Claude verb in (`sr claude LIST` is refused; only add, which the
+// fold reads, is taken in any case). A Codex add takes only an email, so it
+// is offered only for one, or for none. With --server only
 // reset takes the flag under both providers; any other verb's offer would be
 // retired or refuse the flag, and offering just the provider whose form works
 // would steer a removal to it, so such a spelling gets no offer.
