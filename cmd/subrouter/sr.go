@@ -61,14 +61,8 @@ Usage:
                            set SR_STATUS_SERVERS=0 to stay local-only
   sr <provider> <verb>  Provider first always works: sr claude add, sr codex add
   sr add                Ask whether to add Codex or Claude
-  sr add codex [--device-auth] [--email <email>]
-                        Add Codex to the active local or hosted pool (same as
-                        sr codex add); the login runs in a throwaway CODEX_HOME
-                        and never changes local Codex auth. --email pins who
-                        the login must sign in as
-                        With a selected server the account is minted there
-  sr codex login|logout Run the real Codex CLI against ~/.codex (your own
-                        personal Codex login, never a pooled account)
+  sr add codex [<email>] [--device-auth]
+                        The same as sr codex add
   sr add claude <name>  Add a Claude profile from a 1-year setup token (same as
                         sr claude add <name>): no refresh token, nothing rotates
                         With a selected server the token is also copied there
@@ -95,13 +89,9 @@ Usage:
                         qwen-anthropic, claude)
   sr key-credit         List Claude API-key credit grants (remaining, expiry, pace)
   sr key-credit set <label> --amount 200 --expires YYYY-MM-DD [--spent N]
-  sr import             Import current ~/.codex/auth.json account
-  sr list [--ids]        List accounts; --ids adds exact identifiers
-  sr switch [email]     Switch active Codex account and sync OpenCode/pi
   sr g [email]          Switch active account, sync OpenCode/pi, and restart Codex.app
   sr gui [email]        Switch active account, sync OpenCode/pi, and restart Codex.app
   sr gui-switch [email] Switch active account, sync OpenCode/pi, and restart Codex.app
-  sr remove <account>   Remove an account from this machine's pool
   sr status [--json]    Show usage across all configured providers (non-interactive)
   sr plot               Chart 7-day burn pace per provider, with its ceiling
                         and the unspent accounts expiring soonest
@@ -127,31 +117,15 @@ Usage:
   sr kimi list          List Kimi CLI and managed subscription accounts
   sr kimi remove <label>
                         Remove one managed Kimi subscription account
-  sr pick               Switch to the recommended account, failing if none has quota
   sr claude reset <name|email>
                         Claim a Claude account's one saved usage-limit reset
                         now, through the daemon that holds it (same as
                         sr reset claude <name|email>). It asks first only when
                         the week has more than 10% left or rolls within a day
-  sr codex reset <name|email>
-                        The same for one Codex account's reset credit (same as
-                        sr reset codex <name|email>)
   sr reset [email]      Redeem a rate-limit reset credit (pick best, or --all)
                         The older Codex spelling, verb first, with its smart pick
-  sr usage [days]       Refresh and show API-key spend
-  sr trace <email>      Show OAuth refresh breadcrumbs for an account
   sr errors [--provider claude|codex] [--since 1h] [--account ID] [--json]
                         Show recent upstream errors and every account's quota at the newest one
-  sr codex isolation-check [--json] [--retiring-state-dir PATH] [--allow-shared-active ACCOUNT]...
-                        Check serving credential isolation without changing credentials
-  sr codex migrate-isolation [--device-auth]
-                        Re-enroll legacy OAuth accounts without changing local Codex auth
-  sr codex enroll-isolated --retiring-state-dir PATH [--device-auth] [--only ACCOUNT]...
-                        Enroll the full isolated candidate by default; repeat --only for
-                        validation-only accounts (partial candidates cannot activate)
-  sr codex attest-legacy [--state-dir PATH] [--dry-run] [--only ACCOUNT]...
-                        Prove legacy OAuth accounts isolated without a browser:
-                        refresh each once and require the refresh token to rotate
   sr daemon bind-state <absolute-state-dir>
                         Bind loopback CLI relays to an isolated supervised daemon store
   sr daemon unbind-state
@@ -161,6 +135,7 @@ Usage:
   sr az codex [args]    Run Codex exclusively on Azure (alias: sr azure codex)
   sr oai codex [args]   Run Codex with OpenAI API keys (alias: sr openai codex)
 
+` + srCodexAccountsHelp + `
 Getting started:
   sr login              Authenticate with cmux.com through Stack Auth
                         Use --hosted-url for a staging public origin
@@ -248,6 +223,59 @@ Running agents:
 
 These account commands also work at top level as subrouter <command> and sr <command>.
 The subrouter cx <command> form is kept as a compatibility alias.
+`
+
+// srCodexAccountsHelp is the Codex accounts section of both help texts,
+// srHelp and usageText (PATCHES §136). It is written for sr, so a help line
+// names `sr codex …` as ops/skills's check reads it, and helpForProgram lays
+// it out for the program typed. Each `sr codex` verb is one of the fold's or
+// codexAccountCommands' (TestHelpNamesOnlyCodexAccountCommandsThatExist).
+const srCodexAccountsHelp = `Codex accounts:
+  sr codex add [<email>] [--device-auth]
+                        Sign an account in to the pool with a browser login of
+                        its own (--device-auth: with a device code). The email
+                        pins who must sign in; --email <email> is the same.
+                        Your own ~/.codex is not touched
+                        With a selected server the account is added there
+  sr codex list [--ids] List the stored accounts and API keys; --ids adds
+                        exact identifiers
+  sr codex status [--json]
+                        Show every provider's usage, as sr status does
+  sr codex remove <account>
+                        Remove one account or API key, named in full
+  sr codex switch [<email>]
+                        Make a pool account your own Codex login (~/.codex,
+                        OpenCode and pi); the pool stops serving it. With no
+                        email it shows the accounts and asks which
+  sr codex pick         Switch to the recommended account, as switch does;
+                        fails if none has quota
+  sr codex import       Store your own ~/.codex login as an account; the pool
+                        does not serve it
+  sr codex reset <name|email>
+                        Redeem one account's saved reset credit now (same as
+                        sr reset codex <name|email>). It asks first when the
+                        week has more than 10% left or rolls within a day
+  sr codex trace <email>
+                        Show an account's OAuth refresh breadcrumbs
+  sr codex usage [days] Refresh and show API-key spend
+  sr codex isolation-check [--json] [--retiring-state-dir PATH] [--allow-shared-active ACCOUNT]...
+                        Name each account the daemon will not serve, and why;
+                        changes nothing
+  sr codex migrate-isolation [--device-auth]
+                        Sign each of those accounts in again, one login at a
+                        time
+  sr codex attest-legacy [--state-dir PATH] [--dry-run] [--only ACCOUNT]...
+                        Without a browser, prove that accounts stored before
+                        isolated logins are isolated: refresh each once and
+                        require its refresh token to rotate
+  sr codex enroll-isolated --retiring-state-dir PATH [--device-auth] [--only ACCOUNT]...
+                        For a cutover: sign each account of the retiring store
+                        in again, into this state directory. With --only, just
+                        those, to validate; such a store cannot go live
+  sr codex login|logout The Codex CLI's own login and logout, on your ~/.codex,
+                        never the pool. Any other word after sr codex starts Codex
+  sr list|status|remove|switch|pick|import|trace|usage
+                        The same commands without the word codex
 `
 
 // srRunner deliberately has no useServingAPI switch. Upstream (977e933, #293)
