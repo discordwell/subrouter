@@ -128,7 +128,7 @@ func mainVerbAllowedInEndedSession(program string, args []string) bool {
 		return runnerVerbAllowedInEndedSession(args)
 	}
 	switch args[0] {
-	case "help", "-h", "--help", "probe", "fingerprint", "accounts":
+	case "help", "-h", "--help", "probe", "fingerprint", "accounts", "completion":
 		return true
 	case "cx":
 		return runnerVerbAllowedInEndedSession(args[1:])

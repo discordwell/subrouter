@@ -737,6 +737,8 @@ func runForProgram(program string, args []string) error {
 		return drainCommand(args[0], args[1:], os.Stdout, os.Stderr)
 	case "token":
 		return tokenCommand(args[1:], os.Stdout, os.Stderr, time.Now)
+	case "completion":
+		return completionCommand(program, args[1:], os.Stdout)
 	case "help", "-h", "--help":
 		usage(program)
 		return nil
@@ -745,7 +747,7 @@ func runForProgram(program string, args []string) error {
 			return srForProgram(program, args)
 		}
 		unknown := fmt.Sprintf("unknown command %q", args[0])
-		if refusal := refusalNear(unknown, args[0], program+" ", srCommandWords()); refusal != nil {
+		if refusal := refusalNear(unknown, args[0], program+" ", programCommandWords()); refusal != nil {
 			return refusal
 		}
 		return errors.New(unknown)
