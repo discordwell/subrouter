@@ -71,7 +71,21 @@ The first path is `~/bin/sr`. The other two are in this clone's `ops/bin`.
 
 Run `sr` only with a subcommand. Bare `sr` ends at an interactive `Switch to (#):` prompt, and a stray digit and Enter switch your active account.
 
-`sr completion zsh` prints a tab-completion script for zsh, and `sr completion bash` prints one for bash. It completes the commands, the account names and, once you add a box, the server names.
+Tab completion is optional. `sr completion zsh` prints a completion script for zsh, the macOS shell. Save it in a folder of your own:
+
+```bash
+mkdir -p ~/.zfunc
+sr completion zsh > ~/.zfunc/_sr
+```
+
+Then add these two lines to `~/.zshrc`, or only the first one, above the existing `compinit` line, if the file already has one:
+
+```bash
+fpath=(~/.zfunc $fpath)
+autoload -Uz compinit && compinit
+```
+
+Open a new Terminal window, type `sr ` and press Tab: it lists the commands. It completes the commands, Claude profile names, Codex accounts by their login email and the add options. Once you add a box, it completes server names, and the box's account names when this Mac's daemon runs a build that publishes them. In bash, save `sr completion bash` to a file and source that file from `~/.bash_profile`; [README.md](../README.md#tab-completion) says why macOS's bash 3.2 needs a file.
 
 ## Add your accounts
 
@@ -81,7 +95,7 @@ Add each ChatGPT Pro account by its login email:
 sr codex add <email>
 ```
 
-Codex runs its login in a throwaway `CODEX_HOME`. Sign in as that account in the browser. A login as any other account is refused, and nothing is stored. The command ends with three lines:
+Give the address alone, such as `alice@example.com`. Codex runs its login in a throwaway `CODEX_HOME`. Sign in as that account in the browser. A login as any other account is refused, and nothing is stored. The command ends with three lines:
 
 ```
 Added Codex account <email> (<plan>) to this machine's pool.
@@ -97,7 +111,7 @@ Add each Claude Max account:
 sr claude addr <name>
 ```
 
-`<name>` is a label you choose, such as `work`. Without it, the profile is named after the account's email. Sign in as that account in the browser, and finish the steps the terminal prints. The command prints `Added Claude profile "<name>".`, followed by the account's email and plan. The login stays on this Mac. Once you add a box, a login under a name the box already holds moves there instead (§109).
+`<name>` is a label you choose, such as `work`. Without it, the profile is named after the account's email. If the name is one character from a profile you already have, the command asks `Did you mean "<existing>"? [Y/n]` before the browser opens: answer `n` to make the new profile, or add `--new` to the command. Sign in as that account in the browser, and finish the steps the terminal prints. The command prints `Added Claude profile "<name>".`, followed by the account's email and plan. The login stays on this Mac. Once you add a box, a login under a name the box already holds moves there instead (§109).
 
 Type `addr`, not `add`. `sr claude add <name>` stores a one-year setup token with no refresh token.
 
