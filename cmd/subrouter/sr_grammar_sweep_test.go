@@ -430,6 +430,41 @@ func TestGrammarRetiredCodexAddPointersKeepTheEmail(t *testing.T) {
 	}
 }
 
+// A retired Codex add's pointer echoes the word typed only when it is an
+// email (PATCHES §136). `sr openai add work` pointed at `sr codex add work`,
+// which is refused as not an email; it points at `sr codex add` again, as it
+// did before the pointers kept the email.
+func TestGrammarRetiredCodexAddPointersEchoOnlyAnEmail(t *testing.T) {
+	for _, tc := range []struct {
+		keyed bool
+		args  []string
+		want  string
+	}{
+		{false, []string{"openai", "add", "work"}, "`sr openai add` is retired; use `sr codex add`"},
+		{false, []string{"chatgpt", "login", "--email", "work"}, "`sr chatgpt login` is retired; use `sr codex add`"},
+		{false, []string{"openai", "add", "Alice <a@example.com>"}, "`sr openai add` is retired; use `sr codex add`"},
+		{false, []string{"add", "local", "codex", "work"}, "`sr add local codex` is retired; use `sr codex add`"},
+		{false, []string{"add", "local", "openai", "--email=work"}, "`sr add local openai` is retired; use `sr codex add`"},
+		{true, []string{"add", "box2", "codex", "work"}, "`sr add box2 codex` is retired; use `SUBROUTER_CODEX_SERVER=box2 sr codex add`"},
+		{true, []string{"add", "remote", "codex", "work"}, "`sr add remote codex` is retired; use `sr codex add` with the server selected (`sr remote use <server>`)"},
+	} {
+		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
+			boxes := []string{}
+			if tc.keyed {
+				boxes = []string{"home", "box2"}
+			}
+			m := newGrammarMachine(t, tc.keyed, boxes...)
+			_, err := m.run("sr", tc.args...)
+			if err == nil || err.Error() != tc.want {
+				t.Fatalf("sr %s: %v\nwant %s", strings.Join(tc.args, " "), err, tc.want)
+			}
+			if runs := m.codexInvocations(); len(runs) > 0 {
+				t.Fatalf("a retired spelling ran Codex: %v", runs)
+			}
+		})
+	}
+}
+
 // `sr logout --help` and `-h` print the usage line and succeed, and a blank
 // argument is a usage error that shows it (PATCHES §136). They answered
 // "unexpected arguments: --help" and "unexpected arguments: " with nothing
