@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"math"
@@ -16,7 +17,8 @@ import (
 )
 
 // The daemon claims an account's next saved reset by itself when the account
-// runs out (PATCHES §93). This file is §93.1: the mode, the two moments a
+// runs out (PATCHES §93), or when the reset is about to expire (§142,
+// auto_reset_expiry.go). This file is §93.1: the mode, the two moments a
 // claim is considered, the owner's under-1-percent condition, which reset,
 // the one decision, and shadow mode, which logs what real mode would claim.
 // Real mode's claim, in place and never twice, is §93.2 (auto_reset_claim.go).
@@ -54,7 +56,9 @@ func (m AutoResetMode) String() string {
 // under 1% left on the meter the reset gives back -- the week for a full
 // Claude reset or a Codex credit, the Fable meter for a Fable reset. The
 // owner keeps this condition on until they turn it off themselves
-// (SUBROUTER_AUTO_RESET_NEAR_EMPTY=0), "once we're more confident".
+// (SUBROUTER_AUTO_RESET_NEAR_EMPTY=0), "once we're more confident". Since their
+// ruling of 2026-12-21 a reset about to expire does not need it
+// (autoResetBeforeExpiry).
 const autoResetNearEmptyLeft = 0.01
 
 const (
@@ -130,7 +134,8 @@ func autoResetFoldsOlderSpenders() bool {
 	return mode == AutoResetReal
 }
 
-// autoResetMoment is when a claim is considered: at the wall, or on a reading.
+// autoResetMoment is when a claim is considered: at the wall, on a reading, or
+// before the reset expires (autoResetBeforeExpiry).
 type autoResetMoment string
 
 const (
@@ -183,6 +188,17 @@ func (k autoResetKind) tableKind() accounts.ResetKind {
 		return accounts.ResetKindCodexRateLimits
 	}
 	return accounts.ResetKindUnknown
+}
+
+// restartsClock is whether a claim of k starts a new seven days, from the
+// kinds table.
+func (k autoResetKind) restartsClock() accounts.ClockRestart {
+	provider := accounts.ProviderClaude
+	if k == autoResetKindCodexCredit {
+		provider = accounts.ProviderCodex
+	}
+	spec, _ := accounts.ResetKindNamed(provider, k.tableKind())
+	return spec.RestartsClock
 }
 
 func (k autoResetKind) words() string {
@@ -240,7 +256,8 @@ type AutoResetDecision struct {
 	// Turn is what the request at the wall got from the daemon, as today.
 	Turn string `json:"turn,omitempty"`
 	// Rule is what §94.2's rule used, absent when it did not decide: the
-	// rule off, or a check of §93.1 stopped the claim first.
+	// rule off, a check of §93.1 stopped the claim first, or the reset was
+	// about to expire (§142).
 	Rule *AutoResetRule `json:"rule,omitempty"`
 }
 
@@ -303,6 +320,9 @@ type autoResetReading struct {
 	// roll is when the meter's window rolls, as the reading gave it; zero
 	// when it gave none.
 	roll time.Time
+	// length is how long that window is, zero when the reading gave none. A
+	// Codex plan can meter 30 days where the others meter a week.
+	length time.Duration
 }
 
 // autoResetFacts is everything one decision reads.
@@ -373,6 +393,9 @@ func decideAutoReset(f autoResetFacts) AutoResetDecision {
 	if f.next.kind == autoResetKindUnknown {
 		d.Reason = "the next reset is of a kind this daemon does not know (" + f.next.what + "); such a reset is never claimed automatically"
 		return d
+	}
+	if f.moment == autoResetBeforeExpiry {
+		return decideBeforeExpiry(f, d)
 	}
 	meter := f.next.kind.meter()
 	left, known, why := autoResetMeterLeft(f, meter)
@@ -874,17 +897,20 @@ func (s Server) considerAutoReset(ctx context.Context, account accounts.Account,
 	f.readings = autoResetReadingsOf(row)
 	f.next = s.autoResetNextFor(account, row, f.moment, f.now)
 	d := decideAutoReset(f)
-	if d.Verdict == AutoResetWouldClaim && provider == accounts.ProviderCodex {
+	// A claim before the expiry asks neither for the credit, named by the list
+	// as last read, nor for what a claim at the limit is worth (§142).
+	atLimit := f.moment != autoResetBeforeExpiry
+	if atLimit && d.Verdict == AutoResetWouldClaim && provider == accounts.ProviderCodex {
 		f.next = s.autoResetCodexCredit(ctx, memory, account, f.now)
 		d = decideAutoReset(f)
 	}
 	// §94.2's facts are gathered only for a claim §93.1's rule would make.
-	if d.Verdict == AutoResetWouldClaim && AutoResetWorth() {
+	if atLimit && d.Verdict == AutoResetWouldClaim && AutoResetWorth() {
 		f.worth = s.autoResetWorthFor(account, f)
 		d = decideAutoReset(f)
 	}
 	d.At, d.Account, d.Provider, d.Mode, d.Turn = f.now, account.ID, provider, mode.String(), turn
-	d.Label = autoResetLabel(row, account.ID)
+	d.Label = autoResetLabel(row, cmp.Or(account.Label, account.ID))
 	return d, f
 }
 
@@ -992,7 +1018,7 @@ func autoResetReadingsIn(provider accounts.Provider, windows []accounts.UsageWin
 	note := func(meter autoResetMeter, window accounts.UsageWindow) {
 		left := min(max((100-window.UsedPercent)/100, 0), 1)
 		if current, ok := out[meter]; !ok || left < current.left {
-			out[meter] = autoResetReading{left: left, at: at, roll: window.ResetTime(at)}
+			out[meter] = autoResetReading{left: left, at: at, roll: window.ResetTime(at), length: time.Duration(window.LimitWindowSeconds) * time.Second}
 		}
 	}
 	for _, window := range windows {
@@ -1058,6 +1084,9 @@ func (s Server) autoResetNextFor(account accounts.Account, row *AccountUsageStat
 			claim.at.UTC().Format(time.RFC3339) + ", not from a reading"}
 	}
 	if accountProviderOrCodex(account) == accounts.ProviderCodex {
+		if moment == autoResetBeforeExpiry {
+			return s.AccountRef.sharedHeldResets().nextCredit(account.ID, now)
+		}
 		reset := block
 		if reset == nil && row != nil {
 			reset = row.ComplimentaryReset
@@ -1077,7 +1106,12 @@ func (s Server) autoResetNextFor(account accounts.Account, row *AccountUsageStat
 	grant, refusal := chooseClaudeResetGrant(state.status, "", now)
 	if refusal != "" && !(moment == autoResetAtTheWall && grant != nil && grant.ID == state.status.NextGrantID &&
 		claudeGrantWaitsOnlyForALimit(state.status, *grant, now)) {
-		return autoResetNext{none: refusal}
+		next := autoResetNext{none: refusal}
+		if grant != nil && grant.ID == state.status.NextGrantID {
+			// So the expiry moment says why it cannot claim this one (§142).
+			next.expiresAt = grant.EndsAt
+		}
+		return next
 	}
 	next := autoResetNext{kind: autoResetKindUnknown, id: grant.ID, expiresAt: grant.EndsAt, what: "clears " + strings.Join(grant.Clears, ", ")}
 	switch grant.Kind() {
@@ -1126,8 +1160,13 @@ func (s Server) autoResetCodexCredit(ctx context.Context, memory *autoResets, ac
 	if !cached.found {
 		return autoResetNext{none: "the account holds no reset credit that can be redeemed now"}
 	}
-	next := autoResetNext{kind: autoResetKindCodexCredit, id: cached.credit.ID, expiresAt: cached.credit.ExpiresAt}
-	if resetType := strings.TrimSpace(cached.credit.ResetType); resetType != "" && resetType != codexRateLimitsResetType {
+	return autoResetNextCredit(cached.credit)
+}
+
+// autoResetNextCredit is credit as the next reset a claim would spend.
+func autoResetNextCredit(credit accounts.RateLimitResetCredit) autoResetNext {
+	next := autoResetNext{kind: autoResetKindCodexCredit, id: credit.ID, expiresAt: credit.ExpiresAt}
+	if resetType := strings.TrimSpace(credit.ResetType); resetType != "" && resetType != codexRateLimitsResetType {
 		next.kind, next.what = autoResetKindUnknown, "reset_type "+resetType
 	}
 	return next

@@ -19,7 +19,7 @@ var resetChoiceDocNames = []string{
 	"reset loading: would choose",
 	"no longer chosen",
 	"one at a time",
-	"likely to expire unused",
+	"not likely to reach its limit in time",
 	"5 minutes old",
 }
 

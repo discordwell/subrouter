@@ -25,6 +25,7 @@ var autoResetDocNames = []string{
 	"SUBROUTER_AUTO_RESET=1",
 	"no headers",
 	"restart",
+	"about to expire",
 }
 
 // What no doc may say since §93: that nothing claims a reset by itself, or

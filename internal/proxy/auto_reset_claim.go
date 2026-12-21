@@ -71,8 +71,11 @@ func autoResetWaitFor(provider accounts.Provider) time.Duration {
 type autoResetClaim struct {
 	// deadline is when the turns stop waiting.
 	deadline time.Time
-	done     chan struct{}
-	result   autoResetClaimResult
+	// early is a claim on an account that is not at its limit (§142): its
+	// turns are served as they come, and wait for nothing.
+	early  bool
+	done   chan struct{}
+	result autoResetClaimResult
 }
 
 // autoResetClaimResult is what a claim came to.
@@ -129,8 +132,9 @@ type resetReadAfter struct {
 }
 
 // autoResetAfterOf judges the reading after a landed claim for meters, the
-// meters the claim must give back, and words it for the claim's reason.
-func autoResetAfterOf(provider accounts.Provider, meters []autoResetMeter, windows []accounts.UsageWindow, read resetReadAfter) (autoResetAfter, string) {
+// meters the claim must give back, each back at backUsed percent used or less,
+// and words it for the claim's reason.
+func autoResetAfterOf(provider accounts.Provider, meters []autoResetMeter, backUsed float64, windows []accounts.UsageWindow, read resetReadAfter) (autoResetAfter, string) {
 	notTaken := func(why string) (autoResetAfter, string) {
 		return autoResetAfterNotTaken, "the reading after it could not be taken (" + why +
 			"); the provider used the reset, so the waiting turns go on the same account"
@@ -152,7 +156,7 @@ func autoResetAfterOf(provider accounts.Provider, meters []autoResetMeter, windo
 		switch {
 		case !ok:
 			missing = append(missing, meter)
-		case (1-reading.left)*100 > autoResetBackUsed:
+		case (1-reading.left)*100 > backUsed:
 			return autoResetAfterSpent, "the reading after it does not show " + autoResetMetersWords(meters) +
 				" back, so the waiting turns get today's answer"
 		}
@@ -208,8 +212,13 @@ type autoResetLatch struct {
 	// of a worker that left in the middle of one: such a claim counts as sent.
 	Finished bool `json:"finished"`
 	Sent     bool `json:"sent"`
+	// BackUsed is how used a meter may read and count as back when that is not
+	// autoResetBackUsed: half of what it read before a claim on an account that
+	// was not at its limit (§142). Without it a week claimed at 40% used would
+	// read back at 40%, on a claim that never landed.
+	BackUsed float64 `json:"back_used,omitempty"`
 	// BackAt is when a reading measured after StartedAt showed every meter in
-	// Meters back (autoResetBackUsed).
+	// Meters back (backUsed).
 	BackAt  time.Time `json:"back_at,omitzero"`
 	Outcome string    `json:"outcome,omitempty"`
 }
@@ -227,6 +236,13 @@ func (l autoResetLatch) blocks(now time.Time) string {
 			l.StartedAt.UTC().Format(time.RFC3339), autoResetMetersWords(l.Meters))
 	}
 	return ""
+}
+
+func (l autoResetLatch) backUsed() float64 {
+	if l.BackUsed > 0 {
+		return l.BackUsed
+	}
+	return autoResetBackUsed
 }
 
 // unsettled is a claim that may have reached the provider, or is still
@@ -248,11 +264,8 @@ func (m *autoResets) currentLatch(key string, stored autoResetLatch, readings ma
 	return latch, settled
 }
 
-// autoResetUnsettledClaim says why key's last automatic claim is not settled,
-// read as a decision reads its latch, or "" when it is (PATCHES §96): §95's
-// choice passes over such an account, since no claim can follow on it until a
-// reading shows its meters back.
-func (s Server) autoResetUnsettledClaim(key string, readings map[autoResetMeter]autoResetReading) string {
+// autoResetLatchNow is key's latch as a decision on readings reads it.
+func (s Server) autoResetLatchNow(key string, readings map[autoResetMeter]autoResetReading) autoResetLatch {
 	stored, _ := s.loadAutoResetLatch(key)
 	memory := s.AccountRef.sharedAutoResets()
 	memory.mu.Lock()
@@ -261,6 +274,15 @@ func (s Server) autoResetUnsettledClaim(key string, readings map[autoResetMeter]
 	if settled {
 		s.saveAutoResetLatch(key, latch)
 	}
+	return latch
+}
+
+// autoResetUnsettledClaim says why key's last automatic claim is not settled,
+// read as a decision reads its latch, or "" when it is (PATCHES §96): §95's
+// choice passes over such an account, since no claim can follow on it until a
+// reading shows its meters back.
+func (s Server) autoResetUnsettledClaim(key string, readings map[autoResetMeter]autoResetReading) string {
+	latch := s.autoResetLatchNow(key, readings)
 	if !latch.unsettled() {
 		return ""
 	}
@@ -274,7 +296,7 @@ func (l *autoResetLatch) settle(readings map[autoResetMeter]autoResetReading) bo
 	if l.StartedAt.IsZero() || !l.BackAt.IsZero() {
 		return false
 	}
-	back, ok := autoResetMetersBack(l.Meters, readings, l.StartedAt)
+	back, ok := autoResetMetersBack(l.Meters, l.backUsed(), readings, l.StartedAt)
 	if ok {
 		l.BackAt = back
 	}
@@ -282,13 +304,13 @@ func (l *autoResetLatch) settle(readings map[autoResetMeter]autoResetReading) bo
 }
 
 // autoResetMetersBack reports whether every meter reads back (at most
-// autoResetBackUsed) on a reading measured after since, and when the newest
-// of those was measured.
-func autoResetMetersBack(meters []autoResetMeter, readings map[autoResetMeter]autoResetReading, since time.Time) (time.Time, bool) {
+// backUsed percent used) on a reading measured after since, and when the
+// newest of those was measured.
+func autoResetMetersBack(meters []autoResetMeter, backUsed float64, readings map[autoResetMeter]autoResetReading, since time.Time) (time.Time, bool) {
 	var newest time.Time
 	for _, meter := range meters {
 		reading, ok := readings[meter]
-		if !ok || !reading.at.After(since) || (1-reading.left)*100 > autoResetBackUsed {
+		if !ok || !reading.at.After(since) || (1-reading.left)*100 > backUsed {
 			return time.Time{}, false
 		}
 		if reading.at.After(newest) {
@@ -342,6 +364,9 @@ func (s Server) autoResetRunningClaim(account accounts.Account) *autoResetClaim 
 // gate the limit left (§93.2).
 func (s Server) autoResetWaitBeforeSend(ctx context.Context, provider accounts.Provider, id string) {
 	claim := s.autoResetRunningClaim(accounts.Account{ID: id, Provider: provider})
+	if claim != nil && claim.early {
+		return
+	}
 	claim.waitFor(ctx, s.Lifecycle)
 }
 
@@ -373,6 +398,11 @@ func (s Server) startAutoResetClaim(account accounts.Account, f autoResetFacts, 
 	claim := &autoResetClaim{deadline: time.Now().Add(autoResetWaitFor(d.Provider)), done: make(chan struct{})}
 	latch = autoResetLatch{Provider: d.Provider, Account: account.ID, Kind: d.Kind, Reset: d.Reset,
 		Meters: autoResetClaimMeters(kind, f), StartedAt: f.now}
+	if f.moment == autoResetBeforeExpiry {
+		left := f.readings[kind.meter()].left
+		claim.early = left >= autoResetNearEmptyLeft
+		latch.BackUsed = min(autoResetBackUsed, (1-left)*100/2)
+	}
 	memory.running[key] = claim
 	memory.latches[key] = latch
 	d.Reason += "; claiming it now"
@@ -420,10 +450,10 @@ func (s Server) runAutoResetClaim(account accounts.Account, key string, claim *a
 	if result.landed {
 		memory := s.AccountRef.sharedAutoResets()
 		memory.mu.Lock()
-		meters := memory.latches[key].Meters
+		latch := memory.latches[key]
 		memory.mu.Unlock()
 		var words string
-		result.after, words = autoResetAfterOf(d.Provider, meters, after, read)
+		result.after, words = autoResetAfterOf(d.Provider, latch.Meters, latch.backUsed(), after, read)
 		result.reason += "; " + words
 	}
 	s.finishAutoResetClaim(key, claim, d, result)
@@ -475,8 +505,9 @@ func (s Server) finishAutoResetClaim(key string, claim *autoResetClaim, d AutoRe
 // the owner's condition is on the reset's meter must have under 1% left. At
 // the wall the refusal is the evidence, and nothing more is read. At either
 // moment §103's gate is judged again on the read the claim goes by, just
-// before it sends (holdBeforeSend). It returns what came of it and the
-// reading after it.
+// before it sends (holdBeforeSend). Before the reset expires it reads live too,
+// and checkBeforeExpiry judges that read alone (§142). It returns what came of
+// it and the reading after it.
 func (s Server) autoResetClaimClaude(account accounts.Account, grant string, f autoResetFacts) (autoResetClaimResult, []accounts.UsageWindow, resetReadAfter) {
 	work, cancelWork := context.WithTimeout(context.Background(), ClaudeResetBudget)
 	defer cancelWork()
@@ -484,10 +515,13 @@ func (s Server) autoResetClaimClaude(account accounts.Account, grant string, f a
 	defer cancelCaller()
 	claim := false
 	request := ClaudeResetRequest{Account: account.ID, ConfirmAccount: account.ID, DryRun: &claim, GrantID: grant,
-		readLive: f.moment == autoResetOnAReading}
+		readLive: f.moment != autoResetAtTheWall}
 	memory := s.AccountRef.sharedAutoResets()
 	request.check = func(windows []accounts.UsageWindow, at time.Time) error {
 		live := autoResetReadingsIn(accounts.ProviderClaude, windows, at)
+		if f.moment == autoResetBeforeExpiry {
+			return f.checkBeforeExpiry(live, f.next.expiresAt, memory.clock())
+		}
 		if f.moment == autoResetOnAReading {
 			if moment, read := live[f.readingMeter]; !read || (1-moment.left)*100 < autoResetReadingUsed {
 				return fmt.Errorf("the live reading before the claim no longer says %s is at least 99.5%% used", f.readingMeter.words())
@@ -530,6 +564,7 @@ func (s Server) autoResetClaimClaude(account accounts.Account, grant string, f a
 // whatever the owner's condition, since nothing else stops a redeem of a
 // week that rolled; while the condition is on the live week must have under
 // 1% left; and §103's gate must pass on the live reading (holdBeforeSend).
+// Before the credit expires (§142) checkBeforeExpiry stands for all three.
 func (s Server) autoResetClaimCodex(account accounts.Account, f autoResetFacts) (autoResetClaimResult, []accounts.UsageWindow, resetReadAfter) {
 	ctx, cancel := context.WithTimeout(context.Background(), autoResetCodexClaimBudget)
 	defer cancel()
@@ -540,6 +575,11 @@ func (s Server) autoResetClaimCodex(account accounts.Account, f autoResetFacts) 
 			return fmt.Errorf("the credit it would spend is of a kind this daemon does not know (reset_type %s)", resetType)
 		}
 		readings := autoResetReadingsIn(accounts.ProviderCodex, live.before, now)
+		if f.moment == autoResetBeforeExpiry {
+			err := f.checkBeforeExpiry(readings, live.credit.ExpiresAt, memory.clock())
+			sent = err == nil
+			return err
+		}
 		week, read := readings[autoResetWeek]
 		if f.moment == autoResetOnAReading && (!read || (1-week.left)*100 < autoResetReadingUsed) {
 			return errors.New("the live reading before the consume no longer says the week is at least 99.5% used")
@@ -553,7 +593,7 @@ func (s Server) autoResetClaimCodex(account accounts.Account, f autoResetFacts) 
 		sent = true
 		return nil
 	}
-	result := s.redeemAccountChecked(ctx, account, false, f.moment == autoResetOnAReading, approve)
+	result := s.redeemAccountChecked(ctx, account, false, f.moment != autoResetAtTheWall, approve)
 	switch {
 	case result.Reset:
 		credit := ""

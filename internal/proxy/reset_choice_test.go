@@ -281,8 +281,8 @@ func TestOneCodexAccountIsChosenAtATime(t *testing.T) {
 // 5. Inside a kind's expiry window every holder of it is chosen whatever the
 // need (here no, at 0.5), ordered by expiry, then by value; for Codex more
 // than one at a time. A holder whose projected wall falls after the expiry is
-// chosen last, with a sentence that says its reset is likely to expire
-// unused: x20b, whose claim at its wall (84 hours away, 0.45 of a week) is
+// chosen last, with a sentence that says it is not likely to reach its limit
+// in time: x20b, whose claim at its wall (84 hours away, 0.45 of a week) is
 // worth more than x20a's (0.31), still comes after it.
 func TestInsideTheExpiryWindowEveryHolderIsChosen(t *testing.T) {
 	codex := func(id string, left float64, toRoll, expires time.Duration) choiceAccount {
@@ -296,10 +296,10 @@ func TestInsideTheExpiryWindowEveryHolderIsChosen(t *testing.T) {
 		codex("x20c", 0.1, 150*time.Hour, 20*time.Hour))
 	wantChosen(t, "Codex holders in their windows", got, selectacct.ResetChoiceCodexWeek, "x10", "x20c", "x20a", "x20b")
 	wantWords(t, "a holder in its window", got.chosen["x10"].Why, "is inside its expiry window", "every holder of it is loaded")
-	wantWords(t, "the last", got.chosen["x20b"].Why, "is likely to expire unused", "after the reset expires at")
+	wantWords(t, "the last", got.chosen["x20b"].Why, "not likely to reach its limit in time", "only a claim just before the expiry uses that")
 	for _, id := range []string{"x10", "x20a", "x20c"} {
-		if strings.Contains(got.chosen[id].Why, "likely to expire unused") {
-			t.Fatalf("%s says its reset is likely to expire unused: %s", id, got.chosen[id].Why)
+		if strings.Contains(got.chosen[id].Why, "not likely to reach its limit") {
+			t.Fatalf("%s says it is not likely to reach its limit in time: %s", id, got.chosen[id].Why)
 		}
 	}
 
