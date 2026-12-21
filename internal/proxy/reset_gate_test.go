@@ -3,6 +3,7 @@ package proxy
 import (
 	"context"
 	"math"
+	"net/http"
 	"reflect"
 	"strings"
 	"testing"
@@ -103,10 +104,82 @@ func TestOnlyLastChanceClaimsInsideADayOfTheRoll(t *testing.T) {
 		{"the expiry window open, 6 hours before the roll, not its last chance", windowOpen(sixHours).facts(true), AutoResetHeldBack,
 			AutoResetByRollGate, []string{"held back: the week rolls in 6h, under 24h"}},
 		{"the expiry window open and its last chance", windowOpen(expiring(sixHours, 5*time.Hour)).facts(true), AutoResetWouldClaim,
-			AutoResetByExpiryWindow, []string{"inside its expiry window"}},
+			AutoResetByLastChance, []string{"its last chance: it expires at 2026-11-23T17:00:00Z, before the week rolls at 2026-11-23T18:00:00Z"}},
 		{"the expiry window open, the roll not read", unread, AutoResetNoClaim, AutoResetByRollUnread,
 			[]string{"the roll of the week is not read", "so nothing is claimed"}},
 	})
+}
+
+// Inside a day of the roll a reset is claimed at the limit only when more time
+// to spend the week is left before the roll than between the roll and the
+// reset's expiry. The first case is the claim of 2026-12-21 21:32Z, which was
+// made: 20.5 hours before the roll of a reset good for 61.5 hours after it. It
+// waits for the roll, and the last hour before its expiry still claims it
+// (§142). The second reset is as good as gone an hour after the roll.
+func TestInsideADayOfTheRollTheSideWithMoreTimeDecides(t *testing.T) {
+	const minute = time.Minute
+	var cases []gateCase
+	for _, c := range []struct {
+		name            string
+		toRoll, expires time.Duration
+		verdict         AutoResetVerdict
+		by              AutoResetRuleStep
+		reason          string
+	}{
+		{"20.5h before the roll and 61.5h after", 20*time.Hour + 30*minute, 82 * time.Hour, AutoResetHeldBack, AutoResetByRollGate,
+			"held back: the week rolls in 20h30m, under 24h"},
+		{"20h before the roll and 1h after", 20 * time.Hour, 21 * time.Hour, AutoResetWouldClaim, AutoResetByLastChance,
+			"its last chance: 20h left before the week rolls, and only 1h after that before the reset expires"},
+		{"10h before the roll and a minute less after", 10 * time.Hour, 20*time.Hour - minute, AutoResetWouldClaim, AutoResetByLastChance,
+			"10h left before the week rolls, and only 9h59m after that"},
+		{"10h on either side: it waits", 10 * time.Hour, 20 * time.Hour, AutoResetHeldBack, AutoResetByRollGate, "held back: the week rolls in 10h"},
+		{"the reset expires before the roll", 20 * time.Hour, 15 * time.Hour, AutoResetWouldClaim, AutoResetByLastChance,
+			"its last chance: it expires at 2026-11-24T03:00:00Z, before the week rolls at 2026-11-24T08:00:00Z"},
+	} {
+		fixture := windowOpen(worthFixture{kind: autoResetKindWeek, left: 0, toRoll: c.toRoll, expires: c.expires, pool: 0.88, own: 1.01})
+		wall := fixture.facts(true)
+		wall.moment, wall.wallMeter, wall.readingMeter = autoResetAtTheWall, autoResetWeek, ""
+		cases = append(cases, gateCase{c.name + ", at the wall", wall, c.verdict, c.by, []string{c.reason}},
+			gateCase{c.name + ", at a reading", fixture.facts(true), c.verdict, c.by, []string{c.reason}})
+	}
+	checkGate(t, cases)
+}
+
+// The same through a real daemon. The reset good for 61.5 hours after the roll
+// is not claimed, and the turn at the wall moves as it does with no saved
+// reset. The one good for an hour after it is claimed, and serves the turn.
+func TestARealTurnAtTheWallInsideADayOfTheRoll(t *testing.T) {
+	setAutoResetForTest(t, AutoResetReal, true)
+	setAutoResetWorthForTest(t, true)
+	for _, c := range []struct {
+		name       string
+		roll, ends time.Duration
+		claims     int
+		verdict    AutoResetVerdict
+	}{
+		{"61.5 hours after the roll", 20*time.Hour + 30*time.Minute, 82 * time.Hour, 0, AutoResetHeldBack},
+		{"an hour after the roll", 20 * time.Hour, 21 * time.Hour, 1, AutoResetClaimed},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			profiles := map[string]*claudeClaimProfile{"spare": {week: 40, fable: 10}}
+			for _, name := range []string{"held", "b", "c"} {
+				profiles[name] = &claudeClaimProfile{week: 95, grants: []bool{false}, usableEarly: true, roll: c.roll, ends: time.Now().Add(c.ends)}
+			}
+			f := newClaudeClaimFake(t, profiles)
+			d := f.daemon(t, "")
+			d.server.AccountRef.SetUsageHistory(claudeWeekBurns(t, map[string]float64{"held": 1.01, "spare": 0.75}))
+			d.pinSession("conversation", "held")
+			f.set("held", func(p *claudeClaimProfile) { p.week = 100 })
+			answer := d.turn("conversation", opusModel)
+			f.wantClaims(c.name, c.claims)
+			if inPlace := strings.Contains(answer.body, "msg_held"); answer.status != http.StatusOK || inPlace != (c.claims == 1) {
+				t.Fatalf("the turn got %+v, served in place %v", answer, inPlace)
+			}
+			if decision := d.decision("held"); decision.Verdict != c.verdict || decision.Moment != "wall" {
+				t.Fatalf("decision %+v, want %s at the wall", decision, c.verdict)
+			}
+		})
+	}
 }
 
 // fableOutLowWeek is an account out of Fable whose next reset, the one a
@@ -156,12 +229,16 @@ func TestTheChoiceLoadsNothingTowardAClaimTheGateWouldHold(t *testing.T) {
 		selectacct.ResetChoiceWeek, "held")
 	last := choose(choiceNow, resetCodexHold{}, nearRoll(25*time.Hour, 30*time.Hour)...)
 	wantChosen(t, "its last chance", last, selectacct.ResetChoiceWeek, "held")
-	wantWords(t, "its last chance", last.chosen["held"].Why, "last chance")
+	wantWords(t, "its last chance", last.chosen["held"].Why, "last chance: 19h58m left before the week rolls, and only 5h after that")
+	// 21 hours after the roll are fewer than the 25 before it, and more than
+	// the 19h58m from the wall.
+	wantChosen(t, "more time after the roll than from its wall", choose(choiceNow, resetCodexHold{}, nearRoll(25*time.Hour, 46*time.Hour)...),
+		selectacct.ResetChoiceWeek)
 
 	// Four holders of one week reset expiring in 250 hours, at 0.5 a week:
 	// they need 1.65 weeks for the 3.3 weeks they have left, so the window is
 	// open. Held reaches its limit in 25 hours, 15 before its roll; the reset
-	// is not in its last chance, since it expires after the roll plus a week.
+	// is not in its last chance, with 210 hours after the roll.
 	window := []choiceAccount{{id: "held", kind: accounts.ResetKindClaudeWeek, week: 0.3, fable: 0.5, toRoll: 40 * time.Hour,
 		expires: 250 * time.Hour, weekBurn: 0.5}}
 	for _, id := range []string{"w1", "w2", "w3"} {

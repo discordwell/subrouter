@@ -212,7 +212,6 @@ func (p resetPool) weigh(c resetCandidate) resetWeighing {
 	if read {
 		wall, wallKnown = projectedWall(reading.left, meterDemand(pool), now)
 	}
-	last := rollRead && lastChance(w.expires, reading.roll, rate)
 	var value claimValue
 	if wallKnown && rollRead {
 		w.toRoll = reading.roll.Sub(wall)
@@ -225,6 +224,7 @@ func (p resetPool) weigh(c resetCandidate) resetWeighing {
 		heading = fmt.Sprintf("at the pool's whole demand it reaches its limit in %s", shortDuration(wall.Sub(now)))
 		limit = wall
 	}
+	last := lastChance(w.expires, reading.roll, limit)
 	// §103's gate, as a claim at the limit the account is heading for would
 	// meet it: nothing is loaded toward a claim the gate would hold, inside
 	// the expiry window too. Outside the window the pool's need is read first,
@@ -268,8 +268,7 @@ func (p resetPool) weigh(c resetCandidate) resetWeighing {
 		w.why = held(needs)
 	case last:
 		w.qualifies = true
-		w.why = fmt.Sprintf("%s, and it is its %s's last chance: it expires at %s, before the account could meet its next wall after the roll at %s",
-			needs, kind, w.expires.UTC().Format(time.RFC3339), reading.roll.UTC().Format(time.RFC3339))
+		w.why = fmt.Sprintf("%s, and its %s is in %s", needs, kind, lastChanceWords(meter, w.expires, reading.roll, limit))
 	case !wallKnown:
 		w.why = fmt.Sprintf("%s, but the pool's demand on it is not known, so where the account reaches its limit is not known", needs)
 		w.onPool = true

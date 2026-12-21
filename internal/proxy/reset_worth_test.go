@@ -219,29 +219,34 @@ func TestTheValueOfAClaim(t *testing.T) {
 	}
 }
 
-// Behaviour 5. A reset is in its last chance when it expires before the
-// account could meet its next wall: its roll plus a week over the rate, the
-// rate floored at 1.
+// Behaviour 5. A reset is in its last chance when less time is left between
+// the roll and its expiry than between the account's limit and the roll (since
+// §142; before, when it expired before the account's next wall).
 func TestLastChance(t *testing.T) {
 	roll := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
-	rate := func(v float64) claimRate { return claimRate{value: v} }
+	const hour = time.Hour
 	for _, tc := range []struct {
-		name    string
-		expires time.Time
-		rate    claimRate
-		want    bool
+		name          string
+		before, after time.Duration
+		want          bool
 	}{
-		{"expires before the roll", roll.Add(-time.Hour), rate(1), true},
-		{"two days after the roll at rate 1", roll.Add(48 * time.Hour), rate(1), true},
-		{"two days after the roll at rate 7", roll.Add(48 * time.Hour), rate(7), false},
-		{"ten days after the roll at rate 0.5, floored at 1", roll.Add(10 * 24 * time.Hour), rate(0.5), false},
-		{"eight days after the roll at rate 1", roll.Add(8 * 24 * time.Hour), rate(1), false},
-		{"after the roll in a pool all at its limit", roll.Add(time.Hour), claimRate{unbounded: true}, false},
-		{"no date", time.Time{}, rate(1), false},
+		{"20h before the roll and 1h after", 20 * hour, hour, true},
+		{"20.5h before and 61.5h after", 20*hour + hour/2, 61*hour + hour/2, false},
+		{"10h on either side", 10 * hour, 10 * hour, false},
+		{"expires with the roll", 10 * hour, 0, true},
+		{"expires before the roll", 10 * hour, -hour, true},
+		{"expires before the roll, the limit projected past it", -5 * hour, -hour, true},
+		{"expires after the roll, the limit projected past it", -5 * hour, hour, false},
 	} {
-		if got := lastChance(tc.expires, roll, tc.rate); got != tc.want {
+		if got := lastChance(roll.Add(tc.after), roll, roll.Add(-tc.before)); got != tc.want {
 			t.Errorf("%s: last chance %v, want %v", tc.name, got, tc.want)
 		}
+	}
+	if lastChance(time.Time{}, roll, roll.Add(-hour)) {
+		t.Error("a reset with no date is in its last chance")
+	}
+	if lastChance(roll, time.Time{}, roll) {
+		t.Error("a reset is in its last chance with the roll not read")
 	}
 }
 
