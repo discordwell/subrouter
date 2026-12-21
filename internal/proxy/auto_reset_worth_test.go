@@ -161,11 +161,10 @@ func TestLastChanceAndTheExpiryWindowOverrideTheRule(t *testing.T) {
 	unknownClock.restarts = accounts.ClockRestartUnknown
 	cases = append(cases, worthCase{"a kind whose clock is not known", unknownClock, AutoResetNoClaim,
 		[]string{"such a reset is never claimed automatically"}})
-	// Last chance is the reset expiring before the account could meet its
-	// next wall: the roll plus a week at the rate floored at 1.
+	// Last chance is less time after the roll than before it, here 60 hours.
 	cases = append(cases,
-		worthCase{"pressure 0.7, expiring 6 days after the roll", expiring(weekAt07, 60*time.Hour+6*burnDay), AutoResetWouldClaim, []string{"its last chance"}},
-		worthCase{"pressure 0.7, expiring 8 days after the roll", expiring(weekAt07, 60*time.Hour+8*burnDay), AutoResetHeldBack, nil})
+		worthCase{"pressure 0.7, expiring an hour after the roll", expiring(weekAt07, 61*time.Hour), AutoResetWouldClaim, []string{"its last chance"}},
+		worthCase{"pressure 0.7, expiring 61 hours after the roll", expiring(weekAt07, 121*time.Hour), AutoResetHeldBack, nil})
 	checkWorth(t, cases)
 }
 

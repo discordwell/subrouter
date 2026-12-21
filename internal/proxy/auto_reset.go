@@ -429,8 +429,7 @@ func (w autoResetWorth) rate() claimRate {
 
 // hold is §103's gate on claiming w's reset, which gives back meter, at now.
 func (w autoResetWorth) hold(meter autoResetMeter, now time.Time) resetHold {
-	last := !w.roll.IsZero() && lastChance(w.expires, w.roll, w.rate())
-	return resetHoldOf(meter, w.roll.Sub(now), !w.roll.IsZero(), last)
+	return resetHoldOf(meter, w.roll.Sub(now), !w.roll.IsZero(), lastChance(w.expires, w.roll, now))
 }
 
 // decideWorth is §94.2's rule, once every check of §93.1 has passed. A reset
@@ -467,13 +466,14 @@ func decideWorth(w autoResetWorth, meter autoResetMeter, now time.Time, reason s
 	case AutoResetNoClaim:
 		return hold.verdict, reason + "; " + hold.why + ", so nothing is claimed", by(hold.by)
 	}
+	// Before the window, so that a claim the gate let through on its last chance
+	// says so.
+	if lastChance(w.expires, w.roll, now) {
+		return AutoResetWouldClaim, reason + "; " + lastChanceWords(meter, w.expires, w.roll, now), by(AutoResetByLastChance)
+	}
 	if w.window != nil && !now.Before(w.window.OpensAt) {
 		return AutoResetWouldClaim, fmt.Sprintf("%s; inside its expiry window, open since %s, %s before the reset expires: any demand at the limit is enough",
 			reason, w.window.OpensAt.UTC().Format(time.RFC3339), shortDuration(time.Duration(w.window.LeadSeconds)*time.Second)), by(AutoResetByExpiryWindow)
-	}
-	if lastChance(w.expires, w.roll, rate) {
-		return AutoResetWouldClaim, fmt.Sprintf("%s; its last chance: it expires at %s, before the account could meet its next wall after the roll at %s at the rate %s",
-			reason, w.expires.UTC().Format(time.RFC3339), w.roll.UTC().Format(time.RFC3339), rate), by(AutoResetByLastChance)
 	}
 	if w.need.Answer == ResetNeedNo {
 		return AutoResetHeldBack, fmt.Sprintf("%s; held back: the pool does not need its saved resets on the %s (%s), so the rest of the pool can carry the work",
