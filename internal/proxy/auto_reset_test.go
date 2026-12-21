@@ -270,7 +270,7 @@ func (d *autoResetClaude) decision(account string) (AutoResetDecision, bool) {
 	return d.server.LastAutoResetDecision(accounts.ProviderClaude, account)
 }
 
-const opusModel = "claude-opus-5-5"
+const opusModel = claudeSubstituteOpusModel
 
 // heldAndSpare is two profiles: held, whose next reset is a week reset read
 // before any limit (so not usable now), and spare with room.
