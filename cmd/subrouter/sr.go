@@ -407,13 +407,10 @@ type srUsageRow struct {
 	// OAuth credential Anthropic revoked.
 	credit *proxy.ClaudeCreditStatus
 	// verdict is the router's own answer to a new session on the account
-	// (normalized.new_session, PATCHES §31), and resetChoice its holder's
-	// choice, published in real mode, to run it to its limit for its next
-	// saved reset (normalized.reset_choice, §95). A server's row and a row
-	// this machine's daemon read carry them (usageTableVerdict); nil is no
-	// verdict, never "ineligible". The Status cell reads them (§113).
+	// (normalized.new_session, PATCHES §31). A server's row and a row this
+	// machine's daemon read carry it (usageTableVerdict); nil is no verdict,
+	// never "ineligible". The Status cell reads it (§113).
 	verdict      *selectacct.NewSessionVerdict
-	resetChoice  *selectacct.ResetChoice
 	revokedSince time.Time
 	// revokedKind is the server's death kind: "revoked" or
 	// "org_oauth_disallowed".

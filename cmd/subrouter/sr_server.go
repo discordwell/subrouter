@@ -1952,7 +1952,7 @@ func usageRowsFromServerUsageStatuses(statuses []remoteServerUsageStatus) []srUs
 		if status.ProviderModels != nil {
 			row.providerModels = *status.ProviderModels
 		}
-		row.verdict, row.resetChoice = usageTableVerdict(status.Normalized)
+		row.verdict = usageTableVerdict(status.Normalized)
 		if status.Provider == accounts.ProviderClaude {
 			// The profile's name on the server, for the re-add hint; email
 			// above prefers the account's address (PATCHES §36).

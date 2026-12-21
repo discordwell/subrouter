@@ -229,13 +229,8 @@ func TestStatusTableStatusSaysWhatMattersNow(t *testing.T) {
 		row("drained", func(r *srUsageRow) {
 			r.verdict = &selectacct.NewSessionVerdict{Eligible: true, Reason: selectacct.VerdictBurndown, Burndown: true, LiveSessions: 1, AllowedSessions: 3}
 		}),
-		row("chosen-fable", func(r *srUsageRow) {
-			r.resetChoice = &selectacct.ResetChoice{Meter: selectacct.ResetChoiceFable, Order: 1}
+		row("loaded", func(r *srUsageRow) {
 			r.verdict = &selectacct.NewSessionVerdict{Eligible: true, Reason: selectacct.VerdictChosen, AllowedSessions: 20}
-		}),
-		row("chosen-week", func(r *srUsageRow) {
-			r.resetChoice = &selectacct.ResetChoice{Meter: selectacct.ResetChoiceWeek, Order: 2}
-			r.active = true
 		}),
 		row("active", func(r *srUsageRow) { r.active = true }),
 		row("reserved", func(r *srUsageRow) {
@@ -254,19 +249,18 @@ func TestStatusTableStatusSaysWhatMattersNow(t *testing.T) {
 	}
 	got := renderUsageTable(t, "120", rows)
 	assertUsageTable(t, "statuses", usageTableBlock(t, got, "Claude · "), `Claude · Max 20x ($200) · % left
-Account       Week  Fable  5h  Rolls  Resets  Status
-────────────  ────  ─────  ──  ─────  ──────  ───────────────
-revoked        60%    80%      3d     ?       revoked
-failed         60%    80%      3d     ?       error
-throttled                             ?       usage throttled
-drained        60%    80%      3d     ?       draining 1/3
-chosen-fable   60%    80%      3d     ?       chosen Fable #1
-chosen-week    60%    80%      3d     ?       chosen week #2
-active         60%    80%      3d     ?       active
-reserved       60%    80%      3d     ?       below reserve
-full           60%    80%      3d     ?       at cap 2/2
-no-verdict     60%    80%  1%  3d     ?       not routable
-steady         60%    80%      3d     ?
+Account     Week  Fable  5h  Rolls  Resets  Status
+──────────  ────  ─────  ──  ─────  ──────  ───────────────
+revoked      60%    80%      3d     ?       revoked
+failed       60%    80%      3d     ?       error
+throttled                           ?       usage throttled
+drained      60%    80%      3d     ?       draining 1/3
+loaded       60%    80%      3d     ?
+active       60%    80%      3d     ?       active
+reserved     60%    80%      3d     ?       below reserve
+full         60%    80%      3d     ?       at cap 2/2
+no-verdict   60%    80%  1%  3d     ?       not routable
+steady       60%    80%      3d     ?
 `)
 }
 

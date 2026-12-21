@@ -351,14 +351,15 @@ func compactDuration(seconds int64) string {
 //     reached"), "5h out, back 2h25m", "Fable out";
 //   - the router draining the account: "draining 0/2", sessions in flight
 //     of its allowance;
-//   - its holder's choice, published in real mode, to run it to its limit
-//     for its next saved reset: "chosen Fable #1", "chosen week #2";
 //   - "active";
 //   - the router refusing the account a new session, in its verdict's words
 //     ("below reserve", "at cap 2/2"). A row with no verdict -- one this
 //     process read itself while no daemon answered, or one from a server
 //     before §31 -- says what the CLI's own check says, "not routable",
 //     which is not the router's gate (ops/skills/subrouter/SKILL.md).
+//
+// An account chosen for its saved reset prints nothing here. Owner,
+// 2026-12-21: turn it off, it confused more than it told (PATCHES §139).
 func usageTableStatusCell(row srUsageRow) usageGridCell {
 	if row.servingRefusal != "" {
 		if cell, spent := spentMeterStatusCell(row); spent {
@@ -387,9 +388,6 @@ func usageTableStatusCell(row srUsageRow) usageGridCell {
 	verdict := row.verdict
 	if verdict != nil && verdict.Reason == selectacct.VerdictBurndown {
 		return usageGridCell{Text: "draining" + verdictSessions(verdict), Style: ansiGreen}
-	}
-	if choice := row.resetChoice; choice != nil {
-		return usageGridCell{Text: fmt.Sprintf("chosen %s #%d", resetChoiceMeterWord(choice.Meter), choice.Order), Style: ansiGreen}
 	}
 	if usageRowActive(row) {
 		return usageGridCell{Text: "active", Style: ansiCyan}
@@ -514,16 +512,6 @@ func verdictRefusalWords(verdict *selectacct.NewSessionVerdict) string {
 	return words
 }
 
-func resetChoiceMeterWord(meter selectacct.ResetChoiceMeter) string {
-	switch meter {
-	case selectacct.ResetChoiceFable:
-		return "Fable"
-	case selectacct.ResetChoiceWeek, selectacct.ResetChoiceCodexWeek:
-		return "week"
-	}
-	return string(meter)
-}
-
 // usageTableSpendCell is the server's Claude cost tier: "1 plan", "2 api
 // credits". A key whose credit is spent says so in Status.
 func usageTableSpendCell(row srUsageRow) usageGridCell {
@@ -539,17 +527,11 @@ func usageTableSpendCell(row srUsageRow) usageGridCell {
 	return usageGridCell{Text: text, Style: ansiDim}
 }
 
-// usageTableVerdict reads a status row's router verdict and its holder's
-// reset choice (published in real mode only) off its normalized view.
-// Absent is no verdict, never "ineligible", and a choice this build does
-// not rank on is none.
-func usageTableVerdict(normalized *proxy.NormalizedUsage) (*selectacct.NewSessionVerdict, *selectacct.ResetChoice) {
+// usageTableVerdict reads a status row's router verdict off its normalized
+// view. Absent is no verdict, never "ineligible".
+func usageTableVerdict(normalized *proxy.NormalizedUsage) *selectacct.NewSessionVerdict {
 	if normalized == nil {
-		return nil, nil
+		return nil
 	}
-	choice := normalized.ResetChoice
-	if choice != nil && !choice.Known() {
-		choice = nil
-	}
-	return normalized.NewSession, choice
+	return normalized.NewSession
 }

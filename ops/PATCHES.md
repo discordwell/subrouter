@@ -5069,7 +5069,7 @@ foxtrot                7%    80%              1d1h   1 Fable 3/9  draining 0/2
    - a dead or unread login, in the words the State column used: `revoked`, `org disabled`, `error`, `usage throttled` (a telemetry 429 with no account-wide reading), and for an API key whose credit is spent `credit spent, probe in 3h`;
    - a spent meter: `week out` (Codex: `limit reached`, `spend cap reached`), `5h out, back 2h25m`, `Fable out` (or `Opus out`, `Fable/Opus out`). A spent 5h comes before a spent Fable meter, because it stops every model;
    - the router draining the account, `normalized.new_session` with reason `burndown`: `draining 0/2`, sessions in flight of its allowance;
-   - its holder's reset choice published in real mode, `normalized.reset_choice`: `chosen Fable #1`, `chosen week #2` (a Codex choice reads `week`);
+   - its holder's reset choice published in real mode, `normalized.reset_choice`: `chosen Fable #1`, `chosen week #2` (a Codex choice reads `week`) (gone since §139);
    - `active`;
    - the router refusing a new session for another reason, in its verdict's words: `below reserve`, `at cap 2/2`, `5h low` (`short_floor`), `5h burn high` (`burn_projection`), `holdout`, `queue closed`, `pin only`, `exhausted`, `login invalid` (`auth_invalid`), any other reason with spaces for its underscores. With no verdict, the CLI's own check, shortened: `not routable`.
 5. `Resets` keeps its readings (`1 left`, `2 Fable 3/9`, `1 +1F 12/10`, `?` for not read, `1 left !elig`, `not elig`, `n/a`; Codex `3 left 12/14`, `avail`, `unknown`). An account with none left, used, expired or never granted, prints nothing, for both providers. When the account's last landed claim used the last one, the cell reads `0^` (§102).
@@ -6741,3 +6741,13 @@ Five tests in `cmd/subrouter` are red under `sr-local-ci` on the Mac at every co
 - Log: none.
 - Tests: `claude_opus_substitute_test.go`, `claude_opus_substitute_commit_test.go`, `tokenomics_test.go`
 - Related: §116 (the Fable pool of every peer comes first), §119 (tokenomics)
+
+## 139. `sr status` no longer prints a reset choice, and `srq` finds a Codex week by its length
+
+- What: an account chosen for its saved reset (§95) prints nothing in the `Status` column, where it read `chosen week #1`. The choice still routes, and `srq pool` and the board still show it.
+- Why: the owner, 2026-12-21: turn it off, it confused more than it told.
+- What: `srq` takes a Codex account's week, and its 5h window, by the length the window reports, and prints the 5h window in its own column.
+- Why: Codex brought its 5h window back under the name `primary` and reports the week beside it as `secondary`. `srq pool` and `srq resets` read the 5h window as the week, so an account with 8% of its week left read 54% used and rolling within the hour. §135 fixed the same reading in `sr plot`. The router was never affected: it goes by length.
+- Code: `cmd/subrouter/sr_status_table.go` (`usageTableStatusCell`, `usageTableVerdict`), `ops/bin/srq` (`quota_window`)
+- Tests: `TestStatusTableStatusSaysWhatMattersNow`; `srq selftest`, whose three new checks failed on the code before this
+- Amends: §113 (the Status cell's list)

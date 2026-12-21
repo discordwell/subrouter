@@ -78,10 +78,14 @@ WEEKLY_WINDOWS = {
 }
 SHORT_WINDOWS = {
     "claude": ("5h",),
-    # Codex dropped its 5h bucket around 2026-07-12; a codex row is weekly-only
-    # and must render its short column as "-", never as a copy of the weekly one.
     "codex": (),
 }
+# Codex names its windows by slot, and the week has been in both: "primary" on
+# a plan with no 5h window, "secondary" beside one. A codex window that gives
+# its length is therefore known by it, at the Go code's bar
+# (accounts.IsLongQuotaWindow), and the names above serve only an older daemon
+# that published no length.
+LONG_WINDOW_SECONDS = 6 * 24 * 3600
 # Presence of one of these windows is the real limit-reached signal on codex
 # ("spend/reached" on a usage-based seat); neither exists on claude.
 REACHED_WINDOWS = ("reached", "spend/reached")
@@ -350,11 +354,18 @@ def account_windows(row):
     return [w for w in (row.get("windows") or []) if not w.get("Feature")]
 
 
-def named_window(row, names):
-    if not names:
-        return None
+def quota_window(row, long):
+    """The account-wide week (long) or short window, or None if not published."""
+    provider = (row.get("provider") or "").lower()
+    names = (WEEKLY_WINDOWS if long else SHORT_WINDOWS).get(provider) or ()
     for window in account_windows(row):
-        if window.get("Name") in names:
+        name, length = window.get("Name"), window.get("LimitWindowSeconds") or 0
+        if name in REACHED_WINDOWS:
+            continue
+        if provider == "codex" and length > 0:
+            if (length >= LONG_WINDOW_SECONDS) == long:
+                return window
+        elif name in names:
             return window
     return None
 
@@ -377,8 +388,8 @@ def raw_usage(row):
     on a 3% week.
     """
     provider = (row.get("provider") or "").lower()
-    short = named_window(row, SHORT_WINDOWS.get(provider))
-    weekly = named_window(row, WEEKLY_WINDOWS.get(provider))
+    short = quota_window(row, long=False)
+    weekly = quota_window(row, long=True)
 
     def used(w):
         if not w:
@@ -394,14 +405,14 @@ def raw_usage(row):
 
     fable = fable_window(row)
     return {
-        # Whether the provider HAS a short window at all. Codex dropped its 5h
-        # bucket, so its short column is not-applicable, NOT unmeasured -- and a
-        # row that renders "??" for a window the provider does not publish reads
-        # as broken telemetry. Absence by design and absence of evidence must not
-        # print the same. A Claude row with a weekly reading and no 5h one is the
+        # Whether the account HAS a short window at all. Some Codex plans have
+        # no 5h window, so there the short column is not-applicable, NOT
+        # unmeasured -- and a row that renders "??" for a window the provider
+        # does not publish reads as broken telemetry. Absence by design and
+        # absence of evidence must not print the same. A Claude row with a weekly reading and no 5h one is the
         # first kind: Anthropic stopped publishing the 5h bucket around
         # 2026-10-31, so the 5h window was read and is not there.
-        "has_short_window": bool(SHORT_WINDOWS.get(provider)) and (short is not None or weekly is None),
+        "has_short_window": short is not None or (bool(SHORT_WINDOWS.get(provider)) and weekly is None),
         "short_used_percent": used(short),
         "short_reset_hours": hours(short),
         "weekly_used_percent": used(weekly),
@@ -749,21 +760,6 @@ def _verdicts(norm):
     }
 
 
-def weekly_window(row):
-    """The weekly window for this row's provider, or None if absent/unknown.
-
-    None means UNKNOWN. Callers must not render it as 0% or as exhausted.
-    """
-    provider = (row.get("provider") or "").lower()
-    names = WEEKLY_WINDOWS.get(provider)
-    if not names:
-        return None
-    for window in row.get("windows") or []:
-        if window.get("Name") in names:
-            return window
-    return None
-
-
 def account_name(row):
     """What a person calls the account: its label, else its id. A Codex
     account enrolled with owner claims has an opaque codex-owner-<hash> id and
@@ -810,7 +806,7 @@ def summarize(row):
             **_reset_choice(row),
         }
 
-    w = weekly_window(row)
+    w = quota_window(row, long=True)  # None is UNKNOWN: never 0%, never exhausted
     used = w.get("UsedPercent") if w else None
     return {
         "id": row.get("id"),
@@ -2234,6 +2230,17 @@ def cmd_selftest(_argv):
     check("codex row resolves its weekly window", s["known"] is True)
     check("untouched codex account is NOT reported exhausted", s["headroom_percent"] == 100)
     check("used_percent read from 'primary'", s["used_percent"] == 0)
+
+    print("regression: a codex plan with a 5h window reports its week as 'secondary'")
+    five = {"Name": "primary", "UsedPercent": 55, "LimitWindowSeconds": 18000, "ResetAfterSeconds": 970, "Feature": ""}
+    week = {"Name": "secondary", "UsedPercent": 92, "LimitWindowSeconds": 604800, "ResetAfterSeconds": 437619, "Feature": ""}
+    s = summarize({"id": "two@x", "provider": "codex", "auth_valid": True, "windows": [five, week]})
+    check("the week is the 7-day window, not the 5h one", (s["weekly_used_percent"], s["weekly_reset_hours"]) == (92, 121.6))
+    check("the 5h window has a column of its own", (s["has_short_window"], s["short_used_percent"]) == (True, 55))
+    check("headroom without a normalized block is the week's", s["headroom_percent"] == 8)
+    month = {"Name": "primary", "UsedPercent": 7, "LimitWindowSeconds": 2592000, "ResetAfterSeconds": 2592000, "Feature": ""}
+    s = summarize({"id": "free@x", "provider": "codex", "windows": [month]})
+    check("a monthly plan's one window is its long one", (s["weekly_used_percent"], s["has_short_window"]) == (7, False))
 
     print("regression: an unknown provider is UNKNOWN, never empty")
     s = summarize({"id": "x", "provider": "someday", "windows": []})

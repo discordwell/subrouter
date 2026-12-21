@@ -1156,7 +1156,7 @@ func fillResetsFromLocalDaemon(ctx context.Context, r srRunner, rows []srUsageRo
 				continue
 			}
 			if needsVerdict {
-				rows[i].verdict, rows[i].resetChoice = usageTableVerdict(status.Normalized)
+				rows[i].verdict = usageTableVerdict(status.Normalized)
 			}
 			if !needsResets {
 				continue
