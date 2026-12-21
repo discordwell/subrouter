@@ -31,7 +31,7 @@ const (
 	subagentAgentA  = "a7f3e9c2b1d04e5f"
 	subagentAgentB  = "b81d4c0e9a2f7736"
 	subagentFable   = "claude-fable-5"
-	subagentOpus    = "claude-opus-5-5"
+	subagentOpus    = claudeSubstituteOpusModel
 	subagentHaiku   = "claude-haiku-4-5"
 	subagentMessage = "claude subagent placed on its own"
 )
