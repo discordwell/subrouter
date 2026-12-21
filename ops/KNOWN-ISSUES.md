@@ -364,7 +364,7 @@ A pre-§59 daemon (with §58) holds a turn whose lookup fails and retries the sa
 
 ## Residual gaps §95 leaves open
 
-- **`sr status` does not show a shadow-mode choice.** Since §113 its `Status` cell reads `chosen week #1` for a choice published in real mode. Read `srq pool` (`would choose week #1` in shadow mode) or the pool board.
+- **`sr status` does not show a reset choice** (§139). Read `srq pool` (`chosen week #1`, or `would choose week #1` in shadow mode) or the pool board.
 - **A daemon from before §95 ignores a peer's choice.** It places new sessions on its own ranking, so only the holder's own routing loads its chosen accounts. Deploy every daemon before a holder goes to real mode.
 - **The board marks the first peer's choices only**, since it has a panel for the first peer alone (§31's D0). `srq pool` reads every configured peer.
 - **The `paced allowance` log line reports only accounts in their burndown window**, not a chosen account's allowance (§95.2). `srq pool` shows it as `chosen n/m`.
