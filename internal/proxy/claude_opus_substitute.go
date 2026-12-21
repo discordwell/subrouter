@@ -19,7 +19,7 @@ import (
 // same-numbered Opus), so matching the version number lands on an older Opus
 // at best and on an id Anthropic 404s at worst, and this stage is the last
 // rescue the session has.
-const claudeSubstituteOpusModel = "claude-opus-5-5"
+const claudeSubstituteOpusModel = "claude-opus-5-6"
 
 // claudeOpusModel maps a Fable request model to claudeSubstituteOpusModel,
 // keeping the client's bracketed context-window suffix verbatim: dropping
