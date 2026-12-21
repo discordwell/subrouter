@@ -180,9 +180,6 @@ Running agents:
                         Run pooled using the server's current recommendation
   sr claude proxy --account [profile]
                         Run pinned to one Claude profile with no account failover
-  sr gemini             Manage Gemini profiles (routing scaffold only)
-  sr antigravity        Launch or manage native AGY OAuth profiles
-  sr agy                Launch AGY through the pooled Cloud Code route (use --account to pin; plain agy stays direct)
   sr kimi [args]        Run Kimi Code through Subrouter (plain kimi stays direct)
   sr qwen [args]        Run Qwen Code through Subrouter (plain qwen stays direct)
   sr <kimi|qwen> --account [account] [-- args]
@@ -219,7 +216,6 @@ Running agents:
   sr claude-direct [claude args...]
                         Launch Claude Code directly on Anthropic (bypass subrouter)
   sr spend              Show AWS Bedrock spend tracked by the server
-  sr gemini             Manage Gemini profiles
 
 These account commands also work at top level as subrouter <command> and sr <command>.
 The subrouter cx <command> form is kept as a compatibility alias.
@@ -595,13 +591,6 @@ func (r srRunner) run(ctx context.Context, args []string) error {
 				}
 				return r.launchQwenProxy(ctx, launchArgs)
 			}
-		case "antigravity", "agy":
-			if len(args) > 1 && (args[1] == "help" || args[1] == "-h" || args[1] == "--help") {
-				return r.antigravityManage(ctx, args[1:])
-			}
-			if !isAntigravityManagementCommand(args[1:]) {
-				return r.antigravityCommand(ctx, args[1:])
-			}
 		}
 	}
 	if len(args) == 0 {
@@ -708,8 +697,6 @@ func (r srRunner) run(ctx context.Context, args []string) error {
 		return r.qwen(ctx, args[1:])
 	case "kimi":
 		return r.kimiCommand(ctx, args[1:])
-	case "antigravity", "agy":
-		return r.antigravityManage(ctx, args[1:])
 	case "pick":
 		return r.pick(ctx, srSwitchOptions{})
 	case "reset":
@@ -778,8 +765,6 @@ func (r srRunner) run(ctx context.Context, args []string) error {
 		return r.upstreamErrors(ctx, args[1:])
 	case "plot":
 		return r.plot(ctx, args[1:])
-	case "gemini":
-		return r.gemini(args[1:])
 	case "oai", "openai":
 		return r.openai(ctx, args[1:])
 	case "az", "azure":
@@ -816,18 +801,6 @@ func isQwenManagementCommand(args []string) bool {
 	}
 }
 
-func isAntigravityManagementCommand(args []string) bool {
-	if len(args) == 0 {
-		return false
-	}
-	switch args[0] {
-	case "help", "-h", "--help", "add", "import", "list", "ls", "recover", "remove", "rm":
-		return true
-	default:
-		return false
-	}
-}
-
 func (r srRunner) runSelectedRemoteAccountCommand(ctx context.Context, args []string) (bool, error) {
 	server, ok, err := r.selectedRemoteServer()
 	if err != nil || !ok {
@@ -838,7 +811,7 @@ func (r srRunner) runSelectedRemoteAccountCommand(ctx context.Context, args []st
 
 func shouldRouteSRCommand(command string) bool {
 	switch command {
-	case "server", "servers", "remote", "remotes", "tenant", "tenants", "codex", "claude", "claude-aws", "claude-direct", "spend", "cost", "gemini", "az", "azure", "oai", "openai", "recover", "help", "-h", "--help":
+	case "server", "servers", "remote", "remotes", "tenant", "tenants", "codex", "claude", "claude-aws", "claude-direct", "spend", "cost", "az", "azure", "oai", "openai", "recover", "help", "-h", "--help":
 		return false
 	// Setup, cleanup and doctor act on this machine, never the remote server,
 	// and so does peer, which edits this daemon's peers file.
@@ -927,8 +900,6 @@ func (r srRunner) runTeamCredentialCommand(
 		return true, r.cloudQwen(ctx, args[1:])
 	case "kimi":
 		return true, fmt.Errorf("hosted Kimi profile management is not available yet; use 'sr remote use local' or a self-hosted server")
-	case "agy", "antigravity":
-		return true, fmt.Errorf("hosted Antigravity profile management is not available yet; use 'sr remote use local' or a self-hosted server")
 	case "remove", "rm":
 		return true, r.cloudAccount(ctx, args)
 	case "switch", "use", "g", "gui", "gui-switch", "gui-use", "pick", "reset":
@@ -1010,8 +981,6 @@ func (r srRunner) runRemoteAccountCommand(ctx context.Context, server srServerCo
 		return r.qwenRemote(ctx, server, args[1:])
 	case "kimi":
 		return r.kimiRemote(ctx, server, args[1:])
-	case "agy", "antigravity":
-		return r.antigravityRemote(ctx, server, args[1:])
 	case "switch", "use", "g", "gui", "gui-switch", "gui-use":
 		selector, _, err := parseSRSwitchArgs(args[1:], srSwitchOptions{})
 		if err != nil {
@@ -3886,8 +3855,6 @@ func claudeUsageRowRepair(row srUsageRow) string {
 
 func providerReaddCommand(provider accounts.Provider) string {
 	switch provider {
-	case "gemini":
-		return "sr gemini add"
 	default:
 		return "sr add"
 	}
@@ -3995,46 +3962,7 @@ func usageGridColumnsForRows(out io.Writer, numbered bool, rows []srUsageRow) []
 		usageGridColumn{Key: "State", Title: "State", Width: stateWidth},
 		usageGridColumn{Key: "Pick", Title: "Use", Width: pickWidth},
 	)
-	if provider == accounts.ProviderAntigravity && row.authMode == accounts.AuthModeOAuth {
-		candidates := []usageGridColumn{
-			{Key: "AG Gemini 5h", Title: "G 5h", Width: 9},
-			{Key: "AG 3P 5h", Title: "C/G 5h", Width: 9},
-			{Key: "AG Gemini wk", Title: "G wk", Width: 9},
-			{Key: "AG 3P wk", Title: "C/G wk", Width: 9},
-		}
-		available := 0
-		for _, candidate := range candidates {
-			if usageGridRowsHaveValue(rows, candidate.Key) {
-				available++
-			}
-		}
-		if available > 0 {
-			columns = dropUsageGridColumn(columns, "Pick")
-		}
-		for _, candidate := range candidates {
-			if usageGridRowsHaveValue(rows, candidate.Key) {
-				columns = appendUsageGridColumnIfFits(columns, candidate, termWidth)
-			}
-		}
-		legacyCandidates := []usageGridColumn{
-			{Key: "AG Gemini model", Title: "Gemini", Width: 11},
-			{Key: "AG 3P model", Title: "Claude/GPT", Width: 11},
-		}
-		legacyAvailable := 0
-		for _, candidate := range legacyCandidates {
-			if usageGridRowsHaveValue(rows, candidate.Key) {
-				legacyAvailable++
-			}
-		}
-		if legacyAvailable > 0 {
-			columns = dropUsageGridColumn(columns, "Pick")
-		}
-		for _, candidate := range legacyCandidates {
-			if usageGridRowsHaveValue(rows, candidate.Key) {
-				columns = appendUsageGridColumnIfFits(columns, candidate, termWidth)
-			}
-		}
-	} else if provider == accounts.ProviderKimi && row.authMode == accounts.AuthModeOAuth {
+	if provider == accounts.ProviderKimi && row.authMode == accounts.AuthModeOAuth {
 		columns = dropUsageGridColumn(columns, "Pick")
 		columns = dropUsageGridColumn(columns, "Plan")
 		columns = append(columns,
@@ -4171,24 +4099,6 @@ func usageGridValues(row srUsageRow, rowIndex string) map[string]usageGridCell {
 		"Extra":           usageGridClaudeExtraCell(row),
 		"Credit":          usageGridClaudeCreditCell(row),
 		"ExtraAutoReload": usageGridClaudeExtraAutoReloadCell(row),
-		"AG Gemini 5h": usageGridWindowCell(row.windows, func(window accounts.UsageWindow) bool {
-			return isAntigravityFamilyWindow(window, "gemini", false)
-		}),
-		"AG Gemini wk": usageGridWindowCell(row.windows, func(window accounts.UsageWindow) bool {
-			return isAntigravityFamilyWindow(window, "gemini", true)
-		}),
-		"AG 3P 5h": usageGridWindowCell(row.windows, func(window accounts.UsageWindow) bool {
-			return isAntigravityFamilyWindow(window, "claude-gpt", false)
-		}),
-		"AG 3P wk": usageGridWindowCell(row.windows, func(window accounts.UsageWindow) bool {
-			return isAntigravityFamilyWindow(window, "claude-gpt", true)
-		}),
-		"AG Gemini model": usageGridMostConstrainedWindowCell(row.windows, func(window accounts.UsageWindow) bool {
-			return isAntigravityLegacyFamilyWindow(window, "gemini")
-		}),
-		"AG 3P model": usageGridMostConstrainedWindowCell(row.windows, func(window accounts.UsageWindow) bool {
-			return isAntigravityLegacyFamilyWindow(window, "claude-gpt")
-		}),
 	}
 }
 
@@ -4331,34 +4241,6 @@ func humanizeClaudeExtraDisabledReason(reason string) string {
 		return "spend limit reached"
 	default:
 		return strings.ReplaceAll(reason, "_", " ")
-	}
-}
-
-func isAntigravityFamilyWindow(window accounts.UsageWindow, family string, weekly bool) bool {
-	if !strings.EqualFold(strings.TrimSpace(window.Feature), family) {
-		return false
-	}
-	name := strings.ToLower(window.Name)
-	isWeekly := strings.Contains(name, "weekly") || window.LimitWindowSeconds >= int64((7*24*time.Hour)/time.Second)
-	isFiveHour := strings.Contains(name, "5h") || window.LimitWindowSeconds == int64((5*time.Hour)/time.Second)
-	if weekly {
-		return isWeekly
-	}
-	return isFiveHour && !isWeekly
-}
-
-func isAntigravityLegacyFamilyWindow(window accounts.UsageWindow, family string) bool {
-	feature := strings.ToLower(strings.TrimSpace(window.Feature))
-	if feature == "" || feature == "gemini" || feature == "claude-gpt" || window.LimitWindowSeconds != 0 {
-		return false
-	}
-	switch family {
-	case "gemini":
-		return strings.Contains(feature, "gemini")
-	case "claude-gpt":
-		return strings.Contains(feature, "claude") || strings.Contains(feature, "gpt") || strings.Contains(feature, "openai") || strings.Contains(feature, "oss")
-	default:
-		return false
 	}
 }
 
@@ -4722,22 +4604,6 @@ func usageGridState(row srUsageRow) string {
 		}
 		return "API key fallback"
 	}
-	if usageProvider(row) == accounts.ProviderAntigravity && row.authMode == accounts.AuthModeOAuth {
-		active := row.active || (row.sessionsKnown && row.assignedSessions > 0)
-		failed := row.err != nil || (row.authChecked && !row.authValid)
-		switch {
-		case active && failed:
-			return "active, error"
-		case active:
-			return "active"
-		case failed:
-			return "error"
-		case row.authChecked && row.authValid:
-			return "ready"
-		default:
-			return "stored"
-		}
-	}
 	if usageProvider(row) == accounts.ProviderGrok && row.authMode == accounts.AuthModeOAuth {
 		var states []string
 		if row.active || (row.sessionsKnown && row.assignedSessions > 0) {
@@ -4959,15 +4825,6 @@ func compactPickReason(row srUsageRow) string {
 	if row.err != nil {
 		return "usage unavailable"
 	}
-	if usageProvider(row) == accounts.ProviderAntigravity && row.authMode == accounts.AuthModeOAuth {
-		if row.quotaUsageKnown && len(row.windows) > 0 {
-			return compactAntigravityQuota(row.windows)
-		}
-		if row.quotaStatus == "unavailable" {
-			return "quota unavailable"
-		}
-		return "quota not exposed"
-	}
 	if isKeyedProviderSection(usageProvider(row)) && row.quotaStatus == "exhausted" {
 		return "0% left, cannot start"
 	}
@@ -5020,49 +4877,6 @@ func hasAccountWideQuotaEvidence(windows []accounts.UsageWindow) bool {
 		}
 	}
 	return false
-}
-
-func compactAntigravityQuota(windows []accounts.UsageWindow) string {
-	if len(windows) == 0 {
-		return "quota not exposed"
-	}
-	mostConstrained := windows[0]
-	for _, window := range windows[1:] {
-		if window.UsedPercent > mostConstrained.UsedPercent {
-			mostConstrained = window
-		}
-	}
-	remaining := int(100 - clampUsagePercent(mostConstrained.UsedPercent) + 0.5)
-	text := fmt.Sprintf("%d%% left", remaining)
-	if label := compactAntigravityWindowLabel(mostConstrained); label != "" {
-		text += " " + label
-	}
-	if mostConstrained.ResetAfterSeconds > 0 {
-		text += "/" + strings.ReplaceAll(formatDuration(mostConstrained.ResetAfterSeconds), " ", "")
-	}
-	return text
-}
-
-func compactAntigravityWindowLabel(window accounts.UsageWindow) string {
-	feature := strings.ToLower(window.Feature)
-	switch {
-	case feature == "gemini":
-		return "Gemini"
-	case feature == "claude-gpt":
-		return "C/G"
-	case strings.Contains(feature, "sonnet"):
-		return "Sonnet"
-	case strings.Contains(feature, "opus"):
-		return "Opus"
-	case strings.Contains(feature, "claude"):
-		return "Claude"
-	case strings.Contains(feature, "gemini"):
-		return "Gemini"
-	case strings.Contains(feature, "gpt") || strings.Contains(feature, "openai"):
-		return "GPT"
-	default:
-		return ""
-	}
 }
 
 // A successful model-key probe is authoritative for routing. Console quota is
@@ -5130,25 +4944,6 @@ func usageGridWindowCell(windows []accounts.UsageWindow, match func(accounts.Usa
 		}
 	}
 	return usageGridCell{}
-}
-
-func usageGridMostConstrainedWindowCell(windows []accounts.UsageWindow, match func(accounts.UsageWindow) bool) usageGridCell {
-	var selected *accounts.UsageWindow
-	for i := range windows {
-		window := &windows[i]
-		if !match(*window) {
-			continue
-		}
-		if selected == nil || window.UsedPercent > selected.UsedPercent ||
-			(window.UsedPercent == selected.UsedPercent && window.ResetAfterSeconds > selected.ResetAfterSeconds) ||
-			(window.UsedPercent == selected.UsedPercent && window.ResetAfterSeconds == selected.ResetAfterSeconds && window.Name < selected.Name) {
-			selected = window
-		}
-	}
-	if selected == nil {
-		return usageGridCell{}
-	}
-	return usageGridWindowStatusCell(*selected)
 }
 
 func usageGridWindowStatusCell(window accounts.UsageWindow) usageGridCell {

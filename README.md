@@ -980,10 +980,6 @@ Prompt caching does need one client setting. `ANTHROPIC_AUTH_TOKEN` makes Claude
 
 Tool search is handled more narrowly. Claude Code turns it off whenever `ANTHROPIC_BASE_URL` is not a first-party Anthropic host, because most proxies drop `tool_reference` blocks; with it off, deferred tools (the desktop app's session tools, MCP tools) are unreachable and every MCP schema is loaded into context up front. Subrouter forwards the request body and the client's `Anthropic-Beta` values unchanged, so `sr claude` adds `ENABLE_TOOL_SEARCH=true` to the environment of a routed Claude Code it launches (never over a value already there, never to a direct profile launch; any settings.json value still wins), and the writers that route a Subrouter profile directory (`sr claude push`, `sr account import` for a profile) write it into that profile's `settings.json` unless the file already has the key. Nothing writes it into your own `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR`): that is the file a plain `claude` reads, and `sr setup`, the storage/server switches and `claudemode` leave the key out of it until the routed-session check in `ops/PATCHES.md` §29.9.1 has been signed off. Set it there yourself if you want it for plain `claude` launches.
 
-Gemini has its own `sr gemini` namespace and store scaffold so future routing
-cannot collide with Codex or Claude state. It is not currently a routed
-provider or a native launcher.
-
 ## API-key providers
 
 Beyond Codex and Claude, Subrouter routes a set of providers that authenticate
@@ -1052,59 +1048,6 @@ claim it can import or fail over either product's subscription.
 OAuth subscriptions report their independent 5-hour and weekly windows and
 reset times from Kimi's usage endpoint. The condensed API-key rows report key
 health and only quota data the provider actually exposes.
-
-The Antigravity CLI exposes one fixed Keychain login and no account selector.
-See [the native AGY runbook](docs/antigravity.md) for the safe profile and
-acceptance procedure.
-Subrouter turns that slot into an explicit import source: sign plain `agy` into
-an account, run `sr agy add <label>`, and repeat for each account. Each import
-is validated by an OAuth refresh and stored as an isolated, independently
-refreshable router profile; the vendor Keychain item is never changed by import.
-`sr agy` launches native AGY using a pooled local profile, while
-`sr agy --account <label-or-email>` pins one process. Direct
-`GEMINI_API_KEY` and Application Default Credentials are separate supported
-authentication paths, not additional selectable OAuth profiles
-([install](https://antigravity.google/docs/cli/install/),
-[headless auth](https://antigravity.google/docs/cli/headless/),
-[enterprise](https://antigravity.google/docs/enterprise/)).
-
-Plain `agy` remains the vendor's supported direct CLI. The current AGY release
-does not expose a reliable transparent proxy hook: explicitly setting its only
-endpoint override changes vendor behavior even when that override names
-Google's normal endpoint. Native `sr agy` therefore uses process-scoped
-Keychain profile switching rather than endpoint rewriting. The selected
-identity is verified after switching, and the prior slot is restored on exit;
-pooled selection applies between launches, never by changing an existing
-process. Only the explicit `sr agy add` command transfers a validated
-credential to the selected self-hosted router through its protected
-account-import endpoint. `sr status` reports each managed profile as
-`ready`, `active`, or `error`. When Google's read-only OAuth services expose
-telemetry for that exact profile, it also reports the provider-verified email
-and plan plus independent Gemini and Claude/GPT quota pools. Named 5-hour and
-weekly buckets retain their own remaining percentage and reset; missing or
-disabled buckets stay unknown, and one exhausted family never collapses the
-other. Older accounts that expose only per-model quota retain each exact model
-as its own routing pool; compact Use names the most constrained known model
-without guessing it into a 5-hour or weekly cadence. Telemetry is
-bounded and account-specific; Subrouter does not scrape the AGY TUI or attach a
-managed profile to an unrelated host language-server login. The server adapter
-retains isolated account selection, family-aware scheduling, OAuth refresh, and
-hard-pin semantics for compatible clients. Plain `agy` uses the current
-Keychain login directly. If the host or process is hard-killed during a native
-launch, rerun `sr agy recover` before launching again; the swap journal restores
-the prior Keychain slot without touching the live server.
-
-For backward compatibility, a router with no managed Antigravity profiles
-continues serving its historical host Keychain login. The first successful
-`sr agy add` retires that singleton from new routing and makes the explicit
-managed inventory authoritative; this avoids adding the same refresh chain to
-the pool twice.
-
-Subrouter rejects the same refresh grant under two labels and preserves that
-grant identity when Google rotates the stored token. It deliberately does not
-trust unsigned JWT claims to decide account identity. Two independently
-authorized grants for the same Google user cannot be proven equivalent from
-AGY's credential format and may therefore be stored under distinct labels.
 
 Native proxy launchers preflight the selected router before starting the vendor
 CLI. Hosted or otherwise lease-required routers are rejected until Subrouter has

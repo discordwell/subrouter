@@ -146,7 +146,6 @@ func TestSRAutoSwitchPreservesOtherProviderScores(t *testing.T) {
 		{AccountID: "claude", Provider: accounts.ProviderClaude, Headroom: 0.21, ShortHeadroom: 0.22},
 		{AccountID: "kimi", Provider: accounts.ProviderKimi, Headroom: 0.31, ShortHeadroom: 0.32},
 		{AccountID: "grok", Provider: accounts.ProviderGrok, Headroom: 0.41, ShortHeadroom: 0.42},
-		{AccountID: "antigravity", Provider: accounts.ProviderAntigravity, Headroom: 0.51, ShortHeadroom: 0.52},
 	}
 	initialScores := append([]selectacct.Score{
 		{AccountID: "codex-a", Provider: accounts.ProviderCodex, Headroom: 0.95, ShortHeadroom: 0.95},
@@ -161,14 +160,13 @@ func TestSRAutoSwitchPreservesOtherProviderScores(t *testing.T) {
 			{ID: "claude", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth},
 			{ID: "kimi", Provider: accounts.ProviderKimi, AuthMode: accounts.AuthModeOAuth},
 			{ID: "grok", Provider: accounts.ProviderGrok, AuthMode: accounts.AuthModeOAuth},
-			{ID: "antigravity", Provider: accounts.ProviderAntigravity, AuthMode: accounts.AuthModeOAuth},
 		},
 		SchedulerRef:       schedulerRef,
 		SwitchActive:       func(context.Context, string) error { return nil },
 		SwitchActiveClaude: func(context.Context, string) error { return nil },
 		FetchScores: func(_ context.Context, candidates []accounts.Account) ([]selectacct.Score, int) {
-			// The sweep owns the two rotating providers only; Kimi, Grok and
-			// Antigravity are the proxy refresh's to score.
+			// The sweep owns the two rotating providers only; Kimi and
+			// Grok are the proxy refresh's to score.
 			if len(candidates) != 3 {
 				t.Fatalf("candidates = %#v, want the two Codex accounts and the Claude profile", candidates)
 			}

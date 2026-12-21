@@ -14,7 +14,6 @@ its ordinary name uses Subrouter.
 | Qwen Coding Plan API key | OpenAI-compatible client at `/qwen/v1` | Labeled Coding Plan keys | Client auth removed; selected bearer added | Plain `qwen` with its normal provider | Per session; key failover | Key health/model count; quota not inferred | H1, H2 | No live generation canary recorded |
 | Qwen Token Plan, OpenAI protocol | `sr qwen` (`proxy` alias); `/qwen-token/v1` | Labeled Token Plan keys; optional per-key console credential is telemetry only | Client auth removed; selected plan bearer added | Plain `qwen` | Pooled key failover by default; `--account` is a hard per-launch pin; pool shared with Anthropic route | Vendor Lite/Standard/Pro, reported 5h/7d windows, login-needed state, active/recommended | H1, H2, H3 | Account and console status user-tested; native generation canary required after deployment |
 | Qwen Token Plan, Anthropic protocol | Anthropic client at `/qwen-anthropic` | Same Token Plan pool as OpenAI route | Client auth removed; selected plan bearer and Anthropic version added | Direct vendor Anthropic endpoint | Same sticky account and exhaustion state as `/qwen-token` | Same shared account and console telemetry | H1, H2 | No live generation canary recorded |
-| Antigravity / AGY OAuth | `sr agy` routed native launcher; server route `/antigravity` | Isolated server OAuth accounts imported with `sr agy add <label>` | `CLOUD_CODE_URL` points AGY at a short-lived local relay; relay replaces client auth with the selected router OAuth bearer | Plain `agy` | Server-side pooled selection/failover is per session and model-family aware; `--account` is a hard pin | Verified email and plan when exposed; independent Gemini and Claude/GPT quota families; ready/active/error | H1, H2, H3, H4 | Shadow proved two identities, pinned and pooled real 2xx Gemini generations via the daily consumer Cloud Code endpoint |
 | Grok API key | OpenAI-compatible client at `/grok/v1` | Labeled xAI keys | Client auth removed; selected bearer added | Direct xAI URL | Per session; key failover | Key health/model count; quota not inferred | H1, H2 | No live-account canary recorded |
 | Grok OAuth subscription | OpenAI-compatible client at `/grok/v1` | Router-managed Grok OAuth credential | Client auth removed; OAuth bearer plus CLI subscription headers added | Direct Grok CLI | Sticky session; current OAuth source is one login, while API keys can remain alternates | Stored/auth error and active session; no quota claim | H1, H4 | No live-account canary recorded |
 | OpenRouter API key | OpenAI-compatible client at `/openrouter/v1` | Labeled OpenRouter keys | Client auth removed; selected bearer added | Direct OpenRouter URL | Per session; key failover | Key health and vendor credit data when `/key` exposes it | H1, H2 | No auditable in-repository live canary recorded |
@@ -24,7 +23,6 @@ its ordinary name uses Subrouter.
 | OpenCode Zen API key | OpenAI-compatible client at `/opencode-zen/v1` | Labeled OpenCode Zen keys | Client auth removed; selected bearer added | Direct OpenCode Zen URL | Per session; key failover | Key health/model count; quota not inferred | H1, H2 | No live-account canary recorded |
 | Z.AI API key | OpenAI-compatible client at `/zai/v1` | Labeled Z.AI keys | Client auth removed; selected bearer added | Direct Z.AI URL | Per session; key failover | Key health/model count; quota not inferred | H1 | No live-account canary recorded |
 | Declared OpenAI-compatible API key | OpenAI-compatible client at `/<declared-name>/v1` | Labeled keys for a startup-declared provider | Client auth removed; selected bearer added | Direct declared upstream | Per session; key failover | Account/routing state; vendor quota not inferred | H1, H2 | No live-account canary recorded |
-| Legacy Gemini CLI scaffold (not Antigravity) | None | None | None | Plain Gemini tooling | None | Profile management scaffold only | CLI help and namespace-exclusion tests; profile store untested | Not routed; not a canary target |
 
 Hermetic coverage key:
 
@@ -71,14 +69,6 @@ run when an existing system policy is configured rather than masking that
 policy. The overlay disables Qwen's `/auth` and `/model` provider switches and
 shadows direct Alibaba credentials with non-secret process sentinels.
 
-AGY exposes `CLOUD_CODE_URL` as a supported endpoint override. `sr agy` uses
-that override to send Cloud Code requests through a short-lived local relay;
-the relay injects the server-selected isolated OAuth credential, so account
-pooling, quota-aware stickiness, refresh, and bounded failover work like the
-other routed clients. Imports, identity verification, and read-only status
-remain available through the same managed inventory. The local AGY login is
-only needed for CLI startup; plain `agy` remains direct and unaffected.
-
 Pooled native-launcher account affinity for new sessions is
 provider-and-working-directory scoped. Kimi's workspace-relative `--continue`
 operations keep that same affinity; Qwen deliberately rejects continue and
@@ -97,21 +87,14 @@ self-hosted routers, not the Cloudmux session-lease contract.
 
 ## Remote OAuth ownership
 
-Kimi has an explicit managed-profile login flow. Antigravity instead uses the
-vendor CLI's fixed Keychain slot as a deliberate one-at-a-time import source:
-sign plain `agy` into an account, run `sr agy add <label>`, then repeat. Import
-validates the refresh chain and binds it to the issuing public OAuth client so
-the selected self-hosted router can refresh it without depending on its own CLI
-binary. Plain `agy` and its Keychain item remain outside Subrouter ownership.
+Kimi has an explicit managed-profile login flow.
 
 Implemented and hermetically tested, but without an auditable in-repository
 live-account canary, are OpenRouter, Grok, DeepSeek, Together, Fireworks,
 OpenCode Zen, Z.AI, Qwen Coding Plan, the Qwen Token Plan Anthropic protocol,
 and declared custom OpenAI-compatible routes. Operators with those accounts
 are invited to run an exact routed canary and record a credential-free result
-or artifact reference. The legacy Gemini CLI namespace is excluded from that
-list because it is only a store scaffold, not the Antigravity adapter described
-above; its profile store does not yet have direct tests.
+or artifact reference.
 
 Live validation should be recorded only after a real request crosses the exact
 launcher and selected router. A successful status probe or local vendor login

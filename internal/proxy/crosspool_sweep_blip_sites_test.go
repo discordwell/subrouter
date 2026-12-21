@@ -120,7 +120,7 @@ func assertSweepRowIsCutAnyError(t *testing.T, status AccountUsageStatus) {
 	assertSweepRowIsACut(t, status, "")
 }
 
-// An external OAuth source (Kimi, Grok, Antigravity): its refresh error is
+// An external OAuth source (Kimi, Grok): its refresh error is
 // the source's own; a 5xx from its token endpoint or a connection that never
 // got an answer is a cut, a refusal (400 invalid_grant) is a dead login.
 func TestASweepOAuthSourceRefreshBlipIsPublishedAsACut(t *testing.T) {
@@ -130,10 +130,10 @@ func TestASweepOAuthSourceRefreshBlipIsPublishedAsACut(t *testing.T) {
 		dead            bool
 	}{
 		{name: "token endpoint 503", wantError: "503",
-			err: errors.New("Antigravity OAuth refresh failed: 503 Service Unavailable (error=)")},
+			err: errors.New("Grok OAuth refresh failed: 503 Service Unavailable (error=)")},
 		{name: "connection reset", wantError: "connection reset",
 			err: &url.Error{Op: "Post", URL: "https://oauth2.example/token", Err: errors.New("read: connection reset by peer")}},
-		{name: "invalid grant", err: errors.New("Antigravity OAuth refresh failed: 400 Bad Request (error=invalid_grant)"), dead: true},
+		{name: "invalid grant", err: errors.New("Grok OAuth refresh failed: 400 Bad Request (error=invalid_grant)"), dead: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			account := accounts.Account{ID: "src-1", Provider: accounts.ProviderGrok, AuthMode: accounts.AuthModeOAuth, Token: "access"}

@@ -217,18 +217,17 @@ const (
 // Claude publishes a per-model bucket only where the model has a limit of its
 // own. Today that is Fable alone (the Fable limit); Opus and Sonnet spend
 // the general 5h/7d budget and their buckets come back null, and a setup token
-// cannot read the usage endpoint at all (PATCHES §24). Antigravity omits
-// disabled, unavailable, and sometimes merely unreported buckets. For both,
-// absence is "no separate limit" or "unknown", never proof the account cannot
-// serve a pool another account exposes, so both default to Unknown. Every
-// other provider treats absence as unsupported.
+// cannot read the usage endpoint at all (PATCHES §24). Absence there is "no
+// separate limit" or "unknown", never proof the account cannot serve a pool
+// another account exposes, so it defaults to Unknown. Every other provider
+// treats absence as unsupported.
 //
-// Upstream's table marks only Antigravity Unknown. Keeping Claude Unknown here
-// is what lets Opus and Sonnet route on the account-wide budget (§24); a
+// Upstream's table does not mark Claude Unknown. Keeping it Unknown here is
+// what lets Opus and Sonnet route on the account-wide budget (§24); a
 // caller that reads this table -- upstream's Claude retry evidence among them
 // -- must not see a missing Opus bucket as an account that cannot serve Opus.
 func DefaultMissingModelSupport(provider account.Provider) ModelSupport {
-	if provider == account.ProviderClaude || provider == account.ProviderAntigravity {
+	if provider == account.ProviderClaude {
 		return ModelSupportUnknown
 	}
 	return ModelSupportUnsupported
@@ -709,7 +708,7 @@ func (s Scheduler) WithClosedAccounts(closed map[string]bool) Scheduler {
 // If the model maps to no known pool (the common case: regular models), the
 // base scheduler is returned unchanged so account-wide quota is used. When a
 // pool exists but a given account lacks it, an account whose missing-bucket
-// support is Unknown -- by default a Claude or Antigravity account
+// support is Unknown -- by default a Claude account
 // (DefaultMissingModelSupport) -- is scored on its account-wide budget; any
 // other account scores zero so it is not picked for a model it cannot serve.
 func (s Scheduler) ForModel(model string) Scheduler {

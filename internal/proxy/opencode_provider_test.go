@@ -115,12 +115,6 @@ func opencodeProviderTestServer(t *testing.T, account accounts.Account, provider
 		Sessions:     store,
 		MaxBodyBytes: 1024,
 	}
-	// Antigravity is OAuth-only and stays out of the keyed-provider registry,
-	// so it bypasses the registry resolution.
-	if provider == accounts.ProviderAntigravity {
-		server.AntigravityUpstream = upstream
-		return server
-	}
 	// Resolve through the registry so a newly registered provider is testable
 	// without editing this helper, and so an entry whose Upstream accessor reads
 	// the wrong field fails loudly instead of silently routing nowhere.
@@ -217,36 +211,6 @@ func TestHandlerRoutesOpenRouterProviderPrefixToOpenRouterUpstream(t *testing.T)
 
 	req := httptest.NewRequest(http.MethodPost, "/openrouter/chat/completions", strings.NewReader(`{"model":"anthropic/claude-opus-5"}`))
 	req.Header.Set("X-Api-Key", "client-key")
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d body = %s", rec.Code, rec.Body.String())
-	}
-}
-
-// An Antigravity request carries the API version in the path the CLI sends
-// (v1internal:method), so routing strips only the provider prefix and swaps in
-// the OAuth token.
-func TestHandlerRoutesAntigravityPrefixToCloudCodeUpstream(t *testing.T) {
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1internal:loadCodeAssist" {
-			t.Fatalf("upstream path = %q, want /v1internal:loadCodeAssist", r.URL.Path)
-		}
-		if got := r.Header.Get("Authorization"); got != "Bearer antigravity-token" {
-			t.Fatal("upstream did not receive the expected Antigravity OAuth credential")
-		}
-		_, _ = io.WriteString(w, `{}`)
-	}))
-	defer upstream.Close()
-
-	handler := opencodeProviderTestServer(t, accounts.Account{
-		ID:       "antigravity",
-		Provider: accounts.ProviderAntigravity,
-		AuthMode: accounts.AuthModeOAuth,
-		Token:    "antigravity-token",
-	}, accounts.ProviderAntigravity, upstream.URL).Handler()
-
-	req := httptest.NewRequest(http.MethodPost, "/antigravity/v1internal:loadCodeAssist", strings.NewReader(`{}`))
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -711,20 +675,5 @@ func TestQwenAnthropicLeaseUsesAnthropicEnvironment(t *testing.T) {
 	openaiSibling, ok := keyedProviderFor(accounts.ProviderQwenToken)
 	if !ok || openaiSibling.LeaseEnv != leaseEnvOpenAI || !openaiSibling.CollapseVersionSegment {
 		t.Fatal("the OpenAI-protocol Token Plan entry must be unaffected")
-	}
-}
-
-// A legacy provider-less account must never serve an Antigravity request: the
-// provider is OAuth-only, so falling back to a bare Codex credential would
-// forward it to Google.
-func TestFilterAccountsForProviderWithholdsLegacyAccountsFromAntigravity(t *testing.T) {
-	legacy := accounts.Account{ID: "legacy", Token: "codex-token"}
-	if got := filterAccountsForProvider([]accounts.Account{legacy}, accounts.ProviderAntigravity); len(got) != 0 {
-		t.Fatalf("got %+v, want no accounts", got)
-	}
-	antigravity := accounts.Account{ID: "antigravity", Provider: accounts.ProviderAntigravity, AuthMode: accounts.AuthModeOAuth}
-	got := filterAccountsForProvider([]accounts.Account{legacy, antigravity}, accounts.ProviderAntigravity)
-	if len(got) != 1 || got[0].ID != "antigravity" {
-		t.Fatalf("got %+v, want only the antigravity account", got)
 	}
 }

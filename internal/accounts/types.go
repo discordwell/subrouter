@@ -19,11 +19,10 @@ type (
 )
 
 const (
-	ProviderCodex       = account.ProviderCodex
-	ProviderClaude      = account.ProviderClaude
-	ProviderKimi        = account.ProviderKimi
-	ProviderZAI         = account.ProviderZAI
-	ProviderAntigravity = account.ProviderAntigravity
+	ProviderCodex  = account.ProviderCodex
+	ProviderClaude = account.ProviderClaude
+	ProviderKimi   = account.ProviderKimi
+	ProviderZAI    = account.ProviderZAI
 
 	ProviderOpenRouter  = account.ProviderOpenRouter
 	ProviderDeepSeek    = account.ProviderDeepSeek

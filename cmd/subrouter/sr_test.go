@@ -1825,15 +1825,6 @@ func TestHostedAddKeyRejectsRegistryProviderInsteadOfReclassifyingIt(t *testing.
 	}
 }
 
-func TestHostedAntigravityManagementFailsClosed(t *testing.T) {
-	for _, command := range []string{"agy", "antigravity"} {
-		handled, err := (srRunner{}).runTeamCredentialCommand(context.Background(), []string{command, "add", "work"})
-		if !handled || err == nil || !strings.Contains(err.Error(), "hosted Antigravity profile management is not available") {
-			t.Fatalf("%s handled=%v err=%v", command, handled, err)
-		}
-	}
-}
-
 func TestUsageRowsKeepProviderAPIKeysOutOfCodexSwitching(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -2125,13 +2116,6 @@ func TestHelpDistinguishesNativeProxyLaunchersFromDirectCLIs(t *testing.T) {
 			if !strings.Contains(help, command) {
 				t.Errorf("%s help omits %q", name, command)
 			}
-		}
-		nativeCommand := name + " agy"
-		if strings.Contains(help, "agy proxy") || !strings.Contains(help, nativeCommand) || !strings.Contains(strings.ToLower(help), "pooled") {
-			t.Errorf("%s help does not describe pooled AGY routing", name)
-		}
-		if !strings.Contains(help, "Gemini profiles (routing scaffold only)") {
-			t.Errorf("%s help does not disclose Gemini's scaffold-only state", name)
 		}
 	}
 }
@@ -5364,116 +5348,6 @@ func TestQwenTokenPlanNamesAndQuotaWindowsDoNotTruncate(t *testing.T) {
 	}
 }
 
-func TestAntigravityStatusUsesAuthAndSessionTruthWithoutFakeQuota(t *testing.T) {
-	t.Setenv("COLUMNS", "120")
-	statuses := []remoteServerUsageStatus{
-		{
-			ID: "antigravity", Provider: accounts.ProviderAntigravity, AuthMode: accounts.AuthModeOAuth,
-			AccountIdentity: "router agy login", PlanType: "subscription", AuthChecked: true, AuthValid: true,
-			SessionsKnown: true,
-		},
-		{
-			ID: "antigravity-active", Provider: accounts.ProviderAntigravity, AuthMode: accounts.AuthModeOAuth,
-			AccountIdentity: "second agy login", PlanType: "subscription", AuthChecked: true, AuthValid: true,
-			AssignedSessions: 1, SessionsKnown: true,
-		},
-	}
-	rows := usageRowsFromServerUsageStatuses(statuses)
-	if len(rows) != 2 || usageGridState(rows[0]) != "ready" || usageGridState(rows[1]) != "active" {
-		t.Fatalf("Antigravity states = %+v", rows)
-	}
-	var out bytes.Buffer
-	displayUsageRows(&out, "sr", rows, false)
-	text := out.String()
-	for _, want := range []string{"router agy login", "second agy login", "subscription", "ready", "active", "quota not exposed"} {
-		if !strings.Contains(text, want) {
-			t.Fatalf("Antigravity status should show %q:\n%s", want, text)
-		}
-	}
-	for _, unwanted := range []string{"subsc...", "100%", "5h", "7d"} {
-		if strings.Contains(text, unwanted) {
-			t.Fatalf("Antigravity status should not show %q:\n%s", unwanted, text)
-		}
-	}
-}
-
-func TestAntigravityStatusPreservesIndependentFamilyQuotaAtRealisticWidth(t *testing.T) {
-	t.Setenv("COLUMNS", "100")
-	statuses := []remoteServerUsageStatus{{
-		ID: "antigravity-subscription:work", Provider: accounts.ProviderAntigravity, AuthMode: accounts.AuthModeOAuth,
-		AccountIdentity: "verified@example.com", PlanType: "Google AI Pro", AuthChecked: true, AuthValid: true,
-		QuotaUsageKnown: true, Windows: []accounts.UsageWindow{
-			{Name: "gemini 5h", Feature: "gemini", UsedPercent: 25, LimitWindowSeconds: 18000, ResetAfterSeconds: 3600},
-			{Name: "gemini weekly", Feature: "gemini", UsedPercent: 60, LimitWindowSeconds: 604800, ResetAfterSeconds: 172800},
-			{Name: "claude-gpt 5h", Feature: "claude-gpt", UsedPercent: 100, LimitWindowSeconds: 18000, ResetAfterSeconds: 1800},
-			{Name: "claude-gpt weekly", Feature: "claude-gpt", UsedPercent: 10, LimitWindowSeconds: 604800, ResetAfterSeconds: 432000},
-		},
-	}}
-	rows := usageRowsFromServerUsageStatuses(statuses)
-	columns := usageGridColumnsForRows(&bytes.Buffer{}, false, rows)
-	keys := map[string]bool{}
-	for _, column := range columns {
-		keys[column.Key] = true
-	}
-	for _, key := range []string{"AG Gemini 5h", "AG Gemini wk", "AG 3P 5h", "AG 3P wk"} {
-		if !keys[key] {
-			t.Fatalf("columns = %+v, missing %s", columns, key)
-		}
-	}
-	if keys["Pick"] {
-		t.Fatalf("columns = %+v, constrained four-lane layout should drop Use", columns)
-	}
-	var out bytes.Buffer
-	displayUsageRows(&out, "sr", rows, false)
-	got := out.String()
-	for _, want := range []string{
-		"verified@example.com", "Google AI Pro", "G 5h", "G wk", "C/G 5h", "C/G wk",
-		"75%/1h", "40%/2d", "0%/30m", "90%/5d",
-	} {
-		if !strings.Contains(got, want) {
-			t.Fatalf("Antigravity status missing %q:\n%s", want, got)
-		}
-	}
-	assertUsageGridLineWidths(t, got, 100)
-}
-
-func TestAntigravityStatusHidesUnavailableFamilyColumns(t *testing.T) {
-	t.Setenv("COLUMNS", "100")
-	row := srUsageRow{
-		provider: accounts.ProviderAntigravity, authMode: accounts.AuthModeOAuth,
-		accountIdentity: "verified@example.com", planType: "Paid", authChecked: true, authValid: true,
-		quotaUsageKnown: true,
-		windows:         []accounts.UsageWindow{{Name: "gemini 5h", Feature: "gemini", UsedPercent: 20, LimitWindowSeconds: 18000}},
-	}
-	columns := usageGridColumns(&bytes.Buffer{}, false, row)
-	keys := map[string]bool{}
-	for _, column := range columns {
-		keys[column.Key] = true
-	}
-	if !keys["AG Gemini 5h"] {
-		t.Fatalf("columns = %+v, missing available Gemini 5h", columns)
-	}
-	for _, unavailable := range []string{"AG Gemini wk", "AG 3P 5h", "AG 3P wk"} {
-		if keys[unavailable] {
-			t.Fatalf("columns = %+v, rendered unavailable %s", columns, unavailable)
-		}
-	}
-}
-
-func TestAntigravityLegacyModelQuotaUseDoesNotClaimBaseHundredPercent(t *testing.T) {
-	row := srUsageRow{
-		provider: accounts.ProviderAntigravity, authMode: accounts.AuthModeOAuth,
-		quotaUsageKnown: true,
-		windows: []accounts.UsageWindow{
-			{Name: "claude-sonnet-4.5", Feature: "claude-sonnet-4.5", UsedPercent: 70, ResetAfterSeconds: 3600},
-			{Name: "claude-opus-4.1", Feature: "claude-opus-4.1", UsedPercent: 20},
-		},
-	}
-	if got := compactPickReason(row); got != "30% left Sonnet/1h" {
-		t.Fatalf("legacy compact Use = %q", got)
-	}
-}
-
 func TestCompactPickReasonUsesCachedWindowsWhenUsageRefreshFails(t *testing.T) {
 	row := srUsageRow{
 		provider: accounts.ProviderClaude, authMode: accounts.AuthModeOAuth,
@@ -5498,72 +5372,6 @@ func TestCompactPickReasonKeepsUnavailableWithoutCachedWindows(t *testing.T) {
 	}
 	if got := compactPickReason(row); got != "usage throttled" {
 		t.Fatalf("missing quota Use = %q, want usage throttled", got)
-	}
-}
-
-func TestAntigravityUnknownModelQuotaDoesNotPrintPlaceholderLabel(t *testing.T) {
-	row := srUsageRow{
-		provider: accounts.ProviderAntigravity, authMode: accounts.AuthModeOAuth,
-		quotaUsageKnown: true,
-		windows:         []accounts.UsageWindow{{Name: "model", UsedPercent: 0, ResetAfterSeconds: 604800}},
-	}
-	if got := compactPickReason(row); got != "100% left/7d" {
-		t.Fatalf("generic compact Use = %q", got)
-	}
-}
-
-func TestAntigravityFamilyColumnsOmitRedundantUseAtWideWidth(t *testing.T) {
-	t.Setenv("COLUMNS", "180")
-	row := srUsageRow{
-		provider: accounts.ProviderAntigravity, authMode: accounts.AuthModeOAuth,
-		quotaUsageKnown: true,
-		windows: []accounts.UsageWindow{
-			{Name: "gemini-3.1-pro", Feature: "gemini-3.1-pro", UsedPercent: 1, ResetAfterSeconds: 604800},
-			{Name: "claude-opus-4.1", Feature: "claude-opus-4.1", UsedPercent: 3, ResetAfterSeconds: 604800},
-		},
-	}
-	for _, column := range usageGridColumns(&bytes.Buffer{}, false, row) {
-		if column.Key == "Pick" {
-			t.Fatal("wide Antigravity family table retained redundant Use column")
-		}
-	}
-}
-
-func TestAntigravityLegacyModelQuotaProducesCadenceNeutralFamilyColumns(t *testing.T) {
-	t.Setenv("COLUMNS", "80")
-	row := srUsageRow{
-		provider: accounts.ProviderAntigravity, authMode: accounts.AuthModeOAuth,
-		accountIdentity: "verified@example.com", planType: "Starter", authChecked: true, authValid: true,
-		quotaUsageKnown: true,
-		windows: []accounts.UsageWindow{
-			{Name: "gemini-3.1-pro-high", Feature: "gemini-3.1-pro-high", UsedPercent: 0, ResetAfterSeconds: 604800},
-			{Name: "gemini-3.1-pro-low", Feature: "gemini-3.1-pro-low", UsedPercent: 25, ResetAfterSeconds: 432000},
-			{Name: "openai-o3", Feature: "openai-o3", UsedPercent: 20, ResetAfterSeconds: 432000},
-		},
-	}
-	columns := usageGridColumns(&bytes.Buffer{}, false, row)
-	keys := map[string]bool{}
-	for _, column := range columns {
-		keys[column.Key] = true
-	}
-	if !keys["AG Gemini model"] || !keys["AG 3P model"] || keys["AG Gemini wk"] || keys["AG 3P wk"] || keys["AG Gemini 5h"] || keys["AG 3P 5h"] {
-		t.Fatalf("legacy Antigravity columns = %+v", columns)
-	}
-	if keys["Pick"] {
-		t.Fatalf("legacy Antigravity columns = %+v, redundant Use should be omitted", columns)
-	}
-	if got := usageGridValues(row, "")["AG Gemini model"].Text; got != "75%/5d" {
-		t.Fatalf("Gemini model family = %q, want most constrained quota", got)
-	}
-}
-
-func TestAntigravityStatusSurfacesFailedAuth(t *testing.T) {
-	rows := usageRowsFromServerUsageStatuses([]remoteServerUsageStatus{{
-		ID: "antigravity", Provider: accounts.ProviderAntigravity, AuthMode: accounts.AuthModeOAuth,
-		AuthChecked: true, AuthValid: false, Error: "refresh rejected",
-	}})
-	if len(rows) != 1 || !rows[0].authChecked || rows[0].authValid || usageGridState(rows[0]) != "error" {
-		t.Fatalf("failed Antigravity row = %+v", rows)
 	}
 }
 

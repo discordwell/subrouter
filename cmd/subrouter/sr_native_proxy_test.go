@@ -167,41 +167,6 @@ func TestNativeProxyRelayComposesProviderPathAndScrubsClientCredentials(t *testi
 	}
 }
 
-func TestAntigravityNativeProxyRelayComposesCloudCodePath(t *testing.T) {
-	seen := make(chan *http.Request, 1)
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-		seen <- request.Clone(request.Context())
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer upstream.Close()
-	attachPrivateLocalTestListener(t, upstream)
-	relay, err := startNativeProxyRelay(upstream.URL, antigravityNativeProxy, "agy-session", "router-token", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer relay.Close()
-	request, err := http.NewRequest(http.MethodPost, relay.URL()+"/antigravity/v1internal:generateContent", strings.NewReader(`{"model":"gemini-3.1-pro"}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	request.Header.Set("Authorization", "Bearer local-agy-token")
-	response, err := http.DefaultClient.Do(request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		t.Fatalf("status = %d", response.StatusCode)
-	}
-	got := <-seen
-	if got.URL.Path != "/antigravity/v1internal:generateContent" {
-		t.Fatalf("upstream path = %q", got.URL.Path)
-	}
-	if got.Header.Get("Authorization") != "Bearer router-token" || got.Header.Get("X-Subrouter-Agent") != "antigravity" || got.Header.Get("X-Subrouter-Session") != "agy-session" {
-		t.Fatalf("routing headers = auth %q agent %q session %q", got.Header.Get("Authorization"), got.Header.Get("X-Subrouter-Agent"), got.Header.Get("X-Subrouter-Session"))
-	}
-}
-
 func TestNativeProxyRelayInjectsOnlyValidatedPinnedAccount(t *testing.T) {
 	seen := make(chan *http.Request, 1)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
@@ -388,7 +353,6 @@ func TestNativeProxyAccountSelectionIsProviderScopedAndFailsClosed(t *testing.T)
 		{ID: "kimi-code", Label: "Direct CLI", Source: "kimi-code credentials file", Provider: accounts.ProviderKimi, AuthMode: accounts.AuthModeOAuth},
 		{ID: "qwen-token:large", Label: "Large", Provider: accounts.ProviderQwenToken, AuthMode: accounts.AuthModeAPIKey},
 		{ID: "qwen-token:larger", Label: "Larger", Provider: accounts.ProviderQwenToken, AuthMode: accounts.AuthModeAPIKey},
-		{ID: "antigravity-subscription:work", Label: "AGY Work", Provider: accounts.ProviderAntigravity, AuthMode: accounts.AuthModeOAuth},
 	}
 	for selector, want := range map[string]string{
 		"WORK":                "kimi-subscription:work",
@@ -405,9 +369,6 @@ func TestNativeProxyAccountSelectionIsProviderScopedAndFailsClosed(t *testing.T)
 	}
 	if got, err := resolveNativeProxyAccountSelector(kimiNativeProxy, inventory, "kimi:metered"); err != nil || got != "kimi:metered" {
 		t.Fatalf("canonical ID did not outrank colliding label: %q, %v", got, err)
-	}
-	if got, err := resolveNativeProxyAccountSelector(antigravityNativeProxy, inventory, "AGY Work"); err != nil || got != "antigravity-subscription:work" {
-		t.Fatalf("resolve Antigravity label = %q, %v", got, err)
 	}
 	for _, test := range []struct {
 		spec     nativeProxySpec
@@ -548,7 +509,7 @@ func TestTeamNativeProxyLaunchUsesBrokerForPooledAndPinnedQwen(t *testing.T) {
 	if got := accountRequests.Load(); got != 0 {
 		t.Fatalf("pooled team launch made %d local account inventory request(s), want broker selection at request time", got)
 	}
-	for _, spec := range []nativeProxySpec{kimiNativeProxy, antigravityNativeProxy} {
+	for _, spec := range []nativeProxySpec{kimiNativeProxy} {
 		err := runner.launchNativeProxy(t.Context(), spec, nil, nativeProxyLaunchOptions{})
 		if err == nil || !strings.Contains(err.Error(), "team credential storage cannot lease") {
 			t.Fatalf("pooled team %s launch error = %v, want unsupported broker provider", spec.display, err)
@@ -780,7 +741,7 @@ func TestNativeProxyPinnedPickerIsSortedAndBlankCancels(t *testing.T) {
 
 func TestNativeProxyDispatchSeparatesManagementFromDefaultLaunch(t *testing.T) {
 	for _, args := range [][]string{nil, {"--model", "x"}, {"proxy"}, {"--account", "work"}} {
-		if isKimiManagementCommand(args) || isQwenManagementCommand(args) || isAntigravityManagementCommand(args) {
+		if isKimiManagementCommand(args) || isQwenManagementCommand(args) {
 			t.Fatalf("launch args %q classified as management", args)
 		}
 	}
@@ -791,11 +752,6 @@ func TestNativeProxyDispatchSeparatesManagementFromDefaultLaunch(t *testing.T) {
 	}
 	if !isKimiManagementCommand([]string{"list"}) || isQwenManagementCommand([]string{"list"}) {
 		t.Fatal("provider-specific management verbs were not preserved")
-	}
-	for _, verb := range []string{"add", "list", "remove"} {
-		if !isAntigravityManagementCommand([]string{verb}) {
-			t.Fatalf("Antigravity management verb %q classified as launch", verb)
-		}
 	}
 	for _, provider := range []string{"kimi", "qwen"} {
 		var out bytes.Buffer
@@ -2018,7 +1974,7 @@ func TestKimiNativeProxyArgsForceEphemeralModelOnNewAndResumedSessions(t *testin
 }
 
 func TestNativeProxyWorkspaceSessionIdentityCoversNewAndContinue(t *testing.T) {
-	for _, spec := range []nativeProxySpec{kimiNativeProxy, qwenNativeProxy, antigravityNativeProxy} {
+	for _, spec := range []nativeProxySpec{kimiNativeProxy, qwenNativeProxy} {
 		first, err := nativeProxySessionID(spec, nil)
 		if err != nil {
 			t.Fatal(err)
@@ -2130,29 +2086,12 @@ func TestKimiExplicitSessionIdentityIsStableAcrossWorkspaces(t *testing.T) {
 	}
 }
 
-func TestAntigravityRoutedLaunchUsesCloudCodeOverride(t *testing.T) {
-	t.Setenv("SUBROUTER_STATE_DIR", t.TempDir())
-	environ := []string{"HOME=" + t.TempDir(), "GEMINI_API_KEY=direct-secret", "CLOUD_CODE_URL=https://old.invalid"}
-	got, cleanup, err := nativeProxyEnvironment(antigravityNativeProxy, "http://127.0.0.1:43212", environ, nil)
-	defer cleanup()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if value := testEnvValue(got, "CLOUD_CODE_URL"); value != "http://127.0.0.1:43212/antigravity" {
-		t.Fatalf("CLOUD_CODE_URL = %q", value)
-	}
-	if testEnvValue(got, "GEMINI_API_KEY") != "" {
-		t.Fatal("direct Gemini API key leaked into routed AGY environment")
-	}
-}
-
 func TestRequireNativeProxyAccountChecksProviderAndAuthMode(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		if request.URL.Path != "/_subrouter/accounts" {
 			t.Fatalf("path = %q", request.URL.Path)
 		}
 		_, _ = io.WriteString(w, `[
-			{"id":"antigravity","provider":"antigravity","auth_mode":"oauth"},
 			{"id":"qwen-token:work","provider":"qwen-token","auth_mode":"apikey"},
 			{"id":"kimi-code","provider":"kimi","auth_mode":"oauth","source":"kimi-code credentials file"}
 		]`)
@@ -2160,9 +2099,6 @@ func TestRequireNativeProxyAccountChecksProviderAndAuthMode(t *testing.T) {
 	defer server.Close()
 	runner := srRunner{client: server.Client()}
 	config := srServerConfig{Name: "test", URL: server.URL}
-	if err := runner.requireNativeProxyAccount(context.Background(), config, antigravityNativeProxy); err != nil {
-		t.Fatal(err)
-	}
 	if err := runner.requireNativeProxyAccount(context.Background(), config, qwenNativeProxy); err != nil {
 		t.Fatal(err)
 	}

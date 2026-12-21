@@ -27,7 +27,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/discordwell/subrouter/internal/accounts"
-	agentantigravity "github.com/discordwell/subrouter/internal/agents/antigravity"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 	agentgrok "github.com/discordwell/subrouter/internal/agents/grok"
 	agentkimi "github.com/discordwell/subrouter/internal/agents/kimi"
@@ -833,8 +832,6 @@ var directSRCommands = map[string]struct{}{
 	"add-api-key":      {},
 	"add-key":          {},
 	"admin-keys":       {},
-	"agy":              {},
-	"antigravity":      {},
 	"account":          {},
 	"accounts":         {},
 	"attach-project":   {},
@@ -855,7 +852,6 @@ var directSRCommands = map[string]struct{}{
 	"azure":            {},
 	"oai":              {},
 	"openai":           {},
-	"gemini":           {},
 	"gui":              {},
 	"gui-switch":       {},
 	"gui-use":          {},
@@ -968,8 +964,6 @@ func serve(args []string) error {
 	qwenAnthropicUpstreamRaw := flags.String("qwen-anthropic-upstream", proxy.ProviderDefaultUpstream(accounts.ProviderQwenAnthropic), "Alibaba Model Studio Token Plan Anthropic-protocol upstream base URL (Beijing: https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic)")
 	qwenTokenUpstreamRaw := flags.String("qwen-token-upstream", proxy.ProviderDefaultUpstream(accounts.ProviderQwenToken), "Alibaba Model Studio Token Plan upstream base URL (Beijing: https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1)")
 	qwenUpstreamRaw := flags.String("qwen-upstream", proxy.ProviderDefaultUpstream(accounts.ProviderQwen), "Alibaba Model Studio Coding Plan upstream base URL (Beijing: https://coding.dashscope.aliyuncs.com/v1)")
-	antigravityUpstreamRaw := flags.String("antigravity-upstream", "https://daily-cloudcode-pa.googleapis.com", "Antigravity subscription upstream base URL")
-	antigravityLocalCredential := flags.Bool("antigravity-local-credential", true, "serve managed Antigravity profiles, falling back to the invoking user's CLI credential until the first import")
 	sessionPath := flags.String("sessions", session.DefaultStorePath(), "session assignment store")
 	releaseStatePath := flags.String("release-state", os.Getenv("SUBROUTER_RELEASE_STATE"), "release-state.json written by the macOS deploy scripts; when set, /_subrouter/health reports it as \"release\" (env SUBROUTER_RELEASE_STATE)")
 	transcriptDir := flags.String("transcripts", "", "directory for raw Subrouter transcript JSONL files")
@@ -1228,10 +1222,6 @@ func serve(args []string) error {
 		declaredProviders = append(declaredProviders, declared)
 	}
 	if err := proxy.ConfigureOpenAICompatibleProviders(declaredProviders); err != nil {
-		return err
-	}
-	antigravityUpstream, err := url.Parse(*antigravityUpstreamRaw)
-	if err != nil {
 		return err
 	}
 	// PATCHES §55, set once for the process before any scheduler exists.
@@ -1657,9 +1647,6 @@ func serve(args []string) error {
 	codexStore.RequireIsolatedOAuth = true
 	claudeStore := agentclaude.DefaultStoreForReadOnlyInspection()
 	oauthSources := []proxy.OAuthAccountSource{agentkimi.ServingStore(), agentgrok.DefaultStore()}
-	if *antigravityLocalCredential {
-		oauthSources = append(oauthSources, agentantigravity.ServingStore())
-	}
 	// The Claude control plane's identity (internal/proxy/control_plane.go).
 	// Identity-only is opt-in: the owner may keep the identity account
 	// spendable.
@@ -1894,7 +1881,6 @@ func serve(args []string) error {
 		QwenUpstream:              qwenUpstream,
 		QwenTokenUpstream:         qwenTokenUpstream,
 		QwenAnthropicUpstream:     qwenAnthropicUpstream,
-		AntigravityUpstream:       antigravityUpstream,
 		LegacyStoreAttestation:    strings.TrimSpace(*localDataSocket) == "" && !envTrue("SUBROUTER_PRIVATE_DATA_ROUTER"),
 		ClaudeSocketStatus:        claudeSock.statusFunc(),
 		ClaudeSocketGuard:         claudeSock.socketGuard(),
@@ -3004,7 +2990,7 @@ func shouldStartStandaloneUsageFetch(fetchUsage, credentialBrokerConfigured bool
 
 // fallbackScores seeds the two scheduler pools, Codex and Claude, with
 // optimistic scores until the first sweep lands. Keyed and credential-only
-// providers (Kimi, Grok, Antigravity, Qwen, ...) are left out: they are not
+// providers (Kimi, Grok, Qwen, ...) are left out: they are not
 // routed by these pools.
 func fallbackScores(poolAccounts []accounts.Account) []selectacct.Score {
 	scores := make([]selectacct.Score, 0, len(poolAccounts))
@@ -3222,15 +3208,9 @@ Usage:
                            Launch Claude Code on AWS Bedrock via the server (Fable 5)
   %[1]s claude-direct [claude args...]
                            Launch Claude Code directly on Anthropic (bypass subrouter)
-  %[1]s agy                Launch AGY through the pooled Cloud Code route (use --account to pin; plain agy stays direct)
-  %[1]s agy add <label>    Import the current plain agy OAuth login as an isolated account
-  %[1]s agy list           List isolated Antigravity accounts
-  %[1]s agy recover        Restore a native profile swap left by a crash
-  %[1]s agy remove <label> Remove one isolated Antigravity account
   %[1]s spend              Show AWS Bedrock spend tracked by the server
-  %[1]s gemini             Manage Gemini profiles (routing scaffold only)
 
-  %[1]s serve [--addr 127.0.0.1:31415] [--unix-socket PATH] [--fetch-usage=true] [--multi-tenant] [--codex-upstream URL] [--claude-upstream URL] [--kimi-upstream URL] [--zai-upstream URL] [--openrouter-upstream URL] [--deepseek-upstream URL] [--together-upstream URL] [--fireworks-upstream URL] [--opencode-zen-upstream URL] [--grok-upstream URL] [--grok-subscription-upstream URL] [--qwen-upstream URL] [--qwen-token-upstream URL] [--qwen-anthropic-upstream URL] [--antigravity-upstream URL] [--openai-compatible name=URL] [--transcripts DIR] [--transcript-gcs-uri gs://bucket/prefix] [--transcript-gcs-sync-timeout 30m] [--transcript-local-retention 24h] [--transcript-max-local-bytes 2GiB]
+  %[1]s serve [--addr 127.0.0.1:31415] [--unix-socket PATH] [--fetch-usage=true] [--multi-tenant] [--codex-upstream URL] [--claude-upstream URL] [--kimi-upstream URL] [--zai-upstream URL] [--openrouter-upstream URL] [--deepseek-upstream URL] [--together-upstream URL] [--fireworks-upstream URL] [--opencode-zen-upstream URL] [--grok-upstream URL] [--grok-subscription-upstream URL] [--qwen-upstream URL] [--qwen-token-upstream URL] [--qwen-anthropic-upstream URL] [--openai-compatible name=URL] [--transcripts DIR] [--transcript-gcs-uri gs://bucket/prefix] [--transcript-gcs-sync-timeout 30m] [--transcript-local-retention 24h] [--transcript-max-local-bytes 2GiB]
   %[1]s supervise --worker-bin PATH [--addr 127.0.0.1:31415] [--control-socket /var/run/subrouter-supervisor.sock] [--local-data-socket PATH] [--upgrade-inhibit-file PATH] [--expect-proxy-protocol] [--drain-timeout 10m] [--worker-stop-grace 30s] [--worker-probe-interval 15s] [--worker-probe-timeout 10s] [--worker-probe-misses 3] [--claude-socket-yield-exits 3] -- [serve flags]
   %[1]s standby [--state-dir ~/.subrouter] [--socket PATH] [--control-socket PATH] [--daemon-addr 127.0.0.1:31415] [--worker-config PATH] [--peers-file PATH] [--tailnet name=IP,...] [--hold 30s] [--policy-every 30m] [--check]
                            stand in on the daemon's Claude socket while the supervisor does not hold it, and send turns to a box;

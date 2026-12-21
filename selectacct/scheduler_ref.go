@@ -1558,7 +1558,7 @@ func applyExhaustionMarks(base Scheduler, exhaustedUntil map[string]time.Time, n
 			continue
 		}
 		// A pool a mark introduces is copied onto the other accounts only
-		// where absence would zero-fill them. A Claude or Antigravity account
+		// where absence would zero-fill them. A Claude account
 		// without the pool already routes on its account-wide score
 		// (absentPoolInheritsAccountScore), so a copy would only publish a
 		// pool with no limit behind it; the marked account still gets its own

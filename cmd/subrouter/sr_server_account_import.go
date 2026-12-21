@@ -16,7 +16,6 @@ import (
 	"unicode"
 
 	"github.com/discordwell/subrouter/internal/accounts"
-	agentantigravity "github.com/discordwell/subrouter/internal/agents/antigravity"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 	agentkimi "github.com/discordwell/subrouter/internal/agents/kimi"
 )
@@ -24,17 +23,10 @@ import (
 const serverAccountImportPath = "/_subrouter/account-import"
 
 type serverAccountImportRequest struct {
-	Provider    accounts.Provider               `json:"provider"`
-	Codex       *accounts.StoredCodexAccount    `json:"codex,omitempty"`
-	Claude      *serverClaudeAccountImport      `json:"claude,omitempty"`
-	Kimi        *serverKimiAccountImport        `json:"kimi,omitempty"`
-	Antigravity *serverAntigravityAccountImport `json:"antigravity,omitempty"`
-}
-
-type serverAntigravityAccountImport struct {
-	Label      string                          `json:"label"`
-	Credential agentantigravity.CredentialInfo `json:"credential,omitempty"`
-	Remove     bool                            `json:"remove,omitempty"`
+	Provider accounts.Provider            `json:"provider"`
+	Codex    *accounts.StoredCodexAccount `json:"codex,omitempty"`
+	Claude   *serverClaudeAccountImport   `json:"claude,omitempty"`
+	Kimi     *serverKimiAccountImport     `json:"kimi,omitempty"`
 }
 
 type serverClaudeAccountImport struct {
@@ -140,26 +132,6 @@ func (r srRunner) removeServerKimiAccount(ctx context.Context, server srServerCo
 	return r.postServerAccountImport(ctx, server, serverAccountImportRequest{
 		Provider: accounts.ProviderKimi,
 		Kimi:     &serverKimiAccountImport{Label: label, Remove: true},
-	})
-}
-
-func (r srRunner) uploadServerAntigravityAccount(ctx context.Context, server srServerConfig, label string, credential agentantigravity.CredentialInfo) error {
-	if err := r.ensureServerAccountImportProviderAvailable(ctx, server, accounts.ProviderAntigravity); err != nil {
-		return err
-	}
-	return r.postServerAccountImport(ctx, server, serverAccountImportRequest{
-		Provider:    accounts.ProviderAntigravity,
-		Antigravity: &serverAntigravityAccountImport{Label: label, Credential: credential},
-	})
-}
-
-func (r srRunner) removeServerAntigravityAccount(ctx context.Context, server srServerConfig, label string) error {
-	if err := r.ensureServerAccountImportProviderAvailable(ctx, server, accounts.ProviderAntigravity); err != nil {
-		return err
-	}
-	return r.postServerAccountImport(ctx, server, serverAccountImportRequest{
-		Provider:    accounts.ProviderAntigravity,
-		Antigravity: &serverAntigravityAccountImport{Label: label, Remove: true},
 	})
 }
 

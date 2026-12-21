@@ -591,12 +591,6 @@ func tenantCredentialLeasePoolModel(provider accounts.Provider, model string, sc
 	}
 	if provider == accounts.ProviderClaude {
 		model = claudePoolModel(model)
-	} else if provider == accounts.ProviderAntigravity {
-		if len(schedulers) > 0 {
-			model = antigravityPoolModel(schedulers[0], model)
-		} else {
-			model = antigravityFamilyPoolModel(model)
-		}
 	}
 	if key := selectacct.ModelKey(model); key != "" {
 		return key

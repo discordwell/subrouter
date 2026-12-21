@@ -1768,7 +1768,6 @@ func TestIsTerminalCredentialError(t *testing.T) {
 		{fmt.Errorf("profile has no refresh token"), true},
 		{fmt.Errorf("Kimi credential for kimi-subscription:work was not found"), true},
 		{fmt.Errorf("Grok subscription credential was not found"), true},
-		{fmt.Errorf("Antigravity keychain credential is missing"), true},
 		{&accounts.CodexUnisolatedCredentialError{}, true},
 		{&accounts.CodexForeignHostClaimError{Account: "a@example.com", ClaimHost: "host-a", LocalHost: "host-b"}, true},
 		{fmt.Errorf("dial tcp: connection refused"), false},

@@ -39,8 +39,5 @@ func providerForStoredSession(agentType string) account.Provider {
 	if entry, ok := keyedProviderForName(normalized); ok {
 		return accountProviderFor(entry.Provider)
 	}
-	if normalized == string(account.ProviderAntigravity) {
-		return account.ProviderAntigravity
-	}
 	return providerForAgent(normalized)
 }
