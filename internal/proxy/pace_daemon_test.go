@@ -242,7 +242,7 @@ func TestAQueuedBurstAddsNoLiveSessionHours(t *testing.T) {
 	if got.Backpressured {
 		t.Fatalf("calibration: the queue's backpressure has not lapsed 106 minutes on: %+v", got)
 	}
-	if got.Pace.Source != "account" || math.Abs(got.Pace.BurnPerLive-0.015) > 1e-9 || got.Paced != 0 || got.Sessions != 4 {
-		t.Fatalf("after a waiter was granted %+v, want 0.0525 over 3.5 admitted session-hours = 0.015, no raise, the taper of 4", got)
+	if got.Pace.Source != "account" || math.Abs(got.Pace.BurnPerLive-0.015) > 1e-9 || got.Sessions != 7 {
+		t.Fatalf("after a waiter was granted %+v, want 0.0525 over 3.5 admitted session-hours = 0.015, and behind pace a session for each step left, 7", got)
 	}
 }

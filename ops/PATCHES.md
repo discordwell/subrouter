@@ -6795,3 +6795,13 @@ Five tests in `cmd/subrouter` are red under `sr-local-ci` on the Mac at every co
 - Code: `internal/proxy/auto_reset_expiry.go`, `internal/proxy/auto_reset.go` (`decideAutoReset`, `autoResetNextFor`), `internal/proxy/auto_reset_claim.go`, `internal/proxy/held_resets.go` (`nextCredit`), `internal/proxy/reset_choice.go` (`autoResetPass`), `ops/bin/srq`
 - Tests: `internal/proxy/auto_reset_expiry_test.go`; `TestAResetAboutToExpireIsClaimedWithMostOfTheWeekLeft` failed on the code before this with no claim, and the claim of 21:32Z in `TestInsideADayOfTheRollTheSideWithMoreTimeDecides` and `TestARealTurnAtTheWallInsideADayOfTheRoll` (`reset_gate_test.go`) with one; `TestLastChance`; `srq selftest`
 - Amends: §93.1 (a third moment), §94.1 (last chance), §94.2, §103
+
+## 143. An account behind pace on its last day takes more than four sessions
+
+- What: in the last 24 hours before its roll, a Claude account projected to waste over 5% of its week takes one session for each 6.25% of the week it has left, up to `SUBROUTER_PACED_SESSION_CEILING`. It took the number that would spend the week in time if each burned without a pause.
+- Why: sessions pause, so an account held to that number fell behind and stayed behind. On 2026-12-21 two accounts got a fresh week with 18 and 20 hours to the roll. They were allowed 4 and 5 sessions, and one's own projection had it losing 42% of the week.
+- The end of the week is as before: 3, 2 and 1 sessions under 18.75%, 12.5% and 6.25% left. So are the holds after a rate limit and for a 5h window that cannot last.
+- Knobs: none new. `SUBROUTER_PACED_ALLOWANCE=0` turns it off with §72.
+- Code: `selectacct/pace.go` (`Score.allowance`)
+- Tests: `TestAnAccountBehindPaceTakesASessionForEachStepLeft`, which failed before the change
+- Amends: §72 (how the raise is sized)

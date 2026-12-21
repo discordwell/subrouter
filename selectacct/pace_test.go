@@ -137,7 +137,10 @@ func TestPacedAllowanceUnmeasuredIsTheDefaultBurn(t *testing.T) {
 			}
 			continue
 		}
-		atDefault := pacedScheduler(score, measuredPace(0.015), live)
+		// On pace, so that §143's raise for an account behind it stays out.
+		onPace := measuredPace(0.015)
+		onPace.BurnNow = 1
+		atDefault := pacedScheduler(score, onPace, live)
 		want := atDefault.score(account.ProviderClaude, "a").allowance(now)
 		for _, sched := range []Scheduler{bare, readingsOnly} {
 			got := sched.score(account.ProviderClaude, "a").allowance(now)
@@ -173,8 +176,8 @@ func TestPacedAllowanceRaisesABurndownAccountBehindPace(t *testing.T) {
 	score := pacedFixture(now, 0.60, 9*time.Hour)
 	pace := measuredPace(0.015)
 	got := pacedScheduler(score, pace, 4).PaceAllowance(account.ProviderClaude, "d1", now)
-	if math.Abs(got.Needed-0.60/9/0.015) > 1e-9 || got.Taper != 4 || got.Paced != 5 || got.Sessions != 5 {
-		t.Fatalf("allowance %+v, want needed 4.44, taper 4, paced 5, sessions 5", got)
+	if math.Abs(got.Needed-0.60/9/0.015) > 1e-9 || got.Taper != 4 || got.Paced != 10 || got.Sessions != 10 {
+		t.Fatalf("allowance %+v, want needed 4.44, taper 4, paced 10, sessions 10", got)
 	}
 	if math.Abs(got.HoursToRoll-9) > 1e-6 || math.Abs(got.ProjectedWaste-(0.60-0.015*9)) > 1e-6 || !got.Danger {
 		t.Fatalf("allowance %+v, want 9h to the roll and 0.465 projected waste, in danger", got)
@@ -185,12 +188,45 @@ func TestPacedAllowanceRaisesABurndownAccountBehindPace(t *testing.T) {
 		t.Fatalf("an account burning 0.2 an hour wastes nothing: %+v", got)
 	}
 	at4 := pacedVerdict(score, pace, 4, now)
-	if !at4.Eligible || !at4.Burndown || at4.AtCap || at4.AllowedSessions != 5 {
+	if !at4.Eligible || !at4.Burndown || at4.AtCap || at4.AllowedSessions != 10 {
 		t.Fatalf("at 4 live the raised account must take a fifth: %+v", at4)
 	}
-	at5 := pacedVerdict(score, pace, 5, now)
-	if at5.Eligible || !at5.AtCap || at5.Reason != VerdictAtCap || at5.AllowedSessions != 5 {
-		t.Fatalf("at 5 live the raised account is at its cap: %+v", at5)
+	at10 := pacedVerdict(score, pace, 10, now)
+	if at10.Eligible || !at10.AtCap || at10.Reason != VerdictAtCap || at10.AllowedSessions != 10 {
+		t.Fatalf("at 10 live the raised account is at its cap: %+v", at10)
+	}
+}
+
+// Needed counts sessions that burn without a pause. Real ones pause, so an
+// account held to that count falls behind and never catches up: on 2026-12-21
+// one with a fresh week and 19.6 h to its roll was allowed 5 sessions while its
+// own projection had it losing 42% of the week. Behind pace, it takes a session
+// for each step of the taper it has left, so the room still closes as the
+// budget does.
+func TestAnAccountBehindPaceTakesASessionForEachStepLeft(t *testing.T) {
+	setPacedAllowanceForTest(t, true)
+	now := time.Now()
+	allowed := func(spendable, burnNow float64, backpressure time.Time) Allowance {
+		pace := Pace{BurnPerLive: 0.0125, BurnNow: burnNow, Source: "account", Measured: true, Backpressure: backpressure}
+		return pacedScheduler(pacedFixture(now, spendable, 19*time.Hour+39*time.Minute), pace, 0).
+			PaceAllowance(account.ProviderClaude, "d1", now)
+	}
+	for _, tc := range []struct {
+		name               string
+		spendable, burnNow float64
+		backpressure       time.Time
+		want               int
+		danger             bool
+	}{
+		{"a fresh week, far behind", 0.99, 0.0292, time.Time{}, 16, true},
+		{"half a week, idle", 0.50, 0, time.Time{}, 8, true},
+		{"the last sixth, idle", 0.17, 0, time.Time{}, 3, true},
+		{"a fresh week, on pace", 0.99, 0.0500, time.Time{}, 5, false},
+		{"far behind, just rate limited", 0.99, 0.0292, now.Add(-5 * time.Minute), 4, true},
+	} {
+		if got := allowed(tc.spendable, tc.burnNow, tc.backpressure); got.Sessions != tc.want || got.Danger != tc.danger {
+			t.Errorf("%s: %d sessions, danger %v; want %d, %v (%+v)", tc.name, got.Sessions, got.Danger, tc.want, tc.danger, got)
+		}
 	}
 }
 
@@ -220,8 +256,8 @@ func TestPacedAllowanceBackpressureHoldsTheTaper(t *testing.T) {
 	old := measuredPace(0.015)
 	old.Backpressure = now.Add(-16 * time.Minute)
 	got = pacedScheduler(score, old, 0).PaceAllowance(account.ProviderClaude, "d1", now)
-	if got.Backpressured || got.Ceiling != PacedSessionCeiling() || got.Paced != 5 || got.Sessions != 5 {
-		t.Fatalf("backpressured 16 min ago: %+v, want the raise to 5 back", got)
+	if got.Backpressured || got.Ceiling != PacedSessionCeiling() || got.Paced != 10 || got.Sessions != 10 {
+		t.Fatalf("backpressured 16 min ago: %+v, want the raise to 10 back", got)
 	}
 }
 
@@ -285,14 +321,14 @@ func TestPacedAllowanceLoweringUnderLoadMovesNothing(t *testing.T) {
 	raisedPace := measuredPace(0.015)
 	loweredPace := raisedPace
 	loweredPace.Backpressure = now.Add(-time.Minute)
-	if v := pacedVerdict(score, raisedPace, 10, now); !v.Eligible || v.AllowedSessions != 11 {
-		t.Fatalf("raised to 11, live 10 takes an eleventh: %+v", v)
+	if v := pacedVerdict(score, raisedPace, 12, now); !v.Eligible || v.AllowedSessions != 13 {
+		t.Fatalf("raised to 13, live 12 takes a thirteenth: %+v", v)
 	}
-	raised := pacedScheduler(score, raisedPace, 11)
-	lowered := pacedScheduler(score, loweredPace, 11)
+	raised := pacedScheduler(score, raisedPace, 13)
+	lowered := pacedScheduler(score, loweredPace, 13)
 	v := lowered.NewSessionVerdict(account.ProviderClaude, "d1", now)
 	if v.Eligible || !v.AtCap || v.AllowedSessions != 4 || v.Evicted {
-		t.Fatalf("lowered to 4 under 11 live: %+v, want at cap, refused, not evicted", v)
+		t.Fatalf("lowered to 4 under 13 live: %+v, want at cap, refused, not evicted", v)
 	}
 	type exits struct{ verdictEvicted, evicted, holdout, capacity, sticky bool }
 	read := func(s Scheduler) exits {
@@ -321,8 +357,8 @@ func TestPacedAllowanceSwitchOffKeepsTheLegacyNumbers(t *testing.T) {
 		pace      Pace
 		onAllowed int
 	}{
-		{0.60, 9 * time.Hour, measuredPace(0.015), 5},
-		{0.80, 5 * time.Hour, measuredPace(0.015), 11},
+		{0.60, 9 * time.Hour, measuredPace(0.015), 10},
+		{0.80, 5 * time.Hour, measuredPace(0.015), 13},
 		{0.15, time.Hour, measuredPace(0.015), 10},
 		{0.17, 90 * time.Minute, Pace{}, 8},
 	} {
@@ -493,16 +529,16 @@ func TestPaceTrackerRaisesTheVerdictOnGet(t *testing.T) {
 	ref.Set(NewScheduler([]Score{withFable(reading("a", now, reset, 0.60))}))
 	live := map[string]int{key: 4}
 	verdict := ref.Get().WithLiveSessionCounts(live).NewSessionVerdict(account.ProviderClaude, "a", now)
-	if !verdict.Eligible || verdict.AllowedSessions != 5 {
-		t.Fatalf("verdict on ref.Get() %+v, want raised to 5 and eligible at 4 live", verdict)
+	if !verdict.Eligible || verdict.AllowedSessions != 10 {
+		t.Fatalf("verdict on ref.Get() %+v, want raised to 10 and eligible at 4 live", verdict)
 	}
 	general := ref.Get().PaceAllowance(account.ProviderClaude, "a", now).Pace
 	fable := ref.Get().ForModel("claude-fable").PaceAllowance(account.ProviderClaude, "a", now).Pace
 	if general.BurnPerLive == 0 || fable != general {
 		t.Fatalf("Fable pool pace %+v, want the account's %+v", fable, general)
 	}
-	if v := ref.Get().ForModel("claude-fable").WithLiveSessionCounts(live).NewSessionVerdict(account.ProviderClaude, "a", now); v.AllowedSessions != 5 {
-		t.Fatalf("Fable pool verdict %+v, want allowed 5", v)
+	if v := ref.Get().ForModel("claude-fable").WithLiveSessionCounts(live).NewSessionVerdict(account.ProviderClaude, "a", now); v.AllowedSessions != 10 {
+		t.Fatalf("Fable pool verdict %+v, want allowed 10", v)
 	}
 }
 

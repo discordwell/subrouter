@@ -109,8 +109,15 @@ func (s Score) allowance(now time.Time) Allowance {
 	}
 	if out.HoursToRoll > 0 && out.Pace.BurnPerLive > 0 && on {
 		out.Needed = spendable / out.HoursToRoll / out.Pace.BurnPerLive
-		if paced := int(math.Min(roundNeededSessions(out.Needed), float64(out.Ceiling))); spendable > 0 && sustainable &&
-			!out.Backpressured && paced > taper {
+		raise := roundNeededSessions(out.Needed)
+		if out.Danger && out.HoursToRoll*3600 <= float64(claudeEndgameWindowSeconds) {
+			// Needed counts sessions that burn without a pause, and real ones
+			// pause. An account behind pace in its last day takes a session for
+			// each step of the taper it has left, so the room closes as the
+			// budget does (PATCHES §143).
+			raise = max(raise, math.Ceil(spendable/claudeEndgameSessionStep))
+		}
+		if paced := int(min(raise, float64(out.Ceiling))); spendable > 0 && sustainable && !out.Backpressured && paced > taper {
 			out.Paced = paced
 		}
 	}

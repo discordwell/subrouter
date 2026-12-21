@@ -43,9 +43,9 @@ func (b *targetBox) roomyVerdict() selectacct.NewSessionVerdict {
 	return b.server.selectionScheduler("", "").NewSessionVerdict(accounts.ProviderClaude, "roomy", time.Now())
 }
 
-// roomyRaised is roomyBehindPace's raise at 0.015 a live session-hour:
-// ceil(0.80 / 5 h / 0.015) = ceil(10.67).
-const roomyRaised = 11
+// roomyRaised is roomyBehindPace's raise on its last day: a session for each
+// step of the taper it has left, ceil(0.80 / 0.0625).
+const roomyRaised = 13
 
 func raisedTargetBox(t *testing.T) *targetBox {
 	t.Helper()
@@ -87,8 +87,8 @@ func TestLoweringThePacedAllowanceMovesNoWarmSession(t *testing.T) {
 			end()
 		}
 	})
-	if v := box.roomyVerdict(); v.LiveSessions != 11 || !v.AtCap || v.AllowedSessions != 11 {
-		t.Fatalf("calibration: roomy %+v, want 11 live at its raised cap of 11", v)
+	if v := box.roomyVerdict(); v.LiveSessions != roomyRaised || !v.AtCap || v.AllowedSessions != roomyRaised {
+		t.Fatalf("calibration: roomy %+v, want its raised cap of live sessions", v)
 	}
 	box.server.SchedulerRef.NotePaceBackpressure(accounts.ProviderClaude, "roomy", time.Now())
 	if v := box.roomyVerdict(); v.AllowedSessions != 4 || !v.AtCap || v.Evicted {
@@ -171,8 +171,8 @@ func TestAnAdmissionWaitDoesNotLowerThePacedAllowance(t *testing.T) {
 		t.Fatalf("a queued request recorded backpressure: %v", got)
 	}
 	box.server.samplePace(time.Now(), newPaceSamplerState())
-	if v := box.roomyVerdict(); v.AllowedSessions != 11 {
-		t.Fatalf("after a queued request and a sampler tick roomy %+v, want still raised to 11", v)
+	if v := box.roomyVerdict(); v.AllowedSessions != roomyRaised {
+		t.Fatalf("after a queued request and a sampler tick roomy %+v, want still raised to %d", v, roomyRaised)
 	}
 }
 
@@ -195,7 +195,7 @@ func TestThePacedAllowanceIsLoggedWhenItChanges(t *testing.T) {
 		t.Fatalf("want one paced allowance line for roomy, got %d; logs:\n%s", len(got), box.logs.String())
 	}
 	for _, field := range []string{
-		"in_burndown=true", "burndown_cause=roll", "allowed_sessions=11", "paced_sessions=11", "taper=4", "ceiling=20",
+		"in_burndown=true", "burndown_cause=roll", "allowed_sessions=13", "paced_sessions=13", "taper=4", "ceiling=20",
 		"backpressured=false", "needed=10.6", "burn_per_live=0.015", "burn_source=account", "burn_now=0.03",
 		"spendable=0.8", "hours_to_roll=", "projected_waste=", "danger=true", "live_sessions=0",
 	} {
@@ -261,8 +261,8 @@ func TestThePaceSamplerAndReadingsRaiseABurndownAccount(t *testing.T) {
 	box.server.samplePace(now, logged)
 	publishReading(box.server.SchedulerRef, slow(now, 0.80))
 	v := box.roomyVerdict()
-	if v.AllowedSessions != 9 || !v.Eligible || v.LiveSessions != 2 {
-		t.Fatalf("after an hour at two live sessions roomy %+v, want 0.80 / 18 h / 0.005 = 8.9 raised to 9 and eligible", v)
+	if v.AllowedSessions != roomyRaised || !v.Eligible || v.LiveSessions != 2 {
+		t.Fatalf("after an hour at two live sessions roomy %+v, want it raised to %d, being behind pace, and eligible", v, roomyRaised)
 	}
 	pace := box.server.SchedulerRef.Get().PaceAllowance(accounts.ProviderClaude, "roomy", now).Pace
 	if pace.Source != "account" || pace.BurnPerLive < 0.0049 || pace.BurnPerLive > 0.0051 {
