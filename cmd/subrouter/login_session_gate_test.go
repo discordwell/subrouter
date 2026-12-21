@@ -41,7 +41,7 @@ var (
 		{"codex", "reset", "x@example.com"}, {"codex", "reset", "--dry-run", "x@example.com"},
 		{"claude", "reset", "work"}, {"claude", "reset", "--dry-run", "work"},
 		{"claude", "help"}, {"claude", "-h"}, {"claude", "--help"},
-		{"kimi", "help"}, {"qwen", "--help"}, {"agy", "help"}, {"antigravity", "-h"},
+		{"kimi", "help"}, {"qwen", "--help"},
 		{"tenant"}, {"tenant", "help"}, {"tenants", "--help"},
 	}
 	endedSessionRefused = [][]string{
@@ -61,7 +61,7 @@ var (
 		{"claude", "pick"},
 		{"claude", "proxy-scope"},
 		{"codex", "migrate-isolation"}, {"codex", "enroll-isolated"}, {"codex", "attest-legacy"},
-		{"agy"}, {"antigravity", "add"}, {"kimi"}, {"kimi", "login", "k"}, {"qwen"}, {"reset"}, {"reset", "x@example.com"},
+		{"kimi"}, {"kimi", "login", "k"}, {"qwen"}, {"reset"}, {"reset", "x@example.com"},
 		{"remove", "x@example.com"}, {"rm", "x@example.com"}, {"spend"}, {"cost"}, {"gemini"}, {"oai"}, {"az"},
 		{"claude-aws"}, {"claude-direct"}, {"tenant", "list"}, {"add-admin-key"}, {"list-admin-keys"},
 		{"remove-admin-key", "l"}, {"attach-project", "l"}, {"no-such-verb"},
@@ -152,7 +152,6 @@ func TestEndedSessionRunsTheVerbsItAllows(t *testing.T) {
 		{"sr", []string{"claude", "help"}, "sr claude"},
 		{"sr", []string{"kimi", "help"}, "Usage: sr kimi"},
 		{"sr", []string{"qwen", "help"}, "Qwen Token Plan"},
-		{"sr", []string{"agy", "help"}, "agy"},
 		{"sr", []string{"tenant"}, "tenant"},
 		{"sr", []string{"tenant", "help"}, "tenant"},
 	} {

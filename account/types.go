@@ -40,11 +40,6 @@ const (
 	// ProviderQwenAnthropic routes to the Token Plan's Anthropic-protocol
 	// endpoint, which serves the same subscription to Anthropic-shaped clients.
 	ProviderQwenAnthropic Provider = "qwen-anthropic"
-
-	// ProviderAntigravity is a Google Antigravity subscription reached through
-	// the Antigravity CLI's OAuth credential. OAuth-only: there is no API-key
-	// mode for it.
-	ProviderAntigravity Provider = "antigravity"
 )
 
 type AuthMode string

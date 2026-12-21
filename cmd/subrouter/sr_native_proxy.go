@@ -30,13 +30,6 @@ import (
 )
 
 const (
-	antigravityProxyHelp = `Usage: sr antigravity
-       sr agy
-
-Launch Antigravity through Subrouter's pooled Cloud Code route. Plain 'agy' remains
-the direct CLI. Subrouter selects and pins isolated OAuth accounts server-side,
-refreshes credentials, and fails over bounded transient/authentication errors.
-`
 	kimiProxyHelp = `Usage: sr kimi [--account [account]] -p <prompt> [kimi args...]
        sr kimi proxy [--account [account]] -p <prompt> [kimi args...]
 
@@ -81,10 +74,6 @@ type nativeProxyLaunchOptions struct {
 }
 
 var (
-	antigravityNativeProxy = nativeProxySpec{
-		command: "agy", display: "Antigravity", agent: "antigravity",
-		route: "antigravity", provider: accounts.ProviderAntigravity, authMode: accounts.AuthModeOAuth,
-	}
 	kimiNativeProxy = nativeProxySpec{
 		command: "kimi", display: "Kimi", agent: "kimi",
 		route: "kimi", provider: accounts.ProviderKimi,
@@ -94,28 +83,6 @@ var (
 		route: "qwen-token", provider: accounts.ProviderQwenToken, authMode: accounts.AuthModeAPIKey,
 	}
 )
-
-func (r srRunner) antigravityCommand(ctx context.Context, args []string) error {
-	if len(args) > 0 && (args[0] == "help" || args[0] == "-h" || args[0] == "--help") {
-		fmt.Fprint(r.out, antigravityManagementHelp)
-		return nil
-	}
-	options, vendorArgs, err := parseNativeProxyLaunchArgs(args)
-	if err != nil {
-		return err
-	}
-	// Keep the provider launchers consistent: `proxy` is an optional alias for
-	// routed Kimi/Qwen launches, and must not be passed through as an AGY
-	// vendor argument (where it would be interpreted as an unknown command).
-	if len(vendorArgs) > 0 && vendorArgs[0] == "proxy" {
-		vendorArgs = vendorArgs[1:]
-	}
-	// AGY exposes a supported CLOUD_CODE_URL override. Use the same routed
-	// launcher as the other native providers so the server owns account
-	// selection, quota affinity, refresh, and bounded failover. Plain `agy`
-	// remains completely direct and untouched.
-	return r.launchNativeProxy(ctx, antigravityNativeProxy, vendorArgs, options)
-}
 
 func (r srRunner) launchKimiProxy(ctx context.Context, args []string) error {
 	options, vendorArgs, err := parseNativeProxyLaunchArgs(args)
@@ -770,7 +737,7 @@ func (r srRunner) requireNativeProxyDataPlaneWithClient(ctx context.Context, roo
 		return errors.New("selected router requires session-lease or data-plane authentication that native proxy launchers do not support; no vendor CLI was started")
 	}
 	// A provider-specific server may intentionally return 503 from its generic
-	// root when another provider has no accounts (for example an AGY-only
+	// root when another provider has no accounts (for example a Kimi-only
 	// shadow). Use the authenticated health endpoint as the readiness probe in
 	// that case; never treat the 503 itself as ready.
 	healthURL := strings.TrimRight(root, "/") + "/_subrouter/health"
@@ -1454,8 +1421,7 @@ func nativeProxyPinnedSessionID(pooledSessionID, accountID string) string {
 }
 
 var nativeProxyRoutingEnvKeys = []string{
-	"CLOUD_CODE_URL",
-	"GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GEMINI_BASE_URL", "AGY_ADC_AUTH",
+	"GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GEMINI_BASE_URL",
 	"KIMI_CODE_HOME", "KIMI_CODE_NO_AUTO_UPDATE", "KIMI_CODE_LEGACY_FLAG",
 	"KIMI_CODE_EXPERIMENTAL_SECONDARY_MODEL",
 	"KIMI_CODE_OAUTH_HOST", "KIMI_OAUTH_HOST", "KIMI_CODE_PASSWORD", "KIMI_REGISTRY_API_KEY",
@@ -1479,15 +1445,6 @@ func nativeProxyEnvironment(spec nativeProxySpec, relayRoot string, environ, arg
 	env = directPlainHTTPEnvironment(env, relayRoot)
 	providerURL := strings.TrimRight(relayRoot, "/") + "/" + spec.route
 	switch spec.provider {
-	case accounts.ProviderAntigravity:
-		// Current AGY releases honor CLOUD_CODE_URL and append their
-		// /v1internal:* Cloud Code paths to it. The relay injects the server
-		// credential and routing metadata, so the local AGY OAuth credential is
-		// used only to satisfy the CLI startup check and never leaves this
-		// process. Do not set GOOGLE_GEMINI_BASE_URL here: that selects the
-		// separate Gemini API-key mode and bypasses AGY subscription quotas.
-		env = upsertEnv(env, "CLOUD_CODE_URL", providerURL)
-		return env, func() error { return nil }, nil
 	case accounts.ProviderKimi:
 		overlay, cleanup, err := prepareKimiProxyHome(environ)
 		if err != nil {

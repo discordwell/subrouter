@@ -6751,3 +6751,14 @@ Five tests in `cmd/subrouter` are red under `sr-local-ci` on the Mac at every co
 - Code: `cmd/subrouter/sr_status_table.go` (`usageTableStatusCell`, `usageTableVerdict`), `ops/bin/srq` (`quota_window`)
 - Tests: `TestStatusTableStatusSaysWhatMattersNow`; `srq selftest`, whose three new checks failed on the code before this
 - Amends: §113 (the Status cell's list)
+
+## 140. Subrouter no longer reads, copies, refreshes or proxies a Google login
+
+- What: the Antigravity provider and the empty Gemini one are gone: `sr agy`, `sr antigravity` and `sr gemini`, the `/antigravity` route, the managed Antigravity store, the Keychain reader, and the flags `--antigravity-upstream` and `--antigravity-local-credential`.
+- Why: Google's Antigravity terms, section 6, prohibit "using entitlements or credentials (such as OAuth tokens) provided by the Antigravity service directly within third-party software, tools, or services outside the official Antigravity runtime", and using the harness as "a raw model proxy". They permit running the unmodified CLI, headless or as a subagent of another harness. The owner, 2026-12-21, on adding a Google account: "Don't get me banned of course".
+- Why now: `serve` read the CLI's Keychain item by default, on every account sweep, and refreshed a login it found there. Signing in to `agy` on a machine that runs subrouter was enough to break the terms.
+- What stays: `sr naked agy`, which starts the unmodified CLI; the reserved provider names `antigravity` and `gemini`; and the `GEMINI_API_KEY` family in the list of variables a native launch clears. A Gemini API key is a different thing from a login, and can still be declared as an OpenAI-compatible provider.
+- What breaks: a `serve` started with either removed flag exits on an unknown flag.
+- Knobs: gone, `SUBROUTER_ANTIGRAVITY_CLIENT_ID` and `SUBROUTER_ANTIGRAVITY_CLIENT_SECRET`
+- Tests: the provider's own go with it. Tests of shared behaviour that used Antigravity as their sample use Grok or Kimi.
+- Upstream: it still has the provider, so a merge that touches it conflicts in `internal/proxy/proxy.go` and `cmd/subrouter/sr.go`.

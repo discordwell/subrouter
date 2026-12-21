@@ -479,7 +479,7 @@ func TestWeeklyWindowUsesSixDayLongWindowThreshold(t *testing.T) {
 }
 
 // Missing model buckets follow the score's declaration and, with none, this
-// fork's provider table (upstream #467, adapted): Claude and Antigravity
+// fork's provider table (upstream #467, adapted): Claude's
 // absence is unknown -- Opus and Sonnet route on the account-wide budget
 // (PATCHES §24) -- and any other provider's absence is unsupported. An
 // explicit declaration overrides the table either way.
@@ -497,7 +497,6 @@ func TestForModelMissingBucketsFollowDeclarationAndForkProviderTable(t *testing.
 	}{
 		{"claude default", account.ProviderClaude, ModelSupportProviderDefault, true},
 		{"claude declared unsupported", account.ProviderClaude, ModelSupportUnsupported, false},
-		{"antigravity default", account.ProviderAntigravity, ModelSupportProviderDefault, true},
 		{"codex default", account.ProviderCodex, ModelSupportProviderDefault, false},
 		{"codex declared unknown", account.ProviderCodex, ModelSupportUnknown, true},
 	} {

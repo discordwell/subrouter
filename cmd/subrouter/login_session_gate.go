@@ -36,7 +36,7 @@ import (
 //   - `subrouter accounts` under any name but sr: listAccounts, the Codex
 //     store's files, printed (`sr accounts` is the cmux team-account verb,
 //     refused below);
-//   - the help forms: `sr claude help`, `sr kimi|qwen|agy|tenant help`, and
+//   - the help forms: `sr claude help`, `sr kimi|qwen|tenant help`, and
 //     bare `sr tenant`, which prints its help;
 //   - `sr doctor`, which says FAIL for this condition first;
 //   - `sr codex isolation-check`: a read-only inspection of the Codex store;
@@ -48,7 +48,7 @@ import (
 //     is sent.
 //
 // Refused, with the reason it is not in the list:
-//   - every Claude/Codex/Kimi/Qwen/Antigravity/Grok launch, `sr claude` and
+//   - every Claude/Codex/Kimi/Qwen/Grok launch, `sr claude` and
 //     `sr codex` included: the launch paths autostart the daemon through
 //     launchd when a 1.5 s probe misses, lease team credentials from cmux.com
 //     over system TLS, and the bare `sr claude` picker reads every profile's
@@ -101,7 +101,7 @@ func srVerbAllowedInEndedSession(args []string) bool {
 		return oneOf(codexAccountVerb(args), "isolation-check", "reset")
 	case "claude":
 		return oneOf(sub, "reset", "help", "-h", "--help")
-	case "kimi", "qwen", "agy", "antigravity":
+	case "kimi", "qwen":
 		// run answers these before anything else; bare, each is a launch.
 		return oneOf(sub, "help", "-h", "--help")
 	case "tenant", "tenants":
@@ -244,7 +244,7 @@ func refusedVerb(args []string) string {
 	if len(args) > 1 && !strings.HasPrefix(args[1], "-") && !strings.Contains(args[1], "@") {
 		switch verb {
 		case "claude", "codex", "daemon", "server", "servers", "remote", "remotes", "kimi", "qwen",
-			"agy", "antigravity", "tenant", "tenants", "team", "account", "accounts", "storage", "add", "gemini":
+			"tenant", "tenants", "team", "account", "accounts", "storage", "add":
 			verb += " " + args[1]
 		}
 	}

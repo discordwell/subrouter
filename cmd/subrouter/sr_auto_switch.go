@@ -370,7 +370,7 @@ func publishCodexScoreSnapshot(store *srUsageScoreStore, candidates []accounts.A
 // autoSwitchOAuthAccounts is the sweep's candidate set: OAuth accounts of the
 // two providers that have an interactive active slot (Codex, including legacy
 // provider-less records, and Claude). Keyed and credential-only providers
-// (Kimi, Grok, Antigravity, ...) are scored by the proxy's own refresh and
+// (Kimi, Grok, ...) are scored by the proxy's own refresh and
 // left untouched here.
 func autoSwitchOAuthAccounts(all []accounts.Account) []accounts.Account {
 	out := make([]accounts.Account, 0, len(all))

@@ -61,10 +61,7 @@ var homeDirCallers = map[string]bool{
 	"cmd/subrouter/sr_native_proxy.go":  true,
 	"cmd/subrouter/sr_setup.go":         true,
 	"internal/accounts/codex_switch.go": true,
-	// Upstream merge 2026-09: agyBinaryPath only stats ~/.local/bin/agy (a
-	// read-only binary lookup, no agent config touched).
-	"internal/agents/antigravity/store.go": true,
-	"internal/agents/claude/store.go":      true,
+	"internal/agents/claude/store.go":   true,
 	// Upstream merge 2026-09: honours KIMI_CODE_HOME first.
 	"internal/agents/kimi/store.go":    true,
 	"internal/agents/opencode/auth.go": true,

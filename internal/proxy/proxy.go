@@ -34,7 +34,6 @@ import (
 	accountpkg "github.com/discordwell/subrouter/account"
 	"github.com/discordwell/subrouter/internal/accesstoken"
 	"github.com/discordwell/subrouter/internal/accounts"
-	agentantigravity "github.com/discordwell/subrouter/internal/agents/antigravity"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 	agentgrok "github.com/discordwell/subrouter/internal/agents/grok"
 	agentkimi "github.com/discordwell/subrouter/internal/agents/kimi"
@@ -109,9 +108,6 @@ type Server struct {
 	QwenUpstream             *url.URL
 	QwenTokenUpstream        *url.URL
 	QwenAnthropicUpstream    *url.URL
-	// AntigravityUpstream fronts Google's cloudcode-pa endpoint, which the
-	// Antigravity CLI reaches when CLOUD_CODE_URL points at this proxy.
-	AntigravityUpstream *url.URL
 	// ClaudeSocketStatus reports serve's opt-in Claude Code Unix socket
 	// (SUBROUTER_CLAUDE_SOCKET, PATCHES section 29) as `claude_socket` in
 	// health. nil when the socket is not configured, and health is unchanged.
@@ -151,14 +147,11 @@ type Server struct {
 	// CredentialBroker selects a team account and returns an access-only,
 	// short-lived lease. When configured, local refresh-token stores and the
 	// local scheduler are bypassed entirely.
-	CredentialBroker CredentialBroker
-	// antigravityImportAttestForTest is immutable after construction and lets
-	// hermetic import tests replace Google's token endpoint.
-	antigravityImportAttestForTest func(context.Context, *http.Client, agentantigravity.CredentialInfo, time.Time) (agentantigravity.CredentialInfo, error)
-	Transport                      http.RoundTripper
-	Logger                         *slog.Logger
-	ActiveSessions                 *ActiveSessions
-	RequireSessionLease            bool
+	CredentialBroker    CredentialBroker
+	Transport           http.RoundTripper
+	Logger              *slog.Logger
+	ActiveSessions      *ActiveSessions
+	RequireSessionLease bool
 	// ForwardSessionHeaders preserves the selected session identity across an
 	// explicitly configured Subrouter-to-Subrouter delegation hop.
 	ForwardSessionHeaders bool
@@ -1168,20 +1161,9 @@ func (r *AccountRef) kimiStore() agentkimi.Store {
 	return agentkimi.ServingStore()
 }
 
-func (r *AccountRef) antigravityStore() (*agentantigravity.Store, bool) {
-	if r != nil {
-		for _, source := range r.oauthSources {
-			if store, ok := source.(*agentantigravity.Store); ok && store != nil {
-				return store, true
-			}
-		}
-	}
-	return nil, false
-}
-
 // OAuthAccountSource is one provider's OAuth credential store. Claude and
 // Codex predate it and keep their bespoke wiring; every OAuth provider added
-// since (Kimi, Antigravity, Grok) plugs in here instead of growing another
+// since (Kimi, Grok) plugs in here instead of growing another
 // hardcoded branch in Refresh and loadAccountRefAccounts.
 type OAuthAccountSource interface {
 	Provider() accounts.Provider
@@ -1196,14 +1178,6 @@ type OAuthAccountSource interface {
 type OAuthUsageSource interface {
 	OAuthAccountSource
 	FetchUsage(ctx context.Context, client *http.Client, account accounts.Account) (planType string, windows []accounts.UsageWindow, err error)
-}
-
-// OAuthIdentityUsageSource optionally returns an identity verified by the
-// provider while fetching usage. It avoids trusting local labels or unsigned
-// token claims when a usage endpoint can identify the exact OAuth principal.
-type OAuthIdentityUsageSource interface {
-	OAuthUsageSource
-	FetchUsageIdentity(ctx context.Context, client *http.Client, account accounts.Account) (email, planType string, windows []accounts.UsageWindow, err error)
 }
 
 type usageStatusSnapshot struct {
@@ -2477,12 +2451,6 @@ func OpenAccountRefWithSources(ctx context.Context, store accounts.CodexStore, c
 	}
 	for i, source := range configuredSources {
 		switch store := source.(type) {
-		case *agentantigravity.Store:
-			if store != nil {
-				store.ForServing()
-				store.RefreshTransaction = refreshTransaction
-				configuredSources[i] = store
-			}
 		case agentkimi.Store:
 			store = store.ForServing()
 			store.RefreshTransaction = refreshTransaction
@@ -4045,21 +4013,7 @@ func (r *AccountRef) usageStatusesLive(ctx context.Context) []AccountUsageStatus
 					var windows []accounts.UsageWindow
 					var usageErr error
 					measuredAt := time.Now()
-					if identitySource, ok := usageSource.(OAuthIdentityUsageSource); ok {
-						var verifiedEmail string
-						verifiedEmail, planType, windows, usageErr = identitySource.FetchUsageIdentity(sweepCtx, r.client, refreshed)
-						if verifiedEmail != "" {
-							status.Email = verifiedEmail
-							status.AccountIdentity = verifiedEmail
-						}
-						if usageErr != nil {
-							// Identity-aware telemetry is an optional read-only probe.
-							// Credential refresh above remains the routing-health gate.
-							status.QuotaStatus = "unavailable"
-						}
-					} else {
-						planType, windows, usageErr = usageSource.FetchUsage(sweepCtx, r.client, refreshed)
-					}
+					planType, windows, usageErr = usageSource.FetchUsage(sweepCtx, r.client, refreshed)
 					status.PlanType = planType
 					status.Windows = windows
 					status.QuotaUsageKnown = len(windows) > 0
@@ -4148,28 +4102,6 @@ func claudePoolModel(model string) string {
 		return agentclaude.OtherFeature
 	}
 	return model
-}
-
-// antigravityPoolModel maps vendor model names onto the two independent quota
-// families published by Antigravity. Unknown names stay unpooled so a future
-// model cannot be denied merely because this client has not learned its name.
-func antigravityFamilyPoolModel(model string) string {
-	lower := strings.ToLower(strings.TrimSpace(model))
-	switch {
-	case strings.Contains(lower, "gemini"):
-		return "gemini"
-	case strings.Contains(lower, "claude"), strings.Contains(lower, "gpt"), strings.Contains(lower, "openai"):
-		return "claude-gpt"
-	default:
-		return model
-	}
-}
-
-func antigravityPoolModel(scheduler selectacct.Scheduler, model string) string {
-	if scheduler.HasModelPoolFor(accounts.ProviderAntigravity, model) {
-		return model
-	}
-	return antigravityFamilyPoolModel(model)
 }
 
 func claudeUsageWindows(usage *agentclaude.UsageResponse) []accounts.UsageWindow {
@@ -5392,7 +5324,7 @@ func (s Server) withSessionCounts(statuses []AccountUsageStatus) []AccountUsageS
 	for i := range out {
 		out[i].AssignedSessions = counts[selectacct.ScoreKey(accountProviderFor(out[i].Provider), out[i].ID)]
 		out[i].SessionsKnown = true
-		if out[i].Provider == accounts.ProviderKimi || out[i].Provider == accounts.ProviderAntigravity ||
+		if out[i].Provider == accounts.ProviderKimi ||
 			(out[i].Provider == accounts.ProviderGrok && out[i].AuthMode == accounts.AuthModeOAuth) {
 			out[i].Active = out[i].AssignedSessions > 0
 		}
@@ -5691,17 +5623,10 @@ const (
 )
 
 type accountImportRequest struct {
-	Provider    accounts.Provider            `json:"provider"`
-	Codex       *accounts.StoredCodexAccount `json:"codex,omitempty"`
-	Claude      *claudeAccountImport         `json:"claude,omitempty"`
-	Kimi        *kimiAccountImport           `json:"kimi,omitempty"`
-	Antigravity *antigravityAccountImport    `json:"antigravity,omitempty"`
-}
-
-type antigravityAccountImport struct {
-	Label      string                          `json:"label"`
-	Credential agentantigravity.CredentialInfo `json:"credential,omitempty"`
-	Remove     bool                            `json:"remove,omitempty"`
+	Provider accounts.Provider            `json:"provider"`
+	Codex    *accounts.StoredCodexAccount `json:"codex,omitempty"`
+	Claude   *claudeAccountImport         `json:"claude,omitempty"`
+	Kimi     *kimiAccountImport           `json:"kimi,omitempty"`
 }
 
 type claudeAccountImport struct {
@@ -5925,9 +5850,6 @@ func (s Server) handleAccountImport(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
 		providers := append([]string{"codex", "claude"}, keyedProviderNames()...)
-		if _, configured := s.AccountRef.antigravityStore(); configured {
-			providers = append(providers, string(accounts.ProviderAntigravity))
-		}
 		writeJSON(w, map[string]any{
 			"ok":        true,
 			"providers": providers,
@@ -5993,10 +5915,6 @@ func (s Server) handleAccountImport(w http.ResponseWriter, r *http.Request) {
 		var collisionErr *accounts.StorageKeyCollisionError
 		if errors.As(err, &collisionErr) {
 			http.Error(w, "account identifier conflicts with an existing account", http.StatusConflict)
-			return
-		}
-		if errors.Is(err, agentantigravity.ErrManagedIdentityExists) {
-			http.Error(w, "Antigravity OAuth identity already exists in this account pool", http.StatusConflict)
 			return
 		}
 		if s.Logger != nil {
@@ -6113,62 +6031,8 @@ func rejectTrailingJSON(decoder *json.Decoder) error {
 func (s Server) installImportedAccount(ctx context.Context, input accountImportRequest) (accountID string, err error) {
 	return s.installAccountMutation(ctx, func() (string, func() error, error) {
 		switch {
-		case input.Provider == accounts.ProviderAntigravity && input.Antigravity != nil:
-			if input.Codex != nil || input.Claude != nil || input.Kimi != nil {
-				return "", nil, invalidAccountImport("exactly one matching account payload is required")
-			}
-			label, credential, remove, err := validateAntigravityAccountImport(*input.Antigravity)
-			if err != nil {
-				return "", nil, err
-			}
-			store, configured := s.AccountRef.antigravityStore()
-			if !configured {
-				return "", nil, invalidAccountImport("Antigravity account import is not configured for this pool")
-			}
-			id, err := agentantigravity.ManagedAccountID(label)
-			if err != nil {
-				return "", nil, invalidAccountImport("Antigravity account label is invalid")
-			}
-			if remove {
-				exists, err := store.ManagedAccountExists(label)
-				if err != nil {
-					return "", nil, err
-				}
-				if !exists {
-					return "", nil, invalidAccountImport("managed Antigravity account was not found")
-				}
-				return id, func() error {
-					_, ok, err := store.RemoveManagedAccount(label)
-					if err != nil {
-						return err
-					}
-					if !ok {
-						return errors.New("managed Antigravity account disappeared during removal")
-					}
-					return nil
-				}, nil
-			}
-			exists, err := store.ManagedAccountExists(label)
-			if err != nil {
-				return "", nil, err
-			}
-			if !exists {
-				if err := s.ensureNewOAuthSourceAccountImportCapacity(ctx, accounts.ProviderAntigravity, id); err != nil {
-					return "", nil, err
-				}
-			}
-			submitted := credential
-			attest := agentantigravity.RefreshCredential
-			if s.antigravityImportAttestForTest != nil {
-				attest = s.antigravityImportAttestForTest
-			}
-			attested, err := attest(ctx, s.AccountRef.client, submitted, time.Now())
-			if err != nil {
-				return "", nil, invalidAccountImport("Antigravity OAuth credential could not be attested by the server")
-			}
-			return id, func() error { _, err := store.SaveManagedCredentialFromGrant(label, attested, submitted); return err }, nil
 		case input.Provider == accounts.ProviderKimi && input.Kimi != nil:
-			if input.Codex != nil || input.Claude != nil || input.Antigravity != nil {
+			if input.Codex != nil || input.Claude != nil {
 				return "", nil, invalidAccountImport("exactly one matching account payload is required")
 			}
 			label, credential, remove, err := validateKimiAccountImport(*input.Kimi)
@@ -6213,7 +6077,7 @@ func (s Server) installImportedAccount(ctx context.Context, input accountImportR
 				return err
 			}, nil
 		case input.Provider == accounts.ProviderCodex || isKeyedProvider(input.Provider):
-			if input.Codex == nil || input.Claude != nil || input.Kimi != nil || input.Antigravity != nil {
+			if input.Codex == nil || input.Claude != nil || input.Kimi != nil {
 				return "", nil, invalidAccountImport("exactly one matching account payload is required")
 			}
 			remoteCodexOAuth := input.Provider == accounts.ProviderCodex && !input.Codex.IsAPIKey()
@@ -6258,7 +6122,7 @@ func (s Server) installImportedAccount(ctx context.Context, input accountImportR
 				return s.AccountRef.store.SaveStored(account)
 			}, nil
 		case input.Provider == accounts.ProviderClaude:
-			if input.Claude != nil && input.Codex == nil && input.Kimi == nil && input.Antigravity == nil {
+			if input.Claude != nil && input.Codex == nil && input.Kimi == nil {
 				name, credential, err := validateClaudeAccountImport(*input.Claude)
 				if err != nil {
 					return "", nil, err
@@ -6271,7 +6135,7 @@ func (s Server) installImportedAccount(ctx context.Context, input accountImportR
 					return s.AccountRef.claudeStore.ImportProfileCredential(canonicalName, credential)
 				}, nil
 			}
-			if input.Codex == nil || input.Claude != nil || input.Kimi != nil || input.Antigravity != nil {
+			if input.Codex == nil || input.Claude != nil || input.Kimi != nil {
 				return "", nil, invalidAccountImport("exactly one matching account payload is required")
 			}
 			account, err := validateStoredAccountImport(input.Provider, *input.Codex)
@@ -6469,8 +6333,8 @@ func (s Server) accountImportInventory(ctx context.Context) ([]accounts.Account,
 				sourceCount = durableCount
 			}
 		} else if sourceErr != nil {
-			// Single-credential sources (Grok and Antigravity) return no
-			// account when their credential is unreadable. Reserve its slot.
+			// A single-credential source (Grok) returns no account when its
+			// credential is unreadable. Reserve its slot.
 			sourceCount++
 		}
 		count += sourceCount
@@ -6580,29 +6444,6 @@ func validateKimiAccountImport(input kimiAccountImport) (string, agentkimi.Crede
 	}
 	if input.Credential.ExpiresAt.IsZero() || !input.Credential.ExpiresAt.After(time.Now()) {
 		return "", input.Credential, false, invalidAccountImport("Kimi OAuth access token is not fresh")
-	}
-	return label, input.Credential, false, nil
-}
-
-func validateAntigravityAccountImport(input antigravityAccountImport) (string, agentantigravity.CredentialInfo, bool, error) {
-	label := strings.TrimSpace(input.Label)
-	if _, err := agentantigravity.ManagedAccountID(label); err != nil || len(label) > 160 || containsTerminalControl(label) {
-		return "", input.Credential, input.Remove, invalidAccountImport("Antigravity account label is invalid")
-	}
-	if input.Remove {
-		if strings.TrimSpace(input.Credential.AccessToken) != "" || strings.TrimSpace(input.Credential.RefreshToken) != "" {
-			return "", input.Credential, true, invalidAccountImport("Antigravity removal must not include a credential")
-		}
-		return label, input.Credential, true, nil
-	}
-	if strings.TrimSpace(input.Credential.AccessToken) == "" || strings.TrimSpace(input.Credential.RefreshToken) == "" {
-		return "", input.Credential, false, invalidAccountImport("Antigravity OAuth payload is incomplete")
-	}
-	if strings.TrimSpace(input.Credential.OAuthClientID) == "" || strings.TrimSpace(input.Credential.OAuthClientSecret) == "" {
-		return "", input.Credential, false, invalidAccountImport("Antigravity OAuth client binding is missing")
-	}
-	if input.Credential.ExpiresAt.IsZero() || !input.Credential.ExpiresAt.After(time.Now()) {
-		return "", input.Credential, false, invalidAccountImport("Antigravity OAuth access token is not fresh")
 	}
 	return label, input.Credential, false, nil
 }
@@ -9300,7 +9141,7 @@ func (s Server) proxyHandler() http.Handler {
 		_, keyedRequestProvider := keyedProviderFor(requestProvider)
 		localUsageFailover := account.AuthMode == accounts.AuthModeOAuth &&
 			(requestProvider == accounts.ProviderCodex || requestProvider == accounts.ProviderClaude ||
-				requestProvider == accounts.ProviderAntigravity || keyedRequestProvider)
+				keyedRequestProvider)
 		localUsageFailover = localUsageFailover ||
 			(account.AuthMode == accounts.AuthModeAPIKey && (keyedRequestProvider || requestProvider == accounts.ProviderClaude))
 		usageRetryMaxAttempts := 0
@@ -12850,9 +12691,6 @@ func (s Server) upstreamForRequest(path string, account accounts.Account) *url.U
 	if entry, ok := keyedProviderFor(account.Provider); ok {
 		return entry.Upstream(s, account.AuthMode)
 	}
-	if account.Provider == accounts.ProviderAntigravity {
-		return s.AntigravityUpstream
-	}
 	if account.AuthMode == accounts.AuthModeAPIKey {
 		return s.APIUpstream
 	}
@@ -12881,11 +12719,6 @@ func (s Server) pathForUpstream(path string, account accounts.Account) string {
 			return collapseDuplicateVersionSegment(path, entry.Upstream(s, account.AuthMode))
 		}
 		return path
-	}
-	if account.Provider == accounts.ProviderAntigravity {
-		// The CLI sends the API version itself (v1internal:method), so only
-		// the provider prefix is stripped.
-		return stripProviderPathPrefix(path, "antigravity")
 	}
 	if account.AuthMode == accounts.AuthModeOAuth {
 		if codexLivePath(path) {
@@ -13113,7 +12946,7 @@ func (s Server) accountForSessionProviderWithOptions(provider accounts.Provider,
 		// fallback chain directly.
 		availableAccounts = oauthAccounts(availableAccounts)
 	}
-	if provider == accounts.ProviderCodex || provider == accounts.ProviderClaude || provider == accounts.ProviderKimi || provider == accounts.ProviderAntigravity {
+	if provider == accounts.ProviderCodex || provider == accounts.ProviderClaude || provider == accounts.ProviderKimi {
 		s.refreshUsageScoresForRequest(r.Context())
 	}
 	if provider == accounts.ProviderClaude {
@@ -13123,8 +12956,6 @@ func (s Server) accountForSessionProviderWithOptions(provider accounts.Provider,
 	poolModel := model
 	if provider == accounts.ProviderClaude {
 		poolModel = claudePoolModel(model)
-	} else if provider == accounts.ProviderAntigravity {
-		poolModel = antigravityPoolModel(base, model)
 	}
 	if poolModel != "" && s.Logger != nil && base.HasModelPool(poolModel) {
 		s.Logger.Debug("model quota pool matched", "agent", agentType, "model", model, "pool", selectacct.ModelKey(poolModel))
@@ -14473,18 +14304,13 @@ func providerForRequest(agentType, path string) accounts.Provider {
 }
 
 func agentTypeForProviderSession(agentType string, provider accounts.Provider) string {
-	if isKeyedProvider(provider) || provider == accounts.ProviderAntigravity {
+	if isKeyedProvider(provider) {
 		return string(provider)
 	}
 	return agentType
 }
 
 func providerForPath(path string) (accounts.Provider, bool) {
-	// Antigravity is OAuth-only and stays out of the keyed-provider registry,
-	// but its path prefix routes the same way.
-	if firstPathSegment(path) == "antigravity" {
-		return accounts.ProviderAntigravity, true
-	}
 	entry, ok := keyedProviderForPathPrefix(firstPathSegment(path))
 	if !ok {
 		return "", false
@@ -14544,10 +14370,10 @@ func filterAccountsForProvider(all []accounts.Account, provider accounts.Provide
 		return filtered
 	}
 	// Built-in Codex and Claude routing historically accepted provider-less
-	// static accounts. Keyed and Antigravity pools must never inherit them.
+	// static accounts. Keyed pools must never inherit them.
 	// Stamp the requested built-in provider before returning: downstream paths
 	// such as WebSocket failure classification cannot reinterpret an empty value.
-	if isKeyedProvider(provider) || provider == accounts.ProviderAntigravity {
+	if isKeyedProvider(provider) {
 		return nil
 	}
 	for i := range legacy {
@@ -14854,16 +14680,6 @@ func retryableResponsesPostRequest(r *http.Request) bool {
 }
 
 func retryableUpstreamPostRequest(provider accounts.Provider, r *http.Request) bool {
-	if provider == accounts.ProviderAntigravity {
-		// Cloud Code exposes all AGY operations as POSTs under v1internal. The
-		// request body is replayable and account-specific quota/auth failures can
-		// be retried on another OAuth profile.
-		if r == nil || r.Method != http.MethodPost {
-			return false
-		}
-		path := strings.TrimPrefix(r.URL.Path, "/antigravity")
-		return strings.HasPrefix(path, "/v1internal:") || strings.HasPrefix(path, "/v1internal/")
-	}
 	if provider == accounts.ProviderClaude {
 		if r == nil || r.Method != http.MethodPost {
 			return false
@@ -15440,21 +15256,6 @@ func (t usageLimitRetryTransport) responseUsageLimited(response *http.Response) 
 		if response.StatusCode == http.StatusUnauthorized {
 			return true, true, true, nil
 		}
-	case accounts.ProviderAntigravity:
-		// Cloud Code uses 429 for both account quota exhaustion and short-lived
-		// allocation throttles. Either way another OAuth account is a safe
-		// request-level fallback. A bare 429 is deliberately not marked as
-		// scheduler exhaustion: without an authoritative quota marker, doing so
-		// can cook every account during a transient provider-wide throttle.
-		if response.StatusCode == http.StatusTooManyRequests {
-			return true, false, false, nil
-		}
-		if response.StatusCode == http.StatusUnauthorized {
-			// An expired/revoked AGY OAuth access token should be refreshed and,
-			// if refresh cannot repair it, skipped in favor of another profile.
-			return true, true, true, nil
-		}
-		return false, false, false, nil
 	}
 	// API-key providers commonly use a plain 429 for either account credit
 	// exhaustion or a temporary key-specific allocation throttle. In both cases
@@ -15859,66 +15660,6 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 		accountID = selected.ID
 		accountCredential = selected.CredentialVersion
 		outerMoved = true
-	}
-	// Native AGY includes the project selected by the local CLI in every
-	// generation envelope.  A pooled launch may select a different server
-	// account before the first upstream attempt, so bind that envelope to the
-	// selected account up front (not only after a failover).  Cloud Code treats
-	// a bearer/project mismatch as an allocation failure and may return a
-	// misleading 429.
-	if t.provider == accounts.ProviderAntigravity && t.server != nil && accountID != "" {
-		var rawBody []byte
-		var readErr error
-		if req.GetBody != nil {
-			body, bodyErr := req.GetBody()
-			if bodyErr != nil {
-				return nil, bodyErr
-			}
-			rawBody, readErr = io.ReadAll(body)
-			_ = body.Close()
-		} else if req.Body != nil {
-			rawBody, readErr = io.ReadAll(io.LimitReader(req.Body, 1<<20+1))
-			_ = req.Body.Close()
-		}
-		if readErr != nil {
-			return nil, readErr
-		}
-		if antigravityProjectFromBody(rawBody) != "" {
-			bearer := strings.TrimSpace(strings.TrimPrefix(attemptReq.Header.Get("Authorization"), "Bearer "))
-			if bearer == "" {
-				return nil, errors.New("AGY pooled request has no bearer for project binding")
-			}
-			upstream := t.server.upstreamForRequest(t.path, accounts.Account{ID: accountID, Provider: accounts.ProviderAntigravity})
-			if upstream == nil {
-				return nil, errors.New("AGY project binding has no upstream")
-			}
-			project, projectErr := t.server.antigravityProject(req.Context(), accounts.Account{ID: accountID, Token: bearer}, upstream)
-			if projectErr != nil {
-				return nil, projectErr
-			}
-			rewritten, changed, rewriteErr := rewriteAntigravityProject(rawBody, project)
-			if rewriteErr != nil {
-				return nil, rewriteErr
-			}
-			if changed {
-				attemptReq = req.Clone(req.Context())
-				attemptReq.Body = io.NopCloser(bytes.NewReader(rewritten))
-				attemptReq.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(rewritten)), nil }
-				attemptReq.ContentLength = int64(len(rewritten))
-			} else if req.GetBody == nil {
-				// Restore a one-shot body even when no rewrite was needed; the
-				// snapshot above consumed it while inspecting the envelope.
-				attemptReq = req.Clone(req.Context())
-				attemptReq.Body = io.NopCloser(bytes.NewReader(rawBody))
-				attemptReq.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(rawBody)), nil }
-				attemptReq.ContentLength = int64(len(rawBody))
-			}
-		} else if req.GetBody == nil && len(rawBody) > 0 {
-			attemptReq = req.Clone(req.Context())
-			attemptReq.Body = io.NopCloser(bytes.NewReader(rawBody))
-			attemptReq.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(rawBody)), nil }
-			attemptReq.ContentLength = int64(len(rawBody))
-		}
 	}
 	if accountID != "" {
 		tried[accountID] = struct{}{}
@@ -16392,9 +16133,6 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 				}
 				return response, nil
 			}
-			if t.provider == accounts.ProviderAntigravity && usageLimited {
-				t.logAntigravityUnusableResponse(response, accountID)
-			}
 			if t.provider == accounts.ProviderCodex && usageLimited {
 				t.logCodexUnusableResponse(response, accountID)
 			}
@@ -16731,17 +16469,6 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 			t.logClaudeFailoverExhausted(response, accountID, "replay_failed", attempt, maxAttempts, len(tried))
 			return response, nil
 		}
-		// AGY binds its body to the account's project, so it needs the bytes.
-		var rawBody []byte
-		if t.provider == accounts.ProviderAntigravity {
-			var readBodyErr error
-			rawBody, readBodyErr = io.ReadAll(nextReq.Body)
-			_ = nextReq.Body.Close()
-			if readBodyErr != nil {
-				return response, nil
-			}
-			nextReq.Body = io.NopCloser(bytes.NewReader(rawBody))
-		}
 		if response.Body != nil {
 			_ = response.Body.Close()
 		}
@@ -16775,25 +16502,6 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 		}
 		// replay rebuilt the upstream URL and auth for the replacement account.
 		attemptReq = nextReq
-		if nextUpstream := t.server.upstreamForRequest(t.path, nextAccount); nextUpstream != nil &&
-			t.provider == accounts.ProviderAntigravity && antigravityProjectFromBody(rawBody) != "" {
-			project, projectErr := t.server.antigravityProject(req.Context(), nextAccount, nextUpstream)
-			if projectErr != nil {
-				if t.logger != nil {
-					t.logger.Warn("AGY failover refused without replacement project", "agent", t.agent, "session", t.session, "account", nextAccount.ID, "error", projectErr)
-				}
-				return response, nil
-			}
-			rewritten, changed, rewriteErr := rewriteAntigravityProject(rawBody, project)
-			if rewriteErr != nil {
-				return response, nil
-			}
-			if changed {
-				attemptReq.Body = io.NopCloser(bytes.NewReader(rewritten))
-				attemptReq.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(rewritten)), nil }
-				attemptReq.ContentLength = int64(len(rewritten))
-			}
-		}
 		if t.logger != nil {
 			t.logger.Warn("retrying replayable upstream request after usage limit", "agent", t.agent, "session", t.session, "previous_account", previousAccount, "account", accountID, "method", t.method, "path", t.path, "upstream", t.upstream, "attempt", attempt+1, "max_attempts", maxAttempts)
 		}
@@ -17428,40 +17136,6 @@ func truncateLogValue(value string) string {
 	return value[:cut] + "…"
 }
 
-// logAntigravityUnusableResponse records only bounded, non-content metadata for
-// Cloud Code 429/401 responses.  AGY's quota summary is not authoritative for
-// a particular model/session allocation, so this makes the upstream reason
-// observable without logging prompts or OAuth credentials.
-func (t usageLimitRetryTransport) logAntigravityUnusableResponse(response *http.Response, accountID string) {
-	if t.logger == nil || response == nil {
-		return
-	}
-	fields := []any{
-		"agent", t.agent,
-		"session", t.session,
-		"account", accountID,
-		"method", t.method,
-		"path", t.path,
-		"upstream", t.upstream,
-		"pool_model", t.poolModel,
-		"status", response.StatusCode,
-		"retry_after", response.Header.Get("Retry-After"),
-	}
-	if response.Body != nil {
-		prefix, err := io.ReadAll(io.LimitReader(response.Body, usageLimitInspectMaxBytes+1))
-		response.Body = prefixReadCloser{Reader: io.MultiReader(bytes.NewReader(prefix), response.Body), Closer: response.Body}
-		if err == nil {
-			message := normalizedProviderErrorMessage(prefix)
-			if message != "" {
-				fields = append(fields, "error_message", message)
-			} else {
-				fields = append(fields, "error_body", "non_json_or_missing_message")
-			}
-		}
-	}
-	t.logger.Warn("antigravity Cloud Code account unusable", fields...)
-}
-
 // isTerminalCredentialError reports whether an account refresh failed because
 // its credential is dead and re-auth is required (so the account should be
 // dropped from selection), as opposed to a transient or context failure.
@@ -17598,7 +17272,6 @@ func isTerminalCredentialError(err error) bool {
 		"unreadable credential",
 		"kimi credential for",
 		"grok subscription credential was not found",
-		"antigravity keychain credential is missing",
 		"invalid_client",
 		"unauthorized_client",
 	} {

@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
-	agentantigravity "github.com/discordwell/subrouter/internal/agents/antigravity"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 	agentkimi "github.com/discordwell/subrouter/internal/agents/kimi"
 	agentqwen "github.com/discordwell/subrouter/internal/agents/qwen"
@@ -368,8 +367,7 @@ func (m *MultiTenant) newTenantServer(ctx context.Context, t tenant.Tenant) (*Se
 		KimiHome:   kimiDir,
 		ManagedDir: kimiDir,
 	}
-	agyStore := (&agentantigravity.Store{ManagedDir: filepath.Join(dir, "antigravity")}).ForServing()
-	ref, err := OpenAccountRefWithSources(ctx, codexStore, claudeStore, client, []OAuthAccountSource{kimiStore, agyStore})
+	ref, err := OpenAccountRefWithSources(ctx, codexStore, claudeStore, client, []OAuthAccountSource{kimiStore})
 	if err != nil {
 		return nil, err
 	}

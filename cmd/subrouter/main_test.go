@@ -50,7 +50,6 @@ func TestSchedulerAccountsByProviderExcludesNonCodexPools(t *testing.T) {
 		{ID: "kimi-oauth", Provider: accounts.ProviderKimi, AuthMode: accounts.AuthModeOAuth},
 		{ID: "kimi-key", Provider: accounts.ProviderKimi, AuthMode: accounts.AuthModeAPIKey},
 		{ID: "grok", Provider: accounts.ProviderGrok, AuthMode: accounts.AuthModeOAuth},
-		{ID: "antigravity", Provider: accounts.ProviderAntigravity, AuthMode: accounts.AuthModeOAuth},
 		{ID: "qwen", Provider: accounts.ProviderQwenToken, AuthMode: accounts.AuthModeAPIKey},
 		{ID: "legacy-empty-provider", AuthMode: accounts.AuthModeOAuth},
 	}
@@ -328,7 +327,6 @@ func TestServeRefusesTailscaleAuthWithoutAllowlist(t *testing.T) {
 		"--tailscale-cli", filepath.Join(root, "no-such-tailscale"),
 		"--cloud-config", filepath.Join(root, "cloud.json"),
 		"--sessions", filepath.Join(root, "state", "sessions.json"),
-		"--antigravity-local-credential=false",
 		"--fetch-usage=false",
 		"--sr-switch-interval=0",
 	})
@@ -528,8 +526,6 @@ func TestDirectSRCommandNames(t *testing.T) {
 		"add-api-key",
 		"add-key",
 		"admin-keys",
-		"agy",
-		"antigravity",
 		"attach-project",
 		"az",
 		"azure",
@@ -544,7 +540,6 @@ func TestDirectSRCommandNames(t *testing.T) {
 		"error",
 		"errors",
 		"g",
-		"gemini",
 		"gui",
 		"gui-switch",
 		"gui-use",
@@ -614,30 +609,6 @@ func TestKimiNamespaceDispatchesThroughExecutableEntrypoints(t *testing.T) {
 	for _, program := range []string{"sr", "subrouter"} {
 		if err := runForProgram(program, []string{"kimi", "help"}); err != nil {
 			t.Fatalf("%s kimi help: %v", program, err)
-		}
-	}
-}
-
-func TestAntigravityNamespaceDispatchesThroughExecutableEntrypoints(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	for _, program := range []string{"sr", "subrouter"} {
-		for _, command := range []string{"agy", "antigravity"} {
-			if err := runForProgram(program, []string{command, "help"}); err != nil {
-				t.Fatalf("%s %s help: %v", program, command, err)
-			}
-		}
-	}
-}
-
-func TestAntigravityHelpDescribesRoutedAndDirectBoundaries(t *testing.T) {
-	for name, text := range map[string]string{
-		"sr help":         srHelp,
-		"subrouter help":  usageText("subrouter"),
-		"management help": antigravityManagementHelp,
-		"routing notice":  antigravityProxyHelp,
-	} {
-		if name != "sr help" && name != "subrouter help" && !strings.Contains(strings.ToLower(text), "pooled") {
-			t.Fatalf("%s does not explain pooled AGY routing", name)
 		}
 	}
 }

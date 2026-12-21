@@ -228,10 +228,6 @@ Claude Code:
   explicit profileless pooled launcher and passes Claude arguments through
   unchanged.
 
-Gemini:
-
-- Use a separate `~/.subrouter/codex/gemini.json` namespace.
-- Keep routing/session state separate from Codex and Claude even before Gemini credential import is fully implemented.
 
 ## Proxy behavior
 
