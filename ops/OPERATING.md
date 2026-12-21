@@ -153,11 +153,11 @@ To see it, `/_subrouter/sessions` carries `main_model` on each row, and each rel
 
 Haiku, and any Claude model outside the Fable, Opus and Sonnet families, is the other pool (§130). It is ranked on the account's own windows, but a window the usage endpoint reads as 100% does not refuse it: Anthropic admits Haiku on a week it refuses Opus and Sonnet on. Such an account ranks last for Haiku. A rejection of a Haiku turn holds the account for Haiku until the reset the answer names; an Opus, Sonnet or Fable rejection does not. usage-status publishes it among the pools as `claudeother`.
 
-### A subagent on another model is placed on its own
+### A subagent is placed on its own
 
-In the owner's words, "yeah I would really like to have subagents placed separately!" A Claude Code subagent sends its session's id. When its model's pool differs from the session's main model, the pool of the session's last main-thread model turn, the daemon serves it as a session of its own, named `<session id>:agent-<agent id>` (§115). Its first turn is ranked as a new session's is, on its own model's pool, across this Mac's accounts and every peer's, so an Opus subagent of a Fable session goes where the drain order spends Opus next. Its later turns stay on the account that served it. The main thread's account, hold and row do not change.
+In the owner's words, "yeah I would really like to have subagents placed separately!" A Claude Code subagent sends its session's id, but it has a conversation and a prompt cache of its own. The daemon serves it as a session of its own, named `<session id>:agent-<agent id>` (§115), whatever its model (§141). Its first turn is ranked as a new session's is, on its own model's pool, across this Mac's accounts and every peer's, so a session's fan-out spreads over the pool. Its later turns stay on the account that served it. The main thread's account, hold and row do not change.
 
-- A subagent on the main model rides with its session, as before. So does every subagent of a session that has had no main-thread model turn since the deploy.
+- A fork rides with its session: it starts from the session's own prompt, which is cached on the session's account. So does every subagent of a session that has had no main-thread model turn since the deploy.
 - A Haiku subagent is always placed on its own, and ranked on the other pool: the account's own windows, a full one read as all but spent (§130).
 - A Fable subagent of an Opus session is served real Fable where Fable is left. §71's rewrite to Opus on the session's account now covers only a subagent that rides with its session.
 - Each subagent placed on its own counts as a live session on its own account, for the drain allowance and the refugee cap.
@@ -951,7 +951,7 @@ The daemon reads these from its environment when it starts.
 | `SUBROUTER_SELF_START_WEEK` | on | `0` stops the daemon from sending one tiny turn itself on its own account whose weekly window has not started (§90). A value it does not recognize stops the daemon. |
 | `SUBROUTER_SELF_START_MODEL` | `gpt-6.2-sol` | The model of that turn (§90). |
 | `SUBROUTER_FABLE_WEEK_HOLD` | on | `0` stops keeping an Opus or Sonnet turn off the share of an account's week its unspent Fable meter needs, and stops publishing that line to peers (§118). A value it does not recognize stops the daemon. |
-| `SUBROUTER_SUBAGENT_OWN_PLACEMENT` | on | `0` serves every subagent's turn on its session's account again, instead of placing a subagent on another model than its session's main model as a session of its own (§115). A value it does not recognize stops the daemon. |
+| `SUBROUTER_SUBAGENT_OWN_PLACEMENT` | on | `0` serves every subagent's turn on its session's account again, instead of placing each subagent but a fork as a session of its own (§115, §141). A value it does not recognize stops the daemon. |
 | `SUBROUTER_PLACEMENT_LIVE_AT_CHOICE` | on | `0` counts a new placement as live on its account only once its request is under way, as before §117, so new sessions placed at once can fill a draining account past its allowance ([A new session counts on its account from the moment it is placed](#a-new-session-counts-on-its-account-from-the-moment-it-is-placed)). A value it does not recognize stops the daemon. |
 | `SUBROUTER_READ_CODEX_RESET_EXPIRY` | on | `0` stops the daemon from reading its own Codex accounts' reset credit list for the credits' expiry dates (§91). A value it does not recognize stops the daemon. |
 | `SUBROUTER_CODEX_AUTO_RATE_LIMIT_RESET` | off | `1` lets failover spend a Codex reset credit, except in real mode of `SUBROUTER_AUTO_RESET`, which turns it off with a Warn at startup (§94.2). |

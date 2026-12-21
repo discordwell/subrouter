@@ -6762,3 +6762,15 @@ Five tests in `cmd/subrouter` are red under `sr-local-ci` on the Mac at every co
 - Knobs: gone, `SUBROUTER_ANTIGRAVITY_CLIENT_ID` and `SUBROUTER_ANTIGRAVITY_CLIENT_SECRET`
 - Tests: the provider's own go with it. Tests of shared behaviour that used Antigravity as their sample use Grok or Kimi.
 - Upstream: it still has the provider, so a merge that touches it conflicts in `internal/proxy/proxy.go` and `cmd/subrouter/sr.go`.
+
+## 141. Every subagent but a fork is placed on its own, whatever its model
+
+- What: a Claude Code subagent is served as a session of its own when its model is its session's main model too. §115 did this only for another model. A fork still rides with its session, and so does a subagent of a session with no main model recorded.
+- Why: a subagent has its own conversation, so its session's account holds no cache for it, and riding there puts a whole fan-out on one account's week. On 2026-12-21 leads and subagents moved to one model. Of the next 31 subagents 8 got an account of their own, against 116 of 129 earlier that day. Where §115 applied, one session's subagents had spread over a median of 21 accounts.
+- Cost: a subagent's first request is about 50k tokens and already writes 39k of them to the cache, so another account costs it 11k more at most. A fork starts from its session's whole prompt, cached on the session's account, so it stays there.
+- At the deploy: a subagent in flight that rode with its session is placed at its next turn, once, on a cold cache.
+- Knobs: `SUBROUTER_SUBAGENT_OWN_PLACEMENT=0` turns §115 and this off together.
+- Code: `internal/proxy/subagent_placement.go` (`subagentOwnPlacement`)
+- Tests: `TestASameModelSubagentIsPlacedOnItsOwn` (failed before the change), `TestAForkRidesOnItsSession`
+- Not measured: that a fork's `X-Claude-Code-Agent-Type` header reads `fork`. Its transcript metadata does. If the header differs, a fork is placed like any other subagent and rebuilds its prompt once.
+- Amends: §115.1 rules 1 and 3

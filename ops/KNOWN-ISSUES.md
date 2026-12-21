@@ -442,7 +442,6 @@ A pre-§59 daemon (with §58) holds a turn whose lookup fails and retries the sa
 
 ## Residual gaps §115 leaves open
 
-- **A subagent that began on the main model moves when the main model changes.** It rode with its session while their models matched. From its first turn after the change it is placed on its own, on a cold cache.
 - **A main thread idle past the warm window goes cold while its subagents work elsewhere.** Their turns no longer keep its session warm, so its next turn is ranked again. Its own cache had expired by then too.
 - **A Haiku subagent takes a drain slot while it runs.** Each subagent placed on its own is a live session on its account, though a Haiku turn spends little of the week.
 - **Subagents started in the same instant landed on a draining account past its allowance.** Fixed by §117: see *Before §117* below.

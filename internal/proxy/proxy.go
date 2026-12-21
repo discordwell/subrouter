@@ -8478,8 +8478,8 @@ func (s Server) proxyHandler() http.Handler {
 		// Logged at the turn's first placement decision; a turn that reaches
 		// none logs it here, placed nowhere.
 		defer s.logMainModelRelease(turn, "", "")
-		// A subagent on another model than the session's main model is placed
-		// on its own, under its own session id (PATCHES §115, subagent_placement.go).
+		// A subagent is placed on its own, under its own session id (PATCHES
+		// §115, §141, subagent_placement.go).
 		subagent, ownPlacement := s.subagentOwnPlacement(r, requestProvider, sessionAgentType, sessionID, requestPoolModel,
 			sideChannel, !peerAllowed || boundLease != nil || s.CredentialBroker != nil)
 		if ownPlacement {

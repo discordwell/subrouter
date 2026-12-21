@@ -956,15 +956,13 @@ forwards the client `Anthropic-Beta` values and request body `cache_control`
 blocks unchanged.
 
 A Claude Code subagent sends its session's id, but it has its own
-conversation and so its own prompt cache. When its model's pool differs from
-the session's main model (the pool of the session's last main-thread model
-turn), Subrouter places it as a conversation of its own, named
-`<session id>:agent-<agent id>`: its first turn is ranked as a new session's,
+conversation and so its own prompt cache. Subrouter places it as a
+conversation of its own, named `<session id>:agent-<agent id>`: its first turn is ranked as a new session's,
 on its own model's pool, here and on every peer, and its later turns stay
-where it went. The main thread does not move. A subagent on the main model
-rides with its session, as before. `/_subrouter/sessions` lists such a
+where it went. The main thread does not move. A fork rides with its session,
+whose cached prompt it starts from. `/_subrouter/sessions` lists such a
 subagent with `parent_session_id` and `agent_id`, and
-`SUBROUTER_SUBAGENT_OWN_PLACEMENT=0` turns this off (`ops/PATCHES.md` §115).
+`SUBROUTER_SUBAGENT_OWN_PLACEMENT=0` turns this off (`ops/PATCHES.md` §115, §141).
 
 A Fable turn spends a Claude account's Fable meter and its week; an Opus or
 Sonnet turn spends the week alone. So an account whose Fable meter is read
