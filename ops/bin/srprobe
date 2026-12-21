@@ -19,7 +19,7 @@
 set -uo pipefail
 
 URL="http://127.0.0.1:31415"
-MODEL="claude-opus-5-5"
+MODEL="claude-opus-5-6"
 SESSION="srprobe-$$"
 ACCOUNT=""
 PROMPT="Reply with exactly: ok"

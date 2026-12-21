@@ -27,6 +27,7 @@ func TestTokenPriceForMatchesTheTable(t *testing.T) {
 		// The longer key: Fable 5.2 never takes Fable 5's cache-read price.
 		{label: "claude-fable-5", want: tokenPrice{10, 12.5, 20, 1.00, 50}, priced: true},
 		{label: "Claude-Haiku-4-5-20251001", want: tokenPrice{1, 1.25, 2, 0.10, 5}, priced: true},
+		{label: "claude-opus-5-6[1m]", want: tokenPrice{4, 5, 8, 0.20, 20}, priced: true},
 		{label: "claude-opus-5-5[1m]", want: tokenPrice{4, 5, 8, 0.20, 20}, priced: true},
 		{label: "claude-opus-5-5:fast", want: tokenPrice{8, 10, 16, 0.40, 40}, priced: true},
 		{label: "claude-fable-5-2-20261101:fast", want: tokenPrice{16, 20, 32, 0.40, 80}, priced: true},

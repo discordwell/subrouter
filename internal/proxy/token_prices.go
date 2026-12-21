@@ -15,6 +15,7 @@ type tokenPrice struct {
 
 // tokenPrices are the Anthropic API list prices.
 //
+// 2026-12-21: the 5.6 rows, from platform.claude.com/docs/en/about-claude/pricing.
 // 2026-11-29: from the Claude API skill's model table, cached 2026-11-03. A
 // 5-minute cache write costs 1.25x input and a 1-hour write 2x input. Not
 // applied: Haiku 5.5's price above 100K prompt tokens ($0.50 / $2.50), since
@@ -25,11 +26,13 @@ var tokenPrices = map[string]tokenPrice{
 	"claude-fable-5-2":  {8, 10, 16, 0.20, 40},
 	"claude-fable-5-1":  {10, 12.5, 20, 0.25, 50},
 	"claude-fable-5":    {10, 12.5, 20, 1.00, 50},
+	"claude-opus-5-6":   {4, 5, 8, 0.20, 20},
 	"claude-opus-5-5":   {4, 5, 8, 0.20, 20},
 	"claude-opus-5":     {5, 6.25, 10, 0.50, 25},
 	"claude-opus-4-8":   {5, 6.25, 10, 0.50, 25},
 	"claude-opus-4-7":   {5, 6.25, 10, 0.50, 25},
 	"claude-opus-4-6":   {5, 6.25, 10, 0.50, 25},
+	"claude-sonnet-5-6": {2, 2.5, 4, 0.10, 10},
 	"claude-sonnet-5-5": {2, 2.5, 4, 0.10, 10},
 	"claude-sonnet-5":   {2, 2.5, 4, 0.20, 10},
 	"claude-sonnet-4-6": {3, 3.75, 6, 0.30, 15},

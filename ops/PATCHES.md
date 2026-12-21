@@ -6732,3 +6732,12 @@ Five tests in `cmd/subrouter` are red under `sr-local-ci` on the Mac at every co
 - Tests: as above
 - Docs: `README.md` (Codex accounts, tab completion), `docs/codex.md`, `docs/upgrades.md`, `docs/local-egress.md`, `docs/production.md`, `ops/OPERATING.md`, `ops/GETTING-STARTED.md`, `ops/KNOWN-ISSUES.md`, `ops/README.md`, `ops/skills/subrouter/SKILL.md`
 - Related: §22 (the grammar), §23 (the isolated-Codex model), §17 (the remote gate), §19 (`sr login` takes no account), §46.7 and §46.11 (reset's names and `--dry-run`), §47 (an ended login session), §51.5 (the server login's route), §87 (labels, not IDs), §109 (a login moves to the server that holds its name), §113 (one Status cell), §113.2 (the one recorded Pro claim). Amends §22's `--email` as the only Codex pin.
+
+## 138. A Fable turn with no Fable left is served as Opus 5.6, and tokenomics prices the 5.6 models
+
+`claudeSubstituteOpusModel` is `claude-opus-5-6`; it was `claude-opus-5-5`, so a Fable session whose pool was spent fell to the older Opus. `token_prices.go` gains `claude-opus-5-6` and `claude-sonnet-5-6` at Anthropic's published list prices, which equal the 5.5 prices. `ops/bin/srprobe` probes Opus 5.6.
+
+- Knobs: none.
+- Log: none.
+- Tests: `claude_opus_substitute_test.go`, `claude_opus_substitute_commit_test.go`, `tokenomics_test.go`
+- Related: §116 (the Fable pool of every peer comes first), §119 (tokenomics)
