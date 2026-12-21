@@ -172,6 +172,11 @@ type fablePinTurnResult struct {
 // fablePinTurnAt posts one turn to a running front; safe off the test
 // goroutine.
 func fablePinTurnAt(url, sessionID, model, agentID string) fablePinTurnResult {
+	return subagentKindTurnAt(url, sessionID, model, agentID, "workflow-subagent")
+}
+
+// subagentKindTurnAt is fablePinTurnAt for a subagent of the named type.
+func subagentKindTurnAt(url, sessionID, model, agentID, agentType string) fablePinTurnResult {
 	req, err := http.NewRequest(http.MethodPost, url+"/v1/messages", strings.NewReader(`{"model":"`+model+`","max_tokens":8,"messages":[]}`))
 	if err != nil {
 		return fablePinTurnResult{err: err}
@@ -181,7 +186,7 @@ func fablePinTurnAt(url, sessionID, model, agentID string) fablePinTurnResult {
 	req.Header.Set("X-Subrouter-Session", sessionID)
 	if agentID != "" {
 		req.Header.Set("X-Claude-Code-Agent-Id", agentID)
-		req.Header.Set("X-Claude-Code-Agent-Type", "workflow-subagent")
+		req.Header.Set("X-Claude-Code-Agent-Type", agentType)
 	}
 	response, err := http.DefaultClient.Do(req)
 	if err != nil {

@@ -7,9 +7,8 @@ import (
 )
 
 // subagentOwnPlacementEnabled reads SUBROUTER_SUBAGENT_OWN_PLACEMENT, the
-// kill switch of PATCHES §115: a Claude Code subagent on another model than
-// its session's main model is placed on its own instead of riding on its
-// session's account. Read like SUBROUTER_SELF_START_WEEK: unset means on,
+// kill switch of PATCHES §115 and §141: a Claude Code subagent is placed on
+// its own instead of riding on its session's account. Read like SUBROUTER_SELF_START_WEEK: unset means on,
 // 0/false/no/off turns it off, anything else is an error.
 func subagentOwnPlacementEnabled() (bool, error) {
 	raw := os.Getenv("SUBROUTER_SUBAGENT_OWN_PLACEMENT")

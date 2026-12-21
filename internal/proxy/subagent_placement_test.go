@@ -21,8 +21,7 @@ import (
 	"github.com/discordwell/subrouter/session"
 )
 
-// PATCHES §115: a Claude Code subagent on another model than its session's
-// main model is placed on its own, under "<session>:agent-<agent id>", and
+// PATCHES §115, §141: a Claude Code subagent is placed on its own, under "<session>:agent-<agent id>", and
 // the main thread does not move. Owner, 2026-11-28: "yeah I would really like
 // to have subagents placed separately!"
 
@@ -298,21 +297,45 @@ func TestTwoSubagentsOfOneSessionArePlacedIndependently(t *testing.T) {
 	requireSubagentPlacedLine(t, laptop.logs.String(), subagentAgentA, agentclaude.FableFeature, agentclaude.OpusFeature, "two", "")
 }
 
-// A subagent on its session's main model rides on the session as before.
-func TestASameModelSubagentRidesOnItsSession(t *testing.T) {
+// A subagent on its session's main model is placed on its own too: it has a
+// conversation of its own, so the session's account holds nothing for it. When
+// every session and subagent moved to one model, a session's whole fan-out
+// rode on one account (PATCHES §141).
+func TestASameModelSubagentIsPlacedOnItsOwn(t *testing.T) {
 	setSubagentOwnPlacementForTest(t, true)
 	laptop := fableOpusLaptop(t)
 	front := newProxyTestServer(t, laptop.server.Handler())
 	if got := subagentTurn(t, front.URL, subagentParent, subagentFable, ""); got != "one" {
 		t.Fatalf("calibration: main thread served by %q, want one", got)
 	}
-	// Two has the most Fable now, so a subagent ranked on its own would go
-	// there; riding on the session, it stays on one.
+	// Two has the most Fable now, so that is where a new session goes.
 	laptop.server.SchedulerRef.Set(selectacct.NewScheduler([]selectacct.Score{
 		subagentScore("one", 0.3, 0.2, 1), subagentScore("two", 0.9, 0.9, 1),
 	}))
-	if got := subagentTurn(t, front.URL, subagentParent, subagentFable, subagentAgentA); got != "one" {
-		t.Fatalf("a Fable subagent of a Fable session was served by %q, want one", got)
+	if got := subagentTurn(t, front.URL, subagentParent, subagentFable, subagentAgentA); got != "two" {
+		t.Fatalf("a Fable subagent of a Fable session was served by %q, want two", got)
+	}
+	requireSubagentPlacedLine(t, laptop.logs.String(), subagentAgentA, agentclaude.FableFeature, agentclaude.FableFeature, "two", "")
+	if got := subagentTurn(t, front.URL, subagentParent, subagentFable, ""); got != "one" {
+		t.Fatalf("the main thread's next turn was served by %q, want one", got)
+	}
+}
+
+// A fork starts from its session's own prompt, which is cached on the
+// session's account, so it rides on the session.
+func TestAForkRidesOnItsSession(t *testing.T) {
+	setSubagentOwnPlacementForTest(t, true)
+	laptop := fableOpusLaptop(t)
+	front := newProxyTestServer(t, laptop.server.Handler())
+	if got := subagentTurn(t, front.URL, subagentParent, subagentFable, ""); got != "one" {
+		t.Fatalf("calibration: main thread served by %q, want one", got)
+	}
+	laptop.server.SchedulerRef.Set(selectacct.NewScheduler([]selectacct.Score{
+		subagentScore("one", 0.3, 0.2, 1), subagentScore("two", 0.9, 0.9, 1),
+	}))
+	got := subagentKindTurnAt(front.URL, subagentParent, subagentFable, subagentAgentA, "fork")
+	if got.err != nil || got.status != http.StatusOK || got.servedBy != "one" {
+		t.Fatalf("a fork was answered %d by %q (%v), want one", got.status, got.servedBy, got.err)
 	}
 	requireNoSubagentRecord(t, laptop.store, subagentAgentA)
 	requireNoSubagentPlacedLine(t, laptop.logs.String())

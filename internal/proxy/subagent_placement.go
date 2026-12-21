@@ -9,14 +9,12 @@ import (
 	"github.com/discordwell/subrouter/session"
 )
 
-// A Claude Code subagent on another model than its session's main model is
-// placed on its own (PATCHES §115). Owner, 2026-11-28: "yeah I would really
-// like to have subagents placed separately!"
+// A Claude Code subagent is placed on its own (PATCHES §115, §141). Owner,
+// 2026-11-28: "yeah I would really like to have subagents placed separately!"
 //
 // A subagent's turns carry its session's id, so they used to ride on the
-// account the session was pinned or held to, and a subagent on another model
-// spent that account's other pool or moved the session off it. Now such a
-// subagent's turn is served under its own session id, "<session>:agent-<agent
+// account the session was pinned or held to, and a session's whole fan-out
+// spent one account. Now a subagent's turn is served under its own session id, "<session>:agent-<agent
 // id>", in the same session store and hold table as any session: its first
 // turn is ranked as a new session's on its own model's pool, across the local
 // accounts and every peer, and its later turns stay on the account that took
@@ -29,10 +27,9 @@ import (
 // under the key it was sent, so an older origin's subagent turn stays on the
 // parent's key and target, and the older origin's hold does not move.
 //
-// A subagent on the session's main model, and one of a session with no main
-// model recorded, rides on its session as before (§71 covers its Fable turn).
-// A subagent already placed on its own stays placed when the main model later
-// changes to its model.
+// Two ride on their session: a fork, which starts from the session's own
+// cached prompt, and a subagent of a session with no main model recorded (§71
+// covers its Fable turn).
 
 // subagentOwnPlacementOff is §115's switch for this process: the zero value
 // is on. The daemon sets it once at startup from
@@ -54,6 +51,7 @@ const (
 	subagentSessionInfix  = ":agent-"
 	subagentIDMaxLength   = 128
 	subagentPlacedMessage = "claude subagent placed on its own"
+	claudeForkAgentType   = "fork"
 )
 
 // subagentSessionID is the session id a subagent is placed under.
@@ -125,12 +123,13 @@ func (s Server) subagentOwnPlacement(r *http.Request, provider accounts.Provider
 	derived := subagentSessionID(sessionID, agentID)
 	mainModel, recorded := s.sessionMainModel(agentType, sessionID)
 	placed := s.subagentPlaced(agentType, derived)
-	if !placed && (!recorded || mainModel == poolModel) {
+	agentKind := strings.TrimSpace(r.Header.Get("X-Claude-Code-Agent-Type"))
+	if !placed && (!recorded || agentKind == claudeForkAgentType) {
 		return subagentPlacement{}, false
 	}
 	return subagentPlacement{
 		agentType: agentType, parent: sessionID, agentID: agentID,
-		agentKind: strings.TrimSpace(r.Header.Get("X-Claude-Code-Agent-Type")),
+		agentKind: agentKind,
 		mainModel: mainModel, model: poolModel, session: derived, placedBefore: placed,
 	}, true
 }
