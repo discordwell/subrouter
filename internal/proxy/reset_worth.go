@@ -500,7 +500,8 @@ func lastChance(expires, roll time.Time, rate claimRate) bool {
 //
 // 2026-11-24 owner: no automatic claim when the meter the reset gives back
 // rolls in under 24 hours; "it shouldn't be firing automatically for anything
-// with under 24 hours left". Only a reset's last chance is still claimed.
+// with under 24 hours left". Only a reset's last chance is still claimed, and
+// since their ruling of 2026-12-21 one about to expire (autoResetBeforeExpiry).
 const ResetRollWaste = 24 * time.Hour
 
 // resetHold is what §103's gate holds an automatic claim back by: the rule's

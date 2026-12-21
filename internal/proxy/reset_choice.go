@@ -282,8 +282,8 @@ func (p resetPool) weigh(c resetCandidate) resetWeighing {
 	}
 	if w.qualifies && wallKnown && !w.expires.IsZero() && wall.After(w.expires) {
 		w.unused = true
-		w.why += fmt.Sprintf("; its %s is likely to expire unused: even with the pool's whole demand it reaches its limit at %s, after the reset expires at %s",
-			kind, wall.UTC().Format(time.RFC3339), w.expires.UTC().Format(time.RFC3339))
+		w.why += fmt.Sprintf("; it is not likely to reach its limit in time: even with the pool's whole demand it does at %s, after its %s expires at %s, so only a claim just before the expiry uses that",
+			wall.UTC().Format(time.RFC3339), kind, w.expires.UTC().Format(time.RFC3339))
 	}
 	return w
 }
@@ -314,7 +314,7 @@ type resetChoosing struct {
 // and Fable holder inside its expiry window is chosen too, beyond those.
 // Within a meter, the order is the holders inside their expiry window,
 // soonest expiry first, then the rest by the value of a claim at their wall,
-// highest first, and last the holders whose reset is likely to expire unused;
+// highest first, and last the holders whose reset expires before their wall;
 // within each, an account back from a gap in the pool's need takes its old
 // place first (§96). A hold on an account waiting out such a gap stands.
 func chooseResets(weighed []resetWeighing, hold resetCodexHold, now time.Time) resetChoosing {
@@ -794,13 +794,14 @@ func (s Server) refreshStaleResetPeers() {
 
 // autoResetPass is one background pass of automatic resets: it reads again
 // each peer whose body is stale, then looks at each new reading for the
-// reading moment (§93.1), then chooses the accounts to load (§95.1). With the
-// mode off it does nothing.
+// reading moment (§93.1), then for a reset about to expire (§142), then
+// chooses the accounts to load (§95.1). With the mode off it does nothing.
 func (s Server) autoResetPass(ctx context.Context) {
 	if mode, _ := AutoReset(); mode == AutoResetOff || s.AccountRef == nil || s.CredentialBroker != nil || ctx.Err() != nil {
 		return
 	}
 	s.refreshStaleResetPeers()
 	s.autoResetReadings(ctx)
+	s.autoResetExpiring(ctx)
 	s.chooseResetAccounts()
 }

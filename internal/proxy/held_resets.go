@@ -303,6 +303,25 @@ func (h *heldResets) codexHeld(id string, count int, source string, now time.Tim
 	return accounts.HeldResets(readings, now)
 }
 
+// nextCredit is the credit a redeem on Codex account id would spend, from the
+// list as last read: the one that expires soonest.
+func (h *heldResets) nextCredit(id string, now time.Time) autoResetNext {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	next, soonest := autoResetNext{none: "the account's reset credits have not been listed"}, time.Time{}
+	entry := h.codex[id]
+	if entry == nil {
+		return next
+	}
+	for _, credit := range entry.credits {
+		expires, dated := accounts.HeldReset{ExpiresAt: credit.ExpiresAt}.Expires()
+		if dated && accounts.CreditHeldAt(credit, now) && (soonest.IsZero() || expires.Before(soonest)) {
+			next, soonest = autoResetNextCredit(credit), expires
+		}
+	}
+	return next
+}
+
 // forgetCredit drops a credit redeemed on account id from the list as last
 // read: it is spent at the provider (§102.1).
 func (h *heldResets) forgetCredit(id, creditID string) {

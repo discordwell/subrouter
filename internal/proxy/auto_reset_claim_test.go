@@ -59,6 +59,8 @@ type claudeClaimProfile struct {
 	usableEarly bool
 	// roll is how far ahead both meters roll; 0 is three days.
 	roll time.Duration
+	// ends is when its week reset expires; zero is 17 days ahead.
+	ends time.Time
 }
 
 // claudeClaimFake is a fake Anthropic shared by every daemon that holds its
@@ -102,6 +104,9 @@ func (f *claudeClaimFake) grantJSON(p *claudeClaimProfile, i int) map[string]any
 	grant := map[string]any{"id": fmt.Sprintf("week_reset_%d", i), "resets_total": 1, "resets_left": 1, "usable_now": atLimit || p.usableEarly,
 		"use_requires_limit": true, "ends_at": time.Now().Add(17 * 24 * time.Hour).UTC().Format(time.RFC3339),
 		"clears": []string{"seven_day", "seven_day_overage_included"}}
+	if !p.ends.IsZero() {
+		grant["ends_at"] = p.ends.UTC().Format(time.RFC3339)
+	}
 	if p.grants[i] {
 		grant["id"] = fmt.Sprintf("fable_reset_%d", i)
 		grant["clears"] = []string{"seven_day_overage_included"}
@@ -446,6 +451,8 @@ type codexClaimAccount struct {
 	credits []accounts.RateLimitResetCredit
 	// resetAfter is the seconds to the week's roll; 0 is six days.
 	resetAfter int64
+	// window is the length of its long window in seconds; 0 is a week.
+	window int64
 }
 
 // codexClaimFake is a fake ChatGPT whose accounts spend: a turn meets the
@@ -592,7 +599,7 @@ func (f *codexClaimFake) chatgpt(req *http.Request) (*http.Response, error) {
 		resetAfter := cmp.Or(account.resetAfter, 518400)
 		body, _ := json.Marshal(map[string]any{"plan_type": "pro",
 			"rate_limit": map[string]any{"limit_reached": account.used >= 100, "primary_window": map[string]any{
-				"used_percent": account.used, "limit_window_seconds": 604800, "reset_after_seconds": resetAfter}},
+				"used_percent": account.used, "limit_window_seconds": cmp.Or(account.window, 604800), "reset_after_seconds": resetAfter}},
 			"rate_limit_reset_credits": map[string]any{"available_count": available}})
 		return respond(http.StatusOK, body)
 	case "/backend-api/wham/rate-limit-reset-credits":

@@ -478,7 +478,8 @@ const selfStartScanInterval = 10 * time.Second
 const codexResetExpiryScanInterval = 10 * time.Second
 
 // autoResetScanInterval is how often the daemon looks at its newest usage
-// readings for the reading moment of an automatic claim (PATCHES §93.1).
+// readings for the reading moment of an automatic claim (PATCHES §93.1), and for
+// a reset about to expire, of which it claims one a pass (§142).
 const autoResetScanInterval = 10 * time.Second
 
 // claimFollowUpScanInterval is how often the daemon looks for an account whose
@@ -1402,7 +1403,7 @@ func serve(args []string) error {
 		slog.Info("automatic resets disabled by SUBROUTER_AUTO_RESET=0; nothing decides or logs a claim",
 			"reenable", "unset SUBROUTER_AUTO_RESET and restart")
 	case autoReset == proxy.AutoResetReal:
-		slog.Warn("SUBROUTER_AUTO_RESET=1: this daemon claims its accounts' saved resets by itself when they run out",
+		slog.Warn("SUBROUTER_AUTO_RESET=1: this daemon claims its accounts' saved resets by itself, when an account runs out or a reset is about to expire",
 			"shadow", "unset SUBROUTER_AUTO_RESET and restart")
 	}
 	if !autoResetNearEmpty {

@@ -627,7 +627,7 @@ def _auto_reset(row):
     """
     out = {"auto_reset_mode": None, "auto_reset_near_empty": None, "auto_reset_worth": None,
            "auto_reset_claiming": False, "auto_reset_verdict": None, "auto_reset_kind": None,
-           "auto_reset_at": None, "auto_reset_left": None, "auto_reset_reason": None,
+           "auto_reset_at": None, "auto_reset_left": None, "auto_reset_reason": None, "auto_reset_moment": None,
            **_auto_reset_rule(None)}
     auto = row.get("auto_reset")
     if not isinstance(auto, dict) or auto.get("mode") not in ("off", "shadow", "real"):
@@ -641,7 +641,7 @@ def _auto_reset(row):
     if isinstance(last, dict) and last.get("verdict") in AUTO_RESET_VERDICTS and _instant(last.get("at")) is not None:
         out["auto_reset_verdict"] = last["verdict"]
         out["auto_reset_at"] = last["at"]
-        for key in ("kind", "left", "reason"):
+        for key in ("kind", "left", "reason", "moment"):
             value = last.get(key)
             out[f"auto_reset_{key}"] = value if isinstance(value, str) and value else None
         out.update(_auto_reset_rule(last.get("rule")))
@@ -1144,7 +1144,8 @@ def _render_sections(rows, where, peer=False):
                          " it), refused <1% (the owner's condition stopped it), held back (§94: the pool does not need"
                          " it, or a claim adds under a quarter of a week, wk, before the roll; §103: the roll is under"
                          " 24h away), no claim; (expiry window)"
-                         " or (last chance) = claimed at any value because the reset expires soon; usage-status has the"
+                         " or (last chance) = claimed at any value because the reset expires soon; (about to expire) ="
+                         " claimed in the last hour before it expires, whatever is left (§142); usage-status has the"
                          " reason")
         end = ";" if extra else ")"
         if peer:
@@ -1195,6 +1196,9 @@ def _auto_reset_label(r):
     by = r["auto_reset_decided_by"]
     # A claim the expiry window or last chance decided is made at any value.
     urgent = {"expiry_window": "(expiry window)", "last_chance": "(last chance)"}.get(by, "")
+    # One about to expire is claimed whatever is left (§142).
+    if r["auto_reset_moment"] == "expiry":
+        urgent = "(about to expire)"
     if r["auto_reset_claiming"]:
         words = ["claiming", kind, urgent, "since", at]
     elif verdict == "refused_by_condition":
@@ -3039,6 +3043,8 @@ def cmd_selftest(_argv):
             ("may_have_landed", "codex_credit", {}, f"auto=MAY HAVE LANDED credit {at}"),
             ("refused_by_condition", "week", {"left": "2.0%"}, f"auto=refused <1% week (2.0% left) {at}"),
             ("refused_by_condition", "fable", {"left": "the Fable meter is unread"}, f"auto=refused <1% Fable {at}"),
+            ("claimed", "week", {"moment": "expiry"}, f"auto=claimed week (about to expire) {at}"),
+            ("no_claim", "week", {"moment": "expiry"}, f"auto=no claim {at}"),
             ("no_claim", None, {"reason": "never twice: an automatic claim on this account started at ..."},
              f"auto=no claim (never twice) {at}"),
             ("no_claim", None, {"reason": "no demand: no request met the wall"}, f"auto=no claim {at}")):

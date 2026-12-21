@@ -1,0 +1,153 @@
+package proxy
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/discordwell/subrouter/internal/accounts"
+)
+
+// No saved reset is lost to its expiry (PATCHES §142). An unused reset is gone
+// once it expires, and §93's other two moments need the account at its limit
+// first. So the background pass claims a reset that is about to expire,
+// however much is left.
+//
+// Owner, 2026-12-21: "If it's not automatically claimed, we 100% want to be
+// claiming it right before expiration."
+
+// autoResetBeforeExpiry is the moment the account's next reset is about to
+// expire. It waits for no limit and no demand, and claimBeforeExpiry decides it
+// in place of the under-1-percent condition (§93.1), §94's rule and §103's gate.
+const autoResetBeforeExpiry autoResetMoment = "expiry"
+
+const (
+	// autoResetExpiryLead is how long before its expiry a reset is claimed. A
+	// claim that sent nothing is tried again after autoResetClaimFloor, so an
+	// hour holds six tries, and an outage of 50 minutes leaves one. A longer
+	// lead costs budget: what the account burns after the claim is not given
+	// back, 0.6% of a week an hour on pace and 4.7% at the fastest seen.
+	autoResetExpiryLead = time.Hour
+	// autoResetExpiryGain is the least share of the meter such a claim must
+	// add: the 1% step a Claude meter moves by, under which it reads unused.
+	autoResetExpiryGain = 0.01
+)
+
+// aboutToExpire reads a reset's expiry, and reports whether it is still ahead
+// of now by autoResetExpiryLead at most. A reset with no date never is.
+func aboutToExpire(expiresAt string, now time.Time) (time.Time, bool) {
+	expires, dated := accounts.HeldReset{ExpiresAt: expiresAt}.Expires()
+	return expires, dated && expires.After(now) && expires.Sub(now) <= autoResetExpiryLead
+}
+
+// claimBeforeExpiry is whether to claim a reset of kind that expires at
+// expires, given a reading of the meter it gives back, and why.
+//
+// A reset that keeps the roll gives back what is used and costs nothing. One
+// that restarts the window moves every later roll forward by the time to this
+// one, and throws away what is left: it adds the first, as a share of the
+// window, less the second, which is nothing for an account on pace and a loss
+// for one behind it. A meter that rolls before the reset expires gives itself
+// back, so the claim waits for a reading after the roll, and is then worth what
+// was spent since.
+func claimBeforeExpiry(kind autoResetKind, reading autoResetReading, expires, now time.Time) (bool, string) {
+	meter := kind.meter().words()
+	restarts, known := kind.restartsClock().Restarts()
+	switch {
+	case !known:
+		return false, "whether a claim restarts the seven days is not known, and such a reset is never claimed automatically"
+	case restarts && reading.roll.IsZero():
+		return false, "the roll of " + meter + " is not read, so what a claim adds is not known"
+	case !reading.roll.IsZero() && !reading.roll.After(expires):
+		return false, fmt.Sprintf("the roll of %s at %s comes first and gives it back free, so only a reading after the roll says what a claim adds",
+			meter, rfc3339(reading.roll))
+	}
+	gain := 1 - reading.left
+	why := fmt.Sprintf("a claim gives back the %.1f%% of %s that is used", gain*100, meter)
+	if restarts {
+		toRoll, length := reading.roll.Sub(now), cmp.Or(reading.length, usageMeterLength)
+		skipped := float64(toRoll) / float64(length)
+		gain = skipped - reading.left
+		why = fmt.Sprintf("a claim skips the %s to the roll, %.1f%% of a %s window, and throws away the %.1f%% that is left",
+			shortDuration(toRoll), skipped*100, shortDuration(length), reading.left*100)
+	}
+	if gain < autoResetExpiryGain {
+		return false, why + ", which adds under 1%"
+	}
+	return true, why
+}
+
+// decideBeforeExpiry finishes d, the decision at the expiry moment, once the
+// credential and the reset passed the checks every moment shares. A meter with
+// no reading, or only an old one, is no reason to let the reset go: the claim
+// reads it live before it sends.
+func decideBeforeExpiry(f autoResetFacts, d AutoResetDecision) AutoResetDecision {
+	meter := f.next.kind.meter()
+	expires, _ := aboutToExpire(f.next.expiresAt, f.now)
+	left, known, why := autoResetMeterLeft(f, meter)
+	claim := true
+	if d.Left = why; known {
+		d.Left = fmt.Sprintf("%.1f%%", left*100)
+		claim, why = claimBeforeExpiry(f.next.kind, f.readings[meter], expires, f.now)
+	} else {
+		why += ", so the claim reads it first"
+	}
+	d.Reason = fmt.Sprintf("the next reset is %s, about to expire at %s, in %s, and lost if it is not used by then",
+		f.next.kind.words(), rfc3339(expires), shortDuration(expires.Sub(f.now)))
+	if !claim {
+		d.Reason += "; not claimed: " + why
+		return d
+	}
+	d.Verdict = AutoResetWouldClaim
+	d.Reason += "; a claim is due because it is about to expire, however much is left: " + why
+	return d
+}
+
+// checkBeforeExpiry judges the claim again just before it is sent, on live, the
+// meters of its own read, and on the expiry of the reset it would spend now.
+func (f autoResetFacts) checkBeforeExpiry(live map[autoResetMeter]autoResetReading, expiresAt string, now time.Time) error {
+	meter := f.next.kind.meter()
+	expires, soon := aboutToExpire(expiresAt, now)
+	reading, read := live[meter]
+	switch {
+	case !soon:
+		return fmt.Errorf("the reset it would spend expires at %q, not in the next %s", expiresAt, shortDuration(autoResetExpiryLead))
+	case !read:
+		return fmt.Errorf("the live reading before the claim has no figure for %s", meter.words())
+	}
+	if claim, why := claimBeforeExpiry(f.next.kind, reading, expires, now); !claim {
+		return errors.New("on the live reading before the claim, " + why)
+	}
+	return nil
+}
+
+// autoResetExpiring considers each of this daemon's own accounts whose next
+// reset is about to expire. It starts one claim a pass, so accounts that reach
+// one expiry together are claimed a pass apart, and it passes over an account
+// whose last claim runs, started under autoResetClaimFloor ago or is not
+// settled, so none holds up the rest.
+//
+// It goes by the accounts, not by the rows of the last usage sweep: a claim that
+// lands drops those rows, and nothing brings them back until someone asks this
+// daemon for its usage.
+func (s Server) autoResetExpiring(ctx context.Context) {
+	now := s.AccountRef.sharedAutoResets().clock()
+	for _, account := range oauthAccounts(s.accountList()) {
+		// A pin-only account's resets are claimed by hand only (§98).
+		if s.pinOnlyAccount(account.ID) {
+			continue
+		}
+		row := s.autoResetRow(account)
+		next := s.autoResetNextFor(account, row, autoResetBeforeExpiry, now)
+		if _, soon := aboutToExpire(next.expiresAt, now); !soon || s.autoResetRunningClaim(account) != nil ||
+			s.autoResetLatchNow(autoResetKey(account), autoResetReadingsOf(row)).blocks(now) != "" {
+			continue
+		}
+		d, f := s.considerAutoReset(ctx, account, row, autoResetFacts{moment: autoResetBeforeExpiry, demand: true}, "")
+		if s.actOnAutoReset(account, f, d) != nil {
+			return
+		}
+	}
+}
