@@ -74,6 +74,7 @@ var startFiles = []startFile{
 	{path: "state/machine-bindings.json", whole: `{}`},
 	{path: "state/peer-holds.json", whole: `{}`},
 	{path: "state/peer-holds-box.json", whole: `{}`},
+	{path: "state/silent-peer-holds.json", whole: `{}`},
 	{path: "state/session-burn.json", whole: `{}`},
 	{path: "state/token-usage.jsonl"},
 	{path: "state/usage-history.jsonl", whole: "{}\n"},

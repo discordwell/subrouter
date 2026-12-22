@@ -63,16 +63,25 @@ account, and goes on with the others when one is down.`)
 		return err
 	}
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
-	handler, err := relay.New(boxes, token, logger)
-	if err != nil {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	var handler interface {
+		http.Handler
+		KeepWarm(context.Context)
+	}
+	if handler, err = relay.New(boxes, token, logger); err != nil {
 		return err
+	}
+	if frontCarries {
+		front, stopFront := newRelayFront(boxes, token, logger)
+		defer stopFront()
+		front.Leaving = ctx.Done()
+		handler = warmFront{front}
 	}
 	listener, err := net.Listen("tcp", *listen)
 	if err != nil {
 		return err
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	if setting, err := os.ReadFile(slowStartSetting); err == nil && strings.TrimSpace(string(setting)) == "1" {
 		logger.Info("this machine starts each upload slowly after a pause; faster with: sudo sysctl -w net.ipv4.tcp_slow_start_after_idle=0")
 	}

@@ -592,6 +592,11 @@ if [ "$SUPERVISED" = 1 ] && ! knows_supervised_socket "$BIN"; then
     exit 1
 fi
 
+if LC_ALL=C grep -aq 'subrouter_front is for tests' "$BIN"; then
+    fail "$BIN was built with the tag subrouter_front, which is for tests and never for a machine. Nothing was changed."
+    exit 1
+fi
+
 # Deploying a pre-isolation build over a post-isolation one IS a rollback past
 # the boundary, whatever it is called. Refuse it before anything changes -- once
 # a record has been migrated.

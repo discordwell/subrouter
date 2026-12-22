@@ -232,6 +232,7 @@ func (s Server) writeAccountSelectionUnavailable(w http.ResponseWriter, r *http.
 func (s Server) poolExhaustedResponse(exhausted *poolExhaustedError, req *http.Request) *http.Response {
 	header := make(http.Header)
 	header.Set("Content-Type", "text/plain; charset=utf-8")
+	header.Set(subrouterReasonHeader, accountSelectionFailureReason(exhausted))
 	if exhausted.retryAfterSeconds > 0 {
 		header.Set("Retry-After", strconv.FormatInt(s.clientRetryAfter(req, exhausted.retryAfterSeconds), 10))
 	}

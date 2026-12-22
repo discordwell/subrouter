@@ -295,7 +295,8 @@ func servingAccountHidden(r *http.Request) bool {
 		return false
 	}
 	caller, _ := r.Context().Value(requestCallerKey{}).(requestCaller)
-	return caller.role == accesstoken.RoleMembership
+	turn := relayTurnOf(r.Context())
+	return caller.role == accesstoken.RoleMembership || turn != nil && turn.hide
 }
 
 // hideServingAccount drops, for a membership caller, the response headers that

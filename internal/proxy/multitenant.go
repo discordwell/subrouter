@@ -394,6 +394,7 @@ func (m *MultiTenant) newTenantServer(ctx context.Context, t tenant.Tenant) (*Se
 	server.AccountImportToken = ""
 	server.tenantAccountImportAuthorized = true
 	server.tenantControlAuthorized = true
+	server.Front = nil // its places are kept by session alone
 	// Token usage is an operator view of the global pool; tenants neither
 	// share nor persist into it.
 	server.TokenUsage = nil
