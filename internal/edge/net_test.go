@@ -1,0 +1,358 @@
+//go:build edge
+
+package edge
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"runtime"
+)
+
+// memNet is the network of one made-up world. Each machine has an address, and names lead to the providers.
+type memNet struct {
+	mu        sync.Mutex
+	names     map[string]string // host name -> address
+	owner     map[string]int32  // address -> machine
+	listeners map[string]*memListener
+	conns     map[*memConn]bool
+	port      int
+	// away says what a dial from one machine to an address gets. A nil function means that the way is open.
+	away func(from int32, name string) error
+}
+
+// errSilent is a way on which every packet is lost: nothing fails, and nothing answers.
+var errSilent = fmt.Errorf("silent")
+
+func newMemNet() *memNet {
+	return &memNet{names: map[string]string{}, owner: map[string]int32{}, listeners: map[string]*memListener{}, conns: map[*memConn]bool{}, port: 40000}
+}
+
+func (n *memNet) address(machine int32) string {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	for ip, m := range n.owner {
+		if m == machine {
+			return ip
+		}
+	}
+	return "127.0.0.1"
+}
+
+func (n *memNet) Listen(network, address string) (net.Listener, error) {
+	if !strings.HasPrefix(network, "tcp") {
+		return nil, &net.OpError{Op: "listen", Net: network, Err: syscall.EAFNOSUPPORT}
+	}
+	host, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return nil, err
+	}
+	m := runtime.EdgeMachine()
+	l := &memListener{n: n, conns: make(chan net.Conn), done: make(chan struct{}), at: address}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	everywhere := host == "" || host == "0.0.0.0" || host == "::"
+	for ip, owner := range n.owner {
+		if owner == m && (everywhere || host == ip) {
+			n.listeners[ip+":"+port] = l // a new worker takes the door over from the one before it
+		}
+	}
+	if everywhere || strings.HasPrefix(host, "127.") || host == "localhost" {
+		n.listeners[fmt.Sprintf("%d/%s", m, port)] = l
+	}
+	return l, nil
+}
+
+func (n *memNet) Dial(ctx context.Context, timeout time.Duration, network, address string) (net.Conn, error) {
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	fail := func(err error) (net.Conn, error) {
+		if err == context.DeadlineExceeded {
+			err = os.ErrDeadlineExceeded
+		}
+		return nil, &net.OpError{Op: "dial", Net: "tcp", Addr: text(address), Err: err}
+	}
+	host, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return fail(err)
+	}
+	from := runtime.EdgeMachine()
+	n.mu.Lock()
+	ip, named := n.names[host]
+	if !named {
+		ip = host
+	}
+	for name, at := range n.names {
+		if at == ip {
+			host = name
+		}
+	}
+	local := strings.HasPrefix(ip, "127.") || ip == "localhost"
+	key := ip + ":" + port
+	if local {
+		key = fmt.Sprintf("%d/%s", from, port)
+	}
+	l, away := n.listeners[key], n.away
+	n.port++
+	mine := net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: n.port}
+	n.mu.Unlock()
+	if !local {
+		mine.IP = net.ParseIP(n.address(from))
+		if away != nil {
+			switch err := away(from, host); err {
+			case nil:
+			case errSilent:
+				<-ctx.Done()
+				return fail(ctx.Err())
+			default:
+				if dns, ok := err.(*net.DNSError); ok && !named {
+					_ = dns // an address needs no lookup, but its way is as dead
+					return fail(syscall.ENETUNREACH)
+				}
+				return fail(err)
+			}
+		}
+		if net.ParseIP(ip) == nil {
+			return fail(&net.DNSError{Err: "no such host", Name: host, IsNotFound: true})
+		}
+	}
+	if l == nil {
+		return fail(syscall.ECONNREFUSED)
+	}
+	theirs := net.TCPAddr{IP: net.ParseIP(ip), Port: 0}
+	fmt.Sscan(port, &theirs.Port)
+	a, b := newPipe(), newPipe()
+	near := &memConn{n: n, r: a, w: b, from: from, to: host, local: &mine, remote: &theirs}
+	far := &memConn{n: n, r: b, w: a, from: from, to: host, local: &theirs, remote: &mine}
+	select {
+	case l.conns <- far:
+	case <-l.done:
+		return fail(syscall.ECONNREFUSED)
+	case <-ctx.Done():
+		return fail(ctx.Err())
+	}
+	n.mu.Lock()
+	n.conns[near], n.conns[far] = true, true
+	n.mu.Unlock()
+	return near, nil
+}
+
+// lose ends the connections that a machine opened: with a reset, or in silence, as when its lid was closed.
+func (n *memNet) lose(from int32, to string, silent bool) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	for c := range n.conns {
+		if c.from == from && (to == "" || strings.HasPrefix(c.to, to)) {
+			c.r.lose(silent)
+			c.w.lose(silent)
+			delete(n.conns, c)
+		}
+	}
+}
+
+type text string
+
+func (text) Network() string  { return "tcp" }
+func (t text) String() string { return string(t) }
+
+type memListener struct {
+	n     *memNet
+	at    string
+	conns chan net.Conn
+	done  chan struct{}
+	once  sync.Once
+}
+
+func (l *memListener) Accept() (net.Conn, error) {
+	select {
+	case c := <-l.conns:
+		return c, nil
+	case <-l.done:
+		return nil, net.ErrClosed
+	}
+}
+
+func (l *memListener) Close() error {
+	l.once.Do(func() {
+		close(l.done)
+		l.n.mu.Lock()
+		defer l.n.mu.Unlock()
+		for at, now := range l.n.listeners {
+			if now == l {
+				delete(l.n.listeners, at)
+			}
+		}
+	})
+	return nil
+}
+
+func (l *memListener) Addr() net.Addr {
+	host, port, _ := net.SplitHostPort(l.at)
+	a := &net.TCPAddr{IP: net.ParseIP(host)}
+	fmt.Sscan(port, &a.Port)
+	return a
+}
+
+// memPipe is one direction of a connection. It holds as much as a socket's buffers do.
+type memPipe struct {
+	mu             sync.Mutex
+	cond           *sync.Cond
+	buf            []byte
+	ended, reset   bool
+	silent         bool
+	readBy, sentBy time.Time
+	readT, sentT   *time.Timer
+}
+
+const pipeHolds = 256 << 10
+
+func newPipe() *memPipe {
+	p := &memPipe{}
+	p.cond = sync.NewCond(&p.mu)
+	return p
+}
+
+func (p *memPipe) lose(silent bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if silent {
+		p.silent, p.buf = true, nil
+	} else {
+		p.reset = true
+	}
+	p.cond.Broadcast()
+}
+
+func past(t time.Time) bool { return !t.IsZero() && !time.Now().Before(t) }
+
+func (p *memPipe) read(b []byte) (int, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for {
+		switch {
+		case past(p.readBy):
+			return 0, os.ErrDeadlineExceeded
+		case p.reset:
+			return 0, syscall.ECONNRESET
+		case len(p.buf) > 0:
+			n := copy(b, p.buf)
+			p.buf = p.buf[n:]
+			p.cond.Broadcast()
+			return n, nil
+		case p.ended && !p.silent:
+			return 0, io.EOF
+		case len(b) == 0:
+			return 0, nil
+		}
+		p.cond.Wait()
+	}
+}
+
+func (p *memPipe) write(b []byte) (int, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	sent := 0
+	for {
+		switch {
+		case past(p.sentBy):
+			return sent, os.ErrDeadlineExceeded
+		case p.reset:
+			return sent, syscall.ECONNRESET
+		case p.ended:
+			return sent, syscall.EPIPE
+		case p.silent && len(p.buf) == 0 && len(b)-sent <= pipeHolds:
+			return len(b), nil
+		case len(p.buf) < pipeHolds:
+			n := min(len(b)-sent, pipeHolds-len(p.buf))
+			p.buf = append(p.buf, b[sent:sent+n]...)
+			sent += n
+			p.cond.Broadcast()
+			if sent == len(b) {
+				return sent, nil
+			}
+		}
+		p.cond.Wait()
+	}
+}
+
+func (p *memPipe) deadline(at *time.Time, timer **time.Timer, t time.Time) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if *timer != nil {
+		(*timer).Stop()
+	}
+	*at, *timer = t, nil
+	if !t.IsZero() {
+		*timer = time.AfterFunc(max(0, time.Until(t)), func() { p.mu.Lock(); p.cond.Broadcast(); p.mu.Unlock() })
+	}
+	p.cond.Broadcast()
+}
+
+type memConn struct {
+	n             *memNet
+	r, w          *memPipe
+	from          int32
+	to            string
+	local, remote net.Addr
+}
+
+func (c *memConn) Read(b []byte) (int, error) {
+	n, err := c.r.read(b)
+	if err != nil && err != io.EOF {
+		err = &net.OpError{Op: "read", Net: "tcp", Source: c.local, Addr: c.remote, Err: err}
+	}
+	return n, err
+}
+
+func (c *memConn) Write(b []byte) (int, error) {
+	n, err := c.w.write(b)
+	if err != nil {
+		err = &net.OpError{Op: "write", Net: "tcp", Source: c.local, Addr: c.remote, Err: err}
+	}
+	return n, err
+}
+
+func (c *memConn) CloseWrite() error {
+	c.w.mu.Lock()
+	c.w.ended = true
+	c.w.cond.Broadcast()
+	c.w.mu.Unlock()
+	return nil
+}
+
+func (c *memConn) Close() error {
+	c.n.mu.Lock()
+	delete(c.n.conns, c)
+	c.n.mu.Unlock()
+	_ = c.CloseWrite()
+	c.r.mu.Lock() // what the other side still sends finds nobody
+	c.r.ended = true
+	c.r.buf = nil
+	c.r.cond.Broadcast()
+	c.r.mu.Unlock()
+	return nil
+}
+func (c *memConn) LocalAddr() net.Addr  { return c.local }
+func (c *memConn) RemoteAddr() net.Addr { return c.remote }
+func (c *memConn) SetDeadline(t time.Time) error {
+	_ = c.SetReadDeadline(t)
+	return c.SetWriteDeadline(t)
+}
+func (c *memConn) SetReadDeadline(t time.Time) error {
+	c.r.deadline(&c.r.readBy, &c.r.readT, t)
+	return nil
+}
+func (c *memConn) SetWriteDeadline(t time.Time) error {
+	c.w.deadline(&c.w.sentBy, &c.w.sentT, t)
+	return nil
+}

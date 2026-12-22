@@ -1,0 +1,651 @@
+//go:build edge
+
+package edge
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"hash/fnv"
+	"io"
+	"net"
+	"net/http"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/gorilla/websocket"
+)
+
+// World is both providers, with their own books. The program learns of an account only by what they answer.
+type World struct {
+	mu       sync.Mutex
+	accounts []*Account
+	calls    []Call
+	tape     *Tape
+	judge    *Judge
+	// fault says how the try-th sending of a turn fails, if it does.
+	fault func(turn string, try int) Answer
+	burn  float64 // percent of a week that a turn costs
+	down  bool    // every connection is closed at once
+	// slowRenewal is how long the provider takes to answer a renewal that it has already carried out.
+	slowRenewal time.Duration
+	turns       map[string]int  // of each chat
+	cut         map[string]bool // the turns whose answer the provider itself broke off
+}
+
+// Account is one subscription, as its provider keeps it.
+type Account struct {
+	Name                 string
+	Codex                bool
+	Plan                 string
+	Week, Five, Fable    float64 // percent used
+	WeekRolls, FiveRolls time.Time
+	LoginFor             time.Duration // how long its first access token lasts
+	Resets               []*Reset
+	Next                 []Answer // each replaces the answer to one turn
+	Dead                 bool     // its login ended for good
+	Takes                int      // turns at once, 0 for any number
+	running              int
+	machine              int32
+	access, refresh      string
+	spent                map[string]bool // refresh tokens that were presented
+	revoked              map[string]bool // access tokens that the provider ended early
+	expires              time.Time
+	generation           int
+	reads                []time.Time
+}
+
+// Reset is a saved usage-limit reset.
+type Reset struct {
+	ID      string
+	Fable   bool
+	Ends    time.Time
+	Claimed []time.Time
+}
+
+// Answer is a turn's answer when it is not the usual one.
+type Answer struct {
+	Status int           // 529, 500 ...
+	Wall   string        // "7d", "5h", "7d_oi": the usage limit that refuses
+	Shed   bool          // a 429 that names no usage limit
+	Drop   bool          // the connection closes with no answer
+	Cut    bool          // the answer ends in the middle
+	Inside string        // an error event inside a 200
+	Slow   time.Duration // before the first byte
+	Hold   chan struct{} // the answer waits for this
+}
+
+func (a Answer) usual() bool { return a == Answer{} }
+
+// Call is one request that a provider got for a turn.
+type Call struct {
+	At                         time.Time
+	Turn, Account, Model, Kind string // Kind: begun, wall, shed, fault, login, claim
+}
+
+const (
+	opus  = "claude-opus-5-6"
+	fable = "claude-fable-5-2"
+	haiku = "claude-haiku-5"
+	gpt   = "gpt-5.6-codex"
+
+	week = 7 * 24 * time.Hour
+	five = 5 * time.Hour
+)
+
+// The names that lead to the providers.
+var providers = []string{"api.anthropic.com", "platform.claude.com", "console.anthropic.com", "chatgpt.com", "auth.openai.com", "api.openai.com"}
+
+func newWorld() *World {
+	return &World{judge: &Judge{}, tape: &Tape{}, cut: map[string]bool{}, turns: map[string]int{}}
+}
+
+func (w *World) add(accounts ...*Account) {
+	now := time.Now()
+	for _, a := range accounts {
+		if a.WeekRolls.IsZero() {
+			a.WeekRolls = now.Add(80*time.Hour + 30*time.Minute)
+		}
+		if a.FiveRolls.IsZero() {
+			a.FiveRolls = now.Add(3 * time.Hour)
+		}
+		if a.Codex && a.Plan == "" {
+			a.Plan = "plus"
+		}
+		a.spent, a.revoked = map[string]bool{}, map[string]bool{}
+		a.issue(now)
+		if a.LoginFor > 0 {
+			a.expires = now.Add(a.LoginFor)
+			if a.Codex {
+				a.access = a.jwt(now)
+			}
+		}
+		w.accounts = append(w.accounts, a)
+	}
+}
+
+func (w *World) account(name string) *Account {
+	for _, a := range w.accounts {
+		if a.Name == name {
+			return a
+		}
+	}
+	return nil
+}
+
+func (w *World) set(name string, change func(*Account)) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	change(w.account(name))
+}
+
+func (a *Account) issue(now time.Time) {
+	a.generation++
+	a.refresh = fmt.Sprintf("refresh-%s-%d", a.Name, a.generation)
+	a.expires = now.Add(8 * time.Hour)
+	a.access = fmt.Sprintf("tok-%s-%d", a.Name, a.generation)
+	if a.Codex {
+		a.expires = now.Add(48 * time.Hour)
+		a.access = a.jwt(now)
+	}
+}
+
+// revoke ends the access token, and the provider still renews it.
+func (a *Account) revoke() { a.revoked[a.access] = true }
+
+func (a *Account) jwt(now time.Time) string {
+	e := func(v any) string { b, _ := json.Marshal(v); return base64.RawURLEncoding.EncodeToString(b) }
+	return e(map[string]string{"alg": "none", "typ": "JWT"}) + "." + e(map[string]any{"exp": a.expires.Unix(), "iat": now.Add(-time.Minute).Unix(), "jti": fmt.Sprintf("%s-%d", a.Name, a.generation),
+		"https://api.openai.com/auth":    map[string]any{"chatgpt_user_id": "user-" + a.Name, "chatgpt_account_id": "ws-" + a.Name, "chatgpt_plan_type": a.Plan},
+		"https://api.openai.com/profile": map[string]any{"email": a.Name + "@example.com"}}) + ".sig"
+}
+
+func (a *Account) roll(now time.Time) {
+	for !now.Before(a.WeekRolls) {
+		a.Week, a.Fable, a.WeekRolls = 0, 0, a.WeekRolls.Add(week)
+	}
+	if !now.Before(a.FiveRolls) {
+		a.Five, a.FiveRolls = 0, now.Add(five)
+	}
+}
+
+// can is whether the account answers this model now. A meter's last percent is nobody's to promise.
+func (a *Account) can(model string, now time.Time) bool {
+	a.roll(now)
+	if a.Dead || a.Five >= 99 {
+		return false
+	}
+	if strings.Contains(model, "haiku") {
+		return true // the week's limit is not Haiku's: measured live on 2026-11-30, PATCHES §130
+	}
+	return a.Week < 99 && (!strings.Contains(model, "fable") || a.Fable < 99)
+}
+
+// wall is the limit that refuses a model.
+func (a *Account) wall(model string) string {
+	switch {
+	case a.Five >= 100:
+		return "5h"
+	case a.Week >= 100 && !strings.Contains(model, "haiku"):
+		return "7d"
+	case a.Fable >= 100 && strings.Contains(model, "fable"):
+		return "7d_oi"
+	}
+	return ""
+}
+
+var turnID = regexp.MustCompile(`turn-[A-Za-z0-9._-]+-[0-9]+`)
+
+func (w *World) who(r *http.Request) *Account {
+	token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	for _, a := range w.accounts {
+		if a.access == token || a.revoked[token] {
+			return a
+		}
+	}
+	return nil
+}
+
+// lets is whether a request's login is good.
+func (a *Account) lets(r *http.Request, now time.Time) bool {
+	return a != nil && !a.Dead && now.Before(a.expires) && !a.revoked[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")]
+}
+
+func (w *World) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
+	if websocket.IsWebSocketUpgrade(r) {
+		w.socket(rw, r)
+		return
+	}
+	body, _ := io.ReadAll(r.Body)
+	w.mu.Lock()
+	if w.down {
+		w.mu.Unlock()
+		drop(rw)
+		return
+	}
+	now := time.Now()
+	reply := func(status int, v any) {
+		w.mu.Unlock()
+		rw.Header().Set("Content-Type", "application/json")
+		rw.WriteHeader(status)
+		_ = json.NewEncoder(rw).Encode(v)
+	}
+	host, _, err := net.SplitHostPort(r.Host)
+	if err != nil {
+		host = r.Host
+	}
+	path := host + r.URL.Path
+	if path == "platform.claude.com/v1/oauth/token" || path == "auth.openai.com/oauth/token" {
+		status, v := w.token(path, body, now)
+		if slow := w.slowRenewal; slow > 0 {
+			w.mu.Unlock()
+			time.Sleep(slow)
+			w.mu.Lock()
+		}
+		reply(status, v)
+		return
+	}
+	w.leaks(path, r.Header)
+	a := w.who(r)
+	id := turnID.FindString(string(body))
+	if !a.lets(r, now) {
+		name := "a login that nobody has"
+		if a != nil {
+			name = a.Name
+		}
+		if id != "" {
+			w.calls = append(w.calls, Call{now, id, name, "", "login"})
+			w.tape.line("  provider refuses the login of a turn")
+		}
+		reply(401, map[string]any{"type": "error", "error": map[string]string{"type": "authentication_error", "message": "invalid bearer token"}})
+		return
+	}
+	a.roll(now)
+	switch {
+	case path == "api.anthropic.com/api/oauth/usage":
+		a.reads = append(a.reads, now)
+		w.tape.read("usage", a.Name)
+		reply(200, a.claudeUsage(now))
+	case path == "api.anthropic.com/api/oauth/profile":
+		w.tape.read("profile", a.Name)
+		reply(200, map[string]any{"account": map[string]string{"uuid": "acct-" + a.Name + "-0001", "email_address": a.Name + "@example.com"}, "organization": map[string]string{"uuid": "org-" + a.Name + "-0001"}})
+	case r.Method == "POST" && strings.HasSuffix(path, "/reset_rate_limits"):
+		reply(200, w.claim(a, body, now))
+	case path == "chatgpt.com/backend-api/wham/usage":
+		a.reads = append(a.reads, now)
+		w.tape.read("usage", a.Name)
+		reply(200, a.codexUsage(now))
+	case path == "chatgpt.com/backend-api/wham/rate-limit-reset-credits":
+		reply(200, map[string]any{"credits": a.credits(now)})
+	case path == "chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume":
+		reply(200, w.claim(a, body, now))
+	case path == "api.anthropic.com/api/claude_code/policy_limits":
+		w.tape.call("policy_limits", a.Name, r, nil)
+		reply(200, map[string]any{"restrictions": map[string]any{}})
+	case path == "api.anthropic.com/api/hello":
+		w.tape.call("hello", a.Name, r, nil)
+		reply(200, map[string]any{})
+	case path == "api.anthropic.com/v1/messages/count_tokens":
+		w.tape.call("count_tokens", a.Name, r, body)
+		reply(200, map[string]int{"input_tokens": 10})
+	case path == "chatgpt.com/backend-api/codex/models" || path == "api.anthropic.com/v1/models":
+		w.tape.call("models", a.Name, r, nil)
+		reply(200, map[string]any{"data": []any{}, "models": []any{map[string]string{"slug": gpt}}})
+	case path == "api.anthropic.com/v1/messages" || path == "chatgpt.com/backend-api/codex/responses":
+		w.turn(rw, r, a, id, body, now) // unlocks
+	default:
+		w.tape.call(path, a.Name, r, nil)
+		reply(404, map[string]string{"error": "not found"})
+	}
+}
+
+// Headers and names that are the program's own business.
+var internal = regexp.MustCompile(`(?i)subrouter|^x-pool|^x-peer`)
+
+func (w *World) leaks(path string, h http.Header) {
+	for k, v := range h {
+		if internal.MatchString(k) || internal.MatchString(strings.Join(v, " ")) {
+			w.judge.broke(nothingInternalLeaks, "%s got the header %s", path, k)
+		}
+	}
+}
+
+func drop(rw http.ResponseWriter) {
+	if h, ok := rw.(http.Hijacker); ok {
+		if c, _, err := h.Hijack(); err == nil {
+			c.Close()
+			return
+		}
+	}
+	panic(http.ErrAbortHandler)
+}
+
+func (w *World) token(path string, body []byte, now time.Time) (int, any) {
+	for _, a := range w.accounts {
+		if strings.Contains(string(body), a.refresh) && !regexp.MustCompile(regexp.QuoteMeta(a.refresh)+`[0-9]`).Match(body) {
+			if a.Dead {
+				w.tape.line("  provider refuses to renew %s", a.Name)
+				return 400, map[string]string{"error": "invalid_grant", "error_description": "Refresh token not found or invalid"}
+			}
+			a.spent[a.refresh] = true
+			a.issue(now)
+			w.tape.line("  provider renews %s", a.Name)
+			return 200, map[string]any{"access_token": a.access, "refresh_token": a.refresh, "id_token": a.access, "expires_in": int(a.expires.Sub(now).Seconds()), "token_type": "Bearer"}
+		}
+		for old := range a.spent {
+			if strings.Contains(string(body), old+`"`) || strings.HasSuffix(string(body), old) || strings.Contains(string(body), old+"&") {
+				w.judge.broke(refreshTokenOnce, "%s was presented again", old)
+				w.tape.line("  provider gets a refresh token of %s for the second time", a.Name)
+				a.Dead = true // the provider then ends the whole login
+			}
+		}
+	}
+	return 400, map[string]string{"error": "invalid_grant"}
+}
+
+func at(t time.Time) string { return t.UTC().Format(time.RFC3339) }
+
+func (a *Account) held(now time.Time) []*Reset {
+	var left []*Reset
+	for _, r := range a.Resets {
+		if len(r.Claimed) == 0 && now.Before(r.Ends) {
+			left = append(left, r)
+		}
+	}
+	return left
+}
+
+func (a *Account) claudeUsage(now time.Time) any {
+	grants := []any{}
+	for _, g := range a.held(now) {
+		clears := []string{"seven_day", "seven_day_overage_included"}
+		if g.Fable {
+			clears = clears[1:]
+		}
+		grants = append(grants, map[string]any{"id": g.ID, "resets_total": 1, "resets_left": 1, "usable_now": a.Week >= 100 || a.Fable >= 100, "use_requires_limit": true, "ends_at": at(g.Ends), "clears": clears})
+	}
+	block := map[string]any{"eligible": true, "at_limit": a.Week >= 100 || a.Fable >= 100, "grants": grants}
+	if len(grants) > 0 {
+		block["next_grant_id"] = a.held(now)[0].ID
+	}
+	meter := func(used float64, rolls time.Time) any {
+		return map[string]any{"utilization": min(100, int(used)), "resets_at": at(rolls)}
+	}
+	return map[string]any{"five_hour": meter(a.Five, a.FiveRolls), "seven_day": meter(a.Week, a.WeekRolls), "seven_day_oauth_apps": meter(a.Fable, a.WeekRolls), "cedar_ember": block}
+}
+
+func (a *Account) codexUsage(now time.Time) any {
+	window := func(used float64, size time.Duration, rolls time.Time) any {
+		return map[string]any{"used_percent": min(100, int(used)), "limit_window_seconds": int(size.Seconds()), "reset_after_seconds": int(rolls.Sub(now).Seconds()), "reset_at": rolls.Unix()}
+	}
+	full := a.Week >= 100 || a.Five >= 100
+	return map[string]any{"plan_type": a.Plan, "rate_limit": map[string]any{"allowed": !full, "limit_reached": full, "primary_window": window(a.Five, five, a.FiveRolls), "secondary_window": window(a.Week, week, a.WeekRolls)},
+		"rate_limit_reset_credits": map[string]any{"available_count": len(a.held(now))}}
+}
+
+func (a *Account) credits(now time.Time) []any {
+	out := []any{}
+	for _, r := range a.held(now) {
+		out = append(out, map[string]any{"id": r.ID, "reset_type": "rate_limit", "status": "available", "expires_at": at(r.Ends)})
+	}
+	return out
+}
+
+func (w *World) claim(a *Account, body []byte, now time.Time) any {
+	w.calls = append(w.calls, Call{now, "", a.Name, "", "claim"})
+	w.tape.line("  provider claims a saved reset of %s", a.Name)
+	left := a.held(now)
+	i := slices.IndexFunc(left, func(r *Reset) bool { return strings.Contains(string(body), `"`+r.ID+`"`) })
+	if i < 0 {
+		w.judge.broke(resetOnceNeverLapses, "%s was asked for a reset that it does not have: %s", a.Name, body)
+		return map[string]any{"result": "already_used", "resets_left": 0, "code": "nothing_to_reset"}
+	}
+	r := left[i]
+	r.Claimed = append(r.Claimed, now)
+	cleared := []string{"seven_day", "seven_day_overage_included"}
+	if r.Fable {
+		cleared = cleared[1:]
+	} else {
+		a.Week = 0
+	}
+	a.Fable = 0
+	if a.Codex {
+		a.Five = 0
+		a.WeekRolls = now.Add(week)
+	}
+	return map[string]any{"result": "reset", "cleared": cleared, "resets_left": 0, "weekly_resets_at": at(a.WeekRolls), "code": "reset", "credit": map[string]any{"id": r.ID, "status": "redeemed", "redeemed_at": at(now)}}
+}
+
+// next is what the provider makes of a turn: its answer, and the line in its books.
+func (w *World) next(a *Account, id, model string, now time.Time) Answer {
+	answer := Answer{}
+	try := 0
+	for _, c := range w.calls {
+		if id != "" && c.Turn == id {
+			try++
+			if c.Kind == "begun" {
+				w.judge.broke(answerWhole, "%s was sent to %s after its answer had begun on %s", id, a.Name, c.Account)
+			}
+		}
+	}
+	switch wall := a.wall(model); {
+	case len(a.Next) > 0:
+		answer, a.Next = a.Next[0], a.Next[1:]
+	case wall != "":
+		answer.Wall = wall
+	case a.Takes > 0 && a.running >= a.Takes:
+		answer.Shed = true
+	case w.fault != nil && id != "":
+		answer = w.fault(id, try)
+	}
+	if answer.Cut {
+		w.cut[id] = true
+	}
+	kind := "begun"
+	switch {
+	case answer.Wall != "":
+		kind = "wall"
+	case answer.Shed:
+		kind = "shed"
+	case answer.Status != 0 || answer.Drop || answer.Inside != "":
+		kind = "fault"
+	}
+	w.calls = append(w.calls, Call{now, id, a.Name, model, kind})
+	if kind == "begun" && id != "" {
+		a.Week += w.burn
+		a.Five += w.burn / 0.22
+		if strings.Contains(model, "fable") {
+			a.Fable += w.burn / 0.5
+		}
+	}
+	return answer
+}
+
+func (w *World) turn(rw http.ResponseWriter, r *http.Request, a *Account, id string, body []byte, now time.Time) {
+	var ask struct{ Model string }
+	_ = json.Unmarshal(body, &ask)
+	path := "messages"
+	if a.Codex {
+		path = "responses"
+	}
+	w.tape.call(path, a.Name, r, body)
+	answer := w.next(a, id, ask.Model, now)
+	h := rw.Header()
+	if !a.Codex {
+		state := "allowed"
+		if answer.Wall != "" {
+			state = "rejected"
+		}
+		h.Set("Anthropic-Ratelimit-Unified-Status", state)
+		for name, m := range map[string]struct {
+			used  float64
+			rolls time.Time
+		}{"5h": {a.Five, a.FiveRolls}, "7d": {a.Week, a.WeekRolls}, "7d_oi": {a.Fable, a.WeekRolls}} {
+			p, state := "Anthropic-Ratelimit-Unified-"+name, "allowed"
+			if answer.Wall == name {
+				state, m.used = "rejected", 100
+			}
+			h.Set(p+"-Status", state)
+			h.Set(p+"-Utilization", fmt.Sprintf("%.2f", float64(min(int(m.used), 100))/100))
+			h.Set(p+"-Reset", fmt.Sprint(m.rolls.Unix()))
+		}
+	}
+	resets := int(a.WeekRolls.Sub(now).Seconds())
+	if answer.Wall == "5h" {
+		resets = int(a.FiveRolls.Sub(now).Seconds())
+	}
+	a.running++
+	w.mu.Unlock()
+	defer func() { w.mu.Lock(); a.running--; w.mu.Unlock() }()
+	if answer.Hold != nil {
+		select {
+		case <-answer.Hold:
+		case <-r.Context().Done():
+			return
+		}
+	}
+	if answer.Slow > 0 {
+		time.Sleep(answer.Slow)
+	}
+	fail := func(status int, kind, message string) {
+		h.Set("Content-Type", "application/json")
+		rw.WriteHeader(status)
+		_ = json.NewEncoder(rw).Encode(map[string]any{"type": "error", "error": map[string]any{"type": kind, "message": message, "resets_in_seconds": resets}})
+	}
+	switch {
+	case answer.Drop:
+		drop(rw)
+		return
+	case answer.Wall != "" && a.Codex:
+		fail(429, "usage_limit_reached", "The usage limit has been reached")
+		return
+	case answer.Wall != "":
+		h.Set("Retry-After", fmt.Sprint(resets))
+		fail(429, "rate_limit_error", "This request would exceed your account's rate limit. Please try again later.")
+		return
+	case answer.Shed:
+		fail(429, "rate_limit_error", "Too many requests at once")
+		return
+	case answer.Status == 529:
+		fail(529, "overloaded_error", "Overloaded")
+		return
+	case answer.Status != 0:
+		fail(answer.Status, "api_error", "Internal server error")
+		return
+	}
+	h.Set("Content-Type", "text/event-stream")
+	for i, e := range events(a, ask.Model, answer) {
+		if answer.Cut && i == 3 {
+			drop(rw)
+			return
+		}
+		var t struct{ Type string }
+		_ = json.Unmarshal([]byte(e), &t)
+		fmt.Fprintf(rw, "event: %s\ndata: %s\n\n", t.Type, e)
+		rw.(http.Flusher).Flush()
+	}
+}
+
+// events is an answer as it streams.
+func events(a *Account, model string, answer Answer) []string {
+	if a.Codex {
+		if answer.Inside != "" {
+			return []string{`{"type":"response.created","response":{"id":"resp_1"}}`, fmt.Sprintf(`{"type":"response.failed","response":{"id":"resp_1","error":{"code":%q,"message":"The provider failed"}}}`, answer.Inside)}
+		}
+		return []string{`{"type":"response.created","response":{"id":"resp_1"}}`, fmt.Sprintf(`{"type":"response.output_text.delta","delta":"hello from %s"}`, a.Name), `{"type":"response.output_text.done"}`,
+			`{"type":"response.completed","response":{"id":"resp_1","usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15}}}`}
+	}
+	if answer.Inside != "" {
+		return []string{fmt.Sprintf(`{"type":"error","error":{"type":%q,"message":"The provider failed"}}`, answer.Inside)}
+	}
+	return []string{fmt.Sprintf(`{"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":%q,"content":[],"usage":{"input_tokens":10,"output_tokens":1}}}`, model),
+		`{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`,
+		fmt.Sprintf(`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hello from %s"}}`, a.Name),
+		`{"type":"content_block_stop","index":0}`, `{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":5}}`, `{"type":"message_stop"}`}
+}
+
+var upgrader = websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+
+// socket is Codex's WebSocket: one for a session, and each turn is a message on it.
+func (w *World) socket(rw http.ResponseWriter, r *http.Request) {
+	w.mu.Lock()
+	a, down := w.who(r), w.down
+	w.leaks("chatgpt.com, by socket,", r.Header)
+	if down {
+		w.mu.Unlock()
+		drop(rw)
+		return
+	}
+	refuse := Answer{}
+	if !a.lets(r, time.Now()) {
+		refuse.Status = 401
+	} else if len(a.Next) > 0 && a.Next[0].Status > 0 {
+		refuse, a.Next = a.Next[0], a.Next[1:]
+	}
+	if refuse.Status != 0 {
+		w.tape.line("  provider refuses a socket: %d", refuse.Status)
+		w.mu.Unlock()
+		http.Error(rw, `{"error":{"type":"refused","message":"refused"}}`, refuse.Status)
+		return
+	}
+	w.tape.line("  provider opens a socket as %s", a.Name)
+	w.mu.Unlock()
+	c, err := upgrader.Upgrade(rw, r, nil)
+	if err != nil {
+		return
+	}
+	defer c.Close()
+	for {
+		_, m, err := c.ReadMessage()
+		if err != nil {
+			return
+		}
+		var ask struct{ Model string }
+		_ = json.Unmarshal(m, &ask)
+		id := turnID.FindString(string(m))
+		w.mu.Lock()
+		now := time.Now()
+		a.roll(now)
+		w.tape.line("  provider socket turn as %s", a.Name)
+		answer := w.next(a, id, ask.Model, now)
+		left := int(a.WeekRolls.Sub(now).Seconds())
+		w.mu.Unlock()
+		if answer.Hold != nil {
+			<-answer.Hold
+		}
+		if answer.Slow > 0 {
+			time.Sleep(answer.Slow)
+		}
+		said := events(a, ask.Model, answer)
+		switch {
+		case answer.Drop:
+			return
+		case answer.Wall != "":
+			said = []string{fmt.Sprintf(`{"type":"error","status":429,"error":{"type":"usage_limit_reached","message":"The usage limit has been reached","plan_type":%q,"resets_in_seconds":%d}}`, a.Plan, left)}
+		case answer.Status != 0:
+			said = []string{fmt.Sprintf(`{"type":"error","status":%d,"error":{"type":"server_error","message":"The provider failed"}}`, answer.Status)}
+		}
+		for i, e := range said {
+			if answer.Cut && i == 2 {
+				return
+			}
+			if c.WriteMessage(websocket.TextMessage, []byte(e)) != nil {
+				return
+			}
+		}
+	}
+}
+
+// drawn is a number from 0 to 1 that only its words decide, so a turn meets the same fault in whatever order turns come.
+func drawn(words ...any) float64 {
+	h := fnv.New64a()
+	fmt.Fprint(h, words...)
+	x := h.Sum64()
+	x ^= x >> 33
+	x *= 0xff51afd7ed558ccd
+	x ^= x >> 33
+	return float64(x>>11) / (1 << 53)
+}

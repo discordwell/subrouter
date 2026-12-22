@@ -1,0 +1,484 @@
+//go:build edge
+
+package edge
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// Daemon is a running subrouter, whichever way it runs.
+type Daemon interface {
+	hold(accounts ...*Account)
+	settle()
+	chat(name, model string, headers ...string) *Chat
+	call(method, path string, body any) (int, []byte)
+	up()
+	down() error
+	restart()
+	sr(args ...string)
+}
+
+// Stage is what a scenario plays on: the providers, and daemons that run in the lab or as real processes.
+type Stage struct {
+	*World
+	lab   *Lab
+	dir   string
+	proxy string
+	ca    string
+	procs []*Proc
+}
+
+// daemon starts one with its settings, K=V.
+func (s *Stage) daemon(name string, env ...string) Daemon {
+	if s.lab != nil {
+		m := s.lab.machine(name, env...)
+		m.up()
+		return m
+	}
+	p := &Proc{w: s.World, name: name, port: freePort(), home: filepath.Join(s.dir, fmt.Sprintf("m%d", len(s.procs)+1))}
+	p.doorURL = fmt.Sprintf("http://127.0.0.1:%d", p.port)
+	must(os.MkdirAll(filepath.Join(p.home, ".subrouter/codex"), 0o700))
+	must(os.WriteFile(filepath.Join(p.home, ".subrouter/codex/remote.key"), []byte(strings.Repeat("k", 40)), 0o600))
+	p.log = must1(os.Create(filepath.Join(p.home, "log")))
+	p.env = append([]string{"HOME=" + p.home, "TMPDIR=" + p.home, "PATH=/usr/bin:/bin", "TZ=UTC", "TERM=dumb", "NO_COLOR=1", "HTTPS_PROXY=" + s.proxy, "SSL_CERT_FILE=" + s.ca, "GODEBUG=x509usefallbackroots=1",
+		"EDGE_SECURITY=" + filepath.Join(os.Getenv("EDGE_WORK"), "security"), "SUBROUTER_ADMIN_TOKEN=" + adminToken, "SUBROUTER_URL=" + p.doorURL, "SUBROUTER_BUDGET_ROUTING=1"}, env...)
+	p.args = []string{"serve", "--addr", strings.TrimPrefix(p.doorURL, "http://"), "--sessions", filepath.Join(p.home, ".subrouter/sessions.json"), "--shutdown-timeout", "20s"}
+	s.procs = append(s.procs, p)
+	p.up()
+	return p
+}
+
+// say writes on the tape what a scenario counted.
+func (s *Stage) say(format string, args ...any) { s.tape.line(format, args...) }
+
+// quietly plays what comes in no fixed order, and leaves it off the tape.
+func (s *Stage) quietly(play func()) {
+	s.tape.mute(true)
+	play()
+	s.tape.mute(false)
+}
+
+func (c *Chat) turn() Answered { return c.Turn(context.Background()) }
+
+const (
+	both    = "both"    // as real processes and in the lab, with one tape
+	real    = "real"    // needs the command line, or what the lab leaves out
+	virtual = "virtual" // takes minutes of time
+)
+
+// Scenario is a fixed story. Its tape is what people and providers saw, in testdata/<name>.tape. A tape that changes
+// fails until somebody writes it anew with -update, and the pull request then shows the change as text.
+type Scenario struct {
+	name string
+	runs string
+	play func(*Stage)
+}
+
+func scenario(name string) Scenario {
+	return scenarios[slices.IndexFunc(scenarios, func(s Scenario) bool { return s.name == name })]
+}
+
+func TestScenarios(t *testing.T) {
+	update := flag.Lookup("update").Value.String() == "true"
+	for _, s := range scenarios {
+		for _, runner := range []string{real, virtual} {
+			if s.runs != both && s.runs != runner || *kind != "" && *kind != s.name {
+				continue
+			}
+			t.Run(s.name+"/"+runner, func(t *testing.T) {
+				t.Parallel()
+				p, err := Played{}, error(nil)
+				if runner == virtual {
+					p, err = playInItsOwnProcess(s.name, 1, filepath.Join(os.Getenv("EDGE_WORK"), "v", s.name))
+				} else {
+					p = playForReal(t, s)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, b := range p.Broken {
+					if !known(s.name, b) {
+						t.Errorf("broken: %s: %s", b.Promise, b.What)
+					}
+				}
+				file := filepath.Join("testdata", s.name+".tape")
+				if update && (runner == real || s.runs == virtual) {
+					must(os.WriteFile(file, []byte(p.Tape), 0o644))
+				}
+				if want, _ := os.ReadFile(file); string(want) != p.Tape {
+					t.Errorf("another tape than %s:\n%s", file, difference(string(want), p.Tape))
+				}
+			})
+		}
+	}
+}
+
+var realRuns = make(chan bool, 4)
+
+func playForReal(t *testing.T, s Scenario) (p Played) {
+	realRuns <- true
+	defer func() { <-realRuns }()
+	dir := filepath.Join(os.Getenv("EDGE_WORK"), "r", s.name)
+	must(os.MkdirAll(dir, 0o700))
+	ca := newAuthority(filepath.Join(dir, "ca.pem"))
+	w := newWorld()
+	proxy, stop := w.serveAsProxy(ca)
+	defer stop()
+	stage := &Stage{World: w, dir: dir, proxy: proxy, ca: filepath.Join(dir, "ca.pem")}
+	defer func() {
+		for _, d := range stage.procs {
+			if d.cmd.ProcessState == nil {
+				_ = d.cmd.Process.Kill()
+				_ = d.cmd.Wait()
+			}
+			if t.Failed() {
+				log, _ := os.ReadFile(d.log.Name())
+				t.Logf("the end of %s's log:\n%s", d.name, log[max(0, len(log)-3000):])
+			}
+		}
+	}()
+	s.play(stage)
+	return Played{Broken: w.judge.broken, Tape: w.tape.String()}
+}
+
+// difference is the lines that only one of two tapes has, with their numbers.
+func difference(want, got string) string {
+	a, b := strings.Split(want, "\n"), strings.Split(got, "\n")
+	var out []string
+	for i, j := 0, 0; (i < len(a) || j < len(b)) && len(out) < 40; {
+		switch {
+		case i < len(a) && j < len(b) && a[i] == b[j]:
+			i, j = i+1, j+1
+		case i < len(a) && (j >= len(b) || !slices.Contains(b[j:], a[i])):
+			out = append(out, fmt.Sprintf("  - %d: %s", i+1, a[i]))
+			i++
+		default:
+			out = append(out, fmt.Sprintf("  + %d: %s", j+1, b[j]))
+			j++
+		}
+	}
+	return strings.Join(out, "\n")
+}
+
+func (w *World) drop(down bool) { w.mu.Lock(); w.down = down; w.mu.Unlock() }
+
+func hours(h float64) time.Time {
+	return time.Now().Add(time.Duration(h*float64(time.Hour)) + 30*time.Minute)
+}
+
+var scenarios = []Scenario{
+	{"place-and-stay", both, func(s *Stage) {
+		d := s.daemon("mac")
+		d.hold(&Account{Name: "a1", Week: 20, WeekRolls: hours(100)}, &Account{Name: "a2", Week: 60, WeekRolls: hours(20)}, &Account{Name: "a3", Week: 90, WeekRolls: hours(90)})
+		var chats []*Chat
+		for i := range 6 {
+			chats = append(chats, d.chat(fmt.Sprintf("s%d", i), opus))
+		}
+		for range 2 {
+			for _, c := range chats {
+				c.turn()
+			}
+		}
+	}},
+	{"a-wall-moves-the-chat-once", both, func(s *Stage) {
+		d := s.daemon("mac")
+		d.hold(&Account{Name: "a1", Week: 50, WeekRolls: hours(10)}, &Account{Name: "a2", Week: 50, WeekRolls: hours(90)})
+		c := d.chat("s1", opus)
+		c.turn()
+		s.set("a1", func(a *Account) { a.Week = 100 })
+		c.turn()
+		c.turn()
+		s.set("a2", func(a *Account) { a.Week = 100 })
+		c.turn()
+		d.chat("s2", opus).turn()
+	}},
+	{"a-failing-provider-is-asked-again", both, func(s *Stage) {
+		d := s.daemon("mac")
+		d.hold(&Account{Name: "a1", Week: 50, WeekRolls: hours(10)}, &Account{Name: "a2", Week: 50, WeekRolls: hours(90)})
+		c := d.chat("s1", opus)
+		c.turn()
+		for _, next := range [][]Answer{{{Status: 529}, {Status: 529}}, {{Status: 500}}, {{Drop: true}}, {{Shed: true}}, {{Inside: "overloaded_error"}}, {{Cut: true}}} {
+			s.set("a1", func(a *Account) { a.Next = next })
+			c.turn()
+		}
+	}},
+	{"a-login-is-renewed-once", virtual, func(s *Stage) {
+		d := s.daemon("mac")
+		a1, c1 := &Account{Name: "a1", Week: 50, LoginFor: 65 * time.Minute}, &Account{Name: "c1", Codex: true, Week: 50, LoginFor: 65 * time.Minute}
+		d.hold(a1, c1)
+		// The next turns come when both have run out, and the daemon last read their limits minutes before.
+		time.Sleep(65*time.Minute + time.Second)
+		one, two := a1.generation, c1.generation
+		s.quietly(func() {
+			var all sync.WaitGroup
+			for i := range 10 {
+				c, x := d.chat(fmt.Sprintf("s%d", i), opus), d.chat(fmt.Sprintf("x%d", i), gpt)
+				all.Go(func() { c.turn() })
+				all.Go(func() { x.turn() })
+			}
+			all.Wait()
+		})
+		s.say("ten turns on each met a login that had run out: Claude's was renewed %d times, Codex's %d", a1.generation-one, c1.generation-two)
+		d.restart()
+		d.chat("s0", opus).turn()
+		d.chat("x0", gpt).turn()
+		s.say("after a restart both are good, renewed %d and %d times", a1.generation-one, c1.generation-two)
+	}},
+	{"a-login-is-kept-though-its-asker-left", virtual, func(s *Stage) {
+		d := s.daemon("mac")
+		a1 := &Account{Name: "a1", Week: 50, LoginFor: 65 * time.Minute}
+		d.hold(a1)
+		time.Sleep(65*time.Minute + time.Second)
+		before := a1.generation
+		s.mu.Lock()
+		s.slowRenewal = 5 * time.Second
+		s.mu.Unlock()
+		ctx, leave := context.WithTimeout(context.Background(), time.Second)
+		d.chat("s1", opus).Turn(ctx)
+		leave()
+		s.say("its agent left while the login was being renewed")
+		time.Sleep(time.Minute)
+		s.mu.Lock()
+		s.slowRenewal = 0
+		s.mu.Unlock()
+		d.restart()
+		d.chat("s2", opus).turn()
+		s.say("the login was renewed %d times", a1.generation-before)
+	}},
+	{"no-login-is-left", both, func(s *Stage) {
+		d := s.daemon("mac")
+		d.hold(&Account{Name: "a1", Week: 50, WeekRolls: hours(10)}, &Account{Name: "a2", Week: 50, WeekRolls: hours(90)})
+		c := d.chat("s1", opus)
+		c.turn()
+		s.set("a1", func(a *Account) { a.Dead = true })
+		c.turn()
+		c.turn()
+		s.set("a2", func(a *Account) { a.Dead = true })
+		c.turn()
+		c.turn()
+	}},
+	{"fable-is-opus-only-at-the-end", both, func(s *Stage) {
+		d := s.daemon("mac")
+		d.hold(&Account{Name: "a1", Week: 30, Fable: 100}, &Account{Name: "a2", Week: 30, Fable: 40, WeekRolls: hours(60)})
+		c := d.chat("s1", fable)
+		c.turn()
+		s.set("a2", func(a *Account) { a.Fable = 100 })
+		c.turn()
+		c.turn()
+		d.chat("s2", opus).turn()
+		s.set("a1", func(a *Account) { a.Fable = 0 })
+		d.settle()
+		d.chat("s3", fable).turn()
+	}},
+	{"codex-over-http", both, func(s *Stage) {
+		d := s.daemon("mac")
+		d.hold(&Account{Name: "c1", Codex: true, Week: 40, WeekRolls: hours(30)}, &Account{Name: "c2", Codex: true, Week: 40, WeekRolls: hours(120)})
+		c := d.chat("x1", gpt)
+		c.turn()
+		c.turn()
+		s.set("c1", func(a *Account) { a.Next = []Answer{{Status: 500}} })
+		c.turn()
+		s.set("c1", func(a *Account) { a.Week = 100 })
+		c.turn()
+		c.turn()
+		s.set("c2", func(a *Account) { a.Week = 100 })
+		c.turn()
+	}},
+	{"equal-accounts", both, func(s *Stage) {
+		for _, used := range []float64{30, 50, 70} {
+			d := s.daemon(fmt.Sprintf("mac%v", used))
+			d.hold(&Account{Name: fmt.Sprintf("a%v", used), Week: used}, &Account{Name: fmt.Sprintf("b%v", used), Week: used})
+			c := d.chat(fmt.Sprintf("s%v", used), opus)
+			moves, last := 0, ""
+			s.quietly(func() {
+				for range 10 {
+					a := c.turn()
+					if last != "" && a.By != last {
+						moves++
+					}
+					last = a.By
+				}
+			})
+			s.say("two equal accounts %v%% used: %d moves in 10 turns of one chat", used, moves)
+		}
+	}},
+	{"equal-accounts-and-nothing-set", both, func(s *Stage) {
+		d := s.daemon("mac", "SUBROUTER_BUDGET_ROUTING=")
+		d.hold(&Account{Name: "a1", Week: 50}, &Account{Name: "a2", Week: 50})
+		c := d.chat("s1", opus)
+		for range 4 {
+			c.turn()
+		}
+	}},
+	{"a-pin", both, func(s *Stage) {
+		d := s.daemon("mac")
+		d.hold(&Account{Name: "a1", Week: 50}, &Account{Name: "a2", Week: 50})
+		for _, name := range []string{"a1", "a2"} {
+			c := d.chat("p-"+name, opus)
+			c.pin = name
+			c.turn()
+		}
+		s.set("a2", func(a *Account) { a.Week = 100 })
+		c := d.chat("p-a2", opus)
+		c.pin = "a2"
+		c.turn()
+		c = d.chat("p-none", opus)
+		c.pin = "nobody"
+		c.turn()
+	}},
+	{"a-restart-keeps-the-chats", both, func(s *Stage) {
+		d := s.daemon("mac")
+		d.hold(&Account{Name: "a1", Week: 50}, &Account{Name: "a2", Week: 50}, &Account{Name: "a3", Week: 50})
+		var chats []*Chat
+		for i := range 5 {
+			c := d.chat(fmt.Sprintf("s%d", i), opus)
+			c.turn()
+			chats = append(chats, c)
+		}
+		// One turn is in flight when the daemon is told to leave.
+		release := make(chan struct{})
+		s.set(chats[0].was, func(a *Account) { a.Next = []Answer{{Hold: release}} })
+		done := make(chan bool)
+		go func() { chats[0].turn(); close(done) }()
+		time.Sleep(300 * time.Millisecond)
+		time.AfterFunc(time.Second, func() { close(release) })
+		d.restart()
+		<-done
+		for _, c := range chats {
+			c.turn()
+		}
+	}},
+	{"a-subagent-is-placed-by-itself", both, func(s *Stage) {
+		d := s.daemon("mac")
+		d.hold(&Account{Name: "a1", Week: 50, WeekRolls: hours(40)}, &Account{Name: "a2", Week: 50, WeekRolls: hours(41)})
+		c := d.chat("s1", opus)
+		c.turn()
+		for i := range 3 {
+			sub := d.chat("s1", opus, "X-Claude-Code-Agent-Id", fmt.Sprintf("agent-%d", i))
+			sub.turn()
+		}
+		c.turn()
+	}},
+	{"forty-chats-at-once", both, func(s *Stage) {
+		d := s.daemon("mac")
+		d.hold(&Account{Name: "a1", Week: 50, WeekRolls: hours(40)}, &Account{Name: "a2", Week: 50, WeekRolls: hours(41)})
+		answered := make([]Answered, 40)
+		s.quietly(func() {
+			var all sync.WaitGroup
+			for i := range answered {
+				c := d.chat(fmt.Sprintf("s%d", i), opus)
+				all.Go(func() { answered[i] = c.turn() })
+			}
+			all.Wait()
+		})
+		by := map[string]int{}
+		for _, a := range answered {
+			by[a.By]++
+		}
+		s.say("forty chats at once: %d answered, on %d accounts", 40-by[""], len(by))
+	}},
+	{"a-window-that-rolled", virtual, func(s *Stage) {
+		d := s.daemon("mac")
+		rolls := time.Now().Add(25 * time.Minute)
+		d.hold(&Account{Name: "a1", Week: 40, Five: 100, FiveRolls: rolls}, &Account{Name: "a2", Week: 40, Five: 100, FiveRolls: rolls})
+		c := d.chat("s1", opus)
+		c.turn()
+		time.Sleep(time.Until(rolls.Add(2 * time.Second)))
+		s.say("both five-hour windows rolled two seconds ago")
+		for range 3 {
+			d.chat("s2", opus).turn()
+			time.Sleep(time.Second)
+		}
+	}},
+	{"an-outage-of-five-minutes", virtual, func(s *Stage) {
+		d := s.daemon("mac")
+		d.hold(&Account{Name: "a1", Week: 50}, &Account{Name: "a2", Week: 50})
+		c := d.chat("s1", opus)
+		c.turn()
+		s.outage(5 * time.Minute)
+		a := c.turn()
+		s.say("answered within half a minute of its end: %v", a.Took > 5*time.Minute && a.Took < 5*time.Minute+31*time.Second)
+		c.turn()
+	}},
+	{"an-outage-of-an-hour", virtual, func(s *Stage) {
+		d := s.daemon("mac")
+		d.hold(&Account{Name: "a1", Week: 50}, &Account{Name: "a2", Week: 50})
+		c := d.chat("s1", opus)
+		c.turn()
+		s.outage(time.Hour)
+		a := c.turn()
+		s.say("given up after eight minutes: %v", a.Took > 7*time.Minute && a.Took <= 8*time.Minute+time.Second)
+		time.Sleep(53 * time.Minute)
+		c.turn()
+	}},
+	{"a-closed-lid", virtual, func(s *Stage) {
+		d := s.daemon("mac")
+		d.hold(&Account{Name: "a1", Week: 50}, &Account{Name: "a2", Week: 50})
+		c := d.chat("s1", opus)
+		c.turn()
+		d.(*Machine).lid(40 * time.Minute)
+		s.say("the lid was closed for 40 minutes, and the network comes back 5 seconds after it opened")
+		c.turn()
+	}},
+	{"a-deploy-under-a-turn", virtual, func(s *Stage) {
+		d := s.daemon("mac").(*Machine)
+		d.hold(&Account{Name: "a1", Week: 50}, &Account{Name: "a2", Week: 50})
+		c, other := d.chat("s1", opus), d.chat("s2", opus)
+		c.turn()
+		other.turn()
+		s.set(c.was, func(a *Account) { a.Next = []Answer{{Slow: 15 * time.Second}} })
+		done := make(chan bool)
+		go func() { c.turn(); close(done) }()
+		time.Sleep(time.Second)
+		d.deploy()
+		other.turn()
+		<-done
+		c.turn()
+	}},
+	{"the-small-requests", both, func(s *Stage) {
+		d := s.daemon("mac")
+		d.hold(&Account{Name: "a1", Week: 50}, &Account{Name: "c1", Codex: true, Week: 40})
+		c := d.chat("s1", opus)
+		for _, r := range [][]string{{"GET", "/v1/models", "claude"}, {"GET", "/v1/models?client_version=0.99.0", "codex"}, {"GET", "/api/oauth/profile", "claude"}, {"GET", "/api/claude_code/policy_limits", "claude"},
+			{"HEAD", "/api/hello", "claude"}, {"POST", "/v1/messages/count_tokens", "claude"}, {"GET", "/v1/nothing", ""}} {
+			c.ask(r[0], r[1], "X-Subrouter-Agent", r[2], "Anthropic-Version", "2023-06-01")
+		}
+	}},
+	{"who-may-call", both, func(s *Stage) {
+		d := s.daemon("mac", "SUBROUTER_PROXY_TOKEN=a-proxy-token-of-some-length")
+		d.hold(&Account{Name: "a1", Week: 50})
+		for _, token := range []string{"", "Bearer wrong", "Bearer a-proxy-token-of-some-length"} {
+			c := d.chat("s1", opus)
+			c.pin = "a1" // what a stranger gets is no promise to a chat
+			if token != "" {
+				c.headers = []string{"Authorization", token}
+			}
+			c.turn()
+			for _, path := range []string{"/_subrouter/health", "/_subrouter/accounts", "/_subrouter/usage-status", "/_subrouter/sessions"} {
+				c.ask("GET", path, c.headers...)
+			}
+		}
+		for _, path := range []string{"/_subrouter/ready", "/_subrouter/accounts", "/_subrouter/usage-status", "/_subrouter/sessions", "/_subrouter/pool", "/_subrouter/nothing"} {
+			code, _ := d.call("GET", path, nil)
+			s.say("its owner asks GET %s -> %d", path, code)
+		}
+	}},
+	{"what-sr-prints", real, func(s *Stage) {
+		d := s.daemon("mac")
+		d.hold(&Account{Name: "a1", Week: 20, WeekRolls: hours(100)}, &Account{Name: "a2", Week: 60, Fable: 80, WeekRolls: hours(20), Resets: []*Reset{{ID: "week_reset_0", Ends: hours(400)}}}, &Account{Name: "c1", Codex: true, Week: 40, WeekRolls: hours(30)})
+		d.chat("s1", opus).turn()
+		for _, args := range [][]string{{"status"}, {"list"}, {"claude", "list"}, {"codex", "list"}, {"claude", "env", "a1"}, {"nonsense"}, {"claude", "rename", "a1", "work"}, {"claude", "list"}, {"claude", "remove", "a2"}, {"claude", "list"}, {"token", "mint", "laptop", "--role", "membership"}, {"token", "list"}} {
+			d.sr(args...)
+		}
+		d.chat("s1", opus).turn()
+	}},
+}

@@ -1,0 +1,156 @@
+//go:build edge
+
+package edge
+
+import (
+	"bufio"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"syscall"
+	"time"
+)
+
+// Proc is a machine that runs the program as people do: the built binary, in a home of its own, in real time.
+type Proc struct {
+	w        *World
+	name     string
+	home     string
+	port     int
+	env      []string
+	args     []string
+	cmd      *exec.Cmd
+	log      *os.File
+	doorURL  string
+	security string
+}
+
+var portsTaken atomic.Int32
+
+// freePort is one of the ports that the fence lets this run use.
+func freePort() int {
+	first := must1(strconv.Atoi(os.Getenv("EDGE_PORTS")))
+	n := int(portsTaken.Add(1)) - 1
+	if n >= 60 {
+		panic("more daemons than the fence has ports for")
+	}
+	return first + n
+}
+
+// serveAsProxy puts the providers behind an HTTPS proxy, which the program is told of by its settings. It opens a tunnel
+// for the name that the program asks for, and the fake is at the end of each.
+func (w *World) serveAsProxy(ca authority) (address string, stop func()) {
+	l := must1(net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", freePort())))
+	tunnels := &memListener{n: newMemNet(), conns: make(chan net.Conn), done: make(chan struct{})}
+	s := &http.Server{Handler: w, TLSConfig: &tls.Config{Certificates: []tls.Certificate{ca.cert}}, ErrorLog: slog.NewLogLogger(slog.DiscardHandler, 0)}
+	go s.ServeTLS(tunnels, "", "")
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				r, err := http.ReadRequest(bufio.NewReader(c))
+				w.mu.Lock()
+				down := w.down
+				w.mu.Unlock()
+				if err != nil || r.Method != "CONNECT" || down {
+					c.Close()
+					return
+				}
+				fmt.Fprint(c, "HTTP/1.1 200 OK\r\n\r\n")
+				select {
+				case tunnels.conns <- c:
+				case <-tunnels.done:
+					c.Close()
+				}
+			}()
+		}
+	}()
+	return "http://" + l.Addr().String(), func() { l.Close(); s.Close() }
+}
+
+func (p *Proc) call(method, path string, body any) (int, []byte) {
+	return ask(&http.Client{Transport: &http.Transport{}}, method, p.doorURL+path, body)
+}
+
+func (p *Proc) up() {
+	p.cmd = exec.Command(filepath.Join(os.Getenv("EDGE_WORK"), "subrouter"), p.args...)
+	p.cmd.Env, p.cmd.Stdout, p.cmd.Stderr = p.env, p.log, p.log
+	must(p.cmd.Start())
+	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if code, _ := p.call("GET", "/_subrouter/health", nil); code == 200 {
+			return
+		}
+	}
+	log, _ := os.ReadFile(p.log.Name())
+	panic(fmt.Sprintf("%s: the program did not answer its health route within 30 seconds\n%s", p.name, log[max(0, len(log)-4000):]))
+}
+
+func (p *Proc) down() error {
+	must(p.cmd.Process.Signal(syscall.SIGTERM))
+	left := make(chan error, 1)
+	go func() { left <- p.cmd.Wait() }()
+	select {
+	case err := <-left:
+		return err
+	case <-time.After(40 * time.Second):
+		_ = p.cmd.Process.Kill()
+		return errors.New("it did not leave within 40 seconds")
+	}
+}
+
+func (p *Proc) restart() {
+	if err := p.down(); err != nil {
+		p.w.tape.line("%s left: %v", p.name, err)
+	}
+	p.up()
+}
+
+func (p *Proc) hold(accounts ...*Account) {
+	p.w.mu.Lock()
+	p.w.add(accounts...)
+	p.w.mu.Unlock()
+	for _, a := range accounts {
+		if code, out := p.call("POST", "/_subrouter/account-import", a.imported()); code >= 300 {
+			log, _ := os.ReadFile(p.log.Name())
+			panic(fmt.Sprintf("%s does not take %s: %d %s\n%s", p.name, a.Name, code, out, log[max(0, len(log)-4000):]))
+		}
+	}
+	p.settle()
+}
+
+func (p *Proc) settle() {
+	p.call("GET", "/_subrouter/usage-status?refresh=1", nil)
+	time.Sleep(150 * time.Millisecond)
+}
+
+func (p *Proc) chat(name, model string, headers ...string) *Chat {
+	return &Chat{w: p.w, client: &http.Client{Transport: &http.Transport{}, Timeout: 90 * time.Second}, url: p.doorURL, name: name, model: model, headers: headers}
+}
+
+// sr runs a command as a person does and writes what it printed on the tape.
+func (p *Proc) sr(args ...string) {
+	c := exec.Command(filepath.Join(os.Getenv("EDGE_WORK"), "subrouter"), args...)
+	c.Env, c.Dir = p.env, p.home
+	out, err := c.CombinedOutput()
+	code := 0
+	if err != nil {
+		code = c.ProcessState.ExitCode()
+	}
+	lines := strings.Split(strings.TrimRight(string(out), "\n"), "\n")
+	for i := range lines {
+		lines[i] = strings.TrimRight("    "+lines[i], " ")
+	}
+	p.w.tape.line("$ sr %s   [exit %d]\n%s", strings.Join(args, " "), code, strings.Join(lines, "\n"))
+}
