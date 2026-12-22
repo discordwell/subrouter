@@ -123,12 +123,12 @@ var kinds = []Kind{
 			case 2:
 				command = "claude move " + a.Name + " --cancel"
 			}
+			old := strings.HasPrefix(command, "claude move") && by.goesBy(a) == "the older"
 			l.disturb(draw, mac, boxes, a)
-			var ran []string
-			ran = by.runs(command, draw.IntN(2) == 0)
+			ran := by.runs(command, draw.IntN(2) == 0)
 			l.disturb(nil, mac, boxes, a)
 			time.Sleep(time.Duration(2+draw.IntN(30)) * time.Minute)
-			l.survived(at, a, strings.Join(ran, "; then "))
+			l.survived(at, a, old, strings.Join(ran, "; then "))
 			for _, m := range at {
 				m.goesBy(all[draw.IntN(len(all))])
 			}

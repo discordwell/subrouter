@@ -207,7 +207,7 @@ func (l *Lab) disturb(draw *rand.Rand, mac *Machine, boxes []*Machine, a *Accoun
 		}
 		return
 	}
-	crossed, asked := 0, 0
+	crossed, asked, replaced := 0, 0, false
 	happens, answers := map[int]int{}, map[int]string{}
 	for range draw.IntN(4) {
 		happens[1+draw.IntN(70)] = draw.IntN(7)
@@ -230,10 +230,11 @@ func (l *Lab) disturb(draw *rand.Rand, mac *Machine, boxes []*Machine, a *Accoun
 		case 1:
 			l.closed(Trouble{From: mac.id, Err: errSilent}, long)
 			return false
-		case 2:
-			time.AfterFunc(0, box.deploy)
-		case 3:
-			time.AfterFunc(0, box.restart)
+		case 2, 3: // once in a command: a machine cannot be replaced while it is being replaced
+			if !replaced {
+				replaced = true
+				time.AfterFunc(0, map[int]func(){2: box.deploy, 3: box.restart}[what])
+			}
 		case 4:
 			time.AfterFunc(0, mac.deploy)
 		case 5, 6: // Claude Code runs on the login that is being moved: it renews it, or somebody signs in with it
@@ -282,12 +283,13 @@ func (m *Machine) claudeCodeWrites(a *Account, dir string, anew bool) {
 	_ = os.WriteFile(file, a.file("max"), 0o600)
 }
 
-// survived holds a command to its promise: the newest login of the account serves on one machine at least.
-func (l *Lab) survived(at []*Machine, a *Account, ran string) {
+// survived holds a command to its promise: the newest login of the account serves on one machine at least. An older one
+// will do when somebody moved that by hand to a box with a newer one.
+func (l *Lab) survived(at []*Machine, a *Account, old bool, ran string) {
 	var by []string
 	for _, m := range at {
 		how := m.goesBy(a)
-		if by = append(by, m.name+" by "+how); how == "the new" {
+		if by = append(by, m.name+" by "+how); how == "the new" || old && how != "no" {
 			return
 		}
 	}
