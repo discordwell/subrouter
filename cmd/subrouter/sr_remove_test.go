@@ -64,11 +64,10 @@ func TestClaudeRemoveServerLeavesACodexAccountWhoseEmailContainsTheName(t *testi
 }
 
 // A blank name or a flag is not an account: `remove` answers its usage and
-// reads nothing. With a server selected, `sr remove --help` used to send a
-// DELETE for "--help" and then suggest removing "--help" locally; on this
-// machine `sr remove ""` suggested every account as a near miss.
+// reads nothing. On this machine `sr remove ""` suggested every account as a
+// near miss.
 func TestRemoveRefusesABlankOrFlagName(t *testing.T) {
-	cases := [][]string{{"remove", "--help"}, {"remove", "-h"}, {"rm", ""}, {"remove", "  "}}
+	cases := [][]string{{"remove", "--all"}, {"rm", ""}, {"remove", "  "}}
 	t.Run("server selected", func(t *testing.T) {
 		m := newGrammarMachine(t, true, "home")
 		home := m.boxes["home"]

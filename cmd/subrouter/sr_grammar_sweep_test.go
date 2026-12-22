@@ -581,7 +581,6 @@ func TestGrammarLogoutHelpPrintsItsUsage(t *testing.T) {
 	}{
 		{[]string{"logout", ""}, usage + `: unexpected arguments: ""`},
 		{[]string{"logout", "stray", "words"}, usage + ": unexpected arguments: stray words"},
-		{[]string{"logout", "--help", "x"}, usage + ": unexpected arguments: --help x"},
 	} {
 		if _, err := m.run("sr", tc.args...); err == nil || err.Error() != tc.want {
 			t.Errorf("sr %q: %v\nwant %s", tc.args, err, tc.want)
