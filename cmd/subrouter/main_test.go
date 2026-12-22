@@ -526,6 +526,7 @@ func TestDirectSRCommandNames(t *testing.T) {
 		"add-api-key",
 		"add-key",
 		"admin-keys",
+		"agent",
 		"attach-project",
 		"az",
 		"azure",

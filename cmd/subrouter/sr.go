@@ -95,6 +95,12 @@ Usage:
   sr status [--json]    Show usage across all configured providers (non-interactive)
   sr plot               Chart 7-day burn pace per provider, with its ceiling
                         and the unspent accounts expiring soonest
+  sr agent claude|codex -m MODEL -e EFFORT -f BRIEF.md
+                        Start another agent through the pool and print its answer
+                        as JSON. sr agent help has the options
+  sr agent resume|wait|stop <ID>
+                        Go on with an agent, wait for it, or stop it
+  sr agent list         List the last 20
   sr recover list [--json] [--query TEXT] [--limit N]
                         Find interrupted local Claude sessions and task artifacts
   sr recover show --session ID [--json]
@@ -765,6 +771,8 @@ func (r srRunner) run(ctx context.Context, args []string) error {
 		return r.upstreamErrors(ctx, args[1:])
 	case "plot":
 		return r.plot(ctx, args[1:])
+	case "agent":
+		return r.agent(args[1:])
 	case "oai", "openai":
 		return r.openai(ctx, args[1:])
 	case "az", "azure":
@@ -832,6 +840,9 @@ func shouldRouteSRCommand(command string) bool {
 	// the bug fixed above -- `sr status` never even reached r.status. plot
 	// draws the same pool, and runRemoteAccountCommand has no arm for it.
 	case "status", "plot":
+		return false
+	// agent runs agents on this machine.
+	case "agent":
 		return false
 	default:
 		return true

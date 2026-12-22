@@ -834,6 +834,7 @@ var directSRCommands = map[string]struct{}{
 	"add-key":          {},
 	"admin-keys":       {},
 	"account":          {},
+	"agent":            {},
 	"accounts":         {},
 	"attach-project":   {},
 	"breadcrumbs":      {},
@@ -3144,6 +3145,12 @@ Usage:
   %[1]s status [--json]    Show usage across all configured providers (non-interactive)
   %[1]s plot               Chart 7-day burn pace per provider, with its ceiling
                            and the unspent accounts expiring soonest
+  %[1]s agent claude|codex -m MODEL -e EFFORT -f BRIEF.md
+                           Start another agent through the pool and print its answer
+                           as JSON. %[1]s agent help has the options
+  %[1]s agent resume|wait|stop <ID>
+                           Go on with an agent, wait for it, or stop it
+  %[1]s agent list         List the last 20
   %[1]s qwen login [--console-account <email-or-label>] <account>
                            Authorize live Qwen Token Plan quota status
   %[1]s qwen [args]        Launch Qwen Code through the selected Token Plan pool

@@ -200,6 +200,7 @@ func TestCompleteOffersWhatEachPositionTakes(t *testing.T) {
 		{[]string{"codex", "isolation"}, []string{"isolation-check"}},
 		{[]string{"add", ""}, []string{"claude", "codex", "grok"}},
 		{[]string{"addr", ""}, []string{"claude"}},
+		{[]string{"agent", ""}, []string{"claude", "codex", "list", "resume", "stop", "wait"}},
 		// Claude profiles, this machine's and its daemon's.
 		{[]string{"claude", "remove", ""}, claudeNamesHere},
 		{[]string{"claude", "rm", "w"}, []string{"work"}},

@@ -262,15 +262,18 @@ func commandExit(w io.Writer, prefix string, err error) int {
 	}
 	var quiet quietFailure
 	if errors.As(err, &quiet) {
-		return 1
+		return max(1, quiet.code)
 	}
 	fmt.Fprintln(w, prefix+":", err)
 	return 1
 }
 
-// quietFailure is exit 1 for a command whose own output has already said why
-// it failed, so a "subrouter: ..." line would say it twice. what is never
-// printed by commandExit.
-type quietFailure struct{ what string }
+// quietFailure is exit 1, or code, for a command whose own output has already
+// said why it failed, so a "subrouter: ..." line would say it twice. what is
+// never printed by commandExit.
+type quietFailure struct {
+	what string
+	code int
+}
 
 func (e quietFailure) Error() string { return e.what }
