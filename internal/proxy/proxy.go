@@ -9544,10 +9544,18 @@ func (s Server) proxyHandler() http.Handler {
 					response.Header,
 				)
 			}
-			// A targeted turn's refusal is another daemon's to read, and stamped.
+			// What failover could not get past goes to the client in words that
+			// it can use. A targeted turn's refusal is another daemon's to read,
+			// and stamped.
 			if (requestProvider == accounts.ProviderClaude || requestProvider == accounts.ProviderCodex) &&
-				targetAccountID == "" && credentialLease == nil && loginRefused(response) {
-				answerLoginRefused(r, response, requestProvider, responseAccount.ID)
+				targetAccountID == "" && credentialLease == nil {
+				if loginRefused(response) {
+					answerLoginRefused(r, response, requestProvider, responseAccount.ID)
+				}
+				if !forcedAccountSelection {
+					// Another account may serve in a minute, but never a pin's.
+					s.capProviderWait(r, response)
+				}
 			}
 			return nil
 		}
