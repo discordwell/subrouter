@@ -404,21 +404,23 @@ func (s *paceSeries) span() (used, hours, liveHours float64, ok bool) {
 	return last.used - first.used, elapsed.Hours(), last.liveHours - first.liveHours, true
 }
 
-// burned is what the account's sessions spent from one rise of its meter to the
-// latest. The meter gives whole percents, so only at a rise is what was spent
-// known, and what lies before the first and after the latest is left out. A
-// rise since a reading from before the sessions were counted is none: the first
+// burned is what the account's sessions spent from the second rise of its meter
+// to the latest. The meter gives whole percents, so only at a rise is what was
+// spent known, and what lies before and after is left out. The first rise may be
+// none: the usage endpoint reads up to a percent more than a reply's headers. Nor
+// is one since a reading from before the sessions were counted: the first
 // reading after a start was saved before it.
 func (s *paceSeries) burned() budget.Burned {
-	var first, last pacePoint
+	var rises []pacePoint
 	for i := 1; i < len(s.points); i++ {
 		if was, is := s.points[i-1], s.points[i]; is.used > was.used && !was.at.Before(s.began) {
-			if first.at.IsZero() {
-				first = is
-			}
-			last = is
+			rises = append(rises, is)
 		}
 	}
+	if len(rises) < 3 {
+		return budget.Burned{}
+	}
+	first, last := rises[1], rises[len(rises)-1]
 	return budget.Burned{Spent: last.used - first.used, Hours: last.liveHours - first.liveHours}
 }
 
