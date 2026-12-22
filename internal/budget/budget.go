@@ -63,9 +63,11 @@ const (
 	// router has let one session onto a draining account for each 6.25% of its
 	// week since §10.
 	sessionUse = 0.0625
-	// mostSessions is how many sessions a standard account takes (the owner,
-	// 2026-11-20: the ceiling "should be 20", "to start").
-	mostSessions = 20
+	// mostSessions is how many sessions a standard account takes, whatever its
+	// budget. This is the one place to change it. The owner, 2026-12-21: "I
+	// think let's just go all the way to 60 and then if it breaks that's fine",
+	// and "We'll probably bump it up further".
+	mostSessions = 60
 	// nearlySpent is the share under which a meter counts as spent. A claim at
 	// the limit needs it (the owner, 2026-11-23).
 	nearlySpent = 0.01
