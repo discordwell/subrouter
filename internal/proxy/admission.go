@@ -823,7 +823,7 @@ func (a *admissionControl) paused(key admissionKey, now time.Time) bool {
 
 // observe reads the answer to the leased attempt. A throttle of a request that
 // names no session is about that request and not the account: in the 60 hours to
-// 2026-12-22T05:33Z all 220 were such, each refused by every account it tried
+// 2026-12-22T05:33Z every one logged was such, refused by every account it tried
 // while those accounts served hundreds of others (PATCHES §156.1).
 func (l *admissionLease) observe(status int, header http.Header, now time.Time) {
 	if l.key.provider == accounts.ProviderClaude && session.Unnamed(l.who.session) && !claudeResponseRejectedForPool(header, l.key.model) {
