@@ -2148,6 +2148,10 @@ type AccountUsageStatus struct {
 	// counts by it how many sessions the account can pay for, and by
 	// budget.DefaultBurn where it is absent.
 	SessionBurn float64 `json:"session_burn,omitempty"`
+	// SessionCap is the most sessions this daemon found the provider to serve on
+	// its own account (PATCHES §156.1), which a peer holds to as well. Absent
+	// when it was refused none lately.
+	SessionCap int `json:"session_cap,omitempty"`
 	// Tokenomics is what this daemon's own account spent by token kind over
 	// 24 hours and 7 days, at API list prices, beside its meters' rise
 	// (PATCHES §119). Outside normalized, like burn. Absent with the token
@@ -2335,7 +2339,7 @@ func (s Server) withNormalizedUsage(statuses []AccountUsageStatus) []AccountUsag
 	scheduler := s.scheduler()
 	selfStarts := s.AccountRef.sharedSelfStarts()
 	now := time.Now()
-	out := s.withSessionBurn(statuses)
+	out := s.withSessionFigures(statuses)
 	for i := range out {
 		// LookupScore, not ScoreFor: the latter substitutes a fully-healthy
 		// default for an unknown account, which as published output would
@@ -13930,7 +13934,7 @@ func sideChannelRequest(provider accounts.Provider, agentType, sessionID string,
 	if provider != accounts.ProviderCodex && provider != accounts.ProviderClaude {
 		return false
 	}
-	if r == nil || sessionID == "" || strings.HasPrefix(sessionID, "fallback:") {
+	if r == nil || sessionID == "" || session.Unnamed(sessionID) {
 		return false
 	}
 	if strings.HasPrefix(r.URL.Path, "/backend-api/files") {

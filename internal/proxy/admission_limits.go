@@ -12,6 +12,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/discordwell/subrouter/internal/budget"
 )
 
 // admissionLimits sizes the admission gate. One value is swapped whole under
@@ -53,7 +55,7 @@ func defaultAdmissionLimits() admissionLimits {
 		Queue:       defaultAdmissionQueue,
 		SpillQueue:  defaultAdmissionSpillQueue,
 		ClosedQueue: defaultAdmissionQueue / 4,
-		Tune:        admissionTune{On: true, Min: 4, Max: 24},
+		Tune:        admissionTune{On: true, Min: 4, Max: budget.MostSessions},
 	}
 }
 

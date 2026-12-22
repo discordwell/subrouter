@@ -162,11 +162,13 @@ func TestEveryGateHoldsAgainstTheAccountThatLosesFirst(t *testing.T) {
 		{"its owner's reserve", VerdictHoldout, func(s *Score) { s.WeeklyRemaining = 0.05 }, func(s Scheduler) Scheduler { return s.WithReserves(map[string]float64{first: 0.05}) }},
 		{"a closed queue", VerdictQueueClosed, nil, func(s Scheduler) Scheduler { return s.WithClosedAccounts(map[string]bool{first: true}) }},
 		{"pin-only", VerdictPinOnly, nil, func(s Scheduler) Scheduler { return s.WithPinOnlyAccounts(map[string]bool{"first": true}) }},
-		{"four sessions after a burst 429", VerdictAtCap, nil, func(s Scheduler) Scheduler {
-			return s.withPaces(map[string]Pace{first: {Backpressure: now.Add(-14 * time.Minute)}}).WithLiveSessionCounts(map[string]int{first: 4})
+		{"as many sessions as the provider serves", VerdictAtCap, nil, func(s Scheduler) Scheduler {
+			capped := holds(0.6, 100)
+			capped.Cap = 9
+			return s.WithBudgets(map[string]*budget.Account{first: capped, other: holds(0.6, 150)}).WithLiveSessionCounts(map[string]int{first: 9})
 		}},
-		{"four sessions a quarter of an hour later", VerdictEligible, nil, func(s Scheduler) Scheduler {
-			return s.withPaces(map[string]Pace{first: {Backpressure: now.Add(-16 * time.Minute)}}).WithLiveSessionCounts(map[string]int{first: 4})
+		{"a minute after a burst 429, with more than four sessions", VerdictEligible, nil, func(s Scheduler) Scheduler {
+			return s.withPaces(map[string]Pace{first: {Backpressure: now.Add(-time.Minute)}}).WithLiveSessionCounts(map[string]int{first: 9})
 		}},
 	} {
 		score := func(id string) Score {

@@ -36,6 +36,9 @@ type Account struct {
 	// Burn is what a running session spends on it an hour (Burned.PerSession),
 	// zero when nobody has measured any.
 	Burn float64
+	// Cap is the most sessions the provider was found to serve on it, zero when
+	// it has refused none lately.
+	Cap int
 }
 
 // Meter is one limit. Budgets are in weeks of the provider's standard account.
@@ -73,11 +76,11 @@ const (
 	// those running at any moment on 2026-12-22, 82% ended within it.
 	sessionHours = 2
 	// A standard account takes usualSessions however far off its deadline is,
-	// and up to mostSessions as it burns down. Both go by plan size, and this is
+	// and up to MostSessions as it burns down. Both go by plan size, and this is
 	// the one place to change them. The owner, 2026-12-21: "How about instead of 4 it could be 10
 	// or 16 and then let's just do 16 and 64 because why not?"
 	usualSessions = 16
-	mostSessions  = 64
+	MostSessions  = 64
 	// nearlySpent is the share under which a meter counts as spent. A claim at
 	// the limit needs it (the owner, 2026-11-23).
 	nearlySpent = 0.01
@@ -136,7 +139,8 @@ func (a *Account) Room(model string) float64 {
 //
 // An account burns down when the usual number would not finish it in time, and
 // when that many would finish it before most of them end. In every state each
-// meter has to last its sessions to their end, or to its refill.
+// meter has to last its sessions to their end, or to its refill, and the
+// provider has to serve them.
 func (a *Account) Most(model string, now time.Time) int {
 	if a.Room(model) == 0 {
 		return 0
@@ -148,12 +152,15 @@ func (a *Account) Most(model string, now time.Time) int {
 	}
 	most := usualSessions * w.Size
 	if target > most || left < most*a.burn()*sessionHours {
-		most = min(max(target, 1), mostSessions*w.Size)
+		most = min(max(target, 1), MostSessions*w.Size)
 	}
 	for _, m := range a.Meters {
 		if use := a.use(m, now); m.counts(model) && use > 0 {
 			most = min(most, m.Left/use)
 		}
+	}
+	if a.Cap > 0 {
+		most = min(most, float64(a.Cap))
 	}
 	return int(math.Ceil(most))
 }
