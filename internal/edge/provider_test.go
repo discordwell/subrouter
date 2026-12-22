@@ -68,8 +68,11 @@ type Account struct {
 	revoked              map[string]bool // access tokens that the provider ended early
 	expires              time.Time
 	generation           int
-	told                 bool      // somebody was told that its login ended
-	rolled               time.Time // when a limit that it was at rolled
+	issued               *int       // logins and renewals of all its logins together: no two tokens are alike
+	ends                 time.Time  // when its login ends, however often it is renewed: Claude Code writes that down
+	older                []*Account // the logins that it had before each new sign-in, which go on working
+	told                 bool       // somebody was told that its login ended
+	rolled               time.Time  // when a limit that it was at rolled
 	reads                []time.Time
 }
 
@@ -163,10 +166,14 @@ func (w *World) set(name string, change func(*Account)) {
 }
 
 func (a *Account) issue(now time.Time) {
+	if a.issued == nil {
+		a.issued = new(int)
+	}
 	a.generation++
-	a.refresh = fmt.Sprintf("refresh-%s-%d", a.Name, a.generation)
+	*a.issued++
+	a.refresh = fmt.Sprintf("refresh-%s-%d", a.Name, *a.issued)
 	a.expires = now.Add(8 * time.Hour)
-	a.access = fmt.Sprintf("tok-%s-%d", a.Name, a.generation)
+	a.access = fmt.Sprintf("tok-%s-%d", a.Name, *a.issued)
 	if a.Codex {
 		a.expires = now.Add(48 * time.Hour)
 	}
@@ -176,6 +183,15 @@ func (a *Account) issue(now time.Time) {
 	if a.Codex {
 		a.access = a.jwt(now)
 	}
+}
+
+// signIn is a new login in the browser. The one from before goes on by itself.
+func (a *Account) signIn(now time.Time) {
+	before := *a
+	before.older, before.Name = nil, a.Name+", its older login"
+	a.older, a.Dead, a.told, a.spent = append(a.older, &before), false, false, map[string]bool{}
+	a.ends = now.Add(4 * week)
+	a.issue(now)
 }
 
 // revoke ends the access token, and the provider still renews it.
@@ -236,6 +252,11 @@ func (w *World) who(r *http.Request) *Account {
 	for _, a := range w.accounts {
 		if a.access == token || a.revoked[token] {
 			return a
+		}
+		for _, before := range a.older {
+			if before.access == token {
+				return before
+			}
 		}
 	}
 	return nil
@@ -387,7 +408,11 @@ func drop(rw http.ResponseWriter) {
 }
 
 func (w *World) token(path string, body []byte, now time.Time) (int, any) {
+	all := slices.Clone(w.accounts)
 	for _, a := range w.accounts {
+		all = append(all, a.older...)
+	}
+	for _, a := range all {
 		if strings.Contains(string(body), a.refresh) && !regexp.MustCompile(regexp.QuoteMeta(a.refresh)+`[0-9]`).Match(body) {
 			if a.OnHold {
 				a.told = true

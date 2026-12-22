@@ -31,7 +31,12 @@ type memNet struct {
 	away func(from int32, name string) error
 	// lag is how long a thin line takes for a kilobyte.
 	lag func(from int32, name string) time.Duration
+	// passes is asked about each packet between two machines, and one that it does not let through breaks its connection.
+	passes func(from int32, name string) bool
 }
+
+// private is how an address begins in the network that Tailscale makes between somebody's machines.
+const private = "100.64.0."
 
 // errSilent is a way on which every packet is lost: nothing fails, and nothing answers.
 var errSilent = fmt.Errorf("silent")
@@ -47,7 +52,7 @@ func (n *memNet) address(machine int32) string {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	for ip, m := range n.owner {
-		if m == machine {
+		if m == machine && !strings.HasPrefix(ip, private) {
 			return ip
 		}
 	}
@@ -429,6 +434,10 @@ func (c *memConn) Read(b []byte) (int, error) {
 }
 
 func (c *memConn) Write(b []byte) (int, error) {
+	if c.n.passes != nil && !c.within && !c.n.passes(c.from, c.to) {
+		c.r.lose(false)
+		c.w.lose(false)
+	}
 	n, err := c.w.write(b)
 	if err != nil {
 		err = &net.OpError{Op: "write", Net: "tcp", Source: c.local, Addr: c.remote, Err: err}
