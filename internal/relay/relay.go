@@ -14,41 +14,26 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"crypto/tls"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/http/httptrace"
 	"net/http/httputil"
-	"net/url"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"github.com/discordwell/subrouter/session"
 )
 
-// silentAfter is how long a connection is kept on which the box confirms
-// nothing. The box's kernel confirms, not its daemon, so a box that is only slow
-// is waited for. A variable only so that a test can shrink it.
-var silentAfter = time.Minute
-
 const (
-	dialTimeout = 5 * time.Second
-	// A box asks for the body once it has decided, which may take it a wait on
-	// another box. After this the body is sent unasked.
-	askTimeout = 15 * time.Second
-	// The box closes a connection idle for 620 s. This side goes first.
-	idleTimeout = 10 * time.Minute
 	// warmConnections are kept open to each box, so a turn starts with no
 	// handshake: two round trips.
 	warmConnections = 4
@@ -58,56 +43,11 @@ const (
 	// downFor is how long a box that could not be reached is tried last.
 	downFor       = 10 * time.Second
 	patienceEvery = time.Second
-	// placeStays is how long a session's place is worth a body sent unasked:
-	// inside the hour its prompt cache lasts, its box keeps it.
-	placeStays   = 50 * time.Minute
-	placesKept   = 8192
-	movesPerTurn = 3
+	movesPerTurn  = 3
 
 	bodyMax         = 128 << 20 // what a box can send twice
 	bodyCompressMin = 32 << 10
 )
-
-// Box is one box as the relay reaches it.
-type Box struct {
-	base      *url.URL
-	pin       string
-	transport *http.Transport
-	fresh     *http.Transport // the same, with a new connection each time
-	downUntil atomic.Int64    // Unix nanoseconds
-	unpacks   atomic.Bool     // the box's build takes a compressed body
-}
-
-// ParseBox reads https://host:port#<certificate fingerprint>. pinned is the TLS
-// policy that takes that certificate and no other (proxy.PinnedTLSConfig).
-func ParseBox(address string, pinned func(fingerprint string) *tls.Config) (*Box, error) {
-	base, err := url.Parse(strings.TrimSpace(address))
-	if err != nil || base.Scheme != "https" || base.Host == "" || base.User != nil || strings.Trim(base.Path, "/") != "" || base.RawQuery != "" {
-		return nil, fmt.Errorf("a box is https://host:port#FINGERPRINT, not %q", address)
-	}
-	pin := strings.ToLower(base.Fragment)
-	if len(pin) != 64 || strings.Trim(pin, "0123456789abcdef") != "" {
-		return nil, fmt.Errorf("box %s: the part after # must be its certificate's fingerprint, 64 hex characters (subrouter fingerprint prints it on the box)", base.Host)
-	}
-	base.Fragment, base.Path = "", ""
-	dialer := &net.Dialer{Timeout: dialTimeout, Control: giveUpAfter(silentAfter),
-		KeepAliveConfig: net.KeepAliveConfig{Enable: true, Idle: silentAfter / 4, Interval: silentAfter / 4, Count: 3}}
-	transport := &http.Transport{
-		DialContext:           dialer.DialContext,
-		TLSClientConfig:       pinned(pin),
-		TLSHandshakeTimeout:   dialTimeout,
-		ExpectContinueTimeout: askTimeout,
-		// One connection per turn (HTTP/1.1): on one that is shared, a lost
-		// packet of one turn's upload holds up every other turn.
-		MaxIdleConnsPerHost: 64,
-		IdleConnTimeout:     idleTimeout,
-		DisableCompression:  true,
-		WriteBufferSize:     64 << 10,
-	}
-	fresh := transport.Clone()
-	fresh.DisableKeepAlives = true
-	return &Box{base: base, pin: pin, transport: transport, fresh: fresh}, nil
-}
 
 // Relay is the client machine's one address.
 type Relay struct {
@@ -133,10 +73,10 @@ func New(boxes []*Box, token string, logger *slog.Logger) (*Relay, error) {
 	}
 	seen := map[string]bool{}
 	for _, box := range boxes {
-		if seen[box.pin] {
+		if seen[box.Pin] {
 			return nil, fmt.Errorf("box %s is named twice", box.base.Host)
 		}
-		seen[box.pin] = true
+		seen[box.Pin] = true
 	}
 	if token = strings.TrimSpace(token); token == "" || strings.ContainsAny(token, " \t\r\n") {
 		return nil, errors.New("the token is empty or malformed")
@@ -155,8 +95,8 @@ func New(boxes []*Box, token string, logger *slog.Logger) (*Relay, error) {
 	return r, nil
 }
 
-// turn is one request as it is tried on the boxes.
-type turn struct {
+// relayed is one request as it is tried on the boxes.
+type relayed struct {
 	body []byte
 	// packed is body as it crosses to a box that unpacks it, or nil.
 	packed func() []byte
@@ -166,7 +106,7 @@ type turn struct {
 	session, model string
 }
 
-type turnKey struct{}
+type relayedKey struct{}
 
 func (r *Relay) ServeHTTP(w http.ResponseWriter, in *http.Request) {
 	switch {
@@ -190,7 +130,7 @@ func (r *Relay) ServeHTTP(w http.ResponseWriter, in *http.Request) {
 		http.Error(w, "the request body is too large", http.StatusRequestEntityTooLarge)
 		return
 	}
-	t := &turn{body: body, packed: sync.OnceValue(func() []byte { return pack(in.Header, body) })}
+	t := &relayed{body: body, packed: sync.OnceValue(func() []byte { return pack(in.Header, body) })}
 	id := session.ExtractRoutingID(in)
 	named, model := session.NamedInBody(in.Header, body)
 	if in.Header.Get("X-Subrouter-Model") == "" {
@@ -202,7 +142,7 @@ func (r *Relay) ServeHTTP(w http.ResponseWriter, in *http.Request) {
 	t.key = placeKey{agent: session.ExtractAgentType(in), session: id, subagent: in.Header.Get("X-Claude-Code-Agent-Id")}
 	in.Body = http.NoBody
 	in.ContentLength = 0
-	r.proxy.ServeHTTP(w, in.WithContext(context.WithValue(in.Context(), turnKey{}, t)))
+	r.proxy.ServeHTTP(w, in.WithContext(context.WithValue(in.Context(), relayedKey{}, t)))
 }
 
 // errNotSent is a failure of a box that has not run the turn.
@@ -216,18 +156,6 @@ func (e errNotSent) Unwrap() error { return e.err }
 // reloads or stops can do that.
 type errClosedMeanwhile struct{ err error }
 
-// closedByTheBox tells a closed connection from one on which the box fell
-// silent (silentAfter): that box may be running the turn.
-func closedByTheBox(err error) bool {
-	for _, closed := range []error{io.EOF, io.ErrUnexpectedEOF, syscall.ECONNRESET, syscall.EPIPE} {
-		if errors.Is(err, closed) {
-			return true
-		}
-	}
-	// net/http has no name for a connection it saw closed while it was idle.
-	return strings.Contains(err.Error(), "server closed idle connection")
-}
-
 func (e errClosedMeanwhile) Error() string { return e.err.Error() }
 func (e errClosedMeanwhile) Unwrap() error { return e.err }
 
@@ -237,8 +165,8 @@ type sender struct{ *Relay }
 // or cannot take it. A turn whose body a box may have read is sent nowhere
 // else: it may be running there.
 func (r sender) RoundTrip(out *http.Request) (*http.Response, error) {
-	t := out.Context().Value(turnKey{}).(*turn)
-	box, settled := r.places.find(t.key, time.Now())
+	t := out.Context().Value(relayedKey{}).(*relayed)
+	box, settled := r.placeOf(t.key)
 	if box == nil {
 		box = r.anyBox(t.key.session)
 	}
@@ -289,7 +217,7 @@ func (r sender) RoundTrip(out *http.Request) (*http.Response, error) {
 			}
 			moves++
 			r.logger.Info("session goes to another box", "session", t.key.session, "from", box.base.Host, "to", next.base.Host)
-			r.places.set(t.key, next, time.Now())
+			r.places.set(t.key, next.Name, "")
 			// Placed there: it is waiting for this turn.
 			box, settled = next, true
 			continue
@@ -303,7 +231,7 @@ func (r sender) RoundTrip(out *http.Request) (*http.Response, error) {
 				_ = refused.Body.Close()
 			}
 			if response.StatusCode < http.StatusInternalServerError {
-				r.places.set(t.key, box, time.Now())
+				r.places.set(t.key, box.Name, "")
 			}
 			return response, nil
 		}
@@ -329,7 +257,7 @@ func nothingRan(response *http.Response) bool {
 
 // try sends the turn to one box. asked reports that the box has, or was sent,
 // the body.
-func (r *Relay) try(out *http.Request, t *turn, box *Box, settled, mayMove bool, failed map[*Box]bool, reconnect bool) (response *http.Response, asked bool, err error) {
+func (r *Relay) try(out *http.Request, t *relayed, box *Box, settled, mayMove bool, failed map[*Box]bool, reconnect bool) (response *http.Response, asked bool, err error) {
 	var sent, reused, answered atomic.Bool
 	trace := &httptrace.ClientTrace{
 		Got100Continue:       func() { sent.Store(true) },
@@ -363,7 +291,7 @@ func (r *Relay) try(out *http.Request, t *turn, box *Box, settled, mayMove bool,
 	var reaches []string
 	for _, other := range r.boxes {
 		if mayMove && !failed[other] {
-			reaches = append(reaches, other.pin)
+			reaches = append(reaches, other.Pin)
 		}
 	}
 	header.Set(ReachesHeader, strings.Join(reaches, ","))
@@ -409,9 +337,25 @@ type quiet struct{ context.Context }
 
 func (quiet) Value(any) any { return nil }
 
+// placeOf is the session's box, and whether its body can be sent there unasked. A
+// subagent not seen before starts at its session's box.
+func (r *Relay) placeOf(key placeKey) (box *Box, settled bool) {
+	at, ok := r.places.find(key)
+	if !ok {
+		key.subagent = ""
+		at, _ = r.places.find(key)
+	}
+	for _, box := range r.boxes {
+		if box.Name == at.box {
+			return box, ok && time.Since(at.used) < bodyUnasked
+		}
+	}
+	return nil, false
+}
+
 func (r *Relay) boxWithPin(pin string) *Box {
 	for _, box := range r.boxes {
-		if box.pin == strings.ToLower(pin) {
+		if box.Pin == strings.ToLower(pin) {
 			return box
 		}
 	}
@@ -429,7 +373,7 @@ func (r *Relay) anyBox(sessionID string) *Box {
 			}
 			return -1
 		}
-		return bytes.Compare(weight(a.pin, sessionID), weight(b.pin, sessionID))
+		return bytes.Compare(weight(a.Pin, sessionID), weight(b.Pin, sessionID))
 	})
 }
 
@@ -529,67 +473,4 @@ func (r *Relay) warm(ctx context.Context, box *Box) {
 	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 64<<10))
 	_ = response.Body.Close()
 	box.downUntil.Store(0)
-}
-
-// placeKey is a session, or one of its subagents, which is placed on its own.
-type placeKey struct{ agent, session, subagent string }
-
-// places is where each session's last turn went.
-type places struct {
-	mu   sync.Mutex
-	at   map[placeKey]place
-	last time.Time
-}
-
-type place struct {
-	box  *Box
-	used time.Time
-}
-
-// find is the session's box, and whether its body can be sent there unasked. A
-// subagent not seen before starts at its session's box.
-func (p *places) find(key placeKey, now time.Time) (box *Box, settled bool) {
-	if key.session == "" {
-		return nil, false
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if known, ok := p.at[key]; ok {
-		return known.box, now.Sub(known.used) < placeStays
-	}
-	key.subagent = ""
-	return p.at[key].box, false
-}
-
-func (p *places) set(key placeKey, box *Box, now time.Time) {
-	if key.session == "" {
-		return
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.at == nil {
-		p.at = map[placeKey]place{}
-	}
-	p.at[key] = place{box, now}
-	if len(p.at) <= placesKept {
-		return
-	}
-	// Half go, the longest unused first. A box still knows a warm one.
-	used := make([]time.Time, 0, len(p.at))
-	for _, known := range p.at {
-		used = append(used, known.used)
-	}
-	slices.SortFunc(used, time.Time.Compare)
-	middle := used[len(used)/2]
-	for key, known := range p.at {
-		if known.used.Before(middle) {
-			delete(p.at, key)
-		}
-	}
-}
-
-func (p *places) count() int {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return len(p.at)
 }
