@@ -450,7 +450,9 @@ func TestADaemonOnEitherSideOfTheFableHoldKeepsWorking(t *testing.T) {
 				return
 			}
 			recorder := httptest.NewRecorder()
-			box.serve(recorder, r)
+			plain := r.Clone(r.Context())
+			plain.Header.Del("Accept-Encoding")
+			box.serve(recorder, plain)
 			var rows []map[string]any
 			if err := json.Unmarshal(recorder.Body.Bytes(), &rows); err != nil {
 				t.Errorf("usage-status: %v", err)
