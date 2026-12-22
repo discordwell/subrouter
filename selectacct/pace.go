@@ -332,7 +332,10 @@ func (p *paceTracker) observeScores(scheduler Scheduler) {
 // ObserveLiveSessions records the live session count of each account, keyed
 // by ScoreKey, at at. An account absent from counts has none.
 func (r *SchedulerRef) ObserveLiveSessions(counts map[string]int, at time.Time) {
-	p := &r.pace
+	r.pace.observeLive(counts, at)
+}
+
+func (p *paceTracker) observeLive(counts map[string]int, at time.Time) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	for key := range counts {
