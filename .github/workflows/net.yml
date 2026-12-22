@@ -27,6 +27,7 @@ jobs:
           - { name: "Worlds of one machine", args: "-run TestWorlds -kind calm,faults,restarts,codex,saved-resets" }
           - { name: "Worlds of logins", args: "-run TestWorlds -kind logins,sign-ins" }
           - { name: "Worlds of a laptop and a box", args: "-run TestWorlds -kind a-box" }
+          - { name: "Worlds of a laptop and two boxes", args: "-run TestWorlds -kind two-boxes" }
           - { name: "Worlds of rented machines", args: "-run TestWorlds -kind rented" }
     steps:
       - name: Check out repository
