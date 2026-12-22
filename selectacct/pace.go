@@ -404,6 +404,24 @@ func (s *paceSeries) span() (used, hours, liveHours float64, ok bool) {
 	return last.used - first.used, elapsed.Hours(), last.liveHours - first.liveHours, true
 }
 
+// burned is what the account's sessions spent from one rise of its meter to the
+// latest. The meter gives whole percents, so only at a rise is what was spent
+// known, and what lies before the first and after the latest is left out. A
+// rise since a reading from before the sessions were counted is none: the first
+// reading after a start was saved before it.
+func (s *paceSeries) burned() budget.Burned {
+	var first, last pacePoint
+	for i := 1; i < len(s.points); i++ {
+		if was, is := s.points[i-1], s.points[i]; is.used > was.used && !was.at.Before(s.began) {
+			if first.at.IsZero() {
+				first = is
+			}
+			last = is
+		}
+	}
+	return budget.Burned{Spent: last.used - first.used, Hours: last.liveHours - first.liveHours}
+}
+
 func (p *paceTracker) publishLocked() {
 	cutoff := p.clock().Add(-paceWindow)
 	poolUsed, poolLive := 0.0, 0.0
@@ -421,15 +439,8 @@ func (p *paceTracker) publishLocked() {
 	paces := make(map[string]Pace, len(p.series)+len(p.backpressure))
 	burned := make(map[string]budget.Burned, len(p.series))
 	for key, series := range p.series {
-		// What was spent before its sessions were counted has no hours beside it.
-		// The first reading after a start is one saved before it.
-		points := series.points
-		for len(points) > 0 && points[0].at.Before(series.began) {
-			points = points[1:]
-		}
-		if n := len(points); n > 1 {
-			first, last := points[0], points[n-1]
-			burned[key] = budget.Burned{Spent: last.used - first.used, Hours: last.liveHours - first.liveHours}
+		if spent := series.burned(); spent.Hours > 0 {
+			burned[key] = spent
 		}
 		used, hours, live, ok := series.span()
 		if !ok {
