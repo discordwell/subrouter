@@ -2,7 +2,9 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -264,6 +266,32 @@ func TestCodexSharedHomeRefusesToMirrorItself(t *testing.T) {
 	}
 }
 
+// The shared home linked the user's auth.json, so the shared server refreshed the
+// user's own Codex login beside plain codex, and one of the two was signed out.
+func TestTheSharedHomeLeavesTheUsersLoginAlone(t *testing.T) {
+	f := newSharedHomeFixture(t)
+	f.writeUser("model = \"m\"\n")
+	theirs, link := filepath.Join(f.source, "auth.json"), filepath.Join(f.target, "auth.json")
+	if err := errors.Join(os.WriteFile(theirs, []byte("theirs"), 0o600), os.MkdirAll(f.target, 0o700), os.Symlink(theirs, link)); err != nil {
+		t.Fatal(err)
+	}
+	f.prepare("http://a/v1")
+	if _, err := os.Lstat(link); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the shared home still has the link an older sr made: %v", err)
+	}
+	if body, err := os.ReadFile(theirs); string(body) != "theirs" {
+		t.Errorf("the user's login: %q, %v", body, err)
+	}
+	// sr itself, run by Codex from the shared home, means the user's login.
+	t.Setenv("CODEX_HOME", f.target)
+	if err := runForProgram("sr", []string{"version"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := accounts.DefaultCodexAuthPath(); canonicalPath(filepath.Dir(got)) != canonicalPath(f.source) {
+		t.Errorf("sr under sr codex uses the login at %s, want the user's in %s", got, f.source)
+	}
+}
+
 func TestCodexSharedHomeDirIsKeyedBySourceAndServer(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("HOME", root)
@@ -338,12 +366,12 @@ func TestPrepareCodexSharedHomeLinksAndRefreshes(t *testing.T) {
 	if err := prepareCodexSharedHome(source, target, "http://h/v1", nil); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"sessions", "skills", "auth.json", "hooks.json"} {
+	for _, name := range []string{"sessions", "skills", "hooks.json"} {
 		if dest, err := os.Readlink(filepath.Join(target, name)); err != nil || dest != filepath.Join(source, name) {
 			t.Errorf("%s: link %q, %v", name, dest, err)
 		}
 	}
-	for _, name := range []string{"app-server-daemon", "app-server-control", "models_cache.json", "config.toml.bak"} {
+	for _, name := range []string{"app-server-daemon", "app-server-control", "models_cache.json", "config.toml.bak", "auth.json"} {
 		if _, err := os.Lstat(filepath.Join(target, name)); !os.IsNotExist(err) {
 			t.Errorf("%s must not be linked from the source home", name)
 		}
