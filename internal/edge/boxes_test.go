@@ -114,6 +114,34 @@ var boxes = []Scenario{
 		s.say("the laptop reaches no provider for 40 seconds and lends the turn to its box. While the box works on it, the connection breaks")
 		mac.chat("s1", opus).turn()
 	}},
+	{"a-box-cannot-renew-for-half-an-hour", virtual, func(s *Stage) {
+		b1 := liked("b1")
+		b1.LoginFor = 65 * time.Minute
+		mac, _ := s.macAndBox([]*Account{disliked("m1")}, []*Account{b1})
+		c := mac.chat("s1", opus)
+		c.turn()
+		time.Sleep(35 * time.Minute)
+		s.mu.Lock()
+		s.busyRenewals = 429
+		s.mu.Unlock()
+		s.set("b1", func(a *Account) { a.NoUsage = true })
+		s.say("Anthropic puts off every renewal and every look at the limits. The box's token is good for another half an hour")
+		for range 6 {
+			c.turn()
+			time.Sleep(4 * time.Minute)
+		}
+		s.say("%s", mac.states())
+		time.AfterFunc(8*time.Minute, func() { s.mu.Lock(); s.busyRenewals = 0; s.mu.Unlock() })
+		c.turn()
+		time.Sleep(5 * time.Minute)
+		s.say("the token has run out, and for some minutes it cannot be renewed")
+		c.turn()
+		s.say("%s", mac.states())
+		time.Sleep(5 * time.Minute)
+		s.set("b1", func(a *Account) { a.NoUsage = false })
+		c.turn()
+		s.say("%s", mac.states())
+	}},
 	{"a-box-cannot-renew-for-a-moment", virtual, func(s *Stage) {
 		b2 := liked("b2")
 		b2.LoginFor = 65 * time.Minute

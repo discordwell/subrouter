@@ -307,7 +307,7 @@ func build() (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	if err := run("build", "-trimpath", "-overlay", list, "-o", filepath.Join(work, "subrouter"), "./cmd/subrouter"); err != nil {
+	if err := run("build", "-trimpath", "-tags", os.Getenv("EDGE_TAGS"), "-overlay", list, "-o", filepath.Join(work, "subrouter"), "./cmd/subrouter"); err != nil {
 		return 0, err
 	}
 	delete(replace, filepath.Join(linked, "src/os/exec.go"))
@@ -358,7 +358,7 @@ func build() (int, error) {
 	if list, err = overlay("edge.json"); err != nil {
 		return 0, err
 	}
-	if err := run("test", "-c", "-trimpath", "-vet=off", "-tags", "edge", "-overlay", list, "-o", filepath.Join(work, "edge"), "./internal/edge"); err != nil {
+	if err := run("test", "-c", "-trimpath", "-vet=off", "-tags", "edge,"+os.Getenv("EDGE_TAGS"), "-overlay", list, "-o", filepath.Join(work, "edge"), "./internal/edge"); err != nil {
 		return 0, err
 	}
 	inner, err := fenced(work, here)
