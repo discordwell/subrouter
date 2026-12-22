@@ -383,7 +383,7 @@ func (l *Lab) survived(at []*Machine, a *Account, unused bool, ran string) {
 		})
 	}
 	if !a.Dead && !(unused && (a.Codex || where != "it is nowhere")) {
-		l.judge.broke(loginSurvivesCommands, "at %s, %safter %s: nobody goes by the newest login of %s, and %s. %s", time.Now().UTC().Format("Mon 15:04:05"), l.versions(), ran, a.Name, where, strings.Join(by, ", "))
+		l.judge.broke(loginSurvivesCommands, "at %s, %safter %s: nobody goes by the newest login of %s, and %s. %s", time.Now().UTC().Format("Mon 15:04:05"), l.whoRuns(), ran, a.Name, where, strings.Join(by, ", "))
 	}
 }
 

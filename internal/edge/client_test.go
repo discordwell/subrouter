@@ -463,7 +463,7 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 	broke := func(promise, format string, args ...any) {
 		on := ""
 		if c.from != nil {
-			on = c.from.lab.versions()
+			on = c.from.lab.whoRuns()
 		}
 		w.judge.broke(promise, "%s, %s at %s: %s%s", id, c.model, now.UTC().Format("Mon 15:04:05"), on, fmt.Sprintf(format, args...))
 	}

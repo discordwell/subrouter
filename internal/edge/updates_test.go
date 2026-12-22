@@ -39,8 +39,8 @@ func (m *Machine) another() {
 	}
 }
 
-// versions is which version each machine runs, for a failure in a world that is played with -old.
-func (l *Lab) versions() string {
+// whoRuns is which version each machine runs, for a failure in a world that is played with -old.
+func (l *Lab) whoRuns() string {
 	if !*old {
 		return ""
 	}
