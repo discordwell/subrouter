@@ -427,7 +427,7 @@ func older(root, here, folder, commit string, put func(name, file, text string) 
 	place := func(file, text string) error {
 		return put(filepath.Join(here, folder, file), folder+"/"+file, text)
 	}
-	run := "package program\n\nconst Commit = " + strconv.Quote(commit) + "\n\nfunc Run(args ...string) error { "
+	run := "package program\n\nconst Commit = " + strconv.Quote(commit[:min(8, len(commit))]) + "\n\nfunc Run(args ...string) error { "
 	if commit == "" {
 		return place("program/edge_run.go", run+"panic(\"no EDGE_OLD\") }\n")
 	}
