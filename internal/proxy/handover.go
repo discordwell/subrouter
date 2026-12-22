@@ -1,0 +1,510 @@
+package proxy
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/discordwell/subrouter/internal/accesstoken"
+	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/relay"
+	"github.com/discordwell/subrouter/session"
+	"github.com/klauspost/compress/zstd"
+)
+
+// Handing a session to the box that holds its account (PATCHES §153). The
+// owner, 2026-12-22: "All right here you go. It looks like they are the best
+// option so instead of serving to me, you're going to serve to them."
+//
+// A turn placed on a peer's account is passed on to the peer: its whole
+// conversation crosses between the boxes, and both hold it. A client that can
+// reach the peer itself has no need of that. Such a client comes through a
+// relay (internal/relay), which names the boxes it reaches in relay.ReachesHeader
+// and keeps a turn's body back until a box asks for it. This box decides where the
+// session goes exactly as it always has. Where it would pass the turn on, it
+// has the peer place the session, and answers 421 with the peer's certificate
+// pin in relay.GoToHeader. The relay sends this turn and every later one there.
+//
+// A session has one box, the one it is pinned on. The box that hands it over
+// keeps a hold on the peer, and the box that takes it drops any hold it has.
+// A box that is sent a session it does not know asks its peers whose it is
+// before it places it, so a relay that restarts, or that has lost a box, moves
+// no warm session.
+//
+// Everything else is passed on as before: a client with no relay, a peer the
+// relay does not reach, a peer with no pin, and a peer of an older build.
+
+const (
+	placePath = "/_subrouter/place"
+	whosePath = "/_subrouter/whose"
+
+	handoverMaxBytes = 256 << 10
+	// handoverTimeout bounds a question to a peer that a turn waits on.
+	handoverTimeout = 3 * time.Second
+	// whoseTimeout bounds asking the peers for a session this box does not
+	// know. It is the ranking's own wait for a peer (PATCHES §31, X6).
+	whoseTimeout = remotePoolDecisionFetchBudget
+	// placedAwaits is how long a session placed here for a relay counts as
+	// live before its first turn has come.
+	placedAwaits = 30 * time.Second
+	// lateBodyExact is the longest body given its room at once, on the
+	// sender's word for its length.
+	lateBodyExact = 32 << 20
+	// noHandoverPause is how long a peer of an older build is not asked.
+	noHandoverPause = time.Minute
+)
+
+// relayTurn is a turn a relay sent: the boxes it reaches, and its body, which
+// the relay sends only once it is read.
+type relayTurn struct {
+	reaches map[string]bool
+	body    *lateBody
+}
+
+type relayTurnKey struct{}
+
+// withRelayTurn reads relay.ReachesHeader. A turn another daemon passed on has none.
+func withRelayTurn(r *http.Request) *http.Request {
+	// An empty list is a relay's too: it reaches no other box.
+	named, isRelay := r.Header[relay.ReachesHeader]
+	packed := r.Header.Get(relay.PackedHeader)
+	r.Header.Del(relay.ReachesHeader)
+	r.Header.Del(relay.PackedHeader)
+	if !isRelay || remotePoolInboundHop(r) != 0 {
+		return r
+	}
+	// The relay's word to this daemon, which net/http has read.
+	r.Header.Del("Expect")
+	turn := &relayTurn{reaches: map[string]bool{}, body: &lateBody{from: r.Body, length: r.ContentLength}}
+	if how, length, ok := strings.Cut(packed, " "); ok && how == relay.PackedZstd {
+		turn.body.packed = true
+		turn.body.length, _ = strconv.ParseInt(length, 10, 64)
+	}
+	for pin := range strings.SplitSeq(strings.Join(named, ","), ",") {
+		turn.reaches[strings.ToLower(strings.TrimSpace(pin))] = true
+	}
+	delete(turn.reaches, "")
+	r = r.WithContext(context.WithValue(r.Context(), relayTurnKey{}, turn))
+	if r.Body != nil && r.Body != http.NoBody {
+		r.Body, r.ContentLength = turn.body, turn.body.length
+		// The turn is held once: what replays it reads it where it is.
+		r.GetBody = turn.body.again
+	}
+	return r
+}
+
+func relayTurnOf(ctx context.Context) *relayTurn {
+	turn, _ := ctx.Value(relayTurnKey{}).(*relayTurn)
+	return turn
+}
+
+// handsTo reports whether this turn's client can go to the peer itself.
+func (p *RemotePool) handsTo(ctx context.Context) bool {
+	turn := relayTurnOf(ctx)
+	return turn != nil && p != nil && p.Fingerprint != "" && turn.reaches[p.Fingerprint] &&
+		time.Now().UnixNano() >= p.noHandoverUntil.Load()
+}
+
+// lateBody is a request body read whole at its first read and kept, so that an
+// attempt can take it and leave it for the next.
+type lateBody struct {
+	from   io.ReadCloser
+	packed bool
+	length int64 // the client's, -1 when unknown
+
+	once sync.Once
+	held []byte
+	err  error
+	rest io.Reader // what is over the replay limit
+	next io.Reader
+}
+
+func (b *lateBody) load() {
+	b.once.Do(func() {
+		if b.from == nil {
+			b.next = bytes.NewReader(nil)
+			return
+		}
+		if b.packed {
+			unpack, err := zstd.NewReader(b.from, zstd.WithDecoderConcurrency(1), zstd.WithDecoderLowmem(true), zstd.WithDecoderMaxWindow(8<<20))
+			if err != nil {
+				b.err, b.next = err, bytes.NewReader(nil)
+				return
+			}
+			// Its window is as large as a small turn, and the turn runs on.
+			defer unpack.Close()
+			network := b.from
+			defer func() { b.from = network }()
+			b.from = io.NopCloser(unpack)
+		}
+		if b.length > 0 && b.length <= lateBodyExact {
+			b.held = make([]byte, b.length)
+			var n int
+			if n, b.err = io.ReadFull(b.from, b.held); b.err == nil && b.packed {
+				// A byte more is not the client's body.
+				if extra, _ := io.ReadFull(b.from, make([]byte, 1)); extra != 0 {
+					b.err = io.ErrUnexpectedEOF
+				}
+			}
+			b.held = b.held[:n]
+			b.next = bytes.NewReader(b.held)
+			return
+		}
+		b.held, b.err = io.ReadAll(io.LimitReader(b.from, replayablePostMaxBodyBytes+1))
+		b.next = bytes.NewReader(b.held)
+		if int64(len(b.held)) > replayablePostMaxBodyBytes {
+			if b.packed {
+				b.err = errors.New("the body is too large")
+				return
+			}
+			b.rest = b.from
+			b.next = io.MultiReader(b.next, b.from)
+		} else if b.packed && b.err == nil && int64(len(b.held)) != b.length {
+			b.err = io.ErrUnexpectedEOF
+		}
+	})
+}
+
+func (b *lateBody) Read(p []byte) (int, error) {
+	b.load()
+	n, err := b.next.Read(p)
+	if err == io.EOF && b.err != nil {
+		err = b.err
+	}
+	return n, err
+}
+
+func (b *lateBody) Close() error {
+	if b.from == nil {
+		return nil
+	}
+	return b.from.Close()
+}
+
+// again is http.Request.GetBody.
+func (b *lateBody) again() (io.ReadCloser, error) {
+	body, ok := b.whole()
+	if !ok {
+		return nil, errors.Join(errors.New("the body cannot be sent again"), b.err)
+	}
+	return io.NopCloser(bytes.NewReader(body)), nil
+}
+
+// whole is the body, and whether it can be sent more than once.
+func (b *lateBody) whole() ([]byte, bool) {
+	b.load()
+	return b.held, b.err == nil && b.rest == nil
+}
+
+// placement is a turn as one box describes it to another: without its body.
+type placement struct {
+	Method string      `json:"method"`
+	URL    string      `json:"url"`
+	Header http.Header `json:"header"`
+}
+
+// request is the described turn, as the box it is described to reads it.
+func (p placement) request(ctx context.Context, remoteAddr string) (*http.Request, error) {
+	at, err := url.ParseRequestURI(p.URL)
+	if err != nil || p.Header == nil {
+		return nil, errors.New("invalid placement")
+	}
+	r := &http.Request{Method: p.Method, URL: at, Header: p.Header, Body: http.NoBody, RemoteAddr: remoteAddr}
+	return r.WithContext(ctx), nil
+}
+
+// placeOnPeer has the peer place the session of out, the turn this daemon would
+// pass on, on the account out targets or on the peer's own choice. The answer
+// is the 421 for the relay, or the peer's refusal, which reads as the refusal
+// of a passed-on turn. Nil with no error: the peer's build hands nothing over.
+func (s Server) placeOnPeer(pool *RemotePool, out *http.Request, path, model string) (*http.Response, error) {
+	header := out.Header.Clone()
+	header.Del("Authorization")
+	if model != "" {
+		header.Set("X-Subrouter-Model", model)
+	}
+	at := url.URL{Path: path, RawQuery: out.URL.RawQuery}
+	response, err := pool.ask(out.Context(), placePath, placement{Method: out.Method, URL: at.RequestURI(), Header: header}, s.peers())
+	if err != nil || response == nil || response.StatusCode != http.StatusNoContent {
+		return response, err
+	}
+	_ = response.Body.Close()
+	message := "this session's account is on another box: " + relay.GoToHeader + " names it\n"
+	return &http.Response{
+		Status: "421 Misdirected Request", StatusCode: http.StatusMisdirectedRequest,
+		Proto: "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1, Request: out,
+		Header: http.Header{
+			relay.GoToHeader:       {pool.Fingerprint},
+			subrouterAccountHeader: {response.Header.Get(subrouterAccountHeader)},
+			"Content-Type":         {"text/plain; charset=utf-8"},
+			http.CanonicalHeaderKey(subrouterReasonHeader): {"session_on_another_box"},
+		},
+		ContentLength: int64(len(message)), Body: io.NopCloser(strings.NewReader(message)),
+	}, nil
+}
+
+// handedOver reports a 421 this daemon made for a relay.
+func handedOver(response *http.Response) bool {
+	return response != nil && response.StatusCode == http.StatusMisdirectedRequest && response.Header.Get(relay.GoToHeader) != ""
+}
+
+// ask puts one hand-over question to the peer. Nil with no error: the peer
+// does not know the question.
+func (p *RemotePool) ask(ctx context.Context, path string, question any, peers []*RemotePool) (*http.Response, error) {
+	encoded, err := json.Marshal(question)
+	if err != nil {
+		return nil, err
+	}
+	at := *p.URL
+	at.Path = p.URL.Path + path
+	at.RawQuery = ""
+	ctx, cancel := context.WithTimeout(ctx, handoverTimeout)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, at.String(), bytes.NewReader(encoded))
+	if err != nil {
+		return nil, err
+	}
+	request.Header.Set("Content-Type", "application/json")
+	if p.Token != "" {
+		request.Header.Set("Authorization", "Bearer "+p.Token)
+	}
+	response, err := p.client.Do(noteNewConnections(request, peers))
+	if err != nil {
+		return nil, err
+	}
+	// Read here, inside the time limit.
+	body, err := io.ReadAll(io.LimitReader(response.Body, handoverMaxBytes))
+	_ = response.Body.Close()
+	if err != nil {
+		return nil, err
+	}
+	response.Body = io.NopCloser(bytes.NewReader(body))
+	if response.StatusCode == http.StatusNotFound {
+		p.noHandoverUntil.Store(time.Now().Add(noHandoverPause).UnixNano())
+		return nil, nil
+	}
+	return response, nil
+}
+
+// handoverAllowed is the gate of both questions: a caller that may target an
+// account of this daemon with a turn, which a membership token may not
+// (dropAccountSelectors). Every other caller gets the 404 of an older build.
+func (s Server) handoverAllowed(r *http.Request) bool {
+	if r.Method != http.MethodPost || s.AccountRef == nil && len(s.Accounts) == 0 || s.Sessions == nil ||
+		s.CredentialBroker != nil || s.RequireSessionLease {
+		return false
+	}
+	caller, ok := s.proxyCaller(r)
+	return ok && caller.role != accesstoken.RoleMembership && caller.role != accesstoken.RoleAdmin
+}
+
+// handlePlace places a session here for the peer that decided, as a turn it
+// passed on would have been placed, and counts it as live until its first turn.
+func (s Server) handlePlace(w http.ResponseWriter, r *http.Request) {
+	if !s.handoverAllowed(r) {
+		http.NotFound(w, r)
+		return
+	}
+	var described placement
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, handoverMaxBytes)).Decode(&described) != nil {
+		http.Error(w, "invalid placement", http.StatusBadRequest)
+		return
+	}
+	turn, err := described.request(r.Context(), r.RemoteAddr)
+	if err != nil || remotePoolInboundHop(turn) == 0 {
+		// With no hop the session could be placed on a peer again.
+		http.Error(w, "invalid placement", http.StatusBadRequest)
+		return
+	}
+	if s.Lifecycle.Draining() {
+		http.Error(w, "subrouter is draining", http.StatusServiceUnavailable)
+		return
+	}
+	agent := session.ExtractAgentType(turn)
+	provider := providerForRequest(agent, turn.URL.Path)
+	agent = agentTypeForProviderSession(agent, provider)
+	sessionID := session.ExtractID(turn, s.MaxBodyBytes)
+	model := session.ExtractModel(turn, s.MaxBodyBytes)
+	side := sideChannelRequest(provider, agent, sessionID, turn)
+
+	var choice *turnPlacement
+	if !side && activeSessionRequest(agent, turn) {
+		choice = s.openPlacement(agent, sessionID)
+		defer choice.end()
+	}
+	account, _, userEmail, _, err := s.accountForSessionProviderWithOptions(provider, agent, sessionID, turn,
+		accountSelectionOptions{sideChannel: side, placement: choice})
+	if err == nil {
+		// The turn will need it, and a login that cannot serve is refused now.
+		account, _, err = s.refreshSelectedAccount(r.Context(), provider, agent, sessionID, userEmail, turn, account)
+	}
+	switch {
+	case err == nil:
+	case errors.Is(err, errRefreshTransient):
+		w.Header().Set(remotePoolTransientHeader, "1")
+		w.Header().Set("Retry-After", "2")
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	case s.refuseTarget(w, r, agent, sessionID, err):
+		return
+	default:
+		w.Header().Set(subrouterReasonHeader, accountSelectionFailureReason(err))
+		s.writeAccountSelectionUnavailable(w, turn, err)
+		return
+	}
+	if !side {
+		s.clearHoldElsewhere(session.ScopedSessionKey(agent, sessionID), nil)
+		if main := s.mainModelOfTurn(turn, provider, sessionID, model, false); main != "" {
+			s.noteMainModel(agent, sessionID, main)
+		}
+		time.AfterFunc(placedAwaits, s.ActiveSessions.Begin(agent, sessionID))
+	}
+	w.Header().Set(subrouterAccountHeader, account.ID)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// whoseQuestion asks a peer whether any of these sessions is warm on it.
+type whoseQuestion struct {
+	Agent    string   `json:"agent"`
+	Sessions []string `json:"sessions"`
+}
+
+// whoseAnswer is the first of them that is, and its account.
+type whoseAnswer struct {
+	Session string `json:"session"`
+	Account string `json:"account"`
+}
+
+func (s Server) handleWhose(w http.ResponseWriter, r *http.Request) {
+	if !s.handoverAllowed(r) {
+		http.NotFound(w, r)
+		return
+	}
+	var question whoseQuestion
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, handoverMaxBytes)).Decode(&question) != nil {
+		http.Error(w, "invalid question", http.StatusBadRequest)
+		return
+	}
+	var answer whoseAnswer
+	for _, id := range question.Sessions {
+		// A daemon that drains takes back only what it is running.
+		if account, warm := s.warmHere(question.Agent, id); warm && (!s.Lifecycle.Draining() || s.allowDrainingProxyRequest(question.Agent, id)) {
+			answer = whoseAnswer{Session: id, Account: account}
+			break
+		}
+	}
+	writeJSON(w, answer)
+}
+
+// warmHere reports the account of a session that is pinned on this daemon,
+// with a prompt cache worth keeping, and not handed to another box.
+func (s Server) warmHere(agent, sessionID string) (account string, warm bool) {
+	if sessionID == "" {
+		return "", false
+	}
+	assignment, ok := s.Sessions.Get(agent, sessionID)
+	if !ok || assignment.AccountID == "" || !s.sessionWarm(agent, sessionID) {
+		return "", false
+	}
+	_, _, held := s.peerHold(session.ScopedSessionKey(agent, sessionID))
+	return assignment.AccountID, !held
+}
+
+// sendToItsBox answers a relay's turn when its session is warm on a peer the
+// relay reaches: this box holds the session there, or does not know it and the
+// peer does. The peer decides everything else about the turn.
+func (s Server) sendToItsBox(w http.ResponseWriter, r *http.Request, provider accounts.Provider, agent, sessionID string) bool {
+	if relayTurnOf(r.Context()) == nil || s.Sessions == nil || sessionID == "" || strings.HasPrefix(sessionID, "fallback:") ||
+		!s.peerForwardingAllowed(r) || s.CredentialBroker != nil ||
+		provider != accounts.ProviderClaude && provider != accounts.ProviderCodex {
+		return false
+	}
+	sessions := []string{sessionID}
+	if id := claudeSubagentID(r); provider == accounts.ProviderClaude && placeableSubagentID(id) {
+		// Its own placement, or its session's box, which places it.
+		sessions = []string{subagentSessionID(sessionID, id), sessionID}
+	}
+	var ask []*RemotePool
+	for _, id := range sessions {
+		if _, here := s.warmHere(agent, id); here {
+			return false
+		}
+		if p, _, held := s.peerHold(session.ScopedSessionKey(agent, id)); held {
+			ask = []*RemotePool{p}
+			break
+		}
+	}
+	timeout := handoverTimeout
+	if ask == nil {
+		ask, timeout = s.peers(), whoseTimeout
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), timeout)
+	defer cancel()
+	type found struct {
+		peer *RemotePool
+		whoseAnswer
+	}
+	answers := make(chan found, len(ask))
+	asked := 0
+	for _, p := range ask {
+		if !p.handsTo(r.Context()) || !s.peerUsable(p, r) {
+			continue
+		}
+		asked++
+		go func() {
+			answer := found{peer: p}
+			if response, err := p.ask(ctx, whosePath, whoseQuestion{Agent: agent, Sessions: sessions}, s.peers()); err == nil && response != nil && response.StatusCode == http.StatusOK {
+				_ = json.NewDecoder(response.Body).Decode(&answer.whoseAnswer)
+			}
+			answers <- answer
+		}()
+	}
+	for range asked {
+		answer := <-answers
+		if answer.Session == "" {
+			continue
+		}
+		p, key, now := answer.peer, session.ScopedSessionKey(agent, answer.Session), time.Now()
+		p.breaker.success(now)
+		if !sideChannelRequest(provider, agent, sessionID, r) {
+			s.clearHoldElsewhere(key, p)
+			p.delegations.setServed(key, now, remotePoolDelegationTTLFor(agent), answer.Account, p.name(), true)
+		}
+		if s.Logger != nil {
+			s.Logger.Info("session sent to its own box", "remote", p.name(), "agent", agent, "session", answer.Session, "account", answer.Account)
+		}
+		writeGoTo(w, p.Fingerprint)
+		return true
+	}
+	return false
+}
+
+func writeGoTo(w http.ResponseWriter, pin string) {
+	w.Header().Set(relay.GoToHeader, pin)
+	w.Header().Set(subrouterReasonHeader, "session_on_another_box")
+	http.Error(w, "this session's account is on another box: "+relay.GoToHeader+" names it", http.StatusMisdirectedRequest)
+}
+
+// callerIsHere: the agent runs on this machine. Only then are this daemon's
+// accounts the machine's own, and preferred to a box's (LocalPreferenceRatio).
+// The owner, 2026-12-22: "The 2x priority is only for local system accounts
+// ... all box accounts are considered the same."
+func callerIsHere(r *http.Request) bool {
+	if r == nil {
+		return true
+	}
+	if caller, _ := r.Context().Value(requestCallerKey{}).(requestCaller); caller.role != "" || relayTurnOf(r.Context()) != nil {
+		// A client machine's own token, whatever tunnel it came through.
+		return false
+	}
+	// A Unix socket has no address.
+	return r.RemoteAddr == "" || r.RemoteAddr == "@" || strings.HasPrefix(r.RemoteAddr, "/") || isLoopbackRemote(r.RemoteAddr)
+}

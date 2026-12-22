@@ -628,6 +628,9 @@ func (c *crossPoolRanking) unreadPeers() (out []crossPoolCandidate) {
 // bodies are fetched.
 func (c *crossPoolRanking) rank(scheduler selectacct.Scheduler, local []accounts.Account, state string) (crossPoolPlacement, error) {
 	c.fetch()
+	if !callerIsHere(c.request) {
+		scheduler = scheduler.WithEqualPools()
+	}
 	var placement crossPoolPlacement
 	var peers, unread, ranked []crossPoolCandidate
 	var excluded int
@@ -1095,6 +1098,8 @@ func crossPoolReason(placement crossPoolPlacement, ranking *crossPoolRanking) st
 	switch {
 	case placement.Peer != nil && ranking != nil && ranking.scheduler.RanksOnBudget():
 		return "a peer account's budget comes before every local account's" + decided
+	case placement.Peer != nil && ranking != nil && ranking.scheduler.PoolsEqual():
+		return "a peer account ranks first; the agent runs on neither machine" + decided
 	case placement.Peer != nil:
 		return "peer outranks local on the shared comparator, after the " +
 			strconv.FormatFloat(selectacct.LocalPreferenceRatio, 'g', -1, 64) + "x local preference" + decided

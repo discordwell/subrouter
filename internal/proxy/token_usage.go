@@ -1862,7 +1862,7 @@ type tokenUsageRequest struct {
 // Successful model turns are counted in full; a model request that ends in
 // an upstream error response counts only in upstream_errors.
 func (s Server) wrapTokenUsageBody(response *http.Response, r *http.Request, request tokenUsageRequest, account accounts.Account) {
-	if response == nil || r == nil || !tokenUsageCountedRequest(r.Method, r.URL.Path) {
+	if response == nil || r == nil || !tokenUsageCountedRequest(r.Method, r.URL.Path) || handedOver(response) {
 		return
 	}
 	// A Claude API key is metered against its free credit grant whether or

@@ -558,6 +558,30 @@ The settings:
 
 None of these arm without `remote.key`. The daemon reads the variables when it starts, and the peers file again whenever it changes.
 
+### Give a client machine both boxes
+
+A machine with no accounts of its own runs `subrouter relay` and nothing else of subrouter. Each session goes from there straight to the box that holds its account. The boxes decide which, as they do for every turn, and when one is down the machine goes on with the other (§153).
+
+1. On either box, mint the machine's token. It is good at both, for turns and nothing else:
+
+   ```bash
+   sudo subrouter token mint build-7 --role membership --expires 30d --sessions <sessions-path>
+   ```
+
+2. On the client machine, put the token in a file only you can read, and start the relay with each box's public address and its pin (`subrouter fingerprint` on the box). The order does not matter:
+
+   ```bash
+   subrouter relay --token-file ~/.subrouter-token \
+     --box https://203.0.113.10:31416#<pin> --box https://203.0.113.20:31416#<pin>
+   ```
+
+3. Point the agents at it: `ANTHROPIC_BASE_URL=http://127.0.0.1:31415` with any `ANTHROPIC_AUTH_TOKEN` for Claude Code, and `base_url = "http://127.0.0.1:31415/v1"` for Codex. The relay puts its own token on every request.
+4. On Linux, run `sudo sysctl -w net.ipv4.tcp_slow_start_after_idle=0` once. Otherwise each upload after a pause starts slowly (§153 has the times).
+
+`curl -s 127.0.0.1:31415/_subrouter/health` shows which boxes the relay reaches. To withdraw the token, run `subrouter token revoke build-7` at either box. The other one refuses it within 15 seconds.
+
+For this the boxes must be each other's peers over `https` with a pin, and each must name the other in `SUBROUTER_SHARED_CLIENTS`. A client that has no relay, or that reaches only one box, is served as before: that box passes its turns on.
+
 ### Move accounts to the box
 
 Register the box for the `sr` commands. `sr status` then shows the box's rows under its own heading:
@@ -947,6 +971,7 @@ The daemon reads these from its environment when it starts.
 | `SUBROUTER_REMOTE_POOLS_FILE` | unset | The peers file. Unset, `peers.json` in the state folder when it exists (§121). |
 | `SUBROUTER_REMOTE_POOL` and its `_TOKEN`, `_FINGERPRINT`, `_ALLOW` | unset | A single peer. |
 | `SUBROUTER_PEER_TAILNET` | unset | `name=IP` pairs to dial over Tailscale first (§68). |
+| `SUBROUTER_SHARED_CLIENTS` | unset | Peers, by name and separated by commas, whose client machines' tokens (`membership`) are good here too. Set it on both boxes (§153). |
 | `SUBROUTER_PEER_DOWN_GRACE` | `15m` | Silence before a box is found down (§67). |
 | `SUBROUTER_HOLD_DEADLINE` | `8m` | How long a turn is held. `0` is off (§58). |
 | `SUBROUTER_HOLD_MAX_REQUESTS` | 256 | Held requests at once. |

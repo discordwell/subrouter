@@ -247,6 +247,9 @@ type RemotePool struct {
 	// health is the check a quiet peer answers before a turn goes to it,
 	// with or without a wake command (PATCHES §122, §132).
 	health peerHealth
+	// noHandoverUntil is when a peer whose build answered that it hands no
+	// session over is asked again (PATCHES §153), in Unix nanoseconds.
+	noHandoverUntil atomic.Int64
 }
 
 // remotePoolRoutedTargets is the peer half of the live debit (PATCHES §31, R3
@@ -2258,7 +2261,21 @@ func (s Server) forwardToPeer(pool *RemotePool, r *http.Request, agentType, sess
 	err = pool.checkAwake(r.Context(), s.Hold.peerAnswered)
 	checkFailed := err != nil
 	var resp *http.Response
-	if !checkFailed {
+	// A client that can reach the peer itself is sent there (PATCHES §153). A
+	// question the peer does not answer has sent the turn nowhere.
+	handing := !checkFailed && pin == "" && pool.handsTo(r.Context())
+	if handing {
+		resp, err = s.placeOnPeer(pool, outReq, clientPath, session.ExtractModel(r, s.MaxBodyBytes))
+	}
+	if !checkFailed && resp == nil && err == nil {
+		handing = false
+		if sent := relayTurnOf(r.Context()); sent != nil && body == nil {
+			var ok bool
+			if body, ok = sent.body.whole(); !ok {
+				return notServed(peerForwardOutcome{Switch: accountSwitch{switchTransient, "body_not_replayable"}})
+			}
+			outReq.Body, outReq.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
+		}
 		resp, err = pool.client.Do(noteNewConnections(outReq, s.peers()))
 	}
 	if err != nil {
@@ -2316,7 +2333,7 @@ func (s Server) forwardToPeer(pool *RemotePool, r *http.Request, agentType, sess
 		_, neverSent, _ := transientNetworkCause(err)
 		return notServed(peerForwardOutcome{
 			Unreachable: true,
-			NeverSent:   neverSent || checkFailed,
+			NeverSent:   neverSent || checkFailed || handing,
 			Switch:      classifyAccountSwitch(accountSwitchEvidence{PeerErr: err, PeerBreakerOpened: opened, PeerOutageUnattributed: opened && !peerDown}),
 		})
 	}
@@ -2495,6 +2512,11 @@ func (s Server) serveRemotePool(w http.ResponseWriter, r *http.Request, agentTyp
 // already excludes these from the replayable path entirely.
 func replayableForwardBody(r *http.Request) ([]byte, bool) {
 	if websocket.IsWebSocketUpgrade(r) {
+		return nil, true
+	}
+	if sent := relayTurnOf(r.Context()); sent != nil && r.Body == io.ReadCloser(sent.body) {
+		// Read once a peer is to be sent it (forwardToPeer): a relay keeps it
+		// back until then, and sends it to the peer itself if it can.
 		return nil, true
 	}
 	if r.ContentLength > replayablePostMaxBodyBytes {
@@ -2697,7 +2719,26 @@ func (s Server) serveWebSocketToPeer(w http.ResponseWriter, r *http.Request, poo
 		s.clearHoldElsewhere(key, pool)
 		claimed = pool.delegations.claimTarget(key, dialStarted, ttl, pool.name(), target)
 	}
-	peerConn, response, err := pool.webSocketDialer().Dial(destination.String(), headers)
+	var peerConn *websocket.Conn
+	var response *http.Response
+	var err error
+	if pool.handsTo(r.Context()) {
+		// The relay opens the socket on the peer itself (PATCHES §153).
+		upgrade := headers.Clone()
+		upgrade.Set("Connection", "Upgrade")
+		upgrade.Set("Upgrade", "websocket")
+		out := (&http.Request{Method: r.Method, URL: &url.URL{RawQuery: r.URL.RawQuery}, Header: upgrade}).WithContext(r.Context())
+		response, err = s.placeOnPeer(pool, out, r.URL.Path, "")
+		if handedOver(response) {
+			return s.handSocketOver(w, r, pool, response, key, target, claimed, mode, ttl)
+		}
+		if response != nil {
+			err = websocket.ErrBadHandshake
+		}
+	}
+	if err == nil {
+		peerConn, response, err = pool.webSocketDialer().Dial(destination.String(), headers)
+	}
 	if err != nil {
 		// Mirrors forwardToPeer, through the same classifier. Only a peer that
 		// cannot serve ends the hold: it refuses the target, it declines
@@ -2928,6 +2969,23 @@ func (s Server) serveWebSocketToPeer(w http.ResponseWriter, r *http.Request, poo
 		_ = clientConn.Close()
 	}()
 	wg.Wait()
+	return out
+}
+
+// handSocketOver answers a relay's upgrade with the 421 that sends it to pool,
+// and holds the session there as a served socket's is.
+func (s Server) handSocketOver(w http.ResponseWriter, r *http.Request, pool *RemotePool, response *http.Response, key, target string, claimed uint64, mode remotePoolHoldMode, ttl time.Duration) peerForwardOutcome {
+	account := response.Header.Get(subrouterAccountHeader)
+	out := peerForwardOutcome{Served: true, Status: response.StatusCode, ServedAccount: account}
+	pool.breaker.success(time.Now())
+	pool.routed.note(string(providerForRequest("", r.URL.Path)), target, time.Now())
+	notePeerTargetServed(r.Context(), pool, target, out)
+	if mode == remotePoolHoldSet {
+		pool.delegations.setServed(key, time.Now(), ttl, account, pool.name(), target != "")
+	} else {
+		pool.delegations.release(key, claimed)
+	}
+	writeGoTo(w, pool.Fingerprint)
 	return out
 }
 

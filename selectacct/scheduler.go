@@ -256,6 +256,8 @@ func (s Score) missingModelSupport() ModelSupport {
 }
 
 type Scheduler struct {
+	// poolsEqual: no account is preferred for being local (WithEqualPools).
+	poolsEqual    bool
 	scores        map[string]Score
 	sessionCounts map[string]int
 	// liveSessionCounts is per-account CURRENT concurrency (sessions with
@@ -501,14 +503,30 @@ func (s Scheduler) rankingPace(score Score, pace float64, now time.Time) float64
 	if s.nonFableClaudeTurn && score.ResetChoice.Meter != ResetChoiceFable {
 		pace *= score.FableSpentFactor()
 	}
+	local := float64(LocalPreferenceRatio)
+	if s.poolsEqual {
+		local = 1
+	}
 	switch {
 	case score.holdsReset(now):
-		return pace * LocalPreferenceRatio * ResetHoldPreferenceRatio
+		return pace * local * ResetHoldPreferenceRatio
 	case !score.Remote:
-		return pace * LocalPreferenceRatio
+		return pace * local
 	}
 	return pace
 }
+
+// WithEqualPools ranks a peer's accounts and this daemon's own alike: no
+// LocalPreferenceRatio, and no tie goes to an account for being local. It is
+// for a turn whose agent runs on another machine, to which every box's
+// accounts are the same (PATCHES §153).
+func (s Scheduler) WithEqualPools() Scheduler {
+	s.poolsEqual = true
+	return s
+}
+
+// PoolsEqual reports whether s was made by WithEqualPools.
+func (s Scheduler) PoolsEqual() bool { return s.poolsEqual }
 
 // ShortBurnTolerance is how much of the projected overspend is forgiven: 1.0
 // refuses an account whose current burn, carried to the reset, would spend

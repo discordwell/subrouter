@@ -207,6 +207,16 @@ func ExtractModel(r *http.Request, maxBodyBytes int64) string {
 	return inspectRequestBody(r, maxBodyBytes).model
 }
 
+// NamedInBody is the session id and the model that body, r's body in memory,
+// names. It reads the body where it is and keeps no copy.
+func NamedInBody(r *http.Request, body []byte, maxBodyBytes int64) (id, model string) {
+	if len(body) == 0 || maxBodyBytes <= 0 || !strings.Contains(r.Header.Get("Content-Type"), "json") {
+		return "", ""
+	}
+	named := inspectWire(body, false, max(maxBodyBytes, modelScanMaxBodyBytes), r.Header.Get("Content-Encoding"))
+	return named.id, named.model
+}
+
 var jsonServiceTierFieldPattern = regexp.MustCompile(`"service_tier"\s*:\s*"([A-Za-z0-9_.-]{0,64})"`)
 
 // ExtractServiceTier returns the request body's top-level service_tier

@@ -2,6 +2,7 @@ package selectacct
 
 import (
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/discordwell/subrouter/account"
@@ -174,7 +175,7 @@ func (s Scheduler) compare(left, right account.Account, now time.Time, allowEndg
 			case by > 0:
 				return false, rightOffer.Why(now)
 			}
-			return compareTied(left, right, leftScore, rightScore)
+			return s.compareTied(left, right, leftScore, rightScore)
 		}
 		// The Fable week hold (PATCHES §118): an Opus or Sonnet turn goes to
 		// an account at or under its Fable line only when every account that
@@ -348,11 +349,11 @@ func (s Scheduler) compare(left, right account.Account, now time.Time, allowEndg
 			return leftBucket > rightBucket, "its short window expires sooner, so that budget is worth spending now"
 		}
 	}
-	return compareTied(left, right, leftScore, rightScore)
+	return s.compareTied(left, right, leftScore, rightScore)
 }
 
 // compareTied orders two accounts nothing above it separated.
-func compareTied(left, right account.Account, leftScore, rightScore Score) (bool, string) {
+func (s Scheduler) compareTied(left, right account.Account, leftScore, rightScore Score) (bool, string) {
 	// Local preference outranks every SECONDARY signal. It sits below the rate
 	// terms -- weekly pace already carries the LocalPreferenceRatio advantage,
 	// and an expiring peer budget is a real reason to cross the network -- but
@@ -361,7 +362,7 @@ func compareTied(left, right account.Account, leftScore, rightScore Score) (bool
 	// headroom tiebreak, which is not what preferring local means.
 	//
 	// Inert within a single pool, where every candidate is local.
-	if leftScore.Remote != rightScore.Remote {
+	if leftScore.Remote != rightScore.Remote && !s.poolsEqual {
 		return !leftScore.Remote, "local pool preferred; the rate signals tied"
 	}
 	// Sessions modulate headroom rather than outranking it.
@@ -369,6 +370,14 @@ func compareTied(left, right account.Account, leftScore, rightScore Score) (bool
 	rightRoom := rightScore.spreadAdjusted(rightScore.Headroom)
 	if leftRoom != rightRoom {
 		return leftRoom > rightRoom, "more headroom after the live-session discount"
+	}
+	if s.poolsEqual {
+		// Parked sessions are counted here for this daemon's accounts alone,
+		// and an account's name is the same wherever it is ranked.
+		if leftName, rightName := nameInItsPool(left.ID), nameInItsPool(right.ID); leftName != rightName {
+			return leftName < rightName, "tied; ordered by account name"
+		}
+		return left.ID < right.ID, "tied; ordered by account id"
 	}
 	if leftScore.Sessions != rightScore.Sessions {
 		return leftScore.Sessions < rightScore.Sessions, "carrying fewer sticky sessions"
@@ -378,6 +387,12 @@ func compareTied(left, right account.Account, leftScore, rightScore Score) (bool
 	// separates them and the ordering really is alphabetical. Saying so is more
 	// useful than inventing a reason.
 	return left.ID < right.ID, "tied; ordered by account id"
+}
+
+// nameInItsPool is the account's id on the daemon that holds it: a peer's
+// candidate carries it after the last NUL.
+func nameInItsPool(id string) string {
+	return id[strings.LastIndexByte(id, 0)+1:]
 }
 
 // fableSpentDecides reports whether the Fable-spent factor is what decided a

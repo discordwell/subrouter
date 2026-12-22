@@ -41,6 +41,7 @@ import (
 	agentqwen "github.com/discordwell/subrouter/internal/agents/qwen"
 	"github.com/discordwell/subrouter/internal/broker"
 	"github.com/discordwell/subrouter/internal/buildversion"
+	"github.com/discordwell/subrouter/internal/relay"
 	"github.com/discordwell/subrouter/internal/transcript"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
@@ -266,6 +267,9 @@ type Server struct {
 	// none. Additive only: see access_tokens.go. A pointer, because Server is
 	// copied per request and into PublicHandler and they share one cache.
 	AccessTokens *accesstoken.Checker
+	// SharedClients copies client machines' tokens between boxes (PATCHES
+	// §153). Nil shares none.
+	SharedClients *SharedClients
 	// PublicAdmin mounts the admin routes on the PUBLIC listener too, behind
 	// named admin-role access tokens and nothing else (PATCHES §43.1): never
 	// the static admin token, never the import token, never loopback, a
@@ -4574,6 +4578,12 @@ func (s Server) routeTable() []serverRoute {
 			publicHandler: s.requireProxyToken(s.handleUsageStatus, true),
 			publicAdmin:   true,
 		},
+		// The other boxes place sessions here and ask whose they are (PATCHES
+		// §153). Public, because the boxes' link is the public listener;
+		// handoverAllowed is the gate.
+		fn(placePath, s.handlePlace, true),
+		fn(whosePath, s.handleWhose, true),
+		fn(clientTokensPath, s.handleClientTokens, true),
 		admin("/_subrouter/claude-web-balance", s.requireAdmin(s.handleClaudeWebBalance)),
 		admin("/_subrouter/qwen-console", s.requireAccountImportAuth(s.handleQwenConsoleImport)),
 		admin("/_subrouter/rate-limit-reset", s.requireAdmin(s.handleRateLimitReset)),
@@ -4950,6 +4960,7 @@ func (s Server) handleStreamStats(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s Server) handleReady(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set(relay.PackedHeader, relay.PackedZstd)
 	if s.Lifecycle != nil && s.Lifecycle.Draining() {
 		w.WriteHeader(http.StatusServiceUnavailable)
 		writeJSON(w, map[string]any{"ok": false, "draining": true})
@@ -8202,6 +8213,7 @@ func (s Server) proxyHandler() http.Handler {
 			// header on r.
 			dropAccountSelectors(r.Header)
 		}
+		r = withRelayTurn(r)
 		if !s.RequireSessionLease && rootHealthProbeRequest(r) {
 			if s.rootHealth != nil {
 				s.rootHealth.ServeHTTP(w, r)
@@ -8348,16 +8360,19 @@ func (s Server) proxyHandler() http.Handler {
 		// A hold's retry was admitted against a quiesce by the hold
 		// (holdRetry), which a quiesce ends with the answer it kept.
 		if s.Lifecycle != nil && s.Lifecycle.Quiesced() && !holdRetry(r) {
+			w.Header().Set(relay.ReasonHeader, relay.ReasonDraining)
 			http.Error(w, "subrouter is quiesced", http.StatusServiceUnavailable)
 			return
 		}
 		if s.Lifecycle != nil && s.Lifecycle.Draining() && !holdRetry(r) && !s.allowDrainingProxyRequest(agentType, sessionID) {
+			w.Header().Set(relay.ReasonHeader, relay.ReasonDraining)
 			http.Error(w, "subrouter is draining", http.StatusServiceUnavailable)
 			return
 		}
 		if !holdRetry(r) {
 			endProxyRequest, admitted := s.Lifecycle.TryBeginProxyRequest()
 			if !admitted {
+				w.Header().Set(relay.ReasonHeader, relay.ReasonDraining)
 				http.Error(w, "subrouter is quiesced", http.StatusServiceUnavailable)
 				return
 			}
@@ -8455,6 +8470,11 @@ func (s Server) proxyHandler() http.Handler {
 		// key) reads where the conversation lives and never moves it: no pin,
 		// no sticky re-pick, no comparator, and a peer hold it only follows.
 		sideChannel := sideChannelRequest(requestProvider, sessionAgentType, sessionID, r)
+		// A relay's turn whose session lives on another box goes there, and
+		// that box decides the rest (PATCHES §153).
+		if peerAllowed && boundLease == nil && s.sendToItsBox(w, r, requestProvider, sessionAgentType, sessionID) {
+			return
+		}
 		// The client's model, before any rewrite below, on a turn this daemon
 		// places. A turn the Bedrock-primary stage above served is on no pool
 		// account, so it records nothing. A change of it releases the session
@@ -8672,24 +8692,7 @@ func (s Server) proxyHandler() http.Handler {
 			// (a session-store error) takes today's error path below, which
 			// answers 503 -- a decline the decider already treats as a refusal
 			// of this peer.
-			var refusal *targetRefusedError
-			if errors.As(err, &refusal) {
-				if s.Logger != nil {
-					fields := []any{
-						"agent", sessionAgentType,
-						"session", sessionID,
-						"target_account", refusal.Account,
-						"reason", refusal.Reason,
-						"continuing", refusal.Continuing,
-					}
-					if refusal.Verdict != nil {
-						fields = append(fields,
-							"live_sessions", refusal.Verdict.LiveSessions,
-							"allowed_sessions", refusal.Verdict.AllowedSessions)
-					}
-					s.Logger.Info("targeted placement refused", append(fields, "remote_addr", clientRemoteIP(r))...)
-				}
-				writeTargetRefusal(w, refusal.Account, refusal.Reason, refusal.Continuing, refusal.Verdict)
+			if s.refuseTarget(w, r, sessionAgentType, sessionID, err) {
 				return
 			}
 		}
