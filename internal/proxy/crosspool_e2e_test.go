@@ -250,7 +250,9 @@ func (b *e2eBox) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		recorder := httptest.NewRecorder()
-		handler.ServeHTTP(recorder, r)
+		plain := r.Clone(r.Context())
+		plain.Header.Del("Accept-Encoding")
+		handler.ServeHTTP(recorder, plain)
 		var rows []map[string]any
 		if err := json.Unmarshal(recorder.Body.Bytes(), &rows); err == nil {
 			for _, row := range rows {
