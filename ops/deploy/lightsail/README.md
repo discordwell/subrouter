@@ -1,9 +1,13 @@
-# Run a box on AWS Lightsail
+# A box on AWS Lightsail: what the scripts do
 
-A box is a second subrouter daemon on a small Linux machine that stays on while the laptop comes and goes. The laptop reaches it over Tailscale. It costs about $5 a month, and needs no load balancer and no NAT gateway.
+A box is a second subrouter daemon on a small Linux machine that stays on while the laptop comes and goes. The laptop reaches it over Tailscale.
+
+**To set one up, measure it or move it to another plan, follow [GUIDE.md](GUIDE.md).** It is written for a coding agent, and a person can follow it as well. This page is the reference behind it.
 
 | File | Runs on | What it does |
 |---|---|---|
+| `box.py` | the laptop | Makes the machine, measures the box, chooses its plan, and moves it to a bigger or smaller machine and back. |
+| `on_box.py` | the box | The part of `box.py` that needs root there. `box.py` sends it over ssh, and it is not installed. |
 | `push-box.sh` | the laptop | Uploads a Linux build and one of the two scripts below to the box over ssh, and runs it there. |
 | `bootstrap.sh` | the box | Installs Tailscale and the daemon, keeps or mints its three tokens, and prints the laptop's configuration. |
 | `deploy-box.sh` | the box | Swaps in a new build, verifies both listeners, and rolls back on a failed check. |
@@ -20,85 +24,21 @@ A dead credential still parses and still looks unexpired, and it gets 401 foreve
 
 Move one account at a time, and never let both daemons hold the same one. A move is a cutover, not a copy.
 
-## 1. Create the instance
+`box.py` moves a whole box, with every account on it, from one machine to another. A lock on each machine names the one that may run the daemon, and the other one's daemon and Tailscale do not start, a reboot included. `on_box.py`'s header describes the lock.
 
-In the Lightsail console, or with the AWS CLI:
+## What bootstrap takes
 
-```bash
-aws lightsail create-instances \
-  --region <region> \
-  --instance-names <instance-name> \
-  --availability-zone <availability-zone> \
-  --blueprint-id ubuntu_24_04 \
-  --bundle-id nano_3_0
-```
-
-`nano_3_0` is the $5 bundle, with 512 MB of memory and a public IPv4 address. `micro_3_0`, at $7, has 1 GB. Attach a static IP to the instance in the console, under Networking, so that the address stays the same. Pick a region near you, because every request the box serves pays this hop. Bundle and blueprint IDs change, so confirm them with `aws lightsail get-bundles` and `aws lightsail get-blueprints`.
-
-Give the instance a `Host` entry in `~/.ssh/config`, so that every command below names it by alias:
-
-```text
-Host box-public
-  HostName 203.0.113.10
-  User ubuntu
-  IdentityFile ~/.ssh/<lightsail-key>.pem
-```
-
-## 2. Build the binary
-
-Build from this repo. Do not use upstream's install script or release: they lack the guard that makes a non-loopback bind refuse to serve without a proxy token (PATCHES §12).
-
-Check the box's architecture first. `ssh box-public uname -m` prints `x86_64` for `GOARCH=amd64`, or `aarch64` for `GOARCH=arm64`. From the repo root:
-
-```bash
-GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o /tmp/subrouter-linux ./cmd/subrouter
-grep -a -c 'refusing to bind' /tmp/subrouter-linux    # 1 or more
-```
-
-`bootstrap.sh` runs the build and checks for the same guard before it replaces the installed binary. It refuses a build that fails either check.
-
-## 3. Bootstrap the box
-
-```bash
-SUBROUTER_PUBLIC_PORT=31416 SUBROUTER_BOX_NAME=box \
-  ops/deploy/lightsail/push-box.sh bootstrap /tmp/subrouter-linux --host box-public
-```
-
-On the first run, `tailscale up` prints a URL. Open it to add the box to your tailnet. The rest runs unattended.
+`push-box.sh bootstrap <linux-binary> --host <ssh-target>` passes these on:
 
 - `SUBROUTER_BOX_NAME` names the box. It becomes the box's Tailscale host name on the first run, and the name in the laptop configuration that bootstrap prints. The default is `box`.
 - `SUBROUTER_PUBLIC_PORT=31416` adds the TLS listener, on every address. The laptop's daemon peers with the box there, pinned to the box's certificate. Until you open the port in the Lightsail firewall, only the tailnet reaches it. Left unset, a re-run keeps what is configured, and `off` removes the listener.
 - The private listener, on `:31415`, carries the admin surface. It binds only the box's tailnet address, and bootstrap checks that.
 
-Bootstrap prints the box's tailnet address, the admin, import and proxy tokens, and the certificate pin. It also prints the `sr server add` command and the peers-file entry that step 4 uses. A re-run keeps the tokens, so the laptop's configuration stays valid. If the connection drops during bootstrap, run it again: a re-run converges. Bootstrap refuses to cross the Codex credential-isolation boundary (PATCHES §23). Use `push-box.sh deploy` with `ATTEST_FIRST=1` for that.
+Bootstrap runs the build before it replaces the installed binary, and refuses one that does not run on the box or that lacks the guard against a non-loopback bind without a proxy token (PATCHES §12). A re-run keeps the tokens, so the laptop's configuration stays valid. If the connection drops during bootstrap, run it again: a re-run converges. Bootstrap refuses to cross the Codex credential-isolation boundary (PATCHES §23). Use `push-box.sh deploy` with `ATTEST_FIRST=1` for that.
 
-After this step, reach the box over the tailnet as `ubuntu@box`, or as `ubuntu@100.64.0.10` if MagicDNS is off.
+## Reach the box when the tailnet is down
 
-## 4. Point the laptop at the box
-
-The laptop uses the box in two ways, and each has its own configuration. Both work only on a laptop that holds `remote.key` (PATCHES §17; `ops/bin/subrouter-remote-key` sets it up). Without the key, `sr` rejects `sr server` and `sr claude move` the way it rejects a typo, with `unknown account command "server"` and `unknown command: sr claude move`, and the daemon ignores its peers file.
-
-`sr` runs admin commands against the box, such as account moves and status. Paste the command that bootstrap printed:
-
-```bash
-sr server add box --url http://100.64.0.10:31415 --tailscale-node-id '<node-id>' \
-  --admin-token '<admin token>' --account-import-token '<import token>'
-curl -fsS http://100.64.0.10:31415/_subrouter/health
-```
-
-Bootstrap fills in the box's node ID. Without it, and with no public admin path, `sr claude move` to a plain `http` URL sends nothing. Leave out `--default`: it rewrites the laptop's Codex config and `cloud.json`, and restarts the daemon outside `deploy-laptop.sh`.
-
-The health route answers without a token, so it works as a liveness check from any machine on the tailnet.
-
-The laptop's daemon sends turns to the box when its own accounts run low. It reads its peers from the file that `SUBROUTER_REMOTE_POOLS_FILE` names, which must be mode 0600. Bootstrap prints the box's entry:
-
-```json
-{"peers": [{"name": "box", "url": "https://100.64.0.10:31416", "token": "<proxy token>", "fingerprint": "<pin>"}]}
-```
-
-Put `SUBROUTER_REMOTE_POOLS_FILE` in the daemon's environment. Under the supervisor, that is the `env` of `~/.subrouter/worker-config.json`, followed by a deploy of the installed binary (`ops/LAPTOP.md`).
-
-To keep the box reachable when the tailnet is down, open the port in the Lightsail firewall last, once the pin, the token split, and the 404 on every admin path are confirmed. Then set the entry's `url` to `https://203.0.113.10:31416`, and add `SUBROUTER_PEER_TAILNET=box=100.64.0.10` beside `SUBROUTER_REMOTE_POOLS_FILE`. The daemon still dials the tailnet first, with the same pin, and falls back to the public address (PATCHES §68). Add the same fallback for `sr`:
+Once port 31416 is open in the Lightsail firewall, a peer entry can use `https://203.0.113.10:31416`. Add `SUBROUTER_PEER_TAILNET=box=100.64.0.10` to the environment of the laptop's daemon. It then dials the tailnet first, with the same pin, and falls back to the public address (PATCHES §68). Add the same fallback for `sr`:
 
 ```bash
 sr server add box --url http://100.64.0.10:31415 \
@@ -107,32 +47,16 @@ sr server add box --url http://100.64.0.10:31415 \
 
 The pin is the trust decision, because no CA signs this certificate. Take it from bootstrap's output, or from `sudo subrouter fingerprint --sessions /var/lib/subrouter/sessions.json` on the box over the tailnet. Never take it from the public address: whoever answers there gives you their own.
 
-The proxy token spends the pool and reads its stats, which is what a peer needs. The admin token is never accepted on `:31416`. To give the laptop a credential you can revoke alone, mint a peer-role token on the box and put it in the entry's `token` (PATCHES §43.1):
+The proxy token spends the pool and reads its stats, which is what a peer needs. The admin token is never accepted on `:31416`. To give the laptop a credential you can revoke alone, mint a peer-role token on the box and put it in the peer entry (PATCHES §43.1):
 
 ```bash
 sudo -u subrouter /usr/local/bin/subrouter token mint laptop --role peer --expires 90d \
   --sessions /var/lib/subrouter/sessions.json
 ```
 
-## 5. Move accounts, one at a time
+## Close public SSH
 
-```bash
-sr claude move <name> box
-```
-
-`move` uploads the credential, confirms that the box can use it, and then removes the local profile, so only the box refreshes the token. A local profile left behind is still refreshed by the laptop's daemon, and one of the two copies dies. Any failure keeps the local profile.
-
-Check with the box, not with the client:
-
-```bash
-curl -fsS -H "Authorization: Bearer <admin token>" http://100.64.0.10:31415/_subrouter/accounts
-```
-
-Start with the account that has the least left this week, which `srq pool` shows. If the move goes wrong, you lose little. `sr server login box` signs a Codex account in on the box directly.
-
-## 6. Close public SSH, last
-
-Once the tailnet path works, delete the SSH (22) rule in the Lightsail console, under Networking. You keep access as `ssh ubuntu@box` over Tailscale SSH. Do this before Tailscale works, and you are locked out of a box that holds your credentials.
+Once the tailnet path works, you can delete the SSH (22) rule in the Lightsail console, under Networking. You keep access as `ssh ubuntu@box` over Tailscale SSH. Do this before Tailscale works, and you are locked out of a box that holds your credentials. Then tell `box.py` the way in: add `"ssh": "ubuntu@box"` to `~/.config/subrouter/boxes/box.json`. A move opens port 22 on the new machine while it needs it, and closes it again.
 
 ## Deploy an upgrade
 
@@ -223,4 +147,10 @@ The harness stubs ssh, sudo, systemctl, curl and the binary, and moves every fix
 ```bash
 ops/bin/sr-local-ci --docker -run 'TestDeployScripts/(box|boot|push)-' deploy
 DEPLOY_TESTS_SANDBOX=1 bash ops/deploy/tests/deploy-scripts-test.sh '=box-default-ok'
+```
+
+`box.py`, `on_box.py` and the commands of `GUIDE.md` have their own cases, on stand-ins for AWS, ssh and the boxes. They start no Mac tool, so they need no sandbox:
+
+```bash
+python3 ops/deploy/tests/lightsail_test.py
 ```

@@ -500,7 +500,7 @@ A box is a second daemon on an always-on Linux machine. The laptop ranks the box
 
 ### Deploy the box
 
-[ops/deploy/lightsail/README.md](deploy/lightsail/README.md) creates the box and deploys this fork to it with `ops/deploy/lightsail/deploy-box.sh` and `ops/deploy/lightsail/bootstrap.sh`. The box serves its private listener on its tailnet address, port 31415, and a TLS public listener on port 31416. The public listener mounts no admin route unless the box sets `SUBROUTER_PUBLIC_ADMIN=1`.
+[ops/deploy/lightsail/GUIDE.md](deploy/lightsail/GUIDE.md) creates the box, installs this fork on it, measures it, and moves it to a bigger or smaller plan. [ops/deploy/lightsail/README.md](deploy/lightsail/README.md) says how to deploy an upgrade. The box serves its private listener on its tailnet address, port 31415, and a TLS public listener on port 31416. The public listener mounts no admin route unless the box sets `SUBROUTER_PUBLIC_ADMIN=1`.
 
 The laptop needs a `remote.key` before it arms the peer link or runs `sr server` and `sr claude move` ([GETTING-STARTED.md](GETTING-STARTED.md), "Unlock the remote commands"). The box needs none. The key gates only the daemon that sends turns away and the commands that reach a server, and the box only serves.
 
