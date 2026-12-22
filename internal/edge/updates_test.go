@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -24,6 +25,18 @@ func (m *Machine) another() {
 	if *old {
 		m.old = !m.old
 	}
+}
+
+// versions says which version each machine runs, for a failure in a world that is played with -old.
+func (c *Chat) versions() string {
+	if !*old || c.from == nil {
+		return ""
+	}
+	var all []string
+	for _, m := range c.from.lab.machines {
+		all = append(all, m.name+" "+map[bool]string{true: "OLD", false: "new"}[m.old])
+	}
+	return "[" + strings.Join(all, ", ") + "] "
 }
 
 var old = flag.Bool("old", false, "the worlds begin on the version of EDGE_OLD, and each replacement changes the version")
