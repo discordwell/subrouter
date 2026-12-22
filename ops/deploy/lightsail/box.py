@@ -33,6 +33,8 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 BOXES = os.path.expanduser(os.environ.get("SUBROUTER_BOXES_DIR") or "~/.config/subrouter/boxes")
 BLUEPRINT = "ubuntu_24_04"
 SPARE = 1.25  # a plan must carry a quarter more than was measured
+LEAST_MEMORY = 2  # GB. On 1 GB the kernel killed a daemon in use five times in half an hour
+PER_GB = 0.09  # dollars for each GB that goes out beyond the allowance, in the US, Canada and Europe
 
 # The plans with a public IPv4 address: dollars a month, processors, GB of memory, GB of disk and GB of traffic
 # (aws lightsail get-bundles, 2026-12), then what the plan's page leaves out. The share of each processor it
@@ -66,6 +68,11 @@ def plan(name):
     price, cpus, memory, disk, traffic, share, mbit = PLANS[name]
     return {"name": name, "price": price, "cpus": cpus, "memory": memory, "disk": disk, "traffic": traffic,
             "cores": round(cpus * share, 2), "mbit": mbit}
+
+
+def extra(p, traffic):
+    """Dollars a month for traffic on a plan. Both ways use the allowance up; only what goes out is charged."""
+    return PER_GB * min(traffic["out"], max(0, traffic["both"] - p["traffic"]))
 
 
 def say(text=""):
@@ -228,11 +235,24 @@ def start(machine, other):
     machine.op("start")
 
 
+def learn(box, name, keys=None):
+    """Add host keys that a machine may show. With none, forget those of an earlier machine of that name."""
+    path = path_of(box["name"], "known_hosts")
+    try:
+        with open(path) as f:
+            lines = f.read().splitlines()
+    except FileNotFoundError:
+        lines = []
+    lines = lines + ["%s %s" % (name, key) for key in keys] if keys else [l for l in lines if l.split()[0] != name]
+    write_private(path, "".join(l + "\n" for l in dict.fromkeys(lines)))
+
+
 def make(machine, on, blueprint=None, snapshot=None):
-    """An instance on a plan, running and answering ssh. One that is there already is kept."""
+    """An instance on a plan, running. One that is there already is kept."""
     box = machine.box
     info = machine.info()
     if not info:
+        learn(box, machine.name)
         if snapshot:
             aws(box, "create-instances-from-snapshot", "--instance-names", machine.name, "--availability-zone", box["zone"],
                 "--instance-snapshot-name", snapshot, "--bundle-id", on)
@@ -353,6 +373,7 @@ def create(args):
              ("Wait for ssh, then add swap", prepare)]
     say("%s: $%d a month in %s. It sustains %s cores and %d Mbit/s, with %s GB of memory."
         % (on["name"], on["price"], box["zone"], on["cores"], on["mbit"], on["memory"]))
+    say("%d GB of traffic a month are included, both ways. Each GB that goes out beyond that costs about $%s" % (on["traffic"], PER_GB))
     if args.check:
         return would(steps)
     save(box)
@@ -408,6 +429,7 @@ def measure(args):
     credit = history(box, machine.name, "BurstCapacityPercentage", "Percent", "Average")
     mem = m["memory"]
     m.update(plan=on["name"], hours=len(cores), cores=round(m["busy"] * on["cpus"], 2), cores_day=round(busiest_day(cores), 2),
+             traffic={"both": round(sum(came + went) / max(1, len(came)) * 730 / 1e9), "out": round(sum(went) / max(1, len(went)) * 730 / 1e9)},
              mbit_hour=round(max((v * 8 / 3600 / 1e6 for v in came + went), default=0), 1),
              memory_gb=round((mem["total_mb"] - mem["available_mb"] + mem["swap_used_mb"]) / 1024, 1))
     write_private(path_of(box["name"], "measured.json"), json.dumps(m, indent=2) + "\n")
@@ -415,7 +437,9 @@ def measure(args):
     say("  requests    %s a second" % m["requests_per_second"])
     say("  processor   %s cores now, %s over the busiest day. The plan sustains %s" % (m["cores"], m["cores_day"], on["cores"]))
     if credit:
-        say("  burst       %d%% of the credit is left, and %d%% at the lowest" % (credit[-1], min(credit)))
+        over = m["cores"] - on["cores"]  # the credit holds a day of what the plan sustains
+        say("  burst       %d%% of the credit is left, and %d%% at the lowest%s" % (credit[-1], min(credit),
+            ". As busy as now, it lasts %d hours" % (credit[-1] / 100 * 24 * on["cores"] / over) if over > 0 else ""))
     say("  network     %s Mbit/s in and %s out now, %s in the busiest hour. The plan sustains %d each way"
         % (m["mbit_in"], m["mbit_out"], m["mbit_hour"], on["mbit"]))
     say("  held back   AWS held back %d packets in, %d out and %d for their number"
@@ -428,9 +452,8 @@ def measure(args):
     if first["turns"]:
         say("  first byte  half of %d turns within %s s, 90%% within %s s" % (first["turns"], first["half"], first["ninety"]))
     if came:
-        both, sent = [sum(v) / len(came) * 730 / 1e9 for v in (came + went, went)]
-        say("  traffic     %d GB a month at this rate, both ways, of %d allowed. AWS would charge for %d GB"
-            % (both, on["traffic"], min(sent, max(0, both - on["traffic"]))))
+        say("  traffic     %d GB a month at the rate of these hours, both ways, of %d included. The rest costs up to $%d"
+            % (m["traffic"]["both"], on["traffic"], extra(on, m["traffic"])))
     say("saved. Next: box.py choose %s" % box["name"])
 
 
@@ -443,6 +466,7 @@ def choose(args):
     if args.requests is not None:
         r = args.requests
         used, now = {"cores": r * CORES_PER_REQUEST, "mbit": r * MBIT_PER_REQUEST, "memory": 0.8 + 0.1 * r, "disk": 10}, None
+        month = {"both": 2 * r * MBIT_PER_REQUEST / 8000 * 3600 * 730, "out": r * MBIT_PER_REQUEST / 8000 * 3600 * 730}
         say("%s requests a second, at what they cost on one busy box:" % r)
     else:
         box = load(args.box)
@@ -451,28 +475,33 @@ def choose(args):
                 m = json.load(f)
         except FileNotFoundError:
             raise Stop("%s was not measured yet: box.py measure %s" % (box["name"], box["name"]))
-        now, day = m["plan"], m["hours"] >= 24
+        now, day, month = m["plan"], m["hours"] >= 24, m["traffic"]
         # The burst credit holds a day of what the plan sustains, so a day's average is what has to fit.
         # Network credit is gone in minutes, so there it is the busiest hour. Without a day of readings, the sample counts too.
         used = {"cores": m["cores_day"] if day else max(m["cores_day"], m["cores"]),
                 "mbit": m["mbit_hour"] if day else max(m["mbit_hour"], m["mbit_in"], m["mbit_out"]),
                 "memory": m["memory_gb"], "disk": m["disk_used_gb"]}
         say("%s, measured at %s requests a second:" % (box["name"], m["requests_per_second"]))
-        if not day:
-            say("  only %d hours of readings. Measure again when the machine has served for a day" % m["hours"])
     need = {k: round(v * SPARE, 2) for k, v in used.items()}
+    need["memory"] = max(need["memory"], LEAST_MEMORY)
     say("  with a quarter to spare it needs %s cores all day, %s Mbit/s, %s GB of memory and %s GB of disk"
         % (need["cores"], need["mbit"], need["memory"], need["disk"]))
-    say("    plan         $ a month  cores  Mbit/s  memory  disk")
-    pick = next((p for p in map(plan, PLANS) if not shortages(p, need)), None)
+    say("    plan         $ a month  traffic  cores  Mbit/s  memory  disk")
+    fits = [p for p in map(plan, PLANS) if not shortages(p, need)]
+    # Without a box nobody knows the month's traffic, and the plan's own price decides.
+    pick = min(fits, key=lambda p: p["price"] + (extra(p, month) if now else 0), default=None)
     for p in map(plan, PLANS):
         short = shortages(p, need)
-        say("  %s %-12s %9d  %5s  %6d  %6s  %4d  %s%s" % ("*" if p == pick else " ", p["name"], p["price"], p["cores"], p["mbit"], p["memory"], p["disk"],
-                                                       "short of " + ", ".join(short) if short else "fits", ", is now" if p["name"] == now else ""))
+        say("  %s %-12s %9d  %+7d  %5s  %6d  %6s  %4d  %s%s" % (
+            "*" if p == pick else " ", p["name"], p["price"], extra(p, month), p["cores"], p["mbit"], p["memory"], p["disk"],
+            "short of " + ", ".join(short) if short else "fits", ", is now" if p["name"] == now else ""))
+    say("  traffic is what goes out beyond the plan's allowance in a month %s" % ("like the measured hours" if now else "that is this busy all the time"))
     if not pick:
         say("no plan here carries that. Split the accounts over two boxes")
     elif pick["name"] == now:
         say("%s is right. Nothing to do" % now)
+    elif now and not day and pick["price"] < PLANS[now][0]:
+        say("only %d hours of readings, too few to go smaller. Measure again when it has served for a day" % m["hours"])
     elif now:
         say("next: box.py resize %s --plan %s --check" % (args.box, pick["name"]))
     else:
@@ -551,11 +580,7 @@ class Move:
     def first_copy(self):
         s, src, dst = self.src.look(), self.src.info(), self.dst.info()
         # The new machine takes the old one's host keys with the last copy, and is known by either.
-        known = path_of(self.box["name"], "known_hosts")
-        with open(known) as f:
-            lines = f.read().splitlines()
-        more = ["%s %s" % (self.dst.name, key) for key in s["host_keys"]]
-        write_private(known, "\n".join(dict.fromkeys(lines + more)) + "\n")
+        learn(self.box, self.dst.name, s["host_keys"])
         key = self.dst.op("move-key", src["privateIpAddress"], *[k.replace(" ", "~") for k in s["host_keys"]])["key"]
         self.src.op("trust", self.box["user"], dst["privateIpAddress"], key)
         self.src.via = self.dst
@@ -575,8 +600,8 @@ class Move:
             try:
                 start(self.src, self.dst)
             except Stop as worse:
-                raise Stop("the last copy failed: %s\nand %s could not be started again: %s\nNOTHING SERVES. Run the same command again now"
-                           % (why, self.src.name, worse))
+                raise Stop("the last copy failed: %s\nand %s could not be started again: %s\nNOTHING SERVES. Run the same command again now, or box.py back %s"
+                           % (why, self.src.name, worse, self.box["name"]))
             raise Stop("the last copy failed, so %s serves again: %s\nRun the same command again" % (self.src.name, why))
         note("copied")
 
@@ -667,7 +692,7 @@ def resize(args):
     src = Machine(box, box["instance"])
     now, on = plan(src.on()["bundleId"]), plan(args.plan)
     move = box.get("move")
-    if move and (move["back"] or move["plan"] != on["name"]):
+    if move and move["plan"] != on["name"]:
         raise Stop("%s is on its way to %s (%s). Finish that with the same command as before, or undo it with box.py back %s"
                    % (box["name"], move["to"], move["plan"], box["name"]))
     if not move and now["name"] == on["name"]:
@@ -691,7 +716,12 @@ def resize(args):
         if seen["others"] and not args.whole_disk and not args.leave_behind:
             raise Stop("%s also runs %s, which this does not move. Take the whole disk along with --whole-disk, or say --leave-behind"
                        % (src.name, ", ".join(seen["others"])))
-        box["move"] = {"to": free_name(box), "plan": on["name"], "whole_disk": args.whole_disk, "back": False}
+        before = box.get("previous") and Machine(box, box["previous"]).info()
+        if before and before["bundleId"] == on["name"] and not args.whole_disk:
+            say("%s is still there, on %s. The box goes back to it, and no new machine is made" % (before["name"], on["name"]))
+            box["move"] = {"to": before["name"], "plan": on["name"], "whole_disk": False, "back": True}
+        else:
+            box["move"] = {"to": free_name(box), "plan": on["name"], "whole_disk": args.whole_disk, "back": False}
     go(box, args)
 
 
@@ -701,7 +731,7 @@ def go(box, args):
         say("Steps 1 to %d stop nothing. From the stop to the start nothing serves: it was 64 and 77 seconds in two moves" % Move.PREPARE)
         return would(move.steps)
     save(box)
-    whole_disk = box["move"]["whole_disk"]
+    whole_disk, before = box["move"]["whole_disk"], box.get("previous")
     move.run(args.prepare)
     if args.prepare:
         say("prepared. %s still serves. The same command without --prepare does the rest" % move.src.name)
@@ -711,7 +741,9 @@ def go(box, args):
     if whole_disk:
         say("So does the snapshot, which holds your logins: aws lightsail delete-instance-snapshot --region %s --instance-snapshot-name %s-disk"
             % (box["region"], move.dst.name))
-    say("Until then box.py back %s returns to it, with the state as it is by then" % box["name"])
+    if before not in (None, move.src.name, move.dst.name) and Machine(box, before).info():
+        delete_hint(box, before)
+    say("Until then box.py back %s returns to %s, with the state as it is by then" % (box["name"], move.src.name))
 
 
 def back(args):

@@ -502,8 +502,13 @@ class World:
         elif "/_subrouter/" in url:
             address, port, path = re.match(r"https?://([^:/]+):(\d+)/_subrouter/(.*)", url).groups()
             name = self.at(address, int(port))
-            if name and self.serves(name) and (port == "31415" or "--public-addr" in slurp(self.root(name) + "/etc/default/subrouter")):
+            settings = slurp(self.root(name) + "/etc/default/subrouter") if name else ""
+            if name and self.serves(name) and (port == "31415" or "--public-addr" in settings):
                 code, body = ("200", '{\n  "ok": true\n}') if path == "health" else ("404", "404 page not found")
+                if port == "31415" and path == "accounts":
+                    admin = "Authorization: Bearer " + re.search(r"^SUBROUTER_ADMIN_TOKEN=(.*)$", settings, re.M).group(1)
+                    given = sys.stdin.read().strip() if "@-" in args else args[args.index("-H") + 1] if "-H" in args else ""
+                    code, body = ("200", json.dumps([{"id": "work", "provider": "claude", "label": "work"}] if self.login(name)[1] else [])) if given == admin else ("401", "unauthorized")
         if "-o" not in args and body:
             out(body)
         if "-w" in args:
@@ -661,6 +666,7 @@ class World:
         """The few sr commands that the guide uses, with sr's own words."""
         path = os.environ["HOME"] + "/.sr-rehearsal"
         servers = json.loads(slurp(path, "{}"))
+        here = json.loads(slurp(path + "-claude", '["home", "work"]'))
         if not os.path.exists(os.environ["HOME"] + "/.subrouter/codex/remote.key") and args[:2] != ["claude", "list"]:
             sys.stderr.write('unknown account command "%s"\n' % args[0])
             return 1
@@ -671,17 +677,23 @@ class World:
         elif args[:2] == ["server", "list"]:
             for name, url in servers.items():
                 out("%s\t%s" % (name, url))
-        elif args[:2] == ["claude", "move"] and len(args) == 4 and args[3] in servers:
+        elif args[:2] == ["claude", "move"] and len(args) == 4 and args[3] in servers and args[2] in here:
             name = self.at(re.match(r"http://([^:]+)", servers[args[3]]).group(1))
             if not name or not self.serves(name):
                 sys.stderr.write("server %s does not answer\n" % args[3])
                 return 1
             spew(self.login(name)[0], json.dumps({"generation": self.a["login"]}))
+            spew(path + "-claude", json.dumps([n for n in here if n != args[2]]))
             out('Moved "%s" to %s. %s is now its only owner.' % (args[2], args[3], args[3]))
         elif args[:2] == ["peer", "add"]:
-            out("saved peer %s (%s) in %s/.subrouter/peers.json" % (args[2], args[args.index("--url") + 1], os.environ["HOME"]))
+            peers = os.environ["HOME"] + "/.subrouter/peers.json"
+            url = args[args.index("--url") + 1]
+            spew(peers, json.dumps({"peers": [{"name": args[2], "url": url, "token": slurp(args[args.index("--token-file") + 1].replace("~", os.environ["HOME"], 1)).strip(),
+                                               "fingerprint": args[args.index("--fingerprint") + 1]}]}), 0o600)
+            out("saved peer %s (%s) in %s" % (args[2], url, peers))
         elif args[:2] == ["claude", "list"]:
-            out("work  you@example.com  Max")
+            for name in here:
+                out("%s  %s@example.com  Max" % (name, name))
         else:
             sys.stderr.write("the stand-in has no sr %s\n" % " ".join(args))
             return 2

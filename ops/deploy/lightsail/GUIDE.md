@@ -4,7 +4,7 @@ This guide is written for a coding agent. Follow it from the top to give the per
 
 A box is a small Linux machine that runs a second subrouter daemon. It stays on while the laptop comes and goes. The laptop's daemon ranks the box's accounts beside its own and sends turns to them.
 
-Run every command from the root of this repository. The examples use a box named `box` in `us-east-1`. Put your own name and region in their place, and the addresses that your run prints. A `bash` block is a command. The `text` block after it is what you should see, with `<...>` where a value differs. If you see something else, stop and read [When a step fails](#when-a-step-fails).
+Run every command from the root of this repository. The examples use a box named `box` in `us-east-1`. Put your own name and region in their place, and the addresses that your run prints. A `bash` block is a command. The `text` block after it is what you should see, with `<...>` where a value differs. An `sh` block is a command too, without a check of its own. If you see something else, stop and read [When a step fails](#when-a-step-fails).
 
 ## Rules that hold throughout
 
@@ -18,7 +18,7 @@ To try all of this first with no AWS account, see [Rehearse](#rehearse).
 
 ## 1. Check the laptop
 
-The laptop needs a working subrouter ([Get started](../../GETTING-STARTED.md)), Go, Python 3, the AWS CLI with a login, an ssh key, and Tailscale with the person signed in.
+The laptop needs a working subrouter ([Get started](../../GETTING-STARTED.md)), Go, Python 3, the AWS CLI with a login, an ssh key, and Tailscale with the person signed in. The last command lists the Claude accounts on the laptop.
 
 ```bash
 aws sts get-caller-identity
@@ -33,6 +33,7 @@ sr claude list
 go version go1.<...>
 100.<...>
 <...>/.ssh/id_ed25519.pub
+work <...>
 ```
 
 The AWS user needs the permission `lightsail:*`. With no ssh key, make one with `ssh-keygen -t ed25519 -N '' -f ~/.ssh/id_ed25519`. If the person's key has another name, add `--key <path>` to `create` in step 3. A key with a passphrase must be loaded with `ssh-add`, because the scripts cannot type it.
@@ -51,6 +52,17 @@ Go by the average number of requests a second over the busiest day, not by the p
 
 If you do not know the number, take `small_3_0`. One evening, 21 machines full of coding agents made 8 requests a second on one box. Step 8 measures the real number, and a move takes about a minute of downtime.
 
+**Traffic can cost more than the plan.** Tell the person this before you create anything. Each plan includes 3,072 to 7,168 GB a month, and every request uses it twice, on its way in and on its way out. What goes out beyond that costs about $0.09 a GB:
+
+| Requests a second, as an average over the whole month | GB out | Traffic on top of the plan |
+|---|---|---|
+| 0.25 | 1,400 | nothing |
+| 1 | 5,600 | $500 |
+| 2 | 11,200 | $1,000 |
+| 8 | 44,700 | $4,000 |
+
+A box that is busy for a few hours a day is far below that. Two real ones made 1,500 and 3,900 GB a month, both ways together.
+
 - The plan's page shows 2 processors for each of the first three rows. The numbers here are what AWS lets a plan use all day. A plan can go above them for a while, on credit.
 - Do not use `nano_3_0` or `micro_3_0`. On 1 GB, a daemon in use was killed for memory five times in half an hour.
 - Two small boxes sustain 0.8 cores for $24, more than one `large_3_0` for $44. The accounts are then split over two machines.
@@ -63,8 +75,9 @@ ops/deploy/lightsail/box.py choose --requests 2
 
 ```text
 2.0 requests a second, at what they cost on one busy box:
-  with a quarter to spare it needs 0.31 cores all day, 42.5 Mbit/s, 1.25 GB of memory and 12.5 GB of disk
-  * small_3_0           12    0.4     128       2    60  fits
+  with a quarter to spare it needs 0.31 cores all day, 42.5 Mbit/s, 2 GB of memory and 12.5 GB of disk
+  * small_3_0           12    +1005    0.4     128       2    60  fits
+  traffic is what goes out beyond the plan's allowance in a month that is this busy all the time
 next: box.py create <box> --plan small_3_0 --region <region> --check
 ```
 
@@ -78,6 +91,7 @@ ops/deploy/lightsail/box.py create box --plan small_3_0 --region us-east-1 --che
 
 ```text
 small_3_0: $12 a month in us-east-1a. It sustains 0.4 cores and 128 Mbit/s, with 2 GB of memory.
+3072 GB of traffic a month are included, both ways. Each GB that goes out beyond that costs about $0.09
 It would do this:
 [1/4] Make the instance box on small_3_0, with ubuntu_24_04
 [2/4] Give it a static address, box-ip
@@ -147,7 +161,7 @@ Give the person the link. It adds the box to their tailnet, with the name `box`.
 
 ```bash
 for i in $(seq 90); do grep -q '^== done' ~/.config/subrouter/boxes/box.bootstrap && break; sleep 2; done
-grep -E 'tailnet address|healthy|confirmed|^== done|bootstrap:' ~/.config/subrouter/boxes/box.bootstrap
+grep -E '^    (tailnet|healthy|confirmed: )|^== done|^bootstrap:' ~/.config/subrouter/boxes/box.bootstrap
 ```
 
 ```text
@@ -197,7 +211,9 @@ Added server: box
 
 ## 6. Give it accounts
 
-The box starts with none. Move them from the laptop one at a time, and begin with the one that has the least of its week left. Ask the person which accounts should live on the box. Leave the one that `claude-route status` names as the identity on the laptop. No Claude Code may be running on the profile itself ([Move accounts to the box](../../OPERATING.md#move-accounts-to-the-box)).
+The box starts with none. Ask the person which accounts should live on it. Move them from the laptop one at a time, and begin with the one that has the least of its week left.
+
+Leave at least one Claude account on the laptop. If `ops/bin/claude-route status` names an identity account, leave that one, because Claude Code's own account calls go through it. If the person has only one Claude account, tell them so and ask before you move it. No Claude Code may be running on the profile itself ([Move accounts to the box](../../OPERATING.md#move-accounts-to-the-box)).
 
 ```bash
 sr claude move work box
@@ -207,16 +223,26 @@ sr claude move work box
 Moved "work" to box. box is now its only owner.
 ```
 
-A failed move leaves the account on the laptop. Run the same command again. For a Codex account, the person signs in on the box directly: `SUBROUTER_CODEX_SERVER=box sr codex add <email>`.
+A failed move leaves the account on the laptop. Run the same command again. Then ask the box which accounts it has. The admin token goes from the file to `curl` without being shown:
+
+```bash
+awk '/^Admin token:/{print "Authorization: Bearer " $3}' ~/.config/subrouter/boxes/box.bootstrap |
+  curl -fsS -H @- http://100.64.0.10:31415/_subrouter/accounts | grep -o '"label": *"[^"]*"'
+```
+
+```text
+"label": "work"
+```
+
+For a Codex account, the person signs in on the box directly: `SUBROUTER_CODEX_SERVER=box sr codex add <email>`.
 
 ## 7. Let the laptop's daemon use it
 
-Over Tailscale the box works now. To keep it in reach when Tailscale is down, open its public port. The daemon answers there with TLS and asks for a token, and it serves no admin route there. Skip this command if everything that uses the box is on the tailnet:
+The box has a second port, 31416, for the laptop's daemon. It speaks TLS, asks for a token, and must show no admin route. Check that over Tailscale, before anybody else can reach it:
 
 ```bash
-aws lightsail open-instance-public-ports --region us-east-1 --instance-name box --port-info fromPort=31416,toPort=31416,protocol=TCP
-curl -sk https://203.0.113.10:31416/_subrouter/health
-curl -sk -o /dev/null -w '%{http_code}\n' https://203.0.113.10:31416/_subrouter/accounts
+curl -sk https://100.64.0.10:31416/_subrouter/health
+curl -sk -o /dev/null -w '%{http_code}\n' https://100.64.0.10:31416/_subrouter/accounts
 ```
 
 ```text
@@ -224,9 +250,20 @@ curl -sk -o /dev/null -w '%{http_code}\n' https://203.0.113.10:31416/_subrouter/
 404
 ```
 
-Any other number than 404 on the last line means that the port shows an admin route. Close it again: `aws lightsail close-instance-public-ports`, with the same arguments.
+If the last line is not 404, stop and leave the port closed.
 
-Now add the box as a peer. The laptop's daemon checks the box's certificate against the fingerprint. If you left the port closed, use the tailnet address in the `--url`.
+Now open the port to the internet, so that the box stays in reach when Tailscale is down on the laptop. If the person wants the box on their tailnet only, skip this command, and use `100.64.0.10` in place of `203.0.113.10` further down.
+
+```bash
+aws lightsail open-instance-public-ports --region us-east-1 --instance-name box --port-info fromPort=31416,toPort=31416,protocol=TCP
+curl -sk https://203.0.113.10:31416/_subrouter/health
+```
+
+```text
+  "ok": true<...>
+```
+
+Now add the box as a peer. The laptop's daemon checks the box's certificate against the fingerprint.
 
 ```bash
 awk '/^Proxy token:/{print $3}' ~/.config/subrouter/boxes/box.bootstrap > ~/.config/subrouter/boxes/box.token
@@ -239,7 +276,16 @@ sr peer add box --url https://203.0.113.10:31416 --token-file ~/.config/subroute
 saved peer box (https://203.0.113.10:31416) in <...>/.subrouter/peers.json
 ```
 
-The daemon reads that file by itself. `srq pool --remote` now lists the box's accounts, and their turns go through the box. The box is done. For a second box, do steps 2 to 7 again with another name, such as `second`, and other accounts.
+The daemon reads that file by itself. Now send one short real request through the laptop's daemon to the account on the box. It has to end in `HTTP 200  ok`:
+
+```sh
+ops/bin/srprobe -a work
+ops/bin/srq pool --remote
+```
+
+The second command lists the box's accounts as the laptop sees them. If the first one fails, the laptop's daemon has not been restarted since step 5, or the peer entry is wrong.
+
+The box is done. Port 22 stays open, and takes only keys. [Close public SSH](README.md#close-public-ssh) says how to close it. For a second box, do steps 2 to 7 again with another name, such as `second`, and other accounts.
 
 ## 8. Measure it
 
@@ -254,23 +300,23 @@ measuring box for 60 seconds. Nothing is changed
 on small_3_0, $12 a month, with <...> hours of AWS's readings
   requests    <...> a second
   processor   <...> cores now, <...> over the busiest day. The plan sustains 0.4
-  burst       <...>% of the credit is left, and <...>% at the lowest
+  burst       <...>% of the credit is left, and <...>% at the lowest<...>
   network     <...> Mbit/s in and <...> out now, <...> in the busiest hour. The plan sustains 128 each way
   held back   AWS held back <...> packets in, <...> out and <...> for their number
   memory      <...> GB used of 2, <...> MB of it in swap, swapping in at <...> kB/s
   waiting     for the processor <...>% of the time, for memory <...>%, for the disk <...>%
   first byte  half of <...> turns within <...> s, 90% within <...> s
-  traffic     <...> GB a month at this rate, both ways, of 3072 allowed. AWS would charge for <...> GB
+  traffic     <...> GB a month at the rate of these hours, both ways, of 3072 included. The rest costs up to $<...>
 saved. Next: box.py choose box
 ```
 
 How to read it:
 
-- **Processor.** Compare the busiest day with what the plan sustains. While credit is left, the plan goes above that. The credit holds one day of what the plan sustains. At 0% the box slows down to the sustained number.
+- **Processor.** Compare the busiest day with what the plan sustains. While credit is left, the plan goes above that. The credit holds one day of what the plan sustains. At 0% the box slows down to the sustained number. When the load has just grown, the busiest day does not show it yet, and the hours that the credit lasts do.
 - **Held back** counts packets that AWS delayed because the machine was over its network limit. It also counts very short peaks, and it rose on an $84 plan that had far more network than it used. It matters when the busiest hour is near what the plan sustains.
 - **Swapping in** above a few hundred kB/s, or waiting for memory, means that the plan is short of memory.
 - **First byte** is mostly the provider's own time. Compare it with itself, before and after a move.
-- **Traffic.** Both directions use up the allowance. AWS charges only for what goes out beyond it, at $0.09 a GB in the US and Europe. Boxes in one region on the same plan share their allowances. Traffic between two private addresses is free and not counted, and Tailscale uses those between two boxes of one region when it can.
+- **Traffic.** Both directions use up the allowance. AWS charges only for what goes out beyond it: $0.09 a GB in the US, Canada and Europe, and more elsewhere. Boxes in one region on the same plan share their allowances. The number is an upper limit, because traffic between two private addresses is free and is in it. Tell the person when the cost is more than they agreed to. A bigger plan includes little more.
 
 ## 9. Choose from the measurement
 
@@ -281,10 +327,10 @@ ops/deploy/lightsail/box.py choose box
 ```text
 box, measured at <...> requests a second:
   with a quarter to spare it needs <...> cores all day, <...> Mbit/s, <...> GB of memory and <...> GB of disk
-    plan         $ a month  cores  Mbit/s  memory  disk
+    plan         $ a month  traffic  cores  Mbit/s  memory  disk
 ```
 
-The line with `*` is the cheapest plan that fits. The last line is the command to run next, or `Nothing to do`.
+The line with `*` is the cheapest plan that fits, with its traffic counted. The last line is the command to run next, or `Nothing to do`. It does not go smaller on less than a day of readings.
 
 ## 10. Move it to that plan
 
@@ -352,19 +398,20 @@ ops/deploy/lightsail/box.py resize box --plan xlarge_3_0
 box runs on box-2, xlarge_3_0
 ```
 
-If the last copy fails, the old daemon starts again by itself, and the command says so. Check the result as a client sees it, then measure again after a day:
+If the last copy fails, the old daemon starts again by itself, and the command says so. Check that the new machine has the accounts, and on the real laptop send a request with `ops/bin/srprobe -a work` as in step 7:
 
 ```bash
-curl -fsS http://100.64.0.10:31415/_subrouter/health
 ssh box-public 'nproc'
+awk '/^Admin token:/{print "Authorization: Bearer " $3}' ~/.config/subrouter/boxes/box.bootstrap |
+  curl -fsS -H @- http://100.64.0.10:31415/_subrouter/accounts | grep -o '"label": *"[^"]*"'
 ```
 
 ```text
-  "ok": true<...>
 4
+"label": "work"
 ```
 
-`nproc` prints the new plan's processors.
+`nproc` prints the new plan's processors. Measure again after a day.
 
 ## 11. Go back, or clean up
 
@@ -385,17 +432,20 @@ box runs on box, small_3_0
 
 `back` copies the state home first. Never start the old daemon by hand instead: its logins are from before the move, and the box has used them up since. Before the move is finished, `back` undoes it.
 
-When the person is happy with the new machine, ask whether to delete the old one. A stopped machine costs as much as a running one. The last lines of `resize` and `back` print the command. Check first that it names the machine which the box does **not** run on:
+`back` works in both directions. Run it once more, and the box goes forward again to `box-2`. `resize` to a plan that the earlier machine has does the same, and makes no third one.
+
+When the person is happy with the machine that the box is on, ask whether to delete the other. A stopped machine costs as much as a running one, and a deletion is final. First check the box as at the end of step 10. Then look up which machine is which:
 
 ```bash
-grep '"instance"' ~/.config/subrouter/boxes/box.json
+grep -E '"(instance|previous)"' ~/.config/subrouter/boxes/box.json
 ```
 
 ```text
 "instance": "box"
+"previous": "box-2"
 ```
 
-With that answer, the machine to delete is `box-2`:
+The box runs on `instance`. Delete `previous`, which is `box-2` in this example. The last lines of `resize` and `back` print the same command:
 
 ```bash
 aws lightsail delete-instance --region us-east-1 --instance-name box-2
@@ -405,7 +455,7 @@ aws lightsail delete-instance --region us-east-1 --instance-name box-2
 "status": "Succeeded"
 ```
 
-After a deletion there is nothing to go back to, but `resize` can go to any plan again. After `--whole-disk`, delete the snapshot too. It holds the person's logins.
+After a deletion there is nothing to go back to, but `resize` can go to any plan again. After `--whole-disk`, delete the snapshot too, with the command that `resize` printed. It costs money and holds the person's logins.
 
 ## A box that was made by hand
 
@@ -434,7 +484,7 @@ The `rm` is there only because this example has the box on file already. If port
 | `refusing to start a second daemon on one state` | The other machine still runs one. Run the same command again, which stops it first. |
 | `cannot reach box over ssh` | Check that port 22 is open and that `ssh box-public` works. If the person closed port 22, put `"ssh": "ubuntu@box"` in `~/.config/subrouter/boxes/box.json`. |
 | `the daemon on box-2 does not answer` | `ssh box-public 'sudo journalctl -u subrouter -n 50 --no-pager'` says why. `box.py back box` returns to the old machine. |
-| `another one is on its way` or `is on its way to` | An earlier move is not finished. Run that command again, or `box.py back box`. |
+| `is on its way to` | An earlier move is not finished. Run that command again, or `box.py back box`. |
 
 These cost time once, and the scripts now handle them:
 
@@ -447,13 +497,13 @@ These cost time once, and the scripts now handle them:
 
 `ops/deploy/tests/lightsail_world.py` stands in for AWS, ssh and the boxes. It needs no account and reaches no network. The scripts themselves are the real ones.
 
-```text
+```sh
 python3 ops/deploy/tests/lightsail_world.py new /tmp/rehearsal
 python3 ops/deploy/tests/lightsail_world.py run /tmp/rehearsal '<a command of this guide>'
 python3 ops/deploy/tests/lightsail_world.py load /tmp/rehearsal box 8
 ```
 
-The last one gives the box 8 requests a second to serve, so that step 8 has something to measure.
+The last one gives the machine `box` 8 requests a second to serve, so that step 8 has something to measure. The stand-ins have no daemon on the laptop, so skip its restart in step 5 and the commands `srprobe`, `srq` and `claude-route`.
 
 ## Where the numbers come from
 
@@ -461,6 +511,6 @@ The last one gives the box 8 requests a second to serve, so that step 8 has some
 |---|---|
 | Sustained processor of each plan, and the burst credit's size and rate | AWS: [baseline](https://docs.aws.amazon.com/lightsail/latest/userguide/baseline-cpu-performance.html) and [credit](https://docs.aws.amazon.com/lightsail/latest/userguide/cpu-burst-capacity-accrual.html) |
 | Sustained network | `aws ec2 describe-instance-types` for `t3.small` to `t3.2xlarge`. Two boxes named their type, `t3.micro` and `t3.small`. For the other plans it is inferred from their size. |
-| Traffic and charges | The [Lightsail FAQ](https://aws.amazon.com/lightsail/faq/), under billing |
+| Traffic and charges | The [Lightsail FAQ](https://aws.amazon.com/lightsail/faq/), under billing. The GB for each request are the 137 Mbit/s below. The two real months are AWS's readings of 14 days. |
 | 1.0 cores and 137 Mbit/s each way at 8 requests a second | One evening on one box with long conversations, 20 to 30 seconds at a time. A second box used 0.2 to 0.3 cores at 5 to 7 a second. The table goes by the first. |
 | 64 and 77 seconds without service | Two moves on 2026-12-22, by hand with the same steps. The static address took 11 and 8 of them. The rest was the stop, the last copy and the start. |
