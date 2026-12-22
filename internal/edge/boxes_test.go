@@ -77,6 +77,28 @@ var boxes = []Scenario{
 			c.turn()
 		}
 	}},
+	{"a-chat-that-only-the-box-can-serve", virtual, func(s *Stage) {
+		mac, _ := s.macAndBox([]*Account{{Name: "m1", Week: 50, WeekRolls: hours(30)}}, []*Account{liked("b1"), {Name: "b2", Week: 50, WeekRolls: hours(100)}})
+		c := mac.chat("s1", opus)
+		c.turn()
+		s.set("b1", func(a *Account) { a.Week = 100 })
+		s.lab.lose(mac, "api.anthropic.com", false)
+		s.lab.closed(Trouble{From: mac.id, To: "provider", Err: noName}, 6*time.Minute)
+		s.say("its account on the box is spent, and the laptop reaches no provider for six minutes")
+		for range 3 {
+			a := c.turn()
+			s.say("answered within a minute: %v", a.Took < time.Minute)
+			time.Sleep(5 * time.Second)
+		}
+	}},
+	{"a-lent-turn-breaks-off", virtual, func(s *Stage) {
+		mac, _ := s.macAndBox([]*Account{liked("m1")}, []*Account{disliked("b1")})
+		s.lab.closed(Trouble{From: mac.id, To: "provider", Err: noName}, 40*time.Second)
+		s.set("b1", func(a *Account) { a.Next = []Answer{{Slow: 20 * time.Second}} })
+		time.AfterFunc(5*time.Second, func() { s.lab.lose(mac, "box", false) })
+		s.say("the laptop reaches no provider for 40 seconds and lends the turn to its box. While the box works on it, the connection breaks")
+		mac.chat("s1", opus).turn()
+	}},
 	{"a-box-cannot-renew-for-a-moment", virtual, func(s *Stage) {
 		b2 := liked("b2")
 		b2.LoginFor = 65 * time.Minute
@@ -226,6 +248,25 @@ var boxes = []Scenario{
 		a := c.turn()
 		s.say("its agent can see that it broke off: %v", a.Err != nil)
 		c.turn()
+	}},
+	{"codex-at-its-limit-and-room-on-the-box", virtual, func(s *Stage) {
+		mac, _ := s.macAndBox([]*Account{{Name: "m1", Codex: true, Week: 40, WeekRolls: hours(20)}}, []*Account{{Name: "b1", Codex: true, Week: 40, WeekRolls: hours(120)}})
+		for _, how := range []string{"over HTTP", "on its socket"} {
+			c := mac.chat("x"+fmt.Sprint(len(how)), gpt)
+			turn := func() { c.turn() }
+			if how == "on its socket" {
+				turn = func() { c.SocketTurn() }
+			}
+			s.set("m1", func(a *Account) { a.Week = 40 })
+			mac.settle()
+			turn()
+			s.set("m1", func(a *Account) { a.Week = 100 })
+			s.say("%s, the laptop's account meets its limit", how)
+			for range 3 {
+				turn()
+				time.Sleep(5 * time.Second)
+			}
+		}
 	}},
 	{"a-pin-on-a-box", virtual, func(s *Stage) {
 		mac, _ := s.macAndBox([]*Account{liked("m1")}, []*Account{liked("b1"), disliked("b2")})
