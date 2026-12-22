@@ -67,9 +67,9 @@ func TestAnUnchangedStoreStillDropsExpiredEmails(t *testing.T) {
 		t.Fatal(err)
 	}
 	key := ScopedSessionKey("claude", "old")
-	assignment := store.data[key]
+	assignment := store.data.rows[key]
 	assignment.UpdatedAt = time.Now().Add(-UserEmailRetention - time.Hour)
-	store.data[key] = assignment
+	store.data.put(key, assignment)
 	store.swept = time.Now().Add(-2 * sweepEvery)
 	if got, ok := store.Get("claude", "old"); !ok || got.UserEmail != "" {
 		t.Fatalf("got %+v (%v), want the session without its email", got, ok)
@@ -84,8 +84,8 @@ func storeOf(t *testing.T, path string, sessions int) *Store {
 	}
 	now := time.Now().UTC()
 	for i := range sessions {
-		store.data[ScopedSessionKey("claude", fmt.Sprintf("s-%d", i))] = Assignment{
-			AgentType: "claude", SessionID: fmt.Sprintf("s-%d", i), AccountID: "account", CreatedAt: now, UpdatedAt: now}
+		store.data.put(ScopedSessionKey("claude", fmt.Sprintf("s-%d", i)), Assignment{
+			AgentType: "claude", SessionID: fmt.Sprintf("s-%d", i), AccountID: "account", CreatedAt: now, UpdatedAt: now})
 	}
 	if err := store.saveLocked(); err != nil {
 		t.Fatal(err)
