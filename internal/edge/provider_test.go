@@ -39,9 +39,14 @@ type World struct {
 	busyRenewals int
 	// lostClaims is how many answers to a claim get lost after the claim was carried out.
 	lostClaims int
-	turns      map[string]int           // of each chat
-	lasted     map[string]time.Duration // how long the providers themselves took over a turn
-	cut        map[string]bool          // the turns whose answer the provider itself broke off
+	// refusedClaims is how many claims the provider refuses without using a reset.
+	refusedClaims int
+	// claiming, when set, hears of each reading of an account and of each claim that has just been carried out or refused, and says
+	// how long the provider's answer takes.
+	claiming func(what string) time.Duration
+	turns    map[string]int           // of each chat
+	lasted   map[string]time.Duration // how long the providers themselves took over a turn
+	cut      map[string]bool          // the turns whose answer the provider itself broke off
 }
 
 // Account is one subscription, as its provider keeps it.
@@ -362,12 +367,21 @@ func (w *World) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 	case path == "api.anthropic.com/api/oauth/usage":
 		a.reads = append(a.reads, now)
 		w.tape.read("usage", a.Name)
-		reply(200, a.claudeUsage(now))
+		seen := a.claudeUsage(now)
+		w.lingers("a reading")
+		reply(200, seen)
 	case path == "api.anthropic.com/api/oauth/profile":
 		w.tape.read("profile", a.Name)
 		reply(200, map[string]any{"account": map[string]string{"uuid": "acct-" + a.owner() + "-0001", "email_address": a.owner() + "@example.com"}, "organization": map[string]string{"uuid": "org-" + a.owner() + "-0001"}})
 	case r.Method == "POST" && strings.HasSuffix(path, "/reset_rate_limits"), path == "chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume":
+		if w.refusedClaims > 0 {
+			w.refusedClaims--
+			w.lingers("a claim")
+			reply(200, map[string]any{"result": "cooldown", "resets_left": 1})
+			return
+		}
 		said := w.claim(a, body, now)
+		w.lingers("a claim")
 		if w.lostClaims > 0 {
 			w.lostClaims--
 			w.mu.Unlock()
@@ -378,7 +392,9 @@ func (w *World) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 	case path == "chatgpt.com/backend-api/wham/usage":
 		a.reads = append(a.reads, now)
 		w.tape.read("usage", a.Name)
-		reply(200, a.codexUsage(now))
+		seen := a.codexUsage(now)
+		w.lingers("a reading")
+		reply(200, seen)
 	case path == "chatgpt.com/backend-api/wham/rate-limit-reset-credits":
 		reply(200, map[string]any{"credits": a.credits(now)})
 	case path == "api.anthropic.com/api/claude_code/policy_limits":
@@ -562,6 +578,15 @@ func (a *Account) claimed(r *Reset, now time.Time) any {
 		cleared = cleared[1:]
 	}
 	return map[string]any{"result": "reset", "cleared": cleared, "resets_left": 0, "weekly_resets_at": at(a.WeekRolls), "code": "reset", "credit": map[string]any{"id": r.ID, "status": "redeemed", "redeemed_at": at(now)}}
+}
+
+// lingers takes the time that claiming says, with the world unlocked.
+func (w *World) lingers(over string) {
+	if hears := w.claiming; hears != nil {
+		w.mu.Unlock()
+		time.Sleep(hears(over))
+		w.mu.Lock()
+	}
 }
 
 // next is what the provider makes of a turn: its answer, and the line in its books.
