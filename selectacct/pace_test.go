@@ -433,6 +433,51 @@ func TestPaceTrackerNewEpochResetsTheSeries(t *testing.T) {
 	}
 }
 
+// A claim gives the week back and keeps the roll. The readings after it are a
+// new series, and not hours in which the sessions spent nothing.
+func TestPaceTrackerStartsAgainAtAClaim(t *testing.T) {
+	t0 := time.Date(2026, 12, 22, 1, 0, 0, 0, time.UTC)
+	reset := t0.Add(14 * time.Hour)
+	ref, clock := paceRef(t0)
+	key := ScoreKey(account.ProviderClaude, "a")
+	for i, remaining := range []float64{0.05, 0.03, 0.01, 1, 0.98, 0.96} {
+		*clock = t0.Add(time.Duration(i) * 20 * time.Minute)
+		ref.ObserveLiveSessions(map[string]int{key: 12}, *clock)
+		ref.Set(NewScheduler([]Score{reading("a", *clock, reset, remaining)}))
+	}
+	if got := ref.Burned()[key]; math.Abs(got.Spent-0.04) > 1e-9 || math.Abs(got.Hours-8) > 1e-9 {
+		t.Errorf("since the claim 12 sessions spent 4%% in 40 minutes, and it reads %+v", got)
+	}
+}
+
+// Fast mode, or a few heavy sessions, raise what a session spends. The measure
+// follows by half in an hour and wholly in two.
+func TestTheBurnFollowsAChangeWithinTwoHours(t *testing.T) {
+	t0 := time.Date(2026, 12, 22, 1, 0, 0, 0, time.UTC)
+	ref, clock := paceRef(t0)
+	key, used := ScoreKey(account.ProviderClaude, "a"), 0.0
+	after := map[time.Duration]float64{}
+	const step = 10 * time.Minute
+	for at := time.Duration(0); at <= 4*time.Hour; at += step {
+		*clock = t0.Add(at)
+		ref.ObserveLiveSessions(map[string]int{key: 15}, *clock)
+		ref.Set(NewScheduler([]Score{reading("a", *clock, t0.Add(100*time.Hour), 1-used)}))
+		if got := ref.Burned()[key]; got.Hours > 0 {
+			after[at-2*time.Hour] = got.Spent / got.Hours
+		}
+		burn := 0.004
+		if at >= 2*time.Hour {
+			burn = 0.01
+		}
+		used += burn * 15 * step.Hours()
+	}
+	for hours, want := range map[time.Duration]float64{0: 0.004, time.Hour: 0.007, 2 * time.Hour: 0.01} {
+		if got := after[hours]; math.Abs(got-want) > 0.0003 {
+			t.Errorf("%s after the change it reads %.4f, want %.4f", hours, got, want)
+		}
+	}
+}
+
 func TestPaceTrackerIgnoresAnOlderOrEqualReading(t *testing.T) {
 	t0 := time.Date(2026, 11, 19, 12, 0, 0, 0, time.UTC)
 	reset := t0.Add(9 * time.Hour)

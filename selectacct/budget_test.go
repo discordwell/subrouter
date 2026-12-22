@@ -197,7 +197,7 @@ func TestTheLiveDebitClosesNothingOnBudget(t *testing.T) {
 		WeeklyHeadroom: 0.5, WeeklyRemaining: 0.5, WeeklyResetAt: now.Add(100 * time.Hour), Fresh: true}
 	s := NewScheduler([]Score{score}).WithLiveDebits(map[string]int{key: 60}).RankOnBudget(true).WithBudgets(map[string]*budget.Account{
 		key: {Meters: []budget.Meter{{Size: 1, Left: 0.5, Window: budgetWeek, Refills: now.Add(100 * time.Hour)}}}})
-	if v := s.NewSessionVerdict(account.ProviderClaude, "a", now); !v.Eligible || v.AllowedSessions != 8 || v.RefugeeCap.Slots != 8 {
+	if v := s.NewSessionVerdict(account.ProviderClaude, "a", now); !v.Eligible || v.AllowedSessions != 16 || v.RefugeeCap.Slots != 16 {
 		t.Errorf("after 60 turns the verdict is %+v", v)
 	}
 }

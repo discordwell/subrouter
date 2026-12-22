@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/account"
+	"github.com/discordwell/subrouter/internal/budget"
 )
 
 const (
@@ -19,7 +20,10 @@ const (
 	paceWindow                 = 2 * time.Hour
 	paceMinSpan                = 30 * time.Minute
 	paceMinLiveHours           = 0.5
-	defaultPaceWasteThreshold  = 0.05
+	// paceClaimFall is a fall in the used share that only a claimed reset
+	// explains. It keeps the roll, so the series starts again here.
+	paceClaimFall             = 0.05
+	defaultPaceWasteThreshold = 0.05
 	// defaultBurnPerLive sizes the need of an account with no measured burn:
 	// 1.5 points of the week per hour per live session, the middle of the
 	// 2026-11-19 box readings (10 to 10.7 points an hour over 6 to 8 live).
@@ -267,6 +271,7 @@ type paceTracker struct {
 	backpressure map[string]time.Time
 	now          func() time.Time
 	snapshot     atomic.Pointer[map[string]Pace]
+	burned       atomic.Pointer[map[string]budget.Burned]
 }
 
 type paceSeries struct {
@@ -327,8 +332,12 @@ func (p *paceTracker) observeScores(scheduler Scheduler) {
 			if !score.MeasuredAt.After(last.at) {
 				continue
 			}
-			// The header and endpoint readings lag each other.
-			used = math.Max(used, last.used)
+			if last.used-used > paceClaimFall {
+				series.points = nil
+			} else {
+				// The header and endpoint readings lag each other.
+				used = math.Max(used, last.used)
+			}
 		}
 		series.points = append(series.points, pacePoint{at: score.MeasuredAt, used: used, liveHours: series.liveHoursAt(score.MeasuredAt)})
 	}
@@ -398,7 +407,12 @@ func (p *paceTracker) publishLocked() {
 		}
 	}
 	paces := make(map[string]Pace, len(p.series)+len(p.backpressure))
+	burned := make(map[string]budget.Burned, len(p.series))
 	for key, series := range p.series {
+		if n := len(series.points); n > 1 {
+			first, last := series.points[0], series.points[n-1]
+			burned[key] = budget.Burned{Spent: last.used - first.used, Hours: last.liveHours - first.liveHours}
+		}
 		used, hours, live, ok := series.span()
 		if !ok {
 			continue
@@ -418,6 +432,18 @@ func (p *paceTracker) publishLocked() {
 		paces[key] = pace
 	}
 	p.snapshot.Store(&paces)
+	p.burned.Store(&burned)
+}
+
+// Burned is what the sessions on each local Claude account spent over the last
+// paceWindow, by ScoreKey, in shares of that account's week.
+func (r *SchedulerRef) Burned() map[string]budget.Burned { return r.pace.spending() }
+
+func (p *paceTracker) spending() map[string]budget.Burned {
+	if burned := p.burned.Load(); burned != nil {
+		return *burned
+	}
+	return nil
 }
 
 // LiveSessionHours is the account's live session-hours the tracker has

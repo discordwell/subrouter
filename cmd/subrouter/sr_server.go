@@ -1687,6 +1687,10 @@ type remoteServerUsageStatus struct {
 	// its meters' rise (PATCHES §119). Decoded so this type takes every
 	// field the daemon publishes (the §47 wire test); `srq tokens` shows it.
 	Tokenomics proxy.AccountTokenomics `json:"tokenomics,omitempty"`
+	// SessionBurn is what a running session spends on the account an hour
+	// (PATCHES §156). Decoded so this type takes every field the daemon
+	// publishes (the §47 wire test).
+	SessionBurn float64 `json:"session_burn,omitempty"`
 }
 
 func (r srRunner) fetchServerAccountsResponse(ctx context.Context, server srServerConfig) (*http.Response, error) {

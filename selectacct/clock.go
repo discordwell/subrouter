@@ -1,6 +1,10 @@
 package selectacct
 
-import "time"
+import (
+	"time"
+
+	"github.com/discordwell/subrouter/internal/budget"
+)
 
 // Ranking on a clock of the caller's: internal/poolsim plays days that have
 // not happened through this package. The daemon never calls anything here.
@@ -35,3 +39,6 @@ func (m *PaceMeter) Observe(scheduler Scheduler, live map[string]int, at time.Ti
 	m.tracker.observeScores(scheduler)
 	return scheduler.withPaces(*m.tracker.snapshot.Load())
 }
+
+// Burned is SchedulerRef.Burned for the readings observed so far.
+func (m *PaceMeter) Burned() map[string]budget.Burned { return m.tracker.spending() }

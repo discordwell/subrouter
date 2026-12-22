@@ -37,6 +37,10 @@ type Tally struct {
 	// Lost is budget still unspent when a week refilled for free; Rolled is
 	// what those refills returned.
 	Lost, Rolled float64
+	// Rolls counts those refills, and Dry the hours before each in which the
+	// account was already empty, under 1% of its week.
+	Rolls int
+	Dry   float64
 	// AtStart and AtEnd are the budget the accounts held. AfterExpiry is the
 	// share of a full pool they held just after the last saved reset lapsed,
 	// NaN when none was due within the run.
@@ -164,6 +168,7 @@ func (r *run) tick(tick int) error {
 		}
 	}
 	r.jobs = running
+	r.noteDry()
 	return nil
 }
 

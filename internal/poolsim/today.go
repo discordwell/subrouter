@@ -82,6 +82,9 @@ func (t *Today) Forget() {
 	for _, d := range t.daemons {
 		d.pace = selectacct.NewPaceMeter(t.clock)
 	}
+	if t.budget != nil {
+		t.budget.Forget()
+	}
 }
 
 func (t *Today) clock() time.Time { return t.now }
@@ -99,6 +102,9 @@ func (t *Today) Observe(p *Pool) {
 	}
 	for name, d := range t.daemons {
 		d.measured = d.pace.Observe(t.scores(p, name), live(p), p.Now)
+	}
+	if t.budget != nil {
+		t.budget.Observe(p)
 	}
 	t.choose(p)
 }
