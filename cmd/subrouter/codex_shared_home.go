@@ -45,10 +45,14 @@ const (
 // codexSharedHomeOwnedEntries are never linked from the source home: the
 // config is generated, the daemon control and state directories must be
 // per-home, and the models cache belongs to the provider that filled it.
+// auth.json is the user's own login. Codex refreshes the one it finds, and two
+// servers on one single-use refresh token end it. Codex asks for no login here,
+// since the generated provider carries its own token.
 // packages is per-home because Codex's installer writes absolute paths
 // under $CODEX_HOME into it: through a link, a daemon start here re-points
 // the user's own installation at this home.
 var codexSharedHomeOwnedEntries = map[string]bool{
+	"auth.json":          true,
 	"config.toml":        true,
 	"app-server-control": true,
 	"app-server-daemon":  true,
@@ -162,6 +166,19 @@ func codexSourceHome() (string, error) {
 		return defaultCodexHome()
 	}
 	return filepath.Abs(home)
+}
+
+// leaveCodexSharedHome makes sr in such a shell read and write the user's Codex
+// home, as it does in any other.
+func leaveCodexSharedHome() error {
+	if home := strings.TrimSpace(os.Getenv("CODEX_HOME")); home == "" || !isCodexSharedHome(home) {
+		return nil
+	}
+	source, err := codexSourceHome()
+	if err != nil {
+		return err
+	}
+	return os.Setenv("CODEX_HOME", source)
 }
 
 // codexSharedHomeDir keys the shared home by source Codex home and by an

@@ -658,6 +658,9 @@ func run(args []string) error {
 }
 
 func runForProgram(program string, args []string) error {
+	if err := leaveCodexSharedHome(); err != nil {
+		return err
+	}
 	// The account grammar's one fold, before the `codex` case below: that case
 	// is the Codex launcher, which would run `codex add` as a prompt. `sr codex
 	// login|logout` are deliberately NOT folded: they reach the real Codex CLI
