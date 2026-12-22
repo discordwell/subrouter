@@ -41,6 +41,14 @@ A refused access token is not yet a dead login. Somebody else may have renewed i
 - For Codex, an answer of 401 with the code `token_expired` renews that login at once, whatever expiry the token itself claims. On 2026-11-16 two accounts were refused every 30 seconds for hours while their tokens claimed eight more days, after a change of plan. It is renewed only if the stored token is still the refused one, so two readers of the same refusal present the refresh token once.
 - A lookup of the stored login goes by its exact key. A search by part of a name can answer for a removed account with another one whose email contains its name.
 
+### A login ends by itself
+
+A Claude login ends some weeks after the browser sign-in, however often it was renewed. In the month to 2026-12-22 nearly every Claude account of two boxes went dark that way, for 1 to 18 hours, until somebody saw it. So `sr status` says it from five days before, with the command that signs in again.
+
+- The date is in the credential from the sign-in, as `refreshTokenExpiresAt`. It has to survive every renewal, move and import.
+- An account whose date is lost has none, and nothing is guessed for it.
+- A login may end up to three days before its date, so a range is shown.
+
 ## Claude Code renews the same login
 
 Claude Code can run in the folder of an account that the daemon serves, with `sr claude run` or `claude remote-control`. It renews that login itself, five minutes before the expiry. When its refresh token is refused, it clears the login from the store that both read. One overlap cost an account until somebody signed in again (measured with Claude Code 2.1.332 on 2026-11-30).
