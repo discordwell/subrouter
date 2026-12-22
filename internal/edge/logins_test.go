@@ -507,6 +507,66 @@ var logins = []Scenario{
 		x.turn()
 		s.say("%s", mac.states())
 	}},
+	{"the-disk-is-full-for-an-hour", virtual, func(s *Stage) {
+		mac := s.lab.machine("mac")
+		mac.up()
+		harbor, meadow, copper, tin := liked("harbor"), disliked("meadow"), &Account{Name: "copper", Codex: true, Week: 40, WeekRolls: hours(20)}, &Account{Name: "tin", Codex: true, Week: 40, WeekRolls: hours(130)}
+		all := []*Account{harbor, meadow, copper, tin}
+		for _, a := range all {
+			a.LoginFor = 65 * time.Minute
+		}
+		mac.hold(all...)
+		c, x := mac.chat("s1", opus), mac.chat("x1", gpt)
+		c.turn()
+		x.turn()
+		time.Sleep(50 * time.Minute)
+		mac.full.Store(true)
+		s.say("the disk is full. A quarter of an hour later every login has to be renewed")
+		for range 4 {
+			time.Sleep(16 * time.Minute)
+			c.turn()
+			x.turn()
+		}
+		s.say("%s", mac.states())
+		mac.full.Store(false)
+		s.say("there is room again, and an hour later the daemon is updated")
+		time.Sleep(time.Hour)
+		c.turn()
+		x.turn()
+		mac.deploy()
+		for _, a := range all {
+			s.say("%s goes by %s login", a.Name, mac.goesBy(a))
+		}
+		c.turn()
+		x.turn()
+	}},
+	{"the-list-of-claude-profiles-is-torn", virtual, func(s *Stage) {
+		mac := s.lab.machine("mac")
+		mac.up()
+		harbor, meadow := liked("harbor"), disliked("meadow")
+		mac.hold(harbor, meadow)
+		c := mac.chat("s1", opus)
+		c.turn()
+		list := must1(filepath.Glob(filepath.Join(mac.home, ".subrouter/codex/claude*.json")))
+		s.say("half of the list of Claude profiles is gone, while the daemon runs: %d file", len(list))
+		for _, file := range list {
+			text := must1(os.ReadFile(file))
+			must(os.WriteFile(file, text[:len(text)/2], 0o600))
+		}
+		for range 3 {
+			c.turn()
+			mac.chat("s2", opus).turn()
+			time.Sleep(12 * time.Minute)
+		}
+		s.say("%s", mac.states())
+		defer func() {
+			if stuck := recover(); stuck != nil {
+				s.judge.broke(servedWhileAnyoneCan, "one torn list, and the daemon does not start: %v", stuck)
+			}
+		}()
+		mac.restart()
+		c.turn()
+	}},
 	{"a-file-of-another-claude-login-is-torn", virtual, func(s *Stage) {
 		mac := s.lab.machine("mac")
 		mac.up()

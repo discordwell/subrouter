@@ -20,6 +20,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing/synctest"
 	"time"
@@ -58,6 +59,7 @@ type Machine struct {
 	stopped      time.Time
 	keychain     map[string]string // macOS: service and account -> secret
 	busyKeychain time.Duration     // how long it takes to answer
+	full         atomic.Bool       // its disk has no room
 	signing      string            // the account that somebody signs in to here
 	inKeychain   bool              // Claude Code writes a new login into the Keychain, as it does on a Mac
 	tailnet      func() string     // how its tailscale answers the next time: "", "slowly", "never" or "with an error"
@@ -103,6 +105,10 @@ func newLab(dir string, ca authority) *Lab {
 	}
 	net.EdgeNet = l.net
 	os.EdgeAlone = true
+	os.EdgeFull = func(name string) bool {
+		m := l.me()
+		return m != nil && m.full.Load() && name != m.log.Name() && !strings.HasPrefix(filepath.Base(name), "said")
+	}
 	exec.EdgeRun = func(c *exec.Cmd) (int, error) {
 		m := l.me()
 		switch {
