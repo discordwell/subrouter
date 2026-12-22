@@ -431,14 +431,21 @@ class Kit(unittest.TestCase):
     def test_measure_and_choose(self):
         self.a_box()
         self.assertIn("was not measured yet", self.box("choose", "box", rc=1))
-        # At 0.5 the small plan would do, but the traffic beyond its allowance costs more than a big plan.
-        for load, plan in ((8, "xlarge_3_0"), (2, "small_3_0"), (3, "large_3_0"), (15, "2xlarge_3_0"), (0.5, "xlarge_3_0")):
+        # At 0.5 the smallest plan would do, but the traffic beyond its allowance costs more than a big plan.
+        for load, plan in ((8, "xlarge_3_0"), (2, "micro_3_0"), (3, "small_3_0"), (6, "large_3_0"), (20, "2xlarge_3_0"), (0.5, "xlarge_3_0")):
             subprocess.run([sys.executable, WORLD, "load", self.dir, "box", str(load)], check=True)
             self.box("measure", "box")
             text = self.box("choose", "box")
             self.assertRegex(text, r"\* %s .* fits" % plan)
             self.assertIn("is right. Nothing to do" if plan == "small_3_0" else "next: box.py resize box --plan %s --check" % plan, text)
         self.assertTrue(self.answers())
+
+    def test_measure_counts_the_turns_a_box_passes_on(self):
+        self.a_box()
+        subprocess.run([sys.executable, WORLD, "load", self.dir, "box", "10"], check=True)
+        w = self.world()
+        w.set_m(dict(w.m("box"), passed=6), "box")
+        self.assertIn("requests    10.0 a second, 6.0 of them passed on to another box", self.box("measure", "box"))
 
     def test_choose_goes_smaller_only_on_a_day_of_readings(self):
         self.a_box(plan="large_3_0")
@@ -448,11 +455,14 @@ class Kit(unittest.TestCase):
         self.assertIn("only 5 hours of readings, too few to go smaller", self.box("choose", "box"))
         w.set_m(dict(w.m("box"), hours=24), "box")
         self.box("measure", "box")
-        self.assertIn("resize box --plan small_3_0", self.box("choose", "box"))
+        self.assertIn("resize box --plan micro_3_0", self.box("choose", "box"))
 
-    def test_choose_without_a_box(self):
-        for requests, plan in (("0.5", "small_3_0"), ("2.5", "small_3_0"), ("3.5", "large_3_0"), ("10", "xlarge_3_0"), ("20", "2xlarge_3_0")):
-            self.assertRegex(self.box("choose", "--requests", requests), r"\* %s .* fits" % plan)
+    def test_choose_agrees_with_the_guides_table(self):
+        rows = re.findall(r"^\| up to ([\d.]+) \| up to ([\d.]+) \| `(\w+)` \|", slurp(REPO + "/ops/deploy/lightsail/GUIDE.md"), re.M)
+        self.assertEqual(len(rows), 6)
+        for (day, peak, plan), (more, busier, _) in zip(rows, rows[1:] + [("40", "100", "")]):
+            self.assertRegex(self.box("choose", "--requests", day, "--peak", peak), r"\* %s .* fits" % plan)
+            self.assertNotRegex(self.box("choose", "--requests", more, "--peak", busier), r"\* %s " % plan)
         self.assertIn("Split the accounts over two boxes", self.box("choose", "--requests", "40"))
         # Three busy hours a day: the processor lives on credit, and the network does not.
         self.assertRegex(self.box("choose", "--requests", "1", "--peak", "8"), r"\* medium_3_0 .* fits")

@@ -40,31 +40,33 @@ The AWS user needs the permission `lightsail:*`. With no ssh key, make one with 
 
 ## 2. Choose a plan
 
-Ask the person two numbers: how many requests a second their agents make as an average over the 24 hours of a busy day, and how many in the busiest hour. Somebody who makes 8 a second for three hours a day averages 1. The average decides about the processor, because a plan saves up a day of credit for busy hours. The busiest hour decides about the network, at 17 Mbit/s for each request a second.
+Ask the person two numbers: how many requests a second their agents make as an average over the 24 hours of a busy day, and how many in the busiest hour. Somebody who makes 8 a second for three hours a day averages 1. The average decides about the processor, because a plan saves up a day of credit for busy hours. The busiest hour decides about the network, at 21 Mbit/s for each request a second.
 
-| Requests a second, over the day | Plan | $ a month | Sustained cores | Sustained Mbit/s each way | Memory |
-|---|---|---|---|---|---|
-| up to 2.5 | `small_3_0` | 12 | 0.4 | 128 | 2 GB |
-| up to 2.5, and short of memory | `medium_3_0` | 24 | 0.4 | 256 | 4 GB |
-| up to 3.8 | `large_3_0` | 44 | 0.6 | 512 | 8 GB |
-| up to 10 | `xlarge_3_0` | 84 | 1.6 | 1,024 | 16 GB |
-| up to 20 | `2xlarge_3_0` | 164 | 3.2 | 2,048 | 32 GB |
+| Requests a second, over the day | In the busiest hour | Plan | $ a month | Sustained cores | Sustained Mbit/s each way | Memory |
+|---|---|---|---|---|---|---|
+| up to 1.7 | up to 2.4 | `micro_3_0` | 7 | 0.2 | 64 | 1 GB |
+| up to 3.5 | up to 4.8 | `small_3_0` | 12 | 0.4 | 128 | 2 GB |
+| up to 3.5 | up to 9.7 | `medium_3_0` | 24 | 0.4 | 256 | 4 GB |
+| up to 5.3 | up to 19 | `large_3_0` | 44 | 0.6 | 512 | 8 GB |
+| up to 14 | up to 39 | `xlarge_3_0` | 84 | 1.6 | 1,024 | 16 GB |
+| up to 28 | up to 78 | `2xlarge_3_0` | 164 | 3.2 | 2,048 | 32 GB |
 
-If nobody knows the numbers, take `small_3_0`. One evening, 21 machines full of coding agents made 8 requests a second on one box. Step 8 measures the real number, and a move takes about a minute of downtime.
+If nobody knows the numbers, take `small_3_0`. Two boxes that serve about 20 machines full of coding agents handled 4 and 10 requests a second on a busy night. Step 8 measures the real number, and a move takes about a minute of downtime.
 
-**Traffic can cost more than the plan.** Tell the person this before you create anything. Each plan includes 3,072 to 7,168 GB a month, and every request uses it twice, on its way in and on its way out. What goes out beyond that costs about $0.09 a GB. Count 7.65 GB out, and as much in, for each hour at 1 request a second. So 8 a second for 66 hours a month is 4,000 GB out and 8,100 GB both ways. For a load that never pauses:
+**Traffic can cost more than the plan.** Tell the person this before you create anything. Each plan includes 2,048 to 7,168 GB a month, and every request uses it twice, on its way in and on its way out. What goes out beyond that costs about $0.09 a GB. Count 9.45 GB out, and as much in, for each hour at 1 request a second. So 8 a second for 66 hours a month is 5,000 GB out and 10,000 GB both ways. For a load that never pauses, on `small_3_0`:
 
 | Requests a second, all month long | GB out | Traffic on top of the plan |
 |---|---|---|
-| 0.25 | 1,400 | nothing |
-| 1 | 5,600 | $500 |
-| 2 | 11,200 | $1,000 |
-| 8 | 44,700 | $4,000 |
+| 0.2 | 1,400 | nothing |
+| 1 | 6,900 | $620 |
+| 2 | 13,800 | $1,240 |
+| 8 | 55,200 | $4,970 |
 
 Two real boxes made 1,500 and 3,900 GB a month, both ways together. If the sum is more than the person agreed to, stop and tell them. What lowers it is fewer requests through the box. Accounts that stay on the laptop cost no traffic here.
 
-- The plan's page shows 2 processors for each of the first three rows. The numbers here are what AWS lets a plan use without credit.
-- Do not use `nano_3_0` or `micro_3_0`. On 1 GB, a daemon in use was killed for memory five times in half an hour.
+- The plan's page shows 2 processors for each of the first four rows. The numbers here are what AWS lets a plan use without credit.
+- `micro_3_0` has little room in its 1 GB. A box on it was killed for memory five times in half an hour, by a build from before PATCHES §152. The daemon now holds 120 to 330 MB under the same load, but that was measured on a bigger machine. Nobody has gone back to 1 GB since, so read the memory line in step 8 soon after you start.
+- Do not use `nano_3_0`. Nothing under 1 GB was tried.
 - Two small boxes sustain 0.8 cores for $24, more than one `large_3_0` for $44, and together include as much traffic as one `xlarge_3_0` for $84. The accounts are then split over two machines.
 
 `box.py` makes the same choice from the two numbers. Leave out `--peak` when the load is even:
@@ -76,10 +78,10 @@ ops/deploy/lightsail/box.py choose --requests 2
 
 ```text
 1.0 requests a second over the busiest day and 8.0 in its busiest hour, at what they cost on one busy box:
-  * medium_3_0          24     +503    0.4     256       4    80  fits
+  * medium_3_0          24     +621    0.4     256       4    80  fits
 2.0 requests a second over the busiest day and 2.0 in its busiest hour, at what they cost on one busy box:
-  with a quarter to spare it needs 0.31 cores all day, 42.5 Mbit/s, 2 GB of memory and 12.5 GB of disk
-  * small_3_0           12    +1005    0.4     128       2    60  fits
+  with a quarter to spare it needs 0.22 cores all day, 52.5 Mbit/s, 1 GB of memory and 12.5 GB of disk
+  * small_3_0           12    +1242    0.4     128       2    60  fits
   traffic is what goes out beyond the plan's allowance in a month that is this busy all the time
 next: box.py create <box> --plan small_3_0 --region <region> --check
 ```
@@ -279,16 +281,24 @@ sr peer add box --url https://203.0.113.10:31416 --token-file ~/.config/subroute
 saved peer box (https://203.0.113.10:31416) in <...>/.subrouter/peers.json
 ```
 
-The daemon reads that file by itself. Now send one short real request through the laptop's daemon to the account on the box. It has to end in `HTTP 200  ok`:
+The daemon reads that file by itself. Now check the whole way with one short turn of the real Claude Code. It goes through the laptop's daemon to the account on the box:
 
 ```sh
-ops/bin/srprobe -a work
-ops/bin/srq pool --remote
+ops/bin/claude-route accounts
+sid=$(uuidgen | tr '[:upper:]' '[:lower:]')
+~/.claude-route/bin/claude work -p 'Reply with one word: ready' --model haiku --session-id "$sid"
+ssh box-public "sudo journalctl -u subrouter --since '-10 min' --no-pager" | grep 'proxy request' | grep "$sid"
 ```
 
-The second command lists the box's accounts as the laptop sees them. If the first one fails, the laptop's daemon has not been restarted since step 5, or the peer entry is wrong.
+Claude answers `ready`, and the box's log has a line for that session with `account=work`. The word `work` pins the launch to that account. A pinned launch never moves to another account or to the person's own login, so the two together prove the peer entry, the laptop's daemon and the login on the box. If it fails, the laptop's daemon has not been restarted since step 5, or the peer entry is wrong.
+
+`~/.claude-route/bin/claude` is the shim that `claude-route install` makes, in [Get started](../../GETTING-STARTED.md#point-claude-code-and-codex-at-the-pool). Without it you cannot choose the account. `sr claude proxy -p 'Reply with one word: ready' --session-id "$sid"` then proves only that the laptop's daemon serves a turn, and `ops/bin/srq serving "$sid"` says from which account.
+
+`ops/bin/srq pool --remote` lists the box's accounts as the laptop sees them.
 
 The box is done. Port 22 stays open, and takes only keys. [Close public SSH](README.md#close-public-ssh) says how to close it. For a second box, do steps 2 to 7 again with another name, such as `second`, and other accounts.
+
+With two boxes, a client machine that has no accounts of its own can go straight to the box that holds its session's account. [`subrouter relay`](../../OPERATING.md#give-a-client-machine-both-boxes) does that. It is on trial.
 
 ## 8. Measure it
 
@@ -315,6 +325,7 @@ saved. Next: box.py choose box
 
 How to read it:
 
+- **Requests.** A turn that this box passes on to another one counts here too, and once more there.
 - **Processor.** Compare the busiest day with what the plan sustains. While credit is left, the plan goes above that. The credit holds one day of what the plan sustains. At 0% the box slows down to the sustained number. When the load has just grown, the busiest day does not show it yet, and the hours that the credit lasts do.
 - **Held back** counts packets that AWS delayed because the machine was over its network limit. It also counts very short peaks, and it rose on an $84 plan that had far more network than it used. It matters when the busiest hour is near what the plan sustains.
 - **Swapping in** above a few hundred kB/s, or waiting for memory, means that the plan is short of memory.
@@ -401,7 +412,7 @@ ops/deploy/lightsail/box.py resize box --plan xlarge_3_0
 box runs on box-2, xlarge_3_0
 ```
 
-If the last copy fails, the old daemon starts again by itself, and the command says so. Check that the new machine has the accounts, and on the real laptop send a request with `ops/bin/srprobe -a work` as in step 7:
+If the last copy fails, the old daemon starts again by itself, and the command says so. Check that the new machine has the accounts:
 
 ```bash
 ssh box-public 'nproc'
@@ -414,7 +425,7 @@ awk '/^Admin token:/{print "Authorization: Bearer " $3}' ~/.config/subrouter/box
 "label": "work"
 ```
 
-`nproc` prints the new plan's processors. Measure again after a day.
+`nproc` prints the new plan's processors. Then send a turn of the real Claude Code to the account on the box, as at the end of step 7. Its line in the box's log comes from the new machine now. Measure again after a day.
 
 ## 11. Go back, or clean up
 
@@ -530,7 +541,7 @@ python3 ops/deploy/tests/lightsail_world.py run /tmp/rehearsal '<a command of th
 python3 ops/deploy/tests/lightsail_world.py load /tmp/rehearsal box 8
 ```
 
-The last one gives the machine `box` 8 requests a second to serve, so that step 8 has something to measure. The stand-ins have no daemon on the laptop, so skip its restart in step 5 and the commands `srprobe`, `srq` and `claude-route`.
+The last one gives the machine `box` 8 requests a second to serve, so that step 8 has something to measure. The stand-ins have no daemon on the laptop, so skip its restart in step 5, the turns of the real Claude Code in steps 7 and 10, and the commands `srq` and `claude-route`.
 
 ## Where the numbers come from
 
@@ -538,6 +549,7 @@ The last one gives the machine `box` 8 requests a second to serve, so that step 
 |---|---|
 | Sustained processor of each plan, and the burst credit's size and rate | AWS: [baseline](https://docs.aws.amazon.com/lightsail/latest/userguide/baseline-cpu-performance.html) and [credit](https://docs.aws.amazon.com/lightsail/latest/userguide/cpu-burst-capacity-accrual.html) |
 | Sustained network | `aws ec2 describe-instance-types` for `t3.small` to `t3.2xlarge`. Two boxes named their type, `t3.micro` and `t3.small`. For the other plans it is inferred from their size. |
-| Traffic and charges | The [Lightsail FAQ](https://aws.amazon.com/lightsail/faq/), under billing. The GB for each request are the 137 Mbit/s below. The two real months are AWS's readings of 14 days. |
-| 1.0 cores and 137 Mbit/s each way at 8 requests a second | One evening on one box with long conversations, 20 to 30 seconds at a time. A second box used 0.2 to 0.3 cores at 5 to 7 a second. The table goes by the first. |
+| Traffic and charges | The [Lightsail FAQ](https://aws.amazon.com/lightsail/faq/), under billing. The GB for each request are the 21 Mbit/s below. The two real months are AWS's readings of the 14 days before 2026-12-22. |
+| 0.09 cores and 21 Mbit/s each way for one request a second | AWS's readings of two boxes over ten minutes on 2026-12-22, beside the turns that each handled. The busy one used 0.67 cores and 205 Mbit/s at 9.9 a second, of which it passed 3.9 on. That is 0.07 cores for each. It would be 0.11 if passing a turn on cost nothing. The other box used 0.03 cores and 11 Mbit/s for each. The table takes 0.09 and adds a quarter. |
+| 120 to 330 MB for the daemon | One box at about 6 requests a second, with the build of 2026-12-22. |
 | 64 and 77 seconds without service | Two moves on 2026-12-22, by hand with the same steps. The static address took 11 and 8 of them. The rest was the stop, the last copy and the start. |

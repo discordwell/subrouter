@@ -7109,22 +7109,35 @@ Five tests in `cmd/subrouter` are red under `sr-local-ci` on the Mac at every co
 
 ## 155. A box on Lightsail is made, measured and moved to another plan by one script, with a guide for an agent
 
-- What: `ops/deploy/lightsail/box.py` makes the machine (`create`), measures the box (`measure`), names the cheapest plan that carries the load (`choose`), and moves the box to a bigger or smaller machine (`resize`) and back (`back`). `GUIDE.md` beside it takes a coding agent through all of it, with what to expect after each command. `push-box.sh`, `bootstrap.sh` and `deploy-box.sh` are unchanged.
+- What: `ops/deploy/lightsail/box.py` makes the machine (`create`), measures the box (`measure`), names the cheapest plan that carries the load (`choose`), and moves the box to a bigger or smaller machine (`resize`) and back (`back`). `GUIDE.md` beside it takes a coding agent through all of it, with what to expect after each command. `push-box.sh` and `bootstrap.sh` are unchanged.
 - Why: the owner, 2026-12-22: "something that somebody else can just pick it up and throw it to their agent, and their agent will be able to make a similar setup and not have to figure everything out the hard way". Two boxes had just been moved by hand.
 - One daemon on one state: a refresh token dies when a second daemon uses it. `/etc/subrouter-machine` names the machine that may run, by its EC2 instance ID, and a drop-in on `subrouter.service` and `tailscaled.service` checks it at every start. So a machine that gave its state away stays silent after a reboot, and so does a copy made from a snapshot. The move by hand disabled the units on the serving box while the snapshot was made.
 - A resize goes to a fresh machine in both directions, over the private addresses. That fits a smaller disk, and skips the snapshot, which took 21 minutes for 60 GB. `--whole-disk` takes a snapshot, for a machine that runs other things, and refuses a smaller disk.
 - A failure before the stop leaves the old daemon serving. A failed last copy starts it again. After any failure the same command goes on from what it finds on the two machines and in AWS, not from a record of steps. `--check` only reads, and `--prepare` does what stops nothing.
 - `back` copies the state home before it starts the old daemon, whose logins are spent by then.
-- What the plans' page does not show: the $12 and $24 plans sustain 0.4 cores, $44 sustains 0.6 and $84 sustains 1.6. `choose` compares that with the busiest day, since the burst credit holds one day's worth, and the sustained network with the busiest hour. It asks for a quarter to spare, and never takes a plan under 2 GB: on 1 GB a daemon was killed for memory five times in half an hour.
-- Traffic can cost more than the plan, so `choose` counts it: both ways use up the allowance, and what goes out beyond it costs $0.09 a GB. At 8 requests a second all month that is about $4,000.
-- The numbers behind `choose --requests` come from one evening on two boxes: 1.0 cores and 137 Mbit/s each way at 8 requests a second on the busier one.
+- What the plans' page does not show: the $12 and $24 plans sustain 0.4 cores, $44 sustains 0.6 and $84 sustains 1.6. `choose` compares that with the busiest day, since the burst credit holds one day's worth, and the sustained network with the busiest hour. It asks for a quarter to spare, and never takes a plan under 1 GB. On 1 GB a daemon was killed for memory five times in half an hour, before §152. It now holds 120 to 330 MB at the same load, measured on a bigger machine.
+- Traffic can cost more than the plan, so `choose` counts it: both ways use up the allowance, and what goes out beyond it costs $0.09 a GB. At 8 requests a second all month that is about $5,000.
+- `choose --requests` counts 0.09 cores and 21 Mbit/s each way for one request a second. In ten minutes of 2026-12-22, by AWS's readings, the busier of two boxes used 0.67 cores and 205 Mbit/s at 9.9 turns a second, 3.9 of them passed on to the other, which used 0.12 cores at 4.2.
+- `measure` counts a turn that goes on to another box. Such a turn logs `serving from remote pool` and no `proxy request`, so a count of the second alone leaves out 4 in 10 on the busier box.
 - Time without service: 64 and 77 seconds in the two moves by hand, of which the static address took 11 and 8, by AWS's record of the calls. The script keeps their order of steps.
 - The guide is not a skill in `ops/skills`: somebody new has the repository and no skill installed, their agent may not be Claude Code, and the guide is followed once from top to bottom next to its scripts.
-- Not done yet: any of it on AWS. It was tried on the stand-ins and between two containers, and a new agent followed the guide on the stand-ins.
+- Not done yet: any of it on AWS. It was tried on the stand-ins and between two containers, one of them under the supervisor of §151.3. Two agents that had never seen the project followed the guide on the stand-ins, and what they had to guess is now in it.
 - Knobs: `SUBROUTER_BOXES_DIR`, the folder with a file for each box (`~/.config/subrouter/boxes`). Names and addresses are only there.
 - Code: `ops/deploy/lightsail/box.py`, `ops/deploy/lightsail/on_box.py`
 - Tests: `ops/deploy/tests/lightsail_test.py` runs the scripts and every command of the guide on stand-ins (`lightsail_world.py`), and runs `create`, `resize` and `back` again after a failure of each call that changes something. `ops/deploy/tests/rehearse-lightsail-move.sh` does a move between two containers with real systemd, ssh, rsync and daemon.
 - Related: §12 (the guard that bootstrap checks for), §68 (the tailnet address first), §125 (a changed peers file is read at once)
+
+### 155.1. `srprobe` is gone, and no check of a deploy asks a provider
+
+- What: `ops/bin/srprobe` is gone. It sent a script's request dressed as Claude Code, with its user agent, beta headers and system block. Where a turn has to be proven, the guide and `subrouter-quickstart` start the real Claude Code through the daemon, and read from the daemon's log which account served it. The quickstart names a box's account too, where it said `peer`.
+- Why: the owner, 2026-12-22: "my plans are meant for Claude Code".
+- What: a deploy asks for the provider route with `TRACE /v1/messages`. The proxy answers TRACE 405 itself, before it looks at a token, and an unmounted path answers 404. It was a `POST` with `{}`, which a laptop whose loopback needs no token sent on to Anthropic, twice in each deploy.
+- What: the laptop's deploy reads its identity account from `control_plane_identity` in `/_subrouter/health`. It asked Anthropic for `/api/oauth/profile` three times before and after each swap, as Claude Code. A build that loses the identity is still rolled back. That one account answers every time is no longer asked at a deploy: `TestControlPlaneAlwaysAnswersFromOneAccount` holds it.
+- A check that gets any other answer fails, and a timeout is no longer taken for a mounted route, since no answer waits for a provider.
+- Knobs: none.
+- Code: `ops/deploy/lightsail/deploy-box.sh` (`provider_route`), `ops/deploy/macos/laptop-deploy-lib.sh` (`probe_provider`, `probe_identity`)
+- Tests: the harness fails every deploy case in which anything but the daemon's own routes or TRACE was asked; `box-provider-route-gone-rolls-back`, `box-public-provider-route-gone-rolls-back`, `laptop-provider-route-gone-rolls-back`, `laptop-lost-identity-rolls-back`; `TestADeployAsksForTheProviderRouteAndNoProvider` holds the daemon to its answer
+- Amends: §138 (`srprobe`)
 
 ## 156. An account takes the sessions its week needs, by what a session was measured to spend
 

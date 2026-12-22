@@ -346,7 +346,9 @@ def measure(seconds):
     d = {k: b[k] - a[k] for k in a}
     t, ticks = max(d["at"], 1e-9), max(d["total"], 1)
     log = sh("journalctl", "-u", "subrouter", "--since", "-%s sec" % seconds, "--no-pager", "-o", "cat", check=False)
-    return {"seconds": round(t), "requests_per_second": round(log.count('msg="proxy request" ') / t, 1),
+    # A turn is one line: the first when an account here serves it, the second when it goes on to another box.
+    served, passed = log.count('msg="proxy request" '), log.count('msg="serving from remote pool" ')
+    return {"seconds": round(t), "requests_per_second": round((served + passed) / t, 1), "passed_per_second": round(passed / t, 1),
             "busy": round((d["total"] - d["idle"] - d["steal"]) / ticks, 3), "stolen": round(d["steal"] / ticks, 3),
             "mbit_in": round(d["in"] * 8 / t / 1e6, 1), "mbit_out": round(d["out"] * 8 / t / 1e6, 1),
             "held_in": d["held_in"], "held_out": d["held_out"], "held_pps": d["held_pps"],

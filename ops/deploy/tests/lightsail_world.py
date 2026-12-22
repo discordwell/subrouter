@@ -139,15 +139,15 @@ class World:
         """/proc as the machine's work leaves it: counters that grow with its own clock."""
         root, m = self.root(name), self.m(name)
         t, rps, cpus = m["clock"], m.get("rps", 0), m["cpus"]
-        busy = min(cpus, rps * .125) * 100
+        busy = min(cpus, rps * .07) * 100
         spew(root + "/proc/stat", "cpu  %d 0 0 %d 0 0 0 0 0 0\n" % (t * busy, t * (cpus * 100 - busy)))
         spew(root + "/proc/uptime", "%d.00 0.00\n" % t)
         spew(root + "/proc/vmstat", "pswpin 0\npswpout 0\n")
-        sent = int(t * rps * 17e6 / 8)
+        sent = int(t * rps * 20e6 / 8)
         spew(root + "/proc/net/dev", "  ens5: %d 0 0 0 0 0 0 0 %d 0 0 0 0 0 0 0\n" % (sent, sent))
         for k in ("cpu", "memory", "io"):
             spew(root + "/proc/pressure/" + k, "some avg10=0.00 avg60=0.00 avg300=0.00 total=%d\n" % (t * (20000 if k == "cpu" else 0)))
-        used = 700000 + int(rps * 110000)
+        used = 450000 + int(rps * 60000)
         spew(root + "/proc/meminfo", "MemTotal: %d kB\nMemAvailable: %d kB\nSwapTotal: %d kB\nSwapFree: %d kB\n"
              % (m["memory"], max(m["memory"] - used, 100000), m["swap"], m["swap"]))
 
@@ -395,7 +395,7 @@ class World:
         i = self.the("instances", o["instance-name"])
         m = self.m(i["name"])
         rps, hours, cpus = m.get("rps", 0), m.get("hours", 0), PLANS[i["bundleId"]][0]
-        value = {"CPUUtilization": min(100, rps * 12.5 / cpus), "NetworkIn": rps * 17e6 / 8 * 3600, "NetworkOut": rps * 17e6 / 8 * 3600,
+        value = {"CPUUtilization": min(100, rps * 7 / cpus), "NetworkIn": rps * 20e6 / 8 * 3600, "NetworkOut": rps * 20e6 / 8 * 3600,
                  "BurstCapacityPercentage": 88.0}[o["metric-name"]]
         now = time.time() // 3600 * 3600
         return {"metricName": o["metric-name"], "metricData": [
@@ -600,14 +600,15 @@ class World:
 
     def ethtool(self, args):
         m = self.m()
-        over = max(0, m.get("rps", 0) * 17 - 128) if m["cpus"] == 2 else 0
+        over = max(0, m.get("rps", 0) * 20 - 128) if m["cpus"] == 2 else 0
         out("     bw_in_allowance_exceeded: 0\n     bw_out_allowance_exceeded: %d\n     pps_allowance_exceeded: 0" % (m["clock"] * over))
         return 0
 
     def journalctl(self, args):
         seconds = re.search(r"-(\d+) sec", " ".join(args))
-        for _ in range(int(self.m().get("rps", 0) * int(seconds.group(1))) if seconds else 0):
-            out('time=2026-12-22T00:00:00Z level=INFO msg="proxy request" agent=claude')
+        turns, passed = [int(self.m().get(k, 0) * int(seconds.group(1))) if seconds else 0 for k in ("rps", "passed")]
+        for i in range(turns):
+            out('time=2026-12-22T00:00:00Z level=INFO msg="%s" agent=claude' % ("serving from remote pool" if i < passed else "proxy request"))
         return 0
 
     def swapon(self, args):
