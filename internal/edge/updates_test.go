@@ -42,6 +42,43 @@ func (c *Chat) versions() string {
 var old = flag.Bool("old", false, "the worlds begin on the version of EDGE_OLD, and each replacement changes the version")
 
 var updating = []Scenario{
+	{"what-the-older-version-does-in-between", updates, func(s *Stage) {
+		// The newer version keeps files that the older one does not know. It goes back for a while, and changes what they say.
+		mac := s.lab.machine("mac")
+		mac.up()
+		harbor, copper := liked("harbor"), &Account{Name: "copper", Codex: true, Week: 40}
+		harbor.LoginFor, copper.LoginFor = 100*time.Minute, 100*time.Minute
+		mac.hold(harbor, disliked("meadow"), copper)
+		c, x := mac.chat("s1", opus), mac.chat("x1", gpt)
+		c.turn()
+		x.turn()
+		mac.goes(true).deploy()
+		s.say("the laptop goes back to the older version. There meadow is removed, lantern signs in, and every login is renewed")
+		s.say("%s", mac.says("claude", "remove", "meadow"))
+		lantern := &Account{Name: "lantern", Week: 20, WeekRolls: hours(30)}
+		s.mu.Lock()
+		s.add(lantern)
+		lantern.machine = mac.id
+		s.mu.Unlock()
+		s.say("he runs %s", mac.runs("claude addr lantern --new", true))
+		time.Sleep(2 * time.Hour)
+		c.turn()
+		x.turn()
+		mac.goes(false).deploy()
+		s.say("then it is updated again")
+		c.turn()
+		x.turn()
+		for _, a := range []*Account{harbor, lantern, copper} {
+			s.say("%s goes by %s login", a.Name, mac.goesBy(a))
+		}
+		time.Sleep(time.Minute)
+		list := filepath.Join(mac.home, ".subrouter/codex/claude.json")
+		text := must1(os.ReadFile(list))
+		must(os.WriteFile(list, text[:len(text)/2], 0o600))
+		time.Sleep(12 * time.Minute)
+		s.say("the list of profiles is torn, and its copy says what the older version did: %v", mac.goesBy(lantern) == "the new" && mac.goesBy(&Account{Name: "meadow"}) == "no")
+		c.turn()
+	}},
 	{"an-update-and-back", updates, func(s *Stage) {
 		mac, one, two := s.lab.machine("mac").goes(true), s.lab.machine("one").goes(true).box(), s.lab.machine("two").goes(true).box()
 		all := map[*Machine][]*Account{
