@@ -161,10 +161,14 @@ func (t inflightAttemptTransport) RoundTrip(req *http.Request) (*http.Response, 
 	if t.attempt == nil || t.attempt.server == nil {
 		return base.RoundTrip(req)
 	}
+	account := t.attempt.current()
+	if progress := progressOf(req.Context()); progress != nil {
+		progress.at(phaseAdmission, account.ID)
+		base = progressTransport{base: base, progress: progress}
+	}
 	if t.attempt.uploads != nil {
 		base = uploadSlotTransport{base: base, slots: t.attempt.uploads}
 	}
-	account := t.attempt.current()
 	if t.attempt.server.ErrorEvents != nil {
 		// Every physical attempt passes here once, so each failed attempt of
 		// a retried request is recorded against the account that answered.
