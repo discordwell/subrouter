@@ -27,7 +27,7 @@ The repository is public. Never commit a real account name or email, tailnet or 
 
 ## Development
 
-- While you change something, run `go test ./internal/edge`. It takes two to three minutes, needs no Docker, and is the one Go suite that may run on a Mac as it is: the system keeps it from your home, your Keychain, your daemon and the network, and one of its tests proves that. It fails when a user would notice your change. If they should, write the tapes anew with `-update` and show the difference.
+- While you change something, run `go test ./internal/edge`. It takes two to three minutes, needs no Docker, and is the one Go suite that may run on a Mac as it is: the system keeps it from your home, your Keychain, your daemon and the network, and one of its tests proves that. It fails when a user would notice your change. If they should, write the tapes anew with `-update` and show the difference. On a Mac it plays four worlds side by side at a low priority. Run larger rounds on GitHub, where each push plays 25 worlds of each kind.
 - Before handing off changes, run the tests in Docker: `make docker-test` for the Go suite, and `ops/bin/sr-local-ci --docker deploy` for the deploy-script tests in `ops/`. Never run `go test` in `ops/` on a Mac outside a sandbox: those tests drive the laptop's launchd scripts, and a stopped plain run once unloaded the developer's live service (`ops/PATCHES.md` §76). On a Mac, `ops/bin/sr-local-ci` runs them sandboxed, and their Go test refuses to run there without a sandbox.
 - Keep credential handling read-only unless a command explicitly delegates to the upstream account manager, such as `cx`.
 - Do not log access tokens, refresh tokens, API keys, request bodies, or complete Authorization headers.

@@ -406,7 +406,7 @@ func TestWorlds(t *testing.T) {
 	if *inside != "" {
 		t.Skip("this is one world's own process")
 	}
-	free := make(chan bool, max(2, min(8, runtime.NumCPU()/2)))
+	free := make(chan bool, max(2, min(8, runtime.NumCPU()/2, runtime.GOMAXPROCS(0))))
 	for _, k := range kinds {
 		if *kind != "" && *kind != k.name {
 			continue
@@ -476,7 +476,7 @@ func playInItsOwnProcess(kind string, number int, dir string) (Played, error) {
 	if *seed == 0 {
 		defer os.RemoveAll(dir)
 	}
-	c := exec.Command(os.Args[0], "-test.run=^TestOneWorld$", "-test.timeout=2m", "-kind="+kind, fmt.Sprintf("-seed=%d", number), "-inside="+dir)
+	c := exec.Command(os.Args[0], "-test.run=^TestOneWorld$", "-test.timeout=5m", "-kind="+kind, fmt.Sprintf("-seed=%d", number), "-inside="+dir)
 	if *steps {
 		c.Args = append(c.Args, "-steps")
 	}

@@ -229,6 +229,7 @@ func build() (int, error) {
 		cleanUp(work)
 		os.Exit(1)
 	}()
+	staySmall()
 	here, err := os.Getwd()
 	if err != nil {
 		return 0, err
@@ -372,6 +373,19 @@ func build() (int, error) {
 	running.Store(inner.Process)
 	_ = inner.Wait()
 	return inner.ProcessState.ExitCode(), nil
+}
+
+// staySmall keeps a run on a Mac to four worlds or stories side by side, two compilers, and the lowest priority but
+// four. Somebody works there: such load once made a sign-in fail (2026-12-22). A large round belongs on GitHub.
+func staySmall() {
+	if runtime.GOOS != "darwin" {
+		return
+	}
+	_ = syscall.Setpriority(syscall.PRIO_PROCESS, 0, 15)
+	os.Setenv("GOFLAGS", strings.TrimSpace(os.Getenv("GOFLAGS")+" -p=2"))
+	if runtime.GOMAXPROCS(0) > 4 {
+		os.Setenv("GOMAXPROCS", "4")
+	}
 }
 
 var packageMain = regexp.MustCompile(`(?m)^package main$`)
