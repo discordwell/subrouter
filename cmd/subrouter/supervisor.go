@@ -51,12 +51,24 @@ type supervisorConfig struct {
 	// that off.
 	ClaudeSocketYieldExits int
 	WorkerArgs             []string
+	// WorkerEnv is the environment of the workers, or nil for the
+	// supervisor's own. A reload sets both (workerLaunch).
+	WorkerEnv []string
+	// incumbentReady reports whether the worker a replacement replaces is
+	// ready; nil is yes. An unready replacement that answers is no worse than
+	// an unready incumbent: a box whose Codex logins are all dead is never
+	// ready, and could not be upgraded otherwise.
+	incumbentReady func() bool
+	// Reload makes this process ask the supervisor on ControlSocket for a new
+	// worker, and supervise nothing itself.
+	Reload bool
 }
 
 type workerGeneration struct {
 	id        string
 	network   string
 	address   string
+	doors     map[string]string
 	socketDir string
 	command   *exec.Cmd
 	identity  processExecutableIdentity
@@ -76,6 +88,10 @@ func (g *workerGeneration) setWaitError(err error) {
 	close(g.done)
 }
 
+func (g *workerGeneration) backend() front.Backend {
+	return front.Backend{ID: g.id, Network: g.network, Address: g.address, Doors: g.doors}
+}
+
 func (g *workerGeneration) waitError() error {
 	<-g.done
 	g.mu.Lock()
@@ -85,6 +101,7 @@ func (g *workerGeneration) waitError() error {
 
 type supervisor struct {
 	config       supervisorConfig
+	publicAddr   string
 	router       *front.Router
 	fatal        chan error
 	claudeSocket *claudeSocket
@@ -114,6 +131,9 @@ func supervise(args []string) error {
 	if err := validateSupervisorConfig(config); err != nil {
 		return err
 	}
+	if config.Reload {
+		return reloadSupervisor(config, os.Stdout)
+	}
 	initial, err := startWorkerGeneration(config, generationInitial)
 	if err != nil {
 		return err
@@ -131,13 +151,19 @@ func supervise(args []string) error {
 }
 
 func newSupervisor(config supervisorConfig, initial *workerGeneration) (*supervisor, error) {
-	router, err := front.NewRouter(front.Backend{ID: initial.id, Network: initial.network, Address: initial.address})
+	router, err := front.NewRouter(initial.backend())
 	if err != nil {
 		return nil, err
 	}
 	router.SetSessionKey(session.ExtractRoutingID)
+	launchArgs, _, err := resolveWorkerLaunch(config)
+	if err != nil {
+		// startWorkerGeneration has said so, and started the worker on these.
+		launchArgs = config.WorkerArgs
+	}
 	s := &supervisor{
 		config:       config,
+		publicAddr:   publicAddrOf(launchArgs),
 		router:       router,
 		fatal:        make(chan error, 1),
 		claudeSocket: newClaudeSocket("", os.Getenv),
@@ -173,6 +199,7 @@ func parseSupervisorConfig(args []string) (supervisorConfig, error) {
 	flags.DurationVar(&config.WorkerProbeTimeout, "worker-probe-timeout", 10*time.Second, "how long one probe of the active worker waits for an answer")
 	flags.IntVar(&config.WorkerProbeMisses, "worker-probe-misses", 3, "unanswered probes in a row after which the active worker is replaced")
 	flags.IntVar(&config.ClaudeSocketYieldExits, "claude-socket-yield-exits", 3, "exits of the active worker within 10 minutes at which the supervisor lets go of the Claude socket, so that a process standing by on its lock serves it; 0 turns this off")
+	flags.BoolVar(&config.Reload, "reload", false, "ask the supervisor on --control-socket for a new worker with this command's serve flags and environment, and exit when that worker serves")
 	if err := flags.Parse(args); err != nil {
 		return supervisorConfig{}, err
 	}
@@ -261,8 +288,14 @@ type workerConfigFile struct {
 // config file that overrode them would break listener inheritance.
 var supervisorOwnedWorkerEnv = map[string]bool{
 	inheritedListenerFDEnv:          true,
+	publicListenerFDEnv:             true,
+	drainListenerFDEnv:              true,
 	"SUBROUTER_PRIVATE_DATA_ROUTER": true,
 }
+
+// systemdListenerEnv tells a process of the sockets systemd passed it. They
+// are the supervisor's, and no worker's.
+var systemdListenerEnv = map[string]bool{"LISTEN_PID": true, "LISTEN_FDS": true, "LISTEN_FDNAMES": true}
 
 // resolveWorkerLaunch returns the args and extra env for the next worker. A
 // missing or unset config file keeps the argv worker args.
@@ -312,7 +345,7 @@ func workerEnvironment(base []string, overrides map[string]string) []string {
 	env := make([]string, 0, len(base)+len(overrides))
 	for _, entry := range base {
 		key, _, _ := strings.Cut(entry, "=")
-		if _, replaced := overrides[key]; replaced {
+		if _, replaced := overrides[key]; replaced || systemdListenerEnv[key] {
 			continue
 		}
 		env = append(env, entry)
@@ -368,65 +401,64 @@ func startWorkerGeneration(config supervisorConfig, role generationRole) (*worke
 		_ = os.RemoveAll(socketDir)
 		return nil, err
 	}
-	address := filepath.Join(socketDir, "worker.sock")
-	listener, err := net.Listen("unix", address)
+	discard := func(files []*os.File) {
+		for _, file := range files {
+			_ = file.Close()
+		}
+		_ = os.RemoveAll(socketDir)
+	}
+	address, file, err := openWorkerSocket(socketDir, "worker")
 	if err != nil {
 		_ = os.RemoveAll(socketDir)
 		return nil, err
 	}
-	if err := os.Chmod(address, 0o600); err != nil {
-		_ = listener.Close()
-		_ = os.RemoveAll(socketDir)
-		return nil, err
-	}
-	unixListener, ok := listener.(*net.UnixListener)
-	if !ok {
-		_ = listener.Close()
-		_ = os.RemoveAll(socketDir)
-		return nil, errors.New("worker listener cannot be inherited")
-	}
-	// The supervisor closes its copy of the listener after the worker
-	// inherits the fd, but it keeps dialing the socket path for readiness
-	// checks and client routing. Without this, Close unlinks the path and
-	// every dial fails until the readiness timeout kills the worker.
-	unixListener.SetUnlinkOnClose(false)
-	file, err := unixListener.File()
-	if err != nil {
-		_ = listener.Close()
-		_ = os.RemoveAll(socketDir)
-		return nil, err
+	files := []*os.File{file}
+	// An inherited file is descriptor 3 plus its place in ExtraFiles.
+	environment := []string{inheritedListenerFDEnv + "=3"}
+	doors := map[string]string{}
+	for _, door := range workerDoors(launchArgs) {
+		doorAddress, doorFile, err := openWorkerSocket(socketDir, door.name)
+		if err != nil {
+			discard(files)
+			return nil, err
+		}
+		doors[door.name] = doorAddress
+		environment = append(environment, fmt.Sprintf("%s=%d", door.fdEnv, 3+len(files)))
+		files = append(files, doorFile)
 	}
 	workerArgs := append([]string{"serve", "--addr", address}, launchArgs...)
 	command := exec.Command(config.WorkerBin, workerArgs...)
-	command.ExtraFiles = []*os.File{file}
-	command.Env = append(workerEnvironment(os.Environ(), launchEnv), inheritedListenerFDEnv+"=3")
+	command.ExtraFiles = files
+	base := config.WorkerEnv
+	if base == nil {
+		base = os.Environ()
+	}
+	command.Env = append(workerEnvironment(base, launchEnv), environment...)
 	if config.LocalDataSocket != "" {
 		command.Env = append(command.Env, "SUBROUTER_PRIVATE_DATA_ROUTER=1")
 	}
 	command.Stdout = os.Stdout
 	command.Stderr = os.Stderr
 	if err := command.Start(); err != nil {
-		_ = file.Close()
-		_ = listener.Close()
-		_ = os.RemoveAll(socketDir)
+		discard(files)
 		return nil, err
 	}
 	identity, err := executableIdentityForProcess(command.Process.Pid)
 	if err != nil {
 		_ = command.Process.Kill()
 		_, _ = command.Process.Wait()
-		_ = file.Close()
-		_ = listener.Close()
-		_ = os.RemoveAll(socketDir)
+		discard(files)
 		return nil, fmt.Errorf("capture worker process identity: %w", err)
 	}
-	_ = file.Close()
-	_ = listener.Close()
+	for _, file := range files {
+		_ = file.Close()
+	}
 
 	generation := &workerGeneration{
 		id:        fmt.Sprintf("%d-%d", time.Now().UTC().UnixNano(), command.Process.Pid),
 		network:   "unix",
 		address:   address,
+		doors:     doors,
 		socketDir: socketDir,
 		command:   command,
 		identity:  identity,
@@ -439,11 +471,12 @@ func startWorkerGeneration(config supervisorConfig, role generationRole) (*worke
 		// front of it would only turn connection refused into 502s while
 		// hiding a hard failure. Only an unready-but-answering worker is worth
 		// serving with.
-		if role == generationReplacement || workerAlreadyExited(generation) || !answered {
+		refuse := role == generationReplacement && (config.incumbentReady == nil || config.incumbentReady())
+		if refuse || workerAlreadyExited(generation) || !answered {
 			terminateWorker(generation, time.Second)
 			return nil, err
 		}
-		slog.Error("initial worker answers on its socket but does not report ready; serving with it rather than leaving the public port closed",
+		slog.Error("worker answers on its socket but does not report ready; serving with it, since nothing that serves is readier",
 			"generation", generation.id, "pid", command.Process.Pid, "timeout", config.ReadyTimeout, "error", err)
 		go reportDelayedWorkerReadiness(generation, config.ReadyTimeout)
 		return generation, nil
@@ -570,11 +603,18 @@ func readyStatus(worker *workerGeneration, timeout time.Duration) (int, error) {
 }
 
 func (s *supervisor) run(signals <-chan os.Signal) error {
-	listener, err := openPublicListener(s.config.Addr, s.config.TakeoverListenerPID, s.config.TakeoverListenerFD)
+	listener, err := s.openAddr()
 	if err != nil {
 		s.stopAllWorkers()
 		return err
 	}
+	doors, err := openStableDoors(s.publicAddr)
+	if err != nil {
+		_ = listener.Close()
+		s.stopAllWorkers()
+		return err
+	}
+	defer doors.close()
 	if err := prepareControlSocket(s.config.ControlSocket); err != nil {
 		_ = listener.Close()
 		s.stopAllWorkers()
@@ -616,6 +656,12 @@ func (s *supervisor) run(signals <-chan os.Signal) error {
 	}
 	s.claudeSocket.start(s.router.Serve, s.config.LocalDataSocket, slog.Default())
 	defer s.claudeSocket.close()
+	doors.serve(s.router, func(err error) {
+		select {
+		case s.fatal <- err:
+		default:
+		}
+	})
 	go func() { controlErrCh <- controlServer.Serve(controlListener) }()
 	probeCtx, stopProbe := context.WithCancel(context.Background())
 	defer stopProbe()
@@ -631,6 +677,7 @@ func (s *supervisor) run(signals <-chan os.Signal) error {
 				_ = localDataListener.Close()
 			}
 			s.claudeSocket.close()
+			doors.close()
 			_ = controlServer.Close()
 			s.beginShutdown()
 			<-routerErrCh
@@ -680,6 +727,7 @@ func (s *supervisor) run(signals <-chan os.Signal) error {
 				_ = localDataListener.Close()
 			}
 			s.claudeSocket.close()
+			doors.close()
 			<-routerErrCh
 			if localDataListener != nil {
 				<-localDataErrCh
@@ -705,6 +753,7 @@ func (s *supervisor) run(signals <-chan os.Signal) error {
 				_ = localDataListener.Close()
 			}
 			s.claudeSocket.close()
+			doors.close()
 			_ = controlServer.Close()
 			s.beginShutdown()
 			// Join the accept loop before checking connection counts. Accept and
@@ -719,10 +768,22 @@ func (s *supervisor) run(signals <-chan os.Signal) error {
 				slog.Warn("subrouter supervisor drain timed out", "timeout", s.config.DrainTimeout, "error", err)
 			}
 			cancel()
-			s.stopAllWorkers()
+			// Waited for, because whatever runs this process kills what it
+			// leaves behind, and a worker writes its last usage as it exits.
+			s.terminateAllWorkers()
 			return nil
 		}
 	}
+}
+
+// openAddr is the listener for --addr: the one systemd holds, one taken from
+// a running process, or a new one.
+func (s *supervisor) openAddr() (net.Listener, error) {
+	if s.config.TakeoverListenerPID != 0 {
+		return openPublicListener(s.config.Addr, s.config.TakeoverListenerPID, s.config.TakeoverListenerFD)
+	}
+	listener, _, err := openFrontPublicListener(s.config.Addr)
+	return listener, err
 }
 
 func supervisorRouterListener(listener net.Listener, expectProxyProtocol bool) net.Listener {
@@ -763,7 +824,12 @@ func prepareControlSocket(path string) error {
 	return os.Remove(path)
 }
 
-func (s *supervisor) upgrade() error {
+func (s *supervisor) upgrade() error { return s.upgradeWith(nil) }
+
+// upgradeWith is upgrade with what the new worker, and every one after it,
+// runs with; nil keeps what the last one had. A launch whose worker does not
+// come up is forgotten.
+func (s *supervisor) upgradeWith(launch *workerLaunch) error {
 	s.upgradeMu.Lock()
 	defer s.upgradeMu.Unlock()
 	if err := s.generationChangeAllowed(); err != nil {
@@ -775,7 +841,18 @@ func (s *supervisor) upgrade() error {
 	if s.canary != nil {
 		s.abortCanaryLocked("superseded by a plain upgrade")
 	}
-	return s.upgradeLocked()
+	previousArgs, previousEnv := s.config.WorkerArgs, s.config.WorkerEnv
+	if launch != nil {
+		s.config.WorkerArgs, s.config.WorkerEnv = launch.Args, launch.Env
+		if address := publicAddrOf(launch.Args); address != s.publicAddr {
+			slog.Warn("the public listener keeps its address until the supervisor restarts", "listening", s.publicAddr, "asked", address)
+		}
+	}
+	err := s.upgradeLocked()
+	if err != nil {
+		s.config.WorkerArgs, s.config.WorkerEnv = previousArgs, previousEnv
+	}
+	return err
 }
 
 // generationChangeAllowed refuses a new or promoted generation while the
@@ -799,7 +876,9 @@ func (s *supervisor) upgradeLocked() error {
 	if err := s.generationChangeAllowed(); err != nil {
 		return err
 	}
-	next, err := startWorkerGeneration(s.config, generationReplacement)
+	config := s.config
+	config.incumbentReady = s.activeWorkerReady
+	next, err := startWorkerGeneration(config, generationReplacement)
 	if err != nil {
 		return err
 	}
@@ -808,13 +887,25 @@ func (s *supervisor) upgradeLocked() error {
 	s.workersMu.Unlock()
 	go s.monitorWorker(next)
 	previous := s.router.Active()
-	if err := s.router.Switch(front.Backend{ID: next.id, Network: next.network, Address: next.address}); err != nil {
+	if err := s.router.Switch(next.backend()); err != nil {
 		_ = next.command.Process.Signal(syscall.SIGTERM)
 		return err
 	}
 	slog.Info("subrouter worker switched", "from", previous.ID, "to", next.id)
 	go s.reapWhenIdle(previous.ID)
 	return nil
+}
+
+func (s *supervisor) activeWorkerReady() bool {
+	id := s.router.Active().ID
+	s.workersMu.Lock()
+	active := s.workers[id]
+	s.workersMu.Unlock()
+	if active == nil || workerAlreadyExited(active) {
+		return false
+	}
+	status, err := readyStatus(active, 2*time.Second)
+	return err == nil && status == http.StatusOK
 }
 
 func (s *supervisor) monitorWorker(worker *workerGeneration) {
@@ -943,8 +1034,13 @@ func (s *supervisor) controlHandler() http.Handler {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(status)
 	})
-	mux.HandleFunc("POST /_subrouter/upgrade", func(w http.ResponseWriter, _ *http.Request) {
-		if err := s.upgrade(); err != nil {
+	mux.HandleFunc("POST /_subrouter/upgrade", func(w http.ResponseWriter, r *http.Request) {
+		launch, err := s.workerLaunchFrom(r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if err := s.upgradeWith(launch); err != nil {
 			http.Error(w, err.Error(), http.StatusBadGateway)
 			return
 		}
@@ -1047,9 +1143,11 @@ func (s *supervisor) terminateAllWorkers() {
 		workers = append(workers, worker)
 	}
 	s.workersMu.Unlock()
+	var stopped sync.WaitGroup
 	for _, worker := range workers {
-		terminateWorker(worker, s.config.WorkerStopGrace)
+		stopped.Go(func() { terminateWorker(worker, s.config.WorkerStopGrace) })
 	}
+	stopped.Wait()
 }
 
 func (s *supervisor) stopAllWorkers() {
@@ -1075,15 +1173,21 @@ func (s *supervisor) signalAllWorkers(sig os.Signal) {
 }
 
 func inheritedListenerFromEnv() (net.Listener, error) {
-	raw := strings.TrimSpace(os.Getenv(inheritedListenerFDEnv))
+	return inheritedListenerNamed(inheritedListenerFDEnv)
+}
+
+// inheritedListenerNamed is the listener the supervisor passed under a
+// variable, or nil when it passed none.
+func inheritedListenerNamed(variable string) (net.Listener, error) {
+	raw := strings.TrimSpace(os.Getenv(variable))
 	if raw == "" {
 		return nil, nil
 	}
 	fd, err := strconv.Atoi(raw)
 	if err != nil || fd < 3 {
-		return nil, fmt.Errorf("invalid %s %q", inheritedListenerFDEnv, raw)
+		return nil, fmt.Errorf("invalid %s %q", variable, raw)
 	}
-	_ = os.Unsetenv(inheritedListenerFDEnv)
+	_ = os.Unsetenv(variable)
 	file := os.NewFile(uintptr(fd), "subrouter-supervisor-listener")
 	if file == nil {
 		return nil, fmt.Errorf("listener fd %d is unavailable", fd)
