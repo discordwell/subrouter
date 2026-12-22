@@ -432,6 +432,9 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 	if c.from != nil && !c.from.lab.open(c.from, c.from.name, began, now) {
 		return // its own machine's daemon or relay was not there
 	}
+	if c.from != nil && c.from.full.Load() && strings.Contains(a.Body, "no space left on device") {
+		return // a login that cannot be written down is not renewed, and the refusal says so
+	}
 	if strings.Contains(a.Body, "the box failed during this turn") {
 		return // the box may have run it, so its agent sends it again
 	}

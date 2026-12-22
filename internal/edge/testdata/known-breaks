@@ -22,8 +22,6 @@ step 10 | warm-chat-stays | a-box-cannot-renew-for-half-an-hour | went from
 step 19 | served-while-anyone-can | rented | usage_limit_reached
 step 1g | served-while-anyone-can | the-list-of-claude-profiles-is-torn | claude refused the login of account
 step 1g | served-while-anyone-can | the-list-of-claude-profiles-is-torn | one torn list, and the daemon does not start
-step 1g | served-while-anyone-can | the-disk-is-full-for-an-hour | refused the login of account
-step 163 | refresh-token-once | a-new-name-in-the-middle-of-a-move | was presented again
 step 1h | pooled-like-plain | a-box-forgets-the-tokens-for-a-moment | the box's 401 for the laptop went to an agent
 step 10 | silent-box | a-box-is-gone-for-a-rented-machine | though its box had said nothing for only
 step 10 | silent-box | a-rented-machine-is-updated-while-a-turn-waits | though its box had said nothing for only
