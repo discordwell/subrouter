@@ -9,7 +9,7 @@ import (
 )
 
 // TestLightsail runs lightsail_test.py, the cases for lightsail/box.py,
-// lightsail/on_box.py and lightsail/GUIDE.md (PATCHES §155), one Go subtest
+// lightsail/on_box.py and deploy/lightsail/GUIDE.md (PATCHES §155), one Go subtest
 // per case. AWS, ssh and the boxes are lightsail_world.py's stand-ins, which
 // reach nothing outside the case's own folder.
 func TestLightsail(t *testing.T) {

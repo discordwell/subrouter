@@ -8,7 +8,7 @@
   box.py resize  <box> --plan <plan> [--check | --prepare]         move it to another plan, bigger or smaller
   box.py back    <box> [--check | --prepare]                       move it back to the machine it was on before
 
-GUIDE.md walks through all of it. --check only reads. --prepare does every step that stops nothing. Run a
+ops/deploy/lightsail/GUIDE.md walks through all of it. --check only reads. --prepare does every step that stops nothing. Run a
 command again after a failure: each step looks at what is there and does only what is missing.
 
 What it knows of a box is in ~/.config/subrouter/boxes/<box>.json (SUBROUTER_BOXES_DIR moves the folder),
@@ -226,6 +226,15 @@ def owns(seen):
     return seen["lock"] == "this" or (seen["lock"] == "none" and bool(seen["listens"]))
 
 
+def forget_key(box, *machines):
+    """Take the key of a move off its two machines: off the old one through the new, and then off the new."""
+    for machine in machines:
+        try:
+            machine.op("distrust", box["user"])
+        except Stop as why:
+            note("the key of this move may still be on %s: %s" % (machine.name, why))
+
+
 def start(machine, other):
     """Start the daemon on machine, once the other one is seen to have given the state away."""
     seen = other.look()
@@ -394,6 +403,7 @@ def adopt(args):
         raise Stop("%s has no static address, and a move would change its address. Attach one first: "
                    "aws lightsail allocate-static-ip, then attach-static-ip" % args.instance)
     box["static_ip"] = ips[0]["name"]
+    os.makedirs(BOXES, mode=0o700, exist_ok=True)  # ssh keeps the host key there
     seen = machine.look()
     save(box)
     ssh_config(box, ips[0]["ipAddress"])
@@ -645,11 +655,7 @@ class Move:
                 note("%s: %s" % (name, "new private address in " + ", ".join(changed) if changed else "it does not use the private address"))
             except Stop as why:
                 note("%s was not asked (%s). If a file there names %s, put %s in its place" % (name, why, old["privateIpAddress"], new["privateIpAddress"]))
-        for machine in (self.src, self.dst):
-            try:
-                machine.op("distrust", self.box["user"])
-            except Stop as why:
-                note("the key of this move may still be on %s: %s" % (machine.name, why))
+        forget_key(self.box, self.src, self.dst)
         if old:
             self.dst.set_ports(self.src.ports())
         self.box.update(instance=self.dst.name, previous=self.src.name)
@@ -711,6 +717,9 @@ def resize(args):
         if args.whole_disk and on["disk"] < now["disk"]:
             raise Stop("a disk of %d GB cannot come from a snapshot of one of %d GB. Leave out --whole-disk: the box is then copied to a fresh machine"
                        % (on["disk"], now["disk"]))
+        if args.whole_disk and not seen["machine_id"].startswith("i-"):
+            raise Stop("%s does not show its instance ID, so a copy of its disk could not tell that it is a copy, and would start a second daemon. "
+                       "Leave out --whole-disk" % src.name)
         if seen["disk_used_gb"] + 4 > on["disk"]:
             raise Stop("%s uses %s GB of disk, which does not fit" % (src.name, seen["disk_used_gb"]))
         if seen["others"] and not args.whole_disk and not args.leave_behind:
@@ -789,9 +798,7 @@ def undo(box, old, new, seen, args):
         note(give_address(box, old))
 
     def forget():
-        if seen:
-            old.op("distrust", box["user"])
-            new.op("distrust", box["user"])
+        forget_key(box, *([old, new] if new.info() else [old]))
         del box["move"]
         save(box)
         note("done")
