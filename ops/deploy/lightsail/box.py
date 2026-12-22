@@ -34,7 +34,7 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 BOXES = os.path.expanduser(os.environ.get("SUBROUTER_BOXES_DIR") or "~/.config/subrouter/boxes")
 BLUEPRINT = "ubuntu_24_04"
 SPARE = 1.25  # a plan must carry a quarter more than was measured
-LEAST_MEMORY = 2  # GB. On 1 GB the kernel killed a daemon in use five times in half an hour
+LEAST_MEMORY = 1  # GB. Nothing smaller was tried
 PER_GB = 0.09  # dollars for each GB that goes out beyond the allowance, in the US, Canada and Europe
 
 # The plans with a public IPv4 address: dollars a month, processors, GB of memory, GB of disk and GB of traffic
@@ -50,9 +50,12 @@ PLANS = {
     "xlarge_3_0": (84, 4, 16, 320, 6144, 0.40, 1024),
     "2xlarge_3_0": (164, 8, 32, 640, 7168, 0.40, 2048),
 }
-# What one request a second took on 2026-12-22, on the busier of two boxes that served coding agents with long
-# conversations: 1.0 cores and 137 Mbit/s each way at 8 a second. The other took a third of the processor.
-CORES_PER_REQUEST, MBIT_PER_REQUEST = 0.125, 17
+# What one request a second takes, from AWS's readings of 2026-12-22, 09:41 to 09:51Z, on two boxes that serve coding
+# agents with long conversations. The busy one handled 9.9 a second, 3.9 of them by passing them on, with 0.67 cores
+# and 205 Mbit/s each way: 0.07 and 21. The other took half of that. 0.09 cores is what the busy one would take if
+# passing a turn on cost it nearly nothing. A daemon held 0.12 to 0.33 GB at 6 a second, beside a system of 0.3 to 0.5.
+CORES_PER_REQUEST, MBIT_PER_REQUEST = 0.09, 21
+GB_AT_REST, GB_PER_REQUEST = 0.45, 0.06
 
 
 class Stop(Exception):
@@ -447,7 +450,7 @@ def measure(args):
              memory_gb=round((mem["total_mb"] - mem["available_mb"] + mem["swap_used_mb"]) / 1024, 1))
     write_private(path_of(box["name"], "measured.json"), json.dumps(m, indent=2) + "\n")
     say("on %s, $%d a month, with %d hours of AWS's readings" % (on["name"], on["price"], m["hours"]))
-    say("  requests    %s a second" % m["requests_per_second"])
+    say("  requests    %s a second%s" % (m["requests_per_second"], ", %s of them passed on to another box" % m["passed_per_second"] if m["passed_per_second"] else ""))
     say("  processor   %s cores now, %s over the busiest day. The plan sustains %s" % (m["cores"], m["cores_day"], on["cores"]))
     if credit:
         over = m["cores"] - on["cores"]  # the credit holds a day of what the plan sustains
@@ -479,7 +482,7 @@ def choose(args):
     if args.requests is not None:
         r = args.requests
         peak = max(r, args.peak or 0)
-        used, now = {"cores": r * CORES_PER_REQUEST, "mbit": peak * MBIT_PER_REQUEST, "memory": 0.8 + 0.1 * peak, "disk": 10}, None
+        used, now = {"cores": r * CORES_PER_REQUEST, "mbit": peak * MBIT_PER_REQUEST, "memory": GB_AT_REST + GB_PER_REQUEST * peak, "disk": 10}, None
         month = {"both": 2 * r * MBIT_PER_REQUEST / 8000 * 3600 * 730, "out": r * MBIT_PER_REQUEST / 8000 * 3600 * 730}
         say("%s requests a second over the busiest day and %s in its busiest hour, at what they cost on one busy box:" % (r, peak))
     else:
