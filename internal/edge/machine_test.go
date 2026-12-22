@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -64,6 +65,7 @@ type Machine struct {
 	release      int               // which version of the program: 0 for the newest, 1 and 2 for those of EDGE_OLD=<commit>,<commit>
 	since        time.Time         // its program's last start, which knows nothing of what was silent before
 	full         atomic.Bool       // its disk has no room
+	tooMany      atomic.Value      // a folder: too many files are open whenever its program opens one in there
 	signing      string            // the account that somebody signs in to here
 	inKeychain   bool              // Claude Code writes a new login into the Keychain, as it does on a Mac
 	tailnet      func() string     // how its tailscale answers the next time: "", "slowly", "never" or "with an error"
@@ -113,6 +115,17 @@ func newLab(dir string, ca authority) *Lab {
 		m := l.me()
 		return m != nil && m.full.Load() && name != m.log.Name() && !strings.HasPrefix(filepath.Base(name), "said")
 	}
+	os.EdgeOpens = func(name string) error {
+		if m := l.me(); m != nil {
+			if dir, _ := m.tooMany.Load().(string); dir != "" && strings.HasPrefix(name, dir) {
+				return syscall.EMFILE
+			}
+		}
+		return nil
+	}
+	exec.EdgeHelper = func(c *exec.Cmd) bool {
+		return l.me() != nil && strings.Contains(strings.Join(c.Args, " "), "settings-cleanup") // it removes a file once Claude Code has ended
+	}
 	exec.EdgeRun = func(c *exec.Cmd) (int, error) {
 		m := l.me()
 		switch {
@@ -124,6 +137,16 @@ func newLab(dir string, ca authority) *Lab {
 			return m.tailscale(c)
 		}
 		return 0, &os.PathError{Op: "fork/exec", Path: c.Path, Err: os.ErrNotExist}
+	}
+	syscall.EdgeEnviron = func() (all []string, mine bool) {
+		m := l.me()
+		if m == nil {
+			return nil, false
+		}
+		for _, key := range slices.Sorted(maps.Keys(m.env)) {
+			all = append(all, key+"="+m.env[key])
+		}
+		return all, true
 	}
 	syscall.EdgeEnv = func(key string) (string, bool, bool) {
 		m := l.me()
