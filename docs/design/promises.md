@@ -76,13 +76,13 @@ Held by every request that a scenario or a world sends to a provider. Each turn 
 
 A Claude Code session on the pool sends what a plain one on the same plan sends.
 
-No test holds this yet.
+Held by `a-box-forgets-the-tokens-for-a-moment` for one thing: a box's refusal of the laptop never reaches an agent as its own. Not tested yet: the rest.
 
 ### Silent box
 
 A chat waits 15 minutes for a box that answers nothing. Then it moves for good, to another box first, and to this machine only when every other box is down too or has no room.
 
-Held by `a-box-is-gone-for-good`, `one-of-two-boxes-dies`, `a-box-that-takes-and-never-answers` and the worlds `a-box` and `rented`.
+Held by `a-box-is-gone-for-good`, `a-box-is-gone-for-a-rented-machine`, `one-of-two-boxes-dies`, `a-box-that-takes-and-never-answers`, `the-laptops-network-refuses-for-twenty-minutes`, `nobody-has-room-and-a-box-is-gone`, `every-connection-to-the-box-is-dead` and the worlds `a-box` and `rented`.
 
 ### Reset once, never lapses
 
@@ -150,7 +150,7 @@ Held by every refusal with a time in it, and by `both-windows-are-spent`: an acc
 
 An update, a changed setting or a refused build cuts no answer and closes no address.
 
-Held by `a-deploy-under-a-turn`, without the supervisor.
+Held by `a-deploy-under-a-turn`, `a-chat-moves-while-the-daemon-is-replaced` and `a-rented-machine-is-updated-while-a-turn-waits`, without the supervisor.
 
 ### One real turn first
 
