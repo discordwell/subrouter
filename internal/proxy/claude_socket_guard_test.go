@@ -269,37 +269,21 @@ func requireGuardAnswer(t *testing.T, reply socketReply, status int) {
 	}
 }
 
-// Every source of a 401 a socket client could meet is answered 503: Anthropic
-// refusing the pool account on a model turn (with the hold on, which must not
-// hold it), Anthropic refusing the control-plane identity, the daemon refusing
-// the caller, and a peer relaying its own 401. Before the guard, each reached
+// Every source of a 401 a socket client could meet is answered 503: the daemon
+// refusing the caller, and a peer relaying its own 401. Anthropic's own never
+// gets this far (login_refused_test.go). Before the guard, each reached
 // Claude Code as the 401 its calibration shows, which Claude Code answers by
 // sending the human's stored login whenever that login's token is fresh.
 func TestClaudeSocketAnswers503ForEvery401(t *testing.T) {
-	revoked := answerError(http.StatusUnauthorized, "authentication_error", "OAuth access token has been revoked.")
 	for _, tc := range []struct {
 		name   string
 		opts   socketGuardOptions
 		method string
 		path   string
-		// upstreamHits and peerHits are what the socket request may cost: one
-		// attempt, never a hold's repeats.
-		upstreamHits, peerHits int64
+		// peerHits is what the socket request may cost: one attempt, never a
+		// hold's repeats.
+		peerHits int64
 	}{
-		{
-			name:         "anthropic refuses the pool account on a model turn",
-			opts:         socketGuardOptions{upstream: revoked, hold: holdTestPolicy(2 * time.Second)},
-			method:       http.MethodPost,
-			path:         "/v1/messages?beta=true",
-			upstreamHits: 1,
-		},
-		{
-			name:         "anthropic refuses the control-plane identity",
-			opts:         socketGuardOptions{upstream: revoked, hold: holdTestPolicy(2 * time.Second)},
-			method:       http.MethodGet,
-			path:         "/api/oauth/profile",
-			upstreamHits: 1,
-		},
 		{
 			name:   "the daemon refuses the caller",
 			opts:   socketGuardOptions{refuseLoopback: true, hold: holdTestPolicy(2 * time.Second)},
@@ -328,9 +312,6 @@ func TestClaudeSocketAnswers503ForEvery401(t *testing.T) {
 			rig := newSocketGuardRig(t, tc.opts)
 			reply := claudeCode(t, rig.socket.URL, tc.method, tc.path, ClaudeSocketPlaceholderToken, "sess-401")
 			requireGuardAnswer(t, reply, http.StatusUnauthorized)
-			if got := rig.upstreamHits.Load(); got != tc.upstreamHits {
-				t.Fatalf("upstream hits = %d, want %d: a socket 401 is answered at once, never held", got, tc.upstreamHits)
-			}
 			if got := rig.peerHits.Load(); got != tc.peerHits {
 				t.Fatalf("peer hits = %d, want %d", got, tc.peerHits)
 			}
@@ -348,24 +329,10 @@ func TestClaudeSocketAnswers503ForEvery401(t *testing.T) {
 	}
 }
 
-// A 403 is answered 503 only when it names a revoked token, the one 403
-// Claude Code also answers with the stored login; the body may be
-// gzip-encoded. Every other 403 -- the model-access refusal Claude Code falls
-// back on, one too long to be an error answer -- reaches the client exactly
-// as the daemon would send it off the socket.
-func TestClaudeSocketAnswers503ForARevoked403Only(t *testing.T) {
-	t.Run("revoked", func(t *testing.T) {
-		opts := socketGuardOptions{upstream: gzipped(http.StatusForbidden, "permission_error", "OAuth token has been revoked. Please obtain a new token.")}
-		calibration := newSocketGuardRig(t, opts)
-		unguarded := claudeCode(t, calibration.tcp.URL, http.MethodPost, "/v1/messages?beta=true", ClaudeSocketPlaceholderToken, "sess-403")
-		if unguarded.status != http.StatusForbidden ||
-			!strings.Contains(string(decodedUpstreamBody(unguarded.body, unguarded.header)), "OAuth token has been revoked") {
-			t.Fatalf("calibration: off the socket got %d %q, want the revoked 403", unguarded.status, unguarded.body)
-		}
-		rig := newSocketGuardRig(t, opts)
-		reply := claudeCode(t, rig.socket.URL, http.MethodPost, "/v1/messages?beta=true", ClaudeSocketPlaceholderToken, "sess-403")
-		requireGuardAnswer(t, reply, http.StatusForbidden)
-	})
+// A 403 that names no revoked token -- the model-access refusal Claude Code
+// falls back on, one too long to be an error answer -- reaches the client
+// exactly as the daemon would send it off the socket.
+func TestClaudeSocketPassesA403ThatIsNotARevokedLogin(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		upstream http.HandlerFunc

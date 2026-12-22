@@ -9544,6 +9544,11 @@ func (s Server) proxyHandler() http.Handler {
 					response.Header,
 				)
 			}
+			// A targeted turn's refusal is another daemon's to read, and stamped.
+			if (requestProvider == accounts.ProviderClaude || requestProvider == accounts.ProviderCodex) &&
+				targetAccountID == "" && credentialLease == nil && loginRefused(response) {
+				answerLoginRefused(r, response, requestProvider, responseAccount.ID)
+			}
 			return nil
 		}
 		if s.Logger != nil {
@@ -10035,6 +10040,7 @@ func (s Server) proxyWebSocket(w http.ResponseWriter, r *http.Request, account a
 				"cf_ray", websocketResponseHeader(response, "Cf-Ray"),
 				"content_type", websocketResponseHeader(response, "Content-Type"))
 		}
+		message := err.Error()
 		if credentialLease != nil {
 			var responseHeader http.Header
 			if response != nil {
@@ -10047,8 +10053,13 @@ func (s Server) proxyWebSocket(w http.ResponseWriter, r *http.Request, account a
 				status,
 				responseHeader,
 			)
+		} else if account.Provider == accounts.ProviderCodex && response != nil && loginRefused(response) {
+			// Out of routing first, or each new try opens on it again.
+			s.markAccountExhaustedCredentialForAccount(account)
+			w.Header().Set(subrouterReasonHeader, loginRefusedReason)
+			status, message = http.StatusServiceUnavailable, loginRefusedMessage(r, account.Provider, account.ID)
 		}
-		http.Error(w, err.Error(), status)
+		http.Error(w, message, status)
 		return
 	}
 	link := newWebSocketUpstreamLink(upstreamConn)

@@ -332,8 +332,8 @@ func TestClaudeControlPlaneRefreshVerdictDoesNotRotateTheIdentity(t *testing.T) 
 }
 
 // A control-plane answer is not inference evidence. A 401 the endpoint gives
-// the identity, a 403 scope refusal and a rejected 429 each pass through to
-// the client and set no scheduler mark; the same 401 on inference does.
+// the identity, a 403 scope refusal and a rejected 429 each reach the client
+// and set no scheduler mark; the same 401 on inference does.
 func TestClaudeControlPlaneAnswersSetNoInferenceMarks(t *testing.T) {
 	upstream, upstreamURL := newIdentityUpstream(t)
 	server := identityServer(t, upstreamURL, "alpha@example.com", true, false)
@@ -354,8 +354,12 @@ func TestClaudeControlPlaneAnswersSetNoInferenceMarks(t *testing.T) {
 	}
 	for _, answer := range answers {
 		upstream.setAnswer(func(path, token string) (int, string) { return answer.status, answer.body })
-		if reply := policyLimits(t, subrouter.URL); reply.status != answer.status {
-			t.Fatalf("policy reply = %+v, want the upstream's %d passed through", reply, answer.status)
+		want := answer.status
+		if want == http.StatusUnauthorized {
+			want = http.StatusServiceUnavailable // login_refused.go
+		}
+		if reply := policyLimits(t, subrouter.URL); reply.status != want {
+			t.Fatalf("policy reply = %+v, want %d for the upstream's %d", reply, want, answer.status)
 		}
 		if blocked() {
 			t.Fatalf("a %d on /api/* marked the identity out of inference", answer.status)
@@ -372,8 +376,8 @@ func TestClaudeControlPlaneAnswersSetNoInferenceMarks(t *testing.T) {
 		}
 		return http.StatusOK, `{}`
 	})
-	if reply := identityMessages(t, subrouter.URL, "turn-1", map[string]string{"X-Subrouter-Account-ID": "alpha@example.com"}); reply.status != http.StatusUnauthorized {
-		t.Fatalf("pinned inference = %+v, want the 401", reply)
+	if reply := identityMessages(t, subrouter.URL, "turn-1", map[string]string{"X-Subrouter-Account-ID": "alpha@example.com"}); reply.reason != loginRefusedReason {
+		t.Fatalf("pinned inference = %+v, want its login refused", reply)
 	}
 	if !blocked() {
 		t.Fatal("calibration: a 401 on inference set no mark, so the checks above prove nothing")
@@ -381,7 +385,7 @@ func TestClaudeControlPlaneAnswersSetNoInferenceMarks(t *testing.T) {
 }
 
 // Anthropic's "has been revoked" is a fact about the credential wherever it is
-// said: the first policy call passes the 401 through and records the death,
+// said: the first policy call says that the login is refused and records the death,
 // with no scheduler mark, and the next one is refused without being sent.
 func TestClaudeControlPlaneRevokedAnswerMakesTheIdentityDead(t *testing.T) {
 	upstream, upstreamURL := newIdentityUpstream(t)
@@ -392,8 +396,8 @@ func TestClaudeControlPlaneRevokedAnswerMakesTheIdentityDead(t *testing.T) {
 	subrouter := httptest.NewServer(server.Handler())
 	defer subrouter.Close()
 
-	if reply := policyLimits(t, subrouter.URL); reply.status != http.StatusUnauthorized {
-		t.Fatalf("first call = %+v, want Anthropic's 401", reply)
+	if reply := policyLimits(t, subrouter.URL); reply.reason != loginRefusedReason {
+		t.Fatalf("first call = %+v, want the login refused", reply)
 	}
 	wantIdentityRefused(t, policyLimits(t, subrouter.URL), identityDead)
 	if calls := upstream.seen(); len(calls) != 1 {
