@@ -252,7 +252,18 @@ class World:
             sys.stderr.write("\naws: [ERROR]: An error occurred (InvalidInputException) when calling the %s operation: %s\n" % (verb, wrong))
             return 254
         self.save()
-        out(json.dumps(got if got is not None else {"operations": [{"status": "Succeeded"}]}, indent=4))
+        rows = re.match(r"(\w+)\[\]\.\[?([\w.,]+)\]?$", opt.get("query", ""))
+        if rows:  # the one form of --query that the guide uses, as text
+            for item in got[rows.group(1)]:
+                values = []
+                for path in rows.group(2).split(","):
+                    value = item
+                    for part in path.split("."):
+                        value = (value or {}).get(part)
+                    values.append(str(value))
+                out("\t".join(values))
+        else:
+            out(json.dumps(got if got is not None else {"operations": [{"status": "Succeeded"}]}, indent=4))
         return 0
 
     def the(self, kind, name):
@@ -372,6 +383,9 @@ class World:
         got = dict(s)
         s.update(state="available", progress="100")
         return {"instanceSnapshot": got}
+
+    def aws_get_instance_snapshots(self, o):
+        return {"instanceSnapshots": list(self.a["snapshots"].values())}
 
     def aws_delete_instance_snapshot(self, o):
         self.the("snapshots", o["instance-snapshot-name"])

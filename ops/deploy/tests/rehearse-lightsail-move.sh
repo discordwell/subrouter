@@ -127,6 +127,15 @@ echo "== resize"
 docker exec -d "$NET-laptop" bash -c 'while :; do printf "%s %s\n" "$(date +%s.%N)" "$('"$health"')"; sleep 0.2; done > /tmp/clients'
 laptop "$BOX resize box --plan medium_3_0"; check "resize" [ $? = 0 ]
 check "it serves at the static address" answers
+laptop 'python3 -' <<'PY'
+rows = [l.split() for l in open("/tmp/clients") if len(l.split()) == 2]
+gap = last = 0
+for t, code in rows:
+    if code == "200":
+        gap = max(gap, float(t) - last) if last else 0
+        last = float(t)
+print("  the longest time with no answer during the move: %.1f seconds" % gap)
+PY
 check "the new machine has the state as it was at the stop" on box-2 '[ "$(cat /var/lib/subrouter/deep/file)" = second ] && [ ! -e /var/lib/subrouter/deep/later ] && [ "$(stat -c %U /var/lib/subrouter/deep/file)" = subrouter ]'
 check "its daemon runs as a service, and starts at boot" on box-2 'systemctl is-active -q subrouter.service && systemctl is-enabled -q subrouter.service subrouter.socket'
 check "ssh knows the box by the same host key" laptop 'ssh -o BatchMode=yes box-public hostname | grep -x box-2'
@@ -137,15 +146,6 @@ docker restart "$NET-box" >/dev/null; until_true 90 on box 'systemctl is-active 
 check "nor at its next boot" on box '! pgrep -x subrouter && ! systemctl is-active -q tailscaled'
 docker restart "$NET-box-2" >/dev/null; until_true 90 on box-2 'systemctl is-active ssh'; on box-2 'ip addr replace 172.26.0.100/24 dev eth0'
 check "the new one serves after its next boot" until_true 60 answers
-laptop 'python3 -' <<'PY'
-rows = [l.split() for l in open("/tmp/clients") if len(l.split()) == 2]
-gap = last = 0
-for t, code in rows:
-    if code == "200":
-        gap = max(gap, float(t) - last) if last else 0
-        last = float(t)
-print("  the longest time with no answer, the reboot included: %.1f seconds" % gap)
-PY
 echo "== back"
 on box-2 'echo third > /var/lib/subrouter/deep/file'
 laptop "$BOX back box"; check "back" [ $? = 0 ]

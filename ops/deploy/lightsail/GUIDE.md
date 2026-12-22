@@ -10,7 +10,7 @@ Run every command from the root of this repository. The examples use a box named
 
 - **One login lives on one daemon.** A login's refresh token changes each time it is used, and the old one is dead from then on. Two daemons that hold one login log each other out, and only a person at a browser can repair that. Never copy `/var/lib/subrouter` by hand, and never start a daemon on a machine that `box.py` has moved a box away from.
 - **Ask the person first** before you create anything, since it costs money each month, and before you delete anything. They also have to open the Tailscale link in step 4 and do every browser login.
-- **Keep tokens out of your output.** Step 4 writes them to a file that only the person can read, and later steps read them from there. Do not print that file.
+- **Keep tokens out of your output.** Step 4 writes them to a file that only the person can read, and later steps read them from there. Do not print that file, and keep it, because step 10 needs it again.
 - **Run a command again after a failure.** Every `box.py` command looks at what is there and does only what is missing.
 - **Run a long command in the background**, with its output in a file, if your shell tool has a time limit. `create`, `resize` and `back` wait for AWS.
 
@@ -40,9 +40,9 @@ The AWS user needs the permission `lightsail:*`. With no ssh key, make one with 
 
 ## 2. Choose a plan
 
-Go by the average number of requests a second over the busiest day, not by the plan's processor count:
+Ask the person two numbers: how many requests a second their agents make as an average over the 24 hours of a busy day, and how many in the busiest hour. Somebody who makes 8 a second for three hours a day averages 1. The average decides about the processor, because a plan saves up a day of credit for busy hours. The busiest hour decides about the network, at 17 Mbit/s for each request a second.
 
-| Requests a second | Plan | $ a month | Sustained cores | Sustained Mbit/s each way | Memory |
+| Requests a second, over the day | Plan | $ a month | Sustained cores | Sustained Mbit/s each way | Memory |
 |---|---|---|---|---|---|
 | up to 2.5 | `small_3_0` | 12 | 0.4 | 128 | 2 GB |
 | up to 2.5, and short of memory | `medium_3_0` | 24 | 0.4 | 256 | 4 GB |
@@ -50,31 +50,34 @@ Go by the average number of requests a second over the busiest day, not by the p
 | up to 10 | `xlarge_3_0` | 84 | 1.6 | 1,024 | 16 GB |
 | up to 20 | `2xlarge_3_0` | 164 | 3.2 | 2,048 | 32 GB |
 
-If you do not know the number, take `small_3_0`. One evening, 21 machines full of coding agents made 8 requests a second on one box. Step 8 measures the real number, and a move takes about a minute of downtime.
+If nobody knows the numbers, take `small_3_0`. One evening, 21 machines full of coding agents made 8 requests a second on one box. Step 8 measures the real number, and a move takes about a minute of downtime.
 
-**Traffic can cost more than the plan.** Tell the person this before you create anything. Each plan includes 3,072 to 7,168 GB a month, and every request uses it twice, on its way in and on its way out. What goes out beyond that costs about $0.09 a GB:
+**Traffic can cost more than the plan.** Tell the person this before you create anything. Each plan includes 3,072 to 7,168 GB a month, and every request uses it twice, on its way in and on its way out. What goes out beyond that costs about $0.09 a GB. Count 7.65 GB out, and as much in, for each hour at 1 request a second. So 8 a second for 66 hours a month is 4,000 GB out and 8,100 GB both ways. For a load that never pauses:
 
-| Requests a second, as an average over the whole month | GB out | Traffic on top of the plan |
+| Requests a second, all month long | GB out | Traffic on top of the plan |
 |---|---|---|
 | 0.25 | 1,400 | nothing |
 | 1 | 5,600 | $500 |
 | 2 | 11,200 | $1,000 |
 | 8 | 44,700 | $4,000 |
 
-A box that is busy for a few hours a day is far below that. Two real ones made 1,500 and 3,900 GB a month, both ways together.
+Two real boxes made 1,500 and 3,900 GB a month, both ways together. If the sum is more than the person agreed to, stop and tell them. What lowers it is fewer requests through the box. Accounts that stay on the laptop cost no traffic here.
 
-- The plan's page shows 2 processors for each of the first three rows. The numbers here are what AWS lets a plan use all day. A plan can go above them for a while, on credit.
+- The plan's page shows 2 processors for each of the first three rows. The numbers here are what AWS lets a plan use without credit.
 - Do not use `nano_3_0` or `micro_3_0`. On 1 GB, a daemon in use was killed for memory five times in half an hour.
-- Two small boxes sustain 0.8 cores for $24, more than one `large_3_0` for $44. The accounts are then split over two machines.
+- Two small boxes sustain 0.8 cores for $24, more than one `large_3_0` for $44, and together include as much traffic as one `xlarge_3_0` for $84. The accounts are then split over two machines.
 
-`box.py` makes the same choice from any number:
+`box.py` makes the same choice from the two numbers. Leave out `--peak` when the load is even:
 
 ```bash
+ops/deploy/lightsail/box.py choose --requests 1 --peak 8
 ops/deploy/lightsail/box.py choose --requests 2
 ```
 
 ```text
-2.0 requests a second, at what they cost on one busy box:
+1.0 requests a second over the busiest day and 8.0 in its busiest hour, at what they cost on one busy box:
+  * medium_3_0          24     +503    0.4     256       4    80  fits
+2.0 requests a second over the busiest day and 2.0 in its busiest hour, at what they cost on one busy box:
   with a quarter to spare it needs 0.31 cores all day, 42.5 Mbit/s, 2 GB of memory and 12.5 GB of disk
   * small_3_0           12    +1005    0.4     128       2    60  fits
   traffic is what goes out beyond the plan's allowance in a month that is this busy all the time
@@ -197,7 +200,7 @@ wrote <...>/.subrouter/codex/remote.key
 Remote is on here from the next `sr` call.
 ```
 
-`Nothing to do` is right as well. Then do what its last lines say: the laptop's daemon reads the key when it starts, so it needs one restart. Tell the person before you restart it, since every agent on the laptop uses it.
+`Nothing to do` is right as well. The laptop's daemon reads the key when it starts, so it needs one restart. Tell the person before you do that, since every agent on the laptop uses it. The last lines of the output have the command. For a daemon that `install-daemon` started, it is `launchctl kickstart -k gui/$(id -u)/ai.manaflow.subrouter`.
 
 The next command takes the box's `sr server add` line from the file of step 4 and runs it unseen:
 
@@ -316,7 +319,7 @@ How to read it:
 - **Held back** counts packets that AWS delayed because the machine was over its network limit. It also counts very short peaks, and it rose on an $84 plan that had far more network than it used. It matters when the busiest hour is near what the plan sustains.
 - **Swapping in** above a few hundred kB/s, or waiting for memory, means that the plan is short of memory.
 - **First byte** is mostly the provider's own time. Compare it with itself, before and after a move.
-- **Traffic.** Both directions use up the allowance. AWS charges only for what goes out beyond it: $0.09 a GB in the US, Canada and Europe, and more elsewhere. Boxes in one region on the same plan share their allowances. The number is an upper limit, because traffic between two private addresses is free and is in it. Tell the person when the cost is more than they agreed to. A bigger plan includes little more.
+- **Traffic.** Both directions use up the allowance. AWS charges only for what goes out beyond it: $0.09 a GB in the US, Canada and Europe, and more elsewhere. Boxes in one region on the same plan share their allowances. The number is an upper limit, because traffic between two private addresses is free and is in it. If the cost is more than the person agreed to, stop and tell them, as in step 2. A bigger plan includes little more.
 
 ## 9. Choose from the measurement
 
@@ -432,7 +435,16 @@ box runs on box, small_3_0
 
 `back` copies the state home first. Never start the old daemon by hand instead: its logins are from before the move, and the box has used them up since. Before the move is finished, `back` undoes it.
 
-`back` works in both directions. Run it once more, and the box goes forward again to `box-2`. `resize` to a plan that the earlier machine has does the same, and makes no third one.
+Run `back` once more, and the box goes forward again to `box-2`. `resize` to a plan that the earlier machine has does the same, and makes no third one.
+
+```bash
+ops/deploy/lightsail/box.py back box
+```
+
+```text
+[7/10] Start the daemon on box-2
+box runs on box-2, xlarge_3_0
+```
 
 When the person is happy with the machine that the box is on, ask whether to delete the other. A stopped machine costs as much as a running one, and a deletion is final. First check the box as at the end of step 10. Then look up which machine is which:
 
@@ -441,21 +453,36 @@ grep -E '"(instance|previous)"' ~/.config/subrouter/boxes/box.json
 ```
 
 ```text
-"instance": "box"
-"previous": "box-2"
+"instance": "box-2"
+"previous": "box"
 ```
 
-The box runs on `instance`. Delete `previous`, which is `box-2` in this example. The last lines of `resize` and `back` print the same command:
+The box runs on `instance`. Delete `previous`, which is `box` here. The last lines of `resize` and `back` print the same command:
 
 ```bash
-aws lightsail delete-instance --region us-east-1 --instance-name box-2
+aws lightsail delete-instance --region us-east-1 --instance-name box
 ```
 
 ```text
 "status": "Succeeded"
 ```
 
-After a deletion there is nothing to go back to, but `resize` can go to any plan again. After `--whole-disk`, delete the snapshot too, with the command that `resize` printed. It costs money and holds the person's logins.
+After `--whole-disk`, delete the snapshot too, with the command that `resize` printed. It costs money and holds the person's logins. Then look at what is left to pay for:
+
+```bash
+aws lightsail get-instances --region us-east-1 --query 'instances[].[name,bundleId,state.name]' --output text
+aws lightsail get-static-ips --region us-east-1 --query 'staticIps[].[name,attachedTo]' --output text
+aws lightsail get-instance-snapshots --region us-east-1 --query 'instanceSnapshots[].[name,sizeInGb]' --output text
+```
+
+```text
+box-2<...>xlarge_3_0<...>running
+box-ip<...>box-2
+```
+
+One machine, one address that is attached to it, and no snapshot. An address that is attached to nothing costs money as well.
+
+After a deletion there is nothing to go back to, but `resize` can go to any plan again.
 
 ## A box that was made by hand
 
@@ -463,11 +490,11 @@ Give it a static address if it has none. Then tell `box.py` about it, and go on 
 
 ```bash
 rm ~/.config/subrouter/boxes/box.json
-ops/deploy/lightsail/box.py adopt box --instance box --region us-east-1
+ops/deploy/lightsail/box.py adopt box --instance box-2 --region us-east-1
 ```
 
 ```text
-box is the instance box at 203.0.113.10. Its daemon answers
+box is the instance box-2 at 203.0.113.10. Its daemon answers
 ```
 
 The `rm` is there only because this example has the box on file already. If port 22 is closed to the public, add `--ssh ubuntu@box`, the way you reach it over Tailscale.

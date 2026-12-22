@@ -4,7 +4,8 @@
   box.py create  <box> --plan <plan> --region <region> [--check]   a new machine, ready for push-box.sh bootstrap
   box.py adopt   <box> --instance <instance> --region <region>     a box that was made by hand
   box.py measure <box> [--seconds 60]                              what it uses, and what it is short of
-  box.py choose  <box> | --requests <a second>                     the cheapest plan that carries that
+  box.py choose  <box> | --requests <a second, over the busiest day> [--peak <in the busiest hour>]
+                                                                   the cheapest plan that carries that
   box.py resize  <box> --plan <plan> [--check | --prepare]         move it to another plan, bigger or smaller
   box.py back    <box> [--check | --prepare]                       move it back to the machine it was on before
 
@@ -462,7 +463,7 @@ def measure(args):
     if first["turns"]:
         say("  first byte  half of %d turns within %s s, 90%% within %s s" % (first["turns"], first["half"], first["ninety"]))
     if came:
-        say("  traffic     %d GB a month at the rate of these hours, both ways, of %d included. The rest costs up to $%d"
+        say("  traffic     %d GB a month at the rate of these hours, both ways, of %d included. The rest costs up to $%.0f"
             % (m["traffic"]["both"], on["traffic"], extra(on, m["traffic"])))
     say("saved. Next: box.py choose %s" % box["name"])
 
@@ -475,9 +476,10 @@ def shortages(p, need):
 def choose(args):
     if args.requests is not None:
         r = args.requests
-        used, now = {"cores": r * CORES_PER_REQUEST, "mbit": r * MBIT_PER_REQUEST, "memory": 0.8 + 0.1 * r, "disk": 10}, None
+        peak = max(r, args.peak or 0)
+        used, now = {"cores": r * CORES_PER_REQUEST, "mbit": peak * MBIT_PER_REQUEST, "memory": 0.8 + 0.1 * peak, "disk": 10}, None
         month = {"both": 2 * r * MBIT_PER_REQUEST / 8000 * 3600 * 730, "out": r * MBIT_PER_REQUEST / 8000 * 3600 * 730}
-        say("%s requests a second, at what they cost on one busy box:" % r)
+        say("%s requests a second over the busiest day and %s in its busiest hour, at what they cost on one busy box:" % (r, peak))
     else:
         box = load(args.box)
         try:
@@ -502,7 +504,7 @@ def choose(args):
     pick = min(fits, key=lambda p: p["price"] + (extra(p, month) if now else 0), default=None)
     for p in map(plan, PLANS):
         short = shortages(p, need)
-        say("  %s %-12s %9d  %+7d  %5s  %6d  %6s  %4d  %s%s" % (
+        say("  %s %-12s %9d  %+7.0f  %5s  %6d  %6s  %4d  %s%s" % (
             "*" if p == pick else " ", p["name"], p["price"], extra(p, month), p["cores"], p["mbit"], p["memory"], p["disk"],
             "short of " + ", ".join(short) if short else "fits", ", is now" if p["name"] == now else ""))
     say("  traffic is what goes out beyond the plan's allowance in a month %s" % ("like the measured hours" if now else "that is this busy all the time"))
@@ -833,7 +835,9 @@ def main():
             v.add_argument("--instance", required=True)
             v.add_argument("--ssh", help="how ssh reaches the box when port 22 is closed to the public, such as ubuntu@box over Tailscale")
     verb("measure", measure).add_argument("--seconds", type=int, default=60)
-    verb("choose", choose, box_optional=True).add_argument("--requests", type=float)
+    v = verb("choose", choose, box_optional=True)
+    v.add_argument("--requests", type=float, help="requests a second, as an average over the 24 hours of the busiest day")
+    v.add_argument("--peak", type=float, help="requests a second in the busiest hour, when that is more")
     for name, act in (("resize", resize), ("back", back)):
         v = verb(name, act)
         v.add_argument("--wait", type=int, default=25, help="seconds that running turns may take to finish")
