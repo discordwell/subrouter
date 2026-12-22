@@ -32,7 +32,7 @@ func (f *Refusal) Heard(status int, header http.Header, now time.Time) bool {
 	case !refused:
 		f.since, f.last = time.Time{}, time.Time{}
 		return false
-	case now.Sub(f.last) > placeStays:
+	case now.Sub(f.last) > cacheLasts:
 		f.since = now // nobody asked for so long that this is another one
 	}
 	f.last = now

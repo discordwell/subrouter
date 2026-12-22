@@ -15,9 +15,9 @@ import (
 // what the kernel was told about a connection that the relay opened.
 func TestASilentBoxIsGivenUpOnAMac(t *testing.T) {
 	r, address := oneBox(t, func(http.ResponseWriter, *http.Request) {})
-	transport, dropAfter := r.boxes[0].transport, -1
-	dial := transport.DialContext
-	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+	dropAfter := -1
+	dial := r.boxes[0].dialTCP
+	r.boxes[0].dialTCP = func(ctx context.Context, network, address string) (net.Conn, error) {
 		conn, err := dial(ctx, network, address)
 		if err != nil {
 			return nil, err

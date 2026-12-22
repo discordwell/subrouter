@@ -1,0 +1,118 @@
+package relay
+
+import (
+	"fmt"
+	"net/http"
+	"slices"
+	"testing"
+)
+
+// The rules for where a turn goes, held against every case that there is: what
+// each of three boxes said, where the chat lives, and what kind of request it is.
+func TestWhereATurnGoesNext(t *testing.T) {
+	here, a, b := hereBox(), &Box{Name: "a", Pin: "a"}, &Box{Name: "b", Pin: "b"}
+	boxes := []*Box{here, a, b}
+	words := []ending{unasked, refused, later, silent, gone, notOurs}
+	yes := []bool{false, true}
+	cases := 0
+	for i := range len(words) * len(words) * len(words) {
+		said := map[*Box]word{here: {ending: words[i%6]}, a: {ending: words[i/6%6]}, b: {ending: words[i/36]}}
+		if e := said[here].ending; e == silent || e == gone || e == notOurs {
+			continue // the daemon in this process is there
+		}
+		is := func(box *Box, any ...ending) bool { return slices.Contains(any, said[box].ending) }
+		for _, home := range []*Box{nil, here, a} {
+			for _, expects := range []*Box{nil, home, b} {
+				for flags := range 8 {
+					mayMove, loose, pinned := yes[flags&1], yes[flags>>1&1], yes[flags>>2&1]
+					cases++
+					turn := &turn{boxes: boxes, home: home, expects: expects, loose: loose, round: round{said: said}}
+					if pinned {
+						turn.key.pin = "x"
+					}
+					ask, wait := turn.next(mayMove)
+					broken := func(rule string) {
+						t.Helper()
+						name := func(b *Box) string {
+							if b == nil {
+								return "nobody"
+							}
+							return b.Name
+						}
+						if t.Failed() {
+							return // one is enough to read
+						}
+						t.Errorf("%s: here %v, a %v, b %v, lives on %s, expected by %s, may move %v, loose %v, pinned %v: asks %s and waits for %d",
+							rule, said[here], said[a], said[b], name(home), name(expects), mayMove, loose, pinned, name(ask), len(wait))
+					}
+					if ask != nil && (!is(ask, unasked) || len(wait) > 0) {
+						broken("a box is asked once a round, and nobody waits meanwhile")
+					}
+					if expects != nil && is(expects, unasked) {
+						if ask != expects {
+							broken("the box that expects the turn is asked first")
+						}
+						continue
+					}
+					if home != nil && is(home, unasked) {
+						if ask != home {
+							broken("a chat goes home first")
+						}
+						continue
+					}
+					if home != nil && !loose {
+						if stays := is(home, later, silent) || is(home, gone) && (!mayMove || pinned); stays {
+							if ask != nil || len(wait) != 1 || wait[0] != home {
+								broken("a chat waits for its box and for no other, until that is gone or has no room")
+							}
+							continue
+						}
+						if is(home, notOurs) {
+							if ask != nil || wait != nil {
+								broken("another certificate is no outage")
+							}
+							continue
+						}
+					}
+					others := slices.DeleteFunc(slices.Clone(boxes), func(box *Box) bool { return box == home })
+					some := func(any ...ending) bool {
+						return slices.ContainsFunc(others, func(box *Box) bool { return is(box, any...) })
+					}
+					lost := home != nil && is(home, gone) && !loose
+					switch far := slices.ContainsFunc(others, func(box *Box) bool { return box != here && is(box, unasked) }); {
+					case !lost && some(unasked):
+						if ask == nil {
+							broken("a turn that may go anywhere goes on at once")
+						}
+					case lost && far:
+						if ask == nil || ask == here {
+							broken("other boxes come first, and this machine last (2026-11-19)")
+						}
+					case some(later, silent) || loose && home != nil && is(home, later, silent):
+						if ask != nil || len(wait) == 0 {
+							broken("a turn waits while a box may still have room")
+						}
+						for _, box := range boxes {
+							if is(box, later, silent, gone) != slices.Contains(wait, box) {
+								broken("it is called by each box that can come back")
+							}
+						}
+					case lost && is(here, unasked):
+						if ask != here {
+							broken("this machine takes a lost chat when nobody else will")
+						}
+					default:
+						if ask != nil || wait != nil {
+							broken("when all have refused, nobody waits")
+						}
+					}
+				}
+			}
+		}
+	}
+	if cases < 7000 {
+		t.Error(fmt.Sprint("only ", cases, " cases"))
+	}
+}
+
+func hereBox() *Box { return &Box{Name: "here", Pin: "here", Here: http.NotFoundHandler()} }

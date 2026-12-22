@@ -1,0 +1,484 @@
+package relay
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/klauspost/compress/zstd"
+)
+
+// Another box says where the chat lives that has just lost its home. It goes
+// there, also when that box is away for a moment, and it is not sent back to the
+// one that is gone.
+func TestALostChatGoesWhereAnotherBoxKnowsIt(t *testing.T) {
+	for _, away := range []bool{false, true} {
+		inWorld(t, "a b c", func(w *world) {
+			w.livesOn("s", "a")
+			w.box("a").away(errSilent)
+			w.likes["s"] = ""
+			before := w.box("b").turns()
+			tells := func(rw http.ResponseWriter, r *http.Request) {
+				if slices.Contains(reaches(r), w.box("a").Pin) {
+					t.Error("a box may send the chat to one that is gone")
+				}
+				sendTo(w.box("c").Pin, "session_on_another_box")(rw, r)
+			}
+			w.box("b").says(tells)
+			time.Sleep(20 * minute)
+			low, high := time.Duration(0), time.Duration(0)
+			if away {
+				w.box("c").away(syscall.ECONNREFUSED)
+				time.Sleep(quietAfter)
+				time.AfterFunc(3*minute, w.box("c").back)
+				low, high = 3*minute, 3*minute+6*second
+			}
+			got := w.ask("s")
+			if got.text == "c" && got.took == 0 && !away && w.box("b").turns() == before {
+				return // it asked c first, by the number of its session
+			}
+			w.wants(fmt.Sprintf("c is away %v", away), got, "c", low, high)
+			if w.home("s") != "c" || w.box("b").turns() != before+1 {
+				t.Errorf("it lives on %q, and b was asked %d times", w.home("s"), w.box("b").turns()-before)
+			}
+		})
+	}
+}
+
+// Boxes that do not agree send a turn on three times and no more. The last one
+// has to decide, and one that sends it on all the same ends it.
+func TestBoxesThatDoNotAgreeAreAskedThreeTimes(t *testing.T) {
+	for _, obeys := range []bool{true, false} {
+		inWorld(t, "a b", func(w *world) {
+			asked := 0
+			for i, name := range []string{"a", "b"} {
+				w.box(name).says(func(rw http.ResponseWriter, r *http.Request) {
+					asked++
+					other := w.boxes[1-i].Pin
+					if obeys && !slices.Contains(reaches(r), other) {
+						fmt.Fprint(rw, "well then")
+						return
+					}
+					sendTo(other, ReasonPlaced)(rw, r)
+				})
+			}
+			got := w.ask("s")
+			if want := map[bool]string{true: "200 well then", false: "502 do not agree"}[obeys]; asked != movesPerTurn+1 || !strings.Contains(fmt.Sprint(got.code, " ", got.text), want[4:]) || fmt.Sprint(got.code) != want[:3] {
+				t.Errorf("obeys %v: %v after %d questions", obeys, got, asked)
+			}
+		})
+	}
+}
+
+// A box that does not know this machine's token. Its 401 never reaches a client:
+// Claude Code would change to the user's own login (PATCHES §79).
+func TestABoxThatDoesNotKnowThisMachine(t *testing.T) {
+	inWorld(t, "here a b", func(w *world) {
+		w.livesOn("s", "a")
+		w.box("a").says(unauthorized)
+		w.likes["new"] = "a"
+		w.wants("a new chat goes on at once", w.ask("new"), "here", 0, 0)
+		w.wants("a warm one after a minute", w.ask("s"), "here", minute, 2*minute)
+		w.livesOn("later", "here")
+		w.likes["later"] = "a"
+		w.box("here").says(refuses(ReasonExhausted))
+		w.box("b").says(refuses(ReasonExhausted))
+		if got := w.ask("later"); got.code != 503 || got.took > 0 {
+			t.Error("nobody waits for a box that has refused for so long:", got)
+		}
+		w.box("here").says(nil)
+		if w.home("s") != "here" {
+			t.Error("and it does not stay where it went")
+		}
+		w.box("here").says(unauthorized) // the daemon here answers for a provider, and says so itself
+		if got := w.ask("other"); got.code != 401 {
+			t.Error("what the daemon here says is the client's to read:", got)
+		}
+	})
+	inWorld(t, "a b", func(w *world) {
+		w.box("a").says(unauthorized)
+		w.box("b").says(unauthorized)
+		w.f.NewToken = "This helps."
+		if got := w.ask("s"); got.code != 503 || strings.Contains(got.text, "unauthorized") || !strings.Contains(got.text, `box \"a\" and \"b\" did`) && !strings.Contains(got.text, `box \"b\" and \"a\" did`) ||
+			!strings.Contains(got.text, "This helps.") || got.took < minute || got.took > 2*minute {
+			t.Error("nobody knows it:", got)
+		}
+		w.box("a").says(refuses(ReasonExhausted))
+		if got := w.ask("s"); got.code != 503 || !strings.Contains(got.text, `box \"b\" did not take`) || !strings.Contains(got.text, "refused: "+ReasonExhausted) || got.took > 0 {
+			t.Error("one refuses it, and one has no room:", got)
+		}
+		w.box("b").says(nil)
+		w.wants("b knows it again", w.ask("s"), "b", 0, 0)
+		w.box("b").says(func(rw http.ResponseWriter, _ *http.Request) {
+			rw.Header().Set(poolHeader, "local")
+			http.Error(rw, "the provider's own", 401)
+		})
+		if got := w.ask("s"); got.code != 401 {
+			t.Error("a 401 that the box passes on is the provider's:", got)
+		}
+	})
+}
+
+// A client names an account. Its turn is served where that is, and nowhere else.
+func TestAPinIsServedWhereItsAccountIs(t *testing.T) {
+	inWorld(t, "here a b", func(w *world) {
+		pin := []string{"X-Subrouter-Account-ID", "x"}
+		w.box("here").says(refuses(ReasonNotHeld))
+		w.box("a").says(refuses(ReasonNotHeld))
+		for range 2 {
+			w.wants("a pinned turn", w.ask("s", pin...), "b", 0, 0)
+		}
+		if n := w.box("a").turns(); n != 1 || w.home("s") != "" {
+			t.Errorf("a was asked %d times, and the chat itself lives on %q", n, w.home("s"))
+		}
+		b := w.box("b")
+		b.says(refuses(ReasonExhausted))
+		if got := w.ask("s", pin...); got.code != 503 || got.text != "refused: "+ReasonExhausted || w.box("a").turns() != 1 {
+			t.Error("its account is spent, and no other may serve it:", got)
+		}
+		b.says(refuses(ReasonNotHeld))
+		if got := w.ask("other", pin...); got.code != 503 || got.text != "refused: "+ReasonNotHeld || got.took > 0 {
+			t.Error("nobody has it:", got)
+		}
+		b.says(nil)
+		b.away(syscall.ECONNREFUSED)
+		time.AfterFunc(2*minute, b.back)
+		w.wants("the box that may have it cannot be asked", w.ask("third", pin...), "b", 2*minute, 2*minute+6*second)
+		w.wants("known there", w.ask("s", pin...), "b", 0, 0)
+		b.away(syscall.ECONNREFUSED)
+		time.AfterFunc(35*minute, b.back)
+		at, others := time.Now(), w.box("here").turns()
+		for w.ask("s", pin...).code != 200 {
+		}
+		if time.Since(at) < 35*minute || w.box("here").turns() != others {
+			t.Error("a pinned chat left the box of its account after", time.Since(at))
+		}
+	})
+}
+
+// A box that was given a chat is expected to know it for this round only. After a
+// wait whoever gave it the place is asked again, since another may be better now.
+func TestAGivenPlaceIsNotKeptThroughAWait(t *testing.T) {
+	inWorld(t, "here a b", func(w *world) {
+		w.likes["s"] = "a"
+		w.box("a").says(again("dns"))
+		w.box("b").says(again("dns"))
+		here, asked := w.box("here"), 0
+		here.says(func(rw http.ResponseWriter, r *http.Request) {
+			if asked++; asked == 1 {
+				sendTo(w.box("a").Pin, ReasonPlaced)(rw, r)
+				return
+			}
+			again("dns")(rw, r)
+		})
+		waits := w.sends("s")
+		w.box("a").says(nil)
+		here.says(nil)
+		w.likes["s"] = "here"
+		w.wants("the daemon here took it back", <-waits, "here", second/2, second)
+	})
+}
+
+// A long body crosses packed. The box is told how long it was, and unpacks what
+// the client had sent.
+func TestALongBodyCrossesPacked(t *testing.T) {
+	inWorld(t, "here a", func(w *world) {
+		w.likes["s"] = "a"
+		body := `{"model":"m","messages":"` + strings.Repeat("the same again. ", 8<<10) + `"}`
+		var got, stated string
+		var crossed int64
+		w.box("a").says(func(_ http.ResponseWriter, r *http.Request) {
+			stated, crossed = r.Header.Get(PackedHeader), r.ContentLength
+			unpack, _ := zstd.NewReader(r.Body, zstd.WithDecoderConcurrency(1))
+			defer unpack.Close()
+			text, _ := io.ReadAll(unpack)
+			got = string(text)
+		})
+		for range 2 { // asked for, and sent at once
+			got = ""
+			r := w.request(w.Context(), "s")
+			r.Body, r.ContentLength = io.NopCloser(strings.NewReader(body)), int64(len(body))
+			response, err := w.client.Do(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			response.Body.Close()
+			if got != body || stated != fmt.Sprint("zstd ", len(body)) || crossed > int64(len(body)/10) {
+				t.Errorf("of %d bytes %d crossed, stated as %q, and the box unpacked %d", len(body), crossed, stated, len(got))
+			}
+		}
+	})
+}
+
+// The daemon here and the front both know where a chat was last answered, and the
+// later one is right. An older note of the daemon calls no chat back from its box.
+func TestTheLaterUseSaysWhereAChatLives(t *testing.T) {
+	inWorld(t, "here a", func(w *world) {
+		w.livesOn("s", "a")
+		time.Sleep(10 * minute)
+		var used atomic.Pointer[time.Time]
+		w.box("here").Used = func(_, session string) time.Time { return *used.Load() }
+		for ago, want := range map[time.Duration]string{20 * minute: "a", 5 * minute: "here"} {
+			at, asked := time.Now().Add(-ago), w.box("here").turns()
+			used.Store(&at)
+			w.likes["s"] = want
+			w.wants(fmt.Sprint("the daemon here used it ", ago, " ago, and a 10 minutes ago"), w.ask("s", "X-Claude-Code-Agent-Id", "f", "X-Claude-Code-Agent-Type", "fork"), want, 0, 0)
+			if n := w.box("here").turns() - asked; want == "a" && n != 0 {
+				t.Error("the daemon here was asked about a chat that lives on a")
+			}
+		}
+	})
+}
+
+// A box whose account rests for a moment after too many requests says so to the
+// client. Only a request on a small model goes elsewhere for that.
+func TestAPausedAccountKeepsItsChat(t *testing.T) {
+	inWorld(t, "here a", func(w *world) {
+		w.livesOn("s", "a")
+		w.likes["s"] = ""
+		w.box("a").says(refuses(ReasonPaused))
+		if got := w.ask("s"); got.code != 503 || got.text != "refused: "+ReasonPaused || got.took > 0 {
+			t.Error("the chat itself:", got)
+		}
+		w.wants("a title on a small model", w.ask("s", "X-Subrouter-Model", "claude-haiku-5"), "here", 0, 0)
+	})
+}
+
+// What a box is told, and what it is not told: the client's own credentials stay
+// on its machine.
+func TestWhatABoxIsTold(t *testing.T) {
+	for boxes, front := range map[string]string{"here a": FrontDecides, "a": "1"} {
+		inWorld(t, boxes, func(w *world) {
+			w.livesOn("s", "a")
+			w.ask("s", "Authorization", "Bearer mine", "X-Api-Key", "mine", "Idempotency-Key", "7")
+			a := w.box("a")
+			first, last := a.seen[len(a.seen)-2].head, a.seen[len(a.seen)-1].head
+			for name, want := range map[string]string{"Authorization": "Bearer tok", "X-Api-Key": "", FrontHeader: front, "Idempotency-Key": "7", "Expect": ""} {
+				if got := last.Get(name); got != want {
+					t.Errorf("%s: it reads %s %q, want %q", boxes, name, got, want)
+				}
+			}
+			// Without that name a box takes the turn for a client's own.
+			if to := last[http.CanonicalHeaderKey(ReachesHeader)]; len(to) != 1 || strings.Contains(boxes, "here") != (to[0] == w.boxes[0].Pin && to[0] != a.Pin) {
+				t.Errorf("%s: it may send the turn on to %q", boxes, to)
+			}
+			if boxes == "a" && first.Get("Expect") == "" {
+				t.Error("the body of a new chat goes out before the box has decided")
+			}
+		})
+	}
+}
+
+// Token counts, analytics, titles and forks follow their chat and take it nowhere
+// (PATCHES §21, §115, §141).
+func TestOnlyATurnSetsAPlace(t *testing.T) {
+	inWorld(t, "here a b", func(w *world) {
+		w.livesOn("s", "a")
+		w.box("here").says(refuses(ReasonExhausted))
+		side := map[string][]string{
+			"a token count":            {"path", "/v1/messages/count_tokens"},
+			"analytics":                {"path", "/backend-api/codex/analytics-events"},
+			"a fork":                   {"X-Claude-Code-Agent-Id", "f1", "X-Claude-Code-Agent-Type", "fork"},
+			"a title on a small model": {"X-Subrouter-Model", "claude-haiku-5"},
+		}
+		for name, headers := range side {
+			w.wants(name, w.ask("s", headers...), "a", 0, 0)
+		}
+		w.box("a").says(refuses(ReasonExhausted))
+		for name, headers := range side {
+			if w.wants(name, w.ask("s", headers...), "b", 0, 0); w.home("s") != "a" {
+				t.Errorf("%s took its chat to %s", name, w.home("s"))
+			}
+		}
+		w.wants("a subagent", w.ask("s", "X-Claude-Code-Agent-Id", "7", "X-Claude-Code-Agent-Type", "general-purpose"), "b", 0, 0)
+		if w.home("s:agent-7") != "b" || w.home("s") != "a" {
+			t.Errorf("the subagent lives on %q and its session on %q, want b and a", w.home("s:agent-7"), w.home("s"))
+		}
+		w.box("b").says(func(rw http.ResponseWriter, _ *http.Request) { http.Error(rw, "bad request", 400) })
+		if got := w.ask("s"); got.code != 400 || w.home("s") != "a" {
+			t.Error("a turn that failed moved its chat:", got)
+		}
+		// A chat that is all on the small model is free to move.
+		small := side["a title on a small model"]
+		for _, box := range []string{"b", "a"} {
+			w.box("a").says(refuses(ReasonExhausted))
+			w.box("b").says(w.box("a").reply)
+			w.box(box).says(nil)
+			if w.ask("small", small...); w.home("small") != box {
+				t.Errorf("a chat on Haiku lives on %q, want %s", w.home("small"), box)
+			}
+		}
+	})
+}
+
+// A token count needs no cache, so it goes on where its chat waits.
+func TestATokenCountDoesNotWaitForItsChatsBox(t *testing.T) {
+	inWorld(t, "here a", func(w *world) {
+		w.livesOn("s", "a")
+		w.likes["s"] = ""
+		for _, away := range []func(){func() { w.box("a").says(again("dns")) }, func() { w.box("a").away(syscall.ECONNREFUSED) }} {
+			away()
+			w.wants("a token count", w.ask("s", "path", "/v1/messages/count_tokens"), "here", 0, 0)
+			if w.home("s") != "a" {
+				t.Error("and it took its chat along")
+			}
+		}
+	})
+}
+
+// An answer that breaks in its middle must look broken to the client, whoever
+// gave it. A refusal that breaks costs nothing: the turn goes on.
+func TestABrokenAnswerLooksBroken(t *testing.T) {
+	inWorld(t, "here a", func(w *world) {
+		breaks := func(status int, reason string) http.HandlerFunc {
+			return func(rw http.ResponseWriter, _ *http.Request) {
+				rw.Header().Set(ReasonHeader, reason)
+				rw.WriteHeader(status)
+				fmt.Fprint(rw, "half of ")
+				_ = http.NewResponseController(rw).Flush()
+				panic(http.ErrAbortHandler)
+			}
+		}
+		for _, box := range []string{"here", "a"} {
+			w.likes[box] = box
+			w.box(box).says(breaks(200, ""))
+			if box == "a" {
+				w.box("here").says(nil)
+			}
+			response, err := w.client.Do(w.request(w.Context(), box))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if text, err := io.ReadAll(response.Body); err == nil || string(text) != "half of " {
+				t.Errorf("by %s: the client read %q and %v", box, text, err)
+			}
+			response.Body.Close()
+		}
+		w.box("a").says(nil)
+		w.box("here").says(breaks(503, ReasonExhausted))
+		w.wants("the daemon here refuses and breaks off", w.ask("s"), "a", 0, 0)
+	})
+}
+
+// Two boxes hold what the front knows of a chat: an answer that ends late does
+// not call back one that has moved meanwhile.
+func TestALateEndCallsNoChatBack(t *testing.T) {
+	inWorld(t, "here a b", func(w *world) {
+		w.livesOn("s", "a")
+		w.box("a").says(func(rw http.ResponseWriter, r *http.Request) {
+			_ = http.NewResponseController(rw).Flush()
+			time.Sleep(10 * minute)
+		})
+		long := w.sends("s")
+		w.box("a").says(refuses(ReasonExhausted))
+		w.box("here").says(refuses(ReasonExhausted))
+		w.wants("the next turn", w.ask("s"), "b", 0, 0)
+		if <-long; w.home("s") != "b" {
+			t.Error("it lives on", w.home("s"))
+		}
+	})
+}
+
+// A socket goes where its chat is, and the chat stays warm for as long as it is
+// used.
+func TestASocketGoesWhereItsChatIs(t *testing.T) {
+	inWorld(t, "here b", func(w *world) {
+		w.likes["s"] = "b"
+		w.box("b").says(func(rw http.ResponseWriter, r *http.Request) {
+			conn, buf, _ := http.NewResponseController(rw).Hijack()
+			defer conn.Close()
+			fmt.Fprintf(conn, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
+			for {
+				line, err := buf.ReadString('\n')
+				if err != nil {
+					return
+				}
+				fmt.Fprintf(conn, "b got %s", line)
+			}
+		})
+		response, conn, reader := w.upgrade("s")
+		if response.StatusCode != 101 {
+			t.Fatal(response.Status)
+		}
+		for range 5 {
+			fmt.Fprintf(conn, "ping\n")
+			if line, _ := reader.ReadString('\n'); line != "b got ping\n" {
+				t.Fatal(line)
+			}
+			time.Sleep(50 * minute)
+			if w.home("s") != "b" {
+				t.Fatal("the chat went cold while its socket was in use")
+			}
+		}
+		conn.Close()
+	})
+}
+
+// The owner, 2026-11-19: "if I have Tailscale on, it should prefer Tailscale".
+func TestATurnGoesOverTheTailnetWhileThisMachineIsOnIt(t *testing.T) {
+	inWorld(t, "here a", func(w *world) {
+		a := w.box("a")
+		var on atomic.Bool
+		var mu sync.Mutex
+		var ways []string
+		var silent atomic.Bool // the tunnel
+		dial := a.dialTCP
+		a.near, a.onTailnet = "100.64.0.9:443", on.Load
+		a.dialTCP = func(ctx context.Context, network, address string) (net.Conn, error) {
+			way := map[bool]string{true: "tailnet", false: "public"}[address == a.near]
+			mu.Lock()
+			ways = append(ways, way)
+			mu.Unlock()
+			if way == "tailnet" && silent.Load() {
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+			return dial(ctx, network, address)
+		}
+		w.likes["s"] = "a"
+		goes := func(when string, took time.Duration, want ...string) {
+			t.Helper()
+			time.Sleep(rewarmAfter + second) // until those that are kept open are there
+			a.transport.CloseIdleConnections()
+			mu.Lock()
+			ways = nil
+			mu.Unlock()
+			w.wants(when, w.ask("s"), "a", took, took)
+			mu.Lock()
+			defer mu.Unlock()
+			if ways = slices.Compact(ways); !slices.Equal(ways, want) {
+				t.Errorf("%s: it dialed %v, want %v", when, ways, want)
+			}
+		}
+		goes("not on the tailnet", 0, "public")
+		on.Store(true)
+		goes("on it", 0, "tailnet")
+		silent.Store(true)
+		goes("its tunnel is silent", nearTimeout, "tailnet", "public")
+		goes("and a moment later", 0, "public")
+		time.Sleep(nearAgain)
+		silent.Store(false)
+		goes("the tunnel is back", 0, "tailnet")
+		// The tunnel still looks open when this machine has left the tailnet.
+		w.wants("one more", w.ask("s"), "a", 0, 0)
+		mu.Lock()
+		ways = nil
+		mu.Unlock()
+		on.Store(false)
+		w.wants("this machine left it with a connection open", w.ask("s"), "a", 0, 0)
+		mu.Lock()
+		defer mu.Unlock()
+		if !slices.Equal(slices.Compact(ways), []string{"public"}) {
+			t.Error("then it dialed", ways)
+		}
+	})
+}

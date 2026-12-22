@@ -1,0 +1,338 @@
+package relay
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/discordwell/subrouter/internal/fsutil"
+	"github.com/discordwell/subrouter/session"
+)
+
+const (
+	// cacheLasts is how long a chat's place is worth waiting for: its prompt
+	// cache lives for an hour after its last answer.
+	cacheLasts = time.Hour
+	// bodyUnasked is how long its box surely keeps it, and wants the body at
+	// once.
+	bodyUnasked = 50 * time.Minute
+	placesKept  = 8192
+)
+
+// placeKey is a session, or one of its subagents, which is placed on its own,
+// or a session as its client pinned it to an account.
+type placeKey struct{ agent, session, subagent, pin string }
+
+// place is the box that a chat was last answered on.
+type place struct {
+	box     string    // by its name: the list of boxes may change
+	account string    // which of the box's accounts answered
+	used    time.Time // on the wall clock, so that a sleep counts (PATCHES §54)
+	small   bool      // only small requests were answered there so far
+}
+
+func (p place) warm() bool { return p.box != "" && time.Since(p.used) < cacheLasts }
+
+// places is where each chat was last answered. A box still knows a warm one that
+// is forgotten here.
+type places struct {
+	mu      sync.Mutex
+	at      map[placeKey]place
+	changes int // so far
+}
+
+func (p *places) find(key placeKey) (place, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	at, ok := p.at[key]
+	return at, ok
+}
+
+// set notes that a box has answered a turn of a chat. A small one, for a title or
+// a summary, takes no chat away from the box where its cache is.
+func (p *places) set(key placeKey, box, account string, small bool) {
+	if key.session == "" {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	was, known := p.at[key]
+	if known = known && was.warm() && !was.small; small && known && was.box != box {
+		return
+	}
+	p.keep(key, place{box, account, time.Now().Round(0), small && !known})
+}
+
+// touch keeps a chat warm on its box while something of it still runs there. One
+// that has gone elsewhere meanwhile stays where it went.
+func (p *places) touch(key placeKey, box string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if at, ok := p.at[key]; ok && at.box == box {
+		at.used = time.Now().Round(0)
+		p.at[key] = at
+		p.changes++
+	}
+}
+
+// keep wants mu held.
+func (p *places) keep(key placeKey, at place) {
+	if p.at == nil {
+		p.at = map[placeKey]place{}
+	}
+	p.at[key] = at
+	p.changes++
+	if len(p.at) <= placesKept {
+		return
+	}
+	// Half go, the longest unused first.
+	used := make([]time.Time, 0, len(p.at))
+	for _, known := range p.at {
+		used = append(used, known.used)
+	}
+	slices.SortFunc(used, time.Time.Compare)
+	middle := used[len(used)/2]
+	maps.DeleteFunc(p.at, func(_ placeKey, known place) bool { return known.used.Before(middle) })
+}
+
+func (p *places) count() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.at)
+}
+
+// hold is a place as the daemon has kept it on disk since PATCHES §54, in one
+// file for each box, a map by session. A front keeps the same files in the same
+// form: it finds what the build before knew, and that build what this one knows.
+// A machine that starts with no network yet can ask no box whose a session is,
+// and would place each anew (the owner, 2026-10-09: "whenever I reset my
+// computer, which session goes to which box gets reset").
+type hold struct {
+	Until      time.Time
+	Account    string
+	Peer       string
+	Targeted   bool      `json:",omitempty"`
+	AnsweredAt time.Time `json:",omitzero"`
+}
+
+// inKey joins a subagent's id to its session's (proxy.subagentSessionInfix).
+const inKey = ":agent-"
+
+// id is the session as a box knows it.
+func (k placeKey) id() string {
+	if k.subagent == "" {
+		return k.session
+	}
+	return k.session + inKey + k.subagent
+}
+
+// Key is the chat as the daemon's own tables name it.
+func (k placeKey) Key() string { return session.ScopedSessionKey(k.agent, k.id()) }
+
+func placeKeyOf(key string) placeKey {
+	agent, id, _ := strings.Cut(key, ":")
+	if i := strings.LastIndex(id, inKey); i > 0 {
+		return placeKey{agent: agent, session: id[:i], subagent: id[i+len(inKey):]}
+	}
+	return placeKey{agent: agent, session: id}
+}
+
+// subagentOf is the subagent whose turn this is, when it has a place of its own.
+// A fork starts from its session's cached prompt and rides with it, and so does
+// one whose id cannot be part of a key (PATCHES §115, §141).
+func subagentOf(in *http.Request) (id string, rides bool) {
+	id = strings.TrimSpace(in.Header.Get("X-Claude-Code-Agent-Id"))
+	if id == "" {
+		return "", false
+	}
+	if len(id) > 128 || strings.ContainsFunc(id, func(c rune) bool {
+		return (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '.' && c != '_' && c != '-'
+	}) || strings.TrimSpace(in.Header.Get("X-Claude-Code-Agent-Type")) == "fork" {
+		return "", true
+	}
+	return id, false
+}
+
+// Keep holds the places in the files at path and beside it, and what counts
+// against a silent box in one more. It reads what was there, and goes on writing
+// until the front ends. saved is closed once the last is written. A front that is
+// leaving still places chats, and the next one has to know where (PATCHES §153.1).
+func (f *Front) Keep(path string) (saved <-chan struct{}) {
+	silences := filepath.Join(filepath.Dir(path), "silent-"+filepath.Base(path))
+	var counted map[string]stretch
+	raw, err := os.ReadFile(silences)
+	if err == nil && json.Unmarshal(raw, &counted) == nil {
+		for _, b := range far(f.boxes()) {
+			b.mu.Lock()
+			b.counted = counted[b.Name]
+			b.mu.Unlock()
+		}
+	}
+	var seen string
+	save := func() (wrote bool) {
+		var err error
+		if now := f.places.stamp(path); now != seen { // else nothing has changed, here or in the files
+			seen = now
+			if wrote, err = f.Save(path); err != nil {
+				seen = ""
+			}
+		}
+		counted := map[string]stretch{}
+		for _, b := range far(f.boxes()) {
+			b.mu.Lock()
+			if b.counted.Last != (time.Time{}) {
+				counted[b.Name] = b.counted
+			}
+			b.mu.Unlock()
+		}
+		if now, _ := json.Marshal(counted); !bytes.Equal(now, raw) && (raw != nil || len(counted) > 0) {
+			raw = now
+			err = errors.Join(err, fsutil.WriteFileAtomic(silences, now, 0o600))
+		}
+		if err != nil {
+			f.logger.Warn("the places of some sessions could not be kept", "path", path, "error", err)
+		}
+		return wrote
+	}
+	save()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for pause(f.life, saveEvery) {
+			save()
+		}
+		// The next front may have read the files before this writes its last, and
+		// write them after. So this one looks again until its own stands. A lock
+		// would do too, and then a process that hangs would hold up the other.
+		for range lastSaves {
+			wrote := save()
+			if time.Sleep(settles); !wrote {
+				return
+			}
+		}
+	}()
+	return done
+}
+
+const (
+	saveEvery = 5 * time.Second
+	settles   = 50 * time.Millisecond // more than a front needs from reading to writing
+	lastSaves = 10
+)
+
+// stamp is another one after each change of the places or of their files.
+func (p *places) stamp(path string) string {
+	p.mu.Lock()
+	stamp := fmt.Sprint(p.changes)
+	p.mu.Unlock()
+	ext := filepath.Ext(path)
+	files, _ := filepath.Glob(strings.TrimSuffix(path, ext) + "*" + ext)
+	for _, file := range files {
+		if info, err := os.Stat(file); err == nil {
+			stamp += fmt.Sprint(" ", file, info.Size(), info.ModTime().UnixNano())
+		}
+	}
+	return stamp
+}
+
+// Save brings this front's memory and the files together. The later use of a
+// chat stands in both, so the order in which two fronts do it does not matter,
+// and once they agree neither writes. Each box has a file, which is where the
+// build before looks for it: the first box's at path, any other's beside it under
+// its name. A file is read whatever it is called, and its places go by the box
+// that each names, since the list of boxes may have changed.
+func (f *Front) Save(path string) (wrote bool, err error) {
+	ext := filepath.Ext(path)
+	beside := strings.TrimSuffix(path, ext)
+	files, err := filepath.Glob(beside + "*" + ext)
+	errs := []error{err}
+	was := map[string][]byte{}
+	for _, file := range files {
+		raw, err := os.ReadFile(file)
+		var saved map[string]hold
+		if err == nil {
+			err = json.Unmarshal(raw, &saved)
+		}
+		if errs = append(errs, err); err == nil {
+			was[file] = raw
+			f.places.learn(saved)
+		}
+	}
+	held, boxes := f.places.warm(), far(f.boxes())
+	for _, box := range boxes {
+		if held[box.Name] == nil {
+			held[box.Name] = map[string]hold{} // its last chat may have left it
+		}
+	}
+	for box, chats := range held {
+		file := beside + "-" + box + ext
+		if len(boxes) > 0 && box == boxes[0].Name {
+			file = path
+		}
+		raw, err := json.Marshal(chats)
+		if err == nil && bytes.Equal(raw, was[file]) {
+			continue
+		}
+		if err == nil {
+			err = fsutil.WriteFileAtomic(file, raw, 0o600)
+		}
+		errs, wrote = append(errs, err), true
+	}
+	return wrote, errors.Join(errs...)
+}
+
+// learn takes in what a file says, where it is later than what is known.
+func (p *places) learn(saved map[string]hold) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for name, h := range saved {
+		key, at := placeKeyOf(name), place{h.Peer, h.Account, h.Until.Add(-cacheLasts), false}
+		if at.warm() && at.used.After(p.at[key].used) {
+			p.keep(key, at)
+		}
+	}
+}
+
+// warm is each warm chat on another box, by that box and by its key in the
+// daemon's tables. Of a chat on this machine the daemon's own table knows more.
+func (p *places) warm() map[string]map[string]hold {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	held := map[string]map[string]hold{}
+	for key, at := range p.at {
+		if !at.warm() || key.pin != "" || at.box == ThisMachine {
+			continue
+		}
+		if held[at.box] == nil {
+			held[at.box] = map[string]hold{}
+		}
+		held[at.box][key.Key()] = hold{Until: at.used.Add(cacheLasts), Account: at.account, Peer: at.box, Targeted: at.account != "", AnsweredAt: at.used}
+	}
+	return held
+}
+
+// Place is the box where a chat was last answered, as the daemon's lists show it.
+type Place struct {
+	Box, Account string
+	Used         time.Time
+}
+
+// Places is each warm chat on another box, by its key in the daemon's tables.
+func (f *Front) Places() map[string]Place {
+	out := map[string]Place{}
+	for box, chats := range f.places.warm() {
+		for key, h := range chats {
+			out[key] = Place{box, h.Account, h.AnsweredAt}
+		}
+	}
+	return out
+}

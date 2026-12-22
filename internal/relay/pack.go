@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"bytes"
 	"net/http"
 	"sync"
 
@@ -28,5 +29,5 @@ func pack(header http.Header, body []byte) []byte {
 	if len(packed) > len(body)*9/10 {
 		return nil
 	}
-	return packed
+	return bytes.Clone(packed) // it is kept until the answer, without the room that it did not need
 }

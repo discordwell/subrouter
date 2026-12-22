@@ -100,13 +100,13 @@ func TestNoClientReadsThatABoxRefusesTheToken(t *testing.T) {
 	})
 }
 
-type answered struct {
+type turnAnswered struct {
 	status int
 	header http.Header
 	body   string
 }
 
-func turnAnswer(t *testing.T, address, chat string, body []byte, socket bool) answered {
+func turnAnswer(t *testing.T, address, chat string, body []byte, socket bool) turnAnswered {
 	t.Helper()
 	request, err := http.NewRequest(http.MethodPost, address+"/v1/messages", bytes.NewReader(body))
 	if err != nil {
@@ -124,12 +124,12 @@ func turnAnswer(t *testing.T, address, chat string, body []byte, socket bool) an
 	}
 	defer response.Body.Close()
 	read, _ := io.ReadAll(response.Body)
-	return answered{response.StatusCode, response.Header, string(read)}
+	return turnAnswered{response.StatusCode, response.Header, string(read)}
 }
 
 // wantSaid wants an answer that the client tries again, that names each box and
 // says what helps, in no word that Claude Code reads as its own login's end.
-func wantSaid(t *testing.T, r *Relay, got answered) {
+func wantSaid(t *testing.T, r *Relay, got turnAnswered) {
 	t.Helper()
 	if got.status != http.StatusServiceUnavailable || got.header.Get("Retry-After") == "" {
 		t.Errorf("%d %q, want a 503 that is tried again", got.status, got.body)
