@@ -134,8 +134,10 @@ func NormalizeAgentType(value string) string {
 	if normalized == "" || len(normalized) > 64 {
 		return ""
 	}
-	if !agentTypePattern.MatchString(normalized) {
-		return ""
+	for _, c := range []byte(normalized) {
+		if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '.' && c != '_' && c != '-' {
+			return ""
+		}
 	}
 	return normalized
 }
@@ -724,8 +726,6 @@ func hasAnyHeader(r *http.Request, headers []string) bool {
 	}
 	return false
 }
-
-var agentTypePattern = regexp.MustCompile(`^[a-z0-9._-]+$`)
 
 // canonicalThreadID drops the window index Codex appends to a thread id.
 //
