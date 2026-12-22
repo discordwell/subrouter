@@ -188,8 +188,7 @@ func TestAPeerGoesByTheBurnItsHolderMeasured(t *testing.T) {
 	if own, peer := most(ref); own != 16 || peer != 16 {
 		t.Errorf("unmeasured, the holder allows %d sessions and the peer %d, want 16", own, peer)
 	}
-	now := time.Now()
-	measurePace(ref, selectacct.Score{AccountID: row.ID, Provider: accounts.ProviderClaude, Fresh: true, WeeklyRemaining: 0.5, WeeklyResetAt: now.Add(time.Hour)}, 100, 0.003, now)
+	measureBurn(ref, 100, 0.002, time.Now())
 	if own, peer := most(ref); own <= 16 || peer != own {
 		t.Errorf("at a small burn the holder allows %d sessions and the peer %d, want one number above 16", own, peer)
 	}

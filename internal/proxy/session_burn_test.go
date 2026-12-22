@@ -10,6 +10,16 @@ import (
 	"github.com/discordwell/subrouter/selectacct"
 )
 
+// measureBurn has ref see sessions on account "a" spend burn an hour each for the
+// hour and a half up to now.
+func measureBurn(ref *selectacct.SchedulerRef, sessions int, burn float64, now time.Time) {
+	for ago := 90 * time.Minute; ago >= 0; ago -= 15 * time.Minute {
+		ref.ObserveLiveSessions(map[string]int{selectacct.ScoreKey(accounts.ProviderClaude, "a"): sessions}, now.Add(-ago))
+		publishReading(ref, selectacct.Score{AccountID: "a", Provider: accounts.ProviderClaude, Fresh: true, MeasuredAt: now.Add(-ago),
+			WeeklyRemaining: 0.5 + burn*float64(sessions)*ago.Hours(), WeeklyResetAt: now.Add(9 * time.Hour)})
+	}
+}
+
 // Seen live on 2026-12-22 at 06:02Z: after a restart an account with 46% of its
 // week left and 9 hours to go took 4 sessions, and four others with 21 to 42%
 // took one each, since the burn was measured anew from a default.
@@ -18,8 +28,7 @@ func TestARestartKeepsTheMeasuredBurn(t *testing.T) {
 	now := time.Now()
 	server := Server{SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler(nil)),
 		SessionBurnFile: filepath.Join(t.TempDir(), "session-burn.json")}
-	measurePace(server.SchedulerRef, selectacct.Score{AccountID: "a", Provider: accounts.ProviderClaude, Fresh: true,
-		WeeklyRemaining: 0.5, WeeklyResetAt: now.Add(9 * time.Hour)}, 20, burn, now)
+	measureBurn(server.SchedulerRef, 20, burn, now)
 	most := func(s Server, left float64, rolls time.Duration, at time.Time) int {
 		row := readRow(accounts.ProviderClaude, "max 20x", budgetWindow("7d", "", 100*(1-left), oneWeek, rolls))
 		return budgetAccount(s.withSessionFigures([]AccountUsageStatus{row}, at)[0], "", budgetNow).Most("", budgetNow)
