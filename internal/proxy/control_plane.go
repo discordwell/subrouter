@@ -206,8 +206,12 @@ func (e *controlPlaneIdentityError) Error() string {
 
 func (e *controlPlaneIdentityError) Unwrap() error { return e.cause }
 
-// controlPlaneIdentityFix is the operator's next step for a state.
-func controlPlaneIdentityFix(state string) string {
+// controlPlaneIdentityFix is the operator's next step for a state and what
+// caused it.
+func controlPlaneIdentityFix(state string, cause error) string {
+	if !signInHelps(cause) {
+		return "put right what the error names on this machine; the login needs no new sign-in"
+	}
 	switch state {
 	case identityUnpinned:
 		return "set SUBROUTER_IDENTITY_ACCOUNT to a working Claude account in your own organization"
@@ -233,7 +237,7 @@ func (s Server) writeControlPlaneIdentityUnavailable(w http.ResponseWriter, r *h
 			"state", refusal.State,
 			"pin", strings.TrimSpace(s.IdentityAccountID),
 			"account", refusal.Account,
-			"fix", controlPlaneIdentityFix(refusal.State),
+			"fix", controlPlaneIdentityFix(refusal.State, refusal.cause),
 		}
 		if refusal.cause != nil {
 			fields = append(fields, "error", refusal.cause.Error())
@@ -295,7 +299,7 @@ func (s Server) WarnControlPlaneIdentity(ctx context.Context) {
 		}
 		s.Logger.Warn("claude control-plane identity is not the configured one",
 			"state", status.State, "pin", strings.TrimSpace(s.IdentityAccountID), "answering", answering,
-			"socket", s.IdentityPinRequired, "fix", controlPlaneIdentityFix(status.State))
+			"socket", s.IdentityPinRequired, "fix", controlPlaneIdentityFix(status.State, nil))
 	}
 }
 

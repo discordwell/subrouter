@@ -28,20 +28,20 @@ func (r *AccountRef) claudeTerminalRefreshMarkerPath(account accounts.Account) s
 	return filepath.Join(r.claudeStore.Dir, "terminal-refresh", hex.EncodeToString(digest[:])+".status")
 }
 
-func (r *AccountRef) persistedClaudeTerminalFailure(account accounts.Account) (string, bool) {
+func (r *AccountRef) persistedClaudeTerminalFailure(account accounts.Account) (error, bool) {
 	path := r.claudeTerminalRefreshMarkerPath(account)
 	if path == "" {
-		return "", false
+		return nil, false
 	}
 	body, err := os.ReadFile(path)
 	if err != nil {
-		return "", false
+		return nil, false
 	}
 	switch reason := strings.TrimSpace(string(body)); reason {
 	case "invalid_grant", "refresh_token_reused":
-		return reason, true
+		return errors.New(reason), true
 	default:
-		return "", false
+		return nil, false
 	}
 }
 
@@ -79,7 +79,7 @@ func ClaudeLoginRefused(store accounts.CodexStore, claudeStore agentclaude.Store
 		CredentialVersion: accountpkg.OAuthCredentialVersion(login.AccessToken, login.RefreshToken),
 	}
 	if reason, refused := ref.persistedClaudeTerminalFailure(account); refused {
-		return reason
+		return reason.Error()
 	}
 	if _, revoked := claudeCredentialRevokedSince(ref.claudeCostStore(), account); revoked {
 		return "revoked"

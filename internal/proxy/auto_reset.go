@@ -1073,7 +1073,7 @@ func autoResetReadingsIn(provider accounts.Provider, windows []accounts.UsageWin
 // autoResetDeadCredential says why account's credential is dead, or "".
 func (s Server) autoResetDeadCredential(account accounts.Account) string {
 	if failure, dead := s.AccountRef.terminalCredFailure(account); dead {
-		return failure
+		return failure.Error()
 	}
 	if _, revoked := claudeCredentialRevokedSince(s.claudeCostStore(), account); revoked {
 		return "Anthropic revoked it"

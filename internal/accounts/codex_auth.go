@@ -487,7 +487,7 @@ type CodexStoredRefreshFailureError struct {
 type CodexUnisolatedCredentialError struct{}
 
 func (*CodexUnisolatedCredentialError) Error() string {
-	return "stored Codex credential is not proven isolated from interactive auth; re-add or repair it with an isolated Codex login"
+	return "your own Codex (~/.codex) may be using it, and two that renew one login end it"
 }
 
 func (e *CodexStoredRefreshFailureError) Error() string {

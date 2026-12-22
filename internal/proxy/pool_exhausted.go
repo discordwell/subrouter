@@ -178,16 +178,20 @@ var retryAfterTokenPattern = regexp.MustCompile(`retry after \d+s`)
 
 // accountSelectionFailureReason labels a failed account selection for the
 // traffic sample, the log, and X-Subrouter-Reason: pool_exhausted when every
-// account is out of quota, login_refused when no time brings one back,
+// account is out of quota, login_refused when no time brings one back, or
+// login_unusable when that is for something on this machine, and
 // account_selection for anything else (a refresh failure, a broker error, no
 // account for the provider).
 func accountSelectionFailureReason(err error) string {
 	var exhausted *poolExhaustedError
 	if errors.As(err, &exhausted) {
-		if len(exhausted.refused) > 0 && exhausted.retryAfterSeconds == 0 {
+		switch {
+		case len(exhausted.refused) == 0 || exhausted.retryAfterSeconds > 0:
+			return "pool_exhausted"
+		case anyRefusedByProvider(exhausted.refused):
 			return loginRefusedReason
 		}
-		return "pool_exhausted"
+		return loginUnusableReason
 	}
 	if pinnedAccountNotFound(err) {
 		return pinNotHeldReason

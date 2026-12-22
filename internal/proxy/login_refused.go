@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 
@@ -17,6 +18,10 @@ import (
 // provider refused the login of one or more, and none is known to come back by
 // itself.
 const loginRefusedReason = "login_refused"
+
+// loginUnusableReason is the same where no provider refused one: what is wrong
+// is wrong on this machine.
+const loginUnusableReason = "login_unusable"
 
 // loginRefused reports a provider's answer that is about a pool account's
 // login. No client may see one: the login is not the client's, so Claude Code
@@ -57,7 +62,7 @@ func (s Server) markRefusedSocket(account accounts.Account, poolModel string, re
 // sign-in, or with what the provider asks for where it holds the account.
 type refusedLogin struct {
 	accountID string
-	cause     error // why it was not renewed, nil when the provider refused it
+	cause     error // what was heard about it, nil for the provider's 401 to a turn
 }
 
 // refusedLogin reports an account whose login does not work, by the mark that the
@@ -69,7 +74,7 @@ func (s Server) refusedLogin(account accounts.Account) (refusedLogin, bool) {
 		return login, false
 	}
 	if cause, dead := s.AccountRef.terminalCredFailure(account); dead {
-		login.cause = errors.New(cause)
+		login.cause = cause
 		return login, true
 	}
 	if _, revoked := claudeCredentialRevokedSince(s.claudeCostStore(), account); revoked {
@@ -99,23 +104,80 @@ func (r *AccountRef) unloadedClaudeLogins() (out []refusedLogin) {
 	return out
 }
 
+// refusedByProvider reports whether the provider's own answer is behind cause:
+// nil, which is its 401 to a turn, or what it said to a renewal or a probe.
+// Whatever else keeps a login from working went wrong on this machine, and no
+// text may put it on the provider.
+func refusedByProvider(cause error) bool {
+	var renewal *accounts.CodexAuthRefreshError
+	var earlier *accounts.CodexStoredRefreshFailureError
+	var probe *agentclaude.ProbeError
+	var usage *accounts.CodexUsageStatusError
+	if cause == nil || errors.As(cause, &renewal) || errors.As(cause, &earlier) || errors.As(cause, &probe) || errors.As(cause, &usage) {
+		return true
+	}
+	said := strings.ToLower(cause.Error())
+	return claudeRefreshStatus.MatchString(cause.Error()) || slices.ContainsFunc([]string{
+		"invalid_grant", "refresh_token_reused", "invalid_client", "unauthorized_client", "the provider refuses the refresh token",
+	}, func(words string) bool { return strings.Contains(said, words) })
+}
+
+func anyRefusedByProvider(refused []refusedLogin) bool {
+	return slices.ContainsFunc(refused, func(login refusedLogin) bool { return refusedByProvider(login.cause) })
+}
+
+// signInHelps reports whether a new sign-in brings the login back: the provider
+// refused it, or what is stored of it is no use. A disk, a lock or a Keychain
+// that is put right brings it back as it is.
+func signInHelps(cause error) bool {
+	var record *accounts.UnreadableRecordError
+	return refusedByProvider(cause) || isTerminalCredentialError(cause) || errors.As(cause, &record) && !errors.Is(record.Err, os.ErrPermission) ||
+		strings.Contains(cause.Error(), "has no access token")
+}
+
+// failedHere says what keeps a login from working that the provider did not
+// refuse, and what helps.
+func failedHere(cause error, repair string) string {
+	if !signInHelps(cause) {
+		repair = "once that is put right it works again, without a new sign-in"
+	}
+	return fmt.Sprintf("cannot be used on the machine that holds it (%s; %s)", cause, repair)
+}
+
 // refusedLoginsMessage names the accounts and what brings each back.
 func refusedLoginsMessage(r *http.Request, provider accounts.Provider, refused []refusedLogin) string {
 	if servingAccountHidden(r) {
-		return fmt.Sprintf("%s refused an account's login", provider)
+		if anyRefusedByProvider(refused) {
+			return fmt.Sprintf("%s refused an account's login", provider)
+		}
+		return "an account's login cannot be used on the machine that holds it"
 	}
-	var ended, says []string
+	var ended, says, faults []string
+	failed := map[string][]string{} // the accounts by what is wrong here: one full disk stops them all
 	for _, login := range refused {
+		repair, _ := pinnedAccountHints(provider, login.accountID, login.cause, pinnedAccountRepairHost(r))
 		switch {
 		case accountOnHold(login.cause):
 			says = append(says, fmt.Sprintf("%s has put account %q on hold and says %q (a new sign-in does not lift that: ask its support, or add another account)",
 				provider, login.accountID, holdMessage(login.cause)))
-		case errors.Is(login.cause, agentclaude.ErrCredentialUnavailable), unavailableHere(login.cause):
-			says = append(says, fmt.Sprintf("the login of account %q cannot be used on the machine that holds it (%s)", login.accountID, login.cause))
-		default:
-			repair, _ := pinnedAccountHints(provider, login.accountID, login.cause, pinnedAccountRepairHost(r))
+		case claudeSetupTokenExpired(login.cause):
+			says = append(says, fmt.Sprintf("the one-year setup token of account %q has expired (%s)", login.accountID, repair))
+		case refusedByProvider(login.cause):
 			ended = append(ended, fmt.Sprintf("account %q (%s)", login.accountID, repair))
+		default:
+			fault := failedHere(login.cause, repair)
+			if failed[fault] == nil {
+				faults = append(faults, fault)
+			}
+			name := fmt.Sprintf("account %q", login.accountID)
+			if login.accountID == "" {
+				name = "every " + string(provider) + " account"
+			}
+			failed[fault] = append(failed[fault], name)
 		}
+	}
+	for _, fault := range faults {
+		says = append(says, fmt.Sprintf("the login of %s %s", strings.Join(failed[fault], " and of "), fault))
 	}
 	if len(ended) > 0 {
 		says = append(says, fmt.Sprintf("%s refused the login of %s", provider, strings.Join(ended, " and of ")))

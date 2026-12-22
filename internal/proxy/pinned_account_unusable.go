@@ -130,6 +130,9 @@ func pinnedAccountHints(provider accounts.Provider, accountID string, cause erro
 func writePinnedAccountUnusable(w http.ResponseWriter, r *http.Request, provider accounts.Provider, accountID string, cause error) {
 	readd, repin := pinnedAccountHints(provider, accountID, cause, pinnedAccountRepairHost(r))
 	reason := "its credential needs re-login (refresh token invalid or expired); " + readd
+	if !refusedByProvider(cause) {
+		reason = "its login " + failedHere(cause, readd)
+	}
 	if provider == accounts.ProviderClaude && claudeSetupTokenExpired(cause) {
 		reason = "its one-year setup token has expired, and a setup token does not renew; " + readd
 	}
