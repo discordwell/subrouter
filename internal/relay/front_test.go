@@ -441,14 +441,20 @@ func TestASocketGoesWhereItsChatIs(t *testing.T) {
 		line, _ := buf.ReadString('\n')
 		fmt.Fprintf(conn, "b got %s", line)
 	})
-	_, at := newFront(t, hereDaemon(sendTo(b.Pin, ReasonPlaced)), b.Box)
+	f, at := newFront(t, hereDaemon(sendTo(b.Pin, ReasonPlaced)), b.Box)
 	response, conn, reader := upgrade(t, at)
 	if response.StatusCode != 101 {
 		t.Fatal(response.Status)
 	}
 	fmt.Fprintf(conn, "ping\n")
+	f.places.mu.Lock()
+	f.places.at[ofS] = place{box: "b", used: time.Now().Add(-2 * time.Hour)} // the socket has been open for so long
+	f.places.mu.Unlock()
 	if line, _ := reader.ReadString('\n'); line != "b got ping\n" {
 		t.Fatal(line)
+	}
+	if at, _ := f.places.find(ofS); !at.warm() {
+		t.Error("the chat went cold while its socket was in use")
 	}
 }
 

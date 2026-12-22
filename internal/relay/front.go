@@ -93,7 +93,7 @@ func NewFront(boxes func() []*Box, logger *slog.Logger) *Front {
 		Rewrite:        func(*httputil.ProxyRequest) {},
 		Transport:      carrier{f},
 		FlushInterval:  -1,
-		ModifyResponse: func(r *http.Response) error { return turnFrom(r.Request.Context()).judge(r.StatusCode, r.Header) },
+		ModifyResponse: func(r *http.Response) error { return turnFrom(r.Request.Context()).receive(r) },
 		ErrorHandler:   func(_ http.ResponseWriter, r *http.Request, err error) { turnFrom(r.Context()).failed(err) },
 		ErrorLog:       slog.NewLogLogger(logger.Handler(), slog.LevelWarn),
 	}

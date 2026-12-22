@@ -10,6 +10,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/proxy"
 	"github.com/discordwell/subrouter/internal/relay"
+	"github.com/discordwell/subrouter/internal/storepath"
 )
 
 // startFront has server's own front carry its clients' turns. stop ends it and
@@ -37,13 +38,15 @@ type warmFront struct{ *relay.Front }
 
 func (f warmFront) KeepWarm(ctx context.Context) { f.Run(ctx) }
 
-// newRelayFront is a front that runs alone, on a machine without accounts.
-func newRelayFront(boxes []*relay.Box, token string, logger *slog.Logger) *relay.Front {
+// newRelayFront is a front that runs alone, on a machine without accounts. It
+// keeps its places on disk where it can: after a restart it can ask no box that
+// is silent whose a session is, and would place each of its sessions anew.
+func newRelayFront(boxes []*relay.Box, token string, logger *slog.Logger) (front *relay.Front, stop func()) {
 	for _, box := range boxes {
 		box.Know(token)
 	}
 	logger.Warn(forTests)
-	front := relay.NewFront(func() []*relay.Box { return boxes }, logger)
+	front = relay.NewFront(func() []*relay.Box { return boxes }, logger)
 	front.Moves = true
 	// A rented machine can be small, and its work comes first.
 	if raw, err := os.ReadFile("/proc/meminfo"); err == nil {
@@ -52,5 +55,12 @@ func newRelayFront(boxes []*relay.Box, token string, logger *slog.Logger) *relay
 			front.Room.Bytes = min(front.Room.Bytes, total<<10/8)
 		}
 	}
-	return front
+	state := storepath.StateDir()
+	if err := os.MkdirAll(state, 0o700); err != nil {
+		logger.Warn("where each session lives is forgotten at a restart", "error", err)
+		return front, func() {}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	saved := front.Keep(ctx, filepath.Join(state, "relay-places.json"))
+	return front, func() { cancel(); <-saved }
 }

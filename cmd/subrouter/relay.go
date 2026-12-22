@@ -73,7 +73,8 @@ account, and goes on with the others when one is down.`)
 	var leaving chan struct{}
 	if frontCarries {
 		leaving = make(chan struct{})
-		front := newRelayFront(boxes, token, logger)
+		front, stopFront := newRelayFront(boxes, token, logger)
+		defer stopFront()
 		front.Leaving = leaving
 		handler = warmFront{front}
 	}

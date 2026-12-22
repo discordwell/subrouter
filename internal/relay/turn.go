@@ -219,7 +219,7 @@ func (f *Front) attempt(w http.ResponseWriter, in *http.Request, t *turn, box *B
 	if err := box.there(in.Context()); err != nil {
 		t.out.kind, t.out.err = unsent, err
 	} else if t.socket && f.Socket != nil {
-		f.openSocket(w, in, t)
+		f.carrySocket(w, in, t)
 	} else {
 		f.proxy.ServeHTTP(w, t.request(in))
 	}
@@ -312,6 +312,38 @@ func (t *turn) judge(status int, header http.Header) error {
 }
 
 var errNotTheAnswer = errors.New("not the answer")
+
+// receive judges a box's answer. A socket goes on for hours after its head, and
+// its chat lives where it does for all that time.
+func (t *turn) receive(r *http.Response) error {
+	account := r.Header.Get("X-Subrouter-Account")
+	if err := t.judge(r.StatusCode, r.Header); err != nil {
+		return err
+	}
+	if line, ok := r.Body.(io.ReadWriteCloser); ok && r.StatusCode == http.StatusSwitchingProtocols {
+		key, box := t.key, t.box.Name
+		r.Body = &openSocket{ReadWriteCloser: line, used: func() { t.front.places.set(key, box, account) }}
+	}
+	return nil
+}
+
+// openSocket notes now and then that a box still talks on it.
+type openSocket struct {
+	io.ReadWriteCloser
+	used func()
+	last time.Time
+}
+
+func (s *openSocket) Read(p []byte) (int, error) {
+	n, err := s.ReadWriteCloser.Read(p)
+	if now := time.Now(); n > 0 && now.Sub(s.last) > usedEvery {
+		s.last = now
+		s.used()
+	}
+	return n, err
+}
+
+const usedEvery = 30 * time.Second
 
 // failed is what ReverseProxy says of a turn that has no answer.
 func (t *turn) failed(err error) {
@@ -408,7 +440,8 @@ func (c carrier) send(out *http.Request, over http.RoundTripper) (response *http
 		GotFirstResponseByte: func() { answered.Store(true) },
 		GotConn: func(conn httptrace.GotConnInfo) {
 			got.Store(time.Now().UnixNano())
-			if reused.Store(conn.Reused); !conn.Reused {
+			// One that was opened for another turn, and then not needed, was idle too.
+			if reused.Store(conn.Reused || conn.WasIdle); !conn.Reused {
 				poke(c.warm)
 			}
 		},
@@ -429,8 +462,8 @@ func (c carrier) send(out *http.Request, over http.RoundTripper) (response *http
 	return nil, false, fmt.Errorf("the box failed after it was sent the turn: %w", err)
 }
 
-// openSocket opens a WebSocket at the box and hands both ends to Socket.
-func (f *Front) openSocket(w http.ResponseWriter, in *http.Request, t *turn) {
+// carrySocket opens a WebSocket at the box and hands both ends to Socket.
+func (f *Front) carrySocket(w http.ResponseWriter, in *http.Request, t *turn) {
 	out := t.request(in)
 	for _, name := range []string{"Connection", "Upgrade", "Sec-Websocket-Key", "Sec-Websocket-Version", "Sec-Websocket-Extensions"} {
 		out.Header.Del(name)

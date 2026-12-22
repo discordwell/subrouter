@@ -55,6 +55,8 @@ const (
 	// placedAwaits is how long a session placed here for a relay counts as
 	// live before its first turn has come.
 	placedAwaits = 30 * time.Second
+	// justUsed is how long after its last turn here a session is surely here still.
+	justUsed = time.Minute
 	// noHandoverPause is how long a peer of an older build is not asked.
 	noHandoverPause = time.Minute
 )
@@ -440,7 +442,8 @@ func (s Server) warmHere(agent, sessionID string) (account string, idle time.Dur
 // relay reaches: this box holds the session there, or does not know it and the
 // peer does. The peer decides everything else about the turn.
 func (s Server) sendToItsBox(w http.ResponseWriter, r *http.Request, provider accounts.Provider, agent, sessionID string) bool {
-	if relayTurnOf(r.Context()) == nil || s.Sessions == nil || sessionID == "" || strings.HasPrefix(sessionID, "fallback:") ||
+	turn := relayTurnOf(r.Context())
+	if turn == nil || s.Sessions == nil || sessionID == "" || strings.HasPrefix(sessionID, "fallback:") ||
 		!s.peerForwardingAllowed(r) || s.CredentialBroker != nil ||
 		provider != accounts.ProviderClaude && provider != accounts.ProviderCodex {
 		return false
@@ -454,7 +457,11 @@ func (s Server) sendToItsBox(w http.ResponseWriter, r *http.Request, provider ac
 	hereFor := time.Duration(-1) // since the session was used here, if it was
 	for i, id := range sessions {
 		if account, idle, sure := s.warmHere(agent, id); account != "" {
-			if sure {
+			// A front goes on with another box when this one has no room, and the
+			// agent may go on on another machine, whose front remembers this one.
+			// So a session that was not used here just now may have lived elsewhere
+			// since. This daemon's own front knows.
+			if sure && (!turn.front || turn.here || idle < justUsed) {
 				return false
 			}
 			hereFor, sessions = idle, sessions[:i+1]
