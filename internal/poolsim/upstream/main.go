@@ -3,9 +3,14 @@
 // the fork owner's.
 //
 //	cd internal/poolsim/upstream
-//	go run . -draws 40                      # ordinary pools, nothing unusual
-//	go run . -draws 40 -surprise .          # with each surprise
-//	go run . -owner 'live|ramp' -draws 3    # the owner's pool
+//	go run . -saved no -seeds 8                       # ordinary pools, 40 draws each
+//	go run . -saved yes -seeds 4                      # the same with a saved reset each
+//	go run . -saved no -surprise . -use 'steady|heavy' -seeds 6
+//	go run . -owner 'live|ramp' -draws 3              # the owner's pool
+//	go run . -owner 'live|ramp' -draws 3 -saved no    # without its saved resets
+//
+// The first takes about ten minutes of one core. Play it in pieces with -seed,
+// -use and -pool, add each to one file with -save, and print them with -from.
 //
 // It is a module of its own, so the fork's builds never fetch upstream.
 package main
@@ -23,7 +28,6 @@ import (
 	"runtime"
 	"runtime/debug"
 	"slices"
-	"strings"
 	"sync"
 	"text/tabwriter"
 
@@ -42,14 +46,16 @@ var policies = []struct {
 	{"fork, installed", func() poolsim.Policy { return poolsim.NewInstalled() }},
 	{"fork, claims", func() poolsim.Policy { return poolsim.NewToday() }},
 	{"fork, budget", func() poolsim.Policy { return poolsim.NewBudget() }},
+	{"fork, budget in the router", func() poolsim.Policy { return poolsim.NewRouter() }},
 }
 
 // Result is one policy in one draw. Budgets are shares of the pool's week.
 type Result struct {
-	Group, Policy string
-	Provider      accounts.Provider
-	Draw          int
-	Weeks         float64
+	// Kind is the pools the result is averaged with, "" when it stands alone.
+	Kind, Group, Policy string
+	Provider            accounts.Provider
+	Draw                int
+	Weeks               float64
 	Asked, Served, Best, Lost, Rebuilt, Lapsed,
 	// Short is what it ends behind the best possible, as work refused or as
 	// budget it no longer holds.
@@ -92,9 +98,9 @@ func (w *watched) Forget() {
 }
 
 type game struct {
-	group    string
-	draw     int
-	scenario poolsim.Scenario
+	kind, group string
+	draw        int
+	scenario    poolsim.Scenario
 }
 
 func main() {
@@ -105,8 +111,9 @@ func main() {
 	surprise := flag.String("surprise", "^$", "play the surprises whose name matches; the default is none, and . is each")
 	owner := flag.String("owner", "", "play the owner's scenarios whose name matches, instead of ordinary pools")
 	only := flag.String("policy", "", "play the policies whose name matches, and upstream")
-	draws := flag.Int("draws", 20, "made-up weeks for each row")
-	seed := flag.Uint64("seed", 0, "draw other weeks")
+	draws := flag.Int("draws", 5, "draws for each row and seed")
+	seed := flag.Uint64("seed", 0, "the first seed: another draws other weeks")
+	seeds := flag.Int("seeds", 1, "how many seeds to draw from")
 	save := flag.String("save", "", "add the results to this file, as JSON lines")
 	from := flag.String("from", "", "print the results of this file and play nothing")
 	flag.Parse()
@@ -116,10 +123,12 @@ func main() {
 		results, err = load(*from)
 	} else {
 		var games []game
-		if *owner != "" {
-			games = ownerGames(*owner, *saved != "no", *draws, *seed)
-		} else {
-			games = ordinaryGames(*pools, *uses, *saved, *surprise, *draws, *seed)
+		for i := range *seeds {
+			if *owner != "" {
+				games = append(games, ownerGames(*owner, *saved != "no", *draws, *seed+uint64(i))...)
+			} else {
+				games = append(games, ordinaryGames(*pools, *uses, *saved, *surprise, *draws, *seed+uint64(i))...)
+			}
 		}
 		results, err = play(games, regexp.MustCompile(*only))
 	}
@@ -130,7 +139,11 @@ func main() {
 		fmt.Fprintln(os.Stderr, "upstream:", err)
 		os.Exit(1)
 	}
-	table(os.Stdout, results)
+	if kinds := slices.DeleteFunc(slices.Clone(results), func(r Result) bool { return r.Kind == "" }); len(kinds) > 0 {
+		table(os.Stdout, kinds, func(r Result) string { return r.Kind })
+		fmt.Println()
+	}
+	table(os.Stdout, results, func(r Result) string { return r.Group })
 }
 
 func ordinaryGames(pools, uses, saved, surprise string, draws int, seed uint64) []game {
@@ -143,15 +156,19 @@ func ordinaryGames(pools, uses, saved, surprise string, draws int, seed uint64) 
 					if !pool.MatchString(o.Name) || !use.MatchString(name) || !sudden.MatchString(what) || saved == "yes" && !held || saved == "no" && held {
 						continue
 					}
-					group := o.Name + ", " + name
+					kind := "one account"
+					if len(o.Sizes) > 1 {
+						kind = "2 to 5 accounts"
+					}
+					week := ", " + name
 					if held {
-						group += ", saved reset"
+						week += ", saved reset"
 					}
 					if what != "" {
-						group += ", " + what
+						week += ", " + what
 					}
 					for i := range draws {
-						out = append(out, game{group, i, o.Draw(poolsim.Uses[name], held, what, seed, i)})
+						out = append(out, game{kind + week, o.Name + week, int(seed)*draws + i, o.Draw(poolsim.Uses[name], held, what, seed, i)})
 					}
 				}
 			}
@@ -177,7 +194,7 @@ func ownerGames(want string, saved bool, draws int, seed uint64) []game {
 			for i := range draws {
 				own := sc
 				own.Seed += seed + uint64(i)
-				out = append(out, game{sc.Name, i, own})
+				out = append(out, game{"", sc.Name, int(seed)*draws + i, own})
 			}
 		}
 	}
@@ -243,7 +260,7 @@ func resultOf(g game, policy string, provider accounts.Provider, t *poolsim.Tall
 			size += a.Week().Size
 		}
 	}
-	return Result{Group: g.group, Policy: policy, Provider: provider, Draw: g.draw, Weeks: g.scenario.Length.Hours() / 168,
+	return Result{Kind: g.kind, Group: g.group, Policy: policy, Provider: provider, Draw: g.draw, Weeks: g.scenario.Length.Hours() / 168,
 		Asked: t.Asked / size, Served: t.Served / size, Best: best.Served / size, Lost: t.Lost / size, Rebuilt: t.Rebuilt / size, Lapsed: t.ExpiredWorth / size,
 		Short: (best.Served + best.AtEnd - t.Served - t.AtEnd) / size, Moves: t.Moves, Claims: t.Claims, Expired: t.Expired}
 }
@@ -292,68 +309,91 @@ var columns = []column{
 	{"of best", "%.1f%%", func(r Result) float64 { return 100 * r.Served / r.Best }},
 	{"refused", "%.1f%%", refused},
 	{"with room", "%.0f%%", func(r Result) float64 { return 100 * float64(r.Turned) / float64(max(1, r.NoRoom)) }},
-	{"lost at rolls", "%.1f%%", func(r Result) float64 { return 100 * r.Lost / r.Weeks }},
+	{"lost at rolls", "%.1f%%", lost},
 	{"moves/wk", "%.1f", func(r Result) float64 { return float64(r.Moves) / r.Weeks }},
 	{"rebuilt", "%.2f%%", func(r Result) float64 { return 100 * r.Rebuilt / r.Asked }},
 	{"claims", "%.1f", func(r Result) float64 { return float64(r.Claims) }},
 	{"lapsed worth", "%.1f%%", func(r Result) float64 { return 100 * r.Lapsed }},
-	{"short", "%.1f%%", func(r Result) float64 { return 100 * r.Short / r.Weeks }},
+	{"short", "%.1f%%", short},
 }
 
 func refused(r Result) float64 { return 100 * (r.Asked - r.Served) / r.Asked }
+func lost(r Result) float64    { return 100 * r.Lost / r.Weeks }
+func short(r Result) float64   { return 100 * r.Short / r.Weeks }
 
-// table prints a row for each group and policy. The last columns hold a policy
-// against upstream in the same draws: percent of the work asked that it refused
-// more, with the standard error of that mean, and whether it is over two of them.
-func table(out io.Writer, results []Result) {
+// table prints a row for each group of results and policy. Pools of one group
+// are averaged draw by draw, since they share the draw's weeks. The last columns
+// hold a policy against upstream in the same draws: the mean difference, its
+// standard error, and a star when it is over two of them.
+func table(out io.Writer, results []Result, group func(Result) string) {
 	type key struct {
 		group    string
 		provider accounts.Provider
 		policy   string
 	}
-	rows, order := map[key][]Result{}, []key{}
+	draws, order := map[key]map[int][]Result{}, []key{}
 	for _, r := range results {
-		k := key{r.Group, r.Provider, r.Policy}
-		if rows[k] == nil {
+		k := key{group(r), r.Provider, r.Policy}
+		if draws[k] == nil {
+			draws[k] = map[int][]Result{}
 			order = append(order, k)
 		}
-		rows[k] = append(rows[k], r)
+		draws[k][r.Draw] = append(draws[k][r.Draw], r)
+	}
+	// series is a figure by draw, less upstream's in the same draw when against.
+	series := func(k key, value func(Result) float64, against bool) []float64 {
+		base := draws[key{k.group, k.provider, policies[0].name}]
+		var out []float64
+		for _, draw := range slices.Sorted(maps.Keys(draws[k])) {
+			x := mean(draws[k][draw], value)
+			if against {
+				x -= mean(base[draw], value)
+			}
+			out = append(out, x)
+		}
+		return out
 	}
 	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', tabwriter.AlignRight)
 	fmt.Fprint(w, "pool\tprovider\tpolicy\tdraws\t")
 	for _, c := range columns {
 		fmt.Fprint(w, c.name, "\t")
 	}
-	fmt.Fprintln(w, "refused, against upstream\tshort, against upstream\t")
+	fmt.Fprintln(w, "refused, against upstream\tlost, against upstream\tshort, against upstream\t")
 	for _, k := range order {
-		fmt.Fprintf(w, "%s\t%s\t%s\t%d\t", strings.TrimSpace(k.group), k.provider, k.policy, len(rows[k]))
+		fmt.Fprintf(w, "%s\t%s\t%s\t%d\t", k.group, k.provider, k.policy, len(draws[k]))
 		for _, c := range columns {
-			sum := 0.0
-			for _, r := range rows[k] {
-				sum += c.value(r)
-			}
-			fmt.Fprintf(w, c.format+"\t", sum/float64(len(rows[k])))
+			fmt.Fprintf(w, c.format+"\t", mean(series(k, c.value, false), itself))
 		}
-		base := rows[key{k.group, k.provider, policies[0].name}]
-		fmt.Fprintf(w, "%s\t%s\t\n", against(rows[k], base, refused), against(rows[k], base, func(r Result) float64 { return 100 * r.Short / r.Weeks }))
+		for _, value := range []func(Result) float64{refused, lost, short} {
+			if k.policy == policies[0].name {
+				fmt.Fprint(w, "-\t")
+				continue
+			}
+			by := series(k, value, true)
+			m, e := mean(by, itself), standardError(by)
+			star := ""
+			if math.Abs(m) > 2*e {
+				star = " *"
+			}
+			fmt.Fprintf(w, "%+.2f (%.2f)%s\t", m, e, star)
+		}
+		fmt.Fprintln(w)
 	}
 	w.Flush()
 }
 
-func against(rows, base []Result, value func(Result) float64) string {
-	if len(rows) == 0 || rows[0].Policy == policies[0].name || len(rows) != len(base) {
-		return "-"
+func itself(x float64) float64 { return x }
+
+func mean[T any](of []T, value func(T) float64) float64 {
+	sum := 0.0
+	for _, x := range of {
+		sum += value(x)
 	}
-	mean, square, n := 0.0, 0.0, float64(len(rows))
-	for i, r := range rows {
-		by := value(r) - value(base[i])
-		mean += by / n
-		square += by * by / n
-	}
-	deviation := math.Sqrt(max(0, square-mean*mean) / max(1, n-1))
-	mark := ""
-	if math.Abs(mean) > 2*deviation && math.Abs(mean) > 0.05 {
-		mark = " *"
-	}
-	return fmt.Sprintf("%+.2f (%.2f)%s", mean, deviation, mark)
+	return sum / float64(len(of))
+}
+
+func standardError(of []float64) float64 {
+	m := mean(of, itself)
+	square := mean(of, func(x float64) float64 { return (x - m) * (x - m) })
+	return math.Sqrt(square / float64(max(1, len(of)-1)))
 }
