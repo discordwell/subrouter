@@ -3,6 +3,7 @@ package session
 import (
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"sync"
 )
@@ -20,9 +21,7 @@ type Body struct {
 	size     int64
 	released bool
 
-	inspected bool
-	key       bodyInspectionKey
-	result    bodyInspection
+	inspections inspectionCache
 }
 
 // NewBody takes data over; the caller must not change it afterwards.
@@ -84,18 +83,14 @@ func (b *Body) Release() {
 	b.mu.Unlock()
 }
 
-func (b *Body) inspect(wireLimit int64, contentEncoding string) bodyInspection {
+// inspect answers from what was found earlier even after a Release.
+func (b *Body) inspect(contentEncoding string, want bodyField) bodyInspection {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	key := bodyInspectionKey{wireLimit: wireLimit, contentEncoding: contentEncoding}
-	if b.inspected && b.key == key {
-		return b.result
-	}
 	if b.released {
-		return bodyInspection{}
+		return b.inspections.found
 	}
-	b.inspected, b.key, b.result = true, key, inspectWire(b.data, false, wireLimit, contentEncoding)
-	return b.result
+	return b.inspections.inspect(b.data, bodyInspectionKey{math.MaxInt64, contentEncoding}, want)
 }
 
 // BodyFrom returns the Body that rc reads, or nil when rc is not a reader of

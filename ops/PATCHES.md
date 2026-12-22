@@ -6968,3 +6968,22 @@ Five tests in `cmd/subrouter` are red under `sr-local-ci` on the Mac at every co
 - Knobs: none new.
 - Code: `session/body.go`, `internal/proxy/turn_body.go`, `internal/proxy/hold.go`
 - Tests: the one above, which also covers a turn waiting out a 429 and one held after a 502; `TestWaitingTurnsKeepNoMoreThanTheLimit`; `TestABodyLargerThanTheLimitIsServedAlone`; `TestAReleasedBodyFinishesTheUploadsUnderWayAndStartsNoMore`
+
+### 152.1. The model is found without reading the conversation
+
+- What: the questions about a request's body (model, session, service tier, size) are answered in one walk from its start, which stops at the last field asked for. The answers are kept with the body, so a later question costs nothing unless it is a new one.
+- Why: 21% of a box's processor time on 2026-12-22 went to three passes over every body: a check that all of it is JSON, the walk, and a text search for the service tier. Claude Code puts the model first and names its session in a header, so its conversation is not read at all.
+- Time to answer what the proxy asks of one 2 MB request, `BenchmarkInspectOneRequest` on a busy Mac, middle of three runs:
+
+  | | before | after |
+  |---|---|---|
+  | Claude | 18.2 ms | 0.004 ms |
+  | Codex | 16.8 ms | 5.4 ms |
+  | Codex, zstd | 17.3 ms | 4.6 ms |
+
+- A Codex body names no service tier until its end, or not at all, so that one is walked whole.
+- Changed: a body is no longer checked to be JSON, which its provider does. Of a repeated key the first counts, where the last did. The service tier is the request's own and never a nested one. A body over 8 MiB that is kept whole gives its session too. Nesting past 10,000 levels ends the walk, since Go cannot recover from a stack overflow.
+- A session lease still reads the whole body and refuses two models that differ.
+- Knobs: none.
+- Code: `session/body_inspect.go`, `session/body.go`
+- Tests: `TestWalkJSONFieldsMatchesTreeSearch`, `TestTheModelIsFoundWithoutReadingTheConversation`, `TestABodyOfNothingButBracketsDoesNotEndTheProcess`
