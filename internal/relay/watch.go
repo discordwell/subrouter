@@ -14,10 +14,8 @@ import (
 // until it answers.
 
 const (
-	// A box that said nothing for quietAfter is looked for before a turn goes to
-	// it. The connections to it can have died meanwhile, and a stopped box may take
-	// a turn and never answer (PATCHES §122). The look costs that turn one round
-	// trip.
+	// A box that said nothing for quietAfter is looked for before a chat goes to it
+	// that does not live there (attempt).
 	quietAfter = 5 * time.Second
 	// askAnew is when a look that has no answer yet asks over a new connection too:
 	// a dial that finds the tailnet silent has gone on to the public address by then.

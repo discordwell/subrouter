@@ -27,6 +27,7 @@ func startFront(server *proxy.Server, stateDir, publicAddr string) (stop func(),
 	life, end := context.WithCancel(context.Background())
 	front := server.NewFront(life)
 	front.Moves = true
+	askInOrder(front)
 	kept := front.Keep(filepath.Join(stateDir, "peer-holds.json"))
 	go front.Run()
 	server.Front = front
@@ -48,6 +49,7 @@ func newRelayFront(boxes []*relay.Box, token string, logger *slog.Logger) (front
 	life, end := context.WithCancel(context.Background())
 	front = relay.NewFront(life, func() []*relay.Box { return boxes }, logger)
 	front.Moves = true
+	askInOrder(front)
 	front.NewToken = "\"subrouter token mint <name> --role membership\" there makes a new one. Put it in the relay's --token-file and restart the relay."
 	// A rented machine can be small, and its work comes first.
 	if raw, err := os.ReadFile("/proc/meminfo"); err == nil {

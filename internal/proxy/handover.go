@@ -172,7 +172,7 @@ func (b *lateBody) load() {
 			err = errBodyTooLarge
 		}
 		if err == nil && b.begin != nil && !b.begin() {
-			err = errors.New("this turn came after its front was told that it had not")
+			err = errTakenBack
 		}
 		if b.err = err; err == nil {
 			b.kept = b.turn.keep(data)
@@ -183,6 +183,9 @@ func (b *lateBody) load() {
 
 // Kept is the whole body, or nil when it could not be read or was read from.
 // session.BodyFrom asks for it.
+// errTakenBack is for nobody but a log: the turn's front has sent it again.
+var errTakenBack = errors.New("this turn came after its front was told that it had not")
+
 // tellingReader tells of each piece that it reads.
 type tellingReader struct {
 	io.Reader

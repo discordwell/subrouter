@@ -71,18 +71,21 @@ func NewNumbers() *Numbers {
 	return &Numbers{Worker: rand.Text(), max: numbersMax, at: map[string]*number{}}
 }
 
-// Come notes that the head of a turn is here.
-func (n *Numbers) Come(id string) {
+// Come notes that the head of a turn is here. It is false for one that the box
+// has said it does not have.
+func (n *Numbers) Come(id string) bool {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	now := time.Now()
 	switch {
-	case n.at[id] != nil: // it was denied
+	case n.at[id] != nil:
+		return false
 	case n.room(now):
 		n.at[id] = &number{came: now, state: hasRuns}
 	default:
 		n.forgot = now
 	}
+	return true
 }
 
 // Part notes that some of its body has come.

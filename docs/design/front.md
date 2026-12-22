@@ -31,7 +31,7 @@ A token count or a title goes to the chat's home too, but it never changes the h
 
 ## Whether a box is there
 
-Only a look tells. A look asks the box on an open connection. If that fails, or stays silent for 2.5 seconds, it asks on a new one too. A turn looks first when the box has said nothing for 5 seconds, which costs it one round trip. A turn that does not get through asks for a look too.
+Only a look tells. A look asks the box on an open connection. If that fails, or stays silent for 2.5 seconds, it asks on a new one too. A new chat looks before it goes to a box that has said nothing for 5 seconds, which costs it one round trip once. A chat that lives there goes at once. A turn that does not get through asks for a look too.
 
 A box that a look does not find is silent. No turn goes to it, and one goroutine looks for it every 5 seconds until it answers.
 

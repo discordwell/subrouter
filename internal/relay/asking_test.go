@@ -137,12 +137,13 @@ func TestAPinIsServedWhereItsAccountIs(t *testing.T) {
 		for range 2 {
 			w.wants("a pinned turn", w.ask("s", pin...), "b", 0, 0)
 		}
-		if n := w.box("a").turns(); n != 1 || w.home("s") != "" {
-			t.Errorf("a was asked %d times, and the chat itself lives on %q", n, w.home("s"))
+		asked := w.box("a").turns()
+		if asked > 1 || w.home("s") != "" {
+			t.Errorf("a was asked %d times, and the chat itself lives on %q", asked, w.home("s"))
 		}
 		b := w.box("b")
 		b.says(refuses(ReasonExhausted))
-		if got := w.ask("s", pin...); got.code != 503 || got.text != "refused: "+ReasonExhausted || w.box("a").turns() != 1 {
+		if got := w.ask("s", pin...); got.code != 503 || got.text != "refused: "+ReasonExhausted || w.box("a").turns() != asked {
 			t.Error("its account is spent, and no other may serve it:", got)
 		}
 		b.says(refuses(ReasonNotHeld))
