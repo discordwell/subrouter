@@ -781,6 +781,8 @@ rest, in any letter case) and the credential-source settings (`apiKeyHelper`,
 settings.json sets (a `/config` change made in that session) keeps the
 profile's value. A launch with no profile already reads `~/.claude` and gets no
 copy, and neither does one given `--setting-sources`.
+Every launch sets `cleanupPeriodDays`, to your own number or else to keep
+transcripts for good: Claude's 30 days would delete them for all profiles.
 `SUBROUTER_CLAUDE_USER_SETTINGS=0` turns the merge off: Claude rejects a whole
 settings file when one field fails its schema, so a broken user file would
 otherwise fail a routed launch. New profile and proxy directories also link

@@ -342,6 +342,28 @@ func mergeClaudeSettingsMap(dst, src map[string]any) {
 	}
 }
 
+// keepClaudeTranscripts sets how many days Claude keeps its transcripts: the
+// user's own number, or forever. Claude deletes older ones as it starts, 30 days
+// unless told otherwise, and every profile shares one folder of them.
+func keepClaudeTranscripts(launchBody []byte, configDir string) []byte {
+	const days = "cleanupPeriodDays"
+	var launch map[string]any
+	if json.Unmarshal(launchBody, &launch) != nil || launch[days] != nil {
+		return launchBody
+	}
+	launch[days] = 999999
+	for _, dir := range []string{claude.DefaultStore().SharedStateDir, configDir} {
+		if own, _ := readClaudeSettingsObject(claudeOwnSettingsPath(dir)); own[days] != nil {
+			launch[days] = own[days]
+		}
+	}
+	body, err := json.Marshal(launch)
+	if err != nil {
+		return launchBody
+	}
+	return body
+}
+
 func readClaudeSettingsObject(path string) (map[string]any, bool) {
 	body, err := os.ReadFile(path)
 	if err != nil {

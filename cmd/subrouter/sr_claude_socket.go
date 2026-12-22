@@ -195,7 +195,7 @@ func (r srRunner) launchSocketClaude(ctx context.Context, args []string, socket,
 		return fmt.Errorf("Claude CLI not found. Install from https://claude.ai/download")
 	}
 	cmd := exec.CommandContext(ctx, claudePath)
-	settingsArg, cleanupSettings, err := attachClaudeLaunchSettings(cmd, settingsBody)
+	settingsArg, cleanupSettings, err := attachClaudeLaunchSettings(cmd, keepClaudeTranscripts(settingsBody, configDir))
 	if err != nil {
 		return err
 	}
