@@ -240,7 +240,13 @@ const codexUsageBody = `{"plan_type":"pro","rate_limit":{"primary_window":{"used
 func newPairBox(t *testing.T, name, provider string, claude map[string]string, codex []string) *pairBox {
 	t.Helper()
 	server, _, _, logs := e2eMeasuredServer(t, claude)
-	box := &pairBox{name: name, dir: t.TempDir(), logs: logs}
+	// Not t.TempDir, which fails a test whose daemons still save as it ends.
+	dir, err := os.MkdirTemp("", "pair-box-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	box := &pairBox{name: name, dir: dir, logs: logs}
 	at := mustURL(t, provider)
 	server.ClaudeUpstream, server.CodexUpstream, server.APIUpstream = at, at, at
 	claudeUsage := server.AccountRef.client.Transport

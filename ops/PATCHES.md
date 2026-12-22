@@ -7069,6 +7069,20 @@ Five tests in `cmd/subrouter` are red under `sr-local-ci` on the Mac at every co
 - Tests: `internal/proxy/handover_test.go` runs two boxes, a relay and a fake provider; `internal/relay/link-cost.sh` measures the link in a container
 - Amends: §31 (P2's 2x is for this machine's own agents), §43 (a membership token can be good at more than one box)
 
+### 153.1. A box that reloads keeps the sessions it was handed, and their relays
+
+- What: a relay stays with its box through a reload (§151.3), and no turn fails or waits for it. The box is never taken for one that is gone, since its listeners stay open and only a connection that cannot be made counts as that.
+- What: the next worker takes in the holds that the one before it saved last. It read `peer-holds.json` when it started, and the old worker saves it again when it retires, so a session handed over in between was unknown to it. It served that session itself, on a cold cache, and later wrote its older list over the file. A hold that a worker has changed itself stays as it has it.
+- What: a relay sends a turn again, once and on a new connection, when an idle connection closes under it with nothing of an answer. A worker that retires closes all of its idle ones. The client would send the turn again too, on the 502 it got before.
+- What: a box that has just started knows its sessions only by their records. Asked for one by a relay, it now asks the other box too, and the one that used the session last has it.
+- What: the box that decides goes on counting a session it handed over, until the other's next usage body does. The box that holds the account counts it from the moment it is placed, before its first turn, against the number of §156 and the found cap.
+- Measured in a test with two boxes, 8 sessions that never pause, and 320 reloads: 311,680 turns and none failed. Before, about 1 in 3,000 did. 76 reached the provider twice: net/http can close a connection just as it has read a turn from it.
+- Rehearsed with a real stunnel, two supervised boxes and the relay under systemd in a container, in both directions: during four reloads, and on the way back to stunnel, no agent had to send a turn again.
+- Knobs: none.
+- Code: `internal/proxy/remote_pool.go` (`readFileLocked`), `internal/relay/relay.go` (`errClosedMeanwhile`), `internal/proxy/handover.go` (`warmHere`), `internal/proxy/live_placement.go` (`endTurn`)
+- Tests: `TestAPinnedSessionAndItsRelayStayThroughAReload`, `TestTheNextWorkerKnowsWhatWasHandedOverMeanwhile`, `TestNoTurnFailsWhileABoxReloads`, `TestAStartedBoxClaimsNoSessionThatWentOnElsewhere`, `TestASessionPlacedByTheOtherBoxCountsAtOnce`. All but the first failed without the change.
+- Amends: §125 (a peer whose entry changed also takes in what its old pool saved last)
+
 ## 154. What a turn costs does not depend on how many sessions are stored
 
 - Why: on 2026-12-22 a box with 2,200 stored sessions spent 103 ms of processor time on each request, at 10 requests a second: a whole core. Half of that went into its session list (two 20-second `perf` profiles).

@@ -67,8 +67,9 @@ type Box struct {
 	base      *url.URL
 	pin       string
 	transport *http.Transport
-	downUntil atomic.Int64 // Unix nanoseconds
-	unpacks   atomic.Bool  // the box's build takes a compressed body
+	fresh     *http.Transport // the same, with a new connection each time
+	downUntil atomic.Int64    // Unix nanoseconds
+	unpacks   atomic.Bool     // the box's build takes a compressed body
 }
 
 // ParseBox reads https://host:port#<certificate fingerprint>. pinned is the TLS
@@ -83,7 +84,7 @@ func ParseBox(address string, pinned func(fingerprint string) *tls.Config) (*Box
 		return nil, fmt.Errorf("box %s: the part after # must be its certificate's fingerprint, 64 hex characters (subrouter fingerprint prints it on the box)", base.Host)
 	}
 	base.Fragment, base.Path = "", ""
-	return &Box{base: base, pin: pin, transport: &http.Transport{
+	transport := &http.Transport{
 		DialContext:           (&net.Dialer{Timeout: dialTimeout, KeepAlive: 30 * time.Second}).DialContext,
 		TLSClientConfig:       pinned(pin),
 		TLSHandshakeTimeout:   dialTimeout,
@@ -94,7 +95,10 @@ func ParseBox(address string, pinned func(fingerprint string) *tls.Config) (*Box
 		IdleConnTimeout:     idleTimeout,
 		DisableCompression:  true,
 		WriteBufferSize:     64 << 10,
-	}}, nil
+	}
+	fresh := transport.Clone()
+	fresh.DisableKeepAlives = true
+	return &Box{base: base, pin: pin, transport: transport, fresh: fresh}, nil
 }
 
 // Relay is the client machine's one address.
@@ -226,12 +230,12 @@ func (r sender) RoundTrip(out *http.Request) (*http.Response, error) {
 		waitUntil = waitUntil.Add(r.Patience)
 	}
 	for moves := 0; box != nil; {
-		response, asked, err := r.try(out, t, box, settled, moves < movesPerTurn, failed)
+		response, asked, err := r.try(out, t, box, settled, moves < movesPerTurn, failed, reconnected[box])
 		if errors.As(err, new(errClosedMeanwhile)) && !reconnected[box] && out.Context().Err() == nil {
-			// Sent once more, to the same box on a new connection. The client
-			// would do the same on an error, a second or more later.
+			// Sent once more, to the same box on a connection that is certainly
+			// new. The client would do the same on an error, a second or more
+			// later.
 			reconnected[box] = true
-			box.transport.CloseIdleConnections()
 			continue
 		}
 		var notSent errNotSent
@@ -305,7 +309,7 @@ func nothingRan(response *http.Response) bool {
 
 // try sends the turn to one box. asked reports that the box has, or was sent,
 // the body.
-func (r *Relay) try(out *http.Request, t *turn, box *Box, settled, mayMove bool, failed map[*Box]bool) (response *http.Response, asked bool, err error) {
+func (r *Relay) try(out *http.Request, t *turn, box *Box, settled, mayMove bool, failed map[*Box]bool, reconnect bool) (response *http.Response, asked bool, err error) {
 	var sent, reused, answered atomic.Bool
 	trace := &httptrace.ClientTrace{
 		Got100Continue:       func() { sent.Store(true) },
@@ -359,7 +363,11 @@ func (r *Relay) try(out *http.Request, t *turn, box *Box, settled, mayMove bool,
 			header.Set("Expect", "100-continue")
 		}
 	}
-	response, err = box.transport.RoundTrip(request)
+	transport := box.transport
+	if reconnect {
+		transport = box.fresh
+	}
+	response, err = transport.RoundTrip(request)
 	asked = sent.Load() && !upgrade
 	if err != nil && reused.Load() && !answered.Load() {
 		err = errClosedMeanwhile{err}
