@@ -17,7 +17,6 @@ import (
 // FILE-level on purpose: line numbers churn, the set of home-resolving files
 // should not.
 var homeDirCallers = map[string]bool{
-	"cmd/subrouter-transport-observer/golden.go": true,
 	// Harvest §29.9.4 (upstream #430, adapted one way). claudeUserConfigPath
 	// honours CLAUDE_CONFIG_DIR first, as Claude Code itself does, and falls
 	// back to ~/.claude.json only to READ the user's accepted folder trust.
