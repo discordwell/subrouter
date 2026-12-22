@@ -22,11 +22,11 @@ type sessionBurnFile struct {
 	// At is when it was saved, and Accounts what each account's sessions had
 	// spent in the two hours before that (SchedulerRef.Burned).
 	At       time.Time                `json:"at"`
-	Accounts map[string]budget.Burned `json:"accounts"`
+	Accounts map[string]budget.Burned `json:"burned"`
 	// Pool is what a session spent an hour on all of them, in weeks of the
 	// standard plan, as last measured on enough of them at PoolAt.
-	Pool   float64   `json:"pool"`
-	PoolAt time.Time `json:"pool_at"`
+	Pool   float64   `json:"pool_burn"`
+	PoolAt time.Time `json:"pool_burn_at"`
 }
 
 // RestoreSessionBurn starts from the burn a daemon before this one measured. A

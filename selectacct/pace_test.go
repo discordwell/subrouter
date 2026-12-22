@@ -450,6 +450,29 @@ func TestPaceTrackerStartsAgainAtAClaim(t *testing.T) {
 	}
 }
 
+// Seen live on 2026-12-22 at 06:37Z: the first reading after a start was the
+// saved one from before it, so what had been spent since then counted as spent by
+// sessions that had run for no time, and a session read twice its burn.
+func TestAReadingFromBeforeTheStartIsNoBurn(t *testing.T) {
+	start := time.Date(2026, 12, 22, 6, 37, 0, 0, time.UTC)
+	reset := start.Add(9 * time.Hour)
+	ref, clock := paceRef(start)
+	key := ScoreKey(account.ProviderClaude, "a")
+	see := func(at time.Duration, remaining float64) {
+		ref.Set(NewScheduler([]Score{reading("a", start.Add(at), reset, remaining)}))
+	}
+	see(-4*time.Minute, 0.46)
+	ref.ObserveLiveSessions(map[string]int{key: 12}, start)
+	for at, remaining := time.Duration(0), 0.43; at <= time.Hour; at, remaining = at+10*time.Minute, remaining-0.01 {
+		*clock = start.Add(at)
+		ref.ObserveLiveSessions(map[string]int{key: 12}, *clock)
+		see(at, remaining)
+	}
+	if got := ref.Burned()[key]; math.Abs(got.Spent-0.06) > 1e-9 || math.Abs(got.Hours-12) > 1e-9 {
+		t.Errorf("in the hour since the start 12 sessions spent 6%%, and it reads %+v", got)
+	}
+}
+
 // Fast mode, or a few heavy sessions, raise what a session spends. The measure
 // follows by half in an hour and wholly in two.
 func TestTheBurnFollowsAChangeWithinTwoHours(t *testing.T) {
