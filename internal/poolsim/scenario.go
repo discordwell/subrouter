@@ -23,6 +23,9 @@ type Scenario struct {
 	// Fanned is the share of the demand that comes as sessions of fanOut
 	// conversations that stay together.
 	Fanned float64
+	// Burns are what sessions spend an hour, on average, each kind taking an
+	// equal share of the demand. Empty is meanRate.
+	Burns []float64
 	// past is each account's hourly readings before the start, the last one at
 	// the start.
 	past []past
@@ -33,7 +36,16 @@ type past struct{ week, fable []float64 }
 func (sc Scenario) ticks() int { return int(sc.Length / step) }
 
 func (sc Scenario) sessions() []Session {
-	return sc.Demand.sessions(sc.Start, sc.ticks(), sc.Seed, sc.Fanned)
+	if len(sc.Burns) == 0 {
+		return sc.Demand.sessions(sc.Start, sc.ticks(), sc.Seed, sc.Fanned, meanRate)
+	}
+	share := sc.Demand.scaled(func(string, int) float64 { return 1 / float64(len(sc.Burns)) })
+	var out []Session
+	for i, rate := range sc.Burns {
+		out = append(out, share.sessions(sc.Start, sc.ticks(), sc.Seed+uint64(i)<<32, sc.Fanned, rate)...)
+	}
+	slices.SortStableFunc(out, func(a, b Session) int { return a.Start.Compare(b.Start) })
+	return out
 }
 
 // before is the pool as it was read every ten minutes before the start.
@@ -241,6 +253,12 @@ func Scenarios() []Scenario {
 		at("two waves", "a second Claude week reset after 12 h, lasting to the fifth day", 2,
 			Event{12 * hour, grant(claude, accounts.ResetKindClaudeWeek, 108*hour, false)}),
 	}
+	for _, load := range []float64{1, 2, 3} {
+		sc := at(fmt.Sprintf("live %gx small", load), "sessions spend 0.004 of a week an hour, as measured on 2026-12-22", load)
+		sc.Burns = []float64{smallRate}
+		table = append(table, sc)
+	}
+	table = append(table, lastDay("last day small", "", smallRate), lastDay("last day large", "", largeRate), lastDay("last day mixed", "", smallRate, largeRate))
 	for _, times := range []float64{1, 1.5} {
 		sc := at(fmt.Sprintf("half fable %gx", times), "half of Claude's demand is Fable, as in the four weeks on record", times)
 		sc.Demand = sc.Demand.mixed(0.5)
@@ -266,6 +284,27 @@ func Scenarios() []Scenario {
 		}
 	}
 	return append(table, now.heldOut()...)
+}
+
+// What a session spent an hour on average in the two hours of 2026-12-22 and of
+// 2026-12-20 that were furthest from meanRate.
+const smallRate, largeRate = 0.004, 0.035
+
+// lastDay is 2026-12-22 at 04:20Z: three accounts roll within 11 to 13 hours
+// with most of a week left, ten others in two to three days, and there is more
+// work than the three can take.
+func lastDay(name, about string, burns ...float64) Scenario {
+	start := time.Date(2026, 12, 22, 4, 20, 0, 0, time.UTC)
+	sc := Scenario{Name: name, About: about, Start: start, Length: 24 * time.Hour, Burns: burns, Demand: Curve{}}
+	for i, a := range []struct{ left, hours float64 }{{0.86, 10.7}, {0.57, 11.5}, {0.65, 13.4},
+		{0.31, 56}, {0.50, 58}, {0.63, 58}, {0.59, 64}, {0.68, 69}, {0.71, 73}, {0.70, 74}, {0.84, 75}, {0.88, 75}, {0.89, 75}} {
+		sc.Accounts = append(sc.Accounts, Account{ID: fmt.Sprintf("account-%02d", i+1), Provider: claude, Daemon: home, Meters: []Meter{
+			{Name: WeekMeter, Size: 1, Used: 1 - a.left, Window: week, Rolls: start.Add(time.Duration(a.hours * float64(time.Hour))).Truncate(step)}}})
+	}
+	for range 24 {
+		sc.Demand[Opus] = append(sc.Demand[Opus], 0.3)
+	}
+	return sc
 }
 
 // even is a pool of n accounts of each provider, three weeks of it, whose rolls

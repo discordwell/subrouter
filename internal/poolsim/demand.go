@@ -55,8 +55,9 @@ func (c Curve) repeated(n int) Curve {
 	return out
 }
 
-// How sessions are drawn. The mean rate is the router's own measurement, 1.5
-// points of a week an hour (PATCHES §72). The rest is assumed: most sessions
+// How sessions are drawn. The mean rate, where a scenario does not say another,
+// is the router's own measurement of 2026-11-19, 1.5 points of a week an hour
+// (PATCHES §72). The rest is assumed: most sessions
 // are short, and most of the budget goes to the few that run for hours.
 const (
 	meanRate     = 0.015
@@ -72,13 +73,14 @@ const fanOut = 20
 
 // sessions draws the work a curve asks for: as each hour's demand falls due,
 // sessions start until they cover it. The same curve and seed always draw the
-// same sessions. A share of the demand comes fanned out.
-func (c Curve) sessions(start time.Time, ticks int, seed uint64, fanned float64) []Session {
+// same sessions. A share of the demand comes fanned out. A session spends rate an
+// hour on average.
+func (c Curve) sessions(start time.Time, ticks int, seed uint64, fanned, rate float64) []Session {
 	if fanned > 0 {
 		alone := c.scaled(func(string, int) float64 { return 1 - fanned })
 		wide := c.scaled(func(string, int) float64 { return fanned / fanOut })
-		out := alone.sessions(start, ticks, seed, 0)
-		for _, s := range wide.sessions(start, ticks, seed+1, 0) {
+		out := alone.sessions(start, ticks, seed, 0, rate)
+		for _, s := range wide.sessions(start, ticks, seed+1, 0, rate) {
 			s.Rate, s.Width = s.Rate*fanOut, fanOut
 			out = append(out, s)
 		}
@@ -96,7 +98,7 @@ func (c Curve) sessions(start time.Time, ticks int, seed uint64, fanned float64)
 			}
 			for due > 0 {
 				s := Session{Model: model, Width: 1, Start: start.Add(time.Duration(tick) * step),
-					Rate:   meanRate * math.Exp(rateSpread*draw.NormFloat64()-rateSpread*rateSpread/2),
+					Rate:   rate * math.Exp(rateSpread*draw.NormFloat64()-rateSpread*rateSpread/2),
 					Length: time.Duration(float64(medianLength) * math.Exp(lengthSpread*draw.NormFloat64()))}
 				s.Length = max(step, min(s.Length, maxLength).Round(step))
 				due -= s.Rate * s.Length.Hours()

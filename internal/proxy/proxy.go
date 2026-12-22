@@ -2145,6 +2145,11 @@ type AccountUsageStatus struct {
 	// usage history (PATCHES §92.2). Outside normalized: a peer shows it and
 	// ranks on nothing in it. Absent with the history off or no series.
 	Burn UsageBurn `json:"burn,omitempty"`
+	// SessionBurn is what a running session spends an hour on this daemon's own
+	// account, in weeks of the provider's standard plan (PATCHES §156). A peer
+	// counts by it how many sessions the account can pay for, and by
+	// budget.DefaultBurn where it is absent.
+	SessionBurn float64 `json:"session_burn,omitempty"`
 	// Tokenomics is what this daemon's own account spent by token kind over
 	// 24 hours and 7 days, at API list prices, beside its meters' rise
 	// (PATCHES §119). Outside normalized, like burn. Absent with the token
@@ -2332,7 +2337,7 @@ func (s Server) withNormalizedUsage(statuses []AccountUsageStatus) []AccountUsag
 	scheduler := s.scheduler()
 	selfStarts := s.AccountRef.sharedSelfStarts()
 	now := time.Now()
-	out := append([]AccountUsageStatus(nil), statuses...)
+	out := s.withSessionBurn(statuses)
 	for i := range out {
 		// LookupScore, not ScoreFor: the latter substitutes a fully-healthy
 		// default for an unknown account, which as published output would

@@ -180,6 +180,8 @@ var columns = []column{
 	{"expired", "%.0f", func(t *poolsim.Tally, _ poolsim.Bound) float64 { return float64(t.Expired) }},
 	{"worth", "%.1f", func(t *poolsim.Tally, _ poolsim.Bound) float64 { return t.ExpiredWorth }},
 	{"lost at rolls", "%.1f", func(t *poolsim.Tally, _ poolsim.Bound) float64 { return t.Lost }},
+	{"rolls", "%.0f", func(t *poolsim.Tally, _ poolsim.Bound) float64 { return float64(t.Rolls) }},
+	{"empty before, h", "%.1f", func(t *poolsim.Tally, _ poolsim.Bound) float64 { return t.Dry / max(1, float64(t.Rolls)) }},
 	{"after expiry", "%.0f%%", func(t *poolsim.Tally, _ poolsim.Bound) float64 { return 100 * t.AfterExpiry }},
 	{"at end", "%.1f", func(t *poolsim.Tally, _ poolsim.Bound) float64 { return t.AtEnd }},
 	{"of best", "%.1f", func(_ *poolsim.Tally, best poolsim.Bound) float64 { return best.AtEnd }},

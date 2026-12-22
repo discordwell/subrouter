@@ -1,8 +1,9 @@
 // Package budget decides which subscription a session spends and when a saved
 // usage-limit reset is claimed.
 //
-// It goes by what the providers' last answers say: no history, no measured pace
-// and no forecast, for neither demand nor the provider's next move is known.
+// It goes by what the providers' last answers say, and by what a running session
+// was measured to spend. It has no forecast, for neither demand nor the
+// provider's next move is known.
 // Budget that is lost first is spent first, and the week behind a saved reset
 // is budget like any other. So a reset is claimed when its account is empty and
 // that week is next in line, or when the reset is about to expire.
@@ -32,6 +33,9 @@ type Account struct {
 	Sessions int
 	// Kept is budget of the week its owner holds back now.
 	Kept float64
+	// Burn is what a running session spends on it an hour (Burned.PerSession),
+	// zero when nobody has measured any.
+	Burn float64
 }
 
 // Meter is one limit. Budgets are in weeks of the provider's standard account.
@@ -56,18 +60,24 @@ type Reset struct {
 }
 
 const (
-	// sessionBurn is what a running session spends an hour (measured,
-	// PATCHES §72).
-	sessionBurn = 0.015
-	// sessionUse is the most a running session is still expected to spend: the
-	// router has let one session onto a draining account for each 6.25% of its
-	// week since §10.
-	sessionUse = 0.0625
-	// mostSessions is how many sessions a standard account takes, whatever its
-	// budget. This is the one place to change it. The owner, 2026-12-21: "I
-	// think let's just go all the way to 60 and then if it breaks that's fine",
-	// and "We'll probably bump it up further".
-	mostSessions = 60
+	// DefaultBurn is what a running session is taken to spend an hour where
+	// nothing was measured (PATCHES §72). It is on the high side of what was
+	// seen since, so that an unmeasured account gets too few sessions and not
+	// too many.
+	DefaultBurn = 0.015
+	// evidence is how many hours of running sessions a measured burn needs to
+	// count as much as what is assumed without it. The meters move in whole
+	// percents, and over ten hours one percent is 0.001 of a week an hour.
+	evidence = 10
+	// sessionHours is how long a running session is still expected to run. Of
+	// those running at any moment on 2026-12-22, 82% ended within it.
+	sessionHours = 2
+	// A standard account takes usualSessions however far off its deadline is,
+	// and up to mostSessions as it burns down. Both go by plan size, and this is
+	// the one place to change them. The owner, 2026-12-21: "How about instead of 4 it could be 10
+	// or 16 and then let's just do 16 and 64 because why not?"
+	usualSessions = 16
+	mostSessions  = 64
 	// nearlySpent is the share under which a meter counts as spent. A claim at
 	// the limit needs it (the owner, 2026-11-23).
 	nearlySpent = 0.01
@@ -85,14 +95,28 @@ func (a *Account) week() Meter { return a.Meters[0] }
 
 func (m Meter) counts(model string) bool { return m.Model == "" || m.Model == model }
 
+// Burned is budget that sessions spent, and the hours they ran for, all of them
+// added up.
+type Burned struct{ Spent, Hours float64 }
+
+// PerSession is what one running session spends an hour, by what was measured
+// and, as far as that is little, by what is assumed without it: what the pool's
+// sessions spend for one account's, and DefaultBurn for the pool's.
+func (b Burned) PerSession(assumed float64) float64 {
+	return (b.Spent + evidence*assumed) / (b.Hours + evidence)
+}
+
 // use is what a running session is still expected to spend of the meter before
 // it refills.
-func (m Meter) use(now time.Time) float64 {
-	if m.Refills.IsZero() {
-		return sessionUse
+func (a *Account) use(m Meter, now time.Time) float64 {
+	hours := float64(sessionHours)
+	if !m.Refills.IsZero() {
+		hours = min(hours, m.Refills.Sub(now).Hours())
 	}
-	return min(sessionUse, sessionBurn*m.Refills.Sub(now).Hours())
+	return hours * a.burn()
 }
+
+func (a *Account) burn() float64 { return cmp.Or(a.Burn, DefaultBurn) }
 
 // Room is what a session of model can still spend on the account now.
 func (a *Account) Room(model string) float64 {
@@ -105,18 +129,31 @@ func (a *Account) Room(model string) float64 {
 	return max(0, room)
 }
 
-// Most is how many sessions of model the account can pay for now, the running
-// ones included.
+// Most is how many sessions of model the account takes now, the running ones
+// included. It is the usual number, until the account burns down. Then it is a
+// target, one at least: as many as spend what is left just by the time it is
+// lost. Sessions above the target stay where they are.
+//
+// An account burns down when the usual number would not finish it in time, and
+// when that many would finish it before most of them end. In every state each
+// meter has to last its sessions to their end, or to its refill.
 func (a *Account) Most(model string, now time.Time) int {
 	if a.Room(model) == 0 {
 		return 0
 	}
-	most, kept := mostSessions*max(1, a.week().Size), a.Kept
+	w, target := a.week(), 0.0
+	left := w.Left - a.Kept
+	if lost := a.Loss(model, now).At; lost.After(now) {
+		target = left / (a.burn() * lost.Sub(now).Hours())
+	}
+	most := usualSessions * w.Size
+	if target > most || left < most*a.burn()*sessionHours {
+		most = min(max(target, 1), mostSessions*w.Size)
+	}
 	for _, m := range a.Meters {
-		if use := m.use(now); m.counts(model) && use > 0 {
-			most = min(most, (m.Left-kept)/use)
+		if use := a.use(m, now); m.counts(model) && use > 0 {
+			most = min(most, m.Left/use)
 		}
-		kept = 0
 	}
 	return int(math.Ceil(most))
 }

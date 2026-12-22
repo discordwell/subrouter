@@ -21,6 +21,17 @@ func TestThePoolIsFullWhenItsResetsLapse(t *testing.T) {
 	}
 }
 
+// 2026-12-22: three accounts rolled within 14 hours with 57 to 86% left. Counted
+// by the burn of 2026-11, small sessions left 0.6 weeks there.
+func TestTheLastDayIsSpentWhateverASessionBurns(t *testing.T) {
+	for _, name := range []string{"last day small", "last day large", "last day mixed"} {
+		tally := play(t, named(t, name), NewBudget())[claude]
+		if tally.Lost > 0.1 || tally.Refused > 0 {
+			t.Errorf("%s: %.2f weeks were left at the rolls and %.2f refused", name, tally.Lost, tally.Refused)
+		}
+	}
+}
+
 // The kinds table says a Claude week reset keeps the roll. When a claim shows
 // that it does not, the model goes by the claim.
 func TestTheFirstClaimShowsWhetherTheClockRestarts(t *testing.T) {

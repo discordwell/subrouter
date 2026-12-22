@@ -674,6 +674,7 @@ type remotePoolAccountUsage struct {
 	Resets             optional[[]accounts.HeldReset]             `json:"resets"`
 	ComplimentaryReset optional[*accounts.ComplimentaryResetInfo] `json:"complimentary_reset"`
 	UsageFetchedAt     optional[time.Time]                        `json:"usage_fetched_at"`
+	SessionBurn        optional[float64]                          `json:"session_burn"`
 }
 
 // optional is a field that reads as absent when it does not decode, so that it
@@ -692,7 +693,7 @@ func (o *optional[T]) UnmarshalJSON(data []byte) error {
 // its rows read them with the body.
 func (u remotePoolAccountUsage) budgetRow(bodyAt time.Time) AccountUsageStatus {
 	row := AccountUsageStatus{PlanType: u.PlanType.value, Windows: u.Windows.value, Resets: u.Resets.value,
-		ComplimentaryReset: u.ComplimentaryReset.value, UsageFetchedAt: u.UsageFetchedAt.value}
+		ComplimentaryReset: u.ComplimentaryReset.value, UsageFetchedAt: u.UsageFetchedAt.value, SessionBurn: u.SessionBurn.value}
 	row.ID, row.Label, row.AuthMode = u.ID, u.Label.value, accounts.AuthMode(u.AuthMode)
 	row.Provider = accountProviderFor(accounts.Provider(u.Provider))
 	if row.UsageFetchedAt.IsZero() {
