@@ -3,6 +3,7 @@
 package edge
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -71,6 +72,19 @@ func (a *Account) file(plan string) []byte {
 	}
 	return must1(json.Marshal(map[string]any{"claudeAiOauth": login}))
 }
+
+// rewrites is another program that writes down the same login again and again, with another plan.
+func (m *Machine) rewrites(a *Account, d time.Duration) {
+	file := filepath.Join(m.profile(a.Name), ".credentials.json")
+	for began := time.Now(); time.Since(began) < d; time.Sleep(1300 * time.Millisecond) {
+		if text, err := os.ReadFile(file); err == nil {
+			plan := `"subscriptionType":"` + []string{"pro", "max"}[int(time.Since(began).Seconds())%2] + `"`
+			_ = os.WriteFile(file, plans.ReplaceAll(text, []byte(plan)), 0o600)
+		}
+	}
+}
+
+var plans = regexp.MustCompile(`"subscriptionType": ?"[a-z]+"`)
 
 // write puts the login of an account into its file, as another program than the daemon does it.
 func (m *Machine) write(a *Account, plan string) {
@@ -148,50 +162,95 @@ func (m *Machine) signsIn(a *Account, first bool) (ran []string) {
 // runs is a person who runs a command, and then the one that the program tells him to run, a minute after each failure:
 // the first that it names, or the last. It is all that he had to run.
 func (m *Machine) runs(next string, first bool) (ran []string) {
-	m.has("claude")
 	for len(ran) < 6 {
 		ran = append(ran, next)
-		m.signing = strings.Fields(next)[2]
-		said, err := m.tries(strings.Fields(next)...)
-		m.notes("somebody runs %s, and it says %q, %v", next, said, err)
-		if err == nil {
+		if next = m.tried(next, first); next == "" {
 			return ran
 		}
-		told := toldToRun.FindAllString(said+"\n"+err.Error(), -1)
-		if told == nil {
-			return append(ran, "and nothing says what to do now: "+err.Error())
-		}
-		if next = told[len(told)-1]; first {
-			next = told[0]
+		if next == nothingToDo {
+			return append(ran, next)
 		}
 		time.Sleep(time.Minute)
 	}
 	return append(ran, "and so on")
 }
 
-var toldToRun = regexp.MustCompile(`claude (?:move|addr) [a-z0-9]+(?: (?:box|one|two))?(?: --[a-z]+)*`)
+const nothingToDo = "nothing says what to do now"
+
+// tried runs one command, and is what the program tells him to run next: "" once it is done.
+func (m *Machine) tried(command string, first bool) (next string) {
+	m.has("claude")
+	m.has("codex")
+	m.signing, _, _ = strings.Cut(strings.Fields(command)[2], "@")
+	said, err := m.tries(strings.Fields(command)...)
+	m.notes("somebody runs %s, and it says %q, %v", command, said, err)
+	told := toldToRun.FindAllString(fmt.Sprint(said, "\n", err), -1)
+	switch {
+	case err == nil:
+		return ""
+	case strings.HasPrefix(command, "codex add") && told == nil:
+		return command // whether it says "sign in again" or only what failed
+	case told == nil:
+		return nothingToDo
+	case first:
+		return told[0]
+	}
+	return told[len(told)-1]
+}
+
+var toldToRun = regexp.MustCompile(`claude (?:move|addr) [a-z0-9]+(?: (?:box|one|two))?(?: --[a-z]+)*|codex add [a-z0-9@.]+`)
 
 // browser is Claude Code as sr claude addr starts it: somebody signs in, and it writes the new login down.
 func (m *Machine) browser(c *exec.Cmd) (int, error) {
 	switch strings.Join(c.Args[1:], " ") {
 	case "auth login --help":
 		return 0, nil
-	case "auth login --claudeai":
+	case "auth login --claudeai", "login":
 		time.Sleep(20 * time.Second)
 	default:
 		m.notes("claude %s, which the lab does not know", strings.Join(c.Args[1:], " "))
 		return 1, nil
 	}
-	for _, kv := range c.Env {
-		if dir, ok := strings.CutPrefix(kv, "CLAUDE_CONFIG_DIR="); ok {
-			m.lab.mu.Lock()
-			defer m.lab.mu.Unlock()
-			a := m.lab.account(m.signing)
-			a.signIn(time.Now())
+	m.lab.mu.Lock()
+	defer m.lab.mu.Unlock()
+	a := m.lab.account(m.signing)
+	a.signIn(time.Now())
+	for _, kv := range slices.Backward(c.Env) {
+		if dir, ok := strings.CutPrefix(kv, "CODEX_HOME="); ok && a.Codex {
+			return 0, os.WriteFile(filepath.Join(dir, "auth.json"), must1(json.Marshal(a.codexAuth())), 0o600)
+		}
+		if dir, ok := strings.CutPrefix(kv, "CLAUDE_CONFIG_DIR="); ok && !a.Codex {
+			if m.inKeychain {
+				m.keychain[inItsKeychain(dir)] = string(a.file("max"))
+				return 0, nil
+			}
 			return 0, os.WriteFile(filepath.Join(dir, ".credentials.json"), a.file("max"), 0o600)
 		}
 	}
 	return 1, nil
+}
+
+// breaks breaks the way from a machine to its boxes at one packet, and for so long after it. It counts the packets.
+func (l *Lab) breaks(from *Machine, at int, long time.Duration) (crossed *int) {
+	crossed = new(int)
+	l.net.mu.Lock()
+	defer l.net.mu.Unlock()
+	l.net.passes = func(id int32, to string) bool {
+		if id != from.id || slices.Contains(providers, to) {
+			return true
+		}
+		if *crossed++; *crossed == at && long > 0 {
+			l.closed(Trouble{From: from.id, To: to, Err: errSilent}, long)
+		}
+		return *crossed != at
+	}
+	return crossed
+}
+
+// states is what sr status says of the accounts, without the figures.
+func (m *Machine) states() string {
+	said, err := m.tries("status")
+	return fmt.Sprintf("sr status says, %v:\n%s", err, said)
 }
 
 // disturb lets things happen while a command and those after it run, at some of the packets that it sends to a box and at
@@ -263,7 +322,7 @@ func (m *Machine) claudeCodeWrites(a *Account, dir string, anew bool) {
 	text, err := os.ReadFile(file)
 	m.lab.mu.Lock()
 	defer m.lab.mu.Unlock()
-	if err != nil || !strings.Contains(string(text), a.refresh) {
+	if err != nil || a.Codex || !strings.Contains(string(text), a.refresh) {
 		return // it has another login than the newest, or none
 	}
 	for _, lock := range []string{filepath.Join(dir, ".oauth_refresh.lock"), dir + ".lock"} {
@@ -283,8 +342,8 @@ func (m *Machine) claudeCodeWrites(a *Account, dir string, anew bool) {
 }
 
 // survived holds a command to its promise: the newest login of the account serves on one machine at least. An older one
-// will do when somebody moved that by hand to a box with a newer one.
-func (l *Lab) survived(at []*Machine, a *Account, old bool, ran string) {
+// will do when somebody moved that by hand to a box with a newer one, and one that lies unused is still there for him.
+func (l *Lab) survived(at []*Machine, a *Account, old, unused bool, ran string) {
 	var by []string
 	for _, m := range at {
 		how := m.goesBy(a)
@@ -305,7 +364,7 @@ func (l *Lab) survived(at []*Machine, a *Account, old bool, ran string) {
 			return nil
 		})
 	}
-	if !a.Dead {
+	if !a.Dead && !(unused && where != "it is nowhere") {
 		l.judge.broke(loginSurvivesCommands, "at %s, after %s: nobody goes by the newest login of %s, and %s. %s", time.Now().UTC().Format("Mon 15:04:05"), ran, a.Name, where, strings.Join(by, ", "))
 	}
 }
@@ -319,7 +378,13 @@ func (m *Machine) notes(format string, args ...any) {
 func (m *Machine) goesBy(a *Account) string {
 	req := must1(http.NewRequest("POST", "http://"+door+"/v1/messages", strings.NewReader(body(opus, "", "hello"))))
 	req.Header.Set("X-Subrouter-Agent", "claude")
-	req.Header.Set("X-Subrouter-Account-ID", a.Name)
+	if a.Codex {
+		req = must1(http.NewRequest("POST", "http://"+door+"/v1/responses", strings.NewReader(body(gpt, "", "hello"))))
+		req.Header.Set("X-Subrouter-Agent", "codex")
+	}
+	if req.Header.Set("X-Subrouter-Account-ID", a.Name); a.Codex {
+		req.Header.Set("X-Subrouter-Account-ID", a.Name+"@example.com")
+	}
 	r, err := m.client().Do(req)
 	if err != nil {
 		return "no"
@@ -352,25 +417,14 @@ var logins = []Scenario{
 			for _, long := range []time.Duration{0, time.Minute} {
 				s.say("the way breaks %s, and the older login on the box %s", map[bool]string{true: "for a minute", false: "once"}[long > 0], old)
 				for at, whole := 1, false; !whole; at++ {
-					crossed := 0
-					s.lab.net.mu.Lock()
-					s.lab.net.passes = func(from int32, to string) bool {
-						if from != mac.id || to != "box" {
-							return true
-						}
-						if crossed++; crossed == at && long > 0 {
-							s.lab.closed(Trouble{From: mac.id, To: "box", Err: errSilent}, long)
-						}
-						return crossed != at
-					}
-					s.lab.net.mu.Unlock()
+					crossed := s.lab.breaks(mac, at, long)
 					s.set("a1", func(a *Account) { a.Dead = old != "works" })
 					var ran []string
 					var there, here string
 					s.quietly(func() {
 						ran = mac.signsIn(a1, long > 0)
 						time.Sleep(2 * time.Minute)
-						if whole = crossed < at; whole {
+						if whole = *crossed < at; whole {
 							time.Sleep(9 * time.Hour) // whoever has it had to renew it
 						}
 						there, here = box.goesBy(a1), mac.goesBy(a1)
@@ -381,6 +435,193 @@ var logins = []Scenario{
 					}
 				}
 			}
+		}
+	}},
+	{"two-logins-of-one-codex-account", virtual, func(s *Stage) {
+		mac := s.lab.machine("mac")
+		mac.up()
+		copper := &Account{Name: "copper", Codex: true, Week: 40, LoginFor: 65 * time.Minute}
+		mac.hold(copper)
+		s.say("copper is in the pool, and your own Codex is signed in to it as well, with a login of its own")
+		file := filepath.Join(mac.home, ".codex/auth.json")
+		must(os.MkdirAll(filepath.Dir(file), 0o700))
+		s.set("copper", func(a *Account) { a.signIn(time.Now()) })
+		for hour := range 6 {
+			s.mu.Lock()
+			if hour > 0 {
+				copper.spent[copper.refresh] = true
+				copper.issue(time.Now())
+			}
+			copper.InUse = true
+			yours := string(must1(json.Marshal(copper.codexAuth())))
+			s.mu.Unlock()
+			must(os.WriteFile(file, []byte(yours), 0o600))
+			time.Sleep(70 * time.Minute)
+			s.quietly(func() { mac.states() })
+			s.say("the pool goes by %s login, renewed %d times. Your own file is as Codex wrote it: %v", mac.goesBy(copper), copper.older[0].generation, string(must1(os.ReadFile(file))) == yours)
+		}
+		s.say("%s", mac.states())
+	}},
+	{"a-record-of-another-account-is-torn", virtual, func(s *Stage) {
+		mac := s.lab.machine("mac")
+		mac.up()
+		copper, tin := &Account{Name: "copper", Codex: true, Week: 40, WeekRolls: hours(20), LoginFor: 65 * time.Minute}, &Account{Name: "tin", Codex: true, Week: 40, WeekRolls: hours(130), LoginFor: 65 * time.Minute}
+		mac.hold(copper, tin)
+		x := mac.chat("x1", gpt)
+		x.turn()
+		records := must1(filepath.Glob(filepath.Join(mac.home, ".subrouter/codex/accounts/*.json")))
+		for _, record := range records {
+			if text := must1(os.ReadFile(record)); strings.Contains(string(text), tin.refresh) {
+				must(os.WriteFile(record, text[:len(text)/2], 0o600))
+			}
+		}
+		s.set("tin", func(a *Account) { a.Dead = true })
+		s.say("the disk was full for a moment, and half of tin's record is gone")
+		for range 3 {
+			time.Sleep(70 * time.Minute)
+			x.turn()
+		}
+		defer func() {
+			if stuck := recover(); stuck != nil {
+				s.judge.broke(servedWhileAnyoneCan, "one torn record, and the daemon does not start: %v", stuck)
+			}
+		}()
+		mac.restart()
+		x.turn()
+		s.say("%s", mac.states())
+	}},
+	{"a-file-of-another-claude-login-is-torn", virtual, func(s *Stage) {
+		mac := s.lab.machine("mac")
+		mac.up()
+		harbor, meadow := liked("harbor"), disliked("meadow")
+		harbor.LoginFor, meadow.LoginFor = 65*time.Minute, 65*time.Minute
+		mac.hold(harbor, meadow)
+		c := mac.chat("s1", opus)
+		c.turn()
+		file := filepath.Join(mac.profile("meadow"), ".credentials.json")
+		text := must1(os.ReadFile(file))
+		must(os.WriteFile(file, text[:len(text)/2], 0o600))
+		s.set("meadow", func(a *Account) { a.Dead = true })
+		s.say("half of the file with meadow's login is gone")
+		for range 3 {
+			time.Sleep(70 * time.Minute)
+			c.turn()
+		}
+		mac.restart()
+		c.turn()
+		s.say("%s", mac.states())
+		s.say("he runs %s", mac.runs("claude addr meadow", true))
+		s.set("harbor", func(a *Account) { a.Five = 100 })
+		mac.settle()
+		c.turn()
+	}},
+	{"somebody-signs-in-again", virtual, func(s *Stage) {
+		mac := s.lab.machine("mac")
+		mac.up()
+		harbor, copper := liked("harbor"), &Account{Name: "copper", Codex: true, Week: 40}
+		mac.hold(harbor, copper)
+		c, x := mac.chat("s1", opus), mac.chat("x1", gpt)
+		c.turn()
+		x.turn()
+		s.set("harbor", func(a *Account) { a.Dead = true })
+		s.set("copper", func(a *Account) { a.Dead = true })
+		s.say("both logins end")
+		c.turn()
+		x.turn()
+		s.say("%s", mac.states())
+		s.say("he runs %s", mac.runs("claude addr harbor", true))
+		s.say("he runs %s", mac.runs("codex add copper@example.com", true))
+		c.turn()
+		x.turn()
+		s.say("%s", mac.states())
+	}},
+	{"somebody-signs-in-again-into-the-keychain", onAMac, func(s *Stage) {
+		mac := s.lab.machine("mac")
+		mac.up()
+		mac.inKeychain = true
+		harbor := liked("harbor")
+		mac.hold(harbor)
+		c := mac.chat("s1", opus)
+		c.turn()
+		for range 2 {
+			s.set("harbor", func(a *Account) { a.Dead = true })
+			s.say("the login ends, and an earlier one lies in a file")
+			c.turn()
+			s.say("he runs %s", mac.runs("claude addr harbor", true))
+			c.turn()
+			time.Sleep(9 * time.Hour)
+			c.turn()
+		}
+	}},
+	{"names-change-under-a-chat", virtual, func(s *Stage) {
+		mac := s.lab.machine("mac")
+		mac.up()
+		harbor, meadow := liked("harbor"), disliked("meadow")
+		mac.hold(harbor, meadow)
+		c := mac.chat("s1", opus)
+		c.turn()
+		s.say("%s", mac.says("claude", "rename", "harbor", "lantern"))
+		c = mac.chat("s2", opus) // the provider's name for the account stays, so the judge starts anew
+		c.turn()
+		time.Sleep(9 * time.Hour)
+		c.turn()
+		s.say("%s", mac.states())
+		s.say("%s", mac.says("claude", "remove", "lantern"))
+		c = mac.chat("s3", opus)
+		c.turn()
+		c.turn()
+		s.say("%s", mac.states())
+	}},
+	{"a-command-for-a-box-that-cannot-be-found", virtual, func(s *Stage) {
+		mac, box := s.lab.machine("mac"), s.lab.machine("box").box().joins()
+		mac.up()
+		box.up()
+		copper := &Account{Name: "copper", Codex: true, Week: 40}
+		mac.hold(copper)
+		mac.servedBy(false, true, box)
+		s.quietly(func() { box.runs("codex add copper@example.com", true) })
+		has := func() string {
+			var on []string
+			for _, m := range []*Machine{mac, box} {
+				if strings.Contains(m.states(), "copper@example.com ") {
+					on = append(on, m.name)
+				}
+			}
+			return strings.Join(on, " and ")
+		}
+		s.say("copper has a login on %s. Tailscale does not answer, and he runs, for the box:", has())
+		mac.tailnet = func() string { return "with an error" }
+		for _, command := range []string{"codex add copper@example.com", "codex remove copper@example.com"} {
+			mac.env["SUBROUTER_CODEX_SERVER"], mac.signing = "box", "copper"
+			said, err := mac.tries(strings.Fields(command)...)
+			delete(mac.env, "SUBROUTER_CODEX_SERVER")
+			s.say("%s\n%s, %v", command, said, err)
+			if on := has(); on != "mac and box" {
+				s.judge.broke(loginSurvivesCommands, "%s was for the box, which could not be found. Now copper has a login on %s alone", command, on)
+			}
+		}
+	}},
+	{"a-codex-sign-in-for-a-box", virtual, func(s *Stage) {
+		mac, box := s.lab.machine("mac"), s.lab.machine("box", "SUBROUTER_PUBLIC_ADMIN=1").box().joins()
+		mac.up()
+		box.up()
+		copper := &Account{Name: "copper", Codex: true, Week: 40}
+		box.hold(copper)
+		mac.servedBy(true, true, box)
+		mac.env["SUBROUTER_CODEX_SERVER"] = "box"
+		x := box.chat("x1", gpt)
+		x.turn()
+		for at, whole := 1, false; !whole; at++ {
+			crossed := s.lab.breaks(mac, at, 0)
+			s.set("copper", func(a *Account) { a.Dead = true })
+			var ran []string
+			s.quietly(func() {
+				ran = mac.runs("codex add copper@example.com", true)
+				time.Sleep(2 * time.Minute)
+				whole = *crossed < at
+			})
+			s.say("%d: he runs %s", at, strings.Join(ran, "; then "))
+			x.turn()
 		}
 	}},
 	{"a-move-meets-a-better-login", virtual, func(s *Stage) {
@@ -538,41 +779,57 @@ var logins = []Scenario{
 	{"your-own-codex-login", virtual, func(s *Stage) {
 		mac := s.lab.machine("mac")
 		mac.up()
-		c1 := &Account{Name: "c1", Codex: true, Week: 40, LoginFor: 65 * time.Minute}
-		mac.hold(c1)
-		// An old record, from when sr copied the login of ~/.codex: it does not say that the login is the pool's own.
-		_ = mac.down()
-		files := must1(filepath.Glob(filepath.Join(mac.home, ".subrouter/codex/accounts/*.json")))
-		for _, file := range files {
-			text := must1(os.ReadFile(file))
-			must(os.WriteFile(file, regexp.MustCompile(`(?i)"oauth_?credential_?origin": *"[a-z]+",?`).ReplaceAll(text, nil), 0o600))
+		yours, copper := &Account{Name: "yours", Codex: true, Week: 40, LoginFor: 65 * time.Minute}, &Account{Name: "copper", Codex: true, Week: 40, LoginFor: 65 * time.Minute}
+		mac.hold(copper)
+		// codexRenews is your own Codex, which renews what is in ~/.codex.
+		codexRenews := func(a *Account, first bool) {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			if !first {
+				a.spent[a.refresh] = true
+				a.issue(time.Now())
+			}
+			yours.InUse, copper.InUse = a == yours, a == copper
+			must(os.MkdirAll(filepath.Join(mac.home, ".codex"), 0o700))
+			must(os.WriteFile(filepath.Join(mac.home, ".codex/auth.json"), must1(json.Marshal(a.codexAuth())), 0o600))
 		}
-		mac.up()
-		before := c1.generation
-		time.Sleep(3 * time.Hour)
-		mac.chat("x1", gpt).turn()
-		s.say("the login that somebody uses himself was renewed %d times", c1.generation-before)
+		s.mu.Lock()
+		s.add(yours)
+		yours.Own, yours.machine = true, mac.id
+		s.mu.Unlock()
+		codexRenews(yours, true)
+		x := mac.chat("x1", gpt)
+		hours := func(a *Account) {
+			for range 3 {
+				time.Sleep(70 * time.Minute)
+				x.turn()
+				codexRenews(a, false)
+				s.say("your own Codex renews its login")
+			}
+		}
+		s.say("you use another account in ~/.codex, and run sr import\n%s", mac.says("import"))
+		hours(yours)
+		s.say("you hand copper to your own Codex\n%s", mac.says("switch", "copper@example.com"))
+		s.set("copper", func(a *Account) { a.Own, a.InUse = true, true })
+		s.set("yours", func(a *Account) { a.InUse = false }) // the pool keeps its only copy now
+		hours(copper)
+		s.say("%s", mac.states())
+		s.say("is your own Codex still signed in: %v", !copper.Dead)
 	}},
 }
 
-// keep moves a login from its file into the Keychain, under the name that Claude Code gives it there.
+// inItsKeychain is the name under which Claude Code keeps the login of a folder in the Keychain.
+func inItsKeychain(dir string) string {
+	return fmt.Sprintf("Claude Code-credentials-%x", sha256.Sum256([]byte(dir)))[:len("Claude Code-credentials-")+8]
+}
+
+// keep moves a login from its file into the Keychain.
 func (m *Machine) keep(account string) {
-	dir := m.profile(account)
-	file := filepath.Join(dir, ".credentials.json")
+	file := filepath.Join(m.profile(account), ".credentials.json")
 	secret := must1(os.ReadFile(file))
-	m.lab.mu.Lock()
-	m.asked = map[string]bool{}
-	m.lab.mu.Unlock()
 	must(os.Remove(file))
-	m.settle()
 	m.lab.mu.Lock()
-	defer m.lab.mu.Unlock()
-	for item := range m.asked { // the program itself says under which name it looks for it
-		m.keychain[item] = string(secret)
-	}
-	if len(m.asked) == 0 {
-		must(os.WriteFile(file, secret, 0o600))
-		m.lab.tape.line("(the program did not look into the Keychain)")
-	}
-	m.asked = nil
+	m.keychain[inItsKeychain(filepath.Dir(file))] = string(secret)
+	m.lab.mu.Unlock()
+	m.settle()
 }

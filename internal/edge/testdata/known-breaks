@@ -20,3 +20,7 @@ step 10 | answer-whole | a-box | was sent to m1 after its answer had begun on b
 step 11 | login-survives-commands | a-move-meets-a-better-login | the box had a login of meadow that worked
 step 162 | login-survives-commands | a-move-meets-a-better-login | the box had a login of meadow that worked
 step 11 | served-while-anyone-can | a-keychain-that-says-nothing | security find-generic-password did not answer within
+step 162 | own-login-untouched | your-own-codex-login | the pool presented a spent token of copper
+step 162 | login-survives-commands | a-command-for-a-box-that-cannot-be-found | was for the box, which could not be found
+step 11 | refresh-token-once | a-record-of-another-account-is-torn | refresh-copper-2 was presented again
+step 11 | served-while-anyone-can | a-record-of-another-account-is-torn | one torn record, and the daemon does not start
