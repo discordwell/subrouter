@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -368,8 +370,9 @@ const codexCreditCount = `{"known":true,"available":true,"remaining":3,"source":
 // 1. A Claude account's row lists every reset it holds: a week reset ending
 // on one date and two Fable resets ending later are two entries, the week
 // one first, whatever order Anthropic lists them in. complimentary_reset is
-// byte for byte what it was. A block with no grants lists none, and a row
-// whose block was not read lists nothing.
+// byte for byte what it was before the list, with the two fields of §160. A
+// block with no grants lists none, and a row whose block was not read lists
+// nothing.
 func TestUsageStatusListsEveryClaudeResetByKindAndExpiry(t *testing.T) {
 	now := time.Now()
 	weekEnds := now.Add(17 * 24 * time.Hour).UTC().Truncate(time.Second)
@@ -384,9 +387,10 @@ func TestUsageStatusListsEveryClaudeResetByKindAndExpiry(t *testing.T) {
 	rows := usageStatusResets(t, body)
 
 	week, fable := weekEnds.Format(time.RFC3339), fableEnds.Format(time.RFC3339)
-	t.Run("complimentary_reset as it was", func(t *testing.T) {
+	t.Run("complimentary_reset beside the list", func(t *testing.T) {
 		want := `{"known":true,"available":true,"eligible":true,"remaining":3,"used":0,"total":3,"source":"cedar_ember",` +
 			`"expires_at":"` + week + `","clears":["seven_day","seven_day_overage_included"],` +
+			`"usable_now":false,"not_usable_why":"next_grant_id: fable_5_2_launch; at_limit: false",` +
 			`"remaining_by_kind":{"fable":2,"week":1},"week_held_until":"` + week + `"}`
 		if got := rows["a-both"].complimentary; got != want {
 			t.Fatalf("complimentary_reset\n got %s\nwant %s", got, want)
@@ -995,4 +999,67 @@ func TestTheCreditListReaderSwitchFallsBackToExpiryNotRead(t *testing.T) {
 	wantResets(t, "calibration: on", d.publish(t, at)[creditAccount], threeHeld(base, base.Add(3*time.Hour), at, accounts.ResetExpiryRead)...)
 	SetReadCodexResetExpiry(false)
 	wantResets(t, "off again", d.publish(t, at)[creditAccount], notRead)
+}
+
+// PATCHES §160: the row says whether Anthropic lets the reset that expires
+// first be used now, and everything its block puts in the way. Another daemon
+// hands a peer's row on as it is. A row or a block without the word is not
+// known, and never a no.
+func TestTheRowSaysWhetherASavedResetCanBeUsedNow(t *testing.T) {
+	now := time.Now()
+	cooling := now.Add(2 * time.Hour).UTC().Format(time.RFC3339)
+	usage := func(change func(block, grant map[string]any)) string {
+		grant := weekGrant(1, now.Add(60*time.Hour))
+		grant["use_requires_limit"] = false
+		block := map[string]any{"eligible": true, "at_limit": false, "grants": []any{grant}, "next_grant_id": grant["id"]}
+		change(block, grant)
+		raw, _ := json.Marshal(block)
+		return resetHoldUsage(now, 40, string(raw))
+	}
+	cases := map[string]struct{ usage, want string }{
+		"usable":      {usage(func(_, grant map[string]any) { grant["usable_now"] = true }), "true"},
+		"below-limit": {usage(func(_, _ map[string]any) {}), "false at_limit: false"},
+		"blocked": {usage(func(block, grant map[string]any) {
+			block["at_limit"], block["cooldown_until"] = true, cooling
+			grant["paused"], grant["blocking"], grant["unavailable_reason"] = true, []string{"five_hour", "seven_day"}, "some_new_reason"
+		}), "false paused; blocking: five_hour, seven_day; unavailable_reason: some_new_reason; cooldown_until: " + cooling},
+		"not-next": {usage(func(block, grant map[string]any) {
+			block["next_grant_id"], grant["usable_now"] = nil, true
+		}), "true next_grant_id: none"},
+		"silent": {usage(func(_, grant map[string]any) { delete(grant, "usable_now") }), "unknown"},
+	}
+	usages, want := map[string]string{}, map[string]string{}
+	for name, c := range cases {
+		usages[name], want[name] = c.usage, c.want
+	}
+	said := func(body []byte) map[string]string {
+		t.Helper()
+		var rows []AccountUsageStatus
+		if err := json.Unmarshal(body, &rows); err != nil {
+			t.Fatalf("usage-status: %v: %s", err, body)
+		}
+		out := map[string]string{}
+		for _, row := range rows {
+			usable := "unknown"
+			if says := row.ComplimentaryReset.UsableNow; says != nil {
+				usable = fmt.Sprint(*says)
+			}
+			out[row.ID] = strings.TrimSpace(usable + " " + row.ComplimentaryReset.NotUsableWhy)
+		}
+		return out
+	}
+	box, _, _ := claudeUsageBox(t, usages, nil)
+	body, _ := resetRows(t, box)
+	if got := said(body); !maps.Equal(got, want) {
+		t.Fatalf("the rows say %v, want %v", got, want)
+	}
+	older := `[{"id":"older","provider":"claude","complimentary_reset":{"known":true,"available":true,"source":"cedar_ember"}}]`
+	view := readPeerView(t, peerViewServer(t, NewRemotePool(usagePeer(t, string(body)).URL, "peer-token", "").WithName("box"),
+		NewRemotePool(usagePeer(t, older).URL, "peer-token", "").WithName("older")))
+	if got := said(view.Peers[0].Accounts); !maps.Equal(got, want) {
+		t.Fatalf("the peer's rows say %v, want %v", got, want)
+	}
+	if got := said(view.Peers[1].Accounts)["older"]; got != "unknown" {
+		t.Fatalf("an older peer's row says %q, want unknown", got)
+	}
 }
