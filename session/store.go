@@ -132,6 +132,13 @@ type Store struct {
 	// its persisted UpdatedAt is older (Touch coalesces writes, and a proxy
 	// that does not call Touch leaves UpdatedAt at the last assignment).
 	lastUsed map[string]time.Time
+	// onDisk is the file that holds data, as last read or written; nil when the
+	// two may differ. A file that is still that one is not read again: every
+	// request looks sessions up several times (PATCHES §150). Every write
+	// replaces the file, so another process's write is another file.
+	onDisk os.FileInfo
+	// swept is when what has expired was last dropped (sweepLocked).
+	swept time.Time
 	// writeFile durably replaces s.path; nil means fsutil.WriteFileAtomic.
 	// Tests set it to make a rewrite fail, which a root-run container cannot
 	// otherwise arrange with file permissions.
@@ -651,7 +658,18 @@ func (s *Store) reloadBestEffortLocked() {
 	_ = s.loadLocked()
 }
 
+// loadLocked makes data what the file holds. The caller holds the store's lock
+// file, so nothing writes between the look at the file and the read.
 func (s *Store) loadLocked() error {
+	file, statErr := os.Stat(s.path)
+	if statErr == nil && s.onDisk != nil && os.SameFile(file, s.onDisk) &&
+		file.ModTime().Equal(s.onDisk.ModTime()) && file.Size() == s.onDisk.Size() {
+		if time.Since(s.swept) < sweepEvery {
+			return nil
+		}
+		return s.sweepLocked()
+	}
+	s.onDisk = nil
 	body, err := os.ReadFile(s.path)
 	if errors.Is(err, os.ErrNotExist) {
 		s.data = map[string]Assignment{}
@@ -671,6 +689,18 @@ func (s *Store) loadLocked() error {
 	}
 	s.data = data
 	s.migrateLoadedAssignments()
+	if statErr == nil {
+		s.onDisk = file
+	}
+	return s.sweepLocked()
+}
+
+// sweepEvery is how often a store that nothing writes to drops what has
+// expired since. A minute late is soon enough for limits of an hour and more.
+const sweepEvery = time.Minute
+
+func (s *Store) sweepLocked() error {
+	s.swept = time.Now()
 	changed := s.expireUserEmailsLocked(time.Now().UTC())
 	if s.pruneLocked() {
 		// Rewrite legacy/unbounded files while the session lock is held so
@@ -746,6 +776,7 @@ func (s *Store) expireUserEmailsLocked(now time.Time) bool {
 }
 
 func (s *Store) saveLocked() error {
+	s.onDisk = nil
 	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
 		return err
 	}
@@ -767,7 +798,13 @@ func (s *Store) saveLocked() error {
 	if write == nil {
 		write = fsutil.WriteFileAtomic
 	}
-	return write(s.path, body, 0o600)
+	if err := write(s.path, body, 0o600); err != nil {
+		return err
+	}
+	if file, err := os.Stat(s.path); err == nil {
+		s.onDisk = file
+	}
+	return nil
 }
 
 // recoverCorruptLocked replaces an unparseable sessions.json. The caller holds
