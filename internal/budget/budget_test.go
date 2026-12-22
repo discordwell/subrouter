@@ -54,7 +54,7 @@ func TestASessionGoesWhereBudgetIsLostFirst(t *testing.T) {
 			"a", "loses 10% of a week in 2h, when its week rolls"},
 		{"not a second one to start a week", []*Account{{ID: "a", Sessions: 1, Meters: []Meter{{Size: 1, Left: 1, Window: week}}}, account("b", 1, 90)},
 			"b", "loses a full week in 90h, when its week rolls"},
-		{"not past the owner's 20 sessions", []*Account{account("a", 1, 3).running(20), account("b", 1, 90)},
+		{"not past the owner's 60 sessions", []*Account{account("a", 1, 1).running(60), account("b", 1, 90)},
 			"b", "loses a full week in 90h, when its week rolls"},
 		{"where each session has most room, once every account is taken", []*Account{account("a", 0.1, 9).running(2), account("b", 0.3, 90).running(5)},
 			"b", "its 5 sessions are expected to use the 30% of a week it has"},
