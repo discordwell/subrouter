@@ -55,6 +55,8 @@ const (
 	// placedAwaits is how long a session placed here for a relay counts as
 	// live before its first turn has come.
 	placedAwaits = 30 * time.Second
+	// justUsed is how long after its last turn here a session is surely here still.
+	justUsed = time.Minute
 	// noHandoverPause is how long a peer of an older build is not asked.
 	noHandoverPause = time.Minute
 )
@@ -68,6 +70,15 @@ type relayTurn struct {
 	keptBack bool
 	// handedOver: the peer took the session (placeOnPeer).
 	handedOver bool
+	// front: a front brings it (relay.FrontHeader), this daemon's own one here.
+	front, here bool
+	// decides: a daemon that sees more accounts than this one stands behind the
+	// front.
+	decides bool
+	// hide: its client may not learn which accounts there are.
+	hide bool
+	// left: its session is no longer on the box that this daemon may know.
+	left bool
 }
 
 type relayTurnKey struct{}
@@ -77,12 +88,14 @@ func withRelayTurn(r *http.Request) *http.Request {
 	// An empty list is a relay's too: it reaches no other box.
 	named, isRelay := r.Header[relay.ReachesHeader]
 	packed := r.Header.Get(relay.PackedHeader)
+	front := r.Header.Get(relay.FrontHeader)
 	r.Header.Del(relay.ReachesHeader)
 	r.Header.Del(relay.PackedHeader)
+	r.Header.Del(relay.FrontHeader)
 	if !isRelay || remotePoolInboundHop(r) != 0 {
 		return r
 	}
-	turn := &relayTurn{reaches: map[string]bool{}, keptBack: r.Header.Get("Expect") != "",
+	turn := &relayTurn{reaches: map[string]bool{}, keptBack: r.Header.Get("Expect") != "", front: front != "", decides: front == relay.FrontDecides, hide: r.Header.Get(relay.HideHeader) != "",
 		body: &lateBody{from: r.Body, length: r.ContentLength, turn: turnBodiesFrom(r.Context())}}
 	r.Header.Del("Expect") // the relay's word to net/http here, and no provider's
 	if how, length, ok := strings.Cut(packed, " "); ok && how == relay.PackedZstd {
@@ -231,7 +244,7 @@ func (s Server) placeOnPeer(pool *RemotePool, out *http.Request, path, model str
 			relay.GoToHeader:       {pool.Fingerprint},
 			subrouterAccountHeader: {response.Header.Get(subrouterAccountHeader)},
 			"Content-Type":         {"text/plain; charset=utf-8"},
-			http.CanonicalHeaderKey(subrouterReasonHeader): {"session_on_another_box"},
+			http.CanonicalHeaderKey(subrouterReasonHeader): {livesOnAnotherBox},
 		},
 		ContentLength: int64(len(message)), Body: io.NopCloser(strings.NewReader(message)),
 	}, nil
@@ -371,7 +384,8 @@ type whoseQuestion struct {
 }
 
 // whoseAnswer is the first of them that is, its account, and how long ago it
-// was used there.
+// was answered there. A turn that was refused there went on elsewhere, so it is
+// no use of the session.
 type whoseAnswer struct {
 	Session string        `json:"session"`
 	Account string        `json:"account"`
@@ -392,6 +406,9 @@ func (s Server) handleWhose(w http.ResponseWriter, r *http.Request) {
 	for _, id := range question.Sessions {
 		// A daemon that drains takes back only what it is running.
 		if account, idle, _ := s.warmHere(question.Agent, id); account != "" {
+			if known, ok := s.Sessions.Get(question.Agent, id); ok && idle > 0 && !known.AnsweredAt.IsZero() {
+				idle = max(idle, time.Since(known.AnsweredAt))
+			}
 			answer = whoseAnswer{Session: id, Account: account, Idle: idle}
 			break
 		}
@@ -420,7 +437,7 @@ func (s Server) warmHere(agent, sessionID string) (account string, idle time.Dur
 	}
 	idle, sure = s.ActiveSessions.IdleSince(agent, sessionID)
 	if !sure {
-		idle = max(time.Since(assignment.UpdatedAt), 0)
+		idle = max(min(time.Since(assignment.UpdatedAt), time.Since(assignment.AnsweredAt)), 0)
 	}
 	return assignment.AccountID, idle, sure
 }
@@ -429,7 +446,8 @@ func (s Server) warmHere(agent, sessionID string) (account string, idle time.Dur
 // relay reaches: this box holds the session there, or does not know it and the
 // peer does. The peer decides everything else about the turn.
 func (s Server) sendToItsBox(w http.ResponseWriter, r *http.Request, provider accounts.Provider, agent, sessionID string) bool {
-	if relayTurnOf(r.Context()) == nil || s.Sessions == nil || sessionID == "" || strings.HasPrefix(sessionID, "fallback:") ||
+	turn := relayTurnOf(r.Context())
+	if turn == nil || s.Sessions == nil || sessionID == "" || strings.HasPrefix(sessionID, "fallback:") ||
 		!s.peerForwardingAllowed(r) || s.CredentialBroker != nil ||
 		provider != accounts.ProviderClaude && provider != accounts.ProviderCodex {
 		return false
@@ -443,7 +461,11 @@ func (s Server) sendToItsBox(w http.ResponseWriter, r *http.Request, provider ac
 	hereFor := time.Duration(-1) // since the session was used here, if it was
 	for i, id := range sessions {
 		if account, idle, sure := s.warmHere(agent, id); account != "" {
-			if sure {
+			// A front goes on with another box when this one has no room, and the
+			// agent may go on on another machine, whose front remembers this one.
+			// So a session that was not used here just now may have lived elsewhere
+			// since. This daemon's own front knows.
+			if sure && (!turn.front || turn.here || idle < justUsed) {
 				return false
 			}
 			hereFor, sessions = idle, sessions[:i+1]
@@ -493,15 +515,17 @@ func (s Server) sendToItsBox(w http.ResponseWriter, r *http.Request, provider ac
 		if s.Logger != nil {
 			s.Logger.Info("session sent to its own box", "remote", p.name(), "agent", agent, "session", answer.Session, "account", answer.Account)
 		}
-		writeGoTo(w, p.Fingerprint)
+		writeGoTo(w, p.Fingerprint, livesOnAnotherBox)
 		return true
 	}
 	return false
 }
 
-func writeGoTo(w http.ResponseWriter, pin string) {
+const livesOnAnotherBox = "session_on_another_box"
+
+func writeGoTo(w http.ResponseWriter, pin, reason string) {
 	w.Header().Set(relay.GoToHeader, pin)
-	w.Header().Set(subrouterReasonHeader, "session_on_another_box")
+	w.Header().Set(subrouterReasonHeader, reason)
 	http.Error(w, "this session's account is on another box: "+relay.GoToHeader+" names it", http.StatusMisdirectedRequest)
 }
 
@@ -513,7 +537,8 @@ func callerIsHere(r *http.Request) bool {
 	if r == nil {
 		return true
 	}
-	if caller, _ := r.Context().Value(requestCallerKey{}).(requestCaller); caller.role != "" || relayTurnOf(r.Context()) != nil {
+	turn := relayTurnOf(r.Context())
+	if caller, _ := r.Context().Value(requestCallerKey{}).(requestCaller); caller.role != "" || turn != nil && !turn.here {
 		// A client machine's own token, whatever tunnel it came through.
 		return false
 	}

@@ -1,0 +1,255 @@
+package proxy
+
+import (
+	"bufio"
+	"context"
+	"crypto/tls"
+	"errors"
+	"net"
+	"net/http"
+	"net/url"
+	"sync"
+	"time"
+
+	"github.com/gorilla/websocket"
+
+	"github.com/discordwell/subrouter/internal/relay"
+	"github.com/discordwell/subrouter/session"
+)
+
+// The daemon's side of its front (internal/relay). A turn of one of its clients
+// goes to the front first. The front brings it to the box of its chat, and for
+// a chat that lives here, or nowhere yet, back into this daemon. The daemon says
+// whether the turn is served, belongs on another box, or could be served later.
+// It does not wait and passes nothing on.
+
+// frontBox is a peer as the front reaches it, or nil: a peer with no pin, or
+// with a path in its address, is still passed its turns by the daemon.
+type frontBox struct {
+	once sync.Once
+	box  *relay.Box
+}
+
+func (p *RemotePool) forFront() *relay.Box {
+	p.front.once.Do(func() {
+		if p.URL == nil || p.Fingerprint == "" {
+			return
+		}
+		at := relay.At{Name: p.name(), Address: p.URL.String(), Pin: p.Fingerprint, Token: p.Token, Refusal: &p.refusal}
+		if p.tailnet != nil {
+			at.Near, at.OnTailnet = p.tailnet.addr, p.tailnet.onTailnet
+		}
+		p.front.box, _ = relay.NewBox(at, PinnedTLSConfig)
+	})
+	return p.front.box
+}
+
+// NewFront is a front to the peers of s, whose turns it carries once it is
+// s.Front, for as long as life.
+func (s Server) NewFront(life context.Context) *relay.Front {
+	f := relay.NewFront(life, func() []*relay.Box { return s.frontBoxes(nil) }, s.Logger)
+	f.Room.Bytes = s.bodyBudget().limit / 2 // a share of what serve keeps, so that an outage leaves room for others
+	f.Elsewhere = s.dialAProvider
+	f.NewToken = "\"sr peer add\" puts a new one in here."
+	if s.Lifecycle != nil {
+		f.Leaving = s.Lifecycle.Leaving()
+		f.Draining = func() bool { return s.Lifecycle.Draining() || s.Lifecycle.Quiesced() }
+	}
+	f.Socket = s.carrySocket
+	f.Stamp = func(in *http.Request, box string, header http.Header) {
+		for _, p := range s.peers() {
+			if p.name() == box {
+				p.breaker.success(time.Now()) // the ranking asks it whether the box is there
+			}
+		}
+		header.Set(subrouterPoolHeader, "remote")
+		header.Set(subrouterPeerHeader, box)
+		hideServingAccount(in, header)
+	}
+	return f
+}
+
+// frontBoxes is the peers that the front may take this turn to.
+func (s Server) frontBoxes(r *http.Request) (boxes []*relay.Box) {
+	if r != nil && !s.peerForwardingAllowed(r) {
+		return nil
+	}
+	for _, p := range s.peers() {
+		if box := p.forFront(); box != nil && (r == nil || s.peerOpenTo(p, r)) {
+			boxes = append(boxes, box)
+		}
+	}
+	return boxes
+}
+
+// dialAProvider opens a new connection to a provider and closes it. It asks
+// nothing and names nobody. A laptop with one box has no other way to tell
+// whether the box or the laptop itself is offline. An answer on an open
+// connection would not do: a gateway that refuses new ones lets those pass
+// (2026-11-19).
+func (s Server) dialAProvider(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	last := errors.New("no provider is known")
+	for _, at := range []*url.URL{s.ClaudeUpstream, s.CodexUpstream, {Scheme: "https", Host: "api.anthropic.com"}, {Scheme: "https", Host: "chatgpt.com"}} {
+		if at == nil || at.Scheme != "https" {
+			continue
+		}
+		var conn net.Conn
+		if conn, last = (&tls.Dialer{}).DialContext(ctx, "tcp", net.JoinHostPort(at.Hostname(), peerPort(at))); last == nil {
+			return conn.Close()
+		}
+	}
+	return last
+}
+
+// fronted sends the turns of this daemon's own clients through its front, and
+// every other request to next: one that a relay, a front or another daemon
+// brings, and one that is refused, before its body is read.
+func (s Server) fronted(next http.Handler) http.Handler {
+	s.haveFront()
+	if s.Front == nil {
+		return next
+	}
+	here := &relay.Box{Name: relay.ThisMachine, Pin: s.FrontPin, Here: s.answersFronts(s.proxyHandler()), Used: s.lastServedHere}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		caller, authorized := s.proxyCaller(r)
+		if !authorized || relayTurnOf(r.Context()) != nil || remotePoolInboundHop(r) != 0 || s.RequireSessionLease || s.CredentialBroker != nil ||
+			!proxyMethodAllowed(r.Method) || websocket.IsWebSocketUpgrade(r) && !webSocketOriginAllowed(r) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		body, err := keepBody(r)
+		if err != nil {
+			next.ServeHTTP(w, r) // too large to be sent twice, or cut on its way here
+			return
+		}
+		end, admitted := s.Lifecycle.TryBeginProxyRequest()
+		if !admitted {
+			next.ServeHTTP(w, r) // which says so
+			return
+		}
+		defer end()
+		r = withRequestCaller(r, caller)
+		if servingAccountHidden(r) { // a client's token, which names no account either
+			dropAccountSelectors(r.Header)
+			r.Header.Set(relay.HideHeader, "1")
+		}
+		s.Front.Carry(w, r, append([]*relay.Box{here}, s.frontBoxes(r)...), body)
+	})
+}
+
+// lastServedHere is when a chat that is on an account of this daemon was last
+// used.
+func (s Server) lastServedHere(agent, sessionID string) time.Time {
+	account, idle, _ := s.warmHere(agent, sessionID)
+	if account == "" {
+		return time.Time{}
+	}
+	return time.Now().Add(-idle)
+}
+
+// countedByItsFront is a turn that this daemon's own front brings. The front
+// counts it from its arrival to its answer, waits and other boxes included.
+func countedByItsFront(r *http.Request) bool {
+	turn := relayTurnOf(r.Context())
+	return turn != nil && turn.here
+}
+
+// frontWaitsFor: no answer of this daemon has to say that the peer may be back.
+// The front of this turn watches the boxes itself, and knows which of them is gone
+// for good. A peer of this daemon that its own front can't go to is waited for as
+// ever.
+func (p *RemotePool) frontWaitsFor(r *http.Request) bool {
+	turn := relayTurnOf(r.Context())
+	return p.frontAsks(r) || turn != nil && turn.front && !turn.here
+}
+
+// frontAsks: the front of this turn goes to the peer itself, so nothing is to be
+// asked of the peer for it here. A peer that no front can go to is asked as ever.
+func (p *RemotePool) frontAsks(r *http.Request) bool {
+	turn := relayTurnOf(r.Context())
+	return turn != nil && turn.front && (turn.reaches[p.Fingerprint] || turn.here && p.forFront() != nil)
+}
+
+// broughtByAFront is a turn whose front does the waiting and the going on.
+func broughtByAFront(r *http.Request) bool {
+	turn := relayTurnOf(r.Context())
+	return turn != nil && turn.front
+}
+
+// answersFronts serves a turn that a front brings. Where the handler marks a
+// failure as one to wait out (noteHoldable), the answer says so.
+func (s Server) answersFronts(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if carried := relay.CarriedFrom(r.Context()); carried != nil {
+			turn := &relayTurn{front: true, here: true, reaches: map[string]bool{}, left: carried.Left}
+			for _, pin := range carried.Reaches {
+				turn.reaches[pin] = true
+			}
+			r = r.WithContext(context.WithValue(r.Context(), relayTurnKey{}, turn))
+		}
+		if !broughtByAFront(r) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		attempt := &holdAttempt{mayRun: &mayRunPeers{}}
+		next.ServeHTTP(&againWriter{ResponseWriter: w, attempt: attempt}, r.WithContext(context.WithValue(r.Context(), holdAttemptKey{}, attempt)))
+	})
+}
+
+// againWriter puts relay.AgainHeader on the answer that the attempt marked.
+type againWriter struct {
+	http.ResponseWriter
+	attempt *holdAttempt
+}
+
+func (w *againWriter) WriteHeader(status int) {
+	if mark, ok := w.attempt.holdable(status); ok {
+		w.Header().Set(relay.AgainHeader, mark.reason)
+	}
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *againWriter) Flush() { _ = w.FlushError() }
+
+func (w *againWriter) FlushError() error { return http.NewResponseController(w.ResponseWriter).Flush() }
+
+func (w *againWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	return http.NewResponseController(w.ResponseWriter).Hijack()
+}
+
+func (w *againWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+// leaveFor drops what this daemon knows of where a chat lives, once its front
+// says that the chat has left there or cannot get there.
+func (s Server) leaveFor(r *http.Request, agent, sessionID string) (left bool) {
+	if turn := relayTurnOf(r.Context()); turn == nil || !turn.left {
+		return false
+	}
+	s.clearHoldElsewhere(session.ScopedSessionKey(agent, sessionID), nil)
+	return true
+}
+
+// carrySocket carries an open WebSocket between a client and a box, turn by
+// turn, so that a worker that leaves ends it between two of them.
+func (s Server) carrySocket(w http.ResponseWriter, r *http.Request, box string, peer *websocket.Conn, answer *http.Response, used func()) {
+	client, err := (&websocket.Upgrader{}).Upgrade(w, r, cloneWebSocketResponseHeaders(answer.Header))
+	if err != nil {
+		return // Upgrade has answered
+	}
+	defer client.Close()
+	defer used()
+	client.SetReadLimit(maxWebSocketMessageBytes)
+	peer.SetReadLimit(maxWebSocketMessageBytes)
+	agent, sessionID := session.ExtractAgentType(r), session.ExtractID(r, s.MaxBodyBytes)
+	var last time.Time
+	s.relayPeerSocket(r, client, peer, agent, sessionID, false, func(int, []byte, []byte) error {
+		// Both directions come through here, and an extra note costs nothing.
+		if now := time.Now(); now.Sub(last) > remotePoolWebSocketTouchInterval {
+			last = now
+			used()
+		}
+		return nil
+	})
+}

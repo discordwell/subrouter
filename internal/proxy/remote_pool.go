@@ -251,6 +251,7 @@ type RemotePool struct {
 	// noHandoverUntil is when a peer whose build answered that it hands no
 	// session over is asked again (PATCHES §153), in Unix nanoseconds.
 	noHandoverUntil atomic.Int64
+	front           frontBox
 	// refusal is what the peer says of this machine's token.
 	refusal relay.Refusal
 }
@@ -2324,6 +2325,9 @@ func (s Server) forwardToPeer(pool *RemotePool, r *http.Request, agentType, sess
 	if handing {
 		progressOf(r.Context()).at(phasePeer, target)
 		resp, err = s.placeOnPeer(pool, outReq, clientPath, session.ExtractModel(r, s.MaxBodyBytes))
+		if handedOver(resp) && (claimed != 0 || mode == remotePoolHoldNone) {
+			resp.Header.Set(relay.ReasonHeader, relay.ReasonPlaced)
+		}
 	}
 	if !checkFailed && resp == nil && err == nil {
 		handing = false
@@ -2964,6 +2968,13 @@ func (s Server) serveWebSocketToPeer(w http.ResponseWriter, r *http.Request, poo
 			"transport", "websocket", "target_account", target, "served_account", peerAccount)
 	}
 
+	s.relayPeerSocket(r, clientConn, peerConn, agentType, sessionID, mode != remotePoolHoldReadOnly, observe)
+	return out
+}
+
+// relayPeerSocket carries the messages of a socket between a client and the peer
+// that serves it, until one of them closes it or this worker retires.
+func (s Server) relayPeerSocket(r *http.Request, clientConn, peerConn *websocket.Conn, agentType, sessionID string, notesAnswers bool, observe func(int, []byte, []byte) error) {
 	// A dumb relay on purpose. copyWebSocketMessages is the POLICY layer --
 	// exhaustion marking, model rerouting, lease reporting -- and all of that
 	// belongs to whoever owns the credential. That is the peer, which runs its
@@ -2982,7 +2993,7 @@ func (s Server) serveWebSocketToPeer(w http.ResponseWriter, r *http.Request, poo
 	relay := func(direction string, src, dst *websocket.Conn) {
 		endFinishedTurn := func() {}
 		completed := false
-		notesAnswers := direction == "upstream_to_client" && mode != remotePoolHoldReadOnly
+		notesAnswers := notesAnswers && direction == "upstream_to_client"
 		observeTurn := func(messageType int, body, head []byte) error {
 			if direction == "upstream_to_client" {
 				turns.noteUpstream()
@@ -3036,7 +3047,6 @@ func (s Server) serveWebSocketToPeer(w http.ResponseWriter, r *http.Request, poo
 		_ = clientConn.Close()
 	}()
 	wg.Wait()
-	return out
 }
 
 // handSocketOver answers a relay's upgrade with the 421 that sends it to pool,
@@ -3052,7 +3062,11 @@ func (s Server) handSocketOver(w http.ResponseWriter, r *http.Request, pool *Rem
 	} else {
 		pool.delegations.release(key, claimed)
 	}
-	writeGoTo(w, pool.Fingerprint)
+	if claimed != 0 {
+		writeGoTo(w, pool.Fingerprint, relay.ReasonPlaced)
+		return out
+	}
+	writeGoTo(w, pool.Fingerprint, livesOnAnotherBox)
 	return out
 }
 
