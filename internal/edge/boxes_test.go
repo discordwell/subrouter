@@ -348,6 +348,25 @@ var boxes = []Scenario{
 			}
 		}
 	}},
+	{"nobody-may-look-at-the-limits-for-an-hour", virtual, func(s *Stage) {
+		// Every answer says in its headers how much is used, so nobody has to look.
+		mac, box := s.macAndBox([]*Account{{Name: "m1", Week: 100, WeekRolls: hours(90)}}, []*Account{liked("b1"), disliked("b2")})
+		c := mac.chat("s1", opus)
+		c.turn()
+		for _, name := range []string{"m1", "b1", "b2"} {
+			s.set(name, func(a *Account) { a.NoUsage = true })
+		}
+		s.say("Anthropic refuses every look at the limits. A chat works on, and every ten minutes a new one begins")
+		for i := range 6 {
+			for range 5 {
+				time.Sleep(2 * time.Minute)
+				c.turn()
+			}
+			mac.chat(fmt.Sprintf("n%d", i), opus).turn()
+		}
+		s.say("the laptop: %s", mac.states())
+		s.say("the box: %s", box.states())
+	}},
 	{"an-answer-breaks-on-its-way-from-a-box", virtual, func(s *Stage) {
 		mac, _ := s.macAndBox([]*Account{disliked("m1")}, []*Account{liked("b1")})
 		c := mac.chat("s1", opus)

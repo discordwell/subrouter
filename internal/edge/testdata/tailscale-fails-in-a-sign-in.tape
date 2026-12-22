@@ -52,4 +52,4 @@ Tailscale answers with an error, and the box has a public door: true
 6: claude addr a1. The box goes by the new login, the laptop by no
 7: claude addr a1. The box goes by the new login, the laptop by no
 8: claude addr a1. The box goes by the new login, the laptop by no
-read usage: a1 laptops
+read usage: a1 a1, its older login laptops
