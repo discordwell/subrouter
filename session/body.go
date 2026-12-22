@@ -96,6 +96,9 @@ func (b *Body) inspect(contentEncoding string, want bodyField) bodyInspection {
 // BodyFrom returns the Body that rc reads, or nil when rc is not a reader of
 // one or has been read from.
 func BodyFrom(rc io.Reader) *Body {
+	if late, ok := rc.(interface{ Kept() *Body }); ok {
+		return late.Kept() // read whole by being asked
+	}
 	reader, ok := rc.(*bodyReader)
 	if !ok {
 		return nil

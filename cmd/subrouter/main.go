@@ -78,7 +78,7 @@ func shouldKeepProcessLogger(_ string, args []string) bool {
 	return isCodexIsolationCheckCommand(args) ||
 		// A completion writes no file (sr_completion.go).
 		(len(args) > 0 && args[0] == completeCommand) ||
-		(len(args) > 0 && (args[0] == "serve" || args[0] == "supervise" || args[0] == "standby" || args[0] == "front" || args[0] == "listener-transfer")) ||
+		(len(args) > 0 && (args[0] == "serve" || args[0] == "supervise" || args[0] == "standby" || args[0] == "relay" || args[0] == "front" || args[0] == "listener-transfer")) ||
 		// The drain verbs run as root on the box (`sudo subrouter drain`), where
 		// the CLI log would create /root/.subrouter for one HTTP request.
 		(len(args) > 0 && (args[0] == "drain" || args[0] == "resume" || args[0] == "drain-status"))
@@ -726,6 +726,8 @@ func runForProgram(program string, args []string) error {
 		return supervise(args[1:])
 	case "standby":
 		return standbyCommand(args[1:])
+	case "relay":
+		return relayCommand(args[1:])
 	case "front":
 		return runFront(args[1:])
 	case "listener-transfer":
@@ -1982,7 +1984,8 @@ func serve(args []string) error {
 		Transcripts:                   transcriptRecorder,
 		// Named access tokens (PATCHES §43), from the same state dir as the
 		// session store and the box identity. No file means none.
-		AccessTokens: serveAccessTokens(filepath.Dir(*sessionPath), slog.Default()),
+		AccessTokens:  serveAccessTokens(filepath.Dir(*sessionPath), slog.Default()),
+		SharedClients: serveSharedClients(filepath.Dir(*sessionPath), os.Getenv(sharedClientsEnv)),
 		// Each account's last automatic claim (PATCHES §93.2), kept for the
 		// next worker generation.
 		AutoResetStateDir: filepath.Dir(*sessionPath),
@@ -2126,6 +2129,7 @@ func serve(args []string) error {
 	// PATCHES §93.1: the reading moment. Each pass reads the rows the usage
 	// reads already published; SUBROUTER_AUTO_RESET=0 keeps every pass empty.
 	go server.RunAutoReset(activeGenerationCtx, autoResetScanInterval)
+	go server.RunSharedClients(activeGenerationCtx)
 	// PATCHES §102.2: after a landed claim whose own read did not read the
 	// account's saved resets, each pass reads it again once the provider's
 	// hold-off ends. Off with --fetch-usage=false, since it reads usage.
@@ -3277,6 +3281,8 @@ Usage:
   %[1]s standby [--state-dir ~/.subrouter] [--socket PATH] [--control-socket PATH] [--daemon-addr 127.0.0.1:31415] [--worker-config PATH] [--peers-file PATH] [--tailnet name=IP,...] [--hold 30s] [--policy-every 30m] [--check]
                            stand in on the daemon's Claude socket while the supervisor does not hold it, and send turns to a box;
                            --check prints whether it would arm now, and changes nothing
+  %[1]s relay --box https://HOST:PORT#FINGERPRINT [--box ...] --token-file FILE [--listen 127.0.0.1:31415]
+                           all that a machine with no accounts needs: send each session to the box that holds its account
   %[1]s front --backend-id ID --backend-address ADDRESS [--backend-network tcp|unix] [--addr 127.0.0.1:31415] [--control-socket /var/run/subrouter-front.sock] [--listener-transfer-socket /var/run/subrouter-front-listener.sock]
   %[1]s probe [--url http://127.0.0.1:31415]
   %[1]s accounts

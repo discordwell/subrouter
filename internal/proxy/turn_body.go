@@ -240,14 +240,26 @@ func (s Server) keepTurnBody(next http.Handler) http.Handler {
 		// A caller the proxy will refuse gets its 401 with its body unread:
 		// reading first would let anyone who can reach the listener make it
 		// keep 128 MiB per request.
-		if _, authorized := s.proxyCaller(r); !authorized || websocket.IsWebSocketUpgrade(r) {
+		if _, authorized := s.proxyCaller(r); !authorized {
 			next.ServeHTTP(w, r)
+			return
+		}
+		if websocket.IsWebSocketUpgrade(r) {
+			next.ServeHTTP(w, withRelayTurn(r))
 			return
 		}
 		turn := &turnBodies{budget: s.bodyBudget()}
 		defer turn.release()
 		r = r.WithContext(context.WithValue(r.Context(), turnBodiesKey{}, turn))
-		if s.keepsWholeBody(r) {
+		r = withRelayTurn(r)
+		if relayTurnOf(r.Context()) != nil {
+			// Read when the turn is served here, and not at all when its
+			// session goes to another box (PATCHES §153).
+			if r.ContentLength > 0 && !turn.reserve(r.ContentLength) {
+				s.refuseForBodyMemory(w, r)
+				return
+			}
+		} else if s.keepsWholeBody(r) {
 			if !turn.reserve(r.ContentLength) {
 				s.refuseForBodyMemory(w, r)
 				return
@@ -273,7 +285,11 @@ func (s Server) refuseForBodyMemory(w http.ResponseWriter, r *http.Request) {
 			"path", r.URL.Path, "content_length", r.ContentLength,
 			"turns", status["turns"], "kept_bytes", status["kept_bytes"], "limit_bytes", status["limit_bytes"])
 	}
-	_, _ = io.Copy(io.Discard, r.Body)
+	if relayed := relayTurnOf(r.Context()); relayed == nil {
+		_, _ = io.Copy(io.Discard, r.Body)
+	} else if !relayed.keptBack {
+		_, _ = io.Copy(io.Discard, relayed.body.from)
+	}
 	status := http.StatusServiceUnavailable
 	if remotePoolInboundHop(r) > 0 {
 		status = http.StatusTooManyRequests

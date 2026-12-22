@@ -563,3 +563,13 @@ An automatic claim needed under 1% left on the meter, so a reset on an account t
 - **A Codex credit has not been seen redeemed below the weekly limit** (§46.8), and that it restarts the seven days is assumed. If the consume is refused, nothing is lost that the expiry would not have taken.
 - **A Codex expiry comes from the credit list, read at most once an hour.** With `SUBROUTER_READ_CODEX_RESET_EXPIRY=0`, or while no read has succeeded, the daemon knows no date and claims nothing for it.
 - **What the account spends in the last hour is not given back.** That is 0.6% of a week for an account on pace.
+
+## A client machine's relay (§153)
+
+- **A withdrawn token is good at the other box for up to 15 seconds,** and for as long as the two boxes cannot reach each other. Revoke it at both when that matters.
+- **Two different tokens with one name.** When each box has minted its own token under the same name, neither takes the other's, and the log says `a client token of another box has the name of a different one here`. Give one of them another name.
+- **A turn is still passed on** when the relay does not reach the account's box, for a client with no relay, and on the private listener for as long as the hold (§58) reads each body first: there a session is handed over all the same, but its first turn is uploaded twice.
+- **A relay's own restart refuses new turns until its running ones end,** for up to 5 minutes, since it closes its port first. To change its binary, stop it at a quiet moment.
+- **After a reload the next worker counts no session that still runs on the old one** (§151.3), so for the length of those turns an account can be given more than its number, by either box.
+- **A Codex socket whose account runs out shows the client that error once** when its box has no other Codex account, as before. The client's next turn is served by the other box's.
+- **An account can go one session over its allowance when the whole pool is full.** After two refusals a turn is served on the box's own first choice (§31).

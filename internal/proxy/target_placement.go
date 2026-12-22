@@ -330,6 +330,32 @@ func (s Server) selectTargetedAccount(provider accounts.Provider, agentType, ses
 // forced refusal whatever its reason, so an older decider needs no new word.
 const targetRefusedModelUnsupported = "model_unsupported"
 
+// refuseTarget answers a targeted turn whose selection or refresh refused the
+// target, and reports whether err is such a refusal.
+func (s Server) refuseTarget(w http.ResponseWriter, r *http.Request, agent, sessionID string, err error) bool {
+	var refusal *targetRefusedError
+	if !errors.As(err, &refusal) {
+		return false
+	}
+	if s.Logger != nil {
+		fields := []any{
+			"agent", agent,
+			"session", sessionID,
+			"target_account", refusal.Account,
+			"reason", refusal.Reason,
+			"continuing", refusal.Continuing,
+		}
+		if refusal.Verdict != nil {
+			fields = append(fields,
+				"live_sessions", refusal.Verdict.LiveSessions,
+				"allowed_sessions", refusal.Verdict.AllowedSessions)
+		}
+		s.Logger.Info("targeted placement refused", append(fields, "remote_addr", clientRemoteIP(r))...)
+	}
+	writeTargetRefusal(w, refusal.Account, refusal.Reason, refusal.Continuing, refusal.Verdict)
+	return true
+}
+
 // stampTargetedResponse marks a targeted turn's non-2xx (or Claude-rejected)
 // upstream answer so the decider can tell "this account can no longer serve
 // the session" from "this turn was limited". Every failover stage is disarmed

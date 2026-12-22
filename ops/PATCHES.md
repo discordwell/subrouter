@@ -7034,6 +7034,55 @@ Five tests in `cmd/subrouter` are red under `sr-local-ci` on the Mac at every co
 - Code: `session/body_inspect.go`, `session/body.go`
 - Tests: `TestWalkJSONFieldsMatchesTreeSearch`, `TestTheModelIsFoundWithoutReadingTheConversation`, `TestABodyOfNothingButBracketsDoesNotEndTheProcess`
 
+## 153. A session goes from the client's machine straight to the box that holds its account
+
+- What: `subrouter relay` runs on a machine with no accounts of its own. Claude Code and Codex are pointed at it, and it sends each session to the box that holds its account. The boxes decide which, by the ranking they use for every turn, and at the same moments: a new session, a cold one, a new main model, an account that is out.
+- Why: a turn placed on a peer's account was passed on with the whole conversation. On 2026-12-22 one box passed 1,214 of 2,031 turns in five minutes to the other, 61% of the bytes it sent, and both held every one of them. The owner: "All right here you go. It looks like they are the best option so instead of serving to me, you're going to serve to them", and "instead of having a main box and a secondary box, I consider them equal citizens".
+- How: the relay lists the boxes it reaches (`X-Subrouter-Relay`). Where a box would pass the turn on, it has the peer place the session, which counts it as live at once or refuses it, and answers 421 with the peer's certificate pin. The relay goes there, now and on every later turn. It keeps the body back (`Expect: 100-continue`) only while a session's place is not known, so the first box never has it.
+- No warm session moves: a box that is sent a session it does not know asks its peers whose it is. So a relay needs no memory of its own, and one that restarts finds each session where it was.
+- When a box is gone, a warm session's turn waits 30 seconds for it, as for a restart, and then goes on with the other. A new session goes to the other at once.
+- What stays: no account's token leaves its box. The provider is sent the same request from the same box. A client with no relay is served as before, and so are a pinned turn and a peer of an older build: the turn is passed on.
+- Equal boxes: a box ranked its own accounts at twice the pace of a peer's, and first in a tie, also with `SUBROUTER_BUDGET_ROUTING=1`. That now holds only for an agent on the same machine (`callerIsHere`). The owner: "The 2x priority is only for local system accounts ... all box accounts are considered the same."
+- One token for a client machine: a `membership` token minted or revoked at either box counts at both, within 15 seconds, and a new one at once. The boxes copy its name, expiry and hash. It opens turns and nothing else.
+- Measured with four turns of 2.1 MB at once, each box a process of its own, per turn, while it waits for its answer (§152 lets the body go after that):
+
+  | | between the boxes | held on the box asked | held on the account's box |
+  |---|---|---|---|
+  | passed on | 2,104 kB | 2,206 kB | 2,195 kB |
+  | through a relay | 0.7 kB | 9 kB | 2,144 kB |
+
+- The client's link, measured with a 3.9 MB turn at 90 ms round trip, in a container on a quiet CI machine (the middle of 9 turns, each about 10 seconds after the last). Upload is until the box has the whole body. The first byte leaves out the box's work and the provider's:
+
+  | upload / first byte, ms | fast link | 40 Mbit/s |
+  |---|---|---|
+  | before, a new connection | 1,081 / 1,354 | 1,180 / 1,454 |
+  | before, a connection kept open | 631 / 811 | 1,089 / 1,272 |
+  | relay | 452 / 668 | 502 / 720 |
+  | relay, a session's first turn | 632 / 758 | 684 / 810 |
+  | relay, with the sysctl below | 7 / 133 | 231 / 360 |
+
+- What the relay does about it: it keeps four connections to each box open, and compresses each body (zstd, 3.9 MB to 1.1 MB in 18 ms). The box unpacks it before it reads anything.
+- What it cannot do without root: Linux shrinks a connection's send window while it is idle, so each turn climbs back up from ten packets. `net.ipv4.tcp_slow_start_after_idle=0` turns that off, and is most of the gain on a fast link. The relay logs the command when it is on.
+- Not done: at a full pool an account can still go one session over its allowance. A turn that two accounts have refused is served on the box's own first choice (§31), which may have filled meanwhile.
+- Knobs: `SUBROUTER_SHARED_CLIENTS` on each box, unset by default. The relay has flags only.
+- Code: `internal/relay`, `cmd/subrouter/relay.go`, `internal/proxy/handover.go`, `internal/proxy/shared_clients.go`, `internal/accesstoken/share.go`, `selectacct/scheduler.go` (`WithEqualPools`)
+- Tests: `internal/proxy/handover_test.go` runs two boxes, a relay and a fake provider; `internal/relay/link-cost.sh` measures the link in a container
+- Amends: §31 (P2's 2x is for this machine's own agents), §43 (a membership token can be good at more than one box)
+
+### 153.1. A box that reloads keeps the sessions it was handed, and their relays
+
+- What: a relay stays with its box through a reload (§151.3), and no turn fails or waits for it. The box is never taken for one that is gone, since its listeners stay open and only a connection that cannot be made counts as that.
+- What: the next worker takes in the holds that the one before it saved last. It read `peer-holds.json` when it started, and the old worker saves it again when it retires, so a session handed over in between was unknown to it. It served that session itself, on a cold cache, and later wrote its older list over the file. A hold that a worker has changed itself stays as it has it.
+- What: a relay sends a turn again, once and on a new connection, when an idle connection closes under it with nothing of an answer. A worker that retires closes all of its idle ones. The client would send the turn again too, on the 502 it got before.
+- What: a box that has just started knows its sessions only by their records. Asked for one by a relay, it now asks the other box too, and the one that used the session last has it.
+- What: the box that decides goes on counting a session it handed over, until the other's next usage body does. The box that holds the account counts it from the moment it is placed, before its first turn, against the number of §156 and the found cap.
+- Measured in a test with two boxes, 8 sessions that never pause, and 320 reloads: 311,680 turns and none failed. Before, about 1 in 3,000 did. 76 reached the provider twice: net/http can close a connection just as it has read a turn from it.
+- Rehearsed with a real stunnel, two supervised boxes and the relay under systemd in a container, in both directions: during four reloads, and on the way back to stunnel, no agent had to send a turn again.
+- Knobs: none.
+- Code: `internal/proxy/remote_pool.go` (`readFileLocked`), `internal/relay/relay.go` (`errClosedMeanwhile`), `internal/proxy/handover.go` (`warmHere`), `internal/proxy/live_placement.go` (`endTurn`)
+- Tests: `TestAPinnedSessionAndItsRelayStayThroughAReload`, `TestTheNextWorkerKnowsWhatWasHandedOverMeanwhile`, `TestNoTurnFailsWhileABoxReloads`, `TestAStartedBoxClaimsNoSessionThatWentOnElsewhere`, `TestASessionPlacedByTheOtherBoxCountsAtOnce`. All but the first failed without the change.
+- Amends: §125 (a peer whose entry changed also takes in what its old pool saved last)
+
 ## 154. What a turn costs does not depend on how many sessions are stored
 
 - Why: on 2026-12-22 a box with 2,200 stored sessions spent 103 ms of processor time on each request, at 10 requests a second: a whole core. Half of that went into its session list (two 20-second `perf` profiles).
