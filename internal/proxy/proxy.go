@@ -660,10 +660,11 @@ type Lifecycle struct {
 	background     int
 	backgroundIdle chan struct{}
 	retired        chan struct{}
+	requests       requestTable
 }
 
 func NewLifecycle() *Lifecycle {
-	return &Lifecycle{startedAt: time.Now().UTC(), retired: make(chan struct{})}
+	return &Lifecycle{startedAt: time.Now().UTC(), retired: make(chan struct{}), requests: newRequestTable()}
 }
 
 func (l *Lifecycle) BeginProxyRequest() func() {
@@ -852,6 +853,7 @@ func (l *Lifecycle) BeginShutdown() {
 	l.draining.Store(true)
 	l.shuttingDown.Store(true)
 	l.gateMu.Unlock()
+	l.requests.leave()
 }
 
 func (l *Lifecycle) ShuttingDown() bool {
@@ -871,6 +873,7 @@ func (l *Lifecycle) Retire() {
 	default:
 		close(l.retired)
 	}
+	l.requests.leave()
 }
 
 func (l *Lifecycle) Retired() <-chan struct{} {
@@ -8368,6 +8371,9 @@ func (s Server) proxyHandler() http.Handler {
 			}
 			defer endProxyRequest()
 		}
+		progress := progressOf(r.Context())
+		progress.identify(agentType, sessionID)
+		progress.at(phaseRouting, "")
 		// Claude Fable routing order: subscription pool (Max accounts) first, then
 		// AWS Bedrock, then the dedicated Anthropic API key. The fallback stages
 		// run when the pool gives up (usageLimitRetryTransport exhausts failover)

@@ -2255,7 +2255,11 @@ func (s Server) forwardToPeer(pool *RemotePool, r *http.Request, agentType, sess
 	checkFailed := err != nil
 	var resp *http.Response
 	if !checkFailed {
+		progressOf(r.Context()).at(phasePeer, target)
 		resp, err = pool.client.Do(noteNewConnections(outReq, s.peers()))
+		if err == nil {
+			progressOf(r.Context()).at(phaseAnswering, "")
+		}
 	}
 	if err != nil {
 		// A cancelled client request is not the peer's fault: it must not count

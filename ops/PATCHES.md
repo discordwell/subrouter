@@ -6942,12 +6942,26 @@ Five tests in `cmd/subrouter` are red under `sr-local-ci` on the Mac at every co
 
 - What: a request body of 8 MiB or more takes one of 4 upload slots only while the provider's connection reads it, and waits for one at most 30 seconds. After that it is sent without one.
 - Why: the slot was taken around all the retry layers, and given back when the body was read or closed. A turn that moved to another account before anything was sent went on with a new copy of its body, and nobody read or closed the first, so its slot was lost until the next restart. An admission spill does that, and so do a paused account and an account another turn has just marked. After four, every large turn waited until its client gave up at about 300 seconds, then came back and waited again.
-- Seen on 2026-12-22 on a box: 73 such waits from 02:30Z on, again from the fourth minute after a restart, and small turns served beside them throughout.
+- Seen on 2026-12-22 on a box: 51 such waits logged between 02:30Z and 03:20Z, and again within 5 minutes of a restart, with small turns served beside them throughout.
 - The other ways out were checked and give the slot back: a client that leaves while its turn waits or uploads, a 429 before the body is read, a failed dial, a turn a peer refuses.
 - Changed besides: a large turn takes its place in the account's admission queue first and the slot second. Before, four large turns queued for one busy account held up those of every other.
 - Knobs: none. The numbers are `maxLargeUploads`, `largeUploadMinBytes` and `largeUploadMaxWait`.
 - Code: `internal/proxy/upload_slots.go`, `internal/proxy/upstream_attempt.go` (`inflightAttemptTransport`)
 - Tests: `TestLargeTurnsKeepBeingServedHoweverTheyMove`, `TestAnUploadSlotComesBackHoweverTheAttemptEnds`, `TestALargePostIsSentWithoutASlotWhenNoneComesFree`
+
+### 151.2. A process that is leaving cuts a request that has stopped moving, and logs it once
+
+- What: once a daemon is told to stop, or a supervisor has replaced its worker, a request that has moved no byte in either direction for 5 minutes is cut. One that moves is never cut, however long it takes. A daemon that is staying cuts nothing.
+- Which bytes count: the client's request and answer, and the upload to the provider and its answer. A silent websocket is closed by the same rule.
+- What the client sees: a 502 with `X-Subrouter-Reason: stuck_in_drain` when nothing had been sent, and a broken stream otherwise. Claude Code 2.1.354 and Codex 0.177.4 were run against both: each sent the turn again within a second and finished it.
+- The record: one warning, `stuck request cut`, with `agent`, `session`, `account`, `phase`, `age`, `silent`, `bytes_in`, `bytes_out`, `method`, `path` and `remote_addr`. `phase` says what the request waited for, such as `waiting for the provider's answer`, `waiting for an upload slot` or `held for a retry`. Find them with `journalctl -u subrouter | grep 'stuck request cut'`.
+- Why: on 2026-12-22 a box waited 6 minutes and 36 seconds for its last requests before it was killed by hand, and served nobody meanwhile. One was a large turn waiting for an upload slot (§151.1). The last two cannot be named, because the daemon logged only that requests began.
+- Why 5 minutes: Claude Code gave up its silent turns after 264 to 304 seconds in that box's log, and Codex gives up a silent stream after 300 by default. So nobody still waits for what is cut. A request that asks for one unstreamed answer and waits longer than that for it is cut too, and pays for it twice.
+- A handler that does not even notice the cut: its connection is closed under it 5 seconds later, and the exit no longer waits for it.
+- Knob: `SUBROUTER_STUCK_AFTER`, a duration, 5m by default. `0` cuts nothing.
+- Code: `internal/proxy/request_progress.go` (`Lifecycle.TrackRequests`), `cmd/subrouter/main.go` (`shutdownOnSignal`)
+- Tests: `internal/proxy/request_progress_test.go`
+- Amends: §38 (a shutdown waited for every open request to its deadline)
 
 ## 152. A turn's request is in memory once, and not at all once its answer starts
 

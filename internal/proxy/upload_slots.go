@@ -48,6 +48,7 @@ func (t uploadSlotTransport) RoundTrip(req *http.Request) (*http.Response, error
 	if req.Body == nil || req.Body == http.NoBody || (req.ContentLength > 0 && req.ContentLength < largeUploadMinBytes) {
 		return t.base.RoundTrip(req)
 	}
+	progressOf(req.Context()).at(phaseUploadSlot, "")
 	timer := time.NewTimer(t.slots.maxWait)
 	defer timer.Stop()
 	select {
