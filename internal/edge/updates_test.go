@@ -262,6 +262,36 @@ var updating = []Scenario{
 			}
 		}
 	}},
+	{"an-update-in-the-middle-of-an-outage", updates, func(s *Stage) {
+		for _, way := range [][2]int{{1, 0}, {0, 1}} {
+			mac := s.lab.machine(fmt.Sprintf("mac%d", way[0])).goes(way[0])
+			mac.up()
+			names := []string{fmt.Sprintf("a%d", way[0]+1), fmt.Sprintf("x%d", way[0]+1)}
+			mac.hold(liked(names[0]), disliked(names[0]+"-other"), &Account{Name: names[1], Codex: true, Week: 40})
+			c, x, gone := mac.chat("s1", opus), mac.chat("x1", gpt), mac.chat("s2", opus)
+			c.turn()
+			x.turn()
+			gone.turn()
+			s.lab.lose(mac, "", false)
+			s.lab.closed(Trouble{From: mac.id, To: "provider", Err: noName}, 6*time.Minute)
+			s.say("the provider cannot be reached for six minutes. Two turns wait, a third one's agent leaves. After two minutes the laptop goes from %s to %s", versionNames[way[0]], versionNames[way[1]])
+			var all sync.WaitGroup
+			all.Go(func() { c.until(5*time.Second, 20) })
+			all.Go(func() { x.until(5*time.Second, 20) })
+			ctx, leaves := context.WithTimeout(context.Background(), time.Minute)
+			s.quietly(func() {
+				gone.Turn(ctx)
+				leaves()
+				time.Sleep(time.Minute)
+				mac.goes(way[1]).deploy()
+				all.Wait()
+			})
+			time.Sleep(time.Minute)
+			gone.turn()
+			c.turn()
+			x.turn()
+		}
+	}},
 	{"what-the-older-version-does-in-between", updates, func(s *Stage) {
 		// The newer version keeps files that the older one does not know. It goes back for a while, and changes what they say.
 		mac := s.lab.machine("mac")
