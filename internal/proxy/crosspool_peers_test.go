@@ -101,7 +101,7 @@ func TestPeerForwardOutcomesAreClassifiedByTheOneTable(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			_, server := newTestRemotePool(t, func(w http.ResponseWriter, r *http.Request) { tc.answer(w) })
 			req := forwardRequest(t, http.MethodPost, "/v1/messages", []byte(`{}`))
-			out := server.forwardToPeer(server.RemotePool, req, "claude", "s1", "/v1/messages", "", []byte(`{}`), remotePoolHoldSet, "acct-a")
+			out := server.forwardToPeer(server.RemotePool, req, "claude", "s1", "/v1/messages", "", session.NewBody([]byte(`{}`)), remotePoolHoldSet, "acct-a")
 			if out.Served || out.Switch.Kind != tc.kind || out.Switch.Reason != tc.reason {
 				t.Fatalf("outcome served=%v %s/%q, want %s/%q", out.Served, out.Switch.Kind, out.Switch.Reason, tc.kind, tc.reason)
 			}
@@ -112,7 +112,7 @@ func TestPeerForwardOutcomesAreClassifiedByTheOneTable(t *testing.T) {
 	dead.Close()
 	server := Server{RemotePool: NewRemotePool(deadURL, "", "")}
 	req := forwardRequest(t, http.MethodPost, "/v1/messages", []byte(`{}`))
-	out := server.forwardToPeer(server.RemotePool, req, "claude", "s1", "/v1/messages", "", []byte(`{}`), remotePoolHoldSet, "acct-a")
+	out := server.forwardToPeer(server.RemotePool, req, "claude", "s1", "/v1/messages", "", session.NewBody([]byte(`{}`)), remotePoolHoldSet, "acct-a")
 	if !out.Unreachable || out.Switch.Kind != switchTransient || out.Switch.Reason != "peer_unreachable" {
 		t.Fatalf("a refused connection = %+v, want a transient peer_unreachable", out.Switch)
 	}
@@ -249,7 +249,7 @@ func TestAPeerHoldHasOneOwner(t *testing.T) {
 	a.pool.delegations.set(key, time.Now(), warmSessionIdleTTL, "a1", "boxa")
 
 	req := forwardRequest(t, http.MethodPost, "/v1/messages", []byte(`{}`))
-	out := server.forwardToPeer(b.pool, req, "claude", "s1", "/v1/messages", "", []byte(`{}`), remotePoolHoldSet, "b1")
+	out := server.forwardToPeer(b.pool, req, "claude", "s1", "/v1/messages", "", session.NewBody([]byte(`{}`)), remotePoolHoldSet, "b1")
 	if !out.Served {
 		t.Fatalf("forward to B failed: %+v", out.Switch)
 	}

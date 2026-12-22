@@ -57,7 +57,7 @@ func TestBreakerOpeningWhileOfflineKeepsEveryHoldOnDisk(t *testing.T) {
 	var out peerForwardOutcome
 	for i := 0; i < remotePoolFailuresToOpen; i++ {
 		req := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(`{}`))
-		out = server.forwardToPeer(server.RemotePool, req, "claude", "s1", "/v1/messages", "", []byte(`{}`), remotePoolHoldSet, "peer-acct")
+		out = server.forwardToPeer(server.RemotePool, req, "claude", "s1", "/v1/messages", "", session.NewBody([]byte(`{}`)), remotePoolHoldSet, "peer-acct")
 	}
 	if server.RemotePool.breaker.allow(time.Now()) {
 		t.Fatal("calibration: the breaker did not open; an unreachable peer must still cost a bounded wait")

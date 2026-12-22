@@ -58,7 +58,6 @@ const (
 	movesPerTurn = 3
 
 	bodyMax         = 128 << 20 // what a box can send twice
-	bodyInspectMax  = 8 << 20
 	bodyCompressMin = 32 << 10
 )
 
@@ -178,7 +177,7 @@ func (r *Relay) ServeHTTP(w http.ResponseWriter, in *http.Request) {
 	}
 	t := &turn{body: body, packed: sync.OnceValue(func() []byte { return pack(in.Header, body) })}
 	id := session.ExtractRoutingID(in)
-	named, model := session.NamedInBody(in, body, bodyInspectMax)
+	named, model := session.NamedInBody(in.Header, body)
 	if in.Header.Get("X-Subrouter-Model") == "" {
 		t.model = model
 	}

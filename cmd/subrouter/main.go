@@ -1012,7 +1012,7 @@ func serve(args []string) error {
 	holdMaxRequests := flags.Int("hold-max-requests", proxy.DefaultHoldMaxRequests,
 		"most requests held at once; past it a failure is answered at once (env "+holdMaxRequestsEnv+"; the flag wins)")
 	holdMaxBytes := flags.String("hold-max-bytes", "512MiB",
-		"most request-body bytes held at once; supports KiB/MiB/GiB suffixes (env "+holdMaxBytesEnv+"; the flag wins)")
+		"most request-body bytes held at once, and never more than a sixth of GOMEMLIMIT when that is set; supports KiB/MiB/GiB suffixes (env "+holdMaxBytesEnv+"; the flag wins)")
 	adminToken := flags.String("admin-token", "", "admin token required for non-loopback _subrouter endpoints; defaults to SUBROUTER_ADMIN_TOKEN")
 	allowUnauthenticatedAdmin := flags.Bool("allow-unauthenticated-admin", false, "legacy opt-in for tokenless REMOTE admin, still accepted so existing unit files start. serve no longer refuses a tokenless non-loopback bind without it, and upstream's tokenless admin fallback (owner decision 8) does not depend on it: with no admin or account-import token, remote callers of the private listener are admin")
 	allowUnauthenticatedProxy := flags.Bool("allow-unauthenticated-proxy", false, "serve the PROXY to REMOTE callers without any proxy token; they spend the pool's subscription credentials with no credential of their own")

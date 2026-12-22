@@ -94,7 +94,7 @@ func TestForwardedTurnRestartsThePeerHoldWhenItsBodyCloses(t *testing.T) {
 
 	server := Server{RemotePool: NewRemotePool(peer.URL, "", "")}
 	req := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(`{}`))
-	resp, ok := server.remotePoolForward(req, "claude", "s1", "/v1/messages", "", []byte(`{}`), true)
+	resp, ok := server.remotePoolForward(req, "claude", "s1", "/v1/messages", "", session.NewBody([]byte(`{}`)), true)
 	if !ok {
 		t.Fatal("forward to a healthy peer declined")
 	}
@@ -148,7 +148,7 @@ func TestAClientCancelKeepsThePeerHold(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	req := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(`{}`)).WithContext(ctx)
 	time.AfterFunc(50*time.Millisecond, cancel)
-	if _, ok := server.remotePoolForward(req, "claude", "s1", "/v1/messages", "", []byte(`{}`), true); ok {
+	if _, ok := server.remotePoolForward(req, "claude", "s1", "/v1/messages", "", session.NewBody([]byte(`{}`)), true); ok {
 		t.Fatal("a cancelled forward reported success")
 	}
 	if !server.RemotePool.delegations.active(key, time.Now()) {
@@ -166,7 +166,7 @@ func TestOneFailedForwardKeepsTheHoldAndADownPeerIsFoundDown(t *testing.T) {
 	server, key := heldSessionServer(t, deadURL)
 	forward := func() bool {
 		req := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(`{}`))
-		_, ok := server.remotePoolForward(req, "claude", "s1", "/v1/messages", "", []byte(`{}`), true)
+		_, ok := server.remotePoolForward(req, "claude", "s1", "/v1/messages", "", session.NewBody([]byte(`{}`)), true)
 		return ok
 	}
 

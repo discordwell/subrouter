@@ -55,9 +55,6 @@ const (
 	// placedAwaits is how long a session placed here for a relay counts as
 	// live before its first turn has come.
 	placedAwaits = 30 * time.Second
-	// lateBodyExact is the longest body given its room at once, on the
-	// sender's word for its length.
-	lateBodyExact = 32 << 20
 	// noHandoverPause is how long a peer of an older build is not asked.
 	noHandoverPause = time.Minute
 )
@@ -67,6 +64,8 @@ const (
 type relayTurn struct {
 	reaches map[string]bool
 	body    *lateBody
+	// keptBack: the relay sends the body only once it is asked for.
+	keptBack bool
 }
 
 type relayTurnKey struct{}
@@ -81,9 +80,9 @@ func withRelayTurn(r *http.Request) *http.Request {
 	if !isRelay || remotePoolInboundHop(r) != 0 {
 		return r
 	}
-	// The relay's word to this daemon, which net/http has read.
-	r.Header.Del("Expect")
-	turn := &relayTurn{reaches: map[string]bool{}, body: &lateBody{from: r.Body, length: r.ContentLength}}
+	turn := &relayTurn{reaches: map[string]bool{}, keptBack: r.Header.Get("Expect") != "",
+		body: &lateBody{from: r.Body, length: r.ContentLength, turn: turnBodiesFrom(r.Context())}}
+	r.Header.Del("Expect") // the relay's word to net/http here, and no provider's
 	if how, length, ok := strings.Cut(packed, " "); ok && how == relay.PackedZstd {
 		turn.body.packed = true
 		turn.body.length, _ = strconv.ParseInt(length, 10, 64)
@@ -95,7 +94,6 @@ func withRelayTurn(r *http.Request) *http.Request {
 	r = r.WithContext(context.WithValue(r.Context(), relayTurnKey{}, turn))
 	if r.Body != nil && r.Body != http.NoBody {
 		r.Body, r.ContentLength = turn.body, turn.body.length
-		// The turn is held once: what replays it reads it where it is.
 		r.GetBody = turn.body.again
 	}
 	return r
@@ -113,95 +111,78 @@ func (p *RemotePool) handsTo(ctx context.Context) bool {
 		time.Now().UnixNano() >= p.noHandoverUntil.Load()
 }
 
-// lateBody is a request body read whole at its first read and kept, so that an
-// attempt can take it and leave it for the next.
+// lateBody is a relay's request body, read and unpacked the first time the turn
+// needs it, and kept from then on as any turn's is (PATCHES §152).
 type lateBody struct {
 	from   io.ReadCloser
 	packed bool
 	length int64 // the client's, -1 when unknown
+	turn   *turnBodies
 
-	once sync.Once
-	held []byte
-	err  error
-	rest io.Reader // what is over the replay limit
-	next io.Reader
+	once   sync.Once
+	kept   *session.Body
+	reader io.ReadCloser
+	err    error
 }
 
 func (b *lateBody) load() {
 	b.once.Do(func() {
-		if b.from == nil {
-			b.next = bytes.NewReader(nil)
-			return
-		}
+		from := io.Reader(b.from)
 		if b.packed {
 			unpack, err := zstd.NewReader(b.from, zstd.WithDecoderConcurrency(1), zstd.WithDecoderLowmem(true), zstd.WithDecoderMaxWindow(8<<20))
 			if err != nil {
-				b.err, b.next = err, bytes.NewReader(nil)
+				b.err = err
 				return
 			}
 			// Its window is as large as a small turn, and the turn runs on.
 			defer unpack.Close()
-			network := b.from
-			defer func() { b.from = network }()
-			b.from = io.NopCloser(unpack)
+			from = unpack
 		}
-		if b.length > 0 && b.length <= lateBodyExact {
-			b.held = make([]byte, b.length)
-			var n int
-			if n, b.err = io.ReadFull(b.from, b.held); b.err == nil && b.packed {
-				// A byte more is not the client's body.
-				if extra, _ := io.ReadFull(b.from, make([]byte, 1)); extra != 0 {
-					b.err = io.ErrUnexpectedEOF
-				}
-			}
-			b.held = b.held[:n]
-			b.next = bytes.NewReader(b.held)
-			return
+		data, err := readBody(from, b.length)
+		if err == nil && int64(len(data)) > replayablePostMaxBodyBytes {
+			err = errBodyTooLarge
 		}
-		b.held, b.err = io.ReadAll(io.LimitReader(b.from, replayablePostMaxBodyBytes+1))
-		b.next = bytes.NewReader(b.held)
-		if int64(len(b.held)) > replayablePostMaxBodyBytes {
-			if b.packed {
-				b.err = errors.New("the body is too large")
-				return
-			}
-			b.rest = b.from
-			b.next = io.MultiReader(b.next, b.from)
-		} else if b.packed && b.err == nil && int64(len(b.held)) != b.length {
-			b.err = io.ErrUnexpectedEOF
+		if b.err = err; err == nil {
+			b.kept = b.turn.keep(data)
+			b.reader, b.err = b.kept.Open()
 		}
 	})
 }
 
-func (b *lateBody) Read(p []byte) (int, error) {
-	b.load()
-	n, err := b.next.Read(p)
-	if err == io.EOF && b.err != nil {
-		err = b.err
-	}
-	return n, err
-}
-
-func (b *lateBody) Close() error {
-	if b.from == nil {
+// Kept is the whole body, or nil when it could not be read or was read from.
+// session.BodyFrom asks for it.
+func (b *lateBody) Kept() *session.Body {
+	if b.load(); b.err != nil {
 		return nil
 	}
-	return b.from.Close()
+	if b.kept.Size() == 0 {
+		return b.kept
+	}
+	return session.BodyFrom(b.reader)
+}
+
+func (b *lateBody) Read(p []byte) (int, error) {
+	if b.load(); b.err != nil {
+		return 0, b.err
+	}
+	return b.reader.Read(p)
+}
+
+// Close leaves the network's body to net/http: a later attempt may still ask
+// for it.
+func (b *lateBody) Close() error {
+	if b.reader != nil {
+		return b.reader.Close()
+	}
+	return nil
 }
 
 // again is http.Request.GetBody.
 func (b *lateBody) again() (io.ReadCloser, error) {
-	body, ok := b.whole()
-	if !ok {
-		return nil, errors.Join(errors.New("the body cannot be sent again"), b.err)
+	if b.load(); b.err != nil {
+		return nil, b.err
 	}
-	return io.NopCloser(bytes.NewReader(body)), nil
-}
-
-// whole is the body, and whether it can be sent more than once.
-func (b *lateBody) whole() ([]byte, bool) {
-	b.load()
-	return b.held, b.err == nil && b.rest == nil
+	return b.kept.Open()
 }
 
 // placement is a turn as one box describes it to another: without its body.

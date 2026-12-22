@@ -26,7 +26,7 @@ func TestTheTargetedBitFollowsWhatThePeerServed(t *testing.T) {
 	forward := func(sessionID, target string) {
 		t.Helper()
 		req := forwardRequest(t, http.MethodPost, "/v1/messages", []byte(`{}`))
-		out := server.forwardToPeer(pool, req, "claude", sessionID, "/v1/messages", "", []byte(`{}`), remotePoolHoldSet, target)
+		out := server.forwardToPeer(pool, req, "claude", sessionID, "/v1/messages", "", session.NewBody([]byte(`{}`)), remotePoolHoldSet, target)
 		if !out.Served {
 			t.Fatalf("calibration: the peer did not serve %s: %+v", sessionID, out.Switch)
 		}

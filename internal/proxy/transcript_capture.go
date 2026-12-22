@@ -249,7 +249,9 @@ func (s Server) serveRecorded(w http.ResponseWriter, r *http.Request, agentType,
 	}
 	var body []byte
 	var err error
-	if r.GetBody != nil {
+	if kept := session.BodyFrom(r.Body); kept != nil {
+		body, err = kept.Bytes()
+	} else if r.GetBody != nil {
 		var reader io.ReadCloser
 		if reader, err = r.GetBody(); err == nil {
 			body, err = io.ReadAll(io.LimitReader(reader, replayablePostMaxBodyBytes+1))

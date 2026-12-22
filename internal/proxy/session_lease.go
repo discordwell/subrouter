@@ -780,6 +780,13 @@ func requestJSONModels(r *http.Request, maxBytes int64) ([]string, error) {
 	if contentType := strings.ToLower(r.Header.Get("Content-Type")); !strings.Contains(contentType, "json") {
 		return nil, errors.New("JSON request body is required")
 	}
+	if kept := session.BodyFrom(r.Body); kept != nil && kept.Size() <= maxBytes {
+		wireBody, err := kept.Bytes()
+		if err != nil {
+			return nil, errors.New("read request body")
+		}
+		return jsonModels(wireBody, r.Header.Get("Content-Encoding"), maxBytes)
+	}
 	wireBody, err := io.ReadAll(io.LimitReader(r.Body, maxBytes+1))
 	if err != nil {
 		return nil, errors.New("read request body")
@@ -794,13 +801,12 @@ func requestJSONModels(r *http.Request, maxBytes int64) ([]string, error) {
 	if err := r.Body.Close(); err != nil {
 		return nil, errors.New("close request body")
 	}
-	r.Body = io.NopCloser(bytes.NewReader(wireBody))
-	r.GetBody = func() (io.ReadCloser, error) {
-		return io.NopCloser(bytes.NewReader(wireBody)), nil
-	}
-	r.ContentLength = int64(len(wireBody))
+	turnBodiesFrom(r.Context()).keep(wireBody).Attach(r)
+	return jsonModels(wireBody, r.Header.Get("Content-Encoding"), maxBytes)
+}
 
-	body, err := decodedJSONRequestBody(wireBody, r.Header.Get("Content-Encoding"), maxBytes)
+func jsonModels(wireBody []byte, contentEncoding string, maxBytes int64) ([]string, error) {
+	body, err := decodedJSONRequestBody(wireBody, contentEncoding, maxBytes)
 	if err != nil {
 		return nil, err
 	}

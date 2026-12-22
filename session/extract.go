@@ -204,28 +204,28 @@ func ExtractModel(r *http.Request, maxBodyBytes int64) string {
 	if value := NormalizeModel(r.URL.Query().Get("model")); value != "" {
 		return value
 	}
-	return inspectRequestBody(r, maxBodyBytes).model
+	return inspectRequestBody(r, maxBodyBytes, bodyModel).model
 }
 
-// NamedInBody is the session id and the model that body, r's body in memory,
-// names. It reads the body where it is and keeps no copy.
-func NamedInBody(r *http.Request, body []byte, maxBodyBytes int64) (id, model string) {
-	if len(body) == 0 || maxBodyBytes <= 0 || !strings.Contains(r.Header.Get("Content-Type"), "json") {
+// NamedInBody is the session id and the model that body, a request with this
+// header, names. It reads the body where it is and keeps no copy.
+func NamedInBody(header http.Header, body []byte) (id, model string) {
+	if len(body) == 0 || !strings.Contains(header.Get("Content-Type"), "json") {
 		return "", ""
 	}
-	named := inspectWire(body, false, max(maxBodyBytes, modelScanMaxBodyBytes), r.Header.Get("Content-Encoding"))
+	named := NewBody(body).inspect(strings.ToLower(strings.TrimSpace(header.Get("Content-Encoding"))), bodyID|bodyModel)
 	return named.id, named.model
 }
+
+var serviceTierPattern = regexp.MustCompile(`^[A-Za-z0-9_.-]{0,64}$`)
 
 var jsonServiceTierFieldPattern = regexp.MustCompile(`"service_tier"\s*:\s*"([A-Za-z0-9_.-]{0,64})"`)
 
 // ExtractServiceTier returns the request body's top-level service_tier
-// ("priority", "flex", ...) or "" when absent. It scans the decoded body
-// rather than parsing it: the field is a short bare token, and requests can
-// be megabytes of conversation. The tier names the Codex capacity pool a
+// ("priority", "flex", ...) or "" when absent. The tier names the Codex capacity pool a
 // "model at capacity" failure is marked in (selectacct/capacity.go; fork §27).
 func ExtractServiceTier(r *http.Request, maxBodyBytes int64) string {
-	return inspectRequestBody(r, maxBodyBytes).serviceTier
+	return inspectRequestBody(r, maxBodyBytes, bodyServiceTier).serviceTier
 }
 
 // ExtractBodySize returns the JSON request body's decoded length in bytes,
@@ -236,7 +236,7 @@ func ExtractServiceTier(r *http.Request, maxBodyBytes int64) string {
 // corrupt encoding), reports its wire length as a lower bound; zero means
 // unknown (not JSON, or unreadable).
 func ExtractBodySize(r *http.Request, maxBodyBytes int64) int64 {
-	return inspectRequestBody(r, maxBodyBytes).size
+	return inspectRequestBody(r, maxBodyBytes, bodySize).size
 }
 
 // scanJSONServiceTier finds a service_tier field in a decoded (or raw
@@ -247,6 +247,13 @@ func scanJSONServiceTier(body []byte) string {
 		return ""
 	}
 	return strings.ToLower(string(match[1]))
+}
+
+func normalizeServiceTier(value string) string {
+	if !serviceTierPattern.MatchString(value) {
+		return ""
+	}
+	return strings.ToLower(value)
 }
 
 func NormalizeModel(value string) string {
@@ -323,7 +330,7 @@ func ExtractID(r *http.Request, maxBodyBytes int64) string {
 		}
 	}
 
-	if id := inspectRequestBody(r, maxBodyBytes).id; id != "" {
+	if id := inspectRequestBody(r, maxBodyBytes, bodyID).id; id != "" {
 		return id
 	}
 

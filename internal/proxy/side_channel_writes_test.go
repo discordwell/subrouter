@@ -302,7 +302,7 @@ func TestRemotePoolSideDeclineLogsAtInfo(t *testing.T) {
 			server := Server{RemotePool: pool, Logger: slog.New(slog.NewTextHandler(logs, nil))}
 			body := []byte(`{"events":[]}`)
 			req := httptest.NewRequest(http.MethodPost, codexAnalyticsPath, strings.NewReader(string(body)))
-			if _, served := server.remotePoolForwardMode(req, "codex", sideThread, codexAnalyticsPath, "", body, tc.mode); served {
+			if _, served := server.remotePoolForwardMode(req, "codex", sideThread, codexAnalyticsPath, "", session.NewBody(body), tc.mode); served {
 				t.Fatal("a declined forward reported as served")
 			}
 			if peer.forwarded() != 1 {

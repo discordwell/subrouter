@@ -3,7 +3,6 @@ package proxy
 import (
 	"context"
 	"encoding/json"
-	"io"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -1001,7 +1000,7 @@ func (s Server) serveCrossPoolDecision(w http.ResponseWriter, r *http.Request, a
 		return false
 	}
 	placement := ranking.placement
-	var body []byte
+	var body *session.Body
 	bodyRead := false
 	for recompute := ranking.turn.failedBefore(); ; recompute = true {
 		if placement.Local || placement.Peer == nil {
@@ -1044,7 +1043,7 @@ func (s Server) serveCrossPoolDecision(w http.ResponseWriter, r *http.Request, a
 
 // attemptCandidate makes one attempt on a ranked peer candidate and books a
 // failure against the turn and, for a refusal, against the peer's view.
-func (s Server) attemptCandidate(w http.ResponseWriter, r *http.Request, agentType, sessionID string, body []byte, mode remotePoolHoldMode, candidate crossPoolCandidate, ranking *crossPoolRanking) peerForwardOutcome {
+func (s Server) attemptCandidate(w http.ResponseWriter, r *http.Request, agentType, sessionID string, body *session.Body, mode remotePoolHoldMode, candidate crossPoolCandidate, ranking *crossPoolRanking) peerForwardOutcome {
 	target := candidate.Account
 	out := s.serveOnePeerAttempt(w, withPeerStart(r, s, candidate, agentType, sessionID), candidate.Peer, agentType, sessionID, body, mode, target)
 	if out.Served || out.clientGone() {
@@ -1311,7 +1310,7 @@ func (s Server) servePeersAlone(w http.ResponseWriter, r *http.Request, ranking 
 // the turn by its own (pre-§31) rules. A peer whose dial fails sent nothing,
 // so the next usable peer is asked; one that answered, or may be running the
 // turn, ends it.
-func (s Server) serveLastResort(w http.ResponseWriter, r *http.Request, agentType, sessionID string, body []byte, mode remotePoolHoldMode, turn *remotePoolTurn, ranking *crossPoolRanking, recompute bool, local crossPoolLocal) bool {
+func (s Server) serveLastResort(w http.ResponseWriter, r *http.Request, agentType, sessionID string, body *session.Body, mode remotePoolHoldMode, turn *remotePoolTurn, ranking *crossPoolRanking, recompute bool, local crossPoolLocal) bool {
 	p := s.firstUsablePeer(r, turn)
 	if p == nil {
 		return false
@@ -1433,13 +1432,8 @@ func (s Server) transportStageAcrossPools(r *http.Request, ranking *crossPoolRan
 	if r == nil || r.GetBody == nil || !s.peerForwardingAllowed(r) {
 		return nil, false
 	}
-	rc, err := r.GetBody()
-	if err != nil {
-		return nil, false
-	}
-	body, err := io.ReadAll(rc)
-	rc.Close()
-	if err != nil {
+	body, ok := replayedBody(r.Context(), r.GetBody)
+	if !ok {
 		return nil, false
 	}
 	turn := ranking.turn

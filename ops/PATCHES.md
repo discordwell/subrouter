@@ -6949,6 +6949,45 @@ Five tests in `cmd/subrouter` are red under `sr-local-ci` on the Mac at every co
 - Code: `internal/proxy/upload_slots.go`, `internal/proxy/upstream_attempt.go` (`inflightAttemptTransport`)
 - Tests: `TestLargeTurnsKeepBeingServedHoweverTheyMove`, `TestAnUploadSlotComesBackHoweverTheAttemptEnds`, `TestALargePostIsSentWithoutASlotWhenNoneComesFree`
 
+## 152. A turn's request is in memory once, and not at all once its answer starts
+
+- What: a turn's request body is read into memory once. The inspection of its model and session, every retry, the hold and every forward to a peer share those bytes (`session.Body`). They are let go when the first byte of the answer goes to the client, since nothing sends a turn again after that. An upload still under way keeps them to its end.
+- Why: on 2026-12-22 a box with 1.9 GB went to swap with about 130 turns open. Right after a collection 0.4 to 0.5 GB was live, 98% of it in objects over 32 KB, against 250 to 330 MB of uploaded requests in the open turns. With `GOMEMLIMIT` and `GOGC` unset, Go lets the heap grow to twice what is live.
+- Bodies in memory for each open turn, in `TestATurnKeepsItsBodyOnceAndOnlyUntilItsAnswerStarts`:
+
+  | | before | after |
+  |---|---|---|
+  | served here, no answer yet | 2.04 | 1.02 |
+  | sent to a peer from the public listener, no answer yet | 1.04 | 1.02 |
+  | either, answer under way | 2.06 and 1.06 | 0.03 |
+
+- A limit on all of it: turns with no answer yet, whatever they wait for, may keep a third of `GOMEMLIMIT` in bodies, or 1 GiB when it is unset. One past that gets a 503 with `X-Subrouter-Reason: request_memory_full` and `Retry-After: 5`, and its body is not kept. A peer daemon gets the transient 429 of a busy account instead, which keeps the chat's hold. A turn that finds nothing kept is always let in.
+- What the two older limits bound: `SUBROUTER_HOLD_MAX_BYTES` counts only turns in a §58 hold, which the public listener never has, and is now at most half of the new limit. `replayablePostMaxBodyBytes` is 128 MiB for one request and says nothing about the total.
+- Health reports `request_bodies`: the turns that keep one, the bytes, and the limit.
+- Not covered: a Codex turn on a websocket keeps a copy of its own until its output starts, and transcripts, when on, keep what they record.
+- Knobs: none new.
+- Code: `session/body.go`, `internal/proxy/turn_body.go`, `internal/proxy/hold.go`
+- Tests: the one above, which also covers a turn waiting out a 429 and one held after a 502; `TestWaitingTurnsKeepNoMoreThanTheLimit`; `TestABodyLargerThanTheLimitIsServedAlone`; `TestAReleasedBodyFinishesTheUploadsUnderWayAndStartsNoMore`
+
+### 152.1. The model is found without reading the conversation
+
+- What: the questions about a request's body (model, session, service tier, size) are answered in one walk from its start, which stops at the last field asked for. The answers are kept with the body, so a later question costs nothing unless it is a new one.
+- Why: 21% of a box's processor time on 2026-12-22 went to three passes over every body: a check that all of it is JSON, the walk, and a text search for the service tier. Claude Code puts the model first and names its session in a header, so its conversation is not read at all.
+- Time to answer what the proxy asks of one 2 MB request, `BenchmarkInspectOneRequest` on a busy Mac, middle of three runs:
+
+  | | before | after |
+  |---|---|---|
+  | Claude | 18.2 ms | 0.004 ms |
+  | Codex | 16.8 ms | 5.4 ms |
+  | Codex, zstd | 17.3 ms | 4.6 ms |
+
+- A Codex body names no service tier until its end, or not at all, so that one is walked whole.
+- Changed: a body is no longer checked to be JSON, which its provider does. Of a repeated key the first counts, where the last did. The service tier is the request's own and never a nested one. A body over 8 MiB that is kept whole gives its session too. Nesting past 10,000 levels ends the walk, since Go cannot recover from a stack overflow.
+- A session lease still reads the whole body and refuses two models that differ.
+- Knobs: none.
+- Code: `session/body_inspect.go`, `session/body.go`
+- Tests: `TestWalkJSONFieldsMatchesTreeSearch`, `TestTheModelIsFoundWithoutReadingTheConversation`, `TestABodyOfNothingButBracketsDoesNotEndTheProcess`
+
 ## 153. A session goes from the client's machine straight to the box that holds its account
 
 - What: `subrouter relay` runs on a machine with no accounts of its own. Claude Code and Codex are pointed at it, and it sends each session to the box that holds its account. The boxes decide which, by the ranking they use for every turn, and at the same moments: a new session, a cold one, a new main model, an account that is out.
@@ -6959,12 +6998,12 @@ Five tests in `cmd/subrouter` are red under `sr-local-ci` on the Mac at every co
 - What stays: no account's token leaves its box. The provider is sent the same request from the same box. A client with no relay is served as before, and so are a pinned turn and a peer of an older build: the turn is passed on.
 - Equal boxes: a box ranked its own accounts at twice the pace of a peer's, and first in a tie, also with `SUBROUTER_BUDGET_ROUTING=1`. That now holds only for an agent on the same machine (`callerIsHere`). The owner: "The 2x priority is only for local system accounts ... all box accounts are considered the same."
 - One token for a client machine: a `membership` token minted or revoked at either box counts at both, within 15 seconds, and a new one at once. The boxes copy its name, expiry and hash. It opens turns and nothing else.
-- Measured with four turns of 2.1 MB at once, each box a process of its own, per turn:
+- Measured with four turns of 2.1 MB at once, each box a process of its own, per turn, while it waits for its answer (§152 lets the body go after that):
 
   | | between the boxes | held on the box asked | held on the account's box |
   |---|---|---|---|
-  | passed on | 2,104 kB | 2,245 kB | 4,337 kB |
-  | through a relay | 0.4 kB | nothing | 2,150 kB |
+  | passed on | 2,104 kB | 2,206 kB | 2,195 kB |
+  | through a relay | 0.7 kB | 9 kB | 2,144 kB |
 
 - The client's link, measured with a 3.9 MB turn at 90 ms round trip, in a container on a quiet CI machine (the middle of 9 turns, each about 10 seconds after the last). Upload is until the box has the whole body. The first byte leaves out the box's work and the provider's:
 
@@ -6983,3 +7022,24 @@ Five tests in `cmd/subrouter` are red under `sr-local-ci` on the Mac at every co
 - Code: `internal/relay`, `cmd/subrouter/relay.go`, `internal/proxy/handover.go`, `internal/proxy/shared_clients.go`, `internal/accesstoken/share.go`, `selectacct/scheduler.go` (`WithEqualPools`)
 - Tests: `internal/proxy/handover_test.go` runs two boxes, a relay and a fake provider; `internal/relay/link-cost.sh` measures the link in a container
 - Amends: §31 (P2's 2x is for this machine's own agents), §43 (a membership token can be good at more than one box)
+
+## 157. The pool's need claims the reset of an empty account that no session is on
+
+- What: an empty account with no session on it claims its saved reset when the pool needs its resets on that meter (`need`, §94.1). Before, it read "no demand" until the last hour before the expiry.
+- Why: no session is ever placed on an empty account, so once its sessions have left, nothing on it can count as demand. On 2026-12-22 at 04:36Z a Codex account had its week spent, 113 hours to its roll and a credit good for 97, in a pool at pressure 2.1. Four others were at their five-hour limit, and the only open one had answered 134 turns with a 429 in six hours. The owner: "unblocking all my accounts and working at capacity".
+- What waiting costs: a Codex claim skips the wait to the roll, so that credit added 0.67 of a week then and would have added 0.10 in the last hour (113 and 17 hours to the roll, over 168).
+- One at a time, since a claim cannot be undone. The next empty account waits:
+  - while another account that takes new sessions, here or on a peer, has 100% of the meter left. The last one claimed is such an account until work has spent 1% of it;
+  - for 10 minutes after any other automatic claim of this daemon for the provider, since a reading may not show that one yet. A claim that sent nothing holds up none: it is tried again every 10 minutes.
+- So work that stops costs one reset for each daemon, and not all of them. None is lost by waiting: the last hour still claims what is left (§142), and 24 hours before its roll an account in its last chance no longer waits its turn. A Claude claim keeps the roll, and a week takes that long to spend.
+- A pool that does not need its resets claims nothing on such an account before the last hour, inside the expiry window and in a last chance too.
+- What stays: under 1% left, §103's 24-hour gate, the quarter of a week a claim must add outside a last chance and the expiry window, and never twice. An account with a warm session on it, or a request at its limit, is decided as before.
+- An account only at its five-hour limit never claims for that. A Codex claim gives that window back too, but it also throws away what is left of the week, and the window is back within five hours.
+- With `SUBROUTER_AUTO_RESET_WORTH=0` no need is read, and such an account waits for the last hour, as before.
+- Why not the budget model's own claim rule (§146): it claims an empty account with no session at once when its reset expires before the roll. It asks for no demand and claims every such account together, so it would need both rules above first.
+- Left: two daemons decide apart, so each can claim one at the same moment.
+- Published: `decided_by` gains `one_at_a_time`, and `srq pool` prints `(one at a time)`.
+- Knobs: none.
+- Code: `internal/proxy/auto_reset_idle.go`, `internal/proxy/auto_reset.go` (`decideWorth`, `considerAutoReset`), `internal/proxy/reset_desk.go`, `ops/bin/srq`
+- Tests: `internal/proxy/auto_reset_idle_test.go`; `TestAnEmptyAccountNoSessionIsOnIsClaimedWhenThePoolNeedsIt` failed on the code before this with "no demand"; `srq selftest`
+- Amends: §93.1 (demand), §94.2 (the decision's order)

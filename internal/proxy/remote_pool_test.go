@@ -14,6 +14,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/selectacct"
+	"github.com/discordwell/subrouter/session"
 )
 
 // newTestRemotePool points a pool at a test server and returns both. The
@@ -68,7 +69,7 @@ func TestRemotePoolForwardsClientFacingPath(t *testing.T) {
 			})
 			// Request carries the REWRITTEN path, as proxyRequest would.
 			req := forwardRequest(t, http.MethodPost, tc.rewritten, []byte(`{}`))
-			resp, ok := server.remotePoolForward(req, "claude", "sess-1", tc.clientPath, "", []byte(`{}`), true)
+			resp, ok := server.remotePoolForward(req, "claude", "sess-1", tc.clientPath, "", session.NewBody([]byte(`{}`)), true)
 			if !ok {
 				t.Fatal("forward declined")
 			}
@@ -84,14 +85,14 @@ func TestRemotePoolForwardsClientFacingPath(t *testing.T) {
 // A Claude forward that loses this header asks the peer's codex pool and comes
 // back "no accounts available" while its Claude pool sits idle.
 func TestRemotePoolSetsAgentAndSessionMarkers(t *testing.T) {
-	var agent, session string
+	var agent, sessionID string
 	_, server := newTestRemotePool(t, func(w http.ResponseWriter, r *http.Request) {
 		agent = r.Header.Get("X-Subrouter-Agent")
-		session = r.Header.Get("X-Subrouter-Session")
+		sessionID = r.Header.Get("X-Subrouter-Session")
 		w.WriteHeader(http.StatusOK)
 	})
 	req := forwardRequest(t, http.MethodPost, "/v1/messages", []byte(`{}`))
-	resp, ok := server.remotePoolForward(req, "claude", "sess-abc", "/v1/messages", "", []byte(`{}`), true)
+	resp, ok := server.remotePoolForward(req, "claude", "sess-abc", "/v1/messages", "", session.NewBody([]byte(`{}`)), true)
 	if !ok {
 		t.Fatal("forward declined")
 	}
@@ -99,8 +100,8 @@ func TestRemotePoolSetsAgentAndSessionMarkers(t *testing.T) {
 	if agent != "claude" {
 		t.Fatalf("X-Subrouter-Agent = %q, want claude (peer would default to codex)", agent)
 	}
-	if session != "sess-abc" {
-		t.Fatalf("X-Subrouter-Session = %q, want sess-abc", session)
+	if sessionID != "sess-abc" {
+		t.Fatalf("X-Subrouter-Session = %q, want sess-abc", sessionID)
 	}
 }
 
@@ -117,7 +118,7 @@ func TestRemotePoolStripsLocalCredentials(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer local-oauth-token")
 	req.Header.Set("X-Api-Key", "local-api-key")
 
-	resp, ok := server.remotePoolForward(req, "claude", "s", "/v1/messages", "", []byte(`{}`), true)
+	resp, ok := server.remotePoolForward(req, "claude", "s", "/v1/messages", "", session.NewBody([]byte(`{}`)), true)
 	if !ok {
 		t.Fatal("forward declined")
 	}
@@ -143,7 +144,7 @@ func TestRemotePoolNeverForwardsAccountSelectors(t *testing.T) {
 		req.Header.Set(name, "local-account")
 	}
 
-	resp, ok := server.remotePoolForward(req, "claude", "s", "/v1/messages", "", []byte(`{}`), true)
+	resp, ok := server.remotePoolForward(req, "claude", "s", "/v1/messages", "", session.NewBody([]byte(`{}`)), true)
 	if !ok {
 		t.Fatal("forward declined")
 	}
@@ -258,7 +259,7 @@ func TestRemotePoolSetsOutboundHop(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	})
 	req := forwardRequest(t, http.MethodPost, "/v1/messages", []byte(`{}`))
-	resp, ok := server.remotePoolForward(req, "claude", "s", "/v1/messages", "", []byte(`{}`), true)
+	resp, ok := server.remotePoolForward(req, "claude", "s", "/v1/messages", "", session.NewBody([]byte(`{}`)), true)
 	if !ok {
 		t.Fatal("forward declined")
 	}
@@ -409,7 +410,7 @@ func TestRemotePoolUnreachablePeerDeclinesQuickly(t *testing.T) {
 	req := forwardRequest(t, http.MethodPost, "/v1/messages", []byte(`{}`))
 
 	start := time.Now()
-	_, ok := server.remotePoolForward(req, "claude", "s", "/v1/messages", "", []byte(`{}`), true)
+	_, ok := server.remotePoolForward(req, "claude", "s", "/v1/messages", "", session.NewBody([]byte(`{}`)), true)
 	elapsed := time.Since(start)
 	if ok {
 		t.Fatal("a dead peer must decline")
@@ -429,7 +430,7 @@ func TestRemotePoolDeclinesAndUnpinsOnPeerExhaustion(t *testing.T) {
 		req := forwardRequest(t, http.MethodPost, "/v1/messages", []byte(`{}`))
 		server.RemotePool.delegations.set("claude\x00s", time.Now(), remotePoolDelegationTTL, "", "")
 
-		if _, ok := server.remotePoolForward(req, "claude", "s", "/v1/messages", "", []byte(`{}`), true); ok {
+		if _, ok := server.remotePoolForward(req, "claude", "s", "/v1/messages", "", session.NewBody([]byte(`{}`)), true); ok {
 			t.Fatalf("status %d from the peer must decline", status)
 		}
 		if server.remotePoolDelegated("claude", "s") {

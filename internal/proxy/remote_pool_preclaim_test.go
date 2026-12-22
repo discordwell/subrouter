@@ -41,7 +41,7 @@ func TestAForwardedTurnClaimsTheHoldBeforeThePeerAnswers(t *testing.T) {
 	server := Server{RemotePool: pool}
 
 	req := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{}`))
-	resp, ok := server.remotePoolForward(req, "codex", "s1", "/v1/responses", "", []byte(`{}`), true)
+	resp, ok := server.remotePoolForward(req, "codex", "s1", "/v1/responses", "", session.NewBody([]byte(`{}`)), true)
 	if !ok {
 		t.Fatal("the peer's 200 was not served")
 	}
@@ -122,7 +122,7 @@ func TestAClaimThePeerNeverServedIsDropped(t *testing.T) {
 				if transport == "http" {
 					req := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{}`)).WithContext(ctx)
 					var resp *http.Response
-					resp, served = server.remotePoolForward(req, "codex", wsHoldSession, "/v1/responses", "", []byte(`{}`), true)
+					resp, served = server.remotePoolForward(req, "codex", wsHoldSession, "/v1/responses", "", session.NewBody([]byte(`{}`)), true)
 					if resp != nil {
 						_ = resp.Body.Close()
 					}

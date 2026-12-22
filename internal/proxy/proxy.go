@@ -188,6 +188,9 @@ type Server struct {
 	// §58). Nil is off: the handler answers every failure immediately, as it
 	// did before. serve sets it (NewHoldPolicy).
 	Hold *HoldPolicy
+	// bodies bounds the request bodies kept in memory (turn_body.go). Nil is
+	// the process's one budget; tests set their own.
+	bodies *bodyBudget
 	// OutageSpill serves a turn whose local upstream could not be reached
 	// (a lookup, dial or TLS handshake that failed) from a peer, for that
 	// turn only, at most at its rate (outage_spill.go, PATCHES §59). Nil is
@@ -4668,9 +4671,10 @@ func (s Server) routeTable() []serverRoute {
 	// gated by localProxyAuthorized like every other caller.
 	// Wrapped in the hold (PATCHES §58): a transient failure with nothing yet
 	// written to the client is retried until s.Hold's deadline. Outside the
-	// hold, the client-boundary transcript (PATCHES §71) records what the
+	// hold, keepTurnBody reads the request body once for all of it (§152), and
+	// the client-boundary transcript (PATCHES §71) records what the
 	// client sent and received, whoever served it.
-	routes = append(routes, serverRoute{pattern: "/", handler: s.recordClientExchange(s.holdOnTransientFailure(s.proxyHandler())), public: true})
+	routes = append(routes, serverRoute{pattern: "/", handler: s.recordClientExchange(s.keepTurnBody(s.holdOnTransientFailure(s.proxyHandler()))), public: true})
 	return routes
 }
 
@@ -4854,6 +4858,7 @@ func (s Server) handleHealth(w http.ResponseWriter, request *http.Request) {
 	if s.ClaudeSocketStatus != nil {
 		payload["claude_socket"] = s.ClaudeSocketStatus()
 	}
+	payload["request_bodies"] = s.bodyBudget().status()
 	if s.ClaudeSocketGuard != nil && !s.publicSurface {
 		// The adoption canary: non-zero means a socket session holds a stored
 		// claude.ai login, not the placeholder (claude_socket_guard.go).
@@ -8213,7 +8218,6 @@ func (s Server) proxyHandler() http.Handler {
 			// header on r.
 			dropAccountSelectors(r.Header)
 		}
-		r = withRelayTurn(r)
 		if !s.RequireSessionLease && rootHealthProbeRequest(r) {
 			if s.rootHealth != nil {
 				s.rootHealth.ServeHTTP(w, r)
@@ -9098,7 +9102,7 @@ func (s Server) proxyHandler() http.Handler {
 		postReplayable := false
 		if retryPost {
 			var replayErr error
-			postReplayable, replayErr = makeRequestBodyReplayable(proxyRequest, replayablePostMaxBodyBytes)
+			postReplayable, replayErr = makeRequestBodyReplayable(proxyRequest)
 			if replayErr != nil {
 				http.Error(w, "buffer retryable request body: "+replayErr.Error(), http.StatusBadGateway)
 				return
@@ -9200,7 +9204,7 @@ func (s Server) proxyHandler() http.Handler {
 				var fableFallback func() (*http.Response, bool)
 				if fableFallbackConfigured {
 					fableFallback = func() (*http.Response, bool) {
-						fallbackBody, ok := attempt.body()
+						fallbackBody, ok := attempt.body(proxyRequest.Context())
 						if !ok {
 							return nil, false
 						}
@@ -12179,12 +12183,11 @@ func (s Server) recordReplayableRequestBody(r *http.Request, requestID, agentTyp
 	if s.Transcripts == nil || r.GetBody == nil || !s.Transcripts.Enabled() || !transcriptWorthRecording(sessionID) {
 		return
 	}
-	body, err := r.GetBody()
-	if err != nil {
+	body, ok := replayedBody(r.Context(), r.GetBody)
+	if !ok {
 		return
 	}
-	defer body.Close()
-	captured, err := io.ReadAll(body)
+	captured, err := body.Bytes()
 	if err != nil {
 		return
 	}
@@ -14707,30 +14710,16 @@ func qwenPlanProvider(provider accounts.Provider) bool {
 	}
 }
 
-func makeRequestBodyReplayable(r *http.Request, maxBytes int64) (bool, error) {
+// makeRequestBodyReplayable reports false for a body too large to keep.
+func makeRequestBodyReplayable(r *http.Request) (bool, error) {
 	if r.Body == nil || r.GetBody != nil {
 		return true, nil
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, maxBytes+1))
-	if err != nil {
-		return false, err
-	}
-	if int64(len(body)) > maxBytes {
-		r.Body = prefixReadCloser{
-			Reader: io.MultiReader(bytes.NewReader(body), r.Body),
-			Closer: r.Body,
-		}
+	_, err := keepBody(r)
+	if errors.Is(err, errBodyTooLarge) {
 		return false, nil
 	}
-	if err := r.Body.Close(); err != nil {
-		return false, err
-	}
-	r.Body = io.NopCloser(bytes.NewReader(body))
-	r.GetBody = func() (io.ReadCloser, error) {
-		return io.NopCloser(bytes.NewReader(body)), nil
-	}
-	r.ContentLength = int64(len(body))
-	return true, nil
+	return err == nil, err
 }
 
 type prefixReadCloser struct {
@@ -16946,12 +16935,11 @@ func (t usageLimitRetryTransport) retryWithoutSealedReasoning(
 	if !azureCodexEncryptedContentRejected(errorBody) {
 		return false, nil, false
 	}
-	rc, err := req.GetBody()
-	if err != nil {
+	body, ok := replayedBody(req.Context(), req.GetBody)
+	if !ok {
 		return false, nil, true
 	}
-	wireBody, err := io.ReadAll(rc)
-	_ = rc.Close()
+	wireBody, err := body.Bytes()
 	if err != nil {
 		return false, nil, true
 	}
@@ -16980,11 +16968,7 @@ func (t usageLimitRetryTransport) retryWithoutSealedReasoning(
 			"method", t.method, "path", t.path, "upstream", t.upstream)
 	}
 	retryReq := attemptReq.Clone(req.Context())
-	retryReq.Body = io.NopCloser(bytes.NewReader(rebuilt))
-	retryReq.GetBody = func() (io.ReadCloser, error) {
-		return io.NopCloser(bytes.NewReader(rebuilt)), nil
-	}
-	retryReq.ContentLength = int64(len(rebuilt))
+	turnBodiesFrom(req.Context()).keep(rebuilt).Attach(retryReq)
 	// The rebuilt body is plain JSON whatever the client sent.
 	retryReq.Header.Del("Content-Encoding")
 	if response.Body != nil {

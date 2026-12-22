@@ -2,6 +2,7 @@ package session
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -11,9 +12,23 @@ import (
 	"unicode/utf8"
 )
 
-// bodyInspection is everything ExtractID, ExtractModel and ExtractServiceTier
-// derive from a request body. An empty id means the body names no session.
+// bodyField is a set of things the extractors ask of a request body.
+type bodyField uint8
+
+const (
+	bodyID bodyField = 1 << iota
+	bodyModel
+	bodyServiceTier
+	bodySize
+
+	everyBodyField = bodyID | bodyModel | bodyServiceTier | bodySize
+)
+
+// bodyInspection is what has been read out of a request body so far. A field
+// that is not in known has not been looked for far enough.
 type bodyInspection struct {
+	known bodyField
+	// id is empty when the body names no session.
 	id          string
 	model       string
 	serviceTier string
@@ -23,12 +38,47 @@ type bodyInspection struct {
 	size int64
 }
 
+// add takes the fields of next that are not known yet.
+func (i *bodyInspection) add(next bodyInspection) {
+	fresh := next.known &^ i.known
+	if fresh&bodyID != 0 {
+		i.id = next.id
+	}
+	if fresh&bodyModel != 0 {
+		i.model = next.model
+	}
+	if fresh&bodyServiceTier != 0 {
+		i.serviceTier = next.serviceTier
+	}
+	if fresh&bodySize != 0 {
+		i.size = next.size
+	}
+	i.known |= fresh
+}
+
 type bodyInspectionKey struct {
 	wireLimit       int64
 	contentEncoding string
 }
 
-// inspectedBody replaces a request body once the extractors have looked at it.
+// inspectionCache answers each question about one body once.
+type inspectionCache struct {
+	key   bodyInspectionKey
+	found bodyInspection
+}
+
+func (c *inspectionCache) inspect(wire []byte, key bodyInspectionKey, want bodyField) bodyInspection {
+	if c.key != key {
+		*c = inspectionCache{key: key}
+	}
+	if want&^c.found.known != 0 {
+		c.found.add(inspectWire(wire, key, want))
+	}
+	return c.found
+}
+
+// inspectedBody replaces a request body that is not kept whole (Body) once the
+// extractors have looked at it.
 // It replays the prefetched wire bytes and then the rest of the original body,
 // so whoever forwards the request reads exactly what the client sent. It also
 // remembers what the extractors found: the proxy handler asks for the session
@@ -50,9 +100,7 @@ type inspectedBody struct {
 	err     error // that failure, replayed after the buffered bytes
 	started bool  // a consumer has read from the body
 
-	cached bool
-	key    bodyInspectionKey
-	result bodyInspection
+	inspections inspectionCache
 }
 
 func (b *inspectedBody) Read(p []byte) (int, error) {
@@ -62,6 +110,9 @@ func (b *inspectedBody) Read(p []byte) (int, error) {
 	if b.offset < len(b.wire) {
 		n := copy(p, b.wire[b.offset:])
 		b.offset += n
+		if b.offset == len(b.wire) {
+			b.wire, b.offset = nil, 0
+		}
 		return n, nil
 	}
 	if b.err != nil {
@@ -99,36 +150,36 @@ func (b *inspectedBody) ensureWire(limit int64) {
 	}
 }
 
-func (b *inspectedBody) inspect(wireLimit int64, contentEncoding string) bodyInspection {
+func (b *inspectedBody) inspect(key bodyInspectionKey, want bodyField) bodyInspection {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	key := bodyInspectionKey{wireLimit: wireLimit, contentEncoding: contentEncoding}
-	if b.cached && b.key == key {
-		return b.result
+	b.ensureWire(key.wireLimit)
+	if b.failed {
+		return bodyInspection{}
 	}
-	b.ensureWire(wireLimit)
-	result := inspectWire(b.wire, b.failed, wireLimit, contentEncoding)
-	b.cached, b.key, b.result = true, key, result
-	return result
+	return b.inspections.inspect(b.wire, key, want)
 }
 
-// inspectRequestBody returns the session id and model the request body names.
-// The body is read and decoded at most once per request for a given limit;
-// later calls reuse the result as long as nobody has started reading the body.
+// inspectRequestBody returns what the request body says of the wanted fields,
+// and of any other it came across. Each question is answered once per request:
+// a later one reuses the answers as long as nobody has started reading the
+// body.
 //
-// Up to max(maxBodyBytes, modelScanMaxBodyBytes) wire bytes are buffered. A
-// body that fits is decoded and walked once without building a Go value tree,
-// so a long conversation past maxBodyBytes still yields its session id and
-// model. A larger body gets no session id, and its model comes from a textual
-// scan of the buffered prefix.
-func inspectRequestBody(r *http.Request, maxBodyBytes int64) bodyInspection {
+// A body kept whole (Body) is read in place. Of any other, up to
+// max(maxBodyBytes, modelScanMaxBodyBytes) wire bytes are buffered, and one
+// larger than that gets no session id, and its model from a textual scan of
+// the buffered prefix.
+func inspectRequestBody(r *http.Request, maxBodyBytes int64, want bodyField) bodyInspection {
 	if r == nil || r.Body == nil || maxBodyBytes <= 0 {
 		return bodyInspection{}
 	}
 	if contentType := r.Header.Get("Content-Type"); !strings.Contains(contentType, "json") {
 		return bodyInspection{}
 	}
-	wireLimit := max(maxBodyBytes, modelScanMaxBodyBytes)
+	encoding := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Encoding")))
+	if whole := BodyFrom(r.Body); whole != nil {
+		return whole.inspect(encoding, want)
+	}
 	body, ok := r.Body.(*inspectedBody)
 	if ok {
 		body.mu.Lock()
@@ -140,33 +191,50 @@ func inspectRequestBody(r *http.Request, maxBodyBytes int64) bodyInspection {
 		body = &inspectedBody{rest: r.Body}
 		r.Body = body
 	}
-	return body.inspect(wireLimit, r.Header.Get("Content-Encoding"))
+	return body.inspect(bodyInspectionKey{max(maxBodyBytes, modelScanMaxBodyBytes), encoding}, want)
 }
 
-func inspectWire(wire []byte, failed bool, wireLimit int64, contentEncoding string) bodyInspection {
-	if failed {
-		return bodyInspection{}
-	}
-	if int64(len(wire)) > wireLimit {
+func inspectWire(wire []byte, key bodyInspectionKey, want bodyField) bodyInspection {
+	if int64(len(wire)) > key.wireLimit {
 		// Too large to hold whole: scan the raw prefix for a model field, which
 		// still finds it in an uncompressed body.
-		prefix := wire[:wireLimit]
-		return bodyInspection{model: scanJSONModelField(prefix), serviceTier: scanJSONServiceTier(prefix), size: int64(len(wire))}
+		return scanJSONFields(wire[:key.wireLimit], int64(len(wire)), want)
 	}
-	decoded, truncated := decodeRequestBody(wire, contentEncoding)
+	decoded, truncated := decodeRequestBody(wire, key.contentEncoding)
 	if decoded == nil {
 		// Undecodable: nothing to extract, but the wire length still bounds
 		// the body's size from below.
-		return bodyInspection{size: int64(len(wire))}
+		return bodyInspection{known: everyBodyField, size: int64(len(wire))}
 	}
-	tier := scanJSONServiceTier(decoded)
+	if key.contentEncoding != "" && key.contentEncoding != "identity" {
+		// Decoding costs more than reading, so it is done once for every field.
+		want = everyBodyField
+	}
 	size := int64(len(decoded))
+	if want == bodySize {
+		return bodyInspection{known: bodySize, size: size}
+	}
 	if !truncated {
-		if id, model, ok := walkJSONFields(decoded); ok {
-			return bodyInspection{id: id, model: model, serviceTier: tier, size: size}
+		if found, ok := walkJSONFields(decoded, want); ok {
+			found.known |= bodySize
+			found.size = size
+			return found
 		}
 	}
-	return bodyInspection{model: scanJSONModelField(decoded), serviceTier: tier, size: size}
+	return scanJSONFields(decoded, size, want)
+}
+
+// scanJSONFields finds the wanted fields as text, in a body that is cut off or
+// is not JSON. Such a body names no session.
+func scanJSONFields(data []byte, size int64, want bodyField) bodyInspection {
+	found := bodyInspection{known: want | bodyID | bodySize, size: size}
+	if want&bodyModel != 0 {
+		found.model = scanJSONModelField(data)
+	}
+	if want&bodyServiceTier != 0 {
+		found.serviceTier = scanJSONServiceTier(data)
+	}
+	return found
 }
 
 func scanJSONModelField(body []byte) string {
@@ -181,54 +249,44 @@ func scanJSONModelField(body []byte) string {
 	return NormalizeModel(unquoted)
 }
 
-// walkJSONFields finds the session id and model in one pass over a JSON
-// document. ok is false when encoding/json would not decode the document into
-// an interface value, so callers fall back exactly where they did when the
-// body was unmarshaled.
+// walkJSONFields reads a JSON document from its start until it has the wanted
+// fields, or to its end. It does not check the document: ok is false only when
+// the walk itself meets something that is not JSON, and what lies past the last
+// wanted field is never looked at.
 //
-// The search rules are those of the former tree search. For the session id,
-// an object's own non-blank string session_id, conversation_id or thread_id
-// (keys matched case-insensitively) wins over anything nested in it; otherwise
-// the first nested match wins. For the model, an object's own "model" string
-// decides the answer for that object, even when blank; otherwise the first
-// nested match wins. Duplicate keys follow encoding/json's last-wins rule.
-// Where the old search visited map entries in random order, this walk takes
-// the first in document order, which is one of the answers the old search
-// could give.
-func walkJSONFields(data []byte) (id, model string, ok bool) {
-	if !json.Valid(data) {
-		return "", "", false
+// For the session id, an object's own non-blank string session_id,
+// conversation_id or thread_id (keys matched case-insensitively) wins over
+// anything nested in it; otherwise the first nested match wins. For the model,
+// an object's own "model" string decides the answer for that object, even when
+// blank; otherwise the first nested match wins. The service tier is the
+// document's own and never a nested one. Of a repeated key the first counts.
+func walkJSONFields(data []byte, want bodyField) (found bodyInspection, ok bool) {
+	walker := jsonFieldWalker{data: data, want: want &^ bodySize}
+	id, model := walker.value()
+	if !walker.stopped {
+		walker.skipSpace()
+		if walker.malformed || walker.pos != len(data) {
+			return bodyInspection{}, false
+		}
+		walker.decided = everyBodyField &^ bodySize
 	}
-	walker := jsonFieldWalker{data: data}
-	id, model = walker.value()
-	if walker.unrepresentable {
-		return "", "", false
-	}
-	if walker.null {
-		// encoding/json yields a nil value for a null document, which the
-		// former code treated like an unparseable body.
-		return "", "", false
-	}
-	return id, model, true
+	return bodyInspection{known: walker.decided, id: id, model: model, serviceTier: walker.serviceTier}, true
 }
 
-// jsonFieldWalker walks a document that json.Valid has accepted, so it only
-// needs to find token boundaries, not report syntax errors.
+// maxJSONDepth is encoding/json's own limit. The walk recurses, so a body of
+// nothing but brackets would otherwise overflow the stack.
+const maxJSONDepth = 10000
+
 type jsonFieldWalker struct {
-	data            []byte
-	pos             int
-	depth           int
-	null            bool
-	unrepresentable bool
-}
-
-type jsonObjectEntry struct {
-	key         string
-	directID    string
-	childID     string
-	childModel  string
-	model       string
-	modelString bool
+	data  []byte
+	pos   int
+	depth int
+	want  bodyField
+	// decided is the fields the document's own keys have settled so far.
+	decided     bodyField
+	serviceTier string
+	stopped     bool // everything wanted is decided
+	malformed   bool
 }
 
 func (w *jsonFieldWalker) skipSpace() {
@@ -242,234 +300,218 @@ func (w *jsonFieldWalker) skipSpace() {
 	}
 }
 
+func (w *jsonFieldWalker) at(c byte) bool {
+	return w.pos < len(w.data) && w.data[w.pos] == c
+}
+
+// take steps over c, or finds the document malformed.
+func (w *jsonFieldWalker) take(c byte) {
+	if !w.at(c) {
+		w.malformed = true
+		return
+	}
+	w.pos++
+}
+
 func (w *jsonFieldWalker) value() (id, model string) {
 	w.skipSpace()
+	if w.pos == len(w.data) {
+		w.malformed = true
+		return "", ""
+	}
 	switch w.data[w.pos] {
-	case '{':
-		w.depth++
-		id, model = w.object()
-		w.depth--
-	case '[':
-		w.depth++
-		id, model = w.array()
+	case '{', '[':
+		if w.depth++; w.depth > maxJSONDepth {
+			w.malformed = true
+			return "", ""
+		}
+		if w.data[w.pos] == '{' {
+			id, model = w.object()
+		} else {
+			id, model = w.array()
+		}
 		w.depth--
 	case '"':
 		w.stringToken()
 	case 't':
-		w.pos += len("true")
+		w.literal("true")
 	case 'f':
-		w.pos += len("false")
+		w.literal("false")
 	case 'n':
-		if w.depth == 0 {
-			w.null = true
-		}
-		w.pos += len("null")
+		w.literal("null")
 	default:
 		w.number()
 	}
 	return id, model
 }
 
+func (w *jsonFieldWalker) literal(word string) {
+	if !bytes.HasPrefix(w.data[w.pos:], []byte(word)) {
+		w.malformed = true
+		return
+	}
+	w.pos += len(word)
+}
+
+func (w *jsonFieldWalker) number() {
+	start := w.pos
+	for w.pos < len(w.data) {
+		switch c := w.data[w.pos]; {
+		case c >= '0' && c <= '9', c == '-', c == '+', c == '.', c == 'e', c == 'E':
+			w.pos++
+			continue
+		}
+		break
+	}
+	if w.pos == start {
+		w.malformed = true
+	}
+}
+
 func (w *jsonFieldWalker) array() (id, model string) {
-	w.pos++ // [
+	w.take('[')
 	w.skipSpace()
-	if w.data[w.pos] == ']' {
+	if w.at(']') {
 		w.pos++
 		return "", ""
 	}
 	for {
 		childID, childModel := w.value()
-		if id == "" {
-			id = childID
+		if w.malformed {
+			return "", ""
 		}
-		if model == "" {
-			model = childModel
-		}
+		id, model = cmp.Or(id, childID), cmp.Or(model, childModel)
 		w.skipSpace()
-		if w.data[w.pos] == ',' {
-			w.pos++
-			continue
+		if !w.at(',') {
+			w.take(']')
+			return id, model
 		}
-		w.pos++ // ]
-		return id, model
+		w.pos++
 	}
 }
 
 func (w *jsonFieldWalker) object() (id, model string) {
-	w.pos++ // {
+	w.take('{')
 	w.skipSpace()
-	if w.data[w.pos] == '}' {
+	if w.at('}') {
 		w.pos++
 		return "", ""
 	}
-	// Most objects in a request body contribute nothing, so entries are only
-	// recorded for keys that do, and the backing array stays on the stack.
-	var backing [4]jsonObjectEntry
-	entries := backing[:0]
+	var nestedID, nestedModel string
+	ownModel := false
 	for {
 		w.skipSpace()
 		rawKey := w.stringToken()
 		w.skipSpace()
-		w.pos++ // :
-		key := jsonKey{raw: rawKey}
-		if len(entries) > 0 {
-			entries = key.dropFrom(entries)
-		}
-		isModel, isID := key.classify()
+		w.take(':')
 		w.skipSpace()
-		if w.data[w.pos] == '"' {
-			rawValue := w.stringToken()
-			switch {
-			case isModel:
-				entries = append(entries, jsonObjectEntry{key: key.String(), model: NormalizeModel(unquoteJSONString(rawValue)), modelString: true})
-			case isID:
-				if value := strings.TrimSpace(unquoteJSONString(rawValue)); value != "" {
-					entries = append(entries, jsonObjectEntry{key: key.String(), directID: value})
+		if w.malformed {
+			return "", ""
+		}
+		if w.at('"') {
+			value := w.stringToken()
+			if w.malformed {
+				return "", ""
+			}
+			switch classifyJSONKey(rawKey) {
+			case bodyModel:
+				if !ownModel {
+					model, ownModel = NormalizeModel(unquoteJSONString(value)), true
+					w.decide(bodyModel)
+				}
+			case bodyID:
+				if id == "" {
+					if id = strings.TrimSpace(unquoteJSONString(value)); id != "" {
+						w.decide(bodyID)
+					}
+				}
+			case bodyServiceTier:
+				if w.depth == 1 && w.decided&bodyServiceTier == 0 {
+					w.serviceTier = normalizeServiceTier(unquoteJSONString(value))
+					w.decide(bodyServiceTier)
 				}
 			}
-		} else if childID, childModel := w.value(); childID != "" || childModel != "" {
-			entries = append(entries, jsonObjectEntry{key: key.String(), childID: childID, childModel: childModel})
+			if w.stopped {
+				return id, model
+			}
+		} else {
+			childID, childModel := w.value()
+			if w.malformed {
+				return "", ""
+			}
+			nestedID, nestedModel = cmp.Or(nestedID, childID), cmp.Or(nestedModel, childModel)
 		}
 		w.skipSpace()
-		if w.data[w.pos] == ',' {
-			w.pos++
-			continue
-		}
-		w.pos++ // }
-		break
-	}
-
-	modelDecided := false
-	for _, entry := range entries {
-		if entry.modelString {
-			model, modelDecided = entry.model, true
+		if !w.at(',') {
+			w.take('}')
 			break
 		}
+		w.pos++
 	}
-	for _, entry := range entries {
-		if !modelDecided && model == "" && entry.childModel != "" {
-			model = entry.childModel
-		}
-		if id == "" && entry.directID != "" {
-			id = entry.directID
-		}
+	if !ownModel {
+		model = nestedModel
 	}
-	if id == "" {
-		for _, entry := range entries {
-			if entry.childID != "" {
-				id = entry.childID
-				break
-			}
-		}
+	return cmp.Or(id, nestedID), model
+}
+
+// decide notes that the document's own key settled field, and stops the walk
+// when nothing more is wanted. A nested key settles nothing: the document's
+// own may still follow.
+func (w *jsonFieldWalker) decide(field bodyField) {
+	if w.depth != 1 {
+		return
 	}
-	return id, model
+	w.decided |= field
+	w.stopped = w.want&^w.decided == 0
 }
 
 // stringToken returns the raw string token at pos, quotes included.
 func (w *jsonFieldWalker) stringToken() []byte {
 	start := w.pos
-	cursor := start + 1
-	for {
-		end := cursor + bytes.IndexByte(w.data[cursor:], '"')
+	w.take('"')
+	for !w.malformed {
+		length := bytes.IndexByte(w.data[w.pos:], '"')
+		if length < 0 {
+			w.malformed = true
+			break
+		}
+		end := w.pos + length
+		w.pos = end + 1
 		backslashes := 0
 		for index := end - 1; index > start && w.data[index] == '\\'; index-- {
 			backslashes++
 		}
 		if backslashes%2 == 0 {
-			w.pos = end + 1
 			return w.data[start:w.pos]
 		}
-		cursor = end + 1
 	}
+	return nil
 }
 
-func (w *jsonFieldWalker) number() {
-	start := w.pos
-	exponent := false
-scan:
-	for w.pos < len(w.data) {
-		switch c := w.data[w.pos]; {
-		case c >= '0' && c <= '9', c == '-', c == '+', c == '.':
-		case c == 'e' || c == 'E':
-			exponent = true
-		default:
-			break scan
-		}
-		w.pos++
-	}
-	// encoding/json decodes numbers into float64 and rejects the whole
-	// document when one overflows, which only a long or exponent form can.
-	if exponent || w.pos-start > 300 {
-		if _, err := strconv.ParseFloat(string(w.data[start:w.pos]), 64); err != nil {
-			w.unrepresentable = true
-		}
-	}
-}
-
-// jsonKey is an object key as it appears in the document. Plain ASCII keys,
-// which is nearly all of them, are compared in place without allocating.
-type jsonKey struct {
-	raw      []byte
-	decoded  string
-	resolved bool
-}
-
-func (k *jsonKey) plain() bool {
-	content := k.raw[1 : len(k.raw)-1]
+// classifyJSONKey says which field, if any, a raw object key names. Plain ASCII
+// keys, which is nearly all of them, are compared without allocating.
+func classifyJSONKey(raw []byte) bodyField {
+	content := raw[1 : len(raw)-1]
 	for _, c := range content {
 		if c == '\\' || c >= utf8.RuneSelf {
-			return false
+			content = []byte(unquoteJSONString(raw))
+			break
 		}
 	}
-	return true
-}
-
-// String returns the key as encoding/json would decode it.
-func (k *jsonKey) String() string {
-	if !k.resolved {
-		k.decoded = unquoteJSONString(k.raw)
-		k.resolved = true
+	switch string(content) {
+	case "model":
+		return bodyModel
+	case "service_tier":
+		return bodyServiceTier
 	}
-	return k.decoded
-}
-
-func (k *jsonKey) equals(other string) bool {
-	if !k.resolved && k.plain() {
-		return string(k.raw[1:len(k.raw)-1]) == other
-	}
-	return k.String() == other
-}
-
-func (k *jsonKey) classify() (isModel, isID bool) {
-	if !k.resolved && k.plain() {
-		content := k.raw[1 : len(k.raw)-1]
-		if string(content) == "model" {
-			return true, false
-		}
-		switch len(content) {
-		case len("session_id"), len("conversation_id"), len("thread_id"):
-			// ASCII-only content, so EqualFold is plain ASCII case folding,
-			// which is what strings.ToLower does to it.
-			return false, bytes.EqualFold(content, []byte("session_id")) ||
-				bytes.EqualFold(content, []byte("conversation_id")) ||
-				bytes.EqualFold(content, []byte("thread_id"))
-		}
-		return false, false
-	}
-	key := k.String()
-	_, isID = jsonCandidates[strings.ToLower(key)]
-	return key == "model", isID
-}
-
-// dropFrom removes an earlier entry with the same key: encoding/json keeps
-// only the last value of a repeated key.
-func (k *jsonKey) dropFrom(entries []jsonObjectEntry) []jsonObjectEntry {
-	for index := range entries {
-		if k.equals(entries[index].key) {
-			return append(entries[:index], entries[index+1:]...)
+	// Every candidate ends in d, and İ, the one longer letter that folds into
+	// them, is a byte more than i.
+	if n := len(content); n >= len("thread_id") && n <= len("conversation_id")+2 && content[n-1]|0x20 == 'd' {
+		if _, ok := jsonCandidates[strings.ToLower(string(content))]; ok {
+			return bodyID
 		}
 	}
-	return entries
+	return 0
 }
 
 func unquoteJSONString(raw []byte) string {

@@ -96,7 +96,7 @@ func (d *ResetDesk) Choose(all []DeskAccount, now time.Time) map[string]selectac
 // does: whatever is left when the reset is about to expire, and otherwise at a
 // limit, under the owner's 1% condition.
 func (d *ResetDesk) Decide(all []DeskAccount, a DeskAccount, demand bool, now time.Time) AutoResetDecision {
-	f := autoResetFacts{moment: autoResetOnAReading, demand: demand, nearEmpty: true, now: now,
+	f := autoResetFacts{moment: autoResetOnAReading, demand: demand, poolAsks: true, nearEmpty: true, now: now,
 		readings: autoResetReadingsIn(a.Provider, a.Windows, a.ReadAt)}
 	next, held := a.nextReset()
 	if held {
@@ -122,6 +122,11 @@ func (d *ResetDesk) Decide(all []DeskAccount, a DeskAccount, demand bool, now ti
 	}
 	spec, _ := accounts.ResetKindNamed(a.Provider, next.Kind)
 	f.worth = d.pool(all, now).worth(string(a.Provider), spec, f, a.Burn)
+	for _, other := range all {
+		if other.Provider == a.Provider && other.ID != a.ID && unused(f.next.kind.meter(), autoResetReadingsIn(other.Provider, other.Windows, other.ReadAt)) {
+			f.worth.ahead = unusedWords(f.next.kind.meter(), other.ID)
+		}
+	}
 	return decideAutoReset(f)
 }
 
