@@ -6805,3 +6805,27 @@ Five tests in `cmd/subrouter` are red under `sr-local-ci` on the Mac at every co
 - Code: `selectacct/pace.go` (`Score.allowance`)
 - Tests: `TestAnAccountBehindPaceTakesASessionForEachStepLeft`, which failed before the change
 - Amends: §72 (how the raise is sized)
+
+## 146. One model of when budget is lost, and a simulator to judge it by
+
+- What: `internal/budget` decides which account a session spends and when a saved reset is claimed, from one rule: spend first what is lost first. An account's budget is lost when its week rolls, or when its saved reset expires, whichever comes first. The week behind a saved reset is budget like any other and has a place in the same order. Nothing routes on it yet.
+- Why: 27 rules rank accounts and 23 more load and claim resets, and they disagree. On 2026-12-21 one account was first in the pool by one rule (§110) and last by another (§118). The owner, 2026-12-21: "there's probably a clean model that captures all the competing priorities", and "just give me the best defaults here because I want this to be something that just works for other people".
+- What it reads: each account's last reading and the clock. It needs no history and no measured pace, so a restart costs it nothing. What differs between providers is data: which model a meter counts, how long its window is, what a reset gives back, and whether a claim starts a new window.
+- What: `internal/poolsim` plays a routing policy through recorded and made-up weeks on a fake clock, and `cmd/poolsim` prints what became of the demand, against the most that any policy could have served. Its policies are `today`, the router's own ranking and claim rules, and `budget`.
+- How the two compare, in weeks of a Claude Max 20x lost against the best possible, on a pool of 30 accounts read on 2026-12-21 (three draws of sessions):
+
+  | Demand, against the week before | today | budget |
+  |---|---|---|
+  | 1x | 0.2 | 0.2 |
+  | 1.5x | 0.7 | 0.3 |
+  | 2x | 1.3 | 0.5 |
+  | 3x | 3.7 | 0.7 |
+  | 4x | 2.7 | 0.4 |
+  | a week of the whole pool in 2.5 days | 4.2 | 0.3 |
+
+- How far to trust it: session lengths are assumed, refused work does not come back, and cache rebuilds are undercounted. Differences under half a week are inside the spread of the draws.
+- Try it: `go run ./cmd/poolsim -policy 'today|budget' -seeds 3`, or `-games 200` for made-up pools of 2, 5 and 30 accounts.
+- Changed in the router: nothing it does. A scheduler can rank on a clock it is given (`Scheduler.WithClock`), the burn tracker works without a `SchedulerRef` (`PaceMeter`), and `ResetDesk` runs the reset rules on readings it is handed. The daemon calls none of the three.
+- Data: `internal/poolsim/data` is one pool's usage by the hour, under made-up names.
+- Code: `internal/budget`, `internal/poolsim`, `cmd/poolsim`, `internal/proxy/reset_desk.go`, `selectacct/clock.go`
+- Tests: `internal/budget/budget_test.go`; `TestTodayLoadsTheAccountsTheRealRoutersLoaded` holds `today` to the order three real routers published; `TestBestAgainstPoolsWorkedOutByHand` and `TestNoPolicyBeatsTheBound` hold the bound; `TestAPlantedErrorBreaksTheBooks`

@@ -1,0 +1,308 @@
+package poolsim
+
+import (
+	"embed"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"time"
+
+	"github.com/discordwell/subrouter/internal/accounts"
+)
+
+// A Scenario is a pool, the demand on it, and what happens to it on the way.
+type Scenario struct {
+	Name, About string
+	Start       time.Time
+	Length      time.Duration
+	Accounts    []Account
+	Demand      Curve
+	// Seed draws other sessions for the same demand.
+	Seed   uint64
+	Events []Event
+	// Fanned is the share of the demand that comes as sessions of fanOut
+	// conversations that stay together.
+	Fanned float64
+	// past is each account's hourly readings before the start, the last one at
+	// the start.
+	past []past
+}
+
+type past struct{ week, fable []float64 }
+
+func (sc Scenario) ticks() int { return int(sc.Length / step) }
+
+func (sc Scenario) sessions() []Session {
+	return sc.Demand.sessions(sc.Start, sc.ticks(), sc.Seed, sc.Fanned)
+}
+
+// before is the pool as it was read every ten minutes before the start.
+func (sc Scenario) before() []*Pool {
+	const every = 10 * time.Minute
+	if len(sc.past) == 0 {
+		return nil
+	}
+	var out []*Pool
+	for back := time.Duration(max(0, len(sc.past[0].week)-1)) * time.Hour; back > 0; back -= every {
+		p := &Pool{Now: sc.Start.Add(-back)}
+		for i, a := range sc.Accounts {
+			reading := &Reading{Account: a, At: p.Now}
+			reading.Meters = slices.Clone(a.Meters)
+			reading.Resets = slices.DeleteFunc(slices.Clone(a.Resets), func(r Reset) bool { return r.since.After(p.Now) })
+			for k := range reading.Meters {
+				m := &reading.Meters[k]
+				switch m.Name {
+				case WeekMeter:
+					m.Used = readingAt(sc.past[i].week, back) * m.Size
+				case FableMeter:
+					m.Used = readingAt(sc.past[i].fable, back) * m.Size
+				}
+				for m.Window >= week && m.Rolls.Add(-m.Window).After(p.Now) {
+					m.Rolls = m.Rolls.Add(-m.Window)
+				}
+			}
+			p.Accounts = append(p.Accounts, reading)
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+// readingAt is an hourly series back from its last point. Between two points
+// it rises evenly; a fall comes at the later one.
+func readingAt(hourly []float64, back time.Duration) float64 {
+	from := len(hourly) - 1 - int((back+time.Hour-1)/time.Hour)
+	since := time.Duration(len(hourly)-1-from)*time.Hour - back
+	if rise := hourly[from+1] - hourly[from]; rise > 0 {
+		return hourly[from] + rise*since.Hours()
+	}
+	return hourly[from]
+}
+
+// The pool and its demand as recorded, under made-up names.
+//
+//go:embed data/*.json
+var data embed.FS
+
+type savedPool struct {
+	Start    time.Time `json:"start"`
+	Accounts []struct {
+		ID       string            `json:"id"`
+		Provider accounts.Provider `json:"provider"`
+		Daemon   string            `json:"daemon"`
+		Size     float64           `json:"size"`
+		Reserve  float64           `json:"reserve"`
+		Used     float64           `json:"used"`
+		Rolls    time.Time         `json:"rolls"`
+		Fable    float64           `json:"fable"`
+		FiveHour *struct {
+			Used  float64   `json:"used"`
+			Rolls time.Time `json:"rolls"`
+		} `json:"five_hour"`
+		Resets []struct {
+			Kind    accounts.ResetKind `json:"kind"`
+			Expires time.Time          `json:"expires"`
+			// Since is when the account got it, when that was within PastWeek.
+			Since time.Time `json:"since"`
+		} `json:"resets"`
+		PublishedOrder int       `json:"published_order"`
+		PastWeek       []float64 `json:"past_week"`
+		PastFable      []float64 `json:"past_fable"`
+	} `json:"accounts"`
+}
+
+const (
+	// fableShare is the week a full Fable meter costs, measured on 22 claims.
+	fableShare = 0.5
+	// sessionShare is the week a full five-hour window holds, measured on Codex
+	// Plus; Claude reports none today.
+	sessionShare = 0.159
+)
+
+func load(name string, into any) {
+	raw, err := data.ReadFile("data/" + name)
+	if err == nil {
+		err = json.Unmarshal(raw, into)
+	}
+	if err != nil {
+		panic("poolsim: " + name + ": " + err.Error())
+	}
+}
+
+func (s savedPool) scenario() Scenario {
+	sc := Scenario{Start: s.Start}
+	percents := func(in []float64) []float64 {
+		out := make([]float64, len(in))
+		for i, v := range in {
+			out[i] = v / 100
+		}
+		return out
+	}
+	for _, in := range s.Accounts {
+		a := Account{ID: in.ID, Provider: in.Provider, Daemon: in.Daemon, Reserve: in.Reserve,
+			Meters: []Meter{{Name: WeekMeter, Size: in.Size, Used: in.Used * in.Size, Window: week, Rolls: in.Rolls}}}
+		if in.Provider == claude {
+			a.Meters = append(a.Meters, Meter{Name: FableMeter, Model: Fable, Size: fableShare, Used: in.Fable * fableShare, Window: week, Rolls: in.Rolls})
+		}
+		if in.FiveHour != nil {
+			a.Meters = append(a.Meters, Meter{Name: FiveHourMeter, Size: sessionShare, Used: in.FiveHour.Used * sessionShare, Window: fiveHour, Rolls: in.FiveHour.Rolls})
+		}
+		for _, r := range in.Resets {
+			spec, _ := accounts.ResetKindNamed(in.Provider, r.Kind)
+			restarts, _ := spec.RestartsClock.Restarts()
+			a.hold(Reset{Kind: r.Kind, Expires: r.Expires, since: r.Since, restarts: restarts})
+		}
+		sc.Accounts = append(sc.Accounts, a)
+		sc.past = append(sc.past, past{percents(in.PastWeek), percents(in.PastFable)})
+	}
+	return sc
+}
+
+// trace is the recorded demand from hour from on, n hours of it.
+func trace(from, n int) Curve {
+	var saved struct{ Claude, Fable, Codex []float64 }
+	load("trace.json", &saved)
+	if from < 0 {
+		from += len(saved.Claude)
+	}
+	c := Curve{Codex: saved.Codex[from : from+n]}
+	for h := from; h < from+n; h++ {
+		fable := min(saved.Fable[h], saved.Claude[h])
+		c[Fable], c[Opus] = append(c[Fable], fable), append(c[Opus], saved.Claude[h]-fable)
+	}
+	return c
+}
+
+// Scenarios is the table. The first plays the four weeks on record; the rest
+// start from the pool as it was read on 2026-12-21, with the demand of the week
+// before repeated.
+func Scenarios() []Scenario {
+	var recorded, live savedPool
+	load("recorded.json", &recorded)
+	load("live.json", &live)
+
+	const recordedHours = 682 // the 683rd is cut short
+	history := recorded.scenario()
+	history.Name, history.About = "recorded", "the four weeks on record, with OpenAI's five early restarts"
+	history.Length, history.Demand = recordedHours*time.Hour, trace(0, recordedHours)
+	for _, at := range []string{"2026-12-02T04:45:00Z", "2026-12-03T07:30:00Z", "2026-12-12T04:20:00Z", "2026-12-14T22:30:00Z", "2026-12-19T22:00:00Z"} {
+		when, _ := time.Parse(time.RFC3339, at)
+		history.Events = append(history.Events, Event{when.Sub(history.Start), restartAll(codex)})
+	}
+
+	const weekHours = 168
+	now := live.scenario()
+	now.Length, now.Demand = week, trace(-1-weekHours, weekHours)
+	at := func(name, about string, times float64, events ...Event) Scenario {
+		sc := now
+		sc.Name, sc.About, sc.Events = name, about, events
+		sc.Demand = now.Demand.scaled(func(string, int) float64 { return times })
+		return sc
+	}
+	const hour = time.Hour
+	table := []Scenario{
+		history,
+		at("live 1x", "the live pool at last week's demand", 1),
+		at("live 1.5x", "", 1.5),
+		at("live 2x", "", 2),
+		at("live 3x", "", 3),
+		at("live 4x", "", 4),
+		now.ramp("ramp", "a week of the whole pool in 2.5 days, then last week's demand", 60),
+		at("grant", "after 12 h every account gets a reset that lasts 24 h", 2,
+			Event{12 * hour, grant(claude, accounts.ResetKindClaudeWeek, 24*hour, false)},
+			Event{12 * hour, grant(codex, accounts.ResetKindCodexRateLimits, 24*hour, true)}),
+		at("early restart", "both providers refill every meter after a day", 2,
+			Event{24 * hour, restartAll(claude)}, Event{24 * hour, restartAll(codex)}),
+		at("roll moves", "after 12 h every Claude roll comes 36 h sooner", 2, Event{12 * hour, moveRolls(claude, -36*hour)}),
+		at("five-hour window", "Claude gets one after 6 h, the size of Codex Plus's", 2,
+			Event{6 * hour, addMeter(claude, Meter{Name: FiveHourMeter, Size: sessionShare, Window: fiveHour})}),
+		at("opus meter", "Opus gets a weekly limit of 0.3 of the week after a day", 2,
+			Event{24 * hour, addMeter(claude, Meter{Name: "opus", Model: Opus, Size: 0.3, Window: week})}),
+		at("reset restarts", "Claude's week reset starts a new week at the claim, which the router does not know", 2,
+			Event{0, restartAtClaim(claude)}),
+		at("unknown reset", "after 6 h every Claude account gets a reset of no known kind for 3 days", 2,
+			Event{6 * hour, grant(claude, accounts.ResetKindUnknown, 72*hour, false)}),
+		at("stale readings", "usage cannot be read for an hour, once a day", 2, daily(12*hour, staleReadings(hour))...),
+		at("peer away", "one box does not answer for two hours", 2, Event{10 * hour, daemonDown("box-2", 2*hour)}),
+		at("away at expiry", "one box does not answer from two hours before the resets lapse to an hour after", 2,
+			Event{81*hour + 30*time.Minute, daemonDown("box-2", 3*hour)}),
+		at("claimed by hand", "a person claims three resets after an hour, on accounts that roll within a day", 2,
+			Event{hour, claimByHand(5)}, Event{hour, claimByHand(8)}, Event{hour, claimByHand(15)}),
+		at("daemons restart", "every daemon restarts once a day and forgets what it measured", 2, daily(6*hour, forgetAll)...),
+		at("two waves", "a second Claude week reset after 12 h, lasting to the fifth day", 2,
+			Event{12 * hour, grant(claude, accounts.ResetKindClaudeWeek, 108*hour, false)}),
+	}
+	for _, times := range []float64{1, 1.5} {
+		sc := at(fmt.Sprintf("half fable %gx", times), "half of Claude's demand is Fable, as in the four weeks on record", times)
+		sc.Demand = sc.Demand.mixed(0.5)
+		table = append(table, sc)
+	}
+	for _, times := range []float64{1, 2, 3} {
+		sc := at(fmt.Sprintf("three weeks %gx", times), "", times)
+		sc.Length, sc.Demand = 3*week, sc.Demand.repeated(3)
+		table = append(table, sc)
+	}
+	for _, n := range []int{2, 5, 30} {
+		for _, use := range []struct {
+			name string
+			of   float64
+		}{{"light", 0.4}, {"steady", 0.9}, {"heavy", 1.6}} {
+			for _, saved := range []bool{false, true} {
+				table = append(table, even(n, use.name, use.of, saved, now.Start, trace(-1-weekHours, weekHours)))
+			}
+		}
+	}
+	return append(table, now.heldOut()...)
+}
+
+// even is a pool of n accounts of each provider, three weeks of it, whose rolls
+// are spread evenly over the week and which asks for use times what the
+// accounts refill. What each has used is its share of the week gone by, at that
+// use. With saved, each holds a reset that lapses on the fourth day.
+func even(n int, name string, use float64, saved bool, start time.Time, shape Curve) Scenario {
+	sc := Scenario{Name: fmt.Sprintf("%d %s", n, name), Start: start, Length: 3 * week}
+	if saved {
+		sc.Name += " +r"
+	}
+	for _, provider := range []accounts.Provider{claude, codex} {
+		for i := range n {
+			left := (float64(i) + 0.5) / float64(n)
+			rolls := start.Add(time.Duration(left * float64(week))).Truncate(step)
+			used := min(1, use) * (1 - left)
+			a := Account{ID: fmt.Sprintf("%s-%02d", provider, i+1), Provider: provider, Daemon: home,
+				Meters: []Meter{{Name: WeekMeter, Size: 1, Used: used, Window: week, Rolls: rolls}}}
+			kind, restarts := accounts.ResetKindClaudeWeek, false
+			if provider == claude {
+				a.Meters = append(a.Meters, Meter{Name: FableMeter, Model: Fable, Size: fableShare, Used: used * fableShare / 2, Window: week, Rolls: rolls})
+			} else {
+				a.Meters = append(a.Meters, Meter{Name: FiveHourMeter, Size: sessionShare, Window: fiveHour})
+				kind, restarts = accounts.ResetKindCodexRateLimits, true
+			}
+			if saved {
+				a.hold(Reset{Kind: kind, Expires: start.Add(84 * time.Hour), restarts: restarts})
+			}
+			sc.Accounts = append(sc.Accounts, a)
+			sc.past = append(sc.past, past{week: []float64{used}, fable: []float64{used / 2}})
+		}
+	}
+	hours := len(shape[Opus])
+	sc.Demand = shape.scaled(func(model string, _ int) float64 { return use * float64(n) / shape.sum(model, hours) }).repeated(3)
+	return sc
+}
+
+// ramp is the scenario with a full pool's week asked for in its first hours.
+func (sc Scenario) ramp(name, about string, hours int) Scenario {
+	size := map[accounts.Provider]float64{}
+	for _, a := range sc.Accounts {
+		size[a.Provider] += a.Week().Size
+	}
+	steady := sc.Demand
+	sc.Name, sc.About = name, about
+	sc.Demand = steady.scaled(func(model string, hour int) float64 {
+		if hour >= hours {
+			return 1
+		}
+		return size[ProviderOf(model)] / steady.sum(model, hours)
+	})
+	return sc
+}

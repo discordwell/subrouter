@@ -1,0 +1,66 @@
+package poolsim
+
+import (
+	"testing"
+	"time"
+
+	"github.com/discordwell/subrouter/internal/accounts"
+)
+
+// A pool that is never dry before its resets lapse can be full just after, and
+// the model has it so whatever the demand is.
+func TestThePoolIsFullWhenItsResetsLapse(t *testing.T) {
+	for _, name := range []string{"live 1x", "live 1.5x", "live 2x", "live 3x"} {
+		tally := play(t, named(t, name), NewBudget())[claude]
+		if tally.AfterExpiry < 0.97 {
+			t.Errorf("%s: the pool held %.0f%% just after the expiry", name, 100*tally.AfterExpiry)
+		}
+		if tally.ExpiredWorth > 0.1 {
+			t.Errorf("%s: %d resets lapsed that would have added %.2f weeks", name, tally.Expired, tally.ExpiredWorth)
+		}
+	}
+}
+
+// The kinds table says a Claude week reset keeps the roll. When a claim shows
+// that it does not, the model goes by the claim.
+func TestTheFirstClaimShowsWhetherTheClockRestarts(t *testing.T) {
+	for _, restarts := range []bool{false, true} {
+		sc := small(2, 0.02, 60)
+		for i := range sc.Accounts {
+			sc.Accounts[i].Resets = []Reset{{Kind: accounts.ResetKindClaudeWeek, Expires: sc.Start.Add(100 * time.Hour)}}
+		}
+		if restarts {
+			sc.Events = []Event{{0, restartAtClaim(claude)}}
+		}
+		policy := NewBudget()
+		tally := play(t, sc, policy)[claude]
+		if got, seen := policy.restarts[accounts.ResetKindClaudeWeek]; tally.Claims == 0 || !seen || got != restarts {
+			t.Errorf("a claim that restarts the clock (%v) was read as %v after %d claims", restarts, got, tally.Claims)
+		}
+	}
+}
+
+func TestNoGameBreaksTheBooks(t *testing.T) {
+	for _, sc := range Games(60, 3) {
+		best := Best(sc)
+		for provider, tally := range play(t, sc, NewBudget()) {
+			if tally.Served > best[provider].Served+1e-6 {
+				t.Errorf("%s (%s): %s served more than was possible", sc.Name, sc.About, provider)
+			}
+		}
+	}
+}
+
+// asking claims whatever it is asked about and reads the reset it is told of.
+type asking struct{ latest }
+
+func (asking) Claim(_ *Pool, a *Reading) bool { return a.Resets[0].Expires.IsZero() }
+
+func TestAPolicyIsNotAskedAboutAResetNoReadingShows(t *testing.T) {
+	sc := small(1, 0.01, 100)
+	sc.Events = []Event{
+		{time.Hour, staleReadings(3 * time.Hour)},
+		{2 * time.Hour, grant(claude, accounts.ResetKindClaudeWeek, 24*time.Hour, false)},
+	}
+	play(t, sc, asking{})
+}
