@@ -173,10 +173,15 @@ func newLab(dir string, ca authority) *Lab {
 	go func() {
 		// Garbage goes when everything stands still. At any other moment the collector would decide who runs first.
 		runtime.EdgeSetMachine(-1) // its own steps are not the world's
+		// Some worlds send messages of 9 MB, and two of them once took 11 and 8 GB at the same time, which ended a machine at
+		// GitHub.
+		var use runtime.MemStats
 		for {
-			time.Sleep(2 * time.Hour)
+			time.Sleep(time.Minute)
 			synctest.Wait()
-			runtime.GC()
+			if runtime.ReadMemStats(&use); use.HeapAlloc > 1<<30 {
+				runtime.GC()
+			}
 		}
 	}()
 	slog.SetDefault(slog.New(perMachine{l, nil}))
