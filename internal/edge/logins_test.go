@@ -3,6 +3,7 @@
 package edge
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -207,34 +208,44 @@ func (m *Machine) tried(command string, first bool) (next string) {
 
 var toldToRun = regexp.MustCompile(`claude (?:move|addr) [a-z0-9-]+(?: (?:box|one|two))?(?: --[a-z]+)*|codex add [a-z0-9@.]+`)
 
-// browser is Claude Code as sr claude addr starts it: somebody signs in, and it writes the new login down.
+// browser is Claude Code or Codex as sr starts it. At a sign-in it writes the new login down.
 func (m *Machine) browser(c *exec.Cmd) (int, error) {
-	switch strings.Join(c.Args[1:], " ") {
-	case "auth login --help":
+	env := func(key string) string {
+		for _, kv := range slices.Backward(c.Env) {
+			if value, ok := strings.CutPrefix(kv, key+"="); ok {
+				return value
+			}
+		}
+		return ""
+	}
+	home := cmp.Or(env("CLAUDE_SECURESTORAGE_CONFIG_DIR"), env("CLAUDE_CONFIG_DIR")) // where Claude Code 2.1.329 looks for its login
+	switch args := strings.Join(c.Args[1:], " "); {
+	case args == "auth login --help":
 		return 0, nil
-	case "auth login --claudeai", "login":
+	case args == "auth login --claudeai", args == "login":
 		time.Sleep(20 * time.Second)
+	case args == "auth status" && exists(filepath.Join(home, ".credentials.json")):
+		_, err := fmt.Fprint(c.Stdout, `{"loggedIn":true}`)
+		return 0, err
+	case strings.HasPrefix(args, "--settings "):
+		m.lab.tape.line("  Claude Code starts with the login in %s", filepath.Base(home))
+		return 0, nil
 	default:
-		m.notes("claude %s, which the lab does not know", strings.Join(c.Args[1:], " "))
+		m.notes("claude %s, which the lab does not know", args)
 		return 1, nil
 	}
 	m.lab.mu.Lock()
 	defer m.lab.mu.Unlock()
 	a := m.lab.account(m.signing)
 	a.signIn(time.Now())
-	for _, kv := range slices.Backward(c.Env) {
-		if dir, ok := strings.CutPrefix(kv, "CODEX_HOME="); ok && a.Codex {
-			return 0, os.WriteFile(filepath.Join(dir, "auth.json"), must1(json.Marshal(a.codexAuth())), 0o600)
-		}
-		if dir, ok := strings.CutPrefix(kv, "CLAUDE_CONFIG_DIR="); ok && !a.Codex {
-			if m.inKeychain {
-				m.keychain[inItsKeychain(dir)] = string(a.file("max"))
-				return 0, nil
-			}
-			return 0, os.WriteFile(filepath.Join(dir, ".credentials.json"), a.file("max"), 0o600)
-		}
+	switch {
+	case a.Codex:
+		return 0, os.WriteFile(filepath.Join(env("CODEX_HOME"), "auth.json"), must1(json.Marshal(a.codexAuth())), 0o600)
+	case m.inKeychain:
+		m.keychain[inItsKeychain(home)] = string(a.file("max"))
+		return 0, nil
 	}
-	return 1, nil
+	return 0, os.WriteFile(filepath.Join(home, ".credentials.json"), a.file("max"), 0o600)
 }
 
 // breaks breaks the way from a machine to its boxes at one packet, and for so long after it. It counts the packets.
@@ -667,6 +678,60 @@ var logins = []Scenario{
 		s.set("harbor", func(a *Account) { a.Five = 100 })
 		mac.settle()
 		c.turn()
+	}},
+	{"a-login-cannot-be-read-for-a-moment", virtual, func(s *Stage) {
+		mac := s.lab.machine("mac")
+		mac.up()
+		harbor, lantern := liked("harbor"), disliked("lantern")
+		mac.hold(harbor, disliked("meadow"))
+		c := mac.chat("s1", opus)
+		c.turn()
+		folder := mac.profile("harbor")
+		for i, what := range []string{"somebody adds lantern", "the daemon starts again"} {
+			s.say("for ten seconds too many files are open whenever the program opens harbor's login, and %s", what)
+			mac.tooMany.Store(folder)
+			time.AfterFunc(10*time.Second, func() { mac.tooMany.Store("") })
+			[]func(){func() { mac.hold(lantern) }, mac.restart}[i]()
+			began := time.Now()
+			c.turn()
+			s.say("the answer came within a minute: %v", time.Since(began) < time.Minute)
+			time.Sleep(20 * time.Minute)
+			c.turn()
+		}
+	}},
+	{"he-signs-in-from-inside-a-session", virtual, func(s *Stage) {
+		mac := s.lab.machine("mac")
+		mac.up()
+		harbor, meadow := liked("harbor"), disliked("meadow")
+		mac.hold(meadow)
+		s.mu.Lock()
+		s.add(harbor)
+		harbor.machine = mac.id
+		s.mu.Unlock()
+		dir := mac.profile("meadow")
+		mac.env["CLAUDE_CONFIG_DIR"], mac.env["CLAUDE_SECURESTORAGE_CONFIG_DIR"] = dir, dir
+		s.say("in a shell of a session that sr claude started on meadow, he runs %s", mac.runs("claude addr harbor --new", true))
+		delete(mac.env, "CLAUDE_CONFIG_DIR")
+		delete(mac.env, "CLAUDE_SECURESTORAGE_CONFIG_DIR")
+		s.say("%s", mac.states())
+		for _, a := range []*Account{harbor, meadow} {
+			s.say("%s goes by %s login", a.Name, mac.goesBy(a))
+		}
+	}},
+	{"the-active-account-leaves", virtual, func(s *Stage) {
+		mac := s.lab.machine("mac")
+		mac.up()
+		mac.hold(liked("harbor"), disliked("meadow"))
+		mac.has("claude")
+		time.Sleep(11 * time.Minute)
+		for range 2 {
+			said, err := mac.tries("claude", "run")
+			s.say("sr claude run on %s: %s %v", mac.active(), said, err)
+			said, err = mac.tries("claude", "remove", mac.active())
+			s.say("%s %v", said, err)
+		}
+		said, err := mac.tries("claude", "run")
+		s.say("sr claude run on %s: %s %v", mac.active(), said, err)
 	}},
 	{"he-types-a-part-of-a-name", virtual, func(s *Stage) {
 		mac := s.lab.machine("mac")
