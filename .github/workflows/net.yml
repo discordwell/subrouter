@@ -28,8 +28,15 @@ jobs:
         with:
           go-version-file: go.mod
 
+      # The run gets a network of its own with nothing but a loopback, so no fault can reach a real provider.
+      - name: Let a program make a network of its own
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      - name: Run it
+        run: go test ./internal/edge -v -timeout 20m -worlds 25
+
       - name: Refuse a known break that main does not list
-        if: ${{ github.ref != 'refs/heads/main' }}
+        if: ${{ !cancelled() && github.ref != 'refs/heads/main' }}
         run: |
           list=internal/edge/testdata/known-breaks
           git fetch --quiet --depth=1 origin main
@@ -37,10 +44,3 @@ jobs:
           grep -v '^#' ${list} | sort > /tmp/here
           new="$(grep -v '^#' /tmp/main | sort | comm -13 - /tmp/here)"
           [ -z "${new}" ] || { echo "::error title=The list of known breaks only gets shorter::${new}"; exit 1; }
-
-      # The run gets a network of its own with nothing but a loopback, so no fault can reach a real provider.
-      - name: Let a program make a network of its own
-        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-
-      - name: Run it
-        run: go test ./internal/edge -v -timeout 20m -worlds 25
