@@ -1,16 +1,12 @@
 he moves harbor, and the way breaks for a minute once the box has it: true, true
-then he renames it: Note: box also holds "harbor" and keeps that name -- a server cannot rename it.
-Renamed "harbor" to "lantern". <nil>
-and runs claude move lantern box: Moved "lantern" to box. box is now its only owner. <nil>
+then he renames it:  harbor is moving to box, which may hold its login by that name already, so it is not renamed; finish the move with `subrouter claude move harbor box`, or end it with `subrouter claude move harbor --cancel`, and rename it then
+and runs claude move lantern box:  no local Claude profile named "lantern"
 he moves meadow, and the way breaks for a minute once the box has it: true, true
-then he renames it: Note: box also holds "meadow" and keeps that name -- a server cannot rename it.
-Renamed "meadow" to "copper". <nil>
-and runs claude move copper --cancel: copper is no longer moving to box; it serves here again. <nil>
+then he renames it:  meadow is moving to box, which may hold its login by that name already, so it is not renamed; finish the move with `subrouter claude move meadow box`, or end it with `subrouter claude move meadow --cancel`, and rename it then
+and runs claude move copper --cancel:  no local Claude profile named "copper"
   provider renews meadow
-  provider gets a refresh token of meadow for the second time, and ends its login
   provider renews harbor
-  provider gets a refresh token of harbor for the second time, and ends its login
-  provider refuses to renew meadow
-  provider refuses to renew harbor
-three hours later the logins have ended: true, true
+  provider renews meadow
+  provider renews harbor
+three hours later the logins have ended: false, false
 read usage: harbor laptops meadow
