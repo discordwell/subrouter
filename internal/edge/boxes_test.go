@@ -370,6 +370,58 @@ var boxes = []Scenario{
 		s.say("the laptop: %s", mac.states())
 		s.say("the box: %s", box.states())
 	}},
+	{"a-turn-arrives-long-after-it-was-sent", virtual, func(s *Stage) {
+		// The connection stands still and then goes on, while a new one works. Whoever sends the turn again must know that
+		// the first copy will not run.
+		mac, box := s.macAndBox([]*Account{{Name: "m1", Week: 100, WeekRolls: hours(90)}}, []*Account{liked("b1"), disliked("b2")})
+		c := mac.chat("s1", opus)
+		c.turn()
+		for _, d := range []time.Duration{8 * time.Second, 25 * time.Second, 70 * time.Second} {
+			s.lab.net.holdsUp(mac.id, box.name, d)
+			began := time.Now()
+			c.turn()
+			s.say("the connection stood still for %d seconds. The answer came within a minute and a half: %v", int(d.Seconds()), time.Since(began) < 90*time.Second)
+			time.Sleep(3 * time.Minute)
+		}
+	}},
+	{"a-box-is-updated-while-it-thinks", virtual, func(s *Stage) {
+		// The turn runs in the old process, and whoever asks for it on a new connection meets the new one.
+		mac, box := s.macAndBox([]*Account{{Name: "m1", Week: 100, WeekRolls: hours(90)}}, []*Account{liked("b1"), disliked("b2")})
+		c := mac.chat("s1", opus)
+		c.turn()
+		for _, late := range []time.Duration{12 * time.Second, 28 * time.Second} {
+			s.set("b1", func(a *Account) { a.Next = []Answer{{Slow: late}} })
+			time.AfterFunc(2*time.Second, box.deploy)
+			c.turn()
+			s.say("the box was updated two seconds after the turn, whose answer began after %d seconds", int(late.Seconds()))
+			time.Sleep(3 * time.Minute)
+		}
+	}},
+	{"nobody-can-ask-the-box-while-it-thinks", virtual, func(s *Stage) {
+		// The connection with the turn is fine. Whoever wants to ask on a new one gets nowhere, and that says nothing about the turn.
+		mac, _ := s.macAndBox([]*Account{{Name: "m1", Week: 100, WeekRolls: hours(90)}}, []*Account{liked("b1"), disliked("b2")})
+		c := mac.chat("s1", opus)
+		c.turn()
+		for _, err := range []error{syscall.ECONNREFUSED, errSilent} {
+			s.set("b1", func(a *Account) { a.Next = []Answer{{Slow: 25 * time.Second}} })
+			time.AfterFunc(2*time.Second, func() { s.lab.closed(Trouble{From: mac.id, To: "box", Err: err}, time.Minute) })
+			c.turn()
+			s.say("the box thought for 25 seconds, and nobody could reach it on a new connection: %v", err)
+			time.Sleep(3 * time.Minute)
+		}
+	}},
+	{"a-box-sleeps-while-it-has-a-turn", virtual, func(s *Stage) {
+		mac, box := s.macAndBox([]*Account{{Name: "m1", Week: 100, WeekRolls: hours(90)}}, []*Account{liked("b1"), disliked("b2")})
+		c := mac.chat("s1", opus)
+		c.turn()
+		s.set("b1", func(a *Account) { a.Next = []Answer{{Slow: 20 * time.Second}} })
+		time.AfterFunc(2*time.Second, func() {
+			s.say("the machine with the box sleeps for a quarter of an hour, while the provider thinks about a turn")
+			s.lab.off(box, 15*time.Minute)
+			box.lid(15 * time.Minute)
+		})
+		c.until(5*time.Second, 30)
+	}},
 	{"an-answer-breaks-on-its-way-from-a-box", virtual, func(s *Stage) {
 		mac, _ := s.macAndBox([]*Account{disliked("m1")}, []*Account{liked("b1")})
 		c := mac.chat("s1", opus)

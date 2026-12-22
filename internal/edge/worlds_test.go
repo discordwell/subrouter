@@ -274,6 +274,35 @@ var kinds = []Kind{
 			func() { l.closed(Trouble{From: here.id, Err: noName}, time.Duration(1+draw.IntN(7))*time.Minute) })
 		l.busyDay(draw, with, here, there)
 	}},
+	{"late-answers", (*Lab).thinks},
+}
+
+// thinks is a world in which one answer in five begins only after 6 to 106 seconds. Meanwhile the box is replaced, connections
+// stand still and go on, and nobody can ask: whether a turn runs already is the question on which everything hangs.
+func (l *Lab) thinks(draw *rand.Rand) {
+	l.late = 0.2
+	with := l.mix(draw)
+	one, two := l.boxes(l.some(draw, with, "b", 1+draw.IntN(2)), l.some(draw, with, "c", 1+draw.IntN(2)))
+	door := l.machine("mac")
+	if draw.IntN(2) == 0 {
+		door.up()
+		door.hold(l.some(draw, with, "m", 1)...)
+		door.knows(one, two)
+	} else {
+		door = l.rented("here", one, two)
+	}
+	seconds := func(from, to int) time.Duration { return time.Duration(from+draw.IntN(to-from)) * time.Second }
+	stall, longer, shut, mute, off, nap := seconds(2, 20), seconds(20, 120), seconds(5, 90), seconds(5, 90), seconds(20, 30*60), seconds(60, 20*60)
+	l.happens(draw, 6+draw.IntN(8), one.deploy, two.deploy, one.pause(draw), two.pause(draw), door.pause(draw), l.cuts(draw, door, "one"), l.cuts(draw, door, "two"),
+		func() { l.net.holdsUp(door.id, "one", stall) },
+		func() { l.net.holdsUp(door.id, "two", stall) },
+		func() { l.net.holdsUp(door.id, "one", longer) },
+		func() { l.net.holdsUp(door.id, "two", longer) },
+		func() { l.closed(Trouble{From: door.id, To: "one", Err: syscall.ECONNREFUSED}, shut) },
+		func() { l.closed(Trouble{From: door.id, To: "two", Err: errSilent}, mute) },
+		func() { l.off(one, off) },
+		func() { l.off(two, nap); two.lid(nap) })
+	l.busyDay(draw, with, door)
 }
 
 // Mix is what a world has besides its machines. Each draws its own, so that things that are rare meet each other too.
@@ -323,6 +352,8 @@ func (l *Lab) busyDay(draw *rand.Rand, with Mix, doors ...*Machine) {
 			return Answer{Slow: time.Duration(1000+80000*(x-0.017)) * time.Millisecond}
 		case x < 0.35:
 			return Answer{Slow: time.Second, Drips: time.Duration(300+20000*(x-0.25)) * time.Millisecond}
+		case x < 0.35+l.late:
+			return Answer{Slow: time.Duration(6+500*(x-0.35)) * time.Second}
 		}
 		return Answer{}
 	}
