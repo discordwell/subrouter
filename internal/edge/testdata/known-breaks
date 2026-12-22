@@ -20,8 +20,6 @@ step 10 | answer-whole | a-box | was sent to m1 after its answer had begun on b
 step 11 | served-while-anyone-can | a-keychain-that-says-nothing | security find-generic-password did not answer within
 step 10 | warm-chat-stays | a-box-cannot-renew-for-half-an-hour | went from
 step 19 | served-while-anyone-can | rented | usage_limit_reached
-step 1g | served-while-anyone-can | the-list-of-claude-profiles-is-torn | claude refused the login of account
-step 1g | served-while-anyone-can | the-list-of-claude-profiles-is-torn | one torn list, and the daemon does not start
 step 1h | pooled-like-plain | a-box-forgets-the-tokens-for-a-moment | the box's 401 for the laptop went to an agent
 step 10 | silent-box | a-box-is-gone-for-a-rented-machine | though its box had said nothing for only
 step 10 | silent-box | a-rented-machine-is-updated-while-a-turn-waits | though its box had said nothing for only
@@ -32,3 +30,7 @@ step 10 | warm-chat-stays | two-boxes | went from
 step 10 | silent-box | two-boxes | went from
 step 10 | silent-box | two-boxes | it waited
 step 10 | answer-whole | two-boxes | after its answer had begun on
+step 10 | warm-chat-stays | rented | went from
+step 10 | answer-whole | rented | after its answer had begun on
+step 10 | outage-waited-out | rented | 503 "no non-exhausted
+step 10 | served-while-anyone-can | a-box | it stood still for

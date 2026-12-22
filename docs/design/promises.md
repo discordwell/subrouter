@@ -4,7 +4,7 @@ Each promise holds in any situation that a test makes up. The inside of the prog
 
 `go test ./internal/edge` runs the whole program against made-up providers, and a turn that breaks a promise fails it with the anchor of the heading here. A scenario is a fixed story in `internal/edge/scenarios_test.go`. A world is made up from a number, in `internal/edge/worlds_test.go`. What today's program still breaks is listed in `internal/edge/testdata/known-breaks`, each with the step of the rebuild that ends it.
 
-The net is still wide-meshed, so a quiet run does not show that a change is safe. On 2026-12-22 it noticed 27 of 40 planted faults that its author had read before, and only 4 of 24 that he had not. Later that day new sets that he had not read gave 11 of 14 for the turns that go through a box, and 9 of 14 for logins. The other areas have not been measured again.
+The net is still wide-meshed, so a quiet run does not show that a change is safe. On 2026-12-22 it noticed 27 of 40 planted faults that its author had read before, and only 4 of 24 that he had not. Later that day new sets that he had not read gave 11 of 14 for the turns that go through a box, and 9 of 14 for logins. The other areas have not been measured again. A number holds only for the code that it was measured on: of 16 faults in the new front for the boxes, which is not in the program yet, the same net saw 4, and with the front's own tests 11.
 
 ### Warm chat stays
 
@@ -82,7 +82,7 @@ Held by `a-box-forgets-the-tokens-for-a-moment` for one thing: a box's refusal o
 
 A chat waits 15 minutes for a box that answers nothing. Then it moves for good, to another box first, and to this machine only when every other box is down too or has no room.
 
-Held by `a-box-is-gone-for-good`, `a-box-is-gone-for-a-rented-machine`, `one-of-two-boxes-dies`, `a-box-that-takes-and-never-answers`, `the-laptops-network-refuses-for-twenty-minutes`, `nobody-has-room-and-a-box-is-gone`, `every-connection-to-the-box-is-dead` and the worlds `a-box` and `rented`.
+Held by `a-box-is-gone-for-good`, `a-box-is-gone-for-a-rented-machine`, `one-of-two-boxes-dies`, `a-box-that-takes-and-never-answers`, `the-laptops-network-refuses-for-twenty-minutes`, `nobody-has-room-and-a-box-is-gone`, `every-connection-to-the-box-is-dead` and the worlds `a-box`, `two-boxes` and `rented`.
 
 ### Reset once, never lapses
 

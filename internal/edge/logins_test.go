@@ -519,6 +519,38 @@ var logins = []Scenario{
 		x.turn()
 		s.say("%s", mac.states())
 	}},
+	{"the-list-of-claude-profiles-and-its-copy-are-torn", virtual, func(s *Stage) {
+		mac := s.lab.machine("mac")
+		mac.up()
+		mac.hold(liked("harbor"), disliked("meadow"), &Account{Name: "copper", Codex: true, Week: 40})
+		c, x := mac.chat("s1", opus), mac.chat("x1", gpt)
+		c.turn()
+		x.turn()
+		time.Sleep(time.Minute)
+		files := must1(filepath.Glob(filepath.Join(mac.home, ".subrouter/codex/claude.json*")))
+		for _, file := range files {
+			text := must1(os.ReadFile(file))
+			must(os.WriteFile(file, text[:len(text)/2], 0o600))
+		}
+		s.say("the list of Claude profiles and the copy beside it are torn, %d files, and the daemon is restarted", len(files))
+		defer func() {
+			if stuck := recover(); stuck != nil {
+				s.judge.broke(servedWhileAnyoneCan, "the daemon does not start: %v", stuck)
+			}
+		}()
+		mac.restart()
+		x.turn()
+		s.quietly(func() {
+			req := must1(http.NewRequest("POST", "http://"+door+"/v1/messages", strings.NewReader(body(opus, "s1", "hello"))))
+			req.Header.Set("X-Subrouter-Agent", "claude")
+			r := must1(mac.client().Do(req))
+			said := string(must1(io.ReadAll(r.Body)))
+			_ = r.Body.Close()
+			s.tape.mute(false)
+			s.say("a Claude turn gets %d, and names both files: %v", r.StatusCode, strings.Contains(said, "claude.json") && strings.Contains(said, "claude.json.last"))
+			s.tape.mute(true)
+		})
+	}},
 	{"a-new-name-in-the-middle-of-a-move", virtual, func(s *Stage) {
 		mac, box := s.lab.machine("mac"), s.lab.machine("box").box().joins()
 		mac.up()
