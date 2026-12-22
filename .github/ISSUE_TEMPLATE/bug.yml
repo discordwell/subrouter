@@ -1,0 +1,42 @@
+name: Bug
+description: Something does not work as the documents or the help text say.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This tracker is public. Remove account emails, host names, addresses and tokens from what you paste.
+        Report a security problem in private instead: see SECURITY.md.
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened, and what did you expect?
+      description: Include the command you ran and what it printed.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps that show it
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The line that `sr version` prints.
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System and client
+      placeholder: macOS 26.1, Claude Code 2.1.300
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Output of `sr doctor`, and the log lines around the problem
+      description: On a Mac the log is ~/Library/Logs/subrouter.err.log. On Linux, use journalctl -u subrouter.
+      render: text

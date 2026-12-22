@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security problem
+    url: https://github.com/discordwell/subrouter/security/advisories/new
+    about: Report it in private, not as an issue.
+  - name: How to use Subrouter
+    url: https://github.com/discordwell/subrouter/blob/main/docs/README.md
+    about: The index of every document.
