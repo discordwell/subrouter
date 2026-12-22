@@ -213,7 +213,7 @@ func TestASeedIsAWorld(t *testing.T) {
 }
 
 func playInItsOwnProcess(kind string, seed int, dir string) (Played, error) {
-	c := exec.Command(os.Args[0], "-test.run=^TestOneWorld$", "-test.timeout=5m", "-kind="+kind, fmt.Sprintf("-seed=%d", seed), "-inside="+dir)
+	c := exec.Command(os.Args[0], "-test.run=^TestOneWorld$", "-test.timeout=2m", "-kind="+kind, fmt.Sprintf("-seed=%d", seed), "-inside="+dir)
 	c.Env = append(os.Environ(), "GOMAXPROCS=1", "GOGC=off") // what comes first never depends on the other work of this computer
 	if os.Getenv("EDGE_PROFILE") != "" {
 		c.Args = append(c.Args, "-test.cpuprofile="+dir+".cpu")

@@ -1,0 +1,46 @@
+name: The net
+
+# internal/edge runs the whole program against made-up providers and fails when a promise of docs/design/promises.md
+# breaks. It is the one Go suite that runs on every push, on every branch: a rewrite of the inside learns the same day
+# whether a user would notice. It takes a few minutes and advises. No merge waits for it.
+on:
+  push:
+  merge_group:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: net-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  edge:
+    name: Promises, scenarios, made-up worlds
+    runs-on: ${{ fromJSON(vars.LINUX_RUNNER || '"ubuntu-latest"') }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+
+      - name: Refuse a known break that main does not list
+        if: ${{ github.ref != 'refs/heads/main' }}
+        run: |
+          list=internal/edge/testdata/known-breaks
+          git fetch --quiet --depth=1 origin main
+          git show FETCH_HEAD:${list} > /tmp/main 2>/dev/null || { echo "main has no list yet"; exit 0; }
+          grep '^step ' ${list} | sort > /tmp/here
+          new="$(grep '^step ' /tmp/main | sort | comm -13 - /tmp/here)"
+          [ -z "${new}" ] || { echo "::error title=The list of known breaks only gets shorter::${new}"; exit 1; }
+
+      # The run gets a network of its own with nothing but a loopback, so no fault can reach a real provider.
+      - name: Let a program make a network of its own
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      - name: Run it
+        run: go test ./internal/edge -v

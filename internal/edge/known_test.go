@@ -57,7 +57,11 @@ func known(where string, b Broken) bool {
 
 func TestMain(m *testing.M) {
 	flag.Parse()
-	if err := readKnownBreaks(); err != nil {
+	err := loopback()
+	if err == nil {
+		err = readKnownBreaks()
+	}
+	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}

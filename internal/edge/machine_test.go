@@ -96,6 +96,14 @@ func newLab(dir string, ca authority) *Lab {
 		v, ok := m.env[key]
 		return v, ok, true
 	}
+	syscall.EdgeFlock = func(fd, how int) error {
+		for {
+			if err := syscall.Flock(fd, how|syscall.LOCK_NB); err != syscall.EWOULDBLOCK {
+				return err
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
 	signal.EdgeNotify = func(c chan<- os.Signal) {
 		if m := l.me(); m != nil && m.worker != nil {
 			m.worker.signals = append(m.worker.signals, c)
@@ -273,10 +281,14 @@ func (m *Machine) lid(d time.Duration) {
 
 // client is an HTTP client on this machine.
 func (m *Machine) client() *http.Client {
-	return &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
-		runtime.EdgeSetMachine(m.id)
-		return m.lab.net.Dial(ctx, 0, network, address)
-	}, IdleConnTimeout: 90 * time.Second}}
+	return &http.Client{Transport: &http.Transport{DialContext: m.dial, IdleConnTimeout: 90 * time.Second}}
+}
+
+func (m *Machine) dial(ctx context.Context, network, address string) (net.Conn, error) {
+	was := runtime.EdgeMachine()
+	runtime.EdgeSetMachine(m.id)
+	defer runtime.EdgeSetMachine(was)
+	return m.lab.net.Dial(ctx, 0, network, address)
 }
 
 // call asks the daemon as its owner does.
@@ -333,7 +345,7 @@ func (m *Machine) sr(...string) { panic("sr runs beside the real binary only") }
 
 // chat is a conversation of an agent on this machine.
 func (m *Machine) chat(name, model string, headers ...string) *Chat {
-	c := &Chat{w: m.lab.World, client: m.client(), url: "http://" + door, from: m.id, name: name, model: model, headers: headers}
+	c := &Chat{w: m.lab.World, client: m.client(), dial: m.dial, url: "http://" + door, from: m.id, name: name, model: model, headers: headers}
 	c.away = func(from, to time.Time) (ever, still bool) {
 		m.lab.mu.Lock()
 		defer m.lab.mu.Unlock()
