@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/account"
+	"github.com/discordwell/subrouter/internal/budget"
 )
 
 var ErrNoAccounts = errors.New("no accounts available")
@@ -172,6 +173,10 @@ type Score struct {
 	// table WithResetChoices attached, a peer's as its holder published it.
 	// Zero is none.
 	ResetChoice ResetChoice
+	// Budget is what the account holds by its last reading (PATCHES §146): a
+	// local account's from the table WithBudgets attached, a peer's from its
+	// row. Nil is no current reading, which is neither empty nor full.
+	Budget      *budget.Account
 	queueClosed bool
 	// pinOnly marks one of this daemon's own accounts that takes pinned
 	// sessions only (PATCHES §98, WithPinOnlyAccounts).
@@ -183,6 +188,10 @@ type Score struct {
 	// an Opus or Sonnet turn with §118's switch on (Scheduler.HoldsForFable),
 	// so the account's Fable line binds (heldForFable).
 	fableHoldBinds bool
+	// onBudget and quotaPool are set by the scheduler that reads the score: it
+	// ranks on Budget (Scheduler.RankOnBudget), for turns on that pool.
+	onBudget  bool
+	quotaPool string
 
 	// weeklyDebit and shortDebit are what ApplyLiveDebit took off
 	// WeeklyHeadroom and ShortHeadroom (after its 0.01 floor); zero when
@@ -290,6 +299,13 @@ type Scheduler struct {
 	// fablePool marks a scheduler ForModel scoped to the Fable pool, the only
 	// one an account chosen for its Fable meter is loaded on (PATCHES §95.2).
 	fablePool bool
+	// quotaPool is the ModelKey ForModel narrowed the scheduler to.
+	quotaPool string
+	// budgets is what this daemon's own accounts hold, keyed by ScoreKey
+	// (WithBudgets), and onBudget whether new sessions are ranked on it
+	// (RankOnBudget).
+	budgets  map[string]*budget.Account
+	onBudget bool
 	// fableHoldIgnored ranks as if no account were held for Fable: the
 	// ranking FableHoldKeptOff compares against (PATCHES §118).
 	fableHoldIgnored bool
@@ -724,6 +740,7 @@ func (s Scheduler) ForModel(model string) Scheduler {
 	// path.
 	s.nonFableClaudeTurn = claudeFamilyPoolKeys[key] && key != claudeFablePoolKey
 	s.fablePool = key == claudeFablePoolKey
+	s.quotaPool = key
 	if key == "" || !s.hasModelScore(key) {
 		return s
 	}
@@ -1203,6 +1220,7 @@ func (s Scheduler) measuredScore(provider account.Provider, accountID string) Sc
 		score = Score{AccountID: accountID, Provider: provider, Headroom: 1, ShortHeadroom: 1}
 	}
 	score.fableHoldBinds = s.HoldsForFable()
+	score.onBudget, score.quotaPool = s.onBudget, s.quotaPool
 	if s.now != nil {
 		score.asOf = s.now()
 	}
@@ -1218,6 +1236,7 @@ func (s Scheduler) measuredScore(provider account.Provider, accountID string) Sc
 		return score
 	}
 	score.ResetChoice = s.resetChoices[key]
+	score.Budget = s.budgets[key]
 	score.loading = s.loads(score.ResetChoice)
 	if s.sessionCounts != nil {
 		score.Sessions = countFor(s.sessionCounts, key, accountID)
@@ -1418,6 +1437,11 @@ func (s Score) routableForNewSession(now time.Time, allowEndgame bool) bool {
 	}
 	if s.queueClosed || s.pinOnly {
 		return false
+	}
+	if s.onBudget && allowEndgame {
+		// A crowded account can still take one: it ranks last, as an account at
+		// its session cap does under the rules below.
+		return s.open() && s.offer(now).Standing < budget.Spent
 	}
 	return s.usableForNewSession() || (allowEndgame && (s.endgameDrainEligible(now) || s.loadEligible(now)))
 }

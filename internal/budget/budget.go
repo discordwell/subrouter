@@ -247,11 +247,18 @@ type Standing int
 const (
 	// Open has budget its running sessions are not expected to use.
 	Open Standing = iota
+	// Unread has no current reading. It may have a full week or nothing, so it
+	// comes after every account known to have room.
+	Unread
 	// Crowded has budget, but its running sessions are expected to use it.
 	Crowded
 	// Spent has nothing for the model.
 	Spent
 )
+
+func (s Standing) String() string {
+	return [...]string{"open", "unread", "crowded", "spent"}[s]
+}
 
 // An Offer is an account as a place for one more session of a model. It is a
 // function of that account and the moment alone, so offers sort in one order,
@@ -268,20 +275,30 @@ type Offer struct {
 	Sessions int
 }
 
-// Offer is what the account holds for a session of model now.
+// Offer is what the account holds for a session of model now, the week behind
+// its next reset included.
 func (a *Account) Offer(model string, now time.Time) Offer {
+	o := a.Unclaimed(model, now)
+	if o.Standing == Open || !a.claimable(now) || a.Resets[0].Model != "" && a.Resets[0].Model != model {
+		return o
+	}
+	fresh := a.claimed(now)
+	o.Standing, o.Claim, o.Room, o.Loss = Open, true, fresh.Room(model), fresh.Loss(model, now)
+	if expires := a.Resets[0].Expires; expires.After(o.Loss.At) {
+		// The week refills by itself first, and the reset can still be used
+		// after that.
+		o.Loss.At, o.Loss.StartBy, o.Loss.Expiry = expires, expires, true
+	}
+	return o
+}
+
+// Unclaimed is what the account holds for a session of model now with no
+// claim, for a caller that cannot make one.
+func (a *Account) Unclaimed(model string, now time.Time) Offer {
 	o := Offer{ID: a.ID, Standing: Spent, Loss: a.Loss(model, now), Room: a.Room(model), Sessions: a.Sessions}
 	switch {
 	case a.Sessions < a.Most(model, now):
 		o.Standing = Open
-	case a.claimable(now) && (a.Resets[0].Model == "" || a.Resets[0].Model == model):
-		fresh := a.claimed(now)
-		o.Standing, o.Claim, o.Room, o.Loss = Open, true, fresh.Room(model), fresh.Loss(model, now)
-		if expires := a.Resets[0].Expires; expires.After(o.Loss.At) {
-			// The week refills by itself first, and the reset can still be used
-			// after that.
-			o.Loss.At, o.Loss.StartBy, o.Loss.Expiry = expires, expires, true
-		}
 	case o.Room > 0:
 		o.Standing = Crowded
 	}
@@ -294,6 +311,8 @@ func Compare(x, y Offer) int {
 	switch {
 	case x.Standing != y.Standing:
 		return cmp.Compare(x.Standing, y.Standing)
+	case x.Standing == Unread:
+		return cmp.Compare(x.Sessions, y.Sessions)
 	case x.Standing == Crowded:
 		each := func(o Offer) float64 { return o.Room / float64(o.Sessions+1) }
 		return -cmp.Compare(each(x), each(y))
@@ -366,6 +385,8 @@ func (o Offer) Why(now time.Time) string {
 	switch {
 	case o.Standing == Spent:
 		return "it has nothing left"
+	case o.Standing == Unread:
+		return "no current reading says what it has"
 	case o.Standing == Crowded:
 		return fmt.Sprintf("its %d sessions are expected to use the %s it has", o.Sessions, weeks(o.Room))
 	case o.Claim:

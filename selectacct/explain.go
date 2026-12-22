@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/account"
+	"github.com/discordwell/subrouter/internal/budget"
 )
 
 // Ranking explanation.
@@ -160,6 +161,19 @@ func (s Scheduler) compare(left, right account.Account, now time.Time, allowEndg
 					return leftBindings > rightBindings, "already shared, so binding it costs no fresh slot"
 				}
 			}
+		}
+		// Ranking on budget (PATCHES §146) replaces every clause from here to
+		// the tie-breaks. One clock and one account make an offer, so offers
+		// are in one order.
+		if s.onBudget && allowEndgame {
+			leftOffer, rightOffer := leftScore.offer(now), rightScore.offer(now)
+			switch by := budget.Compare(leftOffer, rightOffer); {
+			case by < 0:
+				return true, leftOffer.Why(now)
+			case by > 0:
+				return false, rightOffer.Why(now)
+			}
+			return compareTied(left, right, leftScore, rightScore)
 		}
 		// The Fable week hold (PATCHES §118): an Opus or Sonnet turn goes to
 		// an account at or under its Fable line only when every account that
@@ -333,6 +347,11 @@ func (s Scheduler) compare(left, right account.Account, now time.Time, allowEndg
 			return leftBucket > rightBucket, "its short window expires sooner, so that budget is worth spending now"
 		}
 	}
+	return compareTied(left, right, leftScore, rightScore)
+}
+
+// compareTied orders two accounts nothing above it separated.
+func compareTied(left, right account.Account, leftScore, rightScore Score) (bool, string) {
 	// Local preference outranks every SECONDARY signal. It sits below the rate
 	// terms -- weekly pace already carries the LocalPreferenceRatio advantage,
 	// and an expiring peer budget is a real reason to cross the network -- but
