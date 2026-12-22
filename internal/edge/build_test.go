@@ -206,6 +206,10 @@ func TestMain(*testing.M) {
 }
 
 func build() (int, error) {
+	turn, err := staySmall()
+	if err != nil {
+		return 0, err
+	}
 	work, err := filepath.EvalSymlinks(os.TempDir())
 	if err == nil {
 		work, err = os.MkdirTemp(work, "e-") // short, since the path of a Unix socket must fit in 104 bytes
@@ -229,7 +233,6 @@ func build() (int, error) {
 		cleanUp(work)
 		os.Exit(1)
 	}()
-	staySmall()
 	here, err := os.Getwd()
 	if err != nil {
 		return 0, err
@@ -367,6 +370,9 @@ func build() (int, error) {
 		inner.SysProcAttr = &syscall.SysProcAttr{}
 	}
 	inner.SysProcAttr.Setpgid = true
+	if turn != nil {
+		inner.ExtraFiles = append(inner.ExtraFiles, turn)
+	}
 	if err := inner.Start(); err != nil {
 		return 0, err
 	}
@@ -375,17 +381,34 @@ func build() (int, error) {
 	return inner.ProcessState.ExitCode(), nil
 }
 
-// staySmall keeps a run on a Mac to four worlds or stories side by side, two compilers, and the lowest priority but
-// four. Somebody works there: such load once made a sign-in fail (2026-12-22). A large round belongs on GitHub.
-func staySmall() {
+// staySmall keeps the net to one run at a time on a Mac, with four worlds or stories side by side, two compilers, and
+// the lowest priority but four. Somebody works there: such load once made a sign-in fail (2026-12-22). A large round
+// belongs on GitHub.
+//
+// The turn is a lock on the folder for temporary files. The run and its worlds inherit it, so it ends with the last of
+// them, however they end.
+func staySmall() (turn *os.File, err error) {
 	if runtime.GOOS != "darwin" {
-		return
+		return nil, nil
 	}
 	_ = syscall.Setpriority(syscall.PRIO_PROCESS, 0, 15)
 	os.Setenv("GOFLAGS", strings.TrimSpace(os.Getenv("GOFLAGS")+" -p=2"))
 	if runtime.GOMAXPROCS(0) > 4 {
 		os.Setenv("GOMAXPROCS", "4")
 	}
+	if turn, err = os.Open(os.TempDir()); err != nil {
+		return nil, err
+	}
+	if syscall.Flock(int(turn.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) == nil {
+		return turn, nil
+	}
+	began := time.Now()
+	fmt.Println("Another run of the net is going on this Mac, and this one waits for it. The wait counts as time of this run (-timeout).")
+	for err = syscall.EINTR; err == syscall.EINTR; {
+		err = syscall.Flock(int(turn.Fd()), syscall.LOCK_EX)
+	}
+	fmt.Println("It waited", time.Since(began).Round(time.Second))
+	return turn, err
 }
 
 var packageMain = regexp.MustCompile(`(?m)^package main$`)
