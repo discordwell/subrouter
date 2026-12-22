@@ -22,6 +22,9 @@ func TestKeptCountsEqualARecountWhateverHappens(t *testing.T) {
 			rng := rand.New(rand.NewPCG(seed, 154))
 			path := filepath.Join(t.TempDir(), "sessions.json")
 			ours, theirs := unsyncedStore(t, path), unsyncedStore(t, path)
+			if seed%2 == 1 {
+				ours.SaveBehind()
+			}
 			account := func() string { return fmt.Sprintf("account-%d", rng.IntN(6)) }
 			session := func() Ref {
 				ref := Ref{AgentType: []string{"claude", "codex", "pi", "Claude"}[rng.IntN(4)], SessionID: fmt.Sprintf("s-%d", rng.IntN(900))}
@@ -30,12 +33,15 @@ func TestKeptCountsEqualARecountWhateverHappens(t *testing.T) {
 				}
 				return ref
 			}
-			for range 700 {
-				ref, used := session(), time.Now().UTC().Add(-time.Duration(rng.IntN(120))*time.Minute)
-				key := ScopedSessionKey(ref.AgentType, ref.SessionID)
-				ours.data.put(key, Assignment{AgentType: NormalizeAgentType(ref.AgentType), SessionID: ref.SessionID, AccountID: account(), CreatedAt: used, UpdatedAt: used})
-			}
-			if err := ours.saveLocked(); err != nil {
+			if err := ours.saveWith(func(now time.Time) bool {
+				for range 700 {
+					ref, used := session(), now.Add(-time.Duration(rng.IntN(120))*time.Minute)
+					key, assignment := blank(ref.AgentType, ref.SessionID, used)
+					assignment.AccountID = account()
+					ours.data.put(key, assignment)
+				}
+				return true
+			}); err != nil {
 				t.Fatal(err)
 			}
 			for step := range 200 {

@@ -43,13 +43,11 @@ func BenchmarkTurn(b *testing.B) {
 }
 
 // A turn once copied and sorted the whole session list several times over to
-// count each account's sessions: a third of a box's processor time with 2,200
-// sessions (PATCHES §154).
+// count each account's sessions, and wrote the whole session file for each
+// answer: half of a box's processor time with 2,200 sessions (PATCHES §154).
 func TestATurnCostsTheSameHoweverManySessionsAreStored(t *testing.T) {
 	bytesPerTurn := func(stored int) uint64 {
-		server := turnCostServer(t, stored)
-		server.Hold = nil
-		daemon := newProxyTestServer(t, server.Handler())
+		daemon := newProxyTestServer(t, turnCostServer(t, stored).Handler())
 		const turns, live = 20, 5
 		for i := range live {
 			takeTurn(t, daemon.URL, turnCostSession(i))
@@ -183,6 +181,7 @@ func turnCostServer(t testing.TB, stored int) Server {
 	if err != nil {
 		t.Fatal(err)
 	}
+	store.SaveBehind()
 	return Server{
 		ClaudeUpstream: mustURL(t, stubClaude(t).URL),
 		Accounts:       pool,
