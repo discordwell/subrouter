@@ -46,7 +46,7 @@ var surprises = []struct {
 		return grant(codex, accounts.ResetKindCodexRateLimits, 72*time.Hour, true)
 	}},
 	{"a five-hour window", 0, func(*Scenario, *rand.Rand) func(*world) {
-		return addMeter(claude, Meter{Name: FiveHourMeter, Size: sessionShare, Window: fiveHour})
+		return addMeter(claude, fiveHourOf(claude, 1))
 	}},
 	{"an Opus limit", 0, func(*Scenario, *rand.Rand) func(*world) {
 		return addMeter(claude, Meter{Name: "opus", Model: Opus, Size: 0.3, Window: week})
@@ -81,7 +81,7 @@ func game(i int, draw *rand.Rand) Scenario {
 			a.Meters = append(a.Meters, Meter{Name: FableMeter, Model: Fable, Size: fableShare, Used: fable * fableShare, Window: week, Rolls: rolls})
 			history.fable = steady(fable, rolls.Sub(start))
 		} else if size == 1 {
-			a.Meters = append(a.Meters, Meter{Name: FiveHourMeter, Size: sessionShare, Window: fiveHour})
+			a.Meters = append(a.Meters, fiveHourOf(codex, 1))
 		}
 		if resets {
 			kind, restarts := accounts.ResetKindClaudeWeek, false

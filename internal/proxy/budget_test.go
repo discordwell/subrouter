@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -166,7 +167,7 @@ func TestAnUnreadAccountComesBetweenRoomAndNone(t *testing.T) {
 	}
 }
 
-func TestACodexWindowIsKnownByItsLength(t *testing.T) {
+func TestAWindowIsKnownByItsLength(t *testing.T) {
 	week := func(name string) accounts.UsageWindow { return budgetWindow(name, "", 25, oneWeek, 100*time.Hour) }
 	short := func(name string) accounts.UsageWindow { return budgetWindow(name, "", 50, fiveHours, 2*time.Hour) }
 	const spark = "GPT-5.3-Codex-Spark"
@@ -185,10 +186,16 @@ func TestACodexWindowIsKnownByItsLength(t *testing.T) {
 			budgetWindow("secondary", spark, 100, oneWeek, 50*time.Hour)}, []float64{0.75}},
 		{"a model with a quota of its own spends that alone", "plus", selectacct.ModelKey(spark), []accounts.UsageWindow{week("primary"),
 			budgetWindow("secondary", spark, 90, oneWeek, 50*time.Hour)}, []float64{0.1}},
+		{"a Claude five-hour window", "max 20x", "", []accounts.UsageWindow{short("5h"), week("7d")}, []float64{0.75, 0.11}},
+		{"a Max 5x week and its five-hour window", "max 5x", "", []accounts.UsageWindow{short("5h"), week("7d")}, []float64{0.1875, 0.0275}},
 		{"a workspace's spend cap is no week", "plus", "", []accounts.UsageWindow{budgetWindow(accounts.CodexSpendWindowName, "", 5, 30*24*time.Hour, 200*time.Hour)}, nil},
 	} {
 		var got []float64
-		if a := budgetAccount(readRow(accounts.ProviderCodex, c.plan, c.windows...), c.pool, budgetNow); a != nil {
+		provider := accounts.ProviderCodex
+		if strings.HasPrefix(c.plan, "max") {
+			provider = accounts.ProviderClaude
+		}
+		if a := budgetAccount(readRow(provider, c.plan, c.windows...), c.pool, budgetNow); a != nil {
 			for _, m := range a.Meters {
 				got = append(got, m.Left)
 			}
@@ -295,7 +302,7 @@ func TestTheBudgetReportListsThePoolAndNamesAnUnreadPeer(t *testing.T) {
 	for _, a := range report.Accounts {
 		got = append(got, a.Pool+"/"+a.ID+" "+strconv.Itoa(a.Sessions)+"/"+strconv.Itoa(a.Most)+" "+a.Standing)
 	}
-	if want := []string{"box/theirs 0/7 open", "local/ours 0/15 open"}; !slices.Equal(got, want) || len(report.UnreadPeers) != 0 {
+	if want := []string{"box/theirs 0/5 open", "local/ours 0/5 open"}; !slices.Equal(got, want) || len(report.UnreadPeers) != 0 {
 		t.Errorf("the report lists %v (unread %v), want %v", got, report.UnreadPeers, want)
 	}
 	box.srv.Close()

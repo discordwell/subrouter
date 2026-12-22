@@ -118,6 +118,42 @@ func TestWhenAResetIsClaimed(t *testing.T) {
 	}
 }
 
+// The owner, 2026-12-22, of a Claude account with a five-hour window: it "limits
+// how fast you can spend it down that changes the 12 hour rule to a 25 hour
+// one".
+func TestShortWindowsMakeAWeekTakeLonger(t *testing.T) {
+	windowed := func(a *Account, share float64) *Account {
+		a.Meters = append(a.Meters, Meter{Size: share, Left: share, Window: 5 * time.Hour})
+		return a
+	}
+	const claude, codex = 0.22, 0.159 // a week takes 23h and 31h
+	for _, c := range []struct {
+		name  string
+		share float64
+		rolls float64
+		want  bool
+	}{
+		{"with most of a day to its roll and more after it", claude, 20, false},
+		{"with a day and a half to its roll", claude, 36, true},
+		{"with 28h to its roll, where a week takes 31h", codex, 28, false},
+		{"with 28h to its roll, where a week takes 23h", claude, 28, true},
+	} {
+		a := windowed(account("a", 0, c.rolls), c.share).with(Reset{Expires: in(c.rolls + 60)}).running(1)
+		if why, got := Claim([]*Account{a}, a, []string{"opus"}, now); got != c.want {
+			t.Errorf("%s: claimed %v (%s)", c.name, got, why)
+		}
+	}
+
+	// It has rolled, and its reset expires in 60h: to be empty by then it has to
+	// be started 23h before.
+	rolled := windowed(account("rolled", 1, 160), claude).with(Reset{Expires: in(60)})
+	for hours, want := range map[float64]string{30: "other", 45: "rolled", 60: "rolled"} {
+		if got := place(t, "opus", rolled, account("other", 1, hours)).ID; got != want {
+			t.Errorf("beside a week that rolls in %.0fh a session went to %s, want %s", hours, got, want)
+		}
+	}
+}
+
 // The owner's two ways to meet a limit (2026-12-21): the sessions stay through
 // a claim, unless other budget would be lost while they spend the fresh week.
 func TestSessionsLeaveAnEmptyAccountWhenOtherBudgetIsLostSooner(t *testing.T) {

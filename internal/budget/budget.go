@@ -69,11 +69,11 @@ const (
 	// nearlySpent is the share under which a meter counts as spent. A claim at
 	// the limit needs it (the owner, 2026-11-23).
 	nearlySpent = 0.01
-	// spendTime is how long a full week takes to spend: the fastest day on
+	// fastestWeek is how long a full week takes to spend: the fastest day on
 	// record took one. A claim with less time than that gives less than a week,
 	// which is the owner's rule of 2026-11-24 against claims in the last 24
 	// hours before a refill.
-	spendTime = 24 * time.Hour
+	fastestWeek = 24 * time.Hour
 	// ClaimLead is how long before its expiry a reset is claimed whatever is
 	// left: time for six tries, ten minutes apart (PATCHES §142).
 	ClaimLead = time.Hour
@@ -149,20 +149,23 @@ func (a *Account) Loss(model string, now time.Time) Loss {
 		}
 	}
 	l.StartBy = l.At
-	for _, m := range a.Meters {
-		if m.counts(model) && m.Window < w.Window && !l.At.IsZero() {
-			needs := time.Duration(w.Left / m.Size * float64(m.Window))
-			l.StartBy = earlier(l.StartBy, l.At.Add(-needs))
-		}
+	if !l.At.IsZero() {
+		l.StartBy = l.At.Add(-time.Duration(l.Share * float64(a.throttled(model))))
 	}
 	return l
 }
 
-func earlier(a, b time.Time) time.Time {
-	if b.Before(a) {
-		return b
+// throttled is how long short windows make a full week take, however fast a
+// session of model spends: a week of five full five-hour windows takes 25
+// hours. It is zero without one.
+func (a *Account) throttled(model string) time.Duration {
+	w, slowest := a.week(), 0.0
+	for _, m := range a.Meters {
+		if m.counts(model) && m.Window < w.Window {
+			slowest = max(slowest, w.Size/m.Size*float64(m.Window))
+		}
 	}
-	return a
+	return time.Duration(slowest)
 }
 
 // Gain is the share of its meter that a claim of the account's next reset adds
@@ -202,24 +205,29 @@ func (a *Account) usable(now time.Time) float64 {
 	if a.Resets[0].Restarts {
 		return a.Gain(now)
 	}
-	return min(a.Gain(now), spending(a.week().Refills.Sub(now)))
+	return min(a.Gain(now), a.spending(a.week().Refills.Sub(now)))
 }
 
 // gainAfterRefill is what the next reset would add if the free refill were
 // spent first and the reset claimed then, before it expires.
 func (a *Account) gainAfterRefill() float64 {
 	r, w := a.Resets[0], a.week()
-	spent := spending(r.Expires.Sub(w.Refills))
+	spent := a.spending(r.Expires.Sub(w.Refills))
 	if r.Restarts {
-		return spent * (1 - float64(spendTime)/float64(w.Window))
+		return spent * (1 - float64(a.spendTime())/float64(w.Window))
 	}
 	return spent
 }
 
 // spending is the share of a full week that can be spent in d.
-func spending(d time.Duration) float64 {
-	return max(0, min(1, float64(d)/float64(spendTime)))
+func (a *Account) spending(d time.Duration) float64 {
+	return max(0, min(1, float64(d)/float64(a.spendTime())))
 }
+
+// spendTime is how long a full week takes on this account. The owner,
+// 2026-12-22, of a five-hour window: it "limits how fast you can spend it
+// down", which "changes the 12 hour rule to a 25 hour one".
+func (a *Account) spendTime() time.Duration { return max(fastestWeek, a.throttled("")) }
 
 // claimed is the account once its next reset is claimed.
 func (a *Account) claimed(now time.Time) *Account {
