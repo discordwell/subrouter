@@ -304,6 +304,7 @@ env -u CODEX_HOME -u SUBROUTER_CLOUD_CONFIG SUBROUTER_STATE_DIR=$t/state HOME=$t
 | Command | Answer |
 |---|---|
 | `srq serving [<session-id>] [--json]` | The account that serves the session. With no ID, it reads `CLAUDE_CODE_SESSION_ID`. |
+| `srq pool --why [--json]` | What becomes of each account's budget, on this daemon and each peer, soonest lost first, with the sessions on it and the most it can pay for (§146.2). |
 | `srq pool [--local\|--remote] [--json]` | Each provider's accounts, meters, and `new=` verdicts, on this daemon and each peer, with the accounts chosen for a reset (§95). |
 | `srq dir <label>` | The profile directory of one account, from the daemon. |
 | `srq selftest` | The regression fixtures. It needs no daemon. |

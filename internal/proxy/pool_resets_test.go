@@ -187,6 +187,8 @@ func TestAPeersResetsListChangesNoRanking(t *testing.T) {
 		}
 		for i := range candidates {
 			candidates[i].Peer = nil
+			// The budget model reads the list, and the rules do not (§146.1).
+			candidates[i].Score.Budget = nil
 		}
 		return candidates
 	}

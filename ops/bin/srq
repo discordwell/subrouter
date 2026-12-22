@@ -27,6 +27,7 @@ Usage:
   srq serving [--json]     which account serves this session
   srq pool    [--json]     per-provider pool status, LOCAL + REMOTE peer
               [--local|--remote]  restrict to one side
+              [--why]  what becomes of each account's budget, soonest lost first
   srq dir <label>          the profile dir for one account, from the DAEMON
   srq resets  [--json]     every saved reset in the pool, soonest expiry first
   srq selftest             run the regression fixtures (no daemon needed)
@@ -1295,7 +1296,40 @@ def _peer_label(url):
     return u.netloc or (url or "peer")
 
 
+BUDGET_PATH = "/_subrouter/budget.json"
+
+
+def budget_lines(report):
+    """`srq pool --why`: one line an account, in the order the daemon's budget
+    model spends them (PATCHES §146.2), with the daemon's own sentence. The
+    figures are the sessions on the account and the most it can pay for."""
+    lines, rows = [], report.get("accounts") or []
+    for provider in sorted({r["provider"] for r in rows}):
+        lines.append(f"{provider}, soonest lost first")
+        sub = [(r["standing"], account_name(r), r["pool"], f"{r['sessions']}/{r['most']}", r["why"])
+               for r in rows if r["provider"] == provider]
+        widths = [max(len(row[i]) for row in sub) for i in range(4)]
+        lines += ["  " + "  ".join([*(cell.ljust(w) for cell, w in zip(row, widths)), row[4]]) for row in sub]
+        lines.append("")
+    lines += [f"{REMOTE_UNREADABLE}  peer {name}: {why}; its accounts are MISSING"
+              for name, why in sorted((report.get("unread_peers") or {}).items())]
+    return lines
+
+
+def cmd_pool_why(argv):
+    try:
+        report = _get(BUDGET_PATH)
+    except SrqError as e:
+        if "HTTP 404" not in str(e):
+            raise
+        raise SrqError("this daemon says nothing of budgets: it is from before PATCHES §146.2") from e
+    print(json.dumps(report, indent=2) if "--json" in argv else "\n".join(budget_lines(report)))
+    return 0
+
+
 def cmd_pool(argv):
+    if "--why" in argv:
+        return cmd_pool_why(argv)
     want_local = "--remote" not in argv
     want_remote = "--local" not in argv
     cfgs = remote_configs() if want_remote else []
@@ -3616,6 +3650,23 @@ def cmd_selftest(_argv):
               pool_output().splitlines()[-1] == "pool burn: not read (HTTP 500)")
     finally:
         globals().update(saved)
+
+    print("srq pool --why: one line an account, in the daemon's order, with its sentence (PATCHES §146.2)")
+    entry = lambda pool, ident, standing, why, sessions=0, most=16, provider="claude": {
+        "pool": pool, "provider": provider, "id": ident, "standing": standing, "sessions": sessions, "most": most, "why": why}
+    check("the accounts keep the daemon's order, by provider, and an unread peer is loud", budget_lines(
+        {"accounts": [entry("box", "claude-22", "open", "loses 3% of a week in 15h, when its week rolls", 1, 1),
+                      entry("local", "claude-04", "unread", "no current reading says what it has", 0, 0),
+                      entry("box", "codex-01", "open", "loses 60% of a week in 90h, when its week rolls", 0, 10, "codex")],
+         "unread_peers": {"box-2": "no usage reading from it yet"}}) == [
+        "claude, soonest lost first",
+        "  open    claude-22  box    1/1  loses 3% of a week in 15h, when its week rolls",
+        "  unread  claude-04  local  0/0  no current reading says what it has",
+        "",
+        "codex, soonest lost first",
+        "  open  codex-01  box  0/10  loses 60% of a week in 90h, when its week rolls",
+        "",
+        f"{REMOTE_UNREADABLE}  peer box-2: no usage reading from it yet; its accounts are MISSING"])
 
     print("srq tokens: each account's tokens by kind, their API price and what they bought on its meters (PATCHES §119)")
     # The owner could not see per account how many tokens of each kind it

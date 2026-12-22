@@ -1,0 +1,306 @@
+package proxy
+
+import (
+	"embed"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/budget"
+	"github.com/discordwell/subrouter/selectacct"
+)
+
+// PATCHES §146.1 and §146.2: what the budget model is told of each account, and
+// where it would place a turn beside where the router did.
+
+//go:embed testdata/usage_bodies.json
+var usageBodies embed.FS
+
+// savedBodies is the usage-status bodies of a real pool at one moment, under
+// made-up names: a laptop's own rows and its two peers'.
+type savedBodies struct {
+	At    time.Time
+	Own   json.RawMessage
+	Peers map[string]json.RawMessage
+}
+
+func loadUsageBodies(t *testing.T) savedBodies {
+	t.Helper()
+	raw, err := usageBodies.ReadFile("testdata/usage_bodies.json")
+	var saved savedBodies
+	if err == nil {
+		err = json.Unmarshal(raw, &saved)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return saved
+}
+
+// The order and the sentences are what the model gave on these bodies when it
+// was chosen. A pin-only account is not of the pool.
+func TestSavedUsageBodiesGiveTheModelsOrder(t *testing.T) {
+	saved := loadUsageBodies(t)
+	var all []BudgetedEntry
+	for pool, body := range map[string]json.RawMessage{"laptop": saved.Own, "box-1": saved.Peers["box-1"], "box-2": saved.Peers["box-2"]} {
+		entries, unread := peerBudgets(pool, AdminSnapshot{Body: body, At: saved.At}, saved.At)
+		if unread != "" {
+			t.Fatalf("%s: %s", pool, unread)
+		}
+		all = append(all, entries...)
+	}
+	for provider, want := range map[accounts.Provider][]string{
+		accounts.ProviderClaude: {"claude-22", "claude-11", "claude-16", "claude-21", "claude-02", "claude-04", "claude-10",
+			"claude-05", "claude-01", "claude-13", "claude-14", "claude-12", "claude-19", "claude-15", "claude-18", "claude-17",
+			"claude-03", "claude-07", "claude-08", "claude-20", "claude-23", "claude-06", "claude-09"},
+		accounts.ProviderCodex: {"codex-04", "codex-03", "codex-06", "codex-07", "codex-05", "codex-01", "codex-02"},
+	} {
+		var got []string
+		sortBudgeted(all)
+		for _, entry := range all {
+			if entry.Provider == provider {
+				got = append(got, entry.ID)
+			}
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%s in the order\n%v, want\n%v", provider, got, want)
+		}
+	}
+	for id, want := range map[string]string{
+		"claude-22": "loses 3% of a week in 15h, when its week rolls",
+		"claude-19": "loses 90% of a week in 79h, when its saved reset expires",
+		"claude-09": "empty, rolls in 9h, and its saved reset is kept for the week after",
+	} {
+		if i := slices.IndexFunc(all, func(e BudgetedEntry) bool { return e.ID == id }); all[i].Why != want {
+			t.Errorf("%s: %q, want %q", id, all[i].Why, want)
+		}
+	}
+}
+
+var budgetNow = time.Date(2026, 1, 5, 12, 0, 0, 0, time.UTC)
+
+// readRow is an account read two minutes before budgetNow.
+func readRow(provider accounts.Provider, plan string, windows ...accounts.UsageWindow) AccountUsageStatus {
+	row := AccountUsageStatus{PlanType: plan, Windows: windows, UsageFetchedAt: budgetNow.Add(-2 * time.Minute)}
+	row.ID, row.Provider, row.AuthMode = "a", provider, accounts.AuthModeOAuth
+	return row
+}
+
+func budgetWindow(name, feature string, used float64, length, resets time.Duration) accounts.UsageWindow {
+	return accounts.UsageWindow{Name: name, Feature: feature, UsedPercent: used, LimitWindowSeconds: int64(length / time.Second),
+		ResetAfterSeconds: int64(resets/time.Second) + 120, ResetAt: budgetNow.Add(resets)}
+}
+
+const (
+	fiveHours = 5 * time.Hour
+	oneWeek   = 7 * 24 * time.Hour
+)
+
+func TestAReadingThatSaysNothingIsNeitherEmptyNorFull(t *testing.T) {
+	week := budgetWindow("7d", "", 40, oneWeek, 60*time.Hour)
+	rowWith := func(change func(*AccountUsageStatus)) AccountUsageStatus {
+		row := readRow(accounts.ProviderClaude, "max 20x", week)
+		change(&row)
+		return row
+	}
+	for _, c := range []struct {
+		name string
+		row  AccountUsageStatus
+		read bool
+	}{
+		{"a current reading", rowWith(func(*AccountUsageStatus) {}), true},
+		{"one 15 minutes old", rowWith(func(r *AccountUsageStatus) { r.UsageFetchedAt = budgetNow.Add(-15 * time.Minute) }), true},
+		{"one 16 minutes old", rowWith(func(r *AccountUsageStatus) { r.UsageFetchedAt = budgetNow.Add(-16 * time.Minute) }), false},
+		{"one with no date", rowWith(func(r *AccountUsageStatus) { r.UsageFetchedAt = time.Time{} }), false},
+		{"an account the provider refused", rowWith(func(r *AccountUsageStatus) { r.Windows, r.UsageFetchedAt = nil, time.Time{} }), false},
+		{"a five-hour window and no week, as after a claim", rowWith(func(r *AccountUsageStatus) {
+			r.Windows = []accounts.UsageWindow{budgetWindow("5h", "", 10, fiveHours, time.Hour)}
+		}), false},
+		{"a full week that has rolled since", rowWith(func(r *AccountUsageStatus) {
+			r.Windows = []accounts.UsageWindow{budgetWindow("7d", "", 100, oneWeek, -time.Minute)}
+		}), false},
+		{"a used week that does not say when it rolls", rowWith(func(r *AccountUsageStatus) {
+			r.Windows = []accounts.UsageWindow{{Name: "7d", UsedPercent: 40, LimitWindowSeconds: 604800}}
+		}), false},
+	} {
+		entry := budgetedEntry("local", c.row, 0, 0, budgetNow)
+		if read := entry.Standing == "open"; read != c.read || !read && entry.Standing != "unread" {
+			t.Errorf("%s: %s, %s", c.name, entry.Standing, entry.Why)
+		}
+	}
+}
+
+func TestAnUnreadAccountComesBetweenRoomAndNone(t *testing.T) {
+	week := func(used float64) *budget.Account {
+		return budgetAccount(readRow(accounts.ProviderClaude, "max 20x", budgetWindow("7d", "", used, oneWeek, 60*time.Hour)), "", budgetNow)
+	}
+	scores := []selectacct.Score{}
+	for _, id := range []string{"a-spent", "b-full", "c-unread", "d-room"} {
+		scores = append(scores, selectacct.Score{AccountID: id, Provider: accounts.ProviderClaude, Headroom: 1, ShortHeadroom: 1})
+	}
+	key := func(id string) string { return selectacct.ScoreKey(accounts.ProviderClaude, id) }
+	scheduler := selectacct.NewScheduler(scores).WithClock(func() time.Time { return budgetNow }).
+		WithBudgets(map[string]*budget.Account{key("a-spent"): week(100), key("b-full"): week(90), key("d-room"): week(50)}).
+		WithLiveSessionCounts(map[string]int{key("b-full"): 2}).RankOnBudget(true)
+	var pool []accounts.Account
+	for _, score := range scores {
+		pool = append(pool, accounts.Account{ID: score.AccountID, Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth})
+	}
+	ranked, err := scheduler.Explain(pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, entry := range ranked {
+		got = append(got, entry.Account.ID)
+	}
+	if want := []string{"d-room", "c-unread", "b-full", "a-spent"}; !slices.Equal(got, want) {
+		t.Errorf("ranked %v, want %v", got, want)
+	}
+}
+
+func TestACodexWindowIsKnownByItsLength(t *testing.T) {
+	week := func(name string) accounts.UsageWindow { return budgetWindow(name, "", 25, oneWeek, 100*time.Hour) }
+	short := func(name string) accounts.UsageWindow { return budgetWindow(name, "", 50, fiveHours, 2*time.Hour) }
+	const spark = "GPT-5.3-Codex-Spark"
+	for _, c := range []struct {
+		name    string
+		plan    string
+		pool    string
+		windows []accounts.UsageWindow
+		want    []float64 // what is left of each meter, the week's first
+	}{
+		{"the week beside a five-hour window", "plus", "", []accounts.UsageWindow{short("primary"), week("secondary")}, []float64{0.75, 0.0795}},
+		{"the same with the names changed over", "plus", "", []accounts.UsageWindow{week("primary"), short("secondary")}, []float64{0.75, 0.0795}},
+		{"a Pro week", "pro", "", []accounts.UsageWindow{week("primary")}, []float64{11.25}},
+		{"a plan nobody measured", "team", "", []accounts.UsageWindow{week("primary")}, []float64{0.75}},
+		{"a limit of another model is no limit", "plus", "gpt5", []accounts.UsageWindow{week("primary"),
+			budgetWindow("secondary", spark, 100, oneWeek, 50*time.Hour)}, []float64{0.75}},
+		{"a model with a quota of its own spends that alone", "plus", selectacct.ModelKey(spark), []accounts.UsageWindow{week("primary"),
+			budgetWindow("secondary", spark, 90, oneWeek, 50*time.Hour)}, []float64{0.1}},
+		{"a workspace's spend cap is no week", "plus", "", []accounts.UsageWindow{budgetWindow(accounts.CodexSpendWindowName, "", 5, 30*24*time.Hour, 200*time.Hour)}, nil},
+	} {
+		var got []float64
+		if a := budgetAccount(readRow(accounts.ProviderCodex, c.plan, c.windows...), c.pool, budgetNow); a != nil {
+			for _, m := range a.Meters {
+				got = append(got, m.Left)
+			}
+		}
+		if fmt.Sprintf("%.4f", got) != fmt.Sprintf("%.4f", c.want) {
+			t.Errorf("%s: left %.4f, want %.4f", c.name, got, c.want)
+		}
+	}
+}
+
+func TestOnlyADatedResetOfAKnownKindIsBudget(t *testing.T) {
+	expires := budgetNow.Add(30 * time.Hour)
+	date := expires.Format(time.RFC3339)
+	week := accounts.HeldReset{Kind: accounts.ResetKindClaudeWeek, Count: 1, ExpiresAt: date, RestartsClock: accounts.ClockRestartMeasuredNo}
+	change := func(by func(*accounts.HeldReset)) []accounts.HeldReset {
+		held := week
+		by(&held)
+		return []accounts.HeldReset{held}
+	}
+	for _, c := range []struct {
+		name   string
+		resets []accounts.HeldReset
+		loses  time.Time
+	}{
+		{"a week reset", []accounts.HeldReset{week}, expires},
+		{"one whose expiry is not read", change(func(h *accounts.HeldReset) { h.ExpiresAt = "" }), budgetNow.Add(60 * time.Hour)},
+		{"one of an unknown kind", change(func(h *accounts.HeldReset) { h.Kind, h.ManualOnly = accounts.ResetKindUnknown, true }), budgetNow.Add(60 * time.Hour)},
+		{"one that has expired", change(func(h *accounts.HeldReset) { h.ExpiresAt = budgetNow.Add(-time.Minute).Format(time.RFC3339) }), budgetNow.Add(60 * time.Hour)},
+		{"a list not read yet, on a row restored at a start", nil, expires},
+	} {
+		row := readRow(accounts.ProviderClaude, "max 20x", budgetWindow("7d", "", 40, oneWeek, 60*time.Hour))
+		row.Resets, row.ComplimentaryReset = c.resets, &accounts.ComplimentaryResetInfo{Known: true, WeekHeldUntil: date}
+		if got := budgetAccount(row, "", budgetNow).Loss("", budgetNow).At; !got.Equal(c.loses) {
+			t.Errorf("%s: its budget is lost in %s, want %s", c.name, got.Sub(budgetNow), c.loses.Sub(budgetNow))
+		}
+	}
+}
+
+// A restart keeps no measured pace and no reading of its own. The rows it
+// restores from disk give the model the same accounts as before it.
+func TestARestartKeepsTheBudgets(t *testing.T) {
+	now := time.Now()
+	server, _, _, _ := e2eMeasuredServer(t, map[string]string{
+		"soon": e2eUsage(now, 5, 3*time.Hour, 60, 20*time.Hour),
+		"late": e2eUsage(now, 5, 3*time.Hour, 10, 90*time.Hour),
+	})
+	e2eMeasure(t, server)
+	before := server.budgets("", time.Now())
+	restarted, err := OpenAccountRef(server.AccountRef.store, server.AccountRef.claudeStore, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after := Server{AccountRef: restarted}.budgets("", time.Now())
+	if len(before) != 2 || len(after) != 2 {
+		t.Fatalf("%d accounts read before the restart and %d after, want 2 and 2", len(before), len(after))
+	}
+	for key, want := range before {
+		if got := after[key]; got.Meters[0].Left != want.Meters[0].Left || !got.Meters[0].Refills.Equal(want.Meters[0].Refills) {
+			t.Errorf("%q: %+v after the restart, %+v before", key, got.Meters[0], want.Meters[0])
+		}
+	}
+}
+
+func TestEveryPlacementIsLoggedByBudgetAndByTheRules(t *testing.T) {
+	now := time.Now()
+	server, _, _, logs := e2eMeasuredServer(t, map[string]string{
+		"a": e2eUsage(now, 5, 3*time.Hour, 5, 60*time.Hour),
+		"b": e2eUsage(now, 5, 3*time.Hour, 70, 40*time.Hour),
+	})
+	e2eMeasure(t, server)
+	served := e2eTurn(t, server.Handler(), "s", nil)
+	lines := e2eLogLines(logs, budgetPlacementMessage)
+	if len(lines) != 1 {
+		t.Fatalf("%d lines for one placement: %v", len(lines), lines)
+	}
+	line := lines[0]
+	if line["by_rules"] != served.ServedBy || line["by_budget"] != "b" || line["same"] != false || line["routed_by"] != "rules" ||
+		line["session"] != "claude:s" || line["why"] != "loses 30% of a week in 39h, when its week rolls" {
+		t.Errorf("served by %s, and the line says %v", served.ServedBy, line)
+	}
+}
+
+func TestTheBudgetReportListsThePoolAndNamesAnUnreadPeer(t *testing.T) {
+	now := time.Now()
+	box := newE2EBox(t, map[string]string{"theirs": e2eUsage(now, 5, 3*time.Hour, 60, 20*time.Hour)})
+	laptop := newE2ELaptop(t, map[string]string{"ours": e2eUsage(now, 5, 3*time.Hour, 10, 90*time.Hour)}, box.newPool().WithName("box"))
+	read := func() BudgetReport {
+		front := httptest.NewServer(laptop.server.Handler())
+		defer front.Close()
+		response, err := http.Get(front.URL + BudgetPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		body, _ := io.ReadAll(response.Body)
+		var report BudgetReport
+		if err := json.Unmarshal(body, &report); err != nil {
+			t.Fatalf("%s: %v", body, err)
+		}
+		return report
+	}
+	report := read()
+	var got []string
+	for _, a := range report.Accounts {
+		got = append(got, a.Pool+"/"+a.ID+" "+strconv.Itoa(a.Sessions)+"/"+strconv.Itoa(a.Most)+" "+a.Standing)
+	}
+	if want := []string{"box/theirs 0/7 open", "local/ours 0/15 open"}; !slices.Equal(got, want) || len(report.UnreadPeers) != 0 {
+		t.Errorf("the report lists %v (unread %v), want %v", got, report.UnreadPeers, want)
+	}
+	box.srv.Close()
+	laptop.server.RemotePool = box.newPool().WithName("box")
+	if report := read(); len(report.Accounts) != 1 || report.UnreadPeers["box"] == "" {
+		t.Errorf("with the box gone the report is %+v", report)
+	}
+}

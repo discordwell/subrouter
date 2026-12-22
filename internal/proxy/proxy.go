@@ -4638,9 +4638,11 @@ func (s Server) routeTable() []serverRoute {
 		fn(AccountStatePath, s.requireAdmin(s.handleAccountState), false),
 		fn(ClaudeCredentialDeathsPath, s.requireAdmin(s.handleClaudeCredentialDeaths), false),
 		fn("/_subrouter/device-usage", s.requireAdmin(s.handleDeviceUsage), false),
-		// The pool's burn (PATCHES §92.2): private and admin-gated, as
-		// pool.json is, since it relays every peer's accounts.
+		// The pool's burn (PATCHES §92.2) and its budgets (§146.2): private
+		// and admin-gated, as pool.json is, since they relay every peer's
+		// accounts.
 		fn(UsageBurnPath, s.requireAdmin(s.handleUsageBurn), false),
+		fn(BudgetPath, s.requireAdmin(s.handleBudget), false),
 		// Unlisted /_subrouter/* must 404 rather than fall through to the
 		// catch-all proxy handler below.
 		fn("/_subrouter/", http.NotFound, false),

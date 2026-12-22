@@ -659,6 +659,38 @@ type remotePoolAccountUsage struct {
 	// systematically understating a peer we are deciding whether to spill to.
 	AuthValid  *bool                `json:"auth_valid"`
 	Normalized remotePoolNormalized `json:"normalized"`
+	// The rest is what the budget model reads of a row (PATCHES §146.1).
+	Label              optional[string]                           `json:"label"`
+	PlanType           optional[string]                           `json:"plan_type"`
+	Windows            optional[[]accounts.UsageWindow]           `json:"windows"`
+	Resets             optional[[]accounts.HeldReset]             `json:"resets"`
+	ComplimentaryReset optional[*accounts.ComplimentaryResetInfo] `json:"complimentary_reset"`
+	UsageFetchedAt     optional[time.Time]                        `json:"usage_fetched_at"`
+}
+
+// optional is a field that reads as absent when it does not decode, so that it
+// cannot cost a row, or the whole body, the fields routing needs.
+type optional[T any] struct{ value T }
+
+func (o *optional[T]) UnmarshalJSON(data []byte) error {
+	var value T
+	if json.Unmarshal(data, &value) == nil {
+		o.value = value
+	}
+	return nil
+}
+
+// budgetRow is the row as budgetAccount takes one. A daemon that does not date
+// its rows read them with the body.
+func (u remotePoolAccountUsage) budgetRow(bodyAt time.Time) AccountUsageStatus {
+	row := AccountUsageStatus{PlanType: u.PlanType.value, Windows: u.Windows.value, Resets: u.Resets.value,
+		ComplimentaryReset: u.ComplimentaryReset.value, UsageFetchedAt: u.UsageFetchedAt.value}
+	row.ID, row.Label, row.AuthMode = u.ID, u.Label.value, accounts.AuthMode(u.AuthMode)
+	row.Provider = accountProviderFor(accounts.Provider(u.Provider))
+	if row.UsageFetchedAt.IsZero() {
+		row.UsageFetchedAt = bodyAt
+	}
+	return row
 }
 
 // remotePoolNormalized is a peer row's normalized usage, and the shape of each
