@@ -27,6 +27,7 @@ type World struct {
 	calls    []Call
 	tape     *Tape
 	judge    *Judge
+	versions func() string // which version each machine runs, for a break in a world of two
 	// fault says how the try-th sending of a turn fails, if it does.
 	fault func(turn string, try int) Answer
 	burn  float64 // percent of a week that a turn costs
@@ -128,7 +129,7 @@ const (
 var providers = []string{"api.anthropic.com", "platform.claude.com", "console.anthropic.com", "chatgpt.com", "auth.openai.com", "api.openai.com"}
 
 func newWorld() *World {
-	return &World{five: 0.22, judge: &Judge{}, tape: &Tape{}, cut: map[string]bool{}, turns: map[string]int{}, lasted: map[string]time.Duration{}}
+	return &World{versions: func() string { return "" }, five: 0.22, judge: &Judge{}, tape: &Tape{}, cut: map[string]bool{}, turns: map[string]int{}, lasted: map[string]time.Duration{}}
 }
 
 func (w *World) add(accounts ...*Account) {
@@ -571,7 +572,7 @@ func (w *World) next(a *Account, id, model string, now time.Time) Answer {
 		if id != "" && c.Turn == id {
 			try++
 			if c.Kind == "begun" {
-				w.judge.broke(answerWhole, "%s was sent to %s after its answer had begun on %s", id, a.Name, c.Account)
+				w.judge.broke(answerWhole, "%s was sent to %s after its answer had begun on %s%s", id, a.Name, c.Account, w.versions())
 			}
 		}
 	}
