@@ -101,7 +101,7 @@ func TestARequestThatNeverHeldAnswersItsOwnFailureDuringADrainOrShutdown(t *test
 		name  string
 		enter func(*Lifecycle)
 	}{{"drain", (*Lifecycle).Drain}, {"shutdown", (*Lifecycle).BeginShutdown}} {
-		for _, status := range []int{500, 503, 504, 429, 529, 401} {
+		for _, status := range []int{500, 503, 504, 429, 529} {
 			lifecycle := NewLifecycle()
 			warm := false
 			rig := newHoldRig(t, holdRigOptions{

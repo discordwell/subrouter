@@ -37,10 +37,11 @@ import (
 //
 // So a connection on the Claude socket never receives either. The guard sits
 // outside the private listener's whole handler, so it covers every path and
-// every source -- an Anthropic 401 on a pool account or the identity, a
-// peer's relayed 401, the daemon's own refusal of a caller -- and answers 503
-// instead, with a body of its own (the original carries the very words Claude
-// Code matches) and no header of the original's. Claude Code retries a 503
+// every source -- a peer's relayed 401, the daemon's own refusal of a caller;
+// an Anthropic 401 is a 503 before it gets here, for every client
+// (login_refused.go) -- and answers 503 instead, with a body of its own (the
+// original carries the very words Claude Code matches) and no header of the
+// original's. Claude Code retries a 503
 // like any server error, and each retry is a fresh selection; a 401 on a
 // model turn has already marked the credential that gave it.
 //
