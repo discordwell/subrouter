@@ -438,8 +438,8 @@ def loaded_env() -> dict[str, str] | None:
 def mutation_lease():
     """Hold the lock every other writer of the plist takes (PATCHES §69.5).
 
-    deploy-laptop.sh, the supervisor scripts and `sr update` edit the plist and
-    restart the job under <plist>.supervisor-mutation.lock, a flock. Without it
+    deploy-laptop.sh and the supervisor scripts edit the plist and restart the
+    job under <plist>.supervisor-mutation.lock, a flock. Without it
     one of them could write over the peer env, or restart the job while this
     run does. The descriptor is not inherited, so launchctl never holds it.
     """
