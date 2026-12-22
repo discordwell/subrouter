@@ -17,6 +17,9 @@ const (
 	// front: the box refuses rather than make do with a smaller model.
 	FrontHeader  = "X-Subrouter-Front"
 	FrontDecides = "decides"
+	// HideHeader says that the client behind the front may not learn which
+	// accounts there are.
+	HideHeader = "X-Subrouter-Hide-Accounts"
 	// AgainHeader on an answer: nothing ran, and the same turn may be served
 	// later. Its value is the reason.
 	AgainHeader = "X-Subrouter-Again"

@@ -101,6 +101,7 @@ func (s Server) dialAProvider(ctx context.Context) error {
 // every other request to next: one that a relay, a front or another daemon
 // brings, and one that is refused, before its body is read.
 func (s Server) fronted(next http.Handler) http.Handler {
+	s.haveFront()
 	if s.Front == nil {
 		return next
 	}
@@ -118,6 +119,10 @@ func (s Server) fronted(next http.Handler) http.Handler {
 			return
 		}
 		r = withRequestCaller(r, caller)
+		if servingAccountHidden(r) { // a client's token, which names no account either
+			dropAccountSelectors(r.Header)
+			r.Header.Set(relay.HideHeader, "1")
+		}
 		s.Front.Carry(w, r, append([]*relay.Box{here}, s.frontBoxes(r)...), body)
 	})
 }

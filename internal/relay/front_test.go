@@ -268,7 +268,7 @@ func TestAMachineWithOneBoxLooksElsewhere(t *testing.T) {
 		if want := map[bool]int{true: 1, false: 2}[online]; looked != want {
 			t.Errorf("online %v: looked elsewhere %d times in two rounds, want %d", online, looked, want)
 		}
-		if got := f.sinceProof() < time.Minute; got != online {
+		if got := time.Since(f.provenOnline().last) < time.Minute; got != online {
 			t.Errorf("online %v: taken for %v", online, got)
 		}
 	}
@@ -320,6 +320,26 @@ func TestAWaitingTurnGoesOnWhenItsBoxAnswersAKnock(t *testing.T) {
 	}
 	if f.Room.Waiting() != 0 {
 		t.Error("it still counts as waiting")
+	}
+}
+
+// The whole way, with a real box that goes away: the knocks find it, a new
+// connection to the other box shows that this machine is online, and the chat
+// moves once and for good.
+func TestAChatLeavesABoxThatIsGone(t *testing.T) {
+	a, b := newFakeBox(t, "a"), newFakeBox(t, "b")
+	f, at := newFront(t, a.Box, b.Box)
+	f.Moves, f.Patience = true, 2*time.Second
+	f.places.set(ofS, "a", "")
+	ask(t, at, "s")
+	a.srv.CloseClientConnections()
+	a.srv.Close()
+	began := time.Now()
+	if code, got := ask(t, at, "s"); code != 200 || got != "b" || time.Since(began) < f.Patience || time.Since(began) > 25*time.Second {
+		t.Fatal(code, got, time.Since(began))
+	}
+	if code, got := ask(t, at, "s"); code != 200 || got != "b" {
+		t.Error("it does not stay where it went:", code, got)
 	}
 }
 

@@ -76,8 +76,10 @@ type Front struct {
 	warm   chan struct{} // a turn had to open a connection
 
 	mu     sync.Mutex
-	online struct{ since, last time.Time } // the stretch in which new connections were opened
+	online stretch // in which new connections were opened
 }
+
+type stretch struct{ since, last time.Time }
 
 // NewFront returns a front to boxes, this machine's own daemon first. The list may
 // change, so it is asked for at each turn.
@@ -381,19 +383,14 @@ var closed = func() <-chan struct{} { c := make(chan struct{}); close(c); return
 // refused new connections learned nothing about any box (PATCHES §67.1).
 func (f *Front) gone(box *Box) bool {
 	since, last := box.silence()
-	f.mu.Lock()
-	online := f.online
-	f.mu.Unlock()
 	if since.IsZero() {
 		return false
 	}
-	if online.since.After(since) {
-		since = online.since
-	}
+	online := f.provenOnline()
 	if online.last.Before(last) {
 		last = online.last
 	}
-	return last.Sub(since) >= f.Patience && time.Since(last) < unwatched
+	return last.Sub(latest(since, online.since)) >= f.Patience && time.Since(last) < unwatched
 }
 
 // refuse answers a turn that no box answered, as a server error that Claude Code
@@ -481,11 +478,26 @@ func poke(c chan struct{}) {
 // round looks at every box once. While one of them is silent, a new connection
 // to another, or else elsewhere, shows that this machine is online.
 func (f *Front) round(ctx context.Context, boxes []*Box, warm bool) (failing bool) {
-	failing = slices.ContainsFunc(boxes, (*Box).failing)
+	// A proof has to be from the time of the silence, not old, and there once the
+	// patience has passed.
+	online, now := f.provenOnline(), time.Now()
+	wanted := now.Add(-proofEvery)
+	for _, box := range boxes {
+		if !box.failing() {
+			continue
+		}
+		failing = true
+		since, _ := box.silence()
+		wanted = latest(wanted, since)
+		if over := latest(since, online.since).Add(f.Patience); !since.IsZero() && over.Before(now) {
+			wanted = latest(wanted, over)
+		}
+	}
+	proof := func(box *Box) time.Time { return time.Unix(0, box.connected.Load()) }
 	var asking sync.WaitGroup
 	for _, box := range boxes {
 		switch {
-		case box.failing(), failing && time.Since(time.Unix(0, box.connected.Load())) > proofEvery:
+		case box.failing(), failing && proof(box).Before(wanted):
 			asking.Go(func() { _ = box.knock(ctx) })
 		case warm:
 			for range warmConnections {
@@ -503,11 +515,9 @@ func (f *Front) round(ctx context.Context, boxes []*Box, warm bool) (failing boo
 	if failing {
 		var last time.Time
 		for _, box := range boxes {
-			if at := time.Unix(0, box.connected.Load()); at.After(last) {
-				last = at
-			}
+			last = latest(last, proof(box))
 		}
-		if time.Since(last) > proofEvery && f.Elsewhere != nil && ctx.Err() == nil && f.sinceProof() > proofEvery && f.Elsewhere(ctx) == nil {
+		if last.Before(wanted) && online.last.Before(wanted) && f.Elsewhere != nil && ctx.Err() == nil && f.Elsewhere(ctx) == nil {
 			last = time.Now().Round(0)
 		}
 		f.proven(last)
@@ -515,10 +525,17 @@ func (f *Front) round(ctx context.Context, boxes []*Box, warm bool) (failing boo
 	return slices.ContainsFunc(boxes, (*Box).failing)
 }
 
-func (f *Front) sinceProof() time.Duration {
+func (f *Front) provenOnline() stretch {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return time.Since(f.online.last)
+	return f.online
+}
+
+func latest(a, b time.Time) time.Time {
+	if a.After(b) {
+		return a
+	}
+	return b
 }
 
 // proven: at that time this machine opened a new connection.

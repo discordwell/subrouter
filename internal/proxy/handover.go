@@ -73,6 +73,8 @@ type relayTurn struct {
 	// decides: a daemon that sees more accounts than this one stands behind the
 	// front.
 	decides bool
+	// hide: its client may not learn which accounts there are.
+	hide bool
 	// left: its session is no longer on the box that this daemon may know.
 	left bool
 }
@@ -91,7 +93,7 @@ func withRelayTurn(r *http.Request) *http.Request {
 	if !isRelay || remotePoolInboundHop(r) != 0 {
 		return r
 	}
-	turn := &relayTurn{reaches: map[string]bool{}, keptBack: r.Header.Get("Expect") != "", front: front != "", decides: front == relay.FrontDecides,
+	turn := &relayTurn{reaches: map[string]bool{}, keptBack: r.Header.Get("Expect") != "", front: front != "", decides: front == relay.FrontDecides, hide: r.Header.Get(relay.HideHeader) != "",
 		body: &lateBody{from: r.Body, length: r.ContentLength, turn: turnBodiesFrom(r.Context())}}
 	r.Header.Del("Expect") // the relay's word to net/http here, and no provider's
 	if how, length, ok := strings.Cut(packed, " "); ok && how == relay.PackedZstd {

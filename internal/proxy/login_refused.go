@@ -129,7 +129,6 @@ func (s Server) answerLoginRefused(r *http.Request, response *http.Response, acc
 	_ = response.Body.Close()
 	refusal := s.loginRefusedError(account, others, poolModel)
 	answer := s.poolExhaustedResponse(refusal, r)
-	answer.Header.Set(subrouterReasonHeader, accountSelectionFailureReason(refusal))
 	for _, name := range []string{subrouterAccountHeader, subrouterPoolHeader} {
 		if value := response.Header.Get(name); value != "" {
 			answer.Header.Set(name, value)

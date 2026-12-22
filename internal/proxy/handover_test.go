@@ -347,7 +347,7 @@ type pair struct {
 	provider *fakeProvider
 	a, b     *pairBox
 	token    string // the client machine's
-	relay    *relay.Relay
+	relay    carrier
 	address  string
 }
 
@@ -378,8 +378,16 @@ func (p *pair) measure(t *testing.T) {
 	}
 }
 
-// newRelay is a client machine's relay, started afresh.
-func (p *pair) newRelay(t testing.TB) (*relay.Relay, string) {
+// carrier is what a client machine runs: a relay, or in a build with the tag
+// subrouter_front the front that takes its place.
+type carrier struct {
+	http.Handler
+	patience *time.Duration // for a box that is silent
+	keepWarm func(context.Context)
+}
+
+// newRelay is a client machine's carrier, started afresh.
+func (p *pair) newRelay(t testing.TB) (carrier, string) {
 	t.Helper()
 	var boxes []*relay.Box
 	for _, box := range []*pairBox{p.a, p.b} {
@@ -389,14 +397,11 @@ func (p *pair) newRelay(t testing.TB) (*relay.Relay, string) {
 		}
 		boxes = append(boxes, at)
 	}
-	r, err := relay.New(boxes, p.token, slog.New(slog.DiscardHandler))
-	if err != nil {
-		t.Fatal(err)
-	}
-	r.Patience = 0
+	r := newCarrier(t, boxes, p.token)
+	*r.patience = 0
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	go r.KeepWarm(ctx)
+	go r.keepWarm(ctx)
 	srv := httptest.NewServer(r)
 	t.Cleanup(srv.Close)
 	return r, srv.URL
@@ -703,7 +708,7 @@ func TestAClientGoesOnWithTheOtherBox(t *testing.T) {
 // A box that restarts keeps its warm sessions: their turns wait for it.
 func TestAWarmSessionWaitsForItsBoxToRestart(t *testing.T) {
 	p := newPair(t, map[string]string{"ann": usageRolling(0, 150*time.Hour)}, map[string]string{"bee": usageRolling(0, 40*time.Hour)}, nil, nil)
-	p.relay.Patience = 20 * time.Second
+	*p.relay.patience = 20 * time.Second
 	p.claude(t, p.address, "s1", nil)
 	address := p.b.clients.Addr().String()
 	p.b.front.CloseClientConnections()
@@ -1251,7 +1256,7 @@ func newSupervisedPair(t *testing.T, claudeA, claudeB map[string]string, codexA,
 // waits as for a box that is gone.
 func TestAPinnedSessionAndItsRelayStayThroughAReload(t *testing.T) {
 	p, a, b := newSupervisedPair(t, map[string]string{"ann": boxUsage(100)}, map[string]string{"bee": usageRolling(0, 45*time.Hour), "bob": usageRolling(0, 40*time.Hour)}, nil, []string{"cody@example.com"})
-	p.relay.Patience = 30 * time.Second
+	*p.relay.patience = 30 * time.Second
 	places := map[string]string{}
 	for i := range 6 {
 		id := "s" + strconv.Itoa(i)
@@ -1348,7 +1353,7 @@ func TestTheNextWorkerKnowsWhatTheRetiredOnePlaced(t *testing.T) {
 // Turns that go on while a box reloads: none fails, and none is served twice.
 func TestNoTurnFailsWhileABoxReloads(t *testing.T) {
 	p, a, b := newSupervisedPair(t, map[string]string{"ann": usageRolling(0, 60*time.Hour)}, map[string]string{"bee": usageRolling(0, 40*time.Hour)}, nil, nil)
-	p.relay.Patience = 30 * time.Second
+	*p.relay.patience = 30 * time.Second
 	stop := make(chan struct{})
 	var turns sync.WaitGroup
 	var sent atomic.Int64
