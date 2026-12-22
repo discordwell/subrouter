@@ -688,7 +688,7 @@ HOMES
       profile_rules "$real_homes" "$fenced_tools" 31415 "$checkout_read" \
         "$real_gocache" "$real_gomodcache" ${gopkg[@]+"${gopkg[@]}"}
       echo ';; A sandboxed process may not exec a setuid binary, and /bin/ps is one.'
-      echo ';; The canary runner and the transport observer need it; it only reads the'
+      echo ';; The functional canary runner needs it; it only reads the'
       echo ';; process table, so it runs outside the sandbox.'
       echo '(allow process-exec (literal "/bin/ps") (with no-sandbox))'
       if [ -n "$decoy" ]; then
