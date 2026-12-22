@@ -624,6 +624,42 @@ func TestRemotePoolHoldOutlivesAnAnswerLongerThanItsTTL(t *testing.T) {
 	})
 }
 
+// Seen live on 2026-12-22: a peer whose body took more than 3 s to arrive was
+// never read, and a daemon that had just restarted ranked none of its accounts.
+// A decision still waits no longer than its deadline, and a body that stalls is
+// given up.
+func TestASlowPeersUsageBodyArrivesAfterTheDecision(t *testing.T) {
+	const row = `[{"id":"a","provider":"claude"}]`
+	for _, c := range []struct {
+		name  string
+		takes time.Duration
+		read  bool
+	}{
+		{"10 seconds", 10 * time.Second, true},
+		{"for ever", time.Hour, false},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			pool := newPipePeer(t, func(conn net.Conn, stop <-chan struct{}) {
+				_, _ = fmt.Fprintf(conn, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n[", len(row))
+				select {
+				case <-time.After(c.takes):
+					_, _ = io.WriteString(conn, row[1:])
+				case <-stop:
+				}
+			})
+			start := time.Now()
+			if usage := pool.usageForDecision(start.Add(remotePoolDecisionFetchBudget)); len(usage.Body) != 0 || time.Since(start) != remotePoolDecisionFetchBudget {
+				t.Errorf("%s: the decision had %d bytes after %v", c.name, len(usage.Body), time.Since(start))
+			}
+			time.Sleep(remotePoolBackgroundReadTimeout)
+			synctest.Wait()
+			if usage := pool.cachedUsage(); (string(usage.Body) == row) != c.read || (usage.Err == "") != c.read {
+				t.Errorf("%s: read %q (%s), want it read: %v", c.name, usage.Body, usage.Err, c.read)
+			}
+		})
+	}
+}
+
 // Guard: the peer client lost its total timeout, so each control read must
 // bring its own bound, BODY included. A peer that answers the admin and usage
 // reads with headers and then stalls mid-body must still cost at most

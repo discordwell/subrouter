@@ -411,6 +411,12 @@ const (
 	// on the daemon every agent's traffic routes through. The context is the
 	// actual bound, body included.
 	remotePoolAdminTimeout = 3 * time.Second
+	// remotePoolBackgroundReadTimeout is the same bound on the usage read a
+	// routing decision starts. No decision waits longer than
+	// remotePoolDecisionFetchBudget for it, and cut at 3 s a slow network never
+	// delivered the 310 kB body of a box with 19 accounts: on 2026-12-22 the
+	// laptop ranked without them from its restart on (PATCHES §149).
+	remotePoolBackgroundReadTimeout = 15 * time.Second
 	// remotePoolAdminTTL keeps an open board from hammering the peer's
 	// daemon. Shared across page loads, so N tabs cost the same as one.
 	remotePoolAdminTTL = 10 * time.Second
@@ -473,6 +479,8 @@ func (p *RemotePool) AdminGet(ctx context.Context, path string) AdminSnapshot {
 	}
 	p.admin.mu.Unlock()
 
+	ctx, cancel := context.WithTimeout(ctx, remotePoolAdminTimeout)
+	defer cancel()
 	body, err := p.adminFetch(ctx, path)
 	return p.admin.store(path, body, err)
 }
@@ -501,9 +509,9 @@ func (c *remotePoolAdminCache) store(path string, body []byte, err error) AdminS
 	return AdminSnapshot{Body: entry.body, At: entry.at, Reachable: true}
 }
 
+// adminFetch reads an admin path from the peer. The client has no timeout of its
+// own, so ctx must bound the whole read, body included.
 func (p *RemotePool) adminFetch(ctx context.Context, path string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, remotePoolAdminTimeout)
-	defer cancel()
 	target := *p.URL
 	target.Path = strings.TrimSuffix(target.Path, "/") + path
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)

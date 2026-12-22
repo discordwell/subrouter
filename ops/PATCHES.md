@@ -6885,3 +6885,12 @@ Five tests in `cmd/subrouter` are red under `sr-local-ci` on the Mac at every co
 - Knob: `SUBROUTER_BUDGET_ROUTING`, off by default. Temporary: it goes with the rules it replaces.
 - Code: `selectacct/budget.go`, `selectacct/explain.go` (`compare`), `internal/proxy/remote_pool_decide.go` (`unreadPeers`), `internal/poolsim/router.go`
 - Tests: `TestRankingOnBudgetIsAStrictWeakOrdering`, `TestTheVerdictAndTheRankingAgree`, `TestEveryGateHoldsAgainstTheAccountThatLosesFirst`, `TestTheRealSchedulerKeepsTheModelsResult`, and end to end in `internal/proxy/budget_routing_test.go`: a burst, a peer nobody has read, and the first session after a restart
+
+## 149. A slow peer's usage body is read to its end
+
+- What: the usage read that a routing decision starts may take 15 seconds, body included. It was cut at 3. A decision still waits a quarter of a second for it at most, and a body that stalls is given up.
+- Why: a box with 19 accounts publishes 310 kB. On 2026-12-22 the network did not deliver that in 3 seconds, so from the laptop's restart on every read of the box failed, and none of its accounts were ranked.
+- A read somebody waits for, such as the pool board's, keeps its 3 seconds.
+- Knobs: none new. The limit is `remotePoolBackgroundReadTimeout`.
+- Code: `internal/proxy/remote_pool.go`, `internal/proxy/remote_pool_peers.go` (`usageForDecision`)
+- Tests: `TestASlowPeersUsageBodyArrivesAfterTheDecision`, which failed before the change
