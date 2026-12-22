@@ -673,10 +673,12 @@ type Lifecycle struct {
 	// leaving is closed by whichever comes first, Retire or BeginShutdown.
 	leaving chan struct{}
 	leave   sync.Once
+	// turns is what this process knows of the turns that fronts have sent it.
+	turns *relay.Numbers
 }
 
 func NewLifecycle() *Lifecycle {
-	return &Lifecycle{startedAt: time.Now().UTC(), retired: make(chan struct{}), leaving: make(chan struct{}), requests: newRequestTable()}
+	return &Lifecycle{startedAt: time.Now().UTC(), retired: make(chan struct{}), leaving: make(chan struct{}), requests: newRequestTable(), turns: relay.NewNumbers()}
 }
 
 // Leaving is closed once the process has started to leave: retired by the
@@ -5077,8 +5079,16 @@ func (s Server) handleStreamStats(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, s.StreamDrops.Snapshot())
 }
 
-func (s Server) handleReady(w http.ResponseWriter, _ *http.Request) {
+func (s Server) handleReady(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set(relay.PackedHeader, relay.PackedZstd)
+	if s.Lifecycle != nil {
+		w.Header().Set(relay.WorkerHeader, s.Lifecycle.turns.Worker)
+		if question := r.Header.Get(relay.HasHeader); question != "" {
+			if _, authorized := s.proxyCaller(r); authorized {
+				w.Header().Set(relay.HasHeader, s.Lifecycle.turns.Has(question))
+			}
+		}
+	}
 	if s.Lifecycle != nil && s.Lifecycle.Draining() {
 		w.WriteHeader(http.StatusServiceUnavailable)
 		writeJSON(w, map[string]any{"ok": false, "draining": true})

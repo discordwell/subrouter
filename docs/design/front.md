@@ -39,7 +39,16 @@ A silent box is gone after 15 minutes. Those minutes count only while this machi
 
 ## What is sent again
 
-Once a byte of a turn's body has left, the box may be running the turn, whatever breaks after that. The front does not send it again. The client gets a 502 and decides. A turn of which nothing has left is tried again.
+A turn of which nothing has left is tried again. Once a byte of its body has left, the box may be running it, whatever breaks after that. Then only the box can tell.
+
+Each sending has a random number. When its connection says nothing for 5 seconds, the front asks the box over a new connection whether it has that number. It asks again after growing pauses, one question at a time.
+
+- "No" means that the turn did not come, or that nothing ran. It binds the box: if the turn comes later, it does not run. The front sends it again at once.
+- "Running" means that the front waits for the answer on the first connection. If that breaks, the client gets a 502.
+- "Ended" means that the answer is written. If it does not come within 10 more seconds, the client gets a 502.
+- "Unknown" is the answer in every doubt: another process took over, the box was restarted, or it had to forget a number. An older box gives no answer. Both count as "running".
+
+A box that can't be asked is waited for, and asked when it is back. It keeps a number for 10 minutes and at most 16384 of them. When it has no room it forgets the oldest turns that have ended, and says "unknown" of all that is as old. It never forgets a "no" early.
 
 ## What is kept
 
@@ -48,14 +57,15 @@ Once a byte of a turn's body has left, the box may be running the turn, whatever
 | The home of each chat | `places`, and one file for each box | a turn that was answered, and every 5 seconds the files |
 | Whether a box is silent, and since when | `Box`, and one file | looks |
 | How many turns wait | `Room` | a turn when it begins to wait and when that ends |
+| Which turns came to a box | `Numbers`, in the box | a turn when it comes, begins, and ends, and a question |
 | What the boxes said to a turn | `round` | that turn alone |
 
-Each of the first three has a lock, and nobody holds one while waiting. During an update two processes write the same files. Each reads them before it writes, and the later use of a chat stands. So no lock on the files is needed, and a process that hangs holds up nobody.
+Each of the first four has a lock, and nobody holds one while waiting. During an update two processes write the same files. Each reads them before it writes, and the later use of a chat stands. So no lock on the files is needed, and a process that hangs holds up nobody.
 
 At most 256 turns wait at once. A socket, a request marked `X-Subrouter-No-Retry` and a turn for which there is no room get their failure at once.
 
 ## What it cannot do
 
-- If the network changes less than 5 seconds after the box last spoke, the next turn can go out on a dead connection. Its client gets a 502 after a minute.
+- If the network changes less than 5 seconds after the box last spoke, the next turn can go out on a dead connection. That costs it 5 seconds. If the box got the turn and only its answer is lost, the client gets a 502, after a minute at the latest.
 - A box that answers looks and hangs on turns is waited for as long as the client waits.
 - A chat that a client pinned to an account never leaves the box of that account.

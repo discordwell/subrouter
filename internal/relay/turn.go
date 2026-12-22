@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -14,7 +15,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -69,6 +69,8 @@ type turn struct {
 	expects *Box // the box that surely keeps it or was just given it, and wants the body at once
 
 	round // what it was told since it last waited
+
+	doubt *sending // it left for a box that may have it, and could not be asked yet
 
 	seated bool      // it has a place among those that wait
 	waits  time.Time // since when
@@ -209,14 +211,29 @@ func (f *Front) attempt(w http.ResponseWriter, in *http.Request, t *turn, box *B
 		t.kind = silent
 		return
 	}
-	// A turn that did not get through is sent again once a look has found the box.
+	// A turn that did not get through is sent again once a look has found the box,
+	// and one that may have got through once the box has said that it did not.
 	for range 2 {
+		if t.doubt != nil {
+			switch said := t.doubt.has(in.Context()); said {
+			case hasNot:
+				t.doubt = nil
+			case hasNobody:
+				if t.kind, t.err = later, errors.New("it can't be asked for the turn"); f.look(in.Context(), box) != nil {
+					t.kind = silent
+				}
+				return
+			default:
+				t.kind, t.err = broke, errors.New("the box says about the turn: "+said)
+				return
+			}
+		}
 		if t.socket && f.Socket != nil {
 			f.carrySocket(w, in, t)
 		} else {
 			f.proxy.ServeHTTP(w, t.request(in))
 		}
-		if t.kind != unsent {
+		if t.kind != unsent && (t.kind != broke || t.doubt == nil) {
 			break
 		}
 		if f.look(in.Context(), box) != nil {
@@ -320,6 +337,7 @@ func (t *turn) read(status int, header http.Header) (theAnswer bool) {
 // forClient takes out of an answer's head what is for the front alone.
 func (t *turn) forClient(box *Box, header http.Header) {
 	header.Del(AgainHeader)
+	header.Del(WorkerHeader)
 	if header.Get(ReasonHeader) == ReasonAccountLimit {
 		header.Del(ReasonHeader) // the answer is the provider's own
 	}
@@ -451,41 +469,80 @@ func (t *turn) request(in *http.Request) *http.Request {
 }
 
 // carrier sends a turn to its box, and once. Of a turn that got no answer it says
-// whether the box can have it: errNotSent if nothing of it had left, and else the
-// box may be running it, so only the client sends it again. A connection that
-// breaks, and a write that fails, tell nothing about what the box already has: one
-// such turn was paid for twice (2026-12-22).
+// whether the box can have it: errNotSent if nothing of it had left, or if the box
+// says that it does not have it. Else the box may be running it, so only the client
+// sends it again. A connection that breaks, and a write that fails, tell nothing
+// about what the box already has: one such turn was paid for twice (2026-12-22).
 type carrier struct{ *Front }
 
 func (c carrier) RoundTrip(out *http.Request) (*http.Response, error) {
-	var left atomic.Bool
+	t := turnFrom(out.Context())
+	s := &sending{box: t.box, number: rand.Text()}
 	trace := &httptrace.ClientTrace{GotConn: func(got httptrace.GotConnInfo) {
+		if conn, ok := got.Conn.(*boxConn); ok {
+			s.conn.Store(conn)
+		}
+		s.since.Store(time.Now().UnixNano())
 		if out.ContentLength == 0 && !websocket.IsWebSocketUpgrade(out) {
-			left.Store(true) // its head is all there is. An upgrade has no turn in it yet
+			s.left.Store(true) // its head is all there is. An upgrade has no turn in it yet
 		}
 		if !got.Reused {
 			c.wantConnections()
 		}
 	}}
-	sent := out.WithContext(httptrace.WithClientTrace(quiet{out.Context()}, trace))
-	if sent.GetBody = nil; out.ContentLength > 0 { // with one net/http would send some turns again
-		sent.Body = &leaving{out.Body, &left}
+	ctx, giveUp := context.WithCancel(quiet{out.Context()})
+	sent := out.WithContext(httptrace.WithClientTrace(ctx, trace))
+	sent.GetBody = nil // with one net/http would send some turns again
+	watch, watched := context.WithCancel(ctx)
+	word := make(chan string, 1)
+	if out.ContentLength > 0 {
+		sent.Body = &leaving{out.Body, s}
+		sent.Header.Set(NumberHeader, s.number)
+		go func() {
+			said := s.watched(watch)
+			if said != "" {
+				giveUp()
+			}
+			word <- said
+		}()
+	} else {
+		word <- ""
 	}
-	response, err := turnFrom(out.Context()).box.transport.RoundTrip(sent)
-	switch {
-	case err == nil:
+	response, err := t.box.transport.RoundTrip(sent)
+	watched()
+	said := <-word
+	if err == nil && said == "" {
 		response.Request = out
+		if conn := s.conn.Load(); conn != nil {
+			conn.noteWorker(response.Header)
+		}
+		context.AfterFunc(out.Context(), giveUp) // the answer goes on until then
 		return response, nil
-	case left.Load():
-		return nil, fmt.Errorf("the box may have the turn: %w", err)
 	}
-	return nil, errNotSent{err}
+	giveUp()
+	switch {
+	case err == nil: // the box gave its word, and it holds
+		_ = response.Body.Close()
+		err = errors.New("the box answered a turn that it said it does not have")
+	case said != "":
+		err = errors.New("its connection fell silent, and the box says about the turn: " + said)
+	}
+	if said == hasNot {
+		t.box.transport.CloseIdleConnections() // they are likely as dead as this one
+	}
+	if !s.left.Load() || said == hasNot {
+		return nil, errNotSent{err}
+	}
+	if said == "" {
+		t.doubt = s // the box can still be asked
+	}
+	return nil, fmt.Errorf("the box may have the turn: %w", err)
 }
 
 // leaving is the body of a turn on its way out.
 type leaving struct {
 	io.ReadCloser
-	left *atomic.Bool
+	*sending
 }
 
 func (l *leaving) Read(p []byte) (int, error) {

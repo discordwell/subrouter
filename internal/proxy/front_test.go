@@ -1,12 +1,16 @@
 package proxy
 
 import (
+	"crypto/tls"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/discordwell/subrouter/internal/relay"
 )
 
 // laptop is box a with a front of its own, as a machine that people work on. ask
@@ -114,4 +118,72 @@ func TestTheListSaysWhichBoxServesAChat(t *testing.T) {
 		}
 	}
 	t.Errorf("status %d, and the list is %+v\n%s", recorder.Code, server.sessionViews(), p.logged())
+}
+
+// A front numbers its turns and asks a box whether it has one. The number stays
+// between them, the box answers whoever may send it turns, and a turn of which it
+// has said "no" does not run when it comes after all.
+func TestABoxKnowsATurnByItsNumber(t *testing.T) {
+	p := newPair(t, map[string]string{"ann": boxUsage(0)}, map[string]string{"bee": boxUsage(0)}, nil, nil)
+	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, DisableCompression: true}}
+	defer client.CloseIdleConnections()
+	do := func(method, path, token string, body io.Reader, headers ...string) *http.Response {
+		t.Helper()
+		request, err := http.NewRequest(method, p.b.front.URL+path, body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header = claudeCodeHeaders()
+		request.Header.Set("Authorization", "Bearer "+token)
+		for i := 0; i < len(headers); i += 2 {
+			request.Header.Set(headers[i], headers[i+1])
+		}
+		response, err := client.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.Copy(io.Discard, response.Body)
+		response.Body.Close()
+		return response
+	}
+	turn := func(number string) *http.Response {
+		headers := []string{relay.ReachesHeader, "", relay.FrontHeader, "1"}
+		if number != "" {
+			headers = append(headers, relay.NumberHeader, number)
+		}
+		return do(http.MethodPost, "/v1/messages", p.token, strings.NewReader(claudeBody(100)), headers...)
+	}
+	has := func(token, question string) string {
+		return do(http.MethodGet, "/_subrouter/ready", token, nil, relay.HasHeader, question).Header.Get(relay.HasHeader)
+	}
+
+	const ran, late = "NUMBER-OF-ONE-THAT-RAN", "NUMBER-OF-ONE-THAT-IS-LATE"
+	answer := turn(ran)
+	worker := answer.Header.Get(relay.WorkerHeader)
+	if answer.StatusCode != http.StatusOK || worker == "" {
+		t.Fatalf("status %d by the process %q\n%s", answer.StatusCode, worker, p.logged())
+	}
+	got := p.provider.last(t)
+	if told := fmt.Sprint(got.Path, got.Header, got.Body); strings.Contains(strings.ToLower(told), "x-subrouter") || strings.Contains(told, ran) || strings.Contains(told, worker) {
+		t.Errorf("the provider is told: %s", told)
+	}
+	if got := has(p.token, worker+" "+ran+" 5000"); got != "ended" {
+		t.Errorf("of a turn that ran the box says %q", got)
+	}
+	if got := has("somebody", worker+" "+late+" 5000"); got != "" {
+		t.Errorf("a stranger is told %q", got)
+	}
+	if got := has(p.token, "another-process "+late+" 5000"); got != "unknown" {
+		t.Errorf("of a turn that went to another process it says %q", got)
+	}
+	if got := has(p.token, worker+" "+late+" 5000"); got != "no" {
+		t.Errorf("of a turn that never came it says %q", got)
+	}
+	before := len(p.provider.requests())
+	if got := turn(late); got.StatusCode == http.StatusOK || len(p.provider.requests()) != before {
+		t.Errorf("then it comes after all: status %d, and the provider was asked %d times", got.StatusCode, len(p.provider.requests())-before)
+	}
+	if got := turn(""); got.StatusCode != http.StatusOK || len(p.provider.requests()) != before+1 {
+		t.Errorf("a front of an older build gives no number: status %d", got.StatusCode)
+	}
 }

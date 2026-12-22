@@ -56,20 +56,24 @@ type world struct {
 // answers each turn with its name, unless reply does it.
 type fakeBox struct {
 	*Box
-	w      *world
-	name   string
-	mu     sync.Mutex
-	seen   []seen
-	reply  http.HandlerFunc
-	way    error // what a new connection to it meets
-	dials  int
-	lines  []*memConn // this machine's ends
-	cert   tls.Certificate
-	at     At
-	closes bool         // it keeps no connection open after a look
-	slowly atomic.Int64 // how long it takes to answer a look
-	broken atomic.Bool  // something else answers in its place, with a 502
-	srv    *http.Server
+	w       *world
+	name    string
+	mu      sync.Mutex
+	seen    []seen
+	reply   http.HandlerFunc
+	way     error // what a new connection to it meets
+	dials   int
+	lines   []*memConn // this machine's ends
+	cert    tls.Certificate
+	turnsOf atomic.Pointer[Numbers] // what its process knows of turns, nil for an older build
+	ran     int                     // turns whose whole body it had, and that it was free to run
+	asked   int                     // whether it has a turn
+	at      At
+	closes  bool         // it keeps no connection open after a look
+	slowly  atomic.Int64 // how long it takes to answer a look
+	deaf    atomic.Int64 // so many questions about a turn get no answer
+	broken  atomic.Bool  // something else answers in its place, with a 502
+	srv     *http.Server
 }
 
 type seen struct {
@@ -224,6 +228,7 @@ func (w *world) newBox(name string) *fakeBox {
 		w.Fatal(err)
 	}
 	l := newMemListener()
+	b.turnsOf.Store(NewNumbers())
 	b.srv = &http.Server{Handler: http.HandlerFunc(b.serve), ErrorLog: slog.NewLogLogger(slog.DiscardHandler, 0)}
 	go b.srv.Serve(tls.NewListener(l, &tls.Config{GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return &b.cert, nil }}))
 	b.dialTCP = func(ctx context.Context, _, address string) (net.Conn, error) {
@@ -263,11 +268,41 @@ func (b *fakeBox) serve(rw http.ResponseWriter, r *http.Request) {
 	}
 	if r.URL.Path == "/_subrouter/ready" {
 		rw.Header().Set(PackedHeader, PackedZstd)
+		if turns := b.turnsOf.Load(); turns != nil {
+			rw.Header().Set(WorkerHeader, turns.Worker)
+			if question := r.Header.Get(HasHeader); question != "" {
+				if b.deaf.Add(-1) >= 0 {
+					<-r.Context().Done()
+					return
+				}
+				b.mu.Lock()
+				b.asked++
+				b.mu.Unlock()
+				rw.Header().Set(HasHeader, turns.Has(question))
+			}
+		}
 		time.Sleep(time.Duration(b.slowly.Load()))
 		if b.closes {
 			rw.Header().Set("Connection", "close")
 		}
 		return
+	}
+	if turns, number := b.turnsOf.Load(), r.Header.Get(NumberHeader); turns != nil && b.Here == nil {
+		rw.Header().Set(WorkerHeader, turns.Worker)
+		if number != "" {
+			turns.Come(number)
+		}
+		r = r.WithContext(r.Context()) // net/http looks at the first one's body itself
+		r.Body = &arriving{ReadCloser: r.Body, part: func() { turns.Part(number) }, whole: func() error {
+			if number != "" && !turns.Begin(number) {
+				return errors.New("its front was told that it had not come")
+			}
+			b.mu.Lock()
+			b.ran++
+			b.mu.Unlock()
+			return nil
+		}}
+		defer turns.End(number)
 	}
 	b.mu.Lock()
 	reply := b.reply
@@ -284,11 +319,38 @@ func (b *fakeBox) serve(rw http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	size, _ := io.Copy(io.Discard, r.Body)
+	size, err := io.Copy(io.Discard, r.Body)
+	if err != nil {
+		return
+	}
 	b.mu.Lock()
 	b.seen[n].size = int(size)
 	b.mu.Unlock()
 	_, _ = io.WriteString(rw, b.name)
+}
+
+// arriving is a turn's body as a box reads it: whole first, and then it runs.
+type arriving struct {
+	io.ReadCloser
+	part  func()
+	whole func() error
+	err   error
+}
+
+func (a *arriving) Read(p []byte) (int, error) {
+	if a.err != nil {
+		return 0, a.err
+	}
+	a.part()
+	n, err := a.ReadCloser.Read(p)
+	a.part()
+	if err == io.EOF {
+		if a.err = a.whole(); a.err == nil {
+			a.err = io.EOF
+		}
+		return n, a.err
+	}
+	return n, err
 }
 
 // reaches is the boxes that a turn can be sent on to, as its box is told.
@@ -318,6 +380,26 @@ func (b *fakeBox) cut(err error) {
 	}
 	b.lines = nil
 }
+
+// stall holds up what is under way on the open connections until goOn is called.
+func (b *fakeBox) stall() (goOn func()) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	lines := b.lines
+	b.lines = nil
+	for _, line := range lines {
+		line.w.change(func() { line.w.stalled = true })
+	}
+	return func() {
+		for _, line := range lines {
+			line.w.change(func() { line.w.stalled = false })
+		}
+	}
+}
+
+func (b *fakeBox) runs() int { b.mu.Lock(); defer b.mu.Unlock(); return b.ran }
+
+func (b *fakeBox) questions() int { b.mu.Lock(); defer b.mu.Unlock(); return b.asked }
 
 // away is a box that is not there, as new connections meet it. back undoes it.
 func (b *fakeBox) away(way error) {
@@ -467,6 +549,7 @@ type memPipe struct {
 	held        []byte
 	ended, dead bool // by its writer, by the network
 	closed      bool // by its reader
+	stalled     bool // what is on it comes later
 	err         error
 	readBy      time.Time
 	timer       *time.Timer
@@ -487,6 +570,7 @@ func (p *memPipe) read(b []byte) (int, error) {
 			return 0, net.ErrClosed
 		case p.err != nil:
 			return 0, p.err
+		case p.stalled:
 		case len(p.held) > 0 && !p.dead:
 			n := copy(b, p.held)
 			p.held = p.held[n:]
