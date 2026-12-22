@@ -46,8 +46,8 @@ func (b *grammarBox) requireHolds(t *testing.T, name, refreshToken, out string) 
 
 // failingTailscale pins the box to a made-up Tailscale node, so that every
 // request to it first runs `tailscale status`. The function it returns makes
-// the next run fail.
-func (m *grammarMachine) failingTailscale(boxName string) func() {
+// the next runs fail.
+func (m *grammarMachine) failingTailscale(boxName string) func(runs int) {
 	m.t.Helper()
 	box := m.boxes[boxName]
 	armBox(box, func(b *grammarBox) { b.pinned = true })
@@ -55,14 +55,15 @@ func (m *grammarMachine) failingTailscale(boxName string) func() {
 	writeServersJSON(m.t, fmt.Sprintf(`{"servers":[{"name":%q,"url":"http://0.0.0.0:%s","tailscaleNodeId":"node-1","adminToken":"box-admin"}]}`, boxName, port))
 	fail := filepath.Join(m.home, "tailscale-fails")
 	binary := filepath.Join(m.home, "tailscale-stub")
-	script := "#!/bin/sh\nif [ -e '" + fail + "' ]; then rm '" + fail + "'; exit 1; fi\n" +
+	script := "#!/bin/sh\nleft=$(cat '" + fail + "' 2>/dev/null || echo 0)\n" +
+		"if [ \"$left\" -gt 0 ]; then echo $((left - 1)) > '" + fail + "'; exit 1; fi\n" +
 		`printf '{"Self":{"ID":"self","Online":true},"Peer":{"k":{"ID":"node-1","DNSName":"box.example.ts.net.","TailscaleIPs":["127.0.0.1","0.0.0.0"],"Online":true}}}'` + "\n"
 	if err := os.WriteFile(binary, []byte(script), 0o700); err != nil {
 		m.t.Fatal(err)
 	}
 	m.t.Setenv(tailscaleBinaryEnv, binary)
-	return func() {
-		if err := os.WriteFile(fail, nil, 0o600); err != nil {
+	return func(runs int) {
+		if err := os.WriteFile(fail, []byte(strconv.Itoa(runs)), 0o600); err != nil {
 			m.t.Error(err)
 		}
 	}
@@ -83,7 +84,7 @@ func TestASignInThatNeverLeftThisMachineIsSentByTheNextMove(t *testing.T) {
 				b.onPreflight = func() {
 					// The second one is the last request before the upload.
 					if preflights++; preflights == 2 {
-						failNext()
+						failNext(1)
 					}
 				}
 			})
@@ -114,29 +115,35 @@ func TestASignInThatNeverLeftThisMachineIsSentByTheNextMove(t *testing.T) {
 // lists the name. A check that was not sent says nothing about the upload
 // before it, which landed, so the mark stays.
 func TestOnlyAnUploadThatNeverLeftTakesTheMarkOff(t *testing.T) {
-	t.Run("upload not sent", func(t *testing.T) {
-		m := noDefaultMachine(t, "home")
-		m.addOAuthProfile("work")
-		m.boxes["home"].plantLogin("work", "old", 0, false)
-		failNext := m.failingTailscale("home")
-		preflights := 0
-		armBox(m.boxes["home"], func(b *grammarBox) {
-			b.onPreflight = func() {
-				if preflights++; preflights == 2 {
-					failNext()
+	for _, down := range []bool{false, true} {
+		t.Run(fmt.Sprintf("upload not sent, server down=%v", down), func(t *testing.T) {
+			m := noDefaultMachine(t, "home")
+			m.addOAuthProfile("work")
+			box := m.boxes["home"]
+			box.plantLogin("work", "old", 0, false)
+			failNext := m.failingTailscale("home")
+			preflights := 0
+			armBox(box, func(b *grammarBox) {
+				b.onPreflight = func() {
+					// The second one is the last request before the upload.
+					if preflights++; preflights == 2 && down {
+						b.down = true
+					} else if preflights == 2 {
+						failNext(1)
+					}
 				}
+			})
+			if _, err := m.run("sr", "claude", "move", "work", "home"); err == nil || box.importsSeen() != 0 {
+				t.Fatalf("fixture: the upload should fail unsent: %v", err)
 			}
+			m.requireMarked("work", "")
 		})
-		if _, err := m.run("sr", "claude", "move", "work", "home"); err == nil {
-			t.Fatal("fixture: the upload should fail")
-		}
-		m.requireMarked("work", "")
-	})
+	}
 	t.Run("check not sent", func(t *testing.T) {
 		m := noDefaultMachine(t, "home")
 		m.addOAuthProfile("work")
 		failNext := m.failingTailscale("home")
-		armBox(m.boxes["home"], func(b *grammarBox) { b.onImport = failNext })
+		armBox(m.boxes["home"], func(b *grammarBox) { b.onImport = func() { failNext(1) } })
 		if _, err := m.run("sr", "claude", "move", "work", "home"); err == nil {
 			t.Fatal("fixture: the check should fail")
 		}
@@ -171,6 +178,11 @@ func TestAMoveRunAgainGoesByTheLoginTheServerHolds(t *testing.T) {
 				b.plantLogin("work", "renewed", 0, false)
 				armBox(b, func(b *grammarBox) { b.noDates = true })
 			}},
+		{name: "a login that the server has not read", stays: true, holds: "sk-ant-ort01-renewed",
+			there: func(b *grammarBox) {
+				b.plantLogin("work", "renewed", 0, false)
+				armBox(b, func(b *grammarBox) { b.unchecked = true })
+			}},
 		{name: "a newer login", stays: true, holds: "sk-ant-ort01-newer",
 			there: func(b *grammarBox) { b.plantLogin("work", "newer", day, true) }},
 		{name: "the login here has no date", undated: true, stays: true, holds: "sk-ant-ort01-old",
@@ -182,7 +194,11 @@ func TestAMoveRunAgainGoesByTheLoginTheServerHolds(t *testing.T) {
 			m := noDefaultMachine(t, "home")
 			m.addOAuthProfile("work")
 			if tc.undated {
-				writeCredentialAsClaudeCode(t, "work", "sk-ant-oat01-oauth-access", newLoginRefreshToken, time.Now().Add(time.Hour))
+				if err := agentclaude.DefaultStore().ImportProfileCredential("work", agentclaude.CredentialInfo{
+					AccessToken: "sk-ant-oat01-oauth-access", RefreshToken: newLoginRefreshToken, ExpiresAt: 4102444800000,
+				}); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if err := agentclaude.DefaultStore().MarkProfileMoving("work", "home"); err != nil {
 				t.Fatal(err)
@@ -260,4 +276,38 @@ func TestSigningInAgainEndsAStuckMove(t *testing.T) {
 	}
 	m.boxes["home"].requireHolds(t, "work", newLoginRefreshToken, out)
 	m.requireNoLocalProfile("work")
+}
+
+// A Codex sign-in for a server exists only in the command that ran it. An
+// upload that was not sent is tried again. One that may have arrived is not,
+// since the import spends the login's refresh token.
+func TestANewCodexLoginIsSentUntilItMayHaveArrived(t *testing.T) {
+	interval := serverRestartRetryInterval
+	serverRestartRetryInterval = time.Millisecond
+	t.Cleanup(func() { serverRestartRetryInterval = interval })
+	t.Run("not sent", func(t *testing.T) {
+		m := noDefaultMachine(t, "home")
+		failNext := m.failingTailscale("home")
+		// The first failure is the read of the server's accounts after the
+		// login, which the command does without. The other two are uploads.
+		armBox(m.boxes["home"], func(b *grammarBox) { b.onPreflight = func() { failNext(3) } })
+		out, err := m.run("sr", "server", "login", "home")
+		if err != nil {
+			t.Fatalf("login: %v\n%s", err, out)
+		}
+		if held := m.boxes["home"].codexKeys(t); len(held) != 1 || !strings.Contains(out, "could not be sent yet") {
+			t.Fatalf("the box holds %v, want the new login, and the wait said\n%s", held, out)
+		}
+	})
+	t.Run("no answer", func(t *testing.T) {
+		m := noDefaultMachine(t, "home")
+		armBox(m.boxes["home"], func(b *grammarBox) { b.cutImport = true })
+		out, err := m.run("sr", "server", "login", "home")
+		if err == nil || !strings.Contains(out, "was not kept on this machine: sign in again") {
+			t.Fatalf("login with the answer lost: %v\n%s", err, out)
+		}
+		if n := m.boxes["home"].importsSeen(); n != 1 {
+			t.Fatalf("the login was sent %d times, want once\n%s", n, out)
+		}
+	})
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -450,19 +451,31 @@ func TestFindTailscaleBinaryHonorsExecutableOverride(t *testing.T) {
 	}
 }
 
-func TestDefaultTailscaleStatusLoaderTimesOut(t *testing.T) {
-	binary := filepath.Join(t.TempDir(), "tailscale-test")
-	if err := os.WriteFile(binary, []byte("#!/bin/sh\nexec sleep 60\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv(tailscaleBinaryEnv, binary)
-	started := time.Now()
-	_, err := defaultTailscaleStatusLoader(context.Background())
-	if err == nil {
-		t.Fatal("status loader unexpectedly succeeded")
-	}
-	if elapsed := time.Since(started); elapsed > 4*time.Second {
-		t.Fatalf("status loader took %s, want bounded near %s", elapsed, tailscaleStatusTimeout)
+// A slow `tailscale status` is started again once, and no more than that.
+func TestDefaultTailscaleStatusLoaderTriesASlowStatusTwice(t *testing.T) {
+	bound := tailscaleStatusTimeout
+	tailscaleStatusTimeout = time.Second
+	t.Cleanup(func() { tailscaleStatusTimeout = bound })
+	for _, tc := range []struct {
+		slow, runs int
+		answers    bool
+	}{{slow: 1, runs: 2, answers: true}, {slow: 9, runs: 2}} {
+		t.Run(fmt.Sprintf("%d slow", tc.slow), func(t *testing.T) {
+			dir := t.TempDir()
+			binary := filepath.Join(dir, "tailscale-test")
+			script := fmt.Sprintf("#!/bin/sh\ncd '%s'\necho run >> runs\n[ $(wc -l < runs) -gt %d ] || exec sleep 60\necho '{}'\n", dir, tc.slow)
+			if err := os.WriteFile(binary, []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv(tailscaleBinaryEnv, binary)
+			if _, err := defaultTailscaleStatusLoader(t.Context()); (err == nil) != tc.answers {
+				t.Fatalf("answered = %v, want %v (%v)", err == nil, tc.answers, err)
+			}
+			runs, _ := os.ReadFile(filepath.Join(dir, "runs"))
+			if got := strings.Count(string(runs), "run"); got != tc.runs {
+				t.Fatalf("ran %d times, want %d", got, tc.runs)
+			}
+		})
 	}
 }
 

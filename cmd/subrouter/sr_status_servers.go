@@ -385,7 +385,7 @@ func (r srRunner) fetchLocalPeerUsage(ctx context.Context) ([]proxy.PeerUsageVie
 	if !loopbackEndpoint(local.URL) {
 		return nil, false, nil
 	}
-	baseURL, err := serverControlBaseURL(local)
+	baseURL, err := serverControlBaseURL(ctx, local)
 	if err != nil {
 		return nil, false, err
 	}

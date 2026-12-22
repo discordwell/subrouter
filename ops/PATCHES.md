@@ -7374,13 +7374,18 @@ Five tests in `cmd/subrouter` are red under `sr-local-ci` on the Mac at every co
 ## 161. A new sign-in is removed here only when the server holds that very login
 
 - What: `sr claude move`, run again after a move that did not finish, compares the login here with the one the server holds, by their end dates (§159). The same date: the upload landed, and the copy here goes, also when the server has renewed the login since. An older date, or none: it did not land, and the login is sent. When it cannot be told, nothing is sent, nothing is removed, and the error names two commands that are safe: the move again, and a new sign-in.
-- Why: on 2026-12-22 a browser sign-in for a name that the box held with an older login never left the laptop. `tailscale status` had run out of its 2 seconds. The box listed the name, so the move run again took the old login for the new one and removed the only copy of the new one (§123.1 item 5).
+- Why: on 2026-12-22 a browser sign-in for a name that the box held with an older login never left the laptop, because `tailscale status` had run out of its 2 seconds. The box listed the name, so the move run again took the old login for the new one and removed the only copy of the new one (§123.1 item 5).
 - The date: Claude Code sets it at the sign-in, to the millisecond. A renewal, the move and the server's import keep it.
 - A server from before §159 shows no dates and refuses a login that has one. So over a login with no date, the new one is sent only with its date. The refusal installs nothing, and both copies stay.
 - An upload that certainly never left this machine takes the mark off, whether the server lists the name or not. The next move is then a first one.
 - A browser sign-in into a named profile that is marked takes the mark off. §123.1 item 8 said so, but only a sign-in without a name did it.
-- A login here that has no date and was cut short in a move now needs a new sign-in to finish.
+- `--cancel` goes by the same comparison. It works while the server holds an older login of the name, and no longer says to remove the server's copy, which may be the only live one.
+- When the credential here was replaced during the move and the server's copy could not be deleted, the mark comes off too. The next move sends the one here. Before, it removed it.
+- `tailscale status` gets 10 seconds, and a second try when they run out. A caller with a shorter limit of its own keeps it, and so does an entry with a public admin path, which is tried after 2 seconds as before.
+- A Codex sign-in for a server exists only in the command that ran it. While its upload certainly was not sent, it is tried again for up to 2 minutes (`SUBROUTER_SERVER_RESTART_WAIT`). One that may have arrived is not, because the import spends its refresh token.
+- Not covered: a login here with no date, cut short in a move, needs a new sign-in to finish. A Codex sign-in is still lost when the server refuses it, does not answer the upload, or stays away longer. The message says so. The Claude Code risk of §123.3 stays.
+- Nothing changes on a server.
 - Knobs: none.
-- Code: `cmd/subrouter/sr_claude_move.go` (`loginOnServer`, `moveHeldClaudeProfile`, `failedMarkedMove`), `cmd/subrouter/sr_server_account_import.go`, `cmd/subrouter/sr_claude.go` (`publishProfileCompletion`)
-- Tests: `cmd/subrouter/sr_claude_move_login_test.go`. Before the change, `TestASignInThatNeverLeftThisMachineIsSentByTheNextMove` ended with the old login on the box and none here.
-- Amends: §123.1 items 4, 5 and 8, and the last but one risk of §123.3
+- Code: `cmd/subrouter/sr_claude_move.go` (`loginOnServer`, `moveHeldClaudeProfile`, `failedMarkedMove`, `cancelClaudeMove`, `dropReplacedServerCopy`), `cmd/subrouter/sr_server_account_import.go`, `cmd/subrouter/sr_claude.go` (`publishProfileCompletion`), `cmd/subrouter/tailscale_server.go` (`defaultTailscaleStatusLoader`), `cmd/subrouter/sr_server.go` (`postNewCodexLogin`)
+- Tests: `cmd/subrouter/sr_claude_move_login_test.go`, `TestCancelAMove`, `TestMoveDoesNotSendADeleteThatCouldTakeACodexAccount`, `TestDefaultTailscaleStatusLoaderTriesASlowStatusTwice`. Before the change, `TestASignInThatNeverLeftThisMachineIsSentByTheNextMove` ended with the old login on the box and none here.
+- Amends: §123.1 items 4, 5, 7, 8 and 10, the last but one risk of §123.3, and §51.5 (when a Codex sign-in is lost)

@@ -56,8 +56,9 @@ type grammarBox struct {
 	// login's end date, and its usage-status has none. cutImport ends the
 	// upload's connection with no answer, after the import or, with
 	// failImport, before it. pinned answers the health probe that an entry with
-	// a Tailscale node gets.
-	noDates, cutImport, pinned bool
+	// a Tailscale node gets. unchecked is a sweep that has not reached the
+	// logins. down answers the import's preflight with a 503.
+	noDates, cutImport, pinned, unchecked, down bool
 
 	// onImport and onUsageStatus run inside the request, before it is
 	// answered, while the box's lock is held: what a test makes happen on
@@ -92,6 +93,10 @@ func (b *grammarBox) serve(w http.ResponseWriter, r *http.Request) {
 		if b.onPreflight != nil {
 			b.onPreflight()
 		}
+		if b.down {
+			http.Error(w, "restarting", http.StatusServiceUnavailable)
+			return
+		}
 		_, _ = w.Write([]byte(`{"ok":true,"providers":["claude","codex"]}`))
 	case r.URL.Path == serverAccountImportPath && r.Method == http.MethodPost:
 		if b.cutImport {
@@ -102,7 +107,13 @@ func (b *grammarBox) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var body serverAccountImportRequest
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Claude == nil {
+		err := json.NewDecoder(r.Body).Decode(&body)
+		if err == nil && body.Codex != nil {
+			_ = b.codex.SaveStored(*body.Codex)
+			_, _ = w.Write([]byte(`{"ok":true}`))
+			return
+		}
+		if err != nil || body.Claude == nil {
 			http.Error(w, `{"error":"bad import"}`, http.StatusBadRequest)
 			return
 		}
@@ -123,7 +134,7 @@ func (b *grammarBox) serve(w http.ResponseWriter, r *http.Request) {
 		for name, credential := range b.held {
 			statuses = append(statuses, remoteServerUsageStatus{
 				ID: name, Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth,
-				AuthChecked: true, AuthValid: !b.unusable, LoginEndsAt: credential.LoginEndsAt(),
+				AuthChecked: !b.unchecked, AuthValid: !b.unusable && !b.unchecked, LoginEndsAt: credential.LoginEndsAt(),
 			})
 		}
 		for _, other := range b.others {

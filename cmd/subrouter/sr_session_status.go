@@ -104,7 +104,7 @@ func (r srRunner) ledgerServer(ctx context.Context, name string) (srServerConfig
 }
 
 func (r srRunner) fetchServerSessionAssignments(ctx context.Context, server srServerConfig, agent, sessionID string) ([]serverSessionAssignment, error) {
-	baseURL, err := serverControlBaseURL(server)
+	baseURL, err := serverControlBaseURL(ctx, server)
 	if err != nil {
 		return nil, err
 	}

@@ -34,19 +34,19 @@ import (
 // unchanged against a tenant pool. The stored URL is normalized through the
 // same root-stripping as data-plane URLs, so an entry saved with a /v1 or
 // /backend-api suffix still reaches control endpoints at the server root.
-func serverControlBaseURL(server srServerConfig) (string, error) {
-	return serverControlBaseURLFor(server, false)
+func serverControlBaseURL(ctx context.Context, server srServerConfig) (string, error) {
+	return serverControlBaseURLFor(ctx, server, false)
 }
 
-func protectedServerControlBaseURL(server srServerConfig) (string, error) {
-	return serverControlBaseURLFor(server, true)
+func protectedServerControlBaseURL(ctx context.Context, server srServerConfig) (string, error) {
+	return serverControlBaseURLFor(ctx, server, true)
 }
 
-func serverControlBaseURLFor(server srServerConfig, forceProtected bool) (string, error) {
-	return serverControlBaseURLForResolvers(server, forceProtected, net.DefaultResolver.LookupIPAddr, defaultTailscaleStatusLoader)
+func serverControlBaseURLFor(ctx context.Context, server srServerConfig, forceProtected bool) (string, error) {
+	return serverControlBaseURLForResolvers(ctx, server, forceProtected, net.DefaultResolver.LookupIPAddr, defaultTailscaleStatusLoader)
 }
 
-func serverControlBaseURLForResolvers(server srServerConfig, forceProtected bool, lookup serverIPLookup, load tailscaleStatusLoader) (string, error) {
+func serverControlBaseURLForResolvers(ctx context.Context, server srServerConfig, forceProtected bool, lookup serverIPLookup, load tailscaleStatusLoader) (string, error) {
 	base := codexProxyRootURL(server.URL)
 	if key := strings.TrimSpace(server.TenantKey); key != "" {
 		base += "/t/" + key
@@ -64,7 +64,7 @@ func serverControlBaseURLForResolvers(server srServerConfig, forceProtected bool
 		// policy without adding a tenant path.
 		protectedServer.TenantKey = "protected-control-request"
 	}
-	return secureTenantServerURLWithResolvers(context.Background(), base, protectedServer, lookup, load)
+	return secureTenantServerURLWithResolvers(ctx, base, protectedServer, lookup, load)
 }
 
 func (r srRunner) serverCommand() string {
@@ -2539,25 +2539,20 @@ func (r srRunner) serverLoginOne(ctx context.Context, server srServerConfig, dev
 
 	held := r.serverHoldsCodexLogin(ctx, server, auth)
 	stopProgress := r.startServerUploadProgress(email, server.Name)
-	uploadErr := r.postServerAccountImport(ctx, server, serverAccountImportRequest{
-		Provider: accounts.ProviderCodex,
-		Codex:    &account,
-	})
+	uploadErr := r.postNewCodexLogin(ctx, server, account)
 	stopProgress()
 	if uploadErr != nil {
-		failed := fmt.Sprintf("Upload of %s to server %s failed.", email, server.Name)
-		if r.credentialUploadPublicOnly {
-			// As on any failed upload, the new chain lived only in loginHome,
-			// which the defer removes; nothing fell back to the plaintext URL.
-			// A POST that certainly did nothing waits on the public path; any
-			// other failure, such as the box refusing the import, on the box.
-			if nothing, _ := requestDidNothing(uploadErr); nothing {
-				failed += fmt.Sprintf(" The new login was not kept on this machine: sign in again once %s's public admin path answers.", server.Name)
-			} else {
-				failed += fmt.Sprintf(" The new login was not kept on this machine: sign in again once %s accepts the import (the error below says why it did not).", server.Name)
-			}
+		// The new login lived only in loginHome, which the login removed;
+		// nothing fell back to the plaintext URL. An upload that was never
+		// sent waits on the server's address; any other failure, such as the
+		// box refusing the import, on the box.
+		until := server.Name + " accepts the import (the error below says why it did not)"
+		if notSent, _ := requestDidNothing(uploadErr); notSent && r.credentialUploadPublicOnly {
+			until = server.Name + "'s public admin path answers"
+		} else if notSent {
+			until = server.Name + " answers"
 		}
-		r.printUploadOutcome(false, failed)
+		r.printUploadOutcome(false, fmt.Sprintf("Upload of %s to server %s failed. The new login was not kept on this machine: sign in again once %s.", email, server.Name, until))
 		return uploadErr
 	}
 	if r.credentialUploadPublicOnly {
@@ -2570,6 +2565,33 @@ func (r srRunner) serverLoginOne(ctx context.Context, server srServerConfig, dev
 	added.again = held
 	r.printCodexAdded(added)
 	return nil
+}
+
+// postNewCodexLogin uploads a new browser login, of which this command holds
+// the only copy. While the upload certainly was not sent, such as during a
+// restart of the server, it is tried again for as long as a launch waits for
+// one (serverRestartGrace). One that may have arrived is not: the import
+// spends the login's refresh token (PATCHES §161).
+func (r srRunner) postNewCodexLogin(ctx context.Context, server srServerConfig, account accounts.StoredCodexAccount) error {
+	grace := serverRestartGrace()
+	deadline := time.Now().Add(grace)
+	for said := false; ; said = true {
+		err := r.postServerAccountImport(ctx, server, serverAccountImportRequest{
+			Provider: accounts.ProviderCodex,
+			Codex:    &account,
+		})
+		if notSent, _ := requestDidNothing(err); !notSent || !time.Now().Before(deadline) {
+			return err
+		}
+		if !said && r.errOut != nil {
+			fmt.Fprintf(r.errOut, "\nThe new login could not be sent yet (%v). It is tried again for up to %s.\n", err, grace)
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(serverRestartRetryInterval):
+		}
+	}
 }
 
 // serverHoldsCodexLogin reports whether server already holds the account auth
