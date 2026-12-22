@@ -1,0 +1,423 @@
+// Package budget decides which subscription a session spends and when a saved
+// usage-limit reset is claimed.
+//
+// It goes by what the providers' last answers say: no history, no measured pace
+// and no forecast, for neither demand nor the provider's next move is known.
+// Budget that is lost first is spent first, and the week behind a saved reset
+// is budget like any other. So a reset is claimed when its account is empty and
+// that week is next in line, or when the reset is about to expire.
+//
+// A provider's differences are fields here, never branches: which model a meter
+// counts, how long its window is, what a reset gives back and whether it starts
+// a new window.
+package budget
+
+import (
+	"cmp"
+	"fmt"
+	"math"
+	"slices"
+	"time"
+)
+
+// Account is one subscription as last read.
+type Account struct {
+	ID string
+	// Meters are its limits, the week first. A session spends every meter that
+	// counts its model.
+	Meters []Meter
+	// Resets are its saved resets, in the order the provider spends them.
+	Resets []Reset
+	// Sessions is how many run on it now.
+	Sessions int
+	// Kept is budget of the week its owner holds back now.
+	Kept float64
+}
+
+// Meter is one limit. Budgets are in weeks of the provider's standard account.
+type Meter struct {
+	// Model is the only model it counts, "" when it counts every one.
+	Model      string
+	Size, Left float64
+	Window     time.Duration
+	// Refills is when it fills up for free, zero for a window that opens at its
+	// first use.
+	Refills time.Time
+}
+
+// Reset is a saved usage-limit reset. It is lost when it expires.
+type Reset struct {
+	Expires time.Time
+	// Model is the only model whose spending it gives back, "" for all of it.
+	Model string
+	// Restarts is whether a claim starts a new window, in place of the free
+	// refill that was due.
+	Restarts bool
+}
+
+const (
+	// sessionBurn is what a running session spends an hour (measured,
+	// PATCHES §72).
+	sessionBurn = 0.015
+	// sessionUse is the most a running session is still expected to spend: the
+	// router has let one session onto a draining account for each 6.25% of its
+	// week since §10.
+	sessionUse = 0.0625
+	// mostSessions is how many sessions a standard account takes (the owner,
+	// 2026-11-20: the ceiling "should be 20", "to start").
+	mostSessions = 20
+	// nearlySpent is the share under which a meter counts as spent. A claim at
+	// the limit needs it (the owner, 2026-11-23).
+	nearlySpent = 0.01
+	// spendTime is how long a full week takes to spend: the fastest day on
+	// record took one. A claim with less time than that gives less than a week,
+	// which is the owner's rule of 2026-11-24 against claims in the last 24
+	// hours before a refill.
+	spendTime = 24 * time.Hour
+	// ClaimLead is how long before its expiry a reset is claimed whatever is
+	// left: time for six tries, ten minutes apart (PATCHES §142).
+	ClaimLead = time.Hour
+)
+
+func (a *Account) week() Meter { return a.Meters[0] }
+
+func (m Meter) counts(model string) bool { return m.Model == "" || m.Model == model }
+
+// use is what a running session is still expected to spend of the meter before
+// it refills.
+func (m Meter) use(now time.Time) float64 {
+	if m.Refills.IsZero() {
+		return sessionUse
+	}
+	return min(sessionUse, sessionBurn*m.Refills.Sub(now).Hours())
+}
+
+// Room is what a session of model can still spend on the account now.
+func (a *Account) Room(model string) float64 {
+	room := a.week().Left - a.Kept
+	for _, m := range a.Meters {
+		if m.counts(model) {
+			room = min(room, m.Left)
+		}
+	}
+	return max(0, room)
+}
+
+// Most is how many sessions of model the account can pay for now, the running
+// ones included.
+func (a *Account) Most(model string, now time.Time) int {
+	if a.Room(model) == 0 {
+		return 0
+	}
+	most, kept := mostSessions*max(1, a.week().Size), a.Kept
+	for _, m := range a.Meters {
+		if use := m.use(now); m.counts(model) && use > 0 {
+			most = min(most, (m.Left-kept)/use)
+		}
+		kept = 0
+	}
+	return int(math.Ceil(most))
+}
+
+// Loss is what becomes of an account's budget if nobody spends it.
+type Loss struct {
+	// Share of the week is gone At that time. At is zero for a week that has
+	// not started, so such an account comes first: one session starts its clock
+	// (the owner, 2026-11-22: it needs "some traffic as soon as possible").
+	Share float64
+	At    time.Time
+	// Expiry is whether a saved reset expires then: it gives back only what
+	// was spent, so what is left is what it cannot give. Otherwise the week
+	// refills, and what is left is wiped.
+	Expiry bool
+	// StartBy is the last moment to start and still spend all of it, earlier
+	// than At on an account that short windows slow down.
+	StartBy time.Time
+}
+
+// Loss is the account's next loss for a session of model.
+func (a *Account) Loss(model string, now time.Time) Loss {
+	w := a.week()
+	l := Loss{Share: w.Left / w.Size, At: w.Refills}
+	if l.At.IsZero() && a.Sessions > 0 {
+		// The session on it starts the week, whatever the last reading says.
+		l.At = now.Add(w.Window)
+	}
+	for _, r := range a.Resets {
+		if (r.Model == "" || r.Model == model) && r.Expires.Before(l.At) {
+			l.At, l.Expiry = r.Expires, true
+		}
+	}
+	l.StartBy = l.At
+	for _, m := range a.Meters {
+		if m.counts(model) && m.Window < w.Window && !l.At.IsZero() {
+			needs := time.Duration(w.Left / m.Size * float64(m.Window))
+			l.StartBy = earlier(l.StartBy, l.At.Add(-needs))
+		}
+	}
+	return l
+}
+
+func earlier(a, b time.Time) time.Time {
+	if b.Before(a) {
+		return b
+	}
+	return a
+}
+
+// Gain is the share of its meter that a claim of the account's next reset adds
+// now. One that starts a new window skips the wait to the free refill and wipes
+// what is left, so it can cost budget.
+func (a *Account) Gain(now time.Time) float64 {
+	r, w := a.Resets[0], a.week()
+	if r.Restarts {
+		return float64(w.Refills.Sub(now))/float64(w.Window) - w.Left/w.Size
+	}
+	m := a.given(r)
+	return min(m.Size-m.Left, w.Size-w.Left) / m.Size
+}
+
+// given is the meter a reset gives back.
+func (a *Account) given(r Reset) Meter {
+	for _, m := range a.Meters {
+		if m.Model == r.Model && m.Window == a.week().Window {
+			return m
+		}
+	}
+	return a.week()
+}
+
+// claimable reports whether what the next reset gives back is spent, and a
+// claim after the free refill would not give more.
+func (a *Account) claimable(now time.Time) bool {
+	if len(a.Resets) == 0 {
+		return false
+	}
+	m := a.given(a.Resets[0])
+	return m.Left < nearlySpent*m.Size && a.Gain(now) > 0 && a.usable(now) >= a.gainAfterRefill()
+}
+
+// usable is the part of Gain there is time to spend.
+func (a *Account) usable(now time.Time) float64 {
+	if a.Resets[0].Restarts {
+		return a.Gain(now)
+	}
+	return min(a.Gain(now), spending(a.week().Refills.Sub(now)))
+}
+
+// gainAfterRefill is what the next reset would add if the free refill were
+// spent first and the reset claimed then, before it expires.
+func (a *Account) gainAfterRefill() float64 {
+	r, w := a.Resets[0], a.week()
+	spent := spending(r.Expires.Sub(w.Refills))
+	if r.Restarts {
+		return spent * (1 - float64(spendTime)/float64(w.Window))
+	}
+	return spent
+}
+
+// spending is the share of a full week that can be spent in d.
+func spending(d time.Duration) float64 {
+	return max(0, min(1, float64(d)/float64(spendTime)))
+}
+
+// claimed is the account once its next reset is claimed.
+func (a *Account) claimed(now time.Time) *Account {
+	r, out := a.Resets[0], *a
+	out.Resets, out.Meters = a.Resets[1:], slices.Clone(a.Meters)
+	for i := range out.Meters {
+		m := &out.Meters[i]
+		if r.Model != "" && r.Model != m.Model {
+			continue
+		}
+		m.Left = m.Size
+		switch {
+		case m.Window < a.week().Window:
+			m.Refills = time.Time{}
+		case r.Restarts:
+			m.Refills = now.Add(m.Window)
+		}
+	}
+	return &out
+}
+
+// A Standing is how an account can take one more session.
+type Standing int
+
+const (
+	// Open has budget its running sessions are not expected to use.
+	Open Standing = iota
+	// Crowded has budget, but its running sessions are expected to use it.
+	Crowded
+	// Spent has nothing for the model.
+	Spent
+)
+
+// An Offer is an account as a place for one more session of a model. It is a
+// function of that account and the moment alone, so offers sort in one order,
+// and a peer's account is offered here as its holder would offer it.
+type Offer struct {
+	ID       string
+	Standing Standing
+	// Claim is whether the offer is the week behind the account's next reset,
+	// which has to be claimed for the session.
+	Claim bool
+	Loss  Loss
+	// Room is what the session could spend, Sessions who shares it.
+	Room     float64
+	Sessions int
+}
+
+// Offer is what the account holds for a session of model now.
+func (a *Account) Offer(model string, now time.Time) Offer {
+	o := Offer{ID: a.ID, Standing: Spent, Loss: a.Loss(model, now), Room: a.Room(model), Sessions: a.Sessions}
+	switch {
+	case a.Sessions < a.Most(model, now):
+		o.Standing = Open
+	case a.claimable(now) && (a.Resets[0].Model == "" || a.Resets[0].Model == model):
+		fresh := a.claimed(now)
+		o.Standing, o.Claim, o.Room, o.Loss = Open, true, fresh.Room(model), fresh.Loss(model, now)
+		if expires := a.Resets[0].Expires; expires.After(o.Loss.At) {
+			// The week refills by itself first, and the reset can still be used
+			// after that.
+			o.Loss.At, o.Loss.StartBy, o.Loss.Expiry = expires, expires, true
+		}
+	case o.Room > 0:
+		o.Standing = Crowded
+	}
+	return o
+}
+
+// Compare orders two offers, the better place first, and is 0 for two that are
+// as good.
+func Compare(x, y Offer) int {
+	switch {
+	case x.Standing != y.Standing:
+		return cmp.Compare(x.Standing, y.Standing)
+	case x.Standing == Crowded:
+		each := func(o Offer) float64 { return o.Room / float64(o.Sessions+1) }
+		return -cmp.Compare(each(x), each(y))
+	}
+	// Of two that lose budget in the same hour, what is there goes before what
+	// has to be claimed, and the one with less left goes first, so that it
+	// reaches its limit and the other keeps its room.
+	hour := func(o Offer) time.Time { return o.Loss.StartBy.Round(time.Hour) }
+	return cmp.Or(hour(x).Compare(hour(y)), last(x.Claim)-last(y.Claim), cmp.Compare(x.Room, y.Room))
+}
+
+func last(yes bool) int {
+	if yes {
+		return 1
+	}
+	return 0
+}
+
+// Place picks the account for a session of model, and reports false when none
+// can take it.
+func Place(pool []*Account, model string, now time.Time) (Offer, bool) {
+	best := Offer{Standing: Spent}
+	for _, a := range pool {
+		o := a.Offer(model, now)
+		if by := Compare(o, best); by < 0 || by == 0 && o.ID < best.ID {
+			best = o
+		}
+	}
+	return best, best.Standing != Spent
+}
+
+// Claim reports whether to claim the next reset of an account of the pool now,
+// and why. Models are those there is work for.
+//
+//   - Reset through: at its limit, with its fresh week next in line, its
+//     sessions stay with their caches (the owner, 2026-12-21: under 1% "so that
+//     the account continues").
+//   - Burn out: when something else is lost sooner they go there, and the claim
+//     follows once they have left (the owner, same day: "burning that account
+//     out, swapping away, and then resetting").
+//   - Before the reset expires, whatever is left (the owner, same day: "we 100%
+//     want to be claiming it right before expiration").
+//
+// When the week refills before the reset expires, the last two wait for that:
+// what a claim adds is then what is spent afterwards.
+func Claim(pool []*Account, a *Account, models []string, now time.Time) (why string, due bool) {
+	if len(a.Resets) == 0 {
+		return "", false
+	}
+	r := a.Resets[0]
+	left, lapses := r.Expires.Sub(now), r.Expires.Before(a.week().Refills)
+	switch {
+	case lapses && left <= ClaimLead && a.Gain(now) >= nearlySpent:
+		return fmt.Sprintf("its saved reset expires in %s and adds %s", hours(left), weeks(a.Gain(now))), true
+	case !a.claimable(now):
+		return "", false
+	case lapses && a.Sessions == 0:
+		return "it is empty, no session is on it, and its saved reset adds " + weeks(a.Gain(now)), true
+	}
+	for _, model := range models {
+		if best, _ := Place(pool, model, now); best.Claim && best.ID == a.ID {
+			return fmt.Sprintf("it is empty, nothing else is lost sooner, and its saved reset adds %s", weeks(a.Gain(now))), true
+		}
+	}
+	return "", false
+}
+
+// Why says why a session goes to the account, or why it does not.
+func (o Offer) Why(now time.Time) string {
+	switch {
+	case o.Standing == Spent:
+		return "it has nothing left"
+	case o.Standing == Crowded:
+		return fmt.Sprintf("its %d sessions are expected to use the %s it has", o.Sessions, weeks(o.Room))
+	case o.Claim:
+		return fmt.Sprintf("its saved reset adds %s, and nothing else is lost sooner", weeks(o.Loss.Share))
+	}
+	return o.Loss.Words(now)
+}
+
+// Words says the loss as a person would.
+func (l Loss) Words(now time.Time) string {
+	switch {
+	case l.At.IsZero():
+		return "its week has not started, and this session starts the clock"
+	case l.Expiry:
+		return fmt.Sprintf("loses %s in %s, when its saved reset expires", weeks(l.Share), hours(l.At.Sub(now)))
+	}
+	return fmt.Sprintf("loses %s in %s, when its week rolls", weeks(l.Share), hours(l.At.Sub(now)))
+}
+
+// Status is the account in one line for a person who asks what becomes of it.
+func (a *Account) Status(now time.Time) string {
+	w := a.week()
+	rolls := hours(w.Refills.Sub(now))
+	switch {
+	case w.Refills.IsZero():
+		return "a full week that starts with its first session"
+	case w.Left >= nearlySpent*w.Size:
+		return a.Loss("", now).Words(now)
+	case len(a.Resets) == 0:
+		return "empty, rolls in " + rolls
+	case a.claimable(now) && a.Resets[0].Expires.Before(w.Refills):
+		return "empty, and its saved reset is claimed next"
+	case a.claimable(now):
+		return fmt.Sprintf("empty, rolls in %s, and its saved reset is claimed before that if a session needs it", rolls)
+	case a.Resets[0].Expires.Before(w.Refills):
+		return "empty, rolls in " + rolls + ", and its saved reset gives nothing back"
+	}
+	return fmt.Sprintf("empty, rolls in %s, and its saved reset is kept for the week after", rolls)
+}
+
+func weeks(share float64) string {
+	if percent(share) == 100 {
+		return "a full week"
+	}
+	return fmt.Sprintf("%d%% of a week", percent(share))
+}
+
+func hours(d time.Duration) string {
+	if d < time.Hour {
+		return fmt.Sprintf("%dm", int(d.Minutes()))
+	}
+	return fmt.Sprintf("%dh", int(d.Hours()))
+}
+
+func percent(share float64) int { return int(math.Round(100 * share)) }

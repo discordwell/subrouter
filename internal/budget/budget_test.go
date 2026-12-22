@@ -1,0 +1,165 @@
+package budget
+
+import (
+	"testing"
+	"time"
+)
+
+const week = 7 * 24 * time.Hour
+
+var now = time.Date(2026, 1, 5, 0, 0, 0, 0, time.UTC)
+
+func in(h float64) time.Time { return now.Add(time.Duration(h * float64(time.Hour))) }
+
+// account has left of its week, which refills in hours.
+func account(id string, left, hours float64) *Account {
+	return &Account{ID: id, Meters: []Meter{{Size: 1, Left: left, Window: week, Refills: in(hours)}}}
+}
+
+func (a *Account) with(r Reset) *Account { a.Resets = append(a.Resets, r); return a }
+
+func (a *Account) running(n int) *Account { a.Sessions = n; return a }
+
+func place(t *testing.T, model string, pool ...*Account) Offer {
+	t.Helper()
+	c, ok := Place(pool, model, now)
+	if !ok {
+		t.Fatal("nothing could take the session")
+	}
+	return c
+}
+
+func TestASessionGoesWhereBudgetIsLostFirst(t *testing.T) {
+	slow := account("slow", 0.9, 40)
+	slow.Meters = append(slow.Meters, Meter{Size: 0.15, Left: 0.15, Window: 5 * time.Hour})
+	for _, c := range []struct {
+		name string
+		pool []*Account
+		want string
+		why  string
+	}{
+		{"the week that refills first", []*Account{account("a", 1, 90), account("b", 0.4, 9)},
+			"b", "loses 40% of a week in 9h, when its week rolls"},
+		{"a reset that expires before any week refills", []*Account{account("a", 0.5, 60), account("b", 0.7, 90).with(Reset{Expires: in(30)})},
+			"b", "loses 70% of a week in 30h, when its saved reset expires"},
+		{"of two that lose it together, the one nearer its limit", []*Account{account("a", 0.8, 50), account("b", 0.3, 50)},
+			"b", "loses 30% of a week in 50h, when its week rolls"},
+		{"an account that takes 30h to spend, before one that refills sooner", []*Account{account("a", 0.9, 20), slow},
+			"slow", "loses 90% of a week in 40h, when its week rolls"},
+		{"a week that has not started, before all", []*Account{account("a", 0.9, 2), {ID: "b", Meters: []Meter{{Size: 1, Left: 1, Window: week}}}},
+			"b", "its week has not started, and this session starts the clock"},
+		{"not where the running sessions will use what is left", []*Account{account("a", 0.1, 9).running(2), account("b", 1, 90)},
+			"b", "loses a full week in 90h, when its week rolls"},
+		{"where they will, when the week refills before they can", []*Account{account("a", 0.1, 2).running(2), account("b", 1, 90)},
+			"a", "loses 10% of a week in 2h, when its week rolls"},
+		{"not a second one to start a week", []*Account{{ID: "a", Sessions: 1, Meters: []Meter{{Size: 1, Left: 1, Window: week}}}, account("b", 1, 90)},
+			"b", "loses a full week in 90h, when its week rolls"},
+		{"not past the owner's 20 sessions", []*Account{account("a", 1, 3).running(20), account("b", 1, 90)},
+			"b", "loses a full week in 90h, when its week rolls"},
+		{"where each session has most room, once every account is taken", []*Account{account("a", 0.1, 9).running(2), account("b", 0.3, 90).running(5)},
+			"b", "its 5 sessions are expected to use the 30% of a week it has"},
+	} {
+		if got := place(t, "opus", c.pool...); got.ID != c.want || got.Why(now) != c.why || got.Claim {
+			t.Errorf("%s: went to %s because it %s", c.name, got.ID, got.Why(now))
+		}
+	}
+}
+
+func TestAMeterForOneModelBindsThatModelAlone(t *testing.T) {
+	a, b := account("a", 1, 9), account("b", 1, 90)
+	a.Meters = append(a.Meters, Meter{Model: "fable", Size: 0.5, Window: week, Refills: in(9)})
+	if got := place(t, "fable", a, b).ID; got != "b" {
+		t.Errorf("a Fable session went to %s, whose Fable meter is empty", got)
+	}
+	if got := place(t, "opus", a, b).ID; got != "a" {
+		t.Errorf("an Opus session went to %s, though the other loses its week sooner", got)
+	}
+	b.Resets = []Reset{{Expires: in(5), Model: "fable"}}
+	if got := place(t, "opus", a, b).ID; got != "a" {
+		t.Errorf("a Fable reset about to expire drew an Opus session to %s, and it gives Opus nothing back", got)
+	}
+}
+
+func TestAnOwnersReserveIsNotRoom(t *testing.T) {
+	a := account("a", 0.05, 90)
+	a.Kept = 0.05
+	if _, ok := Place([]*Account{a.with(Reset{Expires: in(50)})}, "opus", now); ok {
+		t.Error("a session was placed on what the owner keeps back")
+	}
+}
+
+func TestWhenAResetIsClaimed(t *testing.T) {
+	keeps := func(hours float64) Reset { return Reset{Expires: in(hours)} }
+	restarts := func(hours float64) Reset { return Reset{Expires: in(hours), Restarts: true} }
+	for _, c := range []struct {
+		name string
+		a    *Account
+		want bool
+	}{
+		{"at the limit, so that the sessions stay", account("a", 0, 60).with(keeps(80)).running(1), true},
+		{"not at 2% left", account("a", 0.02, 60).with(keeps(50)).running(1), false},
+		{"not hours before the free refill, with days left after it", account("a", 0, 10).with(keeps(80)).running(1), false},
+		{"but there if the refill leaves less time than there is now", account("a", 0, 10).with(keeps(12)).running(1), true},
+		{"not a reset that skips only 10h, with days left after them", account("a", 0, 10).with(restarts(80)).running(1), false},
+		{"but one that skips four days", account("a", 0, 100).with(restarts(110)).running(1), true},
+
+		{"once its sessions have left", account("a", 0, 90).with(keeps(80)), true},
+
+		{"whatever is left, in the last hour", account("a", 0.6, 60).with(keeps(1)), true},
+		{"not before", account("a", 0.6, 60).with(keeps(1.1)), false},
+		{"not on a full account", account("a", 1, 60).with(keeps(0.5)), false},
+		{"not when the week refills first", account("a", 0.1, 0.4).with(keeps(0.5)), false},
+		{"not when it wipes more than the wait it skips", account("a", 0.6, 16).with(restarts(0.5)), false},
+		{"but when it wipes less", account("a", 0.05, 16).with(restarts(0.5)), true},
+	} {
+		if why, got := Claim([]*Account{c.a}, c.a, []string{"opus"}, now); got != c.want {
+			t.Errorf("%s: claimed %v (%s)", c.name, got, why)
+		}
+	}
+}
+
+// The owner's two ways to meet a limit (2026-12-21): the sessions stay through
+// a claim, unless other budget would be lost while they spend the fresh week.
+func TestSessionsLeaveAnEmptyAccountWhenOtherBudgetIsLostSooner(t *testing.T) {
+	empty := func() *Account { return account("empty", 0, 120).with(Reset{Expires: in(80)}).running(2) }
+	gone := account("empty", 0, 60).with(Reset{Expires: in(80)})
+	if why, got := Claim([]*Account{gone, account("other", 0.7, 50)}, gone, []string{"opus"}, now); got {
+		t.Errorf("with its sessions gone and its week refilling before the reset expires, it was claimed: %s", why)
+	}
+	for _, c := range []struct {
+		name  string
+		other *Account
+		stay  bool
+	}{
+		{"another holder has budget its reset cannot give back", account("other", 0.7, 130).with(Reset{Expires: in(80)}), false},
+		{"another week refills sooner", account("other", 0.7, 100), false},
+		{"another week refills later", account("other", 0.7, 130), true},
+		{"the sessions on it will use what the other has", account("other", 0.1, 100).running(2), true},
+	} {
+		a := empty()
+		pool := []*Account{a, c.other}
+		if why, got := Claim(pool, a, []string{"opus"}, now); got != c.stay {
+			t.Errorf("%s: claimed with its sessions on it: %v (%s)", c.name, got, why)
+		}
+		if got := place(t, "opus", pool...); (got.ID == "empty") != c.stay || got.Claim != c.stay {
+			t.Errorf("%s: a session went to %s because %s", c.name, got.ID, got.Why(now))
+		}
+	}
+}
+
+func TestWhatAPersonReads(t *testing.T) {
+	week := Reset{Expires: in(83)}
+	for want, a := range map[string]*Account{
+		"loses 40% of a week in 9h, when its week rolls":           account("", 0.4, 9).with(week),
+		"loses 90% of a week in 83h, when its saved reset expires": account("", 0.9, 120).with(week),
+		"empty, rolls in 40h": account("", 0, 40),
+		"empty, rolls in 3h, and its saved reset is kept for the week after":                    account("", 0, 3).with(week),
+		"empty, rolls in 60h, and its saved reset is claimed before that if a session needs it": account("", 0, 60).with(week),
+		"empty, and its saved reset is claimed next":                                            account("", 0, 120).with(week),
+		"a full week that starts with its first session":                                        {Meters: []Meter{{Size: 1, Left: 1}}},
+	} {
+		if got := a.Status(now); got != want {
+			t.Errorf("%q, want %q", got, want)
+		}
+	}
+}
