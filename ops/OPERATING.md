@@ -323,7 +323,6 @@ Other tools in `ops/bin`:
 - `srdash` serves a page on `127.0.0.1:31416` with every pool this Mac can reach. `srdash --once` prints the same data as JSON.
 - `sr-triage` explains, read-only, why `sr` does nothing.
 - `srprobe` sends a request shaped like Claude Code's through a daemon.
-- `sr-plot` shows each account's 7-day burn pace in the terminal. `sr plot` charts the burn pace from `sr` itself.
 
 ### Read the JSON routes
 
