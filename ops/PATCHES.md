@@ -7017,6 +7017,24 @@ Five tests in `cmd/subrouter` are red under `sr-local-ci` on the Mac at every co
 - A daemon publishes the figure as `session_burn` for each of its accounts, in weeks of the standard plan, and its peers count by it. A peer from before this gets the default.
 - The usual number, the most and the default go by plan size: a Max 5x account takes 4 and up to 16.
 - Not measured: Codex. Its accounts count by the default of 0.015 of a Plus week, as before.
+- Before and after, the model alone (`budget`), Max 20x weeks, means of 3 draws. Before is 20 sessions at the old constants:
+
+  | Scenario | Lost, before | after | Sessions forced to move, before | after | Empty before a roll, hours, before | after |
+  |---|---|---|---|---|---|---|
+  | three accounts on their last day, sessions of 0.004 an hour | 0.6 | 0.0 | 0 | 30 | 0 | 0.6 |
+  | the same, 0.035 an hour | 0.0 | 0.0 | 14 | 6 | 3.9 | 0.8 |
+  | the same, half of the work each | 0.3 | 0.0 | 2 | 19 | 0.1 | 1.1 |
+  | last week's demand, sessions of 0.004 | 1.0 | 0.3 | 8 | 53 | 4.2 | 8.5 |
+  | three times it, the same | 1.9 | 1.0 | 146 | 174 | 9.2 | 21.4 |
+  | last week's demand, sessions of 0.015 | 0.2 | 0.2 | 32 | 30 | 15.7 | 8.3 |
+  | three times it, the same | 0.7 | 0.7 | 97 | 99 | 31.2 | 23.2 |
+  | the four weeks on record | 1.3 | 1.7 | 176 | 184 | 47.9 | 38.9 |
+  | a box away while the resets lapse | 1.8 | 2.2 | 54 | 52 | 27.4 | 19.2 |
+
+- Over all 70 scenarios, one draw: 0.70 weeks lost before and 0.64 after, 53 moves both. With every daemon on it and the rules' claims (`fleet`): 0.78 and 0.72, 54 and 58. Codex is level.
+- The trade: with small sessions more of them are on an account when it runs dry, so about 30 more move, and that costs 0.03 of a week for 0.6 saved. A burn-down that starts at 4 hours in place of 2 keeps accounts from running dry for longer (20 hours on the record in place of 38), and loses 0.1 to 0.2 weeks more over 11 scenarios, since budget held back for later is lost when the work stops. One that starts as soon as the sessions on an account would empty it before the roll does the same and moves more.
+- What it does not do: accounts still run dry a day or more before their roll when the work is there to empty them, since the budget that is lost first is spent first.
+- The most sessions, in the ten scenarios of the live pool, the ramp and the last day (4 draws): weeks lost 0.38 at 20, 0.36 at 40, and 0.35 at 64, 80 and 100; moves 54, 58, 57, 57 and 57. No scenario asks for more than 64. The simulator has no 429s, so it cannot say what the provider takes.
 - Knobs: none. `usualSessions` and `mostSessions` stand together in `internal/budget/budget.go`.
 - Code: `internal/budget/budget.go` (`Most`, `Burned`), `selectacct/pace.go` (`Burned`), `internal/proxy/budget.go` (`withSessionBurn`)
 - Tests: `TestAnAccountTakesTheSessionsThatFinishItsWeek`, which failed before the change with 14 sessions against 20.1, `TestHowManySessionsAnAccountTakes`, `TestTheBurnFollowsAChangeWithinTwoHours`, `TestPaceTrackerStartsAgainAtAClaim`, `TestAPeerGoesByTheBurnItsHolderMeasured`, `TestTheLastDayIsSpentWhateverASessionBurns`
@@ -7042,3 +7060,32 @@ Five tests in `cmd/subrouter` are red under `sr-local-ci` on the Mac at every co
 - Code: `internal/proxy/auto_reset_idle.go`, `internal/proxy/auto_reset.go` (`decideWorth`, `considerAutoReset`), `internal/proxy/reset_desk.go`, `ops/bin/srq`
 - Tests: `internal/proxy/auto_reset_idle_test.go`; `TestAnEmptyAccountNoSessionIsOnIsClaimedWhenThePoolNeedsIt` failed on the code before this with "no demand"; `srq selftest`
 - Amends: §93.1 (demand), §94.2 (the decision's order)
+
+### 156.1. Several 429s on one account lower the most sessions it takes, and the number climbs back
+
+- What: each Claude account has a found cap on its sessions. It starts at the most, 64. Three 429s within 5 minutes lower it to three quarters of the sessions that run then. New sessions stay out above it, and running ones stay. If the 429s go on once the sessions are down to the cap, it falls again, to 8 at the lowest. After 10 quiet minutes it rises by 4 every 5 minutes, so it is back at 16 after 15 minutes and at 64 after 75 at most.
+- Why: the owner, 2026-12-21: "It should not be like, 'Oh we'll refuse it if it's more than 4.' It should be, 'If it's more than the cap that we found.'" One 429 held an account at 4 sessions for 15 minutes (§72). That rule now applies only with `SUBROUTER_BUDGET_ROUTING` off.
+- What counts once: 429s less than 10 seconds apart, and those of one session within the 5 minutes. A refusal for a spent week or five-hour window does not count. The ones that name `org_level_disabled` are of that kind.
+- Where the numbers come from: 242 such 429s on two boxes in 30 hours. 75 of the 78 that followed one of the same session came within 10 seconds, a turn's own retries. Three in 5 minutes happened 20 times, two 55 times. At every number of sessions from 0 to 44 an account had a 429 in 1 to 4% of its minutes, and at 2026-12-22T00:23Z twelve accounts on both boxes had them at once. So nothing yet shows an account's own ceiling, and under 8 sessions the sessions are not the cause.
+- The holder finds the cap, publishes it as `session_cap` while it is below 64, and logs `session cap lowered` and `session cap raised` with the sessions, the old cap and the new one. A peer holds to it. `srq pool` shows it beside the sessions, as in `12/27 cap 27`. A restart forgets it.
+- What: the admission gate (§70) may tune a Claude account up to 64 requests at once for each model, and not 24. It bound first: since §141 the boxes had up to 33 at once wanted on one account, and one box sent 225 turns to another account because 8 were waiting. A `tune.max` in `admission.json` still wins.
+- What can hold an account under 64 besides its budget and the cap:
+
+  | Limit | Value | What happens there |
+  |---|---|---|
+  | Five-hour window | what is left of it, over 2 hours of a session's burn | no new session |
+  | Five-hour floor and burn projection | 5% left, or empty before it refills | no new session |
+  | Requests at once, an account and model | starts at `limit` in `admission.json` (6 without one), up by 1 each 30 s while turns wait, down by a quarter at a 429 | the turn waits |
+  | Turns waiting there | 8 | the next one is served by another account |
+  | Turns waiting there | 16 | no new session |
+  | Turns waiting there | 64 | 503, `admission_queue_full` |
+  | After a 429 | the pause it names, or 1 s, then 1, 2 and 4 at once | the turn waits, and over 5 s it goes elsewhere |
+  | Bodies of 8 MiB and more, the whole daemon | 4 uploads, 30 s | the turn waits (§151.1) |
+  | Warm chats of a box that is down, on an account nobody has read | 4 | the chat waits (§67) |
+  | Codex, requests at once | `limit`, never tuned | the turn waits |
+
+- `SUBROUTER_PACED_SESSION_CEILING` and the taper of 1 to 4 bind nothing with the switch on, a targeted placement included. The log line `paced allowance` still gives their numbers.
+- Knobs: none. The numbers stand together in `internal/proxy/session_cap.go`.
+- Code: `internal/proxy/session_cap.go`, `internal/proxy/admission.go` (`observe`), `internal/proxy/admission_limits.go`, `selectacct/budget.go` (`offer`), `ops/bin/srq`
+- Tests: `TestAnAccountSettlesWhereRefusalsBegin` (429s above 35 sessions: 27 to 39 run, and all 60 wanted once they end), `TestWhatLowersASessionCap`, `TestTheGateFindsACapAndPublishesIt`, `srq selftest`
+- Amends: §70 (the tuning band), §72 and §146.3 (four sessions after a burst 429)

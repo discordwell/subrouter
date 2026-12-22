@@ -82,7 +82,7 @@ func budgetAccount(row AccountUsageStatus, pool string, now time.Time) *budget.A
 	if week == nil {
 		return nil
 	}
-	out := &budget.Account{ID: row.ID, Meters: append([]budget.Meter{*week}, others...), Burn: row.SessionBurn}
+	out := &budget.Account{ID: row.ID, Meters: append([]budget.Meter{*week}, others...), Burn: row.SessionBurn, Cap: row.SessionCap}
 	if !ownPool {
 		out.Resets = budgetResets(row, now)
 	}
@@ -186,15 +186,21 @@ func (s Server) budgets(poolModel string, now time.Time) map[string]*budget.Acco
 // ownRows is the last reading of each of this daemon's OAuth accounts, with what
 // the model needs beside it.
 func (s Server) ownRows() []AccountUsageStatus {
-	return s.withSessionBurn(s.withHeldResets(s.AccountRef.lastReadings()))
+	return s.withSessionFigures(s.withHeldResets(s.AccountRef.lastReadings()))
 }
 
-// withSessionBurn is this daemon's rows, copied, with what a running session
-// spends on each account (PATCHES §156): as measured there over the last two
-// hours, and as far as that is little, on all the daemon's accounts of the
-// provider.
-func (s Server) withSessionBurn(rows []AccountUsageStatus) []AccountUsageStatus {
+// withSessionFigures is this daemon's rows, copied, with the most sessions each
+// account was found to take (session_cap.go) and what a running one spends there
+// (PATCHES §156): as measured over the last two hours, and as far as that is
+// little, on all the daemon's accounts of the provider.
+func (s Server) withSessionFigures(rows []AccountUsageStatus) []AccountUsageStatus {
 	out := slices.Clone(rows)
+	caps := s.admissionGate().sessionCapsAt(time.Now())
+	for i, row := range out {
+		if row.Provider == accounts.ProviderClaude {
+			out[i].SessionCap = caps[row.ID]
+		}
+	}
 	if s.SchedulerRef == nil {
 		return out
 	}

@@ -1,0 +1,133 @@
+package proxy
+
+import (
+	"fmt"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/budget"
+)
+
+// The provider answers "too many requests" while more than 35 sessions run. The
+// account settles around that, and goes up again once the provider allows more.
+func TestAnAccountSettlesWhereRefusalsBegin(t *testing.T) {
+	const wanted, tick = 60, 5 * time.Second
+	start := time.Date(2026, 12, 22, 0, 0, 0, 0, time.UTC)
+	var caps sessionCaps
+	running, serves := 0, 35
+	play := func(from, to time.Duration) (lowest, highest int, mean float64) {
+		lowest, n := wanted, 0
+		for at := from; at < to; at += tick {
+			now := start.Add(at)
+			most := budget.MostSessions
+			if found, ok := caps.at(now)["a"]; ok {
+				most = found
+			}
+			// A session ends every 20 seconds, and new ones come up to the cap.
+			if at%(20*time.Second) == 0 && running > 0 {
+				running--
+			}
+			running = max(running, min(wanted, most))
+			if running > serves && at%(20*time.Second) == 0 {
+				caps.refused("a", fmt.Sprint("s", at/tick), running, now)
+			}
+			lowest, highest, mean, n = min(lowest, running), max(highest, running), mean+float64(running), n+1
+		}
+		return lowest, highest, mean / float64(n)
+	}
+	play(0, 30*time.Minute)
+	if lowest, highest, mean := play(30*time.Minute, 6*time.Hour); lowest < 24 || highest > 40 || mean < 28 || mean > 36 {
+		t.Errorf("where 35 sessions are served, %d to %d ran, %.1f on average", lowest, highest, mean)
+	}
+	serves = wanted
+	if _, highest, _ := play(6*time.Hour, 7*time.Hour+30*time.Minute); highest != wanted {
+		t.Errorf("an hour and a half after the refusals ended %d sessions run, want %d", highest, wanted)
+	}
+}
+
+func TestWhatLowersASessionCap(t *testing.T) {
+	const most = budget.MostSessions
+	type refusal struct {
+		at      time.Duration
+		session string
+	}
+	for _, c := range []struct {
+		name     string
+		running  int
+		refusals []refusal
+		want     int
+	}{
+		{"not one refusal", 50, []refusal{{0, "a"}}, most},
+		{"not a burst", 50, []refusal{{0, "a"}, {2 * time.Second, "b"}, {4 * time.Second, "c"}, {9 * time.Second, "d"}}, most},
+		{"not one turn's retries", 50, []refusal{{0, "a"}, {15 * time.Second, "a"}, {40 * time.Second, "a"}, {90 * time.Second, "a"}}, most},
+		{"not three in half an hour", 50, []refusal{{0, "a"}, {10 * time.Minute, "b"}, {20 * time.Minute, "c"}}, most},
+		{"three in a minute", 50, []refusal{{0, "a"}, {20 * time.Second, "b"}, {40 * time.Second, "c"}}, 37},
+		{"no further before the sessions above it have ended", 50, []refusal{{0, "a"}, {20 * time.Second, "b"}, {40 * time.Second, "c"}, {60 * time.Second, "d"}, {80 * time.Second, "e"}, {100 * time.Second, "f"}}, 37},
+		{"three on a quiet account", 2, []refusal{{0, "a"}, {20 * time.Second, "b"}, {40 * time.Second, "c"}}, capLowest},
+	} {
+		var caps sessionCaps
+		start, now := time.Date(2026, 12, 22, 0, 0, 0, 0, time.UTC), time.Time{}
+		for _, r := range c.refusals {
+			now = start.Add(r.at)
+			caps.refused("a", r.session, c.running, now)
+		}
+		got, ok := caps.at(now)["a"]
+		if !ok {
+			got = most
+		}
+		if got != c.want {
+			t.Errorf("%s with %d sessions running: the cap is %d, want %d", c.name, c.running, got, c.want)
+		}
+	}
+}
+
+// Through the gate itself: a throttle counts, a spent week does not, and each
+// move is logged once and reaches the peers.
+func TestTheGateFindsACapAndPublishesIt(t *testing.T) {
+	rankOnBudget(t)
+	box := newTargetBox(t)
+	control := box.server.AccountRef.sharedAdmission()
+	box.server.admission = control
+	control.setLogger(box.server.Logger)
+	control.setLimits(admissionLimits{Limit: 60, Tune: admissionTune{On: true, Min: 4, Max: 60}})
+	key := admissionKeyFor(accounts.ProviderClaude, "roomy", "claude-opus")
+	var leases []*admissionLease
+	for i := range 40 {
+		lease, ok := control.tryAcquire(key, admissionSessionKey{agent: "claude", session: fmt.Sprint("s", i)})
+		if !ok {
+			t.Fatalf("the gate held session %d", i)
+		}
+		leases = append(leases, lease)
+	}
+	published := func() int {
+		row := AccountUsageStatus{}
+		row.ID, row.Provider = "roomy", accounts.ProviderClaude
+		return box.server.withSessionFigures([]AccountUsageStatus{row})[0].SessionCap
+	}
+	now := time.Now()
+	spent := http.Header{"Anthropic-Ratelimit-Unified-Status": {"rejected"}}
+	for i := range 4 {
+		leases[i].observe(http.StatusTooManyRequests, spent, now.Add(time.Duration(i-10)*20*time.Second))
+	}
+	if got := published(); got != 0 {
+		t.Fatalf("a spent week set a cap of %d", got)
+	}
+	for i := range 3 {
+		leases[i].observe(http.StatusTooManyRequests, http.Header{}, now.Add(time.Duration(i-2)*20*time.Second))
+	}
+	if got := published(); got != 30 {
+		t.Errorf("three throttles with 40 sessions running publish a cap of %d, want 30", got)
+	}
+	for range 2 {
+		control.logRisenCaps(now.Add(capQuiet))
+	}
+	logs := box.logs.String()
+	for _, want := range []string{"session cap lowered", "account=roomy sessions=40 from=64 to=30", "account=roomy sessions=40 from=30 to=34"} {
+		if strings.Count(logs, want) != 1 {
+			t.Errorf("%q is logged %d times, want once", want, strings.Count(logs, want))
+		}
+	}
+}
