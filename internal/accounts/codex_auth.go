@@ -295,7 +295,7 @@ func (s CodexStore) refreshStored(
 			logCodexRefreshSkipped(ctx, s, account, force, reason)
 			return account, false, nil
 		}
-		if err := terminalStoredRefreshFailure(account); err != nil {
+		if err := terminalStoredRefreshFailure(account); err != nil && refusePersonalCodexLogin(account) == nil {
 			logCodexRefreshSkipped(ctx, s, account, force, "terminal_refresh_failure")
 			return account, false, err
 		}
@@ -330,6 +330,12 @@ func (s CodexStore) refreshStored(
 	if reason, keep := keepCodexAccessToken(account, force, rejectedAccessToken); keep {
 		logCodexRefreshSkipped(ctx, s, account, force, reason+"_after_lock")
 		return account, false, nil
+	}
+	if !s.DisableActiveAuthSync {
+		if err := refusePersonalCodexLogin(account); err != nil {
+			logCodexRefreshSkipped(ctx, s, account, force, "personal_login")
+			return account, false, err
+		}
 	}
 	if err := terminalStoredRefreshFailure(account); err != nil {
 		logCodexRefreshSkipped(ctx, s, account, force, "terminal_refresh_failure_after_lock")
@@ -387,6 +393,18 @@ func (s CodexStore) refreshStored(
 	}
 	logCodexRefreshSucceeded(ctx, s, previous, account, force)
 	return account, true, nil
+}
+
+// refusePersonalCodexLogin refuses to renew a record whose login came from
+// ~/.codex or went there. Codex renews it there, so the refresh token of the
+// copy here may be spent, and presenting a spent one ends the login (PATCHES
+// §162.2).
+func refusePersonalCodexLogin(account StoredCodexAccount) error {
+	switch ReadCodexServingCheck().Refusal(account) {
+	case CodexRefusalPersonalLogin, CodexRefusalSharesPersonalLogin:
+		return &CodexUnisolatedCredentialError{}
+	}
+	return nil
 }
 
 // keepCodexAccessToken reports whether refreshStored keeps account's access

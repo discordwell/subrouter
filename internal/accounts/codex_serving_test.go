@@ -50,7 +50,8 @@ func writeServingGatePersonalLogin(t *testing.T, personal servingGatePersonalLog
 // combination: a store refuses a record (CodexUnisolatedCredentialError, before
 // the fresh-token shortcut) exactly as the rule below says. The rule is the
 // gate's as it stood before CodexServingCheck existed; this table was written
-// against that code and pins it through the move (PATCHES §136).
+// against that code and pins it through the move (PATCHES §136). The account
+// manager's store refuses what came from ~/.codex or went there (§162.2).
 //
 // Every case reaches the gate. A store that writes ~/.codex (the account
 // manager's) keeps a fresh access token before it takes the lock the gate
@@ -108,7 +109,7 @@ func TestServingGateRefusesByOriginAndSharedChainForEveryStoreFlag(t *testing.T)
 					wantRefused := false
 					switch {
 					case !flags.disableActiveSync:
-						wantRefused = false
+						wantRefused = origin == CodexOAuthOriginInteractiveImport || trusted && shared
 					case flags.requireIsolatedOAuth:
 						wantRefused = !trusted || shared
 					default:
