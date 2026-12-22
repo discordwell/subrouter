@@ -19,11 +19,13 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -1435,7 +1437,7 @@ func (s Store) ReconcileProfileInstanceStagesContext(ctx context.Context) (err e
 	}
 	defer func() { err = errors.Join(err, registryLock.Close()) }()
 
-	data, err := s.readProfilesStrict()
+	data, err := s.settleProfiles()
 	if err != nil {
 		return err
 	}
@@ -1900,6 +1902,9 @@ func (s Store) ListAccounts(ctx context.Context) ([]accounts.Account, error) {
 // startup. A profile whose read ANSWERED -- absent, refused, unparseable -- is
 // skipped as before, previous or not.
 func (s Store) ListAccountsKeeping(ctx context.Context, previous func(id string) (accounts.Account, bool)) ([]accounts.Account, error) {
+	if err := s.ProfilesUnknown(); err != nil {
+		return nil, err
+	}
 	profiles := s.ListProfiles()
 	out := make([]accounts.Account, 0, len(profiles))
 	for _, profile := range profiles {
@@ -1949,14 +1954,33 @@ func (s Store) ListAccountsKeeping(ctx context.Context, previous func(id string)
 }
 
 func (s Store) FindProfile(name string) (Profile, bool) {
-	data := s.readProfiles()
+	profile, err := s.Profile(name)
+	return profile, err == nil
+}
+
+// ErrNoProfile is a name that is not in the profile list.
+var ErrNoProfile = errors.New("not found")
+
+// Profile is FindProfile with the reason why there is none: the name is not in
+// the list, or the list cannot be read.
+func (s Store) Profile(name string) (Profile, error) {
+	data, known, err := s.profiles()
+	if !known {
+		return Profile{}, err
+	}
 	profile, ok := data.Profiles[name]
-	return profile, ok
+	if !ok {
+		return Profile{}, fmt.Errorf("Claude profile %q %w", name, ErrNoProfile)
+	}
+	return profile, nil
 }
 
 func (s Store) MatchProfile(selector string) (Profile, bool, error) {
 	if profile, ok := s.FindProfile(selector); ok {
 		return profile, true, nil
+	}
+	if err := s.ProfilesUnknown(); err != nil {
+		return Profile{}, false, err
 	}
 	lower := strings.ToLower(selector)
 	var matches []Profile
@@ -3228,31 +3252,119 @@ func profileRefreshLockPath(instancePath string) string {
 	return filepath.Clean(instancePath) + ".refresh.lock"
 }
 
-// readProfiles is the profile list for a caller that only looks: one that
-// cannot be read has no profiles.
+// lastProfilesPath is the copy of the profile list that every change writes
+// before the list itself, so it is never behind. It stands in for a list that
+// cannot be read. The logins' folders could not: that one of them is on its way
+// to a server, or is being removed, is written in the list and nowhere else.
+func (s Store) lastProfilesPath() string {
+	return s.ProfilesPath() + ".last"
+}
+
+// saidUnreadable holds the lists whose failure is in the log.
+var saidUnreadable sync.Map
+
+// profiles is the profile list. err says that it cannot be read. The list is
+// then its last copy, and known is false when that cannot be read either.
+func (s Store) profiles() (data profilesFile, known bool, err error) {
+	path := s.ProfilesPath()
+	data, err = readProfilesFile(path)
+	if err == nil {
+		saidUnreadable.Delete(path)
+		return data, true, nil
+	}
+	last, lastErr := readProfilesFile(s.lastProfilesPath())
+	if errors.Is(err, os.ErrNotExist) && errors.Is(lastErr, os.ErrNotExist) {
+		return data, true, nil
+	}
+	err = fmt.Errorf("the Claude profile list %s cannot be read (%w)", path, withoutPath(err))
+	if lastErr == nil {
+		data, known = last, true
+		err = fmt.Errorf("%w; its last copy is used, and the next start of the daemon puts that in its place", err)
+	} else {
+		err = fmt.Errorf("%w: %w, and neither can its copy %s (%w); one of them has to be readable again, from a backup if need be",
+			ErrCredentialUnavailable, err, s.lastProfilesPath(), withoutPath(lastErr))
+	}
+	if _, said := saidUnreadable.LoadOrStore(path, true); !said {
+		slog.Error("the list of the Claude logins is damaged", "error", err)
+	}
+	return data, known, err
+}
+
 func (s Store) readProfiles() profilesFile {
-	data, _ := s.readProfilesStrict()
+	data, _, _ := s.profiles()
 	return data
 }
 
-// readProfilesStrict is the profile list for a caller that writes it back or
-// counts on it. One that cannot be read is an error: written back as an empty
-// list, it would drop every login but the caller's own.
-func (s Store) readProfilesStrict() (profilesFile, error) {
-	empty := profilesFile{Profiles: map[string]Profile{}}
-	body, err := readFileForAtomicReplace(s.ProfilesPath())
-	if errors.Is(err, os.ErrNotExist) {
-		return empty, nil
-	}
+func readProfilesFile(path string) (profilesFile, error) {
 	var data profilesFile
+	body, err := readFileForAtomicReplace(path)
 	if err == nil {
 		err = json.Unmarshal(body, &data)
 	}
-	if err != nil {
-		return empty, fmt.Errorf("the Claude profile list %s cannot be read, so nothing was changed: %w", s.ProfilesPath(), err)
+	if err != nil || data.Profiles == nil {
+		data = profilesFile{Active: data.Active, Profiles: map[string]Profile{}}
 	}
-	if data.Profiles == nil {
-		data.Profiles = map[string]Profile{}
+	return data, err
+}
+
+// ProfileListError says that the profile list cannot be read, and what serves.
+func (s Store) ProfileListError() error {
+	_, _, err := s.profiles()
+	return err
+}
+
+// ProfilesUnknown is ProfileListError where no copy serves either. No profile is
+// found then, and that says nothing about which there are.
+func (s Store) ProfilesUnknown() error {
+	_, known, err := s.profiles()
+	if known {
+		return nil
+	}
+	return err
+}
+
+// readProfilesStrict is the profile list for a caller that writes it back or
+// counts on it. One that cannot be read is an error.
+func (s Store) readProfilesStrict() (profilesFile, error) {
+	data, known, err := s.profiles()
+	if err != nil {
+		err = fmt.Errorf("nothing was changed: %w", err)
+	}
+	if !known {
+		err = fmt.Errorf("%w. If neither can be saved, move both away and sign in to each account again", err)
+	}
+	return data, err
+}
+
+// settleProfiles is the profile list for the start of the daemon, under the
+// registry's lock. It puts the copy in the place of a list that cannot be read,
+// and keeps that file. A list that a program without the copy wrote gets one.
+func (s Store) settleProfiles() (profilesFile, error) {
+	data, known, err := s.profiles()
+	if !known {
+		return data, err
+	}
+	if err == nil {
+		last, lastErr := readProfilesFile(s.lastProfilesPath())
+		if lastErr == nil && reflect.DeepEqual(last, data) || errors.Is(lastErr, os.ErrNotExist) && len(data.Profiles) == 0 {
+			return data, nil
+		}
+		err = s.writeProfiles(data)
+	} else {
+		kept, asideErr := fsutil.SetAside(s.ProfilesPath())
+		if errors.Is(asideErr, os.ErrNotExist) {
+			kept, asideErr = "", nil
+		}
+		if err = asideErr; err == nil {
+			err = s.writeProfiles(data)
+		}
+		if err == nil {
+			slog.Warn("the last copy of the Claude profile list is in its place, and the file that could not be read is kept",
+				"path", s.ProfilesPath(), "copy", s.lastProfilesPath(), "kept", kept)
+		}
+	}
+	if err != nil {
+		slog.Error("the Claude profile list and its copy could not be brought in line", "path", s.ProfilesPath(), "error", err)
 	}
 	return data, nil
 }
@@ -3269,6 +3381,9 @@ func (s Store) writeProfiles(data profilesFile) error {
 		return err
 	}
 	body = append(body, '\n')
+	if err := writePrivateFileAtomic(s.lastProfilesPath(), body); err != nil {
+		return err
+	}
 	committed, err := writePrivateFileAtomicWithDirectorySync(s.ProfilesPath(), body, s.syncDirectoryForTest)
 	if committed && err != nil {
 		return &profileRegistryWriteCommittedError{cause: err}
@@ -4834,8 +4949,8 @@ func (s Store) CredentialRefreshState(ctx context.Context, profile Profile, now 
 // the registry and credential locks a removal takes. Nothing takes this lock
 // while holding any of those, and Claude Code takes none of subrouter's.
 func (s Store) HoldProfileRefresh(ctx context.Context, name string, hold func() error) (err error) {
-	if _, ok := s.FindProfile(name); !ok {
-		return fmt.Errorf("Claude profile %q not found", name)
+	if _, err := s.Profile(name); err != nil {
+		return err
 	}
 	instancePath := s.claudeInstancePath(name)
 	refreshLock, err := lockProfileRefresh(ctx, instancePath)
@@ -4935,7 +5050,11 @@ func (s Store) refreshProfileCredential(ctx context.Context, client *http.Client
 		defer keychainRotationStarted(configDir)()
 	}
 
-	current, ok := s.FindProfile(profile.Name)
+	current, err := s.Profile(profile.Name)
+	if errors.Is(err, ErrCredentialUnavailable) {
+		return accounts.Account{}, nil, false, err
+	}
+	ok := err == nil
 	if !ok || profileInstancePathKey(s.claudeInstancePath(current.Name)) != profileInstancePathKey(configDir) {
 		return accounts.Account{}, nil, false, fmt.Errorf("Claude profile %q is no longer current", profile.Name)
 	}
@@ -5407,19 +5526,18 @@ func keychainStandIn(instancePath string) bool {
 // profileStillAt reports whether profile is still registered, as the same
 // profile (CreatedAt), at instancePath.
 func (s Store) profileStillAt(profile Profile, instancePath string) bool {
-	data, err := s.readProfilesStrict()
-	if err != nil {
+	current, err := s.Profile(profile.Name)
+	if errors.Is(err, ErrCredentialUnavailable) {
 		return true // A list that cannot be read does not say that the profile is gone.
 	}
-	current, ok := data.Profiles[profile.Name]
-	return ok && current.CreatedAt == profile.CreatedAt &&
+	return err == nil && current.CreatedAt == profile.CreatedAt &&
 		profileInstancePathKey(s.claudeInstancePath(current.Name)) == profileInstancePathKey(instancePath)
 }
 
 func (s Store) RefreshAccountIfExpired(ctx context.Context, client *http.Client, account accounts.Account) (accounts.Account, bool, error) {
-	profile, ok := s.FindProfile(account.ID)
-	if !ok {
-		return account, false, fmt.Errorf("Claude profile %q not found", account.ID)
+	profile, err := s.Profile(account.ID)
+	if err != nil {
+		return account, false, err
 	}
 	return s.RefreshCredentialIfExpired(ctx, client, profile)
 }

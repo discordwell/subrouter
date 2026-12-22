@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -77,6 +78,25 @@ func (s Server) refusedLogin(account accounts.Account) (refusedLogin, bool) {
 	cause, refused := s.SchedulerRef.CredentialRefused(schedulerAccountProvider(account.Provider), account.ID)
 	login.cause = cause
 	return login, refused
+}
+
+// unloadedClaudeLogins are this machine's Claude logins where not one could be
+// loaded, each with what keeps it out. They are in no list of candidates.
+func (r *AccountRef) unloadedClaudeLogins() (out []refusedLogin) {
+	if r == nil || slices.ContainsFunc(r.All(), func(account accounts.Account) bool { return account.Provider == accounts.ProviderClaude }) {
+		return nil
+	}
+	if err := r.claudeStore.ProfilesUnknown(); err != nil {
+		return []refusedLogin{{cause: err}}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), claudeRefusalStoreRead)
+	defer cancel()
+	for _, profile := range r.claudeStore.ListProfiles() {
+		if _, err := r.claudeStore.ProfileCredential(ctx, profile); err != nil && profile.MovingTo == "" {
+			out = append(out, refusedLogin{accountID: profile.Name, cause: err})
+		}
+	}
+	return out
 }
 
 // refusedLoginsMessage names the accounts and what brings each back.

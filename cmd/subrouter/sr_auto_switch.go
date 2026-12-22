@@ -274,7 +274,7 @@ func srAutoSwitchOnce(ctx context.Context, cfg srAutoSwitchConfig) (string, erro
 			// run the account manager's one-time legacy import from inside the
 			// daemon, which serve deliberately never does.
 			store := claude.DefaultStoreForReadOnlyInspection()
-			if store.ActiveProfile() == accountID {
+			if store.ActiveProfile() == accountID || store.ProfileListError() != nil {
 				return nil
 			}
 			return store.SetActiveProfile(accountID)
