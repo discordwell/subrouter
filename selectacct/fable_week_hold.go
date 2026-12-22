@@ -79,7 +79,7 @@ func (s Scheduler) HoldsForFable() bool {
 // account, and moves it only to an account that can take the turn and is not
 // held.
 func (s Scheduler) FableHeld(provider account.Provider, accountID string) bool {
-	return s.score(provider, accountID).heldForFable(time.Now())
+	return s.score(provider, accountID).heldForFable(s.clock())
 }
 
 // FableHoldKeptOff reports the account the ranking would have chosen if no
@@ -91,7 +91,7 @@ func (s Scheduler) FableHoldKeptOff(candidates []account.Account) (keptOff accou
 	if !s.HoldsForFable() {
 		return account.Account{}, false
 	}
-	now := time.Now()
+	now := s.clock()
 	without := s
 	without.fableHoldIgnored = true
 	rankedWithout, err := without.rankAt(candidates, true, now)

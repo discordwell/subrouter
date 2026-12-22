@@ -51,7 +51,7 @@ func (s Scheduler) ExplainSteady(candidates []account.Account) ([]Explanation, e
 }
 
 func (s Scheduler) explain(candidates []account.Account, allowEndgame bool) ([]Explanation, error) {
-	now := time.Now()
+	now := s.clock()
 	sorted, err := s.rankAt(candidates, allowEndgame, now)
 	if err != nil {
 		return nil, err

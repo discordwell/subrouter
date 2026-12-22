@@ -196,6 +196,10 @@ type Score struct {
 	// so its final-day release (reserveReleased) is timed on this roll. Zero on
 	// an account score, which reads its own WeeklyResetAt.
 	accountWeeklyResetAt time.Time
+
+	// asOf is the time a scheduler on a clock of its own read the score at
+	// (Scheduler.WithClock); zero on the wall clock.
+	asOf time.Time
 }
 
 // ModelSupport is the provider-normalized meaning of an omitted model quota
@@ -300,6 +304,8 @@ type Scheduler struct {
 	// startSent is when each account's start mark expires (PATCHES §86),
 	// keyed by ScoreKey. SchedulerRef.Get attaches it.
 	startSent map[string]time.Time
+	// now is the clock, nil for the wall clock (WithClock).
+	now func() time.Time
 }
 
 // MachineView answers the two machine-scoped questions selection needs, without
@@ -883,7 +889,7 @@ func (s Scheduler) pick(candidates []account.Account, allowEndgame bool) (accoun
 	// The ordering itself lives in compare() in explain.go, so Pick and Explain
 	// cannot disagree -- a reporter with its own copy of this ladder is a second
 	// ranking rule that drifts the first time this one changes.
-	sorted, err := s.rankAt(candidates, allowEndgame, time.Now())
+	sorted, err := s.rankAt(candidates, allowEndgame, s.clock())
 	if err != nil {
 		return account.Account{}, err
 	}
@@ -1197,6 +1203,9 @@ func (s Scheduler) measuredScore(provider account.Provider, accountID string) Sc
 		score = Score{AccountID: accountID, Provider: provider, Headroom: 1, ShortHeadroom: 1}
 	}
 	score.fableHoldBinds = s.HoldsForFable()
+	if s.now != nil {
+		score.asOf = s.now()
+	}
 	if ok && score.Remote {
 		// A peer's account, merged into this daemon's ranking (PATCHES §31).
 		// Its session counts, live concurrency and holdout are the OWNING
@@ -1223,7 +1232,7 @@ func (s Scheduler) measuredScore(provider account.Provider, accountID string) Sc
 	score.pinOnly = s.pinOnly[accountID]
 	if s.reserves != nil {
 		score.Reserve = s.reserveFor(provider, accountID)
-		if score.reserveReleased(time.Now()) {
+		if score.reserveReleased(s.clock()) {
 			score.Reserve = 0
 		}
 	}
@@ -1674,7 +1683,11 @@ func (s Score) inHoldout() bool {
 	// fetch fails. Its remainder describes a week that no longer exists, and
 	// as a HARD limit it would evict sessions from an account that just got a
 	// fresh week. Stale fails open, like unmeasured.
-	if !s.WeeklyResetAt.IsZero() && !time.Now().Before(s.WeeklyResetAt) {
+	now := s.asOf
+	if now.IsZero() {
+		now = time.Now()
+	}
+	if !s.WeeklyResetAt.IsZero() && !now.Before(s.WeeklyResetAt) {
 		return false
 	}
 	return s.WeeklyRemaining <= s.Reserve
