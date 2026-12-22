@@ -229,21 +229,26 @@ func runFakeWorker() {
 	}
 	server := &http.Server{Handler: handler}
 	claudeSock.startGuarded(server, "", nil)
+	signals := make(chan os.Signal, 2)
+	signal.Notify(signals, syscall.SIGTERM)
 	if retireSignal != nil {
-		signals := make(chan os.Signal, 1)
 		signal.Notify(signals, retireSignal)
-		defer signal.Stop(signals)
-		go func() {
-			for range signals {
-				retireServer(server, nil)
-				retiredOnce.Do(func() { close(retired) })
-			}
-		}()
 	}
-	if err := server.Serve(listener); err != nil {
+	go func() {
+		for sig := range signals {
+			retiredOnce.Do(func() { close(retired) })
+			if sig == syscall.SIGTERM {
+				_ = server.Shutdown(context.Background())
+				os.Exit(0)
+			}
+			server.SetKeepAlivesEnabled(false)
+		}
+	}()
+	if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		fmt.Fprintln(os.Stderr, "fake worker:", err)
 		os.Exit(1)
 	}
+	select {}
 }
 
 func TestParseSupervisorConfigSeparatesWorkerArguments(t *testing.T) {

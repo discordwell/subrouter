@@ -1099,7 +1099,6 @@ func (l *workerListener) Close() error {
 // worker is one generation of a supervised box.
 type worker struct {
 	server Server
-	http   []*http.Server
 	store  *session.Store
 	retire context.CancelFunc
 }
@@ -1163,11 +1162,10 @@ func (s *supervisedBox) activate(t *testing.T, w *worker) {
 	}
 	for _, door := range s.doors {
 		conns := &workerListener{Listener: door, conns: make(chan net.Conn), closed: make(chan struct{})}
-		srv := &http.Server{Handler: w.server.PublicHandler(), ErrorLog: slog.NewLogLogger(slog.DiscardHandler, slog.LevelError)}
+		srv := &http.Server{Handler: w.server.Lifecycle.TrackRequests(w.server.PublicHandler()), ErrorLog: slog.NewLogLogger(slog.DiscardHandler, slog.LevelError)}
 		config := &tls.Config{Certificates: []tls.Certificate{identity.Certificate}, NextProtos: []string{"http/1.1"}}
 		go func() { _ = srv.Serve(tls.NewListener(conns, config)) }()
 		t.Cleanup(func() { srv.Close() })
-		w.http = append(w.http, srv)
 		door.mu.Lock()
 		door.active = conns.conns
 		door.mu.Unlock()
@@ -1179,9 +1177,7 @@ func (s *supervisedBox) activate(t *testing.T, w *worker) {
 	}
 	// serveUntilSignal, on the supervisor's word.
 	previous.retire()
-	previous.http[1].SetKeepAlivesEnabled(false)
 	previous.server.Lifecycle.Retire()
-	previous.http[0].SetKeepAlivesEnabled(false)
 	if err := previous.store.SaveAtOnce(); err != nil {
 		t.Fatal(err)
 	}
@@ -1276,6 +1272,44 @@ func TestTheNextWorkerKnowsWhatWasHandedOverMeanwhile(t *testing.T) {
 	}
 }
 
+// A client's open connection still brings the retired worker one turn. Where it
+// places a session then, the next worker knows.
+func TestTheNextWorkerKnowsWhatTheRetiredOnePlaced(t *testing.T) {
+	p, a, _ := newSupervisedPair(t, map[string]string{"ann": usageRolling(0, 60*time.Hour)}, map[string]string{"bee": usageRolling(0, 40*time.Hour)}, nil, nil)
+	kept := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, DisableCompression: true}, Timeout: time.Minute}
+	defer kept.CloseIdleConnections()
+	turn := func(id string) (told bool) {
+		t.Helper()
+		request, err := http.NewRequest(http.MethodPost, a.front.URL+"/v1/messages?beta=true", strings.NewReader(claudeBody(60_000)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header = claudeCodeHeaders()
+		request.Header.Set("X-Claude-Code-Session-Id", id)
+		request.Header.Set("Authorization", "Bearer "+p.token)
+		response, err := kept.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		if _, err := io.Copy(io.Discard, response.Body); err != nil || response.StatusCode != http.StatusOK || p.provider.last(t).Token != "tok-bee" {
+			t.Fatalf("%s: status %d on %s, %v\n%s", id, response.StatusCode, p.provider.last(t).Token, err, p.logged())
+		}
+		return response.Close
+	}
+	if turn("s0") {
+		t.Fatal("told to reconnect by a worker that stays")
+	}
+	a.reload(t, nil)
+	if !turn("s1") {
+		t.Fatal("the retired worker does not end the connection")
+	}
+	time.Sleep(1200 * time.Millisecond) // the retired worker saves within a second
+	if turn("s1") {
+		t.Fatal("the connection after it goes to the retired worker as well")
+	}
+}
+
 // Turns that go on while a box reloads: none fails, and none is served twice.
 func TestNoTurnFailsWhileABoxReloads(t *testing.T) {
 	p, a, b := newSupervisedPair(t, map[string]string{"ann": usageRolling(0, 60*time.Hour)}, map[string]string{"bee": usageRolling(0, 40*time.Hour)}, nil, nil)
@@ -1307,13 +1341,8 @@ func TestNoTurnFailsWhileABoxReloads(t *testing.T) {
 	time.Sleep(300 * time.Millisecond)
 	close(stop)
 	turns.Wait()
-	// A worker may close a connection just as it has read a turn from it
-	// (net/http marks it busy a moment later). Such a turn is sent again.
-	switch served := int64(len(p.provider.requests())); {
-	case served < sent.Load(), served > sent.Load()+8:
+	if served := int64(len(p.provider.requests())); served != sent.Load() {
 		t.Errorf("%d turns sent, %d reached the provider", sent.Load(), served)
-	default:
-		t.Logf("%d turns sent, %d reached the provider", sent.Load(), served)
 	}
 }
 

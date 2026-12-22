@@ -1490,12 +1490,15 @@ func (b *remotePoolBreaker) failure(started, failedAt time.Time, err error, egre
 // the hot path never touches disk; a crash loses at most that much. Nil-safe:
 // a machine with no peer returns nil unchanged.
 //
-// When generation ends, the holds are written once more and never again.
-func (p *RemotePool) PersistHolds(generation context.Context, path string) *RemotePool {
-	return p.persistHoldsEvery(generation, path, holdsFlushInterval)
+// When generation ends, the holds are written once more, and from then on
+// within a second of a change: a retired worker still serves a turn on each
+// connection its clients had open, and the next worker has to know where it
+// went. Once gone is closed, the peer has another pool, and nothing is written.
+func (p *RemotePool) PersistHolds(generation context.Context, gone <-chan struct{}, path string) *RemotePool {
+	return p.persistHoldsEvery(generation, gone, path, holdsFlushInterval)
 }
 
-func (p *RemotePool) persistHoldsEvery(generation context.Context, path string, interval time.Duration) *RemotePool {
+func (p *RemotePool) persistHoldsEvery(generation context.Context, gone <-chan struct{}, path string, interval time.Duration) *RemotePool {
 	if p == nil || path == "" {
 		return p
 	}
@@ -1503,14 +1506,18 @@ func (p *RemotePool) persistHoldsEvery(generation context.Context, path string, 
 	go func() {
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
+		retired := generation.Done()
 		for {
 			select {
 			case <-ticker.C:
-				p.delegations.flush(path, time.Now())
-			case <-generation.Done():
+			case <-retired:
+				retired = nil
+				ticker.Reset(min(interval, time.Second))
+			case <-gone:
 				p.delegations.flush(path, time.Now())
 				return
 			}
+			p.delegations.flush(path, time.Now())
 		}
 	}()
 	return p
