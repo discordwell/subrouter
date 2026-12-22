@@ -31,10 +31,16 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/discordwell/subrouter/session"
 )
+
+// silentAfter is how long a connection is kept on which the box confirms
+// nothing. The box's kernel confirms, not its daemon, so a box that is only slow
+// is waited for. A variable only so that a test can shrink it.
+var silentAfter = time.Minute
 
 const (
 	dialTimeout = 5 * time.Second
@@ -84,8 +90,10 @@ func ParseBox(address string, pinned func(fingerprint string) *tls.Config) (*Box
 		return nil, fmt.Errorf("box %s: the part after # must be its certificate's fingerprint, 64 hex characters (subrouter fingerprint prints it on the box)", base.Host)
 	}
 	base.Fragment, base.Path = "", ""
+	dialer := &net.Dialer{Timeout: dialTimeout, Control: giveUpAfter(silentAfter),
+		KeepAliveConfig: net.KeepAliveConfig{Enable: true, Idle: silentAfter / 4, Interval: silentAfter / 4, Count: 3}}
 	transport := &http.Transport{
-		DialContext:           (&net.Dialer{Timeout: dialTimeout, KeepAlive: 30 * time.Second}).DialContext,
+		DialContext:           dialer.DialContext,
 		TLSClientConfig:       pinned(pin),
 		TLSHandshakeTimeout:   dialTimeout,
 		ExpectContinueTimeout: askTimeout,
@@ -205,8 +213,20 @@ func (e errNotSent) Unwrap() error { return e.err }
 
 // errClosedMeanwhile is a failure on a connection that was open and idle, with
 // nothing of an answer: the box closed it as the turn went out. A box that
-// reloads does that to every idle connection.
+// reloads or stops can do that.
 type errClosedMeanwhile struct{ err error }
+
+// closedByTheBox tells a closed connection from one on which the box fell
+// silent (silentAfter): that box may be running the turn.
+func closedByTheBox(err error) bool {
+	for _, closed := range []error{io.EOF, io.ErrUnexpectedEOF, syscall.ECONNRESET, syscall.EPIPE} {
+		if errors.Is(err, closed) {
+			return true
+		}
+	}
+	// net/http has no name for a connection it saw closed while it was idle.
+	return strings.Contains(err.Error(), "server closed idle connection")
+}
 
 func (e errClosedMeanwhile) Error() string { return e.err.Error() }
 func (e errClosedMeanwhile) Unwrap() error { return e.err }
@@ -369,7 +389,7 @@ func (r *Relay) try(out *http.Request, t *turn, box *Box, settled, mayMove bool,
 	}
 	response, err = transport.RoundTrip(request)
 	asked = sent.Load() && !upgrade
-	if err != nil && reused.Load() && !answered.Load() {
+	if err != nil && reused.Load() && !answered.Load() && closedByTheBox(err) {
 		err = errClosedMeanwhile{err}
 	}
 	switch {

@@ -569,7 +569,7 @@ None of these arm without `remote.key`. The daemon reads the variables when it s
 
 ### Give a client machine both boxes
 
-A machine with no accounts of its own runs `subrouter relay` and nothing else of subrouter. Each session goes from there straight to the box that holds its account. The boxes decide which, as they do for every turn, and when one is down the machine goes on with the other (§153).
+A machine with no accounts of its own runs `subrouter relay` and nothing else of subrouter. Each session goes from there straight to the box that holds its account. The boxes decide which, as they do for every turn, and when one is down the machine goes on with the other (§153). A box that falls silent in the middle of a turn is given up after a minute, and the agent then sends the turn again. One that is only slow is waited for.
 
 1. On either box, mint the machine's token. It is good at both, for turns and nothing else:
 
