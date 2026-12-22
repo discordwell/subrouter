@@ -143,7 +143,10 @@ func (s Store) setProfileMoving(name, server string) error {
 		return err
 	}
 	defer lock.Close()
-	data := s.readProfiles()
+	data, err := s.readProfilesStrict()
+	if err != nil {
+		return err
+	}
 	profile, ok := data.Profiles[name]
 	if !ok {
 		return fmt.Errorf("no Claude profile named %q", name)
@@ -1382,14 +1385,9 @@ func (s Store) ReconcileProfileInstanceStagesContext(ctx context.Context) (err e
 	}
 	defer func() { err = errors.Join(err, registryLock.Close()) }()
 
-	data := profilesFile{Profiles: map[string]Profile{}}
-	body, readErr := readFileForAtomicReplace(s.ProfilesPath())
-	if readErr == nil {
-		if err := json.Unmarshal(body, &data); err != nil {
-			return fmt.Errorf("decode Claude profile registry: %w", err)
-		}
-	} else if !errors.Is(readErr, os.ErrNotExist) {
-		return readErr
+	data, err := s.readProfilesStrict()
+	if err != nil {
+		return err
 	}
 
 	registeredByPath := make(map[string]string)
@@ -1818,18 +1816,8 @@ func (s Store) ListProfiles() []Profile {
 // credential, but capacity enforcement must not silently erase every profile
 // when the registry itself cannot be inspected.
 func (s Store) ProfileInventoryCount() (int, error) {
-	body, err := readFileForAtomicReplace(s.ProfilesPath())
-	if os.IsNotExist(err) {
-		return 0, nil
-	}
-	if err != nil {
-		return 0, err
-	}
-	var data profilesFile
-	if err := json.Unmarshal(body, &data); err != nil {
-		return 0, err
-	}
-	return len(data.Profiles), nil
+	data, err := s.readProfilesStrict()
+	return len(data.Profiles), err
 }
 
 func (s Store) ListAccounts(ctx context.Context) ([]accounts.Account, error) {
@@ -1942,7 +1930,10 @@ func (s Store) SetActiveProfile(name string) error {
 		return err
 	}
 	defer lock.Close()
-	data := s.readProfiles()
+	data, err := s.readProfilesStrict()
+	if err != nil {
+		return err
+	}
 	profile, ok := data.Profiles[name]
 	if !ok {
 		return fmt.Errorf("profile %q not found", name)
@@ -1962,7 +1953,10 @@ func (s Store) CreateProfile(name string) (string, error) {
 		return "", err
 	}
 	defer lock.Close()
-	data := s.readProfiles()
+	data, err := s.readProfilesStrict()
+	if err != nil {
+		return "", err
+	}
 	if _, ok := data.Profiles[name]; ok {
 		return "", fmt.Errorf("profile %q already exists", name)
 	}
@@ -2014,7 +2008,10 @@ func (s Store) RegisterProfile(name, dir string) error {
 		return err
 	}
 	defer lock.Close()
-	data := s.readProfiles()
+	data, err := s.readProfilesStrict()
+	if err != nil {
+		return err
+	}
 	if err := s.ensureClaudeProfileInstanceDirAvailable(data, name, dir); err != nil {
 		return err
 	}
@@ -2057,7 +2054,10 @@ func (s Store) ImportProfileCredential(name string, credential CredentialInfo) (
 			err = closeErr
 		}
 	}()
-	data := s.readProfiles()
+	data, err := s.readProfilesStrict()
+	if err != nil {
+		return err
+	}
 	profile, exists := data.Profiles[name]
 	// For a new name, a directory nobody owns: a renamed profile keeps the
 	// digest directory it was imported under, and importing its old name again
@@ -2165,7 +2165,10 @@ func (s Store) RenameProfile(oldName, newName string) error {
 		return err
 	}
 	defer lock.Close()
-	data := s.readProfiles()
+	data, err := s.readProfilesStrict()
+	if err != nil {
+		return err
+	}
 	profile, ok := data.Profiles[oldName]
 	if !ok {
 		return fmt.Errorf("no Claude profile named %q", oldName)
@@ -2253,7 +2256,10 @@ func (s Store) removeProfileContext(ctx context.Context, name string, check func
 			err = closeErr
 		}
 	}()
-	data := s.readProfiles()
+	data, err := s.readProfilesStrict()
+	if err != nil {
+		return false, err
+	}
 	profile, ok := data.Profiles[name]
 	if !ok {
 		return false, nil
@@ -2370,7 +2376,10 @@ func (s Store) RemoveUnpublishedProfileContext(ctx context.Context, name string)
 		}
 	}()
 
-	data := s.readProfiles()
+	data, err := s.readProfilesStrict()
+	if err != nil {
+		return false, err
+	}
 	profile, ok := data.Profiles[name]
 	if !ok {
 		return false, nil
@@ -2453,16 +2462,9 @@ func (s Store) PrepareUnpublishedProfileRemovalContext(
 			err = errors.Join(err, closeErr)
 		}
 	}()
-	body, err := readFileForAtomicReplace(s.ProfilesPath())
-	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
-	}
+	data, err := s.readProfilesStrict()
 	if err != nil {
 		return false, err
-	}
-	var data profilesFile
-	if err := json.Unmarshal(body, &data); err != nil {
-		return false, fmt.Errorf("decode Claude profile registry: %w", err)
 	}
 	profile, found := data.Profiles[name]
 	if !found {
@@ -2519,16 +2521,9 @@ func (s Store) prepareExactProfileRemovalContext(
 			err = errors.Join(err, closeErr)
 		}
 	}()
-	body, err := readFileForAtomicReplace(s.ProfilesPath())
-	if errors.Is(err, os.ErrNotExist) {
-		return snapshot, false, nil
-	}
+	data, err := s.readProfilesStrict()
 	if err != nil {
 		return snapshot, false, err
-	}
-	var data profilesFile
-	if err := json.Unmarshal(body, &data); err != nil {
-		return snapshot, false, fmt.Errorf("decode Claude profile registry: %w", err)
 	}
 	profile, found := data.Profiles[name]
 	if !found {
@@ -3168,19 +3163,33 @@ func profileRefreshLockPath(instancePath string) string {
 	return filepath.Clean(instancePath) + ".refresh.lock"
 }
 
+// readProfiles is the profile list for a caller that only looks: one that
+// cannot be read has no profiles.
 func (s Store) readProfiles() profilesFile {
+	data, _ := s.readProfilesStrict()
+	return data
+}
+
+// readProfilesStrict is the profile list for a caller that writes it back or
+// counts on it. One that cannot be read is an error: written back as an empty
+// list, it would drop every login but the caller's own.
+func (s Store) readProfilesStrict() (profilesFile, error) {
+	empty := profilesFile{Profiles: map[string]Profile{}}
 	body, err := readFileForAtomicReplace(s.ProfilesPath())
-	if err != nil {
-		return profilesFile{Profiles: map[string]Profile{}}
+	if errors.Is(err, os.ErrNotExist) {
+		return empty, nil
 	}
 	var data profilesFile
-	if err := json.Unmarshal(body, &data); err != nil {
-		return profilesFile{Profiles: map[string]Profile{}}
+	if err == nil {
+		err = json.Unmarshal(body, &data)
+	}
+	if err != nil {
+		return empty, fmt.Errorf("the Claude profile list %s cannot be read, so nothing was changed: %w", s.ProfilesPath(), err)
 	}
 	if data.Profiles == nil {
 		data.Profiles = map[string]Profile{}
 	}
-	return data
+	return data, nil
 }
 
 func (s Store) writeProfiles(data profilesFile) error {

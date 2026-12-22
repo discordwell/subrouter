@@ -423,7 +423,7 @@ func TestMutationStageErrorReconcilesDurablePartialOutcome(t *testing.T) {
 func TestClaudeMidMutationFailureDropsStaleLiveRoute(t *testing.T) {
 	root := t.TempDir()
 	codexStore := accounts.CodexStore{Dir: filepath.Join(root, "codex", "accounts")}
-	claudeStore := agentclaude.Store{Dir: filepath.Join(root, "claude")}
+	claudeStore := agentclaude.Store{Dir: filepath.Join(root, ".subrouter", "codex")}
 	before := agentclaude.CredentialInfo{AccessToken: "before-access", RefreshToken: "before-refresh"}
 	if err := claudeStore.ImportProfileCredential("work", before); err != nil {
 		t.Fatal(err)
@@ -436,17 +436,18 @@ func TestClaudeMidMutationFailureDropsStaleLiveRoute(t *testing.T) {
 	ref.claudeStore = claudeStore
 	ref.usageStatusAt = time.Now()
 
-	// Break the registry only after validation/capacity and generation
-	// publication. ImportProfileCredential then fails after its credential-file
-	// write but before registry publication.
+	// After validation/capacity and generation publication, give the profile a
+	// directory under the old root too, which the import then writes to, and in
+	// the other one a credential it cannot clear. So it fails after its
+	// credential-file write but before registry publication.
 	ref.publishGenerationForTest = func(storeDir string) error {
 		if err := advanceAccountDiskGeneration(storeDir); err != nil {
 			return err
 		}
-		if err := os.Remove(claudeStore.ProfilesPath()); err != nil {
-			return err
-		}
-		return os.Mkdir(claudeStore.ProfilesPath(), 0o700)
+		instance := claudeStore.InstancePath("work")
+		credential := filepath.Join(instance, ".credentials.json")
+		return errors.Join(os.Remove(credential), os.MkdirAll(filepath.Join(credential, "in the way"), 0o700),
+			os.MkdirAll(filepath.Join(root, ".codex-accounts", "claude", filepath.Base(instance)), 0o700))
 	}
 	after := agentclaude.CredentialInfo{AccessToken: "after-access", RefreshToken: "after-refresh"}
 	server := Server{AccountRef: ref}
@@ -458,11 +459,11 @@ func TestClaudeMidMutationFailureDropsStaleLiveRoute(t *testing.T) {
 		t.Fatal("forced Claude registry failure succeeded")
 	}
 	wroteCredential := false
-	walkErr := filepath.WalkDir(claudeStore.InstancesDir(), func(path string, entry os.DirEntry, walkErr error) error {
+	walkErr := filepath.WalkDir(root, func(path string, entry os.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
-		if entry.Name() != ".credentials.json" {
+		if entry.Name() != ".credentials.json" || entry.IsDir() {
 			return nil
 		}
 		body, readErr := os.ReadFile(path)
@@ -480,8 +481,8 @@ func TestClaudeMidMutationFailureDropsStaleLiveRoute(t *testing.T) {
 	if !wroteCredential {
 		t.Fatal("fixture did not reach the forced mid-mutation credential write")
 	}
-	if loaded := ref.All(); len(loaded) != 0 {
-		t.Fatalf("live state retained stale Claude route after partial mutation: %+v", loaded)
+	if loaded := ref.All(); len(loaded) != 1 || loaded[0].Token != after.AccessToken {
+		t.Fatalf("live state after partial mutation: %+v, want the credential on disk", loaded)
 	}
 	if !ref.usageStatusAt.IsZero() {
 		t.Fatal("Claude partial mutation left the usage-status cache valid")
