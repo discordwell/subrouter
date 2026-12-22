@@ -58,6 +58,8 @@ type Machine struct {
 	stopped      time.Time
 	keychain     map[string]string // macOS: service and account -> secret
 	busyKeychain time.Duration     // how long it takes to answer
+	signing      string            // the account that somebody signs in to here
+	tailnet      func() string     // how its tailscale answers the next time: "", "slowly", "never" or "with an error"
 	asked        map[string]bool   // items that were looked for in vain, while a test wants to know
 }
 
@@ -103,10 +105,15 @@ func newLab(dir string, ca authority) *Lab {
 	os.EdgeAlone = true
 	exec.EdgeRun = func(c *exec.Cmd) (int, error) {
 		m := l.me()
-		if m == nil || filepath.Base(c.Path) != "security" {
-			return 0, &os.PathError{Op: "fork/exec", Path: c.Path, Err: os.ErrNotExist}
+		switch {
+		case m != nil && filepath.Base(c.Path) == "security":
+			return m.security(c)
+		case m != nil && filepath.Base(c.Path) == "claude":
+			return m.browser(c)
+		case m != nil && filepath.Base(c.Path) == "tailscale":
+			return m.tailscale(c)
 		}
-		return m.security(c)
+		return 0, &os.PathError{Op: "fork/exec", Path: c.Path, Err: os.ErrNotExist}
 	}
 	syscall.EdgeEnv = func(key string) (string, bool, bool) {
 		m := l.me()
@@ -514,18 +521,24 @@ func (m *Machine) box() *Machine {
 
 // says runs a command of the program on this machine, and is what it printed.
 func (m *Machine) says(args ...string) string {
-	was, id := os.Stdout, runtime.EdgeMachine()
+	said, err := m.tries(args...)
+	if err != nil {
+		m.stuck("subrouter %s: %v\n%s", strings.Join(args, " "), err, said)
+	}
+	return said
+}
+
+func (m *Machine) tries(args ...string) (string, error) {
+	was, errors, id := os.Stdout, os.Stderr, runtime.EdgeMachine()
 	out := must1(os.CreateTemp(m.home, "said"))
-	os.Stdout = out
+	defer os.Remove(out.Name())
+	os.Stdout, os.Stderr = out, out
 	runtime.EdgeSetMachine(m.id)
 	err := program.Run(args...)
 	runtime.EdgeSetMachine(id)
-	os.Stdout = was
+	os.Stdout, os.Stderr = was, errors
 	text, _ := os.ReadFile(out.Name())
-	if err != nil {
-		m.stuck("subrouter %s: %v\n%s", strings.Join(args, " "), err, text)
-	}
-	return strings.TrimSpace(string(text))
+	return strings.TrimSpace(string(text)), err
 }
 
 func (m *Machine) sessions() string { return filepath.Join(m.home, ".subrouter/sessions.json") }

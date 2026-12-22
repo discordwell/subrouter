@@ -91,6 +91,49 @@ var kinds = []Kind{
 			func() { l.set(dying.Name, func(a *Account) { a.Dead = true }) })
 		l.busyDay(draw, with, mac)
 	}},
+	{"sign-ins", func(l *Lab, draw *rand.Rand) {
+		// Somebody signs in to accounts and moves them between his laptop and his boxes, and does what he is told when that
+		// fails. Meanwhile ways break, daemons are replaced, and Claude Code renews the same logins and signs in by itself.
+		mac := l.machine("mac")
+		boxes := []*Machine{l.machine("one", "SUBROUTER_PUBLIC_ADMIN=1").box().joins()}
+		if draw.IntN(2) == 0 {
+			boxes = append(boxes, l.machine("two", "SUBROUTER_PUBLIC_ADMIN=1").box().joins())
+		}
+		at := append([]*Machine{mac}, boxes...)
+		var all []*Account
+		for i, name := range []string{"harbor", "meadow", "copper", "lantern"} {
+			a := &Account{Name: name, Week: 60 * draw.Float64(), LoginFor: time.Duration(20+draw.IntN(50)) * time.Minute}
+			if all = append(all, a); i < len(at) {
+				at[i].up()
+			}
+			at[i%len(at)].hold(a)
+		}
+		public, tailnet := draw.IntN(3) > 0, draw.IntN(3) > 0
+		mac.servedBy(public || !tailnet, tailnet, boxes...)
+		for range 40 {
+			a := all[draw.IntN(len(all))]
+			by := at[0]
+			if draw.IntN(8) == 0 {
+				by = at[draw.IntN(len(at))]
+			}
+			command := "claude addr " + a.Name
+			switch to := boxes[draw.IntN(len(boxes))]; draw.IntN(8) {
+			case 0, 1:
+				command = "claude move " + a.Name + " " + to.name
+			case 2:
+				command = "claude move " + a.Name + " --cancel"
+			}
+			l.disturb(draw, mac, boxes, a)
+			var ran []string
+			ran = by.runs(command, draw.IntN(2) == 0)
+			l.disturb(nil, mac, boxes, a)
+			time.Sleep(time.Duration(2+draw.IntN(30)) * time.Minute)
+			l.survived(at, a, strings.Join(ran, "; then "))
+			for _, m := range at {
+				m.goesBy(all[draw.IntN(len(all))])
+			}
+		}
+	}},
 	{"codex", func(l *Lab, draw *rand.Rand) {
 		mac := l.machine("mac")
 		mac.up()

@@ -46,7 +46,7 @@ Held by `a-login-is-renewed-once`, `a-login-is-kept-though-its-asker-left`, `a-r
 
 A command that fails or is cut short never costs a login that worked.
 
-No test holds this yet.
+Held by `a-sign-in-for-a-box-is-cut-short`, which breaks the way to the box at each packet of a sign-in in turn, by `tailscale-fails-in-a-sign-in`, by `a-move-meets-a-better-login`, where today's program breaks it, and by the worlds `sign-ins`.
 
 ### Own login untouched
 
