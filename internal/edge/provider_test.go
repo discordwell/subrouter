@@ -56,7 +56,6 @@ type Account struct {
 	Dead                 bool          // its login ended for good
 	Takes                int           // turns at once, 0 for any number
 	Own                  bool          // its login came from its owner's own Codex or went there, so the pool does not serve it
-	OlderWillDo          bool          // somebody laid an older login of it over the newest by hand
 	InUse                bool          // and his Codex uses it now
 	OnHold               bool          // the provider renews no login of it, and serves what it has
 	Keeps                float64       // percent of its week that its owner keeps back
@@ -192,7 +191,7 @@ func (a *Account) issue(now time.Time) {
 func (a *Account) signIn(now time.Time) {
 	before := *a
 	before.older, before.Name = nil, a.Name+", its older login"
-	a.older, a.Dead, a.told, a.OlderWillDo, a.spent = append(a.older, &before), false, false, false, map[string]bool{}
+	a.older, a.Dead, a.told, a.spent = append(a.older, &before), false, false, map[string]bool{}
 	a.ends = now.Add(4 * week)
 	a.issue(now)
 }

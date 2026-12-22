@@ -4,7 +4,7 @@ Each promise holds in any situation that a test makes up. The inside of the prog
 
 `go test ./internal/edge` runs the whole program against made-up providers, and a turn that breaks a promise fails it with the anchor of the heading here. A scenario is a fixed story in `internal/edge/scenarios_test.go`. A world is made up from a number, in `internal/edge/worlds_test.go`. What today's program still breaks is listed in `internal/edge/testdata/known-breaks`, each with the step of the rebuild that ends it.
 
-The net is still wide-meshed, so a quiet run does not show that a change is safe. On 2026-12-22 it noticed 27 of 40 planted faults that its author had read before, and only 4 of 24 that he had not. For the turns that go through a box, a new set that he had not read gave 11 of 14 later that day. The other areas have not been measured again.
+The net is still wide-meshed, so a quiet run does not show that a change is safe. On 2026-12-22 it noticed 27 of 40 planted faults that its author had read before, and only 4 of 24 that he had not. Later that day new sets that he had not read gave 11 of 14 for the turns that go through a box, and 9 of 14 for logins. The other areas have not been measured again.
 
 ### Warm chat stays
 
@@ -46,13 +46,13 @@ Held by `a-login-is-renewed-once`, `a-login-is-kept-though-its-asker-left`, `a-r
 
 A command that fails or is cut short never costs a login that worked.
 
-Held by `a-sign-in-for-a-box-is-cut-short`, which breaks the way to the box at each packet of a sign-in in turn, by `tailscale-fails-in-a-sign-in`, by `a-move-meets-a-better-login`, where today's program breaks it, and by the worlds `sign-ins`.
+Held by `a-sign-in-for-a-box-is-cut-short`, which breaks the way to the box at each packet of a sign-in in turn, by `tailscale-fails-in-a-sign-in`, by `a-move-meets-a-better-login`, `a-command-for-a-box-that-cannot-be-found`, `he-types-a-part-of-a-name` and `an-old-name-goes-to-a-new-account`, and by the worlds `sign-ins`.
 
 ### Own login untouched
 
 Subrouter never writes, renews or spends the login that you use yourself, and a session on the pool never changes to it.
 
-Held by `your-own-codex-login`, for the login of Codex. Not tested yet: a session on the pool that would change to it.
+Held by `your-own-codex-login`, `two-logins-of-one-codex-account` and `a-login-of-the-pool-is-copied-by-hand`, for the login of Codex. Not tested yet: a session on the pool that would change to it.
 
 ### Logins stay here
 
