@@ -124,6 +124,7 @@ var boxes = []Scenario{
 		s.mu.Lock()
 		s.busyRenewals = 429
 		s.mu.Unlock()
+		s.lab.closed(Trouble{To: "the renewal of a login"}, 33*time.Minute) // no way is closed, and the judge knows
 		s.set("b1", func(a *Account) { a.NoUsage = true })
 		s.say("Anthropic puts off every renewal and every look at the limits. The box's token is good for another half an hour")
 		for range 6 {
