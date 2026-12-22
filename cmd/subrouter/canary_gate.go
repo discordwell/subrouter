@@ -12,7 +12,7 @@ import (
 
 // The canary gate compares the candidate worker generation with the
 // incumbent over the same window. It uses the thresholds and minimum-sample
-// rules of the post-upgrade bake gate in deploy/macos/release-bake-lib.sh,
+// rules of the post-upgrade bake gate in upstream's release-bake-lib.sh,
 // and reads the same SUBROUTER_BAKE_* overrides. Unlike the bake, the
 // comparison is against a generation serving at the same time, so an
 // upstream incident that hits both sides equally cannot trip it.
