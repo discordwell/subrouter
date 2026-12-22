@@ -134,8 +134,10 @@ func NormalizeAgentType(value string) string {
 	if normalized == "" || len(normalized) > 64 {
 		return ""
 	}
-	if !agentTypePattern.MatchString(normalized) {
-		return ""
+	for _, c := range []byte(normalized) {
+		if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '.' && c != '_' && c != '-' {
+			return ""
+		}
 	}
 	return normalized
 }
@@ -730,8 +732,14 @@ func fallbackID(r *http.Request) string {
 	_, _ = hash.Write([]byte(r.Method))
 	_, _ = hash.Write([]byte{0})
 	_, _ = hash.Write([]byte(r.URL.Path))
-	return "fallback:" + hex.EncodeToString(hash.Sum(nil))[:24]
+	return unnamed + hex.EncodeToString(hash.Sum(nil))[:24]
 }
+
+const unnamed = "fallback:"
+
+// Unnamed reports whether an ID was made up for a request that named no
+// session.
+func Unnamed(sessionID string) bool { return strings.HasPrefix(sessionID, unnamed) }
 
 func hasAnyHeader(r *http.Request, headers []string) bool {
 	for _, header := range headers {
@@ -741,8 +749,6 @@ func hasAnyHeader(r *http.Request, headers []string) bool {
 	}
 	return false
 }
-
-var agentTypePattern = regexp.MustCompile(`^[a-z0-9._-]+$`)
 
 // canonicalThreadID drops the window index Codex appends to a thread id.
 //

@@ -283,17 +283,14 @@ func (s Server) spreadRefugee(w http.ResponseWriter, r *http.Request, provider a
 		return refugeePlacement{unaskedBox: box, laptopFree: laptopFree}
 	}
 	for _, slot := range locals {
-		held, placed, err := s.Sessions.PutRefugee(agentType, sessionID, slot.account.ID, mark, slot.slots, s.countsAsLocalRefugee)
+		held, placed, err := s.putRefugeeHere(agentType, sessionID, slot.account.ID, mark, slot.slots)
 		if err != nil {
 			break
 		}
 		if !placed {
 			continue
 		}
-		s.clearHoldElsewhere(key, nil)
 		s.Hold.placedHere(key)
-		// Selection re-ranks a chat idle past the warm window, uncapped.
-		s.ActiveSessions.markSeen(agentType, sessionID)
 		turn.mu.Lock()
 		turn.stayLocal = true
 		turn.mu.Unlock()
@@ -301,6 +298,23 @@ func (s Server) spreadRefugee(w http.ResponseWriter, r *http.Request, provider a
 		return refugeePlacement{outcome: refugeeLocal}
 	}
 	return refugeePlacement{laptopFree: laptopFree}
+}
+
+// putRefugeeHere is PutRefugee, and all that makes the chat count on its new
+// account (countsAsLocalRefugee) with it: its box hold ends and it is seen now.
+// The next placement counts after both, so it cannot take the same slot.
+func (s Server) putRefugeeHere(agentType, sessionID, accountID string, mark session.Refugee, slots int) (held int, placed bool, err error) {
+	if a := s.ActiveSessions; a != nil {
+		a.placing.Lock()
+		defer a.placing.Unlock()
+	}
+	held, placed, err = s.Sessions.PutRefugee(agentType, sessionID, accountID, mark, slots, s.countsAsLocalRefugee)
+	if err == nil && placed {
+		s.clearHoldElsewhere(session.ScopedSessionKey(agentType, sessionID), nil)
+		// Selection re-ranks a chat idle past the warm window, uncapped.
+		s.ActiveSessions.markSeen(agentType, sessionID)
+	}
+	return held, placed, err
 }
 
 // refugeeBoxSlots is every account on a box but the turn's down ones that a

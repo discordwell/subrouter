@@ -134,7 +134,7 @@ func TestRegistryDoesNotChangeCodexOrClaudeAuthHeaders(t *testing.T) {
 	}
 }
 
-func mustURL(t *testing.T, raw string) *url.URL {
+func mustURL(t testing.TB, raw string) *url.URL {
 	t.Helper()
 	parsed, err := url.Parse(raw)
 	if err != nil {

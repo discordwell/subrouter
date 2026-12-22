@@ -1741,6 +1741,9 @@ func serve(args []string) error {
 	if seeded := (proxy.Server{AccountRef: accountRef, SchedulerRef: schedulerRef, Logger: slog.Default()}).SeedScoresFromRestoredUsage(time.Now()); seeded > 0 {
 		slog.Info("seeded Claude usage scores from the saved snapshot", "accounts", seeded)
 	}
+	// Beside the other state, in the folder of --sessions (PATCHES §156.2).
+	sessionBurnFile := filepath.Join(filepath.Dir(*sessionPath), "session-burn.json")
+	proxy.Server{SchedulerRef: schedulerRef, SessionBurnFile: sessionBurnFile, Logger: slog.Default()}.RestoreSessionBurn(time.Now())
 	activeGenerationCtx, stopActiveGenerationTasks := context.WithCancel(context.Background())
 	defer stopActiveGenerationTasks()
 	autoSwitchScoresEnabled := srSwitchInterval > 0 && *fetchUsage && credentialBroker == nil
@@ -1919,6 +1922,7 @@ func serve(args []string) error {
 		MachinePolicy:             machinePolicy,
 		AccountReserves:           reservedAccounts,
 		SchedulerRef:              schedulerRef,
+		SessionBurnFile:           sessionBurnFile,
 		UsageScoreTTL:             usageScoreTTLForServe(*fetchUsage, *usageScoreTTL),
 		ReadyCheck:                startupScores.check,
 		Transport:                 outboundTransport,
@@ -1986,6 +1990,7 @@ func serve(args []string) error {
 		// next worker generation.
 		AutoResetStateDir: filepath.Dir(*sessionPath),
 	}
+	defer saveSessionsBehind(store, server.Lifecycle.Leaving(), slog.Default())()
 	logClientRetryAfterMax(server.ClientRetryAfterMax, slog.Default())
 	if err := server.ValidateCredentialUpstreams(); err != nil {
 		return err
@@ -2187,9 +2192,11 @@ func serve(args []string) error {
 		)
 	}
 	httpServer := &http.Server{
-		Addr:              *addr,
-		Handler:           multiTenantHandler.Handler(server.Handler()),
-		ConnContext:       proxy.LocalDataConnContext,
+		Addr:    *addr,
+		Handler: server.Lifecycle.TrackRequests(multiTenantHandler.Handler(server.Handler())),
+		ConnContext: func(ctx context.Context, conn net.Conn) context.Context {
+			return proxy.ConnContext(proxy.LocalDataConnContext(ctx, conn), conn)
+		},
 		ReadHeaderTimeout: 10 * time.Second,
 		// Bound how long an idle client connection can pin this worker. The
 		// supervisor's drain waits for a retired generation's connections to
@@ -2233,8 +2240,9 @@ func serve(args []string) error {
 			return fmt.Errorf("public listener identity: %w", err)
 		}
 		publicServer = &http.Server{
-			Addr:    publicListenAddr,
-			Handler: server.PublicHandler(),
+			Addr:        publicListenAddr,
+			Handler:     server.Lifecycle.TrackRequests(server.PublicHandler()),
+			ConnContext: proxy.ConnContext,
 			TLSConfig: &tls.Config{
 				Certificates: []tls.Certificate{identity.Certificate},
 				MinVersion:   tls.VersionTLS12,
@@ -2249,10 +2257,12 @@ func serve(args []string) error {
 		// commonest question is "what is this box's pin".
 		slog.Info("subrouter public listener",
 			"addr", publicListenAddr, "fingerprint", identity.Fingerprint)
-		// Bound explicitly rather than via ListenAndServeTLS so the socket can
-		// carry SO_REUSEPORT; see setReusePort for why the supervisor needs it.
-		publicListener, err := (&net.ListenConfig{Control: setReusePort}).
-			Listen(context.Background(), "tcp", publicListenAddr)
+		// A supervisor holds the port itself and hands connections over.
+		publicListener, err := inheritedListenerNamed(publicListenerFDEnv)
+		if err == nil && publicListener == nil {
+			publicListener, err = (&net.ListenConfig{Control: setReusePort}).
+				Listen(context.Background(), "tcp", publicListenAddr)
+		}
 		if err != nil {
 			return fmt.Errorf("public listener %s: %w", publicListenAddr, err)
 		}
@@ -2761,6 +2771,8 @@ func retireServer(server *http.Server, logger *slog.Logger, stopActiveGeneration
 	}
 }
 
+var errOnlyStuckRequests = errors.New("only stuck requests are left")
+
 // shutdownOnSignal drains everything this process serves under ONE deadline,
 // shutdownTimeout, and returns once it is done or the deadline has passed:
 //
@@ -2790,13 +2802,31 @@ func shutdownOnSignal(server, public *http.Server, lifecycle *proxy.Lifecycle, s
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
+	// Requests that move no bytes are cut (Lifecycle.TrackRequests). A cut one
+	// whose handler does not even return ends the wait for the listeners, and
+	// not the waits after it.
+	requestsCtx, stopWaiting := context.WithCancelCause(ctx)
+	defer stopWaiting(nil)
+	go func() {
+		select {
+		case <-lifecycle.OnlyStuckRequests():
+			stopWaiting(errOnlyStuckRequests)
+		case <-requestsCtx.Done():
+		}
+	}()
+	onlyStuck := func() bool { return errors.Is(context.Cause(requestsCtx), errOnlyStuckRequests) }
 	publicDone := make(chan error, 1)
 	if public != nil {
-		go func() { publicDone <- public.Shutdown(ctx) }()
+		go func() { publicDone <- public.Shutdown(requestsCtx) }()
 	} else {
 		publicDone <- nil
 	}
-	if err := server.Shutdown(ctx); err != nil {
+	if err := server.Shutdown(requestsCtx); err != nil && onlyStuck() {
+		if logger != nil {
+			logger.Warn("subrouter stopped waiting: every request left was cut, and its handler did not return")
+		}
+		_ = server.Close()
+	} else if err != nil {
 		if logger != nil {
 			logger.Error("subrouter graceful shutdown failed", "error", err)
 		}
@@ -2807,7 +2837,7 @@ func shutdownOnSignal(server, public *http.Server, lifecycle *proxy.Lifecycle, s
 		return err
 	}
 	if err := <-publicDone; err != nil {
-		if logger != nil {
+		if logger != nil && !onlyStuck() {
 			logger.Error("subrouter public listener graceful shutdown failed", "error", err)
 		}
 		_ = public.Close()

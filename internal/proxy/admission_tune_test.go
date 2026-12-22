@@ -180,7 +180,7 @@ func TestAdmissionTuneOffKeepsTheConfiguredLimit(t *testing.T) {
 }
 
 func TestAdmissionTuneAStartAboveMaxIsItsBucketsCeiling(t *testing.T) {
-	control, _ := tunedControl(t, `{"per_account": {"claw-1": 30}}`)
+	control, _ := tunedControl(t, `{"per_account": {"claw-1": 30}, "tune": {"max": 24}}`)
 	key := admissionKeyFor(accounts.ProviderClaude, "claw-1", "claude-opus")
 	if got := admitted(t, control, key); got != 30 {
 		t.Fatalf("claw-1 admits %d at once, want 30 though tune max is 24", got)
@@ -243,11 +243,11 @@ func TestAdmissionLimitsParseTune(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if limits.Tune != (admissionTune{On: true, Min: 4, Max: 24}) {
-		t.Fatalf("default tuning = %+v, want on, 4 to 24", limits.Tune)
+	if limits.Tune != (admissionTune{On: true, Min: 4, Max: 64}) {
+		t.Fatalf("default tuning = %+v, want on, 4 to 64", limits.Tune)
 	}
 	limits, err = parseAdmissionLimits([]byte(`{"tune": {"min": 2}}`))
-	if err != nil || limits.Tune != (admissionTune{On: true, Min: 2, Max: 24}) {
+	if err != nil || limits.Tune != (admissionTune{On: true, Min: 2, Max: 64}) {
 		t.Fatalf(`{"tune": {"min": 2}} = %+v, %v`, limits.Tune, err)
 	}
 	for _, bad := range []string{`{"tune": {"min": 0}}`, `{"tune": {"min": 9, "max": 8}}`, `{"tune": {"step": 3}}`, `{"tune": 1}`} {

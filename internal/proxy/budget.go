@@ -82,7 +82,7 @@ func budgetAccount(row AccountUsageStatus, pool string, now time.Time) *budget.A
 	if week == nil {
 		return nil
 	}
-	out := &budget.Account{ID: row.ID, Meters: append([]budget.Meter{*week}, others...)}
+	out := &budget.Account{ID: row.ID, Meters: append([]budget.Meter{*week}, others...), Burn: row.SessionBurn, Cap: row.SessionCap}
 	if !ownPool {
 		out.Resets = budgetResets(row, now)
 	}
@@ -175,9 +175,32 @@ func budgetResets(row AccountUsageStatus, now time.Time) []budget.Reset {
 // pool, by ScoreKey. An account with no current reading is not in it.
 func (s Server) budgets(poolModel string, now time.Time) map[string]*budget.Account {
 	out := map[string]*budget.Account{}
-	for _, row := range s.withHeldResets(s.AccountRef.lastReadings()) {
+	for _, row := range s.ownRows() {
 		if account := budgetAccount(row, selectacct.ModelKey(poolModel), now); account != nil {
 			out[selectacct.ScoreKey(schedulerAccountProvider(row.Provider), row.ID)] = account
+		}
+	}
+	return out
+}
+
+// ownRows is the last reading of each of this daemon's OAuth accounts, with what
+// the model needs beside it.
+func (s Server) ownRows() []AccountUsageStatus {
+	return s.withSessionFigures(s.withHeldResets(s.AccountRef.lastReadings()), time.Now())
+}
+
+// withSessionFigures is this daemon's rows, copied, with the most sessions each
+// Claude account was found to take (session_cap.go) and what a running one
+// spends there (session_burn.go).
+func (s Server) withSessionFigures(rows []AccountUsageStatus, now time.Time) []AccountUsageStatus {
+	out := slices.Clone(rows)
+	if s.SchedulerRef == nil {
+		return out
+	}
+	caps, burn := s.admissionGate().sessionCapsAt(now), s.sessionBurnOf(rows, now)
+	for i, row := range out {
+		if row.Provider == accounts.ProviderClaude {
+			out[i].SessionCap, out[i].SessionBurn = caps[row.ID], burn(row)
 		}
 	}
 	return out

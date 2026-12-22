@@ -80,6 +80,8 @@ type BudgetedEntry struct {
 	// Sessions run on the account now, of the Most it can pay for.
 	Sessions int `json:"sessions"`
 	Most     int `json:"most"`
+	// Cap is the most it was found to take, zero when it was refused none.
+	Cap int `json:"cap,omitempty"`
 	// Why says in a sentence what becomes of its budget.
 	Why string `json:"why"`
 
@@ -87,7 +89,7 @@ type BudgetedEntry struct {
 }
 
 func budgetedEntry(pool string, row AccountUsageStatus, sessions int, reserve float64, now time.Time) BudgetedEntry {
-	out := BudgetedEntry{Pool: pool, Provider: row.Provider, ID: row.ID, Label: row.Label, Sessions: sessions,
+	out := BudgetedEntry{Pool: pool, Provider: row.Provider, ID: row.ID, Label: row.Label, Sessions: sessions, Cap: row.SessionCap,
 		offer: budget.Offer{ID: row.ID, Standing: budget.Unread, Sessions: sessions}}
 	out.Why = out.offer.Why(now)
 	if holds := budgetAccount(row, "", now); holds != nil {
@@ -106,7 +108,7 @@ func (s Server) handleBudget(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 	report := BudgetReport{GeneratedAt: now.UTC(), Routing: BudgetRouting(), Accounts: []BudgetedEntry{}, UnreadPeers: map[string]string{}}
 	scheduler := s.selectionScheduler("", "")
-	for _, row := range s.withRequestTimeExhaustionWindows(s.withHeldResets(s.AccountRef.lastReadings())) {
+	for _, row := range s.withRequestTimeExhaustionWindows(s.ownRows()) {
 		if s.pinOnlyAccount(row.ID) {
 			continue
 		}

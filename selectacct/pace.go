@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/account"
+	"github.com/discordwell/subrouter/internal/budget"
 )
 
 const (
@@ -19,7 +20,10 @@ const (
 	paceWindow                 = 2 * time.Hour
 	paceMinSpan                = 30 * time.Minute
 	paceMinLiveHours           = 0.5
-	defaultPaceWasteThreshold  = 0.05
+	// paceClaimFall is a fall in the used share that only a claimed reset
+	// explains. It keeps the roll, so the series starts again here.
+	paceClaimFall             = 0.05
+	defaultPaceWasteThreshold = 0.05
 	// defaultBurnPerLive sizes the need of an account with no measured burn:
 	// 1.5 points of the week per hour per live session, the middle of the
 	// 2026-11-19 box readings (10 to 10.7 points an hour over 6 to 8 live).
@@ -267,10 +271,20 @@ type paceTracker struct {
 	backpressure map[string]time.Time
 	now          func() time.Time
 	snapshot     atomic.Pointer[map[string]Pace]
+	burned       atomic.Pointer[map[string]budget.Burned]
+	// restored is what each account's sessions had spent in the paceWindow up
+	// to restoredAt, before a restart.
+	restored   map[string]budget.Burned
+	restoredAt time.Time
+	// poolBurn is what a session last spent on the pool, at poolBurnAt.
+	poolBurn   float64
+	poolBurnAt time.Time
 }
 
 type paceSeries struct {
-	epoch     time.Time
+	epoch time.Time
+	// began is when its sessions were first counted.
+	began     time.Time
 	points    []pacePoint
 	liveHours float64
 	lastAt    time.Time
@@ -327,8 +341,12 @@ func (p *paceTracker) observeScores(scheduler Scheduler) {
 			if !score.MeasuredAt.After(last.at) {
 				continue
 			}
-			// The header and endpoint readings lag each other.
-			used = math.Max(used, last.used)
+			if last.used-used > paceClaimFall {
+				series.points = nil
+			} else {
+				// The header and endpoint readings lag each other.
+				used = math.Max(used, last.used)
+			}
 		}
 		series.points = append(series.points, pacePoint{at: score.MeasuredAt, used: used, liveHours: series.liveHoursAt(score.MeasuredAt)})
 	}
@@ -348,6 +366,9 @@ func (p *paceTracker) observeLive(counts map[string]int, at time.Time) {
 		p.seriesLocked(key)
 	}
 	for key, series := range p.series {
+		if series.began.IsZero() {
+			series.began = at
+		}
 		series.liveHours = series.liveHoursAt(at)
 		series.lastAt, series.lastCount = at, counts[key]
 	}
@@ -398,7 +419,18 @@ func (p *paceTracker) publishLocked() {
 		}
 	}
 	paces := make(map[string]Pace, len(p.series)+len(p.backpressure))
+	burned := make(map[string]budget.Burned, len(p.series))
 	for key, series := range p.series {
+		// What was spent before its sessions were counted has no hours beside it.
+		// The first reading after a start is one saved before it.
+		points := series.points
+		for len(points) > 0 && points[0].at.Before(series.began) {
+			points = points[1:]
+		}
+		if n := len(points); n > 1 {
+			first, last := points[0], points[n-1]
+			burned[key] = budget.Burned{Spent: last.used - first.used, Hours: last.liveHours - first.liveHours}
+		}
 		used, hours, live, ok := series.span()
 		if !ok {
 			continue
@@ -418,6 +450,52 @@ func (p *paceTracker) publishLocked() {
 		paces[key] = pace
 	}
 	p.snapshot.Store(&paces)
+	// What was restored fades as the window it stands for passes.
+	if still := 1 - float64(p.clock().Sub(p.restoredAt))/float64(paceWindow); still > 0 {
+		for key, before := range p.restored {
+			since := burned[key]
+			burned[key] = budget.Burned{Spent: since.Spent + still*before.Spent, Hours: since.Hours + still*before.Hours}
+		}
+	}
+	p.burned.Store(&burned)
+}
+
+// RestoreBurned goes on from what each account's sessions had spent up to at,
+// as Burned gave it before a restart.
+func (r *SchedulerRef) RestoreBurned(burned map[string]budget.Burned, at time.Time) {
+	r.pace.restore(burned, at)
+}
+
+func (p *paceTracker) restore(burned map[string]budget.Burned, at time.Time) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.restored, p.restoredAt = burned, at
+	p.publishLocked()
+}
+
+// NotePoolBurn keeps what a session was last measured to spend on this daemon's
+// pool, and PoolBurn returns it with when that was.
+func (r *SchedulerRef) NotePoolBurn(burn float64, at time.Time) {
+	r.pace.mu.Lock()
+	defer r.pace.mu.Unlock()
+	r.pace.poolBurn, r.pace.poolBurnAt = burn, at
+}
+
+func (r *SchedulerRef) PoolBurn() (burn float64, at time.Time) {
+	r.pace.mu.Lock()
+	defer r.pace.mu.Unlock()
+	return r.pace.poolBurn, r.pace.poolBurnAt
+}
+
+// Burned is what the sessions on each local Claude account spent over the last
+// paceWindow, by ScoreKey, in shares of that account's week.
+func (r *SchedulerRef) Burned() map[string]budget.Burned { return r.pace.spending() }
+
+func (p *paceTracker) spending() map[string]budget.Burned {
+	if burned := p.burned.Load(); burned != nil {
+		return *burned
+	}
+	return nil
 }
 
 // LiveSessionHours is the account's live session-hours the tracker has

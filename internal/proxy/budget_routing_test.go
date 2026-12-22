@@ -46,13 +46,13 @@ func TestANewSessionGoesWhereBudgetIsLostFirstAndAWarmOneStays(t *testing.T) {
 	}
 }
 
-// Twenty sessions at one instant. Each account has 95% of a five-hour window that
-// resets in three hours, which five sessions use, and more than that of its week.
+// Twenty sessions at one instant. Each account has 95% of a five-hour window,
+// which lasts fourteen sessions. "burn" loses its week first, and then s1.
 // Each placement counts at once, on the daemon's own accounts and on a box's, and
 // the box refuses none.
 func TestABurstTakesWhatEachAccountCanPayFor(t *testing.T) {
 	rankOnBudget(t)
-	want := map[string]int{"burn": 5, "s1": 5, "s2": 5, "s3": 5}
+	want := map[string]int{"burn": 14, "s1": 6, "s2": 0, "s3": 0}
 	t.Run("own accounts", func(t *testing.T) {
 		server, _, upstream, _ := e2eMeasuredServer(t, burstUsage(time.Now()))
 		server.ActiveSessions.startedAt = time.Now().Add(-3 * time.Hour)
@@ -97,7 +97,7 @@ func TestWithThePeerUnreadTheLaptopsAccountTakesOnlyWhatItCanPayFor(t *testing.T
 		ours     int
 	}{
 		{"by the rules", false, sessions},
-		{"on budget", true, 5}, // 30% of a week
+		{"on budget", true, 1}, // 20% of a week, for 60 hours
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			if c.onBudget {
@@ -107,7 +107,7 @@ func TestWithThePeerUnreadTheLaptopsAccountTakesOnlyWhatItCanPayFor(t *testing.T
 			box := newE2EBox(t, map[string]string{"theirs": e2eUsage(now, 5, 3*time.Hour, 10, 90*time.Hour)})
 			e2eMeasure(t, box.server)
 			box.usageDelay = time.Minute
-			laptop := newE2ELaptop(t, map[string]string{"ours": e2eUsage(now, 5, 3*time.Hour, 70, 60*time.Hour)}, box.newPool().WithName("box"))
+			laptop := newE2ELaptop(t, map[string]string{"ours": e2eUsage(now, 5, 3*time.Hour, 80, 60*time.Hour)}, box.newPool().WithName("box"))
 			release := holdUpstream(t, laptop.upstream)
 			releaseBox := holdUpstream(t, box.upstream)
 			turns := startBurst(newProxyTestServer(t, laptop.server.Handler()).URL, "s", sessions)

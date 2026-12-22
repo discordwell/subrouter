@@ -66,6 +66,8 @@ type relayTurn struct {
 	body    *lateBody
 	// keptBack: the relay sends the body only once it is asked for.
 	keptBack bool
+	// handedOver: the peer took the session (placeOnPeer).
+	handedOver bool
 }
 
 type relayTurnKey struct{}
@@ -218,6 +220,9 @@ func (s Server) placeOnPeer(pool *RemotePool, out *http.Request, path, model str
 		return response, err
 	}
 	_ = response.Body.Close()
+	if turn := relayTurnOf(out.Context()); turn != nil {
+		turn.handedOver = true
+	}
 	message := "this session's account is on another box: " + relay.GoToHeader + " names it\n"
 	return &http.Response{
 		Status: "421 Misdirected Request", StatusCode: http.StatusMisdirectedRequest,
@@ -254,6 +259,10 @@ func (p *RemotePool) ask(ctx context.Context, path string, question any, peers [
 		return nil, err
 	}
 	request.Header.Set("Content-Type", "application/json")
+	// Asking twice changes nothing, so net/http may ask again itself when the
+	// peer closed the connection meanwhile, as a worker that retires does. A
+	// nil value is not sent.
+	request.Header["Idempotency-Key"] = nil
 	if p.Token != "" {
 		request.Header.Set("Authorization", "Bearer "+p.Token)
 	}
@@ -308,14 +317,14 @@ func (s Server) handlePlace(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid placement", http.StatusBadRequest)
 		return
 	}
-	if s.Lifecycle.Draining() {
-		http.Error(w, "subrouter is draining", http.StatusServiceUnavailable)
-		return
-	}
 	agent := session.ExtractAgentType(turn)
 	provider := providerForRequest(agent, turn.URL.Path)
 	agent = agentTypeForProviderSession(agent, provider)
 	sessionID := session.ExtractID(turn, s.MaxBodyBytes)
+	if s.Lifecycle.Draining() && !s.allowDrainingProxyRequest(agent, sessionID) {
+		http.Error(w, "subrouter is draining", http.StatusServiceUnavailable)
+		return
+	}
 	model := session.ExtractModel(turn, s.MaxBodyBytes)
 	side := sideChannelRequest(provider, agent, sessionID, turn)
 
@@ -361,10 +370,12 @@ type whoseQuestion struct {
 	Sessions []string `json:"sessions"`
 }
 
-// whoseAnswer is the first of them that is, and its account.
+// whoseAnswer is the first of them that is, its account, and how long ago it
+// was used there.
 type whoseAnswer struct {
-	Session string `json:"session"`
-	Account string `json:"account"`
+	Session string        `json:"session"`
+	Account string        `json:"account"`
+	Idle    time.Duration `json:"idle"`
 }
 
 func (s Server) handleWhose(w http.ResponseWriter, r *http.Request) {
@@ -380,26 +391,38 @@ func (s Server) handleWhose(w http.ResponseWriter, r *http.Request) {
 	var answer whoseAnswer
 	for _, id := range question.Sessions {
 		// A daemon that drains takes back only what it is running.
-		if account, warm := s.warmHere(question.Agent, id); warm && (!s.Lifecycle.Draining() || s.allowDrainingProxyRequest(question.Agent, id)) {
-			answer = whoseAnswer{Session: id, Account: account}
+		if account, idle, _ := s.warmHere(question.Agent, id); account != "" {
+			answer = whoseAnswer{Session: id, Account: account, Idle: idle}
 			break
 		}
 	}
 	writeJSON(w, answer)
 }
 
-// warmHere reports the account of a session that is pinned on this daemon,
-// with a prompt cache worth keeping, and not handed to another box.
-func (s Server) warmHere(agent, sessionID string) (account string, warm bool) {
+// warmHere is the account of a session that is pinned on this daemon, with a
+// prompt cache worth keeping, and not handed to another box: "" for none. idle
+// is since its last use here. sure is false when this process has not seen the
+// session itself, as after a restart: then the pin may be of a session that
+// has lived on another box since.
+func (s Server) warmHere(agent, sessionID string) (account string, idle time.Duration, sure bool) {
 	if sessionID == "" {
-		return "", false
+		return "", 0, false
 	}
 	assignment, ok := s.Sessions.Get(agent, sessionID)
 	if !ok || assignment.AccountID == "" || !s.sessionWarm(agent, sessionID) {
-		return "", false
+		return "", 0, false
 	}
-	_, _, held := s.peerHold(session.ScopedSessionKey(agent, sessionID))
-	return assignment.AccountID, !held
+	if _, _, held := s.peerHold(session.ScopedSessionKey(agent, sessionID)); held {
+		return "", 0, false
+	}
+	if s.activeSession(agent, sessionID) {
+		return assignment.AccountID, 0, true
+	}
+	idle, sure = s.ActiveSessions.IdleSince(agent, sessionID)
+	if !sure {
+		idle = max(time.Since(assignment.UpdatedAt), 0)
+	}
+	return assignment.AccountID, idle, sure
 }
 
 // sendToItsBox answers a relay's turn when its session is warm on a peer the
@@ -417,9 +440,14 @@ func (s Server) sendToItsBox(w http.ResponseWriter, r *http.Request, provider ac
 		sessions = []string{subagentSessionID(sessionID, id), sessionID}
 	}
 	var ask []*RemotePool
-	for _, id := range sessions {
-		if _, here := s.warmHere(agent, id); here {
-			return false
+	hereFor := time.Duration(-1) // since the session was used here, if it was
+	for i, id := range sessions {
+		if account, idle, sure := s.warmHere(agent, id); account != "" {
+			if sure {
+				return false
+			}
+			hereFor, sessions = idle, sessions[:i+1]
+			break
 		}
 		if p, _, held := s.peerHold(session.ScopedSessionKey(agent, id)); held {
 			ask = []*RemotePool{p}
@@ -453,7 +481,7 @@ func (s Server) sendToItsBox(w http.ResponseWriter, r *http.Request, provider ac
 	}
 	for range asked {
 		answer := <-answers
-		if answer.Session == "" {
+		if answer.Session == "" || hereFor >= 0 && answer.Idle >= hereFor {
 			continue
 		}
 		p, key, now := answer.peer, session.ScopedSessionKey(agent, answer.Session), time.Now()

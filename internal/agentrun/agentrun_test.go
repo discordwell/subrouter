@@ -249,6 +249,7 @@ func TestStoppingARunStopsTheRunItStarted(t *testing.T) {
 	t.Setenv("FAKE_HANG", "1")
 	dir := t.TempDir()
 	outer := start(t, r, spec(Codex, dir), 0)
+	call(t, 1, "child") // two fake CLIs that start at once would take one number
 	t.Setenv(parentEnv, outer)
 	inner := start(t, r, spec(Claude, dir), 0)
 	call(t, 2, "child")

@@ -28,6 +28,8 @@ import (
 	"github.com/discordwell/subrouter/internal/accesstoken"
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/relay"
+	"github.com/discordwell/subrouter/selectacct"
+	"github.com/discordwell/subrouter/session"
 	"github.com/gorilla/websocket"
 )
 
@@ -1031,5 +1033,346 @@ func TestWhatATurnCostsEachBox(t *testing.T) {
 	}
 	if after.b > before.b+before.b/4 {
 		t.Errorf("the account's box holds %d bytes a turn, %d before", after.b, before.b)
+	}
+}
+
+// --- a box that reloads: the supervisor's two workers (PATCHES §151.3) ---
+
+// doorListener is the supervisor's door as a worker sees it: each connection
+// goes to the worker that was active when it came.
+type doorListener struct {
+	net.Listener
+	mu     sync.Mutex
+	active chan net.Conn
+}
+
+func newDoor(t testing.TB) *doorListener {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	door := &doorListener{Listener: listener}
+	t.Cleanup(func() { listener.Close() })
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			door.mu.Lock()
+			to := door.active
+			door.mu.Unlock()
+			to <- conn
+		}
+	}()
+	return door
+}
+
+type workerListener struct {
+	net.Listener
+	conns  chan net.Conn
+	closed chan struct{}
+	once   sync.Once
+}
+
+func (l *workerListener) Accept() (net.Conn, error) {
+	select {
+	case conn := <-l.conns:
+		return conn, nil
+	case <-l.closed:
+		return nil, net.ErrClosed
+	}
+}
+
+func (l *workerListener) Close() error {
+	l.once.Do(func() { close(l.closed) })
+	return nil
+}
+
+// worker is one generation of a supervised box.
+type worker struct {
+	server Server
+	http   []*http.Server
+	store  *session.Store
+	retire context.CancelFunc
+}
+
+// supervisedBox is a pairBox whose worker can be replaced while it serves.
+type supervisedBox struct {
+	*pairBox
+	doors  []*doorListener
+	worker *worker
+}
+
+// supervise puts the box's two listeners behind doors and starts its first
+// worker, before anything talks to the box.
+func supervise(t *testing.T, b *pairBox) *supervisedBox {
+	t.Helper()
+	b.front.Close()
+	b.back.Close()
+	s := &supervisedBox{pairBox: b, doors: []*doorListener{newDoor(t), newDoor(t)}}
+	b.front = &httptest.Server{URL: "https://" + s.doors[0].Addr().String()}
+	b.back = &httptest.Server{URL: "https://" + s.doors[1].Addr().String()}
+	b.clients, b.peers = &countedListener{Listener: s.doors[0]}, &countedListener{Listener: s.doors[1]}
+	return s
+}
+
+// start starts a worker on the box's state folder. Like serve's, it has its own
+// memory and shares the files.
+func (s *supervisedBox) start(t *testing.T) *worker {
+	t.Helper()
+	generation, retire := context.WithCancel(context.Background())
+	t.Cleanup(retire)
+	w := &worker{retire: retire}
+	store, err := session.NewStore(filepath.Join(s.dir, "sessions.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.SaveBehind()
+	w.store = store
+	next := s.server
+	next.Sessions = store
+	next.ActiveSessions = NewActiveSessions()
+	next.Lifecycle = NewLifecycle()
+	next.admission = nil
+	next.SchedulerRef = selectacct.NewSchedulerRef(selectacct.NewScheduler(nil))
+	ref := s.server.AccountRef
+	next.AccountRef = &AccountRef{store: ref.store, claudeStore: ref.claudeStore, client: ref.client}
+	next.PeerSet = NewPeerSet(PeerSetConfig{Path: filepath.Join(s.dir, "peers.json"), Source: "peers.json", Logger: next.Logger,
+		HoldsPath: filepath.Join(s.dir, "peer-holds.json"), Generation: generation})
+	if peers, _ := next.PeerSet.Peers(); len(peers) > 0 {
+		peers[0].wsDialer.Proxy = nil
+	}
+	w.server = next.normalized()
+	return w
+}
+
+// activate gives w every new connection, and retires the worker before it.
+func (s *supervisedBox) activate(t *testing.T, w *worker) {
+	t.Helper()
+	identity, err := LoadOrCreateBoxIdentity(s.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, door := range s.doors {
+		conns := &workerListener{Listener: door, conns: make(chan net.Conn), closed: make(chan struct{})}
+		srv := &http.Server{Handler: w.server.PublicHandler(), ErrorLog: slog.NewLogLogger(slog.DiscardHandler, slog.LevelError)}
+		config := &tls.Config{Certificates: []tls.Certificate{identity.Certificate}, NextProtos: []string{"http/1.1"}}
+		go func() { _ = srv.Serve(tls.NewListener(conns, config)) }()
+		t.Cleanup(func() { srv.Close() })
+		w.http = append(w.http, srv)
+		door.mu.Lock()
+		door.active = conns.conns
+		door.mu.Unlock()
+	}
+	previous := s.worker
+	s.worker, s.server = w, w.server
+	if previous == nil {
+		return
+	}
+	// serveUntilSignal, on the supervisor's word.
+	previous.retire()
+	previous.http[1].SetKeepAlivesEnabled(false)
+	previous.server.Lifecycle.Retire()
+	previous.http[0].SetKeepAlivesEnabled(false)
+	if err := previous.store.SaveAtOnce(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// reload is `systemctl reload subrouter`. meanwhile runs while the new worker
+// gets ready and the old one serves.
+func (s *supervisedBox) reload(t *testing.T, meanwhile func()) {
+	t.Helper()
+	next := s.start(t)
+	e2eMeasure(t, next.server)
+	if meanwhile != nil {
+		meanwhile()
+	}
+	s.activate(t, next)
+}
+
+func newSupervisedPair(t *testing.T, claudeA, claudeB map[string]string, codexA, codexB []string) (*pair, *supervisedBox, *supervisedBox) {
+	t.Helper()
+	p := &pair{provider: newFakeProvider(t)}
+	p.a = newPairBox(t, "a", p.provider.srv.URL, claudeA, codexA)
+	p.b = newPairBox(t, "b", p.provider.srv.URL, claudeB, codexB)
+	a, b := supervise(t, p.a), supervise(t, p.b)
+	p.a.peerWith(t, p.b)
+	p.b.peerWith(t, p.a)
+	a.activate(t, a.start(t))
+	b.activate(t, b.start(t))
+	p.measure(t)
+	p.token = p.a.mint(t, "client", accesstoken.RoleMembership)
+	p.relay, p.address = p.newRelay(t)
+	return p, a, b
+}
+
+// A session that the other box pinned is still there after a reload, and its
+// client's relay stays with its box: nobody asks the other box, and no turn
+// waits as for a box that is gone.
+func TestAPinnedSessionAndItsRelayStayThroughAReload(t *testing.T) {
+	p, a, b := newSupervisedPair(t, map[string]string{"ann": boxUsage(100)}, map[string]string{"bee": usageRolling(0, 45*time.Hour), "bob": usageRolling(0, 40*time.Hour)}, nil, []string{"cody@example.com"})
+	p.relay.Patience = 30 * time.Second
+	places := map[string]string{}
+	for i := range 6 {
+		id := "s" + strconv.Itoa(i)
+		if got := p.claude(t, p.address, id, nil); got.status != http.StatusOK {
+			t.Fatalf("status %d\n%s", got.status, p.logged())
+		}
+		places[id] = p.provider.last(t).Token
+	}
+	if _, err := p.socket(t, p.address, "codex"); err != nil {
+		t.Fatal(err)
+	}
+	for round, box := range []*supervisedBox{b, a, b} {
+		box.reload(t, nil)
+		for id, token := range places {
+			started := time.Now()
+			got := p.claude(t, p.address, id, nil)
+			if got.status != http.StatusOK || p.provider.last(t).Token != token {
+				t.Fatalf("%s after reload %d, of %s: status %d on %s, was on %s\n%s", id, round+1, box.name, got.status, p.provider.last(t).Token, token, p.logged())
+			}
+			if waited := time.Since(started); waited > 5*time.Second {
+				t.Errorf("%s waited %v for a box that was reloading", id, waited)
+			}
+		}
+		if _, err := p.socket(t, p.address, "codex"); err != nil {
+			t.Fatalf("a Codex socket after reload %d: %v", round+1, err)
+		}
+	}
+}
+
+// What a box knows of sessions it handed over, or was handed, up to the moment
+// its next worker takes over, that worker knows too.
+func TestTheNextWorkerKnowsWhatWasHandedOverMeanwhile(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		ask  func(p *pair) string // the box a client without a relay's memory asks
+	}{
+		{"asked at the box that decided", func(p *pair) string { return p.a.front.URL }},
+		{"asked at the box that holds the account", func(p *pair) string { return p.b.front.URL }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// B's account goes first, and once A's comes first the session must
+			// stay where its cache is.
+			p, a, _ := newSupervisedPair(t, map[string]string{"ann": usageRolling(0, 60*time.Hour)}, map[string]string{"bee": usageRolling(0, 40*time.Hour)}, nil, nil)
+			a.reload(t, func() {
+				if got := p.claude(t, p.address, "s1", nil); got.status != http.StatusOK || p.provider.last(t).Token != "tok-bee" {
+					t.Fatalf("turn 1: status %d on %s", got.status, p.provider.last(t).Token)
+				}
+			})
+			if got := p.claude(t, tc.ask(p), "s1", nil); got.status != http.StatusOK || p.provider.last(t).Token != "tok-bee" {
+				t.Fatalf("after A's reload: status %d on %s; its cache is on tok-bee\n%s", got.status, p.provider.last(t).Token, p.logged())
+			}
+		})
+	}
+}
+
+// Turns that go on while a box reloads: none fails, and none is served twice.
+func TestNoTurnFailsWhileABoxReloads(t *testing.T) {
+	p, a, b := newSupervisedPair(t, map[string]string{"ann": usageRolling(0, 60*time.Hour)}, map[string]string{"bee": usageRolling(0, 40*time.Hour)}, nil, nil)
+	p.relay.Patience = 30 * time.Second
+	stop := make(chan struct{})
+	var turns sync.WaitGroup
+	var sent atomic.Int64
+	for i := range 8 {
+		turns.Go(func() {
+			for n := 0; ; n++ {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				sent.Add(1)
+				if got := p.claude(t, p.address, "s"+strconv.Itoa(i), nil); got.status != http.StatusOK {
+					t.Errorf("session %d, turn %d: status %d %.200s", i, n, got.status, got.body)
+				}
+			}
+		})
+	}
+	for range 4 {
+		time.Sleep(300 * time.Millisecond)
+		b.reload(t, nil)
+		time.Sleep(300 * time.Millisecond)
+		a.reload(t, nil)
+	}
+	time.Sleep(300 * time.Millisecond)
+	close(stop)
+	turns.Wait()
+	// A worker may close a connection just as it has read a turn from it
+	// (net/http marks it busy a moment later). Such a turn is sent again.
+	switch served := int64(len(p.provider.requests())); {
+	case served < sent.Load(), served > sent.Load()+8:
+		t.Errorf("%d turns sent, %d reached the provider", sent.Load(), served)
+	default:
+		t.Logf("%d turns sent, %d reached the provider", sent.Load(), served)
+	}
+}
+
+// A box that has just started knows a session only by its record, and the
+// session may have lived on the other box since: the one that used it last has
+// its cache.
+func TestAStartedBoxClaimsNoSessionThatWentOnElsewhere(t *testing.T) {
+	p, a, _ := newSupervisedPair(t, map[string]string{"ann": usageRolling(0, 60*time.Hour)}, map[string]string{"bee": usageRolling(0, 40*time.Hour)}, nil, nil)
+	if got := p.claude(t, p.address, "s1", nil); got.status != http.StatusOK || p.provider.last(t).Token != "tok-bee" {
+		t.Fatalf("turn 1: status %d on %s", got.status, p.provider.last(t).Token)
+	}
+	// An older record on A, with no hold beside it, as when the hold has lapsed.
+	if _, err := a.worker.store.Put("claude", "s1", "ann", ""); err != nil {
+		t.Fatal(err)
+	}
+	a.reload(t, nil)
+	a.peer().delegations.clear("claude:s1")
+	time.Sleep(20 * time.Millisecond)
+	if got := p.claude(t, p.address, "s1", nil); got.status != http.StatusOK {
+		t.Fatalf("turn 2: status %d", got.status)
+	}
+	if got := p.claude(t, p.a.front.URL, "s1", http.Header{relay.ReachesHeader: {p.a.pin + "," + p.b.pin}}); got.status != http.StatusMisdirectedRequest || got.header.Get(relay.GoToHeader) != p.b.pin {
+		t.Fatalf("A, asked by a relay that lost its memory: status %d to %q; want it sent to B\n%s", got.status, got.header.Get(relay.GoToHeader), p.logged())
+	}
+}
+
+// Sessions the other box places count against an account's number at once,
+// before any of their turns has come, and one over it is refused. The box that
+// decides counts them too, with no new reading of the other.
+func TestASessionPlacedByTheOtherBoxCountsAtOnce(t *testing.T) {
+	SetBudgetRouting(true)
+	t.Cleanup(func() { SetBudgetRouting(false) })
+	// Each burns down: a few percent for a day takes a handful of sessions.
+	p := newPair(t, map[string]string{"ann": boxUsage(100)}, map[string]string{"bee": usageRolling(70, 20*time.Hour), "bob": usageRolling(70, 20*time.Hour)}, nil, nil)
+	verdict := func(name string) selectacct.NewSessionVerdict {
+		return p.b.server.selectionScheduler("", "").NewSessionVerdict(accounts.ProviderClaude, name, time.Now())
+	}
+	most := verdict("bee").AllowedSessions
+	if most < 2 || most > 16 || verdict("bob").AllowedSessions != most {
+		t.Fatalf("calibration: %+v, %+v", verdict("bee"), verdict("bob"))
+	}
+	relayed := http.Header{relay.ReachesHeader: {p.a.pin + "," + p.b.pin}}
+	for i := 1; i <= 2*most; i++ {
+		got := p.claude(t, p.a.front.URL, "s"+strconv.Itoa(i), relayed)
+		if got.status != http.StatusMisdirectedRequest {
+			t.Fatalf("session %d: status %d\n%s", i, got.status, p.logged())
+		}
+		if live := verdict("bee").LiveSessions + verdict("bob").LiveSessions; live != i {
+			t.Fatalf("B counts %d sessions after %d were placed", live, i)
+		}
+	}
+	if bee, bob := verdict("bee"), verdict("bob"); bee.LiveSessions != most || bob.LiveSessions != most || bee.Eligible || bob.Eligible {
+		t.Errorf("after %d sessions: %+v, %+v; want both full at %d", 2*most, bee, bob, most)
+	}
+	if refused := e2eLogLines(p.b.logs, "targeted placement refused"); len(refused) != 0 {
+		t.Errorf("B refused %d placements: A did not count what it had placed", len(refused))
+	}
+	if len(p.provider.requests()) != 0 {
+		t.Error("a turn ran")
+	}
+	// A session's first turn does not count it a second time.
+	if got := p.claude(t, p.b.front.URL, "s1", relayed); got.status != http.StatusOK {
+		t.Fatalf("the first turn: status %d", got.status)
+	}
+	if live := verdict("bee").LiveSessions + verdict("bob").LiveSessions; live != 2*most {
+		t.Errorf("B counts %d sessions after one's first turn; want %d", live, 2*most)
 	}
 }

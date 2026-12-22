@@ -1,11 +1,13 @@
 package poolsim
 
 import (
+	"cmp"
 	"slices"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/budget"
+	"github.com/discordwell/subrouter/selectacct"
 )
 
 // Budget is the model of internal/budget. It only words a reading as a
@@ -16,17 +18,41 @@ type Budget struct {
 	// restarts is what the claims so far showed of each kind of reset: whether
 	// the provider starts a new week. Until one has, the table of kinds stands.
 	restarts map[accounts.ResetKind]bool
+	// now is the pool's time at the last sweep, and meter measures what the
+	// sessions spend, as the daemon does.
+	now   time.Time
+	meter *selectacct.PaceMeter
+	// poolBurn is what a session last spent on the pool.
+	poolBurn float64
 }
 
 // NewBudget returns the model with nothing learned.
 func NewBudget() *Budget {
-	return &Budget{claimed: map[string]Account{}, restarts: map[accounts.ResetKind]bool{}}
+	b := &Budget{claimed: map[string]Account{}, restarts: map[accounts.ResetKind]bool{}}
+	b.Forget()
+	return b
+}
+
+// Forget implements Forgetter: a restart keeps what sessions were measured to
+// spend, and measures anew from there.
+func (b *Budget) Forget() {
+	before := b.meter
+	b.meter = selectacct.NewPaceMeter(func() time.Time { return b.now })
+	if before != nil {
+		b.meter.RestoreBurned(before.Burned(), b.now)
+	}
 }
 
 // Observe implements Observer. The first reading after a claim shows whether
 // the week's refill moved to a full week from now. When it was due about then
 // anyway, the reading shows nothing.
 func (b *Budget) Observe(p *Pool) {
+	b.now = p.Now
+	var scores []selectacct.Score
+	for _, a := range p.Accounts {
+		scores = append(scores, score(p, a))
+	}
+	b.meter.Observe(selectacct.NewScheduler(scores), live(p), p.Now)
 	for _, a := range p.Accounts {
 		was, ok := b.claimed[a.ID]
 		if !ok || !a.At.Equal(p.Now) {
@@ -77,9 +103,34 @@ func (b *Budget) pool(p *Pool, provider accounts.Provider) []*budget.Account {
 	return out
 }
 
+// burn is what a running session spends an hour on the account, as
+// internal/proxy's sessionBurnOf has it.
+func (b *Budget) burn(p *Pool, a *Reading) float64 {
+	if a.Provider != claude {
+		return 0
+	}
+	burned := b.meter.Burned()
+	on := func(a *Reading) budget.Burned {
+		out := burned[selectacct.ScoreKey(a.Provider, a.ID)]
+		out.Spent *= a.Week().Size
+		return out
+	}
+	var pool budget.Burned
+	for _, other := range p.Accounts {
+		if other.Provider == a.Provider {
+			b := on(other)
+			pool.Spent, pool.Hours = pool.Spent+b.Spent, pool.Hours+b.Hours
+		}
+	}
+	if pool.Enough() {
+		b.poolBurn = pool.Spent / pool.Hours
+	}
+	return on(a).PerSession(pool.PerSession(cmp.Or(b.poolBurn, budget.ClaudeBurn)))
+}
+
 // account words a reading.
 func (b *Budget) account(p *Pool, a *Reading) *budget.Account {
-	out := &budget.Account{ID: a.ID, Sessions: a.Live}
+	out := &budget.Account{ID: a.ID, Sessions: a.Live, Burn: b.burn(p, a)}
 	if a.keepsBack(p.Now) {
 		out.Kept = a.Reserve * a.Week().Size
 	}

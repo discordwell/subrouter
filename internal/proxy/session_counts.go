@@ -12,13 +12,16 @@ import (
 // would make one provider's sessions damp placement for another. Agent types
 // such as pi still map to Codex because they use the Codex credential pool.
 func SchedulerSessionCounts(store *session.Store) map[string]int {
-	counts := map[string]int{}
 	if store == nil {
-		return counts
+		return map[string]int{}
 	}
-	for _, assignment := range store.All() {
-		provider := providerForStoredSession(assignment.AgentType)
-		counts[selectacct.ScoreKey(provider, assignment.AccountID)]++
+	return countsByScoreKey(store.Counts())
+}
+
+func countsByScoreKey(held map[session.Holder]int) map[string]int {
+	counts := make(map[string]int, len(held))
+	for holder, n := range held {
+		counts[selectacct.ScoreKey(providerForStoredSession(holder.AgentType), holder.AccountID)] += n
 	}
 	return counts
 }

@@ -54,13 +54,65 @@ func TestASessionGoesWhereBudgetIsLostFirst(t *testing.T) {
 			"a", "loses 10% of a week in 2h, when its week rolls"},
 		{"not a second one to start a week", []*Account{{ID: "a", Sessions: 1, Meters: []Meter{{Size: 1, Left: 1, Window: week}}}, account("b", 1, 90)},
 			"b", "loses a full week in 90h, when its week rolls"},
-		{"not past the owner's 20 sessions", []*Account{account("a", 1, 3).running(20), account("b", 1, 90)},
+		{"not past the owner's 64 sessions", []*Account{account("a", 1, 1).running(64), account("b", 1, 90)},
 			"b", "loses a full week in 90h, when its week rolls"},
 		{"where each session has most room, once every account is taken", []*Account{account("a", 0.1, 9).running(2), account("b", 0.3, 90).running(5)},
 			"b", "its 5 sessions are expected to use the 30% of a week it has"},
 	} {
 		if got := place(t, "opus", c.pool...); got.ID != c.want || got.Why(now) != c.why || got.Claim {
 			t.Errorf("%s: went to %s because it %s", c.name, got.ID, got.Why(now))
+		}
+	}
+}
+
+// Measured on 2026-12-22: an account 10.7 hours from its roll with 86% of its
+// week left, whose sessions spent 0.004 of a week an hour each. It was allowed
+// 14 sessions, and fewer as the week emptied, and needs 20 all the way.
+func TestAnAccountTakesTheSessionsThatFinishItsWeek(t *testing.T) {
+	for _, burn := range []float64{0.004, 0.015, 0.03} {
+		a := account("a", 0.86, 10.7)
+		a.Burn = burn
+		for hours := 10.7; hours > 0.1; hours -= 0.1 {
+			a.Meters[0].Refills = in(hours)
+			sessions := a.Most("opus", now)
+			if enough := a.Meters[0].Left / (hours * burn); float64(sessions) < min(enough, MostSessions) {
+				t.Fatalf("at %.3f of a week an hour each, with %.0f%% left and %.1fh to go, it takes %d sessions and needs %.1f",
+					burn, 100*a.Meters[0].Left, hours, sessions, enough)
+			}
+			a.Meters[0].Left = max(0, a.Meters[0].Left-0.1*burn*float64(sessions))
+		}
+		if a.Meters[0].Left > 0.01 {
+			t.Errorf("at %.3f of a week an hour each, the week rolled with %.0f%% left", burn, 100*a.Meters[0].Left)
+		}
+	}
+}
+
+func TestHowManySessionsAnAccountTakes(t *testing.T) {
+	burning := func(a *Account, burn float64) *Account { a.Burn = burn; return a }
+	windowed := burning(account("a", 0.8, 10), 0.005)
+	windowed.Meters = append(windowed.Meters, Meter{Size: 0.22, Left: 0.05, Window: 5 * time.Hour, Refills: in(2)})
+	pro := burning(account("a", 0, 90), 0.005)
+	pro.Meters[0].Size, pro.Meters[0].Left = 15, 15
+	for _, c := range []struct {
+		name string
+		a    *Account
+		want int
+	}{
+		{"the usual 16 with days to go", burning(account("a", 1, 120), 0.005), 16},
+		{"the same before its week has started", &Account{Burn: 0.005, Meters: []Meter{{Size: 1, Left: 1, Window: week}}}, 16},
+		{"what spends the week as its roll comes near", burning(account("a", 0.9, 9), 0.005), 20},
+		{"the same as its reset's expiry comes near", burning(account("a", 0.9, 90), 0.005).with(Reset{Expires: in(9)}), 20},
+		{"never more than 64", burning(account("a", 0.9, 2), 0.005), 64},
+		{"one or two of what is nearly empty, with 20 hours to go", burning(account("a", 0.02, 20), 0.005), 1},
+		{"what lasts to the roll, once 16 would empty it before they end", burning(account("a", 0.15, 10), 0.005), 3},
+		{"16 while that is hours away", burning(account("a", 0.2, 10), 0.005), 16},
+		{"what the provider was found to serve", &Account{Burn: 0.005, Cap: 11, Meters: []Meter{{Size: 1, Left: 1, Window: week, Refills: in(9)}}}, 11},
+		{"what its five-hour window holds", windowed, 5},
+		{"more on a larger plan", pro, 240},
+		{"fewer on a smaller one", &Account{Burn: 0.005, Meters: []Meter{{Size: 0.25, Left: 0.25, Window: week, Refills: in(90)}}}, 4},
+	} {
+		if got := c.a.Most("opus", now); got != c.want {
+			t.Errorf("%s: %d sessions, want %d", c.name, got, c.want)
 		}
 	}
 }

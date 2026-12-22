@@ -47,6 +47,7 @@ const (
 	// handshake: two round trips.
 	warmConnections = 4
 	warmEvery       = 4 * time.Minute
+	rewarmAfter     = 5 * time.Second
 
 	// downFor is how long a box that could not be reached is tried last.
 	downFor       = 10 * time.Second
@@ -98,6 +99,8 @@ func ParseBox(address string, pinned func(fingerprint string) *tls.Config) (*Box
 
 // Relay is the client machine's one address.
 type Relay struct {
+	// rewarm asks KeepWarm for fresh connections now.
+	rewarm chan struct{}
 	// Patience is how long a turn of a warm session waits for its own box to
 	// come back, as after a restart, before it goes on with another, where its
 	// cache is rebuilt.
@@ -129,7 +132,7 @@ func New(boxes []*Box, token string, logger *slog.Logger) (*Relay, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	r := &Relay{Patience: 30 * time.Second, boxes: boxes, token: token, logger: logger, started: time.Now()}
+	r := &Relay{rewarm: make(chan struct{}, 1), Patience: 30 * time.Second, boxes: boxes, token: token, logger: logger, started: time.Now()}
 	r.proxy = &httputil.ReverseProxy{
 		Rewrite:       func(*httputil.ProxyRequest) {},
 		Transport:     sender{r},
@@ -196,6 +199,14 @@ type errNotSent struct{ err error }
 func (e errNotSent) Error() string { return e.err.Error() }
 func (e errNotSent) Unwrap() error { return e.err }
 
+// errClosedMeanwhile is a failure on a connection that was open and idle, with
+// nothing of an answer: the box closed it as the turn went out. A box that
+// reloads does that to every idle connection.
+type errClosedMeanwhile struct{ err error }
+
+func (e errClosedMeanwhile) Error() string { return e.err.Error() }
+func (e errClosedMeanwhile) Unwrap() error { return e.err }
+
 type sender struct{ *Relay }
 
 // RoundTrip sends the turn to its box, and on to another when the box says so
@@ -207,7 +218,7 @@ func (r sender) RoundTrip(out *http.Request) (*http.Response, error) {
 	if box == nil {
 		box = r.anyBox(t.key.session)
 	}
-	failed := map[*Box]bool{}
+	failed, reconnected := map[*Box]bool{}, map[*Box]bool{}
 	var refused *http.Response
 	var last error
 	waitUntil := time.Now()
@@ -216,6 +227,13 @@ func (r sender) RoundTrip(out *http.Request) (*http.Response, error) {
 	}
 	for moves := 0; box != nil; {
 		response, asked, err := r.try(out, t, box, settled, moves < movesPerTurn, failed)
+		if errors.As(err, new(errClosedMeanwhile)) && !reconnected[box] && out.Context().Err() == nil {
+			// Sent once more, to the same box on a new connection. The client
+			// would do the same on an error, a second or more later.
+			reconnected[box] = true
+			box.transport.CloseIdleConnections()
+			continue
+		}
 		var notSent errNotSent
 		stopping := err == nil && nothingRan(response)
 		if (errors.As(err, &notSent) || stopping) && settled && time.Now().Before(waitUntil) && out.Context().Err() == nil {
@@ -288,8 +306,19 @@ func nothingRan(response *http.Response) bool {
 // try sends the turn to one box. asked reports that the box has, or was sent,
 // the body.
 func (r *Relay) try(out *http.Request, t *turn, box *Box, settled, mayMove bool, failed map[*Box]bool) (response *http.Response, asked bool, err error) {
-	var sent atomic.Bool
-	trace := &httptrace.ClientTrace{Got100Continue: func() { sent.Store(true) }}
+	var sent, reused, answered atomic.Bool
+	trace := &httptrace.ClientTrace{
+		Got100Continue:       func() { sent.Store(true) },
+		GotFirstResponseByte: func() { answered.Store(true) },
+		GotConn: func(got httptrace.GotConnInfo) {
+			if reused.Store(got.Reused); !got.Reused {
+				select {
+				case r.rewarm <- struct{}{}:
+				default:
+				}
+			}
+		},
+	}
 	upgrade := out.Header.Get("Upgrade") != ""
 	hold := len(t.body) > 0 && !settled
 	if !hold {
@@ -332,6 +361,9 @@ func (r *Relay) try(out *http.Request, t *turn, box *Box, settled, mayMove bool,
 	}
 	response, err = box.transport.RoundTrip(request)
 	asked = sent.Load() && !upgrade
+	if err != nil && reused.Load() && !answered.Load() {
+		err = errClosedMeanwhile{err}
+	}
 	switch {
 	case err != nil && !asked:
 		return nil, false, errNotSent{err}
@@ -436,9 +468,16 @@ func (r *Relay) KeepWarm(ctx context.Context) {
 		if slices.ContainsFunc(r.boxes, func(box *Box) bool { return box.downUntil.Load() > time.Now().UnixNano() }) {
 			wait = downFor
 		}
+		// Not at once again: the connections just opened are new too.
 		select {
 		case <-ctx.Done():
 			return
+		case <-time.After(min(wait, rewarmAfter)):
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-r.rewarm:
 		case <-time.After(wait):
 		}
 	}

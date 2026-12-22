@@ -1410,7 +1410,7 @@ func (t *TokenUsageRecorder) noteSessionAccountLocked(key, account string, now t
 // so tracking it would only fill the session memory.
 func tokenUsageTrackedSession(r *http.Request, sessionID string) bool {
 	sessionID = strings.TrimSpace(sessionID)
-	if sessionID == "" || strings.HasPrefix(sessionID, "fallback:") {
+	if sessionID == "" || session.Unnamed(sessionID) {
 		return false
 	}
 	if r != nil {

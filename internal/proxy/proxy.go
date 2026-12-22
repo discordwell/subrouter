@@ -16,6 +16,7 @@ import (
 	"io"
 	"log"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -129,6 +130,9 @@ type Server struct {
 	Sessions               *session.Store
 	Scheduler              selectacct.Scheduler
 	SchedulerRef           *selectacct.SchedulerRef
+	// SessionBurnFile is where what sessions were measured to spend is kept for
+	// the next start, "" for nowhere.
+	SessionBurnFile string
 	// admission is the controller-wide physical-attempt gate. It is a pointer
 	// so value copies of Server made by Handler and middleware share one queue,
 	// and normalized() takes it from AccountRef.sharedAdmission so the two
@@ -629,12 +633,9 @@ func (s Server) activeSessionCountsByAccount() map[string]int {
 	if s.ActiveSessions == nil {
 		return s.Sessions.CountByAccount()
 	}
-	active := s.ActiveSessions.ActiveKeys()
-	counts := make(map[string]int)
-	for _, assignment := range s.Sessions.All() {
-		if active[session.ScopedSessionKey(assignment.AgentType, assignment.SessionID)] {
-			counts[assignment.AccountID]++
-		}
+	counts := map[string]int{}
+	for holder, n := range s.Sessions.CountsOf(maps.Keys(s.ActiveSessions.ActiveKeys())) {
+		counts[holder.AccountID] += n
 	}
 	return counts
 }
@@ -664,10 +665,20 @@ type Lifecycle struct {
 	background     int
 	backgroundIdle chan struct{}
 	retired        chan struct{}
+	requests       requestTable
+	// leaving is closed by whichever comes first, Retire or BeginShutdown.
+	leaving chan struct{}
+	leave   sync.Once
 }
 
 func NewLifecycle() *Lifecycle {
-	return &Lifecycle{startedAt: time.Now().UTC(), retired: make(chan struct{})}
+	return &Lifecycle{startedAt: time.Now().UTC(), retired: make(chan struct{}), leaving: make(chan struct{}), requests: newRequestTable()}
+}
+
+// Leaving is closed once the process has started to leave: retired by the
+// supervisor, or told to stop.
+func (l *Lifecycle) Leaving() <-chan struct{} {
+	return l.leaving
 }
 
 func (l *Lifecycle) BeginProxyRequest() func() {
@@ -856,6 +867,8 @@ func (l *Lifecycle) BeginShutdown() {
 	l.draining.Store(true)
 	l.shuttingDown.Store(true)
 	l.gateMu.Unlock()
+	l.requests.leave()
+	l.leave.Do(func() { close(l.leaving) })
 }
 
 func (l *Lifecycle) ShuttingDown() bool {
@@ -868,6 +881,7 @@ func (l *Lifecycle) Retire() {
 	if l == nil {
 		return
 	}
+	l.leave.Do(func() { close(l.leaving) })
 	l.gateMu.Lock()
 	defer l.gateMu.Unlock()
 	select {
@@ -875,6 +889,7 @@ func (l *Lifecycle) Retire() {
 	default:
 		close(l.retired)
 	}
+	l.requests.leave()
 }
 
 func (l *Lifecycle) Retired() <-chan struct{} {
@@ -2149,6 +2164,15 @@ type AccountUsageStatus struct {
 	// usage history (PATCHES §92.2). Outside normalized: a peer shows it and
 	// ranks on nothing in it. Absent with the history off or no series.
 	Burn UsageBurn `json:"burn,omitempty"`
+	// SessionBurn is what a running session spends an hour on this daemon's own
+	// account, in weeks of the provider's standard plan (PATCHES §156). A peer
+	// counts by it how many sessions the account can pay for, and by
+	// budget.DefaultBurn where it is absent.
+	SessionBurn float64 `json:"session_burn,omitempty"`
+	// SessionCap is the most sessions this daemon found the provider to serve on
+	// its own account (PATCHES §156.1), which a peer holds to as well. Absent
+	// when it was refused none lately.
+	SessionCap int `json:"session_cap,omitempty"`
 	// Tokenomics is what this daemon's own account spent by token kind over
 	// 24 hours and 7 days, at API list prices, beside its meters' rise
 	// (PATCHES §119). Outside normalized, like burn. Absent with the token
@@ -2336,7 +2360,7 @@ func (s Server) withNormalizedUsage(statuses []AccountUsageStatus) []AccountUsag
 	scheduler := s.scheduler()
 	selfStarts := s.AccountRef.sharedSelfStarts()
 	now := time.Now()
-	out := append([]AccountUsageStatus(nil), statuses...)
+	out := s.withSessionFigures(statuses, now)
 	for i := range out {
 		// LookupScore, not ScoreFor: the latter substitutes a fully-healthy
 		// default for an unknown account, which as published output would
@@ -8382,6 +8406,9 @@ func (s Server) proxyHandler() http.Handler {
 			}
 			defer endProxyRequest()
 		}
+		progress := progressOf(r.Context())
+		progress.identify(agentType, sessionID)
+		progress.at(phaseRouting, "")
 		// Claude Fable routing order: subscription pool (Max accounts) first, then
 		// AWS Bedrock, then the dedicated Anthropic API key. The fallback stages
 		// run when the pool gives up (usageLimitRetryTransport exhausts failover)
@@ -8522,7 +8549,7 @@ func (s Server) proxyHandler() http.Handler {
 		// as live once under way; a side request places nothing.
 		if !sideChannel && activeSessionRequest(sessionAgentType, r) {
 			turn.placement = s.openPlacement(sessionAgentType, sessionID)
-			defer turn.placement.end()
+			defer turn.placement.endTurn(r.Context())
 		}
 		// A subagent's Fable turn does not move its session: on a pinned
 		// account whose Fable pool is spent but which serves Opus, it is
@@ -13929,7 +13956,7 @@ func sideChannelRequest(provider accounts.Provider, agentType, sessionID string,
 	if provider != accounts.ProviderCodex && provider != accounts.ProviderClaude {
 		return false
 	}
-	if r == nil || sessionID == "" || strings.HasPrefix(sessionID, "fallback:") {
+	if r == nil || sessionID == "" || session.Unnamed(sessionID) {
 		return false
 	}
 	if strings.HasPrefix(r.URL.Path, "/backend-api/files") {

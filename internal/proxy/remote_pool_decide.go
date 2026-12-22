@@ -3,6 +3,7 @@ package proxy
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -792,10 +793,10 @@ func verdictsCurrent(at, now time.Time) bool {
 // alike.
 const remotePoolDecisionBodyMaxAge = remotePoolCarryTTL
 
-// decodedUsage is the rows of the last usage body a ranking read. Placements
-// read them one at a time, inside the choice lock (PATCHES §117), and a body of
-// 300 kB takes milliseconds to decode, so it is decoded once and not once a
-// placement.
+// decodedUsage is the rows of the last usage body a turn read. Placements
+// read them one at a time, inside the choice lock (PATCHES §117), every turn
+// held on the peer reads them too, and a body of 300 kB takes milliseconds to
+// decode, so it is decoded once and not once a turn.
 type decodedUsage struct {
 	mu   sync.Mutex
 	body []byte
@@ -803,9 +804,11 @@ type decodedUsage struct {
 	err  error
 }
 
-// rows is a body with something in it, decoded. The caller must not change the
-// rows.
+// rows is a body, decoded. The caller must not change the rows.
 func (d *decodedUsage) rows(body []byte) ([]remotePoolAccountUsage, error) {
+	if len(body) == 0 {
+		return nil, io.ErrUnexpectedEOF
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	// The cache hands out one slice for each body it read, and d.body keeps it
@@ -1721,8 +1724,8 @@ func (p *RemotePool) publishesVerdicts(snapshot AdminSnapshot, provider string) 
 	if len(snapshot.Body) == 0 || p.ignoresTargets(snapshot.At) {
 		return false
 	}
-	var rows []remotePoolAccountUsage
-	if json.Unmarshal(snapshot.Body, &rows) != nil {
+	rows, err := p.decoded.rows(snapshot.Body)
+	if err != nil {
 		return false
 	}
 	for _, row := range rows {
@@ -1743,8 +1746,8 @@ func (p *RemotePool) cachedHoldVerdict(snapshot AdminSnapshot, provider, account
 	if len(snapshot.Body) == 0 || snapshot.At.IsZero() || time.Since(snapshot.At) > remotePoolHoldVerdictMaxAge {
 		return accountSwitch{}, time.Time{}, false
 	}
-	var rows []remotePoolAccountUsage
-	if json.Unmarshal(snapshot.Body, &rows) != nil {
+	rows, err := p.decoded.rows(snapshot.Body)
+	if err != nil {
 		return accountSwitch{}, time.Time{}, false
 	}
 	measuredProvider := false

@@ -6942,12 +6942,58 @@ Five tests in `cmd/subrouter` are red under `sr-local-ci` on the Mac at every co
 
 - What: a request body of 8 MiB or more takes one of 4 upload slots only while the provider's connection reads it, and waits for one at most 30 seconds. After that it is sent without one.
 - Why: the slot was taken around all the retry layers, and given back when the body was read or closed. A turn that moved to another account before anything was sent went on with a new copy of its body, and nobody read or closed the first, so its slot was lost until the next restart. An admission spill does that, and so do a paused account and an account another turn has just marked. After four, every large turn waited until its client gave up at about 300 seconds, then came back and waited again.
-- Seen on 2026-12-22 on a box: 73 such waits from 02:30Z on, again from the fourth minute after a restart, and small turns served beside them throughout.
+- Seen on 2026-12-22 on a box: 51 such waits logged between 02:30Z and 03:20Z, and again within 5 minutes of a restart, with small turns served beside them throughout.
 - The other ways out were checked and give the slot back: a client that leaves while its turn waits or uploads, a 429 before the body is read, a failed dial, a turn a peer refuses.
 - Changed besides: a large turn takes its place in the account's admission queue first and the slot second. Before, four large turns queued for one busy account held up those of every other.
 - Knobs: none. The numbers are `maxLargeUploads`, `largeUploadMinBytes` and `largeUploadMaxWait`.
 - Code: `internal/proxy/upload_slots.go`, `internal/proxy/upstream_attempt.go` (`inflightAttemptTransport`)
 - Tests: `TestLargeTurnsKeepBeingServedHoweverTheyMove`, `TestAnUploadSlotComesBackHoweverTheAttemptEnds`, `TestALargePostIsSentWithoutASlotWhenNoneComesFree`
+
+### 151.2. A process that is leaving cuts a request that has stopped moving, and logs it once
+
+- What: once a daemon is told to stop, or a supervisor has replaced its worker, a request that has moved no byte in either direction for 5 minutes is cut. One that moves is never cut, however long it takes. A daemon that is staying cuts nothing.
+- Which bytes count: the client's request and answer, and the upload to the provider and its answer. A silent websocket is closed by the same rule.
+- What the client sees: a 502 with `X-Subrouter-Reason: stuck_in_drain` when nothing had been sent, and a broken stream otherwise. Claude Code 2.1.354 and Codex 0.177.4 were run against both: each sent the turn again within a second and finished it.
+- The record: one warning, `stuck request cut`, with `agent`, `session`, `account`, `phase`, `age`, `silent`, `bytes_in`, `bytes_out`, `method`, `path` and `remote_addr`. `phase` says what the request waited for, such as `waiting for the provider's answer`, `waiting for an upload slot` or `held for a retry`. Find them with `journalctl -u subrouter | grep 'stuck request cut'`.
+- Why: on 2026-12-22 a box waited 6 minutes and 36 seconds for its last requests before it was killed by hand, and served nobody meanwhile. One was a large turn waiting for an upload slot (§151.1). The last two cannot be named, because the daemon logged only that requests began.
+- Why 5 minutes: Claude Code gave up its silent turns after 264 to 304 seconds in that box's log, and Codex gives up a silent stream after 300 by default. So nobody still waits for what is cut. A request that asks for one unstreamed answer and waits longer than that for it is cut too, and pays for it twice.
+- A handler that does not even notice the cut: its connection is closed under it 5 seconds later, and the exit no longer waits for it.
+- Knob: `SUBROUTER_STUCK_AFTER`, a duration, 5m by default. `0` cuts nothing.
+- Code: `internal/proxy/request_progress.go` (`Lifecycle.TrackRequests`), `cmd/subrouter/main.go` (`shutdownOnSignal`)
+- Tests: `internal/proxy/request_progress_test.go`
+- Amends: §38 (a shutdown waited for every open request to its deadline)
+
+### 151.3. A box serves throughout a deploy
+
+- What: a box runs under `subrouter supervise`, as the laptop has since §69. A deploy starts the new build beside the old one, sends it every new connection once it is ready, and lets the old one finish what it has. Neither listener closes.
+- Why: the box's one process stopped before its successor started, and stopping waits for open requests. On 2026-12-22 that took 6 minutes and 36 seconds, in which `:31416` refused connections and `:31415` took them and answered nothing. The owner: "we probably should fix that stealing on stuck requests with some sort of dead letter pattern. Good program design."
+- The supervisor takes `:31415` from systemd's socket and binds the `--public-addr` in its workers' arguments itself. Every worker gets a private socket for each, and ends the TLS itself. So connections on both listeners count for the same worker, and its retirement waits for both. The supervisor also serves `drain.sock` and passes it to the active worker, on the laptop too, once its supervisor is a build with this.
+- `systemctl reload subrouter` is the upgrade. systemd reads the EnvironmentFile again for it, and the new worker gets that environment and those arguments. So an edited `/etc/default/subrouter` needs no restart either. The public address is the exception: it stays until the supervisor restarts. A build that does not come up is refused, and the old worker goes on.
+- Compared with:
+  - Workers that share `:31416` by `SO_REUSEPORT`, as they would have under a supervisor before this: the retiring worker goes on taking part of the new connections, and is killed 30 seconds after its private ones have ended.
+  - Two service instances on one socket, taking turns: no process in between, but `subrouter.service` would no longer name the one that serves, and systemd, as root, cannot hold `:31416` beside a process of another user. The bridge below is that idea, used once.
+  - Upstream's front and slots (`deploy/gcp`): four units and a release tool, built around a load balancer.
+- How a box moves: its next deploy with `push-box.sh` moves it. A bridge, the plain unit running the new build under the name `subrouter-bridge-<stamp>`, serves beside the old process. The drop-in `subrouter.service.d/50-supervised.conf` is written, the old process is stopped and drains, the supervised one starts, and the bridge finishes in the background. The unit file itself does not change.
+- What the move can lose: an answer still streaming when the old process reaches its drain ceiling, 10 minutes, as in every deploy before this; and a connection the old process accepted in the very moment it is told to stop, which is closed unanswered. Claude Code and Codex send both again.
+- If the move fails: before the old process is stopped, nothing has changed and the old build is put back. After, the bridge serves while the old build and unit come back the same way. If the script dies, whatever runs goes on serving, and running the deploy again finishes it. After a reboot the unit on disk starts.
+- Going back: `PLAIN=1 push-box.sh deploy <build>`, or a deploy of any build from before this. It takes a bridge too.
+- Two processes at once need memory for two. An idle worker took about 60 MB on a box, and each open request is held by one of them. Each has the whole of `GOMEMLIMIT`, so set it to under half of the machine's memory. `OOMPolicy=continue` lets the supervisor replace a worker the kernel kills, where systemd would stop the whole service.
+- A worker that never reports ready is accepted when the one it replaces is not ready either. A box whose Codex logins are all dead could not be upgraded otherwise.
+- Rehearsed with `ops/deploy/tests/rehearse-box-handover.sh`: Ubuntu 24.04 with systemd 255 in a container, eight clients on new connections throughout, and on each listener a silent turn and a streaming one. The longest any client waited for an answer, in one run on a busy Mac:
+
+  | | `:31415` | `:31416` | refused or hung up on |
+  |---|---|---|---|
+  | nothing deployed | 1,101 ms | 923 ms | none |
+  | the old script, one silent turn open | 600,728 ms | 600,880 ms | 53,968 refused, 4 hung up on |
+  | the move | 978 ms | 1,005 ms | 2 hung up on |
+  | a deploy after it | 583 ms | 608 ms | none |
+
+- It also rehearses a build that crashes, one whose supervisor crashes, a deploy killed half way, both ways back, an edited environment, a killed worker and a reboot.
+- Left: `bootstrap.sh` and a `systemctl restart` by hand still close `:31416` for the drain. Use a reload. A new box is plain until its first deploy.
+- Knobs: `PLAIN=1`, `RESTART_SUPERVISOR=1` (renews the supervisor itself, behind a bridge), `subrouter supervise --reload`
+- Code: `cmd/subrouter/supervisor_doors.go`, `cmd/subrouter/supervisor.go` (`upgradeWith`, `openAddr`), `internal/front/router.go` (`ServeDoor`), `ops/deploy/lightsail/deploy-box.sh` (`hand_over`, `reload_service`)
+- Tests: `TestAHandoverServesThroughoutAndCutsOnlyWhatIsStuck` runs the real supervisor and the real `serve` with a stuck and a streaming turn on each listener; `TestTheDrainSocketReachesTheActiveWorker`; `TestTheSupervisorServesTheSocketSystemdPasses`; the `box-` cases named in `deploy_scripts_test.go`
+- Amends: §38 (blue/green was left open), §38.1 (a supervised daemon serves its drain socket), §69 (a supervisor told to stop now waits for its workers to write their last usage)
 
 ## 152. A turn's request is in memory once, and not at all once its answer starts
 
@@ -7023,6 +7069,63 @@ Five tests in `cmd/subrouter` are red under `sr-local-ci` on the Mac at every co
 - Tests: `internal/proxy/handover_test.go` runs two boxes, a relay and a fake provider; `internal/relay/link-cost.sh` measures the link in a container
 - Amends: §31 (P2's 2x is for this machine's own agents), §43 (a membership token can be good at more than one box)
 
+## 154. What a turn costs does not depend on how many sessions are stored
+
+- Why: on 2026-12-22 a box with 2,200 stored sessions spent 103 ms of processor time on each request, at 10 requests a second: a whole core. Half of that went into its session list (two 20-second `perf` profiles).
+- `BenchmarkTurn` measures it: the real handler, a stub upstream, 10 turns a second. Processor time for each turn, median of 5 runs on one hosted Xeon, of which the client and the stub take 0.3 ms:
+
+| Stored sessions | Before | After |
+|---|---|---|
+| 250 | 3.3 ms | 0.9 ms |
+| 2,500 | 18.9 ms | 0.9 ms |
+
+### 154.1. Each account's sessions are counted as they change
+
+- What: the store keeps the number of sessions on each account and changes it with each session. It used to copy and sort the whole list and count again, several times a request, which took a third of the processor time.
+- The live sessions of an account are counted from the turns in flight, each looked up by its key, and not by a walk over the list.
+- While more than 512 sessions are warm, idle ones are dropped once a minute, and no longer at each new session and each count. Otherwise a new session past the 512 still drops one at once.
+- An agent type is checked without a regular expression. That ran for each stored session, 10% of the processor time.
+- A look that finds the file unchanged takes no lock file.
+- Knobs: none.
+- Code: `session/store.go` (`table`, `Counts`, `CountsOf`), `internal/proxy/session_counts.go`, `internal/proxy/live_placement.go`
+- Tests: `TestATurnCostsTheSameHoweverManySessionsAreStored` (1,625 kB a turn before, against 257 kB with 250 sessions), `TestKeptCountsEqualARecountWhateverHappens`
+- Amends: §150 (when a read drops what has expired)
+
+## 156. An account takes the sessions its week needs, by what a session was measured to spend
+
+- What: the model (§146) counts how many sessions an account takes from what a running session spends there an hour, as measured. It had two constants for that: 1.5% of a week an hour, measured in §72, and 6.25% of a week a session.
+- What: a standard account takes 16 sessions however far off its roll is. When it burns down, it takes a target instead: what is left, over the hours until it is lost times that burn, from 1 to 64. The owner, 2026-12-21: "let's just do 16 and 64 because why not?", and "If it has 2% and 20 hours left, it absolutely can just aim for a target of 2 or 1".
+- What starts the burn-down: 16 sessions would not finish what is left before the roll or the expiry of a saved reset, or they would finish it within 2 hours. Of the sessions running at any moment 82% end within 2 hours, so from there most end where they are, and few new ones come. Sessions above the target stay.
+- Why: since §141 most sessions are subagents and burn less. The boxes' logs have 0.012 to 0.040 of a week an hour for a session from 2026-12-19 to 12-21, and 0.004 to 0.007 on 12-22. An account with 86% left and 10.7 hours to go was allowed 14 sessions at 0.004, and fewer as it emptied. It needs 20 all the way.
+- The measure: what the week's meter rose, over the hours of sessions with a request in flight, in the last two hours. An account's own figure counts as much as its pool's at 10 session-hours, and the pool's as much as the default of 0.015 at 10. So 15 sessions weigh it half in 40 minutes, and a daemon with 40 sessions is halfway off the default 15 minutes after a restart. The meters move in whole percents, which over 10 session-hours is 0.001.
+- How fast it follows: a change in what sessions spend, such as fast mode or a heavy session among small ones, is half in after an hour and wholly after two. What is left is read every time, so the number of sessions corrects itself before that.
+- A claim keeps the roll and gives the week back. The measure now starts again there. It read no burn until the week was as empty as before.
+- A daemon publishes the figure as `session_burn` for each of its accounts, in weeks of the standard plan, and its peers count by it. A peer from before this gets the default.
+- The usual number, the most and the default go by plan size: a Max 5x account takes 4 and up to 16.
+- Not measured: Codex. Its accounts count by the default of 0.015 of a Plus week, as before.
+- Before and after, the model alone (`budget`), Max 20x weeks, means of 3 draws. Before is 20 sessions at the old constants:
+
+  | Scenario | Lost, before | after | Sessions forced to move, before | after | Empty before a roll, hours, before | after |
+  |---|---|---|---|---|---|---|
+  | three accounts on their last day, sessions of 0.004 an hour | 0.6 | 0.0 | 0 | 30 | 0 | 0.6 |
+  | the same, 0.035 an hour | 0.0 | 0.0 | 14 | 6 | 3.9 | 0.8 |
+  | the same, half of the work each | 0.3 | 0.0 | 2 | 19 | 0.1 | 1.1 |
+  | last week's demand, sessions of 0.004 | 1.0 | 0.3 | 8 | 53 | 4.2 | 8.5 |
+  | three times it, the same | 1.9 | 1.0 | 146 | 174 | 9.2 | 21.4 |
+  | last week's demand, sessions of 0.015 | 0.2 | 0.2 | 32 | 30 | 15.7 | 8.3 |
+  | three times it, the same | 0.7 | 0.7 | 97 | 99 | 31.2 | 23.2 |
+  | the four weeks on record | 1.3 | 1.7 | 176 | 184 | 47.9 | 38.9 |
+  | a box away while the resets lapse | 1.8 | 2.2 | 54 | 52 | 27.4 | 19.2 |
+
+- Over all 70 scenarios, one draw: 0.70 weeks lost before and 0.64 after, 53 moves both. With every daemon on it and the rules' claims (`fleet`): 0.78 and 0.72, 54 and 58. Codex is level.
+- The trade: with small sessions more of them are on an account when it runs dry, so about 30 more move, and that costs 0.03 of a week for 0.6 saved. A burn-down that starts at 4 hours in place of 2 keeps accounts from running dry for longer (20 hours on the record in place of 38), and loses 0.1 to 0.2 weeks more over 11 scenarios, since budget held back for later is lost when the work stops. One that starts as soon as the sessions on an account would empty it before the roll does the same and moves more.
+- What it does not do: accounts still run dry a day or more before their roll when the work is there to empty them, since the budget that is lost first is spent first.
+- The most sessions, in the ten scenarios of the live pool, the ramp and the last day (4 draws): weeks lost 0.38 at 20, 0.36 at 40, and 0.35 at 64, 80 and 100; moves 54, 58, 57, 57 and 57. No scenario asks for more than 64. The simulator has no 429s, so it cannot say what the provider takes.
+- Knobs: none. `usualSessions` and `MostSessions` stand together in `internal/budget/budget.go`.
+- Code: `internal/budget/budget.go` (`Most`, `Burned`), `selectacct/pace.go` (`Burned`), `internal/proxy/budget.go` (`withSessionBurn`)
+- Tests: `TestAnAccountTakesTheSessionsThatFinishItsWeek`, which failed before the change with 14 sessions against 20.1, `TestHowManySessionsAnAccountTakes`, `TestTheBurnFollowsAChangeWithinTwoHours`, `TestPaceTrackerStartsAgainAtAClaim`, `TestAPeerGoesByTheBurnItsHolderMeasured`, `TestTheLastDayIsSpentWhateverASessionBurns`
+- Amends: §146 (the model now has a history of two hours, and its numbers), §146.1 (a full five-hour window takes more sessions)
+
 ## 157. The pool's need claims the reset of an empty account that no session is on
 
 - What: an empty account with no session on it claims its saved reset when the pool needs its resets on that meter (`need`, §94.1). Before, it read "no demand" until the last hour before the expiry.
@@ -7043,3 +7146,87 @@ Five tests in `cmd/subrouter` are red under `sr-local-ci` on the Mac at every co
 - Code: `internal/proxy/auto_reset_idle.go`, `internal/proxy/auto_reset.go` (`decideWorth`, `considerAutoReset`), `internal/proxy/reset_desk.go`, `ops/bin/srq`
 - Tests: `internal/proxy/auto_reset_idle_test.go`; `TestAnEmptyAccountNoSessionIsOnIsClaimedWhenThePoolNeedsIt` failed on the code before this with "no demand"; `srq selftest`
 - Amends: §93.1 (demand), §94.2 (the decision's order)
+
+### 156.1. Several 429s on one account lower the most sessions it takes, and the number climbs back
+
+- What: each Claude account has a found cap on its sessions. It starts at the most, 64. Three 429s within 5 minutes lower it to three quarters of the sessions that run then. New sessions stay out above it, and running ones stay. If the 429s go on once the sessions are down to the cap, it falls again, to 8 at the lowest. After 10 quiet minutes it rises by 4 every 5 minutes, so it is back at 16 after 15 minutes and at 64 after 75 at most.
+- Why: the owner, 2026-12-21: "It should not be like, 'Oh we'll refuse it if it's more than 4.' It should be, 'If it's more than the cap that we found.'" One 429 held an account at 4 sessions for 15 minutes (§72). That rule now applies only with `SUBROUTER_BUDGET_ROUTING` off.
+- What counts once: 429s less than 10 seconds apart, and those of one session within the 5 minutes. A refusal for a spent week or five-hour window does not count. The ones that name `org_level_disabled` are of that kind.
+- What does not count at all: a 429 to a request that names no session, such as a program that calls the API with `curl`. It no longer lowers the admission gate either. In the 60 hours to 2026-12-22T05:33Z all 220 log lines of Claude 429s that were no quota refusal (some 429s have two) were of that kind, and none came to a session, with up to 48 sessions active on an account in one minute. They go with the request: it gets the same answer from each of the 2 to 6 accounts it is tried on, in the same minute in which those accounts serve hundreds of others. So one such program lowered the gate of account after account, 108 times in those hours, to 4 requests at once at the lowest, and sessions' turns waited there or went to another account.
+- So nobody has seen yet how many sessions an account takes. The cap's numbers are chosen, and the first real 429s will test them. An idle account that gets 15 of these in a minute, as one did at 05:32Z, is not refused for filling up too fast: five requests of one program were tried on it last.
+- The holder finds the cap, publishes it as `session_cap` while it is below 64, and logs `session cap lowered` and `session cap raised` with the sessions, the old cap and the new one. A peer holds to it. `srq pool` shows it beside the sessions, as in `12/27 cap 27`. A restart forgets it.
+- What: the admission gate (§70) may tune a Claude account up to 64 requests at once for each model, and not 24. It bound first: since §141 the boxes had up to 33 at once wanted on one account, and one box sent 225 turns to another account because 8 were waiting. A `tune.max` in `admission.json` still wins.
+- What can hold an account under 64 besides its budget and the cap:
+
+  | Limit | Value | What happens there |
+  |---|---|---|
+  | Five-hour window | what is left of it, over 2 hours of a session's burn | no new session |
+  | Five-hour floor and burn projection | 5% left, or empty before it refills | no new session |
+  | Requests at once, an account and model | starts at `limit` in `admission.json` (6 without one), up by 1 each 30 s while turns wait, down by a quarter at a 429 | the turn waits |
+  | Turns waiting there | 8 | the next one is served by another account |
+  | Turns waiting there | 16 | no new session |
+  | Turns waiting there | 64 | 503, `admission_queue_full` |
+  | After a 429 | the pause it names, or 1 s, then 1, 2 and 4 at once | the turn waits, and over 5 s it goes elsewhere |
+  | Bodies of 8 MiB and more, the whole daemon | 4 uploads, 30 s | the turn waits (§151.1) |
+  | Warm chats of a box that is down, on an account nobody has read | 4 | the chat waits (§67) |
+  | Codex, requests at once | `limit`, never tuned | the turn waits |
+
+- `SUBROUTER_PACED_SESSION_CEILING` and the taper of 1 to 4 bind nothing with the switch on, a targeted placement included. The log line `paced allowance` still gives their numbers.
+- Knobs: none. The numbers stand together in `internal/proxy/session_cap.go`.
+- Code: `internal/proxy/session_cap.go`, `internal/proxy/admission.go` (`observe`), `internal/proxy/admission_limits.go`, `selectacct/budget.go` (`offer`), `ops/bin/srq`
+- Tests: `TestAnAccountSettlesWhereRefusalsBegin` (429s above 35 sessions: 27 to 39 run, and all 60 wanted once they end), `TestWhatLowersASessionCap`, `TestTheGateFindsACapAndPublishesIt`, `srq selftest`
+- Amends: §70 (the tuning band), §72 and §146.3 (four sessions after a burst 429)
+
+
+### 154.2. Two chats placed on the laptop at once no longer take one refugee slot
+
+- What: a refugee (§67) counts on its new local account from the moment it is placed. It counted a moment later, once its hold on the box was cleared, so a second chat placed in that moment took the same slot, and the account got one refugee more than its limit.
+- Seen in `TestRacingRefugeesKeepEachAccountsCap`, run over and over in Docker on a busy Mac: 150 of 2,074 runs failed before §154, and 158 of 1,369 with §154.1.
+- Knobs: none.
+- Code: `internal/proxy/refugee.go` (`putRefugeeHere`)
+- Tests: `TestRacingRefugeesKeepEachAccountsCap`
+
+
+### 156.2. A restart keeps the measured burn
+
+- What: a daemon saves what its sessions were measured to spend every 30 seconds, in `session-burn.json` beside the session store, and goes on from it at the next start. What each account's sessions had spent fades over the two hours it stands for, as it does without a restart. The pool's last figure is what a session is taken to spend until 10 new session-hours have been measured, for up to 24 hours. So a quiet night no longer ends on the default either.
+- What: a first start with nothing saved takes 0.0075 of a week an hour for a Claude session, and not 0.015. The accounts of both boxes had 0.006 to 0.012 in each hour from 00Z to 06Z on 2026-12-22, 0.0075 on average. Codex, which nobody measures, keeps 0.015.
+- Why: on 2026-12-22 at 06:02Z three daemons restarted and measured anew from 0.015. At that figure an account burns down from 48% left. One with 46% and 9 hours to go took 4 sessions, and four with 21 to 42% and 30 to 56 hours took one each, where 16 was right.
+- It did not fade everywhere. The default counted as 10 session-hours for good, so a box with 30 sessions at 0.005 would read 0.009 after half an hour, 0.0075 after one and 0.0064 at best. A daemon with one account that is held to one session never gathers the hours to leave the default.
+- A file that is missing or damaged is a first start. One that cannot be written logs a Warn and changes nothing else.
+- Knobs: none. Delete the file to measure anew.
+- Code: `internal/proxy/session_burn.go`, `selectacct/pace.go` (`RestoreBurned`), `internal/budget/budget.go` (`ClaudeBurn`)
+- Tests: `TestARestartKeepsTheMeasuredBurn`, which gave 4 sessions for 16 and 1 for 16 before the change
+- Amends: §156 (the measure)
+
+### 154.3. A daemon saves the sessions that changed together
+
+- What: a change to a session is in memory at once, and a timer writes the file with all changes since the last write: within a second of a placement, and within a minute when only the time of a session's last use or last answer changed. Each answer used to write the whole file, 18% of the processor time.
+- What a crash or a kill without a signal first can lose: the placements of its last second, and a minute of last-used and answered-at times. A session whose placement is lost is placed again at its next turn, on a cold cache if that picks another account.
+- A process that starts to leave, retired or stopped (SIGTERM), saves at that moment and then each later change at once. So a restart that kills it while it drains loses nothing, and its successor reads all it knows.
+- Another process's write is still seen at once (§150). Changes this process has not saved are made to it, so the outcome is as if each had been written at once, and where both changed the same thing the later write stands.
+- Another process sees a daemon's placement up to a second late. While two daemons serve during a handoff, each can miss the other's refugees of that second, so an account can pass its number of them (§67).
+- A save encodes the sessions that changed and no others. The file's bytes are as before.
+- No turn waits for the disk or for another process's lock, and a write that fails no longer fails the turn. The daemon logs `sessions not saved; this process keeps them and tries again` and writes again after 5 seconds.
+- The CLI and tenant stores still save each change at once.
+- An idle session is kept for 71 minutes before the limit of 512 may drop it, a minute more, since its last use may be saved a minute late.
+- Knobs: none. The numbers are `placementSavedWithin`, `timesSavedWithin` and `saveRetriedAfter`.
+- Code: `session/store_file.go`, `session/table.go`, `session/store.go`, `cmd/subrouter/session_saving.go`, `internal/proxy/proxy.go` (`Lifecycle.Leaving`)
+- Tests: `TestADaemonSavesManyChangesTogether`, `TestDaemonsThatSaveBehindLoseNothingOfEachOthers`, `TestAChangeNotSavedYetJoinsWhatAnotherProcessWrote`, `TestALeavingDaemonSavesFirst`, `TestARestartThatKillsADrainingDaemonLosesNoSession`, `TestAStuckOrFullDiskHoldsUpNoTurnAndLosesNothing`
+- Amends: §67 (the answered-at time in the file is up to two minutes old), §150 (a daemon keeps what a failed write held)
+
+### 154.4. A peer's usage is decoded once
+
+- What: a turn held on a peer reads the peer's last usage body several times, for the verdict on its account. Each read now uses the rows that the ranking already keeps (§117). It used to decode the whole body again, 300 kB from a box with 19 accounts, for 4% of the processor time.
+- Knobs: none.
+- Code: `internal/proxy/remote_pool_decide.go` (`decodedUsage`) and its readers there, in `remote_pool.go`, `fable_week_hold.go`, `claude_subagent_fable.go` and `refugee_pace.go`
+- Tests: `TestATurnDoesNotDecodeAPeersUsageAgain`
+
+### 156.3. Budget spent before a start no longer counts as burned after it
+
+- What: an account's burn counts only readings taken since the daemon first counted its sessions.
+- Why: the first reading after a start is the saved one, taken some minutes before. What the account had spent since then counted as spent by sessions that had run for no time. On 2026-12-22 a box read 0.015 to 0.017 of a week an hour after its restart at 06:37Z, against 0.0077 by its meters and session counts, and held two accounts on their last day to 3 sessions. §156.2 then saved that figure for the next start.
+- `session-burn.json` has new names for its fields, so what a build before this one saved is not read.
+- Code: `selectacct/pace.go` (`paceSeries.began`)
+- Tests: `TestAReadingFromBeforeTheStartIsNoBurn`, which read 9% spent for 6% before the change
+- Amends: §156, §156.2

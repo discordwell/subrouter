@@ -162,11 +162,13 @@ func TestEveryGateHoldsAgainstTheAccountThatLosesFirst(t *testing.T) {
 		{"its owner's reserve", VerdictHoldout, func(s *Score) { s.WeeklyRemaining = 0.05 }, func(s Scheduler) Scheduler { return s.WithReserves(map[string]float64{first: 0.05}) }},
 		{"a closed queue", VerdictQueueClosed, nil, func(s Scheduler) Scheduler { return s.WithClosedAccounts(map[string]bool{first: true}) }},
 		{"pin-only", VerdictPinOnly, nil, func(s Scheduler) Scheduler { return s.WithPinOnlyAccounts(map[string]bool{"first": true}) }},
-		{"four sessions after a burst 429", VerdictAtCap, nil, func(s Scheduler) Scheduler {
-			return s.withPaces(map[string]Pace{first: {Backpressure: now.Add(-14 * time.Minute)}}).WithLiveSessionCounts(map[string]int{first: 4})
+		{"as many sessions as the provider serves", VerdictAtCap, nil, func(s Scheduler) Scheduler {
+			capped := holds(0.6, 100)
+			capped.Cap = 9
+			return s.WithBudgets(map[string]*budget.Account{first: capped, other: holds(0.6, 150)}).WithLiveSessionCounts(map[string]int{first: 9})
 		}},
-		{"four sessions a quarter of an hour later", VerdictEligible, nil, func(s Scheduler) Scheduler {
-			return s.withPaces(map[string]Pace{first: {Backpressure: now.Add(-16 * time.Minute)}}).WithLiveSessionCounts(map[string]int{first: 4})
+		{"a minute after a burst 429, with more than four sessions", VerdictEligible, nil, func(s Scheduler) Scheduler {
+			return s.withPaces(map[string]Pace{first: {Backpressure: now.Add(-time.Minute)}}).WithLiveSessionCounts(map[string]int{first: 9})
 		}},
 	} {
 		score := func(id string) Score {
@@ -197,7 +199,7 @@ func TestTheLiveDebitClosesNothingOnBudget(t *testing.T) {
 		WeeklyHeadroom: 0.5, WeeklyRemaining: 0.5, WeeklyResetAt: now.Add(100 * time.Hour), Fresh: true}
 	s := NewScheduler([]Score{score}).WithLiveDebits(map[string]int{key: 60}).RankOnBudget(true).WithBudgets(map[string]*budget.Account{
 		key: {Meters: []budget.Meter{{Size: 1, Left: 0.5, Window: budgetWeek, Refills: now.Add(100 * time.Hour)}}}})
-	if v := s.NewSessionVerdict(account.ProviderClaude, "a", now); !v.Eligible || v.AllowedSessions != 8 || v.RefugeeCap.Slots != 8 {
+	if v := s.NewSessionVerdict(account.ProviderClaude, "a", now); !v.Eligible || v.AllowedSessions != 16 || v.RefugeeCap.Slots != 16 {
 		t.Errorf("after 60 turns the verdict is %+v", v)
 	}
 }

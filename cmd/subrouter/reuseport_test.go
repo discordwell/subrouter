@@ -8,24 +8,21 @@ import (
 	"testing"
 )
 
-// A supervised upgrade runs two worker generations at once, and each binds
-// --public-addr itself. Without SO_REUSEPORT the second cannot bind the fixed
-// port, startWorkerGeneration fails, and every upgrade errors out -- safely,
-// but forever.
-func TestPublicListenerPortIsShareableAcrossWorkerGenerations(t *testing.T) {
+// A box that changes its unit runs two processes at once, and each binds
+// --public-addr itself. Without SO_REUSEPORT the second cannot bind the port.
+func TestPublicListenerPortIsShareableBetweenProcesses(t *testing.T) {
 	lc := net.ListenConfig{Control: setReusePort}
 
 	first, err := lc.Listen(context.Background(), "tcp", "127.0.0.1:0")
 	if err != nil {
-		t.Fatalf("first generation could not bind: %v", err)
+		t.Fatalf("first process could not bind: %v", err)
 	}
 	defer first.Close()
 	addr := first.Addr().String()
 
 	second, err := lc.Listen(context.Background(), "tcp", addr)
 	if err != nil {
-		t.Fatalf("second worker generation could not bind %s: %v -- "+
-			"every supervised upgrade would fail here", addr, err)
+		t.Fatalf("second process could not bind %s: %v", addr, err)
 	}
 	defer second.Close()
 

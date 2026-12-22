@@ -677,6 +677,8 @@ type remotePoolAccountUsage struct {
 	Resets             optional[[]accounts.HeldReset]             `json:"resets"`
 	ComplimentaryReset optional[*accounts.ComplimentaryResetInfo] `json:"complimentary_reset"`
 	UsageFetchedAt     optional[time.Time]                        `json:"usage_fetched_at"`
+	SessionBurn        optional[float64]                          `json:"session_burn"`
+	SessionCap         optional[int]                              `json:"session_cap"`
 }
 
 // optional is a field that reads as absent when it does not decode, so that it
@@ -695,7 +697,8 @@ func (o *optional[T]) UnmarshalJSON(data []byte) error {
 // its rows read them with the body.
 func (u remotePoolAccountUsage) budgetRow(bodyAt time.Time) AccountUsageStatus {
 	row := AccountUsageStatus{PlanType: u.PlanType.value, Windows: u.Windows.value, Resets: u.Resets.value,
-		ComplimentaryReset: u.ComplimentaryReset.value, UsageFetchedAt: u.UsageFetchedAt.value}
+		ComplimentaryReset: u.ComplimentaryReset.value, UsageFetchedAt: u.UsageFetchedAt.value, SessionBurn: u.SessionBurn.value,
+		SessionCap: u.SessionCap.value}
 	row.ID, row.Label, row.AuthMode = u.ID, u.Label.value, accounts.AuthMode(u.AuthMode)
 	row.Provider = accountProviderFor(accounts.Provider(u.Provider))
 	if row.UsageFetchedAt.IsZero() {
@@ -969,8 +972,8 @@ func (p *RemotePool) bestPeerScoreFrom(snapshot AdminSnapshot, provider string) 
 	if p == nil || len(snapshot.Body) == 0 {
 		return selectacct.Score{}, false, false
 	}
-	var rows []remotePoolAccountUsage
-	if err := json.Unmarshal(snapshot.Body, &rows); err != nil {
+	rows, err := p.decoded.rows(snapshot.Body)
+	if err != nil {
 		return selectacct.Score{}, false, false
 	}
 	now := time.Now()
@@ -1524,7 +1527,26 @@ func (d *remotePoolDelegations) load(path string, now time.Time) {
 // rather than attributed to this one. An entry with no peer name predates the
 // field and is kept; an empty peer keeps everything.
 func (d *remotePoolDelegations) loadFor(path string, now time.Time, peer string) {
-	body, err := os.ReadFile(path)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.path, d.peer = path, peer
+	d.readFileLocked(now)
+}
+
+// readFileLocked takes in what another process wrote to the holds file since
+// this one last read or wrote it. In a reload the next worker reads the file
+// when it starts, and the one before it saves its last holds when it retires,
+// after that (PATCHES §153.1). A hold this process has changed meanwhile, or
+// ended, stays as it is here.
+func (d *remotePoolDelegations) readFileLocked(now time.Time) {
+	if d.path == "" {
+		return
+	}
+	info, err := os.Stat(d.path)
+	if err != nil || sameFile(d.file, info) {
+		return
+	}
+	body, err := os.ReadFile(d.path)
 	if err != nil {
 		return
 	}
@@ -1532,24 +1554,36 @@ func (d *remotePoolDelegations) loadFor(path string, now time.Time, peer string)
 	if json.Unmarshal(body, &stored) != nil {
 		return
 	}
-	d.mu.Lock()
-	defer d.mu.Unlock()
 	if d.entries == nil {
 		d.entries = map[string]remotePoolDelegation{}
 	}
 	for key, entry := range stored {
-		if entry.Peer != "" && peer != "" && entry.Peer != peer {
-			continue
+		if (entry.Peer != "" && d.peer != "" && entry.Peer != d.peer) || !now.Before(entry.Until) {
+			delete(stored, key)
 		}
-		if now.Before(entry.Until) {
+	}
+	unchanged := func(key string) bool {
+		ours, here := d.entries[key]
+		was, known := d.saved[key]
+		return here == known && ours == was
+	}
+	for key := range d.saved {
+		if _, still := stored[key]; !still && unchanged(key) {
+			delete(d.entries, key)
+		}
+	}
+	for key, entry := range stored {
+		if unchanged(key) {
 			d.entries[key] = entry
 		}
 	}
+	d.saved, d.file = stored, info
 }
 
 // flush writes the live holds if anything changed since the last write.
 func (d *remotePoolDelegations) flush(path string, now time.Time) {
 	d.mu.Lock()
+	d.readFileLocked(now)
 	if !d.dirty {
 		d.mu.Unlock()
 		return
@@ -1573,9 +1607,14 @@ func (d *remotePoolDelegations) flush(path string, now time.Time) {
 		d.markDirty()
 		return
 	}
-	if os.Rename(tmp, path) != nil {
+	info, err := os.Stat(tmp)
+	if err != nil || os.Rename(tmp, path) != nil {
 		d.markDirty()
+		return
 	}
+	d.mu.Lock()
+	d.saved, d.file = live, info
+	d.mu.Unlock()
 }
 
 func (d *remotePoolDelegations) markDirty() {
@@ -1600,6 +1639,12 @@ type remotePoolDelegations struct {
 	dirty bool
 	// lastClaim numbers pre-claims so a forward can drop only its own.
 	lastClaim uint64
+	// path is the holds file, empty when none is kept, and peer whose holds
+	// it has. file and saved are the file and its holds as this process last
+	// read or wrote them (readFileLocked).
+	path, peer string
+	file       os.FileInfo
+	saved      map[string]remotePoolDelegation
 }
 
 // remotePoolDelegation records not just THAT a session is delegated but WHERE
@@ -1663,6 +1708,7 @@ func (d *remotePoolDelegations) lookup(key string, now time.Time) (remotePoolDel
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	d.readFileLocked(now)
 	entry, ok := d.entries[key]
 	if !ok {
 		return remotePoolDelegation{}, false
@@ -2261,6 +2307,7 @@ func (s Server) forwardToPeer(pool *RemotePool, r *http.Request, agentType, sess
 	// question the peer does not answer has sent the turn nowhere.
 	handing := !checkFailed && pin == "" && pool.handsTo(r.Context())
 	if handing {
+		progressOf(r.Context()).at(phasePeer, target)
 		resp, err = s.placeOnPeer(pool, outReq, clientPath, session.ExtractModel(r, s.MaxBodyBytes))
 	}
 	if !checkFailed && resp == nil && err == nil {
@@ -2271,7 +2318,11 @@ func (s Server) forwardToPeer(pool *RemotePool, r *http.Request, agentType, sess
 			}
 			body.Attach(outReq)
 		}
+		progressOf(r.Context()).at(phasePeer, target)
 		resp, err = pool.client.Do(noteNewConnections(outReq, s.peers()))
+		if err == nil {
+			progressOf(r.Context()).at(phaseAnswering, "")
+		}
 	}
 	if err != nil {
 		// A cancelled client request is not the peer's fault: it must not count

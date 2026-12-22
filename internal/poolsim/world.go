@@ -28,10 +28,24 @@ type world struct {
 	forgotten bool
 	// issued counts the resets handed out, to tell them apart.
 	issued int
+	// dry is since when each empty account has been empty.
+	dry map[*Account]time.Time
+}
+
+func (w *world) noteDry() {
+	for _, a := range w.accounts {
+		_, empty := w.dry[a]
+		switch now := a.Week().Left() < 0.01*a.Week().Size; {
+		case !now:
+			delete(w.dry, a)
+		case !empty:
+			w.dry[a] = w.now
+		}
+	}
 }
 
 func newWorld(sc Scenario) *world {
-	w := &world{start: sc.Start, now: sc.Start, down: map[string]time.Time{}, books: map[accounts.Provider]*Tally{}}
+	w := &world{start: sc.Start, now: sc.Start, down: map[string]time.Time{}, dry: map[*Account]time.Time{}, books: map[accounts.Provider]*Tally{}}
 	w.events = slices.Clone(sc.Events)
 	slices.SortStableFunc(w.events, func(a, b Event) int { return int(a.At - b.At) })
 	for _, a := range sc.Accounts {
@@ -90,6 +104,11 @@ func (w *world) refill(a *Account, m *Meter) {
 		book := w.books[a.Provider]
 		book.Lost += m.Left()
 		book.Rolled += m.Used
+		book.Rolls++
+		if since, empty := w.dry[a]; empty {
+			book.Dry += w.now.Sub(since).Hours()
+			delete(w.dry, a)
+		}
 	}
 	m.refill()
 }

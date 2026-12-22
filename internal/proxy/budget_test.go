@@ -167,6 +167,34 @@ func TestAnUnreadAccountComesBetweenRoomAndNone(t *testing.T) {
 	}
 }
 
+// A daemon and its peer count an account's sessions by the same burn: what its
+// holder measured. Before anything is measured both take the default.
+func TestAPeerGoesByTheBurnItsHolderMeasured(t *testing.T) {
+	row := readRow(accounts.ProviderClaude, "max 20x", budgetWindow("7d", "", 14, oneWeek, 642*time.Minute))
+	most := func(ref *selectacct.SchedulerRef) (own, peer int) {
+		t.Helper()
+		published := Server{SchedulerRef: ref}.withSessionFigures([]AccountUsageStatus{row}, time.Now())
+		raw, err := json.Marshal(published[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		var read remotePoolAccountUsage
+		if err := json.Unmarshal(raw, &read); err != nil {
+			t.Fatal(err)
+		}
+		return budgetAccount(published[0], "", budgetNow).Most("", budgetNow), budgetAccount(read.budgetRow(budgetNow), "", budgetNow).Most("", budgetNow)
+	}
+	ref := selectacct.NewSchedulerRef(selectacct.NewScheduler(nil))
+	if own, peer := most(ref); own != 16 || peer != 16 {
+		t.Errorf("unmeasured, the holder allows %d sessions and the peer %d, want 16", own, peer)
+	}
+	now := time.Now()
+	measurePace(ref, selectacct.Score{AccountID: row.ID, Provider: accounts.ProviderClaude, Fresh: true, WeeklyRemaining: 0.5, WeeklyResetAt: now.Add(time.Hour)}, 100, 0.003, now)
+	if own, peer := most(ref); own <= 16 || peer != own {
+		t.Errorf("at a small burn the holder allows %d sessions and the peer %d, want one number above 16", own, peer)
+	}
+}
+
 func TestAWindowIsKnownByItsLength(t *testing.T) {
 	week := func(name string) accounts.UsageWindow { return budgetWindow(name, "", 25, oneWeek, 100*time.Hour) }
 	short := func(name string) accounts.UsageWindow { return budgetWindow(name, "", 50, fiveHours, 2*time.Hour) }
@@ -280,7 +308,7 @@ func TestEveryPlacementIsLoggedByBudgetAndByTheRules(t *testing.T) {
 
 func TestTheBudgetReportListsThePoolAndNamesAnUnreadPeer(t *testing.T) {
 	now := time.Now()
-	box := newE2EBox(t, map[string]string{"theirs": e2eUsage(now, 5, 3*time.Hour, 60, 20*time.Hour)})
+	box := newE2EBox(t, map[string]string{"theirs": e2eUsage(now, 5, 3*time.Hour, 80, 20*time.Hour)})
 	laptop := newE2ELaptop(t, map[string]string{"ours": e2eUsage(now, 5, 3*time.Hour, 10, 90*time.Hour)}, box.newPool().WithName("box"))
 	read := func() BudgetReport {
 		front := httptest.NewServer(laptop.server.Handler())
@@ -302,7 +330,7 @@ func TestTheBudgetReportListsThePoolAndNamesAnUnreadPeer(t *testing.T) {
 	for _, a := range report.Accounts {
 		got = append(got, a.Pool+"/"+a.ID+" "+strconv.Itoa(a.Sessions)+"/"+strconv.Itoa(a.Most)+" "+a.Standing)
 	}
-	if want := []string{"box/theirs 0/5 open", "local/ours 0/5 open"}; !slices.Equal(got, want) || len(report.UnreadPeers) != 0 {
+	if want := []string{"box/theirs 0/2 open", "local/ours 0/14 open"}; !slices.Equal(got, want) || len(report.UnreadPeers) != 0 {
 		t.Errorf("the report lists %v (unread %v), want %v", got, report.UnreadPeers, want)
 	}
 	box.srv.Close()

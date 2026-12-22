@@ -65,6 +65,10 @@ func (s Server) samplePace(now time.Time, state *paceSamplerState) {
 		s.claudeCosts = s.AccountRef.claudeCostStore()
 	}
 	ref.ObserveLiveSessions(s.admission.admittedSessionCounts(), now)
+	s.admission.logRisenCaps(now)
+	if err := s.keepSessionBurn(s.AccountRef.lastReadings(), now); err != nil && s.Logger != nil {
+		s.Logger.Warn("what sessions spend was not saved; a restart measures it anew", "path", s.SessionBurnFile, "error", err)
+	}
 	list := s.accountList()
 	backpressure := s.admission.backpressureTimes()
 	for _, account := range list {
