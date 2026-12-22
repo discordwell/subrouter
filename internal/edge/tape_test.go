@@ -113,6 +113,7 @@ var scrubs = []struct {
 	{regexp.MustCompile(`\b\d+(\.\d+)?m?s\b`), "Ns"},
 	{regexp.MustCompile(`codex-owner-[0-9a-f]{64}`), "codex-owner-HASH"},
 	{regexp.MustCompile(`retry-after \d{4,}`), "retry-after HOURS"},
+	{regexp.MustCompile(`\.tmp-\d+`), ".tmp-N"},
 }
 
 func (t *Tape) String() string {
