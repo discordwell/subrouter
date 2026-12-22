@@ -747,7 +747,6 @@ type resetPool struct {
 // a peer. The background pass reads a peer again when that body is more than
 // resetPeerRefreshAge old (§95.1).
 func (s Server) resetPoolOf(statuses []AccountUsageStatus, now time.Time) resetPool {
-	pool := resetPool{now: now, meters: map[string]UsagePoolMeter{}}
 	var rows []usageBurnAccount
 	var holders []resetHolder
 	for _, status := range statuses {
@@ -768,12 +767,18 @@ func (s Server) resetPoolOf(statuses []AccountUsageStatus, now time.Time) resetP
 		read := readPeerBurn(peer.name(), peer.cachedUsage())
 		rows, holders = append(rows, read.rows...), append(holders, read.holders...)
 	}
+	return newResetPool(rows, holders, s.AccountRef.sharedResetNeeds(), now)
+}
+
+// newResetPool is the pool at now from each account's burn and each holder's
+// resets, its needs held by what needs remembers.
+func newResetPool(rows []usageBurnAccount, holders []resetHolder, needs *resetNeeds, now time.Time) resetPool {
+	pool := resetPool{now: now, meters: map[string]UsagePoolMeter{}, holdings: resetHoldings(holders, now)}
 	meters := usagePoolMeters(rows)
-	s.AccountRef.sharedResetNeeds().hold(meters, now)
+	needs.hold(meters, now)
 	for _, meter := range meters {
 		pool.meters[meter.Provider+"\x00"+meter.Meter] = meter
 	}
-	pool.holdings = resetHoldings(holders, pool.now)
 	return pool
 }
 

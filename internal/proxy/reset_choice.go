@@ -629,14 +629,7 @@ func (s Server) nextHeldReset(account accounts.Account, row *AccountUsageStatus)
 		return accounts.HeldReset{}, false
 	}
 	if accountProviderOrCodex(account) == accounts.ProviderCodex {
-		next := list[0]
-		soonest, dated := next.Expires()
-		for _, entry := range list[1:] {
-			if at, ok := entry.Expires(); ok && (!dated || at.Before(soonest)) {
-				next, soonest, dated = entry, at, true
-			}
-		}
-		return next, true
+		return soonestReset(list), true
 	}
 	state := s.AccountRef.cachedClaudeResetState(account.ID, account.Token)
 	if state.status == nil {
@@ -658,6 +651,18 @@ func (s Server) nextHeldReset(account accounts.Account, row *AccountUsageStatus)
 		}
 	}
 	return list[0], true
+}
+
+// soonestReset is the entry of a list with one that expires first.
+func soonestReset(list []accounts.HeldReset) accounts.HeldReset {
+	next := list[0]
+	soonest, dated := next.Expires()
+	for _, entry := range list[1:] {
+		if at, ok := entry.Expires(); ok && (!dated || at.Before(soonest)) {
+			next, soonest, dated = entry, at, true
+		}
+	}
+	return next
 }
 
 // logResetChoices logs each account that stopped being chosen, then each that

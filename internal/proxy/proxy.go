@@ -4250,11 +4250,16 @@ func scoreUsableForNewSession(score selectacct.Score) bool {
 const claudeOtherFullReading = 99.0
 
 func scoreFromUsageWindows(provider accounts.Provider, accountID string, windows []accounts.UsageWindow) selectacct.Score {
+	return ScoreFromUsageWindowsAt(provider, accountID, windows, time.Now())
+}
+
+// ScoreFromUsageWindowsAt is the score the router ranks an account by at now,
+// from one usage reading.
+func ScoreFromUsageWindowsAt(provider accounts.Provider, accountID string, windows []accounts.UsageWindow, now time.Time) selectacct.Score {
 	// A cached reading's seconds to reset count from when it was read, and the
 	// score reads them against now: re-anchored first, a reading served from
 	// the 2-minute cache rolls its week at the reading's own reset time
 	// (PATCHES §92.1).
-	now := time.Now()
 	windows = accounts.ResetsAsOf(windows, now)
 	limitWindows := make([]selectacct.LimitWindow, 0, len(windows)*2)
 	// A model-pool request (fable/opus/sonnet) consumes the account-wide 5h/7d
