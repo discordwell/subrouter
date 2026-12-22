@@ -1038,6 +1038,9 @@ type AccountRef struct {
 
 	credFailMu sync.Mutex
 	credFail   map[string]credFailure
+	// loginEndWarned is the day (UTC) each Claude account's login was last
+	// logged as ending soon.
+	loginEndWarned sync.Map
 
 	// Claude saved-reset claims (PATCHES §46): one claim at a time per
 	// account (claudeResetClaimLocks, guarded by claudeResetMu), and the
@@ -2113,6 +2116,9 @@ type AccountUsageStatus struct {
 	// RevokedKind names the death: "revoked" (401 token revoked) or
 	// "org_oauth_disallowed" (403, OAuth no longer allowed for the org).
 	RevokedKind string `json:"revoked_kind,omitempty"`
+	// LoginEndsAt is the latest a Claude login ends (PATCHES §159), absent
+	// when nobody said.
+	LoginEndsAt time.Time `json:"login_ends_at,omitzero"`
 	// ResetAdvice is set when the reset-credit spender, running in warn
 	// mode, would redeem a credit on this account now (see
 	// --reset-credit-autospend).
@@ -3858,6 +3864,7 @@ func (r *AccountRef) usageStatusesLive(ctx context.Context) []AccountUsageStatus
 			credential.CredentialVersion = accountpkg.OAuthCredentialVersion(
 				current.AccessToken, current.RefreshToken,
 			)
+			status.LoginEndsAt = current.LoginEndsAt()
 		}
 		if failure, dead := r.terminalCredFailure(credential); dead {
 			status.AuthValid = false
@@ -3908,6 +3915,8 @@ func (r *AccountRef) usageStatusesLive(ctx context.Context) []AccountUsageStatus
 			}
 			next.AuthValid = true
 			next.PlanType = details.PlanType()
+			next.LoginEndsAt = details.LoginEndsAt()
+			r.warnLoginEndsSoon(profile.Name, next.LoginEndsAt, time.Now())
 			// A token that cannot read the saved reset (a setup token) says so,
 			// whatever its usage read does, rather than reading as "none"
 			// (PATCHES §46).
@@ -4067,6 +4076,16 @@ func (r *AccountRef) usageStatusesLive(ctx context.Context) []AccountUsageStatus
 		out = append(out, batch...)
 	}
 	return out
+}
+
+func (r *AccountRef) warnLoginEndsSoon(name string, endsAt, now time.Time) {
+	if !agentclaude.LoginEndsSoon(endsAt, now) {
+		return
+	}
+	today := now.UTC().Format(time.DateOnly)
+	if last, _ := r.loginEndWarned.Swap(name, today); last != today {
+		slog.Warn("Claude login ends soon", "account", name, "when", agentclaude.LoginEndWords(endsAt), "sign_in_again", "sr claude addr "+name)
+	}
 }
 
 // claudeProfileEmail reports the account email for a Claude profile.

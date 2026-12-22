@@ -2,6 +2,7 @@ package claude
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -179,6 +180,9 @@ type CredentialInfo struct {
 	SubscriptionType string `json:"subscriptionType,omitempty"`
 	RateLimitTier    string `json:"rateLimitTier,omitempty"`
 	ExpiresAt        int64  `json:"expiresAt,omitempty"`
+	// RefreshTokenExpiresAt is when the login itself ends, whatever refreshes
+	// happen before. Claude Code writes it at the browser sign-in.
+	RefreshTokenExpiresAt int64 `json:"refreshTokenExpiresAt,omitempty"`
 	// Scopes mirrors Claude Code's own credential file. Claude Code treats a
 	// refresh-less credential as logged in only when scopes are present, so a
 	// setup-token profile must carry them for `sr claude run` to launch.
@@ -4944,6 +4948,7 @@ func (s Store) refreshProfileCredential(ctx context.Context, client *http.Client
 	refreshed, err := RefreshCredential(exchangeCtx, client, credentialBeforeRefresh)
 	cancelExchange()
 	if err != nil {
+		logEndedLogin(profile.Name, credential, err)
 		return accounts.Account{}, credential, false, err
 	}
 	didRefresh = true
@@ -5114,6 +5119,7 @@ func (s Store) writeRefreshedCredentialIfUnchanged(ctx context.Context, profile 
 		merged.AccessToken = refreshed.AccessToken
 		merged.RefreshToken = refreshed.RefreshToken
 		merged.ExpiresAt = refreshed.ExpiresAt
+		merged.RefreshTokenExpiresAt = cmp.Or(current.RefreshTokenExpiresAt, refreshed.RefreshTokenExpiresAt)
 	}
 	return s.writeRotation(ctx, profile, instancePath, before, merged)
 }
@@ -5662,6 +5668,9 @@ func RefreshCredential(ctx context.Context, client *http.Client, credential Cred
 		AccessToken  string `json:"access_token"`
 		RefreshToken string `json:"refresh_token"`
 		ExpiresIn    int64  `json:"expires_in"`
+		// any: whatever this holds, decoding must not fail and lose the
+		// rotated tokens beside it.
+		LoginEndsIn any `json:"refresh_token_expires_in"`
 	}
 	if err := json.NewDecoder(res.Body).Decode(&refreshed); err != nil {
 		return credential, err
@@ -5675,6 +5684,10 @@ func RefreshCredential(ctx context.Context, client *http.Client, credential Cred
 	}
 	if refreshed.ExpiresIn > 0 {
 		credential.ExpiresAt = time.Now().Add(time.Duration(refreshed.ExpiresIn) * time.Second).UnixMilli()
+	}
+	// A refresh does not extend a login, so it never moves a date it has.
+	if seconds, ok := refreshed.LoginEndsIn.(float64); ok && seconds > 0 && credential.RefreshTokenExpiresAt == 0 {
+		credential.RefreshTokenExpiresAt = time.Now().Add(time.Duration(seconds) * time.Second).UnixMilli()
 	}
 	return credential, nil
 }

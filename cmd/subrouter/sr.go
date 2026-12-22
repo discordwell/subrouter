@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -417,6 +418,7 @@ type srUsageRow struct {
 	// revokedKind is the server's death kind: "revoked" or
 	// "org_oauth_disallowed".
 	revokedKind      string
+	loginEndsAt      time.Time
 	apiKeySpend      *accounts.APIKeyUsageSnapshot
 	apiKeyHint       string
 	usageThrottled   bool
@@ -2277,6 +2279,7 @@ func (r srRunner) fetchUsageRows(ctx context.Context) ([]srUsageRow, error) {
 			// token, a refresh the provider refused), so the hint can name the
 			// repair for the kind of login the profile actually holds.
 			rows[i].claudeSetupToken = credential != nil && credential.LongLived()
+			rows[i].loginEndsAt = credential.LoginEndsAt()
 			if agentclaude.CredentialCannotReadResets(credential) {
 				// A setup token cannot read the saved reset: "n/a", not "none".
 				rows[i].complimentaryReset = agentclaude.UnreadableResetInfo()
@@ -3629,7 +3632,7 @@ func displayUsageRowsGrid(out io.Writer, program string, rows []srUsageRow, numb
 		groupRowIndex++
 	}
 	fmt.Fprintln(out)
-	if usageRowsHaveErrors(rows) || usageRowsHaveRevokedClaude(rows) {
+	if usageRowsHaveErrors(rows) || usageRowsHaveRevokedClaude(rows) || slices.ContainsFunc(rows, loginEndsSoonRow) {
 		for _, row := range rows {
 			switch {
 			case row.err != nil:
@@ -3649,6 +3652,13 @@ func displayUsageRowsGrid(out io.Writer, program string, rows []srUsageRow, numb
 					style(colored, ansiRed, revokedLabel(row)+" since "+row.revokedSince.UTC().Format("01-02 15:04Z")),
 					style(colored, ansiDim, " ("+revokedClaudeRepair(row)+")"))
 			}
+			if loginEndsSoonRow(row) {
+				fmt.Fprintf(out, "  %s %s: %s%s\n",
+					style(colored, ansiBold+ansiWhite, displayUsageAccountName(row)),
+					style(colored, ansiDim, "["+string(usageProvider(row))+"]"),
+					style(colored, ansiYellow, agentclaude.LoginEndWords(row.loginEndsAt)),
+					style(colored, ansiDim, " ("+claudeUsageRowRepair(row)+")"))
+			}
 		}
 		fmt.Fprintln(out)
 	}
@@ -3657,6 +3667,12 @@ func displayUsageRowsGrid(out io.Writer, program string, rows []srUsageRow, numb
 // revokedClaudeRow reports a Claude row whose credential Anthropic revoked.
 func revokedClaudeRow(row srUsageRow) bool {
 	return usageProvider(row) == accounts.ProviderClaude && !row.revokedSince.IsZero()
+}
+
+// loginEndsSoonRow reports a Claude row whose login still works and ends soon.
+// One that has ended says so itself.
+func loginEndsSoonRow(row srUsageRow) bool {
+	return !revokedClaudeRow(row) && !authErrorNeedsReadd(row.err) && agentclaude.LoginEndsSoon(row.loginEndsAt, time.Now())
 }
 
 func usageRowsHaveRevokedClaude(rows []srUsageRow) bool {
