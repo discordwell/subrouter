@@ -1,14 +1,18 @@
 package proxy
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 
+	accountpkg "github.com/discordwell/subrouter/account"
 	"github.com/discordwell/subrouter/internal/accounts"
+	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 	"github.com/discordwell/subrouter/internal/fsutil"
 )
 
@@ -60,4 +64,33 @@ func (r *AccountRef) persistClaudeTerminalFailure(account accounts.Account, err 
 	if writeErr := fsutil.WriteFileAtomic(path, []byte(reason+"\n"), 0o600); writeErr != nil {
 		slog.Warn("cannot persist terminal Claude credential state", "error", writeErr)
 	}
+}
+
+// ClaudeLoginRefused is how the provider refused the login that a Claude
+// profile on this machine holds, "" when no refusal is on record. It asks
+// nobody: it goes by what the daemon here wrote down.
+func ClaudeLoginRefused(store accounts.CodexStore, claudeStore agentclaude.Store, name string, login *agentclaude.CredentialInfo) string {
+	if login == nil || login.AccessToken == "" {
+		return "it has no tokens, which is how Claude Code leaves a login that was refused"
+	}
+	ref := &AccountRef{store: store, claudeStore: claudeStore}
+	account := accounts.Account{
+		ID: name, Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: login.AccessToken,
+		CredentialVersion: accountpkg.OAuthCredentialVersion(login.AccessToken, login.RefreshToken),
+	}
+	if reason, refused := ref.persistedClaudeTerminalFailure(account); refused {
+		return reason
+	}
+	if _, revoked := claudeCredentialRevokedSince(ref.claudeCostStore(), account); revoked {
+		return "revoked"
+	}
+	return ""
+}
+
+// LoginEnded reports whether a usage-status row's error says that only a new
+// sign-in brings the login back. An account on hold and a renewal that got no
+// verdict are none.
+func LoginEnded(rowError string) bool {
+	err := errors.New(rowError)
+	return !accountOnHold(err) && !refreshFailureIsTransient(context.Background(), err) && refreshFailureCannotServe(err)
 }

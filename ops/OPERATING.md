@@ -604,13 +604,15 @@ sr server list
 
 `<node-id>` is the box's stable Tailscale node ID. It is the `ID` of the box's entry under `Peer` in `tailscale status --json` on the laptop. Without it, and with no public admin path, `sr claude move` to a plain `http` URL sends nothing.
 
-Move Claude accounts one at a time. `sr claude move` uploads the login, waits for the box to confirm that it can use it, and only then removes the local copy. Any failure keeps the local profile:
+Move Claude accounts one at a time. `sr claude move` uploads the login, waits for the box to confirm that it can use it, and only then removes the local copy. Any failure keeps the local profile. When the box already lists the name, the move first compares the two logins by their end dates and never puts a worse one over a better one (§162):
 
 ```bash
 sr claude move <name> box
 ```
 
 Stop every Claude Code running on the profile before you move it: `sr claude run <name>`, or `claude remote-control` with `CLAUDE_CONFIG_DIR` set to the profile's directory. Claude Code does not know the moving mark below. After a move cut short, one left running refreshes the login here while the box refreshes it there, and after a finished move it loses its login (§129).
+
+When the box's login is the newer one, nothing is sent. The message has both end dates and the two ways on: `sr claude remove <name>` drops the copy here, and `sr claude addr <name>` signs in anew. When the box's login has ended, the move goes on. A login that the provider has refused is sent nowhere, by a move or by a push. When the two cannot be compared, mostly because one has no end date, nothing is sent and the message says why. If you know that the login here is the better one, run `sr claude remove <name> --server box` and then the move again. `sr claude addr <name>` needs none of this.
 
 A move cut short anywhere, killed or with its connection lost, leaves the local profile marked as moving to the box. A marked profile is neither served nor refreshed on the laptop, so the box is the only place its refresh token can rotate. An upload that certainly never left the laptop takes the mark off again. Run the same `sr claude move <name> box` again to finish a move: it compares the login here with the box's by their end dates. When the box holds this very login, renewed or not, it removes the local copy. When the box holds nothing of the name, or an older login, it sends the local copy. When it cannot tell, it changes nothing and says so. Then sign in again with `sr claude addr <name>`, which is safe whatever the box holds. `sr claude move <name> --cancel` takes the mark off instead, unless the box holds this login or that cannot be told; with the box gone for good, `--cancel --force` skips that check. Do not remove the box's copy to get out of a stuck move: it may be the only one that still works (§123, §161).
 
