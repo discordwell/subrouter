@@ -686,13 +686,20 @@ func (s Server) loadAutoResetLatch(key string) (autoResetLatch, bool) {
 	if path == "" {
 		return autoResetLatch{}, false
 	}
-	body, err := os.ReadFile(path)
+	info, err := os.Stat(path)
 	if err != nil {
 		return autoResetLatch{}, false
 	}
 	var latch autoResetLatch
-	if json.Unmarshal(body, &latch) != nil {
-		return autoResetLatch{}, false
+	body, err := os.ReadFile(path)
+	if err == nil {
+		err = json.Unmarshal(body, &latch)
+	}
+	if err != nil {
+		// A claim was made when the file was written, and how it went can't be
+		// told. So it holds the next one as a claim without an answer does.
+		logOnce("the record of an account's last automatic claim cannot be read, so the next one waits until a reading shows its week back; if no claim was made at that time, delete the file", err, "path", path, "written", info.ModTime())
+		return autoResetLatch{StartedAt: info.ModTime().UTC(), Finished: true, Sent: true, Meters: []autoResetMeter{autoResetWeek}}, true
 	}
 	return latch, true
 }

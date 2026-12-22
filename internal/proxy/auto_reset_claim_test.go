@@ -1099,7 +1099,7 @@ func TestANewWorkerDoesNotRepeatAClaimInFlightWithoutAReading(t *testing.T) {
 	f.hold = make(chan struct{})
 	f.answer = func() (int, string) { return http.StatusBadGateway, `{}` }
 	state := t.TempDir()
-	old, fresh := f.daemon(t, state), f.daemon(t, state)
+	old, fresh, next := f.daemon(t, state), f.daemon(t, state), f.daemon(t, state)
 	old.pinSession("conversation", "held")
 	fresh.pinSession("other", "held")
 	f.set("held", func(p *claudeClaimProfile) { p.week = 100 })
@@ -1123,6 +1123,23 @@ func TestANewWorkerDoesNotRepeatAClaimInFlightWithoutAReading(t *testing.T) {
 	}
 	if claims, _ := f.counts(); claims != 1 || !strings.Contains(fresh.decision("held").Reason, "only a reading") {
 		t.Fatalf("%d claims, the new worker decided %+v; want none before a reading", claims, fresh.decision("held"))
+	}
+
+	// A worker that knows of the claim by nothing but a torn record.
+	records, _ := filepath.Glob(filepath.Join(state, "auto-reset", "*.json"))
+	if len(records) != 1 {
+		t.Fatalf("records %v, want the one of the claim", records)
+	}
+	if err := os.Truncate(records[0], 20); err != nil {
+		t.Fatal(err)
+	}
+	setAutoResetClock(next.server, later(11*time.Minute))
+	next.pinSession("fourth", "held")
+	if answer := next.turn("fourth", opusModel); !strings.Contains(answer.body, "msg_spare") {
+		t.Fatalf("the turn beside a torn record got %+v, want today's move", answer)
+	}
+	if claims, _ := f.counts(); claims != 1 || !strings.Contains(next.decision("held").Reason, "only a reading") {
+		t.Fatalf("%d claims beside a torn record, decided %+v; want none before a reading", claims, next.decision("held"))
 	}
 }
 
