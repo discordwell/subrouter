@@ -109,12 +109,6 @@ func validateBackend(backend Backend) error {
 	return nil
 }
 
-// ValidateBackend checks whether a backend can be installed without changing
-// the router. Callers can perform readiness checks before an atomic Switch.
-func ValidateBackend(backend Backend) error {
-	return validateBackend(normalizeBackend(backend))
-}
-
 func normalizeBackend(backend Backend) Backend {
 	if backend.Network == "" {
 		backend.Network = "tcp"

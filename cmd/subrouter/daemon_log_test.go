@@ -54,12 +54,12 @@ func TestDaemonLogCapConfig(t *testing.T) {
 
 // Only the long-lived daemon commands touch the process log.
 func TestIsDaemonLogCommand(t *testing.T) {
-	for _, args := range [][]string{{"serve"}, {"supervise", "--worker-bin", "x"}, {"front"}, {"standby"}} {
+	for _, args := range [][]string{{"serve"}, {"supervise", "--worker-bin", "x"}, {"standby"}} {
 		if !isDaemonLogCommand(args) {
 			t.Errorf("%v is a daemon command", args)
 		}
 	}
-	for _, args := range [][]string{nil, {"status"}, {"listener-transfer"}, {"codex", "isolation-check"}, {"daemon", "logs"}} {
+	for _, args := range [][]string{nil, {"status"}, {"codex", "isolation-check"}, {"daemon", "logs"}} {
 		if isDaemonLogCommand(args) {
 			t.Errorf("%v is not a daemon command", args)
 		}

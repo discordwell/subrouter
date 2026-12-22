@@ -4,11 +4,9 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net"
 	"os"
-	"path/filepath"
 	"strconv"
 	"syscall"
 	"testing"
@@ -58,58 +56,6 @@ func TestTakeoverTCPListenerRejectsIPv6OnlyWildcardForIPv4Configuration(t *testi
 		taken.Close()
 		t.Fatal("IPv6-only listener matched an IPv4 wildcard configuration")
 	}
-}
-
-func TestListenerTransferAcceptsLegacyDualStackWildcardForIPv4Configuration(t *testing.T) {
-	source := listenIPv6Wildcard(t, false)
-	defer source.Close()
-	directory := t.TempDir()
-	endpoint, err := listenForTransferredListeners(filepath.Join(directory, "listener.sock"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer endpoint.Close()
-	server := endpoint.(*net.UnixListener)
-
-	type receiveResult struct {
-		listener net.Listener
-		err      error
-	}
-	received := make(chan receiveResult, 1)
-	go func() {
-		connection, acceptErr := server.AcceptUnix()
-		if acceptErr != nil {
-			received <- receiveResult{err: acceptErr}
-			return
-		}
-		defer connection.Close()
-		listener, receiveErr := receiveTransferredListener(connection)
-		response := listenerTransferResponse{}
-		if receiveErr != nil {
-			response.Error = receiveErr.Error()
-		} else {
-			response.Address = listener.Addr().String()
-		}
-		if encodeErr := json.NewEncoder(connection).Encode(response); receiveErr == nil && encodeErr != nil {
-			receiveErr = encodeErr
-		}
-		received <- receiveResult{listener: listener, err: receiveErr}
-	}()
-
-	expected := ipv4WildcardForListener(t, source)
-	if err := sendTransferredListener(server.Addr().String(), expected, source); err != nil {
-		t.Fatalf("transfer legacy dual-stack listener for %s: %v", expected, err)
-	}
-	result := <-received
-	if result.err != nil {
-		t.Fatal(result.err)
-	}
-	defer result.listener.Close()
-	if err := source.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	assertListenerAcceptsIPv4(t, result.listener)
 }
 
 func TestListenerCoverageReadsDualStackCapabilityOfMultipathListeners(t *testing.T) {

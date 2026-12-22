@@ -17,37 +17,6 @@ var systemdNotifySocketSequence atomic.Uint64
 
 const systemdNotifyBarrierTimeout = 5 * time.Second
 
-func storeFrontListener(listener net.Listener) error {
-	name, err := frontListenerStoreName(listener.Addr())
-	if err != nil {
-		return err
-	}
-	tcpListener, ok := listener.(*net.TCPListener)
-	if !ok {
-		return fmt.Errorf("front descriptor store listener is %T, want TCP listener", listener)
-	}
-	file, err := duplicateTCPListenerFile(tcpListener)
-	if err != nil {
-		return fmt.Errorf("duplicate front listener for systemd descriptor store: %w", err)
-	}
-	defer file.Close()
-	notified, err := notifySystemdDescriptorStore("FDSTORE=1\nFDNAME="+name, file)
-	if err != nil {
-		return err
-	}
-	if !notified {
-		return nil
-	}
-	barrierNotified, err := notifySystemdBarrier(systemdNotifyBarrierTimeout)
-	if err != nil {
-		return fmt.Errorf("wait for systemd descriptor retention: %w", err)
-	}
-	if !barrierNotified {
-		return errors.New("systemd notification socket disappeared before descriptor retention was acknowledged")
-	}
-	return nil
-}
-
 func removeStoredFrontListener(address net.Addr) error {
 	name, err := frontListenerStoreName(address)
 	if err != nil {
