@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -90,8 +91,15 @@ type autoResetClaimResult struct {
 	// unsure: the provider's answer leaves it unknown whether the reset was
 	// used.
 	unsure bool
-	reason string
+	// refused: Anthropic's answer says the claim used nothing (resetRefusals).
+	refused bool
+	reason  string
 }
+
+// resetRefusals are Anthropic's answers that say a claim used nothing.
+// already_used is not one: an earlier request may be what used the reset.
+var resetRefusals = []string{agentclaude.ResetResultNotLimited, agentclaude.ResetResultIneligible, agentclaude.ResetResultCooldown,
+	agentclaude.ResetResultAuthError, agentclaude.ResetResultRateLimited}
 
 // autoResetAfter is what the reading after a landed claim showed (§99).
 type autoResetAfter string
@@ -212,6 +220,11 @@ type autoResetLatch struct {
 	// of a worker that left in the middle of one: such a claim counts as sent.
 	Finished bool `json:"finished"`
 	Sent     bool `json:"sent"`
+	// Refused is a sent claim that Anthropic said used nothing. A record from a
+	// build before §160.2 never says so, and counts as one that may have landed.
+	Refused bool `json:"refused,omitempty"`
+	// ExpiresAt is when Reset expires.
+	ExpiresAt string `json:"expires_at,omitempty"`
 	// BackUsed is how used a meter may read and count as back when that is not
 	// autoResetBackUsed: half of what it read before a claim on an account that
 	// was not at its limit (§142). Without it a week claimed at 40% used would
@@ -223,15 +236,22 @@ type autoResetLatch struct {
 	Outcome string    `json:"outcome,omitempty"`
 }
 
-// blocks says why l forbids another automatic claim at now, or "".
-func (l autoResetLatch) blocks(now time.Time) string {
+// usedNothing is a finished claim that sent nothing, or that Anthropic refused.
+func (l autoResetLatch) usedNothing() bool {
+	return l.Finished && (!l.Sent || l.Refused)
+}
+
+// blocks says why l forbids another automatic claim at now, or "". Before a
+// reset expires a refused claim holds only autoResetClaimFloor (§160.2); at the
+// wall and on a reading it holds until a reading settles it.
+func (l autoResetLatch) blocks(moment autoResetMoment, now time.Time) string {
 	switch {
 	case l.StartedAt.IsZero():
 		return ""
 	case now.Sub(l.StartedAt) < autoResetClaimFloor:
 		return fmt.Sprintf("never twice: an automatic claim on this account started at %s, and no other follows within %s",
 			l.StartedAt.UTC().Format(time.RFC3339), autoResetClaimFloor)
-	case l.unsettled():
+	case l.unsettled() && !(moment == autoResetBeforeExpiry && l.usedNothing()):
 		return fmt.Sprintf("never twice: the automatic claim sent at %s is not settled, and only a reading that shows %s back settles it",
 			l.StartedAt.UTC().Format(time.RFC3339), autoResetMetersWords(l.Meters))
 	}
@@ -387,7 +407,7 @@ func (s Server) startAutoResetClaim(account accounts.Account, f autoResetFacts, 
 		return claim, ""
 	}
 	latch, settled := memory.currentLatch(key, stored, f.readings)
-	if why := latch.blocks(f.now); why != "" {
+	if why := latch.blocks(f.moment, f.now); why != "" {
 		memory.mu.Unlock()
 		if settled {
 			s.saveAutoResetLatch(key, latch)
@@ -396,7 +416,7 @@ func (s Server) startAutoResetClaim(account accounts.Account, f autoResetFacts, 
 	}
 	kind := autoResetKind(d.Kind)
 	claim := &autoResetClaim{deadline: time.Now().Add(autoResetWaitFor(d.Provider)), done: make(chan struct{})}
-	latch = autoResetLatch{Provider: d.Provider, Account: account.ID, Kind: d.Kind, Reset: d.Reset,
+	latch = autoResetLatch{Provider: d.Provider, Account: account.ID, Kind: d.Kind, Reset: d.Reset, ExpiresAt: d.ResetExpiresAt,
 		Meters: autoResetClaimMeters(kind, f), StartedAt: f.now}
 	if f.moment == autoResetBeforeExpiry {
 		left := f.readings[kind.meter()].left
@@ -466,7 +486,7 @@ func (s Server) finishAutoResetClaim(key string, claim *autoResetClaim, d AutoRe
 	memory.mu.Lock()
 	now := memory.now()
 	latch := memory.latches[key]
-	latch.Finished, latch.Sent, latch.Outcome = true, result.sent, result.reason
+	latch.Finished, latch.Sent, latch.Refused, latch.Outcome = true, result.sent, result.refused, result.reason
 	if result.after == autoResetAfterBack {
 		latch.BackAt = now
 	}
@@ -551,7 +571,8 @@ func (s Server) autoResetClaimClaude(account accounts.Account, grant string, f a
 		return autoResetClaimResult{sent: true, unsure: true, reason: "Anthropic's answer, " + answered + " " + response.Error +
 			", leaves it unknown whether the reset was used: it may have landed"}, nil, resetReadAfter{}
 	}
-	return autoResetClaimResult{sent: true, reason: "Anthropic answered " + answered + " " + response.Error}, nil, resetReadAfter{}
+	return autoResetClaimResult{sent: true, refused: slices.Contains(resetRefusals, response.Result),
+		reason: "Anthropic answered " + answered + " " + response.Error}, nil, resetReadAfter{}
 }
 
 // autoResetClaimCodex redeems a credit on account through the manual

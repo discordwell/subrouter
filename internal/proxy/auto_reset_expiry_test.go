@@ -2,8 +2,11 @@ package proxy
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -398,6 +401,128 @@ func TestAnUnsettledClaimBeforeTheExpiryIsNotRepeated(t *testing.T) {
 	d.passAt(51 * time.Minute)
 	if why := d.server.autoResetUnsettledClaim(key, nil); why != "" {
 		t.Fatalf("a reading of the week back left the claim unsettled: %q", why)
+	}
+}
+
+// The bug of §160.2: one refusal by Anthropic ended the last hour's tries. A
+// claim answered with a definite no 59 minutes before the expiry is sent again
+// after ten minutes, and lands once when Anthropic then accepts, on a daemon that
+// nobody asks for its usage in between. An answer that leaves it open whether the
+// reset was used gets no second request, though Anthropic would accept that too.
+func TestOnlyADefiniteRefusalIsTriedAgainInTheLastHour(t *testing.T) {
+	sleep := claudeResetSleep
+	claudeResetSleep = func(context.Context, time.Duration) error { return nil }
+	t.Cleanup(func() { claudeResetSleep = sleep })
+	for _, c := range []struct {
+		status int
+		body   string
+		again  bool
+	}{
+		{http.StatusOK, `{"result":"not_limited"}`, true},
+		{http.StatusOK, `{"result":"ineligible"}`, true},
+		{http.StatusOK, `{"result":"cooldown"}`, true},
+		{http.StatusForbidden, `{}`, true},
+		{http.StatusTooManyRequests, `{}`, true},
+		{http.StatusOK, `{"result":"already_used"}`, false},
+		{http.StatusOK, `{"result":"unavailable"}`, false},
+		{http.StatusBadRequest, `{}`, false},
+		{http.StatusBadGateway, `{}`, false},
+	} {
+		t.Run(fmt.Sprint(c.status, c.body), func(t *testing.T) {
+			f, d := expiryDaemon(t, AutoResetReal, map[string]*claudeClaimProfile{"held": expiringWeek(40, 59*time.Minute)})
+			f.answer = func() (int, string) { return c.status, c.body }
+			d.passAt(0)
+			refused, _ := f.counts()
+			if refused == 0 {
+				t.Fatal("calibration: no claim was sent 59 minutes before the expiry")
+			}
+			f.answer = nil
+			d.passAt(9 * time.Minute)
+			f.wantClaims("inside ten minutes of the refusal", refused)
+			for in := 11 * time.Minute; in < 58*time.Minute; in += time.Minute {
+				d.passAt(in)
+			}
+			want, week := refused, 40.0
+			if c.again {
+				want, week = refused+1, 0
+			}
+			f.wantClaims("by the end of the hour", want)
+			if got := f.profiles["held"].week; got != week {
+				t.Fatalf("the week reads %.0f%% used at the end of the hour, want %.0f", got, week)
+			}
+		})
+	}
+}
+
+// A claim that Anthropic refuses every time is sent six times in the hour.
+func TestARefusedClaimIsSentSixTimesInTheHour(t *testing.T) {
+	f, d := expiryDaemon(t, AutoResetReal, map[string]*claudeClaimProfile{"held": expiringWeek(40, time.Hour)})
+	f.answer = func() (int, string) { return http.StatusOK, `{"result":"not_limited"}` }
+	for in := 10 * time.Second; in < time.Hour; in += 10 * time.Second {
+		d.passAt(in)
+	}
+	f.wantClaims("in the hour", 6)
+}
+
+// A refusal at the wall two days before does not cost the last hour. At the wall
+// the latch holds as it did (TestAFailedClaimLeavesTheTurnWithTodaysAnswer).
+func TestARefusalAtTheWallDaysBeforeDoesNotBlockTheLastHour(t *testing.T) {
+	held := expiringWeek(95, 48*time.Hour+30*time.Minute)
+	f, d := expiryDaemon(t, AutoResetReal, map[string]*claudeClaimProfile{"held": held, "spare": {week: 40}})
+	setAutoResetWorthForTest(t, false)
+	f.answer = func() (int, string) { return http.StatusOK, `{"result":"not_limited"}` }
+	d.pinSession("conversation", "held")
+	f.set("held", func(p *claudeClaimProfile) { p.week = 100 })
+	d.turn("conversation", opusModel)
+	f.wantClaims("at the wall", 1)
+	f.answer = nil
+	f.set("held", func(p *claudeClaimProfile) { p.week = 70 })
+	d.measure()
+	d.passAt(47 * time.Hour)
+	f.wantClaims("before the last hour", 1)
+	d.passAt(48 * time.Hour)
+	f.wantClaims("in the last hour", 2)
+	if week := f.profiles["held"].week; week != 0 {
+		t.Fatalf("the week reads %.0f%% used after the last hour, want 0", week)
+	}
+}
+
+// The next worker reads the refusal from disk: it waits out the ten minutes and
+// then claims. A record from a build that did not say whether the claim was
+// refused counts as one that may have landed.
+func TestARefusalIsRememberedOverARestart(t *testing.T) {
+	for _, older := range []bool{false, true} {
+		f, d := expiryDaemon(t, AutoResetReal, map[string]*claudeClaimProfile{"held": expiringWeek(40, 59*time.Minute)})
+		f.answer = func() (int, string) { return http.StatusOK, `{"result":"not_limited"}` }
+		d.passAt(0)
+		f.wantClaims("the refused try", 1)
+		f.answer = nil
+		stateDir := d.server.AutoResetStateDir
+		if older {
+			for _, name := range latchFiles(t, stateDir) {
+				path := filepath.Join(stateDir, "auto-reset", filepath.Base(name))
+				var record map[string]any
+				raw, err := os.ReadFile(path)
+				if err != nil || json.Unmarshal(raw, &record) != nil {
+					t.Fatalf("the record %s did not read: %v: %s", path, err, raw)
+				}
+				delete(record, "refused")
+				raw, _ = json.Marshal(record)
+				if err := os.WriteFile(path, raw, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		next := f.daemon(t, stateDir)
+		next.passAt(5 * time.Minute)
+		f.wantClaims("the next worker, inside the ten minutes", 1)
+		next.passAt(11 * time.Minute)
+		next.passAt(30 * time.Minute)
+		want := 2
+		if older {
+			want = 1
+		}
+		f.wantClaims(fmt.Sprintf("the next worker, after them (an older record: %v)", older), want)
 	}
 }
 

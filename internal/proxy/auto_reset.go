@@ -1135,6 +1135,15 @@ func (s Server) autoResetNextFor(account accounts.Account, row *AccountUsageStat
 	}
 	state := s.AccountRef.cachedClaudeResetState(account.ID, account.Token)
 	if state.status == nil {
+		// A claim outdates every block read before it, and an idle daemon reads
+		// none after it. When it used nothing, its reset is still the one to
+		// claim, and the claim reads the block before it sends (§160.2).
+		if moment == autoResetBeforeExpiry {
+			last := s.autoResetLatchNow(autoResetKey(account), nil)
+			if _, soon := aboutToExpire(last.ExpiresAt, now); soon && last.usedNothing() {
+				return autoResetNext{kind: autoResetKind(last.Kind), id: last.Reset, expiresAt: last.ExpiresAt}
+			}
+		}
 		next := autoResetNext{none: "the account's saved resets have not been read"}
 		// The hold outlives a block that cannot be read (resetHeldUntil).
 		if held := s.scheduler().ScoreFor(schedulerAccountProvider(accounts.ProviderClaude), account.ID).ResetHeldUntil; !held.IsZero() {
