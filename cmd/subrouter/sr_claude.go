@@ -1505,7 +1505,7 @@ func proxyClaudeInvocation(
 	if !ok {
 		return "", nil, fmt.Errorf("profile %q not found", name)
 	}
-	if err := store.SetActiveProfile(profile.Name); err != nil {
+	if err := setActiveForLaunch(store, profile.Name); err != nil {
 		return "", nil, err
 	}
 	return store.ClaudeConfigDir(profile.Name), launchArgs, nil
@@ -1563,6 +1563,18 @@ func unknownClaudeCommandError(command string) error {
 }
 
 func (r claudeRunner) run(ctx context.Context, args []string) error {
+	switch strings.Join(args[:min(1, len(args))], "") {
+	case "help", "-h", "--help":
+	case "add", "addr", "login":
+		// Before the browser: a sign-in could not be written into the list.
+		if _, err := r.store.ProfileInventoryCount(); err != nil {
+			return err
+		}
+	default:
+		if err := r.store.ProfilesUnknown(); err != nil {
+			return err
+		}
+	}
 	if len(args) == 0 {
 		return r.defaultInteractive(ctx)
 	}
@@ -2687,6 +2699,9 @@ func (r claudeRunner) cleanupTemporaryInstance(ctx context.Context, dir string) 
 }
 
 func (r claudeRunner) profileInventoryReferencesDir(dir string) bool {
+	if r.store.ProfilesUnknown() != nil {
+		return true
+	}
 	for _, profile := range r.store.ListProfiles() {
 		if profile.Dir == dir {
 			return true
@@ -2886,6 +2901,15 @@ func (r claudeRunner) restoreTerminal() {
 	_ = cmd.Run()
 }
 
+// setActiveForLaunch makes the launched profile the active one. A list that
+// cannot be read keeps nobody from working on a login that is there.
+func setActiveForLaunch(store claude.Store, name string) error {
+	if store.ProfileListError() != nil {
+		return nil
+	}
+	return store.SetActiveProfile(name)
+}
+
 func (r claudeRunner) runClaude(ctx context.Context, name string, extra []string) error {
 	if name == "" {
 		name = r.store.ActiveProfile()
@@ -2926,7 +2950,7 @@ func (r claudeRunner) runClaude(ctx context.Context, name string, extra []string
 	if err != nil {
 		return err
 	}
-	if err := r.store.SetActiveProfile(profile.Name); err != nil {
+	if err := setActiveForLaunch(r.store, profile.Name); err != nil {
 		return err
 	}
 	if sessionID := claude.ResumeSessionID(extra); sessionID != "" {

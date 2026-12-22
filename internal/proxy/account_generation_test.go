@@ -292,8 +292,8 @@ func TestALeftoverRemovalFolderDoesNotStopTheDaemon(t *testing.T) {
 			if err := os.WriteFile(claudeStore.ProfilesPath(), []byte("{"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := OpenAccountRef(accounts.CodexStore{Dir: filepath.Join(root, "accounts")}, claudeStore, http.DefaultClient); err == nil {
-				t.Fatal("the daemon starts without its accounts when their list cannot be read")
+			if ref, err := OpenAccountRef(accounts.CodexStore{Dir: filepath.Join(root, "accounts")}, claudeStore, http.DefaultClient); err != nil || len(ref.All()) != 2 {
+				t.Fatalf("with a list that cannot be read the daemon starts with %+v, %v; want both accounts", ref.All(), err)
 			}
 		})
 	}

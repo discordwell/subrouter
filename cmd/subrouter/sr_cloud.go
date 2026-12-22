@@ -1968,6 +1968,9 @@ func localAccountUploads(
 	}
 
 	claudeStore := agentclaude.DefaultStore()
+	if err := claudeStore.ProfilesUnknown(); err != nil {
+		return nil, err
+	}
 	seenClaude := map[string]bool{}
 	for _, profile := range claudeStore.ListProfiles() {
 		configDir := claudeStore.ClaudeConfigDir(profile.Name)

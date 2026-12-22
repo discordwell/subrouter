@@ -667,8 +667,8 @@ func (r *AccountRef) findClaudeResetProfile(name string) (agentclaude.Profile, b
 	if profile, ok := r.claudeStore.FindProfile(name); ok {
 		return profile, true, nil
 	}
-	if !strings.Contains(name, "@") {
-		return agentclaude.Profile{}, false, nil
+	if err := r.claudeStore.ProfilesUnknown(); err != nil || !strings.Contains(name, "@") {
+		return agentclaude.Profile{}, false, err
 	}
 	want := strings.ToLower(strings.TrimSpace(name))
 	var matches []agentclaude.Profile

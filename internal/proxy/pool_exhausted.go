@@ -101,8 +101,20 @@ func (s Server) poolExhaustedError(provider accounts.Provider, candidates []acco
 			waiting = append(waiting, candidate)
 		}
 	}
+	if provider == accounts.ProviderClaude {
+		refused = append(refused, s.AccountRef.unloadedClaudeLogins()...)
+	}
 	err := newPoolExhaustedError(provider, s.poolNextAvailable(waiting, poolModel, now), now)
 	err.refused = refused
+	return err
+}
+
+// noAccount is err, that no account of provider is there, or what keeps this
+// machine's logins out where they are there and could not be loaded.
+func (s Server) noAccount(provider accounts.Provider, err error) error {
+	if refusal := s.poolExhaustedError(provider, nil, ""); len(refusal.refused) > 0 {
+		return refusal
+	}
 	return err
 }
 

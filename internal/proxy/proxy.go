@@ -2535,12 +2535,8 @@ func OpenAccountRefWithSources(ctx context.Context, store accounts.CodexStore, c
 		// after Claude credential directories are staged but before the registry
 		// changes; reconcile that pre-commit window from registry authority before
 		// loading any routable account snapshot.
-		if err := claudeStore.ReconcileProfileInstanceStagesContext(ctx); err != nil {
-			// A removal that cannot be finished is about one account, and the
-			// others are served. A list that cannot be read is about all of them.
-			if _, listErr := claudeStore.ProfileInventoryCount(); listErr != nil {
-				return nil, listErr
-			}
+		if err := claudeStore.ReconcileProfileInstanceStagesContext(ctx); err != nil && claudeStore.ProfileListError() == nil {
+			// It is about one account, and the others are served.
 			slog.Error("a Claude account's removal was cut short and stays unfinished", "error", err)
 		}
 		qwenRoot := agentqwen.ConsoleRootForStore(store)
@@ -2619,7 +2615,13 @@ func loadAccountRefAccountsKeeping(store accounts.CodexStore, claudeStore agentc
 	}
 	claudeAccounts, err := claudeStore.ListAccountsKeeping(context.Background(), keep)
 	if err != nil {
-		return nil, err
+		// Which there are cannot be read. None of them is gone for that, and a
+		// turn is told why they do not serve (Profile).
+		for _, account := range previous {
+			if account.Provider == accounts.ProviderClaude && account.AuthMode == accounts.AuthModeOAuth {
+				claudeAccounts = append(claudeAccounts, account)
+			}
+		}
 	}
 	loaded = append(loaded, claudeAccounts...)
 	for _, source := range sources {
@@ -2809,9 +2811,8 @@ func (r *AccountRef) renew(ctx context.Context, account accounts.Account) (accou
 		if candidateErr != nil {
 			return account, candidateErr
 		}
-		profile, found := r.claudeStore.FindProfile(account.ID)
-		if !found {
-			err := fmt.Errorf("Claude profile %q not found", account.ID)
+		profile, err := r.claudeStore.Profile(account.ID)
+		if err != nil {
 			r.noteCredResult(account, err)
 			return account, err
 		}
@@ -2879,15 +2880,7 @@ func (r *AccountRef) Statuses(ctx context.Context, forceRefresh bool) []AccountS
 	if r == nil {
 		return nil
 	}
-	storedAccounts, err := r.store.ListStored()
-	if err != nil {
-		return []AccountStatus{{
-			Provider:    accounts.ProviderCodex,
-			AuthChecked: true,
-			AuthValid:   false,
-			Error:       err.Error(),
-		}}
-	}
+	storedAccounts, _ := r.store.ListStored()
 	claudeProfiles := r.claudeStore.ListProfiles()
 	out := make([]AccountStatus, len(storedAccounts)+len(claudeProfiles))
 	// Each account's check reads its credential under its own lock and only
@@ -2916,9 +2909,20 @@ func (r *AccountRef) Statuses(ctx context.Context, forceRefresh bool) []AccountS
 	return append(out, r.unreadableStatuses()...)
 }
 
-// unreadableStatuses is a row for each account whose record cannot be read.
+// unreadableStatuses is a row for each account whose record cannot be read, and
+// one for the folder of the records and for the list of the Claude accounts
+// when that cannot.
 func (r *AccountRef) unreadableStatuses() []AccountStatus {
 	var out []AccountStatus
+	if _, err := r.store.ListStored(); err != nil {
+		out = append(out, AccountStatus{Provider: accounts.ProviderCodex, AuthChecked: true, Error: err.Error()})
+	}
+	if err := r.claudeStore.ProfileListError(); err != nil {
+		out = append(out, AccountStatus{
+			ID: "claude.json", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Label: "the list of accounts",
+			Source: r.claudeStore.ProfilesPath(), AuthChecked: true, Error: err.Error(),
+		})
+	}
 	for _, record := range r.store.Unreadable() {
 		out = append(out, AccountStatus{
 			ID: record.ID(), Provider: accounts.ProviderCodex, AuthMode: record.AuthMode(), Label: record.Login, Email: record.ID(),
@@ -3715,17 +3719,7 @@ func acquireOrderedFetchSlot(ctx context.Context, turn <-chan struct{}) bool {
 }
 
 func (r *AccountRef) usageStatusesLive(ctx context.Context) []AccountUsageStatus {
-	storedAccounts, err := r.store.ListStored()
-	if err != nil {
-		return []AccountUsageStatus{{
-			AccountStatus: AccountStatus{
-				Provider:    accounts.ProviderCodex,
-				AuthChecked: true,
-				AuthValid:   false,
-				Error:       err.Error(),
-			},
-		}}
-	}
+	storedAccounts, _ := r.store.ListStored()
 	active, _ := r.store.DetectActiveAccount()
 	claudeProfiles := r.claudeStore.ListProfiles()
 	claudeOffset := len(storedAccounts)
@@ -13062,7 +13056,7 @@ func (s Server) accountForSessionProviderWithOptions(provider accounts.Provider,
 	if forcedAccountID != "" {
 		account, ok := findAccount(availableAccounts, forcedAccountID)
 		if !ok {
-			return accounts.Account{}, sessionID, userEmail, routingCapacity{}, pinnedAccountNotFoundError{accountID: forcedAccountID}
+			return accounts.Account{}, sessionID, userEmail, routingCapacity{}, s.noAccount(provider, pinnedAccountNotFoundError{accountID: forcedAccountID})
 		}
 		if provider == accounts.ProviderCodex && codexOAuthRequiredPath(r.URL.Path) && account.AuthMode != accounts.AuthModeOAuth {
 			return accounts.Account{}, sessionID, userEmail, routingCapacity{}, fmt.Errorf("requested account %q cannot be used for ChatGPT backend paths", forcedAccountID)
@@ -13394,6 +13388,9 @@ func (s Server) accountForSessionProviderWithOptions(provider accounts.Provider,
 		}
 		if !options.sideChannel {
 			s.logFableHoldKeptOff(agentType, sessionID, model, placement)
+		}
+		if errors.Is(err, selectacct.ErrNoAccounts) {
+			err = s.noAccount(provider, err)
 		}
 		account = placement.Account
 	}

@@ -2325,6 +2325,12 @@ func (r srRunner) fetchUsageRows(ctx context.Context) ([]srUsageRow, error) {
 		}()
 	}
 	wg.Wait()
+	if err := claudeStore.ProfileListError(); err != nil {
+		rows = append(rows, srUsageRow{
+			email: claudeListRow, displayAccount: "the list of accounts", provider: accounts.ProviderClaude,
+			authMode: accounts.AuthModeOAuth, err: err,
+		})
+	}
 	for _, record := range r.store.Unreadable() {
 		rows = append(rows, srUsageRow{email: record.ID(), displayAccount: record.Login, provider: accounts.ProviderCodex, authMode: record.AuthMode(), err: record})
 	}
@@ -3759,10 +3765,15 @@ func usageRowStaleAge(row srUsageRow) (string, bool) {
 	return formatAge(observedAt.UTC().Format(time.RFC3339)), true
 }
 
+// claudeListRow is the row that says that the list of the Claude accounts
+// cannot be read. It is no account.
+const claudeListRow = "claude.json"
+
 // printAccountCountSummary prints a one-line total across providers so the user
 // can see how many accounts are configured at a glance, e.g.
 // "Total: 23 Codex accounts, 2 Claude profiles (25 accounts)".
 func printAccountCountSummary(out io.Writer, rows []srUsageRow) {
+	rows = slices.DeleteFunc(slices.Clone(rows), func(row srUsageRow) bool { return row.email == claudeListRow })
 	if len(rows) <= 1 {
 		return
 	}

@@ -1052,7 +1052,11 @@ func planForSetup(ctx context.Context, store accounts.CodexStore, opts setupPlan
 	// Claude profiles live in their own store, so they have to be counted from
 	// it. Reusing the Codex count here is what let setup point Claude Code at
 	// the daemon on the strength of a Codex login alone.
-	localClaudeAccounts := len(claude.DefaultStore().ListProfiles())
+	claudeStore := claude.DefaultStore()
+	if err := claudeStore.ProfilesUnknown(); err != nil {
+		return setupPlan{}, err
+	}
+	localClaudeAccounts := len(claudeStore.ListProfiles())
 	// The daemon is asked only where its answer can change the plan: a keyed
 	// machine (§17; a keyless one never names the remote, let alone dials it)
 	// whose local Claude pool is empty.
