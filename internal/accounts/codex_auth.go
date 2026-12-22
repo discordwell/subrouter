@@ -14,6 +14,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/discordwell/subrouter/internal/fsutil"
 )
 
 // ErrStoredAccountRemoved reports that a refresh request's exact durable
@@ -353,6 +355,12 @@ func (s CodexStore) refreshStored(
 			return account, false, err
 		}
 	}
+	release, err := fsutil.HoldRoom(account.SourcePath(s))
+	if err != nil {
+		logCodexRefreshFailed(ctx, s, account, force, err)
+		return account, false, err
+	}
+	defer release()
 	logCodexRefreshStart(ctx, s, previous, force)
 	// Detached from the caller from here on: the exchange, the breadcrumb and
 	// the save all complete or all time out together, on codexExchangeTimeout.
@@ -381,7 +389,14 @@ func (s CodexStore) refreshStored(
 	auth.RefreshFailure = nil
 	account.Auth = auth
 	appendCodexAuthBreadcrumb(ctx, s, &account, "refresh_succeeded", "oauth_refresh", force, &previous, &account, nil, nil)
-	if err := s.saveStoredUnlocked(account); err != nil {
+	release()
+	err = s.saveStoredUnlocked(account)
+	for pause := 250 * time.Millisecond; err != nil && ctx.Err() == nil; pause = min(2*pause, 2*time.Second) {
+		// The old refresh token is spent, and this is the only copy of the new one.
+		time.Sleep(pause)
+		err = s.saveStoredUnlocked(account)
+	}
+	if err != nil {
 		logCodexRefreshFailed(ctx, s, account, force, err)
 		return account, true, err
 	}

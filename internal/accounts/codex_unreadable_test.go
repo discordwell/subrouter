@@ -8,6 +8,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/discordwell/subrouter/internal/fsutil"
 )
 
 // One torn record used to fail every save of the store, after the refresh
@@ -52,6 +55,66 @@ func TestARenewedLoginIsSavedWhateverLiesBesideIt(t *testing.T) {
 		})
 	}
 }
+
+func TestARenewalWaitsUntilItsLoginCanBeSaved(t *testing.T) {
+	const email = "chain@example.com"
+	t.Run("nothing is spent while there is no room", func(t *testing.T) {
+		store := CodexStore{Dir: t.TempDir()}
+		provider := newRotatingOAuthServer("refresh-gen-0")
+		provider.start(t)
+		seedChainAccount(t, store, email, "refresh-gen-0")
+		account, _, _ := store.FindStoredKey(email)
+		room := filepath.Join(store.Dir, "."+email+".json.room")
+		if err := os.Mkdir(room, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := store.RefreshStored(context.Background(), http.DefaultClient, account); !errors.Is(err, fsutil.ErrNoRoom) {
+			t.Fatalf("err = %v, want ErrNoRoom", err)
+		}
+		if n := provider.exchanges.Load(); n != 0 {
+			t.Fatalf("%d refresh tokens were spent with no place for the next", n)
+		}
+		if err := os.Remove(room); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := store.RefreshStored(context.Background(), http.DefaultClient, account); err != nil {
+			t.Fatal(err)
+		}
+		if left, _ := filepath.Glob(filepath.Join(store.Dir, ".*.room")); len(left) != 0 {
+			t.Fatalf("a renewal leaves %v", left)
+		}
+	})
+	t.Run("a place that fails under the exchange is tried again", func(t *testing.T) {
+		store := CodexStore{Dir: filepath.Join(t.TempDir(), "accounts")}
+		provider := newRotatingOAuthServer("refresh-gen-0")
+		provider.start(t)
+		seedChainAccount(t, store, email, "refresh-gen-0")
+		account, _, _ := store.FindStoredKey(email)
+		away := store.Dir + "-away"
+		client := &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+			answer, err := http.DefaultTransport.RoundTrip(r)
+			if err := errors.Join(os.Rename(store.Dir, away), os.WriteFile(store.Dir, nil, 0o600)); err != nil {
+				t.Error(err)
+			}
+			time.AfterFunc(400*time.Millisecond, func() {
+				if err := errors.Join(os.Remove(store.Dir), os.Rename(away, store.Dir)); err != nil {
+					t.Error(err)
+				}
+			})
+			return answer, err
+		})}
+		if _, _, err := store.RefreshStored(context.Background(), client, account); err != nil {
+			t.Fatal(err)
+		}
+		if got := storedRefreshToken(t, store, email); got != "refresh-gen-1" {
+			t.Fatalf("the file holds %q, and the provider has spent that one", got)
+		}
+	})
+}
+
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestASignInRepairsARecordThatCannotBeRead(t *testing.T) {
 	owned := ownerAuth("tin@example.com", "user-tin", "ws-tin", "1")

@@ -29,6 +29,7 @@ import (
 
 	accountpkg "github.com/discordwell/subrouter/account"
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/fsutil"
 	"github.com/discordwell/subrouter/internal/storepath"
 )
 
@@ -4996,6 +4997,11 @@ func (s Store) refreshProfileCredential(ctx context.Context, client *http.Client
 			return accounts.Account{}, credential, false, err
 		}
 	}
+	release, err := fsutil.HoldRoom(filepath.Join(configDir, ".credentials.json"))
+	if err != nil {
+		return accounts.Account{}, credential, false, err
+	}
+	defer release()
 	if !codeLock.held() {
 		// This process stalled past the stale threshold and Claude Code took
 		// its lock over: the chain may be rotating there, and nothing is
@@ -5021,13 +5027,13 @@ func (s Store) refreshProfileCredential(ctx context.Context, client *http.Client
 	}
 	didRefresh = true
 
-	current, ok = s.FindProfile(profile.Name)
-	if !ok ||
-		current.CreatedAt != profileBeforeRefresh.CreatedAt ||
-		profileInstancePathKey(s.claudeInstancePath(current.Name)) != profileInstancePathKey(configDir) {
+	if !s.profileStillAt(profileBeforeRefresh, configDir) {
 		return accounts.Account{}, credential, false, fmt.Errorf("Claude profile %q is no longer current", profile.Name)
 	}
-	profile = current
+	if current, ok = s.FindProfile(profile.Name); ok {
+		profile = current
+	}
+	release()
 	// The provider has rotated. Whatever the exchange cost, the persist
 	// starts with a full clock of its own, and the caller cannot cut it.
 	credential, err = s.persistRefreshedCredential(ctx, profile, configDir, credentialBeforeRefresh, refreshed)
@@ -5396,7 +5402,11 @@ func keychainStandIn(instancePath string) bool {
 // profileStillAt reports whether profile is still registered, as the same
 // profile (CreatedAt), at instancePath.
 func (s Store) profileStillAt(profile Profile, instancePath string) bool {
-	current, ok := s.FindProfile(profile.Name)
+	data, err := s.readProfilesStrict()
+	if err != nil {
+		return true // A list that cannot be read does not say that the profile is gone.
+	}
+	current, ok := data.Profiles[profile.Name]
 	return ok && current.CreatedAt == profile.CreatedAt &&
 		profileInstancePathKey(s.claudeInstancePath(current.Name)) == profileInstancePathKey(instancePath)
 }
