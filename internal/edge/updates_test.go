@@ -17,7 +17,6 @@ import (
 	"sync"
 	"time"
 
-	older "github.com/discordwell/subrouter/internal/edge/older/program"
 	third "github.com/discordwell/subrouter/internal/edge/third/program"
 )
 
@@ -27,7 +26,8 @@ func (m *Machine) goes(version int) *Machine {
 	return m
 }
 
-var versionNames = []string{"this version", older.Commit, third.Commit}
+// versionNames are what a tape calls the versions of EDGE_OLD, so that no commit stands in it: net.yml alone names them.
+var versionNames = []string{"this version", "the boxes' build", "the laptop's build"}
 
 func exists(file string) bool { _, err := os.Stat(file); return err == nil }
 
