@@ -75,7 +75,7 @@ type BudgetedEntry struct {
 	Provider accounts.Provider `json:"provider"`
 	ID       string            `json:"id"`
 	Label    string            `json:"label,omitempty"`
-	// Standing is "open", "unread", "crowded" or "spent".
+	// Standing is "open", "unread", "crowded", "billed" or "spent".
 	Standing string `json:"standing"`
 	// Sessions run on the account now, of the Most it can pay for.
 	Sessions int `json:"sessions"`
