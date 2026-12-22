@@ -1035,6 +1035,7 @@ func (s Server) holdOnTransientFailure(next http.Handler) http.Handler {
 				}
 			}
 			if giveUp == "" {
+				progressOf(r.Context()).at(phaseHeld, "")
 				wait := policy.backoff(attemptNo, rand.Float64)
 				if remaining := attemptDeadline.Sub(policy.clock()); wait > remaining {
 					wait = remaining

@@ -2183,9 +2183,11 @@ func serve(args []string) error {
 		)
 	}
 	httpServer := &http.Server{
-		Addr:              *addr,
-		Handler:           multiTenantHandler.Handler(server.Handler()),
-		ConnContext:       proxy.LocalDataConnContext,
+		Addr:    *addr,
+		Handler: server.Lifecycle.TrackRequests(multiTenantHandler.Handler(server.Handler())),
+		ConnContext: func(ctx context.Context, conn net.Conn) context.Context {
+			return proxy.ConnContext(proxy.LocalDataConnContext(ctx, conn), conn)
+		},
 		ReadHeaderTimeout: 10 * time.Second,
 		// Bound how long an idle client connection can pin this worker. The
 		// supervisor's drain waits for a retired generation's connections to
@@ -2229,8 +2231,9 @@ func serve(args []string) error {
 			return fmt.Errorf("public listener identity: %w", err)
 		}
 		publicServer = &http.Server{
-			Addr:    publicListenAddr,
-			Handler: server.PublicHandler(),
+			Addr:        publicListenAddr,
+			Handler:     server.Lifecycle.TrackRequests(server.PublicHandler()),
+			ConnContext: proxy.ConnContext,
 			TLSConfig: &tls.Config{
 				Certificates: []tls.Certificate{identity.Certificate},
 				MinVersion:   tls.VersionTLS12,
@@ -2757,6 +2760,8 @@ func retireServer(server *http.Server, logger *slog.Logger, stopActiveGeneration
 	}
 }
 
+var errOnlyStuckRequests = errors.New("only stuck requests are left")
+
 // shutdownOnSignal drains everything this process serves under ONE deadline,
 // shutdownTimeout, and returns once it is done or the deadline has passed:
 //
@@ -2786,13 +2791,31 @@ func shutdownOnSignal(server, public *http.Server, lifecycle *proxy.Lifecycle, s
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
+	// Requests that move no bytes are cut (Lifecycle.TrackRequests). A cut one
+	// whose handler does not even return ends the wait for the listeners, and
+	// not the waits after it.
+	requestsCtx, stopWaiting := context.WithCancelCause(ctx)
+	defer stopWaiting(nil)
+	go func() {
+		select {
+		case <-lifecycle.OnlyStuckRequests():
+			stopWaiting(errOnlyStuckRequests)
+		case <-requestsCtx.Done():
+		}
+	}()
+	onlyStuck := func() bool { return errors.Is(context.Cause(requestsCtx), errOnlyStuckRequests) }
 	publicDone := make(chan error, 1)
 	if public != nil {
-		go func() { publicDone <- public.Shutdown(ctx) }()
+		go func() { publicDone <- public.Shutdown(requestsCtx) }()
 	} else {
 		publicDone <- nil
 	}
-	if err := server.Shutdown(ctx); err != nil {
+	if err := server.Shutdown(requestsCtx); err != nil && onlyStuck() {
+		if logger != nil {
+			logger.Warn("subrouter stopped waiting: every request left was cut, and its handler did not return")
+		}
+		_ = server.Close()
+	} else if err != nil {
 		if logger != nil {
 			logger.Error("subrouter graceful shutdown failed", "error", err)
 		}
@@ -2803,7 +2826,7 @@ func shutdownOnSignal(server, public *http.Server, lifecycle *proxy.Lifecycle, s
 		return err
 	}
 	if err := <-publicDone; err != nil {
-		if logger != nil {
+		if logger != nil && !onlyStuck() {
 			logger.Error("subrouter public listener graceful shutdown failed", "error", err)
 		}
 		_ = public.Close()
