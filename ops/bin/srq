@@ -1304,6 +1304,9 @@ def budget_lines(report):
     model spends them (PATCHES §146.2), with the daemon's own sentence. The
     figures are the sessions on the account and the most it can pay for."""
     lines, rows = [], report.get("accounts") or []
+    lines.append("new sessions go to the first open account" if report.get("routing") is True
+                 else "the rules before PATCHES §146.3 place new sessions, not this order")
+    lines.append("")
     for provider in sorted({r["provider"] for r in rows}):
         lines.append(f"{provider}, soonest lost first")
         sub = [(r["standing"], account_name(r), r["pool"], f"{r['sessions']}/{r['most']}", r["why"])
@@ -3658,7 +3661,9 @@ def cmd_selftest(_argv):
         {"accounts": [entry("box", "claude-22", "open", "loses 3% of a week in 15h, when its week rolls", 1, 1),
                       entry("local", "claude-04", "unread", "no current reading says what it has", 0, 0),
                       entry("box", "codex-01", "open", "loses 60% of a week in 90h, when its week rolls", 0, 10, "codex")],
-         "unread_peers": {"box-2": "no usage reading from it yet"}}) == [
+         "routing": True, "unread_peers": {"box-2": "no usage reading from it yet"}}) == [
+        "new sessions go to the first open account",
+        "",
         "claude, soonest lost first",
         "  open    claude-22  box    1/1  loses 3% of a week in 15h, when its week rolls",
         "  unread  claude-04  local  0/0  no current reading says what it has",
@@ -3667,6 +3672,7 @@ def cmd_selftest(_argv):
         "  open  codex-01  box  0/10  loses 60% of a week in 90h, when its week rolls",
         "",
         f"{REMOTE_UNREADABLE}  peer box-2: no usage reading from it yet; its accounts are MISSING"])
+    check("a daemon that only logs the model says so", budget_lines({"accounts": []})[0].startswith("the rules before"))
 
     print("srq tokens: each account's tokens by kind, their API price and what they bought on its meters (PATCHES §119)")
     # The owner could not see per account how many tokens of each kind it

@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
@@ -12,6 +13,17 @@ import (
 
 // What internal/budget is told of each account (PATCHES §146.1): its row of
 // usage-status, this daemon's own or a peer's.
+
+// budgetRouting is SUBROUTER_BUDGET_ROUTING, off by default: new sessions are
+// ranked on budget. It is temporary, and goes when the rules it replaces do
+// (PATCHES §146.3).
+var budgetRouting atomic.Bool
+
+// SetBudgetRouting turns ranking on budget on or off for this process.
+func SetBudgetRouting(on bool) { budgetRouting.Store(on) }
+
+// BudgetRouting reports whether new sessions are ranked on budget.
+func BudgetRouting() bool { return budgetRouting.Load() }
 
 const (
 	// fiveHourShare is the week a full five-hour window holds: 18 windows of a

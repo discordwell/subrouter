@@ -6821,10 +6821,10 @@ Five tests in `cmd/subrouter` are red under `sr-local-ci` on the Mac at every co
 
 ## 146. One model of when budget is lost, and a simulator to judge it by
 
-- What: `internal/budget` decides which account a session spends and when a saved reset is claimed, from one rule: spend first what is lost first. An account's budget is lost when its week rolls, or when its saved reset expires, whichever comes first. The week behind a saved reset is budget like any other and has a place in the same order. Nothing routes on it yet.
+- What: `internal/budget` decides which account a session spends and when a saved reset is claimed, from one rule: spend first what is lost first. An account's budget is lost when its week rolls, or when its saved reset expires, whichever comes first. The week behind a saved reset is budget like any other and has a place in the same order. It routes with `SUBROUTER_BUDGET_ROUTING=1` (§146.3).
 - Why: 27 rules rank accounts and 23 more load and claim resets, and they disagree. On 2026-12-21 one account was first in the pool by one rule (§110) and last by another (§118). The owner, 2026-12-21: "there's probably a clean model that captures all the competing priorities", and "just give me the best defaults here because I want this to be something that just works for other people".
 - What it reads: each account's last reading and the clock. It needs no history and no measured pace, so a restart costs it nothing. What differs between providers is data: which model a meter counts, how long its window is, what a reset gives back, and whether a claim starts a new window.
-- What: `internal/poolsim` plays a routing policy through recorded and made-up weeks on a fake clock, and `cmd/poolsim` prints what became of the demand, against the most that any policy could have served. Its policies are `today`, the router's own ranking and claim rules, and `budget`.
+- What: `internal/poolsim` plays a routing policy through recorded and made-up weeks on a fake clock, and `cmd/poolsim` prints what became of the demand, against the most that any policy could have served. Its policies are `today`, the router's own ranking and claim rules, `budget`, the model, and three with the model in the router (§146.3).
 - How the two compare, in weeks of a Claude Max 20x lost against the best possible, on a pool of 30 accounts read on 2026-12-21 (three draws of sessions):
 
   | Demand, against the week before | today | budget |
@@ -6860,7 +6860,27 @@ Five tests in `cmd/subrouter` are red under `sr-local-ci` on the Mac at every co
 
 ### 146.2. Each placement is logged both ways, and `srq pool --why` says where each budget goes
 
-- What: at every placement the daemon ranks the same accounts by the rules and on budget, and logs `placement by budget and by the rules before it` with `by_rules`, `by_budget`, `same`, `routed_by`, and in `why` what becomes of the budget the model chose. The rules still route.
+- What: at every placement the daemon ranks the same accounts by the rules and on budget, and logs `placement by budget and by the rules before it` with `by_rules`, `by_budget`, `same`, `routed_by`, and in `why` what becomes of the budget the model chose.
 - What: `srq pool --why` prints one line for each account of the pool, in the model's order, with the sessions on it, the most it can pay for, and a sentence such as "loses 3% of a week in 15h, when its week rolls". It reads `/_subrouter/budget.json`, which works out a peer's accounts from the peer's usage body, so the peers need no change.
 - Code: `internal/proxy/budget_report.go`, `ops/bin/srq` (`cmd_pool_why`)
 - Tests: `TestEveryPlacementIsLoggedByBudgetAndByTheRules`, `TestTheBudgetReportListsThePoolAndNamesAnUnreadPeer`, `srq selftest`
+
+### 146.3. `SUBROUTER_BUDGET_ROUTING=1` places new sessions on budget
+
+- What: a new session, a cold one and one that must leave its account go to the account whose budget is lost first. `budget.Compare` replaces the ranking clauses about the Fable hold, the unstarted week, the drain, a chosen account, weekly pace with its three 2x factors, and the five-hour expiry. Machine policy, the selection tier, capacity marks and machine slots still come before it. Local over peer, headroom, parked sessions and the account ID only break ties.
+- Off by default, and then every choice is byte for byte what it was.
+- What a peer reads is the same offer (`budgetVerdict`): `eligible` is an open account behind its gates, `at_cap` a crowded one, `allowed_sessions` the most it can pay for, and `refugee_cap` that less the live sessions. `burndown` and `fable_held` are false.
+- The gates stay: a dead login, a spent window, a 429 mark, the owner's reserve, a pin-only account, a closed queue, the five-hour floor and burn projection, and four sessions for 15 minutes after a burst 429. Warm sessions stay on their accounts, but the Fable hold no longer moves one. Claims go by the rules, as before.
+- The five-hour gates read the window as measured, as the drain has since §55, and not less 2% for each turn routed since. The model counts the live sessions itself. The 5% floor is about a five-hour window, so a Codex account metered by the week alone is spent to its limit.
+- A peer with no current usage body: the peer competes as one place nobody has read, after a local account with room and before one that is full, and places the turn by its own rules. Before, it had no accounts, and for some minutes after a restart on 2026-12-21 every new session went to the laptop's own account.
+- Measured with `go run ./cmd/poolsim -seeds 3`, in weeks lost against the best possible, mean of 52 scenarios. `router` is this package's scheduler with the model's claims, and holds to the model alone. `laptop` and `fleet` keep the rules' claims:
+
+  | | today | laptop alone (`laptop`) | every daemon (`fleet`) | `router` | the model alone (`budget`) |
+  |---|---|---|---|---|---|
+  | Claude, Max 20x weeks | 1.55 | 1.02 | 0.94 | 0.82 | 0.82 |
+  | Codex, Plus weeks | 3.01 | 3.54 | 2.23 | 2.13 | 2.03 |
+
+- With the laptop alone Codex does worse than today. The model leaves a Codex Pro week for last, and a box by its rules takes four sessions on its last day, which cannot spend it. Turn the switch on at the daemon that holds the Codex accounts too.
+- Knob: `SUBROUTER_BUDGET_ROUTING`, off by default. Temporary: it goes with the rules it replaces.
+- Code: `selectacct/budget.go`, `selectacct/explain.go` (`compare`), `internal/proxy/remote_pool_decide.go` (`unreadPeers`), `internal/poolsim/router.go`
+- Tests: `TestRankingOnBudgetIsAStrictWeakOrdering`, `TestTheVerdictAndTheRankingAgree`, `TestEveryGateHoldsAgainstTheAccountThatLosesFirst`, `TestTheRealSchedulerKeepsTheModelsResult`, and end to end in `internal/proxy/budget_routing_test.go`: a burst, a peer nobody has read, and the first session after a restart

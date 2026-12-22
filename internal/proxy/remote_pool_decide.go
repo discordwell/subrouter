@@ -600,6 +600,28 @@ func (c *crossPoolRanking) peerCandidates() (out []crossPoolCandidate, excluded 
 	return out, excluded, measured
 }
 
+// unreadPeers is each peer with no current usage body, such as in the minutes
+// after a restart or on a slow network, as one place the budget model has no
+// reading of (PATCHES §146.3). It ranks after a local account with room and
+// before one that is full, and a turn sent there is placed by the peer's own
+// rules. Without it a peer nobody has read has no accounts, and every new
+// session goes to this daemon's own.
+func (c *crossPoolRanking) unreadPeers() (out []crossPoolCandidate) {
+	if c.targetedOnly {
+		return nil
+	}
+	now := time.Now()
+	for _, entry := range c.snapshots {
+		name, usage := entry.peer.name(), entry.snapshot
+		if len(usage.Body) > 0 && verdictsCurrent(usage.At, now) || c.turn.excluded(name, "") {
+			continue
+		}
+		out = append(out, crossPoolCandidate{Peer: entry.peer, Provider: accountProviderFor(c.provider), Legacy: true, Reason: "unread",
+			Score: selectacct.Score{Headroom: 1, ShortHeadroom: 1}})
+	}
+	return out
+}
+
 // rank runs the ONE ranking over local and every peer candidate, and records it
 // as this turn's placement: the ranking and the placement it records are one
 // choice (PATCHES §117), the peers' candidates read inside it, after their
@@ -613,10 +635,14 @@ func (c *crossPoolRanking) rank(scheduler selectacct.Scheduler, local []accounts
 	var compared budgetComparison
 	err := c.turn.turnPlacement().choose(func(live map[string]int) (placedAccount, error) {
 		peers, excluded, measured = c.peerCandidates()
+		unread := c.unreadPeers()
 		scheduler := withLiveCounts(scheduler, live)
+		compared = c.server.compareWithBudget(scheduler, local, peers, unread)
+		if scheduler.RanksOnBudget() {
+			peers = append(peers, unread...)
+		}
 		var err error
 		placement, err = placeAcrossPools(scheduler, local, peers)
-		compared = c.server.compareWithBudget(scheduler, local, peers)
 		return c.placedOn(placement), err
 	})
 	if err != nil {
@@ -672,6 +698,9 @@ func (c *crossPoolRanking) recompute() (crossPoolPlacement, error) {
 // choice for it (§95.2), which this path has never done (KNOWN-ISSUES).
 func (c *crossPoolRanking) peersOnlyScheduler() selectacct.Scheduler {
 	scheduler := c.server.SchedulerRef.WithStartMarks(selectacct.NewScheduler(nil))
+	if BudgetRouting() {
+		return scheduler.ForModel(c.poolModel).RankOnBudget(true)
+	}
 	// 2026-11-24 owner: route Opus and other non-Fable sessions onto accounts
 	// that are out of Fable but still have week left, so Fable headroom
 	// elsewhere is kept for Fable sessions.
@@ -742,7 +771,7 @@ func (s Server) placeForSession(scheduler selectacct.Scheduler, local []accounts
 		scheduler := withLiveCounts(scheduler, live)
 		var err error
 		placed, err = placeAcrossPools(scheduler, local, nil)
-		compared = s.compareWithBudget(scheduler, local, nil)
+		compared = s.compareWithBudget(scheduler, local, nil, nil)
 		return localPlacement(placed.Account), err
 	})
 	if err == nil {
@@ -1041,6 +1070,8 @@ func crossPoolReason(placement crossPoolPlacement, ranking *crossPoolRanking) st
 		decided += ")"
 	}
 	switch {
+	case placement.Peer != nil && ranking != nil && ranking.scheduler.RanksOnBudget():
+		return "a peer account's budget comes before every local account's" + decided
 	case placement.Peer != nil:
 		return "peer outranks local on the shared comparator, after the " +
 			strconv.FormatFloat(selectacct.LocalPreferenceRatio, 'g', -1, 64) + "x local preference" + decided

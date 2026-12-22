@@ -27,17 +27,18 @@ type budgetComparison struct {
 	onBudget bool
 }
 
-// compareWithBudget ranks the accounts of a placement both ways. It is the zero
-// value with no logger to write it to.
-func (s Server) compareWithBudget(scheduler selectacct.Scheduler, local []accounts.Account, peers []crossPoolCandidate) budgetComparison {
+// compareWithBudget ranks the accounts of a placement both ways, the peers with
+// no current reading on budget alone. It is the zero value with no logger to
+// write it to.
+func (s Server) compareWithBudget(scheduler selectacct.Scheduler, local []accounts.Account, peers, unread []crossPoolCandidate) budgetComparison {
 	if s.Logger == nil {
 		return budgetComparison{}
 	}
 	now := time.Now()
 	out := budgetComparison{onBudget: scheduler.RanksOnBudget()}
-	merged, candidates, byID := mergeAcrossPools(scheduler.WithBudgets(s.budgets(scheduler.QuotaPool(), now)), local, peers)
-	first := func(onBudget bool) (label, why string) {
-		ranking := merged.RankOnBudget(onBudget)
+	scheduler = scheduler.WithBudgets(s.budgets(scheduler.QuotaPool(), now))
+	first := func(onBudget bool, peers []crossPoolCandidate) (label, why string) {
+		ranking, candidates, byID := mergeAcrossPools(scheduler.RankOnBudget(onBudget), local, peers)
 		picked, err := ranking.Pick(candidates)
 		if err != nil {
 			return "", ""
@@ -48,8 +49,8 @@ func (s Server) compareWithBudget(scheduler selectacct.Scheduler, local []accoun
 		}
 		return label, ranking.Offer(picked, now).Why(now)
 	}
-	out.byBudget, out.why = first(true)
-	out.byRules, _ = first(false)
+	out.byBudget, out.why = first(true, slices.Concat(peers, unread))
+	out.byRules, _ = first(false, peers)
 	return out
 }
 
@@ -75,8 +76,11 @@ const BudgetPath = "/_subrouter/budget.json"
 // BudgetReport is every account of the pool, this daemon's own and its peers',
 // by provider and then in the order the model spends them.
 type BudgetReport struct {
-	GeneratedAt time.Time       `json:"generated_at"`
-	Accounts    []BudgetedEntry `json:"accounts"`
+	GeneratedAt time.Time `json:"generated_at"`
+	// Routing is whether new sessions are placed in this order
+	// (BudgetRouting).
+	Routing  bool            `json:"routing"`
+	Accounts []BudgetedEntry `json:"accounts"`
 	// UnreadPeers says, by name, why a peer's accounts are not listed.
 	UnreadPeers map[string]string `json:"unread_peers,omitempty"`
 }
@@ -116,7 +120,7 @@ func (s Server) handleBudget(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now()
-	report := BudgetReport{GeneratedAt: now.UTC(), Accounts: []BudgetedEntry{}, UnreadPeers: map[string]string{}}
+	report := BudgetReport{GeneratedAt: now.UTC(), Routing: BudgetRouting(), Accounts: []BudgetedEntry{}, UnreadPeers: map[string]string{}}
 	scheduler := s.selectionScheduler("", "")
 	for _, row := range s.withRequestTimeExhaustionWindows(s.withHeldResets(s.AccountRef.lastReadings())) {
 		if s.pinOnlyAccount(row.ID) {
