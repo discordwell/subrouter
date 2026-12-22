@@ -7416,3 +7416,14 @@ Five tests in `cmd/subrouter` are red under `sr-local-ci` on the Mac at every co
 - Code: `cmd/subrouter/sr.go` (`runSelectedRemoteAccountCommand`), `cmd/subrouter/sr_tenant.go` (`parseTenantArgs`), `cmd/subrouter/sr_claude_pick.go` (`claudeUsageRowsForPick`)
 - Tests: `cmd/subrouter/sr_named_server_test.go`, with a table of the commands. Before the change the account here was gone, and the login for the server was here.
 
+### 162.2. `sr` never renews your own Codex login
+
+- What: no `sr` command renews a stored Codex record whose login came from `~/.codex` or went there (`interactive-import`), or whose refresh token `~/.codex` holds. Codex renews that login itself. While the stored copy's access token lasts, `sr status` reads its usage as before. After that the row has no meters, and the line under the table says why.
+- Why: the net's story `your-own-codex-login`. After `sr switch <account>` the login lives in `~/.codex` and Codex renews it there. Once the stored copy had run out, `sr status` presented its refresh token, which Codex had already spent. OpenAI answered `refresh_token_reused` and ended the login, so your own Codex was signed out. The daemon had refused such records all along (§136). The command line did not ask.
+- The commands were `sr status`, bare `sr`, `sr <email>`, `sr pick`, `sr claude pick` and `sr switch`. A switch to such a record puts it into `~/.codex` as it is, and Codex renews it there.
+- What stays: a login of the pool's own is renewed as before, also for the account that `~/.codex` holds. So is a record from before isolated logins, which has no origin: `sr status` still renews that one and writes it to `~/.codex` when it is the account there.
+- Knobs: none.
+- Code: `internal/accounts/codex_auth.go` (`refusePersonalCodexLogin`), `cmd/subrouter/sr.go` (`fetchUsageRows`, `switchAccount`), `cmd/subrouter/sr_codex_serving.go` (`codexNotServingLine`)
+- Tests: `TestNoCommandRenewsYourOwnCodexLogin`, where before the change `sr status` presented the old copy, and the store's table `TestServingGateRefusesByOriginAndSharedChainForEveryStoreFlag`
+- Amends: §136 (the gate's rule holds for `sr` too, but for records with no origin)
+

@@ -51,7 +51,7 @@ bob@example.com does not serve the pool: it was stored before isolated logins. G
 All at once: sr codex migrate-isolation
 ```
 
-`sr status --json` gives the reason as `not_serving_reason`. It is `personal-login` for your own login, which a switch or `sr import` made, and `legacy` for a record stored before isolated logins. It is `shares-personal-login` for an isolated or attested record whose chain `~/.codex` holds. Run the `sr codex add <email>` the line names, or `sr codex migrate-isolation` for every such record at once. Each is a browser login. `sr list` marks such a record `(not serving)`, and `sr doctor` and `sr codex isolation-check` print the same lines (§136).
+`sr status --json` gives the reason as `not_serving_reason`. It is `personal-login` for your own login, which a switch or `sr import` made, and `legacy` for a record stored before isolated logins. It is `shares-personal-login` for an isolated or attested record whose chain `~/.codex` holds. Run the `sr codex add <email>` the line names, or `sr codex migrate-isolation` for every such record at once. Each is a browser login. `sr list` marks such a record `(not serving)`, and `sr doctor` and `sr codex isolation-check` print the same lines (§136). Codex renews your own login, and no `sr` command does. Once the stored copy has run out, `sr status` shows no meters for it and the line says so (§162.2).
 
 A Codex row whose credential fails shows a footnote with its repair: `re-add with: sr codex add <login email>` for a local login, `re-add with: sr add-key` for an OpenAI key, and `re-add with: sr add-key --provider <p>` for another provider's key. On a machine with `remote.key`, a server's row says `re-add on that server with: …`, since the repair runs there.
 
