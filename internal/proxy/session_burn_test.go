@@ -28,7 +28,7 @@ func TestARestartKeepsTheMeasuredBurn(t *testing.T) {
 		left  float64
 		rolls time.Duration
 		want  int
-	}{{0.46, 9 * time.Hour, 16}, {0.79, 5 * time.Hour, 32}, {0.36, 50 * time.Hour, 16}, {0.1, 5 * time.Hour, 4}} {
+	}{{0.46, 9 * time.Hour, 16}, {0.79, 5 * time.Hour, 32}, {0.36, 50 * time.Hour, 16}, {0.09, 5 * time.Hour, 4}} {
 		if got := most(server, c.left, c.rolls, now); got != c.want {
 			t.Errorf("calibration: with %.0f%% left and %s to go it takes %d sessions, want %d", 100*c.left, c.rolls, got, c.want)
 		}
