@@ -375,6 +375,29 @@ func TestTheLastRefusalIsTheAnswer(t *testing.T) {
 	}
 }
 
+// One box was gone, and the others have no room. If it is back it takes the
+// turn, and else the refusal is not held up.
+func TestARefusedTurnLooksOnceMoreForABoxThatWasGone(t *testing.T) {
+	for _, back := range []bool{true, false} {
+		a, b := newFakeBox(t, "a"), newFakeBox(t, "b")
+		boxes := []*Box{a.Box, b.Box}
+		f := NewFront(func() []*Box { return boxes }, slog.New(slog.DiscardHandler)) // nobody knocks
+		srv := httptest.NewServer(f)
+		defer srv.Close()
+		if a.say(refuses(ReasonExhausted)); !back {
+			b.srv.Close()
+		}
+		b.lost(20*time.Minute, 0)
+		now := time.Now().Round(0)
+		f.online = stretch{now.Add(-time.Hour), now}
+		want := map[bool]string{true: "b", false: "refused: " + ReasonExhausted}[back]
+		began := time.Now()
+		if _, got := ask(t, srv.URL, "s"); got != want || time.Since(began) > 2*lookLast {
+			t.Errorf("back %v: %q after %v, want %q", back, got, time.Since(began), want)
+		}
+	}
+}
+
 func TestABoxThatMayRunATurnIsNotSentItAgain(t *testing.T) {
 	a, b := newFakeBox(t, "a"), newFakeBox(t, "b")
 	f, at := newFront(t, a.Box, b.Box)

@@ -35,7 +35,13 @@ const (
 	DefaultRoom = 256
 
 	longestPause = 30 * time.Second
-	knockEvery   = 5 * time.Second
+	// A silent box is knocked at so often while a turn waits, and else a little
+	// less.
+	knockEvery = 5 * time.Second
+	lookEvery  = 10 * time.Second
+	// lookLast is how long a refused turn waits for one more look at a box that
+	// was gone.
+	lookLast = time.Second
 	// proofEvery is how often this machine opens a new connection somewhere else
 	// while a box is silent.
 	proofEvery = 30 * time.Second
@@ -185,6 +191,9 @@ func (f *Front) Carry(w http.ResponseWriter, in *http.Request, boxes []*Box, bod
 				f.refuse(w, http.StatusServiceUnavailable, "no box can be reached. Retry shortly.")
 				return
 			}
+			if f.lookOnceMore(in.Context(), t) {
+				continue
+			}
 			if !f.wait(w, in, t) {
 				return
 			}
@@ -235,6 +244,9 @@ func (f *Front) Carry(w http.ResponseWriter, in *http.Request, boxes []*Box, bod
 			return
 		case box == t.home && t.out.kind == noRoom:
 			t.evicted = true
+		}
+		if t.out.kind == noRoom || t.out.kind == notHeld {
+			t.refusedBy = box
 		}
 	}
 }
@@ -288,7 +300,32 @@ func (f *Front) lastWord(t *turn, box *Box) bool {
 	defer func() { t.said[box], t.evicted = before, evicted }()
 	t.said[box], t.evicted = noRoom, t.home != nil
 	first, more := f.others(t)
-	return first == nil && !more
+	return first == nil && !more && (t.looked || len(f.lost(t)) == 0)
+}
+
+// lost is the boxes that are gone. A turn does not wait for one of them.
+func (f *Front) lost(t *turn) []*Box {
+	return slices.DeleteFunc(slices.Clone(t.boxes), func(b *Box) bool { return !b.failing() || !f.gone(b) })
+}
+
+// lookOnceMore: every box that is there has refused the turn. One that was gone
+// may have come back since the last knock. If it has not, whoever refused last
+// is asked again, and that is the answer.
+func (f *Front) lookOnceMore(ctx context.Context, t *turn) bool {
+	lost := f.lost(t)
+	if _, more := f.others(t); t.looked || more || t.refusedBy == nil || len(lost) == 0 || t.home != nil && !t.evicted {
+		return false
+	}
+	t.looked = true
+	ctx, cancel := context.WithTimeout(ctx, lookLast)
+	defer cancel()
+	var looking sync.WaitGroup
+	for _, box := range lost {
+		looking.Go(func() { _ = box.knock(ctx) })
+	}
+	looking.Wait()
+	delete(t.said, t.refusedBy)
+	return true
 }
 
 // canWait: the turn may be kept, and there is room for it.
@@ -439,7 +476,7 @@ func (f *Front) Run(ctx context.Context) {
 		case failing && f.Room.Waiting() > 0:
 			wait = min(wait, knockEvery)
 		case failing:
-			wait = min(wait, proofEvery)
+			wait = min(wait, lookEvery)
 		}
 		select {
 		case <-ctx.Done():

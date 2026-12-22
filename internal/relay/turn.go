@@ -62,7 +62,10 @@ type turn struct {
 	named   *Box // where askedBy has just given it a place
 	askedBy *Box
 	strayed bool // it could not get to a box where it was given a place
-	moves   int
+
+	refusedBy *Box // the last one that had no room for it
+	looked    bool // for the boxes that were gone, after everybody else refused
+	moves     int
 
 	since     time.Time // it waits since then
 	pause     time.Duration
