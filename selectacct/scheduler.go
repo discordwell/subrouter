@@ -1441,7 +1441,8 @@ func (s Score) routableForNewSession(now time.Time, allowEndgame bool) bool {
 	if s.onBudget && allowEndgame {
 		// A crowded account can still take one: it ranks last, as an account at
 		// its session cap does under the rules below.
-		return s.open() && s.offer(now).Standing < budget.Spent
+		offer, _ := s.offer(now)
+		return s.gate() == "" && offer.Standing < budget.Spent
 	}
 	return s.usableForNewSession() || (allowEndgame && (s.endgameDrainEligible(now) || s.loadEligible(now)))
 }
