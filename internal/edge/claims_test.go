@@ -71,10 +71,10 @@ var claims = []Scenario{
 	}},
 	{"a-reset-before-a-free-week", virtual, func(s *Stage) {
 		d := s.daemon("mac")
-		d.hold(&Account{Name: "a1", Week: 100, WeekRolls: hours(10), Resets: []*Reset{{ID: "week_reset_0", Ends: in(6)}}}, &Account{Name: "a2", Week: 100, WeekRolls: hours(100)})
-		d.chat("s1", opus).turn()
-		time.Sleep(20 * time.Minute)
-		d.chat("s2", opus).turn()
+		d.hold(&Account{Name: "a1", Week: 40, WeekRolls: hours(20), Resets: []*Reset{{ID: "week_reset_0", Ends: in(6)}}}, &Account{Name: "a2", Week: 90, WeekRolls: hours(150)})
+		s.watch(d)
+		s.generous = true // a week that comes back in hours is worth more than a reset that lasts for days (the owner, 2026-11-24)
+		s.work(d, opus)
 	}},
 	{"two-codex-credits", virtual, func(s *Stage) {
 		d := s.daemon("mac")
@@ -132,7 +132,7 @@ func (s *Stage) work(d Daemon, model string) {
 			}
 		}
 	}
-	if refused > 12 && saved != "" {
+	if refused > 12 && saved != "" && !s.generous {
 		s.judge.broke(servedWhileAnyoneCan, "chats were refused for hours while %s was saved for them", saved)
 	}
 }

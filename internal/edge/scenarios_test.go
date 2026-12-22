@@ -35,6 +35,8 @@ type Stage struct {
 	proxy string
 	ca    string
 	procs []*Proc
+	// generous: a reset is rightly saved while chats are refused.
+	generous bool
 }
 
 // daemon starts one with its settings, K=V.
@@ -68,6 +70,9 @@ func (s *Stage) quietly(play func()) {
 }
 
 func (c *Chat) turn() Answered { return c.Turn(context.Background()) }
+
+// takes is how many chats an account takes as a rule (the owner, 2026-12-21).
+const takes = 16
 
 const (
 	both    = "both"    // as real processes and in the lab, with one tape
@@ -623,7 +628,7 @@ var oneMachine = []Scenario{
 	{"an-account-for-pins", virtual, func(s *Stage) {
 		mac := s.lab.machine("mac", "SUBROUTER_PIN_ONLY_ACCOUNTS=a1")
 		mac.up()
-		mac.hold(&Account{Name: "a1", Week: 5, WeekRolls: hours(20), PinnedOnly: true}, &Account{Name: "a2", Week: 60, WeekRolls: hours(90)}, &Account{Name: "a3", Week: 70, WeekRolls: hours(100)})
+		mac.hold(&Account{Name: "a1", Week: 5, WeekRolls: hours(140), PinnedOnly: true}, &Account{Name: "a2", Week: 60, WeekRolls: hours(90)}, &Account{Name: "a3", Week: 70, WeekRolls: hours(80)})
 		mac.chat("s1", opus).turn()
 		c := mac.chat("s2", opus)
 		c.pin = "a1"
@@ -634,12 +639,43 @@ var oneMachine = []Scenario{
 	{"the-profile-of-a-bare-claude", virtual, func(s *Stage) {
 		mac := s.lab.machine("mac")
 		mac.up()
-		mac.hold(&Account{Name: "a1", Week: 5, WeekRolls: hours(20)}, &Account{Name: "a2", Week: 60, WeekRolls: hours(90)})
+		mac.hold(&Account{Name: "a1", Week: 5, WeekRolls: hours(140)}, &Account{Name: "a2", Week: 60, WeekRolls: hours(90)})
 		time.Sleep(25 * time.Minute)
 		s.say("at first: %s", mac.active())
-		s.set("a1", func(a *Account) { a.Next = []Answer{{Wall: "7d"}} })
-		mac.chat("s1", opus).turn()
+		s.set("a1", func(a *Account) { a.Next = []Answer{{Wall: "7d"}, {Wall: "7d"}} })
+		c := mac.chat("s1", opus)
+		c.pin = "a1"
+		c.turn()
 		time.Sleep(12 * time.Minute)
 		s.say("after a1 refused a turn, though its usage reads well: %s", mac.active())
+	}},
+	{"twenty-chats-while-a-login-is-renewed", virtual, func(s *Stage) {
+		d := s.daemon("mac")
+		a1 := &Account{Name: "a1", Week: 50, WeekRolls: hours(20), LoginFor: 65 * time.Minute}
+		d.hold(a1, &Account{Name: "a2", Week: 50, WeekRolls: hours(100)}, &Account{Name: "a3", Week: 50, WeekRolls: hours(110)})
+		time.Sleep(65*time.Minute + time.Second)
+		s.mu.Lock()
+		s.slowRenewal = 5 * time.Second
+		s.fault = func(string, int) Answer { return Answer{Slow: 10 * time.Second} }
+		s.mu.Unlock()
+		answered := make([]Answered, 20)
+		s.quietly(func() {
+			var all sync.WaitGroup
+			for i := range answered {
+				c := d.chat(fmt.Sprintf("s%d", i), opus)
+				all.Go(func() { time.Sleep(time.Duration(i) * 10 * time.Millisecond); answered[i] = c.turn() })
+			}
+			all.Wait()
+		})
+		by := map[string]int{}
+		for _, a := range answered {
+			by[a.By]++
+		}
+		for name, count := range by {
+			if count > takes {
+				s.judge.broke(burstFits, "%s got %d of 20 chats, while others had room", name, count)
+			}
+		}
+		s.say("twenty chats at once, while the login of the first account is renewed: %d were answered", 20-by[""])
 	}},
 }
