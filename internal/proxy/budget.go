@@ -25,13 +25,14 @@ func SetBudgetRouting(on bool) { budgetRouting.Store(on) }
 // BudgetRouting reports whether new sessions are ranked on budget.
 func BudgetRouting() bool { return budgetRouting.Load() }
 
-const (
-	// fiveHourShare is the week a full five-hour window holds: 18 windows of a
-	// Codex Plus account, 2026-12.
-	fiveHourShare = 0.159
-	// fableWeekShare is the week a full Fable meter costs: 22 claims, 2026-12.
-	fableWeekShare = 0.5
-)
+// fiveHourShare is the share of its account's week a full five-hour window
+// holds. Codex: 18 windows of a Plus account, 2026-12. Claude: one window of a
+// Max 20x account, of which 33% was 7 to 8 points of the week, 2026-12-22. The
+// other plans are taken to hold the same share of their own weeks.
+var fiveHourShare = map[accounts.Provider]float64{accounts.ProviderCodex: 0.159, accounts.ProviderClaude: 0.22}
+
+// fableWeekShare is the week a full Fable meter costs: 22 claims, 2026-12.
+const fableWeekShare = 0.5
 
 // planSize is a plan's week in weeks of its provider's standard plan, Claude
 // Max 20x or Codex Plus. Claude's plans are sized by their names, and Codex Pro
@@ -116,14 +117,10 @@ func budgetMeter(row AccountUsageStatus, window accounts.UsageWindow, size float
 	meter = budget.Meter{Size: size, Window: time.Duration(window.LimitWindowSeconds) * time.Second}
 	long = accounts.IsLongQuotaWindow(window)
 	switch {
-	case !long && window.LimitWindowSeconds <= 0:
-		return meter, long, false
-	case !long && row.Provider == accounts.ProviderClaude:
-		// Nobody has measured what a Claude five-hour window holds of a week,
-		// so its gates alone look after it.
+	case !long && (window.LimitWindowSeconds <= 0 || fiveHourShare[row.Provider] == 0):
 		return meter, long, false
 	case !long:
-		meter.Size *= fiveHourShare
+		meter.Size *= fiveHourShare[row.Provider]
 	case window.Name == agentclaude.FableWindowName:
 		meter.Model, meter.Size = selectacct.ModelKey(agentclaude.FableFeature), size*fableWeekShare
 	default:

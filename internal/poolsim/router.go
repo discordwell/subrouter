@@ -40,22 +40,15 @@ func (r Router) Place(p *Pool, model string) string {
 }
 
 // read is what internal/proxy's budgetAccount makes of a reading: nothing of one
-// that is stale or describes a week that has rolled, and no Claude five-hour
-// window, which is left to its gates.
+// that is stale or describes a week that has rolled.
 func (b *Budget) read(p *Pool, a *Reading) *budget.Account {
 	if p.Now.Sub(a.At) > lastGood || !a.Week().Rolls.After(p.Now) {
 		return nil
 	}
 	out := b.account(p, a)
-	kept := out.Meters[:0]
-	for _, m := range out.Meters {
-		if a.Provider == claude && m.Window < week {
-			continue
-		}
-		m.Model = selectacct.ModelKey(m.Model)
-		kept = append(kept, m)
+	for i := range out.Meters {
+		out.Meters[i].Model = selectacct.ModelKey(out.Meters[i].Model)
 	}
-	out.Meters = kept
 	for i := range out.Resets {
 		out.Resets[i].Model = selectacct.ModelKey(out.Resets[i].Model)
 	}

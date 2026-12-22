@@ -46,12 +46,13 @@ func TestANewSessionGoesWhereBudgetIsLostFirstAndAWarmOneStays(t *testing.T) {
 	}
 }
 
-// Twenty sessions at one instant: burn has 30% of its week, which five sessions
-// use, and s1 has 80%, which thirteen do. Each placement counts at once, on the
-// daemon's own accounts and on a box's, and the box refuses none.
+// Twenty sessions at one instant. Each account has 95% of a five-hour window that
+// resets in three hours, which five sessions use, and more than that of its week.
+// Each placement counts at once, on the daemon's own accounts and on a box's, and
+// the box refuses none.
 func TestABurstTakesWhatEachAccountCanPayFor(t *testing.T) {
 	rankOnBudget(t)
-	want := map[string]int{"burn": 5, "s1": 13, "s2": 2, "s3": 0}
+	want := map[string]int{"burn": 5, "s1": 5, "s2": 5, "s3": 5}
 	t.Run("own accounts", func(t *testing.T) {
 		server, _, upstream, _ := e2eMeasuredServer(t, burstUsage(time.Now()))
 		server.ActiveSessions.startedAt = time.Now().Add(-3 * time.Hour)

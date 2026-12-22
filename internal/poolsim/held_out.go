@@ -77,7 +77,7 @@ func mixedPlans(start time.Time, shape Curve) Scenario {
 			if provider == claude {
 				a.Meters = append(a.Meters, Meter{Name: FableMeter, Model: Fable, Size: fableShare * size, Used: used * fableShare * size / 2, Window: week, Rolls: rolls})
 			}
-			a.Meters = append(a.Meters, Meter{Name: FiveHourMeter, Size: sessionShare * size, Window: fiveHour})
+			a.Meters = append(a.Meters, fiveHourOf(provider, size))
 			sc.Accounts = append(sc.Accounts, a)
 			sc.past = append(sc.past, past{week: steady(used, left), fable: steady(used/2, left)})
 			total[provider] += size
