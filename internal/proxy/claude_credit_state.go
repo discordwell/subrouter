@@ -14,6 +14,7 @@ import (
 	"time"
 
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/fsutil"
 )
 
 // Claude API-credit and revocation state.
@@ -190,15 +191,7 @@ func (s *claudeCostStore) writeLocked(file claudeCostStateFile) error {
 	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
 		return err
 	}
-	tmp := s.path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, s.path); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return nil
+	return fsutil.WriteFileAtomic(s.path, data, 0o600)
 }
 
 // mutate runs one locked read-modify-write. Pending metered spend is folded

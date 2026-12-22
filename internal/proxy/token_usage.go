@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/fsutil"
 	"github.com/discordwell/subrouter/internal/tailnet"
 	"github.com/discordwell/subrouter/session"
 )
@@ -1596,27 +1597,7 @@ func (t *TokenUsageRecorder) compact() error {
 		buffer.Write(line)
 		buffer.WriteByte('\n')
 	}
-	temp, err := os.CreateTemp(filepath.Dir(t.path), ".token-usage-*.jsonl")
-	if err != nil {
-		return err
-	}
-	tempName := temp.Name()
-	if _, err := temp.Write(buffer.Bytes()); err != nil {
-		_ = temp.Close()
-		_ = os.Remove(tempName)
-		return err
-	}
-	if err := temp.Chmod(0o600); err != nil {
-		_ = temp.Close()
-		_ = os.Remove(tempName)
-		return err
-	}
-	if err := temp.Close(); err != nil {
-		_ = os.Remove(tempName)
-		return err
-	}
-	if err := os.Rename(tempName, t.path); err != nil {
-		_ = os.Remove(tempName)
+	if err := fsutil.WriteFileAtomic(t.path, buffer.Bytes(), 0o600); err != nil {
 		return err
 	}
 	t.lastCompactedHr = now.Truncate(time.Hour).Unix()

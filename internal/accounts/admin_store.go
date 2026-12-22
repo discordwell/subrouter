@@ -129,7 +129,7 @@ func (s CodexStore) SaveAdminKey(entry AdminKeyEntry) error {
 		return err
 	}
 	body = append(body, '\n')
-	return os.WriteFile(filepath.Join(s.adminKeysDir(), safeFilename(entry.Label)+".json"), body, 0o600)
+	return writeFileAtomic(filepath.Join(s.adminKeysDir(), safeFilename(entry.Label)+".json"), body, 0o600)
 }
 
 func (s CodexStore) RemoveAdminKey(label string) (bool, error) {
@@ -198,7 +198,7 @@ func (s CodexStore) WriteUsageCache(snapshot APIKeyUsageSnapshot) error {
 		return err
 	}
 	body = append(body, '\n')
-	return os.WriteFile(s.usageCachePath(snapshot.AdminKeyLabel, snapshot.ProjectID), body, 0o600)
+	return writeFileAtomic(s.usageCachePath(snapshot.AdminKeyLabel, snapshot.ProjectID), body, 0o600)
 }
 
 func (s CodexStore) usageCachePath(adminLabel, projectID string) string {

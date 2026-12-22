@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/fsutil"
 )
 
 const pendingCodexAttestationVersion = 1
@@ -148,36 +149,7 @@ func writePendingCodexAttestation(storeDir string, pending pendingCodexAttestati
 	if err != nil {
 		return err
 	}
-	file, err := os.CreateTemp(dir, ".attestation-*.json")
-	if err != nil {
-		return err
-	}
-	tempPath := file.Name()
-	defer func() {
-		if file != nil {
-			err = errors.Join(err, file.Close())
-		}
-		if err != nil {
-			_ = os.Remove(tempPath)
-		}
-	}()
-	if err := file.Chmod(0o600); err != nil {
-		return err
-	}
-	if _, err := file.Write(body); err != nil {
-		return err
-	}
-	if err := file.Sync(); err != nil {
-		return err
-	}
-	if err := file.Close(); err != nil {
-		return err
-	}
-	file = nil
-	if err := os.Rename(tempPath, pendingCodexAttestationPath(storeDir, pending.AccountID)); err != nil {
-		return err
-	}
-	return syncAccountStateDir(dir)
+	return fsutil.WriteFileAtomic(pendingCodexAttestationPath(storeDir, pending.AccountID), body, 0o600)
 }
 
 func clearPendingCodexAttestation(storeDir, accountID string) error {

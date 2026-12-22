@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/account"
+	"github.com/discordwell/subrouter/internal/fsutil"
 	"github.com/discordwell/subrouter/selectacct"
 )
 
@@ -253,11 +254,7 @@ func (p *MachinePolicy) saveLocked(now time.Time) {
 	if err != nil {
 		return
 	}
-	tmp := p.path + ".tmp"
-	if err := os.WriteFile(tmp, body, 0o600); err != nil {
-		return
-	}
-	if err := os.Rename(tmp, p.path); err != nil {
+	if fsutil.WriteFileAtomic(p.path, body, 0o600) != nil {
 		return
 	}
 	p.dirty = false

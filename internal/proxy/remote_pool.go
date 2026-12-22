@@ -24,6 +24,7 @@ import (
 
 	"github.com/discordwell/subrouter/account"
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/fsutil"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
 )
@@ -1610,7 +1611,7 @@ func (d *remotePoolDelegations) flush(path string, now time.Time) {
 		return
 	}
 	tmp := path + ".tmp"
-	if os.WriteFile(tmp, body, 0o600) != nil {
+	if os.WriteFile(tmp, body, 0o600) != nil || fsutil.SyncDir(tmp) != nil { // a file is synced like a folder
 		d.markDirty()
 		return
 	}

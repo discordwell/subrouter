@@ -16,6 +16,7 @@ import (
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 	agentqwen "github.com/discordwell/subrouter/internal/agents/qwen"
+	"github.com/discordwell/subrouter/internal/fsutil"
 )
 
 const accountDiskGenerationFile = ".account-generation"
@@ -299,33 +300,7 @@ func writeAccountRollbackJournal(storeDir string, journal accountRollbackJournal
 		return err
 	}
 	body = append(body, '\n')
-	file, err := os.CreateTemp(storeDir, ".account-rollback-*")
-	if err != nil {
-		return err
-	}
-	tempPath := file.Name()
-	defer func() {
-		if file != nil {
-			err = errors.Join(err, file.Close())
-		}
-		if err != nil {
-			_ = os.Remove(tempPath)
-		}
-	}()
-	if err := file.Chmod(0o600); err != nil {
-		return err
-	}
-	if _, err := file.Write(body); err != nil {
-		return err
-	}
-	if err := file.Sync(); err != nil {
-		return err
-	}
-	if err := file.Close(); err != nil {
-		return err
-	}
-	file = nil
-	if err := os.Rename(tempPath, accountRollbackActivePath(storeDir)); err != nil {
+	if err := fsutil.ReplaceFile(accountRollbackActivePath(storeDir), body, 0o600); err != nil {
 		return err
 	}
 	return syncAccountStateDir(storeDir)
@@ -762,34 +737,7 @@ func advanceAccountDiskGenerationWithSync(storeDir string, syncDir func(string) 
 	if err := os.MkdirAll(storeDir, 0o700); err != nil {
 		return err
 	}
-	file, err := os.CreateTemp(storeDir, ".account-generation-*")
-	if err != nil {
-		return err
-	}
-	tempPath := file.Name()
-	defer func() {
-		if file != nil {
-			err = errors.Join(err, file.Close())
-		}
-		if err != nil {
-			_ = os.Remove(tempPath)
-		}
-	}()
-	if err := file.Chmod(0o600); err != nil {
-		return err
-	}
-	if _, err := file.WriteString(hex.EncodeToString(value)); err != nil {
-		return err
-	}
-	if err := file.Sync(); err != nil {
-		return err
-	}
-	closeErr := file.Close()
-	file = nil
-	if closeErr != nil {
-		return closeErr
-	}
-	if err := os.Rename(tempPath, accountDiskGenerationPath(storeDir)); err != nil {
+	if err := fsutil.ReplaceFile(accountDiskGenerationPath(storeDir), []byte(hex.EncodeToString(value)), 0o600); err != nil {
 		return err
 	}
 	return syncDir(storeDir)
