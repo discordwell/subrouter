@@ -1987,6 +1987,7 @@ func serve(args []string) error {
 		// next worker generation.
 		AutoResetStateDir: filepath.Dir(*sessionPath),
 	}
+	defer saveSessionsBehind(store, server.Lifecycle.Leaving(), slog.Default())()
 	logClientRetryAfterMax(server.ClientRetryAfterMax, slog.Default())
 	if err := server.ValidateCredentialUpstreams(); err != nil {
 		return err
