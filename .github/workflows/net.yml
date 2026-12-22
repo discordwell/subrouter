@@ -34,8 +34,8 @@ jobs:
           list=internal/edge/testdata/known-breaks
           git fetch --quiet --depth=1 origin main
           git show FETCH_HEAD:${list} > /tmp/main 2>/dev/null || { echo "main has no list yet"; exit 0; }
-          grep '^step ' ${list} | sort > /tmp/here
-          new="$(grep '^step ' /tmp/main | sort | comm -13 - /tmp/here)"
+          grep -v '^#' ${list} | sort > /tmp/here
+          new="$(grep -v '^#' /tmp/main | sort | comm -13 - /tmp/here)"
           [ -z "${new}" ] || { echo "::error title=The list of known breaks only gets shorter::${new}"; exit 1; }
 
       # The run gets a network of its own with nothing but a loopback, so no fault can reach a real provider.
@@ -43,4 +43,4 @@ jobs:
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
       - name: Run it
-        run: go test ./internal/edge -v
+        run: go test ./internal/edge -v -timeout 20m -worlds 25

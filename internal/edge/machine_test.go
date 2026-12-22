@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -36,19 +37,25 @@ type Lab struct {
 	servers  []*http.Server
 	began    time.Time
 	troubles []Trouble
+	models   []string      // that the chats of a day use
+	asleep   time.Duration // for how long lids were closed
 }
 
 // Machine is a computer with a home folder of its own. Its worker is the program's own serve or relay.
 type Machine struct {
-	lab      *Lab
-	id       int32
-	name, ip string
-	home     string
-	env      map[string]string
-	args     []string
-	worker   *worker
-	log      *os.File
-	keychain map[string]string // macOS: service and account -> secret
+	lab          *Lab
+	id           int32
+	name, ip     string
+	relays       bool
+	home         string
+	env          map[string]string
+	args         []string
+	worker       *worker
+	log          *os.File
+	stopped      time.Time
+	keychain     map[string]string // macOS: service and account -> secret
+	busyKeychain time.Duration     // how long it takes to answer
+	asked        map[string]bool   // items that were looked for in vain, while a test wants to know
 }
 
 type worker struct {
@@ -78,6 +85,16 @@ func newLab(dir string, ca authority) *Lab {
 			}
 		}
 		return nil
+	}
+	l.net.lag = func(from int32, to string) time.Duration {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		for _, t := range l.troubles {
+			if t.slow(from, to, time.Now()) {
+				return t.Slow
+			}
+		}
+		return 0
 	}
 	net.EdgeNet = l.net
 	os.EdgeAlone = true
@@ -154,7 +171,7 @@ func (l *Lab) machine(name string, env ...string) *Machine {
 	id := int32(len(l.machines) + 1)
 	m := &Machine{lab: l, id: id, name: name, ip: fmt.Sprintf("198.51.100.%d", id), home: filepath.Join(l.dir, fmt.Sprintf("m%d", id))}
 	m.keychain = map[string]string{}
-	m.env = map[string]string{"HOME": m.home, "PATH": "/usr/bin:/bin", "TMPDIR": m.home, "SUBROUTER_ADMIN_TOKEN": adminToken, "SUBROUTER_BUDGET_ROUTING": "1"}
+	m.env = map[string]string{"HOME": m.home, "PATH": "/usr/bin:/bin", "TMPDIR": m.home, "SUBROUTER_ADMIN_TOKEN": adminToken, "SUBROUTER_BUDGET_ROUTING": "1", "SUBROUTER_AUTO_RESET": "1"}
 	for _, kv := range env {
 		k, v, _ := strings.Cut(kv, "=")
 		m.env[k] = v
@@ -191,10 +208,16 @@ func (m *Machine) security(c *exec.Cmd) (int, error) {
 			flags[c.Args[i]] = c.Args[i+1]
 		}
 	}
+	if m.busyKeychain > 0 {
+		time.Sleep(m.busyKeychain)
+	}
 	item := flags["-s"] + "\x00" + flags["-a"]
 	m.lab.mu.Lock()
 	defer m.lab.mu.Unlock()
 	secret, found := m.keychain[item]
+	if m.asked != nil && !found && c.Args[1] == "find-generic-password" {
+		m.asked[item] = true
+	}
 	switch {
 	case c.Args[1] == "add-generic-password":
 		m.keychain[item] = flags["-w"]
@@ -222,6 +245,7 @@ func (m *Machine) up() {
 			slog.Error("the worker ended", "error", err)
 		}
 		w.ended <- err
+		close(w.ended) // whoever asks later is not kept waiting
 	}()
 	for range 200 {
 		time.Sleep(50 * time.Millisecond)
@@ -230,7 +254,7 @@ func (m *Machine) up() {
 			m.stuck("the program ended at its start: %v", err)
 		default:
 		}
-		if code, _ := m.call("GET", "/_subrouter/health", nil); code == 200 {
+		if code, _ := m.call("GET", "/_subrouter/health", nil); code == 200 || m.relays && code != 0 {
 			return
 		}
 	}
@@ -273,8 +297,28 @@ func (m *Machine) deploy() {
 
 // restart stops the worker and starts it again: for as long as that takes, nothing answers.
 func (m *Machine) restart() {
+	m.stop()
+	m.start()
+}
+
+// stop and start are a restart in two halves.
+func (m *Machine) stop() {
+	m.stopped = time.Now()
+	m.lab.mu.Lock()
+	m.lab.troubles = append(m.lab.troubles, Trouble{To: m.name, At: m.stopped, Ends: m.stopped.Add(1000 * time.Hour), Err: syscall.ECONNREFUSED})
+	m.lab.mu.Unlock()
 	_ = m.down()
+}
+
+func (m *Machine) start() {
 	m.up()
+	m.lab.mu.Lock()
+	defer m.lab.mu.Unlock()
+	for i := range m.lab.troubles {
+		if t := &m.lab.troubles[i]; t.To == m.name && t.At.Equal(m.stopped) {
+			t.Ends = time.Now()
+		}
+	}
 }
 
 // lid closes the lid of the machine for a while. Its programs and timers stand still, and when it opens again its
@@ -282,9 +326,12 @@ func (m *Machine) restart() {
 func (m *Machine) lid(d time.Duration) {
 	m.lab.net.lose(m.id, "", true)
 	runtime.EdgeLid(int64(d))
+	m.lab.mu.Lock()
+	m.lab.asleep += d
+	m.lab.mu.Unlock()
 	now := time.Now()
 	m.lab.mu.Lock()
-	m.lab.troubles = append(m.lab.troubles, Trouble{From: m.id, At: now.Add(-d), Ends: now.Add(5 * time.Second), Err: &net.DNSError{Err: "no such host", Name: "anything", IsNotFound: true}})
+	m.lab.troubles = append(m.lab.troubles, Trouble{From: m.id, At: now.Add(-d), Ends: now.Add(5 * time.Second), Err: noName})
 	m.lab.mu.Unlock()
 }
 
@@ -354,26 +401,181 @@ func (m *Machine) sr(...string) { panic("sr runs beside the real binary only") }
 
 // chat is a conversation of an agent on this machine.
 func (m *Machine) chat(name, model string, headers ...string) *Chat {
-	c := &Chat{w: m.lab.World, client: m.client(), dial: m.dial, url: "http://" + door, from: m.id, name: name, model: model, headers: headers}
-	c.away = func(from, to time.Time) (ever, still bool) {
-		m.lab.mu.Lock()
-		defer m.lab.mu.Unlock()
-		for _, t := range m.lab.troubles {
-			if t.At.Before(to) && t.Ends.Add(time.Minute).After(from) {
-				ever, still = true, still || t.Ends.After(to)
-			}
-		}
-		return
+	return &Chat{w: m.lab.World, client: m.client(), dial: m.dial, url: "http://" + door, from: m, name: name, model: model, headers: headers}
+}
+
+// slept is how long a lid was closed so far.
+func (c *Chat) slept() time.Duration {
+	if c.from == nil {
+		return 0
 	}
-	return c
+	c.w.mu.Lock()
+	defer c.w.mu.Unlock()
+	return c.from.lab.asleep
+}
+
+// open is whether the way from one machine to another, or to the providers, was open all through a stretch of time.
+func (l *Lab) open(from *Machine, to string, began, ended time.Time) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, t := range l.troubles {
+		if t.At.Before(ended.Add(time.Nanosecond)) && t.Ends.After(began) && (t.From == 0 || t.From == from.id) && (t.To == "" || t.To == to) {
+			return false
+		}
+	}
+	return true
+}
+
+// reaches is whether an agent's machine could use the accounts of another one, all through a stretch of time. A daemon
+// passes a turn on once. A relay has no accounts, and a box that it reaches may pass its turn on once too.
+func (m *Machine) reaches(id int32, began, ended time.Time) bool {
+	l, to := m.lab, m.lab.machines[id-1]
+	if !l.open(to, "provider", began, ended) {
+		return false
+	}
+	if to == m || l.open(m, to.name, began, ended) {
+		return true
+	}
+	return m.relays && slices.ContainsFunc(l.machines, func(by *Machine) bool {
+		return by != m && by != to && !by.relays && l.open(m, by.name, began, ended) && l.open(by, to.name, began, ended)
+	})
+}
+
+// silentSince is when the way from here to a machine closed, if it is closed now.
+func (m *Machine) silentSince(id int32, now time.Time) (since time.Time, silent bool) {
+	to := m.lab.machines[id-1].name
+	m.lab.mu.Lock()
+	defer m.lab.mu.Unlock()
+	for _, t := range m.lab.troubles {
+		if t.stops(m.id, to, now) && (!silent || t.At.Before(since)) {
+			since, silent = t.At, true
+		}
+	}
+	return
+}
+
+// troubled is whether any way was closed in a stretch of time or shortly before it, and whether one is closed still.
+func (l *Lab) troubled(began, ended time.Time) (ever, still bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, t := range l.troubles {
+		if t.At.Before(ended) && t.Ends.Add(time.Minute).After(began) {
+			ever, still = true, still || t.Ends.After(ended)
+		}
+	}
+	return
+}
+
+// noName is a lookup that finds nothing, as when a network is gone.
+var noName = &net.DNSError{Err: "no such host", Name: "anything", IsNotFound: true}
+
+// closed closes a way from now on.
+func (l *Lab) closed(t Trouble, d time.Duration) {
+	t.At = time.Now()
+	t.Ends = t.At.Add(d)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.troubles = append(l.troubles, t)
+}
+
+// box makes this machine one that serves others too: it opens a public door, and only a token opens that.
+func (m *Machine) box() *Machine {
+	m.args = append(m.args, "--public-addr", "0.0.0.0:"+publicPort)
+	m.env["SUBROUTER_PROXY_TOKEN"] = "the-proxy-token-of-" + m.name
+	m.env["SUBROUTER_ALLOW_LOOPBACK_PROXY"] = "1"
+	return m
+}
+
+// says runs a command of the program on this machine, and is what it printed.
+func (m *Machine) says(args ...string) string {
+	was, id := os.Stdout, runtime.EdgeMachine()
+	out := must1(os.CreateTemp(m.home, "said"))
+	os.Stdout = out
+	runtime.EdgeSetMachine(m.id)
+	err := program.Run(args...)
+	runtime.EdgeSetMachine(id)
+	os.Stdout = was
+	text, _ := os.ReadFile(out.Name())
+	if err != nil {
+		m.stuck("subrouter %s: %v\n%s", strings.Join(args, " "), err, text)
+	}
+	return strings.TrimSpace(string(text))
+}
+
+func (m *Machine) sessions() string { return filepath.Join(m.home, ".subrouter/sessions.json") }
+
+// token mints one of a role, and is the secret.
+func (m *Machine) token(name, role string) string {
+	said := m.says("token", "mint", name, "--role", role, "--sessions", m.sessions())
+	secret := regexp.MustCompile(`srk_[0-9a-f]{64}`).FindString(said)
+	if secret == "" {
+		m.stuck("no token in what it says: %s", said)
+	}
+	return secret
+}
+
+func (m *Machine) address() string { return "https://" + m.ip + ":" + publicPort }
+
+// knows lists other machines as the peers of this one, as sr peer add does.
+func (m *Machine) knows(peers ...*Machine) {
+	type entry struct {
+		Name        string `json:"name"`
+		URL         string `json:"url"`
+		Token       string `json:"token"`
+		Fingerprint string `json:"fingerprint"`
+	}
+	var list []entry
+	for _, p := range peers {
+		list = append(list, entry{p.name, p.address(), p.token("for-"+m.name, "peer"), p.says("fingerprint", "--sessions", p.sessions())})
+	}
+	must(os.WriteFile(filepath.Join(m.home, ".subrouter/peers.json"), must1(json.Marshal(map[string]any{"peers": list})), 0o600))
+	time.Sleep(time.Minute) // a daemon reads the file again by itself, and then asks each peer for its accounts
+}
+
+// rented is a machine without accounts, whose relay goes to these boxes. Its token is minted at the first and shared.
+func (l *Lab) rented(name string, boxes ...*Machine) *Machine {
+	m := l.machine(name)
+	m.relays = true
+	file := filepath.Join(m.home, "token")
+	must(os.WriteFile(file, []byte(boxes[0].token(name, "membership")+"\n"), 0o600))
+	m.args = []string{"relay", "--listen", door, "--token-file", file}
+	for _, b := range boxes {
+		m.args = append(m.args, "--box", b.address()+"#"+b.says("fingerprint", "--sessions", b.sessions()))
+	}
+	time.Sleep(time.Minute) // until the other boxes know the token
+	m.up()
+	return m
+}
+
+// boxes are two that serve each other's accounts and each other's clients.
+func (l *Lab) boxes(one, two []*Account) (*Machine, *Machine) {
+	a, b := l.machine("one", "SUBROUTER_SHARED_CLIENTS=two").box(), l.machine("two", "SUBROUTER_SHARED_CLIENTS=one").box()
+	a.up()
+	b.up()
+	a.hold(one...)
+	b.hold(two...)
+	a.knows(b)
+	b.knows(a)
+	return a, b
+}
+
+// lose ends the connections from one machine to another, which can be reached as before.
+func (l *Lab) lose(m *Machine, to string, silent bool) {
+	l.closed(Trouble{From: m.id, To: to, Err: errSilent}, 0)
+	l.net.lose(m.id, to, silent)
+}
+
+// off is a machine that is gone for a while: no packet gets through to it, and its program goes on.
+func (l *Lab) off(m *Machine, d time.Duration) {
+	l.closed(Trouble{To: m.name, Err: errSilent}, d)
+	for _, other := range l.machines {
+		l.net.lose(other.id, m.name, true)
+	}
 }
 
 // outage closes the way from every machine to both providers.
 func (s *Stage) outage(d time.Duration) {
-	now := time.Now()
-	s.mu.Lock()
-	s.lab.troubles = append(s.lab.troubles, Trouble{To: "provider", At: now, Ends: now.Add(d), Err: &net.DNSError{Err: "no such host", Name: "provider", IsNotFound: true}})
-	s.mu.Unlock()
+	s.lab.closed(Trouble{To: "provider", Err: noName}, d)
 }
 
 // close ends every worker and the providers. What still runs in the bubble after it is a leak of the program's.
