@@ -4,7 +4,9 @@ Each promise holds in any situation that a test makes up. The inside of the prog
 
 `go test ./internal/edge` runs the whole program against made-up providers, and a turn that breaks a promise fails it with the anchor of the heading here. A scenario is a fixed story in `internal/edge/scenarios_test.go`. A world is made up from a number, in `internal/edge/worlds_test.go`. What today's program still breaks is listed in `internal/edge/testdata/known-breaks`, each with the step of the rebuild that ends it.
 
-The net is still wide-meshed, so a quiet run does not show that a change is safe. On 2026-12-22 it noticed 27 of 40 planted faults that its author had read before, and only 4 of 24 that he had not. Later that day new sets that he had not read gave 11 of 14 for the turns that go through a box, and 9 of 14 for logins. The other areas have not been measured again. A number holds only for the code that it was measured on: of 16 faults in the new front for the boxes, which is not in the program yet, the same net saw 4, and with the front's own tests 11.
+The promises hold across an update too, forth and back, and while the machines run different versions. `EDGE_OLD=<commit>,<commit>` puts one or two older versions beside this one, for the stories in `internal/edge/updates_test.go` and for worlds with `-old`, in which each replaced machine changes its version. A file that one version writes and the other misreads shows only there.
+
+The net is still wide-meshed, so a quiet run does not show that a change is safe. On 2026-12-22 it noticed 27 of 40 planted faults that its author had read before, and only 4 of 24 that he had not. Later that day new sets that he had not read gave 11 of 14 for the turns that go through a box, and 9 of 14 and then 13 of 16 for logins. The other areas have not been measured again. A number holds only for the code that it was measured on: of 16 faults in the new front for the boxes, which is not in the program yet, the same net saw 4, and with the front's own tests 11.
 
 ### Warm chat stays
 
