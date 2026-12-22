@@ -189,7 +189,7 @@ func TestAFailoverSkipsASilentStore(t *testing.T) {
 	rig := newPlacementRig(t, []string{"a", "b", "c"},
 		claudeScore("a", 0.9, 0.9), claudeScore("b", 0.3, 0.9), claudeScore("c", 0.6, 0.9))
 	rig.silence(t, "a", false)
-	got, err := rig.server.retryAccount(context.Background(), accounts.ProviderClaude, "claude", "s1", "", map[string]struct{}{"c": {}}, false)
+	got, err := rig.server.retryAccount(context.Background(), accounts.ProviderClaude, "", map[string]struct{}{"c": {}}, false)
 	if err != nil || got.ID != "b" {
 		t.Fatalf("failover with a silent: %q, %v; want b", got.ID, err)
 	}
@@ -217,7 +217,7 @@ func TestASilentStoreIsStillOfferedWhenEveryOtherAccountIsRefused(t *testing.T) 
 		rig := newPlacementRig(t, []string{"a", "b", "c"},
 			claudeScore("a", 0.6, 0.9), claudeScore("b", 0.6, 0), claudeScore("c", 0.6, 0.9))
 		rig.silence(t, "a", true)
-		got, err := rig.server.retryAccount(context.Background(), accounts.ProviderClaude, "claude", "s1", "", map[string]struct{}{"c": {}}, false)
+		got, err := rig.server.retryAccount(context.Background(), accounts.ProviderClaude, "", map[string]struct{}{"c": {}}, false)
 		if err != nil || got.ID != "a" {
 			t.Fatalf("failover with a silent and b spent: %q, %v; want a", got.ID, err)
 		}

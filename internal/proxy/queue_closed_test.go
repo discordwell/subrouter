@@ -392,11 +392,11 @@ func TestAFailoverDoesNotLandOnAClosedQueue(t *testing.T) {
 func TestARefreshFailoverDoesNotPickAClosedQueue(t *testing.T) {
 	box, gate := gatedTargetBox(t, "roomy", "steady")
 	tried := map[string]struct{}{"steady": {}}
-	if next, err := box.server.retryAccount(context.Background(), accounts.ProviderClaude, "claude", "warm", "", tried, false); err != nil || next.ID != "roomy" {
+	if next, err := box.server.retryAccount(context.Background(), accounts.ProviderClaude, "", tried, false); err != nil || next.ID != "roomy" {
 		t.Fatalf("calibration: open, the refresh failover picked %q (%v), want roomy", next.ID, err)
 	}
 	fillQueue(t, gate, sonnetKey("roomy"), closedQueue)
-	if next, err := box.server.retryAccount(context.Background(), accounts.ProviderClaude, "claude", "warm", "", tried, false); err == nil {
+	if next, err := box.server.retryAccount(context.Background(), accounts.ProviderClaude, "", tried, false); err == nil {
 		t.Fatalf("the refresh failover picked %q with roomy's queue closed, want no replacement", next.ID)
 	}
 }

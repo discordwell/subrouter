@@ -371,7 +371,7 @@ func TestFailoverPickSkipsAHoldoutAccount(t *testing.T) {
 			return server.oauthRetryAccount(context.Background(), accounts.ProviderClaude, "claude", "", "", "", map[string]struct{}{"limited": {}}, true)
 		}},
 		{"retryAccount", func() (accounts.Account, error) {
-			return server.retryAccount(context.Background(), accounts.ProviderClaude, "claude", "", "", map[string]struct{}{"limited": {}}, false)
+			return server.retryAccount(context.Background(), accounts.ProviderClaude, "", map[string]struct{}{"limited": {}}, false)
 		}},
 	} {
 		got, err := pick.fn()
