@@ -149,19 +149,19 @@ func resetHoldPriorityEnabled() (bool, error) {
 	return false, fmt.Errorf("SUBROUTER_RESET_HOLD_PRIORITY=%q: want 1 (the default) or 0", raw)
 }
 
-// budgetRoutingEnabled reads SUBROUTER_BUDGET_ROUTING (PATCHES §146.3): 1 ranks
-// new sessions on what each account's budget would lose. It is temporary, and
-// goes when the rules it replaces do. Unset means off, and a value it does not
-// recognize is an error.
+// budgetRoutingEnabled reads SUBROUTER_BUDGET_ROUTING (PATCHES §146.3): new
+// sessions are ranked on what each account's budget would lose, and 0 ranks
+// them by the rules before it. The switch goes when those rules do. A value it
+// does not recognize is an error.
 func budgetRoutingEnabled() (bool, error) {
 	raw := os.Getenv("SUBROUTER_BUDGET_ROUTING")
 	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "", "0", "false", "no", "off":
-		return false, nil
-	case "1", "true", "yes", "on":
+	case "", "1", "true", "yes", "on":
 		return true, nil
+	case "0", "false", "no", "off":
+		return false, nil
 	}
-	return false, fmt.Errorf("SUBROUTER_BUDGET_ROUTING=%q: want 1 or 0 (the default)", raw)
+	return false, fmt.Errorf("SUBROUTER_BUDGET_ROUTING=%q: want 1 (the default) or 0", raw)
 }
 
 // releaseReserveFinalDayEnabled reads SUBROUTER_RELEASE_RESERVE_FINAL_DAY, the
@@ -1355,9 +1355,9 @@ func serve(args []string) error {
 		return err
 	}
 	proxy.SetBudgetRouting(budgetRouting)
-	if budgetRouting {
-		slog.Info("new sessions are ranked on what each account's budget would lose (PATCHES 146)",
-			"go_back", "unset SUBROUTER_BUDGET_ROUTING and restart")
+	if !budgetRouting {
+		slog.Info("ranking on budget disabled by SUBROUTER_BUDGET_ROUTING; new sessions are placed by the rules before PATCHES 146",
+			"reenable", "unset SUBROUTER_BUDGET_ROUTING and restart")
 	}
 	// PATCHES §91.1, the same way as §90.
 	readCodexResetExpiry, err := readCodexResetExpiryEnabled()
