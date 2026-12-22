@@ -1,7 +1,7 @@
 name: Release
 
 # A pushed tag builds and tests, then publishes the immutable binaries that
-# install.sh, `sr server install` and the GCP deploys fetch.
+# install.sh and `sr server install` fetch.
 
 on:
   push:
@@ -71,14 +71,12 @@ jobs:
       - name: Build Go release binaries
         run: scripts/build-release.sh "${{ steps.version.outputs.version }}"
 
-      - name: Copy deployment helpers into release assets
+      - name: Copy install.sh into the release assets
         env:
           SOURCE_COMMIT: ${{ steps.version.outputs.source_commit }}
         run: |
           set -euo pipefail
           cp install.sh dist/release/install.sh
-          cp deploy/gcp/install-front-slots.sh dist/release/install-front-slots.sh
-          cp deploy/gcp/deployment-contract.py dist/release/deployment-contract.py
           jq -n --arg tag "${GITHUB_REF_NAME}" --arg source_revision "${SOURCE_COMMIT}" \
             '{tag:$tag,source_revision:$source_revision,tag_on_main:true}' \
             >dist/release/SOURCE_PROVENANCE.json
