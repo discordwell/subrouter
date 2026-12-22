@@ -81,9 +81,9 @@ const (
 	// DefaultHoldMaxRequests bounds how many client requests may be held at
 	// once. A hold that cannot get a slot fails as it did before holds.
 	DefaultHoldMaxRequests = 256
-	// DefaultHoldMaxBytes bounds the request bodies held at once. The body of
-	// a request in flight is buffered anyway (makeRequestBodyReplayable); a
-	// hold keeps it for longer, so this is what bounds the extra memory.
+	// DefaultHoldMaxBytes bounds the request bodies held at once. Holds never
+	// take more than half of what all turns may keep (bodyBudget), so that an
+	// outage of one provider leaves room for the turns of the others.
 	DefaultHoldMaxBytes int64 = 512 << 20
 	// DefaultStrandedGiveUp is how long after its last answered turn a
 	// stranded chat's chain of holds lasts: the warm window. By then the prompt
@@ -283,6 +283,7 @@ func NewHoldPolicy(deadline time.Duration, maxRequests int, maxBytes int64, give
 	if maxBytes <= 0 {
 		maxBytes = DefaultHoldMaxBytes
 	}
+	maxBytes = min(maxBytes, processBodies.limit/2)
 	return &HoldPolicy{Deadline: deadline, MaxRequests: maxRequests, MaxBytes: maxBytes, GiveUp: max(giveUp, 0)}
 }
 
@@ -887,38 +888,14 @@ func (h *holdWriter) Unwrap() http.ResponseWriter {
 	return h.client
 }
 
-// holdBody buffers the client's body once so every attempt sends the same
-// bytes. ok is false for a request the hold cannot replay -- a chunked or an
-// oversized body -- and r is then left exactly as it came in.
-func holdBody(r *http.Request) (body []byte, hasBody, ok bool, err error) {
-	if r.Body == nil || r.Body == http.NoBody {
-		return nil, false, true, nil
-	}
-	if r.ContentLength < 0 || r.ContentLength > replayablePostMaxBodyBytes {
-		return nil, false, false, nil
-	}
-	body, err = io.ReadAll(io.LimitReader(r.Body, replayablePostMaxBodyBytes+1))
-	if err != nil {
-		return nil, false, false, err
-	}
-	if int64(len(body)) > replayablePostMaxBodyBytes {
-		r.Body = prefixReadCloser{Reader: io.MultiReader(bytes.NewReader(body), r.Body), Closer: r.Body}
-		return nil, false, false, nil
-	}
-	_ = r.Body.Close()
-	return body, true, true, nil
-}
-
 // holdAttemptRequest is one attempt's request: a deep copy of the client's,
 // because the handler rewrites the copy it is given -- the account's
 // Authorization replaces the client's proxy token, and a second attempt on
 // the same headers would be refused as unauthorized.
-func holdAttemptRequest(r *http.Request, body []byte, hasBody bool, attempt *holdAttempt) *http.Request {
+func holdAttemptRequest(r *http.Request, body *session.Body, attempt *holdAttempt) *http.Request {
 	req := r.Clone(context.WithValue(r.Context(), holdAttemptKey{}, attempt))
-	if hasBody {
-		req.Body = io.NopCloser(bytes.NewReader(body))
-		req.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(body)), nil }
-		req.ContentLength = int64(len(body))
+	if body != nil {
+		body.Attach(req)
 	}
 	return req
 }
@@ -944,6 +921,11 @@ func runHoldAttempt(next http.Handler, w *holdWriter, r *http.Request, endAdmiss
 	return false
 }
 
+// holds reports whether this request runs under the hold.
+func (s Server) holds(r *http.Request) bool {
+	return s.Hold.enabled() && !s.publicSurface && holdEligible(r)
+}
+
 // holdEligible is a request the hold may retry at all.
 func holdEligible(r *http.Request) bool {
 	return !websocket.IsWebSocketUpgrade(r) &&
@@ -961,23 +943,12 @@ func (s Server) holdOnTransientFailure(next http.Handler) http.Handler {
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !holdEligible(r) {
-			next.ServeHTTP(w, r)
-			return
-		}
-		// A caller the proxy will refuse gets its 401 with its body unread, as
-		// before the hold: buffering first would let anyone who can reach the
-		// listener make it read 128 MiB per request.
-		if _, authorized := s.proxyCaller(r); !authorized {
-			next.ServeHTTP(w, r)
-			return
-		}
-		body, hasBody, replayable, err := holdBody(r)
-		if err != nil {
-			http.Error(w, "buffer retryable request body: "+err.Error(), http.StatusBadGateway)
-			return
-		}
-		if !replayable {
+		// keepTurnBody has read the body of every request the hold can send
+		// again. One it left alone is chunked, oversized or from a caller the
+		// proxy refuses.
+		body := session.BodyFrom(r.Body)
+		hasBody := r.Body != nil && r.Body != http.NoBody
+		if !s.holds(r) || (hasBody && body == nil) {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -1002,7 +973,7 @@ func (s Server) holdOnTransientFailure(next http.Handler) http.Handler {
 			peerBack := policy.peerAnswerMark()
 			attempt := &holdAttempt{mayRun: mayRun, retry: attemptNo > 1}
 			hw := newHoldWriter(w, r.Context(), attempt)
-			aborted := runHoldAttempt(next, hw, holdAttemptRequest(r, body, hasBody, attempt), endAdmission)
+			aborted := runHoldAttempt(next, hw, holdAttemptRequest(r, body, attempt), endAdmission)
 			if hw.state != holdSwallowed {
 				if hw.state == holdPending {
 					// The handler returned without writing: net/http's
@@ -1044,13 +1015,13 @@ func (s Server) holdOnTransientFailure(next http.Handler) http.Handler {
 			if release == nil && giveUp == "" {
 				var active int
 				var refusal string
-				release, active, refusal = policy.acquire(int64(len(body)))
+				release, active, refusal = policy.acquire(body.Size())
 				if release == nil {
 					if s.Logger != nil {
 						s.Logger.Warn("proxy hold refused; failing this request now",
 							holdLogAttrs(r, last, "refused", refusal, "status", hw.status,
 								"active_holds", active, "max_requests", policy.MaxRequests,
-								"max_bytes", policy.MaxBytes, "body_bytes", len(body))...)
+								"max_bytes", policy.MaxBytes, "body_bytes", body.Size())...)
 					}
 					giveUp = "refused"
 				} else {

@@ -966,7 +966,7 @@ func TestRemotePoolNeverForwardsAClientSuppliedTarget(t *testing.T) {
 	})
 	req := forwardRequest(t, http.MethodPost, "/v1/messages", []byte(`{}`))
 	req.Header.Set("X-Subrouter-Target-Account", "someone-elses-account")
-	resp, ok := server.remotePoolForward(req, "claude", "s", "/v1/messages", "", []byte(`{}`), true)
+	resp, ok := server.remotePoolForward(req, "claude", "s", "/v1/messages", "", session.NewBody([]byte(`{}`)), true)
 	if !ok {
 		t.Fatal("forward declined")
 	}

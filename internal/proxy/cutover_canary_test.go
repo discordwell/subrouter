@@ -236,7 +236,7 @@ func replayableCutoverRequest(t *testing.T, body []byte, encoding string) *http.
 	if encoding != "" {
 		request.Header.Set("Content-Encoding", encoding)
 	}
-	if replayable, err := makeRequestBodyReplayable(request, replayablePostMaxBodyBytes); err != nil || !replayable {
+	if replayable, err := makeRequestBodyReplayable(request); err != nil || !replayable {
 		t.Fatalf("make request replayable=%t err=%v", replayable, err)
 	}
 	return request

@@ -21,6 +21,8 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+
+	"github.com/discordwell/subrouter/session"
 )
 
 const tailnetTestToken = "tok-s3cr3t-do-not-log"
@@ -225,7 +227,7 @@ func TestLeavingTheTailnetMidTurnKeepsThePeerHolds(t *testing.T) {
 	for i := 0; i < remotePoolFailuresToOpen; i++ {
 		localUpstreamAnswered(server.RemotePool)
 		req := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(`{}`))
-		server.forwardToPeer(server.RemotePool, req, "claude", "s1", "/v1/messages", "", []byte(`{}`), remotePoolHoldSet, "peer-acct")
+		server.forwardToPeer(server.RemotePool, req, "claude", "s1", "/v1/messages", "", session.NewBody([]byte(`{}`)), remotePoolHoldSet, "peer-acct")
 	}
 	if !server.RemotePool.delegations.active(key, time.Now()) {
 		t.Fatal("leaving the tailnet mid-turn ended the session's hold on the peer")

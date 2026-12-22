@@ -361,7 +361,7 @@ func TestAUsageFetchTheBoxAnswersRestartsTheGrace(t *testing.T) {
 			t.Helper()
 			localUpstreamAnswered(pool)
 			req := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(`{}`))
-			server.forwardToPeer(pool, req, "claude", "s1", "/v1/messages", "", []byte(`{}`), remotePoolHoldSet, "peer-acct")
+			server.forwardToPeer(pool, req, "claude", "s1", "/v1/messages", "", session.NewBody([]byte(`{}`)), remotePoolHoldSet, "peer-acct")
 			failed := e2eLogLines(logs, "remote pool forward failed")
 			return failed[len(failed)-1]
 		}
@@ -421,7 +421,7 @@ func TestAPeerDownPastTheGraceKeepsEveryHoldWithOneLine(t *testing.T) {
 		t.Helper()
 		localUpstreamAnswered(pool)
 		req := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(`{}`))
-		server.forwardToPeer(pool, req, "claude", "a-new-session", "/v1/messages", "", []byte(`{}`), remotePoolHoldSet, "")
+		server.forwardToPeer(pool, req, "claude", "a-new-session", "/v1/messages", "", session.NewBody([]byte(`{}`)), remotePoolHoldSet, "")
 		failed := e2eLogLines(logs, "remote pool forward failed")
 		return failed[len(failed)-1]
 	}

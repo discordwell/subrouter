@@ -142,7 +142,7 @@ func TestPeerTransientFailureKeepsTheHold(t *testing.T) {
 	server, key := heldSessionServer(t, peer.URL)
 
 	req := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(`{}`))
-	if _, ok := server.remotePoolForward(req, "claude", "s1", "/v1/messages", "", []byte(`{}`), true); ok {
+	if _, ok := server.remotePoolForward(req, "claude", "s1", "/v1/messages", "", session.NewBody([]byte(`{}`)), true); ok {
 		t.Fatal("a transient peer failure was handed to the client instead of served locally")
 	}
 	if !server.RemotePool.delegations.active(key, time.Now()) {
@@ -161,7 +161,7 @@ func TestPeerDeclineStillEndsTheHold(t *testing.T) {
 	server, key := heldSessionServer(t, peer.URL)
 
 	req := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(`{}`))
-	server.remotePoolForward(req, "claude", "s1", "/v1/messages", "", []byte(`{}`), true)
+	server.remotePoolForward(req, "claude", "s1", "/v1/messages", "", session.NewBody([]byte(`{}`)), true)
 	if server.RemotePool.delegations.active(key, time.Now()) {
 		t.Fatal("a peer whose pool is spent kept the session")
 	}
@@ -220,7 +220,7 @@ func TestBreakerOpeningFindsThePeerDownForEverySessionHeldOnIt(t *testing.T) {
 			localUpstreamAnswered(server.RemotePool)
 		}
 		req := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(`{}`))
-		server.remotePoolForward(req, "claude", "s1", "/v1/messages", "", []byte(`{}`), true)
+		server.remotePoolForward(req, "claude", "s1", "/v1/messages", "", session.NewBody([]byte(`{}`)), true)
 	}
 	if server.RemotePool.breaker.allow(time.Now()) {
 		t.Fatal("calibration: the breaker did not open")

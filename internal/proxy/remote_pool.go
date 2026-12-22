@@ -1,7 +1,6 @@
 package proxy
 
 import (
-	"bytes"
 	"context"
 	"crypto/subtle"
 	"crypto/tls"
@@ -2068,7 +2067,7 @@ func (s Server) remotePoolDelegated(agentType, sessionID string) bool {
 // run its own upstreamForRequest/pathForUpstream against its own account.
 // hold=false forwards one turn without creating or refreshing the session's
 // hold: the session stays bound where it was (remotePoolHoldNone).
-func (s Server) remotePoolForward(r *http.Request, agentType, sessionID, clientPath, rawQuery string, body []byte, hold bool) (*http.Response, bool) {
+func (s Server) remotePoolForward(r *http.Request, agentType, sessionID, clientPath, rawQuery string, body *session.Body, hold bool) (*http.Response, bool) {
 	mode := remotePoolHoldNone
 	if hold {
 		mode = remotePoolHoldSet
@@ -2100,7 +2099,7 @@ const (
 
 // remotePoolForwardMode is remotePoolForward with an explicit hold mode: an
 // UNTARGETED forward to the first peer, exactly as before targets existed.
-func (s Server) remotePoolForwardMode(r *http.Request, agentType, sessionID, clientPath, rawQuery string, body []byte, mode remotePoolHoldMode) (*http.Response, bool) {
+func (s Server) remotePoolForwardMode(r *http.Request, agentType, sessionID, clientPath, rawQuery string, body *session.Body, mode remotePoolHoldMode) (*http.Response, bool) {
 	out := s.forwardToPeer(s.firstPeer(), r, agentType, sessionID, clientPath, rawQuery, body, mode, "")
 	return out.Resp, out.Served
 }
@@ -2151,7 +2150,7 @@ func (o peerForwardOutcome) clientGone() bool {
 // by Kind alone: forced ends the hold (a side request's never), transient and
 // a client cancel leave it. The breaker and the pre-claim follow the rules the
 // single-peer forward always had.
-func (s Server) forwardToPeer(pool *RemotePool, r *http.Request, agentType, sessionID, clientPath, rawQuery string, body []byte, mode remotePoolHoldMode, target string) peerForwardOutcome {
+func (s Server) forwardToPeer(pool *RemotePool, r *http.Request, agentType, sessionID, clientPath, rawQuery string, body *session.Body, mode remotePoolHoldMode, target string) peerForwardOutcome {
 	if pool == nil || pool.URL == nil || r == nil {
 		return peerForwardOutcome{Switch: accountSwitch{switchTransient, "no_peer"}}
 	}
@@ -2166,7 +2165,7 @@ func (s Server) forwardToPeer(pool *RemotePool, r *http.Request, agentType, sess
 	destination.Path = pool.URL.Path + clientPath
 	destination.RawQuery = rawQuery
 
-	outReq, err := http.NewRequestWithContext(r.Context(), r.Method, destination.String(), bytes.NewReader(body))
+	outReq, err := http.NewRequestWithContext(r.Context(), r.Method, destination.String(), nil)
 	if err != nil {
 		return peerForwardOutcome{Switch: accountSwitch{switchTransient, "request_build_failed"}}
 	}
@@ -2219,10 +2218,7 @@ func (s Server) forwardToPeer(pool *RemotePool, r *http.Request, agentType, sess
 		outReq.Header.Set("Authorization", "Bearer "+pool.Token)
 	}
 	outReq.Host = destination.Host
-	outReq.ContentLength = int64(len(body))
-	outReq.GetBody = func() (io.ReadCloser, error) {
-		return io.NopCloser(bytes.NewReader(body)), nil
-	}
+	body.Attach(outReq)
 
 	key := session.ScopedSessionKey(agentType, sessionID)
 	now := time.Now()
@@ -2485,27 +2481,17 @@ func (s Server) serveRemotePool(w http.ResponseWriter, r *http.Request, agentTyp
 	return s.serveOnePeerAttempt(w, r, s.firstPeer(), agentType, sessionID, body, mode, "").Served
 }
 
-// replayableForwardBody buffers the request body once so every peer attempt of
-// a turn -- a refusal, a recompute, the next peer -- sends byte-identical
-// bytes, and restores r.Body so a decline leaves the request intact for
-// whatever the handler does next. A websocket upgrade has no body (ok, nil).
-//
-// LimitReader would silently truncate an oversized body into a request the
-// peer would answer as if it were complete. Refuse instead: the same cap
-// already excludes these from the replayable path entirely.
-func replayableForwardBody(r *http.Request) ([]byte, bool) {
+// replayableForwardBody is the request body every peer attempt of a turn -- a
+// refusal, a recompute, the next peer -- sends, and leaves r.Body unread so a
+// decline leaves the request intact for whatever the handler does next. A
+// websocket upgrade has no body (nil, true). A body too large to keep is not
+// forwarded.
+func replayableForwardBody(r *http.Request) (*session.Body, bool) {
 	if websocket.IsWebSocketUpgrade(r) {
 		return nil, true
 	}
-	if r.ContentLength > replayablePostMaxBodyBytes {
-		return nil, false
-	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, replayablePostMaxBodyBytes+1))
-	if err != nil || int64(len(body)) > replayablePostMaxBodyBytes {
-		return nil, false
-	}
-	r.Body = io.NopCloser(bytes.NewReader(body))
-	return body, true
+	body, err := keepBody(r)
+	return body, err == nil
 }
 
 // serveOnePeerAttempt makes one attempt on one peer and, only when it served,
@@ -2517,7 +2503,7 @@ func replayableForwardBody(r *http.Request) ([]byte, bool) {
 // burned five reconnects before falling back to HTTPS. Codex opens every model
 // turn this way, so it is dialed as a socket; each attempt re-dials before the
 // client is upgraded, which is what makes a refused socket replayable too.
-func (s Server) serveOnePeerAttempt(w http.ResponseWriter, r *http.Request, pool *RemotePool, agentType, sessionID string, body []byte, mode remotePoolHoldMode, target string) peerForwardOutcome {
+func (s Server) serveOnePeerAttempt(w http.ResponseWriter, r *http.Request, pool *RemotePool, agentType, sessionID string, body *session.Body, mode remotePoolHoldMode, target string) peerForwardOutcome {
 	if websocket.IsWebSocketUpgrade(r) {
 		return s.serveWebSocketToPeer(w, r, pool, agentType, sessionID, mode, target)
 	}
@@ -2943,13 +2929,8 @@ func (s Server) remotePoolStageResponse(r *http.Request, agentType, sessionID, c
 	if r == nil || r.GetBody == nil || !s.remotePoolEligible(r) {
 		return nil, false
 	}
-	rc, err := r.GetBody()
-	if err != nil {
-		return nil, false
-	}
-	body, err := io.ReadAll(rc)
-	rc.Close()
-	if err != nil {
+	body, ok := replayedBody(r.Context(), r.GetBody)
+	if !ok {
 		return nil, false
 	}
 	resp, ok := s.remotePoolForward(r, agentType, sessionID, clientPath, rawQuery, body, true)

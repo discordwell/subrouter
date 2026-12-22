@@ -6948,3 +6948,23 @@ Five tests in `cmd/subrouter` are red under `sr-local-ci` on the Mac at every co
 - Knobs: none. The numbers are `maxLargeUploads`, `largeUploadMinBytes` and `largeUploadMaxWait`.
 - Code: `internal/proxy/upload_slots.go`, `internal/proxy/upstream_attempt.go` (`inflightAttemptTransport`)
 - Tests: `TestLargeTurnsKeepBeingServedHoweverTheyMove`, `TestAnUploadSlotComesBackHoweverTheAttemptEnds`, `TestALargePostIsSentWithoutASlotWhenNoneComesFree`
+
+## 152. A turn's request is in memory once, and not at all once its answer starts
+
+- What: a turn's request body is read into memory once. The inspection of its model and session, every retry, the hold and every forward to a peer share those bytes (`session.Body`). They are let go when the first byte of the answer goes to the client, since nothing sends a turn again after that. An upload still under way keeps them to its end.
+- Why: on 2026-12-22 a box with 1.9 GB went to swap with about 130 turns open. Right after a collection 0.4 to 0.5 GB was live, 98% of it in objects over 32 KB, against 250 to 330 MB of uploaded requests in the open turns. With `GOMEMLIMIT` and `GOGC` unset, Go lets the heap grow to twice what is live.
+- Bodies in memory for each open turn, in `TestATurnKeepsItsBodyOnceAndOnlyUntilItsAnswerStarts`:
+
+  | | before | after |
+  |---|---|---|
+  | served here, no answer yet | 2.04 | 1.02 |
+  | sent to a peer from the public listener, no answer yet | 1.04 | 1.02 |
+  | either, answer under way | 2.06 and 1.06 | 0.03 |
+
+- A limit on all of it: turns with no answer yet, whatever they wait for, may keep a third of `GOMEMLIMIT` in bodies, or 1 GiB when it is unset. One past that gets a 503 with `X-Subrouter-Reason: request_memory_full` and `Retry-After: 5`, and its body is not kept. A peer daemon gets the transient 429 of a busy account instead, which keeps the chat's hold. A turn that finds nothing kept is always let in.
+- What the two older limits bound: `SUBROUTER_HOLD_MAX_BYTES` counts only turns in a §58 hold, which the public listener never has, and is now at most half of the new limit. `replayablePostMaxBodyBytes` is 128 MiB for one request and says nothing about the total.
+- Health reports `request_bodies`: the turns that keep one, the bytes, and the limit.
+- Not covered: a Codex turn on a websocket keeps a copy of its own until its output starts, and transcripts, when on, keep what they record.
+- Knobs: none new.
+- Code: `session/body.go`, `internal/proxy/turn_body.go`, `internal/proxy/hold.go`
+- Tests: the one above, which also covers a turn waiting out a 429 and one held after a 502; `TestWaitingTurnsKeepNoMoreThanTheLimit`; `TestABodyLargerThanTheLimitIsServedAlone`; `TestAReleasedBodyFinishesTheUploadsUnderWayAndStartsNoMore`

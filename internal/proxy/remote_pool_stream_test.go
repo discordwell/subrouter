@@ -158,7 +158,7 @@ func TestRemotePoolLongStreamOutlivesTheOldTotalCap(t *testing.T) {
 			start := time.Now()
 			done := make(chan peerForwardOutcome, 1)
 			go func() {
-				done <- server.serveOnePeerAttempt(rec, req, pool, "claude", "sess-long", []byte(`{}`), remotePoolHoldSet, "")
+				done <- server.serveOnePeerAttempt(rec, req, pool, "claude", "sess-long", session.NewBody([]byte(`{}`)), remotePoolHoldSet, "")
 			}()
 			select {
 			case out := <-done:
@@ -186,7 +186,7 @@ func TestRemotePoolLongStreamOutlivesTheOldTotalCap(t *testing.T) {
 			pool := newPipePeer(t, answer)
 			server := Server{RemotePool: pool}
 			req := forwardRequest(t, http.MethodPost, "/v1/messages", []byte(`{}`))
-			resp, ok := server.remotePoolForward(req, "claude", "sess-long", "/v1/messages", "", []byte(`{}`), true)
+			resp, ok := server.remotePoolForward(req, "claude", "sess-long", "/v1/messages", "", session.NewBody([]byte(`{}`)), true)
 			if !ok {
 				t.Fatal("forward declined")
 			}
@@ -241,7 +241,7 @@ func TestRemotePoolStalledStreamIsCutAtTheIdleBoundAndLogged(t *testing.T) {
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
-				server.serveOnePeerAttempt(rec, req, pool, "claude", "sess-stall", []byte(`{}`), remotePoolHoldSet, "acct-a")
+				server.serveOnePeerAttempt(rec, req, pool, "claude", "sess-stall", session.NewBody([]byte(`{}`)), remotePoolHoldSet, "acct-a")
 			}()
 			select {
 			case <-done:
@@ -276,7 +276,7 @@ func TestRemotePoolStalledStreamIsCutAtTheIdleBoundAndLogged(t *testing.T) {
 			var logs syncBuffer
 			server := Server{RemotePool: pool, Logger: slog.New(slog.NewTextHandler(&logs, nil))}
 			req := forwardRequest(t, http.MethodPost, "/v1/messages", []byte(`{}`))
-			resp, ok := server.remotePoolForward(req, "claude", "sess-stall", "/v1/messages", "", []byte(`{}`), true)
+			resp, ok := server.remotePoolForward(req, "claude", "sess-stall", "/v1/messages", "", session.NewBody([]byte(`{}`)), true)
 			if !ok {
 				t.Fatal("forward declined")
 			}
@@ -339,7 +339,7 @@ func TestRemotePoolCutStreamHangsUpOnTheClient(t *testing.T) {
 	server := Server{RemotePool: pool, Logger: slog.New(slog.NewTextHandler(&logs, nil))}
 	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
-		server.serveOnePeerAttempt(w, r, pool, "claude", "sess-cut", body, remotePoolHoldSet, "")
+		server.serveOnePeerAttempt(w, r, pool, "claude", "sess-cut", session.NewBody(body), remotePoolHoldSet, "")
 	}))
 	defer front.Close()
 
@@ -417,7 +417,7 @@ func TestRemotePoolStalledUploadFailsTheForwardAndCountsAStrike(t *testing.T) {
 		start := time.Now()
 		done := make(chan peerForwardOutcome, 1)
 		go func() {
-			done <- server.serveOnePeerAttempt(httptest.NewRecorder(), req, pool, "claude", "sess-upload", body, remotePoolHoldSet, "")
+			done <- server.serveOnePeerAttempt(httptest.NewRecorder(), req, pool, "claude", "sess-upload", session.NewBody(body), remotePoolHoldSet, "")
 		}()
 		var out peerForwardOutcome
 		select {
@@ -484,7 +484,7 @@ func TestRemotePoolSlowUploadThatKeepsMovingIsNotCut(t *testing.T) {
 		start := time.Now()
 		done := make(chan peerForwardOutcome, 1)
 		go func() {
-			done <- server.serveOnePeerAttempt(rec, req, pool, "claude", "sess-slow-upload", body, remotePoolHoldSet, "")
+			done <- server.serveOnePeerAttempt(rec, req, pool, "claude", "sess-slow-upload", session.NewBody(body), remotePoolHoldSet, "")
 		}()
 		select {
 		case out := <-done:
@@ -604,7 +604,7 @@ func TestRemotePoolHoldOutlivesAnAnswerLongerThanItsTTL(t *testing.T) {
 
 		done := make(chan peerForwardOutcome, 1)
 		go func() {
-			done <- server.serveOnePeerAttempt(httptest.NewRecorder(), req, pool, "claude", "sess-marathon", []byte(`{}`), remotePoolHoldSet, "")
+			done <- server.serveOnePeerAttempt(httptest.NewRecorder(), req, pool, "claude", "sess-marathon", session.NewBody([]byte(`{}`)), remotePoolHoldSet, "")
 		}()
 		time.Sleep(ttl + 2*time.Minute)
 		if !pool.delegations.active(key, time.Now()) {

@@ -281,7 +281,7 @@ func TestANoRouteOpeningKeepsTheHoldsAndSaysWhy(t *testing.T) {
 	for i := 0; i < remotePoolFailuresToOpen; i++ {
 		localUpstreamAnswered(server.RemotePool)
 		req := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(`{}`))
-		server.forwardToPeer(server.RemotePool, req, "claude", "s1", "/v1/messages", "", []byte(`{}`), remotePoolHoldSet, "peer-acct")
+		server.forwardToPeer(server.RemotePool, req, "claude", "s1", "/v1/messages", "", session.NewBody([]byte(`{}`)), remotePoolHoldSet, "peer-acct")
 	}
 	if server.RemotePool.breaker.allow(time.Now()) {
 		t.Fatal("calibration: the breaker did not open")
@@ -324,7 +324,7 @@ func TestAnAnswerDuringTheOpeningForwardsFlightBlamesTheDeadPeer(t *testing.T) {
 	server.Logger = slog.New(slog.NewJSONHandler(logs, nil))
 	for i := 0; i < remotePoolFailuresToOpen; i++ {
 		req := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(`{}`))
-		server.forwardToPeer(pool, req, "claude", "s1", "/v1/messages", "", []byte(`{}`), remotePoolHoldSet, "peer-acct")
+		server.forwardToPeer(pool, req, "claude", "s1", "/v1/messages", "", session.NewBody([]byte(`{}`)), remotePoolHoldSet, "peer-acct")
 	}
 	failed := e2eLogLines(logs, "remote pool forward failed")
 	if len(failed) != remotePoolFailuresToOpen || !e2eLineSays(failed[1], "breaker_opened", true) || !e2eLineSays(failed[1], "peer_down", true) {
@@ -381,7 +381,7 @@ func TestAColdLinkAfterRecoveryKeepsEveryHold(t *testing.T) {
 	forward := func() map[string]any {
 		t.Helper()
 		req := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(`{}`))
-		server.forwardToPeer(pool, req, "claude", "s1", "/v1/messages", "", []byte(`{}`), remotePoolHoldSet, "peer-acct")
+		server.forwardToPeer(pool, req, "claude", "s1", "/v1/messages", "", session.NewBody([]byte(`{}`)), remotePoolHoldSet, "peer-acct")
 		failed := e2eLogLines(logs, "remote pool forward failed")
 		return failed[len(failed)-1]
 	}
@@ -790,7 +790,7 @@ func TestTheHoldsKeptLineCountsTheTrippingForwardsOwnClaim(t *testing.T) {
 	server.Logger = slog.New(slog.NewJSONHandler(logs, nil))
 	for i := 0; i < remotePoolFailuresToOpen; i++ {
 		req := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(`{}`))
-		server.forwardToPeer(pool, req, "claude", "new", "/v1/messages", "", []byte(`{}`), remotePoolHoldSet, "peer-acct")
+		server.forwardToPeer(pool, req, "claude", "new", "/v1/messages", "", session.NewBody([]byte(`{}`)), remotePoolHoldSet, "peer-acct")
 	}
 	if claimedInFlight.Load() != remotePoolFailuresToOpen {
 		t.Fatalf("calibration: the session was pre-claimed on %d of %d forwards, want every one", claimedInFlight.Load(), remotePoolFailuresToOpen)

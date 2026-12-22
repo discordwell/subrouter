@@ -76,7 +76,7 @@ func TestForwardsThatFailInOneBlipCountAsOneFailure(t *testing.T) {
 	server.RemotePool.delegations.set(other, time.Now(), remotePoolDelegationTTLFor("claude"), "peer-acct", "box")
 	forward := func() bool {
 		req := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(`{}`))
-		_, ok := server.remotePoolForward(req, "claude", "s1", "/v1/messages", "", []byte(`{}`), true)
+		_, ok := server.remotePoolForward(req, "claude", "s1", "/v1/messages", "", session.NewBody([]byte(`{}`)), true)
 		return ok
 	}
 

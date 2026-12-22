@@ -106,6 +106,8 @@ type holdRigOptions struct {
 	refugeeSlots func(peer, account, poolModel string) int
 	// retryAfterMax is Server.ClientRetryAfterMax; zero is off.
 	retryAfterMax time.Duration
+	// bodies bounds the request bodies kept; nil is the process's budget.
+	bodies *bodyBudget
 }
 
 // hookedHandler runs hook on each record before next handles it.
@@ -224,6 +226,7 @@ func newHoldRig(t *testing.T, opts holdRigOptions) *holdRig {
 
 		refugeeSlotsOverride: opts.refugeeSlots,
 		ClientRetryAfterMax:  opts.retryAfterMax,
+		bodies:               opts.bodies,
 	}
 	handler := server.Handler()
 	if opts.public {
@@ -868,14 +871,14 @@ func TestHoldEndSaysAnsweredWhenTheClientHangsUpAfterTheAnswer(t *testing.T) {
 			ctx, leave := context.WithCancel(context.Background())
 			defer leave()
 			var attempts atomic.Int64
-			held := server.holdOnTransientFailure(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			held := server.keepTurnBody(server.holdOnTransientFailure(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if attempts.Add(1) == 1 {
 					noteHoldable(r.Context(), holdMark{status: http.StatusBadGateway, reason: "upstream_unreachable:dns"})
 					http.Error(w, "upstream request failed", http.StatusBadGateway)
 					return
 				}
 				tc.hangUp(w, leave)
-			}))
+			})))
 			req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/messages", strings.NewReader(`{"model":"claude-opus-5-5"}`))
 			req.Header.Set("Authorization", "Bearer "+holdTestProxyToken)
 			held.ServeHTTP(httptest.NewRecorder(), req)

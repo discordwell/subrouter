@@ -1,0 +1,312 @@
+package proxy
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"net/http"
+	"runtime/debug"
+	"strings"
+	"sync"
+
+	"github.com/discordwell/subrouter/session"
+	"github.com/gorilla/websocket"
+)
+
+// A turn's request body is in memory once, and only while the turn may still
+// have to send it again (PATCHES §152). keepTurnBody reads it, everything
+// inside shares it (session.Body), and the first byte of the answer to the
+// client lets it go: no hold, retry or failover sends a turn again after that.
+
+// bodyLimitWithoutMemoryLimit is what all turns may keep when the process has
+// no GOMEMLIMIT.
+const bodyLimitWithoutMemoryLimit = 1 << 30
+
+// defaultBodyLimit is a third of GOMEMLIMIT: the collector needs room for
+// garbage beside what is kept.
+func defaultBodyLimit() int64 {
+	if limit := debug.SetMemoryLimit(-1); limit != math.MaxInt64 {
+		return limit / 3
+	}
+	return bodyLimitWithoutMemoryLimit
+}
+
+// bodyBudget bounds the bodies of all turns that have no answer yet, whatever
+// they wait for: an upstream, a queue, a paused account or a hold.
+type bodyBudget struct {
+	mu    sync.Mutex
+	limit int64
+	kept  int64
+	turns int
+}
+
+var processBodies = &bodyBudget{limit: defaultBodyLimit()}
+
+func (s Server) bodyBudget() *bodyBudget {
+	if s.bodies != nil {
+		return s.bodies
+	}
+	return processBodies
+}
+
+// take reserves size bytes. A turn that finds nothing kept is always let in,
+// so a body larger than the limit is served alone and not refused for ever.
+func (b *bodyBudget) take(size int64) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.kept > 0 && b.kept+size > b.limit {
+		return false
+	}
+	b.kept += size
+	b.turns++
+	return true
+}
+
+func (b *bodyBudget) add(size int64, turns int) {
+	b.mu.Lock()
+	b.kept += size
+	b.turns += turns
+	b.mu.Unlock()
+}
+
+func (b *bodyBudget) status() map[string]int64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return map[string]int64{"turns": int64(b.turns), "kept_bytes": b.kept, "limit_bytes": b.limit}
+}
+
+// turnBodies is every body one turn keeps: the client's, and any rewrite of
+// it (Fable to Opus). A nil turnBodies keeps nothing and charges nobody.
+type turnBodies struct {
+	budget *bodyBudget
+
+	mu       sync.Mutex
+	bodies   []*session.Body
+	reserved int64 // taken from the budget and not yet used by a body
+	charged  int64
+	counted  bool
+	released bool
+}
+
+type turnBodiesKey struct{}
+
+func turnBodiesFrom(ctx context.Context) *turnBodies {
+	turn, _ := ctx.Value(turnBodiesKey{}).(*turnBodies)
+	return turn
+}
+
+// reserve takes room for a body before a byte of it is read.
+func (t *turnBodies) reserve(size int64) bool {
+	if !t.budget.take(size) {
+		return false
+	}
+	t.mu.Lock()
+	t.reserved, t.charged, t.counted = size, size, true
+	t.mu.Unlock()
+	return true
+}
+
+func (t *turnBodies) keep(data []byte) *session.Body {
+	body := session.NewBody(data)
+	if t == nil {
+		return body
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.released {
+		return body
+	}
+	t.bodies = append(t.bodies, body)
+	more := max(body.Size()-t.reserved, 0)
+	t.reserved = max(t.reserved-body.Size(), 0)
+	t.charged += more
+	turns := 0
+	if !t.counted {
+		t.counted, turns = true, 1
+	}
+	t.budget.add(more, turns)
+	return body
+}
+
+func (t *turnBodies) release() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.released {
+		return
+	}
+	t.released = true
+	for _, body := range t.bodies {
+		body.Release()
+	}
+	t.bodies = nil
+	if t.counted {
+		t.budget.add(-t.charged, -1)
+	}
+}
+
+var errBodyTooLarge = fmt.Errorf("request body is larger than %d MiB", replayablePostMaxBodyBytes>>20)
+
+// keepBody is r's whole body, read the first time the turn asks for it. A body
+// that is too large is left as it was.
+func keepBody(r *http.Request) (*session.Body, error) {
+	if r.Body == nil || r.Body == http.NoBody {
+		return nil, nil
+	}
+	if body := session.BodyFrom(r.Body); body != nil {
+		return body, nil
+	}
+	if r.ContentLength > replayablePostMaxBodyBytes {
+		return nil, errBodyTooLarge
+	}
+	data, err := readBody(r.Body, r.ContentLength)
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > replayablePostMaxBodyBytes {
+		r.Body = prefixReadCloser{Reader: io.MultiReader(bytes.NewReader(data), r.Body), Closer: r.Body}
+		return nil, errBodyTooLarge
+	}
+	if err := r.Body.Close(); err != nil {
+		return nil, err
+	}
+	body := turnBodiesFrom(r.Context()).keep(data)
+	body.Attach(r)
+	return body, nil
+}
+
+// readBody reads a body of a declared length into a buffer of that length:
+// io.ReadAll throws away as many bytes again while its buffer grows.
+func readBody(from io.Reader, length int64) ([]byte, error) {
+	if length <= 0 {
+		return io.ReadAll(io.LimitReader(from, replayablePostMaxBodyBytes+1))
+	}
+	data := make([]byte, length)
+	if _, err := io.ReadFull(from, data); err != nil {
+		if errors.Is(err, io.EOF) {
+			err = io.ErrUnexpectedEOF
+		}
+		return nil, err
+	}
+	// The end is read too: a transcript of the request waits for it.
+	rest, err := io.ReadAll(io.LimitReader(from, replayablePostMaxBodyBytes+1-length))
+	if err != nil {
+		return nil, err
+	}
+	return append(data, rest...), nil
+}
+
+// replayedBody is the body getBody replays, without a copy when it is a kept
+// one.
+func replayedBody(ctx context.Context, getBody func() (io.ReadCloser, error)) (*session.Body, bool) {
+	if getBody == nil {
+		return nil, false
+	}
+	rc, err := getBody()
+	if err != nil {
+		return nil, false
+	}
+	if body := session.BodyFrom(rc); body != nil {
+		return body, true
+	}
+	defer rc.Close()
+	data, err := io.ReadAll(rc)
+	if err != nil {
+		return nil, false
+	}
+	return turnBodiesFrom(ctx).keep(data), true
+}
+
+// keepsWholeBody is a request whose body is read before anything looks at it:
+// one the hold may send again, or one with JSON to inspect. Any other body is
+// kept only if a later step asks, and else streamed.
+func (s Server) keepsWholeBody(r *http.Request) bool {
+	if r.ContentLength <= 0 || r.ContentLength > replayablePostMaxBodyBytes {
+		return false
+	}
+	return s.holds(r) || strings.Contains(r.Header.Get("Content-Type"), "json")
+}
+
+const (
+	bodyMemoryReason     = "request_memory_full"
+	bodyMemoryRetryAfter = "5"
+)
+
+// keepTurnBody wraps the provider proxy, outside the hold.
+func (s Server) keepTurnBody(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// A caller the proxy will refuse gets its 401 with its body unread:
+		// reading first would let anyone who can reach the listener make it
+		// keep 128 MiB per request.
+		if _, authorized := s.proxyCaller(r); !authorized || websocket.IsWebSocketUpgrade(r) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		turn := &turnBodies{budget: s.bodyBudget()}
+		defer turn.release()
+		r = r.WithContext(context.WithValue(r.Context(), turnBodiesKey{}, turn))
+		if s.keepsWholeBody(r) {
+			if !turn.reserve(r.ContentLength) {
+				s.refuseForBodyMemory(w, r)
+				return
+			}
+			if _, err := keepBody(r); err != nil {
+				http.Error(w, "buffer retryable request body: "+err.Error(), http.StatusBadGateway)
+				return
+			}
+		}
+		next.ServeHTTP(&answerWriter{ResponseWriter: w, turn: turn}, r)
+	})
+}
+
+// refuseForBodyMemory answers a turn there is no room for. Its body is read
+// and dropped first: net/http resets a connection whose upload it did not take,
+// and the client would see the reset and not the answer. Claude Code and Codex send a 503 again. A peer daemon would read a 503 as a
+// spent pool and move the chat, so it gets the transient 429 of a busy account
+// (writeTargetedAdmissionRejected), which serves only this turn elsewhere.
+func (s Server) refuseForBodyMemory(w http.ResponseWriter, r *http.Request) {
+	if s.Logger != nil {
+		status := s.bodyBudget().status()
+		s.Logger.Warn("turn refused: the requests waiting for an answer fill the memory set aside for them",
+			"path", r.URL.Path, "content_length", r.ContentLength,
+			"turns", status["turns"], "kept_bytes", status["kept_bytes"], "limit_bytes", status["limit_bytes"])
+	}
+	_, _ = io.Copy(io.Discard, r.Body)
+	status := http.StatusServiceUnavailable
+	if remotePoolInboundHop(r) > 0 {
+		status = http.StatusTooManyRequests
+		w.Header().Set(remotePoolTransientHeader, "1")
+	}
+	w.Header().Set("Retry-After", bodyMemoryRetryAfter)
+	w.Header().Set(subrouterReasonHeader, bodyMemoryReason)
+	http.Error(w, "subrouter: too many requests are waiting for an answer to keep this one in memory as well; send it again in a few seconds", status)
+}
+
+// answerWriter lets the turn's bodies go when the answer to the client starts.
+type answerWriter struct {
+	http.ResponseWriter
+	turn *turnBodies
+}
+
+func (w *answerWriter) WriteHeader(status int) {
+	if status >= http.StatusOK {
+		w.turn.release()
+	}
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *answerWriter) Write(p []byte) (int, error) {
+	w.turn.release()
+	return w.ResponseWriter.Write(p)
+}
+
+func (w *answerWriter) Flush() { _ = w.FlushError() }
+
+func (w *answerWriter) FlushError() error {
+	w.turn.release()
+	return http.NewResponseController(w.ResponseWriter).Flush()
+}
+
+func (w *answerWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
