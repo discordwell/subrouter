@@ -1340,17 +1340,19 @@ func TestAStartedBoxClaimsNoSessionThatWentOnElsewhere(t *testing.T) {
 func TestASessionPlacedByTheOtherBoxCountsAtOnce(t *testing.T) {
 	SetBudgetRouting(true)
 	t.Cleanup(func() { SetBudgetRouting(false) })
-	// Each burns down: a few percent for a day takes a handful of sessions.
-	p := newPair(t, map[string]string{"ann": boxUsage(100)}, map[string]string{"bee": usageRolling(70, 20*time.Hour), "bob": usageRolling(70, 20*time.Hour)}, nil, nil)
+	// Both burn down, bee first: what is left of a last day takes a handful of
+	// sessions.
+	last := func(rollsIn time.Duration) string { return e2eUsage(time.Now(), 5, 4*time.Hour, 70, rollsIn) }
+	p := newPair(t, map[string]string{"ann": boxUsage(100)}, map[string]string{"bee": last(16 * time.Hour), "bob": last(22 * time.Hour)}, nil, nil)
 	verdict := func(name string) selectacct.NewSessionVerdict {
 		return p.b.server.selectionScheduler("", "").NewSessionVerdict(accounts.ProviderClaude, name, time.Now())
 	}
-	most := verdict("bee").AllowedSessions
-	if most < 2 || most > 16 || verdict("bob").AllowedSessions != most {
+	bee, bob := verdict("bee").AllowedSessions, verdict("bob").AllowedSessions
+	if bee < 2 || bee > 16 || bob < 2 || bob > 16 {
 		t.Fatalf("calibration: %+v, %+v", verdict("bee"), verdict("bob"))
 	}
 	relayed := http.Header{relay.ReachesHeader: {p.a.pin + "," + p.b.pin}}
-	for i := 1; i <= 2*most; i++ {
+	for i := 1; i <= bee+bob; i++ {
 		got := p.claude(t, p.a.front.URL, "s"+strconv.Itoa(i), relayed)
 		if got.status != http.StatusMisdirectedRequest {
 			t.Fatalf("session %d: status %d\n%s", i, got.status, p.logged())
@@ -1359,8 +1361,13 @@ func TestASessionPlacedByTheOtherBoxCountsAtOnce(t *testing.T) {
 			t.Fatalf("B counts %d sessions after %d were placed", live, i)
 		}
 	}
-	if bee, bob := verdict("bee"), verdict("bob"); bee.LiveSessions != most || bob.LiveSessions != most || bee.Eligible || bob.Eligible {
-		t.Errorf("after %d sessions: %+v, %+v; want both full at %d", 2*most, bee, bob, most)
+	if on, other := verdict("bee"), verdict("bob"); on.LiveSessions != bee || other.LiveSessions != bob || on.Eligible || other.Eligible {
+		t.Errorf("after %d sessions: %+v, %+v; want them full at %d and %d", bee+bob, on, other, bee, bob)
+	}
+	for _, decision := range e2eLogLines(p.a.logs, "remote pool decision") {
+		if decision["target_account"] == "" {
+			t.Fatalf("A named no account: %v", decision)
+		}
 	}
 	if refused := e2eLogLines(p.b.logs, "targeted placement refused"); len(refused) != 0 {
 		t.Errorf("B refused %d placements: A did not count what it had placed", len(refused))
@@ -1372,7 +1379,7 @@ func TestASessionPlacedByTheOtherBoxCountsAtOnce(t *testing.T) {
 	if got := p.claude(t, p.b.front.URL, "s1", relayed); got.status != http.StatusOK {
 		t.Fatalf("the first turn: status %d", got.status)
 	}
-	if live := verdict("bee").LiveSessions + verdict("bob").LiveSessions; live != 2*most {
-		t.Errorf("B counts %d sessions after one's first turn; want %d", live, 2*most)
+	if live := verdict("bee").LiveSessions + verdict("bob").LiveSessions; live != bee+bob {
+		t.Errorf("B counts %d sessions after one's first turn; want %d", live, bee+bob)
 	}
 }
