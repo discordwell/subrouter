@@ -34,6 +34,8 @@ type World struct {
 	down  bool    // every connection is closed at once
 	// slowRenewal is how long the provider takes to answer a renewal that it has already carried out.
 	slowRenewal time.Duration
+	// busyRenewals is the status with which the providers put off every renewal, 0 for none.
+	busyRenewals int
 	// lostClaims is how many answers to a claim get lost after the claim was carried out.
 	lostClaims int
 	turns      map[string]int           // of each chat
@@ -201,7 +203,7 @@ func (a *Account) roll(now time.Time) {
 // can is whether the account answers this model now. A meter's last percent is nobody's to promise.
 func (a *Account) can(model string, now time.Time) bool {
 	a.roll(now)
-	if a.Dead || a.revoked[a.access] || a.OnHold && !now.Before(a.expires) || a.Five >= 99 {
+	if a.Dead || a.revoked[a.access] || a.OnHold && !now.Add(2*time.Minute).Before(a.expires) || a.Five >= 99 {
 		return false
 	}
 	if strings.Contains(model, "haiku") {
@@ -268,6 +270,11 @@ func (w *World) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 	}
 	path := host + r.URL.Path
 	if path == "platform.claude.com/v1/oauth/token" || path == "auth.openai.com/oauth/token" {
+		if w.busyRenewals != 0 {
+			w.tape.line("  provider is too busy to renew a login: %d", w.busyRenewals)
+			reply(w.busyRenewals, map[string]any{"error": map[string]string{"type": "overloaded_error", "message": "Overloaded"}})
+			return
+		}
 		status, v := w.token(path, body, now)
 		if slow := w.slowRenewal; slow > 0 {
 			w.mu.Unlock()

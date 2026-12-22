@@ -49,6 +49,48 @@ var kinds = []Kind{
 		l.happens(draw, 1+draw.IntN(4), mac.deploy, mac.restart, func() { mac.lid(time.Duration(10+draw.IntN(200)) * time.Minute) })
 		l.day(draw, mac, true)
 	}},
+	{"logins", func(l *Lab, draw *rand.Rand) {
+		// Every login runs out within the hour, and whatever can go wrong with one does.
+		mac := l.machine("mac")
+		mac.up()
+		with := l.mix(draw)
+		with.short = true
+		all := l.some(draw, with, "a", 2+draw.IntN(3))
+		for _, a := range all {
+			a.LoginFor = time.Duration(20+draw.IntN(50)) * time.Minute
+		}
+		mac.hold(all...)
+		one := func() *Account { return all[draw.IntN(len(all))] }
+		claude := func() *Account {
+			for {
+				if a := one(); !a.Codex {
+					return a
+				}
+			}
+		}
+		for_ := func(d time.Duration, on, off func()) func() {
+			return func() {
+				l.closed(Trouble{To: "the renewal of a login"}, d) // no way is closed, and the judge knows
+				l.mu.Lock()
+				on()
+				l.mu.Unlock()
+				time.AfterFunc(d, func() { l.mu.Lock(); off(); l.mu.Unlock() })
+			}
+		}
+		shared, held, dying := claude(), claude(), one() // only Anthropic puts an account on hold
+		l.happens(draw, 6+draw.IntN(8), mac.deploy, mac.restart,
+			for_(time.Duration(20+draw.IntN(200))*time.Second, func() { l.busyRenewals = []int{429, 529, 503}[draw.IntN(3)] }, func() { l.busyRenewals = 0 }),
+			for_(5*time.Minute, func() { l.slowRenewal = time.Duration(1+draw.IntN(12)) * time.Second }, func() { l.slowRenewal = 0 }),
+			for_(time.Duration(2+draw.IntN(5))*time.Minute, func() { mac.busyKeychain = 20 * time.Second }, func() { mac.busyKeychain = 0 }),
+			func() { mac.claudeCodeRenews(shared, time.Duration(1+draw.IntN(8))*time.Second) },
+			func() { mac.claudeCodeRenews(claude(), time.Duration(1+draw.IntN(8))*time.Second) },
+			func() { mac.write(claude(), "pro") },
+			func() { mac.settle() },
+			func() { l.closed(Trouble{To: "provider", Err: noName}, time.Duration(10+draw.IntN(200))*time.Second) },
+			func() { l.set(held.Name, func(a *Account) { a.OnHold = true }) },
+			func() { l.set(dying.Name, func(a *Account) { a.Dead = true }) })
+		l.busyDay(draw, with, mac)
+	}},
 	{"codex", func(l *Lab, draw *rand.Rand) {
 		mac := l.machine("mac")
 		mac.up()

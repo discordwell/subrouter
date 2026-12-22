@@ -259,7 +259,7 @@ func (m *Machine) up() {
 		w.ended <- err
 		close(w.ended) // whoever asks later is not kept waiting
 	}()
-	for range 200 {
+	for range 200 + int(m.busyKeychain.Seconds())*100 { // it asks the Keychain about each account first
 		time.Sleep(50 * time.Millisecond)
 		select {
 		case err := <-w.ended:
