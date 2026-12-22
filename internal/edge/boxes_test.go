@@ -93,14 +93,19 @@ var boxes = []Scenario{
 		time.Sleep(time.Minute)
 		c.turn()
 	}},
-	{"a-box-over-a-slow-line", virtual, func(s *Stage) {
+	{"a-box-over-a-thin-line", virtual, func(s *Stage) {
 		mac, box := s.lab.machine("mac"), s.lab.machine("box").box()
-		s.lab.closed(Trouble{From: mac.id, To: "box", Slow: time.Second}, 100*time.Hour)
+		s.lab.closed(Trouble{From: mac.id, To: "box", Slow: 300 * time.Millisecond}, 100*time.Hour)
 		mac.up()
 		box.up()
 		mac.hold(disliked("m1"))
-		box.hold(liked("b1"))
+		theirs := []*Account{liked("b1")}
+		for i := range 11 {
+			theirs = append(theirs, disliked(fmt.Sprintf("b%d", i+2)))
+		}
+		box.hold(theirs...)
 		mac.knows(box)
+		s.say("the page of the box's twelve accounts takes longer than three seconds on this line")
 		for i := range 3 {
 			mac.chat(fmt.Sprintf("s%d", i), opus).turn()
 			time.Sleep(time.Minute)
@@ -142,6 +147,9 @@ var boxes = []Scenario{
 		mac.lid(20 * time.Minute)
 		s.say("the lid was closed for 20 minutes, right after a request to the box had failed. The box answers later than the provider")
 		s.lab.closed(Trouble{From: mac.id, To: "box", Err: noName}, 90*time.Second)
+		own := mac.chat("s2", opus) // the provider answers the laptop again
+		own.pin = "m1"
+		go own.until(time.Second, 20)
 		<-done
 		c.until(5*time.Second, 10)
 		c.turn()
