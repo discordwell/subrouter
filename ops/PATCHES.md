@@ -7370,3 +7370,17 @@ Five tests in `cmd/subrouter` are red under `sr-local-ci` on the Mac at every co
 - Code: `internal/proxy/auto_reset_claim.go` (`resetRefusals`, `autoResetLatch`), `internal/proxy/auto_reset.go` (`autoResetNextFor`)
 - Tests: `TestOnlyADefiniteRefusalIsTriedAgainInTheLastHour`, `TestARefusedClaimIsSentSixTimesInTheHour`, `TestARefusalAtTheWallDaysBeforeDoesNotBlockTheLastHour`, `TestARefusalIsRememberedOverARestart`. On the code before this each of them had one claim where it wants more. `TestAFailedClaimLeavesTheTurnWithTodaysAnswer` is as it was.
 - Amends: §93.2 (never twice), §142 (what may be tried again)
+
+## 161. A new sign-in is removed here only when the server holds that very login
+
+- What: `sr claude move`, run again after a move that did not finish, compares the login here with the one the server holds, by their end dates (§159). The same date: the upload landed, and the copy here goes, also when the server has renewed the login since. An older date, or none: it did not land, and the login is sent. When it cannot be told, nothing is sent, nothing is removed, and the error names two commands that are safe: the move again, and a new sign-in.
+- Why: on 2026-12-22 a browser sign-in for a name that the box held with an older login never left the laptop. `tailscale status` had run out of its 2 seconds. The box listed the name, so the move run again took the old login for the new one and removed the only copy of the new one (§123.1 item 5).
+- The date: Claude Code sets it at the sign-in, to the millisecond. A renewal, the move and the server's import keep it.
+- A server from before §159 shows no dates and refuses a login that has one. So over a login with no date, the new one is sent only with its date. The refusal installs nothing, and both copies stay.
+- An upload that certainly never left this machine takes the mark off, whether the server lists the name or not. The next move is then a first one.
+- A browser sign-in into a named profile that is marked takes the mark off. §123.1 item 8 said so, but only a sign-in without a name did it.
+- A login here that has no date and was cut short in a move now needs a new sign-in to finish.
+- Knobs: none.
+- Code: `cmd/subrouter/sr_claude_move.go` (`loginOnServer`, `moveHeldClaudeProfile`, `failedMarkedMove`), `cmd/subrouter/sr_server_account_import.go`, `cmd/subrouter/sr_claude.go` (`publishProfileCompletion`)
+- Tests: `cmd/subrouter/sr_claude_move_login_test.go`. Before the change, `TestASignInThatNeverLeftThisMachineIsSentByTheNextMove` ended with the old login on the box and none here.
+- Amends: §123.1 items 4, 5 and 8, and the last but one risk of §123.3

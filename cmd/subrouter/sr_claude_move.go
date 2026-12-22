@@ -356,8 +356,8 @@ func (r srRunner) claudeServerAccounts(ctx context.Context, bound time.Duration)
 // anything is sent the profile is marked as moving to the server, in a
 // transaction of its own that publishes at once: from then on this machine
 // neither serves nor refreshes it, and the server is the only place the chain
-// can rotate. Every failure below leaves the mark, and running the move again
-// finishes it (moveHeldClaudeProfile).
+// can rotate. A failure below leaves the mark unless the upload certainly did
+// not land, and running the move again finishes it (moveHeldClaudeProfile).
 func (r srRunner) moveClaudeProfileTo(ctx context.Context, name string, server srServerConfig) error {
 	store := agentclaude.DefaultStore()
 	profile, ok := store.FindProfile(name)
@@ -414,39 +414,96 @@ func (r srRunner) moveClaudeProfileTo(ctx context.Context, name string, server s
 	return err
 }
 
-// stillMarked is how every failure of a marked move ends: what to run, and
-// why the copy here cannot be used until then.
+// stillMarked is how every failure of a marked move ends: why the copy here is
+// not used, and what to run. Both commands are safe whatever the server holds:
+// the move compares the two logins first (loginOnServer), and a sign-in ends
+// the move it finds.
 func (r srRunner) stillMarked(name string, server srServerConfig) string {
-	return fmt.Sprintf("%s stays marked here as moving to %s, which alone refreshes it; run the move again to finish: %s claude move %s %s",
-		name, server.Name, r.programOrSubrouter(), name, server.Name)
+	program := r.programOrSubrouter()
+	return fmt.Sprintf("%s stays marked here as moving to %s and is not used here; run the move again to finish: %s claude move %s %s; if that ends here too, sign in again: %s claude addr %s",
+		name, server.Name, program, name, server.Name, program, name)
+}
+
+// loginThere is the login a server holds under a profile's name, compared with
+// the login here.
+type loginThere int
+
+const (
+	loginUnclear loginThere = iota // cannot be told; the error says why
+	loginNone                      // the server lists no account of the name
+	loginOlder                     // another login, from an earlier sign-in
+	loginUndated                   // another login, unless the server keeps no dates
+	loginSame                      // the login here, renewed there or not
+)
+
+// loginOnServer tells the logins apart by their end dates. Claude Code sets a
+// login's date at the sign-in, to the millisecond, and nothing changes it: not
+// a renewal, not the move (PATCHES §159). The name proves nothing, since a
+// move usually replaces an older login of the same name (§161).
+func (r srRunner) loginOnServer(ctx context.Context, server srServerConfig, name string, here *agentclaude.CredentialInfo) (loginThere, error) {
+	listed, err := r.serverListsClaudeAccount(ctx, server, name)
+	if err != nil {
+		return loginUnclear, fmt.Errorf("could not read %s's accounts: %w", server.Name, err)
+	}
+	if !listed {
+		return loginNone, nil
+	}
+	endsHere := here.LoginEndsAt()
+	if endsHere.IsZero() {
+		return loginUnclear, fmt.Errorf("%s holds a login named %q, and the one here has no end date to compare it by", server.Name, name)
+	}
+	statuses, _, err := r.fetchServerUsageStatuses(ctx, server)
+	if err != nil {
+		return loginUnclear, fmt.Errorf("read %s usage-status: %w", server.Name, err)
+	}
+	for _, status := range statuses {
+		if status.Provider != accounts.ProviderClaude || !strings.EqualFold(status.ID, name) {
+			continue
+		}
+		switch endsThere := status.LoginEndsAt; {
+		case endsThere.Equal(endsHere):
+			return loginSame, nil
+		case endsThere.IsZero() && status.AuthChecked:
+			return loginUndated, nil
+		case endsThere.IsZero():
+			return loginUnclear, fmt.Errorf("%s holds a login named %q and has not checked it%s", server.Name, name, errorSuffix(status.Error))
+		case endsThere.Before(endsHere):
+			return loginOlder, nil
+		}
+		return loginUnclear, fmt.Errorf("%s holds a login named %q that ends later than the one here, so it may be a newer sign-in", server.Name, name)
+	}
+	return loginUnclear, fmt.Errorf("%s lists %q, but its usage-status does not report it", server.Name, name)
 }
 
 // moveHeldClaudeProfile is the move itself, run while the account transaction
 // and the profile's refresh lock are held, on a profile marked as moving to
 // server.
 //
-// resuming is a profile an earlier move marked and did not finish. The server
-// may already hold the chain and may have refreshed it since, which spends the
-// copy here, so that copy is sent again only when the server lists no Claude
-// account of the name at all. Listed and usable, the move finishes by removing
-// the copy here. Listed and not usable, it stops and keeps both: the copy here
-// cannot refresh, so nothing races.
+// resuming is a profile an earlier move marked and did not finish. If that
+// upload landed, the server may have renewed the login since, which spends the
+// copy here. So the server's login decides (loginOnServer): the same login
+// finishes the move by removing the copy here, another one means the upload
+// did not land and it is sent, and when that cannot be told both stay.
 func (r srRunner) moveHeldClaudeProfile(ctx context.Context, store agentclaude.Store, name string, server srServerConfig, publish func() error, resuming bool) error {
 	if resuming {
-		listed, err := r.serverListsClaudeAccount(ctx, server, name)
-		if err != nil {
-			return fmt.Errorf("could not read %s's accounts: %w; %s", server.Name, err, r.stillMarked(name, server))
+		here, err := store.ReadCredential(ctx, store.ClaudeConfigDir(name))
+		if err != nil || here == nil {
+			return fmt.Errorf("read %s's copy here: %v; %s", name, err, r.stillMarked(name, server))
 		}
-		if listed {
+		there, err := r.loginOnServer(ctx, server, name, here)
+		switch there {
+		case loginUnclear:
+			return fmt.Errorf("nothing was sent and nothing was removed: %w; %s", err, r.stillMarked(name, server))
+		case loginSame:
 			if err := r.verifyServerHoldsAccount(ctx, server, name); err != nil {
 				return fmt.Errorf("%s holds %s but cannot vouch for it: %w; %s", server.Name, name, err, r.stillMarked(name, server))
 			}
-			credential, err := store.ReadCredential(ctx, store.ClaudeConfigDir(name))
-			if err != nil || credential == nil {
-				return fmt.Errorf("read %s's copy here before removing it: %v; %s", name, err, r.stillMarked(name, server))
-			}
-			fmt.Fprintf(r.out, "%s already holds %q from an earlier move that did not finish.\n", server.Name, name)
-			return r.removeMovedProfile(ctx, store, name, server, *credential, publish)
+			fmt.Fprintf(r.out, "%s already holds this login for %q from an earlier move that did not finish.\n", server.Name, name)
+			return r.removeMovedProfile(ctx, store, name, server, *here, publish)
+		case loginOlder, loginUndated:
+			// A server that keeps no dates refuses a login that has one and
+			// installs nothing. Its undated login may be this one, renewed.
+			r.credentialUploadDated = true
 		}
 	}
 	// The RESOLVED server, not a second resolution inside the uploader. When the
@@ -454,24 +511,29 @@ func (r srRunner) moveHeldClaudeProfile(ctx context.Context, store agentclaude.S
 	// box1 and then verified box2.
 	uploaded, err := r.pushClaudeProfileTo(ctx, name, server, claudeUploadForMove)
 	if err != nil {
-		return r.failedMarkedMove(ctx, store, name, server, publish, fmt.Sprintf("upload %s to %s failed", name, server.Name), err)
+		notSent, _ := requestDidNothing(err)
+		return r.failedMarkedMove(ctx, store, name, server, publish, notSent, fmt.Sprintf("upload %s to %s failed", name, server.Name), err)
 	}
 	if err := r.verifyServerHoldsAccount(ctx, server, name); err != nil {
-		return r.failedMarkedMove(ctx, store, name, server, publish,
+		return r.failedMarkedMove(ctx, store, name, server, publish, false,
 			fmt.Sprintf("%s was uploaded but %s cannot use it", name, server.Name), err)
 	}
 	return r.removeMovedProfile(ctx, store, name, server, uploaded, publish)
 }
 
-// failedMarkedMove ends a move whose upload or check failed. When the server's
-// registry certainly lists no account of the name, nothing of it is there, so
-// the mark comes off and the copy here serves again, as a failed move always
-// left it. When the server lists one, or cannot be read, the upload may have
-// landed and the server may refresh it, so the copy here stays marked.
-func (r srRunner) failedMarkedMove(ctx context.Context, store agentclaude.Store, name string, server srServerConfig, publish func() error, what string, cause error) error {
-	listed, readErr := r.serverListsClaudeAccount(ctx, server, name)
-	if readErr != nil || listed {
-		return fmt.Errorf("%s -- local copy KEPT: %w; %s", what, cause, r.stillMarked(name, server))
+// failedMarkedMove ends a move whose upload or check failed. The mark comes
+// off, and the copy here serves again, when the upload certainly never left
+// this machine (notSent) or the server's registry lists no account of the
+// name. Otherwise it may have landed and the server may refresh it, so the
+// copy here stays marked.
+func (r srRunner) failedMarkedMove(ctx context.Context, store agentclaude.Store, name string, server srServerConfig, publish func() error, notSent bool, what string, cause error) error {
+	why := "nothing was sent"
+	if !notSent {
+		listed, readErr := r.serverListsClaudeAccount(ctx, server, name)
+		if readErr != nil || listed {
+			return fmt.Errorf("%s -- local copy KEPT: %w; %s", what, cause, r.stillMarked(name, server))
+		}
+		why = server.Name + " does not hold it"
 	}
 	err := publish()
 	if err == nil {
@@ -480,7 +542,7 @@ func (r srRunner) failedMarkedMove(ctx context.Context, store agentclaude.Store,
 	if err != nil && !errors.Is(err, agentclaude.ErrProfileRegistryWriteCommitted) {
 		return fmt.Errorf("%s -- local copy KEPT: %w; its mark could not be cleared (%v), so %s", what, cause, err, r.stillMarked(name, server))
 	}
-	return fmt.Errorf("%s -- local copy KEPT: %w; %s does not hold it, so it serves here again", what, cause, server.Name)
+	return fmt.Errorf("%s -- local copy KEPT: %w; %s, so it serves here again", what, cause, why)
 }
 
 // serverListsClaudeAccount reports whether a server's registry lists a Claude
