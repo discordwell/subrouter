@@ -3,10 +3,12 @@
 package edge
 
 import (
+	"crypto/tls"
 	"flag"
 	"fmt"
 	"maps"
 	"math/rand/v2"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -50,6 +52,69 @@ func (l *Lab) versions() string {
 
 var old = flag.Bool("old", false, "the worlds begin on the version of EDGE_OLD, and each replacement changes the version")
 
+// lived gives a machine what months of use leave on a disk: by using it where that is cheap, and by writing the files
+// that other programs and people write. What the real machines have was compared by form alone (2026-12-22).
+func (s *Stage) lived(m *Machine) (still func() string) {
+	state := filepath.Join(m.home, ".subrouter")
+	put := func(file, text string) {
+		file = filepath.Join(state, file)
+		must(os.MkdirAll(filepath.Dir(file), 0o700))
+		must(os.WriteFile(file, []byte(text), 0o600))
+	}
+	revoked := ""
+	when := func(ago time.Duration) string { return at(time.Now().Add(-ago)) }
+	m.quietly(func() {
+		put("admission.json", `{"limit":6,"per_account":{"spent-`+m.name+`":4}}`)
+		put("machine-bindings.json", `{"spent-`+m.name+`":[{"machineId":"0f0e0d0c-0b0a-4908-8706-050403020100","firstSeen":"`+when(30*day)+`","lastSeen":"`+when(day)+`"}]}`)
+		put("codex/.legacy-codex-migrated", "imported from ~/.codex-accounts\n")
+		put("codex/.store-authority-key", strings.Repeat("k", 32))
+		put("codex/session-accounts/launches/20000101T000000-1.json", `{"id":"20000101T000000-1","agent":"claude","pid":4242,"server":"local","cwd":"/somewhere","started_at":"`+when(2*day)+`","ended_at":"`+when(day)+`","exit_error":"exit status 1"}`)
+		// A reset that the daemon claims, and a login that ends, both by themselves.
+		spent, ended := &Account{Name: "spent-" + m.name, Week: 100, WeekRolls: hours(120), Resets: []*Reset{{ID: "week_reset_" + m.name, Ends: in(1)}, {ID: "week_reset_2_" + m.name, Ends: in(20)}}}, &Account{Name: "ended-" + m.name, Week: 10, WeekRolls: hours(5)}
+		overloaded := &Account{Name: "crowded-" + m.name, Codex: true, Week: 5, WeekRolls: hours(5)}
+		m.hold(spent, ended, overloaded)
+		put("codex/claude/spent-"+m.name+"/.claude.json", `{"hasCompletedOnboarding":true,"oauthAccount":{"emailAddress":"spent@example.com","accountUuid":"acct","organizationRole":null},"projects":{},"numStartups":412}`)
+		put("codex/claude/spent-"+m.name+"/settings.json", `{"forceLoginMethod":"claudeai"}`)
+		if slices.Contains(m.args, "--public-addr") {
+			revoked = m.token("somebody-who-left", "membership")
+			m.says("token", "revoke", "somebody-who-left", "--sessions", m.sessions())
+		}
+		c, e, x := m.chat("old-1", opus), m.chat("old-2", opus), m.chat("old-3", gpt)
+		c.pin, e.pin, x.aside = spent.Name, ended.Name, true
+		e.turn()
+		s.set(ended.Name, func(a *Account) { a.Dead = true })
+		e.turn()
+		s.set(overloaded.Name, func(a *Account) { a.Next = []Answer{{Status: 529}, {Status: 529}, {Status: 529}} })
+		x.turn()
+		m.settle()
+		for range 14 {
+			c.turn()
+			x.turn()
+			time.Sleep(25 * time.Minute)
+		}
+	})
+	// still is what of that past must hold on every version.
+	return func() string {
+		spent, ended := s.account("spent-"+m.name), s.account("ended-"+m.name)
+		claimed := 0
+		for _, r := range spent.Resets {
+			claimed += len(r.Claimed)
+		}
+		door := "it has none"
+		if revoked != "" {
+			client := &http.Client{Transport: &http.Transport{DialContext: s.lab.machines[0].dial, TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}}
+			req := must1(http.NewRequest("POST", m.address()+"/v1/messages", strings.NewReader(body(opus, "", "hello"))))
+			req.Header.Set("Authorization", "Bearer "+revoked)
+			r := must1(client.Do(req))
+			_ = r.Body.Close()
+			door = fmt.Sprint(r.StatusCode)
+		}
+		return fmt.Sprintf("%s: %d resets claimed, the ended login serves by %s login, a revoked token gets %s", m.name, claimed, m.goesBy(ended), door)
+	}
+}
+
+func (m *Machine) quietly(play func()) { (&Stage{World: m.lab.World, lab: m.lab}).quietly(play) }
+
 // three is whether a story that needs three versions has them.
 func (s *Stage) three() bool {
 	if third.Commit == "" {
@@ -79,6 +144,10 @@ var updating = []Scenario{
 		mac.knows(one, two)
 		one.knows(two)
 		two.knows(one)
+		var still []func() string
+		for _, m := range []*Machine{mac, one, two} {
+			still = append(still, s.lived(m))
+		}
 		var chats []*Chat
 		for i, model := range []string{opus, fable, gpt, haiku, opus, opus, gpt} {
 			chats = append(chats, mac.chat(fmt.Sprintf("s%d", i), model))
@@ -95,6 +164,9 @@ var updating = []Scenario{
 				}
 			})
 			s.say("%s: %s", what, strings.Join(slices.Sorted(maps.Keys(homes)), ", "))
+			for _, of := range still {
+				s.say("%s", of())
+			}
 		}
 		work("the laptop on "+versionNames[2]+", box one on "+versionNames[1]+", box two on this version, for eight hours", 28)
 		s.set("b1", func(a *Account) { a.Five, a.FiveRolls = 100, hours(2) })
@@ -220,6 +292,10 @@ var updating = []Scenario{
 			m.hold(all[m]...)
 		}
 		mac.knows(one, two)
+		var still []func() string
+		for _, m := range []*Machine{mac, one, two} {
+			still = append(still, s.lived(m))
+		}
 		var chats []*Chat
 		for i, model := range []string{opus, fable, gpt, haiku, opus} {
 			chats = append(chats, mac.chat(fmt.Sprintf("s%d", i), model))
@@ -244,6 +320,9 @@ var updating = []Scenario{
 			all5()
 			time.Sleep(6 * time.Minute)
 			all5()
+			for _, of := range still {
+				s.say("%s", of())
+			}
 		}
 		for _, m := range []*Machine{mac, one, two} {
 			for _, a := range all[m] {
