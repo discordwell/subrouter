@@ -548,7 +548,7 @@ The last one gives the machine `box` 8 requests a second to serve, so that step 
 | Number | Source |
 |---|---|
 | Sustained processor of each plan, and the burst credit's size and rate | AWS: [baseline](https://docs.aws.amazon.com/lightsail/latest/userguide/baseline-cpu-performance.html) and [credit](https://docs.aws.amazon.com/lightsail/latest/userguide/cpu-burst-capacity-accrual.html) |
-| Sustained network | `aws ec2 describe-instance-types` for `t3.small` to `t3.2xlarge`. Two boxes named their type, `t3.micro` and `t3.small`. For the other plans it is inferred from their size. |
+| Sustained network | `aws ec2 describe-instance-types` for `t3.micro` to `t3.2xlarge`. Two boxes named their type, `t3.micro` and `t3.small`. For the other plans it is inferred from their size. |
 | Traffic and charges | The [Lightsail FAQ](https://aws.amazon.com/lightsail/faq/), under billing. The GB for each request are the 21 Mbit/s below. The two real months are AWS's readings of the 14 days before 2026-12-22. |
 | 0.09 cores and 21 Mbit/s each way for one request a second | AWS's readings of two boxes over ten minutes on 2026-12-22, beside the turns that each handled. The busy one used 0.67 cores and 205 Mbit/s at 9.9 a second, of which it passed 3.9 on. That is 0.07 cores for each. It would be 0.11 if passing a turn on cost nothing. The other box used 0.03 cores and 11 Mbit/s for each. The table takes 0.09 and adds a quarter. |
 | 120 to 330 MB for the daemon | One box at about 6 requests a second, with the build of 2026-12-22. |
