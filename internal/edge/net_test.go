@@ -231,6 +231,20 @@ func (n *memNet) crawls(from int32, to string, lag time.Duration) {
 	}
 }
 
+// holdsUp keeps what a machine sends on the connections that it has to another one on the way for a while, as a network
+// does that changes its route. New connections are not affected.
+func (n *memNet) holdsUp(from int32, to string, d time.Duration) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	for c := range n.conns {
+		if c.from == from && !c.within && c.to == to && c.by == nil {
+			c.w.mu.Lock()
+			c.w.stuck = time.Now().Add(d)
+			c.w.mu.Unlock()
+		}
+	}
+}
+
 // givesUp is how long the system lets a connection be silent that this dialer made: its keep-alive, by Go's defaults.
 func givesUp(d *net.Dialer) (silent time.Duration, limited bool) {
 	switch k := d.KeepAliveConfig; {
@@ -306,7 +320,8 @@ type memPipe struct {
 	cond           *sync.Cond
 	buf            []byte
 	lag            time.Duration
-	comes          []packet // what is still on the way
+	stuck          time.Time // until then nothing arrives, and then everything does
+	comes          []packet  // what is still on the way
 	ended, reset   bool
 	silent, sent   bool  // sent: something went into the silence
 	failed         error // how the system ended it
@@ -383,6 +398,7 @@ func (p *memPipe) write(b []byte) (int, error) {
 	defer p.mu.Unlock()
 	sent := 0
 	for {
+		p.arrive()
 		switch {
 		case past(p.sentBy):
 			return sent, os.ErrDeadlineExceeded
@@ -395,8 +411,11 @@ func (p *memPipe) write(b []byte) (int, error) {
 		case p.silent && len(p.buf) == 0 && len(b)-sent <= pipeHolds:
 			p.sent = true
 			return len(b), nil
-		case p.lag > 0 && !p.silent:
+		case (p.lag > 0 || time.Now().Before(p.stuck) || len(p.comes) > 0) && !p.silent:
 			from := time.Now()
+			if p.stuck.After(from) {
+				from = p.stuck
+			}
 			if n := len(p.comes); n > 0 {
 				from = p.comes[n-1].at // behind what is under way
 			}

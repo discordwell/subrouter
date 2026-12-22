@@ -45,6 +45,7 @@ type Lab struct {
 	count    int              // turns so far
 	due      map[int][]func() // what happens at which turn
 	models   []string         // that the chats of a day use
+	late     float64          // how many of a day's answers begin late
 	asleep   time.Duration    // for how long lids were closed
 }
 
