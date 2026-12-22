@@ -2,9 +2,9 @@
 
 Problems, gotchas, and meters that mislead, each with its status. A heading that starts with "Before §N" describes a build older than that `PATCHES.md` section. This copy is condensed.
 
-## Fixed here, still open upstream: the router refuses traffic while every account has quota
+## Fixed here, and by upstream since: the router refuses traffic while every account has quota
 
-Symptom: `no non-exhausted claude accounts available` while `sr claude list` shows accounts at 100% headroom. Fixed by §9. Upstream still has it, so a rebase onto newer `manaflow-ai/subrouter` reintroduces it unless §9 is ported. It presents as a quota problem but is not one.
+Symptom: `no non-exhausted claude accounts available` while `sr claude list` shows accounts at 100% headroom. Fixed by §9. Upstream reads Claude's own usage too, as of `ec86e8cb`. It presents as a quota problem but is not one.
 
 Cause: the usage sweep (default 10m, `GET https://api.anthropic.com/api/oauth/usage`) returned `401 Unauthorized` for every Claude OAuth account on every cycle. The sweep was codex-shaped: the auto-switch loop's default `FetchScores` and the startup fetch looked accounts up in the Codex store and hit the Codex endpoint, where Claude tokens are invalid. With no usage data the scheduler scored every Claude account exhausted, and the pick-then-refuse check in `accountForSessionProviderWithOptions` returned a 503.
 
