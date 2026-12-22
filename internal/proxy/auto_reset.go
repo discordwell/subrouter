@@ -297,6 +297,9 @@ const (
 	// AutoResetByNeed is the pool's need: held back when it is no, no claim
 	// when it is unknown.
 	AutoResetByNeed AutoResetRuleStep = "need"
+	// AutoResetByOneAtATime is held back: no session is on the account, and
+	// another one goes first (§157).
+	AutoResetByOneAtATime AutoResetRuleStep = "one_at_a_time"
 	// AutoResetByValue is what a claim adds: held back under the floor,
 	// claimed at or above it.
 	AutoResetByValue AutoResetRuleStep = "value"
@@ -334,11 +337,15 @@ type autoResetFacts struct {
 	// readingMeter is the meter a reading moment found at its limit.
 	readingMeter   autoResetMeter
 	deadCredential string
-	demand         bool
-	next           autoResetNext
-	readings       map[autoResetMeter]autoResetReading
-	nearEmpty      bool
-	now            time.Time
+	// demand is a request at the wall or a warm session on the account.
+	// poolAsks lets the pool's need stand for one (§157), which §94.2's facts
+	// decide.
+	demand    bool
+	poolAsks  bool
+	next      autoResetNext
+	readings  map[autoResetMeter]autoResetReading
+	nearEmpty bool
+	now       time.Time
 	// worth is what §94.2's rule reads; nil decides by §93.1's rule alone
 	// (SUBROUTER_AUTO_RESET_WORTH=0).
 	worth *autoResetWorth
@@ -362,6 +369,10 @@ type autoResetWorth struct {
 	expires time.Time
 	// window is the kind and date's expiry window (§94.1); nil without one.
 	window *accounts.ResetExpiryWindow
+	// idle is an account with no demand of its own, and ahead why another
+	// account of the pool goes before it, "" when none does (§157).
+	idle  bool
+	ahead string
 }
 
 // resetValueFloor is the least share of a week a claim must add, outside
@@ -370,19 +381,19 @@ const resetValueFloor = 0.25
 
 // decideAutoReset is the one decision (PATCHES §93.1, §94.2), for an account
 // this daemon holds (only such an account ever has a moment): claim when a
-// moment has come, its credential is alive, there is demand on it, its next
-// reset is one this daemon knows and can claim now, and -- while the owner's
-// condition is on -- the meter that reset gives back has under 1% left. With
-// §94.2's facts it then claims only when the claim is worth making
-// (decideWorth). It returns the verdict with its reason; the caller fills in
-// who, when and the turn.
+// moment has come, its credential is alive, there is demand on it or the pool
+// may ask for it (§157), its next reset is one this daemon knows and can claim
+// now, and -- while the owner's condition is on -- the meter that reset gives
+// back has under 1% left. With §94.2's facts it then claims only when the claim
+// is worth making (decideWorth). It returns the verdict with its reason; the
+// caller fills in who, when and the turn.
 func decideAutoReset(f autoResetFacts) AutoResetDecision {
 	d := AutoResetDecision{Moment: string(f.moment), Verdict: AutoResetNoClaim}
 	switch {
 	case f.deadCredential != "":
 		d.Reason = "its credential is dead: " + f.deadCredential
 		return d
-	case !f.demand:
+	case !f.demand && !f.poolAsks:
 		d.Reason = "no demand: no request met the wall and no warm session is on the account"
 		return d
 	case f.next.none != "":
@@ -439,8 +450,10 @@ func (w autoResetWorth) hold(meter autoResetMeter, now time.Time) resetHold {
 // not enter it, for a Fable reset too (§105). Inside its expiry window, or
 // in its last chance, a reset is claimed at any value. Otherwise it is claimed
 // only when the pool needs its saved resets on the meter and a claim adds at
-// least resetValueFloor of a week before the roll. It returns the verdict, its
-// reason, and what the rule used (§94.3).
+// least resetValueFloor of a week before the roll. For an idle account the pool
+// must need them whatever the date, and no other account may go first, until the
+// day before the roll: a claim that keeps the roll needs a day to spend a week
+// (§157). It returns the verdict, its reason, and what the rule used (§94.3).
 func decideWorth(w autoResetWorth, meter autoResetMeter, now time.Time, reason string) (AutoResetVerdict, string, *AutoResetRule) {
 	rate := w.rate()
 	value := claimValueOf(w.restarts, w.roll.Sub(now), rate)
@@ -466,12 +479,19 @@ func decideWorth(w autoResetWorth, meter autoResetMeter, now time.Time, reason s
 	case AutoResetNoClaim:
 		return hold.verdict, reason + "; " + hold.why + ", so nothing is claimed", by(hold.by)
 	}
+	asked := !w.idle || w.need.Answer == ResetNeedYes
+	if w.idle && asked {
+		reason += fmt.Sprintf("; no session is on the account, and the pool needs its saved resets on the %s (%s)", w.label, w.need.Why)
+		if w.ahead != "" && w.roll.Sub(now) >= ResetRollWaste {
+			return AutoResetHeldBack, reason + "; held back: empty accounts are claimed one at a time, and " + w.ahead, by(AutoResetByOneAtATime)
+		}
+	}
 	// Before the window, so that a claim the gate let through on its last chance
 	// says so.
-	if lastChance(w.expires, w.roll, now) {
+	if asked && lastChance(w.expires, w.roll, now) {
 		return AutoResetWouldClaim, reason + "; " + lastChanceWords(meter, w.expires, w.roll, now), by(AutoResetByLastChance)
 	}
-	if w.window != nil && !now.Before(w.window.OpensAt) {
+	if asked && w.window != nil && !now.Before(w.window.OpensAt) {
 		return AutoResetWouldClaim, fmt.Sprintf("%s; inside its expiry window, open since %s, %s before the reset expires: any demand at the limit is enough",
 			reason, w.window.OpensAt.UTC().Format(time.RFC3339), shortDuration(time.Duration(w.window.LeadSeconds)*time.Second)), by(AutoResetByExpiryWindow)
 	}
@@ -896,10 +916,11 @@ func (s Server) considerAutoReset(ctx context.Context, account accounts.Account,
 	f.deadCredential = s.autoResetDeadCredential(account)
 	f.readings = autoResetReadingsOf(row)
 	f.next = s.autoResetNextFor(account, row, f.moment, f.now)
+	atLimit := f.moment != autoResetBeforeExpiry
+	f.poolAsks = atLimit && AutoResetWorth()
 	d := decideAutoReset(f)
 	// A claim before the expiry asks neither for the credit, named by the list
 	// as last read, nor for what a claim at the limit is worth (§142).
-	atLimit := f.moment != autoResetBeforeExpiry
 	if atLimit && d.Verdict == AutoResetWouldClaim && provider == accounts.ProviderCodex {
 		f.next = s.autoResetCodexCredit(ctx, memory, account, f.now)
 		d = decideAutoReset(f)
@@ -931,14 +952,18 @@ func (s Server) autoResetWorthFor(account accounts.Account, f autoResetFacts) *a
 			break
 		}
 	}
-	return s.resetPoolOf(rows, f.now).worth(provider, spec, f, own)
+	worth := s.resetPoolOf(rows, f.now).worth(provider, spec, f, own)
+	if worth.idle && worth.need.Answer == ResetNeedYes {
+		worth.ahead = s.goesBefore(account, f.next.kind.meter(), f.now)
+	}
+	return worth
 }
 
 // worth is what §94.2's rule reads about claiming f's next reset, of the kind
 // spec, on provider's account with its own burn.
 func (p resetPool) worth(provider string, spec accounts.ResetKindSpec, f autoResetFacts, own UsageBurn) *autoResetWorth {
 	meter := p.meter(provider, spec.Meter)
-	w := &autoResetWorth{label: meter.Label, need: needOf(nil, nil), restarts: spec.RestartsClock,
+	w := &autoResetWorth{label: meter.Label, need: needOf(nil, nil), restarts: spec.RestartsClock, idle: !f.demand,
 		own: own[string(spec.Meter)], roll: f.readings[f.next.kind.meter()].roll}
 	if meter.Need != nil {
 		w.need = *meter.Need
