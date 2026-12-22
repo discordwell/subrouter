@@ -26,6 +26,9 @@ import (
 // cannot put more than the bucket's rate on the peer. With no token the turn
 // is held (§58) exactly as before, and every held attempt that fails locally
 // asks for a token again.
+//
+// A relay's turn is never spilled: the relay sends every later turn after it, so
+// the chat would move for good. Its client asks again until the provider is back.
 
 const (
 	// DefaultOutageSpillRate is the sustained spill rate, per second: under
@@ -88,7 +91,7 @@ func (p *OutageSpillPolicy) take() bool {
 // otherwise nothing was written, and the caller answers as before.
 func (s Server) spillUnreachableTurn(w http.ResponseWriter, r, proxyRequest *http.Request, provider accounts.Provider, poolModel, agentType, sessionID string, mode remotePoolHoldMode, turn *remotePoolTurn, accountID, cause string) bool {
 	policy := s.OutageSpill
-	if !policy.enabled() || turnStaysLocal(turn) || !s.peerForwardingAllowed(r) || !restoreSpillBody(r, proxyRequest) {
+	if !policy.enabled() || relayTurnOf(r.Context()) != nil || turnStaysLocal(turn) || !s.peerForwardingAllowed(r) || !restoreSpillBody(r, proxyRequest) {
 		return false
 	}
 	reason := "upstream_unreachable:" + cause
