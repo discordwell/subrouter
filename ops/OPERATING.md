@@ -318,10 +318,17 @@ Do not derive the session ID from transcript file names. The newest file under `
 
 `srq` reads `SUBROUTER_ADDR` as a URL (default `http://127.0.0.1:31415`). The deploy scripts read the same variable as `host:port`. Set it for one command, and never export it. For a daemon that is not on loopback, set `SUBROUTER_ADMIN_TOKEN` or `SUBROUTER_ADMIN_TOKEN_FILE`.
 
-Other tools in `ops/bin`:
+Another tool in `ops/bin`, `sr-triage`, explains, read-only, why `sr` does nothing.
 
-- `sr-triage` explains, read-only, why `sr` does nothing.
-- `srprobe` sends a request shaped like Claude Code's through a daemon.
+To see whether the pool serves a turn, send one with the real Claude Code, and ask which account served it. `claude <account> -p ...` through the `claude-route` shim aims it at one account, on this Mac or on a box:
+
+```bash
+sid=$(uuidgen | tr '[:upper:]' '[:lower:]')
+claude -p "Reply with one word: ready" --model haiku --session-id "$sid"
+srq serving "$sid"
+```
+
+`srq serving` does not list a pinned turn that a box served. The daemon's log does, as `serving from remote pool` with `served_account`.
 
 ### Read the JSON routes
 
