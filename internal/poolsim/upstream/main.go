@@ -101,7 +101,7 @@ func main() {
 	debug.SetGCPercent(400)
 	pools := flag.String("pool", "", "play the ordinary pools whose name matches this expression")
 	uses := flag.String("use", "", "play the uses whose name matches (light, steady, heavy)")
-	saved := flag.String("saved", "", "with saved resets: yes, no, or both by default")
+	saved := flag.String("saved", "", "with saved resets: yes, no, or both by default; with -owner, no takes them away")
 	surprise := flag.String("surprise", "^$", "play the surprises whose name matches; the default is none, and . is each")
 	owner := flag.String("owner", "", "play the owner's scenarios whose name matches, instead of ordinary pools")
 	only := flag.String("policy", "", "play the policies whose name matches, and upstream")
@@ -117,7 +117,7 @@ func main() {
 	} else {
 		var games []game
 		if *owner != "" {
-			games = ownerGames(*owner, *draws, *seed)
+			games = ownerGames(*owner, *saved != "no", *draws, *seed)
 		} else {
 			games = ordinaryGames(*pools, *uses, *saved, *surprise, *draws, *seed)
 		}
@@ -160,11 +160,20 @@ func ordinaryGames(pools, uses, saved, surprise string, draws int, seed uint64) 
 	return out
 }
 
-func ownerGames(want string, draws int, seed uint64) []game {
+// ownerGames are the owner's scenarios, without the resets their accounts hold
+// when saved is false.
+func ownerGames(want string, saved bool, draws int, seed uint64) []game {
 	match := regexp.MustCompile(want)
 	var out []game
 	for _, sc := range poolsim.Scenarios() {
 		if match.MatchString(sc.Name) {
+			if !saved {
+				sc.Name += ", no resets"
+				sc.Accounts = slices.Clone(sc.Accounts)
+				for i := range sc.Accounts {
+					sc.Accounts[i].Resets = nil
+				}
+			}
 			for i := range draws {
 				own := sc
 				own.Seed += seed + uint64(i)
