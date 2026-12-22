@@ -17,7 +17,12 @@ import (
 )
 
 // The docs this package checks, relative to ops/.
-var docs = []string{"GETTING-STARTED.md", "OPERATING.md"}
+var docs = []string{"GETTING-STARTED.md", "OPERATING.md",
+	"../README.md", "../CONTRIBUTING.md", "../SECURITY.md", "../CHANGELOG.md", "../docs/README.md", "../docs/claude.md",
+	"../docs/guides/azure-fallback.md", "../docs/guides/install.md", "../docs/guides/multi-tenant.md", "../docs/guides/start-agents.md",
+	"../docs/reference/claude-accounts.md", "../docs/reference/codex-accounts.md", "../docs/reference/http-api.md",
+	"../docs/reference/providers.md", "../docs/reference/token-usage.md", "../docs/reference/transcripts.md",
+	"../docs/design/failover.md", "../docs/design/scheduling.md"}
 
 var (
 	repoPathRE = regexp.MustCompile(`(?:^|[\s` + "`" + `\[])((?:ops|cmd|internal|selectacct|docs|deploy)/[A-Za-z0-9._/-]*[A-Za-z0-9_/-])`)
@@ -51,7 +56,7 @@ func TestDocReferencesExist(t *testing.T) {
 	kinds := []refKind{
 		{"path", submatches(repoPathRE), func(p string) bool { return pathExists(clone, p) }},
 		{"link", submatches(linkRE), func(p string) bool {
-			return strings.Contains(p, "://") || pathExists(clone, path.Join("ops", p))
+			return strings.Contains(p, "://") || pathExists(clone, p)
 		}},
 		{"setting", matches(settingRE), func(s string) bool { return settings[s] }},
 		{"route", matches(routeRE), func(r string) bool { return routes[r] }},
@@ -60,7 +65,15 @@ func TestDocReferencesExist(t *testing.T) {
 	for _, kind := range kinds {
 		var refs []ref
 		for _, doc := range docs {
-			refs = append(refs, findRefs(t, filepath.Join(root, "ops", doc), doc, kind.find)...)
+			found := findRefs(t, filepath.Join(root, "ops", doc), doc, kind.find)
+			if kind.name == "link" {
+				for i, r := range found {
+					if !strings.Contains(r.name, "://") {
+						found[i].name = path.Join("ops", path.Dir(doc), r.name)
+					}
+				}
+			}
+			refs = append(refs, found...)
 		}
 		if len(refs) == 0 {
 			t.Errorf("no %s references found in %v; the pattern matches nothing", kind.name, docs)
