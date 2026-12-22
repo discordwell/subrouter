@@ -6842,3 +6842,25 @@ Five tests in `cmd/subrouter` are red under `sr-local-ci` on the Mac at every co
 - Data: `internal/poolsim/data` is one pool's usage by the hour, under made-up names.
 - Code: `internal/budget`, `internal/poolsim`, `cmd/poolsim`, `internal/proxy/reset_desk.go`, `selectacct/clock.go`
 - Tests: `internal/budget/budget_test.go`; `TestTodayLoadsTheAccountsTheRealRoutersLoaded` holds `today` to the order three real routers published; `TestBestAgainstPoolsWorkedOutByHand` and `TestNoPolicyBeatsTheBound` hold the bound; `TestAPlantedErrorBreaksTheBooks`
+
+### 146.1. What the model is told of each account
+
+- What: `budgetAccount` words a row of usage-status, this daemon's own or a peer's, as the model's account. The scheduler adds the live sessions and the owner's reserve at each pick, so a placement in flight counts at once (§117).
+- A reading that says nothing: the account is neither empty nor full. It ranks after every account known to have room, and before one whose sessions are expected to use what it has. Among such accounts the one with fewest sessions goes first.
+  - Missing: the row has no windows, or none for the week, as after a claim that no reading has followed.
+  - Stale: it was read over 15 minutes ago, the age at which both ends of the peer link drop a reading, or its week has rolled since.
+  - Refused: the provider would not answer and the last good reading has gone stale. A refused login stays shut out by its own gate.
+- A window goes by its length, never its name: Codex has reported its week as `primary` and as `secondary`. A Codex model with a quota of its own spends only that. A spend cap is not a week.
+- A Claude five-hour window stays with its gates, because nobody has measured how much of a week it holds. A Codex one counts as 0.159 of a Plus week (18 windows measured).
+- A saved reset whose expiry has not been read, or of an unknown kind, is left out until it is known. Read as a date, an unread one would have been the first to expire.
+- Plan sizes, in weeks of the standard plan: Claude Max 20x 1, Max 5x 0.25 and Pro 0.05, by their names; Codex Plus 1 and Pro 15 (measured 13 to 15.5). Any other plan counts as 1.
+- After a restart the rows restored from disk give the same accounts as before it.
+- Code: `internal/proxy/budget.go`, `selectacct/budget.go`
+- Tests: `TestSavedUsageBodiesGiveTheModelsOrder` runs on a real pool's bodies, saved under made-up names in `internal/proxy/testdata/usage_bodies.json`; `TestAReadingThatSaysNothingIsNeitherEmptyNorFull`; `TestAnUnreadAccountComesBetweenRoomAndNone`; `TestACodexWindowIsKnownByItsLength`; `TestOnlyADatedResetOfAKnownKindIsBudget`; `TestARestartKeepsTheBudgets`
+
+### 146.2. Each placement is logged both ways, and `srq pool --why` says where each budget goes
+
+- What: at every placement the daemon ranks the same accounts by the rules and on budget, and logs `placement by budget and by the rules before it` with `by_rules`, `by_budget`, `same`, `routed_by`, and in `why` what becomes of the budget the model chose. The rules still route.
+- What: `srq pool --why` prints one line for each account of the pool, in the model's order, with the sessions on it, the most it can pay for, and a sentence such as "loses 3% of a week in 15h, when its week rolls". It reads `/_subrouter/budget.json`, which works out a peer's accounts from the peer's usage body, so the peers need no change.
+- Code: `internal/proxy/budget_report.go`, `ops/bin/srq` (`cmd_pool_why`)
+- Tests: `TestEveryPlacementIsLoggedByBudgetAndByTheRules`, `TestTheBudgetReportListsThePoolAndNamesAnUnreadPeer`, `srq selftest`

@@ -1,0 +1,216 @@
+package proxy
+
+import (
+	"slices"
+	"time"
+
+	"github.com/discordwell/subrouter/internal/accounts"
+	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/budget"
+	"github.com/discordwell/subrouter/selectacct"
+)
+
+// What internal/budget is told of each account (PATCHES §146.1): its row of
+// usage-status, this daemon's own or a peer's.
+
+const (
+	// fiveHourShare is the week a full five-hour window holds: 18 windows of a
+	// Codex Plus account, 2026-12.
+	fiveHourShare = 0.159
+	// fableWeekShare is the week a full Fable meter costs: 22 claims, 2026-12.
+	fableWeekShare = 0.5
+)
+
+// planSize is a plan's week in weeks of its provider's standard plan, Claude
+// Max 20x or Codex Plus. Claude's plans are sized by their names, and Codex Pro
+// was measured at 13 to 15.5. Any other plan counts as the standard one.
+func planSize(provider accounts.Provider, plan string) float64 {
+	switch {
+	case provider == accounts.ProviderClaude && plan == "max 5x":
+		return 0.25
+	case provider == accounts.ProviderClaude && plan == "pro":
+		return 0.05
+	case provider == accounts.ProviderCodex && plan == "pro":
+		return 15
+	}
+	return 1
+}
+
+// budgetAccount is a row as the model's account, for turns on a quota pool ("",
+// the account's own, or a selectacct.ModelKey). Sessions and what the owner
+// holds back are left for the scheduler, which counts them at each pick.
+//
+// It is nil when no current reading says what the account has, and the ranking
+// then places the account as neither empty nor full (budget.Unread):
+//   - missing: the row has no windows, or none for the week, as after a claim
+//     that no reading has followed yet;
+//   - stale: it was read more than usageStatusLastGoodTTL ago, or the week it
+//     describes has rolled since;
+//   - refused: the provider would not answer, and the last good reading has
+//     gone stale.
+func budgetAccount(row AccountUsageStatus, pool string, now time.Time) *budget.Account {
+	if row.UsageFetchedAt.IsZero() || now.Sub(row.UsageFetchedAt) > usageStatusLastGoodTTL {
+		return nil
+	}
+	windows, ownPool := budgetWindows(row, pool)
+	size := planSize(row.Provider, row.PlanType)
+	var week *budget.Meter
+	var others []budget.Meter
+	for _, window := range windows {
+		meter, long, ok := budgetMeter(row, window, size, now)
+		switch {
+		case !ok:
+		case !long || meter.Model != "":
+			others = append(others, meter)
+		case week == nil || meter.Left < week.Left || meter.Left == week.Left && meter.Refills.Before(week.Refills):
+			week = &meter
+		}
+	}
+	if week == nil {
+		return nil
+	}
+	out := &budget.Account{ID: row.ID, Meters: append([]budget.Meter{*week}, others...)}
+	if !ownPool {
+		out.Resets = budgetResets(row, now)
+	}
+	return out
+}
+
+// budgetWindows is the windows a turn on pool spends, and whether they are the
+// pool's own. A Claude model spends the week beside any limit of its own. A
+// Codex model with a quota of its own spends that and nothing else.
+func budgetWindows(row AccountUsageStatus, pool string) (windows []accounts.UsageWindow, own bool) {
+	var shared, ownWindows []accounts.UsageWindow
+	for _, window := range row.Windows {
+		switch {
+		case window.ExtraUsage != nil || accounts.IsSpendWindow(window):
+		case row.Provider == accounts.ProviderClaude || !accounts.IsModelScopedWindow(window):
+			shared = append(shared, window)
+		case selectacct.ModelKey(window.Feature) == pool:
+			window.Feature = ""
+			ownWindows = append(ownWindows, window)
+		}
+	}
+	if len(ownWindows) > 0 {
+		return ownWindows, true
+	}
+	return shared, false
+}
+
+// budgetMeter is a window as a meter, and whether it is a week or longer. A
+// window is known by its length: Codex has reported its week as "primary" and
+// as "secondary". It is false for one that says nothing the model can use.
+func budgetMeter(row AccountUsageStatus, window accounts.UsageWindow, size float64, now time.Time) (meter budget.Meter, long, ok bool) {
+	meter = budget.Meter{Size: size, Window: time.Duration(window.LimitWindowSeconds) * time.Second}
+	long = accounts.IsLongQuotaWindow(window)
+	switch {
+	case !long && window.LimitWindowSeconds <= 0:
+		return meter, long, false
+	case !long && row.Provider == accounts.ProviderClaude:
+		// Nobody has measured what a Claude five-hour window holds of a week,
+		// so its gates alone look after it.
+		return meter, long, false
+	case !long:
+		meter.Size *= fiveHourShare
+	case window.Name == agentclaude.FableWindowName:
+		meter.Model, meter.Size = selectacct.ModelKey(agentclaude.FableFeature), size*fableWeekShare
+	default:
+		meter.Model = selectacct.ModelKey(window.Feature)
+	}
+	if meter.Window <= 0 {
+		meter.Window = 7 * 24 * time.Hour
+	}
+	meter.Left = meter.Size * min(max(1-window.UsedPercent/100, 0), 1)
+	resets := window.ResetTime(row.UsageFetchedAt)
+	started := window.LimitWindowSeconds <= 0 || window.ResetAfterSeconds < window.LimitWindowSeconds
+	switch {
+	case !started || resets.IsZero() && window.UsedPercent <= 0:
+		return meter, long, true
+	case resets.After(now):
+		meter.Refills = resets
+		return meter, long, true
+	case !long && !resets.IsZero():
+		// It has refilled since, and opens again at its next use.
+		meter.Left = meter.Size
+		return meter, long, true
+	}
+	return meter, long, false
+}
+
+// budgetResets is a row's saved resets, in the provider's order of use. One of
+// an unknown kind, or whose expiry has not been read, is left out until it is.
+func budgetResets(row AccountUsageStatus, now time.Time) []budget.Reset {
+	list := row.Resets
+	if info := row.ComplimentaryReset; list == nil && info != nil && info.WeekHeldUntil != "" {
+		// A row restored at a start has the week reset's date and no list yet.
+		spec, _ := accounts.ResetKindNamed(row.Provider, accounts.ResetKindClaudeWeek)
+		list = []accounts.HeldReset{{Kind: spec.Kind, Count: 1, ExpiresAt: info.WeekHeldUntil, RestartsClock: spec.RestartsClock}}
+	}
+	var out []budget.Reset
+	for _, held := range list {
+		expires, dated := held.Expires()
+		restarts, known := held.RestartsClock.Restarts()
+		if !dated || !known || held.ManualOnly || !expires.After(now) {
+			continue
+		}
+		reset := budget.Reset{Expires: expires, Restarts: restarts}
+		if held.Kind == accounts.ResetKindClaudeFable {
+			reset.Model = selectacct.ModelKey(agentclaude.FableFeature)
+		}
+		out = append(out, slices.Repeat([]budget.Reset{reset}, held.Count)...)
+	}
+	return out
+}
+
+// budgets is what each of this daemon's own accounts holds for turns on a quota
+// pool, by ScoreKey. An account with no current reading is not in it.
+func (s Server) budgets(poolModel string, now time.Time) map[string]*budget.Account {
+	out := map[string]*budget.Account{}
+	for _, row := range s.withHeldResets(s.AccountRef.lastReadings()) {
+		if account := budgetAccount(row, selectacct.ModelKey(poolModel), now); account != nil {
+			out[selectacct.ScoreKey(schedulerAccountProvider(row.Provider), row.ID)] = account
+		}
+	}
+	return out
+}
+
+// lastReadings is the newest reading of each of this daemon's OAuth accounts:
+// its row of the last usage sweep, with the windows of any read since. A claim
+// drops the sweep's rows until somebody asks for usage, and the last good ones
+// stand in for them (withHeldResets takes off them what the claim gave back).
+func (r *AccountRef) lastReadings() []AccountUsageStatus {
+	if r == nil {
+		return nil
+	}
+	rows := map[string]AccountUsageStatus{}
+	key := func(id string, provider accounts.Provider) string {
+		return id + "\x00" + string(accountProviderFor(provider))
+	}
+	r.usageStatusMu.Lock()
+	for _, good := range r.lastGoodUsage {
+		rows[key(good.status.ID, good.status.Provider)] = good.status
+	}
+	for _, row := range r.usageStatusCache {
+		rows[key(row.ID, row.Provider)] = row
+	}
+	r.usageStatusMu.Unlock()
+	held, _ := r.Snapshot()
+	r.usageWindowsMu.Lock()
+	defer r.usageWindowsMu.Unlock()
+	var out []AccountUsageStatus
+	for _, account := range oauthAccounts(held) {
+		provider := accountProviderFor(accountProviderOrCodex(account))
+		row, ok := rows[key(account.ID, provider)]
+		if !ok {
+			row.ID, row.AuthMode = account.ID, account.AuthMode
+		}
+		row.Provider = provider
+		entry, read := r.usageWindows[account.ID+"\x00"+string(accountProviderOrCodex(account))]
+		if read && entry.at.After(row.UsageFetchedAt) && (entry.credentialKey == "" || entry.credentialKey == usageWindowsCredentialKey(account)) {
+			row.Windows = mergeUsageWindows(row.Windows, entry.windows)
+			row.UsageFetchedAt, row.UsageMeasuredAt = entry.at, entry.measuredAt()
+		}
+		out = append(out, row)
+	}
+	return out
+}

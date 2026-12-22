@@ -610,15 +610,19 @@ func (c *crossPoolRanking) rank(scheduler selectacct.Scheduler, local []accounts
 	var peers []crossPoolCandidate
 	var excluded int
 	var measured bool
+	var compared budgetComparison
 	err := c.turn.turnPlacement().choose(func(live map[string]int) (placedAccount, error) {
 		peers, excluded, measured = c.peerCandidates()
+		scheduler := withLiveCounts(scheduler, live)
 		var err error
-		placement, err = placeAcrossPools(withLiveCounts(scheduler, live), local, peers)
+		placement, err = placeAcrossPools(scheduler, local, peers)
+		compared = c.server.compareWithBudget(scheduler, local, peers)
 		return c.placedOn(placement), err
 	})
 	if err != nil {
 		return placement, err
 	}
+	c.server.logBudgetComparison(compared, c.turn.turnPlacement())
 	c.ranked = true
 	c.scheduler, c.local, c.placement = scheduler, local, placement
 	c.candidates, c.excluded, c.measured = len(local)+len(peers), excluded, measured
@@ -733,11 +737,17 @@ func (s Server) placeForSession(scheduler selectacct.Scheduler, local []accounts
 		return ranking.rank(scheduler, local, state)
 	}
 	var placed crossPoolPlacement
+	var compared budgetComparison
 	err := placement.choose(func(live map[string]int) (placedAccount, error) {
+		scheduler := withLiveCounts(scheduler, live)
 		var err error
-		placed, err = placeAcrossPools(withLiveCounts(scheduler, live), local, nil)
+		placed, err = placeAcrossPools(scheduler, local, nil)
+		compared = s.compareWithBudget(scheduler, local, nil)
 		return localPlacement(placed.Account), err
 	})
+	if err == nil {
+		s.logBudgetComparison(compared, placement)
+	}
 	return placed, err
 }
 
@@ -855,6 +865,7 @@ func (p *RemotePool) decisionCandidates(snapshot AdminSnapshot, provider, poolMo
 		// sent the account since that body are debited here exactly as a
 		// local account's routed requests are (ApplyLiveDebit).
 		score = selectacct.ApplyLiveDebit(score, p.routed.since(provider, row.ID, snapshot.At))
+		score.Budget = budgetAccount(row.budgetRow(bodyAt), poolKey, now)
 		out = append(out, crossPoolCandidate{
 			Peer: p, Account: row.ID, Provider: accountProviderFor(accounts.Provider(provider)), Score: score, Reason: verdict.Reason, BodyAt: snapshot.At,
 			Placed: placed,
