@@ -78,7 +78,7 @@ func shouldKeepProcessLogger(_ string, args []string) bool {
 	return isCodexIsolationCheckCommand(args) ||
 		// A completion writes no file (sr_completion.go).
 		(len(args) > 0 && args[0] == completeCommand) ||
-		(len(args) > 0 && (args[0] == "serve" || args[0] == "supervise" || args[0] == "standby" || args[0] == "relay" || args[0] == "front" || args[0] == "listener-transfer")) ||
+		(len(args) > 0 && (args[0] == "serve" || args[0] == "supervise" || args[0] == "standby" || args[0] == "relay")) ||
 		// The drain verbs run as root on the box (`sudo subrouter drain`), where
 		// the CLI log would create /root/.subrouter for one HTTP request.
 		(len(args) > 0 && (args[0] == "drain" || args[0] == "resume" || args[0] == "drain-status"))
@@ -727,10 +727,6 @@ func runForProgram(program string, args []string) error {
 		return standbyCommand(args[1:])
 	case "relay":
 		return relayCommand(args[1:])
-	case "front":
-		return runFront(args[1:])
-	case "listener-transfer":
-		return runListenerTransfer(args[1:])
 	case "probe":
 		return probe(args[1:])
 	case "accounts":
@@ -3282,7 +3278,6 @@ Usage:
                            --check prints whether it would arm now, and changes nothing
   %[1]s relay --box https://HOST:PORT#FINGERPRINT [--box ...] --token-file FILE [--listen 127.0.0.1:31415]
                            all that a machine with no accounts needs: send each session to the box that holds its account
-  %[1]s front --backend-id ID --backend-address ADDRESS [--backend-network tcp|unix] [--addr 127.0.0.1:31415] [--control-socket /var/run/subrouter-front.sock] [--listener-transfer-socket /var/run/subrouter-front-listener.sock]
   %[1]s probe [--url http://127.0.0.1:31415]
   %[1]s accounts
   %[1]s codex [codex args...]

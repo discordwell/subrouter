@@ -8,11 +8,6 @@ import (
 	"strings"
 )
 
-func validateNumericTCPAddress(address string) error {
-	_, err := numericTCPAddressKey(address)
-	return err
-}
-
 func numericTCPAddressKey(address string) (string, error) {
 	host, port, err := net.SplitHostPort(address)
 	if err != nil {
