@@ -302,7 +302,7 @@ func (w *World) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 }
 
 // Headers and names that are the program's own business.
-var internal = regexp.MustCompile(`(?i)subrouter|^x-pool|^x-peer`)
+var internal = regexp.MustCompile(`(?i)subrouter|^x-pool|^x-peer|^x-model$|^x-user-email$`)
 
 func (w *World) leaks(path string, h http.Header) {
 	for k, v := range h {

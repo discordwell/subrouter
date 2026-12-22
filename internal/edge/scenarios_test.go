@@ -111,8 +111,11 @@ func TestScenarios(t *testing.T) {
 					}
 				}
 				file := filepath.Join("testdata", s.name+".tape")
-				if update && (runner == real || s.runs == virtual) {
-					must(os.WriteFile(file, []byte(p.Tape), 0o644))
+				if update {
+					if runner == real || s.runs == virtual { // the next run holds the lab to the real program's tape
+						must(os.WriteFile(file, []byte(p.Tape), 0o644))
+					}
+					return
 				}
 				if want, _ := os.ReadFile(file); string(want) != p.Tape {
 					t.Errorf("another tape than %s:\n%s", file, difference(string(want), p.Tape))
@@ -295,6 +298,14 @@ var scenarios = []Scenario{
 		s.set("a1", func(a *Account) { a.Fable = 0 })
 		d.settle()
 		d.chat("s3", fable).turn()
+	}},
+	{"haiku-goes-on", both, func(s *Stage) {
+		d := s.daemon("mac")
+		d.hold(&Account{Name: "a1", Week: 100, WeekRolls: hours(10)}, &Account{Name: "a2", Week: 100, WeekRolls: hours(90)})
+		d.chat("s1", opus).turn()
+		c := d.chat("s2", haiku)
+		c.turn()
+		c.turn()
 	}},
 	{"codex-over-http", both, func(s *Stage) {
 		d := s.daemon("mac")

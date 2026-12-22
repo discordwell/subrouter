@@ -11,6 +11,8 @@ Where things live:
 | Path | What it holds |
 |---|---|
 | `cmd/`, `internal/` and the other Go packages | subrouter itself: upstream's code with the fork's patches. |
+| `docs/design/promises.md` | What the program promises its users, each promise with the test that holds it. |
+| `internal/edge/` | The net: the whole program against made-up providers, in scenarios and in made-up worlds. |
 | `ops/GETTING-STARTED.md` | The tutorial: from a fresh Mac to a working pool, and adding a box. |
 | `ops/OPERATING.md` | Day-to-day operation: status and meters, dangerous commands, deploys, peers, troubleshooting. |
 | `ops/LAPTOP.md`, `ops/deploy/macos/` | The laptop's LaunchAgent and supervisor, and its deploy and rollback scripts. |
@@ -25,6 +27,7 @@ The repository is public. Never commit a real account name or email, tailnet or 
 
 ## Development
 
+- While you change something, run `go test ./internal/edge`. It takes two to three minutes, needs no Docker, and is the one Go suite that may run on a Mac as it is: the system keeps it from your home, your Keychain, your daemon and the network, and one of its tests proves that. It fails when a user would notice your change. If they should, write the tapes anew with `-update` and show the difference.
 - Before handing off changes, run the tests in Docker: `make docker-test` for the Go suite, and `ops/bin/sr-local-ci --docker deploy` for the deploy-script tests in `ops/`. Never run `go test` in `ops/` on a Mac outside a sandbox: those tests drive the laptop's launchd scripts, and a stopped plain run once unloaded the developer's live service (`ops/PATCHES.md` §76). On a Mac, `ops/bin/sr-local-ci` runs them sandboxed, and their Go test refuses to run there without a sandbox.
 - Keep credential handling read-only unless a command explicitly delegates to the upstream account manager, such as `cx`.
 - Do not log access tokens, refresh tokens, API keys, request bodies, or complete Authorization headers.

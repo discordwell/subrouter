@@ -88,6 +88,8 @@ func (c *Chat) Turn(ctx context.Context) Answered {
 	req.Header.Set("X-Subrouter-Agent", agent)
 	req.Header.Set("X-Subrouter-Session", c.name)
 	req.Header.Set("Anthropic-Version", "2023-06-01")
+	req.Header.Set("X-Subrouter-Made-Up", "1") // no list of names can know this one
+	req.Header.Set("X-User-Email", "somebody@example.com")
 	if c.pin != "" {
 		req.Header.Set("X-Subrouter-Account-ID", c.pin)
 	}
@@ -131,7 +133,7 @@ func (c *Chat) SocketTurn() Answered {
 func (c *Chat) socketTry(id string) (a Answered) {
 	if c.socket == nil {
 		dialer := websocket.Dialer{NetDialContext: c.dial, HandshakeTimeout: 30 * time.Second}
-		h := http.Header{"X-Subrouter-Agent": {"codex"}, "X-Subrouter-Session": {c.name}, "Openai-Beta": {"responses_websockets=2026-02-06"}}
+		h := http.Header{"X-Subrouter-Agent": {"codex"}, "X-Subrouter-Session": {c.name}, "X-Subrouter-Made-Up": {"1"}, "Openai-Beta": {"responses_websockets=2026-02-06"}}
 		s, r, err := dialer.Dial(strings.Replace(c.url, "http", "ws", 1)+"/v1/responses", h)
 		if err != nil {
 			a.Err = err
