@@ -132,6 +132,11 @@ type ResetGrant struct {
 	// UnavailableReason is why the grant cannot be used now, one of
 	// resetUnavailableReasons; anything else reads as "".
 	UnavailableReason string `json:"unavailable_reason,omitempty"`
+	// RawUnavailableReason is that reason as Anthropic wrote it, any value kept,
+	// and SaysUsable is whether the grant carried a usable_now at all, both for
+	// the row (whyNotUsable). Never encoded, like RawType.
+	RawUnavailableReason string `json:"-"`
+	SaysUsable           bool   `json:"-"`
 }
 
 // ClearsExhausted reports whether any limit the grant clears is one the
@@ -296,14 +301,15 @@ func parseResetGrant(value any) (ResetGrant, bool) {
 		grant.ResetsTotal = total
 	}
 	grant.Paused, _ = object["paused"].(bool)
-	grant.UsableNow, _ = object["usable_now"].(bool)
+	grant.UsableNow, grant.SaysUsable = object["usable_now"].(bool)
 	grant.GivesBackWeekly, _ = object["gives_back_weekly"].(bool)
 	grant.RawType = resetString(object["type"])
 	if resetGrantTypes[grant.RawType] {
 		grant.Type = grant.RawType
 	}
-	if reason := resetString(object["unavailable_reason"]); resetUnavailableReasons[reason] {
-		grant.UnavailableReason = reason
+	grant.RawUnavailableReason = resetString(object["unavailable_reason"])
+	if resetUnavailableReasons[grant.RawUnavailableReason] {
+		grant.UnavailableReason = grant.RawUnavailableReason
 	}
 	if requires, ok := object["use_requires_limit"].(bool); ok {
 		grant.UseRequiresLimit = requires
@@ -787,8 +793,9 @@ func parseResetClaim(raw []byte) (ResetClaim, error) {
 // ResetInfo maps a decoded block onto the usage-status row's
 // complimentary_reset (Source "cedar_ember"). Remaining and Total count every
 // grant that has not expired; ExpiresAt and Clears are the grant with a reset
-// left that expires first. RemainingByKind splits Remaining by what each
-// grant's claim gives back. WeekHeldUntil is read over every grant, not the
+// left that expires first, and UsableNow and NotUsableWhy are about that same
+// grant. RemainingByKind splits Remaining by what each grant's claim gives
+// back. WeekHeldUntil is read over every grant, not the
 // one that expires first: which grant expires first says nothing about
 // whether another clears the week. Held lists every grant with a reset left
 // by kind and expiry (PATCHES §91.1). Nil in, nil out: a block that was not
@@ -863,12 +870,43 @@ func ResetInfo(status *ResetStatus, now time.Time) *accounts.ComplimentaryResetI
 	if chosen != nil {
 		info.ExpiresAt = chosen.EndsAt
 		info.Clears = append([]string(nil), chosen.Clears...)
+		if chosen.SaysUsable {
+			usable := chosen.UsableNow
+			info.UsableNow = &usable
+		}
+		info.NotUsableWhy = whyNotUsable(*chosen, status, now)
 	}
 	if eligible {
 		info.WeekHeldUntil = weekHeldUntil(status.Grants, now)
 	}
 	info.Held = accounts.HeldResets(held, now)
 	return info
+}
+
+// whyNotUsable is everything status says stands in the way of using grant now,
+// in Anthropic's own names, or "" (PATCHES §160). It only says; whether a claim
+// is sent is chooseClaudeResetGrant's to decide.
+func whyNotUsable(grant ResetGrant, status *ResetStatus, now time.Time) string {
+	var why []string
+	if grant.Paused {
+		why = append(why, "paused")
+	}
+	if len(grant.Blocking) > 0 {
+		why = append(why, "blocking: "+strings.Join(grant.Blocking, ", "))
+	}
+	if grant.RawUnavailableReason != "" {
+		why = append(why, "unavailable_reason: "+grant.RawUnavailableReason)
+	}
+	if until, ok := parseResetTime(status.CooldownUntil); ok && now.Before(until) {
+		why = append(why, "cooldown_until: "+status.CooldownUntil)
+	}
+	if status.NextGrantID != grant.ID {
+		why = append(why, "next_grant_id: "+cmp.Or(status.NextGrantID, "none"))
+	}
+	if grant.SaysUsable && !grant.UsableNow && !status.AtLimit {
+		why = append(why, "at_limit: false")
+	}
+	return strings.Join(why, "; ")
 }
 
 // weekHeldUntil is the soonest ends_at, verbatim, among the grants that clear

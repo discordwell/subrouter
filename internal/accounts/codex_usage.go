@@ -186,6 +186,13 @@ type ComplimentaryResetInfo struct {
 	ExpiresAt string `json:"expires_at,omitempty"`
 	// Clears lists the limits that grant resets (grants[].clears).
 	Clears []string `json:"clears,omitempty"`
+	// UsableNow is what Anthropic says of that same grant (grants[].usable_now,
+	// PATCHES §160): absent when it does not say, and on a row from a daemon
+	// before §160, which is not known and never a no.
+	UsableNow *bool `json:"usable_now,omitempty"`
+	// NotUsableWhy is everything the block says stands in the way of using that
+	// grant now, in Anthropic's own names; "" when it says nothing.
+	NotUsableWhy string `json:"not_usable_why,omitempty"`
 	// RemainingByKind splits Remaining by what each grant's claim gives
 	// back (agentclaude.ResetKind: "week", "fable", "other"; PATCHES §64).
 	// A kind with nothing left is absent; the whole map is absent when no

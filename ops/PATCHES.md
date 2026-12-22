@@ -7332,3 +7332,14 @@ Five tests in `cmd/subrouter` are red under `sr-local-ci` on the Mac at every co
 - Code: `internal/agents/claude/login_end.go`, `internal/agents/claude/store.go` (`RefreshCredential`), `internal/proxy/proxy.go` (`warnLoginEndsSoon`), `cmd/subrouter/sr.go` (`loginEndsSoonRow`), `cmd/subrouter/sr_server_account_import.go`
 - Tests: `TestARefreshKeepsTheDayALoginEnds`, which lost the date before the change, `TestALoginEndIsSaidFromFiveDaysBefore`, `TestAnEndedLoginSaysHowFarItWasFromItsDate`, `TestUsageStatusSaysWhenAClaudeLoginEnds`, `TestStatusSaysALoginIsAboutToEnd`, `TestAnOlderServerStillGetsTheLogin`
 - Amends: §129.3 (`refreshTokenExpiresAt` is no longer dropped)
+
+## 160. The status row says whether Anthropic lets a saved reset be used now
+
+- What: `complimentary_reset` in `/_subrouter/usage-status` has two more fields, both about the reset that expires first. `usable_now` is Anthropic's word. `not_usable_why` is everything its block puts in the way, in its own names: `paused`, `blocking`, `unavailable_reason` (new values too), `cooldown_until`, `next_grant_id` when that is another reset or none, and `at_limit: false`.
+- Why: the last hour before the expiry claims no reset that the block calls not usable (§142), and no page showed that word. 18 accounts hold a reset that expires on 2026-12-25 at 07:59Z. The owner, 2026-12-21: "If it's not automatically claimed, we 100% want to be claiming it right before expiration."
+- No `usable_now` is not known, and never a no. That is a row from a daemon before this one, and a block that does not say.
+- Nothing decides or ranks on the two fields.
+- Knobs: none.
+- Code: `internal/agents/claude/reset.go` (`ResetInfo`, `whyNotUsable`), `internal/accounts/codex_usage.go`
+- Tests: `TestTheRowSaysWhetherASavedResetCanBeUsedNow`
+- Amends: §91.1 (`complimentary_reset` is no longer as it was)
