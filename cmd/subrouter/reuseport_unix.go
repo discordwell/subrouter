@@ -10,15 +10,11 @@ import (
 
 // setReusePort sets SO_REUSEPORT on the public listener's socket.
 //
-// EXISTS FOR THE SUPERVISOR. During `POST /_subrouter/upgrade` two worker
-// generations run at once: the supervisor starts the replacement, health-checks
-// it, switches the front, and only then drains the old one. Each worker binds
-// --public-addr itself -- the supervisor hands over exactly one inherited fd
-// (SUBROUTER_LISTEN_FD=3), which is the worker's PRIVATE socket -- so without
-// SO_REUSEPORT the second generation cannot bind the fixed public port, its
-// startup fails, and every upgrade errors out. The failure is safe (the old
-// worker keeps serving) but the upgrade never lands, which makes supervised
-// mode pointless on any box that runs a public listener.
+// It lets two processes of the service hold --public-addr at once, which is how
+// a box changes from one unit to another without closing the port: the bridge
+// (ops/deploy/lightsail/deploy-box.sh, PATCHES section 151.3) serves beside
+// the old process, and then beside the new one. Under a supervisor the port is
+// the supervisor's, and its workers bind nothing.
 //
 // Linux requires every socket in a SO_REUSEPORT group to share an effective
 // UID, so this does not let an unprivileged process steal the port.

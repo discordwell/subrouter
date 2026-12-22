@@ -2248,10 +2248,12 @@ func serve(args []string) error {
 		// commonest question is "what is this box's pin".
 		slog.Info("subrouter public listener",
 			"addr", publicListenAddr, "fingerprint", identity.Fingerprint)
-		// Bound explicitly rather than via ListenAndServeTLS so the socket can
-		// carry SO_REUSEPORT; see setReusePort for why the supervisor needs it.
-		publicListener, err := (&net.ListenConfig{Control: setReusePort}).
-			Listen(context.Background(), "tcp", publicListenAddr)
+		// A supervisor holds the port itself and hands connections over.
+		publicListener, err := inheritedListenerNamed(publicListenerFDEnv)
+		if err == nil && publicListener == nil {
+			publicListener, err = (&net.ListenConfig{Control: setReusePort}).
+				Listen(context.Background(), "tcp", publicListenAddr)
+		}
 		if err != nil {
 			return fmt.Errorf("public listener %s: %w", publicListenAddr, err)
 		}

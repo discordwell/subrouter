@@ -114,10 +114,18 @@ type drainSocket struct {
 // A supervised worker (one handed SUBROUTER_LISTEN_FD) never opens it, for the
 // Claude socket's reason: the supervisor passes its environment to every
 // generation, the replacement would meet the retiring worker's lease, and the
-// retiring worker's close would then unlink the path.
+// retiring worker's close would then unlink the path. The supervisor opens it
+// and passes its connections to the active worker (PATCHES section 151.3).
 func startDrainSocket(getenv func(string) string, handler http.Handler, logger *slog.Logger) *drainSocket {
 	if logger == nil {
 		logger = slog.Default()
+	}
+	if listener, err := inheritedListenerNamed(drainListenerFDEnv); err != nil || listener != nil {
+		if err != nil {
+			logger.Error("drain socket not served", "error", err)
+			return nil
+		}
+		return serveDrainSocketOn(listener, "supervisor", handler, logger)
 	}
 	path, err := drainSocketPath(getenv)
 	if err != nil {
@@ -142,6 +150,10 @@ func serveDrainSocket(path string, handler http.Handler, logger *slog.Logger) *d
 		logger.Error("drain socket not served; drain with the admin token instead", "path", path, "error", err)
 		return nil
 	}
+	return serveDrainSocketOn(listener, path, handler, logger)
+}
+
+func serveDrainSocketOn(listener net.Listener, path string, handler http.Handler, logger *slog.Logger) *drainSocket {
 	server := &http.Server{
 		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
