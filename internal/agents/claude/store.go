@@ -5670,7 +5670,7 @@ func RefreshCredential(ctx context.Context, client *http.Client, credential Cred
 		return credential, nil
 	}
 	if client == nil {
-		client = &http.Client{Timeout: 15 * time.Second}
+		client = http.DefaultClient
 	}
 	payload := map[string]string{
 		"client_id":     oauthClientID,
@@ -5687,7 +5687,11 @@ func RefreshCredential(ctx context.Context, client *http.Client, credential Cred
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("anthropic-beta", oauthBetaHeader)
-	res, err := client.Do(req)
+	// ctx bounds the exchange. A shorter limit of the client's own would drop
+	// the answer, and with it the only live refresh token.
+	patient := *client
+	patient.Timeout = 0
+	res, err := patient.Do(req)
 	if err != nil {
 		return credential, err
 	}

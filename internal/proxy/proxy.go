@@ -1003,6 +1003,9 @@ type AccountRef struct {
 	qwenConsoleRoot                    string
 	apiKeyUpstreams                    map[accounts.Provider]string
 
+	renewalsMu sync.Mutex
+	renewals   map[string]*renewal
+
 	usageStatusMu        sync.Mutex
 	usageStatusPersistMu sync.Mutex
 	usageStatusCache     []AccountUsageStatus
@@ -2786,10 +2789,8 @@ func (r *AccountRef) adoptReplacedClaudeCredential(refused accounts.Account) boo
 	return true
 }
 
-func (r *AccountRef) Refresh(ctx context.Context, account accounts.Account) (accounts.Account, error) {
-	if r == nil || account.AuthMode != accounts.AuthModeOAuth {
-		return account, nil
-	}
+// renew is the renewal itself (Refresh).
+func (r *AccountRef) renew(ctx context.Context, account accounts.Account) (accounts.Account, error) {
 	if account.Provider == accounts.ProviderClaude {
 		var candidateErr error
 		account, candidateErr = r.claudeRefreshCandidate(ctx, account)
@@ -14512,7 +14513,7 @@ func (s Server) refreshAccount(ctx context.Context, account accounts.Account) (a
 	if s.AccountRef == nil {
 		return account, nil
 	}
-	refreshed, err := s.AccountRef.Refresh(ctx, account)
+	refreshed, err := s.AccountRef.refreshIn(ctx, s.Lifecycle, account)
 	if err == nil && s.SchedulerRef != nil {
 		loaded, generation, credentialRevision := s.AccountRef.CredentialSnapshot()
 		s.SchedulerRef.SyncAccountCredentials(generation, credentialRevision, SchedulerAccounts(loaded))
