@@ -128,6 +128,9 @@ type Server struct {
 	Sessions               *session.Store
 	Scheduler              selectacct.Scheduler
 	SchedulerRef           *selectacct.SchedulerRef
+	// SessionBurnFile is where what sessions were measured to spend is kept for
+	// the next start, "" for nowhere.
+	SessionBurnFile string
 	// admission is the controller-wide physical-attempt gate. It is a pointer
 	// so value copies of Server made by Handler and middleware share one queue,
 	// and normalized() takes it from AccountRef.sharedAdmission so the two
@@ -2341,7 +2344,7 @@ func (s Server) withNormalizedUsage(statuses []AccountUsageStatus) []AccountUsag
 	scheduler := s.scheduler()
 	selfStarts := s.AccountRef.sharedSelfStarts()
 	now := time.Now()
-	out := s.withSessionFigures(statuses)
+	out := s.withSessionFigures(statuses, now)
 	for i := range out {
 		// LookupScore, not ScoreFor: the latter substitutes a fully-healthy
 		// default for an unknown account, which as published output would

@@ -272,6 +272,13 @@ type paceTracker struct {
 	now          func() time.Time
 	snapshot     atomic.Pointer[map[string]Pace]
 	burned       atomic.Pointer[map[string]budget.Burned]
+	// restored is what each account's sessions had spent in the paceWindow up
+	// to restoredAt, before a restart.
+	restored   map[string]budget.Burned
+	restoredAt time.Time
+	// poolBurn is what a session last spent on the pool, at poolBurnAt.
+	poolBurn   float64
+	poolBurnAt time.Time
 }
 
 type paceSeries struct {
@@ -432,7 +439,41 @@ func (p *paceTracker) publishLocked() {
 		paces[key] = pace
 	}
 	p.snapshot.Store(&paces)
+	// What was restored fades as the window it stands for passes.
+	if still := 1 - float64(p.clock().Sub(p.restoredAt))/float64(paceWindow); still > 0 {
+		for key, before := range p.restored {
+			since := burned[key]
+			burned[key] = budget.Burned{Spent: since.Spent + still*before.Spent, Hours: since.Hours + still*before.Hours}
+		}
+	}
 	p.burned.Store(&burned)
+}
+
+// RestoreBurned goes on from what each account's sessions had spent up to at,
+// as Burned gave it before a restart.
+func (r *SchedulerRef) RestoreBurned(burned map[string]budget.Burned, at time.Time) {
+	r.pace.restore(burned, at)
+}
+
+func (p *paceTracker) restore(burned map[string]budget.Burned, at time.Time) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.restored, p.restoredAt = burned, at
+	p.publishLocked()
+}
+
+// NotePoolBurn keeps what a session was last measured to spend on this daemon's
+// pool, and PoolBurn returns it with when that was.
+func (r *SchedulerRef) NotePoolBurn(burn float64, at time.Time) {
+	r.pace.mu.Lock()
+	defer r.pace.mu.Unlock()
+	r.pace.poolBurn, r.pace.poolBurnAt = burn, at
+}
+
+func (r *SchedulerRef) PoolBurn() (burn float64, at time.Time) {
+	r.pace.mu.Lock()
+	defer r.pace.mu.Unlock()
+	return r.pace.poolBurn, r.pace.poolBurnAt
 }
 
 // Burned is what the sessions on each local Claude account spent over the last

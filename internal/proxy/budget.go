@@ -186,38 +186,21 @@ func (s Server) budgets(poolModel string, now time.Time) map[string]*budget.Acco
 // ownRows is the last reading of each of this daemon's OAuth accounts, with what
 // the model needs beside it.
 func (s Server) ownRows() []AccountUsageStatus {
-	return s.withSessionFigures(s.withHeldResets(s.AccountRef.lastReadings()))
+	return s.withSessionFigures(s.withHeldResets(s.AccountRef.lastReadings()), time.Now())
 }
 
 // withSessionFigures is this daemon's rows, copied, with the most sessions each
-// account was found to take (session_cap.go) and what a running one spends there
-// (PATCHES §156): as measured over the last two hours, and as far as that is
-// little, on all the daemon's accounts of the provider.
-func (s Server) withSessionFigures(rows []AccountUsageStatus) []AccountUsageStatus {
+// Claude account was found to take (session_cap.go) and what a running one
+// spends there (session_burn.go).
+func (s Server) withSessionFigures(rows []AccountUsageStatus, now time.Time) []AccountUsageStatus {
 	out := slices.Clone(rows)
-	caps := s.admissionGate().sessionCapsAt(time.Now())
-	for i, row := range out {
-		if row.Provider == accounts.ProviderClaude {
-			out[i].SessionCap = caps[row.ID]
-		}
-	}
 	if s.SchedulerRef == nil {
 		return out
 	}
-	burned := s.SchedulerRef.Burned()
-	on := func(row AccountUsageStatus) budget.Burned {
-		b := burned[selectacct.ScoreKey(schedulerAccountProvider(row.Provider), row.ID)]
-		b.Spent *= planSize(row.Provider, row.PlanType)
-		return b
-	}
-	pools := map[accounts.Provider]budget.Burned{}
-	for _, row := range out {
-		b, pool := on(row), pools[row.Provider]
-		pools[row.Provider] = budget.Burned{Spent: pool.Spent + b.Spent, Hours: pool.Hours + b.Hours}
-	}
+	caps, burn := s.admissionGate().sessionCapsAt(now), s.sessionBurnOf(rows, now)
 	for i, row := range out {
-		if pool := pools[row.Provider]; pool.Hours > 0 {
-			out[i].SessionBurn = on(row).PerSession(pool.PerSession(budget.DefaultBurn))
+		if row.Provider == accounts.ProviderClaude {
+			out[i].SessionCap, out[i].SessionBurn = caps[row.ID], burn(row)
 		}
 	}
 	return out

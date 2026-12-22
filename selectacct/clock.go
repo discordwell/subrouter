@@ -42,3 +42,8 @@ func (m *PaceMeter) Observe(scheduler Scheduler, live map[string]int, at time.Ti
 
 // Burned is SchedulerRef.Burned for the readings observed so far.
 func (m *PaceMeter) Burned() map[string]budget.Burned { return m.tracker.spending() }
+
+// RestoreBurned is SchedulerRef.RestoreBurned.
+func (m *PaceMeter) RestoreBurned(burned map[string]budget.Burned, at time.Time) {
+	m.tracker.restore(burned, at)
+}
