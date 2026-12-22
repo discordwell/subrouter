@@ -36,6 +36,27 @@ func newDrainedHoldRig(t *testing.T, opts holdRigOptions) *holdRig {
 	return rig
 }
 
+// fillGate has send ask for as many turns of one session as the gate's only
+// account runs and queues. The first is placed before the rest come: a turn
+// placed once 16 wait finds the account closed to new sessions, and gets a 503.
+func fillGate(t *testing.T, gate *admissionControl, send func()) {
+	t.Helper()
+	for sent := range defaultAdmissionLimit + defaultAdmissionQueue {
+		send()
+		if sent == 0 {
+			waitFor(t, "the first turn in flight", func() bool { return gateHolds(gate, 1, 0) })
+		}
+	}
+	waitFor(t, "six turns in flight and 64 queued", func() bool {
+		return gateHolds(gate, defaultAdmissionLimit, defaultAdmissionQueue)
+	})
+}
+
+func gateHolds(gate *admissionControl, active, queued int) bool {
+	accounts := gate.snapshot().Accounts
+	return len(accounts) == 1 && accounts[0].Active == active && accounts[0].Queued == queued
+}
+
 // The only account has six turns in flight and 64 queued, the gate's
 // defaults. The 71st turn gets no answer while the queue is full, and is
 // served once the six finish and the queue drains. Every turn is a 200.
@@ -62,13 +83,7 @@ func TestTheTurnAFullAdmissionQueueTurnsAwayIsHeldUntilASlotFrees(t *testing.T) 
 		}
 		statuses <- resp.StatusCode
 	}
-	for range defaultAdmissionLimit + defaultAdmissionQueue {
-		go send()
-	}
-	waitFor(t, "six turns in flight and 64 queued", func() bool {
-		accounts := gate.snapshot().Accounts
-		return len(accounts) == 1 && accounts[0].Active == defaultAdmissionLimit && accounts[0].Queued == defaultAdmissionQueue
-	})
+	fillGate(t, gate, func() { go send() })
 
 	go send()
 	deadline := time.Now().Add(10 * time.Second)
@@ -156,15 +171,11 @@ func TestATargetedTurnAFullAdmissionQueueTurnsAwayIsNotHeld(t *testing.T) {
 	free := func() { freeOnce.Do(func() { close(release) }) }
 	t.Cleanup(free)
 	done := make(chan struct{}, defaultAdmissionLimit+defaultAdmissionQueue)
-	for range defaultAdmissionLimit + defaultAdmissionQueue {
+	fillGate(t, gate, func() {
 		go func() {
 			_, _, _ = rig.turn(t, context.Background(), nil)
 			done <- struct{}{}
 		}()
-	}
-	waitFor(t, "six turns in flight and 64 queued", func() bool {
-		accounts := gate.snapshot().Accounts
-		return len(accounts) == 1 && accounts[0].Active == defaultAdmissionLimit && accounts[0].Queued == defaultAdmissionQueue
 	})
 	resp, body, err := rig.turn(t, context.Background(), http.Header{remotePoolTargetAccountHeader: {"one@example.com"}})
 	if err != nil {
