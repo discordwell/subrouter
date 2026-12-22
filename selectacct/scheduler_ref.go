@@ -1412,6 +1412,19 @@ func (r *SchedulerRef) persistentCredentialBlockedLocked(provider account.Provid
 	return ok
 }
 
+// CredentialRefused reports an account whose current credential was refused. Its
+// mark lapses so that the account is tried again: no time brings it back, only a
+// new sign-in.
+func (r *SchedulerRef) CredentialRefused(provider account.Provider, accountID string, now time.Time) bool {
+	if r == nil {
+		return false
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	until := r.activeCredentialExhaustionLocked()[poolScopedExhaustionKey(provider, accountID, "")]
+	return until.After(now) || r.persistentCredentialBlockedLocked(provider, accountID)
+}
+
 // MarkAccountUnavailableUntil excludes an account because of state that is
 // independent of both its quota and its current credential. Usage refreshes
 // and token rotation cannot supersede this evidence; only expiry can.

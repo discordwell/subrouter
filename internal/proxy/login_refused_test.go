@@ -14,6 +14,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"github.com/discordwell/subrouter/internal/accesstoken"
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
@@ -174,5 +175,116 @@ func TestADeadLoginSendsAHaikuTurnToTheSpentWeek(t *testing.T) {
 	defer response.Body.Close()
 	if body, _ := io.ReadAll(response.Body); response.StatusCode != http.StatusOK || response.Header.Get(subrouterAccountHeader) != "spent" {
 		t.Fatalf("%d on %q: %s", response.StatusCode, response.Header.Get(subrouterAccountHeader), body)
+	}
+}
+
+// A login that has ended comes back with a new sign-in and at no time of its
+// own. Every turn is told so, and not only the one whose answer showed it: the
+// next ones were told that an account frees up in an hour.
+func TestEveryTurnIsToldWhichLoginsHaveEnded(t *testing.T) {
+	provider401 := func(accounts.Account) error { return nil }
+	for name, tc := range map[string]struct {
+		provider accounts.Provider
+		renew    func(accounts.Account) error
+		spent    bool   // a third account waits for its window
+		hop      string // a peer daemon sent the turn
+		wait     string // Retry-After
+	}{
+		"claude":                                {provider: accounts.ProviderClaude, renew: provider401},
+		"claude, beside a spent one":            {provider: accounts.ProviderClaude, renew: provider401, spent: true, wait: "60"},
+		"claude, beside a spent one, to a peer": {provider: accounts.ProviderClaude, renew: provider401, spent: true, hop: "1", wait: "2820"},
+		"claude, at the renewal": {provider: accounts.ProviderClaude, renew: func(accounts.Account) error {
+			return errors.New(`Claude OAuth refresh failed: 400 Bad Request: {"error":"invalid_grant"}`)
+		}},
+		"codex": {provider: accounts.ProviderCodex, renew: provider401},
+		"codex, at the renewal": {provider: accounts.ProviderCodex, renew: func(accounts.Account) error {
+			return &accounts.CodexAuthRefreshError{StatusCode: http.StatusUnauthorized}
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			reset := time.Now().Add(47 * time.Minute)
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = io.WriteString(w, `{"error":{"type":"authentication_error","code":"token_invalidated","message":"no"}}`)
+			}))
+			defer upstream.Close()
+			var pool []accounts.Account
+			var scores []selectacct.Score
+			add := func(id string, used float64) {
+				pool = append(pool, accounts.Account{ID: id, Provider: tc.provider, AuthMode: accounts.AuthModeOAuth, Token: "tok-" + id})
+				scores = append(scores, scoreFromUsageWindows(tc.provider, id, []accounts.UsageWindow{fiveHour(used, reset), sevenDay(40, reset.Add(72*time.Hour))}))
+			}
+			add("one", 10)
+			add("two", 10)
+			if tc.spent {
+				add("spent", 100)
+			}
+			store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			daemon := httptest.NewServer(Server{Upstream: mustURL(t, upstream.URL), ClaudeUpstream: mustURL(t, upstream.URL), Sessions: store, MaxBodyBytes: 1 << 20,
+				AccountRef:   NewAccountRef(accounts.CodexStore{Dir: t.TempDir()}, pool, nil),
+				SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler(scores)), ClientRetryAfterMax: time.Minute,
+				RefreshAccountFn: func(_ context.Context, account accounts.Account) (accounts.Account, error) {
+					if account.ID == "spent" {
+						return account, nil
+					}
+					return account, tc.renew(account)
+				},
+			}.Handler())
+			defer daemon.Close()
+			path, command := "/v1/messages", "sr claude addr one"
+			if tc.provider == accounts.ProviderCodex {
+				path, command = "/v1/responses", "sr add codex"
+			}
+			for turn := 1; turn <= 3; turn++ {
+				request, _ := http.NewRequest(http.MethodPost, daemon.URL+path, strings.NewReader(`{"model":"claude-opus-5","messages":[]}`))
+				request.Header.Set("X-Subrouter-Agent", string(tc.provider))
+				request.Header.Set("X-Subrouter-Session", "sess")
+				if tc.hop != "" {
+					request.Header.Set(remotePoolHopHeader, tc.hop)
+				}
+				response, err := http.DefaultClient.Do(request)
+				if err != nil {
+					t.Fatal(err)
+				}
+				read, _ := io.ReadAll(response.Body)
+				response.Body.Close()
+				body, reason, wait := string(read), response.Header.Get(subrouterReasonHeader), response.Header.Get("Retry-After")
+				wantReason := loginRefusedReason
+				if tc.spent {
+					wantReason = "pool_exhausted"
+				}
+				if response.StatusCode != http.StatusServiceUnavailable || reason != wantReason {
+					t.Errorf("turn %d got %d for %q, want a 503 for %q", turn, response.StatusCode, reason, wantReason)
+				}
+				for _, says := range []string{`"one"`, `"two"`, command} {
+					if !strings.Contains(body, says) {
+						t.Errorf("turn %d is not told %s: %s", turn, says, body)
+					}
+				}
+				if names := strings.Contains(body, "frees up in 47m (retry after "); names != tc.spent || !tc.spent && retryAfterToken.MatchString(body) {
+					t.Errorf("turn %d is told another time than its accounts have: %s", turn, body)
+				}
+				if near := wait == "2819" && tc.wait == "2820"; wait != tc.wait && !near {
+					t.Errorf("turn %d is told to wait %q, want %q", turn, wait, tc.wait)
+				}
+			}
+		})
+	}
+}
+
+// A membership token spends the pool and may not learn whose accounts are in it.
+func TestAMemberIsNotToldWhoseLoginHasEnded(t *testing.T) {
+	member := httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+	member = member.WithContext(context.WithValue(member.Context(), requestCallerKey{}, requestCaller{role: accesstoken.RoleMembership}))
+	for _, wait := range []int64{0, 2820} {
+		refusal := &poolExhaustedError{provider: accounts.ProviderClaude, refused: []refusedLogin{{accountID: "one"}, {accountID: "two"}}, retryAfterSeconds: wait}
+		if told := refusal.tell(member, refusal); !strings.Contains(told, "refused an account's login") || strings.Contains(told, "one") || strings.Contains(told, "two") {
+			t.Errorf("a member is told %q", told)
+		}
 	}
 }
