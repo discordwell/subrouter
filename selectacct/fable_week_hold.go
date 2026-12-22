@@ -68,9 +68,10 @@ func (s Score) heldForFable(now time.Time) bool {
 
 // HoldsForFable reports whether this scheduler ranks a turn the Fable line
 // binds: an Opus or Sonnet turn (nonFableClaudeTurn; Haiku, Fable and every
-// unscoped view are left alone) with §118's switch on.
+// unscoped view are left alone) with §118's switch on. A scheduler that ranks
+// on budget holds nothing back (PATCHES §146).
 func (s Scheduler) HoldsForFable() bool {
-	return s.nonFableClaudeTurn && !s.fableHoldIgnored && FableWeekHoldOn()
+	return s.nonFableClaudeTurn && !s.fableHoldIgnored && !s.onBudget && FableWeekHoldOn()
 }
 
 // FableHeld reports whether the account is held for Fable for the turn this

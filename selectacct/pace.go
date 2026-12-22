@@ -82,7 +82,7 @@ func (s Score) allowance(now time.Time) Allowance {
 		taper = claudeEndgameMaxSessions
 	}
 	out := Allowance{Taper: taper, Ceiling: PacedSessionCeiling(), Spendable: spendable, Pace: s.Pace}
-	if !s.Pace.Backpressure.IsZero() && now.Sub(s.Pace.Backpressure) < paceBackpressureWindow {
+	if s.backpressured(now) {
 		out.Backpressured, out.Ceiling = true, min(out.Ceiling, claudeEndgameMaxSessions)
 	}
 	if seconds := s.weeklyResetSecondsLeft(now); seconds > 0 {
@@ -138,6 +138,12 @@ func (s Score) allowance(now time.Time) Allowance {
 	}
 	out.Sessions = allowed
 	return out
+}
+
+// backpressured reports a non-quota 429 on the account in the last 15 minutes,
+// which holds it at claudeEndgameMaxSessions (PATCHES §72).
+func (s Score) backpressured(now time.Time) bool {
+	return !s.Pace.Backpressure.IsZero() && now.Sub(s.Pace.Backpressure) < paceBackpressureWindow
 }
 
 // roundNeededSessions is a var so the endgame sim's trade table can price
