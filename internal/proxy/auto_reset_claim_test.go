@@ -61,6 +61,8 @@ type claudeClaimProfile struct {
 	roll time.Duration
 	// ends is when its week reset expires; zero is 17 days ahead.
 	ends time.Time
+	// block, when set, changes the reset block a read gets.
+	block func(map[string]any)
 }
 
 // claudeClaimFake is a fake Anthropic shared by every daemon that holds its
@@ -147,6 +149,9 @@ func (f *claudeClaimFake) anthropic(req *http.Request) (*http.Response, error) {
 		block := map[string]any{"eligible": true, "at_limit": atLimit, "grants": grants}
 		if len(grants) > 0 {
 			block["next_grant_id"] = grants[0].(map[string]any)["id"]
+		}
+		if p.block != nil {
+			p.block(block)
 		}
 		roll := 3 * 24 * time.Hour
 		if p.roll > 0 {

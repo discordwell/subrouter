@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
+	"strings"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
@@ -22,6 +24,8 @@ import (
 // expire. It waits for no limit and no demand, and claimBeforeExpiry decides it
 // in place of the under-1-percent condition (§93.1), §94's rule and §103's gate.
 const autoResetBeforeExpiry autoResetMoment = "expiry"
+
+const autoResetNotClaimedMessage = "auto reset: a saved reset is about to expire and is not claimed"
 
 const (
 	// autoResetExpiryLead is how long before its expiry a reset is claimed. A
@@ -126,8 +130,9 @@ func (f autoResetFacts) checkBeforeExpiry(live map[autoResetMeter]autoResetReadi
 // autoResetExpiring considers each of this daemon's own accounts whose next
 // reset is about to expire. It starts one claim a pass, so accounts that reach
 // one expiry together are claimed a pass apart, and it passes over an account
-// whose last claim runs, started under autoResetClaimFloor ago or is not
-// settled, so none holds up the rest.
+// whose last claim runs or started under autoResetClaimFloor ago, so none holds
+// up the rest. An account that gets no claim says why, in the log and in its
+// last decision (§160.1).
 //
 // It goes by the accounts, not by the rows of the last usage sweep: a claim that
 // lands drops those rows, and nothing brings them back until someone asks this
@@ -135,19 +140,43 @@ func (f autoResetFacts) checkBeforeExpiry(live map[autoResetMeter]autoResetReadi
 func (s Server) autoResetExpiring(ctx context.Context) {
 	now := s.AccountRef.sharedAutoResets().clock()
 	for _, account := range oauthAccounts(s.accountList()) {
-		// A pin-only account's resets are claimed by hand only (§98).
-		if s.pinOnlyAccount(account.ID) {
-			continue
-		}
 		row := s.autoResetRow(account)
 		next := s.autoResetNextFor(account, row, autoResetBeforeExpiry, now)
 		if _, soon := aboutToExpire(next.expiresAt, now); !soon || s.autoResetRunningClaim(account) != nil ||
-			s.autoResetLatchNow(autoResetKey(account), autoResetReadingsOf(row)).blocks(now) != "" {
+			now.Sub(s.autoResetLatchNow(autoResetKey(account), autoResetReadingsOf(row)).StartedAt) < autoResetClaimFloor {
 			continue
 		}
 		d, f := s.considerAutoReset(ctx, account, row, autoResetFacts{moment: autoResetBeforeExpiry, demand: true}, "")
+		d.ResetExpiresAt = next.expiresAt
+		if s.pinOnlyAccount(account.ID) {
+			d.Verdict, d.Reason = AutoResetNoClaim, "a pin-only account's resets are claimed by hand only (§98)"
+		}
 		if s.actOnAutoReset(account, f, d) != nil {
 			return
 		}
+		s.warnNotClaimed(account)
+	}
+}
+
+// reasonFigures are the percentages, times and dates in a decision's reason.
+var reasonFigures = regexp.MustCompile(`[0-9][0-9.hms]*`)
+
+// warnNotClaimed logs that account's reset in its last hour is not claimed, when
+// its last decision says so: once for each reset and reason, however the
+// reason's figures move. A draining daemon says nothing, since the next worker
+// claims.
+func (s Server) warnNotClaimed(account accounts.Account) {
+	d, _ := s.LastAutoResetDecision(accountProviderOrCodex(account), account.ID)
+	if d.Verdict != AutoResetNoClaim || s.Logger == nil || s.Lifecycle.Draining() {
+		return
+	}
+	line := strings.Join([]string{autoResetKey(account), d.ResetExpiresAt, reasonFigures.ReplaceAllString(d.Reason, "#")}, "\x00")
+	memory := s.AccountRef.sharedAutoResets()
+	memory.mu.Lock()
+	_, said := memory.lines[line]
+	memory.lines[line] = d.At
+	memory.mu.Unlock()
+	if !said {
+		s.Logger.Warn(autoResetNotClaimedMessage, autoResetLineFields(d)...)
 	}
 }
