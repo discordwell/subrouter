@@ -188,9 +188,8 @@ For a sensitive migration, choose one credential layout deliberately:
   `sr codex migrate-isolation` when needed. It does not provide an independent
   credential rollback guarantee.
 
-See the optional
-[rollback-isolated transactional cutover](docs/upgrades.md#transactional-per-user-launchagent-migration)
-for the full production procedure.
+[An isolated store beside the old one](docs/upgrades.md#an-isolated-store-beside-the-old-one)
+has the commands.
 
 ### Tailnet authentication for self-hosted servers
 
@@ -213,7 +212,7 @@ sr server add mac-mini --url http://100.64.0.9:31415 --ssh-host worker@mac-mini
 sr server install mac-mini
 ```
 
-On the host it installs this fork's latest release, or the one `--version` names, with `install.sh`, then runs `sudo sr install-systemd` on Linux and `sudo sr install-launchd` on macOS. `install-launchd` provisions credentials into an existing LaunchDaemon rather than creating the service: it writes the tokens to 0600 files owned by the service user, points `SUBROUTER_ADMIN_TOKEN_FILE` and `SUBROUTER_ACCOUNT_IMPORT_TOKEN_FILE` at them, and reloads the job. Every other key in the plist is left alone, so a host keeps its supervisor layout, service user, and per-host flags across a credential rotation. Build the service itself with [deploy/macos/migrate-launchdaemon-to-supervisor.sh](deploy/macos/migrate-launchdaemon-to-supervisor.sh) first.
+On the host it installs this fork's latest release, or the one `--version` names, with `install.sh`, then runs `sudo sr install-systemd` on Linux and `sudo sr install-launchd` on macOS. `install-launchd` provisions credentials into an existing LaunchDaemon rather than creating the service: it writes the tokens to 0600 files owned by the service user, points `SUBROUTER_ADMIN_TOKEN_FILE` and `SUBROUTER_ACCOUNT_IMPORT_TOKEN_FILE` at them, and reloads the job. Every other key in the plist is left alone, so a host keeps its supervisor layout, service user, and per-host flags across a credential rotation. The LaunchDaemon itself must exist first.
 
 ## Server deployment
 
