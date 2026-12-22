@@ -43,7 +43,7 @@ type Account struct {
 	Plan                 string
 	Week, Five, Fable    float64 // percent used
 	WeekRolls, FiveRolls time.Time
-	LoginFor             time.Duration // how long its first access token lasts
+	LoginFor             time.Duration // how long its access tokens last, 0 for as long as usual
 	Resets               []*Reset
 	Next                 []Answer // each replaces the answer to one turn
 	Dead                 bool     // its login ended for good
@@ -117,12 +117,6 @@ func (w *World) add(accounts ...*Account) {
 		}
 		a.spent, a.revoked = map[string]bool{}, map[string]bool{}
 		a.issue(now)
-		if a.LoginFor > 0 {
-			a.expires = now.Add(a.LoginFor)
-			if a.Codex {
-				a.access = a.jwt(now)
-			}
-		}
 		w.accounts = append(w.accounts, a)
 	}
 }
@@ -149,6 +143,11 @@ func (a *Account) issue(now time.Time) {
 	a.access = fmt.Sprintf("tok-%s-%d", a.Name, a.generation)
 	if a.Codex {
 		a.expires = now.Add(48 * time.Hour)
+	}
+	if a.LoginFor > 0 {
+		a.expires = now.Add(a.LoginFor)
+	}
+	if a.Codex {
 		a.access = a.jwt(now)
 	}
 }
@@ -338,8 +337,10 @@ func (w *World) token(path string, body []byte, now time.Time) (int, any) {
 		for old := range a.spent {
 			if strings.Contains(string(body), old+`"`) || strings.HasSuffix(string(body), old) || strings.Contains(string(body), old+"&") {
 				w.judge.broke(refreshTokenOnce, "%s was presented again", old)
-				w.tape.line("  provider gets a refresh token of %s for the second time", a.Name)
-				a.Dead = true // the provider then ends the whole login
+				if !a.Dead {
+					w.tape.line("  provider gets a refresh token of %s for the second time, and ends its login", a.Name)
+				}
+				a.Dead = true
 			}
 		}
 	}
@@ -586,7 +587,7 @@ func (w *World) socket(rw http.ResponseWriter, r *http.Request) {
 		refuse, a.Next = a.Next[0], a.Next[1:]
 	}
 	if refuse.Status != 0 {
-		w.tape.line("  provider refuses a socket: %d", refuse.Status)
+		w.tape.line("  provider refuses a socket of %s: %d", nameOf(a), refuse.Status)
 		w.mu.Unlock()
 		http.Error(rw, `{"error":{"type":"refused","message":"refused"}}`, refuse.Status)
 		return
@@ -637,6 +638,13 @@ func (w *World) socket(rw http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+}
+
+func nameOf(a *Account) string {
+	if a == nil {
+		return "nobody"
+	}
+	return a.Name
 }
 
 // drawn is a number from 0 to 1 that only its words decide, so a turn meets the same fault in whatever order turns come.

@@ -3,5 +3,10 @@
 step 1 | warm-chat-stays | equal-accounts-and-nothing-set | went from
 step 1 | warm-chat-stays | restarts | 0.0% of its five hours
 step 1 | outage-waited-out | no-login-is-left | 401 authentication_error
+step 1 | outage-waited-out | a-wall-moves-the-chat-once | it is told to wait
 step 1 | served-while-anyone-can | a-window-that-rolled | no non-exhausted claude accounts available
 step 1 | served-while-anyone-can | a-deploy-under-a-turn | no answer
+step 1 | served-while-anyone-can | codex-is-refused-a-socket | 429 "websocket: bad handshake"
+step 1 | served-while-anyone-can | codex-whose-login-ended-opens-a-socket | 401 "websocket: bad handshake"
+step 1 | outage-waited-out | codex-whose-login-ended-opens-a-socket | 401 "websocket: bad handshake"
+step 11 | refresh-token-once | a-renewal-that-takes-twenty-seconds | was presented again

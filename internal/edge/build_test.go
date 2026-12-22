@@ -66,6 +66,9 @@ var EdgeSchedule uint64
 		}
 		// Retake the P if it's there for more than 1 sysmon tick (at least 20us).
 `},
+	// Whoever waits for a mutex is idle too: in a world of its own the holder is another part of the same world, and it may
+	// hold the mutex for as long as a provider takes to answer.
+	{"runtime/runtime2.go", "var isIdleInSynctest = [len(waitReasonStrings)]bool{\n", "var isIdleInSynctest = [len(waitReasonStrings)]bool{\n\twaitReasonSyncMutexLock: true,\n\twaitReasonSyncRWMutexRLock: true,\n\twaitReasonSyncRWMutexLock: true,\n"},
 	{"runtime/runtime2.go", "\tbubble  *synctestBubble\n", "\tbubble  *synctestBubble\n\tmachine int32\n"},
 	{"runtime/proc.go", "\t// Assign gp.m before entering _Grunning so running Gs have an M.\n", "\tif gp.bubble != nil {\n\t\tEdgeSchedule = (EdgeSchedule ^ uint64(gp.bubble.now) ^ gp.goid<<40) * 0x100000001b3\n\t}\n\t// Assign gp.m before entering _Grunning so running Gs have an M.\n"},
 	{"runtime/proc.go", "\t\tnewg.bubble = callergp.bubble\n", "\t\tnewg.bubble = callergp.bubble\n\t\tnewg.machine = callergp.machine\n"},
@@ -120,6 +123,7 @@ var EdgeNet interface {
 // A Dialer contains options for connecting to an address.
 `},
 	{"syscall/env_unix.go", "func Getenv(key string) (value string, found bool) {\n", "// EdgeEnv, when set, answers for the made-up machine that asks.\nvar EdgeEnv func(key string) (value string, found, mine bool)\n\nfunc Getenv(key string) (value string, found bool) {\n\tif EdgeEnv != nil {\n\t\tif value, found, mine := EdgeEnv(key); mine {\n\t\t\treturn value, found\n\t\t}\n\t}\n"},
+	{"syscall/zsyscall_" + runtime.GOOS + "_" + runtime.GOARCH + ".go", "func Flock(fd int, how int) (err error) {\n", "// EdgeFlock, when set, waits for the lock of a file where the clock of a bubble can go on.\nvar EdgeFlock func(fd, how int) error\n\nfunc Flock(fd int, how int) (err error) {\n\tif EdgeFlock != nil && how&(LOCK_NB|LOCK_UN) == 0 {\n\t\treturn EdgeFlock(fd, how)\n\t}\n"},
 	{"os/signal/signal.go", "func Notify(c chan<- os.Signal, sig ...os.Signal) {\n", "// EdgeNotify, when set, takes every request for a signal.\nvar EdgeNotify func(chan<- os.Signal)\n\nfunc Notify(c chan<- os.Signal, sig ...os.Signal) {\n\tif EdgeNotify != nil {\n\t\tEdgeNotify(c)\n\t\treturn\n\t}\n"},
 	{"os/exec/exec.go", "func (c *Cmd) Run() error {\n", "// EdgeRun, when set, answers for every program that this process would run.\nvar EdgeRun func(*Cmd) (code int, err error)\n\nfunc (c *Cmd) Run() error {\n\tif EdgeRun != nil {\n\t\tcode, err := EdgeRun(c)\n\t\tif err == nil && code != 0 {\n\t\t\terr = &ExitError{ProcessState: os.EdgeExited(code)}\n\t\t}\n\t\treturn err\n\t}\n"},
 	{"os/exec_posix.go", "type ProcessState struct {\n", "func EdgeExited(code int) *ProcessState {\n\treturn &ProcessState{status: syscall.WaitStatus(code << 8), rusage: &syscall.Rusage{}}\n}\n\ntype ProcessState struct {\n"},

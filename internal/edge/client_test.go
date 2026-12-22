@@ -7,11 +7,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/gorilla/websocket"
 )
 
 // Trouble is a way that is closed for a while: from one machine, or from all, to a host.
@@ -39,6 +42,8 @@ type Chat struct {
 	pin     string
 	was     string
 	last    time.Time
+	dial    func(ctx context.Context, network, address string) (net.Conn, error)
+	socket  *websocket.Conn // Codex keeps one for a chat
 	// reach says whether a machine's accounts can be reached from here, all through a stretch of time.
 	reach func(machine int32, from, to time.Time) bool
 	// away says whether anything on a turn's way was closed in a stretch of time, and whether it is closed still.
@@ -101,6 +106,77 @@ func (c *Chat) Turn(ctx context.Context) Answered {
 	c.w.tape.line("turn %s %s -> %s%s", c.name, c.model, a.said(), joined(a.notes()))
 	if ctx.Err() == nil {
 		c.w.judged(c, id, &a, before, began)
+	}
+	return a
+}
+
+// SocketTurn sends the chat's next turn on Codex's WebSocket. A socket that is closed before the answer began is opened
+// again and the turn sent again, as Codex does.
+func (c *Chat) SocketTurn() Answered {
+	id := c.w.nextTurn(c.name)
+	began := time.Now()
+	before := c.able(began, began)
+	var a Answered
+	for try := 0; try < 4; try++ {
+		if a = c.socketTry(id); a.Code != 0 || a.Body != "" {
+			break
+		}
+	}
+	a.Took = time.Since(began)
+	c.w.tape.line("socket turn %s -> %s", c.name, a.said())
+	c.w.judged(c, id, &a, before, began)
+	return a
+}
+
+func (c *Chat) socketTry(id string) (a Answered) {
+	if c.socket == nil {
+		dialer := websocket.Dialer{NetDialContext: c.dial, HandshakeTimeout: 30 * time.Second}
+		h := http.Header{"X-Subrouter-Agent": {"codex"}, "X-Subrouter-Session": {c.name}, "Openai-Beta": {"responses_websockets=2026-02-06"}}
+		s, r, err := dialer.Dial(strings.Replace(c.url, "http", "ws", 1)+"/v1/responses", h)
+		if err != nil {
+			a.Err = err
+			if r != nil {
+				b, _ := io.ReadAll(r.Body)
+				a.Code, a.Header, a.Body = r.StatusCode, r.Header, string(b)
+			}
+			c.w.tape.line("socket %s -> refused: %d%s", c.name, a.Code, joined(a.notes()))
+			return a
+		}
+		c.socket = s
+		c.w.tape.line("socket %s opens", c.name)
+	}
+	sent := strings.Replace(body(c.model, c.name, id), "{", `{"type":"response.create",`, 1)
+	if a.Err = c.socket.WriteMessage(websocket.TextMessage, []byte(sent)); a.Err == nil {
+		_ = c.socket.SetReadDeadline(time.Now().Add(holds + 2*time.Minute))
+		for {
+			_, m, err := c.socket.ReadMessage()
+			if a.Err = err; err != nil {
+				break
+			}
+			a.Body += string(m) + "\n"
+			var e struct {
+				Type   string
+				Status int
+			}
+			_ = json.Unmarshal(m, &e)
+			if e.Type == "response.completed" {
+				a.Code, a.Whole = 200, true
+				return a
+			}
+			if e.Type == "error" || e.Type == "response.failed" {
+				a.Code = max(e.Status, 500)
+				if e.Status == 429 {
+					a.Code = 429
+				}
+				return a
+			}
+		}
+	}
+	c.w.tape.line("socket %s closes: %v", c.name, a.Err)
+	c.socket.Close()
+	c.socket = nil
+	if a.Body != "" {
+		a.Code = 200 // it had begun
 	}
 	return a
 }
@@ -215,7 +291,7 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 		away, still = c.away(began, now)
 	}
 	w.mu.Lock()
-	model, failed, leftBy, walled := "", 0, false, false
+	model, failed, leftBy := "", 0, false
 	for _, s := range w.calls {
 		if s.Turn != id {
 			continue
@@ -226,7 +302,6 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 		case "fault":
 			failed++
 		}
-		walled = walled || s.Kind == "wall"
 		leftBy = leftBy || s.Account == c.was && s.Kind != "begun" && s.Kind != "fault"
 	}
 	w.mu.Unlock()
@@ -252,7 +327,7 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 	if a.Code != 200 && a.Code != 0 && !slices.Contains(triedAgain, a.Code) && c.pin == "" {
 		broke(outageWaitedOut, "%s, which no agent tries again (%v)", a.said(), a.Err)
 	}
-	if wait, _ := strconv.Atoi(a.Header.Get("Retry-After")); wait > 60 && !walled && c.pin == "" {
+	if wait, _ := strconv.Atoi(a.Header.Get("Retry-After")); wait > 60 && c.pin == "" {
 		broke(outageWaitedOut, "it is told to wait %d seconds", wait)
 	}
 	w.mu.Lock()

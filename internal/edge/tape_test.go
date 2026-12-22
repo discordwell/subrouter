@@ -104,13 +104,28 @@ var scrubs = []struct {
 	{regexp.MustCompile(`\b20\d\d-\d\d-\d\d\b`), "DATE"},
 	{regexp.MustCompile(`\b(Mon|Tue|Wed|Thu|Fri|Sat|Sun) \d\d:\d\d\b`), "DAY TIME"},
 	{regexp.MustCompile(`\b\d+(\.\d+)?m?s\b`), "Ns"},
+	{regexp.MustCompile(`codex-owner-[0-9a-f]{64}`), "codex-owner-HASH"},
 	{regexp.MustCompile(`retry-after \d{4,}`), "retry-after HOURS"},
 }
 
 func (t *Tape) String() string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	out := slices.Clone(t.lines)
+	var out []string
+	same := 0
+	for i, line := range t.lines {
+		if i > 0 && line == t.lines[i-1] {
+			same++
+		} else {
+			same = 0
+		}
+		switch { // how often a loop went round is not the point
+		case same < 3:
+			out = append(out, line)
+		case same == 3:
+			out = append(out, line+" (and on)")
+		}
+	}
 	for _, kind := range slices.Sorted(maps.Keys(t.reads)) {
 		out = append(out, "read "+kind+": "+strings.Join(slices.Sorted(maps.Keys(t.reads[kind])), " "))
 	}

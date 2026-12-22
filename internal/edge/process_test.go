@@ -136,7 +136,7 @@ func (p *Proc) settle() {
 }
 
 func (p *Proc) chat(name, model string, headers ...string) *Chat {
-	return &Chat{w: p.w, client: &http.Client{Transport: &http.Transport{}, Timeout: 90 * time.Second}, url: p.doorURL, name: name, model: model, headers: headers}
+	return &Chat{w: p.w, client: &http.Client{Transport: &http.Transport{}, Timeout: 90 * time.Second}, dial: (&net.Dialer{}).DialContext, url: p.doorURL, name: name, model: model, headers: headers}
 }
 
 // sr runs a command as a person does and writes what it printed on the tape.

@@ -254,6 +254,23 @@ var scenarios = []Scenario{
 		d.chat("s2", opus).turn()
 		s.say("the login was renewed %d times", a1.generation-before)
 	}},
+	{"a-renewal-that-takes-twenty-seconds", virtual, func(s *Stage) {
+		d := s.daemon("mac")
+		a1, c1 := &Account{Name: "a1", Week: 50, LoginFor: 65 * time.Minute}, &Account{Name: "c1", Codex: true, Week: 50, LoginFor: 65 * time.Minute}
+		d.hold(a1, c1)
+		time.Sleep(65*time.Minute + time.Second)
+		s.mu.Lock()
+		s.slowRenewal = 20 * time.Second
+		s.mu.Unlock()
+		d.chat("s1", opus).turn()
+		d.chat("x1", gpt).turn()
+		s.mu.Lock()
+		s.slowRenewal = 0
+		s.mu.Unlock()
+		time.Sleep(time.Minute)
+		d.chat("s2", opus).turn()
+		d.chat("x2", gpt).turn()
+	}},
 	{"no-login-is-left", both, func(s *Stage) {
 		d := s.daemon("mac")
 		d.hold(&Account{Name: "a1", Week: 50, WeekRolls: hours(10)}, &Account{Name: "a2", Week: 50, WeekRolls: hours(90)})
@@ -292,6 +309,38 @@ var scenarios = []Scenario{
 		c.turn()
 		s.set("c2", func(a *Account) { a.Week = 100 })
 		c.turn()
+	}},
+	{"codex-on-its-socket", both, func(s *Stage) {
+		d := s.daemon("mac")
+		d.hold(&Account{Name: "c1", Codex: true, Week: 40, WeekRolls: hours(30)}, &Account{Name: "c2", Codex: true, Week: 40, WeekRolls: hours(120)})
+		c := d.chat("x1", gpt)
+		c.SocketTurn()
+		c.SocketTurn()
+		s.set("c1", func(a *Account) { a.Week = 100 })
+		c.SocketTurn()
+		c.SocketTurn()
+	}},
+	// A 429 at the upgrade is made up: nobody has seen OpenAI send one. The laptop's log from 12-08 to 12-21 has 59 failed
+	// dials for Codex's sockets, each for the network's sake, and none with a 401 or 429 (2026-12-22).
+	{"codex-is-refused-a-socket", both, func(s *Stage) {
+		d := s.daemon("mac")
+		d.hold(&Account{Name: "c1", Codex: true, Week: 40, WeekRolls: hours(30)}, &Account{Name: "c2", Codex: true, Week: 40, WeekRolls: hours(120)})
+		s.set("c1", func(a *Account) { a.Next = []Answer{{Status: 429}, {Status: 429}} })
+		c := d.chat("x1", gpt)
+		for range 3 {
+			c.SocketTurn()
+		}
+	}},
+	{"codex-whose-login-ended-opens-a-socket", virtual, func(s *Stage) {
+		d := s.daemon("mac")
+		d.hold(&Account{Name: "c1", Codex: true, Week: 40, WeekRolls: hours(30)}, &Account{Name: "c2", Codex: true, Week: 40, WeekRolls: hours(120)})
+		s.set("c1", func(a *Account) { a.Dead = true })
+		c := d.chat("x1", gpt)
+		for _, minutes := range []int{0, 1, 14, 60} {
+			time.Sleep(time.Duration(minutes) * time.Minute)
+			s.say("%d minutes later", minutes)
+			c.SocketTurn()
+		}
 	}},
 	{"equal-accounts", both, func(s *Stage) {
 		for _, used := range []float64{30, 50, 70} {
