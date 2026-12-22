@@ -17,4 +17,7 @@ step 19 | served-while-anyone-can | a-box | usage_limit_reached
 step 10 | warm-chat-stays | a-chat-that-only-the-box-can-serve | went from b2 to m1
 step 10 | answer-whole | a-lent-turn-breaks-off | was sent to m1 after its answer had begun on b1
 step 10 | answer-whole | a-box | was sent to m1 after its answer had begun on b
-step 1c | warm-chat-stays | a-window-that-rolled-under-a-chat | went from c1 to c2
+step 1d | refusal-names-all | a-login-ends-while-its-account-is-spent | whose login no longer works
+step 1d | refusal-names-all | only-an-account-on-hold-has-room | whose login no longer works
+step 1d | refusal-names-all | codex | whose login no longer works
+step 1d | refusal-names-all | logins | whose login no longer works

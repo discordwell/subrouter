@@ -306,21 +306,24 @@ func (a *Answered) notes() []string {
 
 var freesIn = regexp.MustCompile(`retry after (\d+)s`)
 
-// ableAt is the accounts that will answer a model at a later time, if nobody uses them until then.
-func (w *World) ableAt(model string, then time.Time) []string {
+// ableAt is the accounts that will have room for a model at a later time, if nobody uses them until then. ended are those
+// of them that will answer nobody, since their login has ended or is on hold and the program was told so.
+func (w *World) ableAt(model string, then time.Time) (able, ended []string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	var out []string
 	for _, a := range w.accounts {
 		later := *a
-		if a.Codex == strings.HasPrefix(model, "gpt") && !later.told {
-			// To the last percent, since the program may count on that. Opus answers for Fable.
-			if later.roll(then); later.wall(model) == "" || strings.Contains(model, "fable") && later.wall(opus) == "" {
-				out = append(out, a.Name)
-			}
+		// To the last percent, since the program may count on that. Opus answers for Fable.
+		later.roll(then)
+		switch room := later.wall(model) == "" || strings.Contains(model, "fable") && later.wall(opus) == ""; {
+		case a.Codex != strings.HasPrefix(model, "gpt") || !room:
+		case a.told && (a.Dead || a.OnHold && !then.Before(a.expires)):
+			ended = append(ended, a.Name)
+		default:
+			able = append(able, a.Name)
 		}
 	}
-	return out
+	return able, ended
 }
 
 // elsewhere is the accounts with room on another box than the chat's own, if that one is not known to be gone.
@@ -502,7 +505,12 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 		}
 	}
 	if said := freesIn.FindStringSubmatch(a.Body); said != nil && c.pin == "" && c.from != nil && !away {
-		if n, _ := strconv.Atoi(said[1]); len(w.ableAt(c.model, now.Add(time.Duration(n)*time.Second+time.Minute))) == 0 {
+		n, _ := strconv.Atoi(said[1])
+		switch able, ended := w.ableAt(c.model, now.Add(time.Duration(n)*time.Second+time.Minute)); {
+		case len(able) > 0:
+		case len(ended) > 0:
+			broke(refusalNamesAll, "it promises %s, whose login no longer works, and it was told so: %s", strings.Join(ended, " and "), a.said())
+		default:
 			broke(refusalNamesAll, "it names a time at which no account is free either: %s. By the books %s", a.said(), w.allBooks(c.model))
 		}
 	}
