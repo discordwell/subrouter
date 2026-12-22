@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"syscall"
+
+	"github.com/discordwell/subrouter/internal/fsutil"
 )
 
 type accountImportTransactionLock struct {
@@ -21,7 +23,7 @@ func lockAccountImportTransaction(ctx context.Context, storeDir string) (*accoun
 	if err := os.MkdirAll(storeDir, 0o700); err != nil {
 		return nil, err
 	}
-	file, err := os.OpenFile(filepath.Join(storeDir, ".account-import.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	file, err := fsutil.OpenLock(filepath.Join(storeDir, ".account-import.lock"))
 	if err != nil {
 		return nil, err
 	}
@@ -52,7 +54,7 @@ func tryLockAccountImportTransaction(ctx context.Context, storeDir string) (*acc
 	if err := os.MkdirAll(storeDir, 0o700); err != nil {
 		return nil, err
 	}
-	file, err := os.OpenFile(filepath.Join(storeDir, ".account-import.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	file, err := fsutil.OpenLock(filepath.Join(storeDir, ".account-import.lock"))
 	if err != nil {
 		return nil, err
 	}

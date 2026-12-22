@@ -112,7 +112,7 @@ func loadBoxIdentity(certPath, keyPath string) (BoxIdentity, error) {
 	}
 	certificate, err := tls.X509KeyPair(certPEM, keyPEM)
 	if err != nil {
-		return BoxIdentity{}, fmt.Errorf("parse box identity: %w", err)
+		return BoxIdentity{}, fmt.Errorf("parse box identity (%s, %s): %w", certPath, keyPath, err)
 	}
 	if len(certificate.Certificate) == 0 {
 		return BoxIdentity{}, fmt.Errorf("box identity has no certificate")

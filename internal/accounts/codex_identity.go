@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -177,6 +178,16 @@ func (s CodexStore) ResolveCodexOAuthAccount(auth CodexAuthFile) (StoredCodexAcc
 	owner, _ := ParseCodexOwner(auth)
 	if !owner.Complete() {
 		return StoredCodexAccount{}, false, fmt.Errorf("Codex user and workspace identity are required; sign in again")
+	}
+	// A record from before the owner keys that cannot be read is known by its
+	// file name alone, and this sign-in is what repairs it.
+	legacy, _ := legacyCodexOAuthIdentifier(auth)
+	email, _ := ExtractEmailFromJWT(auth.Tokens.IDToken)
+	for _, old := range []string{legacy, email} {
+		if _, _, err := s.findStoredExact(old); errors.Is(err, ErrCredentialUnavailable) {
+			id = old
+			break
+		}
 	}
 	return StoredCodexAccount{Email: id, Auth: auth}, false, nil
 }

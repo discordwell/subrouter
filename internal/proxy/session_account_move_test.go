@@ -41,7 +41,7 @@ func TestAccountForSessionContinuesWhenActivityTouchFails(t *testing.T) {
 	if err := os.Remove(path + ".lock"); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Mkdir(path+".lock", 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(path+".lock", "in the way"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 

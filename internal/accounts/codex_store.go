@@ -2,13 +2,16 @@ package accounts
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -243,56 +246,140 @@ func (s CodexStore) ListStoredReadOnly() ([]StoredCodexAccount, error) {
 	return s.listStored(false)
 }
 
-func (s CodexStore) listStored(includeInactiveMigrations bool) ([]StoredCodexAccount, error) {
-	var activeMigrationBatches map[string]struct{}
-	if !includeInactiveMigrations {
-		var err error
-		activeMigrationBatches, err = s.activeMigrationBatchSnapshot()
-		if err != nil {
-			return nil, err
+// ListStoredStrict is ListStoredReadOnly for a caller that compares or moves
+// a whole store: one record that cannot be read is an error.
+func (s CodexStore) ListStoredStrict() ([]StoredCodexAccount, error) {
+	stored, unreadable, err := s.readStored(false)
+	for _, record := range unreadable {
+		err = errors.Join(err, record)
+	}
+	return stored, err
+}
+
+// Unreadable names the records that the listings leave out because they
+// cannot be read. Each costs its own account and no other.
+func (s CodexStore) Unreadable() []*UnreadableRecordError {
+	_, unreadable, _ := s.readStored(false)
+	return unreadable
+}
+
+// ErrCredentialUnavailable marks a login that cannot serve until something on
+// this machine is put right. The provider has said nothing about it.
+var ErrCredentialUnavailable = errors.New("the login is not available")
+
+// UnreadableRecordError is a record that cannot be read. Nothing deletes the
+// file, or writes over it: a sign-in to its account sets it aside.
+type UnreadableRecordError struct {
+	Path string
+	// Login is the email that is still legible in the file, else its name.
+	Login string
+	Err   error
+}
+
+func (e *UnreadableRecordError) Error() string {
+	return fmt.Sprintf("the login of %s cannot be read from %s (%v)", e.Login, e.Path, e.Err)
+}
+
+func (e *UnreadableRecordError) Unwrap() []error { return []error{ErrCredentialUnavailable, e.Err} }
+
+// tokenPart and emailClaim find whose login a file is that no longer parses:
+// its tokens name the account, and half of one often still does.
+var (
+	tokenPart  = regexp.MustCompile(`eyJ[A-Za-z0-9_-]+`)
+	emailClaim = regexp.MustCompile(`"email":\s*"([^"]+)"`)
+)
+
+// ID is what the account is called where its record can be read, or close to
+// it: some characters of a name are others in its file's.
+func (e *UnreadableRecordError) ID() string {
+	return strings.TrimSuffix(filepath.Base(e.Path), ".json")
+}
+
+func (e *UnreadableRecordError) AuthMode() AuthMode {
+	if strings.HasPrefix(e.ID(), "apikey_") {
+		return AuthModeAPIKey
+	}
+	return AuthModeOAuth
+}
+
+func unreadableRecord(path string, body []byte, err error) *UnreadableRecordError {
+	var pathErr *os.PathError
+	if errors.As(err, &pathErr) {
+		err = pathErr.Err
+	}
+	record := &UnreadableRecordError{Path: path, Err: err}
+	record.Login = record.ID()
+	for _, part := range tokenPart.FindAll(body, -1) {
+		claims, _ := base64.RawURLEncoding.DecodeString(string(part[:len(part)/4*4]))
+		if email := emailClaim.FindSubmatch(claims); email != nil {
+			record.Login = string(email[1])
 		}
 	}
-	files, err := os.ReadDir(s.Dir)
+	return record
+}
+
+// readRecord reads one file of the store. A file that is not there is
+// os.ErrNotExist, and any other failure an UnreadableRecordError.
+func readRecord(path string) (stored StoredCodexAccount, err error) {
+	body, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
+		return stored, err
+	}
+	if err == nil {
+		err = json.Unmarshal(body, &stored)
 	}
 	if err != nil {
-		return nil, err
+		return StoredCodexAccount{}, unreadableRecord(path, body, err)
 	}
+	return stored, nil
+}
 
-	accounts := make([]StoredCodexAccount, 0, len(files))
+func (s CodexStore) listStored(includeInactiveMigrations bool) ([]StoredCodexAccount, error) {
+	stored, _, err := s.readStored(includeInactiveMigrations)
+	return stored, err
+}
+
+// ClaudeCostStateFile lies among the records and is not one.
+const ClaudeCostStateFile = "claude-cost-state.json"
+
+func (s CodexStore) readStored(includeInactiveMigrations bool) (accounts []StoredCodexAccount, unreadable []*UnreadableRecordError, err error) {
+	activeMigrationBatches, batchErr := s.activeMigrationBatchSnapshot()
+	files, err := os.ReadDir(s.Dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil, nil
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	accounts = make([]StoredCodexAccount, 0, len(files))
 	for _, file := range files {
-		if file.IsDir() || strings.HasPrefix(file.Name(), ".") || !strings.HasSuffix(file.Name(), ".json") {
+		if strings.HasPrefix(file.Name(), ".") || !strings.HasSuffix(file.Name(), ".json") || file.Name() == ClaudeCostStateFile {
 			continue
 		}
-
 		path := filepath.Join(s.Dir, file.Name())
-		body, err := os.ReadFile(path)
-		if err != nil {
-			return nil, fmt.Errorf("read %s: %w", path, err)
-		}
-
-		var stored StoredCodexAccount
-		if err := json.Unmarshal(body, &stored); err != nil {
-			return nil, fmt.Errorf("parse %s: %w", path, err)
-		}
-		if !includeInactiveMigrations && stored.MigrationBatchID != "" {
-			if err := validateMigrationBatchID(stored.MigrationBatchID); err != nil {
-				return nil, err
+		stored, err := readRecord(path)
+		if err == nil && !includeInactiveMigrations && stored.MigrationBatchID != "" {
+			if err = validateMigrationBatchID(stored.MigrationBatchID); err == nil {
+				err = batchErr
 			}
-			if _, active := activeMigrationBatches[stored.MigrationBatchID]; !active {
+			if err != nil {
+				err = unreadableRecord(path, nil, err)
+			} else if _, active := activeMigrationBatches[stored.MigrationBatchID]; !active {
 				continue
 			}
 		}
-		if strings.TrimSpace(stored.Email) != "" {
+		var bad *UnreadableRecordError
+		switch {
+		case errors.As(err, &bad):
+			unreadable = append(unreadable, bad)
+		case err == nil && strings.TrimSpace(stored.Email) != "":
 			accounts = append(accounts, stored)
 		}
 	}
-
 	sort.Slice(accounts, func(i, j int) bool {
 		return accounts[i].Email < accounts[j].Email
 	})
-	return accounts, nil
+	return accounts, unreadable, nil
 }
 
 func (a StoredCodexAccount) SourcePath(s CodexStore) string {
@@ -470,19 +557,47 @@ func (s CodexStore) ReplaceStoredOAuthWithIsolated(ctx context.Context, identifi
 	return s.saveStoredUnlocked(account)
 }
 
-func (s CodexStore) saveStoredUnlocked(account StoredCodexAccount) error {
+// saveStoredUnlocked writes account's own record and reads no other: whatever
+// the others look like, a renewed login is saved.
+func (s CodexStore) saveStoredUnlocked(account StoredCodexAccount) (err error) {
 	if err := validateStoredAccountIdentifier(account.Email); err != nil {
 		return err
 	}
-	stored, err := s.listStored(true)
-	if err != nil {
-		return err
-	}
-	var canonical string
-	for _, existing := range stored {
-		if !strings.EqualFold(strings.TrimSpace(existing.Email), strings.TrimSpace(account.Email)) {
-			continue
+	path := account.SourcePath(s)
+	existing, err := readRecord(path)
+	if errors.Is(err, os.ErrNotExist) {
+		// An account that is stored under this name in another case is the same
+		// account and keeps its name.
+		if path, err = s.otherCase(account.Email, path); err != nil {
+			return err
 		}
+		existing, err = readRecord(path)
+	}
+	newChain := true
+	var unreadable *UnreadableRecordError
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+	case errors.As(err, &unreadable):
+		// Whose login it was can't be told any more, so the file is kept.
+		aside, moveErr := fsutil.SetAside(path)
+		if moveErr != nil {
+			return errors.Join(unreadable, moveErr)
+		}
+		defer func() {
+			if err != nil {
+				err = errors.Join(err, os.Rename(aside, path))
+				return
+			}
+			slog.Warn("a login that could not be read has been replaced; its old file is kept", "path", path, "kept", aside, "error", unreadable.Err)
+		}()
+	default:
+		if !strings.EqualFold(strings.TrimSpace(existing.Email), strings.TrimSpace(account.Email)) {
+			return &StorageKeyCollisionError{
+				Identifier:         account.Email,
+				ExistingIdentifier: existing.Email,
+			}
+		}
+		account.Email = existing.Email
 		existingOwner, ownerErr := ParseCodexOwner(existing.Auth)
 		incomingOwner, incomingErr := ParseCodexOwner(account.Auth)
 		if existing.ProviderOrDefault() == ProviderCodex && account.ProviderOrDefault() == ProviderCodex &&
@@ -490,28 +605,7 @@ func (s CodexStore) saveStoredUnlocked(account StoredCodexAccount) error {
 			(ownerErr != nil || incomingErr != nil || !codexOwnerTransitionAllowed(existingOwner, incomingOwner)) {
 			return fmt.Errorf("Codex workspace does not match stored account %q", account.Email)
 		}
-		if canonical != "" && canonical != existing.Email {
-			return fmt.Errorf("multiple stored accounts differ only by case: %q and %q", canonical, existing.Email)
-		}
-		canonical = existing.Email
-	}
-	if canonical != "" {
-		account.Email = canonical
-	}
-	path := account.SourcePath(s)
-	newChain := true
-	if body, err := os.ReadFile(path); err == nil {
-		var existing StoredCodexAccount
-		if err := json.Unmarshal(body, &existing); err != nil {
-			return fmt.Errorf("parse %s: %w", path, err)
-		}
 		newChain = codexRefreshToken(existing) != codexRefreshToken(account)
-		if !strings.EqualFold(strings.TrimSpace(existing.Email), strings.TrimSpace(account.Email)) {
-			return &StorageKeyCollisionError{
-				Identifier:         account.Email,
-				ExistingIdentifier: existing.Email,
-			}
-		}
 		if existing.MigrationBatchID != account.MigrationBatchID {
 			if account.MigrationBatchID != "" {
 				return fmt.Errorf("account %q belongs to a different migration state", account.Email)
@@ -525,8 +619,6 @@ func (s CodexStore) saveStoredUnlocked(account StoredCodexAccount) error {
 			}
 			account.MigrationBatchID = existing.MigrationBatchID
 		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
 	}
 	if account.AddedAt == "" {
 		account.AddedAt = time.Now().UTC().Format(time.RFC3339)
@@ -541,6 +633,31 @@ func (s CodexStore) saveStoredUnlocked(account StoredCodexAccount) error {
 	}
 	body = append(body, '\n')
 	return writeFileAtomic(path, body, 0o600)
+}
+
+// otherCase is the record of identifier in another case, or path when there is
+// none. One that cannot be read goes by its file's name.
+func (s CodexStore) otherCase(identifier, path string) (string, error) {
+	files, err := os.ReadDir(s.Dir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	found := path
+	for _, file := range files {
+		name := strings.EqualFold(file.Name(), emailToFilename(identifier))
+		if !name && !strings.EqualFold(file.Name(), legacyEmailToFilename(identifier)) {
+			continue
+		}
+		record, err := readRecord(filepath.Join(s.Dir, file.Name()))
+		if err == nil && !strings.EqualFold(record.Email, identifier) || err != nil && !name {
+			continue
+		}
+		if found != path {
+			return "", fmt.Errorf("multiple stored accounts differ only by case: %q and %q", filepath.Base(found), file.Name())
+		}
+		found = filepath.Join(s.Dir, file.Name())
+	}
+	return found, nil
 }
 
 func validateStoredAccountIdentifier(identifier string) error {
@@ -659,12 +776,8 @@ func (s CodexStore) findStoredExact(identifier string) (StoredCodexAccount, bool
 	if needle == "" {
 		return StoredCodexAccount{}, false, nil
 	}
-	directPath := (StoredCodexAccount{Email: needle}).SourcePath(s)
-	if body, err := os.ReadFile(directPath); err == nil {
-		var account StoredCodexAccount
-		if err := json.Unmarshal(body, &account); err != nil {
-			return StoredCodexAccount{}, false, err
-		}
+	account, err := readRecord((StoredCodexAccount{Email: needle}).SourcePath(s))
+	if err == nil {
 		if strings.EqualFold(strings.TrimSpace(account.Email), needle) {
 			if account.MigrationBatchID != "" {
 				active, activeErr := s.migrationBatchActive(account.MigrationBatchID)
@@ -1060,12 +1173,13 @@ func (l *StoredAccountLease) RemoveExactDurable(expected StoredCodexAccount, syn
 }
 
 // ReconcileStoredRemovalStages rolls forward exact deletions whose live record
-// was already staged away before a process crash.
+// was already staged away before a process crash. One that cannot be finished
+// keeps no other from it.
 func (s CodexStore) ReconcileStoredRemovalStages(syncDir func(string) error) error {
 	return s.reconcileStoredRemovalStages(syncDir, nil)
 }
 
-func (s CodexStore) reconcileStoredRemovalStages(syncDir func(string) error, beforeLease func(string)) error {
+func (s CodexStore) reconcileStoredRemovalStages(syncDir func(string) error, beforeLease func(string)) (unfinished error) {
 	entries, err := os.ReadDir(s.Dir)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -1074,31 +1188,29 @@ func (s CodexStore) reconcileStoredRemovalStages(syncDir func(string) error, bef
 		return err
 	}
 	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json"+storedRemovalStageSuffix) {
+		if !strings.HasSuffix(entry.Name(), ".json"+storedRemovalStageSuffix) {
 			continue
 		}
-		path := filepath.Join(s.Dir, entry.Name())
-		staged, found, err := readStoredRemovalStage(path, entry.Name())
-		if err != nil {
-			return err
-		}
-		if !found {
-			continue
-		}
-		if beforeLease != nil {
-			beforeLease(staged.Email)
-		}
-		lease, err := s.AcquireStoredAccountLease(staged.Email)
-		if err != nil {
-			return err
-		}
-		err = lease.reconcileRemovalStage(path, entry.Name(), staged, syncDir)
-		closeErr := lease.Close()
-		if err != nil || closeErr != nil {
-			return errors.Join(err, closeErr)
-		}
+		unfinished = errors.Join(unfinished, s.finishRemoval(entry.Name(), syncDir, beforeLease))
 	}
-	return nil
+	return unfinished
+}
+
+func (s CodexStore) finishRemoval(name string, syncDir func(string) error, beforeLease func(string)) error {
+	path := filepath.Join(s.Dir, name)
+	staged, found, err := readStoredRemovalStage(path, name)
+	if err != nil || !found {
+		return err
+	}
+	if beforeLease != nil {
+		beforeLease(staged.Email)
+	}
+	lease, err := s.AcquireStoredAccountLease(staged.Email)
+	if err != nil {
+		return err
+	}
+	err = lease.reconcileRemovalStage(path, name, staged, syncDir)
+	return errors.Join(err, lease.Close())
 }
 
 func readStoredRemovalStage(path, name string) (StoredCodexAccount, bool, error) {

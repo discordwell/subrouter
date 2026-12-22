@@ -42,6 +42,7 @@ import (
 	agentqwen "github.com/discordwell/subrouter/internal/agents/qwen"
 	"github.com/discordwell/subrouter/internal/broker"
 	"github.com/discordwell/subrouter/internal/buildversion"
+	"github.com/discordwell/subrouter/internal/fsutil"
 	"github.com/discordwell/subrouter/internal/relay"
 	"github.com/discordwell/subrouter/internal/transcript"
 	"github.com/discordwell/subrouter/selectacct"
@@ -2547,14 +2548,12 @@ func OpenAccountRefWithSources(ctx context.Context, store accounts.CodexStore, c
 			_, found, err := store.FindStored(accountID)
 			return found, err
 		}); err != nil {
-			return nil, err
+			logOnce("the removal of a Qwen console login was cut short and stays unfinished", err)
 		}
 	}
 	rollbackActive := rollbackErr != nil
 	if !rollbackActive {
-		if err := recoverPendingCodexAttestations(store); err != nil {
-			return nil, err
-		}
+		recoverPendingCodexAttestations(store)
 	}
 	rollbackActive, err = accountRollbackActive(store.StoreDir())
 	if err != nil {
@@ -2606,6 +2605,9 @@ func loadAccountRefAccountsKeeping(store accounts.CodexStore, claudeStore agentc
 	loaded, err := store.List()
 	if err != nil {
 		return nil, err
+	}
+	for _, record := range store.Unreadable() {
+		logOnce("a login cannot be read, so its account is out and the others are served; add the account again, and the old file is kept beside the new one", record, "path", record.Path)
 	}
 	keep := func(id string) (accounts.Account, bool) {
 		for _, account := range previous {
@@ -2909,6 +2911,18 @@ func (r *AccountRef) Statuses(ctx context.Context, forceRefresh bool) []AccountS
 		check(len(storedAccounts)+i, func() AccountStatus { return r.claudeProfileStatus(ctx, profile, forceRefresh) })
 	}
 	wg.Wait()
+	return append(out, r.unreadableStatuses()...)
+}
+
+// unreadableStatuses is a row for each account whose record cannot be read.
+func (r *AccountRef) unreadableStatuses() []AccountStatus {
+	var out []AccountStatus
+	for _, record := range r.store.Unreadable() {
+		out = append(out, AccountStatus{
+			ID: record.ID(), Provider: accounts.ProviderCodex, AuthMode: record.AuthMode(), Label: record.Login, Email: record.ID(),
+			Source: record.Path, AuthChecked: true, Error: record.Error(),
+		})
+	}
 	return out
 }
 
@@ -4091,6 +4105,9 @@ func (r *AccountRef) usageStatusesLive(ctx context.Context) []AccountUsageStatus
 	for _, batch := range sourceBatches {
 		out = append(out, batch...)
 	}
+	for _, status := range r.unreadableStatuses() {
+		out = append(out, AccountUsageStatus{AccountStatus: status, CredentialRefused: true})
+	}
 	return out
 }
 
@@ -4542,7 +4559,7 @@ func (s Server) normalized() Server {
 	if s.claudeCosts == nil && s.AccountRef != nil {
 		s.claudeCosts = s.AccountRef.claudeCostStore()
 		if s.claudeCosts == nil {
-			s.claudeCosts = newClaudeCostStore(filepath.Join(s.AccountRef.store.Dir, "claude-cost-state.json"))
+			s.claudeCosts = newClaudeCostStore(filepath.Join(s.AccountRef.store.Dir, accounts.ClaudeCostStateFile))
 		}
 	} else if s.claudeCosts != nil && s.AccountRef != nil {
 		s.AccountRef.claudeCosts.CompareAndSwap(nil, s.claudeCosts)
@@ -6394,7 +6411,7 @@ func (s Server) accountImportInventory(ctx context.Context) ([]accounts.Account,
 	if err != nil {
 		return nil, 0, &accountImportInventoryUnavailableError{source: "claude", err: err}
 	}
-	count := len(stored) + profileCount
+	count := len(stored) + len(s.AccountRef.store.Unreadable()) + profileCount
 	claudeAccounts, _ := s.AccountRef.claudeStore.ListAccounts(ctx)
 	all = append(all, claudeAccounts...)
 	for _, source := range s.AccountRef.oauthSources {
@@ -17345,7 +17362,7 @@ func refreshFailureCannotServe(err error) bool {
 	// The local credential store refused, or has not answered for longer than
 	// a transient may last: the account cannot serve until someone fixes the
 	// store, and a session waiting on it would 502 every turn.
-	if errors.Is(err, agentclaude.ErrCredentialUnavailable) {
+	if errors.Is(err, agentclaude.ErrCredentialUnavailable) || unavailableHere(err) {
 		return true
 	}
 	// Anthropic put the account on hold (account_on_hold, a 403 from the
@@ -17363,11 +17380,17 @@ func refreshFailureCannotServe(err error) bool {
 		(strings.Contains(msg, `profile "`) && strings.Contains(msg, `" not found`))
 }
 
+// unavailableHere is a login whose file cannot be read, or could not take a
+// new one. The provider has said nothing about it.
+func unavailableHere(err error) bool {
+	return errors.Is(err, accounts.ErrCredentialUnavailable) || errors.Is(err, fsutil.ErrNoRoom)
+}
+
 func isTerminalCredentialError(err error) bool {
 	if err == nil {
 		return false
 	}
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || unavailableHere(err) {
 		return false
 	}
 	var storedCodexFailure *accounts.CodexStoredRefreshFailureError

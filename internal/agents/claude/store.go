@@ -1927,13 +1927,15 @@ func (s Store) ListAccountsKeeping(ctx context.Context, previous func(id string)
 			// One profile with a corrupt credential (e.g. a malformed
 			// keychain blob) must not drop every other Claude account.
 			// Skip it and keep loading the rest.
-			slog.Warn("Claude profile credential unreadable, skipping", "profile", profile.Name, "error", err)
+			slog.Warn("Claude profile credential unreadable, skipping", "profile", profile.Name, "instance", configDir, "error", err)
 			continue
 		}
 		account, ok := profileAccount(profile, configDir, credential)
 		if !ok {
 			if loginClearedByClaudeCode(credential) {
 				slog.Warn(clearedLoginLog, "profile", profile.Name)
+			} else {
+				slog.Warn("Claude profile has no login that can be read, skipping; sign in to it again", "profile", profile.Name, "instance", configDir)
 			}
 			continue
 		}

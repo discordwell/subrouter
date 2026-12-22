@@ -1517,7 +1517,8 @@ func (r srRunner) list(args []string) error {
 	if err != nil {
 		return err
 	}
-	if len(all) == 0 {
+	unreadable := r.store.Unreadable()
+	if len(all)+len(unreadable) == 0 {
 		fmt.Fprintln(r.out, r.noAccountsConfigured())
 		return nil
 	}
@@ -1561,6 +1562,9 @@ func (r srRunner) list(args []string) error {
 			plan += " (not serving)"
 		}
 		fmt.Fprintf(r.out, "  %s%s%s (added %s)\n", name, marker, plan, formatDate(account.AddedAt))
+	}
+	for _, record := range unreadable {
+		fmt.Fprintf(r.out, "  %s (cannot be read: %s)\n", record.Login, record.Path)
 	}
 	fmt.Fprintln(r.out)
 	if needsIDsHint {
@@ -2321,6 +2325,9 @@ func (r srRunner) fetchUsageRows(ctx context.Context) ([]srUsageRow, error) {
 		}()
 	}
 	wg.Wait()
+	for _, record := range r.store.Unreadable() {
+		rows = append(rows, srUsageRow{email: record.ID(), displayAccount: record.Login, provider: accounts.ProviderCodex, authMode: record.AuthMode(), err: record})
+	}
 	fillResetsFromLocalDaemon(ctx, r, rows)
 	rankUsageRows(rows)
 	return rows, nil
@@ -3900,7 +3907,7 @@ func authErrorNeedsReadd(err error) bool {
 		return false
 	}
 	msg := strings.ToLower(err.Error())
-	for _, marker := range []string{"401", "unauthorized", "invalid_grant", "reauth", "refresh failed", "access_expired", "setup token expired"} {
+	for _, marker := range []string{"401", "unauthorized", "invalid_grant", "reauth", "refresh failed", "access_expired", "setup token expired", "cannot be read from"} {
 		if strings.Contains(msg, marker) {
 			return true
 		}

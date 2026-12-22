@@ -1,9 +1,14 @@
 package fsutil
 
 import (
+	"crypto/rand"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
+	"syscall"
+	"time"
 )
 
 // ReplaceFile atomically replaces path with body: it writes a uniquely named
@@ -61,4 +66,61 @@ func WriteFileAtomic(path string, body []byte, mode os.FileMode) error {
 		return err
 	}
 	return SyncDir(filepath.Dir(path))
+}
+
+// ErrNoRoom is HoldRoom's error.
+var ErrNoRoom = errors.New("the login was not renewed, because the new one could not be saved")
+
+// HoldRoom shows that the login file at path can be replaced, and keeps the
+// room that takes until release is called. A refresh token is spent only while
+// its successor's place is held: the provider gives each out once.
+func HoldRoom(path string) (release func(), err error) {
+	held := filepath.Join(filepath.Dir(path), "."+filepath.Base(path)+".room")
+	release = func() { _ = os.Remove(held) }
+	room := make([]byte, 64<<10)
+	_, _ = rand.Read(room) // some file systems store zeros in no room at all
+	err = os.MkdirAll(filepath.Dir(path), 0o700)
+	var file *os.File
+	if err == nil {
+		file, err = os.OpenFile(held, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	}
+	if err == nil {
+		if _, err = file.Write(room); err == nil {
+			err = file.Sync()
+		}
+		if err = errors.Join(err, file.Close()); err != nil {
+			release()
+		}
+	}
+	var pathErr *os.PathError
+	if errors.As(err, &pathErr) {
+		err = pathErr.Err // a path may hold digits that read as a status
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrNoRoom, err)
+	}
+	return release, nil
+}
+
+// SetAside renames a file that cannot be read, so that another can take its
+// place and a person can still rescue it.
+func SetAside(path string) (aside string, err error) {
+	aside = fmt.Sprintf("%s.corrupt-%d", path, time.Now().UnixNano())
+	return aside, os.Rename(path, aside)
+}
+
+// Refused reports a file that is there and cannot be read whoever asks again:
+// this user has no right to it, or it is a folder.
+func Refused(err error) bool {
+	return errors.Is(err, os.ErrPermission) || errors.Is(err, syscall.EISDIR)
+}
+
+// OpenLock opens the lock file at path. One that this user cannot open is
+// made anew: a lock file holds nothing that could be lost.
+func OpenLock(path string) (*os.File, error) {
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if Refused(err) && os.Remove(path) == nil {
+		return os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	}
+	return file, err
 }

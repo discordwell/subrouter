@@ -309,11 +309,11 @@ func compareCodexIsolationStores(
 	if err != nil {
 		return codexIsolationComparisonResult{}, fmt.Errorf("compare effective credential stores: %w", err)
 	}
-	candidate, err := candidateStore.ListStoredReadOnly()
+	candidate, err := candidateStore.ListStoredStrict()
 	if err != nil {
 		return codexIsolationComparisonResult{}, fmt.Errorf("inspect candidate credential store: %w", err)
 	}
-	retiring, err := retiringStore.ListStoredReadOnly()
+	retiring, err := retiringStore.ListStoredStrict()
 	if err != nil {
 		return codexIsolationComparisonResult{}, fmt.Errorf("inspect retiring credential store: %w", err)
 	}
@@ -839,11 +839,11 @@ func activeCodexRefreshToken() string {
 func inspectCodexEnrollmentInventories(
 	candidateStore, retiringStore accounts.CodexStore,
 ) (codexEnrollmentInventory, error) {
-	retiring, err := retiringStore.ListStoredReadOnly()
+	retiring, err := retiringStore.ListStoredStrict()
 	if err != nil {
 		return codexEnrollmentInventory{}, fmt.Errorf("inspect retiring credential store: %w", err)
 	}
-	candidate, err := candidateStore.ListStoredReadOnly()
+	candidate, err := candidateStore.ListStoredStrict()
 	if err != nil {
 		return codexEnrollmentInventory{}, fmt.Errorf("inspect candidate credential store: %w", err)
 	}
