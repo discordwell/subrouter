@@ -1,6 +1,7 @@
 package poolsim
 
 import (
+	"cmp"
 	"slices"
 	"time"
 
@@ -21,6 +22,8 @@ type Budget struct {
 	// sessions spend, as the daemon does.
 	now   time.Time
 	meter *selectacct.PaceMeter
+	// poolBurn is what a session last spent on the pool.
+	poolBurn float64
 }
 
 // NewBudget returns the model with nothing learned.
@@ -30,10 +33,14 @@ func NewBudget() *Budget {
 	return b
 }
 
-// Forget implements Forgetter: a restart loses what sessions were measured to
-// spend.
+// Forget implements Forgetter: a restart keeps what sessions were measured to
+// spend, and measures anew from there.
 func (b *Budget) Forget() {
+	before := b.meter
 	b.meter = selectacct.NewPaceMeter(func() time.Time { return b.now })
+	if before != nil {
+		b.meter.RestoreBurned(before.Burned(), b.now)
+	}
 }
 
 // Observe implements Observer. The first reading after a claim shows whether
@@ -97,8 +104,11 @@ func (b *Budget) pool(p *Pool, provider accounts.Provider) []*budget.Account {
 }
 
 // burn is what a running session spends an hour on the account, as
-// internal/proxy's withSessionBurn has it.
+// internal/proxy's sessionBurnOf has it.
 func (b *Budget) burn(p *Pool, a *Reading) float64 {
+	if a.Provider != claude {
+		return 0
+	}
 	burned := b.meter.Burned()
 	on := func(a *Reading) budget.Burned {
 		out := burned[selectacct.ScoreKey(a.Provider, a.ID)]
@@ -112,7 +122,10 @@ func (b *Budget) burn(p *Pool, a *Reading) float64 {
 			pool.Spent, pool.Hours = pool.Spent+b.Spent, pool.Hours+b.Hours
 		}
 	}
-	return on(a).PerSession(pool.PerSession(budget.DefaultBurn))
+	if pool.Enough() {
+		b.poolBurn = pool.Spent / pool.Hours
+	}
+	return on(a).PerSession(pool.PerSession(cmp.Or(b.poolBurn, budget.ClaudeBurn)))
 }
 
 // account words a reading.

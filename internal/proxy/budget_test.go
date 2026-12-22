@@ -173,7 +173,7 @@ func TestAPeerGoesByTheBurnItsHolderMeasured(t *testing.T) {
 	row := readRow(accounts.ProviderClaude, "max 20x", budgetWindow("7d", "", 14, oneWeek, 642*time.Minute))
 	most := func(ref *selectacct.SchedulerRef) (own, peer int) {
 		t.Helper()
-		published := Server{SchedulerRef: ref}.withSessionFigures([]AccountUsageStatus{row})
+		published := Server{SchedulerRef: ref}.withSessionFigures([]AccountUsageStatus{row}, time.Now())
 		raw, err := json.Marshal(published[0])
 		if err != nil {
 			t.Fatal(err)
@@ -308,7 +308,7 @@ func TestEveryPlacementIsLoggedByBudgetAndByTheRules(t *testing.T) {
 
 func TestTheBudgetReportListsThePoolAndNamesAnUnreadPeer(t *testing.T) {
 	now := time.Now()
-	box := newE2EBox(t, map[string]string{"theirs": e2eUsage(now, 5, 3*time.Hour, 60, 20*time.Hour)})
+	box := newE2EBox(t, map[string]string{"theirs": e2eUsage(now, 5, 3*time.Hour, 80, 20*time.Hour)})
 	laptop := newE2ELaptop(t, map[string]string{"ours": e2eUsage(now, 5, 3*time.Hour, 10, 90*time.Hour)}, box.newPool().WithName("box"))
 	read := func() BudgetReport {
 		front := httptest.NewServer(laptop.server.Handler())
@@ -330,7 +330,7 @@ func TestTheBudgetReportListsThePoolAndNamesAnUnreadPeer(t *testing.T) {
 	for _, a := range report.Accounts {
 		got = append(got, a.Pool+"/"+a.ID+" "+strconv.Itoa(a.Sessions)+"/"+strconv.Itoa(a.Most)+" "+a.Standing)
 	}
-	if want := []string{"box/theirs 0/2 open", "local/ours 0/7 open"}; !slices.Equal(got, want) || len(report.UnreadPeers) != 0 {
+	if want := []string{"box/theirs 0/2 open", "local/ours 0/14 open"}; !slices.Equal(got, want) || len(report.UnreadPeers) != 0 {
 		t.Errorf("the report lists %v (unread %v), want %v", got, report.UnreadPeers, want)
 	}
 	box.srv.Close()

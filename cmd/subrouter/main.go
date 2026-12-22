@@ -1739,6 +1739,9 @@ func serve(args []string) error {
 	if seeded := (proxy.Server{AccountRef: accountRef, SchedulerRef: schedulerRef, Logger: slog.Default()}).SeedScoresFromRestoredUsage(time.Now()); seeded > 0 {
 		slog.Info("seeded Claude usage scores from the saved snapshot", "accounts", seeded)
 	}
+	// Beside the other state, in the folder of --sessions (PATCHES §156.2).
+	sessionBurnFile := filepath.Join(filepath.Dir(*sessionPath), "session-burn.json")
+	proxy.Server{SchedulerRef: schedulerRef, SessionBurnFile: sessionBurnFile, Logger: slog.Default()}.RestoreSessionBurn(time.Now())
 	activeGenerationCtx, stopActiveGenerationTasks := context.WithCancel(context.Background())
 	defer stopActiveGenerationTasks()
 	autoSwitchScoresEnabled := srSwitchInterval > 0 && *fetchUsage && credentialBroker == nil
@@ -1917,6 +1920,7 @@ func serve(args []string) error {
 		MachinePolicy:             machinePolicy,
 		AccountReserves:           reservedAccounts,
 		SchedulerRef:              schedulerRef,
+		SessionBurnFile:           sessionBurnFile,
 		UsageScoreTTL:             usageScoreTTLForServe(*fetchUsage, *usageScoreTTL),
 		ReadyCheck:                startupScores.check,
 		Transport:                 outboundTransport,

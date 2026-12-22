@@ -911,6 +911,7 @@ A session that went to a chosen account stays there, as every warm session does.
 | `~/.config/subrouter/cloud.json` | Written by `sr setup`. It holds the proxy token. |
 | `~/Library/Logs/subrouter.err.log` | The daemon log, with rotated copies `.1` to `.3`. |
 | `~/.subrouter/usage-history.jsonl` | The daemon's own meter readings and reset claims, 35 days, at most 32 MiB (§92). |
+| `~/.subrouter/session-burn.json` | What a running session was measured to spend on each account, kept for the next start (§156.2). Deleted, it is measured anew. |
 | `~/.subrouter/token-usage.jsonl` | The daemon's own accounts' tokens per hour, model and client, with cache writes by lifetime and rebuilds by cause (§119), 30 days. |
 
 ### Routes
