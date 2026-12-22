@@ -188,6 +188,10 @@ To see every reset an account holds, read the `resets` list on its `usage-status
 
 When Claude Code itself says "Fable requires usage credits" and moves a pool session to Opus, the cause is the session's feature flags, not the router. A pool session never fetches its flags. It reads the copy saved in its config's `.claude.json`. Since §134 the `claude` shim writes the flags Anthropic serves the daemon's identity into that copy before each pool launch. The `flags=` field of the launch's line in the shim's `launch.log` (in `~/.claude-route`) says what happened: refreshed, skipped with the reason, or off (`claude-route flags on` turns the refresh back on). A session that started before the refresh keeps its flags, so the operator restarts it. Do not edit the saved copy by hand. The next pool launch writes Anthropic's answer over it.
 
+## Start another vendor's agent (§144)
+
+To give work to a Codex agent from Claude, or to a Claude agent from Codex, run `sr agent codex|claude -m MODEL -e EFFORT -f BRIEF.md`. It prints one JSON object with `status`, `answer` and `next`, the line to type next. Exit code 3 means that the agent still works after 9 minutes: run `sr agent wait ID`. It changes nothing unless you pass `--access write`, and it keeps working if your tool call is stopped, so use `sr agent stop ID` to end it. Read `fix` when the exit code is 4: it is a line for the operator, not for you. For an agent of your own kind, use your own subagent tool.
+
 ## Add an account
 
 Give these commands to the operator to run. Each sign-in needs a person at a browser.

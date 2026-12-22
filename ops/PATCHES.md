@@ -6806,6 +6806,19 @@ Five tests in `cmd/subrouter` are red under `sr-local-ci` on the Mac at every co
 - Tests: `TestAnAccountBehindPaceTakesASessionForEachStepLeft`, which failed before the change
 - Amends: §72 (how the raise is sized)
 
+## 144. `sr agent` starts another vendor's agent and returns its answer as JSON
+
+- What: `sr agent claude|codex` starts that vendor's own unmodified CLI through the pool and prints one JSON object with the same fields for both. `resume`, `wait`, `stop` and `list` act on a run later, and `--limit` and `--detach` bound the run or the wait.
+- Why: the owner wants a Claude agent to start a Codex one and the reverse, each in its own environment. Every caller had its own wrapper. `codex exec resume` silently drops the sandbox, model and effort. Stopping a Claude Code tool call stops the child with it. In a sandbox the shims read a blocked daemon as a dead one, and chose the owner's own login.
+- A run is a folder in `~/.subrouter/agents`, deleted 30 days after its last question. A supervisor process outside the caller's process tree holds a lock on it while a turn runs. The result comes from the CLI's event stream, never from its exit code.
+- What: `CLAUDE_ROUTE=pool-only` and `CODEX_ROUTE=pool-only` launch through the pool or exit 75. `sr agent` uses them, and refuses to start with a shim that does not know them: run `claude-route install` once after the update.
+- `--access read` (the default), `write` and `full` map to Codex's sandboxes and to Claude Code's Bash sandbox. They prevent mistakes and do not stop an attacker. A run may start one more, which can do no more than itself.
+- The daemon is unchanged, and `sr agent` only reads from it. Google's `agy` is not built: it joins as one file beside `claude.go`.
+- Knobs: none in the daemon. `SUBROUTER_STATE_DIR` and `CLAUDE_ROUTE_HOME` move the runs and the shims.
+- Code: `internal/agentrun`, `cmd/subrouter/sr_agent.go`, `ops/bin/claude-route` (`write_shim`, `write_codex_shim`)
+- Tests: `internal/agentrun` replays recorded streams through a stand-in CLI, `sr_agent_test.go`, and the harness case `route-pool-only-never-uses-your-own-login`
+- Related: §134 (what a pool launch does first), §136 (the command words and their completion)
+
 ## 146. One model of when budget is lost, and a simulator to judge it by
 
 - What: `internal/budget` decides which account a session spends and when a saved reset is claimed, from one rule: spend first what is lost first. An account's budget is lost when its week rolls, or when its saved reset expires, whichever comes first. The week behind a saved reset is budget like any other and has a place in the same order. Nothing routes on it yet.
