@@ -341,6 +341,86 @@ var boxes = []Scenario{
 		s.quietly(func() { c.until(20*time.Second, 40) })
 		s.say("about %d minutes later the chat went on with %s", 10*int(time.Since(began).Minutes()/10+0.5), c.was)
 	}},
+	{"the-only-box-is-gone", virtual, func(s *Stage) {
+		// Nothing but a provider can tell this laptop whether it or the box is offline.
+		mac, box := s.macAndBox([]*Account{disliked("m1")}, []*Account{liked("b1")})
+		for _, offline := range []bool{true, false} {
+			c := mac.chat(fmt.Sprintf("s%v", offline), opus)
+			c.turn()
+			if offline {
+				s.lab.lose(mac, "", true)
+				s.lab.closed(Trouble{From: mac.id, Err: noName}, 40*time.Minute)
+				s.say("the laptop is offline for 40 minutes")
+			} else {
+				s.lab.off(box, 10*time.Hour)
+				s.say("the box says nothing any more, and nothing else happens on the laptop")
+			}
+			began := time.Now()
+			s.quietly(func() { c.until(20*time.Second, 40) })
+			s.say("about %d minutes later the chat went on with %s", 10*int(time.Since(began).Minutes()/10+0.5), c.was)
+			time.Sleep(5 * time.Minute)
+		}
+	}},
+	{"fable-runs-out-on-the-box", virtual, func(s *Stage) {
+		mac, _ := s.macAndBox([]*Account{{Name: "m1", Week: 60, Fable: 10, WeekRolls: hours(140)}}, []*Account{{Name: "b1", Week: 30, Fable: 30, WeekRolls: hours(20)}})
+		c := mac.chat("s1", fable)
+		c.turn()
+		s.set("b1", func(a *Account) { a.Fable = 100 })
+		s.say("the box has no Fable left, and the laptop's account has")
+		c.turn()
+		s.set("m1", func(a *Account) { a.Fable = 100 })
+		s.say("now nobody has")
+		c.turn()
+	}},
+	{"a-box-that-forgot-the-laptop", virtual, func(s *Stage) {
+		mac, box := s.macAndBox([]*Account{disliked("m1")}, []*Account{liked("b1")})
+		c := mac.chat("s1", opus)
+		c.turn()
+		box.says("token", "revoke", "for-mac", "--sessions", box.sessions())
+		time.Sleep(time.Minute)
+		s.say("the box does not take the laptop's token any more")
+		a := mac.chat("s2", opus).turn()
+		s.say("a new chat is served here: %v", a.By == "m1")
+		ctx, stop := context.WithTimeout(context.Background(), 20*time.Second)
+		defer stop()
+		a = c.Turn(ctx)
+		s.say("the old one is not told to sign in: %v", a.Code != 401)
+	}},
+	{"a-box-freezes-between-two-turns", virtual, func(s *Stage) {
+		mac, _ := s.macAndBox([]*Account{disliked("m1")}, []*Account{liked("b1")})
+		c := mac.chat("s1", opus)
+		c.turn()
+		time.Sleep(5 * time.Minute)
+		s.lab.lose(mac, "box", true)
+		s.lab.closed(Trouble{To: "box", Err: errTakes}, 3*time.Minute)
+		s.say("the box stands still for three minutes: its machine takes connections, and nothing answers")
+		a := c.turn()
+		s.say("the turn waited, and was answered: %v", a.Code == 200 && a.Took > 2*time.Minute)
+	}},
+	{"a-deploy-while-codex-thinks-on-a-box", virtual, func(s *Stage) {
+		mac, _ := s.macAndBox([]*Account{{Name: "m1", Codex: true, Week: 60, WeekRolls: hours(140)}}, []*Account{{Name: "b1", Codex: true, Week: 30, WeekRolls: hours(20)}})
+		c := mac.chat("x1", gpt)
+		c.SocketTurn()
+		s.set("b1", func(a *Account) { a.Next = []Answer{{Slow: 30 * time.Second}} })
+		time.AfterFunc(5*time.Second, mac.deploy)
+		s.say("another build takes over on the laptop while the box's account thinks")
+		c.SocketTurn()
+		time.Sleep(time.Minute)
+		s.say("between two turns the old socket is closed, and Codex opens another")
+		c.SocketTurn()
+	}},
+	{"a-deploy-while-turns-wait", virtual, func(s *Stage) {
+		mac, _ := s.macAndBox([]*Account{disliked("m1")}, []*Account{liked("b1")})
+		c := mac.chat("s1", opus)
+		c.turn()
+		s.lab.lose(mac, "box", false)
+		s.lab.closed(Trouble{From: mac.id, To: "box", Err: syscall.ECONNREFUSED}, 3*time.Minute)
+		time.AfterFunc(time.Minute, mac.deploy)
+		s.say("the box is out of reach for three minutes, and after one of them another build takes over on the laptop")
+		began := time.Now()
+		c.until(5*time.Second, 5)
+		s.say("after about %d minutes it went on with %s", int(time.Since(began).Minutes()+0.5), c.was)
+	}},
 	{"one-of-two-boxes-dies", virtual, func(s *Stage) {
 		mac, one, two := s.lab.machine("mac"), s.lab.machine("one").box(), s.lab.machine("two").box()
 		for _, m := range []*Machine{mac, one, two} {
