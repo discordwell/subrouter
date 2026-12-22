@@ -3,7 +3,6 @@ package proxy
 import (
 	"bytes"
 	"encoding/json"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -44,21 +43,19 @@ func (s Server) claudeFableRequest(r *http.Request) bool {
 // Bedrock the primary Fable route without ever hard-failing when Bedrock is
 // throttled or unreachable.
 func (s Server) serveClaudeFableBedrockPrimary(w http.ResponseWriter, r *http.Request) bool {
-	body, err := io.ReadAll(io.LimitReader(r.Body, replayablePostMaxBodyBytes))
+	kept, err := keepBody(r)
 	if err != nil {
 		return false
 	}
-	restore := func() {
-		r.Body = io.NopCloser(bytes.NewReader(body))
-		r.ContentLength = int64(len(body))
-		r.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(body)), nil }
+	body, err := kept.Bytes()
+	if err != nil {
+		return false
 	}
 	resp, err := s.claudeFableBedrockResponse(r.Context(), body)
 	if err != nil {
 		if s.Logger != nil && r.Context().Err() == nil {
 			s.Logger.Warn("fable bedrock-primary request failed, falling through to pool", "error", err)
 		}
-		restore()
 		return false
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -66,7 +63,6 @@ func (s Server) serveClaudeFableBedrockPrimary(w http.ResponseWriter, r *http.Re
 			s.Logger.Warn("fable bedrock-primary non-2xx, falling through to pool", "status", resp.StatusCode)
 		}
 		_ = resp.Body.Close()
-		restore()
 		return false
 	}
 	if s.Logger != nil {
@@ -93,15 +89,16 @@ func (s Server) serveClaudeFableBedrockPrimary(w http.ResponseWriter, r *http.Re
 // restores the request body and returns false when no fallback produced a
 // response, so the caller can surface its own error.
 func (s Server) serveClaudeFableFallback(w http.ResponseWriter, r *http.Request) bool {
-	body, err := io.ReadAll(io.LimitReader(r.Body, replayablePostMaxBodyBytes))
+	kept, err := keepBody(r)
+	if err != nil {
+		return false
+	}
+	body, err := kept.Bytes()
 	if err != nil {
 		return false
 	}
 	resp, ok := s.claudeFableFallbackResponse(r, body)
 	if !ok {
-		r.Body = io.NopCloser(bytes.NewReader(body))
-		r.ContentLength = int64(len(body))
-		r.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(body)), nil }
 		return false
 	}
 	if s.Logger != nil {

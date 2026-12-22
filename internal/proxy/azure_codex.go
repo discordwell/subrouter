@@ -925,19 +925,17 @@ func (s Server) serveAzureCodex(
 	reason string,
 	pin bool,
 ) bool {
-	body, err := io.ReadAll(io.LimitReader(r.Body, replayablePostMaxBodyBytes))
+	kept, err := keepBody(r)
 	if err != nil {
 		return false
 	}
-	restore := func() {
-		r.Body = io.NopCloser(bytes.NewReader(body))
-		r.ContentLength = int64(len(body))
-		r.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(body)), nil }
+	body, err := kept.Bytes()
+	if err != nil {
+		return false
 	}
 	response, endpoint, ok := s.azureCodexResponse(r, body, sessionKey, preferred, reason)
 	if !ok {
 		s.azureCodexSessions.unpin(sessionKey)
-		restore()
 		return false
 	}
 	// A forced request does not pin: forcing is per request, and the pin exists
@@ -1056,7 +1054,7 @@ func (t azureCodexFallbackTransport) RoundTrip(req *http.Request) (*http.Respons
 			reason = fmt.Sprintf("pool_status_%d", response.StatusCode)
 		}
 	}
-	body, ok := t.attempt.body()
+	body, ok := t.attempt.body(req.Context())
 	if !ok {
 		return response, err
 	}

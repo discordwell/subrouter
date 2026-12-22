@@ -950,7 +950,8 @@ The daemon reads these from its environment when it starts.
 | `SUBROUTER_PEER_DOWN_GRACE` | `15m` | Silence before a box is found down (§67). |
 | `SUBROUTER_HOLD_DEADLINE` | `8m` | How long a turn is held. `0` is off (§58). |
 | `SUBROUTER_HOLD_MAX_REQUESTS` | 256 | Held requests at once. |
-| `SUBROUTER_HOLD_MAX_BYTES` | 512 MiB | Held request bodies at once. |
+| `SUBROUTER_HOLD_MAX_BYTES` | 512 MiB | Held request bodies at once. Never more than half of what all waiting turns may keep. |
+| `GOMEMLIMIT` | none | Go's own limit for the process, such as `1200MiB`. Turns that wait for an answer may keep a third of it in request bodies, or 1 GiB without it. Past that a turn gets a 503 with `X-Subrouter-Reason: request_memory_full` and `Retry-After: 5`. `request_bodies` in the health body says how much is kept. |
 | `SUBROUTER_CLIENT_RETRY_AFTER_MAX` | `60s` | The longest `Retry-After` an end client gets in a spent pool's 503 or a held chat's give-up. The body keeps the real wait, and a peer daemon gets the whole wait. `0` is off (§78). |
 | `SUBROUTER_STICKY_DNS_MAX_AGE` | `168h` | How long a last good address is used. `0` is off (§59). |
 | `SUBROUTER_OUTAGE_SPILL_RATE` | 5 | Outage spills a second. `0` is off. |

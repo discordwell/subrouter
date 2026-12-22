@@ -91,7 +91,7 @@ func TestAForwardPassesOnTheClientModelAPeerSent(t *testing.T) {
 			if tc.hop != "" {
 				req.Header.Set(remotePoolHopHeader, tc.hop)
 			}
-			resp, ok := server.remotePoolForward(withClientModel(req, 1<<20), "claude", "s", "/v1/messages", "", body, true)
+			resp, ok := server.remotePoolForward(withClientModel(req, 1<<20), "claude", "s", "/v1/messages", "", session.NewBody(body), true)
 			if !ok {
 				t.Fatal("forward declined")
 			}

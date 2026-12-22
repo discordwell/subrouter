@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -258,22 +259,15 @@ func (b *inflightResponseBody) Close() error {
 	return b.ReadCloser.Close()
 }
 
-// body reads the buffered client body, for layers that hand it to a
-// different client (Azure) or need its bytes (the Fable fallback).
-func (a *upstreamAttempt) body() ([]byte, bool) {
-	if a.getBody == nil {
+// body is the buffered client body, for layers that hand it to a different
+// client (Azure) or need its bytes (the Fable fallback).
+func (a *upstreamAttempt) body(ctx context.Context) ([]byte, bool) {
+	body, ok := replayedBody(ctx, a.getBody)
+	if !ok {
 		return nil, false
 	}
-	rc, err := a.getBody()
-	if err != nil {
-		return nil, false
-	}
-	defer rc.Close()
-	body, err := io.ReadAll(rc)
-	if err != nil {
-		return nil, false
-	}
-	return body, true
+	data, err := body.Bytes()
+	return data, err == nil
 }
 
 // replay builds the next attempt of req with a fresh copy of the client

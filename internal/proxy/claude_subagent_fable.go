@@ -118,14 +118,16 @@ func (s Server) pinSubagentFableToOpus(r *http.Request, agentType, sessionID str
 // session keeps its account as a local pin keeps it on the Opus pool. With
 // Fable left somewhere the Fable turn is sent as it is, and its refusal moves
 // the session there as Fable.
-func (s Server) serveHeldAttempt(w http.ResponseWriter, r *http.Request, p *RemotePool, agentType, sessionID string, body []byte, mode remotePoolHoldMode, target string, snapshot AdminSnapshot, turn *remotePoolTurn) peerForwardOutcome {
+func (s Server) serveHeldAttempt(w http.ResponseWriter, r *http.Request, p *RemotePool, agentType, sessionID string, body *session.Body, mode remotePoolHoldMode, target string, snapshot AdminSnapshot, turn *remotePoolTurn) peerForwardOutcome {
 	if !(turn.subagentFable || turn.fable) || target == "" || mode != remotePoolHoldSet {
 		return s.serveOnePeerAttempt(w, r, p, agentType, sessionID, body, mode, target)
 	}
-	opusBody, from, to, ok := claudeOpusBody(body)
-	if !ok {
+	data, err := body.Bytes()
+	rewritten, from, to, ok := claudeOpusBody(data)
+	if err != nil || !ok {
 		return s.serveOnePeerAttempt(w, r, p, agentType, sessionID, body, mode, target)
 	}
+	opusBody := turnBodiesFrom(r.Context()).keep(rewritten)
 	staysAsOpus := func() bool { return true }
 	if !turn.subagentFable {
 		staysAsOpus = sync.OnceValue(func() bool { return !s.fableLeftAnywhere(r, turn, p, target) })

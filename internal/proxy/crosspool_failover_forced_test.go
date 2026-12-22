@@ -13,6 +13,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/selectacct"
+	"github.com/discordwell/subrouter/session"
 )
 
 // A forced switch inside local failover (fourteen's window is spent) is ranked
@@ -275,7 +276,7 @@ func TestPeerOverloadStampIsNotASwitch(t *testing.T) {
 		w.WriteHeader(http.StatusServiceUnavailable)
 	})
 	req := forwardRequest(t, http.MethodPost, "/v1/messages", []byte(`{}`))
-	out := server.forwardToPeer(server.RemotePool, req, "claude", "s1", "/v1/messages", "", []byte(`{}`), remotePoolHoldSet, "acct-a")
+	out := server.forwardToPeer(server.RemotePool, req, "claude", "s1", "/v1/messages", "", session.NewBody([]byte(`{}`)), remotePoolHoldSet, "acct-a")
 	if !out.Served || out.Status != http.StatusServiceUnavailable || out.Switch.Kind != switchNone {
 		t.Fatalf("outcome served=%v status %d %s/%q; want the 503 served through", out.Served, out.Status, out.Switch.Kind, out.Switch.Reason)
 	}

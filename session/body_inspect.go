@@ -28,7 +28,8 @@ type bodyInspectionKey struct {
 	contentEncoding string
 }
 
-// inspectedBody replaces a request body once the extractors have looked at it.
+// inspectedBody replaces a request body that is not kept whole (Body) once the
+// extractors have looked at it.
 // It replays the prefetched wire bytes and then the rest of the original body,
 // so whoever forwards the request reads exactly what the client sent. It also
 // remembers what the extractors found: the proxy handler asks for the session
@@ -62,6 +63,9 @@ func (b *inspectedBody) Read(p []byte) (int, error) {
 	if b.offset < len(b.wire) {
 		n := copy(p, b.wire[b.offset:])
 		b.offset += n
+		if b.offset == len(b.wire) {
+			b.wire, b.offset = nil, 0
+		}
 		return n, nil
 	}
 	if b.err != nil {
@@ -129,6 +133,9 @@ func inspectRequestBody(r *http.Request, maxBodyBytes int64) bodyInspection {
 		return bodyInspection{}
 	}
 	wireLimit := max(maxBodyBytes, modelScanMaxBodyBytes)
+	if whole := BodyFrom(r.Body); whole != nil {
+		return whole.inspect(wireLimit, r.Header.Get("Content-Encoding"))
+	}
 	body, ok := r.Body.(*inspectedBody)
 	if ok {
 		body.mu.Lock()

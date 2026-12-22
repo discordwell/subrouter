@@ -1,9 +1,7 @@
 package proxy
 
 import (
-	"bytes"
 	"encoding/json"
-	"io"
 	"net/http"
 	"strings"
 	"sync"
@@ -96,21 +94,19 @@ func (s Server) rewriteRequestToClaudeOpus(r *http.Request) (from, to string, un
 	priorContentLength, priorGetBody := r.ContentLength, r.GetBody
 	priorModelHeader, hadModelHeader := r.Header["X-Subrouter-Model"]
 	priorModelHeader = append([]string(nil), priorModelHeader...)
-	body, err := io.ReadAll(io.LimitReader(r.Body, replayablePostMaxBodyBytes))
+	body, err := keepBody(r)
 	if err != nil {
 		return "", "", nil, false
 	}
-	restore := func(b []byte) {
-		r.Body = io.NopCloser(bytes.NewReader(b))
-		r.ContentLength = int64(len(b))
-		r.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(b)), nil }
-	}
-	rebuilt, from, to, ok := claudeOpusBody(body)
-	if !ok {
-		restore(body)
+	data, err := body.Bytes()
+	if err != nil {
 		return "", "", nil, false
 	}
-	restore(rebuilt)
+	rebuilt, from, to, ok := claudeOpusBody(data)
+	if !ok {
+		return "", "", nil, false
+	}
+	turnBodiesFrom(r.Context()).keep(rebuilt).Attach(r)
 	// ExtractModel reads headers BEFORE the body, so rewriting only the JSON
 	// would leave every downstream ExtractModel - including the claudePoolModel
 	// inside accountForSessionProviderWithOptions - still reporting Fable
@@ -119,7 +115,7 @@ func (s Server) rewriteRequestToClaudeOpus(r *http.Request) (from, to string, un
 	// Anthropic.
 	r.Header.Set("X-Subrouter-Model", to)
 	undo = func() {
-		r.Body = io.NopCloser(bytes.NewReader(body))
+		body.Attach(r)
 		r.ContentLength, r.GetBody = priorContentLength, priorGetBody
 		if hadModelHeader {
 			r.Header["X-Subrouter-Model"] = priorModelHeader
@@ -187,16 +183,15 @@ func (s Server) claudeOpusSubstituteResponseAcross(r *http.Request, agentType, s
 	if r == nil || r.GetBody == nil {
 		return nil, false
 	}
-	rc, err := r.GetBody()
+	body, ok := replayedBody(r.Context(), r.GetBody)
+	if !ok {
+		return nil, false
+	}
+	data, err := body.Bytes()
 	if err != nil {
 		return nil, false
 	}
-	body, err := io.ReadAll(rc)
-	_ = rc.Close()
-	if err != nil {
-		return nil, false
-	}
-	rebuilt, from, to, ok := claudeOpusBody(body)
+	rewritten, from, to, ok := claudeOpusBody(data)
 	if !ok {
 		if s.Logger != nil {
 			s.Logger.Warn("claude opus substitution skipped: no rewritable model in request body",
@@ -204,6 +199,7 @@ func (s Server) claudeOpusSubstituteResponseAcross(r *http.Request, agentType, s
 		}
 		return nil, false
 	}
+	rebuilt := turnBodiesFrom(r.Context()).keep(rewritten)
 	// A fresh tried set on purpose: the exhaustion marks the Fable failover just
 	// wrote are scoped to the Fable pool, so every account is a legitimate Opus
 	// candidate again. Nothing is written here; see the commit below.
@@ -221,9 +217,7 @@ func (s Server) claudeOpusSubstituteResponseAcross(r *http.Request, agentType, s
 	}
 	if crossPool != nil {
 		opusRequest := r.Clone(r.Context())
-		opusRequest.Body = io.NopCloser(bytes.NewReader(rebuilt))
-		opusRequest.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(rebuilt)), nil }
-		opusRequest.ContentLength = int64(len(rebuilt))
+		rebuilt.Attach(opusRequest)
 		if resp, ok := crossPool(opusRequest, account); ok {
 			if s.Logger != nil {
 				s.Logger.Warn("substituting claude opus for exhausted fable pool",
@@ -248,7 +242,7 @@ func (s Server) claudeOpusSubstituteResponseAcross(r *http.Request, agentType, s
 	target := *upstream
 	target.Path = strings.TrimRight(upstream.Path, "/") + r.URL.Path
 	target.RawQuery = r.URL.RawQuery
-	outReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, target.String(), bytes.NewReader(rebuilt))
+	outReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, target.String(), nil)
 	if err != nil {
 		return nil, false
 	}
@@ -272,8 +266,7 @@ func (s Server) claudeOpusSubstituteResponseAcross(r *http.Request, agentType, s
 	stripClientAcceptEncoding(outReq.Header)
 	setAccountAuthHeaders(outReq.Header, account, to)
 	outReq.Host = target.Host
-	outReq.ContentLength = int64(len(rebuilt))
-	outReq.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(rebuilt)), nil }
+	rebuilt.Attach(outReq)
 
 	resp, err := s.transport().RoundTrip(outReq)
 	if err != nil {
