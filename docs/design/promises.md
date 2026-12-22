@@ -4,7 +4,7 @@ Each promise holds in any situation that a test makes up. The inside of the prog
 
 `go test ./internal/edge` runs the whole program against made-up providers, and a turn that breaks a promise fails it with the anchor of the heading here. A scenario is a fixed story in `internal/edge/scenarios_test.go`. A world is made up from a number, in `internal/edge/worlds_test.go`. What today's program still breaks is listed in `internal/edge/testdata/known-breaks`, each with the step of the rebuild that ends it.
 
-The net is still wide-meshed: on 2026-12-22 it noticed 27 of 40 planted faults that its author had read before, and only 4 of 24 that he had not, so a quiet run does not show that a change is safe.
+The net is still wide-meshed, so a quiet run does not show that a change is safe. On 2026-12-22 it noticed 27 of 40 planted faults that its author had read before, and only 4 of 24 that he had not. For the turns that go through a box, a new set that he had not read gave 11 of 14 later that day. The other areas have not been measured again.
 
 ### Warm chat stays
 

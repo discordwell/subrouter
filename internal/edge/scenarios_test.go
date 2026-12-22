@@ -251,6 +251,21 @@ var oneMachine = []Scenario{
 		d.chat("s0", opus).turn()
 		d.chat("x0", gpt).turn()
 		s.say("after a restart both are good, renewed %d and %d times", a1.generation-one, c1.generation-two)
+		// Another process of the program wants the same logins renewed at the same moment, and one waits for the other.
+		time.Sleep(65 * time.Minute)
+		one, two = a1.generation, c1.generation
+		s.mu.Lock()
+		s.slowRenewal = 2 * time.Second
+		s.mu.Unlock()
+		s.quietly(func() {
+			var all sync.WaitGroup
+			all.Go(func() { d.chat("s0", opus).turn() })
+			all.Go(func() { d.chat("x0", gpt).turn() })
+			time.Sleep(time.Second)
+			s.lab.machines[0].states()
+			all.Wait()
+		})
+		s.say("sr status asked at the same moment as two turns: renewed %d and %d times", a1.generation-one, c1.generation-two)
 	}},
 	{"a-login-is-kept-though-its-asker-left", virtual, func(s *Stage) {
 		d := s.daemon("mac")

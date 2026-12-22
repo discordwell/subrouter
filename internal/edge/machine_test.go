@@ -59,8 +59,8 @@ type Machine struct {
 	keychain     map[string]string // macOS: service and account -> secret
 	busyKeychain time.Duration     // how long it takes to answer
 	signing      string            // the account that somebody signs in to here
+	inKeychain   bool              // Claude Code writes a new login into the Keychain, as it does on a Mac
 	tailnet      func() string     // how its tailscale answers the next time: "", "slowly", "never" or "with an error"
-	asked        map[string]bool   // items that were looked for in vain, while a test wants to know
 }
 
 type worker struct {
@@ -108,7 +108,7 @@ func newLab(dir string, ca authority) *Lab {
 		switch {
 		case m != nil && filepath.Base(c.Path) == "security":
 			return m.security(c)
-		case m != nil && filepath.Base(c.Path) == "claude":
+		case m != nil && (filepath.Base(c.Path) == "claude" || filepath.Base(c.Path) == "codex"):
 			return m.browser(c)
 		case m != nil && filepath.Base(c.Path) == "tailscale":
 			return m.tailscale(c)
@@ -230,13 +230,10 @@ func (m *Machine) security(c *exec.Cmd) (int, error) {
 	if m.busyKeychain > 0 {
 		time.Sleep(m.busyKeychain)
 	}
-	item := flags["-s"] + "\x00" + flags["-a"]
+	item := flags["-s"]
 	m.lab.mu.Lock()
 	defer m.lab.mu.Unlock()
 	secret, found := m.keychain[item]
-	if m.asked != nil && !found && c.Args[1] == "find-generic-password" {
-		m.asked[item] = true
-	}
 	switch {
 	case c.Args[1] == "add-generic-password":
 		m.keychain[item] = flags["-w"]
@@ -397,11 +394,15 @@ func ask(c *http.Client, method, url string, body any) (int, []byte) {
 	return r.StatusCode, b
 }
 
+// codexAuth is the login as Codex writes it down.
+func (a *Account) codexAuth() any {
+	return map[string]any{"auth_mode": "chatgpt", "last_refresh": at(time.Now()), "tokens": map[string]string{"access_token": a.access, "refresh_token": a.refresh, "id_token": a.access, "account_id": "ws-" + a.owner()}}
+}
+
 // imported is an account as `sr add` hands it to a daemon.
 func (a *Account) imported() any {
 	if a.Codex {
-		return map[string]any{"provider": "codex", "codex": map[string]any{"email": a.Name + "@example.com", "addedAt": at(time.Now()), "oauthCredentialOrigin": "isolated",
-			"auth": map[string]any{"auth_mode": "chatgpt", "last_refresh": at(time.Now()), "tokens": map[string]string{"access_token": a.access, "refresh_token": a.refresh, "id_token": a.access, "account_id": "ws-" + a.Name}}}}
+		return map[string]any{"provider": "codex", "codex": map[string]any{"email": a.Name + "@example.com", "addedAt": at(time.Now()), "oauthCredentialOrigin": "isolated", "auth": a.codexAuth()}}
 	}
 	return map[string]any{"provider": "claude", "claude": map[string]any{"name": a.Name, "credential": map[string]any{"accessToken": a.access, "refreshToken": a.refresh,
 		"subscriptionType": "max", "rateLimitTier": "default_claude_max_20x", "scopes": []string{"user:inference", "user:profile"}, "expiresAt": a.expires.UnixMilli()}}}

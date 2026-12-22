@@ -55,6 +55,8 @@ type Account struct {
 	Next                 []Answer      // each replaces the answer to one turn
 	Dead                 bool          // its login ended for good
 	Takes                int           // turns at once, 0 for any number
+	Own                  bool          // its login came from its owner's own Codex or went there, so the pool does not serve it
+	InUse                bool          // and his Codex uses it now
 	OnHold               bool          // the provider renews no login of it, and serves what it has
 	Keeps                float64       // percent of its week that its owner keeps back
 	PinnedOnly           bool          // its owner keeps it for sessions that name it
@@ -197,11 +199,17 @@ func (a *Account) signIn(now time.Time) {
 // revoke ends the access token, and the provider still renews it.
 func (a *Account) revoke() { a.revoked[a.access] = true }
 
+// owner is whose account it is, and the same for all its logins.
+func (a *Account) owner() string {
+	name, _, _ := strings.Cut(a.Name, ",")
+	return name
+}
+
 func (a *Account) jwt(now time.Time) string {
 	e := func(v any) string { b, _ := json.Marshal(v); return base64.RawURLEncoding.EncodeToString(b) }
 	return e(map[string]string{"alg": "none", "typ": "JWT"}) + "." + e(map[string]any{"exp": a.expires.Unix(), "iat": now.Add(-time.Minute).Unix(), "jti": fmt.Sprintf("%s-%d", a.Name, a.generation),
-		"https://api.openai.com/auth":    map[string]any{"chatgpt_user_id": "user-" + a.Name, "chatgpt_account_id": "ws-" + a.Name, "chatgpt_plan_type": a.Plan},
-		"https://api.openai.com/profile": map[string]any{"email": a.Name + "@example.com"}}) + ".sig"
+		"https://api.openai.com/auth":    map[string]any{"chatgpt_user_id": "user-" + a.owner(), "chatgpt_account_id": "ws-" + a.owner(), "chatgpt_plan_type": a.Plan},
+		"https://api.openai.com/profile": map[string]any{"email": a.owner() + "@example.com"}}) + ".sig"
 }
 
 func (a *Account) roll(now time.Time) {
@@ -220,7 +228,7 @@ func (a *Account) roll(now time.Time) {
 // can is whether the account answers this model now. A meter's last percent is nobody's to promise.
 func (a *Account) can(model string, now time.Time) bool {
 	a.roll(now)
-	if a.Dead || a.revoked[a.access] || a.OnHold && !now.Add(2*time.Minute).Before(a.expires) || a.Five >= 99 {
+	if a.Own || a.Dead || a.revoked[a.access] || a.OnHold && !now.Add(2*time.Minute).Before(a.expires) || a.Five >= 99 {
 		return false
 	}
 	if strings.Contains(model, "haiku") {
@@ -350,7 +358,7 @@ func (w *World) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		reply(200, a.claudeUsage(now))
 	case path == "api.anthropic.com/api/oauth/profile":
 		w.tape.read("profile", a.Name)
-		reply(200, map[string]any{"account": map[string]string{"uuid": "acct-" + a.Name + "-0001", "email_address": a.Name + "@example.com"}, "organization": map[string]string{"uuid": "org-" + a.Name + "-0001"}})
+		reply(200, map[string]any{"account": map[string]string{"uuid": "acct-" + a.owner() + "-0001", "email_address": a.owner() + "@example.com"}, "organization": map[string]string{"uuid": "org-" + a.owner() + "-0001"}})
 	case r.Method == "POST" && strings.HasSuffix(path, "/reset_rate_limits"), path == "chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume":
 		said := w.claim(a, body, now)
 		if w.lostClaims > 0 {
@@ -422,7 +430,10 @@ func (w *World) token(path string, body []byte, now time.Time) (int, any) {
 			if a.Dead {
 				a.told = true
 				w.tape.line("  provider refuses to renew %s", a.Name)
-				return 400, map[string]string{"error": "invalid_grant", "error_description": "Refresh token not found or invalid"}
+				return a.noGrant("refresh_token_invalidated")
+			}
+			if a.InUse {
+				w.judge.broke(ownLoginUntouched, "the pool renewed the login of %s, which its owner uses himself", a.Name)
 			}
 			a.spent[a.refresh] = true
 			a.issue(now)
@@ -431,15 +442,28 @@ func (w *World) token(path string, body []byte, now time.Time) (int, any) {
 		}
 		for old := range a.spent {
 			if strings.Contains(string(body), old+`"`) || strings.HasSuffix(string(body), old) || strings.Contains(string(body), old+"&") {
-				w.judge.broke(refreshTokenOnce, "%s was presented again", old)
+				if a.InUse {
+					w.judge.broke(ownLoginUntouched, "the pool presented a spent token of %s, whose login its owner uses himself", a.Name)
+				} else {
+					w.judge.broke(refreshTokenOnce, "%s was presented again", old)
+				}
 				if !a.Dead {
 					w.tape.line("  provider gets a refresh token of %s for the second time, and ends its login", a.Name)
 				}
 				a.Dead = true
+				return a.noGrant("refresh_token_reused")
 			}
 		}
 	}
 	return 400, map[string]string{"error": "invalid_grant"}
+}
+
+// noGrant is how each provider refuses to renew a login. OpenAI's codes are those that its own Codex reads.
+func (a *Account) noGrant(code string) (int, any) {
+	if a.Codex {
+		return 401, map[string]any{"error": map[string]string{"code": code, "type": "invalid_request_error", "message": "Your refresh token cannot be used. Please try signing in again."}}
+	}
+	return 400, map[string]string{"error": "invalid_grant", "error_description": "Refresh token not found or invalid"}
 }
 
 func at(t time.Time) string { return t.UTC().Format(time.RFC3339) }

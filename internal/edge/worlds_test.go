@@ -78,22 +78,42 @@ var kinds = []Kind{
 			}
 		}
 		shared, held, dying := claude(), claude(), one() // only Anthropic puts an account on hold
-		l.happens(draw, 6+draw.IntN(8), mac.deploy, mac.restart,
-			for_(time.Duration(20+draw.IntN(200))*time.Second, func() { l.busyRenewals = []int{429, 529, 503}[draw.IntN(3)] }, func() { l.busyRenewals = 0 }),
-			for_(5*time.Minute, func() { l.slowRenewal = time.Duration(1+draw.IntN(12)) * time.Second }, func() { l.slowRenewal = 0 }),
-			for_(time.Duration(2+draw.IntN(5))*time.Minute, func() { mac.busyKeychain = 20 * time.Second }, func() { mac.busyKeychain = 0 }),
-			func() { mac.claudeCodeRenews(shared, time.Duration(1+draw.IntN(8))*time.Second) },
-			func() { mac.claudeCodeRenews(claude(), time.Duration(1+draw.IntN(8))*time.Second) },
+		// Most of it matters only while a login is being renewed, so it waits for the last minute or two of one.
+		atAnEnd := func(thing func()) func() {
+			a, early := one(), time.Duration(draw.IntN(100))*time.Second
+			return func() {
+				l.mu.Lock()
+				ends := time.Until(a.expires)
+				l.mu.Unlock()
+				time.AfterFunc(max(0, ends-early), thing)
+			}
+		}
+		l.happens(draw, 8+draw.IntN(10), mac.deploy, atAnEnd(mac.deploy), atAnEnd(mac.restart),
+			atAnEnd(for_(time.Duration(20+draw.IntN(200))*time.Second, func() { l.busyRenewals = []int{429, 529, 503}[draw.IntN(3)] }, func() { l.busyRenewals = 0 })),
+			atAnEnd(for_(5*time.Minute, func() { l.slowRenewal = time.Duration(1+draw.IntN(12)) * time.Second }, func() { l.slowRenewal = 0 })),
+			atAnEnd(for_(time.Duration(2+draw.IntN(5))*time.Minute, func() { mac.busyKeychain = 20 * time.Second }, func() { mac.busyKeychain = 0 })),
+			atAnEnd(func() { mac.claudeCodeRenews(shared, time.Duration(1+draw.IntN(8))*time.Second) }),
+			atAnEnd(func() { mac.claudeCodeRenews(claude(), time.Duration(1+draw.IntN(8))*time.Second) }),
 			func() { mac.write(claude(), "pro") },
+			atAnEnd(func() {
+				l.mu.Lock()
+				l.slowRenewal = 4 * time.Second
+				l.mu.Unlock()
+				mac.rewrites(claude(), 2*time.Minute)
+				l.mu.Lock()
+				l.slowRenewal = 0
+				l.mu.Unlock()
+			}),
 			func() { mac.settle() },
-			func() { l.closed(Trouble{To: "provider", Err: noName}, time.Duration(10+draw.IntN(200))*time.Second) },
+			atAnEnd(func() { l.closed(Trouble{To: "provider", Err: noName}, time.Duration(10+draw.IntN(200))*time.Second) }),
 			func() { l.set(held.Name, func(a *Account) { a.OnHold = true }) },
 			func() { l.set(dying.Name, func(a *Account) { a.Dead = true }) })
 		l.busyDay(draw, with, mac)
 	}},
 	{"sign-ins", func(l *Lab, draw *rand.Rand) {
 		// Somebody signs in to accounts and moves them between his laptop and his boxes, and does what he is told when that
-		// fails. Meanwhile ways break, daemons are replaced, and Claude Code renews the same logins and signs in by itself.
+		// fails, at once or hours later. Meanwhile ways break, daemons are replaced, and Claude Code renews the same logins
+		// and signs in by itself.
 		mac := l.machine("mac")
 		boxes := []*Machine{l.machine("one", "SUBROUTER_PUBLIC_ADMIN=1").box().joins()}
 		if draw.IntN(2) == 0 {
@@ -102,7 +122,7 @@ var kinds = []Kind{
 		at := append([]*Machine{mac}, boxes...)
 		var all []*Account
 		for i, name := range []string{"harbor", "meadow", "copper", "lantern"} {
-			a := &Account{Name: name, Week: 60 * draw.Float64(), LoginFor: time.Duration(20+draw.IntN(50)) * time.Minute}
+			a := &Account{Name: name, Codex: name == "copper", Week: 60 * draw.Float64(), LoginFor: time.Duration(20+draw.IntN(50)) * time.Minute}
 			if all = append(all, a); i < len(at) {
 				at[i].up()
 			}
@@ -111,24 +131,44 @@ var kinds = []Kind{
 		public, tailnet := draw.IntN(3) > 0, draw.IntN(3) > 0
 		mac.servedBy(public || !tailnet, tailnet, boxes...)
 		for range 40 {
-			a := all[draw.IntN(len(all))]
-			by := at[0]
+			a, by, to := all[draw.IntN(len(all))], mac, boxes[draw.IntN(len(boxes))]
 			if draw.IntN(8) == 0 {
 				by = at[draw.IntN(len(at))]
 			}
 			command := "claude addr " + a.Name
-			switch to := boxes[draw.IntN(len(boxes))]; draw.IntN(8) {
-			case 0, 1:
+			switch what := draw.IntN(8); {
+			case a.Codex:
+				if command = "codex add copper@example.com"; what < 5 && by == mac {
+					mac.env["SUBROUTER_CODEX_SERVER"] = to.name
+				}
+			case what < 2:
 				command = "claude move " + a.Name + " " + to.name
-			case 2:
+			case what == 2:
+				command = "claude push " + a.Name + " " + to.name
+			case what == 3:
 				command = "claude move " + a.Name + " --cancel"
 			}
-			old := strings.HasPrefix(command, "claude move") && by.goesBy(a) == "the older"
+			old := (strings.HasPrefix(command, "claude move") || strings.HasPrefix(command, "claude push")) && by.goesBy(a) == "the older"
 			l.disturb(draw, mac, boxes, a)
-			ran := by.runs(command, draw.IntN(2) == 0)
+			ran := []string{command}
+			next := by.tried(command, draw.IntN(2) == 0)
+			if next == nothingToDo {
+				ran, next = append(ran, next), ""
+			}
+			if next != "" && draw.IntN(3) == 0 { // he walks away, and comes back to it
+				l.disturb(nil, mac, boxes, a)
+				time.Sleep(time.Duration(1+draw.IntN(5)) * time.Hour)
+				l.survived(at, a, old, true, command)
+				ran = append(ran, "hours later")
+			}
+			if next != "" {
+				time.Sleep(time.Minute)
+				ran = append(ran, by.runs(next, draw.IntN(2) == 0)...)
+			}
 			l.disturb(nil, mac, boxes, a)
+			delete(mac.env, "SUBROUTER_CODEX_SERVER")
 			time.Sleep(time.Duration(2+draw.IntN(30)) * time.Minute)
-			l.survived(at, a, old, strings.Join(ran, "; then "))
+			l.survived(at, a, old, false, strings.Join(ran, "; then "))
 			for _, m := range at {
 				m.goesBy(all[draw.IntN(len(all))])
 			}
