@@ -4,6 +4,8 @@ Each promise holds in any situation that a test makes up. The inside of the prog
 
 `go test ./internal/edge` runs the whole program against made-up providers, and a turn that breaks a promise fails it with the anchor of the heading here. A scenario is a fixed story in `internal/edge/scenarios_test.go`. A world is made up from a number, in `internal/edge/worlds_test.go`. What today's program still breaks is listed in `internal/edge/testdata/known-breaks`, each with the step of the rebuild that ends it.
 
+The net is still wide-meshed: on 2026-12-22 it noticed 27 of 40 planted faults that its author had read before, and only 4 of 24 that he had not, so a quiet run does not show that a change is safe.
+
 ### Warm chat stays
 
 A chat answered within the hour keeps its account through a restart, a deploy, a closed lid, a network drop, a silent Keychain and a limit for which a reset is claimed, as long as the account can serve it, its owner's share is not reached and the chat stays on its main model.
@@ -122,7 +124,7 @@ Held by `an-account-for-pins`, and `the-profile-of-a-bare-claude` for the profil
 
 A burst puts no more chats on an account than it takes while another account has room.
 
-Held by `forty-chats-at-once`, which only asks that two accounts share them. Not tested yet: how many each takes.
+Held by `forty-chats-at-once` and `twenty-chats-while-a-login-is-renewed`.
 
 ### Holdout kept
 
