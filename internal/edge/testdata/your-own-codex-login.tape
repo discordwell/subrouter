@@ -18,11 +18,11 @@ you hand copper to your own Codex
 Switched to copper@example.com
 copper@example.com is now your own Codex login (~/.codex), so the pool no longer serves it. To give the pool its own login for it: subrouter codex add copper@example.com
 Restart any running Codex sessions to use the new account.
-turn x1 gpt-5.6-codex -> 503 "subrouter: codex refused the login of account \"codex-owner-HASH\" (re-add it with 'sr add codex') and of account \"codex-owner-HASH\" (re-add it with 'sr add codex'), and no other acc" (x-subrouter-reason login_refused)
+turn x1 gpt-5.6-codex -> 503 "subrouter: the login of account \"codex-owner-HASH\" and of account \"codex-owner-HASH\" cannot be used on the machine that holds it (your own Codex (~/.codex) may be using it, and two" (x-subrouter-reason login_unusable)
 your own Codex renews its login
-turn x1 gpt-5.6-codex -> 503 "subrouter: codex refused the login of account \"codex-owner-HASH\" (re-add it with 'sr add codex') and of account \"codex-owner-HASH\" (re-add it with 'sr add codex'), and no other acc" (x-subrouter-reason login_refused)
+turn x1 gpt-5.6-codex -> 503 "subrouter: the login of account \"codex-owner-HASH\" and of account \"codex-owner-HASH\" cannot be used on the machine that holds it (your own Codex (~/.codex) may be using it, and two" (x-subrouter-reason login_unusable)
 your own Codex renews its login
-turn x1 gpt-5.6-codex -> 503 "subrouter: codex refused the login of account \"codex-owner-HASH\" (re-add it with 'sr add codex') and of account \"codex-owner-HASH\" (re-add it with 'sr add codex'), and no other acc" (x-subrouter-reason login_refused)
+turn x1 gpt-5.6-codex -> 503 "subrouter: the login of account \"codex-owner-HASH\" and of account \"codex-owner-HASH\" cannot be used on the machine that holds it (your own Codex (~/.codex) may be using it, and two" (x-subrouter-reason login_unusable)
 your own Codex renews its login
 sr status says, <nil>:
 Codex                                   

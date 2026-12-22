@@ -1219,7 +1219,7 @@ type usageStatusSnapshot struct {
 // errors recover through re-authentication, not by retrying the same refresh
 // request, so repeated status sweeps must not probe the account again.
 type credFailure struct {
-	err         string
+	err         error
 	at          time.Time
 	irreparable bool // provider rejected a single-use refresh grant; only re-login changes it
 }
@@ -1383,9 +1383,9 @@ const credFailureTTL = credentialExhaustionTTL
 
 var errOAuthUsageUnavailable = errors.New("OAuth usage unavailable")
 
-func (r *AccountRef) terminalCredFailure(account accounts.Account) (string, bool) {
+func (r *AccountRef) terminalCredFailure(account accounts.Account) (error, bool) {
 	if r == nil {
-		return "", false
+		return nil, false
 	}
 	r.credFailMu.Lock()
 	failure, ok := r.credFail[credFailureKey(account)]
@@ -1425,7 +1425,7 @@ func (r *AccountRef) noteCredResult(account accounts.Account, err error) {
 	}
 	if isTerminalCredentialError(err) {
 		r.credFail[key] = credFailure{
-			err: err.Error(), at: now,
+			err: err, at: now,
 			irreparable: account.Provider == accounts.ProviderClaude && irreparableClaudeRefreshFailure(err),
 		}
 		if r.credFail[key].irreparable {
@@ -2740,7 +2740,7 @@ func (r *AccountRef) claudeRefreshCandidate(ctx context.Context, account account
 			return stored, nil
 		}
 	}
-	return account, errors.New(reason)
+	return account, reason
 }
 
 // storedClaudeCredential is the credential a Claude profile's store holds now,
@@ -3794,7 +3794,7 @@ func (r *AccountRef) usageStatusesLive(ctx context.Context) []AccountUsageStatus
 		}
 		if failure, dead := r.terminalCredFailure(credential); dead {
 			status.AuthValid = false
-			status.Error = failure
+			status.Error = failure.Error()
 
 			status.CredentialRefused = true
 			out[i] = status
@@ -3894,7 +3894,7 @@ func (r *AccountRef) usageStatusesLive(ctx context.Context) []AccountUsageStatus
 		}
 		if failure, dead := r.terminalCredFailure(credential); dead {
 			status.AuthValid = false
-			status.Error = failure
+			status.Error = failure.Error()
 			out[i] = status
 			continue
 		}
@@ -11714,11 +11714,17 @@ func (s Server) markAccountExhaustedCredential(provider accounts.Provider, accou
 var forgetClaudeKeychainAnswer = agentclaude.ForgetKeychainAnswer
 
 func (s Server) markAccountExhaustedCredentialForAccount(account accounts.Account) {
+	s.markCredentialEnded(account, nil)
+}
+
+// markCredentialEnded marks a login that no retry brings back, for cause (see
+// refusedByProvider).
+func (s Server) markCredentialEnded(account accounts.Account, cause error) {
 	if s.SchedulerRef == nil {
 		return
 	}
 	if s.AccountRef == nil {
-		s.markCredentialRefused(account, credentialExhaustionTTL, nil)
+		s.markCredentialRefused(account, credentialExhaustionTTL, cause)
 		return
 	}
 	loaded, _, _ := s.AccountRef.CredentialSnapshot()
@@ -11746,7 +11752,7 @@ func (s Server) markAccountExhaustedCredentialForAccount(account accounts.Accoun
 	if refused.Provider == accounts.ProviderClaude && s.AccountRef.adoptReplacedClaudeCredential(refused) {
 		return
 	}
-	s.markCredentialRefused(account, credentialExhaustionTTL, nil)
+	s.markCredentialRefused(account, credentialExhaustionTTL, cause)
 }
 
 // markCredentialRefused is the one mark of a refused login: the choice of
@@ -11805,7 +11811,7 @@ func (s Server) hearLogin(account accounts.Account, said error, asked time.Time)
 	case errors.As(said, &probe) && probe.StatusCode == http.StatusUnauthorized,
 		errors.As(said, &usage) && usage.StatusCode == http.StatusUnauthorized,
 		isTerminalCredentialError(said):
-		s.markAccountExhaustedCredentialForAccount(account)
+		s.markCredentialEnded(account, said)
 	case refreshFailureCannotServe(said):
 		s.markCredentialRefused(account, selectacct.DefaultExhaustedTTL, said)
 	}
@@ -13383,14 +13389,14 @@ func (s Server) accountForSessionProviderWithOptions(provider accounts.Provider,
 		placement, err := s.placeForSession(scheduler, placeableAccounts(availableAccounts, func(candidate accounts.Account) bool {
 			return selectionRefusesAccount(provider, scheduler, candidate)
 		}), options.crossPool, options.placement, state)
+		if errors.Is(err, selectacct.ErrNoAccounts) {
+			err = s.noAccount(provider, err)
+		}
 		if err != nil {
 			return accounts.Account{}, sessionID, userEmail, routingCapacity{}, err
 		}
 		if !options.sideChannel {
 			s.logFableHoldKeptOff(agentType, sessionID, model, placement)
-		}
-		if errors.Is(err, selectacct.ErrNoAccounts) {
-			err = s.noAccount(provider, err)
 		}
 		account = placement.Account
 	}

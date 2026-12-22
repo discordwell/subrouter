@@ -3918,6 +3918,9 @@ func authErrorNeedsReadd(err error) bool {
 		return false
 	}
 	msg := strings.ToLower(err.Error())
+	if strings.Contains(msg, "permission denied") {
+		return false // the login is there, and its file's rights are what is wrong
+	}
 	for _, marker := range []string{"401", "unauthorized", "invalid_grant", "reauth", "refresh failed", "access_expired", "setup token expired", "cannot be read from"} {
 		if strings.Contains(msg, marker) {
 			return true
