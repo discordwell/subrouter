@@ -1,7 +1,6 @@
 package proxy
 
 import (
-	"encoding/json"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
@@ -36,8 +35,8 @@ func (s Server) cachedPeerRow(peer, account string) (remotePoolAccountUsage, boo
 		if pool.name() != peer {
 			continue
 		}
-		var rows []remotePoolAccountUsage
-		if json.Unmarshal(pool.cachedUsage().Body, &rows) != nil {
+		rows, err := pool.decoded.rows(pool.cachedUsage().Body)
+		if err != nil {
 			return remotePoolAccountUsage{}, false
 		}
 		for _, row := range rows {
