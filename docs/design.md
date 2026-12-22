@@ -184,29 +184,7 @@ This stores full payloads by design, but HTTP bodies are recorded as bounded chu
 
 ## Scheduling
 
-For each account, normalize all known rate windows into headroom:
-
-```text
-headroom = min(window_remaining_percent...)
-```
-
-New session selection:
-
-1. Exclude accounts whose hard limit is reached.
-2. Prefer usable subscription OAuth over API-key fallback.
-3. Protect OAuth accounts below 40% bottleneck or short-window headroom.
-4. Among healthy accounts, prefer the most bottleneck headroom expiring per second in the short window.
-5. Prefer highest headroom.
-6. Prefer fewer assigned active sessions.
-
-Codex has both shorter rolling and daily/weekly style windows, so using the minimum headroom prevents saturating one window while another still looks available. Later, this can become weighted by expected task size.
-
-In serve mode, the periodic `--sr-switch-interval` sweep refreshes the usage
-scores used for routing. It never rewrites local Codex, OpenCode, or pi auth;
-only an explicit account-manager command can change active auth. (This fork's
-sweep also rotates the active Claude profile name in the profile registry; that
-exports no credential.) Set the interval to `0` to disable scheduled score
-refresh.
+[How accounts are chosen](design/scheduling.md) replaces upstream's section here.
 
 ## Account sources
 
@@ -221,7 +199,7 @@ Claude Code:
 
 - Read profile metadata from `~/.subrouter/codex/claude.json`.
 - Read per-profile credentials from `~/.subrouter/codex/claude/<profile>` or macOS Keychain using Claude Code's `Claude Code-credentials-<hash>` service naming.
-- Profile switching, env output, run, remove, and login are native Go commands under `sr claude`. `sr add claude <name>` (and `sr claude login <name>`, which folds to it) stores the refreshable browser OAuth credential. Only an explicit `sr add claude <name> --setup-token` stores a one-year `claude setup-token` credential instead (access token, recorded expiry, `user:inference` scope, no refresh token). Every refresh path no-ops without a refresh token, so a setup token is used until its expiry and then fails closed with a terminal `no usable credential` error naming the re-add command.
+- Profile switching, env output, run, remove, and login are native Go commands under `sr claude`. `sr claude addr <name>` stores the refreshable browser OAuth credential. `sr add claude <name>` stores a one-year `claude setup-token` credential instead (access token, recorded expiry, `user:inference` scope, no refresh token). Every refresh path no-ops without a refresh token, so a setup token is used until its expiry and then fails closed with a terminal `no usable credential` error naming the re-add command.
 - `sr claude` launches pooled Claude Code through the local daemon, which
   prefers local accounts and spills to the selected server only when they run
   low (`ops/PATCHES.md` §15/§16). `sr claude proxy [claude args...]` is the
