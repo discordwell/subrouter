@@ -1633,6 +1633,7 @@ type remoteServerUsageStatus struct {
 	Credit                *proxy.ClaudeCreditStatus `json:"credit,omitempty"`
 	RevokedSince          time.Time                 `json:"revoked_since,omitzero"`
 	RevokedKind           string                    `json:"revoked_kind,omitempty"`
+	LoginEndsAt           time.Time                 `json:"login_ends_at,omitzero"`
 	// SweepCut is the daemon's mark on a row its sweep ran out of time on
 	// before measuring it this pass (proxy.AccountUsageStatus.SweepCut): its
 	// numbers, if any, are the last good ones. It was missing here, so a
@@ -1936,6 +1937,7 @@ func usageRowsFromServerUsageStatuses(statuses []remoteServerUsageStatus) []srUs
 			credit:                status.Credit,
 			revokedSince:          status.RevokedSince,
 			revokedKind:           status.RevokedKind,
+			loginEndsAt:           status.LoginEndsAt,
 			provider:              status.Provider,
 			usageThrottled:        status.UsageThrottled || status.QuotaStatus == "throttled" || serverUsageThrottleError(status.Error),
 			providerHealth:        status.ProviderHealth,

@@ -106,13 +106,21 @@ func (r srRunner) uploadServerClaudeAccount(ctx context.Context, server srServer
 	if err := r.ensureServerAccountImportAvailable(ctx, server); err != nil {
 		return err
 	}
-	return r.postServerAccountImport(ctx, server, serverAccountImportRequest{
+	input := serverAccountImportRequest{
 		Provider: accounts.ProviderClaude,
 		Claude: &serverClaudeAccountImport{
 			Name:       name,
 			Credential: credential,
 		},
-	})
+	}
+	err := r.postServerAccountImport(ctx, server, input)
+	if err != nil && strings.Contains(err.Error(), `unknown field "refreshTokenExpiresAt"`) {
+		// A server from before §159. It installed nothing, and a browser
+		// sign-in is not to be lost over its date.
+		input.Claude.Credential.RefreshTokenExpiresAt = 0
+		err = r.postServerAccountImport(ctx, server, input)
+	}
+	return err
 }
 
 func (r srRunner) uploadServerKimiAccount(ctx context.Context, server srServerConfig, label string, credential agentkimi.CredentialInfo) error {
