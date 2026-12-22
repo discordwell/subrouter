@@ -1365,7 +1365,7 @@ func (s Server) peersUnreachable(r *http.Request, turn *remotePoolTurn) []string
 	now := time.Now()
 	var unreached []string
 	for _, p := range s.peers() {
-		if !p.allows(clientRemoteIP(r)) || p.downAtCheck() {
+		if !p.allows(clientRemoteIP(r)) || p.downAtCheck() || p.frontAsks(r) {
 			continue
 		}
 		// The turn booked each peer it skipped for its breaker. One it

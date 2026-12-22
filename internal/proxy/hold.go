@@ -1211,7 +1211,7 @@ func (s Server) noteAttemptAndGaveUp(mark holdMark, now time.Time) bool {
 // endHeldChain ends the chain of held turns of the stranded chat the mark
 // names: a hold of it ended with an answer the client does not retry.
 func (s Server) endHeldChain(mark holdMark) {
-	if mark.stranded == notStranded || s.Hold.GiveUp <= 0 {
+	if mark.stranded == notStranded || !s.Hold.enabled() || s.Hold.GiveUp <= 0 {
 		return
 	}
 	s.Hold.endChain(session.ScopedSessionKey(mark.agent, mark.session))

@@ -91,7 +91,7 @@ const (
 func (s Server) servePinAcrossPeers(w http.ResponseWriter, r *http.Request, agentType, sessionID, account string, turn *remotePoolTurn) pinOnPeers {
 	// A socket's refused upgrade is not relayed, so a pinned upgrade keeps
 	// the local answer.
-	if !s.peerForwardingAllowed(r) || websocket.IsWebSocketUpgrade(r) || broughtByAFront(r) {
+	if !s.peerForwardingAllowed(r) || websocket.IsWebSocketUpgrade(r) {
 		return pinNotAsked
 	}
 	body, ok := replayableForwardBody(r)
@@ -103,7 +103,7 @@ func (s Server) servePinAcrossPeers(w http.ResponseWriter, r *http.Request, agen
 	for _, round := range peersByListing(s.peers(), account) {
 		unreached := false
 		for _, p := range round {
-			if !s.peerOpenTo(p, r) {
+			if !s.peerOpenTo(p, r) || p.frontAsks(r) {
 				continue
 			}
 			if turn.mayRun.has(p.name()) {

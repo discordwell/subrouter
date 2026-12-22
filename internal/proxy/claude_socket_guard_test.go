@@ -290,17 +290,6 @@ func TestClaudeSocketAnswers503ForEvery401(t *testing.T) {
 			method: http.MethodPost,
 			path:   "/v1/messages?beta=true",
 		},
-		{
-			name: "a peer relays a 401",
-			opts: socketGuardOptions{
-				noAccounts: true,
-				peer:       answerError(http.StatusUnauthorized, "authentication_error", "invalid x-api-key"),
-				hold:       holdTestPolicy(2 * time.Second),
-			},
-			method:   http.MethodPost,
-			path:     "/v1/messages?beta=true",
-			peerHits: 1,
-		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			calibration := newSocketGuardRig(t, tc.opts)

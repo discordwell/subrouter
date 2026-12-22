@@ -158,6 +158,13 @@ func countedByItsFront(r *http.Request) bool {
 	return turn != nil && turn.here
 }
 
+// frontAsks: the front of this turn goes to the peer itself, so nothing is to be
+// asked of the peer for it here. A peer that no front can go to is asked as ever.
+func (p *RemotePool) frontAsks(r *http.Request) bool {
+	turn := relayTurnOf(r.Context())
+	return turn != nil && turn.front && (turn.reaches[p.Fingerprint] || turn.here && p.forFront() != nil)
+}
+
 // broughtByAFront is a turn whose front does the waiting and the going on.
 func broughtByAFront(r *http.Request) bool {
 	turn := relayTurnOf(r.Context())
@@ -196,6 +203,8 @@ func (w *againWriter) WriteHeader(status int) {
 	}
 	w.ResponseWriter.WriteHeader(status)
 }
+
+func (w *againWriter) Flush() { _ = w.FlushError() }
 
 func (w *againWriter) FlushError() error { return http.NewResponseController(w.ResponseWriter).Flush() }
 

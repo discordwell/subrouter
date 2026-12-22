@@ -9020,7 +9020,7 @@ func (s Server) proxyHandler() http.Handler {
 				// the pool's reset. A peer that answered means the pool really
 				// is out, and the 503 goes out at once: like a client that
 				// left, it ends the chat's chain of held turns.
-				if peerAllowed && !sideChannel && heldByAHold(r) && !broughtByAFront(r) {
+				if peerAllowed && !sideChannel && heldByAHold(r) {
 					if peers := s.peersUnreachable(r, turn); r.Context().Err() == nil && len(peers) > 0 {
 						holdForABox(w, r, sessionAgentType, sessionID, peers, "peers_unreachable:"+reason, "no account can serve this turn and no peer could be reached")
 						return
