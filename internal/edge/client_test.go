@@ -38,6 +38,17 @@ func (t Trouble) stops(from int32, to string, now time.Time) bool {
 		(t.To == "" || t.To == to || t.To == "provider" && slices.Contains(providers, to))
 }
 
+// atOnce is how many turns an account runs side by side. One more is lent to another account.
+const atOnce = 6
+
+// look sees whether the chat's account can take one more turn now.
+func (c *Chat) look() {
+	c.w.mu.Lock()
+	defer c.w.mu.Unlock()
+	home := c.w.account(c.was)
+	c.crowded = home != nil && home.running >= atOnce
+}
+
 // Chat is one conversation as its agent has it, and what it remembers of its last answer.
 type Chat struct {
 	w          *World
@@ -55,6 +66,7 @@ type Chat struct {
 	socket     *websocket.Conn // Codex keeps one for a chat
 	sockets    bool
 	turnedAway bool // refused since its last answer, while its account could not serve it
+	crowded    bool // its account ran as many turns as it may when the last one began, and lends the next to another
 	reopened   bool // the last turn found its socket dead
 	long       int  // bytes of history in its next turn
 	aside      bool // not a turn of the chat itself, so it may go to any account
@@ -93,6 +105,7 @@ func (c *Chat) Turn(ctx context.Context) Answered {
 	}
 	began, slept := time.Now(), c.slept()
 	before := c.able(began, began)
+	c.look()
 	req, _ := http.NewRequestWithContext(ctx, "POST", c.url+path, strings.NewReader(sent))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Subrouter-Agent", agent)
@@ -138,6 +151,7 @@ func (c *Chat) SocketTurn() Answered {
 	id := c.w.nextTurn(c.name)
 	began, slept := time.Now(), c.slept()
 	before := c.able(began, began)
+	c.look()
 	var a Answered
 	for try := 0; try < 4; try++ {
 		if c.reopened = try > 0; try > 0 { // now it is Codex that sends it again
@@ -480,7 +494,7 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 		return // Codex opens another socket by itself, five times over
 	}
 	warm := c.was != "" && !c.aside && c.name != "" && began.Sub(c.last) < warmth && c.pin == ""
-	moved := warm && a.By != "" && a.By != c.was && couldStay && !leftBy && left > 0 && a.By != c.lent && !c.turnedAway
+	moved := warm && a.By != "" && a.By != c.was && couldStay && !leftBy && !c.crowded && left > 0 && a.By != c.lent && !c.turnedAway
 	switch {
 	case moved && boxSilent > 0 && boxSilent < patience-time.Minute:
 		broke(silentBox, "went from %s to %s, though its box had said nothing for only %v", c.was, a.By, boxSilent.Round(time.Second))
@@ -568,7 +582,7 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 	}
 	switch {
 	case a.By != "" && a.Whole:
-		if c.lent = ""; leftBy || boxSilent > 0 {
+		if c.lent = ""; leftBy || boxSilent > 0 || c.crowded {
 			c.lent = c.was
 		}
 		c.was, c.last, c.turnedAway = a.By, now, false

@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	older "github.com/discordwell/subrouter/internal/edge/old/program"
+	older "github.com/discordwell/subrouter/internal/edge/older/program"
 )
 
 // Daemon is a running subrouter, whichever way it runs.
