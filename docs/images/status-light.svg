@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 565 359" width="565" height="359" role="img">
+<title>sr status, on invented accounts</title>
+<rect x=".5" y=".5" width="564" height="358" rx="8" fill="#ffffff" stroke="#d1d9e0"/>
+<g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="14" xml:space="preserve">
+<text x="18.00" y="32.06" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#59636e">$</text>
+<text x="34.80" y="32.06" textLength="75.60" lengthAdjust="spacingAndGlyphs" fill="#1f2328" font-weight="600">sr status</text>
+<text x="18.00" y="70.06" textLength="226.80" lengthAdjust="spacingAndGlyphs" fill="#59636e" font-weight="600">Codex · Plus ($20) · % left</text>
+<text x="18.00" y="89.06" textLength="58.80" lengthAdjust="spacingAndGlyphs" fill="#59636e">Account</text>
+<text x="169.20" y="89.06" textLength="33.60" lengthAdjust="spacingAndGlyphs" fill="#59636e">Week</text>
+<text x="236.40" y="89.06" textLength="16.80" lengthAdjust="spacingAndGlyphs" fill="#59636e">5h</text>
+<text x="270.00" y="89.06" textLength="42.00" lengthAdjust="spacingAndGlyphs" fill="#59636e">Rolls</text>
+<text x="328.80" y="89.06" textLength="50.40" lengthAdjust="spacingAndGlyphs" fill="#59636e">Resets</text>
+<text x="396.00" y="89.06" textLength="50.40" lengthAdjust="spacingAndGlyphs" fill="#59636e">Status</text>
+<rect x="18.00" y="102.93" width="134.40" height="1.14" fill="#59636e"/>
+<rect x="169.20" y="102.93" width="33.60" height="1.14" fill="#59636e"/>
+<rect x="219.60" y="102.93" width="33.60" height="1.14" fill="#59636e"/>
+<rect x="270.00" y="102.93" width="42.00" height="1.14" fill="#59636e"/>
+<rect x="328.80" y="102.93" width="50.40" height="1.14" fill="#59636e"/>
+<rect x="396.00" y="102.93" width="50.40" height="1.14" fill="#59636e"/>
+<text x="18.00" y="127.06" textLength="126.00" lengthAdjust="spacingAndGlyphs" fill="#1f2328" font-weight="600">dev@example.com</text>
+<text x="177.60" y="127.06" textLength="25.20" lengthAdjust="spacingAndGlyphs" fill="#1a7f37">74%</text>
+<text x="228.00" y="127.06" textLength="25.20" lengthAdjust="spacingAndGlyphs" fill="#1a7f37">88%</text>
+<text x="270.00" y="127.06" textLength="33.60" lengthAdjust="spacingAndGlyphs" fill="#1f2328">5d1h</text>
+<text x="396.00" y="127.06" textLength="50.40" lengthAdjust="spacingAndGlyphs" fill="#1b7c83">active</text>
+<rect x="18.00" y="132.00" width="428.40" height="19.00" fill="#f3f5f7"/>
+<text x="18.00" y="146.06" textLength="134.40" lengthAdjust="spacingAndGlyphs" fill="#1f2328" font-weight="600">play@example.com</text>
+<text x="177.60" y="146.06" textLength="25.20" lengthAdjust="spacingAndGlyphs" fill="#9a6700">22%</text>
+<text x="219.60" y="146.06" textLength="33.60" lengthAdjust="spacingAndGlyphs" fill="#1a7f37">100%</text>
+<text x="270.00" y="146.06" textLength="33.60" lengthAdjust="spacingAndGlyphs" fill="#1f2328">1d9h</text>
+<text x="328.80" y="146.06" textLength="50.40" lengthAdjust="spacingAndGlyphs" fill="#1a7f37">2 left</text>
+<text x="18.00" y="184.06" textLength="268.80" lengthAdjust="spacingAndGlyphs" fill="#59636e" font-weight="600">Claude · Max 20x ($200) · % left</text>
+<text x="18.00" y="203.06" textLength="58.80" lengthAdjust="spacingAndGlyphs" fill="#59636e">Account</text>
+<text x="169.20" y="203.06" textLength="33.60" lengthAdjust="spacingAndGlyphs" fill="#59636e">Week</text>
+<text x="219.60" y="203.06" textLength="42.00" lengthAdjust="spacingAndGlyphs" fill="#59636e">Fable</text>
+<text x="278.40" y="203.06" textLength="42.00" lengthAdjust="spacingAndGlyphs" fill="#59636e">Rolls</text>
+<text x="337.20" y="203.06" textLength="50.40" lengthAdjust="spacingAndGlyphs" fill="#59636e">Resets</text>
+<text x="446.40" y="203.06" textLength="50.40" lengthAdjust="spacingAndGlyphs" fill="#59636e">Status</text>
+<rect x="18.00" y="216.93" width="134.40" height="1.14" fill="#59636e"/>
+<rect x="169.20" y="216.93" width="33.60" height="1.14" fill="#59636e"/>
+<rect x="219.60" y="216.93" width="42.00" height="1.14" fill="#59636e"/>
+<rect x="278.40" y="216.93" width="42.00" height="1.14" fill="#59636e"/>
+<rect x="337.20" y="216.93" width="92.40" height="1.14" fill="#59636e"/>
+<rect x="446.40" y="216.93" width="100.80" height="1.14" fill="#59636e"/>
+<text x="18.00" y="241.06" textLength="126.00" lengthAdjust="spacingAndGlyphs" fill="#1f2328" font-weight="600">lab@example.com</text>
+<text x="177.60" y="241.06" textLength="25.20" lengthAdjust="spacingAndGlyphs" fill="#1a7f37">96%</text>
+<text x="236.40" y="241.06" textLength="25.20" lengthAdjust="spacingAndGlyphs" fill="#1a7f37">93%</text>
+<text x="278.40" y="241.06" textLength="33.60" lengthAdjust="spacingAndGlyphs" fill="#1f2328">6d4h</text>
+<text x="337.20" y="241.06" textLength="92.40" lengthAdjust="spacingAndGlyphs" fill="#1a7f37">1 left 1/15</text>
+<rect x="18.00" y="246.00" width="529.20" height="19.00" fill="#f3f5f7"/>
+<text x="18.00" y="260.06" textLength="134.40" lengthAdjust="spacingAndGlyphs" fill="#1f2328" font-weight="600">work@example.com</text>
+<text x="177.60" y="260.06" textLength="25.20" lengthAdjust="spacingAndGlyphs" fill="#1a7f37">58%</text>
+<text x="236.40" y="260.06" textLength="25.20" lengthAdjust="spacingAndGlyphs" fill="#1a7f37">41%</text>
+<text x="278.40" y="260.06" textLength="42.00" lengthAdjust="spacingAndGlyphs" fill="#1f2328">3d20h</text>
+<text x="446.40" y="260.06" textLength="50.40" lengthAdjust="spacingAndGlyphs" fill="#1b7c83">active</text>
+<text x="18.00" y="279.06" textLength="134.40" lengthAdjust="spacingAndGlyphs" fill="#1f2328" font-weight="600">home@example.com</text>
+<text x="186.00" y="279.06" textLength="16.80" lengthAdjust="spacingAndGlyphs" fill="#cf222e">0%</text>
+<text x="236.40" y="279.06" textLength="25.20" lengthAdjust="spacingAndGlyphs" fill="#9a6700">12%</text>
+<text x="278.40" y="279.06" textLength="33.60" lengthAdjust="spacingAndGlyphs" fill="#1f2328">2d2h</text>
+<text x="337.20" y="279.06" textLength="92.40" lengthAdjust="spacingAndGlyphs" fill="#1a7f37">1 left 1/15</text>
+<text x="446.40" y="279.06" textLength="67.20" lengthAdjust="spacingAndGlyphs" fill="#cf222e">week out</text>
+<rect x="18.00" y="284.00" width="529.20" height="19.00" fill="#f3f5f7"/>
+<text x="18.00" y="298.06" textLength="134.40" lengthAdjust="spacingAndGlyphs" fill="#1f2328" font-weight="600">side@example.com</text>
+<text x="177.60" y="298.06" textLength="25.20" lengthAdjust="spacingAndGlyphs" fill="#1a7f37">31%</text>
+<text x="236.40" y="298.06" textLength="25.20" lengthAdjust="spacingAndGlyphs" fill="#1a7f37">64%</text>
+<text x="278.40" y="298.06" textLength="25.20" lengthAdjust="spacingAndGlyphs" fill="#1f2328">17h</text>
+<text x="446.40" y="298.06" textLength="100.80" lengthAdjust="spacingAndGlyphs" fill="#1a7f37">draining 2/5</text>
+<text x="18.00" y="336.06" textLength="386.40" lengthAdjust="spacingAndGlyphs" fill="#59636e">Total: 2 Codex, 4 Claude profiles (6 accounts)</text>
+</g>
+</svg>
