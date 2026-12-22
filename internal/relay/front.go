@@ -68,6 +68,9 @@ type Front struct {
 	// Leaving is closed when another process has taken over. Whoever waits here
 	// is sent there.
 	Leaving <-chan struct{}
+	// Draining says that this process takes no new work. A wait ends at its next
+	// look.
+	Draining func() bool
 	// Socket carries an open WebSocket between a client and a box, and calls used
 	// while its chat goes on. Without it the bytes are passed on as they are.
 	Socket func(w http.ResponseWriter, in *http.Request, box string, conn *websocket.Conn, answer *http.Response, used func())
@@ -242,7 +245,7 @@ func (f *Front) Carry(w http.ResponseWriter, in *http.Request, boxes []*Box, bod
 		case box == t.home && t.out.kind == notOurs:
 			f.refuse(w, http.StatusBadGateway, "box "+box.Name+", which has this session, does not show the certificate it is known by")
 			return
-		case box == t.home && t.out.kind == noRoom:
+		case box == t.home && (t.out.kind == noRoom || t.loose):
 			t.evicted = true
 		}
 		if t.out.kind == noRoom || t.out.kind == notHeld {
@@ -336,6 +339,11 @@ func (f *Front) canWait(t *turn) bool {
 // wait keeps the turn until a box that it needs is back, or for a while. It
 // reports false once the client has its answer or has left.
 func (f *Front) wait(w http.ResponseWriter, in *http.Request, t *turn) bool {
+	if f.Draining != nil && f.Draining() {
+		t.stopWaiting(in, "draining")
+		f.refuse(w, http.StatusBadGateway, "subrouter is draining. Retry.")
+		return false
+	}
 	if !f.canWait(t) || !t.waiting() && !f.Room.take(t.body.Size()) {
 		f.refuse(w, http.StatusServiceUnavailable, "no box can take this turn now. Retry shortly.")
 		return false

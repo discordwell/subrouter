@@ -51,6 +51,7 @@ type turn struct {
 	packed         func() []byte
 	boxes          []*Box // in the order in which one without a place asks them
 	side           bool   // it follows its chat's place and never sets it
+	loose          bool   // no turn at all, such as a token count: any box can answer it
 	small          bool   // a request on a small model, which can go where its chat does not
 	once           bool   // one box, one try
 	socket         bool
@@ -117,8 +118,12 @@ func (f *Front) newTurn(in *http.Request, boxes []*Box, body *session.Body) *tur
 	subagent, rides := subagentOf(in)
 	pin, _, _ := session.ExtractAccountIDWithPresence(in)
 	t.key = placeKey{agent: agent, session: session.StickySessionID(agent, id), subagent: subagent, pin: pin}
-	t.side = rides || !modelTurn(in)
+	t.loose = !modelTurn(in)
+	t.side = rides || t.loose
 	f.findHome(t)
+	if t.loose && t.home != nil && t.home.failing() {
+		t.home = nil // it has no cache to wait for
+	}
 	return t
 }
 

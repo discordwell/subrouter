@@ -8434,7 +8434,7 @@ func (s Server) proxyHandler() http.Handler {
 			http.Error(w, "subrouter is draining", http.StatusServiceUnavailable)
 			return
 		}
-		if !holdRetry(r) {
+		if !holdRetry(r) && !countedByItsFront(r) {
 			endProxyRequest, admitted := s.Lifecycle.TryBeginProxyRequest()
 			if !admitted {
 				w.Header().Set(relay.ReasonHeader, relay.ReasonDraining)

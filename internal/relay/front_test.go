@@ -560,6 +560,40 @@ func TestALeavingProcessSendsItsWaitingTurnsOn(t *testing.T) {
 	}
 }
 
+func TestADrainEndsAWait(t *testing.T) {
+	a := newFakeBox(t, "a")
+	f, at := newFront(t, a.Box)
+	var draining atomic.Bool
+	f.Draining = draining.Load
+	a.say(again("dns"))
+	time.AfterFunc(200*time.Millisecond, func() { draining.Store(true) })
+	began := time.Now()
+	if code, _ := ask(t, at, "s"); code != 502 || time.Since(began) > 5*time.Second {
+		t.Fatal(code, time.Since(began))
+	}
+}
+
+// A token count needs no cache, so it does not wait for the silent box of its
+// chat, which does.
+func TestATokenCountDoesNotWaitForItsChatsBox(t *testing.T) {
+	a := newFakeBox(t, "a")
+	boxes := []*Box{hereDaemon(says("here")), a.Box}
+	f := NewFront(func() []*Box { return boxes }, slog.New(slog.DiscardHandler)) // nobody knocks
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	f.Wait = 300 * time.Millisecond
+	f.places.set(ofS, "a", "", false)
+	a.srv.Close()
+	for _, known := range []bool{false, true} { // that a is silent
+		if code, got := ask(t, srv.URL, "s", "path", "/v1/messages/count_tokens"); code != 200 || got != "here" || f.at(ofS) != "a" {
+			t.Errorf("known %v: %d %q, and the chat lives on %s", known, code, got, f.at(ofS))
+		}
+	}
+	if code, _ := ask(t, srv.URL, "s"); code == 200 {
+		t.Error("the chat itself did not wait")
+	}
+}
+
 func TestOnlyATurnSetsAPlace(t *testing.T) {
 	a, b := newFakeBox(t, "a"), newFakeBox(t, "b")
 	here := hereDaemon(func(w http.ResponseWriter, r *http.Request) {

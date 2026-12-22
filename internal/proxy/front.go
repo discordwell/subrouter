@@ -53,7 +53,10 @@ func (s Server) NewFront() *relay.Front {
 	f := relay.NewFront(func() []*relay.Box { return s.frontBoxes(nil) }, s.Logger)
 	f.Room.Bytes = s.bodyBudget().limit / 2 // a share of what serve keeps, so that an outage leaves room for others
 	f.Elsewhere = s.dialAProvider
-	f.Leaving = s.Lifecycle.Leaving()
+	if s.Lifecycle != nil {
+		f.Leaving = s.Lifecycle.Leaving()
+		f.Draining = func() bool { return s.Lifecycle.Draining() || s.Lifecycle.Quiesced() }
+	}
 	f.Socket = s.carrySocket
 	f.Stamp = func(in *http.Request, box string, header http.Header) {
 		for _, p := range s.peers() {
@@ -123,6 +126,12 @@ func (s Server) fronted(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r) // too large to be sent twice, or cut on its way here
 			return
 		}
+		end, admitted := s.Lifecycle.TryBeginProxyRequest()
+		if !admitted {
+			next.ServeHTTP(w, r) // which says so
+			return
+		}
+		defer end()
 		r = withRequestCaller(r, caller)
 		if servingAccountHidden(r) { // a client's token, which names no account either
 			dropAccountSelectors(r.Header)
@@ -140,6 +149,13 @@ func (s Server) lastServedHere(agent, sessionID string) time.Time {
 		return time.Time{}
 	}
 	return time.Now().Add(-idle)
+}
+
+// countedByItsFront is a turn that this daemon's own front brings. The front
+// counts it from its arrival to its answer, waits and other boxes included.
+func countedByItsFront(r *http.Request) bool {
+	turn := relayTurnOf(r.Context())
+	return turn != nil && turn.here
 }
 
 // broughtByAFront is a turn whose front does the waiting and the going on.
