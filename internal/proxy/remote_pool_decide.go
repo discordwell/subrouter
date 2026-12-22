@@ -629,29 +629,28 @@ func (c *crossPoolRanking) unreadPeers() (out []crossPoolCandidate) {
 func (c *crossPoolRanking) rank(scheduler selectacct.Scheduler, local []accounts.Account, state string) (crossPoolPlacement, error) {
 	c.fetch()
 	var placement crossPoolPlacement
-	var peers []crossPoolCandidate
+	var peers, unread, ranked []crossPoolCandidate
 	var excluded int
 	var measured bool
-	var compared budgetComparison
+	counted := scheduler
 	err := c.turn.turnPlacement().choose(func(live map[string]int) (placedAccount, error) {
 		peers, excluded, measured = c.peerCandidates()
-		unread := c.unreadPeers()
-		scheduler := withLiveCounts(scheduler, live)
-		compared = c.server.compareWithBudget(scheduler, local, peers, unread)
+		unread, ranked = c.unreadPeers(), peers
 		if scheduler.RanksOnBudget() {
-			peers = append(peers, unread...)
+			ranked = slices.Concat(peers, unread)
 		}
+		counted = withLiveCounts(scheduler, live)
 		var err error
-		placement, err = placeAcrossPools(scheduler, local, peers)
+		placement, err = placeAcrossPools(counted, local, ranked)
 		return c.placedOn(placement), err
 	})
 	if err != nil {
 		return placement, err
 	}
-	c.server.logBudgetComparison(compared, c.turn.turnPlacement())
+	c.server.logBudgetComparison(counted, local, peers, unread, c.turn.turnPlacement())
 	c.ranked = true
 	c.scheduler, c.local, c.placement = scheduler, local, placement
-	c.candidates, c.excluded, c.measured = len(local)+len(peers), excluded, measured
+	c.candidates, c.excluded, c.measured = len(local)+len(ranked), excluded, measured
 	if state != "" {
 		c.sessionState = state
 	}
@@ -766,16 +765,15 @@ func (s Server) placeForSession(scheduler selectacct.Scheduler, local []accounts
 		return ranking.rank(scheduler, local, state)
 	}
 	var placed crossPoolPlacement
-	var compared budgetComparison
+	counted := scheduler
 	err := placement.choose(func(live map[string]int) (placedAccount, error) {
-		scheduler := withLiveCounts(scheduler, live)
+		counted = withLiveCounts(scheduler, live)
 		var err error
-		placed, err = placeAcrossPools(scheduler, local, nil)
-		compared = s.compareWithBudget(scheduler, local, nil, nil)
+		placed, err = placeAcrossPools(counted, local, nil)
 		return localPlacement(placed.Account), err
 	})
 	if err == nil {
-		s.logBudgetComparison(compared, placement)
+		s.logBudgetComparison(counted, local, nil, nil, placement)
 	}
 	return placed, err
 }
@@ -792,6 +790,31 @@ func verdictsCurrent(at, now time.Time) bool {
 // alike.
 const remotePoolDecisionBodyMaxAge = remotePoolCarryTTL
 
+// decodedUsage is the rows of the last usage body a ranking read. Placements
+// read them one at a time, inside the choice lock (PATCHES §117), and a body of
+// 300 kB takes milliseconds to decode, so it is decoded once and not once a
+// placement.
+type decodedUsage struct {
+	mu   sync.Mutex
+	body []byte
+	last []remotePoolAccountUsage
+	err  error
+}
+
+// rows is a body with something in it, decoded. The caller must not change the
+// rows.
+func (d *decodedUsage) rows(body []byte) ([]remotePoolAccountUsage, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	// The cache hands out one slice for each body it read, and d.body keeps it
+	// from being reused.
+	if len(body) != len(d.body) || &body[0] != &d.body[0] {
+		d.body, d.last = body, nil
+		d.err = json.Unmarshal(body, &d.last)
+	}
+	return d.last, d.err
+}
+
 // decisionCandidates turns one peer usage body into ranking candidates.
 //
 // A VERDICT peer (some row of the provider carries new_session) contributes
@@ -807,8 +830,8 @@ func (p *RemotePool) decisionCandidates(snapshot AdminSnapshot, provider, poolMo
 	if p == nil || len(snapshot.Body) == 0 {
 		return nil, 0, false
 	}
-	var rows []remotePoolAccountUsage
-	if err := json.Unmarshal(snapshot.Body, &rows); err != nil {
+	rows, err := p.decoded.rows(snapshot.Body)
+	if err != nil {
 		return nil, 0, false
 	}
 	verdictPeer := false

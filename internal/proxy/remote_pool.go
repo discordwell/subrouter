@@ -222,6 +222,7 @@ type RemotePool struct {
 	delegations remotePoolDelegations
 	capacity    remotePoolCapacityCache
 	admin       remotePoolAdminCache
+	decoded     decodedUsage
 	peerScores  remotePoolScoreCarry
 	// targets remembers, per peer, which of its accounts refused a targeted
 	// turn and whether it honours targets at all -- each until the peer's next
