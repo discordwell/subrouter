@@ -17,8 +17,17 @@ concurrency:
 
 jobs:
   edge:
-    name: Promises, scenarios, made-up worlds
+    name: ${{ matrix.part.name }}
     runs-on: ${{ fromJSON(vars.LINUX_RUNNER || '"ubuntu-latest"') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        part:
+          - { name: "Promises and stories", args: "-skip TestWorlds" }
+          - { name: "Worlds of one machine", args: "-run TestWorlds -kind calm,faults,restarts,codex,saved-resets" }
+          - { name: "Worlds of logins", args: "-run TestWorlds -kind logins,sign-ins" }
+          - { name: "Worlds of a laptop and a box", args: "-run TestWorlds -kind a-box" }
+          - { name: "Worlds of rented machines", args: "-run TestWorlds -kind rented" }
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
@@ -33,10 +42,17 @@ jobs:
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
       - name: Run it
-        run: go test ./internal/edge -v -timeout 20m -worlds 25
+        run: go test ./internal/edge -v -timeout 20m -worlds 25 ${{ matrix.part.args }}
+
+  list:
+    name: The list of known breaks only gets shorter
+    if: ${{ github.ref != 'refs/heads/main' }}
+    runs-on: ${{ fromJSON(vars.LINUX_RUNNER || '"ubuntu-latest"') }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
 
       - name: Refuse a known break that main does not list
-        if: ${{ !cancelled() && github.ref != 'refs/heads/main' }}
         run: |
           list=internal/edge/testdata/known-breaks
           git fetch --quiet --depth=1 origin main
