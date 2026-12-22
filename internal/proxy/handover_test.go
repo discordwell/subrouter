@@ -3,6 +3,7 @@ package proxy
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -41,8 +42,9 @@ type fakeProvider struct {
 	got []providerRequest
 	// answer may answer a request itself.
 	answer func(r providerRequest, w http.ResponseWriter) bool
-	// socket answers one message of a Codex socket.
-	socket func(message string) (reply string)
+	// socket answers one message of a Codex socket on the token's account, ""
+	// for the plain answer.
+	socket func(token string) (reply string)
 }
 
 type providerRequest struct {
@@ -121,7 +123,7 @@ func (p *fakeProvider) serveSocket(w http.ResponseWriter, r *http.Request, seen 
 		p.mu.Unlock()
 		answer := `{"type":"response.completed","response":{"model":"gpt-6-astra","usage":{"input_tokens":70,"output_tokens":7}}}`
 		if reply != nil {
-			answer = reply(string(message))
+			answer = cmp.Or(reply(seen.Token), answer)
 		}
 		if conn.WriteMessage(websocket.TextMessage, []byte(answer)) != nil {
 			return
@@ -640,6 +642,34 @@ func TestAnAccountThatRunsOutMovesTheSessionToTheOtherBox(t *testing.T) {
 	}
 	if got := len(p.provider.requests()); got != 4 {
 		t.Errorf("%d requests at the provider; want the refused one and three served", got)
+	}
+}
+
+// The same on a Codex socket: the client connects again, and the relay takes
+// it to the other box, where the next turns stay.
+func TestACodexSocketThatMeetsItsLimitGoesOnAtTheOtherBox(t *testing.T) {
+	const limit = `{"type":"response.failed","response":{"error":{"code":"usage_limit_reached","message":"The usage limit has been reached","resets_in_seconds":7200}}}`
+	p := newPair(t, map[string]string{"ann": boxUsage(0)}, map[string]string{"bee": boxUsage(0)},
+		[]string{"cora@example.com"}, []string{"cody@example.com"})
+	if _, err := p.socket(t, p.address, "s1"); err != nil {
+		t.Fatalf("turn 1: %v\n%s", err, p.logged())
+	}
+	spent := p.provider.last(t).Token
+	p.provider.mu.Lock()
+	p.provider.socket = func(token string) string {
+		if token == spent {
+			return limit
+		}
+		return ""
+	}
+	p.provider.mu.Unlock()
+	reply, err := p.socket(t, p.address, "s1")
+	t.Logf("the turn that met the limit: %q, %v", reply, err)
+	for turn := 3; turn <= 4; turn++ {
+		reply, err := p.socket(t, p.address, "s1")
+		if err != nil || strings.Contains(reply, "usage_limit") || p.provider.last(t).Token == spent {
+			t.Fatalf("turn %d: %q, %v, on the spent account %v\n%s", turn, reply, err, p.provider.last(t).Token == spent, p.logged())
+		}
 	}
 }
 
