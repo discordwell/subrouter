@@ -8,7 +8,6 @@ step 15 | served-while-anyone-can | empty-accounts-hold-resets-and-nobody-looks 
 step 16 | served-while-anyone-can | haiku-when-every-week-is-spent | paused after a rate limit
 step 16 | served-while-anyone-can | a-box | claude-haiku-5
 step 16 | warm-chat-stays | a-box | claude-haiku-5
-step 1b | refusal-names-all | no-login-is-left | next account frees up in 1h
 step 10 | warm-chat-stays | a-box-cannot-renew-for-a-moment | went from b2 to b1
 step 10 | outage-waited-out | rented | 502 "upstream request failed"
 step 10 | silent-box | rented | though its box had said nothing for only
