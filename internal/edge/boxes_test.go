@@ -324,6 +324,30 @@ var boxes = []Scenario{
 		a := mac.chat("s1", opus).turn()
 		s.say("it streamed for more than five minutes: %v", a.Took > 5*time.Minute)
 	}},
+	{"a-box-whose-answer-begins-late", virtual, func(s *Stage) {
+		// The box is fine, and so is the way to it. The provider thinks for longer than usual before it says a word.
+		mac, _ := s.macAndBox([]*Account{disliked("m1")}, []*Account{liked("b1")})
+		for _, room := range []bool{true, false} {
+			if !room {
+				s.set("m1", func(a *Account) { a.Week = 100 })
+				mac.settle()
+			}
+			for _, running := range []bool{false, true} {
+				for late, words := range []string{"forty", "ninety"} {
+					c := mac.chat(fmt.Sprintf("s%v%v%d", room, running, late), opus)
+					if running {
+						c.turn()
+						time.Sleep(10 * time.Second)
+					}
+					s.say("the laptop itself has room: %v. The chat has begun before: %v. The provider's answer on the box begins after %s seconds", room, running, words)
+					s.set("b1", func(a *Account) { a.Next = []Answer{{Slow: time.Duration(40+50*late) * time.Second}} })
+					c.turn()
+					s.set("b1", func(a *Account) { a.Next = nil })
+					time.Sleep(3 * time.Minute)
+				}
+			}
+		}
+	}},
 	{"an-answer-breaks-on-its-way-from-a-box", virtual, func(s *Stage) {
 		mac, _ := s.macAndBox([]*Account{disliked("m1")}, []*Account{liked("b1")})
 		c := mac.chat("s1", opus)

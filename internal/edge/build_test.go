@@ -448,6 +448,9 @@ func versions(root string) string {
 	if git(append([]string{"status", "--porcelain"}, program...)...) != "" {
 		said += ", with changes that are not committed"
 	}
+	if tags := os.Getenv("EDGE_TAGS"); tags != "" {
+		said += ", built with the tag " + tags
+	}
 	if fault := os.Getenv("EDGE_FAULT"); fault != "" {
 		said += ", with the fault " + filepath.Base(fault)
 	}
