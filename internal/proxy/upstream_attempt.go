@@ -41,6 +41,8 @@ type upstreamAttempt struct {
 	budget *attemptBudget
 	// getBody returns a fresh copy of the buffered client body.
 	getBody func() (io.ReadCloser, error)
+	// uploads spaces out this request's large uploads; nil does not.
+	uploads *uploadSlots
 
 	mu sync.Mutex
 	// addressed is the account the request most recently sent downward is
@@ -157,6 +159,9 @@ func (t inflightAttemptTransport) RoundTrip(req *http.Request) (*http.Response, 
 	// replayable alike) so load accounting agrees across them.
 	if t.attempt == nil || t.attempt.server == nil {
 		return base.RoundTrip(req)
+	}
+	if t.attempt.uploads != nil {
+		base = uploadSlotTransport{base: base, slots: t.attempt.uploads}
 	}
 	account := t.attempt.current()
 	if t.attempt.server.ErrorEvents != nil {
