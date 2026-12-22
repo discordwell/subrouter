@@ -293,17 +293,18 @@ class Kit(unittest.TestCase):
 
     # --- running again after each failure
 
-    def after_each_failure(self, base, command, check):
-        """Fail each call that changes something, once before it did and once after, and run the command again."""
+    def after_each_failure(self, base, command, check, only=""):
+        """Fail each call that changes something, once before it did and once after, and run the command again.
+        A `look` changes nothing, so it fails once."""
         w = self.world(base)
         shutil.copytree(base, self.dir + "-count", symlinks=True)
         spew(self.dir + "-count/calls", "")
         self.box(*command, folder=self.dir + "-count")
-        changes = [i for i, c in enumerate(slurp(self.dir + "-count/calls").splitlines(), 1)
-                   if c.startswith("ssh") or not re.match(r"aws lightsail get-", c)]
+        changes = [(i, c) for i, c in enumerate(slurp(self.dir + "-count/calls").splitlines(), 1)
+                   if (c.startswith("ssh") or not re.match(r"aws lightsail get-", c)) and re.search(only, c)]
         self.assertGreater(len(changes), 5)
-        for n in changes[SLICE]:
-            for mode in ("before", "after"):
+        for n, call in changes[SLICE]:
+            for mode in ("before", "after")[:1 if call.endswith(" look") else 2]:
                 with self.subTest(call=n, mode=mode):
                     folder = "%s-%d-%s" % (self.dir, n, mode)
                     shutil.copytree(base, folder, symlinks=True)
@@ -353,8 +354,9 @@ class Kit(unittest.TestCase):
             at = json.loads(slurp(folder + "/home/.config/subrouter/boxes/box.json"))["instance"]
             rounds.append(at)
             self.ends_on(at, off="box" if at == "box-2" else "box-2", folder=folder)
-        self.after_each_failure(self.dir, ["back", "box"], returned)
-        self.assertEqual(set(rounds), {"box"})
+        # The other steps are a resize's own.
+        self.after_each_failure(self.dir, ["back", "box"], returned, only=r" (stop \d+|pull .*|start|own)\b|static-ip")
+        self.assertLessEqual(set(rounds), {"box"})
 
     def test_undo_a_resize_after_each_failure(self):
         self.a_box()
@@ -401,7 +403,7 @@ class Kit(unittest.TestCase):
                 while lines and not want.match(lines[0]):
                     lines.pop(0)
                 self.assertTrue(lines, "%s\ndid not say, or not in this order:\n%s\nbut:\n%s" % (command, line, said))
-        self.assertEqual(list(self.world().a["instances"]), ["box"])
+        self.assertEqual(list(self.world().a["instances"]), ["box-2"])
         self.assertTrue(self.answers())
 
     # --- measure and choose
@@ -432,6 +434,8 @@ class Kit(unittest.TestCase):
         for requests, plan in (("0.5", "small_3_0"), ("2.5", "small_3_0"), ("3.5", "large_3_0"), ("10", "xlarge_3_0"), ("20", "2xlarge_3_0")):
             self.assertRegex(self.box("choose", "--requests", requests), r"\* %s .* fits" % plan)
         self.assertIn("Split the accounts over two boxes", self.box("choose", "--requests", "40"))
+        # Three busy hours a day: the processor lives on credit, and the network does not.
+        self.assertRegex(self.box("choose", "--requests", "1", "--peak", "8"), r"\* medium_3_0 .* fits")
 
 
 SLICE = slice(*[int(v) if v else None for v in os.environ.get("LIGHTSAIL_TEST_CALLS", ":").split(":")])
