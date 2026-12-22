@@ -139,6 +139,24 @@ class Kit(unittest.TestCase):
         self.box("back", "box")
         self.ends_on("box-2", off="box")
 
+    def test_resize_to_the_plan_of_the_earlier_machine_makes_no_third(self):
+        self.a_box()
+        self.box("resize", "box", "--plan", "medium_3_0")
+        self.assertIn("no new machine is made", self.box("resize", "box", "--plan", "small_3_0"))
+        self.ends_on("box", off="box-2")
+        self.assertEqual(sorted(self.world().a["instances"]), ["box", "box-2"])
+
+    def test_a_third_and_a_fourth_machine(self):
+        self.a_box()
+        self.box("resize", "box", "--plan", "medium_3_0")
+        text = self.box("resize", "box", "--plan", "large_3_0")
+        self.ends_on("box-3", off="box-2")
+        for left in ("box-2", "box"):  # both still cost money
+            self.assertIn("delete-instance --region us-east-1 --instance-name %s\n" % left, text)
+        self.run_("aws lightsail delete-instance --region us-east-1 --instance-name box-2")
+        self.box("resize", "box", "--plan", "xlarge_3_0")  # a new machine of an old name, with other host keys
+        self.ends_on("box-2", off="box-3")
+
     def test_resize_down_copies_to_a_smaller_disk(self):
         self.a_box(plan="large_3_0")
         self.assertIn("cannot come from a snapshot", self.box("resize", "box", "--plan", "small_3_0", "--whole-disk", rc=1))
@@ -385,13 +403,24 @@ class Kit(unittest.TestCase):
     def test_measure_and_choose(self):
         self.a_box()
         self.assertIn("was not measured yet", self.box("choose", "box", rc=1))
-        for load, plan in ((8, "xlarge_3_0"), (2, "small_3_0"), (3, "large_3_0"), (15, "2xlarge_3_0")):
+        # At 0.5 the small plan would do, but the traffic beyond its allowance costs more than a big plan.
+        for load, plan in ((8, "xlarge_3_0"), (2, "small_3_0"), (3, "large_3_0"), (15, "2xlarge_3_0"), (0.5, "xlarge_3_0")):
             subprocess.run([sys.executable, WORLD, "load", self.dir, "box", str(load)], check=True)
             self.box("measure", "box")
             text = self.box("choose", "box")
             self.assertRegex(text, r"\* %s .* fits" % plan)
             self.assertIn("is right. Nothing to do" if plan == "small_3_0" else "next: box.py resize box --plan %s --check" % plan, text)
         self.assertTrue(self.answers())
+
+    def test_choose_goes_smaller_only_on_a_day_of_readings(self):
+        self.a_box(plan="large_3_0")
+        w = self.world()
+        w.set_m(dict(w.m("box"), rps=0.1, hours=5), "box")
+        self.box("measure", "box")
+        self.assertIn("only 5 hours of readings, too few to go smaller", self.box("choose", "box"))
+        w.set_m(dict(w.m("box"), hours=24), "box")
+        self.box("measure", "box")
+        self.assertIn("resize box --plan small_3_0", self.box("choose", "box"))
 
     def test_choose_without_a_box(self):
         for requests, plan in (("0.5", "small_3_0"), ("2.5", "small_3_0"), ("3.5", "large_3_0"), ("10", "xlarge_3_0"), ("20", "2xlarge_3_0")):

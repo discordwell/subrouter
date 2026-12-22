@@ -7115,11 +7115,12 @@ Five tests in `cmd/subrouter` are red under `sr-local-ci` on the Mac at every co
 - A resize goes to a fresh machine in both directions, over the private addresses. That fits a smaller disk, and skips the snapshot, which took 21 minutes for 60 GB. `--whole-disk` takes a snapshot, for a machine that runs other things, and refuses a smaller disk.
 - A failure before the stop leaves the old daemon serving. A failed last copy starts it again. After any failure the same command goes on from what it finds on the two machines and in AWS, not from a record of steps. `--check` only reads, and `--prepare` does what stops nothing.
 - `back` copies the state home before it starts the old daemon, whose logins are spent by then.
-- What the plans' page does not show: the $12 and $24 plans sustain 0.4 cores, $44 sustains 0.6 and $84 sustains 1.6. `choose` compares that with the busiest day, since the burst credit holds one day's worth, and the sustained network with the busiest hour. It asks for a quarter to spare.
+- What the plans' page does not show: the $12 and $24 plans sustain 0.4 cores, $44 sustains 0.6 and $84 sustains 1.6. `choose` compares that with the busiest day, since the burst credit holds one day's worth, and the sustained network with the busiest hour. It asks for a quarter to spare, and never takes a plan under 2 GB: on 1 GB a daemon was killed for memory five times in half an hour.
+- Traffic can cost more than the plan, so `choose` counts it: both ways use up the allowance, and what goes out beyond it costs $0.09 a GB. At 8 requests a second all month that is about $4,000.
 - The numbers behind `choose --requests` come from one evening on two boxes: 1.0 cores and 137 Mbit/s each way at 8 requests a second on the busier one.
 - Time without service: 64 and 77 seconds in the two moves by hand, of which the static address took 11 and 8, by AWS's record of the calls. The script keeps their order of steps.
 - The guide is not a skill in `ops/skills`: somebody new has the repository and no skill installed, their agent may not be Claude Code, and the guide is followed once from top to bottom next to its scripts.
-- Not done with this script yet: a move on AWS. The stand-ins and a rehearsal in containers are what it was tried on.
+- Not done yet: any of it on AWS. It was tried on the stand-ins and between two containers, and a new agent followed the guide on the stand-ins.
 - Knobs: `SUBROUTER_BOXES_DIR`, the folder with a file for each box (`~/.config/subrouter/boxes`). Names and addresses are only there.
 - Code: `ops/deploy/lightsail/box.py`, `ops/deploy/lightsail/on_box.py`
 - Tests: `ops/deploy/tests/lightsail_test.py` runs the scripts and every command of the guide on stand-ins (`lightsail_world.py`), and runs `create`, `resize` and `back` again after a failure of each call that changes something. `ops/deploy/tests/rehearse-lightsail-move.sh` does a move between two containers with real systemd, ssh, rsync and daemon.
