@@ -688,7 +688,7 @@ HOMES
       profile_rules "$real_homes" "$fenced_tools" 31415 "$checkout_read" \
         "$real_gocache" "$real_gomodcache" ${gopkg[@]+"${gopkg[@]}"}
       echo ';; A sandboxed process may not exec a setuid binary, and /bin/ps is one.'
-      echo ';; The functional canary runner needs it; it only reads the'
+      echo ';; The deploy lease and the agent-run tests need it; it only reads the'
       echo ';; process table, so it runs outside the sandbox.'
       echo '(allow process-exec (literal "/bin/ps") (with no-sandbox))'
       if [ -n "$decoy" ]; then
@@ -911,7 +911,7 @@ if [ -n "$decoy" ]; then
   for tool in security launchctl; do
     case $("$decoy/bin/$tool" 2>&1) in *RAN*) leak "sandbox: the decoy $tool ran by absolute path" ;; esac
   done
-  /bin/ps -p $$ -o pid= >/dev/null 2>&1 || leak "sandbox: BROKE /bin/ps (setuid); the canary runner needs it"
+  /bin/ps -p $$ -o pid= >/dev/null 2>&1 || leak "sandbox: BROKE /bin/ps (setuid); the deploy lease needs it"
   errno=$(perl -MSocket -e "socket(S,PF_INET,SOCK_STREAM,0) or die; connect(S, sockaddr_in($decoy_port, inet_aton(\"127.0.0.1\"))) or print \$!+0" 2>/dev/null)
   [ "$errno" = 1 ] || leak "sandbox: a connection to the decoy daemon port was not refused by the sandbox (errno ${errno:-none})"
 fi

@@ -72,8 +72,8 @@ const clientOwnHeader = "X-Claude-Code-Session-Id"
 
 // clientExtras are headers a client sends besides its agent and session: one
 // that subrouter strips by name (X-Subrouter-Client), one no list names
-// (upstream's X-Subrouter-Retry-Policy, which deploy/fly-egress/live-regions.py
-// still sends), and one of the client's own.
+// (upstream's X-Subrouter-Retry-Policy, which its clients
+// still send), and one of the client's own.
 func clientExtras() http.Header {
 	return http.Header{
 		"X-Subrouter-Client":       {"provider-headers-test"},
