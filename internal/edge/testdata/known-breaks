@@ -27,3 +27,4 @@ step 163 | refresh-token-once | a-new-name-in-the-middle-of-a-move | was present
 step 1h | pooled-like-plain | a-box-forgets-the-tokens-for-a-moment | the box's 401 for the laptop went to an agent
 step 10 | silent-box | a-box-is-gone-for-a-rented-machine | though its box had said nothing for only
 step 10 | silent-box | a-rented-machine-is-updated-while-a-turn-waits | though its box had said nothing for only
+step 10 | silent-box | every-connection-to-the-box-is-dead | though the box was there all the time
