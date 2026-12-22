@@ -2522,7 +2522,12 @@ func OpenAccountRefWithSources(ctx context.Context, store accounts.CodexStore, c
 		// changes; reconcile that pre-commit window from registry authority before
 		// loading any routable account snapshot.
 		if err := claudeStore.ReconcileProfileInstanceStagesContext(ctx); err != nil {
-			return nil, err
+			// A removal that cannot be finished is about one account, and the
+			// others are served. A list that cannot be read is about all of them.
+			if _, listErr := claudeStore.ProfileInventoryCount(); listErr != nil {
+				return nil, listErr
+			}
+			slog.Error("a Claude account's removal was cut short and stays unfinished", "error", err)
 		}
 		qwenRoot := agentqwen.ConsoleRootForStore(store)
 		if err := agentqwen.ReconcileConsoleCredentialRemovalsIn(qwenRoot, func(accountID string) (bool, error) {

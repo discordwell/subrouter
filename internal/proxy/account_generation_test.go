@@ -248,6 +248,57 @@ func TestOpenAccountRefRestoresPreRegistryClaudeRemovalStage(t *testing.T) {
 	}
 }
 
+// A removal makes its folder and only then says in it what the folder is for.
+// Killed in between, it left a folder that no daemon would start beside.
+func TestALeftoverRemovalFolderDoesNotStopTheDaemon(t *testing.T) {
+	for name, tc := range map[string]struct {
+		leftover string // in the folder, beside nothing else
+		finished bool   // the folder held nothing of the login, so it goes
+	}{
+		"killed before the manifest":       {finished: true},
+		"killed while writing it":          {leftover: "..subrouter-removal-stage.json.tmp-1", finished: true},
+		"a login and nothing to say whose": {leftover: "instance/.credentials.json"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			claudeStore := agentclaude.Store{Dir: filepath.Join(root, "claude")}
+			for _, profile := range []string{"other", "work"} {
+				if err := claudeStore.ImportProfileCredential(profile, agentclaude.CredentialInfo{
+					AccessToken: profile + "-access", RefreshToken: profile + "-refresh",
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			instance := claudeStore.InstancePath("work")
+			folder := filepath.Join(filepath.Dir(instance), "."+filepath.Base(instance)+".remove-123")
+			if err := os.MkdirAll(filepath.Join(folder, filepath.Dir(tc.leftover)), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if tc.leftover != "" {
+				if err := os.WriteFile(filepath.Join(folder, tc.leftover), []byte("{}"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ref, err := OpenAccountRef(accounts.CodexStore{Dir: filepath.Join(root, "accounts")}, claudeStore, http.DefaultClient)
+			if err != nil {
+				t.Fatalf("the daemon does not start: %v", err)
+			}
+			if got := ref.All(); len(got) != 2 {
+				t.Fatalf("accounts served = %+v, want both", got)
+			}
+			if _, err := os.Lstat(folder); errors.Is(err, os.ErrNotExist) != tc.finished {
+				t.Fatalf("folder afterwards: %v, want it gone: %v", err, tc.finished)
+			}
+			if err := os.WriteFile(claudeStore.ProfilesPath(), []byte("{"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := OpenAccountRef(accounts.CodexStore{Dir: filepath.Join(root, "accounts")}, claudeStore, http.DefaultClient); err == nil {
+				t.Fatal("the daemon starts without its accounts when their list cannot be read")
+			}
+		})
+	}
+}
+
 func TestAccountRefEvictsCredentialSnapshotWhileRollbackMarkerExists(t *testing.T) {
 	store := accounts.CodexStore{Dir: filepath.Join(t.TempDir(), "accounts")}
 	storeDir := store.StoreDir()

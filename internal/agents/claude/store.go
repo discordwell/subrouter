@@ -1342,6 +1342,21 @@ func readOwnedProfileRemovalStage(stagingRoot, expectedOriginalPath string) (sta
 	return entry, nil
 }
 
+// emptyRemovalStage reports the folder of a removal that was killed before it
+// moved anything there: it holds no manifest, or an unfinished one.
+func emptyRemovalStage(root string) bool {
+	if info, err := os.Lstat(root); err != nil || !info.IsDir() {
+		return false
+	}
+	entries, err := os.ReadDir(root)
+	for _, entry := range entries {
+		if !strings.HasPrefix(entry.Name(), "."+profileRemovalStageManifestName+".tmp-") {
+			return false
+		}
+	}
+	return err == nil
+}
+
 func stagedProfileInstanceRoots(instancePath string) ([]string, error) {
 	parent := filepath.Dir(instancePath)
 	entries, err := os.ReadDir(parent)
@@ -1364,6 +1379,9 @@ func stagedProfileInstanceRoots(instancePath string) ([]string, error) {
 		// sibling named "work.remove-extra".
 		if generatedSuffix {
 			root := filepath.Join(parent, entry.Name())
+			if emptyRemovalStage(root) {
+				continue
+			}
 			if _, err := readOwnedProfileRemovalStage(root, instancePath); err != nil {
 				return nil, err
 			}
@@ -1430,6 +1448,12 @@ func (s Store) ReconcileProfileInstanceStagesContext(ctx context.Context) (err e
 				continue
 			}
 			stagingRoot := filepath.Join(root, entry.Name())
+			if emptyRemovalStage(stagingRoot) {
+				if err := os.RemoveAll(stagingRoot); err != nil {
+					return err
+				}
+				continue
+			}
 			owned, err := readOwnedProfileRemovalStage(stagingRoot, originalPath)
 			if err != nil {
 				return err
