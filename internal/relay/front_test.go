@@ -2,7 +2,9 @@ package relay
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
@@ -14,6 +16,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -440,6 +443,37 @@ func TestATurnThatABoxWorkedOnIsNotRunTwice(t *testing.T) {
 	})
 	if code, _ := ask(t, at, "s"); code != 502 || a.turns() != 2 {
 		t.Fatalf("%d after %d turns at the box, want 502 after 2", code, a.turns())
+	}
+}
+
+// Only the kernel of a box that is gone confirms nothing. One that is slow is
+// waited for, however long it takes, so nothing here counts the time to an
+// answer.
+func TestABoxWhoseMachineConfirmsNothingIsGivenUp(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("macOS ends a connection that nobody confirms, and not one whose other end takes nothing")
+	}
+	defer func(before time.Duration) { silentAfter = before }(silentAfter)
+	silentAfter = time.Second
+	a := newFakeBox(t, "a")
+	_, at := newFront(t, a.Box)
+	stop := make(chan struct{})
+	defer close(stop)
+	a.say(func(_ http.ResponseWriter, r *http.Request) {
+		_, _ = r.Body.Read(make([]byte, 1))
+		<-stop
+	})
+	body := make([]byte, 32<<20) // more than the line holds, also when it is packed
+	_, _ = rand.Read(body)
+	r, _ := http.NewRequest("POST", at+"/v1/messages", bytes.NewReader(body))
+	began := time.Now()
+	response, err := (&http.Client{Timeout: time.Minute}).Do(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != 502 || time.Since(began) > 20*time.Second {
+		t.Fatalf("%d after %v, want 502", response.StatusCode, time.Since(began))
 	}
 }
 
