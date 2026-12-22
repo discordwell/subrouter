@@ -491,7 +491,7 @@ func TestWorlds(t *testing.T) {
 	}
 	free := make(chan bool, max(2, min(8, runtime.NumCPU()/2, runtime.GOMAXPROCS(0))))
 	for _, k := range kinds {
-		if *kind != "" && *kind != k.name {
+		if *kind != "" && !slices.Contains(strings.Split(*kind, ","), k.name) {
 			continue
 		}
 		t.Run(k.name, func(t *testing.T) {
