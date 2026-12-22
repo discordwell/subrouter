@@ -12,7 +12,7 @@ import (
 )
 
 // fence is sandbox-exec, where the kernel refuses the rest: the network but for the run's own ports, every file under
-// the real home but for this folder, every write outside the work folder, every other program (so no security, no
+// the real home but for this folder and docs/design, every write outside the work folder, every other program (so no security, no
 // launchctl), every system service but the list of users (so no Keychain), and a signal to any other process.
 func fence(work, here string, first int, write bool, args []string) (*exec.Cmd, error) {
 	var b strings.Builder
@@ -43,7 +43,7 @@ func fence(work, here string, first int, write bool, args []string) (*exec.Cmd, 
 	if err != nil {
 		return nil, err
 	}
-	say("(allow file-read* (subpath %q) (subpath %q))", real, work)
+	say("(allow file-read* (subpath %q) (subpath %q) (subpath %q))", real, work, filepath.Join(real, "../../docs/design"))
 	say(`(allow file-write* (subpath %q) (literal "/dev/null"))`, work)
 	if write {
 		say("(allow file-write* (subpath %q))", filepath.Join(real, "testdata"))

@@ -113,7 +113,8 @@ jobs:
       - name: Test
         env:
           SUBROUTER_TEST_REQUIRE_NODE: "1"
-        run: CGO_ENABLED=0 go test ./...
+        # internal/edge has a workflow of its own, on every push (net.yml).
+        run: CGO_ENABLED=0 go test $(go list ./... | grep -v '/internal/edge$')
 
       - name: Test the ops tools
         # ops/ is its own module, so the step above never runs it. Neither
