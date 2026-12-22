@@ -108,7 +108,7 @@ Held by `haiku-goes-on` and `haiku-when-every-week-is-spent`.
 
 An account is used to the last percent of its week, and one that would lose a week is used first, however far off its roll is.
 
-No test holds this yet.
+Held by `nobody-may-look-at-the-limits-for-an-hour`, for a box whose limits only its answers tell. The rest is not tested yet.
 
 ### Pin served or refused
 

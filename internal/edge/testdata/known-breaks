@@ -37,5 +37,6 @@ step 1 | served-while-anyone-can | what-the-older-version-does-in-between | no a
 step 10 | answer-whole | a-box-whose-yes-does-not-come-back | after its answer had begun on
 step 10 | served-while-anyone-can | a-box-whose-answer-begins-late | 50
 step 10 | answer-whole | a-box-whose-answer-begins-late | b1
-step 1 | outage-waited-out | an-update-in-the-middle-of-a-claim | it is told to wait
-step 15 | served-while-anyone-can | an-update-in-the-middle-of-a-claim | 503 "no non-exhausted
+step 15 | outage-waited-out | a-worker-is-replaced-in-the-middle-of-a-claim | 503 "no non-exhausted
+step 15 | outage-waited-out | an-update-in-the-middle-of-a-claim | 503 "no non-exhausted
+step 15 | reset-once-never-lapses | a-machine-starts-in-the-last-hour-of-a-reset | a reset for Codex ran out unused

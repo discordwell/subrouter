@@ -4,11 +4,120 @@ package edge
 
 import (
 	"fmt"
+	"path/filepath"
 	"sync"
 	"time"
 )
 
 func in(days float64) time.Time { return time.Now().Add(time.Duration(days * float64(day))) }
+
+// replacedInAClaim has a worker leave at each moment of a claim, while the week is used up and while the reset is in its last
+// hour. The reset is used once, whoever has to finish.
+func (s *Stage) replacedInAClaim(begins, goesOn func(*Machine), olderTakesOver bool) {
+	const (
+		before   = "before the claim is sent"
+		unread   = "before the claim is sent, and it never is, since the reading before it fails"
+		sent     = "after it is sent and before its answer"
+		refused  = "after it is sent and before Anthropic refuses it"
+		answered = "after its answer and before that is written down"
+		lost     = "after its answer got lost"
+	)
+	var results []string
+	play := func(codex, ending bool, moment, change string) {
+		name := fmt.Sprintf("a%d", len(s.lab.machines)+1)
+		m := s.lab.machine("m-" + name)
+		begins(m)
+		m.up()
+		a := &Account{Name: name, Week: 99.5, WeekRolls: hours(100), Resets: []*Reset{{ID: "week_reset_0", Ends: in(2)}, {ID: "week_reset_1", Ends: in(3)}}}
+		if ending {
+			a.Week, a.Resets = 60, []*Reset{{ID: "week_reset_0", Ends: time.Now().Add(80 * time.Minute)}}
+		}
+		if a.Codex = codex; codex {
+			for i, r := range a.Resets {
+				r.ID = fmt.Sprintf("credit_%d", i)
+			}
+		}
+		m.hold(a)
+		c := m.chat("s-"+name, map[bool]string{false: opus, true: gpt}[codex])
+		c.turn()
+		var hit time.Time
+		replace := func() {
+			hit = time.Now()
+			time.AfterFunc(time.Second, func() {
+				m.full.Store(false)
+				switch goesOn(m); change {
+				case "a handover":
+					m.deploy()
+				case "a restart":
+					m.restart()
+				}
+			})
+		}
+		s.mu.Lock()
+		switch moment {
+		case lost:
+			s.lostClaims = 1
+		case refused:
+			s.refusedClaims = 1
+		}
+		s.claiming = func(what string) time.Duration {
+			begun, _ := filepath.Glob(filepath.Join(m.home, ".subrouter/auto-reset/*.json"))
+			long := map[string]time.Duration{before: 5 * time.Second, unread: 15 * time.Second, sent: 5 * time.Second, refused: 5 * time.Second}[moment]
+			switch reading := what == "a reading"; {
+			case len(begun) == 0 || reading != (moment == before || moment == unread):
+				return 0
+			case !hit.IsZero() && time.Since(hit) < time.Second:
+				return long // the daemon reads for the claim and for other reasons at once
+			case !hit.IsZero():
+				return 0
+			}
+			m.full.Store(moment == answered)
+			replace()
+			return long // the program waits ten seconds for a reading
+		}
+		s.mu.Unlock()
+		if !ending {
+			s.set(name, func(a *Account) { a.Week = 100 })
+		}
+		for i := range 9 {
+			c.until(30*time.Second, 4)
+			time.Sleep(10 * time.Minute)
+			if i == 3 {
+				m.settle() // somebody looks after the replacement: only then does a new worker learn of a Codex credit in time
+			}
+		}
+		used := 0
+		for _, r := range s.account(name).Resets {
+			used += len(r.Claimed)
+		}
+		s.mu.Lock()
+		s.claiming, s.lostClaims, s.refusedClaims = nil, 0, 0
+		s.mu.Unlock()
+		if m.stop(); hit.IsZero() {
+			m.stuck("the moment never came: %s", moment)
+		}
+		line := fmt.Sprintf("%s, %s, %s %s: %d used", map[bool]string{false: "Claude", true: "Codex"}[codex], map[bool]string{true: "a reset in its last hour", false: "a week that is used up"}[ending], change, moment, used)
+		if results = append(results, line); used != 1 {
+			s.judge.broke(resetOnceNeverLapses, "%s", line)
+		}
+	}
+	s.quietly(func() {
+		for n := range 2 * 2 * 6 * 3 {
+			codex, ending := n/36 == 1, n/18%2 == 1
+			moment, change := []string{before, unread, sent, refused, answered, lost}[n/3%6], []string{"nothing", "a handover", "a restart"}[n%3]
+			if moment == refused && (codex || !ending) {
+				continue // a refused claim holds back the next one, but for Claude in the last hour (PATCHES §160.2)
+			}
+			if olderTakesOver && ending && change == "a handover" && (moment == unread || moment == refused) {
+				continue // it never learns how the claim ended (PATCHES §165)
+			}
+			play(codex, ending, moment, change)
+		}
+	})
+	for _, line := range results {
+		s.say("%s", line)
+	}
+}
 
 var claims = []Scenario{
 	{"a-reset-is-claimed-at-the-wall", both, func(s *Stage) {
@@ -81,6 +190,49 @@ var claims = []Scenario{
 		d.hold(&Account{Name: "c1", Codex: true, Week: 30, WeekRolls: hours(100), Resets: []*Reset{{ID: "credit_that_lasts", Ends: in(25)}, {ID: "credit_that_ends_soon", Ends: in(2)}}})
 		s.watch(d)
 		s.work(d, gpt)
+	}},
+	{"a-worker-is-replaced-in-the-middle-of-a-claim", virtual, func(s *Stage) {
+		s.replacedInAClaim(func(*Machine) {}, func(*Machine) {}, false)
+	}},
+	{"a-machine-starts-in-the-last-hour-of-a-reset", virtual, func(s *Stage) {
+		for n := range 2 * 3 {
+			codex, looks := n/3 == 1, []string{"somebody runs sr status once", "a laptop works on another account there", "nobody asks it anything"}[n%3]
+			kind, model := "Claude", opus
+			if codex {
+				kind, model = "Codex", gpt
+			}
+			a := &Account{Name: fmt.Sprintf("r%d", n), Codex: codex, Week: 60, WeekRolls: hours(100), Resets: []*Reset{{ID: "week_reset_0", Ends: time.Now().Add(3 * time.Hour)}}}
+			m := s.lab.machine(fmt.Sprintf("m%d", n)).box()
+			m.up()
+			m.hold(a)
+			s.quietly(func() {
+				time.Sleep(time.Hour)
+				m.stop()
+				time.Sleep(85 * time.Minute)
+				m.start()
+				switch n % 3 {
+				case 0:
+					m.says("status")
+				case 1:
+					m.hold(&Account{Name: fmt.Sprintf("o%d", n), Codex: codex, Week: 20, WeekRolls: hours(30)})
+					mac := s.lab.machine(fmt.Sprintf("mac%d", n))
+					mac.up()
+					mac.knows(m)
+					c := mac.chat(fmt.Sprintf("s%d", n), model)
+					for range 4 {
+						c.turn()
+						time.Sleep(5 * time.Minute)
+					}
+				}
+				time.Sleep(40 * time.Minute)
+			})
+			m.stop()
+			used := len(s.account(a.Name).Resets[0].Claimed)
+			s.say("%s, a box starts 35 minutes before the reset ends, and %s: %d used", kind, looks, used)
+			if used != 1 {
+				s.judge.broke(resetOnceNeverLapses, "a reset for %s ran out unused on a box that had started 35 minutes before", kind)
+			}
+		}
 	}},
 	{"empty-accounts-hold-resets", virtual, func(s *Stage) {
 		d := s.daemon("mac")

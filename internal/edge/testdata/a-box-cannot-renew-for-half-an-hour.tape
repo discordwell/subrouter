@@ -23,10 +23,10 @@ m1        40%   100%  100%  5d19h  active
 
 Server: box (via this machine's peer link, https://198.51.100.2:8443)
 
-Claude · Max 20x ($200)         
-Account  Resets  Status         
-───────  ──────  ───────────────
-b1       ?       usage throttled
+Claude · Max 20x ($200) · % left                  
+Account  Week  Fable    5h  Rolls   Resets  Status
+───────  ────  ─────  ────  ──────  ──────  ──────
+b1        70%   100%  100%  19h29m  ?       active
 
 Total: 2 Claude profiles (2 accounts)
   provider messages as b1 (model claude-opus-5-6)
@@ -67,10 +67,10 @@ m1        40%   100%  100%  5d19h  active
 
 Server: box (via this machine's peer link, https://198.51.100.2:8443)
 
-Claude · Max 20x ($200)         
-Account  Resets  Status         
-───────  ──────  ───────────────
-b1       ?       usage throttled
+Claude · Max 20x ($200) · % left                  
+Account  Week  Fable    5h  Rolls   Resets  Status
+───────  ────  ─────  ────  ──────  ──────  ──────
+b1        70%   100%  100%  19h19m  ?       active
 
 Total: 2 Claude profiles (2 accounts)
 read usage: b1 m1
