@@ -47,11 +47,11 @@ func TestPlacesAreKeptWhereTheBuildBeforeLooks(t *testing.T) {
 	}
 	// The next one moves s to a and places a subagent. The older one, on its way
 	// out, answers one more chat, and saves last.
-	next.places.set(ofS, "a", "y")
-	next.places.set(placeKey{agent: "claude", session: "s", subagent: "7"}, "b", "z")
-	next.places.set(placeKey{agent: "claude", session: "s", pin: "p"}, "b", "p")
+	next.places.set(ofS, "a", "y", false)
+	next.places.set(placeKey{agent: "claude", session: "s", subagent: "7"}, "b", "z", false)
+	next.places.set(placeKey{agent: "claude", session: "s", pin: "p"}, "b", "p", false)
 	next.Save(path)
-	older.places.set(placeKey{agent: "claude", session: "late"}, "b", "x")
+	older.places.set(placeKey{agent: "claude", session: "late"}, "b", "x", false)
 	older.Save(path)
 	for file, want := range map[string]map[string]string{
 		path:   {"claude:s": "y"},
@@ -86,7 +86,7 @@ func TestAPlaceBelongsToABoxAndNotToARank(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "peer-holds.json")
 	was := named("a", "b", "c")
 	for _, box := range []string{"a", "b", "c"} {
-		was.places.set(placeKey{agent: "claude", session: "on-" + box}, box, "")
+		was.places.set(placeKey{agent: "claude", session: "on-" + box}, box, "", false)
 	}
 	was.Save(path)
 	for _, list := range [][]string{{"b", "c"}, {"c", "b", "a"}} {
@@ -114,7 +114,7 @@ func TestARestartWithNoNetworkMovesNoChat(t *testing.T) {
 		return time.Time{}
 	}
 	before, at := newFront(t, here, a.Box)
-	before.places.set(ofS, "a", "")
+	before.places.set(ofS, "a", "", false)
 	ask(t, at, "s")
 	before.Save(path)
 
@@ -137,7 +137,7 @@ func TestARestartWithNoNetworkMovesNoChat(t *testing.T) {
 // would still read as warm in the morning (PATCHES §54).
 func TestAPlaceIsDatedOnTheWallClock(t *testing.T) {
 	f := named("a")
-	f.places.set(ofS, "a", "")
+	f.places.set(ofS, "a", "", false)
 	if at, _ := f.places.find(ofS); at.used != at.used.Round(0) {
 		t.Error("it carries the clock that stops:", at.used)
 	}

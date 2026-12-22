@@ -42,5 +42,6 @@ const (
 	ReasonNoAccount    = "account_selection"
 	ReasonLoginRefused = "login_refused"
 	ReasonAccountLimit = "account_limit"
-	ReasonNoFable      = "fable_exhausted"
+	// ReasonPaused: the account has met too many requests at once and rests.
+	ReasonPaused = "admission_paused"
 )

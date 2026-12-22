@@ -51,6 +51,7 @@ type turn struct {
 	packed         func() []byte
 	boxes          []*Box // in the order in which one without a place asks them
 	side           bool   // it follows its chat's place and never sets it
+	small          bool   // a request on a small model, which can go where its chat does not
 	once           bool   // one box, one try
 	socket         bool
 	began, ends    time.Time
@@ -103,9 +104,12 @@ func (f *Front) newTurn(in *http.Request, boxes []*Box, body *session.Body) *tur
 	id := session.ExtractRoutingID(in)
 	raw, _ := body.Bytes()
 	named, model := session.NamedInBody(in.Header, raw)
-	if in.Header.Get("X-Subrouter-Model") == "" {
+	if stated := in.Header.Get("X-Subrouter-Model"); stated != "" {
+		model = stated
+	} else {
 		t.model = model
 	}
+	t.small = strings.Contains(model, "haiku")
 	if id == "" {
 		id, t.session = named, named
 	}
@@ -287,7 +291,8 @@ func (t *turn) judge(status int, header http.Header) error {
 	case t.last:
 	case reason == ReasonNotHeld && t.key.pin != "":
 		return drop(notHeld, "")
-	case t.key.pin == "" && slices.Contains([]string{ReasonExhausted, ReasonNoAccount, ReasonLoginRefused, ReasonAccountLimit, ReasonNoFable}, reason):
+	case t.key.pin == "" && slices.Contains([]string{ReasonExhausted, ReasonNoAccount, ReasonLoginRefused, ReasonAccountLimit}, reason),
+		t.key.pin == "" && reason == ReasonPaused && t.small:
 		return drop(noRoom, reason)
 	}
 	t.out.kind = answered
@@ -299,7 +304,7 @@ func (t *turn) judge(status int, header http.Header) error {
 		header.Set("Retry-After", "60") // Claude Code sleeps as long as it is told (PATCHES §78)
 	}
 	if (status == http.StatusSwitchingProtocols || status/100 == 2) && !t.side {
-		t.front.places.set(t.key, t.box.Name, header.Get("X-Subrouter-Account"))
+		t.front.places.set(t.key, t.box.Name, header.Get("X-Subrouter-Account"), t.small)
 	}
 	if far {
 		t.front.logger.Info("turn carried to a box", "box", t.box.Name, "agent", t.key.agent, "session", t.key.id(), "account", header.Get("X-Subrouter-Account"),
@@ -325,7 +330,7 @@ func (t *turn) receive(r *http.Response) error {
 	}
 	if line, ok := r.Body.(io.ReadWriteCloser); ok && r.StatusCode == http.StatusSwitchingProtocols {
 		key, box := t.key, t.box.Name
-		r.Body = &openSocket{ReadWriteCloser: line, used: func() { t.front.places.set(key, box, account) }}
+		r.Body = &openSocket{ReadWriteCloser: line, used: func() { t.front.places.set(key, box, account, false) }}
 	}
 	return nil
 }
@@ -493,7 +498,7 @@ func (f *Front) carrySocket(w http.ResponseWriter, in *http.Request, t *turn) {
 	}
 	defer conn.Close()
 	account := answer.Header.Get("X-Subrouter-Account")
-	f.Socket(w, in, t.box.Name, conn, answer, func() { f.places.set(t.key, t.box.Name, account) })
+	f.Socket(w, in, t.box.Name, conn, answer, func() { f.places.set(t.key, t.box.Name, account, false) })
 }
 
 // sieve is the client as the daemon in this process sees it. An answer that is

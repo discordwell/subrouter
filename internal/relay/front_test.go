@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -218,7 +219,7 @@ func TestWhereAChatGoesWhenItsBoxIsSilent(t *testing.T) {
 			f.Moves, f.Wait = !c.staysPut, 300*time.Millisecond
 			srv := httptest.NewServer(f)
 			defer srv.Close()
-			f.places.set(ofS, "a", "")
+			f.places.set(ofS, "a", "", false)
 			a.lost(c.a[0], c.a[1])
 			if c.online[0] > 0 {
 				now := time.Now().Round(0)
@@ -298,7 +299,7 @@ func TestAWarmChatWaitsForItsBox(t *testing.T) {
 	a, b := newFakeBox(t, "a"), newFakeBox(t, "b")
 	f, at := newFront(t, a.Box, b.Box)
 	f.Moves, f.Patience = true, 0 // it may leave a silent box at once, and this one is not silent
-	f.places.set(ofS, "a", "")
+	f.places.set(ofS, "a", "", false)
 	for name, busy := range map[string]http.HandlerFunc{"its box reloads": refuses(ReasonDraining), "its box reaches no provider": again("dns")} {
 		a.say(busy)
 		time.AfterFunc(200*time.Millisecond, func() { a.say(nil) })
@@ -311,7 +312,7 @@ func TestAWarmChatWaitsForItsBox(t *testing.T) {
 func TestAWaitingTurnGoesOnWhenItsBoxAnswersAKnock(t *testing.T) {
 	a := newFakeBox(t, "a")
 	f, at := newFront(t, hereDaemon(says("here")), a.Box)
-	f.places.set(ofS, "a", "")
+	f.places.set(ofS, "a", "", false)
 	a.lost(time.Hour, 0)
 	f.places.at[ofS] = place{box: "a", used: time.Now().Round(0)}
 	began := time.Now()
@@ -330,7 +331,7 @@ func TestAChatLeavesABoxThatIsGone(t *testing.T) {
 	a, b := newFakeBox(t, "a"), newFakeBox(t, "b")
 	f, at := newFront(t, a.Box, b.Box)
 	f.Moves, f.Patience = true, 2*time.Second
-	f.places.set(ofS, "a", "")
+	f.places.set(ofS, "a", "", false)
 	ask(t, at, "s")
 	a.srv.CloseClientConnections()
 	a.srv.Close()
@@ -365,7 +366,7 @@ func TestTheLastRefusalIsTheAnswer(t *testing.T) {
 	if code, got := ask(t, at, "s"); code != 503 || got != "refused: "+ReasonLoginRefused {
 		t.Error("a new chat:", code, got)
 	}
-	f.places.set(ofS, "a", "")
+	f.places.set(ofS, "a", "", false)
 	if code, got := ask(t, at, "s"); code != 503 || !strings.HasPrefix(got, "refused") || a.turns() != 2 || b.turns() != 2 {
 		t.Error("one whose box has no room any more:", code, got, a.turns(), b.turns())
 	}
@@ -401,7 +402,7 @@ func TestARefusedTurnLooksOnceMoreForABoxThatWasGone(t *testing.T) {
 func TestABoxThatMayRunATurnIsNotSentItAgain(t *testing.T) {
 	a, b := newFakeBox(t, "a"), newFakeBox(t, "b")
 	f, at := newFront(t, a.Box, b.Box)
-	f.places.set(ofS, "a", "")
+	f.places.set(ofS, "a", "", false)
 	a.say(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
 		conn, _, _ := http.NewResponseController(w).Hijack()
@@ -487,7 +488,7 @@ func TestASocketGoesWhereItsChatIs(t *testing.T) {
 func TestWhatNeverWaits(t *testing.T) {
 	a := newFakeBox(t, "a")
 	f, at := newFront(t, hereDaemon(says("here")), a.Box)
-	f.places.set(ofS, "a", "")
+	f.places.set(ofS, "a", "", false)
 	quick := func(name string, want int, get func() int) {
 		t.Helper()
 		began := time.Now()
@@ -506,7 +507,7 @@ func TestWhatNeverWaits(t *testing.T) {
 		t.Fatal(err)
 	}
 	f, at = newFront(t, hereDaemon(says("here")), other)
-	f.places.set(ofS, "a", "")
+	f.places.set(ofS, "a", "", false)
 	quick("another certificate at its box's address", 502, func() int { code, _ := ask(t, at, "s"); return code })
 }
 
@@ -525,11 +526,18 @@ func TestALeavingProcessSendsItsWaitingTurnsOn(t *testing.T) {
 
 func TestOnlyATurnSetsAPlace(t *testing.T) {
 	a, b := newFakeBox(t, "a"), newFakeBox(t, "b")
-	f, at := newFront(t, hereDaemon(sendTo(b.Pin, ReasonPlaced)), a.Box, b.Box)
-	f.places.set(ofS, "a", "")
+	here := hereDaemon(func(w http.ResponseWriter, r *http.Request) {
+		if reaches := CarriedFrom(r.Context()).Reaches; slices.Contains(reaches, b.Pin) {
+			sendTo(b.Pin, ReasonPlaced)(w, r)
+		} else {
+			refuses(ReasonExhausted)(w, r)
+		}
+	})
+	f, at := newFront(t, here, a.Box, b.Box)
+	f.places.set(ofS, "a", "", false)
 	a.say(refuses(ReasonExhausted))
 	fork := []string{"X-Claude-Code-Agent-Id", "f1", "X-Claude-Code-Agent-Type", "fork"}
-	for name, headers := range map[string][]string{"a token count": {"path", "/v1/messages/count_tokens"}, "a fork": fork, "analytics": {"path", "/backend-api/codex/analytics-events"}} {
+	for name, headers := range map[string][]string{"a token count": {"path", "/v1/messages/count_tokens"}, "a fork": fork, "a title on a small model": {"X-Subrouter-Model", "claude-haiku-5"}, "analytics": {"path", "/backend-api/codex/analytics-events"}} {
 		if _, got := ask(t, at, "s", headers...); got != "b" || f.at(ofS) != "a" {
 			t.Errorf("%s was answered by %s, and now its chat lives on %s", name, got, f.at(ofS))
 		}
@@ -538,6 +546,19 @@ func TestOnlyATurnSetsAPlace(t *testing.T) {
 	if own := (placeKey{agent: "claude", session: "s", subagent: "7"}); f.at(own) != "b" || f.at(ofS) != "a" {
 		t.Errorf("the subagent lives on %q and its session on %q, want b and a", f.at(own), f.at(ofS))
 	}
+	small := placeKey{agent: "claude", session: "small"}
+	for _, box := range []*fakeBox{b, a} { // a chat that is all on the small model is free to move
+		a.say(nil)
+		if box == b {
+			a.say(refuses(ReasonExhausted))
+		} else {
+			b.say(refuses(ReasonExhausted))
+		}
+		if ask(t, at, "small", "X-Subrouter-Model", "claude-haiku-5"); f.at(small) != box.Name {
+			t.Errorf("a chat on Haiku lives on %q, want %s", f.at(small), box.Name)
+		}
+	}
+	a.say(refuses(ReasonExhausted))
 	b.say(func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "bad request", 400) })
 	if ask(t, at, "s"); f.at(ofS) != "a" {
 		t.Error("a turn that failed moved the chat")

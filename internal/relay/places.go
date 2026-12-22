@@ -37,6 +37,7 @@ type place struct {
 	box     string    // by its name: the list of boxes may change
 	account string    // which of the box's accounts answered
 	used    time.Time // on the wall clock, so that a sleep counts (PATCHES §54)
+	small   bool      // only small requests were answered there so far
 }
 
 func (p place) warm() bool { return p.box != "" && time.Since(p.used) < cacheLasts }
@@ -57,14 +58,20 @@ func (p *places) find(key placeKey) (place, bool) {
 	return at, ok
 }
 
-func (p *places) set(key placeKey, box, account string) {
+// set notes that a box has answered a turn of a chat. A small one, for a title or
+// a summary, takes no chat away from the box where its cache is.
+func (p *places) set(key placeKey, box, account string, small bool) {
 	if key.session == "" {
 		return
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	was, known := p.at[key]
+	if known = known && was.warm() && !was.small; small && known && was.box != box {
+		return
+	}
 	p.changed = true
-	p.keep(key, place{box, account, time.Now().Round(0)})
+	p.keep(key, place{box, account, time.Now().Round(0), small && !known})
 }
 
 // keep and noteFile want mu held.
@@ -176,7 +183,7 @@ func (p *places) load(path string) error {
 		p.noteFile(file, info, raw)
 		p.changed = true
 		for key, h := range saved {
-			at := place{h.Peer, h.Account, h.Until.Add(-cacheLasts)}
+			at := place{h.Peer, h.Account, h.Until.Add(-cacheLasts), false}
 			if at.warm() && at.used.After(p.at[placeKeyOf(key)].used) {
 				p.keep(placeKeyOf(key), at)
 			}
