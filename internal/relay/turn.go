@@ -85,6 +85,10 @@ type turnKey struct{}
 
 func turnFrom(ctx context.Context) *turn { return ctx.Value(turnKey{}).(*turn) }
 
+// crossing is the longest that a close and a turn can pass each other on the
+// line: a round trip, and some more.
+const crossing = time.Second
+
 const noRetryHeader = "X-Subrouter-No-Retry"
 
 func (f *Front) newTurn(in *http.Request, boxes []*Box, body *session.Body) *turn {
@@ -285,6 +289,9 @@ func (t *turn) judge(status int, header http.Header) error {
 	}
 	t.out.kind = answered
 	header.Del(AgainHeader)
+	if reason == ReasonAccountLimit {
+		header.Del(ReasonHeader) // it was for the front, and the answer is the provider's own
+	}
 	if seconds, err := strconv.Atoi(header.Get("Retry-After")); far && err == nil && seconds > 60 && t.key.pin == "" {
 		header.Set("Retry-After", "60") // Claude Code sleeps as long as it is told (PATCHES §78)
 	}
@@ -375,8 +382,8 @@ func (t *turn) request(in *http.Request) *http.Request {
 
 // carrier sends a turn to its box once, and once more when the box closed an idle
 // connection as the turn went out: one that reloads closes them. The box had not
-// taken it. After a silence it may be running the turn, so only the client sends
-// that again.
+// taken it. After a silence, or when the connection breaks later, it may be
+// running the turn, so only the client sends that again.
 type carrier struct{ *Front }
 
 func (c carrier) RoundTrip(out *http.Request) (*http.Response, error) {
@@ -395,11 +402,13 @@ func (c carrier) RoundTrip(out *http.Request) (*http.Response, error) {
 
 func (c carrier) send(out *http.Request, over http.RoundTripper) (response *http.Response, closed bool, err error) {
 	var sent, reused, answered atomic.Bool
+	var got atomic.Int64
 	trace := &httptrace.ClientTrace{
 		Got100Continue:       func() { sent.Store(true) },
 		GotFirstResponseByte: func() { answered.Store(true) },
-		GotConn: func(got httptrace.GotConnInfo) {
-			if reused.Store(got.Reused); !got.Reused {
+		GotConn: func(conn httptrace.GotConnInfo) {
+			got.Store(time.Now().UnixNano())
+			if reused.Store(conn.Reused); !conn.Reused {
 				poke(c.warm)
 			}
 		},
@@ -412,7 +421,7 @@ func (c carrier) send(out *http.Request, over http.RoundTripper) (response *http
 	case err == nil:
 		response.Request = out
 		return response, false, nil
-	case reused.Load() && !answered.Load() && closedByTheBox(err):
+	case reused.Load() && !answered.Load() && closedByTheBox(err) && time.Since(time.Unix(0, got.Load())) < crossing:
 		return nil, true, err
 	case !sent.Load(), websocket.IsWebSocketUpgrade(out):
 		return nil, false, errNotSent{err}

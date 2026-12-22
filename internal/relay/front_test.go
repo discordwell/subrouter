@@ -382,6 +382,21 @@ func TestAnIdleConnectionTheBoxClosedCostsNothing(t *testing.T) {
 	}
 }
 
+// The box took the turn over an open connection and worked on it when that broke.
+func TestATurnThatABoxWorkedOnIsNotRunTwice(t *testing.T) {
+	a := newFakeBox(t, "a")
+	_, at := newFront(t, a.Box)
+	ask(t, at, "s")
+	a.say(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(crossing + 100*time.Millisecond)
+		conn, _, _ := http.NewResponseController(w).Hijack()
+		_ = conn.Close()
+	})
+	if code, _ := ask(t, at, "s"); code != 502 || a.turns() != 2 {
+		t.Fatalf("%d after %d turns at the box, want 502 after 2", code, a.turns())
+	}
+}
+
 func upgrade(t *testing.T, at string) (*http.Response, net.Conn, *bufio.Reader) {
 	conn, err := net.Dial("tcp", strings.TrimPrefix(at, "http://"))
 	if err != nil {

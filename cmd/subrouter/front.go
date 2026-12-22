@@ -22,7 +22,9 @@ func startFront(server *proxy.Server, stateDir, publicAddr string) (stop func(),
 		}
 		server.FrontPin = identity.Fingerprint
 	}
+	slog.Warn(forTests)
 	front := server.NewFront()
+	front.Moves = true
 	places := filepath.Join(stateDir, "peer-holds.json")
 	ctx, cancel := context.WithCancel(context.Background())
 	kept := front.Keep(ctx, places)
@@ -40,7 +42,9 @@ func newRelayFront(boxes []*relay.Box, token string, logger *slog.Logger) *relay
 	for _, box := range boxes {
 		box.Know(token)
 	}
+	logger.Warn(forTests)
 	front := relay.NewFront(func() []*relay.Box { return boxes }, logger)
+	front.Moves = true
 	// A rented machine can be small, and its work comes first.
 	if raw, err := os.ReadFile("/proc/meminfo"); err == nil {
 		var total int64 // in kB, on the first line

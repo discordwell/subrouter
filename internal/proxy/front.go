@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"bufio"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -171,6 +172,10 @@ func (w *againWriter) WriteHeader(status int) {
 }
 
 func (w *againWriter) FlushError() error { return http.NewResponseController(w.ResponseWriter).Flush() }
+
+func (w *againWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	return http.NewResponseController(w.ResponseWriter).Hijack()
+}
 
 func (w *againWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
