@@ -6973,3 +6973,19 @@ Five tests in `cmd/subrouter` are red under `sr-local-ci` on the Mac at every co
 - Knobs: none.
 - Code: `internal/proxy/refugee.go` (`putRefugeeHere`)
 - Tests: `TestRacingRefugeesKeepEachAccountsCap`
+
+### 154.3. A daemon saves the sessions that changed together
+
+- What: a change to a session is in memory at once, and a timer writes the file with all changes since the last write: within a second of a placement, and within a minute when only the time of a session's last use or last answer changed. Each answer used to write the whole file, 18% of the processor time.
+- What a crash or a kill without a signal first can lose: the placements of its last second, and a minute of last-used and answered-at times. A session whose placement is lost is placed again at its next turn, on a cold cache if that picks another account.
+- A process that starts to leave, retired or stopped (SIGTERM), saves at that moment and then each later change at once. So a restart that kills it while it drains loses nothing, and its successor reads all it knows.
+- Another process's write is still seen at once (§150). Changes this process has not saved are made to it, so the outcome is as if each had been written at once, and where both changed the same thing the later write stands.
+- Another process sees a daemon's placement up to a second late. While two daemons serve during a handoff, each can miss the other's refugees of that second, so an account can pass its number of them (§67).
+- A save encodes the sessions that changed and no others. The file's bytes are as before.
+- No turn waits for the disk or for another process's lock, and a write that fails no longer fails the turn. The daemon logs `sessions not saved; this process keeps them and tries again` and writes again after 5 seconds.
+- The CLI and tenant stores still save each change at once.
+- An idle session is kept for 71 minutes before the limit of 512 may drop it, a minute more, since its last use may be saved a minute late.
+- Knobs: none. The numbers are `placementSavedWithin`, `timesSavedWithin` and `saveRetriedAfter`.
+- Code: `session/store_file.go`, `session/table.go`, `session/store.go`, `cmd/subrouter/session_saving.go`, `internal/proxy/proxy.go` (`Lifecycle.Leaving`)
+- Tests: `TestADaemonSavesManyChangesTogether`, `TestDaemonsThatSaveBehindLoseNothingOfEachOthers`, `TestAChangeNotSavedYetJoinsWhatAnotherProcessWrote`, `TestALeavingDaemonSavesFirst`, `TestARestartThatKillsADrainingDaemonLosesNoSession`, `TestAStuckOrFullDiskHoldsUpNoTurnAndLosesNothing`
+- Amends: §67 (the answered-at time in the file is up to two minutes old), §150 (a daemon keeps what a failed write held)

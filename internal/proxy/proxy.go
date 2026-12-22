@@ -655,10 +655,19 @@ type Lifecycle struct {
 	background     int
 	backgroundIdle chan struct{}
 	retired        chan struct{}
+	// leaving is closed by whichever comes first, Retire or BeginShutdown.
+	leaving chan struct{}
+	leave   sync.Once
 }
 
 func NewLifecycle() *Lifecycle {
-	return &Lifecycle{startedAt: time.Now().UTC(), retired: make(chan struct{})}
+	return &Lifecycle{startedAt: time.Now().UTC(), retired: make(chan struct{}), leaving: make(chan struct{})}
+}
+
+// Leaving is closed once the process has started to leave: retired by the
+// supervisor, or told to stop.
+func (l *Lifecycle) Leaving() <-chan struct{} {
+	return l.leaving
 }
 
 func (l *Lifecycle) BeginProxyRequest() func() {
@@ -847,6 +856,7 @@ func (l *Lifecycle) BeginShutdown() {
 	l.draining.Store(true)
 	l.shuttingDown.Store(true)
 	l.gateMu.Unlock()
+	l.leave.Do(func() { close(l.leaving) })
 }
 
 func (l *Lifecycle) ShuttingDown() bool {
@@ -859,6 +869,7 @@ func (l *Lifecycle) Retire() {
 	if l == nil {
 		return
 	}
+	l.leave.Do(func() { close(l.leaving) })
 	l.gateMu.Lock()
 	defer l.gateMu.Unlock()
 	select {
