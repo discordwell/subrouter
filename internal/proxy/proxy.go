@@ -387,9 +387,6 @@ type Server struct {
 	codexWebSocketTurnRetryDelay func(attempt int) time.Duration
 	// azureCodexRejects remembers request fields an Azure deployment refused.
 	azureCodexRejects *azureCodexFieldMemory
-	// claudeWebBalances holds CLI-pushed Claude prepaid balances for the
-	// usage-status overlay; initialized in Handler from the account store dir.
-	claudeWebBalances *claudeWebBalanceStore
 	// claudeCosts holds Claude API-credit grants, metered spend, pacing, and
 	// revoked OAuth credentials (claude_credit_state.go). Nil disables
 	// credit pacing; keys then route in their ordinary tier.
@@ -4507,9 +4504,6 @@ func (s Server) normalized() Server {
 	if s.codexCapacityCounters == nil {
 		s.codexCapacityCounters = &codexCapacityCounterStore{}
 	}
-	if s.claudeWebBalances == nil && s.AccountRef != nil {
-		s.claudeWebBalances = newClaudeWebBalanceStore(filepath.Join(s.AccountRef.store.Dir, "claude-web-balances.json"))
-	}
 	if s.claudeCosts == nil && s.AccountRef != nil {
 		s.claudeCosts = s.AccountRef.claudeCostStore()
 		if s.claudeCosts == nil {
@@ -4536,7 +4530,7 @@ func (s Server) normalized() Server {
 //
 // Every route added here is PRIVATE unless it says public:true. That includes
 // the routes merged from upstream (store-handshake, quiesce/resume,
-// cutover-challenge, claude-web-balance, qwen-console, azure-codex-cost):
+// cutover-challenge, qwen-console, azure-codex-cost):
 // upstream mounts them on a flat mux, and pasting that mux in place of this
 // table would silently drop the fail-closed default for the whole surface.
 func (s Server) routeTable() []serverRoute {
@@ -4611,7 +4605,6 @@ func (s Server) routeTable() []serverRoute {
 		fn(placePath, s.handlePlace, true),
 		fn(whosePath, s.handleWhose, true),
 		fn(clientTokensPath, s.handleClientTokens, true),
-		admin("/_subrouter/claude-web-balance", s.requireAdmin(s.handleClaudeWebBalance)),
 		admin("/_subrouter/qwen-console", s.requireAccountImportAuth(s.handleQwenConsoleImport)),
 		admin("/_subrouter/rate-limit-reset", s.requireAdmin(s.handleRateLimitReset)),
 		admin("/_subrouter/reset-credits", s.requireAdmin(s.handleResetCredits)),
@@ -5265,7 +5258,7 @@ func (s Server) handleUsageStatus(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "usage sweep in progress", http.StatusServiceUnavailable)
 			return
 		}
-		statuses = s.withResetChoices(s.withAutoResets(s.withHeldResets(s.withNewSessionVerdicts(s.withNormalizedUsage(s.withCodexCapacityMarks(s.withClaudeCostTiers(s.AccountRef.withResetAdvice(withWeeklyCooked(s.withSessionActivity(s.withSessionCounts(s.withRequestTimeExhaustionWindows(s.withClaudeWebBalances(statuses)))))))))))))
+		statuses = s.withResetChoices(s.withAutoResets(s.withHeldResets(s.withNewSessionVerdicts(s.withNormalizedUsage(s.withCodexCapacityMarks(s.withClaudeCostTiers(s.AccountRef.withResetAdvice(withWeeklyCooked(s.withSessionActivity(s.withSessionCounts(s.withRequestTimeExhaustionWindows(statuses))))))))))))
 		writeLargeJSON(w, r, s.withResetWindows(s.withTokenomics(s.AccountRef.withUsageBurn(statuses))))
 		return
 	}

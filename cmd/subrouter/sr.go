@@ -2302,10 +2302,6 @@ func (r srRunner) fetchUsageRows(ctx context.Context) ([]srUsageRow, error) {
 	}
 	wg.Wait()
 	fillResetsFromLocalDaemon(ctx, r, rows)
-	// Opt-in only: see claudeWebBalanceEnabled (sr_claude_balance.go).
-	if claudeWebBalanceEnabled() {
-		enrichClaudeRowsWithWebBalances(ctx, rows)
-	}
 	rankUsageRows(rows)
 	return rows, nil
 }
@@ -4181,11 +4177,11 @@ func claudeExtraUsageForRow(row srUsageRow) *accounts.ExtraUsageInfo {
 
 // usageGridClaudeExtraCell is the Claude table's one "Extra usage" cell. A
 // known-off account says so (with Anthropic's reason). Otherwise the cell
-// shows the most useful dollar figure sr knows: the prepaid balance the local
-// claude.ai web enrichment resolved, over the monthly cap when known
-// ("$3.74/$50.00"; the OAuth usage API never returns a balance), or Claude's
-// "Monthly spend limit: $X of $Y" metered spend. "on" means enabled with no
-// figures, and "?" is reserved for knowing nothing at all.
+// shows the most useful dollar figure sr knows: a prepaid balance, over the
+// monthly cap when known ("$3.74/$50.00"; the OAuth usage API has only ever
+// returned null for the balance), or Claude's "Monthly spend limit: $X of $Y"
+// metered spend. "on" means enabled with no figures, and "?" is reserved for
+// knowing nothing at all.
 func usageGridClaudeExtraCell(row srUsageRow) usageGridCell {
 	extra := claudeExtraUsageForRow(row)
 	if extra == nil {
