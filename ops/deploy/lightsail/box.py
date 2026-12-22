@@ -227,13 +227,15 @@ def owns(seen):
     return seen["lock"] == "this" or (seen["lock"] == "none" and bool(seen["listens"]))
 
 
-def forget_key(box, *machines):
-    """Take the key of a move off its two machines: off the old one through the new, and then off the new."""
-    for machine in machines:
-        try:
-            machine.op("distrust", box["user"])
-        except Stop as why:
-            note("the key of this move may still be on %s: %s" % (machine.name, why))
+def forget_key(box, old, new):
+    """Take the key of a move off the old machine, and then off the new one, which reaches the old one with it.
+    The old one may be off or gone by now, and without the new one's half its own opens nothing."""
+    try:
+        old.op("distrust", box["user"])
+    except Stop as why:
+        note("%s still knows the key of this move, which is deleted now: %s" % (old.name, why))
+    if new:
+        new.op("distrust", box["user"])
 
 
 def start(machine, other):
@@ -800,7 +802,7 @@ def undo(box, old, new, seen, args):
         note(give_address(box, old))
 
     def forget():
-        forget_key(box, *([old, new] if new.info() else [old]))
+        forget_key(box, old, new if seen else None)
         del box["move"]
         save(box)
         note("done")
