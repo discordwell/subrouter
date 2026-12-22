@@ -6,9 +6,9 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -59,58 +59,86 @@ func TestTheLastAccountsRefusedLoginIsA503AtEveryAddress(t *testing.T) {
 	}
 }
 
-// Codex opens its turns as sockets. A login refused there is a 503 as well,
-// and the next try goes to another account.
-func TestARefusedLoginOnACodexSocketIsA503AndTheNextTryMoves(t *testing.T) {
-	upgrader := websocket.Upgrader{}
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer tok-good" {
-			http.Error(w, "token_invalidated", http.StatusUnauthorized)
-			return
+// Codex opens its turns as sockets. When OpenAI refuses one for its account, the
+// next account that can serve opens it, as over HTTP. The client got the refusal
+// itself, and so did its next tries, since nothing marked the account.
+func TestARefusedCodexSocketIsOpenedOnTheNextAccount(t *testing.T) {
+	refusal := func(status int, body string) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(status)
+			_, _ = io.WriteString(w, body)
 		}
-		if conn, err := upgrader.Upgrade(w, r, nil); err == nil {
-			conn.Close()
-		}
-	}))
-	defer upstream.Close()
-	upstreamURL, err := url.Parse(upstream.URL)
-	if err != nil {
-		t.Fatal(err)
 	}
-	store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	daemon := httptest.NewServer(Server{
-		Upstream: upstreamURL,
-		Accounts: []accounts.Account{
-			{ID: "refused@example.com", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Token: "tok-refused"},
-			{ID: "good@example.com", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Token: "tok-good"},
-		},
-		Sessions: store,
-		SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler([]selectacct.Score{
-			{AccountID: "refused@example.com", Provider: accounts.ProviderCodex, Headroom: 1, ShortHeadroom: 1},
-			{AccountID: "good@example.com", Provider: accounts.ProviderCodex, Headroom: 0.5, ShortHeadroom: 0.5},
-		})),
-		MaxBodyBytes: 1 << 20,
-	}.Handler())
-	defer daemon.Close()
-
-	open := func() int {
-		header := http.Header{"X-Subrouter-Agent": {"codex"}, "X-Subrouter-Session": {"sess"}}
-		conn, response, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(daemon.URL, "http")+"/v1/responses", header)
-		if err == nil {
-			conn.Close()
-		} else if response == nil {
-			t.Fatal(err)
-		}
-		return response.StatusCode
-	}
-	if got := open(); got != http.StatusServiceUnavailable {
-		t.Errorf("the socket whose login is refused: %d, want 503", got)
-	}
-	if got := open(); got != http.StatusSwitchingProtocols {
-		t.Errorf("the next try: %d, want a socket on the other account", got)
+	for name, tc := range map[string]struct {
+		refuse  http.HandlerFunc
+		all     bool   // every account is refused
+		pinned  bool   // the client names the account
+		status  int    // what the client gets
+		session string // where its chat then lives
+	}{
+		"a login that has ended":           {refuse: refusal(401, `{"error":{"code":"token_invalidated"}}`), status: 101, session: "b"},
+		"a spent limit":                    {refuse: refusal(429, `{"error":{"type":"usage_limit_reached","resets_in_seconds":7200}}`), status: 101, session: "b"},
+		"too many at once":                 {refuse: refusal(429, `{"error":{"type":"rate_limit_exceeded"}}`), status: 101, session: "a"},
+		"a login that has ended, pinned":   {refuse: refusal(401, `{}`), pinned: true, status: 503, session: "a"},
+		"no account has a login that ends": {refuse: refusal(401, `{}`), all: true, status: 503, session: "a"},
+		"no account has a limit left":      {refuse: refusal(429, `{"error":{"type":"usage_limit_reached","resets_in_seconds":7200}}`), all: true, status: 503, session: "a"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var asked atomic.Int32
+			upgrader := websocket.Upgrader{}
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				asked.Add(1)
+				if tc.all || r.Header.Get("Authorization") == "Bearer tok-a" {
+					tc.refuse(w, r)
+				} else if conn, err := upgrader.Upgrade(w, r, nil); err == nil {
+					conn.Close()
+				}
+			}))
+			defer upstream.Close()
+			store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := store.Put("codex", "sess", "a", ""); err != nil {
+				t.Fatal(err)
+			}
+			var pool []accounts.Account
+			var scores []selectacct.Score
+			for _, id := range []string{"a", "b"} {
+				pool = append(pool, accounts.Account{ID: id, Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Token: "tok-" + id})
+				scores = append(scores, selectacct.Score{AccountID: id, Provider: accounts.ProviderCodex, Headroom: 1, ShortHeadroom: 1})
+			}
+			server := Server{Upstream: mustURL(t, upstream.URL), Accounts: pool, Sessions: store, MaxBodyBytes: 1 << 20,
+				SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler(scores))}
+			daemon := httptest.NewServer(server.Handler())
+			defer daemon.Close()
+			header := http.Header{"X-Subrouter-Agent": {"codex"}, "X-Subrouter-Session": {"sess"}}
+			if tc.pinned {
+				header.Set("X-Subrouter-Account-ID", "a")
+			}
+			conn, response, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(daemon.URL, "http")+"/v1/responses", header)
+			if err == nil {
+				_, _, _ = conn.ReadMessage()
+				conn.Close()
+			} else if response == nil {
+				t.Fatal(err)
+			}
+			if response.StatusCode != tc.status {
+				body, _ := io.ReadAll(response.Body)
+				t.Errorf("the client got %d %q, want %d", response.StatusCode, body, tc.status)
+			}
+			if lives, _ := store.Get("codex", "sess"); lives.AccountID != tc.session {
+				t.Errorf("the chat lives on %q, want %q", lives.AccountID, tc.session)
+			}
+			want := int32(2)
+			if tc.pinned {
+				want = 1
+			}
+			if got := asked.Load(); got != want {
+				t.Errorf("OpenAI was asked %d times, want %d", got, want)
+			}
+		})
 	}
 }
 

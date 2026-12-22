@@ -28,6 +28,27 @@ func loginRefused(response *http.Response) bool {
 	return false
 }
 
+// markRefusedSocket reports a Codex socket that was refused for its account, and
+// marks the account as the same answer over HTTP does. reason is why the chat
+// leaves it, "" where only this socket does: too many requests at once.
+func (s Server) markRefusedSocket(account accounts.Account, poolModel string, response *http.Response) (refused bool, reason accountMoveReason) {
+	switch {
+	case response == nil || s.SchedulerRef == nil || accountProviderOrCodex(account) != accounts.ProviderCodex:
+		return false, ""
+	case loginRefused(response):
+		s.markAccountExhaustedCredentialForAccount(account)
+		return true, accountMoveCredential
+	case response.StatusCode != http.StatusTooManyRequests:
+		return false, ""
+	}
+	if body := peekResponseBodyPrefix(response); usageLimitJSON(body) {
+		s.markAccountExhaustedFromResponseBodyForAccount(account, poolModel, response.StatusCode, response.Header, body)
+		return true, accountMoveUsageLimit
+	}
+	s.markCodexAccountRateLimited(account.ID, response)
+	return true, ""
+}
+
 func loginRefusedMessage(r *http.Request, provider accounts.Provider, accountID string) string {
 	if servingAccountHidden(r) {
 		return fmt.Sprintf("subrouter: %s refused an account's login, and no other account took this turn", provider)
