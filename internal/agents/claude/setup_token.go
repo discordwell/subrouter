@@ -114,6 +114,7 @@ func (credential CredentialInfo) Equal(other CredentialInfo) bool {
 		credential.SubscriptionType != other.SubscriptionType ||
 		credential.RateLimitTier != other.RateLimitTier ||
 		credential.ExpiresAt != other.ExpiresAt ||
+		credential.RefreshTokenExpiresAt != other.RefreshTokenExpiresAt ||
 		len(credential.Scopes) != len(other.Scopes) {
 		return false
 	}

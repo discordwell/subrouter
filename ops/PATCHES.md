@@ -7318,3 +7318,17 @@ Five tests in `cmd/subrouter` are red under `sr-local-ci` on the Mac at every co
 - A merge of upstream stops at each deleted file that upstream changed. `git rm` settles it.
 - Knobs: none.
 - Amends: §23 (the unwired code is gone), §43 (`claudemode`, `srdash`), §107 (the files in a release)
+
+## 159. `sr status` says a Claude login is about to end
+
+- What: from five days before a Claude login may end, `sr status` has a line under the table: `work [claude]: login ends between 2026-12-25 and 2026-12-28 (re-auth on that server with: sr claude addr work)`. The daemon that holds the account logs `Claude login ends soon` at Warn once a day (UTC), and once more after a restart. A login that has ended says so as before.
+- Why: a login ends some weeks after the browser sign-in, whatever refreshes happen in between. In the month to 2026-12-22 nearly every Claude account of two boxes went dark that way, for 1 to 18 hours, until somebody saw it.
+- Where the date comes from: Claude Code writes it into the credential at the sign-in, as `refreshTokenExpiresAt`. subrouter dropped it at the first refresh or move. It now stays through refreshes, `sr claude move` and the account import, and `/_subrouter/usage-status` has it as `login_ends_at`.
+- Why two days: Claude Code 2.1.355 says a login ends between three days before that date and the date. That is `loginEndsEarlyBy`. Anthropic documents the two dates and that use does not extend a login ([Authentication](https://code.claude.com/docs/en/authentication)), and not how long one lasts. The one timed on a box lived between 25 days 20 hours and 28 days 14 hours.
+- An account signed in before this has lost its date. Nothing is guessed for it. It gets one at its next sign-in, or at its next refresh if Anthropic's answer has `refresh_token_expires_in`. Nobody has seen yet whether it does. A refresh never moves a date that is known.
+- When a login ends with `Refresh token expired` and its date is known, the log has `Claude login ended` with `hours_before_its_date`, by which to correct `loginEndsEarlyBy`.
+- A server from before this refuses an import that has the date. The login is then sent again without it.
+- Knobs: none.
+- Code: `internal/agents/claude/login_end.go`, `internal/agents/claude/store.go` (`RefreshCredential`), `internal/proxy/proxy.go` (`warnLoginEndsSoon`), `cmd/subrouter/sr.go` (`loginEndsSoonRow`), `cmd/subrouter/sr_server_account_import.go`
+- Tests: `TestARefreshKeepsTheDayALoginEnds`, which lost the date before the change, `TestALoginEndIsSaidFromFiveDaysBefore`, `TestAnEndedLoginSaysHowFarItWasFromItsDate`, `TestUsageStatusSaysWhenAClaudeLoginEnds`, `TestStatusSaysALoginIsAboutToEnd`, `TestAnOlderServerStillGetsTheLogin`
+- Amends: §129.3 (`refreshTokenExpiresAt` is no longer dropped)
