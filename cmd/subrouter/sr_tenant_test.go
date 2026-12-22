@@ -77,7 +77,7 @@ func TestTenantScopedBaseURLs(t *testing.T) {
 	if err != nil || got != "https://router.example/t/"+testTenantKey+"/v1" {
 		t.Fatalf("codex base URL = %q", got)
 	}
-	got, err = serverControlBaseURL(server)
+	got, err = serverControlBaseURL(t.Context(), server)
 	if err != nil || got != "https://router.example/t/"+testTenantKey {
 		t.Fatalf("control base URL = %q", got)
 	}
@@ -87,12 +87,12 @@ func TestTenantScopedBaseURLs(t *testing.T) {
 	if err != nil || got != "https://router.example/t/"+testTenantKey+"/v1" {
 		t.Fatalf("codex base URL with /v1 suffix = %q", got)
 	}
-	got, err = serverControlBaseURL(server)
+	got, err = serverControlBaseURL(t.Context(), server)
 	if err != nil || got != "https://router.example/t/"+testTenantKey {
 		t.Fatalf("control base URL with /v1 suffix = %q", got)
 	}
 	server.URL = "https://router.example/backend-api"
-	got, err = serverControlBaseURL(server)
+	got, err = serverControlBaseURL(t.Context(), server)
 	if err != nil || got != "https://router.example/t/"+testTenantKey {
 		t.Fatalf("control base URL with /backend-api suffix = %q", got)
 	}
@@ -102,7 +102,7 @@ func TestTenantScopedBaseURLs(t *testing.T) {
 	if err != nil || got != "http://100.64.0.1:31415/v1" {
 		t.Fatalf("legacy codex base URL = %q", got)
 	}
-	got, err = serverControlBaseURL(legacy)
+	got, err = serverControlBaseURL(t.Context(), legacy)
 	if err != nil || got != "http://100.64.0.1:31415" {
 		t.Fatalf("legacy control base URL = %q", got)
 	}
@@ -116,7 +116,7 @@ func TestTenantScopedLegacyURLsFailClosed(t *testing.T) {
 		if got, err := codexBaseURLForServer(server); err == nil || got != "" {
 			t.Fatalf("legacy Codex URL = %q, err = %v", got, err)
 		}
-		if got, err := serverControlBaseURL(server); err == nil || got != "" {
+		if got, err := serverControlBaseURL(t.Context(), server); err == nil || got != "" {
 			t.Fatalf("legacy control URL = %q, err = %v", got, err)
 		}
 	}
@@ -296,19 +296,19 @@ func TestTokenlessControlHTTPWithNodeIdentityIsPinned(t *testing.T) {
 	load := func(context.Context) ([]byte, error) {
 		return []byte(`{"Self":{"ID":"self","Online":true},"Peer":{"node-m3":{"ID":"node-m3","DNSName":"m3.example.ts.net.","TailscaleIPs":["100.88.0.9"],"Online":true}}}`), nil
 	}
-	got, err := serverControlBaseURLForResolvers(server, false, lookup, load)
+	got, err := serverControlBaseURLForResolvers(t.Context(), server, false, lookup, load)
 	if err != nil || got != "http://100.88.0.9:31415" {
 		t.Fatalf("tokenless node control URL = %q, %v", got, err)
 	}
 
 	legacy := srServerConfig{URL: "http://legacy.lan:31415"}
-	got, err = serverControlBaseURLForResolvers(legacy, false, lookup, nil)
+	got, err = serverControlBaseURLForResolvers(t.Context(), legacy, false, lookup, nil)
 	if err != nil || got != legacy.URL {
 		t.Fatalf("legacy tokenless LAN URL = %q, %v", got, err)
 	}
 
 	loopback := srServerConfig{URL: "http://127.0.0.1:31415", TailscaleNodeID: "stale-node"}
-	got, err = serverControlBaseURLForResolvers(
+	got, err = serverControlBaseURLForResolvers(t.Context(),
 		loopback, true, lookup,
 		func(context.Context) ([]byte, error) {
 			t.Fatal("loopback control must not consult a stale Tailscale identity")

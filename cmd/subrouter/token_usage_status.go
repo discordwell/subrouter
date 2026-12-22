@@ -132,7 +132,7 @@ func formatTokenUsageLatency(ms int64) string {
 // status. Best effort: an older daemon, a missing endpoint, or no traffic
 // prints nothing.
 func (r srRunner) printTokenUsageStatus(ctx context.Context, server srServerConfig) {
-	baseURL, err := serverControlBaseURL(server)
+	baseURL, err := serverControlBaseURL(ctx, server)
 	if err != nil {
 		return
 	}

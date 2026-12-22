@@ -150,6 +150,7 @@ func TestCodexLoginToAnUnpinnedPlaintextServerWhosePublicPathFailsSendsNothingPr
 				name = broken.name + ", while the login is open"
 			}
 			t.Run(name, func(t *testing.T) {
+				t.Setenv(serverRestartGraceEnv, "0")
 				h := newUnpinnedHome(t, true, nil)
 				var onLogin func()
 				if during {

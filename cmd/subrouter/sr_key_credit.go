@@ -117,7 +117,7 @@ func printKeyCredit(out io.Writer, id string, status proxy.ClaudeCreditStatus) {
 }
 
 func (r srRunner) keyCreditRequest(ctx context.Context, server srServerConfig, method string, payload any, out any) error {
-	baseURL, err := serverControlBaseURL(server)
+	baseURL, err := serverControlBaseURL(ctx, server)
 	if err != nil {
 		return err
 	}

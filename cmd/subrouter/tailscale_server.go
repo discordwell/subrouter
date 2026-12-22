@@ -20,8 +20,13 @@ import (
 
 const tailscaleBinaryEnv = "SUBROUTER_TAILSCALE_BIN"
 
+// tailscaleStatusTimeout bounds one `tailscale status`, which is started again
+// once when it runs out: a person waits for every command that asks. At 2 s
+// and one try, a Mac with a load of 65 on 16 cores refused an upload
+// (PATCHES §161). A variable so tests can shorten it.
+var tailscaleStatusTimeout = 10 * time.Second
+
 const (
-	tailscaleStatusTimeout = 2 * time.Second
 	// defaultServerRestartGrace covers a full launchd bootout and bootstrap of
 	// the team supervisor, which closes its port for about a minute.
 	defaultServerRestartGrace = 2 * time.Minute
@@ -88,19 +93,33 @@ func validTailscaleNodeID(value string) bool {
 }
 
 func defaultTailscaleStatusLoader(ctx context.Context) ([]byte, error) {
-	statusCtx, cancel := context.WithTimeout(ctx, tailscaleStatusTimeout)
-	defer cancel()
 	binary, err := findTailscaleBinary()
 	if err != nil {
 		return nil, err
 	}
-	command := exec.CommandContext(statusCtx, binary, "status", "--json")
+	for try := 1; ; try++ {
+		output, err := runTailscaleStatus(ctx, binary)
+		if err == nil {
+			return output, nil
+		}
+		if try == 2 || ctx.Err() != nil || !errors.Is(err, context.DeadlineExceeded) {
+			return nil, fmt.Errorf("run %s status --json: %w", filepath.Base(binary), err)
+		}
+	}
+}
+
+// runTailscaleStatus is one try. Its error is context.DeadlineExceeded when
+// the time ran out, and not the "signal: killed" of the command.
+func runTailscaleStatus(ctx context.Context, binary string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, tailscaleStatusTimeout)
+	defer cancel()
+	command := exec.CommandContext(ctx, binary, "status", "--json")
 	command.Env = append(envWithout(os.Environ(), []string{"TAILSCALE_BE_CLI"}), "TAILSCALE_BE_CLI=true")
 	output, err := command.Output()
-	if err != nil {
-		return nil, fmt.Errorf("run %s status --json: %w", filepath.Base(binary), err)
+	if err != nil && ctx.Err() != nil {
+		err = ctx.Err()
 	}
-	return output, nil
+	return output, err
 }
 
 func findTailscaleBinary() (string, error) {

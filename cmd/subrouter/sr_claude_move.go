@@ -162,10 +162,14 @@ func (r srRunner) moveClaudeProfile(ctx context.Context, name, serverName string
 
 // cancelClaudeMove is `sr claude move <name> --cancel [--force]`: it takes a
 // move's mark off a profile, so it serves and refreshes here again (§123).
-// That is safe only while the server it was moving to holds no copy, so the
-// server is read first and the mark stays when it lists the account or cannot
-// be read. --force skips the read, for a server that is gone for good: if it
-// refreshed the chain before it went, the copy here is spent.
+// That is safe only while the server it was moving to does not hold this very
+// login, so the two are compared first, and the mark stays when it does or
+// when that cannot be told. --force skips the comparison, for a server that is
+// gone for good: if it refreshed the login before it went, the copy here is
+// spent.
+//
+// It never tells a person to remove the server's copy: when that is this
+// login, the server may have renewed it, and then it is the only live one.
 func (r srRunner) cancelClaudeMove(ctx context.Context, name string, force bool) error {
 	store := agentclaude.DefaultStore()
 	profile, ok := store.FindProfile(name)
@@ -184,13 +188,16 @@ func (r srRunner) cancelClaudeMove(ctx context.Context, name string, force bool)
 			return fmt.Errorf("%s is moving to %s, which cannot be found (%v); %s", name, profile.MovingTo, err, forceHint)
 		}
 		r.credentialUploadPublicOnly = unpinnedPlaintextServer(server)
-		listed, err := r.serverListsClaudeAccount(ctx, server, name)
+		here, err := store.ReadCredential(ctx, store.ClaudeConfigDir(name))
 		if err != nil {
-			return fmt.Errorf("could not read %s's accounts (%v), so %s stays marked as moving there; %s", server.Name, err, name, forceHint)
+			return fmt.Errorf("read %s's copy here: %w", name, err)
 		}
-		if listed {
-			return fmt.Errorf("%s holds %s, so the move is not cancelled: finish it with `%s claude move %s %s`, or remove the copy there first with `%s claude remove %s --server %s`",
-				server.Name, name, program, name, server.Name, program, name, server.Name)
+		switch there, why := r.loginOnServer(ctx, server, name, here); there {
+		case loginSame:
+			return fmt.Errorf("%s holds this login of %s and may have renewed it, so the move is not cancelled; finish it with `%s claude move %s %s`",
+				server.Name, name, program, name, server.Name)
+		case loginUndated, loginUnclear:
+			return fmt.Errorf("%w, so the move is not cancelled and nothing was removed; %s; %s", why, r.stillMarked(name, server), forceHint)
 		}
 	}
 	err := proxy.WithAccountDiskMutationPublication(ctx, store.Dir, func(publish func() error) error {
@@ -432,7 +439,7 @@ const (
 	loginUnclear loginThere = iota // cannot be told; the error says why
 	loginNone                      // the server lists no account of the name
 	loginOlder                     // another login, from an earlier sign-in
-	loginUndated                   // another login, unless the server keeps no dates
+	loginUndated                   // another login, unless the server keeps no dates; the error says so
 	loginSame                      // the login here, renewed there or not
 )
 
@@ -464,7 +471,7 @@ func (r srRunner) loginOnServer(ctx context.Context, server srServerConfig, name
 		case endsThere.Equal(endsHere):
 			return loginSame, nil
 		case endsThere.IsZero() && status.AuthChecked:
-			return loginUndated, nil
+			return loginUndated, fmt.Errorf("%s holds a login named %q that has no end date to compare", server.Name, name)
 		case endsThere.IsZero():
 			return loginUnclear, fmt.Errorf("%s holds a login named %q and has not checked it%s", server.Name, name, errorSuffix(status.Error))
 		case endsThere.Before(endsHere):
@@ -623,17 +630,20 @@ func (r srRunner) removeMovedProfile(ctx context.Context, store agentclaude.Stor
 // here) or it is a second chain the move never meant to leave behind (a new
 // login). A spent token left there would be presented at the server's next
 // refresh. The delete runs on its own clock, for the reason the removal does.
+//
+// The mark comes off whether or not the delete worked, so the next move is a
+// first one and sends the credential here. Left on, a rotation of the same
+// login would read as landed (loginOnServer), and the only live copy, the one
+// here, would be removed (§161).
 func (r srRunner) dropReplacedServerCopy(ctx context.Context, name string, server srServerConfig, cause error) error {
 	dropCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
-	kept := fmt.Sprintf("%s's local credential was replaced while it was being moved, so the local copy was KEPT", name)
+	said := fmt.Sprintf("%s's local credential was replaced while it was being moved, so the local copy was KEPT", name)
 	if err := r.deleteServerClaudeCopy(dropCtx, server, name); err != nil {
-		return fmt.Errorf("%s, but %s still holds the copy it was sent, whose refresh token may be spent: "+
-			"remove that Claude account from %s before it refreshes (not deleted: %v); it stays marked here as moving there: %w",
-			kept, server.Name, server.Name, err, cause)
+		said += fmt.Sprintf(", but %s still holds the copy it was sent, whose refresh token may be spent (not deleted: %v)", server.Name, err)
+	} else {
+		said += fmt.Sprintf(", and the copy %s was sent was deleted from it", server.Name)
 	}
-	// The server no longer holds any copy, so the newer credential here is the
-	// only one, and it serves and refreshes here again.
 	store := agentclaude.DefaultStore()
 	if err := proxy.WithAccountDiskMutationPublication(dropCtx, store.Dir, func(publish func() error) error {
 		if err := publish(); err != nil {
@@ -641,11 +651,11 @@ func (r srRunner) dropReplacedServerCopy(ctx context.Context, name string, serve
 		}
 		return store.ClearProfileMoving(name)
 	}); err != nil {
-		return fmt.Errorf("%s, and the copy %s was sent was deleted from it, but the move's mark could not be cleared (%v): %w",
-			kept, server.Name, err, cause)
+		return fmt.Errorf("%s; the move's mark could not be cleared (%v), so sign in again: %s claude addr %s: %w",
+			said, err, r.programOrSubrouter(), name, cause)
 	}
-	return fmt.Errorf("%s, and the copy %s was sent was deleted from it; run the move again: %w",
-		kept, server.Name, cause)
+	return fmt.Errorf("%s; run the move again now, which sends the copy here: %s claude move %s %s: %w",
+		said, r.programOrSubrouter(), name, server.Name, cause)
 }
 
 // deleteServerClaudeCopy deletes the server's Claude account named name, and

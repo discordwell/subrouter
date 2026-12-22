@@ -325,8 +325,8 @@ func writeCredentialAsClaudeCode(t *testing.T, name, access, refresh string, exp
 	if _, ok := store.FindProfile(name); !ok {
 		t.Fatalf("profile %q is gone", name)
 	}
-	body := fmt.Sprintf(`{"claudeAiOauth":{"accessToken":%q,"refreshToken":%q,"expiresAt":%d,"scopes":["user:inference","user:profile"]}}`,
-		access, refresh, expiresAt.UnixMilli())
+	body := fmt.Sprintf(`{"claudeAiOauth":{"accessToken":%q,"refreshToken":%q,"expiresAt":%d,"refreshTokenExpiresAt":%s,"scopes":["user:inference","user:profile"]}}`,
+		access, refresh, expiresAt.UnixMilli(), newLoginEnds)
 	if err := os.WriteFile(filepath.Join(store.ClaudeConfigDir(name), ".credentials.json"), []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -366,7 +366,9 @@ func TestMoveKeepsACredentialReplacedDuringItAndDeletesTheServersCopy(t *testing
 // The box's account delete also removes a stored Codex account its selector
 // matches, loosely. When the box lists one the name could match, the move
 // keeps the replaced credential here and leaves the box's copy, saying so,
-// rather than delete an account it was never asked to touch.
+// rather than delete an account it was never asked to touch. The move that it
+// says to run then sends the live copy here. It used to find its login on the
+// box by name, and remove the live copy.
 func TestMoveDoesNotSendADeleteThatCouldTakeACodexAccount(t *testing.T) {
 	m := newGrammarMachine(t, true, "home")
 	m.addOAuthProfile("work")
@@ -384,7 +386,8 @@ func TestMoveDoesNotSendADeleteThatCouldTakeACodexAccount(t *testing.T) {
 	})
 	out, err := m.run("sr", "claude", "move", "work")
 	if err == nil || !strings.Contains(err.Error(), "local copy was KEPT") ||
-		!strings.Contains(err.Error(), "remove that Claude account from home") ||
+		!strings.Contains(err.Error(), "home still holds the copy it was sent") ||
+		!strings.Contains(err.Error(), "sr claude move work home") ||
 		!strings.Contains(err.Error(), "codex-owner-0123abcd") {
 		t.Fatalf("move with a delete that could widen: %v\n%s", err, out)
 	}
@@ -395,6 +398,12 @@ func TestMoveDoesNotSendADeleteThatCouldTakeACodexAccount(t *testing.T) {
 	if !ok || credential.RefreshToken == "" || endpoint.spent(credential.RefreshToken) {
 		t.Fatalf("this machine does not hold the live chain: %+v", credential)
 	}
+	armBox(box, func(b *grammarBox) { b.onImport = nil })
+	if out, err := m.run("sr", "claude", "move", "work", "home"); err != nil {
+		t.Fatalf("the move run again: %v\n%s", err, out)
+	}
+	m.requireNoLocalProfile("work")
+	m.requireOneLiveChain("work", endpoint)
 }
 
 // The move takes the account transaction before the profile's refresh lock,
