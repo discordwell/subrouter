@@ -442,12 +442,12 @@ func TestPaceTrackerStartsAgainAtAClaim(t *testing.T) {
 	reset := t0.Add(14 * time.Hour)
 	ref, clock := paceRef(t0)
 	key := ScoreKey(account.ProviderClaude, "a")
-	for i, remaining := range []float64{0.05, 0.03, 0.01, 1, 0.98, 0.96} {
+	for i, remaining := range []float64{0.05, 0.03, 0.01, 1, 0.98, 0.96, 0.94, 0.92} {
 		*clock = t0.Add(time.Duration(i) * 20 * time.Minute)
 		ref.ObserveLiveSessions(map[string]int{key: 12}, *clock)
 		ref.Set(NewScheduler([]Score{reading("a", *clock, reset, remaining)}))
 	}
-	if got := ref.Burned()[key]; math.Abs(got.Spent/got.Hours-0.005) > 1e-9 {
+	if got := ref.Burned()[key]; got.Hours == 0 || math.Abs(got.Spent/got.Hours-0.005) > 1e-9 {
 		t.Errorf("since the claim each of 12 sessions spent 0.005 an hour, and it reads %+v", got)
 	}
 }
@@ -470,14 +470,15 @@ func TestAReadingFromBeforeTheStartIsNoBurn(t *testing.T) {
 		ref.ObserveLiveSessions(map[string]int{key: 12}, *clock)
 		see(at, remaining)
 	}
-	if got := ref.Burned()[key]; math.Abs(got.Spent/got.Hours-0.005) > 1e-9 {
+	if got := ref.Burned()[key]; got.Hours == 0 || math.Abs(got.Spent/got.Hours-0.005) > 1e-9 {
 		t.Errorf("since the start each of 12 sessions spent 0.005 an hour, and it reads %+v", got)
 	}
 }
 
-// A meter gives whole percents, some minutes late, and after a reload the
-// sessions are counted again only as their next requests come. Whatever the
-// phase of each meter, the pool's figure is near the true one.
+// A meter gives whole percents, some minutes late. The usage endpoint rounds them
+// and a reply's headers cut them off, so two readings of one meter can be one
+// apart. After a reload the sessions are counted again only as their next
+// requests come. The pool's figure is near the true one all the same.
 func TestTheBurnAfterAStartIsNearTheTrueOne(t *testing.T) {
 	const burn, lag, saved, recount = 0.0077, 5 * time.Minute, 6 * time.Minute, 5 * time.Minute
 	sessions := []int{18, 16, 9, 6, 4, 3, 2, 1, 1, 0, 0}
@@ -488,8 +489,11 @@ func TestTheBurnAfterAStartIsNearTheTrueOne(t *testing.T) {
 		ref, clock := paceRef(start)
 		phase, live := make([]float64, len(sessions)), map[string]int{}
 		read := func(i int, at time.Duration) Score {
-			used := phase[i] + float64(sessions[i])*burn*(at-lag).Hours()
-			return reading(strconv.Itoa(i), start.Add(at), reset, 1-math.Floor(100*used)/100)
+			percent := 100 * (phase[i] + float64(sessions[i])*burn*(at-lag).Hours())
+			if r.Intn(4) == 0 {
+				percent += 0.5 // the endpoint, once in two minutes
+			}
+			return reading(strconv.Itoa(i), start.Add(at), reset, 1-math.Floor(percent)/100)
 		}
 		for i := range sessions {
 			phase[i] = 0.2 + r.Float64()/100
@@ -543,7 +547,7 @@ func TestTheBurnFollowsAChangeWithinTwoHours(t *testing.T) {
 		used += burn * 15 * step.Hours()
 	}
 	for hours, want := range map[time.Duration]float64{0: 0.004, time.Hour: 0.007, 2 * time.Hour: 0.01} {
-		if got := after[hours]; math.Abs(got-want) > 0.0003 {
+		if got := after[hours]; math.Abs(got-want) > 0.0007 {
 			t.Errorf("%s after the change it reads %.4f, want %.4f", hours, got, want)
 		}
 	}

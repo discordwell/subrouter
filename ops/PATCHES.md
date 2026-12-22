@@ -7246,13 +7246,15 @@ Five tests in `cmd/subrouter` are red under `sr-local-ci` on the Mac at every co
 - Tests: `TestAReadingFromBeforeTheStartIsNoBurn`, which read 9% spent for 6% before the change
 - Amends: §156, §156.2
 
-### 156.4. The burn is measured from one rise of a meter to the latest
+### 156.4. The burn is measured from the second rise of a meter to the latest
 
-- What: an account's burn counts from the first rise of its week's meter since a start to the latest one, and the hours its sessions ran between the two. It counted from the first reading to the last. What lies before the first rise and after the latest is left out.
-- Why: after the reload of 2026-12-22 at 07:16Z the main box read 0.011 to 0.013 of a week an hour for a session for ten minutes, against 0.0077 over the 90 minutes before. For those minutes the new worker counted about 40 requests in flight and not 55. The old one finished its turns until 07:18:54Z, and the rest came back over some minutes, while the accounts went on spending as before. Two accounts fell to one new session each. By its first rise most of an account's sessions are counted again.
-- The meters' whole percents and their delay are not the cause. Reading to reading they err as often down as up.
-- A rise since a reading from before the start still counts as none (§156.3). With such rises counted, the model in the test reads 0.0100 in place of 0.0086.
-- An account whose meter has not risen twice since the start goes by its pool, and a pool with too few hours by the last figure or the default.
+- What: an account's burn counts from the second rise of its week's meter since a start to the latest one, and the hours its sessions ran between the two. It counted from the first reading to the last. What lies before and after is left out. The first rise is, too, since it may be only the change from one reader of the meter to the other.
+- Why: after the reload of 2026-12-22 at 07:16Z the main box read 0.011 to 0.013 of a week an hour for a session, and still 0.009 at 08:00Z, against about 0.0075 by its meters and session counts from 07:26Z to 08:22Z. Two accounts fell to one new session each.
+  - One meter has two readers. The usage endpoint, asked every two minutes, often gives one percent more than the headers of the replies between: 82 times of 592, and 11 times one less. It seems to round where they cut off. The measure keeps the higher of the two. So when the first reading after a start came from a header, the next one from the endpoint counted as a percent burned, with hardly any hours beside it, on up to 11 accounts at once.
+  - Whole percents scatter besides, and a reload hides hours: the new worker counted 26 to 45 requests in flight for ten minutes, where the one before it had 47 to 68.
+  - An hour of both boxes was recorded, and a start pretended at every minute of it. Five minutes in, the pool's figure was 0.0092 on average and up to 0.0120 from the first reading to the last. From the second rise to the latest it stayed between 0.0070 and 0.0080, from five minutes in to fifty. For the first minutes that is mostly the last figure or the default, since few hours count yet.
+- A rise since a reading from before the start still counts as none (§156.3). With such rises counted, or with the first one, the test below fails.
+- An account whose meter has not risen three times since the start goes by its pool, and a pool with too few hours by the last figure or the default.
 - Code: `selectacct/pace.go` (`paceSeries.burned`)
-- Tests: `TestTheBurnAfterAStartIsNearTheTrueOne`: 11 accounts, whole percents 5 minutes late, a true burn of 0.0077, 30 draws. It stays within 15% from the first hour on, and at or under 0.010 before. The code before this read over 0.010 after 18 minutes in the first draw.
+- Tests: `TestTheBurnAfterAStartIsNearTheTrueOne`: 11 accounts, two readers of whole percents, 5 minutes late, a true burn of 0.0077, 30 draws. It stays within 15% from the first hour on, and at or under 0.010 before. The code before this read over 0.010 five minutes in, in the first draw.
 - Amends: §156 (the measure), §156.3

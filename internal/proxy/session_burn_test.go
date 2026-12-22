@@ -13,7 +13,7 @@ import (
 // measureBurn has ref see sessions on account "a" spend burn an hour each for the
 // hour and a half up to now.
 func measureBurn(ref *selectacct.SchedulerRef, sessions int, burn float64, now time.Time) {
-	for ago := 90 * time.Minute; ago >= 0; ago -= 30 * time.Minute {
+	for ago := 90 * time.Minute; ago >= 0; ago -= 15 * time.Minute {
 		ref.ObserveLiveSessions(map[string]int{selectacct.ScoreKey(accounts.ProviderClaude, "a"): sessions}, now.Add(-ago))
 		publishReading(ref, selectacct.Score{AccountID: "a", Provider: accounts.ProviderClaude, Fresh: true, MeasuredAt: now.Add(-ago),
 			WeeklyRemaining: 0.5 + burn*float64(sessions)*ago.Hours(), WeeklyResetAt: now.Add(9 * time.Hour)})
