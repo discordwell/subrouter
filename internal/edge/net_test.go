@@ -217,6 +217,20 @@ func (n *memNet) lose(from int32, to string, silent bool) {
 	}
 }
 
+// crawls makes what comes back on the connections that a machine has to another one slow from now on: a kilobyte takes
+// this long. What it sends arrives as before.
+func (n *memNet) crawls(from int32, to string, lag time.Duration) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	for c := range n.conns {
+		if c.from == from && !c.within && c.to == to && c.by == nil {
+			c.r.mu.Lock()
+			c.r.lag = lag
+			c.r.mu.Unlock()
+		}
+	}
+}
+
 // givesUp is how long the system lets a connection be silent that this dialer made: its keep-alive, by Go's defaults.
 func givesUp(d *net.Dialer) (silent time.Duration, limited bool) {
 	switch k := d.KeepAliveConfig; {

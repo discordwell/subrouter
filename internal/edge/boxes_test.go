@@ -476,6 +476,23 @@ var boxes = []Scenario{
 		again.was, again.last = c.was, c.last
 		again.turn()
 	}},
+	{"a-box-whose-yes-does-not-come-back", virtual, func(s *Stage) {
+		// The relay asks a box before it sends it a turn of a new chat. After 15 seconds without its word it sends the turn.
+		one, two := s.lab.boxes([]*Account{liked("b1")}, []*Account{disliked("c1")})
+		rented := s.lab.rented("rented", one, two)
+		rented.chat("s0", opus).turn()
+		for _, box := range []string{"one", "two"} {
+			s.lab.net.crawls(rented.id, box, time.Hour)
+		}
+		s.set("b1", func(a *Account) { a.Next = []Answer{{Slow: 40 * time.Second}} })
+		s.set("c1", func(a *Account) { a.Next = []Answer{{Slow: 40 * time.Second}} })
+		s.say("what the rented machine sends still arrives, and nothing comes back. Half a minute later the connections break")
+		time.AfterFunc(30*time.Second, func() {
+			s.lab.lose(rented, "one", false)
+			s.lab.lose(rented, "two", false)
+		})
+		rented.chat("s1", opus).turn()
+	}},
 	{"a-chat-that-moved-on-from-another-machine", virtual, func(s *Stage) {
 		names := []string{"one", "two", "three"}
 		var boxes []*Machine
