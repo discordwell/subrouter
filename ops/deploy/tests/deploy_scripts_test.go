@@ -56,6 +56,8 @@ var requiredCases = []string{
 	"box-supervisor-does-not-come-up-goes-back",
 	"box-plain-leaves-the-supervisor",
 	"box-old-build-leaves-the-supervisor",
+	"box-provider-route-gone-rolls-back",
+	"box-public-provider-route-gone-rolls-back",
 	"box-admin-token-from-env-file",
 	"box-admin-token-dash-without-one-refused",
 	"box-missing-address-refused",
@@ -200,6 +202,9 @@ var requiredCases = []string{
 	"push-lost-connection-names-the-box-log",
 	// deploy-laptop.sh.
 	"laptop-ok",
+	"laptop-provider-route-gone-rolls-back",
+	"laptop-lost-identity-rolls-back",
+	"laptop-no-identity-configured-ok",
 	"laptop-isolation-incomplete",
 	"laptop-isolation-check-cannot-run",
 	"laptop-plist-state-dir-honored",

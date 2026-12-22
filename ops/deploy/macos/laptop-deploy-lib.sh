@@ -390,70 +390,52 @@ serving() { # <binary>: the supervisor's active worker runs it
 }
 
 # --- probes -------------------------------------------------------------------
-# A probe returns a CLASSIFICATION, never a bare HTTP code, because the code alone
-# cannot separate "this build broke the route" from "every account is spent" --
-# and only the first is a reason to roll a deploy back.
+# Every probe is answered by the daemon alone, and none reaches a provider: the
+# pool's logins are for Claude Code and Codex, and a provider's answer says how
+# the accounts are, not whether this build is good. On 2026-09-16 that difference
+# rolled back a good build. The provider probe was then a real request, every
+# account was spent, and it timed out, which read as a missing route.
 #
-# On 2026-09-16 that conflation rolled back a binary later proved route-identical
-# to the one it replaced. The pool had exhausted its weekly overage allowance, the
-# provider probe timed out, and a timeout surfaces as HTTP 000 -- the same code a
-# missing route produces. What settled it: the ALREADY-DEPLOYED binary then failed
-# the identical check three runs out of three. A check that fails for the binary
-# it just passed for is measuring the pool, not the build.
+# A probe returns a CLASSIFICATION, never a bare HTTP code, and verify_routes
+# compares it with the one from before the swap: a check that fails the same way
+# for the build it replaced is measuring the machine.
 
-# POST /v1/messages -> mounted | gone | unreachable
+# TRACE /v1/messages -> mounted | gone | unreachable | answered:<code>
 #
-# SUBROUTER_ALLOW_LOOPBACK_PROXY exempts a loopback caller from the token gate, so
-# on such a host this is NOT the cheap "did it reach the credential gate" touch it
-# reads as: it is a real upstream request that walks the whole retry chain, and it
-# can outlive any timeout we pick.
-#
-# A missing route answers 404 at once -- it does not hang. So a timeout (curl 28)
-# is evidence FOR the route: the listener accepted the connection and a handler is
-# working on it. Only a connection that never got that far (curl 7 and friends)
-# means nothing is serving the path.
+# The proxy handler forwards every method but TRACE and CONNECT, and answers
+# those two 405 itself, before it looks at a token. An unmounted path answers 404.
+# TestADeployAsksForTheProviderRouteAndNoProvider holds the daemon to it.
 probe_provider() {
-    local code rc
-    code=$(curl -s -m 10 -o /dev/null -w '%{http_code}' -X POST "http://$ADDR/v1/messages" -d '{}' 2>/dev/null)
-    rc=$?
+    local code
+    code=$(curl -s -m 10 -o /dev/null -w '%{http_code}' -X TRACE "http://$ADDR/v1/messages" 2>/dev/null)
     case "$code" in
+        405) echo "mounted" ;;
         404) echo "gone" ;;
-        000) if [ "$rc" -eq 28 ]; then echo "mounted"; else echo "unreachable"; fi ;;
-        *)   echo "mounted" ;;
+        000|"") echo "unreachable" ;;
+        *)   echo "answered:$code" ;;
     esac
 }
 
-# GET /api/oauth/profile, three times -> stable:<email> | rotating | unavailable:<status>
+# health's control_plane_identity -> stable:<account> | unavailable:<state> | unconfigured
 #
-# The control-plane identity pin. Rotating this is not a degraded answer but a
-# WRONG one: the client caches whichever org replies as its own identity, and a
-# pooled daemon previously answered from a different account each call -- which
-# cached another account's organization settings and hid a model from the
-# picker. Asserted because it is invisible to every other check.
-#
-# `unavailable` is kept distinct from `rotating`: this probe needs one usable
-# account to answer at all, so a rate-limited pool silences it, and silence is not
-# evidence about the pin in either direction. verify_routes decides what that means.
+# The one account that answers Claude Code's own account calls. With none, those
+# calls get a 503 and every socket session loses tools without a word, so a build
+# that loses it must not stay. That the account never changes from call to call
+# is held by TestControlPlaneAlwaysAnswersFromOneAccount and is not asked here.
+# `unconfigured`: no identity account and no Claude socket are set, or the build
+# is from before health said so (2026-11-20).
 probe_identity() {
-    local first="" same=1 who body status last_status=""
-    for _ in 1 2 3; do
-        # The Claude Code user-agent is REQUIRED: without it Anthropic answers 403
-        # and this probe silently reports nothing, which previously made the whole
-        # assertion skip while the deploy still printed success.
-        body=$(curl -s -m 20 -w '\n%{http_code}' -H "Authorization: Bearer $TOKEN" \
-              -H "anthropic-beta: oauth-2025-04-20" \
-              -H "x-app: cli" -H "user-agent: claude-cli/2.1.257 (external, cli)" \
-              "http://$ADDR/api/oauth/profile" 2>/dev/null)
-        status=$(printf '%s' "$body" | tail -1)
-        who=$(printf '%s' "$body" | sed '$d' \
-              | python3 -c 'import json,sys; print((json.load(sys.stdin).get("account") or {}).get("email",""))' 2>/dev/null)
-        [ -n "$status" ] && last_status="$status"
-        [ -z "$first" ] && first="$who"
-        [ "$who" = "$first" ] || same=0
-    done
-    if [ -z "$first" ]; then echo "unavailable:${last_status:-no-answer}"
-    elif [ "$same" = 1 ]; then echo "stable:$first"
-    else echo "rotating"; fi
+    curl -s -m 5 "http://$ADDR/_subrouter/health" 2>/dev/null | python3 -c 'import json, sys
+try:
+    identity = json.load(sys.stdin).get("control_plane_identity")
+except ValueError:
+    print("unavailable:no-answer"); sys.exit()
+if not identity:
+    print("unconfigured")
+elif identity.get("id"):
+    print("stable:" + identity["id"])
+else:
+    print("unavailable:" + str(identity.get("state")))'
 }
 
 # <socket> -> serving | down:<why> | standby:<why> | waiting:<why> | displaced:<why> | yielded:<why>
@@ -573,7 +555,7 @@ verify_routes() { # $1 = provider baseline, $2 = identity baseline, $3 = account
     fi
 
     local provider; provider=$(probe_provider)
-    echo "   POST /v1/messages          -> $provider${base_provider:+   (before: $base_provider)}"
+    echo "   TRACE /v1/messages         -> $provider${base_provider:+   (before: $base_provider)}"
     if [ "$provider" != "mounted" ]; then
         if [ -n "$base_provider" ] && [ "$provider" = "$base_provider" ]; then
             echo "      ^ answered the same before the swap; this build did not cause it"
@@ -607,22 +589,13 @@ verify_routes() { # $1 = provider baseline, $2 = identity baseline, $3 = account
     case "$identity" in
         stable:*)
             echo "   control-plane identity     -> stable (${identity#stable:})" ;;
-        rotating)
-            echo "   control-plane identity     -> ROTATING -- clients will cache a stranger's org"
-            bad=1 ;;
-        unavailable:*)
-            # Still not a silent skip: a check that cannot run and lets the deploy
-            # print OK reads as one that ran and passed. But it is only the
-            # BUILD's fault if it used to answer. This probe needs a usable
-            # account, and a rate-limited pool has none to lend it.
-            echo "   control-plane identity     -> COULD NOT PROBE (upstream: ${identity#unavailable:}); not proof of rotation"
+        unconfigured)
+            echo "   control-plane identity     -> none is set on this machine" ;;
+        *)
+            echo "   control-plane identity     -> NOBODY ANSWERS (${identity#unavailable:}); Claude Code's account calls get 503"
             case "$base_identity" in
-                stable:*|rotating)
-                    echo "      ^ it answered before the swap, so this IS a regression"
-                    bad=1 ;;
-                unavailable:*)
-                    echo "      ^ equally silent before the swap; this build did not cause it" ;;
-                *)  bad=1 ;;
+                unavailable:*) echo "      ^ nobody answered before the swap either; this build did not cause it" ;;
+                *) bad=1 ;;
             esac ;;
     esac
     return $bad

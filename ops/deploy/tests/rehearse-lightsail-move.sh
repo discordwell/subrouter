@@ -117,6 +117,11 @@ laptop "SUBROUTER_PUBLIC_PORT=31416 ops/deploy/lightsail/push-box.sh bootstrap /
 check "bootstrap" [ $? = 0 ] || on laptop 'tail -20 /tmp/bootstrap.log'
 laptop 'aws lightsail open-instance-public-ports --region us-east-1 --instance-name box --port-info fromPort=31416,toPort=31416,protocol=TCP' >/dev/null
 check "it serves at the static address" answers
+laptop "READY_WAIT_SECS=5 ops/deploy/lightsail/push-box.sh deploy /repo/subrouter --host box-public > /tmp/deploy.log 2>&1"
+check "a deploy moves it under the supervisor" on box 'systemctl cat subrouter.service | grep -q "supervise --addr"' || on laptop 'tail -30 /tmp/deploy.log'
+on laptop 'grep TRACE /tmp/deploy.log'
+check "and finds the provider route on both listeners" on laptop '[ "$(grep -c "TRACE /v1/messages -> 405" /tmp/deploy.log)" = 2 ]'
+check "it serves at the static address" answers
 on box 'mkdir -p /var/lib/subrouter/deep; echo first > /var/lib/subrouter/deep/file; echo gone > /var/lib/subrouter/deep/later; chown -R subrouter: /var/lib/subrouter/deep'
 echo "== prepare"
 laptop "$BOX resize box --plan medium_3_0 --prepare"; check "prepare" [ $? = 0 ]

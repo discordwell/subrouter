@@ -1066,27 +1066,18 @@ fi
 echo "   service: active"
 
 echo "== 6. BOTH surfaces on the private listener =="
-# The provider path. 401 is a pass: it proves the route is mounted and reached
-# the auth gate. A 404 means the route stopped existing, which is exactly what a
-# route-table refactor breaks.
-#
-# KNOWN GAP, deliberately not fixed here: 000 is folded in with 404 below, and
-# those are different facts. 000 is also what a TIMEOUT produces, and this probe
-# is not guaranteed to stop at the auth gate -- where the caller is exempt from
-# the token, it becomes a real upstream request that walks the retry chain and
-# can outlive -m 10 whenever the pool is rate-limited. On the laptop that rolled
-# back a binary later proved route-identical to the one it replaced (2026-09-16);
-# deploy-laptop.sh now classifies via curl's exit code (28 = timed out, so the
-# route IS mounted) and compares against a pre-swap baseline.
-#
-# The same treatment belongs here and is not yet ported. If this line rolls
-# back a build, check whether the pool is spent before believing the route
-# table broke.
-PROVIDER=$(curl -s -m 10 -o /dev/null -w '%{http_code}' -X POST "http://$BOX/v1/messages" -d '{}')
-echo "   POST /v1/messages       -> $PROVIDER"
-case "$PROVIDER" in
-  000|404) rollback "provider path is not served (got $PROVIDER); the route table is broken" ;;
-esac
+# The provider path, asked with TRACE. The daemon's proxy handler forwards every
+# method but that one and CONNECT, and answers it 405 itself, before it looks at
+# a token. So the answer comes from this machine alone, and no provider ever sees
+# a deploy. A 404 means the route stopped existing, which is exactly what a
+# route-table refactor breaks. TestADeployAsksForTheProviderRouteAndNoProvider
+# holds the daemon to this answer.
+provider_route() { # a listener's URL
+  local got; got=$(curl -sk -m 10 -o /dev/null -w '%{http_code}' -X TRACE "$1/v1/messages")
+  echo "   TRACE /v1/messages -> $got   (want 405: the proxy's own answer, no provider is asked)"
+  [ "$got" = 405 ] || rollback "the provider path is not served at $1 (got $got, want 405); the route table is broken"
+}
+provider_route "http://$BOX"
 
 ADMIN=$(curl -s -m 10 -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $ADMIN_TOKEN" "http://$BOX/_subrouter/accounts")
 echo "   GET  /_subrouter/accounts -> $ADMIN"
@@ -1243,12 +1234,8 @@ else
     esac
   fi
 
-  # And the whole point of the listener: provider traffic still flows.
-  PUB_PROVIDER=$(pub -X POST "https://$PUBLIC/v1/messages" -d '{}')
-  echo "   POST /v1/messages (public) -> $PUB_PROVIDER   (want NOT 404)"
-  case "$PUB_PROVIDER" in
-    000|404) rollback "the public listener does not serve provider traffic (got $PUB_PROVIDER); it has no purpose" ;;
-  esac
+  # And the whole point of the listener: it serves the provider path.
+  provider_route "https://$PUBLIC"
 fi
 
 # Nothing from here on rolls back: every route check has passed, and what is
