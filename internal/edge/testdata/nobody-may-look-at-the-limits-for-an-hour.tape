@@ -23,8 +23,8 @@ turn s1 claude-opus-5-6 -> 200 hello from b1 (x-subrouter-account b1; x-subroute
 turn s1 claude-opus-5-6 -> 200 hello from b1 (x-subrouter-account b1; x-subrouter-peer box; x-subrouter-pool remote)
   provider messages as b1 (model claude-opus-5-6)
 turn s1 claude-opus-5-6 -> 200 hello from b1 (x-subrouter-account b1; x-subrouter-peer box; x-subrouter-pool remote)
-  provider messages as m1 (model claude-opus-5-6)
-turn n1 claude-opus-5-6 -> 200 hello from m1 (x-subrouter-account m1; x-subrouter-pool local)
+  provider messages as b1 (model claude-opus-5-6)
+turn n1 claude-opus-5-6 -> 200 hello from b1 (x-subrouter-account b1; x-subrouter-peer box; x-subrouter-pool remote)
   provider messages as b1 (model claude-opus-5-6)
 turn s1 claude-opus-5-6 -> 200 hello from b1 (x-subrouter-account b1; x-subrouter-peer box; x-subrouter-pool remote)
   provider messages as b1 (model claude-opus-5-6)
@@ -35,8 +35,8 @@ turn s1 claude-opus-5-6 -> 200 hello from b1 (x-subrouter-account b1; x-subroute
 turn s1 claude-opus-5-6 -> 200 hello from b1 (x-subrouter-account b1; x-subrouter-peer box; x-subrouter-pool remote)
   provider messages as b1 (model claude-opus-5-6)
 turn s1 claude-opus-5-6 -> 200 hello from b1 (x-subrouter-account b1; x-subrouter-peer box; x-subrouter-pool remote)
-  provider messages as m1 (model claude-opus-5-6)
-turn n2 claude-opus-5-6 -> 200 hello from m1 (x-subrouter-account m1; x-subrouter-pool local)
+  provider messages as b1 (model claude-opus-5-6)
+turn n2 claude-opus-5-6 -> 200 hello from b1 (x-subrouter-account b1; x-subrouter-peer box; x-subrouter-pool remote)
   provider messages as b1 (model claude-opus-5-6)
 turn s1 claude-opus-5-6 -> 200 hello from b1 (x-subrouter-account b1; x-subrouter-peer box; x-subrouter-pool remote)
   provider messages as b1 (model claude-opus-5-6)
@@ -47,8 +47,8 @@ turn s1 claude-opus-5-6 -> 200 hello from b1 (x-subrouter-account b1; x-subroute
 turn s1 claude-opus-5-6 -> 200 hello from b1 (x-subrouter-account b1; x-subrouter-peer box; x-subrouter-pool remote)
   provider messages as b1 (model claude-opus-5-6)
 turn s1 claude-opus-5-6 -> 200 hello from b1 (x-subrouter-account b1; x-subrouter-peer box; x-subrouter-pool remote)
-  provider messages as m1 (model claude-opus-5-6)
-turn n3 claude-opus-5-6 -> 200 hello from m1 (x-subrouter-account m1; x-subrouter-pool local)
+  provider messages as b1 (model claude-opus-5-6)
+turn n3 claude-opus-5-6 -> 200 hello from b1 (x-subrouter-account b1; x-subrouter-peer box; x-subrouter-pool remote)
   provider messages as b1 (model claude-opus-5-6)
 turn s1 claude-opus-5-6 -> 200 hello from b1 (x-subrouter-account b1; x-subrouter-peer box; x-subrouter-pool remote)
   provider messages as b1 (model claude-opus-5-6)
@@ -59,8 +59,8 @@ turn s1 claude-opus-5-6 -> 200 hello from b1 (x-subrouter-account b1; x-subroute
 turn s1 claude-opus-5-6 -> 200 hello from b1 (x-subrouter-account b1; x-subrouter-peer box; x-subrouter-pool remote)
   provider messages as b1 (model claude-opus-5-6)
 turn s1 claude-opus-5-6 -> 200 hello from b1 (x-subrouter-account b1; x-subrouter-peer box; x-subrouter-pool remote)
-  provider messages as m1 (model claude-opus-5-6)
-turn n4 claude-opus-5-6 -> 200 hello from m1 (x-subrouter-account m1; x-subrouter-pool local)
+  provider messages as b1 (model claude-opus-5-6)
+turn n4 claude-opus-5-6 -> 200 hello from b1 (x-subrouter-account b1; x-subrouter-peer box; x-subrouter-pool remote)
   provider messages as b1 (model claude-opus-5-6)
 turn s1 claude-opus-5-6 -> 200 hello from b1 (x-subrouter-account b1; x-subrouter-peer box; x-subrouter-pool remote)
   provider messages as b1 (model claude-opus-5-6)
@@ -71,8 +71,8 @@ turn s1 claude-opus-5-6 -> 200 hello from b1 (x-subrouter-account b1; x-subroute
 turn s1 claude-opus-5-6 -> 200 hello from b1 (x-subrouter-account b1; x-subrouter-peer box; x-subrouter-pool remote)
   provider messages as b1 (model claude-opus-5-6)
 turn s1 claude-opus-5-6 -> 200 hello from b1 (x-subrouter-account b1; x-subrouter-peer box; x-subrouter-pool remote)
-  provider messages as m1 (model claude-opus-5-6)
-turn n5 claude-opus-5-6 -> 200 hello from m1 (x-subrouter-account m1; x-subrouter-pool local)
+  provider messages as b1 (model claude-opus-5-6)
+turn n5 claude-opus-5-6 -> 200 hello from b1 (x-subrouter-account b1; x-subrouter-peer box; x-subrouter-pool remote)
   provider messages as m1 (model claude-fable-5; changed max_tokens; changed messages; changed model; changed system; without stream)
 the laptop: sr status says, <nil>:
 Local (this machine)
@@ -84,10 +84,10 @@ m1        40%   100%  100%  5d19h  active
 
 Server: box (via this machine's peer link, https://198.51.100.2:8443)
 
-Claude · Max 20x ($200)         
-Account  Resets  Status         
-───────  ──────  ───────────────
-b1       ?       usage throttled
+Claude · Max 20x ($200) · % left                  
+Account  Week  Fable    5h  Rolls   Resets  Status
+───────  ────  ─────  ────  ──────  ──────  ──────
+b1        70%   100%  100%  19h28m  ?       active
 
 Total: 2 Claude profiles (2 accounts)
   provider messages as b1 (model claude-fable-5; changed max_tokens; changed messages; changed model; changed system; without stream)

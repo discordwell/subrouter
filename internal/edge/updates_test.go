@@ -114,7 +114,10 @@ func (s *Stage) lived(m *Machine) (still func() string) {
 		leaves()
 		time.Sleep(3 * time.Minute)
 		// The story's chats go to the story's accounts, and not to a week that the claim gave back.
-		s.set(spent.Name, func(a *Account) { a.Week, a.WeekRolls = 100, time.Now().Add(6*24*time.Hour) })
+		s.set(spent.Name, func(a *Account) {
+			a.Week, a.WeekRolls = 100, time.Now().Add(6*24*time.Hour)
+			a.Resets = slices.DeleteFunc(a.Resets, func(r *Reset) bool { return len(r.Claimed) == 0 })
+		})
 		m.settle()
 	})
 	// still is what of that past must hold on every version.
