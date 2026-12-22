@@ -105,9 +105,8 @@ func TestRealisticCodexBodyIsValidJSON(t *testing.T) {
 // TestExtractBodyFieldsAreStable pins what ExtractID and ExtractModel derive
 // from request bodies, including the edge cases of the JSON search: top-level
 // candidates beat nested ones, keys match case-insensitively and after
-// unescaping, a whitespace-only top-level model stops the search, duplicate
-// keys follow last-wins, and a body encoding/json cannot represent falls back
-// to the textual model scan.
+// unescaping, a whitespace-only top-level model stops the search, and of a
+// repeated key the first counts, since the search stops there.
 func TestExtractBodyFieldsAreStable(t *testing.T) {
 	type bodyCase struct {
 		name        string
@@ -130,10 +129,10 @@ func TestExtractBodyFieldsAreStable(t *testing.T) {
 		{name: "non-string id", body: `{"session_id":123}`},
 		{name: "invalid json scans model", body: `{"model":"broken",`, wantModel: "broken"},
 		{name: "top-level array", body: `[{"session_id":"arr","model":"am"}]`, wantID: "arr", wantModel: "am"},
-		{name: "duplicate id last wins", body: `{"session_id":"first","session_id":"second"}`, wantID: "second"},
-		{name: "duplicate id non-string last", body: `{"session_id":"a","session_id":1}`},
-		{name: "duplicate model non-string last", body: `{"model":"a","model":{"x":1}}`, wantModel: ""},
-		{name: "unrepresentable number", body: `{"n":1e400,"model":"big","session_id":"s"}`, wantModel: "big"},
+		{name: "duplicate id first wins", body: `{"session_id":"first","session_id":"second"}`, wantID: "first"},
+		{name: "duplicate id non-string last", body: `{"session_id":"a","session_id":1}`, wantID: "a"},
+		{name: "duplicate model non-string last", body: `{"model":"a","model":{"x":1}}`, wantModel: "a"},
+		{name: "unrepresentable number", body: `{"n":1e400,"model":"big","session_id":"s"}`, wantModel: "big", wantID: "s"},
 		{name: "escaped model", body: `{"model":"gpt\"5é"}`, wantModel: "gpt\"5é"},
 		{name: "overlong model", body: `{"model":"` + longModel + `"}`, wantModel: ""},
 		{name: "unicode id value", body: `{"conversation_id":"café-😀"}`, wantID: "café-\U0001F600"},
@@ -230,6 +229,51 @@ func BenchmarkExtractHandlerSequence(b *testing.B) {
 				_ = ExtractModel(req, 1<<20)
 				_ = ExtractModel(req, 1<<20)
 				_, _ = io.Copy(io.Discard, req.Body)
+			}
+		})
+	}
+}
+
+// realisticClaudeBody is a Claude Code turn: the model first, then the
+// conversation, with the session named in a header and not here.
+func realisticClaudeBody(targetBytes int) []byte {
+	var body bytes.Buffer
+	body.WriteString(`{"model":"claude-opus-5-5","messages":[`)
+	for body.Len() < targetBytes {
+		body.WriteString(`{"role":"assistant","content":[{"type":"tool_use","id":"toolu_01","name":"Read","input":{"file_path":"/src/main.go","limit":40}}]},` +
+			`{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_01","content":"` +
+			strings.Repeat(`1\tfunc main() {\n2\t\tfmt.Println(\"hello\")\n`, 60) + `"}]},`)
+	}
+	body.WriteString(`{"role":"user","content":"go on"}],"system":[{"type":"text","text":"You are Claude Code."}],"max_tokens":32000,"stream":true}`)
+	return body.Bytes()
+}
+
+// BenchmarkInspectOneRequest is what the proxy asks of one 2 MB request: the
+// model for both, and for Codex the service tier and the decoded size too.
+func BenchmarkInspectOneRequest(b *testing.B) {
+	claude, codex := realisticClaudeBody(2<<20), realisticCodexBody(2<<20)
+	for _, c := range []struct {
+		name, encoding string
+		body           []byte
+		codex          bool
+	}{
+		{"claude", "", claude, false},
+		{"codex", "", codex, true},
+		{"codex-zstd", "zstd", codex, true},
+	} {
+		b.Run(c.name, func(b *testing.B) {
+			wire := encodeBody(b, c.encoding, c.body)
+			b.ReportAllocs()
+			for b.Loop() {
+				req := encodedJSONRequest(wire, c.encoding)
+				NewBody(wire).Attach(req)
+				for range 3 {
+					_ = ExtractModel(req, 1<<20)
+				}
+				if c.codex {
+					_ = ExtractServiceTier(req, 1<<20)
+					_ = ExtractBodySize(req, 1<<20)
+				}
 			}
 		})
 	}

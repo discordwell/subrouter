@@ -11,126 +11,108 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
-// treeSearchIDs and treeSearchModels are the tree searches walkJSONFields
-// replaced, kept as the reference its results are checked against. The
-// original searches ranged over Go maps, so their answer depended on map
-// iteration order. These return every answer the original could give under
-// some iteration order, computed exactly rather than by sampling: Go's
-// small-map iteration is not uniform over orderings, and sampling it missed
-// an answer that only one start offset in eight reaches.
-func treeSearchIDs(value any) map[string]bool {
-	if typed, ok := value.(map[string]any); ok {
-		direct := map[string]bool{}
-		for key, child := range typed {
-			if _, ok := jsonCandidates[strings.ToLower(key)]; ok {
-				if str, ok := child.(string); ok && strings.TrimSpace(str) != "" {
-					direct[strings.TrimSpace(str)] = true
+// jsonPairs is an object with its keys in document order, repeated ones kept.
+type jsonPairs []jsonPair
+
+type jsonPair struct {
+	key   string
+	value any
+}
+
+// orderedJSON decodes data as encoding/json would, but for jsonPairs. Its
+// error is encoding/json's.
+func orderedJSON(data []byte) (any, error) {
+	var whole any
+	if err := json.Unmarshal(data, &whole); err != nil {
+		return nil, err
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	var value func() any
+	value = func() any {
+		token, _ := decoder.Token()
+		switch token {
+		case json.Delim('{'):
+			pairs := jsonPairs{}
+			for decoder.More() {
+				key, _ := decoder.Token()
+				pairs = append(pairs, jsonPair{key.(string), value()})
+			}
+			_, _ = decoder.Token()
+			return pairs
+		case json.Delim('['):
+			list := []any{}
+			for decoder.More() {
+				list = append(list, value())
+			}
+			_, _ = decoder.Token()
+			return list
+		}
+		return token
+	}
+	return value(), nil
+}
+
+// treeSearchID, treeSearchModel and ownServiceTier are the rules of
+// walkJSONFields, written over a decoded tree.
+func treeSearchID(value any) string {
+	if pairs, ok := value.(jsonPairs); ok {
+		for _, pair := range pairs {
+			if _, ok := jsonCandidates[strings.ToLower(pair.key)]; ok {
+				if text, ok := pair.value.(string); ok && strings.TrimSpace(text) != "" {
+					return strings.TrimSpace(text)
 				}
 			}
 		}
-		if len(direct) > 0 {
-			return direct
-		}
 	}
-	return firstNonEmpty(value, treeSearchIDs)
+	return firstNested(value, treeSearchID)
 }
 
-func treeSearchModels(value any) map[string]bool {
-	if typed, ok := value.(map[string]any); ok {
-		if str, ok := typed["model"].(string); ok {
-			return map[string]bool{NormalizeModel(str): true}
+func treeSearchModel(value any) string {
+	if pairs, ok := value.(jsonPairs); ok {
+		for _, pair := range pairs {
+			if text, ok := pair.value.(string); ok && pair.key == "model" {
+				return NormalizeModel(text)
+			}
 		}
 	}
-	return firstNonEmpty(value, treeSearchModels)
+	return firstNested(value, treeSearchModel)
 }
 
-// firstNonEmpty is the set of answers a search returning the first child's
-// non-empty answer can give. Map children may come in any order, so any
-// child's non-empty answer is possible. Array children come in order, so the
-// search stops at the first child that cannot answer "".
-func firstNonEmpty(value any, search func(any) map[string]bool) map[string]bool {
+func ownServiceTier(value any) string {
+	pairs, _ := value.(jsonPairs)
+	for _, pair := range pairs {
+		if text, ok := pair.value.(string); ok && pair.key == "service_tier" {
+			return normalizeServiceTier(text)
+		}
+	}
+	return ""
+}
+
+func firstNested(value any, search func(any) string) string {
 	var children []any
-	ordered := false
 	switch typed := value.(type) {
-	case map[string]any:
-		for _, child := range typed {
-			children = append(children, child)
+	case jsonPairs:
+		for _, pair := range typed {
+			children = append(children, pair.value)
 		}
 	case []any:
-		children, ordered = typed, true
+		children = typed
 	}
-	out := map[string]bool{}
-	allEmpty := true
 	for _, child := range children {
-		answers := search(child)
-		for answer := range answers {
-			if answer != "" {
-				out[answer] = true
-			}
-		}
-		if !answers[""] {
-			allEmpty = false
-			if ordered {
-				break
-			}
+		if found := search(child); found != "" {
+			return found
 		}
 	}
-	if allEmpty {
-		out[""] = true
-	}
-	return out
-}
-
-// checkWalkMatchesTreeSearch compares the walker with the tree search. The
-// tree search depends on map order, so when it can return more than one
-// answer the walker only has to return one of them.
-func checkWalkMatchesTreeSearch(t *testing.T, data []byte) {
-	t.Helper()
-	var value any
-	unmarshalErr := json.Unmarshal(data, &value)
-	id, model, ok := walkJSONFields(data)
-	if unmarshalErr != nil || value == nil {
-		if ok {
-			t.Fatalf("walker accepted a body the tree search rejects: %q", data)
-		}
-		return
-	}
-	if !ok {
-		t.Fatalf("walker rejected a body the tree search accepts: %q", data)
-	}
-	if ids := treeSearchIDs(value); !ids[id] {
-		t.Fatalf("walker id %q, tree search gives %v for %q", id, ids, data)
-	}
-	if models := treeSearchModels(value); !models[model] {
-		t.Fatalf("walker model %q, tree search gives %v for %q", model, models, data)
-	}
-}
-
-// Hosted CI failed on this body: the tree search reaches "sessİon_id" only
-// when map iteration starts at its slot, one start offset in eight, so 64
-// samples of it missed the walker's answer about once in 5000 runs.
-func TestWalkJSONFieldsAcceptsRareMapOrderAnswer(t *testing.T) {
-	data := []byte(`{"SESSION_ID": false,"Thread_Id": -2.5e3,"sessİon_id": "c\"d","Thread_Id": "é"}`)
-	var value any
-	if err := json.Unmarshal(data, &value); err != nil {
-		t.Fatal(err)
-	}
-	ids := treeSearchIDs(value)
-	if want := map[string]bool{`c"d`: true, "é": true}; fmt.Sprint(ids) != fmt.Sprint(want) {
-		t.Fatalf("tree search answers %v, want %v", ids, want)
-	}
-	if id, _, ok := walkJSONFields(data); !ok || id != `c"d` {
-		t.Fatalf("walker id %q ok %t, want %q", id, ok, `c"d`)
-	}
-	checkWalkMatchesTreeSearch(t, data)
+	return ""
 }
 
 func randomJSONValue(rng *rand.Rand, depth int) string {
 	keys := []string{"model", "Model", "session_id", "SESSION_ID", "conversation_id", "thread_id", "Thread_Id",
-		`model`, `session_id`, "input", "content", "metadata", "x", "type", "ſession_id", "sessİon_id"}
-	strs := []string{`""`, `"  "`, `"a"`, `" b "`, `"c\"d"`, `"é"`, `"gpt-5"`, `"claude-fable-5"`, `"` + strings.Repeat("m", 257) + `"`}
+		`model`, `session_id`, "input", "content", "metadata", "x", "type", "service_tier", "ſession_id", "sessİon_id"}
+	strs := []string{`""`, `"  "`, `"a"`, `" b "`, `"c\"d"`, `"é"`, `"gpt-5"`, `"claude-fable-5"`, `"Priority"`, `"` + strings.Repeat("m", 257) + `"`}
 	if depth <= 0 {
 		switch rng.Intn(4) {
 		case 0:
@@ -172,21 +154,49 @@ func randomJSONValue(rng *rand.Rand, depth int) string {
 	}
 }
 
+// checkWalkMatchesTreeSearch asks the walk for every field at once and for each
+// alone. A document that is not JSON must only not break it.
+func checkWalkMatchesTreeSearch(t *testing.T, data []byte) {
+	t.Helper()
+	value, err := orderedJSON(data)
+	all, ok := walkJSONFields(data, everyBodyField)
+	model, _ := walkJSONFields(data, bodyModel)
+	id, _ := walkJSONFields(data, bodyID)
+	tier, _ := walkJSONFields(data, bodyServiceTier)
+	if err != nil {
+		return
+	}
+	if !ok {
+		t.Fatalf("the walk rejects JSON: %q", data)
+	}
+	if want := treeSearchID(value); all.id != want || id.id != want {
+		t.Fatalf("id %q, alone %q, want %q for %q", all.id, id.id, want, data)
+	}
+	if want := treeSearchModel(value); all.model != want || model.model != want {
+		t.Fatalf("model %q, alone %q, want %q for %q", all.model, model.model, want, data)
+	}
+	if want := ownServiceTier(value); all.serviceTier != want || tier.serviceTier != want {
+		t.Fatalf("service tier %q, alone %q, want %q for %q", all.serviceTier, tier.serviceTier, want, data)
+	}
+}
+
 func TestWalkJSONFieldsMatchesTreeSearch(t *testing.T) {
 	rng := rand.New(rand.NewSource(1))
 	for range 20000 {
-		checkWalkMatchesTreeSearch(t, []byte(randomJSONValue(rng, 1+rng.Intn(5))))
+		body := randomJSONValue(rng, 1+rng.Intn(5))
+		checkWalkMatchesTreeSearch(t, []byte(body))
+		checkWalkMatchesTreeSearch(t, []byte(body[:rng.Intn(len(body)+1)]))
 	}
 	for _, body := range []string{
 		codexResponsesBody,
 		string(realisticCodexBody(64 << 10)),
-		`{"n":1e400,"model":"x"}`,
-		`{"n":` + strings.Repeat("9", 400) + `,"model":"x"}`,
 		`{"n":1e-400,"model":"x"}`,
 		` null `,
 		"{\"model\":\"a\xffb\",\"session_id\":\"\xff\"}",
 		"{\"mod\xffel\":\"a\",\"model\":\"b\"}",
 		"{\"session_id\\u0000\":\"a\",\"thread_id\":\"b\"}",
+		`{"SESSION_ID": false,"Thread_Id": -2.5e3,"sessİon_id": "c\"d","Thread_Id": "é"}`,
+		`{"m\u006fdel":"x","service_tier":null}`,
 	} {
 		checkWalkMatchesTreeSearch(t, []byte(body))
 	}
@@ -196,9 +206,43 @@ func FuzzWalkJSONFields(f *testing.F) {
 	f.Add([]byte(codexResponsesBody))
 	f.Add([]byte(`{"a":{"session_id":"deep"},"session_id":"top","model":{"model":"m"}}`))
 	f.Add([]byte(`[{"thread_id":" t "},{"model":"  "}]`))
+	f.Add([]byte(`{"model":"m","service_tier":"flex","x":`))
 	f.Fuzz(func(t *testing.T, data []byte) {
 		checkWalkMatchesTreeSearch(t, data)
 	})
+}
+
+// The walk recurses, and nothing checks a body before it. Go cannot recover
+// from a stack overflow: one request would end the daemon.
+func TestABodyOfNothingButBracketsDoesNotEndTheProcess(t *testing.T) {
+	for _, opening := range []string{"[", `{"a":`} {
+		body := []byte(strings.Repeat(opening, 32<<20/len(opening)))
+		if found, ok := walkJSONFields(body, bodyModel); ok || found.model != "" {
+			t.Fatalf("found %+v, %t in %d times %q", found, ok, 32<<20/len(opening), opening)
+		}
+	}
+}
+
+// Claude Code names the model before the conversation. The answer must not
+// cost a read of the conversation, which was 21% of a box's processor time.
+func TestTheModelIsFoundWithoutReadingTheConversation(t *testing.T) {
+	body := NewBody([]byte(`{"model":"claude-opus-5-5","messages":[` + strings.Repeat(`{"role":"user","content":"hi"},`, 1<<16) + `not JSON at all`))
+	req := httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+	req.Header.Set("Content-Type", "application/json")
+	body.Attach(req)
+	var model string
+	perCall := testing.Benchmark(func(b *testing.B) {
+		for b.Loop() {
+			body.inspections = inspectionCache{}
+			model = ExtractModel(req, 1<<20)
+		}
+	}).NsPerOp()
+	if model != "claude-opus-5-5" {
+		t.Fatalf("model = %q", model)
+	}
+	if perCall > int64(100*time.Microsecond) {
+		t.Fatalf("finding the first key of a %d-byte body took %s", body.Size(), time.Duration(perCall))
+	}
 }
 
 // A conversation longer than --max-body-bytes used to lose its session id and
