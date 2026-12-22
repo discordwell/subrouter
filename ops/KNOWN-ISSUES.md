@@ -38,9 +38,11 @@ The placeholder existed only on the usage-endpoint path. So a one-year setup tok
 
 ## A spent pool used to roll back a healthy laptop build
 
-Fixed in `deploy-laptop.sh`. `verify()` probed `POST /v1/messages` and failed on 404 or 000. With `SUBROUTER_ALLOW_LOOPBACK_PROXY=1` the probe skips the token gate, so it is a real upstream request that walks the retry chain. With the weekly overage allowance gone, every account 429s, the chain outlives `curl -m 10`, and curl reports 000, the same code as a missing route, so the deploy rolled back. To prove the probe is at fault, run the same `--check` against the already-deployed binary (on 2026-09-16 it failed 3 of 3 runs, having passed twice hours earlier with no swap).
+Fixed. Since PATCHES §155 no check in a deploy script reaches a provider. The laptop's and the box's ask for the route with `TRACE`, which the daemon answers itself, and the laptop's reads the identity from `/_subrouter/health`.
 
-`srq pool` said nearly every local Claude account had headroom while all 429d: it read `5h`/`7d`, but the binding meter was `anthropic-ratelimit-unified-7d_oi`. Fixed in `srq` (PATCHES §40): Claude rows show `fable=` (`oauth-apps-weekly`), a spent one is flagged `FABLE-REFUSED`, and the header ends `!! Fable 0/N: no account takes a new Fable session`. The lead count is now the daemon's new-session verdict, which also ignores the Fable meter and would still say 10/10, so read the Fable part of the header. The identity probe also needs one usable account, so a spent pool failed two checks at once.
+What it was: `verify()` probed `POST /v1/messages` and failed on 404 or 000. With `SUBROUTER_ALLOW_LOOPBACK_PROXY=1` the probe skipped the token gate, so it was a real upstream request that walked the retry chain. With the weekly overage allowance gone, every account answered 429, the chain outlived `curl -m 10`, and curl reported 000, the same code as a missing route, so the deploy rolled back. On 2026-09-16 the same check failed 3 of 3 runs against the build already deployed.
+
+`srq pool` said nearly every local Claude account had headroom while all 429d: it read `5h`/`7d`, but the binding meter was `anthropic-ratelimit-unified-7d_oi`. Fixed in `srq` (PATCHES §40): Claude rows show `fable=` (`oauth-apps-weekly`), a spent one is flagged `FABLE-REFUSED`, and the header ends `!! Fable 0/N: no account takes a new Fable session`. The lead count is now the daemon's new-session verdict, which also ignores the Fable meter and would still say 10/10, so read the Fable part of the header. The identity probe also needed one usable account then, so a spent pool failed two checks at once.
 
 ## Targeted peer forwards (PATCHES §31): known gaps
 

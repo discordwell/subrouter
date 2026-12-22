@@ -349,6 +349,12 @@ while [ $# -gt 0 ]; do
   esac
 done
 echo "curl $url" >> "$FAKE_LOG"
+# What the real daemon would pass on. It answers its own routes and, on any
+# other path, TRACE. finish fails a deploy that sent anything else.
+case "$method /${url#*://*/}" in
+  *" /_subrouter/"*|*" /internal/"*|"TRACE "*) ;;
+  *) echo "TO A PROVIDER: $method $url" >> "$FAKE_LOG" ;;
+esac
 pat="%{http_code}"
 running=$(cat "$FAKE_RUNNING" 2>/dev/null)
 # The drain socket (PATCHES §38.1), served by the builds FAKE_DRAIN_SOCKET
@@ -513,14 +519,19 @@ if [ "$scheme" = https ]; then
       if bad public-leases; then code=401; else code=404; body="404 page not found"; fi ;;
     /_subrouter/health) body=$(printf "{\n  \"ok\": true\n}") ;;
     /_subrouter/ready) m=ok; [ "$new" = 1 ] && m=${FAKE_READY_PUBLIC:-ok}; ready "$m" ;;
-    /v1/messages) code=401 ;;
+    /v1/messages) if bad public-provider-gone; then code=404; elif [ "$method" = TRACE ]; then code=405; else code=401; fi ;;
     *) code=404; body="404 page not found" ;;
   esac
 else
   case "$path" in
-    /_subrouter/health) body=$(printf "{\n  \"ok\": true%s\n}" "${FAKE_DAEMON_SOCKET_WORD:+, \"claude_socket\": \"$FAKE_DAEMON_SOCKET_WORD\"}") ;;
+    # Who answers the account calls of Claude Code. identity-unavailable: nobody,
+    # the pinned account being gone. FAKE_NO_IDENTITY: none is configured.
+    /_subrouter/health)
+      who="{\"id\": \"pool@example.com\", \"state\": \"pinned\"}"
+      if bad identity-unavailable || case " ${FAKE_ALWAYS_BAD:-} " in *" identity-unavailable "*) true ;; *) false ;; esac; then who="{\"id\": \"\", \"state\": \"missing\"}"; fi
+      body=$(printf "{\n  \"ok\": true%s%s\n}" "${FAKE_DAEMON_SOCKET_WORD:+, \"claude_socket\": \"$FAKE_DAEMON_SOCKET_WORD\"}" "$([ -n "${FAKE_NO_IDENTITY:-}" ] || echo ", \"control_plane_identity\": $who")") ;;
     /_subrouter/ready) m=ok; [ "$new" = 1 ] && m=${FAKE_READY_PRIVATE:-ok}; ready "$m" ;;
-    /v1/messages) code=401 ;;
+    /v1/messages) if bad provider-gone; then code=404; elif [ "$method" = TRACE ]; then code=405; else code=401; fi ;;
     /_subrouter/accounts)
       if bad accounts-404; then code=404; body="404 page not found"
       elif [ "$auth" != "$FAKE_ADMIN" ]; then code=401
@@ -529,12 +540,6 @@ else
         body="["; i=0
         while [ $i -lt $n ]; do body="$body{\"provider\":\"claude\"},"; i=$((i+1)); done
         body="${body%,}]"
-      fi ;;
-    /api/oauth/profile)
-      if bad identity-unavailable || case " ${FAKE_ALWAYS_BAD:-} " in *" identity-unavailable "*) true ;; *) false ;; esac; then
-        code=429
-      else
-        body="{\"account\":{\"email\":\"pool@example.com\"}}"
       fi ;;
     /api/eval-authed/*) if [ -n "${FAKE_FLAGS:-}" ] && [ "${lpath##*/}" = "${FAKE_FLAGS_KEY:-${lpath##*/}}" ]; then code=${FAKE_FLAGS_CODE:-200}; body=$(cat "$FAKE_FLAGS"); [ -z "${FAKE_FLAGS_SLOW:-}" ] || /bin/sleep "$FAKE_FLAGS_SLOW"; else code=404; fi ;;
     *) code=404 ;;
@@ -730,6 +735,11 @@ finish() {
   if grep -Eq -- "$live" "$C/log" 2>/dev/null; then
     bad "a stub was handed the live job's label or port: $(grep -Em1 -- "$live" "$C/log")"
   fi
+  # No check of a deploy may reach a provider. claude-route asks for its flags
+  # through the daemon on purpose (PATCHES §134).
+  case "$CASE" in route-*) ;; *)
+    ! grep -q '^TO A PROVIDER' "$C/log" || bad "a provider would have been asked: $(grep -m1 '^TO A PROVIDER' "$C/log")" ;;
+  esac
   if [ -n "$FAIL_LIST" ] && [ "${FAIL_LIST##* }" = "$CASE" ]; then
     echo "  --- $CASE output (tail) ---"; tail -25 "$C/out" | sed 's/^/  | /'
     echo "  --- $CASE log (tail) ---"; tail -15 "$C/log" | sed 's/^/  | /'
@@ -935,6 +945,22 @@ if begin box-default-ok; then
   # The default path never stops the socket and never attests.
   expect_no_log "systemctl stop"; expect_no_log "args=codex attest-legacy"
   expect_log "systemctl restart subrouter.service"
+  finish
+fi
+
+# The provider route is asked of the daemon alone (finish holds every case to
+# that), and a build that lost it does not stay.
+if begin box-provider-route-gone-rolls-back; then
+  box_setup pre post; run_box FAKE_BAD=provider-gone
+  expect_rc 1; expect_out "TRACE /v1/messages -> 404"; expect_out "!! ROLLING BACK: the provider path is not served at http://"
+  expect_build "$DEST" old
+  finish
+fi
+
+if begin box-public-provider-route-gone-rolls-back; then
+  box_setup pre post; run_box FAKE_BAD=public-provider-gone
+  expect_rc 1; expect_out "TRACE /v1/messages -> 405"; expect_out "!! ROLLING BACK: the provider path is not served at https://127.0.0.1:"
+  expect_build "$DEST" old
   finish
 fi
 
@@ -2547,6 +2573,28 @@ if begin laptop-ok; then
   expect_rc 0; expect_out "DEPLOY OK"; expect_build "$CUR" new
   # The daemon's HOME from its plist; the shell's CODEX_HOME and state dir unset.
   expect_log "exec build=new bin=[^ ]*/home/bin/subrouter args=codex isolation-check --json sudo_user=none HOME=[^ ]*/home STATE=<unset> CODEX_HOME=<unset>"
+  finish
+fi
+
+# The checks after the swap ask the daemon alone (finish holds every case to
+# that): the provider route with TRACE, the identity in health.
+if begin laptop-provider-route-gone-rolls-back; then
+  laptop_setup post post; run_laptop FAKE_BAD=provider-gone
+  expect_rc 1; expect_out "TRACE /v1/messages         -> gone   (before: mounted)"; expect_out "!! ROLLING BACK"
+  expect_build "$CUR" old
+  finish
+fi
+
+if begin laptop-lost-identity-rolls-back; then
+  laptop_setup post post; run_laptop FAKE_BAD=identity-unavailable
+  expect_rc 1; expect_out "NOBODY ANSWERS (missing)"; expect_out "!! ROLLING BACK"
+  expect_build "$CUR" old
+  finish
+fi
+
+if begin laptop-no-identity-configured-ok; then
+  laptop_setup post post; run_laptop FAKE_NO_IDENTITY=1
+  expect_rc 0; expect_out "control-plane identity     -> none is set on this machine"; expect_out "DEPLOY OK"
   finish
 fi
 
@@ -4415,14 +4463,14 @@ fi
 
 if begin act-route-silent-before-and-after-is-kept; then
   act_setup post post; run_act FAKE_ALWAYS_BAD=identity-unavailable
-  expect_rc 0; expect_out "COULD NOT PROBE (upstream: 429)"; expect_out "equally silent before the swap"
+  expect_rc 0; expect_out "NOBODY ANSWERS (missing)"; expect_out "nobody answered before the swap either"
   expect_out "ACTIVATED"; expect_loaded supervised
   finish
 fi
 
 if begin act-route-identity-regression-rolls-back; then
   act_setup post post; run_act FAKE_BAD=identity-unavailable
-  expect_rc 1; expect_out "it answered before the swap, so this IS a regression"; expect_out "!! ROLLING BACK"
+  expect_rc 1; expect_out "NOBODY ANSWERS (missing)"; expect_out "!! ROLLING BACK"
   expect_plist_orig; expect_build "$CUR" old
   finish
 fi
@@ -4430,7 +4478,7 @@ fi
 if begin act-baselines-before-the-bootout; then
   act_setup post post; run_act
   expect_rc 0; expect_out "baseline: provider=mounted  identity=stable  accounts=12  claude-socket=serving"
-  first_probe=$(grep -n "api/oauth/profile" "$C/log" | head -1 | cut -d: -f1)
+  first_probe=$(grep -n "/v1/messages" "$C/log" | head -1 | cut -d: -f1)
   first_bootout=$(grep -n "^launchctl bootout" "$C/log" | head -1 | cut -d: -f1)
   [ -n "$first_probe" ] && [ "$first_probe" -lt "${first_bootout:-0}" ] && ok || bad "no route probe before the bootout"
   finish

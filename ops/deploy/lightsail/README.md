@@ -77,7 +77,8 @@ ops/deploy/lightsail/push-box.sh deploy /tmp/subrouter-linux --host ubuntu@box
 
 `deploy-box.sh` stages the build beside the running binary and renames it, never writing over a running file. Then the new build takes over with something serving throughout (PATCHES §151.3), and the script checks:
 
-- that the provider path and the admin path answer on the private listener;
+- that the provider path is there on each listener, asked with `TRACE`, which the daemon answers itself, so no provider sees a deploy;
+- that the admin path answers on the private listener;
 - that the box lists at least as many accounts as before the swap;
 - that the public listener, when there is one, reads stats with the proxy token, refuses the admin token, and answers 404 on every private route;
 - that `/_subrouter/ready` turns ok, which only warns, and that the Codex records pass the isolation check.
