@@ -33,7 +33,9 @@ jobs:
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
       - name: Run it
-        run: go test ./internal/edge -v -timeout 20m -worlds 25
+        env:
+          EDGE_TAGS: subrouter_front
+        run: go test ./internal/edge -v -timeout 50m -worlds 40
 
       - name: Refuse a known break that main does not list
         if: ${{ !cancelled() && github.ref != 'refs/heads/main' }}
@@ -44,3 +46,17 @@ jobs:
           grep -v '^#' ${list} | sort > /tmp/here
           new="$(grep -v '^#' /tmp/main | sort | comm -13 - /tmp/here)"
           [ -z "${new}" ] || { echo "::error title=The list of known breaks only gets shorter::${new}"; exit 1; }
+
+  old:
+    name: The old suites with a front in every server
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ["./internal/proxy -skip ^Test[A-L]", "./internal/proxy -run ^Test[A-L]", "./cmd/subrouter ./internal/relay ./internal/standby"]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - run: CGO_ENABLED=0 go test -tags subrouter_front -timeout 45m ${{ matrix.part }}
