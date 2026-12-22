@@ -29,6 +29,42 @@ func (m *Machine) profile(account string) string {
 	return dir[1]
 }
 
+// claudeCodeRenews has Claude Code renew a login that it shares with this machine's daemon: it takes its own locks, as
+// claude_code_lock.go describes them, asks the provider, writes the file, and lets go.
+func (m *Machine) claudeCodeRenews(a *Account, takes time.Duration) (done chan bool) {
+	dir := m.profile(a.Name)
+	locks := []string{filepath.Join(dir, ".oauth_refresh.lock"), dir + ".lock"}
+	for _, l := range locks {
+		if err := os.Mkdir(l, 0o700); err != nil {
+			return nil // the daemon has it
+		}
+	}
+	done = make(chan bool)
+	time.AfterFunc(takes, func() {
+		m.lab.mu.Lock()
+		if !a.Dead && !a.OnHold {
+			a.spent[a.refresh] = true
+			a.issue(time.Now())
+			m.lab.tape.line("  provider renews %s for Claude Code", a.Name)
+		}
+		m.lab.mu.Unlock()
+		m.write(a, "max")
+		for _, l := range locks {
+			must(os.RemoveAll(l))
+		}
+		close(done)
+	})
+	return done
+}
+
+// write puts the login of an account into its file, as another program than the daemon does it.
+func (m *Machine) write(a *Account, plan string) {
+	m.lab.mu.Lock()
+	text := must1(json.Marshal(map[string]any{"claudeAiOauth": map[string]any{"accessToken": a.access, "refreshToken": a.refresh, "expiresAt": a.expires.UnixMilli(), "scopes": []string{"user:inference", "user:profile"}, "subscriptionType": plan}}))
+	m.lab.mu.Unlock()
+	must(os.WriteFile(filepath.Join(m.profile(a.Name), ".credentials.json"), text, 0o600))
+}
+
 var logins = []Scenario{
 	{"an-account-on-hold", virtual, func(s *Stage) {
 		d := s.daemon("mac")
@@ -47,28 +83,9 @@ var logins = []Scenario{
 		mac.up()
 		a1 := &Account{Name: "a1", Week: 50, LoginFor: 65 * time.Minute}
 		mac.hold(a1)
-		dir := mac.profile("a1")
 		time.Sleep(65*time.Minute - 5*time.Second)
-		// Claude Code's own lock, and then its own renewal: claude_code_lock.go says how it goes about it.
-		locks := []string{filepath.Join(dir, ".oauth_refresh.lock"), dir + ".lock"}
-		for _, l := range locks {
-			must(os.MkdirAll(l, 0o700))
-		}
 		s.say("Claude Code, running on the same login, takes its lock to renew it")
-		done := make(chan bool)
-		time.AfterFunc(10*time.Second, func() {
-			s.mu.Lock()
-			a1.spent[a1.refresh] = true
-			a1.issue(time.Now())
-			text := must1(json.Marshal(map[string]any{"claudeAiOauth": map[string]any{"accessToken": a1.access, "refreshToken": a1.refresh, "expiresAt": a1.expires.UnixMilli(), "scopes": []string{"user:inference", "user:profile"}, "subscriptionType": "max"}}))
-			s.mu.Unlock()
-			must(os.WriteFile(filepath.Join(dir, ".credentials.json"), text, 0o600))
-			for _, l := range locks {
-				must(os.RemoveAll(l))
-			}
-			s.say("Claude Code has the new login")
-			close(done)
-		})
+		done := mac.claudeCodeRenews(a1, 10*time.Second)
 		time.Sleep(6 * time.Second)
 		mac.chat("s1", opus).until(5*time.Second, 5)
 		<-done
