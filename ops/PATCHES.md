@@ -6987,3 +6987,20 @@ Five tests in `cmd/subrouter` are red under `sr-local-ci` on the Mac at every co
 - Knobs: none.
 - Code: `session/body_inspect.go`, `session/body.go`
 - Tests: `TestWalkJSONFieldsMatchesTreeSearch`, `TestTheModelIsFoundWithoutReadingTheConversation`, `TestABodyOfNothingButBracketsDoesNotEndTheProcess`
+
+## 156. An account takes the sessions its week needs, by what a session was measured to spend
+
+- What: the model (§146) counts how many sessions an account takes from what a running session spends there an hour, as measured. It had two constants for that: 1.5% of a week an hour, measured in §72, and 6.25% of a week a session.
+- What: a standard account takes 16 sessions however far off its roll is. When it burns down, it takes a target instead: what is left, over the hours until it is lost times that burn, from 1 to 64. The owner, 2026-12-21: "let's just do 16 and 64 because why not?", and "If it has 2% and 20 hours left, it absolutely can just aim for a target of 2 or 1".
+- What starts the burn-down: 16 sessions would not finish what is left before the roll or the expiry of a saved reset, or they would finish it within 2 hours. Of the sessions running at any moment 82% end within 2 hours, so from there most end where they are, and few new ones come. Sessions above the target stay.
+- Why: since §141 most sessions are subagents and burn less. The boxes' logs have 0.012 to 0.040 of a week an hour for a session from 2026-12-19 to 12-21, and 0.004 to 0.007 on 12-22. An account with 86% left and 10.7 hours to go was allowed 14 sessions at 0.004, and fewer as it emptied. It needs 20 all the way.
+- The measure: what the week's meter rose, over the hours of sessions with a request in flight, in the last two hours. An account's own figure counts as much as its pool's at 10 session-hours, and the pool's as much as the default of 0.015 at 10. So 15 sessions weigh it half in 40 minutes, and a daemon with 40 sessions is halfway off the default 15 minutes after a restart. The meters move in whole percents, which over 10 session-hours is 0.001.
+- How fast it follows: a change in what sessions spend, such as fast mode or a heavy session among small ones, is half in after an hour and wholly after two. What is left is read every time, so the number of sessions corrects itself before that.
+- A claim keeps the roll and gives the week back. The measure now starts again there. It read no burn until the week was as empty as before.
+- A daemon publishes the figure as `session_burn` for each of its accounts, in weeks of the standard plan, and its peers count by it. A peer from before this gets the default.
+- The usual number, the most and the default go by plan size: a Max 5x account takes 4 and up to 16.
+- Not measured: Codex. Its accounts count by the default of 0.015 of a Plus week, as before.
+- Knobs: none. `usualSessions` and `mostSessions` stand together in `internal/budget/budget.go`.
+- Code: `internal/budget/budget.go` (`Most`, `Burned`), `selectacct/pace.go` (`Burned`), `internal/proxy/budget.go` (`withSessionBurn`)
+- Tests: `TestAnAccountTakesTheSessionsThatFinishItsWeek`, which failed before the change with 14 sessions against 20.1, `TestHowManySessionsAnAccountTakes`, `TestTheBurnFollowsAChangeWithinTwoHours`, `TestPaceTrackerStartsAgainAtAClaim`, `TestAPeerGoesByTheBurnItsHolderMeasured`, `TestTheLastDayIsSpentWhateverASessionBurns`
+- Amends: §146 (the model now has a history of two hours, and its numbers), §146.1 (a full five-hour window takes more sessions)

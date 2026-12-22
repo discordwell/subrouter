@@ -106,7 +106,7 @@ func (s Server) handleBudget(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 	report := BudgetReport{GeneratedAt: now.UTC(), Routing: BudgetRouting(), Accounts: []BudgetedEntry{}, UnreadPeers: map[string]string{}}
 	scheduler := s.selectionScheduler("", "")
-	for _, row := range s.withRequestTimeExhaustionWindows(s.withHeldResets(s.AccountRef.lastReadings())) {
+	for _, row := range s.withRequestTimeExhaustionWindows(s.ownRows()) {
 		if s.pinOnlyAccount(row.ID) {
 			continue
 		}
