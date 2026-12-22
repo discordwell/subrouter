@@ -7256,3 +7256,30 @@ Five tests in `cmd/subrouter` are red under `sr-local-ci` on the Mac at every co
 - Code: `selectacct/pace.go` (`paceSeries.burned`)
 - Tests: `TestTheBurnAfterAStartIsNearTheTrueOne`: 11 accounts, whole percents 5 minutes late, a true burn of 0.0077, 30 draws. It stays within 15% from the first hour on, and at or under 0.010 before. The code before this read over 0.010 after 18 minutes in the first draw.
 - Amends: §156 (the measure), §156.3
+
+## 158. Code that nothing runs is gone
+
+- What: ten parts of the tree that no machine, person or agent used are deleted, 79,000 lines of 573,000. Nothing in use changes.
+- Why: the owner, 2026-12-22: "it has become bloated because I'm only really developing by adding patches on top whenever I see something break." In a month of agent transcripts and in the shell history nobody ran any of it as a tool, and no daemon's settings turn any of it on.
+- To find a part again: it is in `d8ba61c2`, the commit before the first cut, as `git show d8ba61c2:<path>`.
+
+  | Gone | Lines | Proof |
+  |---|---|---|
+  | `cmd/subrouter-transport-observer` | 19,322 | same program |
+  | `deploy/gcp`, `gcp-deploy.yml` and their tests | 16,063 | same program |
+  | `cloudflare/`, `cloudflare-do.yml` | 13,944 | same program |
+  | `deploy/macos` but for its lease library, `deploy/fly-egress` | 11,022 | same program, deploy-script tests |
+  | `cutovercanary` and its command, `subrouter-debit-calibration`, `pinprobe` | 5,084 | same program |
+  | the code of `sr update`, `sr rollback` and `sr host`, which §23 left without a caller | 5,274 | same answers |
+  | `subrouter front`, `subrouter listener-transfer` | 3,331 | same answers but for these two |
+  | `ops/bin/sr-plot`, the Python one. `sr plot` is Go | 1,172 | same program as the row above |
+  | `srdash`, `claudemode`, `codexmode` in `ops/bin` | 1,205 | nothing calls them |
+  | the reader of browser cookies for a Claude account's prepaid balance | 2,624 | same answers |
+
+- Same program: built with the same flags and version stamp, it has the same SHA-256 before and after, for macOS, Linux and Windows. Same answers: 509 runs of every command word, bare, with `--help` and with a word it does not know, print the same in a container with no network.
+- What stays, because it is in use since §151.3: the part of `front.go` that takes the socket systemd passes, now in `public_listener.go`. A supervised box gets `:31415` through it. `internal/front` is the supervisor's router and stays. So does `deploy/macos/mutation-lease-lib.sh`, which the laptop's deploy loads.
+- Changed for a user: `front` and `listener-transfer` are unknown commands. `SUBROUTER_CLAUDE_WEB_BALANCE` does nothing, and `/_subrouter/claude-web-balance` answers 404. `install-launchd` without a LaunchDaemon says to create one, and no longer names a script. A release no longer carries `install-front-slots.sh` and `deployment-contract.py`, which only the Google Cloud deploy read.
+- Left without a user, and kept: the route `/_subrouter/cutover-challenge`, and `proxyToken` in `servers.json`, which only `claudemode` read.
+- A merge of upstream stops at each deleted file that upstream changed. `git rm` settles it.
+- Knobs: none.
+- Amends: §23 (the unwired code is gone), §43 (`claudemode`, `srdash`), §107 (the files in a release)
