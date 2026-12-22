@@ -558,7 +558,7 @@ func TestCredentialFailureAtomicallyAdvancesAccountSnapshot(t *testing.T) {
 	ref.AdvanceAccountGenerationWithAccounts(1, 1, []account.Account{old})
 
 	if !ref.MarkCredentialExhaustedForSnapshot(
-		current.Provider, current.ID, current.CredentialIdentity(), time.Now().Add(time.Hour),
+		current.Provider, current.ID, current.CredentialIdentity(), time.Now().Add(time.Hour), nil,
 		2, 2, []account.Account{current},
 	) {
 		t.Fatal("current credential failure was dropped before the reload publisher synchronized")
@@ -567,7 +567,7 @@ func TestCredentialFailureAtomicallyAdvancesAccountSnapshot(t *testing.T) {
 		t.Fatal("current credential was not excluded")
 	}
 	if ref.MarkCredentialExhaustedForSnapshot(
-		old.Provider, old.ID, old.CredentialIdentity(), time.Now().Add(time.Hour),
+		old.Provider, old.ID, old.CredentialIdentity(), time.Now().Add(time.Hour), nil,
 		1, 1, []account.Account{old},
 	) {
 		t.Fatal("stale credential snapshot regressed the scheduler generation")
@@ -581,13 +581,13 @@ func TestCredentialFailureSnapshotPrunesRemovedAccountAtSameRevision(t *testing.
 	ref.MarkExhaustedUntil(removed.Provider, removed.ID, "", time.Now().Add(time.Hour))
 
 	if !ref.MarkCredentialExhaustedForSnapshot(
-		kept.Provider, kept.ID, kept.CredentialIdentity(), time.Now().Add(time.Hour),
+		kept.Provider, kept.ID, kept.CredentialIdentity(), time.Now().Add(time.Hour), nil,
 		1, 1, []account.Account{kept},
 	) {
 		t.Fatal("credential snapshot was rejected")
 	}
 	if !ref.MarkCredentialExhaustedForSnapshot(
-		kept.Provider, kept.ID, kept.CredentialIdentity(), time.Now().Add(time.Hour),
+		kept.Provider, kept.ID, kept.CredentialIdentity(), time.Now().Add(time.Hour), nil,
 		1, 1, []account.Account{kept},
 	) {
 		t.Fatal("same-revision credential snapshot was rejected")
@@ -1220,5 +1220,27 @@ func TestSchedulerRefScoredSurvivesAnAccountReload(t *testing.T) {
 	fresh.Set(NewScheduler(nil))
 	if !fresh.Scored() {
 		t.Fatal("a publish leaves the ref unscored")
+	}
+}
+
+// A mark that lapses only so that the account is tried again names no time.
+func TestOnlyALimitHasATimeAtWhichItRolls(t *testing.T) {
+	now := time.Now()
+	rolls := now.Add(time.Hour)
+	ref := NewSchedulerRef(NewScheduler(nil))
+	ref.MarkExhaustedUntil(account.ProviderCodex, "a", "", rolls)
+	if at, known := ref.LimitRollsAt(account.ProviderCodex, "a", "gpt", now); !known || !at.Equal(rolls) {
+		t.Fatalf("a spent limit rolls at %v (known %t), want %v", at, known, rolls)
+	}
+	ref.MarkModelIncompatible(account.ProviderCodex, "a", "gpt")
+	if at, known := ref.LimitRollsAt(account.ProviderCodex, "a", "gpt", now); known {
+		t.Fatalf("an account without the model has a time: %v", at)
+	}
+	if _, known := ref.LimitRollsAt(account.ProviderCodex, "a", "other", now); !known {
+		t.Fatal("another model lost its time")
+	}
+	ref.MarkAccountUnavailableUntil(account.ProviderCodex, "a", rolls)
+	if at, known := ref.LimitRollsAt(account.ProviderCodex, "a", "other", now); known {
+		t.Fatalf("an account that is refused has a time: %v", at)
 	}
 }

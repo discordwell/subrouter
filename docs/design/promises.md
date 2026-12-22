@@ -144,7 +144,7 @@ The owner decides about a gap: a daemon with neither an admin token nor an impor
 
 A refusal names every account, the reason, and a time still to come.
 
-Held by every refusal with a time in it, and by `both-windows-are-spent`: an account must be free at that time. `a-login-ends-while-its-account-is-spent` and `only-an-account-on-hold-has-room` show where today's program breaks it. Not tested yet: that every account and its reason is named.
+Held by every refusal with a time in it, and by `both-windows-are-spent`: an account must be free at that time. An account that no time brings back is named with what does: `a-login-ends-while-its-account-is-spent`, `only-an-account-on-hold-has-room`. Not tested yet: that every account and its reason is named.
 
 ### Update without a gap
 

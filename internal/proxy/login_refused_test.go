@@ -282,9 +282,82 @@ func TestAMemberIsNotToldWhoseLoginHasEnded(t *testing.T) {
 	member := httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
 	member = member.WithContext(context.WithValue(member.Context(), requestCallerKey{}, requestCaller{role: accesstoken.RoleMembership}))
 	for _, wait := range []int64{0, 2820} {
-		refusal := &poolExhaustedError{provider: accounts.ProviderClaude, refused: []refusedLogin{{accountID: "one"}, {accountID: "two"}}, retryAfterSeconds: wait}
+		refusal := &poolExhaustedError{provider: accounts.ProviderClaude, refused: []refusedLogin{{accountID: "one"}, {accountID: "two", cause: errors.New("account_on_hold")}}, retryAfterSeconds: wait}
 		if told := refusal.tell(member, refusal); !strings.Contains(told, "refused an account's login") || strings.Contains(told, "one") || strings.Contains(told, "two") {
 			t.Errorf("a member is told %q", told)
 		}
+	}
+}
+
+// An account waits for its limit to roll, and its login ends meanwhile. The
+// daemon's own usage read is told so, and no turn is. The refusal does not
+// promise the account any more, until the provider takes the same login again.
+func TestWhatAUsageReadIsToldCountsForTheRefusal(t *testing.T) {
+	for _, provider := range []accounts.Provider{accounts.ProviderClaude, accounts.ProviderCodex} {
+		t.Run(string(provider), func(t *testing.T) {
+			var ended atomic.Bool
+			client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				status, body := http.StatusOK, `{"rate_limit":{"primary_window":{"used_percent":100,"limit_window_seconds":18000}}}`
+				if ended.Load() {
+					status, body = http.StatusUnauthorized, `{"error":{"type":"authentication_error","code":"token_invalidated"}}`
+				}
+				return &http.Response{StatusCode: status, Status: http.StatusText(status), Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+			})}
+			pool := []accounts.Account{{ID: "one", Provider: provider, AuthMode: accounts.AuthModeOAuth, Token: "tok-one"}}
+			server := Server{AccountRef: NewAccountRef(accounts.CodexStore{Dir: t.TempDir()}, pool, client),
+				SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler(nil))}
+			server.Handler()
+			server.SchedulerRef.MarkExhaustedUntil(provider, "one", "", time.Now().Add(47*time.Minute))
+			for _, over := range []bool{false, true, false} {
+				ended.Store(over)
+				_, _, _, _ = server.AccountRef.fetchAccountUsageLive(context.Background(), client, pool[0])
+				refusal := server.poolExhaustedError(provider, pool, "")
+				if named := len(refusal.refused) == 1; named != over || (refusal.retryAfterSeconds == 0) != over {
+					t.Errorf("login ended %t: %s", over, refusal.tell(httptest.NewRequest(http.MethodPost, "/", nil), refusal))
+				}
+			}
+		})
+	}
+}
+
+// An account that the provider holds is named with what the provider says, to
+// the turn that finds it out and to the next ones, and with no time.
+func TestAnAccountOnHoldIsNamedAndNotPromised(t *testing.T) {
+	body := `{"error":{"type":"account_on_hold","message":"account_on_hold: this account is restricted"}}`
+	for provider, refused := range map[accounts.Provider]error{
+		accounts.ProviderClaude: errors.New("Claude OAuth refresh failed: 403 Forbidden: " + body),
+		accounts.ProviderCodex:  &accounts.CodexAuthRefreshError{StatusCode: http.StatusForbidden, Body: body},
+	} {
+		t.Run(string(provider), func(t *testing.T) {
+			store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			pool := []accounts.Account{{ID: "one", Provider: provider, AuthMode: accounts.AuthModeOAuth, Token: "tok-one"}}
+			daemon := httptest.NewServer(Server{Sessions: store, MaxBodyBytes: 1 << 20,
+				Upstream: mustURL(t, "http://127.0.0.1:1"), ClaudeUpstream: mustURL(t, "http://127.0.0.1:1"),
+				AccountRef:       NewAccountRef(accounts.CodexStore{Dir: t.TempDir()}, pool, nil),
+				SchedulerRef:     selectacct.NewSchedulerRef(selectacct.NewScheduler([]selectacct.Score{{AccountID: "one", Provider: provider, Headroom: 1, ShortHeadroom: 1}})),
+				RefreshAccountFn: func(_ context.Context, account accounts.Account) (accounts.Account, error) { return account, refused },
+			}.Handler())
+			defer daemon.Close()
+			path := map[accounts.Provider]string{accounts.ProviderClaude: "/v1/messages", accounts.ProviderCodex: "/v1/responses"}[provider]
+			for turn := 1; turn <= 3; turn++ {
+				request, _ := http.NewRequest(http.MethodPost, daemon.URL+path, strings.NewReader(`{"model":"claude-opus-5","messages":[]}`))
+				request.Header.Set("X-Subrouter-Agent", string(provider))
+				request.Header.Set("X-Subrouter-Session", "sess")
+				response, err := http.DefaultClient.Do(request)
+				if err != nil {
+					t.Fatal(err)
+				}
+				read, _ := io.ReadAll(response.Body)
+				response.Body.Close()
+				told := string(read)
+				if response.StatusCode != http.StatusServiceUnavailable || response.Header.Get(subrouterReasonHeader) != loginRefusedReason ||
+					!strings.Contains(told, `"one" on hold and says "account_on_hold: this account is restricted"`) || retryAfterToken.MatchString(told) || response.Header.Get("Retry-After") != "" {
+					t.Errorf("turn %d got %d for %q: %s", turn, response.StatusCode, response.Header.Get(subrouterReasonHeader), told)
+				}
+			}
+		})
 	}
 }

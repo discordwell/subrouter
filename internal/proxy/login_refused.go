@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 )
 
 // loginRefusedReason is X-Subrouter-Reason when no account took the turn, the
@@ -52,14 +53,16 @@ func (s Server) markRefusedSocket(account accounts.Account, poolModel string, re
 	return true, ""
 }
 
-// refusedLogin is an account that only a new sign-in brings back.
+// refusedLogin is an account that no time brings back, but a person: with a new
+// sign-in, or with what the provider asks for where it holds the account.
 type refusedLogin struct {
 	accountID string
-	cause     error // what was said to its renewal, nil when a turn was refused
+	cause     error // why it was not renewed, nil when the provider refused it
 }
 
-// refusedLogin reports an account whose login has ended, by a mark that a turn
-// or a renewal left or by what is on record for its credential.
+// refusedLogin reports an account whose login does not work, by the mark that the
+// choice goes by (markCredentialRefused) or by what is on record for its
+// credential.
 func (s Server) refusedLogin(account accounts.Account, now time.Time) (refusedLogin, bool) {
 	login := refusedLogin{accountID: account.ID}
 	if account.AuthMode != accounts.AuthModeOAuth {
@@ -69,21 +72,45 @@ func (s Server) refusedLogin(account accounts.Account, now time.Time) (refusedLo
 		login.cause = errors.New(cause)
 		return login, true
 	}
-	_, revoked := claudeCredentialRevokedSince(s.claudeCostStore(), account)
-	return login, revoked || s.SchedulerRef.CredentialRefused(schedulerAccountProvider(account.Provider), account.ID, now)
+	if _, revoked := claudeCredentialRevokedSince(s.claudeCostStore(), account); revoked {
+		return login, true
+	}
+	cause, refused := s.SchedulerRef.CredentialRefused(schedulerAccountProvider(account.Provider), account.ID, now)
+	login.cause = cause
+	return login, refused
 }
 
-// refusedLoginsMessage names the accounts and how to sign each in again.
+// refusedLoginsMessage names the accounts and what brings each back.
 func refusedLoginsMessage(r *http.Request, provider accounts.Provider, refused []refusedLogin) string {
 	if servingAccountHidden(r) {
 		return fmt.Sprintf("%s refused an account's login", provider)
 	}
-	var logins []string
+	var ended, says []string
 	for _, login := range refused {
-		repair, _ := pinnedAccountHints(provider, login.accountID, login.cause, pinnedAccountRepairHost(r))
-		logins = append(logins, fmt.Sprintf("account %q (%s)", login.accountID, repair))
+		switch {
+		case accountOnHold(login.cause):
+			says = append(says, fmt.Sprintf("%s has put account %q on hold and says %q (a new sign-in does not lift that: ask its support, or add another account)",
+				provider, login.accountID, holdMessage(login.cause)))
+		case errors.Is(login.cause, agentclaude.ErrCredentialUnavailable):
+			says = append(says, fmt.Sprintf("the login of account %q cannot be read on the machine that holds it (%s)", login.accountID, login.cause))
+		default:
+			repair, _ := pinnedAccountHints(provider, login.accountID, login.cause, pinnedAccountRepairHost(r))
+			ended = append(ended, fmt.Sprintf("account %q (%s)", login.accountID, repair))
+		}
 	}
-	return fmt.Sprintf("%s refused the login of %s", provider, strings.Join(logins, " and of "))
+	if len(ended) > 0 {
+		says = append(says, fmt.Sprintf("%s refused the login of %s", provider, strings.Join(ended, " and of ")))
+	}
+	return strings.Join(says, "; ")
+}
+
+// holdMessage is the provider's own sentence in the refusal of a renewal.
+func holdMessage(cause error) string {
+	_, body, _ := strings.Cut(cause.Error(), "{")
+	if said := agentclaude.ParseErrorEnvelope([]byte("{" + body)).Message; said != "" {
+		return said
+	}
+	return "account_on_hold"
 }
 
 // loginRefusedError is the refusal of a turn once the provider refused the login

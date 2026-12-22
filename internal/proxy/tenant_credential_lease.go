@@ -412,7 +412,9 @@ func selectTenantCredentialLeaseAccount(
 		}
 		if err != nil {
 			placement.Release()
-			server.markAccountExhaustedRefreshFailure(account, err)
+			if !refreshFailureCannotServe(err) || refreshFailureIsTransient(ctx, err) {
+				server.markAccountExhausted(account.Provider, account.ID, "")
+			}
 			if until, blocked := tenantCredentialLeaseTrustedBlockedUntil(
 				server, account, tenantCredentialLeasePoolModel(provider, input.Model, server.scheduler()), time.Now(),
 			); blocked && (retryAt.IsZero() || until.Before(retryAt)) {

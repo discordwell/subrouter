@@ -121,8 +121,8 @@ func (e *poolExhaustedError) tell(r *http.Request, err error) string {
 // being exhausted. One account is usable again only when all of its
 // exhausting conditions clear: every measured usage window at zero headroom
 // (short/5h and weekly alike, read from the measured scores without the
-// request-time overlays) and any request-time mark (an upstream 429's reset,
-// credential or model exclusion). Accounts with any unknown part are skipped;
+// request-time overlays) and the reset that an upstream 429 named
+// (LimitRollsAt). Accounts with any unknown part are skipped;
 // zero means no account's recovery time is known, and the caller must not
 // guess.
 func (s Server) poolNextAvailable(candidates []accounts.Account, poolModel string, now time.Time) time.Time {
@@ -142,8 +142,12 @@ func (s Server) poolNextAvailable(candidates []accounts.Account, poolModel strin
 			continue
 		}
 		if s.SchedulerRef != nil {
-			if mark, blocked := s.SchedulerRef.ExplicitBlockedUntilFor(provider, account.ID, poolModel, now); blocked && mark.After(clears) {
-				clears = mark
+			rolls, known := s.SchedulerRef.LimitRollsAt(provider, account.ID, poolModel, now)
+			if !known {
+				continue
+			}
+			if rolls.After(clears) {
+				clears = rolls
 			}
 		}
 		if clears.IsZero() {
@@ -162,7 +166,7 @@ var retryAfterTokenPattern = regexp.MustCompile(`retry after \d+s`)
 
 // accountSelectionFailureReason labels a failed account selection for the
 // traffic sample, the log, and X-Subrouter-Reason: pool_exhausted when every
-// account is out of quota, login_refused when only a sign-in is known to help,
+// account is out of quota, login_refused when no time brings one back,
 // account_selection for anything else (a refresh failure, a broker error, no
 // account for the provider).
 func accountSelectionFailureReason(err error) string {
