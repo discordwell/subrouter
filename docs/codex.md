@@ -60,6 +60,22 @@ ad` gets `Did you mean: sr codex add`), and an account command after Codex's
 own options (`sr codex -m o3 list`) each get an answer and start nothing. Put
 `--` before a word to send it to Codex as a prompt: `sr codex -- move`.
 
+### Where the launcher keeps its settings
+
+Bare `sr codex`, `sr codex resume` and `sr codex fork` put this provider in
+their own Codex home, `~/.subrouter/codex-home`, instead of passing it as `-c`
+flags. Codex runs a warm shared background server per Codex home, but any `-c`
+flag makes it start a cold in-process server on every launch. That home's
+`config.toml` is regenerated each launch from yours, plus the provider; settings
+Codex saves there from inside `sr codex` (`/model`, dismissed notices, project
+and hook trust) are kept unless you change the same setting in your own config.
+Every other entry links to your Codex home, so sessions, auth, skills and
+plugins are shared with plain `codex`. Launches that need per-launch settings
+(`-m`, `-c`, `--profile`, account or user pins, `SUBROUTER_CODEX_BASE_URL`,
+the built-in local relay, `exec`) keep the `-c` flags. Set
+`SUBROUTER_CODEX_SHARED_DAEMON=0` to always use them. `sr codex` never edits
+your own `~/.codex/config.toml`.
+
 ### Pool credentials and your own Codex login
 
 `~/.codex/auth.json` is your own interactive login (Codex.app, plain `codex`),
@@ -79,7 +95,7 @@ its next expiry. A refused record also scores zero from the daemon's first
 usage sweep, so no new session is placed on it, and its `sr status` row shows
 the refusal from that sweep on, never the meters it had while it served.
 
-[Codex accounts](../README.md#codex-accounts) in the README lists every
+[Codex accounts](reference/codex-accounts.md) lists every
 `sr codex <verb>` command, what an add prints, and the three reasons a record
 does not serve. These commands show and repair such records:
 
@@ -308,6 +324,25 @@ experimental_realtime_ws_base_url = "http://100.64.0.1:31415/v1"
 
 Use `--no-codex-config` to change only Subrouter's selected server. Use `sr server use local` or `sr server clear-default` to restore local routing. When a remote server is selected, bare `sr` and `sr status` render that server's usage table.
 
+The server name is a local nickname. `sr server rename <old> <new>` changes it. For one command, set `SUBROUTER_CODEX_SERVER=team`.
+
+Account commands follow the selected target. While `team` is selected, `sr add`, `sr add-key`, `sr list`, `sr usage`, `sr pick`, `sr reset` and `sr remove` act on that server. `sr status` shows the local pool and then each configured server's. A command that cannot act on a server fails before it edits a local login. `SUBROUTER_CODEX_SERVER=local sr <command>` acts on this machine once.
+
+### Pin a server to its Tailscale node
+
+For a server reached through Tailscale, record its node ID, so that a new MagicDNS name does not strand the clients:
+
+```bash
+sr server add team \
+  --url http://current-host.example.ts.net:31415 \
+  --tailscale-node-id nEXAMPLE11CNTRL \
+  --default
+```
+
+Subrouter reads `tailscale status --json` and requires that exact node ID. It uses the stored URL only while its host is one of that node's addresses and its health check passes. Otherwise it tries the node's current name and Tailscale addresses, checks each, and updates the server's entry. It never matches a similar host name. If it finds nothing in time, the command fails. A default server with no pinned node may instead fall back to a healthy local daemon, unless an environment variable names the server.
+
+`sr server add` with a different `--url` clears the node ID unless you give it again.
+
 ## Codex Desktop
 
 Codex Desktop has two outbound paths:
@@ -417,4 +452,4 @@ sr az test            # one forced request through the daemon
 sr az codex exec "…"  # Codex with every request forced onto Azure
 ```
 
-`sr az codex` pins Codex to a provider that sends `X-Subrouter-Azure: force` and disables WebSockets, because Azure has no WebSocket Responses surface. The daemon rejects a forced request it cannot serve rather than answering from the ChatGPT pool. See the README for the full behavior and configuration.
+`sr az codex` pins Codex to a provider that sends `X-Subrouter-Azure: force` and disables WebSockets, because Azure has no WebSocket Responses surface. The daemon rejects a forced request it cannot serve rather than answering from the ChatGPT pool. [Finish Codex turns on Azure](guides/azure-fallback.md) has the full behavior and the configuration.
