@@ -809,8 +809,14 @@ func (r srRunner) deleteServerClaudeCopy(ctx context.Context, server srServerCon
 // asks nobody.
 func (r srRunner) renameClaudeProfile(ctx context.Context, oldName, newName string) error {
 	store := agentclaude.DefaultStore()
-	if _, ok := store.FindProfile(oldName); !ok {
+	profile, ok := store.FindProfile(oldName)
+	if !ok {
 		return fmt.Errorf("no local Claude profile named %q", oldName)
+	}
+	if profile.MovingTo != "" {
+		program := r.programOrSubrouter()
+		return fmt.Errorf("%s is moving to %s, which may hold its login by that name already, so it is not renamed; finish the move with `%s claude move %s %s`, or end it with `%s claude move %s --cancel`, and rename it then",
+			oldName, profile.MovingTo, program, oldName, profile.MovingTo, program, oldName)
 	}
 	for _, server := range r.renameCheckTargets() {
 		statuses, ok, err := r.fetchServerUsageStatuses(ctx, server)

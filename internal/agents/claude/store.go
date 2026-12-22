@@ -128,8 +128,8 @@ type Profile struct {
 	Supersedes []string `json:"supersedes,omitempty"`
 }
 
-// ErrProfileMoving is a refresh refused because the profile is marked as
-// moving to a server (Profile.MovingTo).
+// ErrProfileMoving is a refresh, or a new name, refused because the profile is
+// marked as moving to a server (Profile.MovingTo).
 var ErrProfileMoving = errors.New("Claude profile is moving to a server")
 
 // MarkProfileMoving marks a profile as moving to server. Its caller holds the
@@ -2234,6 +2234,11 @@ func (s Store) RenameProfile(oldName, newName string) error {
 	}
 	if oldName == newName {
 		return nil
+	}
+	if profile.MovingTo != "" {
+		// The server may hold this login already, under the old name. A new one
+		// here would hide that from the move that finishes it (PATCHES §163).
+		return fmt.Errorf("%w: %q is moving to %s and keeps its name until then", ErrProfileMoving, oldName, profile.MovingTo)
 	}
 	if _, exists := data.Profiles[newName]; exists {
 		return fmt.Errorf("a Claude profile named %q already exists", newName)

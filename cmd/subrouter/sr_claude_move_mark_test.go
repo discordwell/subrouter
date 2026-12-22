@@ -295,3 +295,38 @@ func TestANewCredentialClearsTheMark(t *testing.T) {
 	}
 	m.requireMarked("work", "")
 }
+
+// The server may hold the login of a move that was cut short. Under a new name
+// here, the next move or a --cancel would not find it there and would leave two
+// copies that both renew (PATCHES §163).
+func TestARenameInTheMiddleOfAMoveIsRefused(t *testing.T) {
+	m := newGrammarMachine(t, true, "home")
+	m.addOAuthProfile("work")
+	if err := agentclaude.DefaultStore().MarkProfileMoving("work", "home"); err != nil {
+		t.Fatal(err)
+	}
+	out, err := m.run("sr", "claude", "rename", "work", "lantern")
+	if err == nil {
+		t.Fatalf("renamed in the middle of a move:\n%s", out)
+	}
+	for _, way := range []string{"sr claude move work home", "sr claude move work --cancel"} {
+		if !strings.Contains(err.Error(), way) {
+			t.Errorf("the refusal does not name %q: %v", way, err)
+		}
+	}
+	m.requireLocalProfile("work")
+	m.requireNoLocalProfile("lantern")
+
+	// The move may begin between the command's look and its write.
+	if err := agentclaude.DefaultStore().RenameProfile("work", "lantern"); !errors.Is(err, agentclaude.ErrProfileMoving) {
+		t.Fatalf("the store renamed a moving profile: %v", err)
+	}
+
+	if err := agentclaude.DefaultStore().ClearProfileMoving("work"); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := m.run("sr", "claude", "rename", "work", "lantern"); err != nil {
+		t.Fatalf("rename once the move is over: %v\n%s", err, out)
+	}
+	m.requireRefreshToken("lantern")
+}
