@@ -57,6 +57,7 @@ type Account struct {
 	Takes                int           // turns at once, 0 for any number
 	Own                  bool          // its login came from its owner's own Codex or went there, so the pool does not serve it
 	InUse                bool          // and his Codex uses it now
+	Setup                string        // a token that is good for a year, renews nothing and may not look up its limits
 	OnHold               bool          // the provider renews no login of it, and serves what it has
 	Keeps                float64       // percent of its week that its owner keeps back
 	PinnedOnly           bool          // its owner keeps it for sessions that name it
@@ -184,6 +185,9 @@ func (a *Account) issue(now time.Time) {
 	}
 	if a.Codex {
 		a.access = a.jwt(now)
+	}
+	if a.Setup != "" {
+		a.access, a.refresh, a.expires = a.Setup, "a setup token renews nothing", now.Add(365*day)
 	}
 }
 
@@ -352,6 +356,8 @@ func (w *World) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
+	case path == "api.anthropic.com/api/oauth/usage" && a.Setup != "":
+		reply(403, map[string]any{"type": "error", "error": map[string]string{"type": "permission_error", "message": "OAuth token does not meet scope requirement user:profile"}})
 	case path == "api.anthropic.com/api/oauth/usage":
 		a.reads = append(a.reads, now)
 		w.tape.read("usage", a.Name)
