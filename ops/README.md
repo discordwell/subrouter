@@ -7,11 +7,9 @@ Tools and docs for running this fork on your own Mac and, optionally, your own L
 | `GETTING-STARTED.md` | The tutorial: from a fresh Mac to a working pool, and adding a box. |
 | `OPERATING.md` | Day-to-day operation: status and meters, dangerous commands, deploys, peers, held turns, saved resets, troubleshooting. |
 | `bin/srq` | Answers questions about the local daemon without its traps: `srq serving`, `srq pool`, `srq resets`, `srq burn`, `srq tokens`, `srq selftest`. `srq tokens` shows each account's tokens by kind, their cost at API list prices and how far they moved its meters. |
-| `bin/srdash` | Shows every pool this machine can reach on one page. |
 | `bin/srprobe` | Sends a request shaped like Claude Code's through a daemon. |
 | `bin/sr-triage` | Explains, read-only, why `sr` does nothing. |
 | `bin/sr-local-ci` | Runs the Go suite locally, isolated from the live pool, logins, and keychain. |
-| `bin/codexmode`, `bin/claudemode` | Start Codex or Claude Code against the pool that has capacity. |
 | `bin/claude-route` | Switches new Claude Code and Codex launches between the pool and your own login, and turns the daemon's Claude socket on and off. |
 | `bin/subrouter-quickstart` | Takes a Mac from nothing to a laptop daemon every client uses, and points no client at it until a separate process has proved a real turn through it. It can peer the laptop with your box. |
 | `bin/subrouter-remote-key` | Mints, checks and removes `<store>/remote.key`, which makes the remote commands exist (PATCHES §17). |

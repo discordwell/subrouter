@@ -155,8 +155,8 @@ type srServerConfig struct {
 	// membership token (PATCHES §43), which does nothing else, or the static
 	// proxy token.
 	// A tool that writes a client's base URL and bearer for this server
-	// (ops/bin/claudemode) writes this one, so the admin secret no
-	// longer lands in every settings.json that points at the box. sr itself
+	// can write this one, so the admin secret need not land in every
+	// settings.json that points at the box. sr itself
 	// does not send it yet: several of its launch paths choose a transport by
 	// whether the entry has a tenant key (secureTenantServerURLWithResolvers),
 	// and would carry this over plain HTTP to any host.
@@ -563,7 +563,7 @@ func (r srRunner) serverAdd(store srServerStore, args []string) error {
 	sshHost := flags.String("ssh-host", "", "SSH destination used by server install for hosts that are not GCP instances, such as user@mac-mini")
 	adminToken := flags.String("admin-token", "", "admin token for non-loopback _subrouter endpoints")
 	accountImportToken := flags.String("account-import-token", "", "token limited to protected HTTP account import")
-	proxyToken := flags.String("proxy-token", "", "token that only spends this server's pool (a named membership token); what claudemode writes into Claude Code settings")
+	proxyToken := flags.String("proxy-token", "", "token that only spends this server's pool (a named membership token), for a client's settings")
 	tenantKey := flags.String("tenant-key", "", "tenant key (srt_...) scoping this entry to one tenant on a multi-tenant server")
 	publicURL := flags.String("public-url", "", "internet-reachable TLS URL used when the tailnet is unavailable, such as https://box.example:31415")
 	fingerprint := flags.String("fingerprint", "", "SHA-256 certificate pin for --public-url, printed by the box at startup (required for it to be usable)")

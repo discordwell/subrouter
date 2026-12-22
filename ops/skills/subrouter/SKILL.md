@@ -92,7 +92,7 @@ To query a daemon over the tailnet, set `SUBROUTER_ADDR`, and `SUBROUTER_ADMIN_T
 
 `srq serving` prints `<account> on <peer>  [remote]` and exits 0 for a session that a peer serves (§49). It prints `unassigned (session ...)` and exits 1 when the daemon has no row for the session. Common causes are no model turn through this daemon yet, a client that does not route through subrouter, or a peer hold that lapsed after 70 idle minutes.
 
-Other read-only tools in `ops/bin`: `sr-triage` explains why `sr` does nothing, and `srdash` shows every pool this machine can reach. `ops/README.md` lists them all.
+`sr-triage`, also in `ops/bin` and read-only, explains why `sr` does nothing. `ops/README.md` lists every tool.
 
 ### Explain why the router picked an account
 
