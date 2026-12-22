@@ -619,6 +619,14 @@ func (l *Lab) off(m *Machine, d time.Duration) {
 	}
 }
 
+// refuses is a machine whose program is not there for a while: each connection to it is refused at once.
+func (l *Lab) refuses(m *Machine, d time.Duration) {
+	l.closed(Trouble{To: m.name, Err: syscall.ECONNREFUSED}, d)
+	for _, other := range l.machines {
+		l.net.lose(other.id, m.name, false)
+	}
+}
+
 // outage closes the way from every machine to both providers.
 func (s *Stage) outage(d time.Duration) {
 	s.lab.closed(Trouble{To: "provider", Err: noName}, d)

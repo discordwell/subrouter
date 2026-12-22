@@ -4,7 +4,14 @@ package edge
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -18,6 +25,27 @@ func (s *Stage) macAndBox(mine, theirs []*Account) (mac, box *Machine) {
 	box.hold(theirs...)
 	mac.knows(box)
 	return mac, box
+}
+
+// shows is the headers in which a word stands.
+func shows(h http.Header, word string) (names []string) {
+	for name, v := range h {
+		if strings.Contains(strings.Join(v, " "), word) {
+			names = append(names, name+": "+v[0])
+		}
+	}
+	return names
+}
+
+// macAndTwo is a laptop with two boxes, and an account on each.
+func (s *Stage) macAndTwo(mine, first, second *Account) (mac, one, two *Machine) {
+	mac, one, two = s.lab.machine("mac"), s.lab.machine("one").box(), s.lab.machine("two").box()
+	for i, m := range []*Machine{mac, one, two} {
+		m.up()
+		m.hold([]*Account{mine, first, second}[i])
+	}
+	mac.knows(one, two)
+	return mac, one, two
 }
 
 // An account that chats go to first, and one that they go to when they must.
@@ -369,6 +397,261 @@ var boxes = []Scenario{
 		s.say("box one says nothing any more")
 		s.quietly(func() { c.until(20*time.Second, 40) })
 		s.say("about %d minutes later the chat went on with %s", 10*int(time.Since(began).Minutes()/10+0.5), c.was)
+	}},
+	{"a-box-whose-handshakes-break", virtual, func(s *Stage) {
+		mac, _ := s.macAndBox([]*Account{disliked("m1")}, []*Account{liked("b1")})
+		c := mac.chat("s1", opus)
+		c.turn()
+		s.lab.lose(mac, "box", false)
+		s.lab.closed(Trouble{From: mac.id, To: "box", Err: errBreaks}, 40*time.Second)
+		s.say("the box restarts: for 40 seconds each connection to it breaks before a word was said")
+		c.turn()
+	}},
+	{"nobody-has-room-and-a-box-is-gone", virtual, func(s *Stage) {
+		mac, one, _ := s.macAndTwo(&Account{Name: "m1", Week: 100, WeekRolls: hours(90)}, liked("b1"), &Account{Name: "c1", Week: 100, WeekRolls: hours(70)})
+		s.lab.off(one, 10*time.Hour)
+		s.say("box one is gone, and it had the only account with room")
+		s.quietly(func() { mac.chat("s0", opus).until(20*time.Second, 60) })
+		time.Sleep(5 * time.Minute)
+		a := mac.chat("s1", opus).turn()
+		if s.say("a new chat is refused within a minute: %v", a.Took < time.Minute); a.Took >= time.Minute {
+			s.judge.broke(silentBox, "a turn waited %v for a box that had been gone for half an hour, and nobody else had room", a.Took.Round(time.Second))
+		}
+	}},
+	{"a-chat-moves-while-the-daemon-is-replaced", virtual, func(s *Stage) {
+		mac, _, _ := s.macAndTwo(disliked("m1"), liked("b1"), disliked("c1"))
+		c := mac.chat("s1", opus)
+		c.turn()
+		s.set("b1", func(a *Account) {
+			a.Next = []Answer{{Slow: 20 * time.Second, Wall: "5h"}}
+			a.Five, a.FiveRolls = 100, time.Now().Add(10*time.Minute)
+		})
+		s.say("a turn is on its way to b1, whose five hours are used up, and while it is there the daemon is replaced")
+		s.quietly(func() {
+			done := make(chan bool)
+			go func() { c.turn(); close(done) }()
+			time.Sleep(5 * time.Second)
+			mac.deploy()
+			mac.chat("s2", opus).turn() // the new worker has read where the chats live
+			<-done
+		})
+		s.say("the leaving worker moved the chat to %s. Ten minutes later b1 has room again", c.was)
+		time.Sleep(12 * time.Minute)
+		again := mac.chat("s1", opus) // on a new connection, which the new worker serves
+		again.was, again.last = c.was, c.last
+		again.turn()
+	}},
+	{"a-chat-moves-to-a-box-while-the-daemon-is-replaced", virtual, func(s *Stage) {
+		mac, _, _ := s.macAndTwo(&Account{Name: "m1", Week: 100, WeekRolls: hours(90)}, liked("b1"), disliked("c1"))
+		c := mac.chat("s1", opus)
+		c.turn()
+		s.set("b1", func(a *Account) {
+			a.Next = []Answer{{Slow: 20 * time.Second, Wall: "5h"}}
+			a.Five, a.FiveRolls = 100, time.Now().Add(10*time.Minute)
+		})
+		s.say("a turn is on its way to b1, whose five hours are used up, and while it is there the daemon is replaced")
+		s.quietly(func() {
+			done := make(chan bool)
+			go func() { c.turn(); close(done) }()
+			time.Sleep(5 * time.Second)
+			mac.deploy()
+			mac.chat("s2", opus).turn() // the new worker has read where the chats live
+			<-done
+		})
+		s.say("the leaving worker moved the chat to %s. Ten minutes later b1 has room again", c.was)
+		time.Sleep(12 * time.Minute)
+		again := mac.chat("s1", opus) // on a new connection, which the new worker serves
+		again.was, again.last = c.was, c.last
+		again.turn()
+	}},
+	{"a-chat-that-moved-on-from-another-machine", virtual, func(s *Stage) {
+		names := []string{"one", "two", "three"}
+		var boxes []*Machine
+		for i, name := range names {
+			others := strings.Join(append(append([]string{}, names[:i]...), names[i+1:]...), ",")
+			b := s.lab.machine(name, "SUBROUTER_SHARED_CLIENTS="+others).box()
+			b.up()
+			b.hold([]*Account{liked("b1"), {Name: "c1", Week: 80, WeekRolls: hours(160)}, {Name: "d1", Week: 40, WeekRolls: hours(40)}}[i])
+			boxes = append(boxes, b)
+		}
+		for i, b := range boxes {
+			b.knows(append(append([]*Machine{}, boxes[:i]...), boxes[i+1:]...)...)
+		}
+		here, there := s.lab.rented("here", boxes...).chat("s1", opus), s.lab.rented("there", boxes...).chat("s1", opus)
+		here.turn()
+		s.set("b1", func(a *Account) { a.Five, a.FiveRolls = 100, hours(4) })
+		s.say("b1 has used up its five hours, and the chat goes on from another rented machine")
+		there.turn()
+		s.say("then from the first one again")
+		here.was, here.last = there.was, there.last
+		here.turn()
+		there.was, there.last = here.was, here.last
+		there.turn()
+	}},
+	{"a-box-is-gone-for-a-rented-machine", virtual, func(s *Stage) {
+		one, two := s.lab.boxes([]*Account{liked("b1")}, []*Account{disliked("c1")})
+		c := s.lab.rented("rented", one, two).chat("s1", opus)
+		c.turn()
+		s.lab.off(one, 10*time.Hour)
+		began := time.Now()
+		s.say("box one says nothing any more, and nobody else works on the rented machine")
+		s.quietly(func() { c.until(20*time.Second, 90) })
+		s.say("about %d minutes later the chat went on with %s", 10*int(time.Since(began).Minutes()/10+0.5), c.was)
+	}},
+	{"a-rented-machine-is-updated-while-a-turn-waits", virtual, func(s *Stage) {
+		one, two := s.lab.boxes([]*Account{liked("b1")}, []*Account{disliked("c1")})
+		rented := s.lab.rented("rented", one, two)
+		c := rented.chat("s1", opus)
+		c.turn()
+		s.lab.refuses(one, 4*time.Minute)
+		s.say("box one refuses connections for four minutes. A minute later the relay is restarted, and a turn is waiting in it")
+		var told time.Duration
+		s.quietly(func() {
+			done := make(chan bool)
+			left := time.Now().Add(time.Minute)
+			go func() {
+				a := c.turn()
+				told = time.Since(left)
+				s.tape.mute(false)
+				s.say("the turn: %s", a.said())
+				s.tape.mute(true)
+				close(done)
+			}()
+			time.Sleep(time.Minute)
+			rented.restart()
+			<-done
+		})
+		if s.say("it is told within a quarter of a minute: %v", told < 15*time.Second); told >= 15*time.Second {
+			s.judge.broke(updateWithoutAGap, "a turn that was waiting in the relay heard %v later that the relay was leaving", told.Round(time.Second))
+		}
+		s.quietly(func() { c.until(5*time.Second, 90) })
+		s.say("it went on with %s", c.was)
+	}},
+	{"a-box-forgets-the-tokens-for-a-moment", virtual, func(s *Stage) {
+		mac, box := s.macAndBox([]*Account{disliked("m1"), {Name: "x1", Codex: true, Week: 100}}, []*Account{liked("b1"), {Name: "c1", Codex: true, Week: 40}})
+		c, x := mac.chat("s1", opus), mac.chat("s2", gpt)
+		c.turn()
+		x.SocketTurn()
+		list := filepath.Join(box.home, ".subrouter/access-tokens.json")
+		text := must1(os.ReadFile(list))
+		for _, once := range []string{"", "1"} {
+			must(os.WriteFile(list, []byte(`{"tokens":[]}`), 0o600))
+			time.Sleep(3 * time.Second)
+			s.say("the box does not know the laptop's token for half a minute. The client asks for no second try: %v", once != "")
+			time.AfterFunc(30*time.Second, func() { must(os.WriteFile(list, text, 0o600)) })
+			req := must1(http.NewRequest("POST", "http://"+door+"/v1/messages", strings.NewReader(body(opus, "s1", "hello"))))
+			req.Header.Set("X-Subrouter-Agent", "claude")
+			req.Header.Set("X-Subrouter-Session", "s1")
+			req.Header.Set("X-Subrouter-No-Retry", once)
+			r := must1(mac.client().Do(req))
+			_ = r.Body.Close()
+			if s.say("it reads a 401, and signs in to something else: %v", r.StatusCode == 401); r.StatusCode == 401 {
+				s.judge.broke(pooledLikePlain, "the box's 401 for the laptop went to an agent as its own")
+			}
+			time.Sleep(time.Minute)
+		}
+		c.turn()
+	}},
+	{"every-connection-to-the-box-is-dead", virtual, func(s *Stage) {
+		mac, _ := s.macAndBox([]*Account{disliked("m1")}, []*Account{liked("b1")})
+		c := mac.chat("s0", opus)
+		c.turn()
+		s.quietly(func() {
+			var all sync.WaitGroup
+			for i := range 8 {
+				all.Go(func() { mac.chat(fmt.Sprintf("s%d", i+1), opus).turn() })
+			}
+			all.Wait()
+		})
+		time.Sleep(20 * time.Second)
+		s.lab.lose(mac, "box", true)
+		s.say("the laptop was carried to another network. Its connections to the box are dead, and the box is fine")
+		a := c.turn()
+		if s.say("answered within a quarter of a minute: %v", a.Took < 15*time.Second); a.Code != 200 || a.Took >= 40*time.Second {
+			s.judge.broke(silentBox, "%s after %v, though the box was there all the time", a.said(), a.Took.Round(time.Second))
+		}
+	}},
+	{"a-client-names-somebody-elses-account", virtual, func(s *Stage) {
+		one, two := s.lab.boxes([]*Account{disliked("b1")}, []*Account{liked("c1")})
+		guest := s.lab.machine("guest")
+		token := one.token("a-guest", "membership")
+		client := &http.Client{Transport: &http.Transport{DialContext: guest.dial, TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}}
+		_ = two
+		ask := func(name string) string {
+			req := must1(http.NewRequest("POST", one.address()+"/v1/messages", strings.NewReader(body(opus, "guest", "hello"))))
+			req.Header.Set("Authorization", "Bearer "+token)
+			req.Header.Set("X-Subrouter-Agent", "claude")
+			if name != "" {
+				req.Header.Set("X-Subrouter-Account-ID", name)
+			}
+			r := must1(client.Do(req))
+			defer r.Body.Close()
+			said := string(must1(io.ReadAll(r.Body)))
+			for _, account := range []string{"b1", "c1"} {
+				if name != "" && (name == account && strings.Contains(said, "no account") || strings.Contains(fmt.Sprint(r.Header), account)) {
+					s.judge.broke(nothingInternalLeaks, "a client's token named %s, and learned of %s: %d %v %.120q", name, account, r.StatusCode, shows(r.Header, account), said)
+				}
+			}
+			return fmt.Sprintf("%d, %d headers of the pool", r.StatusCode, strings.Count(strings.ToLower(fmt.Sprint(r.Header)), "x-subrouter"))
+		}
+		s.say("somebody with a client's token asks box one, for no account by name: %s", ask(""))
+		for _, name := range []string{"b1", "c1", "nobody"} {
+			s.say("for %s: %s", name, ask(name))
+		}
+	}},
+	{"a-token-count-while-the-box-is-away", virtual, func(s *Stage) {
+		mac, one, _ := s.macAndTwo(disliked("m1"), liked("b1"), disliked("c1"))
+		c := mac.chat("s1", opus)
+		c.turn()
+		s.lab.refuses(one, 70*time.Second)
+		s.say("its box refuses connections for 70 seconds, and Claude Code counts the tokens of the chat")
+		c.ask("POST", "/v1/messages/count_tokens", "X-Subrouter-Session", "s1", "X-Subrouter-Agent", "claude")
+		time.Sleep(3 * time.Second)
+		c.turn()
+	}},
+	{"the-laptops-network-refuses-for-twenty-minutes", virtual, func(s *Stage) {
+		mac, _, _ := s.macAndTwo(disliked("m1"), liked("b1"), disliked("c1"))
+		c := mac.chat("s1", opus)
+		c.turn()
+		s.lab.lose(mac, "", false)
+		s.lab.closed(Trouble{From: mac.id, To: "provider", Err: syscall.ECONNREFUSED}, 20*time.Minute)
+		s.lab.closed(Trouble{From: mac.id, To: "two", Err: syscall.ECONNREFUSED}, 20*time.Minute)
+		s.lab.closed(Trouble{From: mac.id, To: "one", Err: syscall.ECONNREFUSED}, 20*time.Minute+25*time.Second)
+		s.say("the building's gateway refuses every new connection for 20 minutes. The way to the chat's box opens 25 seconds after the others")
+		s.quietly(func() {
+			go mac.chat("s2", opus).until(7*time.Second, 200)
+			c.until(5*time.Second, 200)
+		})
+		s.say("the chat went on with %s", c.was)
+	}},
+	{"many-leave-while-they-wait", virtual, func(s *Stage) {
+		mac, box := s.macAndBox([]*Account{disliked("m1")}, []*Account{liked("b1")})
+		c := mac.chat("s0", opus)
+		c.turn()
+		var all []*Chat
+		s.quietly(func() {
+			for i := range 30 {
+				n := mac.chat(fmt.Sprintf("s%d", i+1), opus)
+				n.turn()
+				all = append(all, n)
+			}
+			s.lab.refuses(box, 9*time.Minute)
+			for range 24 {
+				var left sync.WaitGroup
+				for _, n := range all {
+					left.Go(func() {
+						ctx, stop := context.WithTimeout(context.Background(), 20*time.Second)
+						defer stop()
+						n.Turn(ctx)
+					})
+				}
+				left.Wait()
+			}
+		})
+		time.Sleep(5 * time.Minute)
+		s.say("the box was away for nine minutes, and some 380 turns were given up while they waited. It is back, and then away again for 20 seconds")
+		s.lab.refuses(box, 20*time.Second)
+		c.turn()
 	}},
 	{"one-of-two-boxes-dies", virtual, func(s *Stage) {
 		mac, one, two := s.lab.machine("mac"), s.lab.machine("one").box(), s.lab.machine("two").box()

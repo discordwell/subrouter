@@ -376,6 +376,18 @@ func (l *Lab) survived(at []*Machine, a *Account, unused bool, ran string) {
 	}
 }
 
+// holds is whether some file of this machine has the login of an account as it is now.
+func (m *Machine) holds(a *Account) (found bool) {
+	_ = filepath.WalkDir(m.home, func(path string, e os.DirEntry, err error) error {
+		if err == nil && e.Type().IsRegular() && path != m.log.Name() {
+			text, _ := os.ReadFile(path)
+			found = found || strings.Contains(string(text), a.refresh)
+		}
+		return nil
+	})
+	return found
+}
+
 // notes writes a line into what this machine logged, for whoever looks into a failure.
 func (m *Machine) notes(format string, args ...any) {
 	fmt.Fprintf(m.log, "time="+time.Now().UTC().Format("2006-01-02T15:04:05.000Z")+" "+format+"\n", args...)
@@ -506,6 +518,38 @@ var logins = []Scenario{
 		mac.settle()
 		x.turn()
 		s.say("%s", mac.states())
+	}},
+	{"a-new-name-in-the-middle-of-a-move", virtual, func(s *Stage) {
+		mac, box := s.lab.machine("mac"), s.lab.machine("box").box().joins()
+		mac.up()
+		box.up()
+		harbor, meadow := liked("harbor"), disliked("meadow")
+		harbor.LoginFor, meadow.LoginFor = 65*time.Minute, 65*time.Minute
+		mac.hold(harbor, meadow, liked("laptops"))
+		mac.servedBy(false, true, box)
+		for i, a := range []*Account{harbor, meadow} {
+			name, then := []string{"lantern", "copper"}[i], []string{"claude move lantern box", "claude move copper --cancel"}[i]
+			landed := false
+			s.lab.net.mu.Lock()
+			s.lab.net.passes = func(from int32, to string) bool {
+				if from == mac.id && !slices.Contains(providers, to) && !landed && box.holds(a) {
+					landed = true
+					s.lab.closed(Trouble{From: mac.id, To: to, Err: errSilent}, time.Minute)
+					return false
+				}
+				return true
+			}
+			s.lab.net.mu.Unlock()
+			_, err := mac.tries("claude", "move", a.Name, "box")
+			s.say("he moves %s, and the way breaks for a minute once the box has it: %v, %v", a.Name, landed, err != nil)
+			time.Sleep(2 * time.Minute)
+			said, err := mac.tries("claude", "rename", a.Name, name)
+			s.say("then he renames it: %s %v", said, err)
+			said, err = mac.tries(strings.Fields(then)...)
+			s.say("and runs %s: %s %v", then, said, err)
+		}
+		time.Sleep(3 * time.Hour)
+		s.say("three hours later the logins have ended: %v, %v", harbor.Dead, meadow.Dead)
 	}},
 	{"the-disk-is-full-for-an-hour", virtual, func(s *Stage) {
 		mac := s.lab.machine("mac")

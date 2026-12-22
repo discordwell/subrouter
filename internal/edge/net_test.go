@@ -44,6 +44,9 @@ var errSilent = fmt.Errorf("silent")
 // errTakes is a machine that is stopped behind an address which still takes connections.
 var errTakes = fmt.Errorf("it takes connections and never answers")
 
+// errBreaks is a way on which each new connection is made and then reset, before a word was said on it.
+var errBreaks = fmt.Errorf("its connections break")
+
 func newMemNet() *memNet {
 	return &memNet{names: map[string]string{}, owner: map[string]int32{}, listeners: map[string]*memListener{}, conns: map[*memConn]bool{}, port: 40000}
 }
@@ -119,14 +122,14 @@ func (n *memNet) Dial(ctx context.Context, d *net.Dialer, network, address strin
 	n.port++
 	mine := net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: n.port}
 	n.mu.Unlock()
-	takes := false
+	takes, breaks := false, false
 	if !local {
 		mine.IP = net.ParseIP(n.address(from))
 		if away != nil {
 			switch err := away(from, host); err {
 			case nil:
-			case errTakes:
-				takes = true
+			case errTakes, errBreaks:
+				takes, breaks = true, err == errBreaks
 			case errSilent:
 				<-ctx.Done()
 				return fail(ctx.Err())
@@ -154,8 +157,8 @@ func (n *memNet) Dial(ctx context.Context, d *net.Dialer, network, address strin
 	}
 	if takes {
 		near := &memConn{n: n, r: a, w: b, from: from, to: host, local: &mine, remote: &theirs}
-		a.lose(true)
-		b.lose(true)
+		a.lose(!breaks)
+		b.lose(!breaks)
 		return near, nil
 	}
 	near := &memConn{n: n, r: a, w: b, from: from, to: host, within: local, local: &mine, remote: &theirs}
