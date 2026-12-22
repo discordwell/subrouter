@@ -26,7 +26,7 @@ Held by every turn of every scenario and world.
 
 ### Outage waited out
 
-A turn waits out an outage of up to 8 minutes. Then the client gets a status that it tries again: never a provider's 401, and never a wait of over 60 seconds.
+A turn waits out an outage of up to 8 minutes. Then the client gets a status that it tries again: never a 401 of a provider or of another machine, and never a wait of over 60 seconds.
 
 Held by `an-outage-of-five-minutes`, `packets-vanish-for-five-minutes`, `an-outage-of-an-hour`, `the-provider-is-gone-for-the-laptop-alone`, `no-login-is-left` and the worlds with faults.
 

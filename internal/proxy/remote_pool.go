@@ -25,6 +25,7 @@ import (
 	"github.com/discordwell/subrouter/account"
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/fsutil"
+	"github.com/discordwell/subrouter/internal/relay"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
 )
@@ -250,6 +251,8 @@ type RemotePool struct {
 	// noHandoverUntil is when a peer whose build answered that it hands no
 	// session over is asked again (PATCHES §153), in Unix nanoseconds.
 	noHandoverUntil atomic.Int64
+	// refusal is what the peer says of this machine's token.
+	refusal relay.Refusal
 }
 
 // remotePoolRoutedTargets is the peer half of the live debit (PATCHES §31, R3
@@ -2184,7 +2187,8 @@ type peerForwardOutcome struct {
 	Substituted   bool
 	// Unreachable: the peer did not answer at all this attempt. NeverSent:
 	// the request did not leave either (DNS, the dial, the TLS handshake),
-	// so the peer cannot be running it.
+	// so the peer cannot be running it. Both are set for a peer that refused
+	// this machine's token (refusesToken).
 	Unreachable bool
 	NeverSent   bool
 	// PinNotHeld: the turn carried a client's pin (peerPin), and the peer
@@ -2399,6 +2403,14 @@ func (s Server) forwardToPeer(pool *RemotePool, r *http.Request, agentType, sess
 	// streamed answer either relay copies -- is bounded by silence, not by
 	// length, and a cut is logged (PATCHES §33).
 	s.watchPeerAnswer(pool, r, resp, agentType, sessionID, clientPath, target)
+	if out, refused := pool.refusesToken(resp); refused {
+		resp.Body.Close()
+		if s.Logger != nil {
+			s.Logger.Warn("remote pool peer does not take this machine's token",
+				"remote", pool.name(), "agent", agentType, "session", sessionID, "target_account", target)
+		}
+		return notServed(out)
+	}
 
 	sideRequest := mode == remotePoolHoldReadOnly
 	verdict := classifyAccountSwitch(accountSwitchEvidence{PeerStatus: resp.StatusCode, PeerHeader: resp.Header})
@@ -2798,6 +2810,10 @@ func (s Server) serveWebSocketToPeer(w http.ResponseWriter, r *http.Request, poo
 		case response != nil:
 			status = response.StatusCode
 			pool.breaker.success(time.Now())
+			var refused bool
+			if out, refused = pool.refusesToken(response); refused {
+				break
+			}
 			out.Switch = classifyAccountSwitch(accountSwitchEvidence{PeerStatus: status, PeerHeader: response.Header})
 			if refusal, refused := readTargetRefusal(response); refused {
 				if refusal.Account == "" {
@@ -2843,6 +2859,7 @@ func (s Server) serveWebSocketToPeer(w http.ResponseWriter, r *http.Request, poo
 		return out
 	}
 	pool.breaker.success(time.Now())
+	pool.refusal.Heard(http.StatusSwitchingProtocols, nil, time.Now())
 	defer peerConn.Close()
 	if response != nil && response.Body != nil {
 		defer response.Body.Close()

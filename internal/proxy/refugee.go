@@ -366,7 +366,7 @@ func (s Server) refugeeLocalSlots(r *http.Request, provider accounts.Provider, p
 // waiting chat's home box is one when it is not found down. While one is
 // named the laptop takes nothing. "" when every box is found down, has every
 // account full, refused or declined, or is not an option: closed to this
-// caller, ignoring targets, or no forward possible (ranking nil).
+// caller or this machine, ignoring targets, or no forward possible (ranking nil).
 func (s Server) refugeeBoxUnasked(r *http.Request, ranking *crossPoolRanking, unasked map[string]bool) string {
 	if ranking == nil {
 		return ""
@@ -377,7 +377,7 @@ func (s Server) refugeeBoxUnasked(r *http.Request, ranking *crossPoolRanking, un
 	}
 	now := time.Now()
 	for _, p := range s.peers() {
-		if !s.peerOpenTo(p, r) || p.breaker.foundDown() {
+		if !s.peerOpenTo(p, r) || p.breaker.foundDown() || p.refusal.Lasts(now) {
 			continue
 		}
 		name := p.name()
