@@ -1020,7 +1020,7 @@ func TestALocalWebSocketDialIsEvidenceForEveryPeer(t *testing.T) {
 		// The recorder cannot be hijacked, so the client side of the upgrade
 		// fails after the upstream dial: only the dial is under test.
 		server.proxyWebSocket(httptest.NewRecorder(), webSocketUpgradeRequest(context.Background()), account, nil,
-			"codex", "s1", "", "", "", mustURL(t, upstreamURL), nil, false, "", "")
+			"codex", "s1", "", "", "", mustURL(t, upstreamURL), nil, false, "", "", nil)
 	}
 	both := func(check func(egressView) bool) bool { return check(a.egress.view()) && check(b.egress.view()) }
 

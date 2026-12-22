@@ -9126,7 +9126,11 @@ func (s Server) proxyHandler() http.Handler {
 					return s.azureCodexWebSocketDivert(sessionAgentType, sessionID, model)
 				}
 			}
-			s.proxyWebSocket(w, r, account, credentialLease, sessionAgentType, sessionID, userEmail, requestPoolModel, retryPoolModel, upstream, azureDivert, pendingSessionCommit, pendingSessionExpectedAccount, pendingSessionMoveReason)
+			var tried map[string]struct{}
+			if !realtimeSocket && !forcedAccountSelection && !noRetry && boundLease == nil && s.CredentialBroker == nil {
+				tried = map[string]struct{}{}
+			}
+			s.proxyWebSocket(w, r, account, credentialLease, sessionAgentType, sessionID, userEmail, requestPoolModel, retryPoolModel, upstream, azureDivert, pendingSessionCommit, pendingSessionExpectedAccount, pendingSessionMoveReason, tried)
 			return
 		}
 		proxyRequest := r.Clone(r.Context())
@@ -9959,7 +9963,10 @@ func (s Server) reportCredentialLease(
 	}()
 }
 
-func (s Server) proxyWebSocket(w http.ResponseWriter, r *http.Request, account accounts.Account, credentialLease *broker.Lease, agentType, sessionID, userEmail, poolModel, compatibilityModel string, upstream *url.URL, azureDivert func(model string) bool, pendingSessionCommit bool, pendingSessionExpectedAccount string, pendingSessionMoveReason accountMoveReason) {
+// proxyWebSocket opens the client's socket on account. When the provider refuses
+// it for that account, the next one opens it. tried is the accounts refused so
+// far, nil for a socket that no other account may open.
+func (s Server) proxyWebSocket(w http.ResponseWriter, r *http.Request, account accounts.Account, credentialLease *broker.Lease, agentType, sessionID, userEmail, poolModel, compatibilityModel string, upstream *url.URL, azureDivert func(model string) bool, pendingSessionCommit bool, pendingSessionExpectedAccount string, pendingSessionMoveReason accountMoveReason, tried map[string]struct{}) {
 	if !webSocketOriginAllowed(r) {
 		http.Error(w, "websocket origin not allowed", http.StatusForbidden)
 		return
@@ -10062,11 +10069,36 @@ func (s Server) proxyWebSocket(w http.ResponseWriter, r *http.Request, account a
 				status,
 				responseHeader,
 			)
-		} else if account.Provider == accounts.ProviderCodex && response != nil && loginRefused(response) {
-			// Out of routing first, or each new try opens on it again.
-			s.markAccountExhaustedCredentialForAccount(account)
-			w.Header().Set(subrouterReasonHeader, loginRefusedReason)
-			status, message = http.StatusServiceUnavailable, loginRefusedMessage(r, account.Provider, account.ID)
+		} else if refused, reason := s.markRefusedSocket(account, poolModel, response); refused {
+			pickErr := errors.New("no other account may open this socket")
+			var next accounts.Account
+			if tried != nil {
+				tried[account.ID] = struct{}{}
+				next, pickErr = s.oauthRetryCandidate(r.Context(), account.Provider, agentType, sessionID, userEmail, poolModel, tried, codexOAuthRequiredPath(r.URL.Path), false)
+			}
+			if pickErr == nil {
+				releaseInflight()
+				s.SchedulerRef.NoteRouted(schedulerAccountProvider(next.Provider), next.ID)
+				markTrafficAccount(r.Context(), next.ID)
+				if reason != "" {
+					if !pendingSessionCommit {
+						pendingSessionExpectedAccount = account.ID
+					}
+					pendingSessionCommit, pendingSessionMoveReason = true, reason
+				}
+				s.proxyWebSocket(w, r, next, nil, agentType, sessionID, userEmail, poolModel, compatibilityModel, s.upstreamForRequest(r.URL.Path, next), azureDivert,
+					pendingSessionCommit, pendingSessionExpectedAccount, pendingSessionMoveReason, tried)
+				return
+			}
+			switch {
+			case reason == accountMoveCredential:
+				w.Header().Set(subrouterReasonHeader, loginRefusedReason)
+				status, message = http.StatusServiceUnavailable, loginRefusedMessage(r, account.Provider, account.ID)
+			case reason == accountMoveUsageLimit && tried != nil:
+				w.Header().Set(subrouterReasonHeader, accountSelectionFailureReason(pickErr))
+				s.writeAccountSelectionUnavailable(w, r, pickErr)
+				return
+			}
 		}
 		http.Error(w, message, status)
 		return
