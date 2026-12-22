@@ -27,13 +27,13 @@ func (m *Machine) another() {
 	}
 }
 
-// versions says which version each machine runs, for a failure in a world that is played with -old.
-func (c *Chat) versions() string {
-	if !*old || c.from == nil {
+// versions is which version each machine runs, for a failure in a world that is played with -old.
+func (l *Lab) versions() string {
+	if !*old {
 		return ""
 	}
 	var all []string
-	for _, m := range c.from.lab.machines {
+	for _, m := range l.machines {
 		all = append(all, m.name+" "+map[bool]string{true: "OLD", false: "new"}[m.old])
 	}
 	return "[" + strings.Join(all, ", ") + "] "

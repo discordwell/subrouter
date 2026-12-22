@@ -372,7 +372,7 @@ func (l *Lab) survived(at []*Machine, a *Account, unused bool, ran string) {
 		})
 	}
 	if !a.Dead && !(unused && (a.Codex || where != "it is nowhere")) {
-		l.judge.broke(loginSurvivesCommands, "at %s, after %s: nobody goes by the newest login of %s, and %s. %s", time.Now().UTC().Format("Mon 15:04:05"), ran, a.Name, where, strings.Join(by, ", "))
+		l.judge.broke(loginSurvivesCommands, "at %s, %safter %s: nobody goes by the newest login of %s, and %s. %s", time.Now().UTC().Format("Mon 15:04:05"), l.versions(), ran, a.Name, where, strings.Join(by, ", "))
 	}
 }
 
@@ -737,6 +737,49 @@ var logins = []Scenario{
 			x.refusalHelps()
 			time.Sleep(50 * time.Minute)
 		}
+		s.say("%s", mac.states())
+	}},
+	{"a-setup-token-on-two-machines", virtual, func(s *Stage) {
+		mac, box := s.lab.machine("mac"), s.lab.machine("box").box().joins()
+		mac.up()
+		box.up()
+		mac.hold(&Account{Name: "meadow", Week: 100, WeekRolls: hours(90)})
+		mac.servedBy(false, true, box)
+		harbor := &Account{Name: "harbor", Week: 20, WeekRolls: hours(40), Setup: "sk-ant-oat01-" + strings.Repeat("harbor", 8)}
+		s.mu.Lock()
+		s.add(harbor)
+		harbor.machine = mac.id
+		s.mu.Unlock()
+		said, err := mac.tries("claude", "add", "harbor", "--new", "--token", harbor.Setup)
+		s.say("sr claude add harbor: %s %v", said, err)
+		c := mac.chat("s1", opus)
+		c.turn()
+		said, err = mac.tries("claude", "push", "harbor", "box", "--copy")
+		s.say("sr claude push harbor box --copy: %s %v", said, err)
+		time.Sleep(30 * time.Hour)
+		s.say("a day later the laptop goes by %s login, the box by %s", mac.goesBy(harbor), box.goesBy(harbor))
+		s.say("%s", mac.states())
+		s.set("harbor", func(a *Account) { a.Dead = true })
+		s.say("somebody revokes the token")
+		c.turn()
+		s.say("%s", mac.states())
+	}},
+	{"a-login-ends-in-three-days", virtual, func(s *Stage) {
+		mac := s.lab.machine("mac")
+		mac.up()
+		harbor := liked("harbor")
+		mac.hold(harbor)
+		mac.runs("claude addr harbor", true)
+		for _, days := range []int{0, 20, 4, 2} {
+			time.Sleep(time.Duration(days) * day)
+			s.say("%d days later", days)
+			mac.chat("s1", opus).turn()
+			s.say("%s", mac.states())
+		}
+		s.set("harbor", func(a *Account) { a.Dead = true })
+		mac.chat("s2", opus).turn()
+		s.say("he runs %s", mac.runs("claude addr harbor", true))
+		mac.chat("s2", opus).turn()
 		s.say("%s", mac.states())
 	}},
 	{"a-new-account-serves-at-once", virtual, func(s *Stage) {
