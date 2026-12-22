@@ -78,6 +78,37 @@ var logins = []Scenario{
 		d.chat("s2", opus).turn()
 		d.chat("s3", opus).turn()
 	}},
+	{"a-login-ends-while-its-account-is-spent", virtual, func(s *Stage) {
+		d := s.daemon("mac")
+		d.hold(&Account{Name: "a1", Week: 40, FiveRolls: time.Now().Add(150 * time.Minute)})
+		c := d.chat("s1", opus)
+		c.turn()
+		s.set("a1", func(a *Account) { a.Five = 100 })
+		c.turn()
+		s.set("a1", func(a *Account) { a.Dead = true })
+		s.say("a1 waits for its five hours, and its login ends")
+		for range 9 {
+			time.Sleep(20 * time.Minute)
+			c.turn()
+		}
+	}},
+	{"only-an-account-on-hold-has-room", virtual, func(s *Stage) {
+		d := s.daemon("mac")
+		a1 := liked("a1")
+		a1.LoginFor = 65 * time.Minute
+		a2 := disliked("a2")
+		a2.Week = 100
+		d.hold(a1, a2)
+		c := d.chat("s1", opus)
+		c.turn()
+		s.set("a1", func(a *Account) { a.OnHold = true })
+		s.say("a2 has used up its week. Anthropic puts a1 on hold, and then its token runs out")
+		time.Sleep(66 * time.Minute)
+		for range 6 {
+			c.turn()
+			time.Sleep(7 * time.Minute)
+		}
+	}},
 	{"claude-code-renews-first", virtual, func(s *Stage) {
 		mac := s.lab.machine("mac")
 		mac.up()

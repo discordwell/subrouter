@@ -390,6 +390,7 @@ func (w *World) token(path string, body []byte, now time.Time) (int, any) {
 	for _, a := range w.accounts {
 		if strings.Contains(string(body), a.refresh) && !regexp.MustCompile(regexp.QuoteMeta(a.refresh)+`[0-9]`).Match(body) {
 			if a.OnHold {
+				a.told = true
 				w.tape.line("  provider has %s on hold and does not renew it", a.Name)
 				return 403, map[string]any{"error": map[string]string{"type": "account_on_hold", "message": "account_on_hold: this account is restricted"}}
 			}
