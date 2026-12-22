@@ -7,6 +7,7 @@ Use this checklist before putting a shared Subrouter on a tailnet or a public-fa
 - Bind public/shared servers to the tailnet address or a private network. Avoid raw internet exposure.
 - Keep `/_subrouter/health` unauthenticated for liveness checks.
 - Use `/_subrouter/ready` for readiness checks. It returns 503 while the process is draining.
+- Set `SUBROUTER_PROXY_TOKEN` for any non-loopback listener. `serve` does not start on one without it, and a caller must present it to spend the pool.
 - Set `SUBROUTER_ADMIN_TOKEN` for any non-loopback listener. Sensitive admin endpoints then require `Authorization: Bearer <token>` or `X-Subrouter-Admin-Token: <token>`.
 - Set a distinct `SUBROUTER_ACCOUNT_IMPORT_TOKEN` for account onboarding. It authorizes only `GET` and `POST /_subrouter/account-import`; it cannot read admin APIs or proxy traffic.
 - Credential transfer uses authenticated HTTP `GET` and `POST`, never SSH, SCP, or gcloud.
@@ -14,19 +15,22 @@ Use this checklist before putting a shared Subrouter on a tailnet or a public-fa
 ## Linux install
 
 ```bash
+PROXY_TOKEN="$(openssl rand -hex 32)"
 ADMIN_TOKEN="$(openssl rand -hex 32)"
 IMPORT_TOKEN="$(openssl rand -hex 32)"
 sudo sr install-systemd \
   --addr 0.0.0.0:31415 \
+  --proxy-token "$PROXY_TOKEN" \
   --admin-token "$ADMIN_TOKEN" \
   --account-import-token "$IMPORT_TOKEN"
 ```
 
-Store the same token in local server config for CLI management:
+Store the same tokens in the local server entry:
 
 ```bash
 sr server add team \
   --url http://100.64.0.1:31415 \
+  --proxy-token "$PROXY_TOKEN" \
   --admin-token "$ADMIN_TOKEN" \
   --account-import-token "$IMPORT_TOKEN" \
   --default

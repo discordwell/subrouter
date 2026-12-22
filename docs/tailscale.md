@@ -29,6 +29,8 @@ make build
   --admin-token-file ~/.subrouter/admin-token
 ```
 
+The daemon needs one more token before it starts on that address. `serve` refuses a non-loopback address without a proxy token, which a caller must present to spend the pool. `install-daemon` has no option for it. Put the token in a file of its own and name the file as `SUBROUTER_PROXY_TOKEN_FILE` in the daemon's environment ([Change the daemon's environment](../ops/OPERATING.md#change-the-daemons-environment)). A later `install-daemon` keeps a variable that you added.
+
 Bind the **tailnet IP**, not the MagicDNS name. The address is resolved once, at bind time, and a LaunchAgent can start before `tailscaled` has MagicDNS answering; the 100.x address on the interface is ready earlier and does not change. MagicDNS names are the right thing for *clients* to dial, just not for the listener.
 
 The alternative form puts the token inline in the plist's `EnvironmentVariables`, and the installer then writes the plist `0600` instead of `0644`:
@@ -46,8 +48,10 @@ Either way the token stays out of `ProgramArguments`. launchd argv is world-read
 `install-systemd` has taken `--admin-token` for a while and is unchanged:
 
 ```bash
-sudo sr install-systemd --addr 100.x.y.z:31415 --admin-token-stdin <<<"$TOKEN"
+sudo sr install-systemd --addr 100.x.y.z:31415 --proxy-token "$PROXY_TOKEN" --admin-token-stdin <<<"$TOKEN"
 ```
+
+The service starts only with a proxy token, for the reason above.
 
 `--admin-token-stdin` is the systemd equivalent of `--admin-token-file`: it keeps the secret out of the process arguments and out of your shell history. There is no `--admin-token-stdin` on macOS; use `--admin-token-file`.
 
@@ -56,12 +60,27 @@ sudo sr install-systemd --addr 100.x.y.z:31415 --admin-token-stdin <<<"$TOKEN"
 On each other machine:
 
 ```bash
-sr server add pool --url http://host.tailnet-name.ts.net:31415 --admin-token "$TOKEN" --default
+sr server add pool --url http://host.tailnet-name.ts.net:31415 --proxy-token "$PROXY_TOKEN" --admin-token "$TOKEN" --default
 ```
 
-MagicDNS is fine here. The token is the same one the daemon was installed with; a client without it can still proxy provider traffic but cannot read accounts, sessions, the dashboard, or transcripts.
+MagicDNS is fine here. The tokens are the ones the daemon has. With the proxy token alone, a client can spend the pool but cannot read accounts, sessions, the dashboard, or transcripts.
 
 Account onboarding is a separate, narrower credential: `SUBROUTER_ACCOUNT_IMPORT_TOKEN` authorizes `GET` and `POST /_subrouter/account-import` and nothing else. Give that to a machine that only needs to hand accounts in, and it cannot read admin APIs or proxy traffic with it.
+
+## Authenticate by tailnet identity
+
+`--tailscale-auth`, or `SUBROUTER_TAILSCALE_AUTH=1`, opens the admin routes and account import to callers by who they are on the tailnet, in place of the admin token. Name who may come in:
+
+```bash
+subrouter serve --addr 100.x.y.z:31415 --tailscale-auth --tailscale-auth-users alice@example.com
+sr server add mac-mini --url http://mac-mini.tailnet.ts.net:31415
+```
+
+`--tailscale-auth-tags tag:dev-workstation` names machines by tag. This fork refuses to start with neither list, because every device on the tailnet would then be an admin. Upstream accepts every peer in that case. The proxy token is still needed for provider traffic.
+
+The daemon asks its own `tailscaled` who the caller is, with `tailscale whois`. So the identity comes from the WireGuard connection and not from anything in the request. Account imports are logged with the tailnet user or tags that made them.
+
+A caller that the tailnet does not recognize must present a token. Configured tokens keep working beside the lists. The mode is refused together with `--multi-tenant`, because a shared deployment authenticates tenants and not machines. `/_subrouter/health` reports the mode in use as `"auth": "tailnet" | "token" | "tenant" | "open"`.
 
 ## What remains loopback-only
 
