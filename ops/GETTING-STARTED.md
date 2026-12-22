@@ -279,7 +279,7 @@ ops/deploy/macos/deploy-laptop.sh bin/subrouter
 
 A box is a cheap Linux machine on your tailnet that runs a second daemon. The laptop ranks the box's accounts beside its own and sends a turn there when one of them is the better pick, or when the laptop cannot reach the provider (PATCHES §31, §59).
 
-1. Create the box and deploy subrouter to it with [ops/deploy/lightsail/README.md](deploy/lightsail/README.md), which uses `ops/deploy/lightsail/deploy-box.sh` and `ops/deploy/lightsail/bootstrap.sh`.
+1. Create the box and install subrouter on it with [ops/deploy/lightsail/GUIDE.md](deploy/lightsail/GUIDE.md). You can give that guide to your coding agent. It also covers steps 2 to 4.
 2. Register the box on the laptop with `sr server add`, as "Move accounts to the box" in [OPERATING.md](OPERATING.md) shows. Leave out `--default`, even when a command you copy has it. That flag points Codex at the daemon in `~/.codex/config.toml`, rewrites `~/.config/subrouter/cloud.json`, and restarts the daemon outside `deploy-laptop.sh`.
 3. Move Claude accounts to the box one at a time with `sr claude move <name> box`. Keep the profile that `SUBROUTER_IDENTITY_ACCOUNT` names on the laptop. If it moves, socket sessions' account calls get 503, and Claude Code withholds WebFetch. Add Codex accounts to the box with `sr server login box`. Each one prints `✓ Added Codex account <email> (<plan>) to server box.`
 4. Peer the laptop with the box. [OPERATING.md](OPERATING.md) has the steps under "Peer the laptop with a box".
