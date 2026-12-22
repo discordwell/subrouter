@@ -106,10 +106,10 @@ func ResetsAsOf(windows []UsageWindow, now time.Time) []UsageWindow {
 // as off, matching the Claude settings page). DisabledReason, CreditsBalance,
 // and AutoReload are display metadata only — routing stays with Remaining.
 // CreditsBalance is the prepaid credit remainder in cents; the OAuth usage
-// API has only ever returned null for it, so `sr status` fills it locally
-// from the claude.ai web session API (see sr_claude_balance.go).
+// API has only ever returned null for it.
 type ExtraUsageInfo struct {
-	// EnablementUnknown marks display-only balance records without OAuth settings.
+	// EnablementUnknown marks display-only balance records without OAuth
+	// settings, which only a daemon from before PATCHES 158 sends.
 	EnablementUnknown bool     `json:"enablement_unknown,omitempty"`
 	IsEnabled         bool     `json:"is_enabled"`
 	MonthlyLimit      *float64 `json:"monthly_limit,omitempty"`

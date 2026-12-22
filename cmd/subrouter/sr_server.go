@@ -1319,11 +1319,6 @@ func (r srRunner) serverStatusFor(ctx context.Context, server srServerConfig) er
 	sections := r.startServerStatusSections(ctx, server, serverStatusSectionPrinters(via)...)
 	if available {
 		rows := usageRowsFromServerUsageStatuses(usage)
-		// Opt-in only: see claudeWebBalanceEnabled (sr_claude_balance.go).
-		var fresh map[string]float64
-		if claudeWebBalanceEnabled() {
-			fresh = enrichClaudeRowsWithWebBalancesFresh(ctx, rows)
-		}
 		fmt.Fprintln(r.out, r.serverHeadingVia(server, via))
 		if len(rows) == 0 {
 			fmt.Fprintln(r.out, r.noAccountsConfigured())
@@ -1336,7 +1331,6 @@ func (r srRunner) serverStatusFor(ctx context.Context, server srServerConfig) er
 			<-section.done
 			_, _ = r.out.Write(section.out.Bytes())
 		}
-		r.pushClaudeWebBalances(ctx, server, fresh)
 		return nil
 	}
 	res, _, err := r.fetchServerAccountsResponseVia(ctx, server, false)
@@ -2045,40 +2039,6 @@ func addServerAdminAuth(req *http.Request, server srServerConfig) {
 		return
 	}
 	req.Header.Set("Authorization", "Bearer "+server.AdminToken)
-}
-
-// pushClaudeWebBalances fans freshly fetched Claude prepaid balances out to
-// the server so clients without a local claude.ai web session still see them
-// in usage-status. Display-only: every failure is silent, and the whole push
-// runs under its own short timeout off the status display path.
-func (r srRunner) pushClaudeWebBalances(ctx context.Context, server srServerConfig, balances map[string]float64) {
-	// A write to the box from a read command: never on a keyless machine
-	// (PATCHES 17), and only when the operator opted in to the balance scrape.
-	if len(balances) == 0 || !remoteUnlocked() || !claudeWebBalanceEnabled() {
-		return
-	}
-	pushCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	for email, cents := range balances {
-		body, err := json.Marshal(map[string]any{"email": email, "balance_cents": cents})
-		if err != nil {
-			continue
-		}
-		res, _, err := r.doServerAdmin(pushCtx, server, serverAdminCall{
-			method:    http.MethodPost,
-			path:      "/_subrouter/claude-web-balance",
-			body:      body,
-			header:    http.Header{"Content-Type": {"application/json"}},
-			timeout:   2 * time.Second,
-			protected: true,
-			quiet:     true,
-		})
-		if err != nil {
-			continue
-		}
-		_, _ = io.Copy(io.Discard, res.Body)
-		res.Body.Close()
-	}
 }
 
 func (r srRunner) serverInstall(ctx context.Context, store srServerStore, args []string) error {
