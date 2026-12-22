@@ -10,9 +10,9 @@ import (
 )
 
 // pickClaudeProfile switches the active Claude profile to the one with the
-// most quota headroom. Usage comes from the default server's pool view when
-// one is configured (the same data `sr` renders), falling back to local
-// per-profile usage fetches otherwise.
+// most quota headroom. Usage comes from the selected server's pool view (the
+// same data `sr` renders), and from local per-profile usage fetches without a
+// server or when it reports no Claude account.
 func (r srRunner) pickClaudeProfile(ctx context.Context) error {
 	rows, err := r.claudeUsageRowsForPick(ctx)
 	if err != nil {
@@ -55,7 +55,10 @@ func (r srRunner) claudeUsageRowsForPick(ctx context.Context) ([]srUsageRow, err
 		return nil, err
 	} else if ok {
 		usage, available, err := r.fetchServerUsageStatuses(ctx, server)
-		if err == nil && available {
+		if err != nil {
+			return nil, fmt.Errorf("server %s could not be read, so nothing was picked: %w", server.Name, err)
+		}
+		if available {
 			rows := usageRowsFromServerUsageStatuses(usage)
 			claudeRows := make([]srUsageRow, 0, len(rows))
 			for _, row := range rows {
@@ -67,7 +70,7 @@ func (r srRunner) claudeUsageRowsForPick(ctx context.Context) ([]srUsageRow, err
 				return claudeRows, nil
 			}
 		}
-		// Server missing/old/empty: fall through to local usage.
+		// Server old/empty: fall through to local usage.
 	}
 	all, err := r.fetchUsageRows(ctx)
 	if err != nil {
