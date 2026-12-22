@@ -40,24 +40,24 @@ func (t Trouble) stops(from int32, to string, now time.Time) bool {
 
 // Chat is one conversation as its agent has it, and what it remembers of its last answer.
 type Chat struct {
-	w        *World
-	client   *http.Client
-	url      string   // the door that the agent was pointed at
-	from     *Machine // that it runs on, nil beside a real process
-	name     string
-	model    string
-	headers  []string
-	pin      string
-	was      string
-	lent     string // the account that it was lent from for a turn, and goes back to
-	last     time.Time
-	dial     func(ctx context.Context, network, address string) (net.Conn, error)
-	socket   *websocket.Conn // Codex keeps one for a chat
-	sockets  bool
-	reopened bool      // the last turn found its socket dead
-	long     int       // bytes of history in its next turn
-	refused  time.Time // since when each of its turns failed
-	aside    bool      // not a turn of the chat itself, so it may go to any account
+	w          *World
+	client     *http.Client
+	url        string   // the door that the agent was pointed at
+	from       *Machine // that it runs on, nil beside a real process
+	name       string
+	model      string
+	headers    []string
+	pin        string
+	was        string
+	lent       string // the account that it was lent from for a turn, and goes back to
+	last       time.Time
+	dial       func(ctx context.Context, network, address string) (net.Conn, error)
+	socket     *websocket.Conn // Codex keeps one for a chat
+	sockets    bool
+	turnedAway bool // refused since its last answer, while its account could not serve it
+	reopened   bool // the last turn found its socket dead
+	long       int  // bytes of history in its next turn
+	aside      bool // not a turn of the chat itself, so it may go to any account
 }
 
 // Answered is what an agent gets for one turn, and by whom the provider's books say that it was answered.
@@ -170,6 +170,7 @@ func (c *Chat) socketTry(id string) (a Answered) {
 		c.socket = s
 		c.w.tape.line("socket %s opens", c.name)
 	}
+	sentAt := time.Now()
 	sent := strings.Replace(body(c.model, c.name, id+strings.Repeat(" word", c.long/5)), "{", `{"type":"response.create",`, 1)
 	if a.Err = c.socket.WriteMessage(websocket.TextMessage, []byte(sent)); a.Err == nil {
 		_ = c.socket.SetReadDeadline(time.Now().Add(holds + 2*time.Minute))
@@ -198,6 +199,15 @@ func (c *Chat) socketTry(id string) (a Answered) {
 		}
 	}
 	c.w.tape.line("socket %s closes: %v", c.name, a.Err)
+	if c.from != nil && !a.over() {
+		c.w.mu.Lock()
+		began := slices.ContainsFunc(c.w.calls, func(s Call) bool { return s.Turn == id && s.Kind == "begun" })
+		cut := c.w.cut[id]
+		c.w.mu.Unlock()
+		if ever, _ := c.from.lab.troubled(sentAt, time.Now()); began && !cut && !ever {
+			c.w.judge.broke(answerWhole, "%s at %s: its socket was closed while the provider worked on it, though nothing was wrong: %v", id, time.Now().UTC().Format("Mon 15:04:05"), a.Err)
+		}
+	}
 	c.socket.Close()
 	c.socket = nil
 	if a.Body != "" {
@@ -260,6 +270,9 @@ func (c *Chat) able(from, to time.Time) []string {
 	return out
 }
 
+// over is whether an answer came to its end on a socket.
+func (a *Answered) over() bool { return a.Whole }
+
 func (a *Answered) said() string {
 	if a.Code == 0 {
 		return "no answer"
@@ -300,7 +313,7 @@ func (w *World) ableAt(model string, then time.Time) []string {
 	var out []string
 	for _, a := range w.accounts {
 		later := *a
-		if a.Codex == strings.HasPrefix(model, "gpt") && !later.Dead {
+		if a.Codex == strings.HasPrefix(model, "gpt") && !later.told {
 			// To the last percent, since the program may count on that. Opus answers for Fable.
 			if later.roll(then); later.wall(model) == "" || strings.Contains(model, "fable") && later.wall(opus) == "" {
 				out = append(out, a.Name)
@@ -420,7 +433,7 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 		return // Codex opens another socket by itself, five times over
 	}
 	warm := c.was != "" && !c.aside && c.name != "" && began.Sub(c.last) < warmth && c.pin == ""
-	moved := warm && a.By != "" && a.By != c.was && couldStay && !leftBy && failed < 3 && a.By != c.lent
+	moved := warm && a.By != "" && a.By != c.was && couldStay && !leftBy && failed < 3 && a.By != c.lent && !c.turnedAway
 	switch {
 	case moved && boxSilent > 0 && boxSilent < patience-time.Minute:
 		broke(silentBox, "went from %s to %s, though its box had said nothing for only %v", c.was, a.By, boxSilent.Round(time.Second))
@@ -501,8 +514,8 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 		if c.lent = ""; leftBy || boxSilent > 0 {
 			c.lent = c.was
 		}
-		c.was, c.last, c.refused = a.By, now, time.Time{}
-	case c.refused.IsZero():
-		c.refused = began
+		c.was, c.last, c.turnedAway = a.By, now, false
+	case a.Code != 200 && !couldStay:
+		c.turnedAway = true
 	}
 }

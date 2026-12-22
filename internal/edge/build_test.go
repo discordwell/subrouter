@@ -157,7 +157,10 @@ type synctestBubble struct {
 		"func (d *Dialer) DialContext(ctx context.Context, network, address string) (Conn, error) {\n\tif EdgeNet != nil {\n\t\treturn EdgeNet.Dial(ctx, d, network, address)\n\t}\n"},
 	{"net/dial.go", "func (lc *ListenConfig) Listen(ctx context.Context, network, address string) (Listener, error) {\n",
 		"func (lc *ListenConfig) Listen(ctx context.Context, network, address string) (Listener, error) {\n\tif EdgeNet != nil {\n\t\treturn EdgeNet.Listen(network, address)\n\t}\n"},
-	{"net/dial.go", "// A Dialer contains options for connecting to an address.\n", `// EdgeNet, when set, is the only network of this process.
+	{"net/dial.go", "// A Dialer contains options for connecting to an address.\n", `// EdgeTimeout is the error of a dial that took too long, which nobody outside can make.
+var EdgeTimeout error = errTimeout
+
+// EdgeNet, when set, is the only network of this process.
 var EdgeNet interface {
 	Dial(ctx context.Context, d *Dialer, network, address string) (Conn, error)
 	Listen(network, address string) (Listener, error)
