@@ -969,8 +969,8 @@ func (p *RemotePool) bestPeerScoreFrom(snapshot AdminSnapshot, provider string) 
 	if p == nil || len(snapshot.Body) == 0 {
 		return selectacct.Score{}, false, false
 	}
-	var rows []remotePoolAccountUsage
-	if err := json.Unmarshal(snapshot.Body, &rows); err != nil {
+	rows, err := p.decoded.rows(snapshot.Body)
+	if err != nil {
 		return selectacct.Score{}, false, false
 	}
 	now := time.Now()
