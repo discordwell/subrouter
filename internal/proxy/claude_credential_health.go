@@ -532,16 +532,17 @@ func (r *AccountRef) claudeFableProbe(ctx context.Context, client *http.Client, 
 		// alone, as when the probe has nothing to add.
 		return nil, nil
 	}
+	asked := time.Now()
 	result, err := agentclaude.FableProbe(ctx, client, account.Token)
 	if err != nil {
 		return nil, err
 	}
-	r.noteClaudeProbeResult(account, result)
+	r.noteClaudeProbeResult(account, result, asked)
 	if result.CreditsRequired && !fableProbeHasPrimaryWindows(result.Windows) && r.claudeUsageScopeDeniedFor(ctx, account) {
 		if result, err = agentclaude.PrimaryUsageProbe(ctx, client, account.Token); err != nil {
 			return nil, err
 		}
-		r.noteClaudeProbeResult(account, result)
+		r.noteClaudeProbeResult(account, result, asked)
 		if fableProbeHasPrimaryWindows(result.Windows) {
 			result.Windows = append(result.Windows, accounts.UsageWindow{Name: agentclaude.FableWindowName, Feature: agentclaude.FableFeature, UsedPercent: 100, LimitWindowSeconds: 7 * 24 * 60 * 60})
 		}
@@ -555,19 +556,21 @@ func (r *AccountRef) claudeFableProbe(ctx context.Context, client *http.Client, 
 	return nil, nil
 }
 
-func (r *AccountRef) noteClaudeProbeResult(account accounts.Account, result agentclaude.FableProbeResult) {
+func (r *AccountRef) noteClaudeProbeResult(account accounts.Account, result agentclaude.FableProbeResult, asked time.Time) {
 	if r == nil || account.ID == "" || account.AuthMode == accounts.AuthModeAPIKey {
 		return
 	}
 	costs, health := r.claudeCostStore(), r.claudeHealth()
 	if result.Alive() {
 		noteClaudeCredentialAlive(costs, health, account, account.CredentialIdentity, claudeDeathSourceProbe)
+		r.hearLogin(account, nil, asked)
 		return
 	}
 	failure := result.Failure
 	if failure == nil {
 		return
 	}
+	r.hearLogin(account, failure, asked)
 	kind := agentclaude.ClassifyCredentialDeath(failure.StatusCode, failure.ErrorType, failure.Message)
 	if kind == "" {
 		return
@@ -587,11 +590,12 @@ func (r *AccountRef) probeClaudeLiveness(ctx context.Context, client *http.Clien
 		// or on a pin-only one (§98).
 		return
 	}
+	asked := time.Now()
 	result, err := agentclaude.FableProbe(ctx, client, account.Token)
 	if err != nil {
 		return
 	}
-	r.noteClaudeProbeResult(account, result)
+	r.noteClaudeProbeResult(account, result, asked)
 }
 
 // decodedUpstreamBody undoes the response Content-Encoding of an error body

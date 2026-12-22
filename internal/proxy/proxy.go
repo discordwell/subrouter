@@ -1073,6 +1073,9 @@ type AccountRef struct {
 	// claudeHealthTracker keeps the Claude credential death ledger and
 	// liveness probe schedule (claude_credential_health.go).
 	claudeHealthTracker atomic.Pointer[claudeCredentialHealth]
+	// loginHeard is Server.hearLogin, for what this ref's own reads and
+	// renewals are told.
+	loginHeard atomic.Pointer[func(accounts.Account, error, time.Time)]
 	// claudeIdentityOnly is the identity-only pin (SetClaudeIdentityOnly):
 	// that account is sent no paid Messages probe.
 	claudeIdentityOnly atomic.Pointer[string]
@@ -1397,6 +1400,9 @@ func (r *AccountRef) terminalCredFailure(account accounts.Account) (string, bool
 func (r *AccountRef) noteCredResult(account accounts.Account, err error) {
 	if r == nil {
 		return
+	}
+	if err != nil {
+		r.hearLogin(account, err, time.Time{})
 	}
 	r.credFailMu.Lock()
 	defer r.credFailMu.Unlock()
@@ -1782,6 +1788,9 @@ func (r *AccountRef) fetchAccountUsageLive(ctx context.Context, client *http.Cli
 		if err == nil || errors.As(err, &throttled) {
 			r.history().observe(account, windows, started)
 		}
+		if err == nil {
+			r.hearLogin(account, nil, started)
+		}
 		return windows, reset, true, err
 	}
 	if account.AuthMode == accounts.AuthModeOAuth {
@@ -1927,6 +1936,7 @@ func (r *AccountRef) fetchCodexUsageDetails(ctx context.Context, client *http.Cl
 	// is recorded as old as its read's start (PATCHES §29, §92.1). Its count
 	// is a reading of the account's credits (§102.1).
 	record := func(account accounts.Account, started time.Time, details accounts.CodexUsageDetails, err error) {
+		r.hearLogin(account, err, started)
 		if err == nil {
 			r.history().observe(account, details.Windows, started)
 			r.noteResetBlockRead(accounts.ProviderCodex, account.ID, details.ComplimentaryReset, started, blockReadPathOf(ctx))
@@ -4546,6 +4556,10 @@ func (s Server) normalized() Server {
 		s.claudeHealthFallback = newClaudeCredentialHealth(dir, s.Logger)
 	}
 	s.claudeHealth().setLogger(s.Logger)
+	if s.AccountRef != nil && s.SchedulerRef != nil {
+		hear := s.hearLogin
+		s.AccountRef.loginHeard.Store(&hear)
+	}
 	return s
 }
 
@@ -11685,15 +11699,11 @@ func (s Server) markAccountExhaustedCredentialForAccount(account accounts.Accoun
 	if s.SchedulerRef == nil {
 		return
 	}
-	// Legacy/test servers without a reloadable AccountRef have no credential
-	// generation to advance, so retain the historical TTL-backed behavior.
 	if s.AccountRef == nil {
-		s.SchedulerRef.MarkExhaustedUntil(
-			schedulerAccountProvider(account.Provider), account.ID, "", time.Now().Add(credentialExhaustionTTL),
-		)
+		s.markCredentialRefused(account, credentialExhaustionTTL, nil)
 		return
 	}
-	loaded, generation, credentialRevision := s.AccountRef.CredentialSnapshot()
+	loaded, _, _ := s.AccountRef.CredentialSnapshot()
 	current := false
 	var refused accounts.Account
 	for _, candidate := range loaded {
@@ -11718,8 +11728,23 @@ func (s Server) markAccountExhaustedCredentialForAccount(account accounts.Accoun
 	if refused.Provider == accounts.ProviderClaude && s.AccountRef.adoptReplacedClaudeCredential(refused) {
 		return
 	}
+	s.markCredentialRefused(account, credentialExhaustionTTL, nil)
+}
+
+// markCredentialRefused is the one mark of a refused login: the choice of
+// accounts skips the account by it, and a refusal names the account by it.
+// cause is nil where a new sign-in is what helps.
+func (s Server) markCredentialRefused(account accounts.Account, retry time.Duration, cause error) {
+	provider, until := schedulerAccountProvider(account.Provider), time.Now().Add(retry)
+	// Legacy/test servers without a reloadable AccountRef have no credential
+	// generation to advance, so retain the historical TTL-backed behavior.
+	if s.AccountRef == nil {
+		s.SchedulerRef.MarkExhaustedUntil(provider, account.ID, "", until)
+		return
+	}
+	loaded, generation, credentialRevision := s.AccountRef.CredentialSnapshot()
 	s.SchedulerRef.MarkCredentialExhaustedForSnapshot(
-		schedulerAccountProvider(account.Provider), account.ID, account.CredentialIdentity(), time.Now().Add(credentialExhaustionTTL),
+		provider, account.ID, account.CredentialIdentity(), until, cause,
 		generation, credentialRevision, SchedulerAccounts(loaded),
 	)
 }
@@ -11747,15 +11772,29 @@ func (s Server) markPersistentAuthorizationDenial(account accounts.Account) {
 	)
 }
 
-// markAccountExhaustedRefreshFailure picks the mark TTL by failure class: a
-// terminal credential error gets the long credential TTL, anything transient
-// gets the short default so the account rejoins quickly.
-func (s Server) markAccountExhaustedRefreshFailure(account accounts.Account, err error) {
-	if isTerminalCredentialError(err) {
+// hearLogin takes in what a renewal, a probe or a usage read was told about a
+// login, whoever asked. said is nil when the provider took the login for a
+// request sent at asked. A failure that reached no verdict changes nothing.
+func (s Server) hearLogin(account accounts.Account, said error, asked time.Time) {
+	var probe *agentclaude.ProbeError
+	var usage *accounts.CodexUsageStatusError
+	switch {
+	case s.SchedulerRef == nil, refreshFailureIsTransient(nil, said):
+	case said == nil:
+		s.SchedulerRef.CredentialAccepted(schedulerAccountProvider(account.Provider), account.ID, account.CredentialIdentity(), asked)
+	case errors.As(said, &probe) && probe.StatusCode == http.StatusUnauthorized,
+		errors.As(said, &usage) && usage.StatusCode == http.StatusUnauthorized,
+		isTerminalCredentialError(said):
 		s.markAccountExhaustedCredentialForAccount(account)
-		return
+	case refreshFailureCannotServe(said):
+		s.markCredentialRefused(account, selectacct.DefaultExhaustedTTL, said)
 	}
-	s.markAccountExhausted(account.Provider, account.ID, "")
+}
+
+func (r *AccountRef) hearLogin(account accounts.Account, said error, asked time.Time) {
+	if hear := r.loginHeard.Load(); hear != nil {
+		(*hear)(account, said, asked)
+	}
 }
 
 // claudeExhaustionExpiry picks when an exhaustion mark should lapse:
@@ -14548,7 +14587,11 @@ func (s Server) accountListSnapshotContext(ctx context.Context) ([]accounts.Acco
 
 func (s Server) refreshAccount(ctx context.Context, account accounts.Account) (accounts.Account, error) {
 	if s.RefreshAccountFn != nil {
-		return s.RefreshAccountFn(ctx, account)
+		refreshed, err := s.RefreshAccountFn(ctx, account)
+		if err != nil && ctx.Err() == nil {
+			s.hearLogin(account, err, time.Time{})
+		}
+		return refreshed, err
 	}
 	if s.AccountRef == nil {
 		return account, nil
@@ -14612,9 +14655,6 @@ func (s Server) refreshSelectedAccount(ctx context.Context, provider accounts.Pr
 	// credential that cannot serve is marked as the failover below marks it, so
 	// the published verdict stops offering it.
 	if targetAccountFromRequest(r) != "" {
-		if refreshFailureCannotServe(err) {
-			s.markAccountExhaustedRefreshFailure(account, err)
-		}
 		return account, false, &targetRefusedError{Account: account.ID, Reason: targetRefusedAuthInvalid, cause: err}
 	}
 	// The Claude control plane is answered by its one identity or refused
@@ -14637,7 +14677,6 @@ func (s Server) refreshSelectedAccount(ctx context.Context, provider accounts.Pr
 		s.Logger.Warn("selected OAuth account refresh failed, trying another account", "provider", provider, "account", account.ID, "error", err)
 	}
 	tried := map[string]struct{}{account.ID: {}}
-	s.markAccountExhaustedRefreshFailure(account, err)
 	lastErr := err
 	oauthOnly := provider == accounts.ProviderCodex &&
 		(codexOAuthRequiredPath(r.URL.Path) || codexModelCatalogRequest(r))
@@ -14667,7 +14706,6 @@ func (s Server) refreshSelectedAccount(ctx context.Context, provider accounts.Pr
 			return next, false, err
 		}
 		lastErr = err
-		s.markAccountExhaustedRefreshFailure(next, err)
 		if s.Logger != nil {
 			s.Logger.Warn("retry OAuth account refresh failed", "provider", provider, "account", next.ID, "error", err)
 		}
@@ -17571,17 +17609,10 @@ func (s Server) oauthCandidate(ctx context.Context, provider accounts.Provider, 
 			// keychain error) must not mark an otherwise-healthy account exhausted.
 			tried[account.ID] = struct{}{}
 			lastErr = err
-			terminal := isTerminalCredentialError(err)
-			if terminal {
-				// Credential TTL, not the short default: a dead token only heals
-				// via human re-auth, so frequent probes are pure overhead.
-				s.markAccountExhaustedCredentialForAccount(account)
-			}
 			if s.Logger != nil {
 				s.Logger.Warn("usage-limit retry skipping OAuth account with failed refresh",
 					"provider", provider,
 					"account", account.ID,
-					"terminal", terminal,
 					"error", err)
 			}
 			continue
@@ -17652,9 +17683,6 @@ func (s Server) oauthRecoveryProbeCandidate(ctx context.Context, provider accoun
 				return accounts.Account{}, false
 			}
 			tried[account.ID] = struct{}{}
-			if isTerminalCredentialError(err) {
-				s.markAccountExhaustedCredentialForAccount(account)
-			}
 			if s.Logger != nil {
 				s.Logger.Warn("usage-limit retry skipping recovery probe with failed refresh",
 					"provider", provider, "account", account.ID, "error", err)

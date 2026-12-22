@@ -92,7 +92,7 @@ func TestInitialSchedulerCredentialSnapshotIncludesNonCodexProvidersAtSameRevisi
 	}
 	qwen := all[1]
 	ref.MarkCredentialExhaustedForSnapshot(
-		accounts.ProviderQwenToken, qwen.ID, qwen.CredentialIdentity(), time.Now().Add(time.Hour),
+		accounts.ProviderQwenToken, qwen.ID, qwen.CredentialIdentity(), time.Now().Add(time.Hour), nil,
 		generation, revision, proxy.SchedulerAccounts(all),
 	)
 	if _, blocked := ref.ExhaustedUntilFor(accounts.ProviderQwenToken, qwen.ID, ""); !blocked {

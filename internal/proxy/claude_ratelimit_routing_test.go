@@ -2209,22 +2209,18 @@ func TestMarkTTLSelection(t *testing.T) {
 		t.Fatalf("401 mark until=%v (in %v), want ~1h credential TTL", deadUntil, time.Until(deadUntil))
 	}
 
-	// Terminal refresh failure: credential TTL; transient: short default.
-	server.markAccountExhaustedRefreshFailure(
-		accounts.Account{ID: "invalid@example.com", Provider: accounts.ProviderClaude, Token: "invalid-token"},
-		fmt.Errorf("400 Bad Request: invalid_grant"),
-	)
-	invUntil, _ := server.SchedulerRef.ExhaustedUntilFor(accounts.ProviderClaude, "invalid@example.com", "")
-	if time.Until(invUntil) < 50*time.Minute {
-		t.Fatalf("terminal refresh mark in %v, want ~1h", time.Until(invUntil))
+	// A renewal that is refused for good: credential TTL. One that reached no
+	// verdict: no mark.
+	hear := func(id, said string) time.Duration {
+		server.hearLogin(accounts.Account{ID: id, Provider: accounts.ProviderClaude, Token: "invalid-token"}, errors.New(said), time.Time{})
+		until, _ := server.SchedulerRef.ExhaustedUntilFor(accounts.ProviderClaude, id, "")
+		return time.Until(until)
 	}
-	server.markAccountExhaustedRefreshFailure(
-		accounts.Account{ID: "blip@example.com", Provider: accounts.ProviderClaude},
-		fmt.Errorf("dial tcp: connection refused"),
-	)
-	blipUntil, _ := server.SchedulerRef.ExhaustedUntilFor(accounts.ProviderClaude, "blip@example.com", "")
-	if time.Until(blipUntil) > 15*time.Minute {
-		t.Fatalf("transient refresh mark in %v, want ~10m default", time.Until(blipUntil))
+	if held := hear("invalid@example.com", "400 Bad Request: invalid_grant"); held < 50*time.Minute {
+		t.Fatalf("a refused renewal is held for %v, want ~1h", held)
+	}
+	if held := hear("blip@example.com", "dial tcp: connection refused"); held > 0 {
+		t.Fatalf("a renewal with no verdict is held for %v", held)
 	}
 }
 
