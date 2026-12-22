@@ -15,6 +15,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/discordwell/subrouter/internal/fsutil"
 )
 
 // A box's TLS identity for the public listener.
@@ -74,10 +76,10 @@ func LoadOrCreateBoxIdentity(stateDir string) (BoxIdentity, error) {
 	if err != nil {
 		return BoxIdentity{}, err
 	}
-	if err := os.WriteFile(keyPath, keyPEM, 0o600); err != nil {
+	if err := fsutil.WriteFileAtomic(keyPath, keyPEM, 0o600); err != nil {
 		return BoxIdentity{}, fmt.Errorf("write box key: %w", err)
 	}
-	if err := os.WriteFile(certPath, certPEM, 0o600); err != nil {
+	if err := fsutil.WriteFileAtomic(certPath, certPEM, 0o600); err != nil {
 		return BoxIdentity{}, fmt.Errorf("write box cert: %w", err)
 	}
 	return loadBoxIdentity(certPath, keyPath)

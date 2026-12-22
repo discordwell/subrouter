@@ -4036,7 +4036,7 @@ func (s Store) syncMCPServers(instancePath string) error {
 		return nil
 	}
 	out = append(out, '\n')
-	return os.WriteFile(instanceJSON, out, 0o600)
+	return writePrivateFileAtomic(instanceJSON, out)
 }
 
 func ValidateProfileName(name string) error {

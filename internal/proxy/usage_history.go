@@ -19,6 +19,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/fsutil"
 )
 
 // The usage history (PATCHES §92.1): a durable series of this daemon's own
@@ -623,25 +624,7 @@ func (h *UsageHistory) compact() ([]usageHistoryLine, error) {
 		buffer.Write(raw)
 		buffer.WriteByte('\n')
 	}
-	temp, err := os.CreateTemp(filepath.Dir(h.path), ".usage-history-*.jsonl")
-	if err != nil {
-		return lines, err
-	}
-	name := temp.Name()
-	_, err = temp.Write(buffer.Bytes())
-	if err == nil {
-		err = temp.Chmod(0o600)
-	}
-	if closeErr := temp.Close(); err == nil {
-		err = closeErr
-	}
-	if err == nil {
-		err = os.Rename(name, h.path)
-	}
-	if err != nil {
-		_ = os.Remove(name)
-	}
-	return lines, err
+	return lines, fsutil.WriteFileAtomic(h.path, buffer.Bytes(), 0o600)
 }
 
 // usageHistoryMaxLine is far longer than any line the history writes, so a

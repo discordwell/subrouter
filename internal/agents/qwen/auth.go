@@ -274,10 +274,7 @@ func setConsoleAccountUnlockedIn(root, accountID, label string) error {
 	}
 	body = append(body, '\n')
 	path := filepath.Join(dir, "metadata.json")
-	if err := os.WriteFile(path, body, 0o600); err != nil {
-		return err
-	}
-	return os.Chmod(path, 0o600)
+	return fsutil.WriteFileAtomic(path, body, 0o600)
 }
 
 func ConsoleAccount(accountID string) string {

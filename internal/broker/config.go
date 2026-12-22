@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/discordwell/subrouter/internal/fsutil"
 	"github.com/discordwell/subrouter/internal/tenant"
 )
 
@@ -308,24 +309,7 @@ func SaveConfig(path string, config Config) error {
 		return err
 	}
 	body = append(body, '\n')
-	file, err := os.CreateTemp(filepath.Dir(path), ".cloud-*.tmp")
-	if err != nil {
-		return err
-	}
-	tempPath := file.Name()
-	defer func() { _ = os.Remove(tempPath) }()
-	if _, err := file.Write(body); err != nil {
-		_ = file.Close()
-		return err
-	}
-	if err := file.Chmod(0o600); err != nil {
-		_ = file.Close()
-		return err
-	}
-	if err := file.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tempPath, path)
+	return fsutil.WriteFileAtomic(path, body, 0o600)
 }
 
 // EnsureLocalProxyToken is the key ceremony: it guarantees the config at path
