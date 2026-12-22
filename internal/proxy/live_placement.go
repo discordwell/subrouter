@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"context"
 	"maps"
 	"sync/atomic"
 	"time"
@@ -84,6 +85,9 @@ type turnPlacement struct {
 	// active.mu, and meaningful while active.placed holds the turn.
 	on placedAccount
 	at time.Time
+	// done: the turn has ended, and its session was handed to the peer
+	// (endTurn). Under active.mu.
+	done bool
 }
 
 // openPlacement is the placement of a turn of agentType's sessionID: nil with
@@ -155,6 +159,21 @@ func (p *turnPlacement) end() {
 	}
 }
 
+// endTurn is end for a turn on ctx. A session handed to the peer (PATCHES
+// §153) goes on counting there, for as long as the peer counts it before its
+// first turn: the handler is done with it at once, and only the peer's next
+// usage body counts it for this daemon's other choices.
+func (p *turnPlacement) endTurn(ctx context.Context) {
+	if turn := relayTurnOf(ctx); p != nil && turn != nil && turn.handedOver {
+		p.active.mu.Lock()
+		p.done = true
+		p.active.mu.Unlock()
+		time.AfterFunc(placedAwaits, p.end)
+		return
+	}
+	p.end()
+}
+
 // setPlacement places p on on, now, or ends its placement for the zero value.
 func (a *ActiveSessions) setPlacement(p *turnPlacement, on placedAccount) {
 	a.mu.Lock()
@@ -162,6 +181,11 @@ func (a *ActiveSessions) setPlacement(p *turnPlacement, on placedAccount) {
 	if on == (placedAccount{}) {
 		delete(a.placed, p)
 		return
+	}
+	for earlier := range a.placed {
+		if earlier.key == p.key && earlier.done {
+			delete(a.placed, earlier)
+		}
 	}
 	if a.placed == nil {
 		a.placed = map[*turnPlacement]bool{}

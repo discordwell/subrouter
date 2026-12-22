@@ -216,6 +216,9 @@ func (s Server) proxyCaller(r *http.Request) (requestCaller, bool) {
 			return requestCaller{label: callerStaticAdmin}, true
 		}
 		named = s.namedToken(got)
+		if named.Verdict == accesstoken.VerdictUnknown {
+			named = s.clientOfAnotherBox(r.Context(), got)
+		}
 		// An admin-role token is refused on the public listener as the static
 		// admin token is (publicSurfaceServer blanks that one): the secret
 		// that is admin privately never becomes usable across the public wire.
