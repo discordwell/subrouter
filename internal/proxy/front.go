@@ -56,6 +56,11 @@ func (s Server) NewFront() *relay.Front {
 	f.Leaving = s.Lifecycle.Leaving()
 	f.Socket = s.carrySocket
 	f.Stamp = func(in *http.Request, box string, header http.Header) {
+		for _, p := range s.peers() {
+			if p.name() == box {
+				p.breaker.success(time.Now()) // the ranking asks it whether the box is there
+			}
+		}
 		header.Set(subrouterPoolHeader, "remote")
 		header.Set(subrouterPeerHeader, box)
 		hideServingAccount(in, header)
