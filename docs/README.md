@@ -15,7 +15,7 @@ New here? [Getting started](../ops/GETTING-STARTED.md) takes a Mac from nothing 
 
 - [Operate subrouter](../ops/OPERATING.md): read the meters, deploy and roll back, peer two machines, saved resets, troubleshooting, and the table of settings.
 - [Run the Mac's daemon behind the supervisor](../ops/LAPTOP.md): deploys that cut no reply.
-- [Set up a small Linux server](../ops/deploy/lightsail/README.md).
+- [Set up a small Linux server](../ops/deploy/lightsail/GUIDE.md), measure it and change its size.
 - [Give a client machine both servers](../ops/OPERATING.md#give-a-client-machine-both-boxes): `subrouter relay`, on trial.
 - [Known issues](../ops/KNOWN-ISSUES.md).
 

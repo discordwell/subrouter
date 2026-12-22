@@ -84,7 +84,7 @@ sr server add team --url http://100.64.0.1:31415 --proxy-token "$PROXY_TOKEN" --
 
 If upstream's older `switchboard` or `gateway` services exist, `install-systemd` stops and disables them, merges their state into `/var/lib/subrouter`, and keeps their extra `serve` arguments.
 
-For a small Linux server of your own beside a Mac, [`ops/deploy/lightsail/README.md`](../../ops/deploy/lightsail/README.md) builds this fork for the server and installs it with the tokens it needs. [Production readiness](../production.md) is the checklist for a server that several people share. [`deploy/docker/README.md`](../../deploy/docker/README.md) has the containers.
+For a small Linux server of your own beside a Mac, [the Lightsail guide](../../ops/deploy/lightsail/GUIDE.md) makes the server, builds this fork for it and installs it with the tokens it needs. [Production readiness](../production.md) is the checklist for a server that several people share. [`deploy/docker/README.md`](../../deploy/docker/README.md) has the containers.
 
 ## Install or update a server from your own machine
 

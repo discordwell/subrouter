@@ -14,7 +14,7 @@ This is a maintained fork of [manaflow-ai/subrouter](https://github.com/manaflow
 ## What this fork adds
 
 - **Weekly pacing.** An account in its last day goes first, and takes only as many sessions as its budget can carry. [How accounts are chosen](docs/design/scheduling.md)
-- **One pool on several machines.** Two daemons rank their accounts together, and each can serve the other's turns. A server keeps answering while it updates. [Set up a server](ops/deploy/lightsail/README.md)
+- **One pool on several machines.** Two daemons rank their accounts together, and each can serve the other's turns. A server keeps answering while it updates. [Set up a server](ops/deploy/lightsail/GUIDE.md)
 - **Machines with no accounts.** `subrouter relay` sends each session straight to the server that holds its account. It is on trial. [Client machines](ops/OPERATING.md#give-a-client-machine-both-boxes)
 - **Outages.** When a provider cannot be reached, a turn waits up to 8 minutes and runs again. [What happens when a provider fails](docs/design/failover.md)
 - **Saved resets.** `sr status` shows each account's saved usage-limit resets and when they expire. The daemon can claim them. By default it only logs what it would claim. [Automatic resets](ops/OPERATING.md#automatic-resets)
