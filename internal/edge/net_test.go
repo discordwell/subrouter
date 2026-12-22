@@ -133,7 +133,7 @@ func (n *memNet) Dial(ctx context.Context, timeout time.Duration, network, addre
 	fmt.Sscan(port, &theirs.Port)
 	a, b := newPipe(), newPipe()
 	near := &memConn{n: n, r: a, w: b, from: from, to: host, local: &mine, remote: &theirs}
-	far := &memConn{n: n, r: b, w: a, from: from, to: host, local: &theirs, remote: &mine}
+	far := &memConn{n: n, r: b, w: a, from: from, to: host, local: &theirs, remote: &mine, by: l}
 	select {
 	case l.conns <- far:
 	case <-l.done:
@@ -145,6 +145,26 @@ func (n *memNet) Dial(ctx context.Context, timeout time.Duration, network, addre
 	n.conns[near], n.conns[far] = true, true
 	n.mu.Unlock()
 	return near, nil
+}
+
+// listener is who answers at an address of a machine's own.
+func (n *memNet) listener(machine int32, address string) *memListener {
+	_, port, _ := net.SplitHostPort(address)
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.listeners[fmt.Sprintf("%d/%s", machine, port)]
+}
+
+// connected reports whether anybody still has a connection to l.
+func (n *memNet) connected(l *memListener) bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	for c := range n.conns {
+		if c.by == l {
+			return true
+		}
+	}
+	return false
 }
 
 // lose ends the connections that a machine opened: with a reset, or in silence, as when its lid was closed.
@@ -304,6 +324,7 @@ type memConn struct {
 	from          int32
 	to            string
 	local, remote net.Addr
+	by            *memListener // who accepted it, at the far end
 }
 
 func (c *memConn) Read(b []byte) (int, error) {

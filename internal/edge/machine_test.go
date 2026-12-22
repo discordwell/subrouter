@@ -243,23 +243,32 @@ func (m *Machine) stuck(format string, args ...any) {
 	panic(fmt.Sprintf("%s: %s\n%s", m.name, fmt.Sprintf(format, args...), log[max(0, len(log)-4000):]))
 }
 
-// down asks the worker to leave, as a deploy does, and returns once it has left.
-func (m *Machine) down() error {
-	w := m.worker
-	for _, c := range w.signals {
-		c <- syscall.SIGTERM
-	}
+// down asks the worker to leave, and returns once it has left.
+func (m *Machine) down() error { return m.worker.down() }
+
+func (w *worker) down() error {
+	w.signal(syscall.SIGTERM)
 	return <-w.ended
 }
 
-// deploy starts the next worker beside this one, which then leaves.
-func (m *Machine) deploy() {
-	old := m.worker
-	m.up()
-	for _, c := range old.signals {
-		c <- syscall.SIGTERM
+func (w *worker) signal(s os.Signal) {
+	for _, c := range w.signals {
+		c <- s
 	}
-	go func() { <-old.ended }()
+}
+
+// deploy starts the next worker beside this one, as the supervisor does: this one retires, and leaves when nobody is
+// connected to it any more.
+func (m *Machine) deploy() {
+	old, its := m.worker, m.lab.net.listener(m.id, door)
+	m.up()
+	old.signal(syscall.SIGUSR1)
+	go func() {
+		for m.lab.net.connected(its) {
+			time.Sleep(5 * time.Second)
+		}
+		_ = old.down()
+	}()
 }
 
 // restart stops the worker and starts it again: for as long as that takes, nothing answers.

@@ -762,7 +762,9 @@ func (s *supervisor) run(signals <-chan os.Signal) error {
 			if localDataListener != nil {
 				<-localDataErrCh
 			}
-			s.retireAllWorkers()
+			// SIGTERM and not the retire signal: nobody takes over here, so a
+			// worker must not wait for the idle connections of clients.
+			s.stopAllWorkers()
 			drainCtx, cancel := context.WithTimeout(context.Background(), s.config.DrainTimeout)
 			if err := s.router.WaitAllIdle(drainCtx); err != nil {
 				slog.Warn("subrouter supervisor drain timed out", "timeout", s.config.DrainTimeout, "error", err)
@@ -1151,16 +1153,6 @@ func (s *supervisor) terminateAllWorkers() {
 }
 
 func (s *supervisor) stopAllWorkers() {
-	s.signalAllWorkers(syscall.SIGTERM)
-}
-
-func (s *supervisor) retireAllWorkers() {
-	if retireSignal != nil {
-		s.signalAllWorkers(retireSignal)
-	}
-}
-
-func (s *supervisor) signalAllWorkers(sig os.Signal) {
 	s.workersMu.Lock()
 	workers := make([]*workerGeneration, 0, len(s.workers))
 	for _, worker := range s.workers {
@@ -1168,7 +1160,7 @@ func (s *supervisor) signalAllWorkers(sig os.Signal) {
 	}
 	s.workersMu.Unlock()
 	for _, worker := range workers {
-		_ = worker.command.Process.Signal(sig)
+		_ = worker.command.Process.Signal(syscall.SIGTERM)
 	}
 }
 

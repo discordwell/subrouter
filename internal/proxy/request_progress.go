@@ -277,7 +277,7 @@ func (l *Lifecycle) TrackRequests(next http.Handler) http.Handler {
 		}
 		l.requests.add(p)
 		defer l.requests.remove(p)
-		writer := &progressWriter{ResponseWriter: w, progress: p}
+		writer := &progressWriter{ResponseWriter: w, progress: p, retired: l.Retired()}
 		next.ServeHTTP(writer, r)
 		if p.cut.Load() {
 			writer.finishCut()
@@ -316,7 +316,22 @@ func (b *progressBody) Read(p []byte) (int, error) {
 type progressWriter struct {
 	http.ResponseWriter
 	progress *requestProgress
+	retired  <-chan struct{}
 	started  bool
+}
+
+// start is called before an answer's status goes out. One of a retired worker
+// ends the connection, so that the client opens its next one to the new worker.
+func (w *progressWriter) start() {
+	if w.started {
+		return
+	}
+	w.started = true
+	select {
+	case <-w.retired:
+		w.Header().Set("Connection", "close")
+	default:
+	}
 }
 
 func (w *progressWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
@@ -325,7 +340,9 @@ func (w *progressWriter) WriteHeader(status int) {
 	if w.progress.cut.Load() {
 		return
 	}
-	w.started = w.started || status >= http.StatusOK
+	if status >= http.StatusOK {
+		w.start()
+	}
 	w.ResponseWriter.WriteHeader(status)
 }
 
@@ -333,7 +350,7 @@ func (w *progressWriter) Write(p []byte) (int, error) {
 	if w.progress.cut.Load() {
 		return 0, errRequestStuck
 	}
-	w.started = true
+	w.start()
 	n, err := w.ResponseWriter.Write(p)
 	w.progress.moved(n, &w.progress.bytesOut)
 	return n, err
@@ -345,7 +362,7 @@ func (w *progressWriter) FlushError() error {
 	if w.progress.cut.Load() {
 		return errRequestStuck
 	}
-	w.started = true
+	w.start()
 	return http.NewResponseController(w.ResponseWriter).Flush()
 }
 

@@ -92,7 +92,7 @@ type peerSetState struct {
 type peerMember struct {
 	entry     RemotePeerEntry
 	pool      *RemotePool
-	stopHolds context.CancelFunc
+	stopHolds func()
 }
 
 // NewPeerSet reads the files once and returns the set.
@@ -315,7 +315,7 @@ func (ps *PeerSet) dialFreshOverTailnet(all, fresh []*RemotePool) {
 // The first peer of a read gets HoldsPath while no member and no static peer
 // has it; every other one gets peer-holds-<name>.json, so no two peers ever
 // write one file.
-func (ps *PeerSet) persistHolds(next *peerSetState, p *RemotePool, first bool) context.CancelFunc {
+func (ps *PeerSet) persistHolds(next *peerSetState, p *RemotePool, first bool) (stop func()) {
 	if ps.cfg.HoldsPath == "" {
 		return func() {}
 	}
@@ -326,9 +326,9 @@ func (ps *PeerSet) persistHolds(next *peerSetState, p *RemotePool, first bool) c
 	} else {
 		next.holdsOwner = strings.ToLower(p.name())
 	}
-	ctx, cancel := context.WithCancel(ps.cfg.Generation)
-	p.PersistHolds(ctx, path)
-	return cancel
+	gone := make(chan struct{})
+	p.PersistHolds(ps.cfg.Generation, gone, path)
+	return func() { close(gone) }
 }
 
 // statFile is path's FileInfo, nil when it does not exist.

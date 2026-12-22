@@ -58,7 +58,7 @@ func TestRetiringAGenerationFlushesItsHolds(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "peer-holds.json")
 	generation, retire := context.WithCancel(context.Background())
 	defer retire()
-	pool := newHoldsPool().persistHoldsEvery(generation, path, time.Hour)
+	pool := newHoldsPool().persistHoldsEvery(generation, nil, path, time.Hour)
 	held := session.ScopedSessionKey("claude", "held")
 	holdSession(pool, held)
 
@@ -66,17 +66,19 @@ func TestRetiringAGenerationFlushesItsHolds(t *testing.T) {
 	waitForHoldsOnDisk(t, path, held)
 }
 
-func TestRetiredGenerationLeavesPeerHoldsToTheActiveOne(t *testing.T) {
+// Both generations write the file for a while, and neither loses what the other
+// put there.
+func TestARetiredGenerationsHoldsJoinTheActiveOnes(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "peer-holds.json")
 	const every = 5 * time.Millisecond
 	generation, retire := context.WithCancel(context.Background())
 	defer retire()
-	old := newHoldsPool().persistHoldsEvery(generation, path, every)
+	old := newHoldsPool().persistHoldsEvery(generation, nil, path, every)
 	before := session.ScopedSessionKey("claude", "before-upgrade")
 	holdSession(old, before)
 	waitForHoldsOnDisk(t, path, before)
 
-	active := newHoldsPool().persistHoldsEvery(context.Background(), path, every)
+	active := newHoldsPool().persistHoldsEvery(context.Background(), nil, path, every)
 	retire()
 	after := session.ScopedSessionKey("claude", "after-upgrade")
 	holdSession(active, after)
@@ -84,10 +86,25 @@ func TestRetiredGenerationLeavesPeerHoldsToTheActiveOne(t *testing.T) {
 
 	draining := session.ScopedSessionKey("claude", "draining-stream")
 	holdSession(old, draining)
-	time.Sleep(40 * every)
-	want := []string{before, after}
-	sort.Strings(want)
-	if got := holdsOnDiskNow(path); !reflect.DeepEqual(got, want) {
-		t.Fatalf("peer-holds.json lists %v after the retired generation took a hold, want the active generation's %v", got, want)
+	waitForHoldsOnDisk(t, path, before, after, draining)
+	if !active.delegations.active(draining, time.Now()) {
+		t.Fatal("the active generation does not know the session that the retired one placed")
 	}
+	last := session.ScopedSessionKey("claude", "last")
+	holdSession(active, last)
+	waitForHoldsOnDisk(t, path, before, after, draining, last)
+}
+
+func TestAPeerThatIsGoneWritesNoMoreHolds(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "peer-holds.json")
+	const every = 5 * time.Millisecond
+	gone := make(chan struct{})
+	old := newHoldsPool().persistHoldsEvery(context.Background(), gone, path, every)
+	before := session.ScopedSessionKey("claude", "before")
+	holdSession(old, before)
+	close(gone)
+	waitForHoldsOnDisk(t, path, before)
+	holdSession(old, session.ScopedSessionKey("claude", "after"))
+	time.Sleep(20 * every)
+	waitForHoldsOnDisk(t, path, before)
 }

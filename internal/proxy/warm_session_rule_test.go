@@ -252,7 +252,7 @@ func TestPeerHoldsSurviveARestart(t *testing.T) {
 		t.Fatal("an expired hold was revived by the restart")
 	}
 	var none *RemotePool
-	if none.PersistHolds(t.Context(), path) != nil {
+	if none.PersistHolds(t.Context(), nil, path) != nil {
 		t.Fatal("PersistHolds on a machine with no peer must stay nil")
 	}
 }

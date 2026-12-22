@@ -1884,7 +1884,7 @@ func serve(args []string) error {
 
 	// The peer holds' file; the static single peer keeps it when there is one.
 	peerHoldsPath := filepath.Join(filepath.Dir(*sessionPath), "peer-holds.json")
-	singlePeer := remotePoolFromEnv(filepath.Dir(*sessionPath)).PersistHolds(activeGenerationCtx, peerHoldsPath)
+	singlePeer := remotePoolFromEnv(filepath.Dir(*sessionPath)).PersistHolds(activeGenerationCtx, nil, peerHoldsPath)
 	server := proxy.Server{
 		StreamDrops:               &proxy.StreamDropStats{},
 		TokenUsage:                tokenUsage,
@@ -2608,6 +2608,10 @@ func numericAWSProfileSuffix(name string) (int, bool) {
 // drain can wait up to this long for an idle keep-alive client.
 const workerIdleTimeout = 620 * time.Second
 
+// retiredIdle is how often a retired worker closes the connections that nobody
+// uses. A variable only so that a test can shrink it.
+var retiredIdle = time.Minute
+
 // The guard is a fixed parameter on every serving entry point, ahead of the
 // variadic stop hooks, so no caller can reach listenAndServeHTTP without
 // deciding about it: it is the only §12 refusal an inherited listener gets.
@@ -2717,6 +2721,13 @@ func listenAndServeWithSignalsExtra(server, public *http.Server, lifecycle *prox
 // serveUntilSignal is the serving loop, apart from signal.Notify so a test can
 // deliver the signals itself.
 func serveUntilSignal(server, public *http.Server, lifecycle *proxy.Lifecycle, shutdownTimeout time.Duration, logger *slog.Logger, errCh chan error, extraErrCh <-chan error, sigCh <-chan os.Signal, stopActiveGenerationTasks ...func()) error {
+	stopTasks := func() {
+		for _, stop := range stopActiveGenerationTasks {
+			if stop != nil {
+				stop()
+			}
+		}
+	}
 	for {
 		select {
 		case err := <-errCh:
@@ -2732,37 +2743,39 @@ func serveUntilSignal(server, public *http.Server, lifecycle *proxy.Lifecycle, s
 				// Retired by the supervisor: a newer generation now owns new
 				// connections, but clients holding keep-alive connections would
 				// otherwise stay pinned to this worker indefinitely, since the
-				// drain has no timeout. Disabling keep-alives makes every
-				// response carry "Connection: close", so each client finishes
-				// its current request and reconnects onto the new generation.
-				// In-flight requests and streams are unaffected.
-				retireServer(server, logger, stopActiveGenerationTasks...)
+				// drain has no timeout. From here every response carries
+				// "Connection: close" (Lifecycle.TrackRequests), so each client
+				// finishes its next request and reconnects onto the new
+				// generation. In-flight requests and streams are unaffected.
+				// The listeners stay open: retirement is not always a hand-over
+				// (a slot retirement has no newer generation on this port), and
+				// the SIGTERM that follows the drain closes them.
+				stopTasks()
 				lifecycle.Retire()
-				if public != nil {
-					// The same for the public listener's clients. The listener
-					// itself stays open: retirement is not always a hand-over
-					// (a slot retirement has no newer generation on this
-					// port), and the SIGTERM that follows the private drain
-					// closes and drains it (shutdownOnSignal).
-					public.SetKeepAlivesEnabled(false)
+				go closeUnusedConnections(server, public)
+				if logger != nil {
+					logger.Info("subrouter worker retired; asking clients to reconnect")
 				}
 				continue
 			}
+			stopTasks()
 			return shutdownOnSignal(server, public, lifecycle, sig, shutdownTimeout, logger, errCh)
 		}
 	}
 }
 
-// retireServer stops connection reuse without interrupting anything in flight.
-func retireServer(server *http.Server, logger *slog.Logger, stopActiveGenerationTasks ...func()) {
-	for _, stop := range stopActiveGenerationTasks {
-		if stop != nil {
-			stop()
+// closeUnusedConnections closes, every retiredIdle until the process ends, the
+// connections of a retired worker that are idle at that moment. Closing them all
+// at once, as SetKeepAlivesEnabled does, also met the busy ones, whose next
+// request was on its way and failed. By the first round those were told.
+func closeUnusedConnections(servers ...*http.Server) {
+	for range time.Tick(retiredIdle) {
+		for _, server := range servers {
+			if server != nil {
+				server.SetKeepAlivesEnabled(false)
+				server.SetKeepAlivesEnabled(true)
+			}
 		}
-	}
-	server.SetKeepAlivesEnabled(false)
-	if logger != nil {
-		logger.Info("subrouter worker retired; closing idle connections and asking clients to reconnect")
 	}
 }
 
