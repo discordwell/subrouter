@@ -501,6 +501,11 @@ var logins = []Scenario{
 		mac.restart()
 		x.turn()
 		s.say("%s", mac.states())
+		s.say("he runs %s", mac.runs("codex add tin@example.com", true))
+		s.set("copper", func(a *Account) { a.Week = 100 })
+		mac.settle()
+		x.turn()
+		s.say("%s", mac.states())
 	}},
 	{"a-file-of-another-claude-login-is-torn", virtual, func(s *Stage) {
 		mac := s.lab.machine("mac")

@@ -18,8 +18,6 @@ step 10 | warm-chat-stays | a-chat-that-only-the-box-can-serve | went from b2 to
 step 10 | answer-whole | a-lent-turn-breaks-off | was sent to m1 after its answer had begun on b1
 step 10 | answer-whole | a-box | was sent to m1 after its answer had begun on b
 step 11 | served-while-anyone-can | a-keychain-that-says-nothing | security find-generic-password did not answer within
-step 1e | refresh-token-once | a-record-of-another-account-is-torn | refresh-copper-2 was presented again
-step 1e | served-while-anyone-can | a-record-of-another-account-is-torn | one torn record, and the daemon does not start
 step 10 | warm-chat-stays | a-box-cannot-renew-for-half-an-hour | went from
 step 1f | refusal-names-all | a-spent-account-is-put-on-hold | whose login no longer works
 step 1f | refusal-names-all | logins | whose login no longer works
