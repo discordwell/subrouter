@@ -238,6 +238,9 @@ func (r srRunner) pushClaudeProfileTo(ctx context.Context, name string, server s
 	if mode == claudeUploadCopy && credential.RefreshToken != "" {
 		return claude.CredentialInfo{}, r.refusedRefreshTokenCopy(profile.Name, server)
 	}
+	if err := r.refusedLogin(server, profile.Name, credential); err != nil {
+		return claude.CredentialInfo{}, &serverAdminError{cause: err, message: err.Error(), nothingDone: true}
+	}
 	if err := r.uploadServerClaudeProfile(ctx, server, store, profile, *credential); err != nil {
 		r.printUploadOutcome(false, fmt.Sprintf("Upload of Claude profile %s to server %s failed.", profile.Name, server.Name))
 		return claude.CredentialInfo{}, err

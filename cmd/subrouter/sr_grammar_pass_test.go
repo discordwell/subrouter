@@ -57,8 +57,12 @@ type grammarBox struct {
 	// upload's connection with no answer, after the import or, with
 	// failImport, before it. pinned answers the health probe that an entry with
 	// a Tailscale node gets. unchecked is a sweep that has not reached the
-	// logins. down answers the import's preflight with a 503.
-	noDates, cutImport, pinned, unchecked, down bool
+	// logins. down answers the import's preflight with a 503, and noList the
+	// list of accounts with a 500.
+	noDates, cutImport, pinned, unchecked, down, noList bool
+	// failing has, for an account that the box cannot use, what its
+	// usage-status says about it.
+	failing map[string]string
 
 	// onImport and onUsageStatus run inside the request, before it is
 	// answered, while the box's lock is held: what a test makes happen on
@@ -122,6 +126,7 @@ func (b *grammarBox) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		b.held[body.Claude.Name] = body.Claude.Credential
+		delete(b.failing, body.Claude.Name)
 		if b.onImport != nil {
 			b.onImport()
 		}
@@ -134,7 +139,8 @@ func (b *grammarBox) serve(w http.ResponseWriter, r *http.Request) {
 		for name, credential := range b.held {
 			statuses = append(statuses, remoteServerUsageStatus{
 				ID: name, Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth,
-				AuthChecked: !b.unchecked, AuthValid: !b.unusable && !b.unchecked, LoginEndsAt: credential.LoginEndsAt(),
+				AuthChecked: !b.unchecked, AuthValid: !b.unusable && !b.unchecked && b.failing[name] == "", LoginEndsAt: credential.LoginEndsAt(),
+				Error: b.failing[name],
 			})
 		}
 		for _, other := range b.others {
@@ -146,6 +152,8 @@ func (b *grammarBox) serve(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(statuses)
 	case r.URL.Path == proxy.PeerAccountNamesPath && r.Method == http.MethodGet && b.peerNames != nil:
 		_ = json.NewEncoder(w).Encode(b.peerNames)
+	case r.URL.Path == "/_subrouter/accounts" && r.Method == http.MethodGet && b.noList:
+		http.Error(w, "boom", http.StatusInternalServerError)
 	case r.URL.Path == "/_subrouter/accounts" && r.Method == http.MethodGet:
 		held := append([]remoteServerAccount{}, b.others...)
 		for name := range b.held {

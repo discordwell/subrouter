@@ -7389,3 +7389,19 @@ Five tests in `cmd/subrouter` are red under `sr-local-ci` on the Mac at every co
 - Code: `cmd/subrouter/sr_claude_move.go` (`loginOnServer`, `moveHeldClaudeProfile`, `failedMarkedMove`, `cancelClaudeMove`, `dropReplacedServerCopy`), `cmd/subrouter/sr_server_account_import.go`, `cmd/subrouter/sr_claude.go` (`publishProfileCompletion`), `cmd/subrouter/tailscale_server.go` (`defaultTailscaleStatusLoader`), `cmd/subrouter/sr_server.go` (`postNewCodexLogin`)
 - Tests: `cmd/subrouter/sr_claude_move_login_test.go`, `TestCancelAMove`, `TestMoveDoesNotSendADeleteThatCouldTakeACodexAccount`, `TestDefaultTailscaleStatusLoaderTriesASlowStatusTwice`. Before the change, `TestASignInThatNeverLeftThisMachineIsSentByTheNextMove` ended with the old login on the box and none here.
 - Amends: §123.1 items 4, 5, 7, 8 and 10, the last but one risk of §123.3, and §51.5 (when a Codex sign-in is lost)
+
+
+## 162. A move never puts a login over a better one
+
+- What: before a first `sr claude move` to a server that lists the name, the two logins are compared by their end dates (§159). When the server's is the newer, nothing is sent and nothing is removed, and the message has both dates and the commands to drop the copy here or to sign in anew. An older one there, or one that has ended, is replaced as before. The same login finishes the move, as in §161.
+- Why: the net's story `a-move-meets-a-better-login`. A login that had ended went from the laptop over a working one, and then nobody had the account. An older login that still worked went over a newer one, and nobody was told.
+- A login that the provider has refused is not sent, by a move or a push. `sr` reads that from what the daemon here wrote down and asks nobody. A login with no tokens counts too: that is how Claude Code leaves a refused one.
+- When the two cannot be compared, nothing is sent and the message says why: one has no date, or the server does not answer or has not read its login yet. Whoever knows better removes the server's login first (`sr claude remove <name> --server <server>`) and moves again.
+- `sr claude addr` is as it was. The login it moves was made just now, so nothing is compared. The profile keeps the names of the servers that held an older one (`supersedes` in `claude.json`), so a move run later goes on where the server's login has no date.
+- Not covered: a login here that has ended, but that nobody has tried to renew yet, goes over an older one that works. And a server that finds the new login of no use has nothing to go back to, since the import overwrites the old one.
+- Nothing changes on a server.
+- Knobs: none.
+- Code: `cmd/subrouter/sr_claude_move.go` (`compareFirstMove`, `loginOnServer`, `refusedLogin`), `cmd/subrouter/sr_claude_upload.go` (`pushClaudeProfileTo`), `internal/proxy/claude_terminal_refresh.go` (`ClaudeLoginRefused`, `LoginEnded`), `internal/agents/claude/store.go` (`Profile.Supersedes`)
+- Tests: `cmd/subrouter/sr_claude_move_first_test.go`. Before the change, `TestAnEndedLoginIsNotSentOverAWorkingOne` and `TestAnOlderLoginIsNotSentOverANewerOne` ended with the laptop's login on the server.
+- Amends: §22 (the move), §123.1 (what refuses a move before the mark), §161 (a first move compares too)
+

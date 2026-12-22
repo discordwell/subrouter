@@ -20,6 +20,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -118,6 +119,11 @@ type Profile struct {
 	// import, a login) clears the mark. ops/PATCHES.md §123.
 	MovingTo    string `json:"movingTo,omitempty"`
 	MovingSince string `json:"movingSince,omitempty"`
+	// Supersedes names the servers whose login of this name is older than the
+	// one here, whatever their end dates say or leave out: they held it when
+	// this one was signed in, or were sent this one before it was replaced
+	// here. ops/PATCHES.md §162.
+	Supersedes []string `json:"supersedes,omitempty"`
 }
 
 // ErrProfileMoving is a refresh refused because the profile is marked as
@@ -138,6 +144,34 @@ func (s Store) ClearProfileMoving(name string) error {
 }
 
 func (s Store) setProfileMoving(name, server string) error {
+	return s.updateProfile("mark profile moving", name, func(profile *Profile) bool {
+		if profile.MovingTo == server {
+			return false
+		}
+		profile.MovingTo, profile.MovingSince = server, ""
+		if server != "" {
+			profile.MovingSince = time.Now().UTC().Format(time.RFC3339)
+		}
+		return true
+	})
+}
+
+// MarkProfileSupersedes records servers in the profile's Supersedes.
+func (s Store) MarkProfileSupersedes(name string, servers ...string) error {
+	return s.updateProfile("mark profile superseding", name, func(profile *Profile) bool {
+		known := len(profile.Supersedes)
+		for _, server := range servers {
+			if !slices.Contains(profile.Supersedes, server) {
+				profile.Supersedes = append(profile.Supersedes, server)
+			}
+		}
+		return len(profile.Supersedes) > known
+	})
+}
+
+// updateProfile writes the registry when change reports that it changed the
+// profile.
+func (s Store) updateProfile(operation, name string, change func(*Profile) bool) error {
 	lock, err := lockProfileRegistry(s.ProfilesPath())
 	if err != nil {
 		return err
@@ -148,15 +182,11 @@ func (s Store) setProfileMoving(name, server string) error {
 	if !ok {
 		return fmt.Errorf("no Claude profile named %q", name)
 	}
-	if profile.MovingTo == server {
+	if !change(&profile) {
 		return nil
 	}
-	profile.MovingTo, profile.MovingSince = server, ""
-	if server != "" {
-		profile.MovingSince = time.Now().UTC().Format(time.RFC3339)
-	}
 	data.Profiles[name] = profile
-	return reportCommittedProfileRegistryWrite("mark profile moving", s.writeProfiles(data))
+	return reportCommittedProfileRegistryWrite(operation, s.writeProfiles(data))
 }
 
 type profilesFile struct {
@@ -2134,8 +2164,9 @@ func (s Store) ImportProfileCredential(name string, credential CredentialInfo) (
 	}
 	profile.Dir = dir
 	profile.LastUsed = time.Now().UTC().Format(time.RFC3339)
-	// The credential just written supersedes whatever a move was sending.
-	profile.MovingTo, profile.MovingSince = "", ""
+	// The credential just written supersedes whatever a move was sending, and
+	// nobody knows how old it is.
+	profile.MovingTo, profile.MovingSince, profile.Supersedes = "", "", nil
 	data.Profiles[name] = profile
 	if data.Active == "" {
 		data.Active = name
@@ -2186,6 +2217,7 @@ func (s Store) RenameProfile(oldName, newName string) error {
 		profile.Dir = resolvedClaudeProfileInstanceDir(oldName, profile)
 	}
 	profile.Name = newName
+	profile.Supersedes = nil // of the old name
 	delete(data.Profiles, oldName)
 	data.Profiles[newName] = profile
 	if data.Active == oldName {
