@@ -924,22 +924,28 @@ func (s Server) autoResetWorthFor(account accounts.Account, f autoResetFacts) *a
 	spec, _ := accounts.ResetKindNamed(accounts.Provider(provider), f.next.kind.tableKind())
 	rows, _ := s.AccountRef.UsageStatusSnapshot()
 	rows = s.AccountRef.withUsageBurn(s.withHeldResets(rows))
-	pool := s.resetPoolOf(rows, f.now)
-	meter := pool.meter(provider, spec.Meter)
-	w := &autoResetWorth{label: meter.Label, need: needOf(nil, nil), restarts: spec.RestartsClock,
-		roll: f.readings[f.next.kind.meter()].roll}
-	if meter.Need != nil {
-		w.need = *meter.Need
-	}
+	var own UsageBurn
 	for _, row := range rows {
 		if row.ID == account.ID && usageHistoryProvider(accounts.Account{ID: row.ID, Provider: row.Provider}) == provider {
-			w.own = row.Burn[string(spec.Meter)]
+			own = row.Burn
 			break
 		}
 	}
+	return s.resetPoolOf(rows, f.now).worth(provider, spec, f, own)
+}
+
+// worth is what §94.2's rule reads about claiming f's next reset, of the kind
+// spec, on provider's account with its own burn.
+func (p resetPool) worth(provider string, spec accounts.ResetKindSpec, f autoResetFacts, own UsageBurn) *autoResetWorth {
+	meter := p.meter(provider, spec.Meter)
+	w := &autoResetWorth{label: meter.Label, need: needOf(nil, nil), restarts: spec.RestartsClock,
+		own: own[string(spec.Meter)], roll: f.readings[f.next.kind.meter()].roll}
+	if meter.Need != nil {
+		w.need = *meter.Need
+	}
 	reset := accounts.HeldReset{Kind: spec.Kind, Count: 1, ExpiresAt: f.next.expiresAt}
 	w.expires, _ = reset.Expires()
-	if window, ok := pool.window(provider, reset); ok {
+	if window, ok := p.window(provider, reset); ok {
 		w.window = &window
 	}
 	return w
