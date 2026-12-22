@@ -167,6 +167,58 @@ func TestAnUnreadAccountComesBetweenRoomAndNone(t *testing.T) {
 	}
 }
 
+// A Codex seat that is billed by use has no plan to lose, so it costs money from
+// its first turn. It comes after every account with a plan that takes work,
+// also one whose sessions will use all it has, whoever ranks it and however old
+// its reading is.
+func TestASeatBilledByUseComesAfterEveryPlan(t *testing.T) {
+	spend := budgetWindow(accounts.CodexSpendWindowName, "", 10, 30*24*time.Hour, 20*24*time.Hour)
+	const billed = "self_serve_business_usage_based"
+	stale := readRow(accounts.ProviderCodex, billed, spend)
+	stale.UsageFetchedAt = budgetNow.Add(-time.Hour)
+	for name, seat := range map[string]AccountUsageStatus{
+		"with a cap":      readRow(accounts.ProviderCodex, billed, spend),
+		"with no cap":     readRow(accounts.ProviderCodex, billed),
+		"read long ago":   stale,
+		"at a peer":       throughAPeer(t, readRow(accounts.ProviderCodex, billed, spend)),
+		"at a peer, bare": throughAPeer(t, readRow(accounts.ProviderCodex, billed)),
+	} {
+		plan := readRow(accounts.ProviderCodex, "plus", budgetWindow("primary", "", 90, oneWeek, 60*time.Hour))
+		key := func(id string) string { return selectacct.ScoreKey(accounts.ProviderCodex, id) }
+		scheduler := selectacct.NewScheduler(nil).WithClock(func() time.Time { return budgetNow }).
+			WithBudgets(map[string]*budget.Account{key("a-seat"): budgetAccount(seat, "", budgetNow), key("b-plan"): budgetAccount(plan, "", budgetNow)}).
+			WithLiveSessionCounts(map[string]int{key("b-plan"): 40}).RankOnBudget(true)
+		picked, err := scheduler.Pick([]accounts.Account{
+			{ID: "a-seat", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth},
+			{ID: "b-plan", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth},
+		})
+		if err != nil || picked.ID != "b-plan" {
+			t.Errorf("a seat %s is taken before a crowded plan: %q, %v", name, picked.ID, err)
+		}
+		if entry := budgetedEntry("local", seat, 0, 0, budgetNow); entry.Standing != "billed" {
+			t.Errorf("a seat %s reads %q: %s", name, entry.Standing, entry.Why)
+		}
+	}
+	spend.UsedPercent = 100
+	if entry := budgetedEntry("local", readRow(accounts.ProviderCodex, billed, spend), 0, 0, budgetNow); entry.Standing != "spent" {
+		t.Errorf("a seat at its cap reads %q", entry.Standing)
+	}
+}
+
+// throughAPeer is the row as a peer's reader sees it.
+func throughAPeer(t *testing.T, row AccountUsageStatus) AccountUsageStatus {
+	t.Helper()
+	raw, err := json.Marshal(row)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var read remotePoolAccountUsage
+	if err := json.Unmarshal(raw, &read); err != nil {
+		t.Fatal(err)
+	}
+	return read.budgetRow(budgetNow)
+}
+
 // A daemon and its peer count an account's sessions by the same burn: what its
 // holder measured. Before anything is measured both take the default.
 func TestAPeerGoesByTheBurnItsHolderMeasured(t *testing.T) {
@@ -174,15 +226,7 @@ func TestAPeerGoesByTheBurnItsHolderMeasured(t *testing.T) {
 	most := func(ref *selectacct.SchedulerRef) (own, peer int) {
 		t.Helper()
 		published := Server{SchedulerRef: ref}.withSessionFigures([]AccountUsageStatus{row}, time.Now())
-		raw, err := json.Marshal(published[0])
-		if err != nil {
-			t.Fatal(err)
-		}
-		var read remotePoolAccountUsage
-		if err := json.Unmarshal(raw, &read); err != nil {
-			t.Fatal(err)
-		}
-		return budgetAccount(published[0], "", budgetNow).Most("", budgetNow), budgetAccount(read.budgetRow(budgetNow), "", budgetNow).Most("", budgetNow)
+		return budgetAccount(published[0], "", budgetNow).Most("", budgetNow), budgetAccount(throughAPeer(t, published[0]), "", budgetNow).Most("", budgetNow)
 	}
 	ref := selectacct.NewSchedulerRef(selectacct.NewScheduler(nil))
 	if own, peer := most(ref); own != 16 || peer != 16 {
@@ -215,7 +259,7 @@ func TestAWindowIsKnownByItsLength(t *testing.T) {
 			budgetWindow("secondary", spark, 90, oneWeek, 50*time.Hour)}, []float64{0.1}},
 		{"a Claude five-hour window", "max 20x", "", []accounts.UsageWindow{short("5h"), week("7d")}, []float64{0.75, 0.11}},
 		{"a Max 5x week and its five-hour window", "max 5x", "", []accounts.UsageWindow{short("5h"), week("7d")}, []float64{0.1875, 0.0275}},
-		{"a workspace's spend cap is no week", "plus", "", []accounts.UsageWindow{budgetWindow(accounts.CodexSpendWindowName, "", 5, 30*24*time.Hour, 200*time.Hour)}, nil},
+		{"a spend cap is all that a billed seat has", "plus", "", []accounts.UsageWindow{budgetWindow(accounts.CodexSpendWindowName, "", 5, 30*24*time.Hour, 200*time.Hour)}, []float64{0.95}},
 	} {
 		var got []float64
 		provider := accounts.ProviderCodex

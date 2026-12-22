@@ -103,7 +103,7 @@ A window that is absent means the daemon has no reading. It never means unspent,
 
 ### New sessions go where budget is lost first
 
-A new session goes to the account whose budget is lost first: when its week rolls, or when its saved reset expires (§146). An account takes 16 sessions as a rule and up to 64 when it has to be spent (§156), fewer on a smaller plan. A warm session stays. `srq pool --why` prints the order and the reason for each account. The rules on draining, pace and the Fable hold below order new sessions only with `SUBROUTER_BUDGET_ROUTING=0`.
+A new session goes to the account whose budget is lost first: when its week rolls, or when its saved reset expires (§146). An account takes 16 sessions as a rule and up to 64 when it has to be spent (§156), fewer on a smaller plan. A warm session stays. An API key, and a Codex seat that is billed by use, take a session only when no plan can. `srq pool --why` prints the order and the reason for each account. The rules on draining, pace and the Fable hold below order new sessions only with `SUBROUTER_BUDGET_ROUTING=0`.
 
 ### An unstarted week is started at once
 

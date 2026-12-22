@@ -46,6 +46,9 @@ func budgetPool(r *rand.Rand, now time.Time, n int) (Scheduler, []account.Accoun
 		if r.Intn(2) == 0 {
 			holds.Resets = []budget.Reset{{Expires: hours(80)}}
 		}
+		if r.Intn(8) == 0 {
+			holds = &budget.Account{ID: id, Billed: true, Meters: []budget.Meter{{Size: 1, Left: left}}}
+		}
 		if r.Intn(6) == 0 {
 			holds = nil
 		}
@@ -103,7 +106,8 @@ func TestRankingOnBudgetIsAStrictWeakOrdering(t *testing.T) {
 }
 
 // A peer goes by the verdicts of this daemon's accounts and this daemon by its
-// ranking, and both read one offer: a pick is eligible whenever any account is.
+// ranking, and both read one offer: a pick is eligible whenever any account is,
+// but for one billed by use, which comes after a crowded plan.
 func TestTheVerdictAndTheRankingAgree(t *testing.T) {
 	now := time.Now()
 	r := rand.New(rand.NewSource(147))
@@ -118,10 +122,11 @@ func TestTheVerdictAndTheRankingAgree(t *testing.T) {
 		for _, a := range accts {
 			v := s.NewSessionVerdict(a.Provider, a.ID, now)
 			reasons[v.Reason]++
-			if v.Eligible {
+			standing := s.Offer(a, now).Standing
+			if v.Eligible && standing != budget.Billed {
 				eligible++
 			}
-			if standing := s.Offer(a, now).Standing; v.AtCap != (standing == budget.Crowded) || v.Eligible && standing > budget.Unread {
+			if v.AtCap != (standing == budget.Crowded) || v.Eligible && (standing == budget.Crowded || standing == budget.Spent) {
 				t.Fatalf("round %d: %s is %s and its verdict is %+v", round, a.ID, standing, v)
 			}
 		}

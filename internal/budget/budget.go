@@ -39,6 +39,9 @@ type Account struct {
 	// Cap is the most sessions the provider was found to serve on it, zero when
 	// it has refused none lately.
 	Cap int
+	// Billed is an account that is paid for by use. Its one meter is what may
+	// still be spent.
+	Billed bool
 }
 
 // Meter is one limit. Budgets are in weeks of the provider's standard account.
@@ -315,12 +318,14 @@ const (
 	Unread
 	// Crowded has budget, but its running sessions are expected to use it.
 	Crowded
+	// Billed costs money from its first turn, so it comes after every plan.
+	Billed
 	// Spent has nothing for the model.
 	Spent
 )
 
 func (s Standing) String() string {
-	return [...]string{"open", "unread", "crowded", "spent"}[s]
+	return [...]string{"open", "unread", "crowded", "billed", "spent"}[s]
 }
 
 // An Offer is an account as a place for one more session of a model. It is a
@@ -360,6 +365,8 @@ func (a *Account) Offer(model string, now time.Time) Offer {
 func (a *Account) Unclaimed(model string, now time.Time) Offer {
 	o := Offer{ID: a.ID, Standing: Spent, Loss: a.Loss(model, now), Room: a.Room(model), Sessions: a.Sessions}
 	switch {
+	case a.Billed && o.Room > 0:
+		o.Standing = Billed
 	case a.Sessions < a.Most(model, now):
 		o.Standing = Open
 	case o.Room > 0:
@@ -374,7 +381,7 @@ func Compare(x, y Offer) int {
 	switch {
 	case x.Standing != y.Standing:
 		return cmp.Compare(x.Standing, y.Standing)
-	case x.Standing == Unread:
+	case x.Standing == Unread, x.Standing == Billed:
 		return cmp.Compare(x.Sessions, y.Sessions)
 	case x.Standing == Crowded:
 		each := func(o Offer) float64 { return o.Room / float64(o.Sessions+1) }
@@ -450,6 +457,8 @@ func (o Offer) Why(now time.Time) string {
 		return "it has nothing left"
 	case o.Standing == Unread:
 		return "no current reading says what it has"
+	case o.Standing == Billed:
+		return "it is billed by use, and no plan can take the session"
 	case o.Standing == Crowded:
 		return fmt.Sprintf("its %d sessions are expected to use the %s it has", o.Sessions, weeks(o.Room))
 	case o.Claim:
@@ -474,6 +483,8 @@ func (a *Account) Status(now time.Time) string {
 	w := a.week()
 	rolls := hours(w.Refills.Sub(now))
 	switch {
+	case a.Billed:
+		return "billed by use, so it comes after every plan"
 	case w.Refills.IsZero():
 		return "a full week that starts with its first session"
 	case w.Left >= nearlySpent*w.Size:

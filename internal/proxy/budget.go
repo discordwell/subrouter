@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"slices"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -62,6 +63,9 @@ func planSize(provider accounts.Provider, plan string) float64 {
 //   - refused: the provider would not answer, and the last good reading has
 //     gone stale.
 func budgetAccount(row AccountUsageStatus, pool string, now time.Time) *budget.Account {
+	if left, billed := billedByUse(row); billed {
+		return &budget.Account{ID: row.ID, Billed: true, Meters: []budget.Meter{{Size: 1, Left: left}}}
+	}
 	if row.UsageFetchedAt.IsZero() || now.Sub(row.UsageFetchedAt) > usageStatusLastGoodTTL {
 		return nil
 	}
@@ -87,6 +91,19 @@ func budgetAccount(row AccountUsageStatus, pool string, now time.Time) *budget.A
 		out.Resets = budgetResets(row, now)
 	}
 	return out
+}
+
+// billedByUse reports a Codex seat with no plan, and the share of its spend cap
+// that is left. One without a cap says so by its plan's name alone. How old the
+// reading is does not matter: the seat costs money either way.
+func billedByUse(row AccountUsageStatus) (left float64, billed bool) {
+	left, billed = 1, len(row.Windows) == 0 && strings.HasSuffix(row.PlanType, "usage_based")
+	for _, window := range row.Windows {
+		if accounts.IsSpendWindow(window) {
+			left, billed = min(left, 1-window.UsedPercent/100), true
+		}
+	}
+	return max(left, 0), billed
 }
 
 // budgetWindows is the windows a turn on pool spends, and whether they are the
