@@ -6963,6 +6963,38 @@ Five tests in `cmd/subrouter` are red under `sr-local-ci` on the Mac at every co
 - Tests: `internal/proxy/request_progress_test.go`
 - Amends: §38 (a shutdown waited for every open request to its deadline)
 
+### 151.3. A box serves throughout a deploy
+
+- What: a box runs under `subrouter supervise`, as the laptop has since §69. A deploy starts the new build beside the old one, sends it every new connection once it is ready, and lets the old one finish what it has. Neither listener closes.
+- Why: the box's one process stopped before its successor started, and stopping waits for open requests. On 2026-12-22 that took 6 minutes and 36 seconds, in which `:31416` refused connections and `:31415` took them and answered nothing. The owner: "we probably should fix that stealing on stuck requests with some sort of dead letter pattern. Good program design."
+- The supervisor takes `:31415` from systemd's socket and binds the `--public-addr` in its workers' arguments itself. Every worker gets a private socket for each, and ends the TLS itself. So connections on both listeners count for the same worker, and its retirement waits for both. The supervisor also serves `drain.sock` and passes it to the active worker, on the laptop too, once its supervisor is a build with this.
+- `systemctl reload subrouter` is the upgrade. systemd reads the EnvironmentFile again for it, and the new worker gets that environment and those arguments. So an edited `/etc/default/subrouter` needs no restart either. The public address is the exception: it stays until the supervisor restarts. A build that does not come up is refused, and the old worker goes on.
+- Compared with:
+  - Workers that share `:31416` by `SO_REUSEPORT`, as they would have under a supervisor before this: the retiring worker goes on taking part of the new connections, and is killed 30 seconds after its private ones have ended.
+  - Two service instances on one socket, taking turns: no process in between, but `subrouter.service` would no longer name the one that serves, and systemd, as root, cannot hold `:31416` beside a process of another user. The bridge below is that idea, used once.
+  - Upstream's front and slots (`deploy/gcp`): four units and a release tool, built around a load balancer.
+- How a box moves: its next deploy with `push-box.sh` moves it. A bridge, the plain unit running the new build under the name `subrouter-bridge-<stamp>`, serves beside the old process. The drop-in `subrouter.service.d/50-supervised.conf` is written, the old process is stopped and drains, the supervised one starts, and the bridge finishes in the background. The unit file itself does not change.
+- What the move can lose: an answer still streaming when the old process reaches its drain ceiling, 10 minutes, as in every deploy before this; and a connection the old process accepted in the very moment it is told to stop, which is closed unanswered. Claude Code and Codex send both again.
+- If the move fails: before the old process is stopped, nothing has changed and the old build is put back. After, the bridge serves while the old build and unit come back the same way. If the script dies, whatever runs goes on serving, and running the deploy again finishes it. After a reboot the unit on disk starts.
+- Going back: `PLAIN=1 push-box.sh deploy <build>`, or a deploy of any build from before this. It takes a bridge too.
+- Two processes at once need memory for two. An idle worker took about 60 MB on a box, and each open request is held by one of them. Each has the whole of `GOMEMLIMIT`, so set it to under half of the machine's memory. `OOMPolicy=continue` lets the supervisor replace a worker the kernel kills, where systemd would stop the whole service.
+- A worker that never reports ready is accepted when the one it replaces is not ready either. A box whose Codex logins are all dead could not be upgraded otherwise.
+- Rehearsed with `ops/deploy/tests/rehearse-box-handover.sh`: Ubuntu 24.04 with systemd 255 in a container, eight clients on new connections throughout, and on each listener a silent turn and a streaming one. The longest any client waited for an answer, in one run on a busy Mac:
+
+  | | `:31415` | `:31416` | refused or hung up on |
+  |---|---|---|---|
+  | nothing deployed | 1,101 ms | 923 ms | none |
+  | the old script, one silent turn open | 600,728 ms | 600,880 ms | 53,968 refused, 4 hung up on |
+  | the move | 978 ms | 1,005 ms | 2 hung up on |
+  | a deploy after it | 583 ms | 608 ms | none |
+
+- It also rehearses a build that crashes, one whose supervisor crashes, a deploy killed half way, both ways back, an edited environment, a killed worker and a reboot.
+- Left: `bootstrap.sh` and a `systemctl restart` by hand still close `:31416` for the drain. Use a reload. A new box is plain until its first deploy.
+- Knobs: `PLAIN=1`, `RESTART_SUPERVISOR=1` (renews the supervisor itself, behind a bridge), `subrouter supervise --reload`
+- Code: `cmd/subrouter/supervisor_doors.go`, `cmd/subrouter/supervisor.go` (`upgradeWith`, `openAddr`), `internal/front/router.go` (`ServeDoor`), `ops/deploy/lightsail/deploy-box.sh` (`hand_over`, `reload_service`)
+- Tests: `TestAHandoverServesThroughoutAndCutsOnlyWhatIsStuck` runs the real supervisor and the real `serve` with a stuck and a streaming turn on each listener; `TestTheDrainSocketReachesTheActiveWorker`; `TestTheSupervisorServesTheSocketSystemdPasses`; the `box-` cases named in `deploy_scripts_test.go`
+- Amends: §38 (blue/green was left open), §38.1 (a supervised daemon serves its drain socket), §69 (a supervisor told to stop now waits for its workers to write their last usage)
+
 ## 152. A turn's request is in memory once, and not at all once its answer starts
 
 - What: a turn's request body is read into memory once. The inspection of its model and session, every retry, the hold and every forward to a peer share those bytes (`session.Body`). They are let go when the first byte of the answer goes to the client, since nothing sends a turn again after that. An upload still under way keeps them to its end.

@@ -1,9 +1,37 @@
 #!/usr/bin/env bash
-# Deploy a subrouter build to the box, verifying BOTH surfaces and rolling back
-# automatically if either fails.
+# Deploy a subrouter build to the box with something serving throughout,
+# verifying BOTH surfaces and rolling back automatically if either fails.
 #
-#   bash deploy-box.sh <sha256> - [<binary>]                  swap, restart, verify
+#   bash deploy-box.sh <sha256> - [<binary>]                  swap, hand over, verify
+#   PLAIN=1 bash deploy-box.sh <sha256> - [<binary>]          the same, and leave the supervisor
+#   RESTART_SUPERVISOR=1 bash deploy-box.sh <sha256> - [<binary>]   the same, and renew the supervisor
 #   ATTEST_FIRST=1 bash deploy-box.sh <sha256> - [<binary>]   stop, attest, then start
+#
+# THE HANDOVER (PATCHES §151.3). The service has two shapes. PLAIN is the unit
+# as install-systemd writes it: one `subrouter serve`. SUPERVISED is that unit
+# with the drop-in 50-supervised.conf, which runs `subrouter supervise`: it
+# holds both listeners, and a deploy is `systemctl reload`. The supervisor
+# starts the new build beside the old one, sends it every new connection once
+# it is ready, and lets the old one finish what it has.
+#
+# A box is moved to SUPERVISED by its first deploy of a build that can hold
+# both listeners, and back to PLAIN by PLAIN=1 or by a build that cannot.
+# Neither change closes a listener, because a BRIDGE serves meanwhile:
+#   1. the build is installed; the running process keeps the file it runs;
+#   2. subrouter-bridge-<stamp>.service starts beside it: the plain unit, on the
+#      same :31415 socket and on :31416 by SO_REUSEPORT;
+#   3. the drop-in is written, or removed;
+#   4. subrouter.service is stopped, which waits for its requests, and started
+#      in its new shape;
+#   5. the bridge is told to stop, and finishes its requests in the background.
+# If step 2 fails, nothing has been stopped, and the old build is put back. If
+# step 4 fails, the bridge serves while the old shape and build are put back by
+# the same five steps. If this script dies, whatever runs goes on serving, and
+# running it again finishes the change. The bridge's unit is in /run, so a
+# reboot starts what is on disk.
+#
+# A unit whose ExecStart this script does not know is restarted as before, with
+# the gap that has.
 #
 # From the laptop, push-box.sh uploads the build and this script, and runs it:
 #   push-box.sh deploy <linux-binary> --host <ssh-target>
@@ -117,12 +145,12 @@
 # refreshes an unattested record, and attest publishes the disk generation,
 # so /ready flips on its own. That keeps Claude up; Codex is refused until then.
 #
-# THE RESTART (PATCHES §38.1). Every restart this script makes -- step 4's and
-# rollback()'s -- first drains the running build over its drain socket
+# THE WAIT (PATCHES §38.1). Whenever subrouter.service is stopped, here or in
+# rollback(), the old process gets a WALL-CLOCK grace to finish its drain, and
+# kill -9 after that. Behind a bridge nobody waits for it. A restart with no
+# bridge first drains the running build over its drain socket
 # (<state dir>/drain.sock, as root, no token), when that build serves one and
-# is not draining already; a build from before the socket is restarted as
-# before. It then gives the old process a WALL-CLOCK grace to finish its
-# drain, and kill -9s it after that:
+# is not draining already.
 #
 #   DRAIN_GRACE_SECONDS=<n>   step 4's grace. Default: the drain ceiling, the
 #                             shorter of the daemon's --shutdown-timeout (in
@@ -141,8 +169,8 @@
 # the deploy before anything changes. ATTEST_FIRST's stop keeps its fixed 30 s
 # grace (step 3b).
 #
-# :31415 queues new connections for the new process meanwhile; :31416 refuses
-# them. The drain socket answers until the old process exits, so the wait
+# With no bridge, :31415 queues new connections for the new process meanwhile,
+# and :31416 refuses them. The drain socket answers until the old process exits, so the wait
 # reports its turns in flight every DRAIN_REPORT_SECONDS.
 set -uo pipefail
 # Under pipefail, `producer | grep -q` reports a match as a failure whenever
@@ -289,6 +317,24 @@ SVC_STATE="$(svc_env SUBROUTER_STATE_DIR)"
 SVC_STATE="${SVC_STATE:-$SVC_HOME}"
 SVC_CODEX_HOME="$(svc_env CODEX_HOME)"
 AS_SVC_TEXT="sudo -u $SVC_USER env -u CODEX_HOME HOME=$SVC_HOME SUBROUTER_STATE_DIR=$SVC_STATE${SVC_CODEX_HOME:+ CODEX_HOME=$SVC_CODEX_HOME}"
+# The service's two shapes, and the bridge between them.
+DROPIN="$R/etc/systemd/system/subrouter.service.d/50-supervised.conf"
+CONTROL_SOCK="$SVC_STATE/supervisor.sock"
+BRIDGE="subrouter-bridge-$STAMP"
+BRIDGE_UNIT="$R/run/systemd/system/$BRIDGE.service"
+BRIDGE_SOCK="$SVC_STATE/$BRIDGE.sock"
+UNIT_FILE="$(systemctl show subrouter.service -p FragmentPath --value 2>/dev/null)"
+UNIT_EXEC=""
+[ -n "$UNIT_FILE" ] && UNIT_EXEC="$(sed -n 's/^ExecStart=//p' "$UNIT_FILE" 2>/dev/null)"
+UNIT_BIN=""; UNIT_ADDR=""; UNIT_ARGS=""
+case "$UNIT_EXEC" in
+  /*" serve --addr "*" "*)
+    UNIT_BIN="${UNIT_EXEC%% *}"
+    UNIT_ARGS="${UNIT_EXEC#* serve --addr }"
+    UNIT_ADDR="${UNIT_ARGS%% *}"
+    UNIT_ARGS="${UNIT_ARGS#* }" ;;
+esac
+
 # What the old auto-switch exported. The new build never writes any of them.
 PASSIVE_COPIES="${SVC_CODEX_HOME:-$SVC_HOME/.codex}/auth.json $SVC_HOME/.local/share/opencode/auth.json $SVC_HOME/.pi/agent/auth.json"
 
@@ -417,9 +463,13 @@ esac
 # HTTP 200: nothing listening there (a build from before the socket, or none
 # running), a stall and a refusal are all 1.
 drain_socket() {
+  [ -n "$DRAIN_SOCK" ] && ask_socket "$DRAIN_SOCK" "$@"
+}
+# SOCKET MAX-SECONDS METHOD PATH -> the body, the same way, over any of the
+# service's sockets.
+ask_socket() {
   local out
-  [ -n "$DRAIN_SOCK" ] || return 1
-  out=$(sudo curl -s -m "$1" --unix-socket "$DRAIN_SOCK" -X "$2" -w '\n%{http_code}' "http://drain-socket$3" 2>/dev/null) || return 1
+  out=$(sudo curl -s -m "$2" --unix-socket "$1" -X "$3" -w '\n%{http_code}' "http://drain-socket$4" 2>/dev/null) || return 1
   printf '%s' "${out%$'\n'*}"
   [ "${out##*$'\n'}" = 200 ]
 }
@@ -460,6 +510,123 @@ isolation_state() {
   else
     echo "ok"
   fi
+}
+
+# --- the two shapes and the bridge (PATCHES §151.3) ------------------------------
+# Whether the process now running is a supervisor. The files on disk do not
+# say: a run that died between writing the drop-in and the start left them
+# ahead of it.
+supervised_now() { ask_socket "$CONTROL_SOCK" 5 GET /_subrouter/supervisor-status >/dev/null; }
+# Whether a build's supervisor holds both listeners.
+can_supervise() { sudo env LC_ALL=C grep -aq SUBROUTER_PUBLIC_LISTEN_FD "$1" 2>/dev/null; }
+
+# shape -> the unit files say so.
+write_shape() {
+  if [ "$1" = plain ]; then
+    sudo rm -f "$DROPIN"
+  else
+    sudo mkdir -p "${DROPIN%/*}" &&
+      sudo tee "$DROPIN" >/dev/null <<EOF || return 1
+# Written by deploy-box.sh (PATCHES §151.3). A deploy with PLAIN=1 removes it.
+[Service]
+ExecStart=
+ExecStart=$UNIT_BIN supervise --addr $UNIT_ADDR --control-socket $CONTROL_SOCK --worker-bin $UNIT_BIN --ready-timeout 60s --drain-timeout 8m --worker-stop-grace 1m -- $UNIT_ARGS
+# systemd reads the EnvironmentFile again for this, so a reload applies an
+# edited one as well as a new build.
+ExecReload=$UNIT_BIN supervise --reload --control-socket $CONTROL_SOCK --worker-bin $UNIT_BIN --ready-timeout 60s -- $UNIT_ARGS
+TimeoutStartSec=3min
+# The supervisor drains its workers itself, and replaces one the kernel kills
+# for memory.
+KillMode=mixed
+OOMPolicy=continue
+EOF
+  fi
+  sudo systemctl daemon-reload
+}
+
+# A service that failed to start too often takes its socket down with it, and
+# systemd cannot bind the address again while a bridge holds it. Only a
+# rollback meets this, and the box then serves nobody for about a second.
+revive_socket() {
+  [ "$(systemctl is-active subrouter.socket)" != active ] || return 0
+  sudo systemctl stop subrouter.service
+  sudo systemctl reset-failed subrouter.service subrouter.socket
+  stop_bridges
+  for _ in $(seq 1 20); do
+    sudo systemctl start subrouter.socket 2>/dev/null && return 0
+    sleep 0.2
+  done
+  return 1
+}
+
+# Start the installed build beside whatever serves, and wait until it answers.
+# Any earlier bridge is then told to stop.
+start_bridge() {
+  local extra body
+  revive_socket || return 1
+  sudo mkdir -p "${BRIDGE_UNIT%/*}"
+  sudo sed -e '/^\[Install\]/,$d' -e 's/^Description=.*/Description=Subrouter, serving while subrouter.service changes/' \
+    -e "s#^ExecStart=\([^ ]*\) serve #ExecStart=/usr/bin/env SUBROUTER_DRAIN_SOCKET=$BRIDGE_SOCK \1 serve #" "$UNIT_FILE" |
+    sudo tee "$BRIDGE_UNIT" >/dev/null || return 1
+  for extra in "${DROPIN%/*}"/*.conf; do
+    [ -e "$extra" ] && [ "$extra" != "$DROPIN" ] || continue
+    sudo mkdir -p "$BRIDGE_UNIT.d" && sudo cp "$extra" "$BRIDGE_UNIT.d/" || return 1
+  done
+  sudo systemctl daemon-reload
+  sudo systemctl start "$BRIDGE.service" || return 1
+  for _ in $(seq 1 60); do
+    if body=$(ask_socket "$BRIDGE_SOCK" 2 GET /_subrouter/drain-status); then
+      # The drain socket opens just before the listeners do.
+      sleep 1
+      if [ "$(systemctl is-active "$BRIDGE.service")" = active ]; then
+        echo "   bridge: $BRIDGE.service serves beside it"
+        stop_bridges "$BRIDGE.service"
+        return 0
+      fi
+    fi
+    [ "$(systemctl is-active "$BRIDGE.service")" = active ] || break
+    sleep 1
+  done
+  sudo journalctl -u "$BRIDGE.service" -n 15 --no-pager >&2
+  sudo systemctl stop --no-block "$BRIDGE.service"
+  return 1
+}
+
+# [a bridge to keep] -> every other bridge closes its listeners now, and
+# finishes its requests in the background.
+stop_bridges() {
+  local unit
+  for unit in $(systemctl list-units --all --plain --no-legend 'subrouter-bridge-*.service' 2>/dev/null | awk '{print $1}'); do
+    [ "$unit" = "${1:-}" ] || sudo systemctl stop --no-block "$unit"
+  done
+}
+
+# Wait until subrouter.service serves in its shape.
+wait_serving() { # shape
+  local sock=$CONTROL_SOCK path=/_subrouter/supervisor-status
+  [ "$1" = plain ] && sock=$DRAIN_SOCK path=/_subrouter/drain-status
+  for _ in $(seq 1 90); do
+    case "$(systemctl is-active subrouter.service)" in failed|inactive) return 1 ;; esac
+    if [ -z "$sock" ]; then sleep 5; return 0; fi
+    ask_socket "$sock" 2 GET "$path" >/dev/null && { sleep 1; return 0; }
+    sleep 1
+  done
+  return 1
+}
+
+# Change subrouter.service to a shape and to the installed build, with a
+# bridge serving meanwhile. 1: the bridge did not come up, and nothing was
+# stopped. 2: the service did not come up, and the bridge still serves.
+hand_over() { # shape grace-seconds why variable-name
+  # A connection the closing process had not accepted yet goes to the other
+  # listener on :31416, and is not reset (Linux 5.14).
+  sudo sysctl -q -w net.ipv4.tcp_migrate_req=1 2>/dev/null
+  start_bridge || return 1
+  write_shape "$1" || return 1
+  restart_bounded "$2" "$3" "$4" stop
+  sudo systemctl start subrouter.service && wait_serving "$1" || return 2
+  echo "   subrouter.service serves, $1"
+  stop_bridges
 }
 
 # --- the rollback boundary: has any Codex record been migrated? -----------------
@@ -691,37 +858,28 @@ if ! sudo mv "$STAGE" "$DEST"; then
 fi
 echo "   installed: $(sudo sha256sum "$DEST" | cut -c1-16)"
 
-# `systemctl restart` BLOCKS until the stop completes, and the unit sets
-# TimeoutStopSec=10min against a daemon that drains in-flight turns gracefully
-# (PATCHES §38: the streams on BOTH listeners and the Codex websocket turns). So
-# a naive restart can sit for minutes with nothing serving. :31415 is socket
-# activated (systemd holds the listener, so clients queue rather than get
-# refused) but :31416 is bound by the process itself and is simply gone for the
-# whole drain. The wait is bounded by the WALL CLOCK: the old process gets its
-# grace, then its main PID is forced (PATCHES §38.1). That trades the turns the
-# force cuts against the time :31416 stays closed. By default step 4 takes the
-# side of the turns (PATCHES §38.1): the drain ceiling, 600 s on the box, where
-# turns are never cut before the daemon or systemd would end them anyway; a
-# shorter DRAIN_GRACE_SECONDS takes the other side. This used to be 25 health probes,
-# 25-75 s depending on how long each curl hung on the queued socket.
+# Stopping the service BLOCKS until its drain ends, for up to the unit's
+# TimeoutStopSec=10min, because the daemon drains its requests in flight on
+# both listeners (PATCHES §38). The wait is bounded by the WALL CLOCK: the old
+# process gets its grace, then its main PID is forced (PATCHES §38.1). By
+# default that is the drain ceiling, 600 s on the box, where a turn is never
+# cut before the daemon or systemd would end it anyway.
 #
-# First, the running build is drained over its drain socket, when it serves one
-# and is not draining already. In the moment before SIGTERM, a new session then
-# gets a 503 instead of being admitted by a process about to wait on it; a
-# drain keeps serving the sessions the daemon already knows, so this does not
-# empty the process and the restart follows at once. The socket also reports
-# what the restart then waits for. A build from before the socket is restarted
-# without it, as before. A drain found in place (an operator's) is left alone,
-# and never lifted by this script.
+# With no bridge nothing serves in that time. :31415 is socket activated, so
+# its clients queue, and :31416 is simply gone. The running build is then first
+# drained over its drain socket, when it serves one and is not draining already:
+# in the moment before SIGTERM a new session gets a 503, instead of being
+# admitted by a process about to wait on it. A drain found in place (an
+# operator's) is left alone, and never lifted by this script.
 #
-# Every restart this script makes goes through here, step 4's and rollback()'s
-# alike: a rollback abandons a build that may be draining the very turns it is
-# being rolled back for, and a bare restart there waited out the whole 10
-# minutes. So rollback() passes its own, shorter grace.
-restart_bounded() { # grace-seconds why variable-name
-  local grace="$1" why="$2" var="$3" old_pid job started deadline body pre_drained=0 next_report left m
+# With `stop` as its fourth word it only stops the service, for hand_over: a
+# bridge serves, so nothing is drained first.
+restart_bounded() { # grace-seconds why variable-name [stop]
+  local grace="$1" why="$2" var="$3" verb="${4:-restart}" old_pid job started deadline body pre_drained=0 next_report left m
   old_pid=$(systemctl show subrouter.service -p MainPID --value)
-  if [ -z "$DRAIN_SOCK" ]; then
+  if [ "$verb" = stop ]; then
+    echo "   the bridge takes every new connection from here on"
+  elif [ -z "$DRAIN_SOCK" ]; then
     echo "   no pre-drain: ${DRAIN_SOCK_NONE:-no drain socket}"
   elif ! body=$(drain_socket 5 GET /_subrouter/drain-status); then
     echo "   no drain socket answered at $DRAIN_SOCK: the running build predates it (or serves none); restarting without a pre-drain"
@@ -737,7 +895,7 @@ restart_bounded() { # grace-seconds why variable-name
   started=$SECONDS
   deadline=$((started + grace))
   next_report=$((started + REPORT_EVERY))
-  sudo systemctl restart subrouter.service &
+  sudo systemctl "$verb" subrouter.service &
   job=$!
   while kill -0 "$job" 2>/dev/null; do
     if [ "$SECONDS" -ge "$deadline" ]; then
@@ -778,7 +936,51 @@ restart_bounded() { # grace-seconds why variable-name
   fi
 }
 
-echo "== 4. restart =="
+# How the new build takes over, decided on what runs now. PLAIN=1 or a build
+# whose supervisor cannot hold both listeners leaves the box plain.
+WAS=plain; [ -n "$UNIT_BIN" ] && supervised_now && WAS=supervised
+SHAPE=supervised
+{ [ "${PLAIN:-0}" = 1 ] || ! can_supervise "$DEST"; } && SHAPE=plain
+if [ "$SERVICE_STOPPED" = 1 ]; then
+  ROUTE=start
+elif [ -z "$UNIT_BIN" ]; then
+  ROUTE=restart
+  echo "   no handover: ${UNIT_FILE:-the unit} is not one this script knows (its ExecStart is '${UNIT_EXEC:-unknown}')."
+  echo "   It is restarted instead, and :$PUBLIC_PORT refuses connections until the old process has drained."
+elif [ "$WAS $SHAPE" = "supervised supervised" ] && [ "${RESTART_SUPERVISOR:-0}" != 1 ]; then
+  ROUTE=reload
+else
+  ROUTE=bridge
+fi
+
+# The new worker is the installed build: the reload says it serves, and this
+# that it is the one meant.
+reload_service() {
+  sudo systemctl reload subrouter.service && worker_is_installed_build
+}
+worker_is_installed_build() {
+  local body pid sha
+  body=$(ask_socket "$CONTROL_SOCK" 5 GET /_subrouter/supervisor-status) || return 1
+  pid=$(status_field pid "$body")
+  sha=$(sudo sha256sum "$R/proc/$pid/exe" 2>/dev/null | cut -d' ' -f1)
+  [ "$sha" = "$(sudo sha256sum "$DEST" | cut -d' ' -f1)" ] || return 1
+  echo "   worker pid $pid runs ${sha:0:16}"
+}
+
+# Put the backup back as the installed build. The running process is not
+# touched.
+restore_binary() {
+  sudo cp "$BACKUP" "$STAGE"
+  sudo chown root:root "$STAGE"
+  sudo chmod 755 "$STAGE"
+  sudo mv "$STAGE" "$DEST"
+}
+
+HANDOVER_FAILED=""
+case "$ROUTE" in
+  bridge) echo "== 4. hand over behind a bridge ($WAS -> $SHAPE) ==" ;;
+  *) echo "== 4. $ROUTE ==" ;;
+esac
 # Step 8 reads what the new daemon logged from here on.
 RESTARTED_AT=$(( $(date +%s) - 1 ))
 if [ "$SERVICE_STOPPED" = 1 ]; then
@@ -788,10 +990,28 @@ if [ "$SERVICE_STOPPED" = 1 ]; then
     sleep 1
     curl -s -m 2 "http://$BOX/_subrouter/health" 2>/dev/null | grep '"ok"' >/dev/null && break
   done
+  sleep 5
+elif [ "$ROUTE" = reload ]; then
+  if ! reload_service; then
+    restore_binary
+    # The supervisor keeps its worker when the new one does not come up.
+    worker_is_installed_build || reload_service
+    fail "the supervisor did not take the new build (sudo journalctl -u subrouter -n 50). The old build is installed again: $(sudo sha256sum "$DEST" | cut -c1-16), service=$(systemctl is-active subrouter.service)"
+    exit 1
+  fi
+elif [ "$ROUTE" = bridge ]; then
+  hand_over "$SHAPE" "$GRACE" "$GRACE_WHY" DRAIN_GRACE_SECONDS
+  case $? in
+    0) ;;
+    1) restore_binary; write_shape "$WAS"
+       fail "the bridge did not come up, so nothing was stopped. The old process still serves, and the old build is installed again."
+       exit 1 ;;
+    *) HANDOVER_FAILED="subrouter.service did not come up $SHAPE" ;;
+  esac
 else
   restart_bounded "$GRACE" "$GRACE_WHY" DRAIN_GRACE_SECONDS
+  sleep 5
 fi
-sleep 5
 
 rollback() {
   # The credential-origin rollback boundary. Checked before anything moves, so
@@ -817,17 +1037,27 @@ rollback() {
     echo "   $BACKUP predates Codex credential isolation, but $why; restoring it is safe." >&2
   fi
   echo "!! ROLLING BACK: $1" >&2
-  sudo cp "$BACKUP" "$STAGE"
-  sudo chown root:root "$STAGE"
-  sudo chmod 755 "$STAGE"
-  sudo mv "$STAGE" "$DEST"
-  restart_bounded "$ROLLBACK_GRACE" "$ROLLBACK_GRACE_WHY" ROLLBACK_DRAIN_GRACE_SECONDS >&2
-  sleep 5
+  restore_binary
+  case "$ROUTE" in
+    reload) reload_service >&2 || echo "!! the supervisor did not take the old build back: sudo journalctl -u subrouter -n 50" >&2 ;;
+    bridge)
+      # A second bridge, of the old build, under a name of its own.
+      BRIDGE="$BRIDGE-back"; BRIDGE_UNIT="${BRIDGE_UNIT%.service}-back.service"; BRIDGE_SOCK="${BRIDGE_SOCK%.sock}-back.sock"
+      hand_over "$WAS" "$ROLLBACK_GRACE" "$ROLLBACK_GRACE_WHY" ROLLBACK_DRAIN_GRACE_SECONDS >&2 ||
+        echo "!! the old build did not come back: sudo journalctl -u subrouter -n 50" >&2 ;;
+    *)
+      restart_bounded "$ROLLBACK_GRACE" "$ROLLBACK_GRACE_WHY" ROLLBACK_DRAIN_GRACE_SECONDS >&2
+      sleep 5 ;;
+  esac
   echo "   rolled back to $(sudo sha256sum "$DEST" | cut -c1-16), service=$(systemctl is-active subrouter.service)" >&2
   exit 1
 }
 
 echo "== 5. is it even running =="
+[ -z "$HANDOVER_FAILED" ] || {
+  sudo journalctl -u subrouter -n 15 --no-pager >&2
+  rollback "$HANDOVER_FAILED"
+}
 if [ "$(systemctl is-active subrouter.service)" != "active" ]; then
   echo "--- last 15 journal lines ---" >&2
   sudo journalctl -u subrouter -n 15 --no-pager >&2
@@ -953,7 +1183,9 @@ else
   #   asked for, not confirmed (a build that predates the setting, or an
   #     unreadable journal): 401 or 404 there, with a warning.
   #   off: every probed route must be 404, as before.
+  # Under a supervisor that is its worker, which the journal names by its own pid.
   MAIN_PID=$(systemctl show subrouter.service -p MainPID --value 2>/dev/null)
+  [ -n "$UNIT_BIN" ] && body=$(ask_socket "$CONTROL_SOCK" 5 GET /_subrouter/supervisor-status) && MAIN_PID=$(status_field pid "$body")
   PUBLIC_ADMIN=off
   if [ -n "$MAIN_PID" ] && [ "$MAIN_PID" != 0 ] &&
     sudo journalctl "_PID=$MAIN_PID" --since "@$RESTARTED_AT" -o cat --no-pager 2>/dev/null | grep 'PUBLIC ADMIN IS ON' >/dev/null; then

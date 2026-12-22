@@ -3,7 +3,8 @@
 # script on it there.
 #
 #   push-box.sh bootstrap <linux-binary> [--host <ssh-target>]   first install, or a re-render
-#   push-box.sh deploy    <linux-binary> [--host <ssh-target>]   upgrade: swap, restart, verify
+#   push-box.sh deploy    <linux-binary> [--host <ssh-target>]   upgrade: swap, hand over, verify
+#   PLAIN=1 push-box.sh deploy <linux-binary> [--host <ssh-target>]   the same, back to the plain unit
 #
 # The ssh target is --host, else SUBROUTER_BOX_SSH: anything ssh takes as a
 # destination, such as ubuntu@203.0.113.10 before Tailscale is up, ubuntu@box
@@ -26,7 +27,7 @@
 # from this shell is:
 #   bootstrap  SUBROUTER_PORT SUBROUTER_PUBLIC_PORT SUBROUTER_BOX_NAME
 #              ALLOW_UNATTESTED_UPGRADE
-#   deploy     ATTEST_FIRST DRAIN_GRACE_SECONDS ROLLBACK_DRAIN_GRACE_SECONDS
+#   deploy     PLAIN RESTART_SUPERVISOR ATTEST_FIRST DRAIN_GRACE_SECONDS ROLLBACK_DRAIN_GRACE_SECONDS
 #              DRAIN_REPORT_SECONDS READY_WAIT_SECS ALLOW_PRE_ISOLATION_ROLLBACK
 #              SUBROUTER_BOX_ADDR
 # A value may hold only letters, digits and . _ : - [ ], so it needs no quoting
@@ -59,7 +60,7 @@ case "$VERB" in
     PASS="SUBROUTER_PORT SUBROUTER_PUBLIC_PORT SUBROUTER_BOX_NAME ALLOW_UNATTESTED_UPGRADE" ;;
   deploy)
     SCRIPT="$HERE/deploy-box.sh"; REMOTE_BIN=$DIR/subrouter.new
-    PASS="ATTEST_FIRST DRAIN_GRACE_SECONDS ROLLBACK_DRAIN_GRACE_SECONDS DRAIN_REPORT_SECONDS READY_WAIT_SECS ALLOW_PRE_ISOLATION_ROLLBACK SUBROUTER_BOX_ADDR" ;;
+    PASS="PLAIN RESTART_SUPERVISOR ATTEST_FIRST DRAIN_GRACE_SECONDS ROLLBACK_DRAIN_GRACE_SECONDS DRAIN_REPORT_SECONDS READY_WAIT_SECS ALLOW_PRE_ISOLATION_ROLLBACK SUBROUTER_BOX_ADDR" ;;
   *) usage ;;
 esac
 

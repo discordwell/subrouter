@@ -151,7 +151,7 @@ ops/deploy/lightsail/push-box.sh deploy /tmp/subrouter-linux --host ubuntu@box
 | 64 | | `push-box.sh` stopped before the box script ran, for example without a host or on a failed upload. |
 | 255 | | ssh failed, or the connection dropped. A deploy that started goes on, and `push-box.sh` prints how to follow it. |
 
-`deploy-box.sh` stages the build beside the running binary and renames it, never writing over a running file. Then it restarts the daemon and checks:
+`deploy-box.sh` stages the build beside the running binary and renames it, never writing over a running file. Then the new build takes over with something serving throughout (PATCHES §151.3), and the script checks:
 
 - that the provider path and the admin path answer on the private listener;
 - that the box lists at least as many accounts as before the swap;
@@ -159,6 +159,16 @@ ops/deploy/lightsail/push-box.sh deploy /tmp/subrouter-linux --host ubuntu@box
 - that `/_subrouter/ready` turns ok, which only warns, and that the Codex records pass the isolation check.
 
 The private listener is `SUBROUTER_BOX_ADDR`, else `SUBROUTER_ADDR` in `/etc/default/subrouter`. It refuses to run with neither, and it refuses an IPv6 address without brackets, such as `2001:db8::1:31415` instead of `[2001:db8::1]:31415`. The public listener's port is the one `--public-addr` names in the env file's `SUBROUTER_EXTRA_ARGS`, and no variable overrides it. When the env file names one and nothing listens there after the restart, the deploy rolls back.
+
+The first deploy of a build with §151.3 moves the box from the plain unit to a supervised one. A second process, the bridge, serves while the unit changes, and the deploy waits for the old process to finish its requests, 10 minutes at most. Every deploy after that is a `systemctl reload`: the supervisor starts the new worker, sends it the new connections, and lets the old one finish. See which shape a box has with `systemctl cat subrouter.service`: the supervised one ends with `50-supervised.conf`.
+
+To go back to the plain unit, deploy any build with `PLAIN=1`:
+
+```bash
+PLAIN=1 ops/deploy/lightsail/push-box.sh deploy <linux-binary> --host <ssh-target>
+```
+
+After you edit `/etc/default/subrouter` on a supervised box, run `sudo systemctl reload subrouter`. It applies the file and closes no connection. Only a changed `--public-addr` needs a restart. A `systemctl restart` closes `:31416` until the open requests have ended.
 
 The deploy runs detached on the box, as the laptop's does (PATCHES §69.5). If the connection drops, the deploy goes on, verifies, and rolls back on a failed check. It writes its output to `~/.subrouter/transitions/deploy-box-<stamp>-<pid>.log` on the box, and its exit code to the `.rc` file beside the log. After a drop, follow the deploy, and do not push again until it ends:
 
@@ -172,21 +182,27 @@ The box runs one deploy or bootstrap at a time. Each holds `/run/lock/subrouter-
 
 | Variable | Effect |
 |---|---|
-| `DRAIN_GRACE_SECONDS` | How long the old process may drain before it is forced. The default is the drain ceiling: the shorter of the daemon's `--shutdown-timeout` and the unit's `TimeoutStopSec`, 600 s on a bootstrapped box, and never more than 900 s. `:31416` refuses connections for that long. |
+| `DRAIN_GRACE_SECONDS` | How long the old process may drain before it is forced. The default is the drain ceiling: the shorter of the daemon's `--shutdown-timeout` and the unit's `TimeoutStopSec`, 600 s on a bootstrapped box, and never more than 900 s. A bridge serves meanwhile. A reload does not wait, so it ignores this. |
 | `ROLLBACK_DRAIN_GRACE_SECONDS` | The same for the build a rollback abandons. The default is 60 s, or `DRAIN_GRACE_SECONDS` when that is shorter. |
+| `PLAIN=1` | Leaves the box on the plain unit, or takes it back there. |
+| `RESTART_SUPERVISOR=1` | Renews the supervisor process too, behind a bridge. A deploy otherwise replaces only the worker. |
 | `DRAIN_REPORT_SECONDS` | How often the wait reports the turns in flight. The default is 30. |
 | `READY_WAIT_SECS` | How long to wait for `/_subrouter/ready`. The default is 60. |
 | `ATTEST_FIRST=1` | For the first deploy past the Codex credential-isolation boundary. It stops the old daemon, attests the Codex store with the new binary, and then starts it: an outage of about a minute. `deploy-box.sh`'s header lists each step. |
 | `ALLOW_PRE_ISOLATION_ROLLBACK=1` | Lets a deploy or a rollback restore a build from before the isolation boundary after a Codex record was migrated. Without it, both refuse. |
 | `SUBROUTER_BOX_ADDR` | The private listener's `host:port`. It overrides `SUBROUTER_ADDR` in the env file. |
 
-A value that is not a whole number stops the deploy before it changes anything. Before the restart, the script drains the running build over its drain socket, unless the build is draining already. It never lifts a drain that it did not make. Do not drain by hand before a deploy: a restart drains by itself (PATCHES §38).
+A value that is not a whole number stops the deploy before it changes anything. Do not drain by hand before a deploy: the old process finishes its requests by itself (PATCHES §38).
 
-Re-running `bootstrap.sh` with a newer build also upgrades the box, and keeps the tokens. It checks only `/_subrouter/health`, though, and its restart waits out the whole drain.
+A request that moves no bytes for 5 minutes does not hold a leaving process: it is cut, and its client sends it again (PATCHES §151.2). `sudo journalctl -u subrouter | grep 'stuck request cut'` lists them, with the session, the account, and what each waited for. `SUBROUTER_STUCK_AFTER` in `/etc/default/subrouter` changes the time.
+
+A unit whose `ExecStart` was edited by hand into something other than `subrouter serve --addr ...` is restarted instead, and the deploy says so. `:31416` then refuses connections while the old process drains.
+
+Re-running `bootstrap.sh` with a newer build also upgrades the box, and keeps the tokens and the shape. It checks only `/_subrouter/health`, though, and its restart waits out the whole drain.
 
 ## Drain the box by hand
 
-A manual drain takes the box out of rotation until a resume or the next restart.
+A manual drain takes the box out of rotation until a resume, a deploy or the next restart.
 
 - On the box, with no token: `sudo subrouter drain`, `sudo subrouter drain-status`, and `sudo subrouter resume`. They use `/var/lib/subrouter/drain.sock`, which serves only those three (PATCHES §38.1).
 - From any machine on the tailnet that holds the admin token: `curl -X POST -H "Authorization: Bearer <admin token>" http://100.64.0.10:31415/_subrouter/drain`. `/_subrouter/resume` undoes it.
