@@ -775,33 +775,48 @@ func stringField(object map[string]any, names ...string) (string, bool) {
 
 func (u codexUsageResponse) windows() []UsageWindow {
 	now := time.Now()
+	return append(u.RateLimit.windows("", "", now), u.spendWindows(now)...)
+}
+
+// windows are the ones a limit reports, and "reached" for its limit_reached.
+// Codex gives that flag no end of its own, so it ends with the last of the full
+// windows beside it. It has none known where they do not explain it: no window
+// is full, the full ones had ended already, or one could not be read.
+func (d codexRateLimitDetails) windows(prefix, feature string, now time.Time) []UsageWindow {
 	var windows []UsageWindow
-	appendDetails := func(prefix string, details codexRateLimitDetails) {
-		if details.PrimaryWindow.usageKnown() {
-			windows = append(windows, UsageWindow{
-				Name:               prefix + "primary",
-				UsedPercent:        details.PrimaryWindow.UsedPercent,
-				LimitWindowSeconds: details.PrimaryWindow.LimitWindowSeconds,
-				ResetAfterSeconds:  details.PrimaryWindow.resetAfterSeconds(now),
-				ResetAt:            details.PrimaryWindow.resetAt(now),
-			})
+	var ends time.Time
+	explained := true
+	for _, slot := range []struct {
+		name string
+		*codexLimitWindow
+	}{{"primary", d.PrimaryWindow}, {"secondary", d.SecondaryWindow}} {
+		if slot.codexLimitWindow == nil {
+			continue
 		}
-		if details.SecondaryWindow.usageKnown() {
-			windows = append(windows, UsageWindow{
-				Name:               prefix + "secondary",
-				UsedPercent:        details.SecondaryWindow.UsedPercent,
-				LimitWindowSeconds: details.SecondaryWindow.LimitWindowSeconds,
-				ResetAfterSeconds:  details.SecondaryWindow.resetAfterSeconds(now),
-				ResetAt:            details.SecondaryWindow.resetAt(now),
-			})
+		if !slot.usageKnown() {
+			explained = false
+			continue
 		}
-		if details.LimitReached {
-			windows = append(windows, UsageWindow{Name: prefix + "reached", UsedPercent: 100})
+		window := UsageWindow{
+			Name:               prefix + slot.name,
+			Feature:            feature,
+			UsedPercent:        slot.UsedPercent,
+			LimitWindowSeconds: slot.LimitWindowSeconds,
+			ResetAfterSeconds:  slot.resetAfterSeconds(now),
+			ResetAt:            slot.resetAt(now),
+		}
+		windows = append(windows, window)
+		if window.UsedPercent >= 100 && window.ResetAt.After(ends) {
+			ends = window.ResetAt
 		}
 	}
-
-	appendDetails("", u.RateLimit)
-	windows = append(windows, u.spendWindows(now)...)
+	if d.LimitReached {
+		reached := UsageWindow{Name: prefix + "reached", Feature: feature, UsedPercent: 100}
+		if explained && ends.After(now) {
+			reached.ResetAt = ends
+		}
+		windows = append(windows, reached)
+	}
 	return windows
 }
 
@@ -921,31 +936,6 @@ func (l codexSpendLimit) usedPercent() (float64, bool) {
 func (u codexUsageResponse) displayWindows() []UsageWindow {
 	windows := u.windows()
 	now := time.Now()
-	appendDetails := func(prefix, feature string, details codexRateLimitDetails) {
-		if details.PrimaryWindow.usageKnown() {
-			windows = append(windows, UsageWindow{
-				Name:               prefix + "primary",
-				Feature:            feature,
-				UsedPercent:        details.PrimaryWindow.UsedPercent,
-				LimitWindowSeconds: details.PrimaryWindow.LimitWindowSeconds,
-				ResetAfterSeconds:  details.PrimaryWindow.resetAfterSeconds(now),
-				ResetAt:            details.PrimaryWindow.resetAt(now),
-			})
-		}
-		if details.SecondaryWindow.usageKnown() {
-			windows = append(windows, UsageWindow{
-				Name:               prefix + "secondary",
-				Feature:            feature,
-				UsedPercent:        details.SecondaryWindow.UsedPercent,
-				LimitWindowSeconds: details.SecondaryWindow.LimitWindowSeconds,
-				ResetAfterSeconds:  details.SecondaryWindow.resetAfterSeconds(now),
-				ResetAt:            details.SecondaryWindow.resetAt(now),
-			})
-		}
-		if details.LimitReached {
-			windows = append(windows, UsageWindow{Name: prefix + "reached", Feature: feature, UsedPercent: 100})
-		}
-	}
 	for _, additional := range u.AdditionalRateLimits {
 		name := additional.LimitName
 		if name == "" {
@@ -954,7 +944,7 @@ func (u codexUsageResponse) displayWindows() []UsageWindow {
 		if name == "" {
 			name = "unknown"
 		}
-		appendDetails(name+"/", name, additional.RateLimit)
+		windows = append(windows, additional.RateLimit.windows(name+"/", name, now)...)
 	}
 	return windows
 }
