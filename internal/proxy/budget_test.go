@@ -173,7 +173,7 @@ func TestAPeerGoesByTheBurnItsHolderMeasured(t *testing.T) {
 	row := readRow(accounts.ProviderClaude, "max 20x", budgetWindow("7d", "", 14, oneWeek, 642*time.Minute))
 	most := func(ref *selectacct.SchedulerRef) (own, peer int) {
 		t.Helper()
-		published := Server{SchedulerRef: ref}.withSessionBurn([]AccountUsageStatus{row})
+		published := Server{SchedulerRef: ref}.withSessionFigures([]AccountUsageStatus{row})
 		raw, err := json.Marshal(published[0])
 		if err != nil {
 			t.Fatal(err)

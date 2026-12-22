@@ -44,22 +44,14 @@ func (s Scheduler) Offer(acct account.Account, now time.Time) budget.Offer {
 // offer is the account as a place for one more session, and how many it can pay
 // for in all. It counts the live sessions and the owner's reserve the scheduler
 // has at this pick, and never a claim: whether one is made is decided
-// elsewhere. For 15 minutes after a non-quota 429 the account takes no more
-// than claudeEndgameMaxSessions.
+// elsewhere.
 func (s Score) offer(now time.Time) (offer budget.Offer, most int) {
 	if s.Budget == nil {
 		return budget.Offer{ID: s.AccountID, Standing: budget.Unread, Sessions: s.LiveSessions}, 0
 	}
 	holds := *s.Budget
 	holds.Sessions, holds.Kept = s.LiveSessions, s.Reserve*holds.Meters[0].Size
-	offer, most = holds.Unclaimed(s.quotaPool, now), holds.Most(s.quotaPool, now)
-	if s.backpressured(now) && most > claudeEndgameMaxSessions {
-		most = claudeEndgameMaxSessions
-		if offer.Standing == budget.Open && s.LiveSessions >= most {
-			offer.Standing = budget.Crowded
-		}
-	}
-	return offer, most
+	return holds.Unclaimed(s.quotaPool, now), holds.Most(s.quotaPool, now)
 }
 
 // gate is why the account may take no new session whatever its budget, as a

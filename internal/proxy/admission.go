@@ -16,6 +16,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/selectacct"
+	"github.com/discordwell/subrouter/session"
 )
 
 const (
@@ -219,6 +220,9 @@ type admissionControl struct {
 	// logger takes limit changes; unset is slog.Default().
 	logger       atomic.Pointer[slog.Logger]
 	backpressure map[string]time.Time
+	// caps is how many sessions each account was found to take
+	// (session_cap.go).
+	caps sessionCaps
 }
 
 type admissionLease struct {
@@ -733,9 +737,11 @@ func (a *admissionControl) pauseWithRecovery(key admissionKey, until time.Time, 
 	a.mu.Unlock()
 }
 
-func (a *admissionControl) observe(key admissionKey, status int, header http.Header, now time.Time) {
+// observe reads an upstream answer, and reports whether it is a throttle: a
+// Claude 429 that is no quota refusal.
+func (a *admissionControl) observe(key admissionKey, status int, header http.Header, now time.Time) (throttled bool) {
 	if a == nil || status != http.StatusTooManyRequests {
-		return
+		return false
 	}
 	until := retryAfterExpiry(header, now)
 	recoverSlowly := false
@@ -763,6 +769,7 @@ func (a *admissionControl) observe(key admissionKey, status int, header http.Hea
 	if recoverSlowly {
 		a.backoff(key, now)
 	}
+	return recoverSlowly
 }
 
 // admissionGate is the server's admission gate, or the one its account ref
@@ -812,6 +819,19 @@ func (a *admissionControl) paused(key admissionKey, now time.Time) bool {
 	defer a.mu.Unlock()
 	bucket := a.buckets[key]
 	return bucket != nil && bucket.pausedTil.After(now)
+}
+
+// observe reads the answer to the leased attempt. A throttle of a request that
+// names no session is about that request and not the account: in the 60 hours to
+// 2026-12-22T05:33Z all 220 were such, each refused by every account it tried
+// while those accounts served hundreds of others (PATCHES §156.1).
+func (l *admissionLease) observe(status int, header http.Header, now time.Time) {
+	if l.key.provider == accounts.ProviderClaude && session.Unnamed(l.who.session) && !claudeResponseRejectedForPool(header, l.key.model) {
+		return
+	}
+	if l.control.observe(l.key, status, header, now) {
+		l.control.noteRefusal(l.key, l.who, now)
+	}
 }
 
 func (l *admissionLease) release() {

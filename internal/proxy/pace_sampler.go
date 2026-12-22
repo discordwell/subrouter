@@ -65,6 +65,7 @@ func (s Server) samplePace(now time.Time, state *paceSamplerState) {
 		s.claudeCosts = s.AccountRef.claudeCostStore()
 	}
 	ref.ObserveLiveSessions(s.admission.admittedSessionCounts(), now)
+	s.admission.logRisenCaps(now)
 	list := s.accountList()
 	backpressure := s.admission.backpressureTimes()
 	for _, account := range list {
