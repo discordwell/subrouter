@@ -7405,3 +7405,14 @@ Five tests in `cmd/subrouter` are red under `sr-local-ci` on the Mac at every co
 - Tests: `cmd/subrouter/sr_claude_move_first_test.go`. Before the change, `TestAnEndedLoginIsNotSentOverAWorkingOne` and `TestAnOlderLoginIsNotSentOverANewerOne` ended with the laptop's login on the server.
 - Amends: §22 (the move), §123.1 (what refuses a move before the mark), §161 (a first move compares too)
 
+### 162.1. A command for a server that cannot be found is not done here
+
+- What: whoever names a server, by `SUBROUTER_CODEX_SERVER`, `SUBROUTER_SERVER`, the default, `--server` or its position in the command, gets that server or a refusal that says why. Nothing changes on this machine. The name `local` is this machine, as before.
+- Why: the net's story `a-command-for-a-box-that-cannot-be-found`. While `tailscale status` failed, `SUBROUTER_CODEX_SERVER=box sr codex remove <email>` removed the account from the laptop and said that it had, and `sr codex add` put the box's new login on the laptop. The router of account commands gave back "not handled" together with the error, and its two callers looked at the first only.
+- `sr tenant` goes to the selected server too. It read only the default, and with a default that is not among the servers it made the tenant in the local state dir.
+- `sr claude pick` for a server that does not answer picks nothing. Before, it switched the active profile by what this machine could read.
+- What stays: a Codex launch whose default server cannot be found goes on with the daemon here and says so. It changes nothing on this machine, and a launch that names the server is refused. A machine without `remote.key` knows no server (§17), so there the two settings do nothing.
+- Knobs: none.
+- Code: `cmd/subrouter/sr.go` (`runSelectedRemoteAccountCommand`), `cmd/subrouter/sr_tenant.go` (`parseTenantArgs`), `cmd/subrouter/sr_claude_pick.go` (`claudeUsageRowsForPick`)
+- Tests: `cmd/subrouter/sr_named_server_test.go`, with a table of the commands. Before the change the account here was gone, and the login for the server was here.
+

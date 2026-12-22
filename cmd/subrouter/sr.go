@@ -819,10 +819,17 @@ func isQwenManagementCommand(args []string) bool {
 	}
 }
 
+// runSelectedRemoteAccountCommand runs an account command on the selected
+// server, and reports false when none is selected. A selected server that
+// cannot be found ends the command: the accounts on this machine are not the
+// ones it is for (PATCHES §162.1).
 func (r srRunner) runSelectedRemoteAccountCommand(ctx context.Context, args []string) (bool, error) {
 	server, ok, err := r.selectedRemoteServer()
-	if err != nil || !ok {
-		return ok, err
+	if err != nil {
+		return true, fmt.Errorf("%w; nothing was done. SUBROUTER_CODEX_SERVER=local before the command runs it on this machine", err)
+	}
+	if !ok {
+		return false, nil
 	}
 	return true, r.runRemoteAccountCommand(ctx, server, args)
 }
