@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/agentrun"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 	"github.com/discordwell/subrouter/session"
 )
@@ -71,6 +72,10 @@ type serverSessionAssignment struct {
 	AccountID string    `json:"account_id"`
 	UpdatedAt time.Time `json:"updated_at"`
 	Active    bool      `json:"active"`
+	// Where a peer serves the session, ServedBy is "remote" and these name it.
+	ServedBy      string `json:"served_by"`
+	ServedAccount string `json:"served_account"`
+	ServedPeer    string `json:"served_peer"`
 }
 
 type sessionUsageCache struct {
@@ -676,6 +681,8 @@ func runHiddenSessionCommand(program string, args []string) (bool, error) {
 		return true, runSessionNotify(program, args[1:])
 	case sessionRefreshCommand:
 		return true, runSessionRefresh(program, args[1:])
+	case agentrun.HiddenCommand:
+		return true, runAgentStep(program, args[1:])
 	case completeCommand:
 		runComplete(args[1:], os.Stdout)
 		return true, nil

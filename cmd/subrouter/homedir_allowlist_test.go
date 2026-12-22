@@ -42,6 +42,9 @@ var homeDirCallers = map[string]bool{
 	// the file stays for serverHeading. Its LaunchAgents/Logs paths are test
 	// seams.
 	"cmd/subrouter/sr_host.go": true,
+	// sr agent (PATCHES §144) honours CLAUDE_ROUTE_HOME first, as the route
+	// shims do, and only reads and runs the shims there.
+	"cmd/subrouter/sr_agent.go": true,
 	// Upstream merge 2026-11 (#429). The status-line hook honours
 	// CLAUDE_CONFIG_DIR first and only reads settings.json.
 	"cmd/subrouter/sr_session_status.go": true,

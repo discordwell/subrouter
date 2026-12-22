@@ -141,6 +141,7 @@ const (
 	completeShells
 	completeAddWords
 	completeAddrWords
+	completeAgentWords
 	completeClaudeAccounts
 	completeCodexAccounts
 	completeServers
@@ -268,6 +269,8 @@ func completionCandidates(typed []string, partial string) []string {
 		return shownWordsAfter("sr add")
 	case completeAddrWords:
 		return shownWordsAfter("sr addr")
+	case completeAgentWords:
+		return shownWordsAfter("sr agent")
 	case completeServers:
 		return completionServerNames()
 	case completeClaudeAccounts, completeCodexAccounts:
@@ -320,6 +323,10 @@ func completionPositionAfter(words []string) completionPosition {
 	case "addr":
 		if len(rest) == 0 {
 			return completionPosition{kind: completeAddrWords}
+		}
+	case "agent":
+		if len(rest) == 0 {
+			return completionPosition{kind: completeAgentWords}
 		}
 	case "add":
 		if len(rest) == 0 {
