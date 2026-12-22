@@ -95,7 +95,7 @@ func (s Server) poolExhaustedError(provider accounts.Provider, candidates []acco
 	var refused []refusedLogin
 	var waiting []accounts.Account
 	for _, candidate := range candidates {
-		if login, ended := s.refusedLogin(candidate, now); ended {
+		if login, ended := s.refusedLogin(candidate); ended {
 			refused = append(refused, login)
 		} else {
 			waiting = append(waiting, candidate)

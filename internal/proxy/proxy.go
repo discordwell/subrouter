@@ -2844,6 +2844,7 @@ func (r *AccountRef) renew(ctx context.Context, account accounts.Account) (accou
 			continue
 		}
 		refreshed, err := source.RefreshAccount(ctx, r.client, account)
+		r.noteCredResult(account, err)
 		if err != nil {
 			return account, err
 		}
@@ -2858,11 +2859,12 @@ func (r *AccountRef) renew(ctx context.Context, account accounts.Account) (accou
 	}
 
 	stored, ok, err := r.store.FindStoredKey(account.ID)
-	if err != nil || !ok {
-		return account, err
+	var refreshed accounts.StoredCodexAccount
+	if err == nil && ok {
+		refreshed, _, err = r.store.RefreshStoredIfExpired(ctx, r.client, stored)
 	}
-	refreshed, _, err := r.store.RefreshStoredIfExpired(ctx, r.client, stored)
-	if err != nil {
+	r.noteCredResult(account, err)
+	if err != nil || !ok {
 		return account, err
 	}
 	next, ok := refreshed.Account(refreshed.SourcePath(r.store))
@@ -9552,6 +9554,9 @@ func (s Server) proxyHandler() http.Handler {
 				}
 			}
 			noteExchangeLocalAnswer(r.Context(), responseAccount, upstream)
+			if response.StatusCode >= 200 && response.StatusCode < 300 {
+				s.hearLogin(responseAccount, nil, requestStarted)
+			}
 			s.captureResponseBodyForRequest(response, r.Context(), transcriptRequestID, sessionAgentType, sessionID, responseAccount, requestPoolModel, retryPoolModel, proxyRequest.URL.Path)
 			if targetAccountID != "" {
 				// After the capture, so an exhaustion it just marked is read.
@@ -10051,6 +10056,7 @@ func (s Server) proxyWebSocket(w http.ResponseWriter, r *http.Request, account a
 		http.Error(w, errCodexRegionsFaulted.Error(), http.StatusServiceUnavailable)
 		return
 	}
+	dialed := time.Now()
 	upstreamConn, response, upstreamSlot, err := s.dialCodexWebSocket(r.Context(), regionPlan, upstreamURL.String(), headers)
 	// Codex opens every model turn as a websocket, and this dial does not go
 	// through Server.transport(): it is the same evidence about this machine's
@@ -10142,6 +10148,7 @@ func (s Server) proxyWebSocket(w http.ResponseWriter, r *http.Request, account a
 		http.Error(w, message, status)
 		return
 	}
+	s.hearLogin(account, nil, dialed)
 	link := newWebSocketUpstreamLink(upstreamConn)
 	link.setRegion(upstreamSlot)
 	link.regional = regionPlan != nil
@@ -11789,9 +11796,11 @@ func (s Server) markPersistentAuthorizationDenial(account accounts.Account) {
 	)
 }
 
-// hearLogin takes in what a renewal, a probe or a usage read was told about a
-// login, whoever asked. said is nil when the provider took the login for a
-// request sent at asked. A failure that reached no verdict changes nothing.
+// hearLogin takes in what a turn, a renewal, a probe or a usage read was told
+// about a login, whoever asked. said is nil when the provider took the login
+// for a request sent at asked. A failure that reached no verdict changes
+// nothing. What is heard stands until something newer is heard about the same
+// login.
 func (s Server) hearLogin(account accounts.Account, said error, asked time.Time) {
 	var probe *agentclaude.ProbeError
 	var usage *accounts.CodexUsageStatusError
