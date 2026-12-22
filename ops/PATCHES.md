@@ -7343,3 +7343,17 @@ Five tests in `cmd/subrouter` are red under `sr-local-ci` on the Mac at every co
 - Code: `internal/agents/claude/reset.go` (`ResetInfo`, `whyNotUsable`), `internal/accounts/codex_usage.go`
 - Tests: `TestTheRowSaysWhetherASavedResetCanBeUsedNow`
 - Amends: §91.1 (`complimentary_reset` is no longer as it was)
+
+### 160.1. A reset in its last hour that is not claimed is said in the log
+
+- What: when the last hour before a reset's expiry comes and the daemon that holds the account does not claim it, the log has `auto reset: a saved reset is about to expire and is not claimed` at Warn, with the account, the expiry and the reason. It comes once for each reset and reason, not at every 10-second pass, and once more after a restart. The row's `auto_reset` says the same.
+- Why: a reset that the claim refused expired without a word. The net's made-up provider showed it, with a block that says `use_requires_limit: true` and `usable_now: false` below the limit. The ground is the owner's sentence of 2026-12-21 (§142, §160).
+- It goes by the reset that expires first. When Anthropic offers another one next, or none, the last hour did nothing at all, not even a decision. The claim still spends only the one offered next.
+- When the block can no longer be read, the date is the one that the account's hold carries (§56), which only a week reset has.
+- A pin-only account and an account whose last claim is not settled were passed over without a word. Both now say so. They are still not claimed.
+- A refusal at any moment names what the block says, as `not_usable_why` does.
+- A daemon that drains says nothing, since the next worker claims.
+- Knobs: none.
+- Code: `internal/proxy/auto_reset_expiry.go` (`autoResetExpiring`, `warnNotClaimed`), `internal/proxy/auto_reset.go` (`autoResetNextFor`)
+- Tests: `TestAResetNotClaimedInItsLastHourIsSaidOnce` and `TestEachReasonAndEachAccountNotClaimedGetsItsOwnLine`, which found no line before the change
+- Amends: §142 (which accounts the last hour passes over)

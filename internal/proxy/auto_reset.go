@@ -568,7 +568,8 @@ type autoResets struct {
 	now func() time.Time
 	// last is each account's last decision, by ScoreKey.
 	last map[string]AutoResetDecision
-	// lines is when the last would-claim line was logged, by ScoreKey and kind.
+	// lines is when the last would-claim line was logged, by ScoreKey and kind,
+	// and which not-claimed lines were (warnNotClaimed).
 	lines map[string]time.Time
 	// readings is the newest reading already considered, by ScoreKey.
 	readings map[string]time.Time
@@ -1105,14 +1106,16 @@ func (s Server) autoResetWarmSessionOn(account accounts.Account) bool {
 // reset. Codex: a credit, when the reading says one is available; which one
 // is read only for a claim (autoResetCodexCredit); on a row read before the
 // account's last landed claim, the reading after it (blockOn). Neither until
-// a reading of the block follows that claim.
+// a reading of the block follows that claim. When there is none, expiresAt is
+// that of the reset that expires first, so that the expiry moment can say why
+// it is not claimed (§160.1).
 func (s Server) autoResetNextFor(account accounts.Account, row *AccountUsageStatus, moment autoResetMoment, now time.Time) autoResetNext {
 	claim, _ := s.AccountRef.claimedResetFor(accountProviderOrCodex(account), account.ID)
 	block, fromClaim := claim.blockOn(row)
 	if fromClaim {
 		// Nothing claims on a block that is not a reading (§102.1).
 		return autoResetNext{none: "the account's saved resets have not been read; its saved resets were last known from the claim at " +
-			claim.at.UTC().Format(time.RFC3339) + ", not from a reading"}
+			claim.at.UTC().Format(time.RFC3339) + ", not from a reading", expiresAt: block.ExpiresAt}
 	}
 	if accountProviderOrCodex(account) == accounts.ProviderCodex {
 		if moment == autoResetBeforeExpiry {
@@ -1132,17 +1135,25 @@ func (s Server) autoResetNextFor(account accounts.Account, row *AccountUsageStat
 	}
 	state := s.AccountRef.cachedClaudeResetState(account.ID, account.Token)
 	if state.status == nil {
-		return autoResetNext{none: "the account's saved resets have not been read"}
+		next := autoResetNext{none: "the account's saved resets have not been read"}
+		// The hold outlives a block that cannot be read (resetHeldUntil).
+		if held := s.scheduler().ScoreFor(schedulerAccountProvider(accounts.ProviderClaude), account.ID).ResetHeldUntil; !held.IsZero() {
+			next.expiresAt = rfc3339(held)
+		}
+		return next
 	}
+	first := agentclaude.ResetInfo(state.status, now)
 	grant, refusal := chooseClaudeResetGrant(state.status, "", now)
 	if refusal != "" && !(moment == autoResetAtTheWall && grant != nil && grant.ID == state.status.NextGrantID &&
 		claudeGrantWaitsOnlyForALimit(state.status, *grant, now)) {
-		next := autoResetNext{none: refusal}
-		if grant != nil && grant.ID == state.status.NextGrantID {
-			// So the expiry moment says why it cannot claim this one (§142).
-			next.expiresAt = grant.EndsAt
+		if first.NotUsableWhy != "" {
+			refusal += " (its block says " + first.NotUsableWhy + ")"
 		}
-		return next
+		return autoResetNext{none: refusal, expiresAt: first.ExpiresAt}
+	}
+	_, firstSoon := aboutToExpire(first.ExpiresAt, now)
+	if _, soon := aboutToExpire(grant.EndsAt, now); moment == autoResetBeforeExpiry && firstSoon && !soon {
+		return autoResetNext{none: "the reset about to expire is not the one Anthropic offers next, and only that one can be claimed", expiresAt: first.ExpiresAt}
 	}
 	next := autoResetNext{kind: autoResetKindUnknown, id: grant.ID, expiresAt: grant.EndsAt, what: "clears " + strings.Join(grant.Clears, ", ")}
 	switch grant.Kind() {

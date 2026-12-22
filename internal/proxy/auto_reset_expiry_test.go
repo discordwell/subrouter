@@ -210,7 +210,7 @@ func TestTheExpiryMomentKeepsEverySafety(t *testing.T) {
 		{name: "off", mode: AutoResetOff},
 		{name: "a pin-only account", mode: AutoResetReal, change: func(_ *testing.T, _ *claudeClaimFake, d *claudeClaimDaemon) {
 			listPinOnly(d.server, "held")
-		}},
+		}, why: "claimed by hand only"},
 		{name: "a dead credential", mode: AutoResetReal, change: func(_ *testing.T, _ *claudeClaimFake, d *claudeClaimDaemon) {
 			account, _ := d.server.autoResetOwnAccount(accounts.ProviderClaude, "held")
 			d.server.AccountRef.noteCredResult(account, fmt.Errorf("Claude OAuth refresh failed: 400 invalid_grant"))
@@ -247,6 +247,117 @@ func TestTheExpiryMomentKeepsEverySafety(t *testing.T) {
 				t.Fatalf("the last decision says %q, want %q", reason, c.why)
 			}
 		})
+	}
+}
+
+// The bug of §160.1: a reset that the daemon could not claim expired without a
+// line in the log. In the last hour one Warn says so for each account and
+// reason, however many passes look at it, and the row's last decision says it
+// too. Before the last hour nothing does.
+func TestAResetNotClaimedInItsLastHourIsSaidOnce(t *testing.T) {
+	setBlock := func(change func(map[string]any)) func(*testing.T, *claudeClaimFake, *claudeClaimDaemon) {
+		return func(_ *testing.T, f *claudeClaimFake, d *claudeClaimDaemon) {
+			f.set("held", func(p *claudeClaimProfile) { p.block = change })
+			d.measure()
+		}
+	}
+	grantOf := func(block map[string]any, i int) map[string]any { return block["grants"].([]any)[i].(map[string]any) }
+	for _, c := range []struct {
+		name    string
+		profile func(*claudeClaimProfile)
+		change  func(*testing.T, *claudeClaimFake, *claudeClaimDaemon)
+		why     string
+	}{
+		{name: "a block that waits for the limit", why: "this reset only applies at a usage limit",
+			profile: func(p *claudeClaimProfile) { p.usableEarly = false }},
+		{name: "a block that says not usable, and needs no limit", why: "not usable right now", change: setBlock(func(block map[string]any) {
+			grantOf(block, 0)["usable_now"], grantOf(block, 0)["use_requires_limit"] = false, false
+		})},
+		{name: "a paused reset", why: "paused", change: setBlock(func(block map[string]any) { grantOf(block, 0)["paused"] = true })},
+		{name: "no reset offered next", why: "next_grant_id is null", change: setBlock(func(block map[string]any) { block["next_grant_id"] = nil })},
+		{name: "a later reset offered next", why: "is not the one Anthropic offers next",
+			profile: func(p *claudeClaimProfile) { p.grants = []bool{false, true} },
+			change:  setBlock(func(block map[string]any) { block["next_grant_id"] = grantOf(block, 1)["id"] })},
+		{name: "a block that can no longer be read", why: "have not been read", change: func(t *testing.T, f *claudeClaimFake, d *claudeClaimDaemon) {
+			d.passAt(-time.Minute)
+			setBlock(func(block map[string]any) {
+				clear(block)
+				block["eligible"], block["ineligible_reason"] = false, "unavailable"
+			})(t, f, d)
+		}},
+		{name: "nothing to give back", why: "adds under 1%", profile: func(p *claudeClaimProfile) { p.week = 0 }},
+		{name: "a pin-only account", why: "claimed by hand only", change: func(_ *testing.T, _ *claudeClaimFake, d *claudeClaimDaemon) {
+			listPinOnly(d.server, "held")
+		}},
+		{name: "a dead credential", why: "its credential is dead", change: func(_ *testing.T, _ *claudeClaimFake, d *claudeClaimDaemon) {
+			account, _ := d.server.autoResetOwnAccount(accounts.ProviderClaude, "held")
+			d.server.AccountRef.noteCredResult(account, fmt.Errorf("Claude OAuth refresh failed: 400 invalid_grant"))
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			// 60 minutes and 30 seconds: the last hour starts between the first two passes.
+			held := expiringWeek(40, time.Hour+30*time.Second)
+			if c.profile != nil {
+				c.profile(held)
+			}
+			f, d := expiryDaemon(t, AutoResetReal, map[string]*claudeClaimProfile{"held": held})
+			if c.change != nil {
+				c.change(t, f, d)
+			}
+			d.passAt(0)
+			if lines := jsonLogLines(d.logs, autoResetNotClaimedMessage); len(lines) != 0 {
+				t.Fatalf("before the last hour: %v, want nothing said", lines)
+			}
+			for in := time.Minute; in < 4*time.Minute; in += 10 * time.Second {
+				d.passAt(in)
+			}
+			f.wantClaims(c.name, 0)
+			lines := jsonLogLines(d.logs, autoResetNotClaimedMessage)
+			if len(lines) != 1 || lines[0]["level"] != "WARN" || lines[0]["account"] != "held" ||
+				lines[0]["reset_expires_at"] != held.ends.UTC().Format(time.RFC3339) || !strings.Contains(fmt.Sprint(lines[0]["reason"]), c.why) {
+				t.Fatalf("the log says %v, want one Warn that names the account, the expiry and %q", lines, c.why)
+			}
+			if last := autoResetRows(t, d.server)["held"].Last; last == nil || last.Moment != "expiry" || last.Verdict != AutoResetNoClaim || !strings.Contains(last.Reason, c.why) {
+				t.Fatalf("the row's last decision is %+v, want no claim for %q", last, c.why)
+			}
+		})
+	}
+}
+
+// A second reason and a second account each get a line of their own, and a
+// claim whose answer is unsettled says that no other follows it.
+func TestEachReasonAndEachAccountNotClaimedGetsItsOwnLine(t *testing.T) {
+	waits := func() *claudeClaimProfile {
+		held := expiringWeek(40, 55*time.Minute)
+		held.usableEarly = false
+		return held
+	}
+	f, d := expiryDaemon(t, AutoResetReal, map[string]*claudeClaimProfile{"a": waits(), "b": waits(), "c": expiringWeek(40, 55*time.Minute)})
+	f.answer = func() (int, string) { return http.StatusBadGateway, `{}` }
+	said := func() map[string][]string {
+		out := map[string][]string{}
+		for _, line := range jsonLogLines(d.logs, autoResetNotClaimedMessage) {
+			account, reason := fmt.Sprint(line["account"]), fmt.Sprint(line["reason"])
+			out[account] = append(out[account], strings.TrimSpace(reason[:strings.IndexAny(reason, ":(")]))
+		}
+		return out
+	}
+	want := map[string][]string{"a": {"not usable now"}, "b": {"not usable now"}}
+	d.passAt(0)
+	d.passAt(5 * time.Minute)
+	if got := said(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("while c's claim is ten minutes young the log says %v, want %v", got, want)
+	}
+	f.set("a", func(p *claudeClaimProfile) {
+		p.block = func(block map[string]any) { block["grants"].([]any)[0].(map[string]any)["paused"] = true }
+	})
+	d.measure()
+	d.passAt(20 * time.Minute)
+	d.passAt(30 * time.Minute)
+	want["a"], want["c"] = append(want["a"], "Anthropic has paused this saved reset"), []string{"never twice"}
+	f.wantClaims("in all", 1)
+	if got := said(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("the log says %v, want %v", got, want)
 	}
 }
 
