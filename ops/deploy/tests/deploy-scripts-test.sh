@@ -4816,6 +4816,36 @@ if begin route-plain-pool-launch-keeps-the-pool-store; then
   finish
 fi
 
+if begin route-pool-only-never-uses-your-own-login; then
+  # sr agent's route (PATCHES §144): pool, but refused with 75 where pool
+  # falls back to the login of whoever typed the command.
+  route_shim_setup; route_shim_pool
+  printf '#!/bin/bash\necho "real codex"\n' > "$C/real/codex"; chmod 755 "$C/real/codex"
+  env -i PATH="$C/bin:/usr/bin:/bin" HOME="$H" CLAUDE_ROUTE_HOME="$H/.claude-route" \
+    "$LAPTOP_BASH" -c 'source "$1"; write_codex_shim "$2"' _ "$C/route-lib.sh" "$H/.claude-route/bin/codex"
+  codex_account() { printf 'codex\tcx-box\tcx-box\t\tbox\tyes\tno\n' > "$H/.claude-route/accounts.tsv"; }
+  run_shim CLAUDE_ROUTE=pool-only -- -p hi
+  expect_rc 0; expect_line "CLAUDE_ROUTE_ACTIVE=pool"
+  run_shim CLAUDE_ROUTE=pool-only CLAUDE_ROUTE_SOCKET=/nonexistent/claude.sock -- -p hi
+  expect_rc 0; expect_line "CLAUDE_ROUTE_ACTIVE=pool-tcp"
+  codex_account
+  SHIM="$H/.claude-route/bin/codex" run_shim CODEX_ROUTE=pool-only CODEX_ROUTE_DRYRUN=1 -- exec hi
+  expect_rc 0; expect_line "route=pool"
+  rm "$H/.claude-route/accounts.tsv"
+  SHIM="$H/.claude-route/bin/codex" run_shim CODEX_ROUTE=pool-only -- exec hi
+  expect_rc 75; expect_out "no Codex account"; expect_no_out "real codex"
+  codex_account; : > "$C/launchd/running"   # the daemon is down
+  run_shim CLAUDE_ROUTE=pool-only -- -p hi
+  expect_rc 75; expect_out "never falls back to your own login"; expect_no_out "CLAUDE_ROUTE_ACTIVE="
+  SHIM="$H/.claude-route/bin/codex" run_shim CODEX_ROUTE=pool-only -- exec hi
+  expect_rc 75; expect_out "never falls back to your own login"; expect_no_out "real codex"
+  run_shim CLAUDE_ROUTE=pool -- -p hi
+  expect_rc 0; expect_line "CLAUDE_ROUTE_ACTIVE=off"
+  SHIM="$H/.claude-route/bin/codex" run_shim CODEX_ROUTE=pool -- exec hi
+  expect_rc 0; expect_out "real codex"
+  finish
+fi
+
 # 2026-11-23 owner: the advisor is an option, off by default (PATCHES §97).
 # `claude-route advisor on` gives pool and pool-tcp launches Claude Code's
 # experimental advisor tool: the variable that opens its gate, and the model as

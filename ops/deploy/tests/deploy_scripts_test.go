@@ -428,6 +428,9 @@ var requiredCases = []string{
 	"route-every-credential-command-routes-credentials",
 	"route-logout-of-a-pool-profile-is-refused",
 	"route-plain-pool-launch-keeps-the-pool-store",
+	// pool-only, the route of sr agent, refuses where pool falls back to the
+	// own login (PATCHES §144).
+	"route-pool-only-never-uses-your-own-login",
 	// The advisor is an option, off by default; it never reaches claude
 	// local (PATCHES §97).
 	"route-advisor-is-off-on-a-fresh-install",

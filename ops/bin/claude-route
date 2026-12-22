@@ -60,6 +60,8 @@
 #                                 stop serving the socket (refuses while pool sessions use it)
 #
 # One launch, either way, whatever the mode:  CLAUDE_ROUTE=off claude ...  /  CLAUDE_ROUTE=pool claude ...
+# CLAUDE_ROUTE=pool-only (CODEX_ROUTE=pool-only) is pool without the fallback to your own login:
+# with no pool to use it launches nothing and exits 75. sr agent launches this way (PATCHES §144).
 #
 # Paths: ops/deploy/macos/deploy-laptop.sh from this script's real path in ops/bin (CLAUDE_ROUTE_DEPLOY),
 # and `srq serving <session-id>` beside it, which prints the pool account that served a session
@@ -731,8 +733,9 @@ write_shim() { # $1 = destination
 # or a laptop account other than the daemon's identity) and a pin to an account that is
 # out of plan quota but can bill paid overflow (CLAUDE_ROUTE_ALLOW_PAID=1 accepts that).
 # Precedence: a route word; then a --settings/--managed-settings naming a route (sr claude)
-# is kept; then CLAUDE_ROUTE=pool|off; then a route already in the environment (a claude
+# is kept; then CLAUDE_ROUTE=pool|pool-only|off; then a route already in the environment (a claude
 # started inside a pool session, an API key, Bedrock/Vertex); then ~/.claude-route/mode.
+# pool-only is pool that never falls back to your own login: exit 75 when the daemon is down.
 # An unknown CLAUDE_ROUTE value is reported and ignored (the mode file decides).
 # CLAUDE_ROUTE_DRYRUN=1 prints the decision instead of launching.
 route_home="${CLAUDE_ROUTE_HOME:-$HOME/.claude-route}"
@@ -770,7 +773,8 @@ if [ -z "$real" ]; then
 fi
 
 explicit="${CLAUDE_ROUTE:-}"
-bad_route=""
+bad_route=""; pool_only=""
+[ "$explicit" = pool-only ] && { explicit=pool; pool_only=1; }
 case "$explicit" in pool|off) mode="$explicit" ;; "") mode="" ;; *) bad_route="$explicit"; explicit=""; mode="" ;; esac
 [ -z "$mode" ] && [ -f "$route_home/mode" ] && [ -r "$route_home/mode" ] && read -r mode < "$route_home/mode"
 mode="${mode%$'\r'}"
@@ -898,6 +902,9 @@ if [ -z "$route" ]; then
         elif [ "$want" = pinned ]; then
             route=refused; refuse_kind=daemon-down; refuse_rc=75
             refuse="subrouter is not answering, so '$pin' can't be pinned (a pinned launch never falls back to your own login). Nothing was launched. Plain claude falls back on its own; claude local is your own login"
+        elif [ -n "$pool_only" ]; then
+            route=refused; refuse_kind=daemon-down; refuse_rc=75
+            refuse="subrouter is not answering, and CLAUDE_ROUTE=pool-only never falls back to your own login. Nothing was launched"
         else
             route=off; note="the subrouter daemon is not answering; launching on your own login (off)"
         fi
@@ -938,7 +945,7 @@ if [ -z "$route" ]; then
         route=off
     fi
 fi
-[ -n "$bad_route" ] && [ -z "$word" ] && note="unknown CLAUDE_ROUTE=$bad_route (use pool or off); the mode file decided${note:+; $note}"
+[ -n "$bad_route" ] && [ -z "$word" ] && note="unknown CLAUDE_ROUTE=$bad_route (use pool, pool-only or off); the mode file decided${note:+; $note}"
 
 SHIM
     printf "IFS= read -r -d '' FLAGS_PY <<'PY' || true\n"
@@ -1147,7 +1154,9 @@ write_codex_shim() { # $1 = destination
 # mcp, app-server, --help, --version and every other command run the real binary untouched,
 # except that login/logout are refused while CODEX_HOME points into ~/.subrouter (a pool store).
 # Precedence: a route word; then provider settings already on the command line (sr codex,
-# cx, --oss, --profile, --remote) are kept; then CODEX_ROUTE=pool|off; then codex-mode.
+# cx, --oss, --profile, --remote) are kept; then CODEX_ROUTE=pool|pool-only|off; then codex-mode.
+# pool-only is pool that never falls back to your own login: exit 75 when the daemon is down or
+# has no Codex account.
 # CODEX_ROUTE_DRYRUN=1 prints the decision instead of launching. No credential is read here.
 route_home="${CLAUDE_ROUTE_HOME:-$HOME/.claude-route}"
 self_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd -P)"
@@ -1180,7 +1189,8 @@ if [ "${CODEX_ROUTE_SHIM_PID:-}" = "$$" ]; then
 fi
 export CODEX_ROUTE_SHIM_PID=$$
 
-explicit="${CODEX_ROUTE:-}"; bad_route=""
+explicit="${CODEX_ROUTE:-}"; bad_route=""; pool_only=""
+[ "$explicit" = pool-only ] && { explicit=pool; pool_only=1; }
 case "$explicit" in pool|off) mode="$explicit" ;; "") mode="" ;; *) bad_route="$explicit"; explicit=""; mode="" ;; esac
 [ -z "$mode" ] && [ -f "$route_home/codex-mode" ] && [ -r "$route_home/codex-mode" ] && read -r mode < "$route_home/codex-mode"
 mode="${mode%$'\r'}"
@@ -1298,6 +1308,9 @@ if [ -z "$route" ]; then
             if [ "$want" = pinned ]; then
                 route=refused; refuse_kind=daemon-down; refuse_rc=75
                 refuse="subrouter is not answering, so '$pin' can't be pinned (a pinned launch never falls back to your own login). Nothing was launched. codex local is your own login"
+            elif [ -n "$pool_only" ]; then
+                route=refused; refuse_kind=daemon-down; refuse_rc=75
+                refuse="subrouter is not answering, and CODEX_ROUTE=pool-only never falls back to your own login. Nothing was launched"
             else
                 route=off; note="${note:+$note; }the subrouter daemon is not answering; launching on your own login (off)"
             fi
@@ -1322,6 +1335,9 @@ if [ -z "$route" ]; then
             acc="$(probe 1 "$tcp/_subrouter/accounts")"
             if [[ "$acc" =~ \"provider\"[[:space:]]*:[[:space:]]*\"codex\" ]] || /usr/bin/awk -F'\t' '$1 == "codex" && $5 != "local" && $6 == "yes" { f = 1 } END { exit !f }' "$route_home/accounts.tsv" 2>/dev/null; then
                 route=pool
+            elif [ -n "$pool_only" ]; then
+                route=refused; refuse_kind=no-account; refuse_rc=75
+                refuse="subrouter has no Codex account here or on a peer, and CODEX_ROUTE=pool-only never falls back to your own login. Nothing was launched"
             else
                 route=off; note="${note:+$note; }subrouter has no Codex account here or on a peer; launching on your own login (off)"
             fi
@@ -1330,7 +1346,7 @@ if [ -z "$route" ]; then
         route=off
     fi
 fi
-[ -n "$bad_route" ] && [ -z "$word" ] && note="unknown CODEX_ROUTE=$bad_route (use pool or off); the codex-mode file decided${note:+; $note}"
+[ -n "$bad_route" ] && [ -z "$word" ] && note="unknown CODEX_ROUTE=$bad_route (use pool, pool-only or off); the codex-mode file decided${note:+; $note}"
 
 if [ "$word" = local ]; then   # safety mode: nothing pointing at subrouter survives
     case "${OPENAI_BASE_URL:-}" in "$tcp"|"$tcp"/*|http://127.0.0.1:31415*|http://localhost:31415*) unset OPENAI_BASE_URL ;; esac
@@ -1917,7 +1933,7 @@ FAKE
     check "daemon answers THROUGH the socket"             test "$(socket_owner)" = serving
 
     echo "== decisions (dry run, no API calls) =="
-    local o
+    local o rc
     o=$(dry PATH="$P_SHIM" "$SHIM"); check "resolves the real binary"  has "$o" "real=/" ; check "  ...which is not a shim" lacks "$o" "real=$SHIM_DIR/"
     o=$(dry PATH="$P_SHIM" CLAUDE_ROUTE=off "$SHIM");  check "off: untouched"   has "$o" "route=off" "ANTHROPIC_BASE_URL=<unset>" "CLAUDE_CODE_OAUTH_TOKEN=<unset>"
     o=$(dry PATH="$P_SHIM" CLAUDE_ROUTE=pool "$SHIM"); check "pool: socket route" has "$o" "route=pool" "ANTHROPIC_BASE_URL=http://api.anthropic.com" "ANTHROPIC_UNIX_SOCKET=$SOCK" "CLAUDE_CODE_OAUTH_TOKEN=ssh-placeholder" "ANTHROPIC_AUTH_TOKEN=<unset>"
@@ -1935,6 +1951,8 @@ FAKE
     o=$(dry PATH="$P_SHIM" CLAUDE_ROUTE=pool CLAUDE_ROUTE_SOCKET=/nonexistent/claude.sock "$SHIM"); check "pool, dead socket: TCP" has "$o" "route=pool-tcp" "ANTHROPIC_BASE_URL=$TCP" "ANTHROPIC_UNIX_SOCKET=<unset>"
     o=$(dry PATH="$P_SHIM" CLAUDE_ROUTE=pool CLAUDE_ROUTE_SOCKET=/nonexistent/claude.sock ALL_PROXY=http://127.0.0.1:9 http_proxy=http://127.0.0.1:9 "$SHIM"); check "  ...even with a dead proxy in the env" has "$o" "route=pool-tcp"
     o=$(dry PATH="$P_SHIM" CLAUDE_ROUTE=pool CLAUDE_ROUTE_SOCKET=/nonexistent/claude.sock CLAUDE_ROUTE_TCP=http://127.0.0.1:9 "$SHIM"); check "pool, daemon dead: off, with a note" has "$o" "route=off" "ANTHROPIC_BASE_URL=<unset>" "note="
+    o=$(dry PATH="$P_SHIM" CLAUDE_ROUTE=pool-only "$SHIM"); check "pool-only: the same route as pool" has "$o" "route=pool" "ANTHROPIC_UNIX_SOCKET=$SOCK"
+    o=$(dry PATH="$P_SHIM" CLAUDE_ROUTE=pool-only CLAUDE_ROUTE_SOCKET=/nonexistent/claude.sock CLAUDE_ROUTE_TCP=http://127.0.0.1:9 "$SHIM"); rc=$?; check "  ...daemon dead: refused (75), never your own login" eval 'code_is $rc 75 && has "$o" "refused=daemon-down"'
     mkdir -p "$tmp/home-pool"; echo pool > "$tmp/home-pool/mode"
     o=$(dry PATH="$P_SHIM" CLAUDE_ROUTE_HOME="$tmp/home-pool" ANTHROPIC_BASE_URL=http://example.invalid "$SHIM"); check "mode pool keeps a caller's own route" has "$o" "route=inherited" "ANTHROPIC_BASE_URL=http://example.invalid"
     o=$(dry PATH="$P_SHIM" CLAUDE_ROUTE_HOME="$tmp/home-pool" CLAUDE_CODE_USE_BEDROCK=1 "$SHIM"); check "  ...including Bedrock (sr claude-aws)" has "$o" "route=inherited" "CLAUDE_CODE_USE_BEDROCK=1"
@@ -2190,6 +2208,8 @@ sys.exit(0 if ok else 1)"'
     o=$(cdry PATH="$P_SHIM" "$CSHIM" locl); rc=$?;                   ccheck "codex: a typo of 'local' sends nothing (2)" eval 'code_is $rc 2 && has "$o" "refused=near"'
     o=$(cdry PATH="$P_SHIM" CODEX_ROUTE=pool CLAUDE_ROUTE_TCP=http://127.0.0.1:9 "$CSHIM" exec hi)
     ccheck "codex pool, daemon dead: own login with a note"           has "$o" "route=off" "note=the subrouter daemon is not answering"
+    o=$(cdry PATH="$P_SHIM" CODEX_ROUTE=pool-only CLAUDE_ROUTE_TCP=http://127.0.0.1:9 "$CSHIM" exec hi); rc=$?
+    ccheck "  ...pool-only: refused (75), never your own login"       eval 'code_is $rc 75 && has "$o" "refused=daemon-down"'
     if [ -n "$LX" ]; then
         o=$(cdry PATH="$P_SHIM" "$CSHIM" "$LX" exec hi)
         case "$o" in
