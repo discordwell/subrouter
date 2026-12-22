@@ -260,8 +260,8 @@ func TestAMachineWithOneBoxLooksElsewhere(t *testing.T) {
 		if looked != 0 {
 			t.Fatal("it looked elsewhere while its box answered")
 		}
-		time.Sleep(50 * time.Millisecond) // a dial that lost its race to an open connection ends too
 		a.srv.Close()
+		time.Sleep(200 * time.Millisecond) // a dial that lost its race to an open connection has ended too
 		a.failed(time.Now(), errors.New("no answer"))
 		a.connected.Store(0)
 		f.round(t.Context(), []*Box{a.Box}, false)
@@ -416,12 +416,14 @@ func TestABoxThatMayRunATurnIsNotSentItAgain(t *testing.T) {
 
 func TestAnIdleConnectionTheBoxClosedCostsNothing(t *testing.T) {
 	a := newFakeBox(t, "a")
-	_, at := newFront(t, a.Box)
+	f, at := newFront(t, a.Box)
+	var said strings.Builder
+	f.logger = slog.New(slog.NewTextHandler(&said, nil))
 	for range 20 {
 		ask(t, at, "s")
 		a.srv.CloseClientConnections()
-		if code, _ := ask(t, at, "s"); code != 200 {
-			t.Fatal(code)
+		if code, got := ask(t, at, "s"); code != 200 {
+			t.Fatalf("%d %s\n%s", code, got, said.String())
 		}
 	}
 }

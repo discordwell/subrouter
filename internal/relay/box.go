@@ -195,7 +195,8 @@ func lineFailed(err error) bool {
 // closedByTheBox tells a closed connection from one on which the box fell
 // silent (silentAfter): that box may be running the turn.
 func closedByTheBox(err error) bool {
-	for _, closed := range []error{io.EOF, io.ErrUnexpectedEOF, syscall.ECONNRESET, syscall.EPIPE} {
+	// net.ErrClosed: net/http read the box's close first, and closed this end.
+	for _, closed := range []error{io.EOF, io.ErrUnexpectedEOF, syscall.ECONNRESET, syscall.EPIPE, net.ErrClosed} {
 		if errors.Is(err, closed) {
 			return true
 		}
