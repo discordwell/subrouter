@@ -38,7 +38,7 @@ func fenced(work, here string) (*exec.Cmd, error) {
 	if err != nil {
 		return nil, err
 	}
-	c.Env = []string{"HOME=" + filepath.Join(work, "home"), "TMPDIR=" + filepath.Join(work, "tmp"), "PATH=/usr/bin:/bin", "TZ=UTC", "LANG=C",
+	c.Env = []string{"HOME=" + filepath.Join(work, "home"), "TMPDIR=" + filepath.Join(work, "tmp"), "PATH=/usr/bin:/bin", "TZ=UTC", "LANG=C", "GOMAXPROCS=" + os.Getenv("GOMAXPROCS"),
 		"GODEBUG=x509usefallbackroots=1", "EDGE_WORK=" + work, fmt.Sprintf("EDGE_PORTS=%d", first)}
 	if os.Getenv("EDGE_PROFILE") != "" {
 		c.Env = append(c.Env, "EDGE_PROFILE=1")
