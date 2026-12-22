@@ -28,15 +28,16 @@ import (
 // that an end client is told at most Server.ClientRetryAfterMax of it
 // (clientRetryAfter, PATCHES §78).
 type poolExhaustedError struct {
-	provider      accounts.Provider
-	nextAvailable time.Time
+	provider accounts.Provider
+	// refused are the accounts that wait for a new sign-in, and for no time.
+	refused []refusedLogin
 	// retryAfterSeconds is fixed at construction so the body and the
 	// Retry-After header always agree; zero means no hint.
 	retryAfterSeconds int64
 }
 
-func newPoolExhaustedError(provider accounts.Provider, nextAvailable time.Time, now time.Time) error {
-	err := &poolExhaustedError{provider: provider, nextAvailable: nextAvailable}
+func newPoolExhaustedError(provider accounts.Provider, nextAvailable time.Time, now time.Time) *poolExhaustedError {
+	err := &poolExhaustedError{provider: provider}
 	if !nextAvailable.IsZero() && nextAvailable.After(now) {
 		err.retryAfterSeconds = ceilSeconds(nextAvailable.Sub(now))
 	}
@@ -87,10 +88,33 @@ func humanRetryDuration(seconds int64) string {
 }
 
 // poolExhaustedError builds the selection failure for an exhausted pool,
-// with the earliest time any candidate becomes usable again.
-func (s Server) poolExhaustedError(provider accounts.Provider, candidates []accounts.Account, poolModel string) error {
+// with the earliest time any candidate becomes usable again, and those that no
+// time brings back.
+func (s Server) poolExhaustedError(provider accounts.Provider, candidates []accounts.Account, poolModel string) *poolExhaustedError {
 	now := time.Now()
-	return newPoolExhaustedError(provider, s.poolNextAvailable(candidates, poolModel, now), now)
+	var refused []refusedLogin
+	var waiting []accounts.Account
+	for _, candidate := range candidates {
+		if login, ended := s.refusedLogin(candidate, now); ended {
+			refused = append(refused, login)
+		} else {
+			waiting = append(waiting, candidate)
+		}
+	}
+	err := newPoolExhaustedError(provider, s.poolNextAvailable(waiting, poolModel, now), now)
+	err.refused = refused
+	return err
+}
+
+// tell is what the caller of r reads for err, which e is or is wrapped in.
+func (e *poolExhaustedError) tell(r *http.Request, err error) string {
+	switch {
+	case len(e.refused) == 0:
+		return err.Error()
+	case e.retryAfterSeconds > 0:
+		return e.Error() + "; " + refusedLoginsMessage(r, e.provider, e.refused)
+	}
+	return "subrouter: " + refusedLoginsMessage(r, e.provider, e.refused) + ", and no other account took this turn"
 }
 
 // poolNextAvailable is the earliest time any candidate OAuth account stops
@@ -138,11 +162,15 @@ var retryAfterTokenPattern = regexp.MustCompile(`retry after \d+s`)
 
 // accountSelectionFailureReason labels a failed account selection for the
 // traffic sample, the log, and X-Subrouter-Reason: pool_exhausted when every
-// account is out of quota, account_selection for anything else (a refresh
-// failure, a broker error, no account for the provider).
+// account is out of quota, login_refused when only a sign-in is known to help,
+// account_selection for anything else (a refresh failure, a broker error, no
+// account for the provider).
 func accountSelectionFailureReason(err error) string {
 	var exhausted *poolExhaustedError
 	if errors.As(err, &exhausted) {
+		if len(exhausted.refused) > 0 && exhausted.retryAfterSeconds == 0 {
+			return loginRefusedReason
+		}
 		return "pool_exhausted"
 	}
 	if pinnedAccountNotFound(err) {
@@ -162,8 +190,11 @@ func (s Server) writeAccountSelectionUnavailable(w http.ResponseWriter, r *http.
 	var exhausted *poolExhaustedError
 	var brokerHTTPError *broker.HTTPStatusError
 	switch {
-	case errors.As(err, &exhausted) && exhausted.retryAfterSeconds > 0:
-		w.Header().Set("Retry-After", strconv.FormatInt(s.clientRetryAfter(r, exhausted.retryAfterSeconds), 10))
+	case errors.As(err, &exhausted):
+		message = exhausted.tell(r, err)
+		if exhausted.retryAfterSeconds > 0 {
+			w.Header().Set("Retry-After", strconv.FormatInt(s.clientRetryAfter(r, exhausted.retryAfterSeconds), 10))
+		}
 	case errors.As(err, &brokerHTTPError) && brokerHTTPError.RetryAfter != "":
 		w.Header().Set("Retry-After", brokerHTTPError.RetryAfter)
 		now := time.Now()
@@ -178,18 +209,17 @@ func (s Server) writeAccountSelectionUnavailable(w http.ResponseWriter, r *http.
 // writeAccountSelectionUnavailable. Failover discovers exhaustion after the
 // request has already entered ReverseProxy, so it must synthesize the same
 // local 503 instead of returning one account's provider 429 body.
-func (s Server) poolExhaustedResponse(err error, req *http.Request) *http.Response {
+func (s Server) poolExhaustedResponse(exhausted *poolExhaustedError, req *http.Request) *http.Response {
 	header := make(http.Header)
 	header.Set("Content-Type", "text/plain; charset=utf-8")
-	var exhausted *poolExhaustedError
-	if errors.As(err, &exhausted) && exhausted.retryAfterSeconds > 0 {
+	if exhausted.retryAfterSeconds > 0 {
 		header.Set("Retry-After", strconv.FormatInt(s.clientRetryAfter(req, exhausted.retryAfterSeconds), 10))
 	}
 	return &http.Response{
 		StatusCode: http.StatusServiceUnavailable,
 		Status:     "503 Service Unavailable",
 		Header:     header,
-		Body:       io.NopCloser(strings.NewReader(err.Error() + "\n")),
+		Body:       io.NopCloser(strings.NewReader(exhausted.tell(req, exhausted) + "\n")),
 		Request:    req,
 	}
 }

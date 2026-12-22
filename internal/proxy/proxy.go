@@ -9555,7 +9555,12 @@ func (s Server) proxyHandler() http.Handler {
 			if (requestProvider == accounts.ProviderClaude || requestProvider == accounts.ProviderCodex) &&
 				targetAccountID == "" && credentialLease == nil {
 				if loginRefused(response) {
-					answerLoginRefused(r, response, requestProvider, responseAccount.ID)
+					var others []accounts.Account // that may take the turn too
+					if !forcedAccountSelection && !controlPlanePath(r.URL.Path) {
+						others = filterAccountsForProvider(s.accountListContext(r.Context()), requestProvider)
+					}
+					responseAccount.Provider = requestProvider
+					s.answerLoginRefused(r, response, responseAccount, others, requestPoolModel)
 				}
 				if !forcedAccountSelection {
 					// Another account may serve in a minute, but never a pin's.
@@ -10090,11 +10095,14 @@ func (s Server) proxyWebSocket(w http.ResponseWriter, r *http.Request, account a
 					pendingSessionCommit, pendingSessionExpectedAccount, pendingSessionMoveReason, tried)
 				return
 			}
-			switch {
-			case reason == accountMoveCredential:
-				w.Header().Set(subrouterReasonHeader, loginRefusedReason)
-				status, message = http.StatusServiceUnavailable, loginRefusedMessage(r, account.Provider, account.ID)
-			case reason == accountMoveUsageLimit && tried != nil:
+			if reason == accountMoveCredential {
+				var others []accounts.Account // that may open the socket too
+				if tried != nil {
+					others = filterAccountsForProvider(s.accountListContext(r.Context()), accounts.ProviderCodex)
+				}
+				pickErr = s.loginRefusedError(account, others, poolModel)
+			}
+			if reason == accountMoveCredential || reason == accountMoveUsageLimit && tried != nil {
 				w.Header().Set(subrouterReasonHeader, accountSelectionFailureReason(pickErr))
 				s.writeAccountSelectionUnavailable(w, r, pickErr)
 				return
@@ -14641,6 +14649,10 @@ func (s Server) refreshSelectedAccount(ctx context.Context, provider accounts.Pr
 	for {
 		next, pickErr := s.retryAccount(ctx, provider, poolModel, tried, oauthOnly)
 		if pickErr != nil {
+			candidates := filterAccountsForProvider(s.accountListContext(ctx), provider)
+			if refusal := s.poolExhaustedError(provider, candidates, poolModel); len(refusal.refused) > 0 {
+				return account, false, refusal
+			}
 			return account, false, lastErr
 		}
 		tried[next.ID] = struct{}{}

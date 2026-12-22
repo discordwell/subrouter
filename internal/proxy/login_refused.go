@@ -1,17 +1,20 @@
 package proxy
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
-	"strconv"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
 )
 
-// loginRefusedReason is X-Subrouter-Reason when the provider refused the login
-// of an account and no other one took the turn.
+// loginRefusedReason is X-Subrouter-Reason when no account took the turn, the
+// provider refused the login of one or more, and none is known to come back by
+// itself.
 const loginRefusedReason = "login_refused"
 
 // loginRefused reports a provider's answer that is about a pool account's
@@ -49,28 +52,62 @@ func (s Server) markRefusedSocket(account accounts.Account, poolModel string, re
 	return true, ""
 }
 
-func loginRefusedMessage(r *http.Request, provider accounts.Provider, accountID string) string {
-	if servingAccountHidden(r) {
-		return fmt.Sprintf("subrouter: %s refused an account's login, and no other account took this turn", provider)
+// refusedLogin is an account that only a new sign-in brings back.
+type refusedLogin struct {
+	accountID string
+	cause     error // what was said to its renewal, nil when a turn was refused
+}
+
+// refusedLogin reports an account whose login has ended, by a mark that a turn
+// or a renewal left or by what is on record for its credential.
+func (s Server) refusedLogin(account accounts.Account, now time.Time) (refusedLogin, bool) {
+	login := refusedLogin{accountID: account.ID}
+	if account.AuthMode != accounts.AuthModeOAuth {
+		return login, false
 	}
-	repair, _ := pinnedAccountHints(provider, accountID, nil, pinnedAccountRepairHost(r))
-	return fmt.Sprintf("subrouter: %s refused the login of account %q, and no other account took this turn; %s", provider, accountID, repair)
+	if cause, dead := s.AccountRef.terminalCredFailure(account); dead {
+		login.cause = errors.New(cause)
+		return login, true
+	}
+	_, revoked := claudeCredentialRevokedSince(s.claudeCostStore(), account)
+	return login, revoked || s.SchedulerRef.CredentialRefused(schedulerAccountProvider(account.Provider), account.ID, now)
+}
+
+// refusedLoginsMessage names the accounts and how to sign each in again.
+func refusedLoginsMessage(r *http.Request, provider accounts.Provider, refused []refusedLogin) string {
+	if servingAccountHidden(r) {
+		return fmt.Sprintf("%s refused an account's login", provider)
+	}
+	var logins []string
+	for _, login := range refused {
+		repair, _ := pinnedAccountHints(provider, login.accountID, login.cause, pinnedAccountRepairHost(r))
+		logins = append(logins, fmt.Sprintf("account %q (%s)", login.accountID, repair))
+	}
+	return fmt.Sprintf("%s refused the login of %s", provider, strings.Join(logins, " and of "))
+}
+
+// loginRefusedError is the refusal of a turn once the provider refused the login
+// of account. others are the accounts that may take the turn as well.
+func (s Server) loginRefusedError(account accounts.Account, others []accounts.Account, poolModel string) *poolExhaustedError {
+	others = slices.DeleteFunc(slices.Clone(others), func(other accounts.Account) bool { return other.ID == account.ID })
+	err := s.poolExhaustedError(accountProviderOrCodex(account), others, poolModel)
+	err.refused = append(err.refused, refusedLogin{accountID: account.ID})
+	return err
 }
 
 // answerLoginRefused makes response the client's 503. The answer it replaces is
 // read first, since that is what records the refusal on the account.
-func answerLoginRefused(r *http.Request, response *http.Response, provider accounts.Provider, accountID string) {
+func (s Server) answerLoginRefused(r *http.Request, response *http.Response, account accounts.Account, others []accounts.Account, poolModel string) {
 	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, usageLimitInspectMaxBytes))
 	_ = response.Body.Close()
-	header := http.Header{subrouterReasonHeader: {loginRefusedReason}, "Content-Type": {"text/plain; charset=utf-8"}}
+	refusal := s.loginRefusedError(account, others, poolModel)
+	answer := s.poolExhaustedResponse(refusal, r)
+	answer.Header.Set(subrouterReasonHeader, accountSelectionFailureReason(refusal))
 	for _, name := range []string{subrouterAccountHeader, subrouterPoolHeader} {
 		if value := response.Header.Get(name); value != "" {
-			header.Set(name, value)
+			answer.Header.Set(name, value)
 		}
 	}
-	body := loginRefusedMessage(r, provider, accountID) + "\n"
-	header.Set("Content-Length", strconv.Itoa(len(body)))
-	response.StatusCode, response.Status = http.StatusServiceUnavailable, "503 Service Unavailable"
-	response.Header, response.Trailer = header, nil
-	response.Body, response.ContentLength = io.NopCloser(strings.NewReader(body)), int64(len(body))
+	answer.Request = response.Request
+	*response = *answer
 }
