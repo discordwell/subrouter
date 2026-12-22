@@ -6885,3 +6885,11 @@ Five tests in `cmd/subrouter` are red under `sr-local-ci` on the Mac at every co
 - Knob: `SUBROUTER_BUDGET_ROUTING`, off by default. Temporary: it goes with the rules it replaces.
 - Code: `selectacct/budget.go`, `selectacct/explain.go` (`compare`), `internal/proxy/remote_pool_decide.go` (`unreadPeers`), `internal/poolsim/router.go`
 - Tests: `TestRankingOnBudgetIsAStrictWeakOrdering`, `TestTheVerdictAndTheRankingAgree`, `TestEveryGateHoldsAgainstTheAccountThatLosesFirst`, `TestTheRealSchedulerKeepsTheModelsResult`, and end to end in `internal/proxy/budget_routing_test.go`: a burst, a peer nobody has read, and the first session after a restart
+
+## 148. A box sends its usage to a peer compressed
+
+- What: `/_subrouter/usage-status` is gzipped for a caller that accepts it. A peer daemon does, as every Go client does. `curl` and `srq` get it plain, as before.
+- Why: a peer gives the whole answer three seconds. A box with 18 accounts sends over 200 kB, which did not arrive in time on a slow network, and after a restart the peer then had no reading of any of its accounts and placed nothing on them. On 2026-12-22 that left out two accounts with most of a week to spend in 15 hours. Compressed, the body is about a ninth of the size.
+- Code: `internal/proxy/proxy.go` (`writeLargeJSON`)
+- Tests: `TestAPeerReadsTheUsageBodyCompressed`
+- Related: §149 (a background read of a peer gets longer)

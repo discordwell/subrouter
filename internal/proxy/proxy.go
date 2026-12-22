@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -5225,7 +5226,7 @@ func (s Server) handleUsageStatus(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		statuses = s.withResetChoices(s.withAutoResets(s.withHeldResets(s.withNewSessionVerdicts(s.withNormalizedUsage(s.withCodexCapacityMarks(s.withClaudeCostTiers(s.AccountRef.withResetAdvice(withWeeklyCooked(s.withSessionActivity(s.withSessionCounts(s.withRequestTimeExhaustionWindows(s.withClaudeWebBalances(statuses)))))))))))))
-		writeJSON(w, s.withResetWindows(s.withTokenomics(s.AccountRef.withUsageBurn(statuses))))
+		writeLargeJSON(w, r, s.withResetWindows(s.withTokenomics(s.AccountRef.withUsageBurn(statuses))))
 		return
 	}
 	accounts := s.accountListContext(r.Context())
@@ -18064,6 +18065,29 @@ func writeJSON(w http.ResponseWriter, value any) {
 	encoder.SetIndent("", "  ")
 	_ = encoder.Encode(value)
 }
+
+// writeLargeJSON is writeJSON, gzipped for a caller that takes it. A peer asks
+// for gzip by itself, as every Go client does, and must read the whole answer
+// within remotePoolAdminTimeout (PATCHES §148).
+func writeLargeJSON(w http.ResponseWriter, r *http.Request, value any) {
+	if !strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+		writeJSON(w, value)
+		return
+	}
+	w.Header().Set("Content-Encoding", "gzip")
+	w.Header().Add("Vary", "Accept-Encoding")
+	compressed := gzip.NewWriter(w)
+	defer compressed.Close()
+	writeJSON(jsonBody{w, compressed}, value)
+}
+
+// jsonBody is a response whose body goes through another writer.
+type jsonBody struct {
+	http.ResponseWriter
+	body io.Writer
+}
+
+func (j jsonBody) Write(p []byte) (int, error) { return j.body.Write(p) }
 
 func websocketResponseHeader(response *http.Response, key string) string {
 	if response == nil {
