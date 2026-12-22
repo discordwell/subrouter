@@ -426,13 +426,7 @@ func TestTheStrandedGiveUpCoversEveryStrandedWaitButNotAFullQueue(t *testing.T) 
 		var once sync.Once
 		free := func() { once.Do(func() { close(release) }) }
 		t.Cleanup(free)
-		for range defaultAdmissionLimit + defaultAdmissionQueue {
-			rig.sendAsync(t, holdTurnBody)
-		}
-		waitFor(t, "six turns in flight and 64 queued", func() bool {
-			accounts := gate.snapshot().Accounts
-			return len(accounts) == 1 && accounts[0].Active == defaultAdmissionLimit && accounts[0].Queued == defaultAdmissionQueue
-		})
+		fillGate(t, gate, func() { rig.sendAsync(t, holdTurnBody) })
 		answer := rig.sendAsync(t, holdTurnBody)
 		awaitHeld(t, rig, policy, answer, "the turn the full queue turned away")
 		clock.set(warmWaitStart.Add(2 * time.Minute))
