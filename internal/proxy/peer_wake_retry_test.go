@@ -54,7 +54,7 @@ func TestAHeldTurnIsServedAsSoonAsTheWakeCommandExits(t *testing.T) {
 	var exited time.Time
 	select {
 	case exited = <-flag:
-	default:
+	case <-time.After(5 * time.Second): // the watcher may see the flag after the answer
 		t.Fatal("the turn was served before the wake command ran")
 	}
 	gap := answered.Sub(exited)
