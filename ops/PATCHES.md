@@ -6862,7 +6862,8 @@ Five tests in `cmd/subrouter` are red under `sr-local-ci` on the Mac at every co
 
 - What: at every placement the daemon ranks the same accounts by the rules and on budget, and logs `placement by budget and by the rules before it` with `by_rules`, `by_budget`, `same`, `routed_by`, and in `why` what becomes of the budget the model chose.
 - What: `srq pool --why` prints one line for each account of the pool, in the model's order, with the sessions on it, the most it can pay for, and a sentence such as "loses 3% of a week in 15h, when its week rolls". It reads `/_subrouter/budget.json`, which works out a peer's accounts from the peer's usage body, so the peers need no change.
-- Code: `internal/proxy/budget_report.go`, `ops/bin/srq` (`cmd_pool_why`)
+- Cost: the second ranking runs after the placement, outside the choice lock (§117), and takes about 0.7 ms on a pool of 30. A peer's usage body is now decoded once and not once for each placement, which took 3.4 ms of every placement inside that lock. With 20 new sessions at once on 30 accounts, the last was placed after 98 ms before §146 and is after 38 ms now, 24 ms without the log (the quietest of 60 bursts in Docker on a busy Mac).
+- Code: `internal/proxy/budget_report.go`, `internal/proxy/remote_pool_decide.go` (`decodedUsage`), `ops/bin/srq` (`cmd_pool_why`)
 - Tests: `TestEveryPlacementIsLoggedByBudgetAndByTheRules`, `TestTheBudgetReportListsThePoolAndNamesAnUnreadPeer`, `srq selftest`
 
 ### 146.3. `SUBROUTER_BUDGET_ROUTING=1` places new sessions on budget

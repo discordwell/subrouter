@@ -19,23 +19,22 @@ import (
 
 const budgetPlacementMessage = "placement by budget and by the rules before it"
 
-// budgetComparison is one placement ranked both ways.
-type budgetComparison struct {
-	byBudget, byRules string
-	// why says what becomes of the budget of the account the model chose.
-	why      string
-	onBudget bool
-}
-
-// compareWithBudget ranks the accounts of a placement both ways, the peers with
-// no current reading on budget alone. It is the zero value with no logger to
-// write it to.
-func (s Server) compareWithBudget(scheduler selectacct.Scheduler, local []accounts.Account, peers, unread []crossPoolCandidate) budgetComparison {
+// logBudgetComparison ranks the accounts of a placement both ways, the peers
+// with no current reading on budget alone, and logs where each would send the
+// turn. It is called once the placement is made, outside the choice lock, so no
+// other placement waits for it.
+func (s Server) logBudgetComparison(scheduler selectacct.Scheduler, local []accounts.Account, peers, unread []crossPoolCandidate, placement *turnPlacement) {
 	if s.Logger == nil {
-		return budgetComparison{}
+		return
 	}
 	now := time.Now()
-	out := budgetComparison{onBudget: scheduler.RanksOnBudget()}
+	routedBy, session := "rules", ""
+	if scheduler.RanksOnBudget() {
+		routedBy = "budget"
+	}
+	if placement != nil {
+		session = placement.key
+	}
 	scheduler = scheduler.WithBudgets(s.budgets(scheduler.QuotaPool(), now))
 	first := func(onBudget bool, peers []crossPoolCandidate) (label, why string) {
 		ranking, candidates, byID := mergeAcrossPools(scheduler.RankOnBudget(onBudget), local, peers)
@@ -49,25 +48,10 @@ func (s Server) compareWithBudget(scheduler selectacct.Scheduler, local []accoun
 		}
 		return label, ranking.Offer(picked, now).Why(now)
 	}
-	out.byBudget, out.why = first(true, slices.Concat(peers, unread))
-	out.byRules, _ = first(false, peers)
-	return out
-}
-
-func (s Server) logBudgetComparison(c budgetComparison, placement *turnPlacement) {
-	if s.Logger == nil || c.byBudget == "" {
-		return
-	}
-	routedBy, session := "rules", ""
-	if c.onBudget {
-		routedBy = "budget"
-	}
-	if placement != nil {
-		session = placement.key
-	}
-	s.Logger.Info(budgetPlacementMessage, "session", session,
-		"by_budget", c.byBudget, "by_rules", c.byRules, "same", c.byBudget == c.byRules,
-		"routed_by", routedBy, "why", c.why)
+	byBudget, why := first(true, slices.Concat(peers, unread))
+	byRules, _ := first(false, peers)
+	s.Logger.Info(budgetPlacementMessage, "session", session, "by_budget", byBudget, "by_rules", byRules,
+		"same", byBudget == byRules, "routed_by", routedBy, "why", why)
 }
 
 // BudgetPath is the route `srq pool --why` reads.
