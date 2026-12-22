@@ -17,7 +17,7 @@ Tools and docs for running this fork on your own Mac and, optionally, your own L
 | `skills/subrouter/` | A Claude Code skill for agents that inspect or operate a subrouter install. `skills/README.md` says how to install it. |
 | `skills/revive-workflow-agents/` | A Claude Code skill and `wf_revive.py`: continues workflow agents that died in an outage from their saved transcripts, and starts their runs again without redoing finished stages. The skill also holds the standard prefix for workflow scripts. |
 | `hooks/` | Privacy hooks. `pre-commit`, `commit-msg` and `pre-push` refuse a value they find on your machine (account names, tailnet addresses, your email). Install with `git config core.hooksPath ops/hooks`; `hooks/README.md` has the details. |
-| `docscheck/` | Fails when `GETTING-STARTED.md` or `OPERATING.md` names a path, link, setting or route that the tree does not have. |
+| `docscheck/` | Fails when a document names a path, link, setting or route that the tree does not have, or when a section of `PATCHES.md`, a known issue or a dated ruling of the owner has no place in `docs/design/rulings.tsv`. |
 | `publiccheck/` | Fails CI on a tailnet address outside the placeholder blocks. It holds no private values. |
 | `deploy/macos/activate-laptop-supervisor.sh` | Moves the laptop job under `subrouter supervise` once, and `--rollback` moves it back. |
 | `deploy/macos/deploy-laptop.sh` | Deploys a build to this Mac, checks its routes, and rolls back on failure. Under the supervisor it upgrades the worker without a restart. |
@@ -29,7 +29,7 @@ Tools and docs for running this fork on your own Mac and, optionally, your own L
 | `deploy/lightsail/` | Bootstraps your box (Tailscale, the binary, systemd, tokens, the TLS listener) and deploys builds to it with a drain, checks and rollback. `box.py` makes the machine, measures it, chooses its plan and moves it to another. `deploy/lightsail/GUIDE.md` walks an agent through all of it. |
 | `deploy/tests/` | Tests for the laptop and box scripts, stand-ins to rehearse the Lightsail guide on (`lightsail_world.py`), the watchdog, the stand-in's installer, the setup tools, `claude-route` and `sr-triage`, and rehearsals against scratch LaunchAgents. |
 | `LAPTOP.md` | How to move the laptop under the supervisor, deploy, roll back, and recover. |
-| `PATCHES.md` | Every change against upstream and why, by § number, condensed. |
+| `PATCHES.md` | The closed log of the changes before 2026-12-22, by § number. New rules go to `docs/design/`. |
 | `KNOWN-ISSUES.md` | Problems and misleading meters, with their status, condensed. |
 
 ## Run the tools

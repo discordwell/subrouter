@@ -22,7 +22,8 @@ var docs = []string{"GETTING-STARTED.md", "OPERATING.md",
 	"../docs/guides/azure-fallback.md", "../docs/guides/install.md", "../docs/guides/multi-tenant.md", "../docs/guides/start-agents.md",
 	"../docs/reference/claude-accounts.md", "../docs/reference/codex-accounts.md", "../docs/reference/http-api.md",
 	"../docs/reference/providers.md", "../docs/reference/token-usage.md", "../docs/reference/transcripts.md",
-	"../docs/design/failover.md", "../docs/design/scheduling.md"}
+	"../docs/design/clients.md", "../docs/design/failover.md", "../docs/design/logins.md", "../docs/design/resets.md",
+	"../docs/design/running.md", "../docs/design/scheduling.md"}
 
 var (
 	repoPathRE = regexp.MustCompile(`(?:^|[\s` + "`" + `\[])((?:ops|cmd|internal|selectacct|docs|deploy)/[A-Za-z0-9._/-]*[A-Za-z0-9_/-])`)

@@ -4,7 +4,7 @@ Go service for routing AI coding-agent traffic across subscription accounts and 
 
 ## This fork
 
-This repository is a maintained fork of manaflow-ai/subrouter (see `README.md`). Its `main` is canonical: it holds everything one person needs to run their own subrouter, on a Mac and optionally on a Linux box of their own. Every change lands on `main` through a pull request, and `ops/PATCHES.md` records each one against upstream by § number.
+This repository is a maintained fork of manaflow-ai/subrouter (see `README.md`). Its `main` is canonical: it holds everything one person needs to run their own subrouter, on a Mac and optionally on a Linux box of their own. Every change lands on `main` through a pull request, and its commit text says what changed and why. `ops/PATCHES.md` is the closed log of the changes before 2026-12-22, by § number: add no section to it. A rule that has to last goes into a design note under `docs/design/`, and a dated ruling of the owner also gets a row in `docs/design/rulings.tsv`.
 
 Where things live:
 
@@ -20,7 +20,8 @@ Where things live:
 | `ops/bin/` | Operator tools: `srq`, `claude-route`, `sr-local-ci`, `subrouter-quickstart`, `subrouter-remote-key` and the rest (`ops/README.md` lists them). |
 | `ops/skills/` | Claude Code skills for agents that operate subrouter. |
 | `ops/hooks/` | Privacy hooks. Install them with `git config core.hooksPath ops/hooks`. |
-| `ops/PATCHES.md`, `ops/KNOWN-ISSUES.md` | Every change against upstream and why; known problems and misleading meters. |
+| `docs/design/` | What holds and why, in six notes, and `rulings.tsv`: where each ruling of the owner, each section of the log and each known issue lives. `cd ops && go test ./docscheck` fails when one has no place. |
+| `ops/PATCHES.md`, `ops/KNOWN-ISSUES.md` | The closed log of the changes before 2026-12-22; known problems and misleading meters. |
 
 The repository is public. Never commit a real account name or email, tailnet or public address, hostname, token, or a path under your own home. Use placeholders: `100.64.x.x` for tailnet addresses, `203.0.113.x` for public ones, `example.com`, and names like `box` and `laptop`. The hooks in `ops/hooks/` refuse a commit or push that adds a value they can find on your machine.
 

@@ -30,8 +30,15 @@ New here? [Getting started](../ops/GETTING-STARTED.md) takes a Mac from nothing 
 
 ## Design
 
+Six notes say what holds and why:
+
 - [How accounts are chosen](design/scheduling.md).
 - [What happens when a provider fails](design/failover.md).
-- [What was changed against upstream, and why](../ops/PATCHES.md). A log of every change, long and in order of time.
+- [When a saved reset is claimed](design/resets.md).
+- [How logins are kept](design/logins.md).
+- [Running it without a gap](design/running.md).
+- [What clients and people see](design/clients.md).
+
+[Where each ruling lives](design/rulings.tsv) is the table behind them. [The log of changes against upstream](../ops/PATCHES.md) is closed, long and in order of time.
 
 These pages are mostly upstream's, about parts that this fork carries: [design notes](design.md) on session leases and session IDs, [team logins with local traffic](local-egress.md), [upgrades](upgrades.md) and [recovering interrupted agent work](recovery.md).
