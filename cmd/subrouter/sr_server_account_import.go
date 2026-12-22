@@ -104,7 +104,8 @@ func (r srRunner) uploadServerAccount(ctx context.Context, server srServerConfig
 
 func (r srRunner) uploadServerClaudeAccount(ctx context.Context, server srServerConfig, name string, credential agentclaude.CredentialInfo) error {
 	if err := r.ensureServerAccountImportAvailable(ctx, server); err != nil {
-		return err
+		// Only the POST below carries the login (requestDidNothing).
+		return newServerAdminError(server, err, true)
 	}
 	input := serverAccountImportRequest{
 		Provider: accounts.ProviderClaude,
@@ -114,7 +115,7 @@ func (r srRunner) uploadServerClaudeAccount(ctx context.Context, server srServer
 		},
 	}
 	err := r.postServerAccountImport(ctx, server, input)
-	if err != nil && strings.Contains(err.Error(), `unknown field "refreshTokenExpiresAt"`) {
+	if err != nil && !r.credentialUploadDated && strings.Contains(err.Error(), `unknown field "refreshTokenExpiresAt"`) {
 		// A server from before §159. It installed nothing, and a browser
 		// sign-in is not to be lost over its date.
 		input.Claude.Credential.RefreshTokenExpiresAt = 0

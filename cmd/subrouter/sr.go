@@ -316,6 +316,10 @@ type srRunner struct {
 	// login) set it on their own copies of the runner for an unpinned
 	// plaintext entry (PATCHES §51).
 	credentialUploadPublicOnly bool
+	// credentialUploadDated sends a Claude login only with its end date: a
+	// server that keeps none then refuses it, and nothing is installed
+	// (loginOnServer, PATCHES §161).
+	credentialUploadDated bool
 	// sessionLaunchID names this pooled launch in the local session ledger
 	// (see sr_session_ledger.go). Empty when the launch is not recorded.
 	sessionLaunchID string

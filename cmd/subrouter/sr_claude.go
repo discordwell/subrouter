@@ -2321,7 +2321,7 @@ func (r claudeRunner) addOAuth(ctx context.Context, name string) error {
 		keptErr := fmt.Errorf("could not read profile %q's credential to confirm the login: %w. The profile was kept, since the login may be in it: check it with 'sr claude list', and remove it with 'sr claude remove %s' if it shows no login", name, err, name)
 		// A worker loaded the profile's creation, with no credential, and
 		// reloads only on a new generation.
-		if _, publishErr := r.publishProfileCompletion(ctx); publishErr != nil {
+		if _, publishErr := r.publishProfileCompletion(ctx, ""); publishErr != nil {
 			return errors.Join(keptErr, fmt.Errorf("publish the kept profile: %w", publishErr))
 		}
 		return keptErr
@@ -2373,12 +2373,12 @@ func (r claudeRunner) addOAuth(ctx context.Context, name string) error {
 			}
 			return registerErr
 		}
-	} else if published, err := r.publishProfileCompletion(ctx); err != nil {
+	} else if published, err := r.publishProfileCompletion(ctx, profileName); err != nil {
 		// OAuth has already committed outside Subrouter's process. A cancellation
 		// at this boundary must not leave the profile usable on disk but invisible
 		// to a worker that consumed the earlier, credential-less generation.
 		reconcileCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), claudeProfileReconcileTimeout)
-		retryPublished, reconcileErr := r.publishProfileCompletion(reconcileCtx)
+		retryPublished, reconcileErr := r.publishProfileCompletion(reconcileCtx, profileName)
 		cancel()
 		if reconcileErr != nil {
 			if published || retryPublished {
@@ -2664,13 +2664,19 @@ func wrapClaudeReconcileError(operation string, err error) error {
 	return fmt.Errorf("%s: %w", operation, err)
 }
 
-func (r claudeRunner) publishProfileCompletion(ctx context.Context) (bool, error) {
+// publishProfileCompletion publishes a finished browser login. signedIn names
+// the profile that now holds a new one, which ends any move of the old one
+// (PATCHES §161), and is "" when that could not be confirmed.
+func (r claudeRunner) publishProfileCompletion(ctx context.Context, signedIn string) (bool, error) {
 	return r.mutateProfileInventory(ctx, func() (bool, error) {
 		// Claude writes the credential outside Subrouter's process during the
 		// interactive login. Publish a completion generation after verifying it
 		// so a worker that observed profile creation before credential landing
 		// receives a second, usable snapshot.
-		return true, nil
+		if signedIn == "" {
+			return true, nil
+		}
+		return true, r.store.ClearProfileMoving(signedIn)
 	})
 }
 

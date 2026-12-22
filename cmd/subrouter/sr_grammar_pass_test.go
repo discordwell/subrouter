@@ -52,12 +52,19 @@ type grammarBox struct {
 
 	failImport bool // answer the upload with a 500
 	unusable   bool // report every held account auth_valid=false
+	// noDates is a build before PATCHES §159: it refuses an import that has the
+	// login's end date, and its usage-status has none. cutImport ends the
+	// upload's connection with no answer, after the import or, with
+	// failImport, before it. pinned answers the health probe that an entry with
+	// a Tailscale node gets.
+	noDates, cutImport, pinned bool
 
 	// onImport and onUsageStatus run inside the request, before it is
 	// answered, while the box's lock is held: what a test makes happen on
 	// this machine during the upload, or during the move's check.
 	onImport      func()
 	onUsageStatus func()
+	onPreflight   func()
 	// others are non-Claude accounts the registry and usage-status list
 	// beside what it holds.
 	others []remoteServerAccount
@@ -79,9 +86,17 @@ func (b *grammarBox) serve(w http.ResponseWriter, r *http.Request) {
 	b.requests = append(b.requests, r.Method+" "+r.URL.Path)
 	w.Header().Set("Content-Type", "application/json")
 	switch {
+	case r.URL.Path == "/_subrouter/health" && b.pinned:
+		_, _ = w.Write([]byte(`{"ok":true}`))
 	case r.URL.Path == serverAccountImportPath && r.Method == http.MethodGet:
+		if b.onPreflight != nil {
+			b.onPreflight()
+		}
 		_, _ = w.Write([]byte(`{"ok":true,"providers":["claude","codex"]}`))
 	case r.URL.Path == serverAccountImportPath && r.Method == http.MethodPost:
+		if b.cutImport {
+			defer panic(http.ErrAbortHandler)
+		}
 		if b.failImport {
 			http.Error(w, `{"error":"boom"}`, http.StatusInternalServerError)
 			return
@@ -89,6 +104,10 @@ func (b *grammarBox) serve(w http.ResponseWriter, r *http.Request) {
 		var body serverAccountImportRequest
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Claude == nil {
 			http.Error(w, `{"error":"bad import"}`, http.StatusBadRequest)
+			return
+		}
+		if b.noDates && body.Claude.Credential.RefreshTokenExpiresAt != 0 {
+			http.Error(w, `invalid account import body: unknown field "refreshTokenExpiresAt" (client and server versions differ; update the older side)`, http.StatusBadRequest)
 			return
 		}
 		b.held[body.Claude.Name] = body.Claude.Credential
@@ -101,10 +120,10 @@ func (b *grammarBox) serve(w http.ResponseWriter, r *http.Request) {
 			b.onUsageStatus()
 		}
 		statuses := []remoteServerUsageStatus{}
-		for name := range b.held {
+		for name, credential := range b.held {
 			statuses = append(statuses, remoteServerUsageStatus{
 				ID: name, Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth,
-				AuthChecked: true, AuthValid: !b.unusable,
+				AuthChecked: true, AuthValid: !b.unusable, LoginEndsAt: credential.LoginEndsAt(),
 			})
 		}
 		for _, other := range b.others {
@@ -373,7 +392,7 @@ func (m *grammarMachine) installStubs(t *testing.T) {
 			"if [ \"$1\" = auth ] && [ \"$2\" = login ]; then\n" +
 			"  if [ \"$3\" = --help ]; then exit 0; fi\n" +
 			"  mkdir -p \"$CLAUDE_CONFIG_DIR\"\n" +
-			"  printf '{\"claudeAiOauth\":{\"accessToken\":\"sk-ant-oat01-oauth-access\",\"refreshToken\":\"sk-ant-ort01-oauth-refresh\",\"expiresAt\":4102444800000,\"scopes\":[\"user:inference\",\"user:profile\"]}}' > \"$CLAUDE_CONFIG_DIR/.credentials.json\"\n" +
+			"  printf '{\"claudeAiOauth\":{\"accessToken\":\"sk-ant-oat01-oauth-access\",\"refreshToken\":\"sk-ant-ort01-oauth-refresh\",\"expiresAt\":4102444800000,\"refreshTokenExpiresAt\":" + newLoginEnds + ",\"scopes\":[\"user:inference\",\"user:profile\"]}}' > \"$CLAUDE_CONFIG_DIR/.credentials.json\"\n" +
 			"  exit 0\n" +
 			"fi\n" +
 			"if [ \"$1\" = auth ] && [ \"$2\" = status ]; then\n" +
