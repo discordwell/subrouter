@@ -180,6 +180,8 @@ var columns = []column{
 	{"expired", "%.0f", func(t *poolsim.Tally, _ poolsim.Bound) float64 { return float64(t.Expired) }},
 	{"worth", "%.1f", func(t *poolsim.Tally, _ poolsim.Bound) float64 { return t.ExpiredWorth }},
 	{"lost at rolls", "%.1f", func(t *poolsim.Tally, _ poolsim.Bound) float64 { return t.Lost }},
+	{"rolls", "%.0f", func(t *poolsim.Tally, _ poolsim.Bound) float64 { return float64(t.Rolls) }},
+	{"empty before, h", "%.1f", func(t *poolsim.Tally, _ poolsim.Bound) float64 { return t.Dry / max(1, float64(t.Rolls)) }},
 	{"after expiry", "%.0f%%", func(t *poolsim.Tally, _ poolsim.Bound) float64 { return 100 * t.AfterExpiry }},
 	{"at end", "%.1f", func(t *poolsim.Tally, _ poolsim.Bound) float64 { return t.AtEnd }},
 	{"of best", "%.1f", func(_ *poolsim.Tally, best poolsim.Bound) float64 { return best.AtEnd }},
@@ -199,6 +201,9 @@ func table(out io.Writer, provider accounts.Provider, rows []*row) {
 	}
 	fmt.Fprintln(w)
 	for _, r := range rows {
+		if r.draws[0].tallies[provider] == nil {
+			continue
+		}
 		fmt.Fprintf(w, "%s\t%s\t", r.scenario.Name, r.policy)
 		for _, c := range columns {
 			sum := 0.0
