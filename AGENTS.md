@@ -20,7 +20,7 @@ Where things live:
 | `ops/bin/` | Operator tools: `srq`, `claude-route`, `sr-local-ci`, `subrouter-quickstart`, `subrouter-remote-key` and the rest (`ops/README.md` lists them). |
 | `ops/skills/` | Claude Code skills for agents that operate subrouter. |
 | `ops/hooks/` | Privacy hooks. Install them with `git config core.hooksPath ops/hooks`. |
-| `docs/design/` | What holds and why, in six notes, and `rulings.tsv`: where each ruling of the owner, each section of the log and each known issue lives. `cd ops && go test ./docscheck` fails when one has no place. |
+| `docs/design/` | What holds and why, in six notes, and `rulings.tsv`: where each ruling of the owner, each section of the log and each known issue lives. `ops/docscheck` fails when one has no place. |
 | `ops/PATCHES.md`, `ops/KNOWN-ISSUES.md` | The closed log of the changes before 2026-12-22; known problems and misleading meters. |
 
 The repository is public. Never commit a real account name or email, tailnet or public address, hostname, token, or a path under your own home. Use placeholders: `100.64.x.x` for tailnet addresses, `203.0.113.x` for public ones, `example.com`, and names like `box` and `laptop`. The hooks in `ops/hooks/` refuse a commit or push that adds a value they can find on your machine.
