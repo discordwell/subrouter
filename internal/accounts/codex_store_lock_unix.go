@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"syscall"
+
+	"github.com/discordwell/subrouter/internal/fsutil"
 )
 
 type accountFileLock struct {
@@ -21,7 +23,7 @@ func (s CodexStore) lockStoredAccount(email string) (*accountFileLock, error) {
 		return nil, err
 	}
 	path := filepath.Join(s.Dir, "."+accountLockFilename(email)+".lock")
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	file, err := fsutil.OpenLock(path)
 	if err != nil {
 		mu.Unlock()
 		return nil, err

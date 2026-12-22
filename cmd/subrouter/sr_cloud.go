@@ -1909,7 +1909,7 @@ func localAccountUploads(
 	codexStore accounts.CodexStore,
 ) ([]localAccountUpload, error) {
 	var out []localAccountUpload
-	stored, err := codexStore.ListStored()
+	stored, err := codexStore.ListStoredStrict()
 	if err != nil {
 		return nil, err
 	}

@@ -2,6 +2,7 @@ package session
 
 import (
 	"iter"
+	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
@@ -10,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/discordwell/subrouter/internal/fsutil"
 )
 
 // MaxRetainedAssignments bounds the on-disk and HTTP-visible routing history.
@@ -172,7 +175,16 @@ type Store struct {
 
 func NewStore(path string) (*Store, error) {
 	store := &Store{path: path}
-	if err := store.saveWith(nil); err != nil {
+	err := store.saveWith(nil)
+	if fsutil.Refused(err) {
+		// Closed to this user, or a folder: as good as a torn one
+		// (recoverCorruptLocked).
+		if aside, moveErr := fsutil.SetAside(path); moveErr == nil {
+			slog.Warn("session store cannot be read; moved it aside and starting with no sticky assignments", "path", path, "error", err, "moved_to", aside)
+			err = store.saveWith(nil)
+		}
+	}
+	if err != nil {
 		return nil, err
 	}
 	return store, nil

@@ -8,10 +8,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
@@ -35,6 +37,17 @@ const (
 )
 
 var errAccountRollbackIncomplete = errors.New("account credential rollback is incomplete")
+
+var errRollbackJournalUnreadable = errors.New("the account rollback journal cannot be read")
+
+var logged sync.Map
+
+// logOnce logs a fault that every look at the accounts meets again, once.
+func logOnce(what string, err error, args ...any) {
+	if _, again := logged.LoadOrStore(what+err.Error(), true); !again {
+		slog.Error(what, append(args, "error", err)...)
+	}
+}
 
 type accountRollbackJournal struct {
 	Version              int    `json:"version"`
@@ -209,11 +222,13 @@ func readAccountRollbackJournal(storeDir string) (accountRollbackJournal, bool, 
 	if errors.Is(err, os.ErrNotExist) {
 		return journal, false, nil
 	}
-	if err != nil {
+	if err == nil {
+		err = json.Unmarshal(body, &journal)
+	} else if !fsutil.Refused(err) {
 		return journal, false, err
 	}
-	if err := json.Unmarshal(body, &journal); err != nil {
-		return journal, true, fmt.Errorf("decode account rollback journal: %w", err)
+	if err != nil {
+		return journal, true, fmt.Errorf("%w: %w", errRollbackJournalUnreadable, err)
 	}
 	if journal.Version != accountRollbackJournalVersion {
 		return journal, true, fmt.Errorf("account rollback journal version %d is unsupported", journal.Version)
@@ -309,9 +324,19 @@ func writeAccountRollbackJournal(storeDir string, journal accountRollbackJournal
 func reconcileCompletedAccountRollback(ctx context.Context, accountStore accounts.CodexStore, publishGeneration func(string) error) (bool, error) {
 	storeDir := accountStore.StoreDir()
 	if err := accountStore.ReconcileStoredRemovalStages(syncAccountStateDir); err != nil {
-		return false, err
+		logOnce("a Codex account's removal was cut short and stays unfinished", err)
 	}
 	journal, found, err := readAccountRollbackJournal(storeDir)
+	if errors.Is(err, errRollbackJournalUnreadable) {
+		// It named one account that was being removed. Which one can't be told
+		// any more, and that is no reason to serve none.
+		aside, moveErr := fsutil.SetAside(accountRollbackActivePath(storeDir))
+		if moveErr = errors.Join(moveErr, syncAccountStateDir(storeDir)); moveErr != nil {
+			return false, moveErr
+		}
+		slog.Error("an account's removal was cut short and its journal cannot be read; if an account that you removed is still in sr status, remove it again", "kept", aside, "error", err)
+		return false, nil
+	}
 	if err != nil || !found {
 		return false, err
 	}
@@ -716,10 +741,11 @@ func readAccountDiskGeneration(storeDir string) (string, error) {
 	if errors.Is(err, os.ErrNotExist) {
 		return "", nil
 	}
-	if err != nil {
-		return "", err
+	if fsutil.Refused(err) {
+		// As good as any other value: it changes when the next account does.
+		return "refused", nil
 	}
-	return string(body), nil
+	return string(body), err
 }
 
 // advanceAccountDiskGeneration publishes one completed disk mutation to every
@@ -1020,7 +1046,7 @@ func (r *AccountRef) reconcileOrEvictAccountRollback(ctx context.Context, marker
 		return true, reloaded, generation, errors.Join(markerErr, lockErr)
 	}
 	defer lock.Close()
-	if markerErr == nil {
+	if markerErr == nil || errors.Is(markerErr, errRollbackJournalUnreadable) {
 		_, markerErr = reconcileCompletedAccountRollback(ctx, r.store, advanceAccountDiskGeneration)
 	}
 	if markerErr != nil {

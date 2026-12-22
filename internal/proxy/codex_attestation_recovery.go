@@ -53,9 +53,13 @@ func attestAndSaveTenantCodexOAuth(
 		return invalidAccountImport("OAuth credential identity is invalid")
 	}
 
+	path := pendingCodexAttestationPath(store.StoreDir(), submitted.Email)
 	pending, found, err := readPendingCodexAttestation(store.StoreDir(), submitted.Email)
 	if err != nil {
-		return fmt.Errorf("read pending OAuth credential transfer: %w", err)
+		// This transfer repairs the one that cannot be read.
+		if _, moveErr := fsutil.SetAside(path); moveErr != nil {
+			return fmt.Errorf("read pending OAuth credential transfer: %w", errors.Join(err, moveErr))
+		}
 	}
 	if found {
 		if pending.Version != pendingCodexAttestationVersion ||
@@ -160,44 +164,46 @@ func clearPendingCodexAttestation(storeDir, accountID string) error {
 	return syncAccountStateDir(filepath.Dir(path))
 }
 
-func recoverPendingCodexAttestations(store accounts.CodexStore) error {
+// recoverPendingCodexAttestations finishes the transfers that a crash cut
+// short. One that cannot be finished costs its own account and no other.
+func recoverPendingCodexAttestations(store accounts.CodexStore) {
 	dir := pendingCodexAttestationDir(store.StoreDir())
 	entries, err := os.ReadDir(dir)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		logOnce("transfers of Codex logins that were cut short cannot be looked for", err)
 	}
+	for _, entry := range entries {
+		if !strings.HasSuffix(entry.Name(), ".json") {
+			continue
+		}
+		if err := recoverPendingCodexAttestation(store, filepath.Join(dir, entry.Name())); err != nil {
+			logOnce("the transfer of a Codex login was cut short and cannot be finished; send that login again", err, "path", filepath.Join(dir, entry.Name()))
+		}
+	}
+}
+
+func recoverPendingCodexAttestation(store accounts.CodexStore, path string) error {
+	body, err := os.ReadFile(path)
 	if err != nil {
 		return err
 	}
-	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
-			continue
-		}
-		body, err := os.ReadFile(filepath.Join(dir, entry.Name()))
-		if err != nil {
-			return err
-		}
-		var pending pendingCodexAttestation
-		if err := json.Unmarshal(body, &pending); err != nil {
-			return fmt.Errorf("decode pending OAuth credential transfer: %w", err)
-		}
-		if filepath.Base(pendingCodexAttestationPath(store.StoreDir(), pending.AccountID)) != entry.Name() {
-			return errors.New("pending OAuth credential transfer filename does not match its account")
-		}
-		if err := advanceAccountDiskGeneration(store.StoreDir()); err != nil {
-			return fmt.Errorf("publish recovered OAuth credential transfer: %w", err)
-		}
-		if err := promotePendingCodexAttestation(store, pending, func(attested *accounts.StoredCodexAccount) error {
-			if pending.Version != pendingCodexAttestationVersion ||
-				attested.Email != pending.AccountID ||
-				attested.ProviderOrDefault() != accounts.ProviderCodex ||
-				attested.Auth.Tokens == nil {
-				return invalidAccountImport("pending OAuth credential transfer is invalid")
-			}
-			return nil
-		}); err != nil {
-			return fmt.Errorf("recover pending OAuth credential transfer: %w", err)
-		}
+	var pending pendingCodexAttestation
+	if err := json.Unmarshal(body, &pending); err != nil {
+		return fmt.Errorf("decode pending OAuth credential transfer: %w", err)
 	}
-	return nil
+	if pendingCodexAttestationPath(store.StoreDir(), pending.AccountID) != path {
+		return errors.New("pending OAuth credential transfer filename does not match its account")
+	}
+	if err := advanceAccountDiskGeneration(store.StoreDir()); err != nil {
+		return fmt.Errorf("publish recovered OAuth credential transfer: %w", err)
+	}
+	return promotePendingCodexAttestation(store, pending, func(attested *accounts.StoredCodexAccount) error {
+		if pending.Version != pendingCodexAttestationVersion ||
+			attested.Email != pending.AccountID ||
+			attested.ProviderOrDefault() != accounts.ProviderCodex ||
+			attested.Auth.Tokens == nil {
+			return invalidAccountImport("pending OAuth credential transfer is invalid")
+		}
+		return nil
+	})
 }

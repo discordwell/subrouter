@@ -342,7 +342,7 @@ func (r *AccountRef) claudeCostStore() *claudeCostStore {
 	if r.store.Dir == "" {
 		return nil
 	}
-	r.claudeCosts.CompareAndSwap(nil, newClaudeCostStore(filepath.Join(r.store.Dir, "claude-cost-state.json")))
+	r.claudeCosts.CompareAndSwap(nil, newClaudeCostStore(filepath.Join(r.store.Dir, accounts.ClaudeCostStateFile)))
 	return r.claudeCosts.Load()
 }
 

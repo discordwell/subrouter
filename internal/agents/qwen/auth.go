@@ -676,16 +676,16 @@ func ReconcileConsoleCredentialRemovalsIn(root string, modelAccountExists func(s
 		return err
 	}
 	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), consoleRemovalJournalSuffix) {
+		if !strings.HasSuffix(entry.Name(), consoleRemovalJournalSuffix) {
 			continue
 		}
 		if entry.Type()&os.ModeSymlink != 0 || !entry.Type().IsRegular() {
-			return errors.New("Qwen console removal journal is not a safe regular file")
+			return fmt.Errorf("Qwen console removal journal %s is not a safe regular file", entry.Name())
 		}
 		journalPath := filepath.Join(root, entry.Name())
 		journal, err := readConsoleRemovalJournal(journalPath)
 		if err != nil {
-			return err
+			return fmt.Errorf("%s: %w", entry.Name(), err)
 		}
 		lock, err := lockConsoleCredential(root, journal.AccountID)
 		if err != nil {

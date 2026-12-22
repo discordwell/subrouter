@@ -1493,7 +1493,7 @@ func serve(args []string) error {
 	}
 	cloudConfig, err := broker.LoadConfig(*cloudConfigPath)
 	if err != nil {
-		return fmt.Errorf("load cmux.com config: %w", err)
+		return fmt.Errorf("load cmux.com config %s, which holds the proxy token: %w", cloudConfigFile, err)
 	}
 	if strings.TrimSpace(*cloudBaseURL) != "" {
 		cloudConfig.BaseURL = *cloudBaseURL

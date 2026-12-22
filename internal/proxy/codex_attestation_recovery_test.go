@@ -33,9 +33,9 @@ func TestTenantCodexAttestationRecoversRotatedCredentialAfterCanonicalSaveFailur
 		t.Fatalf("pending credential mode = %o, want 600", info.Mode().Perm())
 	}
 
-	// A directory at the canonical account path makes the atomic rename fail
-	// after the rotated credential has already been durably staged.
-	if err := os.MkdirAll(attested.SourcePath(store), 0o700); err != nil {
+	// A file where the accounts' folder belongs makes the save fail after the
+	// rotated credential has already been durably staged.
+	if err := os.WriteFile(store.Dir, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := promotePendingCodexAttestation(store, pending, nil); err == nil {
@@ -44,7 +44,7 @@ func TestTenantCodexAttestationRecoversRotatedCredentialAfterCanonicalSaveFailur
 	if _, found, err := readPendingCodexAttestation(store.StoreDir(), submitted.Email); err != nil || !found {
 		t.Fatalf("failed save discarded rotated credential: found=%v err=%v", found, err)
 	}
-	if err := os.RemoveAll(attested.SourcePath(store)); err != nil {
+	if err := os.Remove(store.Dir); err != nil {
 		t.Fatal(err)
 	}
 
