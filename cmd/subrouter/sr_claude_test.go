@@ -751,7 +751,7 @@ func TestClaudeFlagsRunActiveProfile(t *testing.T) {
 	if !strings.Contains(got, "config="+store.ClaudeConfigDir("work")) {
 		t.Fatalf("Claude did not receive active config dir:\n%s", got)
 	}
-	if !strings.Contains(got, "args=--dangerously-skip-permissions --resume 1721c0ce-b3bd-4d73-8b33-b3d02b677074") {
+	if !strings.Contains(got, " --dangerously-skip-permissions --resume 1721c0ce-b3bd-4d73-8b33-b3d02b677074") {
 		t.Fatalf("Claude did not receive flags:\n%s", got)
 	}
 	for _, needle := range []string{"ANTHROPIC_BASE_URL=", "ANTHROPIC_AUTH_TOKEN=", "CLAUDE_CODE_OAUTH_TOKEN="} {

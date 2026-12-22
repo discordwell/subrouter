@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -424,5 +426,72 @@ func TestManagedClaudeLaunchCarriesUserSettings(t *testing.T) {
 				t.Fatalf("non-env user setting missing: %v", settings)
 			}
 		})
+	}
+}
+
+// Claude deletes transcripts older than 30 days as it starts, unless it is told
+// a number of days, and every profile shares one folder of them, so one launch
+// deleted everybody's history.
+func TestEveryClaudeLaunchKeepsOldTranscripts(t *testing.T) {
+	for name, launch := range map[string]func(home string, args ...string) error{
+		"pool": func(home string, args ...string) error {
+			return srRunner{store: accounts.CodexStore{Dir: filepath.Join(home, "store")}, in: strings.NewReader(""), out: io.Discard, errOut: io.Discard}.
+				launchProxyClaude(t.Context(), args, "http://127.0.0.1:31415", "subrouter", filepath.Join(home, "proxy"), "", "")
+		},
+		"socket": func(home string, args ...string) error {
+			return srRunner{in: strings.NewReader(""), out: io.Discard, errOut: io.Discard}.
+				launchSocketClaude(t.Context(), args, filepath.Join(home, "claude.sock"), filepath.Join(home, "proxy"))
+		},
+		"own login": func(home string, args ...string) error {
+			return srRunner{in: strings.NewReader(""), out: io.Discard, errOut: io.Discard}.claudeDirect(t.Context(), args)
+		},
+		"profile": func(home string, args ...string) error {
+			store := claude.Store{Dir: filepath.Join(home, "store")}
+			if _, err := store.CreateProfile("work"); err != nil {
+				return err
+			}
+			loggedIn := func(context.Context, string, string) (*claude.AuthStatus, error) {
+				return &claude.AuthStatus{LoggedIn: true}, nil
+			}
+			return claudeRunner{store: store, in: strings.NewReader(""), out: io.Discard, errOut: io.Discard, authStatus: loggedIn}.run(t.Context(), append([]string{"--verbose"}, args...))
+		},
+	} {
+		for _, tc := range []struct {
+			users, launch string // the user's settings, and the launch's own
+			want          float64
+		}{
+			{`{}`, "", 999999},
+			{`{"cleanupPeriodDays": 7}`, "", 7},
+			{`{"cleanupPeriodDays": 7}`, `{"cleanupPeriodDays": 3}`, 3},
+		} {
+			t.Run(fmt.Sprint(name, " ", tc.want), func(t *testing.T) {
+				home := t.TempDir()
+				t.Setenv("HOME", home)
+				t.Setenv("TMPDIR", home)
+				users, own := filepath.Join(home, ".claude", "settings.json"), filepath.Join(home, "own.json")
+				if err := errors.Join(os.Mkdir(filepath.Dir(users), 0o700), os.WriteFile(users, []byte(tc.users), 0o600), os.WriteFile(own, []byte(tc.launch), 0o600)); err != nil {
+					t.Fatal(err)
+				}
+				args := []string{"--settings", own}
+				if tc.launch == "" {
+					args = nil
+				}
+				given, _ := installSettingsCapturingClaude(t, home)
+				if err := launch(home, args...); err != nil {
+					t.Fatal(err)
+				}
+				body, err := os.ReadFile(given)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var settings map[string]any
+				if err := json.Unmarshal(body, &settings); err != nil {
+					t.Fatalf("settings %q: %v", body, err)
+				}
+				if settings["cleanupPeriodDays"] != tc.want {
+					t.Errorf("Claude keeps transcripts for %v days, want %v", settings["cleanupPeriodDays"], tc.want)
+				}
+			})
+		}
 	}
 }

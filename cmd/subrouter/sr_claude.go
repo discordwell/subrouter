@@ -1306,7 +1306,7 @@ func (r srRunner) launchProxyClaude(ctx context.Context, args []string, baseURL,
 		return fmt.Errorf("Claude CLI not found. Install from https://claude.ai/download")
 	}
 	cmd := exec.CommandContext(ctx, claudePath)
-	settingsArg, cleanupSettings, err := attachClaudeLaunchSettings(cmd, settingsBody)
+	settingsArg, cleanupSettings, err := attachClaudeLaunchSettings(cmd, keepClaudeTranscripts(settingsBody, configDir))
 	if err != nil {
 		return err
 	}
@@ -2959,7 +2959,7 @@ func (r claudeRunner) runClaude(ctx context.Context, name string, extra []string
 			return settingsErr
 		}
 		launchSettingsBody = settingsOverride
-	} else if userSettings != "" && !claudeArgsCarrySettings(extra) {
+	} else if !claudeArgsCarrySettings(extra) {
 		// A direct profile has no transport overlay to protect, so the caller's
 		// own --settings or --managed-settings passes through untouched and a
 		// caller who passed one gets no second file from sr. Otherwise the user's
@@ -2970,14 +2970,12 @@ func (r claudeRunner) runClaude(ctx context.Context, name string, extra []string
 		if settingsErr != nil {
 			return settingsErr
 		}
-		if string(settingsOverride) != "{}" {
-			launchSettingsBody = settingsOverride
-			directSettings = true
-		}
+		launchSettingsBody = settingsOverride
+		directSettings = true
 	}
 	cmd := exec.CommandContext(ctx, claudePath)
 	if len(launchSettingsBody) > 0 {
-		settingsArg, cleanupSettings, settingsErr := attachClaudeLaunchSettings(cmd, launchSettingsBody)
+		settingsArg, cleanupSettings, settingsErr := attachClaudeLaunchSettings(cmd, keepClaudeTranscripts(launchSettingsBody, configDir))
 		if settingsErr != nil {
 			return settingsErr
 		}
@@ -3434,7 +3432,7 @@ func (r srRunner) claudeDirect(ctx context.Context, args []string) error {
 		return err
 	}
 	cmd := exec.CommandContext(ctx, claudePath)
-	settingsArg, cleanupSettings, err := attachClaudeLaunchSettings(cmd, settingsBody)
+	settingsArg, cleanupSettings, err := attachClaudeLaunchSettings(cmd, keepClaudeTranscripts(settingsBody, ""))
 	if err != nil {
 		return err
 	}
