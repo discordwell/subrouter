@@ -242,6 +242,7 @@ func build() (int, error) {
 		return 0, err
 	}
 	root := filepath.Join(here, "..", "..")
+	fmt.Println(versions(root))
 	replace := map[string]string{}
 	put := func(name, file, text string) error {
 		copied := filepath.Join(work, "src", file)
@@ -419,6 +420,40 @@ func staySmall() (turn *os.File, err error) {
 	}
 	fmt.Println("It waited", time.Since(began).Round(time.Second))
 	return turn, err
+}
+
+// versions is the first line of every run: what it plays, read from git. A result once named another version than the one
+// that had been played (2026-12-22).
+func versions(root string) string {
+	git := func(args ...string) string {
+		c := exec.Command("git", args...)
+		c.Dir = root
+		out, err := c.Output()
+		if err != nil {
+			return "unknown"
+		}
+		return strings.TrimSpace(string(out))
+	}
+	name := func(args ...string) string {
+		return git(append([]string{"log", "-1", "--abbrev=8", "--format=%h (%<(60,trunc)%s)"}, args...)...)
+	}
+	program := []string{"--", ":/", ":!/internal/edge", ":!/docs", ":!/ops", ":!/.github", ":!*.md", ":!*_test.go"}
+	said := "The net plays " + git("rev-parse", "--short=8", "HEAD")
+	if git("rev-parse", "--is-shallow-repository") == "false" {
+		said += ", whose program is that of " + name(program...)
+	}
+	if git(append([]string{"status", "--porcelain"}, program...)...) != "" {
+		said += ", with changes that are not committed"
+	}
+	if fault := os.Getenv("EDGE_FAULT"); fault != "" {
+		said += ", with the fault " + filepath.Base(fault)
+	}
+	for _, commit := range strings.Split(os.Getenv("EDGE_OLD"), ",") {
+		if commit != "" {
+			said += ", beside " + name(commit)
+		}
+	}
+	return said
 }
 
 // older puts another version of the program beside this one, as it was at a commit, under import paths of its own: the
