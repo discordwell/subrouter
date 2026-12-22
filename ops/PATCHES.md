@@ -7062,6 +7062,7 @@ Five tests in `cmd/subrouter` are red under `sr-local-ci` on the Mac at every co
   | relay, with the sysctl below | 7 / 133 | 231 / 360 |
 
 - What the relay does about it: it keeps four connections to each box open, and compresses each body (zstd, 3.9 MB to 1.1 MB in 18 ms). The box unpacks it before it reads anything.
+- A relay says how long a compressed body is, and the box sets that much memory aside. More than a turn may have (128 MiB) is refused with 413, and reserves nothing (`TestARelaysLengthIsHeldToWhatATurnMayHave`).
 - What it cannot do without root: Linux shrinks a connection's send window while it is idle, so each turn climbs back up from ten packets. `net.ipv4.tcp_slow_start_after_idle=0` turns that off, and is most of the gain on a fast link. The relay logs the command when it is on.
 - Not done: at a full pool an account can still go one session over its allowance. A turn that two accounts have refused is served on the box's own first choice (§31), which may have filled meanwhile.
 - Knobs: `SUBROUTER_SHARED_CLIENTS` on each box, unset by default. The relay has flags only.
