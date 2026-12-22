@@ -28,8 +28,6 @@ import (
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 	agentgrok "github.com/discordwell/subrouter/internal/agents/grok"
 	agentkimi "github.com/discordwell/subrouter/internal/agents/kimi"
-	"github.com/discordwell/subrouter/internal/agents/opencode"
-	"github.com/discordwell/subrouter/internal/agents/pi"
 	agentqwen "github.com/discordwell/subrouter/internal/agents/qwen"
 	"github.com/discordwell/subrouter/internal/broker"
 	"github.com/discordwell/subrouter/internal/proxy"
@@ -2588,22 +2586,6 @@ func TestSRSwitchAPIKeyWritesCodexAuthJSON(t *testing.T) {
 	if _, ok := active["tokens"]; ok {
 		t.Fatal("tokens should be stripped for API-key auth")
 	}
-	var openCodeAuth map[string]map[string]any
-	readJSONFile(t, filepath.Join(home, ".local", "share", "opencode", "auth.json"), &openCodeAuth)
-	if got := openCodeAuth["openai"]["type"]; got != "api" {
-		t.Fatalf("opencode API-key type = %v, want api", got)
-	}
-	if got := openCodeAuth["openai"]["key"]; got != "sk-test" {
-		t.Fatalf("opencode API key was not synced")
-	}
-	var piAuth map[string]map[string]any
-	readJSONFile(t, filepath.Join(home, ".pi", "agent", "auth.json"), &piAuth)
-	if got := piAuth["openai"]["type"]; got != "api_key" {
-		t.Fatalf("pi API-key type = %v, want api_key", got)
-	}
-	if got := piAuth["openai"]["key"]; got != "sk-test" {
-		t.Fatalf("pi API key was not synced")
-	}
 	if !strings.Contains(out.String(), "Switched to apikey:paid") {
 		t.Fatalf("missing switch confirmation:\n%s", out.String())
 	}
@@ -2895,65 +2877,39 @@ func TestSRSwitchDoesNotActivateStaleAuthAfterCommittedRefreshTeardownFails(t *t
 		t.Fatalf("failed switch reported success:\n%s", out.String())
 	}
 }
-func TestSRSwitchSyncsOpenCodeAndPiAuth(t *testing.T) {
-	home := t.TempDir()
-	xdgData := t.TempDir()
-	piDir := filepath.Join(home, "pi-agent")
-	t.Setenv("HOME", home)
-	t.Setenv("XDG_DATA_HOME", xdgData)
-	t.Setenv("PI_CODING_AGENT_DIR", piDir)
 
-	access := testJWT(map[string]any{
-		"exp": time.Now().Add(time.Hour).Unix(),
-		"https://api.openai.com/auth": map[string]any{
-			"chatgpt_account_id": "acct_test",
-		},
-	})
-	id := testJWT(map[string]any{
-		"exp":   time.Now().Add(time.Hour).Unix(),
-		"email": "sync@example.com",
-	})
+// A refresh token works once. A switch gave the same login to Codex, OpenCode
+// and pi, installed or not, and the first of them to renew it signed the others
+// out.
+func TestSRSwitchPutsALoginInOnePlace(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("CODEX_HOME", filepath.Join(home, ".codex"))
+	t.Setenv("XDG_DATA_HOME", "")
+	t.Setenv("PI_CODING_AGENT_DIR", "")
 	store := accounts.DefaultCodexStore()
 	if err := store.SaveStored(accounts.StoredCodexAccount{
-		Email:   "sync@example.com",
-		AddedAt: time.Now().UTC().Format(time.RFC3339),
-		Auth: accounts.CodexAuthFile{Tokens: &accounts.CodexTokens{
-			AccessToken:  access,
-			RefreshToken: "refresh-test",
-			IDToken:      id,
-		}},
+		Email: "one@example.com", AddedAt: time.Now().UTC().Format(time.RFC3339), Auth: testCodexAuth("one@example.com", "acct_test"),
 	}); err != nil {
 		t.Fatal(err)
 	}
-
 	var out bytes.Buffer
 	runner := srRunner{store: store, in: strings.NewReader(""), out: &out, errOut: &out}
-	if err := runner.run(context.Background(), []string{"switch", "sync@example.com"}); err != nil {
+	if err := runner.run(context.Background(), []string{"switch", "one@example.com"}); err != nil {
 		t.Fatal(err)
 	}
-
-	var openCodeAuth map[string]map[string]any
-	readJSONFile(t, filepath.Join(xdgData, "opencode", "auth.json"), &openCodeAuth)
-	if got := openCodeAuth["openai"]["type"]; got != "oauth" {
-		t.Fatalf("opencode openai type = %v, want oauth", got)
+	var written []string
+	err := filepath.WalkDir(home, func(path string, entry os.DirEntry, err error) error {
+		if err == nil && entry.Name() == "auth.json" {
+			written = append(written, strings.TrimPrefix(path, home))
+		}
+		return err
+	})
+	if err != nil || len(written) != 1 || written[0] != "/.codex/auth.json" {
+		t.Fatalf("the switch wrote %q, %v; want ~/.codex/auth.json alone", written, err)
 	}
-	if got := openCodeAuth["openai"]["access"]; got != access {
-		t.Fatalf("opencode access was not synced")
-	}
-	if got := openCodeAuth["openai"]["accountId"]; got != "acct_test" {
-		t.Fatalf("opencode accountId = %v, want acct_test", got)
-	}
-
-	var piAuth map[string]map[string]any
-	readJSONFile(t, filepath.Join(piDir, "auth.json"), &piAuth)
-	if got := piAuth["openai-codex"]["type"]; got != "oauth" {
-		t.Fatalf("pi openai-codex type = %v, want oauth", got)
-	}
-	if got := piAuth["openai-codex"]["access"]; got != access {
-		t.Fatalf("pi access was not synced")
-	}
-	if got := piAuth["openai-codex"]["accountId"]; got != "acct_test" {
-		t.Fatalf("pi accountId = %v, want acct_test", got)
+	if strings.Contains(out.String(), "OpenCode") {
+		t.Fatalf("the switch still speaks of OpenCode:\n%s", out.String())
 	}
 }
 
@@ -3078,8 +3034,8 @@ func TestSRAddOnFreshMachineLeavesNoActiveCodexAuth(t *testing.T) {
 }
 
 // Upstream's bare `sr` switched automatically when the active Codex login was
-// exhausted. A switch exports the target's refresh-token chain to ~/.codex,
-// OpenCode and pi and demotes pool records out of serving, which the
+// exhausted. A switch exports the target's refresh-token chain to ~/.codex and
+// demotes pool records out of serving, which the
 // isolated-Codex model (decision 1) allows only on an explicit request. So
 // bare `sr` recommends and changes nothing; the answer typed at the prompt is
 // the explicit switch.
@@ -3117,8 +3073,8 @@ func TestSRRecommendsButDoesNotSwitchWhenActiveCodexLoginIsExhausted(t *testing.
 	}
 	personal := [...]string{
 		filepath.Join(home, ".codex", "auth.json"),
-		opencode.DefaultAuthPath(),
-		pi.DefaultAuthPath(),
+		filepath.Join(home, ".local", "share", "opencode", "auth.json"),
+		filepath.Join(home, ".pi", "agent", "auth.json"),
 	}
 	read := func(path string) string {
 		body, err := os.ReadFile(path)

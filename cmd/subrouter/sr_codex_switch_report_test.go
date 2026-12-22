@@ -11,8 +11,6 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
-	"github.com/discordwell/subrouter/internal/agents/opencode"
-	"github.com/discordwell/subrouter/internal/agents/pi"
 )
 
 // A switch says what it cost (PATCHES §136). Exporting a pool account to
@@ -282,8 +280,7 @@ func originPtr(origin accounts.CodexOAuthCredentialOrigin) *accounts.CodexOAuthC
 	return &origin
 }
 
-// `sr switch` exports a credential to ~/.codex, OpenCode and pi as an OpenAI
-// login. Another provider's API key would land there as OPENAI_API_KEY, so it
+// `sr switch` exports a credential to ~/.codex as an OpenAI login. Another provider's API key would land there as OPENAI_API_KEY, so it
 // is refused as the picker refuses its row, before anything is written
 // (PATCHES §136). An OpenAI key still switches (TestSRSwitchAPIKeyWritesCodexAuthJSON).
 // ~/.codex holds a pool account's own login, so a refusal placed after the
@@ -319,11 +316,6 @@ func TestCodexSwitchRefusesAnotherProvidersAPIKey(t *testing.T) {
 			if err != nil || !found || record.OAuthCredentialOrigin != accounts.CodexOAuthOriginIsolatedServerLogin ||
 				record.Auth.Tokens.RefreshToken != "pool-chain" {
 				t.Errorf("the refused switch overwrote the pool's alice record: origin %q, found %v, %v", record.OAuthCredentialOrigin, found, err)
-			}
-			for _, path := range []string{opencode.DefaultAuthPath(), pi.DefaultAuthPath()} {
-				if _, statErr := os.Stat(path); !os.IsNotExist(statErr) {
-					t.Errorf("the refused switch wrote %s (%v)", path, statErr)
-				}
 			}
 		})
 	}

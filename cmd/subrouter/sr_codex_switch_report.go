@@ -86,8 +86,7 @@ func (r srRunner) printImportServing(before codexServingReport, imported account
 }
 
 // codexSwitchRefusesProvider refuses to make another provider's API key the
-// active Codex credential: ~/.codex, OpenCode and pi would each take it as an
-// OpenAI key.
+// active Codex credential: ~/.codex would take it as an OpenAI key.
 func codexSwitchRefusesProvider(program, name string, provider accounts.Provider) error {
 	if provider == "" || provider == accounts.ProviderCodex {
 		return nil

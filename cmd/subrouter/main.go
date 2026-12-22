@@ -3205,9 +3205,9 @@ Usage:
   %[1]s claude remove <name> --server <server>
                            Remove a Claude account from a server
   %[1]s add-key            Add an API key account
-  %[1]s g [email]          Switch active account, sync OpenCode/pi, and restart Codex.app
-  %[1]s gui [email]        Switch active account, sync OpenCode/pi, and restart Codex.app
-  %[1]s gui-switch [email] Switch active account, sync OpenCode/pi, and restart Codex.app
+  %[1]s g [email]          Switch active account and restart Codex.app
+  %[1]s gui [email]        Switch active account and restart Codex.app
+  %[1]s gui-switch [email] Switch active account and restart Codex.app
   %[1]s status [--json]    Show usage across all configured providers (non-interactive)
   %[1]s plot               Chart 7-day burn pace per provider, with its ceiling
                            and the unspent accounts expiring soonest

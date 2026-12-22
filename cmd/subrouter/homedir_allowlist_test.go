@@ -55,12 +55,10 @@ var homeDirCallers = map[string]bool{
 	"internal/accounts/codex_switch.go": true,
 	"internal/agents/claude/store.go":   true,
 	// Upstream merge 2026-09: honours KIMI_CODE_HOME first.
-	"internal/agents/kimi/store.go":    true,
-	"internal/agents/opencode/auth.go": true,
-	"internal/agents/pi/auth.go":       true,
-	"internal/broker/config.go":        true,
-	"internal/storepath/storepath.go":  true,
-	"session/store.go":                 true,
+	"internal/agents/kimi/store.go":   true,
+	"internal/broker/config.go":       true,
+	"internal/storepath/storepath.go": true,
+	"session/store.go":                true,
 }
 
 // TestHomeDirResolutionStaysInsideTheAllowlist walks every non-test Go file

@@ -485,7 +485,7 @@ it follows the selected server (`ops/PATCHES.md` §22, §46, §136).
 | `sr codex list [--ids]` | Lists the stored accounts. `(not serving)` after the plan marks one the daemon refuses. Where two records share a login email, each is named `<email> (workspace <id>)`, as in `sr status`. `--ids` adds each stored key. |
 | `sr codex status [--json]` | Shows the usage tables. |
 | `sr codex remove <account>` | Removes one account, named by its whole stored key, login email, display name or API-key label. |
-| `sr codex switch [<email>]` | Makes a pool account your own Codex login in `~/.codex`, OpenCode and pi. If the pool was serving the account's login, it no longer does, and the switch says so. An API key keeps serving. `sr codex use` is the same. |
+| `sr codex switch [<email>]` | Makes a pool account your own Codex login in `~/.codex`. If the pool was serving the account's login, it no longer does, and the switch says so. An API key keeps serving. `sr codex use` is the same. |
 | `sr codex pick` | Switches to the recommended account, at the same cost. |
 | `sr codex import` | Stores your own `~/.codex` login as a record. The pool does not serve it. |
 | `sr codex reset <name\|email>` | Spends that account's saved reset credit. It does not come back. |
@@ -584,7 +584,7 @@ while it does not serve, `not_serving_reason`, and leaves it out of
 ### What a switch costs the pool
 
 `sr switch`, `sr use`, `sr g`, `sr pick` and the digit at bare `sr`'s prompt
-copy a pool account into `~/.codex/auth.json`, OpenCode and pi. The record
+copy a pool account into `~/.codex/auth.json`. The record
 then becomes your own login, and the pool stops serving it. An API-key record
 is left as it is and keeps serving. When `~/.codex`
 already holds the login of another pool account, the switch first copies that
@@ -601,18 +601,8 @@ bob@example.com now holds your own Codex login, copied from ~/.codex, so the poo
 `sr import` says the same of the record it makes or overwrites. When this
 machine's daemon serves another account store, or the CLI cannot tell which,
 neither command prints these lines. `sr switch` refuses an API key of a
-provider other than Codex, because `~/.codex`, OpenCode and pi would take it as
+provider other than Codex, because `~/.codex` would take it as
 an OpenAI key.
-
-A switch writes compatible ChatGPT Codex credentials into these files:
-
-```text
-~/.codex/auth.json
-~/.local/share/opencode/auth.json      # provider key: openai
-~/.pi/agent/auth.json                  # provider key: openai-codex
-```
-
-OpenCode uses XDG data home, so `XDG_DATA_HOME` changes its auth path. pi uses `PI_CODING_AGENT_DIR` when set. Existing unrelated provider credentials in those files are preserved.
 
 ### Remove an account
 
@@ -1300,7 +1290,7 @@ On startup, Subrouter fetches current Codex usage for OAuth accounts and scores 
 A Claude session also moves when its main model changes (`ops/PATCHES.md` §114). The provider keeps a prompt cache per model, so the first turn on a new model has none to lose. The daemon records the pool (Fable, Opus or Sonnet) of each session's last main-thread turn as `main_model`. A main-thread turn on another pool is ranked across every account and peer, as a cold session is, and stays only when the ranking picks its account again. Subagent turns, side requests and Haiku turns never count. `SUBROUTER_RELEASE_ON_MODEL_CHANGE=0` turns the move off, and the model is still recorded.
 If all else ties, subscription OAuth accounts are preferred before API-key accounts.
 
-The daemon refreshes usage scores used for routing every 10 minutes by default. It never rewrites interactive Codex, OpenCode, or pi auth; only an explicit account-manager command such as `sr switch` does that. Configure score refresh with `subrouter serve --sr-switch-interval 5m`, or disable it with `--sr-switch-interval 0`. If `--fetch-usage=false`, scheduled score refresh is disabled because fresh usage is required.
+The daemon refreshes usage scores used for routing every 10 minutes by default. It never rewrites interactive Codex auth; only an explicit account-manager command such as `sr switch` does that. Configure score refresh with `subrouter serve --sr-switch-interval 5m`, or disable it with `--sr-switch-interval 0`. If `--fetch-usage=false`, scheduled score refresh is disabled because fresh usage is required.
 
 By default, OAuth accounts are forwarded to `https://chatgpt.com/backend-api/codex` and API-key accounts are forwarded to `https://api.openai.com`. Subrouter accepts either `/v1/responses` or `/responses` from clients and normalizes the path for the selected account type.
 

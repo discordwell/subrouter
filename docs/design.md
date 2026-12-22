@@ -202,7 +202,7 @@ New session selection:
 Codex has both shorter rolling and daily/weekly style windows, so using the minimum headroom prevents saturating one window while another still looks available. Later, this can become weighted by expected task size.
 
 In serve mode, the periodic `--sr-switch-interval` sweep refreshes the usage
-scores used for routing. It never rewrites local Codex, OpenCode, or pi auth;
+scores used for routing. It never rewrites local Codex auth;
 only an explicit account-manager command can change active auth. (This fork's
 sweep also rotates the active Claude profile name in the profile registry; that
 exports no credential.) Set the interval to `0` to disable scheduled score
