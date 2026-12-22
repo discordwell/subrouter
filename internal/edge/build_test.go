@@ -339,8 +339,11 @@ func build() (int, error) {
 	if err := put(filepath.Join(here, "program/edge_run.go"), "program/edge_run.go", "package program\n\nfunc Run(args ...string) error { return run(args) }\n"); err != nil {
 		return 0, err
 	}
-	if err := older(root, here, os.Getenv("EDGE_OLD"), put); err != nil {
-		return 0, err
+	commits := append(strings.Split(os.Getenv("EDGE_OLD"), ","), "", "")
+	for i, folder := range []string{"older", "third"} {
+		if err := older(root, here, folder, commits[i], put); err != nil {
+			return 0, err
+		}
 	}
 	library := map[string]string{}
 	for _, p := range patches {
@@ -418,11 +421,11 @@ func staySmall() (turn *os.File, err error) {
 	return turn, err
 }
 
-// older puts a second version of the program beside this one, as it was at a commit, under import paths of its own: the
+// older puts another version of the program beside this one, as it was at a commit, under import paths of its own: the
 // lab updates machines from one to the other and back. Without a commit there is a stub.
-func older(root, here, commit string, put func(name, file, text string) error) error {
+func older(root, here, folder, commit string, put func(name, file, text string) error) error {
 	place := func(file, text string) error {
-		return put(filepath.Join(here, "old", file), "old/"+file, text)
+		return put(filepath.Join(here, folder, file), folder+"/"+file, text)
 	}
 	run := "package program\n\nconst Commit = " + strconv.Quote(commit) + "\n\nfunc Run(args ...string) error { "
 	if commit == "" {
@@ -451,7 +454,7 @@ func older(root, here, commit string, put func(name, file, text string) error) e
 		}
 		name, text := f.Name, string(raw)
 		if strings.HasSuffix(name, ".go") {
-			text = strings.ReplaceAll(text, `"`+module+`/`, `"`+module+`/internal/edge/old/`)
+			text = strings.ReplaceAll(text, `"`+module+`/`, `"`+module+`/internal/edge/`+folder+`/`)
 		}
 		if in, ok := strings.CutPrefix(name, "cmd/subrouter/"); ok {
 			name, text = "program/"+in, packageMain.ReplaceAllString(text, "package program")

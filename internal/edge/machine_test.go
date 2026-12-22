@@ -27,8 +27,9 @@ import (
 
 	"crypto/tls"
 
-	older "github.com/discordwell/subrouter/internal/edge/old/program"
+	older "github.com/discordwell/subrouter/internal/edge/older/program"
 	"github.com/discordwell/subrouter/internal/edge/program"
+	third "github.com/discordwell/subrouter/internal/edge/third/program"
 )
 
 // Lab is one made-up world inside a synctest bubble: the providers, a network, and machines that run the program.
@@ -60,7 +61,7 @@ type Machine struct {
 	stopped      time.Time
 	keychain     map[string]string // macOS: service and account -> secret
 	busyKeychain time.Duration     // how long it takes to answer
-	old          bool              // it runs the older version of the program
+	release      int               // which version of the program: 0 for the newest, 1 and 2 for those of EDGE_OLD=<commit>,<commit>
 	since        time.Time         // its program's last start, which knows nothing of what was silent before
 	full         atomic.Bool       // its disk has no room
 	signing      string            // the account that somebody signs in to here
@@ -198,7 +199,8 @@ func (h perMachine) Handle(ctx context.Context, r slog.Record) error {
 func (l *Lab) machine(name string, env ...string) *Machine {
 	id := int32(len(l.machines) + 1)
 	m := &Machine{lab: l, id: id, name: name, ip: fmt.Sprintf("198.51.100.%d", id), home: filepath.Join(l.dir, fmt.Sprintf("m%d", id))}
-	m.keychain, m.old = map[string]string{}, *old
+	m.keychain = map[string]string{}
+	m.another()
 	m.env = map[string]string{"HOME": m.home, "PATH": "/usr/bin:/bin", "TMPDIR": m.home, "SUBROUTER_ADMIN_TOKEN": adminToken, "SUBROUTER_BUDGET_ROUTING": "1", "SUBROUTER_AUTO_RESET": "1"}
 	for _, kv := range env {
 		k, v, _ := strings.Cut(kv, "=")
@@ -261,10 +263,7 @@ func (m *Machine) security(c *exec.Cmd) (int, error) {
 
 // version is the program that this machine runs now.
 func (m *Machine) version() func(args ...string) error {
-	if m.old {
-		return older.Run
-	}
-	return program.Run
+	return []func(args ...string) error{program.Run, older.Run, third.Run}[m.release]
 }
 
 // up starts a worker and waits until it answers.
@@ -318,15 +317,15 @@ func (w *worker) signal(s os.Signal) {
 }
 
 // deploy starts the next worker beside this one, as the supervisor does: this one retires, and leaves when nobody is
-// connected to it any more.
+// connected to it any more, neither at its own door nor at a box's public one (PATCHES §151.3).
 func (m *Machine) deploy() {
 	m.another()
 	m.event("deploys")
-	old, its := m.worker, m.lab.net.listener(m.id, door)
+	old, its, public := m.worker, m.lab.net.listener(m.id, door), m.lab.net.listener(m.id, "0.0.0.0:"+publicPort)
 	m.up()
 	old.signal(syscall.SIGUSR1)
 	go func() {
-		for m.lab.net.connected(its) {
+		for m.lab.net.connected(its) || public != nil && m.lab.net.connected(public) {
 			time.Sleep(5 * time.Second)
 		}
 		_ = old.down()
@@ -343,7 +342,7 @@ func (m *Machine) restart() {
 func (m *Machine) event(what string) {
 	if m.lab.tape.clock {
 		if *old {
-			what += map[bool]string{true: ", on the older version", false: ", on the newer version"}[m.old]
+			what += ", on " + versionNames[m.release]
 		}
 		m.lab.tape.line("==== %s %s", m.name, what)
 	}
