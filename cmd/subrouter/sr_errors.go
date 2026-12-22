@@ -77,7 +77,7 @@ func (r srRunner) upstreamErrors(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	baseURL, err := serverControlBaseURL(server)
+	baseURL, err := serverControlBaseURL(ctx, server)
 	if err != nil {
 		return err
 	}

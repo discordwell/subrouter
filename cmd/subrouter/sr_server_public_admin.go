@@ -320,7 +320,13 @@ func (r srRunner) doServerAdmin(ctx context.Context, server srServerConfig, call
 // public path be tried. dialed reports that the transport policy let the
 // request through and the dial itself failed.
 func (r srRunner) doPrivateServerAdmin(ctx context.Context, server srServerConfig, call serverAdminCall, bounded bool) (res *http.Response, reached, dialed bool, err error) {
-	baseURL, err := serverControlBaseURLFor(server, call.protected)
+	lookupCtx := ctx
+	if bounded {
+		var cancel context.CancelFunc
+		lookupCtx, cancel = context.WithTimeout(ctx, privateAdminDialBound)
+		defer cancel()
+	}
+	baseURL, err := serverControlBaseURLFor(lookupCtx, server, call.protected)
 	if err != nil {
 		// The transport policy refused (Tailscale off, a plaintext address it
 		// cannot verify): nothing was sent.

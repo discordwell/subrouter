@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 )
@@ -214,34 +215,51 @@ func TestAMarkedProfileIsNotSentElsewhere(t *testing.T) {
 	m.requireBoxUntouched("box2", "")
 }
 
-// --cancel takes the mark off only when the server holds no copy, and
-// --force skips that read for a server that is gone.
+// --cancel takes the mark off only when the server does not hold this very
+// login, and --force skips that comparison for a server that is gone. It never
+// says to remove the server's copy, which may be the only live one.
 func TestCancelAMove(t *testing.T) {
-	t.Run("the server holds it", func(t *testing.T) {
-		m := newGrammarMachine(t, true, "home")
-		m.addOAuthProfile("work")
-		armBox(m.boxes["home"], func(b *grammarBox) { b.unusable = true })
-		if _, err := m.run("sr", "claude", "move", "work", "home"); err == nil {
-			t.Fatal("fixture: the move should fail its check")
-		}
-		_, err := m.run("sr", "claude", "move", "work", "--cancel")
-		if err == nil || !strings.Contains(err.Error(), "home holds work, so the move is not cancelled") {
-			t.Fatalf("cancel while the server holds the account: %v", err)
-		}
-		m.requireMarked("work", "home")
-	})
-	t.Run("the server holds nothing", func(t *testing.T) {
-		m := newGrammarMachine(t, true, "home")
-		m.addOAuthProfile("work")
-		if err := agentclaude.DefaultStore().MarkProfileMoving("work", "home"); err != nil {
-			t.Fatal(err)
-		}
-		out, err := m.run("sr", "claude", "move", "work", "--cancel")
-		if err != nil {
-			t.Fatalf("cancel: %v\n%s", err, out)
-		}
-		m.requireMarked("work", "")
-	})
+	for _, tc := range []struct {
+		name    string
+		there   func(*grammarBox)
+		refused string // "" when the move is cancelled
+	}{
+		{name: "the server holds nothing", there: func(*grammarBox) {}},
+		{name: "the server holds an older login", there: func(b *grammarBox) { b.plantLogin("work", "old", -time.Hour, true) }},
+		{name: "the server holds this login, renewed", there: func(b *grammarBox) { b.plantLogin("work", "renewed", 0, true) },
+			refused: "home holds this login of work and may have renewed it"},
+		{name: "the server's login has no date", there: func(b *grammarBox) { b.plantLogin("work", "old", 0, false) },
+			refused: "no end date to compare, so the move is not cancelled and nothing was removed"},
+		{name: "the server's login is newer", there: func(b *grammarBox) { b.plantLogin("work", "newer", time.Hour, true) },
+			refused: "may be a newer sign-in, so the move is not cancelled and nothing was removed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := newGrammarMachine(t, true, "home")
+			m.addOAuthProfile("work")
+			if err := agentclaude.DefaultStore().MarkProfileMoving("work", "home"); err != nil {
+				t.Fatal(err)
+			}
+			tc.there(m.boxes["home"])
+			before, _ := m.boxes["home"].holds("work")
+			out, err := m.run("sr", "claude", "move", "work", "--cancel")
+			after, _ := m.boxes["home"].holds("work")
+			m.requireRefreshToken("work")
+			if !after.Equal(before) {
+				t.Fatalf("the cancel changed the server's copy: %+v, was %+v", after, before)
+			}
+			if tc.refused == "" {
+				if err != nil {
+					t.Fatalf("cancel: %v\n%s", err, out)
+				}
+				m.requireMarked("work", "")
+				return
+			}
+			m.requireMarked("work", "home")
+			if err == nil || !strings.Contains(err.Error(), tc.refused) || strings.Contains(err.Error(), "claude remove") {
+				t.Fatalf("cancel: %v\n%s", err, out)
+			}
+		})
+	}
 	t.Run("the server cannot be read", func(t *testing.T) {
 		m := newGrammarMachine(t, true, "home")
 		m.addOAuthProfile("work")
