@@ -1,0 +1,21 @@
+diff --git a/internal/proxy/pinned_peer.go b/internal/proxy/pinned_peer.go
+index f28512ad..331510c6 100644
+--- a/internal/proxy/pinned_peer.go
++++ b/internal/proxy/pinned_peer.go
+@@ -96,7 +96,6 @@ func (s Server) servePinAcrossPeers(w http.ResponseWriter, r *http.Request, agen
+ 	if !ok {
+ 		return pinNotAsked
+ 	}
+-	pinned := withPeerPin(r, account)
+ 	asked := false
+ 	for _, round := range peersByListing(s.peers(), account) {
+ 		unreached := false
+@@ -113,7 +112,7 @@ func (s Server) servePinAcrossPeers(w http.ResponseWriter, r *http.Request, agen
+ 				unreached = unreached || !p.downAtCheck()
+ 				continue
+ 			}
+-			out := s.serveOnePeerAttempt(w, pinned, p, agentType, sessionID, body, remotePoolHoldNone, "")
++			out := s.serveOnePeerAttempt(w, r, p, agentType, sessionID, body, remotePoolHoldNone, "")
+ 			switch {
+ 			case out.Served:
+ 				return pinServed

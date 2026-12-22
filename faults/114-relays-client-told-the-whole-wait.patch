@@ -1,0 +1,13 @@
+diff --git a/internal/proxy/client_retry_after.go b/internal/proxy/client_retry_after.go
+index 7b7f6fde..3a3f0420 100644
+--- a/internal/proxy/client_retry_after.go
++++ b/internal/proxy/client_retry_after.go
+@@ -24,7 +24,7 @@ const DefaultClientRetryAfterMax = 60 * time.Second
+ // sleeps: the daemon that forwarded the turn reads the status alone
+ // (classifyAccountSwitch) and answers its own client.
+ func (s Server) clientRetryAfter(r *http.Request, seconds int64) int64 {
+-	if s.ClientRetryAfterMax <= 0 || remotePoolInboundHop(r) >= 1 {
++	if s.ClientRetryAfterMax <= 0 || remotePoolInboundHop(r) >= 1 || relayTurnOf(r.Context()) != nil {
+ 		return seconds
+ 	}
+ 	return min(seconds, max(int64(s.ClientRetryAfterMax/time.Second), 1))

@@ -1,0 +1,13 @@
+diff --git a/internal/proxy/peer_wake.go b/internal/proxy/peer_wake.go
+index 9dc3c0ec..6592e5ba 100644
+--- a/internal/proxy/peer_wake.go
++++ b/internal/proxy/peer_wake.go
+@@ -143,7 +143,7 @@ func (p *RemotePool) setWake(argv []string) (changed bool) {
+ // not asked again: the answer is peerSkipped (PATCHES §132).
+ func (p *RemotePool) checkAwake(ctx context.Context, back func(peer string)) error {
+ 	now := time.Now()
+-	if p.answeredRecently(now) {
++	if p.wake.Load() == nil || p.answeredRecently(now) {
+ 		return nil
+ 	}
+ 	h := &p.health

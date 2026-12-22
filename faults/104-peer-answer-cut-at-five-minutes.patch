@@ -1,0 +1,12 @@
+diff --git a/internal/proxy/remote_pool.go b/internal/proxy/remote_pool.go
+index b92b6939..56406b00 100644
+--- a/internal/proxy/remote_pool.go
++++ b/internal/proxy/remote_pool.go
+@@ -1234,6 +1234,7 @@ func NewRemotePool(rawURL, token, allowFrom string) *RemotePool {
+ 		// (streamIdle); remotePoolAdminTimeout on the control reads.
+ 		streamIdle: remotePoolStreamIdleTimeout,
+ 		client: &http.Client{
++			Timeout: remotePoolStreamIdleTimeout,
+ 			Transport: &http.Transport{
+ 				DialContext:           peerWriteStallDial((&net.Dialer{Timeout: remotePoolDialTimeout}).DialContext, remotePoolWriteStallTimeout),
+ 				TLSHandshakeTimeout:   remotePoolDialTimeout,

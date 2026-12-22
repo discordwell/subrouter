@@ -1,0 +1,20 @@
+diff --git a/internal/proxy/remote_pool_decide.go b/internal/proxy/remote_pool_decide.go
+index d6c638c6..42dca5f4 100644
+--- a/internal/proxy/remote_pool_decide.go
++++ b/internal/proxy/remote_pool_decide.go
+@@ -113,14 +113,11 @@ func (m *mayRunPeers) has(peer string) bool {
+ // noteReachLocked books whether a failed attempt's request left for the
+ // peer, and whether the peer may be running it. t.mu is held.
+ func (t *remotePoolTurn) noteReachLocked(peer string, out peerForwardOutcome) {
+-	if out.NeverSent {
++	if out.Unreachable {
+ 		t.unsentPeers[peer] = true
+ 		return
+ 	}
+ 	t.peerReached = true
+-	if out.Unreachable {
+-		t.mayRun.add(peer)
+-	}
+ }
+ 
+ func (t *remotePoolTurn) excluded(peer, account string) bool {

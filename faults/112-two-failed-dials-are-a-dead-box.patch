@@ -1,0 +1,13 @@
+diff --git a/internal/proxy/remote_pool_decide.go b/internal/proxy/remote_pool_decide.go
+index d6c638c6..a0e40e1b 100644
+--- a/internal/proxy/remote_pool_decide.go
++++ b/internal/proxy/remote_pool_decide.go
+@@ -1688,7 +1688,7 @@ func (s Server) serveHeldTurn(w http.ResponseWriter, r *http.Request, provider a
+ // whether it answered.
+ func (s Server) strandedOnPeer(w http.ResponseWriter, r *http.Request, provider accounts.Provider, poolModel string, p *RemotePool, hold remotePoolDelegation, mode remotePoolHoldMode, agentType, sessionID, why string, turn *remotePoolTurn, keepLocal bool) bool {
+ 	stranded := mode == remotePoolHoldSet && hold.claim == 0
+-	if stranded && p.breaker.foundDown() {
++	if stranded && !p.breaker.allow(time.Now()) {
+ 		return s.placeRefugee(w, r, provider, poolModel, agentType, sessionID, p, hold, turn)
+ 	}
+ 	carried := heldByAHold(r) || (websocket.IsWebSocketUpgrade(r) && s.Hold.enabled())

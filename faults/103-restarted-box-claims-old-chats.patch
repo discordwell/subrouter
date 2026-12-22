@@ -1,0 +1,13 @@
+diff --git a/internal/proxy/handover.go b/internal/proxy/handover.go
+index fab6fe6b..342cc978 100644
+--- a/internal/proxy/handover.go
++++ b/internal/proxy/handover.go
+@@ -422,7 +422,7 @@ func (s Server) warmHere(agent, sessionID string) (account string, idle time.Dur
+ 	if !sure {
+ 		idle = max(time.Since(assignment.UpdatedAt), 0)
+ 	}
+-	return assignment.AccountID, idle, sure
++	return assignment.AccountID, idle, true
+ }
+ 
+ // sendToItsBox answers a relay's turn when its session is warm on a peer the

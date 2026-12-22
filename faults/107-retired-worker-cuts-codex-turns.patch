@@ -1,0 +1,13 @@
+diff --git a/internal/proxy/proxy.go b/internal/proxy/proxy.go
+index a7bd9ed8..b99e4b96 100644
+--- a/internal/proxy/proxy.go
++++ b/internal/proxy/proxy.go
+@@ -10384,7 +10384,7 @@ type webSocketTurnGate struct {
+ const retiredWebSocketQuiet = 2 * time.Second
+ 
+ func (g *webSocketTurnGate) closingLocked() bool {
+-	return g.retired && g.inFlight == 0 && !g.firstTurnOwed
++	return g.retired && !g.firstTurnOwed
+ }
+ 
+ func (g *webSocketTurnGate) admit() bool {

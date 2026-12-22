@@ -1,0 +1,13 @@
+diff --git a/internal/relay/relay.go b/internal/relay/relay.go
+index d73eca74..54570ca1 100644
+--- a/internal/relay/relay.go
++++ b/internal/relay/relay.go
+@@ -260,7 +260,7 @@ func (r sender) RoundTrip(out *http.Request) (*http.Response, error) {
+ 		}
+ 		var notSent errNotSent
+ 		stopping := err == nil && nothingRan(response)
+-		if (errors.As(err, &notSent) || stopping) && settled && time.Now().Before(waitUntil) && out.Context().Err() == nil {
++		if stopping && settled && time.Now().Before(waitUntil) && out.Context().Err() == nil {
+ 			if stopping {
+ 				_ = response.Body.Close()
+ 			}

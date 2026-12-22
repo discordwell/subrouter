@@ -1,0 +1,13 @@
+diff --git a/internal/proxy/remote_pool.go b/internal/proxy/remote_pool.go
+index b92b6939..b4a187c7 100644
+--- a/internal/proxy/remote_pool.go
++++ b/internal/proxy/remote_pool.go
+@@ -1546,7 +1546,7 @@ func (d *remotePoolDelegations) loadFor(path string, now time.Time, peer string)
+ // after that (PATCHES §153.1). A hold this process has changed meanwhile, or
+ // ended, stays as it is here.
+ func (d *remotePoolDelegations) readFileLocked(now time.Time) {
+-	if d.path == "" {
++	if d.path == "" || d.file != nil {
+ 		return
+ 	}
+ 	info, err := os.Stat(d.path)

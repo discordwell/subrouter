@@ -1,0 +1,46 @@
+name: Old tests against planted faults
+# Never merged. Each job plants one known fault and lists the tests of the old suite that notice it.
+on:
+  push:
+    branches: [net-faults-old10]
+permissions:
+  contents: read
+jobs:
+  list:
+    runs-on: ubuntu-latest
+    outputs:
+      faults: ${{ steps.list.outputs.faults }}
+    steps:
+      - uses: actions/checkout@v6
+      - id: list
+        run: echo "faults=$(ls faults | sed 's/.patch$//' | jq -R . | jq -sc .)" >> "$GITHUB_OUTPUT"
+  plant:
+    needs: list
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        fault: ${{ fromJSON(needs.list.outputs.faults) }}
+    name: ${{ matrix.fault }}
+    env:
+      CGO_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26.13.1
+          package-manager-cache: false
+      - name: Plant and test
+        run: |
+          patch -p1 -s -i "faults/${{ matrix.fault }}.patch"
+          go list ./... | grep -v '/internal/edge$' > /tmp/packages
+          go test -json -timeout 30m $(cat /tmp/packages) > /tmp/first.json 2> /tmp/first.err || true
+          grep -E 'build failed|setup failed' /tmp/first.json /tmp/first.err | head -3 | sed 's/^/RESULT build: /' || true
+          jq -r 'select(.Action=="fail" and .Test!=null and (.Test|contains("/")|not))|[.Package,.Test]|@tsv' /tmp/first.json | sort -u > /tmp/failed
+          echo "RESULT first: $(wc -l < /tmp/failed) failed"
+          while IFS=$'\t' read -r package test; do
+            if go test -count=1 -timeout 10m -run "^${test}\$" "$package" > /dev/null 2>&1; then echo "RESULT alone: passes ${package#github.com/discordwell/subrouter/} ${test}"; else echo "RESULT fails: ${package#github.com/discordwell/subrouter/} ${test}"; fi
+          done < /tmp/failed

@@ -1,0 +1,19 @@
+diff --git a/internal/proxy/remote_pool.go b/internal/proxy/remote_pool.go
+index b92b6939..ca5cb0ca 100644
+--- a/internal/proxy/remote_pool.go
++++ b/internal/proxy/remote_pool.go
+@@ -1364,11 +1364,9 @@ func (b *remotePoolBreaker) quietFor(now time.Time, egress egressView) time.Dura
+ }
+ 
+ func (b *remotePoolBreaker) quietForLocked(now time.Time, egress egressView) time.Duration {
+-	from := b.quietSince
+-	for _, t := range []time.Time{b.lastAnswerAt, egress.upSince} {
+-		if t.After(from) {
+-			from = t
+-		}
++	from := b.lastAnswerAt
++	if from.IsZero() {
++		from = b.quietSince
+ 	}
+ 	if from.IsZero() {
+ 		return 0

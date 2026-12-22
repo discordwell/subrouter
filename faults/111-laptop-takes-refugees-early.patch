@@ -1,0 +1,14 @@
+diff --git a/internal/proxy/refugee.go b/internal/proxy/refugee.go
+index 5f486907..710cdb4a 100644
+--- a/internal/proxy/refugee.go
++++ b/internal/proxy/refugee.go
+@@ -279,9 +279,6 @@ func (s Server) spreadRefugee(w http.ResponseWriter, r *http.Request, provider a
+ 			laptopFree += max(slot.free, 0)
+ 		}
+ 	}
+-	if box := s.refugeeBoxUnasked(r, ranking, unasked); box != "" {
+-		return refugeePlacement{unaskedBox: box, laptopFree: laptopFree}
+-	}
+ 	for _, slot := range locals {
+ 		held, placed, err := s.putRefugeeHere(agentType, sessionID, slot.account.ID, mark, slot.slots)
+ 		if err != nil {

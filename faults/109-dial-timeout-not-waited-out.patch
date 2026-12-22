@@ -1,0 +1,13 @@
+diff --git a/internal/proxy/hold.go b/internal/proxy/hold.go
+index 955bcb59..e1a32ebe 100644
+--- a/internal/proxy/hold.go
++++ b/internal/proxy/hold.go
+@@ -698,7 +698,7 @@ func holdableUpstreamStatus(status int) bool {
+ // The client's own deadline is not excluded here: every caller that marks a
+ // hold does so only while the client's context has no error.
+ func transientNetworkCause(err error) (cause string, neverSent, ok bool) {
+-	if err == nil || errors.Is(err, context.Canceled) {
++	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+ 		return "", false, false
+ 	}
+ 	// A certificate that does not verify is a network that is lying (a

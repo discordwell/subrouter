@@ -1,0 +1,14 @@
+diff --git a/internal/proxy/remote_pool.go b/internal/proxy/remote_pool.go
+index b92b6939..23801a35 100644
+--- a/internal/proxy/remote_pool.go
++++ b/internal/proxy/remote_pool.go
+@@ -2337,6 +2337,9 @@ func (s Server) forwardToPeer(pool *RemotePool, r *http.Request, agentType, sess
+ 		// Clearing here moved a warm peer session to its local account every
+ 		// time the user pressed Esc before the peer's headers arrived.
+ 		if r.Context().Err() != nil {
++			if mode == remotePoolHoldSet {
++				pool.delegations.clear(key)
++			}
+ 			return notServed(peerForwardOutcome{Switch: classifyAccountSwitch(accountSwitchEvidence{ClientCanceled: true})})
+ 		}
+ 		// Down at an earlier check: nothing was tried, so no strike.
