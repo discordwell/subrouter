@@ -138,6 +138,7 @@ func TestARestartWithNoNetworkMovesNoChat(t *testing.T) {
 func TestAPlaceIsDatedOnTheWallClock(t *testing.T) {
 	f := named("a")
 	f.places.set(ofS, "a", "", false)
+	f.places.touch(ofS, "a")
 	if at, _ := f.places.find(ofS); at.used != at.used.Round(0) {
 		t.Error("it carries the clock that stops:", at.used)
 	}

@@ -74,6 +74,17 @@ func (p *places) set(key placeKey, box, account string, small bool) {
 	p.keep(key, place{box, account, time.Now().Round(0), small && !known})
 }
 
+// touch keeps a chat warm on its box while something of it still runs there. One
+// that has gone elsewhere meanwhile stays where it went.
+func (p *places) touch(key placeKey, box string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if at, ok := p.at[key]; ok && at.box == box {
+		at.used = time.Now().Round(0)
+		p.at[key], p.changed = at, true
+	}
+}
+
 // keep and noteFile want mu held.
 func (p *places) keep(key placeKey, at place) {
 	if p.at == nil {

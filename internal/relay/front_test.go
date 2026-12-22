@@ -317,6 +317,27 @@ func TestAWarmChatWaitsForItsBox(t *testing.T) {
 	}
 }
 
+// An answer that streams for an hour keeps its chat warm to its end, but does
+// not call back one that has moved meanwhile.
+func TestAChatIsWarmFromTheEndOfItsAnswer(t *testing.T) {
+	for _, moved := range []bool{false, true} {
+		a := newFakeBox(t, "a")
+		f, at := newFront(t, a.Box)
+		a.say(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.WriteString(w, "it begins")
+			_ = http.NewResponseController(w).Flush()
+			time.Sleep(50 * time.Millisecond)
+			f.places.mu.Lock()
+			f.places.at[ofS] = place{box: map[bool]string{false: "a", true: "b"}[moved], used: time.Now().Add(-2 * time.Hour)}
+			f.places.mu.Unlock()
+		})
+		ask(t, at, "s")
+		if got, _ := f.places.find(ofS); got.warm() == moved || moved != (got.box == "b") {
+			t.Errorf("moved meanwhile %v: it lives on %s, warm %v", moved, got.box, got.warm())
+		}
+	}
+}
+
 func TestAWaitingTurnGoesOnWhenItsBoxAnswersAKnock(t *testing.T) {
 	a := newFakeBox(t, "a")
 	f, at := newFront(t, hereDaemon(says("here")), a.Box)

@@ -184,7 +184,12 @@ func (f *Front) Carry(w http.ResponseWriter, in *http.Request, boxes []*Box, bod
 		return
 	}
 	in = in.WithContext(context.WithValue(in.Context(), turnKey{}, t))
-	defer func() { t.stopWaiting(in, "client_gone") }()
+	defer func() {
+		t.stopWaiting(in, "client_gone")
+		if t.out.kind == answered && !t.side {
+			f.places.touch(t.key, t.box.Name) // its cache lasts from the end of the answer
+		}
+	}()
 	for {
 		over := !time.Now().Before(t.ends)
 		box := f.next(t)
@@ -263,7 +268,7 @@ func (f *Front) next(t *turn) *Box {
 		if t.said[t.home] == unasked && !t.home.failing() {
 			return t.home
 		}
-		if t.key.pin != "" || !f.Moves || !f.gone(t.home) {
+		if !t.loose && (t.key.pin != "" || !f.Moves || !f.gone(t.home)) {
 			return nil
 		}
 	}
@@ -327,7 +332,9 @@ func (f *Front) lookOnceMore(ctx context.Context, t *turn) bool {
 		looking.Go(func() { _ = box.knock(ctx) })
 	}
 	looking.Wait()
-	delete(t.said, t.refusedBy)
+	if delete(t.said, t.refusedBy); t.refusedBy == t.home {
+		t.evicted = false
+	}
 	return true
 }
 

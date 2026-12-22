@@ -121,9 +121,6 @@ func (f *Front) newTurn(in *http.Request, boxes []*Box, body *session.Body) *tur
 	t.loose = !modelTurn(in)
 	t.side = rides || t.loose
 	f.findHome(t)
-	if t.loose && t.home != nil && t.home.failing() {
-		t.home = nil // it has no cache to wait for
-	}
 	return t
 }
 
@@ -338,13 +335,12 @@ var errNotTheAnswer = errors.New("not the answer")
 // receive judges a box's answer. A socket goes on for hours after its head, and
 // its chat lives where it does for all that time.
 func (t *turn) receive(r *http.Response) error {
-	account := r.Header.Get("X-Subrouter-Account")
 	if err := t.judge(r.StatusCode, r.Header); err != nil {
 		return err
 	}
 	if line, ok := r.Body.(io.ReadWriteCloser); ok && r.StatusCode == http.StatusSwitchingProtocols {
 		key, box := t.key, t.box.Name
-		r.Body = &openSocket{ReadWriteCloser: line, used: func() { t.front.places.set(key, box, account, false) }}
+		r.Body = &openSocket{ReadWriteCloser: line, used: func() { t.front.places.touch(key, box) }}
 	}
 	return nil
 }
@@ -511,8 +507,7 @@ func (f *Front) carrySocket(w http.ResponseWriter, in *http.Request, t *turn) {
 		return
 	}
 	defer conn.Close()
-	account := answer.Header.Get("X-Subrouter-Account")
-	f.Socket(w, in, t.box.Name, conn, answer, func() { f.places.set(t.key, t.box.Name, account, false) })
+	f.Socket(w, in, t.box.Name, conn, answer, func() { f.places.touch(t.key, t.box.Name) })
 }
 
 // sieve is the client as the daemon in this process sees it. An answer that is
