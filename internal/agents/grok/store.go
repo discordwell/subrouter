@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/account"
+	"github.com/discordwell/subrouter/internal/fsutil"
 	"github.com/discordwell/subrouter/internal/oauthdevice"
 	"github.com/discordwell/subrouter/internal/storepath"
 )
@@ -153,6 +154,11 @@ func (s Store) RefreshAccountIfNeeded(ctx context.Context, client *http.Client, 
 		if discoverErr != nil {
 			return discoverErr
 		}
+		release, roomErr := fsutil.HoldRoom(s.credentialPath())
+		if roomErr != nil {
+			return roomErr
+		}
+		defer release()
 		refreshTime := time.Now()
 		token, refreshErr := oauthdevice.Refresh(ctx, client, config, credential.RefreshToken, refreshTime)
 		if refreshErr != nil {
@@ -176,6 +182,7 @@ func (s Store) RefreshAccountIfNeeded(ctx context.Context, client *http.Client, 
 		}
 		credential.ExpiresAt = refreshedExpiry(credential.ExpiresAt, token.ExpiresAt, refreshTime)
 		refreshed = credentialAccount(credential)
+		release()
 		if writeErr := s.writeCredential(credential); writeErr != nil {
 			if isPostRenameSyncError(writeErr) {
 				didRefresh = true

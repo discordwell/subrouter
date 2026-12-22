@@ -20,6 +20,7 @@ import (
 	"unicode"
 
 	"github.com/discordwell/subrouter/account"
+	"github.com/discordwell/subrouter/internal/fsutil"
 	"github.com/discordwell/subrouter/internal/oauthdevice"
 	"github.com/discordwell/subrouter/internal/storepath"
 )
@@ -566,6 +567,11 @@ func (s Store) RefreshAccountIfNeeded(ctx context.Context, client *http.Client, 
 		if cliLock != nil {
 			refreshCtx = cliLock.Context()
 		}
+		release, roomErr := fsutil.HoldRoom(path)
+		if roomErr != nil {
+			return roomErr
+		}
+		defer release()
 		refreshTime := time.Now()
 		token, tokenErr := oauthdevice.Refresh(refreshCtx, client, cfg, credential.RefreshToken, refreshTime)
 		if tokenErr != nil {
@@ -593,6 +599,7 @@ func (s Store) RefreshAccountIfNeeded(ctx context.Context, client *http.Client, 
 			}
 		}
 		refreshed = credentialAccount(acct.ID, label, source, credential)
+		release()
 		if writeErr := writeCredential(path, credential); writeErr != nil {
 			if isPostRenameSyncError(writeErr) {
 				didRefresh = true

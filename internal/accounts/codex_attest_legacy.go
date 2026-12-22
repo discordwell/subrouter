@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+
+	"github.com/discordwell/subrouter/internal/fsutil"
 )
 
 // ErrCodexCredentialAlreadyIsolated reports a stored account whose provenance
@@ -57,6 +59,11 @@ func (s CodexStore) AttestStoredLegacyOAuth(ctx context.Context, client *http.Cl
 	// new one. The exchange, the breadcrumb and the save share one clock.
 	ctx, cancelExchange := context.WithTimeout(context.WithoutCancel(ctx), codexExchangeTimeout)
 	defer cancelExchange()
+	release, err := fsutil.HoldRoom(account.SourcePath(s))
+	if err != nil {
+		return account, err
+	}
+	defer release()
 	refreshed, err := RefreshCodexAuth(ctx, client, account.Auth)
 	if err != nil {
 		// A rejected chain is reported, never recorded: the stored record stays
@@ -72,6 +79,7 @@ func (s CodexStore) AttestStoredLegacyOAuth(ctx context.Context, client *http.Cl
 	account.Auth.RefreshFailure = nil
 	account.OAuthCredentialOrigin = CodexOAuthOriginServerAttested
 	appendCodexAuthBreadcrumb(ctx, s, &account, "legacy_credential_attested", "account_manager", true, &previous, &account, nil, nil)
+	release()
 	if err := s.saveStoredUnlocked(account); err != nil {
 		return account, err
 	}
