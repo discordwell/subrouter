@@ -6965,3 +6965,11 @@ Five tests in `cmd/subrouter` are red under `sr-local-ci` on the Mac at every co
 - Code: `session/store.go` (`table`, `Counts`, `CountsOf`), `internal/proxy/session_counts.go`, `internal/proxy/live_placement.go`
 - Tests: `TestATurnCostsTheSameHoweverManySessionsAreStored` (1,625 kB a turn before, against 257 kB with 250 sessions), `TestKeptCountsEqualARecountWhateverHappens`
 - Amends: §150 (when a read drops what has expired)
+
+### 154.2. Two chats placed on the laptop at once no longer take one refugee slot
+
+- What: a refugee (§67) counts on its new local account from the moment it is placed. It counted a moment later, once its hold on the box was cleared, so a second chat placed in that moment took the same slot, and the account got one refugee more than its limit.
+- Seen in `TestRacingRefugeesKeepEachAccountsCap`, run over and over in Docker on a busy Mac: 150 of 2,074 runs failed before §154, and 158 of 1,369 with §154.1.
+- Knobs: none.
+- Code: `internal/proxy/refugee.go` (`putRefugeeHere`)
+- Tests: `TestRacingRefugeesKeepEachAccountsCap`
