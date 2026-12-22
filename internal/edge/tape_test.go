@@ -1,0 +1,122 @@
+//go:build edge
+
+package edge
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+
+	"maps"
+)
+
+// Tape is what the outside saw, in order: turns and commands with their answers, provider calls that cost something,
+// and at the end which accounts were read. Reads have no order and no count, because the daemon may read when it likes.
+type Tape struct {
+	mu    sync.Mutex
+	lines []string
+	reads map[string]map[string]bool
+	sent  []byte // the last turn's body, as the client sent it
+	muted bool
+}
+
+func (t *Tape) line(format string, args ...any) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if !t.muted {
+		t.lines = append(t.lines, fmt.Sprintf(format, args...))
+	}
+}
+
+// mute drops lines whose order the scenario does not fix.
+func (t *Tape) mute(on bool) { t.mu.Lock(); t.muted = on; t.mu.Unlock() }
+
+func (t *Tape) read(kind, account string) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.reads == nil {
+		t.reads = map[string]map[string]bool{}
+	}
+	if t.reads[kind] == nil {
+		t.reads[kind] = map[string]bool{}
+	}
+	t.reads[kind][account] = true
+}
+
+// call is one provider call that a turn or a command made, with the fields of its body that differ from what was sent.
+func (t *Tape) call(path, account string, r *http.Request, body []byte) {
+	if t == nil {
+		return
+	}
+	var notes []string
+	var got, sent map[string]json.RawMessage
+	if json.Unmarshal(body, &got) == nil && got["model"] != nil {
+		notes = append(notes, "model "+strings.Trim(string(got["model"]), `"`))
+	}
+	t.mu.Lock()
+	if json.Unmarshal(t.sent, &sent) == nil && len(body) > 0 {
+		for _, k := range slices.Sorted(maps.Keys(got)) {
+			if string(sent[k]) != string(got[k]) {
+				notes = append(notes, "changed "+k)
+			}
+		}
+		for _, k := range slices.Sorted(maps.Keys(sent)) {
+			if got[k] == nil {
+				notes = append(notes, "without "+k)
+			}
+		}
+	}
+	t.mu.Unlock()
+	if r.Header.Get("X-Api-Key") != "" {
+		notes = append(notes, "has x-api-key")
+	}
+	t.line("  provider %s as %s%s", path, account, joined(notes))
+}
+
+func joined(notes []string) string {
+	if len(notes) == 0 {
+		return ""
+	}
+	return " (" + strings.Join(notes, "; ") + ")"
+}
+
+var scrubs = []struct {
+	re *regexp.Regexp
+	to string
+}{
+	{regexp.MustCompile(`(?m)^.*[┤│┼].*$`), "    (a line of the plot)"},
+	{regexp.MustCompile(`\x1b\[[0-9;?]*[a-zA-Z]`), ""},
+	{regexp.MustCompile(`/[^\s":]*/e-[0-9]+/[^\s":]*/m[0-9]+`), "$$HOME"},
+	{regexp.MustCompile(`127\.0\.0\.1:[23]\d{4}`), "DAEMON"},
+	{regexp.MustCompile(`srk_[0-9a-f]+`), "KEY"},
+	{regexp.MustCompile(`sr[a-z]?_[A-Za-z0-9_-]{16,}`), "TOKEN"},
+	{regexp.MustCompile(`\b20\d\d-\d\d-\d\dT[0-9:.]+(Z|[+-]\d\d:\d\d)`), "TIME"},
+	{regexp.MustCompile(`\b20\d\d-\d\d-\d\d\b`), "DATE"},
+	{regexp.MustCompile(`\b(Mon|Tue|Wed|Thu|Fri|Sat|Sun) \d\d:\d\d\b`), "DAY TIME"},
+	{regexp.MustCompile(`\b\d+(\.\d+)?m?s\b`), "Ns"},
+	{regexp.MustCompile(`retry-after \d{4,}`), "retry-after HOURS"},
+}
+
+func (t *Tape) String() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	out := slices.Clone(t.lines)
+	for _, kind := range slices.Sorted(maps.Keys(t.reads)) {
+		out = append(out, "read "+kind+": "+strings.Join(slices.Sorted(maps.Keys(t.reads[kind])), " "))
+	}
+	s := strings.Join(out, "\n") + "\n"
+	for _, x := range scrubs {
+		s = x.re.ReplaceAllString(s, x.to)
+	}
+	return s
+}

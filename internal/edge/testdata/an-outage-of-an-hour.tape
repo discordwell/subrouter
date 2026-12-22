@@ -1,0 +1,8 @@
+  provider messages as a1 (model claude-opus-5-6)
+turn s1 claude-opus-5-6 -> 200 hello from a1 (x-subrouter-account a1; x-subrouter-pool local)
+  provider messages as a1 (model claude-opus-5-6)
+turn s1 claude-opus-5-6 -> 200 hello from a1 (x-subrouter-account a1; x-subrouter-pool local)
+given up after eight minutes: false
+  provider messages as a1 (model claude-opus-5-6)
+turn s1 claude-opus-5-6 -> 200 hello from a1 (x-subrouter-account a1; x-subrouter-pool local)
+read usage: a1 a2

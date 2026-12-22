@@ -1,0 +1,7 @@
+# Promises that today's program breaks, and the step of the rebuild that ends each. This list only gets shorter.
+# step | promise | world or scenario | words of the break
+step 1 | warm-chat-stays | equal-accounts-and-nothing-set | went from
+step 1 | warm-chat-stays | restarts | 0.0% of its five hours
+step 1 | outage-waited-out | no-login-is-left | 401 authentication_error
+step 1 | served-while-anyone-can | a-window-that-rolled | no non-exhausted claude accounts available
+step 1 | served-while-anyone-can | a-deploy-under-a-turn | no answer

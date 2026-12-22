@@ -1,0 +1,382 @@
+//go:build !edge
+
+// Package edge runs the whole program against made-up providers and says which promise of docs/design/promises.md broke.
+//
+// go test ./internal/edge builds two things and runs the second one: the real program, and a test binary with the tag
+// edge. In that binary the program's own serve runs in virtual time, several machines side by side, on a network in
+// memory. No product file knows of it: the changes that it takes are made to copies of six files of Go's library, below,
+// and only for that binary.
+package edge
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+)
+
+const module = "github.com/discordwell/subrouter"
+
+// A patch puts text before or in place of one line of Go's library. A Go release that moves the line fails the build.
+type patch struct{ file, at, text string }
+
+// Each made-up world must come out the same twice, so what a bubble draws depends on its clock and on nothing else, and
+// no thread takes over from another. The rest gives each made-up machine its own network, settings and signals.
+var patches = []patch{
+	{"runtime/rand.go", "func rand() uint64 {\n", "func rand() uint64 {\n\tif b := getg().bubble; b != nil {\n\t\treturn edgeRand(b.now, 0)\n\t}\n"},
+	{"runtime/rand.go", "func cheaprand() uint32 {\n", "func cheaprand() uint32 {\n\tif b := getg().bubble; b != nil {\n\t\treturn uint32(edgeRand(b.now, 1))\n\t}\n"},
+	{"runtime/rand.go", "// rand32 is uint32(rand()), called from compiler-generated code.\n", `var edgeDraws [3]struct{ now, n int64 }
+
+// edgeRand is the n-th draw of its kind at one instant of a bubble.
+//
+//go:nosplit
+func edgeRand(now int64, kind int) uint64 {
+	d := &edgeDraws[kind]
+	if d.now != now {
+		d.now, d.n = now, 0
+	}
+	d.n++
+	x := uint64(now)*0xa0761d6478bd642f + uint64(d.n)*0x9e3779b97f4a7c15
+	hi, lo := math.Mul64(x, x^0xe7037ed1a0b428db)
+	hi, lo = math.Mul64(hi^lo^0x8ebc6af09c88c6e3, x^0x589965cc75374cc3)
+	return hi ^ lo
+}
+
+// EdgeSchedule is what ran in the bubble and when, as one number.
+var EdgeSchedule uint64
+
+// rand32 is uint32(rand()), called from compiler-generated code.
+`},
+	{"runtime/time.go", "\t\t\tt.rand = cheaprand()\n", "\t\t\tt.rand = uint32(edgeRand(getg().bubble.now, 2))\n"},
+	{"runtime/mprof.go", "var MemProfileRate int = 512 * 1024", "var MemProfileRate int = 0"},
+	{"runtime/proc.go", "const forcePreemptNS = 10 * 1000 * 1000 // 10ms", "const forcePreemptNS = 1 << 60"},
+	{"runtime/proc.go", "\t\t// Retake the P if it's there for more than 1 sysmon tick (at least 20us).\n", `		// Only a call that hangs loses its P, or the order of a world would depend on the disk.
+		if pd.syscallwhen+5e9 > now {
+			if int64(pd.syscalltick) != int64(pp.syscalltick) {
+				pd.syscalltick, pd.syscallwhen = uint32(pp.syscalltick), now
+			}
+			thread.resume()
+			goto done
+		}
+		// Retake the P if it's there for more than 1 sysmon tick (at least 20us).
+`},
+	{"runtime/runtime2.go", "\tbubble  *synctestBubble\n", "\tbubble  *synctestBubble\n\tmachine int32\n"},
+	{"runtime/proc.go", "\t// Assign gp.m before entering _Grunning so running Gs have an M.\n", "\tif gp.bubble != nil {\n\t\tEdgeSchedule = (EdgeSchedule ^ uint64(gp.bubble.now) ^ gp.goid<<40) * 0x100000001b3\n\t}\n\t// Assign gp.m before entering _Grunning so running Gs have an M.\n"},
+	{"runtime/proc.go", "\t\tnewg.bubble = callergp.bubble\n", "\t\tnewg.bubble = callergp.bubble\n\t\tnewg.machine = callergp.machine\n"},
+	{"runtime/synctest.go", "type synctestBubble struct {\n", `// EdgeMachine is the made-up machine that this goroutine runs on. What it starts runs there too.
+func EdgeMachine() int32 { return getg().machine }
+
+func EdgeSetMachine(m int32) { getg().machine = m }
+
+// EdgeLid is a closed lid: d passes, and nothing runs and no timer comes nearer.
+func EdgeLid(d int64) {
+	b := getg().bubble
+	systemstack(func() {
+		ts := &b.timers
+		ts.lock()
+		for i := range ts.heap {
+			t := ts.heap[i].timer
+			t.lock()
+			ts.heap[i].when += d
+			t.when += d
+			t.unlock()
+		}
+		ts.updateMinWhenHeap()
+		if m := ts.minWhenModified.Load(); m != 0 {
+			ts.minWhenModified.Store(m + d)
+		}
+		ts.unlock()
+		lock(&b.mu)
+		b.now += d
+		unlock(&b.mu)
+	})
+}
+
+type synctestBubble struct {
+`},
+	{"time/sleep.go", "func AfterFunc(d Duration, f func()) *Timer {\n", `func AfterFunc(d Duration, f func()) *Timer {
+	if m := runtime.EdgeMachine(); m != 0 {
+		then := f
+		f = func() { runtime.EdgeSetMachine(m); then() }
+	}
+`},
+	{"time/sleep.go", "import (\n", "import (\n\t\"runtime\"\n"},
+	{"net/dial.go", "func (d *Dialer) DialContext(ctx context.Context, network, address string) (Conn, error) {\n",
+		"func (d *Dialer) DialContext(ctx context.Context, network, address string) (Conn, error) {\n\tif EdgeNet != nil {\n\t\treturn EdgeNet.Dial(ctx, d.Timeout, network, address)\n\t}\n"},
+	{"net/dial.go", "func (lc *ListenConfig) Listen(ctx context.Context, network, address string) (Listener, error) {\n",
+		"func (lc *ListenConfig) Listen(ctx context.Context, network, address string) (Listener, error) {\n\tif EdgeNet != nil {\n\t\treturn EdgeNet.Listen(network, address)\n\t}\n"},
+	{"net/dial.go", "// A Dialer contains options for connecting to an address.\n", `// EdgeNet, when set, is the only network of this process.
+var EdgeNet interface {
+	Dial(ctx context.Context, timeout time.Duration, network, address string) (Conn, error)
+	Listen(network, address string) (Listener, error)
+}
+
+// A Dialer contains options for connecting to an address.
+`},
+	{"syscall/env_unix.go", "func Getenv(key string) (value string, found bool) {\n", "// EdgeEnv, when set, answers for the made-up machine that asks.\nvar EdgeEnv func(key string) (value string, found, mine bool)\n\nfunc Getenv(key string) (value string, found bool) {\n\tif EdgeEnv != nil {\n\t\tif value, found, mine := EdgeEnv(key); mine {\n\t\t\treturn value, found\n\t\t}\n\t}\n"},
+	{"os/signal/signal.go", "func Notify(c chan<- os.Signal, sig ...os.Signal) {\n", "// EdgeNotify, when set, takes every request for a signal.\nvar EdgeNotify func(chan<- os.Signal)\n\nfunc Notify(c chan<- os.Signal, sig ...os.Signal) {\n\tif EdgeNotify != nil {\n\t\tEdgeNotify(c)\n\t\treturn\n\t}\n"},
+	{"os/exec/exec.go", "func (c *Cmd) Run() error {\n", "// EdgeRun, when set, answers for every program that this process would run.\nvar EdgeRun func(*Cmd) (code int, err error)\n\nfunc (c *Cmd) Run() error {\n\tif EdgeRun != nil {\n\t\tcode, err := EdgeRun(c)\n\t\tif err == nil && code != 0 {\n\t\t\terr = &ExitError{ProcessState: os.EdgeExited(code)}\n\t\t}\n\t\treturn err\n\t}\n"},
+	{"os/exec_posix.go", "type ProcessState struct {\n", "func EdgeExited(code int) *ProcessState {\n\treturn &ProcessState{status: syscall.WaitStatus(code << 8), rusage: &syscall.Rusage{}}\n}\n\ntype ProcessState struct {\n"},
+	{"os/file_posix.go", "func (f *File) Sync() error {\n", "func (f *File) Sync() error {\n\tif EdgeAlone {\n\t\treturn nil // no made-up machine loses its power\n\t}\n"},
+	{"testing/testing.go", "\treturn testBinary == \"1\"\n", "\treturn false // the program must do here what it does for its user\n"},
+	{"os/exec.go", "func StartProcess(name string, argv []string, attr *ProcAttr) (*Process, error) {\n", "// EdgeAlone, when set, lets this process start no other.\nvar EdgeAlone bool\n\nfunc StartProcess(name string, argv []string, attr *ProcAttr) (*Process, error) {\n\tif EdgeAlone {\n\t\treturn nil, &PathError{Op: \"fork/exec\", Path: name, Err: ErrNotExist}\n\t}\n"},
+}
+
+func TestMain(*testing.M) {
+	code, err := build()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "internal/edge:", err)
+		code = 1
+	}
+	os.Exit(code) // without m.Run there is no log of what the test read, so go test never answers from its cache
+}
+
+func build() (int, error) {
+	work, err := filepath.EvalSymlinks(os.TempDir())
+	if err == nil {
+		work, err = os.MkdirTemp(work, "e-") // short, since the path of a Unix socket must fit in 104 bytes
+	}
+	if err != nil {
+		return 0, err
+	}
+	defer func() {
+		if !slices.ContainsFunc(os.Args, func(arg string) bool { return strings.HasPrefix(strings.TrimLeft(arg, "-"), "seed") }) {
+			os.RemoveAll(work)
+			return
+		}
+		for _, built := range []string{"src", "fault", "edge", "subrouter", "security", "security.go", "edge.json", "program.json", "go"} {
+			os.RemoveAll(filepath.Join(work, built))
+		}
+		fmt.Println("The tape, and what each machine logged, are in", work)
+	}()
+	here, err := os.Getwd()
+	if err != nil {
+		return 0, err
+	}
+	root := filepath.Join(here, "..", "..")
+	replace := map[string]string{}
+	put := func(name, file, text string) error {
+		copied := filepath.Join(work, "src", file)
+		replace[name] = copied
+		if err := os.MkdirAll(filepath.Dir(copied), 0o755); err != nil {
+			return err
+		}
+		return os.WriteFile(copied, []byte(text), 0o644)
+	}
+	// A fault to plant: a patch of product files, for both binaries.
+	product := map[string]string{}
+	if fault := os.Getenv("EDGE_FAULT"); fault != "" {
+		if product, err = planted(root, work, fault); err != nil {
+			return 0, err
+		}
+	}
+	for file, copied := range product {
+		replace[filepath.Join(root, file)] = copied
+	}
+	overlay := func(name string) (string, error) {
+		text, _ := json.Marshal(map[string]any{"Replace": replace})
+		return filepath.Join(work, name), os.WriteFile(filepath.Join(work, name), text, 0o644)
+	}
+	// go refuses to replace a file under its module cache, where a downloaded Go lives, so it is reached by a link.
+	goroot, err := exec.Command("go", "env", "GOROOT").Output()
+	if err != nil {
+		return 0, err
+	}
+	linked := filepath.Join(work, "go")
+	if err := os.Symlink(strings.TrimSpace(string(goroot)), linked); err != nil {
+		return 0, err
+	}
+	run := func(args ...string) error {
+		c := exec.Command(filepath.Join(linked, "bin", "go"), args...)
+		c.Dir, c.Stdout, c.Stderr = root, os.Stderr, os.Stderr
+		c.Env = append(os.Environ(), "GOROOT="+linked, "GOTOOLCHAIN=local", "CGO_ENABLED=0")
+		if err := c.Run(); err != nil {
+			return fmt.Errorf("go %s: %w", strings.Join(args, " "), err)
+		}
+		return nil
+	}
+	// The real program. On macOS two things are not settings: the certificates that it trusts, which are the system's, and
+	// the path of the Keychain's tool. So there it gets one more file, and one line of Go's library is another.
+	if runtime.GOOS == "darwin" {
+		if err := put(filepath.Join(root, "cmd/subrouter/edge_roots.go"), "roots.go", trustTheFake); err != nil {
+			return 0, err
+		}
+		text, err := os.ReadFile(filepath.Join(linked, "src/os/exec.go"))
+		if err != nil {
+			return 0, err
+		}
+		start := "\ttestlog.Open(name)\n"
+		if strings.Count(string(text), start) != 1 {
+			return 0, fmt.Errorf("os/exec.go of this Go does not start a program as it did")
+		}
+		if err := put(filepath.Join(linked, "src/os/exec.go"), "program-exec.go", strings.Replace(string(text), start, start+"\tif tool := Getenv(\"EDGE_SECURITY\"); tool != \"\" && name == \"/usr/bin/security\" {\n\t\tname = tool\n\t}\n", 1)); err != nil {
+			return 0, err
+		}
+		if err := os.WriteFile(filepath.Join(work, "security.go"), []byte(keychain), 0o644); err != nil {
+			return 0, err
+		}
+		if err := run("build", "-trimpath", "-o", filepath.Join(work, "security"), filepath.Join(work, "security.go")); err != nil {
+			return 0, err
+		}
+	}
+	list, err := overlay("program.json")
+	if err != nil {
+		return 0, err
+	}
+	if err := run("build", "-trimpath", "-overlay", list, "-o", filepath.Join(work, "subrouter"), "./cmd/subrouter"); err != nil {
+		return 0, err
+	}
+	delete(replace, filepath.Join(linked, "src/os/exec.go"))
+	// The same program as a package, which a test can call.
+	files, err := filepath.Glob(filepath.Join(root, "cmd/subrouter/*.go"))
+	if err != nil {
+		return 0, err
+	}
+	for _, file := range files {
+		if strings.HasSuffix(file, "_test.go") {
+			continue
+		}
+		from := file
+		if copied := product["cmd/subrouter/"+filepath.Base(file)]; copied != "" {
+			from = copied
+		}
+		text, err := os.ReadFile(from)
+		if err != nil {
+			return 0, err
+		}
+		if err := put(filepath.Join(here, "program", filepath.Base(file)), "program/"+filepath.Base(file), packageMain.ReplaceAllString(string(text), "package program")); err != nil {
+			return 0, err
+		}
+	}
+	if err := put(filepath.Join(here, "program/edge_run.go"), "program/edge_run.go", "package program\n\nfunc Run(args ...string) error { return run(args) }\n"); err != nil {
+		return 0, err
+	}
+	library := map[string]string{}
+	for _, p := range patches {
+		text := library[p.file]
+		if text == "" {
+			raw, err := os.ReadFile(filepath.Join(linked, "src", p.file))
+			if err != nil {
+				return 0, err
+			}
+			text = string(raw)
+		}
+		if strings.Count(text, p.at) != 1 {
+			return 0, fmt.Errorf("%s of this Go has %d of the line that a patch goes to, not one: %q", p.file, strings.Count(text, p.at), p.at)
+		}
+		library[p.file] = strings.Replace(text, p.at, p.text, 1)
+	}
+	for file, text := range library {
+		if err := put(filepath.Join(linked, "src", file), "library/"+file, text); err != nil {
+			return 0, err
+		}
+	}
+	if list, err = overlay("edge.json"); err != nil {
+		return 0, err
+	}
+	if err := run("test", "-c", "-trimpath", "-vet=off", "-tags", "edge", "-overlay", list, "-o", filepath.Join(work, "edge"), "./internal/edge"); err != nil {
+		return 0, err
+	}
+	inner, err := fenced(work, here)
+	if err != nil {
+		return 0, err
+	}
+	inner.Dir, inner.Stdout, inner.Stderr = here, os.Stdout, os.Stderr
+	err = inner.Run()
+	if inner.ProcessState == nil {
+		return 0, err
+	}
+	return inner.ProcessState.ExitCode(), nil
+}
+
+var packageMain = regexp.MustCompile(`(?m)^package main$`)
+
+const trustTheFake = `package main
+
+import (
+	"crypto/x509"
+	"os"
+)
+
+func init() {
+	pool := x509.NewCertPool()
+	pem, _ := os.ReadFile(os.Getenv("SSL_CERT_FILE"))
+	pool.AppendCertsFromPEM(pem)
+	x509.SetFallbackRoots(pool)
+}
+`
+
+// keychain answers for macOS's security, with a folder in the asker's home.
+const keychain = `package main
+
+import (
+	"crypto/sha256"
+	"fmt"
+	"os"
+	"path/filepath"
+)
+
+func main() {
+	flags := map[string]string{}
+	for i := 2; i+1 < len(os.Args); i += 1 {
+		flags[os.Args[i]] = os.Args[i+1]
+	}
+	dir := filepath.Join(os.Getenv("HOME"), "keychain")
+	item := filepath.Join(dir, fmt.Sprintf("%x", sha256.Sum256([]byte(flags["-s"]+"\x00"+flags["-a"]))))
+	secret, err := os.ReadFile(item)
+	switch {
+	case os.Args[1] == "add-generic-password":
+		os.MkdirAll(dir, 0o700)
+		err = os.WriteFile(item, []byte(flags["-w"]), 0o600)
+	case err != nil:
+		fmt.Fprintln(os.Stderr, "security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain.")
+		os.Exit(44)
+	case os.Args[1] == "find-generic-password":
+		fmt.Println(string(secret))
+	case os.Args[1] == "delete-generic-password":
+		err = os.Remove(item)
+	}
+	if err != nil {
+		os.Exit(1)
+	}
+}
+`
+
+// planted is the product files that a patch changes, each with its changed copy.
+func planted(root, work, fault string) (map[string]string, error) {
+	text, err := os.ReadFile(fault)
+	if err != nil {
+		return nil, err
+	}
+	copies := filepath.Join(work, "fault")
+	changed := map[string]string{}
+	for line := range strings.Lines(string(text)) {
+		file, ok := strings.CutPrefix(strings.TrimSpace(line), "+++ b/")
+		if !ok {
+			continue
+		}
+		changed[file] = filepath.Join(copies, file)
+		if err := os.MkdirAll(filepath.Dir(changed[file]), 0o755); err != nil {
+			return nil, err
+		}
+		was, err := os.ReadFile(filepath.Join(root, file))
+		if err != nil {
+			return nil, err
+		}
+		if err := os.WriteFile(changed[file], was, 0o644); err != nil {
+			return nil, err
+		}
+	}
+	apply := exec.Command("patch", "-s", "-p1", "-i", fault)
+	apply.Dir = copies
+	if out, err := apply.CombinedOutput(); err != nil {
+		return nil, fmt.Errorf("the fault %s does not apply: %w\n%s", fault, err, out)
+	}
+	return changed, nil
+}
