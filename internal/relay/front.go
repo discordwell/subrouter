@@ -224,7 +224,7 @@ func (f *Front) goRound(w http.ResponseWriter, in *http.Request, t *turn) (await
 			return nil
 		case t.kind == broke:
 			f.logger.Warn("a box failed during a turn", "box", box.Name, "session", t.key.id(), "path", in.URL.Path, "error", t.err)
-			f.say(w, t, "failed", http.StatusBadGateway, "the box failed during this turn. Retry.")
+			f.say(w, t, "failed", http.StatusBadGateway, failedDuring)
 			return nil
 		case t.kind == elsewhere && t.to == nil:
 			f.say(w, t, "failed", http.StatusBadGateway, "the boxes do not agree on where this session goes")
@@ -253,6 +253,12 @@ func (f *Front) goRound(w http.ResponseWriter, in *http.Request, t *turn) (await
 // the boxes said in this round and from nothing else. It is the box to ask, or
 // the boxes to wait for. Neither means that nobody will take the turn.
 func (t *turn) next(mayMove bool) (ask *Box, wait []*Box) {
+	if t.doubt != nil { // that box may be running it
+		if t.said[t.doubt.box].ending == unasked {
+			return t.doubt.box, nil
+		}
+		return nil, []*Box{t.doubt.box}
+	}
 	for _, box := range []*Box{t.expects, t.home} {
 		if box != nil && t.said[box].ending == unasked {
 			return box, nil
@@ -399,6 +405,10 @@ func (f *Front) stopWaiting(t *turn, outcome string) {
 // refuse ends a turn that nobody took, with what a box said to it if one said
 // something.
 func (f *Front) refuse(w http.ResponseWriter, t *turn, outcome string) {
+	if t.doubt != nil {
+		f.say(w, t, outcome, http.StatusBadGateway, failedDuring)
+		return
+	}
 	r := t.refusal
 	if message := f.shutOut(t); message != "" && (r == nil || r.box.Here == nil) {
 		if r != nil {
@@ -451,6 +461,8 @@ func (f *Front) shutOut(t *turn) string {
 	}
 	return "box " + strings.Join(names, " and ") + " did not take this machine's token. If that lasts, run \"subrouter token list\" there to see what became of it. " + f.NewToken
 }
+
+const failedDuring = "the box failed during this turn. Retry."
 
 // say answers a turn in the front's own words, as a server error that Claude Code
 // and Codex try again.

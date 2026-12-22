@@ -252,7 +252,14 @@ func (s Server) keepTurnBody(next http.Handler) http.Handler {
 		defer turn.release()
 		r = r.WithContext(context.WithValue(r.Context(), turnBodiesKey{}, turn))
 		r = withRelayTurn(r)
-		if relayTurnOf(r.Context()) != nil {
+		if brought := relayTurnOf(r.Context()); brought != nil {
+			if brought.number != "" {
+				turns := s.Lifecycle.turns
+				turns.Come(brought.number)
+				defer turns.End(brought.number)
+				brought.body.part = func() { turns.Part(brought.number) }
+				brought.body.begin = func() bool { return turns.Begin(brought.number) }
+			}
 			// The relay's word for a packed body's length, which is reserved
 			// and then allocated before a byte of it is unpacked.
 			if r.ContentLength > replayablePostMaxBodyBytes {

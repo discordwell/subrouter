@@ -79,6 +79,8 @@ type relayTurn struct {
 	hide bool
 	// left: its session is no longer on the box that this daemon may know.
 	left bool
+	// number is the front's for this turn, "" from an older one (relay.Numbers).
+	number string
 }
 
 type relayTurnKey struct{}
@@ -91,11 +93,13 @@ func withRelayTurn(r *http.Request) *http.Request {
 	front := r.Header.Get(relay.FrontHeader)
 	r.Header.Del(relay.ReachesHeader)
 	r.Header.Del(relay.PackedHeader)
+	number := r.Header.Get(relay.NumberHeader)
 	r.Header.Del(relay.FrontHeader)
+	r.Header.Del(relay.NumberHeader)
 	if !isRelay || remotePoolInboundHop(r) != 0 {
 		return r
 	}
-	turn := &relayTurn{reaches: map[string]bool{}, keptBack: r.Header.Get("Expect") != "", front: front != "", decides: front == relay.FrontDecides, hide: r.Header.Get(relay.HideHeader) != "",
+	turn := &relayTurn{reaches: map[string]bool{}, keptBack: r.Header.Get("Expect") != "", front: front != "", decides: front == relay.FrontDecides, hide: r.Header.Get(relay.HideHeader) != "", number: number,
 		body: &lateBody{from: r.Body, length: r.ContentLength, turn: turnBodiesFrom(r.Context())}}
 	r.Header.Del("Expect") // the relay's word to net/http here, and no provider's
 	if how, length, ok := strings.Cut(packed, " "); ok && how == relay.PackedZstd {
@@ -133,6 +137,11 @@ type lateBody struct {
 	packed bool
 	length int64 // the client's, -1 when unknown
 	turn   *turnBodies
+	// part is told of each piece of the body that comes. begin is asked once all of
+	// it has, and before anything runs: it is false when this box has told the turn's
+	// front that it does not have it.
+	part  func()
+	begin func() bool
 
 	once   sync.Once
 	kept   *session.Body
@@ -143,8 +152,12 @@ type lateBody struct {
 func (b *lateBody) load() {
 	b.once.Do(func() {
 		from := io.Reader(b.from)
+		if b.part != nil {
+			b.part()
+			from = tellingReader{b.from, b.part}
+		}
 		if b.packed {
-			unpack, err := zstd.NewReader(b.from, zstd.WithDecoderConcurrency(1), zstd.WithDecoderLowmem(true), zstd.WithDecoderMaxWindow(8<<20))
+			unpack, err := zstd.NewReader(from, zstd.WithDecoderConcurrency(1), zstd.WithDecoderLowmem(true), zstd.WithDecoderMaxWindow(8<<20))
 			if err != nil {
 				b.err = err
 				return
@@ -157,6 +170,9 @@ func (b *lateBody) load() {
 		if err == nil && int64(len(data)) > replayablePostMaxBodyBytes {
 			err = errBodyTooLarge
 		}
+		if err == nil && b.begin != nil && !b.begin() {
+			err = errors.New("this turn came after its front was told that it had not")
+		}
 		if b.err = err; err == nil {
 			b.kept = b.turn.keep(data)
 			b.reader, b.err = b.kept.Open()
@@ -166,6 +182,18 @@ func (b *lateBody) load() {
 
 // Kept is the whole body, or nil when it could not be read or was read from.
 // session.BodyFrom asks for it.
+// tellingReader tells of each piece that it reads.
+type tellingReader struct {
+	io.Reader
+	tell func()
+}
+
+func (r tellingReader) Read(p []byte) (int, error) {
+	n, err := r.Reader.Read(p)
+	r.tell()
+	return n, err
+}
+
 func (b *lateBody) Kept() *session.Body {
 	if b.load(); b.err != nil {
 		return nil

@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"strings"
 	"sync"
@@ -222,14 +223,18 @@ func ownFailure(err error) bool {
 // refused before its first byte goes out on another connection.
 type boxConn struct {
 	net.Conn
-	box  *Box
-	near bool
+	box    *Box
+	near   bool
+	heard  atomic.Int64           // when the box last spoke on it
+	worker atomic.Pointer[string] // the process at its other end, nil until it has said so
 }
 
 func (c *boxConn) Read(p []byte) (int, error) {
 	n, err := c.Conn.Read(p)
 	if n > 0 {
-		c.box.heard.Store(time.Now().UnixNano())
+		now := time.Now().UnixNano()
+		c.heard.Store(now)
+		c.box.heard.Store(now)
 	}
 	return n, err
 }
@@ -244,21 +249,36 @@ func (c *boxConn) Write(p []byte) (int, error) {
 // ask is one question to the box whether it is there. Only its own answer
 // counts, and a box that is leaving gives one too.
 func (b *Box) ask(ctx context.Context, over http.RoundTripper) error {
+	_, err := b.question(ctx, over, "")
+	return err
+}
+
+// question is ask with one about a turn beside it (HasHeader).
+func (b *Box) question(ctx context.Context, over http.RoundTripper, has string) (http.Header, error) {
 	ctx, cancel := context.WithTimeout(ctx, dialTimeout)
 	defer cancel()
+	var conn *boxConn
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(got httptrace.GotConnInfo) { conn, _ = got.Conn.(*boxConn) }})
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, b.base.String()+"/_subrouter/ready", nil)
 	if err != nil {
-		return err
+		return nil, err
+	}
+	if has != "" {
+		request.Header.Set(HasHeader, has)
+		request.Header.Set("Authorization", "Bearer "+b.token)
 	}
 	response, err := over.RoundTrip(request)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer response.Body.Close()
+	if conn != nil {
+		conn.noteWorker(response.Header)
+	}
 	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 64<<10))
 	own := response.Header.Get(PackedHeader) != ""
 	if b.unpacks.Store(own); !own && response.StatusCode != http.StatusOK {
-		return fmt.Errorf("asked whether it is ready, it answered %s", response.Status)
+		return nil, fmt.Errorf("asked whether it is ready, it answered %s", response.Status)
 	}
-	return nil
+	return response.Header, nil
 }

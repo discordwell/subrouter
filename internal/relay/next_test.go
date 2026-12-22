@@ -110,6 +110,13 @@ func TestWhereATurnGoesNext(t *testing.T) {
 			}
 		}
 	}
+	for _, said := range words {
+		turn := &turn{boxes: boxes, home: b, expects: b, doubt: &sending{box: a}, round: round{said: map[*Box]word{a: {ending: said}}}}
+		ask, wait := turn.next(true)
+		if said == unasked && ask != a || said != unasked && (ask != nil || len(wait) != 1 || wait[0] != a) {
+			t.Errorf("a may be running the turn, and is %v: it asks %v and waits for %d", said, ask, len(wait))
+		}
+	}
 	if cases < 7000 {
 		t.Error(fmt.Sprint("only ", cases, " cases"))
 	}
