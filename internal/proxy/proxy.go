@@ -2306,8 +2306,8 @@ type NormalizedUsage struct {
 	// session here. Published so no consumer has to reconstruct it.
 	//
 	// Every tool that reconstructed it eventually disagreed with the router:
-	// cmd/subrouter and internal/proxy each kept a `>= 0.40` copy, srdash and
-	// claudemode kept a third in Python, and the dashboard printed "0/6 above
+	// cmd/subrouter and internal/proxy each kept a `>= 0.40` copy, two Python
+	// tools kept a third, and the dashboard printed "0/6 above
 	// floor" for a pool the daemon was routing to happily. Eligibility is a
 	// burn rate over a window whose length the consumer may not even receive,
 	// so reconstructing it is guesswork with extra steps.
@@ -4582,7 +4582,7 @@ func (s Server) routeTable() []serverRoute {
 		// to see capacity to be rankable at all -- the cross-pool ranking reads usage-status,
 		// and without it a publicly-reached peer is invisible to the scheduler
 		// and would simply never be chosen. Privately these keep requireAdmin,
-		// so loopback tooling (srq, srdash, the board) is unchanged.
+		// so loopback tooling (srq, the board) is unchanged.
 		//
 		// A named PEER token (PATCHES §43.1) reads usage-status, the roster
 		// its daemon ranks this pool on, here on the public listener, and
@@ -7660,7 +7660,7 @@ func (s Server) requireAdmin(next func(http.ResponseWriter, *http.Request)) http
 //
 //   - Browser fetch metadata, on every admin request whatever authorizes it.
 //     A request the browser labels cross-site, or whose Origin is not its own
-//     Host, is refused. The sr CLI, srq, srdash (which fetches server-side),
+//     Host, is refused. The sr CLI, srq,
 //     the peer fallthrough client and every SDK send neither header, so they
 //     are unaffected.
 //   - The Host header, only where loopback position is the credential. A

@@ -14,7 +14,7 @@ The daemon decides where a session goes, and it publishes that decision. Read it
 
 `sr status` is a view for the human at the terminal. It does not show the router's ranking. [Read `sr status`](#read-sr-status) explains its columns.
 
-A Codex account enrolled with owner claims has the ID `codex-owner-<hash>`, and its `usage-status` row carries the hash in `email` as well. Its `label` normally holds its login email. `sr status` shows such an account by its login email. `sr plot`, `srq pool`, `srdash` and the pool board name every account by its `label`, or by its ID when it has none, and `srq pool --json` gives both, as `id` and `name`. A command that takes an account, such as `srq dir`, takes the ID.
+A Codex account enrolled with owner claims has the ID `codex-owner-<hash>`, and its `usage-status` row carries the hash in `email` as well. Its `label` normally holds its login email. `sr status` shows such an account by its login email. `sr plot`, `srq pool` and the pool board name every account by its `label`, or by its ID when it has none, and `srq pool --json` gives both, as `id` and `name`. A command that takes an account, such as `srq dir`, takes the ID.
 
 ### Read `sr status`
 
@@ -320,7 +320,6 @@ Do not derive the session ID from transcript file names. The newest file under `
 
 Other tools in `ops/bin`:
 
-- `srdash` serves a page on `127.0.0.1:31416` with every pool this Mac can reach. `srdash --once` prints the same data as JSON.
 - `sr-triage` explains, read-only, why `sr` does nothing.
 - `srprobe` sends a request shaped like Claude Code's through a daemon.
 

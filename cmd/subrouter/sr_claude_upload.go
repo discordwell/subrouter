@@ -520,7 +520,7 @@ func claudeCacheTTLExported() bool {
 // are a known brick class: one bad key takes down every session on the
 // machine, including the ones that never go near `sr`. So the cutover writers
 // (sr setup, the storage and server switches, the ~/.claude account import,
-// claudemode, the quickstart script) leave ENABLE_TOOL_SEARCH out of it, and the
+// the quickstart script) leave ENABLE_TOOL_SEARCH out of it, and the
 // setup detector does not report its absence as pending work, until the owner
 // signs off on the routed-session canary (PATCHES §29.9.1). A
 // routed `sr claude` launch still gets it through the environment
