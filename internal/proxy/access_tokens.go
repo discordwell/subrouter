@@ -152,7 +152,7 @@ func (s Server) logTokenRefused(token accesstoken.Token, reason string) {
 // staticCredentialUseInterval is how often a request made with a STATIC token
 // outside the proxy path is logged. The proxy path logs every request with
 // caller=; the roster reads and admin requests the static tokens still make
-// (the peer link, srdash, sr) would otherwise never show, and "caller=static:*
+// (the peer link, sr) would otherwise never show, and "caller=static:*
 // has stopped appearing" is how an operator knows a static token can go.
 const staticCredentialUseInterval = time.Hour
 
