@@ -7435,3 +7435,12 @@ Five tests in `cmd/subrouter` are red under `sr-local-ci` on the Mac at every co
 - Knobs: none.
 - Code: `cmd/subrouter/sr_claude_move.go` (`renameClaudeProfile`), `internal/agents/claude/store.go` (`RenameProfile`)
 - Tests: `TestARenameInTheMiddleOfAMoveIsRefused`, which renamed before the change
+
+## 164. An account's meters stay fresh from its answers when it has paid usage
+
+- What: an answer whose headers replace each of the account's meters renews the age of its reading, whether or not the reading names paid usage (the `extra` window).
+- Why: headers never carry paid usage, and one window that was not replaced kept the whole reading at its old age. When Anthropic refused the usage page for longer than a reading lasts, the box then published no figures for the account, though each answer brought new ones. A laptop could not rank it.
+- Paid usage itself stays as old as the last usage read. It is shown, and nothing ranks on it.
+- Knobs: none.
+- Code: `internal/proxy/claude_response_evidence.go` (`observeClaudeQuotaHeaders`)
+- Tests: `TestAnswersRenewAReadingThatNamesPaidUsage`, which kept the old age before the change

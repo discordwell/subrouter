@@ -209,6 +209,39 @@ func TestPassiveClaudeAccountWindowsKeepOrderAndPartialBuckets(t *testing.T) {
 	}
 }
 
+// TestAnswersRenewAReadingThatNamesPaidUsage: headers never carry paid usage, so
+// a reading that names it once stayed as old as the last usage read.
+func TestAnswersRenewAReadingThatNamesPaidUsage(t *testing.T) {
+	account := passiveClaudeAccount("token", "grant-v1")
+	read := time.Now().Add(-20 * time.Minute)
+	fiveHour := passiveClaudeHeader("5h", "0.7")
+	fiveHour.Set("Anthropic-Ratelimit-Unified-5h-Reset", strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10))
+	for _, c := range []struct {
+		answer  string
+		headers http.Header
+		renewed bool
+	}{
+		{"every meter", passiveClaudeAccountQuotaHeaders(), true},
+		{"the 5h meter alone", fiveHour, false},
+	} {
+		ref := &AccountRef{accounts: []accounts.Account{account}, usageWindows: map[string]usageWindowsEntry{
+			account.ID + "\x00" + string(account.Provider): {at: read, credentialKey: usageWindowsCredentialKey(account), windows: []accounts.UsageWindow{
+				{Name: "5h", UsedPercent: 1, ResetAt: time.Now().Add(time.Hour)},
+				{Name: "7d", UsedPercent: 1, ResetAt: time.Now().Add(72 * time.Hour)},
+				{Name: "extra", UsedPercent: 3, ExtraUsage: &accounts.ExtraUsageInfo{}},
+			}},
+		}}
+		ref.observeClaudeQuotaHeaders(account, c.headers, time.Now().Add(-time.Second))
+		entry := ref.usageWindows[account.ID+"\x00"+string(account.Provider)]
+		if renewed := entry.at.After(read); renewed != c.renewed {
+			t.Errorf("an answer with %s: renewed %t, want %t", c.answer, renewed, c.renewed)
+		}
+		if len(entry.windows) != 3 {
+			t.Errorf("an answer with %s left %d windows, want all 3", c.answer, len(entry.windows))
+		}
+	}
+}
+
 func TestPassiveClaudePartialFeatureHeadersKeepOlderBucketsAged(t *testing.T) {
 	account := passiveClaudeAccount("token", "grant-v1")
 	ref := &AccountRef{accounts: []accounts.Account{account}}

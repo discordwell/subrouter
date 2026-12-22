@@ -136,7 +136,8 @@ func (r *AccountRef) observeClaudeQuotaHeaders(routed accounts.Account, header h
 				replaced[usageWindowMergeKey(window)] = true
 			}
 			for _, window := range base {
-				if window.Feature == "" && !replaced[usageWindowMergeKey(window)] {
+				// Paid usage never comes in headers, and nothing ranks on it.
+				if window.Feature == "" && window.ExtraUsage == nil && !replaced[usageWindowMergeKey(window)] {
 					entryAt = entry.at
 					break
 				}
