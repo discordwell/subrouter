@@ -7137,6 +7137,7 @@ Five tests in `cmd/subrouter` are red under `sr-local-ci` on the Mac at every co
 - Tests: `TestAnAccountSettlesWhereRefusalsBegin` (429s above 35 sessions: 27 to 39 run, and all 60 wanted once they end), `TestWhatLowersASessionCap`, `TestTheGateFindsACapAndPublishesIt`, `srq selftest`
 - Amends: §70 (the tuning band), §72 and §146.3 (four sessions after a burst 429)
 
+
 ### 154.2. Two chats placed on the laptop at once no longer take one refugee slot
 
 - What: a refugee (§67) counts on its new local account from the moment it is placed. It counted a moment later, once its hold on the box was cleared, so a second chat placed in that moment took the same slot, and the account got one refugee more than its limit.
@@ -7144,3 +7145,15 @@ Five tests in `cmd/subrouter` are red under `sr-local-ci` on the Mac at every co
 - Knobs: none.
 - Code: `internal/proxy/refugee.go` (`putRefugeeHere`)
 - Tests: `TestRacingRefugeesKeepEachAccountsCap`
+
+### 156.2. A restart keeps the measured burn
+
+- What: a daemon saves what its sessions were measured to spend every 30 seconds, in `session-burn.json` beside the session store, and goes on from it at the next start. What each account's sessions had spent fades over the two hours it stands for, as it does without a restart. The pool's last figure is what a session is taken to spend until 10 new session-hours have been measured, for up to 24 hours. So a quiet night no longer ends on the default either.
+- What: a first start with nothing saved takes 0.0075 of a week an hour for a Claude session, and not 0.015. The accounts of both boxes had 0.006 to 0.012 in each hour from 00Z to 06Z on 2026-12-22, 0.0075 on average. Codex, which nobody measures, keeps 0.015.
+- Why: on 2026-12-22 at 06:02Z three daemons restarted and measured anew from 0.015. At that figure an account burns down from 48% left. One with 46% and 9 hours to go took 4 sessions, and four with 21 to 42% and 30 to 56 hours took one each, where 16 was right.
+- It did not fade everywhere. The default counted as 10 session-hours for good, so a box with 30 sessions at 0.005 would read 0.009 after half an hour, 0.0075 after one and 0.0064 at best. A daemon with one account that is held to one session never gathers the hours to leave the default.
+- A file that is missing or damaged is a first start. One that cannot be written logs a Warn and changes nothing else.
+- Knobs: none. Delete the file to measure anew.
+- Code: `internal/proxy/session_burn.go`, `selectacct/pace.go` (`RestoreBurned`), `internal/budget/budget.go` (`ClaudeBurn`)
+- Tests: `TestARestartKeepsTheMeasuredBurn`, which gave 4 sessions for 16 and 1 for 16 before the change
+- Amends: §156 (the measure)

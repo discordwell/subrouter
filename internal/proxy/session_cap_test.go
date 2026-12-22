@@ -105,7 +105,7 @@ func TestTheGateFindsACapAndPublishesIt(t *testing.T) {
 	published := func() int {
 		row := AccountUsageStatus{}
 		row.ID, row.Provider = "roomy", accounts.ProviderClaude
-		return box.server.withSessionFigures([]AccountUsageStatus{row})[0].SessionCap
+		return box.server.withSessionFigures([]AccountUsageStatus{row}, time.Now())[0].SessionCap
 	}
 	now := time.Now()
 	spent := http.Header{"Anthropic-Ratelimit-Unified-Status": {"rejected"}}

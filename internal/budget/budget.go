@@ -64,10 +64,12 @@ type Reset struct {
 
 const (
 	// DefaultBurn is what a running session is taken to spend an hour where
-	// nothing was measured (PATCHES §72). It is on the high side of what was
-	// seen since, so that an unmeasured account gets too few sessions and not
-	// too many.
+	// nobody measures it, as on Codex (PATCHES §72).
 	DefaultBurn = 0.015
+	// ClaudeBurn is what a Claude session is taken to spend an hour at a first
+	// start. The accounts of two daemons had 0.006 to 0.012 in each of the six
+	// hours to 2026-12-22T06Z, 0.0075 on average.
+	ClaudeBurn = 0.0075
 	// evidence is how many hours of running sessions a measured burn needs to
 	// count as much as what is assumed without it. The meters move in whole
 	// percents, and over ten hours one percent is 0.001 of a week an hour.
@@ -100,11 +102,18 @@ func (m Meter) counts(model string) bool { return m.Model == "" || m.Model == mo
 
 // Burned is budget that sessions spent, and the hours they ran for, all of them
 // added up.
-type Burned struct{ Spent, Hours float64 }
+type Burned struct {
+	Spent float64 `json:"spent"`
+	Hours float64 `json:"hours"`
+}
+
+// Enough reports whether what was measured counts for more than what is assumed
+// without it.
+func (b Burned) Enough() bool { return b.Hours >= evidence }
 
 // PerSession is what one running session spends an hour, by what was measured
 // and, as far as that is little, by what is assumed without it: what the pool's
-// sessions spend for one account's, and DefaultBurn for the pool's.
+// sessions spend for one account's, and what they spent last for the pool's.
 func (b Burned) PerSession(assumed float64) float64 {
 	return (b.Spent + evidence*assumed) / (b.Hours + evidence)
 }
