@@ -222,7 +222,7 @@ func (s Server) writeAccountSelectionUnavailable(w http.ResponseWriter, r *http.
 			message = fmt.Sprintf("%s (retry after %ds)", message, ceilSeconds(retryAt.Sub(now)))
 		}
 	}
-	http.Error(w, message, http.StatusServiceUnavailable)
+	http.Error(w, message+s.tokenRefusals(r), http.StatusServiceUnavailable)
 }
 
 // poolExhaustedResponse is the transport equivalent of
@@ -239,7 +239,7 @@ func (s Server) poolExhaustedResponse(exhausted *poolExhaustedError, req *http.R
 		StatusCode: http.StatusServiceUnavailable,
 		Status:     "503 Service Unavailable",
 		Header:     header,
-		Body:       io.NopCloser(strings.NewReader(exhausted.tell(req, exhausted) + "\n")),
+		Body:       io.NopCloser(strings.NewReader(exhausted.tell(req, exhausted) + s.tokenRefusals(req) + "\n")),
 		Request:    req,
 	}
 }

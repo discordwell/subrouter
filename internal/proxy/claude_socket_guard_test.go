@@ -46,17 +46,11 @@ type socketGuardRig struct {
 	guard        *ClaudeSocketGuard
 	logs         *syncBuffer
 	upstreamHits atomic.Int64
-	peerHits     atomic.Int64
 }
 
 type socketGuardOptions struct {
 	// upstream stands in for Anthropic; nil answers 200 {}.
 	upstream http.HandlerFunc
-	// peer, when set, is a peer daemon (SUBROUTER_REMOTE_POOL). Its usage read
-	// is answered empty, so it is served untargeted.
-	peer http.HandlerFunc
-	// noAccounts leaves the daemon without a Claude account of its own.
-	noAccounts bool
 	// refuseLoopback is SUBROUTER_ALLOW_LOOPBACK_PROXY off: the placeholder
 	// cannot pass the proxy token.
 	refuseLoopback bool
@@ -81,28 +75,8 @@ func newSocketGuardRig(t *testing.T, opts socketGuardOptions) *socketGuardRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var pool *RemotePool
-	if opts.peer != nil {
-		peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if answeredHealth(w, r) {
-				return
-			}
-			if r.URL.Path == remotePoolUsagePath {
-				return
-			}
-			rig.peerHits.Add(1)
-			_, _ = io.Copy(io.Discard, r.Body)
-			opts.peer(w, r)
-		}))
-		t.Cleanup(peer.Close)
-		pool = NewRemotePool(peer.URL, "", "")
-	}
-	var pooled []accounts.Account
-	var scores []selectacct.Score
-	if !opts.noAccounts {
-		pooled = []accounts.Account{{ID: socketGuardAccount, Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok-solo"}}
-		scores = []selectacct.Score{{AccountID: socketGuardAccount, Provider: accounts.ProviderClaude, Headroom: 1, ShortHeadroom: 1, Fresh: true}}
-	}
+	pooled := []accounts.Account{{ID: socketGuardAccount, Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok-solo"}}
+	scores := []selectacct.Score{{AccountID: socketGuardAccount, Provider: accounts.ProviderClaude, Headroom: 1, ShortHeadroom: 1, Fresh: true}}
 	dir := t.TempDir()
 	store, err := session.NewStore(filepath.Join(dir, "sessions.json"))
 	if err != nil {
@@ -122,7 +96,6 @@ func newSocketGuardRig(t *testing.T, opts socketGuardOptions) *socketGuardRig {
 		IdentityAccountID:              socketGuardAccount,
 		IdentityPinRequired:            true,
 		Hold:                           opts.hold,
-		RemotePool:                     pool,
 		ClaudeSocketGuard:              rig.guard,
 		claudeCosts:                    newClaudeCostStore(filepath.Join(dir, "claude-cost-state.json")),
 	}
@@ -269,63 +242,32 @@ func requireGuardAnswer(t *testing.T, reply socketReply, status int) {
 	}
 }
 
-// Every source of a 401 a socket client could meet is answered 503: the daemon
-// refusing the caller, and a peer relaying its own 401. Anthropic's own never
-// gets this far (login_refused_test.go). Before the guard, each reached
-// Claude Code as the 401 its calibration shows, which Claude Code answers by
-// sending the human's stored login whenever that login's token is fresh.
-func TestClaudeSocketAnswers503ForEvery401(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		opts   socketGuardOptions
-		method string
-		path   string
-		// peerHits is what the socket request may cost: one attempt, never a
-		// hold's repeats.
-		peerHits int64
-	}{
-		{
-			name:   "the daemon refuses the caller",
-			opts:   socketGuardOptions{refuseLoopback: true, hold: holdTestPolicy(2 * time.Second)},
-			method: http.MethodPost,
-			path:   "/v1/messages?beta=true",
-		},
-		{
-			name: "a peer relays a 401",
-			opts: socketGuardOptions{
-				noAccounts: true,
-				peer:       answerError(http.StatusUnauthorized, "authentication_error", "invalid x-api-key"),
-				hold:       holdTestPolicy(2 * time.Second),
-			},
-			method:   http.MethodPost,
-			path:     "/v1/messages?beta=true",
-			peerHits: 1,
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			calibration := newSocketGuardRig(t, tc.opts)
-			unguarded := claudeCode(t, calibration.tcp.URL, tc.method, tc.path, ClaudeSocketPlaceholderToken, "sess-401")
-			if unguarded.status != http.StatusUnauthorized {
-				t.Fatalf("calibration: off the socket the request got %d %q, want the 401 the guard replaces", unguarded.status, unguarded.body)
-			}
+// The daemon's own refusal of a caller is answered 503. Anthropic's 401 and a
+// box's never get this far (login_refused_test.go, token_refused_test.go).
+// Before the guard, each reached Claude Code as the 401 its calibration shows,
+// which Claude Code answers by sending the human's stored login whenever that
+// login's token is fresh.
+func TestClaudeSocketAnswers503ForA401(t *testing.T) {
+	const path = "/v1/messages?beta=true"
+	opts := socketGuardOptions{refuseLoopback: true, hold: holdTestPolicy(2 * time.Second)}
+	calibration := newSocketGuardRig(t, opts)
+	unguarded := claudeCode(t, calibration.tcp.URL, http.MethodPost, path, ClaudeSocketPlaceholderToken, "sess-401")
+	if unguarded.status != http.StatusUnauthorized {
+		t.Fatalf("calibration: off the socket the request got %d %q, want the 401 the guard replaces", unguarded.status, unguarded.body)
+	}
 
-			rig := newSocketGuardRig(t, tc.opts)
-			reply := claudeCode(t, rig.socket.URL, tc.method, tc.path, ClaudeSocketPlaceholderToken, "sess-401")
-			requireGuardAnswer(t, reply, http.StatusUnauthorized)
-			if got := rig.peerHits.Load(); got != tc.peerHits {
-				t.Fatalf("peer hits = %d, want %d", got, tc.peerHits)
-			}
-			if strings.Contains(rig.logs.String(), "proxy hold started") {
-				t.Fatalf("the 401 started a hold:\n%s", rig.logs.String())
-			}
-			if got := rig.guard.Status().RefusalsAnswered503; got != 1 {
-				t.Fatalf("refusals_answered_503 = %d, want 1", got)
-			}
-			if !strings.Contains(rig.logs.String(), "claude socket answered 503 in place of a refusal") ||
-				!strings.Contains(rig.logs.String(), "status=401") {
-				t.Fatalf("no log line for the rewrite:\n%s", rig.logs.String())
-			}
-		})
+	rig := newSocketGuardRig(t, opts)
+	reply := claudeCode(t, rig.socket.URL, http.MethodPost, path, ClaudeSocketPlaceholderToken, "sess-401")
+	requireGuardAnswer(t, reply, http.StatusUnauthorized)
+	if strings.Contains(rig.logs.String(), "proxy hold started") {
+		t.Fatalf("the 401 started a hold:\n%s", rig.logs.String())
+	}
+	if got := rig.guard.Status().RefusalsAnswered503; got != 1 {
+		t.Fatalf("refusals_answered_503 = %d, want 1", got)
+	}
+	if !strings.Contains(rig.logs.String(), "claude socket answered 503 in place of a refusal") ||
+		!strings.Contains(rig.logs.String(), "status=401") {
+		t.Fatalf("no log line for the rewrite:\n%s", rig.logs.String())
 	}
 }
 

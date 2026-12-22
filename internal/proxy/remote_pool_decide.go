@@ -1351,8 +1351,8 @@ func (s Server) firstUsablePeer(r *http.Request, turn *remotePoolTurn) *RemotePo
 // which a hold of it waits for (PATCHES §133), or none: this caller may use at
 // least one peer, no peer answered the turn or may be running it, and every
 // peer it may use either failed before the request left or was skipped for
-// its open breaker. A peer down at its check with nothing here to start it is
-// left out: holding the turn would wait for nothing (PATCHES §132).
+// its open breaker. A peer that is not worth waiting for is left out: holding
+// the turn would wait for nothing.
 func (s Server) peersUnreachable(r *http.Request, turn *remotePoolTurn) []string {
 	if turn == nil || !s.peerForwardingAllowed(r) {
 		return nil
@@ -1365,7 +1365,7 @@ func (s Server) peersUnreachable(r *http.Request, turn *remotePoolTurn) []string
 	now := time.Now()
 	var unreached []string
 	for _, p := range s.peers() {
-		if !p.allows(clientRemoteIP(r)) || p.downAtCheck() {
+		if !p.allows(clientRemoteIP(r)) || !p.worthWaitingFor() {
 			continue
 		}
 		// The turn booked each peer it skipped for its breaker. One it
@@ -1660,8 +1660,11 @@ func (s Server) serveHeldTurn(w http.ResponseWriter, r *http.Request, provider a
 		turn.mu.Unlock()
 		if out.Unreachable {
 			why := "peer_unreachable"
-			if !out.NeverSent {
+			switch {
+			case !out.NeverSent:
 				why = "peer_may_run"
+			case out.Switch.Reason == tokenRefusedReason:
+				why = tokenRefusedReason
 			}
 			return s.strandedOnPeer(w, r, provider, poolModel, p, hold, mode, agentType, sessionID, why, turn, true)
 		}
@@ -1681,13 +1684,13 @@ func (s Server) serveHeldTurn(w http.ResponseWriter, r *http.Request, provider a
 // (placeRefugee). A Codex websocket upgrade is
 // never held, but its HTTP fallback is: Codex 0.170.0 retries a 502 upgrade
 // for about 7 s, then falls back to HTTPS (measured), so it is answered 502.
-// A side request, a session the peer has only been claimed for, or a turn no
-// hold carries (holding off, or a request the hold cannot carry) moves:
-// ranked across every pool, or,
-// with keepLocal, served locally this once with the hold kept. It reports
-// whether it answered.
+// A side request, a session the peer has only been claimed for, a turn whose
+// peer goes on refusing this machine's token, or a turn no hold carries
+// (holding off, or a request the hold cannot carry) moves: ranked across every
+// pool, or, with keepLocal, served locally this once with the hold kept. It
+// reports whether it answered.
 func (s Server) strandedOnPeer(w http.ResponseWriter, r *http.Request, provider accounts.Provider, poolModel string, p *RemotePool, hold remotePoolDelegation, mode remotePoolHoldMode, agentType, sessionID, why string, turn *remotePoolTurn, keepLocal bool) bool {
-	stranded := mode == remotePoolHoldSet && hold.claim == 0
+	stranded := mode == remotePoolHoldSet && hold.claim == 0 && !p.refusal.Lasts(time.Now())
 	if stranded && p.breaker.foundDown() {
 		return s.placeRefugee(w, r, provider, poolModel, agentType, sessionID, p, hold, turn)
 	}
@@ -1700,7 +1703,11 @@ func (s Server) strandedOnPeer(w http.ResponseWriter, r *http.Request, provider 
 		}
 		return false
 	}
-	holdStranded(w, r, waitsForItsCache, agentType, sessionID, p.name(), hold.Account, "warm_wait:"+why, "peer "+p.name()+" could not be reached")
+	message := "peer " + p.name() + " could not be reached"
+	if why == tokenRefusedReason {
+		message = "peer " + p.name() + " did not take this machine's token"
+	}
+	holdStranded(w, r, waitsForItsCache, agentType, sessionID, p.name(), hold.Account, "warm_wait:"+why, message)
 	return true
 }
 

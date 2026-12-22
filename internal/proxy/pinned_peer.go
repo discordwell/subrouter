@@ -107,10 +107,8 @@ func (s Server) servePinAcrossPeers(w http.ResponseWriter, r *http.Request, agen
 			if turn.mayRun.has(p.name()) {
 				return pinNotAsked
 			}
-			// A peer down at its check, with nothing here to start it, is not waited
-			// for (PATCHES §132).
 			if !turn.peerUsable(s, p, r) {
-				unreached = unreached || !p.downAtCheck()
+				unreached = unreached || p.worthWaitingFor()
 				continue
 			}
 			out := s.serveOnePeerAttempt(w, pinned, p, agentType, sessionID, body, remotePoolHoldNone, "")
@@ -126,7 +124,7 @@ func (s Server) servePinAcrossPeers(w http.ResponseWriter, r *http.Request, agen
 				if !out.NeverSent {
 					return pinNotAsked
 				}
-				unreached = unreached || !p.downAtCheck()
+				unreached = unreached || p.worthWaitingFor()
 			default:
 				return pinNotAsked
 			}

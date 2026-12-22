@@ -37,20 +37,19 @@ import (
 //
 // So a connection on the Claude socket never receives either. The guard sits
 // outside the private listener's whole handler, so it covers every path and
-// every source -- a peer's relayed 401, the daemon's own refusal of a caller;
-// an Anthropic 401 is a 503 before it gets here, for every client
-// (login_refused.go) -- and answers 503 instead, with a body of its own (the
-// original carries the very words Claude Code matches) and no header of the
-// original's. Claude Code retries a 503
-// like any server error, and each retry is a fresh selection; a 401 on a
-// model turn has already marked the credential that gave it.
+// every source, such as the daemon's own refusal of a caller. Neither an
+// Anthropic 401 (login_refused.go) nor a peer's refusal of this daemon's token
+// (token_refused.go) gets here, for any client. The guard answers 503 instead,
+// with a body of its own (the original carries the very words Claude Code
+// matches) and no header of the original's. Claude Code retries a 503 like any
+// server error, and each retry is a fresh selection; a 401 on a model turn has
+// already marked the credential that gave it.
 //
 // The 503 is not held (PATCHES §58). The 401s that reach a client are the
 // ones the handler's own failover could not get past, and the ones that repeat
-// -- a peer that refuses this daemon's token, the pinned identity's
-// credential, a session lease -- would hold every request for the whole
-// deadline, and Claude Code would start a new hold with each retry of the
-// answer.
+// -- the pinned identity's credential, a session lease -- would hold every
+// request for the whole deadline, and Claude Code would start a new hold with
+// each retry of the answer.
 //
 // Claude Code honours `x-claude-code-route-final-answer` only under a route
 // registered in-process (runner mode), so that header cannot stop the
