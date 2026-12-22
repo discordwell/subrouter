@@ -65,8 +65,7 @@ import (
 //     `sr status` shows the same accounts from the daemon;
 //   - `sr server status <name>`: not runServerHealth but serverStatusFor,
 //     which first heals the entry (healAdminServer may rewrite servers.json
-//     from Tailscale) and, with the Claude web balance opted in, scrapes
-//     balances and posts them to the box;
+//     from Tailscale);
 //   - `sr claude env`: it prints one line, but resolving the directory
 //     (ClaudeConfigDir) migrates the profile's shared Claude state and takes
 //     its locks, and the line exists to point a `claude auth login` at a

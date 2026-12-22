@@ -474,11 +474,10 @@ const privateMissTTL = 30 * time.Second
 
 // serverAdminReach remembers, for one sr command (srRunner.run sets it), the
 // entries whose private URL could not be used. `sr server status` makes
-// several admin requests and pushes each Claude web balance under one short
-// clock; without it each would pay the refusal, or the bounded dial behind a
-// kill switch, again, and every balance after the first would run out of
-// time. Only a failure that never connected is remembered, and never one
-// the caller's own clock caused. A nil *serverAdminReach remembers nothing.
+// several admin requests; without it each would pay the refusal, or the
+// bounded dial behind a kill switch, again. Only a failure that never
+// connected is remembered, and never one the caller's own clock caused. A nil
+// *serverAdminReach remembers nothing.
 type serverAdminReach struct {
 	misses sync.Map // reachKey -> privateMiss
 }

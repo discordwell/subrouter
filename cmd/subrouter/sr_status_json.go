@@ -327,12 +327,7 @@ func (r srRunner) serverStatusJSONFor(ctx context.Context, server srServerConfig
 		return fmt.Errorf("server %s does not serve /_subrouter/usage-status, so %s status --json has no data; upgrade the server", server.Name, r.programOrSubrouter())
 	}
 	rows := usageRowsFromServerUsageStatuses(usage)
-	fresh := enrichClaudeRowsWithWebBalancesFresh(ctx, rows)
-	if err := writeSRStatusJSON(r.out, rows, server.Name, time.Now()); err != nil {
-		return err
-	}
-	r.pushClaudeWebBalances(ctx, server, fresh)
-	return nil
+	return writeSRStatusJSON(r.out, rows, server.Name, time.Now())
 }
 
 // cloudStatusJSON is the --json form of cloudStatus for hosted credential
