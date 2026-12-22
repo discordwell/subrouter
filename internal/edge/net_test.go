@@ -86,7 +86,7 @@ func (n *memNet) Dial(ctx context.Context, d *net.Dialer, network, address strin
 	}
 	fail := func(err error) (net.Conn, error) {
 		if err == context.DeadlineExceeded {
-			err = os.ErrDeadlineExceeded
+			err = net.EdgeTimeout
 		}
 		return nil, &net.OpError{Op: "dial", Net: "tcp", Addr: text(address), Err: err}
 	}

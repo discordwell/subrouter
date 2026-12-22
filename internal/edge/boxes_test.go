@@ -91,6 +91,21 @@ var boxes = []Scenario{
 			time.Sleep(5 * time.Second)
 		}
 	}},
+	{"all-windows-roll-at-once", virtual, func(s *Stage) {
+		// What happens today, and no promise. Step 16 turns it round: once a chat was refused, the account where its cache
+		// is warm comes first, if it was answered there within the hour and can serve it (decided 2026-12-22).
+		m1, b1 := liked("m1"), liked("b1")
+		rolls := time.Now().Add(40 * time.Minute)
+		m1.Five, m1.FiveRolls, b1.FiveRolls = 100, rolls, rolls
+		mac, _ := s.macAndBox([]*Account{m1}, []*Account{b1})
+		c := mac.chat("s1", opus)
+		c.turn()
+		s.set("b1", func(a *Account) { a.Five = 100 })
+		c.turn()
+		time.Sleep(time.Until(rolls.Add(10 * time.Second)))
+		s.say("half an hour after its last answer on b1, the five hours of both accounts roll at once")
+		c.turn()
+	}},
 	{"a-lent-turn-breaks-off", virtual, func(s *Stage) {
 		mac, _ := s.macAndBox([]*Account{liked("m1")}, []*Account{disliked("b1")})
 		s.lab.closed(Trouble{From: mac.id, To: "provider", Err: noName}, 40*time.Second)
@@ -228,7 +243,7 @@ var boxes = []Scenario{
 		s.say("the new worker has read where the chats live, and then the leaving one placed s2")
 		_ = leaving.down()
 		time.Sleep(time.Second)
-		s.set("b1", func(a *Account) { a.Week = 96 })
+		s.set("m1", func(a *Account) { a.Week, a.WeekRolls = 10, hours(5) })
 		mac.settle()
 		s.say("a new chat would go to the laptop's own account now")
 		n.turn()

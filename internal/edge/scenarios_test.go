@@ -466,6 +466,22 @@ var oneMachine = []Scenario{
 			time.Sleep(time.Second)
 		}
 	}},
+	{"a-window-that-rolled-under-a-chat", virtual, func(s *Stage) {
+		d := s.daemon("mac")
+		rolls := time.Now().Add(25 * time.Minute)
+		d.hold(&Account{Name: "a1", Week: 40, WeekRolls: hours(20), FiveRolls: rolls}, &Account{Name: "a2", Week: 40, WeekRolls: hours(100)},
+			&Account{Name: "c1", Codex: true, Week: 40, WeekRolls: hours(20), FiveRolls: rolls}, &Account{Name: "c2", Codex: true, Week: 40, WeekRolls: hours(100)})
+		c, x := d.chat("s1", opus), d.chat("x1", gpt)
+		c.turn()
+		x.turn()
+		time.Sleep(15 * time.Minute)
+		s.set("a1", func(a *Account) { a.Five = 100 })
+		s.set("c1", func(a *Account) { a.Five = 100 })
+		time.Sleep(time.Until(rolls.Add(3 * time.Minute)))
+		s.say("the five hours of both accounts were used up for ten minutes, and three minutes ago they rolled")
+		c.turn()
+		x.turn()
+	}},
 	{"an-outage-of-five-minutes", virtual, func(s *Stage) {
 		d := s.daemon("mac")
 		d.hold(&Account{Name: "a1", Week: 50}, &Account{Name: "a2", Week: 50})
@@ -584,6 +600,19 @@ var oneMachine = []Scenario{
 			c.turn()
 			d.chat(fmt.Sprintf("n%d", i), opus).turn()
 		}
+	}},
+	{"a-deploy-while-codex-thinks", virtual, func(s *Stage) {
+		mac := s.lab.machine("mac")
+		mac.up()
+		mac.hold(&Account{Name: "c1", Codex: true, Week: 40}, &Account{Name: "c2", Codex: true, Week: 40, WeekRolls: hours(120)})
+		c := mac.chat("x1", gpt)
+		c.SocketTurn()
+		s.set("c1", func(a *Account) { a.Next = []Answer{{Slow: 40 * time.Second}} })
+		time.AfterFunc(5*time.Second, mac.deploy)
+		s.say("the model thinks for 40 seconds, and after five the daemon is updated")
+		c.SocketTurn()
+		time.Sleep(time.Minute)
+		c.SocketTurn()
 	}},
 	{"codex-is-throttled-for-a-moment", both, func(s *Stage) {
 		d := s.daemon("mac")

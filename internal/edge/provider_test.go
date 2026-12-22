@@ -68,6 +68,7 @@ type Account struct {
 	revoked              map[string]bool // access tokens that the provider ended early
 	expires              time.Time
 	generation           int
+	told                 bool      // somebody was told that its login ended
 	rolled               time.Time // when a limit that it was at rolled
 	reads                []time.Time
 }
@@ -287,6 +288,9 @@ func (w *World) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 	w.leaks(path, r.Header)
 	a := w.who(r)
 	id := turnID.FindString(string(body))
+	if a != nil && a.Dead {
+		a.told = true
+	}
 	if !a.lets(r, now) {
 		name := "a login that nobody has"
 		if a != nil {
@@ -390,6 +394,7 @@ func (w *World) token(path string, body []byte, now time.Time) (int, any) {
 				return 403, map[string]any{"error": map[string]string{"type": "account_on_hold", "message": "account_on_hold: this account is restricted"}}
 			}
 			if a.Dead {
+				a.told = true
 				w.tape.line("  provider refuses to renew %s", a.Name)
 				return 400, map[string]string{"error": "invalid_grant", "error_description": "Refresh token not found or invalid"}
 			}
