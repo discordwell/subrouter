@@ -257,6 +257,31 @@ class Kit(unittest.TestCase):
         self.assertEqual(self.units("box-2"), ["subrouter.service", "subrouter.socket", "tailscaled.service"])
         self.assertEqual(self.units("box"), [])
 
+    def test_start_asks_the_other_machine_first(self):
+        """The last guard, for a daemon that comes up on the other machine after everything before it was right."""
+        sys.path.insert(0, KIT)
+        self.addCleanup(sys.path.remove, KIT)
+        import box
+
+        class Seen:
+            def __init__(self, **seen):
+                self.name, self.seen, self.did = "box", dict({"running": False, "lock": "held", "listens": "100.64.0.10:31415"}, **seen), []
+
+            def look(self):
+                return self.seen
+
+            def op(self, operation):
+                self.did.append(operation)
+        for other in (Seen(running=True), Seen(lock="this"), Seen(lock="none")):
+            new = Seen()
+            with self.assertRaisesRegex(box.Stop, "refusing to start a second daemon on one state: box"):
+                box.start(new, other)
+            self.assertEqual(new.did, [])
+        for other in (Seen(), Seen(lock="another"), Seen(lock="none", listens="")):
+            new = Seen()
+            box.start(new, other)
+            self.assertEqual(new.did, ["start"])
+
     def test_a_daemon_started_by_hand_on_the_prepared_machine_is_noticed(self):
         self.expects_violations = True
         self.a_box()
@@ -316,7 +341,7 @@ class Kit(unittest.TestCase):
                         self.assertNotIn("Traceback", first)
                     if rc and not self.serving(folder):
                         self.assertRegex(first, r"\[[5-9]/10\]|\[10/10\]|\[./4\]", "nothing serves, before the stop")
-                    second = self.box(*command, folder=folder)
+                    second = self.box(*command, folder=folder) if rc else "none was needed"
                     try:
                         check(folder)
                     except AssertionError as why:
@@ -347,16 +372,11 @@ class Kit(unittest.TestCase):
     def test_back_again_after_each_failure(self):
         self.a_box()
         self.box("resize", "box", "--plan", "medium_3_0")
-        rounds = []
 
         def returned(folder):
-            # A failure in the last step may come after the move was written down. The second `back` is then a move of its own.
-            at = json.loads(slurp(folder + "/home/.config/subrouter/boxes/box.json"))["instance"]
-            rounds.append(at)
-            self.ends_on(at, off="box" if at == "box-2" else "box-2", folder=folder)
+            self.ends_on("box", off="box-2", folder=folder)
         # The other steps are a resize's own.
         self.after_each_failure(self.dir, ["back", "box"], returned, only=r" (stop \d+|pull .*|start|own)\b|static-ip")
-        self.assertLessEqual(set(rounds), {"box"})
 
     def test_undo_a_resize_after_each_failure(self):
         self.a_box()
