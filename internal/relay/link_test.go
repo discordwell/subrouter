@@ -28,7 +28,7 @@ import (
 // in a container with a delayed link. LINK_BOX runs the box's end,
 // LINK_CLIENT=address the client's.
 
-const linkTurns = 15
+const linkTurns = 9
 
 // TestLinkBox stands for a box: it reads the body, unpacks it, and answers.
 func TestLinkBox(t *testing.T) {
@@ -92,20 +92,29 @@ func TestLinkClient(t *testing.T) {
 			return nil
 		}}
 	}
-	box, err := ParseBox("https://"+address+"#"+string(pin), pinned)
-	if err != nil {
-		t.Fatal(err)
-	}
-	r, err := New([]*Box{box}, "token", slog.New(slog.DiscardHandler))
-	if err != nil {
-		t.Fatal(err)
-	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go r.KeepWarm(ctx)
-	time.Sleep(2 * time.Second)
-	front := httptest.NewServer(r)
-	defer front.Close()
+	// A relay for each way, so that each has a connection that was idle since
+	// its own last turn, as an agent's is.
+	relayed := func(packed bool) string {
+		box, err := ParseBox("https://"+address+"#"+string(pin), pinned)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, err := New([]*Box{box}, "token", slog.New(slog.DiscardHandler))
+		if err != nil {
+			t.Fatal(err)
+		}
+		go r.KeepWarm(ctx)
+		time.Sleep(2 * time.Second)
+		box.unpacks.Store(packed)
+		front := httptest.NewServer(r)
+		t.Cleanup(front.Close)
+		return front.URL
+	}
+	plain := relayed(false)
+	packed := relayed(true)
+	unplaced := relayed(true)
 
 	direct := func(keepAlive bool) *http.Client {
 		return &http.Client{Transport: &http.Transport{TLSClientConfig: pinned(""), DisableKeepAlives: !keepAlive, DisableCompression: true,
@@ -131,28 +140,27 @@ func TestLinkClient(t *testing.T) {
 		return upload, first
 	}
 	ways := []struct {
-		label          string
-		client         *http.Client
-		url            string
-		packed, placed bool
+		label  string
+		client *http.Client
+		url    string
+		placed bool
 	}{
-		{"before: a new connection each turn", direct(false), "https://" + address, false, true},
-		{"before: a connection kept open", direct(true), "https://" + address, false, true},
-		{"relay, nothing compressed", http.DefaultClient, front.URL, false, true},
-		{"relay", http.DefaultClient, front.URL, true, true},
-		{"relay, the first turn of a session", http.DefaultClient, front.URL, true, false},
+		{"before: a new connection each turn", direct(false), "https://" + address, true},
+		{"before: a connection kept open", direct(true), "https://" + address, true},
+		{"relay, nothing compressed", http.DefaultClient, plain, true},
+		{"relay", http.DefaultClient, packed, true},
+		{"relay, the first turn of a session", http.DefaultClient, unplaced, false},
 	}
 	uploads, firsts := make([][]int, len(ways)), make([][]int, len(ways))
 	// The ways take turns, so that what the machine or the kernel does
 	// meanwhile falls on all of them. The first round opens the connections.
 	for round := range linkTurns + 1 {
 		for i, way := range ways {
-			box.unpacks.Store(way.packed)
 			session := "s" + strconv.Itoa(i)
 			if !way.placed {
 				session += "-" + strconv.Itoa(round)
 			}
-			time.Sleep(time.Second) // the agent works
+			time.Sleep(2 * time.Second)
 			upload, first := send(way.client, way.url, session)
 			if round > 0 {
 				uploads[i], firsts[i] = append(uploads[i], upload), append(firsts[i], first)

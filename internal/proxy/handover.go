@@ -303,6 +303,9 @@ func (s Server) handoverAllowed(r *http.Request) bool {
 		return false
 	}
 	caller, ok := s.proxyCaller(r)
+	if s.publicSurface && caller.label == callerOpen {
+		return false
+	}
 	return ok && caller.role != accesstoken.RoleMembership && caller.role != accesstoken.RoleAdmin
 }
 

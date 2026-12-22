@@ -163,22 +163,27 @@ func (r *Relay) ServeHTTP(w http.ResponseWriter, in *http.Request) {
 		http.Error(w, "this is a relay; ask a box", http.StatusNotFound)
 		return
 	}
-	body, err := io.ReadAll(io.LimitReader(in.Body, bodyMax+1))
-	if err != nil {
+	var whole bytes.Buffer
+	if in.ContentLength > 0 && in.ContentLength <= bodyMax {
+		whole.Grow(int(in.ContentLength) + bytes.MinRead)
+	}
+	if _, err := whole.ReadFrom(io.LimitReader(in.Body, bodyMax+1)); err != nil {
 		http.Error(w, "the request body was cut", http.StatusBadRequest)
 		return
 	}
+	body := whole.Bytes()
 	if len(body) > bodyMax {
 		http.Error(w, "the request body is too large", http.StatusRequestEntityTooLarge)
 		return
 	}
 	t := &turn{body: body, packed: sync.OnceValue(func() []byte { return pack(in.Header, body) })}
 	id := session.ExtractRoutingID(in)
-	if named, model := session.NamedInBody(in, body, bodyInspectMax); id == "" || in.Header.Get("X-Subrouter-Model") == "" {
+	named, model := session.NamedInBody(in, body, bodyInspectMax)
+	if in.Header.Get("X-Subrouter-Model") == "" {
 		t.model = model
-		if id == "" {
-			id, t.session = named, named
-		}
+	}
+	if id == "" {
+		id, t.session = named, named
 	}
 	t.key = placeKey{agent: session.ExtractAgentType(in), session: id, subagent: in.Header.Get("X-Claude-Code-Agent-Id")}
 	in.Body = http.NoBody

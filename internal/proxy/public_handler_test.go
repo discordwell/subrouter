@@ -189,6 +189,8 @@ func TestPublicHandlerGrantsNothingUnderTokenlessAdmin(t *testing.T) {
 		"/_subrouter/account-status": true,
 		"/_subrouter/usage-status":   true,
 	}
+	// The other box's routes answer everyone else as if they were not there.
+	hidden := map[string]bool{placePath: true, whosePath: true, clientTokensPath: true}
 	credentials := []struct {
 		name  string
 		apply func(*http.Request)
@@ -221,6 +223,9 @@ func TestPublicHandlerGrantsNothingUnderTokenlessAdmin(t *testing.T) {
 				"/_subrouter/ready":        true,
 				"/_subrouter/accounts":     true, // read-only, proxy-token gated publicly
 				"/_subrouter/usage-status": true, // read-only, proxy-token gated publicly
+				placePath:                  true, // the other box, by its token (PATCHES §153)
+				whosePath:                  true, // the same
+				clientTokensPath:           true, // the same
 				"/":                        true, // the provider proxy
 			}
 			for _, route := range server.normalized().routeTable() {
@@ -234,7 +239,7 @@ func TestPublicHandlerGrantsNothingUnderTokenlessAdmin(t *testing.T) {
 			examined := 0
 			for _, route := range server.normalized().routeTable() {
 				path := route.pattern
-				if path == "/" || (route.public && !roster[path]) {
+				if path == "/" || (route.public && !roster[path] && !hidden[path]) {
 					// The provider proxy and liveness/readiness are public by
 					// design.
 					continue
@@ -256,7 +261,7 @@ func TestPublicHandlerGrantsNothingUnderTokenlessAdmin(t *testing.T) {
 							rec := httptest.NewRecorder()
 							public.ServeHTTP(rec, req)
 							want := http.StatusNotFound
-							if route.public {
+							if route.public && !hidden[route.pattern] {
 								want = http.StatusUnauthorized
 							}
 							if rec.Code != want {
