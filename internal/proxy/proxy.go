@@ -14600,8 +14600,13 @@ func (s Server) refreshSelectedAccount(ctx context.Context, provider accounts.Pr
 	lastErr := err
 	oauthOnly := provider == accounts.ProviderCodex &&
 		(codexOAuthRequiredPath(r.URL.Path) || codexModelCatalogRequest(r))
+	// A week that is spent for the big models still takes Haiku (PATCHES §130).
+	poolModel := ""
+	if provider == accounts.ProviderClaude {
+		poolModel = claudePoolModel(session.ExtractModel(r, s.MaxBodyBytes))
+	}
 	for {
-		next, pickErr := s.retryAccount(ctx, provider, agentType, sessionID, userEmail, tried, oauthOnly)
+		next, pickErr := s.retryAccount(ctx, provider, poolModel, tried, oauthOnly)
 		if pickErr != nil {
 			return account, false, lastErr
 		}
@@ -14624,7 +14629,7 @@ func (s Server) refreshSelectedAccount(ctx context.Context, provider accounts.Pr
 	}
 }
 
-func (s Server) retryAccount(ctx context.Context, provider accounts.Provider, agentType, sessionID, userEmail string, tried map[string]struct{}, oauthOnly bool) (accounts.Account, error) {
+func (s Server) retryAccount(ctx context.Context, provider accounts.Provider, poolModel string, tried map[string]struct{}, oauthOnly bool) (accounts.Account, error) {
 	candidates := filterAccountsForProvider(s.accountListContext(ctx), provider)
 	if oauthOnly {
 		candidates = oauthAccounts(candidates)
@@ -14660,7 +14665,7 @@ func (s Server) retryAccount(ctx context.Context, provider accounts.Provider, ag
 		s.refreshUsageScoresForRequest(ctx)
 	}
 	// WithReserves for the same reason as oauthRetryAccount.
-	scheduler := s.scheduler().WithReserves(s.AccountReserves).
+	scheduler := s.scheduler().ForModel(poolModel).WithReserves(s.AccountReserves).
 		WithClosedAccounts(s.admissionGate().closedAccounts())
 	if s.Sessions != nil {
 		scheduler = scheduler.WithSessionCounts(SchedulerSessionCounts(s.Sessions)).
@@ -14689,7 +14694,7 @@ func (s Server) retryAccount(ctx context.Context, provider accounts.Provider, ag
 	staleCodexExhaustion := provider == accounts.ProviderCodex && account.AuthMode == accounts.AuthModeOAuth &&
 		!scheduler.InHoldout(providerKey, account.ID)
 	if scheduler.Evicted(providerKey, account.ID) && !staleCodexExhaustion {
-		return accounts.Account{}, s.poolExhaustedError(provider, untried, "")
+		return accounts.Account{}, s.poolExhaustedError(provider, untried, poolModel)
 	}
 	return account, nil
 }

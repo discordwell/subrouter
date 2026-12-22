@@ -1,6 +1,9 @@
 package proxy
 
 import (
+	"context"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -108,5 +111,40 @@ func TestARefusedLoginOnACodexSocketIsA503AndTheNextTryMoves(t *testing.T) {
 	}
 	if got := open(); got != http.StatusSwitchingProtocols {
 		t.Errorf("the next try: %d, want a socket on the other account", got)
+	}
+}
+
+// A dead login sends its turn on to the next account that takes the turn's
+// model. Anthropic serves Haiku on a week that is spent for the big models, and
+// that account was passed over.
+func TestADeadLoginSendsAHaikuTurnToTheSpentWeek(t *testing.T) {
+	rig := newSocketGuardRig(t, socketGuardOptions{})
+	server := rig.server
+	week := time.Now().Add(72 * time.Hour)
+	read := func(id string, used float64) selectacct.Score {
+		score := scoreFromUsageWindows(accounts.ProviderClaude, id, []accounts.UsageWindow{fiveHour(10, time.Now().Add(time.Hour)), sevenDay(used, week)})
+		score.Provider, score.Fresh = accounts.ProviderClaude, true
+		return score
+	}
+	server.Accounts = []accounts.Account{
+		{ID: "dead", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok-dead"},
+		{ID: "spent", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok-spent"},
+	}
+	server.SchedulerRef = selectacct.NewSchedulerRef(selectacct.NewScheduler([]selectacct.Score{read("dead", 35), read("spent", 100)}))
+	server.RefreshAccountFn = func(_ context.Context, account accounts.Account) (accounts.Account, error) {
+		if account.ID == "dead" {
+			return account, errors.New(`Claude OAuth refresh failed: 400 Bad Request: {"error":"invalid_grant"}`)
+		}
+		return account, nil
+	}
+	daemon := httptest.NewServer(server.Handler())
+	defer daemon.Close()
+	response, err := http.Post(daemon.URL+"/v1/messages", "application/json", strings.NewReader(`{"model":"claude-haiku-5","messages":[]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if body, _ := io.ReadAll(response.Body); response.StatusCode != http.StatusOK || response.Header.Get(subrouterAccountHeader) != "spent" {
+		t.Fatalf("%d on %q: %s", response.StatusCode, response.Header.Get(subrouterAccountHeader), body)
 	}
 }
