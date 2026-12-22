@@ -7,7 +7,6 @@ Tools and docs for running this fork on your own Mac and, optionally, your own L
 | `GETTING-STARTED.md` | The tutorial: from a fresh Mac to a working pool, and adding a box. |
 | `OPERATING.md` | Day-to-day operation: status and meters, dangerous commands, deploys, peers, held turns, saved resets, troubleshooting. |
 | `bin/srq` | Answers questions about the local daemon without its traps: `srq serving`, `srq pool`, `srq resets`, `srq burn`, `srq tokens`, `srq selftest`. `srq tokens` shows each account's tokens by kind, their cost at API list prices and how far they moved its meters. |
-| `bin/sr-plot` | Shows each account's 7-day burn pace in the terminal. `sr plot` runs it. |
 | `bin/srdash` | Shows every pool this machine can reach on one page. |
 | `bin/srprobe` | Sends a request shaped like Claude Code's through a daemon. |
 | `bin/sr-triage` | Explains, read-only, why `sr` does nothing. |
@@ -56,7 +55,6 @@ bash ops/deploy/tests/rehearse-standby.sh <scratch-dir> <subrouter binary> <toke
 docker run --rm --init --user "$(id -u):$(id -g)" -e HOME=/tmp -e GOCACHE=/tmp/go-cache -e GOPATH=/tmp/go \
   -v "$PWD:/src" -w /src/ops golang:1.26-bookworm go test -count=1 ./...   # the whole ops module on Linux, as CI runs it
 python3 ops/bin/srq selftest
-python3 ops/bin/sr-plot --selftest
 python3 ops/skills/revive-workflow-agents/test_wf_revive.py
 node --test ops/skills/revive-workflow-agents/test_wf_prefix.mjs
 node --test internal/proxy/pool_ui_page_test.mjs   # the pool board page; go test ./internal/proxy runs it too
