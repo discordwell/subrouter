@@ -29,7 +29,8 @@ jobs:
           - { name: "Worlds of a laptop and a box", args: "-run TestWorlds -kind a-box" }
           - { name: "Worlds of a laptop and two boxes", args: "-run TestWorlds -kind two-boxes" }
           - { name: "Worlds of rented machines", args: "-run TestWorlds -kind rented" }
-          # From the builds that the machines run now to this one, and back.
+          # From the builds that the machines run now to this one, and back: first the boxes' build, then the laptop's. This
+          # is the only place that names them. Change them in the commit after each deploy, to what the machines run then.
           - { name: "Updates", args: "-run 'TestScenarios/(an-update|a-fleet|what-the-older|fifty)'", old: "b806849a94da0f8176e2c6e848c8a5823668d6f8,65ad218792b31cd28213ad692824a0d6c82e9ff1" }
     steps:
       - name: Check out repository
