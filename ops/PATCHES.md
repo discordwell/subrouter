@@ -7357,3 +7357,16 @@ Five tests in `cmd/subrouter` are red under `sr-local-ci` on the Mac at every co
 - Code: `internal/proxy/auto_reset_expiry.go` (`autoResetExpiring`, `warnNotClaimed`), `internal/proxy/auto_reset.go` (`autoResetNextFor`)
 - Tests: `TestAResetNotClaimedInItsLastHourIsSaidOnce` and `TestEachReasonAndEachAccountNotClaimedGetsItsOwnLine`, which found no line before the change
 - Amends: §142 (which accounts the last hour passes over)
+
+### 160.2. In the last hour, a claim that Anthropic refused is tried again after ten minutes
+
+- What: in the last hour before a reset expires, an earlier automatic claim that Anthropic definitely refused holds back the next one for ten minutes and no longer. That goes for a refusal days before at the wall too. A definite refusal is `not_limited`, `ineligible`, `cooldown`, a 401 or 403, or a 429.
+- Why: "never twice" (§93.2) treated a plain no like a claim that may have landed. Until a reading showed the meter back, nothing followed. So the last hour had one try after a refusal and not the six of §142, and a refusal at the wall left it none. The ground is the owner's sentence of 2026-12-21 (§142, §160).
+- What stays: at the wall and on a reading, a refused claim holds as before. One that may have landed holds everywhere: `unavailable`, no answer, a 5xx, any other 4xx such as a 400. So does `already_used`, since an earlier request may be what used the reset.
+- The record on disk says `refused`, and when its reset expires. One from an older build does not, and counts as may have landed.
+- A claim outdates the block read before it (§46.7), and a daemon that nobody asks reads no other. The next try then goes by the reset that was refused, and the claim's own live read decides before anything is sent.
+- Not known: whether a refused claim starts a cooldown at Anthropic. If it does, the live read sees it and nothing more is sent until it ends.
+- Knobs: none.
+- Code: `internal/proxy/auto_reset_claim.go` (`resetRefusals`, `autoResetLatch`), `internal/proxy/auto_reset.go` (`autoResetNextFor`)
+- Tests: `TestOnlyADefiniteRefusalIsTriedAgainInTheLastHour`, `TestARefusedClaimIsSentSixTimesInTheHour`, `TestARefusalAtTheWallDaysBeforeDoesNotBlockTheLastHour`, `TestARefusalIsRememberedOverARestart`. On the code before this each of them had one claim where it wants more. `TestAFailedClaimLeavesTheTurnWithTodaysAnswer` is as it was.
+- Amends: §93.2 (never twice), §142 (what may be tried again)
