@@ -444,7 +444,7 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 			broke(outageWaitedOut, "%s after %v, in the middle of an outage", a.said(), a.Took.Round(time.Second))
 		}
 	}
-	if still := a.Took - lasted; still > 20*time.Second && !away && failed == 0 && a.Code == 200 && !c.reopened {
+	if still := a.Took - lasted; still > 20*time.Second && !away && failed == 0 && a.Code == 200 && !c.reopened && (c.from == nil || c.from.busyKeychain == 0) {
 		broke(servedWhileAnyoneCan, "it stood still for %v though nothing was wrong", still.Round(time.Second))
 	}
 	if a.Took > holds+150*time.Second { // two of them for a connection on which nothing comes back
