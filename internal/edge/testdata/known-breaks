@@ -3,4 +3,3 @@
 step 1 | served-while-anyone-can | codex-is-refused-a-socket | 429 "websocket: bad handshake"
 step 1 | served-while-anyone-can | codex-whose-login-ended-opens-a-socket | 401 "websocket: bad handshake"
 step 1 | outage-waited-out | codex-whose-login-ended-opens-a-socket | 401 "websocket: bad handshake"
-step 11 | refresh-token-once | a-renewal-that-takes-twenty-seconds | was presented again
