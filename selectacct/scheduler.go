@@ -32,6 +32,8 @@ type Score struct {
 	// (upstream #530). Pick never reads them: they say when, not whether.
 	ExhaustedResetAt      time.Time
 	ExhaustedResetUnknown bool
+	// windows are the ones the headroom above was read from (measure).
+	windows []LimitWindow
 	// WeeklyOnly marks an account whose provider publishes a weekly meter and
 	// NO short window at all -- Codex since OpenAI dropped the 5h bucket
 	// around 2026-07-12. Set only where the window set was actually read and

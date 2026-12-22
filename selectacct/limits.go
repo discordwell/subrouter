@@ -1,6 +1,8 @@
 package selectacct
 
 import (
+	"maps"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -476,49 +478,11 @@ func filterWindowsByModelKey(windows []LimitWindow, key string) []LimitWindow {
 }
 
 func scoreFromLimitWindows(accountID string, sessions int, windows []LimitWindow, modelKey string, claude claudeWeeklyContext, now time.Time) Score {
-	headroom := 1.0
-	shortHeadroom := 1.0
-	shortResetAfterSeconds := int64(0)
-	shortWindowSeconds := int64(0)
-	hasShortWindow := false
-	hasSpendCap := false
-	// exhaustedResetAt is when every window at zero headroom has reset: the
-	// latest of their resets, since the account stays exhausted until the
-	// last one clears (upstream #530).
-	var exhaustedResetAt time.Time
-	exhaustedResetUnknown := false
-	for _, window := range windows {
-		// The window set's shape (a short window, a spend cap) is recorded
-		// for every window: WeeklyOnly is a fact about what the provider
-		// publishes. Only a live window's reading counts (liveWindow).
-		if window.SpendCap {
-			hasSpendCap = true
-		}
-		if isShortWindow(window) {
-			hasShortWindow = true
-		}
-		if !liveWindow(window, now) {
-			continue
-		}
-		remaining := 1 - clampPercent(window.UsedPercent)/100
-		if remaining <= 0 {
-			if window.ResetAt.IsZero() {
-				exhaustedResetUnknown = true
-			} else if window.ResetAt.After(exhaustedResetAt) {
-				exhaustedResetAt = window.ResetAt
-			}
-		}
-		if remaining < headroom {
-			headroom = remaining
-		}
-		if isShortWindow(window) {
-			if remaining <= shortHeadroom {
-				shortHeadroom = remaining
-				shortResetAfterSeconds = window.ResetAfterSeconds
-				shortWindowSeconds = window.LimitWindowSeconds
-			}
-		}
-	}
+	// The window set's shape (a short window, a spend cap) is recorded for every
+	// window: WeeklyOnly is a fact about what the provider publishes. Only a
+	// live window's reading counts (measure).
+	hasShortWindow := slices.ContainsFunc(windows, isShortWindow)
+	hasSpendCap := slices.ContainsFunc(windows, func(window LimitWindow) bool { return window.SpendCap })
 	// With no short window, a non-Claude provider is metered on its week alone
 	// (WeeklyOnly below), so the week stands in for the short window and the
 	// new-session floor guards it. A Claude account with no 5h reading keeps
@@ -526,18 +490,10 @@ func scoreFromLimitWindows(accountID string, sessions int, windows []LimitWindow
 	// one would refuse the last 5% of a budget that expires at the roll. A
 	// spent week still reads exhausted through Headroom, and an upstream 429
 	// through its exhaustion mark.
+	score := Score{AccountID: accountID, Sessions: sessions, windows: windows}
+	score.measure(now)
 	if !hasShortWindow && !claude.family {
-		shortHeadroom = headroom
-	}
-	score := Score{
-		AccountID:              accountID,
-		Headroom:               headroom,
-		ShortHeadroom:          shortHeadroom,
-		ShortResetAfterSeconds: shortResetAfterSeconds,
-		ShortWindowSeconds:     shortWindowSeconds,
-		ExhaustedResetAt:       exhaustedResetAt,
-		ExhaustedResetUnknown:  exhaustedResetUnknown,
-		Sessions:               sessions,
+		score.ShortHeadroom = score.Headroom
 	}
 	if claude.family {
 		// Claude ordering runs on weekly pace in the Pick comparator, so
@@ -591,8 +547,62 @@ func scoreFromLimitWindows(accountID string, sessions int, windows []LimitWindow
 		// default this router makes (PATCHES.md §42).
 		score.WeeklyOnly = true
 	}
-	score.ExpiryPressure = expiryPressure(headroom, shortResetAfterSeconds)
+	score.ExpiryPressure = expiryPressure(score.Headroom, score.ShortResetAfterSeconds)
 	return score
+}
+
+// measure sets the headroom that the score's windows leave at now, and keeps
+// only the live ones: one that has rolled is empty (liveWindow).
+func (s *Score) measure(now time.Time) {
+	s.windows = slices.DeleteFunc(slices.Clone(s.windows), func(window LimitWindow) bool { return !liveWindow(window, now) })
+	s.Headroom, s.ShortHeadroom, s.ShortResetAfterSeconds, s.ShortWindowSeconds = 1, 1, 0, 0
+	s.ExhaustedResetAt, s.ExhaustedResetUnknown = time.Time{}, false
+	for _, window := range s.windows {
+		remaining := 1 - clampPercent(window.UsedPercent)/100
+		if remaining <= 0 {
+			if window.ResetAt.IsZero() {
+				s.ExhaustedResetUnknown = true
+			} else if window.ResetAt.After(s.ExhaustedResetAt) {
+				s.ExhaustedResetAt = window.ResetAt
+			}
+		}
+		s.Headroom = min(s.Headroom, remaining)
+		if isShortWindow(window) && remaining <= s.ShortHeadroom {
+			s.ShortHeadroom, s.ShortResetAfterSeconds, s.ShortWindowSeconds = remaining, window.ResetAfterSeconds, window.LimitWindowSeconds
+		}
+	}
+}
+
+// roll is the score as its windows leave it at now, and whether one of them has
+// rolled. A reading stands until the next one, which can be a while.
+func (s Score) roll(now time.Time) (Score, bool) {
+	rolled := slices.ContainsFunc(s.windows, func(window LimitWindow) bool { return !liveWindow(window, now) })
+	if rolled {
+		s.measure(now)
+		if s.WeeklyOnly {
+			s.ShortHeadroom = s.Headroom
+		}
+		if s.ShortResetAfterSeconds == 0 {
+			s.ExpiryPressure = 0
+		}
+	}
+	models, modelRolled := rollScores(s.ModelScores, now)
+	s.ModelScores = models
+	return s, rolled || modelRolled
+}
+
+// rollScores is scores with each as it is at now, and whether one has changed.
+func rollScores(scores map[string]Score, now time.Time) (map[string]Score, bool) {
+	out, changed := scores, false
+	for key, score := range scores {
+		if next, rolled := score.roll(now); rolled {
+			if !changed {
+				out, changed = maps.Clone(scores), true
+			}
+			out[key] = next
+		}
+	}
+	return out, changed
 }
 
 // Window length classes (upstream #379). A window up to shortWindowMaxSeconds

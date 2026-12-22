@@ -571,8 +571,17 @@ func (r *SchedulerRef) recoveryProbeReadyLocked(provider account.Provider, accou
 // recovered account's real quota stayed unroutable for hours. This matches the
 // scheduler-wide philosophy that scores are load-balancing hints and the
 // upstream response is the source of truth.
+//
+// A window that has rolled goes the same way (Score.roll).
 func (r *SchedulerRef) pruneExpired(now time.Time) {
 	r.mu.RLock()
+	if _, rolled := rollScores(r.scheduler.scores, now); rolled {
+		r.mu.RUnlock()
+		r.mu.Lock()
+		r.scheduler.scores, _ = rollScores(r.scheduler.scores, now)
+		r.mu.Unlock()
+		r.mu.RLock()
+	}
 	anyExpired := false
 	for _, until := range r.exhaustedUntil {
 		if !until.After(now) {
@@ -735,15 +744,7 @@ func (r *SchedulerRef) setLockedForScoreKeys(scheduler Scheduler, scoreKeys map[
 			if r.exhaustedUntil == nil {
 				r.exhaustedUntil = make(map[string]time.Time)
 			}
-			until := now.Add(DefaultExhaustedTTL)
-			if score.ShortResetAfterSeconds > 0 {
-				if fromReset := now.Add(time.Duration(score.ShortResetAfterSeconds) * time.Second); fromReset.After(until) {
-					until = fromReset
-				}
-			}
-			if cap := now.Add(8 * 24 * time.Hour); until.After(cap) {
-				until = cap
-			}
+			until := score.markUntil(now)
 			r.exhaustedUntil[key] = until
 		}
 	}
@@ -753,6 +754,19 @@ func (r *SchedulerRef) setLockedForScoreKeys(scheduler Scheduler, scoreKeys map[
 	r.scored = true
 	r.bumpScoreRevisionLocked()
 	r.pace.observeScores(r.scheduler)
+}
+
+// markUntil is how long a mark holds an account that a fresh reading shows
+// exhausted: never past the roll of the windows that exhaust it.
+func (s Score) markUntil(now time.Time) time.Time {
+	until := now.Add(max(DefaultExhaustedTTL, time.Duration(s.ShortResetAfterSeconds)*time.Second))
+	if cap := now.Add(8 * 24 * time.Hour); until.After(cap) {
+		until = cap
+	}
+	if clears, known := s.ExhaustionClearsAt(); known && clears.Before(until) {
+		return clears
+	}
+	return until
 }
 
 // AdvanceAccountGeneration invalidates refresh work computed from an older
@@ -1129,15 +1143,7 @@ func (r *SchedulerRef) retainExhaustedExpiriesForScoreKeysLocked(scoreKeys map[s
 				r.dropExhaustedMarkLocked(key)
 			}
 		case score.Fresh:
-			until := now.Add(DefaultExhaustedTTL)
-			if score.ShortResetAfterSeconds > 0 {
-				if fromReset := now.Add(time.Duration(score.ShortResetAfterSeconds) * time.Second); fromReset.After(until) {
-					until = fromReset
-				}
-			}
-			if cap := now.Add(8 * 24 * time.Hour); until.After(cap) {
-				until = cap
-			}
+			until := score.markUntil(now)
 			if until.After(r.exhaustedUntil[key]) {
 				r.exhaustedUntil[key] = until
 			}
