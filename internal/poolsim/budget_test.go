@@ -64,3 +64,26 @@ func TestAPolicyIsNotAskedAboutAResetNoReadingShows(t *testing.T) {
 	}
 	play(t, sc, asking{})
 }
+
+// The model decides the same behind the router's own gates, on whole-percent
+// readings that can be stale. What a policy serves and still holds is within a
+// tenth of a week of the model's alone, on average over the scenarios.
+func TestTheRealSchedulerKeepsTheModelsResult(t *testing.T) {
+	names := []string{"live 1x", "live 2x", "live 3x", "ramp", "early restart", "stale readings", "5 heavy +r", "mixed plans"}
+	apart := map[accounts.Provider]float64{}
+	for _, name := range names {
+		sc := named(t, name)
+		model, router := play(t, sc, NewBudget()), play(t, sc, NewRouter())
+		for provider, m := range model {
+			r := router[provider]
+			by := m.Served + m.AtEnd - r.Served - r.AtEnd
+			apart[provider] += by / float64(len(names))
+			t.Logf("%s, %s: %+.2f weeks", name, provider, by)
+		}
+	}
+	for provider, by := range apart {
+		if by > 0.1 {
+			t.Errorf("%s: the model in the router ends %.2f weeks short of the model", provider, by)
+		}
+	}
+}

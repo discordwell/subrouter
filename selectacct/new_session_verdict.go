@@ -168,12 +168,17 @@ func (c *RefugeeCap) UnmarshalJSON(data []byte) error {
 // scheduler selection builds (the proxy's selectionSchedulerFrom), so the
 // verdict is exactly as narrow as routing.
 //
-// The eligibility DECISION is usableForNewSession / endgameDrainEligible /
-// endgameAtCap / evicted / a closed admission queue / pin-only; the reason for an
-// ineligible, non-evicted, not-capped, open account is a label for which
-// clause of usableForNewSession refused it, read in that function's own order.
+// On a scheduler that ranks on budget it is the account's offer behind the
+// gates (budgetVerdict, PATCHES §146.3). Otherwise the eligibility DECISION is
+// usableForNewSession / endgameDrainEligible / endgameAtCap / evicted / a
+// closed admission queue / pin-only; the reason for an ineligible, non-evicted,
+// not-capped, open account is a label for which clause of usableForNewSession
+// refused it, read in that function's own order.
 func (s Scheduler) NewSessionVerdict(provider account.Provider, accountID string, now time.Time) NewSessionVerdict {
 	score := s.score(provider, accountID)
+	if _, published := score.peerVerdict(); s.onBudget && !published {
+		return score.budgetVerdict(now)
+	}
 	verdict := NewSessionVerdict{
 		Burndown:      score.endgameDrainEligible(now),
 		AtCap:         score.endgameAtCap(now) || score.loadAtCap(now),

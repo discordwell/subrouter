@@ -7,6 +7,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/budget"
 	"github.com/discordwell/subrouter/internal/proxy"
 	"github.com/discordwell/subrouter/selectacct"
 )
@@ -29,6 +30,11 @@ type Today struct {
 	// chosen is when the daemons last chose, zero when a claim has made the
 	// choice old.
 	chosen time.Time
+	// budget is set when some daemons rank new sessions on budget, as with
+	// SUBROUTER_BUDGET_ROUTING=1, and onBudget says which. Claims keep the
+	// rules.
+	budget   *Budget
+	onBudget map[string]bool
 }
 
 type daemon struct {
@@ -58,6 +64,16 @@ func scoredOf(a *Reading) scored {
 // NewToday returns the router as it runs, with no history.
 func NewToday() *Today {
 	return &Today{history: proxy.NewUsageHistory("", nil), daemons: map[string]*daemon{}, scored: map[string]scored{}}
+}
+
+// NewOnBudget returns the router with some daemons ranking on budget.
+func NewOnBudget(daemons ...string) *Today {
+	t := NewToday()
+	t.budget, t.onBudget = NewBudget(), map[string]bool{}
+	for _, name := range daemons {
+		t.onBudget[name] = true
+	}
+	return t
 }
 
 // Forget implements Forgetter: a restart clears the measured burn of live
@@ -138,20 +154,24 @@ func (t *Today) Place(p *Pool, model string) string {
 	t.choose(p)
 	provider := ProviderOf(model)
 	ranking := t.scheduler(p, home).ForModel(model)
-	candidates := candidatesOf(p, home, provider)
+	candidates := candidatesOf(p, provider, home)
 	for _, peer := range t.order {
 		if peer == home {
 			continue
 		}
 		own := t.scheduler(p, peer).ForModel(model)
-		for _, a := range candidatesOf(p, peer, provider) {
+		for _, a := range candidatesOf(p, provider, peer) {
 			verdict := own.NewSessionVerdict(provider, a.ID, p.Now)
 			score := own.ScoreFor(provider, a.ID)
 			if !verdict.Eligible || !score.Fresh {
 				continue
 			}
 			choice := t.daemons[peer].choices[selectacct.ScoreKey(provider, a.ID)]
-			ranking = ranking.WithScore(published(score, verdict, choice))
+			remote := published(score, verdict, choice)
+			if t.onBudget[home] {
+				remote.Budget = t.budget.read(p, readingOf(p, a.ID))
+			}
+			ranking = ranking.WithScore(remote)
 			candidates = append(candidates, a)
 		}
 	}
@@ -160,7 +180,7 @@ func (t *Today) Place(p *Pool, model string) string {
 	}
 	for _, peer := range t.order {
 		own := t.scheduler(p, peer).ForModel(model)
-		if picked, err := own.Pick(candidatesOf(p, peer, provider)); err == nil && !own.Evicted(provider, picked.ID) {
+		if picked, err := own.Pick(candidatesOf(p, provider, peer)); err == nil && !own.Evicted(provider, picked.ID) {
 			return picked.ID
 		}
 	}
@@ -178,10 +198,20 @@ func (t *Today) scheduler(p *Pool, name string) selectacct.Scheduler {
 		}
 		reserves[selectacct.ScoreKey(a.Provider, a.ID)] = a.Reserve
 		if t.scored[a.ID] != scoredOf(a) {
-			ranking = ranking.WithScore(t.score(p, a))
+			ranking = ranking.WithScore(score(p, a))
 		}
 	}
-	return ranking.WithClock(t.clock).WithReserves(reserves).WithLiveSessionCounts(live(p)).WithResetChoices(d.choices)
+	ranking = ranking.WithClock(t.clock).WithReserves(reserves).WithLiveSessionCounts(live(p)).WithResetChoices(d.choices)
+	if !t.onBudget[name] {
+		return ranking
+	}
+	budgets := map[string]*budget.Account{}
+	for _, a := range p.Accounts {
+		if holds := t.budget.read(p, a); a.Daemon == name && holds != nil {
+			budgets[selectacct.ScoreKey(a.Provider, a.ID)] = holds
+		}
+	}
+	return ranking.WithBudgets(budgets).RankOnBudget(true)
 }
 
 func (t *Today) scores(p *Pool, daemon string) selectacct.Scheduler {
@@ -189,7 +219,7 @@ func (t *Today) scores(p *Pool, daemon string) selectacct.Scheduler {
 	for _, a := range p.Accounts {
 		if a.Daemon == daemon {
 			t.scored[a.ID] = scoredOf(a)
-			scores = append(scores, t.score(p, a))
+			scores = append(scores, score(p, a))
 		}
 	}
 	return selectacct.NewScheduler(scores).WithClock(t.clock)
@@ -198,7 +228,7 @@ func (t *Today) scores(p *Pool, daemon string) selectacct.Scheduler {
 // lastGood is how long the daemon serves a reading it cannot renew as current.
 const lastGood = 15 * time.Minute
 
-func (t *Today) score(p *Pool, a *Reading) selectacct.Score {
+func score(p *Pool, a *Reading) selectacct.Score {
 	score := proxy.ScoreFromUsageWindowsAt(a.Provider, a.ID, windows(a), p.Now)
 	score.Fresh, score.MeasuredAt = p.Now.Sub(a.At) <= lastGood, a.At
 	for _, r := range a.Resets {
@@ -223,10 +253,16 @@ func published(score selectacct.Score, verdict selectacct.NewSessionVerdict, cho
 	}
 }
 
-func candidatesOf(p *Pool, daemon string, provider accounts.Provider) []accounts.Account {
+func readingOf(p *Pool, id string) *Reading {
+	return p.Accounts[slices.IndexFunc(p.Accounts, func(a *Reading) bool { return a.ID == id })]
+}
+
+// candidatesOf is a provider's accounts whose daemon answers, one daemon's or
+// all for "".
+func candidatesOf(p *Pool, provider accounts.Provider, daemon string) []accounts.Account {
 	var out []accounts.Account
 	for _, a := range p.Accounts {
-		if a.Daemon == daemon && a.Provider == provider && !a.Down {
+		if (daemon == "" || a.Daemon == daemon) && a.Provider == provider && !a.Down {
 			out = append(out, accounts.Account{ID: a.ID, Provider: provider, AuthMode: accounts.AuthModeOAuth})
 		}
 	}
