@@ -9653,7 +9653,7 @@ func (s Server) proxyHandler() http.Handler {
 				if neverSent {
 					s.refundUnservedDebit(requestProvider, account.ID)
 					switch {
-					case !peerAllowed:
+					case !peerAllowed, broughtByAFront(r):
 					case s.waitsForItsUpstream(r, sessionAgentType, sessionID, oneTurnHoldMode, crossPool.keptWarm()):
 						mark.reason, mark.stranded = "warm_wait:"+mark.reason, waitsForItsCache
 					case s.spillUnreachableTurn(w, r, proxyRequest, requestProvider, requestPoolModel,

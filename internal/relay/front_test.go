@@ -290,6 +290,11 @@ func TestOnlyASilenceOfTheBoxCounts(t *testing.T) {
 	if since, _ := b.silence(); since.IsZero() || since != since.Round(0) {
 		t.Error("a refused connection does not count, or not on the wall clock:", since)
 	}
+	b.lost(20*time.Minute, 20*time.Minute) // and then this machine slept
+	b.failed(time.Now(), syscall.ECONNREFUSED)
+	if since, _ := b.silence(); time.Since(since) > time.Minute {
+		t.Error("the time that this machine slept counts:", since)
+	}
 	began := time.Now()
 	b.answered()
 	b.failed(began, syscall.ECONNREFUSED)

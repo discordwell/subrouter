@@ -191,6 +191,9 @@ func (t *turn) stopWaiting(in *http.Request, outcome string) {
 }
 
 func (t *turn) why() string {
+	if t.out.kind == later && t.out.err != nil {
+		return t.out.err.Error() // the box's own words, as in the line before there was a front
+	}
 	if t.out.err != nil {
 		return t.out.kind.String() + ":" + t.out.err.Error()
 	}
@@ -285,8 +288,12 @@ func (t *turn) judge(status int, header http.Header) error {
 	case far && status == http.StatusUnauthorized:
 		// The box refuses this machine's token; it answers for a provider's 401 with
 		// a 503. Passed on, it would make Claude Code change to the user's own login
-		// (PATCHES §79).
-		return drop(later, "it does not take this machine's token")
+		// (PATCHES §79). It may just be reading its list of tokens again. After a
+		// minute it is a box that is closed to this machine.
+		if t.waiting() && time.Since(t.since) > time.Minute {
+			return drop(noRoom, tokenRefused)
+		}
+		return drop(later, tokenRefused)
 	case t.final:
 	case why != "":
 		return drop(later, why)
@@ -323,6 +330,8 @@ func (t *turn) judge(status int, header http.Header) error {
 	t.body.Release()
 	return nil
 }
+
+const tokenRefused = "it does not take this machine's token"
 
 var errNotTheAnswer = errors.New("not the answer")
 

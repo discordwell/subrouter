@@ -2404,6 +2404,17 @@ func (s Server) forwardToPeer(pool *RemotePool, r *http.Request, agentType, sess
 	// length, and a cut is logged (PATCHES §33).
 	s.watchPeerAnswer(pool, r, resp, agentType, sessionID, clientPath, target)
 
+	if resp.StatusCode == http.StatusUnauthorized && resp.Header.Get(remotePoolTargetRefusedHeader) == "" {
+		// The peer refuses this daemon's token; for a provider's 401 it answers
+		// 503, or stamps a target's. It is not the client's to read: Claude Code
+		// would change to the user's own login.
+		resp.Body.Close()
+		if s.Logger != nil {
+			s.Logger.Warn("remote pool peer does not take this daemon's token; serving this turn elsewhere",
+				"remote", pool.name(), "agent", agentType, "session", sessionID)
+		}
+		return notServed(peerForwardOutcome{Switch: accountSwitch{switchTransient, "token_refused"}, Status: resp.StatusCode})
+	}
 	sideRequest := mode == remotePoolHoldReadOnly
 	verdict := classifyAccountSwitch(accountSwitchEvidence{PeerStatus: resp.StatusCode, PeerHeader: resp.Header})
 	if pin != "" && pinNotHeldBy(resp, pin) {

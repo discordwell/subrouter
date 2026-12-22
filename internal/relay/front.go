@@ -472,13 +472,16 @@ func far(boxes []*Box) []*Box {
 // that refuses connections because there are too many gets no more of them.
 func (f *Front) Run(ctx context.Context) {
 	warmDue := time.Now()
-	for {
-		boxes := far(f.boxes())
+	for silent := 0; ; { // rounds in which a box was silent
+		began, boxes := time.Now(), far(f.boxes())
 		warm := !time.Now().Before(warmDue)
 		if warm {
 			warmDue = time.Now().Add(warmEvery)
 		}
 		failing := f.round(ctx, boxes, warm)
+		if silent++; !failing {
+			silent = 0
+		}
 		wait := time.Until(warmDue)
 		switch {
 		case failing && f.Room.Waiting() > 0:
@@ -490,9 +493,14 @@ func (f *Front) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-f.look:
-			// Whoever waits asks for a look each time: a silent box gets one knock
-			// in a while all the same.
-			if failing && !pause(ctx, time.Second) {
+			// Whoever waits asks for a look each time, and a silent box gets one
+			// knock in a while all the same. Only the first ones come fast: an idle
+			// tailnet link drops its first packet (PATCHES §16).
+			rest := knockEvery
+			if silent < 3 {
+				rest = time.Second
+			}
+			if failing && !pause(ctx, time.Until(began.Add(rest))) {
 				return
 			}
 		case <-f.warm:
