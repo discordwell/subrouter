@@ -68,6 +68,13 @@ type relayTurn struct {
 	keptBack bool
 	// handedOver: the peer took the session (placeOnPeer).
 	handedOver bool
+	// front: a front brings it (relay.FrontHeader), this daemon's own one here.
+	front, here bool
+	// decides: a daemon that sees more accounts than this one stands behind the
+	// front.
+	decides bool
+	// left: its session is no longer on the box that this daemon may know.
+	left bool
 }
 
 type relayTurnKey struct{}
@@ -77,12 +84,14 @@ func withRelayTurn(r *http.Request) *http.Request {
 	// An empty list is a relay's too: it reaches no other box.
 	named, isRelay := r.Header[relay.ReachesHeader]
 	packed := r.Header.Get(relay.PackedHeader)
+	front := r.Header.Get(relay.FrontHeader)
 	r.Header.Del(relay.ReachesHeader)
 	r.Header.Del(relay.PackedHeader)
+	r.Header.Del(relay.FrontHeader)
 	if !isRelay || remotePoolInboundHop(r) != 0 {
 		return r
 	}
-	turn := &relayTurn{reaches: map[string]bool{}, keptBack: r.Header.Get("Expect") != "",
+	turn := &relayTurn{reaches: map[string]bool{}, keptBack: r.Header.Get("Expect") != "", front: front != "", decides: front == relay.FrontDecides,
 		body: &lateBody{from: r.Body, length: r.ContentLength, turn: turnBodiesFrom(r.Context())}}
 	r.Header.Del("Expect") // the relay's word to net/http here, and no provider's
 	if how, length, ok := strings.Cut(packed, " "); ok && how == relay.PackedZstd {
@@ -231,7 +240,7 @@ func (s Server) placeOnPeer(pool *RemotePool, out *http.Request, path, model str
 			relay.GoToHeader:       {pool.Fingerprint},
 			subrouterAccountHeader: {response.Header.Get(subrouterAccountHeader)},
 			"Content-Type":         {"text/plain; charset=utf-8"},
-			http.CanonicalHeaderKey(subrouterReasonHeader): {"session_on_another_box"},
+			http.CanonicalHeaderKey(subrouterReasonHeader): {livesOnAnotherBox},
 		},
 		ContentLength: int64(len(message)), Body: io.NopCloser(strings.NewReader(message)),
 	}, nil
@@ -493,15 +502,17 @@ func (s Server) sendToItsBox(w http.ResponseWriter, r *http.Request, provider ac
 		if s.Logger != nil {
 			s.Logger.Info("session sent to its own box", "remote", p.name(), "agent", agent, "session", answer.Session, "account", answer.Account)
 		}
-		writeGoTo(w, p.Fingerprint)
+		writeGoTo(w, p.Fingerprint, livesOnAnotherBox)
 		return true
 	}
 	return false
 }
 
-func writeGoTo(w http.ResponseWriter, pin string) {
+const livesOnAnotherBox = "session_on_another_box"
+
+func writeGoTo(w http.ResponseWriter, pin, reason string) {
 	w.Header().Set(relay.GoToHeader, pin)
-	w.Header().Set(subrouterReasonHeader, "session_on_another_box")
+	w.Header().Set(subrouterReasonHeader, reason)
 	http.Error(w, "this session's account is on another box: "+relay.GoToHeader+" names it", http.StatusMisdirectedRequest)
 }
 
@@ -513,7 +524,8 @@ func callerIsHere(r *http.Request) bool {
 	if r == nil {
 		return true
 	}
-	if caller, _ := r.Context().Value(requestCallerKey{}).(requestCaller); caller.role != "" || relayTurnOf(r.Context()) != nil {
+	turn := relayTurnOf(r.Context())
+	if caller, _ := r.Context().Value(requestCallerKey{}).(requestCaller); caller.role != "" || turn != nil && !turn.here {
 		// A client machine's own token, whatever tunnel it came through.
 		return false
 	}

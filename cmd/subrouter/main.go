@@ -1888,6 +1888,9 @@ func serve(args []string) error {
 
 	// The peer holds' file; the static single peer keeps it when there is one.
 	peerHoldsPath := filepath.Join(filepath.Dir(*sessionPath), "peer-holds.json")
+	if frontCarries {
+		peerHoldsPath = "" // the front writes it (startFront)
+	}
 	singlePeer := remotePoolFromEnv(filepath.Dir(*sessionPath)).PersistHolds(activeGenerationCtx, nil, peerHoldsPath)
 	server := proxy.Server{
 		StreamDrops:               &proxy.StreamDropStats{},
@@ -1990,6 +1993,13 @@ func serve(args []string) error {
 		AutoResetStateDir: filepath.Dir(*sessionPath),
 	}
 	defer saveSessionsBehind(store, server.Lifecycle.Leaving(), slog.Default())()
+	if frontCarries {
+		stopFront, err := startFront(&server, filepath.Dir(*sessionPath), *publicAddr)
+		if err != nil {
+			return err
+		}
+		defer stopFront()
+	}
 	logClientRetryAfterMax(server.ClientRetryAfterMax, slog.Default())
 	if err := server.ValidateCredentialUpstreams(); err != nil {
 		return err

@@ -11,6 +11,8 @@ import (
 	"strings"
 
 	"github.com/gorilla/websocket"
+
+	"github.com/discordwell/subrouter/internal/relay"
 )
 
 // A client's account pin on a peer (PATCHES §124). A pin (X-Subrouter-Account
@@ -27,7 +29,7 @@ import (
 
 // pinNotHeldReason is X-Subrouter-Reason on the 503 a daemon answers for a
 // pin to an account it does not have.
-const pinNotHeldReason = "account_not_found"
+const pinNotHeldReason = relay.ReasonNotHeld
 
 // pinnedAccountNotFoundError is selection finding no local account for a
 // client pin. peersAsked: every peer the caller may use said it does not
@@ -89,7 +91,7 @@ const (
 func (s Server) servePinAcrossPeers(w http.ResponseWriter, r *http.Request, agentType, sessionID, account string, turn *remotePoolTurn) pinOnPeers {
 	// A socket's refused upgrade is not relayed, so a pinned upgrade keeps
 	// the local answer.
-	if !s.peerForwardingAllowed(r) || websocket.IsWebSocketUpgrade(r) {
+	if !s.peerForwardingAllowed(r) || websocket.IsWebSocketUpgrade(r) || broughtByAFront(r) {
 		return pinNotAsked
 	}
 	body, ok := replayableForwardBody(r)

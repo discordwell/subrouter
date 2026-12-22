@@ -122,7 +122,9 @@ func says(text string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, text) }
 }
 
-func hereDaemon(serve http.HandlerFunc) *Box { return &Box{Name: "here", Pin: "pin-of-here", Here: serve} }
+func hereDaemon(serve http.HandlerFunc) *Box {
+	return &Box{Name: "here", Pin: "pin-of-here", Here: serve}
+}
 
 func newFront(t *testing.T, boxes ...*Box) (*Front, string) {
 	f := NewFront(func() []*Box { return boxes }, slog.New(slog.DiscardHandler))

@@ -930,6 +930,7 @@ func (s Server) holds(r *http.Request) bool {
 func holdEligible(r *http.Request) bool {
 	return !websocket.IsWebSocketUpgrade(r) &&
 		!subrouterNoRetryRequest(r) &&
+		!broughtByAFront(r) &&
 		remotePoolInboundHop(r) == 0
 }
 

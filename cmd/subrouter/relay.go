@@ -63,9 +63,19 @@ account, and goes on with the others when one is down.`)
 		return err
 	}
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
-	handler, err := relay.New(boxes, token, logger)
-	if err != nil {
+	var handler interface {
+		http.Handler
+		KeepWarm(context.Context)
+	}
+	if handler, err = relay.New(boxes, token, logger); err != nil {
 		return err
+	}
+	var leaving chan struct{}
+	if frontCarries {
+		leaving = make(chan struct{})
+		front := newRelayFront(boxes, token, logger)
+		front.Leaving = leaving
+		handler = warmFront{front}
 	}
 	listener, err := net.Listen("tcp", *listen)
 	if err != nil {
@@ -88,6 +98,9 @@ account, and goes on with the others when one is down.`)
 	}
 	// The turns that are running end first; a second signal ends them.
 	stop()
+	if leaving != nil {
+		close(leaving)
+	}
 	last, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	return server.Shutdown(last)

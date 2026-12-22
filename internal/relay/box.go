@@ -120,6 +120,9 @@ func NewBox(at At, pinned func(fingerprint string) *tls.Config) (*Box, error) {
 	return b, nil
 }
 
+// Know has the box take this machine by token.
+func (b *Box) Know(token string) { b.token = token }
+
 // ParseBox reads https://host:port#<certificate fingerprint>.
 func ParseBox(address string, pinned func(fingerprint string) *tls.Config) (*Box, error) {
 	at, pin, ok := strings.Cut(strings.TrimSpace(address), "#")

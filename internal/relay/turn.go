@@ -44,6 +44,7 @@ func (e ending) String() string {
 // turn is one request, from its arrival to its answer.
 type turn struct {
 	front          *Front
+	in             *http.Request
 	key            placeKey
 	session, model string // what the body names, when the head does not
 	body           *session.Body
@@ -52,7 +53,7 @@ type turn struct {
 	side           bool   // it follows its chat's place and never sets it
 	once           bool   // one box, one try
 	socket         bool
-	ends           time.Time
+	began, ends    time.Time
 
 	home    *Box // where its chat lives, nil for one that may go anywhere
 	settled bool // its home expects it: the body goes at once
@@ -60,6 +61,7 @@ type turn struct {
 	said    map[*Box]ending
 	named   *Box // where askedBy has just given it a place
 	askedBy *Box
+	strayed bool // it could not get to a box where it was given a place
 	moves   int
 
 	since     time.Time // it waits since then
@@ -86,7 +88,7 @@ func turnFrom(ctx context.Context) *turn { return ctx.Value(turnKey{}).(*turn) }
 const noRetryHeader = "X-Subrouter-No-Retry"
 
 func (f *Front) newTurn(in *http.Request, boxes []*Box, body *session.Body) *turn {
-	t := &turn{front: f, body: body, boxes: boxes, said: map[*Box]ending{}, ends: time.Now().Add(f.Wait), socket: websocket.IsWebSocketUpgrade(in)}
+	t := &turn{front: f, in: in, body: body, boxes: boxes, said: map[*Box]ending{}, began: time.Now(), ends: time.Now().Add(f.Wait), socket: websocket.IsWebSocketUpgrade(in)}
 	switch strings.ToLower(strings.TrimSpace(in.Header.Get(noRetryHeader))) {
 	case "1", "true", "yes":
 		t.once = true
@@ -289,6 +291,13 @@ func (t *turn) judge(status int, header http.Header) error {
 	if (status == http.StatusSwitchingProtocols || status/100 == 2) && !t.side {
 		t.front.places.set(t.key, t.box.Name, header.Get("X-Subrouter-Account"))
 	}
+	if far {
+		t.front.logger.Info("turn carried to a box", "box", t.box.Name, "agent", t.key.agent, "session", t.key.id(), "account", header.Get("X-Subrouter-Account"),
+			"method", t.in.Method, "path", t.in.URL.Path, "status", status, "moves", t.moves, "head_ms", time.Since(t.began).Milliseconds())
+		if t.front.Stamp != nil {
+			t.front.Stamp(t.in, t.box.Name, header)
+		}
+	}
 	// It runs, or is done. Nothing sends it again.
 	t.packed = nil
 	t.body.Release()
@@ -319,7 +328,7 @@ func (t *turn) request(in *http.Request) *http.Request {
 		}
 	}
 	if t.box.Here != nil {
-		out := in.Clone(context.WithValue(in.Context(), carriedKey{}, &Carried{Reaches: reaches, Left: t.home != nil && t.home != t.box}))
+		out := in.Clone(context.WithValue(in.Context(), carriedKey{}, &Carried{Reaches: reaches, Left: t.strayed || t.home != nil && t.home != t.box}))
 		t.body.Attach(out)
 		return out
 	}
@@ -334,7 +343,9 @@ func (t *turn) request(in *http.Request) *http.Request {
 	}
 	header.Del("X-Api-Key")
 	header.Del("Expect")
-	header.Set("Authorization", "Bearer "+t.box.token)
+	if header.Del("Authorization"); t.box.token != "" {
+		header.Set("Authorization", "Bearer "+t.box.token)
+	}
 	header.Set(ReachesHeader, strings.Join(reaches, ","))
 	header.Set(FrontHeader, "1")
 	if slices.ContainsFunc(t.boxes, func(b *Box) bool { return b.Here != nil }) {

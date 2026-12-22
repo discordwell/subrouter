@@ -758,6 +758,10 @@ if printf ' %s ' "$(env_val SUBROUTER_EXTRA_ARGS)" | grep -E '[[:space:]]--?publ
   fail "SUBROUTER_EXTRA_ARGS in $ENV_FILE carries --public-admin. Remove it and set SUBROUTER_PUBLIC_ADMIN=1 (or 0) in $ENV_FILE instead: a rollback to a build that predates the flag would exit on it and restart forever. Nothing was changed."
   exit 1
 fi
+if LC_ALL=C grep -aq 'subrouter_front is for tests' "$NEW"; then
+  fail "$NEW was built with the tag subrouter_front, which is for tests and never for a machine. Nothing was changed."
+  exit 1
+fi
 # Deploying a pre-isolation build over a post-isolation one IS a rollback past
 # the boundary, whatever it is called. Refuse it here, before anything changes --
 # once a record has been migrated.

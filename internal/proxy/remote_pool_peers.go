@@ -107,6 +107,10 @@ func (s Server) peerOpenTo(p *RemotePool, r *http.Request) bool {
 	if p == nil || p.URL == nil {
 		return false
 	}
+	// This daemon's own front goes to a box itself, or could not get there.
+	if turn := relayTurnOf(r.Context()); turn != nil && turn.here && p.forFront() != nil && !turn.reaches[p.Fingerprint] {
+		return false
+	}
 	// Whose accounts get spent is a policy question, not a capacity one.
 	return p.allows(clientRemoteIP(r))
 }
@@ -133,6 +137,14 @@ func (s Server) peerHold(key string) (*RemotePool, remotePoolDelegation, bool) {
 func (s Server) peerHolds() map[string]remotePoolDelegation {
 	now := time.Now()
 	out := map[string]remotePoolDelegation{}
+	if s.Front != nil {
+		for key, at := range s.Front.Places() {
+			if at.Box != thisMachine {
+				out[key] = remotePoolDelegation{Until: at.Used.Add(remotePoolDelegationTTLFor("")), Account: at.Account, Peer: at.Box, AnsweredAt: at.Used}
+			}
+		}
+		return out
+	}
 	for _, p := range s.peers() {
 		for key, hold := range p.delegations.live(now) {
 			if _, seen := out[key]; !seen {

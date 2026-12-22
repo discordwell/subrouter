@@ -65,6 +65,8 @@ type Front struct {
 	// Socket carries an open WebSocket between a client and a box, and calls used
 	// while its chat goes on. Without it the bytes are passed on as they are.
 	Socket func(w http.ResponseWriter, in *http.Request, box string, conn *websocket.Conn, answer *http.Response, used func())
+	// Stamp is what the client is to read in the head of another box's answer.
+	Stamp func(in *http.Request, box string, header http.Header)
 
 	boxes  func() []*Box
 	logger *slog.Logger
@@ -225,7 +227,7 @@ func (f *Front) Carry(w http.ResponseWriter, in *http.Request, boxes []*Box, bod
 		case box == t.named:
 			// It was only given a place there. Whoever gave it gives another.
 			delete(t.said, t.askedBy)
-			t.named, t.askedBy = nil, nil
+			t.named, t.askedBy, t.strayed = nil, nil, true
 		case box == t.home && t.out.kind == notOurs:
 			f.refuse(w, http.StatusBadGateway, "box "+box.Name+", which has this session, does not show the certificate it is known by")
 			return
@@ -533,13 +535,15 @@ func (f *Front) proven(at time.Time) {
 }
 
 // Keep holds the places in the files at path and beside it: it reads what was
-// there, and goes on writing until ctx ends. A front that is leaving still
+// there, and goes on writing until ctx ends, and saved. A front that is leaving still
 // places chats, and the next one has to know where (PATCHES §153.1).
-func (f *Front) Keep(ctx context.Context, path string) {
+func (f *Front) Keep(ctx context.Context, path string) (saved <-chan struct{}) {
 	if err := f.places.load(path); err != nil {
 		f.logger.Warn("the places of some sessions could not be read", "path", path, "error", err)
 	}
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		for {
 			select {
 			case <-ctx.Done():
@@ -550,6 +554,7 @@ func (f *Front) Keep(ctx context.Context, path string) {
 			}
 		}
 	}()
+	return done
 }
 
 // Save writes the places now.

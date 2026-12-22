@@ -170,7 +170,12 @@ type Server struct {
 	RemotePeers []*RemotePool
 	// PeerSet is the peers file, re-read while serving (PATCHES §125); while
 	// the file exists its set supersedes both fields above.
-	PeerSet           *PeerSet
+	PeerSet *PeerSet
+	// Front takes the turns of this daemon's clients to the boxes of their chats
+	// and does the waiting (front.go). FrontPin is this daemon's own certificate,
+	// by which a box can send a turn here, "" when none can.
+	Front             *relay.Front
+	FrontPin          string
 	sessionLeases     *sessionLeaseStore
 	cutoverChallenges *cutoverChallengeRegistry
 	// quotaResetGate serializes automatic rate-limit-reset redemptions across
@@ -4730,7 +4735,7 @@ func (s Server) routeTable() []serverRoute {
 	// hold, keepTurnBody reads the request body once for all of it (§152), and
 	// the client-boundary transcript (PATCHES §71) records what the
 	// client sent and received, whoever served it.
-	routes = append(routes, serverRoute{pattern: "/", handler: s.recordClientExchange(s.keepTurnBody(s.holdOnTransientFailure(s.proxyHandler()))), public: true})
+	routes = append(routes, serverRoute{pattern: "/", handler: s.recordClientExchange(s.keepTurnBody(s.fronted(s.holdOnTransientFailure(s.answersFronts(s.proxyHandler()))))), public: true})
 	return routes
 }
 
@@ -8160,6 +8165,7 @@ func (s Server) sessionViews() []sessionView {
 			local[acct.ID] = true
 		}
 	}
+	holds := s.peerHolds()
 	assigned := make(map[string]bool, len(assignments))
 	for _, assignment := range assignments {
 		view := sessionView{
@@ -8170,7 +8176,7 @@ func (s Server) sessionViews() []sessionView {
 		assigned[key] = true
 		// Whichever peer holds it (PATCHES §31, D0): the hold names that
 		// peer, so served_peer is the peer that actually serves it.
-		switch _, delegation, ok := s.peerHold(key); {
+		switch delegation, ok := holds[key]; {
 		case ok:
 			view.ServedBy = "remote"
 			view.ServedAccount = delegation.Account
@@ -8205,7 +8211,6 @@ func (s Server) sessionViews() []sessionView {
 	if s.tenantControlAuthorized {
 		return out
 	}
-	holds := s.peerHolds()
 	keys := make([]string, 0, len(holds))
 	for key := range holds {
 		if !assigned[key] {
@@ -8589,6 +8594,11 @@ func (s Server) proxyHandler() http.Handler {
 		// turn is decided in serveHeldTurn; a local pin is rewritten here, so
 		// selection keeps the session on its account on the Opus pool.
 		turn.subagentFable = opusSubstitutable && !sideChannel && !ownPlacement && claudeSubagentRequest(r)
+		if brought := relayTurnOf(r.Context()); brought != nil && brought.decides && !turn.subagentFable {
+			// Fable becomes Opus only once no account has it, and the daemon behind
+			// this turn's front sees accounts that this one does not.
+			opusSubstitutable = false
+		}
 		turn.fable = opusSubstitutable && !sideChannel && !turn.subagentFable
 		if turn.subagentFable && s.pinSubagentFableToOpus(r, sessionAgentType, sessionID) {
 			requestPoolModel, retryPoolModel = agentclaude.OpusFeature, agentclaude.OpusFeature
@@ -8600,6 +8610,9 @@ func (s Server) proxyHandler() http.Handler {
 		// serve it, so a peer without verdicts is not asked (targetedOnly).
 		forcedRerank := !sideChannel && peerAllowed && s.ActiveSessions.takeForcedRerank(sessionAgentType, sessionID)
 		if forcedRerank {
+			turn.forcedSwitch = true
+		}
+		if s.leaveFor(r, sessionAgentType, sessionID) {
 			turn.forcedSwitch = true
 		}
 		var crossPool *crossPoolRanking
@@ -8798,7 +8811,7 @@ func (s Server) proxyHandler() http.Handler {
 				Cause:          err.Error(),
 				FailedOverFrom: failedOverFrom,
 			}
-			if peerAllowed && s.serveAcrossPeers(w, r, requestProvider, requestPoolModel, sessionAgentType, sessionID, oneTurnHoldMode, turn, local) {
+			if peerAllowed && !broughtByAFront(r) && s.serveAcrossPeers(w, r, requestProvider, requestPoolModel, sessionAgentType, sessionID, oneTurnHoldMode, turn, local) {
 				return
 			}
 			// No verdict is not a failure the client has to see: the hold
@@ -9007,7 +9020,7 @@ func (s Server) proxyHandler() http.Handler {
 				// the pool's reset. A peer that answered means the pool really
 				// is out, and the 503 goes out at once: like a client that
 				// left, it ends the chat's chain of held turns.
-				if peerAllowed && !sideChannel && heldByAHold(r) {
+				if peerAllowed && !sideChannel && heldByAHold(r) && !broughtByAFront(r) {
 					if peers := s.peersUnreachable(r, turn); r.Context().Err() == nil && len(peers) > 0 {
 						holdForABox(w, r, sessionAgentType, sessionID, peers, "peers_unreachable:"+reason, "no account can serve this turn and no peer could be reached")
 						return
@@ -9579,6 +9592,10 @@ func (s Server) proxyHandler() http.Handler {
 				if !forcedAccountSelection {
 					// Another account may serve in a minute, but never a pin's.
 					s.capProviderWait(r, response)
+					if broughtByAFront(r) && response.StatusCode == http.StatusTooManyRequests &&
+						(claudeResponseRejected(response.Header) || usageLimitJSON(peekResponseBodyPrefix(response))) {
+						response.Header.Set(relay.ReasonHeader, relay.ReasonAccountLimit)
+					}
 				}
 			}
 			return nil
