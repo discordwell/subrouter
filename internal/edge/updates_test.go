@@ -292,6 +292,32 @@ var updating = []Scenario{
 			x.turn()
 		}
 	}},
+	{"an-update-in-the-middle-of-a-claim", updates, func(s *Stage) {
+		for _, way := range [][2]int{{1, 0}, {0, 1}} {
+			mac := s.lab.machine(fmt.Sprintf("mac%d", way[0])).goes(way[0])
+			mac.up()
+			name := fmt.Sprintf("a%d", way[0])
+			mac.hold(&Account{Name: name, Week: 99.5, WeekRolls: hours(100), Resets: []*Reset{{ID: "week_reset_0", Ends: in(2)}, {ID: "week_reset_1", Ends: in(3)}}})
+			c := mac.chat("s-"+name, opus)
+			c.turn()
+			s.mu.Lock()
+			s.lostClaims = 1
+			s.mu.Unlock()
+			s.say("the week of %s is used up, the daemon claims one of its two resets, and the answer gets lost. A second later the laptop goes from %s to %s", name, versionNames[way[0]], versionNames[way[1]])
+			s.set(name, func(a *Account) { a.Week = 100 })
+			s.quietly(func() {
+				var all sync.WaitGroup
+				all.Go(func() { c.until(30*time.Second, 10) })
+				time.Sleep(time.Second)
+				mac.goes(way[1]).deploy()
+				all.Wait()
+				s.set(name, func(a *Account) { a.Week = 100 })
+				c.until(30*time.Second, 3)
+			})
+			s.say("the week is used up again at once, and %d resets are left of two", len(s.account(name).held(time.Now())))
+			time.Sleep(20 * time.Minute)
+		}
+	}},
 	{"what-the-older-version-does-in-between", updates, func(s *Stage) {
 		// The newer version keeps files that the older one does not know. It goes back for a while, and changes what they say.
 		mac := s.lab.machine("mac")
