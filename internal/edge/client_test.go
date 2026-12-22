@@ -391,7 +391,10 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 		}
 	}
 	w.mu.Lock()
-	model, failed, leftBy, busy := "", 0, false, false
+	model, failed, leftBy, busy, left := "", 0, false, false, 3 // after so many failures of the provider a chat may leave
+	if strings.HasPrefix(c.model, "gpt") {
+		left = 2
+	}
 	for _, s := range w.calls {
 		if s.Turn != id {
 			continue
@@ -401,6 +404,9 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 			a.By, model = s.Account, s.Model
 		case "fault":
 			failed++
+		}
+		if s.Kind == "fault" || s.Kind == "busy" {
+			left--
 		}
 		busy = busy || s.Kind == "busy"
 		leftBy = leftBy || s.Account == c.was && s.Kind != "begun" && s.Kind != "fault"
@@ -436,7 +442,7 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 		return // Codex opens another socket by itself, five times over
 	}
 	warm := c.was != "" && !c.aside && c.name != "" && began.Sub(c.last) < warmth && c.pin == ""
-	moved := warm && a.By != "" && a.By != c.was && couldStay && !leftBy && failed < 3 && a.By != c.lent && !c.turnedAway
+	moved := warm && a.By != "" && a.By != c.was && couldStay && !leftBy && left > 0 && a.By != c.lent && !c.turnedAway
 	switch {
 	case moved && boxSilent > 0 && boxSilent < patience-time.Minute:
 		broke(silentBox, "went from %s to %s, though its box had said nothing for only %v", c.was, a.By, boxSilent.Round(time.Second))

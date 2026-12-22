@@ -84,6 +84,9 @@ const (
 
 // Scenario is a fixed story. Its tape is what people and providers saw, in testdata/<name>.tape. A tape that changes
 // fails until somebody writes it anew with -update, and the pull request then shows the change as text.
+//
+// A story counts only when a planted fault of its kind has made it fail once: EDGE_FAULT=<patch> lays one over the
+// program. Two stories once stayed green for a day although what they protect was not in them (2026-12-22).
 type Scenario struct {
 	name string
 	runs string

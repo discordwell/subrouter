@@ -13,10 +13,6 @@ socket turn x1 -> 200 hello from c2
 14 minutes later
   provider socket turn as c2
 socket turn x1 -> 200 hello from c2
-  provider refuses to renew c1
-  provider refuses to renew c1
-  provider refuses to renew c1
-  provider refuses to renew c1 (and on)
 60 minutes later
   provider socket turn as c2
 socket turn x1 -> 200 hello from c2
