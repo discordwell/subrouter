@@ -7427,3 +7427,11 @@ Five tests in `cmd/subrouter` are red under `sr-local-ci` on the Mac at every co
 - Tests: `TestNoCommandRenewsYourOwnCodexLogin`, where before the change `sr status` presented the old copy, and the store's table `TestServingGateRefusesByOriginAndSharedChainForEveryStoreFlag`
 - Amends: §136 (the gate's rule holds for `sr` too, but for records with no origin)
 
+## 163. A login keeps its name while it moves
+
+- What: `sr claude rename` refuses a profile that a move to a server has marked and not finished. The message names the two commands that end the move.
+- Why: when a move is cut short after the server has the login, the server holds it under the old name. Under a new name here, the next move found nothing of that name there and sent the login a second time, and `--cancel` took the mark off. Either way two copies renewed one login, and that ended it. The net's story `a-new-name-in-the-middle-of-a-move` showed it.
+- The registry refuses it too, under its lock, since a move may begin between the command's look and its write.
+- Knobs: none.
+- Code: `cmd/subrouter/sr_claude_move.go` (`renameClaudeProfile`), `internal/agents/claude/store.go` (`RenameProfile`)
+- Tests: `TestARenameInTheMiddleOfAMoveIsRefused`, which renamed before the change
