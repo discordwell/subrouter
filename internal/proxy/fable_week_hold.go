@@ -1,7 +1,6 @@
 package proxy
 
 import (
-	"encoding/json"
 	"net/http"
 	"time"
 
@@ -85,8 +84,8 @@ func (p *RemotePool) cachedFableHeld(snapshot AdminSnapshot, poolModel, account 
 	if len(snapshot.Body) == 0 || snapshot.At.IsZero() || time.Since(snapshot.At) > remotePoolHoldVerdictMaxAge {
 		return false
 	}
-	var rows []remotePoolAccountUsage
-	if json.Unmarshal(snapshot.Body, &rows) != nil {
+	rows, err := p.decoded.rows(snapshot.Body)
+	if err != nil {
 		return false
 	}
 	poolKey := selectacct.ModelKey(poolModel)

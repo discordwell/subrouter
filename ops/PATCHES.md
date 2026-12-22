@@ -7037,7 +7037,12 @@ Five tests in `cmd/subrouter` are red under `sr-local-ci` on the Mac at every co
 ## 154. What a turn costs does not depend on how many sessions are stored
 
 - Why: on 2026-12-22 a box with 2,200 stored sessions spent 103 ms of processor time on each request, at 10 requests a second: a whole core. Half of that went into its session list (two 20-second `perf` profiles).
-- `BenchmarkTurn` measures it: the real handler, a stub upstream, 10 turns a second, with 250 and with 2,500 stored sessions.
+- `BenchmarkTurn` measures it: the real handler, a stub upstream, 10 turns a second. Processor time for each turn, median of 5 runs on one hosted Xeon, of which the client and the stub take 0.3 ms:
+
+| Stored sessions | Before | After |
+|---|---|---|
+| 250 | 3.3 ms | 0.9 ms |
+| 2,500 | 18.9 ms | 0.9 ms |
 
 ### 154.1. Each account's sessions are counted as they change
 
@@ -7174,3 +7179,10 @@ Five tests in `cmd/subrouter` are red under `sr-local-ci` on the Mac at every co
 - Code: `session/store_file.go`, `session/table.go`, `session/store.go`, `cmd/subrouter/session_saving.go`, `internal/proxy/proxy.go` (`Lifecycle.Leaving`)
 - Tests: `TestADaemonSavesManyChangesTogether`, `TestDaemonsThatSaveBehindLoseNothingOfEachOthers`, `TestAChangeNotSavedYetJoinsWhatAnotherProcessWrote`, `TestALeavingDaemonSavesFirst`, `TestARestartThatKillsADrainingDaemonLosesNoSession`, `TestAStuckOrFullDiskHoldsUpNoTurnAndLosesNothing`
 - Amends: §67 (the answered-at time in the file is up to two minutes old), §150 (a daemon keeps what a failed write held)
+
+### 154.4. A peer's usage is decoded once
+
+- What: a turn held on a peer reads the peer's last usage body several times, for the verdict on its account. Each read now uses the rows that the ranking already keeps (§117). It used to decode the whole body again, 300 kB from a box with 19 accounts, for 4% of the processor time.
+- Knobs: none.
+- Code: `internal/proxy/remote_pool_decide.go` (`decodedUsage`) and its readers there, in `remote_pool.go`, `fable_week_hold.go`, `claude_subagent_fable.go` and `refugee_pace.go`
+- Tests: `TestATurnDoesNotDecodeAPeersUsageAgain`
