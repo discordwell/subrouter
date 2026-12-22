@@ -442,15 +442,18 @@ func (s Server) startAutoResetClaim(account accounts.Account, f autoResetFacts, 
 }
 
 // newerAutoResetLatch is the latch of the later claim, mine from this
-// process or stored by another worker, with what either learned of it.
+// process or stored by another worker, with what either learned of it. Only the
+// worker that made a claim writes how it ended, and one that took over in the
+// middle of it learns that from the record.
 func newerAutoResetLatch(mine, stored autoResetLatch) autoResetLatch {
-	switch {
-	case stored.StartedAt.After(mine.StartedAt):
-		return stored
-	case stored.StartedAt.Equal(mine.StartedAt) && mine.BackAt.IsZero():
-		mine.BackAt = stored.BackAt
+	latch, other := mine, stored
+	if stored.StartedAt.After(mine.StartedAt) || stored.StartedAt.Equal(mine.StartedAt) && stored.Finished && !mine.Finished {
+		latch, other = stored, mine
 	}
-	return mine
+	if latch.StartedAt.Equal(other.StartedAt) && latch.BackAt.IsZero() {
+		latch.BackAt = other.BackAt
+	}
+	return latch
 }
 
 // runAutoResetClaim sends the claim and judges the claim functions' own
