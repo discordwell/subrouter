@@ -120,6 +120,45 @@ func TestTheListSaysWhichBoxServesAChat(t *testing.T) {
 	t.Errorf("status %d, and the list is %+v\n%s", recorder.Code, server.sessionViews(), p.logged())
 }
 
+// A box that has handed a chat to another one waits for that when it is away, and
+// so did the turns of a front that had seen the other box gone for hours
+// (2026-12-22).
+func TestABoxLetsGoOfAChatThatHasLeft(t *testing.T) {
+	p := newPair(t, map[string]string{"ann": usageRolling(0, 150*time.Hour)}, map[string]string{"bee": usageRolling(0, 40*time.Hour)}, nil, nil)
+	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}}
+	defer client.CloseIdleConnections()
+	turn := func(headers http.Header) *http.Response {
+		t.Helper()
+		request, err := http.NewRequest(http.MethodPost, p.a.front.URL+"/v1/messages", strings.NewReader(claudeBody(100)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header = claudeCodeHeaders()
+		request.Header.Set("Authorization", "Bearer "+p.token)
+		request.Header.Set(relay.FrontHeader, "1")
+		for name, values := range headers {
+			request.Header[name] = values
+		}
+		response, err := client.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.Copy(io.Discard, response.Body)
+		response.Body.Close()
+		return response
+	}
+	if got := turn(http.Header{relay.ReachesHeader: {p.b.pin}}); got.StatusCode != http.StatusMisdirectedRequest {
+		t.Fatalf("status %d: b's account was to be the better one\n%s", got.StatusCode, p.logged())
+	}
+	for _, srv := range []*httptest.Server{p.b.front, p.b.back} {
+		srv.CloseClientConnections()
+		srv.Close()
+	}
+	if got := turn(http.Header{relay.ReachesHeader: {""}, relay.LeftHeader: {"1"}}); got.StatusCode != http.StatusOK || p.provider.last(t).Token != "tok-ann" {
+		t.Errorf("status %d %v on %s, want this box's own account\n%s", got.StatusCode, got.Header, p.provider.last(t).Token, p.logged())
+	}
+}
+
 // A front numbers its turns and asks a box whether it has one. The number stays
 // between them, the box answers whoever may send it turns, and a turn of which it
 // has said "no" does not run when it comes after all.

@@ -22,7 +22,7 @@ const (
 
 func TestTheDaemonHereSendsATurnToItsBox(t *testing.T) {
 	inWorld(t, "here b", func(w *world) {
-		w.likes["s"] = "b"
+		w.likes.Store("s", "b")
 		for range 3 {
 			w.wants("a turn", w.ask("s"), "b", 0, 0)
 		}
@@ -247,7 +247,7 @@ func TestAChatLeavesABoxOnlyWhenThatIsGone(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			inWorld(t, c.boxes, func(w *world) {
 				w.livesOn("s", "a")
-				w.likes["s"] = "" // whom it asks now serves it
+				w.likes.Store("s", "") // whom it asks now serves it
 				at := time.Now()
 				c.play(w)
 				w.asksUntil("s", c.want)
@@ -271,7 +271,7 @@ func TestAChatLeavesABoxOnlyWhenThatIsGone(t *testing.T) {
 func TestAnAnswerEndsASilence(t *testing.T) {
 	inWorld(t, "here a b", func(w *world) {
 		w.livesOn("s", "a")
-		w.likes["s"] = ""
+		w.likes.Store("s", "")
 		a := w.box("a")
 		a.away(errSilent)
 		time.Sleep(10 * minute)
@@ -327,7 +327,7 @@ func TestAChatStaysWhileNothingIsProvenAgainstItsBox(t *testing.T) {
 			w.outside(syscall.ECONNREFUSED)
 			w.box("a").away(syscall.ECONNREFUSED)
 			w.box("b").meets(syscall.ECONNREFUSED)
-			w.likes["busy"] = "b"
+			w.likes.Store("busy", "b")
 			go func() { // with something to say on them, so that they stay open
 				for range 60 {
 					w.ask("busy")
@@ -347,7 +347,7 @@ func TestAChatStaysWhileNothingIsProvenAgainstItsBox(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			inWorld(t, c.boxes, func(w *world) {
 				w.livesOn("s", "a")
-				w.likes["s"] = ""
+				w.likes.Store("s", "")
 				at := time.Now()
 				c.play(w)
 				time.AfterFunc(40*minute, func() { w.box("a").back(); w.box("a").says(nil) })
@@ -433,7 +433,7 @@ func TestASilentBoxIsNotStormed(t *testing.T) {
 func TestABoxThatNobodyAsksIsFoundGone(t *testing.T) {
 	inWorld(t, "a b", func(w *world) {
 		w.livesOn("s", "a")
-		w.likes["s"] = ""
+		w.likes.Store("s", "")
 		w.box("a").away(errSilent)
 		time.Sleep(25 * minute)
 		w.wants("the first turn after it", w.ask("s"), "b", 0, 0)
@@ -460,9 +460,9 @@ func TestANewChatGoesOnAtOnce(t *testing.T) {
 	for name, play := range map[string]func(w *world){
 		"the provider cannot be reached from here": func(w *world) { w.box("here").says(again("dns")) },
 		"no account here has room":                 func(w *world) { w.box("here").says(refuses(ReasonExhausted)) },
-		"a would be better, and does not know us":  func(w *world) { w.likes["s"] = "a"; w.box("a").says(unauthorized) },
+		"a would be better, and does not know us":  func(w *world) { w.likes.Store("s", "a"); w.box("a").says(unauthorized) },
 		"a would be better, and is refused": func(w *world) {
-			w.likes["s"] = "a"
+			w.likes.Store("s", "a")
 			w.box("a").away(syscall.ECONNREFUSED)
 			w.box("here").says(func(rw http.ResponseWriter, r *http.Request) {
 				if carried := CarriedFrom(r.Context()); slices.Contains(carried.Reaches, w.box("a").Pin) {
@@ -647,7 +647,7 @@ func TestATurnIsNotRunTwice(t *testing.T) {
 // the connection before it had asked for the turn's body, or while it was idle.
 func TestATurnThatHasNotLeftIsSentAgain(t *testing.T) {
 	inWorld(t, "here a", func(w *world) {
-		w.likes["s"] = "a"
+		w.likes.Store("s", "a")
 		a, first := w.box("a"), true
 		a.says(func(rw http.ResponseWriter, r *http.Request) {
 			if first && r.Header.Get("Expect") != "" {
@@ -699,7 +699,7 @@ func TestWhatNeverWaits(t *testing.T) {
 			t.Error("and other boxes were asked for a warm chat")
 		}
 		a.says(unauthorized)
-		w.likes["new"] = "a"
+		w.likes.Store("new", "a")
 		w.wants("a request with no second try that no box took yet", w.ask("new", "X-Subrouter-No-Retry", "true"), "here", 0, 0)
 		a.says(nil)
 		for _, reply := range []http.HandlerFunc{again("dns"), refuses(ReasonExhausted)} {
@@ -719,7 +719,7 @@ func TestWhatNeverWaits(t *testing.T) {
 				t.Error("another certificate at its box's address:", got)
 			}
 		}
-		w.likes["new"] = "a"
+		w.likes.Store("new", "a")
 		w.wants("a new chat", w.ask("new"), "here", 0, 0)
 		time.Sleep(20 * minute)
 		if got := w.ask("s"); got.code != 502 {

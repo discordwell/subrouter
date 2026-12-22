@@ -47,7 +47,7 @@ type world struct {
 	proofs   int   // how often it went there
 	// likes is the box that every box would place a chat on. Else it stays with
 	// whom it asks.
-	likes map[string]string
+	likes *sync.Map
 	log   strings.Builder
 	mu    sync.Mutex
 }
@@ -96,7 +96,7 @@ var (
 func inWorld(t *testing.T, names string, play func(w *world)) {
 	t.Helper()
 	synctest.Test(t, func(t *testing.T) {
-		w := &world{T: t, likes: map[string]string{}}
+		w := &world{T: t, likes: &sync.Map{}}
 		for _, name := range strings.Fields(names) {
 			w.boxes = append(w.boxes, w.newBox(name))
 		}
@@ -313,8 +313,8 @@ func (b *fakeBox) serve(rw http.ResponseWriter, r *http.Request) {
 		reply(rw, r)
 		return
 	}
-	if likes := b.w.likes[r.Header.Get("X-Subrouter-Session")]; likes != "" && likes != b.name {
-		if pin := b.w.box(likes).Pin; slices.Contains(reaches(r), pin) {
+	if likes, _ := b.w.likes.Load(r.Header.Get("X-Subrouter-Session")); likes != nil && likes != "" && likes != b.name {
+		if pin := b.w.box(likes.(string)).Pin; slices.Contains(reaches(r), pin) {
 			sendTo(pin, ReasonPlaced)(rw, r)
 			return
 		}
@@ -460,7 +460,7 @@ func (w *world) sends(session string, headers ...string) <-chan answer {
 // livesOn gives a chat a home by a turn that is answered there.
 func (w *world) livesOn(session, box string) {
 	w.Helper()
-	w.likes[session] = box
+	w.likes.Store(session, box)
 	if got := w.ask(session); got.text != box {
 		w.Fatalf("the chat %s was to start on %s: %v", session, box, got)
 	}
