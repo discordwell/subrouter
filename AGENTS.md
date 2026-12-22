@@ -124,6 +124,19 @@ The same change reached `main` because it was merged while its CI run was still
 going, and the next PR was merged on top of a run that had already failed. A
 local pass is not a merge signal, and a queued run is not a passing run.
 
+Every pull request and every push to `main` runs the unit tests by itself, on
+Linux. The summary check's name says what happened. `Build, vet, test` is green
+only when the tests ran and passed. `Documents only, tests not run` means the
+change touches nothing but Markdown.
+
+The release cross-compiles and the Docker profiles still run only when someone
+starts a run. Start one for a change to platform-specific files, `go.mod`, the
+`Dockerfile` or `deploy/docker/`:
+
+```
+gh workflow run ci.yml --repo discordwell/subrouter --ref <branch>
+```
+
 `main` has no merge queue, so `gh pr merge` lands the pull request on `main`
 at once. Wait for the pull request's whole run to complete and pass, then merge
 exactly the head that passed, and check that it merged:

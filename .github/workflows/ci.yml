@@ -8,19 +8,19 @@ on:
     types: [checks_requested]
   push:
     branches: [main]
-  # The full suite (unit tests, cross-compiles, the Docker profiles) runs only
-  # when someone starts it:  gh workflow run ci.yml --ref <branch>
-  # Every other event runs the public check, and on a pull request or push
-  # also the board page and srq selftests (ops/PATCHES.md §74).
+  # The unit tests run on every event that changes code. A run someone starts
+  # also cross-compiles and exercises the Docker profiles (ops/PATCHES.md §74,
+  # §145):  gh workflow run ci.yml --ref <branch>
   workflow_dispatch:
 
 permissions:
   contents: read
 
 # Each merge queue entry has its own gh-readonly-queue/... ref, so entries
-# never cancel one another.
+# never cancel one another. Each push to main has a group of its own, because
+# GitHub cancels a group's waiting run when a newer one arrives.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name == 'push' && github.sha || github.ref }}
   # Superseded pull request pushes are moot, but every commit on main needs a
   # finished run. Cancelling main pushes meant rapid merges left main with no
   # completed result at all, so "is main red?" had no answer.
@@ -38,42 +38,58 @@ jobs:
   # pipeline and autoupdater, the supervisor, and upstream's coordinator.
   # The owner keeps the macOS suite local (ops/PATCHES.md §23, §45.1).
   #
-  # "Build, vet, test" is the long-standing required check. It is now a
-  # small gate over jobs that run in parallel, so wall time is the slowest
-  # of them rather than their sum.
+  # The summary check, over jobs that run side by side. Its name says whether
+  # the tests ran, because a green check is often all that anyone reads. A
+  # branch rule that requires "Build, vet, test" would therefore hold back a
+  # documents-only change; main has no such rule (ops/PATCHES.md §45.1).
   test:
-    name: Build, vet, test
+    name: ${{ needs.changes.outputs.code == 'false' && 'Documents only, tests not run' || 'Build, vet, test' }}
     runs-on: ${{ fromJSON(vars.LINUX_RUNNER || '"ubuntu-latest"') }}
-    needs: [changes, unit, cross-compile, public-check]
-    # Run when a gated job fails (so the required check fails too), but not
-    # when the whole run is cancelled because a newer push superseded it:
-    # that run's result is moot and would only post a red check on the old
-    # commit.
+    needs: [changes, public-check, build, unit, cross-compile]
+    # Run when a job fails, so this check fails too. A run cancelled as a
+    # whole, which a newer push does to an older one, shows this check as
+    # cancelled.
     if: ${{ !cancelled() }}
     steps:
-      - name: Require every gated job to pass
-        # A gated job may be skipped only because the classifier succeeded
-        # and found nothing it tests. A failed or cancelled classifier skips
-        # them too, so its own result must be success.
+      - name: Say what ran, and fail unless it passed
         env:
-          CHANGES: ${{ needs.changes.result }}
           CODE: ${{ needs.changes.outputs.code }}
+          STARTED: ${{ github.event_name == 'workflow_dispatch' }}
+          CHANGES: ${{ needs.changes.result }}
           PUBLIC: ${{ needs.public-check.result }}
-          RESULTS: ${{ join(needs.*.result, ' ') }}
+          BUILD: ${{ needs.build.result }}
+          UNIT: ${{ needs.unit.result }}
+          CROSS: ${{ needs.cross-compile.result }}
         run: |
-          echo "classifier: ${CHANGES}, code changed: ${CODE}; gated job results: ${RESULTS}"
-          [ "${CHANGES}" = "success" ] || exit 1
-          # The public check runs on every change, so it is never skipped.
-          [ "${PUBLIC}" = "success" ] || exit 1
-          for result in ${RESULTS}; do
-            if [ "${result}" = "skipped" ] && [ "${CODE}" = "false" ]; then
-              continue
-            fi
-            [ "${result}" = "success" ] || exit 1
-          done
+          say() { echo "$1"; echo "$1" >> "${GITHUB_STEP_SUMMARY}"; }
+          need() {
+            [ "$2" = success ] && return
+            echo "::error title=$1::$1: $2, and this change needs it to pass"
+            failed=1
+          }
+          failed=
+          need "Detect changed paths" "${CHANGES}"
+          need "Public check" "${PUBLIC}"
+          if [ "${CODE}" != false ]; then
+            need "Build and vet" "${BUILD}"
+            need "Unit tests" "${UNIT}"
+          fi
+          if [ "${STARTED}" = true ]; then need "Cross-compile" "${CROSS}"; fi
+          [ -z "${failed}" ] || exit 1
+          if [ "${CODE}" = false ]; then
+            echo "::notice title=Tests not run::This change touches documents only."
+            say "This change touches documents only. The unit tests did not run."
+          else
+            say "The unit tests ran and passed."
+          fi
+          if [ "${STARTED}" = true ]; then
+            say "The cross-compiles passed."
+          else
+            say "The cross-compiles and the Docker profiles did not run. They run when someone starts a run."
+          fi
 
-  unit:
-    name: Unit tests
+  build:
+    name: Build and vet
     needs: changes
     if: ${{ needs.changes.outputs.code == 'true' }}
     runs-on: ${{ fromJSON(vars.LINUX_RUNNER || '"ubuntu-latest"') }}
@@ -85,14 +101,6 @@ jobs:
         uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
-
-      # The node version the Docker test image carries. The board page tests
-      # run in it, and SUBROUTER_TEST_REQUIRE_NODE=1 below fails them without it.
-      - name: Set up Node
-        uses: actions/setup-node@v7
-        with:
-          node-version: 26.13.1
-          package-manager-cache: false
 
       - name: Check formatting
         # Nothing checked gofmt, so unformatted files reached main.
@@ -110,49 +118,45 @@ jobs:
       - name: Vet
         run: go vet ./...
 
-      - name: Test
-        env:
-          SUBROUTER_TEST_REQUIRE_NODE: "1"
-        run: CGO_ENABLED=0 go test ./...
-
-      - name: Test the ops tools
-        # ops/ is its own module, so the step above never runs it. Neither
-        # suite depends on the other, so a red one does not skip this.
-        if: ${{ !cancelled() }}
-        run: cd ops && go test -count=1 ./...
-
-      - name: Test srq
-        if: ${{ !cancelled() }}
-        run: python3 ops/bin/srq selftest
-
-  # Every pull request and push runs the board page's node tests and srq's
-  # selftest, which need no Go build. Nothing waits on this job: it is not
-  # in the "Build, vet, test" gate (ops/PATCHES.md §74).
-  page-and-srq:
-    name: Board page and srq selftests
-    if: ${{ github.event_name != 'merge_group' }}
+  # The slowest part decides the wait. .github/unit_tests.py names the parts,
+  # so the matrix cannot leave one out.
+  unit:
+    name: Unit tests
+    needs: changes
+    if: ${{ needs.changes.outputs.code == 'true' }}
     runs-on: ${{ fromJSON(vars.LINUX_RUNNER || '"ubuntu-latest"') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(needs.changes.outputs.parts) }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
 
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+
+      # The node version the Docker test image carries. The board page tests
+      # run in it, and SUBROUTER_TEST_REQUIRE_NODE=1 below fails them without it.
       - name: Set up Node
         uses: actions/setup-node@v7
         with:
           node-version: 26.13.1
           package-manager-cache: false
 
-      - name: Test the board page
-        run: node --test internal/proxy/pool_ui_page_test.mjs
+      - name: Test
+        env:
+          CGO_ENABLED: "0"
+          SUBROUTER_TEST_REQUIRE_NODE: "1"
+        run: python3 -u .github/unit_tests.py run "${{ matrix.part }}"
 
-      - name: Test srq
-        if: ${{ !cancelled() }}
-        run: python3 ops/bin/srq selftest
-
-  # The classifier skips the unit job when a change touches only Markdown,
-  # planning/ or cloudflare/, and the docs are where most private pointers
-  # sit. So this job has no classifier condition and runs on every pull
-  # request, merge group and push.
+  # The classifier skips the unit job when a change touches only documents,
+  # and the docs are where most private pointers sit. So this job has no
+  # classifier condition and runs on every pull request, merge group and push.
+  # It runs the other tests that read the documents too, or a documents-only
+  # change could break them for the next change to code.
   public-check:
     name: Public check
     runs-on: ${{ fromJSON(vars.LINUX_RUNNER || '"ubuntu-latest"') }}
@@ -169,10 +173,13 @@ jobs:
       - name: Check tracked files for tailnet addresses and private pointers
         run: cd ops && go test -count=1 ./publiccheck
 
+      - name: Check the documents
+        run: cd ops && go test -count=1 ./docscheck ./skills
+
   # CI tests only linux/amd64, but releases cross-compile for every platform
   # below. A platform-specific symbol (syscall.SIGUSR1 does not exist on
   # Windows) therefore passed CI, merged, and only broke at release tag time.
-  # Catch it on the PR instead.
+  # A run someone starts catches it before that.
   #
   # One runner building all 16 targets was the slowest job most PRs waited
   # on, and a third of it was moving a 2.6 GB build cache that was re-saved
@@ -183,8 +190,7 @@ jobs:
   # main's copy and never write one.
   cross-compile:
     name: Cross-compile release targets (${{ matrix.group }})
-    needs: changes
-    if: ${{ needs.changes.outputs.code == 'true' }}
+    if: ${{ github.event_name == 'workflow_dispatch' }}
     runs-on: ${{ fromJSON(vars.LINUX_RUNNER || '"ubuntu-latest"') }}
     strategy:
       fail-fast: false
@@ -247,10 +253,8 @@ jobs:
 
   docker-smoke:
     name: Docker local and team profiles
-    # Not gated by "Build, vet, test", so nothing in the queue waits on it.
-    # It already ran on the pull request and runs again on the push to main.
-    needs: changes
-    if: ${{ github.event_name != 'merge_group' && needs.changes.outputs.code == 'true' }}
+    # Not in the summary check.
+    if: ${{ github.event_name == 'workflow_dispatch' }}
     runs-on: ${{ fromJSON(vars.LINUX_RUNNER || '"ubuntu-latest"') }}
     steps:
       - name: Check out repository
@@ -259,72 +263,39 @@ jobs:
       - name: Exercise both profiles under the production memory limit
         run: deploy/docker/smoke-test.sh
 
-  # Decides which jobs a change needs. Every push to main runs everything,
-  # and any error listing files runs everything too.
-  #
-  # code: a change that touches only files no job below reads (Markdown,
-  # LICENSE, planning/, and cloudflare/, which cloudflare-do.yml tests) skips
-  # the Go, script, and Docker jobs. "Build, vet, test" still reports, so the
-  # required check passes instead of waiting for a run that never starts.
+  # Says whether a change needs the build and the unit tests, and names the
+  # test parts. Only a change known to touch nothing but Markdown and LICENSE
+  # goes without them.
   changes:
     name: Detect changed paths
     runs-on: ${{ fromJSON(vars.LINUX_RUNNER || '"ubuntu-latest"') }}
-    permissions:
-      contents: read
-      pull-requests: read
     outputs:
       code: ${{ steps.filter.outputs.code }}
+      parts: ${{ steps.filter.outputs.parts }}
     steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
       - name: Classify changed files
         id: filter
         env:
           GH_TOKEN: ${{ github.token }}
-          EVENT: ${{ github.event_name }}
-          PR: ${{ github.event.pull_request.number }}
-          MERGE_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
-          MERGE_GROUP_HEAD: ${{ github.event.merge_group.head_sha }}
+          # Empty on a run someone starts, which tests everything.
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
         run: |
-          run_everything() {
-            echo "code=true" >> "${GITHUB_OUTPUT}"
-            exit 0
-          }
-          # Until this project has users, a change is tested where it is built
-          # and merged without waiting here; a bad merge costs a fix. So only a
-          # run someone starts tests the code. "Build, vet, test" still
-          # reports on every event, with the public check (ops/PATCHES.md §74).
-          if [ "${EVENT}" != "workflow_dispatch" ]; then
-            echo "code=false" >> "${GITHUB_OUTPUT}"
-            exit 0
+          echo "parts=$(python3 .github/unit_tests.py parts)" >> "${GITHUB_OUTPUT}"
+          files=
+          if [ -n "${BASE}" ]; then
+            files="$(gh api "repos/${GITHUB_REPOSITORY}/compare/${BASE}...${HEAD}" \
+              --jq '.files[] | .filename, (.previous_filename // empty)')" ||
+              { echo "::warning::could not list the changed files; testing everything"; files=; }
           fi
-          case "${EVENT}" in
-            pull_request)
-              if ! files="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls/${PR}/files" --jq '.[].filename')"; then
-                echo "::warning::could not list changed files; running every job"
-                run_everything
-              fi
-              ;;
-            merge_group)
-              # The merge group commit against main: this entry plus the ones
-              # ahead of it. The compare API lists at most 300 files, so a
-              # larger group runs everything rather than trusting a partial list.
-              if ! files="$(gh api "repos/${GITHUB_REPOSITORY}/compare/${MERGE_GROUP_BASE}...${MERGE_GROUP_HEAD}" --jq '.files[].filename')"; then
-                echo "::warning::could not list changed files; running every job"
-                run_everything
-              fi
-              if [ "$(printf '%s\n' "${files}" | grep -c .)" -ge 300 ]; then
-                run_everything
-              fi
-              ;;
-            *)
-              run_everything
-              ;;
-          esac
-          if [ -z "${files}" ]; then
-            run_everything
-          fi
-          skip_only='(\.md$|^LICENSE$|^planning/|^cloudflare/)'
-          if printf '%s\n' "${files}" | grep -vqE "${skip_only}"; then
-            echo "code=true" >> "${GITHUB_OUTPUT}"
+          # The API lists at most 300 files, so a list that long may be cut.
+          skip_only='(\.md$|^LICENSE$)'
+          if [ -n "${files}" ] && [ "$(wc -l <<< "${files}")" -lt 300 ] && ! grep -qvE "${skip_only}" <<< "${files}"; then
+            code=false
           else
-            echo "code=false" >> "${GITHUB_OUTPUT}"
+            code=true
           fi
+          echo "code=${code}" | tee -a "${GITHUB_OUTPUT}"

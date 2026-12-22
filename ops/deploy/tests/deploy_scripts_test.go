@@ -711,10 +711,22 @@ func TestDeployScripts(t *testing.T) {
 		t.FailNow()
 	}
 
+	// CI deals the cases out over jobs: DEPLOY_TESTS_SHARE=2/3 is every third
+	// case from the second (.github/unit_tests.py).
+	share, jobs := 1, 1
+	if v := os.Getenv("DEPLOY_TESTS_SHARE"); v != "" {
+		if _, err := fmt.Sscanf(v, "%d/%d", &share, &jobs); err != nil || share < 1 || share > jobs {
+			t.Fatalf("DEPLOY_TESTS_SHARE=%q, want a share like 2/3", v)
+		}
+	}
+
 	// Exec latency, not CPU, bounds these; more than a handful at once only
 	// makes each case slower.
 	slots := make(chan struct{}, 6)
-	for _, name := range cases {
+	for i, name := range cases {
+		if i%jobs != share-1 {
+			continue
+		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			slots <- struct{}{}
@@ -1067,10 +1079,10 @@ func TestLaunchdChangeScanCatchesEverySpelling(t *testing.T) {
 // by section number, so a number must lead to one section. A docs commit once
 // appended §47 twice, the first copy running into a second copy of the end of
 // §46 (PATCHES §47.6), so a grep for either heading found two answers. This
-// package is the one outside the subrouter module that CI runs (the "Test the
-// ops tools" step in .github/workflows/ci.yml), so the ledger's check lives
-// here. The level is part of the key, so a sub-section may reuse its
-// section's number one level down.
+// package is the one outside the subrouter module that CI runs (the "ops tools"
+// part in .github/unit_tests.py), so the ledger's check lives here. The level
+// is part of the key, so a sub-section may reuse its section's number one
+// level down.
 var patchesHeading = regexp.MustCompile(`^(#{2,4}) ([0-9]+(?:\.[0-9]+)*[a-z]?)\.? `)
 
 func TestPatchesLedgerHeadsEachSectionOnce(t *testing.T) {
