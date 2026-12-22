@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests of ops/deploy/lightsail/box.py, on_box.py and GUIDE.md, on the stand-ins of lightsail_world.py.
+"""Tests of ops/deploy/lightsail/GUIDE.md and of box.py and on_box.py beside it, on the stand-ins of lightsail_world.py.
 
   python3 ops/deploy/tests/lightsail_test.py                    all of them
   python3 ops/deploy/tests/lightsail_test.py -k <part of a name>
@@ -204,6 +204,12 @@ class Kit(unittest.TestCase):
         conf = w.root("box") + "/etc/nginx/sites-available/site"
         spew(conf, "listen 172.26.0.11:443; # not 172.26.0.110\n")
         self.assertIn("also runs nginx", self.box("resize", "box", "--plan", "medium_3_0", rc=1))
+        tag = w.root("box") + "/sys/class/dmi/id/board_asset_tag"
+        own = slurp(tag)
+        spew(tag, "Not Specified\n")
+        self.assertIn("would start a second daemon", self.box("resize", "box", "--plan", "medium_3_0", "--whole-disk", rc=1))
+        self.assertEqual(w.a["snapshots"], self.world().a["snapshots"])
+        spew(tag, own)
         self.box("resize", "box", "--plan", "medium_3_0", "--whole-disk")
         self.ends_on("box-2", off="box")
         self.assertEqual(slurp(conf.replace("machines/box/", "machines/box-2/")), "listen 172.26.0.12:443; # not 172.26.0.110\n")
@@ -376,10 +382,10 @@ class Kit(unittest.TestCase):
     # --- the guide
 
     def test_the_guide_does_what_it_says(self):
-        """Run each command of GUIDE.md in order, and ask for the lines that it promises, in their order."""
+        """Run each command of ops/deploy/lightsail/GUIDE.md in order, and ask for the lines that it promises, in their order."""
         self.maxDiff = None
         os.makedirs(self.dir + "/home/.subrouter/codex")
-        text = slurp(KIT + "GUIDE.md")
+        text = slurp(REPO + "/ops/deploy/lightsail/GUIDE.md")
         steps = re.findall(r"```bash\n(.*?)```\n(?:\n```text\n(.*?)```)?", text, re.S)
         self.assertGreater(len(steps), 20)
         for command, promised in steps:

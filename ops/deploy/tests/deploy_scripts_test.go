@@ -1178,7 +1178,7 @@ func TestOpsToolsCiteOnlySectionsThatExist(t *testing.T) {
 }
 
 // Every file the ops tools cite in their messages and comments must be at
-// the repo root or under ops/.
+// the repo root or under ops/. A document's links go by its own folder.
 var citedFile = regexp.MustCompile(`[\w./-]*\w\.(?:md|ya?ml)\b`)
 
 func TestOpsToolsCiteOnlyFilesThatExist(t *testing.T) {
@@ -1205,7 +1205,8 @@ func TestOpsToolsCiteOnlyFilesThatExist(t *testing.T) {
 			for i, line := range strings.Split(string(src), "\n") {
 				for _, name := range citedFile.FindAllString(line, -1) {
 					cited++
-					if !exists(filepath.Join(root, name)) && !exists(filepath.Join(ops, name)) {
+					linked := filepath.Ext(path) == ".md" && exists(filepath.Join(filepath.Dir(path), name))
+					if !linked && !exists(filepath.Join(root, name)) && !exists(filepath.Join(ops, name)) {
 						rel, _ := filepath.Rel(root, path)
 						t.Errorf("%s:%d cites %s, which is neither at the repo root nor under ops/", rel, i+1, name)
 					}

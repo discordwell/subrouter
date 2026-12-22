@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stand-ins for AWS, ssh and the boxes, to test ops/deploy/lightsail/ and to rehearse its GUIDE.md.
+"""Stand-ins for AWS, ssh and the boxes, to test ops/deploy/lightsail/box.py and to rehearse ops/deploy/lightsail/GUIDE.md.
 
   lightsail_world.py new <folder>                 an empty Lightsail account, and a laptop with an ssh key
   lightsail_world.py run <folder> <command ...>   run one command on that laptop
