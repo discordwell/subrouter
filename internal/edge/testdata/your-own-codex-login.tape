@@ -18,7 +18,7 @@ you hand copper to your own Codex
 Switched to copper@example.com
 copper@example.com is now your own Codex login (~/.codex), so the pool no longer serves it. To give the pool its own login for it: subrouter codex add copper@example.com
 Restart any running Codex sessions to use the new account.
-turn x1 gpt-5.6-codex -> 503 "refresh selected account: stored Codex credential is not proven isolated from interactive auth; re-add or repair it with an isolated Codex login" (x-subrouter-reason account_selection)
+turn x1 gpt-5.6-codex -> 503 "subrouter: codex refused the login of account \"codex-owner-HASH\" (re-add it with 'sr add codex') and of account \"codex-owner-HASH\" (re-add it with 'sr add codex'), and no other acc" (x-subrouter-reason login_refused)
 your own Codex renews its login
 turn x1 gpt-5.6-codex -> 503 "subrouter: codex refused the login of account \"codex-owner-HASH\" (re-add it with 'sr add codex') and of account \"codex-owner-HASH\" (re-add it with 'sr add codex'), and no other acc" (x-subrouter-reason login_refused)
 your own Codex renews its login

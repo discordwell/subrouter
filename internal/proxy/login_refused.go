@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
@@ -63,7 +62,7 @@ type refusedLogin struct {
 // refusedLogin reports an account whose login does not work, by the mark that the
 // choice goes by (markCredentialRefused) or by what is on record for its
 // credential.
-func (s Server) refusedLogin(account accounts.Account, now time.Time) (refusedLogin, bool) {
+func (s Server) refusedLogin(account accounts.Account) (refusedLogin, bool) {
 	login := refusedLogin{accountID: account.ID}
 	if account.AuthMode != accounts.AuthModeOAuth {
 		return login, false
@@ -75,7 +74,7 @@ func (s Server) refusedLogin(account accounts.Account, now time.Time) (refusedLo
 	if _, revoked := claudeCredentialRevokedSince(s.claudeCostStore(), account); revoked {
 		return login, true
 	}
-	cause, refused := s.SchedulerRef.CredentialRefused(schedulerAccountProvider(account.Provider), account.ID, now)
+	cause, refused := s.SchedulerRef.CredentialRefused(schedulerAccountProvider(account.Provider), account.ID)
 	login.cause = cause
 	return login, refused
 }
@@ -91,8 +90,8 @@ func refusedLoginsMessage(r *http.Request, provider accounts.Provider, refused [
 		case accountOnHold(login.cause):
 			says = append(says, fmt.Sprintf("%s has put account %q on hold and says %q (a new sign-in does not lift that: ask its support, or add another account)",
 				provider, login.accountID, holdMessage(login.cause)))
-		case errors.Is(login.cause, agentclaude.ErrCredentialUnavailable):
-			says = append(says, fmt.Sprintf("the login of account %q cannot be read on the machine that holds it (%s)", login.accountID, login.cause))
+		case errors.Is(login.cause, agentclaude.ErrCredentialUnavailable), unavailableHere(login.cause):
+			says = append(says, fmt.Sprintf("the login of account %q cannot be used on the machine that holds it (%s)", login.accountID, login.cause))
 		default:
 			repair, _ := pinnedAccountHints(provider, login.accountID, login.cause, pinnedAccountRepairHost(r))
 			ended = append(ended, fmt.Sprintf("account %q (%s)", login.accountID, repair))

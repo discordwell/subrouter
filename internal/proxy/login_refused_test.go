@@ -3,6 +3,7 @@ package proxy
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accesstoken"
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/fsutil"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
 )
@@ -359,5 +361,79 @@ func TestAnAccountOnHoldIsNamedAndNotPromised(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// An account whose login was refused once, and that works again with the same
+// login, is spent later. An account in use is not read by itself, so the turns
+// that it answers are what ends the refusal: its limit is what is waited for.
+func TestATurnThatWorksEndsTheRefusalOfItsLogin(t *testing.T) {
+	for name, tc := range map[string]struct {
+		provider accounts.Provider
+		socket   bool
+	}{
+		"claude": {provider: accounts.ProviderClaude}, "codex": {provider: accounts.ProviderCodex}, "codex by its socket": {provider: accounts.ProviderCodex, socket: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			upgrader := websocket.Upgrader{}
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tc.socket {
+					if conn, err := upgrader.Upgrade(w, r, nil); err == nil {
+						conn.Close()
+					}
+				}
+			}))
+			defer upstream.Close()
+			store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			one := accounts.Account{ID: "one", Provider: tc.provider, AuthMode: accounts.AuthModeOAuth, Token: "tok-one"}
+			server := Server{Upstream: mustURL(t, upstream.URL), ClaudeUpstream: mustURL(t, upstream.URL), Sessions: store, MaxBodyBytes: 1 << 20,
+				AccountRef:       NewAccountRef(accounts.CodexStore{Dir: t.TempDir()}, []accounts.Account{one}, nil),
+				SchedulerRef:     selectacct.NewSchedulerRef(selectacct.NewScheduler([]selectacct.Score{{AccountID: "one", Provider: tc.provider, Headroom: 1, ShortHeadroom: 1}})),
+				RefreshAccountFn: func(_ context.Context, account accounts.Account) (accounts.Account, error) { return account, nil },
+			}
+			daemon := httptest.NewServer(server.Handler())
+			defer daemon.Close()
+			server.markCredentialRefused(one, 0, nil) // and the account is tried again at once
+			if _, refused := server.refusedLogin(one); !refused {
+				t.Fatal("the refusal ended with its mark")
+			}
+			path := map[accounts.Provider]string{accounts.ProviderClaude: "/v1/messages", accounts.ProviderCodex: "/v1/responses"}[tc.provider]
+			headers := http.Header{"X-Subrouter-Agent": {string(tc.provider)}, "X-Subrouter-Session": {"sess"}}
+			var response *http.Response
+			if tc.socket {
+				var conn *websocket.Conn
+				if conn, response, err = websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(daemon.URL, "http")+path, headers); err == nil {
+					defer conn.Close()
+				}
+			} else {
+				request, _ := http.NewRequest(http.MethodPost, daemon.URL+path, strings.NewReader(`{"model":"claude-opus-5","messages":[]}`))
+				request.Header = headers
+				response, err = http.DefaultClient.Do(request)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer response.Body.Close()
+			if login, refused := server.refusedLogin(one); refused {
+				t.Errorf("after a turn that got %d the login still counts as refused: %v", response.StatusCode, login.cause)
+			}
+		})
+	}
+}
+
+// A login that this machine cannot read or save was refused by nobody, and a
+// new sign-in need not help.
+func TestALoginThatThisMachineCannotUseIsNotCalledRefused(t *testing.T) {
+	for _, cause := range []error{
+		&accounts.UnreadableRecordError{Path: "one.json", Login: "one", Err: errors.New("unexpected end of JSON input")},
+		fmt.Errorf("%w: no space left on device", fsutil.ErrNoRoom),
+	} {
+		refusal := &poolExhaustedError{provider: accounts.ProviderCodex, refused: []refusedLogin{{accountID: "one", cause: cause}}}
+		if told := refusal.tell(httptest.NewRequest(http.MethodPost, "/", nil), refusal); strings.Contains(told, "codex refused") || !strings.Contains(told, `"one"`) || !strings.Contains(told, cause.Error()) {
+			t.Errorf("told %q", told)
+		}
 	}
 }

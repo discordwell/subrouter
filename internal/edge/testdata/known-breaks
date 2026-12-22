@@ -19,8 +19,4 @@ step 10 | answer-whole | a-lent-turn-breaks-off | was sent to m1 after its answe
 step 10 | answer-whole | a-box | was sent to m1 after its answer had begun on b
 step 11 | served-while-anyone-can | a-keychain-that-says-nothing | security find-generic-password did not answer within
 step 10 | warm-chat-stays | a-box-cannot-renew-for-half-an-hour | went from
-step 1f | refusal-names-all | a-spent-account-is-put-on-hold | whose login no longer works
-step 1f | refusal-names-all | logins | whose login no longer works
-step 1f | refusal-names-all | your-own-codex-login | it says neither which login to renew nor how
-step 1f | refusal-names-all | a-login-of-the-pool-is-copied-by-hand | it says neither which login to renew nor how
 step 19 | served-while-anyone-can | rented | usage_limit_reached

@@ -1,6 +1,7 @@
 package selectacct
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -1242,5 +1243,41 @@ func TestOnlyALimitHasATimeAtWhichItRolls(t *testing.T) {
 	ref.MarkAccountUnavailableUntil(account.ProviderCodex, "a", rolls)
 	if at, known := ref.LimitRollsAt(account.ProviderCodex, "a", "other", now); known {
 		t.Fatalf("an account that is refused has a time: %v", at)
+	}
+}
+
+// A refused login is tried again after a while, and that says nothing about
+// it: the refusal stands until something newer is heard about the same login.
+func TestARefusalOfALoginOutlastsItsMark(t *testing.T) {
+	one := account.Account{ID: "one", Provider: account.ProviderClaude, Token: "tok-one"}
+	renewed := one
+	renewed.Token = "tok-two"
+	for name, tc := range map[string]struct {
+		news   func(*SchedulerRef)
+		stands bool
+	}{
+		"nothing": {func(*SchedulerRef) {}, true},
+		"an answer from before": {func(ref *SchedulerRef) {
+			ref.CredentialAccepted(one.Provider, one.ID, one.Token, time.Now().Add(-time.Minute))
+		}, true},
+		"an answer to another login": {func(ref *SchedulerRef) { ref.CredentialAccepted(one.Provider, one.ID, "tok-other", time.Now()) }, true},
+		"an answer to this login":    {func(ref *SchedulerRef) { ref.CredentialAccepted(one.Provider, one.ID, one.Token, time.Now()) }, false},
+		"a new login":                {func(ref *SchedulerRef) { ref.SyncAccountCredentials(1, 2, []account.Account{renewed}) }, false},
+		"the account goes and is back": {func(ref *SchedulerRef) {
+			ref.AdvanceAccountGenerationWithAccounts(2, 2, nil)
+			ref.AdvanceAccountGenerationWithAccounts(3, 3, []account.Account{one})
+		}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ref := NewSchedulerRef(NewScheduler([]Score{{AccountID: one.ID, Provider: one.Provider, Headroom: 1, ShortHeadroom: 1}}))
+			ref.MarkCredentialExhaustedForSnapshot(one.Provider, one.ID, one.Token, time.Now(), errors.New("on hold"), 1, 1, []account.Account{one})
+			if ref.Get().Exhausted(one.Provider, one.ID) {
+				t.Fatal("the account is not tried again")
+			}
+			tc.news(ref)
+			if cause, stands := ref.CredentialRefused(one.Provider, one.ID); stands != tc.stands || stands != (cause != nil) {
+				t.Errorf("the refusal stands: %t for %v, want %t", stands, cause, tc.stands)
+			}
+		})
 	}
 }
