@@ -2325,6 +2325,7 @@ Tests made steady, so that a red run on main means something. Each failed by cha
 early exit.
 
 - Code: `.github/workflows/ci.yml` (`on.workflow_dispatch`, the `changes` job's first lines)
+- Related: amended by §145. The unit tests run again on every change to code. The cross-compiles and the Docker profiles still wait for someone to start a run.
 
 ## 75. A dual-stack MPTCP listener is read as dual-stack, so a legacy handoff on Linux keeps it
 
@@ -6805,3 +6806,21 @@ Five tests in `cmd/subrouter` are red under `sr-local-ci` on the Mac at every co
 - Code: `selectacct/pace.go` (`Score.allowance`)
 - Tests: `TestAnAccountBehindPaceTakesASessionForEachStepLeft`, which failed before the change
 - Amends: §72 (how the raise is sized)
+
+## 145. A green check means the tests ran
+
+- What: a pull request, a merge group and a push to `main` run the unit tests when they change anything but Markdown or `LICENSE`. "Build, vet, test" fails when a test fails, and when the tests were skipped or cancelled.
+- Why: since §74 the check was green with the tests skipped, so every change needed a second run started by hand, and the badge misled anyone who opened it.
+- What: a change to documents only skips them, and the check is then named "Documents only, tests not run". It still runs the tests that read the documents (`ops/docscheck`, `ops/skills`), or it could break them for the next change to code.
+- What: the suite is split over 10 jobs that run side by side. `internal/proxy` and `cmd/subrouter` are dealt out three ways each, by their own `go test -list`, and the deploy script cases two ways.
+- Why: in one job a run took 9 to 11 minutes. Those two packages take 4 to 5 minutes each, nearly all of it waiting, and the deploy scripts take 3. A run now takes 3 to 4 minutes.
+- Each test runs once: a job that did not run exactly its share fails. All 5,862 tests and 365 deploy script cases of one run were checked against `go test -list` and an undivided run, with none missing and none run twice.
+- What stays of §74: the reason was the amount of CI, not its price, since a public repository's runners are free. The cross-compiles and the Docker profiles still run only when someone starts a run, and the summary says so. GitHub limits how many of an account's jobs run at once, and three pushes in half a minute already queued.
+- What sets the wait now: `TestServeKeepsItsUsageHistoryBesideItsSessionsFile` waits two minutes for serve's flush loop, so more jobs would not help.
+- Each push to `main` has a concurrency group of its own. In a shared one GitHub cancels the waiting run when a newer push arrives, and that commit then has no result.
+- Gone: the job "Board page and srq selftests". The unit tests run both.
+- Not required: `main` has no branch rule (§45.1). One that requires "Build, vet, test" would hold back a documents-only change, whose check has the other name.
+- Knobs: none.
+- Code: `.github/workflows/ci.yml`, `.github/unit_tests.py`, `ops/deploy/tests/deploy_scripts_test.go` (`DEPLOY_TESTS_SHARE`)
+- Tests: proved by runs on GitHub: a planted failure, a documents-only change, skipped tests and cancelled tests. `TestAFableSubagentOfAnOpusSessionHeldOnABoxGetsRealFable` read a log line before it was written, and now waits for it.
+- Amends: §74.1, §74.2

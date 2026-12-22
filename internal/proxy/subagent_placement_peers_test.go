@@ -245,7 +245,8 @@ func TestAFableSubagentOfAnOpusSessionHeldOnABoxGetsRealFable(t *testing.T) {
 				if got.ServedBy != "b-spent" || turn.Session != subagentParent || turn.Target != "b-spent" || !strings.Contains(turn.Body, "opus") {
 					t.Fatalf("switched off, the Fable subagent %+v reached the box as %+v; want it sent as Opus to b-spent", got, turn)
 				}
-				if lines := e2eLogLines(laptop.logs, fablePinLogMessage); len(lines) != 1 {
+				// Logged once the turn is answered, which the client can see first.
+				if lines := awaitLogLines(t, laptop.logs, fablePinLogMessage, 1); len(lines) != 1 {
 					t.Fatalf("switched off, %d §71 lines; want 1", len(lines))
 				}
 				if lines := e2eLogLines(laptop.logs, subagentMessage); len(lines) != 0 {
