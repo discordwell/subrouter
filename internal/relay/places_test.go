@@ -171,7 +171,7 @@ func TestAnUpdateForgetsNothing(t *testing.T) {
 		n := w.next()
 		n.f.Keep(path)
 		time.Sleep(16 * second)
-		w.likes["s"] = ""
+		w.likes.Store("s", "")
 		n.wants("a chat of the box that was gone before", n.ask("s"), "b", 0, 0)
 		time.Sleep(saveEvery + second)
 		w.wants("in the leaving process too", w.ask("s"), "b", 0, 0)
@@ -208,7 +208,7 @@ func TestASilenceGoesOnThroughAnUpdateAndNotThroughARestart(t *testing.T) {
 			inWorld(t, "here a b", func(w *world) {
 				saved := w.f.Keep(path)
 				w.livesOn("s", "a")
-				w.likes["s"] = ""
+				w.likes.Store("s", "")
 				w.box("a").away(errSilent)
 				time.Sleep(25 * minute)
 				w.exit()

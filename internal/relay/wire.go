@@ -17,6 +17,9 @@ const (
 	// front: the box refuses rather than make do with a smaller model.
 	FrontHeader  = "X-Subrouter-Front"
 	FrontDecides = "decides"
+	// LeftHeader says that the chat has left the box that this one may know it on:
+	// that box is gone, or has no account for it.
+	LeftHeader = "X-Subrouter-Left"
 	// HideHeader says that the client behind the front may not learn which
 	// accounts there are.
 	HideHeader = "X-Subrouter-Hide-Accounts"

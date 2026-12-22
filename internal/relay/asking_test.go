@@ -25,7 +25,7 @@ func TestALostChatGoesWhereAnotherBoxKnowsIt(t *testing.T) {
 		inWorld(t, "a b c", func(w *world) {
 			w.livesOn("s", "a")
 			w.box("a").away(errSilent)
-			w.likes["s"] = ""
+			w.likes.Store("s", "")
 			before := w.box("b").turns()
 			tells := func(rw http.ResponseWriter, r *http.Request) {
 				if slices.Contains(reaches(r), w.box("a").Pin) {
@@ -85,11 +85,11 @@ func TestABoxThatDoesNotKnowThisMachine(t *testing.T) {
 	inWorld(t, "here a b", func(w *world) {
 		w.livesOn("s", "a")
 		w.box("a").says(unauthorized)
-		w.likes["new"] = "a"
+		w.likes.Store("new", "a")
 		w.wants("a new chat goes on at once", w.ask("new"), "here", 0, 0)
 		w.wants("a warm one after a minute", w.ask("s"), "here", minute, 2*minute)
 		w.livesOn("later", "here")
-		w.likes["later"] = "a"
+		w.likes.Store("later", "a")
 		w.box("here").says(refuses(ReasonExhausted))
 		w.box("b").says(refuses(ReasonExhausted))
 		if got := w.ask("later"); got.code != 503 || got.took > 0 {
@@ -169,7 +169,7 @@ func TestAPinIsServedWhereItsAccountIs(t *testing.T) {
 // wait whoever gave it the place is asked again, since another may be better now.
 func TestAGivenPlaceIsNotKeptThroughAWait(t *testing.T) {
 	inWorld(t, "here a b", func(w *world) {
-		w.likes["s"] = "a"
+		w.likes.Store("s", "a")
 		w.box("a").says(again("dns"))
 		w.box("b").says(again("dns"))
 		here, asked := w.box("here"), 0
@@ -183,8 +183,11 @@ func TestAGivenPlaceIsNotKeptThroughAWait(t *testing.T) {
 		waits := w.sends("s")
 		w.box("a").says(nil)
 		here.says(nil)
-		w.likes["s"] = "here"
+		w.likes.Store("s", "here")
 		w.wants("the daemon here took it back", <-waits, "here", second/2, second)
+		if n := w.box("a").turns(); n != 1 {
+			t.Error("a was asked", n, "times for a place that it had been given once")
+		}
 	})
 }
 
@@ -192,7 +195,7 @@ func TestAGivenPlaceIsNotKeptThroughAWait(t *testing.T) {
 // the client had sent.
 func TestALongBodyCrossesPacked(t *testing.T) {
 	inWorld(t, "here a", func(w *world) {
-		w.likes["s"] = "a"
+		w.likes.Store("s", "a")
 		body := `{"model":"m","messages":"` + strings.Repeat("the same again. ", 8<<10) + `"}`
 		var got, stated string
 		var crossed int64
@@ -230,7 +233,7 @@ func TestTheLaterUseSaysWhereAChatLives(t *testing.T) {
 		for ago, want := range map[time.Duration]string{20 * minute: "a", 5 * minute: "here"} {
 			at, asked := time.Now().Add(-ago), w.box("here").turns()
 			used.Store(&at)
-			w.likes["s"] = want
+			w.likes.Store("s", want)
 			w.wants(fmt.Sprint("the daemon here used it ", ago, " ago, and a 10 minutes ago"), w.ask("s", "X-Claude-Code-Agent-Id", "f", "X-Claude-Code-Agent-Type", "fork"), want, 0, 0)
 			if n := w.box("here").turns() - asked; want == "a" && n != 0 {
 				t.Error("the daemon here was asked about a chat that lives on a")
@@ -244,7 +247,7 @@ func TestTheLaterUseSaysWhereAChatLives(t *testing.T) {
 func TestAPausedAccountKeepsItsChat(t *testing.T) {
 	inWorld(t, "here a", func(w *world) {
 		w.livesOn("s", "a")
-		w.likes["s"] = ""
+		w.likes.Store("s", "")
 		w.box("a").says(refuses(ReasonPaused))
 		if got := w.ask("s"); got.code != 503 || got.text != "refused: "+ReasonPaused || got.took > 0 {
 			t.Error("the chat itself:", got)
@@ -274,6 +277,52 @@ func TestWhatABoxIsTold(t *testing.T) {
 			if boxes == "a" && first.Get("Expect") == "" {
 				t.Error("the body of a new chat goes out before the box has decided")
 			}
+		})
+	}
+}
+
+// The box of a session knows best where a new subagent of it should go, so on a
+// machine without accounts that one is asked first.
+func TestANewSubagentStartsAtTheBoxOfItsSession(t *testing.T) {
+	inWorld(t, "a b", func(w *world) {
+		for i := range 8 { // the ids say something else for half of them
+			session := fmt.Sprint("s", i)
+			w.livesOn(session, "a")
+			w.likes.Store(session, "")
+			asked := w.box("b").turns()
+			w.wants("a subagent", w.ask(session, "X-Claude-Code-Agent-Id", "7", "X-Claude-Code-Agent-Type", "general-purpose"), "a", 0, 0)
+			if w.box("b").turns() != asked {
+				t.Error("b was asked first for a subagent of", session)
+			}
+		}
+	})
+}
+
+// A box that is asked for a chat may know it on another one. The front tells it
+// when that is over, or it would wait for a box that is gone.
+func TestABoxIsToldThatAChatHasLeft(t *testing.T) {
+	for name, leaves := range map[string]func(a *fakeBox){
+		"its box has no room": func(a *fakeBox) { a.says(refuses(ReasonExhausted)) },
+		"its box is gone":     func(a *fakeBox) { a.away(errSilent); time.Sleep(20 * minute) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			inWorld(t, "a b", func(w *world) {
+				w.livesOn("s", "a")
+				b := w.box("b")
+				if b.turns() > 0 && b.seen[0].head.Get(LeftHeader) != "" {
+					t.Error("b is told that a new chat has left")
+				}
+				w.likes.Store("s", "")
+				leaves(w.box("a"))
+				w.wants("the chat", w.ask("s"), "b", 0, 0)
+				if got := b.seen[len(b.seen)-1].head.Get(LeftHeader); got == "" {
+					t.Error("b is not told that the chat has left")
+				}
+				w.wants("then it lives on b", w.ask("s"), "b", 0, 0)
+				if got := b.seen[len(b.seen)-1].head.Get(LeftHeader); got != "" {
+					t.Error("b is told that the chat has left it")
+				}
+			})
 		})
 	}
 }
@@ -324,7 +373,7 @@ func TestOnlyATurnSetsAPlace(t *testing.T) {
 func TestATokenCountDoesNotWaitForItsChatsBox(t *testing.T) {
 	inWorld(t, "here a", func(w *world) {
 		w.livesOn("s", "a")
-		w.likes["s"] = ""
+		w.likes.Store("s", "")
 		for _, away := range []func(){func() { w.box("a").says(again("dns")) }, func() { w.box("a").away(syscall.ECONNREFUSED) }} {
 			away()
 			w.wants("a token count", w.ask("s", "path", "/v1/messages/count_tokens"), "here", 0, 0)
@@ -349,7 +398,7 @@ func TestABrokenAnswerLooksBroken(t *testing.T) {
 			}
 		}
 		for _, box := range []string{"here", "a"} {
-			w.likes[box] = box
+			w.likes.Store(box, box)
 			w.box(box).says(breaks(200, ""))
 			if box == "a" {
 				w.box("here").says(nil)
@@ -392,7 +441,7 @@ func TestALateEndCallsNoChatBack(t *testing.T) {
 // used.
 func TestASocketGoesWhereItsChatIs(t *testing.T) {
 	inWorld(t, "here b", func(w *world) {
-		w.likes["s"] = "b"
+		w.likes.Store("s", "b")
 		w.box("b").says(func(rw http.ResponseWriter, r *http.Request) {
 			conn, buf, _ := http.NewResponseController(rw).Hijack()
 			defer conn.Close()
@@ -444,7 +493,7 @@ func TestATurnGoesOverTheTailnetWhileThisMachineIsOnIt(t *testing.T) {
 			}
 			return dial(ctx, network, address)
 		}
-		w.likes["s"] = "a"
+		w.likes.Store("s", "a")
 		goes := func(when string, took time.Duration, want ...string) {
 			t.Helper()
 			time.Sleep(rewarmAfter + second) // until those that are kept open are there

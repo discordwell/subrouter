@@ -93,13 +93,14 @@ func withRelayTurn(r *http.Request) *http.Request {
 	front := r.Header.Get(relay.FrontHeader)
 	r.Header.Del(relay.ReachesHeader)
 	r.Header.Del(relay.PackedHeader)
-	number := r.Header.Get(relay.NumberHeader)
+	left, number := r.Header.Get(relay.LeftHeader) != "", r.Header.Get(relay.NumberHeader)
 	r.Header.Del(relay.FrontHeader)
+	r.Header.Del(relay.LeftHeader)
 	r.Header.Del(relay.NumberHeader)
 	if !isRelay || remotePoolInboundHop(r) != 0 {
 		return r
 	}
-	turn := &relayTurn{reaches: map[string]bool{}, keptBack: r.Header.Get("Expect") != "", front: front != "", decides: front == relay.FrontDecides, hide: r.Header.Get(relay.HideHeader) != "", number: number,
+	turn := &relayTurn{reaches: map[string]bool{}, keptBack: r.Header.Get("Expect") != "", front: front != "", decides: front == relay.FrontDecides, hide: r.Header.Get(relay.HideHeader) != "", left: left, number: number,
 		body: &lateBody{from: r.Body, length: r.ContentLength, turn: turnBodiesFrom(r.Context())}}
 	r.Header.Del("Expect") // the relay's word to net/http here, and no provider's
 	if how, length, ok := strings.Cut(packed, " "); ok && how == relay.PackedZstd {

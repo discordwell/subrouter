@@ -423,8 +423,8 @@ func (t *turn) request(in *http.Request) *http.Request {
 	for _, box := range t.mayGoTo {
 		reaches = append(reaches, box.Pin)
 	}
+	left := t.home != nil && t.home != t.box || t.expects != nil && t.expects != t.box
 	if t.box.Here != nil {
-		left := t.home != nil && t.home != t.box || t.expects != nil && t.expects != t.box
 		out := in.Clone(context.WithValue(in.Context(), carriedKey{}, &Carried{Reaches: reaches, Left: left}))
 		t.body.Attach(out)
 		return out
@@ -447,6 +447,9 @@ func (t *turn) request(in *http.Request) *http.Request {
 	header.Set(FrontHeader, "1")
 	if slices.ContainsFunc(t.boxes, func(b *Box) bool { return b.Here != nil }) {
 		header.Set(FrontHeader, FrontDecides)
+	}
+	if left {
+		header.Set(LeftHeader, "1")
 	}
 	out.Body, out.ContentLength = http.NoBody, 0
 	if t.body.Size() == 0 {
