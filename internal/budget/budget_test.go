@@ -75,7 +75,7 @@ func TestAnAccountTakesTheSessionsThatFinishItsWeek(t *testing.T) {
 		for hours := 10.7; hours > 0.1; hours -= 0.1 {
 			a.Meters[0].Refills = in(hours)
 			sessions := a.Most("opus", now)
-			if enough := a.Meters[0].Left / (hours * burn); float64(sessions) < min(enough, mostSessions) {
+			if enough := a.Meters[0].Left / (hours * burn); float64(sessions) < min(enough, MostSessions) {
 				t.Fatalf("at %.3f of a week an hour each, with %.0f%% left and %.1fh to go, it takes %d sessions and needs %.1f",
 					burn, 100*a.Meters[0].Left, hours, sessions, enough)
 			}
@@ -106,6 +106,7 @@ func TestHowManySessionsAnAccountTakes(t *testing.T) {
 		{"one or two of what is nearly empty, with 20 hours to go", burning(account("a", 0.02, 20), 0.005), 1},
 		{"what lasts to the roll, once 16 would empty it before they end", burning(account("a", 0.15, 10), 0.005), 3},
 		{"16 while that is hours away", burning(account("a", 0.2, 10), 0.005), 16},
+		{"what the provider was found to serve", &Account{Burn: 0.005, Cap: 11, Meters: []Meter{{Size: 1, Left: 1, Window: week, Refills: in(9)}}}, 11},
 		{"what its five-hour window holds", windowed, 5},
 		{"more on a larger plan", pro, 240},
 		{"fewer on a smaller one", &Account{Burn: 0.005, Meters: []Meter{{Size: 0.25, Left: 0.25, Window: week, Refills: in(90)}}}, 4},

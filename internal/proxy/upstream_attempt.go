@@ -199,9 +199,7 @@ func (t inflightAttemptTransport) RoundTrip(req *http.Request) (*http.Response, 
 		return response, err
 	}
 	if admission != nil {
-		t.attempt.server.admission.observe(
-			admission.key, response.StatusCode, response.Header, time.Now(),
-		)
+		admission.observe(response.StatusCode, response.Header, time.Now())
 	}
 	if response.Body == nil || response.Body == http.NoBody {
 		release()
