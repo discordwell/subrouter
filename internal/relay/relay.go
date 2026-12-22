@@ -76,6 +76,7 @@ type Box struct {
 	fresh     *http.Transport // the same, with a new connection each time
 	downUntil atomic.Int64    // Unix nanoseconds
 	unpacks   atomic.Bool     // the box's build takes a compressed body
+	refusal   Refusal
 }
 
 // ParseBox reads https://host:port#<certificate fingerprint>. pinned is the TLS
@@ -244,6 +245,7 @@ func (r sender) RoundTrip(out *http.Request) (*http.Response, error) {
 	}
 	failed, reconnected := map[*Box]bool{}, map[*Box]bool{}
 	var refused *http.Response
+	var closed []string // the boxes that refuse the token
 	var last error
 	waitUntil := time.Now()
 	if settled {
@@ -260,8 +262,10 @@ func (r sender) RoundTrip(out *http.Request) (*http.Response, error) {
 		}
 		var notSent errNotSent
 		stopping := err == nil && nothingRan(response)
-		if (errors.As(err, &notSent) || stopping) && settled && time.Now().Before(waitUntil) && out.Context().Err() == nil {
-			if stopping {
+		refusesToken := err == nil && box.refusal.Heard(response.StatusCode, response.Header, time.Now())
+		waits := (errors.As(err, &notSent) || stopping) && time.Now().Before(waitUntil) || refusesToken && !box.refusal.Lasts(time.Now())
+		if waits && settled && out.Context().Err() == nil {
+			if response != nil {
 				_ = response.Body.Close()
 			}
 			box.downUntil.Store(time.Now().Add(downFor).UnixNano())
@@ -293,6 +297,11 @@ func (r sender) RoundTrip(out *http.Request) (*http.Response, error) {
 			// Placed there: it is waiting for this turn.
 			box, settled = next, true
 			continue
+		case refusesToken:
+			_ = response.Body.Close()
+			r.logger.Warn("box does not take this machine's token", "box", box.base.Host)
+			box.downUntil.Store(time.Now().Add(downFor).UnixNano())
+			closed = append(closed, box.base.Host)
 		case !asked && tookNothing(response.StatusCode), stopping:
 			if refused != nil {
 				_ = refused.Body.Close()
@@ -310,16 +319,40 @@ func (r sender) RoundTrip(out *http.Request) (*http.Response, error) {
 		failed[box] = true
 		box, settled = r.next(failed), false
 	}
-	if refused != nil {
+	switch {
+	case len(closed) > 0:
+		return nil, shutOut(closed, refused, last)
+	case refused != nil:
 		return refused, nil
 	}
 	return nil, last
 }
 
+// errShutOut is the end of a turn that a box would not take from this machine:
+// what the client reads.
+type errShutOut struct{ message string }
+
+func (e errShutOut) Error() string { return e.message }
+
+// shutOut says which boxes refuse the token, what helps, and what became of the
+// others: the last one's refusal, or why it was not reached.
+func shutOut(closed []string, refused *http.Response, last error) error {
+	message := strings.Join(closed, " and ") + " did not take this machine's token. If that lasts, run \"subrouter token list\" on the box to see what became of it. " +
+		"\"subrouter token mint <name> --role membership\" there makes a new one. Put it in the relay's --token-file and restart the relay."
+	if refused != nil {
+		said, _ := io.ReadAll(io.LimitReader(refused.Body, 4<<10))
+		_ = refused.Body.Close()
+		message += " The other box says: " + strings.TrimSpace(string(said))
+	} else if last != nil {
+		message += " The other box cannot be reached."
+	}
+	return errShutOut{message}
+}
+
 // tookNothing: an answer that another box may give otherwise, to a turn whose
 // body was never asked for.
 func tookNothing(status int) bool {
-	return status == http.StatusUnauthorized || status == http.StatusBadGateway || status == http.StatusServiceUnavailable
+	return status == http.StatusBadGateway || status == http.StatusServiceUnavailable
 }
 
 // nothingRan: the box is stopping, and says that it did not take the turn.
@@ -457,8 +490,13 @@ func (r *Relay) failed(w http.ResponseWriter, in *http.Request, err error) {
 	}
 	r.logger.Warn("turn failed", "path", in.URL.Path, "error", err)
 	status, message := http.StatusBadGateway, "subrouter relay: the box failed during this turn. Retry."
-	if errors.As(err, new(errNotSent)) {
+	switch {
+	case errors.As(err, new(errNotSent)):
 		status, message = http.StatusServiceUnavailable, "subrouter relay: no box can be reached. Retry shortly."
+	case errors.As(err, new(errShutOut)):
+		status, message = http.StatusServiceUnavailable, "subrouter relay: "+err.Error()
+	}
+	if status == http.StatusServiceUnavailable {
 		w.Header().Set("Retry-After", "5")
 	}
 	w.Header().Set("Content-Type", "application/json")

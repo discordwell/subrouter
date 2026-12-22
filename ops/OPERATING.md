@@ -587,7 +587,7 @@ A machine with no accounts of its own runs `subrouter relay` and nothing else of
 3. Point the agents at it: `ANTHROPIC_BASE_URL=http://127.0.0.1:31415` with any `ANTHROPIC_AUTH_TOKEN` for Claude Code, and `base_url = "http://127.0.0.1:31415/v1"` for Codex. The relay puts its own token on every request.
 4. On Linux, run `sudo sysctl -w net.ipv4.tcp_slow_start_after_idle=0` once. Otherwise each upload after a pause starts slowly (§153 has the times).
 
-`curl -s 127.0.0.1:31415/_subrouter/health` shows which boxes the relay reaches. To withdraw the token, run `subrouter token revoke build-7` at either box. The other one refuses it within 15 seconds.
+`curl -s 127.0.0.1:31415/_subrouter/health` shows which boxes the relay reaches. To withdraw the token, run `subrouter token revoke build-7` at either box. The other one refuses it within 15 seconds. The machine's agents then get a 503 that names the boxes and says how to give the relay a new token. A box that refuses the token for less than a minute, as while it reads its list again, keeps its chats.
 
 For this the boxes must be each other's peers over `https` with a pin, and each must name the other in `SUBROUTER_SHARED_CLIENTS`. A client that has no relay, or that reaches only one box, is served as before: that box passes its turns on.
 
