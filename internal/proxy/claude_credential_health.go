@@ -519,6 +519,11 @@ func (s Server) noteClaudeProxySuccess(account accounts.Account) {
 // claudeFableProbe runs the Messages probe for a Claude OAuth account and
 // records what it proves: a credential death, or a live credential. It
 // returns what agentclaude.FetchFableUsageWindows returns.
+//
+// A setup token cannot read the usage endpoint. When its plan has no Fable
+// either, the probe says nothing about the rest of the plan, and the account
+// got no turns at all. A probe on another model then reads its limits, and its
+// Fable meter counts as spent.
 func (r *AccountRef) claudeFableProbe(ctx context.Context, client *http.Client, account accounts.Account) ([]accounts.UsageWindow, error) {
 	if r.claudeIdentityOnlyAccount(account) || r.PinOnlyAccount(account.ID) {
 		// A Messages call spends the identity-only account's quota
@@ -532,6 +537,15 @@ func (r *AccountRef) claudeFableProbe(ctx context.Context, client *http.Client, 
 		return nil, err
 	}
 	r.noteClaudeProbeResult(account, result)
+	if result.CreditsRequired && !fableProbeHasPrimaryWindows(result.Windows) && r.claudeUsageScopeDeniedFor(ctx, account) {
+		if result, err = agentclaude.PrimaryUsageProbe(ctx, client, account.Token); err != nil {
+			return nil, err
+		}
+		r.noteClaudeProbeResult(account, result)
+		if fableProbeHasPrimaryWindows(result.Windows) {
+			result.Windows = append(result.Windows, accounts.UsageWindow{Name: agentclaude.FableWindowName, Feature: agentclaude.FableFeature, UsedPercent: 100, LimitWindowSeconds: 7 * 24 * 60 * 60})
+		}
+	}
 	if len(result.Windows) > 0 {
 		return result.Windows, nil
 	}

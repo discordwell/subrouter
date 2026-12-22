@@ -197,7 +197,7 @@ func VerifyAccessTokenIdentity(ctx context.Context, client *http.Client, accessT
 	if client == nil {
 		client = &http.Client{Timeout: 20 * time.Second}
 	}
-	req, err := newFableProbeRequest(ctx, accessToken)
+	req, err := newMessagesProbeRequest(ctx, accessToken, FableModel)
 	if err != nil {
 		return TokenIdentity{}, err
 	}
@@ -224,8 +224,8 @@ func VerifyAccessTokenIdentity(ctx context.Context, client *http.Client, accessT
 	return identity, nil
 }
 
-func newFableProbeRequest(ctx context.Context, accessToken string) (*http.Request, error) {
-	body := bytes.NewBufferString(`{"model":"` + FableModel + `","max_tokens":1,"system":[{"type":"text","text":"You are Claude Code, Anthropic's official CLI for Claude."}],"messages":[{"role":"user","content":"."}]}`)
+func newMessagesProbeRequest(ctx context.Context, accessToken, model string) (*http.Request, error) {
+	body := bytes.NewBufferString(`{"model":"` + model + `","max_tokens":1,"system":[{"type":"text","text":"You are Claude Code, Anthropic's official CLI for Claude."}],"messages":[{"role":"user","content":"."}]}`)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, messagesURL, body)
 	if err != nil {
 		return nil, err
