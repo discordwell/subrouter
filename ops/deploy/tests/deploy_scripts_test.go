@@ -45,6 +45,17 @@ var requiredCases = []string{
 	// from SUBROUTER_BOX_ADDR or the env file and never guessed, and step 7's
 	// floor from the pool before the swap.
 	"box-default-ok",
+	// deploy-box.sh's handover (PATCHES §151.3): a supervised box reloads; the
+	// unit changes shape only behind a bridge, which is stopped again; a
+	// bridge or a supervisor that does not come up puts the old build back.
+	"box-moves-to-the-supervisor-behind-a-bridge",
+	"box-supervised-reloads",
+	"box-reload-refused-keeps-the-old-build",
+	"box-reload-failing-a-check-rolls-back",
+	"box-bridge-does-not-come-up-stops-nothing",
+	"box-supervisor-does-not-come-up-goes-back",
+	"box-plain-leaves-the-supervisor",
+	"box-old-build-leaves-the-supervisor",
 	"box-admin-token-from-env-file",
 	"box-admin-token-dash-without-one-refused",
 	"box-missing-address-refused",

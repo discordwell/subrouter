@@ -286,6 +286,7 @@ case "$1" in
 esac
 exit 0'
   stub timeout 'shift; exec "$@"'
+  stub sysctl 'echo "sysctl $*" >> "$FAKE_LOG"'
   # flock -n <fd>, as util-linux runs it: an exclusive lock on the open file
   # the caller holds as <fd>, which outlives this process while the caller
   # keeps the descriptor.
@@ -357,6 +358,14 @@ if [ -n "$sock" ]; then
   sup=$(cat "${FAKE_LAUNCHD:-/nonexistent}/supervisor" 2>/dev/null)
   lpath="/${url#*://*/}"
   door=""
+  # The supervisor and the bridges of box_units.
+  if [ -e "$FAKE_SYSTEMD/sockets" ] && case "${sock##*/}" in supervisor.sock|subrouter-bridge-*) true ;; *) false ;; esac; then
+    echo "curl unix ${sock##*/} $method $lpath" >> "$FAKE_LOG"
+    up=0; grep -Fxq "${sock##*/}" "$FAKE_SYSTEMD/sockets" && up=1
+    [ "$up" = 1 ] && printf "{\"active_worker\": {\"id\": \"g\", \"pid\": 4343}, \"draining\": false}"
+    [ -n "$fmt" ] && { [ "$up" = 1 ] && printf "%b" "${fmt//"$pat"/200}" || printf "%b" "${fmt//"$pat"/000}"; }
+    [ "$up" = 1 ] && exit 0; exit 7
+  fi
   if [ "$sock" = "${FAKE_CONTROL_SOCKET:-}" ]; then door=control
   elif [ "$sock" = "${FAKE_CLAUDE_SOCKET:-}" ]; then door=claude
   elif [ -n "${FAKE_DRAIN:-}" ]; then door=drain; fi
@@ -842,6 +851,63 @@ esac
 exit 0'
 }
 
+# box_units <plain|supervised>: after box_setup, the unit install-systemd
+# writes, and a systemctl that runs it in the shape the files on disk give it,
+# with bridges beside it (PATCHES §151.3). $C/systemd/sockets lists the
+# supervisor's and the bridges' sockets that answer. Knobs, each a build id:
+#   FAKE_NO_BRIDGE, FAKE_NO_SUPERVISOR, FAKE_RELOAD_FAILS
+box_units() {
+  UNIT="$R/etc/systemd/system/subrouter.service"; DROPIN="$UNIT.d/50-supervised.conf"
+  mkdir -p "$R/etc/systemd/system" "$R/proc/4343"
+  cat > "$UNIT" <<'EOF'
+[Unit]
+Description=Subrouter AI agent router
+Requires=subrouter.socket
+[Service]
+Sockets=subrouter.socket
+ExecStart=/usr/local/bin/subrouter serve --addr ${SUBROUTER_ADDR} --sessions ${SUBROUTER_SESSIONS} $SUBROUTER_EXTRA_ARGS
+TimeoutStopSec=10min
+[Install]
+WantedBy=multi-user.target
+EOF
+  echo "# SUBROUTER_PUBLIC_LISTEN_FD" >> "$NEWBIN"
+  : > "$C/systemd/sockets"
+  if [ "$1" = supervised ]; then
+    mkdir -p "$UNIT.d"; echo "# the drop-in as it was" > "$DROPIN"
+    echo "# SUBROUTER_PUBLIC_LISTEN_FD" >> "$DEST"
+    cp "$DEST" "$R/proc/4343/exe"; echo supervisor.sock > "$C/systemd/sockets"
+  fi
+  mv "$C/bin/systemctl" "$C/bin/systemctl.plain"
+  stub systemctl '
+S="$FAKE_SYSTEMD"; root="${FAKE_DEST%/usr/local/bin/subrouter}"
+id=$(sed -n "s/^# fake subrouter build \([^ ]*\).*/\1/p" "$FAKE_DEST")
+forget() { grep -Fxv "$1" "$S/sockets" > "$S/sockets.next"; mv "$S/sockets.next" "$S/sockets"; }
+note() { echo "systemctl $*" >> "$FAKE_LOG"; }
+case "$*" in
+  *"-p FragmentPath"*) echo "$root/etc/systemd/system/subrouter.service"; exit 0 ;;
+  daemon-reload|reset-failed*) note "$@"; exit 0 ;;
+  "list-units"*) for u in "$S"/subrouter-bridge-*; do [ "$(cat "$u" 2>/dev/null)" = active ] && echo "${u##*/} loaded active running"; done; exit 0 ;;
+  "start subrouter-bridge-"*)
+    note "$@"; [ "${FAKE_NO_BRIDGE:-}" = "$id" ] && exit 1
+    echo active > "$S/$2"; echo "${2%.service}.sock" >> "$S/sockets"; exit 0 ;;
+  "stop --no-block subrouter-bridge-"*)
+    note "$@"; echo inactive > "$S/$3"; forget "${3%.service}.sock"; exit 0 ;;
+  "reload subrouter.service")
+    note "$@"; [ "${FAKE_RELOAD_FAILS:-}" = "$id" ] && exit 1
+    cp "$FAKE_DEST" "$root/proc/4343/exe"; echo "$id" > "$S/running"; exit 0 ;;
+esac
+"$0.plain" "$@"; rc=$?
+case "$*" in
+  "stop subrouter.service") forget supervisor.sock ;;
+  "start subrouter.service")
+    if [ -e "$root/etc/systemd/system/subrouter.service.d/50-supervised.conf" ]; then
+      if [ "${FAKE_NO_SUPERVISOR:-}" = "$id" ]; then echo failed > "$S/subrouter.service"; : > "$S/running"
+      else echo supervisor.sock >> "$S/sockets"; cp "$FAKE_DEST" "$root/proc/4343/exe"; fi
+    fi ;;
+esac
+exit $rc'
+}
+
 # BOX_WRAP: a command the script runs under, given the script's argv.
 # BOX_BIN_ARG: the script's third argument, the build to install.
 run_box() { # extra env assignments...
@@ -869,6 +935,82 @@ if begin box-default-ok; then
   # The default path never stops the socket and never attests.
   expect_no_log "systemctl stop"; expect_no_log "args=codex attest-legacy"
   expect_log "systemctl restart subrouter.service"
+  finish
+fi
+
+# PATCHES §151.3. The first deploy of a build that can hold both listeners
+# leaves the box supervised, and a bridge serves while the unit changes.
+if begin box-moves-to-the-supervisor-behind-a-bridge; then
+  box_setup post post; box_units plain; run_box FAKE_DRAIN_SOCKET="old new"
+  expect_rc 0; expect_out "DEPLOY OK"; expect_build "$DEST" new
+  expect_out "hand over behind a bridge (plain -> supervised)"
+  expect_order "systemctl start subrouter-bridge-" "systemctl stop subrouter.service"
+  expect_order "systemctl stop subrouter.service" "systemctl start subrouter.service"
+  expect_order "systemctl start subrouter.service" "systemctl stop --no-block subrouter-bridge-"
+  expect_no_log "systemctl restart"; expect_no_log "POST /_subrouter/drain"
+  # The supervisor gets the unit's own arguments, and a reload the same ones.
+  for want in 'ExecStart=/usr/local/bin/subrouter supervise --addr ${SUBROUTER_ADDR} ' 'ExecReload=/usr/local/bin/subrouter supervise --reload ' \
+    ' -- --sessions ${SUBROUTER_SESSIONS} $SUBROUTER_EXTRA_ARGS' KillMode=mixed OOMPolicy=continue; do
+    grep -Fq -- "$want" "$DROPIN" && ok || bad "the drop-in lacks: $want"
+  done
+  bridge=$(cat "$R"/run/systemd/system/subrouter-bridge-*.service)
+  case "$bridge" in *"SUBROUTER_DRAIN_SOCKET="*"/usr/local/bin/subrouter serve --addr "*) ok ;; *) bad "the bridge does not run the unit's serve: $bridge" ;; esac
+  case "$bridge" in *Install*) bad "the bridge would start at boot" ;; *) ok ;; esac
+  finish
+fi
+
+if begin box-supervised-reloads; then
+  box_setup post post; box_units supervised; run_box
+  expect_rc 0; expect_out "DEPLOY OK"; expect_build "$DEST" new
+  expect_log "systemctl reload subrouter.service"
+  expect_no_log "systemctl (stop|start|restart)"; expect_file "$DROPIN"
+  finish
+fi
+
+# The supervisor keeps its worker, so nothing but the installed file is undone.
+if begin box-reload-refused-keeps-the-old-build; then
+  box_setup post post; box_units supervised; run_box FAKE_RELOAD_FAILS=new
+  expect_rc 1; expect_out "the supervisor did not take the new build"; expect_build "$DEST" old
+  expect_no_log "systemctl (stop|start|restart)"
+  finish
+fi
+
+if begin box-reload-failing-a-check-rolls-back; then
+  box_setup post post; box_units supervised; run_box FAKE_BAD=few-accounts
+  expect_rc 1; expect_out "!! ROLLING BACK: only 3 accounts visible"; expect_build "$DEST" old
+  [ "$(grep -c "^systemctl reload" "$C/log")" = 2 ] && ok || bad "the old build was not loaded again"
+  expect_no_log "systemctl (stop|start|restart)"
+  finish
+fi
+
+if begin box-bridge-does-not-come-up-stops-nothing; then
+  box_setup post post; box_units plain; run_box FAKE_DRAIN_SOCKET="old new" FAKE_NO_BRIDGE=new
+  expect_rc 1; expect_out "nothing was stopped"; expect_build "$DEST" old
+  expect_no_log "systemctl (stop|restart) subrouter.service"; expect_no_file "$DROPIN"
+  finish
+fi
+
+if begin box-supervisor-does-not-come-up-goes-back; then
+  box_setup post post; box_units plain; run_box FAKE_DRAIN_SOCKET="old new" FAKE_NO_SUPERVISOR=new
+  expect_rc 1; expect_out "!! ROLLING BACK: subrouter.service did not come up supervised"; expect_out "service=active"
+  expect_build "$DEST" old; expect_no_file "$DROPIN"
+  expect_log "systemctl start subrouter-bridge-[0-9-]*-back.service"
+  grep -q . "$C/systemd/sockets" && bad "still open: $(cat "$C/systemd/sockets")" || ok
+  finish
+fi
+
+# Going back is one command: PLAIN=1, or a build with no such supervisor.
+if begin box-plain-leaves-the-supervisor; then
+  box_setup post post; box_units supervised; run_box FAKE_DRAIN_SOCKET="old new" PLAIN=1
+  expect_rc 0; expect_out "hand over behind a bridge (supervised -> plain)"; expect_build "$DEST" new
+  expect_no_file "$DROPIN"; expect_order "systemctl start subrouter-bridge-" "systemctl stop subrouter.service"
+  finish
+fi
+
+if begin box-old-build-leaves-the-supervisor; then
+  box_setup post post; box_units supervised
+  sed -i.orig '/SUBROUTER_PUBLIC_LISTEN_FD/d' "$NEWBIN"; run_box FAKE_DRAIN_SOCKET="old new"
+  expect_rc 0; expect_out "(supervised -> plain)"; expect_no_file "$DROPIN"
   finish
 fi
 
