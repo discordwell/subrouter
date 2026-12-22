@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"maps"
 	"sync/atomic"
 	"time"
 
@@ -247,19 +248,14 @@ func liveSessionCounts(store *session.Store, active *ActiveSessions, except stri
 	if active == nil {
 		return SchedulerSessionCounts(store)
 	}
-	counts := map[string]int{}
 	if store == nil {
-		return counts
+		return map[string]int{}
 	}
 	running, placedKeys, local := active.inFlight(except)
-	for _, assignment := range store.All() {
-		key := session.ScopedSessionKey(assignment.AgentType, assignment.SessionID)
-		if !running[key] || placedKeys[key] {
-			continue
-		}
-		provider := providerForStoredSession(assignment.AgentType)
-		counts[selectacct.ScoreKey(provider, assignment.AccountID)]++
+	for key := range placedKeys {
+		delete(running, key)
 	}
+	counts := countsByScoreKey(store.CountsOf(maps.Keys(running)))
 	for account, n := range local {
 		counts[account] += n
 	}

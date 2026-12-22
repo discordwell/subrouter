@@ -6988,6 +6988,23 @@ Five tests in `cmd/subrouter` are red under `sr-local-ci` on the Mac at every co
 - Code: `session/body_inspect.go`, `session/body.go`
 - Tests: `TestWalkJSONFieldsMatchesTreeSearch`, `TestTheModelIsFoundWithoutReadingTheConversation`, `TestABodyOfNothingButBracketsDoesNotEndTheProcess`
 
+## 154. What a turn costs does not depend on how many sessions are stored
+
+- Why: on 2026-12-22 a box with 2,200 stored sessions spent 103 ms of processor time on each request, at 10 requests a second: a whole core. Half of that went into its session list (two 20-second `perf` profiles).
+- `BenchmarkTurn` measures it: the real handler, a stub upstream, 10 turns a second, with 250 and with 2,500 stored sessions.
+
+### 154.1. Each account's sessions are counted as they change
+
+- What: the store keeps the number of sessions on each account and changes it with each session. It used to copy and sort the whole list and count again, several times a request, which took a third of the processor time.
+- The live sessions of an account are counted from the turns in flight, each looked up by its key, and not by a walk over the list.
+- While more than 512 sessions are warm, idle ones are dropped once a minute, and no longer at each new session and each count. Otherwise a new session past the 512 still drops one at once.
+- An agent type is checked without a regular expression. That ran for each stored session, 10% of the processor time.
+- A look that finds the file unchanged takes no lock file.
+- Knobs: none.
+- Code: `session/store.go` (`table`, `Counts`, `CountsOf`), `internal/proxy/session_counts.go`, `internal/proxy/live_placement.go`
+- Tests: `TestATurnCostsTheSameHoweverManySessionsAreStored` (1,625 kB a turn before, against 257 kB with 250 sessions), `TestKeptCountsEqualARecountWhateverHappens`
+- Amends: §150 (when a read drops what has expired)
+
 ## 156. An account takes the sessions its week needs, by what a session was measured to spend
 
 - What: the model (§146) counts how many sessions an account takes from what a running session spends there an hour, as measured. It had two constants for that: 1.5% of a week an hour, measured in §72, and 6.25% of a week a session.

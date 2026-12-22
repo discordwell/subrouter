@@ -16,6 +16,7 @@ import (
 	"io"
 	"log"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -625,12 +626,9 @@ func (s Server) activeSessionCountsByAccount() map[string]int {
 	if s.ActiveSessions == nil {
 		return s.Sessions.CountByAccount()
 	}
-	active := s.ActiveSessions.ActiveKeys()
-	counts := make(map[string]int)
-	for _, assignment := range s.Sessions.All() {
-		if active[session.ScopedSessionKey(assignment.AgentType, assignment.SessionID)] {
-			counts[assignment.AccountID]++
-		}
+	counts := map[string]int{}
+	for holder, n := range s.Sessions.CountsOf(maps.Keys(s.ActiveSessions.ActiveKeys())) {
+		counts[holder.AccountID] += n
 	}
 	return counts
 }
