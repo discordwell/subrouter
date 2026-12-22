@@ -101,6 +101,10 @@ A window that is absent means the daemon has no reading. It never means unspent,
 - A new subscription inherits the account's running week. It can arrive with a day of week left and go straight into burndown.
 - A Claude account carries an email in `/_subrouter/accounts` only when its profile is named after one. The profile name is the identity. Codex accounts carry their email.
 
+### New sessions go where budget is lost first
+
+A new session goes to the account whose budget is lost first: when its week rolls, or when its saved reset expires (§146). An account takes 16 sessions as a rule and up to 64 when it has to be spent (§156), fewer on a smaller plan. A warm session stays. `srq pool --why` prints the order and the reason for each account. The rules on draining, pace and the Fable hold below order new sessions only with `SUBROUTER_BUDGET_ROUTING=0`.
+
 ### An unstarted week is started at once
 
 A Codex weekly window starts on the account's first request, then counts down whether or not anyone spends. This happens at first and again after every weekly roll, so an idle account is unstarted once a week. Until its first request the account reads its whole week as left: the reset equals the window's length. Two things start such a week.
@@ -1002,7 +1006,7 @@ The daemon reads these from its environment when it starts.
 | `SUBROUTER_SELF_START_WEEK` | on | `0` stops the daemon from sending one tiny turn itself on its own account whose weekly window has not started (§90). A value it does not recognize stops the daemon. |
 | `SUBROUTER_SELF_START_MODEL` | `gpt-6.2-sol` | The model of that turn (§90). |
 | `SUBROUTER_FABLE_WEEK_HOLD` | on | `0` stops keeping an Opus or Sonnet turn off the share of an account's week its unspent Fable meter needs, and stops publishing that line to peers (§118). A value it does not recognize stops the daemon. |
-| `SUBROUTER_BUDGET_ROUTING` | off | `1` places new sessions on the account whose budget is lost first, in place of the rules (§146.3). `srq pool --why` says which of the two places them. Temporary: it goes with the rules it replaces. A value it does not recognize stops the daemon. |
+| `SUBROUTER_BUDGET_ROUTING` | on | New sessions go to the account whose budget is lost first (§146.3). `0` places them by the rules before it. `srq pool --why` says which of the two places them. Temporary: it goes with the rules it replaces. A value it does not recognize stops the daemon. |
 | `SUBROUTER_SUBAGENT_OWN_PLACEMENT` | on | `0` serves every subagent's turn on its session's account again, instead of placing each subagent but a fork as a session of its own (§115, §141). A value it does not recognize stops the daemon. |
 | `SUBROUTER_PLACEMENT_LIVE_AT_CHOICE` | on | `0` counts a new placement as live on its account only once its request is under way, as before §117, so new sessions placed at once can fill a draining account past its allowance ([A new session counts on its account from the moment it is placed](#a-new-session-counts-on-its-account-from-the-moment-it-is-placed)). A value it does not recognize stops the daemon. |
 | `SUBROUTER_READ_CODEX_RESET_EXPIRY` | on | `0` stops the daemon from reading its own Codex accounts' reset credit list for the credits' expiry dates (§91). A value it does not recognize stops the daemon. |
