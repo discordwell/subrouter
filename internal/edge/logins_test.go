@@ -94,6 +94,13 @@ func (m *Machine) write(a *Account, plan string) {
 	must(os.WriteFile(filepath.Join(m.profile(a.Name), ".credentials.json"), text, 0o600))
 }
 
+// refusalHelps is a turn that must name the command to run, if no account may take it.
+func (c *Chat) refusalHelps() {
+	if a := c.turn(); a.Code != 200 && !strings.Contains(a.Body, "sr add codex") {
+		c.w.judge.broke(refusalNamesAll, "it says neither which login to renew nor how: %s", a.said())
+	}
+}
+
 // servedBy has this machine know boxes as servers that it sends logins to: by their public doors, by the network that
 // Tailscale makes between somebody's machines, or by both.
 func (m *Machine) servedBy(public, tailnet bool, boxes ...*Machine) {
@@ -347,9 +354,13 @@ func (l *Lab) survived(at []*Machine, a *Account, old, unused bool, ran string) 
 	var by []string
 	for _, m := range at {
 		how := m.goesBy(a)
-		if by = append(by, m.name+" by "+how); how == "the new" || old && how != "no" {
+		if by = append(by, m.name+" by "+how); how == "the new" {
 			return
 		}
+		a.OlderWillDo = a.OlderWillDo || old && how != "no"
+	}
+	if a.OlderWillDo && strings.Contains(strings.Join(by, ""), "the older") {
+		return
 	}
 	where := "it is nowhere"
 	l.mu.Lock()
@@ -456,8 +467,13 @@ var logins = []Scenario{
 			yours := string(must1(json.Marshal(copper.codexAuth())))
 			s.mu.Unlock()
 			must(os.WriteFile(file, []byte(yours), 0o600))
-			time.Sleep(70 * time.Minute)
+			// sr status comes in the second in which the pool's login has run out, and so renews it before the daemon does.
+			s.mu.Lock()
+			ends := time.Until(copper.older[0].expires)
+			s.mu.Unlock()
+			time.Sleep(ends + time.Second)
 			s.quietly(func() { mac.states() })
+			time.Sleep(4 * time.Minute)
 			s.say("the pool goes by %s login, renewed %d times. Your own file is as Codex wrote it: %v", mac.goesBy(copper), copper.older[0].generation, string(must1(os.ReadFile(file))) == yours)
 		}
 		s.say("%s", mac.states())
@@ -514,6 +530,93 @@ var logins = []Scenario{
 		s.set("harbor", func(a *Account) { a.Five = 100 })
 		mac.settle()
 		c.turn()
+	}},
+	{"he-types-a-part-of-a-name", virtual, func(s *Stage) {
+		mac := s.lab.machine("mac")
+		mac.up()
+		harbor, joann := liked("harbor"), &Account{Name: "joann", Codex: true, Week: 40}
+		mac.hold(harbor, joann)
+		c, x := mac.chat("s1", opus), mac.chat("x1", gpt)
+		c.turn()
+		x.turn()
+		for _, command := range []string{"codex remove ann@example.com", "remove ann@example.com", "remove ann", "claude remove arbor", "claude remove harbo", "claude rename arbor lantern", "claude move arbor --cancel"} {
+			said, err := mac.tries(strings.Fields(command)...)
+			s.say("sr %s: %s, %v", command, said, err)
+		}
+		c.turn()
+		x.turn()
+		s.say("%s", mac.states())
+	}},
+	{"an-old-name-goes-to-a-new-account", virtual, func(s *Stage) {
+		mac := s.lab.machine("mac")
+		mac.up()
+		harbor := liked("harbor")
+		mac.hold(&Account{Name: "meadow", Week: 100, WeekRolls: hours(90)})
+		s.mu.Lock()
+		s.add(harbor)
+		harbor.machine = mac.id
+		s.mu.Unlock()
+		mac.runs("claude addr harbor --new", true) // a sign-in names its folder after the account, and an import does not
+		s.say("%s", mac.says("claude", "rename", "harbor", "lantern"))
+		first := harbor.access
+		s.mu.Lock()
+		harbor.Name = "lantern"
+		apart := 50
+		again := &Account{Name: "harbor", Week: 20, WeekRolls: hours(120), issued: &apart} // no token like the first one's
+		s.add(again)
+		again.machine = mac.id
+		s.mu.Unlock()
+		s.say("he signs in to another account under the old name: %s", mac.runs("claude addr harbor --new", true))
+		s.say("lantern goes by its own login: %v, harbor by its own: %v", mac.goesBy(harbor) == "the new" && harbor.access == first, mac.goesBy(again) == "the new")
+		s.say("%s", mac.says("claude", "remove", "harbor"))
+		s.say("%s", mac.states())
+		mac.chat("s1", opus).turn()
+	}},
+	{"the-active-profile-while-codex-is-out", virtual, func(s *Stage) {
+		mac := s.lab.machine("mac")
+		mac.up()
+		harbor, meadow, copper := liked("harbor"), disliked("meadow"), &Account{Name: "copper", Codex: true, Week: 40}
+		mac.hold(harbor, meadow, copper)
+		time.Sleep(11 * time.Minute)
+		s.say("a bare claude starts on %s", mac.active())
+		s.set("copper", func(a *Account) { a.Dead = true })
+		mac.chat("x1", gpt).turn()
+		s.say("no Codex account can take a turn, and the week of %s is used up", mac.active())
+		s.set(mac.active(), func(a *Account) { a.Week = 100 })
+		time.Sleep(21 * time.Minute)
+		s.say("a bare claude starts on %s", mac.active())
+	}},
+	{"a-login-of-the-pool-is-copied-by-hand", virtual, func(s *Stage) {
+		mac := s.lab.machine("mac")
+		mac.up()
+		copper := &Account{Name: "copper", Codex: true, Week: 40, LoginFor: 65 * time.Minute}
+		mac.hold(copper)
+		must(os.MkdirAll(filepath.Join(mac.home, ".codex"), 0o700))
+		must(os.WriteFile(filepath.Join(mac.home, ".codex/auth.json"), must1(json.Marshal(copper.codexAuth())), 0o600))
+		s.set("copper", func(a *Account) { a.Own, a.InUse = true, true })
+		s.say("somebody copied copper's login from the pool into ~/.codex, and works with it")
+		x := mac.chat("x1", gpt)
+		for range 3 {
+			x.refusalHelps()
+			time.Sleep(50 * time.Minute)
+		}
+		s.say("%s", mac.states())
+	}},
+	{"a-new-account-serves-at-once", virtual, func(s *Stage) {
+		mac := s.lab.machine("mac")
+		mac.up()
+		mac.hold(&Account{Name: "harbor", Week: 100, WeekRolls: hours(90)}, &Account{Name: "copper", Codex: true, Week: 100, WeekRolls: hours(90)})
+		c, x := mac.chat("s1", opus), mac.chat("x1", gpt)
+		c.turn()
+		x.turn()
+		meadow, tin := liked("meadow"), &Account{Name: "tin", Codex: true, Week: 40}
+		s.mu.Lock()
+		s.add(meadow, tin)
+		meadow.machine, tin.machine = mac.id, mac.id
+		s.mu.Unlock()
+		s.say("both accounts are spent. He signs in to a new one of each kind: %s, %s", mac.runs("claude addr meadow --new", true), mac.runs("codex add tin@example.com", true))
+		c.turn()
+		x.turn()
 	}},
 	{"somebody-signs-in-again", virtual, func(s *Stage) {
 		mac := s.lab.machine("mac")
@@ -733,6 +836,22 @@ var logins = []Scenario{
 			time.Sleep(7 * time.Minute)
 		}
 	}},
+	{"a-spent-account-is-put-on-hold", virtual, func(s *Stage) {
+		d := s.daemon("mac")
+		a1 := &Account{Name: "a1", Week: 40, LoginFor: 65 * time.Minute, FiveRolls: time.Now().Add(170 * time.Minute)}
+		d.hold(a1)
+		c := d.chat("s1", opus)
+		c.turn()
+		s.set("a1", func(a *Account) { a.Five = 100 })
+		c.turn()
+		s.set("a1", func(a *Account) { a.OnHold = true })
+		s.say("a1 waits for its five hours. Anthropic puts it on hold, and then its token runs out")
+		time.Sleep(66 * time.Minute)
+		for range 20 {
+			c.turn()
+			time.Sleep(4 * time.Minute)
+		}
+	}},
 	{"claude-code-renews-first", virtual, func(s *Stage) {
 		mac := s.lab.machine("mac")
 		mac.up()
@@ -802,7 +921,7 @@ var logins = []Scenario{
 		hours := func(a *Account) {
 			for range 3 {
 				time.Sleep(70 * time.Minute)
-				x.turn()
+				x.refusalHelps()
 				codexRenews(a, false)
 				s.say("your own Codex renews its login")
 			}
