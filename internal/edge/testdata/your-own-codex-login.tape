@@ -24,21 +24,17 @@ turn x1 gpt-5.6-codex -> 503 "subrouter: codex refused the login of account \"co
 your own Codex renews its login
 turn x1 gpt-5.6-codex -> 503 "subrouter: codex refused the login of account \"codex-owner-HASH\" (re-add it with 'sr add codex') and of account \"codex-owner-HASH\" (re-add it with 'sr add codex'), and no other acc" (x-subrouter-reason login_refused)
 your own Codex renews its login
-  provider gets a refresh token of copper for the second time, and ends its login
-  provider renews yours
 sr status says, <nil>:
-Codex · Plus ($20) · % left                                
-Account             Week    5h  Rolls  Resets   Status     
-──────────────────  ────  ────  ─────  ───────  ───────────
-yours@example.com    60%  100%  3d1h            not serving
-copper@example.com                     unknown  not serving
+Codex                                   
+Account             Resets   Status     
+──────────────────  ───────  ───────────
+copper@example.com  unknown  not serving
+yours@example.com   unknown  not serving
 
-  copper@example.com [codex]: token refresh failed (401): {"error":{"code":"refresh_token_reused","message":"Your refresh token cannot be used. Please try signing in again.","type":"invalid_request_error"}} (re-add with: subrouter codex add copper@example.com)
-
-  copper@example.com does not serve the pool: it is your own Codex login (~/.codex). Give the pool its own login: subrouter codex add copper@example.com
-  yours@example.com does not serve the pool: it came from your own Codex login (~/.codex). Give the pool its own login: subrouter codex add yours@example.com
+  copper@example.com does not serve the pool: it is your own Codex login (~/.codex). Its usage is not read, since the copy here has run out and only Codex renews that login. Give the pool its own login: subrouter codex add copper@example.com
+  yours@example.com does not serve the pool: it came from your own Codex login (~/.codex). Its usage is not read, since the copy here has run out and only Codex renews that login. Give the pool its own login: subrouter codex add yours@example.com
   All at once: subrouter codex migrate-isolation
 
 Total: 2 Codex (2 accounts)
-is your own Codex still signed in: false
+is your own Codex still signed in: true
 read usage: copper yours

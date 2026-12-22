@@ -148,7 +148,11 @@ var kinds = []Kind{
 			case what == 3:
 				command = "claude move " + a.Name + " --cancel"
 			}
-			old := (strings.HasPrefix(command, "claude move") || strings.HasPrefix(command, "claude push")) && by.goesBy(a) == "the older"
+			l.mu.Lock()
+			for _, before := range a.older {
+				before.Dead = before.Dead || draw.IntN(3) == 0
+			}
+			l.mu.Unlock()
 			l.disturb(draw, mac, boxes, a)
 			ran := []string{command}
 			next := by.tried(command, draw.IntN(2) == 0)
@@ -158,7 +162,7 @@ var kinds = []Kind{
 			if next != "" && draw.IntN(3) == 0 { // he walks away, and comes back to it
 				l.disturb(nil, mac, boxes, a)
 				time.Sleep(time.Duration(1+draw.IntN(5)) * time.Hour)
-				l.survived(at, a, old, true, command)
+				l.survived(at, a, true, command)
 				ran = append(ran, "hours later")
 			}
 			if next != "" {
@@ -168,7 +172,7 @@ var kinds = []Kind{
 			l.disturb(nil, mac, boxes, a)
 			delete(mac.env, "SUBROUTER_CODEX_SERVER")
 			time.Sleep(time.Duration(2+draw.IntN(30)) * time.Minute)
-			l.survived(at, a, old, false, strings.Join(ran, "; then "))
+			l.survived(at, a, false, strings.Join(ran, "; then "))
 			for _, m := range at {
 				m.goesBy(all[draw.IntN(len(all))])
 			}

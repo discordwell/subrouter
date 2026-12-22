@@ -348,19 +348,15 @@ func (m *Machine) claudeCodeWrites(a *Account, dir string, anew bool) {
 	_ = os.WriteFile(file, a.file("max"), 0o600)
 }
 
-// survived holds a command to its promise: the newest login of the account serves on one machine at least. An older one
-// will do when somebody moved that by hand to a box with a newer one, and one that lies unused is still there for him.
-func (l *Lab) survived(at []*Machine, a *Account, old, unused bool, ran string) {
+// survived holds a command to its promise: the newest login of the account serves on one machine at least. While somebody
+// has not done yet what he was told to do, it may lie unused, and a Codex login may be gone: he was told to sign in again.
+func (l *Lab) survived(at []*Machine, a *Account, unused bool, ran string) {
 	var by []string
 	for _, m := range at {
 		how := m.goesBy(a)
 		if by = append(by, m.name+" by "+how); how == "the new" {
 			return
 		}
-		a.OlderWillDo = a.OlderWillDo || old && how != "no"
-	}
-	if a.OlderWillDo && strings.Contains(strings.Join(by, ""), "the older") {
-		return
 	}
 	where := "it is nowhere"
 	l.mu.Lock()
@@ -375,7 +371,7 @@ func (l *Lab) survived(at []*Machine, a *Account, old, unused bool, ran string) 
 			return nil
 		})
 	}
-	if !a.Dead && !(unused && where != "it is nowhere") {
+	if !a.Dead && !(unused && (a.Codex || where != "it is nowhere")) {
 		l.judge.broke(loginSurvivesCommands, "at %s, after %s: nobody goes by the newest login of %s, and %s. %s", time.Now().UTC().Format("Mon 15:04:05"), ran, a.Name, where, strings.Join(by, ", "))
 	}
 }
