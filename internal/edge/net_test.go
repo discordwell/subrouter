@@ -78,10 +78,10 @@ func (n *memNet) Listen(network, address string) (net.Listener, error) {
 	return l, nil
 }
 
-func (n *memNet) Dial(ctx context.Context, timeout time.Duration, network, address string) (net.Conn, error) {
-	if timeout > 0 {
+func (n *memNet) Dial(ctx context.Context, d *net.Dialer, network, address string) (net.Conn, error) {
+	if d.Timeout > 0 {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, timeout)
+		ctx, cancel = context.WithTimeout(ctx, d.Timeout)
 		defer cancel()
 	}
 	fail := func(err error) (net.Conn, error) {
@@ -164,6 +164,8 @@ func (n *memNet) Dial(ctx context.Context, timeout time.Duration, network, addre
 	}
 	n.mu.Lock()
 	n.made += 2
+	near.gives, near.limited = givesUp(d)
+	far.gives, _ = givesUp(&net.Dialer{})
 	near.number, far.number = n.made, n.made+1
 	n.conns[near], n.conns[far] = true, true
 	n.mu.Unlock()
@@ -200,8 +202,37 @@ func (n *memNet) lose(from int32, to string, silent bool) {
 			c.r.lose(silent)
 			c.w.lose(silent)
 			delete(n.conns, c)
+			if silent {
+				c.dies(c.gives)
+			}
 		}
 	}
+}
+
+// givesUp is how long the system lets a connection be silent that this dialer made: its keep-alive, by Go's defaults.
+func givesUp(d *net.Dialer) (silent time.Duration, limited bool) {
+	switch k := d.KeepAliveConfig; {
+	case k.Enable:
+		return k.Idle + time.Duration(k.Count)*k.Interval, true
+	case d.KeepAlive < 0:
+		return 100 * time.Hour, false
+	case d.KeepAlive > 0:
+		return 10 * d.KeepAlive, d.Control != nil
+	}
+	return 10 * 15 * time.Second, d.Control != nil
+}
+
+// dies ends a silent connection as the system does. While something that was sent on it is not confirmed, Linux goes on
+// sending it for a quarter of an hour, unless the program set a limit.
+func (c *memConn) dies(after time.Duration) {
+	time.AfterFunc(after, func() {
+		if after < 15*time.Minute && !c.limited && c.w.unconfirmed() {
+			c.dies(15*time.Minute - after)
+			return
+		}
+		c.r.fail(syscall.ETIMEDOUT)
+		c.w.fail(syscall.ETIMEDOUT)
+	})
 }
 
 type text string
@@ -255,7 +286,8 @@ type memPipe struct {
 	lag            time.Duration
 	comes          []packet // what is still on the way
 	ended, reset   bool
-	silent         bool
+	silent, sent   bool  // sent: something went into the silence
+	failed         error // how the system ended it
 	readBy, sentBy time.Time
 	readT, sentT   *time.Timer
 }
@@ -292,6 +324,10 @@ func (p *memPipe) lose(silent bool) {
 	p.cond.Broadcast()
 }
 
+func (p *memPipe) fail(err error) { p.mu.Lock(); p.failed = err; p.cond.Broadcast(); p.mu.Unlock() }
+
+func (p *memPipe) unconfirmed() bool { p.mu.Lock(); defer p.mu.Unlock(); return p.sent }
+
 func past(t time.Time) bool { return !t.IsZero() && !time.Now().Before(t) }
 
 func (p *memPipe) read(b []byte) (int, error) {
@@ -304,6 +340,8 @@ func (p *memPipe) read(b []byte) (int, error) {
 			return 0, os.ErrDeadlineExceeded
 		case p.reset:
 			return 0, syscall.ECONNRESET
+		case p.failed != nil:
+			return 0, p.failed
 		case len(p.buf) > 0:
 			n := copy(b, p.buf)
 			p.buf = p.buf[n:]
@@ -328,9 +366,12 @@ func (p *memPipe) write(b []byte) (int, error) {
 			return sent, os.ErrDeadlineExceeded
 		case p.reset:
 			return sent, syscall.ECONNRESET
+		case p.failed != nil:
+			return sent, p.failed
 		case p.ended:
 			return sent, syscall.EPIPE
 		case p.silent && len(p.buf) == 0 && len(b)-sent <= pipeHolds:
+			p.sent = true
 			return len(b), nil
 		case p.lag > 0 && !p.silent:
 			p.comes = append(p.comes, packet{time.Now().Add(p.lag), append([]byte(nil), b...)})
@@ -369,6 +410,8 @@ type memConn struct {
 	to            string
 	within        bool // it never left its machine
 	number        int
+	gives         time.Duration // how long the system lets it be silent
+	limited       bool          // also when something was sent on it
 	local, remote net.Addr
 	by            *memListener // who accepted it, at the far end
 }

@@ -35,8 +35,8 @@ func readKnownBreaks() error {
 			continue
 		}
 		f := strings.Split(line, " | ")
-		if len(f) != 4 || !strings.HasPrefix(f[0], "step ") && !strings.HasPrefix(f[0], "§") {
-			return fmt.Errorf("testdata/known-breaks: a line is: step N (or §N, for work beside the rebuild) | promise | world or scenario | words of the break. Not %q", line)
+		if len(f) != 4 || !strings.HasPrefix(f[0], "step ") {
+			return fmt.Errorf("testdata/known-breaks: a line is: step N | promise | world or scenario | words of the break. Not %q", line)
 		}
 		knownBreaks = append(knownBreaks, &knownBreak{step: f[0], promise: f[1], where: f[2], words: f[3]})
 	}

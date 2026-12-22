@@ -82,6 +82,9 @@ type EdgeStep struct {
 //go:nosplit
 //go:nowritebarrierrec
 func edgeStep(gp *g) {
+	if gp.machine < 0 {
+		return
+	}
 	EdgeSchedule = (EdgeSchedule ^ uint64(gp.bubble.now) ^ gp.goid<<40) * 0x100000001b3
 	if EdgeSteps != nil && EdgeCount < len(EdgeSteps) {
 		EdgeSteps[EdgeCount] = EdgeStep{gp.bubble.now, gp.goid, gp.startpc, uint8(gp.waitreason)}
@@ -151,12 +154,12 @@ type synctestBubble struct {
 `},
 	{"time/sleep.go", "import (\n", "import (\n\t\"runtime\"\n"},
 	{"net/dial.go", "func (d *Dialer) DialContext(ctx context.Context, network, address string) (Conn, error) {\n",
-		"func (d *Dialer) DialContext(ctx context.Context, network, address string) (Conn, error) {\n\tif EdgeNet != nil {\n\t\treturn EdgeNet.Dial(ctx, d.Timeout, network, address)\n\t}\n"},
+		"func (d *Dialer) DialContext(ctx context.Context, network, address string) (Conn, error) {\n\tif EdgeNet != nil {\n\t\treturn EdgeNet.Dial(ctx, d, network, address)\n\t}\n"},
 	{"net/dial.go", "func (lc *ListenConfig) Listen(ctx context.Context, network, address string) (Listener, error) {\n",
 		"func (lc *ListenConfig) Listen(ctx context.Context, network, address string) (Listener, error) {\n\tif EdgeNet != nil {\n\t\treturn EdgeNet.Listen(network, address)\n\t}\n"},
 	{"net/dial.go", "// A Dialer contains options for connecting to an address.\n", `// EdgeNet, when set, is the only network of this process.
 var EdgeNet interface {
-	Dial(ctx context.Context, timeout time.Duration, network, address string) (Conn, error)
+	Dial(ctx context.Context, d *Dialer, network, address string) (Conn, error)
 	Listen(network, address string) (Listener, error)
 }
 
