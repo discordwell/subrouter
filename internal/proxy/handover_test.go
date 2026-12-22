@@ -266,6 +266,7 @@ func newPairBox(t *testing.T, name, provider string, claude map[string]string, c
 	server.TokenUsage = NewTokenUsageRecorder("", nil)
 	server.CodexOverloadFailover = withoutCapacityRetry()
 	server.Hold = holdTestPolicy(2 * time.Second)
+	server.OutageSpill = NewOutageSpillPolicy(DefaultOutageSpillRate, DefaultOutageSpillBurst)
 	// Up for longer than a cache lasts: a session it has not seen is cold.
 	server.ActiveSessions.startedAt = time.Now().Add(-3 * time.Hour)
 	store := accesstoken.Store{Path: accesstoken.PathIn(box.dir)}
@@ -714,6 +715,40 @@ func TestAWarmSessionWaitsForItsBoxToRestart(t *testing.T) {
 	time.AfterFunc(2500*time.Millisecond, func() { p.b.listen(t, identity, address) })
 	if got := p.claude(t, p.address, "s1", nil); got.status != http.StatusOK || p.provider.last(t).Token != "tok-bee" {
 		t.Fatalf("status %d on %s; want 200 on its own account", got.status, p.provider.last(t).Token)
+	}
+}
+
+// For a moment neither box reaches the provider, and the client asks again until
+// it is back. The chat goes on where its cache is. Each box handed it to the
+// other, and it stayed where it was when the provider returned.
+func TestAnOutageMovesNoRelayedSession(t *testing.T) {
+	p := newPair(t, map[string]string{"ann": usageRolling(0, 45*time.Hour)}, map[string]string{"bee": usageRolling(0, 40*time.Hour)}, nil, nil)
+	at := p.provider.srv.Listener.Addr().String()
+	for i := range 4 {
+		id := "s" + strconv.Itoa(i)
+		p.claude(t, p.address, id, nil)
+		own := p.provider.last(t).Token
+		p.provider.srv.CloseClientConnections()
+		p.provider.srv.Close()
+		time.AfterFunc(300*time.Millisecond, func() {
+			listener, err := net.Listen("tcp", at)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			p.provider.srv = &httptest.Server{Listener: listener, Config: &http.Server{Handler: http.HandlerFunc(p.provider.serve)}}
+			p.provider.srv.Start()
+		})
+		got := turnResult{status: http.StatusBadGateway}
+		for until := time.Now().Add(20 * time.Second); got.status == http.StatusBadGateway && time.Now().Before(until); time.Sleep(30 * time.Millisecond) {
+			got = p.claude(t, p.address, id, nil)
+		}
+		if got.status != http.StatusOK || p.provider.last(t).Token != own {
+			t.Errorf("%s: status %d on %s; its cache is on %s", id, got.status, p.provider.last(t).Token, own)
+		}
+	}
+	if spills := e2eLogLines(p.a.logs, "outage spill"); len(spills)+len(e2eLogLines(p.b.logs, "outage spill")) != 0 {
+		t.Errorf("a relay's turn was spilled:\n%s", p.logged())
 	}
 }
 
