@@ -20,6 +20,9 @@ type Scenario struct {
 	// Seed draws other sessions for the same demand.
 	Seed   uint64
 	Events []Event
+	// Pace is how fast a session burns, in times of the mean the router measured
+	// on a Max 20x account; 0 is that mean.
+	Pace float64
 	// Fanned is the share of the demand that comes as sessions of fanOut
 	// conversations that stay together.
 	Fanned float64
@@ -33,7 +36,15 @@ type past struct{ week, fable []float64 }
 func (sc Scenario) ticks() int { return int(sc.Length / step) }
 
 func (sc Scenario) sessions() []Session {
-	return sc.Demand.sessions(sc.Start, sc.ticks(), sc.Seed, sc.Fanned)
+	if sc.Pace == 0 {
+		return sc.Demand.sessions(sc.Start, sc.ticks(), sc.Seed, sc.Fanned)
+	}
+	demand := sc.Demand.scaled(func(string, int) float64 { return 1 / sc.Pace })
+	out := demand.sessions(sc.Start, sc.ticks(), sc.Seed, sc.Fanned)
+	for i := range out {
+		out[i].Rate *= sc.Pace
+	}
+	return out
 }
 
 // before is the pool as it was read every ten minutes before the start.

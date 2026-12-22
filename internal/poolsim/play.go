@@ -255,7 +255,7 @@ func (r *run) work(j *job) error {
 			if j.stuck.IsZero() {
 				j.stuck = r.now
 			}
-			if r.now.Sub(j.stuck) < downGrace {
+			if r.now.Sub(j.stuck) < downGrace && !a.loggedOut.After(r.now) {
 				break
 			}
 			r.leave(j)

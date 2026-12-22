@@ -94,7 +94,9 @@ func (w *world) refill(a *Account, m *Meter) {
 	m.refill()
 }
 
-func (w *world) isDown(a *Account) bool { return w.down[a.Daemon].After(w.now) }
+func (w *world) isDown(a *Account) bool {
+	return w.down[a.Daemon].After(w.now) || a.loggedOut.After(w.now)
+}
 
 // An Event is a surprise: something the provider or the network does At after
 // the start, which no policy is told of beforehand.
@@ -191,6 +193,26 @@ func staleReadings(lasts time.Duration) func(*world) {
 
 func daemonDown(daemon string, lasts time.Duration) func(*world) {
 	return func(w *world) { w.down[daemon] = w.now.Add(lasts) }
+}
+
+// loginDies makes the provider refuse an account's login until its owner logs in
+// again.
+func loginDies(i int, lasts time.Duration) func(*world) {
+	return func(w *world) { w.accounts[i].loggedOut = w.now.Add(lasts) }
+}
+
+// fillFiveHours fills an account's five-hour window from outside the router, as
+// a person does who also uses the plan in an app. Its cost to the week is left
+// out.
+func fillFiveHours(i int) func(*world) {
+	return func(w *world) {
+		if m := w.accounts[i].Meter(FiveHourMeter); m != nil {
+			m.Used = m.Size
+			if m.Rolls.IsZero() {
+				m.Rolls = w.now.Add(m.Window)
+			}
+		}
+	}
 }
 
 // refuseClaims makes every claim fail for a while.

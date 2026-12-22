@@ -29,6 +29,8 @@ type Today struct {
 	// chosen is when the daemons last chose, zero when a claim has made the
 	// choice old.
 	chosen time.Time
+	// installed is the router with nothing set (NewInstalled).
+	installed bool
 }
 
 type daemon struct {
@@ -60,6 +62,15 @@ func NewToday() *Today {
 	return &Today{history: proxy.NewUsageHistory("", nil), daemons: map[string]*daemon{}, scored: map[string]scored{}}
 }
 
+// NewInstalled returns the router as a new install runs it, with nothing set:
+// SUBROUTER_AUTO_RESET is then "shadow", so it claims no reset and ranks on no
+// choice of accounts to load for one.
+func NewInstalled() *Today {
+	t := NewToday()
+	t.installed = true
+	return t
+}
+
 // Forget implements Forgetter: a restart clears the measured burn of live
 // sessions. The usage history is kept on disk.
 func (t *Today) Forget() {
@@ -79,7 +90,7 @@ func (t *Today) Observe(p *Pool) {
 			t.order = append(t.order, a.Daemon)
 			slices.Sort(t.order)
 		}
-		t.history.Record(a.Provider, a.ID, windows(a), a.At)
+		t.history.Record(a.Provider, a.ID, Windows(a), a.At)
 	}
 	for name, d := range t.daemons {
 		d.measured = d.pace.Observe(t.scores(p, name), live(p), p.Now)
@@ -93,7 +104,7 @@ func (t *Today) Observe(p *Pool) {
 const chooseEvery = 10 * time.Minute
 
 func (t *Today) choose(p *Pool) {
-	if p.Now.Sub(t.chosen) < chooseEvery {
+	if t.installed || p.Now.Sub(t.chosen) < chooseEvery {
 		return
 	}
 	t.chosen = p.Now
@@ -106,6 +117,9 @@ func (t *Today) choose(p *Pool) {
 // Claim implements Policy: real mode's decision, at a limit and in the last
 // hour before the reset expires.
 func (t *Today) Claim(p *Pool, a *Reading) bool {
+	if t.installed {
+		return false
+	}
 	atLimit := a.Week().Left() == 0 || a.Meter(FableMeter) != nil && a.Meter(FableMeter).Left() == 0
 	if !atLimit && a.Resets[0].Expires.Sub(p.Now) > time.Hour {
 		return false
@@ -199,7 +213,7 @@ func (t *Today) scores(p *Pool, daemon string) selectacct.Scheduler {
 const lastGood = 15 * time.Minute
 
 func (t *Today) score(p *Pool, a *Reading) selectacct.Score {
-	score := proxy.ScoreFromUsageWindowsAt(a.Provider, a.ID, windows(a), p.Now)
+	score := proxy.ScoreFromUsageWindowsAt(a.Provider, a.ID, Windows(a), p.Now)
 	score.Fresh, score.MeasuredAt = p.Now.Sub(a.At) <= lastGood, a.At
 	for _, r := range a.Resets {
 		if r.Kind == accounts.ResetKindClaudeWeek {
@@ -244,7 +258,7 @@ func live(p *Pool) map[string]int {
 func (t *Today) deskAccounts(p *Pool) []proxy.DeskAccount {
 	out := make([]proxy.DeskAccount, len(p.Accounts))
 	for i, a := range p.Accounts {
-		out[i] = proxy.DeskAccount{Provider: a.Provider, ID: a.ID, Windows: windows(a), ReadAt: a.At, Reserve: a.Reserve,
+		out[i] = proxy.DeskAccount{Provider: a.Provider, ID: a.ID, Windows: Windows(a), ReadAt: a.At, Reserve: a.Reserve,
 			Burn: t.history.Burn(a.Provider, a.ID, p.Now)}
 		for _, r := range a.Resets {
 			spec, known := accounts.ResetKindNamed(a.Provider, r.Kind)
@@ -258,8 +272,8 @@ func (t *Today) deskAccounts(p *Pool) []proxy.DeskAccount {
 	return out
 }
 
-// windows is the reading as the provider's usage endpoint words it.
-func windows(a *Reading) []accounts.UsageWindow {
+// Windows is the reading as the provider's usage endpoint words it.
+func Windows(a *Reading) []accounts.UsageWindow {
 	out := make([]accounts.UsageWindow, 0, len(a.Meters))
 	for _, m := range a.Meters {
 		w := accounts.UsageWindow{Name: m.Name, Feature: m.Model, UsedPercent: math.Round(1e4*m.Used/m.Size) / 100,

@@ -76,7 +76,8 @@ type Reading struct {
 	At time.Time
 	// Live is how many sessions run on the account now.
 	Live int
-	// Down marks an account whose daemon does not answer.
+	// Down marks an account whose daemon does not answer, or whose login the
+	// provider refuses.
 	Down bool
 }
 
@@ -123,6 +124,8 @@ type Account struct {
 	Meters []Meter
 	// Resets are its saved resets, in the order the provider spends them.
 	Resets []Reset
+	// loggedOut is until when the provider refuses its login.
+	loggedOut time.Time
 }
 
 const (
