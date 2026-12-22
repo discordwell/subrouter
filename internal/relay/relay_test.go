@@ -22,15 +22,24 @@ import (
 // address.
 func oneBox(t *testing.T, serve http.HandlerFunc) (*Relay, string) {
 	t.Helper()
-	server := httptest.NewUnstartedServer(serve)
-	server.Config.ErrorLog = slog.NewLogLogger(slog.DiscardHandler, slog.LevelError)
-	server.StartTLS()
-	t.Cleanup(server.Close)
-	box, err := ParseBox(server.URL+"#"+strings.Repeat("a", 64), func(string) *tls.Config { return &tls.Config{InsecureSkipVerify: true} })
-	if err != nil {
-		t.Fatal(err)
+	return someBoxes(t, serve)
+}
+
+func someBoxes(t *testing.T, serve ...http.HandlerFunc) (*Relay, string) {
+	t.Helper()
+	var boxes []*Box
+	for i, serve := range serve {
+		server := httptest.NewUnstartedServer(serve)
+		server.Config.ErrorLog = slog.NewLogLogger(slog.DiscardHandler, slog.LevelError)
+		server.StartTLS()
+		t.Cleanup(server.Close)
+		box, err := ParseBox(server.URL+"#"+strings.Repeat(string("ab"[i]), 64), func(string) *tls.Config { return &tls.Config{InsecureSkipVerify: true} })
+		if err != nil {
+			t.Fatal(err)
+		}
+		boxes = append(boxes, box)
 	}
-	r, err := New([]*Box{box}, "token", slog.New(slog.DiscardHandler))
+	r, err := New(boxes, "token", slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}

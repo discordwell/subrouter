@@ -18,4 +18,8 @@ const (
 	// not taken the turn.
 	ReasonHeader   = "X-Subrouter-Reason"
 	ReasonDraining = "draining"
+	// A box names the pool that an answer of a provider came from, and says when
+	// it is about the account that it was told to use.
+	poolHeader          = "X-Subrouter-Pool"
+	targetRefusedHeader = "X-Subrouter-Target-Refused"
 )
