@@ -6987,3 +6987,24 @@ Five tests in `cmd/subrouter` are red under `sr-local-ci` on the Mac at every co
 - Knobs: none.
 - Code: `session/body_inspect.go`, `session/body.go`
 - Tests: `TestWalkJSONFieldsMatchesTreeSearch`, `TestTheModelIsFoundWithoutReadingTheConversation`, `TestABodyOfNothingButBracketsDoesNotEndTheProcess`
+
+## 157. The pool's need claims the reset of an empty account that no session is on
+
+- What: an empty account with no session on it claims its saved reset when the pool needs its resets on that meter (`need`, §94.1). Before, it read "no demand" until the last hour before the expiry.
+- Why: no session is ever placed on an empty account, so once its sessions have left, nothing on it can count as demand. On 2026-12-22 at 04:36Z a Codex account had its week spent, 113 hours to its roll and a credit good for 97, in a pool at pressure 2.1. Four others were at their five-hour limit, and the only open one had answered 134 turns with a 429 in six hours. The owner: "unblocking all my accounts and working at capacity".
+- What waiting costs: a Codex claim skips the wait to the roll, so that credit added 0.67 of a week then and would have added 0.10 in the last hour (113 and 17 hours to the roll, over 168).
+- One at a time, since a claim cannot be undone. The next empty account waits:
+  - while another account that takes new sessions, here or on a peer, has 100% of the meter left. The last one claimed is such an account until work has spent 1% of it;
+  - for 10 minutes after any other automatic claim of this daemon for the provider, since a reading may not show that one yet. A claim that sent nothing holds up none: it is tried again every 10 minutes.
+- So work that stops costs one reset for each daemon, and not all of them. None is lost by waiting: the last hour still claims what is left (§142), and 24 hours before its roll an account in its last chance no longer waits its turn. A Claude claim keeps the roll, and a week takes that long to spend.
+- A pool that does not need its resets claims nothing on such an account before the last hour, inside the expiry window and in a last chance too.
+- What stays: under 1% left, §103's 24-hour gate, the quarter of a week a claim must add outside a last chance and the expiry window, and never twice. An account with a warm session on it, or a request at its limit, is decided as before.
+- An account only at its five-hour limit never claims for that. A Codex claim gives that window back too, but it also throws away what is left of the week, and the window is back within five hours.
+- With `SUBROUTER_AUTO_RESET_WORTH=0` no need is read, and such an account waits for the last hour, as before.
+- Why not the budget model's own claim rule (§146): it claims an empty account with no session at once when its reset expires before the roll. It asks for no demand and claims every such account together, so it would need both rules above first.
+- Left: two daemons decide apart, so each can claim one at the same moment.
+- Published: `decided_by` gains `one_at_a_time`, and `srq pool` prints `(one at a time)`.
+- Knobs: none.
+- Code: `internal/proxy/auto_reset_idle.go`, `internal/proxy/auto_reset.go` (`decideWorth`, `considerAutoReset`), `internal/proxy/reset_desk.go`, `ops/bin/srq`
+- Tests: `internal/proxy/auto_reset_idle_test.go`; `TestAnEmptyAccountNoSessionIsOnIsClaimedWhenThePoolNeedsIt` failed on the code before this with "no demand"; `srq selftest`
+- Amends: §93.1 (demand), §94.2 (the decision's order)

@@ -613,7 +613,7 @@ AUTO_RESET_KINDS = {"week": "week", "fable": "Fable", "codex_credit": "credit"}
 # Fable week room, is gone since §105; it stays so a daemon from before §105
 # still reads during the rollout.
 AUTO_RESET_RULE_STEPS = ("unknown_clock", "roll_unread", "roll_gate", "week_room", "expiry_window", "last_chance", "need",
-                         "value")
+                         "one_at_a_time", "value")
 
 
 def _auto_reset(row):
@@ -1233,8 +1233,9 @@ def _reset_choice_label(r):
 def _held_back_why(r):
     """Why §94.2's rule held a claim back, in a few words: the pool does not
     need the reset, with its pressure; a claim adds too little before the
-    roll, with what it adds and the hours to the roll; or the roll is under 24
-    hours away (§103's gate). "" when not published."""
+    roll, with what it adds and the hours to the roll; the roll is under 24
+    hours away (§103's gate); or no session is on the account and another one
+    goes first (§157). "" when not published."""
     by = r["auto_reset_decided_by"]
     hours = r["auto_reset_hours_to_roll"]
     roll = "" if hours is None else f"{hours:.0f}h" if hours >= 1 else f"{hours * 60:.0f}m"
@@ -1251,6 +1252,8 @@ def _held_back_why(r):
         # Whole hours down: hours_to_roll is rounded to a tenth, so a roll
         # 23h57m away publishes 24.0 and would read "24h, under 24h".
         return f"(rolls in {min(int(hours), 23)}h, under 24h)" if hours >= 1 else f"(rolls in {roll}, under 24h)"
+    if by == "one_at_a_time":
+        return "(one at a time)"
     if by == "week_room":
         return "(week under 25%)"
     return ""
@@ -3140,6 +3143,7 @@ def cmd_selftest(_argv):
             ("held_back", "week", rule("roll_gate", "yes", 1.2, 0.004, 0.2), f"auto=held back week (rolls in 12m, under 24h) {at}"),
             ("held_back", "week", rule("roll_gate", "yes", 1.2, 0.3, 24.0), f"auto=held back week (rolls in 23h, under 24h) {at}"),
             ("held_back", "week", rule("roll_gate", "yes", 1.2, 0.3, 23.6), f"auto=held back week (rolls in 23h, under 24h) {at}"),
+            ("held_back", "codex_credit", rule("one_at_a_time", "yes", 1.7, 0.673, 113.0), f"auto=held back credit (one at a time) {at}"),
             ("held_back", "fable", {**rule("week_room", "yes", 1.2, 0.343, 48.0), "week_left": 0.03},
              f"auto=held back Fable (week under 25%) {at}"),
             ("no_claim", None, rule("week_room", "yes", 1.2, 0.343, 48.0), f"auto=no claim (week not read) {at}"),
