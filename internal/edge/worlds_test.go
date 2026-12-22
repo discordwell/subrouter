@@ -617,6 +617,9 @@ func playInItsOwnProcess(kind string, number int, dir string) (Played, error) {
 	if *steps {
 		c.Args = append(c.Args, "-steps")
 	}
+	if *old {
+		c.Args = append(c.Args, "-old")
+	}
 	c.Env = append(os.Environ(), "GOMAXPROCS=1", "GOGC=off") // what comes first never depends on the other work of this computer
 	if os.Getenv("EDGE_PROFILE") != "" {
 		c.Args = append(c.Args, "-test.cpuprofile="+dir+".cpu")

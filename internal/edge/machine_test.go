@@ -27,6 +27,7 @@ import (
 
 	"crypto/tls"
 
+	older "github.com/discordwell/subrouter/internal/edge/old/program"
 	"github.com/discordwell/subrouter/internal/edge/program"
 )
 
@@ -59,6 +60,7 @@ type Machine struct {
 	stopped      time.Time
 	keychain     map[string]string // macOS: service and account -> secret
 	busyKeychain time.Duration     // how long it takes to answer
+	old          bool              // it runs the older version of the program
 	since        time.Time         // its program's last start, which knows nothing of what was silent before
 	full         atomic.Bool       // its disk has no room
 	signing      string            // the account that somebody signs in to here
@@ -196,7 +198,7 @@ func (h perMachine) Handle(ctx context.Context, r slog.Record) error {
 func (l *Lab) machine(name string, env ...string) *Machine {
 	id := int32(len(l.machines) + 1)
 	m := &Machine{lab: l, id: id, name: name, ip: fmt.Sprintf("198.51.100.%d", id), home: filepath.Join(l.dir, fmt.Sprintf("m%d", id))}
-	m.keychain = map[string]string{}
+	m.keychain, m.old = map[string]string{}, *old
 	m.env = map[string]string{"HOME": m.home, "PATH": "/usr/bin:/bin", "TMPDIR": m.home, "SUBROUTER_ADMIN_TOKEN": adminToken, "SUBROUTER_BUDGET_ROUTING": "1", "SUBROUTER_AUTO_RESET": "1"}
 	for _, kv := range env {
 		k, v, _ := strings.Cut(kv, "=")
@@ -257,16 +259,24 @@ func (m *Machine) security(c *exec.Cmd) (int, error) {
 	return 0, nil
 }
 
+// version is the program that this machine runs now.
+func (m *Machine) version() func(args ...string) error {
+	if m.old {
+		return older.Run
+	}
+	return program.Run
+}
+
 // up starts a worker and waits until it answers.
 func (m *Machine) up() {
 	m.lab.mu.Lock()
 	m.since = time.Now()
 	m.lab.mu.Unlock()
-	w := &worker{ended: make(chan error, 1)}
+	w, run := &worker{ended: make(chan error, 1)}, m.version()
 	m.worker = w
 	go func() {
 		runtime.EdgeSetMachine(m.id)
-		err := program.Run(m.args...)
+		err := run(m.args...)
 		if err != nil {
 			slog.Error("the worker ended", "error", err)
 		}
@@ -310,6 +320,7 @@ func (w *worker) signal(s os.Signal) {
 // deploy starts the next worker beside this one, as the supervisor does: this one retires, and leaves when nobody is
 // connected to it any more.
 func (m *Machine) deploy() {
+	m.another()
 	m.event("deploys")
 	old, its := m.worker, m.lab.net.listener(m.id, door)
 	m.up()
@@ -331,6 +342,9 @@ func (m *Machine) restart() {
 // event says on a world's tape what happens to a machine.
 func (m *Machine) event(what string) {
 	if m.lab.tape.clock {
+		if *old {
+			what += map[bool]string{true: ", on the older version", false: ", on the newer version"}[m.old]
+		}
 		m.lab.tape.line("==== %s %s", m.name, what)
 	}
 }
@@ -346,6 +360,7 @@ func (m *Machine) stop() {
 }
 
 func (m *Machine) start() {
+	m.another()
 	m.event("starts")
 	m.up()
 	m.lab.mu.Lock()
@@ -548,7 +563,7 @@ func (m *Machine) tries(args ...string) (string, error) {
 	defer os.Remove(out.Name())
 	os.Stdout, os.Stderr = out, out
 	runtime.EdgeSetMachine(m.id)
-	err := program.Run(args...)
+	err := m.version()(args...)
 	runtime.EdgeSetMachine(id)
 	os.Stdout, os.Stderr = was, errors
 	text, _ := os.ReadFile(out.Name())
