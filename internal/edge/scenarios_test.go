@@ -14,6 +14,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	older "github.com/discordwell/subrouter/internal/edge/old/program"
 )
 
 // Daemon is a running subrouter, whichever way it runs.
@@ -80,6 +82,7 @@ const (
 	real    = "real"     // needs the command line, or what the lab leaves out
 	virtual = "virtual"  // takes minutes of time
 	onAMac  = "on a Mac" // the same, and needs its Keychain
+	updates = "updates"  // the same, and needs an older version of the program: EDGE_OLD=<commit>
 )
 
 // Scenario is a fixed story. Its tape is what people and providers saw, in testdata/<name>.tape. A tape that changes
@@ -94,7 +97,7 @@ type Scenario struct {
 }
 
 func (s Scenario) playedAs() string {
-	if s.runs == onAMac && runtime.GOOS == "darwin" {
+	if s.runs == onAMac && runtime.GOOS == "darwin" || s.runs == updates && older.Commit != "" {
 		return virtual
 	}
 	return s.runs
@@ -195,7 +198,7 @@ func hours(h float64) time.Time {
 	return time.Now().Add(time.Duration(h*float64(time.Hour)) + 30*time.Minute)
 }
 
-var scenarios = slices.Concat(oneMachine, logins, boxes, claims)
+var scenarios = slices.Concat(oneMachine, logins, boxes, claims, updating)
 
 var oneMachine = []Scenario{
 	{"place-and-stay", both, func(s *Stage) {

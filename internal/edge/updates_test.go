@@ -1,0 +1,78 @@
+//go:build edge
+
+package edge
+
+import (
+	"flag"
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+)
+
+// goes has a machine run another version from its next start or deploy on.
+func (m *Machine) goes(old bool) *Machine {
+	m.old = old
+	return m
+}
+
+func exists(file string) bool { _, err := os.Stat(file); return err == nil }
+
+// another is the version that a machine of a world has after its next start, when the worlds are played with -old: the
+// fleet begins on the older one, and each machine that is replaced goes to the other, forth and back.
+func (m *Machine) another() {
+	if *old {
+		m.old = !m.old
+	}
+}
+
+var old = flag.Bool("old", false, "the worlds begin on the version of EDGE_OLD, and each replacement changes the version")
+
+var updating = []Scenario{
+	{"an-update-and-back", updates, func(s *Stage) {
+		mac, one, two := s.lab.machine("mac").goes(true), s.lab.machine("one").goes(true).box(), s.lab.machine("two").goes(true).box()
+		all := map[*Machine][]*Account{
+			mac: {disliked("m1"), {Name: "mx", Codex: true, Week: 40, WeekRolls: hours(150)}},
+			one: {liked("b1"), {Name: "bx", Codex: true, Week: 20, WeekRolls: hours(60)}},
+			two: {{Name: "c1", Week: 45, WeekRolls: hours(90)}},
+		}
+		for _, m := range []*Machine{mac, one, two} {
+			m.up()
+			for _, a := range all[m] {
+				a.LoginFor = 100 * time.Minute
+			}
+			m.hold(all[m]...)
+		}
+		mac.knows(one, two)
+		var chats []*Chat
+		for i, model := range []string{opus, fable, gpt, haiku, opus} {
+			chats = append(chats, mac.chat(fmt.Sprintf("s%d", i), model))
+		}
+		all5 := func() {
+			for _, c := range chats {
+				c.turn()
+			}
+		}
+		all5()
+		for _, step := range []struct {
+			who  *Machine
+			old  bool
+			what string
+		}{{one, false, "box one is updated"}, {two, false, "box two is updated"}, {mac, false, "the laptop is updated"},
+			{mac, true, "the laptop goes back"}, {one, true, "box one goes back"}, {mac, false, "the laptop is updated again"}, {one, false, "box one is updated again"}} {
+			time.Sleep(25 * time.Minute)
+			copied := func() bool { return exists(filepath.Join(step.who.home, ".subrouter/codex/claude.json.last")) }
+			before := copied()
+			step.who.goes(step.old).deploy()
+			s.say("%s. The copy of the list of profiles, which only the newer version writes, was there: %v, is there: %v", step.what, before, copied())
+			all5()
+			time.Sleep(6 * time.Minute)
+			all5()
+		}
+		for _, m := range []*Machine{mac, one, two} {
+			for _, a := range all[m] {
+				s.say("%s goes by %s login", a.Name, m.goesBy(a))
+			}
+		}
+	}},
+}
