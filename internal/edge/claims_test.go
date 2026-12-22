@@ -144,7 +144,7 @@ func (w *World) lapsed() {
 	defer w.mu.Unlock()
 	for _, a := range w.accounts {
 		for _, r := range a.Resets {
-			if len(r.Claimed) == 0 && now.After(r.Ends) && !a.Dead { // nobody can claim on a login that ended
+			if len(r.Claimed) == 0 && now.After(r.Ends) && !a.Dead && a.Week >= 2 { // else nobody could claim it, or it would add nothing
 				w.judge.broke(resetOnceNeverLapses, "%s of %s ran out unused, with %.0f%% of its week used", r.ID, a.Name, a.Week)
 			}
 		}

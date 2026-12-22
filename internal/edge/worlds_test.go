@@ -322,6 +322,13 @@ func playInItsOwnProcess(kind string, number int, dir string) (Played, error) {
 		c.Args = append(c.Args, "-test.cpuprofile="+dir+".cpu")
 	}
 	out, err := c.CombinedOutput()
+	if use, ok := c.ProcessState.SysUsage().(*syscall.Rusage); ok && *seed != 0 {
+		took := int64(use.Maxrss)
+		if runtime.GOOS == "darwin" {
+			took >>= 10
+		}
+		fmt.Printf("it took %d MB of memory\n", took>>10)
+	}
 	raw, readErr := os.ReadFile(filepath.Join(dir, "played.json"))
 	if err != nil || readErr != nil {
 		return Played{}, fmt.Errorf("%w\n%s", errors.Join(err, readErr), out[:min(len(out), 3000)])

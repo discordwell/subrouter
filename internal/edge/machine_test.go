@@ -21,6 +21,7 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"testing/synctest"
 	"time"
 
 	"crypto/tls"
@@ -126,6 +127,15 @@ func newLab(dir string, ca authority) *Lab {
 			m.worker.signals = append(m.worker.signals, c)
 		}
 	}
+	go func() {
+		// Garbage goes when everything stands still. At any other moment the collector would decide who runs first.
+		runtime.EdgeSetMachine(-1) // its own steps are not the world's
+		for {
+			time.Sleep(2 * time.Hour)
+			synctest.Wait()
+			runtime.GC()
+		}
+	}()
 	slog.SetDefault(slog.New(perMachine{l, nil}))
 	for _, name := range providers {
 		listener, err := l.net.Listen("tcp", l.net.names[name]+":443")
@@ -344,7 +354,7 @@ func (m *Machine) dial(ctx context.Context, network, address string) (net.Conn, 
 	was := runtime.EdgeMachine()
 	runtime.EdgeSetMachine(m.id)
 	defer runtime.EdgeSetMachine(was)
-	return m.lab.net.Dial(ctx, 0, network, address)
+	return m.lab.net.Dial(ctx, &net.Dialer{}, network, address)
 }
 
 // call asks the daemon as its owner does.

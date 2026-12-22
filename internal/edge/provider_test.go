@@ -73,7 +73,8 @@ type Reset struct {
 	ID    string
 	asked string // the request that claimed it: the same request again is the same claim
 	Fable bool
-	// NeedsLimit: it cannot be used below a limit. Every reset said so in November 2026, and none of 18 did on 2026-12-22.
+	// NeedsLimit: it cannot be used below a limit. Every reset said so in November 2026. On
+	// 2026-12-22 none did, for all 19 accounts that held one, whatever was used of their week.
 	NeedsLimit bool
 	Ends       time.Time
 	Claimed    []time.Time
