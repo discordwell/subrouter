@@ -727,8 +727,7 @@ func (r srRunner) sessionStatusLine(ledger sessionLedger, launchID string, body 
 		CostUSD:      input.Cost.TotalCostUSD,
 	}
 	view, due := localSessionView(ledger, launch, "claude", sessionID, counters)
-	marker, attached := loadHostAttachMarker(r.store.StoreDir())
-	return withHostRoute(renderCompactSessionStatus(view, ledger.clock()), view, marker, attached), sessionID, due
+	return renderCompactSessionStatus(view, ledger.clock()), sessionID, due
 }
 
 // startSessionRefreshOnce starts one background refresher per session. The

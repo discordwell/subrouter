@@ -684,8 +684,7 @@ func runForProgram(program string, args []string) error {
 	// Upstream's `update` / `rollback` verbs and the once-a-day background
 	// `update --auto` (maybeStartAutoUpdate, #381 and #623) are not taken
 	// (PATCHES 23, 29): each replaces the binary outside this fork's deploy
-	// scripts. sr_update.go names this fork's releases (PATCHES 107), but
-	// nothing calls it.
+	// scripts.
 
 	// A spelling the 2026-09 grammar pass retired prints one line naming its
 	// replacement. Here, not only in srRunner.run, because several of them

@@ -351,15 +351,20 @@ func (tr *tree) hasEnv(name string) bool {
 }
 
 // missingFlags skips another program's command, whose flags are its own, and
-// checks an srq command's flags against srq.
+// checks an srq command's flags against srq. A flag that stands alone may be
+// either program's, since the sentence around it names the command.
 func (tr *tree) missingFlags(text string) []string {
 	fields := strings.Fields(text)
 	if len(fields) == 0 || externalCommands[fields[0]] {
 		return nil
 	}
+	srqHas := func(name string) bool { return strings.Contains(tr.srq, `"--`+name+`"`) }
 	defined := tr.hasFlag
-	if fields[0] == "srq" {
-		defined = func(name string) bool { return strings.Contains(tr.srq, `"--`+name+`"`) }
+	switch {
+	case fields[0] == "srq":
+		defined = srqHas
+	case strings.HasPrefix(fields[0], "--"):
+		defined = func(name string) bool { return tr.hasFlag(name) || srqHas(name) }
 	}
 	var missing []string
 	for _, m := range flagRE.FindAllStringSubmatch(text, -1) {
@@ -453,7 +458,7 @@ func TestCheckCatchesEachKindOfMissingName(t *testing.T) {
 		})
 	}
 
-	valid := header + "Read `ops/PATCHES.md` §46.8, set `SUBROUTER_HOLD_DEADLINE=0`, run `sr status --json`, `sr claude reset <name>`, and `srq pool --json`, read the `Use` column, and grep for `proxy hold started`.\n" +
+	valid := header + "Read `ops/PATCHES.md` §46.8, set `SUBROUTER_HOLD_DEADLINE=0`, run `sr status --json`, `sr claude reset <name>`, and `srq pool --json`, pass `srq tokens` a `--window 24h`, read the `Use` column, and grep for `proxy hold started`.\n" +
 		"```bash\nsr daemon restart   # demo\nsrq serving --json\n```\n"
 	if got := tr.check("demo", valid); len(got) != 0 {
 		t.Errorf("check found problems in names that exist: %q", got)

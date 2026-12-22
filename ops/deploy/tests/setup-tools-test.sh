@@ -1277,8 +1277,8 @@ if begin quickstart-peer-failed-bootstrap-says-the-daemon-is-down; then
 fi
 
 if begin quickstart-peer-step-takes-the-mutation-lock; then
-  # deploy-laptop.sh, the supervisor scripts and `sr update` edit the plist and
-  # restart the job under <plist>.supervisor-mutation.lock (PATCHES §69.5).
+  # deploy-laptop.sh and the supervisor scripts edit the plist and restart the
+  # job under <plist>.supervisor-mutation.lock (PATCHES §69.5).
   # The peer step takes it too, so none of them writes over its plist edit or
   # restarts the job under it.
   qs_setup; seed_remote_key "$H/.subrouter"; write_plist "{\"EnvironmentVariables\": {\"HOME\": \"$H\"}}"

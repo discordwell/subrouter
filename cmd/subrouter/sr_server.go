@@ -127,8 +127,8 @@ cmux and cmux-local are built in and become usable after 'sr login'.
 `, command)
 }
 
-// releasesURL is where `sr server install` and `sr host attach` fetch this
-// fork's releases (PATCHES 107).
+// releasesURL is where `sr server install` fetches this fork's releases
+// (PATCHES 107).
 const releasesURL = "https://github.com/discordwell/subrouter/releases"
 
 const publicInstallScriptURL = releasesURL + "/latest/download/install.sh"
