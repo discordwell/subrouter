@@ -52,6 +52,10 @@ func TestMain(m *testing.M) {
 		runStandbyChild(spec)
 		return
 	}
+	if len(os.Args) > 1 && (os.Getenv(serveWorkerEnv) != "" || os.Getenv("SUBROUTER_TEST_SUPERVISE") != "") {
+		runHandoverChild(os.Args[1], os.Args[2:])
+		return
+	}
 	if os.Getenv("SUBROUTER_TEST_FAKE_WORKER") == "1" {
 		runFakeWorker()
 		return
@@ -86,6 +90,26 @@ func TestMain(m *testing.M) {
 	code := m.Run()
 	removeHome()
 	os.Exit(code)
+}
+
+const serveWorkerEnv = "SUBROUTER_TEST_SERVE_WORKER"
+
+// runHandoverChild runs the binary's own supervise and, as the worker it
+// starts, the real serve or the fake one.
+func runHandoverChild(verb string, args []string) {
+	var err error
+	switch {
+	case verb == "supervise":
+		err = supervise(args)
+	case os.Getenv(serveWorkerEnv) != "":
+		err = serve(args)
+	default:
+		runFakeWorker()
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, verb+":", err)
+		os.Exit(1)
+	}
 }
 
 func runFakeWorker() {
@@ -1349,6 +1373,27 @@ func TestReplacementWorkerGenerationStillRequiresReadiness(t *testing.T) {
 	if err == nil {
 		terminateWorker(generation, time.Second)
 		t.Fatal("a replacement worker that never becomes ready must be rejected")
+	}
+}
+
+// A box whose Codex logins are all dead is never ready, and still takes a new
+// build. One whose worker is ready keeps it.
+func TestAnUnreadyReplacementIsTakenOnlyForAnUnreadyWorker(t *testing.T) {
+	for name, incumbentReady := range map[string]bool{"a ready worker stays": true, "an unready one goes": false} {
+		t.Run(name, func(t *testing.T) {
+			if !incumbentReady {
+				t.Setenv("SUBROUTER_TEST_FAKE_WORKER_NEVER_READY", "1")
+			}
+			config := testSupervisorConfig(t, claudeSocketTestDir(t))
+			config.ReadyTimeout = 2 * time.Second
+			ts := startTestSupervisor(t, config)
+			before := ts.router.Active().ID
+			t.Setenv("SUBROUTER_TEST_FAKE_WORKER_NEVER_READY", "1")
+			err := ts.upgrade()
+			if replaced := ts.router.Active().ID != before; replaced == incumbentReady || (err == nil) == incumbentReady {
+				t.Fatalf("replaced = %v, err = %v", replaced, err)
+			}
+		})
 	}
 }
 

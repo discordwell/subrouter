@@ -176,7 +176,7 @@ func (r *Router) serveCanaryConnection(client net.Conn) {
 		}
 	}
 	state := r.assignPending(client, key)
-	r.serveConnection(client, state, prefix)
+	r.serveConnection(client, state, "", prefix)
 }
 
 // assignPending moves a pending connection to the backend its session maps

@@ -19,6 +19,16 @@ type Backend struct {
 	Network string `json:"network"`
 	ID      string `json:"id"`
 	Address string `json:"address"`
+	// Doors are the worker's further private addresses, each keyed by the name
+	// of the stable listener in front of it (ServeDoor).
+	Doors map[string]string `json:"-"`
+}
+
+func (b Backend) addressFor(door string) string {
+	if door == "" {
+		return b.Address
+	}
+	return b.Doors[door]
 }
 
 // BackendStatus is a point-in-time view of a worker generation.
@@ -272,6 +282,13 @@ func (r *Router) Forget(id string) error {
 // listener after a pause that doubles from 5 ms to 1 s, as net/http's Serve
 // does.
 func (r *Router) Serve(listener net.Listener) error {
+	return r.ServeDoor(listener, "")
+}
+
+// ServeDoor is Serve for one of the backends' Doors. Its connections pin and
+// drain a backend like any other. A canary gets none of them: their bytes may
+// be TLS, which names no session to split on.
+func (r *Router) ServeDoor(listener net.Listener, door string) error {
 	var pause time.Duration
 	for {
 		client, err := listener.Accept()
@@ -291,8 +308,8 @@ func (r *Router) Serve(listener net.Listener) error {
 		// is joined no connection can appear afterward. During a canary the
 		// connection is held as pending until its first request head names
 		// a session; pending connections count toward WaitAllIdle.
-		if state := r.acquireActive(client); state != nil {
-			go r.serveConnection(client, state, nil)
+		if state := r.acquireActive(client, door); state != nil {
+			go r.serveConnection(client, state, door, nil)
 			continue
 		}
 		go r.serveCanaryConnection(client)
@@ -306,11 +323,15 @@ func temporaryAcceptError(err error) bool {
 	return errors.Is(err, syscall.EMFILE) || errors.Is(err, syscall.ENFILE) || errors.Is(err, syscall.ECONNABORTED)
 }
 
-func (r *Router) serveConnection(client net.Conn, state *backendState, prefix []byte) {
+func (r *Router) serveConnection(client net.Conn, state *backendState, door string, prefix []byte) {
 	defer r.release(state, client)
 	defer client.Close()
 
-	upstream, err := r.dial(state.backend.Network, state.backend.Address)
+	address := state.backend.addressFor(door)
+	if address == "" {
+		return
+	}
+	upstream, err := r.dial(state.backend.Network, address)
 	if err != nil {
 		return
 	}
@@ -327,11 +348,11 @@ func (r *Router) serveConnection(client net.Conn, state *backendState, prefix []
 }
 
 // acquireActive pins client to the active backend. While a canary runs it
-// records client as pending instead and returns nil.
-func (r *Router) acquireActive(client net.Conn) *backendState {
+// records a client of the main door as pending instead and returns nil.
+func (r *Router) acquireActive(client net.Conn, door string) *backendState {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.canary != nil {
+	if r.canary != nil && door == "" {
 		r.pending[client] = struct{}{}
 		return nil
 	}
