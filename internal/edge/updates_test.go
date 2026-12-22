@@ -113,6 +113,9 @@ func (s *Stage) lived(m *Machine) (still func() string) {
 		m.chat("old-6", opus).Turn(ctx)
 		leaves()
 		time.Sleep(3 * time.Minute)
+		// The story's chats go to the story's accounts, and not to a week that the claim gave back.
+		s.set(spent.Name, func(a *Account) { a.Week, a.WeekRolls = 100, time.Now().Add(6*24*time.Hour) })
+		m.settle()
 	})
 	// still is what of that past must hold on every version.
 	return func() string {
