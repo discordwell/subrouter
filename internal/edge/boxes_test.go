@@ -77,6 +77,22 @@ var boxes = []Scenario{
 			c.turn()
 		}
 	}},
+	{"a-box-cannot-renew-for-a-moment", virtual, func(s *Stage) {
+		b2 := liked("b2")
+		b2.LoginFor = 65 * time.Minute
+		one, two := s.lab.boxes([]*Account{disliked("b1")}, []*Account{b2})
+		c := s.lab.rented("rented", one, two).chat("s1", opus)
+		c.turn()
+		time.Sleep(time.Until(b2.expires.Add(-20 * time.Minute)))
+		c.turn()
+		s.lab.closed(Trouble{From: two.id, To: "platform.claude.com", Err: noName}, time.Hour)
+		time.Sleep(time.Until(b2.expires.Add(time.Second)))
+		time.AfterFunc(30*time.Second, func() { s.mu.Lock(); s.lab.troubles[len(s.lab.troubles)-1].Ends = time.Now(); s.mu.Unlock() })
+		s.say("the login of b2 has run out, and for 30 seconds its box does not reach the place that renews it")
+		c.until(10*time.Second, 6)
+		time.Sleep(time.Minute)
+		c.turn()
+	}},
 	{"a-box-over-a-slow-line", virtual, func(s *Stage) {
 		mac, box := s.lab.machine("mac"), s.lab.machine("box").box()
 		s.lab.closed(Trouble{From: mac.id, To: "box", Slow: time.Second}, 100*time.Hour)
@@ -259,7 +275,7 @@ var boxes = []Scenario{
 		began := time.Now()
 		s.say("box one says nothing any more")
 		s.quietly(func() { c.until(20*time.Second, 40) })
-		s.say("%d minutes later the chat went on with %s", int(time.Since(began).Minutes()), c.was)
+		s.say("about %d minutes later the chat went on with %s", 10*int(time.Since(began).Minutes()/10+0.5), c.was)
 	}},
 	{"one-of-two-boxes-dies", virtual, func(s *Stage) {
 		mac, one, two := s.lab.machine("mac"), s.lab.machine("one").box(), s.lab.machine("two").box()
@@ -301,7 +317,7 @@ var boxes = []Scenario{
 			}
 		})
 		for _, c := range chats {
-			s.say("%s went on with %s, after %d minutes", c.name, c.was, int(c.last.Sub(began).Minutes()))
+			s.say("%s went on with %s, after about %d minutes", c.name, c.was, 10*int(c.last.Sub(began).Minutes()/10+0.5))
 		}
 	}},
 	{"the-provider-is-gone-for-the-laptop-alone", virtual, func(s *Stage) {

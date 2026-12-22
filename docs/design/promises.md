@@ -14,7 +14,7 @@ Held by `place-and-stay`, `a-failing-provider-is-asked-again`, `a-restart-keeps-
 
 An outage of your own machine moves no chat: a closed lid, a restart with no network yet, or a gateway that refuses new connections.
 
-Held by `a-closed-lid`, `an-outage-of-an-hour`, `the-lid-closes-on-a-box`, `the-laptop-is-offline-for-a-while`, `a-gateway-refuses-new-connections`, `no-provider-for-a-rented-machine` and the worlds `restarts`, `a-box` and `rented`.
+Held by `a-closed-lid`, `an-outage-of-an-hour`, `the-lid-closes-on-a-box`, `the-laptop-is-offline-for-a-while`, `a-gateway-refuses-new-connections`, `no-provider-for-a-rented-machine`, `a-box-cannot-renew-for-a-moment` and the worlds `restarts`, `a-box` and `rented`.
 
 ### Served while anyone can
 
