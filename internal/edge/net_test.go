@@ -29,7 +29,7 @@ type memNet struct {
 	made      int // connections, twice
 	// away says what a dial from one machine to an address gets. A nil function means that the way is open.
 	away func(from int32, name string) error
-	// lag is how long a packet takes on the way.
+	// lag is how long a thin line takes for a kilobyte.
 	lag func(from int32, name string) time.Duration
 }
 
@@ -374,8 +374,12 @@ func (p *memPipe) write(b []byte) (int, error) {
 			p.sent = true
 			return len(b), nil
 		case p.lag > 0 && !p.silent:
-			p.comes = append(p.comes, packet{time.Now().Add(p.lag), append([]byte(nil), b...)})
-			time.AfterFunc(p.lag, func() { p.mu.Lock(); p.cond.Broadcast(); p.mu.Unlock() })
+			from := time.Now()
+			if n := len(p.comes); n > 0 {
+				from = p.comes[n-1].at // behind what is under way
+			}
+			p.comes = append(p.comes, packet{from.Add(p.lag * time.Duration(len(b)) / 1024), append([]byte(nil), b...)})
+			time.AfterFunc(time.Until(p.comes[len(p.comes)-1].at), func() { p.mu.Lock(); p.cond.Broadcast(); p.mu.Unlock() })
 			return len(b), nil
 		case len(p.buf) < pipeHolds:
 			n := min(len(b)-sent, pipeHolds-len(p.buf))

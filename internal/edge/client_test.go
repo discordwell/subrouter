@@ -24,7 +24,7 @@ type Trouble struct {
 	To       string // a host, a machine, "provider" for all of them, "" for everything
 	At, Ends time.Time
 	Err      error
-	Slow     time.Duration // the way is open, and each packet takes this long
+	Slow     time.Duration // the way is open, and a kilobyte takes this long
 }
 
 func (t Trouble) slow(from int32, to string, now time.Time) bool {
