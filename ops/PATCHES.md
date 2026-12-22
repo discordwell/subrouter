@@ -7090,3 +7090,11 @@ Five tests in `cmd/subrouter` are red under `sr-local-ci` on the Mac at every co
 - Code: `internal/proxy/session_cap.go`, `internal/proxy/admission.go` (`observe`), `internal/proxy/admission_limits.go`, `selectacct/budget.go` (`offer`), `ops/bin/srq`
 - Tests: `TestAnAccountSettlesWhereRefusalsBegin` (429s above 35 sessions: 27 to 39 run, and all 60 wanted once they end), `TestWhatLowersASessionCap`, `TestTheGateFindsACapAndPublishesIt`, `srq selftest`
 - Amends: §70 (the tuning band), §72 and §146.3 (four sessions after a burst 429)
+
+### 154.2. Two chats placed on the laptop at once no longer take one refugee slot
+
+- What: a refugee (§67) counts on its new local account from the moment it is placed. It counted a moment later, once its hold on the box was cleared, so a second chat placed in that moment took the same slot, and the account got one refugee more than its limit.
+- Seen in `TestRacingRefugeesKeepEachAccountsCap`, run over and over in Docker on a busy Mac: 150 of 2,074 runs failed before §154, and 158 of 1,369 with §154.1.
+- Knobs: none.
+- Code: `internal/proxy/refugee.go` (`putRefugeeHere`)
+- Tests: `TestRacingRefugeesKeepEachAccountsCap`
