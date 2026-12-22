@@ -2118,7 +2118,9 @@ func (r srRunner) fetchUsageRows(ctx context.Context) ([]srUsageRow, error) {
 			refreshCtx := accounts.WithCodexRefreshReason(ctx, "sr.status")
 			refreshed, _, refreshErr := r.store.RefreshStoredIfExpired(refreshCtx, r.client, account)
 			if refreshErr != nil {
-				rows[i].err = refreshErr
+				if !yourOwnCodexLogin(refreshErr) { // that is said under the table (codexNotServingLine)
+					rows[i].err = refreshErr
+				}
 				rows[i].score = selectacct.Score{AccountID: account.Email, Headroom: 0, ShortHeadroom: 0}
 				return
 			}
@@ -2452,7 +2454,9 @@ func (r srRunner) switchAccount(ctx context.Context, selector string, opts srSwi
 			// the pre-refresh copy or activate anything after a partial failure.
 			return fmt.Errorf("token refresh committed but account transaction did not complete cleanly: %w", err)
 		}
-		fmt.Fprintf(r.errOut, "Warning: token refresh failed, using cached tokens: %s\n", err)
+		if !yourOwnCodexLogin(err) { // Codex renews that one itself, once it is in ~/.codex
+			fmt.Fprintf(r.errOut, "Warning: token refresh failed, using cached tokens: %s\n", err)
+		}
 		refreshed = account
 	} else if didRefresh {
 		account = refreshed

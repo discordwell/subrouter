@@ -1,11 +1,13 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/session"
@@ -223,8 +225,19 @@ func codexNotServingReason(account codexNotServing) string {
 }
 
 func codexNotServingLine(program string, account codexNotServing) string {
+	reason := codexNotServingReason(account)
+	if account.refusal != accounts.CodexRefusalLegacy && accounts.IsJWTExpired(account.Auth.Tokens.AccessToken, 60*time.Second) {
+		reason += ". Its usage is not read, since the copy here has run out and only Codex renews that login"
+	}
 	return fmt.Sprintf("%s does not serve the pool: %s. Give the pool its own login: %s",
-		account.name, codexNotServingReason(account), codexAddCommand(program, account.pinEmail()))
+		account.name, reason, codexAddCommand(program, account.pinEmail()))
+}
+
+// yourOwnCodexLogin reports a renewal that the Codex store refused because the
+// login is the one of ~/.codex, or was (PATCHES §162.2).
+func yourOwnCodexLogin(err error) bool {
+	var refusal *accounts.CodexUnisolatedCredentialError
+	return errors.As(err, &refusal)
 }
 
 func codexNotServingLines(program string, notServing []codexNotServing) []string {
