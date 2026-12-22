@@ -38,8 +38,10 @@ type Lab struct {
 	servers  []*http.Server
 	began    time.Time
 	troubles []Trouble
-	models   []string      // that the chats of a day use
-	asleep   time.Duration // for how long lids were closed
+	count    int              // turns so far
+	due      map[int][]func() // what happens at which turn
+	models   []string         // that the chats of a day use
+	asleep   time.Duration    // for how long lids were closed
 }
 
 // Machine is a computer with a home folder of its own. Its worker is the program's own serve or relay.
@@ -294,6 +296,7 @@ func (w *worker) signal(s os.Signal) {
 // deploy starts the next worker beside this one, as the supervisor does: this one retires, and leaves when nobody is
 // connected to it any more.
 func (m *Machine) deploy() {
+	m.event("deploys")
 	old, its := m.worker, m.lab.net.listener(m.id, door)
 	m.up()
 	old.signal(syscall.SIGUSR1)
@@ -311,8 +314,16 @@ func (m *Machine) restart() {
 	m.start()
 }
 
+// event says on a world's tape what happens to a machine.
+func (m *Machine) event(what string) {
+	if m.lab.tape.clock {
+		m.lab.tape.line("==== %s %s", m.name, what)
+	}
+}
+
 // stop and start are a restart in two halves.
 func (m *Machine) stop() {
+	m.event("stops")
 	m.stopped = time.Now()
 	m.lab.mu.Lock()
 	m.lab.troubles = append(m.lab.troubles, Trouble{To: m.name, At: m.stopped, Ends: m.stopped.Add(1000 * time.Hour), Err: syscall.ECONNREFUSED})
@@ -321,6 +332,7 @@ func (m *Machine) stop() {
 }
 
 func (m *Machine) start() {
+	m.event("starts")
 	m.up()
 	m.lab.mu.Lock()
 	defer m.lab.mu.Unlock()
@@ -334,6 +346,7 @@ func (m *Machine) start() {
 // lid closes the lid of the machine for a while. Its programs and timers stand still, and when it opens again its
 // connections are dead and its network comes back a few seconds later.
 func (m *Machine) lid(d time.Duration) {
+	m.event("closes its lid")
 	m.lab.net.lose(m.id, "", true)
 	runtime.EdgeLid(int64(d))
 	m.lab.mu.Lock()
@@ -483,6 +496,9 @@ var noName = &net.DNSError{Err: "no such host", Name: "anything", IsNotFound: tr
 func (l *Lab) closed(t Trouble, d time.Duration) {
 	t.At = time.Now()
 	t.Ends = t.At.Add(d)
+	if l.tape.clock {
+		l.tape.line("==== machine %d (0 for all) and %q: %v %v for %v", t.From, t.To, t.Err, t.Slow, d)
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.troubles = append(l.troubles, t)

@@ -18,6 +18,7 @@ import (
 	"runtime/pprof"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -76,26 +77,162 @@ var kinds = []Kind{
 		mac, box := l.machine("mac"), l.machine("box").box()
 		mac.up()
 		box.up()
-		mac.hold(l.claude(draw, "m", 1+draw.IntN(2))...)
-		box.hold(l.claude(draw, "b", 1+draw.IntN(3))...)
+		with := l.mix(draw)
+		mac.hold(l.some(draw, with, "m", 1+draw.IntN(2))...)
+		box.hold(l.some(draw, with, "b", 1+draw.IntN(3))...)
 		mac.knows(box)
-		l.happens(draw, 1+draw.IntN(4), box.deploy, box.pause(draw), mac.deploy,
+		l.happens(draw, 3+draw.IntN(6), box.deploy, box.pause(draw), mac.deploy, l.cuts(draw, mac, "box"), l.cuts(draw, mac, "api.anthropic.com"),
 			func() { l.off(box, time.Duration(1+draw.IntN(40))*time.Minute) },
 			func() {
-				l.closed(Trouble{From: mac.id, To: "provider", Err: noName}, time.Duration(1+draw.IntN(20))*time.Minute)
+				l.closed(Trouble{From: mac.id, To: "box", Err: syscall.ECONNREFUSED}, time.Duration(2+draw.IntN(60))*time.Second)
 			},
+			// Never the provider alone out of the laptop's reach: today that breaks two promises, which two stories hold
+			// (a-chat-that-only-the-box-can-serve, a-lent-turn-breaks-off), and here it would hide others.
 			func() { l.closed(Trouble{From: mac.id, Err: noName}, time.Duration(1+draw.IntN(7))*time.Minute) },
 			func() { mac.lid(time.Duration(10+draw.IntN(100)) * time.Minute) })
-		l.day(draw, mac, true)
+		l.busyDay(draw, with, mac)
 	}},
 	{"rented", func(l *Lab, draw *rand.Rand) {
-		one, two := l.boxes(l.claude(draw, "b", 1+draw.IntN(2)), l.claude(draw, "c", 1+draw.IntN(3)))
-		rented := l.rented("rented", one, two)
-		l.happens(draw, 1+draw.IntN(4), one.deploy, two.deploy, one.pause(draw), two.pause(draw),
+		with := l.mix(draw)
+		one, two := l.boxes(l.some(draw, with, "b", 1+draw.IntN(2)), l.some(draw, with, "c", 1+draw.IntN(3)))
+		here, there := l.rented("here", one, two), l.rented("there", two, one)
+		l.happens(draw, 3+draw.IntN(6), one.deploy, two.deploy, one.pause(draw), two.pause(draw), here.pause(draw), l.cuts(draw, here, "one"), l.cuts(draw, here, "two"),
 			func() { l.off(one, time.Duration(1+draw.IntN(40))*time.Minute) },
-			func() { l.closed(Trouble{From: rented.id, Err: noName}, time.Duration(1+draw.IntN(7))*time.Minute) })
-		l.day(draw, rented, true)
+			func() {
+				l.closed(Trouble{To: "two", Err: syscall.ECONNREFUSED}, time.Duration(2+draw.IntN(60))*time.Second)
+			},
+			func() { l.closed(Trouble{From: here.id, Err: noName}, time.Duration(1+draw.IntN(7))*time.Minute) })
+		l.busyDay(draw, with, here, there)
 	}},
+}
+
+// Mix is what a world has besides its machines. Each draws its own, so that things that are rare meet each other too.
+type Mix struct{ codex, titles, scripts, big, short bool }
+
+func (l *Lab) mix(draw *rand.Rand) Mix {
+	some := func() bool { return draw.IntN(5) < 2 }
+	return Mix{codex: some(), titles: some(), scripts: some(), big: some(), short: some()}
+}
+
+// some is accounts of both providers, or of Claude alone.
+func (l *Lab) some(draw *rand.Rand, with Mix, name string, count int) []*Account {
+	all := l.claude(draw, name, count)
+	if with.codex {
+		all = append(all, l.codex(draw, name+"x", 1+draw.IntN(2))...)
+	}
+	for _, a := range all {
+		if with.short {
+			a.LoginFor = time.Duration(65+draw.IntN(120)) * time.Minute
+		}
+	}
+	return all
+}
+
+// cuts ends the connections from one machine to another at once, with a reset or in silence.
+func (l *Lab) cuts(draw *rand.Rand, m *Machine, to string) func() {
+	silent := draw.IntN(2) == 0
+	return func() { l.lose(m, to, silent) }
+}
+
+// busyDay has six to twelve chats talk to these machines for a day. A third of them work without a pause for hours.
+// What happens to the machines happens while a turn is on its way, since the answers take their time.
+func (l *Lab) busyDay(draw *rand.Rand, with Mix, doors ...*Machine) {
+	l.burn = 0.05 + 0.25*draw.Float64()
+	salt := draw.Uint64()
+	l.fault = func(turn string, try int) Answer {
+		switch x := drawn(salt, turn, try); {
+		case x < 0.006:
+			return Answer{Status: 529}
+		case x < 0.010:
+			return Answer{Status: 500}
+		case x < 0.014:
+			return Answer{Drop: true}
+		case x < 0.017:
+			return Answer{Cut: true}
+		case x < 0.25:
+			return Answer{Slow: time.Duration(1000+80000*(x-0.017)) * time.Millisecond}
+		case x < 0.35:
+			return Answer{Slow: time.Second, Drips: time.Duration(300+20000*(x-0.25)) * time.Millisecond}
+		}
+		return Answer{}
+	}
+	var chats sync.WaitGroup
+	for i := range 6 + draw.IntN(7) {
+		models := []string{opus, opus, opus, fable, haiku}
+		if with.codex {
+			models = append(models, gpt, gpt, gpt)
+		}
+		c := doors[draw.IntN(len(doors))].chat(fmt.Sprintf("c%d", i), models[draw.IntN(len(models))])
+		begins, pace, count := time.Duration(draw.IntN(12*60))*time.Minute, time.Duration(1+draw.IntN(20))*time.Minute, 5+draw.IntN(40)
+		if draw.IntN(3) == 0 { // it works all day
+			begins, pace, count = time.Duration(draw.IntN(120))*time.Minute, time.Duration(1+draw.IntN(9))*time.Minute, 120
+		}
+		socket, own := strings.HasPrefix(c.model, "gpt") && draw.IntN(3) > 0, rand.New(rand.NewPCG(draw.Uint64(), 1))
+		chats.Go(func() {
+			time.Sleep(begins + time.Duration(i)*time.Millisecond)
+			for range count {
+				l.tick()
+				switch {
+				case with.titles && own.IntN(6) == 0 && !strings.HasPrefix(c.model, "gpt"):
+					c.small()
+				case with.big && own.IntN(25) == 0:
+					c.long = 9 << 20
+				case len(doors) > 1 && own.IntN(40) == 0 && c.socket == nil: // somebody goes on with it on another machine
+					next := doors[own.IntN(len(doors))]
+					c.from, c.client, c.dial = next, next.client(), next.dial
+				}
+				c.sent(own, socket)
+				c.long = 0
+				pause := time.Duration(float64(pace) * (0.3 + 1.4*own.Float64()))
+				if own.IntN(4) > 0 {
+					pause = time.Duration(2+own.IntN(20)) * time.Second
+				}
+				time.Sleep(pause)
+			}
+		})
+	}
+	if with.scripts {
+		go func() { // a script of somebody's own, which says of no session that it is one
+			c := doors[0].chat("", opus)
+			for {
+				time.Sleep(4 * time.Minute)
+				c.turn()
+			}
+		}()
+	}
+	chats.Wait()
+}
+
+// sent is one turn as an agent has it: it sends a turn that failed again by itself, and now and then somebody presses Esc.
+func (c *Chat) sent(own *rand.Rand, socket bool) {
+	for try := 0; try < 12; try++ {
+		ctx, stop := context.Background(), func() {}
+		if own.IntN(50) == 0 && !socket {
+			ctx, stop = context.WithTimeout(ctx, time.Duration(own.IntN(5000))*time.Millisecond)
+		}
+		var a Answered
+		if socket {
+			a = c.SocketTurn()
+		} else {
+			a = c.Turn(ctx)
+		}
+		if stop(); ctx.Err() != nil || a.Code == 200 {
+			return
+		}
+		wait, _ := strconv.Atoi(a.Header.Get("Retry-After"))
+		time.Sleep(time.Duration(min(max(wait, 5<<min(try, 3)), 60)) * time.Second)
+	}
+}
+
+// tick counts the turns of a world, and lets happen what waits for this one.
+func (l *Lab) tick() {
+	l.mu.Lock()
+	l.count++
+	due := l.due[l.count]
+	l.mu.Unlock()
+	for _, happen := range due {
+		happen()
+	}
 }
 
 // codex is some Codex accounts.
@@ -107,10 +244,12 @@ func (l *Lab) codex(draw *rand.Rand, name string, count int) []*Account {
 	return all
 }
 
-// happens lets some of these things come about in the day, each at a minute of its own.
+// happens lets some of these things come about in the day, each a few seconds after some turn was sent.
 func (l *Lab) happens(draw *rand.Rand, count int, things ...func()) {
+	l.due = map[int][]func(){}
 	for range count {
-		time.AfterFunc(time.Duration(draw.IntN(1440))*time.Minute, things[draw.IntN(len(things))])
+		thing, turn, after := things[draw.IntN(len(things))], 5+draw.IntN(250), time.Duration(draw.IntN(6000))*time.Millisecond
+		l.due[turn] = append(l.due[turn], func() { time.AfterFunc(after, thing) })
 	}
 }
 
@@ -198,26 +337,8 @@ func (l *Lab) day(draw *rand.Rand, m *Machine, faults bool) {
 		chats.Go(func() {
 			time.Sleep(begins)
 			for range count {
-				for try := 0; try < 12; try++ { // an agent sends a turn that failed again by itself
-					ctx, stop := context.Background(), func() {}
-					if own.IntN(50) == 0 { // somebody presses Esc
-						ctx, stop = context.WithTimeout(ctx, time.Duration(own.IntN(5000))*time.Millisecond)
-					}
-					var a Answered
-					if socket {
-						a = c.SocketTurn()
-					} else {
-						a = c.Turn(ctx)
-					}
-					if stop(); ctx.Err() != nil {
-						break
-					}
-					if a.Code == 200 {
-						break
-					}
-					wait, _ := strconv.Atoi(a.Header.Get("Retry-After"))
-					time.Sleep(time.Duration(min(max(wait, 5<<min(try, 3)), 60)) * time.Second)
-				}
+				l.tick()
+				c.sent(own, socket)
 				pause := time.Duration(float64(pace) * (0.3 + 1.4*own.Float64()))
 				if own.IntN(4) > 0 {
 					pause = time.Duration(2+own.IntN(20)) * time.Second
@@ -343,7 +464,8 @@ func TestOneWorld(t *testing.T) {
 	}
 	must(os.MkdirAll(*inside, 0o700))
 	play := func(l *Lab, _ *rand.Rand) { scenario(*kind).play(&Stage{World: l.World, lab: l}) }
-	if i := slices.IndexFunc(kinds, func(k Kind) bool { return k.name == *kind }); i >= 0 {
+	i := slices.IndexFunc(kinds, func(k Kind) bool { return k.name == *kind })
+	if i >= 0 {
 		play = kinds[i].play
 	}
 	if *steps {
@@ -354,6 +476,7 @@ func TestOneWorld(t *testing.T) {
 		ca := newAuthority(filepath.Join(*inside, "ca.pem")) // in the bubble, whose keys come from the seed
 		ca.trust()
 		l := newLab(*inside, ca)
+		l.tape.clock = i >= 0
 		play(l, rand.New(rand.NewPCG(uint64(*seed), 7)))
 		if err := l.close(); err != nil {
 			t.Errorf("a worker did not leave as it should: %v", err)

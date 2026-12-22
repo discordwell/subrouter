@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"maps"
 )
@@ -22,6 +23,7 @@ type Tape struct {
 	reads map[string]map[string]bool
 	sent  []byte // the last turn's body, as the client sent it
 	muted bool
+	clock bool // a world's tape says when, since nobody compares it
 }
 
 func (t *Tape) line(format string, args ...any) {
@@ -30,9 +32,14 @@ func (t *Tape) line(format string, args ...any) {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if !t.muted {
-		t.lines = append(t.lines, fmt.Sprintf(format, args...))
+	if t.muted {
+		return
 	}
+	line := fmt.Sprintf(format, args...)
+	if t.clock {
+		line = time.Now().UTC().Format("15:04:05.000 ") + line
+	}
+	t.lines = append(t.lines, line)
 }
 
 // mute drops lines whose order the scenario does not fix.

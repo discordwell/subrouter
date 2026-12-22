@@ -36,8 +36,9 @@ type World struct {
 	slowRenewal time.Duration
 	// lostClaims is how many answers to a claim get lost after the claim was carried out.
 	lostClaims int
-	turns      map[string]int  // of each chat
-	cut        map[string]bool // the turns whose answer the provider itself broke off
+	turns      map[string]int           // of each chat
+	lasted     map[string]time.Duration // how long the providers themselves took over a turn
+	cut        map[string]bool          // the turns whose answer the provider itself broke off
 }
 
 // Account is one subscription, as its provider keeps it.
@@ -65,6 +66,7 @@ type Account struct {
 	revoked              map[string]bool // access tokens that the provider ended early
 	expires              time.Time
 	generation           int
+	rolled               time.Time // when a limit that it was at rolled
 	reads                []time.Time
 }
 
@@ -117,7 +119,7 @@ const (
 var providers = []string{"api.anthropic.com", "platform.claude.com", "console.anthropic.com", "chatgpt.com", "auth.openai.com", "api.openai.com"}
 
 func newWorld() *World {
-	return &World{five: 0.22, judge: &Judge{}, tape: &Tape{}, cut: map[string]bool{}, turns: map[string]int{}}
+	return &World{five: 0.22, judge: &Judge{}, tape: &Tape{}, cut: map[string]bool{}, turns: map[string]int{}, lasted: map[string]time.Duration{}}
 }
 
 func (w *World) add(accounts ...*Account) {
@@ -185,9 +187,13 @@ func (a *Account) jwt(now time.Time) string {
 
 func (a *Account) roll(now time.Time) {
 	for !now.Before(a.WeekRolls) {
+		a.rolled = a.WeekRolls
 		a.Week, a.Fable, a.WeekRolls = 0, 0, a.WeekRolls.Add(week)
 	}
 	if !now.Before(a.FiveRolls) {
+		if a.Five > 90 {
+			a.rolled = a.FiveRolls
+		}
 		a.Five, a.FiveRolls = 0, now.Add(five)
 	}
 }
@@ -220,7 +226,7 @@ func (a *Account) wall(model string) string {
 	return ""
 }
 
-var turnID = regexp.MustCompile(`turn-[A-Za-z0-9._-]+-[0-9]+`)
+var turnID = regexp.MustCompile(`turn-[A-Za-z0-9._-]*-[0-9]+`)
 
 func (w *World) who(r *http.Request) *Account {
 	token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
@@ -510,6 +516,7 @@ func (w *World) next(a *Account, id, model string, now time.Time) Answer {
 	case w.fault != nil && id != "":
 		answer = w.fault(id, try)
 	}
+	w.lasted[id] += answer.Slow + 5*answer.Drips
 	if answer.Cut || answer.Late {
 		w.cut[id] = true
 	}

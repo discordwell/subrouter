@@ -10,7 +10,7 @@ The net is still wide-meshed: on 2026-12-22 it noticed 27 of 40 planted faults t
 
 A chat answered within the hour keeps its account through a restart, a deploy, a closed lid, a network drop, a silent Keychain and a limit for which a reset is claimed, as long as the account can serve it, its owner's share is not reached and the chat stays on its main model.
 
-Held by `place-and-stay`, `a-failing-provider-is-asked-again`, `a-restart-keeps-the-chats`, `a-deploy-under-a-turn`, `a-chat-is-placed-during-a-deploy`, `a-closed-lid`, `the-lid-closes-on-a-box`, `esc-on-a-box`, `a-keychain-that-says-nothing`, `no-reading-after-a-claim`, `codex-is-throttled-for-a-moment` and every world.
+Held by `place-and-stay`, `a-failing-provider-is-asked-again`, `a-restart-keeps-the-chats`, `a-deploy-under-a-turn`, `a-chat-is-placed-during-a-deploy`, `a-closed-lid`, `the-lid-closes-on-a-box`, `esc-on-a-box`, `a-keychain-that-says-nothing`, `no-reading-after-a-claim`, `a-chat-that-only-the-box-can-serve`, `codex-is-throttled-for-a-moment` and every world.
 
 ### Own outage moves nothing
 
@@ -34,7 +34,7 @@ Held by `an-outage-of-five-minutes`, `packets-vanish-for-five-minutes`, `an-outa
 
 An answer arrives whole or visibly broken, and only the client sends a turn again that a box may be running.
 
-Held by `a-failing-provider-is-asked-again`, `a-long-answer-from-a-box`, `an-answer-breaks-on-its-way-from-a-box`, `a-box-drops-out-under-a-turn`, `codex-meets-its-limit-in-mid-answer` and every turn of the worlds.
+Held by `a-failing-provider-is-asked-again`, `a-long-answer-from-a-box`, `an-answer-breaks-on-its-way-from-a-box`, `a-box-drops-out-under-a-turn`, `a-lent-turn-breaks-off`, `codex-meets-its-limit-in-mid-answer` and every turn of the worlds.
 
 ### Refresh token once
 
