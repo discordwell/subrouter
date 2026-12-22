@@ -12,6 +12,7 @@ Where things live:
 |---|---|
 | `cmd/`, `internal/` and the other Go packages | subrouter itself: upstream's code with the fork's patches. |
 | `docs/design/promises.md` | What the program promises its users, each promise with the test that holds it. |
+| `docs/design/front.md` | One page about the front (`internal/relay`), which takes each turn to the box of its chat and does the waiting. |
 | `internal/edge/` | The net: the whole program against made-up providers, in scenarios and in made-up worlds. |
 | `ops/GETTING-STARTED.md` | The tutorial: from a fresh Mac to a working pool, and adding a box. |
 | `ops/OPERATING.md` | Day-to-day operation: status and meters, dangerous commands, deploys, peers, troubleshooting. |

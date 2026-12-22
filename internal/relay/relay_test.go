@@ -110,8 +110,8 @@ func TestATurnIsSentAgainOnlyWhenItsConnectionWasClosed(t *testing.T) {
 			_, _ = io.WriteString(w, "answered")
 		})
 		transport := r.boxes[0].transport
-		dial := transport.DialContext
-		transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		dial := transport.DialTLSContext
+		transport.DialTLSContext = func(ctx context.Context, network, address string) (net.Conn, error) {
 			conn, err := dial(ctx, network, address)
 			if err != nil {
 				return nil, err

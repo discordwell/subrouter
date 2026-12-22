@@ -1,0 +1,597 @@
+package relay
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptrace"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/gorilla/websocket"
+
+	"github.com/discordwell/subrouter/session"
+)
+
+// ending is what came of asking one box to take a turn.
+type ending int
+
+const (
+	unasked   ending = iota
+	answered         // the client has its answer
+	elsewhere        // the box named another one
+	refused          // the box has no account for it, and another may have one
+	later            // nothing ran, and the same box may serve it later
+	silent           // the box is not there
+	gone             // nor was it for the patience (Front.gone)
+	notOurs          // something else answers at its address
+	unsent           // nothing of it had left when the way there failed
+	broke            // it may be running there
+)
+
+func (e ending) String() string {
+	return [...]string{"unasked", "answered", "elsewhere", "refused", "later", "unreachable", "gone", "wrong_certificate", "unsent", "failed"}[e]
+}
+
+// word is the last that a turn knows of a box.
+type word struct {
+	ending
+	err  error
+	over context.Context // ends with the silence of a silent one
+}
+
+// turn is one request, from its arrival to its answer.
+type turn struct {
+	front          *Front
+	in             *http.Request
+	key            placeKey
+	session, model string // what the body names, when the head does not
+	body           *session.Body
+	packed         func() []byte
+	boxes          []*Box // in the order in which one without a home asks them
+	side           bool   // it follows its chat's place and never sets it
+	loose          bool   // no turn at all, such as a token count: any box can answer it
+	small          bool   // a request on a small model, which can go where its chat does not
+	once           bool   // its client asks for no second try
+	socket         bool
+	began, ends    time.Time
+
+	home    *Box // where its chat lives, nil for one that may go anywhere
+	expects *Box // the box that surely keeps it or was just given it, and wants the body at once
+
+	round // what it was told since it last waited
+
+	seated bool      // it has a place among those that wait
+	waits  time.Time // since when
+	pause  time.Duration
+
+	// The try under way.
+	box      *Box
+	mayGoTo  []*Box // where box may send it on to
+	kind     ending
+	err      error
+	to       *Box // where box sent it
+	placedTo bool // it was only given a place there
+}
+
+// round is thrown away as a whole when the turn waits. Then every box is asked
+// again.
+type round struct {
+	said      map[*Box]word
+	moves     int      // how often a box sent it on
+	refusal   *refusal // the client's answer if nobody takes the turn
+	askedGone bool     // the boxes that are gone were asked once more
+}
+
+type turnKey struct{}
+
+func turnFrom(ctx context.Context) *turn { return ctx.Value(turnKey{}).(*turn) }
+
+const noRetryHeader = "X-Subrouter-No-Retry"
+
+func (f *Front) newTurn(in *http.Request, boxes []*Box, body *session.Body) *turn {
+	t := &turn{front: f, in: in, body: body, boxes: boxes, began: time.Now(), ends: time.Now().Add(f.Wait), socket: websocket.IsWebSocketUpgrade(in)}
+	switch strings.ToLower(strings.TrimSpace(in.Header.Get(noRetryHeader))) {
+	case "1", "true", "yes":
+		t.once = true
+	}
+	id := session.ExtractRoutingID(in)
+	raw, _ := body.Bytes()
+	named, model := session.NamedInBody(in.Header, raw)
+	if stated := in.Header.Get("X-Subrouter-Model"); stated != "" {
+		model = stated
+	} else {
+		t.model = model
+	}
+	t.small = strings.Contains(model, "haiku")
+	if id == "" {
+		id, t.session = named, named
+	}
+	agent := session.ExtractAgentType(in)
+	subagent, rides := subagentOf(in)
+	pin, _, _ := session.ExtractAccountIDWithPresence(in)
+	t.key = placeKey{agent: agent, session: session.StickySessionID(agent, id), subagent: subagent, pin: pin}
+	t.loose = !modelTurn(in)
+	t.side = rides || t.loose
+	f.findHome(t)
+	return t
+}
+
+// modelTurn is a turn of a chat. Token counts, analytics and tool posts carry a
+// chat's id too, and moved 2,029 chats in a week while they set places (PATCHES
+// §21).
+func modelTurn(in *http.Request) bool {
+	if websocket.IsWebSocketUpgrade(in) {
+		return true
+	}
+	path := in.URL.Path
+	return in.Method == http.MethodPost && (strings.HasSuffix(path, "/messages") || strings.HasSuffix(path, "/responses") ||
+		strings.HasSuffix(path, "/responses/compact"))
+}
+
+// findHome is where the chat was last answered, while its prompt cache lasts.
+// The daemon in this process knows that for its own accounts, and the later use
+// decides. A chat without a home starts at this machine's daemon, which sees
+// every account, and on a machine without one at the box that is likely to know
+// it.
+func (f *Front) findHome(t *turn) {
+	at, known := f.places.find(t.key)
+	here := slices.IndexFunc(t.boxes, func(b *Box) bool { return b.Here != nil })
+	if here >= 0 && t.boxes[here].Used != nil && t.key.session != "" && t.key.pin == "" {
+		if used := t.boxes[here].Used(t.key.agent, t.key.id()); used.After(at.used) {
+			at, known = place{box: t.boxes[here].Name, used: used}, true
+		}
+	}
+	if known && at.warm() {
+		if i := slices.IndexFunc(t.boxes, func(b *Box) bool { return b.Name == at.box }); i >= 0 {
+			if t.home = t.boxes[i]; time.Since(at.used) < bodyUnasked {
+				t.expects = t.home
+			}
+			return
+		}
+	}
+	if here >= 0 {
+		return
+	}
+	if !known {
+		key := t.key
+		key.subagent = ""
+		at, _ = f.places.find(key)
+	}
+	t.boxes = slices.Clone(t.boxes)
+	slices.SortStableFunc(t.boxes, func(a, b *Box) int {
+		if aKnows, bKnows := a.Name == at.box, b.Name == at.box; aKnows != bKnows {
+			if aKnows {
+				return -1
+			}
+			return 1
+		}
+		return bytes.Compare(weight(a.Pin, t.key.session), weight(b.Pin, t.key.session))
+	})
+}
+
+// Carried is what the daemon in this process is told of a turn that its own
+// front brings.
+type Carried struct {
+	// Reaches is the certificates of the boxes that the turn can be sent on to.
+	Reaches []string
+	// Left: the chat has left the box that this daemon may know it on, or could
+	// not get to the one where this daemon gave it a place.
+	Left bool
+}
+
+type carriedKey struct{}
+
+// CarriedFrom is nil for a turn that no front in this process brings.
+func CarriedFrom(ctx context.Context) *Carried {
+	carried, _ := ctx.Value(carriedKey{}).(*Carried)
+	return carried
+}
+
+// attempt asks one box to take the turn, and leaves what came of it in t.
+func (f *Front) attempt(w http.ResponseWriter, in *http.Request, t *turn, box *Box) {
+	t.box, t.mayGoTo = box, t.others(box)
+	t.kind, t.err, t.to, t.placedTo = unasked, nil, nil, false
+	if box.Here != nil {
+		f.attemptHere(w, in, t)
+		return
+	}
+	if box.quiet() && f.look(in.Context(), box) != nil {
+		t.kind = silent
+		return
+	}
+	// A turn that did not get through is sent again once a look has found the box.
+	for range 2 {
+		if t.socket && f.Socket != nil {
+			f.carrySocket(w, in, t)
+		} else {
+			f.proxy.ServeHTTP(w, t.request(in))
+		}
+		if t.kind != unsent {
+			break
+		}
+		if f.look(in.Context(), box) != nil {
+			t.kind = silent
+			return
+		}
+	}
+	if t.kind == unsent {
+		t.kind = later // the box is there, and the way to it is not open to a turn
+	}
+}
+
+// others is the boxes that box may send the turn on to. A far one is told of a
+// silent box too: the chat may live there, and then it waits. The daemon here
+// would only place new chats on it.
+func (t *turn) others(box *Box) (others []*Box) {
+	if t.moves >= movesPerTurn {
+		return nil
+	}
+	for _, other := range t.boxes {
+		said := t.said[other].ending
+		if other != box && other.Pin != "" && (said == unasked || said == silent && box.Here == nil) {
+			others = append(others, other)
+		}
+	}
+	return others
+}
+
+func (f *Front) attemptHere(w http.ResponseWriter, in *http.Request, t *turn) {
+	s := &sieve{ResponseWriter: w, turn: t, header: http.Header{}}
+	defer func() {
+		// The daemon ends an answer that broke in its middle so. If the client was
+		// to get none of it, the turn goes on.
+		if aborted := recover(); aborted != nil && (aborted != http.ErrAbortHandler || !s.dropped) {
+			panic(aborted)
+		}
+		if s.dropped {
+			t.keep(s.status, s.header, s.body.Bytes())
+		}
+	}()
+	t.box.Here.ServeHTTP(s, t.request(in))
+	if !s.decided {
+		s.WriteHeader(http.StatusOK)
+	}
+}
+
+// judge reads the head of a box's answer, and is the turn's ending with the
+// reason for it.
+func (t *turn) judge(status int, header http.Header) (kind ending, why error) {
+	reason, now := header.Get(ReasonHeader), time.Now()
+	closed := t.box.Here == nil && t.box.refusal.Heard(status, header, now)
+	switch again := header.Get(AgainHeader); {
+	case status == http.StatusMisdirectedRequest && header.Get(GoToHeader) != "":
+		pin := strings.ToLower(header.Get(GoToHeader))
+		if i := slices.IndexFunc(t.mayGoTo, func(b *Box) bool { return b.Pin == pin }); i >= 0 {
+			t.to, t.placedTo = t.mayGoTo[i], reason == ReasonPlaced
+		}
+		return elsewhere, nil
+	case closed && t.box.refusal.Lasts(now):
+		return refused, errTokenRefused
+	case closed:
+		return later, errTokenRefused // it may just be reading its list of tokens again
+	case again != "":
+		return later, errors.New(again)
+	case status != http.StatusServiceUnavailable && status != http.StatusTooManyRequests:
+	case reason == ReasonDraining:
+		return later, errors.New(reason)
+	case t.key.pin != "":
+		if reason == ReasonNotHeld {
+			return refused, errors.New(reason)
+		}
+	case slices.Contains([]string{ReasonExhausted, ReasonNoAccount, ReasonLoginRefused, ReasonLoginUnusable, ReasonAccountLimit}, reason), reason == ReasonPaused && t.small:
+		return refused, errors.New(reason)
+	}
+	return answered, nil
+}
+
+// errTokenRefused: the box itself answered 401 (Refusal.Heard).
+var errTokenRefused = errors.New("the box does not take this machine's token")
+
+// read judges a box's answer. When it is the turn's, nothing sends the turn
+// again: it runs, or is done.
+func (t *turn) read(status int, header http.Header) (theAnswer bool) {
+	if t.kind, t.err = t.judge(status, header); t.kind != answered {
+		return false
+	}
+	if (status == http.StatusSwitchingProtocols || status/100 == 2) && !t.side {
+		t.front.places.set(t.key, t.box.Name, header.Get("X-Subrouter-Account"), t.small)
+	}
+	if t.box.Here == nil {
+		t.front.logger.Info("turn carried to a box", "box", t.box.Name, "agent", t.key.agent, "session", t.key.id(), "account", header.Get("X-Subrouter-Account"),
+			"method", t.in.Method, "path", t.in.URL.Path, "status", status, "moves", t.moves, "head_ms", time.Since(t.began).Milliseconds())
+	}
+	t.forClient(t.box, header)
+	t.packed = nil
+	t.body.Release()
+	t.front.stopWaiting(t, "answered")
+	return true
+}
+
+// forClient takes out of an answer's head what is for the front alone.
+func (t *turn) forClient(box *Box, header http.Header) {
+	header.Del(AgainHeader)
+	if header.Get(ReasonHeader) == ReasonAccountLimit {
+		header.Del(ReasonHeader) // the answer is the provider's own
+	}
+	if box.Here != nil {
+		return
+	}
+	if seconds, err := strconv.Atoi(header.Get("Retry-After")); err == nil && seconds > 60 && t.key.pin == "" {
+		header.Set("Retry-After", "60") // Claude Code sleeps as long as it is told (PATCHES §78)
+	}
+	if t.front.Stamp != nil {
+		t.front.Stamp(t.in, box.Name, header)
+	}
+}
+
+// refusal is what a box said that did not take the turn. The daemon here sees
+// more accounts than a far box, so its words stand.
+type refusal struct {
+	box    *Box
+	status int
+	header http.Header
+	body   []byte
+}
+
+const refusalMax = 64 << 10
+
+func (t *turn) keep(status int, header http.Header, body []byte) {
+	if t.kind != refused && t.kind != later || t.err == errTokenRefused || t.box.Here == nil && t.refusal != nil && t.refusal.box.Here != nil {
+		return
+	}
+	t.refusal = &refusal{t.box, status, header.Clone(), body}
+}
+
+var errNotTheAnswer = errors.New("not the answer")
+
+// receive judges a far box's answer. A socket goes on for hours after its head,
+// and its chat lives where it does for all that time.
+func (t *turn) receive(r *http.Response) error {
+	if !t.read(r.StatusCode, r.Header) {
+		body, _ := io.ReadAll(io.LimitReader(r.Body, refusalMax))
+		t.keep(r.StatusCode, r.Header, body)
+		return errNotTheAnswer
+	}
+	if line, ok := r.Body.(io.ReadWriteCloser); ok && r.StatusCode == http.StatusSwitchingProtocols {
+		key, box := t.key, t.box.Name
+		r.Body = &openSocket{ReadWriteCloser: line, used: func() { t.front.places.touch(key, box) }}
+	}
+	return nil
+}
+
+// openSocket notes now and then that a box still talks on it.
+type openSocket struct {
+	io.ReadWriteCloser
+	used func()
+	last time.Time
+}
+
+func (s *openSocket) Read(p []byte) (int, error) {
+	n, err := s.ReadWriteCloser.Read(p)
+	if now := time.Now(); n > 0 && now.Sub(s.last) > usedEvery {
+		s.last = now
+		s.used()
+	}
+	return n, err
+}
+
+const usedEvery = 30 * time.Second
+
+// failed is what ReverseProxy says of a turn that has no answer.
+func (t *turn) failed(err error) {
+	switch {
+	case errors.Is(err, errNotTheAnswer):
+	case errors.As(err, new(errNotSent)):
+		t.kind, t.err = unsent, err
+	default:
+		t.kind, t.err = broke, err
+	}
+}
+
+// request is the turn as its box gets it. The daemon in this process gets the
+// client's own head and body.
+func (t *turn) request(in *http.Request) *http.Request {
+	var reaches []string
+	for _, box := range t.mayGoTo {
+		reaches = append(reaches, box.Pin)
+	}
+	if t.box.Here != nil {
+		left := t.home != nil && t.home != t.box || t.expects != nil && t.expects != t.box
+		out := in.Clone(context.WithValue(in.Context(), carriedKey{}, &Carried{Reaches: reaches, Left: left}))
+		t.body.Attach(out)
+		return out
+	}
+	out := in.Clone(in.Context())
+	header := out.Header
+	out.URL.Scheme, out.URL.Host, out.Host = t.box.base.Scheme, t.box.base.Host, t.box.base.Host
+	if t.session != "" {
+		header.Set("X-Subrouter-Session", t.session)
+	}
+	if t.model != "" {
+		header.Set("X-Subrouter-Model", t.model)
+	}
+	header.Del("X-Api-Key")
+	header.Del("Expect")
+	if header.Del("Authorization"); t.box.token != "" {
+		header.Set("Authorization", "Bearer "+t.box.token)
+	}
+	header.Set(ReachesHeader, strings.Join(reaches, ","))
+	header.Set(FrontHeader, "1")
+	if slices.ContainsFunc(t.boxes, func(b *Box) bool { return b.Here != nil }) {
+		header.Set(FrontHeader, FrontDecides)
+	}
+	out.Body, out.ContentLength = http.NoBody, 0
+	if t.body.Size() == 0 {
+		return out
+	}
+	t.body.Attach(out)
+	if t.box.unpacks.Load() {
+		if t.packed == nil {
+			t.packed = sync.OnceValue(func() []byte { raw, _ := t.body.Bytes(); return pack(in.Header, raw) })
+		}
+		if packed := t.packed(); packed != nil {
+			header.Set(PackedHeader, PackedZstd+" "+strconv.FormatInt(t.body.Size(), 10))
+			out.Body, out.ContentLength = io.NopCloser(bytes.NewReader(packed)), int64(len(packed))
+		}
+	}
+	if t.box != t.expects {
+		header.Set("Expect", "100-continue")
+	}
+	return out
+}
+
+// carrier sends a turn to its box, and once. Of a turn that got no answer it says
+// whether the box can have it: errNotSent if nothing of it had left, and else the
+// box may be running it, so only the client sends it again. A connection that
+// breaks, and a write that fails, tell nothing about what the box already has: one
+// such turn was paid for twice (2026-12-22).
+type carrier struct{ *Front }
+
+func (c carrier) RoundTrip(out *http.Request) (*http.Response, error) {
+	var left atomic.Bool
+	trace := &httptrace.ClientTrace{GotConn: func(got httptrace.GotConnInfo) {
+		if out.ContentLength == 0 && !websocket.IsWebSocketUpgrade(out) {
+			left.Store(true) // its head is all there is. An upgrade has no turn in it yet
+		}
+		if !got.Reused {
+			c.wantConnections()
+		}
+	}}
+	sent := out.WithContext(httptrace.WithClientTrace(quiet{out.Context()}, trace))
+	if sent.GetBody = nil; out.ContentLength > 0 { // with one net/http would send some turns again
+		sent.Body = &leaving{out.Body, &left}
+	}
+	response, err := turnFrom(out.Context()).box.transport.RoundTrip(sent)
+	switch {
+	case err == nil:
+		response.Request = out
+		return response, nil
+	case left.Load():
+		return nil, fmt.Errorf("the box may have the turn: %w", err)
+	}
+	return nil, errNotSent{err}
+}
+
+// leaving is the body of a turn on its way out.
+type leaving struct {
+	io.ReadCloser
+	left *atomic.Bool
+}
+
+func (l *leaving) Read(p []byte) (int, error) {
+	l.left.Store(true)
+	return l.ReadCloser.Read(p)
+}
+
+// carrySocket opens a WebSocket at the box and hands both ends to Socket.
+func (f *Front) carrySocket(w http.ResponseWriter, in *http.Request, t *turn) {
+	out := t.request(in)
+	for _, name := range []string{"Connection", "Upgrade", "Sec-Websocket-Key", "Sec-Websocket-Version", "Sec-Websocket-Extensions"} {
+		out.Header.Del(name)
+	}
+	dialer := websocket.Dialer{NetDialTLSContext: t.box.transport.DialTLSContext}
+	conn, answer, err := dialer.DialContext(quiet{in.Context()}, "wss://"+out.URL.Host+out.URL.RequestURI(), out.Header)
+	if answer == nil {
+		t.kind, t.err = unsent, err
+		return
+	}
+	defer answer.Body.Close()
+	if t.receive(answer) != nil {
+		return
+	}
+	if err != nil {
+		header := w.Header()
+		for name, values := range answer.Header {
+			header[name] = values
+		}
+		header.Del("Content-Length") // gorilla keeps the first kilobyte of it
+		w.WriteHeader(answer.StatusCode)
+		_, _ = io.Copy(w, answer.Body)
+		return
+	}
+	defer conn.Close()
+	f.Socket(w, in, t.box.Name, conn, answer, func() { f.places.touch(t.key, t.box.Name) })
+}
+
+// sieve is the client as the daemon in this process sees it. An answer that is
+// not the turn's goes no further.
+type sieve struct {
+	http.ResponseWriter
+	turn             *turn
+	header           http.Header
+	decided, dropped bool
+	status           int
+	body             bytes.Buffer // of a dropped one
+}
+
+func (s *sieve) Header() http.Header {
+	if s.decided && !s.dropped {
+		return s.ResponseWriter.Header()
+	}
+	return s.header
+}
+
+func (s *sieve) WriteHeader(status int) {
+	if s.decided {
+		if !s.dropped {
+			s.ResponseWriter.WriteHeader(status)
+		}
+		return
+	}
+	if status < http.StatusOK && status != http.StatusSwitchingProtocols {
+		return // the final status is not known yet, and nothing served here needs one
+	}
+	s.decided, s.status, s.dropped = true, status, !s.turn.read(status, s.header)
+	if s.dropped {
+		return
+	}
+	header := s.ResponseWriter.Header()
+	for name, values := range s.header {
+		header[name] = values
+	}
+	s.ResponseWriter.WriteHeader(status)
+}
+
+func (s *sieve) Write(p []byte) (int, error) {
+	if !s.decided {
+		s.WriteHeader(http.StatusOK)
+	}
+	if s.dropped {
+		s.body.Write(p[:min(len(p), refusalMax-s.body.Len())])
+		return len(p), nil
+	}
+	return s.ResponseWriter.Write(p)
+}
+
+func (s *sieve) FlushError() error {
+	if !s.decided {
+		s.WriteHeader(http.StatusOK)
+	}
+	if s.dropped {
+		return nil
+	}
+	return http.NewResponseController(s.ResponseWriter).Flush()
+}
+
+func (s *sieve) Flush() { _ = s.FlushError() }
+
+// Hijack is how the daemon answers an upgrade: it writes the 101 itself.
+func (s *sieve) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	if !s.decided {
+		s.decided = true
+		_ = s.turn.read(http.StatusSwitchingProtocols, s.header)
+	}
+	return http.NewResponseController(s.ResponseWriter).Hijack()
+}
+
+func (s *sieve) Unwrap() http.ResponseWriter { return s.ResponseWriter }

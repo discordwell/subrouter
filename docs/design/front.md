@@ -1,0 +1,61 @@
+# The front
+
+Several machines hold accounts. Each of them runs a daemon and is called a box here. A chat should stay on one account, because the provider keeps the chat's prompt in a cache for an hour, and only on that account.
+
+An agent knows one address on its own machine, and the front answers there. For each request, called a turn, the front finds the box of the chat, carries the turn to it, and carries the answer back. If the box is away, the front waits. It chooses no account. The boxes do that.
+
+The front runs inside the daemon on a machine with accounts, and alone on a machine without. The code is in `internal/relay`.
+
+## What happens to a turn
+
+1. The front looks up where the chat was last answered. If that was within the hour, that box is the chat's home. A chat without a home starts at the daemon on the same machine, or, where there is none, at a box picked by a hash of the chat's id.
+2. It asks that box. What the box says decides the next step:
+
+   | The box | The front |
+   |---|---|
+   | answers | passes the answer on and notes the place |
+   | names another box (421) | goes there, three times at most |
+   | has no account for the turn | asks the next box |
+   | says "later": it restarts, or reaches no provider | waits if the box is the chat's home, and else asks the next one |
+   | does not know this machine's token (401) | treats that as "later" for a minute, and then as "no account" |
+   | is silent | waits if the box is the chat's home, and else asks the next one |
+   | is gone | asks the other boxes, and the daemon on this machine last |
+   | shows another certificate | refuses the turn if the box is the chat's home, and else asks the next one |
+
+3. If nobody took the turn and one of them still may, the turn waits. A wait ends when a box that it waits for is back, or after a pause that grows from 1 to 30 seconds. Then the front forgets what the boxes said and starts again at step 2.
+4. After 8 minutes, or when everybody has refused, the client gets the last refusal, or that of the daemon on this machine if there was one. If no box said anything, it gets a 502 or 503 that its agent tries again. Before that, the front asks the boxes that are gone once more.
+
+One function, `next` in `front.go`, decides steps 2 and 3, from the table of what the boxes said. A test holds it against every case.
+
+A token count or a title goes to the chat's home too, but it never changes the home.
+
+## Whether a box is there
+
+Only a look tells. A look asks the box on an open connection. If that fails, or stays silent for 2.5 seconds, it asks on a new one too. A turn looks first when the box has said nothing for 5 seconds, which costs it one round trip. A turn that does not get through asks for a look too.
+
+A box that a look does not find is silent. No turn goes to it, and one goroutine looks for it every 5 seconds until it answers.
+
+A silent box is gone after 15 minutes. Those minutes count only while this machine is online. So every 30 seconds the front opens a new connection to another box or to a provider, and a failed look counts only if that works. After 2 minutes in which no look counted, because the machine slept or was offline, the 15 minutes start again. They go on through an update. If `Moves` is off, a chat waits for its box however long that is gone.
+
+## What is sent again
+
+Once a byte of a turn's body has left, the box may be running the turn, whatever breaks after that. The front does not send it again. The client gets a 502 and decides. A turn of which nothing has left is tried again.
+
+## What is kept
+
+| What | Where | Who changes it |
+|---|---|---|
+| The home of each chat | `places`, and one file for each box | a turn that was answered, and every 5 seconds the files |
+| Whether a box is silent, and since when | `Box`, and one file | looks |
+| How many turns wait | `Room` | a turn when it begins to wait and when that ends |
+| What the boxes said to a turn | `round` | that turn alone |
+
+Each of the first three has a lock, and nobody holds one while waiting. During an update two processes write the same files. Each reads them before it writes, and the later use of a chat stands. So no lock on the files is needed, and a process that hangs holds up nobody.
+
+At most 256 turns wait at once. A socket, a request marked `X-Subrouter-No-Retry` and a turn for which there is no room get their failure at once.
+
+## What it cannot do
+
+- If the network changes less than 5 seconds after the box last spoke, the next turn can go out on a dead connection. Its client gets a 502 after a minute.
+- A box that answers looks and hangs on turns is waited for as long as the client waits.
+- A chat that a client pinned to an account never leaves the box of that account.
