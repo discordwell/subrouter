@@ -215,9 +215,9 @@ sr server install mac-mini
 
 On the host it installs this fork's latest release, or the one `--version` names, with `install.sh`, then runs `sudo sr install-systemd` on Linux and `sudo sr install-launchd` on macOS. `install-launchd` provisions credentials into an existing LaunchDaemon rather than creating the service: it writes the tokens to 0600 files owned by the service user, points `SUBROUTER_ADMIN_TOKEN_FILE` and `SUBROUTER_ACCOUNT_IMPORT_TOKEN_FILE` at them, and reloads the job. Every other key in the plist is left alone, so a host keeps its supervisor layout, service user, and per-host flags across a credential rotation. Build the service itself with [deploy/macos/migrate-launchdaemon-to-supervisor.sh](deploy/macos/migrate-launchdaemon-to-supervisor.sh) first.
 
-## GCP deployment
+## Server deployment
 
-See [deploy/gcp/README.md](deploy/gcp/README.md) for the small GCP + Tailscale Subrouter deployment flow.
+See [ops/deploy/lightsail/README.md](ops/deploy/lightsail/README.md) for a small Linux server of your own.
 See [docs/production.md](docs/production.md) for the production checklist before running a shared server.
 See [deploy/docker/README.md](deploy/docker/README.md) for hardened local-account and cmux.com team containers.
 
