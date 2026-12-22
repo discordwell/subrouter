@@ -1,4 +1,4 @@
-//go:build !edge
+//go:build !edge && unix
 
 package edge
 

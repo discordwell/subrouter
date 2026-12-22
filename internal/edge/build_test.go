@@ -1,4 +1,4 @@
-//go:build !edge
+//go:build !edge && unix
 
 // Package edge runs the whole program against made-up providers and says which promise of docs/design/promises.md broke.
 //
@@ -13,12 +13,17 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
+	"sync/atomic"
+	"syscall"
 	"testing"
+	"time"
 )
 
 const module = "github.com/discordwell/subrouter"
@@ -31,7 +36,7 @@ type patch struct{ file, at, text string }
 var patches = []patch{
 	{"runtime/rand.go", "func rand() uint64 {\n", "func rand() uint64 {\n\tif b := getg().bubble; b != nil {\n\t\treturn edgeRand(b.now, 0)\n\t}\n"},
 	{"runtime/rand.go", "func cheaprand() uint32 {\n", "func cheaprand() uint32 {\n\tif b := getg().bubble; b != nil {\n\t\treturn uint32(edgeRand(b.now, 1))\n\t}\n"},
-	{"runtime/rand.go", "// rand32 is uint32(rand()), called from compiler-generated code.\n", `var edgeDraws [3]struct{ now, n int64 }
+	{"runtime/rand.go", "// rand32 is uint32(rand()), called from compiler-generated code.\n", `var edgeDraws [4]struct{ now, n int64 }
 
 // edgeRand is the n-th draw of its kind at one instant of a bubble.
 //
@@ -48,11 +53,46 @@ func edgeRand(now int64, kind int) uint64 {
 	return hi ^ lo
 }
 
+// EdgeFill gives a bubble the bytes that it asks the system for: its keys decide which box a relay takes first.
+func EdgeFill(b []byte) bool {
+	bubble := getg().bubble
+	if bubble == nil {
+		return false
+	}
+	for i := range b {
+		b[i] = byte(edgeRand(bubble.now, 3))
+	}
+	return true
+}
+
 // EdgeSchedule is what ran in the bubble and when, as one number.
 var EdgeSchedule uint64
 
+// EdgeSteps is the same step by step, for a world that is played by its seed.
+var EdgeSteps *[1 << 22]EdgeStep
+var EdgeCount int
+
+type EdgeStep struct {
+	Now  int64
+	G    uint64
+	PC   uintptr
+	Why  uint8
+}
+
+//go:nosplit
+//go:nowritebarrierrec
+func edgeStep(gp *g) {
+	EdgeSchedule = (EdgeSchedule ^ uint64(gp.bubble.now) ^ gp.goid<<40) * 0x100000001b3
+	if EdgeSteps != nil && EdgeCount < len(EdgeSteps) {
+		EdgeSteps[EdgeCount] = EdgeStep{gp.bubble.now, gp.goid, gp.startpc, uint8(gp.waitreason)}
+	}
+	EdgeCount++
+}
+
 // rand32 is uint32(rand()), called from compiler-generated code.
 `},
+	{"crypto/internal/sysrand/rand.go", "func Read(b []byte) {\n", "func Read(b []byte) {\n\tif runtime.EdgeFill(b) {\n\t\treturn\n\t}\n"},
+	{"crypto/internal/sysrand/rand.go", "import (\n", "import (\n\t\"runtime\"\n"},
 	{"runtime/time.go", "\t\t\tt.rand = cheaprand()\n", "\t\t\tt.rand = uint32(edgeRand(getg().bubble.now, 2))\n"},
 	{"runtime/mprof.go", "var MemProfileRate int = 512 * 1024", "var MemProfileRate int = 0"},
 	{"runtime/proc.go", "const forcePreemptNS = 10 * 1000 * 1000 // 10ms", "const forcePreemptNS = 1 << 60"},
@@ -70,7 +110,7 @@ var EdgeSchedule uint64
 	// hold the mutex for as long as a provider takes to answer.
 	{"runtime/runtime2.go", "var isIdleInSynctest = [len(waitReasonStrings)]bool{\n", "var isIdleInSynctest = [len(waitReasonStrings)]bool{\n\twaitReasonSyncMutexLock: true,\n\twaitReasonSyncRWMutexRLock: true,\n\twaitReasonSyncRWMutexLock: true,\n"},
 	{"runtime/runtime2.go", "\tbubble  *synctestBubble\n", "\tbubble  *synctestBubble\n\tmachine int32\n"},
-	{"runtime/proc.go", "\t// Assign gp.m before entering _Grunning so running Gs have an M.\n", "\tif gp.bubble != nil {\n\t\tEdgeSchedule = (EdgeSchedule ^ uint64(gp.bubble.now) ^ gp.goid<<40) * 0x100000001b3\n\t}\n\t// Assign gp.m before entering _Grunning so running Gs have an M.\n"},
+	{"runtime/proc.go", "\t// Assign gp.m before entering _Grunning so running Gs have an M.\n", "\tif gp.bubble != nil {\n\t\tedgeStep(gp)\n\t}\n\t// Assign gp.m before entering _Grunning so running Gs have an M.\n"},
 	{"runtime/proc.go", "\t\tnewg.bubble = callergp.bubble\n", "\t\tnewg.bubble = callergp.bubble\n\t\tnewg.machine = callergp.machine\n"},
 	{"runtime/synctest.go", "type synctestBubble struct {\n", `// EdgeMachine is the made-up machine that this goroutine runs on. What it starts runs there too.
 func EdgeMachine() int32 { return getg().machine }
@@ -149,15 +189,21 @@ func build() (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	defer func() {
-		if !slices.ContainsFunc(os.Args, func(arg string) bool { return strings.HasPrefix(strings.TrimLeft(arg, "-"), "seed") }) {
-			os.RemoveAll(work)
-			return
+	sweep(filepath.Dir(work))
+	if err := os.WriteFile(filepath.Join(work, "pid"), []byte(strconv.Itoa(os.Getpid())), 0o644); err != nil {
+		return 0, err
+	}
+	defer cleanUp(work)
+	stopped := make(chan os.Signal, 1)
+	signal.Notify(stopped, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT)
+	go func() {
+		<-stopped
+		if p := running.Load(); p != nil {
+			_ = syscall.Kill(-p.Pid, syscall.SIGKILL) // with the worlds that it is playing
+			time.Sleep(300 * time.Millisecond)
 		}
-		for _, built := range []string{"src", "fault", "edge", "subrouter", "security", "security.go", "edge.json", "program.json", "go"} {
-			os.RemoveAll(filepath.Join(work, built))
-		}
-		fmt.Println("The tape, and what each machine logged, are in", work)
+		cleanUp(work)
+		os.Exit(1)
 	}()
 	here, err := os.Getwd()
 	if err != nil {
@@ -292,14 +338,44 @@ func build() (int, error) {
 		return 0, err
 	}
 	inner.Dir, inner.Stdout, inner.Stderr = here, os.Stdout, os.Stderr
-	err = inner.Run()
-	if inner.ProcessState == nil {
+	if inner.SysProcAttr == nil {
+		inner.SysProcAttr = &syscall.SysProcAttr{}
+	}
+	inner.SysProcAttr.Setpgid = true
+	if err := inner.Start(); err != nil {
 		return 0, err
 	}
+	running.Store(inner.Process)
+	_ = inner.Wait()
 	return inner.ProcessState.ExitCode(), nil
 }
 
 var packageMain = regexp.MustCompile(`(?m)^package main$`)
+
+var running atomic.Pointer[os.Process]
+
+// cleanUp leaves nothing of a run, but for the tape and the logs of a world that somebody asked for by its seed.
+func cleanUp(work string) {
+	if !slices.ContainsFunc(os.Args, func(arg string) bool { return strings.HasPrefix(strings.TrimLeft(arg, "-"), "seed") }) {
+		os.RemoveAll(work)
+		return
+	}
+	for _, built := range []string{"src", "fault", "edge", "subrouter", "security", "security.go", "edge.json", "program.json", "go", "pid", "home", "tmp"} {
+		os.RemoveAll(filepath.Join(work, built))
+	}
+	fmt.Println("The tape, and what each machine logged, are in", work)
+}
+
+// sweep removes what a run left that was killed before it could clean up.
+func sweep(folder string) {
+	left, _ := filepath.Glob(filepath.Join(folder, "e-*", "pid"))
+	for _, file := range left {
+		text, _ := os.ReadFile(file)
+		if pid, err := strconv.Atoi(string(text)); err == nil && syscall.Kill(pid, 0) == syscall.ESRCH {
+			os.RemoveAll(filepath.Dir(file))
+		}
+	}
+}
 
 const trustTheFake = `package main
 

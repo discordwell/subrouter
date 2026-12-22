@@ -50,7 +50,7 @@ func (s *Stage) daemon(name string, env ...string) Daemon {
 	must(os.WriteFile(filepath.Join(p.home, ".subrouter/codex/remote.key"), []byte(strings.Repeat("k", 40)), 0o600))
 	p.log = must1(os.Create(filepath.Join(p.home, "log")))
 	p.env = append([]string{"HOME=" + p.home, "TMPDIR=" + p.home, "PATH=/usr/bin:/bin", "TZ=UTC", "TERM=dumb", "NO_COLOR=1", "HTTPS_PROXY=" + s.proxy, "SSL_CERT_FILE=" + s.ca, "GODEBUG=x509usefallbackroots=1",
-		"EDGE_SECURITY=" + filepath.Join(os.Getenv("EDGE_WORK"), "security"), "SUBROUTER_ADMIN_TOKEN=" + adminToken, "SUBROUTER_URL=" + p.doorURL, "SUBROUTER_BUDGET_ROUTING=1"}, env...)
+		"EDGE_SECURITY=" + filepath.Join(os.Getenv("EDGE_WORK"), "security"), "SUBROUTER_ADMIN_TOKEN=" + adminToken, "SUBROUTER_URL=" + p.doorURL, "SUBROUTER_BUDGET_ROUTING=1", "SUBROUTER_AUTO_RESET=1"}, env...)
 	p.args = []string{"serve", "--addr", strings.TrimPrefix(p.doorURL, "http://"), "--sessions", filepath.Join(p.home, ".subrouter/sessions.json"), "--shutdown-timeout", "20s"}
 	s.procs = append(s.procs, p)
 	p.up()
@@ -178,7 +178,9 @@ func hours(h float64) time.Time {
 	return time.Now().Add(time.Duration(h*float64(time.Hour)) + 30*time.Minute)
 }
 
-var scenarios = []Scenario{
+var scenarios = slices.Concat(oneMachine, logins, boxes, claims)
+
+var oneMachine = []Scenario{
 	{"place-and-stay", both, func(s *Stage) {
 		d := s.daemon("mac")
 		d.hold(&Account{Name: "a1", Week: 20, WeekRolls: hours(100)}, &Account{Name: "a2", Week: 60, WeekRolls: hours(20)}, &Account{Name: "a3", Week: 90, WeekRolls: hours(90)})
@@ -540,5 +542,104 @@ var scenarios = []Scenario{
 			d.sr(args...)
 		}
 		d.chat("s1", opus).turn()
+	}},
+	{"packets-vanish-for-five-minutes", virtual, func(s *Stage) {
+		d := s.daemon("mac")
+		d.hold(&Account{Name: "a1", Week: 50}, &Account{Name: "a2", Week: 50})
+		c, other := d.chat("s1", opus), d.chat("s2", opus)
+		c.turn()
+		time.Sleep(time.Minute) // the kept connections are gone
+		s.lab.closed(Trouble{To: "provider", Err: errSilent}, 5*time.Minute)
+		a := c.turn()
+		s.say("answered within a minute of its end: %v", a.Took > 5*time.Minute && a.Took < 6*time.Minute)
+		s.lab.closed(Trouble{To: "provider", Err: errSilent}, 5*time.Minute)
+		s.lab.net.lose(1, "", true)
+		a = c.turn()
+		s.say("sent on a connection that was dead already, and it took %d minutes", int(a.Took.Minutes()))
+		other.turn()
+	}},
+	{"both-windows-are-spent", both, func(s *Stage) {
+		d := s.daemon("mac")
+		d.hold(&Account{Name: "a1", Week: 100, WeekRolls: hours(50), Five: 100, FiveRolls: hours(1)}, &Account{Name: "a2", Week: 100, WeekRolls: hours(60), Five: 100, FiveRolls: hours(2)})
+		d.chat("s1", opus).turn()
+	}},
+	{"a-reading-from-before-the-refusal", virtual, func(s *Stage) {
+		d := s.daemon("mac")
+		d.hold(&Account{Name: "a1", Week: 50, WeekRolls: hours(10)}, &Account{Name: "a2", Week: 50, WeekRolls: hours(90)})
+		c := d.chat("s1", opus)
+		c.turn()
+		s.set("a1", func(a *Account) { a.SlowUsage = 8 * time.Second })
+		go d.call("GET", "/_subrouter/usage-status?refresh=1", nil)
+		time.Sleep(2 * time.Second)
+		s.set("a1", func(a *Account) { a.Week = 100 })
+		s.say("a1 is spent while a reading that still shows room is on its way")
+		c.turn()
+		time.Sleep(10 * time.Second)
+		for i := range 3 {
+			c.turn()
+			d.chat(fmt.Sprintf("n%d", i), opus).turn()
+		}
+	}},
+	{"codex-is-throttled-for-a-moment", both, func(s *Stage) {
+		d := s.daemon("mac")
+		d.hold(&Account{Name: "c1", Codex: true, Week: 40, WeekRolls: hours(30)}, &Account{Name: "c2", Codex: true, Week: 40, WeekRolls: hours(120)})
+		c := d.chat("x1", gpt)
+		c.turn()
+		s.set("c1", func(a *Account) { a.Next = []Answer{{Shed: true}} })
+		c.turn()
+		c.turn()
+	}},
+	{"codex-meets-its-limit-in-mid-answer", both, func(s *Stage) {
+		d := s.daemon("mac")
+		d.hold(&Account{Name: "c1", Codex: true, Week: 40, WeekRolls: hours(30)}, &Account{Name: "c2", Codex: true, Week: 40, WeekRolls: hours(120)})
+		c := d.chat("x1", gpt)
+		c.SocketTurn()
+		s.set("c1", func(a *Account) { a.Next = []Answer{{Late: true}}; a.Week = 100 })
+		c.SocketTurn()
+		c.SocketTurn()
+	}},
+	{"codex-at-capacity-with-a-long-chat", both, func(s *Stage) {
+		d := s.daemon("mac")
+		d.hold(&Account{Name: "c1", Codex: true, Week: 40, WeekRolls: hours(30)}, &Account{Name: "c2", Codex: true, Week: 40, WeekRolls: hours(120)})
+		c := d.chat("x1", gpt)
+		c.long = 400 << 10
+		c.SocketTurn()
+		c.long = 0
+		s.set("c1", func(a *Account) {
+			a.Next = []Answer{{Inside: "server_is_overloaded"}, {Inside: "server_is_overloaded"}}
+		})
+		c.SocketTurn()
+		c.SocketTurn()
+	}},
+	{"a-share-that-is-kept", virtual, func(s *Stage) {
+		d := s.daemon("mac", "SUBROUTER_RESERVED_ACCOUNTS=a1=0.2")
+		d.hold(&Account{Name: "a1", Week: 85, WeekRolls: hours(40), Keeps: 20}, &Account{Name: "a2", Week: 100, WeekRolls: hours(100)})
+		c := d.chat("s1", opus)
+		c.turn()
+		time.Sleep(20 * time.Hour)
+		s.say("the last day of the week of a1 has begun")
+		c.turn()
+	}},
+	{"an-account-for-pins", virtual, func(s *Stage) {
+		mac := s.lab.machine("mac", "SUBROUTER_PIN_ONLY_ACCOUNTS=a1")
+		mac.up()
+		mac.hold(&Account{Name: "a1", Week: 5, WeekRolls: hours(20), PinnedOnly: true}, &Account{Name: "a2", Week: 60, WeekRolls: hours(90)}, &Account{Name: "a3", Week: 70, WeekRolls: hours(100)})
+		mac.chat("s1", opus).turn()
+		c := mac.chat("s2", opus)
+		c.pin = "a1"
+		c.turn()
+		time.Sleep(25 * time.Minute)
+		s.say("the profile that a bare claude starts on: %s", mac.active())
+	}},
+	{"the-profile-of-a-bare-claude", virtual, func(s *Stage) {
+		mac := s.lab.machine("mac")
+		mac.up()
+		mac.hold(&Account{Name: "a1", Week: 5, WeekRolls: hours(20)}, &Account{Name: "a2", Week: 60, WeekRolls: hours(90)})
+		time.Sleep(25 * time.Minute)
+		s.say("at first: %s", mac.active())
+		s.set("a1", func(a *Account) { a.Next = []Answer{{Wall: "7d"}} })
+		mac.chat("s1", opus).turn()
+		time.Sleep(12 * time.Minute)
+		s.say("after a1 refused a turn, though its usage reads well: %s", mac.active())
 	}},
 }

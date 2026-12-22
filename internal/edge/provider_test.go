@@ -3,6 +3,7 @@
 package edge
 
 import (
+	"compress/gzip"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -29,11 +30,14 @@ type World struct {
 	// fault says how the try-th sending of a turn fails, if it does.
 	fault func(turn string, try int) Answer
 	burn  float64 // percent of a week that a turn costs
+	five  float64 // how much of a week five hours can take, 0.22 as measured for Claude
 	down  bool    // every connection is closed at once
 	// slowRenewal is how long the provider takes to answer a renewal that it has already carried out.
 	slowRenewal time.Duration
-	turns       map[string]int  // of each chat
-	cut         map[string]bool // the turns whose answer the provider itself broke off
+	// lostClaims is how many answers to a claim get lost after the claim was carried out.
+	lostClaims int
+	turns      map[string]int  // of each chat
+	cut        map[string]bool // the turns whose answer the provider itself broke off
 }
 
 // Account is one subscription, as its provider keeps it.
@@ -45,9 +49,15 @@ type Account struct {
 	WeekRolls, FiveRolls time.Time
 	LoginFor             time.Duration // how long its access tokens last, 0 for as long as usual
 	Resets               []*Reset
-	Next                 []Answer // each replaces the answer to one turn
-	Dead                 bool     // its login ended for good
-	Takes                int      // turns at once, 0 for any number
+	Next                 []Answer      // each replaces the answer to one turn
+	Dead                 bool          // its login ended for good
+	Takes                int           // turns at once, 0 for any number
+	OnHold               bool          // the provider renews no login of it, and serves what it has
+	Keeps                float64       // percent of its week that its owner keeps back
+	PinnedOnly           bool          // its owner keeps it for sessions that name it
+	SlowUsage            time.Duration // between looking up its limits and answering
+	ShyAfterClaim        bool          // from its next claim on, NoUsage
+	NoUsage              bool          // its usage is refused with a 429
 	running              int
 	machine              int32
 	access, refresh      string
@@ -60,10 +70,13 @@ type Account struct {
 
 // Reset is a saved usage-limit reset.
 type Reset struct {
-	ID      string
-	Fable   bool
-	Ends    time.Time
-	Claimed []time.Time
+	ID    string
+	asked string // the request that claimed it: the same request again is the same claim
+	Fable bool
+	// NeedsLimit: it cannot be used below a limit. Every reset said so in November 2026, and none of 18 did on 2026-12-22.
+	NeedsLimit bool
+	Ends       time.Time
+	Claimed    []time.Time
 }
 
 // Answer is a turn's answer when it is not the usual one.
@@ -74,6 +87,8 @@ type Answer struct {
 	Drop   bool          // the connection closes with no answer
 	Cut    bool          // the answer ends in the middle
 	Inside string        // an error event inside a 200
+	Late   bool          // the limit comes after the first words
+	Drips  time.Duration // between two events
 	Slow   time.Duration // before the first byte
 	Hold   chan struct{} // the answer waits for this
 }
@@ -83,7 +98,7 @@ func (a Answer) usual() bool { return a == Answer{} }
 // Call is one request that a provider got for a turn.
 type Call struct {
 	At                         time.Time
-	Turn, Account, Model, Kind string // Kind: begun, wall, shed, fault, login, claim
+	Turn, Account, Model, Kind string // Kind: begun, wall, shed, busy, fault, login, claim
 }
 
 const (
@@ -92,7 +107,8 @@ const (
 	haiku = "claude-haiku-5"
 	gpt   = "gpt-5.6-codex"
 
-	week = 7 * 24 * time.Hour
+	day  = 24 * time.Hour
+	week = 7 * day
 	five = 5 * time.Hour
 )
 
@@ -100,7 +116,7 @@ const (
 var providers = []string{"api.anthropic.com", "platform.claude.com", "console.anthropic.com", "chatgpt.com", "auth.openai.com", "api.openai.com"}
 
 func newWorld() *World {
-	return &World{judge: &Judge{}, tape: &Tape{}, cut: map[string]bool{}, turns: map[string]int{}}
+	return &World{five: 0.22, judge: &Judge{}, tape: &Tape{}, cut: map[string]bool{}, turns: map[string]int{}}
 }
 
 func (w *World) add(accounts ...*Account) {
@@ -133,7 +149,11 @@ func (w *World) account(name string) *Account {
 func (w *World) set(name string, change func(*Account)) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	change(w.account(name))
+	a := w.account(name)
+	if a == nil {
+		panic(fmt.Sprintf("there is no account %q. So far:\n%s", name, w.tape))
+	}
+	change(a)
 }
 
 func (a *Account) issue(now time.Time) {
@@ -174,11 +194,14 @@ func (a *Account) roll(now time.Time) {
 // can is whether the account answers this model now. A meter's last percent is nobody's to promise.
 func (a *Account) can(model string, now time.Time) bool {
 	a.roll(now)
-	if a.Dead || a.Five >= 99 {
+	if a.Dead || a.revoked[a.access] || a.OnHold && !now.Before(a.expires) || a.Five >= 99 {
 		return false
 	}
 	if strings.Contains(model, "haiku") {
 		return true // the week's limit is not Haiku's: measured live on 2026-11-30, PATCHES §130
+	}
+	if a.PinnedOnly || a.Keeps > 0 && a.Week >= 99-a.Keeps && a.WeekRolls.Sub(now) > day {
+		return false // for whoever does not name it
 	}
 	return a.Week < 99 && (!strings.Contains(model, "fable") || a.Fable < 99)
 }
@@ -259,10 +282,28 @@ func (w *World) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 			w.calls = append(w.calls, Call{now, id, name, "", "login"})
 			w.tape.line("  provider refuses the login of a turn")
 		}
+		if strings.HasPrefix(path, "chatgpt.com") {
+			reply(401, map[string]any{"error": map[string]string{"code": "token_expired", "message": "Provided authentication token is expired. Please try signing in again."}})
+			return
+		}
 		reply(401, map[string]any{"type": "error", "error": map[string]string{"type": "authentication_error", "message": "invalid bearer token"}})
 		return
 	}
 	a.roll(now)
+	if usage := path == "api.anthropic.com/api/oauth/usage" || path == "chatgpt.com/backend-api/wham/usage"; usage && a.NoUsage {
+		reply(429, map[string]any{"error": map[string]string{"type": "rate_limit_error", "message": "Too many usage requests"}})
+		return
+	} else if usage && a.SlowUsage > 0 {
+		seen, wait := any(nil), a.SlowUsage
+		if seen = a.claudeUsage(now); a.Codex {
+			seen = a.codexUsage(now)
+		}
+		w.mu.Unlock()
+		time.Sleep(wait)
+		w.mu.Lock()
+		reply(200, seen)
+		return
+	}
 	switch {
 	case path == "api.anthropic.com/api/oauth/usage":
 		a.reads = append(a.reads, now)
@@ -271,16 +312,21 @@ func (w *World) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 	case path == "api.anthropic.com/api/oauth/profile":
 		w.tape.read("profile", a.Name)
 		reply(200, map[string]any{"account": map[string]string{"uuid": "acct-" + a.Name + "-0001", "email_address": a.Name + "@example.com"}, "organization": map[string]string{"uuid": "org-" + a.Name + "-0001"}})
-	case r.Method == "POST" && strings.HasSuffix(path, "/reset_rate_limits"):
-		reply(200, w.claim(a, body, now))
+	case r.Method == "POST" && strings.HasSuffix(path, "/reset_rate_limits"), path == "chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume":
+		said := w.claim(a, body, now)
+		if w.lostClaims > 0 {
+			w.lostClaims--
+			w.mu.Unlock()
+			drop(rw)
+			return
+		}
+		reply(200, said)
 	case path == "chatgpt.com/backend-api/wham/usage":
 		a.reads = append(a.reads, now)
 		w.tape.read("usage", a.Name)
 		reply(200, a.codexUsage(now))
 	case path == "chatgpt.com/backend-api/wham/rate-limit-reset-credits":
 		reply(200, map[string]any{"credits": a.credits(now)})
-	case path == "chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume":
-		reply(200, w.claim(a, body, now))
 	case path == "api.anthropic.com/api/claude_code/policy_limits":
 		w.tape.call("policy_limits", a.Name, r, nil)
 		reply(200, map[string]any{"restrictions": map[string]any{}})
@@ -325,6 +371,10 @@ func drop(rw http.ResponseWriter) {
 func (w *World) token(path string, body []byte, now time.Time) (int, any) {
 	for _, a := range w.accounts {
 		if strings.Contains(string(body), a.refresh) && !regexp.MustCompile(regexp.QuoteMeta(a.refresh)+`[0-9]`).Match(body) {
+			if a.OnHold {
+				w.tape.line("  provider has %s on hold and does not renew it", a.Name)
+				return 403, map[string]any{"error": map[string]string{"type": "account_on_hold", "message": "account_on_hold: this account is restricted"}}
+			}
 			if a.Dead {
 				w.tape.line("  provider refuses to renew %s", a.Name)
 				return 400, map[string]string{"error": "invalid_grant", "error_description": "Refresh token not found or invalid"}
@@ -366,7 +416,7 @@ func (a *Account) claudeUsage(now time.Time) any {
 		if g.Fable {
 			clears = clears[1:]
 		}
-		grants = append(grants, map[string]any{"id": g.ID, "resets_total": 1, "resets_left": 1, "usable_now": a.Week >= 100 || a.Fable >= 100, "use_requires_limit": true, "ends_at": at(g.Ends), "clears": clears})
+		grants = append(grants, map[string]any{"id": g.ID, "resets_total": 1, "resets_left": 1, "usable_now": !g.NeedsLimit || a.Week >= 100 || a.Fable >= 100, "use_requires_limit": g.NeedsLimit, "ends_at": at(g.Ends), "clears": clears})
 	}
 	block := map[string]any{"eligible": true, "at_limit": a.Week >= 100 || a.Fable >= 100, "grants": grants}
 	if len(grants) > 0 {
@@ -390,14 +440,25 @@ func (a *Account) codexUsage(now time.Time) any {
 func (a *Account) credits(now time.Time) []any {
 	out := []any{}
 	for _, r := range a.held(now) {
-		out = append(out, map[string]any{"id": r.ID, "reset_type": "rate_limit", "status": "available", "expires_at": at(r.Ends)})
+		out = append(out, map[string]any{"id": r.ID, "reset_type": "codex_rate_limits", "status": "available", "expires_at": at(r.Ends)})
 	}
 	return out
 }
 
 func (w *World) claim(a *Account, body []byte, now time.Time) any {
+	var ask struct {
+		RequestID string `json:"request_id"`
+		RedeemID  string `json:"redeem_request_id"`
+	}
+	_ = json.Unmarshal(body, &ask)
+	request := ask.RequestID + ask.RedeemID
+	for _, r := range a.Resets {
+		if r.asked == request && len(r.Claimed) > 0 {
+			w.tape.line("  provider is asked again for the claim of %s of %s", r.ID, a.Name)
+			return a.claimed(r, now)
+		}
+	}
 	w.calls = append(w.calls, Call{now, "", a.Name, "", "claim"})
-	w.tape.line("  provider claims a saved reset of %s", a.Name)
 	left := a.held(now)
 	i := slices.IndexFunc(left, func(r *Reset) bool { return strings.Contains(string(body), `"`+r.ID+`"`) })
 	if i < 0 {
@@ -405,17 +466,23 @@ func (w *World) claim(a *Account, body []byte, now time.Time) any {
 		return map[string]any{"result": "already_used", "resets_left": 0, "code": "nothing_to_reset"}
 	}
 	r := left[i]
-	r.Claimed = append(r.Claimed, now)
-	cleared := []string{"seven_day", "seven_day_overage_included"}
-	if r.Fable {
-		cleared = cleared[1:]
-	} else {
+	w.tape.line("  provider claims %s of %s, whose week was %d%% used", r.ID, a.Name, int(a.Week))
+	r.Claimed, r.asked = append(r.Claimed, now), request
+	if !r.Fable {
 		a.Week = 0
 	}
-	a.Fable = 0
+	a.Fable, a.NoUsage = 0, a.NoUsage || a.ShyAfterClaim
 	if a.Codex {
 		a.Five = 0
 		a.WeekRolls = now.Add(week)
+	}
+	return a.claimed(r, now)
+}
+
+func (a *Account) claimed(r *Reset, now time.Time) any {
+	cleared := []string{"seven_day", "seven_day_overage_included"}
+	if r.Fable {
+		cleared = cleared[1:]
 	}
 	return map[string]any{"result": "reset", "cleared": cleared, "resets_left": 0, "weekly_resets_at": at(a.WeekRolls), "code": "reset", "credit": map[string]any{"id": r.ID, "status": "redeemed", "redeemed_at": at(now)}}
 }
@@ -442,7 +509,7 @@ func (w *World) next(a *Account, id, model string, now time.Time) Answer {
 	case w.fault != nil && id != "":
 		answer = w.fault(id, try)
 	}
-	if answer.Cut {
+	if answer.Cut || answer.Late {
 		w.cut[id] = true
 	}
 	kind := "begun"
@@ -451,13 +518,15 @@ func (w *World) next(a *Account, id, model string, now time.Time) Answer {
 		kind = "wall"
 	case answer.Shed:
 		kind = "shed"
-	case answer.Status != 0 || answer.Drop || answer.Inside != "":
+	case answer.Inside == "server_is_overloaded":
+		kind = "busy" // the model has no room, whichever account asks
+	case answer.Status != 0 || answer.Drop || answer.Inside != "": // nothing of an answer came
 		kind = "fault"
 	}
 	w.calls = append(w.calls, Call{now, id, a.Name, model, kind})
 	if kind == "begun" && id != "" {
 		a.Week += w.burn
-		a.Five += w.burn / 0.22
+		a.Five += w.burn / w.five
 		if strings.Contains(model, "fable") {
 			a.Fable += w.burn / 0.5
 		}
@@ -527,6 +596,9 @@ func (w *World) turn(rw http.ResponseWriter, r *http.Request, a *Account, id str
 		h.Set("Retry-After", fmt.Sprint(resets))
 		fail(429, "rate_limit_error", "This request would exceed your account's rate limit. Please try again later.")
 		return
+	case answer.Shed && a.Codex:
+		fail(429, "rate_limit_exceeded", "Rate limit reached for requests. Please try again in 1s.")
+		return
 	case answer.Shed:
 		fail(429, "rate_limit_error", "Too many requests at once")
 		return
@@ -538,21 +610,34 @@ func (w *World) turn(rw http.ResponseWriter, r *http.Request, a *Account, id str
 		return
 	}
 	h.Set("Content-Type", "text/event-stream")
+	out, flush := io.Writer(rw), rw.(http.Flusher).Flush
+	if strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") { // the providers do, for whoever offers it
+		h.Set("Content-Encoding", "gzip")
+		z := gzip.NewWriter(rw)
+		defer z.Close()
+		out, flush = z, func() { z.Flush(); rw.(http.Flusher).Flush() }
+	}
 	for i, e := range events(a, ask.Model, answer) {
 		if answer.Cut && i == 3 {
 			drop(rw)
 			return
 		}
+		if i > 0 && answer.Drips > 0 {
+			time.Sleep(answer.Drips)
+		}
 		var t struct{ Type string }
 		_ = json.Unmarshal([]byte(e), &t)
-		fmt.Fprintf(rw, "event: %s\ndata: %s\n\n", t.Type, e)
-		rw.(http.Flusher).Flush()
+		fmt.Fprintf(out, "event: %s\ndata: %s\n\n", t.Type, e)
+		flush()
 	}
 }
 
 // events is an answer as it streams.
 func events(a *Account, model string, answer Answer) []string {
 	if a.Codex {
+		if answer.Inside == "server_is_overloaded" { // OpenAI says this before anything else
+			return []string{`{"type":"response.failed","response":{"id":"resp_1","error":{"code":"server_is_overloaded","message":"Selected model is at capacity. Please try a different model."}}}`}
+		}
 		if answer.Inside != "" {
 			return []string{`{"type":"response.created","response":{"id":"resp_1"}}`, fmt.Sprintf(`{"type":"response.failed","response":{"id":"resp_1","error":{"code":%q,"message":"The provider failed"}}}`, answer.Inside)}
 		}
@@ -633,8 +718,14 @@ func (w *World) socket(rw http.ResponseWriter, r *http.Request) {
 			if answer.Cut && i == 2 {
 				return
 			}
+			if answer.Late && i == 2 {
+				e = fmt.Sprintf(`{"type":"error","status":429,"error":{"type":"usage_limit_reached","message":"The usage limit has been reached","plan_type":%q,"resets_in_seconds":%d}}`, a.Plan, left)
+			}
 			if c.WriteMessage(websocket.TextMessage, []byte(e)) != nil {
 				return
+			}
+			if answer.Late && i == 2 {
+				break
 			}
 		}
 	}

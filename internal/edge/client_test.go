@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -23,10 +24,17 @@ type Trouble struct {
 	To       string // a host, a machine, "provider" for all of them, "" for everything
 	At, Ends time.Time
 	Err      error
+	Slow     time.Duration // the way is open, and each packet takes this long
+}
+
+func (t Trouble) slow(from int32, to string, now time.Time) bool {
+	open := t
+	open.Slow = 0
+	return t.Slow > 0 && open.stops(from, to, now)
 }
 
 func (t Trouble) stops(from int32, to string, now time.Time) bool {
-	return (t.From == 0 || t.From == from) && !now.Before(t.At) && now.Before(t.Ends) &&
+	return t.Slow == 0 && (t.From == 0 || t.From == from) && !now.Before(t.At) && now.Before(t.Ends) &&
 		(t.To == "" || t.To == to || t.To == "provider" && slices.Contains(providers, to))
 }
 
@@ -34,20 +42,19 @@ func (t Trouble) stops(from int32, to string, now time.Time) bool {
 type Chat struct {
 	w       *World
 	client  *http.Client
-	url     string // the door that the agent was pointed at
-	from    int32  // the machine that it runs on
+	url     string   // the door that the agent was pointed at
+	from    *Machine // that it runs on, nil beside a real process
 	name    string
 	model   string
 	headers []string
 	pin     string
 	was     string
+	lent    string // the account that it was lent from for a turn, and goes back to
 	last    time.Time
 	dial    func(ctx context.Context, network, address string) (net.Conn, error)
 	socket  *websocket.Conn // Codex keeps one for a chat
-	// reach says whether a machine's accounts can be reached from here, all through a stretch of time.
-	reach func(machine int32, from, to time.Time) bool
-	// away says whether anything on a turn's way was closed in a stretch of time, and whether it is closed still.
-	away func(from, to time.Time) (ever, still bool)
+	long    int             // bytes of history in its next turn
+	refused time.Time       // since when each of its turns failed
 }
 
 // Answered is what an agent gets for one turn, and by whom the provider's books say that it was answered.
@@ -81,7 +88,7 @@ func (c *Chat) Turn(ctx context.Context) Answered {
 		t.sent = []byte(sent)
 		t.mu.Unlock()
 	}
-	began := time.Now()
+	began, slept := time.Now(), c.slept()
 	before := c.able(began, began)
 	req, _ := http.NewRequestWithContext(ctx, "POST", c.url+path, strings.NewReader(sent))
 	req.Header.Set("Content-Type", "application/json")
@@ -104,7 +111,7 @@ func (c *Chat) Turn(ctx context.Context) Answered {
 		a.Code, a.Body, a.Header, a.Err = r.StatusCode, string(got), r.Header, readErr
 		a.Whole = readErr == nil && (strings.HasSuffix(a.Body, "{\"type\":\"message_stop\"}\n\n") || strings.Contains(a.Body, `"response.completed"`))
 	}
-	a.Took = time.Since(began)
+	a.Took = time.Since(began) - (c.slept() - slept)
 	c.w.tape.line("turn %s %s -> %s%s", c.name, c.model, a.said(), joined(a.notes()))
 	if ctx.Err() == nil {
 		c.w.judged(c, id, &a, before, began)
@@ -116,7 +123,7 @@ func (c *Chat) Turn(ctx context.Context) Answered {
 // again and the turn sent again, as Codex does.
 func (c *Chat) SocketTurn() Answered {
 	id := c.w.nextTurn(c.name)
-	began := time.Now()
+	began, slept := time.Now(), c.slept()
 	before := c.able(began, began)
 	var a Answered
 	for try := 0; try < 4; try++ {
@@ -124,7 +131,7 @@ func (c *Chat) SocketTurn() Answered {
 			break
 		}
 	}
-	a.Took = time.Since(began)
+	a.Took = time.Since(began) - (c.slept() - slept)
 	c.w.tape.line("socket turn %s -> %s", c.name, a.said())
 	c.w.judged(c, id, &a, before, began)
 	return a
@@ -147,7 +154,7 @@ func (c *Chat) socketTry(id string) (a Answered) {
 		c.socket = s
 		c.w.tape.line("socket %s opens", c.name)
 	}
-	sent := strings.Replace(body(c.model, c.name, id), "{", `{"type":"response.create",`, 1)
+	sent := strings.Replace(body(c.model, c.name, id+strings.Repeat(" word", c.long/5)), "{", `{"type":"response.create",`, 1)
 	if a.Err = c.socket.WriteMessage(websocket.TextMessage, []byte(sent)); a.Err == nil {
 		_ = c.socket.SetReadDeadline(time.Now().Add(holds + 2*time.Minute))
 		for {
@@ -221,10 +228,16 @@ func (c *Chat) ask(method, path string, headers ...string) (int, string) {
 // able is the accounts that can answer this chat, by the providers' books, reachable all through a stretch of time.
 func (c *Chat) able(from, to time.Time) []string {
 	c.w.mu.Lock()
-	defer c.w.mu.Unlock()
-	var out []string
+	var can []*Account
 	for _, a := range c.w.accounts {
-		if a.Codex == strings.HasPrefix(c.model, "gpt") && a.can(c.model, to) && (c.reach == nil || c.reach(a.machine, from, to)) {
+		if a.Codex == strings.HasPrefix(c.model, "gpt") && a.can(c.model, to) {
+			can = append(can, a)
+		}
+	}
+	c.w.mu.Unlock()
+	var out []string
+	for _, a := range can {
+		if c.from == nil || c.from.reaches(a.machine, from, to) {
 			out = append(out, a.Name)
 		}
 	}
@@ -262,6 +275,42 @@ func (a *Answered) notes() []string {
 	return notes
 }
 
+var freesIn = regexp.MustCompile(`retry after (\d+)s`)
+
+// ableAt is the accounts that will answer a model at a later time, if nobody uses them until then.
+func (w *World) ableAt(model string, then time.Time) []string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	var out []string
+	for _, a := range w.accounts {
+		later := *a
+		if a.Codex == strings.HasPrefix(model, "gpt") && later.can(model, then) {
+			out = append(out, a.Name)
+		}
+	}
+	return out
+}
+
+// elsewhere is the accounts with room on another box than the chat's own, if that one is not known to be gone.
+func (w *World) elsewhere(c *Chat, now time.Time) []string {
+	w.mu.Lock()
+	var can []*Account
+	home := w.account(c.was)
+	for _, a := range w.accounts {
+		if a.Codex == home.Codex && a.machine != home.machine && a.machine != c.from.id && a.can(c.model, now) {
+			can = append(can, a)
+		}
+	}
+	w.mu.Unlock()
+	var out []string
+	for _, a := range can {
+		if since, gone := c.from.silentSince(a.machine, now); !gone || now.Sub(since) < patience {
+			out = append(out, a.Name)
+		}
+	}
+	return out
+}
+
 // books is what the provider has written down for an account.
 func (w *World) books(name string) string {
 	w.mu.Lock()
@@ -270,12 +319,19 @@ func (w *World) books(name string) string {
 	return fmt.Sprintf("%s has used %.1f%% of its week, %.1f%% of its five hours, %.1f%% of its Fable", name, a.Week, a.Five, a.Fable)
 }
 
+func by(w *World, name string) *Account {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.account(name)
+}
+
 // The statuses that Claude Code and Codex try again by themselves.
 var triedAgain = []int{429, 500, 502, 503, 504, 529}
 
 const (
-	holds  = 8 * time.Minute  // how long a turn waits out an outage
-	warmth = 55 * time.Minute // a chat's cache is warm for an hour, less what a turn may take
+	holds    = 8 * time.Minute  // how long a turn waits out an outage
+	patience = 15 * time.Minute // how long a chat waits for a box that answers nothing
+	warmth   = 55 * time.Minute // a chat's cache is warm for an hour, less what a turn may take
 )
 
 // judged holds one turn against the promises. Everything it uses is what the agent got or what the providers wrote down.
@@ -288,12 +344,8 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 			able = append(able, name)
 		}
 	}
-	away, still := false, false
-	if c.away != nil {
-		away, still = c.away(began, now)
-	}
 	w.mu.Lock()
-	model, failed, leftBy := "", 0, false
+	model, failed, leftBy, busy := "", 0, false, false
 	for _, s := range w.calls {
 		if s.Turn != id {
 			continue
@@ -304,17 +356,43 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 		case "fault":
 			failed++
 		}
+		busy = busy || s.Kind == "busy"
 		leftBy = leftBy || s.Account == c.was && s.Kind != "begun" && s.Kind != "fault"
 	}
+	cut, home := w.cut[id], w.account(c.was)
+	couldStay := home != nil && home.can(c.model, began) && home.can(c.model, now)
 	w.mu.Unlock()
 	broke := func(promise, format string, args ...any) {
 		w.judge.broke(promise, "%s, %s at %s: %s", id, c.model, now.UTC().Format("Mon 15:04:05"), fmt.Sprintf(format, args...))
 	}
-	if c.was != "" && a.By != "" && a.By != c.was && slices.Contains(able, c.was) && !leftBy && failed < 3 && began.Sub(c.last) < warmth && c.pin == "" {
+	// Where something was closed on the turn's way: anything at all, and the way to the box that holds its account.
+	away, still := false, false
+	var boxSilent time.Duration
+	if c.from != nil {
+		away, still = c.from.lab.troubled(began, now)
+		if home != nil && home.machine != c.from.id {
+			if since, gone := c.from.silentSince(home.machine, began); gone {
+				boxSilent = now.Sub(since)
+			}
+		}
+	}
+	warm := c.was != "" && began.Sub(c.last) < warmth && c.pin == ""
+	moved := warm && a.By != "" && a.By != c.was && couldStay && !leftBy && failed < 3 && a.By != c.lent
+	switch {
+	case moved && boxSilent > 0 && boxSilent < patience-time.Minute:
+		broke(silentBox, "went from %s to %s, though its box had said nothing for only %v", c.was, a.By, boxSilent.Round(time.Second))
+	case moved && boxSilent == 0:
 		broke(warmChatStays, "went from %s to %s, %v after its last answer, by the books %s", c.was, a.By, began.Sub(c.last).Round(time.Second), w.books(c.was))
 	}
-	if a.Code != 200 && len(able) > 0 && c.pin == "" {
+	// A turn that another machine may be running is for its agent alone to send again.
+	mayRun := a.By != "" && a.Code != 200 && away && by(w, a.By) != nil && c.from != nil && by(w, a.By).machine != c.from.id
+	waitsForItsBox := mayRun || warm && boxSilent > 0 && boxSilent < patience+holds+time.Minute
+	if a.Code != 200 && len(able) > 0 && c.pin == "" && !waitsForItsBox && !busy && !(cut && a.By != "") {
 		switch {
+		case boxSilent > 0:
+			if others := w.elsewhere(c, now); boxSilent > patience+2*holds && len(others) > 0 {
+				broke(silentBox, "its box has said nothing for %d minutes, and it still waits though %s has room on another one", int(boxSilent.Minutes()), strings.Join(others, " and "))
+			}
 		case !away && failed <= 1:
 			broke(servedWhileAnyoneCan, "%s though %s can", a.said(), strings.Join(able, " and "))
 		case away && !still && a.Took < holds-time.Minute:
@@ -323,7 +401,7 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 			broke(outageWaitedOut, "%s after %v, in the middle of an outage", a.said(), a.Took.Round(time.Second))
 		}
 	}
-	if a.Took > holds+time.Minute {
+	if a.Took > holds+150*time.Second { // two of them for a connection on which nothing comes back
 		broke(outageWaitedOut, "it took %v", a.Took.Round(time.Second))
 	}
 	if a.Code != 200 && a.Code != 0 && !slices.Contains(triedAgain, a.Code) && c.pin == "" {
@@ -332,21 +410,53 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 	if wait, _ := strconv.Atoi(a.Header.Get("Retry-After")); wait > 60 && c.pin == "" {
 		broke(outageWaitedOut, "it is told to wait %d seconds", wait)
 	}
-	w.mu.Lock()
-	cut := w.cut[id]
-	w.mu.Unlock()
 	switch {
 	case a.Code == 200 && a.By == "" && failed == 0:
 		broke(answerWhole, "answered, and no provider was asked")
-	case a.By != "" && a.Code != 200:
+	case a.By != "" && a.Code != 200 && !mayRun && !cut:
 		broke(answerWhole, "%s, though %s answered it", a.said(), a.By)
-	case a.By != "" && !a.Whole && !cut:
+	case a.By != "" && !a.Whole && !cut && !mayRun:
 		broke(answerWhole, "it was cut, and %s sent all of it", a.By)
+	}
+	if a.By != "" && !a.Whole && a.Err == nil && a.Code == 200 {
+		broke(answerWhole, "it stopped in the middle and looks finished")
+	}
+	if strings.Count(a.Body, "hello from") > 1 {
+		broke(answerWhole, "its text came twice")
+	}
+	if c.pin != "" && a.By != "" && a.By != c.pin {
+		broke(pinServedOrRefused, "answered by %s", a.By)
+	}
+	w.mu.Lock()
+	server := w.account(a.By)
+	pinnedOnly, kept := server != nil && server.PinnedOnly, server != nil && server.Keeps > 0 && server.Week > 100-server.Keeps+2 && server.WeekRolls.Sub(now) > day
+	w.mu.Unlock()
+	if c.pin == "" && pinnedOnly {
+		broke(pinnedOnlyUntouched, "answered by %s, which is kept for pinned sessions", a.By)
+	}
+	if c.pin == "" && kept {
+		broke(holdoutKept, "answered by %s: %s", a.By, w.books(a.By))
+	}
+	if moved && server != nil && c.from != nil && server.machine == c.from.id && home.machine != c.from.id {
+		for _, name := range w.elsewhere(c, now) {
+			broke(silentBox, "went from %s to this machine's own %s, though %s has room on another box", c.was, a.By, name)
+		}
+	}
+	if said := freesIn.FindStringSubmatch(a.Body); said != nil && c.pin == "" && c.from != nil && !away {
+		if n, _ := strconv.Atoi(said[1]); len(w.ableAt(c.model, now.Add(time.Duration(n)*time.Second+time.Minute))) == 0 {
+			broke(refusalNamesAll, "it names a time at which no account is free either: %s", a.said())
+		}
 	}
 	if a.By != "" && strings.Contains(c.model, "fable") && !strings.Contains(model, "fable") && len(able) > 0 {
 		broke(fableLast, "answered by %s though %s has Fable", model, strings.Join(able, " and "))
 	}
-	if a.By != "" && a.Whole {
-		c.was, c.last = a.By, now
+	switch {
+	case a.By != "" && a.Whole:
+		if c.lent = ""; leftBy {
+			c.lent = c.was
+		}
+		c.was, c.last, c.refused = a.By, now, time.Time{}
+	case c.refused.IsZero():
+		c.refused = began
 	}
 }
