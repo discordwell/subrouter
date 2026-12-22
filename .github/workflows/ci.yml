@@ -149,10 +149,10 @@ jobs:
         if: ${{ !cancelled() }}
         run: python3 ops/bin/srq selftest
 
-  # The classifier skips the unit job when a change touches only Markdown,
-  # planning/ or cloudflare/, and the docs are where most private pointers
-  # sit. So this job has no classifier condition and runs on every pull
-  # request, merge group and push.
+  # The classifier skips the unit job when a change touches only Markdown or
+  # planning/, and the docs are where most private pointers sit. So this job
+  # has no classifier condition and runs on every pull request, merge group
+  # and push.
   public-check:
     name: Public check
     runs-on: ${{ fromJSON(vars.LINUX_RUNNER || '"ubuntu-latest"') }}
@@ -263,9 +263,9 @@ jobs:
   # and any error listing files runs everything too.
   #
   # code: a change that touches only files no job below reads (Markdown,
-  # LICENSE, planning/, and cloudflare/, which cloudflare-do.yml tests) skips
-  # the Go, script, and Docker jobs. "Build, vet, test" still reports, so the
-  # required check passes instead of waiting for a run that never starts.
+  # LICENSE and planning/) skips the Go, script, and Docker jobs. "Build, vet,
+  # test" still reports, so the required check passes instead of waiting for a
+  # run that never starts.
   changes:
     name: Detect changed paths
     runs-on: ${{ fromJSON(vars.LINUX_RUNNER || '"ubuntu-latest"') }}
@@ -322,7 +322,7 @@ jobs:
           if [ -z "${files}" ]; then
             run_everything
           fi
-          skip_only='(\.md$|^LICENSE$|^planning/|^cloudflare/)'
+          skip_only='(\.md$|^LICENSE$|^planning/)'
           if printf '%s\n' "${files}" | grep -vqE "${skip_only}"; then
             echo "code=true" >> "${GITHUB_OUTPUT}"
           else

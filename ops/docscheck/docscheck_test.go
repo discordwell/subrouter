@@ -45,8 +45,7 @@ func TestDocReferencesExist(t *testing.T) {
 	clone := clonePaths(root, files)
 	// The deploy scripts alone read some settings, such as SUBROUTER_PLIST.
 	settings := tokenSet(corpus(t, root, files, isCode), settingRE)
-	// The Cloudflare worker's TypeScript names routes too, and the docs
-	// describe the daemon's.
+	// The daemon serves the routes, and it is Go.
 	routes := tokenSet(corpus(t, root, files, isGo), routeRE)
 
 	kinds := []refKind{
