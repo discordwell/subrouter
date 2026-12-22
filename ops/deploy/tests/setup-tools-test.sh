@@ -621,7 +621,7 @@ if token != want:
     sys.exit(1)
 now = time.strftime("%Y/%m/%d %H:%M:%S")
 if serve == "peer":
-    line = f"{now} INFO serving from remote pool remote=box agent=claude status=200\n"
+    line = f"{now} INFO serving from remote pool remote=box agent=claude status=200 target_account=acct-2 served_account=acct-2\n"
 else:
     line = f"{now} INFO proxy request agent=claude session=s1 account=acct-1 method=POST path=/v1/messages\n"
 daemon_log = os.path.expanduser("~/Library/Logs/subrouter.err.log") + (".1" if serve == "rotated" else "")
@@ -1629,7 +1629,7 @@ if begin quickstart-prove-accepts-a-peer-turn; then
   # account. That proves the stack too, which is the --peer setup.
   qs_setup; qs_cloud
   run_qs_turns FAKE_SERVE=peer --
-  expect_rc 0; expect_out "served:  a full turn -- peer"; expect_out "was served -- peer"
+  expect_rc 0; expect_out "served:  a full turn -- peer:acct-2 on box"; expect_out "was served -- peer:acct-2 on box"
   finish
 fi
 

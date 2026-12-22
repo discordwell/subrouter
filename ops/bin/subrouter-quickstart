@@ -270,10 +270,9 @@ ROUTING_KEYS = ("ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN")
 def claude_turn(settings_env: dict[str, str] | None = None) -> tuple[bool, str, str | None]:
     """Drive a real one-shot Claude Code turn in a SEPARATE process.
 
-    This is the probe rather than a hand-rolled POST because the pool serves
-    subscription OAuth, and a raw /v1/messages call is not the shape the
-    subscription endpoint expects -- it can fail for reasons that have nothing to
-    do with whether the pool works, which is the worst possible false negative.
+    The turn is Claude Code's own, never a request this script makes up: the
+    pool's logins are for Claude Code, and what has to work is Claude Code. The
+    daemon's log then says which account served it (evidence_since).
 
     The probe inherits neither routing key from this shell. `settings_env`
     reaches it as a --settings file, never as its environment: a settings.json
@@ -331,24 +330,23 @@ def evidence_since(start: float) -> str | None:
     """How a turn logged after `start` was served, or None if none was.
 
     Two shapes, and accepting only the first is a trap: a delegated turn logs
-    `serving from remote pool` and carries **no** `account=`, because the peer's
-    account is not observable from here. A probe that insisted on the local line
-    would call a working peered daemon broken -- which is the exact setup this
-    script exists to stand up.
+    `serving from remote pool` and carries **no** `account=`. It names the peer
+    as `remote` and, when the peer said so, its account as `served_account`. A
+    probe that insisted on the local line would call a working peered daemon
+    broken -- which is the exact setup this script exists to stand up.
     """
     account = served_since(start)
-    if account:
-        return f"local:{account}"
-    return "peer" if remote_serve_since(start) else None
+    return f"local:{account}" if account else remote_serve_since(start)
 
 
-def remote_serve_since(start: float) -> bool:
-    """Did a turn logged after `start` get handed to the peer rather than served here?"""
+def remote_serve_since(start: float) -> str | None:
+    """Who served the newest turn logged after `start` that went to the peer: peer:<account> on <box>, or peer."""
     for line in reversed(recent_log_lines()[-4000:]):
         match = re.match(r"^(\d{4}/\d\d/\d\d \d\d:\d\d:\d\d).*serving from remote pool", line)
         if match and time.mktime(time.strptime(match.group(1), "%Y/%m/%d %H:%M:%S")) >= start - 2:
-            return True
-    return False
+            named = re.search(r"\bremote=(\S+).*\bserved_account=([^\s\"]+)", line)
+            return f"peer:{named.group(2)} on {named.group(1)}" if named else "peer"
+    return None
 
 
 def configure_peer(url: str, token: str, fingerprint: str, check: bool) -> None:
@@ -902,6 +900,7 @@ def prove(check: bool) -> str:
     if not ok:
         raise Stop(f"the daemon did not serve a turn, so the cutover is NOT safe: {why}")
     say(f"  served:  a full turn -- {where}")
+    say("           That is from the daemon's log. `srq serving <session id>` says it for any later session.")
     return where
 
 
