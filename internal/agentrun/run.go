@@ -261,7 +261,7 @@ func (r Runner) expire() {
 }
 
 func (r Runner) spec(id string) (s Spec, err error) {
-	if filepath.Base(id) != id || readJSON(r.path(id, "run.json"), &s) != nil {
+	if filepath.Base(id) != id || readJSON(r.path(id, "run.json"), &s) != nil || s.ID != id {
 		return Spec{}, misuse("no run %q here. sr agent list", id)
 	}
 	return s, nil

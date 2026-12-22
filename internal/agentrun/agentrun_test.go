@@ -458,6 +458,29 @@ func TestCodexMayCommitInAWorktree(t *testing.T) {
 	}
 }
 
+// The cleanup deletes a run's folder, so it must never go by a folder that the
+// run's own file names.
+func TestCleanupDeletesNothingOutsideTheRunsFolder(t *testing.T) {
+	r := fakeCLIs(t, "codex-first.jsonl")
+	kept := filepath.Join(filepath.Dir(r.Dir), "kept")
+	planted := r.path("codex-000000")
+	for _, folder := range []string{kept, planted} {
+		if err := os.Mkdir(folder, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(folder, time.Time{}, time.Now().Add(-2*keepFor)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writeJSON(filepath.Join(planted, "run.json"), Spec{ID: "../kept", CLI: Codex}); err != nil {
+		t.Fatal(err)
+	}
+	start(t, r, spec(Codex, t.TempDir()), 0)
+	if _, err := os.Stat(kept); err != nil {
+		t.Errorf("a run file that names ../kept had it deleted: %v", err)
+	}
+}
+
 func TestStartingARunDeletesTheOldOnes(t *testing.T) {
 	r := fakeCLIs(t, "codex-first.jsonl")
 	old, recent := start(t, r, spec(Codex, t.TempDir()), 0), start(t, r, spec(Codex, t.TempDir()), 0)
