@@ -70,6 +70,10 @@ type Front struct {
 	// NewToken is how this machine gets a new token, for a person whose turn no box
 	// took because of the old one.
 	NewToken string
+	// Order puts the boxes in the order in which a chat without a home asks them,
+	// for tests that play each one. Without it the daemon here comes first, and else
+	// the chat's id says who does.
+	Order func(boxes []*Box) []*Box
 	// Socket carries an open WebSocket between a client and a box, and calls used
 	// while its chat goes on. Without it the bytes are passed on as they are.
 	Socket func(w http.ResponseWriter, in *http.Request, box string, conn *websocket.Conn, answer *http.Response, used func())

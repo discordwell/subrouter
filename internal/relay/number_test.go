@@ -27,6 +27,25 @@ func TestATurnThatNeverCameIsSentAgain(t *testing.T) {
 	}
 }
 
+// A request without a body, such as the list of models, is numbered too.
+func TestARequestWithoutABodyIsSentAgain(t *testing.T) {
+	inWorld(t, "a", func(w *world) {
+		w.livesOn("s", "a")
+		w.box("a").cut(nil)
+		r := w.request(w.Context(), "s", "path", "/v1/models")
+		r.Method, r.Body, r.ContentLength = http.MethodGet, http.NoBody, 0
+		at := time.Now()
+		response, err := w.client.Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		if text, _ := io.ReadAll(response.Body); string(text) != "a" || time.Since(at) != askAfter {
+			t.Errorf("%d %q after %v", response.StatusCode, text, time.Since(at))
+		}
+	})
+}
+
 // The network was away for longer than that. The turn asks when its box is back,
 // and does not end while nobody can say what became of it.
 func TestATurnThatNeverCameWaitsForItsBox(t *testing.T) {
@@ -56,8 +75,8 @@ func TestALateTurnDoesNotRun(t *testing.T) {
 		w.wants("sent again", w.ask("s"), "a", askAfter, askAfter)
 		goOn()
 		time.Sleep(minute)
-		if a.turns() != 3 || a.runs() != 2 {
-			t.Errorf("%d turns came to the box and it ran %d, want 3 and 2", a.turns(), a.runs())
+		if a.lates() != 1 || a.runs() != 2 {
+			t.Errorf("%d turns came late and the box ran %d, want 1 and 2", a.lates(), a.runs())
 		}
 	})
 }
@@ -84,6 +103,8 @@ func TestATurnThatRunsIsNotSentAgain(t *testing.T) {
 				t.Errorf("a turn that runs for %v: %v after %d questions, and the box ran %d", c.runs, got, a.questions(), a.runs()-1)
 			}
 			time.Sleep(c.runs)
+			a.says(nil)
+			w.wants("the client's next try", w.ask("s"), "a", 0, 0)
 		})
 	}
 }

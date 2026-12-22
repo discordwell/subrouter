@@ -48,6 +48,7 @@ type world struct {
 	// likes is the box that every box would place a chat on. Else it stays with
 	// whom it asks.
 	likes *sync.Map
+	order []string // in which the boxes are asked
 	log   strings.Builder
 	mu    sync.Mutex
 }
@@ -68,6 +69,7 @@ type fakeBox struct {
 	turnsOf atomic.Pointer[Numbers] // what its process knows of turns, nil for an older build
 	ran     int                     // turns whose whole body it had, and that it was free to run
 	asked   int                     // whether it has a turn
+	late    int                     // turns that came after a "no"
 	at      At
 	closes  bool         // it keeps no connection open after a look
 	slowly  atomic.Int64 // how long it takes to answer a look
@@ -92,11 +94,40 @@ var (
 )
 
 // inWorld plays with the boxes named, "here" among them for a machine with a
-// daemon of its own.
+// daemon of its own. It plays once for each order in which the other boxes can be
+// asked: in use the chat's id decides that, and a fault hid behind it for a day
+// (2026-12-22).
 func inWorld(t *testing.T, names string, play func(w *world)) {
 	t.Helper()
+	var others []string
+	for _, name := range strings.Fields(names) {
+		if name != "here" {
+			others = append(others, name)
+		}
+	}
+	for _, order := range orders(others) {
+		if !t.Run(strings.Join(order, ","), func(t *testing.T) { inOneWorld(t, names, order, play) }) {
+			return
+		}
+	}
+}
+
+func orders(names []string) (all [][]string) {
+	if len(names) < 2 {
+		return [][]string{names}
+	}
+	for i, first := range names {
+		for _, rest := range orders(append(slices.Clone(names[:i]), names[i+1:]...)) {
+			all = append(all, append([]string{first}, rest...))
+		}
+	}
+	return all
+}
+
+func inOneWorld(t *testing.T, names string, order []string, play func(w *world)) {
+	t.Helper()
 	synctest.Test(t, func(t *testing.T) {
-		w := &world{T: t, likes: &sync.Map{}}
+		w := &world{T: t, likes: &sync.Map{}, order: order}
 		for _, name := range strings.Fields(names) {
 			w.boxes = append(w.boxes, w.newBox(name))
 		}
@@ -133,6 +164,10 @@ func (w *world) start(life context.Context) (end func()) {
 	life, w.exit = context.WithCancel(life)
 	w.f = NewFront(life, func() []*Box { return w.own }, slog.New(slog.NewTextHandler(w, nil)))
 	w.leaving = make(chan struct{})
+	w.f.Order = func(boxes []*Box) []*Box {
+		slices.SortStableFunc(boxes, func(a, b *Box) int { return slices.Index(w.order, a.Name) - slices.Index(w.order, b.Name) })
+		return boxes // the daemon here is none of them, and so the first
+	}
 	w.f.Moves, w.f.Leaving, w.f.Draining = true, w.leaving, w.draining.Load
 	if w.own[0].Here != nil {
 		w.f.Elsewhere = func(context.Context) error {
@@ -156,7 +191,7 @@ func (w *world) start(life context.Context) (end func()) {
 // next is the process that takes over from the front of w, beside which it runs,
 // with the same boxes.
 func (w *world) next() *world {
-	n := &world{T: w.T, likes: w.likes, boxes: w.boxes}
+	n := &world{order: w.order, T: w.T, likes: w.likes, boxes: w.boxes}
 	for _, b := range w.boxes {
 		box := b.Box
 		if b.Here == nil {
@@ -289,8 +324,12 @@ func (b *fakeBox) serve(rw http.ResponseWriter, r *http.Request) {
 	}
 	if turns, number := b.turnsOf.Load(), r.Header.Get(NumberHeader); turns != nil && b.Here == nil {
 		rw.Header().Set(WorkerHeader, turns.Worker)
-		if number != "" {
-			turns.Come(number)
+		if number != "" && !turns.Come(number) {
+			http.Error(rw, "its front was told that it had not come", http.StatusConflict)
+			b.mu.Lock()
+			b.late++
+			b.mu.Unlock()
+			return
 		}
 		r = r.WithContext(r.Context()) // net/http looks at the first one's body itself
 		r.Body = &arriving{ReadCloser: r.Body, part: func() { turns.Part(number) }, whole: func() error {
@@ -396,6 +435,8 @@ func (b *fakeBox) stall() (goOn func()) {
 		}
 	}
 }
+
+func (b *fakeBox) lates() int { b.mu.Lock(); defer b.mu.Unlock(); return b.late }
 
 func (b *fakeBox) runs() int { b.mu.Lock(); defer b.mu.Unlock(); return b.ran }
 

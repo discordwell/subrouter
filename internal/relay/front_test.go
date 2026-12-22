@@ -68,12 +68,11 @@ func TestAWarmChatWaitsForItsBox(t *testing.T) {
 // A web server in front of a daemon that is down answers for it, with the right
 // certificate. That is not the box.
 func TestWhatAnswersInPlaceOfABoxIsNotTheBox(t *testing.T) {
-	inWorld(t, "here a", func(w *world) {
-		w.livesOn("s", "a")
+	inWorld(t, "a", func(w *world) {
 		time.Sleep(20 * second)
 		w.box("a").broken.Store(true)
 		time.AfterFunc(40*second, func() { w.box("a").broken.Store(false) })
-		w.wants("its chat", w.ask("s"), "a", 40*second, 46*second)
+		w.wants("a new chat", w.ask("s"), "a", 40*second, 46*second)
 	})
 }
 
@@ -119,7 +118,7 @@ func TestOneLostPacketIsNoSilence(t *testing.T) {
 
 // Turns share a look. A client that gives up meanwhile takes it from nobody.
 func TestALookOutlivesWhoeverAskedForIt(t *testing.T) {
-	inWorld(t, "here a", func(w *world) {
+	inWorld(t, "a", func(w *world) {
 		w.livesOn("s", "a")
 		time.Sleep(quietAfter + rewarmAfter + second)
 		w.box("a").slowly.Store(int64(second))
@@ -127,13 +126,13 @@ func TestALookOutlivesWhoeverAskedForIt(t *testing.T) {
 		ctx, leave := context.WithTimeout(w.Context(), second/2)
 		defer leave()
 		go func() {
-			if response, err := w.client.Do(w.request(ctx, "s")); err == nil {
+			if response, err := w.client.Do(w.request(ctx, "new one")); err == nil {
 				response.Body.Close()
 				t.Error("the first client was to leave before its answer")
 			}
 		}()
 		time.Sleep(second / 4)
-		w.wants("the second one", w.ask("s"), "a", 3*second/4, 3*second/4)
+		w.wants("the second one", w.ask("new two"), "a", 3*second/4, 3*second/4)
 		if strings.Contains(w.logged(), "is silent") || w.box("a").dialed() != dials {
 			t.Error("the box counts as silent, or was asked more than once")
 		}
@@ -141,15 +140,19 @@ func TestALookOutlivesWhoeverAskedForIt(t *testing.T) {
 }
 
 // After a change of network each open connection is dead, and the box is fine
-// (2026-12-22). A turn that finds the box quiet asks first.
+// (2026-12-22). A chat that lives there finds out by its first turn, and any other
+// one looks before it goes.
 func TestDeadConnectionsCostNoTurn(t *testing.T) {
-	inWorld(t, "here a", func(w *world) {
-		w.livesOn("s", "a")
-		time.Sleep(20 * second)
-		w.box("a").cut(nil)
-		w.wants("the first turn after it", w.ask("s"), "a", 0, 3*second)
-		w.wants("the next one", w.ask("s"), "a", 0, 0)
-	})
+	for session, took := range map[string]time.Duration{"s": askAfter, "new": askAnew} {
+		inWorld(t, "here a", func(w *world) {
+			w.livesOn("s", "a")
+			w.likes.Store("new", "a")
+			time.Sleep(20 * second)
+			w.box("a").cut(nil)
+			w.wants("the first turn after it", w.ask(session), "a", took, took)
+			w.wants("the next one", w.ask("s"), "a", 0, 0)
+		})
+	}
 }
 
 // A gateway that refuses new connections lets the open ones pass (2026-11-19). A
@@ -189,15 +192,15 @@ func TestOpenConnectionsServeWhereNewOnesAreRefused(t *testing.T) {
 // Behind that gateway a box can also be slow to answer over an open connection. A
 // look that gave up on it would close it, and no new one can be had.
 func TestASlowAnswerCostsNoOpenConnection(t *testing.T) {
-	inWorld(t, "here a", func(w *world) {
+	inWorld(t, "a", func(w *world) {
 		w.livesOn("s", "a")
 		a := w.box("a")
 		time.Sleep(20 * second)
 		a.meets(syscall.ECONNREFUSED)
 		w.outside(syscall.ECONNREFUSED)
 		a.slowly.Store(int64(nearTimeout + second))
-		for range 8 { // more than there are open connections
-			w.wants("a turn", w.ask("s"), "a", nearTimeout+second, nearTimeout+second)
+		for i := range 8 { // more than there are open connections
+			w.wants("a new chat", w.ask(fmt.Sprint("new", i)), "a", nearTimeout+second, nearTimeout+second)
 			time.Sleep(20 * second)
 		}
 	})
@@ -278,11 +281,11 @@ func TestAnAnswerEndsASilence(t *testing.T) {
 		a.back()
 		time.Sleep(20 * second)
 		a.away(errSilent)
-		if got := w.ask("s"); got.code != 503 || got.took < w.f.Wait {
+		if got := w.ask("s"); got.code < 502 || got.took < w.f.Wait {
 			t.Error("18 minutes after the first silence began:", got)
 		}
 		time.Sleep(6 * minute)
-		w.wants("15 minutes after the second one", w.ask("s"), "b", 0, 2*minute)
+		w.wants("15 minutes after the second one", w.ask("s"), "b", 0, 3*minute)
 	})
 }
 

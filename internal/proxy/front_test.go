@@ -226,3 +226,40 @@ func TestABoxKnowsATurnByItsNumber(t *testing.T) {
 		t.Errorf("a front of an older build gives no number: status %d", got.StatusCode)
 	}
 }
+
+// A worker that the next one has replaced sends the turns that wait in its front
+// there.
+func TestALeavingWorkersFrontLetsItsTurnsGo(t *testing.T) {
+	p := newPair(t, map[string]string{"ann": boxUsage(100)}, map[string]string{"bee": boxUsage(0)}, nil, nil)
+	server := p.a.server
+	server.Front, server.FrontPin = server.NewFront(t.Context()), p.a.pin
+	go server.Front.Run()
+	turn := func() *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(claudeBody(10)))
+		request.Header = claudeCodeHeaders()
+		request.Header.Set("Authorization", "Bearer "+ownToken(p.a))
+		recorder := httptest.NewRecorder()
+		server.Handler().ServeHTTP(recorder, request)
+		return recorder
+	}
+	if got := turn(); got.Code != http.StatusOK || p.provider.last(t).Token != "tok-bee" {
+		t.Fatalf("status %d: the chat was to live on b\n%s", got.Code, p.logged())
+	}
+	for _, srv := range []*httptest.Server{p.b.front, p.b.back} {
+		srv.CloseClientConnections()
+		srv.Close()
+	}
+	waits := make(chan *httptest.ResponseRecorder)
+	go func() { waits <- turn() }()
+	for server.Front.Room.Waiting() == 0 {
+		select {
+		case got := <-waits:
+			t.Fatalf("it did not wait: status %d %s", got.Code, got.Body)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	server.Lifecycle.Retire()
+	if got := <-waits; got.Code != http.StatusBadGateway || !strings.Contains(got.Body.String(), "restarting") {
+		t.Errorf("status %d %s", got.Code, got.Body)
+	}
+}

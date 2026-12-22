@@ -255,7 +255,10 @@ func (s Server) keepTurnBody(next http.Handler) http.Handler {
 		if brought := relayTurnOf(r.Context()); brought != nil {
 			if brought.number != "" {
 				turns := s.Lifecycle.turns
-				turns.Come(brought.number)
+				if !turns.Come(brought.number) {
+					http.Error(w, errTakenBack.Error(), http.StatusConflict)
+					return
+				}
 				defer turns.End(brought.number)
 				brought.body.part = func() { turns.Part(brought.number) }
 				brought.body.begin = func() bool { return turns.Begin(brought.number) }

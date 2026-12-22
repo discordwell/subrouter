@@ -121,6 +121,9 @@ func (f *Front) newTurn(in *http.Request, boxes []*Box, body *session.Body) *tur
 	agent := session.ExtractAgentType(in)
 	subagent, rides := subagentOf(in)
 	pin, _, _ := session.ExtractAccountIDWithPresence(in)
+	if f.Order != nil {
+		t.boxes = f.Order(slices.Clone(boxes))
+	}
 	t.key = placeKey{agent: agent, session: session.StickySessionID(agent, id), subagent: subagent, pin: pin}
 	t.loose = !modelTurn(in)
 	t.side = rides || t.loose
@@ -177,6 +180,9 @@ func (f *Front) findHome(t *turn) {
 			}
 			return 1
 		}
+		if f.Order != nil {
+			return 0
+		}
 		return bytes.Compare(weight(a.Pin, t.key.session), weight(b.Pin, t.key.session))
 	})
 }
@@ -207,7 +213,11 @@ func (f *Front) attempt(w http.ResponseWriter, in *http.Request, t *turn, box *B
 		f.attemptHere(w, in, t)
 		return
 	}
-	if box.quiet() && f.look(in.Context(), box) != nil {
+	// A stopped box may take a connection and never answer. A new chat could then go
+	// nowhere else, once its body has left. So it looks first, which costs each chat
+	// one round trip once. A chat that lives there goes at once: it would wait for
+	// this box anyway, and on a dead connection it is sent again after askAfter.
+	if box != t.home && box.quiet() && f.look(in.Context(), box) != nil {
 		t.kind = silent
 		return
 	}
@@ -496,10 +506,14 @@ func (c carrier) RoundTrip(out *http.Request) (*http.Response, error) {
 	ctx, giveUp := context.WithCancel(quiet{out.Context()})
 	sent := out.WithContext(httptrace.WithClientTrace(ctx, trace))
 	sent.GetBody = nil // with one net/http would send some turns again
-	watch, watched := context.WithCancel(ctx)
-	word := make(chan string, 1)
 	if out.ContentLength > 0 {
 		sent.Body = &leaving{out.Body, s}
+	}
+	watch, watched := context.WithCancel(ctx)
+	word := make(chan string, 1)
+	if websocket.IsWebSocketUpgrade(out) {
+		word <- "" // its turns come later, and Codex sends them again itself
+	} else {
 		sent.Header.Set(NumberHeader, s.number)
 		go func() {
 			said := s.watched(watch)
@@ -508,8 +522,6 @@ func (c carrier) RoundTrip(out *http.Request) (*http.Response, error) {
 			}
 			word <- said
 		}()
-	} else {
-		word <- ""
 	}
 	response, err := t.box.transport.RoundTrip(sent)
 	watched()
@@ -530,7 +542,7 @@ func (c carrier) RoundTrip(out *http.Request) (*http.Response, error) {
 	case said != "":
 		err = errors.New("its connection fell silent, and the box says about the turn: " + said)
 	}
-	if said == hasNot {
+	if said != "" {
 		t.box.transport.CloseIdleConnections() // they are likely as dead as this one
 	}
 	if !s.left.Load() || said == hasNot {

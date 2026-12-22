@@ -161,8 +161,8 @@ func TestAPlaceBelongsToABoxAndNotToARank(t *testing.T) {
 // does with a chat, the other knows some seconds later, also what the leaving one
 // did last.
 func TestAnUpdateForgetsNothing(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "peer-holds.json")
 	inWorld(t, "here a b", func(w *world) {
+		path := filepath.Join(w.TempDir(), "peer-holds.json")
 		saved := w.f.Keep(path)
 		w.livesOn("s", "a")
 		w.livesOn("late", "a")
@@ -204,8 +204,8 @@ func TestASilenceGoesOnThroughAnUpdateAndNotThroughARestart(t *testing.T) {
 		moves bool
 	}{{10 * second, true}, {5 * minute, false}} {
 		t.Run(fmt.Sprint("nobody looks for ", c.gap), func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "peer-holds.json")
 			inWorld(t, "here a b", func(w *world) {
+				path := filepath.Join(w.TempDir(), "peer-holds.json")
 				saved := w.f.Keep(path)
 				w.livesOn("s", "a")
 				w.likes.Store("s", "")
@@ -233,8 +233,8 @@ func TestASilenceGoesOnThroughAnUpdateAndNotThroughARestart(t *testing.T) {
 // A machine that starts with no network yet keeps each warm chat where it was:
 // on its box, or on the account of its own daemon.
 func TestARestartWithNoNetworkMovesNoChat(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "peer-holds.json")
 	inWorld(t, "here a b", func(w *world) {
+		path := filepath.Join(w.TempDir(), "peer-holds.json")
 		saved := w.f.Keep(path)
 		w.livesOn("s", "a")
 		w.exit()
