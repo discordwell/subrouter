@@ -217,7 +217,7 @@ A mistyped command is caught only where the program can tell it is a mistake (§
 
 So never type a command under `sr claude` or `sr codex` to find out whether it exists. Read `sr --help` or `sr claude help` instead.
 
-A refresh-token Claude profile is never in two places. Anthropic rotates refresh tokens on use, so a copy dies at the next refresh. `sr claude move` uploads the profile, confirms that the server can use it, and only then removes the local copy (§22). `sr claude add` takes a setup token, and `sr claude addr` is the OAuth login.
+A refresh-token Claude profile is never in two places. Anthropic rotates refresh tokens on use, so a copy dies at the next refresh. `sr claude move` uploads the profile, confirms that the server can use it, and only then removes the local copy (§22). It refuses when the server holds a newer login of the name, when the login here was refused by the provider, or when it cannot tell. The message names the commands to go on with (§162). `sr claude add` takes a setup token, and `sr claude addr` is the OAuth login.
 
 ## Remove an account
 

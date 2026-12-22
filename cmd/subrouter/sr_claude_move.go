@@ -192,11 +192,11 @@ func (r srRunner) cancelClaudeMove(ctx context.Context, name string, force bool)
 		if err != nil {
 			return fmt.Errorf("read %s's copy here: %w", name, err)
 		}
-		switch there, why := r.loginOnServer(ctx, server, name, here); there {
+		switch there, _, why := r.loginOnServer(ctx, server, name, here); there {
 		case loginSame:
 			return fmt.Errorf("%s holds this login of %s and may have renewed it, so the move is not cancelled; finish it with `%s claude move %s %s`",
 				server.Name, name, program, name, server.Name)
-		case loginUndated, loginUnclear:
+		case loginNewer, loginUndated, loginUnclear:
 			return fmt.Errorf("%w, so the move is not cancelled and nothing was removed; %s; %s", why, r.stillMarked(name, server), forceHint)
 		}
 	}
@@ -233,6 +233,12 @@ func (r srRunner) settleClaudeOAuthAdd(ctx context.Context, name string) (bool, 
 		fmt.Fprintf(r.errOut, "Warning: could not read %s, so it was not checked for an account named %q.\n", server, name)
 	}
 	program := r.programOrSubrouter()
+	if len(holders) > 0 {
+		// For a move that somebody has to run after this one.
+		if err := agentclaude.DefaultStore().MarkProfileSupersedes(name, holders...); err != nil {
+			fmt.Fprintf(r.errOut, "Warning: could not note that this login of %q is newer than the servers': %v\n", name, err)
+		}
+	}
 	switch len(holders) {
 	case 0:
 		fmt.Fprintf(r.out, "Kept on this machine only (it holds a refresh token). To move it to a server: sr claude move %s\n", name)
@@ -240,6 +246,7 @@ func (r srRunner) settleClaudeOAuthAdd(ctx context.Context, name string) (bool, 
 	case 1:
 		server := holders[0]
 		fmt.Fprintf(r.out, "%s already holds an account named %q, so this login moves there.\n", server, name)
+		r.signedInNow = true
 		if err := r.moveClaudeProfile(ctx, name, server); err != nil {
 			fmt.Fprintf(r.out, "The move to %s did not finish. To retry it: %s claude move %s %s\n", server, program, name, server)
 			return false, err
@@ -390,8 +397,12 @@ func (r srRunner) moveClaudeProfileTo(ctx context.Context, name string, server s
 		if err := r.ensureServerAccountImportAvailable(ctx, server); err != nil {
 			return fmt.Errorf("move %s: nothing was uploaded -- local copy KEPT and untouched: %w", name, err)
 		}
+		landed, err := r.compareFirstMove(ctx, store, profile, server)
+		if err != nil {
+			return fmt.Errorf("move %s: nothing was sent and nothing was removed: %w", name, err)
+		}
 		marked := false
-		err := proxy.WithAccountDiskMutationPublication(ctx, store.Dir, func(publish func() error) error {
+		err = proxy.WithAccountDiskMutationPublication(ctx, store.Dir, func(publish func() error) error {
 			return store.HoldProfileRefresh(ctx, name, func() error {
 				if err := publish(); err != nil {
 					return err
@@ -409,6 +420,7 @@ func (r srRunner) moveClaudeProfileTo(ctx context.Context, name string, server s
 		if err != nil {
 			return fmt.Errorf("move %s: nothing was uploaded; it is marked as moving to %s, so run the move again: %w", name, server.Name, err)
 		}
+		resuming = landed
 	}
 	err := proxy.WithAccountDiskMutationPublication(ctx, store.Dir, func(publish func() error) error {
 		return store.HoldProfileRefresh(ctx, name, func() error {
@@ -439,6 +451,7 @@ const (
 	loginUnclear loginThere = iota // cannot be told; the error says why
 	loginNone                      // the server lists no account of the name
 	loginOlder                     // another login, from an earlier sign-in
+	loginNewer                     // another login, which ends later; the error says so
 	loginUndated                   // another login, unless the server keeps no dates; the error says so
 	loginSame                      // the login here, renewed there or not
 )
@@ -446,40 +459,100 @@ const (
 // loginOnServer tells the logins apart by their end dates. Claude Code sets a
 // login's date at the sign-in, to the millisecond, and nothing changes it: not
 // a renewal, not the move (PATCHES §159). The name proves nothing, since a
-// move usually replaces an older login of the same name (§161).
-func (r srRunner) loginOnServer(ctx context.Context, server srServerConfig, name string, here *agentclaude.CredentialInfo) (loginThere, error) {
+// move usually replaces an older login of the same name (§161). row is what the
+// server says of its login, empty when it says nothing.
+func (r srRunner) loginOnServer(ctx context.Context, server srServerConfig, name string, here *agentclaude.CredentialInfo) (there loginThere, row remoteServerUsageStatus, why error) {
 	listed, err := r.serverListsClaudeAccount(ctx, server, name)
 	if err != nil {
-		return loginUnclear, fmt.Errorf("could not read %s's accounts: %w", server.Name, err)
+		return loginUnclear, row, fmt.Errorf("could not read %s's accounts: %w", server.Name, err)
 	}
 	if !listed {
-		return loginNone, nil
-	}
-	endsHere := here.LoginEndsAt()
-	if endsHere.IsZero() {
-		return loginUnclear, fmt.Errorf("%s holds a login named %q, and the one here has no end date to compare it by", server.Name, name)
+		return loginNone, row, nil
 	}
 	statuses, _, err := r.fetchServerUsageStatuses(ctx, server)
 	if err != nil {
-		return loginUnclear, fmt.Errorf("read %s usage-status: %w", server.Name, err)
+		return loginUnclear, row, fmt.Errorf("read %s usage-status: %w", server.Name, err)
 	}
-	for _, status := range statuses {
-		if status.Provider != accounts.ProviderClaude || !strings.EqualFold(status.ID, name) {
-			continue
-		}
-		switch endsThere := status.LoginEndsAt; {
-		case endsThere.Equal(endsHere):
-			return loginSame, nil
-		case endsThere.IsZero() && status.AuthChecked:
-			return loginUndated, fmt.Errorf("%s holds a login named %q that has no end date to compare", server.Name, name)
-		case endsThere.IsZero():
-			return loginUnclear, fmt.Errorf("%s holds a login named %q and has not checked it%s", server.Name, name, errorSuffix(status.Error))
-		case endsThere.Before(endsHere):
-			return loginOlder, nil
-		}
-		return loginUnclear, fmt.Errorf("%s holds a login named %q that ends later than the one here, so it may be a newer sign-in", server.Name, name)
+	at := slices.IndexFunc(statuses, func(status remoteServerUsageStatus) bool {
+		return status.Provider == accounts.ProviderClaude && strings.EqualFold(status.ID, name)
+	})
+	if at < 0 {
+		return loginUnclear, row, fmt.Errorf("%s lists %q, but its usage-status does not report it", server.Name, name)
 	}
-	return loginUnclear, fmt.Errorf("%s lists %q, but its usage-status does not report it", server.Name, name)
+	row = statuses[at]
+	switch endsHere, endsThere := here.LoginEndsAt(), row.LoginEndsAt; {
+	case endsHere.IsZero():
+		return loginUnclear, row, fmt.Errorf("%s holds a login named %q, and the one here has no end date to compare it by", server.Name, name)
+	case endsThere.Equal(endsHere):
+		return loginSame, row, nil
+	case endsThere.IsZero() && row.AuthChecked:
+		return loginUndated, row, fmt.Errorf("%s holds a login named %q that has no end date to compare", server.Name, name)
+	case endsThere.IsZero():
+		return loginUnclear, row, fmt.Errorf("%s holds a login named %q and has not checked it%s", server.Name, name, errorSuffix(row.Error))
+	case endsThere.Before(endsHere):
+		return loginOlder, row, nil
+	}
+	return loginNewer, row, fmt.Errorf("%s holds a login named %q that ends later than the one here, so it may be a newer sign-in", server.Name, name)
+}
+
+// compareFirstMove looks at both logins before a first move, so that a move
+// never replaces a login by a worse one (PATCHES §162). An error is a refusal.
+// landed is a server that holds this very login already.
+func (r srRunner) compareFirstMove(ctx context.Context, store agentclaude.Store, profile agentclaude.Profile, server srServerConfig) (landed bool, err error) {
+	name, program := profile.Name, r.programOrSubrouter()
+	here, err := store.ReadCredential(ctx, store.ClaudeConfigDir(name))
+	if err != nil {
+		return false, fmt.Errorf("read %s's copy here: %w", name, err)
+	}
+	if err := r.refusedLogin(server, name, here); err != nil {
+		return false, err
+	}
+	if r.signedInNow {
+		return false, nil
+	}
+	there, row, why := r.loginOnServer(ctx, server, name, here)
+	endedThere := !row.RevokedSince.IsZero() || row.AuthChecked && !row.AuthValid && proxy.LoginEnded(row.Error)
+	switch {
+	case there == loginNone, there == loginOlder, endedThere:
+		return false, nil
+	case there == loginNewer:
+		return false, fmt.Errorf("%s has a newer login of %s: there the %s, here the %s; drop the older copy here: `%s claude remove %s`; or sign in anew: `%s`",
+			server.Name, name, agentclaude.LoginEndWords(row.LoginEndsAt), agentclaude.LoginEndWords(here.LoginEndsAt()), program, name, r.signInCommand(name, here))
+	case slices.Contains(profile.Supersedes, server.Name):
+		return false, nil
+	case there == loginSame && row.AuthValid:
+		return true, nil
+	case there == loginSame:
+		why = fmt.Errorf("%s holds this very login of %s and cannot use it now%s", server.Name, name, errorSuffix(row.Error))
+	}
+	again := ""
+	if !row.AuthChecked {
+		again = fmt.Sprintf("run the move again in a few minutes: `%s claude move %s %s`; or ", program, name, server.Name)
+	}
+	// Removing the server's login first is how a person says that the one here
+	// goes there whatever the two are.
+	return false, fmt.Errorf("it cannot be told which login is the better one: %w; %ssign in anew: `%s`; or, if you know that the one here is better, remove the one on %s and run the move again: `%s claude remove %s --server %s`",
+		why, again, r.signInCommand(name, here), server.Name, program, name, server.Name)
+}
+
+// refusedLogin refuses to send a login that the provider has refused: it is of
+// no use anywhere, and it would replace one that may be.
+func (r srRunner) refusedLogin(server srServerConfig, name string, login *agentclaude.CredentialInfo) error {
+	how := proxy.ClaudeLoginRefused(r.store, agentclaude.DefaultStore(), name, login)
+	if how == "" {
+		return nil
+	}
+	return fmt.Errorf("the provider has refused the login of %s that is here (%s), so it does not go to %s; sign in anew: `%s`; or, if %s has one that works, drop the copy here: `%s claude remove %s`",
+		name, how, server.Name, r.signInCommand(name, login), server.Name, r.programOrSubrouter(), name)
+}
+
+// signInCommand is what gives a profile a new login of the kind it has.
+func (r srRunner) signInCommand(name string, login *agentclaude.CredentialInfo) string {
+	verb := "addr"
+	if login.LongLived() {
+		verb = "add"
+	}
+	return fmt.Sprintf("%s claude %s %s", r.programOrSubrouter(), verb, name)
 }
 
 // moveHeldClaudeProfile is the move itself, run while the account transaction
@@ -497,9 +570,9 @@ func (r srRunner) moveHeldClaudeProfile(ctx context.Context, store agentclaude.S
 		if err != nil || here == nil {
 			return fmt.Errorf("read %s's copy here: %v; %s", name, err, r.stillMarked(name, server))
 		}
-		there, err := r.loginOnServer(ctx, server, name, here)
+		there, _, err := r.loginOnServer(ctx, server, name, here)
 		switch there {
-		case loginUnclear:
+		case loginNewer, loginUnclear:
 			return fmt.Errorf("nothing was sent and nothing was removed: %w; %s", err, r.stillMarked(name, server))
 		case loginSame:
 			if err := r.verifyServerHoldsAccount(ctx, server, name); err != nil {
@@ -639,7 +712,9 @@ func (r srRunner) dropReplacedServerCopy(ctx context.Context, name string, serve
 	dropCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
 	said := fmt.Sprintf("%s's local credential was replaced while it was being moved, so the local copy was KEPT", name)
+	var superseded []string
 	if err := r.deleteServerClaudeCopy(dropCtx, server, name); err != nil {
+		superseded = []string{server.Name}
 		said += fmt.Sprintf(", but %s still holds the copy it was sent, whose refresh token may be spent (not deleted: %v)", server.Name, err)
 	} else {
 		said += fmt.Sprintf(", and the copy %s was sent was deleted from it", server.Name)
@@ -647,6 +722,9 @@ func (r srRunner) dropReplacedServerCopy(ctx context.Context, name string, serve
 	store := agentclaude.DefaultStore()
 	if err := proxy.WithAccountDiskMutationPublication(dropCtx, store.Dir, func(publish func() error) error {
 		if err := publish(); err != nil {
+			return err
+		}
+		if err := store.MarkProfileSupersedes(name, superseded...); err != nil {
 			return err
 		}
 		return store.ClearProfileMoving(name)

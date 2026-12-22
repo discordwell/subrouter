@@ -319,6 +319,10 @@ type srRunner struct {
 	// server that keeps none then refuses it, and nothing is installed
 	// (loginOnServer, PATCHES §161).
 	credentialUploadDated bool
+	// signedInNow is a move of a login that a browser sign-in has just made
+	// (settleClaudeOAuthAdd). It is newer than any that a server holds, so it
+	// is compared with none (compareFirstMove, PATCHES §162).
+	signedInNow bool
 	// sessionLaunchID names this pooled launch in the local session ledger
 	// (see sr_session_ledger.go). Empty when the launch is not recorded.
 	sessionLaunchID string
