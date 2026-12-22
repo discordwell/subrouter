@@ -6885,3 +6885,25 @@ Five tests in `cmd/subrouter` are red under `sr-local-ci` on the Mac at every co
 - Knob: `SUBROUTER_BUDGET_ROUTING`, off by default. Temporary: it goes with the rules it replaces.
 - Code: `selectacct/budget.go`, `selectacct/explain.go` (`compare`), `internal/proxy/remote_pool_decide.go` (`unreadPeers`), `internal/poolsim/router.go`
 - Tests: `TestRankingOnBudgetIsAStrictWeakOrdering`, `TestTheVerdictAndTheRankingAgree`, `TestEveryGateHoldsAgainstTheAccountThatLosesFirst`, `TestTheRealSchedulerKeepsTheModelsResult`, and end to end in `internal/proxy/budget_routing_test.go`: a burst, a peer nobody has read, and the first session after a restart
+
+### 146.4. Upstream's own router, and ordinary people's pools
+
+- What: `internal/poolsim/upstream` plays upstream's router beside this fork's. It calls upstream's functions, unmodified: a module of its own fetches commit `ec86e8cb` by hash, so no line of upstream is copied here and no build of this repository fetches it. What is written here is the glue between those functions, and `TestPlaceIsTheRealServersChoice` holds it to the answers of upstream's real server on made-up pools.
+- What: `poolsim.OrdinaryPools` are 20 pools of one to five accounts, Claude Pro to Codex Pro, with five-hour windows, used as a person works. `NewInstalled` is this fork with nothing set: `SUBROUTER_AUTO_RESET` is then `shadow`, so it claims no reset.
+- What it found, in percent of the work asked for that was refused, over pools of 2 to 5 accounts (40 draws, 20 with a reset each):
+
+  | | upstream | this fork, nothing set | with `SUBROUTER_AUTO_RESET=1` | the budget model as the router runs it, with its own claims |
+  |---|---|---|---|---|
+  | Claude, steady use | 7.0 | 7.1 | - | 8.2 |
+  | Claude, heavy use | 37.2 | 36.9 | - | 37.0 |
+  | Claude, heavy use, a saved reset each | 36.6 | 36.3 | 18.2 | 18.9 |
+  | Codex, steady use | 1.9 | 1.9 | - | 2.5 |
+  | Codex, heavy use | 34.7 | 34.3 | - | 34.4 |
+  | Codex, heavy use, a saved reset each | 34.5 | 34.1 | 18.5 | 21.5 |
+
+- Without saved resets the routers are level. With one, claiming it is worth far more than any order of accounts, and a new install does not claim.
+- The budget model refuses more than upstream at steady use, and five-hour windows are why: with ones too large to matter it refuses less than upstream. Upstream spreads sessions, so every account's window opens early and comes back early.
+- Assumed: a five-hour window holds 15.9% of a week on every plan (measured on Codex Plus), and a session burns what one was measured to burn on a Max 20x.
+- Try it: `cd internal/poolsim/upstream && go run . -saved no -seeds 8`
+- Code: `internal/poolsim/ordinary.go`, `internal/poolsim/upstream`
+- Tests: `internal/poolsim/ordinary_test.go`, `internal/poolsim/upstream/upstream_test.go`, `internal/poolsim/upstream/router/router_test.go`

@@ -317,7 +317,7 @@ var columns = []column{
 	{"short", "%.1f%%", short},
 }
 
-func refused(r Result) float64 { return 100 * (r.Asked - r.Served) / r.Asked }
+func refused(r Result) float64 { return max(0, 100*(r.Asked-r.Served)/r.Asked) }
 func lost(r Result) float64    { return 100 * r.Lost / r.Weeks }
 func short(r Result) float64   { return 100 * r.Short / r.Weeks }
 
@@ -372,7 +372,7 @@ func table(out io.Writer, results []Result, group func(Result) string) {
 			by := series(k, value, true)
 			m, e := mean(by, itself), standardError(by)
 			star := ""
-			if math.Abs(m) > 2*e {
+			if math.Abs(m) > 2*e && math.Abs(m) >= 0.005 {
 				star = " *"
 			}
 			fmt.Fprintf(w, "%+.2f (%.2f)%s\t", m, e, star)
