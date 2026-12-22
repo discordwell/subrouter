@@ -30,8 +30,8 @@ Tools and docs for running this fork on your own Mac and, optionally, your own L
 | `deploy/macos/subrouter-watchdog.sh` | Loads the daemon's job again when something unloads it, unless a stop is announced; `hold` and `release` announce one. |
 | `deploy/macos/install-watchdog.sh` | Installs, removes and shows the watchdog's own LaunchAgent, `ai.manaflow.subrouter-watchdog`. |
 | `deploy/macos/install-standby.sh` | Installs, upgrades, removes and shows the stand-in's own LaunchAgent, `ai.manaflow.subrouter-standby`, which answers the Claude socket from a box while the daemon is gone, and writes its box tokens. |
-| `deploy/lightsail/` | Bootstraps your box (Tailscale, the binary, systemd, tokens, the TLS listener) and deploys builds to it with a drain, checks and rollback. `deploy/lightsail/README.md` walks through it. |
-| `deploy/tests/` | Tests for the laptop and box scripts, the watchdog, the stand-in's installer, the setup tools, `claude-route` and `sr-triage`, and rehearsals against scratch LaunchAgents. |
+| `deploy/lightsail/` | Bootstraps your box (Tailscale, the binary, systemd, tokens, the TLS listener) and deploys builds to it with a drain, checks and rollback. `box.py` makes the machine, measures it, chooses its plan and moves it to another. `deploy/lightsail/GUIDE.md` walks an agent through all of it. |
+| `deploy/tests/` | Tests for the laptop and box scripts, stand-ins to rehearse the Lightsail guide on (`lightsail_world.py`), the watchdog, the stand-in's installer, the setup tools, `claude-route` and `sr-triage`, and rehearsals against scratch LaunchAgents. |
 | `LAPTOP.md` | How to move the laptop under the supervisor, deploy, roll back, and recover. |
 | `PATCHES.md` | Every change against upstream and why, by § number, condensed. |
 | `KNOWN-ISSUES.md` | Problems and misleading meters, with their status, condensed. |
