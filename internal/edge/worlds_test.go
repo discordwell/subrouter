@@ -221,14 +221,55 @@ var kinds = []Kind{
 			func() { mac.lid(time.Duration(10+draw.IntN(100)) * time.Minute) })
 		l.busyDay(draw, with, mac)
 	}},
+	{"two-boxes", func(l *Lab, draw *rand.Rand) {
+		mac, one, two := l.machine("mac"), l.machine("one").box(), l.machine("two").box()
+		with := l.mix(draw)
+		for i, m := range []*Machine{mac, one, two} {
+			m.up()
+			m.hold(l.some(draw, with, []string{"m", "b", "c"}[i], 1+draw.IntN(2))...)
+		}
+		mac.knows(one, two)
+		some := func() *Machine { return []*Machine{one, two}[draw.IntN(2)] }
+		if draw.IntN(3) == 0 { // only one of the boxes has room for anybody
+			has := some().id
+			l.mu.Lock()
+			for _, a := range l.accounts {
+				if a.machine != has {
+					a.Week, a.WeekRolls = 100, l.began.Add(100*time.Hour)
+				}
+			}
+			l.mu.Unlock()
+		}
+		seconds := func(from, to int) time.Duration { return time.Duration(from+draw.IntN(to-from)) * time.Second }
+		refuses, away, silent, breaks, forgets := some(), some(), some(), some(), some()
+		short, long, handshakes, forgotten, night, gap := seconds(3, 180), seconds(60, 40*60), seconds(3, 90), seconds(3, 40), seconds(4*60, 25*60), seconds(0, 40)
+		l.happens(draw, 4+draw.IntN(7), one.deploy, two.deploy, mac.deploy, mac.deploy, some().pause(draw), mac.pause(draw), l.cuts(draw, mac, "one"), l.cuts(draw, mac, "two"),
+			func() { l.refuses(refuses, short) },
+			func() { l.refuses(away, long) },
+			func() { l.off(silent, long) },
+			func() {
+				l.lose(mac, breaks.name, false)
+				l.closed(Trouble{From: mac.id, To: breaks.name, Err: errBreaks}, handshakes)
+			},
+			func() { // a gateway that refuses new connections, and whose ways open one after the other
+				for i, to := range []string{"provider", "one", "two"} {
+					l.closed(Trouble{From: mac.id, To: to, Err: syscall.ECONNREFUSED}, night+time.Duration(i)*gap)
+				}
+			},
+			func() { forgets.forgetsTokens(forgotten) },
+			func() { mac.lid(long) })
+		l.busyDay(draw, with, mac)
+	}},
 	{"rented", func(l *Lab, draw *rand.Rand) {
 		with := l.mix(draw)
 		one, two := l.boxes(l.some(draw, with, "b", 1+draw.IntN(2)), l.some(draw, with, "c", 1+draw.IntN(3)))
 		here, there := l.rented("here", one, two), l.rented("there", two, one)
 		l.happens(draw, 3+draw.IntN(6), one.deploy, two.deploy, one.pause(draw), two.pause(draw), here.pause(draw), l.cuts(draw, here, "one"), l.cuts(draw, here, "two"),
 			func() { l.off(one, time.Duration(1+draw.IntN(40))*time.Minute) },
+			func() { l.refuses(two, time.Duration(2+draw.IntN(120))*time.Second) },
 			func() {
-				l.closed(Trouble{To: "two", Err: syscall.ECONNREFUSED}, time.Duration(2+draw.IntN(60))*time.Second)
+				l.lose(here, "one", false)
+				l.closed(Trouble{From: here.id, To: "one", Err: errBreaks}, time.Duration(2+draw.IntN(60))*time.Second)
 			},
 			func() { l.closed(Trouble{From: here.id, Err: noName}, time.Duration(1+draw.IntN(7))*time.Minute) })
 		l.busyDay(draw, with, here, there)
@@ -236,11 +277,11 @@ var kinds = []Kind{
 }
 
 // Mix is what a world has besides its machines. Each draws its own, so that things that are rare meet each other too.
-type Mix struct{ codex, titles, scripts, big, short bool }
+type Mix struct{ codex, titles, scripts, big, short, counts, impatient bool }
 
 func (l *Lab) mix(draw *rand.Rand) Mix {
 	some := func() bool { return draw.IntN(5) < 2 }
-	return Mix{codex: some(), titles: some(), scripts: some(), big: some(), short: some()}
+	return Mix{codex: some(), titles: some(), scripts: some(), big: some(), short: some(), counts: some(), impatient: some()}
 }
 
 // some is accounts of both providers, or of Claude alone.
@@ -306,11 +347,13 @@ func (l *Lab) busyDay(draw *rand.Rand, with Mix, doors ...*Machine) {
 					c.small()
 				case with.big && own.IntN(25) == 0:
 					c.long = 9 << 20
+				case with.counts && own.IntN(5) == 0 && !strings.HasPrefix(c.model, "gpt"):
+					go c.ask("POST", "/v1/messages/count_tokens", "X-Subrouter-Session", c.name, "X-Subrouter-Agent", "claude")
 				case len(doors) > 1 && own.IntN(40) == 0 && c.socket == nil: // somebody goes on with it on another machine
 					next := doors[own.IntN(len(doors))]
 					c.from, c.client, c.dial = next, next.client(), next.dial
 				}
-				c.sent(own, socket)
+				c.sent(own, socket, with.impatient)
 				c.long = 0
 				pause := time.Duration(float64(pace) * (0.3 + 1.4*own.Float64()))
 				if own.IntN(4) > 0 {
@@ -333,11 +376,18 @@ func (l *Lab) busyDay(draw *rand.Rand, with Mix, doors ...*Machine) {
 }
 
 // sent is one turn as an agent has it: it sends a turn that failed again by itself, and now and then somebody presses Esc.
-func (c *Chat) sent(own *rand.Rand, socket bool) {
+func (c *Chat) sent(own *rand.Rand, socket, impatient bool) {
 	for try := 0; try < 12; try++ {
 		ctx, stop := context.Background(), func() {}
 		if own.IntN(50) == 0 && !socket {
 			ctx, stop = context.WithTimeout(ctx, time.Duration(own.IntN(5000))*time.Millisecond)
+		} else if impatient && own.IntN(3) == 0 && !socket { // its agent gives up, and sends the turn again
+			soon, gives := context.WithTimeout(ctx, time.Duration(20+own.IntN(60))*time.Second)
+			a := c.Turn(soon)
+			if gives(); a.Code == 200 {
+				return
+			}
+			continue
 		}
 		var a Answered
 		if socket {
@@ -467,7 +517,7 @@ func (l *Lab) day(draw *rand.Rand, m *Machine, faults bool) {
 			time.Sleep(begins)
 			for range count {
 				l.tick()
-				c.sent(own, socket)
+				c.sent(own, socket, false)
 				pause := time.Duration(float64(pace) * (0.3 + 1.4*own.Float64()))
 				if own.IntN(4) > 0 {
 					pause = time.Duration(2+own.IntN(20)) * time.Second

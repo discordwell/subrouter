@@ -26,3 +26,9 @@ step 1h | pooled-like-plain | a-box-forgets-the-tokens-for-a-moment | the box's 
 step 10 | silent-box | a-box-is-gone-for-a-rented-machine | though its box had said nothing for only
 step 10 | silent-box | a-rented-machine-is-updated-while-a-turn-waits | though its box had said nothing for only
 step 10 | silent-box | every-connection-to-the-box-is-dead | though the box was there all the time
+step 10 | served-while-anyone-can | two-boxes | though
+step 10 | outage-waited-out | two-boxes | 503 "no non-exhausted
+step 10 | warm-chat-stays | two-boxes | went from
+step 10 | silent-box | two-boxes | went from
+step 10 | silent-box | two-boxes | it waited
+step 10 | answer-whole | two-boxes | after its answer had begun on

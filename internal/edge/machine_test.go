@@ -59,6 +59,7 @@ type Machine struct {
 	stopped      time.Time
 	keychain     map[string]string // macOS: service and account -> secret
 	busyKeychain time.Duration     // how long it takes to answer
+	since        time.Time         // its program's last start, which knows nothing of what was silent before
 	full         atomic.Bool       // its disk has no room
 	signing      string            // the account that somebody signs in to here
 	inKeychain   bool              // Claude Code writes a new login into the Keychain, as it does on a Mac
@@ -258,6 +259,9 @@ func (m *Machine) security(c *exec.Cmd) (int, error) {
 
 // up starts a worker and waits until it answers.
 func (m *Machine) up() {
+	m.lab.mu.Lock()
+	m.since = time.Now()
+	m.lab.mu.Unlock()
 	w := &worker{ended: make(chan error, 1)}
 	m.worker = w
 	go func() {
@@ -483,9 +487,12 @@ func (m *Machine) silentSince(id int32, now time.Time) (since time.Time, silent 
 	to := m.lab.machines[id-1].name
 	m.lab.mu.Lock()
 	defer m.lab.mu.Unlock()
-	for _, t := range m.lab.troubles {
-		if t.stops(m.id, to, now) && (!silent || t.At.Before(since)) {
-			since, silent = t.At, true
+	for at, more := now, true; more; at = since.Add(-time.Nanosecond) { // one trouble may follow another without a gap
+		more = false
+		for _, t := range m.lab.troubles {
+			if t.stops(m.id, to, at) && (!silent || t.At.Before(since)) {
+				since, silent, more = t.At, true, true
+			}
 		}
 	}
 	return

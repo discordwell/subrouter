@@ -326,6 +326,37 @@ func (w *World) ableAt(model string, then time.Time) (able, ended []string) {
 	return able, ended
 }
 
+// worthTheWait is whether somebody may still hope: a way to a provider was closed, a box with room is there, or a box is
+// away and has not been for so long that nobody waits for it. What such a box has left, nobody can know. A chat waits for
+// its own box as long as it likes.
+func (w *World) worthTheWait(c *Chat, began, now time.Time) bool {
+	for _, to := range []string{"provider", "api.anthropic.com", "chatgpt.com"} {
+		if !c.from.lab.open(c.from, to, began, now) {
+			return true
+		}
+	}
+	w.mu.Lock()
+	room, started, home := map[int32]bool{}, c.from.since, w.account(c.was)
+	for _, a := range w.accounts {
+		if a.Codex == strings.HasPrefix(c.model, "gpt") && a.machine != c.from.id {
+			room[a.machine] = room[a.machine] || a.can(c.model, began) || a.can(c.model, now)
+		}
+	}
+	w.mu.Unlock()
+	for machine, has := range room {
+		for _, at := range []time.Time{began, now} {
+			since, gone := c.from.silentSince(machine, at)
+			if since.Before(started) {
+				since = started
+			}
+			if gone && (began.Sub(since) < patience+holds || home != nil && home.machine == machine) || !gone && has {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // elsewhere is the accounts with room on another box than the chat's own, if that one is not known to be gone.
 func (w *World) elsewhere(c *Chat, now time.Time) []string {
 	w.mu.Lock()
@@ -468,6 +499,9 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 		case away && still && a.Took < holds-time.Minute:
 			broke(outageWaitedOut, "%s after %v, in the middle of an outage", a.said(), a.Took.Round(time.Second))
 		}
+	}
+	if a.Code != 200 && a.Took > 3*time.Minute && len(able) == 0 && c.pin == "" && c.from != nil && !w.worthTheWait(c, began, now) {
+		broke(silentBox, "it waited %v for this refusal, though nobody who had room was there or expected back: %s", a.Took.Round(time.Second), a.said())
 	}
 	if still := a.Took - lasted; still > 20*time.Second && !away && failed == 0 && a.Code == 200 && !c.reopened && (c.from == nil || c.from.busyKeychain == 0) {
 		broke(servedWhileAnyoneCan, "it stood still for %v though nothing was wrong", still.Round(time.Second))

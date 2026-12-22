@@ -37,6 +37,18 @@ func shows(h http.Header, word string) (names []string) {
 	return names
 }
 
+// forgetsTokens is a box that has no list of the machines that may ask it, as while the list is written anew.
+func (m *Machine) forgetsTokens(d time.Duration) {
+	list := filepath.Join(m.home, ".subrouter/access-tokens.json")
+	text := must1(os.ReadFile(list))
+	if !strings.Contains(string(text), "for-mac") {
+		return // it has forgotten them already
+	}
+	m.lab.closed(Trouble{To: "the tokens of " + m.name}, d) // no way is closed, and the judge knows
+	must(os.WriteFile(list, []byte(`{"tokens":[]}`), 0o600))
+	time.AfterFunc(d, func() { must(os.WriteFile(list, text, 0o600)) })
+}
+
 // macAndTwo is a laptop with two boxes, and an account on each.
 func (s *Stage) macAndTwo(mine, first, second *Account) (mac, one, two *Machine) {
 	mac, one, two = s.lab.machine("mac"), s.lab.machine("one").box(), s.lab.machine("two").box()
@@ -532,13 +544,10 @@ var boxes = []Scenario{
 		c, x := mac.chat("s1", opus), mac.chat("s2", gpt)
 		c.turn()
 		x.SocketTurn()
-		list := filepath.Join(box.home, ".subrouter/access-tokens.json")
-		text := must1(os.ReadFile(list))
 		for _, once := range []string{"", "1"} {
-			must(os.WriteFile(list, []byte(`{"tokens":[]}`), 0o600))
+			box.forgetsTokens(33 * time.Second)
 			time.Sleep(3 * time.Second)
 			s.say("the box does not know the laptop's token for half a minute. The client asks for no second try: %v", once != "")
-			time.AfterFunc(30*time.Second, func() { must(os.WriteFile(list, text, 0o600)) })
 			req := must1(http.NewRequest("POST", "http://"+door+"/v1/messages", strings.NewReader(body(opus, "s1", "hello"))))
 			req.Header.Set("X-Subrouter-Agent", "claude")
 			req.Header.Set("X-Subrouter-Session", "s1")
