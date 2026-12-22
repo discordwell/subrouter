@@ -66,10 +66,10 @@ var (
 		{"claude-aws"}, {"claude-direct"}, {"tenant", "list"}, {"add-admin-key"}, {"list-admin-keys"},
 		{"remove-admin-key", "l"}, {"attach-project", "l"}, {"no-such-verb"},
 	}
-	// runForProgram's own verbs. serve, supervise, front and listener-transfer
-	// are daemons; the rest act on launchd, the box or a credential.
+	// runForProgram's own verbs. serve and supervise are daemons; the rest act
+	// on launchd, the box or a credential.
 	endedSessionMainRefused = [][]string{
-		{"serve"}, {"supervise"}, {"front"}, {"listener-transfer"}, {"install-daemon"}, {"install-launchd"},
+		{"serve"}, {"supervise"}, {"install-daemon"}, {"install-launchd"},
 		{"install-systemd"}, {"naked"}, {"direct"}, {"accounts"}, {"codex"}, {"codex", "login"}, {"codex", "exec", "hi"},
 		{"token"}, {"drain"}, {"resume"}, {"drain-status"}, {"cx", "switch", "x@example.com"}, {"cx", "claude", "move", "w"},
 		{"cx", "codex"}, {"cx", "codex", "write", "tests"}, {"cx", "codex", "login"},
@@ -266,13 +266,12 @@ func TestEveryDirectVerbIsClassifiedForAnEndedSession(t *testing.T) {
 // so even a verb the gate let through by mistake could not reach launchctl,
 // `security`, a browser or an agent binary from here.
 //
-// Not driven end to end: the daemons (serve, supervise, front,
-// listener-transfer), and the verbs that would talk to cmux.com or a box if the
-// gate were ever lost (login, team, account, setup, server install|login|sync,
+// Not driven end to end: the daemons (serve, supervise), and the verbs that
+// would talk to cmux.com or a box if the gate were ever lost (login, team, account, setup, server install|login|sync,
 // token, drain): TestEndedSessionAllowList holds their classification.
 func TestEndedSessionRefusesBeforeAnythingRuns(t *testing.T) {
 	skipEndToEnd := map[string]bool{
-		"serve": true, "supervise": true, "front": true, "listener-transfer": true, "login": true, "team": true,
+		"serve": true, "supervise": true, "login": true, "team": true,
 		"account": true, "setup": true, "token": true, "drain": true, "resume": true, "drain-status": true,
 		"server install": true, "server login": true, "server sync": true,
 	}

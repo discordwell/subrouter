@@ -132,7 +132,7 @@ func mainVerbAllowedInEndedSession(program string, args []string) bool {
 		return true
 	case "cx":
 		return runnerVerbAllowedInEndedSession(args[1:])
-	case "naked", "direct", "serve", "supervise", "front", "listener-transfer", "codex", "install-daemon",
+	case "naked", "direct", "serve", "supervise", "codex", "install-daemon",
 		"install-systemd", "install-launchd", "drain", "resume", "drain-status", "token":
 		return false
 	}
