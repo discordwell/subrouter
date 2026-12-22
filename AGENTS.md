@@ -11,6 +11,7 @@ Where things live:
 | Path | What it holds |
 |---|---|
 | `cmd/`, `internal/` and the other Go packages | subrouter itself: upstream's code with the fork's patches. |
+| `README.md`, `docs/` | The front page, at most 1,200 words, and the documents it links to. `docs/README.md` is the index. |
 | `ops/GETTING-STARTED.md` | The tutorial: from a fresh Mac to a working pool, and adding a box. |
 | `ops/OPERATING.md` | Day-to-day operation: status and meters, dangerous commands, deploys, peers, troubleshooting. |
 | `ops/LAPTOP.md`, `ops/deploy/macos/` | The laptop's LaunchAgent and supervisor, and its deploy and rollback scripts. |
@@ -149,29 +150,12 @@ Update the branch only for a real conflict or for a failure that comes from
 git fetch origin && git merge origin/main && git push
 ```
 
-Do not use `gh pr update-branch` or the "Update branch" button. The merge
-commit they create is committed by `GitHub <noreply@github.com>`, and the CLA
-check treats that committer as a contributor who has not signed, so
-`CLA Assistant v3` fails.
-
 If CI is red on `main`, fixing it comes before any other work, including work
 that was already in progress.
 
-## Every commit author and committer must be a signed human
+## Commit messages
 
-The CLA check treats every author, co-author, and committer on a pull
-request's commits as a contributor who must sign. A bot address can never
-sign, so any of these makes `CLA Assistant v3` fail and blocks the merge:
-
-- a `Co-Authored-By:` trailer, for example
-  `Co-Authored-By: Claude <noreply@anthropic.com>`. Do not add them in this
-  repo; attribution in the pull request body is fine.
-- a commit GitHub makes on the branch's behalf (`gh pr update-branch`, the
-  "Update branch" button, a suggestion applied in the web UI), which is
-  committed by `GitHub <noreply@github.com>`.
-
-If one is already pushed, rewrite it locally (amend the message, or redo the
-merge with `git merge origin/main`) and force-push the branch.
+One plain sentence of at most 72 characters, with no trailers such as `Co-Authored-By`. Attribution in the pull request body is fine.
 
 ## When to stop, and what stopping means
 
