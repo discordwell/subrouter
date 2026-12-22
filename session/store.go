@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"iter"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"sort"
@@ -122,10 +124,48 @@ type Refugee struct {
 	PlacedAt time.Time `json:"placed_at"`
 }
 
+// Holder is what sessions are counted by: an account and the agent type that
+// uses it. A Codex account and a Claude profile may share an ID.
+type Holder struct{ AgentType, AccountID string }
+
+// table is the assignments by scoped key, with the number each holder has.
+// Only put and drop change it, so the counts are right without a recount: a
+// request reads them several times, and the store holds thousands of sessions
+// (PATCHES §154).
+type table struct {
+	rows   map[string]Assignment
+	counts map[Holder]int
+}
+
+func (t *table) put(key string, assignment Assignment) {
+	if t.rows == nil {
+		t.rows, t.counts = map[string]Assignment{}, map[Holder]int{}
+	}
+	t.uncount(key)
+	t.rows[key] = assignment
+	t.counts[Holder{assignment.AgentType, assignment.AccountID}]++
+}
+
+func (t *table) drop(key string) {
+	t.uncount(key)
+	delete(t.rows, key)
+}
+
+func (t *table) uncount(key string) {
+	was, ok := t.rows[key]
+	if !ok {
+		return
+	}
+	holder := Holder{was.AgentType, was.AccountID}
+	if t.counts[holder]--; t.counts[holder] == 0 {
+		delete(t.counts, holder)
+	}
+}
+
 type Store struct {
 	path string
 	mu   sync.Mutex
-	data map[string]Assignment
+	data table
 	// lastUsed records, in memory only, when this process last looked a
 	// session up (Get) or touched it. The prune reads it alongside UpdatedAt so
 	// a session in active use through this daemon is never pruned even when
@@ -139,6 +179,10 @@ type Store struct {
 	onDisk os.FileInfo
 	// swept is when what has expired was last dropped (sweepLocked).
 	swept time.Time
+	// crowded is set when the last prune left more than
+	// MaxRetainedAssignments, all of them warm. A new session then prunes
+	// nothing: the next sweep does.
+	crowded bool
 	// writeFile durably replaces s.path; nil means fsutil.WriteFileAtomic.
 	// Tests set it to make a rewrite fail, which a root-run container cannot
 	// otherwise arrange with file permissions.
@@ -146,7 +190,7 @@ type Store struct {
 }
 
 func NewStore(path string) (*Store, error) {
-	store := &Store{path: path, data: map[string]Assignment{}}
+	store := &Store{path: path}
 	lock, err := lockSessionStore(path)
 	if err != nil {
 		return nil, err
@@ -167,7 +211,7 @@ func (s *Store) Get(agentType, sessionID string) (Assignment, bool) {
 	// over the cap drops its oldest entries.
 	s.noteUsedLocked(key, time.Now().UTC())
 	s.reloadBestEffortLocked()
-	assignment, ok := s.data[key]
+	assignment, ok := s.data.rows[key]
 	return assignment, ok
 }
 
@@ -205,7 +249,7 @@ func (s *Store) Put(agentType, sessionID, accountID, userEmail string) (Assignme
 		CreatedAt: now,
 		UpdatedAt: now,
 	}
-	if existing, ok := s.data[key]; ok {
+	if existing, ok := s.data.rows[key]; ok {
 		assignment.CreatedAt, assignment.AnsweredAt, assignment.Held, assignment.MainModel = existing.CreatedAt, existing.AnsweredAt, existing.Held, existing.MainModel
 		if assignment.UserEmail == "" {
 			assignment.UserEmail = existing.UserEmail
@@ -214,7 +258,7 @@ func (s *Store) Put(agentType, sessionID, accountID, userEmail string) (Assignme
 			assignment.Refugee = existing.Refugee
 		}
 	}
-	s.data[key] = assignment
+	s.data.put(key, assignment)
 	s.pruneLocked()
 	return assignment, s.saveLocked()
 }
@@ -254,10 +298,10 @@ func (s *Store) PutRefugee(agentType, sessionID, accountID string, mark Refugee,
 		UpdatedAt: now,
 		Refugee:   &mark,
 	}
-	if existing, ok := s.data[key]; ok {
+	if existing, ok := s.data.rows[key]; ok {
 		assignment.CreatedAt, assignment.UserEmail, assignment.AnsweredAt, assignment.Held, assignment.MainModel = existing.CreatedAt, existing.UserEmail, existing.AnsweredAt, existing.Held, existing.MainModel
 	}
-	s.data[key] = assignment
+	s.data.put(key, assignment)
 	s.pruneLocked()
 	return held + 1, true, s.saveLocked()
 }
@@ -273,7 +317,7 @@ func (s *Store) RefugeesByAccount(agentType, sessionID string, counts func(Assig
 
 func (s *Store) refugeesLocked(except string, counts func(Assignment) bool) map[string]int {
 	held := map[string]int{}
-	for key, assignment := range s.data {
+	for key, assignment := range s.data.rows {
 		if key != except && assignment.Refugee != nil && counts(assignment) {
 			held[assignment.AccountID]++
 		}
@@ -297,7 +341,7 @@ func (s *Store) Touch(agentType, sessionID string) (Assignment, bool, error) {
 	}
 
 	key := ScopedSessionKey(agentType, sessionID)
-	assignment, ok := s.data[key]
+	assignment, ok := s.data.rows[key]
 	if !ok {
 		return Assignment{}, false, nil
 	}
@@ -307,7 +351,7 @@ func (s *Store) Touch(agentType, sessionID string) (Assignment, bool, error) {
 		return assignment, true, nil
 	}
 	assignment.UpdatedAt = now
-	s.data[key] = assignment
+	s.data.put(key, assignment)
 	if err := s.saveLocked(); err != nil {
 		return Assignment{}, false, err
 	}
@@ -326,7 +370,7 @@ func (s *Store) NoteAnswered(agentType, sessionID string, at time.Time) error {
 	due := func(assignment Assignment) bool {
 		return at.Sub(assignment.AnsweredAt) >= answeredWriteInterval || !assignment.Held.IsZero() || assignment.Waiting != nil
 	}
-	if assignment, ok := s.data[key]; ok && !due(assignment) {
+	if assignment, ok := s.data.rows[key]; ok && !due(assignment) {
 		return nil
 	}
 	lock, err := lockSessionStore(s.path)
@@ -337,7 +381,7 @@ func (s *Store) NoteAnswered(agentType, sessionID string, at time.Time) error {
 	if err := s.loadLocked(); err != nil {
 		return err
 	}
-	assignment, ok := s.data[key]
+	assignment, ok := s.data.rows[key]
 	if !ok || !due(assignment) {
 		return nil
 	}
@@ -345,7 +389,7 @@ func (s *Store) NoteAnswered(agentType, sessionID string, at time.Time) error {
 		assignment.AnsweredAt = at.UTC()
 	}
 	assignment.Held, assignment.Waiting = HeldChain{}, nil
-	s.data[key] = assignment
+	s.data.put(key, assignment)
 	return s.saveLocked()
 }
 
@@ -370,13 +414,13 @@ func (s *Store) Wait(agentType, sessionID string, home Waiting) error {
 	stickySessionID := StickySessionID(normalizedAgent, sessionID)
 	key := ScopedSessionKey(normalizedAgent, stickySessionID)
 	now := time.Now().UTC()
-	assignment, ok := s.data[key]
+	assignment, ok := s.data.rows[key]
 	if !ok {
 		assignment = Assignment{AgentType: normalizedAgent, SessionID: stickySessionID, CreatedAt: now}
 	}
 	home.Since = home.Since.UTC()
 	assignment.UpdatedAt, assignment.Held, assignment.Waiting = now, HeldChain{}, &home
-	s.data[key] = assignment
+	s.data.put(key, assignment)
 	s.pruneLocked()
 	return s.saveLocked()
 }
@@ -405,7 +449,7 @@ func (s *Store) NoteMainModel(agentType, sessionID, model string) (previous stri
 	key := ScopedSessionKey(normalizedAgent, stickySessionID)
 	now := time.Now().UTC()
 	s.noteUsedLocked(key, now)
-	assignment, ok := s.data[key]
+	assignment, ok := s.data.rows[key]
 	if ok && assignment.MainModel == model {
 		return model, nil
 	}
@@ -413,7 +457,7 @@ func (s *Store) NoteMainModel(agentType, sessionID, model string) (previous stri
 		assignment = Assignment{AgentType: normalizedAgent, SessionID: stickySessionID, CreatedAt: now, UpdatedAt: now}
 	}
 	previous, assignment.MainModel = assignment.MainModel, model
-	s.data[key] = assignment
+	s.data.put(key, assignment)
 	s.pruneLocked()
 	return previous, s.saveLocked()
 }
@@ -435,7 +479,7 @@ func (s *Store) NoteHeld(agentType, sessionID string, now time.Time, gap time.Du
 		return Assignment{}, false, err
 	}
 	key := ScopedSessionKey(agentType, sessionID)
-	assignment, ok = s.data[key]
+	assignment, ok = s.data.rows[key]
 	if !ok {
 		return Assignment{}, false, nil
 	}
@@ -444,7 +488,7 @@ func (s *Store) NoteHeld(agentType, sessionID string, now time.Time, gap time.Du
 	if assignment.Held.Since.Equal(stored.Since) && assignment.Held.Last.Sub(stored.Last) < answeredWriteInterval {
 		return assignment, true, nil
 	}
-	s.data[key] = assignment
+	s.data.put(key, assignment)
 	return assignment, true, s.saveLocked()
 }
 
@@ -461,12 +505,12 @@ func (s *Store) EndHeld(agentType, sessionID string) error {
 		return err
 	}
 	key := ScopedSessionKey(agentType, sessionID)
-	assignment, ok := s.data[key]
+	assignment, ok := s.data.rows[key]
 	if !ok || assignment.Held.IsZero() {
 		return nil
 	}
 	assignment.Held = HeldChain{}
-	s.data[key] = assignment
+	s.data.put(key, assignment)
 	return s.saveLocked()
 }
 
@@ -483,12 +527,12 @@ func (s *Store) EndWait(agentType, sessionID string) error {
 		return err
 	}
 	key := ScopedSessionKey(agentType, sessionID)
-	assignment, ok := s.data[key]
+	assignment, ok := s.data.rows[key]
 	if !ok || assignment.Waiting == nil {
 		return nil
 	}
 	assignment.Waiting = nil
-	s.data[key] = assignment
+	s.data.put(key, assignment)
 	return s.saveLocked()
 }
 
@@ -515,7 +559,7 @@ func (s *Store) CompareAndPut(agentType, sessionID, expectedAccountID, accountID
 	}
 	stickySessionID := StickySessionID(normalizedAgent, sessionID)
 	key := ScopedSessionKey(normalizedAgent, stickySessionID)
-	existing, ok := s.data[key]
+	existing, ok := s.data.rows[key]
 	if !ok || existing.AccountID != expectedAccountID {
 		return existing, false, nil
 	}
@@ -534,9 +578,9 @@ func (s *Store) CompareAndPut(agentType, sessionID, expectedAccountID, accountID
 	if existing.AccountID == accountID {
 		assignment.Refugee = existing.Refugee
 	}
-	s.data[key] = assignment
+	s.data.put(key, assignment)
 	if err := s.saveLocked(); err != nil {
-		s.data[key] = existing
+		s.data.put(key, existing)
 		return Assignment{}, false, err
 	}
 	return assignment, true, nil
@@ -568,10 +612,10 @@ func (s *Store) Delete(agentType, sessionID string) (bool, error) {
 		return false, err
 	}
 	key := ScopedSessionKey(agentType, sessionID)
-	if _, ok := s.data[key]; !ok {
+	if _, ok := s.data.rows[key]; !ok {
 		return false, nil
 	}
-	delete(s.data, key)
+	s.data.drop(key)
 	return true, s.saveLocked()
 }
 
@@ -596,10 +640,10 @@ func (s *Store) DeleteMany(refs []Ref) (int, error) {
 	removed := 0
 	for _, ref := range refs {
 		key := ScopedSessionKey(ref.AgentType, ref.SessionID)
-		if _, ok := s.data[key]; !ok {
+		if _, ok := s.data.rows[key]; !ok {
 			continue
 		}
-		delete(s.data, key)
+		s.data.drop(key)
 		removed++
 	}
 	if removed == 0 {
@@ -623,9 +667,8 @@ func (s *Store) All() []Assignment {
 	defer s.mu.Unlock()
 	s.reloadBestEffortLocked()
 
-	s.pruneLocked()
-	assignments := make([]Assignment, 0, len(s.data))
-	for _, assignment := range s.data {
+	assignments := make([]Assignment, 0, len(s.data.rows))
+	for _, assignment := range s.data.rows {
 		assignments = append(assignments, assignment)
 	}
 	sort.Slice(assignments, func(i, j int) bool {
@@ -638,18 +681,40 @@ func (s *Store) All() []Assignment {
 }
 
 func (s *Store) CountByAccount() map[string]int {
+	counts := map[string]int{}
+	for holder, count := range s.Counts() {
+		counts[holder.AccountID] += count
+	}
+	return counts
+}
+
+// Counts is how many assignments each holder has.
+func (s *Store) Counts() map[Holder]int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.reloadBestEffortLocked()
+	return maps.Clone(s.data.counts)
+}
 
-	counts := make(map[string]int)
-	for _, assignment := range s.data {
-		counts[assignment.AccountID]++
+// CountsOf is Counts of the sessions with these scoped keys alone.
+func (s *Store) CountsOf(keys iter.Seq[string]) map[Holder]int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reloadBestEffortLocked()
+	counts := map[Holder]int{}
+	for key := range keys {
+		if assignment, ok := s.data.rows[key]; ok {
+			counts[Holder{assignment.AgentType, assignment.AccountID}]++
+		}
 	}
 	return counts
 }
 
 func (s *Store) reloadBestEffortLocked() {
+	// A write replaces the file whole, so a look at it needs no lock.
+	if s.freshLocked() {
+		return
+	}
 	lock, err := lockSessionStore(s.path)
 	if err != nil {
 		return
@@ -658,12 +723,23 @@ func (s *Store) reloadBestEffortLocked() {
 	_ = s.loadLocked()
 }
 
+// holds reports whether data is what this file, just looked at, holds.
+func (s *Store) holds(file os.FileInfo) bool {
+	return s.onDisk != nil && os.SameFile(file, s.onDisk) &&
+		file.ModTime().Equal(s.onDisk.ModTime()) && file.Size() == s.onDisk.Size()
+}
+
+// freshLocked reports that loadLocked would have nothing to do.
+func (s *Store) freshLocked() bool {
+	file, err := os.Stat(s.path)
+	return err == nil && s.holds(file) && time.Since(s.swept) < sweepEvery
+}
+
 // loadLocked makes data what the file holds. The caller holds the store's lock
 // file, so nothing writes between the look at the file and the read.
 func (s *Store) loadLocked() error {
 	file, statErr := os.Stat(s.path)
-	if statErr == nil && s.onDisk != nil && os.SameFile(file, s.onDisk) &&
-		file.ModTime().Equal(s.onDisk.ModTime()) && file.Size() == s.onDisk.Size() {
+	if statErr == nil && s.holds(file) {
 		if time.Since(s.swept) < sweepEvery {
 			return nil
 		}
@@ -672,7 +748,7 @@ func (s *Store) loadLocked() error {
 	s.onDisk = nil
 	body, err := os.ReadFile(s.path)
 	if errors.Is(err, os.ErrNotExist) {
-		s.data = map[string]Assignment{}
+		s.data = table{}
 		return nil
 	}
 	if err != nil {
@@ -687,8 +763,7 @@ func (s *Store) loadLocked() error {
 		// because the failed parse went into a separate map.
 		return s.recoverCorruptLocked(body, err)
 	}
-	s.data = data
-	s.migrateLoadedAssignments()
+	s.data = migrated(data)
 	if statErr == nil {
 		s.onDisk = file
 	}
@@ -700,8 +775,14 @@ func (s *Store) loadLocked() error {
 const sweepEvery = time.Minute
 
 func (s *Store) sweepLocked() error {
-	s.swept = time.Now()
-	changed := s.expireUserEmailsLocked(time.Now().UTC())
+	s.swept, s.crowded = time.Now(), false
+	now := time.Now().UTC()
+	for key, used := range s.lastUsed {
+		if now.Sub(used) >= WarmAssignmentRetention {
+			delete(s.lastUsed, key)
+		}
+	}
+	changed := s.expireUserEmailsLocked(now)
 	if s.pruneLocked() {
 		// Rewrite legacy/unbounded files while the session lock is held so
 		// every subsequent reader starts from the bounded representation.
@@ -721,21 +802,16 @@ func (s *Store) sweepLocked() error {
 // because of warm entries removes nothing, so a read-path reload does not
 // rewrite the file on every request.
 func (s *Store) pruneLocked() bool {
-	now := time.Now().UTC()
-	for key, used := range s.lastUsed {
-		if now.Sub(used) >= WarmAssignmentRetention {
-			delete(s.lastUsed, key)
-		}
-	}
-	if len(s.data) <= MaxRetainedAssignments {
+	if s.crowded || len(s.data.rows) <= MaxRetainedAssignments {
 		return false
 	}
+	now := time.Now().UTC()
 	type entry struct {
 		key      string
 		lastUsed time.Time
 	}
-	entries := make([]entry, 0, len(s.data))
-	for key, assignment := range s.data {
+	entries := make([]entry, 0, len(s.data.rows))
+	for key, assignment := range s.data.rows {
 		used := assignment.UpdatedAt
 		if seen := s.lastUsed[key]; seen.After(used) {
 			used = seen
@@ -756,20 +832,21 @@ func (s *Store) pruneLocked() bool {
 			// session cold.
 			continue
 		}
-		delete(s.data, stale.key)
+		s.data.drop(stale.key)
 		removed = true
 	}
+	s.crowded = len(s.data.rows) > MaxRetainedAssignments
 	return removed
 }
 
 func (s *Store) expireUserEmailsLocked(now time.Time) bool {
 	changed := false
-	for key, assignment := range s.data {
+	for key, assignment := range s.data.rows {
 		if assignment.UserEmail == "" || now.Sub(assignment.UpdatedAt) < UserEmailRetention {
 			continue
 		}
 		assignment.UserEmail = ""
-		s.data[key] = assignment
+		s.data.put(key, assignment)
 		changed = true
 	}
 	return changed
@@ -780,7 +857,7 @@ func (s *Store) saveLocked() error {
 	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
 		return err
 	}
-	body, err := json.MarshalIndent(s.data, "", "  ")
+	body, err := json.MarshalIndent(s.data.rows, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -840,7 +917,7 @@ func (s *Store) saveLocked() error {
 // renames a synced temp file), so reaching that needs an out-of-band writer.
 func (s *Store) recoverCorruptLocked(body []byte, parseErr error) error {
 	aside := fmt.Sprintf("%s.corrupt-%d", s.path, time.Now().UnixNano())
-	if len(s.data) == 0 {
+	if len(s.data.rows) == 0 {
 		if err := os.Rename(s.path, aside); err != nil {
 			return fmt.Errorf("parse %s: %w (quarantine failed: %v)", s.path, parseErr, err)
 		}
@@ -863,7 +940,7 @@ func (s *Store) recoverCorruptLocked(body []byte, parseErr error) error {
 		return fmt.Errorf("parse %s: %w (rewrite from memory failed: %v)", s.path, parseErr, err)
 	}
 	slog.Warn("session store is corrupt; kept this process's assignments and rewrote the store from them",
-		"path", s.path, "error", parseErr, "copied_to", aside, "assignments", len(s.data))
+		"path", s.path, "error", parseErr, "copied_to", aside, "assignments", len(s.data.rows))
 	return nil
 }
 
@@ -897,25 +974,24 @@ func BaseSessionID(sessionID string) string {
 	return sessionID
 }
 
-func (s *Store) migrateLoadedAssignments() {
-	migrated := make(map[string]Assignment, len(s.data))
-	for key, assignment := range s.data {
+// migrated is a file's assignments as this version keys them, with every agent
+// type and session ID normalized.
+func migrated(loaded map[string]Assignment) table {
+	var out table
+	for key, assignment := range loaded {
 		if assignment.SessionID == "" {
 			assignment.SessionID = key
 		}
+		assignment.AgentType = NormalizeAgentType(assignment.AgentType)
 		if assignment.AgentType == "" {
-			assignment.AgentType = "codex"
-		} else if normalized := NormalizeAgentType(assignment.AgentType); normalized != "" {
-			assignment.AgentType = normalized
-		} else {
 			assignment.AgentType = "codex"
 		}
 		assignment.SessionID = StickySessionID(assignment.AgentType, assignment.SessionID)
 		nextKey := ScopedSessionKey(assignment.AgentType, assignment.SessionID)
-		if existing, ok := migrated[nextKey]; ok && existing.UpdatedAt.After(assignment.UpdatedAt) {
+		if existing, ok := out.rows[nextKey]; ok && existing.UpdatedAt.After(assignment.UpdatedAt) {
 			continue
 		}
-		migrated[nextKey] = assignment
+		out.put(nextKey, assignment)
 	}
-	s.data = migrated
+	return out
 }
