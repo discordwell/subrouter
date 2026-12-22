@@ -12,7 +12,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -507,13 +506,11 @@ var logins = []Scenario{
 		mac.chat("s2", opus).turn()
 		s.say("the login was renewed %d times in all", a1.generation-1)
 	}},
-	{"a-keychain-that-says-nothing", virtual, func(s *Stage) {
+	{"a-keychain-that-says-nothing", onAMac, func(s *Stage) {
 		mac := s.lab.machine("mac")
 		mac.up()
 		mac.hold(liked("a1"), disliked("a2"))
-		if runtime.GOOS == "darwin" { // a browser sign-in on a Mac leaves the login in the Keychain alone
-			mac.keep("a1")
-		}
+		mac.keep("a1") // a browser sign-in on a Mac leaves the login in the Keychain alone
 		c := mac.chat("s1", opus)
 		c.turn()
 		mac.busyKeychain = 20 * time.Second

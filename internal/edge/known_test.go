@@ -73,6 +73,9 @@ func TestMain(m *testing.M) {
 			if slices.ContainsFunc(kinds, func(kind Kind) bool { return kind.name == k.where }) {
 				continue // a few worlds need not meet it
 			}
+			if s := slices.IndexFunc(scenarios, func(s Scenario) bool { return s.name == k.where }); s >= 0 && scenarios[s].playedAs() == onAMac {
+				continue
+			}
 			if !k.seen {
 				fmt.Printf("nothing breaks this any more, so take its line out of testdata/known-breaks: %s | %s | %s | %s\n", k.step, k.promise, k.where, k.words)
 				code = 1

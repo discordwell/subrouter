@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -75,9 +76,10 @@ func (c *Chat) turn() Answered { return c.Turn(context.Background()) }
 const takes = 16
 
 const (
-	both    = "both"    // as real processes and in the lab, with one tape
-	real    = "real"    // needs the command line, or what the lab leaves out
-	virtual = "virtual" // takes minutes of time
+	both    = "both"     // as real processes and in the lab, with one tape
+	real    = "real"     // needs the command line, or what the lab leaves out
+	virtual = "virtual"  // takes minutes of time
+	onAMac  = "on a Mac" // the same, and needs its Keychain
 )
 
 // Scenario is a fixed story. Its tape is what people and providers saw, in testdata/<name>.tape. A tape that changes
@@ -88,6 +90,13 @@ type Scenario struct {
 	play func(*Stage)
 }
 
+func (s Scenario) playedAs() string {
+	if s.runs == onAMac && runtime.GOOS == "darwin" {
+		return virtual
+	}
+	return s.runs
+}
+
 func scenario(name string) Scenario {
 	return scenarios[slices.IndexFunc(scenarios, func(s Scenario) bool { return s.name == name })]
 }
@@ -96,7 +105,7 @@ func TestScenarios(t *testing.T) {
 	update := flag.Lookup("update").Value.String() == "true"
 	for _, s := range scenarios {
 		for _, runner := range []string{real, virtual} {
-			if s.runs != both && s.runs != runner || *kind != "" && *kind != s.name {
+			if runs := s.playedAs(); runs != both && runs != runner || *kind != "" && *kind != s.name {
 				continue
 			}
 			t.Run(s.name+"/"+runner, func(t *testing.T) {
@@ -117,7 +126,7 @@ func TestScenarios(t *testing.T) {
 				}
 				file := filepath.Join("testdata", s.name+".tape")
 				if update {
-					if runner == real || s.runs == virtual { // the next run holds the lab to the real program's tape
+					if runner == real || s.playedAs() == virtual { // the next run holds the lab to the real program's tape
 						must(os.WriteFile(file, []byte(p.Tape), 0o644))
 					}
 					return
