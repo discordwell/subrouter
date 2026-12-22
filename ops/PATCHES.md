@@ -7186,3 +7186,12 @@ Five tests in `cmd/subrouter` are red under `sr-local-ci` on the Mac at every co
 - Knobs: none.
 - Code: `internal/proxy/remote_pool_decide.go` (`decodedUsage`) and its readers there, in `remote_pool.go`, `fable_week_hold.go`, `claude_subagent_fable.go` and `refugee_pace.go`
 - Tests: `TestATurnDoesNotDecodeAPeersUsageAgain`
+
+### 156.3. Budget spent before a start no longer counts as burned after it
+
+- What: an account's burn counts only readings taken since the daemon first counted its sessions.
+- Why: the first reading after a start is the saved one, taken some minutes before. What the account had spent since then counted as spent by sessions that had run for no time. On 2026-12-22 a box read 0.015 to 0.017 of a week an hour after its restart at 06:37Z, against 0.0077 by its meters and session counts, and held two accounts on their last day to 3 sessions. §156.2 then saved that figure for the next start.
+- `session-burn.json` has new names for its fields, so what a build before this one saved is not read.
+- Code: `selectacct/pace.go` (`paceSeries.began`)
+- Tests: `TestAReadingFromBeforeTheStartIsNoBurn`, which read 9% spent for 6% before the change
+- Amends: §156, §156.2

@@ -282,7 +282,9 @@ type paceTracker struct {
 }
 
 type paceSeries struct {
-	epoch     time.Time
+	epoch time.Time
+	// began is when its sessions were first counted.
+	began     time.Time
 	points    []pacePoint
 	liveHours float64
 	lastAt    time.Time
@@ -364,6 +366,9 @@ func (p *paceTracker) observeLive(counts map[string]int, at time.Time) {
 		p.seriesLocked(key)
 	}
 	for key, series := range p.series {
+		if series.began.IsZero() {
+			series.began = at
+		}
 		series.liveHours = series.liveHoursAt(at)
 		series.lastAt, series.lastCount = at, counts[key]
 	}
@@ -416,8 +421,14 @@ func (p *paceTracker) publishLocked() {
 	paces := make(map[string]Pace, len(p.series)+len(p.backpressure))
 	burned := make(map[string]budget.Burned, len(p.series))
 	for key, series := range p.series {
-		if n := len(series.points); n > 1 {
-			first, last := series.points[0], series.points[n-1]
+		// What was spent before its sessions were counted has no hours beside it.
+		// The first reading after a start is one saved before it.
+		points := series.points
+		for len(points) > 0 && points[0].at.Before(series.began) {
+			points = points[1:]
+		}
+		if n := len(points); n > 1 {
+			first, last := points[0], points[n-1]
 			burned[key] = budget.Burned{Spent: last.used - first.used, Hours: last.liveHours - first.liveHours}
 		}
 		used, hours, live, ok := series.span()
