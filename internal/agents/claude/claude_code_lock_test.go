@@ -247,6 +247,24 @@ func TestALiveClaudeCodeLockIsWaitedForAndNeverBroken(t *testing.T) {
 	}
 }
 
+// waitForLockTouch waits for the holder of the lock directory dir to give it a
+// fresh mtime. The holder does so every 50 ms in these tests, and a busy
+// machine can stall it for much longer.
+func waitForLockTouch(t *testing.T, dir string) {
+	t.Helper()
+	before, err := os.Stat(dir)
+	if err != nil {
+		t.Errorf("%s is not held: %v", filepath.Base(dir), err)
+		return
+	}
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		if now, err := os.Stat(dir); err == nil && now.ModTime().After(before.ModTime()) {
+			return
+		}
+	}
+	t.Errorf("%s was not touched while it was held", filepath.Base(dir))
+}
+
 // While subrouter holds the lock across a slow exchange it keeps both
 // directories' mtimes fresh, so Claude Code never reads it as stale.
 func TestSubrouterTouchesClaudeCodesLockWhileItRefreshes(t *testing.T) {
@@ -255,26 +273,16 @@ func TestSubrouterTouchesClaudeCodesLockWhileItRefreshes(t *testing.T) {
 	claudeCodeLockTouch = 50 * time.Millisecond
 	t.Cleanup(func() { claudeCodeLockTouch = previous })
 	main, legacy := claudeCodeLockPathsAsClaudeCodeNamesThem(t, configDir)
-	var moved []string
 	endpoint := &countingEndpoint{during: func() {
 		for _, dir := range []string{main, legacy} {
-			before, err := os.Stat(dir)
-			if err != nil {
-				t.Errorf("%s not held during the exchange: %v", filepath.Base(dir), err)
-				continue
-			}
-			time.Sleep(300 * time.Millisecond)
-			after, err := os.Stat(dir)
-			if err == nil && after.ModTime().After(before.ModTime()) {
-				moved = append(moved, filepath.Base(dir))
-			}
+			waitForLockTouch(t, dir)
 		}
 	}}
 	if _, _, err := store.RefreshCredentialIfExpired(context.Background(), endpoint.client(), profile); err != nil {
 		t.Fatal(err)
 	}
-	if len(moved) != 2 {
-		t.Fatalf("mtimes touched during a slow exchange: %v, want both lock directories", moved)
+	if n := endpoint.posts.Load(); n != 1 {
+		t.Fatalf("the refresh made %d exchanges, want 1", n)
 	}
 	assertNoLockLeft(t, configDir)
 }
@@ -366,11 +374,7 @@ func TestAMoveHoldsClaudeCodesLock(t *testing.T) {
 				t.Errorf("Claude Code's mkdir of %s during the hold: %v, want it held", filepath.Base(dir), err)
 			}
 		}
-		before, _ := os.Stat(main)
-		time.Sleep(200 * time.Millisecond)
-		if after, err := os.Stat(main); err != nil || before == nil || !after.ModTime().After(before.ModTime()) {
-			t.Errorf("the lock was not touched during the hold (%v)", err)
-		}
+		waitForLockTouch(t, main)
 		return nil
 	})
 	if err != nil {
