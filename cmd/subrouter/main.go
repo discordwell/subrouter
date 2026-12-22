@@ -667,6 +667,7 @@ func runForProgram(program string, args []string) error {
 	if err != nil {
 		return err
 	}
+	args = onlyExplain(args)
 	if len(args) == 0 {
 		if program == "sr" {
 			return srForProgram(program, nil)

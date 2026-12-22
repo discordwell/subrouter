@@ -512,6 +512,7 @@ func (r srRunner) run(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	args = onlyExplain(args)
 	// Bare sr prints the status table, so `sr --json` is the machine-readable
 	// form of that same view: `sr status --json` (upstream #499).
 	if len(args) == 1 && args[0] == "--json" {

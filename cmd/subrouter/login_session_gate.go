@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"strings"
@@ -258,6 +259,9 @@ func commandExit(w io.Writer, prefix string, err error) int {
 	if errors.As(err, &refusal) {
 		fmt.Fprintln(w, err)
 		return 2
+	}
+	if errors.Is(err, flag.ErrHelp) {
+		return 0 // the flags are printed
 	}
 	var quiet quietFailure
 	if errors.As(err, &quiet) {
