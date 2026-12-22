@@ -207,7 +207,9 @@ func (p *RemotePool) usageForDecision(deadline time.Time) AdminSnapshot {
 		go func() {
 			// Its own context: the result outlives the request that started
 			// it, exactly like probeCapacity.
-			body, err := p.adminFetch(context.Background(), path)
+			ctx, cancel := context.WithTimeout(context.Background(), remotePoolBackgroundReadTimeout)
+			defer cancel()
+			body, err := p.adminFetch(ctx, path)
 			p.admin.store(path, body, err)
 			p.admin.mu.Lock()
 			delete(p.admin.inflight, path)
