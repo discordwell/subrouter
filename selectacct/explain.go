@@ -166,7 +166,8 @@ func (s Scheduler) compare(left, right account.Account, now time.Time, allowEndg
 		// the tie-breaks. One clock and one account make an offer, so offers
 		// are in one order.
 		if s.onBudget && allowEndgame {
-			leftOffer, rightOffer := leftScore.offer(now), rightScore.offer(now)
+			leftOffer, _ := leftScore.offer(now)
+			rightOffer, _ := rightScore.offer(now)
 			switch by := budget.Compare(leftOffer, rightOffer); {
 			case by < 0:
 				return true, leftOffer.Why(now)

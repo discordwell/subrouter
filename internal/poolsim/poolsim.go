@@ -57,10 +57,15 @@ type Observer interface{ Observe(p *Pool) }
 // A Forgetter is a Policy whose history is lost when the daemons restart.
 type Forgetter interface{ Forget() }
 
-// Policies are the policies the table compares, by name.
+// Policies are the policies the table compares, by name: the router by its
+// rules, the same with the laptop or every daemon ranking on budget, the model
+// alone, and the model in the router with one daemon and its own claims.
 var Policies = map[string]func() Policy{
 	"today":  func() Policy { return NewToday() },
+	"laptop": func() Policy { return NewOnBudget(home) },
+	"fleet":  func() Policy { return NewOnBudget(home, "box-1", "box-2") },
 	"budget": func() Policy { return NewBudget() },
+	"router": func() Policy { return NewRouter() },
 }
 
 // Pool is what a policy sees.

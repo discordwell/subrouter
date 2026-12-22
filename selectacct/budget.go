@@ -1,6 +1,7 @@
 package selectacct
 
 import (
+	"cmp"
 	"time"
 
 	"github.com/discordwell/subrouter/account"
@@ -9,7 +10,7 @@ import (
 
 // Ranking new sessions on internal/budget (PATCHES §146): the account whose
 // budget is lost first goes first. The model is asked only about accounts that
-// pass this package's gates (Score.open), and an account the model has no
+// pass this package's gates (Score.gate), and an account the model has no
 // current reading of ranks after every one known to have room.
 
 // WithBudgets attaches what each of this daemon's accounts holds, keyed by
@@ -36,38 +37,74 @@ func (s Scheduler) QuotaPool() string { return s.quotaPool }
 // Offer is the account as a place for one more session of the scheduler's
 // model.
 func (s Scheduler) Offer(acct account.Account, now time.Time) budget.Offer {
-	return s.score(acct.Provider, acct.ID).offer(now)
-}
-
-// offer goes by the live sessions and the owner's reserve the scheduler counts
-// at this pick. It never counts on a claim: whether one is made is decided
-// elsewhere.
-func (s Score) offer(now time.Time) budget.Offer {
-	if s.Budget == nil {
-		return budget.Offer{ID: s.AccountID, Standing: budget.Unread, Sessions: s.LiveSessions}
-	}
-	holds := *s.Budget
-	holds.Sessions, holds.Kept = s.LiveSessions, s.Reserve*holds.Meters[0].Size
-	offer := holds.Unclaimed(s.quotaPool, now)
-	if offer.Standing == budget.Open && s.backpressured(now) && s.LiveSessions >= claudeEndgameMaxSessions {
-		offer.Standing = budget.Crowded
-	}
+	offer, _ := s.score(acct.Provider, acct.ID).offer(now)
 	return offer
 }
 
-// open reports whether an account may take a new session at all, whatever its
-// budget: no window is spent, its owner's reserve is not reached, its queue is
-// open, it is not pin-only, and its five-hour window has more than the floor
-// left and would last at its present burn. It reads that window as measured:
-// the live debit is a guess at what the running sessions cost, and the model
-// counts them itself.
-func (s Score) open() bool {
-	if s.evicted() || s.queueClosed || s.pinOnly {
-		return false
+// offer is the account as a place for one more session, and how many it can pay
+// for in all. It counts the live sessions and the owner's reserve the scheduler
+// has at this pick, and never a claim: whether one is made is decided
+// elsewhere. For 15 minutes after a non-quota 429 the account takes no more
+// than claudeEndgameMaxSessions.
+func (s Score) offer(now time.Time) (offer budget.Offer, most int) {
+	if s.Budget == nil {
+		return budget.Offer{ID: s.AccountID, Standing: budget.Unread, Sessions: s.LiveSessions}, 0
 	}
-	if s.WeeklyOnly {
-		return true
+	holds := *s.Budget
+	holds.Sessions, holds.Kept = s.LiveSessions, s.Reserve*holds.Meters[0].Size
+	offer, most = holds.Unclaimed(s.quotaPool, now), holds.Most(s.quotaPool, now)
+	if s.backpressured(now) && most > claudeEndgameMaxSessions {
+		most = claudeEndgameMaxSessions
+		if offer.Standing == budget.Open && s.LiveSessions >= most {
+			offer.Standing = budget.Crowded
+		}
 	}
+	return offer, most
+}
+
+// gate is why the account may take no new session whatever its budget, as a
+// Verdict reason, or "". It reads the five-hour window as measured: the live
+// debit is a guess at what the running sessions cost, and the model counts them
+// itself. A weekly-only account has no such window.
+func (s Score) gate() string {
 	s.ShortHeadroom += s.shortDebit
-	return s.ShortHeadroom >= MinShortHeadroomFloor && s.shortBurnSustainable()
+	switch {
+	case s.pinOnly:
+		return VerdictPinOnly
+	case s.exhausted():
+		return VerdictExhausted
+	case s.inHoldout():
+		return VerdictHoldout
+	case s.queueClosed:
+		return VerdictQueueClosed
+	case !s.WeeklyOnly && s.ShortHeadroom < MinShortHeadroomFloor:
+		return VerdictShortFloor
+	case !s.shortBurnSustainable():
+		return VerdictBurnProjection
+	}
+	return ""
+}
+
+// budgetVerdict is NewSessionVerdict on a scheduler that ranks on budget. There
+// is no drain and no Fable hold: an account is open, or its sessions are
+// expected to use what it has.
+func (s Score) budgetVerdict(now time.Time) NewSessionVerdict {
+	offer, most := s.offer(now)
+	verdict := NewSessionVerdict{AtCap: offer.Standing == budget.Crowded, Evicted: s.evicted(), LiveSessions: s.LiveSessions,
+		AllowedSessions: most, RefugeeCap: RefugeeCap{Slots: max(0, most-s.LiveSessions), Published: true}}
+	full := ""
+	switch offer.Standing {
+	case budget.Unread:
+		verdict.RefugeeCap.Slots = UnmeasuredRefugeeCap
+	case budget.Crowded:
+		full = VerdictAtCap
+	case budget.Spent:
+		full = VerdictExhausted
+	}
+	if s.queueClosed || s.pinOnly {
+		verdict.RefugeeCap.Slots = 0
+	}
+	verdict.Reason = cmp.Or(s.gate(), full, VerdictEligible)
+	verdict.Eligible = verdict.Reason == VerdictEligible
+	return verdict
 }
