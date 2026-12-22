@@ -30,14 +30,14 @@ Usage:
   %[1]s key create <tenant> [--server <name>]
   %[1]s key revoke <tenant> <key-prefix> [--server <name>]
 
-Commands talk to a named server's admin endpoints (or the default server).
-Without a configured server they operate on the local state dir, for use on
+Commands talk to a named server's admin endpoints (or the selected server).
+Without one they operate on the local state dir, for use on
 the server host itself.
 `, command)
 }
 
 // tenant dispatches sr tenant subcommands. Tenant CRUD goes over the server's
-// admin API when a server is named or a default server is configured, and
+// admin API when a server is named or selected, and
 // falls back to direct filesystem access against the local state dir so the
 // same commands work when run on the server host.
 func (r srRunner) tenant(ctx context.Context, args []string) error {
@@ -79,7 +79,7 @@ func (r srRunner) tenantKey(ctx context.Context, args []string) error {
 func (r srRunner) parseTenantArgs(name string, args []string, positional int) ([]string, srServerConfig, bool, error) {
 	flags := flag.NewFlagSet(r.programOrSubrouter()+" tenant "+name, flag.ContinueOnError)
 	flags.SetOutput(r.errOut)
-	serverName := flags.String("server", "", "named Subrouter server to manage tenants on; defaults to the default server, then the local state dir")
+	serverName := flags.String("server", "", "named Subrouter server to manage tenants on; defaults to the selected server, then the local state dir")
 	args, err := parseFlagsAnywhere(flags, args)
 	if err != nil {
 		return nil, srServerConfig{}, false, err
@@ -87,31 +87,18 @@ func (r srRunner) parseTenantArgs(name string, args []string, positional int) ([
 	if len(args) != positional {
 		return nil, srServerConfig{}, false, fmt.Errorf("usage:\n%s", srTenantHelp(r.programOrSubrouter()))
 	}
-	store := defaultSRServerStore(r.store)
 	if strings.TrimSpace(*serverName) != "" {
 		if isLocalServerName(*serverName) {
 			return args, srServerConfig{}, false, nil
 		}
-		server, err := r.namedRemoteServer(context.Background(), store, *serverName)
+		server, err := r.namedRemoteServer(context.Background(), defaultSRServerStore(r.store), *serverName)
 		if err != nil {
 			return nil, srServerConfig{}, false, err
 		}
 		return args, server, true, nil
 	}
-	file, err := store.load()
-	if err != nil {
-		return nil, srServerConfig{}, false, err
-	}
-	if strings.TrimSpace(file.Default) != "" {
-		if server, ok := file.find(file.Default); ok {
-			server, err = r.healRemoteServer(store, server)
-			if err != nil {
-				return nil, srServerConfig{}, false, err
-			}
-			return args, server, true, nil
-		}
-	}
-	return args, srServerConfig{}, false, nil
+	server, remote, err := r.selectedRemoteServer()
+	return args, server, remote, err
 }
 
 func localTenantRegistry() *tenant.Registry {
