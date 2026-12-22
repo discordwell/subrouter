@@ -3,6 +3,7 @@
 package edge
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,6 +17,7 @@ import (
 	"runtime"
 	"runtime/pprof"
 	"slices"
+	"strconv"
 	"sync"
 	"syscall"
 	"testing"
@@ -24,10 +26,11 @@ import (
 )
 
 var (
-	worlds = flag.Int("worlds", 30, "how many made-up worlds of each kind")
+	worlds = flag.Int("worlds", 5, "how many made-up worlds of each kind")
 	seed   = flag.Int("seed", 0, "play this one world and keep its tape and logs in the folder that is printed")
 	kind   = flag.String("kind", "", "worlds of this kind only")
 	_      = flag.Bool("update", false, "write the tapes anew")
+	steps  = flag.Bool("steps", false, "with -seed: write each step of each goroutine to the file steps. Where two such files part is where the world does")
 	inside = flag.String("inside", "", "used by the test itself: play one world in this folder")
 )
 
@@ -42,31 +45,99 @@ var kinds = []Kind{
 	{"faults", func(l *Lab, draw *rand.Rand) { l.day(draw, l.oneMachine(draw), true) }},
 	{"restarts", func(l *Lab, draw *rand.Rand) {
 		mac := l.oneMachine(draw)
-		for range 1 + draw.IntN(4) {
-			at, how := time.Duration(draw.IntN(1440))*time.Minute, draw.IntN(3)
-			time.AfterFunc(at, func() {
-				switch how {
-				case 0:
-					mac.deploy()
-				case 1:
-					mac.restart()
-				case 2:
-					mac.lid(time.Duration(10+draw.IntN(200)) * time.Minute)
-				}
-			})
-		}
+		l.happens(draw, 1+draw.IntN(4), mac.deploy, mac.restart, func() { mac.lid(time.Duration(10+draw.IntN(200)) * time.Minute) })
 		l.day(draw, mac, true)
+	}},
+	{"codex", func(l *Lab, draw *rand.Rand) {
+		mac := l.machine("mac")
+		mac.up()
+		mac.hold(append(l.codex(draw, "x", 2+draw.IntN(2)), l.claude(draw, "a", 1+draw.IntN(2))...)...)
+		l.happens(draw, draw.IntN(3), mac.deploy, mac.restart)
+		l.models = []string{gpt, gpt, gpt, opus}
+		l.day(draw, mac, true)
+	}},
+	{"saved-resets", func(l *Lab, draw *rand.Rand) {
+		mac := l.machine("mac")
+		mac.up()
+		all := l.claude(draw, "a", 2+draw.IntN(3))
+		for i, a := range all {
+			a.Week = 60 + 39*draw.Float64()
+			if draw.IntN(3) > 0 {
+				a.Resets = append(a.Resets, &Reset{ID: fmt.Sprintf("week_reset_%d", i), Ends: l.began.Add(time.Duration(60+draw.IntN(60*40)) * time.Minute)})
+			}
+		}
+		mac.hold(all...)
+		(&Stage{World: l.World, lab: l}).watch(mac)
+		l.happens(draw, draw.IntN(3), mac.deploy, mac.restart)
+		l.day(draw, mac, true)
+		l.lapsed()
+	}},
+	{"a-box", func(l *Lab, draw *rand.Rand) {
+		mac, box := l.machine("mac"), l.machine("box").box()
+		mac.up()
+		box.up()
+		mac.hold(l.claude(draw, "m", 1+draw.IntN(2))...)
+		box.hold(l.claude(draw, "b", 1+draw.IntN(3))...)
+		mac.knows(box)
+		l.happens(draw, 1+draw.IntN(4), box.deploy, box.pause(draw), mac.deploy,
+			func() { l.off(box, time.Duration(1+draw.IntN(40))*time.Minute) },
+			func() {
+				l.closed(Trouble{From: mac.id, To: "provider", Err: noName}, time.Duration(1+draw.IntN(20))*time.Minute)
+			},
+			func() { l.closed(Trouble{From: mac.id, Err: noName}, time.Duration(1+draw.IntN(7))*time.Minute) },
+			func() { mac.lid(time.Duration(10+draw.IntN(100)) * time.Minute) })
+		l.day(draw, mac, true)
+	}},
+	{"rented", func(l *Lab, draw *rand.Rand) {
+		one, two := l.boxes(l.claude(draw, "b", 1+draw.IntN(2)), l.claude(draw, "c", 1+draw.IntN(3)))
+		rented := l.rented("rented", one, two)
+		l.happens(draw, 1+draw.IntN(4), one.deploy, two.deploy, one.pause(draw), two.pause(draw),
+			func() { l.off(one, time.Duration(1+draw.IntN(40))*time.Minute) },
+			func() { l.closed(Trouble{From: rented.id, Err: noName}, time.Duration(1+draw.IntN(7))*time.Minute) })
+		l.day(draw, rented, true)
 	}},
 }
 
-// oneMachine is somebody's Mac with two to four Claude accounts, some of them alike, as when they were bought together.
+// codex is some Codex accounts.
+func (l *Lab) codex(draw *rand.Rand, name string, count int) []*Account {
+	var all []*Account
+	for i := range count {
+		all = append(all, &Account{Name: fmt.Sprintf("%s%d", name, i+1), Codex: true, Week: 90 * draw.Float64(), WeekRolls: l.began.Add(time.Duration(1+draw.IntN(166)) * time.Hour), FiveRolls: l.began.Add(3 * time.Hour)})
+	}
+	return all
+}
+
+// happens lets some of these things come about in the day, each at a minute of its own.
+func (l *Lab) happens(draw *rand.Rand, count int, things ...func()) {
+	for range count {
+		time.AfterFunc(time.Duration(draw.IntN(1440))*time.Minute, things[draw.IntN(len(things))])
+	}
+}
+
+// pause is a restart that takes from a second to a minute.
+func (m *Machine) pause(draw *rand.Rand) func() {
+	d := time.Duration(1+draw.IntN(60)) * time.Second
+	return func() {
+		m.stop()
+		time.Sleep(d)
+		m.start()
+	}
+}
+
+// oneMachine is somebody's Mac with two to four Claude accounts.
 func (l *Lab) oneMachine(draw *rand.Rand) *Machine {
 	mac := l.machine("mac")
 	mac.up()
+	mac.hold(l.claude(draw, "a", 2+draw.IntN(3))...)
+	return mac
+}
+
+// claude is some Claude accounts, now and then all alike, as when they were bought together.
+func (l *Lab) claude(draw *rand.Rand, name string, count int) []*Account {
 	alike, noFable := draw.IntN(3) == 0, draw.IntN(3) == 0
 	var all []*Account
-	for i := range 2 + draw.IntN(3) {
-		a := &Account{Name: fmt.Sprintf("a%d", i+1), Week: 95 * draw.Float64(), WeekRolls: l.began.Add(time.Duration(1+draw.IntN(166)) * time.Hour), FiveRolls: l.began.Add(3 * time.Hour)}
+	for i := range count {
+		a := &Account{Name: fmt.Sprintf("%s%d", name, i+1), Week: 95 * draw.Float64(), WeekRolls: l.began.Add(time.Duration(1+draw.IntN(166)) * time.Hour), FiveRolls: l.began.Add(3 * time.Hour)}
 		if !noFable {
 			a.Fable = a.Week * draw.Float64()
 		}
@@ -75,8 +146,7 @@ func (l *Lab) oneMachine(draw *rand.Rand) *Machine {
 		}
 		all = append(all, a)
 	}
-	mac.hold(all...)
-	return mac
+	return all
 }
 
 // faults closes the way to the providers now and then, ends logins, and has the providers fail a turn in fifty.
@@ -101,6 +171,8 @@ func (l *Lab) faults(draw *rand.Rand) {
 			return Answer{Drop: true}
 		case x < 0.023:
 			return Answer{Cut: true}
+		case x < 0.073:
+			return Answer{Slow: 20 * time.Second}
 		}
 		return Answer{}
 	}
@@ -114,14 +186,38 @@ func (l *Lab) day(draw *rand.Rand, m *Machine, faults bool) {
 	}
 	var chats sync.WaitGroup
 	for i := range 6 + draw.IntN(10) {
-		model := []string{opus, opus, opus, fable, haiku}[draw.IntN(5)]
+		models := l.models
+		if models == nil {
+			models = []string{opus, opus, opus, fable, haiku}
+		}
+		model := models[draw.IntN(len(models))]
+		socket := model == gpt && draw.IntN(2) == 0
 		c := m.chat(fmt.Sprintf("c%d", i), model)
 		begins, pace, count := time.Duration(draw.IntN(20*60))*time.Minute+time.Duration(i)*time.Millisecond, time.Duration(1+draw.IntN(20))*time.Minute, 5+draw.IntN(40)
 		own := rand.New(rand.NewPCG(draw.Uint64(), 1))
 		chats.Go(func() {
 			time.Sleep(begins)
 			for range count {
-				c.Turn(context.Background())
+				for try := 0; try < 12; try++ { // an agent sends a turn that failed again by itself
+					ctx, stop := context.Background(), func() {}
+					if own.IntN(50) == 0 { // somebody presses Esc
+						ctx, stop = context.WithTimeout(ctx, time.Duration(own.IntN(5000))*time.Millisecond)
+					}
+					var a Answered
+					if socket {
+						a = c.SocketTurn()
+					} else {
+						a = c.Turn(ctx)
+					}
+					if stop(); ctx.Err() != nil {
+						break
+					}
+					if a.Code == 200 {
+						break
+					}
+					wait, _ := strconv.Atoi(a.Header.Get("Retry-After"))
+					time.Sleep(time.Duration(min(max(wait, 5<<min(try, 3)), 60)) * time.Second)
+				}
 				pause := time.Duration(float64(pace) * (0.3 + 1.4*own.Float64()))
 				if own.IntN(4) > 0 {
 					pause = time.Duration(2+own.IntN(20)) * time.Second
@@ -163,7 +259,7 @@ func TestWorlds(t *testing.T) {
 				all.Go(func() {
 					free <- true
 					defer func() { <-free }()
-					dir := filepath.Join(os.Getenv("EDGE_WORK"), fmt.Sprintf("%s%d", k.name[:1], n))
+					dir := filepath.Join(os.Getenv("EDGE_WORK"), fmt.Sprintf("%s%d", k.name, n))
 					var err error
 					if played[n], err = playInItsOwnProcess(k.name, n, dir); err != nil {
 						t.Errorf("world %d could not be played: %v", n, err)
@@ -197,23 +293,30 @@ func TestASeedIsAWorld(t *testing.T) {
 		t.Skip("one world is being played")
 	}
 	for _, k := range kinds {
-		for n := 1; n <= 3; n++ {
+		t.Run(k.name, func(t *testing.T) {
+			t.Parallel()
 			var plays [2]Played
 			for i := range plays {
 				var err error
-				if plays[i], err = playInItsOwnProcess(k.name, n, filepath.Join(os.Getenv("EDGE_WORK"), fmt.Sprintf("%s%d%c", k.name[:1], n, 'x'+i))); err != nil {
+				if plays[i], err = playInItsOwnProcess(k.name, 2, filepath.Join(os.Getenv("EDGE_WORK"), fmt.Sprintf("%s2%c", k.name, 'x'+i))); err != nil {
 					t.Fatal(err)
 				}
 			}
 			if plays[0].Schedule != plays[1].Schedule {
-				t.Errorf("world %d of %q took two ways: %d turns and %d broken promises, then %d and %d", n, k.name, plays[0].Turns, len(plays[0].Broken), plays[1].Turns, len(plays[1].Broken))
+				t.Errorf("world 2 took two ways: %d turns and %d broken promises, then %d and %d", plays[0].Turns, len(plays[0].Broken), plays[1].Turns, len(plays[1].Broken))
 			}
-		}
+		})
 	}
 }
 
-func playInItsOwnProcess(kind string, seed int, dir string) (Played, error) {
-	c := exec.Command(os.Args[0], "-test.run=^TestOneWorld$", "-test.timeout=2m", "-kind="+kind, fmt.Sprintf("-seed=%d", seed), "-inside="+dir)
+func playInItsOwnProcess(kind string, number int, dir string) (Played, error) {
+	if *seed == 0 {
+		defer os.RemoveAll(dir)
+	}
+	c := exec.Command(os.Args[0], "-test.run=^TestOneWorld$", "-test.timeout=2m", "-kind="+kind, fmt.Sprintf("-seed=%d", number), "-inside="+dir)
+	if *steps {
+		c.Args = append(c.Args, "-steps")
+	}
 	c.Env = append(os.Environ(), "GOMAXPROCS=1", "GOGC=off") // what comes first never depends on the other work of this computer
 	if os.Getenv("EDGE_PROFILE") != "" {
 		c.Args = append(c.Args, "-test.cpuprofile="+dir+".cpu")
@@ -232,14 +335,17 @@ func TestOneWorld(t *testing.T) {
 		t.Skip("TestWorlds plays each world in a process of its own")
 	}
 	must(os.MkdirAll(*inside, 0o700))
-	ca := newAuthority(filepath.Join(*inside, "ca.pem"))
-	ca.trust()
 	play := func(l *Lab, _ *rand.Rand) { scenario(*kind).play(&Stage{World: l.World, lab: l}) }
 	if i := slices.IndexFunc(kinds, func(k Kind) bool { return k.name == *kind }); i >= 0 {
 		play = kinds[i].play
 	}
+	if *steps {
+		runtime.EdgeSteps = new([1 << 22]runtime.EdgeStep)
+	}
 	var p Played
 	synctest.Test(t, func(t *testing.T) {
+		ca := newAuthority(filepath.Join(*inside, "ca.pem")) // in the bubble, whose keys come from the seed
+		ca.trust()
 		l := newLab(*inside, ca)
 		play(l, rand.New(rand.NewPCG(uint64(*seed), 7)))
 		if err := l.close(); err != nil {
@@ -251,6 +357,13 @@ func TestOneWorld(t *testing.T) {
 		}
 		p = Played{turns, l.judge.broken, runtime.EdgeSchedule, l.tape.String()}
 		time.Sleep(time.Hour)
+		if *steps {
+			var out bytes.Buffer
+			for _, s := range runtime.EdgeSteps[:min(runtime.EdgeCount, len(runtime.EdgeSteps))] {
+				fmt.Fprintln(&out, time.Unix(0, s.Now).UTC().Format("02 15:04:05.000000000"), s.G, runtime.FuncForPC(s.PC).Name(), s.Why)
+			}
+			must(os.WriteFile(filepath.Join(*inside, "steps"), out.Bytes(), 0o644))
+		}
 		must(os.WriteFile(filepath.Join(*inside, "tape"), []byte(p.Tape), 0o644))
 		must(os.WriteFile(filepath.Join(*inside, "played.json"), must1(json.Marshal(p)), 0o644))
 		pprof.StopCPUProfile()

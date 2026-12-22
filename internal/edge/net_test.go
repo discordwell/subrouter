@@ -6,8 +6,10 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -24,12 +26,18 @@ type memNet struct {
 	listeners map[string]*memListener
 	conns     map[*memConn]bool
 	port      int
+	made      int // connections, twice
 	// away says what a dial from one machine to an address gets. A nil function means that the way is open.
 	away func(from int32, name string) error
+	// lag is how long a packet takes on the way.
+	lag func(from int32, name string) time.Duration
 }
 
 // errSilent is a way on which every packet is lost: nothing fails, and nothing answers.
 var errSilent = fmt.Errorf("silent")
+
+// errTakes is a machine that is stopped behind an address which still takes connections.
+var errTakes = fmt.Errorf("it takes connections and never answers")
 
 func newMemNet() *memNet {
 	return &memNet{names: map[string]string{}, owner: map[string]int32{}, listeners: map[string]*memListener{}, conns: map[*memConn]bool{}, port: 40000}
@@ -106,11 +114,14 @@ func (n *memNet) Dial(ctx context.Context, timeout time.Duration, network, addre
 	n.port++
 	mine := net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: n.port}
 	n.mu.Unlock()
+	takes := false
 	if !local {
 		mine.IP = net.ParseIP(n.address(from))
 		if away != nil {
 			switch err := away(from, host); err {
 			case nil:
+			case errTakes:
+				takes = true
 			case errSilent:
 				<-ctx.Done()
 				return fail(ctx.Err())
@@ -126,14 +137,24 @@ func (n *memNet) Dial(ctx context.Context, timeout time.Duration, network, addre
 			return fail(&net.DNSError{Err: "no such host", Name: host, IsNotFound: true})
 		}
 	}
-	if l == nil {
+	if l == nil && !takes {
 		return fail(syscall.ECONNREFUSED)
 	}
 	theirs := net.TCPAddr{IP: net.ParseIP(ip), Port: 0}
 	fmt.Sscan(port, &theirs.Port)
 	a, b := newPipe(), newPipe()
-	near := &memConn{n: n, r: a, w: b, from: from, to: host, local: &mine, remote: &theirs}
-	far := &memConn{n: n, r: b, w: a, from: from, to: host, local: &theirs, remote: &mine, by: l}
+	if !local && n.lag != nil {
+		a.lag = n.lag(from, host)
+		b.lag = a.lag
+	}
+	if takes {
+		near := &memConn{n: n, r: a, w: b, from: from, to: host, local: &mine, remote: &theirs}
+		a.lose(true)
+		b.lose(true)
+		return near, nil
+	}
+	near := &memConn{n: n, r: a, w: b, from: from, to: host, within: local, local: &mine, remote: &theirs}
+	far := &memConn{n: n, r: b, w: a, from: from, to: host, within: local, local: &theirs, remote: &mine, by: l}
 	select {
 	case l.conns <- far:
 	case <-l.done:
@@ -142,6 +163,8 @@ func (n *memNet) Dial(ctx context.Context, timeout time.Duration, network, addre
 		return fail(ctx.Err())
 	}
 	n.mu.Lock()
+	n.made += 2
+	near.number, far.number = n.made, n.made+1
 	n.conns[near], n.conns[far] = true, true
 	n.mu.Unlock()
 	return near, nil
@@ -167,12 +190,13 @@ func (n *memNet) connected(l *memListener) bool {
 	return false
 }
 
-// lose ends the connections that a machine opened: with a reset, or in silence, as when its lid was closed.
+// lose ends the connections that a machine opened to others: with a reset, or in silence, as when its lid was closed.
 func (n *memNet) lose(from int32, to string, silent bool) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	for c := range n.conns {
-		if c.from == from && (to == "" || strings.HasPrefix(c.to, to)) {
+	// In the order in which they were made: a map with pointers in it has another order in each process.
+	for _, c := range slices.SortedFunc(maps.Keys(n.conns), func(a, b *memConn) int { return a.number - b.number }) {
+		if c.from == from && !c.within && (to == "" || strings.HasPrefix(c.to, to)) {
 			c.r.lose(silent)
 			c.w.lose(silent)
 			delete(n.conns, c)
@@ -228,13 +252,28 @@ type memPipe struct {
 	mu             sync.Mutex
 	cond           *sync.Cond
 	buf            []byte
+	lag            time.Duration
+	comes          []packet // what is still on the way
 	ended, reset   bool
 	silent         bool
 	readBy, sentBy time.Time
 	readT, sentT   *time.Timer
 }
 
+type packet struct {
+	at   time.Time
+	data []byte
+}
+
 const pipeHolds = 256 << 10
+
+// arrive takes in what has come by now.
+func (p *memPipe) arrive() {
+	for len(p.comes) > 0 && !time.Now().Before(p.comes[0].at) {
+		p.buf = append(p.buf, p.comes[0].data...)
+		p.comes = p.comes[1:]
+	}
+}
 
 func newPipe() *memPipe {
 	p := &memPipe{}
@@ -259,6 +298,7 @@ func (p *memPipe) read(b []byte) (int, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	for {
+		p.arrive()
 		switch {
 		case past(p.readBy):
 			return 0, os.ErrDeadlineExceeded
@@ -269,7 +309,7 @@ func (p *memPipe) read(b []byte) (int, error) {
 			p.buf = p.buf[n:]
 			p.cond.Broadcast()
 			return n, nil
-		case p.ended && !p.silent:
+		case p.ended && !p.silent && len(p.comes) == 0:
 			return 0, io.EOF
 		case len(b) == 0:
 			return 0, nil
@@ -291,6 +331,10 @@ func (p *memPipe) write(b []byte) (int, error) {
 		case p.ended:
 			return sent, syscall.EPIPE
 		case p.silent && len(p.buf) == 0 && len(b)-sent <= pipeHolds:
+			return len(b), nil
+		case p.lag > 0 && !p.silent:
+			p.comes = append(p.comes, packet{time.Now().Add(p.lag), append([]byte(nil), b...)})
+			time.AfterFunc(p.lag, func() { p.mu.Lock(); p.cond.Broadcast(); p.mu.Unlock() })
 			return len(b), nil
 		case len(p.buf) < pipeHolds:
 			n := min(len(b)-sent, pipeHolds-len(p.buf))
@@ -323,6 +367,8 @@ type memConn struct {
 	r, w          *memPipe
 	from          int32
 	to            string
+	within        bool // it never left its machine
+	number        int
 	local, remote net.Addr
 	by            *memListener // who accepted it, at the far end
 }
@@ -358,7 +404,7 @@ func (c *memConn) Close() error {
 	_ = c.CloseWrite()
 	c.r.mu.Lock() // what the other side still sends finds nobody
 	c.r.ended = true
-	c.r.buf = nil
+	c.r.buf, c.r.comes = nil, nil
 	c.r.cond.Broadcast()
 	c.r.mu.Unlock()
 	return nil

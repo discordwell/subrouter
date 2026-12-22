@@ -1,4 +1,4 @@
-//go:build !edge && !darwin && !linux
+//go:build !edge && unix && !darwin && !linux
 
 package edge
 

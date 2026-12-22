@@ -8,13 +8,13 @@ Each promise holds in any situation that a test makes up. The inside of the prog
 
 A chat answered within the hour keeps its account through a restart, a deploy, a closed lid, a network drop, a silent Keychain and a limit for which a reset is claimed, as long as the account can serve it, its owner's share is not reached and the chat stays on its main model.
 
-Held by `place-and-stay`, `a-failing-provider-is-asked-again`, `a-restart-keeps-the-chats`, `a-deploy-under-a-turn`, `a-closed-lid`, `an-outage-of-five-minutes`, and the worlds `calm`, `faults` and `restarts`. Not tested yet: a silent Keychain, and a limit for which a reset is claimed.
+Held by `place-and-stay`, `a-failing-provider-is-asked-again`, `a-restart-keeps-the-chats`, `a-deploy-under-a-turn`, `a-chat-is-placed-during-a-deploy`, `a-closed-lid`, `the-lid-closes-on-a-box`, `esc-on-a-box`, `a-keychain-that-says-nothing`, `no-reading-after-a-claim`, `codex-is-throttled-for-a-moment` and every world.
 
 ### Own outage moves nothing
 
 An outage of your own machine moves no chat: a closed lid, a restart with no network yet, or a gateway that refuses new connections.
 
-Held by `a-closed-lid`, `an-outage-of-an-hour` and the worlds `restarts`, for one machine. Not tested yet: a gateway that refuses new connections while open ones pass.
+Held by `a-closed-lid`, `an-outage-of-an-hour`, `the-lid-closes-on-a-box`, `the-laptop-is-offline-for-a-while`, `a-gateway-refuses-new-connections`, `no-provider-for-a-rented-machine` and the worlds `restarts`, `a-box` and `rented`.
 
 ### Served while anyone can
 
@@ -26,19 +26,19 @@ Held by every turn of every scenario and world.
 
 A turn waits out an outage of up to 8 minutes. Then the client gets a status that it tries again: never a provider's 401, and never a wait of over 60 seconds.
 
-Held by `an-outage-of-five-minutes`, `an-outage-of-an-hour`, `no-login-is-left` and the worlds `faults` and `restarts`.
+Held by `an-outage-of-five-minutes`, `packets-vanish-for-five-minutes`, `an-outage-of-an-hour`, `the-provider-is-gone-for-the-laptop-alone`, `no-login-is-left` and the worlds with faults.
 
 ### Answer whole
 
 An answer arrives whole or visibly broken, and only the client sends a turn again that a box may be running.
 
-Held by `a-failing-provider-is-asked-again` and every turn of the worlds.
+Held by `a-failing-provider-is-asked-again`, `a-long-answer-from-a-box`, `an-answer-breaks-on-its-way-from-a-box`, `a-box-drops-out-under-a-turn`, `codex-meets-its-limit-in-mid-answer` and every turn of the worlds.
 
 ### Refresh token once
 
 A refresh token is presented once, by one machine, by Subrouter or by Claude Code but not both, and its successor is kept whoever leaves.
 
-Held by `a-login-is-renewed-once`, `a-login-is-kept-though-its-asker-left`, `a-renewal-that-takes-twenty-seconds` and every world.
+Held by `a-login-is-renewed-once`, `a-login-is-kept-though-its-asker-left`, `a-renewal-that-takes-twenty-seconds`, `claude-code-renews-first`, `an-account-on-hold`, `a-codex-token-ends-early` and every world.
 
 ### Login survives commands
 
@@ -50,7 +50,7 @@ No test holds this yet.
 
 Subrouter never writes, renews or spends the login that you use yourself, and a session on the pool never changes to it.
 
-No test holds this yet.
+Held by `your-own-codex-login`, for the login of Codex. Not tested yet: a session on the pool that would change to it.
 
 ### Logins stay here
 
@@ -62,7 +62,7 @@ No test holds this yet.
 
 Fable becomes Opus only when every reachable box has said that it has no Fable left. A fork gets Opus where its session is.
 
-Held by `fable-is-opus-only-at-the-end` and the worlds. Not tested yet: a box that says nothing, and a fork.
+Held by `fable-is-opus-only-at-the-end`, `fable-on-the-box` and the worlds. Not tested yet: a box that says nothing, and a fork.
 
 ### Nothing internal leaks
 
@@ -80,13 +80,13 @@ No test holds this yet.
 
 A chat waits 15 minutes for a box that answers nothing. Then it moves for good, to another box first, and to this machine only when every other box is down too or has no room.
 
-No test holds this yet.
+Held by `a-box-is-gone-for-good`, `one-of-two-boxes-dies`, `a-box-that-takes-and-never-answers` and the worlds `a-box` and `rented`.
 
 ### Reset once, never lapses
 
 A saved reset is claimed at most once. Where claims are on, it is claimed in its last hour at the latest, if it still adds something, and its chats stay.
 
-No test holds this yet.
+Held by `a-reset-is-claimed-at-the-wall`, `the-answer-to-a-claim-is-lost`, `no-reading-after-a-claim`, `a-reset-in-its-last-hour`, `a-reset-that-needs-a-limit-in-its-last-hour`, `two-codex-credits`, `empty-accounts-hold-resets`, `empty-accounts-hold-resets-and-nobody-looks`, `a-reset-before-a-free-week` and the worlds `saved-resets`.
 
 ### Nothing spent unasked
 
@@ -98,7 +98,7 @@ No test holds this yet.
 
 Haiku goes on where the week is spent for the big models.
 
-Held by `haiku-goes-on`.
+Held by `haiku-goes-on` and `haiku-when-every-week-is-spent`.
 
 ### Week spent to the end
 
@@ -110,25 +110,25 @@ No test holds this yet.
 
 A pin gets its account wherever it lives, or a refusal that names it and that the client does not send again. While a box that may have it is out of reach, the turn waits.
 
-Held by `a-pin`, for one machine.
+Held by `a-pin`, and by `a-pin-on-a-box` for an account that lives there. Not tested yet: a box that is out of reach.
 
 ### Pinned only untouched
 
 An account that you keep for pinned sessions serves those and nothing else.
 
-No test holds this yet.
+Held by `an-account-for-pins`, and `the-profile-of-a-bare-claude` for the profile that a bare claude starts on.
 
 ### Burst fits
 
 A burst puts no more chats on an account than it takes while another account has room.
 
-No test holds this yet.
+Held by `forty-chats-at-once`, which only asks that two accounts share them. Not tested yet: how many each takes.
 
 ### Holdout kept
 
 What you keep back on an account stays back, from chats that run there too, until the last 24 hours of its week.
 
-No test holds this yet.
+Held by `a-share-that-is-kept`.
 
 ### No token, no service
 
@@ -142,7 +142,7 @@ The owner decides about a gap: a daemon with neither an admin token nor an impor
 
 A refusal names every account, the reason, and a time still to come.
 
-No test holds this yet.
+Held by every refusal with a time in it, and by `both-windows-are-spent`: an account must be free at that time. Not tested yet: that every account and its reason is named.
 
 ### Update without a gap
 
