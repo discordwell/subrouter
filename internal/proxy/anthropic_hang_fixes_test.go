@@ -20,7 +20,7 @@ import (
 // The outbound transport streams responses, so it must not have an overall
 // deadline — but the wait for response headers has to be bounded, or an
 // upstream that accepts a request and goes silent holds the client request,
-// its goroutine, and its upload-limiter slot forever.
+// its goroutine, and its upload slot forever.
 func TestOutboundTransportBoundsResponseHeaderWait(t *testing.T) {
 	transport := NewOutboundTransport()
 	if transport.ResponseHeaderTimeout <= 0 {
@@ -28,21 +28,20 @@ func TestOutboundTransportBoundsResponseHeaderWait(t *testing.T) {
 	}
 }
 
-// Ordinary-sized POSTs must not contend for the upload limiter. Large POSTs
+// Ordinary-sized POSTs must not wait for an upload slot. Large POSTs
 // release their slot after the request body is uploaded, before a long
 // response finishes, so a slow turn cannot block another upload.
-func TestSmallPostsBypassUploadLimiter(t *testing.T) {
-	limiter := make(chan struct{}, 1)
-	limiter <- struct{}{} // limiter fully occupied
+func TestSmallPostsNeedNoUploadSlot(t *testing.T) {
+	slots := newUploadSlots(1, time.Minute)
+	slots.slots <- struct{}{} // every slot taken
 
 	served := false
-	transport := replayablePostRetryTransport{
+	transport := uploadSlotTransport{
 		base: bedrockRoundTripFunc(func(*http.Request) (*http.Response, error) {
 			served = true
 			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(""))}, nil
 		}),
-		maxAttempts: 1,
-		limiter:     limiter,
+		slots: slots,
 	}
 
 	small, err := http.NewRequestWithContext(context.Background(), http.MethodPost, "https://example.invalid/v1/messages", strings.NewReader(`{}`))
@@ -52,7 +51,7 @@ func TestSmallPostsBypassUploadLimiter(t *testing.T) {
 	small.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader(`{}`)), nil }
 	response, err := transport.RoundTrip(small)
 	if err != nil {
-		t.Fatalf("small POST should bypass a full limiter, got %v", err)
+		t.Fatalf("small POST should need no slot, got %v", err)
 	}
 	if err := response.Body.Close(); err != nil {
 		t.Fatal(err)
@@ -63,7 +62,7 @@ func TestSmallPostsBypassUploadLimiter(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
-	bigBody := strings.Repeat("x", replayablePostLimiterMinBytes)
+	bigBody := strings.Repeat("x", largeUploadMinBytes)
 	big, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://example.invalid/v1/messages", strings.NewReader(bigBody))
 	if err != nil {
 		t.Fatal(err)
@@ -72,16 +71,16 @@ func TestSmallPostsBypassUploadLimiter(t *testing.T) {
 	bigResponse, err := transport.RoundTrip(big)
 	if err == nil {
 		_ = bigResponse.Body.Close()
-		t.Fatal("large POST should wait on the full limiter and fail on context timeout")
+		t.Fatal("large POST should wait for a slot until its client gives up")
 	}
 }
 
-func TestLargePostReleasesUploadLimiterBeforeResponse(t *testing.T) {
-	limiter := make(chan struct{}, 1)
+func TestLargePostGivesItsUploadSlotBackBeforeTheResponse(t *testing.T) {
+	slots := newUploadSlots(1, time.Minute)
 	uploaded := make(chan struct{})
 	allowResponse := make(chan struct{})
 	var calls atomic.Int32
-	transport := replayablePostRetryTransport{
+	transport := uploadSlotTransport{
 		base: bedrockRoundTripFunc(func(req *http.Request) (*http.Response, error) {
 			call := calls.Add(1)
 			if _, err := io.Copy(io.Discard, req.Body); err != nil {
@@ -93,10 +92,9 @@ func TestLargePostReleasesUploadLimiterBeforeResponse(t *testing.T) {
 			}
 			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(""))}, nil
 		}),
-		maxAttempts: 1,
-		limiter:     limiter,
+		slots: slots,
 	}
-	body := strings.Repeat("x", replayablePostLimiterMinBytes)
+	body := strings.Repeat("x", largeUploadMinBytes)
 	first, err := http.NewRequest(http.MethodPost, "https://example.invalid/v1/messages", strings.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
@@ -139,12 +137,12 @@ func TestLargePostReleasesUploadLimiterBeforeResponse(t *testing.T) {
 	}
 }
 
-func TestLargePostKeepsUploadLimiterUntilBodyClose(t *testing.T) {
-	limiter := make(chan struct{}, 1)
+func TestLargePostKeepsItsUploadSlotUntilTheBodyCloses(t *testing.T) {
+	slots := newUploadSlots(1, time.Minute)
 	firstReturned := make(chan struct{})
 	firstBody := make(chan io.ReadCloser, 1)
 	var calls atomic.Int32
-	transport := replayablePostRetryTransport{
+	transport := uploadSlotTransport{
 		base: bedrockRoundTripFunc(func(req *http.Request) (*http.Response, error) {
 			if calls.Add(1) == 1 {
 				firstBody <- req.Body
@@ -156,10 +154,9 @@ func TestLargePostKeepsUploadLimiterUntilBodyClose(t *testing.T) {
 			}
 			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(""))}, nil
 		}),
-		maxAttempts: 1,
-		limiter:     limiter,
+		slots: slots,
 	}
-	body := strings.Repeat("x", replayablePostLimiterMinBytes)
+	body := strings.Repeat("x", largeUploadMinBytes)
 	newRequest := func(ctx context.Context) *http.Request {
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://example.invalid/v1/messages", strings.NewReader(body))
 		if err != nil {

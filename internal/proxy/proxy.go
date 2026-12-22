@@ -9306,8 +9306,8 @@ func (s Server) proxyHandler() http.Handler {
 				path:        proxyRequest.URL.Path,
 				upstream:    upstream.Host,
 				maxAttempts: postMaxAttempts,
-				limiter:     replayablePostUploadLimiter,
 			}
+			attempt.uploads = largeUploads
 			// Installed by default (upstream #389): without the failover it only
 			// retries capacity failures on the session's own account (its prompt
 			// cache lives there); the failover adds account switching.
@@ -14654,20 +14654,6 @@ func (s Server) usageLimitRetryMaxAttempts(ctx context.Context, provider account
 	return replayablePostMaxAttempts
 }
 
-const replayablePostMaxConcurrentUploads = 4
-
-// replayablePostLimiterMinBytes exempts ordinary requests from the upload
-// limiter. The limiter exists to keep a few concurrent huge uploads from
-// saturating the uplink; the body is already buffered in memory before the
-// transport runs, so the limiter bounds bandwidth, not memory. Release each
-// slot when its request body reaches EOF. Holding a slot through a long
-// response made later large requests wait behind four unrelated turns and
-// inflated their proxy-side time to first byte. Requests below this size skip
-// the limiter entirely.
-const replayablePostLimiterMinBytes = 8 << 20
-
-var replayablePostUploadLimiter = make(chan struct{}, replayablePostMaxConcurrentUploads)
-
 func retryableResponsesPostRequest(r *http.Request) bool {
 	if r == nil || r.Method != http.MethodPost {
 		return false
@@ -14759,7 +14745,6 @@ type replayablePostRetryTransport struct {
 	path        string
 	upstream    string
 	maxAttempts int
-	limiter     chan struct{}
 	// budget is the retry allowance when the layer is used standalone; in the
 	// request stack the attempt state carries the shared one. Nil is reserved
 	// for standalone/unbounded use.
@@ -17697,7 +17682,7 @@ func (t replayablePostRetryTransport) RoundTrip(req *http.Request) (*http.Respon
 	attemptReq := req
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
 		trace := newUploadAttemptTrace(attemptReq.ContentLength)
-		response, err := t.roundTrip(a, trace.attach(attemptReq), addressed)
+		response, err := a.send(t.base, trace.attach(attemptReq), addressed)
 		retryStatus := err == nil && retryablePostUpstreamStatus(response)
 		retryTransportErr := err != nil && retryablePostTransportError(err)
 		if (!retryStatus && !retryTransportErr) || !a.replayable() || req.Context().Err() != nil || attempt == maxAttempts || !a.consume() {
@@ -17752,7 +17737,7 @@ func (t replayablePostRetryTransport) RoundTrip(req *http.Request) (*http.Respon
 			return response, err
 		}
 	}
-	return t.roundTrip(a, req, addressed)
+	return a.send(t.base, req, addressed)
 }
 
 // retryBackoff returns how long to wait before the attempt after n.
@@ -17794,68 +17779,6 @@ func sleepForRetry(ctx context.Context, d time.Duration) bool {
 	case <-ctx.Done():
 		return false
 	}
-}
-
-func (t replayablePostRetryTransport) roundTrip(a *upstreamAttempt, req *http.Request, addressed accounts.Account) (*http.Response, error) {
-	if t.limiter == nil {
-		return a.send(t.base, req, addressed)
-	}
-	// Only genuinely large uploads contend for a slot. Zero means unknown as
-	// well as empty (the client convention for a chunked body), so bypass
-	// only on a known positive below-threshold length or a definitely-empty
-	// body; unknown lengths are treated as large.
-	if (req.ContentLength > 0 && req.ContentLength < replayablePostLimiterMinBytes) ||
-		(req.ContentLength == 0 && (req.Body == nil || req.Body == http.NoBody)) {
-		return a.send(t.base, req, addressed)
-	}
-	select {
-	case t.limiter <- struct{}{}:
-	case <-req.Context().Done():
-		return nil, req.Context().Err()
-	}
-	release := sync.OnceFunc(func() { <-t.limiter })
-	// A response may stream for minutes after the body is uploaded. Do not
-	// block unrelated requests from uploading their own body during that time.
-	if req.Body == nil || req.Body == http.NoBody {
-		release()
-	} else {
-		copy := new(http.Request)
-		*copy = *req
-		copy.Body = &uploadLimiterBody{ReadCloser: req.Body, release: release}
-		req = copy
-	}
-	response, err := a.send(t.base, req, addressed)
-	// On an early transport error, close the wrapped body so it releases the
-	// slot. A successful response may be returned before the transport has
-	// finished reading the request body, so leave that slot to the wrapper's
-	// EOF or Close callback.
-	if err != nil && req.Body != nil && req.Body != http.NoBody {
-		_ = req.Body.Close()
-	}
-	return response, err
-}
-
-// uploadLimiterBody releases the upload slot when the transport finishes with
-// the request body rather than when response headers arrive.
-type uploadLimiterBody struct {
-	io.ReadCloser
-	release func()
-}
-
-// Read forwards body data and releases the slot at EOF or on a read error.
-func (b *uploadLimiterBody) Read(p []byte) (int, error) {
-	n, err := b.ReadCloser.Read(p)
-	if err != nil {
-		b.release()
-	}
-	return n, err
-}
-
-// Close releases the slot when the transport abandons the request body.
-func (b *uploadLimiterBody) Close() error {
-	err := b.ReadCloser.Close()
-	b.release()
-	return err
 }
 
 func retryablePostUpstreamStatus(response *http.Response) bool {
@@ -17968,7 +17891,7 @@ const (
 	// The transport deliberately has no overall deadline (responses stream),
 	// and dial and TLS are individually bounded — but the wait for response
 	// headers was not: an upstream that accepted the request and then went
-	// silent held the client request, its goroutine, and its upload-limiter
+	// silent held the client request, its goroutine, and its upload
 	// slot forever. Ten minutes is far above any observed legitimate
 	// time-to-first-byte, including non-streaming Bedrock invokes of
 	// long-thinking models, while turning a blackholed connection from a

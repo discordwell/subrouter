@@ -6935,3 +6935,16 @@ Five tests in `cmd/subrouter` are red under `sr-local-ci` on the Mac at every co
 - Knobs: none.
 - Code: `session/store.go` (`loadLocked`, `sweepLocked`, `saveLocked`)
 - Tests: `TestALookupDoesNotReadAnUnchangedStoreAgain` (16,066 allocations a lookup before), `TestAStoreSeesWhatAnotherProcessWrote`, `TestAWriteThatFailedIsNotRemembered`, `TestAnUnchangedStoreStillDropsExpiredEmails`
+
+## 151. Nothing that is stuck holds up the rest
+
+### 151.1. A large turn that moves to another account gives its upload slot back
+
+- What: a request body of 8 MiB or more takes one of 4 upload slots only while the provider's connection reads it, and waits for one at most 30 seconds. After that it is sent without one.
+- Why: the slot was taken around all the retry layers, and given back when the body was read or closed. A turn that moved to another account before anything was sent went on with a new copy of its body, and nobody read or closed the first, so its slot was lost until the next restart. An admission spill does that, and so do a paused account and an account another turn has just marked. After four, every large turn waited until its client gave up at about 300 seconds, then came back and waited again.
+- Seen on 2026-12-22 on a box: 73 such waits from 02:30Z on, again from the fourth minute after a restart, and small turns served beside them throughout.
+- The other ways out were checked and give the slot back: a client that leaves while its turn waits or uploads, a 429 before the body is read, a failed dial, a turn a peer refuses.
+- Changed besides: a large turn takes its place in the account's admission queue first and the slot second. Before, four large turns queued for one busy account held up those of every other.
+- Knobs: none. The numbers are `maxLargeUploads`, `largeUploadMinBytes` and `largeUploadMaxWait`.
+- Code: `internal/proxy/upload_slots.go`, `internal/proxy/upstream_attempt.go` (`inflightAttemptTransport`)
+- Tests: `TestLargeTurnsKeepBeingServedHoweverTheyMove`, `TestAnUploadSlotComesBackHoweverTheAttemptEnds`, `TestALargePostIsSentWithoutASlotWhenNoneComesFree`
