@@ -504,8 +504,8 @@ Fixed by [PATCHES.md §134](PATCHES.md). This affects every `claude-route` befor
 - **A session that is already running keeps the flags it started with.** The shim refreshes the copy only before a launch. Whether Claude Code reads the saved copy again while it runs is not tested, so restart a session that was switched.
 - **A process that is not pooled can still write its own answer between two pool launches.** The next pool launch writes over it. Whether pool sessions that are already running read it is not tested.
 - **A `claude` started from a pool session's Bash tool does not ask.** It takes route `inherited` and reads the copy its parent's launch wrote.
-- **A new Claude Code build can hide its client key.** The shim reads the key out of the binary's `return"sdk-...` function. A build without that form, or with two such keys, gets no refresh until the scan learns the new form, and `launch.log` says `flags=skipped (no single GrowthBook client key in <binary>)`.
-- **Each pool launch waits for one request to Anthropic,** about half a second, and up to 3 seconds when the daemon does not answer.
+- **A new Claude Code build can bring a client key the shim cannot see.** It happened from 2.1.339 to 2.1.354 (§147). The shim now tries every string in the build that has a key's form, and the last key that worked. A build that hides a new key gets no refresh, and `claude-route status` says `flags now:   NOT REFRESHED`.
+- **A launch that does not get its answer within 3 seconds runs on the copy it found** (§147). The answer is saved for the next launch. If another login had written that copy, that one session has the wrong flags: restart it.
 - **A lock that a crashed Claude Code left behind keeps the refresh off** until a running Claude Code clears it on its next config save.
 
 ## Before §136: Codex account words went to Codex as prompts, and a switch took accounts out of serving silently

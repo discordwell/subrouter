@@ -6885,3 +6885,23 @@ Five tests in `cmd/subrouter` are red under `sr-local-ci` on the Mac at every co
 - Knob: `SUBROUTER_BUDGET_ROUTING`, off by default. Temporary: it goes with the rules it replaces.
 - Code: `selectacct/budget.go`, `selectacct/explain.go` (`compare`), `internal/proxy/remote_pool_decide.go` (`unreadPeers`), `internal/poolsim/router.go`
 - Tests: `TestRankingOnBudgetIsAStrictWeakOrdering`, `TestTheVerdictAndTheRankingAgree`, `TestEveryGateHoldsAgainstTheAccountThatLosesFirst`, `TestTheRealSchedulerKeepsTheModelsResult`, and end to end in `internal/proxy/budget_routing_test.go`: a burst, a peer nobody has read, and the first session after a restart
+
+## 147. A pool launch finds the flag client key in Claude Code's bytecode builds, and a slow answer holds no launch
+
+- What: the flag refresh of §134 works again on Claude Code 2.1.339 and later. The shim takes every `sdk-` followed by 16 letters or digits in the build as a possible key, whatever stands around it, and asks with the likeliest first: the one whose letters change case most often. When Anthropic refuses a key (a 4xx, or an answer with no flags), the shim tries the next one, four at most.
+- What: the key that was answered is noted. It goes first while a new build still holds it, and after what the build does show when it does not. So a build that packs its strings another way still gets its flags while the key stays the same.
+- What: the version comes from `claude --version`, once per build, and not from a comment in the program.
+- What: a launch waits 3 seconds at most for all of this, the scan of a new build included. The work goes on without it for up to 30 seconds a request, and the answer is saved for the next launch. `launch.log` then says `flags=pending`.
+- What: a copy that the shim wrote within the last hour, for the same build, is not asked for again (`flags=fresh`). An hour is how often Claude Code asks for its own login's flags. A copy with any other stamp may be another login's, so it is always asked for, as §134 has it.
+- What: `claude-route status` has a `flags now:` line from a dry run: `working`, `SLOW`, or `NOT REFRESHED` with the reason. Each says when the copy that pool sessions read was saved.
+- Why: up to 2.1.337 a build carried its JavaScript as text, and the shim looked for `return"sdk-..."` and `// Version:`. From 2.1.339 a build is bytecode with its strings run together, and has neither. On 2026-12-21 every pool launch on 2.1.354 logged `flags=skipped`, only the log said so, and pool sessions read flags saved on 2026-12-17.
+- Why no launch waits longer: that evening, at a load average of 253, Anthropic's answer took 12.3 seconds through the daemon, against 0.24 to 0.44 in §134. With §134's limit of 3 seconds, each launch would have waited 3 seconds and refreshed nothing. Starting Python for the freshness check alone took 1.8 seconds, so the shell does it.
+- What the old copy cost: 73 of the 1,836 flags in both lists differed, 232 were new and 45 were gone. The flags that gate Fable and Opus and the one-hour cache were the same. In requests to a stub, model, effort, cache time, thinking and tools were the same too, for a main turn and a subagent, and neither list compacted a context of 450k tokens under `-p`. A subagent had an older system prompt.
+- What did not change in Claude Code, read off its own requests to a loopback stub, 2.1.334 beside 2.1.354: the key, the two paths, the body, the headers and the saved fields. It asks `/api/eval-authed/` when `tengu_gb_eval_authed_enable` is on and `/api/eval/` otherwise.
+- Why the refresh stays: a pool session on 2.1.354 still never asks for its flags. Launched with `-p` and interactively over the socket, and with `-p` over the TCP port, it sent no flag request. It does read the saved copy: with the owner's saved flags its first request asked for message threads and inline tools, and with none it asked for neither.
+- What it cannot do: a launch that did not wait for its answer runs on the copy it found. If another login had written that copy, that one session has the wrong flags.
+- A build that an older shim noted as having no key is scanned again.
+- Knobs: `CLAUDE_ROUTE_FLAGS_WAIT`, the seconds a launch waits (3)
+- Code: `ops/bin/claude-route` (`flags_py`: `scan`, `version_of`, `client`, `note_copy`; the shim's `refresh_flags`, `fetch_flags`, `flags_fresh`; `cmd_status`, `flags_age`)
+- Tests: `route-flags-find-the-client-key-of-every-build`, which failed before the change with the reason the live log gave, and `route-a-slow-flag-answer-holds-no-launch-and-still-lands`
+- Amends: §134.1 (every launch asked, and curl gave up after 3 seconds), §134.2

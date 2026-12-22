@@ -326,6 +326,8 @@ exec "$@"'
   # The feature flags claude-route asks for (PATCHES §134), at the socket and the port:
   #   FAKE_FLAGS               a file with the answer to POST /api/eval-authed/<key> (unset: 404)
   #   FAKE_FLAGS_CODE          its status (default 200)
+  #   FAKE_FLAGS_SLOW          the seconds that answer takes (default: none)
+  #   FAKE_FLAGS_KEY           the one client key it is given for (default: any; another gets 404)
   #   FAKE_REQ_BODY            a file each request body (-d) is written to
   stub curl '
 url=""; out=""; fmt=""; auth=""; import=""; failflag=0; sock=""; method=GET; maxtime=""
@@ -397,7 +399,7 @@ if [ -n "$sock" ]; then
         word=serving; [ -n "$sup" ] && word=owned_by_supervisor; word=${FAKE_CLAUDE_WORD:-$word}
         case "$lpath" in
           /_subrouter/health) body="{\"ok\": true, \"claude_socket\": \"$word\"${FAKE_PIN_CONTROL_PLANE:+, \"pin_control_plane\": \"$FAKE_PIN_CONTROL_PLANE\"}}" ;;
-          /api/eval-authed/*) if [ -n "${FAKE_FLAGS:-}" ]; then code=${FAKE_FLAGS_CODE:-200}; body=$(cat "$FAKE_FLAGS"); else code=404; fi ;;
+          /api/eval-authed/*) if [ -n "${FAKE_FLAGS:-}" ] && [ "${lpath##*/}" = "${FAKE_FLAGS_KEY:-${lpath##*/}}" ]; then code=${FAKE_FLAGS_CODE:-200}; body=$(cat "$FAKE_FLAGS"); [ -z "${FAKE_FLAGS_SLOW:-}" ] || /bin/sleep "$FAKE_FLAGS_SLOW"; else code=404; fi ;;
           *) code=404 ;;
         esac ;;
       drain)
@@ -525,7 +527,7 @@ else
       else
         body="{\"account\":{\"email\":\"pool@example.com\"}}"
       fi ;;
-    /api/eval-authed/*) if [ -n "${FAKE_FLAGS:-}" ]; then code=${FAKE_FLAGS_CODE:-200}; body=$(cat "$FAKE_FLAGS"); else code=404; fi ;;
+    /api/eval-authed/*) if [ -n "${FAKE_FLAGS:-}" ] && [ "${lpath##*/}" = "${FAKE_FLAGS_KEY:-${lpath##*/}}" ]; then code=${FAKE_FLAGS_CODE:-200}; body=$(cat "$FAKE_FLAGS"); [ -z "${FAKE_FLAGS_SLOW:-}" ] || /bin/sleep "$FAKE_FLAGS_SLOW"; else code=404; fi ;;
     *) code=404 ;;
   esac
 fi
@@ -4581,6 +4583,7 @@ run_shim() { # env-assignments... -- shim args...
   run_sandboxed PATH="$H/.claude-route/bin:$C/real:$C/bin:/usr/bin:/bin" HOME="$H" TMPDIR="$C/tmp" \
     CLAUDE_ROUTE_HOME="$H/.claude-route" CLAUDE_ROUTE_SOCKET="$H/.subrouter/claude.sock" \
     FAKE_LOG="$C/log" FAKE_RUNNING="$C/launchd/running" FAKE_LAUNCHD="$C/launchd" \
+    CLAUDE_ROUTE_FLAGS_WAIT=30 \
     FAKE_CLAUDE_SOCKET="$H/.subrouter/claude.sock" ${envs[@]+"${envs[@]}"} -- "$SHIM" "$@"
 }
 # Pool mode with the daemon's Claude socket answering. `[ -S ]` needs only the
@@ -5037,13 +5040,18 @@ write_flags_config() { # path
 JSON
   chmod 600 "$1"; cp -p "$1" "$1.orig"
 }
-# The shim in pool mode in front of a Claude Code build that carries a GrowthBook client key and its
-# version, the config above, and the daemon's answer: entries with a value, one with only a default,
-# and two Claude Code skips.
+# A Claude Code build as they are since 2.1.339: bytecode, with its strings run together, so words
+# follow the client key at once and also follow another "sdk-". $1 is what the key's place holds.
+flags_build() {
+  printf '#!/bin/bash\n# previewFormatsdk-urloptionalDescriptionrefused.aiff%sabper_task_stop\nif [ "$1" = --version ]; then echo "2.1.999 (Claude Code)"; else env; fi\n' "$1" > "$C/real/claude"
+}
+# The shim in pool mode in front of a Claude Code build that carries a GrowthBook client key, the
+# config above, and the daemon's answer: entries with a value, one with only a default, and two
+# Claude Code skips.
 route_flags_setup() {
   route_shim_setup; route_shim_pool
   rm -f "$H/.claude/settings.json"   # it names a route, and a route word refuses then
-  printf '#!/bin/bash\n# // Version: 2.1.999\n# function uW(){return"%s"}\nenv\n' "$FLAGS_KEY" > "$C/real/claude"
+  flags_build "$FLAGS_KEY"
   write_flags_config "$H/.claude.json"
   cat > "$C/flags.json" <<'JSON'
 {"features": {
@@ -5154,13 +5162,85 @@ if begin route-a-failed-flag-fetch-changes-nothing; then
   run_shim FAKE_FLAGS="$C/flags.json" -- -p hi
   expect_rc 0; [ -e "$H/.claude.json" ] && bad "a config was made" || ok
   write_flags_config "$H/.claude.json"
-  # A build with no client key, or two, asks nothing.
-  : > "$C/log"
+  # A build with no client key, on a machine that never had one, asks nothing.
+  rm -f "$H/.claude-route/flags-client.tsv"; : > "$C/log"
   printf '#!/bin/bash\nenv\n' > "$C/real/claude"
-  failed "no single GrowthBook client key in $C/real/claude)" FAKE_FLAGS="$C/flags.json"
-  printf '#!/bin/bash\n# // Version: 2.1.999\n# return"%s" return"sdk-OtherKey12345678"\nenv\n' "$FLAGS_KEY" > "$C/real/claude"
-  failed "no single GrowthBook client key in $C/real/claude)" FAKE_FLAGS="$C/flags.json"
+  failed "no GrowthBook client key in $C/real/claude)" FAKE_FLAGS="$C/flags.json"
   expect_no_log "eval-authed"
+  finish
+fi
+
+# Claude Code 2.1.339 to 2.1.354 got no refresh at all: the shim looked for the source text around the
+# key, and those builds hold none (PATCHES §147).
+if begin route-flags-find-the-client-key-of-every-build; then
+  route_flags_setup
+  asked() { sed -n 's|^curl unix .*/eval-authed/||p' "$C/log" | tr '\n' ' '; }
+  launch() { # the keys it must ask for, in order, then the env of the run
+    local want="$1"; shift
+    : > "$C/log"; write_flags_config "$H/.claude.json"; t0=$(now_ms)
+    run_shim FAKE_FLAGS="$C/flags.json" "$@" -- -p hi
+    expect_rc 0; expect_flags_written "$H/.claude.json" "$t0"
+    [ "$(asked)" = "$want " ] && ok || bad "asked for '$(asked)', want '$want'"
+  }
+  # The shim before this one noted this very build as having no key.
+  "$PY3" -c 'import os, sys; p = os.path.realpath(sys.argv[1]); s = os.stat(p); print(p, s.st_size, s.st_mtime_ns, "-", "-", sep="\t")' "$C/real/claude" > "$H/.claude-route/flags-client.tsv"
+  launch "$FLAGS_KEY"
+  # The next build hides the key: the last one that worked is asked for after what the build holds.
+  flags_build ""
+  launch "sdk-urloptionalDescr $FLAGS_KEY" FAKE_FLAGS_KEY="$FLAGS_KEY"
+  launch "$FLAGS_KEY" FAKE_FLAGS_KEY="$FLAGS_KEY"
+  # A build with a new key: the old one, which it does not hold, is not asked for.
+  flags_build sdk-OtherKey12345678
+  launch sdk-OtherKey12345678 FAKE_FLAGS_KEY=sdk-OtherKey12345678
+  # status says whether a launch would be served now, and how old the copy sessions read is.
+  write_flags_config "$H/.claude.json"
+  run_route_as "$ROUTE_SH" PATH="$H/.claude-route/bin:$C/real:$C/bin:/usr/bin:/bin" CLAUDE_ROUTE_SOCKET="$H/.subrouter/claude.sock" TZ=UTC FAKE_FLAGS="$C/flags.json" -- status
+  expect_out "flags now:   working, would refresh 4 flags in $H/.claude.json (the copy there is from 2026-11-30 "
+  run_route_as "$ROUTE_SH" PATH="$H/.claude-route/bin:$C/real:$C/bin:/usr/bin:/bin" CLAUDE_ROUTE_SOCKET="$H/.subrouter/claude.sock" TZ=UTC -- status
+  expect_out "flags now:   NOT REFRESHED, skipped (the daemon answered 404) (the copy there is from 2026-11-30 "
+  expect_config_unchanged "$H/.claude.json"
+  finish
+fi
+
+# On 2026-12-21 the flag request took 12 seconds on a loaded Mac. Every launch waited 3 for it, gave
+# up, and left the old flags in place (PATCHES §147).
+if begin route-a-slow-flag-answer-holds-no-launch-and-still-lands; then
+  route_flags_setup
+  t0=$(now_ms)
+  run_shim FAKE_FLAGS="$C/flags.json" FAKE_FLAGS_SLOW=8 CLAUDE_ROUTE_FLAGS_WAIT=1 -- -p hi
+  took=$(($(now_ms) - t0))
+  expect_rc 0; expect_line "CLAUDE_ROUTE_ACTIVE=pool"
+  [ "$took" -lt 7000 ] && ok || bad "the launch and its output took $took ms of an 8 second answer"
+  expect_config_unchanged "$H/.claude.json"
+  grep -q " flags=pending (no answer in 1 s; a launch saves it when it comes)" "$H/.claude-route/launch.log" && ok || bad "launch.log does not say the answer is pending"
+  for _ in $(seq 1 150); do cmp -s "$H/.claude.json.orig" "$H/.claude.json" || break; /bin/sleep 0.2; done
+  expect_flags_written "$H/.claude.json" "$t0"
+  # The copy this shim wrote within the hour is not asked for again.
+  cp -p "$H/.claude.json" "$C/written.json"
+  for _ in $(seq 1 50); do [ "$(wc -l < "$H/.claude-route/flags-client.tsv")" -ge 2 ] && break; /bin/sleep 0.2; done
+  : > "$C/log"
+  run_shim FAKE_FLAGS="$C/flags.json" -- -p hi
+  expect_rc 0; expect_no_log "eval-authed"
+  cmp -s "$C/written.json" "$H/.claude.json" && ok || bad "a fresh copy was written again"
+  grep -q " flags=fresh, saved 0 min ago" "$H/.claude-route/launch.log" && ok || bad "launch.log does not say the copy is fresh"
+  # It is asked for again once it is over an hour old, once another process has saved its own, and
+  # for another build.
+  "$PY3" - "$H/.claude.json" "$H/.claude-route/flags-client.tsv" <<'PY'
+import re, sys
+conf, note = sys.argv[1:3]
+text, row = open(conf).read(), open(note).read()
+stamp = re.search(r'"cachedFeatureFlagsAt": (\d+)', text).group(1)
+old = str(int(stamp) - 3601000)
+open(conf, "w").write(text.replace(stamp, old)); open(note, "w").write(row.replace(stamp, old))
+PY
+  t0=$(now_ms); : > "$C/log"; run_shim FAKE_FLAGS="$C/flags.json" -- -p hi
+  expect_log "eval-authed"; expect_flags_written "$H/.claude.json" "$t0"
+  write_flags_config "$H/.claude.json"
+  t0=$(now_ms); : > "$C/log"; run_shim FAKE_FLAGS="$C/flags.json" -- -p hi
+  expect_log "eval-authed"; expect_flags_written "$H/.claude.json" "$t0"
+  flags_build "${FLAGS_KEY}ed"; touch -t 203001010000 "$C/real/claude"
+  : > "$C/log"; run_shim FAKE_FLAGS="$C/flags.json" -- -p hi
+  expect_log "eval-authed"
   finish
 fi
 

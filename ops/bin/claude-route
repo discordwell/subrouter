@@ -450,16 +450,16 @@ flags_py() {
     cat <<'FLAGS_PY'
 # claude-route flag helper (PATCHES §134). Prints one line of outcome, or with `ask` the request.
 #   ask <claude binary> <client cache> <config> <plan>
-#       the GrowthBook client key, the User-Agent and the request body, one per line
-#   merge <config> <answer file> [--dry-run]
+#       the GrowthBook client keys to try, in order and joined by commas, the User-Agent and the
+#       request body, one per line
+#   merge <config> <answer file> <client cache> <the key that was answered> [--dry-run]
 #       "refreshed N flags" (or with --dry-run "would refresh N flags in <config>")
 # Anything that stops it prints "skip: <why>" and changes nothing.
-import json, mmap, os, re, sys, tempfile, time
+import json, mmap, os, re, subprocess, sys, tempfile, time
 
 MAPS = ("cachedFeatureFlags", "cachedGrowthBookFeatures")
 STAMPS = ("cachedFeatureFlagsAt", "cachedGrowthBookFeaturesAt")
-KEY_RE = re.compile(rb'return"(sdk-[A-Za-z0-9]{16})"')
-VERSION_RE = re.compile(rb"// Version: ([0-9]+\.[0-9]+\.[0-9]+)")
+KEY_RE = re.compile(rb"sdk-[A-Za-z0-9]{16}")
 
 
 def skip(why):
@@ -468,47 +468,85 @@ def skip(why):
 
 
 def scan(path):
-    """The GrowthBook client keys a Claude Code build returns, and its version."""
-    keys, version = set(), None
+    """What can be the client key in a Claude Code build, likeliest first. Since 2.1.339 a build is
+    bytecode with its strings run together: nothing marks a key's end, and words after another
+    "sdk-" look like one. A key made at random changes case far more often than words do."""
+    keys = set()
     with open(path, "rb") as f:
         if os.fstat(f.fileno()).st_size == 0:
-            return keys, version
+            return []
         with mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
-            i = m.find(b'return"sdk-')
+            i = m.find(b"sdk-")
             while i >= 0:
                 hit = KEY_RE.match(m, i)
                 if hit:
-                    keys.add(hit.group(1).decode())
-                i = m.find(b'return"sdk-', i + 1)
-            v = m.find(b"// Version: ")
-            hit = VERSION_RE.match(m, v) if v >= 0 else None
-            version = hit.group(1).decode() if hit else None
-    return keys, version
+                    keys.add(hit.group().decode())
+                i = m.find(b"sdk-", i + 1)
+    return sorted(keys, key=lambda k: (-len(re.findall("[a-z]+|[A-Z]+|[0-9]+", k)), k))
 
 
-def client(binary, cache):
-    """(key, version, path) of the build the launch runs. A scan reads the whole binary, so its
-    result is kept per build (path, size, mtime) in the cache, a miss as "-"."""
-    real = os.path.realpath(binary)
-    st = os.stat(real)
-    ident = [real, str(st.st_size), str(st.st_mtime_ns)]
+def version_of(binary):
+    """What the build answers to --version. CLAUDE_ROUTE=off, so that a wrapper which hands this
+    back to the shim does not start another refresh."""
+    try:
+        out = subprocess.run([binary, "--version"], env=dict(os.environ, CLAUDE_ROUTE="off"), timeout=5,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    hit = re.match(rb"[0-9]+\.[0-9]+\.[0-9]+", out)
+    return hit.group().decode() if hit else None
+
+
+def read_note(cache):
+    """[path, size, mtime, keys, version] of the build scanned last, or [] without a key or version."""
     try:
         with open(cache) as f:
             row = f.readline().rstrip("\n").split("\t")
-        if row[:3] == ident and len(row) == 5:
-            return (None if row[3] == "-" else row[3]), (None if row[4] == "-" else row[4]), real
     except OSError:
-        pass
-    keys, version = scan(real)
-    key = next(iter(keys)) if len(keys) == 1 else None
+        return []
+    return row if len(row) == 5 and "-" not in row[3:] else []
+
+
+def write_note(cache, *rows):
     try:
         fd, tmp = tempfile.mkstemp(dir=os.path.dirname(cache), prefix=".flags-client.")
         with os.fdopen(fd, "w") as f:
-            f.write("\t".join(ident + [key or "-", version or "-"]) + "\n")
+            f.writelines("\t".join(row) + "\n" for row in rows)
         os.replace(tmp, cache)
     except OSError:
         pass
-    return key, version, real
+
+
+def client(binary, cache):
+    """(keys to try, version) of the build the launch runs. A scan reads the whole binary, so its
+    result is noted per build (path, size, mtime). The key that worked last comes first while the
+    build holds it. When it does not, that key comes after what the build does hold."""
+    real = os.path.realpath(binary)
+    st = os.stat(real)
+    ident = [real, str(st.st_size), str(st.st_mtime_ns)]
+    note = read_note(cache)
+    if note[:3] == ident:
+        return note[3].split(","), note[4]
+    last, found = note[3].split(",")[0] if note else "", scan(real)
+    keys = [k for k in found if k != last][:3]
+    if last:
+        keys.insert(0 if last in found else len(keys), last)
+    if not keys:
+        skip("no GrowthBook client key in %s" % real)
+    version = version_of(binary)
+    if not version:
+        skip("%s does not say its version" % real)
+    write_note(cache, ident + [",".join(keys), version])
+    return keys, version
+
+
+def note_copy(cache, key, config, stamp):
+    """Notes the copy just written, for the shim's flags_fresh, and the key it was answered to as the
+    one to try first."""
+    build = read_note(cache)
+    if build:
+        build[3] = ",".join([key] + [k for k in build[3].split(",") if k != key])
+        write_note(cache, build, [config, str(stamp)])
 
 
 def read_config(path):
@@ -607,13 +645,9 @@ mode = sys.argv[1]
 if mode == "ask":
     binary, cache, config, plan = sys.argv[2:6]
     try:
-        key, version, real = client(binary, cache)
+        keys, version = client(binary, cache)
     except OSError as e:
         skip("cannot read %s (%s)" % (binary, e.strerror))
-    if not key:
-        skip("no single GrowthBook client key in %s" % real)
-    if not version:
-        skip("no version in %s" % real)
     _, conf = read_config(config)
     attributes = {}
     if isinstance(conf.get("userID"), str) and conf["userID"]:
@@ -622,17 +656,17 @@ if mode == "ask":
     if plan:
         attributes["subscriptionType"] = plan
     attributes.update(appVersion=version, entrypoint="cli")
-    print(key)
+    print(",".join(keys))
     print("claude-cli/%s (external, cli)" % version)
     print(json.dumps({"attributes": attributes, "forcedVariations": {}, "forcedFeatures": [], "url": ""}, separators=(",", ":")))
 elif mode == "merge":
-    config, answer = sys.argv[2:4]
+    config, answer, cache, key = sys.argv[2:6]
     try:
         with open(answer, "rb") as f:
             values = flag_values(json.loads(f.read().decode("utf-8")))
     except (OSError, ValueError) as e:
         skip("the daemon's answer is not a flag list (%s)" % e)
-    if "--dry-run" in sys.argv[4:]:
+    if "--dry-run" in sys.argv[6:]:
         read_config(config)
         print("would refresh %d flags in %s" % (len(values), config))
         sys.exit(0)
@@ -652,7 +686,9 @@ elif mode == "merge":
     try:
         text, _ = read_config(config)
         try:
-            replace(config, splice(text, values, int(time.time() * 1000)))
+            now = int(time.time() * 1000)
+            replace(config, splice(text, values, now))
+            note_copy(cache, key, config, now)
         except OSError as e:
             skip("cannot write %s (%s)" % (config, e.strerror))
     finally:
@@ -957,41 +993,65 @@ PY
 # A socket session never fetches Claude Code's feature flags: it reads the copy saved in its
 # config's .claude.json, which any other process may have written. A copy that was not the
 # operator's own login's answer gated every Fable turn behind "usage credits" and switched pool
-# sessions to Opus. So a pool or pool-tcp launch first asks the daemon for the flags Anthropic
+# sessions to Opus. So a pool or pool-tcp launch without a fresh copy first asks the daemon for the flags Anthropic
 # serves the daemon's identity, as Claude Code asks /api/eval-authed for its own login, and writes
 # their values into that copy: the two saved maps and their two stamps, nothing else. Any failure
 # changes nothing and the launch goes on. $route_home/flags holding off turns it off (PATCHES §134).
 flags_state=""
 flags_post() { # answer-file user-agent body curl-target...
-    curl -q -s --noproxy '*' -m 3 -o "$1" -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
+    curl -q -s --noproxy '*' -m 30 -o "$1" -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
         -H "User-Agent: $2" -H 'X-Subrouter-Agent: claude' -d "$3" "${@:4}" 2>/dev/null
 }
+fetch_flags() { # reads the build, asks, saves the answer in $cfg, and prints the outcome
+    local keys ua body key code out ans state=""
+    { IFS= read -r keys; IFS= read -r ua; IFS= read -r body; } <<< "$(/usr/bin/perl -e 'alarm 60; exec @ARGV' /usr/bin/python3 -I -c "$FLAGS_PY" ask "$real" "$note" "$cfg" "${CLAUDE_CODE_SUBSCRIPTION_TYPE:-}")"
+    case "$keys" in
+        sdk-*) ;;
+        "skip: "*) echo "skipped (${keys#skip: })"; return 0 ;;
+        *) echo "skipped (the flag helper failed)"; return 0 ;;
+    esac
+    ans="$(mktemp "${TMPDIR:-/tmp}/claude-route-flags.XXXXXX")" || { echo "skipped (no temporary file)"; return 0; }
+    for key in ${keys//,/ }; do
+        if [ "$route" = pool ]; then
+            code="$(flags_post "$ans" "$ua" "$body" --unix-socket "$sock" "http://api.anthropic.com/api/eval-authed/$key")"
+        else
+            code="$(flags_post "$ans" "$ua" "$body" "${tcp%/}/api/eval-authed/$key")"
+        fi
+        case "$code" in
+            200)
+                out="$(/usr/bin/perl -e 'alarm 60; exec @ARGV' /usr/bin/python3 -I -c "$FLAGS_PY" merge "$cfg" "$ans" "$note" "$key" ${CLAUDE_ROUTE_DRYRUN:+--dry-run})"
+                case "$out" in "skip: "*) state="skipped (${out#skip: })" ;; ?*) state="$out" ;; *) state="skipped (the flag helper failed)" ;; esac ;;
+            ""|000) state="skipped (the daemon did not answer)" ;;
+            *) state="skipped (the daemon answered $code)" ;;
+        esac
+        # Only a refusal of the key is a reason to try the next one.
+        case "$code $state" in 4*|*"is not a flag list"*) ;; *) break ;; esac
+    done
+    rm -f "$ans"
+    echo "$state"
+}
+flags_fresh() { # is the saved copy the one this shim wrote for this build within the hour?
+    # An hour is how often Claude Code asks for its own login's flags. A copy with another stamp may
+    # be another login's. The shell checks it, since on a loaded Mac Python took 2 s to start.
+    local build copy="" stamp="" age
+    [ -f "$note" ] && [ ! "$real" -nt "$note" ] || return 1
+    { IFS= read -r build; IFS=$'\t' read -r copy stamp; } < "$note"
+    [ "$copy" = "$cfg" ] && [[ "$stamp" =~ ^[0-9]+$ ]] || return 1
+    age=$(($(date +%s) - stamp / 1000))
+    [ "$age" -ge 0 ] && [ "$age" -lt 3600 ] && /usr/bin/grep -q "\"cachedFeatureFlagsAt\": *$stamp" "$cfg" 2>/dev/null \
+        && flags_state="fresh, saved $((age / 60)) min ago"
+}
 refresh_flags() {
-    local a="" cfg out key ua body code ans
+    local a="" cfg note="$route_home/flags-client.tsv" wait="${CLAUDE_ROUTE_FLAGS_WAIT:-3}"
     [ -f "$route_home/flags" ] && [ -r "$route_home/flags" ] && read -r a < "$route_home/flags"
     if [ "${a%$'\r'}" = off ]; then flags_state=off; return 0; fi
     cfg="${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json"
-    out="$(/usr/bin/perl -e 'alarm 10; exec @ARGV' /usr/bin/python3 -I -c "$FLAGS_PY" ask "$real" "$route_home/flags-client.tsv" "$cfg" "${CLAUDE_CODE_SUBSCRIPTION_TYPE:-}" 2>/dev/null)"
-    { IFS= read -r key; IFS= read -r ua; IFS= read -r body; } <<< "$out"
-    case "$key" in
-        sdk-*) ;;
-        "skip: "*) flags_state="skipped (${key#skip: })"; return 0 ;;
-        *) flags_state="skipped (the flag helper failed)"; return 0 ;;
-    esac
-    ans="$(mktemp "${TMPDIR:-/tmp}/claude-route-flags.XXXXXX")" || { flags_state="skipped (no temporary file)"; return 0; }
-    if [ "$route" = pool ]; then
-        code="$(flags_post "$ans" "$ua" "$body" --unix-socket "$sock" "http://api.anthropic.com/api/eval-authed/$key")"
-    else
-        code="$(flags_post "$ans" "$ua" "$body" "${tcp%/}/api/eval-authed/$key")"
-    fi
-    case "$code" in
-        200)
-            out="$(/usr/bin/perl -e 'alarm 10; exec @ARGV' /usr/bin/python3 -I -c "$FLAGS_PY" merge "$cfg" "$ans" ${CLAUDE_ROUTE_DRYRUN:+--dry-run} 2>/dev/null)"
-            case "$out" in "skip: "*) flags_state="skipped (${out#skip: })" ;; ?*) flags_state="$out" ;; *) flags_state="skipped (the flag helper failed)" ;; esac ;;
-        ""|000) flags_state="skipped (the daemon did not answer)" ;;
-        *) flags_state="skipped (the daemon answered $code)" ;;
-    esac
-    rm -f "$ans"
+    flags_fresh && return 0
+    # This runs on its own, so a slow Mac or answer holds the launch for a moment only, and the
+    # answer is still saved. It keeps none of the launch's files open: a caller may wait for their end.
+    # No IFS= on this read: macOS's bash 3.2 hands it to fetch_flags, which then splits no list.
+    read -r -t "$wait" flags_state < <(fetch_flags < /dev/null 2> /dev/null &) \
+        || flags_state="pending (no answer in $wait s; a launch saves it when it comes)"
 }
 
 set_keys=""
@@ -1605,6 +1665,12 @@ shim_list() { # the command list a shim reserves: $1 = shim, $2 = variable name
     sed -n "s/^$2=\"\(.*\)\"\$/\1/p" "$1" 2>/dev/null | head -1
 }
 
+flags_age() { # when the flags a pool session reads were saved
+    "$PY" -I -c 'import json, sys, time
+try: print("the copy there is from " + time.strftime("%Y-%m-%d %H:%M", time.localtime(json.load(open(sys.argv[1]))["cachedFeatureFlagsAt"] / 1000)))
+except Exception: print("no copy is saved")' "${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json"
+}
+
 cmd_status() {
     local m; m=$(mode_now)
     echo "mode:        $m   (new launches: $([ "$m" = pool ] && echo 'subrouter pool over the socket' || echo 'your own login'))"
@@ -1628,10 +1694,20 @@ cmd_status() {
             echo "pool store:  no login (Keychain '$ss')"
         fi
     fi
-    [ -x "$SHIM" ] && echo "decision:    $(env -u ANTHROPIC_BASE_URL -u ANTHROPIC_UNIX_SOCKET -u CLAUDE_CODE_OAUTH_TOKEN -u ANTHROPIC_AUTH_TOKEN -u ANTHROPIC_API_KEY -u CLAUDE_ROUTE CLAUDE_ROUTE_DRYRUN=1 "$SHIM" | head -1) (a fresh launch now)"
+    local fresh="" flags_try
+    if [ -x "$SHIM" ]; then
+        fresh="$(env -u ANTHROPIC_BASE_URL -u ANTHROPIC_UNIX_SOCKET -u CLAUDE_CODE_OAUTH_TOKEN -u ANTHROPIC_AUTH_TOKEN -u ANTHROPIC_API_KEY -u CLAUDE_ROUTE CLAUDE_ROUTE_DRYRUN=1 "$SHIM" || true)"
+        echo "decision:    $(head -1 <<< "$fresh") (a fresh launch now)"
+    fi
     echo "last test:   $(cat "$LAST_TEST" 2>/dev/null || echo never)"
     echo "advisor:     $(advisor_now)   (new pool launches: $([ "$(advisor_now)" = on ] && echo "Claude Code's experimental advisor tool, advisor model opus" || echo "no advisor tool; claude-route advisor on adds it"))"
     echo "flags:       $(flags_now)   (new pool launches: $([ "$(flags_now)" = on ] && echo "first write the feature flags Anthropic serves the daemon's identity into their config; launch.log says how each went" || echo "read whatever flags their config holds; claude-route flags on refreshes them"))"
+    flags_try="$(sed -n 's/^flags=//p' <<< "$fresh")"
+    case "$flags_try" in
+        would*|fresh*) echo "flags now:   working, $flags_try ($(flags_age))" ;;
+        pending*) echo "flags now:   SLOW, no answer yet ($(flags_age))" ;;
+        skipped*) echo "flags now:   NOT REFRESHED, $flags_try ($(flags_age))" ;;
+    esac
     echo "-- route words (claude local | claude <account>; codex local | codex <account>) --"
     local hb; hb=$(probe "$TCP/_subrouter/health")
     echo "identity:    $(plist_identity || echo 'none set') (on this build a laptop Claude pin must name it)"

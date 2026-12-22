@@ -450,6 +450,12 @@ var requiredCases = []string{
 	"route-a-failed-flag-fetch-changes-nothing",
 	"route-flags-leave-claude-local-and-the-other-routes-alone",
 	"route-flags-off-stops-the-write",
+	// The refresh finds the client key in a bytecode build, and status says
+	// when it does not work (PATCHES §147).
+	"route-flags-find-the-client-key-of-every-build",
+	// A slow answer holds no launch and is still saved, and a copy the shim
+	// wrote within the hour is not asked for again (PATCHES §147).
+	"route-a-slow-flag-answer-holds-no-launch-and-still-lands",
 	// check, check codex and test without the Paradev app launch as a new
 	// terminal does, skip only the cases about its wrapper, and still gate.
 	"route-check-without-paradev-launches-through-the-shim",
