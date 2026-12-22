@@ -6893,3 +6893,14 @@ Five tests in `cmd/subrouter` are red under `sr-local-ci` on the Mac at every co
 - Code: `internal/proxy/proxy.go` (`writeLargeJSON`)
 - Tests: `TestAPeerReadsTheUsageBodyCompressed`
 - Related: §149 (a background read of a peer gets longer)
+
+## 150. A session lookup no longer reads the whole session file again
+
+- What: the session store parses `sessions.json` again only when another process has replaced it. It used to on every lookup, several times a request.
+- Why: with 2,227 sessions, an 800 kB file, that took 70% of a box's CPU on 2026-12-22: 1.2 cores for four requests a second (a 12-second `perf` profile). §141 made the file longer, since every subagent has a session of its own.
+- Another process's write is still seen at once. Every write replaces the file under the store's lock, and a replaced file is another file.
+- A write that failed is forgotten: the next lookup reads the file.
+- What has expired is dropped at each read, as before, and otherwise once a minute.
+- Knobs: none.
+- Code: `session/store.go` (`loadLocked`, `sweepLocked`, `saveLocked`)
+- Tests: `TestALookupDoesNotReadAnUnchangedStoreAgain` (16,066 allocations a lookup before), `TestAStoreSeesWhatAnotherProcessWrote`, `TestAWriteThatFailedIsNotRemembered`, `TestAnUnchangedStoreStillDropsExpiredEmails`
