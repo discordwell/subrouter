@@ -14,7 +14,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/discordwell/subrouter/internal/front"
 	"github.com/discordwell/subrouter/internal/proxy"
 )
 
@@ -148,7 +147,7 @@ func (s *supervisor) startCanary(weight int, steps []int, dwell time.Duration) e
 	incumbent := s.router.Active()
 	incumbentTraffic, _ := s.generationTraffic(incumbent.ID)
 	candidateTraffic, _ := s.generationTraffic(next.id)
-	if err := s.router.StartCanary(front.Backend{ID: next.id, Network: next.network, Address: next.address}, weight); err != nil {
+	if err := s.router.StartCanary(next.backend(), weight); err != nil {
 		terminateWorker(next, s.config.WorkerStopGrace)
 		s.workersMu.Lock()
 		delete(s.workers, next.id)
