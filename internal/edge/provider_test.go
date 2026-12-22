@@ -500,7 +500,8 @@ func (a *Account) claudeUsage(now time.Time) any {
 	meter := func(used float64, rolls time.Time) any {
 		return map[string]any{"utilization": min(100, int(used)), "resets_at": at(rolls)}
 	}
-	return map[string]any{"five_hour": meter(a.Five, a.FiveRolls), "seven_day": meter(a.Week, a.WeekRolls), "seven_day_oauth_apps": meter(a.Fable, a.WeekRolls), "cedar_ember": block}
+	return map[string]any{"five_hour": meter(a.Five, a.FiveRolls), "seven_day": meter(a.Week, a.WeekRolls), "seven_day_oauth_apps": meter(a.Fable, a.WeekRolls), "cedar_ember": block,
+		"extra_usage": map[string]any{"is_enabled": false, "monthly_limit": 5000, "used_credits": 120.5, "utilization": nil, "disabled_reason": "out_of_credits"}}
 }
 
 func (a *Account) codexUsage(now time.Time) any {
@@ -723,7 +724,7 @@ func events(a *Account, model string, answer Answer) []string {
 	if answer.Inside != "" {
 		return []string{fmt.Sprintf(`{"type":"error","error":{"type":%q,"message":"The provider failed"}}`, answer.Inside)}
 	}
-	return []string{fmt.Sprintf(`{"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":%q,"content":[],"usage":{"input_tokens":10,"output_tokens":1}}}`, model),
+	return []string{fmt.Sprintf(`{"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":%q,"content":[],"usage":{"input_tokens":10,"cache_creation_input_tokens":300,"cache_read_input_tokens":9000,"cache_creation":{"ephemeral_5m_input_tokens":100,"ephemeral_1h_input_tokens":200},"output_tokens":1}}}`, model),
 		`{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`,
 		fmt.Sprintf(`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hello from %s"}}`, a.Name),
 		`{"type":"content_block_stop","index":0}`, `{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":5}}`, `{"type":"message_stop"}`}
