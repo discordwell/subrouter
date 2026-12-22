@@ -90,9 +90,9 @@ Usage:
                         qwen-anthropic, claude)
   sr key-credit         List Claude API-key credit grants (remaining, expiry, pace)
   sr key-credit set <label> --amount 200 --expires YYYY-MM-DD [--spent N]
-  sr g [email]          Switch active account, sync OpenCode/pi, and restart Codex.app
-  sr gui [email]        Switch active account, sync OpenCode/pi, and restart Codex.app
-  sr gui-switch [email] Switch active account, sync OpenCode/pi, and restart Codex.app
+  sr g [email]          Switch active account and restart Codex.app
+  sr gui [email]        Switch active account and restart Codex.app
+  sr gui-switch [email] Switch active account and restart Codex.app
   sr status [--json]    Show usage across all configured providers (non-interactive)
   sr plot               Chart 7-day burn pace per provider, with its ceiling
                         and the unspent accounts expiring soonest
@@ -246,11 +246,10 @@ const srCodexAccountsHelp = `Codex accounts:
   sr codex remove <account>
                         Remove one account or API key, named in full
   sr codex switch [<email>]
-                        Make a pool account your own Codex login (~/.codex,
-                        OpenCode and pi). If the pool was serving the
-                        account's login, it no longer does; an API key keeps
-                        serving. With no email it shows the accounts and
-                        asks which
+                        Make a pool account your own Codex login (~/.codex).
+                        If the pool was serving the account's login, it no
+                        longer does; an API key keeps serving. With no email
+                        it shows the accounts and asks which
   sr codex pick         Switch to the recommended account, as switch does;
                         fails if none has quota
   sr codex import       Store your own ~/.codex login as an account; the pool
@@ -1934,8 +1933,8 @@ func parsePickerNumber(answer string, n int) (index int, isNumber bool, err erro
 // is exhausted, and changes nothing.
 //
 // Upstream's bare `sr` switched automatically here (autoSwitchExhaustedActive).
-// A switch exports the target's refresh-token chain to ~/.codex, OpenCode and
-// pi, and demotes that record (and the one matching ~/.codex) out of serving:
+// A switch exports the target's refresh-token chain to ~/.codex, and
+// demotes that record (and the one matching ~/.codex) out of serving:
 // under the isolated-Codex model (decision 1) that is allowed only on an
 // explicit request. Viewing the table is not one; typing the row's number at
 // the prompt below, or `sr switch|g <account>`, is.
@@ -1952,7 +1951,7 @@ func (r srRunner) recommendOverExhaustedActive(rows []srUsageRow) {
 	// Display names, not stored selectors, in the prose (upstream #406); the
 	// command keeps target.email, the selector switchAccount resolves.
 	fmt.Fprintf(r.out, "\nActive Codex login %s is exhausted; recommended: %s. Switching exports %s to ~/.codex "+
-		"(and OpenCode/pi) and takes it out of serving: pick its number below, or run `%s switch %s`.\n",
+		"and takes it out of serving: pick its number below, or run `%s switch %s`.\n",
 		displayUsageAccountName(*active), displayUsageAccountName(*target), displayUsageAccountName(*target), program, target.email)
 }
 
@@ -2457,20 +2456,13 @@ func (r srRunner) switchAccount(ctx context.Context, selector string, opts srSwi
 	}
 	switched = true
 	fmt.Fprintf(r.out, "Switched to %s\n", activated.DisplayName())
-	for _, result := range syncCodexCompatibleAuth(activated) {
-		if result.Err != nil {
-			fmt.Fprintf(r.errOut, "Warning: %s auth sync failed: %s\n", result.Tool, result.Err)
-			continue
-		}
-		fmt.Fprintf(r.out, "Synced %s auth: %s\n", result.Tool, result.Path)
-	}
 	if servingKnown {
 		r.printSwitchLeftServing(servedBefore, activated, demoted, restamped, didRestamp)
 	}
 	if opts.restartCodexGUI {
 		return r.reportCodexGUIRestart(ctx)
 	}
-	fmt.Fprintln(r.out, "Restart any running Codex, OpenCode, or pi sessions to use the new account.")
+	fmt.Fprintln(r.out, "Restart any running Codex sessions to use the new account.")
 	return nil
 }
 
