@@ -482,7 +482,7 @@ func (l *Lab) troubled(began, ended time.Time) (ever, still bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	for _, t := range l.troubles {
-		if t.At.Before(ended) && t.Ends.Add(time.Minute).After(began) {
+		if !t.At.After(ended) && t.Ends.Add(time.Minute).After(began) {
 			ever, still = true, still || t.Ends.After(ended)
 		}
 	}
