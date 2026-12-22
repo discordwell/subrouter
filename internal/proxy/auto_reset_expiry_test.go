@@ -526,6 +526,44 @@ func TestARefusalIsRememberedOverARestart(t *testing.T) {
 	}
 }
 
+// The bug of §165: a worker that took over while the old one's claim ran, and had
+// looked at its record, went on taking that claim for one that may have landed.
+// When Anthropic had refused it, the reset lapsed.
+func TestAWorkerThatSawAClaimRunLearnsHowItEnded(t *testing.T) {
+	for _, c := range []struct {
+		status int
+		body   string
+		again  bool
+	}{
+		{http.StatusOK, `{"result":"cooldown"}`, true},
+		{http.StatusBadGateway, `{}`, false},
+	} {
+		t.Run(fmt.Sprint(c.status, c.body), func(t *testing.T) {
+			f, old := expiryDaemon(t, AutoResetReal, map[string]*claudeClaimProfile{"held": expiringWeek(40, 59*time.Minute)})
+			fresh := f.daemon(t, old.server.AutoResetStateDir)
+			f.hold = make(chan struct{})
+			f.answer = func() (int, string) { return c.status, c.body }
+			setAutoResetClock(old.server, later(0))
+			old.server.autoResetPass(context.Background())
+			waitClaiming(t, f)
+			fresh.passAt(time.Minute)
+			f.wantClaims("the new worker, while the old one's claim runs", 1)
+			close(f.hold)
+			settle(t, old.server)
+			f.answer = nil
+			fresh.passAt(5 * time.Minute)
+			f.wantClaims("the new worker, inside the ten minutes", 1)
+			fresh.passAt(11 * time.Minute)
+			fresh.passAt(30 * time.Minute)
+			want := 1
+			if c.again {
+				want = 2
+			}
+			f.wantClaims("the new worker, after them", want)
+		})
+	}
+}
+
 // Four accounts reach one expiry together, and one of them cannot be read. The
 // daemon starts one claim a pass, and the one that fails holds up none of the
 // rest.

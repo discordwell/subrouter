@@ -7444,3 +7444,12 @@ Five tests in `cmd/subrouter` are red under `sr-local-ci` on the Mac at every co
 - Knobs: none.
 - Code: `internal/proxy/claude_response_evidence.go` (`observeClaudeQuotaHeaders`)
 - Tests: `TestAnswersRenewAReadingThatNamesPaidUsage`, which kept the old age before the change
+
+## 165. A worker that takes over during a claim learns how it ended
+
+- What: when the record on disk says that a claim is finished, a worker that has read the same claim as still running takes the finished one over.
+- Why: the new worker kept what it had read first, and took only one field from the record afterwards, the time at which the meter was seen back. So a claim that had sent nothing, or that Anthropic refused, went on counting as one that may have landed. It was never tried again, and a reset in its last hour lapsed. The net's story of an update in the middle of a claim showed it.
+- A claim whose end is unknown still gets no second one.
+- Knobs: none.
+- Code: `internal/proxy/auto_reset_claim.go` (`newerAutoResetLatch`)
+- Tests: `TestAWorkerThatSawAClaimRunLearnsHowItEnded`, whose refused claim was not tried again before the change
