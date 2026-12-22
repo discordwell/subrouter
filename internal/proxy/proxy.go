@@ -13275,8 +13275,9 @@ func (s Server) accountForSessionProviderWithOptions(provider accounts.Provider,
 		return accounts.Account{}, sessionID, userEmail, routingCapacity{}, s.poolExhaustedError(provider, availableAccounts, poolModel)
 	}
 	// An account chosen for a reset takes new sessions below the floor on
-	// purpose (PATCHES §95.2), so it is not reported.
-	if account.AuthMode == accounts.AuthModeOAuth && !scheduler.UsableForNewSession(schedulerAccountProvider(account.Provider), account.ID) &&
+	// purpose (PATCHES §95.2), and so does the last of a budget (§146), so
+	// neither is reported.
+	if account.AuthMode == accounts.AuthModeOAuth && !scheduler.RanksOnBudget() && !scheduler.UsableForNewSession(schedulerAccountProvider(account.Provider), account.ID) &&
 		!scheduler.LoadsForReset(schedulerAccountProvider(account.Provider), account.ID) && s.Logger != nil {
 		// Never refuse here based on the scheduler's view. Usage scores can be
 		// stale: the per-request re-score reads usage through a cache that falls
@@ -18152,6 +18153,9 @@ func (s Server) selectionSchedulerFrom(base selectacct.Scheduler, poolModel, mac
 	// a fresh divergence inside the change meant to end divergences.
 	if !s.MachinePolicy.Active() {
 		machineID = ""
+	}
+	if BudgetRouting() {
+		scheduler = scheduler.WithBudgets(s.budgets(poolModel, time.Now())).RankOnBudget(true)
 	}
 	return scheduler.
 		WithReserves(s.AccountReserves).
