@@ -114,10 +114,17 @@ type savedPool struct {
 const (
 	// fableShare is the week a full Fable meter costs, measured on 22 claims.
 	fableShare = 0.5
-	// sessionShare is the week a full five-hour window holds, measured on Codex
-	// Plus; Claude reports none today.
-	sessionShare = 0.159
 )
+
+// fiveHourShare is the share of its week an account's full five-hour window
+// holds, measured on Codex Plus and Claude Max 20x.
+var fiveHourShare = map[accounts.Provider]float64{codex: 0.159, claude: 0.22}
+
+// fiveHourOf is the five-hour window of a provider's account whose week is
+// size.
+func fiveHourOf(provider accounts.Provider, size float64) Meter {
+	return Meter{Name: FiveHourMeter, Size: fiveHourShare[provider] * size, Window: fiveHour}
+}
 
 func load(name string, into any) {
 	raw, err := data.ReadFile("data/" + name)
@@ -145,7 +152,9 @@ func (s savedPool) scenario() Scenario {
 			a.Meters = append(a.Meters, Meter{Name: FableMeter, Model: Fable, Size: fableShare, Used: in.Fable * fableShare, Window: week, Rolls: in.Rolls})
 		}
 		if in.FiveHour != nil {
-			a.Meters = append(a.Meters, Meter{Name: FiveHourMeter, Size: sessionShare, Used: in.FiveHour.Used * sessionShare, Window: fiveHour, Rolls: in.FiveHour.Rolls})
+			m := fiveHourOf(in.Provider, in.Size)
+			m.Used, m.Rolls = in.FiveHour.Used*m.Size, in.FiveHour.Rolls
+			a.Meters = append(a.Meters, m)
 		}
 		for _, r := range in.Resets {
 			spec, _ := accounts.ResetKindNamed(in.Provider, r.Kind)
@@ -214,8 +223,8 @@ func Scenarios() []Scenario {
 		at("early restart", "both providers refill every meter after a day", 2,
 			Event{24 * hour, restartAll(claude)}, Event{24 * hour, restartAll(codex)}),
 		at("roll moves", "after 12 h every Claude roll comes 36 h sooner", 2, Event{12 * hour, moveRolls(claude, -36*hour)}),
-		at("five-hour window", "Claude gets one after 6 h, the size of Codex Plus's", 2,
-			Event{6 * hour, addMeter(claude, Meter{Name: FiveHourMeter, Size: sessionShare, Window: fiveHour})}),
+		at("five-hour window", "every Claude account gets one after 6 h", 2,
+			Event{6 * hour, addMeter(claude, fiveHourOf(claude, 1))}),
 		at("opus meter", "Opus gets a weekly limit of 0.3 of the week after a day", 2,
 			Event{24 * hour, addMeter(claude, Meter{Name: "opus", Model: Opus, Size: 0.3, Window: week})}),
 		at("reset restarts", "Claude's week reset starts a new week at the claim, which the router does not know", 2,
@@ -242,13 +251,17 @@ func Scenarios() []Scenario {
 		sc.Length, sc.Demand = 3*week, sc.Demand.repeated(3)
 		table = append(table, sc)
 	}
-	for _, n := range []int{2, 5, 30} {
+	for _, pool := range []struct {
+		n    int
+		plan string
+		size float64
+	}{{2, "", 1}, {5, "", 1}, {30, "", 1}, {2, "Pro ", 0.05}, {4, "Max 5x ", 0.25}} {
 		for _, use := range []struct {
 			name string
 			of   float64
 		}{{"light", 0.4}, {"steady", 0.9}, {"heavy", 1.6}} {
 			for _, saved := range []bool{false, true} {
-				table = append(table, even(n, use.name, use.of, saved, now.Start, trace(-1-weekHours, weekHours)))
+				table = append(table, even(pool.n, pool.size, pool.plan+use.name, use.of, saved, now.Start, trace(-1-weekHours, weekHours)))
 			}
 		}
 	}
@@ -258,25 +271,30 @@ func Scenarios() []Scenario {
 // even is a pool of n accounts of each provider, three weeks of it, whose rolls
 // are spread evenly over the week and which asks for use times what the
 // accounts refill. What each has used is its share of the week gone by, at that
-// use. With saved, each holds a reset that lapses on the fourth day.
-func even(n int, name string, use float64, saved bool, start time.Time, shape Curve) Scenario {
+// use. With saved, each holds a reset that lapses on the fourth day. Size is a
+// Claude account's; one below 1 is a Pro or Max 5x plan, which has five-hour
+// windows.
+func even(n int, size float64, name string, use float64, saved bool, start time.Time, shape Curve) Scenario {
 	sc := Scenario{Name: fmt.Sprintf("%d %s", n, name), Start: start, Length: 3 * week}
 	if saved {
 		sc.Name += " +r"
 	}
+	sizes := map[accounts.Provider]float64{claude: size, codex: 1}
 	for _, provider := range []accounts.Provider{claude, codex} {
 		for i := range n {
 			left := (float64(i) + 0.5) / float64(n)
 			rolls := start.Add(time.Duration(left * float64(week))).Truncate(step)
 			used := min(1, use) * (1 - left)
 			a := Account{ID: fmt.Sprintf("%s-%02d", provider, i+1), Provider: provider, Daemon: home,
-				Meters: []Meter{{Name: WeekMeter, Size: 1, Used: used, Window: week, Rolls: rolls}}}
+				Meters: []Meter{{Name: WeekMeter, Size: sizes[provider], Used: used * sizes[provider], Window: week, Rolls: rolls}}}
 			kind, restarts := accounts.ResetKindClaudeWeek, false
 			if provider == claude {
-				a.Meters = append(a.Meters, Meter{Name: FableMeter, Model: Fable, Size: fableShare, Used: used * fableShare / 2, Window: week, Rolls: rolls})
+				a.Meters = append(a.Meters, Meter{Name: FableMeter, Model: Fable, Size: fableShare * size, Used: used * fableShare * size / 2, Window: week, Rolls: rolls})
 			} else {
-				a.Meters = append(a.Meters, Meter{Name: FiveHourMeter, Size: sessionShare, Window: fiveHour})
 				kind, restarts = accounts.ResetKindCodexRateLimits, true
+			}
+			if provider == codex || size < 1 {
+				a.Meters = append(a.Meters, fiveHourOf(provider, sizes[provider]))
 			}
 			if saved {
 				a.hold(Reset{Kind: kind, Expires: start.Add(84 * time.Hour), restarts: restarts})
@@ -286,7 +304,9 @@ func even(n int, name string, use float64, saved bool, start time.Time, shape Cu
 		}
 	}
 	hours := len(shape[Opus])
-	sc.Demand = shape.scaled(func(model string, _ int) float64 { return use * float64(n) / shape.sum(model, hours) }).repeated(3)
+	sc.Demand = shape.scaled(func(model string, _ int) float64 {
+		return use * float64(n) * sizes[ProviderOf(model)] / shape.sum(model, hours)
+	}).repeated(3)
 	return sc
 }
 

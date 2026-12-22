@@ -6836,6 +6836,7 @@ Five tests in `cmd/subrouter` are red under `sr-local-ci` on the Mac at every co
   | 4x | 2.7 | 0.4 |
   | a week of the whole pool in 2.5 days | 4.2 | 0.3 |
 
+- Claims still go by the rules (§142). When they go by the model, running sessions stay on an empty account whose reset may be claimed, and the claim is made in place. Only new sessions go to budget that is lost sooner. A session that moves pays for one full cache rewrite and loses its earlier thinking, which the API ties to the account. The owner, 2026-12-21: "you actually want to be resetting under 1% so that you don't bust [cache], so that the account continues". In the simulator staying loses 0.70 weeks against 0.67 and moves 49 sessions against 54, and in the ramp 0.5 against 0.3 and 30 against 51. `internal/budget` has the other rule until then.
 - How far to trust it: session lengths are assumed, refused work does not come back, and cache rebuilds are undercounted. Differences under half a week are inside the spread of the draws.
 - Try it: `go run ./cmd/poolsim -policy 'today|budget' -seeds 3`, or `-games 200` for made-up pools of 2, 5 and 30 accounts.
 - Changed in the router: nothing it does. A scheduler can rank on a clock it is given (`Scheduler.WithClock`), the burn tracker works without a `SchedulerRef` (`PaceMeter`), and `ResetDesk` runs the reset rules on readings it is handed. The daemon calls none of the three.
@@ -6851,12 +6852,13 @@ Five tests in `cmd/subrouter` are red under `sr-local-ci` on the Mac at every co
   - Stale: it was read over 15 minutes ago, the age at which both ends of the peer link drop a reading, or its week has rolled since.
   - Refused: the provider would not answer and the last good reading has gone stale. A refused login stays shut out by its own gate.
 - A window goes by its length, never its name: Codex has reported its week as `primary` and as `secondary`. A Codex model with a quota of its own spends only that. A spend cap is not a week.
-- A Claude five-hour window stays with its gates, because nobody has measured how much of a week it holds. A Codex one counts as 0.159 of a Plus week (18 windows measured).
+- A five-hour window limits how fast a week can be spent. A full one holds 0.22 of a Claude Max 20x week (one window, 2026-12-22: 33% of it was 7 to 8 points of the week) and 0.159 of a Codex Plus week (18 windows). So a week takes 23 hours on such a Claude account and 31 on a Codex one, and no less than 24 where nothing limits it. The account is started that long before its budget is lost, and a reset is not claimed in less time than that before a roll when there is more after it. The owner, 2026-12-22: it "limits how fast you can spend it down that changes the 12 hour rule to a 25 hour one". The other Claude plans are taken to hold the same share of their own weeks, which nobody has measured.
+- A pool where every account has a five-hour window, which is the ordinary case on Claude Pro and Max 5x: a full window takes four sessions on a Max 20x account and one on a Max 5x or Pro one, and more as its refill nears. With every account taken, the next session goes where the week and the window leave each session most. Simulated, the model and the rules come out level. On four Max 5x accounts at 0.9 and 1.6 times what they refill, it serves 98.7% and 98.9% of the most possible against 98.5% and 98.1%, and it claims all four saved resets at 1.6 where the rules let one lapse. On two Pro accounts it is within 1.1 points either way.
 - A saved reset whose expiry has not been read, or of an unknown kind, is left out until it is known. Read as a date, an unread one would have been the first to expire.
 - Plan sizes, in weeks of the standard plan: Claude Max 20x 1, Max 5x 0.25 and Pro 0.05, by their names; Codex Plus 1 and Pro 15 (measured 13 to 15.5). Any other plan counts as 1.
 - After a restart the rows restored from disk give the same accounts as before it.
 - Code: `internal/proxy/budget.go`, `selectacct/budget.go`
-- Tests: `TestSavedUsageBodiesGiveTheModelsOrder` runs on a real pool's bodies, saved under made-up names in `internal/proxy/testdata/usage_bodies.json`; `TestAReadingThatSaysNothingIsNeitherEmptyNorFull`; `TestAnUnreadAccountComesBetweenRoomAndNone`; `TestACodexWindowIsKnownByItsLength`; `TestOnlyADatedResetOfAKnownKindIsBudget`; `TestARestartKeepsTheBudgets`
+- Tests: `TestSavedUsageBodiesGiveTheModelsOrder` runs on a real pool's bodies, saved under made-up names in `internal/proxy/testdata/usage_bodies.json`; `TestAReadingThatSaysNothingIsNeitherEmptyNorFull`; `TestAnUnreadAccountComesBetweenRoomAndNone`; `TestAWindowIsKnownByItsLength`; `TestOnlyADatedResetOfAKnownKindIsBudget`; `TestARestartKeepsTheBudgets`
 
 ### 146.2. Each placement is logged both ways, and `srq pool --why` says where each budget goes
 
@@ -6874,7 +6876,7 @@ Five tests in `cmd/subrouter` are red under `sr-local-ci` on the Mac at every co
 - The gates stay: a dead login, a spent window, a 429 mark, the owner's reserve, a pin-only account, a closed queue, the five-hour floor and burn projection, and four sessions for 15 minutes after a burst 429. Warm sessions stay on their accounts, but the Fable hold no longer moves one. Claims go by the rules, as before.
 - The five-hour gates read the window as measured, as the drain has since §55, and not less 2% for each turn routed since. The model counts the live sessions itself. The 5% floor is about a five-hour window, so a Codex account metered by the week alone is spent to its limit.
 - A peer with no current usage body: the peer competes as one place nobody has read, after a local account with room and before one that is full, and places the turn by its own rules. Before, it had no accounts, and for some minutes after a restart on 2026-12-21 every new session went to the laptop's own account.
-- Measured with `go run ./cmd/poolsim -seeds 3`, in weeks lost against the best possible, mean of 52 scenarios. `router` is this package's scheduler with the model's claims, and holds to the model alone. `laptop` and `fleet` keep the rules' claims:
+- Measured with `go run ./cmd/poolsim -seeds 3`, in weeks lost against the best possible, mean of 52 scenarios, before Claude five-hour windows had a size (§146.1) and the Pro and Max 5x pools joined. `router` is this package's scheduler with the model's claims, and holds to the model alone. `laptop` and `fleet` keep the rules' claims:
 
   | | today | laptop alone (`laptop`) | every daemon (`fleet`) | `router` | the model alone (`budget`) |
   |---|---|---|---|---|---|
