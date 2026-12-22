@@ -253,6 +253,12 @@ func (s Server) keepTurnBody(next http.Handler) http.Handler {
 		r = r.WithContext(context.WithValue(r.Context(), turnBodiesKey{}, turn))
 		r = withRelayTurn(r)
 		if relayTurnOf(r.Context()) != nil {
+			// The relay's word for a packed body's length, which is reserved
+			// and then allocated before a byte of it is unpacked.
+			if r.ContentLength > replayablePostMaxBodyBytes {
+				http.Error(w, errBodyTooLarge.Error(), http.StatusRequestEntityTooLarge)
+				return
+			}
 			// Read when the turn is served here, and not at all when its
 			// session goes to another box (PATCHES §153).
 			if r.ContentLength > 0 && !turn.reserve(r.ContentLength) {
