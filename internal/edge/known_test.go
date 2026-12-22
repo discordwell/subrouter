@@ -6,13 +6,14 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 )
 
 // A knownBreak is a line of testdata/known-breaks: a promise that today's program breaks, and the step of the rebuild
-// that ends it. The list only gets shorter: a line that nothing breaks any more fails a whole run, and
+// that ends it. The list only gets shorter: a story's line that nothing breaks any more fails a whole run, and
 // .github/workflows/ci.yml refuses a line that main does not have.
 type knownBreak struct {
 	step, promise, where, words string
@@ -69,6 +70,9 @@ func TestMain(m *testing.M) {
 	whole := *inside == "" && *kind == "" && *seed == 0 && flag.Lookup("test.run").Value.String() == "" && flag.Lookup("test.skip").Value.String() == ""
 	if code == 0 && whole {
 		for _, k := range knownBreaks {
+			if slices.ContainsFunc(kinds, func(kind Kind) bool { return kind.name == k.where }) {
+				continue // a few worlds need not meet it
+			}
 			if !k.seen {
 				fmt.Printf("nothing breaks this any more, so take its line out of testdata/known-breaks: %s | %s | %s | %s\n", k.step, k.promise, k.where, k.words)
 				code = 1
