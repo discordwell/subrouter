@@ -205,7 +205,7 @@ func (m *Machine) tried(command string, first bool) (next string) {
 	return told[len(told)-1]
 }
 
-var toldToRun = regexp.MustCompile(`claude (?:move|addr) [a-z0-9]+(?: (?:box|one|two))?(?: --[a-z]+)*|codex add [a-z0-9@.]+`)
+var toldToRun = regexp.MustCompile(`claude (?:move|addr) [a-z0-9-]+(?: (?:box|one|two))?(?: --[a-z]+)*|codex add [a-z0-9@.]+`)
 
 // browser is Claude Code as sr claude addr starts it: somebody signs in, and it writes the new login down.
 func (m *Machine) browser(c *exec.Cmd) (int, error) {

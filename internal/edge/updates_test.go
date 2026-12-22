@@ -3,6 +3,7 @@
 package edge
 
 import (
+	"context"
 	"crypto/tls"
 	"flag"
 	"fmt"
@@ -69,10 +70,20 @@ func (s *Stage) lived(m *Machine) (still func() string) {
 		put("codex/.legacy-codex-migrated", "imported from ~/.codex-accounts\n")
 		put("codex/.store-authority-key", strings.Repeat("k", 32))
 		put("codex/session-accounts/launches/20000101T000000-1.json", `{"id":"20000101T000000-1","agent":"claude","pid":4242,"server":"local","cwd":"/somewhere","started_at":"`+when(2*day)+`","ended_at":"`+when(day)+`","exit_error":"exit status 1"}`)
+		put("session-burn.json", `{"at":"`+when(time.Hour)+`","burned":{"spent-`+m.name+`":{"hours":3.5,"spent":0.04}},"pool_burn":0.011,"pool_burn_at":"`+when(time.Hour)+`"}`)
+		put("codex/accounts/claude-cost-state.json", `{"keys":{},"revoked":{}}`)
+		put("codex/accounts/claude-credential-deaths.jsonl", `{"at":"`+when(9*day)+`","event":"death","account":"gone","kind":"revoked","source":"turn","path":"/v1/messages","status":401,"error_type":"authentication_error","error_message":"x","request_id":"req_1","session":"s","first_seen":"`+when(20*day)+`","last_ok_at":"`+when(9*day)+`"}`+"\n")
+		put("codex-capacity-events.jsonl", `{"time":"`+when(day)+`","account":"gone","agent":"codex","session":"s","model":"gpt-5.6-codex","transport":"http","reason":"overloaded","attempts":3,"outcome":"recovered"}`+"\n")
 		// A reset that the daemon claims, and a login that ends, both by themselves.
 		spent, ended := &Account{Name: "spent-" + m.name, Week: 100, WeekRolls: hours(120), Resets: []*Reset{{ID: "week_reset_" + m.name, Ends: in(1)}, {ID: "week_reset_2_" + m.name, Ends: in(20)}}}, &Account{Name: "ended-" + m.name, Week: 10, WeekRolls: hours(5)}
+		gone, signed := &Account{Name: "gone-" + m.name, Codex: true, Week: 95, WeekRolls: hours(160)}, &Account{Name: "signed-" + m.name, Week: 95, WeekRolls: hours(160)}
 		overloaded := &Account{Name: "crowded-" + m.name, Codex: true, Week: 5, WeekRolls: hours(5)}
-		m.hold(spent, ended, overloaded)
+		m.hold(spent, ended, overloaded, gone)
+		s.mu.Lock()
+		s.add(signed)
+		signed.machine = m.id
+		s.mu.Unlock()
+		m.runs("claude addr "+signed.Name+" --new", true) // Claude Code writes down when this login ends
 		put("codex/claude/spent-"+m.name+"/.claude.json", `{"hasCompletedOnboarding":true,"oauthAccount":{"emailAddress":"spent@example.com","accountUuid":"acct","organizationRole":null},"projects":{},"numStartups":412}`)
 		put("codex/claude/spent-"+m.name+"/settings.json", `{"forceLoginMethod":"claudeai"}`)
 		if slices.Contains(m.args, "--public-addr") {
@@ -86,12 +97,22 @@ func (s *Stage) lived(m *Machine) (still func() string) {
 		e.turn()
 		s.set(overloaded.Name, func(a *Account) { a.Next = []Answer{{Status: 529}, {Status: 529}, {Status: 529}} })
 		x.turn()
+		dead := m.chat("old-5", gpt)
+		dead.pin = gone.Name + "@example.com"
+		s.set(gone.Name, func(a *Account) { a.Dead = true })
+		dead.turn()
 		m.settle()
 		for range 14 {
 			c.turn()
 			x.turn()
 			time.Sleep(25 * time.Minute)
 		}
+		// And a turn whose agent left while it was held.
+		s.lab.closed(Trouble{From: m.id, To: "provider", Err: noName}, 2*time.Minute)
+		ctx, leaves := context.WithTimeout(context.Background(), time.Minute)
+		m.chat("old-6", opus).Turn(ctx)
+		leaves()
+		time.Sleep(3 * time.Minute)
 	})
 	// still is what of that past must hold on every version.
 	return func() string {
@@ -144,6 +165,7 @@ var updating = []Scenario{
 		mac.knows(one, two)
 		one.knows(two)
 		two.knows(one)
+		mac.servedBy(true, false, one, two)
 		var still []func() string
 		for _, m := range []*Machine{mac, one, two} {
 			still = append(still, s.lived(m))
@@ -292,6 +314,7 @@ var updating = []Scenario{
 			m.hold(all[m]...)
 		}
 		mac.knows(one, two)
+		mac.servedBy(true, false, one, two)
 		var still []func() string
 		for _, m := range []*Machine{mac, one, two} {
 			still = append(still, s.lived(m))
