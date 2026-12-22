@@ -17,3 +17,4 @@ step 19 | served-while-anyone-can | codex-at-its-limit-and-room-on-the-box | usa
 step 19 | served-while-anyone-can | a-box | usage_limit_reached
 step 10 | warm-chat-stays | a-chat-that-only-the-box-can-serve | went from b2 to m1
 step 10 | answer-whole | a-lent-turn-breaks-off | was sent to m1 after its answer had begun on b1
+step 10 | answer-whole | a-box | was sent to m1 after its answer had begun on b

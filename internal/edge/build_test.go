@@ -165,6 +165,24 @@ var EdgeNet interface {
 
 // A Dialer contains options for connecting to an address.
 `},
+	// A server closes its connections in the order in which they came: a map of pointers has another order in each process.
+	{"net/http/server.go", "type conn struct {\n", "type conn struct {\n\tedgeNumber int64\n"},
+	{"net/http/server.go", "\t\tserver: s,\n\t\trwc:    rwc,\n", "\t\tserver: s,\n\t\trwc:    rwc,\n\t\tedgeNumber: edgeNumbers.Add(1),\n"},
+	{"net/http/server.go", "\ts.listenerGroup.Wait()\n\ts.mu.Lock()\n\n\tfor c := range s.activeConn {\n", "\ts.listenerGroup.Wait()\n\ts.mu.Lock()\n\n\tfor _, c := range edgeOrder(s.activeConn) {\n"},
+	{"net/http/server.go", "\tquiescent := true\n\tfor c := range s.activeConn {\n", "\tquiescent := true\n\tfor _, c := range edgeOrder(s.activeConn) {\n"},
+	{"net/http/server.go", "func (s *Server) newConn(rwc net.Conn) *conn {\n", `var edgeNumbers atomic.Int64
+
+func edgeOrder(conns map[*conn]struct{}) []*conn {
+	var all []*conn
+	for c := range conns {
+		all = append(all, c)
+	}
+	slices.SortFunc(all, func(a, b *conn) int { return int(a.edgeNumber - b.edgeNumber) })
+	return all
+}
+
+func (s *Server) newConn(rwc net.Conn) *conn {
+`},
 	{"syscall/env_unix.go", "func Getenv(key string) (value string, found bool) {\n", "// EdgeEnv, when set, answers for the made-up machine that asks.\nvar EdgeEnv func(key string) (value string, found, mine bool)\n\nfunc Getenv(key string) (value string, found bool) {\n\tif EdgeEnv != nil {\n\t\tif value, found, mine := EdgeEnv(key); mine {\n\t\t\treturn value, found\n\t\t}\n\t}\n"},
 	{"syscall/zsyscall_" + runtime.GOOS + "_" + runtime.GOARCH + ".go", "func Flock(fd int, how int) (err error) {\n", "// EdgeFlock, when set, waits for the lock of a file where the clock of a bubble can go on.\nvar EdgeFlock func(fd, how int) error\n\nfunc Flock(fd int, how int) (err error) {\n\tif EdgeFlock != nil && how&(LOCK_NB|LOCK_UN) == 0 {\n\t\treturn EdgeFlock(fd, how)\n\t}\n"},
 	{"os/signal/signal.go", "func Notify(c chan<- os.Signal, sig ...os.Signal) {\n", "// EdgeNotify, when set, takes every request for a signal.\nvar EdgeNotify func(chan<- os.Signal)\n\nfunc Notify(c chan<- os.Signal, sig ...os.Signal) {\n\tif EdgeNotify != nil {\n\t\tEdgeNotify(c)\n\t\treturn\n\t}\n"},
