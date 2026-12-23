@@ -714,7 +714,7 @@ A saved reset clears an account's meters once. Anthropic has granted Claude acco
 
 - `sr status` shows a `Resets` column on Claude and Codex tables (§46; titled `1x reset` before §113). A Claude cell names Fable resets: `2 Fable 3/9`, or `1 +1F 12/10` for a week reset with a Fable reset behind it (§64). A Codex cell shows the soonest expiry the daemon read beside the count, `3 left 12/14` (§91). On a row that `sr` reads itself, the date comes from this machine's daemon, and only when the daemon counted the same credits. `?` (Codex: `unknown`) is not read. An account with none left, used, expired or never granted, prints nothing (§113). A cell ends in `^` while the daemon knows the account's saved resets from the claim just made and not from a reading, such as `1 Fable 3/9^`, or `0^` when the claim used the last one (§102).
 - `sr claude reset <name|email>` claims one Claude account's next reset, of either kind, through the daemon that holds it, and says which kind it claimed and what it cleared. It asks first only when more than 10% of the week is left or the week rolls within a day.
-- `sr codex reset <name|email>` redeems one Codex credit at any time.
+- `sr codex reset <name|email>` redeems one Codex credit at any time. Both commands, and `sr reset <name>`, take the name that `sr status` or `sr codex list` shows for the account, or its id (§170.3).
 - `sr reset [email]` redeems a Codex credit only for an account that is out of quota.
 - `SUBROUTER_CODEX_AUTO_RATE_LIMIT_RESET=1` lets failover spend a Codex credit when the whole Codex pool is out. It is off by default, and automatic resets in real mode turn it off (below).
 

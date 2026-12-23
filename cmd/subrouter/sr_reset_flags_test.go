@@ -102,3 +102,18 @@ func TestResetLocalDryRunAfterEmailNeverConsumes(t *testing.T) {
 		t.Fatalf("dry run did not print its preview:\n%s", out.String())
 	}
 }
+
+// `sr reset` on this machine's own store finds an account by its address too, when
+// its key is a codex-owner hash (§170.3).
+func TestResetLocalFindsAnOwnerKeyedAccountByItsAddress(t *testing.T) {
+	wham := &localResetWham{rateLimit: map[string]any{"allowed": false, "secondary_window": map[string]any{
+		"used_percent": 100, "limit_window_seconds": 604800, "reset_after_seconds": 400000}}}
+	runner, out := localResetRunner(t, "other@example.com", wham)
+	saveOwnerKeyedCodexRecord(t, runner.store, "alice@example.com", "acct-a", "")
+	if err := runner.run(context.Background(), []string{"reset", "alice@example.com", "--dry-run"}); err != nil || !strings.Contains(out.String(), "Would reset") {
+		t.Fatalf("sr reset alice@example.com: %v\n%s", err, out.String())
+	}
+	if err := runner.run(context.Background(), []string{"reset", "alice", "--dry-run"}); err == nil || !strings.Contains(err.Error(), "not found") {
+		t.Fatalf("part of an address found an account: %v\n%s", err, out.String())
+	}
+}

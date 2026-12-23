@@ -10,8 +10,9 @@ package main
 // does it. --yes answers the question. --dry-run is a testing flag and is
 // never shown to a user. --confirm and --early from the first version are
 // still accepted, and ignored, so old invocations keep working. There is no
-// --all and no automatic pick: one account per call, named exactly -- its
-// profile name or its account email, ignoring case, never a fragment.
+// --all and no automatic pick: one account per call, named exactly -- by its
+// profile name, its account email or the name a list shows, ignoring case, never a
+// fragment.
 //
 // The claim goes to the daemon that HOLDS the account, never from this CLI:
 // the daemon is the account's only refresher, and a claim needs a live token.
@@ -44,6 +45,7 @@ import (
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 	"github.com/discordwell/subrouter/internal/proxy"
+	"github.com/discordwell/subrouter/selectacct"
 )
 
 // providerResetAskHeadroom is the weekly headroom, in percent, above which a
@@ -163,6 +165,16 @@ type resetHolder struct {
 	where  string
 	label  string
 	row    remoteServerUsageStatus
+}
+
+// name is what the answer calls the account: its id, or for a Codex account with
+// an opaque one the name that lists show.
+func (h resetHolder) name() string {
+	id := strings.TrimSpace(h.row.ID)
+	if strings.HasPrefix(id, "codex-owner-") {
+		return orPlaceholder(serverUsageDisplayAccount(h.row), id)
+	}
+	return id
 }
 
 func localResetServer() srServerConfig {
@@ -321,21 +333,21 @@ func (r srRunner) findResetHolder(ctx context.Context, opts providerResetOptions
 	return resetHolder{}, errors.New(message + resetNameHint(known, opts.account))
 }
 
-// resetRowNames are the names an account can be claimed by on these rows:
-// each claimable row's id and email.
+// resetRowNames are the names an account can be claimed by on these rows.
 func resetRowNames(statuses []remoteServerUsageStatus, provider accounts.Provider) []string {
 	var names []string
 	for _, status := range statuses {
-		if !resetRowClaimable(status, provider) {
-			continue
-		}
-		for _, name := range []string{status.ID, status.Email} {
-			if name = strings.TrimSpace(name); name != "" {
-				names = append(names, name)
-			}
+		if resetRowClaimable(status, provider) {
+			names = append(append(names, strings.TrimSpace(status.ID)), otherRowNames(status)...)
 		}
 	}
 	return names
+}
+
+// otherRowNames are the names of a row's account but its id: the one that lists
+// show for it and those that a setting may use.
+func otherRowNames(status remoteServerUsageStatus) []string {
+	return append(selectacct.OtherNames(status.ID, status.Email, status.Label), serverUsageDisplayAccount(status))
 }
 
 // resetNameHint is "; did you mean "chip-a"? nothing was sent" when
@@ -390,10 +402,10 @@ func peerResetName(peer proxy.PeerUsageView) string {
 }
 
 // matchResetRow finds the account's row: by its id (the profile name) first,
-// then by its id or account email ignoring case, when exactly one row answers
-// to it. Always the WHOLE name: a fragment or prefix never matches, so a typo
-// cannot land on another account, and a label never names one. Rows without
-// an id are never matched.
+// then by any name that a list shows for it (otherRowNames) ignoring case, when
+// exactly one row answers to it. Always the WHOLE name: a fragment or prefix never
+// matches, so a typo cannot land on another account. Rows without an id are never
+// matched.
 func matchResetRow(statuses []remoteServerUsageStatus, provider accounts.Provider, account string) (remoteServerUsageStatus, bool, error) {
 	want := strings.TrimSpace(account)
 	var candidates []remoteServerUsageStatus
@@ -408,11 +420,8 @@ func matchResetRow(statuses []remoteServerUsageStatus, provider accounts.Provide
 	}
 	var matches []remoteServerUsageStatus
 	for _, status := range candidates {
-		for _, name := range []string{status.ID, status.Email} {
-			if strings.TrimSpace(name) != "" && strings.EqualFold(strings.TrimSpace(name), want) {
-				matches = append(matches, status)
-				break
-			}
+		if slices.ContainsFunc(append(otherRowNames(status), strings.TrimSpace(status.ID)), func(name string) bool { return name != "" && strings.EqualFold(name, want) }) {
+			matches = append(matches, status)
 		}
 	}
 	switch len(matches) {
@@ -510,7 +519,7 @@ func (r srRunner) confirmPartlyWastedReset(provider accounts.Provider, holder re
 	if len(reasons) == 0 {
 		return nil
 	}
-	who := strings.TrimSpace(holder.row.ID) + " (" + holder.label + ")"
+	who := holder.name() + " (" + holder.label + ")"
 	why := strings.Join(reasons, ", and ")
 	if !inputIsInteractive(r.in) {
 		return fmt.Errorf("%s: not reset: %s; re-run with --yes to reset it anyway", who, why)
@@ -1028,7 +1037,7 @@ func (r srRunner) codexResetAt(ctx context.Context, opts providerResetOptions, h
 	// account is at its weekly limit (the owner's decision, PATCHES §46.8).
 	// `sr reset`, the smart pick and the auto-reset never send it.
 	payload, via, err := r.resetRemoteRequestVia(ctx, holder.server, resetRemoteQuery{email: account, dryRun: opts.dryRun, anytime: true}, true)
-	who := account + " (" + holder.label + via.suffix() + ")"
+	who := holder.name() + " (" + holder.label + via.suffix() + ")"
 	if err != nil {
 		var lost *resetAnswerLostError
 		if !opts.dryRun && errors.As(err, &lost) {

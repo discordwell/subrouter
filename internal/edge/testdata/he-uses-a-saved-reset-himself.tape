@@ -61,13 +61,13 @@ $ sr claude reset a10 --yes
 Codex, and the week is used up
   provider claims reset_0 of a11, whose week was 100% used
 $ sr codex reset codex-owner-HASH
-    codex-owner-HASH (local): reset credit redeemed — 7d 100% -> 0% used
+    a11@example.com (local): reset credit redeemed — 7d 100% -> 0% used
   provider renews a12
 Codex, and half the week is left
 $ sr codex reset codex-owner-HASH
-    codex-owner-HASH (local): not reset: its week is 50% used (50% left); re-run with --yes to reset it anyway
+    a12@example.com (local): not reset: its week is 50% used (50% left); re-run with --yes to reset it anyway
   provider claims reset_0 of a12, whose week was 50% used
 $ sr codex reset codex-owner-HASH --yes
-    codex-owner-HASH (local): reset credit redeemed — 7d 50% -> 0% used; note: it was not at its weekly limit
+    a12@example.com (local): reset credit redeemed — 7d 50% -> 0% used; note: it was not at its weekly limit
 read profile: a0 a1 a10 a2 a3 a4 a6 a7 a8 a9
 read usage: a0 a1 a10 a11 a12 a2 a3 a4 a5 a6 a7 a8 a9

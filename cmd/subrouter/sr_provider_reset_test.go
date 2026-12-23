@@ -719,20 +719,47 @@ func TestProviderResetSuggestsTheNearestAccountAndSendsNothing(t *testing.T) {
 	}
 }
 
-// Only the profile name (id) and the account email name an account: a row's
-// label does not.
-func TestProviderResetDoesNotMatchALabel(t *testing.T) {
-	codex := &resetDaemonFake{t: t, statuses: []remoteServerUsageStatus{{ID: "codex@example.com", Email: "codex@example.com", Label: "work",
-		Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, AuthChecked: true, AuthValid: true}},
-		codexRedeem: `{"reset":1,"results":[{"email":"codex@example.com","eligible":true,"reset":true}]}`}
-	store := resetMachine(t, codex)
-	if got, err := runReset(t, store, strings.NewReader(""), "codex", "reset", "work"); err == nil || !strings.Contains(err.Error(), "holds a Codex account \"work\"") {
-		t.Fatalf("a label named the account: %v\n%s", err, got)
+// The bug of §170.3: `sr codex reset <address>` found no account whose key is a
+// codex-owner hash, though `sr codex list` names it by that address. What a list
+// shows as an account's name finds it, in full and ignoring case, and the daemon is
+// sent its id. Part of a name finds nothing, and a name that two accounts share is
+// refused with both ids.
+func TestProviderResetFindsAnAccountByTheNameAListShows(t *testing.T) {
+	row := func(id, email, label string) remoteServerUsageStatus {
+		return remoteServerUsageStatus{ID: id, Email: email, Label: label, Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth,
+			AuthChecked: true, AuthValid: true, Windows: []accounts.UsageWindow{{Name: "primary", UsedPercent: 100, LimitWindowSeconds: 604800, ResetAfterSeconds: 400000}}}
 	}
-	codex.mu.Lock()
-	defer codex.mu.Unlock()
-	if len(codex.codexQueries) != 0 {
-		t.Fatalf("a label reached rate-limit-reset: %v", codex.codexQueries)
+	codex := &resetDaemonFake{t: t, statuses: []remoteServerUsageStatus{
+		row("codex-owner-1", "codex-owner-1", "alice@example.com"),
+		row("codex-owner-2", "codex-owner-2", "bob@example.com [workspace 1a2b3c4d]"),
+		row("codex-owner-3", "codex-owner-3", "bob@example.com [workspace 5e6f7a8b]"),
+		row("carol@example.com", "carol@example.com", "work"),
+		row("codex-owner-4", "codex-owner-4", "carol@example.com"),
+	}, codexRedeem: `{"reset":1,"results":[{"email":"x","eligible":true,"reset":true}]}`}
+	store := resetMachine(t, codex)
+	for name, id := range map[string]string{
+		"alice@example.com": "codex-owner-1", "Alice@Example.com": "codex-owner-1", "codex-owner-1": "codex-owner-1",
+		"bob@example.com [workspace 1a2b3c4d]": "codex-owner-2", "work": "carol@example.com",
+		"carol@example.com": "carol@example.com", // an id goes before another account's label
+		"alice@example":     "", "alice": "", "wor": "", "bob@example.com": "",
+	} {
+		codex.mu.Lock()
+		codex.codexQueries = nil
+		codex.mu.Unlock()
+		got, err := runReset(t, store, strings.NewReader(""), "codex", "reset", name)
+		codex.mu.Lock()
+		sent := codex.codexQueries
+		codex.mu.Unlock()
+		switch {
+		case id == "" && (err == nil || len(sent) != 0):
+			t.Errorf("%q: sent %v, %v\n%s; want nothing sent", name, sent, err, got)
+		case id != "" && (err != nil || len(sent) != 1 || sent[0].Get("email") != id):
+			t.Errorf("%q: sent %v, %v\n%s; want a redeem of %s", name, sent, err, got, id)
+		case name == "bob@example.com" && !strings.Contains(err.Error(), `names 2 accounts (codex-owner-2, codex-owner-3)`):
+			t.Errorf("%q: %v, want both ids", name, err)
+		case id == "codex-owner-1" && !strings.HasPrefix(got, "alice@example.com (local): "):
+			t.Errorf("%q: the answer calls the account by another name: %s", name, got)
+		}
 	}
 }
 

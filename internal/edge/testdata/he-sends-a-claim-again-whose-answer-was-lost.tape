@@ -37,15 +37,15 @@ $ sr claude reset a4
 at once, for Codex
   provider claims reset_0 of a5, whose week was 100% used
 $ sr codex reset codex-owner-HASH
-    codex-owner-HASH (local): not redeemed: Post "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume": EOF
+    a5@example.com (local): not redeemed: Post "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume": EOF
 $ sr codex reset codex-owner-HASH
-    codex-owner-HASH (local): not reset: its week is 0% used (100% left); re-run with --yes to reset it anyway
+    a5@example.com (local): not reset: its week is 0% used (100% left); re-run with --yes to reset it anyway
   provider renews a6
 a quarter of an hour later, for Codex
   provider claims reset_0 of a6, whose week was 100% used
 $ sr codex reset codex-owner-HASH
-    codex-owner-HASH (local): not redeemed: Post "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume": EOF
+    a6@example.com (local): not redeemed: Post "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume": EOF
 $ sr codex reset codex-owner-HASH
-    codex-owner-HASH (local): not reset: its week is 0% used (100% left); re-run with --yes to reset it anyway
+    a6@example.com (local): not reset: its week is 0% used (100% left); re-run with --yes to reset it anyway
 read profile: a0 a1 a2 a3 a4
 read usage: a0 a1 a2 a3 a4 a5 a6
