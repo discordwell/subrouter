@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/discordwell/subrouter/internal/accesstoken"
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
@@ -266,6 +267,38 @@ func TestRemotePoolSetsOutboundHop(t *testing.T) {
 	resp.Body.Close()
 	if hop != "1" {
 		t.Fatalf("outbound hop = %q, want 1", hop)
+	}
+}
+
+// A peer sees this daemon's token on a forward, so the forward says whose turn it
+// is: the client's own name, else that of the token it came with.
+func TestAForwardNamesTheClientItIsFor(t *testing.T) {
+	var got string
+	_, server := newTestRemotePool(t, func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Get(ClientNameHeader)
+		w.WriteHeader(http.StatusOK)
+	})
+	for _, c := range []struct {
+		own    string
+		caller requestCaller
+		want   string
+	}{
+		{"", requestCaller{label: "sandbox", role: accesstoken.RoleMembership}, "sandbox"},
+		{"ci-runner", requestCaller{label: "sandbox", role: accesstoken.RoleMembership}, "ci-runner"},
+		{"", requestCaller{label: callerLoopback}, ""},
+	} {
+		req := forwardRequest(t, http.MethodPost, "/v1/messages", []byte(`{}`))
+		if c.own != "" {
+			req.Header.Set(ClientNameHeader, c.own)
+		}
+		resp, ok := server.remotePoolForward(withRequestCaller(req, c.caller), "claude", "s", "/v1/messages", "", session.NewBody([]byte(`{}`)), true)
+		if !ok {
+			t.Fatal("forward declined")
+		}
+		resp.Body.Close()
+		if got != c.want {
+			t.Errorf("a turn of %+v that calls itself %q: the peer reads the client %q, want %q", c.caller, c.own, got, c.want)
+		}
 	}
 }
 

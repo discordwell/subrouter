@@ -1739,9 +1739,22 @@ func clientRemoteIPFromAddr(remoteAddr string) string {
 	return strings.Trim(remoteAddr, "[]")
 }
 
+// statedClient is the name that a request brings itself: its client's own
+// (ClientNameHeader), else that of its access token. A turn passed on to a peer
+// carries it (remotePoolForward), since the peer sees only this daemon's token.
+func statedClient(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	if name := NormalizeClientName(r.Header.Get(ClientNameHeader)); name != "" {
+		return name
+	}
+	return NormalizeClientName(namedCaller(r))
+}
+
 // tokenUsageClient resolves who sent a request, in order: the X-Subrouter-Client
-// header, a hash of the user email header, the tailnet node name behind the
-// connection, then "unknown". The returned function may block on a tailnet
+// header, a hash of the user email header, the name of the access token that let
+// it in, the tailnet node name behind the connection, then "unknown". The returned function may block on a tailnet
 // lookup, so callers run it off the response path.
 func (t *TokenUsageRecorder) tokenUsageClient(r *http.Request, userEmail string) (resolve func() string, blocking bool) {
 	if r != nil {
@@ -1751,6 +1764,9 @@ func (t *TokenUsageRecorder) tokenUsageClient(r *http.Request, userEmail string)
 	}
 	if hash := userEmailHash(userEmail); hash != "" {
 		return func() string { return "user:" + hash }, false
+	}
+	if name := statedClient(r); name != "" {
+		return func() string { return name }, false
 	}
 	if t == nil || t.whois == nil || r == nil || !tailnetRemoteAddr(r.RemoteAddr) {
 		return func() string { return tokenUsageUnknownClient }, false

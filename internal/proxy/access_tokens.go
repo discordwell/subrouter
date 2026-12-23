@@ -80,6 +80,16 @@ func requestCallerLabel(r *http.Request) string {
 	return caller.label
 }
 
+// namedCaller is the name of the access token that let r in, or "" when it was
+// something else.
+func namedCaller(r *http.Request) string {
+	caller, _ := r.Context().Value(requestCallerKey{}).(requestCaller)
+	if caller.role == "" {
+		return ""
+	}
+	return caller.label
+}
+
 // presentedCredential reads a credential the way every admin-family gate
 // always has: the dedicated header first, then a bearer. The static and the
 // named admin check both read through it, so they can never see different

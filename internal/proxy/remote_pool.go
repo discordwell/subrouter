@@ -2275,6 +2275,9 @@ func (s Server) forwardToPeer(pool *RemotePool, r *http.Request, agentType, sess
 		outReq.Header.Set(clientModelHeader, model)
 	}
 	outReq.Header.Set(remotePoolHopHeader, strconv.Itoa(remotePoolInboundHop(r)+1))
+	if name := statedClient(r); name != "" {
+		outReq.Header.Set(ClientNameHeader, name)
+	}
 	if pool.Token != "" {
 		outReq.Header.Set("Authorization", "Bearer "+pool.Token)
 	}
@@ -2756,6 +2759,9 @@ func (s Server) serveWebSocketToPeer(w http.ResponseWriter, r *http.Request, poo
 		headers.Set("X-Subrouter-Session", sessionID)
 	}
 	headers.Set(remotePoolHopHeader, strconv.Itoa(remotePoolInboundHop(r)+1))
+	if name := statedClient(r); name != "" {
+		headers.Set(ClientNameHeader, name)
+	}
 	if pool.Token != "" {
 		headers.Set("Authorization", "Bearer "+pool.Token)
 	}
