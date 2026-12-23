@@ -53,13 +53,7 @@ func (s *Stage) fate(n int, f fate) string {
 	}
 	m.hold(f.hold...)
 	if !f.alone {
-		go func() {
-			time.Sleep(7 * time.Second) // never at the very moment of a turn: which of the two came first was a matter of luck
-			for m.stopped.IsZero() {
-				m.call("GET", "/_subrouter/usage-status", nil)
-				time.Sleep(time.Minute)
-			}
-		}()
+		s.watch(m)
 	}
 	if f.model == "" {
 		f.model = opus
@@ -313,7 +307,7 @@ var resets = []Scenario{
 					late.hold[1].Codex, late.idle = codex, last // else a chat's answer tells what the claim gave back
 					all = append(all, late)
 				}
-				all = append(all, answered(codex, last, "after 22 seconds", "1 0", ClaimAnswer{Slow: 22 * time.Second}),
+				all = append(all, answered(codex, last, "after ten seconds", "1 0", ClaimAnswer{Slow: 10 * time.Second}),
 					answered(codex, last, "after 100 seconds, when nobody listens any more", "1 0", ClaimAnswer{Slow: 100 * time.Second}))
 			}
 		}
@@ -484,7 +478,7 @@ func (m *Machine) accounts() (all []*Account) {
 
 // leaves is a machine whose part in a story is over. It is no outage to anybody, and nobody can use its accounts.
 func (m *Machine) leaves() {
-	m.stopped = time.Now()
+	m.gone = time.Now()
 	must(m.down())
 	for _, a := range m.accounts() {
 		m.lab.set(a.Name, func(a *Account) { a.Own = true })

@@ -66,6 +66,7 @@ type Machine struct {
 	worker       *worker
 	log          *os.File
 	stopped      time.Time
+	gone         time.Time         // its part in a story was over
 	keychain     map[string]string // macOS: service and account -> secret
 	busyKeychain time.Duration     // how long it takes to answer
 	release      int               // which version of the program: 0 for the newest, 1 and 2 for those of EDGE_OLD=<commit>,<commit>
