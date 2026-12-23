@@ -2338,7 +2338,11 @@ func (s Server) forwardToPeer(pool *RemotePool, r *http.Request, agentType, sess
 			body.Attach(outReq)
 		}
 		progressOf(r.Context()).at(phasePeer, target)
-		resp, err = pool.client.Do(noteNewConnections(outReq, s.peers()))
+		send := pool.client.Do
+		if box := pool.forFront(); s.Front != nil && box != nil {
+			send = box.Do
+		}
+		resp, err = send(noteNewConnections(outReq, s.peers()))
 		if err == nil {
 			progressOf(r.Context()).at(phaseAnswering, "")
 		}

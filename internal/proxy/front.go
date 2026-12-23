@@ -201,14 +201,16 @@ func (s Server) answersFronts(next http.Handler) http.Handler {
 	})
 }
 
-// againWriter puts relay.AgainHeader on the answer that the attempt marked.
+// againWriter puts relay.AgainHeader on the answer that the attempt marked, unless
+// a peer may be running the turn: this daemon forgets that with its answer, and
+// the next try would run it twice.
 type againWriter struct {
 	http.ResponseWriter
 	attempt *holdAttempt
 }
 
 func (w *againWriter) WriteHeader(status int) {
-	if mark, ok := w.attempt.holdable(status); ok {
+	if mark, ok := w.attempt.holdable(status); ok && !w.attempt.mayRun.any() {
 		w.Header().Set(relay.AgainHeader, mark.reason)
 	}
 	w.ResponseWriter.WriteHeader(status)
