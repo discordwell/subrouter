@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"cmp"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -89,6 +90,7 @@ func budgetAccount(row AccountUsageStatus, pool string, now time.Time) *budget.A
 	out := &budget.Account{ID: row.ID, Meters: append([]budget.Meter{*week}, others...), Burn: row.SessionBurn, Cap: row.SessionCap}
 	if !ownPool {
 		out.Resets = budgetResets(row, now)
+		out.ResetNext = row.ResetNext && len(out.Resets) > 0
 	}
 	return out
 }
@@ -207,8 +209,9 @@ func (s Server) ownRows() []AccountUsageStatus {
 }
 
 // withSessionFigures is this daemon's rows, copied, with the most sessions each
-// Claude account was found to take (session_cap.go) and what a running one
-// spends there (session_burn.go).
+// Claude account was found to take (session_cap.go), what a running one spends
+// there (session_burn.go), and whether the next reset is used once the week is
+// spent, which is so only where the daemon claims by itself.
 func (s Server) withSessionFigures(rows []AccountUsageStatus, now time.Time) []AccountUsageStatus {
 	out := slices.Clone(rows)
 	if s.SchedulerRef == nil {
@@ -218,6 +221,40 @@ func (s Server) withSessionFigures(rows []AccountUsageStatus, now time.Time) []A
 	for i, row := range out {
 		if row.Provider == accounts.ProviderClaude {
 			out[i].SessionCap, out[i].SessionBurn = caps[row.ID], burn(row)
+		}
+	}
+	if mode, _ := AutoReset(); mode == AutoResetReal && s.CredentialBroker == nil {
+		next := s.resetsNext(s.withHeldResets(out), "", now)
+		for i, row := range out {
+			out[i].ResetNext = next[selectacct.ScoreKey(schedulerAccountProvider(row.Provider), row.ID)]
+		}
+	}
+	return out
+}
+
+// resetsNext is budget.Choose on this daemon's rows, by ScoreKey. A session has just
+// met the limit of the account atLimit, so that has nothing left, whatever its last
+// reading says. The agents are this machine's sessions, on whosever account, or as
+// many as spend what its own accounts were measured to spend, whichever is more.
+func (s Server) resetsNext(rows []AccountUsageStatus, atLimit string, now time.Time) map[string]bool {
+	out, scheduler := map[string]bool{}, s.scheduler()
+	for _, provider := range []accounts.Provider{accounts.ProviderClaude, accounts.ProviderCodex} {
+		var pool []*budget.Account
+		spending := 0.0
+		for _, row := range rows {
+			account := budgetAccount(row, "", now)
+			if account == nil || row.Provider != provider || s.pinOnlyAccount(row.ID) {
+				continue
+			}
+			pool = append(pool, account)
+			spending += scheduler.ScoreFor(provider, row.ID).Pace.BurnNow * account.Meters[0].Size / cmp.Or(account.Burn, budget.DefaultBurn)
+			if row.ID == atLimit {
+				account.Meters[0].Left, spending = 0, max(spending, 1)
+			}
+		}
+		budget.Choose(pool, max(s.SchedulerRef.Agents(provider), spending), now)
+		for _, account := range pool {
+			out[selectacct.ScoreKey(provider, account.ID)] = account.ResetNext
 		}
 	}
 	return out

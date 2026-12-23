@@ -34,6 +34,8 @@ type choiceAccount struct {
 	toRoll, expires time.Duration
 	weekBurn        float64
 	fableBurn       float64
+	// next is the budget model's word that the reset goes before the roll.
+	next bool
 }
 
 func (a choiceAccount) row(now time.Time) AccountUsageStatus {
@@ -65,6 +67,7 @@ func (a choiceAccount) row(now time.Time) AccountUsageStatus {
 	if len(burn) > 0 {
 		row.Burn = burn
 	}
+	row.ResetNext = a.next
 	if a.kind == "" {
 		return row
 	}
@@ -97,7 +100,7 @@ func choose(now time.Time, hold resetCodexHold, list ...choiceAccount) choiceRes
 	var weighed []resetWeighing
 	for _, row := range rows {
 		c := resetCandidate{key: autoResetKey(accounts.Account{ID: row.ID, Provider: row.Provider}), provider: string(row.Provider),
-			id: row.ID, label: row.Label, readings: autoResetReadingsOf(&row), burn: row.Burn}
+			id: row.ID, label: row.Label, readings: autoResetReadingsOf(&row), burn: row.Burn, resetNext: row.ResetNext}
 		if len(row.Resets) == 0 {
 			c.out = "it holds no saved reset"
 		} else {

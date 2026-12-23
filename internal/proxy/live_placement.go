@@ -3,6 +3,7 @@ package proxy
 import (
 	"context"
 	"maps"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -98,7 +99,28 @@ func (s Server) openPlacement(agentType, sessionID string) *turnPlacement {
 	if !PlacementLiveAtChoice() || s.ActiveSessions == nil || s.Sessions == nil || sessionID == "" {
 		return nil
 	}
-	return &turnPlacement{active: s.ActiveSessions, store: s.Sessions, key: session.ScopedSessionKey(agentType, sessionID)}
+	p, a := &turnPlacement{active: s.ActiveSessions, store: s.Sessions, key: session.ScopedSessionKey(agentType, sessionID)}, s.ActiveSessions
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.turns == nil {
+		a.turns = map[*turnPlacement]bool{}
+	}
+	a.turns[p] = true
+	return p
+}
+
+// agents is how many sessions of each provider have a turn under way.
+func (a *ActiveSessions) agents() map[accounts.Provider]float64 {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	out, seen := map[accounts.Provider]float64{}, map[string]bool{}
+	for turn := range a.turns {
+		if agent, _, _ := strings.Cut(turn.key, ":"); !seen[turn.key] {
+			seen[turn.key] = true
+			out[providerForStoredSession(agent)]++
+		}
+	}
+	return out
 }
 
 type turnPlacementKey struct{}
@@ -164,6 +186,9 @@ func (p *turnPlacement) servedLocally(account accounts.Account) {
 func (p *turnPlacement) end() {
 	if p != nil {
 		p.active.setPlacement(p, placedAccount{})
+		p.active.mu.Lock()
+		delete(p.active.turns, p)
+		p.active.mu.Unlock()
 	}
 }
 

@@ -39,6 +39,8 @@ type worthFixture struct {
 	pool, own float64
 	// window opens the kind's expiry window an hour ago.
 	window bool
+	// next is the budget model's word that the reset goes before the roll.
+	next bool
 	// restarts, when set, stands for the kinds table's restarts_clock.
 	restarts accounts.ClockRestart
 	// week is a Fable reset's account's week left, as the same reading
@@ -71,7 +73,7 @@ func (w worthFixture) facts(rule bool) autoResetFacts {
 		pressure["24h"] = measured(w.pool)
 	}
 	worth := autoResetWorth{label: usageMeterLabel(string(provider), string(spec.Meter)), need: needOf(pressure, nil),
-		restarts: spec.RestartsClock, roll: worthNow.Add(w.toRoll), expires: worthNow.Add(w.expires)}
+		restarts: spec.RestartsClock, roll: worthNow.Add(w.toRoll), expires: worthNow.Add(w.expires), next: w.next}
 	if w.restarts != "" {
 		worth.restarts = w.restarts
 	}
@@ -161,9 +163,11 @@ func TestLastChanceAndTheExpiryWindowOverrideTheRule(t *testing.T) {
 	unknownClock.restarts = accounts.ClockRestartUnknown
 	cases = append(cases, worthCase{"a kind whose clock is not known", unknownClock, AutoResetNoClaim,
 		[]string{"such a reset is never claimed automatically"}})
-	// Last chance is less time after the roll than before it, here 60 hours.
+	// With the roll first the budget model says which side the reset goes to.
+	before := expiring(weekAt07, 61*time.Hour)
+	before.next = true
 	cases = append(cases,
-		worthCase{"pressure 0.7, expiring an hour after the roll", expiring(weekAt07, 61*time.Hour), AutoResetWouldClaim, []string{"its last chance"}},
+		worthCase{"pressure 0.7, used before the roll by the model", before, AutoResetWouldClaim, []string{"its last chance"}},
 		worthCase{"pressure 0.7, expiring 61 hours after the roll", expiring(weekAt07, 121*time.Hour), AutoResetHeldBack, nil})
 	checkWorth(t, cases)
 }

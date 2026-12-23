@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 	"github.com/discordwell/subrouter/internal/budget"
 	"github.com/discordwell/subrouter/selectacct"
 )
@@ -235,6 +236,48 @@ func TestAPeerGoesByTheBurnItsHolderMeasured(t *testing.T) {
 	measureBurn(ref, 100, 0.002, time.Now())
 	if own, peer := most(ref); own <= 16 || peer != own {
 		t.Errorf("at a small burn the holder allows %d sessions and the peer %d, want one number above 16", own, peer)
+	}
+}
+
+// The account of 2026-12-23: 6% left, a free week in 18 hours, and a reset good for
+// 19 hours after that. The agents of its machine count wherever their chats are, and a
+// peer goes by what the holder means to do. A daemon that does not claim by itself
+// uses no reset, so there what is left has to last.
+func TestAnAccountWhoseResetIsUsedNextTakesTheUsualSessions(t *testing.T) {
+	row := readRow(accounts.ProviderClaude, "max 20x", budgetWindow("7d", "", 94, oneWeek, 18*time.Hour))
+	row.ComplimentaryReset = &accounts.ComplimentaryResetInfo{Source: agentclaude.ResetProgram, Held: []accounts.HeldReset{{Kind: accounts.ResetKindClaudeWeek,
+		Count: 1, ExpiresAt: rfc3339(budgetNow.Add(37 * time.Hour)), RestartsClock: accounts.ClockRestartMeasuredNo}}}
+	for _, c := range []struct {
+		name  string
+		mode  AutoResetMode
+		chats int
+		want  int
+	}{
+		{"four chats, all on another machine's accounts", AutoResetReal, 4, 16},
+		{"no chat", AutoResetReal, 0, 1},
+		{"four chats, and a daemon that only says what it would do", AutoResetShadow, 4, 1},
+	} {
+		setAutoResetForTest(t, c.mode, true)
+		s := Server{SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler(nil)), ActiveSessions: NewActiveSessions(), Sessions: newTestSessionStore(t)}
+		for i := range c.chats {
+			for range 2 { // turns of one chat side by side are one agent
+				turn := s.openPlacement("claude", fmt.Sprintf("s%d", i))
+				defer turn.end()
+			}
+		}
+		s.openPlacement("claude", "ended").end()
+		if got := s.ActiveSessions.agents()[accounts.ProviderClaude]; got != float64(c.chats) {
+			t.Errorf("%s: %v agents", c.name, got)
+		}
+		for range 10 {
+			s.SchedulerRef.NoteAgents(s.ActiveSessions.agents())
+		}
+		published := s.withSessionFigures([]AccountUsageStatus{row}, budgetNow)[0]
+		published.Resets = row.ComplimentaryReset.Held
+		own, peer := budgetAccount(published, "", budgetNow).Most("", budgetNow), budgetAccount(throughAPeer(t, published), "", budgetNow).Most("", budgetNow)
+		if own != c.want || peer != c.want {
+			t.Errorf("%s: it takes %d sessions, and %d for a peer, want %d", c.name, own, peer, c.want)
+		}
 	}
 }
 

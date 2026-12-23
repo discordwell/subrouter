@@ -24,11 +24,18 @@ type Budget struct {
 	meter *selectacct.PaceMeter
 	// poolBurn is what a session last spent on the pool.
 	poolBurn float64
+	// agents is how many sessions of each provider run, averaged as the daemon
+	// does, over the sweeps so far or two hours of them.
+	agents map[accounts.Provider]float64
+	sweeps int
+	// next is the accounts whose reset is used once their week is spent, as
+	// chosen at the last sweep.
+	next map[string]bool
 }
 
 // NewBudget returns the model with nothing learned.
 func NewBudget() *Budget {
-	b := &Budget{claimed: map[string]Account{}, restarts: map[accounts.ResetKind]bool{}}
+	b := &Budget{claimed: map[string]Account{}, restarts: map[accounts.ResetKind]bool{}, agents: map[accounts.Provider]float64{}}
 	b.Forget()
 	return b
 }
@@ -53,6 +60,7 @@ func (b *Budget) Observe(p *Pool) {
 		scores = append(scores, score(p, a))
 	}
 	b.meter.Observe(selectacct.NewScheduler(scores), live(p), p.Now)
+	defer b.choose(p)
 	for _, a := range p.Accounts {
 		was, ok := b.claimed[a.ID]
 		if !ok || !a.At.Equal(p.Now) {
@@ -65,6 +73,24 @@ func (b *Budget) Observe(p *Pool) {
 		before := was.Week().Rolls
 		if whole := p.Now.Add(was.Week().Window).Sub(before); whole > time.Hour {
 			b.restarts[was.Resets[0].Kind] = a.Week().Rolls.Sub(before) > whole/2
+		}
+	}
+}
+
+func (b *Budget) choose(p *Pool) {
+	b.sweeps, b.next = min(b.sweeps+1, int(2*time.Hour/step)), map[string]bool{}
+	for _, provider := range []accounts.Provider{claude, codex} {
+		pool, running := b.pool(p, provider), 0
+		for _, a := range pool {
+			running += a.Sessions
+		}
+		b.agents[provider] += (float64(running) - b.agents[provider]) / float64(b.sweeps)
+		if b.sweeps < 2 {
+			continue
+		}
+		budget.Choose(pool, b.agents[provider], p.Now)
+		for _, a := range pool {
+			b.next[a.ID] = a.ResetNext
 		}
 	}
 }
@@ -155,5 +181,6 @@ func (b *Budget) account(p *Pool, a *Reading) *budget.Account {
 		}
 		out.Resets = append(out.Resets, reset)
 	}
+	out.ResetNext = b.next[a.ID] && len(out.Resets) > 0
 	return out
 }

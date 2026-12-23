@@ -1,6 +1,7 @@
 package budget
 
 import (
+	"slices"
 	"testing"
 	"time"
 )
@@ -127,6 +128,7 @@ func TestHowManySessionsAnAccountTakes(t *testing.T) {
 	burning := func(a *Account, burn float64) *Account { a.Burn = burn; return a }
 	windowed := burning(account("a", 0.8, 10), 0.005)
 	windowed.Meters = append(windowed.Meters, Meter{Size: 0.22, Left: 0.05, Window: 5 * time.Hour, Refills: in(2)})
+	first := func(a *Account) *Account { a.First = true; return burning(a, 0.005) }
 	pro := burning(account("a", 0, 90), 0.005)
 	pro.Meters[0].Size, pro.Meters[0].Left = 15, 15
 	for _, c := range []struct {
@@ -145,6 +147,9 @@ func TestHowManySessionsAnAccountTakes(t *testing.T) {
 		{"what the provider was found to serve", &Account{Burn: 0.005, Cap: 11, Meters: []Meter{{Size: 1, Left: 1, Window: week, Refills: in(9)}}}, 11},
 		{"what its five-hour window holds", windowed, 5},
 		{"more on a larger plan", pro, 240},
+		{"64 when it is put first", first(account("a", 0.08, 48)), 64},
+		{"the same until its sessions have an hour left", first(account("a", 0.08, 48).running(15)), 64},
+		{"then what lasts to the roll", first(account("a", 0.08, 48).running(17)), 1},
 		{"fewer on a smaller one", &Account{Burn: 0.005, Meters: []Meter{{Size: 0.25, Left: 0.25, Window: week, Refills: in(90)}}}, 4},
 	} {
 		if got := c.a.Most("opus", now); got != c.want {
@@ -176,6 +181,118 @@ func TestAnOwnersReserveIsNotRoom(t *testing.T) {
 	}
 }
 
+// The owner, 2026-12-23, of an account with 6% left, 18 hours before its week
+// refilled, whose reset was good for 19 hours after that: "do I spend it before
+// the roll or after?" It took one session, and nobody asked before it was empty.
+func TestAResetGoesToTheSideOfTheRefillThatLosesLess(t *testing.T) {
+	const fable = "fable"
+	holder := func(left, refills, after float64) *Account {
+		a := account("a", left, refills).with(Reset{Expires: in(refills + after)})
+		a.Burn = 0.0075
+		return a
+	}
+	months := func(left, refills float64) *Account {
+		a := holder(left, refills, 2000)
+		a.Meters = append(a.Meters, Meter{Model: fable, Size: 0.5, Window: week, Refills: in(refills)})
+		a.Resets[0].Model = fable
+		return a
+	}
+	codex := func(refills, after float64) *Account {
+		return account("a", 0, refills).with(Reset{Expires: in(refills + after), Restarts: true})
+	}
+	for _, c := range []struct {
+		name   string
+		a      *Account
+		agents float64
+		takes  int
+		claims bool // once it is empty, which it is at the pace of its agents
+	}{
+		{"the account of 2026-12-23, with 4 agents", holder(0.06, 18, 19), 4, 16, true},
+		{"the same with 12", holder(0.06, 18, 19), 12, 16, true},
+		{"the same with 2", holder(0.06, 18, 19), 2, 16, true},
+		{"the same 8 hours earlier, when there was more to gain", holder(0.1, 26, 19), 4, 16, true},
+		{"two days before the refill, with 19 hours after it", holder(0.4, 48, 19), 4, 16, true},
+		{"the claim of 2026-12-21, 20.5 hours before the refill and 61.5 after it, with few agents", holder(0, 20.5, 61.5), 4, 0, false},
+		{"the same with as many as spend a week in 11 hours", holder(0, 20.5, 61.5), 12, 0, true},
+		{"6.4 hours before the refill, with 4 agents and 60 hours after it", holder(0.02, 6.4, 60), 4, 1, false},
+		{"both sides can spend the whole week", holder(0.05, 20, 30), 40, 16, true},
+		{"nobody runs", holder(0.06, 18, 19), 0, 1, false},
+		{"one agent, 12 hours before the refill and 60 after it: more may come", holder(0, 12, 60), 1, 0, false},
+		{"40 agents, who can't all be there at once, 8 hours before the refill", holder(0, 8, 60), 40, 0, false},
+		{"hardly any agent on Codex, whose reset starts a new week", codex(7, 16), 0.2, 0, false},
+		{"the same with the refill as far off as the expiry after it", codex(16, 16), 0.2, 0, true},
+		{"it expires before the refill, in 37 hours", holder(0.1, 60, -23), 4, 16, true},
+		{"the same with more than two days to go", holder(0.1, 80, -23), 4, 1, true},
+		{"the same with nobody", holder(0.1, 60, -23), 0, 16, true},
+		{"the claim of 2026-11-24, a Fable reset good for months, 6.4 hours before the refill", months(0.5, 6.4), 40, 16, false},
+		{"a week reset good for months, 20 hours before the refill", holder(0, 20, 2000), 40, 0, false},
+		{"the same 25 hours before", holder(0, 25, 2000), 40, 0, true},
+	} {
+		Choose([]*Account{c.a}, c.agents, now)
+		if got := c.a.Most("opus", now); got != c.takes {
+			t.Errorf("%s: it takes %d sessions, want %d", c.name, got, c.takes)
+		}
+		empty := *c.a
+		empty.Meters = slices.Clone(c.a.Meters)
+		empty.Meters[0].Left, empty.Sessions = 0, 1
+		Choose([]*Account{&empty}, c.agents, now)
+		if why, got := Claim([]*Account{&empty}, &empty, []string{"opus"}, now); got != c.claims {
+			t.Errorf("%s: claimed %v (%s)", c.name, got, why)
+		}
+	}
+}
+
+// Nobody counts the agents that run Fable, so its reset is no part of the choice.
+func TestAFableResetWaitsForTheRefill(t *testing.T) {
+	a := account("a", 0.5, 18).with(Reset{Expires: in(37), Model: "fable"})
+	a.Meters = append(a.Meters, Meter{Model: "fable", Size: 0.5, Window: week, Refills: in(18)})
+	Choose([]*Account{a}, 12, now)
+	if why, due := Claim([]*Account{a}, a, []string{"fable"}, now); due {
+		t.Errorf("18 hours before the refill it was claimed: %s", why)
+	}
+}
+
+// The owner, 2026-12-23: "since there are so many accounts, maybe it decides which
+// accounts to burn down and then aggressively reset".
+func TestFewSessionsEmptyOneAccountAfterTheOther(t *testing.T) {
+	const agents, burn = 12, 0.0075
+	var pool []*Account
+	for _, id := range []string{"a", "b", "c"} {
+		a := account(id, 0.1, 18).with(Reset{Expires: in(37)})
+		a.Burn = burn
+		pool = append(pool, a)
+	}
+	pool = append(pool, account("full", 1, 120))
+	pool[3].Burn = burn
+	Choose(pool, agents, now)
+	for range agents {
+		best, _ := Place(pool, "opus", now)
+		for _, a := range pool {
+			if a.ID == best.ID {
+				a.Sessions++
+			}
+		}
+	}
+	if pool[0].Sessions < 10 {
+		t.Errorf("of 12 sessions %d are on the first of three accounts that hold a reset, %d and %d on the others, and %d on one with days to go",
+			pool[0].Sessions, pool[1].Sessions, pool[2].Sessions, pool[3].Sessions)
+	}
+	// Another refills sooner, and has more to burn down before its reset: the one
+	// nearest its end still goes first.
+	pool[1].Meters[0].Left, pool[1].Meters[0].Refills = 0.3, in(17)
+	if Choose(pool, agents, now); !pool[0].ResetNext || pool[1].ResetNext {
+		t.Errorf("the account with 10%% left uses its reset next: %v, and the one with 30%%: %v", pool[0].ResetNext, pool[1].ResetNext)
+	}
+	pool[1].Meters[0].Refills = in(18)
+	// The first has used its reset. The 12 can't spend a second fresh week in time.
+	pool[0].Meters[0].Left, pool[0].Resets = 1, nil
+	pool[1].Meters[0].Left, pool[1].Sessions = 0, 1
+	Choose(pool, agents, now)
+	if why, due := Claim(pool, pool[1], []string{"opus"}, now); due {
+		t.Errorf("a second reset was used beside a week that nobody had begun: %s", why)
+	}
+}
+
 func TestWhenAResetIsClaimed(t *testing.T) {
 	keeps := func(hours float64) Reset { return Reset{Expires: in(hours)} }
 	restarts := func(hours float64) Reset { return Reset{Expires: in(hours), Restarts: true} }
@@ -200,6 +317,7 @@ func TestWhenAResetIsClaimed(t *testing.T) {
 		{"not when it wipes more than the wait it skips", account("a", 0.6, 16).with(restarts(0.5)), false},
 		{"but when it wipes less", account("a", 0.05, 16).with(restarts(0.5)), true},
 	} {
+		Choose([]*Account{c.a}, 1, now)
 		if why, got := Claim([]*Account{c.a}, c.a, []string{"opus"}, now); got != c.want {
 			t.Errorf("%s: claimed %v (%s)", c.name, got, why)
 		}
@@ -214,19 +332,20 @@ func TestShortWindowsMakeAWeekTakeLonger(t *testing.T) {
 		a.Meters = append(a.Meters, Meter{Size: share, Left: share, Window: 5 * time.Hour})
 		return a
 	}
-	const claude, codex = 0.22, 0.159 // a week takes 23h and 31h
+	const claude, codex, none = 0.22, 0.159, 1 // a week takes 23h, 31h and, for 20 sessions, 3h
 	for _, c := range []struct {
 		name  string
 		share float64
 		rolls float64
 		want  bool
 	}{
-		{"with most of a day to its roll and more after it", claude, 20, false},
-		{"with a day and a half to its roll", claude, 36, true},
-		{"with 28h to its roll, where a week takes 31h", codex, 28, false},
-		{"with 28h to its roll, where a week takes 23h", claude, 28, true},
+		{"with 12h to its roll and days after it", claude, 12, false},
+		{"the same without such a window", none, 12, true},
+		{"with 20h to its roll, where a week takes 31h", codex, 20, false},
+		{"with 20h to its roll, where a week takes 23h", claude, 20, true},
 	} {
 		a := windowed(account("a", 0, c.rolls), c.share).with(Reset{Expires: in(c.rolls + 60)}).running(1)
+		Choose([]*Account{a}, 20, now)
 		if why, got := Claim([]*Account{a}, a, []string{"opus"}, now); got != c.want {
 			t.Errorf("%s: claimed %v (%s)", c.name, got, why)
 		}
@@ -274,14 +393,16 @@ func TestSessionsLeaveAnEmptyAccountWhenOtherBudgetIsLostSooner(t *testing.T) {
 func TestWhatAPersonReads(t *testing.T) {
 	week := Reset{Expires: in(83)}
 	for want, a := range map[string]*Account{
-		"loses 40% of a week in 9h, when its week rolls":           account("", 0.4, 9).with(week),
-		"loses 90% of a week in 83h, when its saved reset expires": account("", 0.9, 120).with(week),
+		"loses 40% of a week in 9h, when its week rolls":                     account("", 0.4, 9).with(week),
+		"loses 90% of a week in 83h, when its saved reset expires":           account("", 0.9, 120).with(week),
+		"loses 6% of a week and its saved reset in 60h, when its week rolls": account("", 0.06, 60).with(week),
 		"empty, rolls in 40h": account("", 0, 40),
 		"empty, rolls in 3h, and its saved reset is kept for the week after":                    account("", 0, 3).with(week),
 		"empty, rolls in 60h, and its saved reset is claimed before that if a session needs it": account("", 0, 60).with(week),
 		"empty, and its saved reset is claimed next":                                            account("", 0, 120).with(week),
 		"a full week that starts with its first session":                                        {Meters: []Meter{{Size: 1, Left: 1}}},
 	} {
+		Choose([]*Account{a}, 1, now)
 		if got := a.Status(now); got != want {
 			t.Errorf("%q, want %q", got, want)
 		}

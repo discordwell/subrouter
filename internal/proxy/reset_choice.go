@@ -108,6 +108,9 @@ type resetCandidate struct {
 	readings map[autoResetMeter]autoResetReading
 	// burn is its own figures, by meter.
 	burn UsageBurn
+	// resetNext is whether next is used as soon as its meter is spent
+	// (budget.Choose).
+	resetNext bool
 }
 
 // resetWeighing is what the pool says of one candidate.
@@ -224,7 +227,7 @@ func (p resetPool) weigh(c resetCandidate) resetWeighing {
 		heading = fmt.Sprintf("at the pool's whole demand it reaches its limit in %s", shortDuration(wall.Sub(now)))
 		limit = wall
 	}
-	last := lastChance(w.expires, reading.roll, limit)
+	last := lastChance(c.resetNext, w.expires, reading.roll)
 	// §103's gate, as a claim at the limit the account is heading for would
 	// meet it: nothing is loaded toward a claim the gate would hold, inside
 	// the expiry window too. Outside the window the pool's need is read first,
@@ -268,7 +271,7 @@ func (p resetPool) weigh(c resetCandidate) resetWeighing {
 		w.why = held(needs)
 	case last:
 		w.qualifies = true
-		w.why = fmt.Sprintf("%s, and its %s is in %s", needs, kind, lastChanceWords(meter, w.expires, reading.roll, limit))
+		w.why = fmt.Sprintf("%s, and its %s is in %s", needs, kind, lastChanceWords(meter, w.expires, reading.roll))
 	case !wallKnown:
 		w.why = fmt.Sprintf("%s, but the pool's demand on it is not known, so where the account reaches its limit is not known", needs)
 		w.onPool = true
@@ -556,9 +559,11 @@ func (s Server) chooseResetAccounts() {
 	rows := s.AccountRef.withUsageBurn(s.withHeldResets(statuses))
 	pool := s.resetPoolOf(rows, now)
 	scheduler := s.scheduler().WithReserves(s.AccountReserves)
+	next := s.resetsNext(s.ownRows(), "", now)
 	var weighed []resetWeighing
 	for i := range rows {
 		if candidate, ok := s.resetCandidateOf(&rows[i], scheduler); ok {
+			candidate.resetNext = next[candidate.key]
 			weighed = append(weighed, pool.weigh(candidate))
 		}
 	}

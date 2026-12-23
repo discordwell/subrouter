@@ -279,6 +279,9 @@ type paceTracker struct {
 	// poolBurn is what a session last spent on the pool, at poolBurnAt.
 	poolBurn   float64
 	poolBurnAt time.Time
+	// agents is the average of the last notes counts of NoteAgents.
+	agents map[account.Provider]float64
+	notes  int
 }
 
 type paceSeries struct {
@@ -498,6 +501,29 @@ func (r *SchedulerRef) PoolBurn() (burn float64, at time.Time) {
 	r.pace.mu.Lock()
 	defer r.pace.mu.Unlock()
 	return r.pace.poolBurn, r.pace.poolBurnAt
+}
+
+// NoteAgents takes in how many sessions of provider run on this machine now, on
+// whosever account, and Agents is the average of the last 240 such counts, two hours
+// of the sampler's: a reset can't be taken back, and the count of a moment is too
+// often high. It is zero under ten counts, five minutes from a start.
+func (r *SchedulerRef) NoteAgents(running map[account.Provider]float64) {
+	r.pace.mu.Lock()
+	defer r.pace.mu.Unlock()
+	was := r.pace.agents
+	r.pace.agents, r.pace.notes = map[account.Provider]float64{}, min(r.pace.notes+1, 240)
+	for _, provider := range []account.Provider{account.ProviderClaude, account.ProviderCodex} {
+		r.pace.agents[provider] = was[provider] + (running[provider]-was[provider])/float64(r.pace.notes)
+	}
+}
+
+func (r *SchedulerRef) Agents(provider account.Provider) float64 {
+	r.pace.mu.Lock()
+	defer r.pace.mu.Unlock()
+	if r.pace.notes < 10 {
+		return 0
+	}
+	return r.pace.agents[provider]
 }
 
 // Burned is what the sessions on each local Claude account spent over the last

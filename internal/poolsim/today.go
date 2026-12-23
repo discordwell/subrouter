@@ -30,9 +30,9 @@ type Today struct {
 	// chosen is when the daemons last chose, zero when a claim has made the
 	// choice old.
 	chosen time.Time
-	// budget is set when some daemons rank new sessions on budget, as with
-	// SUBROUTER_BUDGET_ROUTING=1, and onBudget says which. Claims keep the
-	// rules.
+	// budget says on which side of a refill a reset is used, and ranks the new
+	// sessions of the daemons in onBudget, as with SUBROUTER_BUDGET_ROUTING=1.
+	// Claims keep the rules.
 	budget   *Budget
 	onBudget map[string]bool
 }
@@ -63,13 +63,13 @@ func scoredOf(a *Reading) scored {
 
 // NewToday returns the router as it runs, with no history.
 func NewToday() *Today {
-	return &Today{history: proxy.NewUsageHistory("", nil), daemons: map[string]*daemon{}, scored: map[string]scored{}}
+	return &Today{history: proxy.NewUsageHistory("", nil), daemons: map[string]*daemon{}, scored: map[string]scored{}, budget: NewBudget()}
 }
 
 // NewOnBudget returns the router with some daemons ranking on budget.
 func NewOnBudget(daemons ...string) *Today {
 	t := NewToday()
-	t.budget, t.onBudget = NewBudget(), map[string]bool{}
+	t.onBudget = map[string]bool{}
 	for _, name := range daemons {
 		t.onBudget[name] = true
 	}
@@ -82,9 +82,7 @@ func (t *Today) Forget() {
 	for _, d := range t.daemons {
 		d.pace = selectacct.NewPaceMeter(t.clock)
 	}
-	if t.budget != nil {
-		t.budget.Forget()
-	}
+	t.budget.Forget()
 }
 
 func (t *Today) clock() time.Time { return t.now }
@@ -103,9 +101,7 @@ func (t *Today) Observe(p *Pool) {
 	for name, d := range t.daemons {
 		d.measured = d.pace.Observe(t.scores(p, name), live(p), p.Now)
 	}
-	if t.budget != nil {
-		t.budget.Observe(p)
-	}
+	t.budget.Observe(p)
 	t.choose(p)
 }
 
@@ -287,7 +283,7 @@ func (t *Today) deskAccounts(p *Pool) []proxy.DeskAccount {
 	out := make([]proxy.DeskAccount, len(p.Accounts))
 	for i, a := range p.Accounts {
 		out[i] = proxy.DeskAccount{Provider: a.Provider, ID: a.ID, Windows: windows(a), ReadAt: a.At, Reserve: a.Reserve,
-			Burn: t.history.Burn(a.Provider, a.ID, p.Now)}
+			Burn: t.history.Burn(a.Provider, a.ID, p.Now), ResetNext: t.budget.next[a.ID]}
 		for _, r := range a.Resets {
 			spec, known := accounts.ResetKindNamed(a.Provider, r.Kind)
 			held := accounts.HeldReset{Kind: r.Kind, Count: 1, ExpiresAt: r.Expires.UTC().Format(time.RFC3339Nano), RestartsClock: spec.RestartsClock}

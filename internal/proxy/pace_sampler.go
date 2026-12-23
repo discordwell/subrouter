@@ -65,6 +65,9 @@ func (s Server) samplePace(now time.Time, state *paceSamplerState) {
 		s.claudeCosts = s.AccountRef.claudeCostStore()
 	}
 	ref.ObserveLiveSessions(s.admission.admittedSessionCounts(), now)
+	if s.ActiveSessions != nil {
+		ref.NoteAgents(s.ActiveSessions.agents())
+	}
 	s.admission.logRisenCaps(now)
 	if err := s.keepSessionBurn(s.AccountRef.lastReadings(), now); err != nil && s.Logger != nil {
 		s.Logger.Warn("what sessions spend was not saved; a restart measures it anew", "path", s.SessionBurnFile, "error", err)

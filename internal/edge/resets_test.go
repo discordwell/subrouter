@@ -229,8 +229,8 @@ var resets = []Scenario{
 			{words: "the same for Codex", uses: "1", hold: only(codexOne(100, reset("credit", 500))), model: gpt, pace: 5, lasts: 5},
 			{words: "it is used up 20 hours before it rolls", uses: "0", why: "no claim within a day of the roll (2026-11-24)", hold: only(one(22, reset("week_reset", 500))), pace: 5, lasts: 6},
 			{words: "the same for Codex", uses: "0", why: "no claim within a day of the roll (2026-11-24)", hold: only(codexOne(22, reset("credit", 500))), model: gpt, pace: 5, lasts: 6},
-			{words: "it is used up 20 hours before it rolls, and the reset ends ten hours after that", uses: "1", why: "the side of the roll with more time gets it (2026-12-21)", hold: only(one(22, reset("week_reset", 32))), pace: 5, lasts: 6},
-			{words: "it is used up 20 hours before it rolls, and the reset ends 30 hours after that", uses: "0", why: "the side of the roll with more time gets it (2026-12-21)", hold: only(one(22, reset("week_reset", 52))), pace: 5, lasts: 6},
+			{words: "it is used up 20 hours before it rolls, and the reset ends ten hours after that", uses: "1", why: "less is lost on that side of the roll (2026-12-23)", hold: only(one(22, reset("week_reset", 32))), pace: 5, lasts: 6},
+			{words: "it is used up 20 hours before it rolls, and the reset ends 30 hours after that", uses: "1", why: "the chats can spend a week in 20 hours, and may not be there later (2026-12-23)", hold: only(one(22, reset("week_reset", 52))), pace: 5, lasts: 6},
 			{words: "it is used up, and the reset ends before it rolls", uses: "1", hold: only(one(22, reset("week_reset", 12))), pace: 5, lasts: 6},
 			{words: "it is used up while eleven others have most of theirs, and little is used", uses: "0", why: "only when the pool spends faster than its budget lasts (2026-11-22)", hold: append(only(one(100, reset("week_reset", 3000))), plenty(11)...), pace: 3, lasts: 5},
 			{words: "Fable is used up, and the reset is one for Fable", uses: "1", hold: only(fableOne(forFable(reset("fable_reset", 2000)))), model: fable, pace: 5, lasts: 5},
@@ -261,6 +261,7 @@ var resets = []Scenario{
 			{words: "it is used up on a machine that only says what it would do", uses: "0", why: "nothing is spent unasked", hold: only(one(100, reset("week_reset", 500))), env: []string{"SUBROUTER_AUTO_RESET=shadow"}, pace: 5, lasts: 5},
 			{words: "it is used up on a machine that nobody told to use resets", uses: "0", why: "nothing is spent unasked", hold: only(one(100, reset("week_reset", 500))), env: []string{"SUBROUTER_AUTO_RESET="}, pace: 5, lasts: 5},
 			{words: "the same for Codex", uses: "0", why: "nothing is spent unasked", hold: only(codexOne(100, reset("credit", 500))), model: gpt, env: []string{"SUBROUTER_AUTO_RESET="}, pace: 5, lasts: 5},
+			{words: "it is used up 20 hours before it rolls, the reset ends 61 hours after that, and little is used", uses: "0", why: "then there are two days to use the whole thing and not half a day (2026-12-21)", hold: only(one(22, reset("week_reset", 83))), pace: 2, lasts: 6},
 		})
 	}},
 	{"the-last-hour-of-a-saved-reset", virtual, func(s *Stage) {
@@ -662,7 +663,7 @@ func (w *World) squandered(a *Account, r *Reset, now time.Time) string {
 		return ""
 	case meter < nearlySpent:
 		return fmt.Sprintf("%v before it ends, with %.1f%% of its %s used", toEnd.Round(time.Minute), meter, name)
-	case toRoll < day-time.Minute && a.WeekRolls.Add(toRoll).Before(r.Ends):
+	case toRoll < day-time.Minute && w.moreAfter(a, r, now):
 		return fmt.Sprintf("%v before the week comes back by itself, and it would have been good for %v after that", toRoll.Round(time.Minute), r.Ends.Sub(a.WeekRolls).Round(time.Minute))
 	case toRoll < day || now.Sub(a.turned) < 75*time.Minute:
 		return ""
@@ -677,6 +678,19 @@ func (w *World) squandered(a *Account, r *Reset, now time.Time) string {
 		}
 	}
 	return ""
+}
+
+// moreAfter is whether a reset is still good when the next week ends too, or whether the chats, at their pace of the last two
+// hours, would spend more than twice as much of its week after the free refill as before it.
+func (w *World) moreAfter(a *Account, r *Reset, now time.Time) bool {
+	pace := 0.0 // weeks an hour
+	for _, c := range w.calls {
+		if c.Kind == "begun" && c.Turn != "" && now.Sub(c.At) < 2*time.Hour && w.account(c.Account).Codex == a.Codex {
+			pace += w.burn / 100 / 2
+		}
+	}
+	good := r.Ends.Sub(a.WeekRolls)
+	return good >= week || min(1, pace*a.WeekRolls.Sub(now).Hours()) < min(1, pace*good.Hours())/2
 }
 
 // saved is a reset that would have served this chat for half an hour by now, and that a daemon may use by the owner's rules,
