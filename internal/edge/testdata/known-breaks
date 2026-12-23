@@ -100,3 +100,5 @@ step 19 | served-while-anyone-can | hearsay | is paused after a rate limit
 step 16 | served-while-anyone-can | hearsay | claude refused the login of account
 step 16 | shown-as-told | hearsay | of its five hours are used by the page
 step 19 | served-while-anyone-can | codex | no non-exhausted codex accounts available
+step 10 | answer-whole | rented | after its agent had left
+step 10 | answer-whole | late-answers | after its agent had left

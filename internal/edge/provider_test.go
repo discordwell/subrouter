@@ -978,7 +978,7 @@ func (w *World) next(a *Account, id, model string, now time.Time) Answer {
 	answer := Answer{}
 	try := 0
 	if gone, ok := w.left[id]; ok && now.Sub(gone) > 2*time.Second && !w.lost(a.machine, gone.Add(-2*time.Minute)) {
-		w.judge.broke(answerWhole, "%s was sent to %s %v after its agent had left", id, a.Name, now.Sub(gone).Round(time.Second))
+		w.judge.broke(answerWhole, "%s was sent to %s %v after its agent had left, at %s", id, a.Name, now.Sub(gone).Round(time.Second), now.UTC().Format("15:04:05.000"))
 	}
 	for _, c := range w.calls {
 		if id != "" && c.Turn == id {
