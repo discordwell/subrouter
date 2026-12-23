@@ -1,0 +1,435 @@
+//go:build edge
+
+package edge
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+)
+
+// A fate is what comes over the saved resets of one machine's accounts, and how often each is to be used by its owner's rules
+// (docs/design/rulings.tsv).
+type fate struct {
+	words     string
+	uses      string // how often each reset is used, in the order in which the accounts hold them
+	why       string // the rule
+	hold      []*Account
+	env       []string
+	model     string         // of its three chats, opus if nothing else is said
+	pace      float64        // percent of a week that the chats use in an hour
+	lasts     float64        // hours
+	pin       string         // the account that the chats name
+	alone     bool           // nobody looks at the usage page
+	idle      bool           // nobody works
+	meanwhile func(*Machine) // once the chats have run for a minute
+}
+
+// fates plays each on a machine of its own, one after the other, and says what the providers' books hold in the end.
+func (s *Stage) fates(all []fate) {
+	made := time.Now()
+	for n, f := range all {
+		for _, a := range f.hold { // the times in the table are from its beginning
+			late := time.Since(made)
+			a.WeekRolls = a.WeekRolls.Add(late)
+			for _, r := range a.Resets {
+				r.Ends = r.Ends.Add(late)
+			}
+		}
+		var said string
+		s.quietly(func() { said = s.fate(n, f) })
+		s.say("%s: %s", f.words, said)
+	}
+}
+
+func (s *Stage) fate(n int, f fate) string {
+	m := s.lab.machine(fmt.Sprintf("m%d", n), f.env...)
+	m.up()
+	for _, a := range f.hold {
+		a.Name += fmt.Sprint(n)
+	}
+	m.hold(f.hold...)
+	if !f.alone {
+		go func() {
+			for m.stopped.IsZero() {
+				m.call("GET", "/_subrouter/usage-status", nil)
+				time.Sleep(time.Minute)
+			}
+		}()
+	}
+	if f.model == "" {
+		f.model = opus
+	}
+	chats, pause := 3, 5*time.Minute
+	s.mu.Lock()
+	s.burn, s.five = f.pace*pause.Hours()/float64(chats), 5
+	s.mu.Unlock()
+	if f.idle {
+		chats = 0
+	}
+	began := time.Now()
+	var mu sync.Mutex
+	turns, refused, moves, slowest, last := 0, 0, 0, time.Duration(0), make([]string, chats)
+	var busy sync.WaitGroup
+	for i := range chats {
+		c := m.chat(fmt.Sprintf("m%d-s%d", n, i), f.model)
+		if f.pin != "" {
+			c.pin = f.pin + fmt.Sprint(n)
+		}
+		busy.Go(func() {
+			time.Sleep(time.Duration(i) * 20 * time.Second)
+			for time.Since(began).Hours() < f.lasts {
+				a := c.turn()
+				mu.Lock()
+				if turns++; a.Code != 200 {
+					refused++
+				} else {
+					if last[i] != "" && a.By != last[i] {
+						moves++
+					}
+					last[i], slowest = a.By, max(slowest, a.Took)
+				}
+				mu.Unlock()
+				time.Sleep(pause)
+			}
+		})
+	}
+	if f.meanwhile != nil {
+		time.Sleep(time.Minute)
+		f.meanwhile(m)
+	}
+	busy.Wait()
+	time.Sleep(time.Until(began.Add(time.Duration(f.lasts * float64(time.Hour)))))
+	m.leaves()
+	var uses, when []string
+	for _, a := range f.hold {
+		if len(a.Resets) > 0 {
+			uses = append(uses, a.used())
+		}
+		for _, r := range a.Resets {
+			for _, at := range r.Claimed {
+				when = append(when, fmt.Sprintf("%s of %s after %s, %s before it ends", r.ID, a.Name, about(at.Sub(began)), about(r.Ends.Sub(at))))
+			}
+		}
+	}
+	if got := strings.Join(uses, " "); got != f.uses {
+		s.judge.broke(resetOnceNeverLapses, "%s: used %s, and not %s: %s", f.words, got, f.uses, f.why)
+	}
+	if len(when) == 0 {
+		when = []string{"nothing used"}
+	}
+	for _, a := range f.hold {
+		if len(a.claims) > len(when) || len(a.claims) > 0 && when[0] == "nothing used" {
+			when = append(when, a.requests())
+		}
+	}
+	if f.idle {
+		return strings.Join(when, ", ")
+	}
+	return fmt.Sprintf("%s. %d of %d turns refused, %d moves, now on %s, none slower than %d s", strings.Join(when, ", "), refused, turns, moves, strings.Join(last, " "), int(slowest.Seconds())+1)
+}
+
+// inside is the name by which the daemon knows an account of Codex.
+func (m *Machine) inside(a *Account) string {
+	var rows []struct{ ID, Label string }
+	_, body := m.call("GET", "/_subrouter/usage-status", nil)
+	_ = json.Unmarshal(body, &rows)
+	for _, r := range rows {
+		if strings.HasPrefix(r.Label, a.Name+"@") {
+			return r.ID
+		}
+	}
+	return a.Name
+}
+
+// requests is what the provider was asked for an account's resets, when that is not one request for each that was used.
+func (a *Account) requests() string {
+	names, said := map[string]int{}, []string{}
+	for _, c := range a.claims {
+		if names[c.request] == 0 {
+			names[c.request] = len(names) + 1
+		}
+		said = append(said, fmt.Sprintf("%s to request %d after %s", c.what, names[c.request], c.at.Sub(a.claims[0].at).Round(10*time.Second)))
+	}
+	return fmt.Sprintf("%s was asked %d times: %s", a.Name, len(a.claims), strings.Join(said, ", "))
+}
+
+// about is a time to five minutes.
+func about(d time.Duration) string {
+	d = d.Round(5 * time.Minute)
+	return fmt.Sprintf("%dh%02d", int(d.Hours()), int(d.Minutes())%60)
+}
+
+func reset(id string, ends float64) *Reset {
+	return &Reset{ID: id, Ends: time.Now().Add(time.Duration(ends * float64(time.Hour)))}
+}
+
+// one is an account whose week is nearly used up.
+func one(rolls float64, held ...*Reset) *Account {
+	return &Account{Name: "a", Week: 90, WeekRolls: hours(rolls), Resets: held}
+}
+
+func codexOne(rolls float64, held ...*Reset) *Account {
+	a := one(rolls, held...)
+	a.Codex = true
+	return a
+}
+
+// plenty is accounts that have most of their week, which rolls after everybody else's.
+func plenty(count int) (all []*Account) {
+	for i := range count {
+		all = append(all, &Account{Name: fmt.Sprintf("p%c", 'a'+i), Week: 1, WeekRolls: hours(160)})
+	}
+	return all
+}
+
+// answered is an account with two resets, whose first claim comes when its week is used up or in the last hour of the first
+// reset, and is answered like this.
+func answered(codex, last bool, words, uses string, answers ...ClaimAnswer) fate {
+	a := one(100, reset("reset_0", 30), reset("reset_1", 60))
+	a.Codex, a.NextClaims = codex, answers
+	f := fate{hold: only(a), uses: uses, pace: 10, lasts: 3}
+	what := "the week is used up"
+	if last {
+		what, f.pace = "the last hour", 0.6
+		a.Week, a.Resets[0].Ends = 30, reset("", 2).Ends
+	}
+	if f.words = "Claude, "; codex {
+		f.words, f.model = "Codex, ", gpt
+		if last {
+			a.Week = 70 // it is ahead of its pace, so a credit adds something
+		}
+	}
+	f.words += what + ", and the claim is answered " + words
+	return f
+}
+
+func only(accounts ...*Account) []*Account { return accounts }
+
+var resets = []Scenario{
+	{"what-uses-up-a-saved-reset", virtual, func(s *Stage) {
+		fableOne := func(held ...*Reset) *Account {
+			a := one(100, held...)
+			a.Week, a.Fable = 60, 80
+			return a
+		}
+		forFable := func(r *Reset) *Reset { r.Fable = true; return r }
+		clears := func(r *Reset, what ...string) *Reset { r.Clears = what; return r }
+		s.fates([]fate{
+			{words: "the week is used up four days before it rolls", uses: "1", hold: only(one(100, reset("week_reset", 500))), pace: 5, lasts: 5},
+			{words: "the same for Codex", uses: "1", hold: only(codexOne(100, reset("credit", 500))), model: gpt, pace: 5, lasts: 5},
+			{words: "it is used up 20 hours before it rolls", uses: "0", why: "no claim within a day of the roll (2026-11-24)", hold: only(one(22, reset("week_reset", 500))), pace: 5, lasts: 6},
+			{words: "the same for Codex", uses: "0", why: "no claim within a day of the roll (2026-11-24)", hold: only(codexOne(22, reset("credit", 500))), model: gpt, pace: 5, lasts: 6},
+			{words: "it is used up 20 hours before it rolls, and the reset ends ten hours after that", uses: "1", why: "the side of the roll with more time gets it (2026-12-21)", hold: only(one(22, reset("week_reset", 32))), pace: 5, lasts: 6},
+			{words: "it is used up 20 hours before it rolls, and the reset ends 30 hours after that", uses: "0", why: "the side of the roll with more time gets it (2026-12-21)", hold: only(one(22, reset("week_reset", 52))), pace: 5, lasts: 6},
+			{words: "it is used up, and the reset ends before it rolls", uses: "1", hold: only(one(22, reset("week_reset", 12))), pace: 5, lasts: 6},
+			{words: "it is used up while eleven others have most of theirs, and little is used", uses: "0", why: "only when the pool spends faster than its budget lasts (2026-11-22)", hold: append(only(one(100, reset("week_reset", 3000))), plenty(11)...), pace: 3, lasts: 5},
+			{words: "Fable is used up, and the reset is one for Fable", uses: "1", hold: only(fableOne(forFable(reset("fable_reset", 2000)))), model: fable, pace: 5, lasts: 5},
+			{words: "Fable is used up, and the reset is one for the week", uses: "0", why: "only with under 1% left on the meter that it gives back (2026-11-23)", hold: only(fableOne(reset("week_reset", 500))), model: fable, pace: 5, lasts: 4},
+			{words: "the week is used up, and the reset is one for Fable", uses: "0", why: "it would give back nothing", hold: only(one(100, forFable(reset("fable_reset", 2000)))), pace: 5, lasts: 4},
+			{words: "the week is used up, and one for Fable stands behind the one for the week", uses: "1 0", hold: only(one(100, reset("week_reset", 500), forFable(reset("fable_reset", 2000)))), pace: 5, lasts: 5},
+			{words: "the reset gives back a limit that nobody knows", uses: "0", why: "a kind that is not known is never claimed (PATCHES 91.1)", hold: only(one(100, clears(reset("some_reset", 500), "seven_day_cowork"))), pace: 5, lasts: 4},
+			{words: "Anthropic has paused the reset", uses: "0", hold: only(one(100, &Reset{ID: "week_reset", Paused: true, Ends: in(20)})), pace: 5, lasts: 4},
+			{words: "only the five hours are used up", uses: "0", hold: only(&Account{Name: "a", Week: 30, Five: 99.9, WeekRolls: hours(100), Resets: []*Reset{reset("week_reset", 500)}}), pace: 1, lasts: 2},
+			{words: "the week is used up twice in a day", uses: "1 1", hold: only(one(100, reset("week_reset_0", 500), reset("week_reset_1", 600))), pace: 20, lasts: 7},
+			{words: "it is used up on an account that is kept for pinned sessions, by one of those", uses: "0", why: "such an account's resets are its owner's own (PATCHES 98)", hold: only(one(100, reset("week_reset", 500))), env: []string{"SUBROUTER_PIN_ONLY_ACCOUNTS=a16"}, pin: "a", pace: 5, lasts: 5},
+			{words: "it is used up on a machine that may not use resets", uses: "0", why: "nothing is spent unasked", hold: only(one(100, reset("week_reset", 500))), env: []string{"SUBROUTER_AUTO_RESET=0"}, pace: 5, lasts: 5},
+			{words: "it is used up on a machine that nobody told to use resets", uses: "0", why: "nothing is spent unasked", hold: only(one(100, reset("week_reset", 500))), env: []string{"SUBROUTER_AUTO_RESET="}, pace: 5, lasts: 5},
+			{words: "the same for Codex", uses: "0", why: "nothing is spent unasked", hold: only(codexOne(100, reset("credit", 500))), model: gpt, env: []string{"SUBROUTER_AUTO_RESET="}, pace: 5, lasts: 5},
+		})
+	}},
+	{"the-last-hour-of-a-saved-reset", virtual, func(s *Stage) {
+		at := func(week, rolls float64, codex bool, held ...*Reset) *Account {
+			return &Account{Name: "a", Codex: codex, Week: week, WeekRolls: hours(rolls), Resets: held}
+		}
+		s.fates([]fate{
+			{words: "a third of the week is used", uses: "1", hold: only(at(30, 100, false, reset("week_reset", 4))), pace: 0.6, lasts: 5},
+			{words: "a third is used, and nobody works or looks", uses: "1", hold: only(at(30, 100, false, reset("week_reset", 4))), idle: true, alone: true, lasts: 5},
+			{words: "nothing is used", uses: "0", why: "a claim must add 1% (PATCHES 142)", hold: only(at(0, 100, false, reset("week_reset", 4))), idle: true, lasts: 5},
+			{words: "the week rolls half an hour before the end, and nobody works", uses: "0", why: "the roll gives the week back free", hold: only(at(70, 3, false, reset("week_reset", 4))), idle: true, lasts: 5},
+			{words: "the week rolls half an hour before the end, and three chats work", uses: "1", why: "what was used since the roll comes back", hold: only(at(70, 3, false, reset("week_reset", 4))), pace: 20, lasts: 5},
+			{words: "two end together, and the second one lasts", uses: "1 0", hold: only(at(30, 100, false, reset("week_reset_0", 4), reset("week_reset_1", 400))), pace: 0.6, lasts: 6},
+			{words: "two end in the same hour", uses: "1 1", hold: only(at(30, 100, false, reset("week_reset_0", 4), reset("week_reset_1", 4.5))), pace: 15, lasts: 6},
+			{words: "a third of Fable is used, and the reset is one for Fable", uses: "1", hold: only(func() *Account {
+				a := at(30, 100, false, reset("fable_reset", 4))
+				a.Fable, a.Resets[0].Fable = 30, true
+				return a
+			}()), model: fable, pace: 0.6, lasts: 5},
+			{words: "a third of the week is used but nothing of Fable, and the reset is one for Fable", uses: "0", why: "a claim must add 1% (PATCHES 142)", hold: only(func() *Account {
+				a := at(30, 100, false, reset("fable_reset", 4))
+				a.Resets[0].Fable = true
+				return a
+			}()), pace: 0.6, lasts: 5},
+			{words: "Codex, and more is used than time has gone by", uses: "1", hold: only(at(70, 100, true, reset("credit", 4))), model: gpt, pace: 0.6, lasts: 5},
+			{words: "Codex, and less is used than time has gone by", uses: "0", why: "a credit on an account behind its pace is let go (PATCHES 142)", hold: only(at(10, 20, true, reset("credit", 4))), model: gpt, pace: 0.6, lasts: 5},
+			{words: "on an account that is kept for pinned sessions", uses: "0", why: "such an account's resets are its owner's own (PATCHES 98)", hold: only(at(30, 100, false, reset("week_reset", 4))), env: []string{"SUBROUTER_PIN_ONLY_ACCOUNTS=a11"}, idle: true, lasts: 5},
+			{words: "on a machine that may not use resets", uses: "0", why: "nothing is spent unasked", hold: only(at(30, 100, false, reset("week_reset", 4))), env: []string{"SUBROUTER_AUTO_RESET=0"}, idle: true, lasts: 5},
+			{words: "on a machine that nobody told to use resets", uses: "0", why: "nothing is spent unasked", hold: only(at(30, 100, false, reset("week_reset", 4))), env: []string{"SUBROUTER_AUTO_RESET="}, idle: true, lasts: 5},
+			{words: "Codex, on a machine that nobody told to use resets", uses: "0", why: "nothing is spent unasked", hold: only(at(70, 100, true, reset("credit", 4))), env: []string{"SUBROUTER_AUTO_RESET="}, idle: true, lasts: 5},
+			{words: "its login has ended", uses: "0", hold: only(at(30, 100, false, reset("week_reset", 4))), idle: true, lasts: 5, meanwhile: func(m *Machine) { m.lab.set("a15", func(a *Account) { a.Dead = true }) }},
+			{words: "somebody uses it in Claude itself, two hours before", uses: "1", why: "it is gone", hold: only(at(30, 100, false, reset("week_reset", 4))), pace: 0.6, lasts: 5, meanwhile: func(m *Machine) {
+				time.Sleep(2 * time.Hour)
+				m.lab.set("a16", func(a *Account) { a.Resets[0].Claimed, a.Week = []time.Time{time.Now()}, 0 })
+			}},
+			{words: "a new one comes for the account three hours before its end", uses: "1", hold: only(at(30, 100, false)), pace: 0.6, lasts: 5, meanwhile: func(m *Machine) {
+				time.Sleep(time.Hour)
+				m.lab.set("a17", func(a *Account) { a.Resets = append(a.Resets, reset("week_reset", 3)) })
+			}},
+			{words: "twelve accounts on one machine, whose resets end together", uses: strings.TrimSpace(strings.Repeat("1 ", 12)), hold: func() (all []*Account) {
+				for i := range 12 {
+					a := at(30, 100, false, reset(fmt.Sprintf("week_reset_%d", i), 4))
+					a.Name = fmt.Sprintf("a%c", 'a'+i)
+					all = append(all, a)
+				}
+				return
+			}(), pace: 0.6, lasts: 5},
+		})
+	}},
+	{"what-a-claim-is-answered", virtual, func(s *Stage) {
+		var all []fate
+		for _, codex := range []bool{false, true} {
+			for _, last := range []bool{false, true} {
+				if !last || !codex { // a credit that OpenAI refuses in its last hour has a story of its own
+					refused := map[bool]string{false: "1 0", true: "0 0"}[codex]
+					all = append(all, answered(codex, last, "429, and to come again in 20 seconds", refused, ClaimAnswer{Status: 429, After: 20 * time.Second}),
+						answered(codex, last, "429 twice, without a time", refused, ClaimAnswer{Status: 429}, ClaimAnswer{Status: 429}))
+				}
+				if !last { // so has a 500 in the last hour
+					all = append(all, answered(codex, last, "500, and nothing is used", "0 0", ClaimAnswer{Status: 500}))
+				}
+				if !codex {
+					refused := map[bool]string{false: "0 0", true: "1 0"}[last] // a no holds the next claim back, but for the last hour (PATCHES 160.2)
+					all = append(all, answered(codex, last, "that it has to cool down", refused, ClaimAnswer{Result: "cooldown"}),
+						answered(codex, last, "that the account is not at a limit", refused, ClaimAnswer{Result: "not_limited"}),
+						answered(codex, last, "that it is used already", "0 0", ClaimAnswer{Result: "already_used"}))
+				}
+				for _, lost := range []bool{false, true} { // no other claim follows a claim whose answer was lost, though the page still shows a spent week
+					late := answered(codex, last, map[bool]string{false: "at once", true: "with a connection that closes"}[lost]+", and the usage page shows the old figures for 25 minutes more", "1 0", ClaimAnswer{Lost: lost})
+					late.hold[0].Behind = 25 * time.Minute
+					late.hold = append(late.hold, plenty(1)...) // which takes the chats meanwhile
+					late.hold[1].Codex, late.idle = codex, last // else a chat's answer tells what the claim gave back
+					all = append(all, late)
+				}
+				all = append(all, answered(codex, last, "after 22 seconds", "1 0", ClaimAnswer{Slow: 22 * time.Second}),
+					answered(codex, last, "after 100 seconds, when nobody listens any more", "1 0", ClaimAnswer{Slow: 100 * time.Second}))
+			}
+		}
+		s.fates(all)
+	}},
+	{"he-uses-a-saved-reset-himself", virtual, func(s *Stage) {
+		s.byHand([]hand{
+			{words: "the week is used up", commands: "a", hold: &Account{Week: 100}},
+			{words: "a twentieth of the week is left", commands: "a", hold: &Account{Week: 95}},
+			{words: "half the week is left", commands: "a; a --yes", hold: &Account{Week: 50}},
+			{words: "the week rolls within a day", commands: "a; a --yes", hold: &Account{Week: 100, WeekRolls: hours(20)}},
+			{words: "he only asks", commands: "a --dry-run", uses: "0 0", hold: &Account{Week: 100}},
+			{words: "he mistypes the name", commands: "b", uses: "0 0", hold: &Account{Week: 100}},
+			{words: "Anthropic fails, and he sends it again", commands: "a; a", hold: &Account{Week: 100, NextClaims: []ClaimAnswer{{Status: 500}}}},
+			{words: "Anthropic is busy for 20 seconds", commands: "a", hold: &Account{Week: 100, NextClaims: []ClaimAnswer{{Status: 429, After: 20 * time.Second}}}},
+			{words: "nobody may read the usage page", commands: "a", hold: &Account{Week: 100}, after: func(_ *Machine, a *Account) { a.NoUsage = true }},
+			{words: "the account is kept for pinned sessions", commands: "a", hold: &Account{Week: 100}, env: "SUBROUTER_PIN_ONLY_ACCOUNTS=a9"},
+			{words: "he uses both, and means to", commands: "a; a --yes", uses: "1 1", hold: &Account{Week: 100}},
+			{words: "Codex, and the week is used up", commands: "a", hold: &Account{Week: 100, Codex: true}},
+			{words: "Codex, and half the week is left", commands: "a; a --yes", hold: &Account{Week: 50, Codex: true}},
+		})
+	}},
+}
+
+// A hand is what somebody does himself about the two saved resets of account a.
+type hand struct {
+	words, commands string // a minute apart, but for "wait", which takes a quarter of an hour, and "restart"
+	uses            string // how often each reset is used, "1 0" if nothing else is said
+	hold            *Account
+	after           func(*Machine, *Account)
+	env             string
+}
+
+func (s *Stage) byHand(all []hand) {
+	for n, h := range all {
+		m, a := s.lab.machine(fmt.Sprintf("m%d", n), "SUBROUTER_AUTO_RESET=", h.env), h.hold
+		m.up()
+		if a.Name = fmt.Sprintf("a%d", n); a.WeekRolls.IsZero() {
+			a.WeekRolls = hours(100)
+		}
+		a.Resets = []*Reset{reset("reset_0", 60), reset("reset_1", 80)}
+		m.hold(a)
+		if h.after != nil {
+			s.set(a.Name, func(a *Account) { h.after(m, a) })
+		}
+		s.say("%s", h.words)
+		for command := range strings.SplitSeq(h.commands, "; ") {
+			switch command {
+			case "wait":
+				time.Sleep(15 * time.Minute)
+				continue
+			case "restart":
+				m.restart()
+				m.settle()
+				continue
+			}
+			who, flags, _ := strings.Cut(command, " ")
+			if who += fmt.Sprint(n); strings.Contains(who, "@") {
+				who = a.Name + "@example.com"
+			} else if a.Codex {
+				who = m.inside(a)
+			}
+			args := append([]string{map[bool]string{false: "claude", true: "codex"}[a.Codex], "reset", who}, strings.Fields(flags)...)
+			said, err := m.tries(args...)
+			if err != nil {
+				said = strings.TrimSpace(said + "\n" + err.Error())
+			}
+			s.say("$ sr %s\n    %s", strings.Join(args, " "), strings.ReplaceAll(said, "\n", "\n    "))
+			time.Sleep(time.Minute)
+		}
+		m.leaves()
+		if h.uses == "" {
+			h.uses = "1 0"
+		}
+		if got := a.used(); got != h.uses {
+			s.judge.broke(resetOnceNeverLapses, "%s: used %s, and not %s", h.words, got, h.uses)
+		}
+	}
+}
+
+// claimed does something a minute after the first request for a reset of the machine's first account.
+func (m *Machine) claimed(then func()) {
+	a := m.accounts()[0]
+	for {
+		m.lab.mu.Lock()
+		asked := len(a.claims) > 0
+		m.lab.mu.Unlock()
+		if time.Sleep(time.Minute); asked {
+			then()
+			return
+		}
+	}
+}
+
+func (m *Machine) accounts() (all []*Account) {
+	for _, a := range m.lab.World.accounts {
+		if a.machine == m.id {
+			all = append(all, a)
+		}
+	}
+	return all
+}
+
+// leaves is a machine whose part in a story is over. It is no outage to anybody, and nobody can use its accounts.
+func (m *Machine) leaves() {
+	m.stopped = time.Now()
+	must(m.down())
+	for _, a := range m.accounts() {
+		m.lab.set(a.Name, func(a *Account) { a.Own = true })
+	}
+}
+
+// used is how often each reset of an account was used.
+func (a *Account) used() string {
+	var uses []string
+	for _, r := range a.Resets {
+		uses = append(uses, fmt.Sprint(len(r.Claimed)))
+	}
+	return strings.Join(uses, " ")
+}

@@ -3,6 +3,7 @@
 package edge
 
 import (
+	"cmp"
 	"compress/gzip"
 	"encoding/base64"
 	"encoding/json"
@@ -60,6 +61,7 @@ type Account struct {
 	LoginFor             time.Duration // how long its access tokens last, 0 for as long as usual
 	Resets               []*Reset
 	Next                 []Answer      // each replaces the answer to one turn
+	NextClaims           []ClaimAnswer // each replaces the answer to one request for a reset
 	Dead                 bool          // its login ended for good
 	Takes                int           // turns at once, 0 for any number
 	Own                  bool          // its login came from its owner's own Codex or went there, so the pool does not serve it
@@ -87,13 +89,36 @@ type Account struct {
 	rolled               time.Time  // when a limit that it was at rolled
 	reads                []time.Time
 	asked                int // how often its usage page was asked
+	claims               []Ask
+	Behind               time.Duration // for so long after a claim its usage page shows what it showed before
+	before               *Account
+	catchesUp            time.Time // until then nobody can know what a claim gave back
+}
+
+// Ask is one request for a reset, as it reached the provider.
+type Ask struct {
+	at      time.Time
+	request string // the same request again is the same claim
+	what    string // what came of it
+	atLimit bool   // the account was at its limit then, so its chats wait for the answer
+}
+
+// ClaimAnswer is the answer to a request for a reset when it is not the usual one.
+type ClaimAnswer struct {
+	Status int           // 429, 500: nothing is used, but with Lost
+	After  time.Duration // how long a 429 says to wait
+	Result string        // "cooldown", "not_limited" ...: nothing is used
+	Lost   bool          // it is carried out, and nobody hears of it: the connection closes, or Status is the answer
+	Slow   time.Duration // before the answer, and after it is carried out
 }
 
 // Reset is a saved usage-limit reset.
 type Reset struct {
-	ID    string
-	asked string // the request that claimed it: the same request again is the same claim
-	Fable bool
+	ID     string
+	asked  string   // the request that claimed it: the same request again is the same claim
+	Clears []string // the limits that it gives back, when that is not the week or Fable
+	Paused bool
+	Fable  bool
 	// NeedsLimit: it cannot be used below a limit. Every reset said so in November 2026. On
 	// 2026-12-22 none did, for all 19 accounts that held one, whatever was used of their week.
 	NeedsLimit bool
@@ -263,6 +288,9 @@ func (a *Account) full(model string, now time.Time) bool {
 
 func (a *Account) can(model string, now time.Time) bool {
 	a.roll(now)
+	if now.Before(a.catchesUp) {
+		return false
+	}
 	if a.Own || a.Dead || a.revoked[a.access] || a.OnHold && !now.Add(2*time.Minute).Before(a.expires) || a.full(model, now) {
 		return false
 	}
@@ -405,8 +433,37 @@ func (w *World) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 			reply(200, map[string]any{"result": "cooldown", "resets_left": 1})
 			return
 		}
-		said := w.claim(a, body, now)
+		answer := ClaimAnswer{}
+		if len(a.NextClaims) > 0 {
+			answer, a.NextClaims = a.NextClaims[0], a.NextClaims[1:]
+		}
+		said := any(map[string]any{"result": answer.Result, "resets_left": len(a.held(now))})
+		if !answer.Lost && (answer.Status > 0 || answer.Result != "") {
+			a.asks(body, now, cmp.Or(answer.Result, fmt.Sprint(answer.Status)))
+		} else {
+			said = w.claim(a, body, now)
+		}
 		w.lingers("a claim")
+		if answer.Slow > 0 {
+			if until := now.Add(answer.Slow); until.After(a.catchesUp) {
+				a.catchesUp = until
+			}
+			w.mu.Unlock()
+			time.Sleep(answer.Slow)
+			w.mu.Lock()
+		}
+		if answer.Status > 0 {
+			if answer.After > 0 {
+				rw.Header().Set("Retry-After", fmt.Sprint(int(answer.After.Seconds())))
+			}
+			reply(answer.Status, map[string]any{"type": "error", "error": map[string]string{"type": "api_error", "message": "try again later"}})
+			return
+		}
+		if answer.Lost {
+			w.mu.Unlock()
+			drop(rw)
+			return
+		}
 		if w.lostClaims > 0 {
 			w.lostClaims--
 			w.lostBy = append(w.lostBy, a.Name)
@@ -535,15 +592,21 @@ func (a *Account) refusesUsage(now time.Time) bool {
 type span struct{ from, to time.Time }
 
 func (a *Account) claudeUsage(now time.Time) any {
+	if a.before != nil && now.Before(a.catchesUp) {
+		return a.before.claudeUsage(now)
+	}
 	grants := []any{}
 	for _, g := range a.held(now) {
-		clears := []string{"seven_day", "seven_day_overage_included"}
-		if g.Fable {
-			clears = clears[1:]
-		}
-		grants = append(grants, map[string]any{"id": g.ID, "resets_total": 1, "resets_left": 1, "usable_now": !g.NeedsLimit || a.Week >= 100 || a.Fable >= 100, "use_requires_limit": g.NeedsLimit, "ends_at": at(g.Ends), "clears": clears})
+		grants = append(grants, map[string]any{"id": g.ID, "resets_total": 1, "resets_left": 1, "paused": g.Paused, "usable_now": !g.Paused && (!g.NeedsLimit || a.Week >= 100 || a.Fable >= 100), "use_requires_limit": g.NeedsLimit, "ends_at": at(g.Ends), "clears": g.clears()})
 	}
-	block := map[string]any{"eligible": true, "at_limit": a.Week >= 100 || a.Fable >= 100, "grants": grants}
+	exhausted := []string{}
+	if a.Week >= 100 {
+		exhausted = append(exhausted, "seven_day")
+	}
+	if a.Fable >= 100 {
+		exhausted = append(exhausted, "seven_day_overage_included")
+	}
+	block := map[string]any{"eligible": true, "at_limit": len(exhausted) > 0, "exhausted": exhausted, "grants": grants}
 	if len(grants) > 0 {
 		block["next_grant_id"] = a.held(now)[0].ID
 	}
@@ -554,7 +617,20 @@ func (a *Account) claudeUsage(now time.Time) any {
 		"extra_usage": map[string]any{"is_enabled": false, "monthly_limit": 5000, "used_credits": 120.5, "utilization": nil, "disabled_reason": "out_of_credits"}}
 }
 
+func (r *Reset) clears() []string {
+	switch {
+	case r.Clears != nil:
+		return r.Clears
+	case r.Fable:
+		return []string{"seven_day_overage_included"}
+	}
+	return []string{"seven_day", "seven_day_overage_included"}
+}
+
 func (a *Account) codexUsage(now time.Time) any {
+	if a.before != nil && now.Before(a.catchesUp) {
+		return a.before.codexUsage(now)
+	}
 	window := func(used float64, size time.Duration, rolls time.Time) any {
 		return map[string]any{"used_percent": min(100, int(used)), "limit_window_seconds": int(size.Seconds()), "reset_after_seconds": int(rolls.Sub(now).Seconds()), "reset_at": rolls.Unix()}
 	}
@@ -571,13 +647,19 @@ func (a *Account) credits(now time.Time) []any {
 	return out
 }
 
-func (w *World) claim(a *Account, body []byte, now time.Time) any {
+// asks writes down a request for a reset, and is its name.
+func (a *Account) asks(body []byte, now time.Time, what string) string {
 	var ask struct {
 		RequestID string `json:"request_id"`
 		RedeemID  string `json:"redeem_request_id"`
 	}
 	_ = json.Unmarshal(body, &ask)
-	request := ask.RequestID + ask.RedeemID
+	a.claims = append(a.claims, Ask{now, ask.RequestID + ask.RedeemID, what, a.Week >= 100 || a.Fable >= 100})
+	return ask.RequestID + ask.RedeemID
+}
+
+func (w *World) claim(a *Account, body []byte, now time.Time) any {
+	request := a.asks(body, now, "carried out")
 	for _, r := range a.Resets {
 		if r.asked == request && len(r.Claimed) > 0 {
 			w.tape.line("  provider is asked again for the claim of %s of %s", r.ID, a.Name)
@@ -591,11 +673,20 @@ func (w *World) claim(a *Account, body []byte, now time.Time) any {
 		w.judge.broke(resetOnceNeverLapses, "%s was asked for a reset that it does not have: %s", a.Name, body)
 		return map[string]any{"result": "already_used", "resets_left": 0, "code": "nothing_to_reset"}
 	}
-	r := left[i]
+	r, used := left[i], a.Week
 	w.tape.line("  provider claims %s of %s, whose week was %d%% used", r.ID, a.Name, int(a.Week))
+	if a.Behind > 0 {
+		before := *a
+		before.Resets = nil
+		for _, r := range a.Resets {
+			same := *r
+			before.Resets = append(before.Resets, &same)
+		}
+		a.before, a.catchesUp = &before, now.Add(a.Behind)
+	}
 	r.Claimed, r.asked = append(r.Claimed, now), request
-	if !r.Fable {
-		a.Week = 0
+	if a.Week = 0; r.Fable {
+		a.Week = max(0, used-a.Fable/2) // what Fable took of it comes back too: 97 to 47 on 2026-11-24, PATCHES §103
 	}
 	a.Fable, a.NoUsage = 0, a.NoUsage || a.ShyAfterClaim
 	if a.Codex {
@@ -606,11 +697,7 @@ func (w *World) claim(a *Account, body []byte, now time.Time) any {
 }
 
 func (a *Account) claimed(r *Reset, now time.Time) any {
-	cleared := []string{"seven_day", "seven_day_overage_included"}
-	if r.Fable {
-		cleared = cleared[1:]
-	}
-	return map[string]any{"result": "reset", "cleared": cleared, "resets_left": len(a.held(now)), "weekly_resets_at": at(a.WeekRolls), "code": "reset", "credit": map[string]any{"id": r.ID, "status": "redeemed", "redeemed_at": at(now)}}
+	return map[string]any{"result": "reset", "cleared": r.clears(), "resets_left": len(a.held(now)), "weekly_resets_at": at(a.WeekRolls), "code": "reset", "credit": map[string]any{"id": r.ID, "status": "redeemed", "redeemed_at": at(now)}}
 }
 
 // lingers takes the time that claiming says, with the world unlocked.

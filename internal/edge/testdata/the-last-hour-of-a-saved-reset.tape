@@ -1,0 +1,21 @@
+a third of the week is used: week_reset of a0 after 3h00, 1h00 before it ends. 0 of 180 turns refused, 0 moves, now on a0 a0 a0, none slower than 1 s
+a third is used, and nobody works or looks: week_reset of a1 after 3h00, 1h00 before it ends
+nothing is used: nothing used
+the week rolls half an hour before the end, and nobody works: nothing used
+the week rolls half an hour before the end, and three chats work: week_reset of a4 after 1h25, 2h35 before it ends. 0 of 180 turns refused, 0 moves, now on a4 a4 a4, none slower than 1 s
+two end together, and the second one lasts: week_reset_0 of a5 after 3h00, 1h00 before it ends. 0 of 216 turns refused, 0 moves, now on a5 a5 a5, none slower than 1 s
+two end in the same hour: week_reset_0 of a6 after 3h00, 1h00 before it ends, week_reset_1 of a6 after 3h30, 1h00 before it ends. 0 of 216 turns refused, 0 moves, now on a6 a6 a6, none slower than 1 s
+a third of Fable is used, and the reset is one for Fable: fable_reset of a7 after 3h00, 1h00 before it ends. 0 of 180 turns refused, 0 moves, now on a7 a7 a7, none slower than 1 s
+a third of the week is used but nothing of Fable, and the reset is one for Fable: nothing used. 0 of 180 turns refused, 0 moves, now on a8 a8 a8, none slower than 1 s
+Codex, and more is used than time has gone by: credit of a9 after 3h00, 1h00 before it ends. 0 of 180 turns refused, 0 moves, now on a9 a9 a9, none slower than 1 s
+Codex, and less is used than time has gone by: nothing used. 0 of 180 turns refused, 0 moves, now on a10 a10 a10, none slower than 1 s
+on an account that is kept for pinned sessions: nothing used
+on a machine that may not use resets: nothing used
+on a machine that nobody told to use resets: nothing used
+Codex, on a machine that nobody told to use resets: nothing used
+its login has ended: nothing used
+somebody uses it in Claude itself, two hours before: week_reset of a16 after 2h00, 2h00 before it ends. 0 of 180 turns refused, 0 moves, now on a16 a16 a16, none slower than 1 s
+a new one comes for the account three hours before its end: week_reset of a17 after 3h00, 1h00 before it ends. 0 of 180 turns refused, 0 moves, now on a17 a17 a17, none slower than 1 s
+twelve accounts on one machine, whose resets end together: week_reset_0 of aa18 after 3h00, 1h00 before it ends, week_reset_1 of ab18 after 3h00, 1h00 before it ends, week_reset_2 of ac18 after 3h00, 1h00 before it ends, week_reset_3 of ad18 after 3h00, 1h00 before it ends, week_reset_4 of ae18 after 3h00, 1h00 before it ends, week_reset_5 of af18 after 3h00, 1h00 before it ends, week_reset_6 of ag18 after 3h00, 1h00 before it ends, week_reset_7 of ah18 after 3h00, 1h00 before it ends, week_reset_8 of ai18 after 3h00, 1h00 before it ends, week_reset_9 of aj18 after 3h00, 1h00 before it ends, week_reset_10 of ak18 after 3h00, 1h00 before it ends, week_reset_11 of al18 after 3h00, 1h00 before it ends. 0 of 180 turns refused, 0 moves, now on aa18 ab18 ac18, none slower than 1 s
+read profile: a0 a1 a17 a4 a5 a6 a7 aa18 ab18 ac18 ad18 ae18 af18 ag18 ah18 ai18 aj18 ak18 al18
+read usage: a0 a1 a10 a11 a12 a13 a14 a15 a16 a17 a2 a3 a4 a5 a6 a7 a8 a9 aa18 ab18 ac18 ad18 ae18 af18 ag18 ah18 ai18 aj18 ak18 al18
