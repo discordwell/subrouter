@@ -56,6 +56,7 @@ type Machine struct {
 	id           int32
 	name, ip     string
 	relays       bool
+	tunnel       bool // it has no program of ours, only a way to one address, and nothing there holds a turn
 	home         string
 	env          map[string]string
 	args         []string

@@ -480,6 +480,9 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 	couldStay := home != nil && home.can(c.model, began) && home.can(c.model, now) && now.Sub(home.rolled) > settles
 	w.mu.Unlock()
 	broke := func(promise, format string, args ...any) {
+		if c.from != nil && c.from.tunnel && a.Code == 0 && promise != warmChatStays {
+			return // the box was away, and only the agent itself can try again
+		}
 		on := ""
 		if c.from != nil {
 			on = c.from.lab.whoRuns()
