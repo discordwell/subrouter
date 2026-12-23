@@ -12,7 +12,7 @@ $ sr status   [exit 0]
     Account  Week  Fable    5h  Rolls   Resets      Status
     ───────  ────  ─────  ────  ──────  ──────────  ──────
     a1        80%   100%  100%  4d4h                active
-    a2        40%    20%  100%  20h29m  1 left 1/8
+    a2        40%    20%  100%  20h29m  1 left DATE
 
     Total: 1 Codex, 2 Claude profiles (3 accounts)
 $ sr list   [exit 0]
