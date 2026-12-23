@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/discordwell/subrouter/internal/accesstoken"
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/tailnet"
 	"github.com/discordwell/subrouter/selectacct"
@@ -304,8 +305,9 @@ func (f *fakeTokenUsageWhoIs) Lookup(_ context.Context, _ string) (tailnet.Ident
 func TestTokenUsageClientPrecedence(t *testing.T) {
 	whois := &fakeTokenUsageWhoIs{name: "leos-mbp.tail1234.ts.net."}
 	recorder := NewTokenUsageRecorder("", whois)
+	caller := requestCaller{}
 	request := func(remote, client, email string) *http.Request {
-		r := httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+		r := withRequestCaller(httptest.NewRequest(http.MethodPost, "/v1/responses", nil), caller)
 		r.RemoteAddr = remote
 		if client != "" {
 			r.Header.Set(ClientNameHeader, client)
@@ -317,9 +319,14 @@ func TestTokenUsageClientPrecedence(t *testing.T) {
 		remote       string
 		client       string
 		email        string
+		caller       requestCaller
 		want         string
 		wantBlocking bool
 	}{
+		{name: "access token", remote: "203.0.113.9:5555", caller: requestCaller{label: "sandbox", role: accesstoken.RoleMembership}, want: "sandbox"},
+		{name: "access token before a lookup", remote: "100.100.1.2:5555", caller: requestCaller{label: "laptop", role: accesstoken.RolePeer}, want: "laptop"},
+		{name: "header before an access token", remote: "203.0.113.9:5555", client: "ci-runner", caller: requestCaller{label: "sandbox", role: accesstoken.RoleMembership}, want: "ci-runner"},
+		{name: "a caller without a token has no name", remote: "203.0.113.9:5555", caller: requestCaller{label: callerStaticProxy}, want: "unknown"},
 		{name: "header wins", remote: "100.100.1.2:5555", client: "ci-runner_1.2", email: "a@example.com", want: "ci-runner_1.2"},
 		{name: "invalid header falls to email hash", remote: "127.0.0.1:5555", client: "bad name!", email: "Alice@Example.com", want: "user:" + userEmailHash("alice@example.com")},
 		{name: "overlong header ignored", remote: "127.0.0.1:5555", client: strings.Repeat("a", 65), want: "unknown"},
@@ -331,6 +338,7 @@ func TestTokenUsageClientPrecedence(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			recorder.clientCache = map[string]tokenUsageClientEntry{}
+			caller = test.caller
 			resolve, blocking := recorder.tokenUsageClient(request(test.remote, test.client, test.email), test.email)
 			if blocking != test.wantBlocking {
 				t.Fatalf("blocking = %v, want %v", blocking, test.wantBlocking)
@@ -340,6 +348,7 @@ func TestTokenUsageClientPrecedence(t *testing.T) {
 			}
 		})
 	}
+	caller = requestCaller{}
 	// A resolved tailnet peer is cached, so the next request neither blocks
 	// nor spawns another lookup.
 	first, _ := recorder.tokenUsageClient(request("[fd7a:115c:a1e0::1]:6000", "", ""), "")

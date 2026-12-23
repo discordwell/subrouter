@@ -7453,3 +7453,12 @@ Five tests in `cmd/subrouter` are red under `sr-local-ci` on the Mac at every co
 - Knobs: none.
 - Code: `internal/proxy/auto_reset_claim.go` (`newerAutoResetLatch`)
 - Tests: `TestAWorkerThatSawAClaimRunLearnsHowItEnded`, whose refused claim was not tried again before the change
+
+## 166. The usage records say which access token a turn came with
+
+- What: in `token-usage.jsonl` and the device usage, the client of a turn that states no name is the name of its access token. A turn passed on to another box carries the name.
+- Why: a rented machine calls a box over its public address with a token of its own and no name, so every such turn was counted as `unknown`. Whoever wanted to know what the rented machines used had to collect their conversations.
+- A client's own name still wins, and a caller without a named token is found as before.
+- Knobs: none.
+- Code: `internal/proxy/token_usage.go` (`statedClient`), `internal/proxy/access_tokens.go` (`namedCaller`), `internal/proxy/remote_pool.go`
+- Tests: `TestTokenUsageClientPrecedence`, `TestAForwardNamesTheClientItIsFor`
