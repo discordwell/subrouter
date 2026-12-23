@@ -79,7 +79,7 @@ func (s *Stage) fate(n int, f fate) string {
 			c.pin = f.pin + fmt.Sprint(n)
 		}
 		busy.Go(func() {
-			time.Sleep(time.Duration(i) * 20 * time.Second)
+			time.Sleep(time.Duration(7+20*i) * time.Second) // never at the same moment as somebody who looks at the page
 			for time.Since(began).Hours() < f.lasts {
 				a := c.turn()
 				mu.Lock()
@@ -588,7 +588,8 @@ func (w *World) saved(c *Chat, now time.Time) string {
 			continue
 		}
 		held, toRoll := a.held(now), a.WeekRolls.Sub(now)
-		if a.Codex {
+		if a.Codex { // which starts a new week, and has to skip a quarter of one (PATCHES 94.2)
+			toRoll -= 18 * time.Hour
 			slices.SortFunc(held, func(r, s *Reset) int { return r.Ends.Compare(s.Ends) })
 		}
 		wentWrong := len(a.claims) > 0 && (a.claims[len(a.claims)-1].what != "carried out" || a.claims[len(a.claims)-1].at.After(now.Add(-30*time.Minute)))

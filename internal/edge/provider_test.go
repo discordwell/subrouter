@@ -186,13 +186,17 @@ type Reset struct {
 	NeedsLimit bool
 	Ends       time.Time
 	Claimed    []time.Time
-	used       float64 // percent of the week, when it ended or by now
+	used       float64 // percent of the week or of Fable, when it ended or by now
 }
 
 // lasts writes down for each reset that has not ended by then what it would give back.
 func (a *Account) lasts(by time.Time) {
 	for _, r := range a.Resets {
-		if by.Before(r.Ends) {
+		switch {
+		case !by.Before(r.Ends):
+		case r.Fable:
+			r.used = a.Fable
+		default:
 			r.used = a.Week
 		}
 	}
@@ -802,6 +806,7 @@ func (w *World) claim(a *Account, body []byte, now time.Time) any {
 	}
 	r.Claimed, r.asked = append(r.Claimed, now), request
 	if a.Week = 0; r.Fable {
+		a.rolled = now                  // what it gave back of a week that was used up too shows only on the next reading
 		a.Week = max(0, used-a.Fable/2) // what Fable took of it comes back too: 97 to 47 on 2026-11-24, PATCHES §103
 	}
 	a.Fable, a.NoUsage = 0, a.NoUsage || a.ShyAfterClaim
