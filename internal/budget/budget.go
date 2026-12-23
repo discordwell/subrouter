@@ -592,6 +592,28 @@ func (l Loss) Words(now time.Time) string {
 	return fmt.Sprintf("loses %s in %s, when its week rolls", weeks(l.Share), hours(l.At.Sub(now)))
 }
 
+// Full says why the account takes no more chats of model though it has budget:
+// which of the limits in Most it has met.
+func (a *Account) Full(model string, now time.Time) string {
+	if a.Cap > 0 && a.Sessions >= a.Cap {
+		return fmt.Sprintf("the provider lately refused it more than %d chats at once", a.Cap)
+	}
+	chats := "its chat is"
+	if a.Sessions != 1 {
+		chats = fmt.Sprintf("its %d chats are", a.Sessions)
+	}
+	for _, m := range a.Meters[1:] {
+		if m.counts(model) && m.Window < a.week().Window && m.Left <= float64(a.Sessions)*a.use(m, now) {
+			return fmt.Sprintf("%s expected to use what its %d-hour window has left", chats, int(m.Window.Hours()))
+		}
+	}
+	left, lost := a.week().Left-a.Kept, a.Loss(model, now).At
+	if float64(a.Sessions)*a.burn()*lost.Sub(now).Hours() < left {
+		return fmt.Sprintf("it has %d chats, as many as an account takes", a.Sessions)
+	}
+	return fmt.Sprintf("%s expected to use the %s it has left", chats, weeks(left))
+}
+
 // Status is the account in one line for a person who asks what becomes of it.
 func (a *Account) Status(now time.Time) string {
 	w := a.week()

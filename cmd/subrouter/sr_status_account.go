@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"maps"
@@ -28,24 +29,26 @@ type accountPlace struct {
 	// heading names a box, "" for this machine. warning is what stands between
 	// the figures and the present.
 	heading, warning string
-	rows             []srUsageRow
+	// pool is what the daemon calls it.
+	pool string
+	rows []srUsageRow
 }
 
-func (r srRunner) statusOne(ctx context.Context, selector string) error {
-	boxes := r.startBoxReads(ctx)
+func (r srRunner) statusOne(ctx context.Context, selector string, asJSON bool) error {
+	boxes, budget := r.startBoxReads(ctx), r.startBudgetRead(ctx)
 	rows, notice, err := r.localRows(ctx)
 	if err != nil {
 		return err
 	}
 	<-boxes.done
-	places := []accountPlace{{warning: notice, rows: rows}}
+	places := []accountPlace{{warning: notice, pool: localPool, rows: rows}}
 	var unread []string
 	for _, box := range boxes.boxes {
 		if !box.held {
 			unread = append(unread, box.name+": "+box.reason)
 			continue
 		}
-		place := accountPlace{heading: box.heading(), rows: usageRowsFromServerUsageStatuses(box.statuses)}
+		place := accountPlace{heading: box.heading(), pool: box.name, rows: usageRowsFromServerUsageStatuses(box.statuses)}
 		if !box.current {
 			place.warning, _ = box.silence(time.Now())
 		}
@@ -64,7 +67,13 @@ func (r srRunner) statusOne(ctx context.Context, selector string) error {
 		if len(unread) > 0 {
 			return fmt.Errorf("no account found for %s, but not every box could be read (%s)", selector, strings.Join(unread, "; "))
 		}
-		return fmt.Errorf("no account found for %s", selector)
+		return askedWrongly(fmt.Errorf("no account found for %s", selector))
+	}
+	for _, place := range found {
+		budget.tell(place.pool, place.rows)
+	}
+	if asJSON {
+		return r.oneAccountJSON(selector, found, count)
 	}
 	program := r.programOrSubrouter()
 	for _, place := range found {
@@ -80,6 +89,7 @@ func (r srRunner) statusOne(ctx context.Context, selector string) error {
 			continue
 		}
 		for _, row := range place.rows {
+			r.printAnswers(row)
 			displayUsageRows(r.out, program, []srUsageRow{row}, false)
 			printRowNotes(r.out, program, []srUsageRow{row})
 			printAccountDetails(r.out, row)
@@ -87,8 +97,33 @@ func (r srRunner) statusOne(ctx context.Context, selector string) error {
 	}
 	if !whole && count > 1 {
 		fmt.Fprintf(r.out, "%d accounts match %s. The page of one: %s status <its whole name>\n", count, selector, program)
+		return nil
 	}
-	return nil
+	return found[0].rows[0].answer()
+}
+
+// oneAccountJSON is the account's entry of `sr status --json`, with its machine.
+func (r srRunner) oneAccountJSON(selector string, found []accountPlace, count int) error {
+	if count > 1 {
+		var names []string
+		for _, place := range found {
+			for _, row := range place.rows {
+				names = append(names, displayUsageAccountName(row))
+			}
+		}
+		return askedWrongly(fmt.Errorf("%d accounts match %s: %s", count, selector, strings.Join(names, ", ")))
+	}
+	row := found[0].rows[0]
+	account := srStatusAccountFromRow(row, time.Now())
+	if account.On = found[0].pool; account.On == localPool {
+		account.On = "this machine"
+	}
+	encoder := json.NewEncoder(r.out)
+	encoder.SetIndent("", "  ")
+	if err := encoder.Encode(account); err != nil {
+		return err
+	}
+	return row.answer()
 }
 
 // findAccount is every account that selector names in full, in any case, by the

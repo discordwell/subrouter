@@ -598,12 +598,15 @@ func (r srRunner) claudeResetAt(ctx context.Context, opts providerResetOptions, 
 	if err != nil {
 		var lost *resetAnswerLostError
 		if errors.As(err, &lost) {
-			return fmt.Errorf("%s: may have landed: the claim's answer was lost (%v); %s",
-				who, lost.err, resetLandedCheck)
+			return answerLost(fmt.Errorf("%s: may have landed: the claim's answer was lost (%v); %s",
+				who, lost.err, resetLandedCheck))
 		}
 		return fmt.Errorf("%s: not claimed: %v", who, err)
 	}
 	line, claimed := claudeResetOutcome(result, account, holder.label, opts, time.Now())
+	if !claimed && result.Lost != nil {
+		return answerLost(errors.New(line))
+	}
 	if !claimed {
 		return errors.New(line)
 	}
@@ -1087,7 +1090,7 @@ func (r srRunner) codexResetAt(ctx context.Context, opts providerResetOptions, h
 	if err != nil {
 		var lost *resetAnswerLostError
 		if !opts.dryRun && errors.As(err, &lost) {
-			return fmt.Errorf("%s: may have landed: the redeem's answer was lost (%v); %s", who, lost.err, resetLandedCheck)
+			return answerLost(fmt.Errorf("%s: may have landed: the redeem's answer was lost (%v); %s", who, lost.err, resetLandedCheck))
 		}
 		if opts.dryRun {
 			return err
@@ -1116,7 +1119,7 @@ func (r srRunner) codexResetAt(ctx context.Context, opts providerResetOptions, h
 		return nil
 	}
 	if result.Lost != nil && !result.FoundUsed {
-		return errors.New(who + ": " + lostClaimLine(*result.Lost, false, "reset credit", "", orPlaceholder(result.Lost.Why, result.Error)))
+		return answerLost(errors.New(who + ": " + lostClaimLine(*result.Lost, false, "reset credit", "", orPlaceholder(result.Lost.Why, result.Error))))
 	}
 	if !result.Reset || payload.Reset == 0 {
 		return fmt.Errorf("%s: not redeemed: %s%s", who, orPlaceholder(result.Error, "the daemon redeemed nothing"), codexOlderDaemonHint(result))

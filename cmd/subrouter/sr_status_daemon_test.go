@@ -34,6 +34,9 @@ import (
 func init() {
 	fetchLocalDaemonUsage = noLocalDaemonUsage
 	fetchLocalPeerView = noLocalPeerView
+	fetchBudget = func(srRunner, context.Context) (proxy.BudgetReport, bool, error) {
+		return proxy.BudgetReport{Routing: true, Judged: true}, true, nil
+	}
 }
 
 func noLocalDaemonUsage(srRunner, context.Context) ([]remoteServerUsageStatus, bool, error) {

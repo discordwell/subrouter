@@ -47,7 +47,7 @@ func loadUsageBodies(t *testing.T) savedBodies {
 }
 
 // The order and the sentences are what the model gave on these bodies when it
-// was chosen. A pin-only account is not of the pool.
+// was chosen, with the accounts that the router refuses behind the rest. A pin-only account is not of the pool.
 func TestSavedUsageBodiesGiveTheModelsOrder(t *testing.T) {
 	saved := loadUsageBodies(t)
 	var all []BudgetedEntry
@@ -62,7 +62,9 @@ func TestSavedUsageBodiesGiveTheModelsOrder(t *testing.T) {
 		accounts.ProviderClaude: {"claude-22", "claude-11", "claude-16", "claude-21", "claude-02", "claude-04", "claude-10",
 			"claude-05", "claude-01", "claude-13", "claude-14", "claude-12", "claude-19", "claude-15", "claude-18", "claude-17",
 			"claude-03", "claude-07", "claude-08", "claude-20", "claude-23", "claude-06", "claude-09"},
-		accounts.ProviderCodex: {"codex-04", "codex-03", "codex-06", "codex-07", "codex-05", "codex-01", "codex-02"},
+		// codex-07 loses its budget before codex-05, but its five hours are nearly
+		// out, so the router gives it no chat.
+		accounts.ProviderCodex: {"codex-04", "codex-03", "codex-06", "codex-05", "codex-01", "codex-07", "codex-02"},
 	} {
 		var got []string
 		sortBudgeted(all, budgetNow)
@@ -132,7 +134,7 @@ func TestAReadingThatSaysNothingIsNeitherEmptyNorFull(t *testing.T) {
 			r.Windows = []accounts.UsageWindow{{Name: "7d", UsedPercent: 40, LimitWindowSeconds: 604800}}
 		}), false},
 	} {
-		entry := budgetedEntry("local", c.row, 0, 0, budgetNow)
+		entry := budgetedEntry("local", c.row, nil, 0, 0, budgetNow)
 		if read := entry.Standing == "open"; read != c.read || !read && entry.Standing != "unread" {
 			t.Errorf("%s: %s, %s", c.name, entry.Standing, entry.Why)
 		}
@@ -196,12 +198,12 @@ func TestASeatBilledByUseComesAfterEveryPlan(t *testing.T) {
 		if err != nil || picked.ID != "b-plan" {
 			t.Errorf("a seat %s is taken before a crowded plan: %q, %v", name, picked.ID, err)
 		}
-		if entry := budgetedEntry("local", seat, 0, 0, budgetNow); entry.Standing != "billed" {
+		if entry := budgetedEntry("local", seat, nil, 0, 0, budgetNow); entry.Standing != "billed" {
 			t.Errorf("a seat %s reads %q: %s", name, entry.Standing, entry.Why)
 		}
 	}
 	spend.UsedPercent = 100
-	if entry := budgetedEntry("local", readRow(accounts.ProviderCodex, billed, spend), 0, 0, budgetNow); entry.Standing != "spent" {
+	if entry := budgetedEntry("local", readRow(accounts.ProviderCodex, billed, spend), nil, 0, 0, budgetNow); entry.Standing != "spent" {
 		t.Errorf("a seat at its cap reads %q", entry.Standing)
 	}
 }
@@ -389,6 +391,54 @@ func TestEveryPlacementIsLoggedByBudgetAndByTheRules(t *testing.T) {
 	if line["by_rules"] != served.ServedBy || line["by_budget"] != "b" || line["same"] != false || line["routed_by"] != "rules" ||
 		line["session"] != "claude:s" || line["why"] != "loses 30% of a week in 39h, when its week rolls" {
 		t.Errorf("served by %s, and the line says %v", served.ServedBy, line)
+	}
+}
+
+// What a person reads of an account comes from the router's gate and from the
+// ranking together: one that is refused never reads as one that is open.
+func TestTheSentenceOfAnAccountIsTheRoutersAnswer(t *testing.T) {
+	week := budgetWindow("primary", "", 47, oneWeek, 151*time.Hour)
+	short := func(used float64) accounts.UsageWindow {
+		return budgetWindow("secondary", "", used, fiveHours, 234*time.Minute)
+	}
+	row := func(windows ...accounts.UsageWindow) AccountUsageStatus {
+		return readRow(accounts.ProviderCodex, "plus", windows...)
+	}
+	says := func(reason string) *selectacct.NewSessionVerdict {
+		return &selectacct.NewSessionVerdict{Eligible: reason == selectacct.VerdictEligible, Reason: reason}
+	}
+	for _, c := range []struct {
+		name     string
+		row      AccountUsageStatus
+		verdict  *selectacct.NewSessionVerdict
+		sessions int
+		takes    bool
+		why      string
+	}{
+		{"open", row(week, short(10)), says(selectacct.VerdictEligible), 0, true, "loses 53% of a week in 151h, when its week rolls"},
+		{"five hours are out", row(week, short(100)), says(selectacct.VerdictExhausted), 0, false, "its 5-hour window is out, back in 3h54m"},
+		{"five hours are nearly out", row(week, short(97)), says(selectacct.VerdictShortFloor), 0, false, "its 5-hour window has 3% left, and is full again in 3h54m"},
+		{"the week is out", row(budgetWindow("primary", "", 100, oneWeek, 40*time.Hour)), says(selectacct.VerdictExhausted), 0, false, "empty, rolls in 40h"},
+		{"refused, and no meter says why", row(week, short(10)), says(selectacct.VerdictExhausted), 0, false, "the provider refused it a turn"},
+		{"as many as it takes", row(week, short(0)), says(selectacct.VerdictAtCap), 16, false, "its 16 chats are expected to use what its 5-hour window has left"},
+		{"kept back", row(week, short(10)), says(selectacct.VerdictHoldout), 0, false, "its owner keeps what is left"},
+		{"resting", row(week, short(10)), says(selectacct.VerdictQueueClosed), 0, false, "it was sent too much at once, and rests"},
+		{"login refused", row(week, short(10)), says(targetRefusedAuthInvalid), 0, false, "its login is refused"},
+		{"a word of a later build", row(week, short(10)), says("moon_phase"), 0, false, "moon phase"},
+		{"a box from before verdicts", row(week, short(10)), nil, 0, true, "loses 53% of a week in 151h, when its week rolls"},
+	} {
+		entry := budgetedEntry("box", c.row, c.verdict, c.sessions, 0, budgetNow)
+		if entry.TakesChats != c.takes || entry.Why != c.why || !c.takes && c.sessions == 0 && entry.Most != 0 {
+			t.Errorf("%s: takes %v, %d/%d, %q; want %v, %q", c.name, entry.TakesChats, entry.Sessions, entry.Most, entry.Why, c.takes, c.why)
+		}
+	}
+	// The order is the router's: what takes no chat comes after what does.
+	first := budgetedEntry("box", row(week, short(100)), says(selectacct.VerdictExhausted), 0, 0, budgetNow)
+	then := budgetedEntry("box", row(budgetWindow("primary", "", 20, oneWeek, 160*time.Hour), short(0)), says(selectacct.VerdictEligible), 0, 0, budgetNow)
+	first.ID, then.ID = "out", "open"
+	order := []BudgetedEntry{first, then}
+	if sortBudgeted(order, budgetNow); order[0].ID != "open" {
+		t.Error("an account whose five hours are out comes first")
 	}
 }
 

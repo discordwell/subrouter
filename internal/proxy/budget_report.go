@@ -3,8 +3,10 @@ package proxy
 import (
 	"cmp"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -54,7 +56,7 @@ func (s Server) logBudgetComparison(scheduler selectacct.Scheduler, local []acco
 		"same", byBudget == byRules, "routed_by", routedBy, "why", why)
 }
 
-// BudgetPath is the route `srq pool --why` reads.
+// BudgetPath is the route `sr status --why` reads.
 const BudgetPath = "/_subrouter/budget.json"
 
 // BudgetReport is every account of the pool, this daemon's own and its peers',
@@ -63,7 +65,10 @@ type BudgetReport struct {
 	GeneratedAt time.Time `json:"generated_at"`
 	// Routing is whether new sessions are placed in this order
 	// (BudgetRouting).
-	Routing  bool            `json:"routing"`
+	Routing bool `json:"routing"`
+	// Judged: each account says whether it takes new chats. A daemon from before
+	// that leaves it out.
+	Judged   bool            `json:"judged"`
 	Accounts []BudgetedEntry `json:"accounts"`
 	// UnreadPeers says, by name, why a peer's accounts are not listed.
 	UnreadPeers map[string]string `json:"unread_peers,omitempty"`
@@ -82,22 +87,69 @@ type BudgetedEntry struct {
 	Most     int `json:"most"`
 	// Cap is the most it was found to take, zero when it was refused none.
 	Cap int `json:"cap,omitempty"`
-	// Why says in a sentence what becomes of its budget.
-	Why string `json:"why"`
+	// TakesChats is whether the router puts new chats on it, and Why says in a
+	// sentence why, or why not.
+	TakesChats bool   `json:"takes_chats"`
+	Why        string `json:"why"`
 
 	offer budget.Offer
 }
 
-func budgetedEntry(pool string, row AccountUsageStatus, sessions int, reserve float64, now time.Time) BudgetedEntry {
+// budgetedEntry is an account by the router's verdict on it and by what the model
+// says of its budget. A box from before verdicts has none.
+func budgetedEntry(pool string, row AccountUsageStatus, verdict *selectacct.NewSessionVerdict, sessions int, reserve float64, now time.Time) BudgetedEntry {
 	out := BudgetedEntry{Pool: pool, Provider: row.Provider, ID: row.ID, Label: row.Label, Sessions: sessions, Cap: row.SessionCap,
 		offer: budget.Offer{ID: row.ID, Standing: budget.Unread, Sessions: sessions}}
 	out.Why = out.offer.Why(now)
-	if holds := budgetAccount(row, "", now); holds != nil {
+	holds := budgetAccount(row, "", now)
+	if holds != nil {
 		holds.Sessions, holds.Kept = sessions, reserve*holds.Meters[0].Size
 		out.offer, out.Most, out.Why = holds.Unclaimed("", now), holds.Most("", now), holds.Status(now)
 	}
 	out.Standing = out.offer.Standing.String()
+	out.TakesChats = out.offer.Standing != budget.Crowded && out.offer.Standing != budget.Spent
+	switch {
+	case verdict == nil:
+	case verdict.Eligible:
+		out.TakesChats = true
+	case verdict.Reason == selectacct.VerdictAtCap && holds != nil:
+		out.TakesChats, out.Why = false, holds.Full("", now)
+	default:
+		out.TakesChats, out.Most, out.Why = false, 0, refusedWords(verdict.Reason, row, holds, now)
+	}
 	return out
+}
+
+// refusedWords is why the router's gate keeps new chats off an account.
+func refusedWords(reason string, row AccountUsageStatus, holds *budget.Account, now time.Time) string {
+	switch reason {
+	case selectacct.VerdictHoldout:
+		return "its owner keeps what is left"
+	case selectacct.VerdictQueueClosed:
+		return "it was sent too much at once, and rests"
+	case targetRefusedAuthInvalid:
+		return "its login is refused"
+	case selectacct.VerdictExhausted, selectacct.VerdictShortFloor, selectacct.VerdictBurnProjection:
+	default:
+		return strings.ReplaceAll(reason, "_", " ")
+	}
+	if holds != nil && holds.Room("") == 0 && holds.Meters[0].Left == 0 {
+		return holds.Status(now)
+	}
+	windows, _ := budgetWindows(row, "")
+	for _, window := range windows {
+		meter, long, ok := budgetMeter(row, window, 1, now)
+		if !ok || long || meter.Refills.IsZero() || reason == selectacct.VerdictExhausted && meter.Left > 0 {
+			continue
+		}
+		back := meter.Refills.Sub(now).Round(time.Minute)
+		in := fmt.Sprintf("%dh%dm", int(back.Hours()), int(back.Minutes())%60)
+		if meter.Left == 0 {
+			return "its 5-hour window is out, back in " + in
+		}
+		return fmt.Sprintf("its 5-hour window has %.0f%% left, and is full again in %s", 100*meter.Left/meter.Size, in)
+	}
+	return "the provider refused it a turn"
 }
 
 func (s Server) handleBudget(w http.ResponseWriter, r *http.Request) {
@@ -106,14 +158,15 @@ func (s Server) handleBudget(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now()
-	report := BudgetReport{GeneratedAt: now.UTC(), Routing: BudgetRouting(), Accounts: []BudgetedEntry{}, UnreadPeers: map[string]string{}}
+	report := BudgetReport{GeneratedAt: now.UTC(), Routing: BudgetRouting(), Judged: true, Accounts: []BudgetedEntry{}, UnreadPeers: map[string]string{}}
 	scheduler := s.selectionScheduler("", "")
 	for _, row := range s.withRequestTimeExhaustionWindows(s.ownRows()) {
 		if s.pinOnlyAccount(row.ID) {
 			continue
 		}
 		score, _ := scheduler.KnownScore(schedulerAccountProvider(row.Provider), row.ID)
-		report.Accounts = append(report.Accounts, budgetedEntry(poolNameLocal, row, score.LiveSessions, score.Reserve, now))
+		report.Accounts = append(report.Accounts, budgetedEntry(poolNameLocal, row,
+			newSessionVerdictForRow(scheduler, schedulerAccountProvider(row.Provider), row, now), score.LiveSessions, score.Reserve, now))
 	}
 	peers := s.peers()
 	bodies := make([]AdminSnapshot, len(peers))
@@ -141,11 +194,19 @@ func (s Server) handleBudget(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, report)
 }
 
-// sortBudgeted puts accounts by provider, and then in the model's order.
+// sortBudgeted puts accounts by provider, and then in the router's order: the
+// model's, with those that take no chat behind the rest.
 func sortBudgeted(entries []BudgetedEntry, now time.Time) {
 	slices.SortFunc(entries, func(a, b BudgetedEntry) int {
-		return cmp.Or(cmp.Compare(a.Provider, b.Provider), budget.Compare(a.offer, b.offer, now), cmp.Compare(a.ID, b.ID))
+		return cmp.Or(cmp.Compare(a.Provider, b.Provider), takesLast(a)-takesLast(b), budget.Compare(a.offer, b.offer, now), cmp.Compare(a.ID, b.ID))
 	})
+}
+
+func takesLast(entry BudgetedEntry) int {
+	if entry.TakesChats {
+		return 0
+	}
+	return 1
 }
 
 // peerBudgets is a peer's pooled accounts from its usage body, or why they
@@ -167,7 +228,7 @@ func peerBudgets(name string, usage AdminSnapshot, now time.Time) (entries []Bud
 			}
 		}
 		if row.AuthMode == string(accounts.AuthModeOAuth) {
-			entries = append(entries, budgetedEntry(name, row.budgetRow(usage.At), sessions, 0, now))
+			entries = append(entries, budgetedEntry(name, row.budgetRow(usage.At), row.Normalized.NewSession, sessions, 0, now))
 		}
 	}
 	return entries, ""
