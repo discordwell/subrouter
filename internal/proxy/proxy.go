@@ -11209,7 +11209,7 @@ func (s Server) copyWebSocketMessages(ctx context.Context, provider accounts.Pro
 			if modelState.realtime || messageType != websocket.TextMessage || !codexQuotaEvent(body) {
 				return nil
 			}
-			if sent := modelState.turnSent(); !sent.IsZero() && s.AccountRef.claimedBefore(accounts.Account{ID: accountID, Provider: provider}, sent) {
+			if s.AccountRef.claimedSince(accounts.Account{ID: accountID, Provider: provider}, modelState.turnSent()) {
 				// The limit came back since (PATCHES §171.3): the client sends the
 				// turn again on the same account, unless it has part of the answer.
 				if filterHandledQuota = modelState.hasForwardedOutput(); filterHandledQuota {
