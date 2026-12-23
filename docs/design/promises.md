@@ -150,7 +150,7 @@ Held by every refusal with a time in it, and by `both-windows-are-spent`: an acc
 
 ### Shown as told
 
-What a daemon says of an account is what its provider said last, by the usage page or with an answer: each limit, when it rolls, and each saved reset with its end. It says it within 40 seconds, and what it heard earlier never replaces what it heard later.
+What a daemon says of an account is what its provider said last, by the usage page or with an answer: each limit, when it rolls, and each saved reset with its end. It says so at the second look at the latest, and what it heard earlier never replaces what it heard later.
 
 Held by `what-the-page-says`, `another-login-under-the-same-name`, `accounts-that-openai-counts-otherwise`, and by each story and world in which somebody reads the page every minute, `saved-resets` and `shared-resets` among them. What a refusal is worth until the limit rolls, over a restart, an update and on a box, is on the tapes of `what-a-refusal-teaches` and `what-a-refusal-on-a-box-teaches`.
 
