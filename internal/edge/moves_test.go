@@ -282,8 +282,9 @@ func (s *Stage) moved(how move) {
 		})
 	}
 	s.quietly(func() {
-		for i, after := range []int{0, 0, 30, 60, 0, 0, 5, 20, 60, 100, how.behind()} {
-			send(chats[i], time.Duration(after)*time.Second) // the first of each kind is under way when the daemon stops
+		for i, after := range []int{1, 1, 30, 60, 0, 0, 5, 20, 60, 100, how.behind()} {
+			// The first of each kind is under way when the daemon stops, and those of the tunnel come first, for the longer answer.
+			send(chats[i], time.Duration(after)*time.Second)
 		}
 		time.Sleep(3 * time.Second)
 		stopped, answers := time.Now(), make(chan struct{})
