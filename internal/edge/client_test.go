@@ -468,12 +468,19 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 		}
 	}
 	w.mu.Lock()
-	model, failed, leftBy, busy, left := "", 0, false, false, 3 // after so many failures of the provider a chat may leave
+	model, leftFor, failed, leftBy, busy, left := "", "", 0, false, false, 3 // after so many failures of the provider a chat may leave
 	if strings.HasPrefix(c.model, "gpt") {
 		left = 2
 	}
 	for _, s := range w.calls {
 		if s.Turn != id {
+			// Its agent had left before that answer came, so only the books know when the chat left, and why.
+			sameChat := !s.At.Before(c.last) && strings.TrimRight(s.Turn, "0123456789") == strings.TrimRight(id, "0123456789")
+			if sameChat && s.Kind == "begun" {
+				if leftFor = ""; slices.Contains(s.Full, c.was) { // no map here: each draws from the world's random numbers
+					leftFor = s.Account
+				}
+			}
 			continue
 		}
 		switch s.Kind {
@@ -488,6 +495,7 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 		busy = busy || s.Kind == "busy"
 		leftBy = leftBy || s.Account == c.was && s.Kind != "begun" && s.Kind != "fault"
 	}
+	leftBy = leftBy || leftFor != "" && leftFor == a.By
 	lasted := w.lasted[id] + w.slowRenewal
 	cut, home := w.cut[id], w.account(c.was)
 	couldStay := home != nil && home.can(c.model, began) && home.can(c.model, now) && now.Sub(home.rolled) > settles
