@@ -459,6 +459,49 @@ func TestAColdChatIsANewOne(t *testing.T) {
 	})
 }
 
+// A chat without a box sends two turns, as Claude Code does with a subagent's or a
+// title's beside the first. Both go to one box: on two, each would read the whole
+// chat anew. The second comes with the first, or while that still runs, and even
+// so when the place of the chat is only now being given up.
+func TestTwoTurnsOfAChatThatIsPlacedStayTogether(t *testing.T) {
+	for name, before := range map[string]func(w *world){
+		"a new chat": func(*world) {},
+		"a chat whose box is gone": func(w *world) {
+			w.livesOn("s", "a")
+			w.box("a").away(errSilent)
+			time.Sleep(20 * minute)
+		},
+		"a chat that was idle for an hour": func(w *world) {
+			w.livesOn("s", "a")
+			time.Sleep(61 * minute)
+		},
+	} {
+		for _, later := range []time.Duration{0, 10 * second} {
+			t.Run(fmt.Sprint(name, ", the second after ", later), func(t *testing.T) {
+				inOneWorld(t, "a b c", nil, func(w *world) {
+					before(w)
+					w.likes.Delete("s")
+					w.f.Order = nil // the chat's id decides, as in use
+					for _, box := range w.boxes {
+						box.says(func(rw http.ResponseWriter, r *http.Request) {
+							io.Copy(io.Discard, r.Body)
+							time.Sleep(30 * second)
+							io.WriteString(rw, box.name)
+						})
+					}
+					first := w.sends("s")
+					time.Sleep(later)
+					second := w.sends("s")
+					one, two := <-first, <-second
+					if one.code != 200 || two.code != 200 || one.text != two.text || w.home("s") != one.text {
+						t.Errorf("one was answered with %v, the other with %v, and the chat lives on %s", one, two, w.home("s"))
+					}
+				})
+			})
+		}
+	}
+}
+
 func TestANewChatGoesOnAtOnce(t *testing.T) {
 	for name, play := range map[string]func(w *world){
 		"the provider cannot be reached from here": func(w *world) { w.box("here").says(again("dns")) },
