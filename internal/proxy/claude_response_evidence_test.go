@@ -270,7 +270,7 @@ func TestABusyAccountsPageIsReadForItsReset(t *testing.T) {
 		ref.usageWindowsMu.Lock()
 		entry := ref.usageWindows[key]
 		entry.at, entry.orderAt = entry.at.Add(-3*time.Minute), time.Time{}
-		entry.pageTried, entry.resetAt = entry.pageTried.Add(-3*time.Minute), entry.resetAt.Add(-3*time.Minute)
+		entry.pageTried = entry.pageTried.Add(-3 * time.Minute)
 		ref.usageWindows[key] = entry
 		fable := ref.claudeSupplemental[claudeSupplementalCacheKey(account)]
 		fable.at, fable.requestStarted = fable.at.Add(-3*time.Minute), time.Time{}
@@ -280,7 +280,7 @@ func TestABusyAccountsPageIsReadForItsReset(t *testing.T) {
 			t.Fatal("calibration: the answer's headers were not taken")
 		}
 	}
-	read := func(when string, wantPages int, wantReset bool, wantWeek float64) {
+	read := func(when string, wantPages int, wantWeek float64) {
 		t.Helper()
 		got := ref.readUsageWindowsCached(t.Context(), client, account)
 		if got.err != nil || !got.fresh {
@@ -289,8 +289,8 @@ func TestABusyAccountsPageIsReadForItsReset(t *testing.T) {
 		if pages != wantPages {
 			t.Errorf("%s: the page was read %d times, want %d", when, pages, wantPages)
 		}
-		if known := ref.cachedUsageReset(account) != nil; known != wantReset {
-			t.Errorf("%s: the reset is known: %t, want %t", when, known, wantReset)
+		if ref.usageReadReset(account, false) == nil {
+			t.Errorf("%s: the reset is not known", when)
 		}
 		for _, w := range got.windows {
 			if w.Name == "7d" && w.UsedPercent != wantWeek {
@@ -298,14 +298,14 @@ func TestABusyAccountsPageIsReadForItsReset(t *testing.T) {
 			}
 		}
 	}
-	read("at first", 1, true, 1)
-	read("at once again", 1, true, 1)
+	read("at first", 1, 1)
+	read("at once again", 1, 1)
 	busy()
-	read("after three busy minutes", 2, true, 1)
+	read("after three busy minutes", 2, 1)
 	busy()
 	refused = true
-	read("when the page is refused", 3, false, 20)
-	read("while it is refused", 3, false, 20)
+	read("when the page is refused", 3, 20)
+	read("while it is refused", 3, 20)
 }
 
 func TestPassiveClaudePartialFeatureHeadersKeepOlderBucketsAged(t *testing.T) {

@@ -1061,8 +1061,8 @@ type AccountRef struct {
 	// claudeResetClaimSentAt is when each account's last claim POST went
 	// out: no block read before it is gone by again (§46.7 review).
 	claudeResetClaimSentAt map[string]time.Time
-	// claudeResetStatuses are saved resets read with Claude Code's own query
-	// (the claim path, and the sweep's fallback read), by account id.
+	// claudeResetStatuses are the saved resets of each Claude account as last
+	// read, by account id (PATCHES §171.1).
 	// claudeResetFallbackEvery > 0 turns the fallback read on: the daemon
 	// sets it, tests that want it set it (EnableClaudeResetFallback).
 	claudeResetStatuses      map[string]claudeResetStatusEntry
@@ -1244,23 +1244,6 @@ func irreparableClaudeRefreshFailure(err error) bool {
 
 type usageWindowsEntry struct {
 	windows []accounts.UsageWindow
-	// reset is a Claude account's saved usage-limit reset as the same read
-	// reported it (PATCHES §46), nil when that read did not carry the block.
-	reset *accounts.ComplimentaryResetInfo
-	// resetStatus is the same block decoded whole (next_grant_id included):
-	// what a claim picks its grant from when this read is fresh enough
-	// (PATCHES §46.7).
-	resetStatus *agentclaude.ResetStatus
-	// resetLogin marks the token that read resetStatus
-	// (claudeResetLoginMark): a claim goes by the block only for the same
-	// login.
-	resetLogin string
-	// resetAt is when the read that carried resetStatus started. It is kept
-	// apart from at, because at moves without a new reset block: upstream's
-	// passive quota-header evidence (claude_response_evidence.go, #544)
-	// advances at on every Claude reply, and an explicit status refresh ages
-	// it. The age of a reset block is the age of the read that carried it.
-	resetAt time.Time
 	at      time.Time
 	// orderAt is the request start of the newest accepted response. It is
 	// separate from at because partial headers may retain an older bucket age.
@@ -1728,14 +1711,8 @@ func (r *AccountRef) fetchUsageWindowsShared(ctx context.Context, client *http.C
 							windows: append([]accounts.UsageWindow(nil), flight.windows...), at: flight.fetchedAt,
 							supplementalFresh: flight.supplementalFresh, credentialKey: credentialKey, pageTried: flight.started,
 						}
-						if flight.resetStatus != nil {
-							entry.reset = agentclaude.ResetInfo(flight.resetStatus, flight.started)
-							entry.resetStatus = flight.resetStatus
-							entry.resetLogin = claudeResetLoginMark(account.Token)
-							entry.resetAt = flight.started
-							blockRead = entry.reset
-						}
 						r.usageWindows[cacheKey] = entry
+						blockRead = r.keepClaudeResets(account.ID, account.Token, flight.resetStatus, flight.windows, flight.started)
 						delete(r.usageWindowsFailures, failureKey)
 						clearPersistedFailure = true
 					}
@@ -2010,28 +1987,6 @@ func (r *AccountRef) fetchCodexUsageDetails(ctx context.Context, client *http.Cl
 	details, err = accounts.FetchCodexUsageDetails(ctx, client, next)
 	record(next, started, details, err)
 	return details, didRefresh, err
-}
-
-// cachedUsageReset is the saved reset the cached usage read of account
-// carried, while that read is no older than a fresh window read may be
-// (usageWindowsTTL). The entry itself can stay fresh far longer than the read
-// that carried the reset: upstream's passive quota-header evidence
-// (claude_response_evidence.go, #544) renews it on every Claude reply, so an
-// account in use is never read live again. An older reset is not served as
-// current; the caller falls back to Claude Code's own reset read
-// (usageReadReset).
-func (r *AccountRef) cachedUsageReset(account accounts.Account) *accounts.ComplimentaryResetInfo {
-	if r == nil {
-		return nil
-	}
-	key := account.ID + "\x00" + string(account.Provider)
-	r.usageWindowsMu.Lock()
-	defer r.usageWindowsMu.Unlock()
-	entry, ok := r.usageWindows[key]
-	if !ok || entry.reset == nil || time.Since(entry.resetAt) >= usageWindowsTTL {
-		return nil
-	}
-	return cloneResetInfo(entry.reset)
 }
 
 // forgetUsageWindows drops account's cached usage read, so the next read of
@@ -3504,9 +3459,8 @@ func (r *AccountRef) mergeUsageStatusesLocked(out []AccountUsageStatus, epoch ui
 		// landed before the credential was looked at, stays unchecked).
 		restored.SweepCut = status.SweepCut
 		restored.AuthChecked = status.AuthChecked
-		// The saved reset is this pass's too: last-good windows served over
-		// a failed read publish no reset ("?"), never the old read's "1 left"
-		// (PATCHES §46). Upstream restores the whole snapshot, reset included.
+		// The saved reset is this pass's too: it is what the daemon knows now
+		// (usageReadReset). Upstream restores the whole snapshot, reset included.
 		restored.ComplimentaryReset = status.ComplimentaryReset
 		out[i] = restored
 	}
@@ -4010,6 +3964,11 @@ func (r *AccountRef) usageStatusesLive(ctx context.Context) []AccountUsageStatus
 			}
 			read := r.readUsageWindowsCached(sweepCtx, r.client, account)
 			windows, fresh, measuredAt, servedOver, err := read.windows, read.fresh, read.measuredAt, read.servedOver, read.err
+			// The saved resets stand until an answer says otherwise, whatever became
+			// of this read (PATCHES §171.1).
+			if next.ComplimentaryReset == nil {
+				next.ComplimentaryReset = r.usageReadReset(account, err == nil && fresh)
+			}
 			fetchedAt, throttled := read.measuredAt, read.throttled
 			if err != nil {
 				next.SweepCut = sweepCut(err)
@@ -4021,13 +3980,6 @@ func (r *AccountRef) usageStatusesLive(ctx context.Context) []AccountUsageStatus
 			next.SweepCut = sweepCut(servedOver)
 			next.Windows = windows
 			next.ExtraUsage = extraUsageFromWindows(windows)
-			// The saved reset rode on the same read (PATCHES §46), and is
-			// published only from a fresh one: last-good windows served over
-			// a failed read publish no reset ("?"), never an old "1 left".
-			// When that read carried no block, the fallback read's is used.
-			if next.ComplimentaryReset == nil && fresh {
-				next.ComplimentaryReset = r.usageReadReset(account, true)
-			}
 			next.UsageFresh = fresh
 			next.UsageMeasuredAt = measuredAt
 			next.UsageFetchedAt = fetchedAt

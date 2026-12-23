@@ -147,21 +147,10 @@ func TestWithNoReadingAfterALostAnswerNothingIsSent(t *testing.T) {
 	d.passAt(0)
 	// The clock of the passes runs ahead, and what was read before the claim and
 	// right after it has to grow as old.
-	ref, key := d.server.AccountRef, "held\x00"+string(accounts.ProviderClaude)
-	ref.usageWindowsMu.Lock()
-	before := ref.usageWindows[key]
-	before.resetAt = before.resetAt.Add(-time.Hour)
-	ref.usageWindows[key] = before
-	ref.usageWindowsMu.Unlock()
-	ref.claudeResetMu.Lock()
-	entry := ref.claudeResetStatuses["held"]
-	if entry.status == nil {
+	if d.server.AccountRef.claudeResetStatuses["held"].status == nil {
 		t.Fatal("calibration: no reading right after the claim")
 	}
-	entry.at = entry.at.Add(-time.Hour)
-	ref.claudeResetStatuses["held"] = entry
-	ref.claudeResetClaimSentAt["held"] = ref.claudeResetClaimSentAt["held"].Add(-time.Hour)
-	ref.claudeResetMu.Unlock()
+	d.server.AccountRef.ageResets("held", time.Hour)
 	refusing, f.answer = true, nil
 	d.hourOn(time.Minute)
 	f.wantClaims("with every reading refused", 1)
