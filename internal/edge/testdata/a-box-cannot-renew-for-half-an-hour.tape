@@ -21,7 +21,7 @@ Account  Week  Fable    5h  Rolls  Status
 ───────  ────  ─────  ────  ─────  ──────
 m1        40%   100%  100%  5d19h  active
 
-Server: box (via this machine's peer link, https://198.51.100.2:8443)
+Server: box (https://198.51.100.2:8443)
 
 Claude · Max 20x ($200) · % left                  
 Account  Week  Fable    5h  Rolls   Resets  Status
@@ -44,7 +44,7 @@ Account  Week  Fable    5h  Rolls  Status
 ───────  ────  ─────  ────  ─────  ──────
 m1        40%   100%  100%  5d19h  active
 
-Server: box (via this machine's peer link, https://198.51.100.2:8443)
+Server: box (https://198.51.100.2:8443)
 
 Claude                          
 Account  Resets  Status         
@@ -65,7 +65,7 @@ Account  Week  Fable    5h  Rolls  Status
 ───────  ────  ─────  ────  ─────  ──────
 m1        40%   100%  100%  5d19h  active
 
-Server: box (via this machine's peer link, https://198.51.100.2:8443)
+Server: box (https://198.51.100.2:8443)
 
 Claude · Max 20x ($200) · % left                  
 Account  Week  Fable    5h  Rolls   Resets  Status

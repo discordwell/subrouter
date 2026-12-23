@@ -28,8 +28,8 @@ meadow   ?       error
 
   copper@example.com [codex]: the login was not renewed, because the new one could not be saved: no space left on device
   tin@example.com [codex]: the login was not renewed, because the new one could not be saved: no space left on device
-  harbor [claude]: write $HOME/.subrouter/codex/..account-generation.tmp-N: no space left on device
-  meadow [claude]: write $HOME/.subrouter/codex/..account-generation.tmp-N: no space left on device
+  harbor [claude]: the login was not renewed, because the new one could not be saved: no space left on device
+  meadow [claude]: the login was not renewed, because the new one could not be saved: no space left on device
 
 Total: 2 Codex, 2 Claude profiles (4 accounts)
 there is room again, and an hour later the daemon is updated

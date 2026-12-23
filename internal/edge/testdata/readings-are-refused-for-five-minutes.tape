@@ -10,7 +10,7 @@ late-0    40%   100%  100%  5d20h
 holds-0   55%   100%  100%  4d4h   1 left DATE        
 early-0   55%   100%  100%  1d16h              active
 
-Server: two0 (via this machine's peer link, https://198.51.100.2:8443)
+Server: two0 (https://198.51.100.2:8443)
 
 Claude · Max 20x ($200) · % left         
 Account  Week  Fable    5h  Rolls  Status
@@ -31,7 +31,9 @@ late-1    40%   100%  100%  5d20h  ?
 holds-1   55%   100%  100%  4d4h   ?             
 early-1   55%   100%  100%  1d16h  ?       active
 
-Server: two1 (via this machine's peer link, https://198.51.100.5:8443)
+  not a fresh reading (the daemon's latest read failed or its sweep was cut; these show its last good one, up to 15 min old): late-1, holds-1
+
+Server: two1 (https://198.51.100.5:8443)
 
 Claude · Max 20x ($200) · % left         
 Account  Week  Fable    5h  Rolls  Status

@@ -9,5 +9,5 @@ Account             Resets   Status
 ──────────────────  ───────  ───────────
 copper@example.com  unknown  not serving
 
-  copper@example.com does not serve the pool: it holds the same login as your own Codex login (~/.codex). Its usage is not read, since the copy here has run out and only Codex renews that login. Give the pool its own login: subrouter codex add copper@example.com
+  copper@example.com does not serve the pool: it holds the same login as your own Codex login (~/.codex). Its daemon does not read its usage. Give the pool its own login: subrouter codex add copper@example.com
 read usage: copper
