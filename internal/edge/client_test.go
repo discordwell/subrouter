@@ -176,6 +176,9 @@ func (c *Chat) socketTry(id string) (a Answered) {
 	if c.socket == nil {
 		dialer := websocket.Dialer{NetDialContext: c.dial, HandshakeTimeout: 30 * time.Second}
 		h := http.Header{"X-Subrouter-Agent": {"codex"}, "X-Subrouter-Session": {c.name}, "X-Subrouter-Made-Up": {"1"}, "Openai-Beta": {"responses_websockets=2026-02-06"}}
+		for i := 0; i+1 < len(c.headers); i += 2 {
+			h.Set(c.headers[i], c.headers[i+1])
+		}
 		s, r, err := dialer.Dial(strings.Replace(c.url, "http", "ws", 1)+"/v1/responses", h)
 		if err != nil {
 			a.Err = err
