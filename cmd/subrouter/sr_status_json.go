@@ -18,6 +18,8 @@ type srStatusOptions struct {
 	json bool
 	// account asks for the page of one account.
 	account string
+	// why asks for every account in the router's order, with a sentence each.
+	why bool
 }
 
 // Account states in `sr status --json`. A Claude or Codex account's state and
@@ -89,6 +91,19 @@ type srStatusAccountJSON struct {
 	// Additive: schema_version stays 1.
 	Serving          *bool  `json:"serving,omitempty"`
 	NotServingReason string `json:"not_serving_reason,omitempty"`
+	// TakesChats is whether the router puts new chats on it, and Why says why, or
+	// why not. Chats run there now, of the Most it takes. All are omitted when the
+	// daemon does not say.
+	TakesChats *bool  `json:"takes_chats,omitempty"`
+	Why        string `json:"why,omitempty"`
+	Chats      *int   `json:"chats,omitempty"`
+	Most       *int   `json:"most,omitempty"`
+	// ResetUsableNow is whether its saved reset could be claimed by hand now,
+	// omitted when there is none or nobody can say.
+	ResetUsableNow    *bool  `json:"reset_usable_now,omitempty"`
+	ResetNotUsableWhy string `json:"reset_not_usable_why,omitempty"`
+	// On is the machine that has it, on the page of one account.
+	On string `json:"on,omitempty"`
 }
 
 type srStatusSummaryJSON struct {
@@ -107,13 +122,19 @@ func (r srRunner) parseStatusArgs(args []string) (srStatusOptions, error) {
 	flags := flag.NewFlagSet(command, flag.ContinueOnError)
 	flags.SetOutput(r.errOut)
 	jsonOutput := flags.Bool("json", false, "print machine-readable JSON")
-	if err := flags.Parse(args); err != nil {
-		return srStatusOptions{}, err
+	why := flags.Bool("why", false, "show every account in the router's order, and why it takes new chats or not")
+	names, err := parseFlagsAnywhere(flags, args)
+	if err != nil {
+		return srStatusOptions{}, askedWrongly(err)
 	}
-	if flags.NArg() > 1 || flags.NArg() == 1 && *jsonOutput {
-		return srStatusOptions{}, fmt.Errorf("usage: %s [--json], or %s <account>", command, command)
+	opts := srStatusOptions{json: *jsonOutput, why: *why}
+	if len(names) > 0 {
+		opts.account = names[0]
 	}
-	return srStatusOptions{json: *jsonOutput, account: flags.Arg(0)}, nil
+	if len(names) > 1 || opts.account != "" && opts.why {
+		return srStatusOptions{}, askedWrongly(fmt.Errorf("usage: %s [<account>|--why] [--json]", command))
+	}
+	return opts, nil
 }
 
 // srStatusAccountState maps a row to one JSON state. The State cell can show
@@ -262,7 +283,7 @@ func srStatusAccountFromRow(row srUsageRow, now time.Time) srStatusAccountJSON {
 		until := row.creditsExhaustedUntil.UTC().Format(time.RFC3339)
 		creditsExhaustedUntil = &until
 	}
-	return srStatusAccountJSON{
+	out := srStatusAccountJSON{
 		ID:             id,
 		Label:          displayUsageAccountName(row),
 		Provider:       string(usageProvider(row)),
@@ -279,6 +300,15 @@ func srStatusAccountFromRow(row srUsageRow, now time.Time) srStatusAccountJSON {
 		Serving:               row.serving,
 		NotServingReason:      string(row.servingRefusal),
 	}
+	if told := row.budget; told != nil {
+		out.TakesChats, out.Why, out.Chats, out.Most = &told.TakesChats, told.Why, &told.Sessions, &told.Most
+	}
+	if usable, why, known := resetUsableNow(row); known {
+		if out.ResetUsableNow = &usable; !usable {
+			out.ResetNotUsableWhy = why
+		}
+	}
+	return out
 }
 
 // buildSRStatusJSON groups rows by provider in their display order.

@@ -390,6 +390,27 @@ func TestSessionsLeaveAnEmptyAccountWhenOtherBudgetIsLostSooner(t *testing.T) {
 	}
 }
 
+// An account that takes no more chats says which of its limits is met.
+func TestWhyAFullAccountIsFull(t *testing.T) {
+	full := func(left, rolls float64, sessions, limit int, others ...Meter) *Account {
+		a := account("", left, rolls)
+		a.Sessions, a.Cap, a.Meters = sessions, limit, append(a.Meters, others...)
+		return a
+	}
+	fiveHours := Meter{Size: 0.16, Left: 0.1, Window: 5 * time.Hour, Refills: in(3)}
+	for want, a := range map[string]*Account{
+		"its 5 chats are expected to use the 8% of a week it has left":    full(0.08, 60, 5, 0),
+		"its chat is expected to use the 8% of a week it has left":        full(0.08, 60, 1, 0),
+		"the provider lately refused it more than 9 chats at once":        full(0.9, 20, 9, 9),
+		"it has 64 chats, as many as an account takes":                    full(0.9, 0.5, 64, 0),
+		"its 4 chats are expected to use what its 5-hour window has left": full(0.9, 60, 4, 0, fiveHours),
+	} {
+		if got := a.Full("", now); got != want {
+			t.Errorf("%q, want %q", got, want)
+		}
+	}
+}
+
 func TestWhatAPersonReads(t *testing.T) {
 	week := Reset{Expires: in(83)}
 	for want, a := range map[string]*Account{

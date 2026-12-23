@@ -31,6 +31,7 @@ box says of  in 24h: 2 requests (claude-fable-5-2 2), map[cache_read:18000 cache
 box says of  in 7d: 2 requests (claude-fable-5-2 2), map[cache_read:18000 cache_write_1h:400 cache_write_5m:200 cache_write_unsplit:0 output:10 reasoning_output:0 uncached_input:20] tokens, $0.0100
 $ sr status b1
     Server: box (https://198.51.100.2:8443)
+    Takes new chats   yes: loses 40% of a week in 139h, when its week rolls
     
     Claude · Max 20x ($200) · % left         
     Account  Week  Fable    5h  Rolls  Status

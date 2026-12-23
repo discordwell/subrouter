@@ -55,7 +55,11 @@ With no daemon there is no table. `sr status` says so and how to start it (`sr d
 
 ### Read one account
 
-`sr status <account>` is the page of one account, on this machine or on a box. It takes the name in the table, the login email or the ID, in full and in any case. A part of a name that several accounts share lists them. Below the account's row it shows:
+`sr status --why` lists every account of the pool in the router's order: its machine, its chats of the most it takes, whether it takes new ones, and why or why not in a sentence.
+
+A script can go by the exit status of these commands and of `sr claude reset` and `sr codex reset`: 0 is done, or yes. 1 is that the command could not find out, or changed nothing. 2 is a wrong question, and nothing was sent. 3 is no: the account takes no new chats. 4 is a reset that was sent and whose answer is lost, so look before you try again.
+
+`sr status <account>` is the page of one account, on this machine or on a box. It takes the name in the table, the login email or the ID, in full and in any case. A part of a name that several accounts share lists them. It begins with whether the account takes new chats and why, and whether its saved reset can be used now. With `--json` it is the account's entry of `sr status --json`. Below the account's row it shows:
 
 - each saved reset with its kind, its count and its expiry. A date that was not read is said so;
 - the last decision on claiming one, with its reason;

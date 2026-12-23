@@ -361,6 +361,8 @@ type srUsageRow struct {
 	// displayAccount may carry a workspace, or a server's when it reports one;
 	// email may instead hold a stable ID or profile name.
 	loginEmail string
+	// budget is the daemon's word on new chats, nil when it was not asked.
+	budget *proxy.BudgetedEntry
 	// accountID is the server's routing ID for the row, when known.
 	accountID          string
 	active             bool
@@ -764,7 +766,7 @@ func (r srRunner) run(ctx context.Context, args []string) error {
 		return r.az(ctx, args[1:])
 	default:
 		if strings.Contains(args[0], "@") {
-			return r.statusOne(ctx, args[0])
+			return r.statusOne(ctx, args[0], false)
 		}
 		return r.unknownAccountCommand(args[0])
 	}
@@ -860,7 +862,7 @@ func (r srRunner) runTeamCredentialCommand(
 		if err != nil {
 			return true, err
 		}
-		if opts.account != "" {
+		if opts.account != "" || opts.why {
 			return false, nil
 		}
 		if opts.json {
@@ -1612,8 +1614,11 @@ func appendKV(parts *[]string, key, value string) {
 }
 
 func (r srRunner) status(ctx context.Context, opts srStatusOptions) error {
-	if opts.account != "" {
-		return r.statusOne(ctx, opts.account)
+	switch {
+	case opts.why:
+		return r.statusWhy(ctx, opts.json)
+	case opts.account != "":
+		return r.statusOne(ctx, opts.account, opts.json)
 	}
 	config, err := cloudModeConfig()
 	if err != nil {
@@ -1636,7 +1641,7 @@ func (r srRunner) status(ctx context.Context, opts srStatusOptions) error {
 	if opts.json {
 		// The accounts of this machine alone, as one JSON document, and whether
 		// each box answers.
-		boxes := r.startBoxReads(ctx)
+		boxes, budget := r.startBoxReads(ctx), r.startBudgetRead(ctx)
 		rows, notice, err := r.localRows(ctx)
 		if err != nil {
 			return err
@@ -1644,6 +1649,7 @@ func (r srRunner) status(ctx context.Context, opts srStatusOptions) error {
 		if notice != "" {
 			fmt.Fprintln(r.errOut, notice)
 		}
+		budget.tell(localPool, rows)
 		<-boxes.done
 		return writeSRStatusJSON(r.out, rows, "", time.Now(), boxes.boxes...)
 	}
