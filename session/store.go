@@ -82,6 +82,27 @@ type Assignment struct {
 	// last main-thread model turn (NoteMainModel), before any router
 	// rewrite. Empty is none recorded. A placement keeps it.
 	MainModel string `json:"main_model,omitempty"`
+	// Chosen is the last choice of an account for the session that this daemon
+	// made, or was told of.
+	Chosen Chosen `json:"chosen,omitzero"`
+}
+
+// Place is an account, and the peer that has it, "" for the daemon that says so.
+type Place struct {
+	Account string `json:"account"`
+	On      string `json:"on,omitempty"`
+}
+
+// Chosen is where a session was sent, for a person who asks. It decides nothing.
+type Chosen struct {
+	Place
+	At time.Time `json:"since,omitzero"`
+	// Why is what spoke for the account, and Left why the session left From.
+	Why  string `json:"why,omitempty"`
+	From Place  `json:"before,omitzero"`
+	Left string `json:"left,omitempty"`
+	// Told: another daemon chose, and knows the rest.
+	Told bool `json:"told,omitempty"`
 }
 
 // Waiting is a chat's home while it waits for room: the box its cache was
@@ -222,7 +243,7 @@ func blank(agentType, sessionID string, now time.Time) (key string, assignment A
 // accountID. What belongs to the session stays, and a wait ends.
 func (a Assignment) placedOn(accountID, userEmail string, was Assignment) Assignment {
 	a.AccountID, a.UserEmail = accountID, NormalizeUserEmail(userEmail)
-	a.CreatedAt, a.AnsweredAt, a.Held, a.MainModel = was.CreatedAt, was.AnsweredAt, was.Held, was.MainModel
+	a.CreatedAt, a.AnsweredAt, a.Held, a.MainModel, a.Chosen = was.CreatedAt, was.AnsweredAt, was.Held, was.MainModel, was.Chosen
 	if a.UserEmail == "" {
 		a.UserEmail = was.UserEmail
 	}
@@ -385,6 +406,24 @@ func (s *Store) NoteMainModel(agentType, sessionID, model string) (previous stri
 		return true
 	})
 	return previous, err
+}
+
+// Choose records where an existing session was sent. Sent to where it is, it came
+// there when it did.
+func (s *Store) Choose(agentType, sessionID string, to Chosen) error {
+	key := ScopedSessionKey(agentType, sessionID)
+	return s.edit(placementSavedWithin, func(now time.Time) bool {
+		assignment, ok := s.data.rows[key]
+		if !ok || assignment.Chosen.Place == to.Place {
+			return false
+		}
+		if to.At, to.From = now, assignment.Chosen.Place; to.From.Account == "" {
+			to.Left = ""
+		}
+		assignment.Chosen = to
+		s.data.put(key, assignment)
+		return true
+	})
 }
 
 // NoteHeld records a held attempt at now of an existing assignment's chain

@@ -418,6 +418,8 @@ func (s Server) handlePlace(w http.ResponseWriter, r *http.Request) {
 type whoseQuestion struct {
 	Agent    string   `json:"agent"`
 	Sessions []string `json:"sessions"`
+	// Person: somebody asks where the chat is whose id begins so, warm or not.
+	Person bool `json:"person,omitempty"`
 }
 
 // whoseAnswer is the first of them that is, its account, and how long ago it
@@ -427,6 +429,8 @@ type whoseAnswer struct {
 	Session string        `json:"session"`
 	Account string        `json:"account"`
 	Idle    time.Duration `json:"idle"`
+	// Chats is for a person who asks.
+	Chats []chatPlace `json:"chats,omitempty"`
 }
 
 func (s Server) handleWhose(w http.ResponseWriter, r *http.Request) {
@@ -440,6 +444,11 @@ func (s Server) handleWhose(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var answer whoseAnswer
+	if question.Person && len(question.Sessions) == 1 && len(question.Sessions[0]) >= ChatIDMin {
+		answer.Chats = s.chatPlaces(question.Sessions[0], 0)
+		writeJSON(w, answer)
+		return
+	}
 	for _, id := range question.Sessions {
 		// A daemon that drains takes back only what it is running.
 		if account, idle, _ := s.warmHere(question.Agent, id); account != "" {

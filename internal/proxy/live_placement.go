@@ -89,6 +89,8 @@ type turnPlacement struct {
 	// done: the turn has ended, and its session was handed to the peer
 	// (endTurn). Under active.mu.
 	done bool
+	// said goes into the session's record. Under active.mu.
+	said said
 }
 
 // openPlacement is the placement of a turn of agentType's sessionID: nil with

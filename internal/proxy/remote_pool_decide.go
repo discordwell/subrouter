@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"io"
@@ -286,6 +287,15 @@ type crossPoolPlacement struct {
 	// local account ID or "<peer>/<account>"; empty when the hold changed
 	// nothing.
 	KeptOff string
+	// Why is what spoke for the winner, for a person who asks.
+	Why string
+}
+
+func (p crossPoolPlacement) winner() string {
+	if p.Peer != nil {
+		return p.Peer.Account
+	}
+	return p.Account.ID
 }
 
 // crossPoolCandidateLabel names a ranked candidate for the decision line.
@@ -327,6 +337,9 @@ func placeAcrossPools(scheduler selectacct.Scheduler, local []accounts.Account, 
 			return crossPoolPlacement{}, err
 		}
 		out := crossPoolPlacement{Local: true, Account: account, HasLocal: true}
+		if scheduler.RanksOnBudget() {
+			out.Why = scheduler.Offer(picked, time.Now()).Why(time.Now())
+		}
 		if kept, ok := scheduler.FableHoldKeptOff(candidates); ok {
 			out.KeptOff = kept.ID
 		}
@@ -338,6 +351,9 @@ func placeAcrossPools(scheduler selectacct.Scheduler, local []accounts.Account, 
 		return crossPoolPlacement{}, err
 	}
 	out := crossPoolPlacement{Clause: ranked[0].Reason}
+	if merged.RanksOnBudget() {
+		out.Why = merged.Offer(ranked[0].Account, time.Now()).Why(time.Now())
+	}
 	if kept, ok := merged.FableHoldKeptOff(candidates); ok {
 		out.KeptOff = kept.ID
 		if i, isPeer := byID[kept.ID]; isPeer {
@@ -656,6 +672,7 @@ func (c *crossPoolRanking) rank(scheduler selectacct.Scheduler, local []accounts
 	if err != nil {
 		return placement, err
 	}
+	c.turn.turnPlacement().speaksFor(placement.winner(), placement.Why)
 	c.server.logBudgetComparison(counted, local, peers, unread, c.turn.turnPlacement())
 	c.ranked = true
 	c.scheduler, c.local, c.placement = scheduler, local, placement
@@ -782,6 +799,7 @@ func (s Server) placeForSession(scheduler selectacct.Scheduler, local []accounts
 		return localPlacement(placed.Account), err
 	})
 	if err == nil {
+		placement.speaksFor(placed.winner(), placed.Why)
 		s.logBudgetComparison(counted, local, nil, nil, placement)
 	}
 	return placed, err
@@ -1289,6 +1307,7 @@ func (s Server) servePeersAlone(w http.ResponseWriter, r *http.Request, ranking 
 		return false
 	}
 	turn := ranking.turn
+	turn.placement.leaves("no account of its machine could take it")
 	placement, err := ranking.rankPeersOnly()
 	for recompute := turn.failedBefore(); ; recompute = true {
 		if turn.boundReached() {
@@ -1446,6 +1465,7 @@ func (s Server) transportStageAcrossPools(r *http.Request, ranking *crossPoolRan
 		return nil, false
 	}
 	turn := ranking.turn
+	turn.placement.leaves(cmp.Or(leftWords[reason], "the provider refused a turn there"))
 	send := func(p *RemotePool, req *http.Request, target string) peerForwardOutcome {
 		return s.forwardToPeer(p, req, agentType, sessionID, clientPath, rawQuery, body, remotePoolHoldSet, target)
 	}
@@ -1597,8 +1617,8 @@ func (s Server) serveHeldTurn(w http.ResponseWriter, r *http.Request, provider a
 	if target != "" && mode == remotePoolHoldSet {
 		if sw, bodyAt, ended := p.cachedHoldVerdict(snapshot, string(provider), target); ended {
 			p.delegations.clear(key)
+			turn.leaves(sw.Reason)
 			turn.mu.Lock()
-			turn.forcedSwitch = true
 			failedKey := remotePoolTargetKey{p.name(), target}
 			turn.failed[failedKey] = sw.Reason
 			turn.lastRefused, turn.lastReason = failedKey, sw.Reason
@@ -1618,8 +1638,8 @@ func (s Server) serveHeldTurn(w http.ResponseWriter, r *http.Request, provider a
 		// when every account is held.
 		if s.leavesHeldPeerAccount(r, provider, poolModel, p, snapshot, target, turn) {
 			p.delegations.clear(key)
+			turn.leaves(string(accountMoveFableHeld))
 			turn.mu.Lock()
-			turn.forcedSwitch = true
 			turn.failed[remotePoolTargetKey{p.name(), target}] = sessionStateFableHeld
 			turn.mu.Unlock()
 			if s.Logger != nil {
@@ -1646,9 +1666,7 @@ func (s Server) serveHeldTurn(w http.ResponseWriter, r *http.Request, provider a
 	case out.Switch.Kind == switchForced && !out.Unreachable:
 		// forwardToPeer has already ended the hold, if it still named the
 		// target.
-		turn.mu.Lock()
-		turn.forcedSwitch = true
-		turn.mu.Unlock()
+		turn.leaves(cmp.Or(out.Refusal.Reason, out.Switch.Reason))
 		s.bookFailedAttempt(p, target, snapshot.At, out, turn, provider, agentType, sessionID, true)
 		if s.Logger != nil {
 			s.Logger.Warn("remote pool hold ended",
@@ -1707,9 +1725,7 @@ func (s Server) strandedOnPeer(w http.ResponseWriter, r *http.Request, provider 
 			return true
 		case s.Front != nil && box != nil && s.Front.Gone(box) && !turn.mayRun.has(p.name()):
 			s.clearHoldElsewhere(session.ScopedSessionKey(agentType, sessionID), nil)
-			turn.mu.Lock()
-			turn.forcedSwitch = true
-			turn.mu.Unlock()
+			turn.leaves(peerDownSwitch.Reason)
 			return false
 		}
 	}

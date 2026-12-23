@@ -55,6 +55,7 @@ func (s Server) noteDeferredLocalSession(ranking *crossPoolRanking, agentType, s
 	start := ranking.localStart
 	ranking.localStart = nil
 	s.noteNewSession(start.scheduler, start.account, agentType, sessionID)
+	s.chose(agentType, sessionID, start.account.ID, "", "")
 }
 
 // peerStartKey carries, on a forwarded request's context, the peer's account

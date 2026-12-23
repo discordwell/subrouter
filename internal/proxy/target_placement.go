@@ -307,6 +307,9 @@ func (s Server) selectTargetedAccount(provider accounts.Provider, agentType, ses
 		// (PATCHES §86.2).
 		s.noteNewSession(scheduler, target, agentType, sessionID)
 	}
+	if !continuing {
+		s.noteChosen(agentType, sessionID, session.Chosen{Place: session.Place{Account: target.ID}, Told: true})
+	}
 	if s.Logger != nil {
 		s.Logger.Info("targeted placement",
 			"agent", agentType,

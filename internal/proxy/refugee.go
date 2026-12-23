@@ -310,6 +310,7 @@ func (s Server) putRefugeeHere(agentType, sessionID, accountID string, mark sess
 	}
 	held, placed, err = s.Sessions.PutRefugee(agentType, sessionID, accountID, mark, slots, s.countsAsLocalRefugee)
 	if err == nil && placed {
+		s.chose(agentType, sessionID, accountID, "", peerDownSwitch.Reason)
 		s.clearHoldElsewhere(session.ScopedSessionKey(agentType, sessionID), nil)
 		// Selection re-ranks a chat idle past the warm window, uncapped.
 		s.ActiveSessions.markSeen(agentType, sessionID)

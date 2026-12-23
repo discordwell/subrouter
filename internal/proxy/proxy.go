@@ -4747,6 +4747,8 @@ func (s Server) routeTable() []serverRoute {
 		// accounts.
 		fn(UsageBurnPath, s.requireAdmin(s.handleUsageBurn), false),
 		fn(BudgetPath, s.requireAdmin(s.handleBudget), false),
+		// Loopback, as PeersUsageStatusPath: it tells what other daemons know.
+		fn(ChatPath, s.requireAdmin(s.requireLoopback(s.handleChat)), false),
 		// Unlisted /_subrouter/* must 404 rather than fall through to the
 		// catch-all proxy handler below.
 		fn("/_subrouter/", http.NotFound, false),
@@ -13302,6 +13304,7 @@ func (s Server) accountForSessionProviderWithOptions(provider accounts.Provider,
 		if err != nil {
 			return accounts.Account{}, sessionID, userEmail, routingCapacity{}, err
 		}
+		s.chose(agentType, sessionID, account.ID, "", string(accountMoveForced))
 		// Unmeasured on purpose -- see the sticky-reuse note below.
 		return account, sessionID, assignment.UserEmail, routingCapacity{}, nil
 	}
@@ -13479,6 +13482,7 @@ func (s Server) accountForSessionProviderWithOptions(provider accounts.Provider,
 					// cross-pool decision is already made (P9). The capacity is
 					// reported for the decision line only.
 					stickyCapacity = s.routingCapacityFor(base, scheduler, account)
+					s.chose(agentType, sessionID, account.ID, "", "")
 				case s.routingCapacityFor(base, scheduler, account).BelowFloor:
 					// A cold session its provider retains (Codex, the shared
 					// keyless bucket) on an account below the floor is still
@@ -13743,6 +13747,12 @@ func (s Server) accountForSessionProviderWithOptions(provider accounts.Provider,
 		// whether or not the move is later committed; it decides nothing.
 		s.SchedulerRef.NoteStickyEviction(schedulerAccountProvider(provider), previousAccountID)
 	}
+	if left := moveReason; !options.forcedSwitch {
+		if stored.Chosen.On != "" && left != accountMoveMainModel {
+			left = accountMovePlacement // it was on a peer, not on the pin here
+		}
+		options.placement.leaves(leftWords[string(left)])
+	}
 	if options.pendingSessionCommit != nil && previousAccountID != "" && previousAccountID != account.ID {
 		// Moving an existing session is provisional: the caller commits it
 		// (compare-and-swap against previousAccountID) only once the new
@@ -13760,6 +13770,9 @@ func (s Server) accountForSessionProviderWithOptions(provider accounts.Provider,
 	assignment, err := s.Sessions.Put(agentType, sessionID, account.ID, userEmail)
 	if err != nil {
 		return accounts.Account{}, sessionID, userEmail, routingCapacity{}, err
+	}
+	if options.crossPool == nil || options.crossPool.placement.Peer == nil {
+		s.chose(agentType, sessionID, account.ID, "", "")
 	}
 	if previousAccountID != account.ID {
 		// A new session here: it starts the account's week if that has not
@@ -15431,7 +15444,7 @@ func (t usageLimitRetryTransport) forcedSwitchToPeer(giveUp *http.Response, acco
 	if sw.Kind != switchForced || t.crossPool == nil {
 		return nil, false
 	}
-	fallback, ok := t.crossPool(next, "forced_switch")
+	fallback, ok := t.crossPool(next, sw.Reason)
 	if !ok {
 		return nil, false
 	}
@@ -17046,6 +17059,7 @@ func (s Server) commitSuccessfulHTTPResponseWithReason(response *http.Response, 
 	commit := func() error {
 		swapped, err := s.commitSessionReassignment(agentType, sessionID, expectedAccountID, accountID, userEmail)
 		if err == nil && swapped {
+			s.chose(agentType, sessionID, accountID, "", string(reason))
 			if reason != "" && s.Logger != nil {
 				s.Logger.Warn("session account move committed after successful response",
 					"agent", agentType,

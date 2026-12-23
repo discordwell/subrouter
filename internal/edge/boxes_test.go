@@ -609,6 +609,31 @@ var boxes = []Scenario{
 		})
 		rented.chat("s1", opus).turn()
 	}},
+	{"a-chat-says-where-it-is-and-why", virtual, func(s *Stage) {
+		mac, one, _ := s.macAndTwo(disliked("m1"), liked("b1"), &Account{Name: "c1", Week: 40, WeekRolls: hours(60)})
+		c := mac.chat("5f3c1a20-0000-4000-8000-000000000001", opus)
+		asked := func(m *Machine) {
+			s.say("$ sr status 5f3c1a20, on %s\n    %s", m.name, strings.ReplaceAll(m.says("status", "5f3c1a20"), "\n", "\n    "))
+		}
+		turn := func() {
+			time.Sleep(2 * time.Minute)
+			c.turn()
+			asked(mac)
+		}
+		turn()
+		s.set("b1", func(a *Account) { a.Week = 100 })
+		s.say("b1 has used up its week")
+		turn()
+		s.quietly(func() { time.Sleep(2 * time.Hour) })
+		s.say("two quiet hours later")
+		asked(mac)
+		s.set("b1", func(a *Account) { a.Week, a.WeekRolls = 10, hours(36) })
+		s.quietly(func() { time.Sleep(24 * time.Hour) })
+		s.say("b1 has a new week, and a day has gone by")
+		turn()
+		asked(one) // which does not know the laptop
+		s.say("$ sr status --json 5f3c1a20\n    %s", mac.says("status", "--json", "5f3c1a20"))
+	}},
 	{"a-chat-that-moved-on-from-another-machine", virtual, func(s *Stage) {
 		names := []string{"one", "two", "three"}
 		var boxes []*Machine

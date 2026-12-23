@@ -2556,6 +2556,7 @@ func (s Server) forwardToPeer(pool *RemotePool, r *http.Request, agentType, sess
 		}
 		return out
 	}
+	s.chose(agentType, sessionID, served, pool.name(), "")
 	resp.Body = &delegationTouchingBody{
 		ReadCloser: resp.Body,
 		touch:      func() { pool.delegations.touch(key, time.Now(), ttl) },
@@ -2952,6 +2953,7 @@ func (s Server) serveWebSocketToPeer(w http.ResponseWriter, r *http.Request, poo
 			account = target
 		}
 		pool.delegations.setServed(key, time.Now(), ttl, account, pool.name(), target != "")
+		s.chose(agentType, sessionID, account, pool.name(), "")
 		// Traffic is the conversation being used. Without this a socket that
 		// outlives the idle bound (one socket carries many turns) loses its
 		// hold mid-conversation. At most one touch per interval, so a
@@ -3072,6 +3074,8 @@ func (s Server) handSocketOver(w http.ResponseWriter, r *http.Request, pool *Rem
 	notePeerTargetServed(r.Context(), pool, target, out)
 	if mode == remotePoolHoldSet {
 		pool.delegations.setServed(key, time.Now(), ttl, account, pool.name(), target != "")
+		agentType, sessionID, _ := strings.Cut(key, ":")
+		s.chose(agentType, sessionID, account, pool.name(), "")
 	} else {
 		pool.delegations.release(key, claimed)
 	}
