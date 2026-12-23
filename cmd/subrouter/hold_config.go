@@ -1,7 +1,9 @@
 package main
 
 import (
+	"fmt"
 	"log/slog"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -159,4 +161,18 @@ func logClientRetryAfterMax(limit time.Duration, logger *slog.Logger) {
 	}
 	logger.Info("Retry-After cap is on: an end client is told to wait at most this long in a spent pool's 503 and in the stranded give-up; the body keeps the real wait, and a peer daemon gets the whole wait",
 		"retry_after_max", limit.String(), "env", clientRetryAfterMaxEnv)
+}
+
+// readHoldSettings reads how long a turn waits for a provider or a box.
+func (w *worker) readHoldSettings() (err error) {
+	w.holdSettings, err = resolveHoldSettings(
+		*w.holdDeadline, w.holdFlagsSet["hold-deadline"],
+		*w.holdMaxRequests, w.holdFlagsSet["hold-max-requests"],
+		*w.holdMaxBytes, w.holdFlagsSet["hold-max-bytes"],
+		os.Getenv, slog.Default())
+	if err != nil {
+		return fmt.Errorf("hold-max-bytes: %w", err)
+	}
+	w.outage = resolveOutageSettings(os.Getenv, slog.Default())
+	return nil
 }

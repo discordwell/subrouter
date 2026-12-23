@@ -3,9 +3,13 @@ package main
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/url"
+	"path/filepath"
 	"strings"
+
+	"github.com/discordwell/subrouter/internal/proxy"
 )
 
 // bindAddrRequiresAdminToken reports whether listening on addr exposes the
@@ -130,4 +134,72 @@ func publicListenerRefusal(publicAddr, proxyToken string) error {
 		)
 	}
 	return nil
+}
+
+// readMachineSharing reads how many machines may share an account, and checks the public rate limit.
+func (w *worker) readMachineSharing() error {
+	// Validate the mode rather than coercing it: an unrecognised value would
+	// otherwise land in a state that is neither off nor enforcing, so a typo in
+	// --sharing-policy would quietly disable enforcement the operator asked for.
+	sharingMode := proxy.MachinePolicyMode(strings.TrimSpace(*w.sharingPolicy))
+	switch sharingMode {
+	case proxy.MachinePolicyOff, proxy.MachinePolicyObserve, proxy.MachinePolicyEnforce:
+	default:
+		return fmt.Errorf("invalid --sharing-policy %q: want off, observe, or enforce", *w.sharingPolicy)
+	}
+	// Same trap, and it bites harder here: newRateLimiter normalizes anything it
+	// does not recognise to OBSERVE, so `--public-rate-limit=enfroce` would leave
+	// an internet-facing listener refusing nothing, with no error and a config
+	// that reads as though it asked for enforcement.
+	switch proxy.RateLimitMode(strings.TrimSpace(*w.publicRateLimit)) {
+	case proxy.RateLimitOff, proxy.RateLimitObserve, proxy.RateLimitEnforce:
+	default:
+		return fmt.Errorf("invalid --public-rate-limit %q: want off, observe, or enforce", *w.publicRateLimit)
+	}
+	// Bindings live beside the session store; an unparseable file starts empty
+	// and permissive rather than refusing traffic.
+	//
+	// Gated on multi-tenant, because that is the only mode where a credential
+	// leaves this daemon. A forwarding daemon calls the provider itself, so
+	// every client shares one egress IP and per-client machine identity is
+	// invisible upstream -- see NewMachinePolicy for what that cost.
+	w.machinePolicy = proxy.NewMachinePolicy(filepath.Dir(*w.sessionPath), sharingMode, *w.multiTenant)
+	return nil
+}
+
+// inheritedListenerGuard judges the address that is really served.
+func (w *worker) inheritedListenerGuard() listenerGuard {
+	// The same refusal the --addr proxy-token guard makes, applied to the
+	// address actually being served. Under socket activation or the supervisor,
+	// this is the only place the two can be compared. There is no admin-token
+	// branch, for the reason the --addr guard has none (owner decision 8).
+	proxyTokenSet := strings.TrimSpace(w.localProxyToken) != ""
+	return func(addr net.Addr) error {
+		if !inheritedListenerNeedsToken(addr) {
+			return nil
+		}
+		if !*w.allowUnauthenticatedProxy && !proxyTokenSet {
+			return fmt.Errorf(
+				"refusing to serve %s (inherited listener) without a proxy token: every host that can reach it could spend the pooled subscription accounts. Set --proxy-token (or SUBROUTER_PROXY_TOKEN), serve a loopback address, or pass --allow-unauthenticated-proxy",
+				addr)
+		}
+		return nil
+	}
+}
+
+// warnWithoutImportToken says once that nobody can send this server an account.
+func (w *worker) warnWithoutImportToken() {
+	// A server with no import credential rejects every `sr add`, and no other
+	// signal reports it: ordinary admin reads stay open, health stays green, and
+	// the accounts already on disk keep serving traffic. Say it once at startup
+	// so the gap is visible when it appears rather than when someone next needs
+	// to onboard an account.
+	if !*w.multiTenant && w.server.AccountImportState() == proxy.AccountImportDisabled {
+		slog.Warn(
+			"account import is disabled: no admin or account-import credential is configured, so this server rejects every sr add",
+			// Not `sr server install`: it rewrites the unit or plist that this
+			// fork's deploy scripts write, and those scripts set the token files.
+			"fix", "set SUBROUTER_ACCOUNT_IMPORT_TOKEN_FILE and SUBROUTER_ADMIN_TOKEN_FILE",
+		)
+	}
 }

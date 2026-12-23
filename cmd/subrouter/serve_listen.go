@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -16,6 +18,98 @@ import (
 
 	"github.com/discordwell/subrouter/internal/proxy"
 )
+
+// privateServer serves everything, on the private address.
+func (w *worker) privateServer() *http.Server {
+	return &http.Server{
+		Addr:    *w.addr,
+		Handler: w.server.Lifecycle.TrackRequests(w.multiTenantHandler.Handler(w.server.Handler())),
+		ConnContext: func(ctx context.Context, conn net.Conn) context.Context {
+			return proxy.ConnContext(proxy.LocalDataConnContext(ctx, conn), conn)
+		},
+		ConnState:         w.server.Lifecycle.TrackConnection,
+		ReadHeaderTimeout: 10 * time.Second,
+		// Bound how long an idle client connection can pin this worker. The
+		// supervisor's drain waits for a retired generation's connections to
+		// close and never times out, so without this a client that simply holds
+		// a keep-alive connection keeps an obsolete worker alive forever: one
+		// from 4.5 hours and two upgrades earlier was still serving 64
+		// connections on a pool sizing that had since been fixed, so deployed
+		// fixes never reached it. Closing a connection that has been idle this
+		// long costs a client nothing (it reconnects on its next request, onto
+		// the current generation) and never interrupts work in flight, since
+		// IdleTimeout only applies between requests.
+		IdleTimeout: workerIdleTimeout,
+	}
+}
+
+// startPublicListener serves the turns of other machines, and nothing else, on the public address when there is one.
+func (w *worker) startPublicListener() error {
+	// The public listener, when configured. Deliberately NOT routed through the
+	// inherited-fd ladder listenAndServeHTTP walks: those descriptors belong to
+	// the PRIVATE address (supervisor socket or systemd ListenStream), and
+	// reusing one here would serve the public mux on the private socket -- the
+	// exact inversion this whole phase exists to prevent.
+	//
+	// Also not wrapped in multiTenantHandler: tenant routing would put /t/<key>/
+	// surfaces on the internet, and the rule for this listener is that anything
+	// not explicitly public is absent.
+	if publicListenAddr := strings.TrimSpace(*w.publicAddr); publicListenAddr != "" {
+		// The public listener needs its OWN refusal. The guards of the private one key on
+		// --addr and never see this second listener at all, and
+		// localProxyAuthorized returns true UNCONDITIONALLY when no proxy token
+		// is configured -- so a box with an unset proxy token would publish an
+		// internet-facing endpoint that spends the pool for anyone who finds it.
+		//
+		// The admin token is deliberately NOT accepted as a substitute here:
+		// PublicHandler clears it precisely so the more powerful secret never
+		// crosses the public wire, which would be pointless if its presence
+		// satisfied this check.
+		if err := publicListenerRefusal(publicListenAddr, w.localProxyToken); err != nil {
+			return err
+		}
+		identity, err := proxy.LoadOrCreateBoxIdentity(filepath.Dir(*w.sessionPath))
+		if err != nil {
+			return fmt.Errorf("public listener identity: %w", err)
+		}
+		w.publicServer = &http.Server{
+			Addr:        publicListenAddr,
+			Handler:     w.server.Lifecycle.TrackRequests(w.server.PublicHandler()),
+			ConnContext: proxy.ConnContext,
+			ConnState:   w.server.Lifecycle.TrackConnection,
+			TLSConfig: &tls.Config{
+				Certificates: []tls.Certificate{identity.Certificate},
+				MinVersion:   tls.VersionTLS12,
+			},
+			ReadHeaderTimeout: 10 * time.Second,
+			IdleTimeout:       workerIdleTimeout,
+			// No ReadTimeout/WriteTimeout, matching the private server: model
+			// responses stream for minutes and a write deadline would cut them.
+		}
+		// The fingerprint is logged at every start, not only at first
+		// generation, because it is what an operator pastes into a peer and the
+		// commonest question is "what is this box's pin".
+		slog.Info("subrouter public listener",
+			"addr", publicListenAddr, "fingerprint", identity.Fingerprint)
+		// A supervisor holds the port itself and hands connections over.
+		publicListener, err := inheritedListenerNamed(publicListenerFDEnv)
+		if err == nil && publicListener == nil {
+			publicListener, err = (&net.ListenConfig{Control: setReusePort}).
+				Listen(context.Background(), "tcp", publicListenAddr)
+		}
+		if err != nil {
+			return fmt.Errorf("public listener %s: %w", publicListenAddr, err)
+		}
+		go func() {
+			// Certificates come from TLSConfig, so the file arguments are empty.
+			if err := w.publicServer.ServeTLS(publicListener, "", ""); err != nil &&
+				!errors.Is(err, http.ErrServerClosed) {
+				slog.Error("public listener stopped", "addr", publicListenAddr, "error", err)
+			}
+		}()
+	}
+	return nil
+}
 
 // The guard is a fixed parameter on every serving entry point, ahead of the
 // variadic stop hooks, so no caller can reach listenAndServeHTTP without

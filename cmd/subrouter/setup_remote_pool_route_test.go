@@ -20,7 +20,7 @@ import (
 // Anthropic auth with no credentials.
 //
 // These run setup's planner against a real daemon handler whose peer set is
-// built the way `serve` builds it (serve.go: RemotePool from remotePoolFromEnv,
+// built the way `serve` builds it (serve_server.go: RemotePool from remotePoolFromEnv,
 // RemotePeers from remotePeersFromEnv), from this test's environment. The
 // planner is a separate process in production and never sees that
 // environment; here it shares the process, so each test says what the
