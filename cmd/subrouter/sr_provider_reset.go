@@ -178,9 +178,13 @@ func (h resetHolder) name() string {
 }
 
 // seen is what the person who asks saw of the account, for the daemon to hold
-// against what it finds when his turn comes.
+// against what it finds when his turn comes. While the daemon's mark of a refusal
+// stands among the meters, what counts is the meters as they were read.
 func (h resetHolder) seen() *proxy.SeenReset {
 	seen := &proxy.SeenReset{Windows: h.row.Windows}
+	if h.row.MeasuredWindows != nil {
+		seen.Windows = h.row.MeasuredWindows
+	}
 	if reset := h.row.ComplimentaryReset; reset != nil && reset.Known {
 		seen.Left = reset.Remaining
 	}
