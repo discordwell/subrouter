@@ -366,6 +366,61 @@ var movingAway = []Scenario{
 	{"a-box-moves-and-keeps-whoever-comes-waiting", virtual, func(s *Stage) {
 		s.moved(move{gap: 90 * time.Second, told: 10 * time.Second, keeps: true, follows: 60 * time.Second})
 	}},
+	{"the-system-restarts-the-daemon-of-a-box", virtual, func(s *Stage) {
+		// The main box on 2026-12-23 at 06:34:53 UTC: Ubuntu's own updates stopped the daemon, which let its last answers run out,
+		// and started it only then. It was away for two minutes, and nobody had taken its place.
+		one, two := s.lab.machine("one").box(), s.lab.machine("two").box()
+		one.args[slices.Index(one.args, "20s")] = "2m"
+		one.up()
+		two.up()
+		one.hold(liked("b1"), &Account{Name: "bx", Codex: true, Week: 20, WeekRolls: hours(60)})
+		two.hold(disliked("c1"), &Account{Name: "cx", Codex: true, Week: 60, WeekRolls: hours(90)})
+		one.knows(two)
+		two.knows(one)
+		tunnel := s.lab.tunnelled("tunnel", one)
+		mac := s.lab.machine("mac")
+		mac.up()
+		mac.hold(&Account{Name: "m1", Week: 100, WeekRolls: hours(90)})
+		mac.knows(one, two)
+		time.Sleep(time.Minute)
+		var chats []*Chat
+		for _, from := range []*Machine{tunnel, mac, two} {
+			for _, model := range []string{opus, gpt} {
+				for i := range 2 {
+					chats = append(chats, from.chat(fmt.Sprintf("%s-%s-%d", from.name, model[:3], i), model))
+				}
+			}
+		}
+		for _, c := range chats {
+			c.turn()
+		}
+		s.set("b1", func(a *Account) { a.Next = []Answer{{Slow: 110 * time.Second}} })
+		s.say("the system stops the daemon of a box in the middle of an answer that takes 110 seconds, and starts it when that is through")
+		left := make([]string, len(chats))
+		s.quietly(func() {
+			var waits sync.WaitGroup
+			for i, c := range chats {
+				waits.Go(func() {
+					time.Sleep(time.Duration(i) * 5 * time.Second) // the first is the one that is under way
+					began := time.Now()
+					a, gaveUp := c.persists()
+					left[i] = fmt.Sprintf("%s: %s after %d seconds, on %s", c.name, map[bool]string{false: "answered", true: "ITS AGENT GAVE UP"}[gaveUp], int(time.Since(began).Seconds()), a.By)
+				})
+			}
+			time.Sleep(3 * time.Second)
+			began := time.Now()
+			one.restart()
+			away := time.Since(began)
+			waits.Wait()
+			left = append(left, fmt.Sprintf("the box was away for %d seconds", int(away.Seconds())))
+		})
+		for _, line := range left {
+			s.say("%s", line)
+		}
+		for _, c := range chats {
+			c.turn()
+		}
+	}},
 	{"a-box-moves-and-closes-what-still-runs", virtual, func(s *Stage) {
 		s.moved(move{gap: 90 * time.Second, told: 10 * time.Second, keeps: true, follows: 60 * time.Second, last: 15 * time.Second})
 	}},
