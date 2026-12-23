@@ -1114,6 +1114,9 @@ func events(a *Account, model string, answer Answer) []string {
 		`{"type":"content_block_stop","index":0}`, `{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":5}}`, `{"type":"message_stop"}`}
 }
 
+// socketLasts is after how long OpenAI ends a socket, by the page of its API on them. Codex knows that error, and opens another.
+const socketLasts = time.Hour
+
 var upgrader = websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
 
 // socket is Codex's WebSocket: one for a session, and each turn is a message on it.
@@ -1145,8 +1148,13 @@ func (w *World) socket(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer c.Close()
+	_ = c.SetReadDeadline(time.Now().Add(socketLasts))
 	for {
 		_, m, err := c.ReadMessage()
+		if late, _ := err.(net.Error); late != nil && late.Timeout() {
+			_ = c.WriteMessage(websocket.TextMessage, []byte(`{"type":"error","status":400,"error":{"type":"invalid_request_error","code":"websocket_connection_limit_reached","message":"Responses websocket connection limit reached (60 minutes). Create a new websocket connection to continue."}}`))
+			return
+		}
 		if err != nil {
 			return
 		}

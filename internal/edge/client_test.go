@@ -5,6 +5,7 @@ package edge
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -225,8 +226,12 @@ func (c *Chat) socketTry(id string) (a Answered) {
 			var e struct {
 				Type   string
 				Status int
+				Error  struct{ Code string }
 			}
-			_ = json.Unmarshal(m, &e)
+			if _ = json.Unmarshal(m, &e); e.Error.Code == "websocket_connection_limit_reached" {
+				a.Body, a.Err = "", errors.New("its hour is over")
+				break
+			}
 			if e.Type == "response.completed" {
 				a.Code, a.Whole = 200, true
 				return a
@@ -256,6 +261,14 @@ func (c *Chat) socketTry(id string) (a Answered) {
 		a.Code = 200 // it had begun
 	}
 	return a
+}
+
+// ends is an agent that has done its work and leaves.
+func (c *Chat) ends() {
+	if c.socket != nil {
+		c.socket.Close()
+		c.socket = nil
+	}
 }
 
 // nextTurn names a turn. No two of one world have one name.
