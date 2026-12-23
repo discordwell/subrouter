@@ -68,7 +68,7 @@ func (m *Machine) peers(tokens map[string]string, at map[*Machine]string) {
 // port leads through TLS to the public door of one box, and to nothing else. Its agents bring a token of their own.
 func (l *Lab) tunnelled(name string, box *Machine) *Machine {
 	m := l.machine(name)
-	m.relays, m.tunnel = true, true
+	m.relays, m.tunnel, m.bears = true, true, box.token(name, "membership")
 	go func() {
 		runtime.EdgeSetMachine(m.id)
 		door := must1(net.Listen("tcp", door))
@@ -147,7 +147,6 @@ func (s *Stage) moved(how move) {
 	mac.peers(ofMac, map[*Machine]string{one: macAsks, two: two.ip})
 	two.peers(ofTwo, map[*Machine]string{one: oldPrivate})
 	tunnel := s.lab.tunnelled("tunnel", one)
-	token := one.token("tunnel", "membership")
 	time.Sleep(time.Minute)
 
 	// Chats that live on the box, from everywhere, and one whose account has just got its week back by a claim.
@@ -158,7 +157,7 @@ func (s *Stage) moved(how move) {
 		}
 	}
 	for i, model := range []string{opus, gpt, opus, opus, fable, gpt, opus} {
-		alone = append(alone, tunnel.chat(fmt.Sprintf("tunnel-%d", i), model, "Authorization", "Bearer "+token))
+		alone = append(alone, tunnel.chat(fmt.Sprintf("tunnel-%d", i), model))
 	}
 	chats = append(chats, alone...)
 	for _, c := range chats {
