@@ -604,8 +604,16 @@ func TestAFableFigureFromBeforeTheClaimIsNoReadingAfterIt(t *testing.T) {
 		!strings.Contains(decision.Reason, "the reading after it could not be taken (it carried no figure for the Fable meter)") {
 		t.Fatalf("last decision %+v, want claimed, saying the reading after it carried no Fable figure", decision)
 	}
-	if fable, ok := claimRows(t, d.server)["held"].window(agentclaude.FableWindowName); ok && fable.UsedPercent >= 100 {
-		t.Fatalf("after the claim held's row shows the Fable meter from before it: %+v", fable)
+	if row := claimRows(t, d.server)["held"]; !row.wholeFromTheClaim(agentclaude.FableWindowName) {
+		t.Fatalf("after the claim held's row reads %+v, want the Fable meter as the claim left it", row.Windows)
+	}
+	// Never twice (§93.2): only a reading that shows the meter back settles a claim, and
+	// what the claim itself says of the meter is none (PATCHES §171.2).
+	setResetLoadingForTest(t, true)
+	d.server.chooseResetAccounts()
+	d.server.autoResetReadings(t.Context())
+	if d.server.autoResetUnsettledClaim(autoResetKey(accounts.Account{ID: "held", Provider: accounts.ProviderClaude}), nil) == "" {
+		t.Fatal("the claim is settled, though nobody has read the Fable meter since")
 	}
 }
 
