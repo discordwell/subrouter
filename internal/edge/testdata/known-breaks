@@ -64,13 +64,7 @@ step 10 | outage-waited-out | tunnels | 502
 step 10 | silent-box | tunnels | went from
 step 10 | warm-chat-stays | tunnels | went from
 step 10 | answer-whole | tunnels | answer
-step 15 | reset-once-never-lapses | he-sends-a-claim-again-whose-answer-was-lost | used 1 1, and not 1 0
-step 15 | reset-once-never-lapses | anthropic-fails-in-the-last-hour-of-a-reset | used 0 0, and not 1 0
-step 15 | reset-once-never-lapses | openai-refuses-in-the-last-hour-of-a-credit | used 0 0, and not 1 0
-step 15 | reset-once-never-lapses | he-names-a-codex-account-by-its-address | used 0 0, and not 1 0
-step 15 | reset-once-never-lapses | he-and-the-daemon-use-a-reset-at-once | used 1 1, and not 1 0
 step 15 | warm-chat-stays | a-chat-from-elsewhere-meets-the-limit-of-an-account-with-a-reset | a chat from a laptop went from
-step 16 | reset-once-never-lapses | the-last-hour-of-a-saved-reset | for the last two hours: used 0, and not 1
 step 16 | served-while-anyone-can | shared-resets | claude-haiku-5
 step 16 | warm-chat-stays | shared-resets | claude-haiku-5
 step 16 | silent-box | shared-resets | claude-haiku-5
@@ -81,3 +75,4 @@ step 10 | silent-box | shared-resets | went from
 step 15 | reset-once-never-lapses | what-a-claim-is-answered | 429 twice, without a time: used 0 0, and not 1 0
 step 16 | shown-as-told | what-was-said-before-a-claim | the page calls it used up until
 step 15 | reset-once-never-lapses | two-boxes-and-one-need | week_reset of holds2-5 is used at
+step 16 | reset-once-never-lapses | the-last-hour-of-a-saved-reset | for the last two hours: used 0, and not 1
