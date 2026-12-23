@@ -240,7 +240,7 @@ func TestANumberIsForOneSending(t *testing.T) {
 func TestATurnThatIsStillComing(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		n := NewNumbers()
-		has := func() string { return n.Has(n.Worker + " a 60000") }
+		has := func() string { return n.Has(n.Worker() + " a 60000") }
 		n.Come("a")
 		time.Sleep(20 * second)
 		if got := has(); got != hasRuns {
@@ -304,7 +304,7 @@ func TestNoIsNeverWrong(t *testing.T) {
 						it.ended = true
 					}
 				case 4:
-					word := n.Has(fmt.Sprint(n.Worker, " ", id, " ", time.Since(it.sent).Milliseconds()))
+					word := n.Has(fmt.Sprint(n.Worker(), " ", id, " ", time.Since(it.sent).Milliseconds()))
 					words[word]++
 					if word == hasNot && it.came {
 						t.Fatalf("seed %d: the box says that it does not have %s, which runs", seed, id)
@@ -320,12 +320,12 @@ func TestNoIsNeverWrong(t *testing.T) {
 			}
 		}
 		n := NewNumbers()
-		for _, question := range []string{"", "x", n.Worker, n.Worker + " a", n.Worker + " a b", n.Worker + " a -5", "other a 5", n.Worker + " a 3600000"} {
+		for _, question := range []string{"", "x", n.Worker(), n.Worker() + " a", n.Worker() + " a b", n.Worker() + " a -5", "other a 5", n.Worker() + " a 3600000"} {
 			if got := n.Has(question); got != hasDoubt {
 				t.Errorf("asked %q it says %q", question, got)
 			}
 		}
-		if got := n.Has(n.Worker + " a 5"); got != hasNot {
+		if got := n.Has(n.Worker() + " a 5"); got != hasNot {
 			t.Error("asked for one that never came:", got)
 		}
 	})

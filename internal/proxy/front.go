@@ -197,7 +197,7 @@ func (s Server) answersFronts(next http.Handler) http.Handler {
 			return
 		}
 		if s.Lifecycle != nil && !countedByItsFront(r) {
-			w.Header().Set(relay.WorkerHeader, s.Lifecycle.turns.Worker)
+			w.Header().Set(relay.WorkerHeader, s.Lifecycle.turns.Worker())
 		}
 		attempt := &holdAttempt{mayRun: &mayRunPeers{}}
 		next.ServeHTTP(&againWriter{ResponseWriter: w, attempt: attempt, body: relayTurnOf(r.Context()).body}, r.WithContext(context.WithValue(r.Context(), holdAttemptKey{}, attempt)))
