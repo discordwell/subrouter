@@ -308,7 +308,8 @@ func (m *Machine) version() func(args ...string) error {
 
 // up starts a worker and waits until it answers.
 // readingsFail has Anthropic refuse to show how much of an account is used, by account and in stretches. After the update of
-// 2026-12-23 at 08:49 UTC that hit 15 of 22 accounts within a quarter of an hour, most of them once and for four to six minutes.
+// 2026-12-23 at 08:49 UTC the resets of 15 of 22 accounts were unknown for four to six minutes, most of them once and all
+// within a quarter of an hour. One refused reading does that: the daemon asks for that account again after five minutes.
 func (l *Lab) readingsFail(m *Machine) {
 	if l.unread == nil {
 		return
@@ -318,7 +319,7 @@ func (l *Lab) readingsFail(m *Machine) {
 	for _, a := range l.accounts {
 		if a.machine == m.id && !a.Codex && l.unread.IntN(3) > 0 {
 			from := time.Now().Add(time.Duration(60+l.unread.IntN(11*60)) * time.Second)
-			a.Refused = append(a.Refused, span{from, from.Add(time.Duration(240+l.unread.IntN(120)) * time.Second)})
+			a.Refused = append(a.Refused, span{from, from.Add(time.Duration(60+l.unread.IntN(60)) * time.Second)})
 		}
 	}
 }

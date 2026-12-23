@@ -30,6 +30,7 @@ type move struct {
 	keeps   bool          // the old computer keeps whoever connects waiting, and passes him on once the new daemon answers
 	follows time.Duration // from then on until the fixed address moves
 	last    time.Duration // then the old computer drops first packets and lets answers run for so long, and closes the rest
+	unread  time.Duration // for so long from its start Anthropic refuses the new daemon every reading
 	noList  time.Duration // for so long the new daemon has no list of the machines that may ask it
 }
 
@@ -213,6 +214,18 @@ func (s *Stage) moved(how move) {
 		c.until(10*time.Second, 10)
 		time.Sleep(time.Minute)
 	})
+	var full *Chat // lives on the account that holds a reset and runs into its limit
+	if how.unread > 0 {
+		full = mac.chat("full", opus)
+		s.quietly(func() {
+			s.set("b1", func(a *Account) { a.Week = 100 }) // so that it settles on b2
+			full.until(5*time.Second, 10)
+			s.set("b1", func(a *Account) { a.Week = 30 })
+			one.settle()
+			time.Sleep(3 * time.Minute)
+		})
+		full.turn()
+	}
 	used := func() (n int) {
 		for _, r := range s.account("b2").Resets {
 			n += len(r.Claimed)
@@ -291,7 +304,15 @@ func (s *Stage) moved(how move) {
 			must(os.Remove(list))
 		}
 		time.Sleep(time.Until(stopped.Add(how.gap)))
+		if how.unread > 0 {
+			for _, name := range []string{"b1", "b2"} {
+				s.set(name, func(a *Account) { a.Refused = []span{{time.Now(), time.Now().Add(how.unread)}} })
+			}
+		}
 		next.up()
+		if how.unread > 0 {
+			s.watch(next)
+		}
 		if how.noList > 0 {
 			s.lab.closed(Trouble{To: "the tokens of one"}, how.noList)
 			time.AfterFunc(how.noList, func() { must(os.WriteFile(list, text, 0o600)) })
@@ -340,6 +361,24 @@ func (s *Stage) moved(how move) {
 	s.say("the box was away for %d seconds", int(how.gap.Seconds()))
 	for _, name := range slices.Sorted(maps.Keys(left)) {
 		s.say("%s: %s", name, left[name])
+	}
+	if how.unread > 0 {
+		for _, name := range []string{"b1", "b2", "c1"} {
+			s.set(name, func(a *Account) { a.Week = 100 })
+		}
+		s.say("no Claude account has room, and only the reset of b2 helps")
+		s.quietly(func() {
+			for _, c := range []*Chat{full, tunnel.chat("new", opus)} {
+				began := time.Now()
+				a := c.until(5*time.Second, 200)
+				left[c.name] = fmt.Sprintf("answered by %s after %d seconds, with %d resets used", a.By, int(time.Since(began).Seconds()), used())
+			}
+		})
+		s.say("the chat that lives there: %s", left["full"])
+		s.say("a new chat: %s", left["new"])
+		s.set("b1", func(a *Account) { a.Week = 30 })
+		s.set("c1", func(a *Account) { a.Week = 60 })
+		time.Sleep(10 * time.Minute)
 	}
 	s.set("b2", func(a *Account) { a.Week = 100 })
 	for range 8 {
@@ -426,6 +465,9 @@ var movingAway = []Scenario{
 	}},
 	{"a-box-moves-and-closes-what-still-runs", virtual, func(s *Stage) {
 		s.moved(move{gap: 90 * time.Second, told: 10 * time.Second, keeps: true, follows: 60 * time.Second, last: 15 * time.Second})
+	}},
+	{"a-box-moves-and-its-first-readings-are-refused", virtual, func(s *Stage) {
+		s.moved(move{gap: 90 * time.Second, told: 10 * time.Second, keeps: true, follows: 60 * time.Second, last: 15 * time.Second, unread: time.Minute})
 	}},
 	{"a-box-moves-and-its-old-address-is-asked-for-a-while", virtual, func(s *Stage) {
 		s.moved(move{gap: 2 * time.Minute, told: 45 * time.Second, private: true})
