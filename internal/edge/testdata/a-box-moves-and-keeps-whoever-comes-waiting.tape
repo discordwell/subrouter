@@ -51,7 +51,6 @@ turn tunnel-1 gpt-5.6-codex -> 200 hello from bx (x-subrouter-pool local)
 turn tunnel-2 claude-opus-5-6 -> no answer
   provider messages as b1 (model claude-opus-5-6)
 turn tunnel-2 claude-opus-5-6 -> 200 hello from b1 (x-subrouter-pool local)
-  provider messages as b2 (model claude-fable-5; changed max_tokens; changed messages; changed model; changed system; without stream)
   provider messages as b1 (model claude-opus-5-6)
 turn tunnel-3 claude-opus-5-6 -> 200 hello from b1 (x-subrouter-pool local)
   provider messages as b1 (model claude-fable-5-2)
