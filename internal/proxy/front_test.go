@@ -333,11 +333,21 @@ func TestABoxKnowsATurnByItsNumber(t *testing.T) {
 	if got := has(p.token, worker+" "+late+" 5000"); got != "no" {
 		t.Errorf("of a turn that never came it says %q", got)
 	}
-	before := len(p.provider.requests())
+	// The box opens its request to the provider before it has the turn's body. One
+	// that never gets a body is no turn.
+	ranAtTheProvider := func() (turns int) {
+		for _, r := range p.provider.requests() {
+			if r.Body != "" {
+				turns++
+			}
+		}
+		return turns
+	}
+	before := ranAtTheProvider()
 	takenBack := func(when string, status int, header http.Header) {
 		t.Helper()
-		if n := len(p.provider.requests()) - before; status < 500 || header.Get(relay.AgainHeader) == "" || n != 0 {
-			t.Errorf("%s: status %d %v, and the provider was asked %d times, want the front told to send it again, since the box's \"no\" may be lost", when, status, header, n)
+		if n := ranAtTheProvider() - before; status < 500 || header.Get(relay.AgainHeader) == "" || n != 0 {
+			t.Errorf("%s: status %d %v, and the provider got %d turns, want the front told to send it again, since the box's \"no\" may be lost", when, status, header, n)
 		}
 	}
 	came := turn(late)
@@ -360,7 +370,7 @@ func TestABoxKnowsATurnByItsNumber(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	server.PublicHandler().ServeHTTP(recorder, request)
 	takenBack("its second half comes after all", recorder.Code, recorder.Header())
-	if got := turn(""); got.StatusCode != http.StatusOK || len(p.provider.requests()) != before+1 {
+	if got := turn(""); got.StatusCode != http.StatusOK || ranAtTheProvider() != before+1 {
 		t.Errorf("a front of an older build gives no number: status %d", got.StatusCode)
 	}
 }
