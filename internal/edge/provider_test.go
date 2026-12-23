@@ -57,6 +57,8 @@ type Account struct {
 	Name                 string
 	Codex                bool
 	Plan                 string
+	Meters               string  // how OpenAI counts it: "", weekFirst or byUse
+	Spark                float64 // percent used of the limit that the model spark has for itself, 0 for an account without one
 	Week, Five, Fable    float64 // percent used
 	WeekRolls, FiveRolls time.Time
 	LoginFor             time.Duration // how long its access tokens last, 0 for as long as usual
@@ -90,7 +92,7 @@ type Account struct {
 	rolled               time.Time  // when a limit that it was at rolled
 	reads                []time.Time
 	refused              time.Time    // when it last refused to
-	wrong                [4]time.Time // when its week, its five hours, its Fable and its resets last stood wrongly on the page
+	wrong                [5]time.Time // when its week, its Fable, its five hours, its refusal and its resets last stood wrongly on the page
 	asked                int          // how often its usage page was asked
 	claims               []Ask
 	heard                []Told        // in order, for the last minutes
@@ -218,6 +220,10 @@ const (
 	fable = "claude-fable-5-2"
 	haiku = "claude-haiku-5"
 	gpt   = "gpt-5.6-codex"
+	spark = "gpt-5.3-codex-spark"
+
+	weekFirst = "week first" // it has no five hours, and its week stands where they do elsewhere
+	byUse     = "by use"     // a seat without a plan: Week is how much of its money for the month is spent
 
 	day  = 24 * time.Hour
 	week = 7 * day
@@ -339,6 +345,9 @@ func (a *Account) roll(now time.Time) {
 // can is whether the account answers this model now. A meter's last percent is nobody's to promise.
 // full reports whether a limit refuses the model now. It starts no new window, as asking the provider would.
 func (a *Account) full(model string, now time.Time) bool {
+	if model == spark && a.Spark > 0 {
+		return a.Spark >= 99
+	}
 	if now.Before(a.FiveRolls) && a.Five >= 99 {
 		return true
 	}
@@ -365,6 +374,10 @@ func (a *Account) can(model string, now time.Time) bool {
 // wall is the limit that refuses a model.
 func (a *Account) wall(model string) string {
 	switch {
+	case model == spark && a.Spark > 0:
+		if a.Spark >= 100 {
+			return "7d"
+		}
 	case a.Five >= 100:
 		return "5h"
 	case a.Week >= 100 && !strings.Contains(model, "haiku"):
@@ -702,8 +715,20 @@ func (a *Account) codexUsage(now time.Time) any {
 		return map[string]any{"used_percent": min(100, int(used)), "limit_window_seconds": int(size.Seconds()), "reset_after_seconds": int(rolls.Sub(now).Seconds()), "reset_at": rolls.Unix()}
 	}
 	full := a.Week >= 100 || a.Five >= 100
-	return map[string]any{"plan_type": a.Plan, "rate_limit": map[string]any{"allowed": !full, "limit_reached": full, "primary_window": window(a.Five, five, a.FiveRolls), "secondary_window": window(a.Week, week, a.WeekRolls)},
+	page := map[string]any{"plan_type": a.Plan, "rate_limit": map[string]any{"allowed": !full, "limit_reached": full, "primary_window": window(a.Five, five, a.FiveRolls), "secondary_window": window(a.Week, week, a.WeekRolls)},
 		"rate_limit_reset_credits": map[string]any{"available_count": len(a.held(now))}}
+	switch a.Meters {
+	case weekFirst:
+		page["rate_limit"] = map[string]any{"allowed": !full, "limit_reached": full, "primary_window": window(a.Week, week, a.WeekRolls), "secondary_window": nil}
+	case byUse:
+		page["plan_type"], page["rate_limit"] = "self_serve_business_usage_based", nil
+		page["spend_control"] = map[string]any{"reached": full, "individual_limit": map[string]any{"limit": "25000", "used": fmt.Sprintf("%.1f", 250*a.Week), "used_percent": int(a.Week), "remaining_percent": 100 - int(a.Week),
+			"reset_after_seconds": int(a.WeekRolls.Sub(now).Seconds()), "reset_at": a.WeekRolls.Unix()}}
+	}
+	if a.Spark > 0 {
+		page["additional_rate_limits"] = []any{map[string]any{"metered_feature": "codex_bengalfox", "limit_name": "GPT-5.3-Codex-Spark", "rate_limit": map[string]any{"allowed": a.Spark < 100, "limit_reached": a.Spark >= 100, "primary_window": window(a.Spark, five, a.FiveRolls), "secondary_window": window(a.Spark, week, a.WeekRolls)}}}
+	}
+	return page
 }
 
 func (a *Account) credits(now time.Time) []any {
@@ -825,6 +850,11 @@ func (w *World) next(a *Account, id, model string, now time.Time) Answer {
 			}
 		}
 		a.turned = now
+		if model == spark && a.Spark > 0 {
+			a.Spark += w.burn
+			w.calls = append(w.calls, call)
+			return answer
+		}
 		a.Week += w.burn
 		a.lasts(now)
 		a.Five += w.burn / w.five
@@ -847,7 +877,9 @@ func (w *World) turn(rw http.ResponseWriter, r *http.Request, a *Account, id str
 	answer := w.next(a, id, ask.Model, now)
 	h := rw.Header()
 	if !a.Codex {
-		a.tells(now, false)
+		if answer.Wall == "" {
+			a.tells(now, false)
+		}
 		state := "allowed"
 		if answer.Wall != "" {
 			state = "rejected"
@@ -891,6 +923,11 @@ func (w *World) turn(rw http.ResponseWriter, r *http.Request, a *Account, id str
 	switch {
 	case answer.Drop:
 		drop(rw)
+		return
+	case answer.Wall != "" && a.Meters == byUse:
+		h.Set("Content-Type", "application/json")
+		rw.WriteHeader(429)
+		_ = json.NewEncoder(rw).Encode(map[string]any{"error": map[string]any{"type": "usage_limit_reached", "message": "Your workspace has reached its limit", "rate_limit_reached_type": "workspace_member_usage_limit_reached"}})
 		return
 	case answer.Wall != "" && a.Codex:
 		fail(429, "usage_limit_reached", "The usage limit has been reached")
