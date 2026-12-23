@@ -413,7 +413,7 @@ func TestConcurrentRedeemsSpendOneCredit(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			server.redeemAccountIfEligible(t.Context(), account, false)
+			server.redeemAccount(t.Context(), account, redeemAsk{})
 		}()
 	}
 	wg.Wait()

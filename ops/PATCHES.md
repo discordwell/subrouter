@@ -7513,3 +7513,17 @@ The net's builder played claims whose answers go wrong, on 2026-12-23. None of t
 - Code: `internal/accounts/codex_reset.go` (`RateLimitResetConsumeError.UsedNothing`), `internal/proxy/auto_reset_claim.go` (`autoResetClaimCodex`), `internal/proxy/proxy.go` (`redeemAccountChecked`)
 - Tests: `TestARefusedConsumeIsTriedAgainInTheLastHour`, where before the change a 4xx got no second try and a refusal by code read as claimed; `TestRedeemRateLimitResetListsThenConsumes`
 - Amends: §160.2 (whose refusals), §93.4 (what a refused consume is)
+
+### 170.2. A Codex claim waits a 429 out and sends the same request again
+
+- What: a consume that OpenAI answers with a 429 is sent again after the wait that the answer names, else after 30 and then 60 seconds, as a Claude claim's is (§46.7). One redeem waits 90 seconds in all at most. It goes for automatic claims, `sr codex reset <account>` and `sr reset <account>`. The sweep, the failover and the background spender go on to the next account, as before.
+- Why: at the limit one 429 ended the claim, and the account stayed shut until a reading showed its week back (§93.2). In the net 71 of 108 turns were refused in three hours with a credit in hand.
+- It is the same request, with the same `redeem_request_id`. By the public source of Codex's own client that id "identifies one logical reset attempt", is to be reused when that attempt is retried, and `already_redeemed` answers one that was carried out before.
+- A turn at the limit still waits a minute at most for a Codex claim. The claim goes on after it, for 3 minutes in all, where it had 2.
+- One claim at a time now holds for each account, and no longer for all Codex accounts of a daemon together. A claim that waits would otherwise hold up another account's.
+- `sr` waits 4 minutes for the answer to a redeem by name, where it waited one.
+- A 429 that lasts past the bound is a refusal. In the last hour the next try comes after ten minutes (§170.1). At the limit it holds until a reading shows the week back, as before.
+- Knobs: none.
+- Code: `internal/proxy/proxy.go` (`redeemAccount`, which was four functions, `redeemAsk`), `internal/proxy/claude_reset.go` (`resetPacer`, `lockResetClaim`), `internal/accounts/codex_reset.go`, `cmd/subrouter/sr_reset.go`
+- Tests: `TestAConsumeThatIsRateLimitedIsSentAgain`, where before the change each case had one consume; the net's `what-a-claim-is-answered`
+- Amends: §93.2 (the bounds of a Codex claim)

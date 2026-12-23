@@ -671,9 +671,7 @@ func TestAnUnsettledClaimBeforeTheExpiryIsNotRepeated(t *testing.T) {
 // nobody asks for its usage in between. An answer that leaves it open whether the
 // reset was used gets no second request, though Anthropic would accept that too.
 func TestOnlyADefiniteRefusalIsTriedAgainInTheLastHour(t *testing.T) {
-	sleep := claudeResetSleep
-	claudeResetSleep = func(context.Context, time.Duration) error { return nil }
-	t.Cleanup(func() { claudeResetSleep = sleep })
+	noResetWaits(t)
 	for _, c := range []struct {
 		status int
 		body   string
@@ -963,6 +961,7 @@ func TestACodexCreditAboutToExpireIsRedeemedWhenItAddsTime(t *testing.T) {
 // the credit is redeemed once when OpenAI accepts. An answer that leaves it open
 // whether the credit was used gets no second request.
 func TestARefusedConsumeIsTriedAgainInTheLastHour(t *testing.T) {
+	noResetWaits(t)
 	for _, c := range []struct {
 		status int
 		body   string
@@ -981,19 +980,22 @@ func TestARefusedConsumeIsTriedAgainInTheLastHour(t *testing.T) {
 				autoResetTestCredit("credit-soon", 59*time.Minute), autoResetTestCredit("credit-late", 20*24*time.Hour)}})
 			f.consumeStatus, f.consumeBody = c.status, c.body
 			f.passAt(0)
-			f.wantConsumes("59 minutes before the expiry", 1)
+			first, _ := f.counts()
+			if first == 0 {
+				t.Fatal("calibration: no consume was sent 59 minutes before the expiry")
+			}
 			if verdict := f.decision(heldCodex).Verdict; verdict != map[bool]AutoResetVerdict{true: AutoResetFailed, false: AutoResetMayHaveLanded}[c.again] {
 				t.Fatalf("after the answer the row says %s", verdict)
 			}
 			f.consumeStatus = 0
 			f.passAt(9 * time.Minute)
-			f.wantConsumes("inside ten minutes of the answer", 1)
+			f.wantConsumes("inside ten minutes of the answer", first)
 			for in := 11 * time.Minute; in < 58*time.Minute; in += time.Minute {
 				f.passAt(in)
 			}
-			want, soon := 1, "available"
+			want, soon := first, "available"
 			if c.again {
-				want, soon = 2, "redeemed"
+				want, soon = first+1, "redeemed"
 			}
 			f.wantConsumes("by the end of the hour", want)
 			if held := f.accounts[heldCodex].credits; held[0].Status != soon || held[1].Status != "available" {

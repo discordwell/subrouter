@@ -94,10 +94,11 @@ func ListRateLimitResetCredits(ctx context.Context, client *http.Client, account
 }
 
 // ConsumeRateLimitResetCredit redeems a single credit by id via
-// POST /wham/rate-limit-reset-credits/consume. redeemRequestID is an
-// idempotency key generated client-side; pass a fresh UUID for a new redeem.
-func ConsumeRateLimitResetCredit(ctx context.Context, client *http.Client, account Account, creditID, redeemRequestID string) (RateLimitResetCredit, error) {
-	if creditID == "" {
+// POST /wham/rate-limit-reset-credits/consume. redeemRequestID stands for one
+// redeem: Codex's own client sends a new UUID for each and the same one again when
+// it retries, and the answer already_redeemed says that it was carried out before.
+func ConsumeRateLimitResetCredit(ctx context.Context, client *http.Client, account Account, credit RateLimitResetCredit, redeemRequestID string) (RateLimitResetCredit, error) {
+	if credit.ID == "" {
 		return RateLimitResetCredit{}, fmt.Errorf("credit_id is required")
 	}
 	if redeemRequestID == "" {
@@ -114,7 +115,7 @@ func ConsumeRateLimitResetCredit(ctx context.Context, client *http.Client, accou
 	}
 
 	body, err := json.Marshal(map[string]string{
-		"credit_id":         creditID,
+		"credit_id":         credit.ID,
 		"redeem_request_id": redeemRequestID,
 	})
 	if err != nil {
@@ -134,7 +135,11 @@ func ConsumeRateLimitResetCredit(ctx context.Context, client *http.Client, accou
 	}
 	defer res.Body.Close()
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		return RateLimitResetCredit{}, &RateLimitResetConsumeError{StatusCode: res.StatusCode, Status: res.Status}
+		refused, now := &RateLimitResetConsumeError{StatusCode: res.StatusCode, Status: res.Status}, time.Now()
+		if until := codexUsageRetryAfter(res.Header.Get("Retry-After"), now); until.After(now) {
+			refused.RetryAfter = until.Sub(now)
+		}
+		return RateLimitResetCredit{}, refused
 	}
 
 	var out rateLimitResetConsumeResponse
@@ -145,6 +150,10 @@ func ConsumeRateLimitResetCredit(ctx context.Context, client *http.Client, accou
 	if out.Code != "" && out.Code != "reset" && out.Code != "already_redeemed" {
 		return RateLimitResetCredit{}, &RateLimitResetConsumeError{StatusCode: res.StatusCode, Status: res.Status, Code: out.Code}
 	}
+	if out.Credit.ID == "" { // the answer need not name it
+		credit.Status = "redeemed"
+		return credit, nil
+	}
 	return out.Credit, nil
 }
 
@@ -154,6 +163,8 @@ type RateLimitResetConsumeError struct {
 	StatusCode int
 	Status     string
 	Code       string
+	// RetryAfter is the wait that the answer asked for, 0 when it asked for none.
+	RetryAfter time.Duration
 }
 
 func (e *RateLimitResetConsumeError) Error() string {
@@ -212,30 +223,19 @@ func FirstAvailableRateLimitResetCredit(ctx context.Context, client *http.Client
 // and consumes it. It returns the redeemed credit. This is the one-call path
 // for "un-cook this account now".
 func RedeemRateLimitReset(ctx context.Context, client *http.Client, account Account) (RateLimitResetCredit, error) {
-	return RedeemRateLimitResetIf(ctx, client, account, nil)
-}
-
-// RedeemRateLimitResetIf is RedeemRateLimitReset with a last check: approve
-// sees the exact credit about to be consumed and can refuse it by returning
-// an error, which is returned unchanged. A nil approve accepts every credit.
-func RedeemRateLimitResetIf(ctx context.Context, client *http.Client, account Account, approve func(RateLimitResetCredit) error) (RateLimitResetCredit, error) {
 	credit, ok, err := FirstAvailableRateLimitResetCredit(ctx, client, account)
 	if err != nil {
 		return RateLimitResetCredit{}, err
 	}
 	if !ok {
-		return RateLimitResetCredit{}, fmt.Errorf("no available rate-limit reset credits for %s", account.Email)
+		return RateLimitResetCredit{}, NoRateLimitResetCredit(account)
 	}
-	if approve != nil {
-		if err := approve(credit); err != nil {
-			return RateLimitResetCredit{}, err
-		}
-	}
-	redeemed, err := ConsumeRateLimitResetCredit(ctx, client, account, credit.ID, NewUUIDv4())
-	if err == nil && redeemed.ID == "" { // the answer need not name it
-		redeemed, redeemed.Status = credit, "redeemed"
-	}
-	return redeemed, err
+	return ConsumeRateLimitResetCredit(ctx, client, account, credit, NewUUIDv4())
+}
+
+// NoRateLimitResetCredit says that account has no credit to redeem now.
+func NoRateLimitResetCredit(account Account) error {
+	return fmt.Errorf("no available rate-limit reset credits for %s", account.Email)
 }
 
 // applyCodexWhamHeaders sets the headers Codex.app sends to the wham API

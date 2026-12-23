@@ -1054,12 +1054,12 @@ type AccountRef struct {
 	// logged as ending soon.
 	loginEndWarned sync.Map
 
-	// Claude saved-reset claims (PATCHES §46): one claim at a time per
-	// account (claudeResetClaimLocks, guarded by claudeResetMu), and the
-	// request_id of a claim that got no definite answer.
-	claudeResetMu         sync.Mutex
-	claudeResetClaimLocks map[string]chan struct{}
-	claudeResetPending    map[string]pendingClaudeResetClaim
+	// Saved-reset claims (PATCHES §46): one claim at a time per account of either
+	// provider (resetClaimLocks, guarded by claudeResetMu), and the request_id of a
+	// Claude claim that got no definite answer.
+	claudeResetMu      sync.Mutex
+	resetClaimLocks    map[string]chan struct{}
+	claudeResetPending map[string]pendingClaudeResetClaim
 	// claudeResetClaimSentAt is when each account's last claim POST went
 	// out: no block read before it is gone by again (§46.7 review).
 	claudeResetClaimSentAt map[string]time.Time
@@ -6904,7 +6904,7 @@ func (s Server) rateLimitResetOne(ctx context.Context, email string, dryRun, any
 		result.Error = "account not found"
 		return result
 	}
-	return s.redeemAccount(ctx, account, dryRun, anytime)
+	return s.redeemAccount(ctx, account, redeemAsk{dryRun: dryRun, anytime: anytime, patient: true})
 }
 
 // rateLimitResetCandidate is a stored OAuth account that is cooked on its
@@ -7115,9 +7115,9 @@ func (s Server) redeemRateLimitResetCandidates(ctx context.Context, candidates [
 }
 
 // redeemRateLimitResetCandidate redeems one scanned candidate, re-checked
-// live by redeemAccountIfApproved, and fills in the scan's wait and expiry.
+// live by redeemAccount, and fills in the scan's wait and expiry.
 func (s Server) redeemRateLimitResetCandidate(ctx context.Context, c rateLimitResetCandidate, dryRun bool, approve resetApproval) RateLimitResetResult {
-	res := s.redeemAccountIfApproved(ctx, c.account, dryRun, approve)
+	res := s.redeemAccount(ctx, c.account, redeemAsk{dryRun: dryRun, approve: approve})
 	res.WeeklyWaitSeconds = c.wait
 	if !c.creditExpires.IsZero() {
 		res.CreditExpiresAt = c.creditExpires.UTC().Format(time.RFC3339)
@@ -7135,45 +7135,43 @@ func (s Server) redeemRateLimitResetCandidate(ctx context.Context, c rateLimitRe
 // the exact credit about to be consumed. A non-nil error declines.
 type resetApproval func(live rateLimitResetCandidate, now time.Time) error
 
-// rateLimitRedeemMu serializes the eligibility check and consume across every
-// redeem path in this process (manual endpoint, sweeps, the background
-// spender). Without it two overlapping redeems both saw the account cooked
-// and each consumed a credit for one reset. Redeems are rare, so one lock
-// for all accounts costs nothing.
-var rateLimitRedeemMu sync.Mutex
-
-// redeemAccountIfEligible fetches current usage, and if the account is cooked
-// on its weekly window with a credit available, redeems one credit. dryRun lists
-// eligibility without consuming. The sweep, the smart pick, `sr reset <email>`,
-// the Codex auto-reset and the background spender all come through here:
-// cooked only.
-func (s Server) redeemAccountIfEligible(ctx context.Context, account accounts.Account, dryRun bool) RateLimitResetResult {
-	return s.redeemAccount(ctx, account, dryRun, false)
+// redeemAsk is what a caller of redeemAccount wants. Its zero value is the rule of
+// the sweep, the smart pick, `sr reset <email>`, the failover and the background
+// spender: only an account that is cooked on its week, and no waiting.
+type redeemAsk struct {
+	// dryRun says whether a credit would be redeemed, and redeems none.
+	dryRun bool
+	// anytime redeems an account that is not at its weekly limit too, and says so
+	// (EarlyUse): `sr codex reset` (PATCHES §46.8) and automatic claims.
+	anytime bool
+	// patient waits out a 429 to the consume (§170.2).
+	patient bool
+	// approve, when set, decides again just before the consume.
+	approve resetApproval
 }
 
-// redeemAccount is redeemAccountIfEligible with the cooked rule optional:
-// anytime redeems an account that is not at its weekly limit, and says so
-// (EarlyUse). Only the anytime=true request of `sr codex reset` sets it
-// (PATCHES §46.8).
-func (s Server) redeemAccount(ctx context.Context, account accounts.Account, dryRun, anytime bool) RateLimitResetResult {
-	return s.redeemAccountChecked(ctx, account, dryRun, anytime, nil)
-}
+const (
+	// CodexRedeemBudget bounds one patient redeem: two usage reads, the credit
+	// list, and the consume with its waits. The CLI waits longer than this.
+	CodexRedeemBudget = 3 * time.Minute
+	// codexRedeemRateLimitBound is the most one redeem spends waiting out OpenAI's
+	// 429s.
+	codexRedeemRateLimitBound = 90 * time.Second
+)
 
-// redeemAccountIfApproved is redeemAccountIfEligible with a policy check
-// (approve, may be nil) run just before the consume.
-func (s Server) redeemAccountIfApproved(ctx context.Context, account accounts.Account, dryRun bool, approve resetApproval) RateLimitResetResult {
-	return s.redeemAccountChecked(ctx, account, dryRun, false, approve)
-}
-
-// redeemAccountChecked is the one redeem every path above takes: the live
-// eligibility check and the consume run under rateLimitRedeemMu, so two
-// overlapping redeems cannot both spend a credit on one reset.
-func (s Server) redeemAccountChecked(ctx context.Context, account accounts.Account, dryRun, anytime bool, approve resetApproval) RateLimitResetResult {
-	if !dryRun {
-		rateLimitRedeemMu.Lock()
-		defer rateLimitRedeemMu.Unlock()
+// redeemAccount is the one redeem. The live eligibility check and the consume run
+// under the account's claim lock, so two redeems that overlap cannot both spend a
+// credit on one reset.
+func (s Server) redeemAccount(ctx context.Context, account accounts.Account, ask redeemAsk) RateLimitResetResult {
+	result := RateLimitResetResult{Email: account.ID, DryRun: ask.dryRun}
+	if !ask.dryRun {
+		unlock, err := s.AccountRef.lockResetClaim(ctx, autoResetKey(account))
+		if err != nil {
+			result.Error = "another redeem on this account was still running when this one gave up waiting for it; nothing was sent"
+			return result
+		}
+		defer unlock()
 	}
-	result := RateLimitResetResult{Email: account.ID, DryRun: dryRun}
 	history := s.AccountRef.history()
 	beforeAt := time.Now()
 	before, err := accounts.FetchCodexUsageDetails(ctx, s.AccountRef.client, account)
@@ -7184,7 +7182,7 @@ func (s Server) redeemAccountChecked(ctx context.Context, account accounts.Accou
 	history.observe(account, before.Windows, beforeAt)
 	result.WindowsBefore = before.Windows
 	if !rateLimitCooked(before) {
-		if !anytime {
+		if !ask.anytime {
 			result.Error = "account is not cooked; skipping"
 			return result
 		}
@@ -7196,31 +7194,45 @@ func (s Server) redeemAccountChecked(ctx context.Context, account accounts.Accou
 		return result
 	}
 	result.Eligible = true
-	if dryRun {
+	if ask.dryRun {
 		return result
 	}
-	// The draft is taken once the credit passed every check, just before
-	// its consume is sent: every redeem path comes through here, so every
-	// credit this daemon spends is recorded (PATCHES §92.1).
-	var draft *usageClaimDraft
-	check := func(credit accounts.RateLimitResetCredit) error {
-		if approve != nil {
-			live := rateLimitResetCandidate{account: account, before: before.Windows, wait: weeklyResetWait(before.Windows), credit: credit}
-			live.creditExpires, _ = time.Parse(time.RFC3339, credit.ExpiresAt)
-			if err := approve(live, time.Now()); err != nil {
-				return err
-			}
-		}
-		draft = history.startClaim(account, credit.ResetType, time.Now())
-		return nil
+	credit, ok, err := accounts.FirstAvailableRateLimitResetCredit(ctx, s.AccountRef.client, account)
+	if err == nil && !ok {
+		err = accounts.NoRateLimitResetCredit(account)
 	}
-	credit, err := accounts.RedeemRateLimitResetIf(ctx, s.AccountRef.client, account, check)
+	if err == nil && ask.approve != nil {
+		live := rateLimitResetCandidate{account: account, before: before.Windows, wait: weeklyResetWait(before.Windows), credit: credit}
+		live.creditExpires, _ = time.Parse(time.RFC3339, credit.ExpiresAt)
+		err = ask.approve(live, time.Now())
+	}
 	if err != nil {
-		history.finishClaim(draft, err.Error(), false)
 		result.Error = err.Error()
+		return result
+	}
+	// Every redeem path comes through here, so every credit this daemon spends
+	// is recorded (PATCHES §92.1).
+	draft := history.startClaim(account, credit.ResetType, time.Now())
+	requestID, pacer := accounts.NewUUIDv4(), &resetPacer{patient: ask.patient, bound: codexRedeemRateLimitBound}
+	for {
+		var redeemed accounts.RateLimitResetCredit
+		redeemed, err = accounts.ConsumeRateLimitResetCredit(ctx, s.AccountRef.client, account, credit, requestID)
+		if err == nil {
+			credit = redeemed
+			break
+		}
 		var answered *accounts.RateLimitResetConsumeError
 		result.usedNothing = errors.As(err, &answered) && answered.UsedNothing()
-		return result
+		// A 429 used nothing: wait it out and send the same request again.
+		if answered == nil || answered.StatusCode != http.StatusTooManyRequests || !pacer.wait(ctx, answered.RetryAfter) {
+			history.finishClaim(draft, err.Error(), false)
+			result.Error = err.Error()
+			return result
+		}
+		if s.Logger != nil {
+			s.Logger.Warn("codex reset credit consume was rate limited; sending the same request again", "account", account.ID,
+				"credit", credit.ID, "waited", pacer.waited.String())
+		}
 	}
 	history.finishClaim(draft, "redeemed", true)
 	result.Credit = &credit

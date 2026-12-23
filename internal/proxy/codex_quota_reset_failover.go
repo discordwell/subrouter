@@ -121,11 +121,11 @@ func (s Server) redeemForFailover(ctx context.Context, provider accounts.Provide
 		if _, ok := tried[candidate.ID]; ok {
 			continue
 		}
-		// redeemAccountIfEligible re-reads live usage and refuses an account
+		// redeemAccount re-reads live usage and refuses an account
 		// that is not cooked or holds no credit, so eligibility is decided
 		// against the upstream rather than against our own cached scores --
 		// the scores are what just told us the pool was empty.
-		result := s.redeemAccountIfEligible(ctx, candidate, false)
+		result := s.redeemAccount(ctx, candidate, redeemAsk{})
 		if !result.Reset {
 			if s.Logger != nil && result.Eligible {
 				s.Logger.Warn("codex rate-limit reset redemption failed",

@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -44,6 +45,15 @@ func setAutoResetClock(server Server, now func() time.Time) {
 
 func later(d time.Duration) func() time.Time {
 	return func() time.Time { return time.Now().Add(d) }
+}
+
+// noResetWaits has claims wait out a 429 in no time, and returns the waits.
+func noResetWaits(t *testing.T) *[]time.Duration {
+	var waits []time.Duration
+	sleep := claudeResetSleep
+	claudeResetSleep = func(_ context.Context, d time.Duration) error { waits = append(waits, d); return nil }
+	t.Cleanup(func() { claudeResetSleep = sleep })
+	return &waits
 }
 
 // claudeClaimProfile is one Claude account as the fake Anthropic counts it.
@@ -474,6 +484,11 @@ type codexClaimFake struct {
 	// instead.
 	consumeStatus int
 	consumeBody   string
+	// rateLimited answers so many consumes with a 429 first, whose Retry-After is
+	// retryAfter. redeemIDs are the redeem_request_ids that came.
+	rateLimited int
+	retryAfter  string
+	redeemIDs   []string
 	// outputFirst makes a socket turn forward output before its refusal.
 	outputFirst bool
 	// unknownAfterFirstList lists every credit with a reset_type this daemon
@@ -621,13 +636,21 @@ func (f *codexClaimFake) chatgpt(req *http.Request) (*http.Response, error) {
 		return respond(http.StatusOK, body)
 	case "/backend-api/wham/rate-limit-reset-credits/consume":
 		f.consumes++
+		var consume struct {
+			CreditID string `json:"credit_id"`
+			RedeemID string `json:"redeem_request_id"`
+		}
+		_ = json.NewDecoder(req.Body).Decode(&consume)
+		f.redeemIDs = append(f.redeemIDs, consume.RedeemID)
+		if f.rateLimited > 0 {
+			f.rateLimited--
+			response, err := respond(http.StatusTooManyRequests, []byte(`{}`))
+			response.Header.Set("Retry-After", f.retryAfter)
+			return response, err
+		}
 		if f.consumeStatus != 0 {
 			return respond(f.consumeStatus, []byte(cmp.Or(f.consumeBody, `{"error":"no"}`)))
 		}
-		var consume struct {
-			CreditID string `json:"credit_id"`
-		}
-		_ = json.NewDecoder(req.Body).Decode(&consume)
 		for i := range account.credits {
 			if account.credits[i].ID == consume.CreditID && account.credits[i].Status == "available" {
 				account.credits[i].Status = "redeemed"
@@ -723,6 +746,72 @@ func TestRealRedeemsACodexCreditAtTheWallAndServesTheTurnInPlace(t *testing.T) {
 	if decision := f.decision(heldCodex); decision.Verdict != AutoResetClaimed || decision.Reset != "credit-soon" ||
 		!strings.Contains(decision.Reason, "the credit credit-soon was redeemed") {
 		t.Fatalf("last decision %+v, want credit-soon claimed", decision)
+	}
+}
+
+// The bug of §170.2: a 429 to the consume ended a claim at the wall, and the
+// account stayed shut until a reading showed its week back. The claim waits as long
+// as OpenAI says, else 30 and 60 seconds, and sends the same request again. The turn
+// is served in place, and a redeem by hand waits too. A wait past the bound is not
+// taken, and neither is one by the sweep, which goes on to the next account.
+func TestAConsumeThatIsRateLimitedIsSentAgain(t *testing.T) {
+	for _, c := range []struct {
+		name       string
+		times      int
+		retryAfter string
+		waits      []time.Duration
+		redeemed   bool
+	}{
+		{"once, with a time", 1, "20", []time.Duration{20 * time.Second}, true},
+		{"twice, without one", 2, "", []time.Duration{30 * time.Second, 60 * time.Second}, true},
+		{"three times", 3, "", []time.Duration{30 * time.Second, 60 * time.Second}, false},
+		{"for five minutes", 1, "300", nil, false},
+	} {
+		start := func(t *testing.T) (*codexClaimFake, *[]time.Duration) {
+			waits := noResetWaits(t)
+			f := newCodexClaimFake(t, map[string]*codexClaimAccount{
+				heldCodex:  {used: 90, credits: heldCodexCredits("credit-soon", "credit-late")},
+				spareCodex: {used: 30},
+			})
+			f.rateLimited, f.retryAfter = c.times, c.retryAfter
+			f.set(heldCodex, func(a *codexClaimAccount) { a.used = 100 })
+			return f, waits
+		}
+		check := func(t *testing.T, f *codexClaimFake, waits []time.Duration, want []time.Duration) {
+			t.Helper()
+			f.wantConsumes("in all", len(want)+1)
+			if ids := slices.Compact(slices.Clone(f.redeemIDs)); len(ids) != 1 || ids[0] == "" || !reflect.DeepEqual(waits, want) {
+				t.Fatalf("waited %v under the requests %v, want %v and one request sent again", waits, f.redeemIDs, want)
+			}
+		}
+		t.Run(c.name+", at the wall", func(t *testing.T) {
+			setAutoResetForTest(t, AutoResetReal, true)
+			f, waits := start(t)
+			f.pinSession("conversation", heldCodex)
+			by, verdict := heldCodex, AutoResetClaimed
+			if !c.redeemed {
+				by, verdict = spareCodex, AutoResetFailed
+			}
+			if status, body := f.post("conversation"); status != http.StatusOK || !strings.Contains(body, "served-from-"+by) {
+				t.Fatalf("the turn got %d %.200q, want %s to serve it", status, body, by)
+			}
+			check(t, f, *waits, c.waits)
+			if d := f.decision(heldCodex); d.Verdict != verdict {
+				t.Fatalf("last decision %+v, want %s", d, verdict)
+			}
+		})
+		t.Run(c.name+", by hand", func(t *testing.T) {
+			f, waits := start(t)
+			if result := f.server.rateLimitResetOne(t.Context(), heldCodex, false, true); result.Reset != c.redeemed {
+				t.Fatalf("the redeem came to %+v", result)
+			}
+			check(t, f, *waits, c.waits)
+		})
+		t.Run(c.name+", in a sweep", func(t *testing.T) {
+			f, waits := start(t)
+			f.server.rateLimitResetAllAccounts(t.Context(), false, 0)
+			check(t, f, *waits, nil)
+		})
 	}
 }
 

@@ -78,7 +78,7 @@ func TestConsumeRateLimitResetCredit(t *testing.T) {
 	useResetTestServer(t, srv)
 
 	credit, err := ConsumeRateLimitResetCredit(context.Background(), srv.Client(),
-		oauthAccountForTest(), "RateLimitResetCredit_abc", "req-7")
+		oauthAccountForTest(), RateLimitResetCredit{ID: "RateLimitResetCredit_abc"}, "req-7")
 	if err != nil {
 		t.Fatalf("Consume: %v", err)
 	}

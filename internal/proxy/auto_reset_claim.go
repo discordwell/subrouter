@@ -22,7 +22,7 @@ import (
 
 // PATCHES §93.2: in real mode the daemon claims the reset §93.1 decided on,
 // through the same claim functions the manual routes call (claudeReset,
-// redeemAccountChecked), while the turns for the account wait on it in the
+// redeemAccount), while the turns for the account wait on it in the
 // usage-limit retry transport; and it never claims twice.
 
 const (
@@ -35,9 +35,6 @@ const (
 	// the re-read after it (claudeResetClaimReserve) then still fit inside the
 	// turns' wait.
 	autoResetClaudePatience = 2*time.Minute + 15*time.Second
-	// autoResetCodexClaimBudget bounds one automatic Codex redeem: two usage
-	// reads, the credit list and the consume.
-	autoResetCodexClaimBudget = 2 * time.Minute
 	// autoResetBackUsed is how used a meter may read and count as back after
 	// a claim: half. A reset gives the meter back whole (the week or Fable
 	// meter reads 0%), so a reading near the limit after a claim says it did
@@ -610,8 +607,8 @@ func (s Server) autoResetClaimClaude(account accounts.Account, grant string, f a
 }
 
 // autoResetClaimCodex redeems a credit on account through the manual
-// routes' redeemAccountChecked, which reads usage live under the daemon-wide
-// redeem lock and consumes the available credit that expires soonest. At a
+// routes' redeemAccount, which reads usage live under the account's
+// claim lock and consumes the available credit that expires soonest. At a
 // reading moment the account is not yet at its limit, so the cooked rule is
 // lifted there (anytime). The last check sees the exact credit and the live
 // reading: a credit of a kind this daemon does not know is never redeemed;
@@ -621,7 +618,7 @@ func (s Server) autoResetClaimClaude(account accounts.Account, grant string, f a
 // 1% left; and §103's gate must pass on the live reading (holdBeforeSend).
 // Before the credit expires (§142) checkBeforeExpiry stands for all three.
 func (s Server) autoResetClaimCodex(account accounts.Account, f autoResetFacts) (autoResetClaimResult, []accounts.UsageWindow, resetReadAfter) {
-	ctx, cancel := context.WithTimeout(context.Background(), autoResetCodexClaimBudget)
+	ctx, cancel := context.WithTimeout(context.Background(), CodexRedeemBudget)
 	defer cancel()
 	sent := false
 	memory := s.AccountRef.sharedAutoResets()
@@ -650,7 +647,7 @@ func (s Server) autoResetClaimCodex(account accounts.Account, f autoResetFacts) 
 		sent = true
 		return nil
 	}
-	result := s.redeemAccountChecked(ctx, account, false, f.moment != autoResetAtTheWall, approve)
+	result := s.redeemAccount(ctx, account, redeemAsk{anytime: f.moment != autoResetAtTheWall, patient: true, approve: approve})
 	switch {
 	case result.Reset:
 		credit := ""
@@ -660,7 +657,7 @@ func (s Server) autoResetClaimCodex(account accounts.Account, f autoResetFacts) 
 		// As the failover redeem does: routing still holds the marks and the
 		// score that made the account unroutable. Cleared whatever the read
 		// after the consume got, so a turn sent again in place is not refused
-		// by the daemon itself (§99); redeemAccountChecked ended the
+		// by the daemon itself (§99); redeemAccount ended the
 		// admission pause.
 		if s.SchedulerRef != nil {
 			s.SchedulerRef.ClearExhausted(schedulerAccountProvider(accounts.ProviderCodex), account.ID)

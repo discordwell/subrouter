@@ -237,9 +237,9 @@ func (s Server) handleClaudeReset(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, response)
 }
 
-// claudeResetPacer spends one call's patience with Anthropic's 429s: every
-// wait, for every read and claim try, comes out of one bound.
-type claudeResetPacer struct {
+// resetPacer spends one claim's patience with the provider's 429s: every wait,
+// for every read and claim try, comes out of one bound.
+type resetPacer struct {
 	// patient is false for a preview: a preview never waits.
 	patient bool
 	bound   time.Duration
@@ -247,11 +247,11 @@ type claudeResetPacer struct {
 	tries   int
 }
 
-// wait sleeps before the next try after a 429: retryAfter when Anthropic sent
+// wait sleeps before the next try after a 429: retryAfter when the provider sent
 // one, else the next step of claudeResetBackoff. It reports false, without
 // waiting, when the wait would pass the bound or leave too little of ctx's
 // deadline for the claim, and false when ctx ends during it.
-func (p *claudeResetPacer) wait(ctx context.Context, retryAfter time.Duration) bool {
+func (p *resetPacer) wait(ctx context.Context, retryAfter time.Duration) bool {
 	if p == nil || !p.patient {
 		return false
 	}
@@ -276,25 +276,25 @@ func (p *claudeResetPacer) wait(ctx context.Context, retryAfter time.Duration) b
 	return true
 }
 
-func (p *claudeResetPacer) waitedSeconds() int64 {
+func (p *resetPacer) waitedSeconds() int64 {
 	if p == nil {
 		return 0
 	}
 	return int64(p.waited / time.Second)
 }
 
-// lockClaudeResetClaim takes account's claim lock -- one claim per account at
-// a time, start to finish, or two concurrent claims would each read the grant
-// as unused and send two requests -- waiting no longer than ctx.
-func (r *AccountRef) lockClaudeResetClaim(ctx context.Context, account string) (func(), error) {
+// lockResetClaim takes the claim lock of the account with autoResetKey key -- one
+// claim per account at a time, start to finish, or two concurrent claims would
+// each read the reset as unused and send two requests -- waiting no longer than ctx.
+func (r *AccountRef) lockResetClaim(ctx context.Context, key string) (func(), error) {
 	r.claudeResetMu.Lock()
-	if r.claudeResetClaimLocks == nil {
-		r.claudeResetClaimLocks = map[string]chan struct{}{}
+	if r.resetClaimLocks == nil {
+		r.resetClaimLocks = map[string]chan struct{}{}
 	}
-	lock, ok := r.claudeResetClaimLocks[account]
+	lock, ok := r.resetClaimLocks[key]
 	if !ok {
 		lock = make(chan struct{}, 1)
-		r.claudeResetClaimLocks[account] = lock
+		r.resetClaimLocks[key] = lock
 	}
 	r.claudeResetMu.Unlock()
 	unlock := func() { <-lock }
@@ -325,7 +325,7 @@ type claudeResetState struct {
 // readClaudeResetStatus reads account's block live with Claude Code's own
 // query, waiting out 429s through pacer. A 401/403 comes back at once as
 // *agentclaude.ResetHTTPError, never refreshed or retried.
-func (s Server) readClaudeResetStatus(work, caller context.Context, account accounts.Account, pacer *claudeResetPacer) (claudeResetState, error) {
+func (s Server) readClaudeResetStatus(work, caller context.Context, account accounts.Account, pacer *resetPacer) (claudeResetState, error) {
 	ref := s.AccountRef
 	for {
 		// A block is as old as the read that asked for it: stamped when it
@@ -361,7 +361,7 @@ func (s Server) readClaudeResetStatus(work, caller context.Context, account acco
 // readClaudeResetProfile reads account's profile, waiting out 429s through
 // pacer. Read on every call, never cached: the claim goes to the
 // organization of the login the account holds NOW.
-func (s Server) readClaudeResetProfile(work, caller context.Context, account accounts.Account, pacer *claudeResetPacer) (agentclaude.ResetProfile, error) {
+func (s Server) readClaudeResetProfile(work, caller context.Context, account accounts.Account, pacer *resetPacer) (agentclaude.ResetProfile, error) {
 	for {
 		profile, err := agentclaude.FetchResetProfile(work, s.AccountRef.client, account.Token)
 		var httpErr *agentclaude.ResetHTTPError
@@ -397,7 +397,7 @@ func (s Server) claudeReset(work, caller context.Context, request ClaudeResetReq
 			lockCtx, cancelLock = context.WithDeadline(caller, deadline.Add(-claudeResetClaimReserve))
 			defer cancelLock()
 		}
-		unlock, err := ref.lockClaudeResetClaim(lockCtx, profile.Name)
+		unlock, err := ref.lockResetClaim(lockCtx, autoResetKey(accounts.Account{ID: profile.Name, Provider: accounts.ProviderClaude}))
 		if err != nil {
 			response.Error = "another claim on this account was still running when this call gave up waiting for it; nothing was sent"
 			return response, http.StatusConflict
@@ -417,7 +417,7 @@ func (s Server) claudeReset(work, caller context.Context, request ClaudeResetReq
 			"a saved reset; only a browser login (sr claude addr) can"
 		return response, http.StatusOK
 	}
-	pacer := &claudeResetPacer{patient: !dryRun, bound: claudeResetRateLimitBound}
+	pacer := &resetPacer{patient: !dryRun, bound: claudeResetRateLimitBound}
 	defer func() { response.RateLimitWaitSeconds = pacer.waitedSeconds() }()
 
 	// The block to go by: the daemon's own recent read when it offers a
@@ -437,7 +437,7 @@ func (s Server) claudeReset(work, caller context.Context, request ClaudeResetReq
 	if state.status == nil {
 		reads := pacer
 		if request.lastMinutes && cached.status != nil {
-			reads = &claudeResetPacer{}
+			reads = &resetPacer{}
 		}
 		live, err := s.readClaudeResetStatus(work, caller, account, reads)
 		var httpErr *agentclaude.ResetHTTPError
