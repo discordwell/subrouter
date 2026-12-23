@@ -7462,3 +7462,12 @@ Five tests in `cmd/subrouter` are red under `sr-local-ci` on the Mac at every co
 - Knobs: none.
 - Code: `internal/proxy/token_usage.go` (`statedClient`), `internal/proxy/access_tokens.go` (`namedCaller`), `internal/proxy/remote_pool.go`
 - Tests: `TestTokenUsageClientPrecedence`, `TestAForwardNamesTheClientItIsFor`
+
+## 167. An account in use has its usage page read, for its saved resets
+
+- What: the usage page of a Claude account is read every two minutes as before §164, also while the headers of its answers keep its meters fresh. When the page is refused, the meters stay as fresh as the answers.
+- Why: §164 let the headers renew a reading that names paid usage. So the page of an account in use was never read again, and only the page has the saved resets. After a restart nobody knew the resets of the busy accounts: they were not chosen to be run to their limit, and one that is still busy in the last hour before its reset expires would have lost it.
+- An account that names no paid usage, such as a setup token's, is read as before.
+- Knobs: none.
+- Code: `internal/proxy/proxy.go` (`readUsageWindowsCached`, `usageWindowsEntry.pageDue`)
+- Tests: `TestABusyAccountsPageIsReadForItsReset`, which found no reset after three busy minutes before the change

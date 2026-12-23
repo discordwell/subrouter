@@ -242,6 +242,72 @@ func TestAnswersRenewAReadingThatNamesPaidUsage(t *testing.T) {
 	}
 }
 
+// TestABusyAccountsPageIsReadForItsReset: the answers of an account in use keep
+// its meters fresh, and only its usage page has its saved reset. The page was
+// never read again then, so the reset was unknown for as long as the account was
+// busy. When the page is refused, the meters stay as fresh as the answers.
+func TestABusyAccountsPageIsReadForItsReset(t *testing.T) {
+	account := passiveClaudeAccount("token", "grant-v1")
+	ref := &AccountRef{accounts: []accounts.Account{account}}
+	pages, refused := 0, false
+	client := &http.Client{Transport: proxyRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path != "/api/oauth/usage" {
+			t.Errorf("a request to %s", r.URL.Path)
+		}
+		pages++
+		status, body := http.StatusOK, fmt.Sprintf(`{"five_hour":{"utilization":1,"resets_at":%q},"seven_day":{"utilization":1,"resets_at":%q},`+
+			`"seven_day_oauth_apps":{"utilization":1,"resets_at":%[2]q},"extra_usage":{"is_enabled":true,"utilization":3},"cedar_ember":%s}`,
+			time.Now().Add(time.Hour).UTC().Format(time.RFC3339), time.Now().Add(72*time.Hour).UTC().Format(time.RFC3339),
+			resetBlock(true, true, false, false, 1, time.Now().Add(48*time.Hour)))
+		if refused {
+			status, body = http.StatusTooManyRequests, `{}`
+		}
+		return &http.Response{StatusCode: status, Header: http.Header{"Retry-After": {"900"}}, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+	})}
+	key := account.ID + "\x00" + string(account.Provider)
+	// Three minutes in which the account answers turns all the time.
+	busy := func() {
+		ref.usageWindowsMu.Lock()
+		entry := ref.usageWindows[key]
+		entry.at, entry.orderAt = entry.at.Add(-3*time.Minute), time.Time{}
+		entry.pageTried, entry.resetAt = entry.pageTried.Add(-3*time.Minute), entry.resetAt.Add(-3*time.Minute)
+		ref.usageWindows[key] = entry
+		fable := ref.claudeSupplemental[claudeSupplementalCacheKey(account)]
+		fable.at, fable.requestStarted = fable.at.Add(-3*time.Minute), time.Time{}
+		ref.claudeSupplemental[claudeSupplementalCacheKey(account)] = fable
+		ref.usageWindowsMu.Unlock()
+		if _, ok, _, _ := ref.observeClaudeQuotaHeaders(account, passiveClaudeAccountQuotaHeaders(), time.Now().Add(-time.Second)); !ok {
+			t.Fatal("calibration: the answer's headers were not taken")
+		}
+	}
+	read := func(when string, wantPages int, wantReset bool, wantWeek float64) {
+		t.Helper()
+		got := ref.readUsageWindowsCached(t.Context(), client, account)
+		if got.err != nil || !got.fresh {
+			t.Errorf("%s: fresh %t, error %v, want fresh figures", when, got.fresh, got.err)
+		}
+		if pages != wantPages {
+			t.Errorf("%s: the page was read %d times, want %d", when, pages, wantPages)
+		}
+		if known := ref.cachedUsageReset(account) != nil; known != wantReset {
+			t.Errorf("%s: the reset is known: %t, want %t", when, known, wantReset)
+		}
+		for _, w := range got.windows {
+			if w.Name == "7d" && w.UsedPercent != wantWeek {
+				t.Errorf("%s: the week reads %v%%, want %v%%", when, w.UsedPercent, wantWeek)
+			}
+		}
+	}
+	read("at first", 1, true, 1)
+	read("at once again", 1, true, 1)
+	busy()
+	read("after three busy minutes", 2, true, 1)
+	busy()
+	refused = true
+	read("when the page is refused", 3, false, 20)
+	read("while it is refused", 3, false, 20)
+}
+
 func TestPassiveClaudePartialFeatureHeadersKeepOlderBucketsAged(t *testing.T) {
 	account := passiveClaudeAccount("token", "grant-v1")
 	ref := &AccountRef{accounts: []accounts.Account{account}}
