@@ -1,0 +1,21 @@
+  provider renews a
+  provider renews b
+  provider responses as a (model gpt-5.6-codex)
+  provider responses as b (model gpt-5.6-codex)
+turn new-gpt gpt-5.6-codex -> 200 hello from b (x-subrouter-account codex-owner-HASH; x-subrouter-pool local)
+  provider responses as b (model gpt-5.6-codex)
+turn new-gpt gpt-5.6-codex -> 200 hello from b (x-subrouter-account codex-owner-HASH; x-subrouter-pool local)
+  provider responses as a (model gpt-5.6-codex)
+turn new-gpt gpt-5.6-codex -> 200 hello from a (x-subrouter-account codex-owner-HASH; x-subrouter-pool local)
+  provider responses as a (model gpt-5.6-codex)
+turn new-gpt gpt-5.6-codex -> 200 hello from a (x-subrouter-account codex-owner-HASH; x-subrouter-pool local)
+  provider messages as c (model claude-opus-5-6)
+  provider messages as d (model claude-opus-5-6)
+turn new-cla claude-opus-5-6 -> 200 hello from d (x-subrouter-account d; x-subrouter-pool local)
+  provider messages as d (model claude-opus-5-6)
+turn new-cla claude-opus-5-6 -> 200 hello from d (x-subrouter-account d; x-subrouter-pool local)
+  provider messages as c (model claude-opus-5-6)
+turn new-cla claude-opus-5-6 -> 200 hello from c (x-subrouter-account c; x-subrouter-pool local)
+  provider messages as c (model claude-opus-5-6)
+turn new-cla claude-opus-5-6 -> 200 hello from c (x-subrouter-account c; x-subrouter-pool local)
+read usage: a b c d
