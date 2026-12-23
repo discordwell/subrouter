@@ -433,10 +433,12 @@ func (w *World) allBooks(model string) string {
 var triedAgain = []int{429, 500, 502, 503, 504, 529}
 
 const (
-	holds    = 8 * time.Minute  // how long a turn waits out an outage
-	patience = 15 * time.Minute // how long a chat waits for a box that answers nothing
-	settles  = 2 * time.Minute  // how long after the roll of a limit nobody has to know of it yet
-	warmth   = 55 * time.Minute // a chat's cache is warm for an hour, less what a turn may take
+	holds          = 8 * time.Minute  // how long a turn waits out an outage
+	patience       = 15 * time.Minute // how long a chat waits for a box that answers nothing
+	settles        = 2 * time.Minute  // how long after the roll of a limit nobody has to know of it yet
+	waitsForAReset = 3 * time.Minute  // how long the chats of an account at its limit wait while its reset is claimed
+
+	warmth = 55 * time.Minute // a chat's cache is warm for an hour, less what a turn may take
 )
 
 // machineOf is where an account lives.
@@ -498,6 +500,9 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 	}
 	leftBy = leftBy || leftFor != "" && leftFor == a.By
 	lasted := w.lasted[id] + w.slowRenewal
+	if server := w.account(a.By); server != nil && slices.ContainsFunc(server.claims, func(c Ask) bool { return c.atLimit && c.at.After(began.Add(-waitsForAReset)) }) {
+		lasted += waitsForAReset
+	}
 	cut, home := w.cut[id], w.account(c.was)
 	couldStay := home != nil && home.can(c.model, began) && home.can(c.model, now) && now.Sub(home.rolled) > settles
 	w.mu.Unlock()
