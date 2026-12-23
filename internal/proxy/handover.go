@@ -567,7 +567,7 @@ func writeGoTo(w http.ResponseWriter, pin, reason string) {
 }
 
 // callerIsHere: the agent runs on this machine. Only then are this daemon's
-// accounts the machine's own, and preferred to a box's (LocalPreferenceRatio).
+// accounts the machine's own, and preferred to a box's (budget.Offer.SeenHere).
 // The owner, 2026-12-22: "The 2x priority is only for local system accounts
 // ... all box accounts are considered the same."
 func callerIsHere(r *http.Request) bool {

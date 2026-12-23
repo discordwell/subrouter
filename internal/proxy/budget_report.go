@@ -130,15 +130,21 @@ func (s Server) handleBudget(w http.ResponseWriter, r *http.Request) {
 			report.UnreadPeers[p.name()] = unread
 		}
 	}
-	sortBudgeted(report.Accounts)
+	if callerIsHere(r) {
+		for i := range report.Accounts {
+			entry := &report.Accounts[i]
+			entry.offer = entry.offer.SeenHere(entry.Pool == poolNameLocal)
+		}
+	}
+	sortBudgeted(report.Accounts, now)
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, report)
 }
 
 // sortBudgeted puts accounts by provider, and then in the model's order.
-func sortBudgeted(entries []BudgetedEntry) {
+func sortBudgeted(entries []BudgetedEntry, now time.Time) {
 	slices.SortFunc(entries, func(a, b BudgetedEntry) int {
-		return cmp.Or(cmp.Compare(a.Provider, b.Provider), budget.Compare(a.offer, b.offer), cmp.Compare(a.ID, b.ID))
+		return cmp.Or(cmp.Compare(a.Provider, b.Provider), budget.Compare(a.offer, b.offer, now), cmp.Compare(a.ID, b.ID))
 	})
 }
 

@@ -64,7 +64,7 @@ func TestSavedUsageBodiesGiveTheModelsOrder(t *testing.T) {
 		accounts.ProviderCodex: {"codex-04", "codex-03", "codex-06", "codex-07", "codex-05", "codex-01", "codex-02"},
 	} {
 		var got []string
-		sortBudgeted(all)
+		sortBudgeted(all, budgetNow)
 		for _, entry := range all {
 			if entry.Provider == provider {
 				got = append(got, entry.ID)
