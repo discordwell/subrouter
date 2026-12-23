@@ -7496,3 +7496,20 @@ Five tests in `cmd/subrouter` are red under `sr-local-ci` on the Mac at every co
 - Code: `internal/proxy/auto_reset_expiry.go` (`inLastMinutes`, `checkBeforeExpiry`), `internal/proxy/auto_reset_claim.go` (`autoResetLatch.rests`, `backUsedAfter`, `noteClaimGoesBy`), `internal/proxy/claude_reset.go` (`ClaudeResetRequest.lastMinutes`, `keepClaudeResetBlocks`), `internal/agents/claude/store.go` (`refreshProfileCredential`)
 - Tests: `TestTwelveResetsAreUsedOnceWhenEveryReadingIsRefused`, `TestOnlyASentClaimHoldsOffTheLastMinutes`, `TestALostAnswerInTheLastHourIsNeverFollowedByASecondClaim`, `TestAnOldReadingDoesNotSayWhatAClaimAdds`, `TestAClaimOnAnOldReadingIsSettledByALaterOne` and `TestTheLastMinutesGoByAReadingOfThisLoginOnly`. Before the change the twelve resets lapsed, and the lost answer was followed by a second claim. The net plays the same night as `twelve-resets-end-while-nobody-can-read-them`, and once more with a lost answer.
 - Amends: §142 (the live read before a claim), §46.7 (whose block a claim may go by), §93.2 (never twice), §160.2 (what holds off the next try)
+
+## 170. One wrong answer neither loses a saved reset nor uses two
+
+The net's builder played claims whose answers go wrong, on 2026-12-23. None of the faults below was seen live. The owner's rules: a reset is never used twice for one need, and one that is about to end is lost only when nothing else is possible.
+
+### 170.1. In the last hour, a Codex consume that OpenAI refused is tried again after ten minutes
+
+- What: §160.2 for Codex. In the last hour before a credit expires, a consume that OpenAI definitely refused holds back the next one for ten minutes and no longer. A definite refusal is any 4xx, a 429 too (§93.4), and a 200 whose `code` is `nothing_to_reset` or `no_credit`.
+- Why: `autoResetClaimCodex` never said that a claim was refused. So one 429 ended the last hour's tries, and the credit lapsed.
+- A 200 was taken for a redeem whatever it said. OpenAI answers a consume with 200 and a `code`, which Codex's own client reads as `reset`, `nothing_to_reset`, `no_credit` or `already_redeemed`. A refusal by code read `claimed`, and `sr codex reset` said the credit was redeemed. A code that nobody knows now counts as one that may have landed.
+- That answer need not name the credit. The daemon then takes the one it asked for, so a credit that is spent leaves its list.
+- Each try reads the account's usage and its credits live before it sends, as before. At the wall and on a reading a refused consume holds as before.
+- Not known: whether OpenAI answers `nothing_to_reset` to an account below its limit. If it does, such a credit can be used at the limit only.
+- Knobs: none.
+- Code: `internal/accounts/codex_reset.go` (`RateLimitResetConsumeError.UsedNothing`), `internal/proxy/auto_reset_claim.go` (`autoResetClaimCodex`), `internal/proxy/proxy.go` (`redeemAccountChecked`)
+- Tests: `TestARefusedConsumeIsTriedAgainInTheLastHour`, where before the change a 4xx got no second try and a refusal by code read as claimed; `TestRedeemRateLimitResetListsThenConsumes`
+- Amends: §160.2 (whose refusals), §93.4 (what a refused consume is)

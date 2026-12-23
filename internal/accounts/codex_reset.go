@@ -141,19 +141,33 @@ func ConsumeRateLimitResetCredit(ctx context.Context, client *http.Client, accou
 	if err := json.NewDecoder(res.Body).Decode(&out); err != nil {
 		return RateLimitResetCredit{}, err
 	}
+	// already_redeemed is that redeemRequestID did this redeem before.
+	if out.Code != "" && out.Code != "reset" && out.Code != "already_redeemed" {
+		return RateLimitResetCredit{}, &RateLimitResetConsumeError{StatusCode: res.StatusCode, Status: res.Status, Code: out.Code}
+	}
 	return out.Credit, nil
 }
 
-// RateLimitResetConsumeError is a consume the server answered with a status
-// other than 2xx. A 4xx refused the request, so the credit was not used; a
-// 5xx leaves that unknown (PATCHES §93.4).
+// RateLimitResetConsumeError is a consume that the server answered, and not with
+// a redeem: with a status other than 2xx, or with a code that says so.
 type RateLimitResetConsumeError struct {
 	StatusCode int
 	Status     string
+	Code       string
 }
 
 func (e *RateLimitResetConsumeError) Error() string {
+	if e.Code != "" {
+		return "consume rate-limit reset credit failed: OpenAI answered " + e.Code
+	}
 	return "consume rate-limit reset credit failed: " + e.Status
+}
+
+// UsedNothing reports a refusal: a 4xx, or one of the codes for which Codex's own
+// client says that no credit was used. Any other answer leaves that unknown
+// (PATCHES §93.4, §170.1).
+func (e *RateLimitResetConsumeError) UsedNothing() bool {
+	return e.StatusCode >= 400 && e.StatusCode < 500 || e.Code == "nothing_to_reset" || e.Code == "no_credit"
 }
 
 // FirstAvailableRateLimitResetCredit lists the account's credits and returns
@@ -217,7 +231,11 @@ func RedeemRateLimitResetIf(ctx context.Context, client *http.Client, account Ac
 			return RateLimitResetCredit{}, err
 		}
 	}
-	return ConsumeRateLimitResetCredit(ctx, client, account, credit.ID, NewUUIDv4())
+	redeemed, err := ConsumeRateLimitResetCredit(ctx, client, account, credit.ID, NewUUIDv4())
+	if err == nil && redeemed.ID == "" { // the answer need not name it
+		redeemed, redeemed.Status = credit, "redeemed"
+	}
+	return redeemed, err
 }
 
 // applyCodexWhamHeaders sets the headers Codex.app sends to the wham API

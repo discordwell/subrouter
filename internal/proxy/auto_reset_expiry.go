@@ -29,7 +29,7 @@ const autoResetNotClaimedMessage = "auto reset: a saved reset is about to expire
 
 const (
 	// autoResetExpiryLead is how long before its expiry a reset is claimed. A
-	// claim that sent nothing, or that Anthropic refused (§160.2), is tried again
+	// claim that sent nothing, or that the provider refused (§160.2), is tried again
 	// after autoResetClaimFloor, so an hour holds six tries, and an outage of 50
 	// minutes leaves one. A longer lead costs budget: what the account burns
 	// after the claim is not given back, 0.6% of a week an hour on pace and 4.7%
