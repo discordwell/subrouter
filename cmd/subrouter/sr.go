@@ -1634,8 +1634,9 @@ func (r srRunner) status(ctx context.Context, opts srStatusOptions) error {
 	// ~/.codex is the person's own login, never the pool's, and to look is no
 	// request to change the pool. `sr import` stays the explicit way.
 	if opts.json {
-		// The accounts of this machine alone, as one JSON document: the schema
-		// has no place for a box.
+		// The accounts of this machine alone, as one JSON document, and whether
+		// each box answers.
+		boxes := r.startBoxReads(ctx)
 		rows, notice, err := r.localRows(ctx)
 		if err != nil {
 			return err
@@ -1643,7 +1644,8 @@ func (r srRunner) status(ctx context.Context, opts srStatusOptions) error {
 		if notice != "" {
 			fmt.Fprintln(r.errOut, notice)
 		}
-		return writeSRStatusJSON(r.out, rows, "", time.Now())
+		<-boxes.done
+		return writeSRStatusJSON(r.out, rows, "", time.Now(), boxes.boxes...)
 	}
 	boxes := r.startBoxReads(ctx)
 	rows, notice, err := r.localRows(ctx)

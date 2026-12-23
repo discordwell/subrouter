@@ -46,6 +46,16 @@ type srStatusJSON struct {
 	// status came from local state or the hosted service.
 	Server    *string                          `json:"server"`
 	Providers map[string]*srStatusProviderJSON `json:"providers"`
+	// Boxes are the other machines that this one's daemon uses. Their accounts
+	// are not in here.
+	Boxes []srStatusBoxJSON `json:"boxes,omitempty"`
+}
+
+type srStatusBoxJSON struct {
+	Name          string    `json:"name"`
+	LastAnswerAt  time.Time `json:"last_answer_at,omitzero"`
+	NoAnswerSince time.Time `json:"no_answer_since,omitzero"`
+	Error         string    `json:"error,omitempty"`
 }
 
 type srStatusProviderJSON struct {
@@ -272,7 +282,7 @@ func srStatusAccountFromRow(row srUsageRow, now time.Time) srStatusAccountJSON {
 }
 
 // buildSRStatusJSON groups rows by provider in their display order.
-func buildSRStatusJSON(rows []srUsageRow, server string, now time.Time) srStatusJSON {
+func buildSRStatusJSON(rows []srUsageRow, server string, now time.Time, boxes []boxRead) srStatusJSON {
 	result := srStatusJSON{
 		SchemaVersion: srStatusJSONSchemaVersion,
 		GeneratedAt:   now.UTC().Truncate(time.Second).Format(time.RFC3339),
@@ -280,6 +290,9 @@ func buildSRStatusJSON(rows []srUsageRow, server string, now time.Time) srStatus
 	}
 	if server != "" {
 		result.Server = &server
+	}
+	for _, box := range boxes {
+		result.Boxes = append(result.Boxes, srStatusBoxJSON{box.name, box.asOf, box.failing, box.reason})
 	}
 	for _, row := range rows {
 		account := srStatusAccountFromRow(row, now)
@@ -301,10 +314,10 @@ func buildSRStatusJSON(rows []srUsageRow, server string, now time.Time) srStatus
 	return result
 }
 
-func writeSRStatusJSON(out io.Writer, rows []srUsageRow, server string, now time.Time) error {
+func writeSRStatusJSON(out io.Writer, rows []srUsageRow, server string, now time.Time, boxes ...boxRead) error {
 	encoder := json.NewEncoder(out)
 	encoder.SetIndent("", "  ")
-	return encoder.Encode(buildSRStatusJSON(rows, server, now))
+	return encoder.Encode(buildSRStatusJSON(rows, server, now, boxes))
 }
 
 // serverStatusJSONFor is the --json form of serverStatusFor. It skips the

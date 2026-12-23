@@ -8,6 +8,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/proxy"
@@ -46,7 +47,7 @@ func (r srRunner) statusOne(ctx context.Context, selector string) error {
 		}
 		place := accountPlace{heading: box.heading(), rows: usageRowsFromServerUsageStatuses(box.statuses)}
 		if !box.current {
-			place.warning = boxUnreachable + box.reason
+			place.warning, _ = box.silence(time.Now())
 		}
 		places = append(places, place)
 	}
