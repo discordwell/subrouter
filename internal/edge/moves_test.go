@@ -29,6 +29,7 @@ type move struct {
 	private bool          // the laptop too goes by the private address
 	keeps   bool          // the old computer keeps whoever connects waiting, and passes him on once the new daemon answers
 	follows time.Duration // from then on until the fixed address moves
+	last    time.Duration // then the old computer drops first packets and lets answers run for so long, and closes the rest
 	noList  time.Duration // for so long the new daemon has no list of the machines that may ask it
 }
 
@@ -301,9 +302,21 @@ func (s *Stage) moved(how move) {
 		close(answers)
 		time.Sleep(how.follows)
 		// The fixed address follows. What was open to the old one breaks, or falls silent if the old computer still had it.
+		if how.last > 0 {
+			for _, name := range []string{"b1", "bx"} {
+				s.set(name, func(a *Account) { a.Next = []Answer{{Slow: 60 * time.Second}} })
+			}
+			for _, model := range []string{opus, gpt} {
+				send(tunnel.chat("long-"+model[:3], model), 0)
+				send(tunnel.chat("late-"+model[:3], model), 5*time.Second)
+			}
+			time.Sleep(time.Second)
+			s.lab.closed(Trouble{To: one.name, Err: errSilent}, how.last)
+			time.Sleep(how.last)
+		}
 		if how.keeps {
 			for _, from := range []*Machine{mac, two, tunnel} {
-				s.lab.net.lose(from.id, one.name, true)
+				s.lab.net.lose(from.id, one.name, how.last == 0)
 			}
 		}
 		s.lab.net.mu.Lock()
@@ -352,6 +365,9 @@ var movingAway = []Scenario{
 	{"a-box-moves-within-seven-minutes", virtual, func(s *Stage) { s.moved(move{gap: 7 * time.Minute, told: 10 * time.Second}) }},
 	{"a-box-moves-and-keeps-whoever-comes-waiting", virtual, func(s *Stage) {
 		s.moved(move{gap: 90 * time.Second, told: 10 * time.Second, keeps: true, follows: 60 * time.Second})
+	}},
+	{"a-box-moves-and-closes-what-still-runs", virtual, func(s *Stage) {
+		s.moved(move{gap: 90 * time.Second, told: 10 * time.Second, keeps: true, follows: 60 * time.Second, last: 15 * time.Second})
 	}},
 	{"a-box-moves-and-its-old-address-is-asked-for-a-while", virtual, func(s *Stage) {
 		s.moved(move{gap: 2 * time.Minute, told: 45 * time.Second, private: true})
