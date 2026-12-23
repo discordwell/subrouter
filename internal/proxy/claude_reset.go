@@ -455,12 +455,15 @@ func (s Server) claudeReset(work, caller context.Context, request ClaudeResetReq
 			state, grant = cached, g
 		}
 	}
+	metersAt := state.at // when state's windows were read
 	if state.status == nil {
 		reads := pacer
 		if request.lastMinutes && cached.status != nil {
 			reads = &resetPacer{}
 		}
 		live, err := s.readClaudeResetStatus(work, caller, account, reads)
+		// A page that says nothing of the resets is no answer about them (§170.7).
+		silent := err == nil && (live.status == nil || agentclaude.ResetStatusUnread(live.status)) && (!request.readLive || request.lastMinutes)
 		var httpErr *agentclaude.ResetHTTPError
 		switch {
 		case err != nil && errors.As(err, &httpErr) && httpErr.Unauthorized():
@@ -471,22 +474,27 @@ func (s Server) claudeReset(work, caller context.Context, request ClaudeResetReq
 		case err != nil && request.readLive && !request.lastMinutes:
 			response.Refusal = "the live reading before the claim failed: " + err.Error()
 			return response, http.StatusOK
-		case err != nil && cached.status != nil && time.Since(cached.at) < claudeResetCacheFallback &&
+		case (err != nil || silent) && cached.status != nil && time.Since(cached.at) < claudeResetCacheFallback &&
 			!(asks && earlier.fate(earlier.claudeListing(ref.sharedAutoResets(), cached)) == claimFateUnknown):
 			// The live read stayed unreadable (a 429 past the bound, a 5xx):
 			// the daemon's last read is the best there is, and the claim's
 			// answer is Anthropic's word either way.
 			if s.Logger != nil {
 				s.Logger.Warn("claude reset status read failed; using the cached block", "account", profile.Name,
-					"error", err, "cached_age", now.Sub(cached.at).Round(time.Second).String())
+					"error", err, "silent", silent, "cached_age", now.Sub(cached.at).Round(time.Second).String())
 			}
-			state = cached
+			state, metersAt = cached, cached.at
+			if g, _ := chooseClaudeResetGrant(cached.status, request.GrantID, now); silent && g != nil {
+				if _, read := autoResetReadingsIn(accounts.ProviderClaude, live.windows, live.at)[claudeKind(*g).meter()]; read {
+					state.windows, metersAt = live.windows, live.at // of the meter it does speak
+				}
+			}
 		case err != nil:
 			response.Error = err.Error()
 			response.Windows = live.windows
 			return response, http.StatusOK
 		default:
-			state = live
+			state, metersAt = live, live.at
 		}
 	}
 	// The reads may have waited out 429s: judge the grant now.
@@ -550,7 +558,7 @@ func (s Server) claudeReset(work, caller context.Context, request ClaudeResetReq
 		return response, http.StatusOK
 	}
 	if request.check != nil {
-		if err := request.check(state.windows, state.at); err != nil {
+		if err := request.check(state.windows, metersAt); err != nil {
 			response.Refusal = err.Error()
 			return response, http.StatusOK
 		}

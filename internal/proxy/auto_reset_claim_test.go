@@ -77,6 +77,8 @@ type claudeClaimProfile struct {
 	// still shows instead (claudeClaimFake.behind).
 	used  int
 	shown *claudeClaimProfile
+	// silent leaves the resets out of its usage page.
+	silent bool
 }
 
 // claudeClaimFake is a fake Anthropic shared by every daemon that holds its
@@ -175,6 +177,9 @@ func (f *claudeClaimFake) anthropic(req *http.Request) (*http.Response, error) {
 		}
 		if p.block != nil {
 			p.block(block)
+		}
+		if p.silent {
+			block = nil
 		}
 		roll := 3 * 24 * time.Hour
 		if p.roll > 0 {
