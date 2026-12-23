@@ -74,12 +74,12 @@ func (m *Machine) shows(rows []Row, now time.Time) {
 				a.out(m.lab.judge, w.At, now) // perhaps not a reading, but that a turn was refused
 				continue
 			case w.Name == "oauth-apps-weekly":
-				name, which, told = "Fable", 1, func(t Told) (int, time.Time) { return t.fable, t.weekRolls }
+				name, which, told = "Fable", 1, func(t Told) (int, time.Time) { return t.fable, t.fableRolls }
 			case w.Feature != "" || w.Name == "extra":
 				continue
 			case w.Name == "5h" || w.LimitWindowSeconds == int64(five.Seconds()):
 				name, which, told = "five hours", 2, func(t Told) (int, time.Time) { return t.five, t.fiveRolls }
-			case w.LimitWindowSeconds != int64(week.Seconds()):
+			case a.Meters == byUse || w.LimitWindowSeconds != int64(a.period().Seconds()):
 				continue
 			}
 			used, rolls := told(last)
@@ -105,7 +105,7 @@ func (a *Account) out(j *Judge, until, now time.Time) {
 	if (a.Week >= 100 || a.Five >= 100 || a.Fable >= 100) && until.Sub(now) <= 10*time.Minute {
 		return // it is, and the daemon does not know for how long
 	}
-	if now.Before(a.catchesUp) || a.Meters == byUse || a.Week >= 100 && near(a.WeekRolls) || a.Five >= 100 && near(a.FiveRolls) || a.Fable >= 100 && near(a.WeekRolls) || until.Sub(now) < 2*time.Minute {
+	if now.Before(a.catchesUp) || a.Meters == byUse || a.WorkspaceFull || a.Week >= 100 && near(a.WeekRolls) || a.Five >= 100 && near(a.FiveRolls) || a.Fable >= 100 && near(a.fableRolls()) || until.Sub(now) < 2*time.Minute {
 		return
 	}
 	a.wrongly(j, 3, now, "%s at %s: the page calls it used up until %s. By its provider's books %.0f%% of the week are used until %s, %.0f%% of the five hours until %s, %.0f%% of Fable", a.Name, now.UTC().Format("Mon 15:04:05"), at(until), a.Week, at(a.WeekRolls), a.Five, at(a.FiveRolls), a.Fable)
@@ -240,6 +240,9 @@ func (s *Stage) lessons(all []lesson) {
 			return at.Add(time.Since(s.lab.began))
 		}
 		a.WeekRolls, a.FiveRolls = rolls(a.WeekRolls, 26), rolls(a.FiveRolls, 3)
+		if !a.FableRolls.IsZero() {
+			a.FableRolls = rolls(a.FableRolls, 0)
+		}
 		b := &Account{Name: fmt.Sprintf("b%d", n), Codex: a.Codex, Week: 97, WeekRolls: rolls(time.Time{}, 140)} // it takes chats when it must
 		if l.single {
 			b.Week = 100
@@ -290,6 +293,8 @@ func (s *Stage) lessons(all []lesson) {
 					door.deploy()
 				case "refill":
 					s.set(a.Name, func(a *Account) { a.Week, a.Five, a.Fable, a.before = 0, 0, 0, nil })
+				case "let in":
+					s.set(a.Name, func(a *Account) { a.Barred, a.BarredTurns = false, false })
 				case "sign in":
 					s.set(a.Name, func(a *Account) { a.signIn(time.Now()) })
 					m.call("POST", "/_subrouter/account-import", a.imported())

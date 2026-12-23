@@ -1,0 +1,360 @@
+//go:build edge
+
+package edge
+
+import (
+	"fmt"
+	"strings"
+	"time"
+)
+
+func init() { scenarios = append(scenarios, knows...) }
+
+// starts has the machine begin three chats one after the other, and is the accounts that they went to and how many turns were
+// refused by a provider on the way.
+func (s *Stage) starts(m *Machine, name string) string {
+	s.mu.Lock()
+	before := len(s.calls)
+	s.mu.Unlock()
+	by := []string{}
+	s.quietly(func() {
+		for i := range 3 {
+			went := m.chat(fmt.Sprintf("%s-%d", name, i), opus).turn().By
+			if went == "" {
+				went = "nobody"
+			}
+			by = append(by, strings.Split(went, "-")[0])
+		}
+	})
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	refused := 0
+	for _, c := range s.calls[before:] {
+		if c.Turn != "" && c.Kind != "begun" {
+			refused++
+		}
+	}
+	return fmt.Sprintf("three new chats go to %s, after %d refusals", strings.Join(by, ", "), refused)
+}
+
+// What a daemon knows of its accounts, in situations in which the providers' last word is old, or comes from somebody else.
+var knows = []Scenario{
+	{"what-lies-on-another-day-than-the-week", virtual, func(s *Stage) {
+		in := func(minutes float64) time.Time { return time.Now().Add(time.Duration(minutes * float64(time.Minute))) }
+		spent := func(a *Account) { a.Fable = 100 }
+		unread := func(a *Account) { a.Fable, a.NoUsage = 100, true }
+		s.lessons([]lesson{
+			{words: "Fable is used up and rolls after 47 minutes, days before the week", first: Account{WeekRolls: in(7000), FableRolls: in(47)}, hits: spent, models: []string{fable, opus}},
+			{words: "the same, and nobody may read the usage page", first: Account{WeekRolls: in(7000), FableRolls: in(47)}, hits: unread, models: []string{fable, opus}},
+			{words: "the same, and the daemon is restarted after ten minutes", first: Account{WeekRolls: in(7000), FableRolls: in(47)}, hits: unread, models: []string{fable, opus}, after: map[int]string{10: "restart"}},
+			{words: "the same, on a box", box: true, first: Account{WeekRolls: in(7000), FableRolls: in(47)}, hits: unread, models: []string{fable, opus}},
+			{words: "the week rolls after 47 minutes, and Fable is used up for days after that", first: Account{Week: 80, WeekRolls: in(47), FableRolls: in(4000)}, hits: spent, models: []string{fable, opus}},
+			{words: "the week is used up, and the five hours roll after 22 minutes", first: Account{Five: 60, FiveRolls: in(22), WeekRolls: in(67)}, hits: func(a *Account) { a.Week = 100 }, single: true},
+			{words: "Codex: thirty days are used up, and roll after 47 minutes", first: Account{Codex: true, Meters: byMonth, WeekRolls: in(47)}, hits: func(a *Account) { a.Week = 100 }, single: true},
+			{words: "Codex on its socket: the workspace of a seat that is billed by use has reached its limit", socket: true, first: Account{Codex: true, Meters: byUse, WeekRolls: in(20000)}, hits: func(a *Account) { a.Week = 100 }},
+			{words: "Codex: the workspace of a plan has spent its money, and the plan's own limits read well", first: Account{Codex: true}, hits: func(a *Account) { a.WorkspaceFull = true }},
+			{words: "Codex on its socket: the same", socket: true, first: Account{Codex: true}, hits: func(a *Account) { a.WorkspaceFull = true }},
+			{words: "Codex on its socket: a seat that is billed by use has reached its limit, and the usage page does not show it for two hours", socket: true, first: Account{Codex: true, Meters: byUse, WeekRolls: in(20000)}, hits: func(a *Account) { a.old(2 * time.Hour); a.Week = 100 }},
+		})
+	}},
+	{"a-login-is-barred-and-can-be-renewed", virtual, func(s *Stage) {
+		barred, turns := func(a *Account) { a.Barred = true }, func(a *Account) { a.BarredTurns = true }
+		s.lessons([]lesson{
+			{words: "Anthropic lets nobody in with a login, and renews it all the same", hits: barred},
+			{words: "the same, and somebody signs in again after half an hour, in vain", hits: barred, after: map[int]string{30: "sign in"}},
+			{words: "the same, and Anthropic lets him in again after half an hour", hits: barred, after: map[int]string{30: "let in"}},
+			{words: "the same, and the daemon is restarted after ten minutes", hits: barred, after: map[int]string{10: "restart"}},
+			{words: "the same, and the login is renewed every twelve minutes", first: Account{LoginFor: 12 * time.Minute}, hits: barred},
+			{words: "the same, on a box", box: true, hits: barred, after: map[int]string{30: "let in"}},
+			{words: "Anthropic refuses the turns of a login alone, and its usage page reads well", hits: turns},
+			{words: "the same, and the login is renewed every twelve minutes", first: Account{LoginFor: 12 * time.Minute}, hits: turns},
+			{words: "the same, and the daemon is restarted too", first: Account{LoginFor: 12 * time.Minute}, hits: turns, after: map[int]string{40: "restart"}},
+		})
+	}},
+	{"a-box-has-room-again-while-the-laptop-is-quiet", virtual, func(s *Stage) {
+		// Nobody else has room. The laptop heard that the box's account was used up, and asks nobody until somebody types again.
+		for n, c := range []struct {
+			words string
+			full  func(*Account)
+			back  func(*Machine, *Account)
+		}{
+			{"its five hours roll", func(a *Account) { a.Five, a.FiveRolls = 100, time.Now().Add(6*time.Minute) }, nil},
+			{"its week rolls", func(a *Account) { a.Week, a.WeekRolls = 100, time.Now().Add(6*time.Minute) }, nil},
+			{"somebody uses a reset of it on the box", func(a *Account) { a.Week, a.Resets = 100, []*Reset{reset("week_reset", 300)} }, func(box *Machine, a *Account) {
+				s.set(a.Name, func(a *Account) { a.Fable = 100 }) // else the command refuses: he-asks-for-a-reset-after-a-refusal
+				box.settle()
+				box.says("claude", "reset", a.Name, "--yes")
+			}},
+			{"Anthropic gives it back early", func(a *Account) { a.Week = 100 }, func(box *Machine, a *Account) { s.set(a.Name, func(a *Account) { a.Week = 0 }); box.settle() }},
+			{"somebody adds another account to the box", func(a *Account) { a.Week = 100 }, func(box *Machine, a *Account) { box.hold(liked("new-" + a.Name)) }},
+		} {
+			for _, quiet := range []time.Duration{3 * time.Minute, 9 * time.Minute, 40 * time.Minute} {
+				name := func(a string) string { return fmt.Sprintf("%s-%d-%d", a, n, int(quiet.Minutes())) }
+				mac, box := s.lab.machine(name("mac")), s.lab.machine(name("box"), "SUBROUTER_AUTO_RESET=0").box()
+				mac.up()
+				box.up()
+				mac.hold(&Account{Name: name("m1"), Week: 100, WeekRolls: hours(90)})
+				b1 := liked(name("b1"))
+				box.hold(b1)
+				mac.knows(box)
+				chat := mac.chat(name("s"), opus)
+				var a Answered
+				tries := 0
+				s.quietly(func() {
+					chat.turn()
+					s.set(b1.Name, c.full)
+					chat.turn()
+					time.Sleep(6*time.Minute + time.Second)
+					if c.back != nil {
+						s.World.byHand = true
+						c.back(box, b1)
+						s.World.byHand = false
+					}
+					time.Sleep(quiet)
+					for tries < 5 && a.Code != 200 {
+						a = chat.turn()
+						tries++
+						time.Sleep(20 * time.Second)
+					}
+				})
+				s.say("%s, and the laptop is quiet for %d minutes after that: answered at try %d by %s, within half a minute: %v", c.words, int(quiet.Minutes()), tries, strings.Split(a.By, "-")[0], a.Took < 30*time.Second)
+				mac.leaves()
+				box.leaves()
+			}
+		}
+	}},
+	{"a-chats-account-has-room-again-while-the-laptop-is-quiet", virtual, func(s *Stage) {
+		// Others use up the five hours of the chat's account on a box, and the laptop hears of it. Then nobody types for a while,
+		// and the hours roll. The chat's cache is warm there, and the laptop's own account has room.
+		for n, quiet := range []time.Duration{3 * time.Minute, 6 * time.Minute, 12 * time.Minute, 30 * time.Minute} {
+			name := func(a string) string { return fmt.Sprintf("%s-%d", a, n) }
+			mac, box := s.lab.machine(name("mac")), s.lab.machine(name("box")).box()
+			mac.up()
+			box.up()
+			mac.hold(disliked(name("m1")))
+			box.hold(liked(name("b1")))
+			mac.knows(box)
+			c := mac.chat(name("s"), opus)
+			s.quietly(func() {
+				c.turn()
+				s.set(name("b1"), func(a *Account) { a.Five, a.FiveRolls = 100, time.Now().Add(3*time.Minute) })
+				box.settle()
+				time.Sleep(time.Minute)
+				mac.call("GET", "/_subrouter/peers/usage-status", nil) // somebody looks at the laptop
+				mac.chat(name("other"), opus).turn()
+				time.Sleep(2*time.Minute + quiet)
+				c.turn()
+			})
+			s.say("the five hours of b1 rolled %d minutes ago, and nobody typed since: the chat that lives there goes on on %s", int(quiet.Minutes()), strings.Split(c.was, "-")[0])
+			mac.leaves()
+			box.leaves()
+		}
+	}},
+	{"what-a-daemon-knows-when-it-starts", virtual, func(s *Stage) {
+		// Nobody may read the usage page from some time before the start until long after it, so the daemon goes by what it wrote
+		// down. The first account is the one that chats go to, and the second one that they go to when they must.
+		for n, c := range []struct {
+			words string
+			hits  func(*Account)
+			quiet time.Duration
+		}{
+			{"the first has room", func(*Account) {}, 0},
+			{"the first is used up for a day", func(a *Account) { a.Week = 100 }, 0},
+			{"the five hours of the first are used up", func(a *Account) { a.Five, a.FiveRolls = 100, time.Now().Add(30*time.Minute) }, 0},
+			{"the first refuses a turn and says to wait for eight minutes", func(a *Account) { a.Next = []Answer{{Shed: true, Wait: 8 * time.Minute}} }, 0},
+			{"the login of the first has ended", func(a *Account) { a.Dead = true }, 0},
+		} {
+			for _, after := range []time.Duration{4 * time.Minute, 20 * time.Minute, 90 * time.Minute} {
+				for _, how := range []string{"restarted", "updated"} {
+					name := func(a string) string { return fmt.Sprintf("%s-%d-%d-%s", a, n, int(after.Minutes()), how) }
+					m := s.lab.machine(name("m"))
+					m.up()
+					first, second := liked(name("first")), disliked(name("second"))
+					m.hold(first, second)
+					s.quietly(func() {
+						m.chat(name("s"), opus).turn()
+						s.set(first.Name, c.hits)
+						m.chat(name("t"), opus).turn()
+						m.settle()
+						for _, a := range []*Account{first, second} {
+							s.set(a.Name, func(a *Account) { a.NoUsage = true })
+						}
+						time.Sleep(after)
+						if how == "restarted" {
+							m.restart()
+						} else {
+							m.deploy()
+						}
+						time.Sleep(5 * time.Second)
+					})
+					s.say("%s, and the daemon is %s %d minutes after its last reading: %s", c.words, how, int(after.Minutes()), s.starts(m, name("n")))
+					m.leaves()
+				}
+			}
+		}
+	}},
+	{"a-new-login-while-the-usage-page-holds-off-the-old-one", virtual, func(s *Stage) {
+		// Anthropic holds off whoever asks, by his login. A new login may ask at once.
+		for n, ended := range []bool{false, true} {
+			m := s.lab.machine(fmt.Sprintf("m%d", n))
+			m.up()
+			a, b := liked(fmt.Sprintf("a%d", n)), disliked(fmt.Sprintf("b%d", n))
+			m.hold(a, b)
+			s.watch(m)
+			time.Sleep(3 * time.Minute)
+			s.set(a.Name, func(a *Account) {
+				a.SaysWhen, a.Refused = true, []span{{time.Now(), time.Now().Add(3 * time.Hour)}}
+				a.Dead = ended
+			})
+			time.Sleep(20 * time.Minute)
+			s.set(a.Name, func(a *Account) { a.signIn(time.Now()); a.Refused, a.Week = nil, 85 })
+			m.call("POST", "/_subrouter/account-import", a.imported())
+			minutes := 0
+			for ; minutes < 60; minutes++ {
+				if row := m.row(m.page(), a); row != nil && len(row.Windows) > 1 && row.Windows[1].UsedPercent > 80 {
+					break
+				}
+				time.Sleep(time.Minute)
+			}
+			s.say("the old login had ended: %v. Somebody signs in again, and the page shows what is used now after %d minutes. Then %s", ended, minutes, s.starts(m, fmt.Sprintf("m%d-n", n)))
+			m.leaves()
+		}
+	}},
+	{"he-asks-for-a-reset-after-a-refusal", virtual, func(s *Stage) {
+		// He asks because a chat has just met the limit. The daemon has that refusal in its books beside the figures that it read.
+		s.World.byHand = true
+		for n, c := range []struct {
+			words        string
+			codex, boxed bool
+			fable        bool // the limit and the reset are Fable's
+			unread       bool // and nobody may read the usage page since
+		}{{"Claude", false, false, false, false}, {"Claude, on a box, and he asks at his laptop", false, true, false, false}, {"Claude, and it is Fable's", false, false, true, false},
+			{"Claude, and nobody may read the usage page since", false, false, false, true}, {"Codex", true, false, false, false}} {
+			mac := s.lab.machine(fmt.Sprintf("m%d", n), "SUBROUTER_AUTO_RESET=0")
+			mac.up()
+			holds := mac
+			if c.boxed {
+				holds = s.lab.machine(fmt.Sprintf("box%d", n), "SUBROUTER_AUTO_RESET=0", "SUBROUTER_PUBLIC_ADMIN=1").box().joins()
+				holds.up()
+			}
+			a := &Account{Name: fmt.Sprintf("a%d", n), Codex: c.codex, Week: 40, Fable: 20, WeekRolls: hours(90), Resets: []*Reset{reset("week_reset", 300)}}
+			a.Resets[0].Fable = c.fable
+			holds.hold(a)
+			if c.boxed {
+				mac.servedBy(true, false, holds)
+				mac.knows(holds)
+			}
+			s.watch(holds)
+			model, command := opus, []string{"claude", "reset", a.Name, "--yes"}
+			switch {
+			case c.codex:
+				model, command = gpt, []string{"codex", "reset", a.Name + "@example.com", "--yes"}
+			case c.fable:
+				model = fable
+			}
+			chat := mac.chat(fmt.Sprintf("s%d", n), model)
+			tries, said := 0, ""
+			s.quietly(func() {
+				chat.turn()
+				s.set(a.Name, func(a *Account) {
+					if a.NoUsage = c.unread; c.fable {
+						a.Fable = 100
+					} else {
+						a.Week = 100
+					}
+				})
+				chat.turn()
+				for ; tries < 4 && len(a.Resets[0].Claimed) == 0; tries++ {
+					time.Sleep(time.Duration(tries*tries) * time.Minute)
+					said = must2(mac.tries(command...))
+				}
+			})
+			used := len(a.Resets[0].Claimed)
+			if used == 0 && !c.unread {
+				s.judge.broke(resetOnceNeverLapses, "%s: %s is used up and holds a reset, and nobody can use it by hand: %s", c.words, a.Name, said)
+			}
+			lines := strings.Split(strings.TrimSpace(said), "\n")
+			s.say("%s: asked %d times, used %d times. The last answer: %s", c.words, tries, used, lines[len(lines)-1])
+			mac.leaves()
+			if c.boxed {
+				holds.leaves()
+			}
+		}
+	}},
+	{"a-seat-that-costs-money-and-nobody-can-read-it", virtual, func(s *Stage) {
+		for n, how := range []string{"goes on", "is restarted"} {
+			m := s.lab.machine(fmt.Sprintf("m%d", n))
+			m.up()
+			seat := &Account{Name: fmt.Sprintf("seat%d", n), Codex: true, Meters: byUse, Week: 10, WeekRolls: hours(400)}
+			plans := []*Account{{Name: fmt.Sprintf("p%d", n), Codex: true, Week: 30, WeekRolls: hours(100)}, {Name: fmt.Sprintf("q%d", n), Codex: true, Week: 97, WeekRolls: hours(120)}}
+			m.hold(append(plans, seat)...)
+			for _, a := range append(plans, seat) {
+				s.set(a.Name, func(a *Account) { a.NoUsage = true })
+			}
+			time.Sleep(40 * time.Minute)
+			if how == "is restarted" {
+				m.restart()
+			}
+			by := []string{}
+			s.quietly(func() {
+				for i := range 6 {
+					by = append(by, m.chat(fmt.Sprintf("m%d-%d", n, i), gpt).turn().By[:1])
+				}
+			})
+			s.say("for forty minutes nobody can read the limits of two plans and of a seat that is billed by use, and the daemon %s: six chats go to %s", how, strings.Join(by, " "))
+			m.leaves()
+		}
+	}},
+	{"the-last-hour-and-one-thing-more", virtual, func(s *Stage) {
+		at := func(name string, codex bool, held ...*Reset) *Account {
+			a := &Account{Name: name, Codex: codex, Week: 30, WeekRolls: hours(100), Resets: held}
+			if codex {
+				a.Week = 70
+			}
+			return a
+		}
+		fails := func(from, count int) func(*Machine) {
+			return func(m *Machine) {
+				time.Sleep(time.Duration(from) * time.Minute)
+				m.lab.set(m.accounts()[0].Name, func(a *Account) { a.FailedLists = count })
+			}
+		}
+		month := func(rolls float64) *Account {
+			a := at("a", true, reset("credit", 4))
+			a.Meters, a.WeekRolls = byMonth, hours(rolls)
+			return a
+		}
+		first := at("a", true, reset("credit", 4))
+		first.FailedLists = 1
+		three := func() (all []*Account) {
+			for _, name := range []string{"a", "b", "c"} {
+				all = append(all, at(name, false, reset("week_reset", 4)))
+			}
+			return all
+		}
+		s.fates([]fate{
+			{words: "Codex, and one question for its credits fails two hours before", uses: "1", hold: only(at("a", true, reset("credit", 4))), model: gpt, pace: 0.6, lasts: 5, meanwhile: fails(119, 1)},
+			{words: "Codex, and the questions for its credits fail when the last hour begins", uses: "1", hold: only(at("a", true, reset("credit", 4))), model: gpt, pace: 0.6, lasts: 5, meanwhile: fails(175, 3)},
+			{words: "Codex, and nobody works, and one question for its credits fails", uses: "1", hold: only(at("a", true, reset("credit", 4))), idle: true, alone: true, lasts: 5, meanwhile: fails(119, 1)},
+			{words: "Codex, and the first question for its credits fails", uses: "1", hold: only(first), model: gpt, pace: 0.6, lasts: 5},
+			{words: "Codex, and a credit comes after a question for the credits has failed", uses: "1", hold: only(at("a", true)), model: gpt, pace: 0.6, lasts: 5, meanwhile: func(m *Machine) {
+				m.lab.set(m.accounts()[0].Name, func(a *Account) { a.FailedLists, a.Resets = 1, []*Reset{reset("credit", 3)} })
+			}},
+			{words: "Codex, and its long limit is one of thirty days, of which more is used than time has gone by", uses: "1", hold: only(month(300)), model: gpt, pace: 0.6, lasts: 5},
+			{words: "the same, and less is used than time has gone by", uses: "0", why: "a credit on an account behind its pace is let go (PATCHES 142)", hold: only(month(100)), model: gpt, pace: 0.6, lasts: 5},
+			{words: "three end together, and the first account is kept for pinned sessions", uses: "0 1 1", why: "such an account's resets are its owner's own (PATCHES 98)", hold: three(), env: []string{"SUBROUTER_PIN_ONLY_ACCOUNTS=a7"}, pace: 0.6, lasts: 5},
+			{words: "three end together, and the login of the first has ended", uses: "0 1 1", hold: three(), pace: 0.6, lasts: 5, meanwhile: func(m *Machine) { m.lab.set(m.accounts()[0].Name, func(a *Account) { a.Dead = true }) }},
+			{words: "three end together, and nothing is used of the first", uses: "0 1 1", why: "a claim must add 1% (PATCHES 142)", hold: func() []*Account { all := three(); all[0].Week = 0; return all }(), idle: true, lasts: 5},
+			{words: "it is for Fable, which rolls two hours after it ends and days before the week", uses: "1", hold: only(func() *Account {
+				a := at("a", false, reset("fable_reset", 4))
+				a.Fable, a.FableRolls, a.Resets[0].Fable = 60, hours(6), true
+				return a
+			}()), model: fable, pace: 0.6, lasts: 5},
+			{words: "it is for Fable, which rolls half an hour before it ends, and nobody works", uses: "0", why: "the roll gives Fable back free", hold: only(func() *Account {
+				a := at("a", false, reset("fable_reset", 4))
+				a.Fable, a.FableRolls, a.Resets[0].Fable = 60, hours(3), true
+				return a
+			}()), idle: true, lasts: 5},
+		})
+	}},
+}

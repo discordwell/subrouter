@@ -651,11 +651,15 @@ func (w *World) squandered(a *Account, r *Reset, now time.Time) string {
 	if r.Fable {
 		meter, name = a.Fable, "Fable"
 	}
-	toRoll, toEnd := a.WeekRolls.Sub(now), r.Ends.Sub(now)
+	rolls := a.WeekRolls
+	if r.Fable {
+		rolls = a.fableRolls()
+	}
+	toRoll, toEnd := rolls.Sub(now), r.Ends.Sub(now)
 	switch {
 	case a.PinnedOnly:
 		return "and its owner keeps the account for himself"
-	case toEnd <= last && a.Codex && toRoll.Hours()/week.Hours()-(1-a.Week/100) < 0.005:
+	case toEnd <= last && a.Codex && toRoll.Hours()/a.period().Hours()-(1-a.Week/100) < 0.005:
 		return fmt.Sprintf("and throws away more than it adds: %.1f%% of the week is used, and it rolls in %v", a.Week, toRoll.Round(time.Minute))
 	case toEnd <= last && meter < 1:
 		return fmt.Sprintf("and adds nothing: %.1f%% of its %s is used", meter, name)
@@ -663,8 +667,8 @@ func (w *World) squandered(a *Account, r *Reset, now time.Time) string {
 		return ""
 	case meter < nearlySpent:
 		return fmt.Sprintf("%v before it ends, with %.1f%% of its %s used", toEnd.Round(time.Minute), meter, name)
-	case toRoll < day-time.Minute && w.moreAfter(a, r, now):
-		return fmt.Sprintf("%v before the week comes back by itself, and it would have been good for %v after that", toRoll.Round(time.Minute), r.Ends.Sub(a.WeekRolls).Round(time.Minute))
+	case toRoll < day-time.Minute && w.moreAfter(a, r, rolls, now):
+		return fmt.Sprintf("%v before the week comes back by itself, and it would have been good for %v after that", toRoll.Round(time.Minute), r.Ends.Sub(rolls).Round(time.Minute))
 	case toRoll < day || now.Sub(a.turned) < 75*time.Minute:
 		return ""
 	}
@@ -682,15 +686,15 @@ func (w *World) squandered(a *Account, r *Reset, now time.Time) string {
 
 // moreAfter is whether a reset is still good when the next week ends too, or whether the chats, at their pace of the last two
 // hours, would spend more than twice as much of its week after the free refill as before it.
-func (w *World) moreAfter(a *Account, r *Reset, now time.Time) bool {
+func (w *World) moreAfter(a *Account, r *Reset, rolls, now time.Time) bool {
 	pace := 0.0 // weeks an hour
 	for _, c := range w.calls {
 		if c.Kind == "begun" && c.Turn != "" && now.Sub(c.At) < 2*time.Hour && w.account(c.Account).Codex == a.Codex {
 			pace += w.burn / 100 / 2
 		}
 	}
-	good := r.Ends.Sub(a.WeekRolls)
-	return good >= week || min(1, pace*a.WeekRolls.Sub(now).Hours()) < min(1, pace*good.Hours())/2
+	good := r.Ends.Sub(rolls)
+	return good >= week || min(1, pace*rolls.Sub(now).Hours()) < min(1, pace*good.Hours())/2
 }
 
 // saved is a reset that would have served this chat for half an hour by now, and that a daemon may use by the owner's rules,

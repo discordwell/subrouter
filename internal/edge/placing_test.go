@@ -70,7 +70,7 @@ func (w *World) passedOver(c *Chat, got *Account, able []string, at time.Time) s
 		for _, y := range its {
 			for _, x := range others {
 				better = better && y.weekRolls.After(at) && x.weekRolls.Sub(y.weekRolls) > 3*time.Hour && y.week <= x.week && y.week < 95 && y.five <= min(20, x.five) &&
-					(!strings.Contains(c.model, "fable") || y.fable <= min(80, x.fable))
+					(!strings.Contains(c.model, "fable") || y.fable <= min(80, x.fable) || !at.Before(y.fableRolls))
 			}
 		}
 		if y, x := its[len(its)-1], others[len(others)-1]; better {
