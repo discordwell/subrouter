@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -15,6 +16,40 @@ import (
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/discordwell/subrouter/internal/proxy"
 )
+
+// openBedrock makes the Bedrock gateway, when it is on.
+func (w *worker) openBedrock() error {
+	if *w.bedrockEnable {
+		token := strings.TrimSpace(*w.bedrockGatewayToken)
+		if token == "" {
+			token = strings.TrimSpace(os.Getenv("SUBROUTER_BEDROCK_GATEWAY_TOKEN"))
+		}
+		regions := parseBedrockRegions(*w.bedrockRegion)
+		if len(regions) == 0 {
+			return errors.New("bedrock: no AWS regions configured")
+		}
+		profileNames := bedrockAWSProfileNames(*w.bedrockProfiles)
+		awsCfg, sources, err := loadBedrockAWSSources(context.Background(), regions[0], profileNames, *w.bedrockAutoBump)
+		if err != nil {
+			return fmt.Errorf("bedrock: load AWS config: %w", err)
+		}
+		if len(sources) == 0 {
+			return errors.New("bedrock: no AWS credentials available")
+		}
+		w.bedrockConfig = &proxy.BedrockConfig{
+			Regions:      regions,
+			Sources:      sources,
+			GatewayToken: token,
+			Transport:    w.outboundTransport,
+			CostLogPath:  filepath.Join(filepath.Dir(*w.sessionPath), "bedrock-cost.jsonl"),
+		}
+		if *w.bedrockAutoBump {
+			w.bedrockConfig.Bumper = proxy.NewBedrockQuotaBumper(awsCfg, slog.Default())
+		}
+		slog.Info("bedrock gateway enabled", "regions", strings.Join(regions, ","), "auth", token != "", "autobump", *w.bedrockAutoBump, "profiles", strings.Join(bedrockSourceNames(sources), ","))
+	}
+	return nil
+}
 
 func loadBedrockAWSSources(ctx context.Context, region string, profiles []string, autobump bool) (aws.Config, []proxy.BedrockCredentialSource, error) {
 	if len(profiles) == 0 {

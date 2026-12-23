@@ -496,3 +496,245 @@ func pinOnlyAccounts(raw string) []string {
 	}
 	return ids
 }
+
+// setSwitches reads each switch and sets it for the whole process.
+func (w *worker) setSwitches() (err error) {
+	// PATCHES §55, set once for the process before any scheduler exists.
+	measuredInputs, err := endgameMeasuredInputsEnabled()
+	if err != nil {
+		return err
+	}
+	selectacct.SetEndgameMeasuredInputs(measuredInputs)
+	if !measuredInputs {
+		slog.Info("endgame measured inputs disabled by SUBROUTER_ENDGAME_MEASURED_INPUTS; a draining account's session cap and 5h floor read this daemon's per-request debit",
+			"reenable", "unset SUBROUTER_ENDGAME_MEASURED_INPUTS and restart")
+	}
+	// PATCHES §56, the same way.
+	resetHoldPriority, err := resetHoldPriorityEnabled()
+	if err != nil {
+		return err
+	}
+	selectacct.SetResetHoldPriority(resetHoldPriority)
+	if !resetHoldPriority {
+		slog.Info("reset hold priority disabled by SUBROUTER_RESET_HOLD_PRIORITY; accounts holding an unclaimed saved reset rank at 1x, never drain early, and no hold is published to peers",
+			"reenable", "unset SUBROUTER_RESET_HOLD_PRIORITY and restart")
+	}
+	// PATCHES §60, the same way.
+	releaseReserveFinalDay, err := releaseReserveFinalDayEnabled()
+	if err != nil {
+		return err
+	}
+	selectacct.SetReleaseReserveFinalDay(releaseReserveFinalDay)
+	if !releaseReserveFinalDay {
+		slog.Info("final-day reserve release disabled by SUBROUTER_RELEASE_RESERVE_FINAL_DAY; a reserved account keeps its holdout through its weekly roll",
+			"reenable", "unset SUBROUTER_RELEASE_RESERVE_FINAL_DAY and restart")
+	}
+	// PATCHES §57, the same way, except that its default is off: logged only
+	// when it is on.
+	fableReservation, err := fableReservationEnabled()
+	if err != nil {
+		return err
+	}
+	selectacct.SetFableReservation(fableReservation)
+	if fableReservation {
+		slog.Info("fable reservation enabled by SUBROUTER_FABLE_RESERVATION; a Claude account's non-Fable weekly headroom is less half its unspent Fable meter",
+			"disable", "unset SUBROUTER_FABLE_RESERVATION and restart")
+	}
+	// PATCHES §65, the same way as §56.
+	fableSpentPreference, err := fableSpentPreferenceEnabled()
+	if err != nil {
+		return err
+	}
+	selectacct.SetFableSpentPreference(fableSpentPreference)
+	if !fableSpentPreference {
+		slog.Info("fable spent preference disabled by SUBROUTER_FABLE_SPENT_PREFERENCE; Opus and Sonnet turns rank every account on its weekly pace alone, and the Fable meter is still published to peers",
+			"reenable", "unset SUBROUTER_FABLE_SPENT_PREFERENCE and restart")
+	}
+	// PATCHES §86, the same way as §65.
+	startUnstartedWeek, err := startUnstartedWeekEnabled()
+	if err != nil {
+		return err
+	}
+	selectacct.SetStartUnstartedWeek(startUnstartedWeek)
+	if !startUnstartedWeek {
+		slog.Info("unstarted week priority disabled by SUBROUTER_START_UNSTARTED_WEEK; an account whose weekly window has not started ranks on its weekly pace like any other",
+			"reenable", "unset SUBROUTER_START_UNSTARTED_WEEK and restart")
+	}
+	// PATCHES §114, the same way as §86.
+	releaseOnModelChange, err := releaseOnModelChangeEnabled()
+	if err != nil {
+		return err
+	}
+	proxy.SetReleaseOnModelChange(releaseOnModelChange)
+	if !releaseOnModelChange {
+		slog.Info("release on main model change disabled by SUBROUTER_RELEASE_ON_MODEL_CHANGE; a session keeps its account when its main model changes, and the main model is still recorded",
+			"reenable", "unset SUBROUTER_RELEASE_ON_MODEL_CHANGE and restart")
+	}
+	// PATCHES §90, the same way as §86. SUBROUTER_SELF_START_MODEL names the
+	// turn's model; unset, it is proxy.SelfStartDefaultModel.
+	selfStartWeek, err := selfStartWeekEnabled()
+	if err != nil {
+		return err
+	}
+	proxy.SetSelfStartWeek(selfStartWeek, os.Getenv("SUBROUTER_SELF_START_MODEL"))
+	if !selfStartWeek {
+		slog.Info("self-start of unstarted weeks disabled by SUBROUTER_SELF_START_WEEK; an account whose weekly window has not started waits for a session to start it",
+			"reenable", "unset SUBROUTER_SELF_START_WEEK and restart")
+	}
+	// PATCHES §115, the same way as §90.
+	subagentOwnPlacement, err := subagentOwnPlacementEnabled()
+	if err != nil {
+		return err
+	}
+	proxy.SetSubagentOwnPlacement(subagentOwnPlacement)
+	if !subagentOwnPlacement {
+		slog.Info("subagent own placement disabled by SUBROUTER_SUBAGENT_OWN_PLACEMENT; every subagent turn is served on its session's account, as before PATCHES 115",
+			"reenable", "unset SUBROUTER_SUBAGENT_OWN_PLACEMENT and restart")
+	}
+	// PATCHES §117, the same way as §115.
+	placementLiveAtChoice, err := placementLiveAtChoiceEnabled()
+	if err != nil {
+		return err
+	}
+	proxy.SetPlacementLiveAtChoice(placementLiveAtChoice)
+	if !placementLiveAtChoice {
+		slog.Info("placement live at choice disabled by SUBROUTER_PLACEMENT_LIVE_AT_CHOICE; a new placement counts as live on its account only once its request is under way, as before PATCHES 117",
+			"reenable", "unset SUBROUTER_PLACEMENT_LIVE_AT_CHOICE and restart")
+	}
+	// PATCHES §118, the same way as §115.
+	fableWeekHold, err := fableWeekHoldEnabled()
+	if err != nil {
+		return err
+	}
+	selectacct.SetFableWeekHold(fableWeekHold)
+	if !fableWeekHold {
+		slog.Info("fable week hold disabled by SUBROUTER_FABLE_WEEK_HOLD; Opus and Sonnet turns rank every account as before PATCHES 118, and no account here is published as held for Fable",
+			"reenable", "unset SUBROUTER_FABLE_WEEK_HOLD and restart")
+	}
+	budgetRouting, err := budgetRoutingEnabled()
+	if err != nil {
+		return err
+	}
+	proxy.SetBudgetRouting(budgetRouting)
+	if !budgetRouting {
+		slog.Info("ranking on budget disabled by SUBROUTER_BUDGET_ROUTING; new sessions are placed by the rules before PATCHES 146",
+			"reenable", "unset SUBROUTER_BUDGET_ROUTING and restart")
+	}
+	// PATCHES §91.1, the same way as §90.
+	readCodexResetExpiry, err := readCodexResetExpiryEnabled()
+	if err != nil {
+		return err
+	}
+	proxy.SetReadCodexResetExpiry(readCodexResetExpiry)
+	if !readCodexResetExpiry {
+		slog.Info("codex reset credit expiry reads disabled by SUBROUTER_READ_CODEX_RESET_EXPIRY; usage-status shows each Codex credit with its expiry not read",
+			"reenable", "unset SUBROUTER_READ_CODEX_RESET_EXPIRY and restart")
+	}
+	// PATCHES §92.1, read with the other switches so a value it cannot read
+	// stops serve before anything starts.
+	w.usageHistoryOn, err = usageHistoryEnabled()
+	if err != nil {
+		return err
+	}
+	if !w.usageHistoryOn {
+		slog.Info("usage history disabled by SUBROUTER_USAGE_HISTORY; no meter reading or reset claim is recorded",
+			"reenable", "unset SUBROUTER_USAGE_HISTORY and restart")
+	}
+	// PATCHES §93.1, refused like §86's switch on a value it cannot read.
+	autoReset, err := autoResetMode()
+	if err != nil {
+		return err
+	}
+	autoResetNearEmpty, err := autoResetNearEmptyEnabled()
+	if err != nil {
+		return err
+	}
+	autoResetWorth, err := autoResetWorthEnabled()
+	if err != nil {
+		return err
+	}
+	resetLoading, err := resetLoadingEnabled()
+	if err != nil {
+		return err
+	}
+	choices, err := fableChoices()
+	if err != nil {
+		return err
+	}
+	proxy.SetAutoReset(autoReset, autoResetNearEmpty)
+	proxy.SetAutoResetWorth(autoResetWorth)
+	proxy.SetResetLoading(resetLoading)
+	proxy.SetFableChoices(choices)
+	if !resetLoading {
+		slog.Warn("SUBROUTER_RESET_LOADING=0: this daemon chooses no account to run to its limit for a saved reset, and ignores a peer's choice",
+			"reenable", "unset SUBROUTER_RESET_LOADING and restart")
+	}
+	if choices != proxy.DefaultFableChoices {
+		slog.Info("accounts chosen for their Fable meter outside the expiry window set by SUBROUTER_FABLE_CHOICES",
+			"accounts", choices, "default", proxy.DefaultFableChoices)
+	}
+	// §94.2: in real mode only automatic resets spend Codex credits.
+	for _, warning := range autoResetFoldWarnings(autoReset, envTrue("SUBROUTER_CODEX_AUTO_RATE_LIMIT_RESET"), w.resetCreditAutospend) {
+		slog.Warn(warning)
+	}
+	if !autoResetWorth {
+		slog.Warn("SUBROUTER_AUTO_RESET_WORTH=0: an automatic claim follows §93's rule alone, at the limit with demand, whatever the pool's burn",
+			"reenable", "unset SUBROUTER_AUTO_RESET_WORTH and restart")
+	}
+	switch {
+	case autoReset == proxy.AutoResetOff:
+		slog.Info("automatic resets disabled by SUBROUTER_AUTO_RESET=0; nothing decides or logs a claim",
+			"reenable", "unset SUBROUTER_AUTO_RESET and restart")
+	case autoReset == proxy.AutoResetReal:
+		slog.Warn("SUBROUTER_AUTO_RESET=1: this daemon claims its accounts' saved resets by itself, when an account runs out or a reset is about to expire",
+			"shadow", "unset SUBROUTER_AUTO_RESET and restart")
+	}
+	if !autoResetNearEmpty {
+		slog.Warn("the under-1-percent condition on automatic claims is off (SUBROUTER_AUTO_RESET_NEAR_EMPTY=0)",
+			"reenable", "unset SUBROUTER_AUTO_RESET_NEAR_EMPTY and restart")
+	}
+	pacedAllowance, err := pacedAllowanceEnabled()
+	if err != nil {
+		return err
+	}
+	selectacct.SetPacedAllowance(pacedAllowance)
+	if !pacedAllowance {
+		slog.Info("paced allowance disabled by SUBROUTER_PACED_ALLOWANCE; a burndown account keeps the taper of at most four sessions and every account takes four refugees, except an account with a closed admission queue, which takes none",
+			"reenable", "unset SUBROUTER_PACED_ALLOWANCE and restart",
+			"closed_queue_off", "set closed_queue to 0 in admission.json to stop closing queues; it applies within seconds, with no restart")
+	}
+	wasteThreshold, err := paceWasteThreshold()
+	if err != nil {
+		return err
+	}
+	selectacct.SetPaceWasteThreshold(wasteThreshold)
+	if wasteThreshold != defaultPaceWastePoints/100 {
+		slog.Info("pace waste threshold set by SUBROUTER_PACE_WASTE_THRESHOLD", "points", wasteThreshold*100)
+	}
+	ceiling, err := pacedSessionCeiling()
+	if err != nil {
+		return err
+	}
+	selectacct.SetPacedSessionCeiling(ceiling)
+	if ceiling != selectacct.DefaultPacedSessionCeiling {
+		slog.Info("paced session ceiling per account set by SUBROUTER_PACED_SESSION_CEILING", "sessions", ceiling, "default", selectacct.DefaultPacedSessionCeiling)
+	}
+	earlyDrain, err := earlyDrainEnabled()
+	if err != nil {
+		return err
+	}
+	drainHours, err := earlyDrainHours()
+	if err != nil {
+		return err
+	}
+	selectacct.SetEarlyDrain(earlyDrain)
+	selectacct.SetEarlyDrainHours(drainHours)
+	switch {
+	case !earlyDrain:
+		slog.Info("early drain disabled by SUBROUTER_EARLY_DRAIN; an account projected to waste budget drains only inside its 24h roll window",
+			"reenable", "unset SUBROUTER_EARLY_DRAIN and restart")
+	case drainHours != selectacct.DefaultEarlyDrainHours:
+		slog.Info("early drain horizon set by SUBROUTER_EARLY_DRAIN_HOURS", "hours", drainHours, "default", selectacct.DefaultEarlyDrainHours)
+	}
+	return nil
+}

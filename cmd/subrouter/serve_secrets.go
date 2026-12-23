@@ -82,3 +82,29 @@ func shadowHealthKeyFromEnvironment() ([]byte, error) {
 	}
 	return key, nil
 }
+
+// readSecrets reads the tokens of the admin routes and the key of the shadow rehearsal.
+func (w *worker) readSecrets() (err error) {
+	*w.adminToken, err = secretValue(*w.adminToken, "SUBROUTER_ADMIN_TOKEN", "SUBROUTER_ADMIN_TOKEN_FILE")
+	if err != nil {
+		return err
+	}
+	*w.accountImportToken, err = secretValue(*w.accountImportToken, "SUBROUTER_ACCOUNT_IMPORT_TOKEN", "SUBROUTER_ACCOUNT_IMPORT_TOKEN_FILE")
+	if err != nil {
+		return err
+	}
+	// No admin-token refusal on a non-loopback --addr (nor on an inherited
+	// listener, inheritedListenerGuard). This fork used to refuse one at startup (PATCHES 12);
+	// owner decision 8 (2026-09 merge, round 2) took upstream's tokenless admin
+	// fallback in authorizeAdmin instead, and upstream starts such a bind. A
+	// startup refusal would leave that fallback unreachable -- the daemon it
+	// governs would never run -- so upstream's startup behaviour is taken with
+	// it. What stays: a wide bind still needs a PROXY token (readProxyToken), the public
+	// listener needs one too (publicListenerRefusal), and admin routes are never
+	// mounted on the public listener (TestServeStartsTokenlessAdminOnAWideBind).
+	w.shadowHealthKey, err = shadowHealthKeyFromEnvironment()
+	if err != nil {
+		return err
+	}
+	return nil
+}
