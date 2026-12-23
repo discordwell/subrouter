@@ -7585,3 +7585,14 @@ The net's builder played claims whose answers go wrong, on 2026-12-23. None of t
 - Code: `internal/proxy/last_claim.go` (`SeenReset`, `notAsSeen`), `cmd/subrouter/sr_provider_reset.go` (`resetHolder.seen`)
 - Tests: `TestAClaimByHandMeansWhatSomebodySaw` and the net's `he-and-the-daemon-use-a-reset-at-once`, in which the second reset was used before the change
 - Amends: §46.7 (what one call claims)
+
+### 170.7. A usage page that is silent about resets is no answer about them
+
+- What: when the usage page answers without the part about resets, or calls them `unavailable`, a claim goes by the last answered block, as it does when the reading fails. That holds in the last 20 minutes before a reset expires, under the terms of §169, and by hand (§46.7).
+- Why: the reading counted as answered, so nothing was claimed, by itself or by hand, and the reset lapsed. Anthropic left that part out for up to an hour after a claim (§102). Before an expiry it was never seen.
+- What the page does say wins: when it carries the meter that the reset gives back, what the claim adds is judged on that (§142).
+- After a claim whose answer got lost such a page still proves nothing (§170.4).
+- Knobs: none.
+- Code: `internal/proxy/claude_reset.go` (`claudeReset`)
+- Tests: `TestAPageThatIsSilentAboutResetsIsNoAnswer`, which found no claim before the change
+- Amends: §169, §46.7 (when the last answered block stands in)

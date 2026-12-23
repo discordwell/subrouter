@@ -333,6 +333,53 @@ func TestTwelveResetsAreUsedOnceWhenEveryReadingIsRefused(t *testing.T) {
 	}
 }
 
+// The bug of §170.7: a usage page that answers, and says nothing of the resets or
+// calls them unavailable, counted as an answer, so the last minutes claimed nothing.
+// It is no answer about the resets, and what it says of the week still counts: with
+// nothing used, nothing is claimed. By hand the same.
+func TestAPageThatIsSilentAboutResetsIsNoAnswer(t *testing.T) {
+	unavailable := func(block map[string]any) {
+		clear(block)
+		block["eligible"], block["ineligible_reason"] = false, "unavailable"
+	}
+	for _, c := range []struct {
+		name   string
+		silent bool
+		used   float64
+		uses   int
+	}{{"no resets in it", true, 40, 1}, {"resets unavailable", false, 40, 1}, {"no resets in it, and an unused week", true, 0, 0}} {
+		held := func() *claudeClaimProfile { return expiringWeek(40, 30*time.Minute) }
+		hide := func(p *claudeClaimProfile) {
+			if p.week, p.silent = c.used, c.silent; !c.silent {
+				p.block = unavailable
+			}
+		}
+		t.Run(c.name, func(t *testing.T) {
+			f, d := expiryDaemon(t, AutoResetReal, map[string]*claudeClaimProfile{"held": held()})
+			f.set("held", hide)
+			d.passAt(0)
+			f.wantClaims("before the last twenty minutes", 0)
+			for in := 11 * time.Minute; in < 29*time.Minute; in += time.Minute {
+				d.passAt(in)
+			}
+			f.wantUses("by the expiry", "held", c.uses)
+		})
+		t.Run(c.name+", by hand", func(t *testing.T) {
+			f, d := expiryDaemon(t, AutoResetShadow, map[string]*claudeClaimProfile{"held": held()})
+			f.set("held", hide)
+			key := "held\x00" + string(accounts.ProviderClaude)
+			d.server.AccountRef.usageWindowsMu.Lock()
+			entry := d.server.AccountRef.usageWindows[key]
+			entry.resetAt = entry.resetAt.Add(-time.Hour)
+			d.server.AccountRef.usageWindows[key] = entry
+			d.server.AccountRef.usageWindowsMu.Unlock()
+			if response := d.byHand(); response.Result != "reset" || response.StatusSource != "cache" {
+				t.Fatalf("by hand: %+v, want the claim made on the last answered reading", response)
+			}
+		})
+	}
+}
+
 // A try that sent nothing, 20 minutes and 10 seconds before the expiry, does not
 // hold off the first one inside the last twenty minutes. A claim that was sent
 // keeps its ten minutes there, and so does a try inside them that sent nothing.
