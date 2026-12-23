@@ -25,24 +25,20 @@ type worker struct {
 	serveTranscripts
 	serveRecords
 
-	publicAdmin          bool
-	holdSettings         holdSettings
-	outage               outageSettings
-	shadowHealthKey      []byte
-	usageHistoryOn       bool
-	resetCreditAutospend proxy.ResetCreditAutospend
-	cloudConfig          broker.Config
-	localProxyToken      string
-	credentialBroker     proxy.CredentialBroker
-	outboundTransport    *http.Transport
-	store                *session.Store
-	machinePolicy        *proxy.MachinePolicy
-	bedrockConfig        *proxy.BedrockConfig
-	tailnetAuthorizer    proxy.TailnetAuthorizer
-	tokenUsageWhoIs      proxy.TokenUsageWhoIs
-	claudeSock           *claudeSocket
-	tenantRegistry       *tenant.Registry
-	multiTenantHandler   *proxy.MultiTenant
+	publicAdmin        bool
+	shadowHealthKey    []byte
+	cloudConfig        broker.Config
+	localProxyToken    string
+	credentialBroker   proxy.CredentialBroker
+	outboundTransport  *http.Transport
+	store              *session.Store
+	machinePolicy      *proxy.MachinePolicy
+	bedrockConfig      *proxy.BedrockConfig
+	tailnetAuthorizer  proxy.TailnetAuthorizer
+	tokenUsageWhoIs    proxy.TokenUsageWhoIs
+	claudeSock         *claudeSocket
+	tenantRegistry     *tenant.Registry
+	multiTenantHandler *proxy.MultiTenant
 
 	server       proxy.Server
 	publicServer *http.Server
@@ -60,6 +56,7 @@ func serve(args []string) error {
 	if err := w.readFlags(args); err != nil {
 		return err
 	}
+	warnRetiredSettings(w.retiredFlags, os.Getenv, slog.Default())
 	// Said first, before anything else can fail: a daemon that exposes admin on
 	// its internet-facing listener says so at the top of every start.
 	w.publicAdmin = publicAdminRequested(*w.publicAdminFlag, w.publicAdminFlagSet, os.Getenv)
@@ -67,13 +64,11 @@ func serve(args []string) error {
 		warnPublicAdmin(slog.Default(), *w.publicAddr)
 	}
 	for _, read := range []func() error{
-		w.readResetCreditAutospend,
 		w.readTranscriptSettings,
-		w.readHoldSettings,
 		w.readSecrets,
 		w.readHostedLogin,
 		w.readUpstreams,
-		w.setSwitches,
+		w.setRules,
 		w.readProxyToken,
 		w.readFallbacks,
 		w.openStore,
@@ -115,7 +110,6 @@ func serve(args []string) error {
 		}
 		defer stopFront()
 	}
-	logClientRetryAfterMax(w.server.ClientRetryAfterMax, slog.Default())
 	if err := w.server.ValidateCredentialUpstreams(); err != nil {
 		return err
 	}

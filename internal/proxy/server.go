@@ -154,16 +154,6 @@ type Server struct {
 	// refugeeSlotsOverride replaces refugeeSlotsFor's cap.
 	refugeeSlotsOverride func(peer, account, poolModel string) int
 	AdminToken           string
-	// AllowUnauthenticatedAdmin is no longer consulted by authorizeAdmin.
-	// Owner decision 8 (2026-09 upstream merge, round 2) took upstream's
-	// tokenless fallback: with no AdminToken and no AccountImportToken
-	// configured, any caller of the PRIVATE handler is admin, opt-in or not.
-	// The field stays only so existing callers compile: serve still accepts
-	// --allow-unauthenticated-admin (unit files that pass it must start) and
-	// copies it here, but serve no longer has an admin-token bind refusal and
-	// nothing reads this field. The public listener grants admin to nobody
-	// (publicSurface).
-	AllowUnauthenticatedAdmin bool
 	// ShadowHealthKey is an ephemeral, per-process attestation key used only by
 	// the optional shadow rehearsal. Nil keeps the normal health response.
 	ShadowHealthKey []byte
@@ -272,14 +262,6 @@ type Server struct {
 	// IdentityAccountID or refused, never by a fallback account. serve sets it
 	// when the Claude socket is configured (control_plane.go).
 	IdentityPinRequired bool
-	// IdentityOnly (SUBROUTER_IDENTITY_ONLY) keeps the IdentityAccountID
-	// account out of inference, failover, the auto-switch and paid probes
-	// (control_plane.go). Off by default.
-	IdentityOnly bool
-	// ClaudeFableCacheTTLUpgradeOff disables the Bedrock-path rewrite of bare
-	// ephemeral cache_control blocks to the 1-hour TTL (see
-	// upgradeEphemeralCacheTTL). Default off = upgrade enabled.
-	ClaudeFableCacheTTLUpgradeOff bool
 	// AzureCodex, when set, serves Codex Responses requests from Azure OpenAI
 	// after the subscription pool has spent its retry budget and still failed,
 	// and pins the session to Azure afterwards so later turns keep hitting the

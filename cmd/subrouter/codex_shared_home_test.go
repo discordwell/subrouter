@@ -19,7 +19,6 @@ import (
 )
 
 func TestCodexSharedDaemonEligibility(t *testing.T) {
-	t.Setenv(codexSharedDaemonDisable, "")
 	t.Setenv("SUBROUTER_CODEX_BASE_URL", "")
 	for _, tc := range []struct {
 		name string
@@ -57,11 +56,6 @@ func TestCodexSharedDaemonEligibility(t *testing.T) {
 	t.Setenv("SUBROUTER_CODEX_BASE_URL", "http://x/v1")
 	if codexSharedDaemonEligible(nil, false, "", "") {
 		t.Error("an explicit base URL has no stable shared home")
-	}
-	t.Setenv("SUBROUTER_CODEX_BASE_URL", "")
-	t.Setenv(codexSharedDaemonDisable, "0")
-	if codexSharedDaemonEligible(nil, false, "", "") {
-		t.Error("SUBROUTER_CODEX_SHARED_DAEMON=0 must opt out")
 	}
 }
 
@@ -466,7 +460,6 @@ func TestCodexBareLaunchUsesSharedHomeWithRecoveryOverrides(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("SUBROUTER_STATE_DIR", filepath.Join(home, ".subrouter"))
 	t.Setenv("CODEX_HOME", filepath.Join(home, "user-codex"))
-	t.Setenv(codexSharedDaemonDisable, "")
 	t.Setenv("SUBROUTER_CODEX_BASE_URL", "")
 	if err := os.MkdirAll(filepath.Join(home, "user-codex", "sessions"), 0o700); err != nil {
 		t.Fatal(err)

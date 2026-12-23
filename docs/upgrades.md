@@ -212,7 +212,7 @@ rollback() {
   if [ -x "$backup" ]; then
     "$backup" install-daemon \
       --addr 127.0.0.1:31415 \
-      --cx-switch-interval 10m \
+      --sr-switch-interval 10m \
       --working-directory "$PWD"
   fi
 }
@@ -289,7 +289,7 @@ backup="<printed-backup-path>"
 
 "$backup" install-daemon \
   --addr 127.0.0.1:31415 \
-  --cx-switch-interval 10m \
+  --sr-switch-interval 10m \
   --working-directory "$(pwd)"
 curl -fsS http://127.0.0.1:31415/_subrouter/health
 ```

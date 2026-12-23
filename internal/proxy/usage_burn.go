@@ -298,7 +298,7 @@ func (s Server) handleUsageBurn(w http.ResponseWriter, r *http.Request) {
 	}
 	h := s.AccountRef.history()
 	if h == nil {
-		http.Error(w, "this daemon keeps no usage history (SUBROUTER_USAGE_HISTORY=0)", http.StatusNotFound)
+		http.Error(w, "this daemon keeps no usage history", http.StatusNotFound)
 		return
 	}
 	now := h.clock()

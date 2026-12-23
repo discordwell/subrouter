@@ -460,7 +460,6 @@ func poolTestServer(t *testing.T, localAccounts []accounts.Account) Server {
 			{AccountID: "local-codex", Provider: accounts.ProviderCodex, Headroom: 1, ShortHeadroom: 1, WeeklyOnly: true, Fresh: true},
 			{AccountID: "dry-codex", Provider: accounts.ProviderCodex, Headroom: 0, ShortHeadroom: 0, WeeklyOnly: true, Fresh: true},
 		}),
-		AllowUnauthenticatedAdmin: true,
 	}
 }
 

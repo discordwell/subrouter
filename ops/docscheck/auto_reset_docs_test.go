@@ -9,12 +9,11 @@ import (
 )
 
 // What a reader of the operator doc and the agent skill must find about
-// automatic resets (PATCHES §93): both switches, the owner's condition and
+// automatic resets (PATCHES §93): the switch, the owner's condition and
 // that it stays on until the owner turns it off, the log line to read, the
 // views, and how to switch to real mode and back.
 var autoResetDocNames = []string{
 	"SUBROUTER_AUTO_RESET",
-	"SUBROUTER_AUTO_RESET_NEAR_EMPTY",
 	"until the owner turns it off",
 	"auto reset: would claim the next saved reset",
 	"auto reset: claim finished",

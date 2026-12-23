@@ -21,7 +21,6 @@ import (
 type serveAccounts struct {
 	reservedAccounts  map[string]float64
 	identityPin       string
-	identityOnly      bool
 	accountRef        *proxy.AccountRef
 	accountGeneration uint64
 	initialAccounts   []accounts.Account
@@ -59,20 +58,9 @@ func (w *worker) openAccounts() (err error) {
 	claudeStore := agentclaude.DefaultStoreForReadOnlyInspection()
 	oauthSources := []proxy.OAuthAccountSource{agentkimi.ServingStore(), agentgrok.DefaultStore()}
 	// The Claude control plane's identity (internal/proxy/control_plane.go).
-	// Identity-only is opt-in: the owner may keep the identity account
-	// spendable.
 	w.identityPin = strings.TrimSpace(os.Getenv("SUBROUTER_IDENTITY_ACCOUNT"))
-	w.identityOnly = envTrue("SUBROUTER_IDENTITY_ONLY")
 	var credentialRevision uint64
 	if w.credentialBroker == nil {
-		// Host claims are opt-in through SUBROUTER_HOST_ID. Stamping every
-		// account up front makes a state copy taken from this host refuse to
-		// refresh on another one instead of burning the chain (#129).
-		if claimed, err := codexStore.ClaimUnclaimedOAuth(); err != nil {
-			slog.Warn("codex host claim stamping failed", "host", accounts.LocalHostID(), "error", err)
-		} else if claimed > 0 {
-			slog.Info("codex host claims stamped", "host", accounts.LocalHostID(), "accounts", claimed)
-		}
 		w.accountRef, err = proxy.OpenAccountRefWithSources(context.Background(), codexStore, claudeStore, &http.Client{
 			Timeout:   15 * time.Second,
 			Transport: w.outboundTransport,
@@ -85,11 +73,6 @@ func (w *worker) openAccounts() (err error) {
 		// hourly per account; nothing extra is sent while the sweep's read
 		// carries it.
 		w.accountRef.EnableClaudeResetFallback(time.Hour)
-		if w.identityOnly {
-			// Before any sweep can start: none may send the identity-only
-			// account a paid Messages probe.
-			w.accountRef.SetClaudeIdentityOnly(w.identityPin)
-		}
 		// PATCHES §98, before any sweep or pass can start.
 		if pinOnly := pinOnlyAccounts(os.Getenv("SUBROUTER_PIN_ONLY_ACCOUNTS")); len(pinOnly) > 0 {
 			w.accountRef.SetPinOnlyAccounts(pinOnly)

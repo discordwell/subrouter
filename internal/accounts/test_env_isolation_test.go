@@ -9,11 +9,8 @@ import (
 )
 
 // Tests here set HOME and then write the active Codex auth, which an exported
-// CODEX_HOME would take instead (testenv.HomeOverrides). A developer shell with
-// a host identity would stamp claims into every test's account files; tests
-// that need one set it themselves (upstream #393's main_test.go, folded in).
+// CODEX_HOME would take instead (testenv.HomeOverrides).
 func TestMain(m *testing.M) {
-	os.Unsetenv(HostIDEnv)
 	removeHome := testenv.IsolateHome()
 	code := m.Run()
 	removeHome()

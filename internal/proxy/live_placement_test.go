@@ -239,13 +239,6 @@ func TestTwoDaemonsBurstingAtOneBoxGetOnlyItsAllowance(t *testing.T) {
 	}
 }
 
-func setPlacementLiveAtChoiceForTest(t *testing.T, on bool) {
-	t.Helper()
-	prev := PlacementLiveAtChoice()
-	SetPlacementLiveAtChoice(on)
-	t.Cleanup(func() { SetPlacementLiveAtChoice(prev) })
-}
-
 // inFlightHandler counts the requests its handler is still serving, so a
 // test can wait for a turn to end on the daemon, not only at its client.
 type inFlightHandler struct {
@@ -532,47 +525,6 @@ func TestAWarmTurnIsNoPlacementAndSequentialSessionsRankAsBefore(t *testing.T) {
 	}
 	if live["burn"] != 5 {
 		t.Fatalf("live %v; want burn's four placements and the warm session once", live)
-	}
-}
-
-// Off (SUBROUTER_PLACEMENT_LIVE_AT_CHOICE=0), a burst lands as before §117.
-// On a daemon's own accounts it lands on burn past its allowance (twenty of
-// twenty in the measurement of §117). Through a box, how far past depends on
-// the hop's timing: the forwards reach the box spread out, so the box's own
-// selections can see the earlier ones under way, and one CI run (46776806151)
-// saw burn stop at its allowance of 4. So through a box the test reads what
-// off changes there: the laptop's decisions count no placement of the burst.
-func TestPlacementLiveAtChoiceOffPlacesABurstAsBefore(t *testing.T) {
-	setPlacementLiveAtChoiceForTest(t, false)
-	server, _, upstream, _ := e2eMeasuredServer(t, burstUsage(time.Now()))
-	server.ActiveSessions.startedAt = time.Now().Add(-3 * time.Hour)
-	e2eMeasure(t, server)
-	release := holdUpstream(t, upstream)
-	local := newProxyTestServer(t, server.Handler())
-	turns := startBurst(local.URL, "local-", burstSize)
-	localLive := awaitLive(t, server, burstSize, release)
-	release()
-	turns.served(t)
-
-	box := newE2EBox(t, burstUsage(time.Now()))
-	laptop := newE2ELaptop(t, map[string]string{}, box.newPool().WithName("box"))
-	e2ePrime(t, laptop.server.RemotePool)
-	release = holdUpstream(t, box.upstream)
-	front := newProxyTestServer(t, laptop.server.Handler())
-	turns = startBurst(front.URL, "peer-", burstSize)
-	boxLive := awaitLive(t, box.server, burstSize, release)
-	release()
-	turns.served(t)
-
-	t.Logf("off, live on burn %d locally and %d on the box", localLive["burn"], boxLive["burn"])
-	if localLive["burn"] <= 4 {
-		t.Fatalf("off, live on burn %d locally; want past its allowance of 4, as before", localLive["burn"])
-	}
-	for i := range burstSize {
-		session := "peer-" + strconv.Itoa(i)
-		if placed := lastDecisionFor(t, laptop, session)["target_placed"]; placed != float64(0) {
-			t.Fatalf("off, the decision for %s counted %v placements of the burst; want none, as before", session, placed)
-		}
 	}
 }
 

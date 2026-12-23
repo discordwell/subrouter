@@ -395,7 +395,7 @@ func (r *AccountRef) readClaudeResetNow(ctx context.Context, account accounts.Ac
 // readCodexCreditsNow reads account's credit list at once after a reading of
 // its count, with §91.1's reader, not at its hourly cadence.
 func (s Server) readCodexCreditsNow(ctx context.Context, account accounts.Account, read *accounts.ComplimentaryResetInfo) {
-	if !ReadCodexResetExpiry() || read == nil || read.Remaining == nil || *read.Remaining <= 0 || ctx.Err() != nil {
+	if read == nil || read.Remaining == nil || *read.Remaining <= 0 || ctx.Err() != nil {
 		return
 	}
 	memory := s.AccountRef.sharedHeldResets()

@@ -264,7 +264,7 @@ func TestUsageStatusPublishesEachAccountsBurn(t *testing.T) {
 	if strings.Contains(rec.Body.String(), `"burn"`) {
 		t.Fatalf("with the history off usage-status carries burn: %s", rec.Body.String())
 	}
-	if status, body := burnRoute(t, off.server); status != http.StatusNotFound || !strings.Contains(string(body), "SUBROUTER_USAGE_HISTORY=0") {
+	if status, body := burnRoute(t, off.server); status != http.StatusNotFound || !strings.Contains(string(body), "keeps no usage history") {
 		t.Fatalf("with the history off %s = %d %q, want 404 naming the switch", UsageBurnPath, status, body)
 	}
 }

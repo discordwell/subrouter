@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -798,7 +797,7 @@ func codexConfigArgs(
 	model string,
 	forceAuthenticatedProvider bool,
 ) []string {
-	authConfig := "model_providers.subrouter." + codexSubrouterProviderAuth(baseURL, accountID, forceAuthenticatedProvider)
+	authConfig := "model_providers.subrouter." + codexSubrouterProviderAuth(forceAuthenticatedProvider)
 	return []string{
 		"-c", `model_provider="subrouter"`,
 		"-c", `model_providers.subrouter.name="Subrouter"`,
@@ -831,80 +830,19 @@ func codexRealtimeCallBaseURL(baseURL string) string {
 	return codexProxyRootURL(baseURL) + "/v1"
 }
 
-// codexSubrouterProviderAuth picks how the Codex child authenticates to the
-// Subrouter provider. A pinned launch with a ChatGPT login uses that login
-// (requires_openai_auth): only then does Codex fetch the provider's model
-// catalog, which the router serves from the pinned account, so tiers that
-// only some plans have (Ultrafast) are offered and sent instead of being
-// dropped against the bundled catalog. The router replaces the client
-// credential with the pool account's, as it already does for plain Codex
-// clients that point openai_base_url at it.
-//
-// The login's access token then reaches the router, so this applies only to a
-// loopback or tailnet router, and only to a login refreshed within the last
-// week: an older one may need a refresh that a revoked token would fail after
-// launch, where bearer mode needed no login.
-//
-// This fork turns it on only when SUBROUTER_CODEX_CHATGPT_AUTH=1 (upstream
-// #616 has it on unless the variable is 0). ~/.codex is the human's own login
-// (PATCHES §22): by default a pinned launch never sends its access token to a
-// router, and the router's answers (a 401 from a box that does not know the
-// token, a dead pinned account) never make the Codex child refresh that login.
-// The single-label host rule below would otherwise send it in plain HTTP to
-// whatever a LAN search domain resolves the name to.
-func codexSubrouterProviderAuth(baseURL, accountID string, forceAuthenticatedProvider bool) string {
+// codexSubrouterProviderAuth is how the Codex child authenticates to the
+// Subrouter provider: with a word that means nothing. ~/.codex is the human's
+// own login (PATCHES §22), so no launch sends its access token to a router, as
+// upstream #616 does, and no answer of a router makes the child refresh it.
+func codexSubrouterProviderAuth(forceAuthenticatedProvider bool) string {
 	if forceAuthenticatedProvider {
 		return `env_key="SUBROUTER_CODEX_DUMMY_API_KEY"`
-	}
-	if accountID != "" && codexChatGPTAuthOptedIn() &&
-		codexChatGPTAuthTrustedHost(baseURL) && codexHasFreshChatGPTLogin(time.Now()) {
-		return `requires_openai_auth=true`
 	}
 	return `experimental_bearer_token="subrouter"`
 }
 
-// codexChatGPTAuthOptedIn reports whether the owner turned on upstream #616's
-// ChatGPT-login provider auth for pinned launches. Off unless set.
-func codexChatGPTAuthOptedIn() bool {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("SUBROUTER_CODEX_CHATGPT_AUTH"))) {
-	case "1", "true", "yes", "on":
-		return true
-	}
-	return false
-}
-
-const codexChatGPTLoginMaxAge = 7 * 24 * time.Hour
-
-func codexHasFreshChatGPTLogin(now time.Time) bool {
-	auth, ok, err := accounts.ReadActiveCodexAuth()
-	if err != nil || !ok || auth.Tokens == nil || auth.RefreshFailure != nil ||
-		strings.TrimSpace(auth.Tokens.AccessToken) == "" || strings.TrimSpace(auth.Tokens.RefreshToken) == "" {
-		return false
-	}
-	refreshed, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(auth.LastRefresh))
-	return err == nil && now.Sub(refreshed) < codexChatGPTLoginMaxAge
-}
-
-// codexChatGPTAuthTrustedHost accepts loopback, tailnet (100.64.0.0/10,
-// *.ts.net) and single-label MagicDNS hosts.
-func codexChatGPTAuthTrustedHost(baseURL string) bool {
-	parsed, err := url.Parse(baseURL)
-	if err != nil {
-		return false
-	}
-	host := strings.ToLower(parsed.Hostname())
-	if host == "" {
-		return false
-	}
-	if ip := net.ParseIP(host); ip != nil {
-		_, tailnet, _ := net.ParseCIDR("100.64.0.0/10")
-		return ip.IsLoopback() || tailnet.Contains(ip)
-	}
-	return host == "localhost" || strings.HasSuffix(host, ".ts.net") || !strings.Contains(host, ".")
-}
-
 func codexSubrouterProviderTable(baseURL, userEmail, accountID, model string, forceAuthenticatedProvider bool) string {
-	auth := codexSubrouterProviderAuth(baseURL, accountID, forceAuthenticatedProvider)
+	auth := codexSubrouterProviderAuth(forceAuthenticatedProvider)
 	return `{name="Subrouter",base_url=` + strconv.Quote(baseURL) + `,` + auth + `,wire_api="responses",supports_websockets=true,http_headers=` + codexSubrouterHeaders(userEmail, accountID, model) + `}`
 }
 

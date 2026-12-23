@@ -3,7 +3,6 @@ package main
 import (
 	"flag"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
@@ -14,28 +13,23 @@ import (
 // serveFlags is the command line of serve. A flag that the environment or a secret file can fill holds that value once its
 // lane has read it.
 type serveFlags struct {
-	addr, publicAddr, localDataSocket, claudeSocketFlag                        *string
-	publicAdminFlag                                                            *bool
-	publicAdminFlagSet                                                         bool
-	shutdownTimeout                                                            *time.Duration
-	adminToken, accountImportToken, publicRateLimit, sharingPolicy             *string
-	allowUnauthenticatedAdmin, allowUnauthenticatedProxy, requireSessionLeases *bool
-	tailscaleAuth                                                              *bool
-	tailscaleAuthUsers, tailscaleAuthTags, tailscaleCLI                        *string
-	cloudConfigPath, cloudBaseURL, cloudCredentialSource                       *string
-	sessionPath, releaseStatePath                                              *string
-	maxBodyBytes                                                               *int64
-	holdDeadline                                                               *time.Duration
-	holdMaxRequests                                                            *int
-	holdMaxBytes                                                               *string
-	holdFlagsSet                                                               map[string]bool
+	addr, publicAddr, localDataSocket, claudeSocketFlag            *string
+	publicAdminFlag                                                *bool
+	publicAdminFlagSet                                             bool
+	shutdownTimeout                                                *time.Duration
+	adminToken, accountImportToken, publicRateLimit, sharingPolicy *string
+	allowUnauthenticatedProxy, requireSessionLeases                *bool
+	tailscaleAuth                                                  *bool
+	tailscaleAuthUsers, tailscaleAuthTags, tailscaleCLI            *string
+	cloudConfigPath, cloudBaseURL, cloudCredentialSource           *string
+	sessionPath, releaseStatePath                                  *string
+	maxBodyBytes                                                   *int64
+	retiredFlags                                                   []string
 
 	// Readings, scores and claims.
-	fetchUsage              *bool
-	srSwitchInterval        time.Duration
-	usageScoreTTL           *time.Duration
-	resetCreditInterval     *time.Duration
-	resetCreditAutospendRaw *string
+	fetchUsage       *bool
+	srSwitchInterval time.Duration
+	usageScoreTTL    *time.Duration
 
 	// Where each provider is.
 	upstreamRaw, codexUpstreamRaw, apiUpstreamRaw, claudeUpstreamRaw, kimiUpstreamRaw, zaiUpstreamRaw *string
@@ -146,21 +140,9 @@ func (w *worker) readFlags(args []string) error {
 	w.transcriptAzureURL = flags.String("transcript-azure-url", "", "optional Azure blob container URL (https://<account>.blob.core.windows.net/<container>[/<prefix>]) for background transcript sync; defaults to SUBROUTER_TRANSCRIPT_AZURE_URL")
 	w.srSwitchInterval = defaultSRSwitchInterval
 	flags.DurationVar(&w.srSwitchInterval, "sr-switch-interval", defaultSRSwitchInterval, "interval for refreshing OAuth usage scores used by routing and rotating the active Claude profile; non-positive disables scheduled refresh")
-	flags.DurationVar(&w.srSwitchInterval, "cx-switch-interval", defaultSRSwitchInterval, "compatibility alias for --sr-switch-interval")
-	w.resetCreditInterval = flags.Duration("reset-credit-interval", time.Hour, "how often to check cooked accounts for a rate-limit reset credit worth spending now (early in the weekly window, or expiring before the next chance); non-positive disables")
-	w.resetCreditAutospendRaw = flags.String("reset-credit-autospend", string(proxy.ResetCreditAutospendWarn), "what the reset-credit sweep does with a credit worth spending now (early cook, expiring before the next chance, or a blocked Codex pool with demand): off (evaluate nothing), warn (log it and show reset_advice in /_subrouter/usage-status, spend nothing), or spend (redeem it; with SUBROUTER_AUTO_RESET=1 it only advises, as warn does, and automatic resets decide). The redeem lock is per process: two hosts in spend mode that share accounts could both redeem for the same reset")
 	w.usageScoreTTL = flags.Duration("usage-score-ttl", 30*time.Second, "maximum age for usage scores before account selection refreshes them; 0 disables")
 	w.shutdownTimeout = flags.Duration("shutdown-timeout", 10*time.Minute, "maximum time to drain in-flight proxy requests after SIGTERM/SIGINT")
-	// PATCHES §58. A LaunchAgent or unit sets the variables, never these flags:
-	// an older binary rolled back under the same plist exits on an unknown flag.
-	w.holdDeadline = flags.Duration("hold-deadline", proxy.DefaultHoldDeadline,
-		"how long a proxied request is held and retried through a transient upstream failure (DNS, a refused dial, a token refresh with no answer, an upstream 500/502/503/504) before the failure is answered; 0 turns holding off (env "+holdDeadlineEnv+"; the flag wins)")
-	w.holdMaxRequests = flags.Int("hold-max-requests", proxy.DefaultHoldMaxRequests,
-		"most requests held at once; past it a failure is answered at once (env "+holdMaxRequestsEnv+"; the flag wins)")
-	w.holdMaxBytes = flags.String("hold-max-bytes", "512MiB",
-		"most request-body bytes held at once, and never more than a sixth of GOMEMLIMIT when that is set; supports KiB/MiB/GiB suffixes (env "+holdMaxBytesEnv+"; the flag wins)")
 	w.adminToken = flags.String("admin-token", "", "admin token required for non-loopback _subrouter endpoints; defaults to SUBROUTER_ADMIN_TOKEN")
-	w.allowUnauthenticatedAdmin = flags.Bool("allow-unauthenticated-admin", false, "legacy opt-in for tokenless REMOTE admin, still accepted so existing unit files start. serve no longer refuses a tokenless non-loopback bind without it, and upstream's tokenless admin fallback (owner decision 8) does not depend on it: with no admin or account-import token, remote callers of the private listener are admin")
 	w.allowUnauthenticatedProxy = flags.Bool("allow-unauthenticated-proxy", false, "serve the PROXY to REMOTE callers without any proxy token; they spend the pool's subscription credentials with no credential of their own")
 	w.accountImportToken = flags.String("account-import-token", "", "token limited to protected account import; defaults to SUBROUTER_ACCOUNT_IMPORT_TOKEN")
 	w.tailscaleAuth = flags.Bool("tailscale-auth", false, "authenticate non-loopback callers with their tailnet identity instead of a token; defaults to SUBROUTER_TAILSCALE_AUTH")
@@ -187,17 +169,14 @@ func (w *worker) readFlags(args []string) error {
 	w.cloudConfigPath = flags.String("cloud-config", "", "cmux.com team credential config; defaults to ~/.config/subrouter/cloud.json")
 	w.cloudBaseURL = flags.String("cloud-base-url", "", "override the cmux.com API origin loaded from the cloud config")
 	w.cloudCredentialSource = flags.String("cloud-credential-source", "", "override the credential source loaded from the cloud config: team, local, or legacy")
+	acceptRetiredFlags(flags, &w.retiredFlags)
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
 	w.publicAdminFlagSet = false
-	w.holdFlagsSet = map[string]bool{}
 	flags.Visit(func(f *flag.Flag) {
 		if f.Name == "public-admin" {
 			w.publicAdminFlagSet = true
-		}
-		if strings.HasPrefix(f.Name, "hold-") {
-			w.holdFlagsSet[f.Name] = true
 		}
 	})
 	return nil

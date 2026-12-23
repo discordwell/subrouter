@@ -4,7 +4,6 @@ import (
 	"context"
 	"maps"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
@@ -42,22 +41,6 @@ import (
 //
 // A warm session's turn ranks nothing and holds no placement. It counts once
 // its request is under way, as before.
-
-// placementLiveAtChoiceOff is §117's switch for this process: the zero value
-// is on. The daemon sets it once at startup from
-// SUBROUTER_PLACEMENT_LIVE_AT_CHOICE.
-var placementLiveAtChoiceOff atomic.Bool
-
-// SetPlacementLiveAtChoice turns §117 on or off for this process. Off, a
-// placement counts as live only once its request is under way, as before.
-func SetPlacementLiveAtChoice(on bool) {
-	placementLiveAtChoiceOff.Store(!on)
-}
-
-// PlacementLiveAtChoice reports whether §117 is on.
-func PlacementLiveAtChoice() bool {
-	return !placementLiveAtChoiceOff.Load()
-}
 
 // placedAccount is where a placement was chosen: one of this daemon's
 // accounts (peer empty, key its ScoreKey) or a peer's (key provider NUL
@@ -98,7 +81,7 @@ type turnPlacement struct {
 // which makes every choice rank on the counts its scheduler carries and record
 // nothing.
 func (s Server) openPlacement(agentType, sessionID string) *turnPlacement {
-	if !PlacementLiveAtChoice() || s.ActiveSessions == nil || s.Sessions == nil || sessionID == "" {
+	if s.ActiveSessions == nil || s.Sessions == nil || sessionID == "" {
 		return nil
 	}
 	p, a := &turnPlacement{active: s.ActiveSessions, store: s.Sessions, key: session.ScopedSessionKey(agentType, sessionID)}, s.ActiveSessions

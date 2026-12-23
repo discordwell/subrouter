@@ -83,7 +83,7 @@ func (g *quotaResetGate) release(spent bool) {
 	g.mu.Unlock()
 }
 
-// failoverRedeems reports the failover redeem on: SUBROUTER_CODEX_AUTO_RATE_LIMIT_RESET
+// failoverRedeems reports the failover redeem on: AutoRedeemRateLimitReset
 // set, and automatic resets not in real mode, where the one decision spends
 // Codex credits instead (PATCHES §94.2).
 func (s Server) failoverRedeems() bool {

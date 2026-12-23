@@ -75,7 +75,7 @@ func newIdentityUpstream(t *testing.T) (*identityUpstream, *url.URL) {
 // identityServer is a three-account Claude pool behind upstream. alpha sorts
 // first and has the most headroom, so it is what both the old fallback and the
 // scheduler would choose.
-func identityServer(t *testing.T, upstream *url.URL, pin string, socket, identityOnly bool) Server {
+func identityServer(t *testing.T, upstream *url.URL, pin string, socket bool) Server {
 	t.Helper()
 	dir := t.TempDir()
 	store, err := session.NewStore(filepath.Join(dir, "sessions.json"))
@@ -98,7 +98,6 @@ func identityServer(t *testing.T, upstream *url.URL, pin string, socket, identit
 		MaxBodyBytes:        1 << 20,
 		IdentityAccountID:   pin,
 		IdentityPinRequired: socket,
-		IdentityOnly:        identityOnly,
 		claudeCosts:         newClaudeCostStore(filepath.Join(dir, "claude-cost-state.json")),
 	}
 }
@@ -184,7 +183,7 @@ func markCredentialDead(t *testing.T, server Server, id, token string) {
 // and health says "unpinned", and no account is asked.
 func TestClaudeControlPlaneWithSocketRequiresAPin(t *testing.T) {
 	upstream, upstreamURL := newIdentityUpstream(t)
-	server := identityServer(t, upstreamURL, "", true, false)
+	server := identityServer(t, upstreamURL, "", true)
 	subrouter := httptest.NewServer(server.Handler())
 	defer subrouter.Close()
 
@@ -203,7 +202,7 @@ func TestClaudeControlPlaneWithSocketRequiresAPin(t *testing.T) {
 
 	// Without a socket nothing changes: the lowest ID answers, and an
 	// unconfigured daemon's health has no identity field.
-	plain := identityServer(t, upstreamURL, "", false, false)
+	plain := identityServer(t, upstreamURL, "", false)
 	plainRouter := httptest.NewServer(plain.Handler())
 	defer plainRouter.Close()
 	if reply := policyLimits(t, plainRouter.URL); reply.status != http.StatusOK {
@@ -222,7 +221,7 @@ func TestClaudeControlPlaneWithSocketRequiresAPin(t *testing.T) {
 // health names the pin that lost and the startup warning fires.
 func TestClaudeControlPlanePinNamingNoAccountIsLoud(t *testing.T) {
 	upstream, upstreamURL := newIdentityUpstream(t)
-	server := identityServer(t, upstreamURL, "ghost@example.com", true, false)
+	server := identityServer(t, upstreamURL, "ghost@example.com", true)
 	var logMu sync.Mutex
 	var logs bytes.Buffer
 	server.Logger = slog.New(slog.NewTextHandler(&lockedWriter{mu: &logMu, w: &logs}, nil))
@@ -247,7 +246,7 @@ func TestClaudeControlPlanePinNamingNoAccountIsLoud(t *testing.T) {
 		}
 	}
 
-	plain := identityServer(t, upstreamURL, "ghost@example.com", false, false)
+	plain := identityServer(t, upstreamURL, "ghost@example.com", false)
 	plainRouter := httptest.NewServer(plain.Handler())
 	defer plainRouter.Close()
 	if reply := policyLimits(t, plainRouter.URL); reply.status != http.StatusOK {
@@ -265,14 +264,14 @@ func TestClaudeControlPlanePinNamingNoAccountIsLoud(t *testing.T) {
 func TestClaudeControlPlaneNeverAnswersFromADeadCredential(t *testing.T) {
 	upstream, upstreamURL := newIdentityUpstream(t)
 
-	unpinned := identityServer(t, upstreamURL, "", false, false)
+	unpinned := identityServer(t, upstreamURL, "", false)
 	markCredentialDead(t, unpinned, "alpha@example.com", "tok-alpha")
 	account, _, _, _, err := unpinned.accountForSessionProvider(accounts.ProviderClaude, "claude", "s", controlPlaneRequest(t, "/api/oauth/profile"))
 	if err != nil || account.ID != "mid@example.com" {
 		t.Fatalf("unpinned pick = %q, %v; want mid@example.com, the lowest live ID", account.ID, err)
 	}
 
-	server := identityServer(t, upstreamURL, "alpha@example.com", true, false)
+	server := identityServer(t, upstreamURL, "alpha@example.com", true)
 	markCredentialDead(t, server, "alpha@example.com", "tok-alpha")
 	subrouter := httptest.NewServer(server.Handler())
 	defer subrouter.Close()
@@ -310,7 +309,7 @@ func TestClaudeControlPlaneNeverAnswersFromADeadCredential(t *testing.T) {
 func TestClaudeControlPlaneRefreshVerdictDoesNotRotateTheIdentity(t *testing.T) {
 	for _, socket := range []bool{true, false} {
 		upstream, upstreamURL := newIdentityUpstream(t)
-		server := identityServer(t, upstreamURL, "alpha@example.com", socket, false)
+		server := identityServer(t, upstreamURL, "alpha@example.com", socket)
 		var refreshed []string
 		server.RefreshAccountFn = func(_ context.Context, account accounts.Account) (accounts.Account, error) {
 			refreshed = append(refreshed, account.ID)
@@ -336,7 +335,7 @@ func TestClaudeControlPlaneRefreshVerdictDoesNotRotateTheIdentity(t *testing.T) 
 // and set no scheduler mark; the same 401 on inference does.
 func TestClaudeControlPlaneAnswersSetNoInferenceMarks(t *testing.T) {
 	upstream, upstreamURL := newIdentityUpstream(t)
-	server := identityServer(t, upstreamURL, "alpha@example.com", true, false)
+	server := identityServer(t, upstreamURL, "alpha@example.com", true)
 	subrouter := httptest.NewServer(server.Handler())
 	defer subrouter.Close()
 	blocked := func() bool {
@@ -392,7 +391,7 @@ func TestClaudeControlPlaneRevokedAnswerMakesTheIdentityDead(t *testing.T) {
 	upstream.setAnswer(func(path, token string) (int, string) {
 		return http.StatusUnauthorized, anthropicRevokedBodyWithID
 	})
-	server := identityServer(t, upstreamURL, "alpha@example.com", true, false)
+	server := identityServer(t, upstreamURL, "alpha@example.com", true)
 	subrouter := httptest.NewServer(server.Handler())
 	defer subrouter.Close()
 
@@ -414,161 +413,18 @@ func TestClaudeControlPlaneRevokedAnswerMakesTheIdentityDead(t *testing.T) {
 // The public listener's health gives the state but names no account.
 func TestControlPlaneIdentityHealthNamesNoAccountPublicly(t *testing.T) {
 	_, upstreamURL := newIdentityUpstream(t)
-	server := identityServer(t, upstreamURL, "alpha@example.com", true, true)
+	server := identityServer(t, upstreamURL, "alpha@example.com", true)
 	private := httptest.NewServer(server.Handler())
 	defer private.Close()
 	public := httptest.NewServer(server.PublicHandler())
 	defer public.Close()
 
 	identity, _ := healthIdentity(t, private.URL)
-	if identity.ID != "alpha@example.com" || identity.State != identityPinned || !identity.IdentityOnly {
-		t.Fatalf("private health = %+v, want alpha pinned and identity-only", identity)
+	if identity.ID != "alpha@example.com" || identity.State != identityPinned {
+		t.Fatalf("private health = %+v, want alpha pinned", identity)
 	}
 	identity, ok := healthIdentity(t, public.URL)
 	if !ok || identity.ID != "" || identity.Pin != "" || identity.State != identityPinned {
 		t.Fatalf("public health = %+v (present %v), want the state only", identity, ok)
-	}
-}
-
-// Identity-only: the pinned identity answers the control plane and serves no
-// inference however it is reached -- a new session, a sticky session already
-// on it, a forced pin, a peer's target -- even with the most headroom.
-func TestIdentityOnlyAccountServesNoInference(t *testing.T) {
-	upstream, upstreamURL := newIdentityUpstream(t)
-	server := identityServer(t, upstreamURL, "alpha@example.com", true, true)
-	if _, err := server.Sessions.Put("claude", "sticky", "alpha@example.com", ""); err != nil {
-		t.Fatal(err)
-	}
-	subrouter := httptest.NewServer(server.Handler())
-	defer subrouter.Close()
-
-	for i := 0; i < 12; i++ {
-		if reply := identityMessages(t, subrouter.URL, "new-"+strings.Repeat("x", i), nil); reply.status != http.StatusOK {
-			t.Fatalf("new session %d = %+v, want 200", i, reply)
-		}
-	}
-	if reply := identityMessages(t, subrouter.URL, "sticky", nil); reply.status != http.StatusOK {
-		t.Fatalf("sticky session = %+v, want 200 on another account", reply)
-	}
-	if reply := identityMessages(t, subrouter.URL, "forced", map[string]string{"X-Subrouter-Account-ID": "alpha@example.com"}); reply.status != http.StatusServiceUnavailable || !strings.Contains(reply.body, "answers only the control plane") {
-		t.Fatalf("forced pin on the identity = %+v, want a refusal", reply)
-	}
-	if reply := policyLimits(t, subrouter.URL); reply.status != http.StatusOK {
-		t.Fatalf("policy call = %+v, want 200 from the identity", reply)
-	}
-	for _, call := range upstream.seen() {
-		if strings.Contains(call, "/v1/messages") && strings.HasSuffix(call, " tok-alpha") {
-			t.Fatalf("inference reached the identity-only account: %s (all calls %v)", call, upstream.seen())
-		}
-	}
-	if calls := upstream.seen(); calls[len(calls)-1] != "GET /api/claude_code/policy_limits tok-alpha" {
-		t.Fatalf("last call = %q, want the policy call on the identity", calls[len(calls)-1])
-	}
-	if assignment, _ := server.Sessions.Get("claude", "sticky"); assignment.AccountID == "alpha@example.com" {
-		t.Fatal("the sticky session stayed on the identity-only account")
-	}
-
-	// A peer's target on it is refused before upstream.
-	req := httptest.NewRequest(http.MethodPost, "https://subrouter.test/v1/messages", strings.NewReader(`{}`))
-	req.Header.Set(remotePoolTargetAccountHeader, "alpha@example.com")
-	if _, _, _, _, err := server.accountForSessionProvider(accounts.ProviderClaude, "claude", "peer-turn", req); err == nil {
-		t.Fatal("a peer's target on the identity-only account was served")
-	}
-
-	// Calibration: off, the forced pin is served.
-	off := identityServer(t, upstreamURL, "alpha@example.com", true, false)
-	offRouter := httptest.NewServer(off.Handler())
-	defer offRouter.Close()
-	if reply := identityMessages(t, offRouter.URL, "forced", map[string]string{"X-Subrouter-Account-ID": "alpha@example.com"}); reply.status != http.StatusOK {
-		t.Fatalf("identity-only off: forced pin = %+v, want 200", reply)
-	}
-}
-
-// Identity-only: peers read the account as taking no session.
-func TestIdentityOnlyAccountIsPublishedIneligible(t *testing.T) {
-	_, upstreamURL := newIdentityUpstream(t)
-	server := identityServer(t, upstreamURL, "alpha@example.com", true, true)
-	rows := server.withNewSessionVerdicts(server.withNormalizedUsage([]AccountUsageStatus{
-		{AccountStatus: AccountStatus{ID: "alpha@example.com", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth}},
-		{AccountStatus: AccountStatus{ID: "mid@example.com", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth}},
-	}))
-	verdict := func(i int) *selectacct.NewSessionVerdict {
-		if rows[i].Normalized == nil || rows[i].Normalized.NewSession == nil {
-			t.Fatalf("row %d carries no verdict", i)
-		}
-		return rows[i].Normalized.NewSession
-	}
-	if v := verdict(0); v.Eligible || !v.Evicted {
-		t.Fatalf("identity-only verdict = %+v, want ineligible and evicted", *v)
-	}
-	if v := verdict(1); !v.Eligible {
-		t.Fatalf("pool account verdict = %+v, want eligible", *v)
-	}
-}
-
-// Identity-only: a refresh failover and a usage failover never land on it.
-func TestIdentityOnlyAccountIsNoFailoverTarget(t *testing.T) {
-	dead := errors.New(`Claude OAuth refresh failed: 400 Bad Request: {"error": "invalid_grant"}`)
-	refreshFailover := func(identityOnly bool) (accounts.Account, error) {
-		server, _ := claudeFailoverServer(t)
-		server.IdentityAccountID, server.IdentityOnly = "fresh@example.com", identityOnly
-		server.RefreshAccountFn = func(_ context.Context, account accounts.Account) (accounts.Account, error) {
-			if account.ID == "cooked@example.com" {
-				return account, dead
-			}
-			return account, nil
-		}
-		got, _, err := server.refreshSelectedAccount(context.Background(), accounts.ProviderClaude, "claude", "session-1", "", claudeRefreshRequest(t), server.Accounts[0])
-		return got, err
-	}
-	if got, err := refreshFailover(false); err != nil || got.ID != "fresh@example.com" {
-		t.Fatalf("calibration: failover = %q, %v; want fresh@example.com", got.ID, err)
-	}
-	if got, err := refreshFailover(true); err == nil || got.ID == "fresh@example.com" {
-		t.Fatalf("identity-only: refresh failover = %q, %v; want no account", got.ID, err)
-	}
-
-	// The usage failover's ordinary pick, then its lapsed-mark probe.
-	for _, score := range []selectacct.Score{{Headroom: 1, ShortHeadroom: 1}, {Headroom: 0, ShortHeadroom: 0}} {
-		f := newRecoveryProbeFixture(t, score, claudeOK)
-		f.server.SchedulerRef.MarkExhaustedUntil(accounts.ProviderClaude, "fresh@example.com", "", time.Now().Add(-time.Second))
-		f.server.IdentityAccountID, f.server.IdentityOnly = "fresh@example.com", true
-		if status := f.roundTrip(t); status != http.StatusTooManyRequests || f.freshCalls != 0 {
-			t.Fatalf("headroom %v: status %d, identity-only calls %d; want the pool's 429 and none", score.Headroom, status, f.freshCalls)
-		}
-	}
-}
-
-// Identity-only: the sweep sends the account no Messages probe, which would
-// spend its quota; other accounts are probed as before.
-func TestIdentityOnlyAccountGetsNoPaidProbe(t *testing.T) {
-	transport := &claudeProbeTransport{}
-	// Neither alive nor dead: the probe is only counted, and nothing is
-	// written behind the test's back.
-	transport.set(http.StatusInternalServerError, `{}`)
-	ref := cacheTestAccountRef(t, transport)
-	ref.SetClaudeIdentityOnly("claude@example.com")
-	identity := accounts.Account{ID: "claude@example.com", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok"}
-	other := accounts.Account{ID: "other@example.com", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok-other"}
-
-	if windows, err := ref.claudeFableProbe(context.Background(), ref.client, identity); err != nil || windows != nil {
-		t.Fatalf("identity-only Fable probe = %v, %v; want nothing", windows, err)
-	}
-	ref.probeClaudeLiveness(context.Background(), ref.client, identity)
-	server := Server{
-		AccountRef:   ref,
-		SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler([]selectacct.Score{futureExhaustedQuota(identity, time.Now().Add(3*time.Hour))})),
-	}
-	for pass := 0; pass < 3; pass++ {
-		server.scoreAccounts(context.Background(), []accounts.Account{identity})
-	}
-	if got := transport.calls("tok"); got != 0 {
-		t.Fatalf("Messages probes on the identity-only account = %d, want 0", got)
-	}
-	if _, err := ref.claudeFableProbe(context.Background(), ref.client, other); err != nil {
-		t.Fatal(err)
-	}
-	if got := transport.calls("tok-other"); got != 1 {
-		t.Fatalf("calibration: probes on a pool account = %d, want 1", got)
 	}
 }

@@ -107,9 +107,6 @@ type AccountRef struct {
 	// loginHeard is Server.hearLogin, for what this ref's own reads and
 	// renewals are told.
 	loginHeard atomic.Pointer[func(accounts.Account, error, time.Time)]
-	// claudeIdentityOnly is the identity-only pin (SetClaudeIdentityOnly):
-	// that account is sent no paid Messages probe.
-	claudeIdentityOnly atomic.Pointer[string]
 	// pinOnly is this daemon's accounts that take pinned sessions only
 	// (SetPinOnlyAccounts, PATCHES §98).
 	pinOnly atomic.Pointer[map[string]bool]
@@ -126,7 +123,7 @@ type AccountRef struct {
 	// expiry reader writes it, and usage-status reads it.
 	heldResetMemory atomic.Pointer[heldResets]
 	// usageHistory is §92.1's series and claim records (SetUsageHistory),
-	// nil when SUBROUTER_USAGE_HISTORY=0.
+	// nil in tests.
 	usageHistory *UsageHistory
 	// autoResetMemory is §93's decision memory (sharedAutoResets): the wall,
 	// the reading pass and the views read one.

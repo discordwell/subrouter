@@ -3,7 +3,6 @@ package proxy
 import (
 	"net/http"
 	"strings"
-	"sync/atomic"
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/session"
@@ -31,22 +30,6 @@ import (
 // cached prompt, and a subagent of a session with no main model recorded (§71
 // covers its Fable turn). When the session goes on with another model, a fork
 // stays where its own was served (sendBack).
-
-// subagentOwnPlacementOff is §115's switch for this process: the zero value
-// is on. The daemon sets it once at startup from
-// SUBROUTER_SUBAGENT_OWN_PLACEMENT.
-var subagentOwnPlacementOff atomic.Bool
-
-// SetSubagentOwnPlacement turns §115 on or off for this process. Off, every
-// subagent turn rides on its session.
-func SetSubagentOwnPlacement(on bool) {
-	subagentOwnPlacementOff.Store(!on)
-}
-
-// SubagentOwnPlacement reports whether §115 is on.
-func SubagentOwnPlacement() bool {
-	return !subagentOwnPlacementOff.Load()
-}
 
 const (
 	subagentSessionInfix  = ":agent-"
@@ -113,7 +96,7 @@ type subagentPlacement struct {
 // model (claudePoolModel). placedElsewhere is a turn something else placed,
 // as mainModelOfTurn reads it.
 func (s Server) subagentOwnPlacement(r *http.Request, provider accounts.Provider, agentType, sessionID, poolModel string, sideChannel, placedElsewhere bool) (subagentPlacement, bool) {
-	if !SubagentOwnPlacement() || s.Sessions == nil || provider != accounts.ProviderClaude || sideChannel || placedElsewhere ||
+	if s.Sessions == nil || provider != accounts.ProviderClaude || sideChannel || placedElsewhere ||
 		sessionID == "" || remotePoolInboundHop(r) != 0 || !poolModelTurnRequest(provider, r) {
 		return subagentPlacement{}, false
 	}

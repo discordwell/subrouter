@@ -63,7 +63,7 @@ func startSupervisedServe(t *testing.T, upstream string) *supervisedServe {
 		"supervise", "--addr", s.private, "--control-socket", control, "--worker-bin", os.Args[0],
 		"--ready-timeout", "20s", "--drain-timeout", "1m", "--worker-stop-grace", "10s", "--",
 		"--public-addr", s.public, "--codex-upstream", upstream + "/backend-api/codex",
-		"--sr-switch-interval", "1h", "--reset-credit-autospend", "off", "--fetch-usage=false",
+		"--sr-switch-interval", "1h", "--fetch-usage=false",
 	}
 	s.env = append(os.Environ(),
 		serveWorkerEnv+"=1", "SUBROUTER_PROXY_TOKEN=proxy-token", "SUBROUTER_SELF_START_WEEK=0",

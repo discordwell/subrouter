@@ -26,7 +26,7 @@ func TestProxyMethodAllowedForForwardCompatibility(t *testing.T) {
 // serves is a 404.
 func TestADeployAsksForTheProviderRouteAndNoProvider(t *testing.T) {
 	provider, upstream := newIdentityUpstream(t)
-	server := identityServer(t, upstream, "", false, false)
+	server := identityServer(t, upstream, "", false)
 	server.AllowLoopbackProxyWithoutToken = true
 	server.LocalProxyToken = "proxy-token"
 	ask := func(handler http.Handler, method string) int {

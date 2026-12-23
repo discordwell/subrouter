@@ -1769,7 +1769,6 @@ func TestIsTerminalCredentialError(t *testing.T) {
 		{fmt.Errorf("Kimi credential for kimi-subscription:work was not found"), true},
 		{fmt.Errorf("Grok subscription credential was not found"), true},
 		{&accounts.CodexUnisolatedCredentialError{}, true},
-		{&accounts.CodexForeignHostClaimError{Account: "a@example.com", ClaimHost: "host-a", LocalHost: "host-b"}, true},
 		{fmt.Errorf("dial tcp: connection refused"), false},
 		{context.Canceled, false},
 		{context.DeadlineExceeded, false},

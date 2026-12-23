@@ -73,7 +73,7 @@ func TestServeKeepsTheAccountItsEnvironmentListsForPinnedSessions(t *testing.T) 
 		"SUBROUTER_PIN_ONLY_ACCOUNTS="+listed,
 		"SUBROUTER_SELF_START_WEEK=0", "SUBROUTER_AUTO_RESET=")
 	child := startServeChild(t, env, "--sessions", filepath.Join(home, "sessions", "sessions.json"),
-		"--sr-switch-interval=2s", "--reset-credit-autospend", "off")
+		"--sr-switch-interval=2s")
 
 	get := func(path string, into any) {
 		t.Helper()

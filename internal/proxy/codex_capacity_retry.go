@@ -29,14 +29,14 @@ import (
 //     gaps of about 0.5s, 1s, 2s, 4s, 8s, then a steady ~9s (8-10s;
 //     CodexOverloadFailoverConfig.StayInterval, the ramp capped at it), for
 //     up to 4m of wall-clock time from the first attempt (StayMaxWait;
-//     unbounded with SUBROUTER_CODEX_CAPACITY_RETRY_MAX_WAIT=0), inside Codex
+//     unbounded with StayUnbounded), inside Codex
 //     CLI's 5-minute stream idle timeout. With an egress or Azure fallback
 //     configured the operator default is capped at ~10s so the fallback takes
 //     over sooner (the fork configures neither today). The account is not
 //     marked and the attempt budget is not drawn on: the ladder is bounded by
 //     time and cancellation only. Then the failure goes back to the client
 //     (or on to the egress and Azure fallbacks when configured).
-//   - the failover ladder (SUBROUTER_CODEX_OVERLOAD_FAILOVER, a conversation
+//   - the failover ladder (Enabled, a conversation
 //     within the size cap): one same-account retry after a 250-750ms jittered
 //     gap, then the overload failover to other accounts (100-400ms gaps), all
 //     inside a ~10s budget and the request's attempt budget. Failed accounts

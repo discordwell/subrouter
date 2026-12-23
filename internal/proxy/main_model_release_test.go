@@ -89,13 +89,6 @@ func requireSessionRow(t *testing.T, server Server, sessionID, wantAccount, want
 	}
 }
 
-func withReleaseOnModelChange(t *testing.T, on bool) {
-	t.Helper()
-	prev := ReleaseOnModelChange()
-	SetReleaseOnModelChange(on)
-	t.Cleanup(func() { SetReleaseOnModelChange(prev) })
-}
-
 // localModelChangeLaptop has two local accounts and no peer, its session
 // store at path: fab leads the Fable ranking and opu the Opus ranking, unless
 // sameLeader, when fab leads both.
@@ -160,17 +153,6 @@ func TestAModelChangeTheRankingAnswersWithTheSameAccountStays(t *testing.T) {
 	requireTurn(t, front, mainModelSession, "claude-opus-5-5", "", "fab", "the main thread's switch to Opus")
 	requireSessionRow(t, laptop.server, mainModelSession, "fab", "claude-opus")
 	requireReleaseLine(t, laptop, mainModelSession, map[string]string{"from_account": "fab", "to_account": "fab"})
-}
-
-// With SUBROUTER_RELEASE_ON_MODEL_CHANGE=0 the warm session keeps its account,
-// as before §114, and the main model is still recorded.
-func TestWithTheReleaseOffAModelChangeKeepsTheAccount(t *testing.T) {
-	withReleaseOnModelChange(t, false)
-	laptop, front := localModelChangeLaptop(t, filepath.Join(t.TempDir(), "sessions.json"), false)
-	requireTurn(t, front, mainModelSession, "claude-fable-5", "", "fab", "the session's first turn, Fable")
-	requireTurn(t, front, mainModelSession, "claude-opus-5-5", "", "fab", "the main thread's switch to Opus, release off")
-	requireSessionRow(t, laptop.server, mainModelSession, "fab", "claude-opus")
-	requireNoReleaseLine(t, laptop)
 }
 
 // A subagent's turn on another model, and a Haiku turn on the main thread,
@@ -254,42 +236,32 @@ func peerTargets(turns []verdictPeerTurn) []string {
 
 // A session held on a box account moves, on its switch from Fable to Opus, to
 // the box account the Opus ranking prefers: the turn is targeted there and the
-// hold follows. Without the release it stays on the held account.
+// hold follows.
 func TestAHeldSessionMovesToAnotherAccountOnItsBox(t *testing.T) {
-	for _, release := range []bool{true, false} {
-		t.Run(map[bool]string{true: "release on", false: "release off"}[release], func(t *testing.T) {
-			withReleaseOnModelChange(t, release)
-			box := newVerdictPeer(t, accounts.ProviderClaude, modelChangePeerAccount("b-fab", 0.9, 0.3), modelChangePeerAccount("b-opu", 0.3, 0.9))
-			pool := box.pool().WithName("box")
-			laptop := heldModelChangeLaptop(t, pool)
-			front := newProxyTestServer(t, laptop.server.Handler())
+	box := newVerdictPeer(t, accounts.ProviderClaude, modelChangePeerAccount("b-fab", 0.9, 0.3), modelChangePeerAccount("b-opu", 0.3, 0.9))
+	pool := box.pool().WithName("box")
+	laptop := heldModelChangeLaptop(t, pool)
+	front := newProxyTestServer(t, laptop.server.Handler())
 
-			requireTurn(t, front.URL, mainModelSession, "claude-fable-5", "", "b-fab", "the session's first turn, Fable")
-			if account, held := holdAccount(pool, mainModelSession); !held || account != "b-fab" {
-				t.Fatalf("calibration: hold %q (%v); want b-fab", account, held)
-			}
-			want := map[bool]string{true: "b-opu", false: "b-fab"}[release]
-			requireTurn(t, front.URL, mainModelSession, "claude-opus-5-5", "", want, "the main thread's switch to Opus")
-			turns := box.seen()
-			if len(turns) != 2 || turns[1].Target != want || turns[1].Model != "claude-opus-5-5" {
-				t.Fatalf("box turns %v; want the Opus turn targeted at %s", peerTargets(turns), want)
-			}
-			if account, held := holdAccount(pool, mainModelSession); !held || account != want {
-				t.Fatalf("hold %q (%v); want %s", account, held, want)
-			}
-			if model, _ := sessionsMainModel(t, laptop.server, mainModelSession); model != "claude-opus" {
-				t.Fatalf("main model %q, want claude-opus", model)
-			}
-			if !release {
-				requireNoReleaseLine(t, laptop)
-				return
-			}
-			requireReleaseLine(t, laptop, mainModelSession, map[string]string{
-				"from_model": "claude-fable", "to_model": "claude-opus",
-				"from_account": "b-fab", "from_peer": "box", "to_account": "b-opu", "to_peer": "box",
-			})
-		})
+	requireTurn(t, front.URL, mainModelSession, "claude-fable-5", "", "b-fab", "the session's first turn, Fable")
+	if account, held := holdAccount(pool, mainModelSession); !held || account != "b-fab" {
+		t.Fatalf("calibration: hold %q (%v); want b-fab", account, held)
 	}
+	requireTurn(t, front.URL, mainModelSession, "claude-opus-5-5", "", "b-opu", "the main thread's switch to Opus")
+	turns := box.seen()
+	if len(turns) != 2 || turns[1].Target != "b-opu" || turns[1].Model != "claude-opus-5-5" {
+		t.Fatalf("box turns %v; want the Opus turn targeted at b-opu", peerTargets(turns))
+	}
+	if account, held := holdAccount(pool, mainModelSession); !held || account != "b-opu" {
+		t.Fatalf("hold %q (%v); want b-opu", account, held)
+	}
+	if model, _ := sessionsMainModel(t, laptop.server, mainModelSession); model != "claude-opus" {
+		t.Fatalf("main model %q, want claude-opus", model)
+	}
+	requireReleaseLine(t, laptop, mainModelSession, map[string]string{
+		"from_model": "claude-fable", "to_model": "claude-opus",
+		"from_account": "b-fab", "from_peer": "box", "to_account": "b-opu", "to_peer": "box",
+	})
 }
 
 // A session held on one box moves to an account on another box when that is

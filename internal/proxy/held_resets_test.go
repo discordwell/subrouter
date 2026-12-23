@@ -32,15 +32,6 @@ const (
 	creditListPath     = "/backend-api/wham/rate-limit-reset-credits"
 )
 
-// setReadCodexResetExpiryForTest flips the reader's process-wide switch for
-// the rest of the test. Only for tests that are not t.Parallel.
-func setReadCodexResetExpiryForTest(t *testing.T, on bool) {
-	t.Helper()
-	prev := ReadCodexResetExpiry()
-	SetReadCodexResetExpiry(on)
-	t.Cleanup(func() { SetReadCodexResetExpiry(prev) })
-}
-
 // creditAnswer, when set for an account, answers its list read in place of
 // its list: status, after delay.
 type creditAnswer struct {
@@ -159,15 +150,14 @@ func newCreditDaemon(t *testing.T, counts map[string]int, lists map[string][]map
 	}))
 	t.Cleanup(upstream.Close)
 	d.server = Server{
-		AccountRef:                NewAccountRef(store, stored, backend),
-		CodexUpstream:             mustURL(t, upstream.URL),
-		Sessions:                  newTestSessionStore(t),
-		SchedulerRef:              selectacct.NewSchedulerRef(selectacct.NewScheduler(nil)),
-		UsageScoreTTL:             time.Hour,
-		MaxBodyBytes:              1 << 20,
-		CodexOverloadFailover:     withoutCapacityRetry(),
-		AllowUnauthenticatedAdmin: true,
-		Logger:                    slog.New(slog.NewJSONHandler(d.logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
+		AccountRef:            NewAccountRef(store, stored, backend),
+		CodexUpstream:         mustURL(t, upstream.URL),
+		Sessions:              newTestSessionStore(t),
+		SchedulerRef:          selectacct.NewSchedulerRef(selectacct.NewScheduler(nil)),
+		UsageScoreTTL:         time.Hour,
+		MaxBodyBytes:          1 << 20,
+		CodexOverloadFailover: withoutCapacityRetry(),
+		Logger:                slog.New(slog.NewJSONHandler(d.logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
 	}.normalized()
 	d.proxy = httptest.NewServer(d.server.Handler())
 	t.Cleanup(d.proxy.Close)
@@ -977,28 +967,6 @@ func TestTheResetsListChangesNoSelection(t *testing.T) {
 		slices.SortFunc(candidates, func(a, b accounts.Account) int { return strings.Compare(a.ID, b.ID) })
 		sameSelection(t, d.server, withData, strippedOfResets(withData), []string{""}, candidates)
 	})
-}
-
-// 9. The switch turns the reader off: nothing is read, and every Codex count
-// says its expiry was not read, dates read before it went off included.
-func TestTheCreditListReaderSwitchFallsBackToExpiryNotRead(t *testing.T) {
-	base := time.Now().UTC().Truncate(time.Second)
-	notRead := codexHeld(3, time.Time{}, time.Time{}, base, accounts.ResetExpiryNotRead, 1)
-	setReadCodexResetExpiryForTest(t, false)
-	d := newCreditDaemon(t, map[string]int{creditAccount: 3}, map[string][]map[string]any{creditAccount: threeCredits(base)})
-	d.pass(base)
-	d.pass(base.Add(2 * time.Hour))
-	if reads := d.listReads(); len(reads) != 0 {
-		t.Fatalf("with the switch off the list was read: %v", reads)
-	}
-	wantResets(t, "off", d.publish(t, base.Add(2*time.Hour))[creditAccount], notRead)
-
-	SetReadCodexResetExpiry(true)
-	d.pass(base.Add(3 * time.Hour))
-	at := base.Add(3*time.Hour + time.Minute)
-	wantResets(t, "calibration: on", d.publish(t, at)[creditAccount], threeHeld(base, base.Add(3*time.Hour), at, accounts.ResetExpiryRead)...)
-	SetReadCodexResetExpiry(false)
-	wantResets(t, "off again", d.publish(t, at)[creditAccount], notRead)
 }
 
 // PATCHES §160: the row says whether Anthropic lets the reset that expires

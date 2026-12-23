@@ -458,7 +458,7 @@ func TestCheckCatchesEachKindOfMissingName(t *testing.T) {
 		})
 	}
 
-	valid := header + "Read `ops/PATCHES.md` §46.8, set `SUBROUTER_HOLD_DEADLINE=0`, run `sr status --json`, `sr claude reset <name>`, and `srq pool --json`, pass `srq tokens` a `--window 24h`, read the `Use` column, and grep for `proxy hold started`.\n" +
+	valid := header + "Read `ops/PATCHES.md` §46.8, set `SUBROUTER_AUTO_RESET=0`, run `sr status --json`, `sr claude reset <name>`, and `srq pool --json`, pass `srq tokens` a `--window 24h`, read the `Use` column, and grep for `proxy hold started`.\n" +
 		"```bash\nsr daemon restart   # demo\nsrq serving --json\n```\n"
 	if got := tr.check("demo", valid); len(got) != 0 {
 		t.Errorf("check found problems in names that exist: %q", got)

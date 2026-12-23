@@ -53,11 +53,6 @@ type srAutoSwitchConfig struct {
 	// ScoreSnapshots publishes successful periodic refreshes for successor
 	// workers. Nil leaves one-shot and test callers unchanged.
 	ScoreSnapshots *srUsageScoreStore
-	// ClaudeIdentityOnly names the Claude account SUBROUTER_IDENTITY_ONLY keeps
-	// for the control plane (Server.IdentityOnlyAccountID), "" for none. It is
-	// never made the active Claude profile: a direct `sr claude` launch on it
-	// would spend it, and would run a second refresher on its login.
-	ClaudeIdentityOnly func() string
 	// PinOnly reports whether an account takes pinned sessions only
 	// (SUBROUTER_PIN_ONLY_ACCOUNTS, PATCHES §98; AccountRef.PinOnlyAccount).
 	// Such an account is scored like any other but is never the pick for
@@ -305,10 +300,6 @@ func srAutoSwitchOnce(ctx context.Context, cfg srAutoSwitchConfig) (string, erro
 		return picked.ID, nil
 	}
 
-	identityOnly := ""
-	if cfg.ClaudeIdentityOnly != nil {
-		identityOnly = cfg.ClaudeIdentityOnly()
-	}
 	var codexCandidates, claudeCandidates []accounts.Account
 	for _, account := range candidates {
 		if cfg.PinOnly != nil && cfg.PinOnly(account.ID) {
@@ -318,9 +309,6 @@ func srAutoSwitchOnce(ctx context.Context, cfg srAutoSwitchConfig) (string, erro
 		case "", accounts.ProviderCodex:
 			codexCandidates = append(codexCandidates, account)
 		case accounts.ProviderClaude:
-			if identityOnly != "" && account.ID == identityOnly {
-				continue
-			}
 			claudeCandidates = append(claudeCandidates, account)
 		}
 	}

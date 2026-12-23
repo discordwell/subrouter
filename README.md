@@ -115,7 +115,7 @@ This installs the binary to `~/bin/subrouter`, installs `~/bin/sr` and `~/bin/cx
 
 Transcript recording is off by default. Enable it explicitly with `subrouter install-daemon --transcripts ~/.subrouter/transcripts`.
 
-The 10 minute `sr` auto-switch interval is the default. Override it with `subrouter install-daemon --sr-switch-interval 5m`, or disable it with `--sr-switch-interval 0`. The old `--cx-switch-interval` flag remains a compatibility alias.
+The 10 minute `sr` auto-switch interval is the default. Override it with `subrouter install-daemon --sr-switch-interval 5m`, or disable it with `--sr-switch-interval 0`.
 
 To serve other machines from this Mac instead, pass a tailnet address and an admin token — `install-daemon` refuses a non-loopback bind without one. See [docs/tailscale.md](docs/tailscale.md).
 
@@ -372,8 +372,7 @@ and hook trust) are kept unless you change the same setting in your own config.
 Every other entry links to your Codex home, so sessions, auth, skills and
 plugins are shared with plain `codex`. Launches that need per-launch settings
 (`-m`, `-c`, `--profile`, account or user pins, `SUBROUTER_CODEX_BASE_URL`,
-the built-in local relay, `exec`) keep the `-c` flags. Set
-`SUBROUTER_CODEX_SHARED_DAEMON=0` to always use them.
+the built-in local relay, `exec`) keep the `-c` flags.
 
 `sr codex` never edits your own `~/.codex/config.toml` and does not depend on
 `~/.codex/auth.json`. This is intentional: an expired or logged-out local ChatGPT credential must not prevent
@@ -806,8 +805,7 @@ a Retry-After, up to 10s). What happens next depends on the status
 retries it itself. A 500, 502, 503 or 504 from a pool account is held instead:
 the daemon keeps the client waiting and runs the whole turn again (selection,
 token refresh, failover, and the two retries above each time) with backoff,
-for up to 8 minutes by default (`--hold-deadline`, `SUBROUTER_HOLD_DEADLINE`;
-0 turns the hold off), and Claude Code sees the 5xx only if the hold gives
+for up to 8 minutes, and Claude Code sees the 5xx only if the hold gives
 up (its deadline, or a full hold). A session whose prompt cache is warm on an
 account (a peer account it is held on, or its local account) is held the same
 way when that account's peer or upstream cannot be dialed, so an outage does
@@ -821,20 +819,17 @@ spread across the accounts of the other peers, the one with the most free
 refugee slots first, each up to the refugee cap the account's owner publishes
 (see below), and never go back. One turn of a session places it at a time;
 another that comes meanwhile waits and then follows it. An account with an
-open admission queue takes 4 when its owner publishes no cap or runs with
-`SUBROUTER_PACED_ALLOWANCE=0`.
+open admission queue takes 4 when its owner publishes no cap.
 A local account takes one only when every other peer is found down, full, or
 not an option. While another peer cannot be asked, or with no slot anywhere,
 the session keeps its hold and waits. A session's held turns give up an hour
-after its last answered turn, when an idle session goes unlinked
-(`SUBROUTER_STRANDED_GIVE_UP`; 0 is no limit), or, on a spent pool, an hour
+after its last answered turn, when an idle session goes unlinked, or, on a spent pool, an hour
 after its first held turn, with a 503 and
 `X-Subrouter-Reason: stranded_gave_up`. This 503 and a spent pool's tell a
 session to wait at most a minute in `Retry-After`, so a session running with
 `CLAUDE_CODE_RETRY_WATCHDOG` sends the turn again a minute later. The spent
 pool's body still names the real wait. A peer daemon gets the whole wait
-(`SUBROUTER_CLIENT_RETRY_AFTER_MAX`, default `60s`; `0` sends every caller the
-whole wait; `ops/PATCHES.md` §78). A
+(`ops/PATCHES.md` §78). A
 session a peer held then waits for room. Restarted, its next turn goes home if
 that peer answers, though it was found down. Otherwise it is placed as a
 refugee, and a home peer that is not found down keeps it off the local
@@ -853,8 +848,8 @@ in the running process. The public listener never holds. Upstream's 8-minute sam
 part of this fork. If you really want to move a conversation, start or fork a
 new session (it is placed fresh), or launch with
 `sr claude proxy --account <profile>`. Codex capacity errors follow a
-different rule: the Codex account failover is on unless
-`SUBROUTER_CODEX_OVERLOAD_FAILOVER=0` (`ops/PATCHES.md` §27); see
+different rule: such a turn may move to another Codex account
+(`ops/PATCHES.md` §27); see
 [docs/codex.md](docs/codex.md#selected-model-is-at-capacity).
 
 A Claude account's week is spent on pace (`ops/PATCHES.md` §72).
@@ -873,20 +868,15 @@ log): 17% left 1.5 hours from the roll takes 8, not 3. That default needs a
 current usage reading with a 5h window, because the 5h brake is what stops a
 wrong guess. A stale reading, or an account with no 5h meter, keeps the taper
 until its burn is measured.
-`SUBROUTER_PACED_SESSION_CEILING` (1 to 64, default 20) sets that ceiling.
-It counts one account's live sessions across all its models, not per model.
-It caps only the raise. It never lowers an account below its taper, so a ceiling
-of 2 leaves an account that the taper allows 3 at 3. A
+The 20 counts one account's live sessions across all its models, not per model.
+A
 non-quota 429 holds the account at no more than 4 for 15 minutes. A request
 waiting at the account's admission gate does not: the gate tunes its own
 limit, and the closed queue below stops a backlog. Lowering the allowance
 only stops new sessions; a session already on the account stays. Each change
-is logged as `paced allowance` with its inputs. `SUBROUTER_PACED_ALLOWANCE=0`
-turns the raise off: a burndown account keeps the taper of at most 4
-sessions, and every account takes 4 refugees. It does not turn off the closed
-queue below. `SUBROUTER_PACE_WASTE_THRESHOLD` sets, in points of the week
-(default 5), the projected waste at the roll that the log line reports as
-`danger=true`, and that starts the early burndown below.
+is logged as `paced allowance` with its inputs. A projected waste of more than
+5 points of the week at the roll is `danger=true` in the log line, and starts
+the early burndown below.
 
 An account whose own measured burn would leave more than that unspent at its
 roll drains early, from 72 hours before the roll (`ops/PATCHES.md` §110). It
@@ -899,8 +889,6 @@ drains early only on the peer's own verdict. An account chosen for its week
 reset never does. One chosen for its Fable reset does on every pool but the
 Fable pool, while its Fable meter is not behind its week (`ops/PATCHES.md`
 §111). `srq pool` shows it as `burndown·pace n/m`.
-`SUBROUTER_EARLY_DRAIN=0` turns it off, and `SUBROUTER_EARLY_DRAIN_HOURS`
-(25 to 168) moves the 72 hours.
 
 A new session counts as live on the account it is placed on from the moment
 the daemon chooses that account, not only once its request is under way
@@ -910,16 +898,14 @@ once fill a burndown account to its allowance and the rest go to the next
 accounts in drain order. A daemon counts its own placements on a peer's
 account on top of the peer's last usage body, and the peer judges each turn
 it is sent the same way on its own counts.
-`SUBROUTER_PLACEMENT_LIVE_AT_CHOICE=0` turns this off.
 
 Each account's owner also publishes how many warm refugees the account takes,
 so a refugee goes dark before it drains the account it moved to: one per 10
 points of the week left above the owner's reserve, as the usage meter last read
 it (30% takes 3, 9% takes none), and in its burndown window at least one per
 5 points scaled to the hours left (20% with 12 hours left takes 8). An account
-whose week is unknown, a daemon too old to publish the cap, or any account with
-`SUBROUTER_PACED_ALLOWANCE=0`, takes 4. An account with a closed queue takes
-none, whatever that switch says. Each refugee that stops counting on its
+whose week is unknown, or of a daemon too old to publish the cap, takes 4. An
+account with a closed queue takes none. Each refugee that stops counting on its
 account is logged once as `refugee went dark`, with the points its account lost
 while it stayed.
 
@@ -931,9 +917,8 @@ peer's targeted new session gets 409 `queue_closed`, and a local new session
 goes to another account, or gets the 503 `pool_exhausted` when none is left.
 Sessions already on the account stay and wait in its queue. A turn may still
 spill onto a closed account when its session keeps its pin, but a spill that
-would move the session there does not. This closure is a
-switch of its own, independent of `SUBROUTER_PACED_ALLOWANCE`: `closed_queue`
-0 in `admission.json` turns it off, and the daemon applies the file within
+would move the session there does not. `closed_queue`
+0 in `admission.json` turns the closing off, and the daemon applies the file within
 seconds, with no restart (`ops/PATCHES.md` §70).
 
 For manual client configuration, authenticate to the Subrouter proxy rather
@@ -985,8 +970,7 @@ conversation of its own, named `<session id>:agent-<agent id>`: its first turn i
 on its own model's pool, here and on every peer, and its later turns stay
 where it went. The main thread does not move. A fork rides with its session,
 whose cached prompt it starts from. `/_subrouter/sessions` lists such a
-subagent with `parent_session_id` and `agent_id`, and
-`SUBROUTER_SUBAGENT_OWN_PLACEMENT=0` turns this off (`ops/PATCHES.md` §115, §141).
+subagent with `parent_session_id` and `agent_id` (`ops/PATCHES.md` §115, §141).
 
 A Fable turn spends a Claude account's Fable meter and its week; an Opus or
 Sonnet turn spends the week alone. So an account whose Fable meter is read
@@ -995,8 +979,7 @@ Opus or Sonnet turn goes to an account at or under that line only when every
 account that can take it is. A warm session there moves once when another
 account can take the turn. It is never refused for the line alone, the line
 lifts in the last 24 hours before the weekly roll, and `srq pool` flags such
-an account `FABLE-HELD`. `SUBROUTER_FABLE_WEEK_HOLD=0` turns this off
-(`ops/PATCHES.md` §118).
+an account `FABLE-HELD` (`ops/PATCHES.md` §118).
 
 Prompt caching does need one client setting. `ANTHROPIC_AUTH_TOKEN` makes Claude Code behave as an API-key client, and an API-key client asks for the 5-minute prompt cache on the main thread; a signed-in subscriber gets the 1-hour cache by default. Without `CLAUDE_CODE_PROMPT_CACHE_TTL=1h`, every pause longer than five minutes re-writes the whole conversation prefix (measured 2026-09-24: zero 1-hour cache tokens through Subrouter until the variable was set). So every Subrouter writer and launcher (`sr setup`, `sr claude`, `sr claude push`, the storage/server switches) sets `CLAUDE_CODE_PROMPT_CACHE_TTL=1h`, unless you already chose a TTL: an existing `CLAUDE_CODE_PROMPT_CACHE_TTL` (any value, even empty), `FORCE_PROMPT_CACHING_5M`, or a top-level `promptCacheTtl` in the same settings file is left alone. Nothing is written either while the environment a writer runs in holds your own export, `FORCE_PROMPT_CACHING_5M` (any value) or `CLAUDE_CODE_PROMPT_CACHE_TTL` with a value other than `1h`: for a terminal launch Claude Code applies settings.json `env` over the environment it started with, so a written `1h` would beat the export. Such an export reaches only launches from a shell that has it; the desktop app and GUI-launched IDEs never see it and get the 5-minute default. An exported `1h` is no conflict, so it is written anyway and reaches every launch. A writer run inside a Claude Code session (`CLAUDECODE` set) ignores exported values altogether: that environment carries every settings file's `env` and the `1h` that `sr claude` injects, and cannot be told from your shell. (`sr claude` itself only adds the key to the environment of the Claude Code it launches, and never over a value already there.) Subagents are not changed (`CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL` stays unset, so they keep 5m: a 1-hour cache write costs 2x base input, a 5-minute one 1.25x). A `promptCacheTtl` in a project or managed settings file is invisible to these writers, and the env value they write beats it; to override, set `env.CLAUDE_CODE_PROMPT_CACHE_TTL` in the user `settings.json` the writer wrote (`~/.claude/settings.json`, or the profile's `settings.json`) to the value you want (every writer keeps an existing value, even an empty one).
 
@@ -1290,7 +1273,7 @@ Clients authenticate by base URL prefix, because agent CLIs can only override ba
 
 On startup, Subrouter fetches current Codex usage for OAuth accounts and scores each account by its most constrained usage window. The scheduler keeps existing sessions sticky. For a new session it protects low-headroom accounts, spends healthy quota that resets soonest, then breaks ties by live assigned-session counts.
 
-A Claude session also moves when its main model changes (`ops/PATCHES.md` §114). The provider keeps a prompt cache per model, so the first turn on a new model has none to lose. The daemon records the pool (Fable, Opus or Sonnet) of each session's last main-thread turn as `main_model`. A main-thread turn on another pool is ranked across every account and peer, as a cold session is, and stays only when the ranking picks its account again. Back on a model that it ran within the hour, it goes back to the account that served that model. Subagent turns, side requests and Haiku turns never count. `SUBROUTER_RELEASE_ON_MODEL_CHANGE=0` turns the move off, and the model is still recorded.
+A Claude session also moves when its main model changes (`ops/PATCHES.md` §114). The provider keeps a prompt cache per model, so the first turn on a new model has none to lose. The daemon records the pool (Fable, Opus or Sonnet) of each session's last main-thread turn as `main_model`. A main-thread turn on another pool is ranked across every account and peer, as a cold session is, and stays only when the ranking picks its account again. Back on a model that it ran within the hour, it goes back to the account that served that model. Subagent turns, side requests and Haiku turns never count.
 If all else ties, subscription OAuth accounts are preferred before API-key accounts.
 
 The daemon refreshes usage scores used for routing every 10 minutes by default. It never rewrites interactive Codex auth; only an explicit account-manager command such as `sr switch` does that. Configure score refresh with `subrouter serve --sr-switch-interval 5m`, or disable it with `--sr-switch-interval 0`. If `--fetch-usage=false`, scheduled score refresh is disabled because fresh usage is required.

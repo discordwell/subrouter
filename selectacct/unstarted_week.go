@@ -49,12 +49,11 @@ const reasonStartsWeek = "its weekly window has not started; one new session sta
 // startUnstartedWeekOff is the kill switch of PATCHES §86, inverted so the
 // zero value is the shipped default: on. Off, the comparator ranks as before
 // §86 and no start mark is set; Score.WeeklyUnstarted is still read and
-// reported. The daemon sets it once at startup from
-// SUBROUTER_START_UNSTARTED_WEEK.
+// reported. Only tests set it.
 var startUnstartedWeekOff atomic.Bool
 
-// SetStartUnstartedWeek turns §86's priority on or off for this process. The
-// daemon calls it once at startup, before the first scheduler is built.
+// SetStartUnstartedWeek turns §86's priority on or off for this process. Only
+// tests call it.
 func SetStartUnstartedWeek(on bool) { startUnstartedWeekOff.Store(!on) }
 
 // StartUnstartedWeek reports whether §86's priority is on.

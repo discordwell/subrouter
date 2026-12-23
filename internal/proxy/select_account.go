@@ -115,11 +115,6 @@ func (s Server) accountForSessionProviderWithOptions(provider accounts.Provider,
 		if s.scheduler().WithReserves(s.AccountReserves).InHoldout(schedulerAccountProvider(account.Provider), account.ID) {
 			return accounts.Account{}, sessionID, userEmail, routingCapacity{}, pinnedAccountHeldOutError{accountID: forcedAccountID}
 		}
-		// An identity-only account serves the control plane and nothing else,
-		// however it is asked for (control_plane.go).
-		if !controlPlanePath(r.URL.Path) && s.identityOnlyAccount(account) {
-			return accounts.Account{}, sessionID, userEmail, routingCapacity{}, fmt.Errorf("requested account %q answers only the control plane (SUBROUTER_IDENTITY_ONLY)", forcedAccountID)
-		}
 		if options.sideChannel {
 			return account, sessionID, userEmail, routingCapacity{}, nil
 		}
@@ -760,10 +755,10 @@ func (s Server) scheduler() selectacct.Scheduler {
 		// is not taken (an open session has spent nothing; LiveSessions
 		// carries concurrency, PATCHES §10). InflightCounts stays
 		// bookkeeping for diagnostics.
-		return s.withIdentityOnlyOverlay(s.withClaudeCostOverlay(s.SchedulerRef.Get().
-			WithLiveDebits(s.SchedulerRef.LiveDebits()))).WithPinOnlyAccounts(s.AccountRef.pinOnlyAccounts())
+		return s.withClaudeCostOverlay(s.SchedulerRef.Get().
+			WithLiveDebits(s.SchedulerRef.LiveDebits())).WithPinOnlyAccounts(s.AccountRef.pinOnlyAccounts())
 	}
-	return s.withIdentityOnlyOverlay(s.withClaudeCostOverlay(s.Scheduler)).WithPinOnlyAccounts(s.AccountRef.pinOnlyAccounts())
+	return s.withClaudeCostOverlay(s.Scheduler).WithPinOnlyAccounts(s.AccountRef.pinOnlyAccounts())
 }
 
 // selectionSchedulerFrom builds THE scheduler selection uses. Every view that

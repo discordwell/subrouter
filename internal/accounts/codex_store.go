@@ -120,7 +120,6 @@ type StoredCodexAccount struct {
 	ProjectName           string                     `json:"projectName,omitempty"`
 	AdminKeyLabel         string                     `json:"adminKeyLabel,omitempty"`
 	Breadcrumbs           []CodexAuthBreadcrumb      `json:"breadcrumbs,omitempty"`
-	HostClaim             *CodexHostClaim            `json:"hostClaim,omitempty"`
 }
 
 type CodexOAuthCredentialOrigin string
@@ -573,7 +572,6 @@ func (s CodexStore) saveStoredUnlocked(account StoredCodexAccount) (err error) {
 		}
 		existing, err = readRecord(path)
 	}
-	newChain := true
 	var unreadable *UnreadableRecordError
 	switch {
 	case errors.Is(err, os.ErrNotExist):
@@ -605,7 +603,6 @@ func (s CodexStore) saveStoredUnlocked(account StoredCodexAccount) (err error) {
 			(ownerErr != nil || incomingErr != nil || !codexOwnerTransitionAllowed(existingOwner, incomingOwner)) {
 			return fmt.Errorf("Codex workspace does not match stored account %q", account.Email)
 		}
-		newChain = codexRefreshToken(existing) != codexRefreshToken(account)
 		if existing.MigrationBatchID != account.MigrationBatchID {
 			if account.MigrationBatchID != "" {
 				return fmt.Errorf("account %q belongs to a different migration state", account.Email)
@@ -623,7 +620,6 @@ func (s CodexStore) saveStoredUnlocked(account StoredCodexAccount) (err error) {
 	if account.AddedAt == "" {
 		account.AddedAt = time.Now().UTC().Format(time.RFC3339)
 	}
-	settleCodexHostClaim(&account, newChain)
 	if err := os.MkdirAll(s.Dir, 0o700); err != nil {
 		return err
 	}

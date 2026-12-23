@@ -46,9 +46,9 @@ func TestDocsSayTheWeekResetKeepsItsRoll(t *testing.T) {
 }
 
 // What a reader of the operator doc and the agent skill must find about the
-// rule of PATCHES §94.2: its switch, the held-back verdict, and that real
-// mode turns the two older Codex spenders off.
-var worthRuleNames = []string{"SUBROUTER_AUTO_RESET_WORTH", "held_back", "SUBROUTER_CODEX_AUTO_RATE_LIMIT_RESET", "reset claim contradicts the kinds table"}
+// rule of PATCHES §94.2: the held-back verdict, and the line of a
+// claim that contradicts the kinds table.
+var worthRuleNames = []string{"held_back", "reset claim contradicts the kinds table"}
 
 // What no doc but ops/PATCHES.md may still say since §94.2: that real mode
 // refuses to start beside the older Codex spenders.

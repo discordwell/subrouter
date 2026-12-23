@@ -33,7 +33,7 @@ import (
 // reroute and a websocket failure after visible output. That is upstream's
 // gate too -- a mark steers placement and, repeated, evicts sticky sessions,
 // which is an account switch, and switching is the failover's. Upstream makes
-// it opt-in; the fork ships it on (SUBROUTER_CODEX_OVERLOAD_FAILOVER=0 turns
+// it opt-in; the fork ships it on (Enabled off turns
 // it off, cmd/subrouter codexOverloadFailoverEnabled). With the failover off
 // no capacity mark is written.
 

@@ -232,9 +232,7 @@ func (s Server) claudeFableBedrockResponse(ctx context.Context, body []byte) (*h
 	if strippedTools > 0 && s.Logger != nil {
 		s.Logger.Warn("stripped bedrock-unsupported server tools from claude-fable request", "count", strippedTools)
 	}
-	if !s.ClaudeFableCacheTTLUpgradeOff {
-		body = upgradeEphemeralCacheTTL(body)
-	}
+	body = upgradeEphemeralCacheTTL(body)
 	var payload map[string]json.RawMessage
 	if err := json.Unmarshal(body, &payload); err != nil {
 		return nil, err

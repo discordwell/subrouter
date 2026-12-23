@@ -142,7 +142,7 @@ const (
 	// new fable and the fable weekly limit will matter again but for now it's
 	// all about the opus". Off, a non-fable pool's WeeklyHeadroom is its
 	// measured binding remainder. Turn it back on
-	// (SUBROUTER_FABLE_RESERVATION=1) when a new Fable ships whose weekly limit
+	// (SetFableReservation) when a new Fable ships whose weekly limit
 	// binds again, so Fable capacity is worth keeping out of Opus's reach.
 	//
 	// It is also the k of the Fable week hold (PATCHES §118): the share of the
@@ -187,15 +187,13 @@ const (
 )
 
 // endgameMeasuredInputsOff is the kill switch of PATCHES §55, inverted so the
-// zero value is the shipped default: the drain's session cap, its 5h clamp
-// and its 5% floor read the measured meters for the accounts
-// drainReadsMeasured covers. The daemon sets it once at startup from
-// SUBROUTER_ENDGAME_MEASURED_INPUTS.
+// zero value is the shipped default: the drain's session cap, its 5h clamp and
+// its 5% floor read the measured meters for the accounts drainReadsMeasured
+// covers. Only tests set it.
 var endgameMeasuredInputsOff atomic.Bool
 
 // SetEndgameMeasuredInputs turns §55's measured inputs on or off for this
-// process. The daemon calls it once at startup, before the first scheduler is
-// built.
+// process. Only tests call it.
 func SetEndgameMeasuredInputs(on bool) { endgameMeasuredInputsOff.Store(!on) }
 
 // EndgameMeasuredInputs reports whether §55's measured inputs are on.
@@ -207,13 +205,11 @@ func EndgameMeasuredInputs() bool { return !endgameMeasuredInputsOff.Load() }
 // below ResetBurndownWeeklyRemaining of its week. Off, holdsReset is false in
 // this process -- its own holds and peer-published ones alike -- so ranking is
 // exactly what it was before §56. A peer's burndown verdict is still honoured:
-// that account is its owner's to size. The daemon sets it once at startup from
-// SUBROUTER_RESET_HOLD_PRIORITY.
+// that account is its owner's to size. Only tests set it.
 var resetHoldPriorityOff atomic.Bool
 
 // SetResetHoldPriority turns §56's reset-hold priority on or off for this
-// process. The daemon calls it once at startup, before the first scheduler is
-// built.
+// process. Only tests call it.
 func SetResetHoldPriority(on bool) { resetHoldPriorityOff.Store(!on) }
 
 // ResetHoldPriority reports whether §56's reset-hold priority is on.
@@ -225,13 +221,12 @@ func ResetHoldPriority() bool { return !resetHoldPriorityOff.Load() }
 // with no Fable reservation taken out (claudeFableSliceOfWeekly says why it is
 // off and when to turn it back on). On, that pool's WeeklyHeadroom is less
 // claudeFableSliceOfWeekly of the unspent Fable meter, decayed across the last
-// day before the roll. The Fable pool's own score is the same either way. The
-// daemon sets it once at startup from SUBROUTER_FABLE_RESERVATION.
+// day before the roll. The Fable pool's own score is the same either way. Only
+// tests set it.
 var fableReservationOn atomic.Bool
 
 // SetFableReservation turns §57's Fable reservation on or off for this
-// process. The daemon calls it once at startup, before the first scheduler is
-// built.
+// process. Only tests call it.
 func SetFableReservation(on bool) { fableReservationOn.Store(on) }
 
 // FableReservation reports whether §57's Fable reservation is on.
@@ -240,13 +235,11 @@ func FableReservation() bool { return fableReservationOn.Load() }
 // reserveKeptFinalDay is the kill switch of PATCHES §60, inverted like §55's
 // and §56's so the zero value is the shipped default: an owner's holdout is
 // lifted while the account's weekly window rolls within
-// claudeEndgameWindowSeconds (Score.reserveReleased). The daemon sets it once
-// at startup from SUBROUTER_RELEASE_RESERVE_FINAL_DAY.
+// claudeEndgameWindowSeconds (Score.reserveReleased). Only tests set it.
 var reserveKeptFinalDay atomic.Bool
 
 // SetReleaseReserveFinalDay turns §60's final-day release on or off for this
-// process. The daemon calls it once at startup, before the first scheduler is
-// built.
+// process. Only tests call it.
 func SetReleaseReserveFinalDay(on bool) { reserveKeptFinalDay.Store(!on) }
 
 // ReleaseReserveFinalDay reports whether §60's final-day release is on.
@@ -256,13 +249,12 @@ func ReleaseReserveFinalDay() bool { return !reserveKeptFinalDay.Load() }
 // §56's so the zero value is the shipped default: an Opus or Sonnet turn ranks
 // an account at FableSpentFactor of its weekly pace. Off, the factor is 1 for
 // every account, local and peer alike. Score.FableSpent is still measured and
-// published either way: it is a reading, and each reader decides. The daemon
-// sets it once at startup from SUBROUTER_FABLE_SPENT_PREFERENCE.
+// published either way: it is a reading, and each reader decides. Only tests
+// set it.
 var fableSpentPreferenceOff atomic.Bool
 
 // SetFableSpentPreference turns §65's Fable-spent preference on or off for
-// this process. The daemon calls it once at startup, before the first
-// scheduler is built.
+// this process. Only tests call it.
 func SetFableSpentPreference(on bool) { fableSpentPreferenceOff.Store(!on) }
 
 // FableSpentPreference reports whether §65's Fable-spent preference is on.
@@ -273,12 +265,11 @@ func FableSpentPreference() bool { return !fableSpentPreferenceOff.Load() }
 // account at or under its Fable line below every account that is not
 // (Score.heldForFable), and a warm session there leaves it when another
 // account can take the turn. Off, no account of this daemon's is held, and
-// this daemon ranks a peer's held account as any other. The daemon sets it
-// once at startup from SUBROUTER_FABLE_WEEK_HOLD.
+// this daemon ranks a peer's held account as any other. Only tests set it.
 var fableWeekHoldOff atomic.Bool
 
 // SetFableWeekHold turns §118's Fable week hold on or off for this process.
-// The daemon calls it once at startup, before the first scheduler is built.
+// Only tests call it.
 func SetFableWeekHold(on bool) { fableWeekHoldOff.Store(!on) }
 
 // FableWeekHoldOn reports whether §118's Fable week hold is on.

@@ -138,7 +138,7 @@ func TestClaudeCodeHelloUsesThePinnedClaudeIdentity(t *testing.T) {
 	}))
 	defer peer.Close()
 
-	server := identityServer(t, claudeURL, "mid@example.com", true, false)
+	server := identityServer(t, claudeURL, "mid@example.com", true)
 	server.CodexUpstream = codexURL
 	server.Accounts = append(server.Accounts, accounts.Account{
 		ID: "codex@example.com", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Token: "tok-codex",

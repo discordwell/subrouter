@@ -5,10 +5,8 @@ import (
 	"net/http"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
-	"github.com/discordwell/subrouter/selectacct"
 )
 
 // controlPlanePath reports whether a path asks Anthropic a question about the
@@ -257,20 +255,18 @@ type ControlPlaneIdentity struct {
 	State string `json:"state"`
 	// Pin is SUBROUTER_IDENTITY_ACCOUNT when it is set and does not answer.
 	Pin string `json:"pin,omitempty"`
-	// IdentityOnly reports SUBROUTER_IDENTITY_ONLY.
-	IdentityOnly bool `json:"identity_only,omitempty"`
 }
 
 // controlPlaneIdentityConfigured: health reports the identity only where it was
 // configured, so an unconfigured daemon's health body is unchanged.
 func (s Server) controlPlaneIdentityConfigured() bool {
-	return s.IdentityPinRequired || s.IdentityOnly || strings.TrimSpace(s.IdentityAccountID) != ""
+	return s.IdentityPinRequired || strings.TrimSpace(s.IdentityAccountID) != ""
 }
 
 // ControlPlaneIdentityStatus reports who answers the Claude control plane now.
 func (s Server) ControlPlaneIdentityStatus(ctx context.Context) ControlPlaneIdentity {
 	identity := s.claudeControlPlaneIdentity(filterAccountsForProvider(s.accountListContext(ctx), accounts.ProviderClaude))
-	status := ControlPlaneIdentity{ID: identity.Account.ID, State: identity.State, IdentityOnly: s.IdentityOnly}
+	status := ControlPlaneIdentity{ID: identity.Account.ID, State: identity.State}
 	if identity.State == identityMissing || identity.State == identityDead {
 		status.Pin = strings.TrimSpace(s.IdentityAccountID)
 	}
@@ -286,12 +282,8 @@ func (s Server) WarnControlPlaneIdentity(ctx context.Context) {
 	status := s.ControlPlaneIdentityStatus(ctx)
 	switch status.State {
 	case identityPinned:
-		s.Logger.Info("claude control-plane identity", "account", status.ID, "identity_only", status.IdentityOnly)
+		s.Logger.Info("claude control-plane identity", "account", status.ID)
 	case identityDefault:
-		if s.IdentityOnly {
-			s.Logger.Warn("SUBROUTER_IDENTITY_ONLY is set without SUBROUTER_IDENTITY_ACCOUNT; no account is kept out of inference",
-				"answering", status.ID, "fix", "set SUBROUTER_IDENTITY_ACCOUNT")
-		}
 	default:
 		answering := status.ID
 		if answering == "" {
@@ -301,103 +293,4 @@ func (s Server) WarnControlPlaneIdentity(ctx context.Context) {
 			"state", status.State, "pin", strings.TrimSpace(s.IdentityAccountID), "answering", answering,
 			"socket", s.IdentityPinRequired, "fix", controlPlaneIdentityFix(status.State, nil))
 	}
-}
-
-// Identity-only (SUBROUTER_IDENTITY_ONLY=1, off by default): the pinned
-// identity account answers the Claude control plane and nothing else. Off, it
-// is also an ordinary pool account, which is right for an owner who keeps it
-// spendable.
-//
-// One mechanism does most of it: withIdentityOnlyOverlay scores the account
-// evicted in every routing view (Server.scheduler), the way a revoked
-// credential is. Everything that ranks or refuses by that view therefore
-// leaves it alone: a new placement, a sticky or side request, a peer's target,
-// the verdict peers read, a refresh or usage failover, an admission spill. The
-// paths that do not read that view name it out themselves: a forced pin
-// (accountForSessionProviderWithOptions), the usage failover's recovery probe
-// (oauthRecoveryProbeCandidate), the auto-switch's active Claude profile
-// (srAutoSwitchConfig.ClaudeIdentityOnly), and the sweep's Messages probes,
-// which spend the account's quota (claudeFableProbe, probeClaudeLiveness).
-
-// identityOnlyAccountIn resolves the identity-only pin over list the way the
-// control plane resolves it: findAccount over the Claude OAuth accounts.
-func identityOnlyAccountIn(list []accounts.Account, pin string) string {
-	if pin = strings.TrimSpace(pin); pin == "" {
-		return ""
-	}
-	if account, ok := findAccount(oauthAccounts(filterAccountsForProvider(list, accounts.ProviderClaude)), pin); ok {
-		return account.ID
-	}
-	return ""
-}
-
-// IdentityOnlyAccountID is the ID of the Claude account identity-only keeps
-// out of everything but the control plane, "" when the mode is off or the pin
-// names no Claude OAuth account here.
-func (s Server) IdentityOnlyAccountID() string {
-	if !s.IdentityOnly {
-		return ""
-	}
-	return identityOnlyAccountIn(append(append([]accounts.Account(nil), s.Accounts...), s.AccountRef.All()...), s.IdentityAccountID)
-}
-
-// identityOnlyAccount reports whether account is the identity-only account.
-func (s Server) identityOnlyAccount(account accounts.Account) bool {
-	id := s.IdentityOnlyAccountID()
-	return id != "" && account.ID == id && accountProviderFor(account.Provider) == accounts.ProviderClaude
-}
-
-// withoutIdentityOnly drops the identity-only account from a candidate list
-// that is not ranked through the overlay.
-func (s Server) withoutIdentityOnly(list []accounts.Account) []accounts.Account {
-	id := s.IdentityOnlyAccountID()
-	if id == "" {
-		return list
-	}
-	out := make([]accounts.Account, 0, len(list))
-	for _, account := range list {
-		if account.ID == id && accountProviderFor(account.Provider) == accounts.ProviderClaude {
-			continue
-		}
-		out = append(out, account)
-	}
-	return out
-}
-
-// withIdentityOnlyOverlay scores the identity-only account out of every
-// routing view, the way the revoked overlay scores a dead credential out: no
-// headroom and a reset a year away, so it is evicted, never a last resort, and
-// published to peers as taking no session. Never written back to SchedulerRef.
-func (s Server) withIdentityOnlyOverlay(base selectacct.Scheduler) selectacct.Scheduler {
-	id := s.IdentityOnlyAccountID()
-	if id == "" {
-		return base
-	}
-	score := base.ScoreFor(accounts.ProviderClaude, id)
-	score.AccountID, score.Provider = id, accounts.ProviderClaude
-	score.Headroom, score.ShortHeadroom, score.ModelScores = 0, 0, nil
-	score.ExhaustedResetAt, score.ExhaustedResetUnknown = time.Now().Add(365*24*time.Hour), false
-	return base.WithScore(score)
-}
-
-// SetClaudeIdentityOnly tells the ref which Claude account identity-only
-// keeps out of the paid Messages probes (claudeFableProbe,
-// probeClaudeLiveness). serve calls it before any sweep starts.
-func (r *AccountRef) SetClaudeIdentityOnly(pin string) {
-	if r == nil {
-		return
-	}
-	pin = strings.TrimSpace(pin)
-	r.claudeIdentityOnly.Store(&pin)
-}
-
-// claudeIdentityOnlyAccount reports whether account is the identity-only
-// account. It matches the pin by ID or label without reading the account
-// list, so a probe never waits on the ref's lock.
-func (r *AccountRef) claudeIdentityOnlyAccount(account accounts.Account) bool {
-	if r == nil || accountProviderOrCodex(account) != accounts.ProviderClaude {
-		return false
-	}
-	pin := r.claudeIdentityOnly.Load()
-	return pin != nil && *pin != "" && accountMatches(account, *pin)
 }

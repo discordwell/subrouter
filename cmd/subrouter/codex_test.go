@@ -895,75 +895,19 @@ func TestCodexArgsRoutesRealtimeVoiceThroughSubrouter(t *testing.T) {
 	}
 }
 
-// The human's ~/.codex login never reaches a router unless the owner opts in
-// (PATCHES §22; upstream #616 had it on by default). A fresh login, a pin and
-// a tailnet router are every other condition the opt-in path needs, so this
-// fails if the default ever sends the login again.
-func TestCodexArgsPinnedLaunchSendsNoChatGPTLoginUnlessOptedIn(t *testing.T) {
+// The human's ~/.codex login never reaches a router (PATCHES §22; upstream
+// #616 sends a fresh one from a pinned launch to a tailnet router).
+func TestCodexArgsPinnedLaunchSendsNoChatGPTLogin(t *testing.T) {
 	codexHome := t.TempDir()
 	t.Setenv("CODEX_HOME", codexHome)
 	login := `{"tokens":{"id_token":"x.e30.y","access_token":"access","refresh_token":"refresh","account_id":"acct"},"last_refresh":"` + time.Now().Add(-time.Hour).UTC().Format(time.RFC3339Nano) + `"}`
 	if err := os.WriteFile(filepath.Join(codexHome, "auth.json"), []byte(login), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, value := range []string{"", "0", "false", "maybe"} {
-		t.Setenv("SUBROUTER_CODEX_CHATGPT_AUTH", value)
-		for _, baseURL := range []string{"http://router:31415/v1", "http://127.0.0.1:31415/v1", "http://100.64.0.7:31415/v1"} {
-			pinned := strings.Join(codexArgs([]string{"exec", "prompt"}, baseURL, "", "lawrence@manaflow.ai"), "\n")
-			if strings.Contains(pinned, "requires_openai_auth") || !strings.Contains(pinned, `experimental_bearer_token="subrouter"`) {
-				t.Fatalf("SUBROUTER_CODEX_CHATGPT_AUTH=%q, %s: a pinned launch must keep the bearer provider:\n%s", value, baseURL, pinned)
-			}
+	for _, baseURL := range []string{"http://router:31415/v1", "http://127.0.0.1:31415/v1", "http://100.64.0.7:31415/v1"} {
+		pinned := strings.Join(codexArgs([]string{"exec", "prompt"}, baseURL, "", "lawrence@manaflow.ai"), "\n")
+		if strings.Contains(pinned, "requires_openai_auth") || !strings.Contains(pinned, `experimental_bearer_token="subrouter"`) {
+			t.Fatalf("%s: a pinned launch must keep the bearer provider:\n%s", baseURL, pinned)
 		}
-	}
-}
-
-func TestCodexArgsPinnedLaunchUsesChatGPTLoginSoCatalogTiersApply(t *testing.T) {
-	codexHome := t.TempDir()
-	t.Setenv("CODEX_HOME", codexHome)
-	// Opted in (codexChatGPTAuthOptedIn); the default is off.
-	t.Setenv("SUBROUTER_CODEX_CHATGPT_AUTH", "1")
-	writeLogin := func(lastRefresh time.Time) {
-		t.Helper()
-		login := `{"tokens":{"id_token":"x.e30.y","access_token":"access","refresh_token":"refresh","account_id":"acct"},"last_refresh":"` + lastRefresh.UTC().Format(time.RFC3339Nano) + `"}`
-		if err := os.WriteFile(filepath.Join(codexHome, "auth.json"), []byte(login), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	writeLogin(time.Now().Add(-time.Hour))
-
-	pinned := strings.Join(codexArgs([]string{"exec", "prompt"}, "http://router:31415/v1", "", "lawrence@manaflow.ai"), "\n")
-	if !strings.Contains(pinned, `model_providers.subrouter.requires_openai_auth=true`) ||
-		!strings.Contains(pinned, `requires_openai_auth=true,wire_api="responses"`) ||
-		strings.Contains(pinned, `experimental_bearer_token`) {
-		t.Fatalf("pinned launch with a ChatGPT login must authenticate with it so Codex loads the pinned catalog:\n%s", pinned)
-	}
-	if !strings.Contains(pinned, `"X-Subrouter-Account-ID"="lawrence@manaflow.ai"`) {
-		t.Fatalf("pinned launch lost its account header:\n%s", pinned)
-	}
-
-	unpinned := strings.Join(codexArgs([]string{"exec", "prompt"}, "http://router:31415/v1", "", ""), "\n")
-	if !strings.Contains(unpinned, `experimental_bearer_token="subrouter"`) || strings.Contains(unpinned, "requires_openai_auth") {
-		t.Fatalf("unpinned launch must keep the pooled bearer provider:\n%s", unpinned)
-	}
-
-	hosted := strings.Join(codexArgs([]string{"exec", "prompt"}, "https://sr.example.com/t/key/v1", "", "lawrence@manaflow.ai"), "\n")
-	if strings.Contains(hosted, "requires_openai_auth") {
-		t.Fatalf("a non-tailnet router must not receive the ChatGPT login:\n%s", hosted)
-	}
-	t.Setenv("SUBROUTER_CODEX_CHATGPT_AUTH", "0")
-	if optOut := strings.Join(codexArgs([]string{"exec", "prompt"}, "http://router:31415/v1", "", "lawrence@manaflow.ai"), "\n"); strings.Contains(optOut, "requires_openai_auth") {
-		t.Fatalf("SUBROUTER_CODEX_CHATGPT_AUTH=0 must keep the bearer provider:\n%s", optOut)
-	}
-	t.Setenv("SUBROUTER_CODEX_CHATGPT_AUTH", "1")
-	writeLogin(time.Now().Add(-8 * 24 * time.Hour))
-	if stale := strings.Join(codexArgs([]string{"exec", "prompt"}, "http://router:31415/v1", "", "lawrence@manaflow.ai"), "\n"); strings.Contains(stale, "requires_openai_auth") {
-		t.Fatalf("a login not refreshed for a week must keep the bearer provider:\n%s", stale)
-	}
-	if err := os.Remove(filepath.Join(codexHome, "auth.json")); err != nil {
-		t.Fatal(err)
-	}
-	noLogin := strings.Join(codexArgs([]string{"exec", "prompt"}, "http://router:31415/v1", "", "lawrence@manaflow.ai"), "\n")
-	if !strings.Contains(noLogin, `experimental_bearer_token="subrouter"`) {
-		t.Fatalf("pinned launch without a ChatGPT login must keep the bearer provider:\n%s", noLogin)
 	}
 }

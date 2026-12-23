@@ -50,8 +50,7 @@ func TestServeStartsAnUnstartedCodexWeekByItself(t *testing.T) {
 	}
 	sandboxHostConfig(t)
 	t.Setenv("SUBROUTER_SELF_START_WEEK", "")
-	t.Setenv("SUBROUTER_START_UNSTARTED_WEEK", "")
-	const email, model = "unstarted@example.com", "gpt-serve-test-model"
+	const email = "unstarted@example.com"
 	if err := accounts.DefaultCodexStore().SaveStored(accounts.StoredCodexAccount{
 		Email:                 email,
 		OAuthCredentialOrigin: accounts.CodexOAuthOriginIsolatedServerLogin,
@@ -111,7 +110,6 @@ func TestServeStartsAnUnstartedCodexWeekByItself(t *testing.T) {
 		"--codex-upstream", upstream.URL + "/backend-api/codex",
 		// The startup snapshot stands for an hour; no sweep runs in that time.
 		"--sr-switch-interval", "1h",
-		"--reset-credit-autospend", "off",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -120,7 +118,6 @@ func TestServeStartsAnUnstartedCodexWeekByItself(t *testing.T) {
 	child := exec.Command(binary, "-test.run=^$")
 	child.Env = append(os.Environ(),
 		"SUBROUTER_TEST_SERVE_CHILD="+string(args),
-		"SUBROUTER_SELF_START_MODEL="+model,
 		// Every address but loopback goes to a closed port.
 		"HTTPS_PROXY=http://127.0.0.1:1", "HTTP_PROXY=http://127.0.0.1:1", "NO_PROXY=",
 	)
@@ -139,7 +136,7 @@ func TestServeStartsAnUnstartedCodexWeekByItself(t *testing.T) {
 	case <-time.After(90 * time.Second):
 		t.Fatalf("serve sent no request upstream within 90s; its output:\n%s", output.String())
 	}
-	wantBody := `{"model":"` + model + `","stream":true,"store":false,"input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"Reply with one word: ok"}]}],"reasoning":{"effort":"low"},"text":{"verbosity":"low"}}`
+	wantBody := `{"model":"` + proxy.SelfStartDefaultModel + `","stream":true,"store":false,"input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"Reply with one word: ok"}]}],"reasoning":{"effort":"low"},"text":{"verbosity":"low"}}`
 	if got.path != "/backend-api/codex/responses" || got.authorization != candidates[0].AuthorizationHeader() || got.body != wantBody {
 		t.Fatalf("serve's first request upstream: path %q, authorization %q, body %s\nwant %q on the account's credential with body %s\noutput:\n%s",
 			got.path, got.authorization, got.body, "/backend-api/codex/responses", wantBody, output.String())

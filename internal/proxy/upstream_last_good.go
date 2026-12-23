@@ -75,13 +75,6 @@ func newLastGoodAddrs(maxAge time.Duration) *lastGoodAddrs {
 	return m
 }
 
-// SetStickyDNSMaxAge sets how old a remembered upstream address may be and
-// still be dialed when a lookup fails; zero or less turns that off. serve
-// calls it once at start, from SUBROUTER_STICKY_DNS_MAX_AGE.
-func SetStickyDNSMaxAge(maxAge time.Duration) {
-	upstreamLastGood.maxAge.Store(int64(maxAge))
-}
-
 func (m *lastGoodAddrs) clock() time.Time {
 	if m.now != nil {
 		return m.now().Round(0)

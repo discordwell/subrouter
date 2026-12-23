@@ -35,15 +35,6 @@ const (
 	subagentMessage = "claude subagent placed on its own"
 )
 
-// setSubagentOwnPlacementForTest sets §115's switch for one test and puts the
-// previous value back after it.
-func setSubagentOwnPlacementForTest(t *testing.T, on bool) {
-	t.Helper()
-	prev := SubagentOwnPlacement()
-	SetSubagentOwnPlacement(on)
-	t.Cleanup(func() { SetSubagentOwnPlacement(prev) })
-}
-
 // subagentScore is one local Claude account: its Fable and Opus pools and its
 // account-wide windows (which Haiku and Sonnet rank on) at the given headroom.
 func subagentScore(id string, fable, opus, wide float64) selectacct.Score {
@@ -187,7 +178,6 @@ func fableOpusLaptop(t *testing.T) *subagentLaptop {
 // the Opus ranking prefers, keeps it, and the main thread stays on its own.
 // When the main model later changes to Opus, the placed subagent stays put.
 func TestAnOpusSubagentOfAFableSessionIsPlacedOnItsOwnLocally(t *testing.T) {
-	setSubagentOwnPlacementForTest(t, true)
 	laptop := fableOpusLaptop(t)
 	front := newProxyTestServer(t, laptop.server.Handler())
 
@@ -228,14 +218,9 @@ func TestAnOpusSubagentOfAFableSessionIsPlacedOnItsOwnLocally(t *testing.T) {
 		t.Fatalf("?session_id=%s rows %v; want exactly the parent's, on one", subagentParent, filtered)
 	}
 
-	// The main model changes to the subagent's model: the subagent was placed
-	// on its own and stays there. §114's release is off here, so the main
-	// thread keeps one, and a subagent that rode with its session again would
-	// be served there.
-	withReleaseOnModelChange(t, false)
-	if got := subagentTurn(t, front.URL, subagentParent, subagentOpus, ""); got != "one" {
-		t.Fatalf("calibration: with the release off, the main thread's Opus turn was served by %q, want one", got)
-	}
+	// The main model changes to the subagent's model, and the main thread
+	// moves: the subagent was placed on its own and stays there.
+	subagentTurn(t, front.URL, subagentParent, subagentOpus, "")
 	if model, _ := sessionsMainModel(t, laptop.server, subagentParent); model != agentclaude.OpusFeature {
 		t.Fatalf("calibration: main model %q, want %s", model, agentclaude.OpusFeature)
 	}
@@ -262,7 +247,6 @@ func subagentSessionRows(t *testing.T, server Server, sessionID string) []map[st
 // it starts, and each keeps its own account on its next turn. When the first
 // one's pin goes cold, its next turn is ranked again like any cold session.
 func TestTwoSubagentsOfOneSessionArePlacedIndependently(t *testing.T) {
-	setSubagentOwnPlacementForTest(t, true)
 	laptop := newSubagentLaptop(t, subagentScore("one", 0.9, 0.2, 1), subagentScore("two", 0.2, 0.9, 1), subagentScore("three", 0.2, 0.1, 1))
 	front := newProxyTestServer(t, laptop.server.Handler())
 	if got := subagentTurn(t, front.URL, subagentParent, subagentFable, ""); got != "one" {
@@ -302,7 +286,6 @@ func TestTwoSubagentsOfOneSessionArePlacedIndependently(t *testing.T) {
 // every session and subagent moved to one model, a session's whole fan-out
 // rode on one account (PATCHES §141).
 func TestASameModelSubagentIsPlacedOnItsOwn(t *testing.T) {
-	setSubagentOwnPlacementForTest(t, true)
 	laptop := fableOpusLaptop(t)
 	front := newProxyTestServer(t, laptop.server.Handler())
 	if got := subagentTurn(t, front.URL, subagentParent, subagentFable, ""); got != "one" {
@@ -324,7 +307,6 @@ func TestASameModelSubagentIsPlacedOnItsOwn(t *testing.T) {
 // A fork starts from its session's own prompt, which is cached on the
 // session's account, so it rides on the session.
 func TestAForkRidesOnItsSession(t *testing.T) {
-	setSubagentOwnPlacementForTest(t, true)
 	laptop := fableOpusLaptop(t)
 	front := newProxyTestServer(t, laptop.server.Handler())
 	if got := subagentTurn(t, front.URL, subagentParent, subagentFable, ""); got != "one" {
@@ -353,7 +335,6 @@ func fableSpentPinnedLaptop(t *testing.T) (Server, *[]string, *syncBuffer) {
 // A session with no main model recorded: the subagent rides on it, and §71
 // still serves its Fable turn as Opus on the Fable-spent pinned account.
 func TestASubagentOfASessionWithNoMainModelRidesOnIt(t *testing.T) {
-	setSubagentOwnPlacementForTest(t, true)
 	server, served, logs := fableSpentPinnedLaptop(t)
 	if model, _ := sessionsMainModel(t, server, fablePinSession); model != "" {
 		t.Fatal("calibration: the session has a main model")
@@ -372,7 +353,6 @@ func TestASubagentOfASessionWithNoMainModelRidesOnIt(t *testing.T) {
 // A Fable subagent of an Opus session pinned to a Fable-spent account gets
 // real Fable on the account with Fable left; the main thread stays.
 func TestAFableSubagentOfAnOpusSessionGetsRealFableLocally(t *testing.T) {
-	setSubagentOwnPlacementForTest(t, true)
 	server, served, logs := fableSpentPinnedLaptop(t)
 	front := newProxyTestServer(t, server.Handler())
 	if got := subagentTurn(t, front.URL, fablePinSession, subagentOpus, ""); got != "one" {
@@ -409,7 +389,6 @@ func TestAFableSubagentOfAnOpusSessionGetsRealFableLocally(t *testing.T) {
 // session's would; §71's rewrite, which keeps a session on its account as
 // Opus, is for a subagent riding on its session.
 func TestAPlacedFableSubagentWhoseFableIsSpentMovesAsFable(t *testing.T) {
-	setSubagentOwnPlacementForTest(t, true)
 	laptop := newSubagentLaptop(t, subagentScore("one", 0, 0.9, 1), subagentScore("two", 0.9, 0.9, 1), subagentScore("three", 0.5, 0.9, 1))
 	if _, err := laptop.store.Put("claude", subagentParent, "one", ""); err != nil {
 		t.Fatal(err)
@@ -436,44 +415,10 @@ func TestAPlacedFableSubagentWhoseFableIsSpentMovesAsFable(t *testing.T) {
 	}
 }
 
-// Switched off, both cases above behave as before §115: the subagent rides on
-// its session, §71 rewrites, and nothing of the subagent's own is recorded.
-func TestSubagentOwnPlacementSwitchedOffRidesOnTheSession(t *testing.T) {
-	setSubagentOwnPlacementForTest(t, false)
-	t.Run("opus subagent of a fable session", func(t *testing.T) {
-		laptop := fableOpusLaptop(t)
-		front := newProxyTestServer(t, laptop.server.Handler())
-		if got := subagentTurn(t, front.URL, subagentParent, subagentFable, ""); got != "one" {
-			t.Fatalf("calibration: main thread served by %q, want one", got)
-		}
-		if got := subagentTurn(t, front.URL, subagentParent, subagentOpus, subagentAgentA); got != "one" {
-			t.Fatalf("switched off, the Opus subagent was served by %q, want one", got)
-		}
-		requireNoSubagentRecord(t, laptop.store, subagentAgentA)
-		requireNoSubagentPlacedLine(t, laptop.logs.String())
-	})
-	t.Run("fable subagent of an opus session", func(t *testing.T) {
-		server, served, logs := fableSpentPinnedLaptop(t)
-		front := newProxyTestServer(t, server.Handler())
-		if got := subagentTurn(t, front.URL, fablePinSession, subagentOpus, ""); got != "one" {
-			t.Fatalf("calibration: main thread served by %q, want one", got)
-		}
-		if got := subagentTurn(t, front.URL, fablePinSession, subagentFable, fablePinAgentID); got != "one" || (*served)[1] != "one:"+subagentOpus {
-			t.Fatalf("switched off, the Fable subagent was served by %q (upstream saw %v), want one as Opus", got, *served)
-		}
-		if _, ok := server.Sessions.Get("claude", subagentSessionID(fablePinSession, fablePinAgentID)); ok {
-			t.Fatal("the subagent has a record of its own")
-		}
-		requireFablePinLog(t, logs.String(), "local_pin", "", "one")
-		requireNoSubagentPlacedLine(t, logs.String())
-	})
-}
-
 // A Haiku subagent: no session's main model is Haiku, so it is placed on its
 // own, ranked on the other pool: the account-wide windows (PATCHES §130). The
 // placement line names the pool.
 func TestAHaikuSubagentIsPlacedOnTheAccountWideWindows(t *testing.T) {
-	setSubagentOwnPlacementForTest(t, true)
 	laptop := newSubagentLaptop(t, subagentScore("one", 0.9, 0.9, 0.3), subagentScore("two", 0.2, 0.2, 0.9))
 	front := newProxyTestServer(t, laptop.server.Handler())
 	if got := subagentTurn(t, front.URL, subagentParent, subagentFable, ""); got != "one" {
@@ -515,7 +460,6 @@ func TestSubagentSessionIDSurvivesTheWireAndOnlyPlaceableIDsArePlaced(t *testing
 		}
 	}
 
-	setSubagentOwnPlacementForTest(t, true)
 	for _, agentID := range []string{"a:b", "a b", strings.Repeat("x", 129)} {
 		laptop := fableOpusLaptop(t)
 		front := newProxyTestServer(t, laptop.server.Handler())
@@ -544,7 +488,6 @@ func TestSubagentSessionIDSurvivesTheWireAndOnlyPlaceableIDsArePlaced(t *testing
 // A subagent's record is pruned like any cold session's when the store is
 // over its cap.
 func TestASubagentRecordIsPrunedLikeAnyColdSession(t *testing.T) {
-	setSubagentOwnPlacementForTest(t, true)
 	laptop := fableOpusLaptop(t)
 	front := newProxyTestServer(t, laptop.server.Handler())
 	subagentTurn(t, front.URL, subagentParent, subagentFable, "")

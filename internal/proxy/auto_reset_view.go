@@ -16,9 +16,9 @@ type AutoResetStatus struct {
 	// real.
 	Mode string `json:"mode"`
 	// NearEmpty is the owner's under-1-percent condition
-	// (SUBROUTER_AUTO_RESET_NEAR_EMPTY).
+	// (autoResetNearEmptyLeft).
 	NearEmpty bool `json:"near_empty"`
-	// Worth is whether §94.2's rule decides (SUBROUTER_AUTO_RESET_WORTH).
+	// Worth is whether §94.2's rule decides.
 	Worth bool `json:"worth"`
 	// Claiming is an automatic claim in flight on the account (real mode).
 	Claiming bool `json:"claiming,omitempty"`
