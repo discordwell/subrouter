@@ -74,6 +74,7 @@ type fakeBox struct {
 	closes  bool         // it keeps no connection open after a look
 	slowly  atomic.Int64 // how long it takes to answer a look
 	deaf    atomic.Int64 // so many questions about a turn get no answer
+	mute    atomic.Bool  // the box answers them, and its answers are lost
 	broken  atomic.Bool  // something else answers in its place, with a 502
 	srv     *http.Server
 }
@@ -313,7 +314,12 @@ func (b *fakeBox) serve(rw http.ResponseWriter, r *http.Request) {
 				b.mu.Lock()
 				b.asked++
 				b.mu.Unlock()
-				rw.Header().Set(HasHeader, turns.Has(question))
+				said := turns.Has(question)
+				if b.mute.Load() {
+					<-r.Context().Done()
+					return
+				}
+				rw.Header().Set(HasHeader, said)
 			}
 		}
 		time.Sleep(time.Duration(b.slowly.Load()))
@@ -325,7 +331,8 @@ func (b *fakeBox) serve(rw http.ResponseWriter, r *http.Request) {
 	if turns, number := b.turnsOf.Load(), r.Header.Get(NumberHeader); turns != nil && b.Here == nil {
 		rw.Header().Set(WorkerHeader, turns.Worker)
 		if number != "" && !turns.Come(number) {
-			http.Error(rw, "its front was told that it had not come", http.StatusConflict)
+			rw.Header().Set(AgainHeader, "taken_back") // as the daemon does (proxy.TestABoxKnowsATurnByItsNumber)
+			http.Error(rw, "its front was told that it had not come", http.StatusServiceUnavailable)
 			b.mu.Lock()
 			b.late++
 			b.mu.Unlock()

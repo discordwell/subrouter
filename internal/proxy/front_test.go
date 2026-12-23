@@ -3,6 +3,7 @@ package proxy
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -42,6 +43,10 @@ func (p *pair) laptop(t *testing.T) (ask func(sessionID, token string, body io.R
 }
 
 func ownToken(b *pairBox) string { return b.server.LocalProxyToken }
+
+type readerFunc func([]byte) (int, error)
+
+func (f readerFunc) Read(p []byte) (int, error) { return f(p) }
 
 type countedReader struct {
 	io.Reader
@@ -329,9 +334,32 @@ func TestABoxKnowsATurnByItsNumber(t *testing.T) {
 		t.Errorf("of a turn that never came it says %q", got)
 	}
 	before := len(p.provider.requests())
-	if got := turn(late); got.StatusCode == http.StatusOK || len(p.provider.requests()) != before {
-		t.Errorf("then it comes after all: status %d, and the provider was asked %d times", got.StatusCode, len(p.provider.requests())-before)
+	takenBack := func(when string, status int, header http.Header) {
+		t.Helper()
+		if n := len(p.provider.requests()) - before; status < 500 || header.Get(relay.AgainHeader) == "" || n != 0 {
+			t.Errorf("%s: status %d %v, and the provider was asked %d times, want the front told to send it again, since the box's \"no\" may be lost", when, status, header, n)
+		}
 	}
+	came := turn(late)
+	takenBack("then it comes after all", came.StatusCode, came.Header)
+	const stuck = "NUMBER-OF-ONE-THAT-IS-STUCK"
+	body, server := claudeBody(100), p.b.server
+	request := httptest.NewRequest(http.MethodPost, "/v1/messages", io.MultiReader(strings.NewReader(body[:20]), readerFunc(func([]byte) (int, error) {
+		// The box says "no" after five seconds without a byte.
+		for deadline := time.Now().Add(30 * time.Second); server.Lifecycle.turns.Has(worker+" "+stuck+" 5000") != "no"; time.Sleep(20 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				return 0, errors.New("the box waits for the rest of a turn for ever")
+			}
+		}
+		return 0, io.EOF
+	}), strings.NewReader(body[20:])))
+	request.Header, request.RemoteAddr, request.ContentLength = claudeCodeHeaders(), "203.0.113.4:5000", int64(len(body))
+	for name, value := range map[string]string{"Authorization": "Bearer " + p.token, relay.ReachesHeader: "", relay.FrontHeader: "1", relay.NumberHeader: stuck} {
+		request.Header.Set(name, value)
+	}
+	recorder := httptest.NewRecorder()
+	server.PublicHandler().ServeHTTP(recorder, request)
+	takenBack("its second half comes after all", recorder.Code, recorder.Header())
 	if got := turn(""); got.StatusCode != http.StatusOK || len(p.provider.requests()) != before+1 {
 		t.Errorf("a front of an older build gives no number: status %d", got.StatusCode)
 	}

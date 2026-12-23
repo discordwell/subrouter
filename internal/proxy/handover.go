@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accesstoken"
@@ -138,6 +139,8 @@ type lateBody struct {
 	packed bool
 	length int64 // the client's, -1 when unknown
 	turn   *turnBodies
+	// takenBack: it came whole after the box had said that it had not come.
+	takenBack atomic.Bool
 	// part is told of each piece of the body that comes. begin is asked once all of
 	// it has, and before anything runs: it is false when this box has told the turn's
 	// front that it does not have it.
@@ -173,6 +176,7 @@ func (b *lateBody) load() {
 		}
 		if err == nil && b.begin != nil && !b.begin() {
 			err = errTakenBack
+			b.takenBack.Store(true)
 		}
 		if b.err = err; err == nil {
 			b.kept = b.turn.keep(data)
@@ -183,7 +187,8 @@ func (b *lateBody) load() {
 
 // Kept is the whole body, or nil when it could not be read or was read from.
 // session.BodyFrom asks for it.
-// errTakenBack is for nobody but a log: the turn's front has sent it again.
+// errTakenBack goes with relay.AgainHeader (takenBack, againWriter): the front may
+// never have heard the "no", and then it still waits for this answer.
 var errTakenBack = errors.New("this turn came after its front was told that it had not")
 
 // tellingReader tells of each piece that it reads.
