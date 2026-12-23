@@ -292,9 +292,8 @@ var resets = []Scenario{
 		for _, codex := range []bool{false, true} {
 			for _, last := range []bool{false, true} {
 				if !last || !codex { // a credit that OpenAI refuses in its last hour has a story of its own
-					refused := map[bool]string{false: "1 0", true: "0 0"}[codex]
-					all = append(all, answered(codex, last, "429, and to come again in 20 seconds", refused, ClaimAnswer{Status: 429, After: 20 * time.Second}),
-						answered(codex, last, "429 twice, without a time", refused, ClaimAnswer{Status: 429}, ClaimAnswer{Status: 429}))
+					all = append(all, answered(codex, last, "429, and to come again in 20 seconds", "1 0", ClaimAnswer{Status: 429, After: 20 * time.Second}),
+						answered(codex, last, "429 twice, without a time", "1 0", ClaimAnswer{Status: 429}, ClaimAnswer{Status: 429}))
 				}
 				if !last { // so has a 500 in the last hour
 					all = append(all, answered(codex, last, "500, and nothing is used", "0 0", ClaimAnswer{Status: 500}))

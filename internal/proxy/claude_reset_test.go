@@ -1498,7 +1498,7 @@ func TestClaudeResetSendsNothingWithoutTimeLeftForTheClaim(t *testing.T) {
 		t.Fatalf("a claim went out with %v left: %+v, %d sent", claudeResetClaimReserve-5*time.Second, response, fake.claimCount())
 	}
 
-	unlock, err := server.AccountRef.lockClaudeResetClaim(context.Background(), "held")
+	unlock, err := server.AccountRef.lockResetClaim(context.Background(), autoResetKey(accounts.Account{ID: "held", Provider: accounts.ProviderClaude}))
 	if err != nil {
 		t.Fatal(err)
 	}

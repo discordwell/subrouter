@@ -19,6 +19,7 @@ import (
 	"golang.org/x/term"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/proxy"
 )
 
 // reset implements `subrouter reset`: redeem a ChatGPT Pro rate-limit reset
@@ -453,12 +454,18 @@ func (r srRunner) resetRemoteRequestVia(ctx context.Context, server srServerConf
 	if query.anytime && query.email != "" && !query.all {
 		q.Set("anytime", "true")
 	}
-	res, via, err := r.doServerAdmin(ctx, server, serverAdminCall{
+	call := serverAdminCall{
 		method:  http.MethodPost,
 		path:    "/_subrouter/rate-limit-reset?" + q.Encode(),
 		timeout: 60 * time.Second,
 		quiet:   quiet,
-	})
+	}
+	if query.email != "" && !query.dryRun {
+		// The daemon may wait out OpenAI's 429s (PATCHES §170.2).
+		call.timeout = proxy.CodexRedeemBudget + time.Minute
+		call.clientTimeout = call.timeout
+	}
+	res, via, err := r.doServerAdmin(ctx, server, call)
 	if err != nil {
 		redacted := redactServerRequestError(err, server)
 		if !query.dryRun && !resetRequestNeverSent(err) {
