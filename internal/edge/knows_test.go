@@ -406,6 +406,38 @@ var knows = []Scenario{
 			m.leaves()
 		}
 	}},
+	{"haiku-meets-the-five-hours-on-a-spent-week", virtual, func(s *Stage) {
+		// The week is used up for days, and Haiku may go on (PATCHES 130), until it uses up the five hours. Those roll. That is no word
+		// on the week: whoever asks for Opus is told when the week comes back.
+		m := s.lab.machine("mac")
+		m.up()
+		a := &Account{Name: "a", Week: 100, WeekRolls: hours(70), Five: 40, FiveRolls: time.Now().Add(20 * time.Minute)}
+		m.hold(a, &Account{Name: "b", Week: 100, WeekRolls: hours(120), Five: 40, FiveRolls: time.Now().Add(20 * time.Minute)})
+		s.watch(m)
+		c := m.chat("h", haiku)
+		for part, when := range []string{"at first", "after Haiku has used up the five hours, and they have rolled,"} {
+			s.quietly(func() {
+				if part == 1 {
+					for _, name := range []string{"a", "b"} {
+						s.set(name, func(a *Account) { a.Five, a.FiveRolls = 100, time.Now().Add(10*time.Minute) })
+					}
+				}
+				for range 3 {
+					time.Sleep(6 * time.Minute)
+					c.turn()
+				}
+				time.Sleep(4 * time.Minute)
+			})
+			until := "no time"
+			for _, w := range m.row(m.page(), a).Windows {
+				if w.UsedPercent == 100 {
+					until = about(time.Until(w.At))
+				}
+			}
+			s.say("%s the page calls a used up for another %s", when, until)
+			m.chat(fmt.Sprintf("o%d", part), opus).turn()
+		}
+	}},
 	{"a-seat-that-costs-money-and-nobody-can-read-it", virtual, func(s *Stage) {
 		for n, how := range []string{"goes on", "is restarted"} {
 			m := s.lab.machine(fmt.Sprintf("m%d", n))
