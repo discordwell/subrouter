@@ -114,7 +114,7 @@ Held by `nobody-may-look-at-the-limits-for-an-hour`, for a box whose limits only
 
 A pin gets its account wherever it lives, or a refusal that names it and that the client does not send again. While a box that may have it is out of reach, the turn waits.
 
-Held by `a-pin`, and by `a-pin-on-a-box` for an account that lives there. Not tested yet: a box that is out of reach.
+Held by `a-pin`, and by `a-pin-on-a-box` for an account that lives there. `a-pinned-chat-whose-box-is-gone` has the box out of reach. The name of an account counts only from a machine with a daemon of its own: from a client's token a box drops it (PATCHES §43).
 
 ### Pinned only untouched
 
