@@ -258,6 +258,7 @@ var resets = []Scenario{
 			{words: "it is used up, and nobody says when the reset ends", uses: "1", hold: only(one(100, endless("week_reset"))), pace: 5, lasts: 5},
 			{words: "the same for Codex", uses: "1", hold: only(codexOne(100, endless("credit"))), model: gpt, pace: 5, lasts: 5},
 			{words: "it is used up on a machine that may not use resets", uses: "0", why: "nothing is spent unasked", hold: only(one(100, reset("week_reset", 500))), env: []string{"SUBROUTER_AUTO_RESET=0"}, pace: 5, lasts: 5},
+			{words: "it is used up on a machine that only says what it would do", uses: "0", why: "nothing is spent unasked", hold: only(one(100, reset("week_reset", 500))), env: []string{"SUBROUTER_AUTO_RESET=shadow"}, pace: 5, lasts: 5},
 			{words: "it is used up on a machine that nobody told to use resets", uses: "0", why: "nothing is spent unasked", hold: only(one(100, reset("week_reset", 500))), env: []string{"SUBROUTER_AUTO_RESET="}, pace: 5, lasts: 5},
 			{words: "the same for Codex", uses: "0", why: "nothing is spent unasked", hold: only(codexOne(100, reset("credit", 500))), model: gpt, env: []string{"SUBROUTER_AUTO_RESET="}, pace: 5, lasts: 5},
 		})
