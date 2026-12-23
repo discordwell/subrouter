@@ -84,7 +84,7 @@ Held by `a-box-forgets-the-tokens-for-a-moment` for one thing: a box's refusal o
 
 A chat waits 15 minutes for a box that answers nothing. Then it moves for good, to another box first, and to this machine only when every other box is down too or has no room. A chat with which somebody goes on on another machine meanwhile starts anew there, if neither that machine nor a box that answers has had it before: nobody can know then that it is warm.
 
-Held by `a-box-is-gone-for-good`, `a-chat-goes-on-elsewhere-while-its-box-is-silent`, `a-box-is-gone-for-a-rented-machine`, `one-of-two-boxes-dies`, `a-box-that-takes-and-never-answers`, `the-laptops-network-refuses-for-twenty-minutes`, `nobody-has-room-and-a-box-is-gone`, `every-connection-to-the-box-is-dead` and the worlds `a-box`, `two-boxes` and `rented`.
+Held by `a-box-is-gone-for-good`, `a-chat-goes-on-elsewhere-while-its-box-is-silent`, `a-box-is-gone-for-a-rented-machine`, `one-of-two-boxes-dies`, `a-box-that-takes-and-never-answers`, `the-laptops-network-refuses-for-twenty-minutes`, `nobody-has-room-and-a-box-is-gone`, `every-connection-to-the-box-is-dead` and the worlds `a-box`, `two-boxes` and `rented`. Most sessions run behind a plain tunnel to one box, where nothing of ours holds a turn: the worlds `tunnels`.
 
 ### Reset once, never lapses
 
@@ -152,7 +152,7 @@ Held by every refusal with a time in it, and by `both-windows-are-spent`: an acc
 
 An update, a changed setting or a refused build cuts no answer and closes no address.
 
-Held by `a-deploy-under-a-turn`, `a-chat-moves-while-the-daemon-is-replaced` and `a-rented-machine-is-updated-while-a-turn-waits`, without the supervisor.
+Held by `a-deploy-under-a-turn`, `a-chat-moves-while-the-daemon-is-replaced` and `a-rented-machine-is-updated-while-a-turn-waits`, without the supervisor. When a box moves to another computer, each chat finds its account again: `a-box-moves-and-keeps-whoever-comes-waiting`, `a-box-moves-within-two-minutes` and the other stories in `internal/edge/moves_test.go`.
 
 ### One real turn first
 
