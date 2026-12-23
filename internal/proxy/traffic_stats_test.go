@@ -209,7 +209,7 @@ func TestTrafficCountsClassifyUpstreamAndProxyFailures(t *testing.T) {
 
 	send := func() int {
 		t.Helper()
-		request := httptest.NewRequest(http.MethodGet, "/kimi/models", nil)
+		request := requestFromHere(http.MethodGet, "/kimi/models", nil)
 		recorder := httptest.NewRecorder()
 		handler.ServeHTTP(recorder, request)
 		return recorder.Code

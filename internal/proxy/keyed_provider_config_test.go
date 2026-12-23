@@ -69,7 +69,7 @@ func TestConfiguredProviderRoutesEndToEnd(t *testing.T) {
 		Sessions:     store,
 		MaxBodyBytes: 1024,
 	}
-	req := httptest.NewRequest(http.MethodPost, "/acme-relay/v1/chat/completions", strings.NewReader(`{"model":"qwen3-max"}`))
+	req := requestFromHere(http.MethodPost, "/acme-relay/v1/chat/completions", strings.NewReader(`{"model":"qwen3-max"}`))
 	rec := httptest.NewRecorder()
 	server.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusNoContent {
@@ -139,7 +139,7 @@ func TestConfiguredProviderFailsOverAndCommitsStickyAccount(t *testing.T) {
 		},
 		Sessions: store, SchedulerRef: schedulerRef, MaxBodyBytes: 1024,
 	}
-	req := httptest.NewRequest(http.MethodPost, "/acme-relay/chat/completions", strings.NewReader(`{"model":"acme-model","messages":[]}`))
+	req := requestFromHere(http.MethodPost, "/acme-relay/chat/completions", strings.NewReader(`{"model":"acme-model","messages":[]}`))
 	req.Header.Set("X-Subrouter-Session", "acme-failover")
 	rec := httptest.NewRecorder()
 	server.Handler().ServeHTTP(rec, req)

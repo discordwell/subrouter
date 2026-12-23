@@ -1,0 +1,399 @@
+package proxy
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/discordwell/subrouter/internal/accesstoken"
+	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/selectacct"
+)
+
+var updateCallers = flag.Bool("update-callers", false, "write testdata/callers.txt anew; read every line that changes")
+
+// What a caller asks for, each at a route that says what the gate says and does nothing else.
+var callerAsks = []struct {
+	letter       string
+	method, path string
+	granted      []int
+}{
+	{"T", "HEAD", "/", []int{204}},                           // a turn, by the probe of the same gate
+	{"A", "GET", "/_subrouter/sessions", []int{200}},         // an admin route that a public address may have
+	{"L", "GET", "/_subrouter/token-usage", []int{200, 404}}, // an admin route of the private address alone
+	{"U", "GET", "/_subrouter/usage-status", []int{200}},     // what a peer ranks this pool on
+	{"R", "GET", "/_subrouter/accounts", []int{200}},         // the roster
+	{"I", "POST", "/_subrouter/account-import", []int{503}},  // a login for this pool; there is no store here
+	{"C", "POST", ClaudeResetPath, []int{500}},               // the claim of a reset; no store here either
+}
+
+// callerPools is what tokens a daemon knows.
+func callerPools(t *testing.T) (names []string, pools map[string]Server, secrets map[string]string) {
+	t.Helper()
+	secrets = map[string]string{"nothing": "", "an empty bearer": " ", "a wrong token": "srk_" + strings.Repeat("0", 64),
+		"shared proxy": "the-shared-proxy-token", "shared admin": "the-shared-admin-token", "import": "the-import-token"}
+	pools = map[string]Server{}
+	base := func(tokens *accesstoken.Checker) Server {
+		return Server{
+			Sessions: newSessionStore(t), AccessTokens: tokens, MaxBodyBytes: 1 << 20,
+			Accounts: []accounts.Account{{ID: "pooled@example.com", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "t"}},
+		}
+	}
+	add := func(name string, s Server) { names = append(names, name); pools[name] = s }
+	shared := func(s Server) Server {
+		s.LocalProxyToken, s.AdminToken, s.AccountImportToken = secrets["shared proxy"], secrets["shared admin"], secrets["import"]
+		return s
+	}
+	store := func(rows ...string) *accesstoken.Checker {
+		at := time.Now()
+		file := accesstoken.Store{Path: accesstoken.PathIn(t.TempDir()), Now: func() time.Time { return at }}
+		for _, row := range rows {
+			state, role, _ := strings.Cut(row, " ")
+			at = time.Now()
+			if state == "expired" {
+				at = at.Add(-2 * time.Hour)
+			}
+			secret, _, err := file.Mint(role+"-"+state, accesstoken.Role(role), at.Add(time.Hour))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if state == "revoked" {
+				if _, err := file.Revoke(role + "-" + state); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if secrets[row] == "" {
+				secrets[row] = secret
+			}
+		}
+		return accesstoken.NewChecker(file.Path, nil)
+	}
+	all := store("live admin", "live peer", "live membership", "revoked admin", "expired admin")
+	add("no token at all", base(nil))
+	add("shared tokens and rows, a box today", shared(base(all)))
+	add("rows alone, a box after the import", base(all))
+	add("rows without an administrator", base(store("other peer", "other membership")))
+	add("a revoked administrator alone", base(store("revoked admin")))
+	add("an expired administrator alone", base(store("expired admin")))
+	importing := base(nil)
+	importing.AccountImportToken = secrets["import"]
+	add("an import token alone", importing)
+	broken := filepath.Join(t.TempDir(), accesstoken.FileName)
+	if err := os.WriteFile(broken, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	add("a token file that cannot be read", base(accesstoken.NewChecker(broken, nil)))
+	public := shared(base(all))
+	public.PublicAdmin = true
+	add("shared tokens and rows, public_admin on", public)
+	public.LocalProxyToken, public.AdminToken, public.AccountImportToken = "", "", ""
+	add("rows alone, public_admin on", public)
+	return names, pools, secrets
+}
+
+// callerStands is where a caller stands: at which of the two addresses it comes in, from where, and to which address of ours.
+var callerStands = []struct {
+	name     string
+	public   bool
+	from, to string
+	host     string
+}{
+	{name: "here", from: "127.0.0.1:50000", to: "127.0.0.1:31415", host: "127.0.0.1:31415"},
+	{name: "a web page here", from: "127.0.0.1:50000", to: "127.0.0.1:31415", host: "evil.example:31415"},
+	{name: "tailnet, private", from: "100.64.0.9:50000", to: "100.64.0.1:31415", host: "100.64.0.1:31415"},
+	{name: "this network, private", from: "192.168.1.9:50000", to: "192.168.1.2:31415", host: "192.168.1.2:31415"},
+	{name: "tailnet, public", public: true, from: "100.64.0.9:50000", to: "100.64.0.1:31416", host: "100.64.0.1:31416"},
+	{name: "internet, public", public: true, from: "198.51.100.7:50000", to: "203.0.113.5:31416", host: "203.0.113.5:31416"},
+	{name: "internet, public, by a tailnet source", public: true, from: "100.64.0.9:50000", to: "203.0.113.5:31416", host: "203.0.113.5:31416"},
+	{name: "this machine, public", public: true, from: "127.0.0.1:50000", to: "127.0.0.1:31416", host: "127.0.0.1:31416"},
+	{name: "this machine, public, by its tailnet address", public: true, from: "100.64.0.1:50000", to: "100.64.0.1:31416", host: "100.64.0.1:31416"},
+}
+
+// TestWhoMayDoWhat asks the gate everything: each set of tokens, each place, each credential, each thing to ask for. What it
+// answered on 2026-12-23 stands in testdata/callers.txt, a letter for each thing that is granted.
+func TestWhoMayDoWhat(t *testing.T) {
+	onTailnetForTest(t, true)
+	names, pools, secrets := callerPools(t)
+	presents := []string{"nothing", "an empty bearer", "a wrong token", "shared proxy", "shared admin", "import",
+		"live admin", "live peer", "live membership", "revoked admin", "expired admin"}
+	var got strings.Builder
+	for _, name := range names {
+		private, public := pools[name].Handler(), pools[name].PublicHandler()
+		fmt.Fprintf(&got, "== %s\n", name)
+		for _, stand := range callerStands {
+			fmt.Fprintf(&got, "%s:", stand.name)
+			handler := private
+			if stand.public {
+				handler = public
+			}
+			for _, present := range presents {
+				granted := ""
+				for _, ask := range callerAsks {
+					r := httptest.NewRequest(ask.method, "http://"+stand.host+ask.path, nil)
+					r.RemoteAddr, r.Host = stand.from, stand.host
+					local, err := net.ResolveTCPAddr("tcp", stand.to)
+					if err != nil {
+						t.Fatal(err)
+					}
+					r = r.WithContext(context.WithValue(r.Context(), http.LocalAddrContextKey, net.Addr(local)))
+					if secrets[present] != "" {
+						r.Header.Set("Authorization", "Bearer "+secrets[present])
+					}
+					w := httptest.NewRecorder()
+					handler.ServeHTTP(w, r)
+					switch {
+					case w.Code == http.StatusNotFound && stand.public, w.Code == http.StatusUnauthorized, w.Code == http.StatusForbidden:
+					case func() bool {
+						for _, code := range ask.granted {
+							if w.Code == code {
+								return true
+							}
+						}
+						return false
+					}():
+						granted += ask.letter
+					default:
+						t.Errorf("%s, %s, %s: %s %s answers %d %q", name, stand.name, present, ask.method, ask.path, w.Code, w.Body)
+					}
+				}
+				if granted == "" {
+					granted = "-"
+				}
+				fmt.Fprintf(&got, " %s=%s", strings.ReplaceAll(present, " ", "_"), granted)
+			}
+			got.WriteByte('\n')
+		}
+	}
+	const file = "testdata/callers.txt"
+	if *updateCallers {
+		if err := os.WriteFile(file, []byte(got.String()), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantLines, gotLines := strings.Split(string(want), "\n"), strings.Split(got.String(), "\n")
+	section := ""
+	for i := range max(len(wantLines), len(gotLines)) {
+		var w, g string
+		if i < len(wantLines) {
+			w = wantLines[i]
+		}
+		if i < len(gotLines) {
+			g = gotLines[i]
+		}
+		if strings.HasPrefix(g, "==") {
+			section = g
+		}
+		if w != g {
+			t.Errorf("%s\n want %s\n  got %s", section, w, g)
+		}
+	}
+}
+
+// onTailnetForTest says whether this machine's Tailscale is up.
+func onTailnetForTest(t *testing.T, up bool) {
+	t.Helper()
+	was := thisHost
+	thisHost = &hostTailnet{now: time.Now, interfaceAddrs: func() ([]net.Addr, error) {
+		if !up {
+			return nil, nil
+		}
+		return []net.Addr{&net.IPNet{IP: net.ParseIP("fd7a:115c:a1e0::1"), Mask: net.CIDRMask(128, 128)}}, nil
+	}}
+	t.Cleanup(func() { thisHost = was })
+}
+
+// With no proxy token set, a turn from this machine is served and one from any other machine is refused: until 2026-12-23 an
+// empty token opened the pool to every host that reached the port, as on 2026-08-13.
+func TestWithoutAProxyTokenOnlyThisMachineIsServed(t *testing.T) {
+	private := Server{}
+	allowed, tenant, withToken := Server{AllowUnauthenticatedProxy: true}, Server{tenantControlAuthorized: true}, Server{LocalProxyToken: "set"}
+	for _, c := range []struct {
+		name   string
+		server Server
+		from   string
+		want   bool
+	}{
+		{"loopback", private, "127.0.0.1:5555", true},
+		{"loopback, IPv6", private, "[::1]:5555", true},
+		{"a Unix socket on Linux", private, "@", true},
+		{"a Unix socket on a Mac", private, "", true},
+		{"the tailnet", private, "100.64.0.9:5555", false},
+		{"the local network", private, "192.168.1.9:5555", false},
+		{"an address that cannot be read", private, "somewhere", false},
+		{"the tailnet, with --allow-unauthenticated-proxy", allowed, "100.64.0.9:5555", true},
+		{"the public address, with --allow-unauthenticated-proxy", allowed.publicSurfaceServer(), "198.51.100.7:5555", false},
+		{"the public address, from this machine", private.publicSurfaceServer(), "127.0.0.1:5555", false},
+		{"a tenant, whose key the path carried", tenant, "198.51.100.7:5555", true},
+		{"loopback, with a token set", withToken, "127.0.0.1:5555", false},
+	} {
+		r := httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+		r.RemoteAddr = c.from
+		// A header is no place: whoever stands elsewhere can write one.
+		r.Header.Set("X-Forwarded-For", "127.0.0.1")
+		r.Header.Set("X-Real-IP", "127.0.0.1")
+		if got := c.server.localProxyAuthorized(r); got != c.want {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// A lease that an administrator gave a sandbox opens turns from wherever the sandbox stands on the private address. One that is
+// made up opens nothing, in any of the ways to show one, nor does a real one at the public address.
+func TestOnlyARealLeaseIsAToken(t *testing.T) {
+	server := Server{
+		Accounts: []accounts.Account{{ID: "oauth@example.com", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Token: "t", AccountID: "a"}},
+		Sessions: newSessionStore(t), Scheduler: selectacct.NewScheduler(nil), AdminToken: "service-admin-token", MaxBodyBytes: 1024,
+	}.normalized()
+	lease, _ := issueSessionLease(t, server.Handler(), "codex", "openai/gpt-5.4")
+	real := lease.Environment["CLOUDMUX_SUBROUTER_LEASE_TOKEN"]
+	forged := real[:len(real)-4] + "AAAA"
+	if !looksLikeSessionLeaseToken(forged) {
+		t.Fatal("the forged lease does not look like one, and the test proves nothing")
+	}
+	for _, c := range []struct {
+		name, header, value string
+		server              Server
+		want                bool
+	}{
+		{"a real one", "Authorization", "Bearer " + real, server, true},
+		{"a real one at the public address", "Authorization", "Bearer " + real, server.publicSurfaceServer(), false},
+		{"a forged one", "Authorization", "Bearer " + forged, server, false},
+		{"a forged one as a key", "X-Api-Key", forged, server, false},
+		{"a word in the header for leases", "X-Subrouter-Lease", "anything", server, false},
+	} {
+		r := httptest.NewRequest(http.MethodPost, "http://100.64.0.1:31415/v1/responses", nil)
+		r.RemoteAddr = "100.64.0.9:5555"
+		r.Header.Set(c.header, c.value)
+		if got := c.server.localProxyAuthorized(r); got != c.want {
+			t.Errorf("%s, from another machine: %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// Once an administrator's token was made, administration needs one for good: revoked, run out, gone from the file or
+// unreadable, it never falls back to "anybody" while the daemon runs.
+func TestAdministrationStaysClosedOnceThereWasAnAdministrator(t *testing.T) {
+	store := accesstoken.Store{Path: accesstoken.PathIn(t.TempDir())}
+	server := Server{AccessTokens: accesstoken.NewChecker(store.Path, nil)}
+	open := func() bool {
+		r := httptest.NewRequest(http.MethodGet, "http://100.64.0.1:31415/_subrouter/sessions", nil)
+		r.RemoteAddr = "100.64.0.9:5555"
+		return server.authorizeAdmin(r)
+	}
+	if !open() || server.AuthMode() != "open" {
+		t.Fatal("a daemon that never had an administrator's token refused a caller of its private address (owner decision 8)")
+	}
+	if _, _, err := store.Mint("client", accesstoken.RoleMembership, time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if !open() {
+		t.Fatal("a client's token closed administration")
+	}
+	secret, _, err := store.Mint("owner", accesstoken.RoleAdmin, time.Now().Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if open() || server.AuthMode() != "token" || server.AccountImportState() != AccountImportEnabled {
+		t.Fatalf("with an administrator's token made: open %v, mode %q, import %q", open(), server.AuthMode(), server.AccountImportState())
+	}
+	r := httptest.NewRequest(http.MethodGet, "http://100.64.0.1:31415/_subrouter/sessions", nil)
+	r.RemoteAddr = "100.64.0.9:5555"
+	r.Header.Set("Authorization", "Bearer "+secret)
+	if !server.authorizeAdmin(r) {
+		t.Fatal("the administrator's own token was refused")
+	}
+	if _, err := store.Revoke("owner"); err != nil {
+		t.Fatal(err)
+	}
+	if open() || server.AccountImportState() != AccountImportDisabled {
+		t.Fatal("a revoked administrator's token opened administration, or still counts for account import")
+	}
+	for name, spoil := range map[string]func() error{
+		"a file that is gone":        func() error { return os.Remove(store.Path) },
+		"a file that does not parse": func() error { return os.WriteFile(store.Path, []byte("{"), 0o600) },
+		"an empty list":              func() error { return os.WriteFile(store.Path, []byte(`{"version":1,"tokens":[]}`), 0o600) },
+	} {
+		if err := spoil(); err != nil {
+			t.Fatal(err)
+		}
+		if open() {
+			t.Errorf("%s opened administration", name)
+		}
+	}
+	// Another process never saw the row. Without the file it cannot know, and unreadable it must assume one.
+	if err := os.WriteFile(store.Path, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	server.AccessTokens = accesstoken.NewChecker(store.Path, nil)
+	if open() {
+		t.Error("a new process opened administration on a token file that it cannot read")
+	}
+}
+
+// While public_admin is off, a named administrator's token is taken at the public port over the tailnet and nowhere else, and
+// it never pays for a turn there.
+func TestAnAdministratorOverTheTailnetNeedsNoPublicAdmin(t *testing.T) {
+	server, tokens := namedTokenServer(t)
+	public := server.PublicHandler()
+	ask := func(method, path, from, to, token string) int {
+		r := httptest.NewRequest(method, "https://"+to+path, nil)
+		r.RemoteAddr = from
+		local, err := net.ResolveTCPAddr("tcp", to)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r = r.WithContext(context.WithValue(r.Context(), http.LocalAddrContextKey, net.Addr(local)))
+		r.Header.Set("Authorization", "Bearer "+token)
+		w := httptest.NewRecorder()
+		public.ServeHTTP(w, r)
+		return w.Code
+	}
+	const near, box, far, outside = "100.64.0.9:5555", "100.64.0.1:31416", "198.51.100.7:5555", "203.0.113.5:31416"
+	onTailnetForTest(t, true)
+	for _, c := range []struct {
+		name, method, path, from, to, token string
+		want                                int
+	}{
+		{"an admin route", "GET", "/_subrouter/sessions", near, box, tokens.admin, 200},
+		{"an admin route, IPv6", "GET", "/_subrouter/sessions", "[fd7a:115c:a1e0::9]:5555", "[fd7a:115c:a1e0::1]:31416", tokens.admin, 200},
+		{"the usage page", "GET", "/_subrouter/usage-status", near, box, tokens.admin, 200},
+		{"a turn", "HEAD", "/", near, box, tokens.admin, 401},
+		{"an admin route that is never public", "GET", "/_subrouter/token-usage", near, box, tokens.admin, 404},
+		{"the shared token", "GET", "/_subrouter/sessions", near, box, "admin-token", 404},
+		{"a peer's token", "GET", "/_subrouter/sessions", near, box, tokens.peer, 404},
+		{"from the internet", "GET", "/_subrouter/sessions", far, outside, tokens.admin, 404},
+		{"a tailnet source at the outside address", "GET", "/_subrouter/sessions", near, outside, tokens.admin, 404},
+		{"an outside source at the tailnet address", "GET", "/_subrouter/sessions", far, box, tokens.admin, 404},
+		{"a relay on the box itself, which may bring anybody", "GET", "/_subrouter/sessions", "100.64.0.1:5555", box, tokens.admin, 404},
+		{"the usage page from the internet", "GET", "/_subrouter/usage-status", far, outside, tokens.admin, 401},
+	} {
+		if got := ask(c.method, c.path, c.from, c.to, c.token); got != c.want {
+			t.Errorf("%s: %d, want %d", c.name, got, c.want)
+		}
+	}
+	onTailnetForTest(t, false)
+	if got := ask("GET", "/_subrouter/sessions", near, box, tokens.admin); got != 404 {
+		t.Errorf("with Tailscale down an address of its range got %d, want 404", got)
+	}
+}
+
+// requestFromHere is a request as a caller on this machine makes it. One of httptest comes from a machine elsewhere, whose turns
+// need a token.
+func requestFromHere(method, target string, body io.Reader) *http.Request {
+	r := httptest.NewRequest(method, target, body)
+	r.RemoteAddr = "127.0.0.1:50000"
+	return r
+}

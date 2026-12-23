@@ -641,7 +641,7 @@ func newOpusHandlerUpstream(t *testing.T, status int, header http.Header) *opusH
 
 func opusHandlerRequest(t *testing.T, sessionID, body string) *http.Request {
 	t.Helper()
-	req := httptest.NewRequest(http.MethodPost, "http://subrouter/v1/messages", strings.NewReader(body))
+	req := requestFromHere(http.MethodPost, "http://subrouter/v1/messages", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Subrouter-Agent", "claude")
 	req.Header.Set("X-Subrouter-Session", sessionID)

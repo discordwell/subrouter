@@ -118,7 +118,7 @@ func TestCredentialBrokerKeepsProviderTrafficOnLocalProxy(t *testing.T) {
 		MaxBodyBytes: 1 << 20,
 	}.Handler()
 
-	request := httptest.NewRequest(
+	request := requestFromHere(
 		http.MethodPost,
 		"http://127.0.0.1:31415/v1/responses",
 		bytes.NewBufferString(requestBody),
@@ -180,7 +180,7 @@ func TestCredentialBrokerKeepsForcedAndPreferredAccountSignalsDistinct(t *testin
 				reports:     make(chan broker.LeaseOutcome, 1),
 			}
 			handler := Server{CredentialBroker: leased, MaxBodyBytes: 1 << 20}.Handler()
-			request := httptest.NewRequest(
+			request := requestFromHere(
 				http.MethodPost,
 				"http://127.0.0.1:31415/v1/messages",
 				bytes.NewBufferString(`{"model":"claude-opus-4"}`),
@@ -320,7 +320,7 @@ func TestClaudeLeaseOutcomesHonorUnifiedQuotaHeaders(t *testing.T) {
 				MaxBodyBytes:     1 << 20,
 			}.Handler()
 			response := httptest.NewRecorder()
-			request := httptest.NewRequest(
+			request := requestFromHere(
 				http.MethodPost,
 				"http://127.0.0.1:31415/v1/messages",
 				bytes.NewBufferString(`{"model":"claude-opus"}`),
@@ -367,7 +367,7 @@ func TestChatGPTBackendRequestsRequireOAuthLease(t *testing.T) {
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(
 		response,
-		httptest.NewRequest(
+		requestFromHere(
 			http.MethodPost,
 			"http://127.0.0.1:31415/backend-api/codex/responses",
 			bytes.NewBufferString(`{"model":"gpt-5"}`),
@@ -486,7 +486,7 @@ func TestCredentialBrokerWaitsForCentralRefreshAfterUnauthorized(t *testing.T) {
 		defer close(done)
 		handler.ServeHTTP(
 			response,
-			httptest.NewRequest(
+			requestFromHere(
 				http.MethodPost,
 				"http://127.0.0.1:31415/v1/responses",
 				bytes.NewBufferString(`{"model":"gpt-5"}`),
@@ -809,7 +809,7 @@ func TestCredentialBrokerFailureNeverUsesLocalFableSecrets(t *testing.T) {
 		}),
 		MaxBodyBytes: 1 << 20,
 	}.Handler()
-	request := httptest.NewRequest(
+	request := requestFromHere(
 		http.MethodPost,
 		"http://127.0.0.1:31415/v1/messages",
 		bytes.NewBufferString(`{"model":"claude-fable-5","messages":[]}`),
@@ -846,7 +846,7 @@ func TestCredentialBrokerPreservesHostedRetryAfterToLocalClient(t *testing.T) {
 	})
 	client.HTTPClient = hosted.Client()
 	handler := Server{CredentialBroker: client, MaxBodyBytes: 1 << 20}.Handler()
-	request := httptest.NewRequest(
+	request := requestFromHere(
 		http.MethodPost, "http://127.0.0.1:31415/v1/responses",
 		bytes.NewBufferString(`{"model":"gpt-5"}`),
 	)

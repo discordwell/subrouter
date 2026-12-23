@@ -115,7 +115,7 @@ func TestDrainRejectsNewProxySessionsButAllowsExistingSessions(t *testing.T) {
 		MaxBodyBytes:   1024,
 	}.Handler()
 
-	newReq := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{}`))
+	newReq := requestFromHere(http.MethodPost, "/v1/responses", strings.NewReader(`{}`))
 	newReq.Header.Set("X-Subrouter-Session", "new-session")
 	newResp := httptest.NewRecorder()
 	handler.ServeHTTP(newResp, newReq)
@@ -126,7 +126,7 @@ func TestDrainRejectsNewProxySessionsButAllowsExistingSessions(t *testing.T) {
 	if _, err := store.Put("codex", "sticky-session", "account@example.com", ""); err != nil {
 		t.Fatal(err)
 	}
-	stickyReq := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{}`))
+	stickyReq := requestFromHere(http.MethodPost, "/v1/responses", strings.NewReader(`{}`))
 	stickyReq.Header.Set("X-Subrouter-Session", "sticky-session")
 	stickyResp := httptest.NewRecorder()
 	handler.ServeHTTP(stickyResp, stickyReq)
@@ -137,7 +137,7 @@ func TestDrainRejectsNewProxySessionsButAllowsExistingSessions(t *testing.T) {
 
 	endActive := activeSessions.Begin("codex", "active-session")
 	defer endActive()
-	activeReq := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{}`))
+	activeReq := requestFromHere(http.MethodPost, "/v1/responses", strings.NewReader(`{}`))
 	activeReq.Header.Set("X-Subrouter-Session", "active-session")
 	activeResp := httptest.NewRecorder()
 	handler.ServeHTTP(activeResp, activeReq)

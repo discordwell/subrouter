@@ -38,7 +38,7 @@ func TestHandlerRoutesKimiProviderPrefixToKimiUpstream(t *testing.T) {
 		Token:    "kimi-token",
 	}, accounts.ProviderKimi, upstream.URL+"/coding/v1").Handler()
 
-	req := httptest.NewRequest(http.MethodPost, "/kimi/messages", strings.NewReader(`{"model":"kimi-for-coding"}`))
+	req := requestFromHere(http.MethodPost, "/kimi/messages", strings.NewReader(`{"model":"kimi-for-coding"}`))
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -61,7 +61,7 @@ func TestHandlerPreservesV1ForKimiUpstreamWithoutVersionedBase(t *testing.T) {
 		AuthMode: accounts.AuthModeAPIKey,
 		Token:    "kimi-token",
 	}, accounts.ProviderKimi, upstream.URL).Handler()
-	req := httptest.NewRequest(http.MethodPost, "/kimi/v1/messages", strings.NewReader(`{"model":"kimi-for-coding"}`))
+	req := requestFromHere(http.MethodPost, "/kimi/v1/messages", strings.NewReader(`{"model":"kimi-for-coding"}`))
 	recorder := httptest.NewRecorder()
 	handler.ServeHTTP(recorder, req)
 	if recorder.Code != http.StatusNoContent {
@@ -91,7 +91,7 @@ func TestHandlerRoutesZAIProviderPrefixToZAIUpstream(t *testing.T) {
 		Token:    "zai-token",
 	}, accounts.ProviderZAI, upstream.URL+"/api/coding/paas/v4").Handler()
 
-	req := httptest.NewRequest(http.MethodPost, "/zai/chat/completions", strings.NewReader(`{"model":"glm-5.2"}`))
+	req := requestFromHere(http.MethodPost, "/zai/chat/completions", strings.NewReader(`{"model":"glm-5.2"}`))
 	req.Header.Set("X-Api-Key", "client-key")
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
@@ -177,7 +177,7 @@ func TestHandlerRoutesAdditionalOpenAICompatibleProviders(t *testing.T) {
 				ID: string(provider) + ":main", Provider: provider,
 				AuthMode: accounts.AuthModeAPIKey, Token: "provider-token",
 			}, provider, upstream.URL+"/v1").Handler()
-			req := httptest.NewRequest(http.MethodPost, "/"+string(provider)+"/chat/completions", strings.NewReader(`{"model":"test"}`))
+			req := requestFromHere(http.MethodPost, "/"+string(provider)+"/chat/completions", strings.NewReader(`{"model":"test"}`))
 			rec := httptest.NewRecorder()
 			handler.ServeHTTP(rec, req)
 			if rec.Code != http.StatusOK {
@@ -209,7 +209,7 @@ func TestHandlerRoutesOpenRouterProviderPrefixToOpenRouterUpstream(t *testing.T)
 		Token:    "sk-or-v1-token",
 	}, accounts.ProviderOpenRouter, upstream.URL+"/api/v1").Handler()
 
-	req := httptest.NewRequest(http.MethodPost, "/openrouter/chat/completions", strings.NewReader(`{"model":"anthropic/claude-opus-5"}`))
+	req := requestFromHere(http.MethodPost, "/openrouter/chat/completions", strings.NewReader(`{"model":"anthropic/claude-opus-5"}`))
 	req.Header.Set("X-Api-Key", "client-key")
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
@@ -237,7 +237,7 @@ func TestHandlerCollapsesDuplicateV1ForOpenRouterUpstream(t *testing.T) {
 		Token:    "sk-or-v1-token",
 	}, accounts.ProviderOpenRouter, upstream.URL+"/api/v1").Handler()
 
-	req := httptest.NewRequest(http.MethodPost, "/openrouter/v1/chat/completions", strings.NewReader(`{"model":"anthropic/claude-opus-5"}`))
+	req := requestFromHere(http.MethodPost, "/openrouter/v1/chat/completions", strings.NewReader(`{"model":"anthropic/claude-opus-5"}`))
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusNoContent {
@@ -264,7 +264,7 @@ func TestHandlerPreservesV1ForOpenRouterUpstreamWithoutVersionedBase(t *testing.
 		Token:    "sk-or-v1-token",
 	}, accounts.ProviderOpenRouter, upstream.URL).Handler()
 
-	req := httptest.NewRequest(http.MethodPost, "/openrouter/v1/chat/completions", strings.NewReader(`{"model":"anthropic/claude-opus-5"}`))
+	req := requestFromHere(http.MethodPost, "/openrouter/v1/chat/completions", strings.NewReader(`{"model":"anthropic/claude-opus-5"}`))
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusNoContent {
@@ -307,7 +307,7 @@ func TestHandlerRoutesGrokProviderPrefixToGrokUpstream(t *testing.T) {
 		Token:    "xai-token",
 	}, accounts.ProviderGrok, upstream.URL+"/v1").Handler()
 
-	req := httptest.NewRequest(http.MethodPost, "/grok/chat/completions", strings.NewReader(`{"model":"grok-4"}`))
+	req := requestFromHere(http.MethodPost, "/grok/chat/completions", strings.NewReader(`{"model":"grok-4"}`))
 	req.Header.Set("X-Api-Key", "client-key")
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
@@ -368,7 +368,7 @@ func TestHandlerRoutesGrokOAuthToTheSubscriptionUpstream(t *testing.T) {
 		GrokSubscriptionUpstream: subscriptionURL,
 	}.Handler()
 
-	req := httptest.NewRequest(http.MethodPost, "/grok/v1/chat/completions", strings.NewReader(`{"model":"grok-4"}`))
+	req := requestFromHere(http.MethodPost, "/grok/v1/chat/completions", strings.NewReader(`{"model":"grok-4"}`))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
@@ -412,7 +412,7 @@ func TestHandlerKeepsGrokAPIKeyOnTheAPIKeyUpstream(t *testing.T) {
 	}, accounts.ProviderGrok, apiKeyUpstream.URL+"/v1")
 	server.GrokSubscriptionUpstream = mustParseURL(t, subscriptionUpstream.URL+"/v1")
 	handler := server.Handler()
-	req := httptest.NewRequest(http.MethodPost, "/grok/v1/chat/completions", strings.NewReader(`{"model":"grok-4"}`))
+	req := requestFromHere(http.MethodPost, "/grok/v1/chat/completions", strings.NewReader(`{"model":"grok-4"}`))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-XAI-Token-Auth", "spoofed")
 	req.Header.Set("X-Grok-Model-Override", "spoofed-model")
@@ -444,7 +444,7 @@ func TestHandlerCollapsesDuplicateV1ForGrokUpstream(t *testing.T) {
 		Token:    "xai-token",
 	}, accounts.ProviderGrok, upstream.URL+"/v1").Handler()
 
-	req := httptest.NewRequest(http.MethodPost, "/grok/v1/chat/completions", strings.NewReader(`{"model":"grok-4"}`))
+	req := requestFromHere(http.MethodPost, "/grok/v1/chat/completions", strings.NewReader(`{"model":"grok-4"}`))
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusNoContent {
@@ -496,7 +496,7 @@ func TestHandlerRoutesQwenProviderPrefixToCodingPlanUpstream(t *testing.T) {
 		Token:    "sk-sp-token",
 	}, accounts.ProviderQwen, upstream.URL+"/v1").Handler()
 
-	req := httptest.NewRequest(http.MethodPost, "/qwen/v1/chat/completions", strings.NewReader(`{"model":"qwen3-coder-plus"}`))
+	req := requestFromHere(http.MethodPost, "/qwen/v1/chat/completions", strings.NewReader(`{"model":"qwen3-coder-plus"}`))
 	req.Header.Set("X-Api-Key", "client-key")
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
@@ -604,7 +604,7 @@ func TestHandlerRoutesQwenTokenPlanAlongsideCodingPlan(t *testing.T) {
 		"/qwen/v1/chat/completions":       &codingHits,
 		"/qwen-token/v1/chat/completions": &tokenHits,
 	} {
-		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"model":"qwen3.8-max"}`))
+		req := requestFromHere(http.MethodPost, path, strings.NewReader(`{"model":"qwen3.8-max"}`))
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)
 		if rec.Code != http.StatusNoContent {
@@ -639,7 +639,7 @@ func TestHandlerPreservesTheVersionSegmentForQwenAnthropic(t *testing.T) {
 		Token:    "sk-token-plan",
 	}, accounts.ProviderQwenAnthropic, upstream.URL+"/apps/anthropic").Handler()
 
-	req := httptest.NewRequest(http.MethodPost, "/qwen-anthropic/v1/messages", strings.NewReader(`{"model":"qwen3.7-plus","max_tokens":16,"messages":[]}`))
+	req := requestFromHere(http.MethodPost, "/qwen-anthropic/v1/messages", strings.NewReader(`{"model":"qwen3.7-plus","max_tokens":16,"messages":[]}`))
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusNoContent {

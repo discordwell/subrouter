@@ -210,7 +210,7 @@ func TestClaudeRequestReverifiesWeeklyCookedAccountAfterTelemetryThrottle(t *tes
 		MaxBodyBytes:   1 << 20,
 	}.Handler()
 
-	req := httptest.NewRequest(http.MethodPost, "http://subrouter.local/v1/messages", strings.NewReader(`{"model":"claude-opus-4-8","messages":[]}`))
+	req := requestFromHere(http.MethodPost, "http://subrouter.local/v1/messages", strings.NewReader(`{"model":"claude-opus-4-8","messages":[]}`))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Subrouter-Agent", "claude")
 	response := httptest.NewRecorder()
@@ -276,7 +276,7 @@ func TestClaudeForcedAccount429DoesNotFailOver(t *testing.T) {
 		MaxBodyBytes: 1 << 20,
 	}.Handler()
 
-	req := httptest.NewRequest(http.MethodPost, "http://subrouter.local/v1/messages", strings.NewReader(`{"model":"claude-opus-4-8","messages":[]}`))
+	req := requestFromHere(http.MethodPost, "http://subrouter.local/v1/messages", strings.NewReader(`{"model":"claude-opus-4-8","messages":[]}`))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Subrouter-Agent", "claude")
 	req.Header.Set("X-Subrouter-Session", "session-forced")
@@ -337,7 +337,7 @@ func TestReplayablePostTransient429StopsBeforeWalkingPool(t *testing.T) {
 		MaxBodyBytes:   1 << 20,
 		Logger:         slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}.Handler()
-	req := httptest.NewRequest(http.MethodPost, "http://subrouter.local/v1/messages", strings.NewReader(`{"model":"claude-opus-4-8","messages":[]}`))
+	req := requestFromHere(http.MethodPost, "http://subrouter.local/v1/messages", strings.NewReader(`{"model":"claude-opus-4-8","messages":[]}`))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Subrouter-Agent", "claude")
 	req.Header.Set("X-Subrouter-Session", "aggregate-retry-budget")
@@ -403,7 +403,7 @@ func TestForcedAccountTimeoutRetrySemantics(t *testing.T) {
 				}}),
 				MaxBodyBytes: 1 << 20,
 			}.Handler()
-			req := httptest.NewRequest(http.MethodPost, "http://subrouter.local/v1/messages", strings.NewReader(`{"model":"claude-opus-4-8","messages":[]}`))
+			req := requestFromHere(http.MethodPost, "http://subrouter.local/v1/messages", strings.NewReader(`{"model":"claude-opus-4-8","messages":[]}`))
 			req.Header.Set("Content-Type", "application/json")
 			req.Header.Set("X-Subrouter-Agent", "claude")
 			req.Header.Set("X-Subrouter-Session", "forced-retry-semantics")
@@ -460,7 +460,7 @@ func TestClaudeInvalidForcedAccountSelectorIsRejectedBeforeFallback(t *testing.T
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodPost, "http://subrouter.local/v1/messages", strings.NewReader(`{"model":"claude-fable-5","messages":[]}`))
+			req := requestFromHere(http.MethodPost, "http://subrouter.local/v1/messages", strings.NewReader(`{"model":"claude-fable-5","messages":[]}`))
 			req.Header.Set("Content-Type", "application/json")
 			req.Header.Set("X-Subrouter-Agent", "claude")
 			req.Header.Set(test.header, test.value)
@@ -520,7 +520,7 @@ func TestClaudePreferredAccountStartsThereAndKeepsFailover(t *testing.T) {
 		}),
 		MaxBodyBytes: 1 << 20,
 	}.Handler()
-	req := httptest.NewRequest(http.MethodPost, "http://subrouter.local/v1/messages", strings.NewReader(`{"model":"claude-opus-4-8","messages":[]}`))
+	req := requestFromHere(http.MethodPost, "http://subrouter.local/v1/messages", strings.NewReader(`{"model":"claude-opus-4-8","messages":[]}`))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Subrouter-Agent", "claude")
 	req.Header.Set("X-Subrouter-Session", "session-preferred")
@@ -570,7 +570,7 @@ func TestClaudeMissingPreferredAccountFallsBackToPool(t *testing.T) {
 		Sessions:     store,
 		MaxBodyBytes: 1 << 20,
 	}.Handler()
-	req := httptest.NewRequest(http.MethodPost, "http://subrouter.local/v1/messages", strings.NewReader(`{"model":"claude-opus-4-8","messages":[]}`))
+	req := requestFromHere(http.MethodPost, "http://subrouter.local/v1/messages", strings.NewReader(`{"model":"claude-opus-4-8","messages":[]}`))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Subrouter-Agent", "claude")
 	req.Header.Set("X-Subrouter-Session", "session-stale-preference")

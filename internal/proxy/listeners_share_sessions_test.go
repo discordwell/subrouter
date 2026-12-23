@@ -42,6 +42,12 @@ func TestPublicListenerRefusesAtCapForATurnInFlightOnThePrivateListener(t *testi
 		_, _ = w.Write([]byte(`{"id":"msg"}`))
 	}
 
+	box.server.LocalProxyToken = "the-proxy-token"
+	turn := func(address, session, target string) *http.Request {
+		r := targetTurnRequest(t, address, session, target)
+		r.Header.Set("Authorization", "Bearer the-proxy-token")
+		return r
+	}
 	private := httptest.NewServer(box.server.Handler())
 	t.Cleanup(private.Close)
 	public := httptest.NewServer(box.server.PublicHandler())
@@ -49,7 +55,7 @@ func TestPublicListenerRefusesAtCapForATurnInFlightOnThePrivateListener(t *testi
 
 	go func() {
 		defer close(done)
-		response, err := http.DefaultClient.Do(targetTurnRequest(t, private.URL, "busy", ""))
+		response, err := http.DefaultClient.Do(turn(private.URL, "busy", ""))
 		if err == nil {
 			response.Body.Close()
 		}
@@ -62,7 +68,7 @@ func TestPublicListenerRefusesAtCapForATurnInFlightOnThePrivateListener(t *testi
 		t.Fatal("the private listener's turn never reached chip-5 upstream")
 	}
 
-	response, err := http.DefaultClient.Do(targetTurnRequest(t, public.URL, "new-session", "chip-5"))
+	response, err := http.DefaultClient.Do(turn(public.URL, "new-session", "chip-5"))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -58,7 +58,6 @@ type requestCaller struct {
 const (
 	callerStaticProxy = "static:proxy"
 	callerStaticAdmin = "static:admin"
-	callerLoopback    = "loopback"
 	callerOpen        = "open"
 )
 
@@ -71,7 +70,7 @@ func withRequestCaller(r *http.Request, caller requestCaller) *http.Request {
 }
 
 // requestCallerLabel is the logged caller: a token name, or static:proxy,
-// static:admin, loopback or open. Empty for a request the gate never saw.
+// static:admin or open. Empty for a request the gate never saw.
 func requestCallerLabel(r *http.Request) string {
 	if r == nil {
 		return ""
@@ -112,12 +111,11 @@ func (s Server) namedToken(presented string) accesstoken.Result {
 	return s.AccessTokens.Check(presented)
 }
 
-// namedAdminToken is an active admin-role named token, on the private listener,
-// and on the public one only with --public-admin (PATCHES §43.1). Without it,
-// no admin token -- static or named -- is a credential on the public listener
-// at all.
+// namedAdminToken is an active admin-role named token, where one is taken
+// (takesNamedAdmin): on the private listener, and on the public one over the
+// tailnet, or from the internet only with --public-admin (PATCHES §43.1).
 func (s Server) namedAdminToken(r *http.Request) (accesstoken.Token, bool) {
-	if (s.publicSurface && !s.PublicAdmin) || s.AccessTokens == nil {
+	if s.AccessTokens == nil || !s.takesNamedAdmin(r) {
 		return accesstoken.Token{}, false
 	}
 	result := s.namedToken(presentedCredential(r, adminTokenHeader))
@@ -190,16 +188,13 @@ func (s Server) logAdminCredentialUse(r *http.Request) {
 // proxyCaller is the proxy gate: whether r may spend the pool, and on whose
 // credential. localProxyAuthorized is its boolean.
 //
-// The static checks come first and are exactly the old ones, so the answer for
-// every request that presents no named token is unchanged. A named token is
-// identified BEFORE the "no proxy token configured" branch only so that the
-// log names it; it cannot close that branch -- a daemon that enforces nothing
-// keeps enforcing nothing.
+// The static tokens come first. A named token is identified before the place
+// is asked, so that the log names it: where no token is needed (needsNoToken),
+// a bad one changes nothing.
 func (s Server) proxyCaller(r *http.Request) (requestCaller, bool) {
-	token := strings.TrimSpace(s.LocalProxyToken)
 	named := accesstoken.Result{Verdict: accesstoken.VerdictUnknown}
 	if got := bearerToken(r.Header.Get("Authorization")); got != "" {
-		if bearerMatches(got, token) {
+		if bearerMatches(got, strings.TrimSpace(s.LocalProxyToken)) {
 			return requestCaller{label: callerStaticProxy}, true
 		}
 		// The admin token also opens the proxy, because admin is strictly the
@@ -238,15 +233,8 @@ func (s Server) proxyCaller(r *http.Request) (requestCaller, bool) {
 			return requestCaller{label: named.Token.Name, role: named.Token.Role}, true
 		}
 	}
-	if token == "" {
+	if s.needsNoToken(r) {
 		return requestCaller{label: callerOpen}, true
-	}
-	// Loopback exemption, opt-in only. Checked against the socket peer, which
-	// cannot be forged -- deliberately not X-Forwarded-For, for the same reason
-	// clientRemoteIP ignores it: a tailnet caller could set that header and
-	// claim to be local.
-	if s.AllowLoopbackProxyWithoutToken && isLoopbackRemote(r.RemoteAddr) {
-		return requestCaller{label: callerLoopback}, true
 	}
 	// Every caller of this gate answers false with a 401.
 	if named.Verdict == accesstoken.VerdictValid && s.publicSurface && s.PublicAdmin &&

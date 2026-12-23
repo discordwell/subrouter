@@ -72,7 +72,7 @@ func TestCodexModelCatalogUsesOAuthWithoutChangingResponseAssignment(t *testing.
 		MaxBodyBytes: 1024,
 	}.Handler()
 
-	request := httptest.NewRequest(http.MethodGet, "/v1/models?client_version=0.146.1", nil)
+	request := requestFromHere(http.MethodGet, "/v1/models?client_version=0.146.1", nil)
 	request.Header.Set("X-Subrouter-Agent", "codex")
 	request.Header.Set("X-Subrouter-Session", "response-session")
 	request.Header.Set("X-Subrouter-Account-ID", "apikey:paid")
@@ -156,7 +156,7 @@ func TestCodexModelCatalogRefreshFailoverStaysOnOAuth(t *testing.T) {
 		MaxBodyBytes: 1024,
 	}.Handler()
 
-	request := httptest.NewRequest(http.MethodGet, "/v1/models?client_version=0.146.1", nil)
+	request := requestFromHere(http.MethodGet, "/v1/models?client_version=0.146.1", nil)
 	request.Header.Set("X-Subrouter-Agent", "codex")
 	request.Header.Set("X-Subrouter-Account-ID", "apikey:paid")
 	response := httptest.NewRecorder()
@@ -228,7 +228,7 @@ func TestCodexModelCatalogDoesNotFallBackToAPIKeyAfterOAuthRefreshFailure(t *tes
 		MaxBodyBytes: 1024,
 	}.Handler()
 
-	request := httptest.NewRequest(http.MethodGet, "/v1/models?client_version=0.146.1", nil)
+	request := requestFromHere(http.MethodGet, "/v1/models?client_version=0.146.1", nil)
 	request.Header.Set("X-Subrouter-Agent", "codex")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
@@ -284,7 +284,7 @@ func TestOpenAIModelListWithoutClientVersionKeepsForcedAPIKey(t *testing.T) {
 		MaxBodyBytes: 1024,
 	}.Handler()
 
-	request := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+	request := requestFromHere(http.MethodGet, "/v1/models", nil)
 	request.Header.Set("X-Subrouter-Agent", "codex")
 	request.Header.Set("X-Subrouter-Account-ID", "apikey:paid")
 	response := httptest.NewRecorder()
@@ -341,7 +341,7 @@ func TestCodexModelCatalogBrokerLeaseRequiresOAuth(t *testing.T) {
 		MaxBodyBytes: 1024,
 	}.Handler()
 
-	request := httptest.NewRequest(http.MethodGet, "/v1/models?client_version=0.146.1", nil)
+	request := requestFromHere(http.MethodGet, "/v1/models?client_version=0.146.1", nil)
 	request.Header.Set("X-Subrouter-Agent", "codex")
 	request.Header.Set("X-Subrouter-Session", "response-session")
 	request.Header.Set("X-Subrouter-Account-ID", "apikey:paid")
@@ -479,7 +479,7 @@ func TestCodexModelCatalogHonorsOAuthAccountPin(t *testing.T) {
 
 	fetch := func(pin string) string {
 		t.Helper()
-		request := httptest.NewRequest(http.MethodGet, "/v1/models?client_version=0.162.1", nil)
+		request := requestFromHere(http.MethodGet, "/v1/models?client_version=0.162.1", nil)
 		request.Header.Set("X-Subrouter-Agent", "codex")
 		if pin != "" {
 			request.Header.Set("X-Subrouter-Account-ID", pin)
@@ -548,7 +548,7 @@ func TestCodexModelCatalogUsesCallersOwnPoolAccount(t *testing.T) {
 
 	fetch := func(callerAccountID string) string {
 		t.Helper()
-		request := httptest.NewRequest(http.MethodGet, "/v1/models?client_version=0.162.1", nil)
+		request := requestFromHere(http.MethodGet, "/v1/models?client_version=0.162.1", nil)
 		request.Header.Set("X-Subrouter-Agent", "codex")
 		request.Header.Set("ChatGPT-Account-ID", callerAccountID)
 		response := httptest.NewRecorder()
@@ -607,7 +607,7 @@ func TestCodexModelCatalogCallerAccountPrefersOwnerRecordAndFallsBack(t *testing
 	}
 	fetch := func(t *testing.T, handler http.Handler) string {
 		t.Helper()
-		request := httptest.NewRequest(http.MethodGet, "/v1/models?client_version=0.162.1", nil)
+		request := requestFromHere(http.MethodGet, "/v1/models?client_version=0.162.1", nil)
 		request.Header.Set("X-Subrouter-Agent", "codex")
 		request.Header.Set("ChatGPT-Account-ID", "my-account")
 		response := httptest.NewRecorder()

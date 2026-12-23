@@ -76,7 +76,7 @@ func TestLargeTurnsKeepBeingServedHoweverTheyMove(t *testing.T) {
 			h := handler(t)
 			for turn := 1; turn <= maxLargeUploads+1; turn++ {
 				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-				req := httptest.NewRequest(http.MethodPost, "http://subrouter.local/v1/messages", strings.NewReader(body)).WithContext(ctx)
+				req := requestFromHere(http.MethodPost, "http://subrouter.local/v1/messages", strings.NewReader(body)).WithContext(ctx)
 				req.Header.Set("Content-Type", "application/json")
 				req.Header.Set("X-Subrouter-Agent", "claude")
 				req.Header.Set("X-Subrouter-Session", sessionID)

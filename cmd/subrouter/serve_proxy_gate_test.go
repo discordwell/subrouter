@@ -1,18 +1,21 @@
 package main
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/discordwell/subrouter/internal/accesstoken"
 )
 
 // The admin gate's twin, for the surface that costs money.
 //
-// localProxyAuthorized opens with `if token == "" { return true }` and never
-// looks at the bind address, so a tokenless non-loopback bind serves
-// /v1/messages to every host that can reach the port — spending pooled
-// subscription accounts with no credential at all, and naming the account that
-// paid in the response headers.
+// Until 2026-12-23 an empty proxy token opened the pool to every host that
+// could reach the port (proxy.TestWithoutAProxyTokenOnlyThisMachineIsServed).
+// The gate is closed to them now, and a daemon that no other machine can use
+// still does not start on an address of theirs.
 //
 // It still supplies an admin token. serve no longer has an admin-token gate
 // (owner decision 8), but if one ever came back it would fire first and this
@@ -76,12 +79,19 @@ func TestServeAllowsLoopbackBindWithoutProxyToken(t *testing.T) {
 	}
 }
 
-// Both sanctioned ways past the proxy gate must work.
+// Every sanctioned way past the proxy gate must work.
 func TestServeProxyGateHonorsTokenAndExplicitOptIn(t *testing.T) {
 	for name, setup := range map[string]func(*testing.T) []string{
 		"proxy-token": func(t *testing.T) []string {
 			t.Setenv("SUBROUTER_PROXY_TOKEN", "proxy-gate-test-token")
 			return nil
+		},
+		"a named token": func(t *testing.T) []string {
+			store := accesstoken.Store{Path: accesstoken.PathIn(os.Getenv("SUBROUTER_STATE_DIR"))}
+			if _, _, err := store.Mint("laptop", accesstoken.RolePeer, time.Now().Add(time.Hour)); err != nil {
+				t.Fatal(err)
+			}
+			return []string{"--public-addr", "127.0.0.1:0"}
 		},
 		"allow-unauthenticated-proxy": func(t *testing.T) []string {
 			return []string{"--allow-unauthenticated-proxy"}

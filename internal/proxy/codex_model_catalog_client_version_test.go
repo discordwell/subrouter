@@ -63,7 +63,7 @@ func TestCodexModelListWithoutClientVersionReachesChatGPTWithOne(t *testing.T) {
 				MaxBodyBytes: 1024,
 			}.Handler()
 
-			request := httptest.NewRequest(http.MethodGet, tc.target, nil)
+			request := requestFromHere(http.MethodGet, tc.target, nil)
 			request.Header.Set("X-Subrouter-Agent", "codex")
 			response := httptest.NewRecorder()
 			handler.ServeHTTP(response, request)
@@ -109,7 +109,7 @@ func TestCodexModelListOnAPIKeyAccountGetsNoClientVersion(t *testing.T) {
 		MaxBodyBytes: 1024,
 	}.Handler()
 
-	request := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+	request := requestFromHere(http.MethodGet, "/v1/models", nil)
 	request.Header.Set("X-Subrouter-Agent", "codex")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)

@@ -285,7 +285,7 @@ func TestAForwardNamesTheClientItIsFor(t *testing.T) {
 	}{
 		{"", requestCaller{label: "sandbox", role: accesstoken.RoleMembership}, "sandbox"},
 		{"ci-runner", requestCaller{label: "sandbox", role: accesstoken.RoleMembership}, "ci-runner"},
-		{"", requestCaller{label: callerLoopback}, ""},
+		{"", requestCaller{label: callerOpen}, ""},
 	} {
 		req := forwardRequest(t, http.MethodPost, "/v1/messages", []byte(`{}`))
 		if c.own != "" {

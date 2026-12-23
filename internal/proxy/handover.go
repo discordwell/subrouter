@@ -343,9 +343,6 @@ func (s Server) handoverAllowed(r *http.Request) bool {
 		return false
 	}
 	caller, ok := s.proxyCaller(r)
-	if s.publicSurface && caller.label == callerOpen {
-		return false
-	}
 	return ok && caller.role != accesstoken.RoleMembership && caller.role != accesstoken.RoleAdmin
 }
 
@@ -591,6 +588,5 @@ func callerIsHere(r *http.Request) bool {
 		// A client machine's own token, whatever tunnel it came through.
 		return false
 	}
-	// A Unix socket has no address.
-	return r.RemoteAddr == "" || r.RemoteAddr == "@" || strings.HasPrefix(r.RemoteAddr, "/") || isLoopbackRemote(r.RemoteAddr)
+	return fromThisMachine(r)
 }

@@ -38,6 +38,7 @@ func TestTheLastAccountsRefusedLoginIsA503AtEveryAddress(t *testing.T) {
 			for _, address := range []string{"tcp", "socket", "public"} {
 				t.Run(name+" on "+turn.path+" at "+address, func(t *testing.T) {
 					rig := newSocketGuardRig(t, socketGuardOptions{upstream: upstream, hold: holdTestPolicy(2 * time.Second)})
+					rig.server.LocalProxyToken = socketGuardProxyToken // nobody is served there without one
 					public := httptest.NewServer(rig.server.PublicHandler())
 					defer public.Close()
 					url := map[string]string{"tcp": rig.tcp.URL, "socket": rig.socket.URL, "public": public.URL}[address]

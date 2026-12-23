@@ -234,7 +234,7 @@ func writeTenantAPIKeyAccount(t *testing.T, registry *tenant.Registry, tenantID,
 
 func doProxyRequest(t *testing.T, handler http.Handler, path, sessionID string, mutate ...func(*http.Request)) *httptest.ResponseRecorder {
 	t.Helper()
-	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{}`))
+	req := requestFromHere(http.MethodPost, path, strings.NewReader(`{}`))
 	if sessionID != "" {
 		req.Header.Set("X-Subrouter-Session", sessionID)
 	}

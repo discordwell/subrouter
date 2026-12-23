@@ -124,10 +124,8 @@ func (r srRunner) launchLocalClaudeMaybeSocket(ctx context.Context, args []strin
 
 // claudeSocketUsable is "" when the socket can carry this launch, else why not.
 //
-// A real proxy token rules it out: the placeholder cannot present it, and
-// whether this daemon exempts loopback peers (SUBROUTER_ALLOW_LOOPBACK_PROXY,
-// which the socket's peer satisfies) is not visible from here. Guessing wrong
-// would launch a session that 401s every request, so such a machine stays on
+// A real proxy token rules it out: the placeholder cannot present it, and the
+// session would get a 401 for every request, so such a machine stays on
 // TCP, where the token travels. "subrouter" is the no-token placeholder.
 func claudeSocketUsable(ctx context.Context, socket, proxyToken string) string {
 	if token := strings.TrimSpace(proxyToken); token != "" && token != claudeProxyPlaceholderToken {

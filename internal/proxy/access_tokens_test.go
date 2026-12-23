@@ -285,25 +285,19 @@ func TestRevokedNamedTokenIsRefusedOnTheNextRequest(t *testing.T) {
 	}
 }
 
-// Named tokens only ever ADD a way in. A daemon enforcing no proxy token keeps
-// enforcing none -- a revoked named token does not close it -- and the loopback
-// exemption still applies.
-func TestNamedTokensNeverCloseAGateThatWasOpen(t *testing.T) {
+// On this machine, with no proxy token set, no token is needed, and a bad one that is presented all the same changes nothing.
+func TestABadNamedTokenDoesNotCloseThisMachine(t *testing.T) {
 	fixture, checker := newNamedTokenFixture(t)
 	if _, err := fixture.store.Revoke("alice"); err != nil {
 		t.Fatal(err)
 	}
 	open := Server{AccessTokens: checker}
 	for _, token := range []string{"", fixture.membership, "anything"} {
-		if !open.localProxyAuthorized(proxyGateRequest(token)) {
-			t.Errorf("a daemon with no proxy token refused %q once named tokens exist", token)
+		req := proxyGateRequest(token)
+		req.RemoteAddr = "127.0.0.1:5555"
+		if !open.localProxyAuthorized(req) {
+			t.Errorf("a daemon with no proxy token refused %q on its own machine", token)
 		}
-	}
-	exempt := Server{LocalProxyToken: "proxy-token", AllowLoopbackProxyWithoutToken: true, AccessTokens: checker}
-	req := proxyGateRequest(fixture.membership)
-	req.RemoteAddr = "127.0.0.1:5555"
-	if !exempt.localProxyAuthorized(req) {
-		t.Error("the loopback exemption stopped applying when a revoked named token was presented")
 	}
 }
 
@@ -486,7 +480,7 @@ func TestNamedAdminUseIsLoggedByName(t *testing.T) {
 }
 
 // A refusal is logged only for a request that was refused. On a daemon whose
-// gate is open anyway -- no proxy token, or loopback -- a revoked token is
+// gate is open anyway -- to everybody, or to loopback -- a revoked token is
 // served on that other grant, and a line saying "refused" would lie.
 func TestRefusalIsLoggedOnlyWhenTheRequestIsRefused(t *testing.T) {
 	fixture, checker := newNamedTokenFixture(t)
@@ -499,7 +493,7 @@ func TestRefusalIsLoggedOnlyWhenTheRequestIsRefused(t *testing.T) {
 	var logs syncBuffer
 	logger := slog.New(slog.NewTextHandler(&logs, nil))
 
-	open := Server{AccessTokens: checker, Logger: logger}
+	open := Server{AccessTokens: checker, Logger: logger, AllowUnauthenticatedProxy: true}
 	if !open.localProxyAuthorized(proxyGateRequest(fixture.membership)) {
 		t.Fatal("fixture broken: a tokenless daemon refused the proxy")
 	}

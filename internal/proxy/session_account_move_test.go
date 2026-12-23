@@ -168,7 +168,7 @@ func TestHandlerRejectsSuccessfulRerouteWhenStickyAssignmentCannotPersist(t *tes
 	}
 	// A model turn (POST): a GET on the thread's key is a side request
 	// (sideChannelRequest), which never reroutes.
-	request := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{}`))
+	request := requestFromHere(http.MethodPost, "/v1/responses", strings.NewReader(`{}`))
 	request.Header.Set("X-Subrouter-Agent", "codex")
 	request.Header.Set("X-Subrouter-Session", sessionID)
 	response := httptest.NewRecorder()
@@ -231,7 +231,7 @@ func TestHandlerCommitsSchedulerRerouteOnlyAfterUpstreamSuccess(t *testing.T) {
 			}
 			// A model turn (POST): a GET on the thread's key is a side
 			// request (sideChannelRequest), which never reroutes.
-			request := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{}`))
+			request := requestFromHere(http.MethodPost, "/v1/responses", strings.NewReader(`{}`))
 			request.Header.Set("X-Subrouter-Agent", "codex")
 			request.Header.Set("X-Subrouter-Session", sessionID)
 			response := httptest.NewRecorder()

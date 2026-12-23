@@ -4,6 +4,7 @@ import (
 	"errors"
 	"log/slog"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -58,7 +59,9 @@ type Checker struct {
 	tokens []Token
 	// unusable counts the rows of the loaded file this build cannot honour
 	// (Token.Problem), which tokens leaves out.
-	unusable   int
+	unusable int
+	// hadAdmin is set by the first administrator's row that this process sees, and stays.
+	hadAdmin   bool
 	lastLogged map[string]time.Time
 }
 
@@ -103,6 +106,30 @@ func (c *Checker) Check(presented string) Result {
 	default:
 		return Result{Verdict: VerdictExpired, Token: token}
 	}
+}
+
+// EverHadAdmin reports whether an administrator's token was ever made here: a revoked one and an expired one count, one that
+// this process saw and that has left the file since, and a row or a file that cannot be read, which may have held one.
+func (c *Checker) EverHadAdmin() bool {
+	if c == nil {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_, readable := c.loadLocked()
+	return c.hadAdmin || !readable
+}
+
+// HasAdmin reports whether a named administrator's token is good now.
+func (c *Checker) HasAdmin() bool {
+	if c == nil {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	tokens, _ := c.loadLocked()
+	now := c.now()
+	return slices.ContainsFunc(tokens, func(t Token) bool { return t.Role == RoleAdmin && t.StateAt(now) == StateActive })
 }
 
 // ShouldLog reports whether a line keyed by key should be logged now, at most
@@ -211,6 +238,7 @@ func (c *Checker) loadLocked() ([]Token, bool) {
 	// A row this build cannot honour refuses that token alone (see decode).
 	tokens := make([]Token, 0, len(all))
 	for i, token := range all {
+		c.hadAdmin = c.hadAdmin || token.Role == RoleAdmin || token.Problem() != nil
 		if problem := token.Problem(); problem != nil {
 			if c.logger != nil {
 				c.logger.Warn("named access token entry not honoured by this build; that token is refused",

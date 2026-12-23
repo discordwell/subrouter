@@ -208,7 +208,7 @@ func TestGrokFailoverRetargetsBetweenAPIAndSubscriptionUpstreams(t *testing.T) {
 		GrokSubscriptionUpstream: mustParseURL(t, subscriptionUpstream.URL+"/v1"),
 		MaxBodyBytes:             1024,
 	}
-	req := httptest.NewRequest(http.MethodPost, "/grok/chat/completions", strings.NewReader(`{"model":"grok-4","messages":[]}`))
+	req := requestFromHere(http.MethodPost, "/grok/chat/completions", strings.NewReader(`{"model":"grok-4","messages":[]}`))
 	req.Header.Set("X-Subrouter-Session", "grok-mixed-auth")
 	rec := httptest.NewRecorder()
 	server.Handler().ServeHTTP(rec, req)
@@ -271,7 +271,7 @@ func TestGrokFailoverRetargetsFromSubscriptionToAPIUpstream(t *testing.T) {
 		GrokSubscriptionUpstream: mustParseURL(t, subscriptionUpstream.URL+"/v1"),
 		MaxBodyBytes:             1024,
 	}
-	req := httptest.NewRequest(http.MethodPost, "/grok/chat/completions", strings.NewReader(`{"model":"grok-4","messages":[]}`))
+	req := requestFromHere(http.MethodPost, "/grok/chat/completions", strings.NewReader(`{"model":"grok-4","messages":[]}`))
 	req.Header.Set("X-Subrouter-Session", "grok-subscription-first")
 	rec := httptest.NewRecorder()
 	server.Handler().ServeHTTP(rec, req)
@@ -322,7 +322,7 @@ func TestHandlerFailsOverBetweenDeepSeekAPIKeys(t *testing.T) {
 		Sessions: store, SchedulerRef: schedulerRef,
 		DeepSeekUpstream: mustParseURL(t, upstream.URL+"/v1"), MaxBodyBytes: 1024,
 	}
-	req := httptest.NewRequest(http.MethodPost, "/deepseek/chat/completions", strings.NewReader(`{"model":"deepseek-v4-flash","messages":[]}`))
+	req := requestFromHere(http.MethodPost, "/deepseek/chat/completions", strings.NewReader(`{"model":"deepseek-v4-flash","messages":[]}`))
 	req.Header.Set("X-Subrouter-Session", "deepseek-failover")
 	rec := httptest.NewRecorder()
 	server.Handler().ServeHTTP(rec, req)
@@ -369,7 +369,7 @@ func TestDeepSeek429FailsOverWithoutCookingTheKey(t *testing.T) {
 		Sessions: store, SchedulerRef: schedulerRef,
 		DeepSeekUpstream: mustParseURL(t, upstream.URL+"/v1"), MaxBodyBytes: 1024,
 	}
-	req := httptest.NewRequest(http.MethodPost, "/deepseek/chat/completions", strings.NewReader(`{"model":"deepseek-v4-flash","messages":[]}`))
+	req := requestFromHere(http.MethodPost, "/deepseek/chat/completions", strings.NewReader(`{"model":"deepseek-v4-flash","messages":[]}`))
 	req.Header.Set("X-Subrouter-Session", "deepseek-transient")
 	rec := httptest.NewRecorder()
 	server.Handler().ServeHTTP(rec, req)
@@ -421,7 +421,7 @@ func TestAdditionalKeyedProvidersFailOverOn429AndCommitStickyAccount(t *testing.
 			}
 			server.SchedulerRef = selectacct.NewSchedulerRef(selectacct.NewScheduler(nil))
 			sessionID := string(provider) + "-429"
-			req := httptest.NewRequest(http.MethodPost, "/"+string(provider)+"/chat/completions", strings.NewReader(`{"model":"test","messages":[]}`))
+			req := requestFromHere(http.MethodPost, "/"+string(provider)+"/chat/completions", strings.NewReader(`{"model":"test","messages":[]}`))
 			req.Header.Set("X-Subrouter-Session", sessionID)
 			rec := httptest.NewRecorder()
 			server.Handler().ServeHTTP(rec, req)
@@ -474,7 +474,7 @@ func TestKimiAPIKeysFailOverOnAuthoritativeQuotaAndCommitStickyAccount(t *testin
 		Sessions: store, SchedulerRef: schedulerRef,
 		KimiUpstream: mustParseURL(t, upstream.URL+"/coding/v1"), MaxBodyBytes: 1024,
 	}
-	req := httptest.NewRequest(http.MethodPost, "/kimi/v1/messages", strings.NewReader(`{"model":"kimi-for-coding","messages":[]}`))
+	req := requestFromHere(http.MethodPost, "/kimi/v1/messages", strings.NewReader(`{"model":"kimi-for-coding","messages":[]}`))
 	req.Header.Set("X-Subrouter-Session", "kimi-api-key-failover")
 	rec := httptest.NewRecorder()
 	server.Handler().ServeHTTP(rec, req)
@@ -572,7 +572,7 @@ func TestHandlerFailsOverBetweenQwenTokenPlanAccounts(t *testing.T) {
 		MaxBodyBytes:      1024,
 	}
 
-	req := httptest.NewRequest(http.MethodPost, "/qwen-token/v1/chat/completions", strings.NewReader(`{"model":"qwen3.8-max","messages":[]}`))
+	req := requestFromHere(http.MethodPost, "/qwen-token/v1/chat/completions", strings.NewReader(`{"model":"qwen3.8-max","messages":[]}`))
 	req.Header.Set("X-Subrouter-Session", "qwen-failover")
 	rec := httptest.NewRecorder()
 	server.Handler().ServeHTTP(rec, req)
@@ -626,7 +626,7 @@ func TestQwenAnthropicFailoverSharesExhaustionWithTokenPlan(t *testing.T) {
 		Sessions: store, SchedulerRef: schedulerRef,
 		QwenAnthropicUpstream: mustParseURL(t, upstream.URL+"/apps/anthropic"), MaxBodyBytes: 1024,
 	}
-	req := httptest.NewRequest(http.MethodPost, "/qwen-anthropic/v1/messages", strings.NewReader(`{"model":"qwen3.7-plus","messages":[]}`))
+	req := requestFromHere(http.MethodPost, "/qwen-anthropic/v1/messages", strings.NewReader(`{"model":"qwen3.7-plus","messages":[]}`))
 	req.Header.Set("X-Subrouter-Session", "qwen-anthropic-failover")
 	rec := httptest.NewRecorder()
 	server.Handler().ServeHTTP(rec, req)
@@ -651,7 +651,7 @@ func TestQwenAnthropicFailoverSharesExhaustionWithTokenPlan(t *testing.T) {
 	// the Anthropic endpoint. The two endpoints spend the same purchased pool;
 	// keeping separate scheduler namespaces would send this request back to the
 	// already limited key.
-	req = httptest.NewRequest(http.MethodPost, "/qwen-token/v1/chat/completions", strings.NewReader(`{"model":"qwen3.8-max","messages":[]}`))
+	req = requestFromHere(http.MethodPost, "/qwen-token/v1/chat/completions", strings.NewReader(`{"model":"qwen3.8-max","messages":[]}`))
 	req.Header.Set("X-Subrouter-Session", "qwen-openai-after-anthropic-limit")
 	rec = httptest.NewRecorder()
 	server.QwenTokenUpstream = mustParseURL(t, upstream.URL+"/compatible-mode/v1")
@@ -705,7 +705,7 @@ func TestQwenProtocolsShareSchedulerLiveLoadThroughHandler(t *testing.T) {
 	// Route one Anthropic-protocol turn to the first key. Its live debit must be
 	// recorded against the Token Plan owner namespace, reducing 41% headroom to
 	// 39% and making the untouched key the deterministic next-session choice.
-	req := httptest.NewRequest(http.MethodPost, "/qwen-anthropic/v1/messages", strings.NewReader(`{"model":"qwen3.7-plus","messages":[]}`))
+	req := requestFromHere(http.MethodPost, "/qwen-anthropic/v1/messages", strings.NewReader(`{"model":"qwen3.7-plus","messages":[]}`))
 	req.Header.Set("X-Subrouter-Session", "anthropic-live-debit")
 	req.Header.Set("X-Subrouter-Account-ID", "qwen-token:a-busy")
 	rec := httptest.NewRecorder()
@@ -714,7 +714,7 @@ func TestQwenProtocolsShareSchedulerLiveLoadThroughHandler(t *testing.T) {
 		t.Fatalf("Anthropic status = %d body = %s", rec.Code, rec.Body.String())
 	}
 
-	req = httptest.NewRequest(http.MethodPost, "/qwen-token/v1/chat/completions", strings.NewReader(`{"model":"qwen3.8-max","messages":[]}`))
+	req = requestFromHere(http.MethodPost, "/qwen-token/v1/chat/completions", strings.NewReader(`{"model":"qwen3.8-max","messages":[]}`))
 	req.Header.Set("X-Subrouter-Session", "new-openai-session")
 	rec = httptest.NewRecorder()
 	server.Handler().ServeHTTP(rec, req)
@@ -772,7 +772,7 @@ func TestForcedQwenAccountOverridesStickyAndDoesNotFailOver(t *testing.T) {
 		QwenTokenUpstream: mustParseURL(t, upstream.URL+"/compatible-mode/v1"),
 		MaxBodyBytes:      1024,
 	}
-	request := httptest.NewRequest(http.MethodPost, "/qwen-token/v1/chat/completions", strings.NewReader(`{"model":"qwen3.7-plus","messages":[]}`))
+	request := requestFromHere(http.MethodPost, "/qwen-token/v1/chat/completions", strings.NewReader(`{"model":"qwen3.7-plus","messages":[]}`))
 	request.Header.Set("X-Subrouter-Session", "pinned-native-session")
 	request.Header.Set("X-Subrouter-Account-ID", "qwen-token:forced")
 	response := httptest.NewRecorder()
@@ -818,7 +818,7 @@ func TestFailedQwenAlternateKeepsOriginalStickyAssignment(t *testing.T) {
 		Sessions: store, SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler(nil)),
 		QwenTokenUpstream: mustParseURL(t, upstream.URL+"/compatible-mode/v1"), MaxBodyBytes: 1024,
 	}
-	req := httptest.NewRequest(http.MethodPost, "/qwen-token/v1/chat/completions", strings.NewReader(`{"model":"qwen3.8-max","messages":[]}`))
+	req := requestFromHere(http.MethodPost, "/qwen-token/v1/chat/completions", strings.NewReader(`{"model":"qwen3.8-max","messages":[]}`))
 	req.Header.Set("X-Subrouter-Session", "qwen-failed-alternate")
 	rec := httptest.NewRecorder()
 	server.Handler().ServeHTTP(rec, req)
@@ -1081,7 +1081,7 @@ func TestHandlerFailsOverBetweenKimiSubscriptionAccounts(t *testing.T) {
 		Sessions: store, SchedulerRef: schedulerRef,
 		KimiUpstream: mustParseURL(t, upstream.URL+"/coding/v1"), MaxBodyBytes: 1024,
 	}
-	req := httptest.NewRequest(http.MethodPost, "/kimi/v1/messages", strings.NewReader(`{"model":"kimi-for-coding","messages":[]}`))
+	req := requestFromHere(http.MethodPost, "/kimi/v1/messages", strings.NewReader(`{"model":"kimi-for-coding","messages":[]}`))
 	req.Header.Set("X-Subrouter-Agent", "kimi")
 	req.Header.Set("X-Subrouter-Session", "kimi-failover")
 	rec := httptest.NewRecorder()
@@ -1146,7 +1146,7 @@ func TestKimiStickySessionOnFormerCLIAccountHealsToManagedProfile(t *testing.T) 
 			return acct, nil
 		},
 	}
-	request := httptest.NewRequest(http.MethodPost, "/kimi/v1/messages", strings.NewReader(`{"model":"kimi-for-coding","messages":[]}`))
+	request := requestFromHere(http.MethodPost, "/kimi/v1/messages", strings.NewReader(`{"model":"kimi-for-coding","messages":[]}`))
 	request.Header.Set("X-Subrouter-Agent", "kimi")
 	request.Header.Set("X-Subrouter-Session", sessionID)
 	response := httptest.NewRecorder()
@@ -1293,7 +1293,7 @@ func TestKimiPlanCapability401IsModelScoped(t *testing.T) {
 				Sessions: store, SchedulerRef: schedulerRef,
 				KimiUpstream: mustParseURL(t, upstream.URL+"/coding/v1"), MaxBodyBytes: 1024,
 			}
-			request := httptest.NewRequest(http.MethodPost, "/kimi/v1/messages", strings.NewReader(`{"model":"kimi-k3","messages":[]}`))
+			request := requestFromHere(http.MethodPost, "/kimi/v1/messages", strings.NewReader(`{"model":"kimi-k3","messages":[]}`))
 			request.Header.Set("Content-Type", "application/json")
 			request.Header.Set("X-Subrouter-Agent", "kimi")
 			request.Header.Set("X-Subrouter-Session", sessionID)
@@ -1382,7 +1382,7 @@ func TestKimiConcurrencyLimitFailsOverWithoutCookingAccount(t *testing.T) {
 		Sessions: store, SchedulerRef: schedulerRef,
 		KimiUpstream: mustParseURL(t, upstream.URL+"/coding/v1"), MaxBodyBytes: 1024,
 	}
-	req := httptest.NewRequest(http.MethodPost, "/kimi/v1/messages", strings.NewReader(`{"model":"kimi-for-coding","messages":[]}`))
+	req := requestFromHere(http.MethodPost, "/kimi/v1/messages", strings.NewReader(`{"model":"kimi-for-coding","messages":[]}`))
 	req.Header.Set("X-Subrouter-Agent", "kimi")
 	req.Header.Set("X-Subrouter-Session", "kimi-concurrency")
 	rec := httptest.NewRecorder()
@@ -1425,7 +1425,7 @@ func TestFailedKimiAlternateKeepsOriginalStickyAssignment(t *testing.T) {
 		Sessions: store, SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler(nil)),
 		KimiUpstream: mustParseURL(t, upstream.URL+"/coding/v1"), MaxBodyBytes: 1024,
 	}
-	req := httptest.NewRequest(http.MethodPost, "/kimi/v1/messages", strings.NewReader(`{"model":"kimi-for-coding","messages":[]}`))
+	req := requestFromHere(http.MethodPost, "/kimi/v1/messages", strings.NewReader(`{"model":"kimi-for-coding","messages":[]}`))
 	req.Header.Set("X-Subrouter-Agent", "kimi")
 	req.Header.Set("X-Subrouter-Session", "kimi-failed-alternate")
 	rec := httptest.NewRecorder()

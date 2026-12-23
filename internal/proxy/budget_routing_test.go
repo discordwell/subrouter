@@ -138,6 +138,7 @@ func TestAnAgentOnTheLaptopPrefersTheLaptopsAccount(t *testing.T) {
 	box := newE2EBox(t, map[string]string{"theirs": e2eUsage(now, 5, 3*time.Hour, 40, 90*time.Hour)})
 	laptop := newE2ELaptop(t, map[string]string{"ours": e2eUsage(now, 5, 3*time.Hour, 50, 100*time.Hour)}, box.newPool().WithName("box"))
 	e2ePrime(t, laptop.server.RemotePool)
+	laptop.server.AllowUnauthenticatedProxy = true // the turn from elsewhere brings no token
 	for _, turn := range []struct{ from, chat, want string }{
 		{"127.0.0.1:5000", "here", "ours"},
 		{"203.0.113.4:5000", "elsewhere", "theirs"},

@@ -104,12 +104,11 @@ func (u *upstreamSeen) snapshot() []string {
 // The whole feature, end to end: Claude Code in first-party mode writes plain
 // HTTP into the socket with Host api.anthropic.com and a placeholder bearer, and
 // its policy_limits GET carries Host [::1] and no Authorization at all. On a
-// daemon that ENFORCES a proxy token with the loopback exemption on (the
-// laptop's plist sets SUBROUTER_ALLOW_LOOPBACK_PROXY=1), both must be served,
-// and upstream must see the pool account's credential, never the placeholder.
+// daemon with no proxy token of its own both must be served, and upstream must
+// see the pool account's credential, never the placeholder.
 //
 // Watched red: with loopbackTCPListener removed from the opener, the POST is a
-// 401 (peer "@" is not loopback, and "ssh-placeholder" is not the token).
+// 403 for the policy call (peer "@" is not loopback).
 func TestClaudeSocketServesFirstPartyClaudeCode(t *testing.T) {
 	seen := &upstreamSeen{}
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -136,12 +135,10 @@ func TestClaudeSocketServesFirstPartyClaudeCode(t *testing.T) {
 			ID: "claude-pool", Provider: accounts.ProviderClaude,
 			AuthMode: accounts.AuthModeOAuth, Token: "pool-account-token",
 		}},
-		Sessions:                       sessions,
-		Scheduler:                      selectacct.NewScheduler(nil),
-		MaxBodyBytes:                   1 << 20,
-		LocalProxyToken:                "local-proxy-token",
-		AllowLoopbackProxyWithoutToken: true,
-		ClaudeSocketStatus:             sock.statusFunc(),
+		Sessions:           sessions,
+		Scheduler:          selectacct.NewScheduler(nil),
+		MaxBodyBytes:       1 << 20,
+		ClaudeSocketStatus: sock.statusFunc(),
 	}.Handler()
 	server := &http.Server{Handler: handler, ConnContext: proxy.LocalDataConnContext, ReadHeaderTimeout: 10 * time.Second}
 	sock.start(server.Serve, "", slog.New(slog.NewTextHandler(io.Discard, nil)))
@@ -787,8 +784,7 @@ func TestSupervisorRefusesWorkerUnixSocket(t *testing.T) {
 	}
 }
 
-// The exemption is exactly TCP loopback's, no broader: with
-// SUBROUTER_ALLOW_LOOPBACK_PROXY off, a token-enforcing daemon refuses the
+// The socket is TCP loopback, no broader: a token-enforcing daemon refuses the
 // placeholder over the socket just as it does over 127.0.0.1 TCP. TCP gets the
 // 401; the socket gets the guard's 503, because Claude Code answers a 401 by
 // sending the human's stored login (proxy.ClaudeSocketGuard).

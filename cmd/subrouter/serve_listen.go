@@ -55,17 +55,9 @@ func (w *worker) startPublicListener() error {
 	// surfaces on the internet, and the rule for this listener is that anything
 	// not explicitly public is absent.
 	if publicListenAddr := strings.TrimSpace(*w.publicAddr); publicListenAddr != "" {
-		// The public listener needs its OWN refusal. The guards of the private one key on
-		// --addr and never see this second listener at all, and
-		// localProxyAuthorized returns true UNCONDITIONALLY when no proxy token
-		// is configured -- so a box with an unset proxy token would publish an
-		// internet-facing endpoint that spends the pool for anyone who finds it.
-		//
-		// The admin token is deliberately NOT accepted as a substitute here:
-		// PublicHandler clears it precisely so the more powerful secret never
-		// crosses the public wire, which would be pointless if its presence
-		// satisfied this check.
-		if err := publicListenerRefusal(publicListenAddr, w.localProxyToken); err != nil {
+		// The public listener needs its OWN refusal: the guards of the private one key on
+		// --addr and never see this second listener at all.
+		if err := publicListenerRefusal(publicListenAddr, w.anyToken()); err != nil {
 			return err
 		}
 		identity, err := proxy.LoadOrCreateBoxIdentity(filepath.Dir(*w.sessionPath))

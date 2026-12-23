@@ -63,9 +63,8 @@ func TestPublicListenerObserveRefusesNothing(t *testing.T) {
 // setting whose entire scope is supposed to be the public surface.
 func TestPrivateListenerIsNeverRateLimited(t *testing.T) {
 	server := Server{
-		LocalProxyToken:                "spend-token",
-		PublicRateLimit:                RateLimitEnforce,
-		AllowLoopbackProxyWithoutToken: true,
+		LocalProxyToken: "spend-token",
+		PublicRateLimit: RateLimitEnforce,
 	}
 	handler := server.Handler()
 

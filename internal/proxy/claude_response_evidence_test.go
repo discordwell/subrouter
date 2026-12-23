@@ -391,7 +391,7 @@ func TestRealClaudeProxyResponseSeedsLaterModelQuotaCache(t *testing.T) {
 			return candidate, nil
 		},
 	}
-	req := httptest.NewRequest(http.MethodPost, "/v1/messages",
+	req := requestFromHere(http.MethodPost, "/v1/messages",
 		strings.NewReader(`{"model":"claude-opus-4-8","messages":[]}`))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Subrouter-Agent", "claude")

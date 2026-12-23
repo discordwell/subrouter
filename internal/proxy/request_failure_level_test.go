@@ -75,7 +75,7 @@ func TestNoLineSaysThatAClientHungUp(t *testing.T) {
 	handler := requestFailureTestServer(t, upstream, logs)
 
 	ctx, cancel := context.WithCancel(context.Background())
-	req := httptest.NewRequest(http.MethodGet, codexProbePath, nil).WithContext(ctx)
+	req := requestFromHere(http.MethodGet, codexProbePath, nil).WithContext(ctx)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -107,7 +107,7 @@ func TestProxyRequestFailedIsWarnWhenTheUpstreamFailed(t *testing.T) {
 	handler := requestFailureTestServer(t, upstream, logs)
 
 	recorder := httptest.NewRecorder()
-	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, codexProbePath, nil))
+	handler.ServeHTTP(recorder, requestFromHere(http.MethodGet, codexProbePath, nil))
 	if recorder.Code != http.StatusBadGateway {
 		t.Fatalf("calibration: status %d, want 502 from the ErrorHandler", recorder.Code)
 	}

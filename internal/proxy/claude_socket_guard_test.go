@@ -51,7 +51,7 @@ type socketGuardRig struct {
 type socketGuardOptions struct {
 	// upstream stands in for Anthropic; nil answers 200 {}.
 	upstream http.HandlerFunc
-	// refuseLoopback is SUBROUTER_ALLOW_LOOPBACK_PROXY off: the placeholder
+	// refuseLoopback is a daemon with a proxy token set: the placeholder
 	// cannot pass the proxy token.
 	refuseLoopback bool
 	hold           *HoldPolicy
@@ -85,19 +85,18 @@ func newSocketGuardRig(t *testing.T, opts socketGuardOptions) *socketGuardRig {
 	logger := slog.New(slog.NewTextHandler(rig.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	rig.guard = NewClaudeSocketGuard(logger)
 	rig.server = Server{
-		ClaudeUpstream:                 upstreamURL,
-		Accounts:                       pooled,
-		Sessions:                       store,
-		SchedulerRef:                   selectacct.NewSchedulerRef(selectacct.NewScheduler(scores)),
-		MaxBodyBytes:                   1 << 20,
-		Logger:                         logger,
-		LocalProxyToken:                socketGuardProxyToken,
-		AllowLoopbackProxyWithoutToken: !opts.refuseLoopback,
-		IdentityAccountID:              socketGuardAccount,
-		IdentityPinRequired:            true,
-		Hold:                           opts.hold,
-		ClaudeSocketGuard:              rig.guard,
-		claudeCosts:                    newClaudeCostStore(filepath.Join(dir, "claude-cost-state.json")),
+		ClaudeUpstream:      upstreamURL,
+		Accounts:            pooled,
+		Sessions:            store,
+		SchedulerRef:        selectacct.NewSchedulerRef(selectacct.NewScheduler(scores)),
+		MaxBodyBytes:        1 << 20,
+		Logger:              logger,
+		LocalProxyToken:     map[bool]string{true: socketGuardProxyToken}[opts.refuseLoopback],
+		IdentityAccountID:   socketGuardAccount,
+		IdentityPinRequired: true,
+		Hold:                opts.hold,
+		ClaudeSocketGuard:   rig.guard,
+		claudeCosts:         newClaudeCostStore(filepath.Join(dir, "claude-cost-state.json")),
 	}
 	handler := rig.guard.Handler(rig.server.Handler())
 	rig.socket = httptest.NewUnstartedServer(handler)

@@ -64,7 +64,7 @@ func TestAModelOutsideTheFamiliesIsServedOnASpentWeek(t *testing.T) {
 		},
 	}.Handler()
 	turn := func(model, session string) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(http.MethodPost, "http://subrouter.local/v1/messages", strings.NewReader(`{"model":"`+model+`","max_tokens":5,"messages":[{"role":"user","content":"ok"}]}`))
+		req := requestFromHere(http.MethodPost, "http://subrouter.local/v1/messages", strings.NewReader(`{"model":"`+model+`","max_tokens":5,"messages":[{"role":"user","content":"ok"}]}`))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("X-Subrouter-Agent", "claude")
 		req.Header.Set("X-Subrouter-Session", session)

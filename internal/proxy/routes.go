@@ -248,17 +248,18 @@ func (s Server) PublicHandler() http.Handler {
 	mux := http.NewServeMux()
 	for _, route := range s.routeTable() {
 		if !route.public {
-			// Off by default, and then this is the whole of the old loop:
-			// no private route is mounted here (PATCHES §43.1).
-			if s.PublicAdmin && route.publicAdmin {
+			switch {
+			case route.publicAdmin && s.PublicAdmin:
 				mux.Handle(route.pattern, route.handler)
+			case route.publicAdmin:
+				mux.Handle(route.pattern, s.adminOverTailnet(route.handler))
 			}
 			continue
 		}
 		handler := route.handler
 		if route.publicHandler != nil {
 			handler = route.publicHandler
-			if s.PublicAdmin && route.publicAdmin {
+			if route.publicAdmin {
 				handler = s.publicAdminOrPublic(route.handler, route.publicHandler)
 			}
 		}
@@ -297,11 +298,9 @@ func (s Server) publicSurfaceServer() Server {
 	// and means a future route promoted to public cannot inherit them by
 	// accident.
 	//
-	// AllowLoopbackProxyWithoutToken is the one that would actually bite: it
-	// lets a loopback caller spend the pool with no credential at all, and a
-	// request arriving on the public listener from the box itself presents
-	// exactly that RemoteAddr.
-	s.AllowLoopbackProxyWithoutToken = false
+	// Nobody spends the pool here without a token: needsNoToken is no on this
+	// surface, wherever the caller stands.
+	s.AllowUnauthenticatedProxy = false
 	// TailnetAuth grants admin and account import to a tailnet identity. That
 	// is network position too, just a better-authenticated one: a public caller
 	// cannot pass `tailscale whois`, but a relay or Funnel in front of this

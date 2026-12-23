@@ -43,7 +43,7 @@ func (s Server) AuthMode() string {
 		return "tenant"
 	case s.TailnetAuth != nil:
 		return "tailnet"
-	case s.AdminToken != "" || s.AccountImportToken != "":
+	case !s.administrationIsOpen():
 		return "token"
 	default:
 		return "open"

@@ -97,15 +97,16 @@ func (w *worker) buildServer(activeGenerationCtx context.Context) {
 		// single-peer variables above are ignored. serve re-reads it while
 		// it serves (§125). The first peer keeps
 		// peer-holds.json, every other one peer-holds-<name>.json.
-		PeerSet:           remotePeerSet(os.Stderr, filepath.Dir(*w.sessionPath), activeGenerationCtx, peerHoldsPath, singlePeer),
-		LocalProxyToken:   w.localProxyToken,
-		PublicRateLimit:   proxy.RateLimitMode(strings.TrimSpace(*w.publicRateLimit)),
-		PublicAdmin:       w.publicAdmin,
-		Lends:             strings.TrimSpace(*w.publicAddr) != "" || bindAddrRequiresAdminToken(*w.addr),
-		MaxBodyBytes:      *w.maxBodyBytes,
-		Bedrock:           w.bedrockConfig,
-		ClaudeFableAPIKey: w.fableAPIKey,
-		IdentityAccountID: w.identityPin,
+		PeerSet:                   remotePeerSet(os.Stderr, filepath.Dir(*w.sessionPath), activeGenerationCtx, peerHoldsPath, singlePeer),
+		LocalProxyToken:           w.localProxyToken,
+		AllowUnauthenticatedProxy: *w.allowUnauthenticatedProxy,
+		PublicRateLimit:           proxy.RateLimitMode(strings.TrimSpace(*w.publicRateLimit)),
+		PublicAdmin:               w.publicAdmin,
+		Lends:                     strings.TrimSpace(*w.publicAddr) != "" || bindAddrRequiresAdminToken(*w.addr),
+		MaxBodyBytes:              *w.maxBodyBytes,
+		Bedrock:                   w.bedrockConfig,
+		ClaudeFableAPIKey:         w.fableAPIKey,
+		IdentityAccountID:         w.identityPin,
 		// With the Claude socket configured, Claude Code's policy call has no
 		// credential of its own, so its identity must be the named one or a
 		// loud 503, never a fallback account.

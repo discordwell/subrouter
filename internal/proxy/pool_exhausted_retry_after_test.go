@@ -100,7 +100,7 @@ func serveExhaustedClaudePoolTo(t *testing.T, pool []exhaustedPoolAccount, retry
 
 		ClientRetryAfterMax: retryAfterMax,
 	}.Handler()
-	req := httptest.NewRequest(http.MethodPost, "http://subrouter.local/v1/messages", strings.NewReader(`{"model":"claude-opus-4-8","messages":[]}`))
+	req := requestFromHere(http.MethodPost, "http://subrouter.local/v1/messages", strings.NewReader(`{"model":"claude-opus-4-8","messages":[]}`))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Subrouter-Agent", "claude")
 	req.Header.Set("X-Subrouter-Session", "session-exhausted-pool")
@@ -263,7 +263,7 @@ func TestExhaustedPoolIsClassifiedInTrafficAndReasonHeader(t *testing.T) {
 		MaxBodyBytes: 1 << 20,
 		Traffic:      NewTrafficStats(now.Add(-time.Minute)),
 	}.Handler()
-	req := httptest.NewRequest(http.MethodPost, "http://subrouter.local/v1/messages", strings.NewReader(`{"model":"claude-opus-4-8","messages":[]}`))
+	req := requestFromHere(http.MethodPost, "http://subrouter.local/v1/messages", strings.NewReader(`{"model":"claude-opus-4-8","messages":[]}`))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Subrouter-Agent", "claude")
 	req.Header.Set("X-Subrouter-Session", "session-exhausted-class")

@@ -132,7 +132,7 @@ func TestTheListSaysWhichBoxServesAChat(t *testing.T) {
 	server.Front = server.NewFront(t.Context())
 	go server.Front.Run()
 	recorder := httptest.NewRecorder()
-	request := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(claudeBody(10)))
+	request := requestFromHere(http.MethodPost, "/v1/messages", strings.NewReader(claudeBody(10)))
 	request.Header = claudeCodeHeaders()
 	request.Header.Set("Authorization", "Bearer "+ownToken(p.a))
 	server.Handler().ServeHTTP(recorder, request)
@@ -455,7 +455,7 @@ func TestALeavingWorkersFrontLetsItsTurnsGo(t *testing.T) {
 	server.Front, server.FrontPin = server.NewFront(t.Context()), p.a.pin
 	go server.Front.Run()
 	turn := func() *httptest.ResponseRecorder {
-		request := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(claudeBody(10)))
+		request := requestFromHere(http.MethodPost, "/v1/messages", strings.NewReader(claudeBody(10)))
 		request.Header = claudeCodeHeaders()
 		request.Header.Set("Authorization", "Bearer "+ownToken(p.a))
 		recorder := httptest.NewRecorder()

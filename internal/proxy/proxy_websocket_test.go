@@ -4294,7 +4294,7 @@ func TestFailedCodexModelCompatibilityAlternateKeepsOriginalStickyAssignment(t *
 		// (upstream #389) replays it; fast gaps keep the test quick.
 		CodexOverloadFailover: &CodexOverloadFailoverConfig{sameAccountGap: func() time.Duration { return time.Millisecond }, stayRetryLimit: codexTestStayRetries},
 	}.Handler()
-	request := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{"model":"gpt-5.6-sol","input":"hello"}`))
+	request := requestFromHere(http.MethodPost, "/v1/responses", strings.NewReader(`{"model":"gpt-5.6-sol","input":"hello"}`))
 	request.Header.Set("X-Subrouter-Session", "session-1")
 	request.Header.Set("Content-Type", "application/json")
 	response := httptest.NewRecorder()

@@ -479,7 +479,7 @@ func (s Server) requireSessionLeaseAdmin(next func(http.ResponseWriter, *http.Re
 			http.Error(w, reason, http.StatusForbidden)
 			return
 		}
-		if s.trustedLoopbackAdminRequest(r) || (strings.TrimSpace(s.AdminToken) != "" && s.authorizeAdmin(r)) {
+		if s.trustedLoopbackAdminRequest(r) || !s.administrationIsOpen() && s.authorizeAdmin(r) {
 			next(w, r)
 			return
 		}
