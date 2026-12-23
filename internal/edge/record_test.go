@@ -44,7 +44,7 @@ func (m *Machine) row(rows []Row, a *Account) *Row {
 }
 
 // shownWithin is how late the page may be: a call gets the figures that the call before it asked for.
-const shownWithin = 100 * time.Second
+const shownWithin = 130 * time.Second
 
 // shows holds what the page says of this machine's accounts against what their providers said last.
 func (m *Machine) shows(rows []Row, now time.Time) {
@@ -55,7 +55,7 @@ func (m *Machine) shows(rows []Row, now time.Time) {
 		if a.machine != m.id || a.Own || a.Dead || row == nil || len(heard) == 0 {
 			continue
 		}
-		for len(heard) > 1 && now.Sub(heard[1].at) > shownWithin {
+		for len(heard) > 1 && now.Sub(heard[1].at) > shownWithin && !heard[1].at.Equal(heard[0].at) { // of two at once nobody knows the later
 			heard = heard[1:]
 		}
 		last := heard[len(heard)-1]
