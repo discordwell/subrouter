@@ -81,7 +81,7 @@ func (l *Lab) tunnelled(name string, box *Machine) *Machine {
 			}
 			go func() {
 				defer agent.Close()
-				d := tls.Dialer{NetDialer: &net.Dialer{Timeout: 10 * time.Second}, Config: &tls.Config{InsecureSkipVerify: true}}
+				d := tls.Dialer{NetDialer: &net.Dialer{Timeout: 10 * time.Second, KeepAlive: -1}, Config: &tls.Config{InsecureSkipVerify: true}}
 				far, err := d.Dial("tcp", box.ip+":"+publicPort)
 				if err != nil {
 					return

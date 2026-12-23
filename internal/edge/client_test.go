@@ -111,7 +111,13 @@ func (c *Chat) Turn(ctx context.Context) Answered {
 	began, slept := time.Now(), c.slept()
 	before := c.able(began, began)
 	c.look()
-	req, _ := http.NewRequestWithContext(ctx, "POST", c.url+path, strings.NewReader(sent))
+	waits := ctx
+	if c.from != nil && c.from.tunnel { // nothing on that machine notices a dead path before Claude Code itself does, by its default
+		var stop func()
+		waits, stop = context.WithTimeout(ctx, 10*time.Minute)
+		defer stop()
+	}
+	req, _ := http.NewRequestWithContext(waits, "POST", c.url+path, strings.NewReader(sent))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Subrouter-Agent", agent)
 	if c.name != "" {
