@@ -2,6 +2,7 @@
 deploy/docker/secrets/
 deploy/docker/state/
 /subrouter
+/cmd/subrouter/subrouter
 bin/
 *.test
 coverage.out
