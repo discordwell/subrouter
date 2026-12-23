@@ -251,7 +251,7 @@ func (n *memNet) holdsUp(from int32, to string, d time.Duration) {
 func givesUp(d *net.Dialer) (silent time.Duration, limited bool) {
 	switch k := d.KeepAliveConfig; {
 	case k.Enable:
-		return k.Idle + time.Duration(k.Count)*k.Interval, true
+		return k.Idle + time.Duration(k.Count)*k.Interval, d.Control != nil
 	case d.KeepAlive < 0:
 		return 100 * time.Hour, false
 	case d.KeepAlive > 0:
@@ -263,13 +263,18 @@ func givesUp(d *net.Dialer) (silent time.Duration, limited bool) {
 // dies ends a silent connection as the system does. While something that was sent on it is not confirmed, Linux goes on
 // sending it for a quarter of an hour, unless the program set a limit.
 func (c *memConn) dies(after time.Duration) {
-	time.AfterFunc(after, func() {
-		if after < 15*time.Minute && !c.limited && c.w.unconfirmed() {
-			c.dies(15*time.Minute - after)
-			return
+	const sending = 15 * time.Minute
+	end := func() { c.r.fail(syscall.ETIMEDOUT); c.w.fail(syscall.ETIMEDOUT) }
+	first := min(after, sending)
+	time.AfterFunc(first, func() {
+		switch waits := !c.limited && c.w.unconfirmed(); {
+		case waits && first < sending:
+			time.AfterFunc(sending-first, end)
+		case !waits && first < after:
+			time.AfterFunc(after-first, end)
+		default:
+			end()
 		}
-		c.r.fail(syscall.ETIMEDOUT)
-		c.w.fail(syscall.ETIMEDOUT)
 	})
 }
 

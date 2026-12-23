@@ -60,4 +60,28 @@ var unseen = []Scenario{
 		s.say("it is back")
 		c.turn()
 	}},
+	{"a-path-dies-while-an-agent-behind-a-tunnel-waits", virtual, func(s *Stage) {
+		one, _ := s.lab.boxes([]*Account{liked("b1")}, []*Account{disliked("c1")})
+		here := s.lab.tunnelled("here", one)
+		time.Sleep(time.Minute) // until the box knows its token
+		c := here.chat("s1", opus)
+		c.turn()
+		s.set("b1", func(a *Account) { a.Next = []Answer{{Slow: 30 * time.Second}} })
+		time.AfterFunc(5*time.Second, func() { s.lab.lose(here, "one", true) })
+		s.say("the provider thinks for 30 seconds. Meanwhile the path from the tunnel to the box dies without a word, and new connections work")
+		began := time.Now()
+		_, gaveUp := c.persists()
+		s.say("the agent has its answer after %d seconds, gave up: %v", int(time.Since(began).Seconds()), gaveUp)
+	}},
+	{"a-path-dies-under-a-codex-socket", virtual, func(s *Stage) {
+		one, two := s.lab.boxes([]*Account{{Name: "bx", Codex: true, Week: 20, WeekRolls: hours(60)}}, []*Account{{Name: "cx", Codex: true, Week: 60, WeekRolls: hours(120)}})
+		rented := s.lab.rented("rented", one, two)
+		c := rented.chat("s1", gpt)
+		c.SocketTurn()
+		s.lab.lose(rented, "one", true)
+		s.lab.lose(rented, "two", true)
+		s.say("the path to the boxes dies without a word under Codex's socket, and new connections work")
+		a := c.SocketTurn()
+		s.say("the next turn has its answer within two minutes: %v", a.Code == 200 && a.Took < 2*time.Minute)
+	}},
 }
