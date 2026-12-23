@@ -63,12 +63,19 @@ func (m *Machine) shows(rows []Row, now time.Time) {
 		if a.machine != m.id || a.Own || a.Dead || row == nil || len(heard) == 0 {
 			continue
 		}
-		for len(heard) > 1 && now.Sub(heard[1].at) > shownWithin && !heard[1].at.Equal(heard[0].at) { // of two at once nobody knows the later
+		within := shownWithin
+		if a.NoUsage || a.Silent != "" || now.Sub(a.refused) < 6*time.Minute {
+			within = 6 * time.Minute // while its usage page refuses or fails, the daemon goes by the answers to turns, and that takes it five minutes today
+		}
+		for len(heard) > 1 && now.Sub(heard[1].at) > within && !heard[1].at.Equal(heard[0].at) { // of two at once nobody knows the later
 			heard = heard[1:]
 		}
 		last := heard[len(heard)-1]
 		if before := m.since.Sub(last.at); before > 0 && before < time.Minute && now.Sub(m.since) < 10*time.Minute {
 			continue // it heard that in its last minute, and need not have written it down
+		}
+		if len(row.Windows) == 0 && a.Meters != byUse && now.Sub(last.at) < 5*time.Minute && now.Sub(last.at) > shownWithin && last.at.After(m.since) && now.Sub(a.lastClaim()) > 10*time.Minute {
+			a.wrongly(m.lab.judge, 0, now, "%s at %s: the page shows no limit at all, and its provider named them %v before", a.Name, now.UTC().Format("Mon 15:04:05"), now.Sub(last.at).Round(time.Second))
 		}
 		for _, w := range row.Windows {
 			name, which, told := "week", 0, func(t Told) (int, time.Time) { return t.week, t.weekRolls }
@@ -108,7 +115,7 @@ func (a *Account) out(j *Judge, until, now time.Time) {
 	if (a.Week >= 100 || a.Five >= 100 || a.Fable >= 100) && until.Sub(now) <= 10*time.Minute {
 		return // it is, and the daemon does not know for how long
 	}
-	if now.Before(a.catchesUp) || a.Meters == byUse || a.WorkspaceFull || a.Week >= 100 && near(a.WeekRolls) || a.Five >= 100 && near(a.FiveRolls) || a.Fable >= 100 && near(a.fableRolls()) || until.Sub(now) < 2*time.Minute {
+	if now.Before(a.catchesUp) || a.Meters == byUse || a.WorkspaceFull || now.Sub(a.hasMoney) < 61*time.Minute || a.Meters == byMonth && a.Week >= 100 && until.Before(a.WeekRolls) || a.Week >= 100 && near(a.WeekRolls) || a.Five >= 100 && near(a.FiveRolls) || a.Fable >= 100 && near(a.fableRolls()) || until.Sub(now) < 2*time.Minute {
 		return
 	}
 	a.wrongly(j, 3, now, "%s at %s: the page calls it used up until %s. By its provider's books %.0f%% of the week are used until %s, %.0f%% of the five hours until %s, %.0f%% of Fable", a.Name, now.UTC().Format("Mon 15:04:05"), at(until), a.Week, at(a.WeekRolls), a.Five, at(a.FiveRolls), a.Fable)

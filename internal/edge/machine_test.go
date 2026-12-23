@@ -52,6 +52,7 @@ type Lab struct {
 	asleep   time.Duration    // for how long lids were closed
 	unread   *rand.Rand       // draws when Anthropic refuses readings, nil for never
 	chats    []*Chat
+	putsOff  bool // now and then a provider puts a turn off for up to 45 seconds, as OpenAI did 31 times in half an hour on 2026-12-22
 }
 
 // Machine is a computer with a home folder of its own. Its worker is the program's own serve or relay.

@@ -411,6 +411,7 @@ var knows = []Scenario{
 // have, their usage pages refuse, lag behind or leave something out for a while, limits come back early, logins are barred and
 // renewed, and the laptop and its box are quiet for hours and start anew in between. Somebody looks at both.
 func (l *Lab) hears(draw *rand.Rand) {
+	l.putsOff = true
 	mac, box := l.machine("mac"), l.machine("box").box()
 	seconds := func(from, to int) time.Duration { return time.Duration(from+draw.IntN(to-from)) * time.Second }
 	with := Mix{codex: true, titles: draw.IntN(3) == 0}
@@ -472,7 +473,7 @@ func (l *Lab) hears(draw *rand.Rand) {
 		over(long(), func(a *Account) { a.old(2 * time.Hour) }, func(a *Account) { a.before, a.catchesUp = nil, time.Now() }),
 		over(long(), func(a *Account) { a.Silent = []string{"the week", "an error", "a web page"}[len(a.Name)%3] }, func(a *Account) { a.Silent = "" }),
 		over(long(), func(a *Account) { a.BarredTurns = !a.Codex }, func(a *Account) { a.BarredTurns = false; a.told = false }),
-		over(long(), func(a *Account) { a.WorkspaceFull = a.Codex }, func(a *Account) { a.WorkspaceFull = false }),
+		over(long(), func(a *Account) { a.WorkspaceFull = a.Codex }, func(a *Account) { a.WorkspaceFull, a.hasMoney = false, time.Now() }),
 		func() { // somebody uses up the five hours of one elsewhere
 			a := all[draw.IntN(len(all))]
 			l.set(a.Name, func(a *Account) { a.Five = 100 })

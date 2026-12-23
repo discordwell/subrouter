@@ -78,6 +78,7 @@ type Account struct {
 	NextClaims           []ClaimAnswer // each replaces the answer to one request for a reset
 	Dead                 bool          // its login ended for good
 	WorkspaceFull        bool          // its workspace has spent its money, so turns are refused while its own limits read well
+	hasMoney             time.Time     // since when that is over, of which nobody tells the daemon
 	Barred               bool          // its provider lets nobody in with a login of it, and renews each all the same: a 403
 	BarredTurns          bool          // the same for turns alone: its usage page answers
 	FailedLists          int           // how many of the next questions for the list of its credits fail
@@ -403,6 +404,9 @@ func (a *Account) roll(now time.Time) {
 		}
 		a.Fable, a.FableRolls = 0, a.FableRolls.Add(week)
 		a.lasts(a.FableRolls.Add(-week))
+	}
+	if a.Meters == weekFirst || a.Meters == byUse {
+		a.Five = 0 // OpenAI counts no five hours for such a one
 	}
 	if !now.Before(a.FiveRolls) {
 		if a.Five > 90 {
