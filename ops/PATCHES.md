@@ -7580,10 +7580,11 @@ The net's builder played claims whose answers go wrong, on 2026-12-23. None of t
 - Why: a claim by hand waits while the daemon's own claim on the account runs. It then took the next reset, on a week that had just been given back, and did not ask. The same could happen while somebody thought about the question, or after a reset used in the provider's own app.
 - One rule and one function for both providers. After a claim whose answer got lost (§170.5) the command is about that claim's reset, so nothing is held against the row then.
 - A cached page can be older than the row. When the two differ, the daemon reads the account live before it says no, unless a claim of its own has landed since.
+- After a refusal the row shows the refused meter as spent, whatever was read. The command sends the meters as they were read (`measured_windows`). Sending the mark made the daemon see the Fable meter fall and refuse every claim by hand while the mark stood.
 - A command from before this change sends no figures, and is answered as before. So is `sr reset <name>`, which redeems at the limit only.
 - Knobs: none.
 - Code: `internal/proxy/last_claim.go` (`SeenReset`, `notAsSeen`), `cmd/subrouter/sr_provider_reset.go` (`resetHolder.seen`)
-- Tests: `TestAClaimByHandMeansWhatSomebodySaw` and the net's `he-and-the-daemon-use-a-reset-at-once`, in which the second reset was used before the change
+- Tests: `TestAClaimByHandMeansWhatSomebodySaw`, `TestAClaimByHandNamesTheMetersAsReadUnderARefusalsMark` and the net's `he-and-the-daemon-use-a-reset-at-once`, in which the second reset was used before the change
 - Amends: §46.7 (what one call claims)
 
 ### 170.7. A usage page that is silent about resets is no answer about them
