@@ -135,6 +135,9 @@ func (s Server) fronted(next http.Handler) http.Handler {
 			dropAccountSelectors(r.Header)
 			r.Header.Set(relay.HideHeader, "1")
 		}
+		if name := statedClient(r); name != "" { // another box sees this one's token (PATCHES §166)
+			r.Header.Set(ClientNameHeader, name)
+		}
 		s.Front.Carry(w, r, append([]*relay.Box{here}, s.frontBoxes(r)...), body)
 	})
 }

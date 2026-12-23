@@ -106,6 +106,24 @@ func TestAClientsTokenLearnsOfNoAccountBehindTheFront(t *testing.T) {
 	}
 }
 
+// A box that serves a turn for another one counts it for the client whose token it
+// came with, and not for that box (PATCHES §166).
+func TestABoxCountsATurnForTheClientBehindTheFront(t *testing.T) {
+	p := newPair(t, map[string]string{"ann": boxUsage(100)}, map[string]string{"bee": boxUsage(0)}, nil, nil)
+	if got := p.laptop(t)("s1", p.token, strings.NewReader(claudeBody(10)), nil); got.Code != http.StatusOK || p.provider.last(t).Token != "tok-bee" {
+		t.Fatalf("status %d on %s\n%s", got.Code, p.provider.last(t).Token, p.logged())
+	}
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) { // it is counted once its answer has ended
+		rows, err := p.b.server.TokenUsage.Rows(time.Time{})
+		if len(rows) == 1 && rows[0].Client == "client" {
+			return
+		}
+		if len(rows) > 0 || time.Now().After(deadline) {
+			t.Fatalf("box b counts %+v, %v; want one turn of the token \"client\"", rows, err)
+		}
+	}
+}
+
 // The daemon's list of sessions is what the status line and srq read. A chat
 // that the front takes to a box never comes by the handler again.
 func TestTheListSaysWhichBoxServesAChat(t *testing.T) {
