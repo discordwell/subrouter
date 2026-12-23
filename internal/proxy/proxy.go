@@ -9442,8 +9442,9 @@ func (s Server) proxyHandler() http.Handler {
 				// is required even without a fallback: otherwise each outer POST
 				// replay gets a fresh account-failover allowance and six attempts
 				// multiply into 36.
-				budget:  requestRetryBudget,
-				getBody: proxyRequest.GetBody,
+				budget:    requestRetryBudget,
+				getBody:   proxyRequest.GetBody,
+				forwarded: remotePoolInboundHop(r) > 0,
 			}
 			var layers upstreamLayers
 			if installUsageFailover {

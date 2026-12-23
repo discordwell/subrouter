@@ -44,6 +44,8 @@ type upstreamAttempt struct {
 	getBody func() (io.ReadCloser, error)
 	// uploads spaces out this request's large uploads; nil does not.
 	uploads *uploadSlots
+	// forwarded is a turn that a peer daemon forwarded (nonzero X-Pool-Hop).
+	forwarded bool
 
 	mu sync.Mutex
 	// addressed is the account the request most recently sent downward is

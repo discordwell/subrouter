@@ -63,7 +63,6 @@ step 10 | outage-waited-out | tunnels | 502
 step 10 | silent-box | tunnels | went from
 step 10 | warm-chat-stays | tunnels | went from
 step 10 | answer-whole | tunnels | answer
-step 15 | warm-chat-stays | a-chat-from-elsewhere-meets-the-limit-of-an-account-with-a-reset | a chat from a laptop went from
 step 16 | served-while-anyone-can | shared-resets | claude-haiku-5
 step 16 | warm-chat-stays | shared-resets | claude-haiku-5
 step 16 | silent-box | shared-resets | claude-haiku-5

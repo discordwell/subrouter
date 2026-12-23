@@ -14,12 +14,12 @@ a chat from a laptop
 turn s1 claude-opus-5-6 -> 200 hello from a1 (x-subrouter-account a1; x-subrouter-peer box1; x-subrouter-pool remote)
   provider messages as a1 (model claude-opus-5-6)
   provider claims week_reset of a1, whose week was 100% used
-  provider messages as b1 (model claude-opus-5-6)
-turn s1 claude-opus-5-6 -> 200 hello from b1 (x-subrouter-account b1; x-subrouter-peer box1; x-subrouter-pool remote)
-  provider messages as b1 (model claude-opus-5-6)
-turn s1 claude-opus-5-6 -> 200 hello from b1 (x-subrouter-account b1; x-subrouter-peer box1; x-subrouter-pool remote)
-  provider messages as b1 (model claude-opus-5-6)
-turn s1 claude-opus-5-6 -> 200 hello from b1 (x-subrouter-account b1; x-subrouter-peer box1; x-subrouter-pool remote)
+  provider messages as a1 (model claude-opus-5-6)
+turn s1 claude-opus-5-6 -> 200 hello from a1 (x-subrouter-account a1; x-subrouter-peer box1; x-subrouter-pool remote)
+  provider messages as a1 (model claude-opus-5-6)
+turn s1 claude-opus-5-6 -> 200 hello from a1 (x-subrouter-account a1; x-subrouter-peer box1; x-subrouter-pool remote)
+  provider messages as a1 (model claude-opus-5-6)
+turn s1 claude-opus-5-6 -> 200 hello from a1 (x-subrouter-account a1; x-subrouter-peer box1; x-subrouter-pool remote)
 a chat from a rented machine
   provider messages as a2 (model claude-opus-5-6)
 turn s2 claude-opus-5-6 -> 200 hello from a2 (x-subrouter-pool local)
