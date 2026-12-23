@@ -132,20 +132,29 @@ func (r *AccountRef) usageHoldUntil(account accounts.Account) time.Time {
 	return r.usageWindowsFailures[key].retryAt
 }
 
+// usageHold is the refusal that holds account's usage reads off now.
+func (r *AccountRef) usageHold(account accounts.Account) (error, bool) {
+	key := usageWindowsFailureKey(account.ID + "\x00" + string(account.Provider))
+	r.usageWindowsMu.Lock()
+	defer r.usageWindowsMu.Unlock()
+	refused := r.usageWindowsFailures[key]
+	return refused.err, time.Now().Before(refused.retryAt)
+}
+
 // holdUsageReads records a refusal that another read of account's usage
-// endpoint met, so no usage read of the account goes before its deadline.
-func (r *AccountRef) holdUsageReads(account accounts.Account, refusal *agentclaude.UsageThrottleError) {
+// endpoint met, so no usage read of the account goes before its deadline until.
+func (r *AccountRef) holdUsageReads(account accounts.Account, refusal error, until time.Time) {
 	cacheKey := account.ID + "\x00" + string(account.Provider)
 	failureKey := usageWindowsFailureKey(cacheKey)
 	r.usageWindowsMu.Lock()
-	if current, ok := r.usageWindowsFailures[failureKey]; ok && !current.retryAt.Before(refusal.RetryAt) {
+	if current, ok := r.usageWindowsFailures[failureKey]; ok && !current.retryAt.Before(until) {
 		r.usageWindowsMu.Unlock()
 		return
 	}
 	if r.usageWindowsFailures == nil {
 		r.usageWindowsFailures = map[string]usageWindowsFailure{}
 	}
-	failure := usageWindowsFailure{err: refusal, at: time.Now(), retryAt: refusal.RetryAt, credentialKey: usageWindowsCredentialKey(account)}
+	failure := usageWindowsFailure{err: refusal, at: time.Now(), retryAt: until, credentialKey: usageWindowsCredentialKey(account)}
 	r.usageWindowsFailures[failureKey] = failure
 	r.usageWindowsMu.Unlock()
 	r.persistUsageThrottleState(cacheKey, failure)
@@ -379,7 +388,7 @@ func (r *AccountRef) readClaudeResetNow(ctx context.Context, account accounts.Ac
 		wait = claudeResetReadHold
 	}
 	throttle := &agentclaude.UsageThrottleError{Status: refused.Status, RetryAt: time.Now().Add(wait)}
-	r.holdUsageReads(account, throttle)
+	r.holdUsageReads(account, throttle, throttle.RetryAt)
 	return throttle
 }
 

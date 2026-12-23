@@ -1956,12 +1956,21 @@ func (r *AccountRef) fetchCodexUsageDetails(ctx context.Context, client *http.Cl
 	// is a reading of the account's credits (§102.1).
 	record := func(account accounts.Account, started time.Time, details accounts.CodexUsageDetails, err error) {
 		r.hearLogin(account, err, started)
+		var refused *accounts.CodexUsageThrottleError
+		if errors.As(err, &refused) && refused.RetryAt.After(time.Now()) {
+			r.holdUsageReads(account, refused, refused.RetryAt)
+		}
 		if err == nil {
 			r.history().observe(account, details.Windows, started)
 			r.noteResetBlockRead(accounts.ProviderCodex, account.ID, details.ComplimentaryReset, started, blockReadPathOf(ctx))
 		}
 	}
 	started := time.Now()
+	// OpenAI said when it answers again: whoever asks before that is only put off for
+	// longer (PATCHES §171.8).
+	if refused, held := r.usageHold(account); held {
+		return accounts.CodexUsageDetails{}, false, refused
+	}
 	details, err := accounts.FetchCodexUsageDetails(ctx, client, account)
 	if !accounts.CodexAccessTokenRejectedAsExpired(err) {
 		record(account, started, details, err)

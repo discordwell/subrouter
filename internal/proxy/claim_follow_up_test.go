@@ -687,7 +687,16 @@ func TestACodexRedeemsOwnReadAfterIsTheReading(t *testing.T) {
 	reads.mu.Lock()
 	reads.refuse = false
 	reads.mu.Unlock()
-	f.server.AccountRef.InvalidateUsageStatusCache()
+	ref := f.server.AccountRef
+	ref.InvalidateUsageStatusCache()
+	wantCodexReading(t, "from a sweep while the provider holds the reads off,", claimRows(t, f.server)[heldCodex], late)
+	if reads.count() != 2 {
+		t.Fatalf("%d usage reads of held, want none before the time that the provider named (PATCHES §171.8)", reads.count())
+	}
+	ref.usageWindowsMu.Lock()
+	clear(ref.usageWindowsFailures)
+	ref.usageWindowsMu.Unlock()
+	ref.InvalidateUsageStatusCache()
 	wantCodexReading(t, "after an answered sweep", claimRows(t, f.server)[heldCodex], late)
 	lines := jsonLogLines(f.logs, firstReadingAfterClaimMessage)
 	seconds := -1.0
