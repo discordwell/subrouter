@@ -42,6 +42,9 @@ func (t *Tape) line(format string, args ...any) {
 	t.lines = append(t.lines, line)
 }
 
+// background begins the name of a chat that a story only needs to go on: it stays off the tape.
+const background = "works-on-"
+
 // mute drops lines whose order the scenario does not fix.
 func (t *Tape) mute(on bool) { t.mu.Lock(); t.muted = on; t.mu.Unlock() }
 
@@ -62,7 +65,7 @@ func (t *Tape) read(kind, account string) {
 
 // call is one provider call that a turn or a command made, with the fields of its body that differ from what was sent.
 func (t *Tape) call(path, account string, r *http.Request, body []byte) {
-	if t == nil {
+	if t == nil || strings.Contains(string(body), background) {
 		return
 	}
 	var notes []string

@@ -658,8 +658,10 @@ var record = []Scenario{
 					must(os.WriteFile(filepath.Join(root, name), text[:len(text)/2], 0o600))
 				}
 				m.start()
-				if name == "sessions.json" {
-					c.was = "" // nobody knows where it lived
+				if name == "sessions.json" { // nobody knows where they lived
+					for _, chat := range s.lab.chats {
+						chat.was = ""
+					}
 				}
 				fresh := m.chat(fmt.Sprintf("n%d", n), opus)
 				was = c.turn().By + ", and a new one on " + fresh.turn().By

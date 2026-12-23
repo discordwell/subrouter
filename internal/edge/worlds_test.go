@@ -669,7 +669,7 @@ func TestWorlds(t *testing.T) {
 				turns += p.Turns
 				times, first := map[string]int{}, map[string]string{}
 				for _, b := range p.Broken {
-					if !known(k.name, b) {
+					if !known(k.name, fmt.Sprint(n), b) {
 						if times[b.Promise]++; times[b.Promise] == 1 {
 							first[b.Promise] = b.What
 						}
@@ -682,7 +682,7 @@ func TestWorlds(t *testing.T) {
 			t.Logf("%d worlds, %d turns", last-first+1, turns)
 			for _, b := range knownBreaks {
 				if b.where == k.name && b.seen > 0 {
-					t.Logf("known, %d times: %s | %s | %s", b.seen, b.step, b.promise, b.words)
+					t.Logf("known, %d times in %d worlds: %s | %s | %s. %v", b.seen, len(b.worlds), b.step, b.promise, b.words, b.worlds)
 				}
 			}
 		})

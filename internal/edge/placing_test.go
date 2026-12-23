@@ -22,6 +22,31 @@ func (a *Account) lately(now time.Time) []Told {
 	return heard
 }
 
+// chatsOn is how many chats an account has answered within the hour. w.mu is held.
+func (w *World) chatsOn(a *Account, now time.Time) int {
+	names := []string{}
+	for i := len(w.calls) - 1; i >= 0 && now.Sub(w.calls[i].At) < time.Hour; i-- {
+		if s := w.calls[i]; s.Account == a.Name && s.Kind == "begun" && s.Turn != "" {
+			if name := strings.TrimRight(s.Turn, "0123456789"); !slices.Contains(names, name) {
+				names = append(names, name)
+			}
+		}
+	}
+	return len(names)
+}
+
+// takesNow is how many chats nobody would call too many: what an account takes as a rule, and none that has to go there while
+// little is left.
+func (a *Account) takesNow() int {
+	switch {
+	case a.Week > 95 || a.Five > 90:
+		return 0
+	case a.Week > 90 || a.Five > 80:
+		return 1
+	}
+	return takes
+}
+
 // passedOver is an account that a chat should have gone to instead of the one that it was given: nobody has used it for an
 // hour, its week is lost hours sooner, and there is more left of all its limits. The daemon was told all that lately. w.mu is
 // held.
@@ -92,8 +117,8 @@ func (m *Machine) knowsItsChats(rows []Row, now time.Time) {
 			break
 		}
 		for _, r := range rows {
-			if r.ID == says {
-				says, _, _ = strings.Cut(r.Label, "@") // Codex's accounts have another name inside
+			if name, _, is := strings.Cut(r.Label, "@"); is && r.ID == says {
+				says = name // Codex's accounts have another name inside
 			}
 		}
 		if says == c.was || says == c.lent || strings.HasPrefix(says, "codex-owner") {
