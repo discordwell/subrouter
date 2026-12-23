@@ -155,7 +155,7 @@ func (a *Account) requests() string {
 		if names[c.request] == 0 {
 			names[c.request] = len(names) + 1
 		}
-		said = append(said, fmt.Sprintf("%s to request %d after %s", c.what, names[c.request], c.at.Sub(a.claims[0].at).Round(10*time.Second)))
+		said = append(said, fmt.Sprintf("%s to request %d after %d seconds", c.what, names[c.request], int(c.at.Sub(a.claims[0].at).Round(5*time.Second).Seconds())))
 	}
 	return fmt.Sprintf("%s was asked %d times: %s", a.Name, len(a.claims), strings.Join(said, ", "))
 }

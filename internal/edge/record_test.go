@@ -129,6 +129,11 @@ func (m *Machine) showsResets(a *Account, row *Row, heard []Told, now time.Time)
 		}
 	}
 	slices.Sort(shown)
+	what := fmt.Sprintf("the resets %v and %d without an end", shown, undated)
+	if used := a.stillShown(shown, now); used != "" {
+		a.wrongly(m.lab.judge, 4, now, "%s at %s: the page says %s, and the one that ends at %s is used", a.Name, now.UTC().Format("Mon 15:04:05"), what, used)
+		return
+	}
 	for _, t := range heard {
 		if undated > 0 && len(shown)+undated == len(t.resets) {
 			return
@@ -147,11 +152,37 @@ func (m *Machine) showsResets(a *Account, row *Row, heard []Told, now time.Time)
 			return
 		}
 	}
-	what := fmt.Sprintf("the resets %v and %d without an end", shown, undated)
 	if row.Resets == nil {
 		what = "that it does not know the resets"
 	}
 	a.wrongly(m.lab.judge, 4, now, "%s at %s: the page says %s, and its provider named %v %v before", a.Name, now.UTC().Format("Mon 15:04:05"), what, last.resets, now.Sub(last.resetsAt).Round(time.Second))
+}
+
+// stillShown is the end of a reset that the page shows though it is used, and though the daemon heard so.
+func (a *Account) stillShown(shown []string, now time.Time) string {
+	if now.Before(a.catchesUp) {
+		return ""
+	}
+	for _, r := range a.Resets {
+		if r.left() > 0 || now.Sub(r.Claimed[len(r.Claimed)-1]) < shownWithin {
+			continue
+		}
+		left, count := 0, 0
+		for _, other := range a.Resets {
+			if other.Ends.Equal(r.Ends) {
+				left += other.left()
+			}
+		}
+		for _, ends := range shown {
+			if ends == at(r.Ends) {
+				count++
+			}
+		}
+		if count > left {
+			return at(r.Ends)
+		}
+	}
+	return ""
 }
 
 // old has an account's usage page go on for a while with what it shows now, whatever happens meanwhile.
