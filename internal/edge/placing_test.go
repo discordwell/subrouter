@@ -145,7 +145,7 @@ func (m *Machine) takesChats(a *Account, row *Row, heard []Told, now time.Time) 
 		return t.week >= 100 && now.Before(t.weekRolls) || t.five >= 100 && now.Before(t.fiveRolls)
 	}
 	switch {
-	case says.Eligible && !since(a.rolled) && !since(a.lastClaim()) && !slices.ContainsFunc(heard, func(t Told) bool { return !full(t) }) && a.full(opus, now):
+	case says.Eligible && len(row.Windows) > 0 && !since(a.rolled) && !since(a.lastClaim()) && !slices.ContainsFunc(heard, func(t Told) bool { return !full(t) }) && a.full(opus, now):
 		a.wrongly(m.lab.judge, 5, now, "%s at %s: the page says that it takes new chats, and it is used up: %d%% of its week, %d%% of its five hours", a.Name, now.UTC().Format("Mon 15:04:05"), last.week, last.five)
 	case !says.Eligible && a.can(opus, now) && now.Sub(last.at) < 10*time.Minute && !slices.ContainsFunc(heard, func(t Told) bool { return t.week > 80 || t.five > 20 }) &&
 		!slices.ContainsFunc(m.lab.calls, func(s Call) bool { return s.Account == a.Name && now.Sub(s.At) < time.Hour }):

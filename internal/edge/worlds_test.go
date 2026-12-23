@@ -179,6 +179,7 @@ var kinds = []Kind{
 		}
 	}},
 	{"codex", func(l *Lab, draw *rand.Rand) {
+		l.putsOff = true
 		mac := l.machine("mac")
 		mac.up()
 		mac.hold(append(l.codex(draw, "x", 2+draw.IntN(2)), l.claude(draw, "a", 1+draw.IntN(2))...)...)
@@ -407,6 +408,8 @@ func (l *Lab) busyDay(draw *rand.Rand, with Mix, doors ...*Machine) {
 	salt := draw.Uint64()
 	l.fault = func(turn string, try int) Answer {
 		switch x := drawn(salt, turn, try); {
+		case l.putsOff && x > 0.99:
+			return Answer{Shed: true, Wait: time.Duration(max(0, 6000*(x-0.9925))) * time.Second}
 		case x < 0.006:
 			return Answer{Status: 529}
 		case x < 0.010:
@@ -581,6 +584,8 @@ func (l *Lab) faults(draw *rand.Rand) {
 	}
 	l.fault = func(turn string, try int) Answer {
 		switch x := drawn(salt, turn, try); {
+		case l.putsOff && x > 0.99:
+			return Answer{Shed: true, Wait: time.Duration(max(0, 6000*(x-0.9925))) * time.Second}
 		case x < 0.010:
 			return Answer{Status: 529}
 		case x < 0.015:
