@@ -569,6 +569,11 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 			broke(outageWaitedOut, "%s after %v, in the middle of an outage", a.said(), a.Took.Round(time.Second))
 		}
 	}
+	if a.Code != 200 && len(able) == 0 && c.pin == "" && c.from != nil && !away && !c.from.tunnel {
+		if saved := w.saved(c, now); saved != "" {
+			broke(servedWhileAnyoneCan, "%s, and %s", a.said(), saved)
+		}
+	}
 	if a.Code != 200 && a.Took > 3*time.Minute && len(able) == 0 && c.pin == "" && c.from != nil && !w.worthTheWait(c, began, now) {
 		broke(silentBox, "it waited %v for this refusal, though nobody who had room was there or expected back: %s", a.Took.Round(time.Second), a.said())
 	}

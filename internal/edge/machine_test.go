@@ -190,7 +190,7 @@ func newLab(dir string, ca authority) *Lab {
 		for {
 			time.Sleep(time.Minute)
 			synctest.Wait()
-			if runtime.ReadMemStats(&use); use.HeapAlloc > 1<<30 {
+			if runtime.ReadMemStats(&use); use.HeapAlloc > 1<<28 {
 				runtime.GC()
 			}
 		}

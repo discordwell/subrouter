@@ -38,8 +38,6 @@ type Stage struct {
 	proxy string
 	ca    string
 	procs []*Proc
-	// generous: a reset is rightly saved while chats are refused.
-	generous bool
 }
 
 // daemon starts one with its settings, K=V.

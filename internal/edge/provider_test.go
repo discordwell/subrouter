@@ -91,8 +91,9 @@ type Account struct {
 	reads                []time.Time
 	asked                int // how often its usage page was asked
 	claims               []Ask
-	fresh                time.Time // since when it has its whole week, unless something was spent since
-	turned               time.Time // when it last had a turn
+	fresh                time.Time     // since when it has its whole week, unless something was spent since
+	turned               time.Time     // when it last had a turn
+	empty                time.Time     // since when its week is used up
 	Behind               time.Duration // for so long after a claim its usage page shows what it showed before
 	before               *Account
 	catchesUp            time.Time // until then nobody can know what a claim gave back
@@ -192,7 +193,9 @@ func (w *World) add(accounts ...*Account) {
 		if a.Codex && a.Plan == "" {
 			a.Plan = "plus"
 		}
-		a.lasts(now)
+		if a.lasts(now); a.Week < 1 {
+			a.fresh = now
+		}
 		a.spent, a.revoked = map[string]bool{}, map[string]bool{}
 		a.issue(now)
 		w.accounts = append(w.accounts, a)
@@ -267,8 +270,11 @@ func (a *Account) jwt(now time.Time) string {
 }
 
 func (a *Account) roll(now time.Time) {
+	if a.empty.IsZero() && a.Week >= 100 {
+		a.empty = now
+	}
 	for !now.Before(a.WeekRolls) {
-		a.rolled, a.fresh = a.WeekRolls, a.WeekRolls
+		a.rolled, a.fresh, a.empty = a.WeekRolls, a.WeekRolls, time.Time{}
 		a.Week, a.Fable, a.WeekRolls = 0, 0, a.WeekRolls.Add(week)
 		a.lasts(a.rolled)
 	}
@@ -680,7 +686,7 @@ func (w *World) claim(a *Account, body []byte, now time.Time) any {
 	if why := w.squandered(a, r, now); why != "" && !w.byHand {
 		w.judge.broke(resetOnceNeverLapses, "%s of %s is used at %s, %s", r.ID, a.Name, now.UTC().Format("Mon 15:04:05"), why)
 	}
-	a.fresh = now
+	a.fresh, a.empty = now, time.Time{}
 	w.tape.line("  provider claims %s of %s, whose week was %d%% used", r.ID, a.Name, int(a.Week))
 	if a.Behind > 0 {
 		before := *a

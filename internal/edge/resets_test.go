@@ -5,6 +5,7 @@ package edge
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -335,6 +336,70 @@ var resets = []Scenario{
 			{words: "Codex, and half the week is left", commands: "a; a --yes", hold: &Account{Week: 50, Codex: true}},
 		})
 	}},
+	{"two-boxes-and-one-need", virtual, func(s *Stage) {
+		// Each daemon claims for its own accounts, and the need is that of all of them together.
+		for n, c := range []struct {
+			words    string
+			burn     float64 // of a turn
+			lasts    float64 // hours
+			one, two []*Account
+		}{
+			{"each box has an empty account with a reset, and the one with room runs out", 0.4, 6,
+				only(&Account{Name: "holds1", Week: 100, WeekRolls: hours(120), Resets: []*Reset{reset("week_reset", 500)}}, &Account{Name: "works1", Week: 85, WeekRolls: hours(100)}),
+				only(&Account{Name: "holds2", Week: 100, WeekRolls: hours(130), Resets: []*Reset{reset("week_reset", 500)}})},
+			{"the first box has an account that nobody works on and that has its whole week, and the second an empty one with a reset", 0.4, 6,
+				only(&Account{Name: "whole1", Week: 0, WeekRolls: hours(160)}, &Account{Name: "works1", Week: 85, WeekRolls: hours(100)}),
+				only(&Account{Name: "holds2", Week: 100, WeekRolls: hours(130), Resets: []*Reset{reset("week_reset", 500)}})},
+			{"the account of the first box runs out, those of the second have most of their weeks, and little is used", 0.04, 2.5, // a longer window counts at first only the accounts of the box that started first
+				only(&Account{Name: "holds1", Week: 97, WeekRolls: hours(120), Resets: []*Reset{reset("week_reset", 3000)}}), plenty(11)},
+			{"the accounts of the second box run out too", 0.4, 8,
+				only(&Account{Name: "holds1", Week: 90, WeekRolls: hours(120), Resets: []*Reset{reset("week_reset", 3000)}}), only(&Account{Name: "works2", Week: 80, WeekRolls: hours(130)}, &Account{Name: "holds2", Week: 80, WeekRolls: hours(140), Resets: []*Reset{reset("week_reset", 3000)}})},
+		} {
+			for _, a := range slices.Concat(c.one, c.two) {
+				a.Name += "-" + fmt.Sprint(n)
+				late := time.Since(s.lab.began)
+				a.WeekRolls = a.WeekRolls.Add(late)
+				for _, r := range a.Resets {
+					r.Ends = r.Ends.Add(late)
+				}
+			}
+			one, two := s.lab.machine(fmt.Sprintf("one%d", n)).box(), s.lab.machine(fmt.Sprintf("two%d", n)).box()
+			one.up()
+			two.up()
+			one.hold(c.one...)
+			two.hold(c.two...)
+			one.knows(two)
+			two.knows(one)
+			s.mu.Lock()
+			s.burn, s.five = c.burn, 5
+			s.mu.Unlock()
+			began := time.Now()
+			s.quietly(func() {
+				var busy sync.WaitGroup
+				for i := range 4 {
+					chat := one.chat(fmt.Sprintf("n%d-s%d", n, i), opus)
+					busy.Go(func() {
+						for time.Sleep(time.Duration(i) * 30 * time.Second); time.Since(began).Hours() < c.lasts; time.Sleep(5 * time.Minute) {
+							chat.until(time.Minute, 3)
+						}
+					})
+				}
+				busy.Wait()
+			})
+			one.leaves()
+			two.leaves()
+			s.say("%s", c.words)
+			for _, a := range slices.Concat(c.one, c.two) {
+				for _, r := range a.Resets {
+					said := "is not used"
+					if len(r.Claimed) > 0 {
+						said = "is used after " + about(r.Claimed[0].Sub(began))
+					}
+					s.say("  the reset of %s %s, and %d%% of its week are used in the end", a.Name, said, int(a.Week/10)*10)
+				}
+			}
+		}
+	}},
 }
 
 // A hand is what somebody does himself about the two saved resets of account a.
@@ -452,11 +517,40 @@ func (w *World) squandered(a *Account, r *Reset, now time.Time) string {
 		return ""
 	}
 	for _, b := range w.accounts { // nobody works on it: then one reset at a time
-		if b != a && b.Codex == a.Codex && !b.PinnedOnly && !b.Own && !b.Dead && !b.OnHold && b.Week < 1 && b.Five < 90 && !b.fresh.IsZero() && now.Sub(b.fresh) > 2*time.Minute {
+		known := 2 * time.Minute
+		if b.machine != a.machine {
+			known = 6 * time.Minute // a box reads another one's figures every five minutes for this: two that claim at once cost a reset each (PATCHES 157)
+		}
+		if b != a && b.Codex == a.Codex && !b.PinnedOnly && !b.Own && !b.Dead && !b.OnHold && b.Week < 1 && b.Five < 90 && !b.fresh.IsZero() && now.Sub(b.fresh) > known {
 			return fmt.Sprintf("though nobody worked on the account and %s has had its whole week for %v", b.Name, now.Sub(b.fresh).Round(time.Minute))
 		}
 	}
 	return ""
+}
+
+// saved is a reset that would have served this chat for half an hour by now, and that a daemon may use by the owner's rules,
+// or "". An account whose last claim went wrong waits by another rule (PATCHES 93.2).
+func (w *World) saved(c *Chat, now time.Time) string {
+	w.mu.Lock()
+	var one *Account
+	for _, a := range w.accounts {
+		if a.Codex != strings.HasPrefix(c.model, "gpt") || a.empty.IsZero() || now.Sub(a.empty) < 30*time.Minute || a.PinnedOnly || a.Own || a.Dead || a.OnHold || a.Keeps > 0 || a.Five >= 99 {
+			continue
+		}
+		held, toRoll := a.held(now), a.WeekRolls.Sub(now)
+		if a.Codex {
+			slices.SortFunc(held, func(r, s *Reset) int { return r.Ends.Compare(s.Ends) })
+		}
+		wentWrong := len(a.claims) > 0 && (a.claims[len(a.claims)-1].what != "carried out" || a.claims[len(a.claims)-1].at.After(now.Add(-30*time.Minute)))
+		if len(held) > 0 && !held[0].Fable && !held[0].Paused && held[0].Clears == nil && toRoll > day+30*time.Minute && !wentWrong {
+			one = a
+		}
+	}
+	w.mu.Unlock()
+	if one == nil || !c.from.reaches(one.machine, now, now) || c.from.lab.machines[one.machine-1].env["SUBROUTER_AUTO_RESET"] != "1" {
+		return ""
+	}
+	return fmt.Sprintf("%s has been empty for %v with %s in hand", one.Name, now.Sub(one.empty).Round(time.Minute), one.held(now)[0].ID)
 }
 
 // used is how often each reset of an account was used.
