@@ -434,6 +434,13 @@ func (r *AccountRef) claimedBefore(account accounts.Account, requestStarted time
 	return ok && !requestStarted.After(claim.at)
 }
 
+// claimedSince reports a claim on account that landed after a turn went out at sent: a
+// refusal of that turn is from before the claim.
+func (r *AccountRef) claimedSince(account accounts.Account, sent time.Time) bool {
+	claim, ok := r.claimedResetFor(accountProviderOrCodex(account), account.ID)
+	return ok && !sent.IsZero() && sent.Before(claim.at)
+}
+
 // forwardedClaimWait is how long a turn that a peer forwarded waits here for the claim
 // that is made for it. The peer gives up on a box that has sent no headers after
 // remotePoolResponseHeaderTimeout, and the turn has to be answered after the claim. A
@@ -459,7 +466,7 @@ func (t afterClaimTransport) RoundTrip(req *http.Request) (*http.Response, error
 	if err != nil || !t.attempt.replayable() || !refusedForALimit(t.account, response) {
 		return response, err
 	}
-	if !server.AccountRef.claimedBefore(t.account, sent) && !(t.attempt.forwarded && t.claims(req.Context(), response)) {
+	if !server.AccountRef.claimedSince(t.account, sent) && !(t.attempt.forwarded && t.claims(req.Context(), response)) {
 		return response, nil
 	}
 	again, err := t.attempt.replay(req, nil)
