@@ -107,11 +107,12 @@ func (a *Account) wrongly(j *Judge, what int, now time.Time, format string, args
 }
 
 // showsResets holds the resets on the page against those that the provider named. A page that names none says that it does not
-// know, and it may not know for a while after a claim, a start or a refused reading.
+// know, and it may not know for a while after a claim, a start, a refused reading or an outage.
 func (m *Machine) showsResets(a *Account, row *Row, heard []Told, now time.Time) {
+	const forgets = 12 * time.Minute
 	last := heard[len(heard)-1]
-	since := func(t time.Time) bool { return now.Sub(t) < 12*time.Minute }
-	unsure := len(a.claims) > 0 && since(a.claims[len(a.claims)-1].at) || since(m.since) || since(a.refused)
+	since := func(t time.Time) bool { return now.Sub(t) < forgets }
+	unsure := len(a.claims) > 0 && since(a.claims[len(a.claims)-1].at) || since(m.since) || since(a.refused) || slices.ContainsFunc(m.lab.troubles, func(t Trouble) bool { return t.At.Before(now) && since(t.Ends) })
 	if last.resets == nil || unsure && row.Resets == nil {
 		return
 	}
@@ -128,15 +129,28 @@ func (m *Machine) showsResets(a *Account, row *Row, heard []Told, now time.Time)
 	}
 	slices.Sort(shown)
 	for _, t := range heard {
-		left := slices.DeleteFunc(slices.Clone(t.resets), func(ends string) bool {
+		if undated > 0 && len(shown)+undated == len(t.resets) {
+			return
+		}
+		left := slices.Clone(shown)
+		if missing := slices.DeleteFunc(slices.Clone(t.resets), func(ends string) bool {
+			if i := slices.Index(left, ends); i >= 0 {
+				left = slices.Delete(left, i, i+1)
+				return true
+			}
 			e, _ := time.Parse(time.RFC3339, ends)
-			return !now.Before(e) && !slices.Contains(shown, ends)
-		})
-		if slices.Equal(shown, left) || undated > 0 && len(shown)+undated == len(left) {
+			return !now.Before(e) || slices.ContainsFunc(a.Resets, func(r *Reset) bool {
+				return at(r.Ends) == ends && len(r.Claimed) > 0 && r.Claimed[len(r.Claimed)-1].After(t.resetsAt)
+			})
+		}); len(missing)+len(left) == 0 {
 			return
 		}
 	}
-	a.wrongly(m.lab.judge, 4, now, "%s at %s: the page shows the resets %v and %d without an end, and its provider named %v %v before", a.Name, now.UTC().Format("Mon 15:04:05"), shown, undated, last.resets, now.Sub(last.resetsAt).Round(time.Second))
+	what := fmt.Sprintf("the resets %v and %d without an end", shown, undated)
+	if row.Resets == nil {
+		what = "that it does not know the resets"
+	}
+	a.wrongly(m.lab.judge, 4, now, "%s at %s: the page says %s, and its provider named %v %v before", a.Name, now.UTC().Format("Mon 15:04:05"), what, last.resets, now.Sub(last.resetsAt).Round(time.Second))
 }
 
 // old has an account's usage page go on for a while with what it shows now, whatever happens meanwhile.
