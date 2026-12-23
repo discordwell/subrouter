@@ -449,7 +449,9 @@ func versions(root string) string {
 		said += ", with changes that are not committed"
 	}
 	if tags := os.Getenv("EDGE_TAGS"); tags != "" {
-		said += ", built with the tag " + tags
+		if said += ", built with the tag " + tags; strings.Contains(tags, "subrouter_front") {
+			said += ", so that no known break of step 10 counts"
+		}
 	}
 	if fault := os.Getenv("EDGE_FAULT"); fault != "" {
 		said += ", with the fault " + filepath.Base(fault)
