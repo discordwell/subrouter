@@ -43,3 +43,18 @@ step 15 | reset-once-never-lapses | a-machine-starts-in-the-last-hour-of-a-reset
 step 1 | outage-waited-out | an-update-in-the-middle-of-a-claim | it is told to wait
 step 10 | silent-box | a-chat-goes-on-elsewhere-while-its-box-is-silent | went from b1 to c1
 step 15 | reset-once-never-lapses | an-account-that-is-never-idle-holds-a-reset | Anthropic answers one reading in six: known in
+step 19 | served-while-anyone-can | two-boxes | usage_limit_reached
+step 16 | served-while-anyone-can | two-boxes | claude-haiku-5
+step 16 | warm-chat-stays | two-boxes | claude-haiku-5
+step 10 | served-while-anyone-can | a-turn-arrives-long-after-it-was-sent | it stood still for
+step 10 | served-while-anyone-can | a-box-hands-a-turn-on-and-the-answer-begins-late | 503 "no non-exhausted
+step 10 | answer-whole | a-box-hands-a-turn-on-and-the-answer-begins-late | c1
+step 19 | served-while-anyone-can | late-answers | usage_limit_reached
+step 16 | served-while-anyone-can | late-answers | claude-haiku-5
+step 16 | warm-chat-stays | late-answers | claude-haiku-5
+step 10 | served-while-anyone-can | late-answers | though
+step 10 | answer-whole | late-answers | answer
+step 10 | warm-chat-stays | late-answers | went from
+step 10 | silent-box | late-answers | went from
+step 10 | silent-box | late-answers | it waited
+step 10 | outage-waited-out | late-answers | 50
