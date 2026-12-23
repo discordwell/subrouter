@@ -47,7 +47,7 @@ A turn of which nothing has left is tried again. Once a byte of its body has lef
 
 Each sending has a random number. When its connection says nothing for 5 seconds, the front asks the box over a new connection whether it has that number. It asks again after growing pauses, one question at a time.
 
-- "No" means that the turn did not come, or that nothing ran. It binds the box: if the turn comes later, it does not run. The front sends it again at once.
+- "No" means that the turn did not come, or that nothing ran. It binds the box: if the turn comes later, it does not run, and the box answers that nothing ran, in case its "no" was lost. The front sends it again at once.
 - "Running" means that the front waits for the answer on the first connection. If that breaks, the client gets a 502.
 - "Ended" means that the answer is written. If it does not come within 10 more seconds, the client gets a 502.
 - "Unknown" is the answer in every doubt: another process took over, the box was restarted, or it had to forget a number. An older box gives no answer. Both count as "running".

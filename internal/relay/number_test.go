@@ -84,6 +84,20 @@ func TestALateTurnDoesNotRun(t *testing.T) {
 // The box has the turn, and the connection to it dies. Nobody else runs it, and
 // the client hears of it: after a minute while it runs, and sooner once the box
 // has written an answer that is lost.
+func TestATurnWhoseNoIsLostIsSentAgain(t *testing.T) {
+	inWorld(t, "a", func(w *world) {
+		w.livesOn("s", "a")
+		a := w.box("a")
+		goOn := a.stall()
+		a.mute.Store(true)
+		time.AfterFunc(20*second, goOn)
+		w.wants("the box took the turn back, and nobody heard it", w.ask("s"), "a", 20*second, 22*second)
+		if a.lates() != 1 || a.runs() != 2 {
+			t.Errorf("%d turns came late and the box ran %d, want 1 and 2", a.lates(), a.runs())
+		}
+	})
+}
+
 func TestATurnThatRunsIsNotSentAgain(t *testing.T) {
 	for _, c := range []struct {
 		runs time.Duration

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/discordwell/subrouter/internal/relay"
 	"github.com/discordwell/subrouter/session"
 	"github.com/gorilla/websocket"
 )
@@ -256,7 +257,8 @@ func (s Server) keepTurnBody(next http.Handler) http.Handler {
 			if brought.number != "" {
 				turns := s.Lifecycle.turns
 				if !turns.Come(brought.number) {
-					http.Error(w, errTakenBack.Error(), http.StatusConflict)
+					w.Header().Set(relay.AgainHeader, "taken_back")
+					http.Error(w, errTakenBack.Error(), http.StatusServiceUnavailable)
 					return
 				}
 				defer turns.End(brought.number)

@@ -197,21 +197,26 @@ func (s Server) answersFronts(next http.Handler) http.Handler {
 			w.Header().Set(relay.WorkerHeader, s.Lifecycle.turns.Worker)
 		}
 		attempt := &holdAttempt{mayRun: &mayRunPeers{}}
-		next.ServeHTTP(&againWriter{ResponseWriter: w, attempt: attempt}, r.WithContext(context.WithValue(r.Context(), holdAttemptKey{}, attempt)))
+		next.ServeHTTP(&againWriter{ResponseWriter: w, attempt: attempt, body: relayTurnOf(r.Context()).body}, r.WithContext(context.WithValue(r.Context(), holdAttemptKey{}, attempt)))
 	})
 }
 
 // againWriter puts relay.AgainHeader on the answer that the attempt marked, unless
 // a peer may be running the turn: this daemon forgets that with its answer, and
-// the next try would run it twice.
+// the next try would run it twice. A turn that was taken back has run nowhere,
+// whatever the handler makes of its missing body.
 type againWriter struct {
 	http.ResponseWriter
 	attempt *holdAttempt
+	body    *lateBody // nil for a turn of this daemon's own front
 }
 
 func (w *againWriter) WriteHeader(status int) {
 	if mark, ok := w.attempt.holdable(status); ok && !w.attempt.mayRun.any() {
 		w.Header().Set(relay.AgainHeader, mark.reason)
+	}
+	if w.body != nil && w.body.takenBack.Load() {
+		w.Header().Set(relay.AgainHeader, "taken_back")
 	}
 	w.ResponseWriter.WriteHeader(status)
 }
