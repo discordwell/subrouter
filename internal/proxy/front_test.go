@@ -317,8 +317,7 @@ func TestATurnThatAnotherBoxMayRunIsNotAskedForAgain(t *testing.T) {
 }
 
 // A front numbers its turns and asks a box whether it has one. The number stays
-// between them, the box answers whoever may send it turns, and a turn of which it
-// has said "no" does not run when it comes after all.
+// between them, and the box answers only who may send it turns.
 func TestABoxKnowsATurnByItsNumber(t *testing.T) {
 	p := newPair(t, map[string]string{"ann": boxUsage(0)}, map[string]string{"bee": boxUsage(0)}, nil, nil)
 	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, DisableCompression: true}}
@@ -375,9 +374,31 @@ func TestABoxKnowsATurnByItsNumber(t *testing.T) {
 	if got := has(p.token, worker+" "+late+" 5000"); got != "no" {
 		t.Errorf("of a turn that never came it says %q", got)
 	}
+	if got := turn(""); got.StatusCode != http.StatusOK || p.provider.last(t).Body == "" {
+		t.Errorf("a front of an older build gives no number: status %d", got.StatusCode)
+	}
+}
+
+// Of a turn that has stopped coming a box says "no", and the front sends it again.
+// If it comes after all, it does not run, and the front is told so once more: it
+// may never have heard the "no". One that comes slowly is still coming.
+func TestATurnThatComesLateOrSlowly(t *testing.T) {
+	p := newPair(t, map[string]string{"ann": boxUsage(0)}, map[string]string{"bee": boxUsage(0)}, nil, nil)
+	body, turns := claudeBody(100), p.b.server.Lifecycle.turns
+	has := func(number string) string { return turns.Has(turns.Worker + " " + number + " 5000") }
+	comes := func(number string, body io.Reader) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodPost, "/v1/messages", body)
+		request.Header, request.RemoteAddr, request.ContentLength = claudeCodeHeaders(), "203.0.113.4:5000", int64(len(claudeBody(100)))
+		for name, value := range map[string]string{"Authorization": "Bearer " + p.token, relay.ReachesHeader: "", relay.FrontHeader: "1", relay.NumberHeader: number} {
+			request.Header.Set(name, value)
+		}
+		recorder := httptest.NewRecorder()
+		p.b.server.PublicHandler().ServeHTTP(recorder, request)
+		return recorder
+	}
 	// The box opens its request to the provider before it has the turn's body. One
 	// that never gets a body is no turn.
-	ranAtTheProvider := func() (turns int) {
+	ran := func() (turns int) {
 		for _, r := range p.provider.requests() {
 			if r.Body != "" {
 				turns++
@@ -385,35 +406,44 @@ func TestABoxKnowsATurnByItsNumber(t *testing.T) {
 		}
 		return turns
 	}
-	before := ranAtTheProvider()
-	takenBack := func(when string, status int, header http.Header) {
+	takenBack := func(when string, got *httptest.ResponseRecorder) {
 		t.Helper()
-		if n := ranAtTheProvider() - before; status < 500 || header.Get(relay.AgainHeader) == "" || n != 0 {
-			t.Errorf("%s: status %d %v, and the provider got %d turns, want the front told to send it again, since the box's \"no\" may be lost", when, status, header, n)
+		if got.Code < 500 || got.Header().Get(relay.AgainHeader) != "taken_back" || ran() > 0 {
+			t.Errorf("%s: status %d %v, and the provider got %d turns, want the front told to send it again", when, got.Code, got.Header(), ran())
 		}
 	}
-	came := turn(late)
-	takenBack("then it comes after all", came.StatusCode, came.Header)
-	const stuck = "NUMBER-OF-ONE-THAT-IS-STUCK"
-	body, server := claudeBody(100), p.b.server
-	request := httptest.NewRequest(http.MethodPost, "/v1/messages", io.MultiReader(strings.NewReader(body[:20]), readerFunc(func([]byte) (int, error) {
-		// The box says "no" after five seconds without a byte.
-		for deadline := time.Now().Add(30 * time.Second); server.Lifecycle.turns.Has(worker+" "+stuck+" 5000") != "no"; time.Sleep(20 * time.Millisecond) {
+
+	if said := has("late"); said != "no" {
+		t.Fatalf("of a turn that never came the box says %q", said)
+	}
+	unread := &countedReader{Reader: strings.NewReader(body)}
+	if takenBack("it comes after all", comes("late", unread)); unread.read > 0 {
+		t.Errorf("the box took in %d bytes of a turn that it won't run", unread.read)
+	}
+
+	stops := readerFunc(func([]byte) (int, error) { // until the box says "no", which it does after five seconds without a byte
+		for deadline := time.Now().Add(30 * time.Second); has("stuck") != "no"; time.Sleep(20 * time.Millisecond) {
 			if time.Now().After(deadline) {
 				return 0, errors.New("the box waits for the rest of a turn for ever")
 			}
 		}
 		return 0, io.EOF
-	}), strings.NewReader(body[20:])))
-	request.Header, request.RemoteAddr, request.ContentLength = claudeCodeHeaders(), "203.0.113.4:5000", int64(len(body))
-	for name, value := range map[string]string{"Authorization": "Bearer " + p.token, relay.ReachesHeader: "", relay.FrontHeader: "1", relay.NumberHeader: stuck} {
-		request.Header.Set(name, value)
+	})
+	takenBack("its second half comes after all", comes("stuck", io.MultiReader(strings.NewReader(body[:20]), stops, strings.NewReader(body[20:]))))
+
+	var pieces []io.Reader
+	for from := 0; from < len(body); from += len(body)/4 + 1 {
+		pause := readerFunc(func([]byte) (int, error) {
+			time.Sleep(2 * time.Second)
+			if said := has("slow"); said != "running" {
+				t.Errorf("of a turn that is still coming the box says %q", said)
+			}
+			return 0, io.EOF
+		})
+		pieces = append(pieces, pause, strings.NewReader(body[from:min(from+len(body)/4+1, len(body))]))
 	}
-	recorder := httptest.NewRecorder()
-	server.PublicHandler().ServeHTTP(recorder, request)
-	takenBack("its second half comes after all", recorder.Code, recorder.Header())
-	if got := turn(""); got.StatusCode != http.StatusOK || ranAtTheProvider() != before+1 {
-		t.Errorf("a front of an older build gives no number: status %d", got.StatusCode)
+	if got := comes("slow", io.MultiReader(pieces...)); got.Code != http.StatusOK || ran() != 1 {
+		t.Errorf("a turn that comes slowly: status %d %s", got.Code, got.Body)
 	}
 }
 
