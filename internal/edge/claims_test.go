@@ -5,6 +5,7 @@ package edge
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -382,6 +383,26 @@ var claims = []Scenario{
 				s.judge.broke(resetOnceNeverLapses, "%s, %s: known in %d of 60 minutes, chosen in %d, and a new chat goes to %s", change, asks, known, chosen, by)
 			}
 		}
+	}},
+	{"the-record-of-a-claim-is-torn", virtual, func(s *Stage) {
+		// The answer to a claim gets lost, and so does what the daemon wrote down of it. The usage page goes on with the old figures.
+		var all []fate
+		for _, codex := range []bool{false, true} {
+			f := answered(codex, true, "with a connection that closes, and a minute later its record is torn and the daemon restarted", "1 0", ClaimAnswer{Lost: true})
+			f.idle, f.hold[0].Behind = true, 3*time.Hour
+			f.meanwhile = func(m *Machine) {
+				m.claimed(func() {
+					for _, file := range must1(filepath.Glob(filepath.Join(m.home, ".subrouter/auto-reset/*.json"))) {
+						text := must1(os.ReadFile(file))
+						must(os.WriteFile(file, text[:len(text)/2], 0o600))
+					}
+					m.restart()
+					m.settle()
+				})
+			}
+			all = append(all, f)
+		}
+		s.fates(all)
 	}},
 	{"empty-accounts-hold-resets", virtual, func(s *Stage) {
 		d := s.daemon("mac")

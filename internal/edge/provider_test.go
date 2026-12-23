@@ -99,6 +99,7 @@ type Account struct {
 	fresh                time.Time     // since when it has its whole week, unless something was spent since
 	turned               time.Time     // when it last had a turn
 	empty                time.Time     // since when its week is used up
+	Cools                time.Time     // until then Anthropic lets nobody use a reset of it, and says so
 	Behind               time.Duration // for so long after a claim its usage page shows what it showed before
 	before               *Account
 	catchesUp            time.Time // until then nobody can know what a claim gave back
@@ -131,7 +132,7 @@ func (a *Account) tells(now time.Time, resets bool) {
 	if resets {
 		said.resets, said.resetsAt = []string{}, now
 		for _, r := range from.held(now) {
-			said.resets = append(said.resets, at(r.Ends))
+			said.resets = append(said.resets, slices.Repeat([]string{at(r.Ends)}, r.left())...)
 		}
 		slices.Sort(said.resets)
 	}
@@ -174,6 +175,7 @@ type Reset struct {
 	asked  string   // the request that claimed it: the same request again is the same claim
 	Clears []string // the limits that it gives back, when that is not the week or Fable
 	Paused bool
+	Count  int // how often it can be used, once if nothing is said
 	Fable  bool
 	// NeedsLimit: it cannot be used below a limit. Every reset said so in November 2026. On
 	// 2026-12-22 none did, for all 19 accounts that held one, whatever was used of their week.
@@ -653,7 +655,7 @@ func at(t time.Time) string { return t.UTC().Format(time.RFC3339) }
 func (a *Account) held(now time.Time) []*Reset {
 	var left []*Reset
 	for _, r := range a.Resets {
-		if len(r.Claimed) == 0 && now.Before(r.Ends) {
+		if r.left() > 0 && now.Before(r.Ends) {
 			left = append(left, r)
 		}
 	}
@@ -677,7 +679,7 @@ func (a *Account) claudeUsage(now time.Time) any {
 	}
 	grants := []any{}
 	for _, g := range a.held(now) {
-		grants = append(grants, map[string]any{"id": g.ID, "resets_total": 1, "resets_left": 1, "paused": g.Paused, "usable_now": !g.Paused && (!g.NeedsLimit || a.Week >= 100 || a.Fable >= 100), "use_requires_limit": g.NeedsLimit, "ends_at": at(g.Ends), "clears": g.clears()})
+		grants = append(grants, map[string]any{"id": g.ID, "resets_total": max(1, g.Count), "resets_left": g.left(), "paused": g.Paused, "usable_now": !g.Paused && (!g.NeedsLimit || a.Week >= 100 || a.Fable >= 100), "use_requires_limit": g.NeedsLimit, "ends_at": at(g.Ends), "clears": g.clears()})
 	}
 	exhausted := []string{}
 	if a.Week >= 100 {
@@ -687,6 +689,9 @@ func (a *Account) claudeUsage(now time.Time) any {
 		exhausted = append(exhausted, "seven_day_overage_included")
 	}
 	block := map[string]any{"eligible": true, "at_limit": len(exhausted) > 0, "exhausted": exhausted, "grants": grants}
+	if now.Before(a.Cools) {
+		block["cooldown_until"] = at(a.Cools)
+	}
 	if len(grants) > 0 {
 		block["next_grant_id"] = a.held(now)[0].ID
 	}
@@ -696,6 +701,8 @@ func (a *Account) claudeUsage(now time.Time) any {
 	return map[string]any{"five_hour": meter(a.Five, a.FiveRolls), "seven_day": meter(a.Week, a.WeekRolls), "seven_day_oauth_apps": meter(a.Fable, a.WeekRolls), "cedar_ember": block,
 		"extra_usage": map[string]any{"is_enabled": false, "monthly_limit": 5000, "used_credits": 120.5, "utilization": nil, "disabled_reason": "out_of_credits"}}
 }
+
+func (r *Reset) left() int { return max(1, r.Count) - len(r.Claimed) }
 
 func (r *Reset) clears() []string {
 	switch {

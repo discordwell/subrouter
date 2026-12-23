@@ -64,3 +64,8 @@ step 10 | outage-waited-out | tunnels | 502
 step 10 | silent-box | tunnels | went from
 step 10 | warm-chat-stays | tunnels | went from
 step 10 | answer-whole | tunnels | answer
+step 15 | reset-once-never-lapses | he-sends-a-claim-again-whose-answer-was-lost | used 1 1, and not 1 0
+step 15 | reset-once-never-lapses | anthropic-fails-in-the-last-hour-of-a-reset | used 0 0, and not 1 0
+step 15 | reset-once-never-lapses | openai-refuses-in-the-last-hour-of-a-credit | used 0 0, and not 1 0
+step 15 | reset-once-never-lapses | he-names-a-codex-account-by-its-address | used 0 0, and not 1 0
+step 15 | reset-once-never-lapses | he-and-the-daemon-use-a-reset-at-once | used 1 1, and not 1 0

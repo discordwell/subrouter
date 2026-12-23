@@ -24,6 +24,7 @@ var sentTwice = []Scenario{
 		})
 	}},
 	{"he-and-the-daemon-use-a-reset-at-once", virtual, func(s *Stage) {
+		s.World.byHand = true
 		for n, codex := range []bool{false, true} {
 			m := s.lab.machine(fmt.Sprintf("m%d", n))
 			m.up()
