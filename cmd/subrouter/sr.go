@@ -3511,6 +3511,9 @@ func usageGridClaudeResetCell(row srUsageRow, dated bool) usageGridCell {
 			if expires, ok := agentclaude.ParseResetTime(expiresAt); ok {
 				text += " " + expires.Local().Format("1/2")
 			}
+			if info.ReadAt != "" {
+				text += ", read " + formatAge(info.ReadAt)
+			}
 		}
 		return usageGridCell{Text: text, Style: ansiGreen}
 	}

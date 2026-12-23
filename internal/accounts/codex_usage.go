@@ -208,6 +208,9 @@ type ComplimentaryResetInfo struct {
 	// IneligibleReason is Anthropic's ineligible_reason, verbatim, or
 	// "no_profile_scope" for a token that cannot read the block at all.
 	IneligibleReason string `json:"ineligible_reason,omitempty"`
+	// ReadAt is when the daemon last got an answer about them, where that is over
+	// an hour ago (PATCHES §171.1).
+	ReadAt string `json:"read_at,omitempty"`
 	// Held is every reset the block lists, by kind and expiry (HeldResets,
 	// PATCHES §91.1), read with it and published beside it as the row's
 	// resets, never inside this block. Empty for a known block that holds

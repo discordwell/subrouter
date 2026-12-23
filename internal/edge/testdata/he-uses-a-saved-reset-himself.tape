@@ -50,14 +50,16 @@ the usage page says nothing of resets, for an hour now
   provider messages as a9 (model claude-fable-5)
   provider messages as a9 (model claude-fable-5)
   provider messages as a9 (model claude-fable-5)
+  provider claims reset_0 of a9, whose week was 100% used
 $ sr claude reset a9
-    a9 (local): not claimed: Anthropic returned no saved-reset (cedar_ember) block for this account
+    a9 (local): week reset claimed — cleared seven_day, seven_day_overage_included; 7d 100% -> 0% used, 5h 0%, Fable 0% (before: the daemon's read 1h ago); weekly reset still Wed Jan 5 04:42 UTC; 1 reset left
 the usage page calls the resets unavailable, for an hour now
   provider messages as a10 (model claude-fable-5)
   provider messages as a10 (model claude-fable-5)
   provider messages as a10 (model claude-fable-5)
+  provider claims reset_0 of a10, whose week was 100% used
 $ sr claude reset a10
-    a10 (local): not claimed: Anthropic could not read this account's saved reset right now (ineligible_reason: unavailable); try again in a moment
+    a10 (local): week reset claimed — cleared seven_day, seven_day_overage_included; 7d 100% -> 0% used, 5h 0%, Fable 0% (before: the daemon's read 1h ago); weekly reset still Wed Jan 5 05:43 UTC; 1 reset left
 the account is kept for pinned sessions
   provider claims reset_0 of a11, whose week was 100% used
 $ sr claude reset a11
@@ -116,5 +118,5 @@ $ sr codex reset codex-owner-HASH
   provider claims reset_0 of a20, whose week was 50% used
 $ sr codex reset codex-owner-HASH --yes
     a20@example.com (local): reset credit redeemed — 7d 50% -> 0% used; note: it was not at its weekly limit
-read profile: a0 a1 a11 a12 a13 a14 a16 a18 a2 a3 a4 a6 a7 a8
+read profile: a0 a1 a10 a11 a12 a13 a14 a16 a18 a2 a3 a4 a6 a7 a8 a9
 read usage: a0 a1 a10 a11 a12 a13 a14 a15 a16 a17 a18 a19 a2 a20 a3 a4 a5 a6 a7 a8 a9

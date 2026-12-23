@@ -901,18 +901,22 @@ func claudeResetGrantUnusable(grant agentclaude.ResetGrant, status *agentclaude.
 	return ""
 }
 
-// claudeResetStatusEntry is one account's saved reset as Claude Code's own
-// read (?cedar_ember=1&skip_spend=1) last saw it: for the row (info) and,
-// decoded whole, for a claim (status).
+// claudeResetStatusEntry is what the last answered reading said of one account's
+// saved resets, whichever read brought it (PATCHES §171.1). It stands until a
+// newer answer says otherwise, a claim goes out, somebody signs in anew, or the
+// clock ends a reset. A read that fails and a page that is silent about resets
+// say nothing about them.
 type claudeResetStatusEntry struct {
-	info   *accounts.ComplimentaryResetInfo
 	status *agentclaude.ResetStatus
 	// windows are the meters the same read carried.
 	windows []accounts.UsageWindow
 	// login marks the token that read status (claudeResetLoginMark).
 	login string
 	// at is when the read was sent.
-	at       time.Time
+	at time.Time
+	// triedAt is when Claude Code's own query was last sent for the account, and
+	// inflight that one is under way.
+	triedAt  time.Time
 	inflight bool
 }
 
@@ -924,23 +928,14 @@ func claudeResetLoginMark(token string) string {
 	return hex.EncodeToString(sum[:8])
 }
 
-// keepClaudeResetBlocks has the blocks that account's login read under the token
-// it was just renewed from count under its new one (§169). A token lasts eight
-// hours, so without it one renewed while no reading can be had leaves nothing to
-// go by.
+// keepClaudeResetBlocks has what account's login read under the token it was just
+// renewed from count under its new one (§169). A token lasts eight hours, so
+// without it one renewed while no reading can be had leaves nothing to go by.
 func (r *AccountRef) keepClaudeResetBlocks(account accounts.Account) {
-	before, now := claudeResetLoginMark(account.RenewedFrom), claudeResetLoginMark(account.Token)
-	r.usageWindowsMu.Lock()
-	key := account.ID + "\x00" + string(accounts.ProviderClaude)
-	if entry, ok := r.usageWindows[key]; ok && entry.resetLogin == before {
-		entry.resetLogin = now
-		r.usageWindows[key] = entry
-	}
-	r.usageWindowsMu.Unlock()
 	r.claudeResetMu.Lock()
 	defer r.claudeResetMu.Unlock()
-	if entry, ok := r.claudeResetStatuses[account.ID]; ok && entry.login == before {
-		entry.login = now
+	if entry, ok := r.claudeResetStatuses[account.ID]; ok && entry.login == claudeResetLoginMark(account.RenewedFrom) {
+		entry.login = claudeResetLoginMark(account.Token)
 		r.claudeResetStatuses[account.ID] = entry
 	}
 }
@@ -956,50 +951,32 @@ func (r *AccountRef) noteClaudeResetClaimSent(accountID string, at time.Time) {
 	r.claudeResetClaimSentAt[accountID] = at
 }
 
-// cachedClaudeResetState is accountID's saved-reset block as this daemon last
-// read it -- the sweep's usage read, or Claude Code's own read (the fallback,
-// or an earlier claim) -- whichever is newer, with the windows of the sweep's
-// read when it has one. Only a block read with token (the login the account
-// holds now) and sent after the account's last claim POST counts: a claim
-// that may have landed outdates every block read before it. A block Anthropic
-// could not read itself (ineligible_reason "unavailable") is no block. Zero
-// when there is none.
+// knownClaudeResets is what the daemon knows of accountID's saved resets: the last
+// answered block, for the login that holds token now. A claim that went out after
+// the block was read outdates it, whether it landed or not.
+func (r *AccountRef) knownClaudeResets(accountID, token string) (claudeResetStatusEntry, bool) {
+	r.claudeResetMu.Lock()
+	defer r.claudeResetMu.Unlock()
+	entry := r.claudeResetStatuses[accountID]
+	return entry, entry.status != nil && entry.login == claudeResetLoginMark(token) && entry.at.After(r.claudeResetClaimSentAt[accountID])
+}
+
+// cachedClaudeResetState is what the daemon knows of accountID's saved resets for a
+// claim, with the newest meters it has. Zero when it knows nothing: a block that
+// Anthropic could not read itself (ineligible_reason "unavailable") is no block.
 func (r *AccountRef) cachedClaudeResetState(accountID, token string) claudeResetState {
-	var out claudeResetState
-	login := claudeResetLoginMark(token)
-	r.claudeResetMu.Lock()
-	claimSent := r.claudeResetClaimSentAt[accountID]
-	r.claudeResetMu.Unlock()
-	usable := func(status *agentclaude.ResetStatus, readWith string, at time.Time) bool {
-		return status != nil && !agentclaude.ResetStatusUnread(status) && readWith == login && at.After(claimSent)
-	}
-	r.usageWindowsMu.Lock()
-	entry, ok := r.usageWindows[accountID+"\x00"+string(accounts.ProviderClaude)]
-	r.usageWindowsMu.Unlock()
-	if ok {
-		out.windows = displayClaudeWindows(entry.windows)
-		// entry.resetAt, not entry.at: upstream's response evidence (#544,
-		// claude_response_evidence.go) moves entry.at forward on every Claude
-		// reply, so a reset block read before a claim would look newer than
-		// claimSent (§46.7). resetAt is when the block itself was read.
-		if usable(entry.resetStatus, entry.resetLogin, entry.resetAt) {
-			out.status, out.at = entry.resetStatus, entry.resetAt
-		}
-	}
-	r.claudeResetMu.Lock()
-	own, ok := r.claudeResetStatuses[accountID]
-	r.claudeResetMu.Unlock()
-	if ok && usable(own.status, own.login, own.at) && own.at.After(out.at) {
-		out.status, out.at = own.status, own.at
-		if len(own.windows) > 0 {
-			out.windows = own.windows
-		}
-	}
-	if out.status == nil {
+	known, ok := r.knownClaudeResets(accountID, token)
+	if !ok || agentclaude.ResetStatusUnread(known.status) {
 		return claudeResetState{}
 	}
-	out.source = "cache"
-	return out
+	state := claudeResetState{status: known.status, windows: known.windows, source: "cache", at: known.at}
+	r.usageWindowsMu.Lock()
+	entry, read := r.usageWindows[accountID+"\x00"+string(accounts.ProviderClaude)]
+	r.usageWindowsMu.Unlock()
+	if read && !entry.at.Before(known.at) {
+		state.windows = displayClaudeWindows(entry.windows)
+	}
+	return state
 }
 
 // claudeResetFallbackTimeout bounds one fallback read.
@@ -1020,61 +997,70 @@ func (r *AccountRef) EnableClaudeResetFallback(every time.Duration) {
 	r.claudeResetMu.Unlock()
 }
 
-// noteClaudeResetStatus records a saved reset read with Claude Code's own
-// query (the claim path) with token, sent at started, so the fallback serves
-// it without reading again, and the next claim can go by it (with the meters
-// the read carried).
-func (r *AccountRef) noteClaudeResetStatus(accountID, token string, status *agentclaude.ResetStatus, windows []accounts.UsageWindow, started time.Time) {
+// keepClaudeResets keeps what a read of accountID with token, sent at started, said
+// of its saved resets, and returns that as a row shows it. windows are the meters
+// of the same read. A page that is silent about resets, or calls them unavailable,
+// takes nothing away that the login's last answer said, and neither does an answer
+// older than that one or than the account's last claim.
+func (r *AccountRef) keepClaudeResets(accountID, token string, status *agentclaude.ResetStatus, windows []accounts.UsageWindow, started time.Time) *accounts.ComplimentaryResetInfo {
+	if status == nil {
+		return nil
+	}
 	r.claudeResetMu.Lock()
 	defer r.claudeResetMu.Unlock()
 	if r.claudeResetStatuses == nil {
 		r.claudeResetStatuses = map[string]claudeResetStatusEntry{}
 	}
-	entry := r.claudeResetStatuses[accountID]
-	entry.info, entry.status, entry.windows = agentclaude.ResetInfo(status, started), status, windows
-	entry.login, entry.at = claudeResetLoginMark(token), started
-	r.claudeResetStatuses[accountID] = entry
+	entry, login := r.claudeResetStatuses[accountID], claudeResetLoginMark(token)
+	held := entry.status != nil && entry.login == login
+	if started.After(r.claudeResetClaimSentAt[accountID]) && (!held || !agentclaude.ResetStatusUnread(status) && !started.Before(entry.at)) {
+		entry.status, entry.windows, entry.login, entry.at = status, displayClaudeWindows(windows), login, started
+		r.claudeResetStatuses[accountID] = entry
+	}
+	return agentclaude.ResetInfo(status, started)
 }
 
-func (r *AccountRef) forgetClaudeResetStatus(accountID string) {
+// noteClaudeResetStatus keeps a saved reset read with Claude Code's own query (the
+// claim path) as keepClaudeResets does, so the fallback does not read it again.
+func (r *AccountRef) noteClaudeResetStatus(accountID, token string, status *agentclaude.ResetStatus, windows []accounts.UsageWindow, started time.Time) {
+	r.keepClaudeResets(accountID, token, status, windows, started)
 	r.claudeResetMu.Lock()
 	defer r.claudeResetMu.Unlock()
-	if entry, ok := r.claudeResetStatuses[accountID]; ok && !entry.inflight {
-		delete(r.claudeResetStatuses, accountID)
-	} else if ok {
-		entry.info, entry.status, entry.windows, entry.at = nil, nil, nil, time.Time{}
+	if entry, ok := r.claudeResetStatuses[accountID]; ok {
+		entry.triedAt = started
 		r.claudeResetStatuses[accountID] = entry
 	}
 }
 
-// finishClaudeResetFallback stores one fallback read of id's block, sent at
-// started with token. No invalidation: the next sweep publishes the answer,
+// forgetClaudeResetStatus drops what was known of accountID's resets, for a claim
+// that used one: the next sweep asks for them at once.
+func (r *AccountRef) forgetClaudeResetStatus(accountID string) {
+	r.claudeResetMu.Lock()
+	defer r.claudeResetMu.Unlock()
+	if entry, ok := r.claudeResetStatuses[accountID]; ok {
+		r.claudeResetStatuses[accountID] = claudeResetStatusEntry{inflight: entry.inflight}
+	}
+}
+
+// finishClaudeResetFallback ends one fallback read of id's block, sent at started
+// with token, and keeps what it said. One sent before a claim on this account that
+// came after it says nothing: the next sweep reads again. A failed one waits the
+// interval like a good one. No invalidation: the next sweep publishes the answer,
 // and a sweep in flight keeps its snapshot.
 func (r *AccountRef) finishClaudeResetFallback(id, token string, started time.Time, usage *agentclaude.UsageResponse, status *agentclaude.ResetStatus, err error) {
+	if err == nil {
+		r.keepClaudeResets(id, token, status, claudeUsageWindows(usage), started)
+	}
 	r.claudeResetMu.Lock()
 	defer r.claudeResetMu.Unlock()
 	if r.claudeResetStatuses == nil {
 		r.claudeResetStatuses = map[string]claudeResetStatusEntry{}
 	}
-	current := r.claudeResetStatuses[id]
-	current.inflight = false
-	switch {
-	case !started.After(r.claudeResetClaimSentAt[id]):
-		// Sent before a claim on this account that came after it: what it
-		// says may already be spent. Nothing is published, and the next
-		// sweep reads again.
-		current.info, current.status, current.windows, current.login, current.at = nil, nil, nil, "", time.Time{}
-	case err == nil:
-		current.info, current.status = agentclaude.ResetInfo(status, started), status
-		current.windows = displayClaudeWindows(claudeUsageWindows(usage))
-		current.login, current.at = claudeResetLoginMark(token), started
-	default:
-		// A failed read is not "none": nothing is published, and the next
-		// try waits the interval like a good one.
-		current.info, current.status, current.windows, current.login = nil, nil, nil, ""
-		current.at = started
+	entry := r.claudeResetStatuses[id]
+	if entry.inflight, entry.triedAt = false, started; !started.After(r.claudeResetClaimSentAt[id]) {
+		entry.triedAt = time.Time{}
 	}
-	r.claudeResetStatuses[id] = current
+	r.claudeResetStatuses[id] = entry
 }
 
 // fetchClaudeResetFallback is one read of account's block with Claude Code's
@@ -1090,61 +1076,57 @@ func (r *AccountRef) fetchClaudeResetFallback(ctx context.Context, account accou
 	return err
 }
 
-// claudeResetFromFallback is account's saved reset from the fallback read,
-// or nil. With start, it starts a background read when the last one is older
-// than the fallback interval (or there is none), and serves the previous
-// answer up to twice the interval old meanwhile. Without start it only serves
-// that answer: nothing is sent, marked in flight or stamped. Off unless
-// EnableClaudeResetFallback. While a claim on the account waits on a reading,
-// its follow-up reads the block instead, at the provider's deadline (§102.2):
-// this read does not wait out the provider's hold-off, and after a refusal it
-// waits an hour.
-func (r *AccountRef) claudeResetFromFallback(account accounts.Account, start bool) *accounts.ComplimentaryResetInfo {
-	if r == nil || account.Provider != accounts.ProviderClaude || strings.TrimSpace(account.Token) == "" {
+// usageReadReset is the saved reset of account as its row and its score show it:
+// what the daemon knows, up to claudeResetCacheFallback old, less what the clock has
+// ended, or nil. Both the sweep, which publishes it, and the scheduled score
+// refresh, which holds the account on it (resetHeldUntil), go by it.
+//
+// With start, the sweep's, it reads the block with Claude Code's own query in the
+// background when the usage page has not said anything of it lately, at most once
+// per claudeResetFallbackEvery (EnableClaudeResetFallback). The refresh never sends
+// one: the sweep knows a setup token cannot read the reset, and the refresh, which
+// does not, would send one an hour per setup token, every one refused (PATCHES
+// §56). While a claim on the account waits on a reading, its follow-up reads the
+// block instead, at the provider's deadline (§102.2): this read does not wait out
+// the provider's hold-off, and after a refusal it waits an hour.
+func (r *AccountRef) usageReadReset(account accounts.Account, start bool) *accounts.ComplimentaryResetInfo {
+	if r == nil || account.Provider != accounts.ProviderClaude {
 		return nil
 	}
-	start = start && !r.claimFollowUpArmed(accounts.ProviderClaude, account.ID)
-	now := time.Now()
+	known, ok := r.knownClaudeResets(account.ID, account.Token)
+	age := time.Since(known.at)
+	if start && !(ok && age < usageWindowsTTL) && strings.TrimSpace(account.Token) != "" && !r.claimFollowUpArmed(accounts.ProviderClaude, account.ID) {
+		r.startClaudeResetFallback(account)
+	}
+	if !ok || age >= claudeResetCacheFallback {
+		return nil
+	}
+	info := agentclaude.ResetInfo(known.status, time.Now())
+	if age > time.Hour {
+		info.ReadAt = rfc3339(known.at)
+	}
+	return info
+}
+
+// startClaudeResetFallback starts a background read of account's block, unless one
+// is under way or was sent less than the fallback interval ago.
+func (r *AccountRef) startClaudeResetFallback(account accounts.Account) {
 	r.claudeResetMu.Lock()
 	defer r.claudeResetMu.Unlock()
-	every := r.claudeResetFallbackEvery
-	if every <= 0 {
-		return nil
+	entry := r.claudeResetStatuses[account.ID]
+	if r.claudeResetFallbackEvery <= 0 || entry.inflight || time.Since(entry.triedAt) < r.claudeResetFallbackEvery {
+		return
 	}
 	if r.claudeResetStatuses == nil {
 		r.claudeResetStatuses = map[string]claudeResetStatusEntry{}
 	}
-	entry, ok := r.claudeResetStatuses[account.ID]
-	if start && (!ok || now.Sub(entry.at) >= every) && !entry.inflight {
-		entry.inflight = true
-		r.claudeResetStatuses[account.ID] = entry
-		go func() {
-			ctx, cancel := context.WithTimeout(withBlockReadPath(context.Background(), readByFallback), claudeResetFallbackTimeout)
-			defer cancel()
-			_ = r.fetchClaudeResetFallback(ctx, account)
-		}()
-	}
-	if entry.info == nil || entry.at.IsZero() || now.Sub(entry.at) >= 2*every {
-		return nil
-	}
-	return cloneResetInfo(entry.info)
-}
-
-// usageReadReset is the saved reset a fresh usage read of account stands for:
-// the block that read carried, else the fallback read's, else nil. The sweep
-// publishes it on the row, and the scheduled score refresh holds the account
-// on it (resetHeldUntil), so both read the reset in the same order.
-//
-// Only the sweep starts a fallback read (startFallback). The refresh takes
-// the answer the sweep's last fallback read stored, and never sends one: the
-// sweep knows a setup token cannot read the reset and starts none for it, and
-// the refresh, which does not, would send one an hour per setup token, every
-// one refused (PATCHES §56).
-func (r *AccountRef) usageReadReset(account accounts.Account, startFallback bool) *accounts.ComplimentaryResetInfo {
-	if info := r.cachedUsageReset(account); info != nil {
-		return info
-	}
-	return r.claudeResetFromFallback(account, startFallback)
+	entry.inflight = true
+	r.claudeResetStatuses[account.ID] = entry
+	go func() {
+		ctx, cancel := context.WithTimeout(withBlockReadPath(context.Background(), readByFallback), claudeResetFallbackTimeout)
+		defer cancel()
+		_ = r.fetchClaudeResetFallback(ctx, account)
+	}()
 }
 
 // resetHeldUntil is the hold carry rule of PATCHES §56: the ResetHeldUntil of

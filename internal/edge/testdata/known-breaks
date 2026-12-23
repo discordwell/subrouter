@@ -38,7 +38,6 @@ step 10 | answer-whole | a-box-whose-answer-begins-late | b1
 step 15 | outage-waited-out | an-update-in-the-middle-of-a-claim | 503 "no non-exhausted
 step 15 | reset-once-never-lapses | a-machine-starts-in-the-last-hour-of-a-reset | a reset for Codex ran out unused
 step 10 | silent-box | a-chat-goes-on-elsewhere-while-its-box-is-silent | went from b1 to c1
-step 15 | reset-once-never-lapses | an-account-that-is-never-idle-holds-a-reset | Anthropic answers one reading in six: known in
 step 19 | served-while-anyone-can | two-boxes | usage_limit_reached
 step 16 | served-while-anyone-can | two-boxes | claude-haiku-5
 step 16 | warm-chat-stays | two-boxes | claude-haiku-5
@@ -75,5 +74,4 @@ step 10 | silent-box | shared-resets | went from
 step 15 | reset-once-never-lapses | what-a-claim-is-answered | 429 twice, without a time: used 0 0, and not 1 0
 step 16 | shown-as-told | what-was-said-before-a-claim | the page calls it used up until
 step 15 | reset-once-never-lapses | two-boxes-and-one-need | week_reset of holds2-5 is used at
-step 16 | reset-once-never-lapses | the-last-hour-of-a-saved-reset | for the last two hours: used 0, and not 1
 step 15 | reset-once-never-lapses | shared-resets | though nobody worked on the account

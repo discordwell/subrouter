@@ -367,12 +367,7 @@ func TestAPageThatIsSilentAboutResetsIsNoAnswer(t *testing.T) {
 		t.Run(c.name+", by hand", func(t *testing.T) {
 			f, d := expiryDaemon(t, AutoResetShadow, map[string]*claudeClaimProfile{"held": held()})
 			f.set("held", hide)
-			key := "held\x00" + string(accounts.ProviderClaude)
-			d.server.AccountRef.usageWindowsMu.Lock()
-			entry := d.server.AccountRef.usageWindows[key]
-			entry.resetAt = entry.resetAt.Add(-time.Hour)
-			d.server.AccountRef.usageWindows[key] = entry
-			d.server.AccountRef.usageWindowsMu.Unlock()
+			d.server.AccountRef.ageResets("held", time.Hour)
 			if response := d.byHand(); response.Result != "reset" || response.StatusSource != "cache" {
 				t.Fatalf("by hand: %+v, want the claim made on the last answered reading", response)
 			}
@@ -539,14 +534,7 @@ func TestTheLastMinutesGoByAReadingOfThisLoginOnly(t *testing.T) {
 		}
 	}
 	aged := func(by time.Duration) func(*testing.T, *AccountRef) {
-		return func(_ *testing.T, ref *AccountRef) {
-			key := "held\x00" + string(accounts.ProviderClaude)
-			ref.usageWindowsMu.Lock()
-			entry := ref.usageWindows[key]
-			entry.resetAt = entry.resetAt.Add(-by)
-			ref.usageWindows[key] = entry
-			ref.usageWindowsMu.Unlock()
-		}
+		return func(_ *testing.T, ref *AccountRef) { ref.ageResets("held", by) }
 	}
 	for _, c := range []struct {
 		name   string
@@ -607,8 +595,9 @@ func TestAResetNotClaimedInItsLastHourIsSaidOnce(t *testing.T) {
 		{name: "a later reset offered next", why: "is not the one Anthropic offers next",
 			profile: func(p *claudeClaimProfile) { p.grants = []bool{false, true} },
 			change:  setBlock(func(block map[string]any) { block["next_grant_id"] = grantOf(block, 1)["id"] })},
-		{name: "a block that can no longer be read", why: "have not been read", change: func(t *testing.T, f *claudeClaimFake, d *claudeClaimDaemon) {
+		{name: "a new sign-in whose block nobody can read", why: "have not been read", change: func(t *testing.T, f *claudeClaimFake, d *claudeClaimDaemon) {
 			d.passAt(-time.Minute)
+			d.server.AccountRef.claudeResetStatuses["held"] = claudeResetStatusEntry{}
 			setBlock(func(block map[string]any) {
 				clear(block)
 				block["eligible"], block["ineligible_reason"] = false, "unavailable"
@@ -721,6 +710,9 @@ func TestAnUnsettledClaimBeforeTheExpiryIsNotRepeated(t *testing.T) {
 			block["eligible"], block["ineligible_reason"] = false, "unavailable"
 		}
 	})
+	// The clock of the passes runs ahead, and the reading right after the claim has to
+	// grow as old.
+	d.server.AccountRef.ageResets("held", 50*time.Minute)
 	for _, in := range []time.Duration{11 * time.Minute, 30 * time.Minute, 50 * time.Minute} {
 		d.measure()
 		d.passAt(in)

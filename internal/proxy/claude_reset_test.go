@@ -390,13 +390,13 @@ func TestUsageStatusPublishesTheClaudeResetAndLeavesCodexAlone(t *testing.T) {
 		}
 	}
 
-	// A usage answer with no block is not read: no row claims "none".
+	// A usage answer with no block is no answer about the resets.
 	fake.block = ""
 	ref.forgetUsageWindows(accounts.Account{ID: "held", Provider: accounts.ProviderClaude})
 	ref.InvalidateUsageStatusCache()
 	for _, status := range ref.UsageStatuses(context.Background()) {
-		if status.ID == "held" && status.ComplimentaryReset != nil {
-			t.Fatalf("an answer without cedar_ember published %+v", status.ComplimentaryReset)
+		if known := status.ComplimentaryReset; status.ID == "held" && (known == nil || *known.Remaining != 1) {
+			t.Fatalf("an answer without cedar_ember published %+v, want what was read before it", known)
 		}
 	}
 }
@@ -489,7 +489,7 @@ func TestClaudeResetClaimSendsOneRequestLogsItAndClearsTheMarks(t *testing.T) {
 	if len(response.WindowsAfter) == 0 {
 		t.Fatal("the account was not read again after the reset")
 	}
-	if info := server.AccountRef.cachedUsageReset(accounts.Account{ID: "held", Provider: accounts.ProviderClaude}); info == nil || info.Remaining == nil || *info.Remaining != 0 {
+	if info := server.AccountRef.usageReadReset(accounts.Account{ID: "held", Provider: accounts.ProviderClaude, Token: "held-access"}, false); info == nil || info.Remaining == nil || *info.Remaining != 0 {
 		t.Fatalf("the re-read did not replace the cached reset: %+v", info)
 	}
 }
@@ -1071,9 +1071,10 @@ func TestUsageStatusFallsBackToClaudeCodesOwnReadWhenTheSweepHasNoBlock(t *testi
 	}
 }
 
-// Last-good windows served over a failed read publish no reset: the table
-// says "?" rather than an old "1 left".
-func TestUsageStatusPublishesNoResetFromAServedOverRead(t *testing.T) {
+// What was read of a reset stands while the page cannot be read, and says how old it
+// is once that is over an hour. The clock ends a reset without a reading, and so does
+// another login (PATCHES §171.1).
+func TestAResetStaysKnownWhileThePageCannotBeRead(t *testing.T) {
 	fake := &anthropicFake{t: t, block: resetBlock(true, false, false, false, 1, time.Now().Add(20*24*time.Hour))}
 	server, _ := resetDaemon(t, fake)
 	ref := server.AccountRef
@@ -1098,9 +1099,35 @@ func TestUsageStatusPublishesNoResetFromAServedOverRead(t *testing.T) {
 		if status.UsageFresh || len(status.Windows) == 0 {
 			t.Fatalf("calibration: want last-good windows served over the failure, got fresh=%v windows=%d err=%q", status.UsageFresh, len(status.Windows), status.Error)
 		}
-		if status.ComplimentaryReset != nil {
-			t.Fatalf("a served-over read published %+v", status.ComplimentaryReset)
+		if known := status.ComplimentaryReset; known == nil || !known.Known || *known.Remaining != 1 || known.ReadAt != "" {
+			t.Fatalf("a row over a failed read publishes %+v, want the reset last read", known)
 		}
+	}
+	ref.ageResets("held", 2*time.Hour)
+	if known := usageStatusReset(t, ref); known == nil || *known.Remaining != 1 || known.ReadAt == "" {
+		t.Fatalf("two hours after the last answer the row publishes %+v, want the reset and when it was read", known)
+	}
+	ref.claudeResetMu.Lock()
+	last := ref.claudeResetStatuses["held"]
+	last.status.Grants[0].EndsAt = time.Now().Add(-time.Minute).Format(time.RFC3339)
+	ref.claudeResetMu.Unlock()
+	if known := usageStatusReset(t, ref); known == nil || known.Available || *known.Remaining != 0 {
+		t.Fatalf("after its end the row publishes %+v, want none left", known)
+	}
+	if other := ref.usageReadReset(accounts.Account{ID: "held", Provider: accounts.ProviderClaude, Token: "another-login"}, false); other != nil {
+		t.Fatalf("another login is said to hold %+v", other)
+	}
+}
+
+// ageResets makes what the daemon read of id's resets older, and its last claim.
+func (r *AccountRef) ageResets(id string, by time.Duration) {
+	r.claudeResetMu.Lock()
+	defer r.claudeResetMu.Unlock()
+	entry := r.claudeResetStatuses[id]
+	entry.at = entry.at.Add(-by)
+	r.claudeResetStatuses[id] = entry
+	if sent, claimed := r.claudeResetClaimSentAt[id]; claimed {
+		r.claudeResetClaimSentAt[id] = sent.Add(-by)
 	}
 }
 
@@ -1194,15 +1221,7 @@ func TestClaudeResetTakesAFreshCachedBlockWithoutReadingLive(t *testing.T) {
 		claimBody: `{"result":"reset","resets_left":0}`, statusCode: http.StatusTooManyRequests}
 	server, _, sleeps = resetDaemonSleeps(t, fake2)
 	_ = usageStatusReset(t, server.AccountRef)
-	key := "held\x00" + string(accounts.ProviderClaude)
-	server.AccountRef.usageWindowsMu.Lock()
-	entry := server.AccountRef.usageWindows[key]
-	// resetAt is when the block was read; entry.at alone no longer ages it
-	// (upstream #544's response evidence moves entry.at on every reply).
-	entry.at = time.Now().Add(-31 * time.Minute)
-	entry.resetAt = entry.at
-	server.AccountRef.usageWindows[key] = entry
-	server.AccountRef.usageWindowsMu.Unlock()
+	server.AccountRef.ageResets("held", 31*time.Minute)
 	code, response = postClaudeReset(t, server.Handler(), oneCallClaim)
 	if code != http.StatusOK || response.Result != "reset" || fake2.claimCount() != 1 || response.StatusSource != "cache" || response.StatusAgeSeconds < 30*60 {
 		t.Fatalf("stale cache after a rate-limited read: %d %+v", code, response)
@@ -1402,11 +1421,10 @@ func TestClaudeResetNeverGoesByABlockReadBeforeTheLastClaim(t *testing.T) {
 		handler := server.Handler()
 		ref := server.AccountRef
 		_ = usageStatusReset(t, ref)
-		key := "held\x00" + string(accounts.ProviderClaude)
-		ref.usageWindowsMu.Lock()
-		before := ref.usageWindows[key]
-		ref.usageWindowsMu.Unlock()
-		if before.resetStatus == nil {
+		ref.claudeResetMu.Lock()
+		before := ref.claudeResetStatuses["held"]
+		ref.claudeResetMu.Unlock()
+		if before.status == nil {
 			t.Fatal("calibration: the sweep cached no block")
 		}
 		if _, claimed := postClaudeReset(t, handler, oneCallClaim); claimed.Result != "reset" {
@@ -1414,9 +1432,9 @@ func TestClaudeResetNeverGoesByABlockReadBeforeTheLastClaim(t *testing.T) {
 		}
 		// A sweep read sent before the POST comes back after the claim's
 		// re-read and puts the block it saw back.
-		ref.usageWindowsMu.Lock()
-		ref.usageWindows[key] = before
-		ref.usageWindowsMu.Unlock()
+		ref.claudeResetMu.Lock()
+		ref.claudeResetStatuses["held"] = before
+		ref.claudeResetMu.Unlock()
 		_, preview := postClaudeReset(t, handler, `{"account":"held"}`)
 		if preview.StatusSource != "live" || preview.Claimable {
 			t.Fatalf("a block read before the claim was gone by after it: %+v", preview)
@@ -1510,7 +1528,7 @@ func TestClaudeResetFallbackReadBegunBeforeAClaimIsDropped(t *testing.T) {
 	ref.claudeResetMu.Lock()
 	entry := ref.claudeResetStatuses["held"]
 	ref.claudeResetMu.Unlock()
-	if entry.info != nil || entry.status != nil || ref.cachedClaudeResetState("held", "held-access").status != nil {
+	if entry.status != nil || ref.cachedClaudeResetState("held", "held-access").status != nil {
 		t.Fatalf("a fallback read sent before the claim was kept: %+v", entry)
 	}
 	later := started.Add(2 * time.Second)

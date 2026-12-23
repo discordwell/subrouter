@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 )
@@ -21,6 +22,7 @@ func TestTheResetCellMarksResetsKnownFromAClaim(t *testing.T) {
 		}
 		return row + `}`
 	}
+	old := strings.Replace(claude("claude-old", false), `"known":true`, `"known":true,"read_at":"`+time.Now().Add(-150*time.Minute).Format(time.RFC3339)+`"`, 1)
 	codex := func(id string, remaining string, fromClaim bool) string {
 		row := `{"id":"` + id + `","provider":"codex","auth_mode":"oauth","source":"peer","auth_checked":true,"auth_valid":true,` +
 			`"complimentary_reset":{"known":true,"available":true,"remaining":` + remaining + `,"source":"rate_limit_reset_credits"}`
@@ -29,7 +31,7 @@ func TestTheResetCellMarksResetsKnownFromAClaim(t *testing.T) {
 		}
 		return row + `}`
 	}
-	body := `[` + claude("claude-claimed", true) + `,` + claude("claude-read", false) + `,` +
+	body := `[` + claude("claude-claimed", true) + `,` + claude("claude-read", false) + `,` + old + `,` +
 		codex("codex-claimed", "1", true) + `,` + codex("codex-last", "0", true) + `,` + codex("codex-read", "1", false) + `]`
 	var statuses []remoteServerUsageStatus
 	if err := json.Unmarshal([]byte(body), &statuses); err != nil {
@@ -39,6 +41,8 @@ func TestTheResetCellMarksResetsKnownFromAClaim(t *testing.T) {
 	for _, c := range []struct{ id, dated, undated string }{
 		{"claude-claimed", fable + "^", "1 Fable^"},
 		{"claude-read", fable, "1 Fable"},
+		// Nobody could read them since (PATCHES §171.1).
+		{"claude-old", fable + ", read 2h ago", "1 Fable"},
 		{"codex-claimed", "1 left^", "1 left^"},
 		// The claim used the last one: "0^", where a reading's none left is
 		// blank (PATCHES §113).

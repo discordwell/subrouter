@@ -40,7 +40,7 @@ Anthropic refuses the readings of a1
     Account  Week  Fable   5h  Rolls  Resets     Status  
     ───────  ────  ─────  ───  ─────  ─────────  ────────
     a2         0%    45%  97%  4d4h   1 +1F 1/3  week out
-    a1        48%    70%  40%  1d6h   ?          active  
+    a1        48%    70%  40%  1d6h              active  
     
       not a fresh reading (the daemon's latest read failed or its sweep was cut; these show its last good one, up to 15 min old): a1
     
@@ -58,7 +58,7 @@ a1 answers a turn, which says how much is used
     Account  Week  Fable   5h  Rolls  Resets     Status  
     ───────  ────  ─────  ───  ─────  ─────────  ────────
     a2         0%    45%  97%  4d4h   1 +1F 1/3  week out
-    a1        45%    70%  40%  1d6h   ?          active  
+    a1        45%    70%  40%  1d6h              active  
     
       not a fresh reading (the daemon's latest read failed or its sweep was cut; these show its last good one, up to 15 min old): a1
     
