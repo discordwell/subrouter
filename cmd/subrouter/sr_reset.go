@@ -593,6 +593,15 @@ func (r srRunner) resetLocal(ctx context.Context, email string, all, dryRun bool
 	if err != nil {
 		return err
 	}
+	if email != "" {
+		named, ok, err := r.store.FindStoredByName(email)
+		if err != nil {
+			return err
+		}
+		if storedAccounts = nil; ok {
+			storedAccounts = []accounts.StoredCodexAccount{named}
+		}
+	}
 	// Build candidates with a live usage fetch so local mode shares the same
 	// eligibility rules as the server path.
 	type cand struct {
@@ -603,9 +612,6 @@ func (r srRunner) resetLocal(ctx context.Context, email string, all, dryRun bool
 	var fetches resetFetchFailures
 	for _, stored := range storedAccounts {
 		if stored.IsAPIKey() {
-			continue
-		}
-		if email != "" && stored.Email != email {
 			continue
 		}
 		account, ok := stored.Account(stored.SourcePath(r.store))

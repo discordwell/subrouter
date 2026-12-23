@@ -563,3 +563,20 @@ func TestSortResetCandidatesExpiringCreditNeedsARealWait(t *testing.T) {
 		t.Fatalf("order = %s", got)
 	}
 }
+
+// A redeem by name finds a record whose key is a codex-owner hash by its login
+// address, which is the name that lists show (§170.3).
+func TestARedeemByNameFindsAnOwnerKeyedRecord(t *testing.T) {
+	stored := proxyStoredOAuthAccount("alice@example.com", "alice", time.Now().Add(time.Hour))
+	stored.Email = "codex-owner-aaaa"
+	store := accounts.CodexStore{Dir: t.TempDir()}
+	if err := store.SaveStored(stored); err != nil {
+		t.Fatal(err)
+	}
+	ref := NewAccountRef(store, nil, nil)
+	for name, want := range map[string]bool{"alice@example.com": true, "Alice@example.com": true, "codex-owner-aaaa": true, "alice": false} {
+		if account, ok, err := ref.ResolvedAccount(t.Context(), name); err != nil || ok != want || ok && account.ID != "codex-owner-aaaa" {
+			t.Errorf("%q: %q, %v, %v", name, account.ID, ok, err)
+		}
+	}
+}

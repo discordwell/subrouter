@@ -7527,3 +7527,16 @@ The net's builder played claims whose answers go wrong, on 2026-12-23. None of t
 - Code: `internal/proxy/proxy.go` (`redeemAccount`, which was four functions, `redeemAsk`), `internal/proxy/claude_reset.go` (`resetPacer`, `lockResetClaim`), `internal/accounts/codex_reset.go`, `cmd/subrouter/sr_reset.go`
 - Tests: `TestAConsumeThatIsRateLimitedIsSentAgain`, where before the change each case had one consume; the net's `what-a-claim-is-answered`
 - Amends: §93.2 (the bounds of a Codex claim)
+
+### 170.3. A reset finds an account by the name that a list shows
+
+- What: `sr codex reset`, `sr claude reset` and `sr reset <name>` find an account by its id, its email, its label, or the name that `sr status` and `sr codex list` show for it. The name must be whole, in any letter case. An id goes first. A name that two accounts share is refused with both ids.
+- Why: `sr codex list` names an account by its address, and `sr codex reset` with that address answered `no daemon this machine can reach holds a Codex account`. A login added since §87 is stored under `codex-owner-<hash>`, which its row carries as id and as email. Its address stands in the label only, and the command compared id and email. By its id it worked.
+- `sr reset <name>` had the same fault twice, in the daemon and on this machine's own store. Both now look a name up as `sr remove` does (`FindStoredByName`).
+- The answer calls such an account by its address and not by the hash.
+- A label names an account now, which it did not before (§46.11). It has to be whole, so a typo still finds nothing.
+- Not changed: `SUBROUTER_PIN_ONLY_ACCOUNTS` goes by ids alone. Reserves go by address and label too.
+- Knobs: none.
+- Code: `cmd/subrouter/sr_provider_reset.go` (`matchResetRow`, `otherRowNames`), `cmd/subrouter/sr_reset.go` (`resetLocal`), `internal/proxy/proxy.go` (`ResolvedAccount`), `selectacct/scheduler.go` (`OtherNames`)
+- Tests: `TestProviderResetFindsAnAccountByTheNameAListShows`, `TestResetLocalFindsAnOwnerKeyedAccountByItsAddress`, `TestARedeemByNameFindsAnOwnerKeyedRecord` and the net's `he-names-a-codex-account-by-its-address`. All four failed before the change.
+- Amends: §46.7, §46.11 (which names a reset takes)

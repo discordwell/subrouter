@@ -3,6 +3,7 @@ package selectacct
 import (
 	"errors"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -649,28 +650,26 @@ func AccountAliases(accounts []account.Account) map[string][]string {
 		if id == "" {
 			continue
 		}
-		var aliases []string
-		add := func(name string) {
-			name = strings.TrimSpace(name)
-			if name == "" || strings.EqualFold(name, id) {
-				return
-			}
-			for _, existing := range aliases {
-				if strings.EqualFold(existing, name) {
-					return
-				}
-			}
-			aliases = append(aliases, name)
-		}
-		add(acct.Email)
-		add(acct.Label)
-		add(labelLoginName(acct.Label))
-		if len(aliases) > 0 {
+		if aliases := OtherNames(id, acct.Email, acct.Label); len(aliases) > 0 {
 			key := ScoreKey(acct.Provider, id)
 			out[key] = append(out[key], aliases...)
 		}
 	}
 	return out
+}
+
+// OtherNames are the names but its ID by which a person knows an account: its
+// email, its label, and the login that the label begins with. Lists show the label
+// of a Codex account whose ID and email are an opaque "codex-owner-<hash>".
+func OtherNames(id, email, label string) []string {
+	var names []string
+	for _, name := range []string{email, label, labelLoginName(label)} {
+		name = strings.TrimSpace(name)
+		if name != "" && !strings.EqualFold(name, id) && !slices.ContainsFunc(names, func(known string) bool { return strings.EqualFold(known, name) }) {
+			names = append(names, name)
+		}
+	}
+	return names
 }
 
 // labelLoginName strips a trailing bracketed qualifier from a display label:

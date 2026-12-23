@@ -2063,39 +2063,28 @@ func cloneResetInfo(info *accounts.ComplimentaryResetInfo) *accounts.Complimenta
 }
 
 // ResolvedAccount returns a refreshed, token-bearing OAuth account for the
-// given email, refreshing the stored token if it has expired. The bool is
-// false (with no error) when no stored OAuth account matches email. It is the
+// given name in full (accounts.FindStoredByName), refreshing the stored token if
+// it has expired. The bool is false (with no error) when no record has that name. It is the
 // single path the rate-limit-reset handler uses to get a live credential for a
 // server-owned account without going through the usage-status sweep.
-func (r *AccountRef) ResolvedAccount(ctx context.Context, email string) (accounts.Account, bool, error) {
+func (r *AccountRef) ResolvedAccount(ctx context.Context, name string) (accounts.Account, bool, error) {
 	if r == nil {
 		return accounts.Account{}, false, fmt.Errorf("account store not configured")
 	}
-	storedAccounts, err := r.store.ListStored()
-	if err != nil {
+	matched, found, err := r.store.FindStoredByName(name)
+	if err != nil || !found {
 		return accounts.Account{}, false, err
 	}
-	var matched *accounts.StoredCodexAccount
-	for i := range storedAccounts {
-		if storedAccounts[i].Email == email {
-			s := storedAccounts[i]
-			matched = &s
-			break
-		}
-	}
-	if matched == nil {
-		return accounts.Account{}, false, nil
-	}
 	if matched.IsAPIKey() {
-		return accounts.Account{}, false, fmt.Errorf("account %s is an API-key account", email)
+		return accounts.Account{}, false, fmt.Errorf("account %s is an API-key account", name)
 	}
-	refreshed, _, err := r.store.RefreshStoredIfExpired(ctx, r.client, *matched)
+	refreshed, _, err := r.store.RefreshStoredIfExpired(ctx, r.client, matched)
 	if err != nil {
 		return accounts.Account{}, false, err
 	}
 	account, ok := refreshed.Account(refreshed.SourcePath(r.store))
 	if !ok {
-		return accounts.Account{}, false, fmt.Errorf("account %s has no access token", email)
+		return accounts.Account{}, false, fmt.Errorf("account %s has no access token", name)
 	}
 	r.replace(account)
 	return account, true, nil
