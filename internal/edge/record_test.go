@@ -659,6 +659,7 @@ var record = []Scenario{
 				if n > 0 {
 					text := must1(os.ReadFile(filepath.Join(root, name)))
 					must(os.WriteFile(filepath.Join(root, name), text[:len(text)/2], 0o600))
+					m.forgot = time.Now()
 				}
 				m.start()
 				if name == "sessions.json" { // nobody knows where they lived

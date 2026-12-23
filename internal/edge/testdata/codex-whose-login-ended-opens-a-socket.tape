@@ -14,6 +14,9 @@ socket turn x1 -> 200 hello from c2
   provider socket turn as c2
 socket turn x1 -> 200 hello from c2
 60 minutes later
+socket x1 closes: write tcp DAEMON->DAEMON: broken pipe
+  provider opens a socket as c2
+socket x1 opens
   provider socket turn as c2
 socket turn x1 -> 200 hello from c2
 read usage: c1 c2
