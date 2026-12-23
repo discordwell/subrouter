@@ -102,3 +102,7 @@ step 16 | shown-as-told | hearsay | of its five hours are used by the page
 step 19 | served-while-anyone-can | codex | no non-exhausted codex accounts available
 step 10 | answer-whole | rented | after its agent had left
 step 10 | answer-whole | late-answers | after its agent had left
+step 19 | served-while-anyone-can | codex | usage_limit_reached
+step 16 | shown-as-told | hearsay | the page shows no limit at all
+step 16 | shown-as-told | hearsay | of its week are used by the page
+step 19 | shown-as-told | hearsay | says that the chat lives on
