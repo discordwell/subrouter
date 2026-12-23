@@ -25,6 +25,10 @@ The front runs inside the daemon on a machine with accounts, and alone on a mach
 3. If nobody took the turn and one of them still may, the turn waits. A wait ends when a box that it waits for is back, or after a pause that grows from 1 to 30 seconds. Then the front forgets what the boxes said and starts again at step 2.
 4. After 8 minutes, or when everybody has refused, the client gets the last refusal, or that of the daemon on this machine if there was one. If no box said anything, it gets a 502 or 503 that its agent tries again. Before that, the front asks the boxes that are gone once more.
 
+Only the front waits. A box that placed the chat on another box names that box, even while it is away, and the front judges the silence itself.
+
+A machine may reach one box and not another that has room. Then the first box passes the turn on, once, over its own front's connections. While that other box is silent, the first one says "later". Once its own front finds the other box gone, it places the chat anew.
+
 One function, `next` in `front.go`, decides steps 2 and 3, from the table of what the boxes said. A test holds it against every case.
 
 A token count or a title goes to the chat's home too, but it never changes the home.
@@ -67,5 +71,7 @@ At most 256 turns wait at once. A socket, a request marked `X-Subrouter-No-Retry
 ## What it cannot do
 
 - If the network changes less than 5 seconds after the box last spoke, the next turn can go out on a dead connection. That costs it 5 seconds. If the box got the turn and only its answer is lost, the client gets a 502, after a minute at the latest.
+- A turn on an open Codex socket has no number. If its connection stands still, the turn waits until the connection moves again, or until the connection ends after a minute of silence and Codex opens another.
+- If a chat goes on on another machine while its box is away, nobody there knows where it lived. It starts anew on another box.
 - A box that answers looks and hangs on turns is waited for as long as the client waits.
 - A chat that a client pinned to an account never leaves the box of that account.

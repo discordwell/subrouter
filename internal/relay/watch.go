@@ -193,10 +193,10 @@ func (b *Box) count() {
 	b.counted.Last = now
 }
 
-// gone: the box was silent for the patience, and this machine was online all
+// Gone: the box was silent for the patience, and this machine was online all
 // that time. A machine that slept, had no network, or sat behind a gateway that
 // refused new connections learned nothing about any box (PATCHES §67.1).
-func (f *Front) gone(b *Box) bool {
+func (f *Front) Gone(b *Box) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.silence != nil && b.counted.Last.Sub(b.counted.Since) >= f.Patience && time.Since(b.counted.Last) < unwatched
