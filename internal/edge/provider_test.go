@@ -956,6 +956,7 @@ func (w *World) claim(a *Account, body []byte, now time.Time) any {
 		a.Five = 0
 		a.WeekRolls = now.Add(a.period())
 	}
+	a.lasts(now) // the others have less to give back now
 	return a.claimed(r, now)
 }
 
@@ -999,7 +1000,9 @@ func (w *World) next(a *Account, id, model string, now time.Time) Answer {
 	case a.Takes > 0 && a.running >= a.Takes:
 		answer.Shed = true
 	case w.fault != nil && id != "":
-		answer = w.fault(id, try)
+		if answer = w.fault(id, try); answer.Shed && answer.Wait > 0 {
+			a.Pauses = now.Add(answer.Wait) // it keeps its word
+		}
 	}
 	w.lasted[id] += answer.Slow + 5*answer.Drips
 	if answer.Cut || answer.Late {
