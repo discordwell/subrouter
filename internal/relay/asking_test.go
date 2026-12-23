@@ -419,6 +419,19 @@ func TestABrokenAnswerLooksBroken(t *testing.T) {
 	})
 }
 
+// Codex compacts a chat with its largest prompt, which only the chat's own account
+// has in its cache.
+func TestACompactionWaitsForItsChatsBox(t *testing.T) {
+	inWorld(t, "here a b", func(w *world) {
+		w.likes.Store("s", "a")
+		w.wants("a turn of Codex", w.ask("s", "path", "/v1/responses"), "a", 0, 0)
+		w.likes.Store("s", "")
+		w.box("a").away(syscall.ECONNREFUSED)
+		time.AfterFunc(20*second, w.box("a").back)
+		w.wants("a compaction", w.ask("s", "path", "/v1/responses/compact"), "a", 20*second, 26*second)
+	})
+}
+
 // Two boxes hold what the front knows of a chat: an answer that ends late does
 // not call back one that has moved meanwhile.
 func TestALateEndCallsNoChatBack(t *testing.T) {

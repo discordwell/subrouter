@@ -244,6 +244,30 @@ func TestATurnThatIsPassedOnHasTimeToBegin(t *testing.T) {
 	}
 }
 
+// A box serves Fable as Opus once no account has any left. A front that runs alone
+// leaves that to it. One with a daemon behind it sees more accounts than the box,
+// and asks them first.
+func TestFableBecomesOpusWhereNobodyElseCanHaveIt(t *testing.T) {
+	noFable := strings.TrimSuffix(boxUsage(20), "}") + `,"seven_day_oauth_apps":{"utilization":100,"resets_at":"` + time.Now().Add(48*time.Hour).UTC().Format(time.RFC3339) + `"}}`
+	for _, front := range []string{"1", relay.FrontDecides} {
+		p := newPair(t, map[string]string{"ann": noFable}, map[string]string{"bee": noFable}, nil, nil)
+		box := p.a.server
+		box.PeerSet = nil // it is about this box alone
+		request := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(strings.Replace(claudeBody(10), "claude-opus-5-6", "claude-fable-5-2", 1)))
+		request.Header, request.RemoteAddr = claudeCodeHeaders(), "203.0.113.4:5000"
+		request.Header.Set("Authorization", "Bearer "+p.token)
+		request.Header.Set(relay.FrontHeader, front)
+		request.Header.Set(relay.ReachesHeader, "")
+		recorder := httptest.NewRecorder()
+		box.PublicHandler().ServeHTTP(recorder, request)
+		asked := p.provider.requests()
+		if alone := front == "1"; alone && (recorder.Code != http.StatusOK || !strings.Contains(asked[len(asked)-1].Body, "claude-opus")) ||
+			!alone && (recorder.Code != http.StatusServiceUnavailable || len(asked) > 0) {
+			t.Errorf("a front that says %q: status %d %s after %d requests to the provider\n%s", front, recorder.Code, recorder.Body, len(asked), p.logged())
+		}
+	}
+}
+
 // The other box may be running a turn that was passed on when its connection
 // breaks. This box forgets that with its answer, so it must not say "again".
 func TestATurnThatAnotherBoxMayRunIsNotAskedForAgain(t *testing.T) {

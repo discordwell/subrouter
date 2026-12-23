@@ -45,6 +45,7 @@ type world struct {
 	draining atomic.Bool
 	provider error // what this machine meets on its way to the provider
 	proofs   int   // how often it went there
+	asks     atomic.Int64
 	// likes is the box that every box would place a chat on. Else it stays with
 	// whom it asks.
 	likes *sync.Map
@@ -145,18 +146,21 @@ func inOneWorld(t *testing.T, names string, order []string, play func(w *world))
 		// memory in a minute with what is noted of its tries.
 		tooLong := time.AfterFunc(12*time.Hour, func() { panic("this world does not end:\n" + w.logged()[:4000]) })
 		defer tooLong.Stop()
-		play(w)
-		// What goes on after this keeps the bubble from ending, and fails the test.
-		for _, end := range w.ends {
-			end()
-		}
-		for _, b := range w.boxes {
-			if b.srv != nil {
-				b.srv.Close()
-				b.cut(syscall.ECONNRESET)
+		// What goes on after this keeps the bubble from ending, and fails the test. A
+		// test that gives up ends its world too, or the panic would hide the others.
+		defer func() {
+			for _, end := range w.ends {
+				end()
 			}
-		}
-		time.Sleep(minute) // dials that run out
+			for _, b := range w.boxes {
+				if b.srv != nil {
+					b.srv.Close()
+					b.cut(syscall.ECONNRESET)
+				}
+			}
+			time.Sleep(minute) // dials that run out
+		}()
+		play(w)
 	})
 }
 
@@ -487,6 +491,11 @@ func (w *world) request(ctx context.Context, session string, headers ...string) 
 
 func (w *world) ask(session string, headers ...string) answer {
 	w.Helper()
+	// A test that asks until it gets what it wants would do so for ever when it is
+	// refused at once, since no time passes.
+	if w.asks.Add(1) > 5000 {
+		w.Fatal("this world is asked without end")
+	}
 	at := time.Now()
 	response, err := w.client.Do(w.request(w.Context(), session, headers...))
 	if err != nil {

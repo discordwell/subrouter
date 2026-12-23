@@ -18,6 +18,7 @@ import (
 // main_test.go, folded in).
 func TestMain(m *testing.M) {
 	os.Unsetenv(accounts.HostIDEnv)
+	leaveOutTheOldWay()
 	removeHome := testenv.IsolateHome()
 	code := m.Run()
 	removeHome()

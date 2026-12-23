@@ -65,6 +65,31 @@ func TestATurnThatNeverCameWaitsForItsBox(t *testing.T) {
 	})
 }
 
+// The box goes on answering other chats while the connection of one turn is dead.
+// That says nothing about this turn.
+func TestAnswersToOtherChatsSayNothingOfATurn(t *testing.T) {
+	inWorld(t, "a", func(w *world) {
+		w.livesOn("s", "a")
+		time.Sleep(quietAfter + second) // so that a new chat looks first, and opens a connection
+		w.box("a").cut(nil)
+		sent, others := w.sends("s"), 0
+		for {
+			select {
+			case got := <-sent:
+				if w.wants("a turn on a dead connection", got, "a", askAfter, askAfter+second); others < 3 {
+					t.Errorf("only %d other turns were answered meanwhile", others)
+				}
+				return
+			default:
+				if got := w.ask(fmt.Sprint("other", others)); got.code == 200 && got.took < askAfter {
+					others++
+				}
+				time.Sleep(second)
+			}
+		}
+	})
+}
+
 // The box said that it does not have a turn, and then it comes after all. The
 // front has sent it again by then, so the first one must not run.
 func TestALateTurnDoesNotRun(t *testing.T) {
@@ -171,6 +196,23 @@ func TestInDoubtATurnIsNotSentAgain(t *testing.T) {
 			})
 		})
 	}
+}
+
+// The box took the turn and has been away ever since. Whatever others would say,
+// the client reads that the turn may have run.
+func TestTheClientReadsThatItsTurnMayHaveRun(t *testing.T) {
+	inWorld(t, "here a b", func(w *world) {
+		w.livesOn("s", "a")
+		a := w.box("a")
+		a.says(func(_ http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			a.away(errSilent)
+			<-r.Context().Done()
+		})
+		if got := w.ask("s"); got.code != 502 || !strings.Contains(got.text, failedDuring) || got.took != DefaultWait || a.runs() != 2 || w.box("b").turns() > 0 {
+			t.Errorf("%v, and the box ran %d turns", got, a.runs()-1)
+		}
+	})
 }
 
 // A number is between the front and the box.

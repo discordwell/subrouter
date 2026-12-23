@@ -87,7 +87,7 @@ func TestTheTurnAFullAdmissionQueueTurnsAwayIsHeldUntilASlotFrees(t *testing.T) 
 
 	go send()
 	deadline := time.Now().Add(10 * time.Second)
-	for policy.Active() != 1 {
+	for rig.countLog("proxy hold started") != 1 {
 		select {
 		case status := <-statuses:
 			t.Fatalf("a turn was answered %d while the queue was full; want the 71st held; logs:\n%s", status, rig.logs.String())
