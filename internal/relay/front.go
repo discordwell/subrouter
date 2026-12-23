@@ -31,7 +31,11 @@ const (
 	// DefaultPatience is how long a box is silent before it counts as gone. The
 	// owner, 2026-11-19: "at least 5 min b/c cache. probably longer".
 	DefaultPatience = 15 * time.Minute
-	// DefaultWait is under the 10 minutes that Claude Code gives a request.
+	// DefaultWait is as long as an agent stays, and longer. Claude Code leaves a
+	// request that has no answer after 3 to 5 minutes and sends it again, and each
+	// time that costs it one of its tries, as our 503 does. So a shorter wait has an
+	// agent give up sooner. Codex waits as long as it takes (both measured
+	// 2026-12-23, docs/design/front.md).
 	DefaultWait = 8 * time.Minute
 	// DefaultRoom is how many turns may wait at once (PATCHES §58).
 	DefaultRoom = 256
@@ -51,7 +55,8 @@ type Front struct {
 	Patience time.Duration
 	// Moves: a chat whose box is gone is placed anew, on another box first and on
 	// this machine last (the owner, 2026-11-19: "I'm like Switzerland"). Without
-	// it the chat waits for its box, however long that is gone.
+	// it the chat waits for its box until its cache is cold, an hour after its last
+	// answer, and is a new chat then.
 	Moves bool
 	// Wait is how long one request waits. Its client sends it again after that.
 	Wait time.Duration
