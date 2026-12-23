@@ -7684,3 +7684,13 @@ The net's builder and the coordinator found ten faults in claims and in what a d
 - Code: `internal/proxy/request_progress.go` (`toPeer`, `waitsFor`, `clientLeft`), `internal/proxy/remote_pool.go` (`forwardToPeer`), `internal/proxy/proxy.go`
 - Test: `TestATurnWhoseClientLeftEndsThere`
 - Amends: §33, §39 (what is logged when a client hangs up)
+
+### 171.8. OpenAI's own time for the next usage read is kept
+
+- What: when OpenAI refuses a usage read and names a time (`Retry-After`), nothing asks for that account's usage before it, over a restart too, as for Claude. The row shows the last good figures meanwhile.
+- Why: only the reads for the ranking kept that time. The reads for the usage page asked every minute while somebody looked, 41 times in the 40 minutes that OpenAI had named, in the net.
+- A claim still reads the account when it is made (§93.4).
+- Knobs: none.
+- Code: `internal/proxy/proxy.go` (`fetchCodexUsageDetails`), `internal/proxy/claim_follow_up.go` (`usageHold`, `holdUsageReads`)
+- Tests: the net's `a-provider-says-when-its-usage-page-answers-again`
+- Amends: §102.2 (whose hold-off is kept). Its residual that the Codex sweep reads whatever a hold-off is resolved.
