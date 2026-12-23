@@ -40,6 +40,9 @@ const (
 type Broken struct{ Promise, What string }
 
 // Judge collects what broke in one world or scenario. It knows no rule of the program's inside.
+//
+// A judge may only watch. Whatever draws a random number, sleeps or starts a goroutine in a world changes what comes after
+// it, and creating a map draws one: on 2026-12-23 a map in World.judged moved an agent's wait from 147 seconds to 141.
 type Judge struct {
 	mu     sync.Mutex
 	broken []Broken
