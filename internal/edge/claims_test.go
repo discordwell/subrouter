@@ -3,6 +3,7 @@
 package edge
 
 import (
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"sync"
@@ -234,6 +235,68 @@ var claims = []Scenario{
 			}
 		}
 	}},
+	{"an-account-that-is-never-idle-holds-a-reset", virtual, func(s *Stage) { // the owner's boxes on 2026-12-23: PATCHES §167
+		s.burn = 0.005
+		for n := range 2 * 3 {
+			change, asks := []string{"a handover", "a restart"}[n/3], []string{"nobody asks", "somebody asks every minute", "somebody asks every minute and Anthropic answers one reading in six"}[n%3]
+			busy := &Account{Name: fmt.Sprintf("busy%d", n), Week: 40, WeekRolls: hours(100), Resets: []*Reset{{ID: "week_reset_0", Ends: time.Now().Add(4*time.Hour + 30*time.Minute)}}}
+			other := &Account{Name: fmt.Sprintf("other%d", n), Week: 40, WeekRolls: hours(60)}
+			m := s.lab.machine(fmt.Sprintf("m%d", n))
+			m.up()
+			m.hold(busy)
+			known, chosen, by := 0, 0, "nobody, since none was sent"
+			s.quietly(func() {
+				chats := []*Chat{m.chat(fmt.Sprintf("m%d-s0", n), opus), m.chat(fmt.Sprintf("m%d-s1", n), opus)}
+				works := func(d time.Duration, asked bool) {
+					for until := time.Now().Add(d); time.Now().Before(until); {
+						for range 3 {
+							for _, c := range chats {
+								c.turn()
+								time.Sleep(10 * time.Second)
+							}
+						}
+						if asked {
+							k, c := m.knowsTheResetOf(busy)
+							known, chosen = known+k, chosen+c
+						}
+					}
+				}
+				works(5*time.Minute, false) // they live on it now
+				m.hold(other)
+				works(5*time.Minute, false)
+				if n%3 == 2 {
+					s.set(busy.Name, func(a *Account) { a.Seldom = 6 })
+				}
+				[]func(){m.deploy, m.restart}[n/3]()
+				works(time.Hour, n%3 > 0)
+				known, chosen = 0, 0
+				works(time.Hour, n%3 > 0)
+				if n%3 == 1 {
+					by = m.chat(fmt.Sprintf("m%d-new", n), opus).turn().By
+				}
+				k, c := known, chosen
+				works(time.Until(busy.Resets[0].Ends), n%3 > 0)
+				known, chosen = k, c
+			})
+			m.stop()
+			used := len(busy.Resets[0].Claimed)
+			left := time.Duration(0)
+			if used > 0 {
+				left = busy.Resets[0].Ends.Sub(busy.Resets[0].Claimed[0])
+			}
+			s.say("%s, %s: the reset of an account that is never idle is used %d times, %d minutes before it ends", change, asks, used, int(left.Minutes()))
+			if used != 1 {
+				s.judge.broke(resetOnceNeverLapses, "%s, %s: the reset of an account that is never idle ran out unused", change, asks)
+			}
+			if n%3 == 0 {
+				continue
+			}
+			s.say("in the second hour it is known in %d of 60 minutes and the account is chosen for it in %d. A new chat goes to %s", known, chosen, by)
+			if known < 60 || chosen < 60 || n%3 == 1 && by != busy.Name {
+				s.judge.broke(resetOnceNeverLapses, "%s, %s: known in %d of 60 minutes, chosen in %d, and a new chat goes to %s", change, asks, known, chosen, by)
+			}
+		}
+	}},
 	{"empty-accounts-hold-resets", virtual, func(s *Stage) {
 		d := s.daemon("mac")
 		d.hold(&Account{Name: "a1", Week: 100, WeekRolls: hours(120), Resets: []*Reset{{ID: "week_reset_0", Ends: in(3)}}}, &Account{Name: "a2", Week: 30, WeekRolls: hours(130)})
@@ -245,6 +308,28 @@ var claims = []Scenario{
 		d.hold(&Account{Name: "a1", Week: 100, WeekRolls: hours(120), Resets: []*Reset{{ID: "week_reset_0", Ends: in(3)}}}, &Account{Name: "a2", Week: 30, WeekRolls: hours(130)})
 		s.work(d, opus)
 	}},
+}
+
+// knowsTheResetOf asks the daemon, as a status line does, whether it knows the reset of an account and has chosen it for that: 1 or 0.
+func (m *Machine) knowsTheResetOf(a *Account) (known, chosen int) {
+	var rows []struct {
+		ID         string
+		Resets     []struct{ Expiry string }
+		Normalized struct {
+			Choice *struct{ Meter string } `json:"reset_choice"`
+		}
+	}
+	_, body := m.call("GET", "/_subrouter/usage-status", nil)
+	_ = json.Unmarshal(body, &rows)
+	for _, r := range rows {
+		if r.ID == a.Name && len(r.Resets) > 0 && r.Resets[0].Expiry == "read" {
+			known = 1
+		}
+		if r.ID == a.Name && r.Normalized.Choice != nil {
+			chosen = 1
+		}
+	}
+	return known, chosen
 }
 
 // watch reads the usage page every minute, as another machine, a status line or an open board does.

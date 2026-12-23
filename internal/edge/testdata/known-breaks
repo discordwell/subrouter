@@ -42,3 +42,4 @@ step 15 | outage-waited-out | an-update-in-the-middle-of-a-claim | 503 "no non-e
 step 15 | reset-once-never-lapses | a-machine-starts-in-the-last-hour-of-a-reset | a reset for Codex ran out unused
 step 1 | outage-waited-out | an-update-in-the-middle-of-a-claim | it is told to wait
 step 10 | silent-box | a-chat-goes-on-elsewhere-while-its-box-is-silent | went from b1 to c1
+step 15 | reset-once-never-lapses | an-account-that-is-never-idle-holds-a-reset | Anthropic answers one reading in six: known in
