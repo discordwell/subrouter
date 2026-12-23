@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -660,6 +661,85 @@ func TestARepliesFiguresFromBeforeTheClaimAreNotRankedOn(t *testing.T) {
 	}
 	if row := claimRows(t, d.server)["held"]; !row.wholeFromTheClaim("7d") {
 		t.Fatalf("after the claim held's row reads %+v, want nothing from a reply measured before it", row.Windows)
+	}
+}
+
+// A turn went out before the claim, and its refusal comes after the claim and after the
+// page was read again. It is as old then: the turn goes again on the same account, and
+// nothing shuts the account (PATCHES §171.3).
+func TestARefusalFromBeforeTheClaimMovesNobody(t *testing.T) {
+	setAutoResetForTest(t, AutoResetShadow, true)
+	f := newClaudeClaimFake(t, map[string]*claudeClaimProfile{
+		"held":  {week: 95, fable: 20, grants: []bool{false}, usableEarly: true},
+		"spare": {week: 40, fable: 10},
+	})
+	d := f.daemon(t, "")
+	arrived, release := make(chan struct{}), make(chan struct{})
+	var first atomic.Bool
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if first.CompareAndSwap(false, true) {
+			close(arrived)
+			<-release
+			w.Header().Set("Anthropic-Ratelimit-Unified-Status", "rejected")
+			w.Header().Set("Anthropic-Ratelimit-Unified-7d-Status", "rejected")
+			w.Header().Set("Anthropic-Ratelimit-Unified-7d-Reset", strconv.FormatInt(time.Now().Add(72*time.Hour).Unix(), 10))
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		f.turn(w, r)
+	}))
+	t.Cleanup(upstream.Close)
+	d.server.ClaudeUpstream = mustURL(t, upstream.URL)
+	slow := *d
+	slow.proxy = httptest.NewServer(d.server.Handler())
+	t.Cleanup(slow.proxy.Close)
+	d.pinSession("slow", "held")
+	answered := make(chan claudeAnswer, 1)
+	go func() { answered <- slow.ask("slow", opusModel, nil) }()
+	<-arrived
+	if code, response := postClaudeReset(t, d.server.Handler(), `{"account":"held","dry_run":false,"confirm_account":"held"}`); code != http.StatusOK || response.Result != "reset" {
+		t.Fatalf("calibration: the claim answered %d %+v", code, response)
+	}
+	if row := claimRows(t, d.server)["held"]; row.ResetsFromClaim || row.NotReadSinceClaim != nil {
+		t.Fatalf("calibration: the page was not read after the claim: %+v", row)
+	}
+	close(release)
+	if answer := <-answered; answer.status != http.StatusOK || !strings.Contains(answer.body, "msg_held") {
+		t.Fatalf("the turn got %+v, want it answered by held", answer)
+	}
+	if until, shut := d.server.SchedulerRef.ExhaustedUntilFor(accounts.ProviderClaude, "held", ""); shut {
+		t.Fatalf("the old refusal shuts held until %v", until)
+	}
+}
+
+// A turn that waited for the claim went out again after it, so what its answer says of
+// the meters is news, whenever its client asked (PATCHES §171.2).
+func TestTheAnswerAfterTheClaimFillsTheMetersIn(t *testing.T) {
+	setAutoResetForTest(t, AutoResetReal, true)
+	f := newClaudeClaimFake(t, heldWeek())
+	d := f.daemon(t, "")
+	answerReadsAfterClaim(d, f, "held", readAfterRefused)
+	d.pinSession("conversation", "held")
+	f.set("held", func(p *claudeClaimProfile) { p.week = 100 })
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if claims, _ := f.counts(); claims > 0 {
+			w.Header().Set("Anthropic-Ratelimit-Unified-7d-Status", "allowed")
+			w.Header().Set("Anthropic-Ratelimit-Unified-7d-Utilization", "0.05")
+			w.Header().Set("Anthropic-Ratelimit-Unified-7d-Reset", strconv.FormatInt(time.Now().Add(72*time.Hour).Unix(), 10))
+		}
+		f.turn(w, r)
+	}))
+	t.Cleanup(upstream.Close)
+	d.server.ClaudeUpstream = mustURL(t, upstream.URL)
+	waited := *d
+	waited.proxy = httptest.NewServer(d.server.Handler())
+	t.Cleanup(waited.proxy.Close)
+	answer := waited.ask("conversation", opusModel, nil)
+	if claims, served := f.counts(); claims != 1 || !reflect.DeepEqual(served, []string{"held 429", "held 200"}) {
+		t.Fatalf("calibration: %d claims, served %v, answer %+v; want the turn to wait for one claim", claims, served, answer)
+	}
+	if week, ok := claimRows(t, d.server)["held"].window("7d"); !ok || week.FromClaim || week.UsedPercent != 5 {
+		t.Fatalf("after the turn that waited held's row reads the week %+v (%v), want the 5%% that its answer named", week, ok)
 	}
 }
 
