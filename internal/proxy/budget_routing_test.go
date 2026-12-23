@@ -5,7 +5,9 @@ import (
 	"errors"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -164,6 +166,33 @@ func TestTheChatsOfASpentAccountGoWhereEachHasRoom(t *testing.T) {
 	served := startBurst(front.URL, "s", chats).served(t)
 	if want := map[string]int{"s1": 3, "s2": 5}; !maps.Equal(served, want) {
 		t.Errorf("they went on on %v, want %v", served, want)
+	}
+}
+
+// The owner, 2026-12-22: "The 2x priority is only for local system accounts ...
+// all box accounts are considered the same." The box's account loses its week
+// ten hours before the laptop's.
+func TestAnAgentOnTheLaptopPrefersTheLaptopsAccount(t *testing.T) {
+	rankOnBudget(t)
+	now := time.Now()
+	box := newE2EBox(t, map[string]string{"theirs": e2eUsage(now, 5, 3*time.Hour, 40, 90*time.Hour)})
+	laptop := newE2ELaptop(t, map[string]string{"ours": e2eUsage(now, 5, 3*time.Hour, 50, 100*time.Hour)}, box.newPool().WithName("box"))
+	e2ePrime(t, laptop.server.RemotePool)
+	for _, turn := range []struct{ from, chat, want string }{
+		{"127.0.0.1:5000", "here", "ours"},
+		{"203.0.113.4:5000", "elsewhere", "theirs"},
+		{"127.0.0.1:5000", "elsewhere", "theirs"}, // It is warm there.
+		{"127.0.0.1:5000", "here", "ours"},
+	} {
+		request := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(e2eModelTurn))
+		request.RemoteAddr = turn.from
+		request.Header.Set("X-Subrouter-Agent", "claude")
+		request.Header.Set("X-Subrouter-Session", turn.chat)
+		answer := httptest.NewRecorder()
+		laptop.server.Handler().ServeHTTP(answer, request)
+		if want := `"served_by":"` + turn.want + `"`; !strings.Contains(answer.Body.String(), want) {
+			t.Errorf("chat %s, from %s: %d %s, want %s", turn.chat, turn.from, answer.Code, answer.Body, turn.want)
+		}
 	}
 }
 

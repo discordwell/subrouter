@@ -65,6 +65,42 @@ func TestASessionGoesWhereBudgetIsLostFirst(t *testing.T) {
 	}
 }
 
+// The owner, 2026-12-22: "The 2x priority is only for local system accounts ...
+// all box accounts are considered the same."
+func TestAnAgentCountsItsOwnMachinesAccountsDouble(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		own, box *Account
+		want     string
+	}{
+		{"less than twice as far off", account("own", 0.5, 100), account("box", 0.5, 60), "own"},
+		{"more than twice as far off", account("own", 0.5, 100), account("box", 0.5, 40), "box"},
+		{"lost on a box within a day", account("own", 0.5, 30), account("box", 0.5, 20), "box"},
+		{"lost in the same hour, and the box has less left", account("own", 0.8, 20), account("box", 0.3, 20), "own"},
+		{"a reset on a box expires first", account("own", 0.5, 100), account("box", 0.5, 150).with(Reset{Expires: in(60)}), "box"},
+		{"both taken, and a chat has 60% as much room here", account("own", 0.06, 90).running(9), account("box", 0.1, 90).running(9), "own"},
+		{"both taken, and a chat has 40% as much room here", account("own", 0.04, 90).running(9), account("box", 0.1, 90).running(9), "box"},
+	} {
+		own, box := c.own.Offer("opus", now), c.box.Offer("opus", now)
+		first := "own"
+		if Compare(own.SeenHere(true), box.SeenHere(false), now) > 0 {
+			first = "box"
+		}
+		if first != c.want {
+			t.Errorf("%s: %s goes first, want %s", c.name, first, c.want)
+		}
+	}
+	// It is about machines: the accounts of one keep their order.
+	for x := 1.0; x < 168; x += 1.7 {
+		for y := 1.0; y < 168; y += 2.3 {
+			a, b := account("a", 0.8, x).Offer("opus", now), account("b", 0.3, y).Offer("opus", now)
+			if alone, here := Compare(a, b, now), Compare(a.SeenHere(true), b.SeenHere(true), now); alone != here {
+				t.Fatalf("weeks that roll in %.1fh and %.1fh compare as %d, and as %d to an agent here", x, y, alone, here)
+			}
+		}
+	}
+}
+
 // Measured on 2026-12-22: an account 10.7 hours from its roll with 86% of its
 // week left, whose sessions spent 0.004 of a week an hour each. It was allowed
 // 14 sessions, and fewer as the week emptied, and needs 20 all the way.

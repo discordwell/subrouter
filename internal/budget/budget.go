@@ -341,6 +341,19 @@ type Offer struct {
 	// Room is what the session could spend, Sessions who shares it.
 	Room     float64
 	Sessions int
+	// double is whether the agent prefers the account (SeenHere).
+	double bool
+}
+
+// SeenHere is the offer to an agent on the machine that chooses. An account of
+// that machine's own counts double there. The owner, 2026-12-22: "The 2x
+// priority is only for local system accounts ... all box accounts are
+// considered the same." So does one whose saved reset expires first, wherever
+// it is. The owner, 2026-10-15: "whether they're remote or on-laptop they're 2x
+// the on-laptop".
+func (o Offer) SeenHere(own bool) Offer {
+	o.double = own || o.Loss.Expiry
+	return o
 }
 
 // Offer is what the account holds for a session of model now, the week behind
@@ -377,21 +390,38 @@ func (a *Account) Unclaimed(model string, now time.Time) Offer {
 
 // Compare orders two offers, the better place first, and is 0 for two that are
 // as good.
-func Compare(x, y Offer) int {
+func Compare(x, y Offer, now time.Time) int {
 	switch {
 	case x.Standing != y.Standing:
 		return cmp.Compare(x.Standing, y.Standing)
 	case x.Standing == Unread, x.Standing == Billed:
 		return cmp.Compare(x.Sessions, y.Sessions)
 	case x.Standing == Crowded:
-		each := func(o Offer) float64 { return o.Room / float64(o.Sessions+1) }
+		each := func(o Offer) float64 {
+			if o.double {
+				o.Room *= 2
+			}
+			return o.Room / float64(o.Sessions+1)
+		}
 		return -cmp.Compare(each(x), each(y))
 	}
-	// Of two that lose budget in the same hour, what is there goes before what
-	// has to be claimed, and the one with less left goes first, so that it
-	// reaches its limit and the other keeps its room.
-	hour := func(o Offer) time.Time { return o.Loss.StartBy.Round(time.Hour) }
-	return cmp.Or(hour(x).Compare(hour(y)), last(x.Claim)-last(y.Claim), cmp.Compare(x.Room, y.Room))
+	hour := func(o Offer) time.Duration { return o.Loss.StartBy.Round(time.Hour).Sub(now) }
+	// To count double is to lose the budget in half the time. What is lost
+	// within a day, which is what a week takes to spend, goes first wherever it
+	// is (the owner, 2026-09-28).
+	counted := func(o Offer) time.Duration {
+		in := hour(o)
+		if o.double && in > fastestWeek {
+			in = max(in/2, fastestWeek)
+		}
+		return in
+	}
+	// Of two that lose budget in the same hour, the one that counts double goes
+	// first. Then what is there goes before what has to be claimed, and the one
+	// with less left goes first, so that it reaches its limit and the other
+	// keeps its room.
+	return cmp.Or(cmp.Compare(counted(x), counted(y)), last(y.double)-last(x.double),
+		cmp.Compare(hour(x), hour(y)), last(x.Claim)-last(y.Claim), cmp.Compare(x.Room, y.Room))
 }
 
 func last(yes bool) int {
@@ -407,7 +437,7 @@ func Place(pool []*Account, model string, now time.Time) (Offer, bool) {
 	best := Offer{Standing: Spent}
 	for _, a := range pool {
 		o := a.Offer(model, now)
-		if by := Compare(o, best); by < 0 || by == 0 && o.ID < best.ID {
+		if by := Compare(o, best, now); by < 0 || by == 0 && o.ID < best.ID {
 			best = o
 		}
 	}

@@ -35,10 +35,17 @@ func (s Scheduler) RanksOnBudget() bool { return s.onBudget }
 func (s Scheduler) QuotaPool() string { return s.quotaPool }
 
 // Offer is the account as a place for one more session of the scheduler's
-// model.
+// model, as the agent sees it that asks.
 func (s Scheduler) Offer(acct account.Account, now time.Time) budget.Offer {
-	offer, _ := s.score(acct.Provider, acct.ID).offer(now)
-	return offer
+	return s.offer(s.score(acct.Provider, acct.ID), now)
+}
+
+func (s Scheduler) offer(score Score, now time.Time) budget.Offer {
+	offer, _ := score.offer(now)
+	if s.poolsEqual {
+		return offer
+	}
+	return offer.SeenHere(!score.Remote)
 }
 
 // offer is the account as a place for one more session, and how many it can pay

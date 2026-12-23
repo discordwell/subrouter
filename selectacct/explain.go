@@ -167,13 +167,17 @@ func (s Scheduler) compare(left, right account.Account, now time.Time, allowEndg
 		// the tie-breaks. One clock and one account make an offer, so offers
 		// are in one order.
 		if s.onBudget && allowEndgame {
-			leftOffer, _ := leftScore.offer(now)
-			rightOffer, _ := rightScore.offer(now)
-			switch by := budget.Compare(leftOffer, rightOffer); {
-			case by < 0:
-				return true, leftOffer.Why(now)
-			case by > 0:
-				return false, rightOffer.Why(now)
+			leftOffer, rightOffer := s.offer(leftScore, now), s.offer(rightScore, now)
+			if by := budget.Compare(leftOffer, rightOffer, now); by != 0 {
+				first, winner, loser := leftOffer, leftScore, rightScore
+				if by > 0 {
+					first, winner, loser = rightOffer, rightScore, leftScore
+				}
+				why := first.Why(now)
+				if !winner.Remote && loser.Remote && !s.poolsEqual {
+					why += "; this machine's own counts double"
+				}
+				return by < 0, why
 			}
 			return s.compareTied(left, right, leftScore, rightScore)
 		}
