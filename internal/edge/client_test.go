@@ -64,6 +64,7 @@ type Chat struct {
 	pin        string
 	was        string
 	lent       string // the account that it was lent from for a turn, and goes back to
+	putOffBy   string // the last account that has put one of its turns off
 	last       time.Time
 	dial       func(ctx context.Context, network, address string) (net.Conn, error)
 	socket     *websocket.Conn // Codex keeps one for a chat
@@ -535,6 +536,7 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 		}
 		if s.Kind == "shed" { // it was asked, and has put this very turn off
 			able = slices.DeleteFunc(able, func(name string) bool { return name == s.Account })
+			c.putOffBy = s.Account
 		}
 		busy = busy || s.Kind == "busy"
 		leftBy = leftBy || s.Account == c.was && s.Kind != "begun" && s.Kind != "fault"
@@ -545,6 +547,8 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 		lasted += waitsForAReset
 	}
 	cut, home, blamed := w.cut[id], w.account(c.was), w.blamed[id]
+	lender := w.account(c.lent)
+	lentStill := lender != nil && began.Before(lender.Pauses)
 	couldStay := home != nil && home.can(c.model, began) && home.can(c.model, now) && now.Sub(home.rolled) > settles
 	w.mu.Unlock()
 	broke := func(promise, format string, args ...any) {
@@ -609,7 +613,14 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 	case moved && boxSilent > 0 && !back && boxSilent < patience-time.Minute:
 		broke(silentBox, "went from %s to %s, though its box had said nothing for only %v", c.was, a.By, boxSilent.Round(time.Second))
 	case moved && (boxSilent == 0 || back && boxSilent < patience-time.Minute):
-		broke(warmChatStays, "went from %s to %s, %v after its last answer, by the books %s", c.was, a.By, began.Sub(c.last).Round(time.Second), w.books(c.was))
+		how := ""
+		switch {
+		case a.By == c.putOffBy:
+			how = ", which had put it off before"
+		case lentStill:
+			how = ", the next one that it is lent to while its own account pauses"
+		}
+		broke(warmChatStays, "went from %s to %s%s, %v after its last answer, by the books %s", c.was, a.By, how, began.Sub(c.last).Round(time.Second), w.books(c.was))
 	}
 	// A turn that another machine may be running is for its agent alone to send again.
 	mayRun := a.By != "" && a.Code != 200 && away && by(w, a.By) != nil && c.from != nil && by(w, a.By).machine != c.from.id
@@ -676,8 +687,7 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 	}
 	w.mu.Lock()
 	server := w.account(a.By)
-	lender := w.account(c.lent)
-	stillLent := lender != nil && a.By == c.was && began.Before(lender.Pauses) // it goes back when its account takes turns again
+	pauses := warm && home != nil && began.Before(home.Pauses)
 	pinnedOnly, kept := server != nil && server.PinnedOnly, server != nil && server.Keeps > 0 && server.Week > 100-server.Keeps+2 && server.WeekRolls.Sub(now) > day
 	w.mu.Unlock()
 	if c.pin == "" && pinnedOnly {
@@ -715,9 +725,9 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 	switch {
 	case a.By != "" && a.Whole:
 		switch {
-		case leftBy || boxSilent > 0 || c.crowded:
+		case leftBy || boxSilent > 0 || c.crowded || pauses && a.By != c.was:
 			c.lent = c.was
-		case !stillLent:
+		case !lentStill: // it goes back when its account takes turns again
 			c.lent = ""
 		}
 		c.was, c.last, c.turnedAway = a.By, now, false
