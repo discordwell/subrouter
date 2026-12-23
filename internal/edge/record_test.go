@@ -67,6 +67,9 @@ func (m *Machine) shows(rows []Row, now time.Time) {
 			heard = heard[1:]
 		}
 		last := heard[len(heard)-1]
+		if before := m.since.Sub(last.at); before > 0 && before < time.Minute && now.Sub(m.since) < 10*time.Minute {
+			continue // it heard that in its last minute, and need not have written it down
+		}
 		for _, w := range row.Windows {
 			name, which, told := "week", 0, func(t Told) (int, time.Time) { return t.week, t.weekRolls }
 			switch {
