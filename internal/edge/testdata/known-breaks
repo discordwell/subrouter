@@ -41,3 +41,4 @@ step 15 | outage-waited-out | a-worker-is-replaced-in-the-middle-of-a-claim | 50
 step 15 | outage-waited-out | an-update-in-the-middle-of-a-claim | 503 "no non-exhausted
 step 15 | reset-once-never-lapses | a-machine-starts-in-the-last-hour-of-a-reset | a reset for Codex ran out unused
 step 1 | outage-waited-out | an-update-in-the-middle-of-a-claim | it is told to wait
+step 10 | silent-box | a-chat-goes-on-elsewhere-while-its-box-is-silent | went from b1 to c1

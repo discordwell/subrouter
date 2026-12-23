@@ -65,11 +65,12 @@ type Chat struct {
 	dial       func(ctx context.Context, network, address string) (net.Conn, error)
 	socket     *websocket.Conn // Codex keeps one for a chat
 	sockets    bool
-	turnedAway bool // refused since its last answer, while its account could not serve it
-	crowded    bool // its account ran as many turns as it may when the last one began, and lends the next to another
-	reopened   bool // the last turn found its socket dead
-	long       int  // bytes of history in its next turn
-	aside      bool // not a turn of the chat itself, so it may go to any account
+	turnedAway bool           // refused since its last answer, while its account could not serve it
+	crowded    bool           // its account ran as many turns as it may when the last one began, and lends the next to another
+	reopened   bool           // the last turn found its socket dead
+	long       int            // bytes of history in its next turn
+	aside      bool           // not a turn of the chat itself, so it may go to any account
+	heard      map[int32]bool // the machines that had a turn of it: those that it ran on, and those that answered
 }
 
 // Answered is what an agent gets for one turn, and by whom the provider's books say that it was answered.
@@ -425,9 +426,27 @@ const (
 	warmth   = 55 * time.Minute // a chat's cache is warm for an hour, less what a turn may take
 )
 
+// machineOf is where an account lives.
+func (w *World) machineOf(account string) int32 {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if a := w.account(account); a != nil {
+		return a.machine
+	}
+	return 0
+}
+
 // judged holds one turn against the promises. Everything it uses is what the agent got or what the providers wrote down.
 func (w *World) judged(c *Chat, id string, a *Answered, before []string, began time.Time) {
 	now := time.Now()
+	defer func() {
+		if c.from != nil && a.By != "" {
+			if c.heard == nil {
+				c.heard = map[int32]bool{}
+			}
+			c.heard[c.from.id], c.heard[w.machineOf(a.By)] = true, true
+		}
+	}()
 	after := c.able(began, now)
 	var able []string // could answer it from its beginning to its end
 	for _, name := range before {
@@ -496,6 +515,8 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 	warm := c.was != "" && !c.aside && c.name != "" && began.Sub(c.last) < warmth && c.pin == ""
 	moved := warm && a.By != "" && a.By != c.was && couldStay && !leftBy && !c.crowded && left > 0 && a.By != c.lent && !c.turnedAway
 	switch {
+	case moved && boxSilent > 0 && !c.heard[c.from.id] && !c.heard[w.machineOf(a.By)]:
+		// Somebody goes on with it on another machine while its box is silent. Nobody who answers can know that it is warm.
 	case moved && boxSilent > 0 && boxSilent < patience-time.Minute:
 		broke(silentBox, "went from %s to %s, though its box had said nothing for only %v", c.was, a.By, boxSilent.Round(time.Second))
 	case moved && boxSilent == 0:
