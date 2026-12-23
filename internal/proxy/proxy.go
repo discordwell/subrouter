@@ -7274,8 +7274,10 @@ func (s Server) redeemAccount(ctx context.Context, account accounts.Account, ask
 	work, cancel := context.WithTimeout(context.WithoutCancel(ctx), codexRedeemRateLimitBound+time.Minute)
 	defer cancel()
 	pacer := &resetPacer{patient: ask.patient, bound: codexRedeemRateLimitBound}
+	var sentAt time.Time
 	for {
 		s.claimGoesOut(account, ask.auto, goesOut)
+		sentAt = time.Now()
 		var redeemed accounts.RateLimitResetCredit
 		redeemed, err = accounts.ConsumeRateLimitResetCredit(work, ref.client, account, credit, goesOut.id)
 		var answered *accounts.RateLimitResetConsumeError
@@ -7327,7 +7329,7 @@ func (s Server) redeemAccount(ctx context.Context, account accounts.Account, ask
 	// read after it gets (§102.1).
 	ref.sharedHeldResets().forgetCredit(account.ID, credit.ID)
 	s.noteResetClaimed(account, resetClaimed{kind: kind, block: codexBlockAfterRedeem(before.ComplimentaryReset),
-		before: before.Windows, beforeAt: beforeAt, meters: codexGivenBack(before.Windows, time.Now())})
+		before: before.Windows, beforeAt: beforeAt, meters: codexGivenBack(before.Windows, sentAt)})
 	// The 429 that cooked the account also paused its admission gate; every
 	// redeem path comes through here, so the reset ends the pause here.
 	s.admissionGate().clearAccount(schedulerAccountProvider(accounts.ProviderCodex), account.ID)

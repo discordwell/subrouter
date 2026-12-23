@@ -29,12 +29,10 @@ const (
 	// autoResetClaimFloor: never two automatic claims on one account within
 	// it, whatever the readings say.
 	autoResetClaimFloor = 10 * time.Minute
-	// autoResetClaudePatience is how long an automatic Claude claim may spend
-	// before it sends: on the account's claim lock, its reads, and Anthropic's
-	// 429s on the reset routes (claudeReset's caller context). The claim and
-	// the re-read after it (claudeResetClaimReserve) then still fit inside the
-	// turns' wait.
-	autoResetClaudePatience = 2*time.Minute + 15*time.Second
+	// autoResetClaudeTime is what an automatic Claude claim has in all, from the wait
+	// for the account's claim lock to the reading after it. claudeReset keeps
+	// claudeResetClaimReserve of it for the last request and that reading.
+	autoResetClaudeTime = 3 * time.Minute
 	// autoResetBackUsed is how used a meter may read and count as back after
 	// a claim: half. A reset gives the meter back whole (the week or Fable
 	// meter reads 0%), so a reading near the limit after a claim says it did
@@ -53,7 +51,7 @@ const (
 // on. Claude Code waits 600 s for an answer's headers (§58); Codex's redeem
 // takes seconds. Vars only so tests do not sit through them.
 var (
-	autoResetClaudeWait = autoResetClaudePatience + claudeResetClaimReserve
+	autoResetClaudeWait = autoResetClaudeTime
 	autoResetCodexWait  = time.Minute
 )
 
@@ -615,7 +613,7 @@ func (s Server) finishAutoResetClaim(key string, claim *autoResetClaim, d AutoRe
 func (s Server) autoResetClaimClaude(account accounts.Account, running *autoResetClaim, grant string, f autoResetFacts) (autoResetClaimResult, []accounts.UsageWindow, resetReadAfter) {
 	work, cancelWork := context.WithTimeout(context.Background(), ClaudeResetBudget)
 	defer cancelWork()
-	caller, cancelCaller := context.WithTimeout(work, autoResetClaudePatience)
+	caller, cancelCaller := context.WithTimeout(work, autoResetClaudeTime)
 	defer cancelCaller()
 	claim, asked := false, time.Now()
 	memory := s.AccountRef.sharedAutoResets()

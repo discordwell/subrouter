@@ -395,7 +395,7 @@ func (s Server) claudeReset(work, caller context.Context, request ClaudeResetReq
 		// The wait for another claim on this account ends in time to leave
 		// this one its claim and re-read (claudeResetClaimReserve).
 		lockCtx := caller
-		if deadline, ok := work.Deadline(); ok {
+		if deadline, ok := caller.Deadline(); ok {
 			var cancelLock context.CancelFunc
 			lockCtx, cancelLock = context.WithDeadline(caller, deadline.Add(-claudeResetClaimReserve))
 			defer cancelLock()
@@ -604,7 +604,7 @@ func (s Server) claudeReset(work, caller context.Context, request ClaudeResetReq
 		response.Refusal = "the caller went away before the claim was sent; nothing was claimed"
 		return response, http.StatusOK
 	}
-	if deadline, ok := work.Deadline(); ok && time.Until(deadline) < claudeResetClaimReserve {
+	if deadline, ok := caller.Deadline(); ok && time.Until(deadline) < claudeResetClaimReserve {
 		// The reads and waits spent the call's time: a claim sent now could
 		// be cut off before its answer, and "may have landed" is worse than
 		// "try again".
@@ -681,7 +681,7 @@ func (s Server) claudeReset(work, caller context.Context, request ClaudeResetReq
 		// any reading (§102.1).
 		s.noteResetClaimed(account, resetClaimed{
 			kind: string(grant.Kind()), block: claudeBlockAfterClaim(state.status, grant.ID, time.Now()),
-			before: state.windows, beforeAt: state.at, meters: claudeGivenBack(claim.Cleared, grant.Clears, state.windows, time.Now()),
+			before: state.windows, beforeAt: state.at, meters: claudeGivenBack(claim.Cleared, grant.Clears, state.windows, state.at),
 		})
 	case asks && claim.Result == agentclaude.ResetResultAlreadyUsed:
 		// By the earlier claim, whose request this was.
