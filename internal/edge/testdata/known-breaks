@@ -73,3 +73,4 @@ step 10 | silent-box | shared-resets | went from
 step 10 | silent-box | a-chat-gives-up-on-its-box-and-comes-back | and it still waits though m1-2 has room
 step 10 | silent-box | a-box | no other box has room, and it still waits though
 step 19 | shown-as-told | what-a-refusal-teaches | says that the chat lives on
+step 16 | shown-as-told | shared-resets | claude-haiku-5 at

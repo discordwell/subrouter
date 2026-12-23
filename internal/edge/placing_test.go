@@ -127,7 +127,7 @@ func (m *Machine) knowsItsChats(rows []Row, now time.Time) {
 			continue
 		}
 		if now.Sub(c.wrong) < 90*time.Second {
-			m.lab.judge.broke(shownAsTold, "%s at %s: %s says that the chat lives on %s, and %s answered it last, %v before", c.name, now.UTC().Format("Mon 15:04:05"), m.name, says, c.was, now.Sub(c.last).Round(time.Second))
+			m.lab.judge.broke(shownAsTold, "%s, %s at %s: %s says that the chat lives on %s, and %s answered it last, %v before", c.name, c.model, now.UTC().Format("Mon 15:04:05"), m.name, says, c.was, now.Sub(c.last).Round(time.Second))
 		}
 		c.wrong = now
 	}
@@ -136,7 +136,7 @@ func (m *Machine) knowsItsChats(rows []Row, now time.Time) {
 // takesChats holds what the page says of whether an account takes a new chat, which a pinned start and a status line go by,
 // against its provider's books.
 func (m *Machine) takesChats(a *Account, row *Row, heard []Told, now time.Time) {
-	if row.Normalized == nil || a.Own || a.PinnedOnly || row.Normalized.NewSession.Reason == "pin_only" || a.Keeps > 0 || a.OnHold || a.Meters == byUse || now.Before(a.catchesUp) || now.Sub(m.since) < shownWithin {
+	if row.Normalized == nil || a.Own || a.PinnedOnly || row.Normalized.NewSession.Reason == "pin_only" || a.Keeps > 0 || a.OnHold || a.Meters == byUse || now.Before(a.catchesUp) || now.Sub(m.since) < shownWithin || heard[len(heard)-1].at.Before(m.forgot) {
 		return
 	}
 	says, last := row.Normalized.NewSession, heard[len(heard)-1]

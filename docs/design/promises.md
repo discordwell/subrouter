@@ -24,13 +24,13 @@ Held by `a-closed-lid`, `an-outage-of-an-hour`, `the-lid-closes-on-a-box`, `the-
 
 A turn is served while any account on any reachable box can serve it, except the turn of a warm chat that waits for its silent box.
 
-Held by every turn of every scenario and world.
+Held by every turn of every scenario and world, and for a claude that somebody starts without Subrouter by `where-a-bare-claude-starts`.
 
 ### Outage waited out
 
 A turn waits out an outage of up to 8 minutes. Then the client gets a status that it tries again: never a 401 of a provider or of another machine, and never a wait of over 60 seconds.
 
-Held by `an-outage-of-five-minutes`, `packets-vanish-for-five-minutes`, `an-outage-of-an-hour`, `the-provider-is-gone-for-the-laptop-alone`, `no-login-is-left` and the worlds with faults.
+Held by `an-outage-of-five-minutes`, `packets-vanish-for-five-minutes`, `an-outage-of-an-hour`, `the-provider-is-gone-for-the-laptop-alone`, `forty-chats-begin-while-only-the-box-has-a-way-out`, `more-chats-wait-than-a-daemon-keeps`, `no-login-is-left` and the worlds with faults.
 
 ### Answer whole
 
@@ -84,7 +84,7 @@ Held by `a-box-forgets-the-tokens-for-a-moment` for one thing: a box's refusal o
 
 A chat waits 15 minutes for a box that answers nothing. Then it moves for good, to another box first, and to this machine only when every other box is down too or has no room. A chat with which somebody goes on on another machine meanwhile starts anew there, if neither that machine nor a box that answers has had it before: nobody can know then that it is warm.
 
-Held by `a-box-is-gone-for-good`, `a-chat-goes-on-elsewhere-while-its-box-is-silent`, `a-box-is-gone-for-a-rented-machine`, `one-of-two-boxes-dies`, `a-box-that-takes-and-never-answers`, `the-laptops-network-refuses-for-twenty-minutes`, `nobody-has-room-and-a-box-is-gone`, `every-connection-to-the-box-is-dead` and the worlds `a-box`, `two-boxes` and `rented`. Most sessions run behind a plain tunnel to one box, where nothing of ours holds a turn: the worlds `tunnels`.
+Held by `a-box-is-gone-for-good`, `a-chat-goes-on-elsewhere-while-its-box-is-silent`, `a-box-is-gone-for-a-rented-machine`, `one-of-two-boxes-dies`, `a-box-that-takes-and-never-answers`, `the-laptops-network-refuses-for-twenty-minutes`, `nobody-has-room-and-a-box-is-gone`, `every-connection-to-the-box-is-dead`, `thirty-chats-of-a-box-that-is-gone`, `two-turns-of-a-chat-while-it-gets-a-new-place`, `a-chat-gives-up-on-its-box-and-comes-back`, `a-command-starts-a-box` and the worlds `a-box`, `two-boxes` and `rented`. Most sessions run behind a plain tunnel to one box, where nothing of ours holds a turn: the worlds `tunnels`.
 
 ### Reset once, never lapses
 
@@ -108,13 +108,13 @@ Held by `haiku-goes-on` and `haiku-when-every-week-is-spent`.
 
 An account is used to the last percent of its week, and one that would lose a week is used first, however far off its roll is.
 
-Held by `nobody-may-look-at-the-limits-for-an-hour`, for a box whose limits only its answers tell. The rest is not tested yet.
+Held by every turn of every scenario and world that begins a chat or moves one: it never passes over an account that nobody has used for an hour, whose week is lost sooner and of which more is left. By `nobody-may-look-at-the-limits-for-an-hour`, for a box whose limits only its answers tell.
 
 ### Pin served or refused
 
 A pin gets its account wherever it lives, or a refusal that names it and that the client does not send again. While a box that may have it is out of reach, the turn waits.
 
-Held by `a-pin`, and by `a-pin-on-a-box` for an account that lives there. `a-pinned-chat-whose-box-is-gone` has the box out of reach. The name of an account counts only from a machine with a daemon of its own: from a client's token a box drops it (PATCHES §43).
+Held by `a-pin`, by `a-pin-on-a-box` for an account that lives there, by `a-pin-follows-its-account` for one that moves, and by `a-pin-on-an-account-that-cannot-serve` for what is said then. `a-pinned-chat-whose-box-is-gone` has the box out of reach. The name of an account counts only from a machine with a daemon of its own: from a client's token a box drops it (PATCHES §43).
 
 ### Pinned only untouched
 
@@ -126,7 +126,7 @@ Held by `an-account-for-pins`, and `the-profile-of-a-bare-claude` for the profil
 
 A burst puts no more chats on an account than it takes while another account has room.
 
-Held by `forty-chats-at-once`, `twenty-chats-while-a-login-is-renewed`, `chats-that-come-together` and, for chats that leave a spent account together, `the-chats-of-a-spent-account-go-on-where-there-is-room`.
+Held by `forty-chats-at-once`, `twenty-chats-while-a-login-is-renewed`, `chats-that-come-together`, `thirty-chats-of-a-box-that-is-gone` and, for chats that leave a spent account together, `the-chats-of-a-spent-account-go-on-where-there-is-room`.
 
 ### Holdout kept
 
@@ -150,9 +150,9 @@ Held by every refusal with a time in it, and by `both-windows-are-spent`: an acc
 
 ### Shown as told
 
-What a daemon says of an account is what its provider said last, by the usage page or with an answer: each limit, when it rolls, and each saved reset with its end. It says so at the second look at the latest, and what it heard earlier never replaces what it heard later.
+What a daemon says of an account is what its provider said last, by the usage page or with an answer: each limit, when it rolls, and each saved reset with its end. It says so at the second look at the latest, and what it heard earlier never replaces what it heard later. It also says which account answered each chat last, and whether an account takes a new chat, as its books have it.
 
-Held by `what-the-page-says`, `another-login-under-the-same-name`, `accounts-that-openai-counts-otherwise`, `a-week-that-waits-for-its-first-turn`, and by each story and world in which somebody reads the page every minute, `saved-resets` and `shared-resets` among them. What a refusal is worth until the limit rolls, over a restart, an update and on a box, is on the tapes of `what-a-refusal-teaches` and `what-a-refusal-on-a-box-teaches`, and what is left when a file of the daemon is torn on that of `what-the-daemon-wrote-down-is-torn`.
+Held by `what-the-page-says`, `what-the-daemon-says-of-its-chats`, `what-each-account-has-used`, `another-login-under-the-same-name`, `accounts-that-openai-counts-otherwise`, `a-week-that-waits-for-its-first-turn`, and by each story and world in which somebody reads the page every minute, `saved-resets` and `shared-resets` among them. What a refusal is worth until the limit rolls, over a restart, an update and on a box, is on the tapes of `what-a-refusal-teaches` and `what-a-refusal-on-a-box-teaches`, and what is left when a file of the daemon is torn on that of `what-the-daemon-wrote-down-is-torn`. What a status line, a launcher and the scripts of a deploy read is on that of `what-other-programs-read`.
 
 ### Update without a gap
 

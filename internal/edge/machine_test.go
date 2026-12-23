@@ -74,6 +74,7 @@ type Machine struct {
 	busyKeychain time.Duration     // how long it takes to answer
 	release      int               // which version of the program: 0 for the newest, 1 and 2 for those of EDGE_OLD=<commit>,<commit>
 	since        time.Time         // its program's last start, which knows nothing of what was silent before
+	forgot       time.Time         // what it had written down of its accounts was lost then
 	full         atomic.Bool       // its disk has no room
 	tooMany      atomic.Value      // a folder: too many files are open whenever its program opens one in there
 	signing      string            // the account that somebody signs in to here
