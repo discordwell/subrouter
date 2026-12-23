@@ -269,7 +269,7 @@ var claims = []Scenario{
 		d := s.daemon("mac")
 		d.hold(&Account{Name: "a1", Week: 40, WeekRolls: hours(20), Resets: []*Reset{{ID: "week_reset_0", Ends: in(6)}}}, &Account{Name: "a2", Week: 90, WeekRolls: hours(150)})
 		s.watch(d)
-		s.generous = true // a week that comes back in hours is worth more than a reset that lasts for days (the owner, 2026-11-24)
+		// a week that comes back in hours is worth more than a reset that lasts for days (the owner, 2026-11-24)
 		s.work(d, opus)
 	}},
 	{"two-codex-credits", virtual, func(s *Stage) {
@@ -431,32 +431,22 @@ func (s *Stage) watch(d Daemon) {
 // work has three chats use up about a tenth of a week in an hour for twelve hours, so that the daemon sees a pool in need.
 func (s *Stage) work(d Daemon, model string) {
 	s.burn, s.five = 0.3, 5
-	refused := 0
 	s.quietly(func() {
 		var all sync.WaitGroup
 		for i := range 3 {
 			c := d.chat(fmt.Sprintf("w%d", i), model)
 			all.Go(func() {
 				for end := time.Now().Add(12 * time.Hour); time.Now().Before(end); time.Sleep(5 * time.Minute) {
-					if c.until(time.Minute, 3).Code != 200 {
-						refused++
-					}
+					c.until(time.Minute, 3)
 				}
 			})
 		}
 		all.Wait()
 	})
-	saved := ""
 	for _, a := range s.accounts {
 		for _, r := range a.Resets {
 			s.say("%s of %s was claimed %d times", r.ID, a.Name, len(r.Claimed))
-			if len(r.Claimed) == 0 {
-				saved = r.ID
-			}
 		}
-	}
-	if refused > 12 && saved != "" && !s.generous {
-		s.judge.broke(servedWhileAnyoneCan, "chats were refused for hours while %s was saved for them", saved)
 	}
 }
 

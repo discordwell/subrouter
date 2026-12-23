@@ -3,7 +3,7 @@
 step 10 | served-while-anyone-can | rented | 502 "upstream request failed"
 step 10 | silent-box | a-box-is-gone-for-good | it still waits though c1 has room
 step 15 | reset-once-never-lapses | a-reset-that-needs-a-limit-in-its-last-hour | ran out unused
-step 15 | served-while-anyone-can | empty-accounts-hold-resets-and-nobody-looks | chats were refused for hours while
+step 15 | served-while-anyone-can | empty-accounts-hold-resets-and-nobody-looks | with week_reset_0 in hand
 step 16 | served-while-anyone-can | haiku-when-every-week-is-spent | paused after a rate limit
 step 16 | served-while-anyone-can | a-box | claude-haiku-5
 step 16 | warm-chat-stays | a-box | claude-haiku-5
