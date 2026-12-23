@@ -275,6 +275,22 @@ var kinds = []Kind{
 		l.busyDay(draw, with, here, there)
 	}},
 	{"late-answers", (*Lab).thinks},
+	{"tunnels", func(l *Lab, draw *rand.Rand) {
+		// The owner's fleet at the end of 2026: most sessions run on machines whose only way is a tunnel to the main box.
+		with := l.mix(draw)
+		one, two := l.boxes(l.some(draw, with, "b", 1+draw.IntN(3)), l.some(draw, with, "c", 1+draw.IntN(2)))
+		doors := []*Machine{l.tunnelled("here", one), l.tunnelled("there", one)}
+		time.Sleep(time.Minute) // until the box knows their tokens
+		seconds := func(from, to int) time.Duration { return time.Duration(from+draw.IntN(to-from)) * time.Second }
+		short, mute, away := seconds(3, 150), seconds(3, 150), seconds(60, 40*60)
+		l.happens(draw, 4+draw.IntN(7), one.deploy, one.deploy, two.deploy, one.pause(draw), one.restart, l.cuts(draw, doors[0], "one"),
+			func() { l.refuses(one, short) },
+			func() { l.off(one, mute) },
+			func() { l.off(two, away) },
+			func() { l.closed(Trouble{From: doors[1].id, Err: errSilent}, mute) },
+			func() { l.closed(Trouble{From: one.id, To: "provider", Err: noName}, seconds(5, 300)) })
+		l.busyDay(draw, with, doors...)
+	}},
 }
 
 // thinks is a world in which one answer in five begins only after 6 to 106 seconds. Meanwhile the box is replaced, connections

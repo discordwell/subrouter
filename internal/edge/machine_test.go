@@ -56,7 +56,8 @@ type Machine struct {
 	id           int32
 	name, ip     string
 	relays       bool
-	tunnel       bool // it has no program of ours, only a way to one address, and nothing there holds a turn
+	bears        string // the token that its agents bring themselves
+	tunnel       bool   // it has no program of ours, only a way to one address, and nothing there holds a turn
 	home         string
 	env          map[string]string
 	args         []string
@@ -493,6 +494,9 @@ func (m *Machine) sr(...string) { panic("sr runs beside the real binary only") }
 
 // chat is a conversation of an agent on this machine.
 func (m *Machine) chat(name, model string, headers ...string) *Chat {
+	if m.bears != "" {
+		headers = append(headers, "Authorization", "Bearer "+m.bears)
+	}
 	return &Chat{w: m.lab.World, client: m.client(), dial: m.dial, url: "http://" + door, from: m, name: name, model: model, headers: headers}
 }
 
