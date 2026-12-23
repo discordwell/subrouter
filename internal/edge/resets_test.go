@@ -490,6 +490,37 @@ var resets = []Scenario{
 			}
 		}
 	}},
+	{"a-chat-is-only-tried-on-an-account-with-a-reset", virtual, func(s *Stage) {
+		// The account of a chat runs out. For a new chat the choice first takes the other account here, which has 1% left, and
+		// then a box wins the turn. Somebody uses up that 1% elsewhere. Nobody works on the account, and the box has one with its
+		// whole week.
+		mac, box := s.lab.machine("mac"), s.lab.machine("box").box()
+		mac.up()
+		box.up()
+		mac.hold(&Account{Name: "m1", Week: 60, WeekRolls: hours(100)}, &Account{Name: "m2", Week: 99, WeekRolls: hours(150), Resets: []*Reset{reset("week_reset", 500)}})
+		box.hold(&Account{Name: "b1", Week: 58, WeekRolls: hours(53)}, &Account{Name: "b2", Week: 100, WeekRolls: time.Now().Add(5 * time.Minute)})
+		mac.knows(box)
+		s.watch(mac)
+		s.mu.Lock()
+		s.burn, s.five = 1.2, 5
+		s.mu.Unlock()
+		c := mac.chat("s1", opus)
+		c.pin = "m1"
+		s.quietly(func() {
+			for range 30 {
+				c.turn()
+				c.pin = "" // it lives there now
+				time.Sleep(2 * time.Minute)
+			}
+		})
+		s.set("m1", func(a *Account) { a.Week = 100 })
+		c.turn()
+		mac.chat("s2", opus).turn()
+		time.Sleep(3 * time.Minute)
+		s.set("m2", func(a *Account) { a.Week = 100 })
+		time.Sleep(10 * time.Minute)
+		s.say("the reset of m2 is used %s times", s.account("m2").used())
+	}},
 	{"he-uses-a-reset-of-a-box-from-his-laptop", virtual, func(s *Stage) {
 		s.World.byHand = true
 		mac, box := s.lab.machine("mac", "SUBROUTER_AUTO_RESET="), s.lab.machine("box", "SUBROUTER_AUTO_RESET=", "SUBROUTER_PUBLIC_ADMIN=1").box().joins()

@@ -7662,3 +7662,12 @@ The net's builder and the coordinator found ten faults in claims and in what a d
 - Code: `internal/proxy/reset_from_claim.go` (`afterClaimTransport.claims`, `forwardedClaimWait`), `internal/proxy/upstream_attempt.go` (`forwarded`)
 - Tests: `TestTurnsThatCannotWaitLongGetTodaysAnswerAndTheClaimStillRuns` and the net's `a-chat-from-elsewhere-meets-the-limit-of-an-account-with-a-reset`
 - Amends: §93.2 (which turns wait), §101.2
+
+### 171.6. A chat that a box holds asks for no reset here
+
+- What: only a chat that lives on an account here is demand for that account's reset (§93.1). One that a peer holds no longer counts, whatever account stands here for it.
+- Why: a new chat is written down on the account that the choice takes first, and then a box may win the turn. The entry stays. When that account, with 1% left, ran out, its reset was used for the chat, though the chat was on the box and another account had its whole week. An empty account that nobody works on waits its turn (§157).
+- Knobs: none.
+- Code: `internal/proxy/auto_reset.go` (`autoResetWarmSessionOn`)
+- Tests: the net's `a-chat-is-only-tried-on-an-account-with-a-reset`, in which the reset was used before the change, and its worlds of kind `shared-resets`
+- Amends: §93.1 (what demand on an account is), §157
