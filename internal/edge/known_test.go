@@ -5,9 +5,11 @@ package edge
 import (
 	"flag"
 	"fmt"
+	"math"
 	"os"
 	"runtime/debug"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -19,7 +21,27 @@ import (
 type knownBreak struct {
 	step, promise, where, words string
 	seen                        int
-	worlds                      map[string]int // how often it came up in each world, and what came first there
+	worlds                      map[string]int // how often it came up in each world
+	most                        int            // in how many of 25 worlds it may come up, 0 when nobody has counted
+}
+
+// A line about a kind of world hides whatever breaks its promise there with those words, a new fault too. So
+// testdata/known-breaks-in-worlds says in how many of 25 worlds it may come up. A changed program deals the worlds anew, and
+// the limit leaves room for that: mostOf25 is passed by chance once in 2,000 times. To count again: play a kind with -worlds 80
+// and copy what the lines "known, ..." say.
+const inWorlds = "testdata/known-breaks-in-worlds"
+
+// mostOf25 is a number of 25 worlds that a break hardly ever passes, when it came up in seen of played worlds.
+func mostOf25(seen, played int) int {
+	p := float64(seen+1) / float64(played+2)
+	below, one := 0.0, math.Pow(1-p, 25) // one is the chance of exactly n
+	for n := 0; n < 25; n++ {
+		if below += one; 1-below < 1.0/2000 {
+			return n
+		}
+		one *= float64(25-n) / float64(n+1) * p / (1 - p)
+	}
+	return 25
 }
 
 var (
@@ -54,6 +76,24 @@ func readKnownBreaks() error {
 			continue
 		}
 		knownBreaks = append(knownBreaks, &knownBreak{step: f[0], promise: f[1], where: f[2], words: f[3]})
+	}
+	if text, err = os.ReadFile(inWorlds); err != nil {
+		return err
+	}
+	for line := range strings.Lines(string(text)) {
+		if line = strings.TrimSpace(line); line == "" || line[0] == '#' {
+			continue
+		}
+		f := strings.Split(line, " | ")
+		most, err := strconv.Atoi(f[len(f)-1])
+		if len(f) != 4 || err != nil {
+			return fmt.Errorf("%s: a line is: kind of world | promise | words of the break | in how many of 25 worlds at most. Not %q", inWorlds, line)
+		}
+		for _, k := range knownBreaks { // one that is not on the list any more is no harm
+			if k.where == f[0] && k.promise == f[1] && k.words == f[2] {
+				k.most = most
+			}
+		}
 	}
 	return nil
 }

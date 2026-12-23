@@ -694,9 +694,13 @@ func TestWorlds(t *testing.T) {
 			}
 			t.Logf("%d worlds, %d turns, %d of them judged", last-first+1, turns, judged)
 			for _, b := range knownBreaks {
-				if b.where == k.name && b.seen > 0 {
-					t.Logf("known, %d times in %d worlds: %s | %s | %s. %v", b.seen, len(b.worlds), b.step, b.promise, b.words, b.worlds)
+				if b.where != k.name || b.seen == 0 {
+					continue
 				}
+				if *worlds == 25 && *seed == 0 && b.most > 0 && len(b.worlds) > b.most {
+					t.Errorf("broken: %s: the list of known breaks hides %q in %d of 25 worlds, and it came up in %d at most. Take the line out for a moment, and see what is new", b.promise, b.words, len(b.worlds), b.most)
+				}
+				t.Logf("known, %d times in %d worlds: %s | %s | %s. At most %d of 25. %v", b.seen, len(b.worlds), b.step, b.promise, b.words, mostOf25(len(b.worlds), last-first+1), b.worlds)
 			}
 		})
 	}
