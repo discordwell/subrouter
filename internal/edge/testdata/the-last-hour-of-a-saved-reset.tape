@@ -1,15 +1,15 @@
 a third of the week is used: week_reset of a0 after 3h00, 1h00 before it ends. 0 of 180 turns refused, 0 moves, now on a0 a0 a0, none slower than 1 s
 a third is used, and nobody works or looks: week_reset of a1 after 3h00, 1h00 before it ends
-nothing is used: nothing used
-the week rolls half an hour before the end, and nobody works: nothing used
+nothing is used: nothing used, said aloud 1 times
+the week rolls half an hour before the end, and nobody works: nothing used, said aloud 2 times
 the week rolls half an hour before the end, and three chats work: week_reset of a4 after 1h25, 2h35 before it ends. 0 of 180 turns refused, 0 moves, now on a4 a4 a4, none slower than 1 s
 two end together, and the second one lasts: week_reset_0 of a5 after 3h00, 1h00 before it ends. 0 of 216 turns refused, 0 moves, now on a5 a5 a5, none slower than 1 s
 two end in the same hour: week_reset_0 of a6 after 3h00, 1h00 before it ends, week_reset_1 of a6 after 3h30, 1h00 before it ends. 0 of 216 turns refused, 0 moves, now on a6 a6 a6, none slower than 1 s
 a third of Fable is used, and the reset is one for Fable: fable_reset of a7 after 3h00, 1h00 before it ends. 0 of 180 turns refused, 0 moves, now on a7 a7 a7, none slower than 1 s
-a third of the week is used but nothing of Fable, and the reset is one for Fable: nothing used. 0 of 180 turns refused, 0 moves, now on a8 a8 a8, none slower than 1 s
+a third of the week is used but nothing of Fable, and the reset is one for Fable: nothing used, said aloud 1 times. 0 of 180 turns refused, 0 moves, now on a8 a8 a8, none slower than 1 s
 Codex, and more is used than time has gone by: credit of a9 after 3h00, 1h00 before it ends. 0 of 180 turns refused, 0 moves, now on a9 a9 a9, none slower than 1 s
-Codex, and less is used than time has gone by: nothing used. 0 of 180 turns refused, 0 moves, now on a10 a10 a10, none slower than 1 s
-on an account that is kept for pinned sessions: nothing used
+Codex, and less is used than time has gone by: nothing used, said aloud 1 times. 0 of 180 turns refused, 0 moves, now on a10 a10 a10, none slower than 1 s
+on an account that is kept for pinned sessions: nothing used, said aloud 1 times
 on a machine that may not use resets: nothing used
 on a machine that nobody told to use resets: nothing used
 Codex, on a machine that nobody told to use resets: nothing used
