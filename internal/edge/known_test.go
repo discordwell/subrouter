@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -25,11 +26,20 @@ var (
 	knownMu     sync.Mutex
 )
 
+// withFront is whether the program under test was built with the front, which ends step 10: none of its lines counts then.
+func withFront() bool {
+	info, _ := debug.ReadBuildInfo()
+	return slices.ContainsFunc(info.Settings, func(s debug.BuildSetting) bool {
+		return s.Key == "-tags" && slices.Contains(strings.Split(s.Value, ","), "subrouter_front")
+	})
+}
+
 func readKnownBreaks() error {
 	text, err := os.ReadFile("testdata/known-breaks")
 	if err != nil {
 		return err
 	}
+	front := withFront()
 	for line := range strings.Lines(string(text)) {
 		line = strings.TrimSpace(line)
 		if line == "" || line[0] == '#' {
@@ -38,6 +48,9 @@ func readKnownBreaks() error {
 		f := strings.Split(line, " | ")
 		if len(f) != 4 || !strings.HasPrefix(f[0], "step ") {
 			return fmt.Errorf("testdata/known-breaks: a line is: step N | promise | world or scenario | words of the break. Not %q", line)
+		}
+		if front && f[0] == "step 10" {
+			continue
 		}
 		knownBreaks = append(knownBreaks, &knownBreak{step: f[0], promise: f[1], where: f[2], words: f[3]})
 	}
