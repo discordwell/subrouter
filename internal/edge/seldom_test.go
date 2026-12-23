@@ -209,6 +209,51 @@ var seldom = []Scenario{
 			s.say("it takes less than two minutes: %v", a.Took < 2*time.Minute)
 		}
 	}},
+	{"where-a-bare-claude-starts", virtual, func(s *Stage) {
+		// The daemon puts one of its accounts where Claude Code finds it when somebody starts it without Subrouter. He notices when
+		// that one can serve nobody.
+		for n, c := range []struct {
+			words string
+			hits  func(*Account) // what happens to the account that it stands on
+			env   string
+		}{
+			{"nothing happens", func(*Account) {}, ""},
+			{"its week is used up", func(a *Account) { a.Week = 100 }, ""},
+			{"its five hours are used up", func(a *Account) { a.Five, a.FiveRolls = 100, time.Now().Add(4*time.Hour) }, ""},
+			{"its login has ended", func(a *Account) { a.Dead = true }, ""},
+			{"its owner keeps a fifth of its week", func(a *Account) { a.Week, a.Keeps = 85, 20 }, "SUBROUTER_RESERVED_ACCOUNTS=a1-%[1]d=0.2,a2-%[1]d=0.2,a3-%[1]d=0.2"},
+		} {
+			if c.env != "" {
+				c.env = fmt.Sprintf(c.env, n)
+			}
+			m := s.lab.machine(fmt.Sprintf("m%d", n), c.env)
+			m.up()
+			for i, a := range []*Account{{Week: 40, WeekRolls: hours(18)}, {Week: 30, WeekRolls: hours(60)}, {Week: 50, WeekRolls: hours(130)}} {
+				a.Name = fmt.Sprintf("a%d-%d", i+1, n)
+				m.hold(a)
+			}
+			time.Sleep(25 * time.Minute)
+			first := m.active()
+			s.set(first, c.hits)
+			m.chat(fmt.Sprintf("m%d-c", n), opus).turn()
+			seen := []string{}
+			for range 3 {
+				time.Sleep(25 * time.Minute)
+				now := m.active()
+				if len(seen) == 0 || seen[len(seen)-1] != now {
+					seen = append(seen, now)
+				}
+				s.mu.Lock()
+				a := s.account(now)
+				if ok := a.can(opus, time.Now()); !ok {
+					s.judge.broke(servedWhileAnyoneCan, "%s: a bare claude starts on %s, which can serve nobody, though others can", c.words, now)
+				}
+				s.mu.Unlock()
+			}
+			s.say("a bare claude starts on %s, and %s. Within 75 minutes: %s", first, c.words, strings.Join(seen, ", then "))
+			m.leaves()
+		}
+	}},
 	{"a-pin-on-an-account-that-cannot-serve", virtual, func(s *Stage) {
 		// Whoever named an account is told what is wrong with it, and whether to try again.
 		accounts := func(where string) []*Account {
