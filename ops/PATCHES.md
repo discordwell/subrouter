@@ -7628,7 +7628,7 @@ The net's builder and the coordinator found ten faults in claims and in what a d
 - What stays: a claim whose answer got lost gives back nothing until a reading says so. A peer still ranks only an account that was read lately (§31), so the new conversations of a laptop find a box's account once the box has had one answer or one page from it. The mark lives in memory, so after a restart such an account is unknown again until it is read. The rebuilt pool keeps it on disk.
 - Knobs: none.
 - Code: `internal/proxy/reset_from_claim.go` (`givenBack`, `claudeGivenBack`, `codexGivenBack`, `withoutMeters`, `withResetsFromClaims`, `attemptSent`), `internal/proxy/auto_reset_idle.go` (`whole`), `internal/proxy/budget.go` (`budgetAccount`), `internal/proxy/auto_reset.go` (`autoResetMeterOf`, `autoResetReadingsIn`), `internal/accounts/codex_usage.go` (`FromClaim`)
-- Tests: `TestAFigureFromBeforeTheClaimIsNotShownOrRankedOn` and its neighbours, which asked for no figure before, and the net's `two-boxes-and-one-need` and `what-was-said-before-a-claim`
+- Tests: `TestAFigureFromBeforeTheClaimIsNotShownOrRankedOn` and its neighbours, which asked for no figure before, `TestAFableFigureFromBeforeTheClaimIsNoReadingAfterIt` (the mark settles no claim), `TestTheAnswerAfterTheClaimFillsTheMetersIn`, and the net's `two-boxes-and-one-need` and `what-was-said-before-a-claim`
 - Amends: §102.1 (part D: what stands for a meter that a claim gave back), §146.1 (a missing or stale week), §157 (which account goes first)
 
 ### 171.3. A refusal from before a claim is no news after it
@@ -7640,7 +7640,7 @@ The net's builder and the coordinator found ten faults in claims and in what a d
 - Not covered: a request too large to be kept is not sent again, and its refusal marks the account as before.
 - Knobs: none.
 - Code: `internal/proxy/reset_from_claim.go` (`afterClaimTransport`, `claimedReset.over`), `internal/proxy/upstream_attempt.go` (`inflightAttemptTransport`), `internal/proxy/proxy.go` (`copyWebSocketMessages`)
-- Tests: the net's `what-was-said-before-a-claim`. Its Codex rows named the pinned account by its address, which a daemon does not know, so no turn of theirs had crossed a claim before.
+- Tests: `TestARefusalFromBeforeTheClaimMovesNobody` and the net's `what-was-said-before-a-claim`. Its Codex rows named the pinned account by its address, which a daemon does not know, so no turn of theirs had crossed a claim before.
 - Amends: §93.2 (what a refusal at the wall does), §102.1 (what is measured before a claim)
 
 ### 171.4. A Claude claim at the limit waits out two 429s
@@ -7682,7 +7682,7 @@ The net's builder and the coordinator found ten faults in claims and in what a d
 - Not covered: a client that leaves later, while an account here answers its turn, is logged as before (§39).
 - Knobs: none.
 - Code: `internal/proxy/request_progress.go` (`toPeer`, `waitsFor`, `clientLeft`), `internal/proxy/remote_pool.go` (`forwardToPeer`), `internal/proxy/proxy.go`
-- Test: `TestATurnWhoseClientLeftEndsThere`
+- Tests: `TestATurnWhoseClientLeftEndsThere`, `TestATurnWhoseClientLeavesDuringRefreshEndsThere`
 - Amends: §33, §39 (what is logged when a client hangs up)
 
 ### 171.8. OpenAI's own time for the next usage read is kept
