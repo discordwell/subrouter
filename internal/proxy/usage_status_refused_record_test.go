@@ -1,7 +1,9 @@
 package proxy
 
 import (
+	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -62,6 +64,58 @@ func TestUsageStatusesNeverBackfillARecordTheIsolationGateRefuses(t *testing.T) 
 		}
 		if len(row.Windows) != 0 {
 			t.Fatalf("%s: the refused record's row was backfilled with the meters it had while it served: %+v", sweep, row.Windows)
+		}
+	}
+}
+
+// `sr status` shows what this page says of a Codex record: whether the daemon
+// serves it, and why not. Two records of one login carry the workspace that
+// tells them apart, and one alone keeps its bare name.
+func TestUsageStatusSaysWhichCodexRecordsItServes(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("SUBROUTER_STATE_DIR", t.TempDir())
+	store := accounts.CodexStore{Dir: t.TempDir(), DisableActiveAuthSync: true, RequireIsolatedOAuth: true}
+	save := func(key, email, workspace string, origin accounts.CodexOAuthCredentialOrigin) {
+		t.Helper()
+		stored := proxyStoredOAuthAccount(email, workspace, time.Now().Add(8*24*time.Hour))
+		stored.Email, stored.OAuthCredentialOrigin, stored.Auth.Tokens.AccountID = key, origin, workspace
+		if err := store.SaveStored(stored); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first, second := "1111aaaa-0000-4000-8000-000000000001", "2222bbbb-0000-4000-8000-000000000002"
+	save("alice#1", "alice@example.com", first, accounts.CodexOAuthOriginIsolatedServerLogin)
+	save("alice#2", "alice@example.com", second, "")
+	save("bob@example.com", "bob@example.com", "bob", accounts.CodexOAuthOriginInteractiveImport)
+	if err := store.SaveStored(accounts.StoredCodexAccount{Email: "apikey:work", Auth: accounts.CodexAuthFile{OpenAIAPIKey: "sk-made-up"}}); err != nil {
+		t.Fatal(err)
+	}
+	client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) { return usageOKResponse(), nil })}
+	ref := NewAccountRef(store, storedPoolAccounts(t, store), client)
+	rec := httptest.NewRecorder()
+	Server{AccountRef: ref}.handleUsageStatus(rec, loopbackRequest(http.MethodGet, "/_subrouter/usage-status", ""))
+	var rows []struct {
+		ID      string `json:"id"`
+		Label   string `json:"label"`
+		Serving *bool  `json:"serving"`
+		Why     string `json:"not_serving_reason"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &rows); err != nil || len(rows) != 4 {
+		t.Fatalf("%d rows, %v: %s", len(rows), err, rec.Body)
+	}
+	want := map[string]struct {
+		label   string
+		serving bool
+		why     string
+	}{
+		"alice#1":         {"alice@example.com (workspace 1111aaaa)", true, ""},
+		"alice#2":         {"alice@example.com (workspace 2222bbbb)", false, "legacy"},
+		"bob@example.com": {"bob@example.com", false, "personal-login"},
+		"apikey:work":     {"apikey:work", true, ""},
+	}
+	for _, row := range rows {
+		if w := want[row.ID]; row.Label != w.label || row.Serving == nil || *row.Serving != w.serving || row.Why != w.why {
+			t.Errorf("%s: label %q, serving %v, why %q; want %+v", row.ID, row.Label, row.Serving, row.Why, w)
 		}
 	}
 }

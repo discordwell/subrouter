@@ -44,3 +44,40 @@ func TestRequestTimeExhaustionOverlayLeavesTheCachedWindowsAlone(t *testing.T) {
 		t.Fatalf("measured window = %+v; the overlay wrote into the shared array", got)
 	}
 }
+
+// A mark that keeps an account out stands among the meters as a spent one. The
+// row carries the meters as they were read beside it, and says when the mark
+// is a login that no longer works: `sr status` showed such an account as out
+// of Fable, and a Codex account whose five hours were spent as out of its week.
+func TestARowSaysWhatItsMarkCovers(t *testing.T) {
+	ref := selectacct.NewSchedulerRef(selectacct.NewScheduler(nil))
+	week := []accounts.UsageWindow{{Name: "7d", UsedPercent: 30, LimitWindowSeconds: 7 * 24 * 60 * 60}}
+	var rows []AccountUsageStatus
+	var loaded []accounts.Account
+	for _, id := range []string{"spent", "refused", "well"} {
+		rows = append(rows, AccountUsageStatus{Windows: week,
+			AccountStatus: AccountStatus{ID: id, Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth}})
+		loaded = append(loaded, accounts.Account{ID: id, Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth})
+	}
+	if !ref.MarkCredentialExhaustedForSnapshot(accounts.ProviderCodex, "refused", loaded[1].CredentialIdentity(), time.Now().Add(time.Hour), nil, 1, 1, loaded) {
+		t.Fatal("the refused login was not marked")
+	}
+	ref.MarkExhaustedUntil(accounts.ProviderCodex, "spent", "", time.Now().Add(time.Hour))
+
+	out := Server{SchedulerRef: ref}.withRequestTimeExhaustionWindows(rows)
+
+	for i, want := range []struct {
+		windows, measured int
+		unusable          bool
+	}{{2, 1, false}, {2, 1, true}, {1, 0, false}} {
+		row := out[i]
+		if len(row.Windows) != want.windows || len(row.MeasuredWindows) != want.measured || (row.LoginUnusable != "") != want.unusable {
+			t.Errorf("%s: windows %v, measured %v, login %q", row.ID, row.Windows, row.MeasuredWindows, row.LoginUnusable)
+		}
+	}
+	// An account that was never read has a mark and no meter, and says so.
+	rows[0].Windows = nil
+	if row := (Server{SchedulerRef: ref}).withRequestTimeExhaustionWindows(rows)[0]; row.MeasuredWindows == nil || len(row.MeasuredWindows) != 0 {
+		t.Errorf("measured = %#v, want an empty list", row.MeasuredWindows)
+	}
+}

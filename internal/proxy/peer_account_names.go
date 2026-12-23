@@ -58,6 +58,7 @@ func peerAccountName(row AccountStatus) string {
 		return strings.TrimSpace(row.ID)
 	case row.Provider == accounts.ProviderCodex && row.AuthMode == accounts.AuthModeOAuth:
 		name, _, _ := strings.Cut(strings.TrimSpace(row.Label), " [")
+		name, _, _ = strings.Cut(name, " (workspace ")
 		if name == row.ID && (strings.Contains(name, "#") || !strings.EqualFold(session.NormalizeUserEmail(name), name)) {
 			return ""
 		}

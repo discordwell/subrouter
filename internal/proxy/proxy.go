@@ -2175,6 +2175,18 @@ type AccountUsageStatus struct {
 	// accounts in real mode, published in shadow mode (PATCHES §95.1). Outside
 	// normalized, so nothing ranks on it.
 	WouldChoose *selectacct.ResetChoice `json:"would_choose,omitempty"`
+	// Serving is whether this daemon serves its own Codex record, and
+	// NotServingReason why not (accounts.CodexServingCheck). Absent on every
+	// other row.
+	Serving          *bool                        `json:"serving,omitempty"`
+	NotServingReason accounts.CodexServingRefusal `json:"not_serving_reason,omitempty"`
+	// LoginUnusable is what keeps the account's login from working, from the
+	// turn or the renewal that met it.
+	LoginUnusable string `json:"login_unusable,omitempty"`
+	// MeasuredWindows is the meters as they were read, while a mark of this
+	// daemon stands among Windows as a spent one
+	// (withRequestTimeExhaustionWindows). [] is an account with no reading.
+	MeasuredWindows []accounts.UsageWindow `json:"measured_windows,omitzero"`
 	// UsageFresh is an internal signal used to decide whether a live fetch
 	// succeeded. UsageFetchedAt is the time represented by Windows and is
 	// exposed so clients can distinguish a last-known-good fallback from a
@@ -3769,6 +3781,8 @@ func (r *AccountRef) usageStatusesLive(ctx context.Context) []AccountUsageStatus
 	var wg sync.WaitGroup
 	width := accountFetchConcurrencyFor(len(storedAccounts) + len(claudeProfiles))
 	window := newOrderedFetchWindow(width)
+	serving := accounts.ReadCodexServingCheck()
+	names := accounts.CodexRecordNames(storedAccounts, accounts.StoredCodexAccount.DisplayName)
 	for _, i := range rotatedIndexes(len(storedAccounts), r.nextSweepStart(width)) {
 		i, stored := i, storedAccounts[i]
 		provider := stored.ProviderOrDefault()
@@ -3776,11 +3790,16 @@ func (r *AccountRef) usageStatusesLive(ctx context.Context) []AccountUsageStatus
 			AccountStatus: AccountStatus{
 				ID:       stored.Email,
 				Provider: provider,
-				Label:    stored.DisplayName(),
+				Label:    names[stored.Email],
 				Email:    stored.Email,
 				Source:   stored.SourcePath(r.store),
 			},
 			Active: stored.Email == active,
+		}
+		if provider == accounts.ProviderCodex {
+			status.NotServingReason = serving.Refusal(stored)
+			serves := status.NotServingReason == ""
+			status.Serving = &serves
 		}
 		if stored.IsAPIKey() {
 			status.AuthMode = accounts.AuthModeAPIKey
@@ -5704,7 +5723,14 @@ func (s Server) withRequestTimeExhaustionWindows(statuses []AccountUsageStatus) 
 		// last-good snapshots, the persisted file -- and replacing the
 		// measured window in place wrote this synthetic 100% into them
 		// (and raced concurrent readers of the same array).
-		status.Windows = append([]accounts.UsageWindow(nil), status.Windows...)
+		status.MeasuredWindows = append([]accounts.UsageWindow{}, status.Windows...)
+		status.Windows = slices.Clone(status.MeasuredWindows)
+		if cause, refused := s.SchedulerRef.CredentialRefused(schedulerAccountProvider(status.Provider), status.ID); refused {
+			status.LoginUnusable = "the provider answered 401 Unauthorized to a turn"
+			if cause != nil {
+				status.LoginUnusable = cause.Error()
+			}
+		}
 		updated := false
 		for j := range status.Windows {
 			if status.Windows[j].Name == name {
