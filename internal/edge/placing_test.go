@@ -104,7 +104,7 @@ func (m *Machine) knowsItsChats(rows []Row, now time.Time) {
 		if slices.ContainsFunc(m.lab.chats, func(d *Chat) bool { return d.name == c.name && (d.busy > 0 || d.last.After(c.last)) }) {
 			continue // somebody goes on with it in another window
 		}
-		if home == nil || c.name == "" || len(c.headers) > 0 && c.headers[0] == "X-Claude-Code-Agent-Id" || now.Sub(c.last) > 50*time.Minute || now.Sub(c.last) < 5*time.Second || c.from != m && home.machine != m.id {
+		if home == nil || c.name == "" || c.turnedAway || len(c.headers) > 0 && c.headers[0] == "X-Claude-Code-Agent-Id" || now.Sub(c.last) > 50*time.Minute || now.Sub(c.last) < 5*time.Second || c.from != m && home.machine != m.id {
 			continue
 		}
 		says := "nothing"
@@ -141,7 +141,9 @@ func (m *Machine) takesChats(a *Account, row *Row, heard []Told, now time.Time) 
 	}
 	says, last := row.Normalized.NewSession, heard[len(heard)-1]
 	since := func(when time.Time) bool { return now.Sub(when) < shownWithin+time.Minute }
-	full := func(t Told) bool { return t.week >= 100 && now.Before(t.weekRolls) || t.five >= 100 && now.Before(t.fiveRolls) }
+	full := func(t Told) bool {
+		return t.week >= 100 && now.Before(t.weekRolls) || t.five >= 100 && now.Before(t.fiveRolls)
+	}
 	switch {
 	case says.Eligible && !since(a.rolled) && !since(a.lastClaim()) && !slices.ContainsFunc(heard, func(t Told) bool { return !full(t) }) && a.full(opus, now):
 		a.wrongly(m.lab.judge, 5, now, "%s at %s: the page says that it takes new chats, and it is used up: %d%% of its week, %d%% of its five hours", a.Name, now.UTC().Format("Mon 15:04:05"), last.week, last.five)

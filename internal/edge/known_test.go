@@ -61,17 +61,20 @@ func readKnownBreaks() error {
 func known(where, in string, b Broken) bool {
 	knownMu.Lock()
 	defer knownMu.Unlock()
+	var it *knownBreak // the line that says most of it
 	for _, k := range knownBreaks {
-		if k.promise == b.Promise && k.where == where && strings.Contains(b.What, k.words) {
-			k.seen++
-			if k.worlds == nil {
-				k.worlds = map[string]int{}
-			}
-			k.worlds[in]++
-			return true
+		if k.promise == b.Promise && k.where == where && strings.Contains(b.What, k.words) && (it == nil || len(k.words) > len(it.words)) {
+			it = k
 		}
 	}
-	return false
+	if it == nil {
+		return false
+	}
+	if it.seen++; it.worlds == nil {
+		it.worlds = map[string]int{}
+	}
+	it.worlds[in]++
+	return true
 }
 
 func TestMain(m *testing.M) {

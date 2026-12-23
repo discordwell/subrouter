@@ -97,6 +97,11 @@ const (
 func newLab(dir string, ca authority) *Lab {
 	l := &Lab{World: newWorld(), net: newMemNet(), dir: dir, began: time.Now()}
 	l.World.uses = func(from, to int32) bool { return from == 0 || l.machines[from-1].uses(to) }
+	l.lost = func(machine int32, since time.Time) bool {
+		return slices.ContainsFunc(l.troubles, func(t Trouble) bool {
+			return (t.From == 0 || t.From == machine) && (t.To == "" || t.To == "provider" || slices.Contains(providers, t.To)) && t.Ends.After(since.Add(-time.Second))
+		})
+	}
 	l.versions = func() string { return strings.TrimRight(" "+l.whoRuns(), " ") }
 	for i, name := range providers {
 		l.net.names[name] = fmt.Sprintf("192.0.2.%d", i+1)
