@@ -621,7 +621,7 @@ func (w *World) squandered(a *Account, r *Reset, now time.Time) string {
 		if b.machine != a.machine {
 			known = 6 * time.Minute // a box reads another one's figures every five minutes for this: two that claim at once cost a reset each (PATCHES 157)
 		}
-		if b != a && b.Codex == a.Codex && !b.PinnedOnly && !b.Own && !b.Dead && !b.OnHold && b.Week < 1 && b.Five < 90 && !b.fresh.IsZero() && now.Sub(b.fresh) > known {
+		if b != a && w.uses(a.machine, b.machine) && b.Codex == a.Codex && !b.PinnedOnly && !b.Own && !b.Dead && !b.OnHold && b.Week < 1 && b.Five < 90 && !b.fresh.IsZero() && now.Sub(b.fresh) > known {
 			return fmt.Sprintf("though nobody worked on the account and %s has had its whole week for %v", b.Name, now.Sub(b.fresh).Round(time.Minute))
 		}
 	}

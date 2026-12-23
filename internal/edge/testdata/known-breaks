@@ -71,3 +71,8 @@ step 15 | reset-once-never-lapses | he-names-a-codex-account-by-its-address | us
 step 15 | reset-once-never-lapses | he-and-the-daemon-use-a-reset-at-once | used 1 1, and not 1 0
 step 15 | warm-chat-stays | a-chat-from-elsewhere-meets-the-limit-of-an-account-with-a-reset | a chat from a laptop went from
 step 16 | reset-once-never-lapses | the-last-hour-of-a-saved-reset | for the last two hours: used 0, and not 1
+step 16 | served-while-anyone-can | shared-resets | claude-haiku-5
+step 16 | warm-chat-stays | shared-resets | claude-haiku-5
+step 16 | silent-box | shared-resets | claude-haiku-5
+step 19 | served-while-anyone-can | shared-resets | usage_limit_reached
+step 10 | served-while-anyone-can | shared-resets | would exceed your account's rate limit
