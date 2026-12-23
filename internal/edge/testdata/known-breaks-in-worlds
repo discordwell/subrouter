@@ -1,0 +1,2 @@
+# In how many of 25 worlds a line of known-breaks may come up. known_test.go says how that is counted.
+# kind of world | promise | words of the break | in how many of 25 worlds at most
