@@ -75,7 +75,7 @@ func responseClaudeThirdPartyExtraUsage(response *http.Response) (bool, error) {
 // still take a request (not exhausted, not held out by the controller).
 // Subscription accounts are never returned.
 func (s Server) claudeAPIKeyRetryCandidate(ctx context.Context, poolModel string, tried map[string]struct{}) (accounts.Account, bool) {
-	scheduler := s.scheduler().ForModel(poolModel)
+	scheduler := s.selectionScheduler(poolModel, "")
 	now := time.Now()
 	var keys []accounts.Account
 	for _, candidate := range filterAccountsForProvider(s.accountListContext(ctx), accounts.ProviderClaude) {
@@ -102,7 +102,7 @@ func (s Server) claudeAPIKeyRetryCandidate(ctx context.Context, poolModel string
 	if len(keys) == 0 {
 		return accounts.Account{}, false
 	}
-	picked, err := pickRoutingAccount(scheduler, keys)
+	picked, err := s.goOnWith(ctx, scheduler, keys)
 	if err != nil {
 		return accounts.Account{}, false
 	}

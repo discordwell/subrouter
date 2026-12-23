@@ -101,6 +101,14 @@ func (s Server) openPlacement(agentType, sessionID string) *turnPlacement {
 	return &turnPlacement{active: s.ActiveSessions, store: s.Sessions, key: session.ScopedSessionKey(agentType, sessionID)}
 }
 
+type turnPlacementKey struct{}
+
+// withPlacement carries a turn's placement to the failover that has only the
+// request's context (Server.goOnWith).
+func withPlacement(ctx context.Context, p *turnPlacement) context.Context {
+	return context.WithValue(ctx, turnPlacementKey{}, p)
+}
+
 // choose runs rank on the live counts as they stand, every other placement in
 // flight included, and records its answer as the turn's placement before the
 // next choice reads them. rank gets this daemon's live counts by ScoreKey and
