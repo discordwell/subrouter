@@ -76,22 +76,22 @@ turn n5 claude-opus-5-6 -> 200 hello from b1 (x-subrouter-account b1; x-subroute
 the laptop: sr status says, <nil>:
 Local (this machine)
 
-Claude · Max 20x ($200)         
-Account  Resets  Status         
-───────  ──────  ───────────────
-m1       ?       usage throttled
+Claude · Max 20x ($200) 
+Account  Status         
+───────  ───────────────
+m1       usage throttled
 
 Server: box (https://198.51.100.2:8443)
 
-Claude · Max 20x ($200) · % left                  
-Account  Week  Fable    5h  Rolls   Resets  Status
-───────  ────  ─────  ────  ──────  ──────  ──────
-b1        70%   100%  100%  19h28m  ?       active
+Claude · Max 20x ($200) · % left          
+Account  Week  Fable    5h  Rolls   Status
+───────  ────  ─────  ────  ──────  ──────
+b1        70%   100%  100%  19h28m  active
 
 Total: 2 Claude profiles (2 accounts)
 the box: sr status says, <nil>:
-Claude · Max 20x ($200) · % left                  
-Account  Week  Fable    5h  Rolls   Resets  Status
-───────  ────  ─────  ────  ──────  ──────  ──────
-b1        70%   100%  100%  19h28m  ?       active
+Claude · Max 20x ($200) · % left          
+Account  Week  Fable    5h  Rolls   Status
+───────  ────  ─────  ────  ──────  ──────
+b1        70%   100%  100%  19h28m  active
 read usage: b1 m1
