@@ -44,10 +44,12 @@ var crossing = []Scenario{
 				}
 				m.hold(a, &Account{Name: fmt.Sprintf("b%d", n), Codex: a.Codex, Week: 90, Fable: 90, WeekRolls: hours(160)})
 				time.Sleep(3 * time.Minute)
-				by, answered := "", make(chan bool)
+				by, got, answered := "", "", make(chan bool)
 				s.quietly(func() {
 					first := m.chat(fmt.Sprintf("m%d-first", n), c.model)
-					first.pin = a.Name
+					if first.pin = a.Name; a.Codex { // the daemon knows such an account by another name
+						first.headers = []string{"X-Subrouter-Account-ID", m.inside(a)}
+					}
 					if c.answer.usual() {
 						s.mu.Lock()
 						s.claiming = func(what string) time.Duration {
@@ -66,9 +68,9 @@ var crossing = []Scenario{
 						case c.answer.usual():
 							m.page()
 						case c.socket:
-							first.SocketTurn()
+							got = fmt.Sprintf(" The turn gets %d.", first.SocketTurn().Code)
 						default:
-							first.turn()
+							got = fmt.Sprintf(" The turn gets %d.", first.turn().Code)
 						}
 						close(answered)
 					}()
@@ -91,7 +93,7 @@ var crossing = []Scenario{
 				for _, w := range m.row(m.page(), a).Windows {
 					said = append(said, fmt.Sprintf("%s %.0f%%", w.Name, w.UsedPercent))
 				}
-				s.say("%s ten seconds late, over a claim%s: new chats go to %s, and the page says %s", c.words, map[bool]string{true: ", and nobody can read the page then"}[shy], by, strings.Join(said, ", "))
+				s.say("%s ten seconds late, over a claim%s:%s New chats go to %s, and the page says %s", c.words, map[bool]string{true: ", and nobody can read the page then"}[shy], got, by, strings.Join(said, ", "))
 				if a.used() != "1" {
 					s.judge.broke(resetOnceNeverLapses, "%s: the reset is used %s times", c.words, a.used())
 				}

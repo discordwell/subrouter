@@ -7327,7 +7327,7 @@ func (s Server) redeemAccount(ctx context.Context, account accounts.Account, ask
 	// read after it gets (§102.1).
 	ref.sharedHeldResets().forgetCredit(account.ID, credit.ID)
 	s.noteResetClaimed(account, resetClaimed{kind: kind, block: codexBlockAfterRedeem(before.ComplimentaryReset),
-		before: before.Windows, beforeAt: beforeAt, meters: codexGivenBack(before.Windows)})
+		before: before.Windows, beforeAt: beforeAt, meters: codexGivenBack(before.Windows, time.Now())})
 	// The 429 that cooked the account also paused its admission gate; every
 	// redeem path comes through here, so the reset ends the pause here.
 	s.admissionGate().clearAccount(schedulerAccountProvider(accounts.ProviderCodex), account.ID)
@@ -10729,6 +10729,16 @@ func (s *webSocketModelState) turnTiming(now time.Time) (ttfb time.Duration, ttf
 	return ttfb, ttfbOK, now.Sub(started), true
 }
 
+// turnSent is when the turn in flight was sent, zero with none.
+func (s *webSocketModelState) turnSent() time.Time {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if len(s.pendingStarts) == 0 {
+		return time.Time{}
+	}
+	return s.pendingStarts[0]
+}
+
 func (s *webSocketModelState) noteOutput(body []byte) {
 	if !codexStreamVisibleOutput(body) {
 		return
@@ -11195,6 +11205,14 @@ func (s Server) copyWebSocketMessages(ctx context.Context, provider accounts.Pro
 		filter = func(messageType int, body []byte) error {
 			if modelState.realtime || messageType != websocket.TextMessage || !codexQuotaEvent(body) {
 				return nil
+			}
+			if sent := modelState.turnSent(); !sent.IsZero() && s.AccountRef.claimedBefore(accounts.Account{ID: accountID, Provider: provider}, sent) {
+				// The limit came back since (PATCHES §171.3): the client sends the
+				// turn again on the same account, unless it has part of the answer.
+				if filterHandledQuota = modelState.hasForwardedOutput(); filterHandledQuota {
+					return nil
+				}
+				return &websocket.CloseError{Code: websocket.CloseTryAgainLater, Text: "the account's limit was reset since this turn was sent; reconnecting"}
 			}
 			if modelState.hasForwardedOutput() {
 				// Upstream #373's after-output rule, applied to the fork's

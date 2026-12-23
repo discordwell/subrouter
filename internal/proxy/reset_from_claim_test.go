@@ -51,6 +51,13 @@ func (r claimRow) window(name string) (accounts.UsageWindow, bool) {
 	return accounts.UsageWindow{}, false
 }
 
+// wholeFromTheClaim reports a meter that the row shows as the claim left it: whole,
+// marked, and named as not read since.
+func (r claimRow) wholeFromTheClaim(name string) bool {
+	window, ok := r.window(name)
+	return ok && window.FromClaim && window.UsedPercent == 0 && slices.Contains(r.NotReadSinceClaim, name)
+}
+
 // claimRows is usage-status, a sweep included, as a peer or `sr status`
 // reads it.
 func claimRows(t *testing.T, server Server) map[string]claimRow {
@@ -389,9 +396,9 @@ func TestTheHoldEndsWithTheWeekResetItWasFor(t *testing.T) {
 					holder().ResetHeldUntil, holder().BurndownCause(now), peer)
 			}
 			d.server.updateSchedulerFromUsageStatusesContext(context.Background(), readBefore)
-			if holder().HoldsReset(now) || !holder().WeeklyResetAt.IsZero() {
-				t.Fatalf("rows read before the claim, published after it, gave b-holder back its hold %v and week %v",
-					holder().ResetHeldUntil, holder().WeeklyResetAt)
+			if holder().HoldsReset(now) || holder().WeeklyRemaining != 1 {
+				t.Fatalf("rows read before the claim, published after it, gave b-holder back its hold %v and left %v of its week",
+					holder().ResetHeldUntil, holder().WeeklyRemaining)
 			}
 		})
 	}
@@ -468,13 +475,12 @@ func TestAFigureFromBeforeTheClaimIsNotShownOrRankedOn(t *testing.T) {
 		t.Fatalf("calibration: %d claims, decision %+v; want one claim at the reading", claims, d.decision("held"))
 	}
 	row := claimRows(t, d.server)["held"]
-	if week, ok := row.window("7d"); ok || !slices.Contains(row.NotReadSinceClaim, "7d") {
-		t.Fatalf("after the claim held's row reads the week %+v (%v), not read since the claim: %v; want no figure and the week named",
-			week, ok, row.NotReadSinceClaim)
+	if !row.wholeFromTheClaim("7d") {
+		t.Fatalf("after the claim held's row reads %+v, not read since the claim: %v; want the week whole, from the claim", row.Windows, row.NotReadSinceClaim)
 	}
 	score, _ := d.server.SchedulerRef.Get().LookupScore(accounts.ProviderClaude, "held")
-	if !score.WeeklyResetAt.IsZero() || score.Headroom <= 0 || !score.ExhaustedResetAt.IsZero() {
-		t.Fatalf("after the claim held ranks on %+v, want no week figure from before the claim", score)
+	if score.WeeklyRemaining != 1 || score.Headroom <= 0 || !score.ExhaustedResetAt.IsZero() {
+		t.Fatalf("after the claim held ranks on %+v, want the whole week that the claim gave back", score)
 	}
 	if answer := d.turn("new-session", opusModel); answer.status != http.StatusOK || !strings.Contains(answer.body, "msg_held") ||
 		d.sessionAccount("new-session") != "held" {
@@ -641,11 +647,11 @@ func TestARepliesFiguresFromBeforeTheClaimAreNotRankedOn(t *testing.T) {
 		t.Fatalf("calibration: the reply in flight got %+v", answer)
 	}
 	score, _ := d.server.SchedulerRef.Get().LookupScore(accounts.ProviderClaude, "held")
-	if !score.WeeklyResetAt.IsZero() || score.WeeklyRemaining != 0 {
+	if score.WeeklyRemaining != 1 {
 		t.Fatalf("after the claim held ranks on the week a reply measured before it: %+v", score)
 	}
-	if week, ok := claimRows(t, d.server)["held"].window("7d"); ok {
-		t.Fatalf("after the claim held's row reads the week %+v from a reply measured before it", week)
+	if row := claimRows(t, d.server)["held"]; !row.wholeFromTheClaim("7d") {
+		t.Fatalf("after the claim held's row reads %+v, want nothing from a reply measured before it", row.Windows)
 	}
 }
 
@@ -677,8 +683,7 @@ func TestFiguresAThrottledAnswerCarriedBeforeTheClaimAreNotShown(t *testing.T) {
 		t.Fatalf("calibration: the turn got %+v, want it served on held after one claim", answer)
 	}
 	row := claimRows(t, d.server)["held"]
-	if week, ok := row.window("7d"); ok || !slices.Contains(row.NotReadSinceClaim, "7d") {
-		t.Fatalf("after the claim held's row reads the week %+v (%v), not read since the claim: %v; want no figure from before it",
-			week, ok, row.NotReadSinceClaim)
+	if !row.wholeFromTheClaim("7d") {
+		t.Fatalf("after the claim held's row reads %+v, not read since the claim: %v; want no figure from before it", row.Windows, row.NotReadSinceClaim)
 	}
 }

@@ -35,6 +35,10 @@ type UsageWindow struct {
 	// "extra" window. It is status and fallback-routing metadata, not a
 	// subscription quota window, so scoring code must exclude it.
 	ExtraUsage *ExtraUsageInfo `json:"extra_usage,omitempty"`
+	// FromClaim is a window that nobody has read since a claim gave it back: the
+	// provider said that the claim cleared it, so nothing of it is used (PATCHES
+	// §171.2). It is no reading.
+	FromClaim bool `json:"from_claim,omitempty"`
 }
 
 // MarshalJSON writes the window as encoding/json would, except a ResetAt it
