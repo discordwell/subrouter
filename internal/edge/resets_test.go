@@ -448,6 +448,34 @@ var resets = []Scenario{
 			}
 		}
 	}},
+	{"he-uses-a-reset-of-a-box-from-his-laptop", virtual, func(s *Stage) {
+		s.World.byHand = true
+		mac, box := s.lab.machine("mac", "SUBROUTER_AUTO_RESET="), s.lab.machine("box", "SUBROUTER_AUTO_RESET=", "SUBROUTER_PUBLIC_ADMIN=1").box().joins()
+		mac.up()
+		box.up()
+		mac.hold(&Account{Name: "m1", Week: 100, WeekRolls: hours(90), Resets: []*Reset{reset("reset_m1", 60)}})
+		box.hold(&Account{Name: "b1", Week: 100, WeekRolls: hours(90), Resets: []*Reset{reset("reset_b1", 60)}}, &Account{Name: "b2", Codex: true, Week: 100, WeekRolls: hours(90), Resets: []*Reset{reset("reset_b2", 60)}})
+		mac.knows(box)
+		says := func(args ...string) {
+			said, err := mac.tries(args...)
+			if err != nil {
+				said = strings.TrimSpace(said + "\n" + err.Error())
+			}
+			s.say("$ sr %s\n    %s", strings.Join(args, " "), strings.ReplaceAll(said, "\n", "\n    "))
+			time.Sleep(time.Minute)
+		}
+		s.say("his laptop knows the box as a peer alone")
+		says("claude", "reset", "b1")
+		mac.servedBy(true, false, box)
+		s.say("now also as a server that he may command")
+		says("claude", "reset", "b1")
+		says("codex", "reset", box.inside(s.account("b2")))
+		says("claude", "reset", "m1")
+		says("claude", "reset", "nobody")
+		for _, a := range s.accounts {
+			s.say("%s: used %s", a.Name, a.used())
+		}
+	}},
 }
 
 // A hand is what somebody does himself about the two saved resets of account a.
