@@ -102,12 +102,24 @@ var seldom = []Scenario{
 				}
 				s.mu.Unlock()
 			}
-			time.Sleep(30 * time.Minute)
+			if n == 2 { // the laptop sleeps, so its daemon has to find out anew that the box is gone, for a quarter of an hour. Awake, it depends on seconds whether it still knows
+				mac.lid(30 * time.Minute)
+			} else {
+				time.Sleep(30 * time.Minute)
+			}
 			s.say("half an hour later somebody comes back to it, and %s", then)
 			for range 3 {
 				a := c.turn()
 				s.say("it takes less than a minute: %v", a.Took < time.Minute)
 				time.Sleep(20 * time.Second)
+			}
+			if n == 2 {
+				s.quietly(func() {
+					for began := time.Now(); a.Code != 200 && time.Since(began) < 30*time.Minute; time.Sleep(20 * time.Second) {
+						a = c.turn()
+					}
+				})
+				s.say("within half an hour it goes on on %s", a.By)
 			}
 			for _, m := range []*Machine{mac, one, two} {
 				m.leaves()

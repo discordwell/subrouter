@@ -464,7 +464,7 @@ var claims = []Scenario{
 				} else {
 					s.judge.broke(resetOnceNeverLapses, "%s, 75 minutes before the end: the reset of %s ran out unused", c.words, a.Name)
 				}
-				s.say("somebody looks: %v. 75 minutes before the end: %s. The reset %s, and the page knew it in %d of 75 minutes", looks, c.words, said, known)
+				s.say("somebody looks: %v. 75 minutes before the end: %s. The reset %s, and the page knew it in about %d of 75 minutes", looks, c.words, said, (known+2)/5*5)
 			}
 		}
 	}},
