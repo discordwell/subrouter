@@ -38,6 +38,9 @@ func (s *Stage) fates(all []fate) {
 			for _, r := range a.Resets {
 				r.Ends = r.Ends.Add(late)
 			}
+			if !a.Cools.IsZero() {
+				a.Cools = a.Cools.Add(late)
+			}
 		}
 		var said string
 		s.quietly(func() { said = s.fate(n, f) })
@@ -228,9 +231,19 @@ var resets = []Scenario{
 			{words: "the week is used up, and one for Fable stands behind the one for the week", uses: "1 0", hold: only(one(100, reset("week_reset", 500), forFable(reset("fable_reset", 2000)))), pace: 5, lasts: 5},
 			{words: "the reset gives back a limit that nobody knows", uses: "0", why: "a kind that is not known is never claimed (PATCHES 91.1)", hold: only(one(100, clears(reset("some_reset", 500), "seven_day_cowork"))), pace: 5, lasts: 4},
 			{words: "Anthropic has paused the reset", uses: "0", hold: only(one(100, &Reset{ID: "week_reset", Paused: true, Ends: in(20)})), pace: 5, lasts: 4},
+			{words: "Anthropic has paused the reset, and lets it go after three hours", uses: "1", hold: only(one(100, &Reset{ID: "week_reset", Paused: true, Ends: in(20)})), pace: 5, lasts: 4, meanwhile: func(m *Machine) {
+				time.Sleep(3 * time.Hour)
+				m.lab.set("a14", func(a *Account) { a.Resets[0].Paused = false })
+			}},
+			{words: "Anthropic lets resets cool down for three hours", uses: "1", hold: only(func() *Account {
+				a := one(100, reset("week_reset", 500))
+				a.Cools = time.Now().Add(3 * time.Hour)
+				return a
+			}()), pace: 5, lasts: 4},
+			{words: "one reset is good for two, and the week is used up twice", uses: "2", hold: only(one(100, &Reset{ID: "week_reset", Count: 2, Ends: in(20)})), pace: 20, lasts: 7},
 			{words: "only the five hours are used up", uses: "0", hold: only(&Account{Name: "a", Week: 30, Five: 99.9, WeekRolls: hours(100), Resets: []*Reset{reset("week_reset", 500)}}), pace: 1, lasts: 2},
 			{words: "the week is used up twice in a day", uses: "1 1", hold: only(one(100, reset("week_reset_0", 500), reset("week_reset_1", 600))), pace: 20, lasts: 7},
-			{words: "it is used up on an account that is kept for pinned sessions, by one of those", uses: "0", why: "such an account's resets are its owner's own (PATCHES 98)", hold: only(one(100, reset("week_reset", 50))), env: []string{"SUBROUTER_PIN_ONLY_ACCOUNTS=a16"}, pin: "a", pace: 5, lasts: 5},
+			{words: "it is used up on an account that is kept for pinned sessions, by one of those", uses: "0", why: "such an account's resets are its owner's own (PATCHES 98)", hold: only(one(100, reset("week_reset", 50))), env: []string{"SUBROUTER_PIN_ONLY_ACCOUNTS=a19"}, pin: "a", pace: 5, lasts: 5},
 			{words: "it is used up on a machine that may not use resets", uses: "0", why: "nothing is spent unasked", hold: only(one(100, reset("week_reset", 500))), env: []string{"SUBROUTER_AUTO_RESET=0"}, pace: 5, lasts: 5},
 			{words: "it is used up on a machine that nobody told to use resets", uses: "0", why: "nothing is spent unasked", hold: only(one(100, reset("week_reset", 500))), env: []string{"SUBROUTER_AUTO_RESET="}, pace: 5, lasts: 5},
 			{words: "the same for Codex", uses: "0", why: "nothing is spent unasked", hold: only(codexOne(100, reset("credit", 500))), model: gpt, env: []string{"SUBROUTER_AUTO_RESET="}, pace: 5, lasts: 5},
@@ -325,6 +338,7 @@ var resets = []Scenario{
 			{words: "Anthropic is busy for 20 seconds", commands: "a", hold: &Account{Week: 100, NextClaims: []ClaimAnswer{{Status: 429, After: 20 * time.Second}}}},
 			{words: "nobody may read the usage page", commands: "a", hold: &Account{Week: 100}, after: func(_ *Machine, a *Account) { a.NoUsage = true }},
 			{words: "the account is kept for pinned sessions", commands: "a", hold: &Account{Week: 100}, env: "SUBROUTER_PIN_ONLY_ACCOUNTS=a9"},
+			{words: "one reset is good for two, the answer gets lost, and he sends it again", commands: "a; a", uses: "1", hold: &Account{Week: 100, NextClaims: []ClaimAnswer{{Lost: true}}, Resets: []*Reset{{ID: "for_two", Count: 2, Ends: in(3)}}}},
 			{words: "he uses both, and means to", commands: "a; a --yes", uses: "1 1", hold: &Account{Week: 100}},
 			{words: "Codex, and the week is used up", commands: "a", hold: &Account{Week: 100, Codex: true}},
 			{words: "Codex, and half the week is left", commands: "a; a --yes", hold: &Account{Week: 50, Codex: true}},
@@ -413,7 +427,9 @@ func (s *Stage) byHand(all []hand) {
 		if a.Name = fmt.Sprintf("a%d", n); a.WeekRolls.IsZero() {
 			a.WeekRolls = hours(100)
 		}
-		a.Resets = []*Reset{reset("reset_0", 60), reset("reset_1", 80)}
+		if a.Resets == nil {
+			a.Resets = []*Reset{reset("reset_0", 60), reset("reset_1", 80)}
+		}
 		m.hold(a)
 		if h.after != nil {
 			s.set(a.Name, func(a *Account) { h.after(m, a) })
@@ -528,7 +544,7 @@ func (w *World) saved(c *Chat, now time.Time) string {
 	w.mu.Lock()
 	var one *Account
 	for _, a := range w.accounts {
-		if a.Codex != strings.HasPrefix(c.model, "gpt") || a.empty.IsZero() || now.Sub(a.empty) < 30*time.Minute || a.PinnedOnly || a.Own || a.Dead || a.OnHold || a.Keeps > 0 || a.Five >= 99 {
+		if a.Codex != strings.HasPrefix(c.model, "gpt") || a.empty.IsZero() || now.Sub(a.empty) < 30*time.Minute || a.PinnedOnly || a.Own || a.Dead || a.OnHold || a.Keeps > 0 || a.Five >= 99 || now.Before(a.Cools.Add(30*time.Minute)) {
 			continue
 		}
 		held, toRoll := a.held(now), a.WeekRolls.Sub(now)

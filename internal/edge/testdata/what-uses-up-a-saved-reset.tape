@@ -12,11 +12,14 @@ the week is used up, and the reset is one for Fable: nothing used. 71 of 144 tur
 the week is used up, and one for Fable stands behind the one for the week: week_reset of a11 after 2h00, 498h00 before it ends. 0 of 180 turns refused, 0 moves, now on a11 a11 a11, none slower than 1 s
 the reset gives back a limit that nobody knows: nothing used. 71 of 144 turns refused, 0 moves, now on a12 a12 a12, none slower than 1 s
 Anthropic has paused the reset: nothing used. 71 of 144 turns refused, 0 moves, now on a13 a13 a13, none slower than 1 s
-only the five hours are used up: nothing used. 54 of 72 turns refused, 0 moves, now on a14 a14 a14, none slower than 1 s
-the week is used up twice in a day: week_reset_0 of a15 after 0h30, 499h30 before it ends, week_reset_1 of a15 after 5h30, 594h30 before it ends. 1 of 252 turns refused, 0 moves, now on a15 a15 a15, none slower than 1 s
-it is used up on an account that is kept for pinned sessions, by one of those: nothing used. 107 of 180 turns refused, 0 moves, now on a16 a16 a16, none slower than 1 s
-it is used up on a machine that may not use resets: nothing used. 107 of 180 turns refused, 0 moves, now on a17 a17 a17, none slower than 1 s
-it is used up on a machine that nobody told to use resets: nothing used. 107 of 180 turns refused, 0 moves, now on a18 a18 a18, none slower than 1 s
-the same for Codex: nothing used. 107 of 180 turns refused, 0 moves, now on a19 a19 a19, none slower than 1 s
-read profile: a0 a11 a15 a4 a6 a8
-read usage: a0 a1 a10 a11 a12 a13 a14 a15 a16 a17 a18 a19 a2 a3 a4 a5 a6 a7 a8 a9 pa7 pb7 pc7 pd7 pe7 pf7 pg7 ph7 pi7 pj7 pk7
+Anthropic has paused the reset, and lets it go after three hours: week_reset of a14 after 3h00, 477h00 before it ends. 38 of 144 turns refused, 0 moves, now on a14 a14 a14, none slower than 1 s
+Anthropic lets resets cool down for three hours: week_reset of a15 after 3h00, 497h00 before it ends. 36 of 144 turns refused, 0 moves, now on a15 a15 a15, none slower than 1 s
+one reset is good for two, and the week is used up twice: week_reset of a16 after 0h30, 479h30 before it ends, week_reset of a16 after 5h30, 474h30 before it ends. 1 of 252 turns refused, 0 moves, now on a16 a16 a16, none slower than 1 s
+only the five hours are used up: nothing used. 54 of 72 turns refused, 0 moves, now on a17 a17 a17, none slower than 1 s
+the week is used up twice in a day: week_reset_0 of a18 after 0h30, 499h30 before it ends, week_reset_1 of a18 after 5h30, 594h30 before it ends. 1 of 252 turns refused, 0 moves, now on a18 a18 a18, none slower than 1 s
+it is used up on an account that is kept for pinned sessions, by one of those: nothing used. 107 of 180 turns refused, 0 moves, now on a19 a19 a19, none slower than 1 s
+it is used up on a machine that may not use resets: nothing used. 107 of 180 turns refused, 0 moves, now on a20 a20 a20, none slower than 1 s
+it is used up on a machine that nobody told to use resets: nothing used. 107 of 180 turns refused, 0 moves, now on a21 a21 a21, none slower than 1 s
+the same for Codex: nothing used. 107 of 180 turns refused, 0 moves, now on a22 a22 a22, none slower than 1 s
+read profile: a0 a11 a14 a15 a16 a18 a4 a6 a8
+read usage: a0 a1 a10 a11 a12 a13 a14 a15 a16 a17 a18 a19 a2 a20 a21 a22 a3 a4 a5 a6 a7 a8 a9 pa7 pb7 pc7 pd7 pe7 pf7 pg7 ph7 pi7 pj7 pk7
