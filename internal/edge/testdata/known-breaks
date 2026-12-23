@@ -65,7 +65,6 @@ step 10 | warm-chat-stays | tunnels | went from
 step 10 | answer-whole | tunnels | answer
 step 16 | served-while-anyone-can | shared-resets | claude-haiku-5
 step 16 | warm-chat-stays | shared-resets | claude-haiku-5
-step 16 | silent-box | shared-resets | claude-haiku-5
 step 19 | served-while-anyone-can | shared-resets | usage_limit_reached
 step 10 | served-while-anyone-can | shared-resets | though
 step 10 | warm-chat-stays | shared-resets | went from

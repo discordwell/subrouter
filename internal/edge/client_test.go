@@ -462,6 +462,7 @@ var triedAgain = []int{429, 500, 502, 503, 504, 529}
 const (
 	holds          = 8 * time.Minute  // how long a turn waits out an outage
 	patience       = 15 * time.Minute // how long a chat waits for a box that answers nothing
+	noticed        = 15 * time.Second // how long after a box is back the others have found out
 	settles        = 2 * time.Minute  // how long after the roll of a limit nobody has to know of it yet
 	waitsForAReset = 3 * time.Minute  // how long the chats of an account at its limit wait while its reset is claimed
 
@@ -497,6 +498,7 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 			able = append(able, name)
 		}
 	}
+	var asked time.Time // when the account that answered got the turn
 	w.mu.Lock()
 	model, leftFor, failed, leftBy, busy, left := "", "", 0, false, false, 3 // after so many failures of the provider a chat may leave
 	if strings.HasPrefix(c.model, "gpt") {
@@ -515,7 +517,7 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 		}
 		switch s.Kind {
 		case "begun":
-			a.By, model = s.Account, s.Model
+			a.By, model, asked = s.Account, s.Model, s.At
 		case "fault":
 			failed++
 		}
@@ -546,11 +548,16 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 	// Where something was closed on the turn's way: anything at all, and the way to the box that holds its account.
 	away, still := false, false
 	var boxSilent time.Duration
+	back := false // before the turn went to whoever answered it
 	if c.from != nil {
 		away, still = c.from.lab.troubled(began, now)
 		if home != nil && home.machine != c.from.id {
 			if since, gone := c.from.silentSince(home.machine, began); gone {
 				boxSilent = now.Sub(since)
+				// A chat that is taken from a box which has been back for a while has another reason to go. In world 19 of a-box
+				// it was chance whether that hit a turn that had waited for the box or the next one (2026-12-23).
+				_, still := c.from.silentSince(home.machine, asked.Add(-noticed))
+				back = !asked.IsZero() && !still
 			}
 		}
 	}
@@ -574,9 +581,9 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 	switch {
 	case moved && boxSilent > 0 && !c.heard[c.from.id] && !c.heard[w.machineOf(a.By)]:
 		// Somebody goes on with it on another machine while its box is silent. Nobody who answers can know that it is warm.
-	case moved && boxSilent > 0 && boxSilent < patience-time.Minute:
+	case moved && boxSilent > 0 && !back && boxSilent < patience-time.Minute:
 		broke(silentBox, "went from %s to %s, though its box had said nothing for only %v", c.was, a.By, boxSilent.Round(time.Second))
-	case moved && boxSilent == 0:
+	case moved && (boxSilent == 0 || back && boxSilent < patience-time.Minute):
 		broke(warmChatStays, "went from %s to %s, %v after its last answer, by the books %s", c.was, a.By, began.Sub(c.last).Round(time.Second), w.books(c.was))
 	}
 	// A turn that another machine may be running is for its agent alone to send again.
