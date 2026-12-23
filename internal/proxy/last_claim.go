@@ -61,6 +61,25 @@ func (l autoResetLatch) ended(now time.Time) bool {
 	return dated && !now.Before(expires)
 }
 
+// unanswered is a claim whose answer got lost and that nobody has found out about
+// since. A meter that reads back settles it, and says nothing about its request.
+func (l autoResetLatch) unanswered() bool {
+	return l.Request != "" && !l.Refused && !l.Landed
+}
+
+// asksFor reports next as the very reset that the claim asked for: a provider may
+// give out another one under the same name, with another end.
+func (l autoResetLatch) asksFor(id, expiresAt string) bool {
+	was, _ := accounts.HeldReset{ExpiresAt: l.ExpiresAt}.Expires()
+	is, _ := accounts.HeldReset{ExpiresAt: expiresAt}.Expires()
+	return l.Reset == id && was.Sub(is).Abs() < time.Minute
+}
+
+// stillShown is a page that lists next though the claim used it.
+func (l autoResetLatch) stillShown(next autoResetNext) bool {
+	return l.Landed && next.left >= max(l.Left, 1) && l.asksFor(next.id, next.expiresAt)
+}
+
 // fate judges the claim on a reading. A reset that is listed with fewer uses than
 // before, or not at all, was used. When the answer has no resets in it, as after a
 // claim of 2026-11-23 for an hour, a meter that reads back says the same. One that
@@ -104,12 +123,13 @@ func (l autoResetLatch) lost(before bool) *LostClaim {
 
 // claimBefore is the account's last claim when the next one has to ask what became
 // of it: one that is still open, or, for a claim by hand (auto nil), one by hand
-// whose outcome was never told. The caller holds the account's claim lock.
+// whose outcome was never told, or, for an automatic one, one for the same reset
+// that was never answered. The caller holds the account's claim lock.
 func (s Server) claimBefore(key string, auto *autoResetClaim) (autoResetLatch, bool) {
 	last := s.autoResetLatchNow(key, nil)
 	open := last.open(s.AccountRef.sharedAutoResets().clock())
 	if auto != nil {
-		return last, open && !last.StartedAt.Equal(auto.latch.StartedAt)
+		return last, !last.StartedAt.Equal(auto.latch.StartedAt) && (open || last.unanswered() && last.asksFor(auto.latch.Reset, auto.latch.ExpiresAt))
 	}
 	return last, last.Request != "" && (open || last.Untold)
 }

@@ -77,6 +77,29 @@ func TestAClaimThatAReadingShowsUnusedIsSentAgain(t *testing.T) {
 	}
 }
 
+// The usage page shows the old figures on and on, while the answers to turns say that
+// the week came back. That settles the claim, and the reset that it used is still on
+// the page, with something to give back again. Whether the claim was answered or not,
+// no request but its own goes out for that reset.
+func TestAPageThatStillListsAUsedResetGetsNoOtherRequest(t *testing.T) {
+	for _, lost := range []bool{false, true} {
+		t.Run(fmt.Sprintf("lost %v", lost), func(t *testing.T) {
+			f, d := expiryDaemon(t, AutoResetReal, map[string]*claudeClaimProfile{"held": twoResets(40, 59*time.Minute)})
+			f.lost, f.behind = lost, true
+			d.passAt(0)
+			f.lost, f.behind = false, false
+			key := autoResetKey(accounts.Account{ID: "held", Provider: accounts.ProviderClaude})
+			back := later(5 * time.Minute)()
+			d.server.autoResetLatchNow(key, map[autoResetMeter]autoResetReading{autoResetWeek: {left: 1, at: back}})
+			if why := d.server.autoResetUnsettledClaim(key, nil); why != "" {
+				t.Fatalf("calibration: the claim is not settled: %s", why)
+			}
+			d.hourOn(6 * time.Minute)
+			f.wantUses("by the end of the hour", "held", 1)
+		})
+	}
+}
+
 // The reset was used, and nobody heard of it. One reading right after the claim
 // tells, so the claim counts as landed. When that reading fails too, the next try
 // finds it. Neither uses the account's other reset, which ends in the same hour.
