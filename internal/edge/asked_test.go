@@ -52,7 +52,11 @@ var unseen = []Scenario{
 	}},
 	{"a-pinned-chat-whose-box-is-gone", virtual, func(s *Stage) {
 		one, two := s.lab.boxes([]*Account{liked("b1")}, []*Account{disliked("c1")})
-		c := s.lab.rented("rented", one, two).chat("s1", opus)
+		mac := s.lab.machine("mac") // with a daemon of its own: the boxes drop the name of an account that comes with a client's token (PATCHES §43)
+		mac.up()
+		mac.hold(&Account{Name: "m1", Week: 100, WeekRolls: hours(90)})
+		mac.knows(one, two)
+		c := mac.chat("s1", opus)
 		c.pin = "b1"
 		c.turn()
 		s.lab.off(one, 30*time.Minute)

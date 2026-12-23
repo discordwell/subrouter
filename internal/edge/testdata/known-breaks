@@ -58,7 +58,6 @@ step 10 | silent-box | late-answers | it waited
 step 10 | outage-waited-out | late-answers | 50
 step 18 | outage-waited-out | a-box-moves-and-lacks-its-tokens-for-ten-seconds | 401 "unauthorized"
 step 10 | served-while-anyone-can | a-connection-dies-beside-a-busy-chat | 502 "peer box could not be reached"
-step 10 | pin-served-or-refused | a-pinned-chat-whose-box-is-gone | answered by c1
 step 19 | served-while-anyone-can | tunnels | usage_limit_reached
 step 16 | served-while-anyone-can | tunnels | claude-haiku-5
 step 16 | warm-chat-stays | tunnels | claude-haiku-5
