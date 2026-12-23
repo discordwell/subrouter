@@ -8,6 +8,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/proxy"
@@ -99,8 +100,7 @@ func (r srRunner) statusWhy(ctx context.Context, asJSON bool) error {
 		if entry.TakesChats {
 			takes = "yes"
 		}
-		name, _, _ := strings.Cut(cmp.Or(entry.Label, entry.ID), " [")
-		table = append(table, []string{name, on, fmt.Sprintf("%d/%d", entry.Sessions, entry.Most), takes, entry.Why})
+		table = append(table, []string{bareName(cmp.Or(entry.Label, entry.ID)), on, fmt.Sprintf("%d/%d", entry.Sessions, entry.Most), takes, entry.Why})
 	}
 	widths := make([]int, 4)
 	for _, row := range table {
@@ -134,6 +134,9 @@ func (r srRunner) printAnswers(row srUsageRow) {
 		line("Takes new chats", strings.TrimSuffix("yes: "+row.budget.Why, ": "))
 	default:
 		line("Takes new chats", "no: "+row.budget.Why)
+	}
+	if row.budget != nil && row.budget.Pace != nil {
+		line("Pace", paceWords(*row.budget.Pace, time.Now()))
 	}
 	if usable, why, known := resetUsableNow(row); known {
 		answer := "can be used now"

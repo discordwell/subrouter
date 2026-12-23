@@ -7,6 +7,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/proxy"
@@ -34,7 +35,8 @@ func askStatus(t *testing.T, args ...string) (out, errOut string, exit int) {
 	fetchBudget = func(srRunner, context.Context) (proxy.BudgetReport, bool, error) {
 		return proxy.BudgetReport{Routing: true, Judged: true, UnreadPeers: map[string]string{"box2": "timeout"}, Accounts: []proxy.BudgetedEntry{
 			{Pool: "local", Provider: accounts.ProviderClaude, ID: "chip-1", Sessions: 6, Most: 16, TakesChats: true, Why: "loses 99% of a week in 17h, when its week rolls"},
-			{Pool: "box", Provider: accounts.ProviderClaude, ID: "chip-4", Sessions: 5, Most: 1, Why: "its 5 chats are expected to use the 8% of a week it has left"},
+			{Pool: "box", Provider: accounts.ProviderClaude, ID: "chip-4", Sessions: 5, Most: 1, Why: "its 5 chats are expected to use the 8% of a week it has left",
+				Pace: &proxy.AccountPace{Spends: 0.03, Needs: 0.002, NeedsUntil: time.Date(2025, 12, 26, 5, 0, 0, 0, time.Local)}},
 			{Pool: "box", Provider: accounts.ProviderCodex, ID: "codex-owner-1", Label: "code-3 [plus]", Why: "its 5-hour window is out, back in 3h54m"},
 		}}, true, nil
 	}
@@ -77,7 +79,7 @@ func TestStatusOfOneAccountAnswersFirst(t *testing.T) {
 		exit         int
 	}{
 		{"chip-1", "Takes new chats   yes: loses 99% of a week in 17h, when its week rolls\nIts saved reset   can be used now\n\n", 0},
-		{"chip-4", "Takes new chats   no: its 5 chats are expected to use the 8% of a week it has left\nIts saved reset   can't be used now: only at usage limit\n\n", 3},
+		{"chip-4", "Takes new chats   no: its 5 chats are expected to use the 8% of a week it has left\nPace              spends 3.0% of a week an hour, needs 0.2% until 2025-12-26 05:00: nothing is lost\nIts saved reset   can't be used now: only at usage limit\n\n", 3},
 		{"chip-5", "Takes new chats   not known: its daemon does not say\n\n", 0},
 	} {
 		out, _, exit := askStatus(t, c.name)

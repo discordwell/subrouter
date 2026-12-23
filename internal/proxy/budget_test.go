@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -439,6 +440,60 @@ func TestTheSentenceOfAnAccountIsTheRoutersAnswer(t *testing.T) {
 	order := []BudgetedEntry{first, then}
 	if sortBudgeted(order, budgetNow); order[0].ID != "open" {
 		t.Error("an account whose five hours are out comes first")
+	}
+}
+
+// An account that only this machine's agents reach is a group of its own: the rich
+// pool beside it hides nothing of what it loses. On a machine that lends its
+// accounts it is one of the pool.
+func TestPaceGoesByWhoReachesTheAccounts(t *testing.T) {
+	entry := func(pool, id string, used, rolls, burn float64) BudgetedEntry {
+		row := readRow(accounts.ProviderClaude, "max 20x", budgetWindow("7d", "", used, oneWeek, time.Duration(rolls*float64(time.Hour))))
+		row.ID = id
+		if burn >= 0 {
+			row.Burn = UsageBurn{usageMeterWeek: {"1h": {Burn: &burn}, "6h": {Burn: &burn}, "6h_prev": {Burn: &burn}, "24h": {}}}
+		}
+		return budgetedEntry(pool, row, nil, 0, 0, budgetNow)
+	}
+	pool := func() []BudgetedEntry {
+		// 1.68 of a week's own pace is 1% of a week an hour.
+		return []BudgetedEntry{entry("local", "mine", 0, 20, 1.68), entry("box", "one", 50, 10, 16.8), entry("box2", "two", 0, 100, 0),
+			entry("box2", "three", 0, 150, -1),
+			entry("local", "both", 0, 160, 0), entry("box2", "both", 0, 160, 0)}
+	}
+	entries := pool()
+	groups := paces(entries, false, budgetNow)
+	if len(groups) != 2 {
+		t.Fatalf("groups %+v", groups)
+	}
+	near := func(got, want float64) bool { return math.Abs(got-want) < 0.0005 }
+	mine, boxes := groups[0], groups[1]
+	if !mine.HereOnly || !slices.Equal(mine.Accounts, []string{"mine"}) || !near(mine.Spends["6h"], 0.01) || !near(mine.Needs, 0.05) || !near(mine.Loses, 0.8) ||
+		!mine.NeedsUntil.Equal(budgetNow.Add(20*time.Hour)) || len(mine.Losses) != 1 || mine.Losses[0].ID != "mine" {
+		t.Errorf("this machine's own account: %+v", mine)
+	}
+	if boxes.HereOnly || !slices.Equal(boxes.Pools, []string{"box", "box2"}) || len(boxes.Accounts) != 4 || !near(boxes.Spends["1h"], 0.1) || boxes.Unmeasured != 1 ||
+		!near(boxes.Needs, 0.05) || boxes.Loses != 0 {
+		t.Errorf("the boxes' accounts: %+v", boxes)
+	}
+	if _, half := boxes.Spends["24h"]; half {
+		t.Error("a window without a figure is one")
+	}
+	if p := entries[0].Pace; p == nil || !near(p.Spends, 0.01) || !near(p.Needs, 0.05) || !near(p.Loses, 0.8) {
+		t.Errorf("the account's own pace: %+v", entries[0].Pace)
+	}
+	if p := entries[2].Pace; p == nil || p.Spends != 0 || !near(p.Needs, 0.01) || p.Loses != 0 {
+		t.Errorf("an account that nobody spends yet, in a pool that will: %+v", p)
+	}
+	// A plan of another size spends and loses in weeks of the standard one.
+	pro := readRow(accounts.ProviderCodex, "pro", budgetWindow("primary", "", 50, oneWeek, 100*time.Hour))
+	burn := 1.68
+	pro.Burn = UsageBurn{usageMeterWeek: {"6h": {Burn: &burn}}}
+	if groups := paces([]BudgetedEntry{budgetedEntry("box", pro, nil, 0, 0, budgetNow)}, false, budgetNow); len(groups) != 1 || !near(groups[0].Spends["6h"], 0.15) || !near(groups[0].Needs, 0.075) {
+		t.Errorf("a Pro account: %+v", groups)
+	}
+	if groups := paces(pool(), true, budgetNow); len(groups) != 1 || groups[0].HereOnly || len(groups[0].Accounts) != 5 || groups[0].Loses > 0.4 {
+		t.Errorf("on a machine that lends them: %+v", groups)
 	}
 }
 

@@ -293,6 +293,9 @@ type Server struct {
 	// to nobody. It changes nothing on the private listener. See
 	// public_admin.go.
 	PublicAdmin bool
+	// Lends is whether other machines can send turns here. Else only this
+	// machine's agents spend its accounts.
+	Lends bool
 	// AllowLoopbackProxyWithoutToken exempts LOOPBACK callers from
 	// LocalProxyToken, mirroring how authorizeAdmin treats loopback on the
 	// admin surface. Off by default; remote callers are never exempt.

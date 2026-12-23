@@ -32,6 +32,7 @@ box says of  in 7d: 2 requests (claude-fable-5-2 2), map[cache_read:18000 cache_
 $ sr status b1
     Server: box (https://198.51.100.2:8443)
     Takes new chats   yes: loses 40% of a week in 139h, when its week rolls
+    Pace              spends 0.0% of a week an hour, needs 0.3% until DAY TIME: 40% of a week is lost
     
     Claude · Max 20x ($200) · % left         
     Account  Week  Fable    5h  Rolls  Status

@@ -16,10 +16,12 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/burnpace"
+	"github.com/discordwell/subrouter/internal/proxy"
 )
 
 // `sr plot` holds no rule of the read-out here: every rule, and every word of
-// the page but a failed read's reason, is in internal/burnpace.
+// the page but a failed read's reason, is in internal/burnpace. The lines at the
+// foot are the daemon's word on what is lost (sr_pace.go).
 
 // plotNow is the page's clock, read once, after the reads.
 var plotNow = time.Now
@@ -36,8 +38,21 @@ var errPlotNoNumbers = quietFailure{what: "sr plot: no numbers to show"}
 func (r srRunner) plot(ctx context.Context, args []string) error {
 	flags := flag.NewFlagSet("sr plot", flag.ContinueOnError)
 	flags.SetOutput(r.errOut)
+	asJSON := flags.Bool("json", false, "print what is spent, needed and lost as JSON, without the chart")
 	if err := parseFlagsNoPositionals(flags, args); err != nil {
-		return err
+		return askedWrongly(err)
+	}
+	var report proxy.BudgetReport
+	var available bool
+	var budgetErr error
+	told := make(chan struct{})
+	go func() {
+		defer close(told)
+		report, available, budgetErr = fetchBudget(r, ctx)
+	}()
+	if *asJSON {
+		<-told
+		return r.printPlotJSON(report, available, budgetErr)
 	}
 	snapshot, err := r.readPlotSnapshot(ctx)
 	if err != nil {
@@ -49,6 +64,9 @@ func (r srRunner) plot(ctx context.Context, args []string) error {
 	}
 	if !model.Drawn() {
 		return errPlotNoNumbers
+	}
+	if <-told; len(report.Paces) > 0 {
+		printPaces(r.out, report.Paces, plotNow())
 	}
 	return nil
 }
