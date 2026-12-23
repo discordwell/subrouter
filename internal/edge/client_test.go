@@ -185,6 +185,9 @@ func (c *Chat) socketTry(id string) (a Answered) {
 		for i := 0; i+1 < len(c.headers); i += 2 {
 			h.Set(c.headers[i], c.headers[i+1])
 		}
+		if c.pin != "" {
+			h.Set("X-Subrouter-Account-ID", c.pin)
+		}
 		s, r, err := dialer.Dial(strings.Replace(c.url, "http", "ws", 1)+"/v1/responses", h)
 		if err != nil {
 			a.Err = err
