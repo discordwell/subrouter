@@ -27,7 +27,7 @@ func (m *Machine) goes(version int) *Machine {
 }
 
 // versionNames are what a tape calls the versions of EDGE_OLD, so that no commit stands in it: net.yml alone names them.
-var versionNames = []string{"this version", "the boxes' build", "the laptop's build"}
+var versionNames = []string{"this version", "the build that runs now", "a third build"}
 
 func exists(file string) bool { _, err := os.Stat(file); return err == nil }
 
@@ -142,20 +142,13 @@ func (s *Stage) lived(m *Machine) (still func() string) {
 
 func (m *Machine) quietly(play func()) { (&Stage{World: m.lab.World, lab: m.lab}).quietly(play) }
 
-// three is whether a story that needs three versions has them.
-func (s *Stage) three() bool {
-	if third.Commit == "" {
-		s.say("(it needs a third version: EDGE_OLD=<commit>,<commit>)")
-	}
-	return third.Commit != ""
-}
-
 var updating = []Scenario{
-	{"a-fleet-of-three-versions", updates, func(s *Stage) {
-		if !s.three() {
-			return
+	{"a-fleet-of-several-versions", updates, func(s *Stage) {
+		laptops := 1
+		if third.Commit != "" {
+			laptops = 2
 		}
-		mac, one, two := s.lab.machine("mac").goes(2), s.lab.machine("one").goes(1).box(), s.lab.machine("two").goes(0).box()
+		mac, one, two := s.lab.machine("mac").goes(laptops), s.lab.machine("one").goes(1).box(), s.lab.machine("two").goes(0).box()
 		all := map[*Machine][]*Account{
 			mac: {disliked("m1"), {Name: "mx", Codex: true, Week: 40, WeekRolls: hours(150)}},
 			one: {liked("b1"), {Name: "bx", Codex: true, Week: 20, WeekRolls: hours(60)}},
@@ -196,7 +189,7 @@ var updating = []Scenario{
 				s.say("%s", of())
 			}
 		}
-		work("the laptop on "+versionNames[2]+", box one on "+versionNames[1]+", box two on this version, for eight hours", 28)
+		work("the laptop on "+versionNames[laptops]+", box one on "+versionNames[1]+", box two on this version, for eight hours", 28)
 		s.set("b1", func(a *Account) { a.Five, a.FiveRolls = 100, hours(2) })
 		s.set("cx", func(a *Account) { a.Five, a.FiveRolls = 100, hours(2) })
 		work("an account on each box meets its limit", 12)
@@ -301,7 +294,7 @@ var updating = []Scenario{
 	{"an-update-in-the-middle-of-a-claim", updates, func(s *Stage) {
 		for _, way := range [][2]int{{1, 0}, {0, 1}} {
 			s.say("from %s to %s", versionNames[way[0]], versionNames[way[1]])
-			s.replacedInAClaim(func(m *Machine) { m.goes(way[0]) }, func(m *Machine) { m.goes(way[1]) }, way[1] == 1)
+			s.replacedInAClaim(func(m *Machine) { m.goes(way[0]) }, func(m *Machine) { m.goes(way[1]) })
 		}
 	}},
 	{"what-the-older-version-does-in-between", updates, func(s *Stage) {

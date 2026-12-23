@@ -14,7 +14,7 @@ func in(days float64) time.Time { return time.Now().Add(time.Duration(days * flo
 
 // replacedInAClaim has a worker leave at each moment of a claim, while the week is used up and while the reset is in its last
 // hour. The reset is used once, whoever has to finish.
-func (s *Stage) replacedInAClaim(begins, goesOn func(*Machine), olderTakesOver bool) {
+func (s *Stage) replacedInAClaim(begins, goesOn func(*Machine)) {
 	const (
 		before   = "before the claim is sent"
 		unread   = "before the claim is sent, and it never is, since the reading before it fails"
@@ -109,9 +109,6 @@ func (s *Stage) replacedInAClaim(begins, goesOn func(*Machine), olderTakesOver b
 			if moment == refused && (codex || !ending) {
 				continue // a refused claim holds back the next one, but for Claude in the last hour (PATCHES §160.2)
 			}
-			if olderTakesOver && ending && change == "a handover" && (moment == unread || moment == refused) {
-				continue // it never learns how the claim ended (PATCHES §165)
-			}
 			play(codex, ending, moment, change)
 		}
 	})
@@ -193,7 +190,7 @@ var claims = []Scenario{
 		s.work(d, gpt)
 	}},
 	{"a-worker-is-replaced-in-the-middle-of-a-claim", virtual, func(s *Stage) {
-		s.replacedInAClaim(func(*Machine) {}, func(*Machine) {}, false)
+		s.replacedInAClaim(func(*Machine) {}, func(*Machine) {})
 	}},
 	{"a-machine-starts-in-the-last-hour-of-a-reset", virtual, func(s *Stage) {
 		for n := range 2 * 3 {
