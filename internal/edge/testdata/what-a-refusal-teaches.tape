@@ -47,5 +47,11 @@ Codex: it refuses one turn and says to wait for eight minutes: new chats go gpt-
 Codex: the week is used up, and OpenAI counts it where the five hours were: new chats go gpt-5.6-codex to ---------aaaaaaaaa, and the first refuses 4 more
   provider renews a25
   provider renews b25
+Codex: its plan has not the model: new chats go gpt-5.6-codex to bbbbbbbbbbbbbbbbbb, and the first refuses 9 more
+  provider renews a26
+  provider renews b26
+Codex: the same, and the daemon is updated after ten minutes: new chats go gpt-5.6-codex to bbbbbbbbbbbbbbbbbb, and the first refuses 9 more
+  provider renews a27
+  provider renews b27
 Codex: the model with a limit of its own is used up: new chats go gpt-5.3-codex-spark to bbbbbbbbbbbbbbbbbb, gpt-5.6-codex to bbbbbbbbbbbbbbbbbb, and the first refuses 18 more
-read usage: a0 a1 a10 a11 a12 a13 a14 a15 a16 a17 a18 a19 a2 a20 a21 a22 a23 a24 a25 a3 a4 a5 a6 a7 a8 a9 b0 b1 b10 b11 b12 b13 b14 b15 b16 b17 b18 b19 b2 b20 b21 b22 b23 b24 b25 b3 b4 b5 b6 b7 b8 b9
+read usage: a0 a1 a10 a11 a12 a13 a14 a15 a16 a17 a18 a19 a2 a20 a21 a22 a23 a24 a25 a26 a27 a3 a4 a5 a6 a7 a8 a9 b0 b1 b10 b11 b12 b13 b14 b15 b16 b17 b18 b19 b2 b20 b21 b22 b23 b24 b25 b26 b27 b3 b4 b5 b6 b7 b8 b9

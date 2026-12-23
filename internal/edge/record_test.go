@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -333,6 +335,8 @@ var record = []Scenario{
 			{words: "Codex: it refuses one turn without naming a limit", first: Account{Codex: true}, hits: func(a *Account) { a.Next = []Answer{{Shed: true}} }},
 			{words: "Codex: it refuses one turn and says to wait for eight minutes", first: Account{Codex: true}, hits: func(a *Account) { a.Next = []Answer{{Shed: true, Wait: 8 * time.Minute}} }},
 			{words: "Codex: the week is used up, and OpenAI counts it where the five hours were", first: Account{Codex: true, Meters: weekFirst, WeekRolls: in(47)}, single: true, hits: week},
+			{words: "Codex: its plan has not the model", first: Account{Codex: true}, hits: func(a *Account) { a.Lacks = gpt }},
+			{words: "Codex: the same, and the daemon is updated after ten minutes", first: Account{Codex: true}, hits: func(a *Account) { a.Lacks = gpt }, after: map[int]string{10: "update"}},
 			{words: "Codex: the model with a limit of its own is used up", first: Account{Codex: true, Spark: 60}, hits: func(a *Account) { a.Spark = 100 }, models: []string{spark, gpt}},
 		})
 	}},
@@ -542,6 +546,73 @@ var record = []Scenario{
 			}
 			s.say("%s refuses for 40 minutes, and %s comes in between: asked %d times too early, and read %d seconds after the end", map[bool]string{false: "Anthropic", true: "OpenAI"}[c.codex], c.then, a.early, int(late.Seconds()))
 			m.leaves()
+		}
+	}},
+	{"what-the-daemon-wrote-down-is-torn", virtual, func(s *Stage) {
+		// Each file in which a daemon keeps what it knows of accounts and chats is cut in half while it is down, one at a time.
+		m := s.lab.machine("mac")
+		m.up()
+		m.hold(&Account{Name: "a1", Week: 60, WeekRolls: hours(100)}, &Account{Name: "a2", Week: 30, WeekRolls: hours(20), Resets: []*Reset{reset("week_reset", 500)}}, &Account{Name: "a3", Week: 100, WeekRolls: hours(90)})
+		s.watch(m)
+		c := m.chat("s1", opus)
+		c.pin = "a1"
+		c.turn()
+		c.pin = "" // it lives there now, where no new chat goes
+		s.quietly(func() {
+			for range 6 {
+				time.Sleep(20 * time.Minute)
+				c.turn()
+			}
+		})
+		answers := func(yes bool, d time.Duration) { // the usage page of the two others
+			for _, name := range []string{"a2", "a3"} {
+				s.set(name, func(a *Account) { a.NoUsage = !yes })
+			}
+			time.Sleep(d)
+		}
+		answers(false, 3*time.Minute)
+		root := filepath.Join(m.home, ".subrouter")
+		var files []string
+		must(filepath.WalkDir(root, func(file string, d os.DirEntry, err error) error {
+			name := strings.TrimPrefix(file, root+"/")
+			if err == nil && d.Type().IsRegular() && (strings.HasSuffix(file, ".json") || strings.HasSuffix(file, ".jsonl")) && !strings.Contains(name, "claude") {
+				files = append(files, name)
+			}
+			return nil
+		}))
+		slices.Sort(files)
+		for n, name := range append([]string{"none"}, files...) {
+			was := ""
+			s.quietly(func() {
+				m.stop()
+				if n > 0 {
+					text := must1(os.ReadFile(filepath.Join(root, name)))
+					must(os.WriteFile(filepath.Join(root, name), text[:len(text)/2], 0o600))
+				}
+				m.start()
+				if name == "sessions.json" {
+					c.was = "" // nobody knows where it lived
+				}
+				fresh := m.chat(fmt.Sprintf("n%d", n), opus)
+				was = c.turn().By + ", and a new one on " + fresh.turn().By
+				time.Sleep(3 * time.Minute)
+			})
+			know := []string{}
+			for _, r := range m.page() {
+				for _, w := range r.Windows {
+					if w.Name == "7d" {
+						know = append(know, fmt.Sprintf("%s %.0f%%", r.ID, w.UsedPercent))
+					}
+				}
+			}
+			s.say("%s: the chat goes on on %s. The page knows %s", name, was, strings.Join(know, ", "))
+			s.quietly(func() {
+				answers(true, 15*time.Minute)
+				answers(false, 3*time.Minute)
+				c.pin = "a1"
+				c.turn()
+				c.pin = ""
+			})
 		}
 	}},
 	{"what-the-page-says", virtual, func(s *Stage) {
