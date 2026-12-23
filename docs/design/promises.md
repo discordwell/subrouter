@@ -126,7 +126,7 @@ Held by `an-account-for-pins`, and `the-profile-of-a-bare-claude` for the profil
 
 A burst puts no more chats on an account than it takes while another account has room.
 
-Held by `forty-chats-at-once` and `twenty-chats-while-a-login-is-renewed`.
+Held by `forty-chats-at-once`, `twenty-chats-while-a-login-is-renewed` and, for chats that leave a spent account together, `the-chats-of-a-spent-account-go-on-where-there-is-room`.
 
 ### Holdout kept
 

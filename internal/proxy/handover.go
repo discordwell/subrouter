@@ -387,7 +387,7 @@ func (s Server) handlePlace(w http.ResponseWriter, r *http.Request) {
 		accountSelectionOptions{sideChannel: side, placement: choice})
 	if err == nil {
 		// The turn will need it, and a login that cannot serve is refused now.
-		account, _, err = s.refreshSelectedAccount(r.Context(), provider, agent, sessionID, userEmail, turn, account)
+		account, _, err = s.refreshSelectedAccount(withPlacement(r.Context(), choice), provider, agent, sessionID, userEmail, turn, account)
 	}
 	switch {
 	case err == nil:

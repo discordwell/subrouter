@@ -8649,6 +8649,7 @@ func (s Server) proxyHandler() http.Handler {
 		if !sideChannel && activeSessionRequest(sessionAgentType, r) {
 			turn.placement = s.openPlacement(sessionAgentType, sessionID)
 			defer turn.placement.endTurn(r.Context())
+			r = r.WithContext(withPlacement(r.Context(), turn.placement))
 		}
 		// A subagent's Fable turn does not move its session: on a pinned
 		// account whose Fable pool is spent but which serves Opus, it is
@@ -14807,6 +14808,16 @@ func (s Server) refreshSelectedAccount(ctx context.Context, provider accounts.Pr
 	}
 }
 
+// goOnWith is where a turn goes on whose account cannot serve it: the ranking a
+// new session gets, over candidates of this daemon, counted on the account from
+// the moment it is chosen (PATCHES §117). A spent account's warm chats all come
+// at once, and each would find the next account free of the others.
+func (s Server) goOnWith(ctx context.Context, scheduler selectacct.Scheduler, candidates []accounts.Account) (accounts.Account, error) {
+	placement, _ := ctx.Value(turnPlacementKey{}).(*turnPlacement)
+	placed, err := s.placeForSession(scheduler, candidates, nil, placement, "")
+	return placed.Account, err
+}
+
 func (s Server) retryAccount(ctx context.Context, provider accounts.Provider, poolModel string, tried map[string]struct{}, oauthOnly bool) (accounts.Account, error) {
 	candidates := filterAccountsForProvider(s.accountListContext(ctx), provider)
 	if oauthOnly {
@@ -14842,13 +14853,7 @@ func (s Server) retryAccount(ctx context.Context, provider accounts.Provider, po
 	if provider == accounts.ProviderCodex || provider == accounts.ProviderClaude {
 		s.refreshUsageScoresForRequest(ctx)
 	}
-	// WithReserves for the same reason as oauthRetryAccount.
-	scheduler := s.scheduler().ForModel(poolModel).WithReserves(s.AccountReserves).
-		WithClosedAccounts(s.admissionGate().closedAccounts())
-	if s.Sessions != nil {
-		scheduler = scheduler.WithSessionCounts(SchedulerSessionCounts(s.Sessions)).
-			WithLiveSessionCounts(SchedulerActiveSessionCounts(s.Sessions, s.ActiveSessions))
-	}
+	scheduler := s.selectionScheduler(poolModel, "")
 	untried = withoutClosedQueues(scheduler, withoutPinOnly(scheduler, untried))
 	if len(untried) == 0 {
 		return accounts.Account{}, fmt.Errorf("no untried %s accounts with an open admission queue", provider)
@@ -14858,7 +14863,7 @@ func (s Server) retryAccount(ctx context.Context, provider accounts.Provider, po
 	untried = placeableAccounts(untried, func(candidate accounts.Account) bool {
 		return scheduler.Evicted(schedulerAccountProvider(candidate.Provider), candidate.ID)
 	})
-	account, err := pickRoutingAccount(scheduler, untried)
+	account, err := s.goOnWith(ctx, scheduler, untried)
 	if err != nil {
 		return accounts.Account{}, err
 	}
@@ -17612,17 +17617,9 @@ func (s Server) oauthCandidate(ctx context.Context, provider accounts.Provider, 
 	// though healthy accounts remained untried.
 	var lastErr error
 	for {
-		// WithReserves: a failover pick must see the holdout like selection does,
-		// or a 429 walks the session straight into the owner's reserve.
-		scheduler := s.scheduler().ForModel(poolModel).WithReserves(s.AccountReserves).
-			WithClosedAccounts(s.admissionGate().closedAccounts())
 		// Capacity marks of the caller's tier (every tier when it did not
 		// say): a failover replacement avoids accounts shedding the model.
-		scheduler = s.withCapacityMarks(scheduler, provider, poolModel, codexServiceTierFromContext(ctx))
-		if s.Sessions != nil {
-			scheduler = scheduler.WithSessionCounts(SchedulerSessionCounts(s.Sessions)).
-				WithLiveSessionCounts(SchedulerActiveSessionCounts(s.Sessions, s.ActiveSessions))
-		}
+		scheduler := s.withCapacityMarks(s.selectionScheduler(poolModel, ""), provider, poolModel, codexServiceTierFromContext(ctx))
 		candidates := make([]accounts.Account, 0, len(allCandidates))
 		for _, account := range allCandidates {
 			if _, ok := tried[account.ID]; ok {
@@ -17679,7 +17676,7 @@ func (s Server) oauthCandidate(ctx context.Context, provider accounts.Provider, 
 			}
 			return accounts.Account{}, fmt.Errorf("no untried non-exhausted %s accounts available: %w", provider, s.poolExhaustedError(provider, allCandidates, poolModel))
 		}
-		account, err := pickRoutingAccount(scheduler, candidates)
+		account, err := s.goOnWith(ctx, scheduler, candidates)
 		if err != nil {
 			return accounts.Account{}, err
 		}
@@ -17690,7 +17687,7 @@ func (s Server) oauthCandidate(ctx context.Context, provider accounts.Provider, 
 		// can be stale, so trying it (the retry loop is bounded by maxAttempts and
 		// the tried set) is strictly better than refusing an account that may have
 		// quota. A truly exhausted account just returns the upstream's own limit.
-		if !scheduler.UsableForNewSession(schedulerAccountProvider(account.Provider), account.ID) && s.Logger != nil {
+		if !scheduler.RanksOnBudget() && !scheduler.UsableForNewSession(schedulerAccountProvider(account.Provider), account.ID) && s.Logger != nil {
 			s.Logger.Warn("usage-limit retry selecting OAuth account below new-session headroom; trying anyway",
 				"provider", provider,
 				"account", account.ID,
