@@ -79,6 +79,7 @@ type Account struct {
 	PinnedOnly           bool          // its owner keeps it for sessions that name it
 	SlowUsage            time.Duration // between looking up its limits and answering
 	ShyAfterClaim        bool          // from its next claim on, NoUsage
+	MuteAfterClaim       time.Duration // for so long its usage page names no resets
 	Seldom               int           // its usage page answers one question in so many
 	Refused              []span        // when its usage page answers none
 	SaysWhen             bool          // and says so, with a Retry-After. early is how often it was asked before that all the same
@@ -105,10 +106,11 @@ type Account struct {
 	fresh                time.Time     // since when it has its whole week, unless something was spent since
 	turned               time.Time     // when a chat last asked for it
 	empty                time.Time     // since when its week is used up
-	Silent               string        // what its usage page says instead of its resets: "nothing", or "unavailable"
+	Silent               string        // what its usage page says instead of its resets: "nothing", or "unavailable". Or "the week", whose figure it leaves out
 	Cools                time.Time     // until then Anthropic lets nobody use a reset of it, and says so
 	Behind               time.Duration // for so long after a claim its usage page shows what it showed before
 	before               *Account
+	speaks               time.Time // when its usage page names resets again, after MuteAfterClaim
 	catchesUp            time.Time // until then nobody can know what a claim gave back
 }
 
@@ -137,6 +139,9 @@ func (a *Account) tells(now time.Time, resets bool) {
 		a.before = nil
 	}
 	whole := func(used float64) int { return min(100, int(used)) }
+	if from.Silent == "the week" && resets {
+		return // it says nothing new of the week
+	}
 	said.at, said.week, said.five, said.fable, said.weekRolls, said.fiveRolls = now, whole(from.Week), whole(from.Five), whole(from.Fable), from.WeekRolls, from.FiveRolls
 	if resets {
 		said.resets, said.resetsAt = []string{}, now
@@ -429,6 +434,9 @@ func (w *World) who(r *http.Request) *Account {
 
 // lets is whether a request's login is good.
 func (a *Account) lets(r *http.Request, now time.Time) bool {
+	if a != nil && a.Codex && strings.HasPrefix(r.URL.Path, "/backend-api/wham/") && r.Header.Get("Chatgpt-Account-Id") != "ws-"+a.owner() {
+		return false // the login is good, and the request names no workspace of its owner
+	}
 	return a != nil && !a.Dead && now.Before(a.expires) && !a.revoked[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")]
 }
 
@@ -680,9 +688,13 @@ func (a *Account) noGrant(code string) (int, any) {
 func at(t time.Time) string { return t.UTC().Format(time.RFC3339) }
 
 func (a *Account) held(now time.Time) []*Reset {
-	var left []*Reset
+	return slices.DeleteFunc(a.listed(now), func(r *Reset) bool { return !now.Before(r.Ends) })
+}
+
+// listed are the resets that the provider's lists name: those that are left, and for a day those that ran out.
+func (a *Account) listed(now time.Time) (left []*Reset) {
 	for _, r := range a.Resets {
-		if r.left() > 0 && now.Before(r.Ends) {
+		if r.left() > 0 && now.Before(r.Ends.Add(day)) {
 			left = append(left, r)
 		}
 	}
@@ -708,7 +720,7 @@ func (a *Account) claudeUsage(now time.Time) any {
 		return a.before.claudeUsage(now)
 	}
 	grants := []any{}
-	for _, g := range a.held(now) {
+	for _, g := range a.listed(now) {
 		grants = append(grants, map[string]any{"id": g.ID, "resets_total": max(1, g.Count), "resets_left": g.left(), "paused": g.Paused, "usable_now": !g.Paused && (!g.NeedsLimit || a.Week >= 100 || a.Fable >= 100), "use_requires_limit": g.NeedsLimit, "ends_at": at(g.Ends), "clears": g.clears()})
 	}
 	exhausted := []string{}
@@ -722,19 +734,23 @@ func (a *Account) claudeUsage(now time.Time) any {
 	if now.Before(a.Cools) {
 		block["cooldown_until"] = at(a.Cools)
 	}
-	if len(grants) > 0 {
-		block["next_grant_id"] = a.held(now)[0].ID
+	if next := a.held(now); len(next) > 0 {
+		block["next_grant_id"] = next[0].ID
 	}
 	meter := func(used float64, rolls time.Time) any {
 		return map[string]any{"utilization": min(100, int(used)), "resets_at": at(rolls)}
 	}
-	switch a.Silent {
-	case "nothing":
+	switch {
+	case a.Silent == "nothing" || now.Before(a.speaks):
 		block = nil
-	case "unavailable":
+	case a.Silent == "unavailable":
 		block = map[string]any{"eligible": false, "ineligible_reason": "unavailable", "grants": []any{}}
 	}
-	return map[string]any{"five_hour": meter(a.Five, a.FiveRolls), "seven_day": meter(a.Week, a.WeekRolls), "seven_day_oauth_apps": meter(a.Fable, a.WeekRolls), "cedar_ember": block,
+	whole := meter(a.Week, a.WeekRolls)
+	if a.Silent == "the week" {
+		whole.(map[string]any)["utilization"] = nil
+	}
+	return map[string]any{"five_hour": meter(a.Five, a.FiveRolls), "seven_day": whole, "seven_day_oauth_apps": meter(a.Fable, a.WeekRolls), "cedar_ember": block,
 		"extra_usage": map[string]any{"is_enabled": false, "monthly_limit": 5000, "used_credits": 120.5, "utilization": nil, "disabled_reason": "out_of_credits"}}
 }
 
@@ -778,8 +794,11 @@ func (a *Account) codexUsage(now time.Time) any {
 	window := func(used float64, size time.Duration, rolls time.Time) any {
 		return map[string]any{"used_percent": min(100, int(used)), "limit_window_seconds": int(size.Seconds()), "reset_after_seconds": int(rolls.Sub(now).Seconds()), "reset_at": rolls.Unix()}
 	}
-	full := a.Week >= 100 || a.Five >= 100
-	page := map[string]any{"plan_type": a.Plan, "rate_limit": map[string]any{"allowed": !full, "limit_reached": full, "primary_window": window(a.Five, five, a.FiveRolls), "secondary_window": window(a.Week, week, a.WeekRolls)},
+	full, whole := a.Week >= 100 || a.Five >= 100, window(a.Week, week, a.WeekRolls)
+	if a.Silent == "the week" {
+		delete(whole.(map[string]any), "used_percent")
+	}
+	page := map[string]any{"plan_type": a.Plan, "rate_limit": map[string]any{"allowed": !full, "limit_reached": full, "primary_window": window(a.Five, five, a.FiveRolls), "secondary_window": whole},
 		"rate_limit_reset_credits": map[string]any{"available_count": len(a.held(now))}}
 	switch a.Meters {
 	case weekFirst:
@@ -802,7 +821,7 @@ func (a *Account) credits(now time.Time) []any {
 		if r.left() <= 0 {
 			status = "redeemed" // it stays on the list
 		}
-		if now.Before(r.Ends) {
+		if now.Before(r.Ends.Add(day)) {
 			out = append(out, map[string]any{"id": r.ID, "reset_type": cmp.Or(r.Type, "codex_rate_limits"), "status": status, "expires_at": at(r.Ends)})
 		}
 	}
@@ -855,7 +874,7 @@ func (w *World) claim(a *Account, body []byte, now time.Time) any {
 		a.rolled = now                  // what it gave back of a week that was used up too shows only on the next reading
 		a.Week = max(0, used-a.Fable/2) // what Fable took of it comes back too: 97 to 47 on 2026-11-24, PATCHES §103
 	}
-	a.Fable, a.NoUsage = 0, a.NoUsage || a.ShyAfterClaim
+	a.Fable, a.NoUsage, a.speaks = 0, a.NoUsage || a.ShyAfterClaim, now.Add(a.MuteAfterClaim)
 	if a.Codex {
 		a.Five = 0
 		a.WeekRolls = now.Add(week)

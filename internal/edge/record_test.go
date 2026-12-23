@@ -118,7 +118,7 @@ func (m *Machine) showsResets(a *Account, row *Row, heard []Told, now time.Time)
 	const forgets = 12 * time.Minute
 	last := heard[len(heard)-1]
 	since := func(t time.Time) bool { return now.Sub(t) < forgets }
-	unsure := len(a.claims) > 0 && since(a.claims[len(a.claims)-1].at) || since(m.since) || since(a.refused) || a.Silent != "" || slices.ContainsFunc(m.lab.troubles, func(t Trouble) bool { return t.At.Before(now) && since(t.Ends) })
+	unsure := len(a.claims) > 0 && since(a.claims[len(a.claims)-1].at) || since(m.since) || since(a.refused) || a.Silent != "" || since(a.speaks) || slices.ContainsFunc(m.lab.troubles, func(t Trouble) bool { return t.At.Before(now) && since(t.Ends) })
 	if last.resets == nil || unsure && row.Resets == nil {
 		return
 	}
@@ -327,6 +327,9 @@ var record = []Scenario{
 			{words: "it refuses six turns without naming a limit", hits: func(a *Account) { a.Next = slices.Repeat([]Answer{{Shed: true}}, 6) }},
 			{words: "it refuses one turn and says to wait for eight minutes", hits: func(a *Account) { a.Next = []Answer{{Shed: true, Wait: 8 * time.Minute}} }},
 			{words: "it refuses a login, and somebody signs in again after half an hour", hits: func(a *Account) { a.Dead = true }, after: map[int]string{30: "sign in"}},
+			{words: "it refuses nothing, and its usage page leaves out the week's figure", first: Account{Week: 60}, hits: func(a *Account) { a.Silent = "the week" }},
+			{words: "Codex: it refuses nothing, and its usage page leaves out the week's figure", first: Account{Codex: true, Week: 60}, hits: func(a *Account) { a.Silent = "the week" }},
+			{words: "Codex: it refuses nothing, and nobody may read the usage page", first: Account{Codex: true, Week: 60}, hits: func(a *Account) { a.NoUsage = true }},
 			{words: "Codex: the week is used up, and rolls after 47 minutes", first: Account{Codex: true, WeekRolls: in(47)}, hits: week},
 			{words: "Codex: the five hours are used up, and roll after 47 minutes", first: Account{Codex: true, FiveRolls: in(47)}, hits: hours},
 			{words: "Codex on its socket: the week is used up, and rolls after 47 minutes", socket: true, first: Account{Codex: true, WeekRolls: in(47)}, hits: week},

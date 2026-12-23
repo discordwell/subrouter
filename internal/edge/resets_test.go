@@ -347,6 +347,11 @@ var resets = []Scenario{
 				}
 				all = append(all, answered(codex, last, "after ten seconds", "1 0", ClaimAnswer{Slow: 10 * time.Second}),
 					answered(codex, last, "after 100 seconds, when nobody listens any more", "1 0", ClaimAnswer{Slow: 100 * time.Second}))
+				if !codex {
+					mute := answered(codex, last, "at once, and the usage page names no resets for 40 minutes more", "1 0")
+					mute.hold[0].MuteAfterClaim = 40 * time.Minute
+					all = append(all, mute)
+				}
 			}
 		}
 		s.fates(all)
@@ -366,6 +371,9 @@ var resets = []Scenario{
 			{words: "the usage page calls the resets unavailable, for an hour now", commands: "wait; wait; wait; wait; a", uses: "0 0", hold: &Account{Week: 100}, after: func(_ *Machine, a *Account) { a.Silent = "unavailable" }},
 			{words: "the account is kept for pinned sessions", commands: "a", hold: &Account{Week: 100}, env: "SUBROUTER_PIN_ONLY_ACCOUNTS=a11"},
 			{words: "one reset is good for two, the answer gets lost, and he sends it again", commands: "a; a", uses: "1", hold: &Account{Week: 100, NextClaims: []ClaimAnswer{{Lost: true}}, Resets: []*Reset{{ID: "for_two", Count: 2, Ends: in(3)}}}},
+			{words: "one reset is good for two, and he uses it twice", commands: "a; a --yes", uses: "2", hold: &Account{Week: 100, Resets: []*Reset{{ID: "for_two", Count: 2, Ends: in(3)}}}},
+			{words: "one of the two ran out yesterday, and is still on the list", commands: "a; a --yes", uses: "0 1", hold: &Account{Week: 100, Resets: []*Reset{reset("ran_out", -5), reset("lasts", 60)}}},
+			{words: "the same for Codex", commands: "a; a --yes", uses: "0 1", hold: &Account{Codex: true, Week: 100, Resets: []*Reset{reset("ran_out", -5), reset("lasts", 60)}}},
 			{words: "he uses both, and means to", commands: "a; a --yes", uses: "1 1", hold: &Account{Week: 100}},
 			{words: "Codex, and the week is used up", commands: "a", hold: &Account{Week: 100, Codex: true}},
 			{words: "Codex, and half the week is left", commands: "a; a --yes", hold: &Account{Week: 50, Codex: true}},

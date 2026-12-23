@@ -68,24 +68,44 @@ $ sr claude reset a12
     a12 (local): week reset claimed — the answer got lost, but Anthropic's usage page shows it used; 7d 100% -> 0% used, 5h 0%, Fable 0%; 1 reset left
 $ sr claude reset a12
     a12 (local): not reset: its week is 0% used (100% left); re-run with --yes to reset it anyway
-he uses both, and means to
-  provider claims reset_0 of a13, whose week was 100% used
+one reset is good for two, and he uses it twice
+  provider claims for_two of a13, whose week was 100% used
 $ sr claude reset a13
     a13 (local): week reset claimed — cleared seven_day, seven_day_overage_included; 7d 100% -> 0% used, 5h 0%, Fable 0% (before: the daemon's read 1m ago); weekly reset still Wed Jan 5 06:47 UTC; 1 reset left
-  provider claims reset_1 of a13, whose week was 0% used
+  provider claims for_two of a13, whose week was 0% used
 $ sr claude reset a13 --yes
     a13 (local): week reset claimed — cleared seven_day, seven_day_overage_included; 7d 0% used, 5h 0%, Fable 0%; weekly reset still Wed Jan 5 06:47 UTC; 0 resets left; note: as of the daemon's read 1m ago it was not at a limit this reset clears (exhausted: none)
-  provider renews a14
-Codex, and the week is used up
-  provider claims reset_0 of a14, whose week was 100% used
-$ sr codex reset codex-owner-HASH
-    a14@example.com (local): reset credit redeemed — 7d 100% -> 0% used
+one of the two ran out yesterday, and is still on the list
+  provider claims lasts of a14, whose week was 100% used
+$ sr claude reset a14
+    a14 (local): week reset claimed — cleared seven_day, seven_day_overage_included; 7d 100% -> 0% used, 5h 0%, Fable 0% (before: the daemon's read 1m ago); weekly reset still Wed Jan 5 06:49 UTC; 0 resets left
+$ sr claude reset a14 --yes
+    a14 (local): not claimed: the saved reset expired 1999-12-31T19:00:00Z
   provider renews a15
+the same for Codex
+  provider claims lasts of a15, whose week was 100% used
+$ sr codex reset codex-owner-HASH
+    a15@example.com (local): reset credit redeemed — 7d 100% -> 0% used
+$ sr codex reset codex-owner-HASH --yes
+    a15@example.com (local): not redeemed: no rate-limit reset credits available
+he uses both, and means to
+  provider claims reset_0 of a16, whose week was 100% used
+$ sr claude reset a16
+    a16 (local): week reset claimed — cleared seven_day, seven_day_overage_included; 7d 100% -> 0% used, 5h 0%, Fable 0% (before: the daemon's read 1m ago); weekly reset still Wed Jan 5 06:53 UTC; 1 reset left
+  provider claims reset_1 of a16, whose week was 0% used
+$ sr claude reset a16 --yes
+    a16 (local): week reset claimed — cleared seven_day, seven_day_overage_included; 7d 0% used, 5h 0%, Fable 0%; weekly reset still Wed Jan 5 06:53 UTC; 0 resets left; note: as of the daemon's read 1m ago it was not at a limit this reset clears (exhausted: none)
+  provider renews a17
+Codex, and the week is used up
+  provider claims reset_0 of a17, whose week was 100% used
+$ sr codex reset codex-owner-HASH
+    a17@example.com (local): reset credit redeemed — 7d 100% -> 0% used
+  provider renews a18
 Codex, and half the week is left
 $ sr codex reset codex-owner-HASH
-    a15@example.com (local): not reset: its week is 50% used (50% left); re-run with --yes to reset it anyway
-  provider claims reset_0 of a15, whose week was 50% used
+    a18@example.com (local): not reset: its week is 50% used (50% left); re-run with --yes to reset it anyway
+  provider claims reset_0 of a18, whose week was 50% used
 $ sr codex reset codex-owner-HASH --yes
-    a15@example.com (local): reset credit redeemed — 7d 50% -> 0% used; note: it was not at its weekly limit
-read profile: a0 a1 a11 a12 a13 a2 a3 a4 a6 a7 a8
-read usage: a0 a1 a10 a11 a12 a13 a14 a15 a2 a3 a4 a5 a6 a7 a8 a9
+    a18@example.com (local): reset credit redeemed — 7d 50% -> 0% used; note: it was not at its weekly limit
+read profile: a0 a1 a11 a12 a13 a14 a16 a2 a3 a4 a6 a7 a8
+read usage: a0 a1 a10 a11 a12 a13 a14 a15 a16 a17 a18 a2 a3 a4 a5 a6 a7 a8 a9
