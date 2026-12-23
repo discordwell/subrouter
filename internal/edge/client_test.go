@@ -366,7 +366,7 @@ func (w *World) worthTheWait(c *Chat, began, now time.Time) bool {
 	w.mu.Lock()
 	room, started, home := map[int32]bool{}, c.from.since, w.account(c.was)
 	for _, a := range w.accounts {
-		if a.Codex == strings.HasPrefix(c.model, "gpt") && a.machine != c.from.id {
+		if a.Codex == strings.HasPrefix(c.model, "gpt") && a.machine != c.from.id && c.from.uses(a.machine) {
 			room[a.machine] = room[a.machine] || a.can(c.model, began) || a.can(c.model, now)
 		}
 	}
@@ -391,7 +391,7 @@ func (w *World) elsewhere(c *Chat, now time.Time) []string {
 	var can []*Account
 	home := w.account(c.was)
 	for _, a := range w.accounts {
-		if a.Codex == home.Codex && a.machine != home.machine && a.machine != c.from.id && a.can(c.model, now) {
+		if a.Codex == home.Codex && a.machine != home.machine && a.machine != c.from.id && c.from.uses(a.machine) && a.can(c.model, now) {
 			can = append(can, a)
 		}
 	}

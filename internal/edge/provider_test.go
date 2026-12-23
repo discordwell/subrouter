@@ -1047,6 +1047,9 @@ func (w *World) socket(rw http.ResponseWriter, r *http.Request) {
 		w.tape.line("  provider socket turn as %s", a.Name)
 		answer := w.next(a, id, ask.Model, now)
 		left := int(a.WeekRolls.Sub(now).Seconds())
+		if answer.Wall == "5h" {
+			left = int(a.FiveRolls.Sub(now).Seconds())
+		}
 		w.mu.Unlock()
 		if answer.Hold != nil {
 			<-answer.Hold

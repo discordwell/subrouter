@@ -5,6 +5,7 @@ package edge
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -61,8 +62,8 @@ func (m *Machine) shows(rows []Row, now time.Time) {
 		for _, w := range row.Windows {
 			name, which, told := "week", 0, func(t Told) (int, time.Time) { return t.week, t.weekRolls }
 			switch {
-			case w.Name == "oauth-apps-weekly" && w.UsedPercent == 100 && last.fable < 100 || w.Name == "request-limit":
-				a.out(m.lab.judge, w.At, now) // not a reading, but that a turn was refused
+			case w.Name == "oauth-apps-weekly" && w.UsedPercent == 100 || w.Name == "request-limit":
+				a.out(m.lab.judge, w.At, now) // perhaps not a reading, but that a turn was refused
 				continue
 			case w.Name == "oauth-apps-weekly":
 				name, which, told = "Fable", 1, func(t Told) (int, time.Time) { return t.fable, t.weekRolls }
@@ -77,7 +78,7 @@ func (m *Machine) shows(rows []Row, now time.Time) {
 			if !now.Before(rolls) || slices.ContainsFunc(heard, func(t Told) bool {
 				used, rolls := told(t)
 				off := w.At.Sub(rolls)
-				return int(w.UsedPercent) == used && off < 2*time.Second && off > -2*time.Second
+				return int(math.Round(w.UsedPercent)) == used && off < 2*time.Second && off > -2*time.Second
 			}) {
 				continue // nobody has said anything of a window that is new
 			}
@@ -171,6 +172,7 @@ type lesson struct {
 	alone  bool           // nobody looks at the usage page
 	single bool           // the second account is used up for days, so a turn is refused until the first one is back
 	box    bool           // both accounts live on a box, and the chats come from a laptop
+	socket bool           // Codex, by its WebSocket
 }
 
 func (s *Stage) lessons(all []lesson) {
@@ -212,9 +214,13 @@ func (s *Stage) lessons(all []lesson) {
 		refused := 0
 		s.quietly(func() {
 			c := door.chat(fmt.Sprintf("m%d-first", n), l.models[0])
-			c.turn()
+			turn := c.turn
+			if l.socket {
+				turn = c.SocketTurn
+			}
+			turn()
 			s.set(a.Name, l.hits)
-			c.turn()
+			turn()
 			asked := func() (count int) {
 				s.mu.Lock()
 				defer s.mu.Unlock()
@@ -285,6 +291,8 @@ var record = []Scenario{
 			{words: "it refuses a login, and somebody signs in again after half an hour", hits: func(a *Account) { a.Dead = true }, after: map[int]string{30: "sign in"}},
 			{words: "Codex: the week is used up, and rolls after 47 minutes", first: Account{Codex: true, WeekRolls: in(47)}, hits: week},
 			{words: "Codex: the five hours are used up, and roll after 47 minutes", first: Account{Codex: true, FiveRolls: in(47)}, hits: hours},
+			{words: "Codex on its socket: the week is used up, and rolls after 47 minutes", socket: true, first: Account{Codex: true, WeekRolls: in(47)}, hits: week},
+			{words: "Codex on its socket: the five hours are used up, and roll after 47 minutes", socket: true, first: Account{Codex: true, FiveRolls: in(47)}, hits: hours},
 			{words: "Codex: the week is used up, and nobody may read the usage page", first: Account{Codex: true, WeekRolls: in(47)}, single: true, hits: unread},
 			{words: "Codex: the same, and the daemon is updated after ten minutes", first: Account{Codex: true, WeekRolls: in(47)}, single: true, hits: unread, after: map[int]string{10: "update"}},
 			{words: "Codex: the week is used up, and the usage page shows the old figures for an hour", first: Account{Codex: true}, hits: stale},
