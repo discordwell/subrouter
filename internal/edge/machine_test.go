@@ -69,6 +69,7 @@ type Machine struct {
 	worker       *worker
 	log          *os.File
 	stopped      time.Time
+	turn         chan struct{}     // whoever replaces its worker holds it: a second one waits until the first is through
 	gone         time.Time         // its part in a story was over
 	keychain     map[string]string // macOS: service and account -> secret
 	busyKeychain time.Duration     // how long it takes to answer
@@ -252,7 +253,7 @@ func (h perMachine) Handle(ctx context.Context, r slog.Record) error {
 // machine makes a computer. env is its settings, K=V.
 func (l *Lab) machine(name string, env ...string) *Machine {
 	id := int32(len(l.machines) + 1)
-	m := &Machine{lab: l, id: id, name: name, ip: fmt.Sprintf("198.51.100.%d", id), home: filepath.Join(l.dir, fmt.Sprintf("m%d", id))}
+	m := &Machine{lab: l, id: id, name: name, ip: fmt.Sprintf("198.51.100.%d", id), home: filepath.Join(l.dir, fmt.Sprintf("m%d", id)), turn: make(chan struct{}, 1)}
 	m.keychain = map[string]string{}
 	m.another()
 	m.env = map[string]string{"HOME": m.home, "PATH": "/usr/bin:/bin", "TMPDIR": m.home, "SUBROUTER_ADMIN_TOKEN": adminToken, "SUBROUTER_BUDGET_ROUTING": "1", "SUBROUTER_AUTO_RESET": "1"}
@@ -391,6 +392,7 @@ func (w *worker) signal(s os.Signal) {
 // deploy starts the next worker beside this one, as the supervisor does: this one retires, and leaves when nobody is
 // connected to it any more, neither at its own door nor at a box's public one (PATCHES §151.3).
 func (m *Machine) deploy() {
+	defer m.alone()()
 	m.another()
 	m.event("deploys")
 	old, its, public := m.worker, m.lab.net.listener(m.id, door), m.lab.net.listener(m.id, "0.0.0.0:"+publicPort)
@@ -404,8 +406,16 @@ func (m *Machine) deploy() {
 	}()
 }
 
+// alone waits until nobody else replaces the machine's worker. Two restarts that ran into each other left the machine "away" for
+// the rest of a world, in which nothing was judged any more (2026-12-23).
+func (m *Machine) alone() func() {
+	m.turn <- struct{}{}
+	return func() { <-m.turn }
+}
+
 // restart stops the worker and starts it again: for as long as that takes, nothing answers.
 func (m *Machine) restart() {
+	defer m.alone()()
 	m.stop()
 	m.start()
 }

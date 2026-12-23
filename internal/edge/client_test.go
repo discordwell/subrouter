@@ -576,6 +576,9 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 	if c.sockets && (failed > 0 || away) && a.Code != 200 {
 		return // Codex opens another socket by itself, five times over
 	}
+	w.mu.Lock()
+	w.judges++
+	w.mu.Unlock()
 	warm := c.was != "" && !c.aside && c.name != "" && began.Sub(c.last) < warmth && c.pin == ""
 	moved := warm && a.By != "" && a.By != c.was && couldStay && !leftBy && !c.crowded && left > 0 && a.By != c.lent && !c.turnedAway
 	switch {
