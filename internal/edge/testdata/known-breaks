@@ -76,3 +76,4 @@ step 15 | reset-once-never-lapses | what-a-claim-is-answered | 429 twice, withou
 step 16 | shown-as-told | what-was-said-before-a-claim | the page calls it used up until
 step 15 | reset-once-never-lapses | two-boxes-and-one-need | week_reset of holds2-5 is used at
 step 16 | reset-once-never-lapses | the-last-hour-of-a-saved-reset | for the last two hours: used 0, and not 1
+step 15 | reset-once-never-lapses | shared-resets | though nobody worked on the account
