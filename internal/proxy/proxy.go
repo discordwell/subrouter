@@ -24,6 +24,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1260,6 +1261,9 @@ type usageWindowsEntry struct {
 	// separate from at because partial headers may retain an older bucket age.
 	orderAt           time.Time
 	supplementalFresh bool
+	// pageTried is when this account's usage was last asked for at the provider,
+	// zero for never in this process. Reply headers move at and not this one.
+	pageTried time.Time
 	// credentialKey binds an observation to the credential that produced it.
 	// Account IDs survive re-login, so ID-only quota data cannot cross a
 	// credential rotation.
@@ -1543,7 +1547,27 @@ func (r *AccountRef) readUsageWindowsCached(ctx context.Context, client *http.Cl
 				supplementalFresh = true
 			}
 		}
-		return usageWindowsRead{windows: windows, fresh: supplementalFresh, measuredAt: entry.measuredAt()}
+		cached := usageWindowsRead{windows: windows, fresh: supplementalFresh, measuredAt: entry.measuredAt()}
+		if throttled && now.Before(failure.retryAt) || !entry.pageDue(account, now) {
+			return cached
+		}
+		r.usageWindowsMu.Lock()
+		if latest, ok := r.usageWindows[key]; ok {
+			latest.pageTried = now
+			r.usageWindows[key] = latest
+		}
+		r.usageWindowsMu.Unlock()
+		_, _, readAt, err := r.fetchUsageWindowsShared(ctx, client, account, key)
+		if err != nil && authLikeUsageError(err.Error()) {
+			return usageWindowsRead{err: err}
+		}
+		r.usageWindowsMu.Lock()
+		entry, ok := r.usageWindows[key]
+		r.usageWindowsMu.Unlock()
+		if err == nil && ok && entry.pageTried.Equal(readAt) {
+			return r.readUsageWindowsCached(ctx, client, account)
+		}
+		return cached // the page is refused, and the answers have the meters
 	}
 	// A quota-status poll should never turn one upstream 429 into a storm of
 	// identical follow-up 429s. No waiting: serve last-good or return the
@@ -1579,6 +1603,18 @@ func (r *AccountRef) readUsageWindowsCached(ctx context.Context, client *http.Cl
 			measuredAt: entry.measuredAt(), throttled: throttleActive, servedOver: err}
 	}
 	return usageWindowsRead{throttled: throttleActive, err: err}
+}
+
+// pageDue reports a Claude account whose usage page is to be read although its
+// answers keep its meters fresh. Only the page has the saved resets, and an
+// account in use was never read again, so nobody knew its reset (PATCHES §167).
+// A reading that names paid usage came from the page. One that doesn't is a
+// setup token's, which has no page and no reset, or came from headers alone.
+func (e usageWindowsEntry) pageDue(account accounts.Account, now time.Time) bool {
+	if account.Provider != accounts.ProviderClaude || account.AuthMode != accounts.AuthModeOAuth || now.Sub(e.pageTried) < usageWindowsTTL {
+		return false
+	}
+	return slices.ContainsFunc(e.windows, func(w accounts.UsageWindow) bool { return w.ExtraUsage != nil })
 }
 
 // usageWindowsFlight is one in-flight upstream usage fetch shared by every
@@ -1685,7 +1721,7 @@ func (r *AccountRef) fetchUsageWindowsShared(ctx context.Context, client *http.C
 						}
 						entry := usageWindowsEntry{
 							windows: append([]accounts.UsageWindow(nil), flight.windows...), at: flight.fetchedAt,
-							supplementalFresh: flight.supplementalFresh, credentialKey: credentialKey,
+							supplementalFresh: flight.supplementalFresh, credentialKey: credentialKey, pageTried: flight.started,
 						}
 						if flight.resetStatus != nil {
 							entry.reset = agentclaude.ResetInfo(flight.resetStatus, flight.started)
