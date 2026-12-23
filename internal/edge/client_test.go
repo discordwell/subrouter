@@ -450,6 +450,7 @@ func (w *World) machineOf(account string) int32 {
 }
 
 // judged holds one turn against the promises. Everything it uses is what the agent got or what the providers wrote down.
+// It may only watch: see Judge.
 func (w *World) judged(c *Chat, id string, a *Answered, before []string, began time.Time) {
 	now := time.Now()
 	defer func() {
@@ -477,7 +478,7 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 			// Its agent had left before that answer came, so only the books know when the chat left, and why.
 			sameChat := !s.At.Before(c.last) && strings.TrimRight(s.Turn, "0123456789") == strings.TrimRight(id, "0123456789")
 			if sameChat && s.Kind == "begun" {
-				if leftFor = ""; slices.Contains(s.Full, c.was) { // no map here: each draws from the world's random numbers
+				if leftFor = ""; slices.Contains(s.Full, c.was) {
 					leftFor = s.Account
 				}
 			}
