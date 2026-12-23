@@ -268,14 +268,14 @@ var claims = []Scenario{
 	{"a-reset-before-a-free-week", virtual, func(s *Stage) {
 		d := s.daemon("mac")
 		d.hold(&Account{Name: "a1", Week: 40, WeekRolls: hours(20), Resets: []*Reset{{ID: "week_reset_0", Ends: in(6)}}}, &Account{Name: "a2", Week: 90, WeekRolls: hours(150)})
-		s.watch(d)
+		s.watch(d.(*Machine))
 		// a week that comes back in hours is worth more than a reset that lasts for days (the owner, 2026-11-24)
 		s.work(d, opus)
 	}},
 	{"two-codex-credits", virtual, func(s *Stage) {
 		d := s.daemon("mac")
 		d.hold(&Account{Name: "c1", Codex: true, Week: 30, WeekRolls: hours(100), Resets: []*Reset{{ID: "credit_that_lasts", Ends: in(25)}, {ID: "credit_that_ends_soon", Ends: in(2)}}})
-		s.watch(d)
+		s.watch(d.(*Machine))
 		s.work(d, gpt)
 	}},
 	{"a-worker-is-replaced-in-the-middle-of-a-claim", virtual, func(s *Stage) {
@@ -386,7 +386,7 @@ var claims = []Scenario{
 	{"empty-accounts-hold-resets", virtual, func(s *Stage) {
 		d := s.daemon("mac")
 		d.hold(&Account{Name: "a1", Week: 100, WeekRolls: hours(120), Resets: []*Reset{{ID: "week_reset_0", Ends: in(3)}}}, &Account{Name: "a2", Week: 30, WeekRolls: hours(130)})
-		s.watch(d)
+		s.watch(d.(*Machine))
 		s.work(d, opus)
 	}},
 	{"empty-accounts-hold-resets-and-nobody-looks", virtual, func(s *Stage) {
@@ -418,11 +418,14 @@ func (m *Machine) knowsTheResetOf(a *Account) (known, chosen int) {
 	return known, chosen
 }
 
-// watch reads the usage page every minute, as another machine, a status line or an open board does.
-func (s *Stage) watch(d Daemon) {
+// watch reads the usage page every minute, as another machine, a status line or an open board does, and holds it against what
+// the providers said.
+func (s *Stage) watch(m *Machine) {
 	go func() {
-		for {
-			d.call("GET", "/_subrouter/usage-status", nil)
+		for looked := false; m.gone.IsZero(); looked = true {
+			if rows := m.page(); len(rows) > 0 && looked { // the first look gets what somebody asked for long ago
+				m.shows(rows, time.Now())
+			}
 			time.Sleep(time.Minute)
 		}
 	}()

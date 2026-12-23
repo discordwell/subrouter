@@ -148,6 +148,12 @@ A refusal names every account, the reason, and a time still to come. It says tha
 
 Held by every refusal with a time in it, and by `both-windows-are-spent`: an account must be free at that time. An account that no time brings back is named with what does, for as long as that is so: `a-login-ends-while-its-account-is-spent`, `only-an-account-on-hold-has-room`, `a-spent-account-is-put-on-hold`, `your-own-codex-login`, `a-login-of-the-pool-is-copied-by-hand`. Not tested yet: that every account and its reason is named.
 
+### Shown as told
+
+What a daemon says of an account is what its provider said last, by the usage page or with an answer: each limit, when it rolls, and each saved reset with its end. It says it within 40 seconds, and what it heard earlier never replaces what it heard later.
+
+Held by `what-the-page-says` and the worlds `saved-resets` and `shared-resets`, where somebody reads the page every minute.
+
 ### Update without a gap
 
 An update, a changed setting or a refused build cuts no answer and closes no address.

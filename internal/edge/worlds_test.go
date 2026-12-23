@@ -332,8 +332,9 @@ func (l *Lab) savings(draw *rand.Rand, all []*Account) {
 			}
 			a.Resets = append(a.Resets, r)
 		}
+		slices.SortFunc(a.Resets, func(r, s *Reset) int { return r.Ends.Compare(s.Ends) }) // only the first can be claimed
 		for range draw.IntN(4) {
-			answers := []ClaimAnswer{{}, {}, {Lost: true}, {Slow: 15 * time.Second}, {Status: 429, After: 15 * time.Second}, {Status: 429}, {Result: "cooldown"}}
+			answers := []ClaimAnswer{{}, {}, {Lost: true}, {Slow: 10 * time.Second}, {Status: 429, After: 15 * time.Second}, {Status: 429}, {Result: "cooldown"}}
 			if a.Codex { // a refused credit is never asked for again: openai-refuses-in-the-last-hour-of-a-credit
 				answers = answers[:4]
 			}

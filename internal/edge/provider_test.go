@@ -89,14 +89,54 @@ type Account struct {
 	told                 bool       // somebody was told that its login ended
 	rolled               time.Time  // when a limit that it was at rolled
 	reads                []time.Time
-	asked                int // how often its usage page was asked
+	refused              time.Time    // when it last refused to
+	wrong                [4]time.Time // when its week, its five hours, its Fable and its resets last stood wrongly on the page
+	asked                int          // how often its usage page was asked
 	claims               []Ask
+	heard                []Told        // in order, for the last minutes
 	fresh                time.Time     // since when it has its whole week, unless something was spent since
 	turned               time.Time     // when it last had a turn
 	empty                time.Time     // since when its week is used up
 	Behind               time.Duration // for so long after a claim its usage page shows what it showed before
 	before               *Account
 	catchesUp            time.Time // until then nobody can know what a claim gave back
+}
+
+// Told is what a provider said last of an account's limits, and when: in percent, as whole numbers.
+type Told struct {
+	at                   time.Time
+	week, five, fable    int
+	weekRolls, fiveRolls time.Time
+	resets               []string // that it holds, by their ends. nil when it was a turn's answer, which says nothing of them
+	resetsAt             time.Time
+}
+
+// tells writes down that the provider says now how its account stands.
+func (a *Account) tells(now time.Time, resets bool) {
+	from, said := a, Told{}
+	if len(a.heard) > 0 {
+		said = a.heard[len(a.heard)-1]
+	}
+	if resets && now.Before(a.catchesUp) {
+		if a.before == nil {
+			a.catchesUp = now
+		} else {
+			from = a.before
+		}
+	}
+	whole := func(used float64) int { return min(100, int(used)) }
+	said.at, said.week, said.five, said.fable, said.weekRolls, said.fiveRolls = now, whole(from.Week), whole(from.Five), whole(from.Fable), from.WeekRolls, from.FiveRolls
+	if resets {
+		said.resets, said.resetsAt = []string{}, now
+		for _, r := range from.held(now) {
+			said.resets = append(said.resets, at(r.Ends))
+		}
+		slices.Sort(said.resets)
+	}
+	for len(a.heard) > 1 && now.Sub(a.heard[1].at) > 10*time.Minute {
+		a.heard = a.heard[1:]
+	}
+	a.heard = append(a.heard, said)
 }
 
 // Ask is one request for a reset, as it reached the provider.
@@ -114,6 +154,16 @@ type ClaimAnswer struct {
 	Result string        // "cooldown", "not_limited" ...: nothing is used
 	Lost   bool          // it is carried out, and nobody hears of it: the connection closes, or Status is the answer
 	Slow   time.Duration // before the answer, and after it is carried out
+}
+
+// unheard is after how long the program no longer listens for the answer to a claim.
+const unheard = 15 * time.Second
+
+func later(a, b time.Time) time.Time {
+	if a.After(b) {
+		return a
+	}
+	return b
 }
 
 // Reset is a saved usage-limit reset.
@@ -417,6 +467,7 @@ func (w *World) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		if seen = a.claudeUsage(now); a.Codex {
 			seen = a.codexUsage(now)
 		}
+		a.tells(now, true)
 		w.mu.Unlock()
 		time.Sleep(wait)
 		w.mu.Lock()
@@ -430,6 +481,7 @@ func (w *World) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		a.reads = append(a.reads, now)
 		w.tape.read("usage", a.Name)
 		seen := a.claudeUsage(now)
+		a.tells(now, true)
 		w.lingers("a reading")
 		reply(200, seen)
 	case path == "api.anthropic.com/api/oauth/profile":
@@ -453,10 +505,11 @@ func (w *World) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 			said = w.claim(a, body, now)
 		}
 		w.lingers("a claim")
+		if answer.Lost || answer.Slow >= unheard { // until somebody reads the usage page
+			a.catchesUp = later(a.catchesUp, now.Add(day))
+		}
 		if answer.Slow > 0 {
-			if until := now.Add(answer.Slow); until.After(a.catchesUp) {
-				a.catchesUp = until
-			}
+			a.catchesUp = later(a.catchesUp, now.Add(answer.Slow))
 			w.mu.Unlock()
 			time.Sleep(answer.Slow)
 			w.mu.Lock()
@@ -485,6 +538,7 @@ func (w *World) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		a.reads = append(a.reads, now)
 		w.tape.read("usage", a.Name)
 		seen := a.codexUsage(now)
+		a.tells(now, true)
 		w.lingers("a reading")
 		reply(200, seen)
 	case path == "chatgpt.com/backend-api/wham/rate-limit-reset-credits":
@@ -595,7 +649,11 @@ func (a *Account) held(now time.Time) []*Reset {
 
 func (a *Account) refusesUsage(now time.Time) bool {
 	a.asked++
-	return a.NoUsage || a.Seldom > 0 && a.asked%a.Seldom > 0 || slices.ContainsFunc(a.Refused, func(s span) bool { return !now.Before(s.from) && now.Before(s.to) })
+	no := a.NoUsage || a.Seldom > 0 && a.asked%a.Seldom > 0 || slices.ContainsFunc(a.Refused, func(s span) bool { return !now.Before(s.from) && now.Before(s.to) })
+	if no {
+		a.refused = now
+	}
+	return no
 }
 
 type span struct{ from, to time.Time }
@@ -789,6 +847,7 @@ func (w *World) turn(rw http.ResponseWriter, r *http.Request, a *Account, id str
 	answer := w.next(a, id, ask.Model, now)
 	h := rw.Header()
 	if !a.Codex {
+		a.tells(now, false)
 		state := "allowed"
 		if answer.Wall != "" {
 			state = "rejected"

@@ -32,6 +32,7 @@ const (
 	holdoutKept           = "holdout-kept"
 	noTokenNoService      = "no-token-no-service"
 	refusalNamesAll       = "refusal-names-all"
+	shownAsTold           = "shown-as-told"
 	updateWithoutAGap     = "update-without-a-gap"
 	oneRealTurnFirst      = "one-real-turn-first"
 )
