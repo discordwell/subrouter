@@ -319,15 +319,13 @@ Fixed by [PATCHES.md §50](PATCHES.md). It affects every build before it with a 
 
 - **A box from before §56 publishes no hold.** Until it deploys, a §56 laptop ranks the box's holders at 1x and the box's verdict drains them only on their 24h roll. Nothing is misrouted; they get no priority.
 - **An older laptop honours a §56 box's early burndown without the 2x.** The verdict's `burndown: true` is drained first by any laptop since §31. The 2x needs `seconds_to_held_reset_expiry`, which an older laptop ignores.
-- **`SUBROUTER_RESET_HOLD_PRIORITY=0` is per daemon.** Off on the laptop alone, the laptop still drains box holders first on the box's verdict. Turn it off on the box first, then the laptop.
-- **With `SUBROUTER_FABLE_RESERVATION=1` and Fable unspent, early burndown takes 2 sessions at 25% measured and 1 below about 12.5%**, because the taper reads `WeeklyHeadroom`, which carries the Fable reservation only with that switch on (§57). By default it takes the full 4/3/2/1. The drain never takes fewer than 1, so it still reaches the wall, more slowly.
-- **A reserved holder may never burn down early.** The reserve gate reads `WeeklyHeadroom` (less the live debit and, with `SUBROUTER_FABLE_RESERVATION=1`, the Fable reservation), so a reserve above the holder's spendable week keeps it out.
+- **A reserved holder may never burn down early.** The reserve gate reads `WeeklyHeadroom` (less the live debit), so a reserve above the holder's spendable week keeps it out.
 - **`sr status` does not show why an account drains early.** Since §113 its `Status` cell reads `draining 1/2` on a draining account, from the router's verdict, but not whether the cause is the roll, a held reset or the account's pace. Read `srq pool` (`burndown·reset n/m`, `burndown·pace n/m` since §110, `2x`) or the pool board.
 - **In shadow mode, the default, nothing claims the reset.** An early-burndown holder stays at its wall until the owner runs `sr claude reset <name>` or the week rolls, and the daemon logs what it would claim (§93). With `SUBROUTER_AUTO_RESET=1` the daemon that holds the account claims the reset there itself, behind the owner's under-1% condition, and the account's turns wait for it on the account (§93.2). It claims only when the claim is worth making (§94.2): a holder in a pool that does not need its reset, or whose roll is too near for a claim to add a quarter of a week, is held back and stays at its wall until a later reading or wall finds the claim worth it, or until the reset's last hour (§142).
 
 ## Residual gaps §57 leaves open
 
-- **Opus and Sonnet can spend an account's whole week while its Fable meter is unspent.** With the Fable reservation off (the default since 2026-10-15), nothing keeps budget back for Fable, so Fable capacity can be stranded, which §10's reservation prevented. Accepted while no Fable model's weekly limit binds. When a new Fable ships whose limit does, set `SUBROUTER_FABLE_RESERVATION=1` on both daemons and restart them.
+- **Opus and Sonnet can spend an account's whole week while its Fable meter is unspent.** With the Fable reservation off (the default since 2026-10-15), nothing keeps budget back for Fable, so Fable capacity can be stranded, which §10's reservation prevented. Accepted while no Fable model's weekly limit binds. When a new Fable ships whose limit does, the reservation has to be turned on in the code.
 - **Mixed switches or versions skew the cross-pool ranking.** Each daemon publishes its own `weekly_headroom` and the laptop ranks box accounts on the box's number. A box with the reservation (pre-§57, or switch on) publishes about half its measured week for a Fable-unspent account, so the laptop ranks it at about half pace until both run the same setting. Nothing goes to a spent account; only the balance between pools is off.
 - **The pool board's box rows follow this daemon's switch, not the box's**, because `schedulerFromStatuses` rescores box rows from the box's raw windows here.
 
@@ -387,7 +385,6 @@ A pre-§59 daemon (with §58) holds a turn whose lookup fails and retries the sa
 
 - **A hold at the claim's last check reads as a failed claim.** When §103's gate holds a real claim just before it sends (the roll came under 24 hours), nothing is sent, but the decision's verdict is `failed` and `srq pool` shows `CLAIM FAILED`, as for the other last checks of §93.2. The reason says `nothing was sent: §103 holds it on the reading before the claim`.
 - The three gaps of §103's Fable week room are resolved by §105, which removed it: a Fable reset in its last chance is claimed whatever the account's week, §95 no longer reads the week (§112 reads it again for a Fable choice, against the Fable meter), and a Fable wall no longer needs a fresh week reading.
-- **`SUBROUTER_AUTO_RESET_WORTH=0` turns the gate off in the decision and the claim's last check, not in §95's choice.** The gate is a step of §94's rule; with it off the decision is §93's again and claims inside a day of the roll. §95's choice never reads that switch: it keeps the gate, as it keeps §94's value rule, so it chooses and loads no account the gate would hold while the decision would still claim on one at its limit. `SUBROUTER_RESET_LOADING=0` turns the choice off.
 
 ## Residual gaps §104 leaves open
 
@@ -416,7 +413,7 @@ A pre-§59 daemon (with §58) holds a turn whose lookup fails and retries the sa
 ## Residual gaps §112 leaves open
 
 - **An account one point behind is dropped at once.** It is chosen for its Fable reset again only when its Fable meter catches up with its week.
-- **Inside an expiry window an account that cannot run its Fable meter out is still loaded.** The window loads every holder whatever its week and whatever `SUBROUTER_FABLE_CHOICES` says, so such an account can still meet its week wall with Fable left, and its sessions then move at once.
+- **Inside an expiry window an account that cannot run its Fable meter out is still loaded.** The window loads every holder whatever its week so such an account can still meet its week wall with Fable left, and its sessions then move at once.
 - **A Fable holder left out by the cap takes Fable work only by ordinary ranking.** By default one account per daemon is loaded for its Fable meter, and the others spend theirs as the pace ranks them.
 - **A restart forgets the account chosen for Fable.** The first pass after it chooses the claim that adds the most, which may be another account.
 - **The cap is per daemon.** Each daemon chooses among its own accounts, so a pool of three daemons can hold three Fable choices.
@@ -556,7 +553,7 @@ An automatic claim needed under 1% left on the meter, so a reset on an account t
 - **A page that shows the old figures for more than ten minutes after a claim is believed** (§170.4). The same request then goes out again, with the same id and for the same reset. That the provider takes it for the claim it had is what both clients count on, and was not seen live. Only a grant with several uses left could lose one more.
 - **A reset the provider will not accept yet cannot be claimed.** A grant that applies only at a limit, a paused one and one in a cooldown are judged again at each pass, and the decision says why. None of the resets held on 2026-12-21 needs a limit.
 - **A Codex credit has not been seen redeemed below the weekly limit** (§46.8), and that it restarts the seven days is assumed. OpenAI can answer `nothing_to_reset` there, which uses no credit. The daemon then tries again every ten minutes of the last hour (§170.1), and what is refused to the end expires as it would have.
-- **A Codex expiry comes from the credit list, read at most once an hour.** With `SUBROUTER_READ_CODEX_RESET_EXPIRY=0`, or while no read has succeeded, the daemon knows no date and claims nothing for it.
+- **A Codex expiry comes from the credit list, read at most once an hour.** While no read has succeeded, the daemon knows no date and claims nothing for it.
 - **What the account spends in the last hour is not given back.** That is 0.6% of a week for an account on pace.
 
 ## A client machine's relay (§153)

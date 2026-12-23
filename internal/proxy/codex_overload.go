@@ -29,8 +29,7 @@ import (
 // Enabled adds the account failover, the capacity marks and the websocket
 // reroute. Before the 389/373 port a disabled config meant nothing here ran.
 type CodexOverloadFailoverConfig struct {
-	// Enabled turns on switching accounts on capacity failures
-	// (SUBROUTER_CODEX_OVERLOAD_FAILOVER).
+	// Enabled turns on switching accounts on capacity failures.
 	Enabled bool
 	// MaxAccounts bounds how many further accounts one request may try.
 	MaxAccounts int
@@ -45,19 +44,18 @@ type CodexOverloadFailoverConfig struct {
 	// for the same-account ladder, 10s with the failover.
 	RetryBudget time.Duration
 	// StayInterval is the same-account ladder's steady gap after its ramp,
-	// which is capped at it (SUBROUTER_CODEX_CAPACITY_RETRY_INTERVAL). Zero
+	// which is capped at it. Zero
 	// means ~9s.
 	StayInterval time.Duration
 	// StayMaxWait caps the same-account ladder in wall-clock time from the
-	// first attempt (SUBROUTER_CODEX_CAPACITY_RETRY_MAX_WAIT). Zero means 4m;
+	// first attempt. Zero means 4m;
 	// see StayUnbounded.
 	StayMaxWait time.Duration
-	// StayUnbounded removes that cap
-	// (SUBROUTER_CODEX_CAPACITY_RETRY_MAX_WAIT=0): the request waits until
+	// StayUnbounded removes that cap: the request waits until
 	// the client disconnects.
 	StayUnbounded bool
 	// FailoverMaxInput caps, in estimated input tokens, the conversation the
-	// failover may move (SUBROUTER_CODEX_OVERLOAD_FAILOVER_MAX_INPUT). A
+	// failover may move. A
 	// larger one keeps its account and takes the same-account ladder, as if
 	// the failover were off: no switch, no capacity mark, no websocket
 	// reroute, and marks other sessions left on its account do not evict it.
@@ -65,8 +63,7 @@ type CodexOverloadFailoverConfig struct {
 	// FailoverMaxInputUnlimited. Upstream c9303d3 (#454/#457),
 	// codex_overload_size.go.
 	FailoverMaxInput int64
-	// FailoverMaxInputUnlimited removes that cap
-	// (SUBROUTER_CODEX_OVERLOAD_FAILOVER_MAX_INPUT=0): every conversation may
+	// FailoverMaxInputUnlimited removes that cap: every conversation may
 	// switch, whatever its size.
 	FailoverMaxInputUnlimited bool
 

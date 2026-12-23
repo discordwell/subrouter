@@ -676,8 +676,8 @@ func (l *Lab) closed(t Trouble, d time.Duration) {
 // box makes this machine one that serves others too: it opens a public door, and only a token opens that.
 func (m *Machine) box() *Machine {
 	m.args = append(m.args, "--public-addr", "0.0.0.0:"+publicPort)
-	m.env["SUBROUTER_PROXY_TOKEN"] = "the-proxy-token-of-" + m.name
-	m.env["SUBROUTER_ALLOW_LOOPBACK_PROXY"] = "1"
+	m.bears = "the-proxy-token-of-" + m.name
+	m.env["SUBROUTER_PROXY_TOKEN"] = m.bears
 	return m
 }
 

@@ -115,7 +115,6 @@ func lastBoxTurn(t *testing.T, box *e2eBox) e2eBoxTurn {
 // the main thread stays held where it was. The box pins each to its own
 // account, and the parent's pin there never moves.
 func TestAnOpusSubagentOfAFableSessionHeldOnABoxIsPlacedOnItsOwn(t *testing.T) {
-	setSubagentOwnPlacementForTest(t, true)
 	box := subagentFableBox(t)
 	laptop := newE2ELaptop(t, map[string]string{}, box.newPool().WithName("box"))
 	pool := laptop.server.RemotePool
@@ -176,7 +175,6 @@ func TestAnOpusSubagentOfAFableSessionHeldOnABoxIsPlacedOnItsOwn(t *testing.T) {
 // With two peers, the Opus subagent goes to the other peer's account, and
 // the parent stays held on the first.
 func TestAnOpusSubagentIsPlacedOnAnotherPeer(t *testing.T) {
-	setSubagentOwnPlacementForTest(t, true)
 	now := time.Now()
 	boxA := newE2EBox(t, map[string]string{"a1": subagentUsage(now, 50, 10)})
 	boxB := newE2EBox(t, map[string]string{"b1": subagentUsage(now, 10, 100)})
@@ -215,53 +213,33 @@ func TestAnOpusSubagentIsPlacedOnAnotherPeer(t *testing.T) {
 
 // A Fable subagent of an Opus session held on a box account whose Fable
 // meter is spent gets real Fable on the box account with Fable left; §71 used
-// to send it there as Opus. The main thread stays. Switched off, §71 does.
+// to send it there as Opus. The main thread stays.
 func TestAFableSubagentOfAnOpusSessionHeldOnABoxGetsRealFable(t *testing.T) {
-	for _, on := range []bool{true, false} {
-		t.Run(map[bool]string{true: "on", false: "off"}[on], func(t *testing.T) {
-			setSubagentOwnPlacementForTest(t, on)
-			box := subagentFableBox(t)
-			laptop := newE2ELaptop(t, map[string]string{}, box.newPool().WithName("box"))
-			pool := laptop.server.RemotePool
-			e2ePrime(t, pool)
-			front := newProxyTestServer(t, laptop.server.Handler())
-			derived := subagentSessionID(subagentParent, subagentAgentA)
+	box := subagentFableBox(t)
+	laptop := newE2ELaptop(t, map[string]string{}, box.newPool().WithName("box"))
+	pool := laptop.server.RemotePool
+	e2ePrime(t, pool)
+	front := newProxyTestServer(t, laptop.server.Handler())
+	derived := subagentSessionID(subagentParent, subagentAgentA)
 
-			if got := subagentE2ETurn(t, front.URL, subagentParent, e2eModelTurn, "", nil); got.ServedBy != "b-spent" {
-				t.Fatalf("calibration: the main thread's Opus turn %+v; want b-spent", got)
-			}
-			got := subagentE2ETurn(t, front.URL, subagentParent, subagentFableTurn, subagentAgentA, nil)
-			turn := lastBoxTurn(t, box)
-			if on {
-				if got.ServedBy != "b-fable" || turn.Session != derived || turn.Target != "b-fable" || !strings.Contains(turn.Body, subagentFable) {
-					t.Fatalf("the Fable subagent %+v reached the box as %+v; want real Fable on b-fable under its own key", got, turn)
-				}
-				if lines := e2eLogLines(laptop.logs, fablePinLogMessage); len(lines) != 0 {
-					t.Fatalf("§71 rewrote a subagent placed on its own: %v", lines)
-				}
-				awaitLogLines(t, laptop.logs, subagentMessage, 1)
-				requireSubagentPlacedLine(t, laptop.logs.String(), subagentAgentA, agentclaude.OpusFeature, agentclaude.FableFeature, "b-fable", "box")
-			} else {
-				if got.ServedBy != "b-spent" || turn.Session != subagentParent || turn.Target != "b-spent" || !strings.Contains(turn.Body, "opus") {
-					t.Fatalf("switched off, the Fable subagent %+v reached the box as %+v; want it sent as Opus to b-spent", got, turn)
-				}
-				if lines := e2eLogLines(laptop.logs, fablePinLogMessage); len(lines) != 1 {
-					t.Fatalf("switched off, %d §71 lines; want 1", len(lines))
-				}
-				if lines := e2eLogLines(laptop.logs, subagentMessage); len(lines) != 0 {
-					t.Fatalf("switched off, logged %v", lines)
-				}
-				if _, held := e2eHold(pool, derived); held || pinOf(box.store, derived) != "" {
-					t.Fatal("switched off, the subagent has a placement of its own")
-				}
-			}
-			if got := subagentE2ETurn(t, front.URL, subagentParent, e2eModelTurn, "", nil); got.ServedBy != "b-spent" {
-				t.Fatalf("the main thread's next turn %+v; want b-spent", got)
-			}
-			if account, held := e2eHold(pool, subagentParent); !held || account != "b-spent" {
-				t.Fatalf("the parent's hold is %q (%v); want b-spent", account, held)
-			}
-		})
+	if got := subagentE2ETurn(t, front.URL, subagentParent, e2eModelTurn, "", nil); got.ServedBy != "b-spent" {
+		t.Fatalf("calibration: the main thread's Opus turn %+v; want b-spent", got)
+	}
+	got := subagentE2ETurn(t, front.URL, subagentParent, subagentFableTurn, subagentAgentA, nil)
+	turn := lastBoxTurn(t, box)
+	if got.ServedBy != "b-fable" || turn.Session != derived || turn.Target != "b-fable" || !strings.Contains(turn.Body, subagentFable) {
+		t.Fatalf("the Fable subagent %+v reached the box as %+v; want real Fable on b-fable under its own key", got, turn)
+	}
+	if lines := e2eLogLines(laptop.logs, fablePinLogMessage); len(lines) != 0 {
+		t.Fatalf("§71 rewrote a subagent placed on its own: %v", lines)
+	}
+	awaitLogLines(t, laptop.logs, subagentMessage, 1)
+	requireSubagentPlacedLine(t, laptop.logs.String(), subagentAgentA, agentclaude.OpusFeature, agentclaude.FableFeature, "b-fable", "box")
+	if got := subagentE2ETurn(t, front.URL, subagentParent, e2eModelTurn, "", nil); got.ServedBy != "b-spent" {
+		t.Fatalf("the main thread's next turn %+v; want b-spent", got)
+	}
+	if account, held := e2eHold(pool, subagentParent); !held || account != "b-spent" {
+		t.Fatalf("the parent's hold is %q (%v); want b-spent", account, held)
 	}
 }
 
@@ -272,7 +250,6 @@ func TestAFableSubagentOfAnOpusSessionHeldOnABoxGetsRealFable(t *testing.T) {
 // it stands for a box from before §115: it keys the subagent by the session
 // id it was sent and leaves the parent's records alone.
 func TestASubagentInFlightIsLiveOnItsOwnAccount(t *testing.T) {
-	setSubagentOwnPlacementForTest(t, true)
 	t.Run("local", func(t *testing.T) {
 		now := time.Now()
 		laptop := newE2ELaptop(t, map[string]string{"l-fable": subagentUsage(now, 50, 10), "l-spent": subagentUsage(now, 10, 100)}, nil)
@@ -337,7 +314,6 @@ func TestASubagentInFlightIsLiveOnItsOwnAccount(t *testing.T) {
 // main model for the parent that differs from the subagent's, so the old
 // origin's hold does not move.
 func TestABoxServesAnOldOriginsSubagentTurnUnderItsSession(t *testing.T) {
-	setSubagentOwnPlacementForTest(t, true)
 	for _, targeted := range []bool{true, false} {
 		t.Run(map[bool]string{true: "targeted", false: "untargeted"}[targeted], func(t *testing.T) {
 			box := subagentFableBox(t)
@@ -389,7 +365,6 @@ func TestABoxServesAnOldOriginsSubagentTurnUnderItsSession(t *testing.T) {
 // (the parent's row stays), and its next turn is placed again, as a new
 // session.
 func TestASubagentWhoseHoldLapsedIsUnlistedAndPlacedAgain(t *testing.T) {
-	setSubagentOwnPlacementForTest(t, true)
 	box := subagentFableBox(t)
 	laptop := newE2ELaptop(t, map[string]string{}, box.newPool().WithName("box"))
 	pool := laptop.server.RemotePool
@@ -446,7 +421,6 @@ func TestASubagentWhoseHoldLapsedIsUnlistedAndPlacedAgain(t *testing.T) {
 // §117), so it stops targeting burn at its allowance and the box refuses
 // nothing; twenty started in the same instant are live_placement_test.go's.
 func TestAFanOutOfSubagentsIsPlacedWithinTheBoxsTaper(t *testing.T) {
-	setSubagentOwnPlacementForTest(t, true)
 	now := time.Now()
 	accountsByDrain := []string{"burn", "s1", "s2", "s3"}
 	box := newE2EBox(t, map[string]string{

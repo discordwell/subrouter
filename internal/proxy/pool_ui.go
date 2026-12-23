@@ -1032,9 +1032,6 @@ func (s Server) noteUnstartedRow(row *poolRow, status AccountUsageStatus, pool s
 // "" when the next new session goes there first. sentHere says this daemon's
 // own turn set the mark, or a session did after it.
 func (s Server) unstartedRanking(status AccountUsageStatus, pool string, now time.Time, sentHere bool) string {
-	if !selectacct.StartUnstartedWeek() {
-		return "SUBROUTER_START_UNSTARTED_WEEK=0 here, so it ranks on its pace"
-	}
 	provider, id := schedulerAccountProvider(status.Provider), status.ID
 	if pool != poolNameLocal {
 		if status.Normalized == nil || !status.Normalized.WeeklyUnstarted {
@@ -1100,9 +1097,6 @@ func classifyPoolState(
 		return poolStateBurn, burnNote(score)
 	}
 	if score.WeeklyUnstarted {
-		if !selectacct.StartUnstartedWeek() {
-			return poolStatePristine, "weekly window not started; SUBROUTER_START_UNSTARTED_WEEK=0 here, so it ranks on its pace"
-		}
 		return poolStatePristine, "weekly window not started: the next new session goes here first, to start its clock"
 	}
 	switch burndownCause {

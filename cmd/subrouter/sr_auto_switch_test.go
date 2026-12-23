@@ -526,50 +526,6 @@ func TestAutoSwitchRotatesClaudeInAClaudeOnlyPool(t *testing.T) {
 	}
 }
 
-// The identity-only account (SUBROUTER_IDENTITY_ONLY) is scored like any
-// other but never made the active Claude profile, even with the most
-// headroom: a direct `sr claude` launch would spend it and run a second
-// refresher on its login.
-func TestAutoSwitchNeverRotatesOntoTheIdentityOnlyAccount(t *testing.T) {
-	rotate := func(identityOnly string) []string {
-		var claudeSwitched []string
-		var scored []string
-		_, err := srAutoSwitchOnce(context.Background(), srAutoSwitchConfig{
-			Accounts: []accounts.Account{
-				{ID: "identity", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth},
-				{ID: "pool", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth},
-			},
-			FetchScores: func(_ context.Context, candidates []accounts.Account) ([]selectacct.Score, int) {
-				for _, candidate := range candidates {
-					scored = append(scored, candidate.ID)
-				}
-				return []selectacct.Score{
-					{AccountID: "identity", Provider: accounts.ProviderClaude, Headroom: 0.95, ShortHeadroom: 0.95, Fresh: true},
-					{AccountID: "pool", Provider: accounts.ProviderClaude, Headroom: 0.4, ShortHeadroom: 0.4, Fresh: true},
-				}, 2
-			},
-			SwitchActiveClaude: func(_ context.Context, accountID string) error {
-				claudeSwitched = append(claudeSwitched, accountID)
-				return nil
-			},
-			ClaudeIdentityOnly: func() string { return identityOnly },
-		})
-		if err != nil {
-			t.Fatalf("identityOnly=%q: %v", identityOnly, err)
-		}
-		if len(scored) != 2 {
-			t.Fatalf("identityOnly=%q: scored %v, want both accounts", identityOnly, scored)
-		}
-		return claudeSwitched
-	}
-	if got := rotate(""); len(got) != 1 || got[0] != "identity" {
-		t.Fatalf("calibration: rotation = %v, want [identity], the most headroom", got)
-	}
-	if got := rotate("identity"); len(got) != 1 || got[0] != "pool" {
-		t.Fatalf("identity-only: rotation = %v, want [pool]", got)
-	}
-}
-
 // Rotation picks the account a human should START a long session on, so the
 // endgame-drain widening (which routes disposable requests onto accounts
 // being deliberately run into the ground) must not apply: with a usable

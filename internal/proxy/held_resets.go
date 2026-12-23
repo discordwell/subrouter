@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
@@ -36,22 +35,6 @@ const (
 	codexResetExpiryFailedMessage = "codex reset credit list read failed; the last good expiry dates stand"
 	unknownResetMessage           = "saved reset of a kind this daemon does not know; shown, never claimed automatically"
 )
-
-// readCodexResetExpiryOff is the switch of the Codex list reader
-// (SUBROUTER_READ_CODEX_RESET_EXPIRY), on by default.
-var readCodexResetExpiryOff atomic.Bool
-
-// SetReadCodexResetExpiry turns the Codex credit list reader on or off for
-// this process. Off, nothing is read and every Codex count says its expiry
-// was not read.
-func SetReadCodexResetExpiry(on bool) {
-	readCodexResetExpiryOff.Store(!on)
-}
-
-// ReadCodexResetExpiry reports whether the Codex credit list reader is on.
-func ReadCodexResetExpiry() bool {
-	return !readCodexResetExpiryOff.Load()
-}
 
 // heldResets is the daemon's memory for the resets list: the Codex credit
 // lists as last read, and when each unknown kind was last logged.
@@ -130,7 +113,7 @@ func (s Server) RunCodexResetExpiryReader(ctx context.Context, every time.Durati
 // read: a peer's account is never in its sweep, and in team mode the daemon
 // holds no credential of its own.
 func (s Server) readCodexResetExpiries(ctx context.Context, memory *heldResets, now time.Time) {
-	if !ReadCodexResetExpiry() || ctx.Err() != nil || s.AccountRef == nil || s.CredentialBroker != nil || s.Lifecycle.Draining() {
+	if ctx.Err() != nil || s.AccountRef == nil || s.CredentialBroker != nil || s.Lifecycle.Draining() {
 		return
 	}
 	rows, ok := s.AccountRef.UsageStatusSnapshot()
@@ -269,7 +252,7 @@ func (h *heldResets) codexHeld(id string, count int, source string, now time.Tim
 	listed := 0
 	h.mu.Lock()
 	entry := h.codex[id]
-	if entry != nil && !entry.goodAt.IsZero() && ReadCodexResetExpiry() {
+	if entry != nil && !entry.goodAt.IsZero() {
 		state := accounts.ResetExpiryRead
 		if entry.failed {
 			state = accounts.ResetExpiryLastGood

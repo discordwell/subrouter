@@ -136,19 +136,19 @@ func TestAtMostOneAccountIsChosenForItsFableMeterByDefault(t *testing.T) {
 	wantChosen(t, "the default", got, selectacct.ResetChoiceFable, "f150")
 	wantWords(t, "the default", got.chosen["f150"].Why, "a claim there adds 0.93 of a week")
 	for _, id := range []string{"f100", "f60"} {
-		wantWords(t, "the default", got.why[id], "this daemon chooses at most 1 of its accounts for the Fable meter", "(SUBROUTER_FABLE_CHOICES=1)")
+		wantWords(t, "the default", got.why[id], "this daemon chooses at most 1 of its accounts for the Fable meter")
 	}
 
 	setFableChoicesForTest(t, 2)
 	got = choose(choiceNow, resetCodexHold{}, fableHolders(1.1, nil)...)
 	wantChosen(t, "at 2", got, selectacct.ResetChoiceFable, "f150", "f100")
-	wantWords(t, "at 2", got.why["f60"], "at most 2 of its accounts", "(SUBROUTER_FABLE_CHOICES=2)")
+	wantWords(t, "at 2", got.why["f60"], "at most 2 of its accounts")
 
 	setFableChoicesForTest(t, 0)
 	got = choose(choiceNow, resetCodexHold{}, fableHolders(1.1, nil)...)
 	wantChosen(t, "at 0", got, selectacct.ResetChoiceFable)
 	for _, id := range []string{"f150", "f100", "f60"} {
-		wantWords(t, "at 0", got.why[id], "this daemon chooses no account for the Fable meter outside the expiry window (SUBROUTER_FABLE_CHOICES=0)")
+		wantWords(t, "at 0", got.why[id], "this daemon chooses no account for the Fable meter outside the expiry window")
 	}
 
 	setFableChoicesForTest(t, 64)
@@ -193,7 +193,7 @@ func TestAFableChoiceBackFromAGapInNeedTakesTheOnePlace(t *testing.T) {
 	back := p.pass(choiceNow.Add(minutes(25)), nil, fableHolders(1.1, passesF150)...)
 	wantChosen(t, "back 20 minutes into the gap", back, selectacct.ResetChoiceFable, "f150")
 	wantWords(t, "back in its place", back.chosen["f150"].Why, "it keeps the place it had before the pool's need paused")
-	wantWords(t, "the one worth more", back.why["f100"], "(SUBROUTER_FABLE_CHOICES=1)")
+	wantWords(t, "the one worth more", back.why["f100"])
 }
 
 // 9. With no account chosen for Fable, a week holder and a Codex account are
@@ -232,7 +232,7 @@ func TestAFableHolderInsideItsExpiryWindowIsChosenWhateverTheCap(t *testing.T) {
 	got := choose(choiceNow, resetCodexHold{}, fableHolders(1.1, soon)...)
 	wantChosen(t, "the default", got, selectacct.ResetChoiceFable, "f60", "f150")
 	wantWords(t, "the default", got.chosen["f60"].Why, "is inside its expiry window")
-	wantWords(t, "the default", got.why["f100"], "(SUBROUTER_FABLE_CHOICES=1)")
+	wantWords(t, "the default", got.why["f100"])
 
 	setFableChoicesForTest(t, 0)
 	wantChosen(t, "at 0", choose(choiceNow, resetCodexHold{}, fableHolders(1.1, soon)...), selectacct.ResetChoiceFable, "f60")

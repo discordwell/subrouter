@@ -91,9 +91,9 @@ func TestServeKeepsItsUsageHistoryBesideItsSessionsFile(t *testing.T) {
 
 	env := append(serveChildSandbox(home),
 		serveChildChatGPTEnv+"="+fake.Listener.Addr().String(),
-		"SUBROUTER_USAGE_HISTORY=", "SUBROUTER_SELF_START_WEEK=0")
+		"SUBROUTER_SELF_START_WEEK=0")
 	child := startServeChild(t, env, "--sessions", sessions, "--fetch-usage=false", "--sr-switch-interval=0",
-		"--reset-credit-autospend", "off", "--shutdown-timeout", "30s")
+		"--shutdown-timeout", "30s")
 
 	if burn := child.codexWeekBurn(t, id, "24h"); burn == nil || math.Abs(*burn-1) > 0.02 {
 		t.Fatalf("before serve read anything, the seeded account's 24-hour burn is %v, want 1 from the history beside --sessions; serve's output:\n%s", burn, child.output.String())

@@ -124,7 +124,7 @@ type usageSeries struct {
 }
 
 // UsageHistory is the series and the claim records. A nil history records
-// nothing: SUBROUTER_USAGE_HISTORY=0.
+// nothing.
 type UsageHistory struct {
 	path     string
 	logger   *slog.Logger

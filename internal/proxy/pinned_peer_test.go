@@ -213,7 +213,7 @@ func TestAPinReadsAnOlderPeerAndTakesAnyOtherAnswerAsTheAnswer(t *testing.T) {
 	})
 	t.Run("any other refusal", func(t *testing.T) {
 		var asked atomic.Int64
-		refusing := fakePeer(t, http.StatusServiceUnavailable, "account_selection", `requested account "acct-b" answers only the control plane (SUBROUTER_IDENTITY_ONLY)`, &asked)
+		refusing := fakePeer(t, http.StatusServiceUnavailable, "account_selection", `requested account "acct-b" answers only the control plane`, &asked)
 		peerB := newPinPeer(t, "acct-b")
 		rig := newHoldRig(t, holdRigOptions{hold: holdTestPolicy(10 * time.Second), upstream: noLocalUpstream(t), exhausted: true,
 			peers: []*RemotePool{refusing, peerB.pool("b")}})

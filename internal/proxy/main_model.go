@@ -3,7 +3,6 @@ package proxy
 import (
 	"net/http"
 	"slices"
-	"sync/atomic"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
@@ -77,15 +76,6 @@ func (s Server) noteMainModel(agentType, sessionID, model string) session.Assign
 // A model that the session ran within the hour still has its cache where it was
 // served, so the session goes back there (sendBack, PATCHES §114.3).
 
-var releaseOnModelChangeOff atomic.Bool
-
-// SetReleaseOnModelChange turns §114's release on or off for this process
-// (SUBROUTER_RELEASE_ON_MODEL_CHANGE). Off, the main model is still recorded.
-func SetReleaseOnModelChange(on bool) { releaseOnModelChangeOff.Store(!on) }
-
-// ReleaseOnModelChange reports whether §114's release is on.
-func ReleaseOnModelChange() bool { return !releaseOnModelChangeOff.Load() }
-
 // mainModelRelease is one session released by a main model change: the pool
 // models, and where the session was, a peer's hold or else its local pin.
 type mainModelRelease struct {
@@ -99,10 +89,10 @@ type mainModelRelease struct {
 // It ends the session's hold on every peer; the caller's selection re-ranks
 // the local pin (accountSelectionOptions.mainModelChanged). Nil, releasing
 // nothing: no model was recorded before, the same one was, the session went back
-// to where model was served, the chat waits for a box, or the release is off.
+// to where model was served, or the chat waits for a box.
 func (s Server) releaseOnMainModelChange(agentType, sessionID, model string) *mainModelRelease {
 	was := s.noteMainModel(agentType, sessionID, model)
-	if was.MainModel == "" || was.MainModel == model || !ReleaseOnModelChange() {
+	if was.MainModel == "" || was.MainModel == model {
 		return nil
 	}
 	if was.Waiting != nil {

@@ -64,11 +64,6 @@ func (s CodexStore) SwitchActiveStored(accountID string) (activated StoredCodexA
 	if !usable {
 		return StoredCodexAccount{}, false, fmt.Errorf("account %q is not usable", accountID)
 	}
-	// The active Codex login and the tools synced from it redeem the refresh
-	// token themselves, so exporting another host's chain would burn it (#129).
-	if err := checkCodexHostClaim(stored); err != nil {
-		return StoredCodexAccount{}, false, err
-	}
 	rawAuth, err := readRawAuth(stored.SourcePath(s))
 	if err != nil {
 		return StoredCodexAccount{}, false, err

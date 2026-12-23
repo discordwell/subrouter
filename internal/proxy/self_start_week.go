@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -43,9 +42,8 @@ import (
 // with no retry, and its answer is read to the end and thrown away.
 
 const (
-	// SelfStartDefaultModel is the model of the turn when
-	// SUBROUTER_SELF_START_MODEL is unset: the model of the smallest request
-	// the Codex backend was measured to accept, 2026-11-22.
+	// SelfStartDefaultModel is the model of the turn: that of the smallest
+	// request the Codex backend was measured to accept, 2026-11-22.
 	SelfStartDefaultModel = "gpt-6.2-sol"
 	// selfStartPath is the client path the turn is built for. The account's
 	// upstream path is derived from it as a forwarded turn's is.
@@ -78,34 +76,14 @@ func selfStartBody(model string) []byte {
 		`"reasoning":{"effort":"low"},"text":{"verbosity":"low"}}`)
 }
 
-type selfStartSetting struct {
-	off   bool
-	model string
-}
+// selfStartWeekOff is §90's switch for this process: the zero value is on. The daemon sets it once at startup.
+var selfStartWeekOff atomic.Bool
 
-// selfStartConfig is §90's switch and model for this process. Nil is the
-// shipped default: on, with SelfStartDefaultModel. The daemon sets it once at
-// startup from SUBROUTER_SELF_START_WEEK and SUBROUTER_SELF_START_MODEL.
-var selfStartConfig atomic.Pointer[selfStartSetting]
+// SetSelfStartWeek turns §90 on or off for this process.
+func SetSelfStartWeek(on bool) { selfStartWeekOff.Store(!on) }
 
-// SetSelfStartWeek turns §90 on or off for this process and names the model
-// of its turn ("" is SelfStartDefaultModel). It is independent of §86's
-// switch: with the priority off, the daemon still sends and still marks.
-func SetSelfStartWeek(on bool, model string) {
-	selfStartConfig.Store(&selfStartSetting{off: !on, model: strings.TrimSpace(model)})
-}
-
-// SelfStartWeek reports whether §90 is on, and the model its turn names.
-func SelfStartWeek() (bool, string) {
-	setting := selfStartConfig.Load()
-	if setting == nil {
-		return true, SelfStartDefaultModel
-	}
-	if setting.model == "" {
-		return !setting.off, SelfStartDefaultModel
-	}
-	return !setting.off, setting.model
-}
+// SelfStartWeek reports whether §90 is on.
+func SelfStartWeek() bool { return !selfStartWeekOff.Load() }
 
 // selfStarts is the sender's memory: one run per account (ScoreKey). A run is
 // the sends in a row whose reading has not turned. A newer reading that says
@@ -199,8 +177,7 @@ func (s Server) RunSelfStartWeek(ctx context.Context, every time.Duration) {
 // selfStartWeeks is one pass at now over this daemon's own Codex accounts. A
 // peer's account is never among them: the peer runs the same pass for its own.
 func (s Server) selfStartWeeks(ctx context.Context, starts *selfStarts, now time.Time) {
-	on, model := SelfStartWeek()
-	if !on || ctx.Err() != nil || s.SchedulerRef == nil || s.CredentialBroker != nil ||
+	if !SelfStartWeek() || ctx.Err() != nil || s.SchedulerRef == nil || s.CredentialBroker != nil ||
 		s.Lifecycle.Draining() {
 		return
 	}
@@ -249,7 +226,7 @@ func (s Server) selfStartWeeks(ctx context.Context, starts *selfStarts, now time
 		run.sends++
 		run.lastSendAt = now
 		run.sending = true
-		s.startSelfStart(ctx, starts, run, account, model, until)
+		s.startSelfStart(ctx, starts, run, account, SelfStartDefaultModel, until)
 	}
 }
 

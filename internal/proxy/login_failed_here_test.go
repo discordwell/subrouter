@@ -48,7 +48,6 @@ func TestARefusalBlamesTheProviderOnlyForWhatItSaid(t *testing.T) {
 		"a torn Codex login":           {codex, &accounts.UnreadableRecordError{Path: "/state/one.json", Login: "one", Err: errors.New("unexpected end of JSON input")}, false, true},
 		"a closed Codex login":         {codex, &accounts.UnreadableRecordError{Path: "/state/one.json", Login: "one", Err: syscall.EACCES}, false, false},
 		"a login that Codex may use":   {codex, &accounts.CodexUnisolatedCredentialError{}, false, true},
-		"a login of another host":      {codex, &accounts.CodexForeignHostClaimError{Account: "one", ClaimHost: "box", LocalHost: "laptop"}, false, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("SUBROUTER_STATE_DIR", t.TempDir()) // the daemon writes down what Claude refused

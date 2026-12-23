@@ -9,11 +9,10 @@ import (
 )
 
 // What a reader of the operator doc and the agent skill must find about the
-// accounts chosen for a reset (PATCHES §95.1): the switch, where each mode
+// accounts chosen for a reset (PATCHES §95.1): where each mode
 // publishes the choice, the log lines, Codex one at a time, the expiry
 // burndown's last holder, and the background pass that reads a stale peer.
 var resetChoiceDocNames = []string{
-	"SUBROUTER_RESET_LOADING",
 	"would_choose",
 	"reset_choice",
 	"reset loading: would choose",
@@ -62,7 +61,7 @@ func TestDocsSayWhichAccountsAreChosenForAReset(t *testing.T) {
 // account never moves for one, and the Fable-spent preference it skips.
 var resetLoadingDocNames = []string{
 	"§95.2",
-	"SUBROUTER_PACED_SESSION_CEILING",
+	"20 sessions",
 	"never moves for a choice",
 	"Fable-spent preference",
 }

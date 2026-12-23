@@ -428,7 +428,7 @@ func serveIn(t *testing.T, program, home, provider string) (child *serveChild, s
 	argv, _ := json.Marshal([]string{"--addr", addr, "--sessions", filepath.Join(home, "state", "sessions.json"), "--public-addr", "127.0.0.1:0",
 		"--claude-upstream", provider, "--codex-upstream", provider + "/backend-api/codex", "--shutdown-timeout", "5s"})
 	child = &serveChild{base: "http://" + addr, output: &lockedBuffer{}, exited: make(chan struct{}), cmd: exec.Command(program, "-test.run=^$")}
-	child.cmd.Env = append(append(os.Environ(), serveChildSandbox(home)...), "SUBROUTER_TEST_SERVE_CHILD="+string(argv), "SUBROUTER_ALLOW_LOOPBACK_PROXY=1",
+	child.cmd.Env = append(append(os.Environ(), serveChildSandbox(home)...), "SUBROUTER_TEST_SERVE_CHILD="+string(argv),
 		"HTTPS_PROXY=http://127.0.0.1:1", "HTTP_PROXY=http://127.0.0.1:1", "NO_PROXY=")
 	child.cmd.Stdout, child.cmd.Stderr = child.output, child.output
 	if os.Geteuid() == 0 {
@@ -492,6 +492,7 @@ func (c *serveChild) turn(t *testing.T, path, chat string) (status int, text, ac
 		t.Fatal(err)
 	}
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer the-proxy-token") // cloud.json's
 	req.Header.Set(header, chat)
 	resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
 	if err != nil {

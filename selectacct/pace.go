@@ -239,7 +239,7 @@ func PaceWasteThreshold() float64 {
 var earlyDrainOff atomic.Bool
 
 // SetEarlyDrain turns PATCHES §110's pace burndown on or off for this process.
-// The daemon calls it once at startup, before the first scheduler is built.
+// Only tests call it.
 func SetEarlyDrain(on bool) { earlyDrainOff.Store(!on) }
 
 // EarlyDrain reports whether §110's pace burndown is on.
@@ -253,9 +253,8 @@ const DefaultEarlyDrainHours = 72
 
 var earlyDrainHours atomic.Int64
 
-// SetEarlyDrainHours sets the early-drain horizon for this process; 0
-// restores DefaultEarlyDrainHours. The daemon accepts only hours above the 24h
-// roll window, where the pace burndown can act at all.
+// SetEarlyDrainHours sets the early-drain horizon for this process; 0 restores
+// DefaultEarlyDrainHours.
 func SetEarlyDrainHours(hours int) { earlyDrainHours.Store(int64(hours)) }
 
 // EarlyDrainHours is the early-drain horizon in hours.

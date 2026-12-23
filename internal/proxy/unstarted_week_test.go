@@ -270,11 +270,10 @@ func newUnstartedCodexDaemon(t *testing.T, readings map[string][2]float64) *unst
 		Sessions:      newTestSessionStore(t),
 		SchedulerRef:  selectacct.NewSchedulerRef(selectacct.NewScheduler(nil)),
 		// Scores change only when the test reads usage again (read).
-		UsageScoreTTL:             time.Hour,
-		MaxBodyBytes:              1 << 20,
-		CodexOverloadFailover:     withoutCapacityRetry(),
-		AllowUnauthenticatedAdmin: true,
-		Logger:                    slog.New(slog.NewJSONHandler(d.logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
+		UsageScoreTTL:         time.Hour,
+		MaxBodyBytes:          1 << 20,
+		CodexOverloadFailover: withoutCapacityRetry(),
+		Logger:                slog.New(slog.NewJSONHandler(d.logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
 	}.normalized()
 	d.proxy = httptest.NewServer(d.server.Handler())
 	t.Cleanup(d.proxy.Close)
@@ -427,7 +426,7 @@ func TestAnUnstartedCodexWeekTakesOneNewSession(t *testing.T) {
 	}
 }
 
-// With SUBROUTER_START_UNSTARTED_WEEK=0 the same pool places as before §86,
+// With the priority off the same pool places as before §86,
 // and the fact is still published.
 func TestTheStartSwitchOffPlacesANewCodexSessionAsBefore(t *testing.T) {
 	setStartUnstartedWeekForTest(t, false)
@@ -443,10 +442,6 @@ func TestTheStartSwitchOffPlacesANewCodexSessionAsBefore(t *testing.T) {
 	}
 	if got := d.usageStatus(t)[freshAccount]["weekly_unstarted"]; got != true {
 		t.Fatalf("usage-status weekly_unstarted = %v with the switch off, want the fact still published", got)
-	}
-	row := d.board(t)[freshAccount]
-	if !row.WeeklyUnstarted || row.State != poolStatePristine || !strings.Contains(row.StateNote, "SUBROUTER_START_UNSTARTED_WEEK=0") {
-		t.Fatalf("pool.json row with the switch off: %+v", row)
 	}
 }
 

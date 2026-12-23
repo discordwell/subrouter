@@ -12,12 +12,8 @@ import (
 
 // Some tests here set HOME and then write the active Codex auth, which an
 // exported CODEX_HOME would take instead (testenv.HomeOverrides). Others set no
-// HOME and build an AccountRef, which lists the Claude store under it. A
-// developer shell with a host identity would stamp claims into every test's
-// account files; tests that need one set it themselves (upstream #393's
-// main_test.go, folded in).
+// HOME and build an AccountRef, which lists the Claude store under it.
 func TestMain(m *testing.M) {
-	os.Unsetenv(accounts.HostIDEnv)
 	leaveOutTheOldWay()
 	removeHome := testenv.IsolateHome()
 	code := m.Run()

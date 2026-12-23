@@ -24,7 +24,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/buildversion"
 	"github.com/discordwell/subrouter/internal/front"
 	"github.com/discordwell/subrouter/internal/proxy"
@@ -72,9 +71,6 @@ func TestMain(m *testing.M) {
 		runServeChild(args)
 		return
 	}
-	// A developer shell with a host identity would stamp claims into every
-	// test's account files; tests that need one set it themselves.
-	os.Unsetenv(accounts.HostIDEnv)
 	// A developer shell inside Claude Code (or an sr launch) selects its own
 	// Claude config directory, which the default Claude store now honors.
 	// Tests that need one set it themselves. (testenv.IsolateHome below

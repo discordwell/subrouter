@@ -56,8 +56,8 @@ func (m AutoResetMode) String() string {
 // Ruling 2026-11-23: an automatic claim happens only while the account has
 // under 1% left on the meter the reset gives back -- the week for a full
 // Claude reset or a Codex credit, the Fable meter for a Fable reset. The
-// owner keeps this condition on until they turn it off themselves
-// (SUBROUTER_AUTO_RESET_NEAR_EMPTY=0), "once we're more confident". Since their
+// owner keeps this condition on until they turn it off themselves, "once we're
+// more confident" (serve passes it, setRules). Since their
 // ruling of 2026-12-21 a reset about to expire does not need it
 // (autoResetBeforeExpiry).
 const autoResetNearEmptyLeft = 0.01
@@ -93,7 +93,7 @@ type autoResetSetting struct {
 var autoResetConfig atomic.Pointer[autoResetSetting]
 
 // SetAutoReset sets the mode and the owner's under-1-percent condition for
-// the process (SUBROUTER_AUTO_RESET, SUBROUTER_AUTO_RESET_NEAR_EMPTY).
+// the process.
 func SetAutoReset(mode AutoResetMode, nearEmpty bool) {
 	autoResetConfig.Store(&autoResetSetting{mode: mode, nearEmpty: nearEmpty})
 }
@@ -114,7 +114,7 @@ func autoResetOn() bool {
 	return mode != AutoResetOff
 }
 
-// autoResetWorthOn is SUBROUTER_AUTO_RESET_WORTH (PATCHES §94.2): on, a claim
+// autoResetWorthOn is the rule of PATCHES §94.2: on, a claim
 // is made only when §94's rule finds it worth making; off, §93.1's rule
 // decides alone. Never set, it is off, so a Server that serve did not set up
 // decides as §93 did; serve sets it on unless the switch says 0.
@@ -128,7 +128,7 @@ func AutoResetWorth() bool { return autoResetWorthOn.Load() }
 
 // autoResetFoldsOlderSpenders reports real mode, in which the one decision
 // spends Codex credits and the two older automatic paths spend none
-// (§94.2): the failover redeem of SUBROUTER_CODEX_AUTO_RATE_LIMIT_RESET, and
+// (§94.2): the failover redeem (AutoRedeemRateLimitReset), and
 // the background spender in its spending mode, which then only advises.
 func autoResetFoldsOlderSpenders() bool {
 	mode, _ := AutoReset()
@@ -350,7 +350,7 @@ type autoResetFacts struct {
 	nearEmpty bool
 	now       time.Time
 	// worth is what §94.2's rule reads; nil decides by §93.1's rule alone
-	// (SUBROUTER_AUTO_RESET_WORTH=0).
+	// (AutoResetWorth).
 	worth *autoResetWorth
 }
 

@@ -615,17 +615,16 @@ func newAutoResetCodex(t *testing.T, held map[string]*autoResetCodexAccount) *au
 	}))
 	t.Cleanup(upstream.Close)
 	d.server = Server{
-		AccountRef:                NewAccountRef(store, stored, client),
-		CodexUpstream:             mustURL(t, upstream.URL),
-		Sessions:                  newTestSessionStore(t),
-		ActiveSessions:            NewActiveSessions(),
-		Lifecycle:                 NewLifecycle(),
-		SchedulerRef:              selectacct.NewSchedulerRef(selectacct.NewScheduler(nil)),
-		UsageScoreTTL:             time.Hour,
-		MaxBodyBytes:              1 << 20,
-		CodexOverloadFailover:     withoutCapacityRetry(),
-		AllowUnauthenticatedAdmin: true,
-		Logger:                    slogJSON(d.logs),
+		AccountRef:            NewAccountRef(store, stored, client),
+		CodexUpstream:         mustURL(t, upstream.URL),
+		Sessions:              newTestSessionStore(t),
+		ActiveSessions:        NewActiveSessions(),
+		Lifecycle:             NewLifecycle(),
+		SchedulerRef:          selectacct.NewSchedulerRef(selectacct.NewScheduler(nil)),
+		UsageScoreTTL:         time.Hour,
+		MaxBodyBytes:          1 << 20,
+		CodexOverloadFailover: withoutCapacityRetry(),
+		Logger:                slogJSON(d.logs),
 	}.normalized()
 	d.proxy = httptest.NewServer(d.server.Handler())
 	t.Cleanup(d.proxy.Close)

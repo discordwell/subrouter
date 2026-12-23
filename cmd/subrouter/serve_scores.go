@@ -124,10 +124,9 @@ func (w *worker) startScores(activeGenerationCtx context.Context) {
 				// DisableActiveAuthSync and RequireIsolatedOAuth, and a pooled
 				// chain exported there is the shared chain that gate refuses.
 				// The Claude half still rotates the active profile.
-				DelayFirstSweep:    true,
-				ScoreSnapshots:     w.sharedScoreStore,
-				ClaudeIdentityOnly: w.server.IdentityOnlyAccountID,
-				PinOnly:            w.accountRef.PinOnlyAccount,
+				DelayFirstSweep: true,
+				ScoreSnapshots:  w.sharedScoreStore,
+				PinOnly:         w.accountRef.PinOnlyAccount,
 			})
 		}
 	} else if w.srSwitchInterval > 0 && w.credentialBroker == nil {

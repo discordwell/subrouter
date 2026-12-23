@@ -447,9 +447,8 @@ func (s Server) noteClaudeProxySuccess(account accounts.Account) {
 // got no turns at all. A probe on another model then reads its limits, and its
 // Fable meter counts as spent.
 func (r *AccountRef) claudeFableProbe(ctx context.Context, client *http.Client, account accounts.Account) ([]accounts.UsageWindow, error) {
-	if r.claudeIdentityOnlyAccount(account) || r.PinOnlyAccount(account.ID) {
-		// A Messages call spends the identity-only account's quota
-		// (control_plane.go), and a pin-only account's, which only its pinned
+	if r.PinOnlyAccount(account.ID) {
+		// A Messages call spends the quota of an account that only its pinned
 		// sessions spend (§98). No windows and no error: the usage read stands
 		// alone, as when the probe has nothing to add.
 		return nil, nil
@@ -507,9 +506,8 @@ func (r *AccountRef) noteClaudeProbeResult(account accounts.Account, result agen
 // (exhausted until a known reset) so its credential death is noticed
 // without traffic. Its answer is liveness evidence only, never a score.
 func (r *AccountRef) probeClaudeLiveness(ctx context.Context, client *http.Client, account accounts.Account) {
-	if r.claudeIdentityOnlyAccount(account) || r.PinOnlyAccount(account.ID) {
-		// Never a paid probe on the identity-only account (control_plane.go),
-		// or on a pin-only one (§98).
+	if r.PinOnlyAccount(account.ID) {
+		// Never a paid probe on a pin-only account (§98).
 		return
 	}
 	asked := time.Now()

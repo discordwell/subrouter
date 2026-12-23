@@ -179,7 +179,7 @@ type NormalizedUsage struct {
 	ShortWindowSeconds int64 `json:"short_window_seconds,omitempty"`
 	// WeeklyHeadroom is the spendable weekly fraction for this traffic class:
 	// the measured week less this daemon's live debit and, with the Fable
-	// reservation on (SUBROUTER_FABLE_RESERVATION=1, PATCHES §57; off by
+	// reservation on (PATCHES §57; off by
 	// default since 2026-10-15), less that reservation for a non-fable pool.
 	// Zero on codex scores, where weekly pacing does not apply.
 	//
@@ -231,7 +231,7 @@ type NormalizedUsage struct {
 	// FableWeekSpent is the used fraction, 0..1, of the account's own Fable
 	// weekly meter (Score.FableSpent, PATCHES §65): a peer ranks an Opus or
 	// Sonnet turn on it with selectacct's FableSpentFactor. A measurement,
-	// published whatever this daemon's SUBROUTER_FABLE_SPENT_PREFERENCE says;
+	// published whatever this daemon ranks on;
 	// the reader's switch decides. Absent is 0 -- untouched, unknown, or a
 	// daemon from before §65 -- and ranks at 1x. Top level only: the meter is
 	// the account's, and a peer reads a pool entry with its account's

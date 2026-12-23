@@ -26,7 +26,7 @@ import (
 // the aim is to load, not to balance", and for Codex "pick one account, burn
 // it to the ground, use its reset, then pick a new account".
 
-// resetLoadingOn is SUBROUTER_RESET_LOADING: on, the daemon chooses accounts
+// resetLoadingOn: on, the daemon chooses accounts
 // (in shadow or real mode) and ranks on the choices published in real mode,
 // its own and its peers'; off, it chooses none and ranks on none. Never set,
 // it is off, so a Server that serve did not set up chooses nothing; serve
@@ -41,7 +41,7 @@ func SetResetLoading(on bool) { resetLoadingOn.Store(on) }
 func ResetLoading() bool { return resetLoadingOn.Load() }
 
 // DefaultFableChoices is how many of its accounts a daemon chooses for their
-// Fable meter outside the expiry window when SUBROUTER_FABLE_CHOICES is unset
+// Fable meter outside the expiry window
 // (PATCHES §112). Owner, 2026-11-28: "I think we need to be less aggressive
 // about choosing things for Fable, maybe if it's causing us to, because we
 // have several months to use that. Fable could be costing us in the meantime.
@@ -50,7 +50,7 @@ const DefaultFableChoices = 1
 
 var fableChoices atomic.Pointer[int]
 
-// SetFableChoices sets SUBROUTER_FABLE_CHOICES for the process: at most n of
+// SetFableChoices sets for the process, in tests, that at most n of
 // the daemon's accounts are chosen for their Fable meter outside the expiry
 // window, and 0 chooses none there.
 func SetFableChoices(n int) { fableChoices.Store(&n) }
@@ -350,10 +350,9 @@ func chooseResets(weighed []resetWeighing, hold resetCodexHold, now time.Time) r
 		return compareChosen(a, b)
 	})
 	limit := FableChoices()
-	capped := "this daemon chooses no account for the Fable meter outside the expiry window (SUBROUTER_FABLE_CHOICES=0)"
+	capped := "this daemon chooses no account for the Fable meter outside the expiry window"
 	if limit > 0 {
-		capped = fmt.Sprintf("this daemon chooses at most %d of its accounts for the Fable meter outside the expiry window (SUBROUTER_FABLE_CHOICES=%d), and an account already chosen, or one whose claim adds more, comes first",
-			limit, limit)
+		capped = fmt.Sprintf("this daemon chooses at most %d of its accounts for the Fable meter outside the expiry window, and an account already chosen, or one whose claim adds more, comes first", limit)
 	}
 	for i, w := range fable {
 		if i < limit {
@@ -544,7 +543,7 @@ const (
 // which runs nothing with the mode off): it weighs each of this daemon's own
 // accounts against the pool, keeps what it chose, and logs each account that
 // becomes chosen or stops. Only the daemon that holds an account chooses it;
-// with SUBROUTER_RESET_LOADING=0 it chooses nothing.
+// with ResetLoading off it chooses nothing.
 func (s Server) chooseResetAccounts() {
 	mode, _ := AutoReset()
 	if !ResetLoading() || s.AccountRef == nil || s.CredentialBroker != nil {
@@ -720,7 +719,7 @@ func sortedKeys[V any](m map[string]V) []string {
 // §95.1): inside normalized in real mode, where every daemon that ranks the
 // account reads its holder's verdicts, and as would_choose beside it in shadow
 // mode, where nothing ranks on it and normalized stays as it was. Nothing with
-// the mode off or SUBROUTER_RESET_LOADING=0.
+// the mode off or ResetLoading off.
 func (s Server) withResetChoices(statuses []AccountUsageStatus) []AccountUsageStatus {
 	mode, _ := AutoReset()
 	if mode == AutoResetOff || !ResetLoading() || s.AccountRef == nil || s.CredentialBroker != nil {
@@ -758,7 +757,7 @@ func (s Server) withResetChoices(statuses []AccountUsageStatus) []AccountUsageSt
 // rankedResetChoices is the choices selection ranks this daemon's own
 // accounts on (PATCHES §95.2), keyed by ScoreKey: the ones it publishes inside
 // normalized, so in real mode only. A choice in shadow mode is would_choose,
-// and nothing ranks on it; with SUBROUTER_RESET_LOADING=0 the pass chooses
+// and nothing ranks on it; with ResetLoading off the pass chooses
 // none. A peer's choice rides on its score instead (remotePoolNormalized.score).
 func (s Server) rankedResetChoices() map[string]selectacct.ResetChoice {
 	if mode, _ := AutoReset(); mode != AutoResetReal || s.AccountRef == nil || s.CredentialBroker != nil {

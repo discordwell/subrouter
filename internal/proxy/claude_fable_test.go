@@ -1465,18 +1465,6 @@ func TestClaudeFableBedrockRequestCarries1hCacheTTL(t *testing.T) {
 	if !strings.Contains(upstreamBody, `"ttl":"1h"`) {
 		t.Fatalf("bedrock request missing 1h ttl upgrade: %s", upstreamBody)
 	}
-
-	// Kill switch: no rewrite.
-	s.ClaudeFableCacheTTLUpgradeOff = true
-	upstreamBody = ""
-	resp2, err := s.claudeFableBedrockResponse(req.Context(), body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp2.Body.Close()
-	if strings.Contains(upstreamBody, `"ttl":"1h"`) {
-		t.Fatalf("kill switch must disable the upgrade: %s", upstreamBody)
-	}
 }
 
 func TestBedrockCostSplitsCacheWriteTTL(t *testing.T) {

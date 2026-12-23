@@ -715,7 +715,7 @@ type remotePoolNormalized struct {
 	// ResetChoice is the peer's choice to run this account to its limit for
 	// its next saved reset (PATCHES §95), published in real mode only, which
 	// this daemon ranks on as it ranks a choice of its own unless
-	// SUBROUTER_RESET_LOADING=0. Absent -- not chosen, or a peer before §95 --
+	// ResetLoading off. Absent -- not chosen, or a peer before §95 --
 	// is none. The peer publishes it at the top level only; a pool entry
 	// takes its account's.
 	ResetChoice *selectacct.ResetChoice `json:"reset_choice"`

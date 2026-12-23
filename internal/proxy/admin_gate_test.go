@@ -9,9 +9,8 @@ import (
 
 // Owner decision 8 (2026-09 upstream merge, round 2): authorizeAdmin takes
 // upstream's tokenless fallback. With no AdminToken and no AccountImportToken
-// configured, a caller of the PRIVATE handler is admin -- the explicit
-// AllowUnauthenticatedAdmin opt-in this fork used to require is no longer
-// consulted. What stays: a scoped import token is never the only barrier, a
+// configured, a caller of the PRIVATE handler is admin.
+// What stays: a scoped import token is never the only barrier, a
 // configured admin token is required once set, forwarded headers never claim
 // loopback, and the public listener's copy is admin to nobody
 // (TestPublicHandlerGrantsNothingUnderTokenlessAdmin).
@@ -27,12 +26,6 @@ func TestAuthorizeAdminTakesUpstreamTokenlessFallback(t *testing.T) {
 		{
 			name:       "tokenless remote is admin (upstream's unsecured legacy default)",
 			server:     Server{},
-			remoteAddr: "100.64.0.9:52011",
-			want:       true,
-		},
-		{
-			name:       "the old opt-in changes nothing",
-			server:     Server{AllowUnauthenticatedAdmin: true},
 			remoteAddr: "100.64.0.9:52011",
 			want:       true,
 		},

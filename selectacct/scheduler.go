@@ -464,7 +464,7 @@ const ResetHoldPreferenceRatio = 2.0
 // joins the drain tier days before its roll, because the reset it holds
 // refills that week when claimed. Measured, not WeeklyHeadroom: WeeklyHeadroom
 // carries this daemon's live debit between refreshes, and, with the Fable
-// reservation on (SUBROUTER_FABLE_RESERVATION=1, PATCHES §57), the
+// reservation on (PATCHES §57), the
 // reservation too -- for most of the week about half of what is left (0.195
 // against 0.39 measured on fifteen-beta on 10/15), so 25% of it would
 // fire at about half the week. With §57's default (off) the two differ by the

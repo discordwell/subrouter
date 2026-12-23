@@ -22,7 +22,7 @@ func (w *worker) startRecords(tokenUsageCtx context.Context) {
 	// Same lifetime as token usage, and beside it in the folder of
 	// --sessions: only this daemon's own accounts feed it (PATCHES §92.1).
 	if w.accountRef != nil {
-		w.usageHistory = serveUsageHistory(w.usageHistoryOn, filepath.Dir(*w.sessionPath), slog.Default())
+		w.usageHistory = proxy.NewUsageHistory(filepath.Join(filepath.Dir(*w.sessionPath), proxy.UsageHistoryFile), slog.Default())
 		w.accountRef.SetUsageHistory(w.usageHistory)
 		w.usageHistory.RunFlushLoop(tokenUsageCtx)
 	}

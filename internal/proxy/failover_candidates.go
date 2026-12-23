@@ -421,9 +421,7 @@ func (s Server) oauthRecoveryProbeCandidate(ctx context.Context, provider accoun
 		return accounts.Account{}, false
 	}
 	scheduler := s.scheduler().ForModel(poolModel).WithReserves(s.AccountReserves)
-	// The identity-only account reads exactly as this probe's quarry -- evicted
-	// by a zero, no live mark (withIdentityOnlyOverlay) -- so it is named out.
-	for _, account := range s.withoutIdentityOnly(filterAccountsForProvider(s.accountListContext(ctx), provider)) {
+	for _, account := range filterAccountsForProvider(s.accountListContext(ctx), provider) {
 		if _, ok := tried[account.ID]; ok || account.AuthMode != accounts.AuthModeOAuth {
 			continue
 		}

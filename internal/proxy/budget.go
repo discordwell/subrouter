@@ -16,9 +16,8 @@ import (
 // What internal/budget is told of each account (PATCHES §146.1): its row of
 // usage-status, this daemon's own or a peer's.
 
-// budgetRouting is SUBROUTER_BUDGET_ROUTING: new sessions are ranked on budget.
-// serve sets it, on by default. It is temporary, and goes when the rules it
-// replaces do (PATCHES §146.3).
+// budgetRouting: new sessions are ranked on budget. serve turns it on. It is
+// temporary, and goes when the rules it replaces do (PATCHES §146.3).
 var budgetRouting atomic.Bool
 
 // SetBudgetRouting turns ranking on budget on or off for this process.

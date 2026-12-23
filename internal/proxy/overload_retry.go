@@ -25,8 +25,7 @@ import (
 // port; and the X-Subrouter-Retry header, which lets a client stretch the
 // ladder to 60 minutes (OverloadRetryMaxWaitCap) wherever the failover is on
 // -- with the failover shipped on here, that would put every size-kept
-// conversation's hold in the client's hands. The operator's
-// SUBROUTER_CODEX_CAPACITY_RETRY_MAX_WAIT / _INTERVAL are the only knobs.
+// conversation's hold in the client's hands.
 const (
 	// Codex: 0.5s doubling to 8s, then every ~9s (8-10s with jitter) for up
 	// to 4m, inside Codex CLI's 5-minute stream idle timeout.
@@ -34,8 +33,7 @@ const (
 	codexCapacityDefaultStayMaxWait  = 4 * time.Minute
 )
 
-// OverloadRetryMinInterval is the floor for a configured steady gap
-// (SUBROUTER_CODEX_CAPACITY_RETRY_INTERVAL).
+// OverloadRetryMinInterval is the floor for a configured steady gap.
 const OverloadRetryMinInterval = 500 * time.Millisecond
 
 // overloadRetryPolicy is one request's same-account overload ladder: the

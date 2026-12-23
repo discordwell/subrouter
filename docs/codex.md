@@ -207,33 +207,17 @@ of giving up silently.
 
 A cooked ChatGPT Pro account may still hold complimentary rate-limit-reset
 credits, the ones `sr reset` and `/_subrouter/rate-limit-reset` redeem by hand.
-Set `SUBROUTER_CODEX_AUTO_RATE_LIMIT_RESET=1` to let failover spend one
-automatically as stage 2 above, before any peer or Azure stage: it redeems a
-credit on a cooked account, clears that account's exhaustion marks, invalidates
-the usage scores, pins the session, and reconnects onto the revived account.
+Failover spends none of them.
 
-It is **off by default and should stay off unless you want it**, because the
-credits are finite and do not regenerate. Three bounds apply once it is on:
-
-- the explicit opt-in above,
-- one redemption at a time daemon-wide, and
-- a 30-minute floor between redemptions, so a burst of failing turns (Codex
-  retries, plus every concurrent session seeing the same cooked pool) cannot
-  drain the reserve.
-
-This fork also claims saved resets by itself at an account's own usage limit
+The daemon claims saved resets by itself at an account's own usage limit
 (`ops/OPERATING.md`, Automatic resets; `ops/PATCHES.md` §93, §94). By default
 it runs in shadow mode, which logs what it would redeem and spends nothing. In
 real mode (`SUBROUTER_AUTO_RESET=1`) the daemon that holds the account redeems
 its credit that expires soonest, by default only while the week has under 1%
 left and only when the claim is worth making: the pool needs the credit and
 the wait it skips is at least a quarter of a week, or the credit is about to
-expire. It keeps the account's turns waiting on it. In real mode that one
-decision is the only thing that spends credits: the failover redeem of
-`SUBROUTER_CODEX_AUTO_RATE_LIMIT_RESET=1` is off, and
-`--reset-credit-autospend=spend` only advises, as `warn` does. The daemon logs
-one Warn for each at startup. In shadow mode and with automatic resets off,
-both behave as described above.
+expire. It keeps the account's turns waiting on it. That one
+decision is the only thing that spends credits.
 
 Eligibility is decided against live upstream usage, never against Subrouter's
 cached scores -- those scores are what just reported the pool empty. An account
@@ -390,16 +374,9 @@ codex exec \
 
 That message is OpenAI shedding load for one model and service tier; pressing retry usually gets through. Subrouter retries it for you, but only before any output reached Codex, so nothing is ever duplicated (`ops/PATCHES.md` §27):
 
-- Capacity failover is enabled by default: Subrouter retries the same account once after 250-750ms, then tries other accounts 100-400ms apart (`SUBROUTER_CODEX_OVERLOAD_MAX_ACCOUNTS`, default 3), within a budget of about 10 seconds. A WebSocket turn that hits capacity before any output is closed with 1012 so Codex reconnects on another account. Set `SUBROUTER_CODEX_OVERLOAD_FAILOVER=0` to restore same-account-only behavior.
-- A conversation estimated above `SUBROUTER_CODEX_OVERLOAD_FAILOVER_MAX_INPUT` input tokens (default 32000; `0` means no limit) never switches accounts, so its prompt cache is kept. Like any request with the failover off, it waits on its own account: gaps of about 0.5, 1, 2, 4 and 8 seconds, then about every 9 seconds, for up to 4 minutes from the first attempt (`SUBROUTER_CODEX_CAPACITY_RETRY_MAX_WAIT`, `0` = until the client disconnects; `SUBROUTER_CODEX_CAPACITY_RETRY_INTERVAL`, at least 500ms), capped at about 10 seconds when an egress or Azure fallback is configured. Then the failure goes to that fallback, or to Codex. A long wait is logged on its first retry and then about once a minute, and `/_subrouter/health` counts requests currently waiting under `overload_retry_held`.
+- Capacity failover is enabled by default: Subrouter retries the same account once after 250-750ms, then tries other accounts 100-400ms apart, up to three of them, within a budget of about 10 seconds. A WebSocket turn that hits capacity before any output is closed with 1012 so Codex reconnects on another account.
+- A conversation estimated above 32000 input tokens never switches accounts, so its prompt cache is kept. It waits on its own account: gaps of about 0.5, 1, 2, 4 and 8 seconds, then about every 9 seconds, for up to 4 minutes from the first attempt, capped at about 10 seconds when an egress or Azure fallback is configured. Then the failure goes to that fallback, or to Codex. A long wait is logged on its first retry and then about once a minute, and `/_subrouter/health` counts requests currently waiting under `overload_retry_held`.
 - Not carried from upstream: the autonomous `sr codex` retry policy (`X-Subrouter-Retry-Policy`, upstream #505), persist mode (`sr codex --persist-capacity`), the `X-Subrouter-Retry` header with `sr codex --retry-interval/--retry-max-wait`, and the per-session account bans and escalating marks of upstream #599/#622.
-
-To retry harder on the same account, set it on the daemon:
-
-```bash
-# every 2s after the ramp, for up to 4 minutes (the default cap)
-SUBROUTER_CODEX_CAPACITY_RETRY_INTERVAL=2s subrouter serve
-```
 
 With the failover on, an account that shed a request ranks below the others for that model and tier for a few minutes, but its sessions stay on it (their prompt cache is there) unless it fails twice in a row. Its first success clears the mark. Without the failover no account is marked. Capacity is never counted as quota.
 

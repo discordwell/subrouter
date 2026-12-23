@@ -50,18 +50,8 @@ func (w *worker) readFallbacks() (err error) {
 	if w.codexEgressConfig != nil {
 		slog.Info("codex regional egress enabled", "proxy_count", len(w.codexEgressConfig.Proxies))
 	}
-	w.codexOverloadConfig, err = codexOverloadFailoverConfigFromEnvironment()
-	if err != nil {
-		return err
-	}
-	if w.codexOverloadConfig.Enabled {
-		slog.Info("codex overload account failover enabled", "max_accounts", w.codexOverloadConfig.MaxAccounts, "mark_ttl", w.codexOverloadConfig.MarkTTL)
-	} else {
-		// Shipped on (PATCHES section 27): say so when an operator turned it
-		// off, since capacity failures then only wait on their account.
-		slog.Info("codex overload account failover disabled by SUBROUTER_CODEX_OVERLOAD_FAILOVER; capacity failures wait on the session's account",
-			"reenable", "unset SUBROUTER_CODEX_OVERLOAD_FAILOVER and restart")
-	}
+	// The capacity failover: owner, 2026-09-28, "ship it on" (PATCHES section 27).
+	w.codexOverloadConfig = &proxy.CodexOverloadFailoverConfig{Enabled: true}
 	// Upstream's Claude overload ladder (SUBROUTER_CLAUDE_OVERLOAD_REROUTE,
 	// SUBROUTER_CLAUDE_OVERLOAD_RETRY_*: #389's Claude half) is not wired here:
 	// PATCHES 27 ported only the Codex stay ladder and left the Claude 8-minute

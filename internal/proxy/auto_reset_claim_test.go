@@ -558,17 +558,16 @@ func newCodexClaimFake(t *testing.T, held map[string]*codexClaimAccount) *codexC
 	upstream := httptest.NewServer(http.HandlerFunc(f.turn))
 	t.Cleanup(upstream.Close)
 	f.server = Server{
-		AccountRef:                NewAccountRef(store, stored, &http.Client{Transport: proxyRoundTripFunc(f.chatgpt)}),
-		CodexUpstream:             mustURL(t, upstream.URL),
-		Sessions:                  newTestSessionStore(t),
-		ActiveSessions:            NewActiveSessions(),
-		Lifecycle:                 NewLifecycle(),
-		SchedulerRef:              selectacct.NewSchedulerRef(selectacct.NewScheduler(nil)),
-		UsageScoreTTL:             time.Hour,
-		MaxBodyBytes:              1 << 20,
-		CodexOverloadFailover:     withoutCapacityRetry(),
-		AllowUnauthenticatedAdmin: true,
-		Logger:                    slogJSON(f.logs),
+		AccountRef:            NewAccountRef(store, stored, &http.Client{Transport: proxyRoundTripFunc(f.chatgpt)}),
+		CodexUpstream:         mustURL(t, upstream.URL),
+		Sessions:              newTestSessionStore(t),
+		ActiveSessions:        NewActiveSessions(),
+		Lifecycle:             NewLifecycle(),
+		SchedulerRef:          selectacct.NewSchedulerRef(selectacct.NewScheduler(nil)),
+		UsageScoreTTL:         time.Hour,
+		MaxBodyBytes:          1 << 20,
+		CodexOverloadFailover: withoutCapacityRetry(),
+		Logger:                slogJSON(f.logs),
 	}.normalized()
 	f.proxy = httptest.NewServer(f.server.Handler())
 	t.Cleanup(f.proxy.Close)

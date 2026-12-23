@@ -419,6 +419,9 @@ func (m *Machine) goesBy(a *Account) string {
 	if req.Header.Set("X-Subrouter-Account-ID", a.Name); a.Codex {
 		req.Header.Set("X-Subrouter-Account-ID", a.Name+"@example.com")
 	}
+	if m.bears != "" {
+		req.Header.Set("Authorization", "Bearer "+m.bears)
+	}
 	r, err := m.client().Do(req)
 	if err != nil {
 		return "no"

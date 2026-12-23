@@ -226,10 +226,8 @@ func TestScoreAccountsScoresOutARecordTheServingStoreRefusesOnTheFirstSweep(t *t
 	const email = "refused@example.com"
 	for _, tc := range []struct {
 		name string
-		// before shapes the record and its machine before it is saved; after
-		// runs once it is saved, just before the sweep.
+		// before shapes the record and its machine before it is saved.
 		before func(t *testing.T, stored *accounts.StoredCodexAccount)
-		after  func(t *testing.T)
 	}{
 		{name: "your own Codex login, imported into the pool", before: func(_ *testing.T, stored *accounts.StoredCodexAccount) {
 			stored.OAuthCredentialOrigin = accounts.CodexOAuthOriginInteractiveImport
@@ -242,12 +240,6 @@ func TestScoreAccountsScoresOutARecordTheServingStoreRefusesOnTheFirstSweep(t *t
 				t.Fatal(err)
 			}
 		}},
-		{name: "an expiring login another host claims", before: func(t *testing.T, stored *accounts.StoredCodexAccount) {
-			stored.Auth.Tokens.AccessToken = proxyTestCodexJWT(email, "expiring-access", time.Now().Add(-time.Minute))
-			t.Setenv(accounts.HostIDEnv, "other-box")
-		}, after: func(t *testing.T) {
-			t.Setenv(accounts.HostIDEnv, "box")
-		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())
@@ -257,9 +249,6 @@ func TestScoreAccountsScoresOutARecordTheServingStoreRefusesOnTheFirstSweep(t *t
 			store := accounts.CodexStore{Dir: t.TempDir(), DisableActiveAuthSync: true, RequireIsolatedOAuth: true}
 			if err := store.SaveStored(stored); err != nil {
 				t.Fatal(err)
-			}
-			if tc.after != nil {
-				tc.after(t)
 			}
 			pool := storedPoolAccounts(t, store)
 			openAICalls := 0

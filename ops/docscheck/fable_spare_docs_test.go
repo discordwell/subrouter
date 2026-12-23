@@ -9,14 +9,13 @@ import (
 
 // What a reader of the operator doc and the agent skill must find about the
 // Fable-spent preference (PATCHES §65, §104): its name, the clause the router
-// logs when it decides, that it holds when the daemon ranks the peers'
-// accounts alone, and the switch.
+// logs when it decides, and that it holds when the daemon ranks the
+// peers' accounts alone.
 var fableSpareDocNames = []string{
 	"Fable-spent preference",
 	"higher weekly pace after the Fable-spent preference and the live-session discount",
 	"§104",
 	"ranks the peers' accounts alone",
-	"SUBROUTER_FABLE_SPENT_PREFERENCE",
 }
 
 func TestDocsSayWhereTheFableSpentPreferenceRanks(t *testing.T) {

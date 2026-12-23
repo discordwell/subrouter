@@ -119,7 +119,6 @@ func TestANewFableSessionIsRankedOnFableAcrossThePeersBeforeOpus(t *testing.T) {
 // Fable on the box account with Fable left, and keeps it. Before §116 the
 // laptop rewrote its first turn to Opus and placed it on b-spent.
 func TestAFableSubagentPlacedOnItsOwnIsRankedOnFableBeforeOpus(t *testing.T) {
-	setSubagentOwnPlacementForTest(t, true)
 	r := newFableRankRig(t, fableRankDefaultBox())
 	r.requireOpusLeadsOnTheBox(t, subagentParent)
 	derived := subagentSessionID(subagentParent, subagentAgentA)
