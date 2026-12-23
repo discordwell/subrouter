@@ -5,6 +5,7 @@ package edge
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -268,14 +269,14 @@ var claims = []Scenario{
 	{"a-reset-before-a-free-week", virtual, func(s *Stage) {
 		d := s.daemon("mac")
 		d.hold(&Account{Name: "a1", Week: 40, WeekRolls: hours(20), Resets: []*Reset{{ID: "week_reset_0", Ends: in(6)}}}, &Account{Name: "a2", Week: 90, WeekRolls: hours(150)})
-		s.watch(d)
-		s.generous = true // a week that comes back in hours is worth more than a reset that lasts for days (the owner, 2026-11-24)
+		s.watch(d.(*Machine))
+		// a week that comes back in hours is worth more than a reset that lasts for days (the owner, 2026-11-24)
 		s.work(d, opus)
 	}},
 	{"two-codex-credits", virtual, func(s *Stage) {
 		d := s.daemon("mac")
 		d.hold(&Account{Name: "c1", Codex: true, Week: 30, WeekRolls: hours(100), Resets: []*Reset{{ID: "credit_that_lasts", Ends: in(25)}, {ID: "credit_that_ends_soon", Ends: in(2)}}})
-		s.watch(d)
+		s.watch(d.(*Machine))
 		s.work(d, gpt)
 	}},
 	{"a-worker-is-replaced-in-the-middle-of-a-claim", virtual, func(s *Stage) {
@@ -383,10 +384,94 @@ var claims = []Scenario{
 			}
 		}
 	}},
+	{"the-record-of-a-claim-is-torn", virtual, func(s *Stage) {
+		// The answer to a claim gets lost, and so does what the daemon wrote down of it. The usage page goes on with the old figures.
+		var all []fate
+		for _, codex := range []bool{false, true} {
+			f := answered(codex, true, "with a connection that closes, and a minute later its record is torn and the daemon restarted", "1 0", ClaimAnswer{Lost: true})
+			f.idle, f.hold[0].Behind = true, 3*time.Hour
+			f.meanwhile = func(m *Machine) {
+				m.claimed(func() {
+					for _, file := range must1(filepath.Glob(filepath.Join(m.home, ".subrouter/auto-reset/*.json"))) {
+						text := must1(os.ReadFile(file))
+						must(os.WriteFile(file, text[:len(text)/2], 0o600))
+					}
+					m.restart()
+					m.settle()
+				})
+			}
+			all = append(all, f)
+		}
+		s.fates(all)
+	}},
+	{"something-happens-to-a-busy-account-before-the-last-hour-of-its-reset", virtual, func(s *Stage) {
+		// Turns come every ten seconds, so their answers alone keep the figures fresh. The laptop's own account was like that on
+		// 2026-12-23: after an outage at 09:41 UTC its page knew no reset for 78 minutes, with fresh figures all the time.
+		s.burn = 0.005
+		n := 0
+		for _, looks := range []bool{true, false} {
+			for _, c := range []struct {
+				words string
+				do    func(*Machine, *Account)
+			}{
+				{"nothing", func(*Machine, *Account) {}},
+				{"no provider for four minutes", func(m *Machine, _ *Account) {
+					s.lab.closed(Trouble{From: m.id, To: "provider", Err: noName}, 4*time.Minute)
+				}},
+				{"the daemon renews the login", nil},
+				{"Claude Code renews the login", func(m *Machine, a *Account) { m.claudeCodeRenews(a, 2*time.Second) }},
+				{"no provider for four minutes, and Claude Code renews the login after that", func(m *Machine, a *Account) {
+					s.lab.closed(Trouble{From: m.id, To: "provider", Err: noName}, 4*time.Minute)
+					time.Sleep(4 * time.Minute)
+					m.claudeCodeRenews(a, 2*time.Second)
+				}},
+			} {
+				m := s.lab.machine(fmt.Sprintf("m%d", n))
+				m.up()
+				a := &Account{Name: fmt.Sprintf("a%d", n), Week: 40, WeekRolls: hours(100), Resets: []*Reset{{ID: "week_reset_0", Ends: time.Now().Add(3 * time.Hour)}}}
+				if n++; c.do == nil {
+					a.LoginFor, c.do = 105*time.Minute, func(*Machine, *Account) {}
+				}
+				m.hold(a)
+				if looks {
+					s.watch(m)
+				}
+				known := 0
+				s.quietly(func() {
+					time.AfterFunc(105*time.Minute, func() { c.do(m, a) })
+					for _, chat := range []*Chat{m.chat(a.Name+"-s0", opus), m.chat(a.Name+"-s1", opus)} {
+						go func() {
+							for time.Now().Before(a.Resets[0].Ends.Add(5 * time.Minute)) {
+								chat.turn()
+								time.Sleep(20 * time.Second)
+							}
+						}()
+						time.Sleep(10 * time.Second)
+					}
+					for i := range 75 {
+						time.Sleep(time.Until(a.Resets[0].Ends.Add(time.Duration(i-75) * time.Minute)))
+						if looks {
+							k, _ := m.knowsTheResetOf(a)
+							known += k
+						}
+					}
+					time.Sleep(time.Until(a.Resets[0].Ends.Add(6 * time.Minute)))
+				})
+				m.leaves()
+				said := "is not used"
+				if used := a.Resets[0].Claimed; len(used) > 0 {
+					said = fmt.Sprintf("is used %d minutes before it ends", int(a.Resets[0].Ends.Sub(used[0]).Minutes()))
+				} else {
+					s.judge.broke(resetOnceNeverLapses, "%s, 75 minutes before the end: the reset of %s ran out unused", c.words, a.Name)
+				}
+				s.say("somebody looks: %v. 75 minutes before the end: %s. The reset %s, and the page knew it in %d of 75 minutes", looks, c.words, said, known)
+			}
+		}
+	}},
 	{"empty-accounts-hold-resets", virtual, func(s *Stage) {
 		d := s.daemon("mac")
 		d.hold(&Account{Name: "a1", Week: 100, WeekRolls: hours(120), Resets: []*Reset{{ID: "week_reset_0", Ends: in(3)}}}, &Account{Name: "a2", Week: 30, WeekRolls: hours(130)})
-		s.watch(d)
+		s.watch(d.(*Machine))
 		s.work(d, opus)
 	}},
 	{"empty-accounts-hold-resets-and-nobody-looks", virtual, func(s *Stage) {
@@ -418,11 +503,14 @@ func (m *Machine) knowsTheResetOf(a *Account) (known, chosen int) {
 	return known, chosen
 }
 
-// watch reads the usage page every minute, as another machine, a status line or an open board does.
-func (s *Stage) watch(d Daemon) {
+// watch reads the usage page every minute, as another machine, a status line or an open board does, and holds it against what
+// the providers said.
+func (s *Stage) watch(m *Machine) {
 	go func() {
-		for {
-			d.call("GET", "/_subrouter/usage-status", nil)
+		for looked := false; m.gone.IsZero(); looked = true {
+			if rows := m.page(); len(rows) > 0 && looked { // the first look gets what somebody asked for long ago
+				m.shows(rows, time.Now())
+			}
 			time.Sleep(time.Minute)
 		}
 	}()
@@ -431,32 +519,22 @@ func (s *Stage) watch(d Daemon) {
 // work has three chats use up about a tenth of a week in an hour for twelve hours, so that the daemon sees a pool in need.
 func (s *Stage) work(d Daemon, model string) {
 	s.burn, s.five = 0.3, 5
-	refused := 0
 	s.quietly(func() {
 		var all sync.WaitGroup
 		for i := range 3 {
 			c := d.chat(fmt.Sprintf("w%d", i), model)
 			all.Go(func() {
 				for end := time.Now().Add(12 * time.Hour); time.Now().Before(end); time.Sleep(5 * time.Minute) {
-					if c.until(time.Minute, 3).Code != 200 {
-						refused++
-					}
+					c.until(time.Minute, 3)
 				}
 			})
 		}
 		all.Wait()
 	})
-	saved := ""
 	for _, a := range s.accounts {
 		for _, r := range a.Resets {
 			s.say("%s of %s was claimed %d times", r.ID, a.Name, len(r.Claimed))
-			if len(r.Claimed) == 0 {
-				saved = r.ID
-			}
 		}
-	}
-	if refused > 12 && saved != "" && !s.generous {
-		s.judge.broke(servedWhileAnyoneCan, "chats were refused for hours while %s was saved for them", saved)
 	}
 }
 
@@ -468,7 +546,7 @@ func (w *World) lapsed() {
 	for _, a := range w.accounts {
 		for _, r := range a.Resets {
 			if len(r.Claimed) == 0 && now.After(r.Ends) && !a.Dead && r.used >= 2 { // else nobody could claim it, or it would have added nothing
-				w.judge.broke(resetOnceNeverLapses, "%s of %s ran out unused, with %.0f%% of its week used then", r.ID, a.Name, r.used)
+				w.judge.broke(resetOnceNeverLapses, "%s of %s ran out unused, with %.0f%% of what it gives back used then", r.ID, a.Name, r.used)
 			}
 		}
 	}

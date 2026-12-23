@@ -190,16 +190,39 @@ var kinds = []Kind{
 		mac := l.machine("mac")
 		mac.up()
 		all := l.claude(draw, "a", 2+draw.IntN(3))
-		for i, a := range all {
-			a.Week = 60 + 39*draw.Float64()
-			if draw.IntN(3) > 0 {
-				a.Resets = append(a.Resets, &Reset{ID: fmt.Sprintf("week_reset_%d", i), Ends: l.began.Add(time.Duration(60+draw.IntN(60*40)) * time.Minute)})
-			}
+		if l.models = []string{opus, opus, opus, fable, haiku}; draw.IntN(3) == 0 {
+			all, l.models = append(all, l.codex(draw, "x", 1+draw.IntN(2))...), []string{opus, opus, fable, gpt, gpt}
 		}
+		l.savings(draw, all)
 		mac.hold(all...)
 		(&Stage{World: l.World, lab: l}).watch(mac)
 		l.happens(draw, draw.IntN(3), mac.deploy, mac.restart)
 		l.day(draw, mac, true)
+		l.lapsed()
+	}},
+	{"shared-resets", func(l *Lab, draw *rand.Rand) {
+		// A laptop and two boxes whose accounts hold resets of every kind. Some are empty from the beginning, and the pool is
+		// short. Claims are answered in every way that a provider has.
+		with := Mix{codex: draw.IntN(2) == 0, titles: draw.IntN(3) == 0}
+		mac, one, two := l.machine("mac"), l.machine("one").box(), l.machine("two").box()
+		at := []*Machine{mac, one, two}
+		for i, m := range at {
+			m.up()
+			all := l.some(draw, with, []string{"m", "b", "c"}[i], 1+draw.IntN(3))
+			l.savings(draw, all)
+			m.hold(all...)
+		}
+		mac.knows(one, two)
+		one.knows(two)
+		two.knows(one)
+		for _, m := range at {
+			(&Stage{World: l.World, lab: l}).watch(m)
+		}
+		some := func() *Machine { return at[draw.IntN(3)] }
+		seconds := func(from, to int) time.Duration { return time.Duration(from+draw.IntN(to-from)) * time.Second }
+		away, short := []*Machine{one, two}[draw.IntN(2)], seconds(3, 180)
+		l.happens(draw, 1+draw.IntN(5), some().deploy, some().deploy, some().restart, func() { l.refuses(away, short) })
+		l.busyDay(draw, with, mac)
 		l.lapsed()
 	}},
 	{"a-box", func(l *Lab, draw *rand.Rand) {
@@ -291,6 +314,33 @@ var kinds = []Kind{
 			func() { l.closed(Trouble{To: "provider", Err: noName}, seconds(5, 300)) }) // for both boxes: one alone lends its chats to the other
 		l.busyDay(draw, with, doors...)
 	}},
+}
+
+// savings gives accounts whose week is well used, some of them empty, resets of every kind that end within days or weeks, and
+// has their provider answer a claim in every way that it has.
+func (l *Lab) savings(draw *rand.Rand, all []*Account) {
+	for _, a := range all {
+		if a.Week = 55 + 44*draw.Float64(); draw.IntN(4) == 0 {
+			a.Week = 100
+		}
+		a.Fable = min(a.Fable, a.Week)
+		a.WeekRolls = l.began.Add(time.Duration(2+draw.IntN(164)) * time.Hour)
+		for n := range draw.IntN(3) {
+			r := &Reset{ID: fmt.Sprintf("reset_%s_%d", a.Name, n), Fable: !a.Codex && draw.IntN(3) == 0, Ends: l.began.Add(time.Duration(90+draw.IntN(40*60)) * time.Minute)}
+			if draw.IntN(3) == 0 {
+				r.Ends = r.Ends.Add(20 * day)
+			}
+			a.Resets = append(a.Resets, r)
+		}
+		slices.SortFunc(a.Resets, func(r, s *Reset) int { return r.Ends.Compare(s.Ends) }) // only the first can be claimed
+		for range draw.IntN(4) {
+			answers := []ClaimAnswer{{}, {}, {Lost: true}, {Slow: 10 * time.Second}, {Status: 429, After: 15 * time.Second}, {Status: 429}, {Result: "cooldown"}}
+			if a.Codex { // a refused credit is never asked for again: openai-refuses-in-the-last-hour-of-a-credit
+				answers = answers[:4]
+			}
+			a.NextClaims = append(a.NextClaims, answers[draw.IntN(len(answers))])
+		}
+	}
 }
 
 // thinks is a world in which one answer in five begins only after 6 to 106 seconds. Meanwhile the box is replaced, connections
@@ -465,7 +515,7 @@ func (l *Lab) tick() {
 func (l *Lab) codex(draw *rand.Rand, name string, count int) []*Account {
 	var all []*Account
 	for i := range count {
-		all = append(all, &Account{Name: fmt.Sprintf("%s%d", name, i+1), Codex: true, Week: 90 * draw.Float64(), WeekRolls: l.began.Add(time.Duration(1+draw.IntN(166)) * time.Hour), FiveRolls: l.began.Add(3 * time.Hour)})
+		all = append(all, &Account{Name: fmt.Sprintf("%s%d", name, i+1), Codex: true, Waits: true, Week: 90 * draw.Float64(), WeekRolls: l.began.Add(time.Duration(1+draw.IntN(166)) * time.Hour), FiveRolls: l.began.Add(3 * time.Hour)})
 	}
 	return all
 }
@@ -667,7 +717,7 @@ func playInItsOwnProcess(kind string, number int, dir string) (Played, error) {
 	if *old {
 		c.Args = append(c.Args, "-old")
 	}
-	c.Env = append(os.Environ(), "GOMAXPROCS=1", "GOGC=off") // what comes first never depends on the other work of this computer
+	c.Env = append(os.Environ(), "GOCOVERDIR="+filepath.Join(os.Getenv("EDGE_WORK"), "cover"), "GOMAXPROCS=1", "GOGC=off") // what comes first never depends on the other work of this computer
 	if os.Getenv("EDGE_PROFILE") != "" {
 		c.Args = append(c.Args, "-test.cpuprofile="+dir+".cpu")
 	}

@@ -46,7 +46,9 @@ func (c *Chat) look() {
 	c.w.mu.Lock()
 	defer c.w.mu.Unlock()
 	home := c.w.account(c.was)
-	c.crowded = home != nil && home.running >= atOnce
+	if c.crowded = home != nil && home.running >= atOnce; home != nil {
+		home.turned = time.Now()
+	}
 }
 
 // Chat is one conversation as its agent has it, and what it remembers of its last answer.
@@ -184,6 +186,9 @@ func (c *Chat) socketTry(id string) (a Answered) {
 		h := http.Header{"X-Subrouter-Agent": {"codex"}, "X-Subrouter-Session": {c.name}, "X-Subrouter-Made-Up": {"1"}, "Openai-Beta": {"responses_websockets=2026-02-06"}}
 		for i := 0; i+1 < len(c.headers); i += 2 {
 			h.Set(c.headers[i], c.headers[i+1])
+		}
+		if c.pin != "" {
+			h.Set("X-Subrouter-Account-ID", c.pin)
 		}
 		s, r, err := dialer.Dial(strings.Replace(c.url, "http", "ws", 1)+"/v1/responses", h)
 		if err != nil {
@@ -366,7 +371,7 @@ func (w *World) worthTheWait(c *Chat, began, now time.Time) bool {
 	w.mu.Lock()
 	room, started, home := map[int32]bool{}, c.from.since, w.account(c.was)
 	for _, a := range w.accounts {
-		if a.Codex == strings.HasPrefix(c.model, "gpt") && a.machine != c.from.id {
+		if a.Codex == strings.HasPrefix(c.model, "gpt") && a.machine != c.from.id && c.from.uses(a.machine) {
 			room[a.machine] = room[a.machine] || a.can(c.model, began) || a.can(c.model, now)
 		}
 	}
@@ -391,7 +396,7 @@ func (w *World) elsewhere(c *Chat, now time.Time) []string {
 	var can []*Account
 	home := w.account(c.was)
 	for _, a := range w.accounts {
-		if a.Codex == home.Codex && a.machine != home.machine && a.machine != c.from.id && a.can(c.model, now) {
+		if a.Codex == home.Codex && a.machine != home.machine && a.machine != c.from.id && c.from.uses(a.machine) && a.can(c.model, now) {
 			can = append(can, a)
 		}
 	}
@@ -433,10 +438,12 @@ func (w *World) allBooks(model string) string {
 var triedAgain = []int{429, 500, 502, 503, 504, 529}
 
 const (
-	holds    = 8 * time.Minute  // how long a turn waits out an outage
-	patience = 15 * time.Minute // how long a chat waits for a box that answers nothing
-	settles  = 2 * time.Minute  // how long after the roll of a limit nobody has to know of it yet
-	warmth   = 55 * time.Minute // a chat's cache is warm for an hour, less what a turn may take
+	holds          = 8 * time.Minute  // how long a turn waits out an outage
+	patience       = 15 * time.Minute // how long a chat waits for a box that answers nothing
+	settles        = 2 * time.Minute  // how long after the roll of a limit nobody has to know of it yet
+	waitsForAReset = 3 * time.Minute  // how long the chats of an account at its limit wait while its reset is claimed
+
+	warmth = 55 * time.Minute // a chat's cache is warm for an hour, less what a turn may take
 )
 
 // machineOf is where an account lives.
@@ -498,6 +505,9 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 	}
 	leftBy = leftBy || leftFor != "" && leftFor == a.By
 	lasted := w.lasted[id] + w.slowRenewal
+	if server := w.account(a.By); server != nil && slices.ContainsFunc(server.claims, func(c Ask) bool { return c.atLimit && c.at.After(began.Add(-waitsForAReset)) }) {
+		lasted += waitsForAReset
+	}
 	cut, home := w.cut[id], w.account(c.was)
 	couldStay := home != nil && home.can(c.model, began) && home.can(c.model, now) && now.Sub(home.rolled) > settles
 	w.mu.Unlock()
@@ -562,6 +572,11 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 			broke(outageWaitedOut, "%s after %v, and the outage was over", a.said(), a.Took.Round(time.Second))
 		case away && still && a.Took < holds-time.Minute:
 			broke(outageWaitedOut, "%s after %v, in the middle of an outage", a.said(), a.Took.Round(time.Second))
+		}
+	}
+	if a.Code != 200 && len(able) == 0 && c.pin == "" && c.from != nil && !away && !c.from.tunnel {
+		if saved := w.saved(c, now); saved != "" {
+			broke(servedWhileAnyoneCan, "%s, and %s", a.said(), saved)
 		}
 	}
 	if a.Code != 200 && a.Took > 3*time.Minute && len(able) == 0 && c.pin == "" && c.from != nil && !w.worthTheWait(c, began, now) {

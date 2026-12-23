@@ -4,6 +4,7 @@ package edge
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -58,14 +59,16 @@ type Machine struct {
 	id           int32
 	name, ip     string
 	relays       bool
-	bears        string // the token that its agents bring themselves
-	tunnel       bool   // it has no program of ours, only a way to one address, and nothing there holds a turn
+	bears        string     // the token that its agents bring themselves
+	told         []*Machine // whose accounts its daemon can use, when somebody told it of any
+	tunnel       bool       // it has no program of ours, only a way to one address, and nothing there holds a turn
 	home         string
 	env          map[string]string
 	args         []string
 	worker       *worker
 	log          *os.File
 	stopped      time.Time
+	gone         time.Time         // its part in a story was over
 	keychain     map[string]string // macOS: service and account -> secret
 	busyKeychain time.Duration     // how long it takes to answer
 	release      int               // which version of the program: 0 for the newest, 1 and 2 for those of EDGE_OLD=<commit>,<commit>
@@ -91,6 +94,7 @@ const (
 // newLab must be called in a bubble, in a process that does nothing else: the program keeps settings in globals.
 func newLab(dir string, ca authority) *Lab {
 	l := &Lab{World: newWorld(), net: newMemNet(), dir: dir, began: time.Now()}
+	l.World.uses = func(from, to int32) bool { return from == 0 || l.machines[from-1].uses(to) }
 	l.versions = func() string { return strings.TrimRight(" "+l.whoRuns(), " ") }
 	for i, name := range providers {
 		l.net.names[name] = fmt.Sprintf("192.0.2.%d", i+1)
@@ -190,7 +194,7 @@ func newLab(dir string, ca authority) *Lab {
 		for {
 			time.Sleep(time.Minute)
 			synctest.Wait()
-			if runtime.ReadMemStats(&use); use.HeapAlloc > 1<<30 {
+			if runtime.ReadMemStats(&use); use.HeapAlloc > 1<<28 {
 				runtime.GC()
 			}
 		}
@@ -487,7 +491,7 @@ func (a *Account) imported() any {
 		return map[string]any{"provider": "codex", "codex": map[string]any{"email": a.Name + "@example.com", "addedAt": at(time.Now()), "oauthCredentialOrigin": "isolated", "auth": a.codexAuth()}}
 	}
 	return map[string]any{"provider": "claude", "claude": map[string]any{"name": a.Name, "credential": map[string]any{"accessToken": a.access, "refreshToken": a.refresh,
-		"subscriptionType": "max", "rateLimitTier": "default_claude_max_20x", "scopes": []string{"user:inference", "user:profile"}, "expiresAt": a.expires.UnixMilli()}}}
+		"subscriptionType": cmp.Or(a.Plan, "max"), "rateLimitTier": map[string]string{"": "default_claude_max_20x", "max": "default_claude_max_5x", "pro": "default_claude_ai"}[a.Plan], "scopes": []string{"user:inference", "user:profile"}, "expiresAt": a.expires.UnixMilli()}}}
 }
 
 // hold gives accounts to the machine, which reads their limits.
@@ -542,11 +546,19 @@ func (l *Lab) open(from *Machine, to string, began, ended time.Time) bool {
 	return true
 }
 
+// uses is whether a machine's daemon was told of another machine.
+func (m *Machine) uses(id int32) bool {
+	return id == m.id || m.relays || len(m.told) == 0 || slices.Contains(m.told, m.lab.machines[id-1])
+}
+
 // reaches is whether an agent's machine could use the accounts of another one, all through a stretch of time. A daemon
 // passes a turn on once. A relay has no accounts, and a box that it reaches may pass its turn on once too.
 func (m *Machine) reaches(id int32, began, ended time.Time) bool {
 	l, to := m.lab, m.lab.machines[id-1]
 	if !l.open(to, "provider", began, ended) {
+		return false
+	}
+	if !m.uses(id) {
 		return false
 	}
 	if to == m || l.open(m, to.name, began, ended) {
@@ -696,6 +708,7 @@ func (m *Machine) knows(peers ...*Machine) {
 		list = append(list, entry{p.name, p.address(), p.token("for-"+m.name, "peer"), p.says("fingerprint", "--sessions", p.sessions())})
 	}
 	must(os.WriteFile(filepath.Join(m.home, ".subrouter/peers.json"), must1(json.Marshal(map[string]any{"peers": list})), 0o600))
+	m.told = peers
 	time.Sleep(time.Minute) // a daemon reads the file again by itself, and then asks each peer for its accounts
 }
 

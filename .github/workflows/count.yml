@@ -1,0 +1,49 @@
+name: Planted faults
+# Never merged. The net, and the own tests of the piece, for each planted fault and twice without one.
+on:
+  push:
+    branches: [net-2m-count]
+permissions:
+  contents: read
+jobs:
+  net:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        fault: [control-1, control-2]
+    name: net ${{ matrix.fault }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: |
+          [ -f faults/${{ matrix.fault }}.patch ] && export EDGE_FAULT=$PWD/faults/${{ matrix.fault }}.patch
+          T=$(date +%s)
+          play() {
+            go test ./internal/edge -v -timeout 30m "$@" 2>&1 | grep --line-buffered -E '^The net plays|broken:|panic:|^ *--- FAIL|^ok|^FAIL|worlds, |could not|does not apply|\.go:[0-9]+:[0-9]+:|timed out|another tape' | while IFS= read -r l; do echo "RESULT $(( $(date +%s) - T )) $1 ${4:-stories} | $(echo "$l" | cut -c1-330)"; done || true
+          }
+          play -run TestScenarios
+          for k in rented two-boxes late-answers tunnels a-box logins sign-ins calm faults restarts codex saved-resets shared-resets; do play -run TestWorlds -kind $k -worlds 25; done
+  own:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        fault: [control-1, control-2]
+    name: own ${{ matrix.fault }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - run: |
+          if [ -f faults/${{ matrix.fault }}.patch ]; then git apply faults/${{ matrix.fault }}.patch && echo "RESULT 0 planted"; fi
+          T=$(date +%s)
+          for p in ./internal/proxy ./selectacct/... ./internal/budget/... ./internal/accounts/... ./internal/agents/... ./cmd/...; do
+            CGO_ENABLED=0 go test -count=1 -timeout 45m $p 2>&1 | grep --line-buffered -E "^ *--- FAIL|^ok|^FAIL|^panic|\.go:[0-9]+:[0-9]+:" | while IFS= read -r l; do echo "RESULT $(( $(date +%s) - T )) $p | $(echo "$l" | cut -c1-200)"; done || true
+          done

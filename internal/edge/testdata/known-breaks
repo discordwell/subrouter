@@ -2,9 +2,8 @@
 # step | promise | world or scenario | words of the break
 step 10 | served-while-anyone-can | rented | 502 "upstream request failed"
 step 10 | silent-box | a-box-is-gone-for-good | it still waits though c1 has room
-step 15 | served-while-anyone-can | the-answer-to-a-claim-is-lost | no non-exhausted claude accounts available
 step 15 | reset-once-never-lapses | a-reset-that-needs-a-limit-in-its-last-hour | ran out unused
-step 15 | served-while-anyone-can | empty-accounts-hold-resets-and-nobody-looks | chats were refused for hours while
+step 15 | served-while-anyone-can | empty-accounts-hold-resets-and-nobody-looks | with week_reset_0 in hand
 step 16 | served-while-anyone-can | haiku-when-every-week-is-spent | paused after a rate limit
 step 16 | served-while-anyone-can | a-box | claude-haiku-5
 step 16 | warm-chat-stays | a-box | claude-haiku-5
@@ -36,7 +35,6 @@ step 10 | served-while-anyone-can | a-box | it stood still for
 step 10 | answer-whole | a-box-whose-yes-does-not-come-back | after its answer had begun on
 step 10 | served-while-anyone-can | a-box-whose-answer-begins-late | 50
 step 10 | answer-whole | a-box-whose-answer-begins-late | b1
-step 15 | outage-waited-out | a-worker-is-replaced-in-the-middle-of-a-claim | 503 "no non-exhausted
 step 15 | outage-waited-out | an-update-in-the-middle-of-a-claim | 503 "no non-exhausted
 step 15 | reset-once-never-lapses | a-machine-starts-in-the-last-hour-of-a-reset | a reset for Codex ran out unused
 step 10 | silent-box | a-chat-goes-on-elsewhere-while-its-box-is-silent | went from b1 to c1
@@ -66,3 +64,24 @@ step 10 | outage-waited-out | tunnels | 502
 step 10 | silent-box | tunnels | went from
 step 10 | warm-chat-stays | tunnels | went from
 step 10 | answer-whole | tunnels | answer
+step 15 | warm-chat-stays | a-chat-from-elsewhere-meets-the-limit-of-an-account-with-a-reset | a chat from a laptop went from
+step 16 | served-while-anyone-can | shared-resets | claude-haiku-5
+step 16 | warm-chat-stays | shared-resets | claude-haiku-5
+step 16 | silent-box | shared-resets | claude-haiku-5
+step 19 | served-while-anyone-can | shared-resets | usage_limit_reached
+step 10 | served-while-anyone-can | shared-resets | though
+step 10 | warm-chat-stays | shared-resets | went from
+step 10 | silent-box | shared-resets | went from
+step 15 | reset-once-never-lapses | what-a-claim-is-answered | 429 twice, without a time: used 0 0, and not 1 0
+step 16 | shown-as-told | what-was-said-before-a-claim | the page calls it used up until
+step 15 | reset-once-never-lapses | two-boxes-and-one-need | week_reset of holds2-5 is used at
+step 16 | reset-once-never-lapses | the-last-hour-of-a-saved-reset | for the last two hours: used 0, and not 1
+step 15 | reset-once-never-lapses | shared-resets | though nobody worked on the account
+step 15 | served-while-anyone-can | the-answer-to-a-claim-is-lost | no non-exhausted claude accounts available
+step 15 | outage-waited-out | a-worker-is-replaced-in-the-middle-of-a-claim | 503 "no non-exhausted
+step 15 | reset-once-never-lapses | he-names-a-codex-account-by-its-address | used 0 0, and not 1 0
+step 15 | reset-once-never-lapses | he-sends-a-claim-again-whose-answer-was-lost | used 1 1, and not 1 0
+step 15 | reset-once-never-lapses | anthropic-fails-in-the-last-hour-of-a-reset | used 0 0, and not 1 0
+step 15 | reset-once-never-lapses | openai-refuses-in-the-last-hour-of-a-credit | used 0 0, and not 1 0
+step 15 | reset-once-never-lapses | he-and-the-daemon-use-a-reset-at-once | used 1 1, and not 1 0
+step 15 | reset-once-never-lapses | what-a-claim-is-answered | 429, and to come again in 20 seconds: used 0 0, and not 1 0

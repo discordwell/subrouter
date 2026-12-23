@@ -3,6 +3,7 @@
 package edge
 
 import (
+	"cmp"
 	"compress/gzip"
 	"encoding/base64"
 	"encoding/json"
@@ -42,6 +43,8 @@ type World struct {
 	lostBy     []string // the accounts whose claim that was
 	// refusedClaims is how many claims the provider refuses without using a reset.
 	refusedClaims int
+	uses          func(from, to int32) bool // whether the daemon of a machine was told of another one
+	byHand        bool                      // resets are used by somebody himself, who may do as he likes
 	// claiming, when set, hears of each reading of an account and of each claim that has just been carried out or refused, and says
 	// how long the provider's answer takes.
 	claiming func(what string) time.Duration
@@ -55,11 +58,17 @@ type Account struct {
 	Name                 string
 	Codex                bool
 	Plan                 string
+	Meters               string  // how OpenAI counts it: "", weekFirst or byUse
+	Spark                float64 // percent used of the limit that the model spark has for itself, 0 for an account without one
 	Week, Five, Fable    float64 // percent used
 	WeekRolls, FiveRolls time.Time
 	LoginFor             time.Duration // how long its access tokens last, 0 for as long as usual
 	Resets               []*Reset
 	Next                 []Answer      // each replaces the answer to one turn
+	Waits                bool          // its week begins with the first turn after the last one rolled, as Codex's do
+	waiting              bool          // for that turn
+	Lacks                string        // a model that its plan has not
+	NextClaims           []ClaimAnswer // each replaces the answer to one request for a reset
 	Dead                 bool          // its login ended for good
 	Takes                int           // turns at once, 0 for any number
 	Own                  bool          // its login came from its owner's own Codex or went there, so the pool does not serve it
@@ -70,9 +79,12 @@ type Account struct {
 	PinnedOnly           bool          // its owner keeps it for sessions that name it
 	SlowUsage            time.Duration // between looking up its limits and answering
 	ShyAfterClaim        bool          // from its next claim on, NoUsage
+	MuteAfterClaim       time.Duration // for so long its usage page names no resets
 	Seldom               int           // its usage page answers one question in so many
 	Refused              []span        // when its usage page answers none
-	NoUsage              bool          // its usage is refused with a 429
+	SaysWhen             bool          // and says so, with a Retry-After. early is how often it was asked before that all the same
+	early                int
+	NoUsage              bool // its usage is refused with a 429
 	running              int
 	machine              int32
 	access, refresh      string
@@ -86,26 +98,119 @@ type Account struct {
 	told                 bool       // somebody was told that its login ended
 	rolled               time.Time  // when a limit that it was at rolled
 	reads                []time.Time
-	asked                int // how often its usage page was asked
+	refused              time.Time    // when it last refused to
+	wrong                [5]time.Time // when its week, its Fable, its five hours, its refusal and its resets last stood wrongly on the page
+	asked                int          // how often its usage page was asked
+	claims               []Ask
+	heard                []Told        // in order, for the last minutes
+	fresh                time.Time     // since when it has its whole week, unless something was spent since
+	turned               time.Time     // when a chat last asked for it
+	empty                time.Time     // since when its week is used up
+	Silent               string        // what its usage page says instead of its resets: "nothing", or "unavailable". Or "the week", whose figure it leaves out, "an error" or "a web page" instead of all
+	Cools                time.Time     // until then Anthropic lets nobody use a reset of it, and says so
+	Behind               time.Duration // for so long after a claim its usage page shows what it showed before
+	before               *Account
+	speaks               time.Time // when its usage page names resets again, after MuteAfterClaim
+	catchesUp            time.Time // until then nobody can know what a claim gave back
+}
+
+// Told is what a provider said last of an account's limits, and when: in percent, as whole numbers.
+type Told struct {
+	at                   time.Time
+	week, five, fable    int
+	weekRolls, fiveRolls time.Time
+	resets               []string // that it holds, by their ends. nil when it was a turn's answer, which says nothing of them
+	resetsAt             time.Time
+}
+
+// tells writes down that the provider says now how its account stands.
+func (a *Account) tells(now time.Time, resets bool) {
+	from, said := a, Told{}
+	if len(a.heard) > 0 {
+		said = a.heard[len(a.heard)-1]
+	}
+	if resets && now.Before(a.catchesUp) {
+		if a.before == nil {
+			a.catchesUp = now
+		} else {
+			from = a.before
+		}
+	} else if resets {
+		a.before = nil
+	}
+	whole := func(used float64) int { return min(100, int(used)) }
+	if from.Silent == "the week" && resets {
+		return // it says nothing new of the week
+	}
+	said.at, said.week, said.five, said.fable, said.weekRolls, said.fiveRolls = now, whole(from.Week), whole(from.Five), whole(from.Fable), from.WeekRolls, from.FiveRolls
+	if resets {
+		said.resets, said.resetsAt = []string{}, now
+		for _, r := range from.held(now) {
+			said.resets = append(said.resets, slices.Repeat([]string{at(r.Ends)}, r.left())...)
+		}
+		slices.Sort(said.resets)
+	}
+	for len(a.heard) > 1 && now.Sub(a.heard[1].at) > 10*time.Minute {
+		a.heard = a.heard[1:]
+	}
+	a.heard = append(a.heard, said)
+}
+
+// Ask is one request for a reset, as it reached the provider.
+type Ask struct {
+	at      time.Time
+	request string // the same request again is the same claim
+	what    string // what came of it
+	atLimit bool   // the account was at its limit then, so its chats wait for the answer
+}
+
+// ClaimAnswer is the answer to a request for a reset when it is not the usual one.
+type ClaimAnswer struct {
+	Status int           // 429, 500: nothing is used, but with Lost
+	After  time.Duration // how long a 429 says to wait
+	Result string        // "cooldown", "not_limited" ...: nothing is used
+	Lost   bool          // it is carried out, and nobody hears of it: the connection closes, or Status is the answer
+	Slow   time.Duration // before the answer, and after it is carried out
+}
+
+// unheard is after how long the program no longer listens for the answer to a claim.
+const unheard = 15 * time.Second
+
+func later(a, b time.Time) time.Time {
+	if a.After(b) {
+		return a
+	}
+	return b
 }
 
 // Reset is a saved usage-limit reset.
 type Reset struct {
-	ID    string
-	asked string // the request that claimed it: the same request again is the same claim
-	Fable bool
+	ID      string
+	asked   string   // the request that claimed it: the same request again is the same claim
+	Clears  []string // the limits that it gives back, when that is not the week or Fable
+	Type    string   // of a credit, when it is another than the usual one
+	Paused  bool
+	Endless bool // the provider names no end
+	Count   int  // how often it can be used, once if nothing is said
+	Fable   bool
 	// NeedsLimit: it cannot be used below a limit. Every reset said so in November 2026. On
 	// 2026-12-22 none did, for all 19 accounts that held one, whatever was used of their week.
 	NeedsLimit bool
 	Ends       time.Time
 	Claimed    []time.Time
-	used       float64 // percent of the week, when it ended or by now
+	used       float64 // percent of the week or of Fable, when it ended or by now
 }
 
 // lasts writes down for each reset that has not ended by then what it would give back.
 func (a *Account) lasts(by time.Time) {
 	for _, r := range a.Resets {
-		if by.Before(r.Ends) {
+		switch {
+		case !by.Before(r.Ends):
+		case r.Fable:
+			r.used = a.Fable
+		case a.Codex: // which begins a new week, and throws away what is left of this one
+			r.used = 100*a.WeekRolls.Sub(r.Ends).Hours()/week.Hours() - (100 - a.Week)
+		default:
 			r.used = a.Week
 		}
 	}
@@ -116,6 +221,7 @@ type Answer struct {
 	Status int           // 529, 500 ...
 	Wall   string        // "7d", "5h", "7d_oi": the usage limit that refuses
 	Shed   bool          // a 429 that names no usage limit
+	Wait   time.Duration // what such a 429 says to wait, if anything
 	Drop   bool          // the connection closes with no answer
 	Cut    bool          // the answer ends in the middle
 	Inside string        // an error event inside a 200
@@ -139,6 +245,10 @@ const (
 	fable = "claude-fable-5-2"
 	haiku = "claude-haiku-5"
 	gpt   = "gpt-5.6-codex"
+	spark = "gpt-5.3-codex-spark"
+
+	weekFirst = "week first" // it has no five hours, and its week stands where they do elsewhere
+	byUse     = "by use"     // a seat without a plan: Week is how much of its money for the month is spent
 
 	day  = 24 * time.Hour
 	week = 7 * day
@@ -149,7 +259,7 @@ const (
 var providers = []string{"api.anthropic.com", "platform.claude.com", "console.anthropic.com", "chatgpt.com", "auth.openai.com", "api.openai.com"}
 
 func newWorld() *World {
-	return &World{versions: func() string { return "" }, five: 0.22, judge: &Judge{}, tape: &Tape{}, cut: map[string]bool{}, turns: map[string]int{}, lasted: map[string]time.Duration{}}
+	return &World{versions: func() string { return "" }, uses: func(int32, int32) bool { return true }, five: 0.22, judge: &Judge{}, tape: &Tape{}, cut: map[string]bool{}, turns: map[string]int{}, lasted: map[string]time.Duration{}}
 }
 
 func (w *World) add(accounts ...*Account) {
@@ -164,7 +274,9 @@ func (w *World) add(accounts ...*Account) {
 		if a.Codex && a.Plan == "" {
 			a.Plan = "plus"
 		}
-		a.lasts(now)
+		if a.lasts(now); a.Week < 1 {
+			a.fresh = now
+		}
 		a.spent, a.revoked = map[string]bool{}, map[string]bool{}
 		a.issue(now)
 		w.accounts = append(w.accounts, a)
@@ -239,9 +351,15 @@ func (a *Account) jwt(now time.Time) string {
 }
 
 func (a *Account) roll(now time.Time) {
+	if a.waiting {
+		a.WeekRolls = now.Add(week)
+	}
+	if a.empty.IsZero() && a.Week >= 100 {
+		a.empty = now
+	}
 	for !now.Before(a.WeekRolls) {
-		a.rolled = a.WeekRolls
-		a.Week, a.Fable, a.WeekRolls = 0, 0, a.WeekRolls.Add(week)
+		a.rolled, a.fresh, a.empty = a.WeekRolls, a.WeekRolls, time.Time{}
+		a.Week, a.Fable, a.WeekRolls, a.waiting = 0, 0, a.WeekRolls.Add(week), a.Waits
 		a.lasts(a.rolled)
 	}
 	if !now.Before(a.FiveRolls) {
@@ -255,6 +373,9 @@ func (a *Account) roll(now time.Time) {
 // can is whether the account answers this model now. A meter's last percent is nobody's to promise.
 // full reports whether a limit refuses the model now. It starts no new window, as asking the provider would.
 func (a *Account) full(model string, now time.Time) bool {
+	if model == spark && a.Spark > 0 {
+		return a.Spark >= 99
+	}
 	if now.Before(a.FiveRolls) && a.Five >= 99 {
 		return true
 	}
@@ -263,7 +384,10 @@ func (a *Account) full(model string, now time.Time) bool {
 
 func (a *Account) can(model string, now time.Time) bool {
 	a.roll(now)
-	if a.Own || a.Dead || a.revoked[a.access] || a.OnHold && !now.Add(2*time.Minute).Before(a.expires) || a.full(model, now) {
+	if now.Before(a.catchesUp) {
+		return false
+	}
+	if a.Lacks == model || a.Own || a.Dead || a.revoked[a.access] || a.OnHold && !now.Add(2*time.Minute).Before(a.expires) || a.full(model, now) {
 		return false
 	}
 	if strings.Contains(model, "haiku") {
@@ -278,6 +402,10 @@ func (a *Account) can(model string, now time.Time) bool {
 // wall is the limit that refuses a model.
 func (a *Account) wall(model string) string {
 	switch {
+	case model == spark && a.Spark > 0:
+		if a.Spark >= 100 {
+			return "7d"
+		}
 	case a.Five >= 100:
 		return "5h"
 	case a.Week >= 100 && !strings.Contains(model, "haiku"):
@@ -307,6 +435,9 @@ func (w *World) who(r *http.Request) *Account {
 
 // lets is whether a request's login is good.
 func (a *Account) lets(r *http.Request, now time.Time) bool {
+	if a != nil && a.Codex && strings.HasPrefix(r.URL.Path, "/backend-api/wham/") && r.Header.Get("Chatgpt-Account-Id") != "ws-"+a.owner() {
+		return false // the login is good, and the request names no workspace of its owner
+	}
 	return a != nil && !a.Dead && now.Before(a.expires) && !a.revoked[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")]
 }
 
@@ -373,6 +504,11 @@ func (w *World) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 	}
 	a.roll(now)
 	if usage := path == "api.anthropic.com/api/oauth/usage" || path == "chatgpt.com/backend-api/wham/usage"; usage && a.refusesUsage(now) {
+		for _, s := range a.Refused {
+			if a.SaysWhen && now.Before(s.to) && !now.Before(s.from) {
+				rw.Header().Set("Retry-After", fmt.Sprint(int(s.to.Sub(now).Seconds())+1))
+			}
+		}
 		reply(429, map[string]any{"error": map[string]string{"type": "rate_limit_error", "message": "Too many usage requests"}})
 		return
 	} else if usage && a.SlowUsage > 0 {
@@ -380,19 +516,27 @@ func (w *World) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		if seen = a.claudeUsage(now); a.Codex {
 			seen = a.codexUsage(now)
 		}
+		a.tells(now, true)
 		w.mu.Unlock()
 		time.Sleep(wait)
 		w.mu.Lock()
 		reply(200, seen)
 		return
 	}
-	switch {
+	switch usage := strings.HasSuffix(path, "/usage"); {
+	case usage && a.Silent == "an error":
+		reply(500, map[string]any{"error": map[string]string{"type": "api_error", "message": "Internal server error"}})
+	case usage && a.Silent == "a web page":
+		rw.Header().Set("Content-Type", "text/html")
+		w.mu.Unlock()
+		_, _ = rw.Write([]byte("<html><title>Just a moment...</title></html>"))
 	case path == "api.anthropic.com/api/oauth/usage" && a.Setup != "":
 		reply(403, map[string]any{"type": "error", "error": map[string]string{"type": "permission_error", "message": "OAuth token does not meet scope requirement user:profile"}})
 	case path == "api.anthropic.com/api/oauth/usage":
 		a.reads = append(a.reads, now)
 		w.tape.read("usage", a.Name)
 		seen := a.claudeUsage(now)
+		a.tells(now, true)
 		w.lingers("a reading")
 		reply(200, seen)
 	case path == "api.anthropic.com/api/oauth/profile":
@@ -405,8 +549,39 @@ func (w *World) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 			reply(200, map[string]any{"result": "cooldown", "resets_left": 1})
 			return
 		}
-		said := w.claim(a, body, now)
+		answer := ClaimAnswer{}
+		if len(a.NextClaims) > 0 {
+			answer, a.NextClaims = a.NextClaims[0], a.NextClaims[1:]
+		}
+		said := any(map[string]any{"result": answer.Result, "resets_left": len(a.held(now))})
+		if !answer.Lost && (answer.Status > 0 || answer.Result != "") {
+			a.asks(body, now, cmp.Or(answer.Result, fmt.Sprint(answer.Status)))
+		} else {
+			said = w.claim(a, body, now)
+		}
 		w.lingers("a claim")
+		if a.before == nil && (answer.Lost || answer.Slow >= unheard) { // until somebody reads the usage page
+			a.catchesUp = later(a.catchesUp, now.Add(day))
+		}
+		if answer.Slow == 0 {
+			answer.Slow = time.Second // or what was read for the claim would be as new as its answer
+		}
+		a.catchesUp = later(a.catchesUp, now.Add(answer.Slow))
+		w.mu.Unlock()
+		time.Sleep(answer.Slow)
+		w.mu.Lock()
+		if answer.Status > 0 {
+			if answer.After > 0 {
+				rw.Header().Set("Retry-After", fmt.Sprint(int(answer.After.Seconds())))
+			}
+			reply(answer.Status, map[string]any{"type": "error", "error": map[string]string{"type": "api_error", "message": "try again later"}})
+			return
+		}
+		if answer.Lost {
+			w.mu.Unlock()
+			drop(rw)
+			return
+		}
 		if w.lostClaims > 0 {
 			w.lostClaims--
 			w.lostBy = append(w.lostBy, a.Name)
@@ -414,11 +589,13 @@ func (w *World) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 			drop(rw)
 			return
 		}
+		a.gaveBack(said)
 		reply(200, said)
 	case path == "chatgpt.com/backend-api/wham/usage":
 		a.reads = append(a.reads, now)
 		w.tape.read("usage", a.Name)
 		seen := a.codexUsage(now)
+		a.tells(now, true)
 		w.lingers("a reading")
 		reply(200, seen)
 	case path == "chatgpt.com/backend-api/wham/rate-limit-reset-credits":
@@ -518,9 +695,13 @@ func (a *Account) noGrant(code string) (int, any) {
 func at(t time.Time) string { return t.UTC().Format(time.RFC3339) }
 
 func (a *Account) held(now time.Time) []*Reset {
-	var left []*Reset
+	return slices.DeleteFunc(a.listed(now), func(r *Reset) bool { return !now.Before(r.Ends) })
+}
+
+// listed are the resets that the provider's lists name: those that are left, and for a day those that ran out.
+func (a *Account) listed(now time.Time) (left []*Reset) {
 	for _, r := range a.Resets {
-		if len(r.Claimed) == 0 && now.Before(r.Ends) {
+		if r.left() > 0 && now.Before(r.Ends.Add(day)) {
 			left = append(left, r)
 		}
 	}
@@ -529,55 +710,152 @@ func (a *Account) held(now time.Time) []*Reset {
 
 func (a *Account) refusesUsage(now time.Time) bool {
 	a.asked++
-	return a.NoUsage || a.Seldom > 0 && a.asked%a.Seldom > 0 || slices.ContainsFunc(a.Refused, func(s span) bool { return !now.Before(s.from) && now.Before(s.to) })
+	no := a.NoUsage || a.Seldom > 0 && a.asked%a.Seldom > 0 || slices.ContainsFunc(a.Refused, func(s span) bool { return !now.Before(s.from) && now.Before(s.to) })
+	if no {
+		if a.SaysWhen && slices.ContainsFunc(a.Refused, func(s span) bool { return !a.refused.Before(s.from) && now.Before(s.to) }) {
+			a.early++
+		}
+		a.refused = now
+	}
+	return no
 }
 
 type span struct{ from, to time.Time }
 
 func (a *Account) claudeUsage(now time.Time) any {
-	grants := []any{}
-	for _, g := range a.held(now) {
-		clears := []string{"seven_day", "seven_day_overage_included"}
-		if g.Fable {
-			clears = clears[1:]
-		}
-		grants = append(grants, map[string]any{"id": g.ID, "resets_total": 1, "resets_left": 1, "usable_now": !g.NeedsLimit || a.Week >= 100 || a.Fable >= 100, "use_requires_limit": g.NeedsLimit, "ends_at": at(g.Ends), "clears": clears})
+	if a.before != nil && now.Before(a.catchesUp) {
+		return a.before.claudeUsage(now)
 	}
-	block := map[string]any{"eligible": true, "at_limit": a.Week >= 100 || a.Fable >= 100, "grants": grants}
-	if len(grants) > 0 {
-		block["next_grant_id"] = a.held(now)[0].ID
+	grants := []any{}
+	for _, g := range a.listed(now) {
+		grants = append(grants, map[string]any{"id": g.ID, "resets_total": max(1, g.Count), "resets_left": g.left(), "paused": g.Paused, "usable_now": !g.Paused && (!g.NeedsLimit || a.Week >= 100 || a.Fable >= 100), "use_requires_limit": g.NeedsLimit, "ends_at": g.end(), "clears": g.clears()})
+	}
+	exhausted := []string{}
+	if a.Week >= 100 {
+		exhausted = append(exhausted, "seven_day")
+	}
+	if a.Fable >= 100 {
+		exhausted = append(exhausted, "seven_day_overage_included")
+	}
+	block := map[string]any{"eligible": true, "at_limit": len(exhausted) > 0, "exhausted": exhausted, "grants": grants}
+	if now.Before(a.Cools) {
+		block["cooldown_until"] = at(a.Cools)
+	}
+	if next := a.held(now); len(next) > 0 {
+		block["next_grant_id"] = next[0].ID
 	}
 	meter := func(used float64, rolls time.Time) any {
 		return map[string]any{"utilization": min(100, int(used)), "resets_at": at(rolls)}
 	}
-	return map[string]any{"five_hour": meter(a.Five, a.FiveRolls), "seven_day": meter(a.Week, a.WeekRolls), "seven_day_oauth_apps": meter(a.Fable, a.WeekRolls), "cedar_ember": block,
+	switch {
+	case a.Silent == "nothing" || now.Before(a.speaks):
+		block = nil
+	case a.Silent == "unavailable":
+		block = map[string]any{"eligible": false, "ineligible_reason": "unavailable", "grants": []any{}}
+	}
+	whole := meter(a.Week, a.WeekRolls)
+	if a.Silent == "the week" {
+		whole.(map[string]any)["utilization"] = nil
+	}
+	return map[string]any{"five_hour": meter(a.Five, a.FiveRolls), "seven_day": whole, "seven_day_oauth_apps": meter(a.Fable, a.WeekRolls), "cedar_ember": block,
 		"extra_usage": map[string]any{"is_enabled": false, "monthly_limit": 5000, "used_credits": 120.5, "utilization": nil, "disabled_reason": "out_of_credits"}}
 }
 
+func (r *Reset) left() int { return max(1, r.Count) - len(r.Claimed) }
+
+// gaveBack writes down what the answer to a claim says of the account.
+func (a *Account) gaveBack(answer any) {
+	cleared, _ := answer.(map[string]any)["cleared"].([]string)
+	if len(a.heard) == 0 || cleared == nil {
+		return
+	}
+	said := a.heard[len(a.heard)-1]
+	said.at = time.Now()
+	for _, meter := range cleared {
+		switch meter {
+		case "five_hour":
+			said.five = 0
+		case "seven_day":
+			said.week, said.weekRolls = 0, a.WeekRolls
+		case "seven_day_overage_included":
+			said.fable = 0
+		}
+	}
+	a.heard = append(a.heard, said)
+}
+
+// end is what the provider says of it.
+func (r *Reset) end() any {
+	if r.Endless {
+		return nil
+	}
+	return at(r.Ends)
+}
+
+func (r *Reset) clears() []string {
+	switch {
+	case r.Clears != nil:
+		return r.Clears
+	case r.Fable:
+		return []string{"seven_day_overage_included"}
+	}
+	return []string{"seven_day", "seven_day_overage_included"}
+}
+
 func (a *Account) codexUsage(now time.Time) any {
+	if a.before != nil && now.Before(a.catchesUp) {
+		return a.before.codexUsage(now)
+	}
 	window := func(used float64, size time.Duration, rolls time.Time) any {
 		return map[string]any{"used_percent": min(100, int(used)), "limit_window_seconds": int(size.Seconds()), "reset_after_seconds": int(rolls.Sub(now).Seconds()), "reset_at": rolls.Unix()}
 	}
-	full := a.Week >= 100 || a.Five >= 100
-	return map[string]any{"plan_type": a.Plan, "rate_limit": map[string]any{"allowed": !full, "limit_reached": full, "primary_window": window(a.Five, five, a.FiveRolls), "secondary_window": window(a.Week, week, a.WeekRolls)},
+	full, whole := a.Week >= 100 || a.Five >= 100, window(a.Week, week, a.WeekRolls)
+	if a.Silent == "the week" {
+		delete(whole.(map[string]any), "used_percent")
+	}
+	page := map[string]any{"plan_type": a.Plan, "rate_limit": map[string]any{"allowed": !full, "limit_reached": full, "primary_window": window(a.Five, five, a.FiveRolls), "secondary_window": whole},
 		"rate_limit_reset_credits": map[string]any{"available_count": len(a.held(now))}}
+	switch a.Meters {
+	case weekFirst:
+		page["rate_limit"] = map[string]any{"allowed": !full, "limit_reached": full, "primary_window": window(a.Week, week, a.WeekRolls), "secondary_window": nil}
+	case byUse:
+		page["plan_type"], page["rate_limit"] = "self_serve_business_usage_based", nil
+		page["spend_control"] = map[string]any{"reached": full, "individual_limit": map[string]any{"limit": "25000", "used": fmt.Sprintf("%.1f", 250*a.Week), "used_percent": int(a.Week), "remaining_percent": 100 - int(a.Week),
+			"reset_after_seconds": int(a.WeekRolls.Sub(now).Seconds()), "reset_at": a.WeekRolls.Unix()}}
+	}
+	if a.Spark > 0 {
+		page["additional_rate_limits"] = []any{map[string]any{"metered_feature": "codex_bengalfox", "limit_name": "GPT-5.3-Codex-Spark", "rate_limit": map[string]any{"allowed": a.Spark < 100, "limit_reached": a.Spark >= 100, "primary_window": window(a.Spark, five, a.FiveRolls), "secondary_window": window(a.Spark, week, a.WeekRolls)}}}
+	}
+	return page
 }
 
 func (a *Account) credits(now time.Time) []any {
 	out := []any{}
-	for _, r := range a.held(now) {
-		out = append(out, map[string]any{"id": r.ID, "reset_type": "codex_rate_limits", "status": "available", "expires_at": at(r.Ends)})
+	for _, r := range a.Resets {
+		status := "available"
+		if r.left() <= 0 {
+			status = "redeemed" // it stays on the list
+		}
+		if now.Before(r.Ends.Add(day)) {
+			out = append(out, map[string]any{"id": r.ID, "reset_type": cmp.Or(r.Type, "codex_rate_limits"), "status": status, "expires_at": r.end()})
+		}
 	}
 	return out
 }
 
-func (w *World) claim(a *Account, body []byte, now time.Time) any {
+// asks writes down a request for a reset, and is its name.
+func (a *Account) asks(body []byte, now time.Time, what string) string {
 	var ask struct {
 		RequestID string `json:"request_id"`
 		RedeemID  string `json:"redeem_request_id"`
 	}
 	_ = json.Unmarshal(body, &ask)
-	request := ask.RequestID + ask.RedeemID
+	a.claims = append(a.claims, Ask{now, ask.RequestID + ask.RedeemID, what, a.Week >= 100 || a.Fable >= 100})
+	return ask.RequestID + ask.RedeemID
+}
+
+func (w *World) claim(a *Account, body []byte, now time.Time) any {
+	request := a.asks(body, now, "carried out")
 	for _, r := range a.Resets {
 		if r.asked == request && len(r.Claimed) > 0 {
 			w.tape.line("  provider is asked again for the claim of %s of %s", r.ID, a.Name)
@@ -591,13 +869,27 @@ func (w *World) claim(a *Account, body []byte, now time.Time) any {
 		w.judge.broke(resetOnceNeverLapses, "%s was asked for a reset that it does not have: %s", a.Name, body)
 		return map[string]any{"result": "already_used", "resets_left": 0, "code": "nothing_to_reset"}
 	}
-	r := left[i]
-	w.tape.line("  provider claims %s of %s, whose week was %d%% used", r.ID, a.Name, int(a.Week))
-	r.Claimed, r.asked = append(r.Claimed, now), request
-	if !r.Fable {
-		a.Week = 0
+	r, used := left[i], a.Week
+	if why := w.squandered(a, r, now); why != "" && !w.byHand {
+		w.judge.broke(resetOnceNeverLapses, "%s of %s is used at %s, %s", r.ID, a.Name, now.UTC().Format("Mon 15:04:05"), why)
 	}
-	a.Fable, a.NoUsage = 0, a.NoUsage || a.ShyAfterClaim
+	a.fresh, a.empty = now, time.Time{}
+	w.tape.line("  provider claims %s of %s, whose week was %d%% used", r.ID, a.Name, int(a.Week))
+	if a.Behind > 0 {
+		before := *a
+		before.Resets = nil
+		for _, r := range a.Resets {
+			same := *r
+			before.Resets = append(before.Resets, &same)
+		}
+		a.before, a.catchesUp = &before, now.Add(a.Behind)
+	}
+	r.Claimed, r.asked = append(r.Claimed, now), request
+	if a.Week = 0; r.Fable {
+		a.rolled = now                  // what it gave back of a week that was used up too shows only on the next reading
+		a.Week = max(0, used-a.Fable/2) // what Fable took of it comes back too: 97 to 47 on 2026-11-24, PATCHES §103
+	}
+	a.Fable, a.NoUsage, a.speaks = 0, a.NoUsage || a.ShyAfterClaim, now.Add(a.MuteAfterClaim)
 	if a.Codex {
 		a.Five = 0
 		a.WeekRolls = now.Add(week)
@@ -606,11 +898,7 @@ func (w *World) claim(a *Account, body []byte, now time.Time) any {
 }
 
 func (a *Account) claimed(r *Reset, now time.Time) any {
-	cleared := []string{"seven_day", "seven_day_overage_included"}
-	if r.Fable {
-		cleared = cleared[1:]
-	}
-	return map[string]any{"result": "reset", "cleared": cleared, "resets_left": len(a.held(now)), "weekly_resets_at": at(a.WeekRolls), "code": "reset", "credit": map[string]any{"id": r.ID, "status": "redeemed", "redeemed_at": at(now)}}
+	return map[string]any{"result": "reset", "cleared": r.clears(), "resets_left": len(a.held(now)), "weekly_resets_at": at(a.WeekRolls), "code": "reset", "credit": map[string]any{"id": r.ID, "status": "redeemed", "redeemed_at": at(now)}}
 }
 
 // lingers takes the time that claiming says, with the world unlocked.
@@ -637,6 +925,8 @@ func (w *World) next(a *Account, id, model string, now time.Time) Answer {
 	switch wall := a.wall(model); {
 	case len(a.Next) > 0:
 		answer, a.Next = a.Next[0], a.Next[1:]
+	case a.Lacks == model:
+		answer.Status = 400
 	case wall != "":
 		answer.Wall = wall
 	case a.Takes > 0 && a.running >= a.Takes:
@@ -659,12 +949,23 @@ func (w *World) next(a *Account, id, model string, now time.Time) Answer {
 	case answer.Status != 0 || answer.Drop || answer.Inside != "": // nothing of an answer came
 		kind = "fault"
 	}
+	if kind == "begun" {
+		a.waiting = false
+	}
+	if id != "" {
+		a.turned = now
+	}
 	call := Call{At: now, Turn: id, Account: a.Name, Model: model, Kind: kind}
 	if kind == "begun" && id != "" {
 		for _, other := range w.accounts {
 			if other.full(model, now) {
 				call.Full = append(call.Full, other.Name)
 			}
+		}
+		if model == spark && a.Spark > 0 {
+			a.Spark += w.burn
+			w.calls = append(w.calls, call)
+			return answer
 		}
 		a.Week += w.burn
 		a.lasts(now)
@@ -688,6 +989,9 @@ func (w *World) turn(rw http.ResponseWriter, r *http.Request, a *Account, id str
 	answer := w.next(a, id, ask.Model, now)
 	h := rw.Header()
 	if !a.Codex {
+		if answer.Wall == "" {
+			a.tells(now, false)
+		}
 		state := "allowed"
 		if answer.Wall != "" {
 			state = "rejected"
@@ -732,6 +1036,11 @@ func (w *World) turn(rw http.ResponseWriter, r *http.Request, a *Account, id str
 	case answer.Drop:
 		drop(rw)
 		return
+	case answer.Wall != "" && a.Meters == byUse:
+		h.Set("Content-Type", "application/json")
+		rw.WriteHeader(429)
+		_ = json.NewEncoder(rw).Encode(map[string]any{"error": map[string]any{"type": "usage_limit_reached", "message": "Your workspace has reached its limit", "rate_limit_reached_type": "workspace_member_usage_limit_reached"}})
+		return
 	case answer.Wall != "" && a.Codex:
 		fail(429, "usage_limit_reached", "The usage limit has been reached")
 		return
@@ -739,11 +1048,18 @@ func (w *World) turn(rw http.ResponseWriter, r *http.Request, a *Account, id str
 		h.Set("Retry-After", fmt.Sprint(resets))
 		fail(429, "rate_limit_error", "This request would exceed your account's rate limit. Please try again later.")
 		return
+	case answer.Shed && answer.Wait > 0:
+		h.Set("Retry-After", fmt.Sprint(int(answer.Wait.Seconds())))
+		fail(429, map[bool]string{false: "rate_limit_error", true: "rate_limit_exceeded"}[a.Codex], fmt.Sprintf("Please try again in %ds.", int(answer.Wait.Seconds())))
+		return
 	case answer.Shed && a.Codex:
 		fail(429, "rate_limit_exceeded", "Rate limit reached for requests. Please try again in 1s.")
 		return
 	case answer.Shed:
 		fail(429, "rate_limit_error", "Too many requests at once")
+		return
+	case answer.Status == 400:
+		fail(400, "invalid_request_error", fmt.Sprintf("The '%s' model is not supported when using Codex with a ChatGPT account.", ask.Model))
 		return
 	case answer.Status == 529:
 		fail(529, "overloaded_error", "Overloaded")
@@ -841,6 +1157,9 @@ func (w *World) socket(rw http.ResponseWriter, r *http.Request) {
 		w.tape.line("  provider socket turn as %s", a.Name)
 		answer := w.next(a, id, ask.Model, now)
 		left := int(a.WeekRolls.Sub(now).Seconds())
+		if answer.Wall == "5h" {
+			left = int(a.FiveRolls.Sub(now).Seconds())
+		}
 		w.mu.Unlock()
 		if answer.Hold != nil {
 			<-answer.Hold

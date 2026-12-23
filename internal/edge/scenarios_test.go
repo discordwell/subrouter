@@ -38,8 +38,6 @@ type Stage struct {
 	proxy string
 	ca    string
 	procs []*Proc
-	// generous: a reset is rightly saved while chats are refused.
-	generous bool
 }
 
 // daemon starts one with its settings, K=V.
@@ -198,7 +196,7 @@ func hours(h float64) time.Time {
 	return time.Now().Add(time.Duration(h*float64(time.Hour)) + 30*time.Minute)
 }
 
-var scenarios = slices.Concat(oneMachine, logins, boxes, claims, updating, movingAway, unseen)
+var scenarios = slices.Concat(oneMachine, logins, boxes, claims, resets, crossing, sentTwice, claudeFails, openaiRefuses, byAddress, record, updating, movingAway, unseen)
 
 var oneMachine = []Scenario{
 	{"place-and-stay", both, func(s *Stage) {
