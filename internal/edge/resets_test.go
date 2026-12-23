@@ -170,6 +170,8 @@ func reset(id string, ends float64) *Reset {
 	return &Reset{ID: id, Ends: time.Now().Add(time.Duration(ends * float64(time.Hour)))}
 }
 
+func endless(id string) *Reset { return &Reset{ID: id, Endless: true, Ends: hours(3000)} }
+
 // one is an account whose week is nearly used up.
 func one(rolls float64, held ...*Reset) *Account {
 	return &Account{Name: "a", Week: 90, WeekRolls: hours(rolls), Resets: held}
@@ -253,6 +255,8 @@ var resets = []Scenario{
 			{words: "Codex, and it is used up 50 hours before it rolls", uses: "1", hold: only(codexOne(52, reset("credit", 500))), model: gpt, pace: 5, lasts: 4},
 			{words: "Codex, and the credit is of a kind that nobody knows", uses: "0", why: "a kind that is not known is never claimed (PATCHES 91.1)", hold: only(codexOne(100, &Reset{ID: "credit", Type: "codex_something", Ends: in(20)})), model: gpt, pace: 5, lasts: 4},
 			{words: "it is used up on an account that is kept for pinned sessions, by one of those", uses: "0", why: "such an account's resets are its owner's own (PATCHES 98)", hold: only(one(100, reset("week_reset", 50))), env: []string{"SUBROUTER_PIN_ONLY_ACCOUNTS=a23"}, pin: "a", pace: 5, lasts: 5},
+			{words: "it is used up, and nobody says when the reset ends", uses: "1", hold: only(one(100, endless("week_reset"))), pace: 5, lasts: 5},
+			{words: "the same for Codex", uses: "1", hold: only(codexOne(100, endless("credit"))), model: gpt, pace: 5, lasts: 5},
 			{words: "it is used up on a machine that may not use resets", uses: "0", why: "nothing is spent unasked", hold: only(one(100, reset("week_reset", 500))), env: []string{"SUBROUTER_AUTO_RESET=0"}, pace: 5, lasts: 5},
 			{words: "it is used up on a machine that nobody told to use resets", uses: "0", why: "nothing is spent unasked", hold: only(one(100, reset("week_reset", 500))), env: []string{"SUBROUTER_AUTO_RESET="}, pace: 5, lasts: 5},
 			{words: "the same for Codex", uses: "0", why: "nothing is spent unasked", hold: only(codexOne(100, reset("credit", 500))), model: gpt, env: []string{"SUBROUTER_AUTO_RESET="}, pace: 5, lasts: 5},
@@ -374,6 +378,8 @@ var resets = []Scenario{
 			{words: "one reset is good for two, and he uses it twice", commands: "a; a --yes", uses: "2", hold: &Account{Week: 100, Resets: []*Reset{{ID: "for_two", Count: 2, Ends: in(3)}}}},
 			{words: "one of the two ran out yesterday, and is still on the list", commands: "a; a --yes", uses: "0 1", hold: &Account{Week: 100, Resets: []*Reset{reset("ran_out", -5), reset("lasts", 60)}}},
 			{words: "the same for Codex", commands: "a; a --yes", uses: "0 1", hold: &Account{Codex: true, Week: 100, Resets: []*Reset{reset("ran_out", -5), reset("lasts", 60)}}},
+			{words: "nobody says when the resets end", commands: "a", hold: &Account{Week: 100, Resets: []*Reset{endless("reset_0"), endless("reset_1")}}},
+			{words: "the same for Codex", commands: "a", hold: &Account{Codex: true, Week: 100, Resets: []*Reset{endless("reset_0"), endless("reset_1")}}},
 			{words: "he uses both, and means to", commands: "a; a --yes", uses: "1 1", hold: &Account{Week: 100}},
 			{words: "Codex, and the week is used up", commands: "a", hold: &Account{Week: 100, Codex: true}},
 			{words: "Codex, and half the week is left", commands: "a; a --yes", hold: &Account{Week: 50, Codex: true}},

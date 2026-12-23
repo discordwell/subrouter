@@ -672,8 +672,8 @@ var record = []Scenario{
 	{"what-the-page-says", virtual, func(s *Stage) {
 		m := s.lab.machine("mac")
 		m.up()
-		a1, a2 := &Account{Name: "a1", Week: 41, Five: 12, Fable: 23, WeekRolls: hours(30), FiveRolls: hours(1)}, &Account{Name: "a2", Week: 100, Five: 3, Fable: 55, WeekRolls: hours(100), Resets: []*Reset{reset("week_reset", 60), {ID: "fable_reset", Fable: true, Ends: in(50)}}}
-		c1, c2 := &Account{Name: "c1", Codex: true, Week: 64, Five: 31, WeekRolls: hours(70), Resets: []*Reset{reset("credit", 80)}}, &Account{Name: "c2", Codex: true, Meters: weekFirst, Week: 8, WeekRolls: hours(90)}
+		a1, a2 := &Account{Name: "a1", Week: 41, Five: 12, Fable: 23, WeekRolls: hours(30), FiveRolls: hours(1)}, &Account{Name: "a2", Week: 100, Five: 3, Fable: 55, WeekRolls: hours(100), Resets: []*Reset{reset("ran_out", -5), reset("week_reset", 60), {ID: "fable_reset", Fable: true, Ends: in(50)}}}
+		c1, c2 := &Account{Name: "c1", Codex: true, Week: 64, Five: 31, WeekRolls: hours(70), Resets: []*Reset{reset("ran_out", -5), reset("credit", 80)}}, &Account{Name: "c2", Codex: true, Meters: weekFirst, Week: 8, WeekRolls: hours(90)}
 		m.hold(a1, a2, c1, c2)
 		s.watch(m)
 		show := func(words string) {
