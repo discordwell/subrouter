@@ -136,7 +136,7 @@ func (m *Machine) knowsItsChats(rows []Row, now time.Time) {
 // takesChats holds what the page says of whether an account takes a new chat, which a pinned start and a status line go by,
 // against its provider's books.
 func (m *Machine) takesChats(a *Account, row *Row, heard []Told, now time.Time) {
-	if row.Normalized == nil || a.Own || a.PinnedOnly || a.Keeps > 0 || a.OnHold || a.Meters == byUse || now.Before(a.catchesUp) || now.Sub(m.since) < shownWithin {
+	if row.Normalized == nil || a.Own || a.PinnedOnly || row.Normalized.NewSession.Reason == "pin_only" || a.Keeps > 0 || a.OnHold || a.Meters == byUse || now.Before(a.catchesUp) || now.Sub(m.since) < shownWithin {
 		return
 	}
 	says, last := row.Normalized.NewSession, heard[len(heard)-1]

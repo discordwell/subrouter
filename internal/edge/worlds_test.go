@@ -436,6 +436,7 @@ func (l *Lab) busyDay(draw *rand.Rand, with Mix, doors ...*Machine) {
 		}
 		socket, own := strings.HasPrefix(c.model, "gpt") && draw.IntN(3) > 0, rand.New(rand.NewPCG(draw.Uint64(), 1))
 		chats.Go(func() {
+			defer c.ends()
 			time.Sleep(begins + time.Duration(i)*time.Millisecond)
 			for range count {
 				l.tick()
@@ -611,6 +612,7 @@ func (l *Lab) day(draw *rand.Rand, m *Machine, faults bool) {
 		begins, pace, count := time.Duration(draw.IntN(20*60))*time.Minute+time.Duration(i)*time.Millisecond, time.Duration(1+draw.IntN(20))*time.Minute, 5+draw.IntN(40)
 		own := rand.New(rand.NewPCG(draw.Uint64(), 1))
 		chats.Go(func() {
+			defer c.ends()
 			time.Sleep(begins)
 			for range count {
 				l.tick()

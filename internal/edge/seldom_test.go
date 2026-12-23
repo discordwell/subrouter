@@ -333,6 +333,20 @@ var seldom = []Scenario{
 		})
 		s.say("no provider for four minutes, and the daemon keeps five turns. Of twelve chats %d wait in it, and %d are told so at once and try again. All have an answer within five minutes: %v", waited, told, time.Since(began) < 5*time.Minute)
 	}},
+	{"a-codex-socket-lasts-an-hour", virtual, func(s *Stage) {
+		m := s.lab.machine("mac")
+		m.up()
+		m.hold(&Account{Name: "c1", Codex: true, Week: 30, WeekRolls: hours(20)}, &Account{Name: "c2", Codex: true, Week: 60, WeekRolls: hours(100)})
+		s.watch(m)
+		c := m.chat("x1", gpt)
+		for range 5 {
+			c.SocketTurn()
+			time.Sleep(15*time.Minute + 5*time.Second)
+		}
+		s.say("nobody types for seventy minutes")
+		time.Sleep(70 * time.Minute)
+		c.SocketTurn()
+	}},
 	{"a-command-starts-a-box", virtual, func(s *Stage) {
 		// A box that stops when nobody uses it. The laptop was told a command that starts it: sr peer add --wake-command.
 		mac, box := s.macAndBox([]*Account{disliked("m1")}, []*Account{liked("b1")})
