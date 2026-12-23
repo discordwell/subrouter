@@ -133,6 +133,14 @@ func NewBox(at At, pinned func(fingerprint string) *tls.Config) (*Box, error) {
 	return b, nil
 }
 
+// Do sends the box a turn of a client that can reach this machine and not that
+// box, over the front's own connections. The answer has all the time that it
+// needs: a connection ends when the box's machine confirms nothing.
+func (b *Box) Do(request *http.Request) (*http.Response, error) {
+	request.GetBody = nil // with one net/http would send some turns again
+	return b.transport.RoundTrip(request)
+}
+
 // Know has the box take this machine by token.
 func (b *Box) Know(token string) { b.token = token }
 

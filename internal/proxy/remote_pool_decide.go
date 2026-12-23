@@ -104,6 +104,12 @@ func (m *mayRunPeers) add(peer string) {
 	m.peers[peer] = true
 }
 
+func (m *mayRunPeers) any() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.peers) > 0
+}
+
 func (m *mayRunPeers) has(peer string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()

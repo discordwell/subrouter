@@ -159,6 +159,37 @@ func TestABoxLetsGoOfAChatThatHasLeft(t *testing.T) {
 	}
 }
 
+// A client reaches this box and not the one that has room, so this one passes the
+// turn on. The answer there may take as long to begin as the provider thinks: a
+// limit of 30 seconds had the turn sent twice, or refused (2026-12-22).
+func TestATurnThatIsPassedOnHasTimeToBegin(t *testing.T) {
+	p := newPair(t, map[string]string{"ann": boxUsage(100)}, map[string]string{"bee": boxUsage(0)}, nil, nil)
+	server := p.a.server
+	server.Front, server.FrontPin = server.NewFront(t.Context()), p.a.pin
+	p.a.peer().client.Transport.(*http.Transport).ResponseHeaderTimeout = 20 * time.Millisecond // the old way's
+	p.provider.setAnswer(func(providerRequest, http.ResponseWriter) bool {
+		time.Sleep(200 * time.Millisecond)
+		return false
+	})
+	for _, sessionID := range []string{"s1", ""} {
+		before := len(p.provider.requests())
+		request := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(claudeBody(10)))
+		request.Header, request.RemoteAddr = claudeCodeHeaders(), "203.0.113.4:5000"
+		request.Header.Del("X-Claude-Code-Session-Id")
+		if sessionID != "" {
+			request.Header.Set("X-Claude-Code-Session-Id", sessionID)
+		}
+		request.Header.Set("Authorization", "Bearer "+p.token)
+		request.Header.Set(relay.FrontHeader, "1")
+		request.Header.Set(relay.ReachesHeader, "")
+		recorder := httptest.NewRecorder()
+		server.PublicHandler().ServeHTTP(recorder, request)
+		if n := len(p.provider.requests()) - before; recorder.Code != http.StatusOK || n != 1 {
+			t.Errorf("the chat %q: status %d %s after %d requests to the provider\n%s", sessionID, recorder.Code, recorder.Body, n, p.logged())
+		}
+	}
+}
+
 // A front numbers its turns and asks a box whether it has one. The number stays
 // between them, the box answers whoever may send it turns, and a turn of which it
 // has said "no" does not run when it comes after all.
