@@ -7510,7 +7510,7 @@ The net's builder played claims whose answers go wrong, on 2026-12-23. None of t
 - Each try reads the account's usage and its credits live before it sends, as before. At the wall and on a reading a refused consume holds as before.
 - Not known: whether OpenAI answers `nothing_to_reset` to an account below its limit. If it does, such a credit can be used at the limit only.
 - Knobs: none.
-- Code: `internal/accounts/codex_reset.go` (`RateLimitResetConsumeError.UsedNothing`), `internal/proxy/auto_reset_claim.go` (`autoResetClaimCodex`), `internal/proxy/proxy.go` (`redeemAccountChecked`)
+- Code: `internal/accounts/codex_reset.go` (`RateLimitResetConsumeError.UsedNothing`), `internal/proxy/auto_reset_claim.go` (`autoResetClaimCodex`), `internal/proxy/proxy.go` (`redeemAccountChecked`, since §170.2 `redeemAccount`)
 - Tests: `TestARefusedConsumeIsTriedAgainInTheLastHour`, where before the change a 4xx got no second try and a refusal by code read as claimed; `TestRedeemRateLimitResetListsThenConsumes`
 - Amends: §160.2 (whose refusals), §93.4 (what a refused consume is)
 
@@ -7540,3 +7540,35 @@ The net's builder played claims whose answers go wrong, on 2026-12-23. None of t
 - Code: `cmd/subrouter/sr_provider_reset.go` (`matchResetRow`, `otherRowNames`), `cmd/subrouter/sr_reset.go` (`resetLocal`), `internal/proxy/proxy.go` (`ResolvedAccount`), `selectacct/scheduler.go` (`OtherNames`)
 - Tests: `TestProviderResetFindsAnAccountByTheNameAListShows`, `TestResetLocalFindsAnOwnerKeyedAccountByItsAddress`, `TestARedeemByNameFindsAnOwnerKeyedRecord` and the net's `he-names-a-codex-account-by-its-address`. All four failed before the change.
 - Amends: §46.7, §46.11 (which names a reset takes)
+
+### 170.4. In the last hour, a claim whose answer got lost is asked after, and sent again when it used nothing
+
+- What: a claim whose answer leaves it open whether the reset was used no longer ends the last hour's tries. Such an answer is a 5xx, none at all, `unavailable`, or any 4xx from Anthropic that is no definite refusal. The next try, ten minutes later, reads first what became of it. For Claude that is the usage page, for Codex the list of credits.
+- Gone from the page, or listed with fewer uses: it was used. The claim counts as landed, and nothing is sent. An answer without any resets in it, as Anthropic gives for up to an hour after a claim (§102), says the same when the week reads back.
+- Listed as before, on a reading that was asked for ten minutes after the request or later, for the same organization and the same reset with the same count: it was not used. The same request goes out again, with the same id.
+- Anything else, above all no reading: nothing is sent, in the last 20 minutes too (§169). The next try comes after ten minutes.
+- Why: §160.2 let the reset lapse, since the claim may have landed. A reading after it says whether it did.
+- Why ten minutes: a page may show the old figures for some time after a claim, five minutes in the net's stories. `autoResetClaimFloor` is as long, so five more tries fit in the hour. Should a page be older than that, the same request for the same reset still uses nothing more. Claude Code and Codex send a request again that way.
+- One reading right after the lost answer often tells at once. The turns that wait at a limit are then served in place. In the net's `the-answer-to-a-claim-is-lost` a chat was turned away for five turns before.
+- The record of an account's last claim (§93.2) now names the request, the reset, its count, the organization and the time. It is on disk before each request goes out, so the next worker asks the same question. A claim by hand is on it too. After one that landed, or may have, no automatic claim follows for ten minutes, nor before a reading shows the meter back. One that was refused holds back none.
+- A record from an older build names no count. Then only a reset of which no use is gone counts as not used.
+- At the wall and on a reading a claim that may have landed holds as before.
+- Two boxes: the record stays with the box that sent the claim. A login that moves on is judged by the new box's own reading, which shows the reset gone and the week given back.
+- Knobs: none. The time is `claimShownWithin`.
+- Code: `internal/proxy/last_claim.go`, `internal/proxy/claude_reset.go` (`claudeReset`), `internal/proxy/proxy.go` (`redeemAccount`), `internal/proxy/auto_reset_claim.go` (`autoResetLatch`, `finishAutoResetClaim`), `internal/proxy/auto_reset.go` (`claimAgain`)
+- Tests: `internal/proxy/last_claim_test.go`, `TestALostAnswerInTheLastHourNeverUsesASecondReset`, `TestAClaimThatUsedNothingIsTriedAgainInTheLastHour`, and the net's `anthropic-fails-in-the-last-hour-of-a-reset` and `openai-refuses-in-the-last-hour-of-a-credit`, in which the resets lapsed before the change
+- Amends: §160.2 (what is not tried again), §93.2 (whose claims the record holds), §169 (never twice)
+
+### 170.5. A claim by hand whose answer got lost never moves on to another reset
+
+- What: after such a claim `sr claude reset` and `sr codex reset` say what is known, and the same command again asks after the first one. It says that the reset is used, or sends the same request again, or sends nothing. Only a command after that uses the next reset.
+- Why: the account held two resets. The answer to the first claim got lost, and the command said that a retry sends the same request again. The retry used the second reset, on a week of which nothing was used, and did not ask. The request id was kept for each reset, and after the first claim the page names the other one next. A restart forgot the id altogether.
+- The first command now reads the page once after a lost answer. When the reset is gone it says `week reset claimed — the answer got lost, but Anthropic's usage page shows it used`, and ends as a claim that went well. Otherwise it says `not known whether the week reset was used`, why, and what the same command does next.
+- What stays (§46.7): inside ten minutes, with the reset still listed, the same request goes out again, as Claude Code sends it. For a grant with more than one use left it waits out the ten minutes.
+- A command that is given up while its claim is on the wire hears nothing. The next one is told what became of it. The same goes for a claim that the daemon made by itself.
+- `sr codex reset` said `not redeemed` when it did not know.
+- The question before a reset that would be partly wasted (§46.11) is as it was. After a claim that turned out to have landed, the account is read again, so the question goes by the week that was given back.
+- Knobs: none.
+- Code: `internal/proxy/last_claim.go` (`claimBefore`, `claimEnds`, `LostClaim`), `cmd/subrouter/sr_provider_reset.go` (`lostClaimLine`)
+- Tests: `TestALostAnswerByHandIsToldAndNeverUsesTheNextReset`, `TestTheSameRequestGoesOutAgainByHand`, `TestAClaimThatNobodyHeardOfIsTold`, `TestAClaimOnTheWireOutlivesItsDaemon`, `TestAClaimByHandAndAnAutomaticOneKnowOfEachOther`, `TestALostAnswerIsSaidInPlainWords`, and the net's `he-sends-a-claim-again-whose-answer-was-lost`, in which the second reset was used before the change
+- Amends: §46.7 (how long a request id is kept), §93.3 (a claim by hand is on the record)

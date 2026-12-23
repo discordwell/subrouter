@@ -2,6 +2,7 @@ package accounts
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -147,8 +148,8 @@ func ConsumeRateLimitResetCredit(ctx context.Context, client *http.Client, accou
 		return RateLimitResetCredit{}, err
 	}
 	// already_redeemed is that redeemRequestID did this redeem before.
-	if out.Code != "" && out.Code != "reset" && out.Code != "already_redeemed" {
-		return RateLimitResetCredit{}, &RateLimitResetConsumeError{StatusCode: res.StatusCode, Status: res.Status, Code: out.Code}
+	if out.Code != "reset" && out.Code != "already_redeemed" && (out.Code != "" || out.Credit.ID == "") {
+		return RateLimitResetCredit{}, &RateLimitResetConsumeError{StatusCode: res.StatusCode, Status: res.Status, Code: cmp.Or(out.Code, "no code")}
 	}
 	if out.Credit.ID == "" { // the answer need not name it
 		credit.Status = "redeemed"

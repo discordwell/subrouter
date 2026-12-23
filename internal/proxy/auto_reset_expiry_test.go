@@ -2,13 +2,11 @@ package proxy
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
-	"os"
-	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -49,6 +47,17 @@ func (f *claudeClaimFake) wantClaims(when string, want int) {
 	f.t.Helper()
 	if claims, _ := f.counts(); claims != want {
 		f.t.Fatalf("%s: %d claims, want %d", when, claims, want)
+	}
+}
+
+// wantUses checks how many of name's resets were used, however many requests came,
+// and that all of those carried one request id.
+func (f *claudeClaimFake) wantUses(when, name string, want int) {
+	f.t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if ids := slices.Compact(slices.Sorted(slices.Values(f.requests))); f.profiles[name].used != want || len(ids) > 1 {
+		f.t.Fatalf("%s: %d resets used under the requests %v, want %d and one request", when, f.profiles[name].used, f.requests, want)
 	}
 }
 
@@ -377,33 +386,42 @@ func TestOnlyASentClaimHoldsOffTheLastMinutes(t *testing.T) {
 }
 
 // Never twice, on an account whose usage row is gone, as every row of a daemon is
-// once one of its claims has landed. Anthropic's answer to the claim got lost, and
-// the week still reads 40% used, whether the claim went by a reading of its own or
-// by the last answered one. No second claim follows, here or from the next worker.
-// Before §169 the 40% counted as back, since the record began with no reading.
-func TestALostAnswerInTheLastHourIsNeverFollowedByASecondClaim(t *testing.T) {
+// once one of its claims has landed. The claim is carried out, its answer gets lost,
+// and the usage page shows the old figures on and on: the week 40% used, and both
+// resets. Whether the claim went by a reading of its own or by the last answered
+// one, no other request follows, here or from the next worker, but the same one
+// again, which uses nothing more. Before §169 the 40% counted as back, since the
+// record began with no reading, and the next claim was a second one.
+func TestALostAnswerInTheLastHourNeverUsesASecondReset(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		ends time.Duration
 		read bool
 	}{{"on a fresh reading", 59 * time.Minute, true}, {"on the last answered reading", 19 * time.Minute, false}} {
 		t.Run(c.name, func(t *testing.T) {
-			f, d := expiryDaemon(t, AutoResetReal, map[string]*claudeClaimProfile{"held": expiringWeek(40, c.ends)})
+			held := expiringWeek(40, c.ends)
+			held.grants = []bool{false, false}
+			f, d := expiryDaemon(t, AutoResetReal, map[string]*claudeClaimProfile{"held": held})
 			refusing := !c.read
 			f.refuseReads(d, &refusing)
 			d.server.AccountRef.InvalidateUsageStatusCache()
-			f.answer = func() (int, string) { return http.StatusBadGateway, `{}` }
+			f.lost, f.behind = true, true
 			d.passAt(0)
 			f.wantClaims("the claim whose answer got lost", 1)
-			f.answer = nil
+			f.lost, f.behind = false, false
+			d.passAt(9 * time.Minute)
+			f.wantClaims("nine minutes later", 1)
 			d.passAt(11 * time.Minute)
-			f.wantClaims("eleven minutes later", 1)
+			f.wantUses("eleven minutes later", "held", 1)
 			refusing = false
 			d.measure()
 			d.passAt(12 * time.Minute)
-			f.wantClaims("once the week reads 40% used", 1)
-			f.daemon(t, d.server.AutoResetStateDir).passAt(13 * time.Minute)
-			f.wantClaims("the next worker", 1)
+			f.wantUses("once the week reads 40% used", "held", 1)
+			next := f.daemon(t, d.server.AutoResetStateDir)
+			for in := 13 * time.Minute; in < c.ends; in += time.Minute {
+				next.passAt(in)
+			}
+			f.wantUses("the next worker", "held", 1)
 		})
 	}
 }
@@ -589,7 +607,7 @@ func TestAResetNotClaimedInItsLastHourIsSaidOnce(t *testing.T) {
 }
 
 // A second reason and a second account each get a line of their own, and a
-// claim whose answer is unsettled says that no other follows it.
+// claim that no reading has settled says that no other follows it.
 func TestEachReasonAndEachAccountNotClaimedGetsItsOwnLine(t *testing.T) {
 	waits := func() *claudeClaimProfile {
 		held := expiringWeek(40, 55*time.Minute)
@@ -597,7 +615,7 @@ func TestEachReasonAndEachAccountNotClaimedGetsItsOwnLine(t *testing.T) {
 		return held
 	}
 	f, d := expiryDaemon(t, AutoResetReal, map[string]*claudeClaimProfile{"a": waits(), "b": waits(), "c": expiringWeek(40, 55*time.Minute)})
-	f.answer = func() (int, string) { return http.StatusBadGateway, `{}` }
+	f.answer = func() (int, string) { return http.StatusOK, `{"result":"already_used"}` }
 	said := func() map[string][]string {
 		out := map[string][]string{}
 		for _, line := range jsonLogLines(d.logs, autoResetNotClaimedMessage) {
@@ -637,9 +655,10 @@ func TestAPeersExpiringResetIsLeftToThePeer(t *testing.T) {
 	boxFake.wantClaims("the box's account, after its own pass", 1)
 }
 
-// Never twice. Anthropic's answer leaves it unknown whether the reset was used.
-// Later readings that still show the week 40% used settle nothing, so no second
-// claim follows in the hour; one that shows it back does.
+// Never twice. Anthropic's answer leaves it unknown whether the reset was used, and
+// its usage page shows no resets after it, as on 2026-11-23 for an hour (§102).
+// Readings that still show the week 40% used settle nothing, so no second claim
+// follows in the hour; one that shows it back does.
 func TestAnUnsettledClaimBeforeTheExpiryIsNotRepeated(t *testing.T) {
 	f, d := expiryDaemon(t, AutoResetReal, map[string]*claudeClaimProfile{"held": expiringWeek(40, 59*time.Minute)})
 	f.answer = func() (int, string) { return http.StatusBadGateway, `{}` }
@@ -648,10 +667,20 @@ func TestAnUnsettledClaimBeforeTheExpiryIsNotRepeated(t *testing.T) {
 	if decision := d.decision("held"); decision.Verdict != AutoResetMayHaveLanded {
 		t.Fatalf("last decision %+v, want a claim that may have landed", decision)
 	}
+	f.answer = nil
+	f.set("held", func(p *claudeClaimProfile) {
+		p.block = func(block map[string]any) {
+			clear(block)
+			block["eligible"], block["ineligible_reason"] = false, "unavailable"
+		}
+	})
 	for _, in := range []time.Duration{11 * time.Minute, 30 * time.Minute, 50 * time.Minute} {
 		d.measure()
 		d.passAt(in)
 		f.wantClaims(in.String()+" later, the week still at 40%", 1)
+	}
+	if decision := d.decision("held"); decision.Verdict != AutoResetMayHaveLanded || !strings.Contains(decision.Reason, "it is not known whether the claim of ") {
+		t.Fatalf("last decision %+v, want it to say that nobody knows yet", decision)
 	}
 	key := autoResetKey(accounts.Account{ID: "held", Provider: accounts.ProviderClaude})
 	if why := d.server.autoResetUnsettledClaim(key, nil); !strings.Contains(why, "is not settled") {
@@ -668,9 +697,10 @@ func TestAnUnsettledClaimBeforeTheExpiryIsNotRepeated(t *testing.T) {
 // The bug of §160.2: one refusal by Anthropic ended the last hour's tries. A
 // claim answered with a definite no 59 minutes before the expiry is sent again
 // after ten minutes, and lands once when Anthropic then accepts, on a daemon that
-// nobody asks for its usage in between. An answer that leaves it open whether the
-// reset was used gets no second request, though Anthropic would accept that too.
-func TestOnlyADefiniteRefusalIsTriedAgainInTheLastHour(t *testing.T) {
+// nobody asks for its usage in between. Since §170.4 so is one whose answer leaves it
+// open whether the reset was used, since the usage page still lists it. Only a reset
+// that Anthropic says is used gets no second request.
+func TestAClaimThatUsedNothingIsTriedAgainInTheLastHour(t *testing.T) {
 	noResetWaits(t)
 	for _, c := range []struct {
 		status int
@@ -683,9 +713,9 @@ func TestOnlyADefiniteRefusalIsTriedAgainInTheLastHour(t *testing.T) {
 		{http.StatusForbidden, `{}`, true},
 		{http.StatusTooManyRequests, `{}`, true},
 		{http.StatusOK, `{"result":"already_used"}`, false},
-		{http.StatusOK, `{"result":"unavailable"}`, false},
-		{http.StatusBadRequest, `{}`, false},
-		{http.StatusBadGateway, `{}`, false},
+		{http.StatusOK, `{"result":"unavailable"}`, true},
+		{http.StatusBadRequest, `{}`, true},
+		{http.StatusBadGateway, `{}`, true},
 	} {
 		t.Run(fmt.Sprint(c.status, c.body), func(t *testing.T) {
 			f, d := expiryDaemon(t, AutoResetReal, map[string]*claudeClaimProfile{"held": expiringWeek(40, 59*time.Minute)})
@@ -747,42 +777,19 @@ func TestARefusalAtTheWallDaysBeforeDoesNotBlockTheLastHour(t *testing.T) {
 }
 
 // The next worker reads the refusal from disk: it waits out the ten minutes and
-// then claims. A record from a build that did not say whether the claim was
-// refused counts as one that may have landed.
+// then claims.
 func TestARefusalIsRememberedOverARestart(t *testing.T) {
-	for _, older := range []bool{false, true} {
-		f, d := expiryDaemon(t, AutoResetReal, map[string]*claudeClaimProfile{"held": expiringWeek(40, 59*time.Minute)})
-		f.answer = func() (int, string) { return http.StatusOK, `{"result":"not_limited"}` }
-		d.passAt(0)
-		f.wantClaims("the refused try", 1)
-		f.answer = nil
-		stateDir := d.server.AutoResetStateDir
-		if older {
-			for _, name := range latchFiles(t, stateDir) {
-				path := filepath.Join(stateDir, "auto-reset", filepath.Base(name))
-				var record map[string]any
-				raw, err := os.ReadFile(path)
-				if err != nil || json.Unmarshal(raw, &record) != nil {
-					t.Fatalf("the record %s did not read: %v: %s", path, err, raw)
-				}
-				delete(record, "refused")
-				raw, _ = json.Marshal(record)
-				if err := os.WriteFile(path, raw, 0o600); err != nil {
-					t.Fatal(err)
-				}
-			}
-		}
-		next := f.daemon(t, stateDir)
-		next.passAt(5 * time.Minute)
-		f.wantClaims("the next worker, inside the ten minutes", 1)
-		next.passAt(11 * time.Minute)
-		next.passAt(30 * time.Minute)
-		want := 2
-		if older {
-			want = 1
-		}
-		f.wantClaims(fmt.Sprintf("the next worker, after them (an older record: %v)", older), want)
-	}
+	f, d := expiryDaemon(t, AutoResetReal, map[string]*claudeClaimProfile{"held": expiringWeek(40, 59*time.Minute)})
+	f.answer = func() (int, string) { return http.StatusOK, `{"result":"not_limited"}` }
+	d.passAt(0)
+	f.wantClaims("the refused try", 1)
+	f.answer = nil
+	next := f.daemon(t, d.server.AutoResetStateDir)
+	next.passAt(5 * time.Minute)
+	f.wantClaims("the next worker, inside the ten minutes", 1)
+	next.passAt(11 * time.Minute)
+	next.passAt(30 * time.Minute)
+	f.wantClaims("the next worker, after them", 2)
 }
 
 // The bug of §165: a worker that took over while the old one's claim ran, and had
@@ -795,7 +802,7 @@ func TestAWorkerThatSawAClaimRunLearnsHowItEnded(t *testing.T) {
 		again  bool
 	}{
 		{http.StatusOK, `{"result":"cooldown"}`, true},
-		{http.StatusBadGateway, `{}`, false},
+		{http.StatusOK, `{"result":"already_used"}`, false},
 	} {
 		t.Run(fmt.Sprint(c.status, c.body), func(t *testing.T) {
 			f, old := expiryDaemon(t, AutoResetReal, map[string]*claudeClaimProfile{"held": expiringWeek(40, 59*time.Minute)})
@@ -958,14 +965,15 @@ func TestACodexCreditAboutToExpireIsRedeemedWhenItAddsTime(t *testing.T) {
 // The bug of §170.1: one refusal by OpenAI, a 429 too, ended the last hour's tries
 // for a Codex credit, and a refusal by a code in a 200 was even taken for a redeem.
 // Neither uses a credit (§93.4), so the consume is sent again after ten minutes, and
-// the credit is redeemed once when OpenAI accepts. An answer that leaves it open
-// whether the credit was used gets no second request.
+// the credit is redeemed once when OpenAI accepts. After an answer that leaves it
+// open whether the credit was used, the list of credits says that it was not
+// (§170.4).
 func TestARefusedConsumeIsTriedAgainInTheLastHour(t *testing.T) {
 	noResetWaits(t)
 	for _, c := range []struct {
 		status int
 		body   string
-		again  bool
+		known  bool // that no credit was used
 	}{
 		{http.StatusTooManyRequests, `{}`, true},
 		{http.StatusUnauthorized, `{}`, true},
@@ -973,6 +981,7 @@ func TestARefusedConsumeIsTriedAgainInTheLastHour(t *testing.T) {
 		{http.StatusOK, `{"code":"nothing_to_reset","windows_reset":0}`, true},
 		{http.StatusOK, `{"code":"no_credit","windows_reset":0}`, true},
 		{http.StatusOK, `{"code":"a_code_nobody_knows"}`, false},
+		{http.StatusOK, `{}`, false},
 		{http.StatusBadGateway, `{}`, false},
 	} {
 		t.Run(fmt.Sprint(c.status, c.body), func(t *testing.T) {
@@ -984,7 +993,7 @@ func TestARefusedConsumeIsTriedAgainInTheLastHour(t *testing.T) {
 			if first == 0 {
 				t.Fatal("calibration: no consume was sent 59 minutes before the expiry")
 			}
-			if verdict := f.decision(heldCodex).Verdict; verdict != map[bool]AutoResetVerdict{true: AutoResetFailed, false: AutoResetMayHaveLanded}[c.again] {
+			if verdict := f.decision(heldCodex).Verdict; verdict != map[bool]AutoResetVerdict{true: AutoResetFailed, false: AutoResetMayHaveLanded}[c.known] {
 				t.Fatalf("after the answer the row says %s", verdict)
 			}
 			f.consumeStatus = 0
@@ -993,13 +1002,9 @@ func TestARefusedConsumeIsTriedAgainInTheLastHour(t *testing.T) {
 			for in := 11 * time.Minute; in < 58*time.Minute; in += time.Minute {
 				f.passAt(in)
 			}
-			want, soon := first, "available"
-			if c.again {
-				want, soon = first+1, "redeemed"
-			}
-			f.wantConsumes("by the end of the hour", want)
-			if held := f.accounts[heldCodex].credits; held[0].Status != soon || held[1].Status != "available" {
-				t.Fatalf("the credits read %+v, want credit-soon %s and credit-late left", held, soon)
+			f.wantConsumes("by the end of the hour", first+1)
+			if held := f.accounts[heldCodex].credits; held[0].Status != "redeemed" || held[1].Status != "available" {
+				t.Fatalf("the credits read %+v, want credit-soon redeemed and credit-late left", held)
 			}
 		})
 	}
