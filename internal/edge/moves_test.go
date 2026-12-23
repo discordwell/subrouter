@@ -404,7 +404,10 @@ var movingAway = []Scenario{
 					time.Sleep(time.Duration(i) * 5 * time.Second) // the first is the one that is under way
 					began := time.Now()
 					a, gaveUp := c.persists()
-					left[i] = fmt.Sprintf("%s: %s after %d seconds, on %s", c.name, map[bool]string{false: "answered", true: "ITS AGENT GAVE UP"}[gaveUp], int(time.Since(began).Seconds()), a.By)
+					took := time.Since(began)
+					if left[i] = fmt.Sprintf("%s: answered within two minutes and a half on %s: %v", c.name, a.By, took < 150*time.Second); gaveUp {
+						left[i] = fmt.Sprintf("%s: ITS AGENT GAVE UP within a minute: %v", c.name, took < time.Minute)
+					}
 				})
 			}
 			time.Sleep(3 * time.Second)
@@ -412,7 +415,7 @@ var movingAway = []Scenario{
 			one.restart()
 			away := time.Since(began)
 			waits.Wait()
-			left = append(left, fmt.Sprintf("the box was away for %d seconds", int(away.Seconds())))
+			left = append(left, fmt.Sprintf("the box was away until its last answer was through, for %d seconds", int(away.Seconds())))
 		})
 		for _, line := range left {
 			s.say("%s", line)

@@ -109,6 +109,7 @@ var scrubs = []struct {
 	{regexp.MustCompile(`sr[a-z]?_[A-Za-z0-9_-]{16,}`), "TOKEN"},
 	{regexp.MustCompile(`\b20\d\d-\d\d-\d\dT[0-9:.]+(Z|[+-]\d\d:\d\d)`), "TIME"},
 	{regexp.MustCompile(`\b20\d\d-\d\d-\d\d\b`), "DATE"},
+	{regexp.MustCompile(`( left) \d\d?/\d\d?\b`), "$1 DATE"},
 	{regexp.MustCompile(`\b(Mon|Tue|Wed|Thu|Fri|Sat|Sun) \d\d:\d\d\b`), "DAY TIME"},
 	{regexp.MustCompile(`\b\d+(\.\d+)?m?s\b`), "Ns"},
 	{regexp.MustCompile(`codex-owner-[0-9a-f]{64}`), "codex-owner-HASH"},
