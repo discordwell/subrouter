@@ -99,6 +99,9 @@ func (a Assignment) changedTo(theirs, base Assignment) Assignment {
 	if theirs.UserEmail != base.UserEmail {
 		a.UserEmail = theirs.UserEmail
 	}
+	if theirs.Chosen.At.After(a.Chosen.At) {
+		a.Chosen = theirs.Chosen
+	}
 	if theirs.MainModel != base.MainModel {
 		a.MainModel = theirs.MainModel
 	}

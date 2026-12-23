@@ -17,7 +17,7 @@ import (
 // srStatusOptions carries the arguments `sr status` accepts.
 type srStatusOptions struct {
 	json bool
-	// account asks for the page of one account.
+	// account asks for the page of one account, or of a chat by its id.
 	account string
 	// why asks for every account in the router's order, with a sentence each.
 	why bool
@@ -126,7 +126,13 @@ func (r srRunner) parseStatusArgs(args []string) (srStatusOptions, error) {
 	flags.SetOutput(r.errOut)
 	jsonOutput := flags.Bool("json", false, "print machine-readable JSON")
 	why := flags.Bool("why", false, "show every account in the router's order, and why it takes new chats or not")
+	own := flags.Bool("chat", false, "show the chat that runs this command: its account, since when, and why")
 	names, err := parseFlagsAnywhere(flags, args)
+	if err == nil && *own {
+		var id string
+		id, err = ownChat()
+		names = append(names, id)
+	}
 	if err != nil {
 		return srStatusOptions{}, askedWrongly(err)
 	}
@@ -135,7 +141,7 @@ func (r srRunner) parseStatusArgs(args []string) (srStatusOptions, error) {
 		opts.account = names[0]
 	}
 	if len(names) > 1 || opts.account != "" && opts.why {
-		return srStatusOptions{}, askedWrongly(fmt.Errorf("usage: %s [<account>|--why] [--json]", command))
+		return srStatusOptions{}, askedWrongly(fmt.Errorf("usage: %s [<account>|<chat id>|--chat|--why] [--json]", command))
 	}
 	return opts, nil
 }

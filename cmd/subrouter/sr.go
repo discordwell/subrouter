@@ -1617,6 +1617,8 @@ func (r srRunner) status(ctx context.Context, opts srStatusOptions) error {
 	switch {
 	case opts.why:
 		return r.statusWhy(ctx, opts.json)
+	case chatIDPattern.MatchString(opts.account):
+		return r.statusChat(ctx, opts.account, opts.json)
 	case opts.account != "":
 		return r.statusOne(ctx, opts.account, opts.json)
 	}

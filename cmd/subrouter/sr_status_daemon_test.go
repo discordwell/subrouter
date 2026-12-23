@@ -34,6 +34,9 @@ import (
 func init() {
 	fetchLocalDaemonUsage = noLocalDaemonUsage
 	fetchLocalPeerView = noLocalPeerView
+	fetchChat = func(srRunner, context.Context, string) (proxy.ChatViews, bool, error) {
+		return proxy.ChatViews{}, true, nil
+	}
 	fetchBudget = func(srRunner, context.Context) (proxy.BudgetReport, bool, error) {
 		return proxy.BudgetReport{Routing: true, Judged: true}, true, nil
 	}

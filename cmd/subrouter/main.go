@@ -3224,6 +3224,7 @@ Usage:
   %[1]s status [--json]    Show usage across all configured providers (non-interactive)
   %[1]s status <account>   Show one account: its resets, tokens and what they would cost
   %[1]s status --why       Show every account in the router's order, and why it takes new chats or not
+  %[1]s status <chat id>   Show the account of a chat, since when, and why (--chat: of this one)
   %[1]s plot               Chart 7-day burn pace per provider, with its ceiling
                            and the unspent accounts expiring soonest
   %[1]s plot --json        Print what is spent an hour, what would have to be, and what is lost
