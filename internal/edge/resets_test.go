@@ -703,7 +703,7 @@ func (w *World) saved(c *Chat, now time.Time) string {
 	w.mu.Lock()
 	var one *Account
 	for _, a := range w.accounts {
-		if a.Codex != strings.HasPrefix(c.model, "gpt") || a.empty.IsZero() || now.Sub(a.empty) < 30*time.Minute || a.PinnedOnly || a.Own || a.Dead || a.OnHold || a.Keeps > 0 || a.Five >= 99 || now.Before(a.Cools.Add(30*time.Minute)) {
+		if a.Codex != strings.HasPrefix(c.model, "gpt") || a.empty.IsZero() || now.Sub(a.empty) < 31*time.Minute || a.PinnedOnly || a.Own || a.Dead || a.OnHold || a.Keeps > 0 || a.Five >= 99 || now.Before(a.Cools.Add(30*time.Minute)) {
 			continue
 		}
 		held, toRoll := a.held(now), a.WeekRolls.Sub(now)

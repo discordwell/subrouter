@@ -533,6 +533,9 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 		if s.Kind == "fault" || s.Kind == "busy" {
 			left--
 		}
+		if s.Kind == "shed" { // it was asked, and has put this very turn off
+			able = slices.DeleteFunc(able, func(name string) bool { return name == s.Account })
+		}
 		busy = busy || s.Kind == "busy"
 		leftBy = leftBy || s.Account == c.was && s.Kind != "begun" && s.Kind != "fault"
 	}
@@ -673,6 +676,8 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 	}
 	w.mu.Lock()
 	server := w.account(a.By)
+	lender := w.account(c.lent)
+	stillLent := lender != nil && a.By == c.was && began.Before(lender.Pauses) // it goes back when its account takes turns again
 	pinnedOnly, kept := server != nil && server.PinnedOnly, server != nil && server.Keeps > 0 && server.Week > 100-server.Keeps+2 && server.WeekRolls.Sub(now) > day
 	w.mu.Unlock()
 	if c.pin == "" && pinnedOnly {
@@ -709,8 +714,11 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 	}
 	switch {
 	case a.By != "" && a.Whole:
-		if c.lent = ""; leftBy || boxSilent > 0 || c.crowded {
+		switch {
+		case leftBy || boxSilent > 0 || c.crowded:
 			c.lent = c.was
+		case !stillLent:
+			c.lent = ""
 		}
 		c.was, c.last, c.turnedAway = a.By, now, false
 	case a.Code != 200 && !couldStay:

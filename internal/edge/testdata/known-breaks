@@ -93,3 +93,5 @@ step 19 | served-while-anyone-can | a-hundred-chats-and-one-account | no non-exh
 step 16 | shown-as-told | haiku-meets-the-five-hours-on-a-spent-week | the page calls it used up until
 step 16 | shown-as-told | hearsay | the page calls it used up until
 step 16 | shown-as-told | shared-resets | the page calls it used up until
+step 19 | warm-chat-stays | codex | claude-opus-5-6
+step 19 | served-while-anyone-can | codex | no non-exhausted codex accounts available
