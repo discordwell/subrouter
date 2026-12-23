@@ -18,9 +18,12 @@ Anthropic lets resets cool down for three hours: week_reset of a16 after 3h00, 4
 one reset is good for two, and the week is used up twice: week_reset of a17 after 0h30, 479h30 before it ends, week_reset of a17 after 5h30, 474h30 before it ends. 1 of 252 turns refused, 0 moves, now on a17 a17 a17, none slower than 1 s
 only the five hours are used up: nothing used. 54 of 72 turns refused, 0 moves, now on a18 a18 a18, none slower than 1 s
 the week is used up twice in a day: week_reset_0 of a19 after 0h30, 499h30 before it ends, week_reset_1 of a19 after 5h30, 594h30 before it ends. 1 of 252 turns refused, 0 moves, now on a19 a19 a19, none slower than 1 s
-it is used up on an account that is kept for pinned sessions, by one of those: nothing used. 107 of 180 turns refused, 0 moves, now on a20 a20 a20, none slower than 1 s
-it is used up on a machine that may not use resets: nothing used. 107 of 180 turns refused, 0 moves, now on a21 a21 a21, none slower than 1 s
-it is used up on a machine that nobody told to use resets: nothing used. 107 of 180 turns refused, 0 moves, now on a22 a22 a22, none slower than 1 s
-the same for Codex: nothing used. 107 of 180 turns refused, 0 moves, now on a23 a23 a23, none slower than 1 s
+Codex, and it is used up 33 hours before it rolls: nothing used. 71 of 144 turns refused, 0 moves, now on a20 a20 a20, none slower than 1 s
+Codex, and it is used up 50 hours before it rolls: credit of a21 after 2h00, 498h00 before it ends. 0 of 144 turns refused, 0 moves, now on a21 a21 a21, none slower than 1 s
+Codex, and the credit is of a kind that nobody knows: nothing used. 71 of 144 turns refused, 0 moves, now on a22 a22 a22, none slower than 1 s
+it is used up on an account that is kept for pinned sessions, by one of those: nothing used. 107 of 180 turns refused, 0 moves, now on a23 a23 a23, none slower than 1 s
+it is used up on a machine that may not use resets: nothing used. 107 of 180 turns refused, 0 moves, now on a24 a24 a24, none slower than 1 s
+it is used up on a machine that nobody told to use resets: nothing used. 107 of 180 turns refused, 0 moves, now on a25 a25 a25, none slower than 1 s
+the same for Codex: nothing used. 107 of 180 turns refused, 0 moves, now on a26 a26 a26, none slower than 1 s
 read profile: a0 a1 a12 a15 a16 a17 a19 a5 a7 a9
-read usage: a0 a1 a10 a11 a12 a13 a14 a15 a16 a17 a18 a19 a2 a20 a21 a22 a23 a3 a4 a5 a6 a7 a8 a9 pa8 pb8 pc8 pd8 pe8 pf8 pg8 ph8 pi8 pj8 pk8
+read usage: a0 a1 a10 a11 a12 a13 a14 a15 a16 a17 a18 a19 a2 a20 a21 a22 a23 a24 a25 a26 a3 a4 a5 a6 a7 a8 a9 pa8 pb8 pc8 pd8 pe8 pf8 pg8 ph8 pi8 pj8 pk8

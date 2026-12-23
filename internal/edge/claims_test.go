@@ -404,6 +404,70 @@ var claims = []Scenario{
 		}
 		s.fates(all)
 	}},
+	{"something-happens-to-a-busy-account-before-the-last-hour-of-its-reset", virtual, func(s *Stage) {
+		// Turns come every ten seconds, so their answers alone keep the figures fresh. The laptop's own account was like that on
+		// 2026-12-23: after an outage at 09:41 UTC its page knew no reset for 78 minutes, with fresh figures all the time.
+		s.burn = 0.005
+		n := 0
+		for _, looks := range []bool{true, false} {
+			for _, c := range []struct {
+				words string
+				do    func(*Machine, *Account)
+			}{
+				{"nothing", func(*Machine, *Account) {}},
+				{"no provider for four minutes", func(m *Machine, _ *Account) {
+					s.lab.closed(Trouble{From: m.id, To: "provider", Err: noName}, 4*time.Minute)
+				}},
+				{"the daemon renews the login", nil},
+				{"Claude Code renews the login", func(m *Machine, a *Account) { m.claudeCodeRenews(a, 2*time.Second) }},
+				{"no provider for four minutes, and Claude Code renews the login after that", func(m *Machine, a *Account) {
+					s.lab.closed(Trouble{From: m.id, To: "provider", Err: noName}, 4*time.Minute)
+					time.Sleep(4 * time.Minute)
+					m.claudeCodeRenews(a, 2*time.Second)
+				}},
+			} {
+				m := s.lab.machine(fmt.Sprintf("m%d", n))
+				m.up()
+				a := &Account{Name: fmt.Sprintf("a%d", n), Week: 40, WeekRolls: hours(100), Resets: []*Reset{{ID: "week_reset_0", Ends: time.Now().Add(3 * time.Hour)}}}
+				if n++; c.do == nil {
+					a.LoginFor, c.do = 105*time.Minute, func(*Machine, *Account) {}
+				}
+				m.hold(a)
+				if looks {
+					s.watch(m)
+				}
+				known := 0
+				s.quietly(func() {
+					time.AfterFunc(105*time.Minute, func() { c.do(m, a) })
+					for _, chat := range []*Chat{m.chat(a.Name+"-s0", opus), m.chat(a.Name+"-s1", opus)} {
+						go func() {
+							for time.Now().Before(a.Resets[0].Ends.Add(5 * time.Minute)) {
+								chat.turn()
+								time.Sleep(20 * time.Second)
+							}
+						}()
+						time.Sleep(10 * time.Second)
+					}
+					for i := range 75 {
+						time.Sleep(time.Until(a.Resets[0].Ends.Add(time.Duration(i-75) * time.Minute)))
+						if looks {
+							k, _ := m.knowsTheResetOf(a)
+							known += k
+						}
+					}
+					time.Sleep(time.Until(a.Resets[0].Ends.Add(6 * time.Minute)))
+				})
+				m.leaves()
+				said := "is not used"
+				if used := a.Resets[0].Claimed; len(used) > 0 {
+					said = fmt.Sprintf("is used %d minutes before it ends", int(a.Resets[0].Ends.Sub(used[0]).Minutes()))
+				} else {
+					s.judge.broke(resetOnceNeverLapses, "%s, 75 minutes before the end: the reset of %s ran out unused", c.words, a.Name)
+				}
+				s.say("somebody looks: %v. 75 minutes before the end: %s. The reset %s, and the page knew it in %d of 75 minutes", looks, c.words, said, known)
+			}
+		}
+	}},
 	{"empty-accounts-hold-resets", virtual, func(s *Stage) {
 		d := s.daemon("mac")
 		d.hold(&Account{Name: "a1", Week: 100, WeekRolls: hours(120), Resets: []*Reset{{ID: "week_reset_0", Ends: in(3)}}}, &Account{Name: "a2", Week: 30, WeekRolls: hours(130)})
