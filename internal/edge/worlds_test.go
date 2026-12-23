@@ -288,7 +288,7 @@ var kinds = []Kind{
 			func() { l.off(one, mute) },
 			func() { l.off(two, away) },
 			func() { l.closed(Trouble{From: doors[1].id, Err: errSilent}, mute) },
-			func() { l.closed(Trouble{From: one.id, To: "provider", Err: noName}, seconds(5, 300)) })
+			func() { l.closed(Trouble{To: "provider", Err: noName}, seconds(5, 300)) }) // for both boxes: one alone lends its chats to the other
 		l.busyDay(draw, with, doors...)
 	}},
 }
