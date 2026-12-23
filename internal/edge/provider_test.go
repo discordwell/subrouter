@@ -69,6 +69,7 @@ type Account struct {
 	PinnedOnly           bool          // its owner keeps it for sessions that name it
 	SlowUsage            time.Duration // between looking up its limits and answering
 	ShyAfterClaim        bool          // from its next claim on, NoUsage
+	Seldom               int           // its usage page answers one question in so many
 	NoUsage              bool          // its usage is refused with a 429
 	running              int
 	machine              int32
@@ -83,6 +84,7 @@ type Account struct {
 	told                 bool       // somebody was told that its login ended
 	rolled               time.Time  // when a limit that it was at rolled
 	reads                []time.Time
+	asked                int // how often its usage page was asked
 }
 
 // Reset is a saved usage-limit reset.
@@ -347,7 +349,7 @@ func (w *World) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.roll(now)
-	if usage := path == "api.anthropic.com/api/oauth/usage" || path == "chatgpt.com/backend-api/wham/usage"; usage && a.NoUsage {
+	if usage := path == "api.anthropic.com/api/oauth/usage" || path == "chatgpt.com/backend-api/wham/usage"; usage && a.refusesUsage() {
 		reply(429, map[string]any{"error": map[string]string{"type": "rate_limit_error", "message": "Too many usage requests"}})
 		return
 	} else if usage && a.SlowUsage > 0 {
@@ -499,6 +501,11 @@ func (a *Account) held(now time.Time) []*Reset {
 		}
 	}
 	return left
+}
+
+func (a *Account) refusesUsage() bool {
+	a.asked++
+	return a.NoUsage || a.Seldom > 0 && a.asked%a.Seldom > 0
 }
 
 func (a *Account) claudeUsage(now time.Time) any {
