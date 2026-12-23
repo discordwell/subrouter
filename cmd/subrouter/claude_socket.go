@@ -333,7 +333,7 @@ func claudeSocketAnswers(socket string) bool {
 
 // Every "is this caller local" decision in the proxy is
 // net.ParseIP(host).IsLoopback() on r.RemoteAddr: the proxy-token loopback
-// exemption (SUBROUTER_ALLOW_LOOPBACK_PROXY), the loopback-only admin verbs,
+// rule (needsNoToken), the loopback-only admin verbs,
 // machine-sharing policy and the remote-pool allow list. A Unix peer's
 // RemoteAddr is "" on darwin and "@" on Linux, so without this every one of
 // them would treat a same-user socket client as REMOTE -- a token-enforcing

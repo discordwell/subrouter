@@ -27,7 +27,6 @@ func TestProxyMethodAllowedForForwardCompatibility(t *testing.T) {
 func TestADeployAsksForTheProviderRouteAndNoProvider(t *testing.T) {
 	provider, upstream := newIdentityUpstream(t)
 	server := identityServer(t, upstream, "", false)
-	server.AllowLoopbackProxyWithoutToken = true
 	server.LocalProxyToken = "proxy-token"
 	ask := func(handler http.Handler, method string) int {
 		t.Helper()
@@ -52,6 +51,7 @@ func TestADeployAsksForTheProviderRouteAndNoProvider(t *testing.T) {
 	}
 	// What the scripts sent before: on a laptop, whose loopback needs no token,
 	// it went through.
+	server.LocalProxyToken = ""
 	if ask(server.Handler(), http.MethodPost); len(provider.seen()) == 0 {
 		t.Fatal("a POST from loopback did not reach the provider, so this test would not notice one that does")
 	}

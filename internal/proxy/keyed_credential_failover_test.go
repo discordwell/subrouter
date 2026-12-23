@@ -79,7 +79,7 @@ func TestKeyedCredentialFailureFailsOverToHealthyCredential(t *testing.T) {
 			case accounts.ProviderKimi:
 				server.KimiUpstream = mustParseURL(t, upstream.URL+"/coding/v1")
 			}
-			request := httptest.NewRequest(http.MethodPost, test.path, strings.NewReader(`{"model":"test","messages":[]}`))
+			request := requestFromHere(http.MethodPost, test.path, strings.NewReader(`{"model":"test","messages":[]}`))
 			request.Header.Set("X-Subrouter-Agent", test.agent)
 			request.Header.Set("X-Subrouter-Session", sessionID)
 			response := httptest.NewRecorder()
@@ -166,7 +166,7 @@ func TestNonReplayableKeyedUnauthorizedMarksCredentialWithoutRetry(t *testing.T)
 		AccountRef: ref, Sessions: sessions, SchedulerRef: scheduler,
 		OpenRouterUpstream: mustParseURL(t, upstream.URL+"/v1"), MaxBodyBytes: 1024,
 	}
-	request := httptest.NewRequest(http.MethodGet, "/openrouter/models", nil)
+	request := requestFromHere(http.MethodGet, "/openrouter/models", nil)
 	request.Header.Set("X-Subrouter-Agent", "openrouter")
 	request.Header.Set("X-Subrouter-Session", sessionID)
 	response := httptest.NewRecorder()
@@ -206,7 +206,7 @@ func TestNonReplayableKimiPlanCapabilityDoesNotCookCredential(t *testing.T) {
 		Accounts: []accounts.Account{primary, secondary}, Sessions: sessions, SchedulerRef: scheduler,
 		KimiUpstream: mustParseURL(t, upstream.URL+"/coding/v1"), MaxBodyBytes: 1024,
 	}
-	request := httptest.NewRequest(http.MethodGet, "/kimi/v1/messages", nil)
+	request := requestFromHere(http.MethodGet, "/kimi/v1/messages", nil)
 	request.Header.Set("X-Subrouter-Agent", "kimi")
 	request.Header.Set("X-Subrouter-Session", sessionID)
 	request.Header.Set("X-Subrouter-Model", "kimi-k3")

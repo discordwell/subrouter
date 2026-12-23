@@ -64,7 +64,7 @@ func TestClaudeDiscoveryForwardsFutureModelsAndUpstreamFailures(t *testing.T) {
 		`{"data":[{"id":"claude-future-family-99","display_name":"Future family 99","capabilities":{"future_feature":true}}],"has_more":true,"last_id":"cursor2"}`,
 	} {
 		catalog.Store(body)
-		req := httptest.NewRequest(http.MethodGet, "/v1/models?limit=1000&after_id=cursor", nil)
+		req := requestFromHere(http.MethodGet, "/v1/models?limit=1000&after_id=cursor", nil)
 		req.Header.Set("X-Subrouter-Agent", "claude")
 		req.Header.Set("Anthropic-Version", "2023-06-01")
 		rec := httptest.NewRecorder()
@@ -73,7 +73,7 @@ func TestClaudeDiscoveryForwardsFutureModelsAndUpstreamFailures(t *testing.T) {
 			t.Fatalf("catalog = %d %s", rec.Code, rec.Body.String())
 		}
 	}
-	req := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(`{"model":"claude-future-family-99","messages":[]}`))
+	req := requestFromHere(http.MethodPost, "/v1/messages", strings.NewReader(`{"model":"claude-future-family-99","messages":[]}`))
 	req.Header.Set("X-Subrouter-Agent", "claude")
 	req.Header.Set("Anthropic-Version", "2023-06-01")
 	rec := httptest.NewRecorder()
@@ -83,7 +83,7 @@ func TestClaudeDiscoveryForwardsFutureModelsAndUpstreamFailures(t *testing.T) {
 	}
 	status.Store(503)
 	catalog.Store(`{"type":"error","error":{"type":"api_error","message":"unavailable"}}`)
-	req = httptest.NewRequest(http.MethodGet, "/v1/models?limit=1000&after_id=cursor", nil)
+	req = requestFromHere(http.MethodGet, "/v1/models?limit=1000&after_id=cursor", nil)
 	req.Header.Set("X-Subrouter-Agent", "claude")
 	req.Header.Set("Anthropic-Version", "2023-06-01")
 	rec = httptest.NewRecorder()

@@ -75,22 +75,16 @@ func (w *worker) readProxyToken() (err error) {
 	// live here rather than beside that guard, because the proxy secret is not
 	// resolved until this point.
 	//
-	// localProxyAuthorized opens with `if token == "" { return true }`, with no
-	// reference to the bind address. So an unset proxy token on a non-loopback
-	// bind hands /v1/messages to every host that can reach the port: they spend
-	// the pool's subscription accounts with no credential of their own, and the
-	// response even names which account paid for it. A tailnet is not a
-	// trust boundary here -- it is however many devices the ACLs admit, plus
-	// anyone those devices share a node with.
-	//
-	// This was found the hard way: a box bound to a tailnet address booted
-	// happily for a day because SUBROUTER_ADMIN_TOKEN was set, while the proxy
-	// sat wide open and nothing said so. The admin check was written for
-	// exactly this hazard and stopped one endpoint short of the expensive one.
-	if !*w.allowUnauthenticatedProxy && strings.TrimSpace(w.localProxyToken) == "" &&
-		bindAddrRequiresAdminToken(*w.addr) {
+	// The gate itself asks a caller from another machine for a token whatever
+	// is configured (proxy.Server.needsNoToken). On 2026-08-13 it did not, and
+	// a box bound to a tailnet address served every subscription to the whole
+	// tailnet for a day, because SUBROUTER_ADMIN_TOKEN was set and nothing said
+	// that the proxy token was not. A tailnet is no trust boundary: it is
+	// however many devices the ACLs admit, plus anyone those devices share a
+	// node with. So an address that others reach still needs a token to start.
+	if !*w.allowUnauthenticatedProxy && bindAddrRequiresAdminToken(*w.addr) && !w.anyToken() {
 		return fmt.Errorf(
-			"refusing to bind %s without a proxy token: every host that can reach this address would be able to spend the pooled subscription accounts through /v1/messages without any credential. Set SUBROUTER_PROXY_TOKEN (or SUBROUTER_PROXY_TOKEN_FILE), bind a loopback address, or pass --allow-unauthenticated-proxy to accept an unsecured deployment",
+			"refusing to bind %s without a proxy token: no other machine could use it. Mint a token for each caller with `subrouter token mint`, set SUBROUTER_PROXY_TOKEN (or SUBROUTER_PROXY_TOKEN_FILE), bind a loopback address, or pass --allow-unauthenticated-proxy to serve every host that reaches this address without any credential",
 			*w.addr,
 		)
 	}

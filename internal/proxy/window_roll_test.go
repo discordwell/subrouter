@@ -130,7 +130,7 @@ func TestACodexAccountIsBackOnceTheWindowThatFilledItHasRolled(t *testing.T) {
 				Sessions: store, SchedulerRef: ref, MaxBodyBytes: 1 << 20}.Handler()
 			turn := func(chat, want string) {
 				t.Helper()
-				request := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{"model":"gpt-5.6-codex","input":[]}`))
+				request := requestFromHere(http.MethodPost, "/v1/responses", strings.NewReader(`{"model":"gpt-5.6-codex","input":[]}`))
 				request.Header.Set("session_id", chat)
 				served = ""
 				daemon.ServeHTTP(httptest.NewRecorder(), request)

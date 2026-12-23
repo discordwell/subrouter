@@ -59,7 +59,7 @@ func TestAccountSelectionFailedNamesEachAccountAndItsVerdict(t *testing.T) {
 		MaxBodyBytes:   1 << 20,
 		Logger:         slog.New(slog.NewTextHandler(&logs, nil)),
 	}.Handler()
-	req := httptest.NewRequest(http.MethodPost, "http://subrouter.local/v1/messages", strings.NewReader(`{"model":"claude-opus-4-8","messages":[]}`))
+	req := requestFromHere(http.MethodPost, "http://subrouter.local/v1/messages", strings.NewReader(`{"model":"claude-opus-4-8","messages":[]}`))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Subrouter-Agent", "claude")
 	req.Header.Set("X-Subrouter-Session", "session-verdicts")

@@ -739,7 +739,7 @@ func TestHandlerCommitsRefreshFailoverOnlyAfterUpstreamSuccess(t *testing.T) {
 			if test.method == http.MethodPost {
 				body = strings.NewReader(`{"model":"kimi-for-coding","messages":[]}`)
 			}
-			request := httptest.NewRequest(test.method, test.path, body)
+			request := requestFromHere(test.method, test.path, body)
 			request.Header.Set("X-Subrouter-Agent", "kimi")
 			request.Header.Set("X-Subrouter-Session", sessionID)
 			response := httptest.NewRecorder()
@@ -802,7 +802,7 @@ func TestNonReplayableStreamingRefreshFailoverWaitsForTerminalSuccess(t *testing
 					return acct, nil
 				},
 			}
-			request := httptest.NewRequest(http.MethodGet, "/kimi/models", nil)
+			request := requestFromHere(http.MethodGet, "/kimi/models", nil)
 			request.Header.Set("X-Subrouter-Agent", "kimi")
 			request.Header.Set("X-Subrouter-Session", sessionID)
 			response := httptest.NewRecorder()
@@ -864,7 +864,7 @@ func TestReplayableRefreshFailoverRejectsSuccessWhenStickyAssignmentCannotPersis
 			return acct, nil
 		},
 	}
-	request := httptest.NewRequest(http.MethodPost, "/kimi/v1/messages", strings.NewReader(`{"model":"kimi-for-coding","messages":[]}`))
+	request := requestFromHere(http.MethodPost, "/kimi/v1/messages", strings.NewReader(`{"model":"kimi-for-coding","messages":[]}`))
 	request.Header.Set("X-Subrouter-Agent", "kimi")
 	request.Header.Set("X-Subrouter-Session", sessionID)
 	response := httptest.NewRecorder()

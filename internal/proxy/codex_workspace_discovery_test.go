@@ -69,7 +69,7 @@ func TestCodexWorkspaceDiscoveryIncludesTheSelectedWorkspace(t *testing.T) {
 	handler := pluginTestServer(t, upstream)
 
 	for _, path := range []string{"/backend-api/wham/accounts/check", "/backend-api/api/codex/accounts/check"} {
-		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req := requestFromHere(http.MethodGet, path, nil)
 		req.Header.Set("Authorization", "Bearer caller-token")
 		req.Header.Set("ChatGPT-Account-Id", "a1b2c3d4-0000-4000-8000-selected0001")
 		rr := httptest.NewRecorder()
@@ -98,7 +98,7 @@ func TestCodexWorkspaceDiscoveryWithoutASelectedWorkspaceIsForwarded(t *testing.
 	handler := pluginTestServer(t, upstream)
 
 	for name, header := range map[string]string{"absent": "", "malformed": `x"},{"id":"y`} {
-		req := httptest.NewRequest(http.MethodGet, "/backend-api/wham/accounts/check", nil)
+		req := requestFromHere(http.MethodGet, "/backend-api/wham/accounts/check", nil)
 		if header != "" {
 			req.Header.Set("ChatGPT-Account-Id", header)
 		}

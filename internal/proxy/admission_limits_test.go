@@ -548,7 +548,7 @@ func TestAdmissionLimitsFileReachesTheServingGate(t *testing.T) {
 	statuses := make(chan int, 3)
 	for i := range 3 {
 		wg.Go(func() {
-			req := httptest.NewRequest(http.MethodPost, "http://subrouter.local/v1/messages",
+			req := requestFromHere(http.MethodPost, "http://subrouter.local/v1/messages",
 				strings.NewReader(`{"model":"claude-opus-4-8","messages":[]}`))
 			req.Header.Set("Content-Type", "application/json")
 			req.Header.Set("X-Subrouter-Agent", "claude")

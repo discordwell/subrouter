@@ -321,15 +321,12 @@ func TestRouteVisibilityDefaultsToPrivate(t *testing.T) {
 	}
 }
 
-// AllowLoopbackProxyWithoutToken lets a loopback caller spend the pool with NO
-// credential. A request arriving on the public listener from the box itself
-// presents exactly that RemoteAddr, so the exemption must not survive onto the
-// public surface.
-func TestPublicHandlerDropsTheLoopbackProxyExemption(t *testing.T) {
+// A caller on this machine spends the pool with no credential. A request
+// arriving on the public listener from the box itself presents the same
+// RemoteAddr, so that must not hold on the public surface.
+func TestNobodyIsLocalOnThePublicAddress(t *testing.T) {
 	server := Server{
-		Sessions:                       newSessionStore(t),
-		LocalProxyToken:                "proxy-token",
-		AllowLoopbackProxyWithoutToken: true,
+		Sessions: newSessionStore(t),
 	}
 
 	// Same request, both surfaces: loopback, no credential.
@@ -342,7 +339,7 @@ func TestPublicHandlerDropsTheLoopbackProxyExemption(t *testing.T) {
 	privateRec := httptest.NewRecorder()
 	server.Handler().ServeHTTP(privateRec, newReq())
 	if privateRec.Code == http.StatusUnauthorized {
-		t.Fatal("fixture broken: the exemption should still apply on the PRIVATE surface, " +
+		t.Fatal("fixture broken: a caller on this machine should be served on the PRIVATE surface, " +
 			"otherwise this test proves nothing about the public one")
 	}
 

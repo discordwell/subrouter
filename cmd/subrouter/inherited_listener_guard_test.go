@@ -75,7 +75,7 @@ func TestStringGuardMissesWhatTheListenerGuardCatches(t *testing.T) {
 // until the harness timeout. Measured at 600s. A guard whose regression costs
 // ten minutes instead of a millisecond is one people learn to skip.
 func TestPublicListenerRefusesWithoutAProxyToken(t *testing.T) {
-	err := publicListenerRefusal("0.0.0.0:31416", "")
+	err := publicListenerRefusal("0.0.0.0:31416", false)
 	if err == nil {
 		t.Fatal("a public listener with no proxy token was accepted; it would spend the pool " +
 			"for anyone who reaches it")
@@ -84,10 +84,10 @@ func TestPublicListenerRefusesWithoutAProxyToken(t *testing.T) {
 		t.Fatalf("refused for the wrong reason: %v", err)
 	}
 
-	if err := publicListenerRefusal("0.0.0.0:31416", "proxy-token"); err != nil {
+	if err := publicListenerRefusal("0.0.0.0:31416", true); err != nil {
 		t.Fatalf("a configured proxy token was rejected: %v", err)
 	}
-	if err := publicListenerRefusal("", ""); err != nil {
+	if err := publicListenerRefusal("", false); err != nil {
 		t.Fatalf("no public listener should need no token: %v", err)
 	}
 }

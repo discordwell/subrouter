@@ -215,20 +215,10 @@ type Server struct {
 	// Lends is whether other machines can send turns here. Else only this
 	// machine's agents spend its accounts.
 	Lends bool
-	// AllowLoopbackProxyWithoutToken exempts LOOPBACK callers from
-	// LocalProxyToken, mirroring how authorizeAdmin treats loopback on the
-	// admin surface. Off by default; remote callers are never exempt.
-	//
-	// It exists for clients that physically cannot present the token. The
-	// ChatGPT/Codex desktop app is the case in hand: it honours exactly one
-	// override, CODEX_API_BASE_URL, and has no way to set a header or a bearer,
-	// so every /backend-api request it makes is a 401 no matter how the pool is
-	// configured. The alternative was clearing LocalProxyToken outright, which
-	// startup validation rightly refuses (a local-storage config with no secret
-	// is a skipped key ceremony, not a choice) -- and which crash-looped this
-	// daemon when tried. This is the narrower door: same outcome for a loopback
-	// client, no change at all for anything off-box.
-	AllowLoopbackProxyWithoutToken bool
+	// AllowUnauthenticatedProxy serves turns to callers from other machines
+	// without a token, at the private address and with no proxy token set
+	// (serve's --allow-unauthenticated-proxy).
+	AllowUnauthenticatedProxy bool
 
 	// PublicRateLimit controls the limiter on the PUBLIC listener only. Empty
 	// means observe: log what would have been refused, refuse nothing. See

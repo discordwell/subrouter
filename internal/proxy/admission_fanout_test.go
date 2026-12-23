@@ -53,7 +53,7 @@ func TestTrafficReportsPerSessionFanOutWithoutTheSessionID(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			req := httptest.NewRequest(http.MethodPost, "http://subrouter.local/v1/messages",
+			req := requestFromHere(http.MethodPost, "http://subrouter.local/v1/messages",
 				strings.NewReader(`{"model":"claude-opus-4-8","messages":[]}`))
 			req.Header.Set("Content-Type", "application/json")
 			req.Header.Set("X-Subrouter-Agent", "claude")

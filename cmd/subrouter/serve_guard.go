@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/discordwell/subrouter/internal/accesstoken"
 	"github.com/discordwell/subrouter/internal/proxy"
 )
 
@@ -114,26 +115,31 @@ func inheritedListenerNeedsToken(addr net.Addr) bool {
 // until the harness timeout. Measured at 600s for exactly this check. A guard
 // whose regression costs ten minutes of CI instead of a millisecond is a guard
 // people learn to skip.
-func publicListenerRefusal(publicAddr, proxyToken string) error {
+func publicListenerRefusal(publicAddr string, anyToken bool) error {
 	if strings.TrimSpace(publicAddr) == "" {
 		return nil
 	}
-	// The --addr guards never see this listener, and localProxyAuthorized
-	// returns true UNCONDITIONALLY when no proxy token is configured -- so an
-	// unset token here publishes an endpoint that spends the pool for anyone
-	// who finds it.
-	//
-	// The admin token is deliberately not accepted as a substitute:
-	// PublicHandler clears it so the more powerful secret never crosses the
-	// public wire, which would be pointless if its presence unlocked the
-	// listener.
-	if strings.TrimSpace(proxyToken) == "" {
+	// The gate is closed there to a caller with no token, so without any token
+	// nobody could use this address. The shared admin token is no substitute:
+	// it is never valid there.
+	if !anyToken {
 		return fmt.Errorf(
-			"refusing --public-addr %s without a proxy token: the public listener would spend the pooled subscription accounts for anyone who reaches it. Set SUBROUTER_PROXY_TOKEN (the admin token is not accepted here, and is never valid on the public listener)",
+			"refusing --public-addr %s without a proxy token: nobody could use the pool there. Mint a token for each caller with `subrouter token mint`, or set SUBROUTER_PROXY_TOKEN (the admin token is not accepted here, and is never valid on the public listener)",
 			publicAddr,
 		)
 	}
 	return nil
+}
+
+// anyToken reports whether another machine can hold a token for turns here: the shared proxy token, or a row in the token
+// file. An expired and a revoked row count. The daemon then starts, closed to whoever shows no token that is good, and does
+// not end up in a restart loop on the day when the last one runs out.
+func (w *worker) anyToken() bool {
+	if strings.TrimSpace(w.localProxyToken) != "" {
+		return true
+	}
+	counts, err := accesstoken.NewChecker(accesstoken.PathIn(filepath.Dir(*w.sessionPath)), nil).Summary()
+	return err != nil || counts.Active+counts.Revoked+counts.Expired+counts.Unusable > 0
 }
 
 // readMachineSharing reads how many machines may share an account, and checks the public rate limit.
@@ -173,14 +179,14 @@ func (w *worker) inheritedListenerGuard() listenerGuard {
 	// address actually being served. Under socket activation or the supervisor,
 	// this is the only place the two can be compared. There is no admin-token
 	// branch, for the reason the --addr guard has none (owner decision 8).
-	proxyTokenSet := strings.TrimSpace(w.localProxyToken) != ""
+	anyToken := w.anyToken()
 	return func(addr net.Addr) error {
 		if !inheritedListenerNeedsToken(addr) {
 			return nil
 		}
-		if !*w.allowUnauthenticatedProxy && !proxyTokenSet {
+		if !*w.allowUnauthenticatedProxy && !anyToken {
 			return fmt.Errorf(
-				"refusing to serve %s (inherited listener) without a proxy token: every host that can reach it could spend the pooled subscription accounts. Set --proxy-token (or SUBROUTER_PROXY_TOKEN), serve a loopback address, or pass --allow-unauthenticated-proxy",
+				"refusing to serve %s (inherited listener) without a proxy token: every host that can reach it would be a stranger. Mint a token for each with `subrouter token mint`, set SUBROUTER_PROXY_TOKEN, serve a loopback address, or pass --allow-unauthenticated-proxy",
 				addr)
 		}
 		return nil

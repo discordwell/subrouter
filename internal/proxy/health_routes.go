@@ -201,7 +201,7 @@ func (s Server) AccountImportState() string {
 	if s.tenantAccountImportAuthorized ||
 		s.TailnetAuth != nil ||
 		strings.TrimSpace(s.AccountImportToken) != "" ||
-		strings.TrimSpace(s.AdminToken) != "" {
+		strings.TrimSpace(s.AdminToken) != "" || s.AccessTokens.HasAdmin() {
 		return AccountImportEnabled
 	}
 	return AccountImportDisabled

@@ -339,7 +339,7 @@ func TestAForwardedTurnIsReadAsForwardedUnderTheReverseProxy(t *testing.T) {
 				MaxBodyBytes:        1 << 20,
 				ClientRetryAfterMax: time.Minute,
 			}
-			req := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(`{"model":"claude-opus-4-8","messages":[{"role":"user","content":"hi"}]}`))
+			req := requestFromHere(http.MethodPost, "/v1/messages", strings.NewReader(`{"model":"claude-opus-4-8","messages":[{"role":"user","content":"hi"}]}`))
 			req.Header.Set("Content-Type", "application/json")
 			req.Header.Set("X-Subrouter-Agent", "claude")
 			req.Header.Set("X-Subrouter-Session", "credit")

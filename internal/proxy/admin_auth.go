@@ -286,12 +286,6 @@ func (s Server) trustedLoopbackAdminRequest(r *http.Request) bool {
 // accepted the admin token as its ONLY credential would therefore be inviting
 // the more powerful secret onto the wire for no extra capability.
 //
-// It needs a CONFIGURED proxy token. localProxyAuthorized opens for everyone
-// when none is set -- right for the local spend path, wrong for the account
-// roster on a listener the internet reaches. serve already refuses
-// --public-addr without a proxy token; this keeps the roster closed even for a
-// PublicHandler built some other way.
-//
 // A named MEMBERSHIP token passes the proxy gate and is refused here with 403
 // (PATCHES §43): it spends the pool and nothing else, and the roster is the
 // leak the static token has. A named PEER token (§43.1) reads the route only
@@ -304,29 +298,27 @@ func (s Server) trustedLoopbackAdminRequest(r *http.Request) bool {
 // and it is the one static-token use no proxy request line shows.
 func (s Server) requireProxyToken(next func(http.ResponseWriter, *http.Request), peerMayRead bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if strings.TrimSpace(s.LocalProxyToken) != "" {
-			if caller, ok := s.proxyCaller(r); ok {
-				refusal := ""
-				switch {
-				case caller.role == accesstoken.RoleMembership:
-					refusal = "a membership access token spends the pool; it cannot read the account roster"
-				case caller.role == accesstoken.RolePeer && !peerMayRead:
-					refusal = "a peer access token spends the pool and reads usage-status; it cannot list the accounts"
+		if caller, ok := s.proxyCaller(r); ok {
+			refusal := ""
+			switch {
+			case caller.role == accesstoken.RoleMembership:
+				refusal = "a membership access token spends the pool; it cannot read the account roster"
+			case caller.role == accesstoken.RolePeer && !peerMayRead:
+				refusal = "a peer access token spends the pool and reads usage-status; it cannot list the accounts"
+			}
+			if refusal != "" {
+				// A client configured with the wrong token polls this
+				// every few seconds; one line a minute per name says it.
+				if s.Logger != nil && s.AccessTokens.ShouldLog("roster-refused:"+caller.label, time.Minute) {
+					s.Logger.Info("access token refused the account roster", "caller", caller.label,
+						"role", string(caller.role), "path", r.URL.Path, "remote_addr", clientRemoteIP(r))
 				}
-				if refusal != "" {
-					// A client configured with the wrong token polls this
-					// every few seconds; one line a minute per name says it.
-					if s.Logger != nil && s.AccessTokens.ShouldLog("roster-refused:"+caller.label, time.Minute) {
-						s.Logger.Info("access token refused the account roster", "caller", caller.label,
-							"role", string(caller.role), "path", r.URL.Path, "remote_addr", clientRemoteIP(r))
-					}
-					http.Error(w, refusal, http.StatusForbidden)
-					return
-				}
-				s.logRosterRead(caller.label, r)
-				next(w, r)
+				http.Error(w, refusal, http.StatusForbidden)
 				return
 			}
+			s.logRosterRead(caller.label, r)
+			next(w, r)
+			return
 		}
 		http.Error(w, "proxy token required", http.StatusUnauthorized)
 	}
@@ -457,9 +449,8 @@ func (s Server) adminGranted(r *http.Request) bool {
 	if s.publicSurface {
 		// Nothing is admin on the internet-facing listener: not loopback (a
 		// relay on the box presents 127.0.0.1), not a store-handshake
-		// connection, and above all not the tokenless fallback below, which
-		// would read PublicHandler's blanked AdminToken as "none configured".
-		// With --public-admin, a named admin-role token is, and nothing else
+		// connection, and not the tokenless fallback below. A named admin-role
+		// token is, over the tailnet or with --public-admin, and nothing else
 		// (PATCHES §43.1).
 		return s.publicAdminGranted(r)
 	}
@@ -497,19 +488,10 @@ func (s Server) adminGranted(r *http.Request) bool {
 		// access to anything that can route to the port.
 		return s.matchesConfiguredAdminToken(r)
 	}
-	if strings.TrimSpace(s.AdminToken) == "" {
-		// Upstream's tokenless fallback (owner decision 8, 2026-09 merge round
-		// 2): preserve explicitly unsecured legacy/local configurations, but
-		// never let a scoped import token become the only barrier around
-		// remote admin APIs. It applies to the PRIVATE handler only --
-		// publicSurface returns above, and even with --public-admin its answer
-		// there is publicAdminGranted -- so it cannot expose
-		// drain/import/delete to the internet.
-		// A named admin token (PATCHES §43) is admin here too, including when
-		// the import token closes the fallback.
-		return strings.TrimSpace(s.AccountImportToken) == "" || s.matchesConfiguredAdminToken(r)
-	}
-	return s.matchesConfiguredAdminToken(r)
+	// Upstream's tokenless fallback (owner decision 8, 2026-09 merge round 2)
+	// is for the private address of a daemon that never had an administrator's
+	// token. publicSurface returns above.
+	return s.administrationIsOpen() || s.matchesConfiguredAdminToken(r)
 }
 
 func (s Server) localProxyAuthorized(r *http.Request) bool {

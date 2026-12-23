@@ -1,0 +1,100 @@
+== no token at all
+here: nothing=TALURC an_empty_bearer=TALURC a_wrong_token=TALURC shared_proxy=TALURC shared_admin=TALURC import=TALURC live_admin=TALURC live_peer=TALURC live_membership=TALURC revoked_admin=TALURC expired_admin=TALURC
+a web page here: nothing=T an_empty_bearer=T a_wrong_token=T shared_proxy=T shared_admin=T import=T live_admin=T live_peer=T live_membership=T revoked_admin=T expired_admin=T
+tailnet, private: nothing=ALURC an_empty_bearer=ALURC a_wrong_token=ALURC shared_proxy=ALURC shared_admin=ALURC import=ALURC live_admin=ALURC live_peer=ALURC live_membership=ALURC revoked_admin=ALURC expired_admin=ALURC
+this network, private: nothing=ALURC an_empty_bearer=ALURC a_wrong_token=ALURC shared_proxy=ALURC shared_admin=ALURC import=ALURC live_admin=ALURC live_peer=ALURC live_membership=ALURC revoked_admin=ALURC expired_admin=ALURC
+tailnet, public: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=- shared_admin=- import=- live_admin=- live_peer=- live_membership=- revoked_admin=- expired_admin=-
+internet, public: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=- shared_admin=- import=- live_admin=- live_peer=- live_membership=- revoked_admin=- expired_admin=-
+internet, public, by a tailnet source: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=- shared_admin=- import=- live_admin=- live_peer=- live_membership=- revoked_admin=- expired_admin=-
+this machine, public: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=- shared_admin=- import=- live_admin=- live_peer=- live_membership=- revoked_admin=- expired_admin=-
+this machine, public, by its tailnet address: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=- shared_admin=- import=- live_admin=- live_peer=- live_membership=- revoked_admin=- expired_admin=-
+== shared tokens and rows, a box today
+here: nothing=ALURC an_empty_bearer=ALURC a_wrong_token=ALURC shared_proxy=TALURC shared_admin=TALURIC import=ALURIC live_admin=TALURIC live_peer=TALURC live_membership=TALURC revoked_admin=ALURC expired_admin=ALURC
+a web page here: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=T shared_admin=TALURIC import=I live_admin=TALURIC live_peer=TU live_membership=T revoked_admin=- expired_admin=-
+tailnet, private: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=T shared_admin=TALURIC import=I live_admin=TALURIC live_peer=TU live_membership=T revoked_admin=- expired_admin=-
+this network, private: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=T shared_admin=TALURIC import=I live_admin=TALURIC live_peer=TU live_membership=T revoked_admin=- expired_admin=-
+tailnet, public: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=TUR shared_admin=- import=- live_admin=AURIC live_peer=TU live_membership=T revoked_admin=- expired_admin=-
+internet, public: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=TUR shared_admin=- import=- live_admin=- live_peer=TU live_membership=T revoked_admin=- expired_admin=-
+internet, public, by a tailnet source: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=TUR shared_admin=- import=- live_admin=- live_peer=TU live_membership=T revoked_admin=- expired_admin=-
+this machine, public: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=TUR shared_admin=- import=- live_admin=- live_peer=TU live_membership=T revoked_admin=- expired_admin=-
+this machine, public, by its tailnet address: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=TUR shared_admin=- import=- live_admin=- live_peer=TU live_membership=T revoked_admin=- expired_admin=-
+== rows alone, a box after the import
+here: nothing=TALURC an_empty_bearer=TALURC a_wrong_token=TALURC shared_proxy=TALURC shared_admin=TALURC import=TALURC live_admin=TALURIC live_peer=TALURC live_membership=TALURC revoked_admin=TALURC expired_admin=TALURC
+a web page here: nothing=T an_empty_bearer=T a_wrong_token=T shared_proxy=T shared_admin=T import=T live_admin=TALURIC live_peer=TU live_membership=T revoked_admin=T expired_admin=T
+tailnet, private: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=- shared_admin=- import=- live_admin=TALURIC live_peer=TU live_membership=T revoked_admin=- expired_admin=-
+this network, private: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=- shared_admin=- import=- live_admin=TALURIC live_peer=TU live_membership=T revoked_admin=- expired_admin=-
+tailnet, public: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=- shared_admin=- import=- live_admin=AURIC live_peer=TU live_membership=T revoked_admin=- expired_admin=-
+internet, public: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=- shared_admin=- import=- live_admin=- live_peer=TU live_membership=T revoked_admin=- expired_admin=-
+internet, public, by a tailnet source: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=- shared_admin=- import=- live_admin=- live_peer=TU live_membership=T revoked_admin=- expired_admin=-
+this machine, public: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=- shared_admin=- import=- live_admin=- live_peer=TU live_membership=T revoked_admin=- expired_admin=-
+this machine, public, by its tailnet address: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=- shared_admin=- import=- live_admin=- live_peer=TU live_membership=T revoked_admin=- expired_admin=-
+== rows without an administrator
+here: nothing=TALURC an_empty_bearer=TALURC a_wrong_token=TALURC shared_proxy=TALURC shared_admin=TALURC import=TALURC live_admin=TALURC live_peer=TALURC live_membership=TALURC revoked_admin=TALURC expired_admin=TALURC
+a web page here: nothing=T an_empty_bearer=T a_wrong_token=T shared_proxy=T shared_admin=T import=T live_admin=T live_peer=T live_membership=T revoked_admin=T expired_admin=T
+tailnet, private: nothing=ALURC an_empty_bearer=ALURC a_wrong_token=ALURC shared_proxy=ALURC shared_admin=ALURC import=ALURC live_admin=ALURC live_peer=ALURC live_membership=ALURC revoked_admin=ALURC expired_admin=ALURC
+this network, private: nothing=ALURC an_empty_bearer=ALURC a_wrong_token=ALURC shared_proxy=ALURC shared_admin=ALURC import=ALURC live_admin=ALURC live_peer=ALURC live_membership=ALURC revoked_admin=ALURC expired_admin=ALURC
+tailnet, public: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=- shared_admin=- import=- live_admin=- live_peer=- live_membership=- revoked_admin=- expired_admin=-
+internet, public: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=- shared_admin=- import=- live_admin=- live_peer=- live_membership=- revoked_admin=- expired_admin=-
+internet, public, by a tailnet source: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=- shared_admin=- import=- live_admin=- live_peer=- live_membership=- revoked_admin=- expired_admin=-
+this machine, public: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=- shared_admin=- import=- live_admin=- live_peer=- live_membership=- revoked_admin=- expired_admin=-
+this machine, public, by its tailnet address: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=- shared_admin=- import=- live_admin=- live_peer=- live_membership=- revoked_admin=- expired_admin=-
+== a revoked administrator alone
+here: nothing=TALURC an_empty_bearer=TALURC a_wrong_token=TALURC shared_proxy=TALURC shared_admin=TALURC import=TALURC live_admin=TALURC live_peer=TALURC live_membership=TALURC revoked_admin=TALURC expired_admin=TALURC
+a web page here: nothing=T an_empty_bearer=T a_wrong_token=T shared_proxy=T shared_admin=T import=T live_admin=T live_peer=T live_membership=T revoked_admin=T expired_admin=T
+tailnet, private: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=- shared_admin=- import=- live_admin=- live_peer=- live_membership=- revoked_admin=- expired_admin=-
+this network, private: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=- shared_admin=- import=- live_admin=- live_peer=- live_membership=- revoked_admin=- expired_admin=-
+tailnet, public: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=- shared_admin=- import=- live_admin=- live_peer=- live_membership=- revoked_admin=- expired_admin=-
+internet, public: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=- shared_admin=- import=- live_admin=- live_peer=- live_membership=- revoked_admin=- expired_admin=-
+internet, public, by a tailnet source: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=- shared_admin=- import=- live_admin=- live_peer=- live_membership=- revoked_admin=- expired_admin=-
+this machine, public: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=- shared_admin=- import=- live_admin=- live_peer=- live_membership=- revoked_admin=- expired_admin=-
+this machine, public, by its tailnet address: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=- shared_admin=- import=- live_admin=- live_peer=- live_membership=- revoked_admin=- expired_admin=-
+== an expired administrator alone
+here: nothing=TALURC an_empty_bearer=TALURC a_wrong_token=TALURC shared_proxy=TALURC shared_admin=TALURC import=TALURC live_admin=TALURC live_peer=TALURC live_membership=TALURC revoked_admin=TALURC expired_admin=TALURC
+a web page here: nothing=T an_empty_bearer=T a_wrong_token=T shared_proxy=T shared_admin=T import=T live_admin=T live_peer=T live_membership=T revoked_admin=T expired_admin=T
+tailnet, private: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=- shared_admin=- import=- live_admin=- live_peer=- live_membership=- revoked_admin=- expired_admin=-
+this network, private: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=- shared_admin=- import=- live_admin=- live_peer=- live_membership=- revoked_admin=- expired_admin=-
+tailnet, public: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=- shared_admin=- import=- live_admin=- live_peer=- live_membership=- revoked_admin=- expired_admin=-
+internet, public: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=- shared_admin=- import=- live_admin=- live_peer=- live_membership=- revoked_admin=- expired_admin=-
+internet, public, by a tailnet source: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=- shared_admin=- import=- live_admin=- live_peer=- live_membership=- revoked_admin=- expired_admin=-
+this machine, public: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=- shared_admin=- import=- live_admin=- live_peer=- live_membership=- revoked_admin=- expired_admin=-
+this machine, public, by its tailnet address: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=- shared_admin=- import=- live_admin=- live_peer=- live_membership=- revoked_admin=- expired_admin=-
+== an import token alone
+here: nothing=TALURC an_empty_bearer=TALURC a_wrong_token=TALURC shared_proxy=TALURC shared_admin=TALURC import=TALURIC live_admin=TALURC live_peer=TALURC live_membership=TALURC revoked_admin=TALURC expired_admin=TALURC
+a web page here: nothing=T an_empty_bearer=T a_wrong_token=T shared_proxy=T shared_admin=T import=TI live_admin=T live_peer=T live_membership=T revoked_admin=T expired_admin=T
+tailnet, private: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=- shared_admin=- import=I live_admin=- live_peer=- live_membership=- revoked_admin=- expired_admin=-
+this network, private: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=- shared_admin=- import=I live_admin=- live_peer=- live_membership=- revoked_admin=- expired_admin=-
+tailnet, public: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=- shared_admin=- import=- live_admin=- live_peer=- live_membership=- revoked_admin=- expired_admin=-
+internet, public: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=- shared_admin=- import=- live_admin=- live_peer=- live_membership=- revoked_admin=- expired_admin=-
+internet, public, by a tailnet source: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=- shared_admin=- import=- live_admin=- live_peer=- live_membership=- revoked_admin=- expired_admin=-
+this machine, public: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=- shared_admin=- import=- live_admin=- live_peer=- live_membership=- revoked_admin=- expired_admin=-
+this machine, public, by its tailnet address: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=- shared_admin=- import=- live_admin=- live_peer=- live_membership=- revoked_admin=- expired_admin=-
+== a token file that cannot be read
+here: nothing=TALURC an_empty_bearer=TALURC a_wrong_token=TALURC shared_proxy=TALURC shared_admin=TALURC import=TALURC live_admin=TALURC live_peer=TALURC live_membership=TALURC revoked_admin=TALURC expired_admin=TALURC
+a web page here: nothing=T an_empty_bearer=T a_wrong_token=T shared_proxy=T shared_admin=T import=T live_admin=T live_peer=T live_membership=T revoked_admin=T expired_admin=T
+tailnet, private: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=- shared_admin=- import=- live_admin=- live_peer=- live_membership=- revoked_admin=- expired_admin=-
+this network, private: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=- shared_admin=- import=- live_admin=- live_peer=- live_membership=- revoked_admin=- expired_admin=-
+tailnet, public: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=- shared_admin=- import=- live_admin=- live_peer=- live_membership=- revoked_admin=- expired_admin=-
+internet, public: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=- shared_admin=- import=- live_admin=- live_peer=- live_membership=- revoked_admin=- expired_admin=-
+internet, public, by a tailnet source: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=- shared_admin=- import=- live_admin=- live_peer=- live_membership=- revoked_admin=- expired_admin=-
+this machine, public: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=- shared_admin=- import=- live_admin=- live_peer=- live_membership=- revoked_admin=- expired_admin=-
+this machine, public, by its tailnet address: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=- shared_admin=- import=- live_admin=- live_peer=- live_membership=- revoked_admin=- expired_admin=-
+== shared tokens and rows, public_admin on
+here: nothing=ALURC an_empty_bearer=ALURC a_wrong_token=ALURC shared_proxy=TALURC shared_admin=TALURIC import=ALURIC live_admin=TALURIC live_peer=TALURC live_membership=TALURC revoked_admin=ALURC expired_admin=ALURC
+a web page here: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=T shared_admin=TALURIC import=I live_admin=TALURIC live_peer=TU live_membership=T revoked_admin=- expired_admin=-
+tailnet, private: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=T shared_admin=TALURIC import=I live_admin=TALURIC live_peer=TU live_membership=T revoked_admin=- expired_admin=-
+this network, private: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=T shared_admin=TALURIC import=I live_admin=TALURIC live_peer=TU live_membership=T revoked_admin=- expired_admin=-
+tailnet, public: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=TUR shared_admin=- import=- live_admin=AURIC live_peer=TU live_membership=T revoked_admin=- expired_admin=-
+internet, public: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=TUR shared_admin=- import=- live_admin=AURIC live_peer=TU live_membership=T revoked_admin=- expired_admin=-
+internet, public, by a tailnet source: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=TUR shared_admin=- import=- live_admin=AURIC live_peer=TU live_membership=T revoked_admin=- expired_admin=-
+this machine, public: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=TUR shared_admin=- import=- live_admin=AURIC live_peer=TU live_membership=T revoked_admin=- expired_admin=-
+this machine, public, by its tailnet address: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=TUR shared_admin=- import=- live_admin=AURIC live_peer=TU live_membership=T revoked_admin=- expired_admin=-
+== rows alone, public_admin on
+here: nothing=TALURC an_empty_bearer=TALURC a_wrong_token=TALURC shared_proxy=TALURC shared_admin=TALURC import=TALURC live_admin=TALURIC live_peer=TALURC live_membership=TALURC revoked_admin=TALURC expired_admin=TALURC
+a web page here: nothing=T an_empty_bearer=T a_wrong_token=T shared_proxy=T shared_admin=T import=T live_admin=TALURIC live_peer=TU live_membership=T revoked_admin=T expired_admin=T
+tailnet, private: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=- shared_admin=- import=- live_admin=TALURIC live_peer=TU live_membership=T revoked_admin=- expired_admin=-
+this network, private: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=- shared_admin=- import=- live_admin=TALURIC live_peer=TU live_membership=T revoked_admin=- expired_admin=-
+tailnet, public: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=- shared_admin=- import=- live_admin=AURIC live_peer=TU live_membership=T revoked_admin=- expired_admin=-
+internet, public: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=- shared_admin=- import=- live_admin=AURIC live_peer=TU live_membership=T revoked_admin=- expired_admin=-
+internet, public, by a tailnet source: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=- shared_admin=- import=- live_admin=AURIC live_peer=TU live_membership=T revoked_admin=- expired_admin=-
+this machine, public: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=- shared_admin=- import=- live_admin=AURIC live_peer=TU live_membership=T revoked_admin=- expired_admin=-
+this machine, public, by its tailnet address: nothing=- an_empty_bearer=- a_wrong_token=- shared_proxy=- shared_admin=- import=- live_admin=AURIC live_peer=TU live_membership=T revoked_admin=- expired_admin=-

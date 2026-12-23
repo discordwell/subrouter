@@ -79,7 +79,7 @@ func TestPluginListPageTwoIsNeverPageOne(t *testing.T) {
 	handler := pluginTestServer(t, upstream)
 
 	for _, scope := range []string{"USER", "GLOBAL", "WORKSPACE", "USER"} {
-		req := httptest.NewRequest(http.MethodGet, "/backend-api/ps/plugins/installed?scope="+scope, nil)
+		req := requestFromHere(http.MethodGet, "/backend-api/ps/plugins/installed?scope="+scope, nil)
 		rr := httptest.NewRecorder()
 		handler.ServeHTTP(rr, req)
 		if rr.Code != http.StatusOK {
@@ -108,7 +108,7 @@ func TestSequentialIdenticalPluginRequestsEachReachUpstream(t *testing.T) {
 	handler := pluginTestServer(t, upstream)
 
 	for i := 0; i < 3; i++ {
-		req := httptest.NewRequest(http.MethodGet, "/backend-api/ps/plugins/installed?scope=USER", nil)
+		req := requestFromHere(http.MethodGet, "/backend-api/ps/plugins/installed?scope=USER", nil)
 		rr := httptest.NewRecorder()
 		handler.ServeHTTP(rr, req)
 		if rr.Code != http.StatusOK {
@@ -230,7 +230,7 @@ func TestCatalogWalkFailureIsAnErrorNotAPartialBody(t *testing.T) {
 	defer upstream.Close()
 	handler := pluginTestServer(t, upstream)
 
-	req := httptest.NewRequest(http.MethodGet, "/backend-api/ps/plugins/list?scope=GLOBAL&limit=1", nil)
+	req := requestFromHere(http.MethodGet, "/backend-api/ps/plugins/list?scope=GLOBAL&limit=1", nil)
 	rr := httptest.NewRecorder()
 	handler.ServeHTTP(rr, req)
 	if rr.Code < 500 {
@@ -264,7 +264,7 @@ func TestLeaderDisconnectDoesNotCancelSharedWalk(t *testing.T) {
 	defer upstream.Close()
 	handler := pluginTestServer(t, upstream)
 
-	req := httptest.NewRequest(http.MethodGet, "/backend-api/ps/plugins/list?scope=GLOBAL&limit=1", nil).WithContext(leaderCtx)
+	req := requestFromHere(http.MethodGet, "/backend-api/ps/plugins/list?scope=GLOBAL&limit=1", nil).WithContext(leaderCtx)
 	rr := httptest.NewRecorder()
 	handler.ServeHTTP(rr, req)
 

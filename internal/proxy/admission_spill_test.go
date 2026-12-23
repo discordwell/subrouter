@@ -84,7 +84,7 @@ func (f *admissionSpillFixture) send(t *testing.T, sessionID string) *httptest.R
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	req := httptest.NewRequest(http.MethodPost, "http://subrouter.local/v1/messages",
+	req := requestFromHere(http.MethodPost, "http://subrouter.local/v1/messages",
 		strings.NewReader(`{"model":"claude-opus-4-8","messages":[]}`)).WithContext(ctx)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Subrouter-Agent", "claude")

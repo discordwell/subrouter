@@ -20,9 +20,10 @@ import "net/http"
 //
 //   - Admin over the public listener, behind an explicit opt-in
 //     (Server.PublicAdmin, serve's --public-admin / SUBROUTER_PUBLIC_ADMIN=1).
-//     Off -- the default -- nothing here changes what the public listener
-//     serves. On, the routes marked publicAdmin in the route table are mounted
-//     there too, and ONLY a named admin-role token opens them, through
+//     The routes marked publicAdmin in the route table are mounted there, and
+//     ONLY a named admin-role token opens them: from the internet with the
+//     opt-in, and over the tailnet without it too (adminOverTailnet), as the
+//     private address takes it. Every grant goes through
 //     publicAdminGranted: the public copy has already dropped the static admin
 //     and import tokens, the tailnet authorizer and the loopback exemption
 //     (publicSurfaceServer), the import gate asks publicAdminGranted and
@@ -41,7 +42,8 @@ import "net/http"
 //	named peer        private            yes     no (401)       no
 //	named peer        public             yes     yes            no
 //	named admin       private            yes     yes            yes
-//	named admin       public             no      no             no (404)
+//	named admin       public, internet   no      no             no (404)
+//	named admin       public, tailnet    no      yes            yes
 //	named admin       public + opt-in    no      yes            yes
 
 // loopbackPeer reports a caller whose socket peer is loopback, on the PRIVATE
@@ -57,14 +59,11 @@ func (s Server) loopbackPeer(r *http.Request) bool {
 
 // publicAdminGranted is every admin grant on the public listener -- authorizeAdmin
 // and the import gate (requireAccountImportAuth) both ask it there and nothing
-// else: nothing, unless serve opted in, and then an active named admin-role
-// token and nothing else. The browser checks still run first (PATCHES §29): a
+// else: an active named admin-role token where one is taken
+// (takesNamedAdmin), and nothing else. The browser checks still run first (PATCHES §29): a
 // cross-site page gets no further here than it does privately.
 func (s Server) publicAdminGranted(r *http.Request) bool {
-	if !s.publicSurface || !s.PublicAdmin {
-		return false
-	}
-	if !adminBrowserSignalsAllowed(r) {
+	if !s.publicSurface || !adminBrowserSignalsAllowed(r) {
 		return false
 	}
 	_, ok := s.namedAdminToken(r)

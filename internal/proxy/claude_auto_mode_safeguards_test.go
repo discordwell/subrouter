@@ -51,7 +51,7 @@ func TestClaudeAutoModeSafeguardsPassThrough(t *testing.T) {
 		Sessions:     store,
 		MaxBodyBytes: 1 << 20,
 	}.Handler()
-	req := httptest.NewRequest(http.MethodPost, "http://subrouter.local/v1/messages", strings.NewReader(requestBody))
+	req := requestFromHere(http.MethodPost, "http://subrouter.local/v1/messages", strings.NewReader(requestBody))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Anthropic-Version", "2023-06-01")
 	req.Header.Add("Anthropic-Beta", "dangerous-tool-use-2026-09-03")
