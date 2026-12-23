@@ -118,6 +118,11 @@ func newLab(dir string, ca authority) *Lab {
 		m := l.me()
 		return m != nil && m.full.Load() && name != m.log.Name() && !strings.HasPrefix(filepath.Base(name), "said")
 	}
+	os.EdgeWritten = func(name string) {
+		if l.me() != nil {
+			_ = os.Chtimes(name, time.Now(), time.Now()) // the system's clock hardly moves while hours pass here
+		}
+	}
 	os.EdgeOpens = func(name string) error {
 		if m := l.me(); m != nil {
 			if dir, _ := m.tooMany.Load().(string); dir != "" && strings.HasPrefix(name, dir) {
