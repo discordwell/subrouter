@@ -4,6 +4,7 @@ package edge
 
 import (
 	"fmt"
+	"math/rand/v2"
 	"strings"
 	"time"
 )
@@ -148,6 +149,53 @@ var knows = []Scenario{
 			s.say("the five hours of b1 rolled %d minutes ago, and nobody typed since: the chat that lives there goes on on %s", int(quiet.Minutes()), strings.Split(c.was, "-")[0])
 			mac.leaves()
 			box.leaves()
+		}
+	}},
+	{"how-often-a-page-that-refuses-is-asked", virtual, func(s *Stage) {
+		// Whoever asks again and again is refused for longer. Nobody sees these questions, so they are counted here.
+		n := 0
+		for _, codex := range []bool{false, true} {
+			for _, c := range []struct {
+				words              string
+				looks, works, anew bool
+			}{{"nobody looks or works", false, false, false}, {"somebody looks every minute", true, false, false}, {"a chat works", false, true, false}, {"nobody looks or works, and the daemon has just started", false, false, true}, {"a chat works, and the daemon has just started", false, true, true}} {
+				m := s.lab.machine(fmt.Sprintf("m%d", n))
+				m.up()
+				a, b := &Account{Name: fmt.Sprintf("a%d", n), Codex: codex, Week: 30}, &Account{Name: fmt.Sprintf("b%d", n), Codex: codex, Week: 40}
+				m.hold(a, b)
+				if c.looks {
+					s.watch(m)
+				}
+				time.Sleep(10 * time.Minute)
+				s.set(a.Name, func(a *Account) { a.NoUsage = true })
+				time.Sleep(time.Minute)
+				if c.anew {
+					m.restart()
+				}
+				s.mu.Lock()
+				before := a.asked
+				s.mu.Unlock()
+				s.quietly(func() {
+					chat := m.chat(fmt.Sprintf("s%d", n), map[bool]string{false: opus, true: gpt}[codex])
+					for began := time.Now(); time.Since(began) < time.Hour; time.Sleep(time.Minute) {
+						if c.works {
+							chat.turn()
+						}
+					}
+				})
+				s.mu.Lock()
+				asked := a.asked - before
+				s.mu.Unlock()
+				about := "under ten times"
+				for _, times := range []int{10, 30, 60, 120, 300, 600} {
+					if asked >= times {
+						about = fmt.Sprintf("over %d times", times)
+					}
+				}
+				s.say("%s refuses to show the limits of an account for an hour, and %s: it is asked %s", map[bool]string{false: "Anthropic", true: "OpenAI"}[codex], c.words, about)
+				m.leaves()
+				n++
+			}
 		}
 	}},
 	{"what-a-daemon-knows-when-it-starts", virtual, func(s *Stage) {
@@ -357,4 +405,80 @@ var knows = []Scenario{
 			}()), idle: true, lasts: 5},
 		})
 	}},
+}
+
+// hears is a world in which a daemon can't go by the last reading alone. Its accounts are counted in every way that the providers
+// have, their usage pages refuse, lag behind or leave something out for a while, limits come back early, logins are barred and
+// renewed, and the laptop and its box are quiet for hours and start anew in between. Somebody looks at both.
+func (l *Lab) hears(draw *rand.Rand) {
+	mac, box := l.machine("mac"), l.machine("box").box()
+	seconds := func(from, to int) time.Duration { return time.Duration(from+draw.IntN(to-from)) * time.Second }
+	with := Mix{codex: true, titles: draw.IntN(3) == 0}
+	var all []*Account
+	for i, m := range []*Machine{mac, box} {
+		m.up()
+		mine := append(l.claude(draw, []string{"m", "b"}[i], 2+draw.IntN(2)), l.codex(draw, []string{"mx", "bx"}[i], 1+draw.IntN(2))...)
+		for _, a := range mine {
+			switch what := draw.IntN(6); {
+			case a.Codex && what < 3:
+				a.Meters = []string{weekFirst, byMonth, byUse}[what]
+				if a.Meters != weekFirst {
+					a.WeekRolls = l.began.Add(time.Duration(2+draw.IntN(600)) * time.Hour)
+				}
+			case !a.Codex && what < 3:
+				a.FableRolls = l.began.Add(time.Duration(2+draw.IntN(150)) * time.Hour)
+			case !a.Codex && what == 3:
+				a.Plan = []string{"max", "pro"}[draw.IntN(2)]
+			}
+			if draw.IntN(3) == 0 {
+				a.LoginFor = time.Duration(65+draw.IntN(120)) * time.Minute
+			}
+		}
+		m.hold(mine...)
+		all = append(all, mine...)
+	}
+	mac.knows(box)
+	for _, m := range []*Machine{mac, box} {
+		(&Stage{World: l.World, lab: l}).watch(m)
+	}
+	// Each comes over some account for a while, and what follows from it comes when somebody types again.
+	over := func(d time.Duration, on, off func(*Account)) func() {
+		a := all[draw.IntN(len(all))]
+		return func() {
+			l.tape.line("==== something comes over %s for %v", a.Name, d)
+			l.set(a.Name, on)
+			time.AfterFunc(d, func() { l.set(a.Name, off) })
+		}
+	}
+	long := func() time.Duration { return seconds(5*60, 150*60) }
+	unread := func() func() {
+		return over(long(), func(a *Account) { a.NoUsage = true }, func(a *Account) { a.NoUsage = false })
+	}
+	some := []*Machine{mac, box}[draw.IntN(2)]
+	l.happens(draw, 6+draw.IntN(8), mac.deploy, box.deploy, mac.restart, box.restart, some.pause(draw), unread(), unread(),
+		func() { // one after the other: the page fails, and the daemon starts anew before it answers again
+			for _, a := range all {
+				if a.machine == some.id {
+					l.set(a.Name, func(a *Account) { a.NoUsage = true })
+				}
+			}
+			time.Sleep(20 * time.Minute)
+			some.restart()
+			time.Sleep(20 * time.Minute)
+			for _, a := range all {
+				l.set(a.Name, func(a *Account) { a.NoUsage = false })
+			}
+		},
+		over(long(), func(a *Account) { a.old(2 * time.Hour) }, func(a *Account) { a.before, a.catchesUp = nil, time.Now() }),
+		over(long(), func(a *Account) { a.Silent = []string{"the week", "an error", "a web page"}[len(a.Name)%3] }, func(a *Account) { a.Silent = "" }),
+		over(long(), func(a *Account) { a.BarredTurns = !a.Codex }, func(a *Account) { a.BarredTurns = false; a.told = false }),
+		over(long(), func(a *Account) { a.WorkspaceFull = a.Codex }, func(a *Account) { a.WorkspaceFull = false }),
+		func() { // somebody uses up the five hours of one elsewhere
+			a := all[draw.IntN(len(all))]
+			l.set(a.Name, func(a *Account) { a.Five = 100 })
+		},
+		func() { // a provider gives a week back early
+			l.set(all[0].Name, func(a *Account) { a.Week, a.Five, a.Fable = 0, 0, 0 })
+		})
+	l.busyDay(draw, with, mac)
 }

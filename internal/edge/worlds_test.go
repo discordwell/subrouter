@@ -283,6 +283,7 @@ var kinds = []Kind{
 			func() { mac.lid(long) })
 		l.busyDay(draw, with, mac)
 	}},
+	{"hearsay", (*Lab).hears},
 	{"rented", func(l *Lab, draw *rand.Rand) {
 		with := l.mix(draw)
 		one, two := l.boxes(l.some(draw, with, "b", 1+draw.IntN(2)), l.some(draw, with, "c", 1+draw.IntN(3)))
