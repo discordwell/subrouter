@@ -36,7 +36,7 @@ $ sr status
     Account         Plan              Week  5h  Rolls   Status            
     ──────────────  ────────────────  ────  ──  ──────  ──────────────────
     c3@example.com  self_serve_bu...    0%      16d16h  spend cap reached 
-    c2@example.com  Plus ($20)         40%  0%  2d12h   5h out, back 2h54m
+    c2@example.com  Plus ($20)         40%  0%  2d12h   5h out, back 2h53m
     c1@example.com  Plus ($20)          0%      1d6h    week out          
     
     Total: 3 Codex (3 accounts)
