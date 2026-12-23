@@ -18,5 +18,8 @@ Codex: the workspace of a plan has spent its money, and the plan's own limits re
 Codex on its socket: the same: new chats go gpt-5.6-codex to bbbbbbbbbbbbbbbbbb, and the first refuses 1 more
   provider renews a10
   provider renews b10
+Codex on its socket: the plan has not the model: new chats go gpt-5.6-codex to bbbbbbbbbbbbbbbbbb, and the first refuses 9 more
+  provider renews a11
+  provider renews b11
 Codex on its socket: a seat that is billed by use has reached its limit, and the usage page does not show it for two hours: new chats go gpt-5.6-codex to bbbbbbbbbbbbbbbbbb, and the first refuses 0 more
-read usage: a0 a1 a10 a2 a3 a4 a5 a6 a7 a8 a9 b0 b1 b10 b2 b3 b4 b5 b6 b7 b8 b9
+read usage: a0 a1 a10 a11 a2 a3 a4 a5 a6 a7 a8 a9 b0 b1 b10 b11 b2 b3 b4 b5 b6 b7 b8 b9

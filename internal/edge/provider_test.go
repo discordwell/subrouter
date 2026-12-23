@@ -83,6 +83,8 @@ type Account struct {
 	BarredTurns          bool          // the same for turns alone: its usage page answers
 	FailedLists          int           // how many of the next questions for the list of its credits fail
 	Takes                int           // turns at once, 0 for any number
+	Pauses               time.Time     // until then it puts off every turn, and says for how long
+	most                 int           // how many of its turns have run at once
 	Own                  bool          // its login came from its owner's own Codex or went there, so the pool does not serve it
 	InUse                bool          // and his Codex uses it now
 	Setup                string        // a token that is good for a year, renews nothing and may not look up its limits
@@ -436,7 +438,7 @@ func (a *Account) can(model string, now time.Time) bool {
 	if now.Before(a.catchesUp) {
 		return false
 	}
-	if a.Lacks == model || a.Own || a.Dead || a.Barred || a.BarredTurns || a.revoked[a.access] || a.OnHold && !now.Add(2*time.Minute).Before(a.expires) || a.full(model, now) {
+	if a.Lacks == model || now.Before(a.Pauses) || a.Own || a.Dead || a.Barred || a.BarredTurns || a.revoked[a.access] || a.OnHold && !now.Add(2*time.Minute).Before(a.expires) || a.full(model, now) {
 		return false
 	}
 	if strings.Contains(model, "haiku") {
@@ -988,6 +990,8 @@ func (w *World) next(a *Account, id, model string, now time.Time) Answer {
 	switch wall := a.wall(model); {
 	case len(a.Next) > 0:
 		answer, a.Next = a.Next[0], a.Next[1:]
+	case now.Before(a.Pauses):
+		answer.Shed, answer.Wait = true, max(time.Second, a.Pauses.Sub(now).Round(time.Second))
 	case a.Lacks == model:
 		answer.Status = 400
 	case wall != "":
@@ -1084,6 +1088,7 @@ func (w *World) turn(rw http.ResponseWriter, r *http.Request, a *Account, id str
 		resets = int(a.fableRolls().Sub(now).Seconds())
 	}
 	a.running++
+	a.most = max(a.most, a.running)
 	w.mu.Unlock()
 	defer func() { w.mu.Lock(); a.running--; w.mu.Unlock() }()
 	if answer.Hold != nil {
@@ -1282,6 +1287,8 @@ func (w *World) socket(rw http.ResponseWriter, r *http.Request) {
 			return
 		case answer.Wall != "":
 			said = []string{full}
+		case answer.Status == 400 && answer.Type == "":
+			said = []string{fmt.Sprintf(`{"type":"error","status":400,"error":{"type":"invalid_request_error","message":"The '%s' model is not supported when using Codex with a ChatGPT account."}}`, ask.Model)}
 		case answer.Shed:
 			said = []string{fmt.Sprintf(`{"type":"error","status":429,"error":{"type":"rate_limit_exceeded","code":"rate_limit_exceeded","message":"Rate limit reached for requests. Please try again in %ds."}}`, max(1, int(answer.Wait.Seconds())))}
 		case answer.Status != 0:

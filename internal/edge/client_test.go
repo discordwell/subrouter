@@ -592,6 +592,7 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 		return // a turn that was stuck at a deploy is given back after five minutes: PATCHES §151.3
 	}
 	if c.sockets && (failed > 0 || away) && a.Code != 200 {
+		c.turnedAway = c.turnedAway || !couldStay
 		return // Codex opens another socket by itself, five times over
 	}
 	w.mu.Lock()
