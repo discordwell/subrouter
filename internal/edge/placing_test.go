@@ -86,6 +86,7 @@ type lives struct {
 	Session string `json:"session_id"`
 	Account string `json:"account_id"`
 	By      string `json:"served_by"`
+	Peer    string `json:"served_peer"`
 	Remote  string `json:"served_account"`
 }
 
