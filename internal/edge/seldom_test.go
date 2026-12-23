@@ -193,7 +193,8 @@ var seldom = []Scenario{
 		c := mac.chat("p1", opus)
 		c.pin = "b1"
 		c.turn()
-		s.say("$ sr claude move b1 two\n    %s", strings.ReplaceAll(mac.says("claude", "move", "b1", "two"), "\n", "\n    "))
+		moved := strings.Split(mac.says("claude", "move", "b1", "two"), "\n")
+		s.say("$ sr claude move b1 two\n    %s", moved[len(moved)-1])
 		b1.machine = two.id
 		time.Sleep(time.Minute)
 		c.turn()

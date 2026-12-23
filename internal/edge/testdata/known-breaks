@@ -70,3 +70,6 @@ step 19 | served-while-anyone-can | shared-resets | usage_limit_reached
 step 10 | served-while-anyone-can | shared-resets | though
 step 10 | warm-chat-stays | shared-resets | went from
 step 10 | silent-box | shared-resets | went from
+step 10 | silent-box | a-chat-gives-up-on-its-box-and-comes-back | and it still waits though m1-2 has room
+step 10 | silent-box | a-box | no other box has room, and it still waits though
+step 19 | shown-as-told | what-a-refusal-teaches | says that the chat lives on

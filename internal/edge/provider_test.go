@@ -48,9 +48,11 @@ type World struct {
 	// claiming, when set, hears of each reading of an account and of each claim that has just been carried out or refused, and says
 	// how long the provider's answer takes.
 	claiming func(what string) time.Duration
-	turns    map[string]int           // of each chat
-	lasted   map[string]time.Duration // how long the providers themselves took over a turn
-	cut      map[string]bool          // the turns whose answer the provider itself broke off
+	// lost is whether an answer to a machine may have got lost since then, because its way to the providers was cut. w.mu is held.
+	lost   func(machine int32, since time.Time) bool
+	turns  map[string]int           // of each chat
+	lasted map[string]time.Duration // how long the providers themselves took over a turn
+	cut    map[string]bool          // the turns whose answer the provider itself broke off
 }
 
 // Account is one subscription, as its provider keeps it.
@@ -259,7 +261,7 @@ const (
 var providers = []string{"api.anthropic.com", "platform.claude.com", "console.anthropic.com", "chatgpt.com", "auth.openai.com", "api.openai.com"}
 
 func newWorld() *World {
-	return &World{versions: func() string { return "" }, uses: func(int32, int32) bool { return true }, five: 0.22, judge: &Judge{}, tape: &Tape{}, cut: map[string]bool{}, turns: map[string]int{}, lasted: map[string]time.Duration{}}
+	return &World{versions: func() string { return "" }, uses: func(int32, int32) bool { return true }, lost: func(int32, time.Time) bool { return false }, five: 0.22, judge: &Judge{}, tape: &Tape{}, cut: map[string]bool{}, turns: map[string]int{}, lasted: map[string]time.Duration{}}
 }
 
 func (w *World) add(accounts ...*Account) {
@@ -917,7 +919,7 @@ func (w *World) next(a *Account, id, model string, now time.Time) Answer {
 	for _, c := range w.calls {
 		if id != "" && c.Turn == id {
 			try++
-			if c.Kind == "begun" {
+			if from := w.account(c.Account); c.Kind == "begun" && !(from != nil && from.machine == a.machine && w.lost(a.machine, c.At)) {
 				w.judge.broke(answerWhole, "%s was sent to %s after its answer had begun on %s%s", id, a.Name, c.Account, w.versions())
 			}
 		}
