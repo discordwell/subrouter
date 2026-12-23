@@ -19,6 +19,7 @@ import (
 type knownBreak struct {
 	step, promise, where, words string
 	seen                        int
+	worlds                      map[string]int // how often it came up in each world, and what came first there
 }
 
 var (
@@ -57,12 +58,16 @@ func readKnownBreaks() error {
 	return nil
 }
 
-func known(where string, b Broken) bool {
+func known(where, in string, b Broken) bool {
 	knownMu.Lock()
 	defer knownMu.Unlock()
 	for _, k := range knownBreaks {
 		if k.promise == b.Promise && k.where == where && strings.Contains(b.What, k.words) {
 			k.seen++
+			if k.worlds == nil {
+				k.worlds = map[string]int{}
+			}
+			k.worlds[in]++
 			return true
 		}
 	}

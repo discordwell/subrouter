@@ -124,7 +124,7 @@ func TestScenarios(t *testing.T) {
 					t.Fatal(err)
 				}
 				for _, b := range p.Broken {
-					if !known(s.name, b) {
+					if !known(s.name, "", b) {
 						t.Errorf("broken: %s: %s", b.Promise, b.What)
 					}
 				}

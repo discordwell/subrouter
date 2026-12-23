@@ -109,7 +109,8 @@ func (c *Chat) Turn(ctx context.Context) Answered {
 		}
 	}
 	sent := body(c.model, c.name, id+strings.Repeat(" word", c.long/5))
-	if t := c.w.tape; t != nil {
+	shown := !strings.HasPrefix(c.name, background)
+	if t := c.w.tape; t != nil && shown {
 		t.mu.Lock()
 		t.sent = []byte(sent)
 		t.mu.Unlock()
@@ -147,7 +148,9 @@ func (c *Chat) Turn(ctx context.Context) Answered {
 		a.Whole = readErr == nil && (strings.HasSuffix(a.Body, "{\"type\":\"message_stop\"}\n\n") || strings.Contains(a.Body, `"response.completed"`))
 	}
 	a.Took = time.Since(began) - (c.slept() - slept)
-	c.w.tape.line("turn %s %s -> %s%s", c.name, c.model, a.said(), joined(a.notes()))
+	if shown {
+		c.w.tape.line("turn %s %s -> %s%s", c.name, c.model, a.said(), joined(a.notes()))
+	}
 	if ctx.Err() == nil {
 		c.w.judged(c, id, &a, before, began)
 	}
@@ -402,7 +405,7 @@ func (w *World) elsewhere(c *Chat, now time.Time) []string {
 	var can []*Account
 	home := w.account(c.was)
 	for _, a := range w.accounts {
-		if a.Codex == home.Codex && a.machine != home.machine && a.machine != c.from.id && c.from.uses(a.machine) && a.can(c.model, now) {
+		if a.Codex == home.Codex && a.machine != home.machine && a.machine != c.from.id && c.from.uses(a.machine) && a.can(c.model, now) && w.chatsOn(a, now) < a.takesNow() {
 			can = append(can, a)
 		}
 	}
@@ -569,8 +572,12 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 	if a.Code != 200 && len(able) > 0 && c.pin == "" && !waitsForItsBox && !busy && !(cut && a.By != "") {
 		switch {
 		case boxSilent > 0:
-			if others := w.elsewhere(c, now); boxSilent > patience+2*holds && len(others) > 0 {
+			switch others := w.elsewhere(c, now); {
+			case boxSilent < patience+2*holds:
+			case len(others) > 0:
 				broke(silentBox, "its box has said nothing for %d minutes, and it still waits though %s has room on another one", int(boxSilent.Minutes()), strings.Join(others, " and "))
+			default:
+				broke(silentBox, "its box has said nothing for %d minutes, no other box has room, and it still waits though %s has room", int(boxSilent.Minutes()), strings.Join(able, " and "))
 			}
 		case !away && failed <= 1:
 			broke(servedWhileAnyoneCan, "%s though %s can", a.said(), strings.Join(able, " and "))

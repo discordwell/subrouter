@@ -1,0 +1,352 @@
+//go:build edge
+
+package edge
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+)
+
+func init() { scenarios = append(scenarios, seldom...) }
+
+// goOn has these chats try until each has an answer, all at the same time, and says who gave it.
+func (s *Stage) goOn(chats []*Chat, pause time.Duration, tries int) (went map[string]int) {
+	went = map[string]int{}
+	s.quietly(func() {
+		var all sync.WaitGroup
+		for i, c := range chats {
+			all.Go(func() {
+				time.Sleep(time.Duration(i) * 20 * time.Millisecond)
+				if a := c.until(pause, tries); a.Code != 200 {
+					c.was = "nobody"
+				}
+			})
+		}
+		all.Wait()
+	})
+	for _, c := range chats {
+		went[c.was]++
+	}
+	return went
+}
+
+// works has somebody work on an account of this machine every minute, which shows the daemon that its own network is there.
+func (m *Machine) works(account string) {
+	c := m.chat(background+account, opus)
+	c.pin, c.model = account, haiku // for which a week that is used up is no limit
+	go func() {
+		for m.gone.IsZero() {
+			c.turn()
+			time.Sleep(time.Minute)
+		}
+	}()
+}
+
+// Situations that come up once in weeks. What the program does in them ran next to never on the live machines (step 6 of the
+// rebuild), and somebody who meets one has nothing else.
+var seldom = []Scenario{
+	{"forty-chats-begin-while-only-the-box-has-a-way-out", virtual, func(s *Stage) {
+		mac, _ := s.macAndBox([]*Account{liked("m1")}, []*Account{disliked("b1"), disliked("b2"), disliked("b3")})
+		mac.chat("s0", opus).turn()
+		s.lab.lose(mac, "api.anthropic.com", false)
+		s.lab.closed(Trouble{From: mac.id, To: "provider", Err: noName}, 3*time.Minute)
+		var all []*Chat
+		for i := range 40 {
+			all = append(all, mac.chat(fmt.Sprintf("n%d", i), opus))
+		}
+		began := time.Now()
+		went := s.goOn(all, 5*time.Second, 5)
+		s.say("the laptop reaches its box and no provider for three minutes. Forty chats begin within a second, and all have an answer within a minute: %v. Nobody serves %d of them", time.Since(began) < time.Minute, went["nobody"])
+	}},
+	{"a-chat-gives-up-on-its-box-and-comes-back", virtual, func(s *Stage) {
+		for n, then := range []string{"nothing has changed", "the box is back", "the laptop's own account has its week back", "an account on the other box has them back"} {
+			name := func(a string) string { return fmt.Sprintf("%s-%d", a, n) }
+			mac, one, two := s.lab.machine(name("mac")), s.lab.machine(name("one")).box(), s.lab.machine(name("two")).box()
+			own, there := &Account{Name: name("m1"), Week: 100, WeekRolls: hours(9)}, &Account{Name: name("c1"), Week: 40, Five: 100, FiveRolls: hours(9)}
+			if n == 2 {
+				own.WeekRolls = time.Now().Add(100 * time.Minute)
+			}
+			if n == 3 {
+				there.FiveRolls = time.Now().Add(100 * time.Minute)
+			}
+			for i, m := range []*Machine{mac, one, two} {
+				m.up()
+				m.hold([]*Account{own, liked(name("b1")), there}[i])
+			}
+			mac.knows(one, two)
+			mac.works(own.Name)
+			c := mac.chat(name("s"), opus)
+			c.turn()
+			s.lab.off(one, 10*time.Hour)
+			s.say("the chat's box is gone, and nobody else has room")
+			var a Answered
+			s.quietly(func() {
+				for began := time.Now(); time.Since(began) < 80*time.Minute; time.Sleep(20 * time.Second) {
+					a = c.turn()
+				}
+			})
+			s.say("after 80 minutes its agent is told: %s%s", a.said(), joined(a.notes()))
+			if n == 1 {
+				s.lab.over(one)
+				s.mu.Lock()
+				for i := range s.lab.troubles {
+					if t := &s.lab.troubles[i]; t.To == one.name {
+						t.Ends = time.Now()
+					}
+				}
+				s.mu.Unlock()
+			}
+			time.Sleep(30 * time.Minute)
+			s.say("half an hour later somebody comes back to it, and %s", then)
+			for range 3 {
+				a := c.turn()
+				s.say("it takes less than a minute: %v", a.Took < time.Minute)
+				time.Sleep(20 * time.Second)
+			}
+			for _, m := range []*Machine{mac, one, two} {
+				m.leaves()
+			}
+		}
+	}},
+	{"two-turns-of-a-chat-while-it-gets-a-new-place", virtual, func(s *Stage) {
+		mac, one, _ := s.macAndTwo(disliked("m1"), liked("b1"), disliked("c1"))
+		mac.works("m1")
+		c := mac.chat("s1", opus)
+		c.turn()
+		s.lab.off(one, 10*time.Hour)
+		s.say("the chat's box is gone. Each time its agent asks for a title too, half a second after the turn")
+		s.mu.Lock()
+		s.fault = func(string, int) Answer { return Answer{Slow: 6 * time.Second} }
+		s.mu.Unlock()
+		by := map[string]bool{}
+		s.quietly(func() {
+			title := mac.chat("s1", haiku)
+			title.aside = true
+			for began := time.Now(); time.Since(began) < 40*time.Minute; time.Sleep(10 * time.Second) {
+				done := make(chan Answered)
+				go func() { time.Sleep(500 * time.Millisecond); done <- title.turn() }()
+				c.turn()
+				if other := <-done; other.Code == 200 {
+					by[other.By] = true
+				}
+				if by[c.was] && c.was != "b1" {
+					break
+				}
+			}
+		})
+		s.say("it goes on on %s, and so does the title: %v", c.was, by[c.was])
+		s.quietly(func() {
+			for range 5 {
+				c.turn()
+			}
+		})
+		s.say("and it stays on %s", c.was)
+	}},
+	{"thirty-chats-of-a-box-that-is-gone", virtual, func(s *Stage) {
+		// The owner, 2026-11-19: other boxes first, the laptop last, and nobody gets more than it takes.
+		for n, room := range []string{"the other box has two accounts with much room", "the other box has one account that is nearly used up"} {
+			name := func(a string) string { return fmt.Sprintf("%s-%d", a, n) }
+			mac, one, two := s.lab.machine(name("mac")), s.lab.machine(name("one")).box(), s.lab.machine(name("two")).box()
+			theirs := []*Account{disliked(name("c1")), disliked(name("c2"))}
+			if n == 1 {
+				theirs = []*Account{{Name: name("c1"), Week: 97, WeekRolls: hours(140)}}
+			}
+			for i, m := range []*Machine{mac, one, two} {
+				m.up()
+				m.hold([][]*Account{{disliked(name("m1"))}, {liked(name("b1")), liked(name("b2"))}, theirs}[i]...)
+			}
+			mac.knows(one, two)
+			mac.works(name("m1"))
+			s.lab.burn = 0.01
+			var all []*Chat
+			s.quietly(func() {
+				for i := range 30 {
+					c := mac.chat(fmt.Sprintf("m%d-s%d", n, i), opus)
+					c.turn()
+					all = append(all, c)
+				}
+			})
+			s.lab.off(one, 10*time.Hour)
+			went := s.goOn(all, 20*time.Second, 3)
+			s.say("thirty chats live on a box, and it is gone. %s: %d go to its accounts, %d to the laptop's own, %d to nobody", room, went[name("c1")]+went[name("c2")], went[name("m1")], went["nobody"])
+			for _, a := range []string{"c1", "c2", "m1"} {
+				if went[name(a)] > takes+2 && went["nobody"] == 0 {
+					s.judge.broke(burstFits, "%s got %d of the thirty chats of a box that is gone: %v", name(a), went[name(a)], went)
+				}
+			}
+			for _, m := range []*Machine{mac, one, two} {
+				m.leaves()
+			}
+		}
+	}},
+	{"a-pin-follows-its-account", virtual, func(s *Stage) {
+		mac := s.lab.machine("mac")
+		one, two := s.lab.machine("one", "SUBROUTER_PUBLIC_ADMIN=1").box().joins(), s.lab.machine("two", "SUBROUTER_PUBLIC_ADMIN=1").box().joins()
+		b1 := liked("b1")
+		for i, m := range []*Machine{mac, one, two} {
+			m.up()
+			m.hold([]*Account{b1, disliked("b2"), disliked("c1")}[i])
+		}
+		mac.servedBy(true, false, one, two)
+		mac.knows(one, two)
+		c := mac.chat("p1", opus)
+		c.pin = "b1"
+		c.turn()
+		s.say("$ sr claude move b1 two\n    %s", strings.ReplaceAll(mac.says("claude", "move", "b1", "two"), "\n", "\n    "))
+		b1.machine = two.id
+		time.Sleep(time.Minute)
+		c.turn()
+		for _, name := range []string{"nobody", "b1"} {
+			if name == "b1" {
+				s.lab.refuses(two, 40*time.Second)
+				s.say("the box with b1 restarts, and is back in 40 seconds")
+			}
+			c := mac.chat("p-"+name, opus)
+			c.pin = name
+			a := c.turn()
+			s.say("it takes less than two minutes: %v", a.Took < 2*time.Minute)
+		}
+	}},
+	{"a-command-starts-a-box", virtual, func(s *Stage) {
+		// A box that stops when nobody uses it. The laptop was told a command that starts it: sr peer add --wake-command.
+		mac, box := s.macAndBox([]*Account{disliked("m1")}, []*Account{liked("b1")})
+		ran, code := 0, 0
+		mac.wakes = func() int {
+			ran++
+			time.Sleep(25 * time.Second)
+			if code == 0 {
+				box.start()
+			}
+			return code
+		}
+		must(os.WriteFile(filepath.Join(mac.home, ".subrouter/peers-wake.json"), must1(json.Marshal(map[string]any{"version": 1, "peers": []any{map[string]any{"name": "box", "command": []string{"/usr/bin/wake", "box"}}}})), 0o600))
+		time.Sleep(time.Minute)
+		c := mac.chat("s1", opus)
+		c.turn()
+		for _, works := range []bool{true, false} {
+			time.Sleep(10 * time.Minute)
+			box.stop()
+			if ran = 0; !works {
+				code = 1
+			}
+			time.Sleep(time.Minute)
+			s.say("the box has stopped by itself, and the command that starts it works: %v", works)
+			var a Answered
+			s.quietly(func() { a = c.turn() })
+			s.say("the turn: %s, within a minute: %v. The command ran %d times", a.said(), a.Took < time.Minute, min(ran, 3))
+		}
+	}},
+	{"what-other-programs-read", virtual, func(s *Stage) {
+		// A status line, claude-route, srq and the scripts of a deploy read these. A field that is gone leaves them blind.
+		mac, box := s.macAndBox([]*Account{liked("m1"), {Name: "x1", Codex: true, Week: 40}}, []*Account{disliked("b1")})
+		mac.chat("s1", opus).turn()
+		pinned := mac.chat("s2", opus)
+		pinned.pin = "b1"
+		pinned.turn()
+		pinned.pin = ""
+		mac.chat("s3", gpt).turn()
+		mac.settle()
+		for _, m := range []*Machine{mac, box} {
+			for _, path := range []string{"health", "ready", "usage-status", "peers/usage-status", "sessions", "accounts", "drain-status", "budget.json", "burn.json", "token-usage", "errors", "placement-stats", "metrics", "pool.json", "stream-stats", "traffic", "whoami"} {
+				code, body := m.call("GET", "/_subrouter/"+path, nil)
+				s.say("%s: GET %s -> %d %s", m.name, path, code, fields(body))
+			}
+		}
+	}},
+	{"what-each-account-has-used", virtual, func(s *Stage) {
+		// The owner, 2026-11-29: "I want to track the tokenomics by account".
+		mac, box := s.macAndBox([]*Account{liked("m1"), {Name: "x1", Codex: true, Week: 40}}, []*Account{disliked("b1")})
+		c, other, x := mac.chat("s1", opus), mac.chat("s2", fable), mac.chat("s3", gpt)
+		s.set("b1", func(a *Account) { a.Lacks = "" })
+		other.pin = "b1"
+		for i := range 4 {
+			c.turn()
+			if i < 2 {
+				other.turn()
+			}
+			if x.turn(); i == 1 {
+				x.SocketTurn()
+				mac.restart()
+				box.deploy()
+			}
+			time.Sleep(20 * time.Minute)
+		}
+		type used struct {
+			ID, Label  string
+			Tokenomics map[string]struct {
+				Requests int
+				Tokens   map[string]int
+				USD      map[string]float64 `json:"api_usd"`
+				By       []struct {
+					Model    string
+					Requests int
+				} `json:"by_model"`
+			}
+		}
+		say := func(of string, rows []used) {
+			for _, r := range rows {
+				for _, w := range []string{"24h", "7d"} {
+					u, list := r.Tokenomics[w], []string{}
+					for _, m := range u.By {
+						list = append(list, fmt.Sprintf("%s %d", m.Model, m.Requests))
+					}
+					slices.Sort(list)
+					s.say("%s says of %s in %s: %d requests (%s), %v tokens, $%.4f", of, strings.Split(r.Label, "@")[0], w, u.Requests, strings.Join(list, ", "), u.Tokens, u.USD["total"])
+				}
+			}
+		}
+		for _, m := range []*Machine{mac, box} {
+			var rows []used
+			m.call("GET", "/_subrouter/usage-status", nil)
+			time.Sleep(2 * time.Minute)
+			_, body := m.call("GET", "/_subrouter/usage-status", nil)
+			must(json.Unmarshal(body, &rows))
+			say(m.name, rows)
+		}
+		s.say("$ sr status b1\n    %s", strings.ReplaceAll(must2(mac.tries("status", "b1")), "\n", "\n    "))
+	}},
+}
+
+func must2(said string, err error) string {
+	if err != nil {
+		return said + "\n" + err.Error()
+	}
+	return said
+}
+
+// fields is the names of all that a JSON answer carries, without what depends on the hour.
+func fields(body []byte) string {
+	var v any
+	if json.Unmarshal(body, &v) != nil {
+		return fmt.Sprintf("%.60q", body)
+	}
+	names := map[string]bool{}
+	var walk func(at string, v any)
+	walk = func(at string, v any) {
+		switch v := v.(type) {
+		case map[string]any:
+			for k, inner := range v {
+				walk(at+"."+k, inner)
+			}
+		case []any:
+			for _, inner := range v {
+				walk(at+"[]", inner)
+			}
+		default:
+			names[strings.TrimPrefix(at, ".")] = true
+		}
+	}
+	walk("", v)
+	list := []string{}
+	for name := range names {
+		list = append(list, name)
+	}
+	slices.Sort(list)
+	return strings.Join(list, " ")
+}

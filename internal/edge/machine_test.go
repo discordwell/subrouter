@@ -79,6 +79,7 @@ type Machine struct {
 	signing      string            // the account that somebody signs in to here
 	inKeychain   bool              // Claude Code writes a new login into the Keychain, as it does on a Mac
 	tailnet      func() string     // how its tailscale answers the next time: "", "slowly", "never" or "with an error"
+	wakes        func() int        // the command that starts another machine, and its exit code
 }
 
 type worker struct {
@@ -152,6 +153,8 @@ func newLab(dir string, ca authority) *Lab {
 			return m.browser(c)
 		case m != nil && filepath.Base(c.Path) == "tailscale":
 			return m.tailscale(c)
+		case m != nil && filepath.Base(c.Path) == "wake" && m.wakes != nil:
+			return m.wakes(), nil
 		}
 		return 0, &os.PathError{Op: "fork/exec", Path: c.Path, Err: os.ErrNotExist}
 	}
