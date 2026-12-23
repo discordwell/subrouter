@@ -70,3 +70,4 @@ step 15 | reset-once-never-lapses | openai-refuses-in-the-last-hour-of-a-credit 
 step 15 | reset-once-never-lapses | he-names-a-codex-account-by-its-address | used 0 0, and not 1 0
 step 15 | reset-once-never-lapses | he-and-the-daemon-use-a-reset-at-once | used 1 1, and not 1 0
 step 15 | warm-chat-stays | a-chat-from-elsewhere-meets-the-limit-of-an-account-with-a-reset | a chat from a laptop went from
+step 16 | reset-once-never-lapses | the-last-hour-of-a-saved-reset | for the last two hours: used 0, and not 1

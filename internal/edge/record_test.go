@@ -115,7 +115,7 @@ func (m *Machine) showsResets(a *Account, row *Row, heard []Told, now time.Time)
 	const forgets = 12 * time.Minute
 	last := heard[len(heard)-1]
 	since := func(t time.Time) bool { return now.Sub(t) < forgets }
-	unsure := len(a.claims) > 0 && since(a.claims[len(a.claims)-1].at) || since(m.since) || since(a.refused) || slices.ContainsFunc(m.lab.troubles, func(t Trouble) bool { return t.At.Before(now) && since(t.Ends) })
+	unsure := len(a.claims) > 0 && since(a.claims[len(a.claims)-1].at) || since(m.since) || since(a.refused) || a.Silent != "" || slices.ContainsFunc(m.lab.troubles, func(t Trouble) bool { return t.At.Before(now) && since(t.Ends) })
 	if last.resets == nil || unsure && row.Resets == nil {
 		return
 	}

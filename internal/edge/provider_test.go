@@ -104,6 +104,7 @@ type Account struct {
 	fresh                time.Time     // since when it has its whole week, unless something was spent since
 	turned               time.Time     // when it last had a turn
 	empty                time.Time     // since when its week is used up
+	Silent               string        // what its usage page says instead of its resets: "nothing", or "unavailable"
 	Cools                time.Time     // until then Anthropic lets nobody use a reset of it, and says so
 	Behind               time.Duration // for so long after a claim its usage page shows what it showed before
 	before               *Account
@@ -181,6 +182,7 @@ type Reset struct {
 	ID     string
 	asked  string   // the request that claimed it: the same request again is the same claim
 	Clears []string // the limits that it gives back, when that is not the week or Fable
+	Type   string   // of a credit, when it is another than the usual one
 	Paused bool
 	Count  int // how often it can be used, once if nothing is said
 	Fable  bool
@@ -721,6 +723,12 @@ func (a *Account) claudeUsage(now time.Time) any {
 	meter := func(used float64, rolls time.Time) any {
 		return map[string]any{"utilization": min(100, int(used)), "resets_at": at(rolls)}
 	}
+	switch a.Silent {
+	case "nothing":
+		block = nil
+	case "unavailable":
+		block = map[string]any{"eligible": false, "ineligible_reason": "unavailable", "grants": []any{}}
+	}
 	return map[string]any{"five_hour": meter(a.Five, a.FiveRolls), "seven_day": meter(a.Week, a.WeekRolls), "seven_day_oauth_apps": meter(a.Fable, a.WeekRolls), "cedar_ember": block,
 		"extra_usage": map[string]any{"is_enabled": false, "monthly_limit": 5000, "used_credits": 120.5, "utilization": nil, "disabled_reason": "out_of_credits"}}
 }
@@ -763,8 +771,14 @@ func (a *Account) codexUsage(now time.Time) any {
 
 func (a *Account) credits(now time.Time) []any {
 	out := []any{}
-	for _, r := range a.held(now) {
-		out = append(out, map[string]any{"id": r.ID, "reset_type": "codex_rate_limits", "status": "available", "expires_at": at(r.Ends)})
+	for _, r := range a.Resets {
+		status := "available"
+		if r.left() <= 0 {
+			status = "redeemed" // it stays on the list
+		}
+		if now.Before(r.Ends) {
+			out = append(out, map[string]any{"id": r.ID, "reset_type": cmp.Or(r.Type, "codex_rate_limits"), "status": status, "expires_at": at(r.Ends)})
+		}
 	}
 	return out
 }
