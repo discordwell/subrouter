@@ -69,6 +69,7 @@ type Chat struct {
 	crowded    bool           // its account ran as many turns as it may when the last one began, and lends the next to another
 	reopened   bool           // the last turn found its socket dead
 	long       int            // bytes of history in its next turn
+	compacts   bool           // its next turns are Codex\'s compaction, which sends the whole chat
 	aside      bool           // not a turn of the chat itself, so it may go to any account
 	heard      map[int32]bool // the machines that had a turn of it: those that it ran on, and those that answered
 }
@@ -97,6 +98,9 @@ func (c *Chat) Turn(ctx context.Context) Answered {
 	path, agent := "/v1/messages", "claude"
 	if strings.HasPrefix(c.model, "gpt") {
 		path, agent = "/v1/responses", "codex"
+		if c.compacts {
+			path += "/compact"
+		}
 	}
 	sent := body(c.model, c.name, id+strings.Repeat(" word", c.long/5))
 	if t := c.w.tape; t != nil {

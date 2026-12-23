@@ -411,7 +411,7 @@ func (w *World) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 	case path == "chatgpt.com/backend-api/codex/models" || path == "api.anthropic.com/v1/models":
 		w.tape.call("models", a.Name, r, nil)
 		reply(200, map[string]any{"data": []any{}, "models": []any{map[string]string{"slug": gpt}}})
-	case path == "api.anthropic.com/v1/messages" || path == "chatgpt.com/backend-api/codex/responses":
+	case path == "api.anthropic.com/v1/messages" || strings.HasPrefix(path, "chatgpt.com/backend-api/codex/responses"): // and /compact
 		w.turn(rw, r, a, id, body, now) // unlocks
 	default:
 		w.tape.call(path, a.Name, r, nil)
