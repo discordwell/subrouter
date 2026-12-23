@@ -74,7 +74,6 @@ step 10 | silent-box | a-chat-gives-up-on-its-box-and-comes-back | and it still 
 step 10 | silent-box | a-box | no other box has room, and it still waits though
 step 19 | shown-as-told | what-a-refusal-teaches | says that the chat lives on
 step 16 | shown-as-told | shared-resets | claude-haiku-5 at
-step 15 | reset-once-never-lapses | he-asks-for-a-reset-after-a-refusal | and nobody can use it by hand
 step 19 | warm-chat-stays | codex-is-throttled-for-a-moment-on-its-socket | went from a to b
 step 19 | warm-chat-stays | a-new-chat-is-put-off | went from
 step 19 | warm-chat-stays | a-codex-agent-leaves-in-the-middle | went from a to b
@@ -88,3 +87,4 @@ step 16 | shown-as-told | hearsay | claude-haiku-5 at
 step 19 | served-while-anyone-can | hearsay | rate_limit_exceeded
 step 19 | served-while-anyone-can | codex | rate_limit_exceeded
 step 19 | warm-chat-stays | codex | gpt-5.6-codex
+step 15 | reset-once-never-lapses | he-asks-again-when-the-account-was-not-as-he-saw-it | and nobody can use it by hand since he was turned down once

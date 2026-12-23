@@ -329,6 +329,82 @@ var knows = []Scenario{
 			}
 		}
 	}},
+	{"he-asks-again-when-the-account-was-not-as-he-saw-it", virtual, func(s *Stage) {
+		// He saw two resets, and one was used in Claude itself just before he asked. So he is turned down with good reason: by the
+		// daemon, which reads the account anew, or by Anthropic, when the daemon has just read it. Then he means the one that is left.
+		s.World.byHand = true
+		n := 0
+		for _, old := range []bool{true, false} {
+			for _, unread := range []bool{false, true} {
+				m := s.lab.machine(fmt.Sprintf("m%d", n), "SUBROUTER_AUTO_RESET=0")
+				m.up()
+				a := &Account{Name: fmt.Sprintf("a%d", n), Week: 100, Fable: 100, WeekRolls: hours(90), Resets: []*Reset{reset("week_reset_0", 300), reset("week_reset_1", 400)}}
+				m.hold(a)
+				m.settle()
+				if old {
+					time.Sleep(3 * time.Minute)
+				}
+				s.set(a.Name, func(a *Account) { a.Resets[0].Claimed = []time.Time{time.Now()} })
+				ask := func() string {
+					said := strings.Split(must2(m.tries("claude", "reset", a.Name, "--yes")), "\n")
+					return said[len(said)-1]
+				}
+				s.say("the daemon has just read the account: %v. He asks: %s", !old, ask())
+				s.set(a.Name, func(a *Account) { a.NoUsage = unread })
+				said, tries := "", 0
+				for _, minutes := range []int{1, 5, 20} {
+					time.Sleep(time.Duration(minutes) * time.Minute)
+					tries++
+					if said = ask(); len(a.Resets[1].Claimed) > 0 {
+						break
+					}
+				}
+				if len(a.Resets[1].Claimed) == 0 {
+					s.judge.broke(resetOnceNeverLapses, "%s is used up and holds a reset, and nobody can use it by hand since he was turned down once: %s", a.Name, said)
+				}
+				s.say("    From then on the usage page refuses: %v. He asks again %d times, and the resets are used %s. The last answer: %s", unread, tries, a.used(), said)
+				m.leaves()
+				n++
+			}
+		}
+	}},
+	{"he-asks-again-after-the-daemons-own-claim-came-first", virtual, func(s *Stage) {
+		// His command waits while the daemon uses a reset itself, and then the account is not as he saw it. An hour later the week is
+		// used up again, nobody can read the usage page any more, and he asks for the one that is left.
+		s.World.byHand = true
+		for n, unread := range []bool{false, true} {
+			m := s.lab.machine(fmt.Sprintf("m%d", n))
+			m.up()
+			a := &Account{Name: fmt.Sprintf("a%d", n), Week: 99, WeekRolls: hours(100), NextClaims: []ClaimAnswer{{Slow: 10 * time.Second}}, Resets: []*Reset{reset("reset_0", 60), reset("reset_1", 80)}}
+			m.hold(a)
+			c := m.chat("s"+a.Name, opus)
+			ask := func() string {
+				said := strings.Split(must2(m.tries("claude", "reset", a.Name, "--yes")), "\n")
+				return said[len(said)-1]
+			}
+			first, last, tries := "", "", 0
+			s.quietly(func() {
+				c.turn()
+				s.set(a.Name, func(a *Account) { a.Week = 100 })
+				go c.turn()
+				time.Sleep(2 * time.Second)
+				first = ask()
+				s.set(a.Name, func(a *Account) { a.NoUsage = unread })
+				time.Sleep(time.Hour)
+				s.set(a.Name, func(a *Account) { a.Week, a.Fable = 100, 100 })
+				for ; tries < 3 && len(a.Resets[1].Claimed) == 0; tries++ {
+					last = ask()
+					time.Sleep(5 * time.Minute)
+				}
+			})
+			s.say("he asks while the daemon uses one itself: %s", first)
+			if len(a.Resets[1].Claimed) == 0 {
+				s.judge.broke(resetOnceNeverLapses, "%s is used up and holds a reset, and nobody can use it by hand since he was turned down once: %s", a.Name, last)
+			}
+			s.say("    From then on the usage page refuses: %v. He asks again %d times, and the resets are used %s. The last answer: %s", unread, tries, a.used(), last)
+			m.leaves()
+		}
+	}},
 	{"a-seat-that-costs-money-and-nobody-can-read-it", virtual, func(s *Stage) {
 		for n, how := range []string{"goes on", "is restarted"} {
 			m := s.lab.machine(fmt.Sprintf("m%d", n))

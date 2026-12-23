@@ -923,8 +923,10 @@ func (w *World) claim(a *Account, body []byte, now time.Time) any {
 	w.calls = append(w.calls, Call{At: now, Account: a.Name, Kind: "claim"})
 	left := a.held(now)
 	i := slices.IndexFunc(left, func(r *Reset) bool { return strings.Contains(string(body), `"`+r.ID+`"`) })
-	if i < 0 {
+	if i < 0 && !w.byHand {
 		w.judge.broke(resetOnceNeverLapses, "%s was asked for a reset that it does not have: %s", a.Name, body)
+	}
+	if i < 0 {
 		return map[string]any{"result": "already_used", "resets_left": 0, "code": "nothing_to_reset"}
 	}
 	r, used := left[i], a.Week

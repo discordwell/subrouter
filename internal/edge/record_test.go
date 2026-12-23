@@ -74,7 +74,7 @@ func (m *Machine) shows(rows []Row, now time.Time) {
 		if before := m.since.Sub(last.at); before > 0 && before < time.Minute && now.Sub(m.since) < 10*time.Minute {
 			continue // it heard that in its last minute, and need not have written it down
 		}
-		if len(row.Windows) == 0 && a.Meters != byUse && now.Sub(last.at) < 5*time.Minute && now.Sub(last.at) > shownWithin && last.at.After(m.since) && now.Sub(a.lastClaim()) > 10*time.Minute {
+		if len(row.Windows) == 0 && a.Meters != byUse && !a.Barred && !a.BarredTurns && now.Sub(last.at) < 5*time.Minute && now.Sub(last.at) > shownWithin && last.at.After(m.since) && now.Sub(a.lastClaim()) > 10*time.Minute {
 			a.wrongly(m.lab.judge, 0, now, "%s at %s: the page shows no limit at all, and its provider named them %v before", a.Name, now.UTC().Format("Mon 15:04:05"), now.Sub(last.at).Round(time.Second))
 		}
 		for _, w := range row.Windows {

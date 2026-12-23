@@ -29,6 +29,7 @@ jobs:
           - { name: "Worlds of a laptop and a box", args: "-run TestWorlds -kind a-box" }
           - { name: "Worlds of a laptop and two boxes", args: "-run TestWorlds -kind two-boxes" }
           - { name: "Worlds of saved resets on a laptop and two boxes", args: "-run TestWorlds -kind shared-resets" }
+          - { name: "Worlds of old and missing readings", args: "-run TestWorlds -kind hearsay" }
           - { name: "Worlds of rented machines", args: "-run TestWorlds -kind rented" }
           - { name: "Worlds of tunnels to the main box", args: "-run TestWorlds -kind tunnels" }
           # From the build that the machines run now to this one, and back. This is the only place that names it: change it
