@@ -33,8 +33,8 @@ tunnel-3: ITS AGENT GAVE UP after 191 seconds, and the last that it got was no a
 tunnel-4: ITS AGENT GAVE UP after 191 seconds, and the last that it got was no answer
 tunnel-5: ITS AGENT GAVE UP after 37 seconds, and the last that it got was no answer
 tunnel-6: answered after 31 seconds
-two-cla: answered after 408 seconds 
-two-gpt: answered after 378 seconds 
+two-cla: answered after 411 seconds 
+two-gpt: answered after 381 seconds 
   provider messages as b1 (model claude-opus-5-6)
 turn mac-cla claude-opus-5-6 -> 200 hello from b1 (x-subrouter-account b1; x-subrouter-peer one; x-subrouter-pool remote)
   provider responses as bx (model gpt-5.6-codex)

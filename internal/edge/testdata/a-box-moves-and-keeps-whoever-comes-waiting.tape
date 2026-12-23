@@ -24,9 +24,9 @@ turn tunnel-5 gpt-5.6-codex -> 200 hello from bx (x-subrouter-pool local)
 turn tunnel-6 claude-opus-5-6 -> 200 hello from b1 (x-subrouter-pool local)
 each chat has been answered on the box, and a claim ended a minute ago: 1 reset used
 the box was away for 90 seconds
-mac-cla: answered after 25 seconds 
+mac-cla: answered after 485 seconds 502 "peer one could not be reached" after 480 seconds
 mac-gpt: answered after 25 seconds 
-tunnel-0: answered after 45 seconds
+tunnel-0: answered after 25 seconds
 tunnel-1: answered after 45 seconds
 tunnel-2: answered after 91 seconds
 tunnel-3: answered after 98 seconds
@@ -47,8 +47,6 @@ turn two-gpt gpt-5.6-codex -> 200 hello from bx (x-subrouter-account codex-owner
 turn tunnel-0 claude-opus-5-6 -> 200 hello from b1 (x-subrouter-pool local)
   provider responses as bx (model gpt-5.6-codex)
 turn tunnel-1 gpt-5.6-codex -> 200 hello from bx (x-subrouter-pool local)
-  provider messages as m1 (model claude-fable-5; changed max_tokens; changed messages; changed model; changed system; without stream)
-turn tunnel-2 claude-opus-5-6 -> no answer
   provider messages as b1 (model claude-opus-5-6)
 turn tunnel-2 claude-opus-5-6 -> 200 hello from b1 (x-subrouter-pool local)
   provider messages as b1 (model claude-opus-5-6)
@@ -106,8 +104,8 @@ turn tunnel-4 claude-fable-5-2 -> 200 hello from b1 (x-subrouter-pool local)
 turn tunnel-5 gpt-5.6-codex -> 200 hello from bx (x-subrouter-pool local)
   provider messages as b1 (model claude-opus-5-6)
 turn tunnel-6 claude-opus-5-6 -> 200 hello from b1 (x-subrouter-pool local)
-  provider renews b1
   provider renews c1
+  provider renews b1
   provider renews m1
   provider messages as m1 (model claude-fable-5; changed max_tokens; changed messages; changed model; changed system; without stream)
   provider messages as b1 (model claude-opus-5-6)
@@ -132,8 +130,8 @@ turn tunnel-4 claude-fable-5-2 -> 200 hello from b1 (x-subrouter-pool local)
 turn tunnel-5 gpt-5.6-codex -> 200 hello from bx (x-subrouter-pool local)
   provider messages as b1 (model claude-opus-5-6)
 turn tunnel-6 claude-opus-5-6 -> 200 hello from b1 (x-subrouter-pool local)
-  provider renews b2
   provider renews cx
+  provider renews b2
   provider messages as m1 (model claude-fable-5; changed max_tokens; changed messages; changed model; changed system; without stream)
   provider messages as b1 (model claude-opus-5-6)
 turn mac-cla claude-opus-5-6 -> 200 hello from b1 (x-subrouter-account b1; x-subrouter-peer one; x-subrouter-pool remote)
@@ -182,6 +180,7 @@ turn tunnel-5 gpt-5.6-codex -> 200 hello from bx (x-subrouter-pool local)
   provider messages as b1 (model claude-opus-5-6)
 turn tunnel-6 claude-opus-5-6 -> 200 hello from b1 (x-subrouter-pool local)
   provider messages as m1 (model claude-fable-5; changed max_tokens; changed messages; changed model; changed system; without stream)
+  provider renews c1
   provider renews b1
   provider messages as b1 (model claude-opus-5-6)
 turn mac-cla claude-opus-5-6 -> 200 hello from b1 (x-subrouter-account b1; x-subrouter-peer one; x-subrouter-pool remote)
@@ -205,7 +204,6 @@ turn tunnel-4 claude-fable-5-2 -> 200 hello from b1 (x-subrouter-pool local)
 turn tunnel-5 gpt-5.6-codex -> 200 hello from bx (x-subrouter-pool local)
   provider messages as b1 (model claude-opus-5-6)
 turn tunnel-6 claude-opus-5-6 -> 200 hello from b1 (x-subrouter-pool local)
-  provider renews c1
   provider renews m1
   provider messages as m1 (model claude-fable-5; changed max_tokens; changed messages; changed model; changed system; without stream)
   provider messages as b1 (model claude-opus-5-6)
@@ -231,6 +229,7 @@ turn tunnel-5 gpt-5.6-codex -> 200 hello from bx (x-subrouter-pool local)
   provider messages as b1 (model claude-opus-5-6)
 turn tunnel-6 claude-opus-5-6 -> 200 hello from b1 (x-subrouter-pool local)
   provider messages as m1 (model claude-fable-5; changed max_tokens; changed messages; changed model; changed system; without stream)
+  provider renews cx
 almost three hours later: mac-cla on b1, mac-gpt on bx, tunnel-0 on b1, tunnel-1 on bx, tunnel-2 on b1, tunnel-3 on b1, tunnel-4 on b1, tunnel-5 on bx, tunnel-6 on b1, two-cla on b1, two-gpt on bx. 2 resets of b2 used
 b1: its login works: true
 b2: its login works: true

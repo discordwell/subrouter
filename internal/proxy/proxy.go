@@ -8853,6 +8853,8 @@ func (s Server) proxyHandler() http.Handler {
 			// keeps the hold. A side request follows the hold without
 			// refreshing it, and its own 429/503 ends nothing.
 			return
+		} else if s.clientLeft(w, r, sessionAgentType, sessionID) {
+			return
 		} else {
 			// The ONE cross-pool ranking (PATCHES §31, D7) rides selection
 			// for a turn that may go to a peer: every ranking selection runs --
@@ -8941,6 +8943,9 @@ func (s Server) proxyHandler() http.Handler {
 			if s.refuseTarget(w, r, sessionAgentType, sessionID, err) {
 				return
 			}
+		}
+		if err != nil && errors.Is(err, errRefreshTransient) && s.clientLeft(w, r, sessionAgentType, sessionID) {
+			return
 		}
 		if err != nil && errors.Is(err, errRefreshTransient) {
 			// The account's token refresh reached no verdict -- a cancel, a
@@ -9713,7 +9718,7 @@ func (s Server) proxyHandler() http.Handler {
 				// §130): Anthropic admits that pool where it refuses the
 				// families, so its account-wide reading (Haiku's 0.99 on a
 				// week read as 100%) would let an Opus turn through to a 429.
-				observed, ok, generation, orderAt := s.AccountRef.observeClaudeQuotaHeaders(responseAccount, response.Header, requestStarted)
+				observed, ok, generation, orderAt := s.AccountRef.observeClaudeQuotaHeaders(responseAccount, response.Header, attemptSent(response, requestStarted))
 				if ok {
 					s.mergeClaudeResponseQuotaScore(responseAccount, observed, generation, responseAccount.CredentialIdentity(), orderAt)
 				}
@@ -10732,12 +10737,12 @@ func (s *webSocketModelState) turnTiming(now time.Time) (ttfb time.Duration, ttf
 	return ttfb, ttfbOK, now.Sub(started), true
 }
 
-// turnSent is when the turn in flight was sent, zero with none.
+// turnSent is when the turn in flight was sent, now with none.
 func (s *webSocketModelState) turnSent() time.Time {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if len(s.pendingStarts) == 0 {
-		return time.Time{}
+		return time.Now()
 	}
 	return s.pendingStarts[0]
 }
@@ -11209,7 +11214,7 @@ func (s Server) copyWebSocketMessages(ctx context.Context, provider accounts.Pro
 			if modelState.realtime || messageType != websocket.TextMessage || !codexQuotaEvent(body) {
 				return nil
 			}
-			if s.AccountRef.claimedSince(accounts.Account{ID: accountID, Provider: provider}, modelState.turnSent()) {
+			if s.AccountRef.claimedBefore(accounts.Account{ID: accountID, Provider: provider}, modelState.turnSent()) {
 				// The limit came back since (PATCHES §171.3): the client sends the
 				// turn again on the same account, unless it has part of the answer.
 				if filterHandledQuota = modelState.hasForwardedOutput(); filterHandledQuota {

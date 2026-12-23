@@ -35,12 +35,12 @@ mac-gpt: answered after 25 seconds
 tunnel-0: answered after 45 seconds
 tunnel-1: answered after 45 seconds
 tunnel-2: answered after 91 seconds
-tunnel-3: answered after 98 seconds
+tunnel-3: answered after 73 seconds
 tunnel-4: answered after 33 seconds
 tunnel-5: answered after 0 seconds
-tunnel-6: answered after 18 seconds
-two-cla: answered after 92 seconds 
-two-gpt: answered after 62 seconds 
+tunnel-6: answered after 43 seconds
+two-cla: answered after 79 seconds 
+two-gpt: answered after 49 seconds 
 no Claude account has room, and only the reset of b2 helps
 the chat that lives there: answered by b2 after 225 seconds, with 2 resets used
 a new chat: answered by b2 after 0 seconds, with 2 resets used
@@ -194,8 +194,8 @@ turn tunnel-5 gpt-5.6-codex -> 200 hello from bx (x-subrouter-pool local)
   provider messages as b1 (model claude-opus-5-6)
 turn tunnel-6 claude-opus-5-6 -> 200 hello from b1 (x-subrouter-pool local)
   provider renews b1
-  provider messages as m1 (model claude-fable-5; changed max_tokens; changed messages; changed model; changed system; without stream)
   provider renews c1
+  provider messages as m1 (model claude-fable-5; changed max_tokens; changed messages; changed model; changed system; without stream)
   provider messages as b1 (model claude-opus-5-6)
   provider messages as b2 (model claude-fable-5; changed max_tokens; changed messages; changed model; changed system; without stream)
 turn mac-cla claude-opus-5-6 -> 200 hello from b1 (x-subrouter-account b1; x-subrouter-peer one; x-subrouter-pool remote)
@@ -245,8 +245,8 @@ turn tunnel-5 gpt-5.6-codex -> 200 hello from bx (x-subrouter-pool local)
   provider messages as b1 (model claude-opus-5-6)
 turn tunnel-6 claude-opus-5-6 -> 200 hello from b1 (x-subrouter-pool local)
   provider renews b2
-  provider messages as m1 (model claude-fable-5; changed max_tokens; changed messages; changed model; changed system; without stream)
   provider renews cx
+  provider messages as m1 (model claude-fable-5; changed max_tokens; changed messages; changed model; changed system; without stream)
 almost three hours later: mac-cla on b1, mac-gpt on bx, tunnel-0 on b1, tunnel-1 on bx, tunnel-2 on b1, tunnel-3 on b1, tunnel-4 on b1, tunnel-5 on bx, tunnel-6 on b1, two-cla on b1, two-gpt on bx. 2 resets of b2 used
 b1: its login works: true
 b2: its login works: true

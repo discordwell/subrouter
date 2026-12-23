@@ -426,19 +426,12 @@ func (r *AccountRef) readAfterClaimMissing(ctx context.Context, account accounts
 	return false
 }
 
-// claimedBefore reports a reply to a request sent before the account's last
-// landed claim: its figures were measured before the claim, so they say
-// nothing about the meters it gave back.
-func (r *AccountRef) claimedBefore(account accounts.Account, requestStarted time.Time) bool {
+// claimedBefore reports what was sent to the provider before the answer to the
+// account's last landed claim came: a turn's refusal, the figures of an answer and a
+// reading say nothing then about what the claim gave back.
+func (r *AccountRef) claimedBefore(account accounts.Account, sent time.Time) bool {
 	claim, ok := r.claimedResetFor(accountProviderOrCodex(account), account.ID)
-	return ok && !requestStarted.After(claim.at)
-}
-
-// claimedSince reports a claim on account that landed after a turn went out at sent: a
-// refusal of that turn is from before the claim.
-func (r *AccountRef) claimedSince(account accounts.Account, sent time.Time) bool {
-	claim, ok := r.claimedResetFor(accountProviderOrCodex(account), account.ID)
-	return ok && !sent.IsZero() && sent.Before(claim.at)
+	return ok && sent.Before(claim.at)
 }
 
 // forwardedClaimWait is how long a turn that a peer forwarded waits here for the claim
@@ -461,12 +454,12 @@ type afterClaimTransport struct {
 
 func (t afterClaimTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	sent := time.Now()
-	response, err := t.base.RoundTrip(req)
+	response, err := t.send(req)
 	server := t.attempt.server
 	if err != nil || !t.attempt.replayable() || !refusedForALimit(t.account, response) {
 		return response, err
 	}
-	if !server.AccountRef.claimedSince(t.account, sent) && !(t.attempt.forwarded && t.claims(req.Context(), response)) {
+	if !server.AccountRef.claimedBefore(t.account, sent) && !(t.attempt.forwarded && t.claims(req.Context(), response)) {
 		return response, nil
 	}
 	again, err := t.attempt.replay(req, nil)
@@ -480,7 +473,35 @@ func (t afterClaimTransport) RoundTrip(req *http.Request) (*http.Response, error
 	if response.Body != nil {
 		_ = response.Body.Close()
 	}
-	return t.base.RoundTrip(again)
+	return t.send(again)
+}
+
+type attemptSentKey struct{}
+
+// send notes on the answer when its request went out: a turn may have waited for a
+// claim, or been tried elsewhere, since its client asked.
+func (t afterClaimTransport) send(req *http.Request) (*http.Response, error) {
+	sent := time.Now()
+	response, err := t.base.RoundTrip(req)
+	if response != nil {
+		request := response.Request
+		if request == nil {
+			request = req
+		}
+		response.Request = request.WithContext(context.WithValue(request.Context(), attemptSentKey{}, sent))
+	}
+	return response, err
+}
+
+// attemptSent is when the request went out that response answers, asked when that is
+// not known.
+func attemptSent(response *http.Response, asked time.Time) time.Time {
+	if response.Request != nil {
+		if sent, ok := response.Request.Context().Value(attemptSentKey{}).(time.Time); ok {
+			return sent
+		}
+	}
+	return asked
 }
 
 // claims has the reset of the account used that refused a forwarded turn with
