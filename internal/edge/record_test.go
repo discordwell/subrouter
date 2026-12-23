@@ -548,6 +548,54 @@ var record = []Scenario{
 			m.leaves()
 		}
 	}},
+	{"a-week-that-waits-for-its-first-turn", virtual, func(s *Stage) {
+		// The owner, 2026-11-22: the daemon starts the week of a Codex account by itself, with one tiny request.
+		for n, c := range []struct {
+			words string
+			fails []Answer
+			env   string
+			works bool
+		}{
+			{"nobody works", nil, "", false},
+			{"nobody works, and the first request fails", []Answer{{Status: 500}}, "", false},
+			{"nobody works, and the daemon may not", nil, "SUBROUTER_SELF_START_WEEK=0", false},
+			{"the daemon may not, and somebody begins three chats after an hour", nil, "SUBROUTER_SELF_START_WEEK=0", true},
+		} {
+			m := s.lab.machine(fmt.Sprintf("m%d", n), c.env)
+			m.up()
+			a := &Account{Name: fmt.Sprintf("a%d", n), Codex: true, Week: 40, Waits: true, WeekRolls: time.Now().Add(30 * time.Minute)}
+			m.hold(a, &Account{Name: fmt.Sprintf("b%d", n), Codex: true, Week: 60, WeekRolls: hours(100)})
+			s.watch(m)
+			time.Sleep(20 * time.Minute)
+			rolled := a.WeekRolls
+			s.set(a.Name, func(a *Account) { a.Next = c.fails })
+			began, asked := "not within three hours", 0
+			by := ""
+			s.quietly(func() {
+				for time.Since(rolled) < 3*time.Hour {
+					time.Sleep(time.Minute)
+					if s.mu.Lock(); began == "not within three hours" && time.Now().After(rolled.Add(time.Minute)) && !a.waiting {
+						began = fmt.Sprintf("%s after the roll", about(time.Since(rolled)))
+					}
+					s.mu.Unlock()
+					if c.works && by == "" && time.Since(rolled) > time.Hour {
+						for i := range 3 {
+							by += m.chat(fmt.Sprintf("m%d-%d", n, i), gpt).turn().By[:1]
+						}
+					}
+				}
+			})
+			s.mu.Lock()
+			for _, call := range s.calls {
+				if call.Account == a.Name && call.Turn == "" && call.Kind != "claim" {
+					asked++
+				}
+			}
+			s.mu.Unlock()
+			s.say("%s: the week begins %s, the daemon has sent %d requests of its own, and the chats go to %q", c.words, began, asked, by)
+			m.leaves()
+		}
+	}},
 	{"what-the-daemon-wrote-down-is-torn", virtual, func(s *Stage) {
 		// Each file in which a daemon keeps what it knows of accounts and chats is cut in half while it is down, one at a time.
 		m := s.lab.machine("mac")

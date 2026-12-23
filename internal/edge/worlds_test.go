@@ -515,7 +515,7 @@ func (l *Lab) tick() {
 func (l *Lab) codex(draw *rand.Rand, name string, count int) []*Account {
 	var all []*Account
 	for i := range count {
-		all = append(all, &Account{Name: fmt.Sprintf("%s%d", name, i+1), Codex: true, Week: 90 * draw.Float64(), WeekRolls: l.began.Add(time.Duration(1+draw.IntN(166)) * time.Hour), FiveRolls: l.began.Add(3 * time.Hour)})
+		all = append(all, &Account{Name: fmt.Sprintf("%s%d", name, i+1), Codex: true, Waits: true, Week: 90 * draw.Float64(), WeekRolls: l.began.Add(time.Duration(1+draw.IntN(166)) * time.Hour), FiveRolls: l.began.Add(3 * time.Hour)})
 	}
 	return all
 }

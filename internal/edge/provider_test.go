@@ -64,6 +64,8 @@ type Account struct {
 	LoginFor             time.Duration // how long its access tokens last, 0 for as long as usual
 	Resets               []*Reset
 	Next                 []Answer      // each replaces the answer to one turn
+	Waits                bool          // its week begins with the first turn after the last one rolled, as Codex's do
+	waiting              bool          // for that turn
 	Lacks                string        // a model that its plan has not
 	NextClaims           []ClaimAnswer // each replaces the answer to one request for a reset
 	Dead                 bool          // its login ended for good
@@ -338,12 +340,15 @@ func (a *Account) jwt(now time.Time) string {
 }
 
 func (a *Account) roll(now time.Time) {
+	if a.waiting {
+		a.WeekRolls = now.Add(week)
+	}
 	if a.empty.IsZero() && a.Week >= 100 {
 		a.empty = now
 	}
 	for !now.Before(a.WeekRolls) {
 		a.rolled, a.fresh, a.empty = a.WeekRolls, a.WeekRolls, time.Time{}
-		a.Week, a.Fable, a.WeekRolls = 0, 0, a.WeekRolls.Add(week)
+		a.Week, a.Fable, a.WeekRolls, a.waiting = 0, 0, a.WeekRolls.Add(week), a.Waits
 		a.lasts(a.rolled)
 	}
 	if !now.Before(a.FiveRolls) {
@@ -869,6 +874,9 @@ func (w *World) next(a *Account, id, model string, now time.Time) Answer {
 		kind = "busy" // the model has no room, whichever account asks
 	case answer.Status != 0 || answer.Drop || answer.Inside != "": // nothing of an answer came
 		kind = "fault"
+	}
+	if kind == "begun" {
+		a.waiting = false
 	}
 	call := Call{At: now, Turn: id, Account: a.Name, Model: model, Kind: kind}
 	if kind == "begun" && id != "" {
