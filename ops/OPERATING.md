@@ -12,7 +12,7 @@ The daemon decides where a session goes, and it publishes that decision. Read it
 - `srq serving` shows which account serves a session.
 - `GET /_subrouter/usage-status` is the JSON both commands read.
 
-`sr status` is a view for the human at the terminal. It and `sr plot` show what this machine's daemon knows: its own accounts, and each box as the daemon's link to it last read it. They work nothing out themselves and ask no provider. They do not show the router's ranking. [Read `sr status`](#read-sr-status) explains the columns.
+`sr status` is a view for the human at the terminal. It and `sr plot` show what this machine's daemon knows: its own accounts, and each box as the daemon's link to it last read it. They work nothing out themselves and ask no provider. `sr status --why` shows the router's order. [Read `sr status`](#read-sr-status) explains the columns.
 
 A Codex account enrolled with owner claims has the ID `codex-owner-<hash>`, and its `usage-status` row carries the hash in `email` as well. Its `label` normally holds its login email. `sr status`, `sr plot`, `srq pool` and the pool board name every account by its `label`, or by its ID when it has none, and `srq pool --json` gives both, as `id` and `name`. A command that takes an account, such as `srq dir`, takes the ID.
 
@@ -57,9 +57,11 @@ With no daemon there is no table. `sr status` says so and how to start it (`sr d
 
 `sr status --why` lists every account of the pool in the router's order: its machine, its chats of the most it takes, whether it takes new ones, and why or why not in a sentence.
 
+The lines at the foot of `sr plot` say what is lost at the present pace, and what an hour would save it. Each line is for the accounts that the same agents reach: this machine's own, unless other machines send turns here, and those of the boxes. A saved reset counts as a week, which has to be spent before the reset can give another. The pace is by the last six hours. It does not know that a five-hour window slows an account down. `sr plot --json` has the same groups with every loss and its time, and what each provider's whole pool spent an hour over the last hour, six and 24, in weeks of the standard plan.
+
 A script can go by the exit status of these commands and of `sr claude reset` and `sr codex reset`: 0 is done, or yes. 1 is that the command could not find out, or changed nothing. 2 is a wrong question, and nothing was sent. 3 is no: the account takes no new chats. 4 is a reset that was sent and whose answer is lost, so look before you try again.
 
-`sr status <account>` is the page of one account, on this machine or on a box. It takes the name in the table, the login email or the ID, in full and in any case. A part of a name that several accounts share lists them. It begins with whether the account takes new chats and why, and whether its saved reset can be used now. With `--json` it is the account's entry of `sr status --json`. Below the account's row it shows:
+`sr status <account>` is the page of one account, on this machine or on a box. It takes the name in the table, the login email or the ID, in full and in any case. A part of a name that several accounts share lists them. It begins with whether the account takes new chats and why, how fast it is spent and would have to be, and whether its saved reset can be used now. With `--json` it is the account's entry of `sr status --json`. Below the account's row it shows:
 
 - each saved reset with its kind, its count and its expiry. A date that was not read is said so;
 - the last decision on claiming one, with its reason;

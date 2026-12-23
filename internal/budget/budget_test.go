@@ -1,7 +1,10 @@
 package budget
 
 import (
+	"fmt"
+	"math"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -426,6 +429,43 @@ func TestWhatAPersonReads(t *testing.T) {
 		Choose([]*Account{a}, 1, now)
 		if got := a.Status(now); got != want {
 			t.Errorf("%q, want %q", got, want)
+		}
+	}
+}
+
+// What is lost when, by the pace of now: the earliest deadline is served first.
+func TestPace(t *testing.T) {
+	named := func(id string, a *Account) *Account { a.ID = id; return a }
+	restarts := Reset{Expires: in(30), Restarts: true}
+	for _, c := range []struct {
+		name   string
+		pool   []*Account
+		spends float64
+		needs  float64
+		until  float64
+		lost   string
+	}{
+		{"one account that one machine reaches", []*Account{named("a", account("", 0.99, 18))}, 0.01, 0.055, 18, "a 0.81 in 18h"},
+		{"fast enough", []*Account{named("a", account("", 0.99, 18))}, 0.055, 0.055, 18, ""},
+		{"a reset before the roll: what is left, then a week", []*Account{named("a", account("", 0.4, 100).with(Reset{Expires: in(20)}))}, 0.01, 0.02, 20, "a 0.20 in 20h, a 0.20 in 100h"},
+		{"a reset after the roll: the free week is lost with it", []*Account{named("a", account("", 0.1, 10).with(Reset{Expires: in(30)}))}, 0.01, 0.0367, 30, "a 0.80 in 30h"},
+		{"and the reset's own week lasts to the roll after", []*Account{named("a", account("", 0.1, 10).with(Reset{Expires: in(30)}))}, 0.004, 0.0367, 30, "a 0.06 in 10h, a 0.92 in 30h, a 0.41 in 178h"},
+		{"one that starts a new week is good for a week more", []*Account{named("a", account("", 0.3, 20).with(restarts))}, 0.01, 0.015, 20, "a 0.10 in 20h"},
+		{"the sooner loss goes first, and a rich pool hides nothing of it", []*Account{named("late", account("", 1, 100)), named("soon", account("", 0.5, 5))}, 0.02, 0.1, 5, "soon 0.40 in 5h"},
+		{"a reset for one model is no week", []*Account{named("a", account("", 0, 50).with(Reset{Expires: in(20), Model: "fable"}))}, 0, 0, 0, ""},
+		{"nothing measured, nothing left", []*Account{named("a", account("", 0, 50))}, 0, 0, 0, ""},
+	} {
+		var dues []Due
+		for _, a := range c.pool {
+			dues = append(dues, a.Dues()...)
+		}
+		pace := PaceOf(c.spends, dues, now)
+		var lost []string
+		for _, l := range pace.Losses {
+			lost = append(lost, fmt.Sprintf("%s %.2f in %.0fh", l.ID, l.Weeks, l.At.Sub(now).Hours()))
+		}
+		if got := strings.Join(lost, ", "); got != c.lost || math.Abs(pace.Needs-c.needs) > 0.0005 || c.needs > 0 && !pace.Until.Equal(in(c.until)) {
+			t.Errorf("%s: needs %.4f until %v, loses %q; want %.4f until %v, %q", c.name, pace.Needs, pace.Until, got, c.needs, in(c.until), c.lost)
 		}
 	}
 }

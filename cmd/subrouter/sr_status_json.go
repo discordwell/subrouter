@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/proxy"
 )
 
 // srStatusOptions carries the arguments `sr status` accepts.
@@ -98,6 +99,8 @@ type srStatusAccountJSON struct {
 	Why        string `json:"why,omitempty"`
 	Chats      *int   `json:"chats,omitempty"`
 	Most       *int   `json:"most,omitempty"`
+	// Pace is in weeks of the provider's standard plan.
+	Pace *proxy.AccountPace `json:"pace,omitempty"`
 	// ResetUsableNow is whether its saved reset could be claimed by hand now,
 	// omitted when there is none or nobody can say.
 	ResetUsableNow    *bool  `json:"reset_usable_now,omitempty"`
@@ -301,7 +304,7 @@ func srStatusAccountFromRow(row srUsageRow, now time.Time) srStatusAccountJSON {
 		NotServingReason:      string(row.servingRefusal),
 	}
 	if told := row.budget; told != nil {
-		out.TakesChats, out.Why, out.Chats, out.Most = &told.TakesChats, told.Why, &told.Sessions, &told.Most
+		out.TakesChats, out.Why, out.Chats, out.Most, out.Pace = &told.TakesChats, told.Why, &told.Sessions, &told.Most, told.Pace
 	}
 	if usable, why, known := resetUsableNow(row); known {
 		if out.ResetUsableNow = &usable; !usable {

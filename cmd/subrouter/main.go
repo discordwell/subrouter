@@ -1959,6 +1959,7 @@ func serve(args []string) error {
 		LocalProxyToken:                localProxyToken,
 		PublicRateLimit:                proxy.RateLimitMode(strings.TrimSpace(*publicRateLimit)),
 		PublicAdmin:                    publicAdmin,
+		Lends:                          strings.TrimSpace(*publicAddr) != "" || bindAddrRequiresAdminToken(*addr),
 		AllowLoopbackProxyWithoutToken: envTrue("SUBROUTER_ALLOW_LOOPBACK_PROXY"),
 		// SUBROUTER_CODEX_AUTO_RATE_LIMIT_RESET lets quota failover spend a
 		// complimentary rate-limit-reset credit when the whole Codex pool is
@@ -3225,6 +3226,7 @@ Usage:
   %[1]s status --why       Show every account in the router's order, and why it takes new chats or not
   %[1]s plot               Chart 7-day burn pace per provider, with its ceiling
                            and the unspent accounts expiring soonest
+  %[1]s plot --json        Print what is spent an hour, what would have to be, and what is lost
   %[1]s agent claude|codex -m MODEL -e EFFORT -f BRIEF.md
                            Start another agent through the pool and print its answer
                            as JSON. %[1]s agent help has the options
