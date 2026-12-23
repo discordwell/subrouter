@@ -38,10 +38,9 @@ import (
 // old binary kept serving.
 //
 // So the CLI asks once whether this process can use the login services every
-// local credential path needs. When it cannot, `sr status` reads its local
-// rows from the daemon (sr_status_daemon_view.go) and every other verb is
-// refused before any credential, network or launchd step runs
-// (login_session_gate.go).
+// local credential path needs. When it cannot, every verb but those that only
+// print or ask a daemon is refused before any credential, network or launchd
+// step runs (login_session_gate.go).
 
 // loginSessionState is what probeLoginSession found. Every field but usable
 // is set only when usable is false.

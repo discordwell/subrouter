@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -14,17 +13,17 @@ import (
 	"github.com/discordwell/subrouter/internal/accounts"
 )
 
-// srStatusOptions carries the flags `sr status` accepts.
+// srStatusOptions carries the arguments `sr status` accepts.
 type srStatusOptions struct {
 	json bool
+	// account asks for the page of one account.
+	account string
 }
 
-// Account states in `sr status --json`. Each is derived from the CLI's own
-// State and Use words (usageGridState, compactPickReason), which the other
-// providers' tables still print. The Claude and Codex tables print one Status
-// cell instead, from the router's verdict where a row carries one (PATCHES
-// §113); this JSON was kept as it was, so a row's "state" can differ from its
-// Status cell.
+// Account states in `sr status --json`. A Claude or Codex account's state and
+// the Status cell of the table come from one function (usageRowStatus), so the
+// two cannot disagree. The other providers' states are read off their State
+// cell.
 const (
 	srStatusStateError     = "error"
 	srStatusStateCooked    = "cooked"
@@ -73,12 +72,11 @@ type srStatusAccountJSON struct {
 	// CreditsExhaustedUntil is when a Claude API key held out for a spent
 	// credit balance will be probed again.
 	CreditsExhaustedUntil *string `json:"credits_exhausted_until,omitempty"`
-	// Serving is whether the serving daemon would serve this machine's Codex
-	// record (accounts.CodexServingCheck), and NotServingReason why not:
-	// "personal-login", "legacy" or "shares-personal-login". Both are omitted
-	// for every other row, including a server's, whose store is not here; the
-	// reason is omitted while the record serves. Additive: schema_version
-	// stays 1.
+	// Serving is the daemon's word on whether it serves this machine's Codex
+	// record, and NotServingReason why not: "personal-login", "legacy" or
+	// "shares-personal-login". Both are omitted for every other row and under a
+	// daemon that does not say; the reason is omitted while the record serves.
+	// Additive: schema_version stays 1.
 	Serving          *bool  `json:"serving,omitempty"`
 	NotServingReason string `json:"not_serving_reason,omitempty"`
 }
@@ -95,23 +93,27 @@ type srStatusSummaryJSON struct {
 }
 
 func (r srRunner) parseStatusArgs(args []string) (srStatusOptions, error) {
-	usage := r.programOrSubrouter() + " status [--json]"
-	flags := flag.NewFlagSet(r.programOrSubrouter()+" status", flag.ContinueOnError)
+	command := r.programOrSubrouter() + " status"
+	flags := flag.NewFlagSet(command, flag.ContinueOnError)
 	flags.SetOutput(r.errOut)
 	jsonOutput := flags.Bool("json", false, "print machine-readable JSON")
 	if err := flags.Parse(args); err != nil {
 		return srStatusOptions{}, err
 	}
-	if flags.NArg() != 0 {
-		return srStatusOptions{}, errors.New("usage: " + usage)
+	if flags.NArg() > 1 || flags.NArg() == 1 && *jsonOutput {
+		return srStatusOptions{}, fmt.Errorf("usage: %s [--json], or %s <account>", command, command)
 	}
-	return srStatusOptions{json: *jsonOutput}, nil
+	return srStatusOptions{json: *jsonOutput, account: flags.Arg(0)}, nil
 }
 
-// srStatusAccountState maps a row to one JSON state. The text table can show
+// srStatusAccountState maps a row to one JSON state. The State cell can show
 // several markers at once ("active, cooked"); the most limiting one wins, so
-// error > cooked > temp > active > rec > protected > ready.
+// error > cooked > temp > active > rec > ready.
 func srStatusAccountState(row srUsageRow) string {
+	if usesUsageTable(row) {
+		state, _ := usageRowStatus(row)
+		return state
+	}
 	markers := map[string]bool{}
 	for _, part := range strings.Split(usageGridState(row), ",") {
 		for _, word := range strings.Fields(part) {
@@ -119,7 +121,7 @@ func srStatusAccountState(row srUsageRow) string {
 		}
 	}
 	switch {
-	case markers["error"] || markers["revoked"] || srStatusProviderHealthFailed(row):
+	case markers["error"] || srStatusProviderHealthFailed(row):
 		return srStatusStateError
 	case markers["cooked"] || markers["exhausted"]:
 		return srStatusStateCooked
@@ -131,11 +133,6 @@ func srStatusAccountState(row srUsageRow) string {
 		return srStatusStateRec
 	case markers["throttled"]:
 		return srStatusStateThrottled
-	// Upstream reads "protected <" in the Use text; the fork's Use text says
-	// "not routable" for an account the router will not give a new session
-	// (compactPickReason), so this keys on the same router verdict.
-	case strings.Contains(compactPickReason(row), ", not routable"):
-		return srStatusStateProtected
 	default:
 		return srStatusStateReady
 	}
@@ -255,11 +252,6 @@ func srStatusAccountFromRow(row srUsageRow, now time.Time) srStatusAccountJSON {
 		until := row.creditsExhaustedUntil.UTC().Format(time.RFC3339)
 		creditsExhaustedUntil = &until
 	}
-	var serving *bool
-	if row.servingChecked {
-		serves := row.servingRefusal == ""
-		serving = &serves
-	}
 	return srStatusAccountJSON{
 		ID:             id,
 		Label:          displayUsageAccountName(row),
@@ -274,7 +266,7 @@ func srStatusAccountFromRow(row srUsageRow, now time.Time) srStatusAccountJSON {
 
 		CostTier:              costTier,
 		CreditsExhaustedUntil: creditsExhaustedUntil,
-		Serving:               serving,
+		Serving:               row.serving,
 		NotServingReason:      string(row.servingRefusal),
 	}
 }

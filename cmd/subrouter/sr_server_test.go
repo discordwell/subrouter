@@ -782,53 +782,6 @@ func TestBuiltInCMUXRemoteUsesCanonicalProductionHostname(t *testing.T) {
 	}
 }
 
-func TestSRDefaultOutputUsesDefaultRemoteServerStatus(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	unlockRemoteGateForTest(t)
-	store := accounts.DefaultCodexStore()
-	serverHTTP := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if req.URL.Path == "/_subrouter/bedrock-cost" || req.URL.Path == "/_subrouter/azure-codex-cost" {
-			_, _ = io.WriteString(w, `{"requests":0,"throttled":0}`)
-			return
-		}
-		if req.URL.Path != "/_subrouter/usage-status" {
-			http.Error(w, "unexpected path", http.StatusNotFound)
-			return
-		}
-		_ = json.NewEncoder(w).Encode([]remoteServerUsageStatus{{ID: "remote@example.com", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Email: "remote@example.com", AuthValid: true, PlanType: "pro", Windows: []accounts.UsageWindow{{UsedPercent: 10, LimitWindowSeconds: int64((5 * time.Hour) / time.Second)}}}})
-	}))
-	defer serverHTTP.Close()
-	if err := defaultSRServerStore(store).save(srServerFile{
-		Default: "team",
-		Servers: []srServerConfig{{
-			Name:       "team",
-			URL:        serverHTTP.URL,
-			AdminToken: "secret-token",
-		}},
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	var out bytes.Buffer
-	runner := srRunner{
-		program: "sr",
-		store:   store,
-		out:     &out,
-		errOut:  &out,
-		client:  serverHTTP.Client(),
-	}
-	if err := runner.run(context.Background(), nil); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(out.String(), "Server: team") || !strings.Contains(out.String(), "remote@example.com") {
-		t.Fatalf("default output did not render remote server status:\n%s", out.String())
-	}
-	if strings.Contains(out.String(), "Switch to (#)") {
-		t.Fatalf("remote status should not show local switch prompt:\n%s", out.String())
-	}
-}
-
 func TestSRAddUsesDefaultRemoteServer(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -1229,11 +1182,8 @@ func TestUsageRowsFromServerUsageStatusesKeepsStaleWindowsOnError(t *testing.T) 
 			if row.err == nil {
 				t.Fatal("provider error was dropped")
 			}
-			if row.score.Headroom <= 0 || row.score.ShortHeadroom <= 0 {
-				t.Fatalf("stale usage score = %+v, want preserved headroom", row.score)
-			}
-			if row.score.ShortResetAfterSeconds <= 0 {
-				t.Fatalf("stale usage score = %+v, want preserved hourly reset", row.score)
+			if len(row.windows) != 2 || row.headroom != 0.6 {
+				t.Fatalf("the last figures were not kept: %+v", row)
 			}
 			if row.gtoRecommended {
 				t.Fatal("errored row must not be recommended for routing")

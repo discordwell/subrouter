@@ -50,23 +50,25 @@ func TestNoCommandRenewsYourOwnCodexLogin(t *testing.T) {
 
 			var mu sync.Mutex
 			var presented []string
+			openAI := srRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if !strings.HasSuffix(req.URL.Path, "/oauth/token") {
+					return usageResponse(10), nil
+				}
+				var asked struct {
+					RefreshToken string `json:"refresh_token"`
+				}
+				body, _ := io.ReadAll(req.Body)
+				_ = json.Unmarshal(body, &asked)
+				mu.Lock()
+				defer mu.Unlock()
+				presented = append(presented, asked.RefreshToken)
+				return &http.Response{StatusCode: http.StatusUnauthorized, Status: "401 Unauthorized", Header: http.Header{}, Request: req,
+					Body: io.NopCloser(strings.NewReader(`{"error":{"code":"refresh_token_reused"}}`))}, nil
+			})
+			daemonOf(t, m.store, openAI)
 			var out bytes.Buffer
-			runner := srRunner{program: "sr", store: m.store, in: strings.NewReader(""), out: &out, errOut: &out, kimi: fakeKimiUsageStore{}, grok: &fakeGrokStore{},
-				client: &http.Client{Transport: srRoundTripFunc(func(req *http.Request) (*http.Response, error) {
-					if !strings.HasSuffix(req.URL.Path, "/oauth/token") {
-						return usageResponse(10), nil
-					}
-					var asked struct {
-						RefreshToken string `json:"refresh_token"`
-					}
-					body, _ := io.ReadAll(req.Body)
-					_ = json.Unmarshal(body, &asked)
-					mu.Lock()
-					defer mu.Unlock()
-					presented = append(presented, asked.RefreshToken)
-					return &http.Response{StatusCode: http.StatusUnauthorized, Status: "401 Unauthorized", Header: http.Header{}, Request: req,
-						Body: io.NopCloser(strings.NewReader(`{"error":{"code":"refresh_token_reused"}}`))}, nil
-				})}}
+			runner := srRunner{program: "sr", store: m.store, in: strings.NewReader(""), out: &out, errOut: &out, grok: &fakeGrokStore{},
+				client: &http.Client{Transport: openAI}}
 			err := runner.run(context.Background(), strings.Fields(command))
 			if slices.Contains(presented, "refresh-acct_bob") {
 				t.Fatalf("it presented the old copy of the login in ~/.codex: %v (%v)\n%s", presented, err, out.String())
@@ -80,7 +82,7 @@ func TestNoCommandRenewsYourOwnCodexLogin(t *testing.T) {
 			if command != "status" {
 				return
 			}
-			if want := "bob@example.com does not serve the pool: it is your own Codex login (~/.codex). Its usage is not read, since the copy here has run out and only Codex renews that login. Give"; !strings.Contains(out.String(), want) {
+			if want := "bob@example.com does not serve the pool: it is your own Codex login (~/.codex). Its daemon does not read its usage. Give"; !strings.Contains(out.String(), want) {
 				t.Fatalf("status lacks %q:\n%s", want, out.String())
 			}
 			if line := tableLine(t, out.String(), "bob@example.com"); !strings.Contains(line, "not serving") || strings.Contains(out.String(), "bob@example.com [codex]:") {

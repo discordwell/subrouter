@@ -258,7 +258,7 @@ func accountsLine(m Model, l layout, c paint) string {
 	var names []string
 	for _, s := range m.Sources {
 		if s.Standing == Counted {
-			names = append(names, s.Scope())
+			names = append(names, s.Name)
 		}
 	}
 	where := strings.Join(names, " + ")

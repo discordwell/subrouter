@@ -63,20 +63,20 @@ func TestColourSpans(t *testing.T) {
 		})
 	}
 
-	p := pageNamed(t, "03-box-through-peer-view")
+	p := pageNamed(t, "box-last-good")
 	got := pageLines(t, p.snapshot, coloured)
 	plain := strings.Split(goldenText(t, p), "\n")
 	want := []string{
 		"",
-		"  " + bold("subrouter · 7d burn pace") + " · local + box.example via peer link" + sp(25) + grey("Thu 07:01"),
+		"  " + bold("subrouter · 7d burn pace") + " · local + home, last good as of 5s ago" + sp(22) + grey("Thu 07:01"),
 		"  " + dim(strings.Repeat("─", 96)),
-		"  " + amber("HOME NOT READ (No route to host) — box.example (peer link) is in the numbers; if that is home,"),
-		"    " + amber("nothing is missing"),
+		"  " + amber("home is a last-good reading — this machine's daemon cannot reach it now (dial tcp"),
+		"    " + amber("203.0.113.7:31416: i/o timeout)"),
 		"",
 		"  " + bold("claude  ") + bold(" 0.70× ") + " " + dim("▕") + strings.Repeat(blue("█"), 13) + blue("▍") + sp(5) + dim("╎") + sp(46) + dim("▏") + grey("  ceil 1.76×"),
 		"  " + bold("codex   ") + bold(" 0.22× ") + " " + dim("▕") + strings.Repeat(blue("█"), 4) + sp(15) + dim("╎") + sp(46) + dim("▏") + grey("  ceil 2.15×"),
 		sp(19) + dim("0×                 1×                                         3.5×"),
-		sp(19) + dim("5 accounts across local + box.example (peer link) · 1 held on both, counted once"),
+		sp(19) + dim("5 accounts across local + home · 1 held on both, counted once"),
 		"",
 		"  " + bold("ceiling · next 168h") + grey("   claude, 4 accounts"),
 	}
@@ -106,7 +106,6 @@ func TestColourSpans(t *testing.T) {
 		"  "+grey("b-one"+sp(27))+bold(" 40%")+dim("  in  30.0h"),
 		"  "+grey("l-one"+sp(27))+bold(" 50%")+dim("  in  40.0h"),
 		"  "+grey("shared-codex"+sp(20))+bold(" 90%")+dim("  in  90.0h"),
-		"  "+dim("home's servers.json address is down (No route to host); a peer link stood in, see above"),
 		"",
 		"",
 	)
@@ -115,7 +114,7 @@ func TestColourSpans(t *testing.T) {
 	narrow := pageLines(t, p.snapshot, Page{Cols: 40, Lines: 40, Colour: true})
 	requireLines(t, narrow[1:3], []string{
 		"  " + bold("subrouter · 7d burn pace") + " " + grey("Thu 07:01"),
-		"  local + box.example via peer link",
+		"  local + home, last good as of 5s",
 	})
 }
 
@@ -207,7 +206,7 @@ func TestNoSignalRows(t *testing.T) {
 
 func TestChartRowCounts(t *testing.T) {
 	evenFour := Snapshot{Local: Answered(claude("a", 50, 1), claude("b", 50, 43), claude("c", 50, 85), claude("d", 50, 127))}
-	peer03 := pageNamed(t, "03-box-through-peer-view").snapshot
+	lastGood := pageNamed(t, "box-last-good").snapshot
 	for _, c := range []struct {
 		name     string
 		snapshot Snapshot
@@ -217,13 +216,13 @@ func TestChartRowCounts(t *testing.T) {
 		{"peak 8.2: past the cap at half steps, so taller than the cap", Snapshot{Local: Answered(claude("a", 50, 1), claude("b", 50, 41))}, 40,
 			[]string{"  8.5×┤", "  8.0×┤", "  7.5×┤", "  7.0×┤", "  6.5×┤", "  6.0×┤", "  5.5×┤", "  5.0×┤", "  4.5×┤", "  4.0×┤", "  3.5×┤", "  3.0×┤", "  2.5×┤", "  2.0×┤", "  1.5×┤"}},
 		{"peak 17.6: 34 rows, a five-rune label", Snapshot{Local: Answered(claude("a", 50, 7), claude("b", 50, 23))}, 40, nil},
-		{"40 lines allow 10 rows", peer03, 40,
+		{"40 lines allow 10 rows", lastGood, 40,
 			[]string{"  3.5×┤", "      │", "  3.0×┤", "      │", "  2.5×┤", "      │", "  2.0×┤", "      │", "  1.5×┤", "      │"}},
-		{"39 lines allow 8", peer03, 39, []string{"  3.5×┤", "  3.0×┤", "  2.5×┤", "  2.0×┤", "  1.5×┤"}},
+		{"39 lines allow 8", lastGood, 39, []string{"  3.5×┤", "  3.0×┤", "  2.5×┤", "  2.0×┤", "  1.5×┤"}},
 		{"32 lines allow 8", evenFour, 32,
 			[]string{"  3.0×┤", "      │", "  2.5×┤", "      │", "  2.0×┤", "      │", "  1.5×┤", "      │"}},
 		{"31 lines allow 6", evenFour, 31, []string{"  3.0×┤", "  2.5×┤", "  2.0×┤", "  1.5×┤"}},
-		{"unknown lines are 40", peer03, 0,
+		{"unknown lines are 40", lastGood, 0,
 			[]string{"  3.5×┤", "      │", "  3.0×┤", "      │", "  2.5×┤", "      │", "  2.0×┤", "      │", "  1.5×┤", "      │"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -247,7 +246,7 @@ func TestChartRowCounts(t *testing.T) {
 }
 
 func TestNarrowAndClampedColumns(t *testing.T) {
-	s := pageNamed(t, "03-box-through-peer-view").snapshot
+	s := pageNamed(t, "box-last-good").snapshot
 	m := Derive(s, thursday0701)
 
 	t.Run("columns past 104 draw at 104", func(t *testing.T) {
@@ -285,12 +284,13 @@ func TestNarrowAndClampedColumns(t *testing.T) {
 		want := []string{
 			"",
 			"  subrouter · 7d burn pace Thu 07:01",
-			"  local + box.example via peer link",
+			"  local + home, last good as of 5s",
+			"    ago",
 			"  " + strings.Repeat("─", 36),
-			"  HOME NOT READ (No route to host) —",
-			"    box.example (peer link) is in the",
-			"    numbers; if that is home, nothing",
-			"    is missing",
+			"  home is a last-good reading — this",
+			"    machine's daemon cannot reach it",
+			"    now (dial tcp 203.0.113.7:31416:",
+			"    i/o timeout)",
 			"",
 			"  claude   0.70×  ▕████  ╎             ▏  ceil 1.76×",
 			"  codex    0.22×  ▕█▎    ╎             ▏  ceil 2.15×",
@@ -317,9 +317,6 @@ func TestNarrowAndClampedColumns(t *testing.T) {
 			"  b-one                            40%  in  30.0h",
 			"  l-one                            50%  in  40.0h",
 			"  shared-codex                     90%  in  90.0h",
-			"  home's servers.json address is",
-			"    down (No route to host); a peer",
-			"    link stood in, see above",
 			"",
 			"",
 		})
@@ -348,7 +345,7 @@ func TestStaleAndConflictLines(t *testing.T) {
 		local = append(local, cut)
 		box = append(box, claude(id, 90, 40))
 	}
-	s := Snapshot{Local: Answered(local...), Boxes: home(Answered(box...))}
+	s := Snapshot{Local: Answered(local...), Boxes: home(box...)}
 
 	lines := pageLines(t, s, Page{Cols: 40, Lines: 40})
 	i, _ := lineWith(t, lines, sp(19)+"4 accounts")
@@ -381,7 +378,7 @@ func (w *writeRecorder) Write(p []byte) (int, error) {
 }
 
 func TestRenderReturnsTheWritersError(t *testing.T) {
-	p := pageNamed(t, "03-box-through-peer-view")
+	p := pageNamed(t, "box-last-good")
 	m := Derive(p.snapshot, thursday0701)
 
 	broken := &writeRecorder{err: errors.New("broken pipe")}

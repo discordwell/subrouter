@@ -3199,9 +3199,7 @@ Team vault management:
 %[2]s
 Usage:
   %[1]s                    Show usage across all configured providers
-                           Local accounts first, then each configured server
-                           and each peer server this machine's daemon reaches;
-                           set SR_STATUS_SERVERS=0 to stay local-only
+                           Local accounts first, then each server its daemon reaches
   %[1]s add                Add an account; asks whether it is Codex or Claude
   %[1]s add codex [<email>] [--device-auth]
                            The same as %[1]s codex add
@@ -3223,6 +3221,7 @@ Usage:
   %[1]s gui [email]        Switch active account and restart Codex.app
   %[1]s gui-switch [email] Switch active account and restart Codex.app
   %[1]s status [--json]    Show usage across all configured providers (non-interactive)
+  %[1]s status <account>   Show one account: its resets, tokens and what they would cost
   %[1]s plot               Chart 7-day burn pace per provider, with its ceiling
                            and the unspent accounts expiring soonest
   %[1]s agent claude|codex -m MODEL -e EFFORT -f BRIEF.md

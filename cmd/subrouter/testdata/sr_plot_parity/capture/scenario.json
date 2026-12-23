@@ -6,17 +6,7 @@
  "local": {
   "body": "local.json"
  },
- "peer_view": {
+ "boxes": {
   "body": "peers.json"
- },
- "boxes": [
-  {
-   "name": "boxa",
-   "body": "box-boxa.json"
-  },
-  {
-   "name": "boxb",
-   "body": "box-boxb.json"
-  }
- ]
+ }
 }

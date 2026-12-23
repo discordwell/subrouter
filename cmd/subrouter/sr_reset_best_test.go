@@ -66,9 +66,9 @@ func TestResetWithoutTargetFallsBackOnOlderServer(t *testing.T) {
 }
 
 // On an older server the CLI picks the reset target itself. Both accounts
-// wait equally long for the weekly roll. b's 5h window resets sooner, so the
-// ranking puts b first, while sr status lists a first by name. The ranking
-// decides.
+// wait equally long for the weekly roll. The server says that b has more room,
+// so the ranking puts b first, while sr status lists a first by name. The
+// ranking decides.
 func TestResetFallbackOnOlderServerBreaksAWeeklyWaitTieByRank(t *testing.T) {
 	var redeemed []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -84,13 +84,13 @@ func TestResetFallbackOnOlderServerBreaksAWeeklyWaitTieByRank(t *testing.T) {
 		case "/_subrouter/usage-status":
 			_, _ = io.WriteString(w, `[
 {"id":"a@example.com","email":"a@example.com","provider":"codex","auth_mode":"oauth",
- "windows":[{"Name":"primary","UsedPercent":10,"LimitWindowSeconds":18000,"ResetAfterSeconds":10800},
+ "windows":[{"Name":"primary","UsedPercent":10,"LimitWindowSeconds":18000,"ResetAfterSeconds":3600},
             {"Name":"secondary","UsedPercent":100,"LimitWindowSeconds":604800,"ResetAfterSeconds":400000}],
  "complimentary_reset":{"available":true,"remaining":1}},
 {"id":"b@example.com","email":"b@example.com","provider":"codex","auth_mode":"oauth",
  "windows":[{"Name":"primary","UsedPercent":10,"LimitWindowSeconds":18000,"ResetAfterSeconds":3600},
             {"Name":"secondary","UsedPercent":100,"LimitWindowSeconds":604800,"ResetAfterSeconds":400000}],
- "complimentary_reset":{"available":true,"remaining":1}}]`)
+ "normalized":{"headroom":0.1},"complimentary_reset":{"available":true,"remaining":1}}]`)
 		default:
 			http.NotFound(w, r)
 		}
@@ -108,8 +108,8 @@ func TestResetFallbackOnOlderServerBreaksAWeeklyWaitTieByRank(t *testing.T) {
 
 // A tie in weekly wait goes to the ranking however many accounts there are.
 // Thirteen accounts alternate, in ranking order, between the longest wait and
-// a shorter one; a13 ranks first (its 5h window resets soonest) among those
-// with the longest, so it gets the credit.
+// a shorter one; a13 ranks first (its server says it has the most room) among
+// those with the longest, so it gets the credit.
 func TestResetFallbackBreaksAWeeklyWaitTieByRankAmongManyAccounts(t *testing.T) {
 	const n = 13
 	var rows []string
@@ -120,9 +120,9 @@ func TestResetFallbackBreaksAWeeklyWaitTieByRankAmongManyAccounts(t *testing.T) 
 		}
 		email := fmt.Sprintf("a%02d@example.com", n-rank)
 		rows = append(rows, fmt.Sprintf(`{"id":%[1]q,"email":%[1]q,"provider":"codex","auth_mode":"oauth",
- "windows":[{"Name":"primary","UsedPercent":10,"LimitWindowSeconds":18000,"ResetAfterSeconds":%[2]d},
+ "windows":[{"Name":"primary","UsedPercent":10,"LimitWindowSeconds":18000,"ResetAfterSeconds":600},
             {"Name":"secondary","UsedPercent":100,"LimitWindowSeconds":604800,"ResetAfterSeconds":%[3]d}],
- "complimentary_reset":{"available":true,"remaining":1}}`, email, 600+100*rank, weekly))
+ "normalized":{"headroom":%[2]f},"complimentary_reset":{"available":true,"remaining":1}}`, email, 0.5-0.01*float64(rank), weekly))
 	}
 	var redeemed []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -67,6 +67,28 @@ func serverControlBaseURLForResolvers(ctx context.Context, server srServerConfig
 	return secureTenantServerURLWithResolvers(ctx, base, protectedServer, lookup, load)
 }
 
+// configuredRemoteServers returns the self-hosted servers in servers.json. The
+// built-in entries are skipped: local and cmux-local are this machine, already
+// rendered as the local table, and cmux is authorized by a hosted login rather
+// than by the admin token these reads carry.
+func (r srRunner) configuredRemoteServers() ([]srServerConfig, error) {
+	if !remoteUnlocked() {
+		return nil, nil
+	}
+	file, err := defaultSRServerStore(r.store).load()
+	if err != nil {
+		return nil, err
+	}
+	servers := make([]srServerConfig, 0, len(file.Servers))
+	for _, server := range file.Servers {
+		if isBuiltInRemoteName(server.Name) || strings.TrimSpace(server.URL) == "" {
+			continue
+		}
+		servers = append(servers, server)
+	}
+	return servers, nil
+}
+
 func (r srRunner) serverCommand() string {
 	if r.program == "cx" {
 		return "cx server"
@@ -1654,7 +1676,7 @@ type remoteServerUsageStatus struct {
 	ResetAdvice        *proxy.ResetCreditAdvice    `json:"reset_advice,omitempty"`
 	CapacityMarks      []proxy.AccountCapacityMark `json:"capacity_marks,omitempty"`
 	// AutoReset is the daemon's automatic resets for the account (PATCHES
-	// §93.3), decoded for the same wire test; no table reads it yet.
+	// §93.3). The page of one account shows the last decision.
 	AutoReset *proxy.AutoResetStatus `json:"auto_reset,omitempty"`
 	// WouldChoose is the choice a daemon in shadow mode would publish for
 	// the account (PATCHES §95.1), decoded for the same wire test; no table
@@ -1679,14 +1701,23 @@ type remoteServerUsageStatus struct {
 	ResetsFromClaim   bool     `json:"resets_from_claim,omitempty"`
 	NotReadSinceClaim []string `json:"not_read_since_claim,omitempty"`
 	// Tokenomics is the account's tokens by kind at API list prices beside
-	// its meters' rise (PATCHES §119). Decoded so this type takes every
-	// field the daemon publishes (the §47 wire test); `srq tokens` shows it.
+	// its meters' rise (PATCHES §119), as the page of one account shows it.
 	Tokenomics proxy.AccountTokenomics `json:"tokenomics,omitempty"`
 	// SessionBurn is what a running session spends on the account an hour, and
 	// SessionCap the most it was found to take (PATCHES §156). Decoded so this
 	// type takes every field the daemon publishes (the §47 wire test).
 	SessionBurn float64 `json:"session_burn,omitempty"`
 	SessionCap  int     `json:"session_cap,omitempty"`
+	// Serving is whether the daemon serves its own Codex record, and
+	// NotServingReason why not. Both are absent on every other row and from a
+	// daemon that does not say.
+	Serving          *bool                        `json:"serving,omitempty"`
+	NotServingReason accounts.CodexServingRefusal `json:"not_serving_reason,omitempty"`
+	// LoginUnusable is what keeps the login from working. MeasuredWindows is
+	// the meters as they were read, sent while a mark of the daemon stands
+	// among Windows as a spent one; the table shows these.
+	LoginUnusable   string                 `json:"login_unusable,omitempty"`
+	MeasuredWindows []accounts.UsageWindow `json:"measured_windows,omitzero"`
 }
 
 func (r srRunner) fetchServerAccountsResponse(ctx context.Context, server srServerConfig) (*http.Response, error) {
@@ -1896,10 +1927,17 @@ func serverUsageThrottleError(message string) bool {
 	return strings.Contains(lower, "429") || strings.Contains(lower, "too many requests")
 }
 
+// unnamedRow is the row of an error that belongs to no account, such as an
+// account store that cannot be read.
+const unnamedRow = "server"
+
 func usageRowsFromServerUsageStatuses(statuses []remoteServerUsageStatus) []srUsageRow {
 	rows := make([]srUsageRow, 0, len(statuses))
 	now := time.Now()
 	for _, status := range statuses {
+		if status.MeasuredWindows != nil {
+			status.Windows = status.MeasuredWindows
+		}
 		// Rows may come from a cached copy; re-anchor resets to now.
 		status.Windows = accounts.ResetsAsOf(status.Windows, now)
 		accountID := strings.TrimSpace(status.ID)
@@ -1911,7 +1949,7 @@ func usageRowsFromServerUsageStatuses(statuses []remoteServerUsageStatus) []srUs
 			if status.Error == "" {
 				continue
 			}
-			email = "server"
+			email = unnamedRow
 		}
 		row := srUsageRow{
 			email:                 email,
@@ -1949,11 +1987,24 @@ func usageRowsFromServerUsageStatuses(statuses []remoteServerUsageStatus) []srUs
 			assignedSessions:      status.AssignedSessions,
 			sessionsKnown:         status.SessionsKnown,
 			fromServer:            true,
+			serving:               status.Serving,
+			servingRefusal:        status.NotServingReason,
+			headroom:              leastLeft(status.Windows),
+			stale:                 status.SweepCut,
+			tokenomics:            status.Tokenomics,
 		}
+		if status.AutoReset != nil {
+			row.lastClaim = status.AutoReset.Last
+		}
+		if status.Normalized != nil {
+			row.verdict, row.headroom = status.Normalized.NewSession, status.Normalized.Headroom
+			row.stale = row.stale || !status.Normalized.Fresh
+		}
+		row.cooked, row.cookedReason = cookedFromWindows(status.Windows)
+		row.tempCooked, row.tempCookedReason = tempCookedFromWindows(status.Windows)
 		if status.ProviderModels != nil {
 			row.providerModels = *status.ProviderModels
 		}
-		row.verdict = usageTableVerdict(status.Normalized)
 		if status.Provider == accounts.ProviderClaude {
 			// The profile's name on the server, for the re-add hint; email
 			// above prefers the account's address (PATCHES §36).
@@ -1974,50 +2025,18 @@ func usageRowsFromServerUsageStatuses(statuses []remoteServerUsageStatus) []srUs
 		if status.Provider == accounts.ProviderClaude && (row.planType == "" || strings.EqualFold(row.planType, "claude")) {
 			row.planType = "unknown"
 		}
-		if status.Error != "" {
+		switch {
+		case row.servingRefusal != "" && status.Error == (&accounts.CodexUnisolatedCredentialError{}).Error():
+			// The line under the table says it, with what to do (printRowNotes).
+		case status.Error != "":
 			row.err = errors.New(status.Error)
-			// Keep a last-known usage snapshot useful to the display even when
-			// the provider rejected this refresh. The error still makes the row
-			// ineligible for routing (recommendedForNewSession checks row.err),
-			// while the score lets the hourly/weekly columns and stale-use text
-			// show the reset countdown the server supplied.
-			if len(status.Windows) > 0 {
-				row.score = scoreFromWindows(email, status.Windows)
-				row.cooked, row.cookedReason = cookedFromWindows(status.Windows)
-				row.tempCooked, row.tempCookedReason = tempCookedFromWindows(status.Windows)
-			} else {
-				row.score = selectacct.Score{AccountID: email, Headroom: 0, ShortHeadroom: 0}
-			}
-		} else if status.UsageThrottled || status.QuotaStatus == "throttled" {
-			// A telemetry 429 has no quota meaning. Preserve authoritative reset
-			// windows when supplied; only headerless throttles get an optimistic
-			// display score while the controller suppresses another poll.
-			if len(status.Windows) > 0 {
-				row.score = scoreFromWindows(email, status.Windows)
-				row.cooked, row.cookedReason = cookedFromWindows(status.Windows)
-				row.tempCooked, row.tempCookedReason = tempCookedFromWindows(status.Windows)
-			} else {
-				row.score = selectacct.Score{AccountID: email, Headroom: 1, ShortHeadroom: 1}
-			}
-		} else if status.AuthMode == accounts.AuthModeAPIKey && status.QuotaUsageKnown {
-			row.score = scoreFromWindows(email, status.Windows)
-			row.cooked, row.cookedReason = cookedFromWindows(status.Windows)
-			row.tempCooked, row.tempCookedReason = tempCookedFromWindows(status.Windows)
-			if status.QuotaStatus == "exhausted" {
-				row.cooked = true
-				row.cookedReason = "provider quota exhausted"
-			}
-		} else if status.AuthMode == accounts.AuthModeAPIKey {
-			row.score = selectacct.Score{AccountID: email, Headroom: 0.01, ShortHeadroom: 0.01}
-			if row.planType == "" {
-				row.planType = "api key"
-			}
-		} else if status.Provider == accounts.ProviderGrok && status.AuthMode == accounts.AuthModeOAuth && status.AuthValid {
-			row.score = selectacct.Score{AccountID: email, Headroom: 1, ShortHeadroom: 1}
-		} else {
-			row.score = scoreFromWindows(email, status.Windows)
-			row.cooked, row.cookedReason = cookedFromWindows(status.Windows)
-			row.tempCooked, row.tempCookedReason = tempCookedFromWindows(status.Windows)
+		case status.LoginUnusable != "" && row.servingRefusal == "":
+			row.err = errors.New(status.LoginUnusable)
+		case status.AuthMode == accounts.AuthModeAPIKey && status.QuotaStatus == "exhausted" && status.QuotaUsageKnown:
+			row.cooked, row.cookedReason = true, "provider quota exhausted"
+		}
+		if status.AuthMode == accounts.AuthModeAPIKey && row.planType == "" {
+			row.planType = "api key"
 		}
 		if !status.RevokedSince.IsZero() {
 			// The server excludes a revoked credential from routing; the

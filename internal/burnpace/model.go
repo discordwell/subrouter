@@ -12,8 +12,8 @@ import (
 const (
 	weekSeconds   = 604800.0
 	weekHours     = 168.0
-	staleAfter    = 120.0 // s; a peer body this old or older shows its age
-	lastGoodMax   = 900.0 // s; a peer body older than this is not counted
+	staleAfter    = 120.0 // s; a box's body this old or older shows its age
+	lastGoodMax   = 900.0 // s; a box's body older than this is not counted
 	minShare      = 0.05  // window-weeks a pool must have run to have signal
 	meterStep     = 0.005 // a meter reads in 0.5 % steps ...
 	maxStepShare  = 0.10  // ... and a pool's steps may be at most this share of what it drew
@@ -31,16 +31,11 @@ type Model struct {
 	Now time.Time
 
 	// Sources is every source the snapshot named, with the one verdict on
-	// each, in visit order: local, the boxes in snapshot order, then the peers
-	// in peer-view order.
+	// each, in visit order: local, then the boxes in snapshot order.
 	Sources []Source
 
-	// PeerViewFailure is why the daemon's peer view could not be read, or ""
-	// when it was not asked, was absent, or answered.
-	PeerViewFailure string
-
-	// Config is the snapshot's configuration notes, unchanged.
-	Config []ConfigNote
+	// BoxesUnread is the snapshot's.
+	BoxesUnread string
 
 	// Providers are the pools with at least one merged account, in weekRules
 	// order.
@@ -63,9 +58,8 @@ type Model struct {
 type SourceKind uint8
 
 const (
-	Local    SourceKind = iota + 1 // this machine's daemon
-	Direct                         // a servers.json box, read at its own address
-	PeerLink                       // a peer of this machine's daemon, read from its peer view
+	Local  SourceKind = iota + 1 // this machine's own accounts
+	Linked                       // a box, over the link that this machine's daemon keeps to it
 )
 
 // Standing is the one verdict on a source. Counted and AnsweredUnmeasured are
@@ -77,20 +71,12 @@ const (
 	Counted Standing = iota + 1
 	// AnsweredUnmeasured answered, but none of its rows was measured this read.
 	AnsweredUnmeasured
-	// Missing is a direct read that failed, with no peer standing in.
+	// Missing is this machine's own accounts when the daemon did not give them.
 	Missing
-	// Hedged is a box whose own address failed while at least as many peers
-	// stood in as boxes failed: it may be one of them.
-	Hedged
-	// Outnumbered is a box that failed along with others, with fewer peers
-	// standing in than boxes failed.
-	Outnumbered
-	// SameBox is a peer that is a box already read directly.
-	SameBox
-	// TooOld is a peer body older than 15 minutes, or a last-good body of
+	// TooOld is a box's body older than 15 minutes, or a last-good body of
 	// unknown age.
 	TooOld
-	// NoReading is a peer the daemon holds no body for.
+	// NoReading is a box the daemon holds no body for.
 	NoReading
 )
 
@@ -98,9 +84,6 @@ var standingWords = [...]string{
 	Counted:            "counted",
 	AnsweredUnmeasured: "answered, unmeasured",
 	Missing:            "missing",
-	Hedged:             "hedged",
-	Outnumbered:        "outnumbered",
-	SameBox:            "same box",
 	TooOld:             "too old",
 	NoReading:          "no reading",
 }
@@ -113,30 +96,21 @@ func (s Standing) InPage() bool { return s == Counted || s == AnsweredUnmeasured
 // Source is one thing the snapshot was told about, and the verdict on it.
 type Source struct {
 	Kind SourceKind
-	// Name is "local", the box's servers.json name, or the peer's name.
+	// Name is "local", or the box's name.
 	Name     string
 	Standing Standing
-	// Link and AsOf are a PeerLink source's own state: what the daemon holds,
-	// and when it measured it (zero for no usable stamp).
+	// Link and AsOf are a box's own state: what the daemon holds, and when it
+	// measured it (zero for no usable stamp).
 	Link LinkState
 	AsOf time.Time
-	// Reason is why a direct read failed, why a peer's link is failing, or
-	// why a peer has no body; "" when none of those applies.
+	// Reason is why the daemon did not give this machine's accounts, why its
+	// link to a box is failing, or why a box has no body; "" when none of
+	// those applies.
 	Reason string
-	// SameAs is the box a SameBox peer is.
-	SameAs string
 	// Measured counts this source's rows that entered the numbers, folded
 	// copies included. Unmeasured counts its distinct accounts left out as
 	// unmeasured that no source measured. Both are 0 off the page.
 	Measured, Unmeasured int
-}
-
-// Scope is the source's name on the accounts line and in UNMEASURED lines.
-func (s Source) Scope() string {
-	if s.Kind == PeerLink {
-		return s.Name + " (peer link)"
-	}
-	return s.Name
 }
 
 // Scopes are the sources in the page, in visit order.
@@ -152,10 +126,7 @@ func (m Model) Scopes() []Source {
 
 // Label is a scope's text in the headline, without its measured count.
 func (m Model) Label(s Source) string {
-	if s.Kind != PeerLink {
-		return s.Name
-	}
-	label := s.Name + " via peer link"
+	label := s.Name
 	age, aged := ageOf(m.Now, s.AsOf)
 	switch {
 	case !aged:
@@ -189,7 +160,7 @@ type Provider struct {
 }
 
 // Account is one account's weekly reading as it entered the numbers: the
-// first copy seen, with a peer copy's reset already moved on by its age.
+// first copy seen, with a box's copy's reset already moved on by its age.
 type Account struct {
 	ID           string
 	Label        string  // the kept copy's label; "" when it had none
@@ -353,9 +324,6 @@ func (m Model) Top() []Note {
 	}
 
 	for _, s := range m.Sources {
-		if s.Kind != PeerLink {
-			continue
-		}
 		switch {
 		case s.Standing == TooOld:
 			when := "holds a last-good reading of unknown age"
@@ -372,62 +340,14 @@ func (m Model) Top() []Note {
 		}
 	}
 
-	var standIns, answeredBoxes []string
-	var failedBoxes []Source
 	for _, s := range m.Sources {
-		switch {
-		case s.Kind == PeerLink && s.Standing.InPage():
-			standIns = append(standIns, s.Scope())
-		case s.Kind == Direct && s.Standing.InPage():
-			answeredBoxes = append(answeredBoxes, s.Name)
-		case s.Kind == Direct:
-			failedBoxes = append(failedBoxes, s)
-		}
-	}
-	isAre, oneSome := "is", "one"
-	if len(standIns) > 1 {
-		isAre, oneSome = "are", "some"
-	}
-	var outnumbered, outnumberedWhy []string
-	for _, s := range failedBoxes {
-		switch s.Standing {
-		case Hedged:
-			say(Amber, "%s NOT READ (%s) — %s %s in the numbers; if that is %s, nothing is missing",
-				strings.ToUpper(s.Name), s.Reason, strings.Join(standIns, " and "), isAre, s.Name)
-		case Outnumbered:
-			outnumbered = append(outnumbered, strings.ToUpper(s.Name))
-			outnumberedWhy = append(outnumberedWhy, s.Name+": "+s.Reason)
-		default:
-			say(Amber, "%s MISSING — %s's accounts are not in the numbers below (%s)", strings.ToUpper(s.Name), s.Name, s.Reason)
-		}
-	}
-	if len(outnumbered) > 0 {
-		say(Amber, "AT LEAST %d OF %s MISSING — none was read at its servers.json address (%s); %s %s in the numbers and may be %s of them",
-			len(failedBoxes)-len(standIns), strings.Join(outnumbered, ", "), strings.Join(outnumberedWhy, "; "),
-			strings.Join(standIns, " and "), isAre, oneSome)
-	}
-
-	for _, s := range m.Sources {
-		if s.Standing != NoReading {
-			continue
-		}
-		if len(answeredBoxes) > 0 {
-			say(Amber, "peer link to %s has no reading (%s) — unless it is %s, its accounts are not in the numbers below",
-				s.Name, s.Reason, strings.Join(answeredBoxes, " or "))
-		} else {
+		if s.Standing == NoReading {
 			say(Amber, "%s MISSING — this machine's peer link to it has no reading, so its accounts are not in the numbers below (%s)",
 				strings.ToUpper(s.Name), s.Reason)
 		}
 	}
-
-	if len(failedBoxes) > 0 && m.PeerViewFailure != "" {
-		say(Dim, "no fallback through this machine's daemon: %s", m.PeerViewFailure)
-	}
-
-	for _, c := range m.Config {
-		if n, ok := c.note(); ok {
-			notes = append(notes, n)
-		}
+	if m.BoxesUnread != "" {
+		say(Amber, "BOXES MISSING — this machine's daemon did not say how they stand, so their accounts are not in the numbers below (%s)", m.BoxesUnread)
 	}
 
 	for _, s := range m.Sources {
@@ -436,66 +356,31 @@ func (m Model) Top() []Note {
 		}
 		who := "this machine's"
 		if s.Kind != Local {
-			who = s.Scope() + "'s"
+			who = s.Name + "'s"
 		}
 		say(Amber, "%s UNMEASURED — none of %s %d accounts has a weekly reading this read (sweep cut, or not yet checked), so they are not in the numbers below",
-			strings.ToUpper(s.Scope()), who, s.Unmeasured)
+			strings.ToUpper(s.Name), who, s.Unmeasured)
 	}
 	return notes
 }
 
-// Bottom is the sentences printed at the very end, in page order. A page with
-// nothing read does not print them.
+// Bottom is the sentences printed at the very end. A page with nothing read
+// does not print them.
 func (m Model) Bottom() []Note {
 	var notes []Note
 	for _, s := range m.Sources {
-		if s.Standing == SameBox && s.Link == LinkLastGood {
-			notes = append(notes, Note{Tone: Dim, Text: fmt.Sprintf(
-				"this machine's peer link to %s is failing (%s); its accounts are in the numbers via %s", s.Name, s.Reason, s.SameAs)})
-		}
-	}
-	for _, s := range m.Sources {
-		switch {
-		case s.Kind == PeerLink || s.Standing.InPage():
-		case s.Standing == Hedged:
-			notes = append(notes, Note{Tone: Dim, Text: fmt.Sprintf(
-				"%s's servers.json address is down (%s); a peer link stood in, see above", s.Name, s.Reason)})
-		default:
+		if s.Standing == Missing {
 			notes = append(notes, Note{Tone: Amber, Text: fmt.Sprintf("%s unreachable — %s", s.Name, s.Reason)})
 		}
 	}
 	return notes
 }
 
-func (c ConfigNote) note() (Note, bool) {
-	switch c.kind {
-	case configServersSwitchedOff:
-		return Note{Tone: Dim, Text: "SR_STATUS_SERVERS=0: local only; the box and the daemon's peer view were not read"}, true
-	case configServersFileUnreadable:
-		return Note{Tone: Amber, Text: "servers.json unreadable (" + c.detail + "); its boxes were not read"}, true
-	case configKeyRefused:
-		switch c.why {
-		case KeyNotRegularFile:
-			return Note{Tone: Amber, Text: c.path + " is not a regular file; the box was not read"}, true
-		case KeyModeTooOpen:
-			return Note{Tone: Amber, Text: c.path + " is mode " + c.detail + "; chmod 600 it to read the box"}, true
-		case KeyUnreadable:
-			return Note{Tone: Amber, Text: "cannot read " + c.path + " (" + c.detail + "); the box was not read"}, true
-		case KeyTooShort:
-			return Note{Tone: Amber, Text: c.path + " is too short to be a key; the box was not read"}, true
-		}
-	}
-	return Note{}, false
-}
-
 // Derive is the whole judgement. It cannot fail, and it gives the same Model
 // for the same snapshot and now.
 func Derive(s Snapshot, now time.Time) Model {
 	sources, scopes := resolveSources(s, now)
-	m := Model{Now: now, Sources: sources, Config: s.Config}
-	if s.Peers.state == peersFailed {
-		m.PeerViewFailure = cmp.Or(s.Peers.reason, "read failed")
-	}
+	m := Model{Now: now, Sources: sources, BoxesUnread: s.BoxesUnread}
 	mergeScopes(&m, scopes)
 	return m
 }
@@ -509,73 +394,37 @@ type scope struct {
 }
 
 func resolveSources(s Snapshot, now time.Time) ([]Source, []scope) {
-	var sources []Source
+	local := Source{Kind: Local, Name: "local"}
 	var scopes []scope
-	direct := func(kind SourceKind, name string, r Reading) {
-		src := Source{Kind: kind, Name: name}
-		if r.answered() {
-			scopes = append(scopes, scope{source: len(sources), rows: r.rows})
-		} else {
-			src.Standing = Missing
-			src.Reason = cmp.Or(r.reason, "read failed")
+	if s.Local.state == readAnswered {
+		scopes = append(scopes, scope{rows: s.Local.rows})
+	} else {
+		local.Standing, local.Reason = Missing, cmp.Or(s.Local.reason, "read failed")
+	}
+	sources := []Source{local}
+	for _, box := range s.Boxes {
+		if box.link == LinkNone {
+			continue
+		}
+		src := Source{Kind: Linked, Name: box.name, Link: box.link, AsOf: box.asOf}
+		switch box.link {
+		case LinkLastGood:
+			src.Reason = cmp.Or(box.reason, "its latest read failed")
+		case LinkBodiless:
+			src.Reason = cmp.Or(box.reason, "no reading yet")
+		}
+		age, aged := ageOf(now, box.asOf)
+		switch {
+		case box.link == LinkBodiless:
+			src.Standing = NoReading
+		case (box.link == LinkLastGood && !aged) || age > lastGoodMax:
+			src.Standing = TooOld
+		default:
+			scopes = append(scopes, scope{source: len(sources), rows: box.rows, shift: age})
 		}
 		sources = append(sources, src)
 	}
-	direct(Local, "local", s.Local)
-	for _, b := range s.Boxes {
-		direct(Direct, b.Name, b.Reading)
-	}
-
-	standIns := 0
-	if s.Peers.state == peersAnswered {
-		for _, p := range s.Peers.peers {
-			if p.link == LinkNone {
-				continue
-			}
-			src := Source{Kind: PeerLink, Name: p.name, Link: p.link, AsOf: p.asOf}
-			switch p.link {
-			case LinkLastGood:
-				src.Reason = cmp.Or(p.reason, "its latest read failed")
-			case LinkBodiless:
-				src.Reason = cmp.Or(p.reason, "no reading yet")
-			}
-			age, aged := ageOf(now, p.asOf)
-			switch {
-			case p.link == LinkBodiless:
-				src.Standing = NoReading
-			case p.sameAs != "" && boxAnswered(s.Boxes, p.sameAs):
-				src.Standing, src.SameAs = SameBox, p.sameAs
-			case (p.link == LinkLastGood && !aged) || age > lastGoodMax:
-				src.Standing = TooOld
-			default:
-				scopes = append(scopes, scope{source: len(sources), rows: p.rows, shift: age})
-				standIns++
-			}
-			sources = append(sources, src)
-		}
-	}
-
-	failed := 0
-	for _, src := range sources {
-		if src.Kind == Direct && src.Standing == Missing {
-			failed++
-		}
-	}
-	for i := range sources {
-		if sources[i].Kind != Direct || sources[i].Standing != Missing || standIns == 0 {
-			continue
-		}
-		if failed <= standIns {
-			sources[i].Standing = Hedged
-		} else {
-			sources[i].Standing = Outnumbered
-		}
-	}
 	return sources, scopes
-}
-
-func boxAnswered(boxes []Box, name string) bool {
-	return slices.ContainsFunc(boxes, func(b Box) bool { return b.Name == name && b.Reading.answered() })
 }
 
 type accountKey struct{ provider, id string }

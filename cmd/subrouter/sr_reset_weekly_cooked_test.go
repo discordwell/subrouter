@@ -219,7 +219,7 @@ func TestSpendReachedAloneReadsCooked(t *testing.T) {
 		provider:           accounts.ProviderCodex,
 		windows:            details.Windows,
 		complimentaryReset: details.ComplimentaryReset,
-		score:              scoreFromWindows("capped@example.com", details.Windows),
+		headroom:           leastLeft(details.Windows),
 	}
 	row.cooked, row.cookedReason = cookedFromWindows(row.windows)
 	row.tempCooked, row.tempCookedReason = tempCookedFromWindows(row.windows)
@@ -238,20 +238,5 @@ func TestSpendReachedAloneReadsCooked(t *testing.T) {
 	}
 	if len(spendCapped) != 1 || spendCapped[0] != "capped@example.com" {
 		t.Fatalf("spendCapped = %v, want the seat named (it holds credits)", spendCapped)
-	}
-}
-
-// `sr status` scores through scoreFromWindows; a spend window must carry its
-// mark there too, or the CLI's view earns a weekly pace the router does not
-// give it (PATCHES.md §42).
-func TestScoreFromWindowsGivesASpendCapNoPace(t *testing.T) {
-	score := scoreFromWindows("billed@example.com", []accounts.UsageWindow{
-		{Name: accounts.CodexSpendWindowName, UsedPercent: 50, LimitWindowSeconds: 30 * 24 * 60 * 60, ResetAfterSeconds: 12 * 60 * 60},
-	})
-	if _, ok := score.WeeklyPace(time.Now()); ok {
-		t.Fatalf("spend window earned a weekly pace in sr's scoring: %+v", score)
-	}
-	if score.Headroom != 0.5 || !score.UsableForNewSession() {
-		t.Fatalf("score = %+v, want headroom 0.5 and usable", score)
 	}
 }

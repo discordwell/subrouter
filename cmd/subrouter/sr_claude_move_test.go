@@ -16,6 +16,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/proxy"
 )
 
 // verifyServerHoldsAccount is the gate that protects `sr claude move` from deleting
@@ -407,18 +408,17 @@ func TestMoveDoesNotSendADeleteThatCouldTakeACodexAccount(t *testing.T) {
 }
 
 // The move takes the account transaction before the profile's refresh lock,
-// the order `sr` status refreshes in (refreshStatusClaudeCredential). The other
-// order deadlocks with a status refresh that starts during the upload: the
-// status holds the transaction and waits for the refresh lock, the move holds
-// the refresh lock and waits for the transaction, and the move's removal runs
-// out of time with the chain in both places.
+// the order in which `sr status` of a build before the daemon's page refreshed.
+// The other order deadlocks with such a refresh that starts during the upload:
+// it holds the transaction and waits for the refresh lock, the move holds the
+// refresh lock and waits for the transaction, and the move's removal runs out of
+// time with the chain in both places.
 func TestMoveTakesTheTransactionBeforeTheRefreshLock(t *testing.T) {
 	m := newGrammarMachine(t, true, "home")
 	m.addOAuthProfile("work")
 	// Inside the minute before expiry: a status read refreshes it.
 	writeCredentialAsClaudeCode(t, "work", "sk-ant-oat01-oauth-access", "sk-ant-ort01-oauth-refresh", time.Now().Add(30*time.Second))
 	endpoint := newFakeClaudeTokenEndpoint()
-	status := srRunner{store: accounts.DefaultCodexStore(), client: &http.Client{Transport: endpoint}}
 	statusDone := make(chan struct{})
 	armBox(m.boxes["home"], func(b *grammarBox) {
 		b.onImport = func() {
@@ -429,7 +429,10 @@ func TestMoveTakesTheTransactionBeforeTheRefreshLock(t *testing.T) {
 			}
 			go func() {
 				defer close(statusDone)
-				_, _, _ = status.refreshStatusClaudeCredential(context.Background(), store, profile)
+				_ = proxy.WithAccountDiskMutationPublication(context.Background(), accounts.DefaultCodexStore().StoreDir(), func(publish func() error) error {
+					_, _, _, err := store.RefreshCredentialDetailsIfExpiredBeforeRefresh(context.Background(), &http.Client{Transport: endpoint}, profile, publish)
+					return err
+				})
 			}()
 			// Long enough for the status to take whichever lock is free.
 			time.Sleep(500 * time.Millisecond)

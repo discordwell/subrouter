@@ -1,8 +1,8 @@
 
   subrouter · 7d burn pace · local                                                     Thu 07:01
   ────────────────────────────────────────────────────────────────────────────────────────────────
-  HOME MISSING — home's accounts are not in the numbers below (ValueError)
-  LAB MISSING — lab's accounts are not in the numbers below (InvalidURL)
+  HOME MISSING — this machine's peer link to it has no reading, so its accounts are not in the
+    numbers below (dial tcp: connection refused)
 
   claude   0.69×  ▕█████████████      ╎                                              ▏  ceil 1.71×
   codex    0.22×  ▕████               ╎                                              ▏  ceil 2.15×
@@ -28,6 +28,4 @@
   l-one                            50%  in  40.0h
   shared-codex                     90%  in  90.0h
   l-two                            70%  in 100.0h
-  home unreachable — ValueError
-  lab unreachable — InvalidURL
 

@@ -1,7 +1,8 @@
 
   subrouter · 7d burn pace · local                                                     Thu 07:01
   ────────────────────────────────────────────────────────────────────────────────────────────────
-  HOME MISSING — home's accounts are not in the numbers below (redirected to another address)
+  HOME MISSING — this machine's peer link last read it 6h ago, too old to count (dial tcp
+    203.0.113.7:31416: i/o timeout)
 
   claude   0.69×  ▕█████████████      ╎                                              ▏  ceil 1.71×
   codex    0.22×  ▕████               ╎                                              ▏  ceil 2.15×
@@ -27,5 +28,4 @@
   l-one                            50%  in  40.0h
   shared-codex                     90%  in  90.0h
   l-two                            70%  in 100.0h
-  home unreachable — redirected to another address
 

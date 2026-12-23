@@ -56,17 +56,8 @@ type APIKeyUsageSnapshot struct {
 	Daily              []DailyUsage `json:"daily"`
 }
 
-type cachedUsageSnapshot struct {
-	FetchedAt string              `json:"fetchedAt"`
-	Snapshot  APIKeyUsageSnapshot `json:"snapshot"`
-}
-
 func (s CodexStore) adminKeysDir() string {
 	return filepath.Join(s.StoreDir(), "admin-keys")
-}
-
-func (s CodexStore) usageCacheDir() string {
-	return filepath.Join(s.StoreDir(), "usage-cache")
 }
 
 func (s CodexStore) ListAdminKeys() ([]AdminKeyEntry, error) {
@@ -152,60 +143,6 @@ func (s CodexStore) PickAdminKeyFor(account StoredCodexAccount) (AdminKeyEntry, 
 		return AdminKeyEntry{}, false, err
 	}
 	return all[0], true, nil
-}
-
-func (s CodexStore) ReadUsageCache(adminLabel, projectID string, maxAge time.Duration) (APIKeyUsageSnapshot, bool, error) {
-	snapshot, ok, err := s.readUsageCache(adminLabel, projectID)
-	if err != nil || !ok {
-		return snapshot, ok, err
-	}
-	if maxAge > 0 {
-		fetchedAt, err := parseTime(snapshot.FetchedAt)
-		if err != nil || nowUTC().Sub(fetchedAt) > maxAge {
-			return APIKeyUsageSnapshot{}, false, nil
-		}
-	}
-	return snapshot, true, nil
-}
-
-func (s CodexStore) ReadUsageCacheStale(adminLabel, projectID string) (APIKeyUsageSnapshot, bool, error) {
-	return s.readUsageCache(adminLabel, projectID)
-}
-
-func (s CodexStore) readUsageCache(adminLabel, projectID string) (APIKeyUsageSnapshot, bool, error) {
-	path := s.usageCachePath(adminLabel, projectID)
-	body, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return APIKeyUsageSnapshot{}, false, nil
-	}
-	if err != nil {
-		return APIKeyUsageSnapshot{}, false, err
-	}
-	var cached cachedUsageSnapshot
-	if err := json.Unmarshal(body, &cached); err != nil {
-		return APIKeyUsageSnapshot{}, false, err
-	}
-	return cached.Snapshot, true, nil
-}
-
-func (s CodexStore) WriteUsageCache(snapshot APIKeyUsageSnapshot) error {
-	if err := os.MkdirAll(s.usageCacheDir(), 0o700); err != nil {
-		return err
-	}
-	payload := cachedUsageSnapshot{FetchedAt: snapshot.FetchedAt, Snapshot: snapshot}
-	body, err := json.MarshalIndent(payload, "", "  ")
-	if err != nil {
-		return err
-	}
-	body = append(body, '\n')
-	return writeFileAtomic(s.usageCachePath(snapshot.AdminKeyLabel, snapshot.ProjectID), body, 0o600)
-}
-
-func (s CodexStore) usageCachePath(adminLabel, projectID string) string {
-	if projectID == "" {
-		projectID = "all"
-	}
-	return filepath.Join(s.usageCacheDir(), safeFilename(adminLabel)+"__"+safeFilename(projectID)+".json")
 }
 
 func safeFilename(value string) string {

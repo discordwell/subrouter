@@ -5,9 +5,6 @@ package main
 
 import (
 	"context"
-	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -54,9 +51,8 @@ func TestLockedHelpNamesNoRemoteSurface(t *testing.T) {
 //
 // Three copies of one early return caused it: status, defaultInteractive, and
 // the dispatch routing (shouldRouteSRCommand returns true by default, so
-// `sr status` never even reached status). The combined renderer existed the
-// whole time -- the help text has always promised "Local accounts first, then
-// each configured server" -- and only those returns stood in front of it.
+// `sr status` never even reached status). Whatever server is selected, the
+// table has this machine's accounts and then each box.
 func TestUsageViewsShowLocalAndServerTogether(t *testing.T) {
 	sandboxHostConfig(t)
 	resetRemoteGateCache()
@@ -74,13 +70,9 @@ func TestUsageViewsShowLocalAndServerTogether(t *testing.T) {
 		t.Fatal("fixture failed to unlock the remote gate")
 	}
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`[]`))
-	}))
-	defer srv.Close()
+	serveLocalPeerView(t, peerViewHandler(t, livePeer(t, "box", nil)))
 
-	servers := fmt.Sprintf(`{"servers":[{"name":"box","url":%q,"adminToken":"t"}],"default":"box"}`, srv.URL)
+	servers := `{"servers":[{"name":"box","url":"https://203.0.113.7:31415","adminToken":"t"}],"default":"box"}`
 	if err := os.WriteFile(filepath.Join(codexDir, "servers.json"), []byte(servers), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -99,8 +91,7 @@ func TestUsageViewsShowLocalAndServerTogether(t *testing.T) {
 	runner := srRunner{
 		program: "sr", in: strings.NewReader(""),
 		out: &out, errOut: &out,
-		store:  accounts.DefaultCodexStore(),
-		client: srv.Client(),
+		store: accounts.DefaultCodexStore(),
 	}
 	if err := runner.status(context.Background(), srStatusOptions{}); err != nil {
 		t.Fatalf("status: %v", err)

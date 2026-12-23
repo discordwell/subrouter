@@ -239,7 +239,6 @@ func TestCompleteOffersWhatEachPositionTakes(t *testing.T) {
 		{[]string{"claude", "remove", "work", "--"}, []string{"--server"}},
 		// Nothing: no argument there, no such slot, a server's names unknown
 		// here, a spelling the dispatch refuses.
-		{[]string{"status", ""}, nil},
 		{[]string{"list", ""}, nil},
 		{[]string{"remove", "alice@example.com", ""}, nil},
 		{[]string{"claude", "rename", "work", ""}, nil},
@@ -648,7 +647,7 @@ func TestCompleteIsBoring(t *testing.T) {
 		{[]string{"subrouter", "__complete", "remove", "a"}, "alice@example.com\n"},
 		{[]string{"cx", "__complete", "stat"}, "status\n"},
 		{[]string{"sr", "__complete", "codex", "remove", "claude", ""}, ""},
-		{[]string{"sr", "__complete", "status", ""}, ""},
+		{[]string{"sr", "__complete", "status", ""}, strings.Join(append(slices.Clone(claudeNamesHere), codexNamesHere...), "\n") + "\n"},
 		// No words at all is the first word, empty.
 		{[]string{"sr", "__complete"}, firstWords},
 	} {

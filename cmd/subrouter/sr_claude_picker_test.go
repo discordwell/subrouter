@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/proxy"
+	"github.com/discordwell/subrouter/selectacct"
 )
 
 func pickerFixture() ([]remoteServerAccount, []remoteServerUsageStatus) {
@@ -35,6 +37,8 @@ func pickerFixture() ([]remoteServerAccount, []remoteServerUsageStatus) {
 		status("protected", 80, ""),
 		status("on-hold", 0, `Claude OAuth refresh failed: 403: {"error":{"type":"account_on_hold"}}`),
 	}
+	statuses[3].Normalized = &proxy.NormalizedUsage{Fresh: true, Headroom: 0.2,
+		NewSession: &selectacct.NewSessionVerdict{Reason: selectacct.VerdictBurnProjection}}
 	return eligible, statuses
 }
 

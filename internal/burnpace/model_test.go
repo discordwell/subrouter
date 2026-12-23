@@ -36,7 +36,7 @@ func requireNotes(t *testing.T, what string, got, want []Note) {
 func TestTheZeroSnapshotIsNothingRead(t *testing.T) {
 	for name, s := range map[string]Snapshot{
 		"zero snapshot": {},
-		"zero readings": {Local: Reading{}, Boxes: []Box{{Name: "home"}}, Peers: PeersAnswered()},
+		"zero readings": {Local: Reading{}, Boxes: []Box{{}}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			m := Derive(s, thursday0701)
@@ -86,76 +86,12 @@ func TestEverySourceHasExactlyOneStanding(t *testing.T) {
 	}
 }
 
-func TestSameBoxAsIsHonouredOnlyForAnAnsweredBox(t *testing.T) {
-	peerRows := boxRows()[:2]
-	cases := []struct {
-		name      string
-		boxes     []Box
-		peer      Peer
-		standings []Standing
-		accounts  int
-		bottom    []string
-	}{
-		{
-			name:      "an answered box",
-			boxes:     home(Answered(boxRows()...)),
-			peer:      PeerCurrent("box.example", secondsAgo(5), peerRows...).SameBoxAs("home"),
-			standings: []Standing{Counted, Counted, SameBox},
-			accounts:  5,
-		},
-		{
-			name:      "an answered box, reached by a failing link",
-			boxes:     home(Answered(boxRows()...)),
-			peer:      PeerLastGood("box.example", secondsAgo(600), "", peerRows...).SameBoxAs("home"),
-			standings: []Standing{Counted, Counted, SameBox},
-			accounts:  5,
-			bottom:    []string{"this machine's peer link to box.example is failing (its latest read failed); its accounts are in the numbers via home"},
-		},
-		{
-			name:      "a box the snapshot does not hold",
-			boxes:     home(Answered(boxRows()...)),
-			peer:      PeerCurrent("box.example", secondsAgo(5), peerRows...).SameBoxAs("work"),
-			standings: []Standing{Counted, Counted, Counted},
-			accounts:  5,
-		},
-		{
-			name:      "a box that was not read",
-			boxes:     home(Unread("No route to host")),
-			peer:      PeerCurrent("box.example", secondsAgo(5), peerRows...).SameBoxAs("home"),
-			standings: []Standing{Counted, Hedged, Counted},
-			accounts:  5,
-			bottom:    []string{"home's servers.json address is down (No route to host); a peer link stood in, see above"},
-		},
-		{
-			name:      "a bodiless peer",
-			boxes:     home(Answered(boxRows()...)),
-			peer:      PeerBodiless("box.example", "").SameBoxAs("home"),
-			standings: []Standing{Counted, Counted, NoReading},
-			accounts:  5,
-		},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			m := Derive(Snapshot{Local: Answered(localRows()...), Boxes: c.boxes, Peers: PeersAnswered(c.peer)}, thursday0701)
-			if got := standingsOf(m); !slices.Equal(got, c.standings) {
-				t.Fatalf("standings = %v, want %v", got, c.standings)
-			}
-			if m.Accounts() != c.accounts {
-				t.Fatalf("accounts = %d, want %d", m.Accounts(), c.accounts)
-			}
-			if got := noteTexts(m.Bottom()); !slices.Equal(got, c.bottom) {
-				t.Fatalf("bottom = %q, want %q", got, c.bottom)
-			}
-		})
-	}
-}
-
 func TestScopesThatShareANameKeepSeparateCounts(t *testing.T) {
 	m := Derive(Snapshot{
 		Local: Answered(),
 		Boxes: []Box{
-			{Name: "home", Reading: Answered(claude("h-one", 10, 50), claude("h-two", 20, 60))},
-			{Name: "home", Reading: Answered(cutRow("claude", "h-three"))},
+			BoxCurrent("home", time.Time{}, claude("h-one", 10, 50), claude("h-two", 20, 60)),
+			BoxCurrent("home", time.Time{}, cutRow("claude", "h-three")),
 		},
 	}, thursday0701)
 	first, second := m.Sources[1], m.Sources[2]
@@ -171,60 +107,55 @@ func TestScopesThatShareANameKeepSeparateCounts(t *testing.T) {
 	}
 }
 
-// standIn derives a page where home failed and one peer may stand in for it.
-func standIn(p Peer) Model {
-	return Derive(Snapshot{
-		Local: Answered(),
-		Boxes: home(Unread("No route to host")),
-		Peers: PeersAnswered(p),
-	}, thursday0701)
+func withBox(box Box) Model {
+	return Derive(Snapshot{Local: Answered(), Boxes: []Box{box}}, thursday0701)
 }
 
-func TestPeerAgeBoundaries(t *testing.T) {
+func TestBoxAgeBoundaries(t *testing.T) {
 	rows := []Row{claude("p-one", 50, 10)}
 	unrebased := 10.0
 	cases := []struct {
 		name     string
-		peer     Peer
+		box      Box
 		standing Standing
 		label    string  // in the page
 		reset    float64 // in the page: p-one's ResetHours
 		top      string  // off the page: its MISSING line
 	}{
-		{name: "119 s", peer: PeerCurrent("box", secondsAgo(119), rows...), standing: Counted,
-			label: "box via peer link", reset: (36000 - 119) / 3600.0},
-		{name: "120 s", peer: PeerCurrent("box", secondsAgo(120), rows...), standing: Counted,
-			label: "box via peer link, as of 2m ago", reset: (36000 - 120) / 3600.0},
-		{name: "900 s", peer: PeerCurrent("box", secondsAgo(900), rows...), standing: Counted,
-			label: "box via peer link, as of 15m ago", reset: (36000 - 900) / 3600.0},
-		{name: "901 s", peer: PeerCurrent("box", secondsAgo(901), rows...), standing: TooOld,
+		{name: "119 s", box: BoxCurrent("box", secondsAgo(119), rows...), standing: Counted,
+			label: "box", reset: (36000 - 119) / 3600.0},
+		{name: "120 s", box: BoxCurrent("box", secondsAgo(120), rows...), standing: Counted,
+			label: "box, as of 2m ago", reset: (36000 - 120) / 3600.0},
+		{name: "900 s", box: BoxCurrent("box", secondsAgo(900), rows...), standing: Counted,
+			label: "box, as of 15m ago", reset: (36000 - 900) / 3600.0},
+		{name: "901 s", box: BoxCurrent("box", secondsAgo(901), rows...), standing: TooOld,
 			top: "BOX MISSING — this machine's peer link last read it 15m ago, too old to count"},
-		{name: "901 s, last good", peer: PeerLastGood("box", secondsAgo(901), ioTimeout, rows...), standing: TooOld,
+		{name: "901 s, last good", box: BoxLastGood("box", secondsAgo(901), ioTimeout, rows...), standing: TooOld,
 			top: "BOX MISSING — this machine's peer link last read it 15m ago, too old to count (" + ioTimeout + ")"},
-		{name: "a stamp in the future", peer: PeerCurrent("box", thursday0701.Add(time.Minute), rows...), standing: Counted,
-			label: "box via peer link", reset: unrebased},
-		{name: "no stamp", peer: PeerCurrent("box", time.Time{}, rows...), standing: Counted,
-			label: "box via peer link", reset: unrebased},
-		{name: "no stamp, last good", peer: PeerLastGood("box", time.Time{}, "", rows...), standing: TooOld,
+		{name: "a stamp in the future", box: BoxCurrent("box", thursday0701.Add(time.Minute), rows...), standing: Counted,
+			label: "box", reset: unrebased},
+		{name: "no stamp", box: BoxCurrent("box", time.Time{}, rows...), standing: Counted,
+			label: "box", reset: unrebased},
+		{name: "no stamp, last good", box: BoxLastGood("box", time.Time{}, "", rows...), standing: TooOld,
 			top: "BOX MISSING — this machine's peer link holds a last-good reading of unknown age, too old to count (its latest read failed)"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			m := standIn(c.peer)
-			peer := m.Sources[2]
-			if peer.Standing != c.standing {
-				t.Fatalf("standing = %v, want %v", peer.Standing, c.standing)
+			m := withBox(c.box)
+			box := m.Sources[1]
+			if box.Standing != c.standing {
+				t.Fatalf("standing = %v, want %v", box.Standing, c.standing)
 			}
 			if c.standing == TooOld {
 				if top := noteTexts(m.Top()); top[0] != c.top {
 					t.Fatalf("top = %q, want first %q", top, c.top)
 				}
 				if m.Accounts() != 0 {
-					t.Fatalf("a peer too old to count put %d accounts in the numbers", m.Accounts())
+					t.Fatalf("a box too old to count put %d accounts in the numbers", m.Accounts())
 				}
 				return
 			}
-			if got := m.Label(peer); got != c.label {
+			if got := m.Label(box); got != c.label {
 				t.Fatalf("label = %q, want %q", got, c.label)
 			}
 			if got := m.Providers[0].Accounts[0].ResetHours; got != c.reset {
@@ -242,8 +173,8 @@ func TestAgoWording(t *testing.T) {
 		{0, "0s ago"}, {89.9, "89s ago"}, {90, "1m ago"}, {119.9, "1m ago"}, {899, "14m ago"},
 	}
 	for _, c := range inPage {
-		m := standIn(PeerLastGood("box", secondsAgo(c.seconds), "", claude("p-one", 50, 100)))
-		if got, want := m.Label(m.Sources[2]), "box via peer link, last good as of "+c.want; got != want {
+		m := withBox(BoxLastGood("box", secondsAgo(c.seconds), "", claude("p-one", 50, 100)))
+		if got, want := m.Label(m.Sources[1]), "box, last good as of "+c.want; got != want {
 			t.Errorf("%v s: label %q, want %q", c.seconds, got, want)
 		}
 	}
@@ -254,7 +185,7 @@ func TestAgoWording(t *testing.T) {
 		{5399, "89m ago"}, {5400, "2h ago"}, {9000, "2h ago"}, {12600, "4h ago"}, {21600, "6h ago"},
 	}
 	for _, c := range tooOld {
-		m := standIn(PeerCurrent("box", secondsAgo(c.seconds), claude("p-one", 50, 100)))
+		m := withBox(BoxCurrent("box", secondsAgo(c.seconds), claude("p-one", 50, 100)))
 		want := "BOX MISSING — this machine's peer link last read it " + c.want + ", too old to count"
 		if got := noteTexts(m.Top())[0]; got != want {
 			t.Errorf("%v s: top %q, want %q", c.seconds, got, want)
@@ -527,24 +458,23 @@ func TestRowVerdictsMergeAcrossScopes(t *testing.T) {
 			Row{Provider: "claude", ID: "cut-10", AuthMode: "oauth", AuthChecked: true},
 			cutRow("claude", "cut-10"),
 		),
-		Boxes: home(Answered(
+		Boxes: append(home(
 			claude("a", 40, 60),
 			claude("dup", 15, 50),
 			claude("u", 20, 70),
 			cut(claude("fresh", 30, 80)),
 			codex("a", 10, 90),
-		)),
-		Peers: PeersAnswered(PeerCurrent("box", secondsAgo(5), claude("a", 40, 62), cut(claude("dup", 10, 0.001)))),
+		), BoxCurrent("work", secondsAgo(5), claude("a", 40, 62), cut(claude("dup", 10, 0.001)))),
 	}, thursday0701)
 
 	if m.Folded != 4 {
-		t.Errorf("folded = %d, want 4: a and dup and fresh on home, a on the peer", m.Folded)
+		t.Errorf("folded = %d, want 4: a and dup and fresh on home, a on work", m.Folded)
 	}
 	if want := []string{"dup", "a"}; !slices.Equal(m.Conflicts, want) {
-		t.Errorf("conflicts = %v, want %v: dup's use differs by 5 points, the peer's a resets 2 h later", m.Conflicts, want)
+		t.Errorf("conflicts = %v, want %v: dup's use differs by 5 points, work's a resets 2 h later", m.Conflicts, want)
 	}
 	if m.Stale != 2 {
-		t.Errorf("stale = %d, want 2: home's copy of fresh and the peer's rolled copy of dup were sweep-cut, though local's copies are kept", m.Stale)
+		t.Errorf("stale = %d, want 2: home's copy of fresh and work's rolled copy of dup were sweep-cut, though local's copies are kept", m.Stale)
 	}
 	wantLeft := []LeftOut{
 		{Provider: "claude", ID: "cut-10", Why: LeftAuthInvalid},
@@ -554,10 +484,10 @@ func TestRowVerdictsMergeAcrossScopes(t *testing.T) {
 	if !slices.Equal(m.LeftOut, wantLeft) {
 		t.Errorf("left out = %v, want %v: sorted as strings, first reason wins, u was measured on home", m.LeftOut, wantLeft)
 	}
-	local, box, peer := m.Sources[0], m.Sources[1], m.Sources[2]
-	if local.Measured != 3 || local.Unmeasured != 2 || box.Measured != 5 || peer.Measured != 1 {
-		t.Errorf("measured/unmeasured: local %d/%d, home %d/%d, peer %d/%d; want 3/2 (gone and cut-10), 5/0, 1/0",
-			local.Measured, local.Unmeasured, box.Measured, box.Unmeasured, peer.Measured, peer.Unmeasured)
+	local, box, work := m.Sources[0], m.Sources[1], m.Sources[2]
+	if local.Measured != 3 || local.Unmeasured != 2 || box.Measured != 5 || work.Measured != 1 {
+		t.Errorf("measured/unmeasured: local %d/%d, home %d/%d, work %d/%d; want 3/2 (gone and cut-10), 5/0, 1/0",
+			local.Measured, local.Unmeasured, box.Measured, box.Unmeasured, work.Measured, work.Unmeasured)
 	}
 	if got := m.Providers[0].Accounts[0]; got != (Account{ID: "a", Used: 0.4, ElapsedHours: 108, ResetHours: 60}) {
 		t.Errorf("a = %+v, want local's copy: the first copy is kept", got)
@@ -565,111 +495,6 @@ func TestRowVerdictsMergeAcrossScopes(t *testing.T) {
 	if m.Accounts() != 5 {
 		t.Errorf("accounts = %d, want 5: claude a, dup, fresh and u, and codex a", m.Accounts())
 	}
-}
-
-func TestConfigNotes(t *testing.T) {
-	m := Derive(Snapshot{Local: Answered(), Config: []ConfigNote{
-		ServersSwitchedOff(),
-		ServersFileUnreadable("not valid JSON"),
-		RemoteKeyRefused(KeyNotRegularFile, "/state/codex/remote.key", ""),
-		RemoteKeyRefused(KeyModeTooOpen, "/state/codex/remote.key", "0644"),
-		RemoteKeyRefused(KeyUnreadable, "/state/codex/remote.key", "permission denied"),
-		RemoteKeyRefused(KeyTooShort, "/state/codex/remote.key", ""),
-		{},
-	}}, thursday0701)
-	requireNotes(t, "top", m.Top(), []Note{
-		{Dim, "SR_STATUS_SERVERS=0: local only; the box and the daemon's peer view were not read"},
-		{Amber, "servers.json unreadable (not valid JSON); its boxes were not read"},
-		{Amber, "/state/codex/remote.key is not a regular file; the box was not read"},
-		{Amber, "/state/codex/remote.key is mode 0644; chmod 600 it to read the box"},
-		{Amber, "cannot read /state/codex/remote.key (permission denied); the box was not read"},
-		{Amber, "/state/codex/remote.key is too short to be a key; the box was not read"},
-	})
-}
-
-func TestHedgeWording(t *testing.T) {
-	cases := []struct {
-		golden      string
-		top, bottom []Note
-	}{
-		{
-			golden: "03b-b-last-good",
-			top: []Note{
-				{Amber, "box.example is a last-good reading — this machine's daemon cannot reach it now (dial tcp 203.0.113.7:31416: i/o timeout)"},
-				{Amber, "HOME NOT READ (No route to host) — box.example (peer link) is in the numbers; if that is home, nothing is missing"},
-			},
-			bottom: []Note{{Dim, "home's servers.json address is down (No route to host); a peer link stood in, see above"}},
-		},
-		{
-			golden: "04b-a-bodiless",
-			top: []Note{
-				{Amber, "peer link to home has no reading (dial tcp: connection refused) — unless it is home, its accounts are not in the numbers below"},
-			},
-		},
-		{
-			golden: "04c-two-boxes-one-peer",
-			top: []Note{
-				{Amber, "AT LEAST 1 OF HOME, WORK MISSING — none was read at its servers.json address (home: No route to host; work: No route to host); boxpeer (peer link) is in the numbers and may be one of them"},
-			},
-			bottom: []Note{
-				{Amber, "home unreachable — No route to host"},
-				{Amber, "work unreachable — No route to host"},
-			},
-		},
-		{
-			golden: "08-nothing-read",
-			top: []Note{
-				{Amber, "LOCAL MISSING — this machine's accounts are not in the numbers below (timeout after 65s)"},
-				{Amber, "HOME MISSING — home's accounts are not in the numbers below (Connection refused)"},
-				{Dim, "no fallback through this machine's daemon: timeout after 15s"},
-			},
-			bottom: []Note{
-				{Amber, "local unreachable — timeout after 65s"},
-				{Amber, "home unreachable — Connection refused"},
-			},
-		},
-	}
-	for _, c := range cases {
-		t.Run(c.golden, func(t *testing.T) {
-			m := Derive(pageNamed(t, c.golden).snapshot, thursday0701)
-			requireNotes(t, "top", m.Top(), c.top)
-			requireNotes(t, "bottom", m.Bottom(), c.bottom)
-		})
-	}
-
-	twoStandIns := func(boxes ...string) Model {
-		var bs []Box
-		for _, b := range boxes {
-			bs = append(bs, Box{Name: b, Reading: Unread("No route to host")})
-		}
-		return Derive(Snapshot{
-			Local: Answered(),
-			Boxes: bs,
-			Peers: PeersAnswered(PeerCurrent("p1", secondsAgo(5)), PeerCurrent("p2", secondsAgo(5))),
-		}, thursday0701)
-	}
-	t.Run("two stand-ins for one box", func(t *testing.T) {
-		requireNotes(t, "top", twoStandIns("home").Top(), []Note{
-			{Amber, "HOME NOT READ (No route to host) — p1 (peer link) and p2 (peer link) are in the numbers; if that is home, nothing is missing"},
-		})
-	})
-	t.Run("two stand-ins for three boxes", func(t *testing.T) {
-		requireNotes(t, "top", twoStandIns("home", "work", "lab").Top(), []Note{
-			{Amber, "AT LEAST 1 OF HOME, WORK, LAB MISSING — none was read at its servers.json address (home: No route to host; work: No route to host; lab: No route to host); p1 (peer link) and p2 (peer link) are in the numbers and may be some of them"},
-		})
-	})
-	t.Run("a bodiless peer with no box read", func(t *testing.T) {
-		m := Derive(Snapshot{Local: Answered(), Peers: PeersAnswered(PeerBodiless("box", ""))}, thursday0701)
-		requireNotes(t, "top", m.Top(), []Note{
-			{Amber, "BOX MISSING — this machine's peer link to it has no reading, so its accounts are not in the numbers below (no reading yet)"},
-		})
-	})
-	t.Run("a wholly unmeasured peer", func(t *testing.T) {
-		m := Derive(Snapshot{Local: Answered(), Peers: PeersAnswered(PeerCurrent("box", secondsAgo(5), cutRow("claude", "a")))}, thursday0701)
-		requireNotes(t, "top", m.Top(), []Note{
-			{Amber, "BOX (PEER LINK) UNMEASURED — none of box (peer link)'s 1 accounts has a weekly reading this read (sweep cut, or not yet checked), so they are not in the numbers below"},
-		})
-	})
 }
 
 var squeeze = strings.NewReplacer(" ", "", "\n", "")

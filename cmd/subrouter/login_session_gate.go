@@ -21,13 +21,9 @@ import (
 // Everything allowed below only prints, or hands the work to a daemon over
 // loopback or pinned TLS (checked verb by verb, 2026-09-30):
 //
-//   - help; `sr status`, bare `sr` and `sr <selector>`, which read this
-//     machine's rows from its daemon here (sr_status_daemon_view.go), with no
-//     prompt and nothing numbered to switch to;
-//   - `sr plot`: reads this machine's rows and its peer view from its daemon
-//     over loopback with no credential, and each servers.json box the way
-//     `sr status` reads it; it only prints. No Keychain, no refresh, no
-//     launchd;
+//   - help; `sr status`, `sr plot`, bare `sr` and `sr <selector>`, which only
+//     ask this machine's daemon, in any shell (sr_status_daemon.go). Bare sr
+//     prints the table here and not its prompt, since a switch is refused;
 //   - `sr list` and `sr trace`: Codex store files (on a legacy machine the
 //     selected server's list, over its pinned path);
 //   - `sr remote [-v|list|current]`, `sr server [list|current]`: servers.json;

@@ -1012,7 +1012,7 @@ func setupStdin() io.Reader {
 // from a local account spent right now. A daemon that does not answer, or
 // predates the route, reports none; setup then refuses as before.
 func daemonArmedRemotePeers(ctx context.Context, store accounts.CodexStore) int {
-	ctx, cancel := context.WithTimeout(ctx, remoteAccountSectionTimeout)
+	ctx, cancel := context.WithTimeout(ctx, boxesPageBudget)
 	defer cancel()
 	peers, available, err := fetchLocalPeerView(srRunner{store: store}, ctx)
 	if err != nil || !available {

@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -37,15 +36,16 @@ func TestSRInteractiveRejectsOutOfRangeNumber(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	serveLocalDaemonUsage(t, []remoteServerUsageStatus{
+		codexRow("active@example.com", true, 0, 20),
+		codexRow("user12@example.com", false, 0, 20),
+	}, true, nil)
 	var out bytes.Buffer
 	runner := srRunner{
 		store:  store,
 		in:     strings.NewReader("12\n"),
 		out:    &out,
 		errOut: &out,
-		client: &http.Client{Transport: srRoundTripFunc(func(req *http.Request) (*http.Response, error) {
-			return usageResponseWindows(0, 20), nil
-		})},
 	}
 
 	err := runner.run(context.Background(), nil)
