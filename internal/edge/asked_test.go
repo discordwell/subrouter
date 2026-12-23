@@ -4,6 +4,7 @@ package edge
 
 import (
 	"context"
+	"fmt"
 	"time"
 )
 
@@ -107,5 +108,48 @@ var unseen = []Scenario{
 		s.say("the first account has room again, and the chat's cache is on the second")
 		c.turn()
 		c.turn()
+	}},
+	{"readings-are-refused-for-five-minutes", virtual, func(s *Stage) {
+		s.burn = 0.005
+		for n, refused := range []bool{false, true} {
+			one, two := s.lab.machine(fmt.Sprintf("one%d", n)).box(), s.lab.machine(fmt.Sprintf("two%d", n)).box()
+			name := func(a string) string { return fmt.Sprintf("%s-%d", a, n) }
+			one.up()
+			two.up()
+			one.hold(&Account{Name: name("holds"), Week: 45, WeekRolls: hours(100), Resets: []*Reset{{ID: "week_reset_" + name("holds"), Ends: in(0.5)}}},
+				&Account{Name: name("early"), Week: 45, WeekRolls: hours(40)}, disliked(name("late")))
+			two.hold(&Account{Name: name("other"), Week: 50, WeekRolls: hours(90)})
+			one.knows(two)
+			two.knows(one)
+			tunnel := s.lab.tunnelled(fmt.Sprintf("tunnel%d", n), one)
+			s.watch(one)
+			s.watch(two)
+			time.Sleep(10 * time.Minute)
+			s.say("Anthropic refuses the readings of the first box for the second five minutes: %v", refused)
+			for part, when := range []string{"before", "meanwhile", "after"} {
+				if part == 1 && refused {
+					for _, a := range []string{"holds", "early", "late"} {
+						s.set(name(a), func(a *Account) { a.Refused = []span{{time.Now(), time.Now().Add(5 * time.Minute)}} })
+					}
+				}
+				got, chosen, known, status := map[string]int{}, 0, 0, ""
+				s.quietly(func() {
+					for i := range 20 {
+						got[tunnel.chat(fmt.Sprintf("n%d-%d-%d", n, part, i), opus).turn().By]++
+						k, c := one.knowsTheResetOf(s.account(name("holds")))
+						known, chosen = known+k, chosen+c
+						if i == 10 && part == 1 {
+							status = one.says("status")
+						}
+						time.Sleep(15 * time.Second)
+					}
+				})
+				s.say("%s: new chats go to %v. The reset is known in %d of 20 looks and its account chosen in %d", when, got, known, chosen)
+				if part == 1 {
+					s.say("%s", status)
+				}
+				time.Sleep(3 * time.Minute)
+			}
+		}
 	}},
 }
