@@ -39,7 +39,7 @@ Only a look tells. A look asks the box on an open connection. If that fails, or 
 
 A box that a look does not find is silent. No turn goes to it, and one goroutine looks for it every 5 seconds until it answers.
 
-A silent box is gone after 15 minutes. Those minutes count only while this machine is online. So every 30 seconds the front opens a new connection to another box or to a provider, and a failed look counts only if that works. After 2 minutes in which no look counted, because the machine slept or was offline, the 15 minutes start again. They go on through an update. If `Moves` is off, a chat waits for its box however long that is gone.
+A silent box is gone after 15 minutes. Those minutes count only while this machine is online. So every 30 seconds the front opens a new connection to another box or to a provider, and a failed look counts only if that works. After 2 minutes in which no look counted, because the machine slept or was offline, the 15 minutes start again. They go on through an update. If `Moves` is off, a chat waits for its box until an hour after its last answer. Then its cache is cold, and it goes on like a new chat.
 
 ## What is sent again
 
@@ -65,6 +65,18 @@ A box that can't be asked is waited for, and asked when it is back. It keeps a n
 | What the boxes said to a turn | `round` | that turn alone |
 
 Each of the first four has a lock, and nobody holds one while waiting. During an update two processes write the same files. Each reads them before it writes, and the later use of a chat stands. So no lock on the files is needed, and a process that hangs holds up nobody.
+
+A turn waits for 8 minutes at most, and its agent then sends it again. Most agents leave sooner by themselves: Claude Code after 3 to 5 minutes. A wait that ends costs an agent one of its tries, so a shorter wait has it give up sooner.
+
+How long an agent gets by while its own machine is offline (played on 2026-12-23 with Claude Code 2.1.355 and Codex 0.177.4, for 62 minutes):
+
+| | Without the front | With it |
+|---|---|---|
+| Claude Code with its retry watchdog on | all 62 minutes | all 62 minutes |
+| Claude Code as it comes, on a machine with accounts | all 62, with its last try | all 62; by arithmetic about 94 |
+| the same behind a relay | 9 minutes | 59 minutes |
+| Codex on a machine with accounts | all 62 | all 62; by arithmetic about 4 hours |
+| Codex behind a relay | 19 minutes | all 62 |
 
 At most 256 turns wait at once. A socket, a request marked `X-Subrouter-No-Retry` and a turn for which there is no room get their failure at once.
 
