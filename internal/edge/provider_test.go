@@ -64,6 +64,7 @@ type Account struct {
 	LoginFor             time.Duration // how long its access tokens last, 0 for as long as usual
 	Resets               []*Reset
 	Next                 []Answer      // each replaces the answer to one turn
+	Lacks                string        // a model that its plan has not
 	NextClaims           []ClaimAnswer // each replaces the answer to one request for a reset
 	Dead                 bool          // its login ended for good
 	Takes                int           // turns at once, 0 for any number
@@ -370,7 +371,7 @@ func (a *Account) can(model string, now time.Time) bool {
 	if now.Before(a.catchesUp) {
 		return false
 	}
-	if a.Own || a.Dead || a.revoked[a.access] || a.OnHold && !now.Add(2*time.Minute).Before(a.expires) || a.full(model, now) {
+	if a.Lacks == model || a.Own || a.Dead || a.revoked[a.access] || a.OnHold && !now.Add(2*time.Minute).Before(a.expires) || a.full(model, now) {
 		return false
 	}
 	if strings.Contains(model, "haiku") {
@@ -845,6 +846,8 @@ func (w *World) next(a *Account, id, model string, now time.Time) Answer {
 	switch wall := a.wall(model); {
 	case len(a.Next) > 0:
 		answer, a.Next = a.Next[0], a.Next[1:]
+	case a.Lacks == model:
+		answer.Status = 400
 	case wall != "":
 		answer.Wall = wall
 	case a.Takes > 0 && a.running >= a.Takes:
@@ -970,6 +973,9 @@ func (w *World) turn(rw http.ResponseWriter, r *http.Request, a *Account, id str
 		return
 	case answer.Shed:
 		fail(429, "rate_limit_error", "Too many requests at once")
+		return
+	case answer.Status == 400:
+		fail(400, "invalid_request_error", fmt.Sprintf("The '%s' model is not supported when using Codex with a ChatGPT account.", ask.Model))
 		return
 	case answer.Status == 529:
 		fail(529, "overloaded_error", "Overloaded")
