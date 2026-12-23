@@ -468,6 +468,24 @@ var claims = []Scenario{
 			}
 		}
 	}},
+	{"a-reading-says-that-the-week-is-spent-before-a-chat-does", virtual, func(s *Stage) {
+		// Nobody has been refused yet. The chats wait for the reset, and don't leave the week that it brings.
+		m := s.daemon("mac").(*Machine)
+		m.hold(&Account{Name: "m1", Week: 98, WeekRolls: hours(100), Resets: []*Reset{{ID: "week_reset", Ends: time.Now().Add(40 * time.Hour)}}}, &Account{Name: "m2", Week: 10, WeekRolls: hours(120)})
+		chats := []*Chat{m.chat("s0", opus), m.chat("s1", opus), m.chat("s2", opus)}
+		for _, c := range chats {
+			c.turn()
+		}
+		time.Sleep(3 * time.Minute)
+		s.set("m1", func(a *Account) { a.Week = 100 })
+		m.settle()
+		m.page()
+		s.say("somebody reads the usage page")
+		for _, c := range chats {
+			c.turn()
+		}
+		s.say("the reset is used %d times", len(s.account("m1").Resets[0].Claimed))
+	}},
 	{"a-week-refills-before-its-reset-ends", virtual, func(s *Stage) {
 		// The laptop's own account of 2026-12-23: 6% left, a free week in 18 hours, and a reset good for 19 hours after that. Six
 		// agents work on there, each starting a new chat every half hour, and a box has room for all of them.

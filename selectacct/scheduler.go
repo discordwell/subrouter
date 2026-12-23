@@ -1711,7 +1711,15 @@ func (s Score) endgameAllowedSessions(now time.Time) int {
 }
 
 func (s Score) evicted() bool {
-	return s.exhausted() || s.inHoldout()
+	return s.exhausted() && !s.awaitsReset() || s.inHoldout()
+}
+
+// awaitsReset reports an account whose week reads as spent, that nobody was refused
+// on yet (a refusal takes the short headroom too), and whose reset is used at the
+// first refusal. Its sessions stay for that. The owner, 2026-12-23: "It shouldn't
+// switch immediately if it was going to do a reset."
+func (s Score) awaitsReset() bool {
+	return s.ShortHeadroom > 0 && s.Budget != nil && s.Budget.ResetNext && s.Budget.Meters[0].Left == 0
 }
 
 // inHoldout is the hard holdout: the MEASURED weekly remainder has reached the
