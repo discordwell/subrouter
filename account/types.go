@@ -61,8 +61,11 @@ type Account struct {
 	// exposing either token. It is deliberately omitted from serialized account
 	// views and changes when a repair replaces only the refresh token.
 	CredentialVersion string `json:"-"`
-	AccountID         string
-	Source            string
+	// RenewedFrom is the access token that this read of the store just renewed
+	// into Token, empty on any other read: the login is the same one.
+	RenewedFrom string `json:"-"`
+	AccountID   string
+	Source      string
 }
 
 func OAuthCredentialVersion(accessToken, refreshToken string) string {

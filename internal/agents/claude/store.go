@@ -5171,6 +5171,9 @@ func (s Store) refreshProfileCredential(ctx context.Context, client *http.Client
 	if !ok {
 		return accounts.Account{}, credential, false, fmt.Errorf("Claude profile %q has no usable credential", profile.Name)
 	}
+	if credential.AccessToken == refreshed.AccessToken {
+		account.RenewedFrom = credentialBeforeRefresh.AccessToken
+	}
 	stampKeychainAnswer(configDir, profile.CreatedAt, credential)
 	return account, credential, didRefresh, nil
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 )
 
 // PATCHES §142: a saved reset about to expire is claimed, however much of the
@@ -61,6 +63,23 @@ func (f *claudeClaimFake) failReads(d *claudeClaimDaemon, name string, failing *
 	})}
 }
 
+// refuseReads answers every account's usage reads with a 429 while refusing says
+// so. It returns how often a claim waited to ask again; no test sits through that.
+func (f *claudeClaimFake) refuseReads(d *claudeClaimDaemon, refusing *bool) *int {
+	waits, sleep := 0, claudeResetSleep
+	claudeResetSleep = func(context.Context, time.Duration) error { waits++; return nil }
+	f.t.Cleanup(func() { claudeResetSleep = sleep })
+	next := d.server.AccountRef.client.Transport
+	d.server.AccountRef.client = &http.Client{Transport: proxyRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		response, err := next.RoundTrip(req)
+		if *refusing && err == nil && req.URL.Path == "/api/oauth/usage" {
+			response.StatusCode, response.Status = http.StatusTooManyRequests, "429 Too Many Requests"
+		}
+		return response, err
+	})}
+	return &waits
+}
+
 // The bug: 22 Claude week resets were to be lost at their expiry, because a
 // claim needed under 1% left. An account at 40% used whose reset expires in 30
 // minutes claims it, with no turn at a limit and no session on it. The log line
@@ -86,8 +105,9 @@ func TestAResetAboutToExpireIsClaimedWithMostOfTheWeekLeft(t *testing.T) {
 }
 
 // Nothing is claimed for its expiry before the last hour, and a claim whose
-// live read keeps failing is tried six times in that hour, ten minutes apart.
-func TestAFailedClaimIsTriedSixTimesInTheHourBeforeTheExpiry(t *testing.T) {
+// live read keeps failing is tried ten minutes apart in that hour, until the last
+// twenty minutes, which need none (§169).
+func TestAFailedClaimIsTriedEveryTenMinutesOfTheHourBeforeTheExpiry(t *testing.T) {
 	f, d := expiryDaemon(t, AutoResetReal, map[string]*claudeClaimProfile{"held": expiringWeek(40, 2*time.Hour)})
 	failing := false
 	f.failReads(d, "held", &failing)
@@ -97,17 +117,17 @@ func TestAFailedClaimIsTriedSixTimesInTheHourBeforeTheExpiry(t *testing.T) {
 	}
 	failing = true
 	var tries []time.Duration
-	for in := 61 * time.Minute; in < 121*time.Minute; in += 10 * time.Second {
+	for in := 61 * time.Minute; in < 100*time.Minute; in += 10 * time.Second {
 		before := len(jsonLogLines(d.logs, autoResetClaimingMessage))
 		if d.passAt(in); len(jsonLogLines(d.logs, autoResetClaimingMessage)) > before {
 			tries = append(tries, in)
 		}
-		if decision := d.decision("held"); in < 119*time.Minute && decision.Verdict != AutoResetFailed {
+		if decision := d.decision("held"); decision.Verdict != AutoResetFailed {
 			t.Fatalf("%s in: last decision %+v, want the failed try to stay in view", in, decision)
 		}
 	}
-	if len(tries) != 6 || tries[1]-tries[0] < 10*time.Minute || tries[1]-tries[0] > 11*time.Minute {
-		t.Fatalf("tries at %v, want 6, ten minutes apart", tries)
+	if len(tries) != 4 || tries[1]-tries[0] < 10*time.Minute || tries[1]-tries[0] > 11*time.Minute {
+		t.Fatalf("tries at %v, want 4, ten minutes apart", tries)
 	}
 	f.wantClaims("while the live read fails", 0)
 	if reason := d.decision("held").Reason; !strings.Contains(reason, "nothing was sent: the live reading before the claim failed") {
@@ -233,22 +253,263 @@ func TestTheExpiryMomentKeepsEverySafety(t *testing.T) {
 			d.server.Lifecycle.Drain()
 		}, why: "starts no claim"},
 	} {
+		for _, at := range []struct {
+			name    string
+			ends    time.Duration
+			refused bool
+		}{{"half an hour before", 30 * time.Minute, false}, {"in the last minutes", 15 * time.Minute, false}, {"in the last minutes, unread", 15 * time.Minute, true}} {
+			if at.refused && strings.Contains(c.why, "live reading") {
+				continue
+			}
+			t.Run(c.name+" "+at.name, func(t *testing.T) {
+				f, d := expiryDaemon(t, c.mode, map[string]*claudeClaimProfile{"held": expiringWeek(40, at.ends)})
+				if c.change != nil {
+					c.change(t, f, d)
+				}
+				f.refuseReads(d, &at.refused)
+				for pass := range 3 {
+					d.passAt(time.Duration(pass) * 10 * time.Second)
+				}
+				f.wantClaims(c.name, c.claims)
+				lines := wouldClaimLines(d.logs)
+				if len(lines) != c.lines {
+					t.Fatalf("%d would-claim lines, want %d: %v", len(lines), c.lines, lines)
+				}
+				if reason := d.decision("held").Reason; (reason == "") != (c.why == "") || !strings.Contains(reason, c.why) {
+					t.Fatalf("the last decision says %q, want %q", reason, c.why)
+				}
+			})
+		}
+	}
+}
+
+// The bug of §169: when Anthropic refused every reading of the last hour, nothing
+// was claimed and the resets lapsed. Twelve accounts reach one expiry, and every
+// reading is refused from 65 minutes before it. Before the last twenty minutes
+// nothing is sent. Then each reset is used once, a pass apart, with no wait for a
+// reading, and the later reset that each account holds stays.
+func TestTwelveResetsAreUsedOnceWhenEveryReadingIsRefused(t *testing.T) {
+	profiles := map[string]*claudeClaimProfile{}
+	for i := range 12 {
+		held := expiringWeek(float64(20+6*i), 65*time.Minute)
+		held.grants = []bool{false, true}
+		profiles[fmt.Sprintf("held-%02d", i)] = held
+	}
+	f, d := expiryDaemon(t, AutoResetReal, profiles)
+	refusing := true
+	waits := f.refuseReads(d, &refusing)
+	for in := time.Duration(0); in < 45*time.Minute; in += 10 * time.Second {
+		d.passAt(in)
+	}
+	f.wantClaims("before the last twenty minutes", 0)
+	if *waits == 0 {
+		t.Fatal("calibration: before the last twenty minutes no try waited for a reading")
+	}
+	*waits = 0
+	for pass := range 13 {
+		d.passAt(45*time.Minute + time.Duration(pass)*10*time.Second)
+	}
+	f.wantClaims("two minutes into the last twenty", 12)
+	if *waits != 0 {
+		t.Fatalf("the claims waited %d times for a reading", *waits)
+	}
+	for in := 48 * time.Minute; in < 65*time.Minute; in += time.Minute {
+		d.passAt(in)
+	}
+	f.wantClaims("by the expiry", 12)
+	for name, held := range f.profiles {
+		if held.week != 0 || !reflect.DeepEqual(held.grants, []bool{true}) {
+			t.Fatalf("%s has %.0f%% of its week used and holds %v, want its week back and the later reset left", name, held.week, held.grants)
+		}
+	}
+}
+
+// A try that sent nothing, 20 minutes and 10 seconds before the expiry, does not
+// hold off the first one inside the last twenty minutes. A claim that was sent
+// keeps its ten minutes there, and so does a try inside them that sent nothing.
+func TestOnlyASentClaimHoldsOffTheLastMinutes(t *testing.T) {
+	const last = 10 * time.Second // the last twenty minutes begin
+	start := func(t *testing.T, refusing *bool) (*claudeClaimFake, *claudeClaimDaemon) {
+		f, d := expiryDaemon(t, AutoResetReal, map[string]*claudeClaimProfile{"held": expiringWeek(40, 20*time.Minute+last)})
+		f.refuseReads(d, refusing)
+		return f, d
+	}
+	t.Run("nothing was sent before them", func(t *testing.T) {
+		refusing := true
+		f, d := start(t, &refusing)
+		d.passAt(0)
+		if tries := len(jsonLogLines(d.logs, autoResetClaimingMessage)); tries != 1 {
+			t.Fatalf("calibration: %d tries before the last twenty minutes, want 1", tries)
+		}
+		f.wantClaims("before the last twenty minutes", 0)
+		d.passAt(last + time.Second)
+		f.wantClaims("at their beginning", 1)
+	})
+	t.Run("a refused claim was sent before them", func(t *testing.T) {
+		refusing := false
+		f, d := start(t, &refusing)
+		f.answer = func() (int, string) { return http.StatusOK, `{"result":"cooldown"}` }
+		d.passAt(0)
+		f.answer = nil
+		d.passAt(last + time.Second)
+		d.passAt(9 * time.Minute)
+		f.wantClaims("inside ten minutes of the refusal", 1)
+		d.passAt(11 * time.Minute)
+		f.wantClaims("after them", 2)
+	})
+	t.Run("nothing was sent inside them", func(t *testing.T) {
+		refusing := true
+		f, d := start(t, &refusing)
+		refs, next := d.server.AccountRef, d.server.AccountRef.client
+		refs.client = &http.Client{Transport: proxyRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if req.URL.Path == "/api/oauth/profile" {
+				return nil, fmt.Errorf("no answer")
+			}
+			return next.Transport.RoundTrip(req)
+		})}
+		d.passAt(time.Minute)
+		refs.client = next
+		d.passAt(10 * time.Minute)
+		f.wantClaims("inside ten minutes of the try", 0)
+		d.passAt(12 * time.Minute)
+		f.wantClaims("after them", 1)
+	})
+}
+
+// Never twice, on an account whose usage row is gone, as every row of a daemon is
+// once one of its claims has landed. Anthropic's answer to the claim got lost, and
+// the week still reads 40% used, whether the claim went by a reading of its own or
+// by the last answered one. No second claim follows, here or from the next worker.
+// Before §169 the 40% counted as back, since the record began with no reading.
+func TestALostAnswerInTheLastHourIsNeverFollowedByASecondClaim(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		ends time.Duration
+		read bool
+	}{{"on a fresh reading", 59 * time.Minute, true}, {"on the last answered reading", 19 * time.Minute, false}} {
 		t.Run(c.name, func(t *testing.T) {
-			f, d := expiryDaemon(t, c.mode, map[string]*claudeClaimProfile{"held": expiringWeek(40, 30*time.Minute)})
-			if c.change != nil {
-				c.change(t, f, d)
+			f, d := expiryDaemon(t, AutoResetReal, map[string]*claudeClaimProfile{"held": expiringWeek(40, c.ends)})
+			refusing := !c.read
+			f.refuseReads(d, &refusing)
+			d.server.AccountRef.InvalidateUsageStatusCache()
+			f.answer = func() (int, string) { return http.StatusBadGateway, `{}` }
+			d.passAt(0)
+			f.wantClaims("the claim whose answer got lost", 1)
+			f.answer = nil
+			d.passAt(11 * time.Minute)
+			f.wantClaims("eleven minutes later", 1)
+			refusing = false
+			d.measure()
+			d.passAt(12 * time.Minute)
+			f.wantClaims("once the week reads 40% used", 1)
+			f.daemon(t, d.server.AutoResetStateDir).passAt(13 * time.Minute)
+			f.wantClaims("the next worker", 1)
+		})
+	}
+}
+
+// An old reading does not say what was spent since. So a week that read unused is
+// claimed in the last minutes when no reading can be had: that costs nothing, as
+// the claim keeps the roll. A claim that may restart the seven days is not made.
+func TestAnOldReadingDoesNotSayWhatAClaimAdds(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		used   float64
+		clock  accounts.ClockRestart
+		claims int
+	}{{"read unused", 0, accounts.ClockRestartMeasuredNo, 1}, {"read 40% used, with a clock nobody knows", 40, accounts.ClockRestartUnknown, 0}} {
+		t.Run(c.name, func(t *testing.T) {
+			kinds := accounts.ResetKinds()
+			for i := range kinds {
+				kinds[i].RestartsClock = c.clock
 			}
-			for pass := range 3 {
-				d.passAt(time.Duration(pass) * 10 * time.Second)
-			}
+			t.Cleanup(accounts.UseResetKinds(kinds))
+			f, d := expiryDaemon(t, AutoResetReal, map[string]*claudeClaimProfile{"held": expiringWeek(c.used, 19*time.Minute)})
+			refusing := true
+			f.refuseReads(d, &refusing)
+			d.server.AccountRef.InvalidateUsageStatusCache()
+			d.passAt(0)
 			f.wantClaims(c.name, c.claims)
-			lines := wouldClaimLines(d.logs)
-			if len(lines) != c.lines {
-				t.Fatalf("%d would-claim lines, want %d: %v", len(lines), c.lines, lines)
+		})
+	}
+}
+
+// A claim that went by the last answered reading, 40% used, is settled by a later
+// one that shows the week given back with a little spent since. Unsettled, it
+// would hold back the account's next reset until the week rolls.
+func TestAClaimOnAnOldReadingIsSettledByALaterOne(t *testing.T) {
+	f, d := expiryDaemon(t, AutoResetReal, map[string]*claudeClaimProfile{"held": expiringWeek(40, 19*time.Minute)})
+	refusing := true
+	f.refuseReads(d, &refusing)
+	d.server.AccountRef.InvalidateUsageStatusCache()
+	d.passAt(0)
+	f.wantClaims("on the last answered reading", 1)
+	key := autoResetKey(accounts.Account{ID: "held", Provider: accounts.ProviderClaude})
+	if why := d.server.autoResetUnsettledClaim(key, nil); why == "" {
+		t.Fatal("calibration: the claim was settled with no reading after it")
+	}
+	refusing = false
+	f.set("held", func(p *claudeClaimProfile) { p.week = 3 })
+	ref := d.server.AccountRef
+	ref.usageWindowsMu.Lock()
+	ref.usageWindowsFailures = nil // the refused reading after the claim holds off the next one
+	ref.usageWindowsMu.Unlock()
+	d.measure()
+	d.passAt(time.Minute)
+	if why := d.server.autoResetUnsettledClaim(key, nil); why != "" {
+		t.Fatalf("a reading of the week at 3%% left the claim unsettled: %q", why)
+	}
+}
+
+// What the last minutes may go by when no reading can be had: one of this login
+// that is under a day old. The login stays the same when the daemon renews its
+// token, which it does every eight hours.
+func TestTheLastMinutesGoByAReadingOfThisLoginOnly(t *testing.T) {
+	store := func(access, refresh string, ends time.Duration) func(*testing.T, *AccountRef) {
+		return func(t *testing.T, ref *AccountRef) {
+			if err := ref.claudeStore.ImportProfileCredential("held", agentclaude.CredentialInfo{AccessToken: access, RefreshToken: refresh,
+				SubscriptionType: "max", ExpiresAt: time.Now().Add(ends).UnixMilli()}); err != nil {
+				t.Fatal(err)
 			}
-			if reason := d.decision("held").Reason; (reason == "") != (c.why == "") || !strings.Contains(reason, c.why) {
-				t.Fatalf("the last decision says %q, want %q", reason, c.why)
-			}
+		}
+	}
+	aged := func(by time.Duration) func(*testing.T, *AccountRef) {
+		return func(_ *testing.T, ref *AccountRef) {
+			key := "held\x00" + string(accounts.ProviderClaude)
+			ref.usageWindowsMu.Lock()
+			entry := ref.usageWindows[key]
+			entry.resetAt = entry.resetAt.Add(-by)
+			ref.usageWindows[key] = entry
+			ref.usageWindowsMu.Unlock()
+		}
+	}
+	for _, c := range []struct {
+		name   string
+		change func(*testing.T, *AccountRef)
+		claims int
+	}{
+		{"a token that is renewed", store("tok-held", "refresh-held", 30*time.Second), 1},
+		{"a new sign-in", store("tok-held-2", "refresh-held-2", 2*time.Hour), 0},
+		{"a reading of 23 hours ago", aged(23 * time.Hour), 1},
+		{"a reading of 25 hours ago", aged(25 * time.Hour), 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f, d := expiryDaemon(t, AutoResetReal, map[string]*claudeClaimProfile{"held": expiringWeek(40, 15*time.Minute)})
+			d.server.AccountRef.client = &http.Client{Transport: proxyRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if req.URL.Path == "/v1/oauth/token" {
+					return &http.Response{StatusCode: http.StatusOK, Status: "200 OK", Header: http.Header{}, Request: req,
+						Body: io.NopCloser(strings.NewReader(`{"access_token":"tok-held-2","refresh_token":"refresh-held-2","expires_in":28800}`))}, nil
+				}
+				if req.Header.Get("Authorization") == "Bearer tok-held-2" {
+					req.Header.Set("Authorization", "Bearer tok-held")
+				}
+				return f.anthropic(req)
+			})}
+			refusing := true
+			f.refuseReads(d, &refusing)
+			c.change(t, d.server.AccountRef)
+			d.passAt(0)
+			f.wantClaims(c.name, c.claims)
 		})
 	}
 }

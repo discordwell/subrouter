@@ -559,6 +559,7 @@ An automatic claim needed under 1% left on the meter, so a reset on an account t
 ## Residual gaps §142 leaves open
 
 - **A daemon that is down or asleep for the whole last hour loses its resets.** Only the daemon that holds an account claims for it. A laptop that sleeps through the hour claims nothing, so claim by hand before you close it.
+- **With every reading refused, a daemon that starts in the last hours claims nothing.** It has no answered reading of its own to go by (§169), and a claim by hand has none either. The same goes for a second try after Anthropic refused the first claim, since any claim outdates the reading before it.
 - **A claim that may have landed is not repeated.** When the provider's answer leaves it unknown whether the reset was used, no second claim follows until a reading shows the meter back (§93.2). If the first did not land, the reset is lost unless you claim it by hand. The log says `may_have_landed` with most of the hour left.
 - **A reset the provider will not accept yet cannot be claimed.** A grant that applies only at a limit, a paused one and one in a cooldown are judged again at each pass, and the decision says why. None of the resets held on 2026-12-21 needs a limit.
 - **A Codex credit has not been seen redeemed below the weekly limit** (§46.8), and that it restarts the seven days is assumed. If the consume is refused, nothing is lost that the expiry would not have taken.

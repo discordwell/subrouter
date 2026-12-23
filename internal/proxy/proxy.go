@@ -4468,6 +4468,9 @@ func (r *AccountRef) replace(account accounts.Account) {
 		r.migrateUsageCredentialState(previous, account)
 	}
 	r.mu.Unlock()
+	if account.RenewedFrom != "" {
+		r.keepClaudeResetBlocks(account)
+	}
 }
 
 // serverRoute is one mounted path plus the single fact that decides whether the

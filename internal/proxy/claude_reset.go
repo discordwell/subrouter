@@ -110,9 +110,13 @@ type ClaudeResetRequest struct {
 	// check, set only by an automatic claim (§93.2), judges the meters of the
 	// read the call goes by, after its reads and waits and before anything is
 	// sent: an error is the refusal. readLive, set with it at a reading moment
-	// (§94.2), makes that read a live one, never the cache.
-	check    func(windows []accounts.UsageWindow, at time.Time) error
-	readLive bool
+	// (§94.2) and before an expiry, makes that read a live one, never the cache.
+	// lastMinutes, set with both just before an expiry (§169), tries the live read
+	// once, since a wait would eat the time that is left, and when it fails goes
+	// by the last answered one as a claim by hand does.
+	check       func(windows []accounts.UsageWindow, at time.Time) error
+	readLive    bool
+	lastMinutes bool
 }
 
 // ClaudeResetResponse is what one call found and, for a claim, what came
@@ -431,7 +435,11 @@ func (s Server) claudeReset(work, caller context.Context, request ClaudeResetReq
 		}
 	}
 	if state.status == nil {
-		live, err := s.readClaudeResetStatus(work, caller, account, pacer)
+		reads := pacer
+		if request.lastMinutes && cached.status != nil {
+			reads = &claudeResetPacer{}
+		}
+		live, err := s.readClaudeResetStatus(work, caller, account, reads)
 		var httpErr *agentclaude.ResetHTTPError
 		switch {
 		case err != nil && errors.As(err, &httpErr) && httpErr.Unauthorized():
@@ -439,7 +447,7 @@ func (s Server) claudeReset(work, caller context.Context, request ClaudeResetReq
 			response.HTTPStatus = httpErr.StatusCode
 			response.Error = fmt.Sprintf("Anthropic answered %s to the reset status read; the daemon did not refresh or retry", httpErr.Status)
 			return response, http.StatusOK
-		case err != nil && request.readLive:
+		case err != nil && request.readLive && !request.lastMinutes:
 			response.Refusal = "the live reading before the claim failed: " + err.Error()
 			return response, http.StatusOK
 		case err != nil && cached.status != nil && time.Since(cached.at) < claudeResetCacheFallback:
@@ -838,10 +846,31 @@ type claudeResetStatusEntry struct {
 
 // claudeResetLoginMark stands for the token a block was read with, so a claim
 // goes by a cached block only for the login it holds now: a profile logged in
-// again (or refreshed) reads live. A hash, never the token.
+// again reads live. A hash, never the token.
 func claudeResetLoginMark(token string) string {
 	sum := sha256.Sum256([]byte(strings.TrimSpace(token)))
 	return hex.EncodeToString(sum[:8])
+}
+
+// keepClaudeResetBlocks has the blocks that account's login read under the token
+// it was just renewed from count under its new one (§169). A token lasts eight
+// hours, so without it one renewed while no reading can be had leaves nothing to
+// go by.
+func (r *AccountRef) keepClaudeResetBlocks(account accounts.Account) {
+	before, now := claudeResetLoginMark(account.RenewedFrom), claudeResetLoginMark(account.Token)
+	r.usageWindowsMu.Lock()
+	key := account.ID + "\x00" + string(accounts.ProviderClaude)
+	if entry, ok := r.usageWindows[key]; ok && entry.resetLogin == before {
+		entry.resetLogin = now
+		r.usageWindows[key] = entry
+	}
+	r.usageWindowsMu.Unlock()
+	r.claudeResetMu.Lock()
+	defer r.claudeResetMu.Unlock()
+	if entry, ok := r.claudeResetStatuses[account.ID]; ok && entry.login == before {
+		entry.login = now
+		r.claudeResetStatuses[account.ID] = entry
+	}
 }
 
 // noteClaudeResetClaimSent records that a claim POST for accountID goes out
