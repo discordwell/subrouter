@@ -222,7 +222,7 @@ var kinds = []Kind{
 		seconds := func(from, to int) time.Duration { return time.Duration(from+draw.IntN(to-from)) * time.Second }
 		away, short := []*Machine{one, two}[draw.IntN(2)], seconds(3, 180)
 		l.happens(draw, 1+draw.IntN(5), some().deploy, some().deploy, some().restart, func() { l.refuses(away, short) })
-		l.busyDay(draw, with, mac, mac, one)
+		l.busyDay(draw, with, mac)
 		l.lapsed()
 	}},
 	{"a-box", func(l *Lab, draw *rand.Rand) {
