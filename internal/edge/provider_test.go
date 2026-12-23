@@ -43,7 +43,8 @@ type World struct {
 	lostBy     []string // the accounts whose claim that was
 	// refusedClaims is how many claims the provider refuses without using a reset.
 	refusedClaims int
-	byHand        bool // resets are used by somebody himself, who may do as he likes
+	uses          func(from, to int32) bool // whether the daemon of a machine was told of another one
+	byHand        bool                      // resets are used by somebody himself, who may do as he likes
 	// claiming, when set, hears of each reading of an account and of each claim that has just been carried out or refused, and says
 	// how long the provider's answer takes.
 	claiming func(what string) time.Duration
@@ -102,7 +103,7 @@ type Account struct {
 	claims               []Ask
 	heard                []Told        // in order, for the last minutes
 	fresh                time.Time     // since when it has its whole week, unless something was spent since
-	turned               time.Time     // when it last had a turn
+	turned               time.Time     // when it last had a turn, answered or refused
 	empty                time.Time     // since when its week is used up
 	Silent               string        // what its usage page says instead of its resets: "nothing", or "unavailable"
 	Cools                time.Time     // until then Anthropic lets nobody use a reset of it, and says so
@@ -250,7 +251,7 @@ const (
 var providers = []string{"api.anthropic.com", "platform.claude.com", "console.anthropic.com", "chatgpt.com", "auth.openai.com", "api.openai.com"}
 
 func newWorld() *World {
-	return &World{versions: func() string { return "" }, five: 0.22, judge: &Judge{}, tape: &Tape{}, cut: map[string]bool{}, turns: map[string]int{}, lasted: map[string]time.Duration{}}
+	return &World{versions: func() string { return "" }, uses: func(int32, int32) bool { return true }, five: 0.22, judge: &Judge{}, tape: &Tape{}, cut: map[string]bool{}, turns: map[string]int{}, lasted: map[string]time.Duration{}}
 }
 
 func (w *World) add(accounts ...*Account) {
@@ -892,6 +893,9 @@ func (w *World) next(a *Account, id, model string, now time.Time) Answer {
 	if kind == "begun" {
 		a.waiting = false
 	}
+	if id != "" {
+		a.turned = now
+	}
 	call := Call{At: now, Turn: id, Account: a.Name, Model: model, Kind: kind}
 	if kind == "begun" && id != "" {
 		for _, other := range w.accounts {
@@ -899,7 +903,6 @@ func (w *World) next(a *Account, id, model string, now time.Time) Answer {
 				call.Full = append(call.Full, other.Name)
 			}
 		}
-		a.turned = now
 		if model == spark && a.Spark > 0 {
 			a.Spark += w.burn
 			w.calls = append(w.calls, call)

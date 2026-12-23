@@ -94,6 +94,7 @@ const (
 // newLab must be called in a bubble, in a process that does nothing else: the program keeps settings in globals.
 func newLab(dir string, ca authority) *Lab {
 	l := &Lab{World: newWorld(), net: newMemNet(), dir: dir, began: time.Now()}
+	l.World.uses = func(from, to int32) bool { return from == 0 || l.machines[from-1].uses(to) }
 	l.versions = func() string { return strings.TrimRight(" "+l.whoRuns(), " ") }
 	for i, name := range providers {
 		l.net.names[name] = fmt.Sprintf("192.0.2.%d", i+1)
