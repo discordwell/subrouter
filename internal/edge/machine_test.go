@@ -58,8 +58,9 @@ type Machine struct {
 	id           int32
 	name, ip     string
 	relays       bool
-	bears        string // the token that its agents bring themselves
-	tunnel       bool   // it has no program of ours, only a way to one address, and nothing there holds a turn
+	bears        string     // the token that its agents bring themselves
+	told         []*Machine // whose accounts its daemon can use, when somebody told it of any
+	tunnel       bool       // it has no program of ours, only a way to one address, and nothing there holds a turn
 	home         string
 	env          map[string]string
 	args         []string
@@ -543,11 +544,19 @@ func (l *Lab) open(from *Machine, to string, began, ended time.Time) bool {
 	return true
 }
 
+// uses is whether a machine's daemon was told of another machine.
+func (m *Machine) uses(id int32) bool {
+	return id == m.id || m.relays || len(m.told) == 0 || slices.Contains(m.told, m.lab.machines[id-1])
+}
+
 // reaches is whether an agent's machine could use the accounts of another one, all through a stretch of time. A daemon
 // passes a turn on once. A relay has no accounts, and a box that it reaches may pass its turn on once too.
 func (m *Machine) reaches(id int32, began, ended time.Time) bool {
 	l, to := m.lab, m.lab.machines[id-1]
 	if !l.open(to, "provider", began, ended) {
+		return false
+	}
+	if !m.uses(id) {
 		return false
 	}
 	if to == m || l.open(m, to.name, began, ended) {
@@ -697,6 +706,7 @@ func (m *Machine) knows(peers ...*Machine) {
 		list = append(list, entry{p.name, p.address(), p.token("for-"+m.name, "peer"), p.says("fingerprint", "--sessions", p.sessions())})
 	}
 	must(os.WriteFile(filepath.Join(m.home, ".subrouter/peers.json"), must1(json.Marshal(map[string]any{"peers": list})), 0o600))
+	m.told = peers
 	time.Sleep(time.Minute) // a daemon reads the file again by itself, and then asks each peer for its accounts
 }
 
