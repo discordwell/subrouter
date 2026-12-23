@@ -32,7 +32,7 @@ const (
 	refused          // the box has no account for it, and another may have one
 	later            // nothing ran, and the same box may serve it later
 	silent           // the box is not there
-	gone             // nor was it for the patience (Front.gone)
+	gone             // nor was it for the patience (Front.Gone)
 	notOurs          // something else answers at its address
 	unsent           // nothing of it had left when the way there failed
 	broke            // it may be running there

@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"context"
 	"crypto/tls"
 	"fmt"
 	"io"
@@ -159,6 +160,54 @@ func TestABoxLetsGoOfAChatThatHasLeft(t *testing.T) {
 	}
 }
 
+// A box that had placed a chat on another one said "later" while that was away. A
+// front in whose book the chat still lived here waited for this box, and this box
+// for the other one: four times eight minutes, and no end (2026-12-23).
+func TestABoxHasNoFrontWaitForAnotherBox(t *testing.T) {
+	p := newPair(t, map[string]string{"ann": usageRolling(0, 150*time.Hour)}, map[string]string{"bee": usageRolling(0, 40*time.Hour)}, nil, nil)
+	withPatience := func(patience time.Duration) http.Handler {
+		server := p.a.server
+		server.Front, server.FrontPin = server.NewFront(t.Context()), p.a.pin
+		server.Front.Patience, server.Front.Elsewhere = patience, func(context.Context) error { return nil }
+		go server.Front.Run()
+		return server.PublicHandler()
+	}
+	turn := func(box http.Handler, reaches string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(claudeBody(10)))
+		request.Header, request.RemoteAddr = claudeCodeHeaders(), "203.0.113.4:5000"
+		request.Header.Set("Authorization", "Bearer "+p.token)
+		request.Header.Set(relay.FrontHeader, "1")
+		request.Header.Set(relay.ReachesHeader, reaches)
+		recorder := httptest.NewRecorder()
+		box.ServeHTTP(recorder, request)
+		return recorder
+	}
+	box := withPatience(time.Hour)
+	if got := turn(box, p.b.pin); got.Code != http.StatusMisdirectedRequest {
+		t.Fatalf("status %d: b's account was to be the better one\n%s", got.Code, p.logged())
+	}
+	for _, srv := range []*httptest.Server{p.b.front, p.b.back} {
+		srv.CloseClientConnections()
+		srv.Close()
+	}
+	if got := turn(box, p.b.pin); got.Header().Get(relay.GoToHeader) != p.b.pin || got.Header().Get(relay.ReasonHeader) == relay.ReasonPlaced {
+		t.Errorf("a front that knows the other box: status %d %v, want it told that the chat lives there\n%s", got.Code, got.Header(), p.logged())
+	}
+	if got := turn(box, ""); got.Header().Get(relay.AgainHeader) == "" {
+		t.Errorf("a front that does not reach the other box: status %d %v, want it to wait while that may come back\n%s", got.Code, got.Header(), p.logged())
+	}
+	box = withPatience(0) // for which the other box is gone once it has been looked for
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		got := turn(box, "")
+		if got.Code == http.StatusOK && p.provider.last(t).Token == "tok-ann" {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the other box is gone: status %d %v, want this box's own account\n%s", got.Code, got.Header(), p.logged())
+		}
+	}
+}
+
 // A client reaches this box and not the one that has room, so this one passes the
 // turn on. The answer there may take as long to begin as the provider thinks: a
 // limit of 30 seconds had the turn sent twice, or refused (2026-12-22).
@@ -187,6 +236,36 @@ func TestATurnThatIsPassedOnHasTimeToBegin(t *testing.T) {
 		if n := len(p.provider.requests()) - before; recorder.Code != http.StatusOK || n != 1 {
 			t.Errorf("the chat %q: status %d %s after %d requests to the provider\n%s", sessionID, recorder.Code, recorder.Body, n, p.logged())
 		}
+	}
+}
+
+// The other box may be running a turn that was passed on when its connection
+// breaks. This box forgets that with its answer, so it must not say "again".
+func TestATurnThatAnotherBoxMayRunIsNotAskedForAgain(t *testing.T) {
+	p := newPair(t, map[string]string{"ann": boxUsage(100)}, map[string]string{"bee": boxUsage(0)}, nil, nil)
+	server := p.a.server
+	server.Front, server.FrontPin = server.NewFront(t.Context()), p.a.pin
+	turn := func() *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(claudeBody(10)))
+		request.Header, request.RemoteAddr = claudeCodeHeaders(), "203.0.113.4:5000"
+		request.Header.Set("Authorization", "Bearer "+p.token)
+		request.Header.Set(relay.FrontHeader, "1")
+		request.Header.Set(relay.ReachesHeader, "")
+		recorder := httptest.NewRecorder()
+		server.PublicHandler().ServeHTTP(recorder, request)
+		return recorder
+	}
+	if got := turn(); got.Code != http.StatusOK || p.provider.last(t).Token != "tok-bee" {
+		t.Fatalf("status %d: the chat was to live on b\n%s", got.Code, p.logged())
+	}
+	before := len(p.provider.requests())
+	p.provider.setAnswer(func(providerRequest, http.ResponseWriter) bool {
+		p.b.back.CloseClientConnections()
+		return false
+	})
+	got := turn()
+	if n := len(p.provider.requests()) - before; n != 1 || got.Code < 500 || got.Header().Get(relay.AgainHeader) != "" {
+		t.Errorf("status %d %v after %d requests to the provider, want a failure that only the client tries again\n%s", got.Code, got.Header(), n, p.logged())
 	}
 }
 

@@ -380,11 +380,11 @@ func TestWhatCountsAgainstABox(t *testing.T) {
 		f, now := NewFront(t.Context(), func() []*Box { return nil }, nil), time.Now().Round(0)
 		b := &Box{silence: &silence{err: errors.New("no answer")}, counted: stretch{now.Add(-c.since), now.Add(-c.last)}}
 		b.heard.Store(now.Add(-c.heard).UnixNano())
-		if f.gone(b) != c.gone {
+		if f.Gone(b) != c.gone {
 			t.Errorf("%s: gone before the look: %v", c.name, !c.gone)
 		}
 		b.count()
-		if f.gone(b) != c.after {
+		if f.Gone(b) != c.after {
 			t.Errorf("%s: gone with the look: %v", c.name, !c.after)
 		}
 		if b.counted.Last != b.counted.Last.Round(0) {

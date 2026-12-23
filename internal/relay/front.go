@@ -200,7 +200,7 @@ func (f *Front) hear(t *turn, box *Box) {
 		return
 	case errors.As(err, new(errWrongBox)):
 		t.said[box] = word{ending: notOurs, err: err}
-	case f.gone(box):
+	case f.Gone(box):
 		t.said[box] = word{gone, err, over}
 	default:
 		t.said[box] = word{silent, err, over}
