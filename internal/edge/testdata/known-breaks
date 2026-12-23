@@ -93,5 +93,10 @@ step 19 | served-while-anyone-can | a-hundred-chats-and-one-account | no non-exh
 step 16 | shown-as-told | haiku-meets-the-five-hours-on-a-spent-week | the page calls it used up until
 step 16 | shown-as-told | hearsay | the page calls it used up until
 step 16 | shown-as-told | shared-resets | the page calls it used up until
-step 19 | warm-chat-stays | codex | claude-opus-5-6
+step 19 | warm-chat-stays | codex | which had put it off before
+step 19 | warm-chat-stays | hearsay | which had put it off before
+step 19 | warm-chat-stays | hearsay | the next one that it is lent to while its own account pauses
+step 19 | served-while-anyone-can | hearsay | is paused after a rate limit
+step 16 | served-while-anyone-can | hearsay | claude refused the login of account
+step 16 | shown-as-told | hearsay | of its five hours are used by the page
 step 19 | served-while-anyone-can | codex | no non-exhausted codex accounts available
