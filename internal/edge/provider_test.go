@@ -71,6 +71,7 @@ type Account struct {
 	SlowUsage            time.Duration // between looking up its limits and answering
 	ShyAfterClaim        bool          // from its next claim on, NoUsage
 	Seldom               int           // its usage page answers one question in so many
+	Refused              []span        // when its usage page answers none
 	NoUsage              bool          // its usage is refused with a 429
 	running              int
 	machine              int32
@@ -359,7 +360,7 @@ func (w *World) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.roll(now)
-	if usage := path == "api.anthropic.com/api/oauth/usage" || path == "chatgpt.com/backend-api/wham/usage"; usage && a.refusesUsage() {
+	if usage := path == "api.anthropic.com/api/oauth/usage" || path == "chatgpt.com/backend-api/wham/usage"; usage && a.refusesUsage(now) {
 		reply(429, map[string]any{"error": map[string]string{"type": "rate_limit_error", "message": "Too many usage requests"}})
 		return
 	} else if usage && a.SlowUsage > 0 {
@@ -514,10 +515,12 @@ func (a *Account) held(now time.Time) []*Reset {
 	return left
 }
 
-func (a *Account) refusesUsage() bool {
+func (a *Account) refusesUsage(now time.Time) bool {
 	a.asked++
-	return a.NoUsage || a.Seldom > 0 && a.asked%a.Seldom > 0
+	return a.NoUsage || a.Seldom > 0 && a.asked%a.Seldom > 0 || slices.ContainsFunc(a.Refused, func(s span) bool { return !now.Before(s.from) && now.Before(s.to) })
 }
+
+type span struct{ from, to time.Time }
 
 func (a *Account) claudeUsage(now time.Time) any {
 	grants := []any{}

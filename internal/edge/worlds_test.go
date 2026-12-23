@@ -711,7 +711,9 @@ func TestOneWorld(t *testing.T) {
 		ca := newAuthority(filepath.Join(*inside, "ca.pem")) // in the bubble, whose keys come from the seed
 		ca.trust()
 		l := newLab(*inside, ca)
-		l.tape.clock = i >= 0
+		if l.tape.clock = i >= 0; i >= 0 {
+			l.unread = rand.New(rand.NewPCG(uint64(*seed), 11)) // of its own, so that no other number of a world depends on it
+		}
 		play(l, rand.New(rand.NewPCG(uint64(*seed), 7)))
 		if err := l.close(); err != nil {
 			t.Errorf("a worker did not leave as it should: %v", err)

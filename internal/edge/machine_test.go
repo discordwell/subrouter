@@ -11,6 +11,7 @@ import (
 	"io"
 	"log/slog"
 	"maps"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"os"
@@ -48,6 +49,7 @@ type Lab struct {
 	models   []string         // that the chats of a day use
 	late     float64          // how many of a day's answers begin late
 	asleep   time.Duration    // for how long lids were closed
+	unread   *rand.Rand       // draws when Anthropic refuses readings, nil for never
 }
 
 // Machine is a computer with a home folder of its own. Its worker is the program's own serve or relay.
@@ -305,7 +307,24 @@ func (m *Machine) version() func(args ...string) error {
 }
 
 // up starts a worker and waits until it answers.
+// readingsFail has Anthropic refuse to show how much of an account is used, by account and in stretches. After the update of
+// 2026-12-23 at 08:49 UTC that hit 15 of 22 accounts within a quarter of an hour, most of them once and for four to six minutes.
+func (l *Lab) readingsFail(m *Machine) {
+	if l.unread == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, a := range l.accounts {
+		if a.machine == m.id && !a.Codex && l.unread.IntN(3) > 0 {
+			from := time.Now().Add(time.Duration(60+l.unread.IntN(11*60)) * time.Second)
+			a.Refused = append(a.Refused, span{from, from.Add(time.Duration(240+l.unread.IntN(120)) * time.Second)})
+		}
+	}
+}
+
 func (m *Machine) up() {
+	m.lab.readingsFail(m)
 	m.lab.mu.Lock()
 	m.since = time.Now()
 	m.lab.mu.Unlock()
