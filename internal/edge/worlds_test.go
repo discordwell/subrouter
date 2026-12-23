@@ -294,10 +294,10 @@ func (l *Lab) thinks(draw *rand.Rand) {
 	seconds := func(from, to int) time.Duration { return time.Duration(from+draw.IntN(to-from)) * time.Second }
 	stall, longer, shut, mute, off, nap := seconds(2, 20), seconds(20, 120), seconds(5, 90), seconds(5, 90), seconds(20, 30*60), seconds(60, 20*60)
 	l.happens(draw, 6+draw.IntN(8), one.deploy, two.deploy, one.pause(draw), two.pause(draw), door.pause(draw), l.cuts(draw, door, "one"), l.cuts(draw, door, "two"),
-		func() { l.net.holdsUp(door.id, "one", stall) },
-		func() { l.net.holdsUp(door.id, "two", stall) },
-		func() { l.net.holdsUp(door.id, "one", longer) },
-		func() { l.net.holdsUp(door.id, "two", longer) },
+		func() { l.holdsUp(door, "one", stall) },
+		func() { l.holdsUp(door, "two", stall) },
+		func() { l.holdsUp(door, "one", longer) },
+		func() { l.holdsUp(door, "two", longer) },
 		func() { l.closed(Trouble{From: door.id, To: "one", Err: syscall.ECONNREFUSED}, shut) },
 		func() { l.closed(Trouble{From: door.id, To: "two", Err: errSilent}, mute) },
 		func() { l.off(one, off) },

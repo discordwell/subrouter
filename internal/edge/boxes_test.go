@@ -377,7 +377,7 @@ var boxes = []Scenario{
 		c := mac.chat("s1", opus)
 		c.turn()
 		for _, d := range []time.Duration{8 * time.Second, 25 * time.Second, 70 * time.Second} {
-			s.lab.net.holdsUp(mac.id, box.name, d)
+			s.lab.holdsUp(mac, box.name, d)
 			began := time.Now()
 			c.turn()
 			s.say("the connection stood still for %d seconds. The answer came within a minute and a half: %v", int(d.Seconds()), time.Since(began) < 90*time.Second)
