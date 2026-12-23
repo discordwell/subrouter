@@ -106,7 +106,7 @@ type Account struct {
 	fresh                time.Time     // since when it has its whole week, unless something was spent since
 	turned               time.Time     // when a chat last asked for it
 	empty                time.Time     // since when its week is used up
-	Silent               string        // what its usage page says instead of its resets: "nothing", or "unavailable". Or "the week", whose figure it leaves out
+	Silent               string        // what its usage page says instead of its resets: "nothing", or "unavailable". Or "the week", whose figure it leaves out, "an error" or "a web page" instead of all
 	Cools                time.Time     // until then Anthropic lets nobody use a reset of it, and says so
 	Behind               time.Duration // for so long after a claim its usage page shows what it showed before
 	before               *Account
@@ -523,7 +523,13 @@ func (w *World) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		reply(200, seen)
 		return
 	}
-	switch {
+	switch usage := strings.HasSuffix(path, "/usage"); {
+	case usage && a.Silent == "an error":
+		reply(500, map[string]any{"error": map[string]string{"type": "api_error", "message": "Internal server error"}})
+	case usage && a.Silent == "a web page":
+		rw.Header().Set("Content-Type", "text/html")
+		w.mu.Unlock()
+		_, _ = rw.Write([]byte("<html><title>Just a moment...</title></html>"))
 	case path == "api.anthropic.com/api/oauth/usage" && a.Setup != "":
 		reply(403, map[string]any{"type": "error", "error": map[string]string{"type": "permission_error", "message": "OAuth token does not meet scope requirement user:profile"}})
 	case path == "api.anthropic.com/api/oauth/usage":

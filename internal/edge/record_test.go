@@ -77,7 +77,8 @@ func (m *Machine) shows(rows []Row, now time.Time) {
 				continue
 			}
 			used, rolls := told(last)
-			if !now.Before(rolls) || slices.ContainsFunc(heard, func(t Told) bool {
+			spent := w.UsedPercent == 100 && []float64{a.Week, a.Fable, a.Five}[which] >= 100 // perhaps it heard so from a refusal
+			if spent || !now.Before(rolls) || slices.ContainsFunc(heard, func(t Told) bool {
 				used, rolls := told(t)
 				off, shown := w.At.Sub(rolls), int(math.Round(w.UsedPercent))
 				return (shown == used || shown < 100 && used < 100 && max(shown-used, used-shown) <= 2) && off.Abs() < 2*time.Second
@@ -320,6 +321,9 @@ var record = []Scenario{
 			{words: "the same, and nobody looks", first: Account{WeekRolls: in(47)}, single: true, hits: unread, alone: true},
 			{words: "the same, and the daemon is restarted after ten minutes", first: Account{WeekRolls: in(47)}, single: true, hits: unread, after: map[int]string{10: "restart"}},
 			{words: "the same, and the daemon is updated after ten minutes", first: Account{WeekRolls: in(47)}, single: true, hits: unread, after: map[int]string{10: "update"}},
+			{words: "the same, and the daemon renews the login every twelve minutes", first: Account{WeekRolls: in(47), LoginFor: 12 * time.Minute}, single: true, hits: unread},
+			{words: "the week is used up, and the usage page fails", first: Account{WeekRolls: in(47)}, single: true, hits: func(a *Account) { a.Week, a.Silent = 100, "an error" }},
+			{words: "it refuses nothing, and there is a web page where the usage page was", first: Account{Week: 60}, hits: func(a *Account) { a.Silent = "a web page" }},
 			{words: "the week is used up, and the usage page shows the old figures for an hour", hits: stale},
 			{words: "the same, and the daemon is updated after ten minutes", hits: stale, after: map[int]string{10: "update"}},
 			{words: "the week is used up, and Anthropic gives it back early after half an hour", hits: week, after: map[int]string{30: "refill"}},
@@ -336,6 +340,9 @@ var record = []Scenario{
 			{words: "Codex on its socket: the five hours are used up, and roll after 47 minutes", socket: true, first: Account{Codex: true, FiveRolls: in(47)}, hits: hours},
 			{words: "Codex: the week is used up, and nobody may read the usage page", first: Account{Codex: true, WeekRolls: in(47)}, single: true, hits: unread},
 			{words: "Codex: the same, and the daemon is updated after ten minutes", first: Account{Codex: true, WeekRolls: in(47)}, single: true, hits: unread, after: map[int]string{10: "update"}},
+			{words: "Codex: the same, and the daemon renews the login every twelve minutes", first: Account{Codex: true, WeekRolls: in(47), LoginFor: 12 * time.Minute}, single: true, hits: unread},
+			{words: "Codex: the week is used up, and the usage page fails", first: Account{Codex: true, WeekRolls: in(47)}, single: true, hits: func(a *Account) { a.Week, a.Silent = 100, "an error" }},
+			{words: "Codex: it refuses nothing, and there is a web page where the usage page was", first: Account{Codex: true, Week: 60}, hits: func(a *Account) { a.Silent = "a web page" }},
 			{words: "Codex: the week is used up, and the usage page shows the old figures for an hour", first: Account{Codex: true}, hits: stale},
 			{words: "Codex: the week is used up, and OpenAI gives it back early after half an hour", first: Account{Codex: true}, hits: week, after: map[int]string{30: "refill"}},
 			{words: "Codex: it refuses one turn without naming a limit", first: Account{Codex: true}, hits: func(a *Account) { a.Next = []Answer{{Shed: true}} }},
