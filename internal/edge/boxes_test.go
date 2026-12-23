@@ -384,6 +384,24 @@ var boxes = []Scenario{
 			time.Sleep(3 * time.Minute)
 		}
 	}},
+	{"a-box-hands-a-turn-on-and-the-answer-begins-late", virtual, func(s *Stage) {
+		// The rented machine reaches one box, and only the other one has room. One chat has a name and one, a script's, has none.
+		one, _ := s.lab.boxes([]*Account{{Name: "b1", Week: 100, WeekRolls: hours(90)}}, []*Account{liked("c1"), disliked("c2")})
+		rented := s.lab.rented("rented", one)
+		time.Sleep(time.Minute)
+		for _, name := range []string{"s1", ""} {
+			for _, late := range []time.Duration{0, 40 * time.Second} {
+				for _, a := range []string{"c1", "c2"} {
+					s.set(a, func(a *Account) { a.Next = []Answer{{Slow: late}} })
+				}
+				rented.chat(name, opus).turn()
+				for _, a := range []string{"c1", "c2"} {
+					s.set(a, func(a *Account) { a.Next = nil })
+				}
+				time.Sleep(4 * time.Minute)
+			}
+		}
+	}},
 	{"a-box-is-updated-while-it-thinks", virtual, func(s *Stage) {
 		// The turn runs in the old process, and whoever asks for it on a new connection meets the new one.
 		mac, box := s.macAndBox([]*Account{{Name: "m1", Week: 100, WeekRolls: hours(90)}}, []*Account{liked("b1"), disliked("b2")})

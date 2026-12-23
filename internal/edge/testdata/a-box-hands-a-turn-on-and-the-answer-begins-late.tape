@@ -1,0 +1,10 @@
+  provider messages as c1 (model claude-opus-5-6)
+turn s1 claude-opus-5-6 -> 200 hello from c1 (x-subrouter-pool remote)
+  provider messages as c1 (model claude-opus-5-6)
+turn s1 claude-opus-5-6 -> 503 "no non-exhausted claude accounts available; next account frees up in 3d18h (retry after Ns)" (retry-after 60; x-subrouter-reason pool_exhausted)
+  provider messages as b1 (model claude-fable-5; changed max_tokens; changed messages; changed model; changed system; without stream)
+  provider messages as c1 (model claude-opus-5-6)
+turn  claude-opus-5-6 -> 200 hello from c1 (x-subrouter-pool remote)
+  provider messages as c1 (model claude-opus-5-6)
+turn  claude-opus-5-6 -> 503 "no non-exhausted claude accounts available; next account frees up in 3d18h (retry after Ns)" (retry-after 60; x-subrouter-reason pool_exhausted)
+read usage: b1 c1 c2
