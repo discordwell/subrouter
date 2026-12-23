@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 )
@@ -117,7 +118,95 @@ func (s *Stage) replacedInAClaim(begins, goesOn func(*Machine)) {
 	}
 }
 
+// refusedHour is the night in which the resets of twelve accounts end at the same minute, and Anthropic refuses every reading
+// from 65 minutes before (the owner's resets of 2026-12-25: PATCHES §169). On each machine two accounts are never idle. Those
+// hold a second reset, which lasts for weeks.
+func (s *Stage) refusedHour(lost int) {
+	s.burn = 0.005
+	mac, one, two := s.lab.machine("mac"), s.lab.machine("one").box(), s.lab.machine("two").box()
+	ends := time.Now().Add(4 * time.Hour)
+	var all []*Account
+	for i, m := range []*Machine{mac, one, two} {
+		m.up()
+		for j := range 4 {
+			a := &Account{Name: fmt.Sprintf("%s%d", m.name, j), Week: float64(30 + 15*j + 3*i), WeekRolls: hours(60 + 10*float64(j)), Resets: []*Reset{{ID: fmt.Sprintf("week_reset_%s%d", m.name, j), Ends: ends}}}
+			if j < 2 {
+				a.Resets = append(a.Resets, &Reset{ID: "week_reset_later_" + a.Name, Ends: ends.Add(20 * day)})
+			}
+			m.hold(a)
+			all = append(all, a)
+		}
+	}
+	mac.knows(one, two)
+	one.knows(two)
+	two.knows(one)
+	time.Sleep(time.Minute)
+	type seen struct {
+		turns, refused, moved int
+		slowest               time.Duration
+	}
+	agents := make([]seen, 6)
+	s.quietly(func() {
+		var busy sync.WaitGroup
+		for i, m := range []*Machine{mac, one, two} {
+			s.watch(m)
+			for j := range 2 {
+				busy.Go(func() {
+					at, c := &agents[2*i+j], m.chat(fmt.Sprintf("%s-s%d", m.name, j), opus)
+					home := fmt.Sprintf("%s%d", m.name, j)
+					c.pin = home
+					c.turn()
+					c.pin = "" // it lives there now
+					for time.Now().Before(ends.Add(30 * time.Minute)) {
+						time.Sleep(time.Duration(15+5*i+j) * time.Second)
+						a := c.turn()
+						at.turns++
+						at.slowest = max(at.slowest, a.Took)
+						if a.Code != 200 {
+							at.refused++
+						} else if a.By != home {
+							at.moved++
+						}
+					}
+				})
+			}
+		}
+		time.Sleep(time.Until(ends.Add(-65 * time.Minute)))
+		for _, a := range all {
+			s.set(a.Name, func(a *Account) { a.NoUsage = true })
+		}
+		s.mu.Lock()
+		s.lostClaims = lost
+		s.mu.Unlock()
+		time.Sleep(time.Until(ends.Add(10 * time.Minute)))
+		for _, a := range all {
+			s.set(a.Name, func(a *Account) { a.NoUsage = false })
+		}
+		busy.Wait()
+	})
+	if lost > 0 {
+		s.say("the answer to a claim got lost: %s", strings.Join(s.lostBy, " "))
+	}
+	for _, a := range all {
+		line, first := "is not used", a.Resets[0]
+		if n := len(first.Claimed); n > 0 {
+			line = fmt.Sprintf("is used %d times, %d minutes before it ends", n, int(ends.Sub(first.Claimed[0]).Minutes()))
+		}
+		if len(a.Resets) > 1 {
+			line += fmt.Sprintf(", and its later one %d times", len(a.Resets[1].Claimed))
+		}
+		if s.say("the reset of %s %s", a.Name, line); len(first.Claimed) != 1 || len(a.Resets) > 1 && len(a.Resets[1].Claimed) > 0 {
+			s.judge.broke(resetOnceNeverLapses, "nobody could read the last hour of the reset of %s: it %s", a.Name, line)
+		}
+	}
+	for i, at := range agents {
+		s.say("the agent on %s that is never idle: %d turns, %d refused, %d on another account, none slower than %d seconds", all[i/2*4].Name[:3]+fmt.Sprint(i%2), at.turns, at.refused, at.moved, int(at.slowest.Seconds())+1)
+	}
+}
+
 var claims = []Scenario{
+	{"twelve-resets-end-while-nobody-can-read-them", virtual, func(s *Stage) { s.refusedHour(0) }},
+	{"twelve-resets-end-while-nobody-can-read-them-and-an-answer-is-lost", virtual, func(s *Stage) { s.refusedHour(1) }},
 	{"a-reset-is-claimed-at-the-wall", both, func(s *Stage) {
 		d := s.daemon("mac")
 		d.hold(&Account{Name: "a1", Week: 99.5, WeekRolls: hours(100), Resets: []*Reset{{ID: "week_reset_0", Ends: in(2)}}})
