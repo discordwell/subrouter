@@ -1,0 +1,70 @@
+name: Planted faults, once more
+# Never merged. The single sightings five times with the fault and five times without, and the missed ones without the extra known breaks.
+on:
+  push:
+    branches: [net-2m-again]
+permissions:
+  contents: read
+jobs:
+  again:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {fault: 502, test: TestACodexCreditAboutToExpireIsRedeemedWhenItAddsTime}
+          - {fault: 504, test: TestEachReasonAndEachAccountNotClaimedGetsItsOwnLine}
+          - {fault: 516, test: TestASeatBilledByUseComesAfterEveryPlan}
+          - {fault: 506, test: story}
+    name: again ${{ matrix.fault }}
+    steps:
+      - uses: actions/checkout@v6
+        with: {fetch-depth: 0}
+      - uses: actions/setup-go@v6
+        with: {go-version-file: go.mod}
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: |
+          for n in 1 2 3 4 5; do for with in with without; do
+            if [ ${{ matrix.test }} = story ]; then
+              unset EDGE_FAULT; [ $with = with ] && export EDGE_FAULT=$PWD/faults/${{ matrix.fault }}.patch
+              go test ./internal/edge -count=1 -v -timeout 20m -run 'TestScenarios/(a-worker-is-replaced-in-the-middle-of-a-claim)' > /tmp/o 2>&1 || true
+            else
+              [ $with = with ] && git apply faults/${{ matrix.fault }}.patch
+              CGO_ENABLED=0 go test ./internal/proxy ./internal/budget ./selectacct -count=1 -v -run '^${{ matrix.test }}$' > /tmp/o 2>&1 || true
+              [ $with = with ] && git apply -R faults/${{ matrix.fault }}.patch
+            fi
+            echo "RESULT $n $with: $(grep -E '^ *--- (FAIL|PASS): (Test[A-Z][A-Za-z0-9]*|TestScenarios/[a-z-]+/virtual) ' /tmp/o | grep -v 'TestScenarios (' | tr '\n' ' ')"
+          done; done
+  mask:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        fault: [control-1, control-2, 501, 502, 503, 504, 509, 510, 511, 512, 513, 514, 516]
+    name: mask ${{ matrix.fault }}
+    steps:
+      - uses: actions/checkout@v6
+        with: {fetch-depth: 0}
+      - uses: actions/setup-go@v6
+        with: {go-version-file: go.mod}
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: |
+          head -n -8 internal/edge/testdata/known-breaks > /tmp/k && cp /tmp/k internal/edge/testdata/known-breaks
+          [ -f faults/${{ matrix.fault }}.patch ] && export EDGE_FAULT=$PWD/faults/${{ matrix.fault }}.patch
+          go test ./internal/edge -count=1 -v -timeout 30m -run TestScenarios > /tmp/o 2>&1 || true
+          grep -E '^The net plays' /tmp/o | sed 's/^/RESULT /'
+          grep -E 'broken:|--- FAIL|another tape' /tmp/o | sed -E 's/ \([0-9.]+s\)//' | sort | uniq -c | cut -c1-400 | sed 's/^/RESULT /'
+  rest:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        fault: [control-1, 506, 509, 511, 513, 514]
+    name: rest ${{ matrix.fault }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with: {go-version-file: go.mod}
+      - run: |
+          [ -f faults/${{ matrix.fault }}.patch ] && git apply faults/${{ matrix.fault }}.patch && echo "RESULT planted"
+          CGO_ENABLED=0 go test -count=1 -timeout 45m $(go list ./... | grep -vE '/internal/(edge|proxy|budget|accounts|agents)|/selectacct|/cmd/') 2>&1 | grep -E '^ *--- FAIL|^FAIL|^ok|^panic' | sed 's/^/RESULT /' || true
