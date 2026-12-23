@@ -75,7 +75,9 @@ step 16 | served-while-anyone-can | shared-resets | claude-haiku-5
 step 16 | warm-chat-stays | shared-resets | claude-haiku-5
 step 16 | silent-box | shared-resets | claude-haiku-5
 step 19 | served-while-anyone-can | shared-resets | usage_limit_reached
-step 10 | served-while-anyone-can | shared-resets | would exceed your account's rate limit
+step 10 | served-while-anyone-can | shared-resets | though
+step 10 | warm-chat-stays | shared-resets | went from
+step 10 | silent-box | shared-resets | went from
 step 15 | reset-once-never-lapses | what-a-claim-is-answered | 429 twice, without a time: used 0 0, and not 1 0
 step 16 | shown-as-told | what-was-said-before-a-claim | the page calls it used up until
 step 15 | reset-once-never-lapses | two-boxes-and-one-need | week_reset of holds2-5 is used at

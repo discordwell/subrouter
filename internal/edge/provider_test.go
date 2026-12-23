@@ -103,7 +103,7 @@ type Account struct {
 	claims               []Ask
 	heard                []Told        // in order, for the last minutes
 	fresh                time.Time     // since when it has its whole week, unless something was spent since
-	turned               time.Time     // when it last had a turn, answered or refused
+	turned               time.Time     // when a chat last asked for it
 	empty                time.Time     // since when its week is used up
 	Silent               string        // what its usage page says instead of its resets: "nothing", or "unavailable"
 	Cools                time.Time     // until then Anthropic lets nobody use a reset of it, and says so
@@ -202,6 +202,8 @@ func (a *Account) lasts(by time.Time) {
 		case !by.Before(r.Ends):
 		case r.Fable:
 			r.used = a.Fable
+		case a.Codex: // which begins a new week, and throws away what is left of this one
+			r.used = 100*a.WeekRolls.Sub(r.Ends).Hours()/week.Hours() - (100 - a.Week)
 		default:
 			r.used = a.Week
 		}
