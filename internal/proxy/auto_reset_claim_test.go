@@ -860,11 +860,12 @@ func TestAConsumeThatIsRateLimitedIsSentAgain(t *testing.T) {
 	}
 }
 
-// 3, the socket and the peer. A Codex socket turn at the wall, and a turn
-// another daemon forwarded, do not wait: each gets today's answer (the
-// socket is closed for a reconnect onto another account; the forwarded turn
-// is moved), and the claim still runs, once.
-func TestTurnsThatCannotWaitGetTodaysAnswerAndTheClaimStillRuns(t *testing.T) {
+// 3, the socket and the peer. A Codex socket turn at the wall does not wait: the
+// socket is closed for a reconnect onto another account. A turn that another daemon
+// forwarded waits a little, since that daemon soon takes a silent box for a dead one
+// (§171.5): it stays when the claim is quick, and is moved when it is not. The claim
+// runs once either way.
+func TestTurnsThatCannotWaitLongGetTodaysAnswerAndTheClaimStillRuns(t *testing.T) {
 	setAutoResetForTest(t, AutoResetReal, true)
 	t.Run("a codex socket turn", func(t *testing.T) {
 		f := newCodexClaimFake(t, map[string]*codexClaimAccount{
@@ -900,18 +901,37 @@ func TestTurnsThatCannotWaitGetTodaysAnswerAndTheClaimStillRuns(t *testing.T) {
 			t.Fatalf("a turn after the claim got %.200q, want it served on the revived account", body)
 		}
 	})
-	t.Run("a turn a peer forwarded", func(t *testing.T) {
-		f := newClaudeClaimFake(t, heldWeek())
-		d := f.daemon(t, "")
-		d.pinSession("forwarded", "held")
-		f.set("held", func(p *claudeClaimProfile) { p.week = 100 })
-		answer := d.ask("forwarded", opusModel, http.Header{remotePoolHopHeader: {"1"}})
-		settle(t, d.server)
-		claims, served := f.counts()
-		if !strings.Contains(answer.body, "msg_spare") || !reflect.DeepEqual(served, []string{"held 429", "spare 200"}) || claims != 1 {
-			t.Fatalf("the forwarded turn got %+v; served %v and %d claims; want today's move to spare and one claim", answer, served, claims)
-		}
-	})
+	for _, c := range []struct {
+		name   string
+		slow   bool
+		served []string
+	}{
+		{"a turn a peer forwarded", false, []string{"held 429", "held 200"}},
+		{"a turn a peer forwarded, and the claim is slow", true, []string{"held 429", "spare 200"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newClaudeClaimFake(t, heldWeek())
+			if c.slow {
+				was := forwardedClaimWait
+				forwardedClaimWait = 200 * time.Millisecond
+				t.Cleanup(func() { forwardedClaimWait = was })
+				f.hold = make(chan struct{})
+				time.AfterFunc(5*time.Second, func() { close(f.hold) })
+			}
+			d := f.daemon(t, "")
+			d.pinSession("forwarded", "held")
+			f.set("held", func(p *claudeClaimProfile) { p.week = 100 })
+			asked := time.Now()
+			answer := d.ask("forwarded", opusModel, http.Header{remotePoolHopHeader: {"1"}})
+			if took := time.Since(asked); took > 4*time.Second {
+				t.Errorf("the forwarded turn was answered after %v, too late for the daemon that sent it", took)
+			}
+			settle(t, d.server)
+			if claims, served := f.counts(); answer.status != http.StatusOK || !reflect.DeepEqual(served, c.served) || claims != 1 {
+				t.Fatalf("the forwarded turn got %+v; served %v and %d claims; want %v and one claim", answer, served, claims, c.served)
+			}
+		})
+	}
 }
 
 // 4. A claim that fails, may have landed, or outlasts the turn's wait leaves

@@ -434,10 +434,18 @@ func (r *AccountRef) claimedBefore(account accounts.Account, requestStarted time
 	return ok && !requestStarted.After(claim.at)
 }
 
+// forwardedClaimWait is how long a turn that a peer forwarded waits here for the claim
+// that is made for it. The peer gives up on a box that has sent no headers after
+// remotePoolResponseHeaderTimeout, and the turn has to be answered after the claim. A
+// claim takes a second or two. A var only so tests do not sit through it.
+var forwardedClaimWait = remotePoolResponseHeaderTimeout / 3
+
 // afterClaimTransport sends a request once more that its account refused for a limit,
 // when a claim gave the limit back after the request went out (PATCHES §171.3). That
 // refusal is older than the claim: it marks nothing, moves nobody and asks for no
-// other reset. It is the innermost layer, so no other one hears of it.
+// other reset. It is the innermost layer, so no other one hears of it. A turn that a
+// peer forwarded also has its account's reset used here (§171.5), since no layer above
+// holds it.
 type afterClaimTransport struct {
 	base    http.RoundTripper
 	attempt *upstreamAttempt
@@ -448,21 +456,42 @@ func (t afterClaimTransport) RoundTrip(req *http.Request) (*http.Response, error
 	sent := time.Now()
 	response, err := t.base.RoundTrip(req)
 	server := t.attempt.server
-	if err != nil || !t.attempt.replayable() || !server.AccountRef.claimedBefore(t.account, sent) || !refusedForALimit(t.account, response) {
+	if err != nil || !t.attempt.replayable() || !refusedForALimit(t.account, response) {
 		return response, err
+	}
+	if !server.AccountRef.claimedBefore(t.account, sent) && !(t.attempt.forwarded && t.claims(req.Context(), response)) {
+		return response, nil
 	}
 	again, err := t.attempt.replay(req, nil)
 	if err != nil {
 		return response, nil
 	}
 	if server.Logger != nil {
-		server.Logger.Info("a refusal from before the account's reset was used came after it; sending the turn again on the same account",
+		server.Logger.Info("the account's reset was used after this turn was sent; sending it again on the same account",
 			"account", t.account.ID, "provider", string(t.account.Provider), "session", t.attempt.session, "sent", sent.UTC().Format(time.RFC3339))
 	}
 	if response.Body != nil {
 		_ = response.Body.Close()
 	}
 	return t.base.RoundTrip(again)
+}
+
+// claims has the reset of the account used that refused a forwarded turn with
+// response, by the rules of every wall (§93.1), and reports that the turn may go again.
+func (t afterClaimTransport) claims(ctx context.Context, response *http.Response) bool {
+	server := t.attempt.server
+	wall, ok := autoResetWallOf(t.account, response, time.Now())
+	if mode, _ := AutoReset(); !ok || mode != AutoResetReal || server.AccountRef == nil || server.CredentialBroker != nil {
+		return false
+	}
+	consider, cancel := context.WithTimeout(context.WithoutCancel(ctx), autoResetConsiderTimeout)
+	defer cancel()
+	claim := server.autoResetDecideAtTheWall(consider, wall, autoResetTurnWaits)
+	markAutoResetWallsSeen(response)
+	wait, stop := context.WithTimeout(ctx, forwardedClaimWait)
+	defer stop()
+	result, answered := claim.waitFor(wait, server.Lifecycle)
+	return answered && result.servesInPlace()
 }
 
 // refusedForALimit reports an answer that says a limit of account is used up.
