@@ -23,7 +23,7 @@ turn tunnel-5 gpt-5.6-codex -> 200 hello from bx (x-subrouter-pool local)
   provider messages as b1 (model claude-opus-5-6)
 turn tunnel-6 claude-opus-5-6 -> 200 hello from b1 (x-subrouter-pool local)
 each chat has been answered on the box, and a claim ended a minute ago: 1 reset used
-the box was away for 2 minutes
+the box was away for 120 seconds
 mac-cla: answered after 485 seconds 502 "peer one could not be reached" after 480 seconds
 mac-gpt: answered after 485 seconds 502 "peer one could not be reached" after 480 seconds
 tunnel-0: answered after 150 seconds

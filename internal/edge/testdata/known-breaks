@@ -56,3 +56,4 @@ step 10 | warm-chat-stays | late-answers | went from
 step 10 | silent-box | late-answers | went from
 step 10 | silent-box | late-answers | it waited
 step 10 | outage-waited-out | late-answers | 50
+step 18 | outage-waited-out | a-box-moves-and-lacks-its-tokens-for-ten-seconds | 401 "unauthorized"
