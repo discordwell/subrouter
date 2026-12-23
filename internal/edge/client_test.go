@@ -542,6 +542,9 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 	if a.Code != 200 && a.Took > 3*time.Minute && len(able) == 0 && c.pin == "" && c.from != nil && !w.worthTheWait(c, began, now) {
 		broke(silentBox, "it waited %v for this refusal, though nobody who had room was there or expected back: %s", a.Took.Round(time.Second), a.said())
 	}
+	if c.sockets && c.from != nil {
+		lasted += c.from.lab.stalled(c.from.id, began, now) // a socket can't be sent again, and nobody can ask for its turn
+	}
 	if still := a.Took - lasted; still > 20*time.Second && !away && failed == 0 && a.Code == 200 && !c.reopened && (c.from == nil || c.from.busyKeychain == 0) {
 		broke(servedWhileAnyoneCan, "it stood still for %v though nothing was wrong", still.Round(time.Second))
 	}

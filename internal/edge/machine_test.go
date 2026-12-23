@@ -42,6 +42,7 @@ type Lab struct {
 	servers  []*http.Server
 	began    time.Time
 	troubles []Trouble
+	stalls   []Trouble        // of open connections alone
 	count    int              // turns so far
 	due      map[int][]func() // what happens at which turn
 	models   []string         // that the chats of a day use
@@ -529,6 +530,14 @@ func (m *Machine) reaches(id int32, began, ended time.Time) bool {
 // silentSince is when the way from here to a machine closed, if it is closed now.
 func (m *Machine) silentSince(id int32, now time.Time) (since time.Time, silent bool) {
 	to := m.lab.machines[id-1].name
+	m.lab.net.mu.Lock()
+	heard := m.lab.net.heard[fmt.Sprint(m.id, " ", to)]
+	m.lab.net.mu.Unlock()
+	defer func() {
+		if silent && heard.After(since) && heard.Before(now) {
+			since = heard // a gateway that refuses new connections leaves the open ones alone
+		}
+	}()
 	m.lab.mu.Lock()
 	defer m.lab.mu.Unlock()
 	for at, more := now, true; more; at = since.Add(-time.Nanosecond) { // one trouble may follow another without a gap
@@ -556,6 +565,37 @@ func (l *Lab) troubled(began, ended time.Time) (ever, still bool) {
 
 // noName is a lookup that finds nothing, as when a network is gone.
 var noName = &net.DNSError{Err: "no such host", Name: "anything", IsNotFound: true}
+
+// holdsUp keeps what a machine sends to another one on its way for a while, on the connections that it has.
+func (l *Lab) holdsUp(from *Machine, to string, d time.Duration) {
+	t := Trouble{From: from.id, To: to, At: time.Now(), Ends: time.Now().Add(d)}
+	if l.tape.clock {
+		l.tape.line("==== what %s sends to %q on open connections stands still for %v", from.name, to, d)
+	}
+	l.mu.Lock()
+	l.stalls = append(l.stalls, t)
+	l.mu.Unlock()
+	l.net.holdsUp(from.id, to, d)
+}
+
+// stalled is for how long in this time an open connection of a machine stood still.
+func (l *Lab) stalled(from int32, began, ended time.Time) (stood time.Duration) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, t := range l.stalls {
+		if from == t.From {
+			at, ends := t.At, t.Ends
+			if began.After(at) {
+				at = began
+			}
+			if ended.Before(ends) {
+				ends = ended
+			}
+			stood = max(stood, ends.Sub(at))
+		}
+	}
+	return
+}
 
 // closed closes a way from now on.
 func (l *Lab) closed(t Trouble, d time.Duration) {

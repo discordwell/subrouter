@@ -31,6 +31,8 @@ type memNet struct {
 	away func(from int32, name string) error
 	// lag is how long a thin line takes for a kilobyte.
 	lag func(from int32, name string) time.Duration
+	// heard is when a machine last got something from another one, on whichever connection.
+	heard map[string]time.Time
 	// passes is asked about each packet between two machines, and one that it does not let through breaks its connection.
 	passes func(from int32, name string) bool
 }
@@ -48,7 +50,7 @@ var errTakes = fmt.Errorf("it takes connections and never answers")
 var errBreaks = fmt.Errorf("its connections break")
 
 func newMemNet() *memNet {
-	return &memNet{names: map[string]string{}, owner: map[string]int32{}, listeners: map[string]*memListener{}, conns: map[*memConn]bool{}, port: 40000}
+	return &memNet{names: map[string]string{}, owner: map[string]int32{}, listeners: map[string]*memListener{}, conns: map[*memConn]bool{}, heard: map[string]time.Time{}, port: 40000}
 }
 
 func (n *memNet) address(machine int32) string {
@@ -463,6 +465,11 @@ type memConn struct {
 
 func (c *memConn) Read(b []byte) (int, error) {
 	n, err := c.r.read(b)
+	if n > 0 && !c.within && c.by == nil {
+		c.n.mu.Lock()
+		c.n.heard[fmt.Sprint(c.from, " ", c.to)] = time.Now()
+		c.n.mu.Unlock()
+	}
 	if err != nil && err != io.EOF {
 		err = &net.OpError{Op: "read", Net: "tcp", Source: c.local, Addr: c.remote, Err: err}
 	}
