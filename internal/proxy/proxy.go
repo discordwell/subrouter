@@ -6758,7 +6758,14 @@ func (s Server) handleRateLimitReset(w http.ResponseWriter, r *http.Request) {
 	case all:
 		results = s.rateLimitResetAllAccounts(ctx, dryRun, minWait)
 	case email != "":
-		results = []RateLimitResetResult{s.rateLimitResetOne(ctx, email, dryRun, anytime)}
+		var asked struct {
+			Seen *SeenReset `json:"seen"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&asked); err != nil && !errors.Is(err, io.EOF) {
+			http.Error(w, "invalid rate-limit-reset request", http.StatusBadRequest)
+			return
+		}
+		results = []RateLimitResetResult{s.rateLimitResetOne(ctx, email, redeemAsk{dryRun: dryRun, anytime: anytime, patient: true, byHand: true, seen: asked.Seen})}
 	case parseBoolParam(r, "best"):
 		results = s.rateLimitResetBest(ctx, dryRun, minWait)
 	default:
@@ -6885,8 +6892,8 @@ func (s Server) logAnytimeRedeem(r *http.Request, results []RateLimitResetResult
 // rateLimitResetOne resolves a single account by email and redeems a credit if
 // it is cooked on its 7d window and has a credit available -- or, with
 // anytime, whenever it has one.
-func (s Server) rateLimitResetOne(ctx context.Context, email string, dryRun, anytime bool) RateLimitResetResult {
-	result := RateLimitResetResult{Email: email, DryRun: dryRun}
+func (s Server) rateLimitResetOne(ctx context.Context, email string, ask redeemAsk) RateLimitResetResult {
+	result := RateLimitResetResult{Email: email, DryRun: ask.dryRun}
 	account, ok, err := s.AccountRef.ResolvedAccount(ctx, email)
 	if err != nil {
 		result.Error = err.Error()
@@ -6896,7 +6903,7 @@ func (s Server) rateLimitResetOne(ctx context.Context, email string, dryRun, any
 		result.Error = "account not found"
 		return result
 	}
-	return s.redeemAccount(ctx, account, redeemAsk{dryRun: dryRun, anytime: anytime, patient: true, byHand: true})
+	return s.redeemAccount(ctx, account, ask)
 }
 
 // rateLimitResetCandidate is a stored OAuth account that is cooked on its
@@ -7144,6 +7151,8 @@ type redeemAsk struct {
 	// account.
 	auto   *autoResetClaim
 	byHand bool
+	// seen is what he saw of it (§170.6).
+	seen *SeenReset
 }
 
 const (
@@ -7225,6 +7234,12 @@ func (s Server) redeemAccount(ctx context.Context, account accounts.Account, ask
 		default:
 			result.Lost.Why = stillListed("OpenAI's list of credits")
 			result.Error = earlier.notKnown(result.Lost.Why)
+			return result
+		}
+	}
+	if left := before.ComplimentaryReset; !ask.dryRun && !asks && left != nil {
+		if what := ask.seen.changed(accounts.ProviderCodex, before.Windows, left.Remaining); what != "" {
+			result.Error = s.notAsSeen(account, earlier, what)
 			return result
 		}
 	}

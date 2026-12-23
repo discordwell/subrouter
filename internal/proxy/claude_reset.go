@@ -104,6 +104,9 @@ type ClaudeResetRequest struct {
 	// when none of the limits the grant clears is exhausted (the answer
 	// says so after the fact, EarlyUse).
 	Early bool `json:"early,omitempty"`
+	// Seen is what somebody who asks by hand saw. A claim that finds another week
+	// or fewer resets uses nothing (§170.6).
+	Seen *SeenReset `json:"seen,omitempty"`
 	// check, set only by an automatic claim (§93.2), judges the meters of the
 	// read the call goes by, after its reads and waits and before anything is
 	// sent: an error is the refusal. readLive, set with it at a reading moment
@@ -436,8 +439,19 @@ func (s Server) claudeReset(work, caller context.Context, request ClaudeResetReq
 	var state claudeResetState
 	var grant *agentclaude.ResetGrant
 	refusal := ""
+	changed := func(state claudeResetState) string {
+		if info := agentclaude.ResetInfo(state.status, now); info != nil && !dryRun && !asks {
+			return request.Seen.changed(accounts.ProviderClaude, state.windows, info.Remaining)
+		}
+		return ""
+	}
 	if cached.status != nil && now.Sub(cached.at) < claudeResetCacheFresh && !request.readLive && !asks {
-		if g, why := chooseClaudeResetGrant(cached.status, request.GrantID, now); why == "" {
+		// What he saw may be newer than the cache, but not when a claim landed since.
+		if changed(cached) != "" {
+			if earlier.Landed && now.Sub(earlier.sentAt()) < claudeResetCacheFresh {
+				state = cached
+			}
+		} else if g, why := chooseClaudeResetGrant(cached.status, request.GrantID, now); why == "" {
 			state, grant = cached, g
 		}
 	}
@@ -530,6 +544,10 @@ func (s Server) claudeReset(work, caller context.Context, request ClaudeResetReq
 			response.Refusal = earlier.notKnown(response.Lost.Why)
 			return response, http.StatusOK
 		}
+	}
+	if what := changed(state); what != "" {
+		response.Refusal = s.notAsSeen(account, earlier, what)
+		return response, http.StatusOK
 	}
 	if request.check != nil {
 		if err := request.check(state.windows, state.at); err != nil {

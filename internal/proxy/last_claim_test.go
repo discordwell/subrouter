@@ -27,12 +27,22 @@ func twoResets(used float64, ends time.Duration) *claudeClaimProfile {
 	return held
 }
 
-// byHand is `sr claude reset held` at the daemon.
-func (d *claudeClaimDaemon) byHand() ClaudeResetResponse {
+// byHand is `sr claude reset held` at the daemon, by somebody who saw its row as
+// seen, if that is given.
+func (d *claudeClaimDaemon) byHand(seen ...*SeenReset) ClaudeResetResponse {
 	d.t.Helper()
 	claim := false
-	response, _ := d.server.claudeReset(d.t.Context(), d.t.Context(), ClaudeResetRequest{Account: "held", ConfirmAccount: "held", DryRun: &claim})
+	request := ClaudeResetRequest{Account: "held", ConfirmAccount: "held", DryRun: &claim}
+	if len(seen) > 0 {
+		request.Seen = seen[0]
+	}
+	response, _ := d.server.claudeReset(d.t.Context(), d.t.Context(), request)
 	return response
+}
+
+// saw is a row with used percent of the week spent and left resets.
+func saw(used float64, left int) *SeenReset {
+	return &SeenReset{Windows: []accounts.UsageWindow{{Name: "7d", UsedPercent: used, LimitWindowSeconds: 604800}}, Left: &left}
 }
 
 // hourOn runs a pass a minute from from to the end of the hour.
@@ -330,6 +340,88 @@ func TestAClaimOnTheWireOutlivesItsDaemon(t *testing.T) {
 	f.wantUses("after both", "held", 1)
 }
 
+// The bug of §170.6: a claim by hand that waited for the daemon's own claim then
+// used the next reset, on a week that had just been given back. A claim by hand means
+// the week and the resets that somebody saw. When its turn comes and they are others,
+// it says so and uses nothing. Asked again, by then with the new row, it goes ahead.
+func TestAClaimByHandMeansWhatSomebodySaw(t *testing.T) {
+	refused := func(t *testing.T, f *claudeClaimFake, response ClaudeResetResponse, used int, why ...string) {
+		t.Helper()
+		if response.Claimed || f.profiles["held"].used != used {
+			t.Fatalf("%d resets used, want %d, and nothing sent by hand: %+v", f.profiles["held"].used, used, response)
+		}
+		for _, words := range append(why, "No reset was used. Ask again to use the next one") {
+			if !strings.Contains(response.Refusal, words) {
+				t.Fatalf("it says %q, want %q", response.Refusal, words)
+			}
+		}
+	}
+	t.Run("while the daemon claims", func(t *testing.T) {
+		f, d := expiryDaemon(t, AutoResetReal, map[string]*claudeClaimProfile{"held": twoResets(100, 59*time.Minute)})
+		hold := make(chan struct{})
+		f.hold = hold
+		setAutoResetClock(d.server, later(0))
+		d.server.autoResetPass(context.Background())
+		waitClaiming(t, f)
+		answer := make(chan ClaudeResetResponse)
+		go func() { answer <- d.byHand(saw(100, 2)) }()
+		time.Sleep(50 * time.Millisecond)
+		close(hold)
+		refused(t, f, <-answer, 1, "the week read 100% used and reads 0% now", "it held 2 of its resets and holds 1 now", "by the daemon itself")
+		settle(t, d.server)
+		f.hold = nil
+		if again := d.byHand(saw(0, 1)); again.Result != "reset" || f.profiles["held"].used != 2 {
+			t.Fatalf("asked again: %+v, %d used", again, f.profiles["held"].used)
+		}
+	})
+	t.Run("the week rolled while he thought about it", func(t *testing.T) {
+		f, d := expiryDaemon(t, AutoResetShadow, map[string]*claudeClaimProfile{"held": twoResets(60, 90*time.Hour)})
+		f.set("held", func(p *claudeClaimProfile) { p.week = 0 })
+		d.measure()
+		refused(t, f, d.byHand(saw(60, 2)), 0, "the week read 60% used and reads 0% now")
+	})
+	t.Run("somebody used one in Claude itself", func(t *testing.T) {
+		f, d := expiryDaemon(t, AutoResetShadow, map[string]*claudeClaimProfile{"held": twoResets(3, 90*time.Hour)})
+		f.set("held", func(p *claudeClaimProfile) { p.week, p.grants, p.used = 0, p.grants[1:], 1 })
+		d.measure()
+		refused(t, f, d.byHand(saw(3, 2)), 1, "it held 2 of its resets and holds 1 now")
+	})
+	t.Run("the daemon's last page is older than what he saw", func(t *testing.T) {
+		f, d := expiryDaemon(t, AutoResetShadow, map[string]*claudeClaimProfile{"held": twoResets(60, 90*time.Hour)})
+		f.set("held", func(p *claudeClaimProfile) { p.week = 100 })
+		if response := d.byHand(saw(100, 2)); response.Result != "reset" {
+			t.Fatalf("%+v, want the claim made", response)
+		}
+	})
+	t.Run("Codex", func(t *testing.T) {
+		f := expiringCodex(t, &codexClaimAccount{used: 100, credits: heldCodexCredits("credit-0", "credit-1")})
+		row := func(used float64, left int) *SeenReset {
+			return &SeenReset{Windows: []accounts.UsageWindow{{Name: "primary", UsedPercent: used, LimitWindowSeconds: 604800}}, Left: &left}
+		}
+		f.pinSession("conversation", heldCodex)
+		hold := make(chan struct{})
+		f.consumeHold = hold
+		posted := make(chan struct{})
+		go func() { defer close(posted); f.post("conversation") }()
+		<-f.consuming
+		answer := make(chan RateLimitResetResult)
+		go func() { answer <- f.byHand(row(100, 2)) }()
+		time.Sleep(50 * time.Millisecond)
+		f.mu.Lock()
+		f.consumeHold = nil
+		f.mu.Unlock()
+		close(hold)
+		if result := <-answer; result.Reset || !strings.Contains(result.Error, "the week read 100% used and reads 0% now") || !strings.Contains(result.Error, "by the daemon itself") {
+			t.Fatalf("by hand: %+v, want nothing redeemed", result)
+		}
+		<-posted
+		f.wantConsumes("the daemon's own", 1)
+		if again := f.byHand(row(0, 1)); !again.Reset {
+			t.Fatalf("asked again: %+v", again)
+		}
+	})
+}
+
 // The daemon's own claim lost its answer, and somebody asks by hand; and the other
 // way round. Each asks what became of the other's claim.
 func TestAClaimByHandAndAnAutomaticOneKnowOfEachOther(t *testing.T) {
@@ -464,7 +556,7 @@ func TestACodexRedeemWhoseAnswerGotLost(t *testing.T) {
 	t.Run("by hand", func(t *testing.T) {
 		f := expiringCodex(t, credits(90*time.Hour))
 		f.lost = true
-		if first := f.server.rateLimitResetOne(t.Context(), heldCodex, false, true); !first.Reset || !first.FoundUsed || first.Error != "" || first.Credit.ID != "credit-0" {
+		if first := f.byHand(nil); !first.Reset || !first.FoundUsed || first.Error != "" || first.Credit.ID != "credit-0" {
 			t.Fatalf("the first command: %+v, want the redeem found", first)
 		}
 		check(t, f, 1)
@@ -472,11 +564,11 @@ func TestACodexRedeemWhoseAnswerGotLost(t *testing.T) {
 	t.Run("by hand, and nothing was used", func(t *testing.T) {
 		f := expiringCodex(t, credits(90*time.Hour))
 		f.consumeStatus = http.StatusBadGateway
-		if first := f.server.rateLimitResetOne(t.Context(), heldCodex, false, true); first.Reset || !first.Unconfirmed || first.Lost == nil {
+		if first := f.byHand(nil); first.Reset || !first.Unconfirmed || first.Lost == nil {
 			t.Fatalf("the first command: %+v, want it not to know", first)
 		}
 		f.consumeStatus = 0
-		if second := f.server.rateLimitResetOne(t.Context(), heldCodex, false, true); !second.Reset || second.Lost != nil {
+		if second := f.byHand(nil); !second.Reset || second.Lost != nil {
 			t.Fatalf("the second command: %+v, want the credit redeemed", second)
 		}
 		check(t, f, 2)

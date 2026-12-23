@@ -325,6 +325,8 @@ type resetDaemonFake struct {
 	// codexPreview/codexRedeem answer rate-limit-reset.
 	codexPreview string
 	codexRedeem  string
+	// codexSeen are the rows that redeems said they go by.
+	codexSeen []proxy.SeenReset
 	// dropClaim reads a claim (dry_run:false, or a Codex redeem) and hangs
 	// up without an answer: the answer is lost after the request went out.
 	dropClaim bool
@@ -400,6 +402,13 @@ func (d *resetDaemonFake) handler() http.HandlerFunc {
 		case "/_subrouter/rate-limit-reset":
 			query := req.URL.Query()
 			d.codexQueries = append(d.codexQueries, query)
+			var body struct{ Seen proxy.SeenReset }
+			if raw, _ := io.ReadAll(req.Body); len(raw) > 0 {
+				if err := json.Unmarshal(raw, &body); err != nil {
+					d.t.Errorf("rate-limit-reset body %s: %v", raw, err)
+				}
+				d.codexSeen = append(d.codexSeen, body.Seen)
+			}
 			if query.Get("dry_run") == "true" {
 				_, _ = io.WriteString(w, d.codexPreview)
 				return
@@ -511,7 +520,10 @@ func TestClaudeResetClaimsInOneCall(t *testing.T) {
 	claim := requests[0]
 	if claim.DryRun == nil || *claim.DryRun || claim.Account != "held" || claim.ConfirmAccount != "held" ||
 		claim.GrantID != "" || claim.ExpectedOrganization != "" || claim.RequestID != "" {
-		t.Fatalf("claim request = %+v; want dry_run:false with the account confirmed and nothing else", claim)
+		t.Fatalf("claim request = %+v; want dry_run:false with the account confirmed and what he saw", claim)
+	}
+	if claim.Seen == nil || len(claim.Seen.Windows) != 3 || claim.Seen.Windows[1].UsedPercent != 95 || claim.Seen.Left == nil || *claim.Seen.Left != 1 {
+		t.Fatalf("the claim says that he saw %+v, want the row", claim.Seen)
 	}
 	if strings.TrimSpace(got) != claimedLine("local") {
 		t.Fatalf("output:\n%s\nwant\n%s", got, claimedLine("local"))
@@ -1128,8 +1140,11 @@ func TestCodexResetRedeemsInOneCall(t *testing.T) {
 		t.Fatalf("redeem: %v\n%s", err, got)
 	}
 	daemon.mu.Lock()
-	queries := append([]url.Values(nil), daemon.codexQueries...)
+	queries, saw := append([]url.Values(nil), daemon.codexQueries...), daemon.codexSeen
 	daemon.mu.Unlock()
+	if len(saw) != 1 || saw[0].Left == nil || *saw[0].Left != 2 || len(saw[0].Windows) != 1 || saw[0].Windows[0].UsedPercent != 100 {
+		t.Fatalf("the redeem says that he saw %+v, want the row", saw)
+	}
 	if len(queries) != 1 || queries[0].Get("email") != "codex@example.com" || queries[0].Has("dry_run") || queries[0].Has("all") || queries[0].Has("best") ||
 		queries[0].Get("anytime") != "true" {
 		t.Fatalf("queries = %v; want one anytime redeem of the one named account", queries)
