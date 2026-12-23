@@ -680,6 +680,11 @@ func TestWorlds(t *testing.T) {
 				}
 			}
 			t.Logf("%d worlds, %d turns", last-first+1, turns)
+			for _, b := range knownBreaks {
+				if b.where == k.name && b.seen > 0 {
+					t.Logf("known, %d times: %s | %s | %s", b.seen, b.step, b.promise, b.words)
+				}
+			}
 		})
 	}
 }

@@ -99,7 +99,7 @@ type Account struct {
 	rolled               time.Time  // when a limit that it was at rolled
 	reads                []time.Time
 	refused              time.Time    // when it last refused to
-	wrong                [5]time.Time // when its week, its Fable, its five hours, its refusal and its resets last stood wrongly on the page
+	wrong                [6]time.Time // when its week, its Fable, its five hours, its refusal, its resets and whether it takes chats last stood wrongly on the page
 	asked                int          // how often its usage page was asked
 	claims               []Ask
 	heard                []Told        // in order, for the last minutes

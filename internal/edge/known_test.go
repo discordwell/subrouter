@@ -18,7 +18,7 @@ import (
 // .github/workflows/ci.yml refuses a line that main does not have.
 type knownBreak struct {
 	step, promise, where, words string
-	seen                        bool
+	seen                        int
 }
 
 var (
@@ -62,7 +62,7 @@ func known(where string, b Broken) bool {
 	defer knownMu.Unlock()
 	for _, k := range knownBreaks {
 		if k.promise == b.Promise && k.where == where && strings.Contains(b.What, k.words) {
-			k.seen = true
+			k.seen++
 			return true
 		}
 	}
@@ -90,7 +90,7 @@ func TestMain(m *testing.M) {
 			if s := slices.IndexFunc(scenarios, func(s Scenario) bool { return s.name == k.where }); s >= 0 && (scenarios[s].playedAs() == onAMac || scenarios[s].playedAs() == updates) {
 				continue
 			}
-			if !k.seen {
+			if k.seen == 0 {
 				fmt.Printf("nothing breaks this any more, so take its line out of testdata/known-breaks: %s | %s | %s | %s\n", k.step, k.promise, k.where, k.words)
 				code = 1
 			}
