@@ -563,6 +563,23 @@ var boxes = []Scenario{
 		there.was, there.last = here.was, here.last
 		there.turn()
 	}},
+	{"a-chat-goes-on-elsewhere-while-its-box-is-silent", virtual, func(s *Stage) {
+		one, two := s.lab.boxes([]*Account{liked("b1")}, []*Account{disliked("c1")})
+		here, there := s.lab.rented("here", one, two), s.lab.rented("there", one, two)
+		stranger, known := here.chat("s1", opus), here.chat("s2", opus)
+		moves := func(c *Chat, to *Machine) { c.from, c.client, c.dial = to, to.client(), to.dial }
+		stranger.turn()
+		moves(known, there)
+		known.turn()
+		moves(known, here)
+		known.turn()
+		s.lab.off(one, 6*time.Minute)
+		s.say("the box of both chats is silent for six minutes, and somebody goes on with them on the other rented machine. That one has had the second chat before, and has never heard of the first one")
+		for _, c := range []*Chat{stranger, known} {
+			moves(c, there)
+			c.until(5*time.Second, 60)
+		}
+	}},
 	{"a-box-is-gone-for-a-rented-machine", virtual, func(s *Stage) {
 		one, two := s.lab.boxes([]*Account{liked("b1")}, []*Account{disliked("c1")})
 		c := s.lab.rented("rented", one, two).chat("s1", opus)
