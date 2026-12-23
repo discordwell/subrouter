@@ -33,6 +33,7 @@ type World struct {
 	// fault says how the try-th sending of a turn fails, if it does.
 	fault func(turn string, try int) Answer
 	burn  float64 // percent of a week that a turn costs
+	table bool    // a story has the providers answer as a table says, whatever their books hold. Its tape is the judge of who can serve
 	five  float64 // how much of a week five hours can take, 0.22 as measured for Claude
 	down  bool    // every connection is closed at once
 	// slowRenewal is how long the provider takes to answer a renewal that it has already carried out.
@@ -52,6 +53,8 @@ type World struct {
 	// lost is whether an answer to a machine may have got lost since then, because its way to the providers was cut. w.mu is held.
 	lost   func(machine int32, since time.Time) bool
 	turns  map[string]int           // of each chat
+	blamed map[string]int           // the status with which a provider blamed the agent itself for a turn
+	left   map[string]time.Time     // when the agent of a turn left
 	lasted map[string]time.Duration // how long the providers themselves took over a turn
 	cut    map[string]bool          // the turns whose answer the provider itself broke off
 }
@@ -238,6 +241,9 @@ type Answer struct {
 	Drips  time.Duration // between two events
 	Slow   time.Duration // before the first byte
 	Hold   chan struct{} // the answer waits for this
+	Type   string        // of the error, when that is another than the usual one of its Status
+	Page   bool          // a web page stands where the error should be
+	Blames bool          // the agent asked for something wrong, so it has to hear this itself
 }
 
 func (a Answer) usual() bool { return a == Answer{} }
@@ -285,7 +291,7 @@ func (a *Account) fableRolls() time.Time {
 var providers = []string{"api.anthropic.com", "platform.claude.com", "console.anthropic.com", "chatgpt.com", "auth.openai.com", "api.openai.com"}
 
 func newWorld() *World {
-	return &World{versions: func() string { return "" }, uses: func(int32, int32) bool { return true }, lost: func(int32, time.Time) bool { return false }, five: 0.22, judge: &Judge{}, tape: &Tape{}, cut: map[string]bool{}, turns: map[string]int{}, lasted: map[string]time.Duration{}}
+	return &World{versions: func() string { return "" }, uses: func(int32, int32) bool { return true }, lost: func(int32, time.Time) bool { return false }, five: 0.22, judge: &Judge{}, tape: &Tape{}, cut: map[string]bool{}, turns: map[string]int{}, blamed: map[string]int{}, left: map[string]time.Time{}, lasted: map[string]time.Duration{}}
 }
 
 func (w *World) add(accounts ...*Account) {
@@ -962,6 +968,9 @@ func (w *World) lingers(over string) {
 func (w *World) next(a *Account, id, model string, now time.Time) Answer {
 	answer := Answer{}
 	try := 0
+	if gone, ok := w.left[id]; ok && now.Sub(gone) > 2*time.Second && !w.lost(a.machine, gone.Add(-2*time.Minute)) {
+		w.judge.broke(answerWhole, "%s was sent to %s %v after its agent had left", id, a.Name, now.Sub(gone).Round(time.Second))
+	}
 	for _, c := range w.calls {
 		if id != "" && c.Turn == id {
 			try++
@@ -988,6 +997,9 @@ func (w *World) next(a *Account, id, model string, now time.Time) Answer {
 	}
 	kind := "begun"
 	switch {
+	case answer.Blames:
+		kind, w.blamed[id] = "blamed", answer.Status
+	case answer.Late && answer.Inside != "": // it had begun
 	case answer.Wall != "":
 		kind = "wall"
 	case answer.Shed:
@@ -1084,6 +1096,11 @@ func (w *World) turn(rw http.ResponseWriter, r *http.Request, a *Account, id str
 		_ = json.NewEncoder(rw).Encode(map[string]any{"type": "error", "error": map[string]any{"type": kind, "message": message, "resets_in_seconds": resets}})
 	}
 	switch {
+	case answer.Page:
+		h.Set("Content-Type", "text/html; charset=UTF-8")
+		rw.WriteHeader(answer.Status)
+		_, _ = rw.Write([]byte("<html><head><title>Just a moment...</title></head><body>Bad gateway</body></html>"))
+		return
 	case answer.Drop:
 		drop(rw)
 		return
@@ -1109,10 +1126,21 @@ func (w *World) turn(rw http.ResponseWriter, r *http.Request, a *Account, id str
 	case answer.Shed:
 		fail(429, "rate_limit_error", "Too many requests at once")
 		return
+	case answer.Status != 0 && answer.Type != "":
+		if answer.Wait > 0 {
+			h.Set("Retry-After", fmt.Sprint(int(answer.Wait.Seconds())))
+		}
+		h.Set("Content-Type", "application/json")
+		rw.WriteHeader(answer.Status)
+		_ = json.NewEncoder(rw).Encode(map[string]any{"type": "error", "error": map[string]any{"type": answer.Type, "code": answer.Type, "message": "The provider says no: " + answer.Type}})
+		return
 	case answer.Status == 400:
 		fail(400, "invalid_request_error", fmt.Sprintf("The '%s' model is not supported when using Codex with a ChatGPT account.", ask.Model))
 		return
 	case answer.Status == 529:
+		if answer.Wait > 0 {
+			h.Set("Retry-After", fmt.Sprint(int(answer.Wait.Seconds())))
+		}
 		fail(529, "overloaded_error", "Overloaded")
 		return
 	case answer.Status != 0:
@@ -1145,8 +1173,11 @@ func (w *World) turn(rw http.ResponseWriter, r *http.Request, a *Account, id str
 // events is an answer as it streams.
 func events(a *Account, model string, answer Answer) []string {
 	if a.Codex {
-		if answer.Inside == "server_is_overloaded" { // OpenAI says this before anything else
+		if answer.Inside == "server_is_overloaded" && !answer.Late { // OpenAI says this before anything else
 			return []string{`{"type":"response.failed","response":{"id":"resp_1","error":{"code":"server_is_overloaded","message":"Selected model is at capacity. Please try a different model."}}}`}
+		}
+		if answer.Late && answer.Inside != "" {
+			return []string{`{"type":"response.created","response":{"id":"resp_1"}}`, fmt.Sprintf(`{"type":"response.output_text.delta","delta":"hello from %s"}`, a.Name), fmt.Sprintf(`{"type":"response.failed","response":{"id":"resp_1","error":{"code":%q,"message":"The provider failed"}}}`, answer.Inside)}
 		}
 		if answer.Inside != "" {
 			return []string{`{"type":"response.created","response":{"id":"resp_1"}}`, fmt.Sprintf(`{"type":"response.failed","response":{"id":"resp_1","error":{"code":%q,"message":"The provider failed"}}}`, answer.Inside)}
@@ -1154,13 +1185,18 @@ func events(a *Account, model string, answer Answer) []string {
 		return []string{`{"type":"response.created","response":{"id":"resp_1"}}`, fmt.Sprintf(`{"type":"response.output_text.delta","delta":"hello from %s"}`, a.Name), `{"type":"response.output_text.done"}`,
 			`{"type":"response.completed","response":{"id":"resp_1","usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15}}}`}
 	}
-	if answer.Inside != "" {
-		return []string{fmt.Sprintf(`{"type":"error","error":{"type":%q,"message":"The provider failed"}}`, answer.Inside)}
+	failed := fmt.Sprintf(`{"type":"error","error":{"type":%q,"message":"The provider failed"}}`, answer.Inside)
+	if answer.Inside != "" && !answer.Late {
+		return []string{failed}
 	}
-	return []string{fmt.Sprintf(`{"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":%q,"content":[],"usage":{"input_tokens":10,"cache_creation_input_tokens":300,"cache_read_input_tokens":9000,"cache_creation":{"ephemeral_5m_input_tokens":100,"ephemeral_1h_input_tokens":200},"output_tokens":1}}}`, model),
+	whole := []string{fmt.Sprintf(`{"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":%q,"content":[],"usage":{"input_tokens":10,"cache_creation_input_tokens":300,"cache_read_input_tokens":9000,"cache_creation":{"ephemeral_5m_input_tokens":100,"ephemeral_1h_input_tokens":200},"output_tokens":1}}}`, model),
 		`{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`,
 		fmt.Sprintf(`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hello from %s"}}`, a.Name),
 		`{"type":"content_block_stop","index":0}`, `{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":5}}`, `{"type":"message_stop"}`}
+	if answer.Inside != "" {
+		return append(whole[:3], failed)
+	}
+	return whole
 }
 
 // socketLasts is after how long OpenAI ends a socket, by the page of its API on them. Codex knows that error, and opens another.
@@ -1240,14 +1276,16 @@ func (w *World) socket(rw http.ResponseWriter, r *http.Request) {
 			return
 		case answer.Wall != "":
 			said = []string{full}
+		case answer.Shed:
+			said = []string{fmt.Sprintf(`{"type":"error","status":429,"error":{"type":"rate_limit_exceeded","code":"rate_limit_exceeded","message":"Rate limit reached for requests. Please try again in %ds."}}`, max(1, int(answer.Wait.Seconds())))}
 		case answer.Status != 0:
-			said = []string{fmt.Sprintf(`{"type":"error","status":%d,"error":{"type":"server_error","message":"The provider failed"}}`, answer.Status)}
+			said = []string{fmt.Sprintf(`{"type":"error","status":%d,"error":{"type":%q,"code":%q,"message":"The provider failed"}}`, answer.Status, cmp.Or(answer.Type, "server_error"), cmp.Or(answer.Type, "server_error"))}
 		}
 		for i, e := range said {
 			if answer.Cut && i == 2 {
 				return
 			}
-			if answer.Late && i == 2 {
+			if answer.Late && answer.Inside == "" && i == 2 {
 				e = full
 			}
 			if c.WriteMessage(websocket.TextMessage, []byte(e)) != nil {

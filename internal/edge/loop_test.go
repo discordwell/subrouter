@@ -1,0 +1,367 @@
+//go:build edge
+
+package edge
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+)
+
+func init() { scenarios = append(scenarios, loop...) }
+
+// An answer of a provider in a table: to a turn of a chat that lives on the first of two accounts.
+type said struct {
+	words  string
+	answer Answer
+}
+
+// comesOf is what comes of a turn that is answered like this, once or until the provider is well again two minutes later: what
+// the agent gets, how often each account was asked, and where the next two turns go.
+func (s *Stage) comesOf(n int, how string, codex, socket, anew bool, a said, times int) string {
+	m := s.lab.machine(fmt.Sprintf("%s%d", how, n))
+	m.up()
+	first, second := liked(fmt.Sprintf("a-%s%d", how, n)), disliked(fmt.Sprintf("b-%s%d", how, n))
+	first.Codex, second.Codex = codex, codex
+	m.hold(first, second)
+	c := m.chat(fmt.Sprintf("%s%d", how, n), map[bool]string{false: opus, true: gpt}[codex])
+	turn := c.turn
+	if socket {
+		turn = c.SocketTurn
+	}
+	var out string
+	s.quietly(func() {
+		turn()
+		time.Sleep(10 * time.Second)
+		if anew {
+			c.ends()
+		}
+		s.mu.Lock()
+		from := len(s.calls)
+		first.Next = slices.Repeat([]Answer{a.answer}, times)
+		s.mu.Unlock()
+		if times > 1 { // everybody who asks gets it
+			s.set(second.Name, func(b *Account) { b.Next = slices.Repeat([]Answer{a.answer}, times) })
+			time.AfterFunc(2*time.Minute, func() {
+				s.set(first.Name, func(a *Account) { a.Next = nil })
+				s.set(second.Name, func(b *Account) { b.Next = nil })
+			})
+		}
+		got := turn()
+		s.mu.Lock()
+		asked := map[string]int{}
+		for _, call := range s.calls[from:] {
+			if call.Turn != "" {
+				asked[call.Account[:1]]++
+			}
+		}
+		first.Next, second.Next = nil, nil
+		s.mu.Unlock()
+		then := ""
+		for range 2 {
+			time.Sleep(3 * time.Minute)
+			if by := turn().By; by != "" {
+				then += " " + by[:1]
+			} else {
+				then += " -"
+			}
+		}
+		took := "at once"
+		for _, d := range []time.Duration{10 * time.Second, time.Minute, 3 * time.Minute, 8*time.Minute + 30*time.Second} {
+			if got.Took > d {
+				took = "after more than " + strings.TrimSuffix(d.String(), "0s")
+			}
+		}
+		out = fmt.Sprintf("%s, %s. Asked: a %d, b %d. Then%s", strings.ReplaceAll(strings.ReplaceAll(got.said(), first.Name, "a"), second.Name, "b"), took, asked["a"], asked["b"], then)
+	})
+	m.leaves()
+	return out
+}
+
+// leaves is an agent that goes away at some moment of a turn.
+type leaving struct {
+	words string
+	after time.Duration
+	when  func(*Stage, *Machine, *Machine, *Chat) // what the turn meets
+}
+
+var loop = []Scenario{
+	{"what-each-answer-does-to-a-claude-turn", virtual, func(s *Stage) {
+		all := []said{
+			{"400, it asked for something wrong", Answer{Status: 400, Type: "invalid_request_error", Blames: true}},
+			{"404, there is no such model", Answer{Status: 404, Type: "not_found_error", Blames: true}},
+			{"413, it sent too much", Answer{Status: 413, Type: "request_too_large", Blames: true}},
+			{"401, though the login is good", Answer{Status: 401, Type: "authentication_error"}},
+			{"402, billing", Answer{Status: 402, Type: "billing_error"}},
+			{"403, a permission", Answer{Status: 403, Type: "permission_error"}},
+			{"403, a web page", Answer{Status: 403, Page: true}},
+			{"408", Answer{Status: 408, Type: "timeout_error"}},
+			{"429 without a word of why", Answer{Shed: true}},
+			{"429, wait for five seconds", Answer{Shed: true, Wait: 5 * time.Second}},
+			{"429, wait for eight minutes", Answer{Shed: true, Wait: 8 * time.Minute}},
+			{"429, its week is used up", Answer{Wall: "7d"}},
+			{"429, its five hours are used up", Answer{Wall: "5h"}},
+			{"500", Answer{Status: 500}},
+			{"502, a web page", Answer{Status: 502, Page: true}},
+			{"503", Answer{Status: 503, Type: "api_error"}},
+			{"504", Answer{Status: 504, Type: "timeout_error"}},
+			{"529", Answer{Status: 529}},
+			{"529, wait for twenty seconds", Answer{Status: 529, Wait: 20 * time.Second}},
+			{"the connection closes", Answer{Drop: true}},
+			{"the first word comes after two minutes", Answer{Slow: 2 * time.Minute}},
+			{"200, and then an overload before the first word", Answer{Inside: "overloaded_error"}},
+			{"200, and then a failure before the first word", Answer{Inside: "api_error"}},
+			{"200, and then a limit before the first word", Answer{Inside: "rate_limit_error"}},
+			{"200, and then a permission is missing", Answer{Inside: "permission_error"}},
+			{"200, and an overload after the first words", Answer{Inside: "overloaded_error", Late: true}},
+			{"200, and a failure after the first words", Answer{Inside: "api_error", Late: true}},
+			{"200, and the connection closes after the first words", Answer{Cut: true}},
+		}
+		s.table = true
+		for n, a := range all {
+			s.say("%s. Once: %s", a.words, s.comesOf(n, "one", false, false, false, a, 1))
+			if a.answer.Slow == 0 {
+				s.say("    From everybody for two minutes: %s", s.comesOf(n, "all", false, false, false, a, 60))
+			}
+		}
+	}},
+	{"what-each-answer-does-to-a-codex-turn", virtual, func(s *Stage) {
+		all := []said{
+			{"400, it asked for something wrong", Answer{Status: 400, Type: "invalid_request_error", Blames: true}},
+			{"404, there is no such model", Answer{Status: 404, Type: "model_not_found", Blames: true}},
+			{"413, it sent too much", Answer{Status: 413, Type: "context_length_exceeded", Blames: true}},
+			{"401, though the login is good", Answer{Status: 401, Type: "token_expired"}},
+			{"402, the workspace is closed", Answer{Status: 402, Type: "deactivated_workspace"}},
+			{"403, a permission", Answer{Status: 403, Type: "permission_error"}},
+			{"403, a web page", Answer{Status: 403, Page: true}},
+			{"429, too many requests", Answer{Shed: true}},
+			{"429, wait for thirty seconds", Answer{Shed: true, Wait: 30 * time.Second}},
+			{"429, wait for eight minutes", Answer{Shed: true, Wait: 8 * time.Minute}},
+			{"429, its week is used up", Answer{Wall: "7d"}},
+			{"429, its plan has no Codex", Answer{Status: 429, Type: "usage_not_included"}},
+			{"500", Answer{Status: 500}},
+			{"502, a web page", Answer{Status: 502, Page: true}},
+			{"503", Answer{Status: 503, Type: "server_is_overloaded"}},
+			{"the connection closes", Answer{Drop: true}},
+			{"the first word comes after two minutes", Answer{Slow: 2 * time.Minute}},
+			{"the model has no room, before the first word", Answer{Inside: "server_is_overloaded"}},
+			{"a limit, before the first word", Answer{Inside: "usage_limit_reached"}},
+			{"too many requests, before the first word", Answer{Inside: "rate_limit_exceeded"}},
+			{"a failure, before the first word", Answer{Inside: "server_error"}},
+			{"the model has no room, after the first words", Answer{Inside: "server_is_overloaded", Late: true}},
+			{"a limit, after the first words", Answer{Inside: "usage_limit_reached", Late: true}},
+			{"a failure, after the first words", Answer{Inside: "server_error", Late: true}},
+			{"the connection closes after the first words", Answer{Cut: true}},
+		}
+		s.table = true
+		for n, a := range all {
+			for _, way := range []string{"HTTP", "socket", "upgrade"} {
+				if way == "upgrade" && (a.answer.Status == 0 || a.answer.Page) || way == "socket" && a.answer.Page {
+					continue
+				}
+				a.answer.Blames = a.answer.Blames && way == "HTTP"
+				s.say("%s, %s. Once: %s", way, a.words, s.comesOf(n, way+"-one", true, way != "HTTP", way == "upgrade", a, 1))
+				if a.answer.Slow == 0 {
+					s.say("    From everybody for two minutes: %s", s.comesOf(n, way+"-all", true, way != "HTTP", way == "upgrade", a, 60))
+				}
+			}
+		}
+	}},
+	{"an-agent-leaves-in-the-middle", virtual, func(s *Stage) {
+		// Nobody waits for the answer any more. The turn goes nowhere from then on, and the chat stays where it is.
+		slow := func(d time.Duration) func(*Stage, *Machine, *Machine, *Chat) {
+			return func(s *Stage, _, _ *Machine, c *Chat) {
+				s.set(c.was, func(a *Account) { a.Next = []Answer{{Slow: d}} })
+			}
+		}
+		for n, l := range []leaving{
+			{"while its provider thinks", 5 * time.Second, slow(30 * time.Second)},
+			{"in the middle of the answer", 5 * time.Second, func(s *Stage, _, _ *Machine, c *Chat) {
+				s.set(c.was, func(a *Account) { a.Next = []Answer{{Drips: 4 * time.Second}} })
+			}},
+			{"while its login is renewed", 3 * time.Second, func(s *Stage, _, _ *Machine, c *Chat) {
+				s.mu.Lock()
+				ends := s.account(c.was).expires
+				s.slowRenewal = 8 * time.Second
+				s.mu.Unlock()
+				time.Sleep(time.Until(ends.Add(-10 * time.Minute)))
+				c.turn() // its cache is warm
+				time.Sleep(time.Until(ends.Add(time.Second)))
+			}},
+			{"after its account has put the turn off", 3 * time.Second, func(s *Stage, _, _ *Machine, c *Chat) {
+				s.set(c.was, func(a *Account) { a.Next = slices.Repeat([]Answer{{Shed: true, Wait: 5 * time.Second}}, 4) })
+			}},
+			{"after an overload", 2 * time.Second, func(s *Stage, _, _ *Machine, c *Chat) {
+				s.set(c.was, func(a *Account) { a.Next = slices.Repeat([]Answer{{Status: 529}}, 8) })
+			}},
+			{"while no provider can be reached", 20 * time.Second, func(s *Stage, mac, box *Machine, c *Chat) {
+				s.lab.lose(mac, "api.anthropic.com", false)
+				s.lab.lose(box, "api.anthropic.com", false)
+				s.outage(time.Minute)
+			}},
+			{"while the box cannot be reached", 20 * time.Second, func(s *Stage, mac, box *Machine, c *Chat) { s.lab.refuses(box, time.Minute) }},
+			{"while its turn is still on its way, over a line that crawls", 40 * time.Second, func(s *Stage, mac, box *Machine, c *Chat) {
+				s.lab.closed(Trouble{From: mac.id, To: box.name, Slow: 300 * time.Millisecond}, 3*time.Minute)
+				c.long = 400 << 10
+			}},
+			{"while six other turns run on its account", 5 * time.Second, func(s *Stage, mac, _ *Machine, c *Chat) {
+				was := c.was
+				s.set(was, func(a *Account) { a.Next = slices.Repeat([]Answer{{Slow: 20 * time.Second}}, 6) })
+				for i := range 6 {
+					other := mac.chat(fmt.Sprintf("%s-%d", c.name, i), opus)
+					other.pin = was
+					go other.turn()
+				}
+				time.Sleep(time.Second)
+			}},
+		} {
+			for _, boxed := range []bool{false, true} {
+				if !boxed && (strings.Contains(l.words, "box") || strings.Contains(l.words, "crawls")) {
+					continue
+				}
+				where := map[bool]string{false: "here", true: "box"}[boxed]
+				name := func(a string) string { return fmt.Sprintf("%s-%s%d", a, where, n) }
+				mac, box := s.lab.machine(name("mac")), s.lab.machine(name("m")).box()
+				mac.up()
+				box.up()
+				home, other := liked(name("home")), disliked(name("other"))
+				home.LoginFor = 65 * time.Minute
+				if boxed {
+					mac.hold(other)
+					box.hold(home, disliked(name("third")))
+				} else {
+					mac.hold(home, other)
+					box.hold(disliked(name("third")))
+				}
+				mac.knows(box)
+				c := mac.chat(name("s"), opus)
+				var stays Answered
+				later, named := 0, []string{}
+				s.quietly(func() {
+					c.turn()
+					time.Sleep(20 * time.Second)
+					l.when(s, mac, box, c)
+					ctx, leave := context.WithTimeout(context.Background(), l.after)
+					c.Turn(ctx)
+					leave()
+					gone := time.Now()
+					s.mu.Lock()
+					id := fmt.Sprintf("turn-%s-%d", c.name, s.turns[c.name])
+					s.slowRenewal = 0
+					s.mu.Unlock()
+					time.Sleep(4 * time.Minute)
+					s.mu.Lock()
+					for _, call := range s.calls {
+						if call.Turn == id && call.At.After(gone.Add(2*time.Second)) {
+							later++
+						}
+					}
+					s.mu.Unlock()
+					named = mac.namesAfter(gone, c.name, home.Name)
+					s.set(home.Name, func(a *Account) { a.Next = nil })
+					c.long = 0
+					stays = c.until(10*time.Second, 5)
+				})
+				by := "nobody"
+				if stays.By != "" {
+					by, _, _ = strings.Cut(stays.By, "-")
+				}
+				s.say("its account is %s. The agent leaves %s: a provider is asked for the turn %d times after that. The daemon's log names %v beside its account. The next turn goes to %s", map[bool]string{false: "at home", true: "on the box"}[boxed], l.words, later, named, by)
+				mac.leaves()
+				box.leaves()
+			}
+		}
+	}},
+	{"codex-is-throttled-for-a-moment-on-its-socket", virtual, func(s *Stage) {
+		// 429 route_rate_limit_exceeded, 31 times in 30 minutes on 2026-12-22. Over HTTP one turn is lent, and the chat stays.
+		m := s.lab.machine("mac")
+		m.up()
+		m.hold(&Account{Name: "a", Codex: true, Week: 30, WeekRolls: hours(20)}, &Account{Name: "b", Codex: true, Week: 60, WeekRolls: hours(140)})
+		c := m.chat("x1", gpt)
+		c.SocketTurn()
+		s.set("a", func(a *Account) { a.Next = []Answer{{Shed: true, Wait: 30 * time.Second}} })
+		c.SocketTurn()
+		for range 3 {
+			time.Sleep(2 * time.Minute)
+			c.SocketTurn()
+		}
+	}},
+	{"a-new-chat-is-put-off", virtual, func(s *Stage) {
+		// Its first turn is answered by another account, where its cache is from then on.
+		m := s.lab.machine("mac")
+		m.up()
+		m.hold(&Account{Name: "a", Codex: true, Week: 30, WeekRolls: hours(20)}, &Account{Name: "b", Codex: true, Week: 60, WeekRolls: hours(140)}, liked("c"), disliked("d"))
+		for _, name := range []string{"a", "c"} {
+			s.set(name, func(a *Account) { a.Next = []Answer{{Shed: true, Wait: 4 * time.Minute}} })
+		}
+		for _, model := range []string{gpt, opus} {
+			c := m.chat("new-"+model[:3], model)
+			for range 4 {
+				c.turn()
+				time.Sleep(3 * time.Minute)
+			}
+		}
+	}},
+	{"a-codex-agent-leaves-in-the-middle", virtual, func(s *Stage) {
+		// Somebody closes Codex while its socket has a turn. The socket closes, and nothing goes on for him.
+		m := s.lab.machine("mac")
+		m.up()
+		m.hold(&Account{Name: "a", Codex: true, Week: 30, WeekRolls: hours(20)}, &Account{Name: "b", Codex: true, Week: 60, WeekRolls: hours(140)})
+		for n, a := range []said{{"while the provider thinks", Answer{Slow: 30 * time.Second}}, {"after the turn was put off", Answer{Shed: true, Wait: 20 * time.Second}}, {"after the model had no room", Answer{Inside: "server_is_overloaded"}}} {
+			c := m.chat(fmt.Sprintf("x%d", n), gpt)
+			later := 0
+			s.quietly(func() {
+				c.SocketTurn()
+				s.set("a", func(b *Account) { b.Next = slices.Repeat([]Answer{a.answer}, 5) })
+				var done sync.WaitGroup
+				done.Go(func() { c.socketTry(c.w.nextTurn(c.name)) })
+				time.Sleep(3 * time.Second)
+				if c.gone = true; c.socket != nil {
+					c.socket.Close()
+				}
+				done.Wait()
+				c.gone = false
+				gone := time.Now()
+				time.Sleep(3 * time.Minute)
+				s.mu.Lock()
+				for _, call := range s.calls {
+					if strings.HasPrefix(call.Turn, fmt.Sprintf("turn-x%d-", n)) && call.At.After(gone.Add(2*time.Second)) {
+						later++
+					}
+				}
+				s.mu.Unlock()
+				s.set("a", func(b *Account) { b.Next = nil })
+			})
+			s.say("the agent leaves %s: a provider is asked %d times after that. Its next turn goes to %s", a.words, later, c.SocketTurn().By)
+		}
+	}},
+}
+
+var logged = regexp.MustCompile(`(?:account|from_account|to_account|target_account)=([^ ]+)`)
+
+// namesAfter is which accounts but its own the daemon's log names for a chat after some moment, at INFO or louder. Such a line
+// had another agent take a healthy account for a broken one (2026-12-23).
+func (m *Machine) namesAfter(gone time.Time, chat, own string) []string {
+	text, _ := os.ReadFile(m.log.Name())
+	names := []string{}
+	for line := range strings.Lines(string(text)) {
+		stamp, _, _ := strings.Cut(strings.TrimPrefix(line, "time="), " ")
+		at, err := time.Parse(time.RFC3339Nano, stamp)
+		if err != nil || at.Before(gone) || strings.Contains(line, "level=DEBUG") || !strings.Contains(line, "session="+chat+" ") {
+			continue
+		}
+		for _, name := range logged.FindAllStringSubmatch(line, -1) {
+			short, _, _ := strings.Cut(name[1], "-")
+			if name[1] != own && name[1] != `""` && !slices.Contains(names, short) {
+				names = append(names, short)
+			}
+		}
+	}
+	slices.Sort(names)
+	return names
+}

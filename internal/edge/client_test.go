@@ -76,6 +76,7 @@ type Chat struct {
 	aside      bool           // not a turn of the chat itself, so it may go to any account
 	heard      map[int32]bool // the machines that had a turn of it: those that it ran on, and those that answered
 	busy       int            // its turns that are under way
+	gone       bool           // its agent has just closed its socket itself
 	wrong      time.Time      // when the daemon last named another account for it
 }
 
@@ -147,6 +148,11 @@ func (c *Chat) Turn(ctx context.Context) Answered {
 		r.Body.Close()
 		a.Code, a.Body, a.Header, a.Err = r.StatusCode, string(got), r.Header, readErr
 		a.Whole = readErr == nil && (strings.HasSuffix(a.Body, "{\"type\":\"message_stop\"}\n\n") || strings.Contains(a.Body, `"response.completed"`))
+	}
+	if ctx.Err() != nil {
+		c.w.mu.Lock()
+		c.w.left[id] = time.Now()
+		c.w.mu.Unlock()
 	}
 	a.Took = time.Since(began) - (c.slept() - slept)
 	if shown {
@@ -246,7 +252,7 @@ func (c *Chat) socketTry(id string) (a Answered) {
 		}
 	}
 	c.w.tape.line("socket %s closes: %v", c.name, a.Err)
-	if c.from != nil && !a.over() {
+	if c.from != nil && !a.over() && !c.gone {
 		c.w.mu.Lock()
 		began := slices.ContainsFunc(c.w.calls, func(s Call) bool { return s.Turn == id && s.Kind == "begun" })
 		cut := c.w.cut[id]
@@ -257,6 +263,9 @@ func (c *Chat) socketTry(id string) (a Answered) {
 	}
 	c.socket.Close()
 	c.socket = nil
+	if !strings.Contains(a.Body, "output_text") {
+		a.Body = "" // not a word of an answer, so Codex opens another socket and sends the turn again
+	}
 	if a.Body != "" {
 		a.Code = 200 // it had begun
 	}
@@ -532,10 +541,13 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 	if server := w.account(a.By); server != nil && slices.ContainsFunc(server.claims, func(c Ask) bool { return c.atLimit && c.at.After(began.Add(-waitsForAReset)) }) {
 		lasted += waitsForAReset
 	}
-	cut, home := w.cut[id], w.account(c.was)
+	cut, home, blamed := w.cut[id], w.account(c.was), w.blamed[id]
 	couldStay := home != nil && home.can(c.model, began) && home.can(c.model, now) && now.Sub(home.rolled) > settles
 	w.mu.Unlock()
 	broke := func(promise, format string, args ...any) {
+		if w.table && promise != answerWhole {
+			return
+		}
 		if c.from != nil && c.from.tunnel && a.Code == 0 && promise != warmChatStays {
 			return // the box was away, and only the agent itself can try again
 		}
@@ -566,6 +578,12 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 	}
 	if c.from != nil && c.from.full.Load() && strings.Contains(a.Body, "no space left on device") {
 		return // a login that cannot be written down is not renewed, and the refusal says so
+	}
+	if blamed != 0 {
+		if a.Code != blamed {
+			broke(answerWhole, "its provider refused what it asked for with a %d, and it hears %s", blamed, a.said())
+		}
+		return
 	}
 	if strings.Contains(a.Body, "the box failed during this turn") {
 		return // the box may have run it, so its agent sends it again
@@ -634,7 +652,7 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 		broke(outageWaitedOut, "it is told to wait %d seconds", wait)
 	}
 	switch {
-	case a.Code == 200 && a.By == "" && failed == 0:
+	case a.Code == 200 && a.By == "" && failed == 0 && !busy:
 		broke(answerWhole, "answered, and no provider was asked")
 	case a.By != "" && a.Code != 200 && !mayRun && !cut:
 		broke(answerWhole, "%s, though %s answered it", a.said(), a.By)
@@ -643,7 +661,7 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 	case a.By != "" && !a.Whole && !cut && !mayRun:
 		broke(answerWhole, "it was cut, and %s sent all of it", a.By)
 	}
-	if a.By != "" && !a.Whole && a.Err == nil && a.Code == 200 {
+	if failed := strings.Contains(a.Body, `"type":"error"`) || strings.Contains(a.Body, `"type":"response.failed"`); a.By != "" && !a.Whole && a.Err == nil && a.Code == 200 && !failed {
 		broke(answerWhole, "it stopped in the middle and looks finished")
 	}
 	if strings.Count(a.Body, "hello from") > 1 {
