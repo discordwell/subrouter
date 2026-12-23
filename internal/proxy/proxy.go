@@ -360,7 +360,7 @@ type Server struct {
 	// (codex_capacity_events.go). Empty keeps them in memory only.
 	CodexCapacityEventsPath string
 	// AutoResetStateDir is the state directory where each account's last
-	// automatic claim is kept for the next worker generation (§93.2). Empty
+	// claim is kept for the next worker generation (§93.2). Empty
 	// keeps it in memory only.
 	AutoResetStateDir string
 	// CodexFaultInjection honors X-Subrouter-Test-Fault from loopback
@@ -1055,11 +1055,9 @@ type AccountRef struct {
 	loginEndWarned sync.Map
 
 	// Saved-reset claims (PATCHES §46): one claim at a time per account of either
-	// provider (resetClaimLocks, guarded by claudeResetMu), and the request_id of a
-	// Claude claim that got no definite answer.
-	claudeResetMu      sync.Mutex
-	resetClaimLocks    map[string]chan struct{}
-	claudeResetPending map[string]pendingClaudeResetClaim
+	// provider (resetClaimLocks, guarded by claudeResetMu).
+	claudeResetMu   sync.Mutex
+	resetClaimLocks map[string]chan struct{}
 	// claudeResetClaimSentAt is when each account's last claim POST went
 	// out: no block read before it is gone by again (§46.7 review).
 	claudeResetClaimSentAt map[string]time.Time
@@ -6693,6 +6691,11 @@ type RateLimitResetResult struct {
 	// expiring, pool_blocked); empty for manual redeems.
 	Reason string `json:"reason,omitempty"`
 	Error  string `json:"error,omitempty"`
+	// Unconfirmed is that nobody knows whether the redeem Lost used the credit, and
+	// FoundUsed that no answer, but a reading after it says it did.
+	Unconfirmed bool       `json:"unconfirmed,omitempty"`
+	FoundUsed   bool       `json:"found_used,omitempty"`
+	Lost        *LostClaim `json:"lost,omitempty"`
 	// usedNothing is a consume that was refused; one that failed otherwise may
 	// have landed (§93.4).
 	usedNothing bool
@@ -6893,7 +6896,7 @@ func (s Server) rateLimitResetOne(ctx context.Context, email string, dryRun, any
 		result.Error = "account not found"
 		return result
 	}
-	return s.redeemAccount(ctx, account, redeemAsk{dryRun: dryRun, anytime: anytime, patient: true})
+	return s.redeemAccount(ctx, account, redeemAsk{dryRun: dryRun, anytime: anytime, patient: true, byHand: true})
 }
 
 // rateLimitResetCandidate is a stored OAuth account that is cooked on its
@@ -7125,8 +7128,8 @@ func (s Server) redeemRateLimitResetCandidate(ctx context.Context, c rateLimitRe
 type resetApproval func(live rateLimitResetCandidate, now time.Time) error
 
 // redeemAsk is what a caller of redeemAccount wants. Its zero value is the rule of
-// the sweep, the smart pick, `sr reset <email>`, the failover and the background
-// spender: only an account that is cooked on its week, and no waiting.
+// the sweep, the smart pick, the failover and the background spender: only an
+// account that is cooked on its week, and no waiting.
 type redeemAsk struct {
 	// dryRun says whether a credit would be redeemed, and redeems none.
 	dryRun bool
@@ -7137,6 +7140,10 @@ type redeemAsk struct {
 	patient bool
 	// approve, when set, decides again just before the consume.
 	approve resetApproval
+	// auto is the automatic claim that asks, and byHand somebody who named the
+	// account.
+	auto   *autoResetClaim
+	byHand bool
 }
 
 const (
@@ -7150,26 +7157,77 @@ const (
 
 // redeemAccount is the one redeem. The live eligibility check and the consume run
 // under the account's claim lock, so two redeems that overlap cannot both spend a
-// credit on one reset.
+// credit on one reset. After a redeem whose answer got lost the next one asks first
+// what became of it (last_claim.go).
 func (s Server) redeemAccount(ctx context.Context, account accounts.Account, ask redeemAsk) RateLimitResetResult {
+	ref, key := s.AccountRef, autoResetKey(account)
 	result := RateLimitResetResult{Email: account.ID, DryRun: ask.dryRun}
+	var earlier autoResetLatch
+	asks := false
 	if !ask.dryRun {
-		unlock, err := s.AccountRef.lockResetClaim(ctx, autoResetKey(account))
+		unlock, err := ref.lockResetClaim(ctx, key)
 		if err != nil {
 			result.Error = "another redeem on this account was still running when this one gave up waiting for it; nothing was sent"
 			return result
 		}
 		defer unlock()
+		if earlier, asks = s.claimBefore(key, ask.auto); asks && earlier.Organization != "" && earlier.Organization != account.AccountID {
+			asks = false // the record is of another login
+		}
+		if asks {
+			result.Lost, result.Unconfirmed = earlier.lost(true), true
+		}
 	}
-	history := s.AccountRef.history()
+	history := ref.history()
 	beforeAt := time.Now()
-	before, err := accounts.FetchCodexUsageDetails(ctx, s.AccountRef.client, account)
-	if err != nil {
-		result.Error = err.Error()
+	before, err := accounts.FetchCodexUsageDetails(ctx, ref.client, account)
+	if err == nil {
+		history.observe(account, before.Windows, beforeAt)
+		result.WindowsBefore = before.Windows
+	} else if result.Error = err.Error(); !asks {
 		return result
 	}
-	history.observe(account, before.Windows, beforeAt)
-	result.WindowsBefore = before.Windows
+	usageErr := err
+	var credit accounts.RateLimitResetCredit
+	proven := false
+	if asks {
+		listedAt := time.Now()
+		credits, err := accounts.ListRateLimitResetCredits(ctx, ref.client, account)
+		if err != nil {
+			result.Lost.Why = "the account's credits cannot be read, " + err.Error()
+			result.Error = earlier.notKnown(result.Lost.Why)
+			return result
+		}
+		listing, listed := earlier.codexListing(credits, before.Windows, ref.sharedAutoResets().askedAt(listedAt))
+		fate := earlier.fate(listing)
+		proven = fate == claimUnused
+		switch {
+		case fate == claimUsed:
+			s.codexResetFoundUsed(account, listed, before.Windows, beforeAt, usageErr, &result)
+			if ask.auto == nil {
+				s.claimEnds(key, earlier, claimAnswer{landed: true, outcome: "the account's credits show it used", told: ask.byHand && ctx.Err() == nil,
+					after: result.WindowsAfter, read: result.readAfter})
+			}
+			return result
+		case usageErr != nil:
+			return result
+		case proven || ask.byHand && earlier.sameReset(listing):
+			credit = listed
+			if proven {
+				result.Lost, result.Unconfirmed = nil, false
+			}
+		case earlier.ended(listing.asked):
+			result.Error, result.Unconfirmed, result.Lost = earlier.notKnown(endedSince), false, nil
+			if ask.byHand {
+				s.claimEnds(key, earlier, claimAnswer{lost: true, outcome: earlier.Outcome, told: ctx.Err() == nil})
+			}
+			return result
+		default:
+			result.Lost.Why = stillListed("OpenAI's list of credits")
+			result.Error = earlier.notKnown(result.Lost.Why)
+			return result
+		}
+	}
 	if !rateLimitCooked(before) {
 		if !ask.anytime {
 			result.Error = "account is not cooked; skipping"
@@ -7186,53 +7244,95 @@ func (s Server) redeemAccount(ctx context.Context, account accounts.Account, ask
 	if ask.dryRun {
 		return result
 	}
-	credit, ok, err := accounts.FirstAvailableRateLimitResetCredit(ctx, s.AccountRef.client, account)
-	if err == nil && !ok {
-		err = accounts.NoRateLimitResetCredit(account)
+	if credit.ID == "" {
+		var ok bool
+		if credit, ok, err = accounts.FirstAvailableRateLimitResetCredit(ctx, ref.client, account); err == nil && !ok {
+			err = accounts.NoRateLimitResetCredit(account)
+		}
 	}
 	if err == nil && ask.approve != nil {
 		live := rateLimitResetCandidate{account: account, before: before.Windows, wait: weeklyResetWait(before.Windows), credit: credit}
 		live.creditExpires, _ = time.Parse(time.RFC3339, credit.ExpiresAt)
 		err = ask.approve(live, time.Now())
 	}
+	if err == nil && ctx.Err() != nil {
+		err = errors.New("the caller went away before the redeem was sent; nothing was sent")
+	}
 	if err != nil {
 		result.Error = err.Error()
 		return result
 	}
+	kind := strings.TrimSpace(credit.ResetType)
+	if kind == "" {
+		kind = codexRateLimitsResetType
+	}
+	next := autoResetNextCredit(credit)
+	goesOut := claimRequest{id: earlier.Request, organization: account.AccountID, kind: next.kind, reset: credit.ID, expiresAt: credit.ExpiresAt, left: 1}
+	if goesOut.backUsed = backUsedOf(accounts.ProviderCodex, next.kind, before.Windows, beforeAt); asks && !proven {
+		goesOut.backUsed = earlier.backUsed()
+	}
+	if !asks || goesOut.id == "" {
+		goesOut.id = accounts.NewUUIDv4()
+	}
 	// Every redeem path comes through here, so every credit this daemon spends
 	// is recorded (PATCHES §92.1).
 	draft := history.startClaim(account, credit.ResetType, time.Now())
-	requestID, pacer := accounts.NewUUIDv4(), &resetPacer{patient: ask.patient, bound: codexRedeemRateLimitBound}
+	// Once a request is out its answer is read, whatever its caller does.
+	work, cancel := context.WithTimeout(context.WithoutCancel(ctx), codexRedeemRateLimitBound+time.Minute)
+	defer cancel()
+	pacer := &resetPacer{patient: ask.patient, bound: codexRedeemRateLimitBound}
 	for {
+		s.claimGoesOut(account, ask.auto, goesOut)
 		var redeemed accounts.RateLimitResetCredit
-		redeemed, err = accounts.ConsumeRateLimitResetCredit(ctx, s.AccountRef.client, account, credit, requestID)
-		if err == nil {
-			credit = redeemed
-			break
-		}
+		redeemed, err = accounts.ConsumeRateLimitResetCredit(work, ref.client, account, credit, goesOut.id)
 		var answered *accounts.RateLimitResetConsumeError
 		result.usedNothing = errors.As(err, &answered) && answered.UsedNothing()
+		if err == nil {
+			credit = redeemed
+		}
 		// A 429 used nothing: wait it out and send the same request again.
 		if answered == nil || answered.StatusCode != http.StatusTooManyRequests || !pacer.wait(ctx, answered.RetryAfter) {
-			history.finishClaim(draft, err.Error(), false)
-			result.Error = err.Error()
-			return result
+			break
 		}
 		if s.Logger != nil {
 			s.Logger.Warn("codex reset credit consume was rate limited; sending the same request again", "account", account.ID,
 				"credit", credit.ID, "waited", pacer.waited.String())
 		}
 	}
+	if err != nil {
+		result.Error = err.Error()
+		stands := asks && !proven && result.usedNothing
+		if result.Unconfirmed = !result.usedNothing || stands; !result.usedNothing {
+			// One look at the credits now may tell what the answer did not.
+			listedAt, sent := time.Now(), s.autoResetLatchNow(key, nil)
+			result.Lost = sent.lost(false)
+			if credits, listErr := accounts.ListRateLimitResetCredits(work, ref.client, account); listErr == nil {
+				if listing, listed := sent.codexListing(credits, nil, ref.sharedAutoResets().askedAt(listedAt)); sent.fate(listing) == claimUsed {
+					after, afterErr := accounts.FetchCodexUsageDetails(work, ref.client, account)
+					s.codexResetFoundUsed(account, listed, after.Windows, listedAt, afterErr, &result)
+				}
+			}
+		}
+		if !result.Unconfirmed && !result.FoundUsed {
+			result.Lost = nil
+		}
+		history.finishClaim(draft, err.Error(), result.Reset)
+		if ask.auto == nil {
+			record := s.autoResetLatchNow(key, nil)
+			if stands {
+				record = earlier
+			}
+			s.claimEnds(key, record, claimAnswer{landed: result.Reset, refused: !result.Reset && !result.Unconfirmed, outcome: err.Error(),
+				told: ctx.Err() == nil, after: result.WindowsAfter, read: result.readAfter})
+		}
+		return result
+	}
 	history.finishClaim(draft, "redeemed", true)
 	result.Credit = &credit
-	result.Reset = true
+	result.Reset, result.Unconfirmed, result.Lost = true, false, nil
 	// The consume came back as a redeem: the credit is spent, whatever the
 	// read after it gets (§102.1).
-	kind := strings.TrimSpace(credit.ResetType)
-	if kind == "" {
-		kind = codexRateLimitsResetType
-	}
-	s.AccountRef.sharedHeldResets().forgetCredit(account.ID, credit.ID)
+	ref.sharedHeldResets().forgetCredit(account.ID, credit.ID)
 	s.noteResetClaimed(account, resetClaimed{kind: kind, block: codexBlockAfterRedeem(before.ComplimentaryReset),
 		before: before.Windows, beforeAt: beforeAt, meters: codexGivenBack(before.Windows)})
 	// The 429 that cooked the account also paused its admission gate; every
@@ -7240,19 +7340,33 @@ func (s Server) redeemAccount(ctx context.Context, account accounts.Account, ask
 	s.admissionGate().clearAccount(schedulerAccountProvider(accounts.ProviderCodex), account.ID)
 	afterAt := time.Now()
 	result.readAfter = resetReadAfter{asked: afterAt, measuredAt: afterAt}
-	after, err := accounts.FetchCodexUsageDetails(ctx, s.AccountRef.client, account)
+	after, err := accounts.FetchCodexUsageDetails(work, ref.client, account)
 	if err != nil {
 		result.readAfter.err = err
 		s.armClaimFollowUp(account, result.readAfter)
-		return result
+	} else {
+		history.observe(account, after.Windows, afterAt)
+		// The read after the consume is a reading of the credits, as a sweep's
+		// read is: its count replaces the block the redeem left, on every row
+		// read before the redeem (blockOn, §102.2, part I).
+		ref.noteResetBlockRead(accounts.ProviderCodex, account.ID, after.ComplimentaryReset, afterAt, readByClaim)
+		result.WindowsAfter = after.Windows
 	}
-	history.observe(account, after.Windows, afterAt)
-	// The read after the consume is a reading of the credits, as a sweep's
-	// read is: its count replaces the block the redeem left, on every row
-	// read before the redeem (blockOn, §102.2, part I).
-	s.AccountRef.noteResetBlockRead(accounts.ProviderCodex, account.ID, after.ComplimentaryReset, afterAt, readByClaim)
-	result.WindowsAfter = after.Windows
+	if ask.auto == nil {
+		s.claimEnds(key, s.autoResetLatchNow(key, nil), claimAnswer{landed: true, outcome: "redeemed", told: ctx.Err() == nil,
+			after: result.WindowsAfter, read: result.readAfter})
+	}
 	return result
+}
+
+// codexResetFoundUsed answers a redeem with a list of credits after it that shows
+// credit used, and the usage read that was asked for at.
+func (s Server) codexResetFoundUsed(account accounts.Account, credit accounts.RateLimitResetCredit, windows []accounts.UsageWindow, at time.Time, err error, result *RateLimitResetResult) {
+	credit.Status = "redeemed"
+	result.Eligible, result.Reset, result.Credit, result.FoundUsed, result.Unconfirmed, result.Error = true, true, &credit, true, false, ""
+	result.WindowsAfter, result.readAfter = windows, resetReadAfter{asked: at, measuredAt: at, err: err}
+	s.AccountRef.sharedHeldResets().forgetCredit(account.ID, credit.ID)
+	s.releaseAfterReset(account)
 }
 
 // rateLimitCooked reports whether an account is currently blocked by its

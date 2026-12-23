@@ -73,6 +73,10 @@ type claudeClaimProfile struct {
 	ends time.Time
 	// block, when set, changes the reset block a read gets.
 	block func(map[string]any)
+	// used is how many of its resets were used, and shown what the usage page
+	// still shows instead (claudeClaimFake.behind).
+	used  int
+	shown *claudeClaimProfile
 }
 
 // claudeClaimFake is a fake Anthropic shared by every daemon that holds its
@@ -90,6 +94,12 @@ type claudeClaimFake struct {
 	hold     chan struct{}
 	answer   func() (int, string)
 	claiming chan struct{}
+	// lost loses the answer to a claim that is carried out, and behind has the
+	// usage page show what it showed before such a claim.
+	lost, behind bool
+	// requests are the request ids that came, in order. The same request again is
+	// the same claim.
+	requests []string
 	// gateFirst, when set, holds the first turn until it is closed.
 	gateFirst chan struct{}
 	gated     bool
@@ -113,14 +123,14 @@ func (f *claudeClaimFake) counts() (int, []string) {
 
 func (f *claudeClaimFake) grantJSON(p *claudeClaimProfile, i int) map[string]any {
 	atLimit := p.week >= 100 || p.fable >= 100
-	grant := map[string]any{"id": fmt.Sprintf("week_reset_%d", i), "resets_total": 1, "resets_left": 1, "usable_now": atLimit || p.usableEarly,
+	grant := map[string]any{"id": fmt.Sprintf("week_reset_%d", p.used+i), "resets_total": 1, "resets_left": 1, "usable_now": atLimit || p.usableEarly,
 		"use_requires_limit": true, "ends_at": time.Now().Add(17 * 24 * time.Hour).UTC().Format(time.RFC3339),
 		"clears": []string{"seven_day", "seven_day_overage_included"}}
 	if !p.ends.IsZero() {
 		grant["ends_at"] = p.ends.UTC().Format(time.RFC3339)
 	}
 	if p.grants[i] {
-		grant["id"] = fmt.Sprintf("fable_reset_%d", i)
+		grant["id"] = fmt.Sprintf("fable_reset_%d", p.used+i)
 		grant["clears"] = []string{"seven_day_overage_included"}
 		grant["ends_at"] = time.Now().Add(100 * 24 * time.Hour).UTC().Format(time.RFC3339)
 	}
@@ -146,6 +156,9 @@ func (f *claudeClaimFake) anthropic(req *http.Request) (*http.Response, error) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		f.reads++
+		if p.shown != nil {
+			p = p.shown
+		}
 		grants := []any{}
 		for i := range p.grants {
 			grants = append(grants, f.grantJSON(p, i))
@@ -174,8 +187,15 @@ func (f *claudeClaimFake) anthropic(req *http.Request) (*http.Response, error) {
 	case req.URL.Path == "/api/oauth/profile":
 		return respond(http.StatusOK, `{"account":{"uuid":"acct-`+name+`-0001","email_address":"`+name+`@example.com"},"organization":{"uuid":"org-`+name+`-0001"}}`)
 	case req.Method == http.MethodPost && req.URL.Path == "/api/organizations/org-"+name+"-0001/reset_rate_limits":
+		var asked struct {
+			Grant   string `json:"grant_id"`
+			Request string `json:"request_id"`
+		}
+		_ = json.NewDecoder(req.Body).Decode(&asked)
 		f.mu.Lock()
 		f.claims++
+		again := slices.Contains(f.requests, asked.Request) && p.used > 0
+		f.requests = append(f.requests, asked.Request)
 		hold, answer := f.hold, f.answer
 		f.mu.Unlock()
 		f.claiming <- struct{}{}
@@ -192,16 +212,26 @@ func (f *claudeClaimFake) anthropic(req *http.Request) (*http.Response, error) {
 		}
 		f.mu.Lock()
 		defer f.mu.Unlock()
-		if len(p.grants) == 0 {
+		if again {
+			return respond(http.StatusOK, fmt.Sprintf(`{"result":"reset","resets_left":%d}`, len(p.grants)))
+		}
+		if len(p.grants) == 0 || f.grantJSON(p, 0)["id"] != asked.Grant {
 			return respond(http.StatusOK, `{"result":"already_used","resets_left":0}`)
 		}
+		if f.behind {
+			before := *p
+			p.shown = &before
+		}
 		fable := p.grants[0]
-		p.grants = p.grants[1:]
+		p.grants, p.used = p.grants[1:], p.used+1
 		cleared := `["seven_day","seven_day_overage_included"]`
 		if fable {
 			p.fable, cleared = 0, `["seven_day_overage_included"]`
 		} else {
 			p.week, p.fable = 0, 0
+		}
+		if f.lost {
+			return nil, io.ErrUnexpectedEOF
 		}
 		return respond(http.StatusOK, fmt.Sprintf(`{"result":"reset","resets_left":%d,"cleared":%s}`, len(p.grants), cleared))
 	}
@@ -489,6 +519,8 @@ type codexClaimFake struct {
 	rateLimited int
 	retryAfter  string
 	redeemIDs   []string
+	// lost loses the answer to a consume that is carried out.
+	lost bool
 	// outputFirst makes a socket turn forward output before its refusal.
 	outputFirst bool
 	// unknownAfterFirstList lists every credit with a reset_type this daemon
@@ -655,6 +687,9 @@ func (f *codexClaimFake) chatgpt(req *http.Request) (*http.Response, error) {
 			if account.credits[i].ID == consume.CreditID && account.credits[i].Status == "available" {
 				account.credits[i].Status = "redeemed"
 				account.used = 0
+				if f.lost {
+					return nil, io.ErrUnexpectedEOF
+				}
 				body, _ := json.Marshal(map[string]any{"credit": account.credits[i]})
 				return respond(http.StatusOK, body)
 			}

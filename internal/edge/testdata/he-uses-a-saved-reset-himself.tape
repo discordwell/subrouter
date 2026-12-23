@@ -34,7 +34,7 @@ $ sr claude reset b5
     no daemon this machine can reach holds a Claude account "b5"
 Anthropic fails, and he sends it again
 $ sr claude reset a6
-    a6 (local): may have landed — no definite answer: claim failed: 500 Internal Server Error: api_error: try again later; the same daemon resends request id ID on a retry within 10 minutes; `sr status` shows whether it landed (the Resets column)
+    a6 (local): not known whether the week reset was used: claim failed: 500 Internal Server Error: api_error: try again later. Run the same command again in a few minutes: it finds out, and uses this same reset or none
   provider claims reset_0 of a6, whose week was 100% used
 $ sr claude reset a6
     a6 (local): week reset claimed — cleared seven_day, seven_day_overage_included; 7d 100% -> 0% used, 5h 0%, Fable 0%; weekly reset still Wed Jan 5 04:38 UTC; 1 reset left

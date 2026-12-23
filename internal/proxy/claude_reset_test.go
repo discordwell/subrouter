@@ -745,23 +745,6 @@ func TestClaudeResetUnconfirmedAnswersKeepTheRequestID(t *testing.T) {
 	}
 }
 
-// The 10 minutes count from when the id was minted: reusing it does not
-// slide the window.
-func TestClaudeResetRequestIDWindowDoesNotSlide(t *testing.T) {
-	ref := &AccountRef{}
-	start := time.Now()
-	first, reused, err := ref.claudeResetRequestID("held", "grant", "", start)
-	if err != nil || reused {
-		t.Fatalf("mint: %q %v %v", first, reused, err)
-	}
-	if again, reused, _ := ref.claudeResetRequestID("held", "grant", "", start.Add(9*time.Minute)); again != first || !reused {
-		t.Fatalf("reuse at 9m: %q reused %v", again, reused)
-	}
-	if later, reused, _ := ref.claudeResetRequestID("held", "grant", "", start.Add(11*time.Minute)); later == first || reused {
-		t.Fatalf("at 11m from the mint (2m after the last reuse) the id %q was reused (%v)", later, reused)
-	}
-}
-
 // The request_id line before the POST is a WARN, so a daemon run at
 // SUBROUTER_LOG_LEVEL=warn still records what was sent.
 func TestClaudeResetSendingLineSurvivesWarnLevel(t *testing.T) {
@@ -1374,30 +1357,26 @@ func TestClaudeResetNeverGoesByABlockReadBeforeTheLastClaim(t *testing.T) {
 		fake.claimStatus, fake.claimBody = http.StatusOK, `{"result":"already_used","reason":"already_used"}`
 		fake.mu.Unlock()
 	}
-	t.Run("an unconfirmed claim, then a dry run and a retry past the id's 10 minutes", func(t *testing.T) {
+	t.Run("an unconfirmed claim, then a dry run and a retry eleven minutes later", func(t *testing.T) {
 		fake := &anthropicFake{t: t, block: resetBlock(true, true, true, false, 1, future), claimStatus: http.StatusBadGateway}
 		server, _ := resetDaemon(t, fake)
 		handler := server.Handler()
 		_ = usageStatusReset(t, server.AccountRef)
+		fake.statusCode = http.StatusTooManyRequests // the reading right after the claim
 		_, first := postClaudeReset(t, handler, oneCallClaim)
 		if first.Result != "error" || !first.Unconfirmed || first.StatusSource != "cache" || fake.claimCount() != 1 {
 			t.Fatalf("calibration: %+v", first)
 		}
+		fake.statusCode = 0
 		used(fake) // it landed after all
 		_, preview := postClaudeReset(t, handler, `{"account":"held"}`)
 		if preview.StatusSource != "live" || preview.Claimable || !strings.Contains(preview.Refusal, "already used") {
 			t.Fatalf("the dry run after an unconfirmed claim went by the block before it: %+v", preview)
 		}
-		ref := server.AccountRef
-		ref.claudeResetMu.Lock()
-		for key, pending := range ref.claudeResetPending {
-			pending.at = pending.at.Add(-11 * time.Minute)
-			ref.claudeResetPending[key] = pending
-		}
-		ref.claudeResetMu.Unlock()
+		setAutoResetClock(server, later(11*time.Minute))
 		_, second := postClaudeReset(t, handler, oneCallClaim)
-		if fake.claimCount() != 1 || second.Claimed || !strings.Contains(second.Refusal, "already used") {
-			t.Fatalf("a retry past the id's window sent another claim (%d sent): %+v", fake.claimCount(), second)
+		if fake.claimCount() != 1 || second.Claimed || second.Result != "reset" || !second.FoundUsed || second.Lost == nil {
+			t.Fatalf("a retry after eleven minutes sent another claim (%d sent), or did not find the first one: %+v", fake.claimCount(), second)
 		}
 	})
 	t.Run("the stale fallback", func(t *testing.T) {
@@ -1464,22 +1443,19 @@ func TestClaudeResetCachedBlockIsBoundToTheLogin(t *testing.T) {
 	}
 }
 
-// A new request_id is stamped when the claim goes out, after the profile read
-// (which may wait out 429s), so its 10 minutes are not already spent.
+// A claim is stamped when it goes out, after the profile read (which may wait out
+// 429s), since what a reading proves goes by its age (claimShownWithin).
 func TestClaudeResetStampsANewRequestIDWhenTheClaimGoesOut(t *testing.T) {
 	fake := &anthropicFake{t: t, block: resetBlock(true, true, true, false, 1, time.Now().Add(20*24*time.Hour)),
 		claimStatus: http.StatusBadGateway, profileDelay: 5 * time.Millisecond}
 	server, _ := resetDaemon(t, fake)
 	_, response := postClaudeReset(t, server.Handler(), oneCallClaim)
-	ref := server.AccountRef
-	ref.claudeResetMu.Lock()
-	pending, ok := ref.claudeResetPending["held\x00opus_5_5_launch"]
-	ref.claudeResetMu.Unlock()
+	record := server.autoResetLatchNow(autoResetKey(accounts.Account{ID: "held", Provider: accounts.ProviderClaude}), nil)
 	fake.mu.Lock()
 	answered := fake.profileAnsweredAt
 	fake.mu.Unlock()
-	if !ok || pending.requestID != response.RequestID || answered.IsZero() || pending.at.Before(answered) {
-		t.Fatalf("request id %q stamped %v, profile answered %v", pending.requestID, pending.at, answered)
+	if record.Request == "" || record.Request != response.RequestID || answered.IsZero() || record.SentAt.Before(answered) {
+		t.Fatalf("request id %q stamped %v, profile answered %v", record.Request, record.SentAt, answered)
 	}
 }
 

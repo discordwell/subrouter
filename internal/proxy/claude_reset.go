@@ -19,7 +19,9 @@ package proxy
 // status read, the profile read, the claim POST -- is waited out (its
 // Retry-After, else 30 s, 60 s, 90 s) inside one bounded budget, and a claim
 // POST that drew a 429 is resent with the SAME request_id. Claims on one
-// account are serialized, and the request_id is logged before every POST.
+// account are serialized, and the request_id is logged before every POST. After a
+// claim whose answer got lost the next one asks first what became of it, and never
+// moves on to another reset by itself (§170.4, §170.5, last_claim.go).
 
 import (
 	"context"
@@ -43,11 +45,6 @@ import (
 const ClaudeResetPath = "/_subrouter/claude-reset"
 
 const (
-	// claudeResetPendingTTL is how long an unconfirmed claim's request_id is
-	// reused for the same grant, counted from when it was minted; Claude Code
-	// keeps its own for 10 minutes the same way. It lives in this daemon's
-	// memory only: a restart forgets it.
-	claudeResetPendingTTL = 10 * time.Minute
 	// ClaudeResetBudget bounds a whole call on the daemon: a refresh, the
 	// reads, up to claudeResetRateLimitBound spent waiting out 429s, the
 	// claim (25 s a try) and the re-read after it. The CLI waits longer than
@@ -117,6 +114,8 @@ type ClaudeResetRequest struct {
 	check       func(windows []accounts.UsageWindow, at time.Time) error
 	readLive    bool
 	lastMinutes bool
+	// auto is the automatic claim that asks, nil for one by hand.
+	auto *autoResetClaim
 }
 
 // ClaudeResetResponse is what one call found and, for a claim, what came
@@ -167,17 +166,17 @@ type ClaudeResetResponse struct {
 	RateLimitWaitSeconds int64 `json:"rate_limit_wait_seconds,omitempty"`
 	// Unconfirmed is set when this claim, or an earlier one on the same
 	// grant, may have landed without a definite answer: the daemon keeps
-	// RequestID and a retry within 10 minutes resends it.
+	// RequestID, and the next claim on the account asks what became of it.
 	Unconfirmed bool   `json:"unconfirmed,omitempty"`
 	Error       string `json:"error,omitempty"`
+	// FoundUsed is a reset that no answer, but a reading after the claim says was
+	// used. Result is then reset, and AnsweredResult what the answer said.
+	FoundUsed bool `json:"found_used,omitempty"`
+	// Lost is the claim that Unconfirmed or FoundUsed is about.
+	Lost *LostClaim `json:"lost,omitempty"`
 	// readAfter is how the read behind WindowsAfter went, for an automatic
 	// claim (§99); never on the route's answer.
 	readAfter resetReadAfter
-}
-
-type pendingClaudeResetClaim struct {
-	requestID string
-	at        time.Time
 }
 
 func (s Server) handleClaudeReset(w http.ResponseWriter, r *http.Request) {
@@ -388,6 +387,7 @@ func (s Server) claudeReset(work, caller context.Context, request ClaudeResetReq
 		return response, http.StatusNotFound
 	}
 	response.Account = profile.Name
+	key := autoResetKey(accounts.Account{ID: profile.Name, Provider: accounts.ProviderClaude})
 	if !dryRun {
 		// The wait for another claim on this account ends in time to leave
 		// this one its claim and re-read (claudeResetClaimReserve).
@@ -397,7 +397,7 @@ func (s Server) claudeReset(work, caller context.Context, request ClaudeResetReq
 			lockCtx, cancelLock = context.WithDeadline(caller, deadline.Add(-claudeResetClaimReserve))
 			defer cancelLock()
 		}
-		unlock, err := ref.lockResetClaim(lockCtx, autoResetKey(accounts.Account{ID: profile.Name, Provider: accounts.ProviderClaude}))
+		unlock, err := ref.lockResetClaim(lockCtx, key)
 		if err != nil {
 			response.Error = "another claim on this account was still running when this call gave up waiting for it; nothing was sent"
 			return response, http.StatusConflict
@@ -419,6 +419,13 @@ func (s Server) claudeReset(work, caller context.Context, request ClaudeResetReq
 	}
 	pacer := &resetPacer{patient: !dryRun, bound: claudeResetRateLimitBound}
 	defer func() { response.RateLimitWaitSeconds = pacer.waitedSeconds() }()
+	var earlier autoResetLatch
+	asks := false
+	if !dryRun {
+		if earlier, asks = s.claimBefore(key, request.auto); asks {
+			response.Lost, response.RequestID, response.Unconfirmed = earlier.lost(true), earlier.Request, true
+		}
+	}
 
 	// The block to go by: the daemon's own recent read when it offers a
 	// claimable grant, else a live read. A refusal is never taken from the
@@ -429,7 +436,7 @@ func (s Server) claudeReset(work, caller context.Context, request ClaudeResetReq
 	var state claudeResetState
 	var grant *agentclaude.ResetGrant
 	refusal := ""
-	if cached.status != nil && now.Sub(cached.at) < claudeResetCacheFresh && !request.readLive {
+	if cached.status != nil && now.Sub(cached.at) < claudeResetCacheFresh && !request.readLive && !asks {
 		if g, why := chooseClaudeResetGrant(cached.status, request.GrantID, now); why == "" {
 			state, grant = cached, g
 		}
@@ -450,7 +457,8 @@ func (s Server) claudeReset(work, caller context.Context, request ClaudeResetReq
 		case err != nil && request.readLive && !request.lastMinutes:
 			response.Refusal = "the live reading before the claim failed: " + err.Error()
 			return response, http.StatusOK
-		case err != nil && cached.status != nil && time.Since(cached.at) < claudeResetCacheFallback:
+		case err != nil && cached.status != nil && time.Since(cached.at) < claudeResetCacheFallback &&
+			!(asks && earlier.fate(earlier.claudeListing(ref.sharedAutoResets(), cached)) == claimFateUnknown):
 			// The live read stayed unreadable (a 429 past the bound, a 5xx):
 			// the daemon's last read is the best there is, and the claim's
 			// answer is Anthropic's word either way.
@@ -475,6 +483,54 @@ func (s Server) claudeReset(work, caller context.Context, request ClaudeResetReq
 		response.StatusAgeSeconds = int64(time.Since(state.at) / time.Second)
 	}
 	response.Windows = state.windows
+	var resetProfile agentclaude.ResetProfile
+	proven := false
+	if asks {
+		if resetProfile, err = s.readClaudeResetProfile(work, caller, account, pacer); err != nil {
+			response.Lost.Why = "the account's organization cannot be read, " + err.Error()
+			response.Refusal = earlier.notKnown(response.Lost.Why)
+			return response, http.StatusOK
+		}
+		if earlier.Organization != "" && earlier.Organization != resetProfile.OrganizationUUID {
+			// The profile signs in as another account since, and has claimed nothing.
+			asks, response.Lost, response.RequestID, response.Unconfirmed = false, nil, "", false
+		}
+	}
+	if asks {
+		listing := earlier.claudeListing(ref.sharedAutoResets(), state)
+		fate := earlier.fate(listing)
+		proven = fate == claimUnused
+		switch {
+		case fate == claimUsed:
+			s.claudeResetFoundUsed(account, state, &response)
+			if request.auto == nil {
+				s.claimEnds(key, earlier, claimAnswer{landed: true, outcome: "a reading after it shows the reset used", told: caller.Err() == nil,
+					after: response.WindowsAfter, read: response.readAfter})
+			}
+			return response, http.StatusOK
+		case request.auto != nil && earlier.Reset != request.GrantID:
+			response.Refusal = earlier.notKnown("it asked for another reset than this one")
+			return response, http.StatusOK
+		case proven || request.auto == nil && earlier.sameReset(listing):
+			// The same reset, with the same request.
+			request.GrantID, request.RequestID = earlier.Reset, earlier.Request
+			if proven {
+				response.Lost, response.Unconfirmed = nil, false
+			}
+		case earlier.ended(listing.asked):
+			response.Refusal, response.Unconfirmed, response.Lost = earlier.notKnown(endedSince), false, nil
+			if request.auto == nil {
+				s.claimEnds(key, earlier, claimAnswer{lost: true, outcome: earlier.Outcome, told: caller.Err() == nil})
+			}
+			return response, http.StatusOK
+		default:
+			if response.Lost.Why = "Anthropic's usage page does not show the account's saved resets now"; listing.known {
+				response.Lost.Why = stillListed("Anthropic's usage page")
+			}
+			response.Refusal = earlier.notKnown(response.Lost.Why)
+			return response, http.StatusOK
+		}
+	}
 	if request.check != nil {
 		if err := request.check(state.windows, state.at); err != nil {
 			response.Refusal = err.Error()
@@ -497,10 +553,11 @@ func (s Server) claudeReset(work, caller context.Context, request ClaudeResetReq
 		response.Refusal = refusal
 		return response, http.StatusOK
 	}
-	resetProfile, err := s.readClaudeResetProfile(work, caller, account, pacer)
-	if err != nil {
-		response.Refusal = "could not read this account's organization, which the claim is addressed to: " + err.Error()
-		return response, http.StatusOK
+	if resetProfile.OrganizationUUID == "" {
+		if resetProfile, err = s.readClaudeResetProfile(work, caller, account, pacer); err != nil {
+			response.Refusal = "could not read this account's organization, which the claim is addressed to: " + err.Error()
+			return response, http.StatusOK
+		}
 	}
 	response.Organization = resetProfile.OrganizationUUID
 	response.AccountEmail = resetProfile.Email
@@ -530,15 +587,20 @@ func (s Server) claudeReset(work, caller context.Context, request ClaudeResetReq
 		return response, http.StatusOK
 	}
 
-	// Stamped now, after the profile read and any wait, so a new id's 10
-	// minutes start when the claim goes out.
-	requestID, reused, err := ref.claudeResetRequestID(profile.Name, grant.ID, request.RequestID, time.Now())
-	if err != nil {
-		response.Claimable = false
-		response.Error = err.Error()
-		return response, http.StatusOK
+	requestID := request.RequestID
+	if requestID == "" {
+		if requestID, err = agentclaude.NewResetRequestID(); err != nil {
+			response.Claimable = false
+			response.Error = err.Error()
+			return response, http.StatusOK
+		}
 	}
-	response.RequestID = requestID
+	response.RequestID, response.Unconfirmed = requestID, false
+	goesOut := claimRequest{id: requestID, organization: resetProfile.OrganizationUUID, kind: claudeKind(*grant), reset: grant.ID,
+		expiresAt: grant.EndsAt, left: grant.ResetsLeft, backUsed: backUsedOf(accounts.ProviderClaude, claudeKind(*grant), state.windows, now)}
+	if asks && !proven {
+		goesOut.backUsed = earlier.backUsed()
+	}
 	var claim agentclaude.ResetClaim
 	var claimErr error
 	draft := ref.history().startClaim(account, string(grant.Kind()), time.Now())
@@ -552,10 +614,11 @@ func (s Server) claudeReset(work, caller context.Context, request ClaudeResetReq
 				"account", profile.Name, "grant", grant.ID, "grant_label", grant.Label,
 				"organization", resetProfile.OrganizationUUID, "early", response.EarlyUse,
 				"status_source", state.source, "resets_left_before", grant.ResetsLeft,
-				"request_id", requestID, "request_id_reused", reused || response.ClaimAttempts > 1,
+				"request_id", requestID, "request_id_reused", asks || response.ClaimAttempts > 1,
 				"attempt", response.ClaimAttempts)
 		}
 		response.Claimed = true
+		s.claimGoesOut(account, request.auto, goesOut)
 		ref.noteClaudeResetClaimSent(account.ID, time.Now())
 		claim, claimErr = agentclaude.ClaimReset(work, ref.client, account.Token, resetProfile.OrganizationUUID, grant.ID, requestID)
 		// A 429 touched nothing: wait it out and resend the SAME request_id,
@@ -575,27 +638,18 @@ func (s Server) claudeReset(work, caller context.Context, request ClaudeResetReq
 	if claimErr != nil {
 		response.Error = claimErr.Error()
 	}
-	// The request_id's life follows Claude Code's: a settled answer lets it
-	// go; a claim that may have landed keeps it; auth_error, rate_limited
-	// and cooldown keep an earlier unconfirmed claim's id but record none of
-	// their own.
-	switch {
-	case claim.Settled():
-		ref.forgetClaudeResetRequest(profile.Name, grant.ID)
-	case claim.MayHaveLanded():
-		response.Unconfirmed = true
-	case reused:
-		response.Unconfirmed = true
-	default:
-		ref.forgetClaudeResetRequest(profile.Name, grant.ID)
-	}
+	// As Claude Code keeps a request_id: a settled answer ends the claim, one that
+	// may have landed stays open, and so does an earlier one after an auth_error,
+	// rate_limited or cooldown.
+	stands := asks && !proven && !claim.Settled()
+	response.Unconfirmed = claim.MayHaveLanded() || stands
 	// A reset -- or an unconfirmed answer that says what it cleared, which
 	// Claude Code applies too -- drops the marks and reads the account again.
 	// Whatever the answer, no block read before this POST is gone by again
 	// (noteClaudeResetClaimSent): the next call reads live.
 	landed := claim.Result == agentclaude.ResetResultReset || (claim.MayHaveLanded() && len(claim.Cleared) > 0)
-	ref.history().finishClaim(draft, string(claim.Result), landed)
-	if claim.Result == agentclaude.ResetResultReset {
+	switch {
+	case claim.Result == agentclaude.ResetResultReset:
 		// Anthropic says it used the reset: the daemon knows what that did to
 		// the block it went by and to the meters the claim gave back, before
 		// any reading (§102.1).
@@ -603,9 +657,39 @@ func (s Server) claudeReset(work, caller context.Context, request ClaudeResetReq
 			kind: string(grant.Kind()), block: claudeBlockAfterClaim(state.status, grant.ID, time.Now()),
 			before: state.windows, beforeAt: state.at, meters: claudeGivenBack(claim.Cleared, grant.Clears),
 		})
+	case asks && claim.Result == agentclaude.ResetResultAlreadyUsed:
+		// By the earlier claim, whose request this was.
+		landed = true
+		response.Result, response.FoundUsed = agentclaude.ResetResultReset, true
+	case claim.MayHaveLanded():
+		// One reading now may tell what the answer did not.
+		sent := s.autoResetLatchNow(key, nil)
+		response.Lost = sent.lost(false)
+		var after claudeResetState
+		if landed {
+			response.WindowsAfter, response.readAfter = s.afterClaudeReset(work, account)
+			after = ref.cachedClaudeResetState(account.ID, account.Token)
+		} else {
+			after, _ = s.readClaudeResetStatus(work, caller, account, &resetPacer{})
+		}
+		if after.status != nil && sent.fate(sent.claudeListing(ref.sharedAutoResets(), after)) == claimUsed {
+			s.claudeResetFoundUsed(account, after, &response)
+		}
 	}
-	if landed {
+	if !response.Unconfirmed && !response.FoundUsed {
+		response.Lost = nil
+	}
+	ref.history().finishClaim(draft, string(claim.Result), landed || response.FoundUsed)
+	if landed && !claim.MayHaveLanded() {
 		response.WindowsAfter, response.readAfter = s.afterClaudeReset(work, account)
+	}
+	if request.auto == nil {
+		used, record := response.Result == agentclaude.ResetResultReset, s.autoResetLatchNow(key, nil)
+		if stands && !claim.MayHaveLanded() {
+			record = earlier // this request used nothing, and says nothing about the one before
+		}
+		s.claimEnds(key, record, claimAnswer{landed: used, refused: !used && !response.Unconfirmed, outcome: "Anthropic answered " + claim.Result,
+			told: caller.Err() == nil, after: response.WindowsAfter, read: response.readAfter})
 	}
 	if s.Logger != nil {
 		after := ""
@@ -631,18 +715,10 @@ func (s Server) claudeReset(work, caller context.Context, request ClaudeResetReq
 // (§99). It returns the windows read and how the read went.
 func (s Server) afterClaudeReset(ctx context.Context, account accounts.Account) ([]accounts.UsageWindow, resetReadAfter) {
 	ref := s.AccountRef
-	// Every read that starts after forgetUsageWindows below is measured
-	// after this.
+	// Every read that starts after releaseAfterReset is measured after this.
 	read := resetReadAfter{asked: time.Now()}
-	if s.SchedulerRef != nil {
-		s.SchedulerRef.ClearExhausted(schedulerAccountProvider(accounts.ProviderClaude), account.ID)
-		s.SchedulerRef.SetUpdatedAt(time.Time{})
-	}
-	// The 429 that set the marks also paused the account's admission gate.
-	s.admissionGate().clearAccount(schedulerAccountProvider(accounts.ProviderClaude), account.ID)
-	ref.forgetUsageWindows(account)
+	s.releaseAfterReset(account)
 	ref.forgetClaudeResetStatus(account.ID)
-	ref.InvalidateUsageStatusCache()
 	var windows []accounts.UsageWindow
 	windows, _, read.measuredAt, read.servedOver, read.err = ref.fetchUsageWindowsCachedReason(withReadAfterClaim(ctx), ref.client, account)
 	s.armClaimFollowUp(account, read)
@@ -654,6 +730,17 @@ func (s Server) afterClaudeReset(ctx context.Context, account accounts.Account) 
 	}
 	ref.InvalidateUsageStatusCache()
 	return displayClaudeWindows(windows), read
+}
+
+// claudeResetFoundUsed answers a claim with state, a reading after it that shows
+// its reset used. That reading stands for the one that follows a landed claim.
+func (s Server) claudeResetFoundUsed(account accounts.Account, state claudeResetState, response *ClaudeResetResponse) {
+	response.Result, response.FoundUsed, response.Unconfirmed = agentclaude.ResetResultReset, true, false
+	response.WindowsAfter, response.readAfter = state.windows, resetReadAfter{asked: state.at, measuredAt: state.at}
+	if info := agentclaude.ResetInfo(state.status, time.Now()); info != nil {
+		response.ResetsLeftAfter = info.Remaining
+	}
+	s.releaseAfterReset(account)
 }
 
 // displayClaudeWindows keeps the meters a person reads (5h, 7d, the model
@@ -786,47 +873,6 @@ func claudeResetGrantUnusable(grant agentclaude.ResetGrant, status *agentclaude.
 		return why
 	}
 	return ""
-}
-
-// claudeResetRequestID is the request_id for a claim on (account, grant): the
-// caller's, else the one an unconfirmed claim on the same grant minted in the
-// last 10 minutes, else a new one. It is recorded before it is returned, so
-// it is on record before the POST goes out; its time is stamped only when the
-// id changes, so reuse never slides the 10-minute window. reused reports an
-// id that an earlier claim already sent.
-func (r *AccountRef) claudeResetRequestID(account, grantID, requested string, now time.Time) (requestID string, reused bool, err error) {
-	key := account + "\x00" + grantID
-	r.claudeResetMu.Lock()
-	defer r.claudeResetMu.Unlock()
-	if r.claudeResetPending == nil {
-		r.claudeResetPending = map[string]pendingClaudeResetClaim{}
-	}
-	pending, havePending := r.claudeResetPending[key]
-	if havePending && now.Sub(pending.at) >= claudeResetPendingTTL {
-		havePending = false
-	}
-	requestID = requested
-	if requestID == "" && havePending {
-		requestID = pending.requestID
-	}
-	if requestID == "" {
-		minted, err := agentclaude.NewResetRequestID()
-		if err != nil {
-			return "", false, err
-		}
-		requestID = minted
-	}
-	reused = havePending && pending.requestID == requestID
-	if !reused {
-		r.claudeResetPending[key] = pendingClaudeResetClaim{requestID: requestID, at: now}
-	}
-	return requestID, reused, nil
-}
-
-func (r *AccountRef) forgetClaudeResetRequest(account, grantID string) {
-	r.claudeResetMu.Lock()
-	defer r.claudeResetMu.Unlock()
-	delete(r.claudeResetPending, account+"\x00"+grantID)
 }
 
 // claudeResetStatusEntry is one account's saved reset as Claude Code's own

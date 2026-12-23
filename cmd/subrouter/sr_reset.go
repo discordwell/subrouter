@@ -713,6 +713,10 @@ type remoteResetResult struct {
 	// (PATCHES §46.8).
 	EarlyUse bool   `json:"early_use,omitempty"`
 	Error    string `json:"error,omitempty"`
+	// Lost is a redeem whose answer got lost, and FoundUsed that a reading after it
+	// shows the credit used (PATCHES §170.5).
+	Lost      *proxy.LostClaim `json:"lost,omitempty"`
+	FoundUsed bool             `json:"found_used,omitempty"`
 	// Display names the account for people when the caller knows it; Email
 	// holds the server's stable account ID.
 	Display string `json:"-"`
@@ -746,6 +750,8 @@ func resetResultLine(res remoteResetResult) string {
 		b.WriteString(res.Email)
 	}
 	switch {
+	case res.Lost != nil && !res.FoundUsed:
+		b.WriteString(": " + lostClaimLine(*res.Lost, false, "reset credit", "", orPlaceholder(res.Lost.Why, res.Error)))
 	case res.Error != "":
 		b.WriteString(": ")
 		b.WriteString(res.Error)

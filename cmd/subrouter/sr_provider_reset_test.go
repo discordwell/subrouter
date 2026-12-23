@@ -838,10 +838,64 @@ func TestProviderResetNamesAnAccountExactly(t *testing.T) {
 	}
 }
 
+// What the command says of a claim whose answer got lost: that the reset is used,
+// or that nobody knows, and what the same command does then. Only the first counts
+// as claimed. Codex the same.
+func TestALostAnswerIsSaidInPlainWords(t *testing.T) {
+	at := time.Date(2026, 12, 23, 10, 15, 0, 0, time.Local)
+	then := at.Format("Mon Jan 2 15:04 MST")
+	one := 1
+	for _, c := range []struct {
+		name   string
+		lost   proxy.LostClaim
+		found  bool
+		err    string
+		claude string
+		codex  string
+	}{
+		{"this claim, found", proxy.LostClaim{At: at, Kind: "week"}, true, "",
+			"held (local): week reset claimed — the answer got lost, but Anthropic's usage page shows it used; 7d 0% used; 1 reset left",
+			"codex@example.com (local): reset credit claimed — the answer got lost, but the account's list of credits shows it used"},
+		{"this claim, not known", proxy.LostClaim{At: at, Kind: "week"}, false, "claim failed: 502 Bad Gateway",
+			"held (local): not known whether the week reset was used: claim failed: 502 Bad Gateway. " + resetAskAgain,
+			"codex@example.com (local): not known whether the reset credit was used: claim failed: 502 Bad Gateway. " + resetAskAgain},
+		{"the one before, found", proxy.LostClaim{At: at, Kind: "fable", Before: true, Automatic: true}, true, "",
+			"held (local): Fable reset claimed by the daemon itself at " + then + " — its answer got lost, but Anthropic's usage page shows it used; no other reset was used; 7d 0% used; 1 reset left",
+			"codex@example.com (local): reset credit claimed by the daemon itself at " + then + " — its answer got lost, but the account's list of credits shows it used; no other reset was used"},
+		{"the one before, not known", proxy.LostClaim{At: at, Before: true, Why: "nobody can read the page"}, false, "a longer sentence",
+			"held (local): still not known whether the reset claimed at " + then + " was used: nobody can read the page. No other reset was used. " + resetAskAgain,
+			"codex@example.com (local): still not known whether the reset credit claimed at " + then + " was used: nobody can read the page. No other reset was used. " + resetAskAgain},
+	} {
+		response := proxy.ClaudeResetResponse{Account: "held", Lost: &c.lost, FoundUsed: c.found, Unconfirmed: !c.found, Error: c.err}
+		if c.found {
+			response.Result, response.ResetsLeftAfter = "reset", &one
+			response.WindowsAfter = []accounts.UsageWindow{{Name: "7d"}}
+		}
+		if line, claimed := claudeResetOutcome(response, "held", "local", providerResetOptions{}, time.Now()); line != c.claude || claimed != c.found {
+			t.Errorf("%s: %v\n got %s\nwant %s", c.name, claimed, line, c.claude)
+		}
+		lost, _ := json.Marshal(c.lost)
+		codex := &resetDaemonFake{t: t, statuses: []remoteServerUsageStatus{{ID: "codex@example.com", Email: "codex@example.com",
+			Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, AuthChecked: true, AuthValid: true,
+			Windows: []accounts.UsageWindow{{Name: "secondary", UsedPercent: 100, LimitWindowSeconds: 604800, ResetAfterSeconds: 200000}}}},
+			codexRedeem: fmt.Sprintf(`{"reset":%d,"results":[{"email":"codex@example.com","reset":%v,"found_used":%v,"error":%q,"lost":%s}]}`,
+				map[bool]int{true: 1}[c.found], c.found, c.found, c.err, lost)}
+		got, err := runReset(t, resetMachine(t, codex), strings.NewReader(""), "codex", "reset", "codex@example.com")
+		if err != nil {
+			got = err.Error()
+		}
+		if got = strings.TrimSuffix(strings.TrimSpace(got), " — 7d 100% used"); got != c.codex || (err == nil) != c.found {
+			t.Errorf("%s, Codex: %v\n got %s\nwant %s", c.name, err, got, c.codex)
+		}
+		if older := resetResultLine(remoteResetResult{Email: "codex@example.com", Error: c.err, Lost: &c.lost, FoundUsed: c.found}); !c.found && older != "  "+strings.Replace(c.codex, " (local)", "", 1) {
+			t.Errorf("%s, sr reset: %s", c.name, older)
+		}
+	}
+}
+
 // Every result the daemon can report maps to one line carrying Anthropic's
 // result and reason verbatim, and only "reset" counts as claimed. unavailable
-// and a 5xx or unanswered error "may have landed", never "not claimed"; the
-// request id is promised only when the daemon kept it.
+// and a 5xx or unanswered error "may have landed", never "not claimed".
 func TestClaudeResetOutcomeLines(t *testing.T) {
 	opts := providerResetOptions{provider: accounts.ProviderClaude, account: "held"}
 	for _, tc := range []struct {
@@ -858,12 +912,11 @@ func TestClaudeResetOutcomeLines(t *testing.T) {
 		{"cooldown", "cooldown", "", false, 0, []string{"not claimed: Anthropic answered cooldown until 2026-09-30T00:00:00Z"}, []string{"may still have landed"}},
 		{"surface", "ineligible", "surface", false, 0, []string{"not claimed: Anthropic answered ineligible (surface)", "claude.ai can claim it"}, nil},
 		{"cli_version", "ineligible", "cli_version", false, 0, []string{"presents claude-cli/", "SUBROUTER_CLAUDE_CODE_VERSION"}, nil},
-		{"unavailable", "unavailable", "reset_unconfirmed", true, 0, []string{"may have landed — Anthropic answered unavailable (reset_unconfirmed)", "resends request id req-9", resetLandedCheck}, []string{"not claimed", "dry-run"}},
+		{"unavailable", "unavailable", "reset_unconfirmed", true, 0, []string{"may have landed — Anthropic answered unavailable (reset_unconfirmed)", resetLandedCheck}, []string{"not claimed", "dry-run"}},
 		{"auth_error", "auth_error", "", false, 401, []string{"not claimed: Anthropic refused the account's token (HTTP 401); not refreshed or retried"}, []string{"may still have landed"}},
-		{"auth_error after an unconfirmed claim", "auth_error", "", true, 401, []string{"an earlier claim may still have landed", "req-9"}, nil},
 		{"rate_limited", "rate_limited", "", false, 429, []string{"not claimed: Anthropic still rate-limited the claim (HTTP 429)", "nothing was used"}, []string{"req-9", "may"}},
-		{"error 5xx", "error", "", true, 502, []string{"may have landed — no definite answer: claim failed: 502", "req-9"}, []string{"not claimed"}},
-		{"error 4xx", "error", "", true, 400, []string{"held (server home): most likely not claimed: claim failed: 502", "keeps request id req-9"}, []string{"may have landed", "earlier"}},
+		{"error 5xx", "error", "", true, 502, []string{"may have landed — no definite answer: claim failed: 502"}, []string{"not claimed"}},
+		{"error 4xx", "error", "", true, 400, []string{"held (server home): most likely not claimed: claim failed: 502"}, []string{"may have landed", "earlier"}},
 	} {
 		response := proxy.ClaudeResetResponse{Account: "held", Claimed: true, Result: tc.result, Reason: tc.reason, RequestID: "req-9",
 			CooldownUntil: "2026-09-30T00:00:00Z", HTTPStatus: tc.httpStatus, Error: "claim failed: 502", Unconfirmed: tc.unconfirmed}

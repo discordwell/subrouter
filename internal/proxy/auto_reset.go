@@ -1119,7 +1119,11 @@ func (s Server) autoResetNextFor(account accounts.Account, row *AccountUsageStat
 	}
 	if accountProviderOrCodex(account) == accounts.ProviderCodex {
 		if moment == autoResetBeforeExpiry {
-			return s.AccountRef.sharedHeldResets().nextCredit(account.ID, now)
+			next := s.AccountRef.sharedHeldResets().nextCredit(account.ID, now)
+			if again, ok := s.claimAgain(account, now); ok && next.none != "" {
+				return again
+			}
+			return next
 		}
 		reset := block
 		if reset == nil && row != nil {
@@ -1135,14 +1139,8 @@ func (s Server) autoResetNextFor(account accounts.Account, row *AccountUsageStat
 	}
 	state := s.AccountRef.cachedClaudeResetState(account.ID, account.Token)
 	if state.status == nil {
-		// A claim outdates every block read before it, and an idle daemon reads
-		// none after it. When it used nothing, its reset is still the one to
-		// claim, and the claim reads the block before it sends (§160.2).
-		if moment == autoResetBeforeExpiry {
-			last := s.autoResetLatchNow(autoResetKey(account), nil)
-			if _, soon := aboutToExpire(last.ExpiresAt, now); soon && last.usedNothing() {
-				return autoResetNext{kind: autoResetKind(last.Kind), id: last.Reset, expiresAt: last.ExpiresAt}
-			}
+		if again, ok := s.claimAgain(account, now); ok && moment == autoResetBeforeExpiry {
+			return again
 		}
 		next := autoResetNext{none: "the account's saved resets have not been read"}
 		// The hold outlives a block that cannot be read (resetHeldUntil).
@@ -1164,14 +1162,17 @@ func (s Server) autoResetNextFor(account accounts.Account, row *AccountUsageStat
 	if _, soon := aboutToExpire(grant.EndsAt, now); moment == autoResetBeforeExpiry && firstSoon && !soon {
 		return autoResetNext{none: "the reset about to expire is not the one Anthropic offers next, and only that one can be claimed", expiresAt: first.ExpiresAt}
 	}
-	next := autoResetNext{kind: autoResetKindUnknown, id: grant.ID, expiresAt: grant.EndsAt, what: "clears " + strings.Join(grant.Clears, ", ")}
-	switch grant.Kind() {
-	case agentclaude.ResetKindWeek:
-		next.kind = autoResetKindWeek
-	case agentclaude.ResetKindFable:
-		next.kind = autoResetKindFable
-	}
-	return next
+	return autoResetNext{kind: claudeKind(*grant), id: grant.ID, expiresAt: grant.EndsAt, what: "clears " + strings.Join(grant.Clears, ", ")}
+}
+
+// claimAgain is the reset of the account's last claim when that is about to expire
+// and used nothing as far as anybody knows. A claim outdates every block read
+// before it, an idle daemon reads none after it, and a restart forgets the list of
+// credits. The claim reads before it sends (§160.2, §170.4).
+func (s Server) claimAgain(account accounts.Account, now time.Time) (autoResetNext, bool) {
+	last := s.autoResetLatchNow(autoResetKey(account), nil)
+	_, soon := aboutToExpire(last.ExpiresAt, now)
+	return autoResetNext{kind: autoResetKind(last.Kind), id: last.Reset, expiresAt: last.ExpiresAt}, soon && (last.usedNothing() || last.open(now))
 }
 
 // claudeGrantWaitsOnlyForALimit reports a next grant whose block says it

@@ -750,6 +750,31 @@ func printClaudeResetPreview(out io.Writer, holder resetHolder, preview proxy.Cl
 // landed: the Resets column (the 1x reset column before PATCHES §113).
 const resetLandedCheck = "`sr status` shows whether it landed (the Resets column)"
 
+// resetAskAgain is what the same command does after a claim whose answer got lost,
+// on a daemon that says which claim that is (proxy.LostClaim).
+const resetAskAgain = "Run the same command again in a few minutes: it finds out, and uses this same reset or none"
+
+// lostClaimLine is what is known of a claim of what ("week reset") whose answer got
+// lost: that page shows its reset used, or nothing yet, and why.
+func lostClaimLine(lost proxy.LostClaim, found bool, what, page, why string) string {
+	when := ""
+	if lost.Before {
+		when = " at " + lost.At.Local().Format("Mon Jan 2 15:04 MST")
+		if lost.Automatic {
+			when = " by the daemon itself" + when
+		}
+	}
+	switch {
+	case found && lost.Before:
+		return what + " claimed" + when + " — its answer got lost, but " + page + " shows it used; no other reset was used"
+	case found:
+		return what + " claimed — the answer got lost, but " + page + " shows it used"
+	case lost.Before:
+		return "still not known whether the " + what + " claimed" + when + " was used: " + why + ". No other reset was used. " + resetAskAgain
+	}
+	return "not known whether the " + what + " was used: " + why + ". " + resetAskAgain
+}
+
 // providerResetShortWaste is how close the 5h window's own reset makes a
 // reset spent only on it mostly wasted.
 const providerResetShortWaste = time.Hour
@@ -888,15 +913,27 @@ func claudeResetOutcome(result proxy.ClaudeResetResponse, account, label string,
 	if result.Reason != "" {
 		reason = " (" + result.Reason + ")"
 	}
-	requestID := ""
-	if result.Unconfirmed && result.RequestID != "" {
-		requestID = "; the same daemon resends request id " + result.RequestID + " on a retry within 10 minutes"
+	check := "; " + resetLandedCheck // from a daemon that names no lost claim (before PATCHES §170.5)
+	if lost := result.Lost; lost != nil {
+		what, why := "reset", orPlaceholder(lost.Why, orPlaceholder(result.Refusal, orPlaceholder(result.Error, "Anthropic answered "+result.Result+reason)))
+		switch agentclaude.ResetKind(lost.Kind) {
+		case agentclaude.ResetKindWeek:
+			what = "week reset"
+		case agentclaude.ResetKindFable:
+			what = "Fable reset"
+		}
+		if !result.FoundUsed {
+			return who + ": " + lostClaimLine(*lost, false, what, "", why) + waited, false
+		}
+		line := who + ": " + lostClaimLine(*lost, true, what, "Anthropic's usage page", "")
+		if meters := claudeResetBeforeAfter(result.Windows, result.WindowsAfter); meters != "" {
+			line += "; " + meters
+		}
+		if result.ResetsLeftAfter != nil {
+			line += "; " + resetsLeftText(*result.ResetsLeftAfter)
+		}
+		return line + waited, true
 	}
-	earlier := ""
-	if result.Unconfirmed {
-		earlier = "; an earlier claim may still have landed" + requestID
-	}
-	check := "; " + resetLandedCheck
 	switch result.Result {
 	case agentclaude.ResetResultReset:
 		// The "before" meters and the early-use note are as of the block the
@@ -945,28 +982,23 @@ func claudeResetOutcome(result proxy.ClaudeResetResponse, account, label string,
 		if result.AnsweredResult != "" {
 			answered = ", result " + strconvQuote(result.AnsweredResult)
 		}
-		return who + ": may have landed — Anthropic answered unavailable" + reason + answered + requestID + check + waited, false
+		return who + ": may have landed — Anthropic answered unavailable" + reason + answered + check + waited, false
 	case agentclaude.ResetResultError:
 		detail := orPlaceholder(result.Error, "no detail")
 		if result.HTTPStatus >= 400 && result.HTTPStatus < 500 {
 			// Anthropic read the claim and turned it down. Claude Code still
-			// files it under "could not confirm", and the daemon keeps THIS
-			// claim's request_id.
-			kept := ""
-			if result.Unconfirmed && result.RequestID != "" {
-				kept = "; the daemon keeps request id " + result.RequestID + " for a retry within 10 minutes"
-			}
-			return who + ": most likely not claimed: " + detail + kept + check + waited, false
+			// files it under "could not confirm".
+			return who + ": most likely not claimed: " + detail + check + waited, false
 		}
-		return who + ": may have landed — no definite answer: " + detail + requestID + check + waited, false
+		return who + ": may have landed — no definite answer: " + detail + check + waited, false
 	case agentclaude.ResetResultAuthError:
 		status := ""
 		if result.HTTPStatus != 0 {
 			status = fmt.Sprintf(" (HTTP %d)", result.HTTPStatus)
 		}
-		return who + ": not claimed: Anthropic refused the account's token" + status + "; not refreshed or retried, check it in `sr status`" + earlier + waited, false
+		return who + ": not claimed: Anthropic refused the account's token" + status + "; not refreshed or retried, check it in `sr status`" + waited, false
 	case agentclaude.ResetResultRateLimited:
-		return who + ": not claimed: Anthropic still rate-limited the claim (HTTP 429)" + waited + "; nothing was used, try again in a few minutes" + earlier, false
+		return who + ": not claimed: Anthropic still rate-limited the claim (HTTP 429)" + waited + "; nothing was used, try again in a few minutes", false
 	case agentclaude.ResetResultIneligible:
 		line := who + ": not claimed: Anthropic answered ineligible" + reason
 		switch result.Reason {
@@ -982,7 +1014,7 @@ func claudeResetOutcome(result proxy.ClaudeResetResponse, account, label string,
 		if result.CooldownUntil != "" {
 			until = " until " + result.CooldownUntil
 		}
-		return who + ": not claimed: Anthropic answered cooldown" + reason + until + earlier + waited, false
+		return who + ": not claimed: Anthropic answered cooldown" + reason + until + waited, false
 	case "":
 		why := orPlaceholder(result.Refusal, orPlaceholder(result.Error, "the daemon sent nothing"))
 		if result.StatusSource == "cache" && result.Refusal != "" {
@@ -991,7 +1023,7 @@ func claudeResetOutcome(result proxy.ClaudeResetResponse, account, label string,
 		return who + ": not claimed: " + why + waited, false
 	default:
 		// already_used, not_limited, and anything newer: verbatim.
-		return who + ": not claimed: Anthropic answered " + result.Result + reason + earlier + waited, false
+		return who + ": not claimed: Anthropic answered " + result.Result + reason + waited, false
 	}
 }
 
@@ -1069,10 +1101,16 @@ func (r srRunner) codexResetAt(ctx context.Context, opts providerResetOptions, h
 		fmt.Fprintf(r.out, "%s — 7d %s (dry run; nothing was redeemed)\n", line, longUsageSummary(before))
 		return nil
 	}
+	if result.Lost != nil && !result.FoundUsed {
+		return errors.New(who + ": " + lostClaimLine(*result.Lost, false, "reset credit", "", orPlaceholder(result.Lost.Why, result.Error)))
+	}
 	if !result.Reset || payload.Reset == 0 {
 		return fmt.Errorf("%s: not redeemed: %s%s", who, orPlaceholder(result.Error, "the daemon redeemed nothing"), codexOlderDaemonHint(result))
 	}
 	line := who + ": reset credit redeemed"
+	if result.Lost != nil {
+		line = who + ": " + lostClaimLine(*result.Lost, true, "reset credit", "the account's list of credits", "")
+	}
 	if was, ok := codexWeeklyPercent(before); ok {
 		meters := fmt.Sprintf("7d %g%%", was)
 		if now, ok := codexWeeklyPercent(result.WindowsAfter); ok && now != was {
