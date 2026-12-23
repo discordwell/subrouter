@@ -470,8 +470,10 @@ type codexClaimFake struct {
 	consumes int
 	creates  int
 	served   []string
-	// consumeStatus, when set, answers a consume with that status instead.
+	// consumeStatus, when set, answers a consume with that status and consumeBody
+	// instead.
 	consumeStatus int
+	consumeBody   string
 	// outputFirst makes a socket turn forward output before its refusal.
 	outputFirst bool
 	// unknownAfterFirstList lists every credit with a reset_type this daemon
@@ -620,7 +622,7 @@ func (f *codexClaimFake) chatgpt(req *http.Request) (*http.Response, error) {
 	case "/backend-api/wham/rate-limit-reset-credits/consume":
 		f.consumes++
 		if f.consumeStatus != 0 {
-			return respond(f.consumeStatus, []byte(`{"error":"no"}`))
+			return respond(f.consumeStatus, []byte(cmp.Or(f.consumeBody, `{"error":"no"}`)))
 		}
 		var consume struct {
 			CreditID string `json:"credit_id"`

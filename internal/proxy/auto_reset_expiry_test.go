@@ -956,3 +956,49 @@ func TestACodexCreditAboutToExpireIsRedeemedWhenItAddsTime(t *testing.T) {
 		t.Fatalf("the decision says %q, want nothing sent", reason)
 	}
 }
+
+// The bug of §170.1: one refusal by OpenAI, a 429 too, ended the last hour's tries
+// for a Codex credit, and a refusal by a code in a 200 was even taken for a redeem.
+// Neither uses a credit (§93.4), so the consume is sent again after ten minutes, and
+// the credit is redeemed once when OpenAI accepts. An answer that leaves it open
+// whether the credit was used gets no second request.
+func TestARefusedConsumeIsTriedAgainInTheLastHour(t *testing.T) {
+	for _, c := range []struct {
+		status int
+		body   string
+		again  bool
+	}{
+		{http.StatusTooManyRequests, `{}`, true},
+		{http.StatusUnauthorized, `{}`, true},
+		{http.StatusBadRequest, `{}`, true},
+		{http.StatusOK, `{"code":"nothing_to_reset","windows_reset":0}`, true},
+		{http.StatusOK, `{"code":"no_credit","windows_reset":0}`, true},
+		{http.StatusOK, `{"code":"a_code_nobody_knows"}`, false},
+		{http.StatusBadGateway, `{}`, false},
+	} {
+		t.Run(fmt.Sprint(c.status, c.body), func(t *testing.T) {
+			f := expiringCodex(t, &codexClaimAccount{used: 60, resetAfter: 5 * 24 * 3600, credits: []accounts.RateLimitResetCredit{
+				autoResetTestCredit("credit-soon", 59*time.Minute), autoResetTestCredit("credit-late", 20*24*time.Hour)}})
+			f.consumeStatus, f.consumeBody = c.status, c.body
+			f.passAt(0)
+			f.wantConsumes("59 minutes before the expiry", 1)
+			if verdict := f.decision(heldCodex).Verdict; verdict != map[bool]AutoResetVerdict{true: AutoResetFailed, false: AutoResetMayHaveLanded}[c.again] {
+				t.Fatalf("after the answer the row says %s", verdict)
+			}
+			f.consumeStatus = 0
+			f.passAt(9 * time.Minute)
+			f.wantConsumes("inside ten minutes of the answer", 1)
+			for in := 11 * time.Minute; in < 58*time.Minute; in += time.Minute {
+				f.passAt(in)
+			}
+			want, soon := 1, "available"
+			if c.again {
+				want, soon = 2, "redeemed"
+			}
+			f.wantConsumes("by the end of the hour", want)
+			if held := f.accounts[heldCodex].credits; held[0].Status != soon || held[1].Status != "available" {
+				t.Fatalf("the credits read %+v, want credit-soon %s and credit-late left", held, soon)
+			}
+		})
+	}
+}

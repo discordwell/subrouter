@@ -91,7 +91,9 @@ type autoResetClaimResult struct {
 	// unsure: the provider's answer leaves it unknown whether the reset was
 	// used.
 	unsure bool
-	// refused: Anthropic's answer says the claim used nothing (resetRefusals).
+	// refused: the provider's answer says the claim used nothing: one of
+	// resetRefusals from Anthropic, RateLimitResetConsumeError.UsedNothing from
+	// OpenAI.
 	refused bool
 	reason  string
 }
@@ -220,8 +222,9 @@ type autoResetLatch struct {
 	// of a worker that left in the middle of one: such a claim counts as sent.
 	Finished bool `json:"finished"`
 	Sent     bool `json:"sent"`
-	// Refused is a sent claim that Anthropic said used nothing. A record from a
-	// build before §160.2 never says so, and counts as one that may have landed.
+	// Refused is a sent claim that the provider said used nothing. A record from a
+	// build before §160.2, for Codex before §170.1, never says so, and counts as one
+	// that may have landed.
 	Refused bool `json:"refused,omitempty"`
 	// ExpiresAt is when Reset expires.
 	ExpiresAt string `json:"expires_at,omitempty"`
@@ -236,7 +239,7 @@ type autoResetLatch struct {
 	Outcome string    `json:"outcome,omitempty"`
 }
 
-// usedNothing is a finished claim that sent nothing, or that Anthropic refused.
+// usedNothing is a finished claim that sent nothing, or that the provider refused.
 func (l autoResetLatch) usedNothing() bool {
 	return l.Finished && (!l.Sent || l.Refused)
 }
@@ -665,8 +668,8 @@ func (s Server) autoResetClaimCodex(account accounts.Account, f autoResetFacts) 
 		}
 		s.AccountRef.InvalidateUsageStatusCache()
 		return autoResetClaimResult{landed: true, sent: true, reason: "the credit " + credit + " was redeemed"}, result.WindowsAfter, result.readAfter
-	case sent && result.consumeStatus >= 400 && result.consumeStatus < 500:
-		return autoResetClaimResult{sent: true, reason: "the consume was refused (" + result.Error + "), so no credit was used"}, nil, resetReadAfter{}
+	case sent && result.usedNothing:
+		return autoResetClaimResult{sent: true, refused: true, reason: "the consume was refused (" + result.Error + "), so no credit was used"}, nil, resetReadAfter{}
 	case sent:
 		return autoResetClaimResult{sent: true, unsure: true, reason: "the consume did not come back as a redeem (" + result.Error + "); it may have landed"}, nil, resetReadAfter{}
 	}

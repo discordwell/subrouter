@@ -164,29 +164,34 @@ func TestFirstAvailableRateLimitResetCreditNone(t *testing.T) {
 }
 
 func TestRedeemRateLimitResetListsThenConsumes(t *testing.T) {
-	var consumed bool
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		switch {
-		case strings.HasSuffix(r.URL.Path, "/consume"):
-			consumed = true
-			_, _ = w.Write([]byte(`{"code":"reset","credit":{"id":"RateLimitResetCredit_abc","status":"redeemed"}}`))
-		default:
-			_, _ = w.Write([]byte(`{"credits":[{"id":"RateLimitResetCredit_abc","status":"available"}]}`))
-		}
-	}))
-	defer srv.Close()
-	useResetTestServer(t, srv)
+	for _, answer := range []string{
+		`{"code":"reset","credit":{"id":"RateLimitResetCredit_abc","status":"redeemed"}}`,
+		`{"code":"reset","windows_reset":1}`, // as Codex's own client reads it
+	} {
+		var consumed bool
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case strings.HasSuffix(r.URL.Path, "/consume"):
+				consumed = true
+				_, _ = w.Write([]byte(answer))
+			default:
+				_, _ = w.Write([]byte(`{"credits":[{"id":"RateLimitResetCredit_abc","status":"available"}]}`))
+			}
+		}))
+		defer srv.Close()
+		useResetTestServer(t, srv)
 
-	credit, err := RedeemRateLimitReset(context.Background(), srv.Client(), oauthAccountForTest())
-	if err != nil {
-		t.Fatalf("Redeem: %v", err)
-	}
-	if !consumed {
-		t.Error("consume endpoint was never called")
-	}
-	if credit.Status != "redeemed" {
-		t.Errorf("status = %q", credit.Status)
+		credit, err := RedeemRateLimitReset(context.Background(), srv.Client(), oauthAccountForTest())
+		if err != nil {
+			t.Fatalf("Redeem: %v", err)
+		}
+		if !consumed {
+			t.Error("consume endpoint was never called")
+		}
+		if credit.ID != "RateLimitResetCredit_abc" || credit.Status != "redeemed" {
+			t.Errorf("after %s the credit redeemed is %+v", answer, credit)
+		}
 	}
 }
 

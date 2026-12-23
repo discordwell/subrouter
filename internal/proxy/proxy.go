@@ -6704,10 +6704,9 @@ type RateLimitResetResult struct {
 	// expiring, pool_blocked); empty for manual redeems.
 	Reason string `json:"reason,omitempty"`
 	Error  string `json:"error,omitempty"`
-	// consumeStatus is the status a failed consume was answered with, 0 when
-	// none came back: §93.4 tells a refusal (4xx) from a consume that may
-	// have landed.
-	consumeStatus int
+	// usedNothing is a consume that was refused; one that failed otherwise may
+	// have landed (§93.4).
+	usedNothing bool
 	// readAfter is how the read behind WindowsAfter went, for an automatic
 	// claim (§99).
 	readAfter resetReadAfter
@@ -7220,9 +7219,7 @@ func (s Server) redeemAccountChecked(ctx context.Context, account accounts.Accou
 		history.finishClaim(draft, err.Error(), false)
 		result.Error = err.Error()
 		var answered *accounts.RateLimitResetConsumeError
-		if errors.As(err, &answered) {
-			result.consumeStatus = answered.StatusCode
-		}
+		result.usedNothing = errors.As(err, &answered) && answered.UsedNothing()
 		return result
 	}
 	history.finishClaim(draft, "redeemed", true)
