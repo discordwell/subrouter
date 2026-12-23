@@ -43,6 +43,7 @@ type World struct {
 	lostBy     []string // the accounts whose claim that was
 	// refusedClaims is how many claims the provider refuses without using a reset.
 	refusedClaims int
+	byHand        bool // resets are used by somebody himself, who may do as he likes
 	// claiming, when set, hears of each reading of an account and of each claim that has just been carried out or refused, and says
 	// how long the provider's answer takes.
 	claiming func(what string) time.Duration
@@ -90,6 +91,8 @@ type Account struct {
 	reads                []time.Time
 	asked                int // how often its usage page was asked
 	claims               []Ask
+	fresh                time.Time // since when it has its whole week, unless something was spent since
+	turned               time.Time // when it last had a turn
 	Behind               time.Duration // for so long after a claim its usage page shows what it showed before
 	before               *Account
 	catchesUp            time.Time // until then nobody can know what a claim gave back
@@ -265,7 +268,7 @@ func (a *Account) jwt(now time.Time) string {
 
 func (a *Account) roll(now time.Time) {
 	for !now.Before(a.WeekRolls) {
-		a.rolled = a.WeekRolls
+		a.rolled, a.fresh = a.WeekRolls, a.WeekRolls
 		a.Week, a.Fable, a.WeekRolls = 0, 0, a.WeekRolls.Add(week)
 		a.lasts(a.rolled)
 	}
@@ -674,6 +677,10 @@ func (w *World) claim(a *Account, body []byte, now time.Time) any {
 		return map[string]any{"result": "already_used", "resets_left": 0, "code": "nothing_to_reset"}
 	}
 	r, used := left[i], a.Week
+	if why := w.squandered(a, r, now); why != "" && !w.byHand {
+		w.judge.broke(resetOnceNeverLapses, "%s of %s is used at %s, %s", r.ID, a.Name, now.UTC().Format("Mon 15:04:05"), why)
+	}
+	a.fresh = now
 	w.tape.line("  provider claims %s of %s, whose week was %d%% used", r.ID, a.Name, int(a.Week))
 	if a.Behind > 0 {
 		before := *a
@@ -753,6 +760,7 @@ func (w *World) next(a *Account, id, model string, now time.Time) Answer {
 				call.Full = append(call.Full, other.Name)
 			}
 		}
+		a.turned = now
 		a.Week += w.burn
 		a.lasts(now)
 		a.Five += w.burn / w.five

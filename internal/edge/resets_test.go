@@ -235,7 +235,7 @@ var resets = []Scenario{
 			{words: "Anthropic has paused the reset", uses: "0", hold: only(one(100, &Reset{ID: "week_reset", Paused: true, Ends: in(20)})), pace: 5, lasts: 4},
 			{words: "only the five hours are used up", uses: "0", hold: only(&Account{Name: "a", Week: 30, Five: 99.9, WeekRolls: hours(100), Resets: []*Reset{reset("week_reset", 500)}}), pace: 1, lasts: 2},
 			{words: "the week is used up twice in a day", uses: "1 1", hold: only(one(100, reset("week_reset_0", 500), reset("week_reset_1", 600))), pace: 20, lasts: 7},
-			{words: "it is used up on an account that is kept for pinned sessions, by one of those", uses: "0", why: "such an account's resets are its owner's own (PATCHES 98)", hold: only(one(100, reset("week_reset", 500))), env: []string{"SUBROUTER_PIN_ONLY_ACCOUNTS=a16"}, pin: "a", pace: 5, lasts: 5},
+			{words: "it is used up on an account that is kept for pinned sessions, by one of those", uses: "0", why: "such an account's resets are its owner's own (PATCHES 98)", hold: only(one(100, reset("week_reset", 50))), env: []string{"SUBROUTER_PIN_ONLY_ACCOUNTS=a16"}, pin: "a", pace: 5, lasts: 5},
 			{words: "it is used up on a machine that may not use resets", uses: "0", why: "nothing is spent unasked", hold: only(one(100, reset("week_reset", 500))), env: []string{"SUBROUTER_AUTO_RESET=0"}, pace: 5, lasts: 5},
 			{words: "it is used up on a machine that nobody told to use resets", uses: "0", why: "nothing is spent unasked", hold: only(one(100, reset("week_reset", 500))), env: []string{"SUBROUTER_AUTO_RESET="}, pace: 5, lasts: 5},
 			{words: "the same for Codex", uses: "0", why: "nothing is spent unasked", hold: only(codexOne(100, reset("credit", 500))), model: gpt, env: []string{"SUBROUTER_AUTO_RESET="}, pace: 5, lasts: 5},
@@ -347,6 +347,7 @@ type hand struct {
 }
 
 func (s *Stage) byHand(all []hand) {
+	s.World.byHand = true
 	for n, h := range all {
 		m, a := s.lab.machine(fmt.Sprintf("m%d", n), "SUBROUTER_AUTO_RESET=", h.env), h.hold
 		m.up()
@@ -423,6 +424,39 @@ func (m *Machine) leaves() {
 	for _, a := range m.accounts() {
 		m.lab.set(a.Name, func(a *Account) { a.Own = true })
 	}
+}
+
+// squandered is why a reset should not have been used now, by the owner's rules in docs/design/rulings.tsv and the books of
+// its provider, or "".
+func (w *World) squandered(a *Account, r *Reset, now time.Time) string {
+	const nearlySpent, last = 99.5, time.Hour + time.Minute
+	meter, name := a.Week, "week"
+	if r.Fable {
+		meter, name = a.Fable, "Fable"
+	}
+	toRoll, toEnd := a.WeekRolls.Sub(now), r.Ends.Sub(now)
+	switch {
+	case a.PinnedOnly:
+		return "and its owner keeps the account for himself"
+	case toEnd <= last && a.Codex && toRoll.Hours()/week.Hours()-(1-a.Week/100) < 0.005:
+		return fmt.Sprintf("and throws away more than it adds: %.1f%% of the week is used, and it rolls in %v", a.Week, toRoll.Round(time.Minute))
+	case toEnd <= last && meter < 1:
+		return fmt.Sprintf("and adds nothing: %.1f%% of its %s is used", meter, name)
+	case toEnd <= last:
+		return ""
+	case meter < nearlySpent:
+		return fmt.Sprintf("%v before it ends, with %.1f%% of its %s used", toEnd.Round(time.Minute), meter, name)
+	case toRoll < day-time.Minute && a.WeekRolls.Add(toRoll).Before(r.Ends):
+		return fmt.Sprintf("%v before the week comes back by itself, and it would have been good for %v after that", toRoll.Round(time.Minute), r.Ends.Sub(a.WeekRolls).Round(time.Minute))
+	case toRoll < day || now.Sub(a.turned) < 75*time.Minute:
+		return ""
+	}
+	for _, b := range w.accounts { // nobody works on it: then one reset at a time
+		if b != a && b.Codex == a.Codex && !b.PinnedOnly && !b.Own && !b.Dead && !b.OnHold && b.Week < 1 && b.Five < 90 && !b.fresh.IsZero() && now.Sub(b.fresh) > 2*time.Minute {
+			return fmt.Sprintf("though nobody worked on the account and %s has had its whole week for %v", b.Name, now.Sub(b.fresh).Round(time.Minute))
+		}
+	}
+	return ""
 }
 
 // used is how often each reset of an account was used.
