@@ -2,7 +2,10 @@
 
 package edge
 
-import "time"
+import (
+	"context"
+	"time"
+)
 
 // Situations in which a person notices a fault that somebody planted in the front on 2026-12-23 and that the net had not seen.
 var unseen = []Scenario{
@@ -83,5 +86,22 @@ var unseen = []Scenario{
 		s.say("the path to the boxes dies without a word under Codex's socket, and new connections work")
 		a := c.SocketTurn()
 		s.say("the next turn has its answer within two minutes: %v", a.Code == 200 && a.Took < 2*time.Minute)
+	}},
+	{"a-chat-leaves-a-full-account-and-its-agent-does-not-wait", virtual, func(s *Stage) {
+		one, _ := s.lab.boxes([]*Account{liked("b1")}, []*Account{disliked("c1")})
+		here := s.lab.tunnelled("here", one)
+		time.Sleep(time.Minute) // until the box knows its token
+		c := here.chat("s1", opus)
+		c.turn()
+		s.set("b1", func(a *Account) { a.Five, a.FiveRolls = 100, time.Now().Add(10*time.Minute) })
+		s.set("c1", func(a *Account) { a.Next = []Answer{{Slow: 30 * time.Second}} })
+		s.say("five hours are used up on the chat's account. It goes on on the other one, and its agent leaves before the answer")
+		soon, leaves := context.WithTimeout(context.Background(), 10*time.Second)
+		c.Turn(soon)
+		leaves()
+		time.Sleep(15 * time.Minute)
+		s.say("the first account has room again, and the chat's cache is on the second")
+		c.turn()
+		c.turn()
 	}},
 }

@@ -119,7 +119,8 @@ func (a Answer) usual() bool { return a == Answer{} }
 // Call is one request that a provider got for a turn.
 type Call struct {
 	At                         time.Time
-	Turn, Account, Model, Kind string // Kind: begun, wall, shed, busy, fault, login, claim
+	Turn, Account, Model, Kind string   // Kind: begun, wall, shed, busy, fault, login, claim
+	Full                       []string // the accounts without room for that model then, when it begun
 }
 
 const (
@@ -239,9 +240,17 @@ func (a *Account) roll(now time.Time) {
 }
 
 // can is whether the account answers this model now. A meter's last percent is nobody's to promise.
+// full reports whether a limit refuses the model now. It starts no new window, as asking the provider would.
+func (a *Account) full(model string, now time.Time) bool {
+	if now.Before(a.FiveRolls) && a.Five >= 99 {
+		return true
+	}
+	return now.Before(a.WeekRolls) && !strings.Contains(model, "haiku") && (a.Week >= 99 || strings.Contains(model, "fable") && a.Fable >= 99)
+}
+
 func (a *Account) can(model string, now time.Time) bool {
 	a.roll(now)
-	if a.Own || a.Dead || a.revoked[a.access] || a.OnHold && !now.Add(2*time.Minute).Before(a.expires) || a.Five >= 99 {
+	if a.Own || a.Dead || a.revoked[a.access] || a.OnHold && !now.Add(2*time.Minute).Before(a.expires) || a.full(model, now) {
 		return false
 	}
 	if strings.Contains(model, "haiku") {
@@ -250,7 +259,7 @@ func (a *Account) can(model string, now time.Time) bool {
 	if a.PinnedOnly || a.Keeps > 0 && a.Week >= 99-a.Keeps && a.WeekRolls.Sub(now) > day {
 		return false // for whoever does not name it
 	}
-	return a.Week < 99 && (!strings.Contains(model, "fable") || a.Fable < 99)
+	return true
 }
 
 // wall is the limit that refuses a model.
@@ -339,7 +348,7 @@ func (w *World) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 			name = a.Name
 		}
 		if id != "" {
-			w.calls = append(w.calls, Call{now, id, name, "", "login"})
+			w.calls = append(w.calls, Call{At: now, Turn: id, Account: name, Kind: "login"})
 			w.tape.line("  provider refuses the login of a turn")
 		}
 		if strings.HasPrefix(path, "chatgpt.com") {
@@ -560,7 +569,7 @@ func (w *World) claim(a *Account, body []byte, now time.Time) any {
 			return a.claimed(r, now)
 		}
 	}
-	w.calls = append(w.calls, Call{now, "", a.Name, "", "claim"})
+	w.calls = append(w.calls, Call{At: now, Account: a.Name, Kind: "claim"})
 	left := a.held(now)
 	i := slices.IndexFunc(left, func(r *Reset) bool { return strings.Contains(string(body), `"`+r.ID+`"`) })
 	if i < 0 {
@@ -635,14 +644,20 @@ func (w *World) next(a *Account, id, model string, now time.Time) Answer {
 	case answer.Status != 0 || answer.Drop || answer.Inside != "": // nothing of an answer came
 		kind = "fault"
 	}
-	w.calls = append(w.calls, Call{now, id, a.Name, model, kind})
+	call := Call{At: now, Turn: id, Account: a.Name, Model: model, Kind: kind}
 	if kind == "begun" && id != "" {
+		for _, other := range w.accounts {
+			if other.full(model, now) {
+				call.Full = append(call.Full, other.Name)
+			}
+		}
 		a.Week += w.burn
 		a.Five += w.burn / w.five
 		if strings.Contains(model, "fable") {
 			a.Fable += w.burn / 0.5
 		}
 	}
+	w.calls = append(w.calls, call)
 	return answer
 }
 
