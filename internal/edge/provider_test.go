@@ -126,6 +126,8 @@ func (a *Account) tells(now time.Time, resets bool) {
 		} else {
 			from = a.before
 		}
+	} else if resets {
+		a.before = nil
 	}
 	whole := func(used float64) int { return min(100, int(used)) }
 	said.at, said.week, said.five, said.fable, said.weekRolls, said.fiveRolls = now, whole(from.Week), whole(from.Five), whole(from.Fable), from.WeekRolls, from.FiveRolls
@@ -520,7 +522,7 @@ func (w *World) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 			said = w.claim(a, body, now)
 		}
 		w.lingers("a claim")
-		if answer.Lost || answer.Slow >= unheard { // until somebody reads the usage page
+		if a.before == nil && (answer.Lost || answer.Slow >= unheard) { // until somebody reads the usage page
 			a.catchesUp = later(a.catchesUp, now.Add(day))
 		}
 		if answer.Slow > 0 {
