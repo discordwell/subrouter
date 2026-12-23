@@ -61,10 +61,11 @@ type Account struct {
 	Name                 string
 	Codex                bool
 	Plan                 string
-	Meters               string  // how OpenAI counts it: "", weekFirst or byUse
+	Meters               string  // how OpenAI counts it: "", weekFirst, byMonth or byUse
 	Spark                float64 // percent used of the limit that the model spark has for itself, 0 for an account without one
 	Week, Five, Fable    float64 // percent used
 	WeekRolls, FiveRolls time.Time
+	FableRolls           time.Time     // when that is not with the week
 	LoginFor             time.Duration // how long its access tokens last, 0 for as long as usual
 	Resets               []*Reset
 	Next                 []Answer      // each replaces the answer to one turn
@@ -73,6 +74,10 @@ type Account struct {
 	Lacks                string        // a model that its plan has not
 	NextClaims           []ClaimAnswer // each replaces the answer to one request for a reset
 	Dead                 bool          // its login ended for good
+	WorkspaceFull        bool          // its workspace has spent its money, so turns are refused while its own limits read well
+	Barred               bool          // its provider lets nobody in with a login of it, and renews each all the same: a 403
+	BarredTurns          bool          // the same for turns alone: its usage page answers
+	FailedLists          int           // how many of the next questions for the list of its credits fail
 	Takes                int           // turns at once, 0 for any number
 	Own                  bool          // its login came from its owner's own Codex or went there, so the pool does not serve it
 	InUse                bool          // and his Codex uses it now
@@ -122,6 +127,7 @@ type Told struct {
 	at                   time.Time
 	week, five, fable    int
 	weekRolls, fiveRolls time.Time
+	fableRolls           time.Time
 	resets               []string // that it holds, by their ends. nil when it was a turn's answer, which says nothing of them
 	resetsAt             time.Time
 }
@@ -145,7 +151,7 @@ func (a *Account) tells(now time.Time, resets bool) {
 	if from.Silent == "the week" && resets {
 		return // it says nothing new of the week
 	}
-	said.at, said.week, said.five, said.fable, said.weekRolls, said.fiveRolls = now, whole(from.Week), whole(from.Five), whole(from.Fable), from.WeekRolls, from.FiveRolls
+	said.at, said.week, said.five, said.fable, said.weekRolls, said.fiveRolls, said.fableRolls = now, whole(from.Week), whole(from.Five), whole(from.Fable), from.WeekRolls, from.FiveRolls, from.fableRolls()
 	if resets {
 		said.resets, said.resetsAt = []string{}, now
 		for _, r := range from.held(now) {
@@ -212,7 +218,7 @@ func (a *Account) lasts(by time.Time) {
 		case r.Fable:
 			r.used = a.Fable
 		case a.Codex: // which begins a new week, and throws away what is left of this one
-			r.used = 100*a.WeekRolls.Sub(r.Ends).Hours()/week.Hours() - (100 - a.Week)
+			r.used = 100*a.WeekRolls.Sub(r.Ends).Hours()/a.period().Hours() - (100 - a.Week)
 		default:
 			r.used = a.Week
 		}
@@ -251,12 +257,29 @@ const (
 	spark = "gpt-5.3-codex-spark"
 
 	weekFirst = "week first" // it has no five hours, and its week stands where they do elsewhere
+	byMonth   = "by month"   // its long limit is one of thirty days
 	byUse     = "by use"     // a seat without a plan: Week is how much of its money for the month is spent
 
 	day  = 24 * time.Hour
 	week = 7 * day
 	five = 5 * time.Hour
 )
+
+// period is how long its long limit runs, which is called its week everywhere here.
+func (a *Account) period() time.Duration {
+	if a.Meters == byMonth || a.Meters == byUse {
+		return 30 * day
+	}
+	return week
+}
+
+// fableRolls is when its Fable comes back by itself.
+func (a *Account) fableRolls() time.Time {
+	if a.FableRolls.IsZero() {
+		return a.WeekRolls
+	}
+	return a.FableRolls
+}
 
 // The names that lead to the providers.
 var providers = []string{"api.anthropic.com", "platform.claude.com", "console.anthropic.com", "chatgpt.com", "auth.openai.com", "api.openai.com"}
@@ -355,15 +378,25 @@ func (a *Account) jwt(now time.Time) string {
 
 func (a *Account) roll(now time.Time) {
 	if a.waiting {
-		a.WeekRolls = now.Add(week)
+		a.WeekRolls = now.Add(a.period())
 	}
 	if a.empty.IsZero() && a.Week >= 100 {
 		a.empty = now
 	}
 	for !now.Before(a.WeekRolls) {
 		a.rolled, a.fresh, a.empty = a.WeekRolls, a.WeekRolls, time.Time{}
-		a.Week, a.Fable, a.WeekRolls, a.waiting = 0, 0, a.WeekRolls.Add(week), a.Waits
+		if a.FableRolls.IsZero() {
+			a.Fable = 0
+		}
+		a.Week, a.WeekRolls, a.waiting = 0, a.WeekRolls.Add(a.period()), a.Waits
 		a.lasts(a.rolled)
+	}
+	for !a.FableRolls.IsZero() && !now.Before(a.FableRolls) {
+		if a.Fable > 90 {
+			a.rolled = a.FableRolls
+		}
+		a.Fable, a.FableRolls = 0, a.FableRolls.Add(week)
+		a.lasts(a.FableRolls.Add(-week))
 	}
 	if !now.Before(a.FiveRolls) {
 		if a.Five > 90 {
@@ -376,13 +409,16 @@ func (a *Account) roll(now time.Time) {
 // can is whether the account answers this model now. A meter's last percent is nobody's to promise.
 // full reports whether a limit refuses the model now. It starts no new window, as asking the provider would.
 func (a *Account) full(model string, now time.Time) bool {
+	if a.WorkspaceFull {
+		return true
+	}
 	if model == spark && a.Spark > 0 {
 		return a.Spark >= 99
 	}
 	if now.Before(a.FiveRolls) && a.Five >= 99 {
 		return true
 	}
-	return now.Before(a.WeekRolls) && !strings.Contains(model, "haiku") && (a.Week >= 99 || strings.Contains(model, "fable") && a.Fable >= 99)
+	return !strings.Contains(model, "haiku") && (now.Before(a.WeekRolls) && a.Week >= 99 || strings.Contains(model, "fable") && now.Before(a.fableRolls()) && a.Fable >= 99)
 }
 
 func (a *Account) can(model string, now time.Time) bool {
@@ -390,7 +426,7 @@ func (a *Account) can(model string, now time.Time) bool {
 	if now.Before(a.catchesUp) {
 		return false
 	}
-	if a.Lacks == model || a.Own || a.Dead || a.revoked[a.access] || a.OnHold && !now.Add(2*time.Minute).Before(a.expires) || a.full(model, now) {
+	if a.Lacks == model || a.Own || a.Dead || a.Barred || a.BarredTurns || a.revoked[a.access] || a.OnHold && !now.Add(2*time.Minute).Before(a.expires) || a.full(model, now) {
 		return false
 	}
 	if strings.Contains(model, "haiku") {
@@ -405,6 +441,8 @@ func (a *Account) can(model string, now time.Time) bool {
 // wall is the limit that refuses a model.
 func (a *Account) wall(model string) string {
 	switch {
+	case a.WorkspaceFull:
+		return "workspace"
 	case model == spark && a.Spark > 0:
 		if a.Spark >= 100 {
 			return "7d"
@@ -441,7 +479,7 @@ func (a *Account) lets(r *http.Request, now time.Time) bool {
 	if a != nil && a.Codex && strings.HasPrefix(r.URL.Path, "/backend-api/wham/") && r.Header.Get("Chatgpt-Account-Id") != "ws-"+a.owner() {
 		return false // the login is good, and the request names no workspace of its owner
 	}
-	return a != nil && !a.Dead && now.Before(a.expires) && !a.revoked[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")]
+	return a != nil && !a.Dead && !a.Barred && !(a.BarredTurns && strings.Contains(r.URL.Path, "/messages")) && now.Before(a.expires) && !a.revoked[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")]
 }
 
 func (w *World) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
@@ -497,6 +535,10 @@ func (w *World) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		if id != "" {
 			w.calls = append(w.calls, Call{At: now, Turn: id, Account: name, Kind: "login"})
 			w.tape.line("  provider refuses the login of a turn")
+		}
+		if a != nil && (a.Barred || a.BarredTurns) && !a.Codex {
+			reply(403, map[string]any{"type": "error", "error": map[string]string{"type": "permission_error", "message": "OAuth authentication is currently not allowed for this organization."}})
+			return
 		}
 		if strings.HasPrefix(path, "chatgpt.com") {
 			reply(401, map[string]any{"error": map[string]string{"code": "token_expired", "message": "Provided authentication token is expired. Please try signing in again."}})
@@ -601,6 +643,9 @@ func (w *World) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		a.tells(now, true)
 		w.lingers("a reading")
 		reply(200, seen)
+	case path == "chatgpt.com/backend-api/wham/rate-limit-reset-credits" && a.FailedLists > 0:
+		a.FailedLists--
+		reply(500, map[string]any{"error": map[string]string{"message": "Internal server error"}})
 	case path == "chatgpt.com/backend-api/wham/rate-limit-reset-credits":
 		reply(200, map[string]any{"credits": a.credits(now)})
 	case path == "api.anthropic.com/api/claude_code/policy_limits":
@@ -760,7 +805,7 @@ func (a *Account) claudeUsage(now time.Time) any {
 	if a.Silent == "the week" {
 		whole.(map[string]any)["utilization"] = nil
 	}
-	return map[string]any{"five_hour": meter(a.Five, a.FiveRolls), "seven_day": whole, "seven_day_oauth_apps": meter(a.Fable, a.WeekRolls), "cedar_ember": block,
+	return map[string]any{"five_hour": meter(a.Five, a.FiveRolls), "seven_day": whole, "seven_day_oauth_apps": meter(a.Fable, a.fableRolls()), "cedar_ember": block,
 		"extra_usage": map[string]any{"is_enabled": false, "monthly_limit": 5000, "used_credits": 120.5, "utilization": nil, "disabled_reason": "out_of_credits"}}
 }
 
@@ -779,7 +824,7 @@ func (a *Account) gaveBack(answer any) {
 		case "five_hour":
 			said.five = 0
 		case "seven_day":
-			said.week, said.weekRolls = 0, a.WeekRolls
+			said.week, said.weekRolls, said.fableRolls = 0, a.WeekRolls, a.fableRolls()
 		case "seven_day_overage_included":
 			said.fable = 0
 		}
@@ -812,7 +857,7 @@ func (a *Account) codexUsage(now time.Time) any {
 	window := func(used float64, size time.Duration, rolls time.Time) any {
 		return map[string]any{"used_percent": min(100, int(used)), "limit_window_seconds": int(size.Seconds()), "reset_after_seconds": int(rolls.Sub(now).Seconds()), "reset_at": rolls.Unix()}
 	}
-	full, whole := a.Week >= 100 || a.Five >= 100, window(a.Week, week, a.WeekRolls)
+	full, whole := a.Week >= 100 || a.Five >= 100, window(a.Week, a.period(), a.WeekRolls)
 	if a.Silent == "the week" {
 		delete(whole.(map[string]any), "used_percent")
 	}
@@ -895,7 +940,7 @@ func (w *World) claim(a *Account, body []byte, now time.Time) any {
 	a.Fable, a.NoUsage, a.speaks = 0, a.NoUsage || a.ShyAfterClaim, now.Add(a.MuteAfterClaim)
 	if a.Codex {
 		a.Five = 0
-		a.WeekRolls = now.Add(week)
+		a.WeekRolls = now.Add(a.period())
 	}
 	return a.claimed(r, now)
 }
@@ -1003,7 +1048,7 @@ func (w *World) turn(rw http.ResponseWriter, r *http.Request, a *Account, id str
 		for name, m := range map[string]struct {
 			used  float64
 			rolls time.Time
-		}{"5h": {a.Five, a.FiveRolls}, "7d": {a.Week, a.WeekRolls}, "7d_oi": {a.Fable, a.WeekRolls}} {
+		}{"5h": {a.Five, a.FiveRolls}, "7d": {a.Week, a.WeekRolls}, "7d_oi": {a.Fable, a.fableRolls()}} {
 			p, state := "Anthropic-Ratelimit-Unified-"+name, "allowed"
 			if answer.Wall == name {
 				state, m.used = "rejected", 100
@@ -1014,8 +1059,11 @@ func (w *World) turn(rw http.ResponseWriter, r *http.Request, a *Account, id str
 		}
 	}
 	resets := int(a.WeekRolls.Sub(now).Seconds())
-	if answer.Wall == "5h" {
+	switch answer.Wall {
+	case "5h":
 		resets = int(a.FiveRolls.Sub(now).Seconds())
+	case "7d_oi":
+		resets = int(a.fableRolls().Sub(now).Seconds())
 	}
 	a.running++
 	w.mu.Unlock()
@@ -1039,10 +1087,10 @@ func (w *World) turn(rw http.ResponseWriter, r *http.Request, a *Account, id str
 	case answer.Drop:
 		drop(rw)
 		return
-	case answer.Wall != "" && a.Meters == byUse:
+	case answer.Wall != "" && (a.Meters == byUse || a.WorkspaceFull):
 		h.Set("Content-Type", "application/json")
 		rw.WriteHeader(429)
-		_ = json.NewEncoder(rw).Encode(map[string]any{"error": map[string]any{"type": "usage_limit_reached", "message": "Your workspace has reached its limit", "rate_limit_reached_type": "workspace_member_usage_limit_reached"}})
+		_ = json.NewEncoder(rw).Encode(map[string]any{"error": a.atItsLimit(0)})
 		return
 	case answer.Wall != "" && a.Codex:
 		fail(429, "usage_limit_reached", "The usage limit has been reached")
@@ -1118,6 +1166,14 @@ func events(a *Account, model string, answer Answer) []string {
 // socketLasts is after how long OpenAI ends a socket, by the page of its API on them. Codex knows that error, and opens another.
 const socketLasts = time.Hour
 
+// atItsLimit is how OpenAI refuses a turn over a limit. A seat that is billed by use is told neither its plan nor a time.
+func (a *Account) atItsLimit(left int) map[string]any {
+	if a.Meters == byUse || a.WorkspaceFull {
+		return map[string]any{"type": "usage_limit_reached", "message": "Your workspace has reached its limit", "rate_limit_reached_type": "workspace_member_usage_limit_reached"}
+	}
+	return map[string]any{"type": "usage_limit_reached", "message": "The usage limit has been reached", "plan_type": a.Plan, "resets_in_seconds": left}
+}
+
 var upgrader = websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
 
 // socket is Codex's WebSocket: one for a session, and each turn is a message on it.
@@ -1178,12 +1234,12 @@ func (w *World) socket(rw http.ResponseWriter, r *http.Request) {
 		if answer.Slow > 0 {
 			time.Sleep(answer.Slow)
 		}
-		said := events(a, ask.Model, answer)
+		said, full := events(a, ask.Model, answer), string(must1(json.Marshal(map[string]any{"type": "error", "status": 429, "error": a.atItsLimit(left)})))
 		switch {
 		case answer.Drop:
 			return
 		case answer.Wall != "":
-			said = []string{fmt.Sprintf(`{"type":"error","status":429,"error":{"type":"usage_limit_reached","message":"The usage limit has been reached","plan_type":%q,"resets_in_seconds":%d}}`, a.Plan, left)}
+			said = []string{full}
 		case answer.Status != 0:
 			said = []string{fmt.Sprintf(`{"type":"error","status":%d,"error":{"type":"server_error","message":"The provider failed"}}`, answer.Status)}
 		}
@@ -1192,7 +1248,7 @@ func (w *World) socket(rw http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if answer.Late && i == 2 {
-				e = fmt.Sprintf(`{"type":"error","status":429,"error":{"type":"usage_limit_reached","message":"The usage limit has been reached","plan_type":%q,"resets_in_seconds":%d}}`, a.Plan, left)
+				e = full
 			}
 			if c.WriteMessage(websocket.TextMessage, []byte(e)) != nil {
 				return
