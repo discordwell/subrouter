@@ -845,6 +845,20 @@ attest_first() {
   echo "   isolation-check after attest: $(isolation_state "$STAGE")"
 }
 
+# Ubuntu's own updates run needrestart, which restarts each service that still
+# runs a file that was replaced, as the supervisor does after a deploy (PATCHES
+# §168). bootstrap.sh writes the same file.
+needrestart_conf() {
+  cat <<'EOF'
+# Written by bootstrap.sh and deploy-box.sh (PATCHES §168). The system's own
+# updates don't restart the router or Tailscale: that took the router away for
+# two minutes in the middle of its work. A deploy restarts it.
+$nrconf{override_rc}{qr(^subrouter)} = 0;
+$nrconf{override_rc}{qr(^tailscaled)} = 0;
+EOF
+}
+NEEDRESTART="$R/etc/needrestart/conf.d/50-subrouter.conf"
+
 echo "== 3. install (stage beside, then rename) =="
 sudo cp "$NEW" "$STAGE" || { fail "stage failed"; exit 1; }
 sudo chown root:root "$STAGE"
@@ -857,6 +871,13 @@ if ! sudo mv "$STAGE" "$DEST"; then
   exit 1
 fi
 echo "   installed: $(sudo sha256sum "$DEST" | cut -c1-16)"
+if [ -d "$R/etc/needrestart" ] && ! needrestart_conf | sudo cmp -s - "$NEEDRESTART"; then
+  if sudo mkdir -p "${NEEDRESTART%/*}" && needrestart_conf | sudo tee "$NEEDRESTART" >/dev/null; then
+    echo "   the system updates leave the router alone ($NEEDRESTART)"
+  else
+    echo "   WARNING: could not write $NEEDRESTART, so a system update may restart the router"
+  fi
+fi
 
 # Stopping the service BLOCKS until its drain ends, for up to the unit's
 # TimeoutStopSec=10min, because the daemon drains its requests in flight on

@@ -257,6 +257,27 @@ if [ "$PROXY_LINES" != "1" ]; then
        from a commit that carries the flag."
 fi
 
+# Ubuntu's own updates run needrestart, which restarts each service that still
+# runs a file that was replaced, as the supervisor does after a deploy (PATCHES
+# §168). deploy-box.sh writes the same file.
+needrestart_conf() {
+  cat <<'EOF'
+# Written by bootstrap.sh and deploy-box.sh (PATCHES §168). The system's own
+# updates don't restart the router or Tailscale: that took the router away for
+# two minutes in the middle of its work. A deploy restarts it.
+$nrconf{override_rc}{qr(^subrouter)} = 0;
+$nrconf{override_rc}{qr(^tailscaled)} = 0;
+EOF
+}
+NEEDRESTART="$R/etc/needrestart/conf.d/50-subrouter.conf"
+if [ -d "$R/etc/needrestart" ] && ! needrestart_conf | cmp -s - "$NEEDRESTART"; then
+  if mkdir -p "${NEEDRESTART%/*}" && needrestart_conf >"$NEEDRESTART"; then
+    printf '    the system updates leave the router alone (%s)\n' "$NEEDRESTART"
+  else
+    printf '    WARNING: could not write %s, so a system update may restart the router\n' "$NEEDRESTART"
+  fi
+fi
+
 # install-systemd already tried to start it and the guard may have stopped it, so
 # the restart counter can be exhausted; clear it or the restart is a no-op.
 systemctl reset-failed subrouter.service subrouter.socket 2>/dev/null || true
