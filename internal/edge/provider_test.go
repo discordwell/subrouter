@@ -546,12 +546,13 @@ func (w *World) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		if a.before == nil && (answer.Lost || answer.Slow >= unheard) { // until somebody reads the usage page
 			a.catchesUp = later(a.catchesUp, now.Add(day))
 		}
-		if answer.Slow > 0 {
-			a.catchesUp = later(a.catchesUp, now.Add(answer.Slow))
-			w.mu.Unlock()
-			time.Sleep(answer.Slow)
-			w.mu.Lock()
+		if answer.Slow == 0 {
+			answer.Slow = time.Second // or what was read for the claim would be as new as its answer
 		}
+		a.catchesUp = later(a.catchesUp, now.Add(answer.Slow))
+		w.mu.Unlock()
+		time.Sleep(answer.Slow)
+		w.mu.Lock()
 		if answer.Status > 0 {
 			if answer.After > 0 {
 				rw.Header().Set("Retry-After", fmt.Sprint(int(answer.After.Seconds())))
@@ -571,6 +572,7 @@ func (w *World) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 			drop(rw)
 			return
 		}
+		a.gaveBack(said)
 		reply(200, said)
 	case path == "chatgpt.com/backend-api/wham/usage":
 		a.reads = append(a.reads, now)
@@ -735,6 +737,27 @@ func (a *Account) claudeUsage(now time.Time) any {
 }
 
 func (r *Reset) left() int { return max(1, r.Count) - len(r.Claimed) }
+
+// gaveBack writes down what the answer to a claim says of the account.
+func (a *Account) gaveBack(answer any) {
+	cleared, _ := answer.(map[string]any)["cleared"].([]string)
+	if len(a.heard) == 0 || cleared == nil {
+		return
+	}
+	said := a.heard[len(a.heard)-1]
+	said.at = time.Now()
+	for _, meter := range cleared {
+		switch meter {
+		case "five_hour":
+			said.five = 0
+		case "seven_day":
+			said.week, said.weekRolls = 0, a.WeekRolls
+		case "seven_day_overage_included":
+			said.fable = 0
+		}
+	}
+	a.heard = append(a.heard, said)
+}
 
 func (r *Reset) clears() []string {
 	switch {

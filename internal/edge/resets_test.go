@@ -424,6 +424,12 @@ var resets = []Scenario{
 				only(&Account{Name: "holds1", Week: 97, WeekRolls: hours(120), Resets: []*Reset{reset("week_reset", 3000)}}), plenty(11)},
 			{"the accounts of the second box run out too", 0.4, 8,
 				only(&Account{Name: "holds1", Week: 90, WeekRolls: hours(120), Resets: []*Reset{reset("week_reset", 3000)}}), only(&Account{Name: "works2", Week: 80, WeekRolls: hours(130)}, &Account{Name: "holds2", Week: 80, WeekRolls: hours(140), Resets: []*Reset{reset("week_reset", 3000)}})},
+			{"the first box has two empty accounts with resets, and the usage page shows a claim after eight minutes. The one with room runs out", 0.4, 6,
+				only(&Account{Name: "holds1", Week: 100, Behind: 8 * time.Minute, WeekRolls: hours(120), Resets: []*Reset{reset("week_reset", 500)}}, &Account{Name: "holds2", Week: 100, Behind: 8 * time.Minute, WeekRolls: hours(130), Resets: []*Reset{reset("week_reset", 500)}}),
+				only(&Account{Name: "works2", Week: 85, WeekRolls: hours(100)})},
+			{"the same, and nobody can read the page after a claim", 0.4, 6,
+				only(&Account{Name: "holds1", Week: 100, ShyAfterClaim: true, WeekRolls: hours(120), Resets: []*Reset{reset("week_reset", 500)}}, &Account{Name: "holds2", Week: 100, ShyAfterClaim: true, WeekRolls: hours(130), Resets: []*Reset{reset("week_reset", 500)}}),
+				only(&Account{Name: "works2", Week: 85, WeekRolls: hours(100)})},
 		} {
 			for _, a := range slices.Concat(c.one, c.two) {
 				a.Name += "-" + fmt.Sprint(n)

@@ -64,12 +64,12 @@ func (m *Machine) shows(rows []Row, now time.Time) {
 		for _, w := range row.Windows {
 			name, which, told := "week", 0, func(t Told) (int, time.Time) { return t.week, t.weekRolls }
 			switch {
-			case w.Name == "oauth-apps-weekly" && w.UsedPercent == 100 || w.Name == "request-limit":
+			case w.Name == "oauth-apps-weekly" && w.UsedPercent == 100 || w.Name == "request-limit" || w.Name == "reached":
 				a.out(m.lab.judge, w.At, now) // perhaps not a reading, but that a turn was refused
 				continue
 			case w.Name == "oauth-apps-weekly":
 				name, which, told = "Fable", 1, func(t Told) (int, time.Time) { return t.fable, t.weekRolls }
-			case w.Feature != "" || w.Name == "reached" || w.Name == "extra":
+			case w.Feature != "" || w.Name == "extra":
 				continue
 			case w.Name == "5h" || w.LimitWindowSeconds == int64(five.Seconds()):
 				name, which, told = "five hours", 2, func(t Told) (int, time.Time) { return t.five, t.fiveRolls }
@@ -148,7 +148,7 @@ func (m *Machine) showsResets(a *Account, row *Row, heard []Told, now time.Time)
 			}
 			e, _ := time.Parse(time.RFC3339, ends)
 			return !now.Before(e) || slices.ContainsFunc(a.Resets, func(r *Reset) bool {
-				return at(r.Ends) == ends && len(r.Claimed) > 0 && r.Claimed[len(r.Claimed)-1].After(t.resetsAt)
+				return at(r.Ends) == ends && len(r.Claimed) > 0 && !r.Claimed[len(r.Claimed)-1].Before(t.resetsAt)
 			})
 		}); len(missing)+len(left) == 0 {
 			return
