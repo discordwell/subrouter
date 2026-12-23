@@ -12,9 +12,9 @@ The daemon decides where a session goes, and it publishes that decision. Read it
 - `srq serving` shows which account serves a session.
 - `GET /_subrouter/usage-status` is the JSON both commands read.
 
-`sr status` is a view for the human at the terminal. It does not show the router's ranking. [Read `sr status`](#read-sr-status) explains its columns.
+`sr status` is a view for the human at the terminal. It and `sr plot` show what this machine's daemon knows: its own accounts, and each box as the daemon's link to it last read it. They work nothing out themselves and ask no provider. They do not show the router's ranking. [Read `sr status`](#read-sr-status) explains the columns.
 
-A Codex account enrolled with owner claims has the ID `codex-owner-<hash>`, and its `usage-status` row carries the hash in `email` as well. Its `label` normally holds its login email. `sr status` shows such an account by its login email. `sr plot`, `srq pool` and the pool board name every account by its `label`, or by its ID when it has none, and `srq pool --json` gives both, as `id` and `name`. A command that takes an account, such as `srq dir`, takes the ID.
+A Codex account enrolled with owner claims has the ID `codex-owner-<hash>`, and its `usage-status` row carries the hash in `email` as well. Its `label` normally holds its login email. `sr status`, `sr plot`, `srq pool` and the pool board name every account by its `label`, or by its ID when it has none, and `srq pool --json` gives both, as `id` and `name`. A command that takes an account, such as `srq dir`, takes the ID.
 
 ### Read `sr status`
 
@@ -36,28 +36,52 @@ foxtrot                7%    80%              1d1h   1 Fable 3/9  draining 0/2
 - `Week`, `Fable`, `Opus`, `Sonnet` and `5h` are percent left. `Opus`, `Sonnet` and `5h` appear only when a row has that reading. A Fable, Opus or Sonnet meter that rolls more than an hour apart from the week carries its own time, as `0% (2h25m)`.
 - `Rolls` is the time to the weekly roll. A spent week whose reading is past its roll reads `stale`.
 - `Resets` is the account's saved resets ([Saved resets](#saved-resets)). An account with none left prints nothing.
-- `Status` on a local Codex record the daemon refuses is its spent meter if one is spent, and otherwise `not serving` ([A Codex account that does not serve](#a-codex-account-that-does-not-serve)), whatever else holds. On every other row it is the first of these that holds: a dead or unread login (`revoked`, `org disabled`, `error`, `usage throttled`, or for an API key `credit spent, probe in 3h`); a spent meter (`week out`, `5h out, back 2h25m`, `Fable out`; Codex also `limit reached` and `spend cap reached`); the router draining the account (`draining 0/2`, sessions in flight of its allowance); `active`; the router refusing a new session, in its verdict's words (`below reserve`, `at cap 2/2`, `5h low`, `holdout`). A row with no verdict prints the CLI's own check, `not routable` (below).
+- `Status` is the first of these that holds: `not serving` on a Codex record that its daemon refuses ([A Codex account that does not serve](#a-codex-account-that-does-not-serve)); a dead or unread login (`revoked`, `org disabled`, `error`, `usage throttled`, or for an API key `credit spent, probe in 3h`); a spent meter (`week out`, `5h out, back 2h25m`, `Fable out`; Codex also `limit reached` and `spend cap reached`); the router draining the account (`draining 0/2`, sessions in flight of its allowance); `active`; the router refusing a new session, in its verdict's words (`below reserve`, `at cap 2/2`, `5h low`, `holdout`). A row without a verdict says nothing of what the router would do.
 - `Spend`, the server's cost tier, and the spend order in the title appear only when an account is not on its plan, an API key. `Extra usage` appears only when an account has paid usage on.
 
-A Codex table has the same shape with no Fable column. The numbered table of bare `sr` adds `#` in front. On a narrow terminal the saved resets lose their date first, then the wordy columns shrink. `sr status --json` is as it was, apart from a Claude plan that now names its multiple (`max 20x`), and since §136 two fields on each local Codex account: `serving`, and `not_serving_reason` while it does not serve. An account that does not serve is left out of `summary.usable`. Where two local Codex records share a login email, each one's row, its `sr list` line and its JSON `label` add `(workspace <id>)`, as its not-serving line does (§136).
+A Codex table has the same shape with no Fable column. The numbered table of bare `sr` adds `#` in front. On a narrow terminal the saved resets lose their date first, then the wordy columns shrink. Where two Codex records share a login email, each one's name adds `(workspace <id>)`.
+
+The boxes follow this machine's accounts, each under `Server: <name> (<the address of the daemon's link>)`. A box that the daemon cannot reach now shows its last good reading, with its age and the reason in red. One that it never read shows only the reason. Under a table, `not a fresh reading` names each row whose last read failed.
+
+A server that is only in `servers.json`, with no link from the daemon, is not in the table. `sr server status <name>` asks it.
+
+While the daemon keeps an account out after a refused turn, a spent meter stands in that row's `windows` on its page (`/_subrouter/usage-status`), and `measured_windows` has the meters as they were read. The table shows the measured ones. `login_unusable` says what keeps a login from working, and the table then says `error`, with the repair below it.
+
+`sr status --json` is this machine's accounts alone. A Claude or Codex account's `state` and its `Status` cell come from one function, so they cannot disagree: `error` for a dead login and for `not serving`, `cooked` for a spent week, `temp` for a spent 5h or credit, then `active`, `protected` where the router refuses a new session, `rec`, and `ready`. Each Codex account has `serving`, and `not_serving_reason` while it does not serve, when its daemon says so. An account that does not serve is left out of `summary.usable`.
+
+### Without the daemon
+
+With no daemon there is no table. `sr status` says so and how to start it (`sr daemon start`), names the boxes that `sr server status <name>` can ask meanwhile, and exits 1. It starts nothing itself. A daemon that is still reading its accounts after 15 seconds gives its last figures, and a line above the table says how old they are.
+
+### Read one account
+
+`sr status <account>` is the page of one account, on this machine or on a box. It takes the name in the table, the login email or the ID, in full and in any case. A part of a name that several accounts share lists them. Below the account's row it shows:
+
+- each saved reset with its kind, its count and its expiry. A date that was not read is said so;
+- the last decision on claiming one, with its reason;
+- the tokens by kind over the last 24 hours and 7 days, and what they would cost at API list prices;
+- the cache rebuilds by cause, with the tokens that they wrote;
+- how far each meter rose in the same time, in points of 100.
+
+The last three are the `tokenomics` block ([Read an account's tokenomics](#read-an-accounts-tokenomics)). `srq tokens` has all accounts side by side.
 
 ### A Codex account that does not serve
 
-The daemon serves a stored Codex OAuth record only when an isolated login made it, or a server attested it (`sr codex attest-legacy`, or a box's attested transfer), and `~/.codex` does not hold the same refresh-token chain (§23). It never refuses an API-key record. Any other OAuth record reads `not serving` in its `Status` cell, or its spent meter while one is spent, and `sr status` prints one line under the local table for each, by its login email, with `(workspace <id>)` added where two records share that email:
+The daemon serves a stored Codex OAuth record only when an isolated login made it, or a server attested it (`sr codex attest-legacy`, or a box's attested transfer), and `~/.codex` does not hold the same refresh-token chain (§23). It never refuses an API-key record. Any other OAuth record reads `not serving` in its `Status` cell. Its daemon reads no meters for it. `sr status` prints one line under the table for each:
 
 ```
-alice@example.com does not serve the pool: it is your own Codex login (~/.codex). Give the pool its own login: sr codex add alice@example.com
-bob@example.com does not serve the pool: it was stored before isolated logins. Give the pool its own login: sr codex add bob@example.com
+alice@example.com does not serve the pool: it is your own Codex login (~/.codex). Its daemon does not read its usage. Give the pool its own login: sr codex add alice@example.com
+bob@example.com does not serve the pool: it was stored before isolated logins. Its daemon does not read its usage. Give the pool its own login: sr codex add bob@example.com
 All at once: sr codex migrate-isolation
 ```
 
-`sr status --json` gives the reason as `not_serving_reason`. It is `personal-login` for your own login, which a switch or `sr import` made, and `legacy` for a record stored before isolated logins. It is `shares-personal-login` for an isolated or attested record whose chain `~/.codex` holds. Run the `sr codex add <email>` the line names, or `sr codex migrate-isolation` for every such record at once. Each is a browser login. `sr list` marks such a record `(not serving)`, and `sr doctor` and `sr codex isolation-check` print the same lines (§136). Codex renews your own login, and no `sr` command does. Once the stored copy has run out, `sr status` shows no meters for it and the line says so (§162.2).
+`sr status --json` gives the reason as `not_serving_reason`. It is `personal-login` for your own login, which a switch or `sr import` made, and `legacy` for a record stored before isolated logins. It is `shares-personal-login` for an isolated or attested record whose chain `~/.codex` holds. Run the `sr codex add <email>` the line names, or `sr codex migrate-isolation` for every such record at once. Each is a browser login. `sr list` marks such a record `(not serving)`, and `sr doctor` and `sr codex isolation-check` print the same lines (§136). Codex renews your own login, and no `sr` command does.
 
 A Codex row whose credential fails shows a footnote with its repair: `re-add with: sr codex add <login email>` for a local login, `re-add with: sr add-key` for an OpenAI key, and `re-add with: sr add-key --provider <p>` for another provider's key. On a machine with `remote.key`, a server's row says `re-add on that server with: …`, since the repair runs there.
 
-### The CLI's "protected" is not the router's gate
+### Read the router's verdict
 
-`sr status` prints the router's verdict in `Status` where a row carries one: every row of a server since §31, and a local row when this machine's daemon answers. A row with no verdict prints the CLI's own check, `not routable` when an account fails `UsableForNewSession`. Before §113 the Use column printed that check on every row, as `<n>% left, not routable`, and the table printed no verdict at all. `sr status --json` gives such an account `"state": "protected"`, unless another state, such as `active` or `cooked`, takes precedence, on every row, verdict or not. The router also routes an account in its burndown window, and there it ranks the account above every healthy one until the account reaches its session allowance (`at_cap`). Burndown covers the last 24 hours before the weekly roll. It also covers an account that holds an unclaimed reset that gives back the week once less than 25% of its week is left (§56). A Fable reset, which clears only the Fable limit, holds nothing (§64). It also covers an account whose own burn would leave budget unspent at a roll up to 72 hours away ([An account that would waste its week drains early](#an-account-that-would-waste-its-week-drains-early), §110). An account at 8% left can be the router's first pick for a new session, and so can an idle one at 100%.
+`sr status` prints the router's own verdict in `Status`, and the JSON's `protected` is the same verdict. An account below the reserve or at its cap is refused a new session, and still keeps the sessions it has. The router also routes an account in its burndown window, and there it ranks the account above every healthy one until the account reaches its session allowance (`at_cap`). Burndown covers the last 24 hours before the weekly roll. It also covers an account that holds an unclaimed reset that gives back the week once less than 25% of its week is left (§56). A Fable reset, which clears only the Fable limit, holds nothing (§64). It also covers an account whose own burn would leave budget unspent at a roll up to 72 hours away ([An account that would waste its week drains early](#an-account-that-would-waste-its-week-drains-early), §110). An account at 8% left can be the router's first pick for a new session, and so can an idle one at 100%.
 
 The router's verdict is `normalized.new_session` on each `usage-status` row. `srq pool` prints it as `new=`:
 
@@ -593,7 +617,7 @@ For this the boxes must be each other's peers over `https` with a pin, and each 
 
 ### Move accounts to the box
 
-Register the box for the `sr` commands. `sr status` then shows the box's rows under its own heading:
+Register the box for the `sr` commands that move and change accounts there. `sr status` and `sr plot` need no such entry: they show each box that the daemon has as a peer.
 
 ```bash
 sr server add box --url http://100.64.x.x:31415 --tailscale-node-id <node-id> --admin-token <box-admin-token>
@@ -712,7 +736,7 @@ While the daemon serves its socket, the stand-in asks it for `policy_limits` as 
 
 A saved reset clears an account's meters once. Anthropic has granted Claude accounts saved resets of two kinds, and Codex accounts hold rate-limit reset credits. A week reset clears the general week and the Fable meter, and discards what is left of the week. It keeps the week's roll time: on 2026-11-23 a week reset claimed at 100% used left the roll the same instant, and took the week from 100% to 3% or less and the Fable meter from 79% to 3% or less (§94.1). A Fable reset clears only the Fable limit and gives back the part of the week that Fable spent, so it loses nothing left in the week (§64). Each claim spends one for good. Never claim one unless the account owner asked for that claim, and never switch automatic resets to real mode for them (below).
 
-- `sr status` shows a `Resets` column on Claude and Codex tables (§46; titled `1x reset` before §113). A Claude cell names Fable resets: `2 Fable 3/9`, or `1 +1F 12/10` for a week reset with a Fable reset behind it (§64). A Codex cell shows the soonest expiry the daemon read beside the count, `3 left 12/14` (§91). On a row that `sr` reads itself, the date comes from this machine's daemon, and only when the daemon counted the same credits. `?` (Codex: `unknown`) is not read. An account with none left, used, expired or never granted, prints nothing (§113). A cell ends in `^` while the daemon knows the account's saved resets from the claim just made and not from a reading, such as `1 Fable 3/9^`, or `0^` when the claim used the last one (§102).
+- `sr status` shows a `Resets` column on Claude and Codex tables (§46; titled `1x reset` before §113). A Claude cell names Fable resets: `2 Fable 3/9`, or `1 +1F 12/10` for a week reset with a Fable reset behind it (§64). A Codex cell shows the soonest expiry the daemon read beside the count, `3 left 12/14` (§91). `?` (Codex: `unknown`) is not read. An account with none left, used, expired or never granted, prints nothing (§113). A cell ends in `^` while the daemon knows the account's saved resets from the claim just made and not from a reading, such as `1 Fable 3/9^`, or `0^` when the claim used the last one (§102).
 - `sr claude reset <name|email>` claims one Claude account's next reset, of either kind, through the daemon that holds it, and says which kind it claimed and what it cleared. It asks first only when more than 10% of the week is left or the week rolls within a day. When the answer to a claim gets lost, the command says whether the usage page shows the reset used, or that nobody knows yet. The same command again then finds out, and uses that same reset or none (§170.5). `sr codex reset` does the same with the list of credits. Both mean the week and the resets that the row showed. When the daemon claimed meanwhile, or the week rolled, they use nothing and say so (§170.6).
 - `sr codex reset <name|email>` redeems one Codex credit at any time. Both commands, and `sr reset <name>`, take the name that `sr status` or `sr codex list` shows for the account, or its id (§170.3).
 - `sr reset [email]` redeems a Codex credit only for an account that is out of quota.

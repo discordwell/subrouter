@@ -44,9 +44,11 @@ In both cases, bottleneck routing accepts all simulated sessions while round-rob
 Subrouter fetches Codex OAuth account usage on startup by default. Use `--fetch-usage=false` to skip live usage checks and fall back to static account ordering.
 
 Accounts whose usage fetch fails are scored at zero headroom so stale tokens do
-not win new sessions. `sr status` labels the deterministic best account as
-`rec` and the locally selected CLI account as `active`; neither label means the
-proxy routes all sessions through that one account. Within each provider
+not win new sessions. `sr status --json` calls the account that `sr pick` would
+take `rec`: the one that the router gives a new session, then the one that it
+drains, then the one with the most left. `active` is the locally selected CLI
+account. Neither means that the proxy routes all sessions there. Within each
+provider
 heading, `sr status` and the bare `sr` picker list accounts by the time until
 the window in the `7d` column resets, longest first. Accounts without a weekly
 reading come next, and accounts in error come last. So the `rec` account is not

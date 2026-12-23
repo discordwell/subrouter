@@ -436,7 +436,7 @@ Use `--no-codex-config` to change only Subrouter's selected server. Use `sr serv
 The server name is only a local nickname. Use whatever matches your setup, such as `team`, `prod`, or `staging`. For a one-off command, set `SUBROUTER_CODEX_SERVER=team`.
 Rename a local server nickname with `sr server rename <old> <new>`.
 
-Top-level `sr` account commands follow the selected target. If `sr server use team` is active, `sr add`, `sr add-key`, `sr list`, `sr usage`, `sr pick`, `sr reset`, and `sr remove` talk to that server, and `sr status` shows the local pool and then each configured server's. If the selected target is local, those same commands use the local account store. Commands without a remote-safe implementation fail before editing local auth when a server is selected. Use `SUBROUTER_CODEX_SERVER=local sr <command>` for a one-off local command.
+Top-level `sr` account commands follow the selected target. If `sr server use team` is active, `sr add`, `sr add-key`, `sr list`, `sr usage`, `sr pick`, `sr reset`, and `sr remove` talk to that server, and `sr status` shows what this machine's daemon knows: its own accounts, then each box that it reaches. If the selected target is local, those same commands use the local account store. Commands without a remote-safe implementation fail before editing local auth when a server is selected. Use `SUBROUTER_CODEX_SERVER=local sr <command>` for a one-off local command.
 
 Set `SUBROUTER_CODEX_USER_EMAIL` to attribute Codex traffic to a teammate:
 
@@ -473,7 +473,7 @@ any verb but `reset`, says only to name one.
 With a server selected (`sr server use`, or `SUBROUTER_CODEX_SERVER`), `add`,
 `list`, `usage`, `pick` and `remove` act on that server's pool. `switch` with an
 account and `import` refuse, and `switch` with no account shows that server's
-status. `status` shows this machine's pool and then each configured server's.
+status. `status` shows this machine's pool and then each box its daemon reaches.
 `sr codex reset <account>` is not routed: it finds the one daemon that holds
 the account by its exact name, and `--server <server>` names one. Bare
 `sr reset` is another command, the redeem of a Codex account that is out, and
@@ -559,11 +559,11 @@ or a server attested it (`attest-legacy`, or a box's attested transfer), and
 `~/.codex` does not hold the same refresh-token chain. An API-key record is
 never refused. ChatGPT refresh tokens rotate on use, and two holders of
 one chain sign each other out. `sr status` prints `not serving` in such a
-row's `Status` cell, or its spent meter while one is spent, and one line
-under the table for each such account:
+row's `Status` cell, without meters, and one line under the table for each
+such account:
 
 ```text
-alice@example.com does not serve the pool: it is your own Codex login (~/.codex). Give the pool its own login: sr codex add alice@example.com
+alice@example.com does not serve the pool: it is your own Codex login (~/.codex). Its daemon does not read its usage. Give the pool its own login: sr codex add alice@example.com
 ```
 
 | `not_serving_reason` | The record | The line says |
@@ -666,7 +666,7 @@ sr status
 sr plot
 ```
 
-`sr status` prints one table per provider. The Claude and Codex tables give each account's week and Fable meter as percent left, the time to its weekly roll, its saved resets, and one Status cell, which prints the router's own verdict where the row carries one. The plan, with its monthly price, is in the title when every account shares it. [ops/OPERATING.md](ops/OPERATING.md#read-sr-status) explains each column (PATCHES §113).
+`sr status` prints one table per provider. The Claude and Codex tables give each account's week and Fable meter as percent left, the time to its weekly roll, its saved resets, and one Status cell, which prints the router's own verdict. Every figure is this machine's daemon's, for its own accounts and for the boxes that it reaches. `sr status <account>` shows one account with its tokens by kind and what they would cost at list prices. The plan, with its monthly price, is in the title when every account shares it. [ops/OPERATING.md](ops/OPERATING.md#read-sr-status) explains each column (PATCHES §113).
 
 [The table above](#codex-accounts) lists the Codex account commands. The older `subrouter cx <command>` form remains as a compatibility alias.
 
