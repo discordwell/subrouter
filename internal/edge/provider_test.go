@@ -99,6 +99,16 @@ type Reset struct {
 	NeedsLimit bool
 	Ends       time.Time
 	Claimed    []time.Time
+	used       float64 // percent of the week, when it ended or by now
+}
+
+// lasts writes down for each reset that has not ended by then what it would give back.
+func (a *Account) lasts(by time.Time) {
+	for _, r := range a.Resets {
+		if by.Before(r.Ends) {
+			r.used = a.Week
+		}
+	}
 }
 
 // Answer is a turn's answer when it is not the usual one.
@@ -154,6 +164,7 @@ func (w *World) add(accounts ...*Account) {
 		if a.Codex && a.Plan == "" {
 			a.Plan = "plus"
 		}
+		a.lasts(now)
 		a.spent, a.revoked = map[string]bool{}, map[string]bool{}
 		a.issue(now)
 		w.accounts = append(w.accounts, a)
@@ -231,6 +242,7 @@ func (a *Account) roll(now time.Time) {
 	for !now.Before(a.WeekRolls) {
 		a.rolled = a.WeekRolls
 		a.Week, a.Fable, a.WeekRolls = 0, 0, a.WeekRolls.Add(week)
+		a.lasts(a.rolled)
 	}
 	if !now.Before(a.FiveRolls) {
 		if a.Five > 90 {
@@ -655,6 +667,7 @@ func (w *World) next(a *Account, id, model string, now time.Time) Answer {
 			}
 		}
 		a.Week += w.burn
+		a.lasts(now)
 		a.Five += w.burn / w.five
 		if strings.Contains(model, "fable") {
 			a.Fable += w.burn / 0.5
