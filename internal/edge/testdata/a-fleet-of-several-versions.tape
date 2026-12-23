@@ -1,7 +1,7 @@
   provider renews mx
   provider renews bx
   provider renews cx
-the laptop on the laptop's build, box one on the boxes' build, box two on this version, for eight hours: s0 on b1, s1 on b1, s2 on bx, s3 on b1, s4 on b1, s5 on b1, s6 on bx
+the laptop on the build that runs now, box one on the build that runs now, box two on this version, for eight hours: s0 on b1, s1 on b1, s2 on bx, s3 on b1, s4 on b1, s5 on b1, s6 on bx
 mac: 1 resets claimed, the ended login serves by no login, a revoked token gets it has none
 one: 1 resets claimed, the ended login serves by no login, a revoked token gets 401
 two: 1 resets claimed, the ended login serves by no login, a revoked token gets 401
