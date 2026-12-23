@@ -309,7 +309,7 @@ func (b *fakeBox) serve(rw http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/_subrouter/ready" {
 		rw.Header().Set(PackedHeader, PackedZstd)
 		if turns := b.turnsOf.Load(); turns != nil {
-			rw.Header().Set(WorkerHeader, turns.Worker)
+			rw.Header().Set(WorkerHeader, turns.Worker())
 			if question := r.Header.Get(HasHeader); question != "" {
 				if b.deaf.Add(-1) >= 0 {
 					<-r.Context().Done()
@@ -333,7 +333,7 @@ func (b *fakeBox) serve(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if turns, number := b.turnsOf.Load(), r.Header.Get(NumberHeader); turns != nil && b.Here == nil {
-		rw.Header().Set(WorkerHeader, turns.Worker)
+		rw.Header().Set(WorkerHeader, turns.Worker())
 		if number != "" && !turns.Come(number) {
 			rw.Header().Set(AgainHeader, "taken_back") // as the daemon does (proxy.TestABoxKnowsATurnByItsNumber)
 			http.Error(rw, "its front was told that it had not come", http.StatusServiceUnavailable)

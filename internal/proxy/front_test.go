@@ -385,7 +385,7 @@ func TestABoxKnowsATurnByItsNumber(t *testing.T) {
 func TestATurnThatComesLateOrSlowly(t *testing.T) {
 	p := newPair(t, map[string]string{"ann": boxUsage(0)}, map[string]string{"bee": boxUsage(0)}, nil, nil)
 	body, turns := claudeBody(100), p.b.server.Lifecycle.turns
-	has := func(number string) string { return turns.Has(turns.Worker + " " + number + " 5000") }
+	has := func(number string) string { return turns.Has(turns.Worker() + " " + number + " 5000") }
 	comes := func(number string, body io.Reader) *httptest.ResponseRecorder {
 		request := httptest.NewRequest(http.MethodPost, "/v1/messages", body)
 		request.Header, request.RemoteAddr, request.ContentLength = claudeCodeHeaders(), "203.0.113.4:5000", int64(len(claudeBody(100)))

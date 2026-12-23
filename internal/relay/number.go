@@ -49,7 +49,9 @@ const (
 // Numbers is what one process of a box knows of the turns that came to it. When
 // it may have forgotten one, it says so.
 type Numbers struct {
-	Worker string
+	// Worker names this process. The name is made when a front first needs it: a
+	// daemon that no front talks to does nothing that it didn't do before.
+	Worker func() string
 
 	mu     sync.Mutex
 	max    int
@@ -68,7 +70,7 @@ type number struct {
 }
 
 func NewNumbers() *Numbers {
-	return &Numbers{Worker: rand.Text(), max: numbersMax, at: map[string]*number{}}
+	return &Numbers{Worker: sync.OnceValue(rand.Text), max: numbersMax, at: map[string]*number{}}
 }
 
 // Come notes that the head of a turn is here. It is false for one that the box
@@ -128,7 +130,7 @@ func (n *Numbers) End(id string) {
 func (n *Numbers) Has(question string) string {
 	var worker, id string
 	var ago int64
-	if _, err := fmt.Sscanf(question, "%s %s %d", &worker, &id, &ago); err != nil || worker != n.Worker || ago < 0 {
+	if _, err := fmt.Sscanf(question, "%s %s %d", &worker, &id, &ago); err != nil || worker != n.Worker() || ago < 0 {
 		return hasDoubt
 	}
 	n.mu.Lock()
