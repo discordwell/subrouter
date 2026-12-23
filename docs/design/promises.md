@@ -12,7 +12,7 @@ The net is still wide-meshed, so a quiet run does not show that a change is safe
 
 A chat answered within the hour keeps its account through a restart, a deploy, a closed lid, a network drop, a silent Keychain and a limit for which a reset is claimed, as long as the account can serve it, its owner's share is not reached and the chat stays on its main model.
 
-Held by `place-and-stay`, `a-failing-provider-is-asked-again`, `a-restart-keeps-the-chats`, `a-deploy-under-a-turn`, `a-chat-is-placed-during-a-deploy`, `a-closed-lid`, `the-lid-closes-on-a-box`, `esc-on-a-box`, `a-keychain-that-says-nothing`, `no-reading-after-a-claim`, `a-chat-that-only-the-box-can-serve`, `codex-is-throttled-for-a-moment` and every world.
+Held by `place-and-stay`, `a-failing-provider-is-asked-again`, `a-restart-keeps-the-chats`, `a-deploy-under-a-turn`, `a-chat-is-placed-during-a-deploy`, `a-closed-lid`, `the-lid-closes-on-a-box`, `esc-on-a-box`, `a-keychain-that-says-nothing`, `no-reading-after-a-claim`, `a-chat-that-only-the-box-can-serve`, `codex-is-throttled-for-a-moment`, `a-chat-changes-its-main-model` and every world.
 
 ### Own outage moves nothing
 
@@ -90,7 +90,7 @@ Held by `a-box-is-gone-for-good`, `a-chat-goes-on-elsewhere-while-its-box-is-sil
 
 A saved reset is claimed at most once. Where claims are on, it is claimed in its last hour at the latest, if it still adds something, and its chats stay.
 
-Held by `a-reset-is-claimed-at-the-wall`, `the-answer-to-a-claim-is-lost`, `no-reading-after-a-claim`, `a-reset-in-its-last-hour`, `twelve-resets-end-while-nobody-can-read-them`, `twelve-resets-end-while-nobody-can-read-them-and-an-answer-is-lost`, `an-account-that-is-never-idle-holds-a-reset`, `a-reset-that-needs-a-limit-in-its-last-hour`, `two-codex-credits`, `empty-accounts-hold-resets`, `empty-accounts-hold-resets-and-nobody-looks`, `a-reset-before-a-free-week` and the worlds `saved-resets`. The tables `what-uses-up-a-saved-reset` and `the-last-hour-of-a-saved-reset` hold the owner's rules for when a reset is used, and `what-a-claim-is-answered` what follows each answer to a claim. By hand: `he-uses-a-saved-reset-himself`. And claims that go wrong: `he-sends-a-claim-again-whose-answer-was-lost`, `he-and-the-daemon-use-a-reset-at-once`, `anthropic-fails-in-the-last-hour-of-a-reset`, `openai-refuses-in-the-last-hour-of-a-credit`, `he-names-a-codex-account-by-its-address`. What five minutes of refused readings do today is on the tape of `readings-are-refused-for-five-minutes`: new chats leave the account that holds the reset.
+Held by `a-reset-is-claimed-at-the-wall`, `the-answer-to-a-claim-is-lost`, `no-reading-after-a-claim`, `a-reset-in-its-last-hour`, `twelve-resets-end-while-nobody-can-read-them`, `twelve-resets-end-while-nobody-can-read-them-and-an-answer-is-lost`, `an-account-that-is-never-idle-holds-a-reset`, `a-reset-that-needs-a-limit-in-its-last-hour`, `two-codex-credits`, `empty-accounts-hold-resets`, `empty-accounts-hold-resets-and-nobody-looks`, `two-boxes-and-one-need`, `a-reset-before-a-free-week` and the worlds `saved-resets` and `shared-resets`. The tables `what-uses-up-a-saved-reset` and `the-last-hour-of-a-saved-reset` hold the owner's rules for when a reset is used, and `what-a-claim-is-answered` what follows each answer to a claim. By hand: `he-uses-a-saved-reset-himself`. Broken today: `he-sends-a-claim-again-whose-answer-was-lost`, `anthropic-fails-in-the-last-hour-of-a-reset`, `openai-refuses-in-the-last-hour-of-a-credit`, `he-names-a-codex-account-by-its-address`. What five minutes of refused readings do today is on the tape of `readings-are-refused-for-five-minutes`: new chats leave the account that holds the reset.
 
 ### Nothing spent unasked
 
@@ -126,7 +126,7 @@ Held by `an-account-for-pins`, and `the-profile-of-a-bare-claude` for the profil
 
 A burst puts no more chats on an account than it takes while another account has room.
 
-Held by `forty-chats-at-once`, `twenty-chats-while-a-login-is-renewed` and, for chats that leave a spent account together, `the-chats-of-a-spent-account-go-on-where-there-is-room`.
+Held by `forty-chats-at-once`, `twenty-chats-while-a-login-is-renewed`, `chats-that-come-together` and, for chats that leave a spent account together, `the-chats-of-a-spent-account-go-on-where-there-is-room`.
 
 ### Holdout kept
 
@@ -146,13 +146,13 @@ The owner decides about a gap: a daemon with neither an admin token nor an impor
 
 A refusal names every account, the reason, and a time still to come. It says that the provider refused a login only when the provider did, and else what is wrong on the machine that holds it, and what helps.
 
-Held by every refusal with a time in it, and by `both-windows-are-spent`: an account must be free at that time. An account that no time brings back is named with what does, for as long as that is so: `a-login-ends-while-its-account-is-spent`, `only-an-account-on-hold-has-room`, `a-spent-account-is-put-on-hold`, `your-own-codex-login`, `a-login-of-the-pool-is-copied-by-hand`. Not tested yet: that every account and its reason is named.
+Held by every refusal with a time in it, and by `both-windows-are-spent`: an account must be free at that time. An account that no time brings back is named with what does, for as long as that is so: `a-login-ends-while-its-account-is-spent`, `only-an-account-on-hold-has-room`, `a-spent-account-is-put-on-hold`, `your-own-codex-login`, `a-login-of-the-pool-is-copied-by-hand`. `a-refusal-names-every-account` has six accounts, each shut for another reason: today the refusal names one of them.
 
 ### Shown as told
 
 What a daemon says of an account is what its provider said last, by the usage page or with an answer: each limit, when it rolls, and each saved reset with its end. It says it within 40 seconds, and what it heard earlier never replaces what it heard later.
 
-Held by `what-the-page-says` and the worlds `saved-resets` and `shared-resets`, where somebody reads the page every minute.
+Held by `what-the-page-says`, `another-login-under-the-same-name`, `accounts-that-openai-counts-otherwise`, and by each story and world in which somebody reads the page every minute, `saved-resets` and `shared-resets` among them. What a refusal is worth until the limit rolls, over a restart, an update and on a box, is on the tapes of `what-a-refusal-teaches` and `what-a-refusal-on-a-box-teaches`.
 
 ### Update without a gap
 

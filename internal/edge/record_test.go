@@ -4,8 +4,10 @@ package edge
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -16,6 +18,7 @@ type Row struct {
 		Name               string
 		UsedPercent        float64
 		LimitWindowSeconds int64
+		Feature            string
 		At                 time.Time `json:"reset_at"`
 	}
 	Resets []struct {
@@ -58,25 +61,40 @@ func (m *Machine) shows(rows []Row, now time.Time) {
 		for _, w := range row.Windows {
 			name, which, told := "week", 0, func(t Told) (int, time.Time) { return t.week, t.weekRolls }
 			switch {
+			case w.Name == "oauth-apps-weekly" && w.UsedPercent == 100 && last.fable < 100 || w.Name == "request-limit":
+				a.out(m.lab.judge, w.At, now) // not a reading, but that a turn was refused
+				continue
 			case w.Name == "oauth-apps-weekly":
 				name, which, told = "Fable", 1, func(t Told) (int, time.Time) { return t.fable, t.weekRolls }
+			case w.Feature != "" || w.Name == "reached" || w.Name == "extra":
+				continue
 			case w.Name == "5h" || w.LimitWindowSeconds == int64(five.Seconds()):
 				name, which, told = "five hours", 2, func(t Told) (int, time.Time) { return t.five, t.fiveRolls }
-			case w.Name != "7d" && w.LimitWindowSeconds != int64(week.Seconds()):
+			case w.LimitWindowSeconds != int64(week.Seconds()):
 				continue
 			}
 			used, rolls := told(last)
 			if !now.Before(rolls) || slices.ContainsFunc(heard, func(t Told) bool {
 				used, rolls := told(t)
 				off := w.At.Sub(rolls)
-				return (int(w.UsedPercent) == used || name == "Fable" && t.week >= 100 && w.UsedPercent == 100) && off < 2*time.Second && off > -2*time.Second
+				return int(w.UsedPercent) == used && off < 2*time.Second && off > -2*time.Second
 			}) {
-				continue // nobody has said anything of a window that is new, and there is no Fable without a week
+				continue // nobody has said anything of a window that is new
 			}
 			a.wrongly(m.lab.judge, which, now, "%s at %s: %.0f%% of its %s are used by the page, until %s. Its provider said %d%%, until %s, %v before", a.Name, now.UTC().Format("Mon 15:04:05"), w.UsedPercent, name, at(w.At), used, at(rolls), now.Sub(last.at).Round(time.Second))
 		}
 		m.showsResets(a, row, heard, now)
 	}
+}
+
+// out judges an account that the page calls used up until some time: one of its limits is, and rolls then. When
+// somebody pays more for a seat that is billed by use, nobody can say.
+func (a *Account) out(j *Judge, until, now time.Time) {
+	near := func(t time.Time) bool { return until.Sub(t).Abs() < time.Minute }
+	if now.Before(a.catchesUp) || a.Meters == byUse || a.Week >= 100 && near(a.WeekRolls) || a.Five >= 100 && near(a.FiveRolls) || a.Fable >= 100 && near(a.WeekRolls) || until.Sub(now) < 2*time.Minute {
+		return
+	}
+	a.wrongly(j, 3, now, "%s at %s: the page calls it used up until %s. By its provider's books %.0f%% of the week are used until %s, %.0f%% of the five hours until %s, %.0f%% of Fable", a.Name, now.UTC().Format("Mon 15:04:05"), at(until), a.Week, at(a.WeekRolls), a.Five, at(a.FiveRolls), a.Fable)
 }
 
 // wrongly breaks the promise when the page is wrong for the second minute in a row. For one minute it now and then shows an
@@ -118,5 +136,355 @@ func (m *Machine) showsResets(a *Account, row *Row, heard []Told, now time.Time)
 			return
 		}
 	}
-	a.wrongly(m.lab.judge, 3, now, "%s at %s: the page shows the resets %v and %d without an end, and its provider named %v %v before", a.Name, now.UTC().Format("Mon 15:04:05"), shown, undated, last.resets, now.Sub(last.resetsAt).Round(time.Second))
+	a.wrongly(m.lab.judge, 4, now, "%s at %s: the page shows the resets %v and %d without an end, and its provider named %v %v before", a.Name, now.UTC().Format("Mon 15:04:05"), shown, undated, last.resets, now.Sub(last.resetsAt).Round(time.Second))
+}
+
+// old has an account's usage page go on for a while with what it shows now, whatever happens meanwhile.
+func (a *Account) old(d time.Duration) {
+	before := *a
+	before.before = nil
+	a.before, a.catchesUp = &before, time.Now().Add(d)
+}
+
+// A lesson is what a provider's refusal teaches a daemon that has a second account. New chats come every five minutes for an
+// hour and a half, and the first account is the one they would go to.
+type lesson struct {
+	words  string
+	first  Account        // but for its name, its week and its rolls, when these are not given
+	hits   func(*Account) // what happens at its provider before the second turn of a chat that lives on it
+	after  map[int]string // by minutes: "restart", "update", "refill", "sign in"
+	models []string       // of the new chats, the first one's if nothing is said
+	alone  bool           // nobody looks at the usage page
+	single bool           // the second account is used up for days, so a turn is refused until the first one is back
+	box    bool           // both accounts live on a box, and the chats come from a laptop
+}
+
+func (s *Stage) lessons(all []lesson) {
+	for n, l := range all {
+		m := s.lab.machine(fmt.Sprintf("m%d", n))
+		door := m
+		if l.box {
+			door = s.lab.machine(fmt.Sprintf("laptop%d", n))
+			door.up()
+			m.box()
+		}
+		m.up()
+		a := &l.first
+		if a.Name = fmt.Sprintf("a%d", n); a.Week == 0 {
+			a.Week = 30
+		}
+		rolls := func(at time.Time, hours float64) time.Time {
+			if at.IsZero() {
+				return time.Now().Add(time.Duration(hours * float64(time.Hour)))
+			}
+			return at.Add(time.Since(s.lab.began))
+		}
+		a.WeekRolls, a.FiveRolls = rolls(a.WeekRolls, 26), rolls(a.FiveRolls, 3)
+		b := &Account{Name: fmt.Sprintf("b%d", n), Codex: a.Codex, Week: 97, WeekRolls: rolls(time.Time{}, 140)} // it takes chats when it must
+		if l.single {
+			b.Week = 100
+		}
+		m.hold(a, b)
+		if l.box {
+			door.knows(m)
+		}
+		if !l.alone {
+			s.watch(m)
+		}
+		if l.models == nil {
+			l.models = []string{map[bool]string{false: opus, true: gpt}[a.Codex]}
+		}
+		by := make([]strings.Builder, len(l.models))
+		refused := 0
+		s.quietly(func() {
+			c := door.chat(fmt.Sprintf("m%d-first", n), l.models[0])
+			c.turn()
+			s.set(a.Name, l.hits)
+			c.turn()
+			asked := func() (count int) {
+				s.mu.Lock()
+				defer s.mu.Unlock()
+				for _, call := range s.calls {
+					if call.Turn != "" && call.Account == a.Name && call.Kind != "begun" {
+						count++
+					}
+				}
+				return count
+			}
+			before := asked()
+			for minute := 5; minute <= 90; minute += 5 {
+				time.Sleep(5 * time.Minute)
+				switch l.after[minute] {
+				case "restart":
+					m.restart()
+				case "update":
+					m.deploy()
+				case "update the laptop":
+					door.deploy()
+				case "refill":
+					s.set(a.Name, func(a *Account) { a.Week, a.Five, a.Fable, a.before = 0, 0, 0, nil })
+				case "sign in":
+					s.set(a.Name, func(a *Account) { a.signIn(time.Now()) })
+					m.call("POST", "/_subrouter/account-import", a.imported())
+				}
+				for i, model := range l.models {
+					went := door.chat(fmt.Sprintf("m%d-%d-%d", n, i, minute), model).turn().By
+					if went == "" {
+						went = "-"
+					}
+					by[i].WriteString(went[:1])
+				}
+			}
+			refused = asked() - before
+		})
+		m.leaves()
+		if door != m {
+			door.leaves()
+		}
+		said := []string{}
+		for i := range by {
+			said = append(said, fmt.Sprintf("%s to %s", l.models[i], by[i].String()))
+		}
+		s.say("%s: new chats go %s, and the first refuses %d more", l.words, strings.Join(said, ", "), refused)
+	}
+}
+
+var record = []Scenario{
+	{"what-a-refusal-teaches", virtual, func(s *Stage) {
+		in := func(minutes float64) time.Time { return time.Now().Add(time.Duration(minutes * float64(time.Minute))) }
+		week := func(a *Account) { a.Week = 100 }
+		hours := func(a *Account) { a.Five = 100 }
+		unread := func(a *Account) { a.Week, a.NoUsage = 100, true }
+		stale := func(a *Account) { a.old(time.Hour); a.Week = 100 }
+		s.lessons([]lesson{
+			{words: "the week is used up, and rolls after 47 minutes", first: Account{WeekRolls: in(47)}, hits: week, single: true},
+			{words: "the five hours are used up, and roll after 47 minutes", first: Account{FiveRolls: in(47)}, hits: hours},
+			{words: "Fable is used up, and the week is not", hits: func(a *Account) { a.Fable = 100 }, models: []string{fable, opus}},
+			{words: "the week is used up, and nobody may read the usage page", first: Account{WeekRolls: in(47)}, single: true, hits: unread},
+			{words: "the same, and nobody looks", first: Account{WeekRolls: in(47)}, single: true, hits: unread, alone: true},
+			{words: "the same, and the daemon is restarted after ten minutes", first: Account{WeekRolls: in(47)}, single: true, hits: unread, after: map[int]string{10: "restart"}},
+			{words: "the same, and the daemon is updated after ten minutes", first: Account{WeekRolls: in(47)}, single: true, hits: unread, after: map[int]string{10: "update"}},
+			{words: "the week is used up, and the usage page shows the old figures for an hour", hits: stale},
+			{words: "the same, and the daemon is updated after ten minutes", hits: stale, after: map[int]string{10: "update"}},
+			{words: "the week is used up, and Anthropic gives it back early after half an hour", hits: week, after: map[int]string{30: "refill"}},
+			{words: "it refuses one turn without naming a limit", hits: func(a *Account) { a.Next = []Answer{{Shed: true}} }},
+			{words: "it refuses a login, and somebody signs in again after half an hour", hits: func(a *Account) { a.Dead = true }, after: map[int]string{30: "sign in"}},
+			{words: "Codex: the week is used up, and rolls after 47 minutes", first: Account{Codex: true, WeekRolls: in(47)}, hits: week},
+			{words: "Codex: the five hours are used up, and roll after 47 minutes", first: Account{Codex: true, FiveRolls: in(47)}, hits: hours},
+			{words: "Codex: the week is used up, and nobody may read the usage page", first: Account{Codex: true, WeekRolls: in(47)}, single: true, hits: unread},
+			{words: "Codex: the same, and the daemon is updated after ten minutes", first: Account{Codex: true, WeekRolls: in(47)}, single: true, hits: unread, after: map[int]string{10: "update"}},
+			{words: "Codex: the week is used up, and the usage page shows the old figures for an hour", first: Account{Codex: true}, hits: stale},
+			{words: "Codex: the week is used up, and OpenAI gives it back early after half an hour", first: Account{Codex: true}, hits: week, after: map[int]string{30: "refill"}},
+			{words: "Codex: it refuses one turn without naming a limit", first: Account{Codex: true}, hits: func(a *Account) { a.Next = []Answer{{Shed: true}} }},
+			{words: "Codex: the week is used up, and OpenAI counts it where the five hours were", first: Account{Codex: true, Meters: weekFirst, WeekRolls: in(47)}, single: true, hits: week},
+			{words: "Codex: the model with a limit of its own is used up", first: Account{Codex: true, Spark: 60}, hits: func(a *Account) { a.Spark = 100 }, models: []string{spark, gpt}},
+		})
+	}},
+	{"what-a-refusal-on-a-box-teaches", virtual, func(s *Stage) {
+		in := func(minutes float64) time.Time { return time.Now().Add(time.Duration(minutes * float64(time.Minute))) }
+		week := func(a *Account) { a.Week = 100 }
+		unread := func(a *Account) { a.Week, a.NoUsage = 100, true }
+		s.lessons([]lesson{
+			{words: "the week is used up, and rolls after 47 minutes", box: true, first: Account{WeekRolls: in(47)}, hits: week, single: true},
+			{words: "the five hours are used up, and roll after 47 minutes", box: true, first: Account{FiveRolls: in(47)}, hits: func(a *Account) { a.Five = 100 }},
+			{words: "Fable is used up, and the week is not", box: true, hits: func(a *Account) { a.Fable = 100 }, models: []string{fable, opus}},
+			{words: "the week is used up, and nobody may read the usage page", box: true, first: Account{WeekRolls: in(47)}, hits: unread, single: true},
+			{words: "the same, and the box is updated after ten minutes", box: true, first: Account{WeekRolls: in(47)}, hits: unread, single: true, after: map[int]string{10: "update"}},
+			{words: "the same, and the laptop is updated after ten minutes", box: true, first: Account{WeekRolls: in(47)}, hits: unread, single: true, after: map[int]string{10: "update the laptop"}},
+			{words: "the week is used up, and Anthropic gives it back early after half an hour", box: true, hits: week, after: map[int]string{30: "refill"}},
+			{words: "it refuses a login, and somebody signs in again after half an hour", box: true, hits: func(a *Account) { a.Dead = true }, after: map[int]string{30: "sign in"}},
+			{words: "Codex: the week is used up, and rolls after 47 minutes", box: true, first: Account{Codex: true, WeekRolls: in(47)}, hits: week, single: true},
+			{words: "Codex: the week is used up, and OpenAI gives it back early after half an hour", box: true, first: Account{Codex: true}, hits: week, after: map[int]string{30: "refill"}},
+		})
+	}},
+	{"chats-that-come-together", virtual, func(s *Stage) {
+		// A chat counts on its account from the moment when it is placed, before anybody has answered it, and for as long as its
+		// turn runs. All come within half a second and are answered after nine seconds.
+		for n, c := range []struct {
+			words string
+			weeks []float64
+			boxed bool
+			count int
+		}{
+			{"twenty chats, four accounts with much room", []float64{30, 30, 30, 30}, false, 20},
+			{"sixty chats, four accounts with much room", []float64{30, 30, 30, 30}, false, 60},
+			{"twenty chats, and the account that is lost first has 3% of its week left", []float64{97, 30, 30, 30}, false, 20},
+			{"twenty chats from a laptop, four accounts on a box", []float64{30, 30, 30, 30}, true, 20},
+			{"twenty chats from a laptop, and the account on the box that is lost first has 3% of its week left", []float64{97, 30, 30, 30}, true, 20},
+		} {
+			m := s.lab.machine(fmt.Sprintf("m%d", n))
+			door := m
+			if c.boxed {
+				door = s.lab.machine(fmt.Sprintf("laptop%d", n))
+				door.up()
+				m.box()
+			}
+			m.up()
+			var all []*Account
+			for i, used := range c.weeks {
+				all = append(all, &Account{Name: fmt.Sprintf("a%d-%d", i+1, n), Week: used, WeekRolls: time.Now().Add(time.Duration(60+20*i) * time.Hour)})
+			}
+			m.hold(all...)
+			if c.boxed {
+				door.knows(m)
+			}
+			time.Sleep(time.Minute)
+			s.mu.Lock()
+			s.fault = func(string, int) Answer { return Answer{Slow: 9 * time.Second} }
+			from := len(s.calls)
+			s.mu.Unlock()
+			s.quietly(func() {
+				var busy sync.WaitGroup
+				for i := range c.count {
+					chat := door.chat(fmt.Sprintf("m%d-s%d", n, i), opus)
+					busy.Go(func() { time.Sleep(time.Duration(i) * 10 * time.Millisecond); chat.turn() })
+				}
+				busy.Wait()
+			})
+			var count [4]int
+			s.mu.Lock()
+			for _, call := range s.calls[from:] {
+				if i := slices.IndexFunc(all, func(a *Account) bool { return a.Name == call.Account }); i >= 0 && call.Kind == "begun" {
+					count[i]++
+				}
+			}
+			s.fault = nil
+			s.mu.Unlock()
+			s.say("%s: they go %d %d %d %d", c.words, count[0], count[1], count[2], count[3])
+			if most, least := slices.Max(count[:]), slices.Min(count[1:]); most > takes && least < takes {
+				s.judge.broke(burstFits, "%s: one account got %d of them and another %d", c.words, most, least)
+			}
+			m.leaves()
+			if door != m {
+				door.leaves()
+			}
+		}
+	}},
+	{"a-chat-changes-its-main-model", virtual, func(s *Stage) {
+		m := s.lab.machine("mac")
+		m.up()
+		m.hold(&Account{Name: "a1", Week: 30, Fable: 100, WeekRolls: hours(20)}, &Account{Name: "a2", Week: 60, Fable: 20, WeekRolls: hours(140)})
+		c := m.chat("s1", opus)
+		for _, model := range []string{opus, haiku, opus, fable, haiku, fable, opus, opus} {
+			if model != haiku && model != c.model {
+				c.model, c.was = model, "" // it may go where that model has room
+				s.say("its main model is %s now", model)
+			}
+			if model == haiku {
+				c.small()
+			} else {
+				c.turn()
+			}
+			time.Sleep(5 * time.Minute)
+		}
+	}},
+	{"another-login-under-the-same-name", virtual, func(s *Stage) {
+		// What the daemon knew of the account before is nothing to the new one: neither its week, nor its reset, nor a refusal.
+		m := s.lab.machine("mac")
+		m.up()
+		first, second := &Account{Name: "a1", Week: 100, WeekRolls: hours(120), Resets: []*Reset{reset("week_reset", 500)}}, &Account{Name: "x1", Week: 10, WeekRolls: hours(20)}
+		other := disliked("a2")
+		m.hold(first, other)
+		m.chat("s1", opus).turn()
+		s.mu.Lock()
+		s.add(second)
+		second.machine = m.id
+		s.mu.Unlock()
+		login := second.imported().(map[string]any)
+		login["claude"].(map[string]any)["name"] = "a1"
+		says := func(when string) {
+			row := m.row(m.page(), first)
+			week := "no figure"
+			for _, w := range row.Windows {
+				if w.Name == "7d" {
+					week = fmt.Sprintf("%.0f%% used", w.UsedPercent)
+				}
+			}
+			s.say("%s the page says of a1: %s of its week, %d resets", when, week, len(row.Resets))
+		}
+		says("before")
+		s.mu.Lock()
+		first.Own = true // it is not in the pool any more
+		s.mu.Unlock()
+		code, _ := m.call("POST", "/_subrouter/account-import", login)
+		s.say("a login of somebody else is put under the name a1: %d", code)
+		m.page()
+		time.Sleep(10 * time.Second)
+		says("ten seconds later")
+		m.chat("s2", opus).turn()
+		m.restart()
+		m.page()
+		says("after a restart")
+		m.chat("s3", opus).turn()
+	}},
+	{"accounts-that-openai-counts-otherwise", virtual, func(s *Stage) {
+		m := s.lab.machine("mac")
+		m.up()
+		m.hold(&Account{Name: "c1", Codex: true, Meters: weekFirst, Week: 20, WeekRolls: hours(30)}, &Account{Name: "c2", Codex: true, Week: 60, WeekRolls: hours(60)},
+			&Account{Name: "c3", Codex: true, Meters: byUse, Week: 10, WeekRolls: hours(400)})
+		s.watch(m)
+		n := 0
+		three := func(words string) {
+			s.say("%s", words)
+			for range 3 {
+				n++
+				m.chat(fmt.Sprintf("x%d", n), gpt).turn()
+			}
+			time.Sleep(3 * time.Minute)
+		}
+		three("c1 has a week and no five hours, c2 has both, and c3 costs money")
+		s.set("c1", func(a *Account) { a.Week = 100 })
+		three("the week of c1 is used up")
+		s.set("c2", func(a *Account) { a.Five, a.FiveRolls = 100, time.Now().Add(3*time.Hour) })
+		three("so are the five hours of c2")
+		s.set("c3", func(a *Account) { a.Week = 100 })
+		three("the money of c3 is spent")
+		s.say("$ sr status\n    %s", strings.ReplaceAll(m.says("status"), "\n", "\n    "))
+	}},
+	{"a-refusal-names-every-account", virtual, func(s *Stage) {
+		m := s.lab.machine("mac", "SUBROUTER_PIN_ONLY_ACCOUNTS=pinned", "SUBROUTER_RESERVED_ACCOUNTS=kept=0.3")
+		m.up()
+		m.hold(&Account{Name: "spent", Week: 100, WeekRolls: hours(50)}, &Account{Name: "hours", Week: 40, Five: 100, FiveRolls: hours(2), WeekRolls: hours(60)}, &Account{Name: "ended", Week: 40, WeekRolls: hours(70)},
+			&Account{Name: "pinned", Week: 10, PinnedOnly: true}, &Account{Name: "kept", Week: 75, Keeps: 30, WeekRolls: hours(90)}, &Account{Name: "fable", Week: 100, Fable: 100, WeekRolls: hours(80)})
+		s.set("ended", func(a *Account) { a.Dead = true })
+		m.settle()
+		m.chat("s1", opus).turn()
+		time.Sleep(time.Minute)
+		m.chat("s1", opus).turn()
+		s.say("$ sr status\n    %s", strings.ReplaceAll(m.says("status"), "\n", "\n    "))
+	}},
+	{"what-the-page-says", virtual, func(s *Stage) {
+		m := s.lab.machine("mac")
+		m.up()
+		a1, a2 := &Account{Name: "a1", Week: 41, Five: 12, Fable: 23, WeekRolls: hours(30), FiveRolls: hours(1)}, &Account{Name: "a2", Week: 100, Five: 3, Fable: 55, WeekRolls: hours(100), Resets: []*Reset{reset("week_reset", 60), {ID: "fable_reset", Fable: true, Ends: in(50)}}}
+		c1, c2 := &Account{Name: "c1", Codex: true, Week: 64, Five: 31, WeekRolls: hours(70), Resets: []*Reset{reset("credit", 80)}}, &Account{Name: "c2", Codex: true, Meters: weekFirst, Week: 8, WeekRolls: hours(90)}
+		m.hold(a1, a2, c1, c2)
+		s.watch(m)
+		show := func(words string) {
+			time.Sleep(3 * time.Minute)
+			s.say("%s\n    %s", words, strings.ReplaceAll(m.says("status"), "\n", "\n    "))
+		}
+		show("in the beginning")
+		s.set("a1", func(a *Account) { a.Week, a.Five, a.Fable = 52, 60, 30 })
+		s.set("c1", func(a *Account) { a.Week, a.Five = 71, 80 })
+		show("somebody uses a1 and c1 elsewhere")
+		s.set("a1", func(a *Account) { a.Refused = []span{{time.Now(), time.Now().Add(20 * time.Minute)}}; a.Week = 55 })
+		time.Sleep(3 * time.Minute)
+		show("Anthropic refuses the readings of a1")
+		m.chat("s1", opus).turn()
+		show("a1 answers a turn, which says how much is used")
+		m.deploy()
+		show("the daemon is updated")
+		m.restart()
+		show("the daemon is restarted")
+		time.Sleep(time.Until(a1.FiveRolls.Add(3 * time.Minute)))
+		show("the five hours of a1 have rolled")
+		s.mu.Lock()
+		s.World.byHand = true
+		s.mu.Unlock()
+		m.says("claude", "reset", "a2", "--yes")
+		show("the reset for the week of a2 is used")
+		time.Sleep(time.Until(a1.WeekRolls.Add(3 * time.Minute)))
+		show("the week of a1 has rolled")
+	}},
 }
