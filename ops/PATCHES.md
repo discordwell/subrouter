@@ -7471,3 +7471,14 @@ Five tests in `cmd/subrouter` are red under `sr-local-ci` on the Mac at every co
 - Knobs: none.
 - Code: `internal/proxy/proxy.go` (`readUsageWindowsCached`, `usageWindowsEntry.pageDue`)
 - Tests: `TestABusyAccountsPageIsReadForItsReset`, which found no reset after three busy minutes before the change
+
+## 168. The system's own updates don't restart the router
+
+- What: `bootstrap.sh` and `deploy-box.sh` write `/etc/needrestart/conf.d/50-subrouter.conf`, which tells needrestart to leave the subrouter units and `tailscaled` alone. They do so only where `/etc/needrestart` exists, and they leave an equal file as it is.
+- Why: Ubuntu installs updates by itself each morning and then runs needrestart, which restarts every service that still runs a file that was replaced. After a deploy the supervisor is one. On 2026-12-23 at 06:34:53Z an update of one small Perl package stopped the router of a box that way, and it was away for two minutes.
+- The program is one static binary, so no update of a library concerns it. A deploy replaces it without a gap.
+- `sr install-systemd` writes no such file. It restarts the service on the file that it installs, so needrestart finds nothing replaced.
+- A box that is not deployed to again needs the file by hand.
+- Knobs: none.
+- Code: `ops/deploy/lightsail/bootstrap.sh`, `ops/deploy/lightsail/deploy-box.sh` (`needrestart_conf`)
+- Tests: `box-system-updates-leave-the-router` and `boot-system-updates-leave-the-router` in `ops/deploy/tests/deploy-scripts-test.sh`, which found no such file before the change

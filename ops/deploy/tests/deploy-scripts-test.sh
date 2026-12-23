@@ -948,6 +948,31 @@ if begin box-default-ok; then
   finish
 fi
 
+# PATCHES §168. The system's own updates don't restart the router: a deploy says
+# so to needrestart where there is one, and leaves a file that says it alone.
+expect_updates_leave_the_router() { # its needrestart file
+  grep -Fxq '$nrconf{override_rc}{qr(^subrouter)} = 0;' "$1" && grep -Fxq '$nrconf{override_rc}{qr(^tailscaled)} = 0;' "$1" && ok ||
+    bad "a system update may restart the router: $1 says '$(cat "$1" 2>&1)'"
+}
+if begin box-system-updates-leave-the-router; then
+  box_setup post post; mkdir -p "$R/etc/needrestart"; run_box
+  written="$R/etc/needrestart/conf.d/50-subrouter.conf"
+  expect_rc 0; expect_out "DEPLOY OK"; expect_updates_leave_the_router "$written"
+  cp "$written" "$C/first"; : > "$C/log"
+  make_build "$NEWBIN" post new; run_box
+  expect_rc 0; expect_no_log "tee .*needrestart"; cmp -s "$written" "$C/first" && ok || bad "a second deploy changed $written"
+  echo "# an older one" > "$written"
+  make_build "$NEWBIN" post new; run_box
+  expect_rc 0; cmp -s "$written" "$C/first" && ok || bad "a deploy left an older $written"
+  finish
+fi
+
+if begin box-without-needrestart-gets-no-file-for-it; then
+  box_setup post post; run_box
+  expect_rc 0; [ ! -e "$R/etc/needrestart" ] && ok || bad "the deploy made $R/etc/needrestart"
+  finish
+fi
+
 # The provider route is asked of the daemon alone (finish holds every case to
 # that), and a build that lost it does not stay.
 if begin box-provider-route-gone-rolls-back; then
@@ -2192,6 +2217,21 @@ if begin boot-rerun-keeps-the-tokens; then
   grep TOKEN "$R/etc/default/subrouter" | cmp -s - "$C/first-tokens" && ok || bad "the re-run changed a token"
   [ "$(grep -c '^tailscale up' "$C/log")" = 1 ] && ok || bad "the re-run ran tailscale up again"
   expect_peers_entry box https://100.64.0.10:31416
+  finish
+fi
+
+# PATCHES §168, as in box-system-updates-leave-the-router, and the two scripts
+# write one file.
+if begin boot-system-updates-leave-the-router; then
+  boot_full_setup; run_boot
+  expect_rc 0; [ ! -e "$R/etc/needrestart" ] && ok || bad "bootstrap made $R/etc/needrestart"
+  mkdir -p "$R/etc/needrestart"; run_boot
+  written="$R/etc/needrestart/conf.d/50-subrouter.conf"
+  expect_rc 0; expect_updates_leave_the_router "$written"
+  touch -t 202001010000 "$written"; run_boot
+  expect_rc 0; [ "$written" -ot "$BOOT_SH" ] && ok || bad "a re-run wrote an equal $written again"
+  conf() { sed -n "/^needrestart_conf()/,/^}/p" "$1"; }
+  [ -n "$(conf "$BOX_SH")" ] && [ "$(conf "$BOX_SH")" = "$(conf "$BOOT_SH")" ] && ok || bad "bootstrap.sh and deploy-box.sh write different files for needrestart"
   finish
 fi
 
