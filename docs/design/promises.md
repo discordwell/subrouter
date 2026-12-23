@@ -90,7 +90,7 @@ Held by `a-box-is-gone-for-good`, `a-chat-goes-on-elsewhere-while-its-box-is-sil
 
 A saved reset is claimed at most once. Where claims are on, it is claimed in its last hour at the latest, if it still adds something, and its chats stay.
 
-Held by `a-reset-is-claimed-at-the-wall`, `the-answer-to-a-claim-is-lost`, `no-reading-after-a-claim`, `a-reset-in-its-last-hour`, `an-account-that-is-never-idle-holds-a-reset`, `a-reset-that-needs-a-limit-in-its-last-hour`, `two-codex-credits`, `empty-accounts-hold-resets`, `empty-accounts-hold-resets-and-nobody-looks`, `a-reset-before-a-free-week` and the worlds `saved-resets`.
+Held by `a-reset-is-claimed-at-the-wall`, `the-answer-to-a-claim-is-lost`, `no-reading-after-a-claim`, `a-reset-in-its-last-hour`, `twelve-resets-end-while-nobody-can-read-them`, `twelve-resets-end-while-nobody-can-read-them-and-an-answer-is-lost`, `an-account-that-is-never-idle-holds-a-reset`, `a-reset-that-needs-a-limit-in-its-last-hour`, `two-codex-credits`, `empty-accounts-hold-resets`, `empty-accounts-hold-resets-and-nobody-looks`, `a-reset-before-a-free-week` and the worlds `saved-resets`.
 
 ### Nothing spent unasked
 

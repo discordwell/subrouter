@@ -39,6 +39,7 @@ type World struct {
 	busyRenewals int
 	// lostClaims is how many answers to a claim get lost after the claim was carried out.
 	lostClaims int
+	lostBy     []string // the accounts whose claim that was
 	// refusedClaims is how many claims the provider refuses without using a reset.
 	refusedClaims int
 	// claiming, when set, hears of each reading of an account and of each claim that has just been carried out or refused, and says
@@ -386,6 +387,7 @@ func (w *World) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		w.lingers("a claim")
 		if w.lostClaims > 0 {
 			w.lostClaims--
+			w.lostBy = append(w.lostBy, a.Name)
 			w.mu.Unlock()
 			drop(rw)
 			return
@@ -584,7 +586,7 @@ func (a *Account) claimed(r *Reset, now time.Time) any {
 	if r.Fable {
 		cleared = cleared[1:]
 	}
-	return map[string]any{"result": "reset", "cleared": cleared, "resets_left": 0, "weekly_resets_at": at(a.WeekRolls), "code": "reset", "credit": map[string]any{"id": r.ID, "status": "redeemed", "redeemed_at": at(now)}}
+	return map[string]any{"result": "reset", "cleared": cleared, "resets_left": len(a.held(now)), "weekly_resets_at": at(a.WeekRolls), "code": "reset", "credit": map[string]any{"id": r.ID, "status": "redeemed", "redeemed_at": at(now)}}
 }
 
 // lingers takes the time that claiming says, with the world unlocked.
