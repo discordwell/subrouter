@@ -66,3 +66,35 @@ func CodexRecordsNamed(records []StoredCodexAccount, name string) (byKey, byName
 	}
 	return byKey, byName
 }
+
+// CodexRecordNames is, by stored key, the name of each of records: name's
+// answer and, only when another Codex OAuth record of records has that name
+// too, the workspace that tells them apart: "alice@example.com (workspace
+// 1a2b3c4d)", the whole workspace ID when two of them begin alike
+// (InWorkspace). A record with no workspace ID keeps its name.
+func CodexRecordNames(records []StoredCodexAccount, name func(StoredCodexAccount) string) map[string]string {
+	names := make(map[string]string, len(records))
+	sharing := map[string][]StoredCodexAccount{}
+	for _, record := range records {
+		names[record.Email] = name(record)
+		if record.ProviderOrDefault() == ProviderCodex && !record.IsAPIKey() && record.Auth.Tokens != nil {
+			lower := strings.ToLower(names[record.Email])
+			sharing[lower] = append(sharing[lower], record)
+		}
+	}
+	for _, same := range sharing {
+		if len(same) < 2 {
+			continue
+		}
+		short := map[string]int{}
+		for _, record := range same {
+			short[strings.ToLower(record.InWorkspace(false))]++
+		}
+		for _, record := range same {
+			if name := record.InWorkspace(short[strings.ToLower(record.InWorkspace(false))] > 1); name != "" {
+				names[record.Email] = name
+			}
+		}
+	}
+	return names
+}
