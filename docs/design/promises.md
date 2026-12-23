@@ -36,7 +36,7 @@ Held by `an-outage-of-five-minutes`, `packets-vanish-for-five-minutes`, `an-outa
 
 An answer arrives whole or visibly broken, and only the client sends a turn again that a box may be running.
 
-Held by `a-failing-provider-is-asked-again`, `a-long-answer-from-a-box`, `an-answer-breaks-on-its-way-from-a-box`, `a-box-drops-out-under-a-turn`, `a-lent-turn-breaks-off`, `codex-meets-its-limit-in-mid-answer` and every turn of the worlds.
+Held by `a-turn-arrives-long-after-it-was-sent`, `a-box-is-updated-while-it-thinks`, `nobody-can-ask-the-box-while-it-thinks`, `a-box-sleeps-while-it-has-a-turn`, the worlds `late-answers`, `a-failing-provider-is-asked-again`, `a-long-answer-from-a-box`, `an-answer-breaks-on-its-way-from-a-box`, `a-box-drops-out-under-a-turn`, `a-lent-turn-breaks-off`, `codex-meets-its-limit-in-mid-answer` and every turn of the worlds.
 
 ### Refresh token once
 
@@ -84,7 +84,7 @@ Held by `a-box-forgets-the-tokens-for-a-moment` for one thing: a box's refusal o
 
 A chat waits 15 minutes for a box that answers nothing. Then it moves for good, to another box first, and to this machine only when every other box is down too or has no room. A chat with which somebody goes on on another machine meanwhile starts anew there, if neither that machine nor a box that answers has had it before: nobody can know then that it is warm.
 
-Held by `a-box-is-gone-for-good`, `a-box-is-gone-for-a-rented-machine`, `one-of-two-boxes-dies`, `a-box-that-takes-and-never-answers`, `the-laptops-network-refuses-for-twenty-minutes`, `nobody-has-room-and-a-box-is-gone`, `every-connection-to-the-box-is-dead` and the worlds `a-box`, `two-boxes` and `rented`.
+Held by `a-box-is-gone-for-good`, `a-chat-goes-on-elsewhere-while-its-box-is-silent`, `a-box-is-gone-for-a-rented-machine`, `one-of-two-boxes-dies`, `a-box-that-takes-and-never-answers`, `the-laptops-network-refuses-for-twenty-minutes`, `nobody-has-room-and-a-box-is-gone`, `every-connection-to-the-box-is-dead` and the worlds `a-box`, `two-boxes` and `rented`.
 
 ### Reset once, never lapses
 
