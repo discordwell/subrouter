@@ -209,6 +209,85 @@ var seldom = []Scenario{
 			s.say("it takes less than two minutes: %v", a.Took < 2*time.Minute)
 		}
 	}},
+	{"a-pin-on-an-account-that-cannot-serve", virtual, func(s *Stage) {
+		// Whoever named an account is told what is wrong with it, and whether to try again.
+		accounts := func(where string) []*Account {
+			return []*Account{{Name: "kept-" + where, Week: 85, Keeps: 20, WeekRolls: hours(60)}, {Name: "ended-" + where, Week: 40}, {Name: "held-" + where, Week: 40, LoginFor: 65 * time.Minute},
+				{Name: "week-" + where, Week: 40, WeekRolls: hours(50)}, {Name: "hours-" + where, Week: 40, FiveRolls: hours(2)},
+				{Name: "ckept-" + where, Codex: true, Week: 85, Keeps: 20, WeekRolls: hours(60)}, {Name: "cended-" + where, Codex: true, Week: 40}, {Name: "cweek-" + where, Codex: true, Week: 40, WeekRolls: hours(50)}}
+		}
+		keeps := "SUBROUTER_RESERVED_ACCOUNTS=kept-here=0.2,kept-there=0.2,ckept-here@example.com=0.2,ckept-there@example.com=0.2"
+		mac, box := s.lab.machine("mac", keeps), s.lab.machine("box", keeps).box()
+		mac.up()
+		box.up()
+		here, there := accounts("here"), accounts("there")
+		mac.hold(append(here, liked("m1"))...)
+		box.hold(append(there, liked("b1"))...)
+		mac.knows(box)
+		time.Sleep(66 * time.Minute)
+		for _, a := range append(here, there...) {
+			s.set(a.Name, func(a *Account) {
+				switch what, _, _ := strings.Cut(strings.TrimPrefix(a.Name, "c"), "-"); what {
+				case "ended":
+					a.Dead = true
+				case "held":
+					a.OnHold = true
+				case "week":
+					a.Week = 100
+				case "hours":
+					a.Five, a.FiveRolls = 100, time.Now().Add(2*time.Hour)
+				}
+			})
+		}
+		for _, a := range append(here, there...) {
+			if a.Codex && a.machine != mac.id {
+				continue // the name of a box's Codex account is of no use to a laptop
+			}
+			c := mac.chat("p-"+a.Name, map[bool]string{false: opus, true: gpt}[a.Codex])
+			if c.pin = a.Name; a.Codex {
+				if row := mac.row(mac.page(), a); row != nil {
+					c.pin = row.ID
+				}
+			}
+			answer := c.turn()
+			s.say("%s: told within a minute: %v. Its agent tries again by itself: %v", a.Name, answer.Took < time.Minute, answer.Header.Get("X-Should-Retry") != "false" && slices.Contains(triedAgain, answer.Code))
+		}
+	}},
+	{"more-chats-wait-than-a-daemon-keeps", virtual, func(s *Stage) {
+		d := s.daemon("mac", "SUBROUTER_HOLD_MAX_REQUESTS=5")
+		d.hold(liked("a1"), disliked("a2"))
+		var all []*Chat
+		s.quietly(func() {
+			for i := range 12 {
+				all = append(all, d.chat(fmt.Sprintf("s%d", i), opus))
+				all[i].turn()
+			}
+		})
+		s.lab.lose(d.(*Machine), "api.anthropic.com", false)
+		s.outage(4 * time.Minute)
+		began, waited, told := time.Now(), 0, 0
+		s.quietly(func() {
+			var busy sync.WaitGroup
+			for _, c := range all {
+				busy.Go(func() {
+					for first := true; ; first = false {
+						a := c.turn()
+						if first && a.Took > time.Minute {
+							waited++
+						} else if first && a.Code != 200 {
+							told++
+						}
+						if a.Code == 200 {
+							return
+						}
+						time.Sleep(20 * time.Second)
+					}
+				})
+			}
+			busy.Wait()
+		})
+		s.say("no provider for four minutes, and the daemon keeps five turns. Of twelve chats %d wait in it, and %d are told so at once and try again. All have an answer within five minutes: %v", waited, told, time.Since(began) < 5*time.Minute)
+	}},
 	{"a-command-starts-a-box", virtual, func(s *Stage) {
 		// A box that stops when nobody uses it. The laptop was told a command that starts it: sr peer add --wake-command.
 		mac, box := s.macAndBox([]*Account{disliked("m1")}, []*Account{liked("b1")})
@@ -249,7 +328,7 @@ var seldom = []Scenario{
 		mac.chat("s3", gpt).turn()
 		mac.settle()
 		for _, m := range []*Machine{mac, box} {
-			for _, path := range []string{"health", "ready", "usage-status", "peers/usage-status", "sessions", "accounts", "drain-status", "budget.json", "burn.json", "token-usage", "errors", "placement-stats", "metrics", "pool.json", "stream-stats", "traffic", "whoami"} {
+			for _, path := range []string{"health", "ready", "usage-status", "peers/usage-status", "sessions", "accounts", "drain-status", "budget.json", "burn.json", "token-usage", "errors", "pool.json", "stream-stats", "traffic", "peers/account-names"} {
 				code, body := m.call("GET", "/_subrouter/"+path, nil)
 				s.say("%s: GET %s -> %d %s", m.name, path, code, fields(body))
 			}
