@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
@@ -111,6 +112,55 @@ func (s Server) claimBefore(key string, auto *autoResetClaim) (autoResetLatch, b
 		return last, open && !last.StartedAt.Equal(auto.latch.StartedAt)
 	}
 	return last, last.Request != "" && (open || last.Untold)
+}
+
+// SeenReset is what somebody saw of an account when he asked for a reset by hand:
+// the figures of the row that his command read (§170.6).
+type SeenReset struct {
+	Windows []accounts.UsageWindow `json:"windows,omitempty"`
+	// Left is how many resets the account held.
+	Left *int `json:"left,omitempty"`
+}
+
+// seenFall is the least by which a meter has to fall to be another one than he saw,
+// as a share of it. Less is a difference between two sources of one figure.
+const seenFall = 0.05
+
+// changed is what is no longer as he saw it: a meter that a reset gives back fell,
+// or the account holds fewer resets. "" when he asks for what is there.
+func (seen *SeenReset) changed(provider accounts.Provider, windows []accounts.UsageWindow, left *int) string {
+	if seen == nil {
+		return ""
+	}
+	now := time.Now()
+	was, is := autoResetReadingsIn(provider, seen.Windows, now), autoResetReadingsIn(provider, windows, now)
+	var what []string
+	for _, meter := range []autoResetMeter{autoResetWeek, autoResetFable} {
+		before, seen := was[meter]
+		after, read := is[meter]
+		if seen && read && after.left-before.left > seenFall {
+			what = append(what, fmt.Sprintf("%s read %.0f%% used and reads %.0f%% now", meter.words(), (1-before.left)*100, (1-after.left)*100))
+		}
+	}
+	if seen.Left != nil && left != nil && *left < *seen.Left {
+		what = append(what, fmt.Sprintf("it held %d of its resets and holds %d now", *seen.Left, *left))
+	}
+	return strings.Join(what, ", and ")
+}
+
+// notAsSeen says why a claim by hand uses nothing: his turn came, and the reset or
+// the week that he meant is another one (changed). last is the account's record. The
+// next command reads the account anew.
+func (s Server) notAsSeen(account accounts.Account, last autoResetLatch, changed string) string {
+	s.AccountRef.forgetUsageWindows(account)
+	s.AccountRef.InvalidateUsageStatusCache()
+	if last.Landed {
+		changed += "; its last reset was claimed at " + rfc3339(last.sentAt())
+		if !last.ByHand {
+			changed += " by the daemon itself"
+		}
+	}
+	return "the account is not as you saw it: " + changed + ". No reset was used. Ask again to use the next one"
 }
 
 // claimRequest is one request for a reset, just before it goes out.

@@ -422,6 +422,8 @@ type resetRemoteQuery struct {
 	// limit (PATCHES §46.8). Only `sr codex reset <name|email>` sets it; the
 	// daemon refuses it beside all or the smart pick.
 	anytime bool
+	// seen is the row that the command goes by (PATCHES §170.6).
+	seen *proxy.SeenReset
 }
 
 // resetRemoteRequest performs one reset call against the server and returns the
@@ -464,6 +466,10 @@ func (r srRunner) resetRemoteRequestVia(ctx context.Context, server srServerConf
 		// The daemon may wait out OpenAI's 429s (PATCHES §170.2).
 		call.timeout = proxy.CodexRedeemBudget + time.Minute
 		call.clientTimeout = call.timeout
+	}
+	if query.seen != nil {
+		call.body, _ = json.Marshal(map[string]any{"seen": query.seen})
+		call.header = http.Header{"Content-Type": {"application/json"}}
 	}
 	res, via, err := r.doServerAdmin(ctx, server, call)
 	if err != nil {

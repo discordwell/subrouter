@@ -177,6 +177,16 @@ func (h resetHolder) name() string {
 	return id
 }
 
+// seen is what the person who asks saw of the account, for the daemon to hold
+// against what it finds when his turn comes.
+func (h resetHolder) seen() *proxy.SeenReset {
+	seen := &proxy.SeenReset{Windows: h.row.Windows}
+	if reset := h.row.ComplimentaryReset; reset != nil && reset.Known {
+		seen.Left = reset.Remaining
+	}
+	return seen
+}
+
 func localResetServer() srServerConfig {
 	return srServerConfig{Name: "local", URL: localBaseURL()}
 }
@@ -577,7 +587,7 @@ func (r srRunner) claudeResetAt(ctx context.Context, opts providerResetOptions, 
 	}
 	claim := false
 	result, via, err := r.postClaudeReset(ctx, holder.server, proxy.ClaudeResetRequest{
-		Account: account, DryRun: &claim, ConfirmAccount: account,
+		Account: account, DryRun: &claim, ConfirmAccount: account, Seen: holder.seen(),
 	})
 	holder = viaHolder(via)
 	who := account + " (" + holder.label + ")"
@@ -1068,7 +1078,7 @@ func (r srRunner) codexResetAt(ctx context.Context, opts providerResetOptions, h
 	// anytime: the explicit one-account verb redeems whether or not the
 	// account is at its weekly limit (the owner's decision, PATCHES §46.8).
 	// `sr reset`, the smart pick and the auto-reset never send it.
-	payload, via, err := r.resetRemoteRequestVia(ctx, holder.server, resetRemoteQuery{email: account, dryRun: opts.dryRun, anytime: true}, true)
+	payload, via, err := r.resetRemoteRequestVia(ctx, holder.server, resetRemoteQuery{email: account, dryRun: opts.dryRun, anytime: true, seen: holder.seen()}, true)
 	who := holder.name() + " (" + holder.label + via.suffix() + ")"
 	if err != nil {
 		var lost *resetAnswerLostError

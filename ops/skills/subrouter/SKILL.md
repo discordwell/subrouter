@@ -161,7 +161,7 @@ To see every reset an account holds, read the `resets` list on its `usage-status
 - Never show or suggest `--dry-run` to the operator. It is a hidden testing flag (§46.11).
 - Name the account by its exact profile name or email. A near miss gets `did you mean ...? nothing was sent`.
 - The command asks y/N only when the week has more than 10% left, rolls within a day, or is unread. Without a terminal it refuses, and `--yes` answers. Pass `--yes` only after the operator answers yes to that question.
-- The command prints one line. If it says `not known whether the ... was used`, the same command again finds out, and uses that same reset or none (§170.5). If it says `may have landed`, the answer of the daemon itself got lost: check the `Resets` column in `sr status` before any retry.
+- The command prints one line. If it says `not known whether the ... was used`, the same command again finds out, and uses that same reset or none (§170.5). If it says `may have landed`, the answer of the daemon itself got lost: check the `Resets` column in `sr status` before any retry. If it says `the account is not as you saw it`, nothing was used, and only the operator decides whether to ask again (§170.6).
 - The daemon that makes a claim records it in `usage-history.jsonl`, with each meter's used fraction and roll time before and after, and logs `reset claim recorded` (§92.1). `SUBROUTER_USAGE_HISTORY=0` turns the record off. A redeem that `sr reset` makes from the CLI itself (`SUBROUTER_CODEX_SERVER=local`, or a machine with no server configured) reaches no daemon and is not recorded.
 
 ## Read the pool's burn (§92.2)

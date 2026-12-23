@@ -7572,3 +7572,15 @@ The net's builder played claims whose answers go wrong, on 2026-12-23. None of t
 - Code: `internal/proxy/last_claim.go` (`claimBefore`, `claimEnds`, `LostClaim`), `cmd/subrouter/sr_provider_reset.go` (`lostClaimLine`)
 - Tests: `TestALostAnswerByHandIsToldAndNeverUsesTheNextReset`, `TestTheSameRequestGoesOutAgainByHand`, `TestAClaimThatNobodyHeardOfIsTold`, `TestAClaimOnTheWireOutlivesItsDaemon`, `TestAClaimByHandAndAnAutomaticOneKnowOfEachOther`, `TestALostAnswerIsSaidInPlainWords`, and the net's `he-sends-a-claim-again-whose-answer-was-lost`, in which the second reset was used before the change
 - Amends: §46.7 (how long a request id is kept), §93.3 (a claim by hand is on the record)
+
+### 170.6. A claim by hand means the week and the resets that the person saw
+
+- What: `sr claude reset` and `sr codex reset` send the figures of the row that they read: the meters, and how many resets the account held. When the claim's turn comes, the daemon holds them against its own reading. If the week or the Fable meter fell by more than 5%, or a reset is gone, it uses nothing. It says `the account is not as you saw it`, what changed, and when its last reset was claimed. The same command again reads the new row, and asks first when much of the week is left (§46.11).
+- Why: a claim by hand waits while the daemon's own claim on the account runs. It then took the next reset, on a week that had just been given back, and did not ask. The same could happen while somebody thought about the question, or after a reset used in the provider's own app.
+- One rule and one function for both providers. After a claim whose answer got lost (§170.5) the command is about that claim's reset, so nothing is held against the row then.
+- A cached page can be older than the row. When the two differ, the daemon reads the account live before it says no, unless a claim of its own has landed since.
+- A command from before this change sends no figures, and is answered as before. So is `sr reset <name>`, which redeems at the limit only.
+- Knobs: none.
+- Code: `internal/proxy/last_claim.go` (`SeenReset`, `notAsSeen`), `cmd/subrouter/sr_provider_reset.go` (`resetHolder.seen`)
+- Tests: `TestAClaimByHandMeansWhatSomebodySaw` and the net's `he-and-the-daemon-use-a-reset-at-once`, in which the second reset was used before the change
+- Amends: §46.7 (what one call claims)

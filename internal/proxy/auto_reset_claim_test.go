@@ -579,6 +579,11 @@ func (f *codexClaimFake) measure() {
 	f.server.updateSchedulerFromUsageStatusesContext(ctx, f.server.AccountRef.UsageStatuses(ctx))
 }
 
+// byHand is `sr codex reset` of the held account, whose row he saw as seen.
+func (f *codexClaimFake) byHand(seen *SeenReset) RateLimitResetResult {
+	return f.server.rateLimitResetOne(f.t.Context(), heldCodex, redeemAsk{anytime: true, patient: true, byHand: true, seen: seen})
+}
+
 func (f *codexClaimFake) set(id string, change func(*codexClaimAccount)) {
 	f.mu.Lock()
 	change(f.accounts[id])
@@ -837,7 +842,7 @@ func TestAConsumeThatIsRateLimitedIsSentAgain(t *testing.T) {
 		})
 		t.Run(c.name+", by hand", func(t *testing.T) {
 			f, waits := start(t)
-			if result := f.server.rateLimitResetOne(t.Context(), heldCodex, false, true); result.Reset != c.redeemed {
+			if result := f.byHand(nil); result.Reset != c.redeemed {
 				t.Fatalf("the redeem came to %+v", result)
 			}
 			check(t, f, *waits, c.waits)
