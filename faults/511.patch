@@ -1,0 +1,13 @@
+diff --git a/internal/proxy/remote_pool_peers.go b/internal/proxy/remote_pool_peers.go
+index d1129eb..0d02985 100644
+--- a/internal/proxy/remote_pool_peers.go
++++ b/internal/proxy/remote_pool_peers.go
+@@ -184,7 +184,7 @@ const remotePoolDecisionFetchBudget = 250 * time.Millisecond
+ // remotePoolHoldVerdictMaxAge bounds how old a cached usage body may be before
+ // a held turn stops trusting its verdict on the hold's account (D5). Older
+ // than this and the held turn is simply forwarded: the peer judges it.
+-const remotePoolHoldVerdictMaxAge = 60 * time.Second
++const remotePoolHoldVerdictMaxAge = remotePoolCarryTTL
+ 
+ // usageForDecision returns the cached usage body, starting ONE background
+ // fetch when it is older than remotePoolAdminTTL (or absent) and waiting at

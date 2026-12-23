@@ -1,0 +1,20 @@
+diff --git a/internal/proxy/budget.go b/internal/proxy/budget.go
+index 255f694..774cd9a 100644
+--- a/internal/proxy/budget.go
++++ b/internal/proxy/budget.go
+@@ -63,12 +63,12 @@ func planSize(provider accounts.Provider, plan string) float64 {
+ //   - refused: the provider would not answer, and the last good reading has
+ //     gone stale.
+ func budgetAccount(row AccountUsageStatus, pool string, now time.Time) *budget.Account {
+-	if left, billed := billedByUse(row); billed {
+-		return &budget.Account{ID: row.ID, Billed: true, Meters: []budget.Meter{{Size: 1, Left: left}}}
+-	}
+ 	if row.UsageFetchedAt.IsZero() || now.Sub(row.UsageFetchedAt) > usageStatusLastGoodTTL {
+ 		return nil
+ 	}
++	if left, billed := billedByUse(row); billed {
++		return &budget.Account{ID: row.ID, Billed: true, Meters: []budget.Meter{{Size: 1, Left: left}}}
++	}
+ 	windows, ownPool := budgetWindows(row, pool)
+ 	size := planSize(row.Provider, row.PlanType)
+ 	var week *budget.Meter

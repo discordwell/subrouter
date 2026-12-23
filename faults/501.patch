@@ -1,0 +1,16 @@
+diff --git a/internal/proxy/held_resets.go b/internal/proxy/held_resets.go
+index 337738c..d686cf3 100644
+--- a/internal/proxy/held_resets.go
++++ b/internal/proxy/held_resets.go
+@@ -195,10 +195,9 @@ func (s Server) startCodexResetExpiryRead(ctx context.Context, memory *heldReset
+ 		defer cancel()
+ 		credits, err := accounts.ListRateLimitResetCredits(readCtx, client, account)
+ 		memory.mu.Lock()
+-		entry.inflight = false
+ 		entry.failed = err != nil
+ 		if err == nil {
+-			entry.goodAt, entry.credits = sentAt, credits
++			entry.goodAt, entry.credits, entry.inflight = sentAt, credits, false
+ 		}
+ 		goodAt := entry.goodAt
+ 		memory.mu.Unlock()

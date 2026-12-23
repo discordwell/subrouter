@@ -1,0 +1,13 @@
+diff --git a/internal/proxy/auto_reset_idle.go b/internal/proxy/auto_reset_idle.go
+index 8e14eb7..a52ac41 100644
+--- a/internal/proxy/auto_reset_idle.go
++++ b/internal/proxy/auto_reset_idle.go
+@@ -36,7 +36,7 @@ func (s Server) goesBefore(account accounts.Account, meter autoResetMeter, now t
+ 			continue
+ 		}
+ 		last := s.autoResetLatchNow(autoResetKey(other), nil)
+-		if (last.Sent || !last.Finished) && now.Sub(last.StartedAt) < autoResetClaimFloor {
++		if last.Sent && now.Sub(last.StartedAt) < autoResetClaimFloor {
+ 			return fmt.Sprintf("the claim on %s started at %s, under %s ago", autoResetLabel(s.autoResetRow(other), other.ID), rfc3339(last.StartedAt), autoResetClaimFloor)
+ 		}
+ 	}

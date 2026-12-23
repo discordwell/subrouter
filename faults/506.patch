@@ -1,0 +1,15 @@
+diff --git a/internal/proxy/auto_reset_claim.go b/internal/proxy/auto_reset_claim.go
+index 7458dbe..c6247a6 100644
+--- a/internal/proxy/auto_reset_claim.go
++++ b/internal/proxy/auto_reset_claim.go
+@@ -528,7 +528,9 @@ func (s Server) finishAutoResetClaim(key string, claim *autoResetClaim, d AutoRe
+ 	memory.last[key] = d
+ 	memory.mu.Unlock()
+ 	close(claim.done)
+-	s.saveAutoResetLatch(key, latch)
++	if result.sent {
++		s.saveAutoResetLatch(key, latch)
++	}
+ 	if s.Logger != nil {
+ 		fields := append(autoResetLineFields(d), "verdict", string(d.Verdict), "landed", result.landed,
+ 			"back", result.after == autoResetAfterBack, "sent", result.sent)

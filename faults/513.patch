@@ -1,0 +1,13 @@
+diff --git a/internal/proxy/restored_usage_scores.go b/internal/proxy/restored_usage_scores.go
+index 6607de3..14550a0 100644
+--- a/internal/proxy/restored_usage_scores.go
++++ b/internal/proxy/restored_usage_scores.go
+@@ -11,7 +11,7 @@ import (
+ // seed routing. The previous worker rewrites the snapshot on every usage
+ // sweep, so a normal swap restores minutes-old windows; a long outage
+ // restores nothing and keeps the optimistic default.
+-const restoredUsageMaxAge = 2 * time.Hour
++const restoredUsageMaxAge = usageWindowsLastGoodTTL
+ 
+ // SeedScoresFromRestoredUsage puts the Claude usage windows the previous
+ // worker saved into the scheduler before the first live sweep, and returns

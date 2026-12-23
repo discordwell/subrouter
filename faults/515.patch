@@ -1,0 +1,15 @@
+diff --git a/internal/proxy/proxy.go b/internal/proxy/proxy.go
+index fc293a3..d5aff5a 100644
+--- a/internal/proxy/proxy.go
++++ b/internal/proxy/proxy.go
+@@ -5649,10 +5649,6 @@ func (s Server) updateSchedulerFromUsageStatusesAtScoreRevision(
+ 		if idx, ok := scoreByID[selectacct.ScoreKey(statusProvider, status.ID)]; ok {
+ 			next := scoreFromUsageWindows(statusProvider, status.ID, status.Windows)
+ 			next.Fresh = true
+-			// The row may be a 30 s-old cached sweep, over windows up to
+-			// usageWindowsTTL older still: stamped Fresh, but not evidence
+-			// against a 429 that landed since (PATCHES.md §29).
+-			next.MeasuredAt = status.UsageMeasuredAt
+ 			// The row's saved reset came off the same read as its windows;
+ 			// scores[idx] is still the seed (PATCHES §56).
+ 			next.ResetHeldUntil = resetHeldUntil(status.ComplimentaryReset, scores[idx], now)

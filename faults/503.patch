@@ -1,0 +1,21 @@
+diff --git a/internal/proxy/claude_reset.go b/internal/proxy/claude_reset.go
+index c420f59..b23d0b7 100644
+--- a/internal/proxy/claude_reset.go
++++ b/internal/proxy/claude_reset.go
+@@ -577,15 +577,12 @@ func (s Server) claudeReset(work, caller context.Context, request ClaudeResetReq
+ 	}
+ 	// The request_id's life follows Claude Code's: a settled answer lets it
+ 	// go; a claim that may have landed keeps it; auth_error, rate_limited
+-	// and cooldown keep an earlier unconfirmed claim's id but record none of
+-	// their own.
++	// and cooldown record none of their own.
+ 	switch {
+ 	case claim.Settled():
+ 		ref.forgetClaudeResetRequest(profile.Name, grant.ID)
+ 	case claim.MayHaveLanded():
+ 		response.Unconfirmed = true
+-	case reused:
+-		response.Unconfirmed = true
+ 	default:
+ 		ref.forgetClaudeResetRequest(profile.Name, grant.ID)
+ 	}

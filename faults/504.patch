@@ -1,0 +1,18 @@
+diff --git a/internal/proxy/auto_reset_expiry.go b/internal/proxy/auto_reset_expiry.go
+index 22dc741..0dcbf23 100644
+--- a/internal/proxy/auto_reset_expiry.go
++++ b/internal/proxy/auto_reset_expiry.go
+@@ -168,10 +168,10 @@ func (s Server) autoResetExpiring(ctx context.Context) {
+ 		if s.pinOnlyAccount(account.ID) {
+ 			d.Verdict, d.Reason = AutoResetNoClaim, "a pin-only account's resets are claimed by hand only (§98)"
+ 		}
+-		if s.actOnAutoReset(account, f, d) != nil {
+-			return
++		if s.actOnAutoReset(account, f, d) == nil {
++			s.warnNotClaimed(account)
+ 		}
+-		s.warnNotClaimed(account)
++		return
+ 	}
+ }
+ 

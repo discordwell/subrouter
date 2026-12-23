@@ -1,0 +1,13 @@
+diff --git a/internal/proxy/reset_choice.go b/internal/proxy/reset_choice.go
+index 6aa2ace..a2e11dc 100644
+--- a/internal/proxy/reset_choice.go
++++ b/internal/proxy/reset_choice.go
+@@ -66,7 +66,7 @@ func FableChoices() int {
+ // resetPeerRefreshAge is how old a peer's last usage body may be before the
+ // background pass reads it again (part I): the pool the choice and §94's
+ // decision read must not be one daemon's accounts alone.
+-const resetPeerRefreshAge = 5 * time.Minute
++const resetPeerRefreshAge = 30 * time.Minute
+ 
+ // resetChoiceMeterOf names the choice for provider's meter.
+ func resetChoiceMeterOf(provider string, meter accounts.ResetMeter) selectacct.ResetChoiceMeter {

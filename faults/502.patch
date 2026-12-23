@@ -1,0 +1,13 @@
+diff --git a/internal/proxy/auto_reset.go b/internal/proxy/auto_reset.go
+index 162b1be..fc74c78 100644
+--- a/internal/proxy/auto_reset.go
++++ b/internal/proxy/auto_reset.go
+@@ -1050,7 +1050,7 @@ func autoResetReadingsIn(provider accounts.Provider, windows []accounts.UsageWin
+ 	note := func(meter autoResetMeter, window accounts.UsageWindow) {
+ 		left := min(max((100-window.UsedPercent)/100, 0), 1)
+ 		if current, ok := out[meter]; !ok || left < current.left {
+-			out[meter] = autoResetReading{left: left, at: at, roll: window.ResetTime(at), length: time.Duration(window.LimitWindowSeconds) * time.Second}
++			out[meter] = autoResetReading{left: left, at: at, roll: window.ResetTime(at)}
+ 		}
+ 	}
+ 	for _, window := range windows {

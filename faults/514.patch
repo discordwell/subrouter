@@ -1,0 +1,21 @@
+diff --git a/internal/proxy/proxy.go b/internal/proxy/proxy.go
+index fc293a3..3735140 100644
+--- a/internal/proxy/proxy.go
++++ b/internal/proxy/proxy.go
+@@ -3958,16 +3958,6 @@ func (r *AccountRef) usageStatusesLive(ctx context.Context) []AccountUsageStatus
+ 				out[i] = next
+ 				return
+ 			}
+-			if since, dead := claudeCredentialRevokedSince(r.claudeCostStore(), credential); dead {
+-				// Refreshing a dead credential would give it a new fingerprint
+-				// and silently return it to routing.
+-				next := out[i]
+-				next.AuthValid = true
+-				next.RevokedSince = since.UTC()
+-				next.RevokedKind = r.claudeCostStore().snapshot().Revoked[credential.ID].kind()
+-				out[i] = next
+-				return
+-			}
+ 			account, details, didRefresh, err := r.claudeStore.RefreshCredentialDetailsIfExpired(sweepCtx, r.client, profile)
+ 			r.noteCredResult(credential, err)
+ 			next := out[i]

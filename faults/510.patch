@@ -1,0 +1,16 @@
+diff --git a/internal/proxy/codex_usage_limit_expiry.go b/internal/proxy/codex_usage_limit_expiry.go
+index 836b795..e047e43 100644
+--- a/internal/proxy/codex_usage_limit_expiry.go
++++ b/internal/proxy/codex_usage_limit_expiry.go
+@@ -146,9 +146,9 @@ func (s Server) markCodexAccountExhaustedFromBody(provider accounts.Provider, ac
+ 		return
+ 	}
+ 	if provider == accounts.ProviderCodex {
+-		if until, workspace, ok := codexUsageLimitHold(body, time.Now()); ok {
++		if until, ok := codexUsageLimitExpiry(body, time.Now()); ok {
+ 			s.logCodexUsageLimitHoldout(accountID, poolKey, body, until)
+-			s.holdCodexAccountForLimit(provider, accountID, poolKey, until, workspace)
++			s.SchedulerRef.MarkExhaustedUntil(schedulerAccountProvider(provider), accountID, poolKey, until)
+ 			return
+ 		}
+ 	}

@@ -1,0 +1,13 @@
+diff --git a/internal/proxy/auto_reset_claim.go b/internal/proxy/auto_reset_claim.go
+index 7458dbe..016a56c 100644
+--- a/internal/proxy/auto_reset_claim.go
++++ b/internal/proxy/auto_reset_claim.go
+@@ -647,7 +647,7 @@ func (s Server) autoResetClaimCodex(account accounts.Account, f autoResetFacts)
+ 		sent = true
+ 		return nil
+ 	}
+-	result := s.redeemAccountChecked(ctx, account, false, f.moment != autoResetAtTheWall, approve)
++	result := s.redeemAccountChecked(ctx, account, false, f.moment == autoResetOnAReading, approve)
+ 	switch {
+ 	case result.Reset:
+ 		credit := ""

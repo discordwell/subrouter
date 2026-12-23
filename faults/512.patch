@@ -1,0 +1,17 @@
+diff --git a/internal/proxy/account_reload_usage_cache.go b/internal/proxy/account_reload_usage_cache.go
+index b22f455..a40a159 100644
+--- a/internal/proxy/account_reload_usage_cache.go
++++ b/internal/proxy/account_reload_usage_cache.go
+@@ -47,10 +47,8 @@ func (r *AccountRef) invalidateReplacedAccountUsage(previous, current []accounts
+ 		if flightKey := r.usageWindowsLatest[key]; strings.HasPrefix(flightKey, key+"\x00"+oldKey+"\x00") {
+ 			delete(r.usageWindowsLatest, key)
+ 		}
+-		// Cached telemetry failures are account-scoped so a true re-login must
+-		// clear the shared Retry-After hold. Supplementary quota remains
+-		// credential-scoped, so newer grants' evidence stays intact.
+-		delete(r.usageWindowsFailures, usageWindowsFailureKey(key))
++		// Supplementary quota is credential-scoped, so newer grants' evidence
++		// stays intact.
+ 		delete(r.claudeSupplemental, claudeSupplementalCacheKey(account))
+ 	}
+ 	r.usageWindowsMu.Unlock()

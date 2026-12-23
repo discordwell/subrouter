@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        fault: [control-1, control-2]
+        fault: [control-1, control-2, 501, 502, 503, 504, 505, 506, 507, 508, 509, 510, 511, 512, 513, 514, 515, 516]
     name: net ${{ matrix.fault }}
     steps:
       - uses: actions/checkout@v6
@@ -25,7 +25,7 @@ jobs:
           [ -f faults/${{ matrix.fault }}.patch ] && export EDGE_FAULT=$PWD/faults/${{ matrix.fault }}.patch
           T=$(date +%s)
           play() {
-            go test ./internal/edge -v -timeout 30m "$@" 2>&1 | grep --line-buffered -E '^The net plays|broken:|panic:|^ *--- FAIL|^ok|^FAIL|worlds, |could not|does not apply|\.go:[0-9]+:[0-9]+:|timed out|another tape' | while IFS= read -r l; do echo "RESULT $(( $(date +%s) - T )) $1 ${4:-stories} | $(echo "$l" | cut -c1-330)"; done || true
+            go test ./internal/edge -v -timeout 30m "$@" 2>&1 | grep --line-buffered -E '^The net plays|broken:|panic:|^ *--- FAIL|^ok|^FAIL|worlds, |could not|does not apply|\.go:[0-9]+:[0-9]+:|timed out|another tape|^ +[-+] [0-9]+:' | while IFS= read -r l; do echo "RESULT $(( $(date +%s) - T )) $1 ${4:-stories} | $(echo "$l" | cut -c1-330)"; done || true
           }
           play -run TestScenarios
           for k in rented two-boxes late-answers tunnels a-box logins sign-ins calm faults restarts codex saved-resets shared-resets; do play -run TestWorlds -kind $k -worlds 25; done
@@ -34,7 +34,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        fault: [control-1, control-2]
+        fault: [control-1, control-2, 501, 502, 503, 504, 505, 506, 507, 508, 509, 510, 511, 512, 513, 514, 515, 516]
     name: own ${{ matrix.fault }}
     steps:
       - uses: actions/checkout@v6

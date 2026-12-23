@@ -1,0 +1,16 @@
+diff --git a/selectacct/limits.go b/selectacct/limits.go
+index 2649a1f..f9714d3 100644
+--- a/selectacct/limits.go
++++ b/selectacct/limits.go
+@@ -586,9 +586,8 @@ func (s Score) roll(now time.Time) (Score, bool) {
+ 			s.ExpiryPressure = 0
+ 		}
+ 	}
+-	models, modelRolled := rollScores(s.ModelScores, now)
+-	s.ModelScores = models
+-	return s, rolled || modelRolled
++	s.ModelScores, _ = rollScores(s.ModelScores, now)
++	return s, rolled
+ }
+ 
+ // rollScores is scores with each as it is at now, and whether one has changed.
