@@ -288,6 +288,8 @@ var record = []Scenario{
 			{words: "the same, and the daemon is updated after ten minutes", hits: stale, after: map[int]string{10: "update"}},
 			{words: "the week is used up, and Anthropic gives it back early after half an hour", hits: week, after: map[int]string{30: "refill"}},
 			{words: "it refuses one turn without naming a limit", hits: func(a *Account) { a.Next = []Answer{{Shed: true}} }},
+			{words: "it refuses six turns without naming a limit", hits: func(a *Account) { a.Next = slices.Repeat([]Answer{{Shed: true}}, 6) }},
+			{words: "it refuses one turn and says to wait for eight minutes", hits: func(a *Account) { a.Next = []Answer{{Shed: true, Wait: 8 * time.Minute}} }},
 			{words: "it refuses a login, and somebody signs in again after half an hour", hits: func(a *Account) { a.Dead = true }, after: map[int]string{30: "sign in"}},
 			{words: "Codex: the week is used up, and rolls after 47 minutes", first: Account{Codex: true, WeekRolls: in(47)}, hits: week},
 			{words: "Codex: the five hours are used up, and roll after 47 minutes", first: Account{Codex: true, FiveRolls: in(47)}, hits: hours},
@@ -298,6 +300,7 @@ var record = []Scenario{
 			{words: "Codex: the week is used up, and the usage page shows the old figures for an hour", first: Account{Codex: true}, hits: stale},
 			{words: "Codex: the week is used up, and OpenAI gives it back early after half an hour", first: Account{Codex: true}, hits: week, after: map[int]string{30: "refill"}},
 			{words: "Codex: it refuses one turn without naming a limit", first: Account{Codex: true}, hits: func(a *Account) { a.Next = []Answer{{Shed: true}} }},
+			{words: "Codex: it refuses one turn and says to wait for eight minutes", first: Account{Codex: true}, hits: func(a *Account) { a.Next = []Answer{{Shed: true, Wait: 8 * time.Minute}} }},
 			{words: "Codex: the week is used up, and OpenAI counts it where the five hours were", first: Account{Codex: true, Meters: weekFirst, WeekRolls: in(47)}, single: true, hits: week},
 			{words: "Codex: the model with a limit of its own is used up", first: Account{Codex: true, Spark: 60}, hits: func(a *Account) { a.Spark = 100 }, models: []string{spark, gpt}},
 		})
@@ -331,6 +334,7 @@ var record = []Scenario{
 			{"twenty chats, four accounts with much room", []float64{30, 30, 30, 30}, false, 20},
 			{"sixty chats, four accounts with much room", []float64{30, 30, 30, 30}, false, 60},
 			{"twenty chats, and the account that is lost first has 3% of its week left", []float64{97, 30, 30, 30}, false, 20},
+			{"twenty chats, and the two accounts that are lost first are small ones", []float64{30, 30, 30, 30}, false, 20},
 			{"twenty chats from a laptop, four accounts on a box", []float64{30, 30, 30, 30}, true, 20},
 			{"twenty chats from a laptop, and the account on the box that is lost first has 3% of its week left", []float64{97, 30, 30, 30}, true, 20},
 		} {
@@ -345,6 +349,9 @@ var record = []Scenario{
 			var all []*Account
 			for i, used := range c.weeks {
 				all = append(all, &Account{Name: fmt.Sprintf("a%d-%d", i+1, n), Week: used, WeekRolls: time.Now().Add(time.Duration(60+20*i) * time.Hour)})
+			}
+			if strings.Contains(c.words, "small ones") {
+				all[0].Plan, all[1].Plan = "max", "pro" // a quarter and a twentieth of the others
 			}
 			m.hold(all...)
 			if c.boxed {
@@ -474,6 +481,37 @@ var record = []Scenario{
 		time.Sleep(time.Minute)
 		m.chat("s1", opus).turn()
 		s.say("$ sr status\n    %s", strings.ReplaceAll(m.says("status"), "\n", "\n    "))
+	}},
+	{"a-provider-says-when-its-usage-page-answers-again", virtual, func(s *Stage) {
+		// Whoever asks before that is only put off for longer.
+		for n, c := range []struct {
+			codex bool
+			then  string
+		}{{false, "nothing"}, {false, "a restart"}, {false, "an update"}, {true, "nothing"}, {true, "a restart"}} {
+			m := s.lab.machine(fmt.Sprintf("m%d", n))
+			m.up()
+			a := &Account{Name: fmt.Sprintf("a%d", n), Codex: c.codex, Week: 30, WeekRolls: hours(100), SaysWhen: true}
+			m.hold(a)
+			s.watch(m)
+			time.Sleep(3 * time.Minute)
+			ends := time.Now().Add(40 * time.Minute)
+			s.set(a.Name, func(a *Account) { a.Refused, a.Week = []span{{time.Now(), ends}}, 70 })
+			time.Sleep(15 * time.Minute)
+			switch c.then {
+			case "a restart":
+				m.restart()
+			case "an update":
+				m.deploy()
+			}
+			time.Sleep(time.Until(ends))
+			read := len(a.reads)
+			late := time.Duration(0)
+			for ; len(a.reads) == read && late < time.Hour; late += 10 * time.Second {
+				time.Sleep(10 * time.Second)
+			}
+			s.say("%s refuses for 40 minutes, and %s comes in between: asked %d times too early, and read %d seconds after the end", map[bool]string{false: "Anthropic", true: "OpenAI"}[c.codex], c.then, a.early, int(late.Seconds()))
+			m.leaves()
+		}
 	}},
 	{"what-the-page-says", virtual, func(s *Stage) {
 		m := s.lab.machine("mac")

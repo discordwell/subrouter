@@ -5,6 +5,7 @@ package edge
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -124,6 +125,10 @@ func (s *Stage) fate(n int, f fate) string {
 			when = append(when, a.requests())
 		}
 	}
+	log, _ := os.ReadFile(m.log.Name())
+	if aloud := strings.Count(string(log), "a saved reset is about to expire and is not claimed"); aloud > 0 {
+		when = append(when, fmt.Sprintf("said aloud %d times", aloud))
+	}
 	if f.idle {
 		return strings.Join(when, ", ")
 	}
@@ -218,6 +223,7 @@ var resets = []Scenario{
 		clears := func(r *Reset, what ...string) *Reset { r.Clears = what; return r }
 		s.fates([]fate{
 			{words: "the week is used up four days before it rolls", uses: "1", hold: only(one(100, reset("week_reset", 500))), pace: 5, lasts: 5},
+			{words: "the same, and the daemon was restarted half an hour before", uses: "1", hold: only(one(100, reset("week_reset", 500))), pace: 5, lasts: 5, meanwhile: func(m *Machine) { time.Sleep(90 * time.Minute); m.restart() }},
 			{words: "the same for Codex", uses: "1", hold: only(codexOne(100, reset("credit", 500))), model: gpt, pace: 5, lasts: 5},
 			{words: "it is used up 20 hours before it rolls", uses: "0", why: "no claim within a day of the roll (2026-11-24)", hold: only(one(22, reset("week_reset", 500))), pace: 5, lasts: 6},
 			{words: "the same for Codex", uses: "0", why: "no claim within a day of the roll (2026-11-24)", hold: only(codexOne(22, reset("credit", 500))), model: gpt, pace: 5, lasts: 6},
@@ -233,7 +239,7 @@ var resets = []Scenario{
 			{words: "Anthropic has paused the reset", uses: "0", hold: only(one(100, &Reset{ID: "week_reset", Paused: true, Ends: in(20)})), pace: 5, lasts: 4},
 			{words: "Anthropic has paused the reset, and lets it go after three hours", uses: "1", hold: only(one(100, &Reset{ID: "week_reset", Paused: true, Ends: in(20)})), pace: 5, lasts: 4, meanwhile: func(m *Machine) {
 				time.Sleep(3 * time.Hour)
-				m.lab.set("a14", func(a *Account) { a.Resets[0].Paused = false })
+				m.lab.set("a15", func(a *Account) { a.Resets[0].Paused = false })
 			}},
 			{words: "Anthropic lets resets cool down for three hours", uses: "1", hold: only(func() *Account {
 				a := one(100, reset("week_reset", 500))
@@ -243,7 +249,7 @@ var resets = []Scenario{
 			{words: "one reset is good for two, and the week is used up twice", uses: "2", hold: only(one(100, &Reset{ID: "week_reset", Count: 2, Ends: in(20)})), pace: 20, lasts: 7},
 			{words: "only the five hours are used up", uses: "0", hold: only(&Account{Name: "a", Week: 30, Five: 99.9, WeekRolls: hours(100), Resets: []*Reset{reset("week_reset", 500)}}), pace: 1, lasts: 2},
 			{words: "the week is used up twice in a day", uses: "1 1", hold: only(one(100, reset("week_reset_0", 500), reset("week_reset_1", 600))), pace: 20, lasts: 7},
-			{words: "it is used up on an account that is kept for pinned sessions, by one of those", uses: "0", why: "such an account's resets are its owner's own (PATCHES 98)", hold: only(one(100, reset("week_reset", 50))), env: []string{"SUBROUTER_PIN_ONLY_ACCOUNTS=a19"}, pin: "a", pace: 5, lasts: 5},
+			{words: "it is used up on an account that is kept for pinned sessions, by one of those", uses: "0", why: "such an account's resets are its owner's own (PATCHES 98)", hold: only(one(100, reset("week_reset", 50))), env: []string{"SUBROUTER_PIN_ONLY_ACCOUNTS=a20"}, pin: "a", pace: 5, lasts: 5},
 			{words: "it is used up on a machine that may not use resets", uses: "0", why: "nothing is spent unasked", hold: only(one(100, reset("week_reset", 500))), env: []string{"SUBROUTER_AUTO_RESET=0"}, pace: 5, lasts: 5},
 			{words: "it is used up on a machine that nobody told to use resets", uses: "0", why: "nothing is spent unasked", hold: only(one(100, reset("week_reset", 500))), env: []string{"SUBROUTER_AUTO_RESET="}, pace: 5, lasts: 5},
 			{words: "the same for Codex", uses: "0", why: "nothing is spent unasked", hold: only(codexOne(100, reset("credit", 500))), model: gpt, env: []string{"SUBROUTER_AUTO_RESET="}, pace: 5, lasts: 5},
@@ -343,6 +349,40 @@ var resets = []Scenario{
 			{words: "Codex, and the week is used up", commands: "a", hold: &Account{Week: 100, Codex: true}},
 			{words: "Codex, and half the week is left", commands: "a; a --yes", hold: &Account{Week: 50, Codex: true}},
 		})
+	}},
+	{"a-chat-from-elsewhere-meets-the-limit-of-an-account-with-a-reset", virtual, func(s *Stage) {
+		// The account lives on a box, and its chat comes from a laptop, from a rented machine or through a tunnel.
+		for n, from := range []string{"the box itself", "a laptop", "a rented machine", "a tunnel"} {
+			box := s.lab.machine(fmt.Sprintf("box%d", n)).box()
+			box.up()
+			a, b := one(100, reset("week_reset", 60)), &Account{Name: fmt.Sprintf("b%d", n), Week: 60, WeekRolls: hours(150)}
+			a.Name = fmt.Sprintf("a%d", n)
+			box.hold(a, b)
+			door := box
+			switch n {
+			case 1:
+				door = s.lab.machine(fmt.Sprintf("laptop%d", n))
+				door.up()
+				door.knows(box)
+			case 2:
+				door = s.lab.rented(fmt.Sprintf("rented%d", n), box)
+			case 3:
+				door = s.lab.tunnelled(fmt.Sprintf("tunnel%d", n), box)
+				time.Sleep(time.Minute)
+			}
+			s.watch(box)
+			s.say("a chat from %s", from)
+			c := door.chat(fmt.Sprintf("s%d", n), opus)
+			c.turn()
+			s.set(a.Name, func(a *Account) { a.Week = 100 })
+			for range 3 {
+				c.turn()
+				time.Sleep(time.Minute)
+			}
+			if c.was != a.Name && len(a.Resets[0].Claimed) > 0 {
+				s.judge.broke(warmChatStays, "a chat from %s went from %s to %s in the moment in which the reset of %s was used for it", from, a.Name, c.was, a.Name)
+			}
+		}
 	}},
 	{"two-boxes-and-one-need", virtual, func(s *Stage) {
 		// Each daemon claims for its own accounts, and the need is that of all of them together.

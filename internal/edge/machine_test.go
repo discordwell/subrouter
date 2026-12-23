@@ -4,6 +4,7 @@ package edge
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -489,7 +490,7 @@ func (a *Account) imported() any {
 		return map[string]any{"provider": "codex", "codex": map[string]any{"email": a.Name + "@example.com", "addedAt": at(time.Now()), "oauthCredentialOrigin": "isolated", "auth": a.codexAuth()}}
 	}
 	return map[string]any{"provider": "claude", "claude": map[string]any{"name": a.Name, "credential": map[string]any{"accessToken": a.access, "refreshToken": a.refresh,
-		"subscriptionType": "max", "rateLimitTier": "default_claude_max_20x", "scopes": []string{"user:inference", "user:profile"}, "expiresAt": a.expires.UnixMilli()}}}
+		"subscriptionType": cmp.Or(a.Plan, "max"), "rateLimitTier": map[string]string{"": "default_claude_max_20x", "max": "default_claude_max_5x", "pro": "default_claude_ai"}[a.Plan], "scopes": []string{"user:inference", "user:profile"}, "expiresAt": a.expires.UnixMilli()}}}
 }
 
 // hold gives accounts to the machine, which reads their limits.

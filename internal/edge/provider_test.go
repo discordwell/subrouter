@@ -77,7 +77,9 @@ type Account struct {
 	ShyAfterClaim        bool          // from its next claim on, NoUsage
 	Seldom               int           // its usage page answers one question in so many
 	Refused              []span        // when its usage page answers none
-	NoUsage              bool          // its usage is refused with a 429
+	SaysWhen             bool          // and says so, with a Retry-After. early is how often it was asked before that all the same
+	early                int
+	NoUsage              bool // its usage is refused with a 429
 	running              int
 	machine              int32
 	access, refresh      string
@@ -201,6 +203,7 @@ type Answer struct {
 	Status int           // 529, 500 ...
 	Wall   string        // "7d", "5h", "7d_oi": the usage limit that refuses
 	Shed   bool          // a 429 that names no usage limit
+	Wait   time.Duration // what such a 429 says to wait, if anything
 	Drop   bool          // the connection closes with no answer
 	Cut    bool          // the answer ends in the middle
 	Inside string        // an error event inside a 200
@@ -477,6 +480,11 @@ func (w *World) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 	}
 	a.roll(now)
 	if usage := path == "api.anthropic.com/api/oauth/usage" || path == "chatgpt.com/backend-api/wham/usage"; usage && a.refusesUsage(now) {
+		for _, s := range a.Refused {
+			if a.SaysWhen && now.Before(s.to) && !now.Before(s.from) {
+				rw.Header().Set("Retry-After", fmt.Sprint(int(s.to.Sub(now).Seconds())+1))
+			}
+		}
 		reply(429, map[string]any{"error": map[string]string{"type": "rate_limit_error", "message": "Too many usage requests"}})
 		return
 	} else if usage && a.SlowUsage > 0 {
@@ -668,6 +676,9 @@ func (a *Account) refusesUsage(now time.Time) bool {
 	a.asked++
 	no := a.NoUsage || a.Seldom > 0 && a.asked%a.Seldom > 0 || slices.ContainsFunc(a.Refused, func(s span) bool { return !now.Before(s.from) && now.Before(s.to) })
 	if no {
+		if a.SaysWhen && slices.ContainsFunc(a.Refused, func(s span) bool { return !a.refused.Before(s.from) && now.Before(s.to) }) {
+			a.early++
+		}
 		a.refused = now
 	}
 	return no
@@ -944,6 +955,10 @@ func (w *World) turn(rw http.ResponseWriter, r *http.Request, a *Account, id str
 	case answer.Wall != "":
 		h.Set("Retry-After", fmt.Sprint(resets))
 		fail(429, "rate_limit_error", "This request would exceed your account's rate limit. Please try again later.")
+		return
+	case answer.Shed && answer.Wait > 0:
+		h.Set("Retry-After", fmt.Sprint(int(answer.Wait.Seconds())))
+		fail(429, map[bool]string{false: "rate_limit_error", true: "rate_limit_exceeded"}[a.Codex], fmt.Sprintf("Please try again in %ds.", int(answer.Wait.Seconds())))
 		return
 	case answer.Shed && a.Codex:
 		fail(429, "rate_limit_exceeded", "Rate limit reached for requests. Please try again in 1s.")
