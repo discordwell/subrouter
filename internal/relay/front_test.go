@@ -502,6 +502,29 @@ func TestTwoTurnsOfAChatThatIsPlacedStayTogether(t *testing.T) {
 	}
 }
 
+// Where a chat may not leave a box that is gone, it waits for it until its cache is
+// cold, an hour after its last answer. Then it goes where a new chat goes, with the
+// first turn that comes after that. A chat that is new doesn't wait.
+func TestAChatThatMayNotMoveGoesOnWhenItIsCold(t *testing.T) {
+	for boxes, first := range map[string]string{"here a b": "here", "a b": "b"} {
+		inWorld(t, boxes, func(w *world) {
+			w.f.Moves = false
+			w.livesOn("s", "a")
+			w.likes.Store("s", "")
+			w.box("a").away(errSilent)
+			at := time.Now()
+			time.AfterFunc(30*minute, func() { w.wants("a new chat", w.ask("new"), first, 0, 10*second) })
+			w.asksUntil("s", first)
+			if took := time.Since(at); took < 59*minute || took > 61*minute+w.f.Wait {
+				t.Errorf("it went on after %v", took)
+			}
+			w.box("a").back()
+			time.Sleep(minute)
+			w.wants("it stays where it went", w.ask("s"), first, 0, 0)
+		})
+	}
+}
+
 func TestANewChatGoesOnAtOnce(t *testing.T) {
 	for name, play := range map[string]func(w *world){
 		"the provider cannot be reached from here": func(w *world) { w.box("here").says(again("dns")) },
