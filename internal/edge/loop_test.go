@@ -291,6 +291,96 @@ var loop = []Scenario{
 			c.SocketTurn()
 		}
 	}},
+	{"ten-long-chats-and-one-account-that-pauses", virtual, func(s *Stage) {
+		// Seen live on 2026-12-22: OpenAI paused the one open account for 20 to 45 seconds again and again, each turn was refused after
+		// its whole body had been read, and the agents came back at once: 1,069 of 1,703 requests in half an hour. Step 19 is to wait
+		// such a pause out itself, so that nobody sends twice.
+		for n, codex := range []bool{true, false} {
+			m := s.lab.machine(fmt.Sprintf("m%d", n))
+			m.up()
+			a := &Account{Name: fmt.Sprintf("a%d", n), Codex: codex, Week: 30, WeekRolls: hours(60)}
+			m.hold(a)
+			var chats []*Chat
+			sent, gaveUp := 0, 0
+			var slowest time.Duration
+			s.quietly(func() {
+				for i := range 10 {
+					c := m.chat(fmt.Sprintf("m%d-s%d", n, i), map[bool]string{false: opus, true: gpt}[codex])
+					c.turn()
+					c.long = 1 << 20
+					chats = append(chats, c)
+				}
+				s.set(a.Name, func(a *Account) { a.Pauses = time.Now().Add(30 * time.Second) })
+				s.mu.Lock()
+				before := 0
+				for _, c := range chats {
+					before += s.turns[c.name]
+				}
+				s.mu.Unlock()
+				began := time.Now()
+				var busy sync.WaitGroup
+				for i, c := range chats {
+					busy.Go(func() {
+						time.Sleep(time.Duration(i) * 50 * time.Millisecond)
+						_, gave := c.persists()
+						if slowest = max(slowest, time.Since(began)); gave {
+							gaveUp++
+						}
+					})
+				}
+				busy.Wait()
+				s.mu.Lock()
+				for _, c := range chats {
+					sent += s.turns[c.name]
+				}
+				s.mu.Unlock()
+				sent -= before
+			})
+			if sent > 2*len(chats) || gaveUp > 0 {
+				s.judge.broke(outageWaitedOut, "Codex: %v. An account pauses for 30 seconds, and nobody waits that out for the agents: ten turns were sent %d times, and %d agents gave up", codex, sent, gaveUp)
+			}
+			s.say("Codex: %v. The only account pauses for 30 seconds. Ten chats of a megabyte have one turn each, and their agents send %d. The last answer comes within a minute: %v. Agents that give up: %d", codex, sent, slowest < time.Minute, gaveUp)
+			m.leaves()
+		}
+	}},
+	{"a-hundred-chats-and-one-account", virtual, func(s *Stage) {
+		// An account runs few turns side by side, or its provider refuses the rest. Whoever comes later waits, and is served.
+		m := s.lab.machine("mac")
+		m.up()
+		a := &Account{Name: "a", Week: 30, WeekRolls: hours(60)}
+		m.hold(a)
+		s.mu.Lock()
+		s.fault = func(string, int) Answer { return Answer{Slow: 4 * time.Second} }
+		s.mu.Unlock()
+		var slowest time.Duration
+		var chats []*Chat
+		gaveUp := 0
+		s.quietly(func() {
+			began := time.Now()
+			var busy sync.WaitGroup
+			for i := range 100 {
+				c := m.chat(fmt.Sprintf("s%d", i), opus)
+				chats = append(chats, c)
+				busy.Go(func() {
+					time.Sleep(time.Duration(i) * 5 * time.Millisecond)
+					if _, gave := c.persists(); gave {
+						gaveUp++
+					}
+					slowest = max(slowest, time.Since(began))
+				})
+			}
+			busy.Wait()
+		})
+		answered, sent := 0, 0
+		s.mu.Lock()
+		for _, c := range chats {
+			if sent += s.turns[c.name]; c.was != "" {
+				answered++
+			}
+		}
+		s.mu.Unlock()
+		s.say("a hundred chats begin at once, and the only account needs four seconds for a turn. Never more than %d run at once. %d are answered, the last one within three minutes: %v. More than half of them had to send again: %v. Agents that give up: %d", a.most, answered, slowest < 3*time.Minute, sent > 150, gaveUp)
+	}},
 	{"a-new-chat-is-put-off", virtual, func(s *Stage) {
 		// Its first turn is answered by another account, where its cache is from then on.
 		m := s.lab.machine("mac")

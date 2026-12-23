@@ -55,6 +55,7 @@ var knows = []Scenario{
 			{words: "Codex on its socket: the workspace of a seat that is billed by use has reached its limit", socket: true, first: Account{Codex: true, Meters: byUse, WeekRolls: in(20000)}, hits: func(a *Account) { a.Week = 100 }},
 			{words: "Codex: the workspace of a plan has spent its money, and the plan's own limits read well", first: Account{Codex: true}, hits: func(a *Account) { a.WorkspaceFull = true }},
 			{words: "Codex on its socket: the same", socket: true, first: Account{Codex: true}, hits: func(a *Account) { a.WorkspaceFull = true }},
+			{words: "Codex on its socket: the plan has not the model", socket: true, first: Account{Codex: true}, hits: func(a *Account) { a.Lacks = gpt }},
 			{words: "Codex on its socket: a seat that is billed by use has reached its limit, and the usage page does not show it for two hours", socket: true, first: Account{Codex: true, Meters: byUse, WeekRolls: in(20000)}, hits: func(a *Account) { a.old(2 * time.Hour); a.Week = 100 }},
 		})
 	}},
