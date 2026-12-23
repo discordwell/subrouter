@@ -445,6 +445,10 @@ func TestStatusNamesEachBoxThatTheDaemonDidNotGet(t *testing.T) {
 	unread := proxy.PeerUsageView{Name: "box", URL: at, Error: "read tcp: reset on /t/srt_secret/usage"}
 	lastGood := measuredPeer(t, "box", boxAccounts(), false, time.Now().Add(-10*time.Minute-time.Second))
 	lastGood.Error = "peer returned 502 Bad Gateway"
+	missedOne := lastGood
+	missedOne.FailingSince = time.Now().Add(-20 * time.Second)
+	silent := lastGood
+	silent.FailingSince = time.Now().Add(-3 * time.Minute)
 	undated := lastGood
 	undated.AsOf = "not a time"
 	for _, tc := range []struct {
@@ -456,11 +460,14 @@ func TestStatusNamesEachBoxThatTheDaemonDidNotGet(t *testing.T) {
 		{"a box known by its address", plotPeersBody(t, named), "Server: " + at + "\n", true},
 		{"a reading of some minutes", plotPeersBody(t, measuredPeer(t, "box", boxAccounts(), true, time.Now().Add(-5*time.Minute-time.Second))),
 			"Server: box (" + at + ", as of 5m ago)\n", true},
-		{"a box that does not answer now", plotPeersBody(t, lastGood),
-			"Server: box (" + at + ", last good as of 10m ago)\n  unreachable from this machine's daemon: peer returned 502 Bad Gateway\n", true},
-		{"one with no date", plotPeersBody(t, undated), "Server: box (" + at + ", last good reading)\n  unreachable from this machine's daemon: ", true},
+		{"a box that missed a question", plotPeersBody(t, missedOne), "Server: box (" + at + ")\n  last answer 10m ago, trying again\n", true},
+		{"a box that stays silent", plotPeersBody(t, silent),
+			"Server: box (" + at + ", last good as of 10m ago)\n  no answer since " + clockWords(silent.FailingSince, time.Now()) + ": peer returned 502 Bad Gateway\n", true},
+		{"the same under an older daemon", plotPeersBody(t, lastGood),
+			"Server: box (" + at + ", last good as of 10m ago)\n  no answer since " + clockWords(time.Now().Add(-10*time.Minute-time.Second), time.Now()) + ": peer returned 502 Bad Gateway\n", true},
+		{"one with no date", plotPeersBody(t, undated), "Server: box (" + at + ", last good reading)\n  no answer: ", true},
 		{"a box never read", plotPeersBody(t, unread),
-			"Server: box (" + at + ")\n  unreachable from this machine's daemon: read tcp: reset on /t/[redacted]/usage\n", false},
+			"Server: box (" + at + ")\n  no answer: read tcp: reset on /t/[redacted]/usage\n", false},
 		{"a box with no accounts", plotPeersBody(t, livePeer(t, "box", []remoteServerUsageStatus{})),
 			"Server: box (" + at + ")\n  No accounts configured on server.\n", false},
 		{"a page of the boxes that failed", plotStatus(500), "The boxes are not shown: the daemon of this machine did not say how they stand (it answered 500 Internal Server Error)\n", false},
@@ -478,6 +485,28 @@ func TestStatusNamesEachBoxThatTheDaemonDidNotGet(t *testing.T) {
 				t.Errorf("the box's account is shown: %v, want %v:\n%s", got, tc.shown, out)
 			}
 		})
+	}
+}
+
+// The JSON says of each box when it answered last, and since when it does not.
+func TestStatusJSONSaysWhichBoxDoesNotAnswer(t *testing.T) {
+	good := livePeer(t, "box", boxAccounts())
+	silent := measuredPeer(t, "box2", boxAccounts(), false, time.Now().Add(-10*time.Minute))
+	silent.FailingSince, silent.Error = time.Now().Add(-3*time.Minute), "timeout"
+	runner, out := statusMachine(t)
+	(&daemonPages{own: plotRowsBody(t, someAccounts()...), boxes: plotPeersBody(t, good, silent)}).serve(t)
+	if err := runner.run(t.Context(), []string{"status", "--json"}); err != nil {
+		t.Fatalf("sr status --json: %v\n%s", err, out)
+	}
+	var page struct{ Boxes []srStatusBoxJSON }
+	if err := json.Unmarshal(out.Bytes(), &page); err != nil || len(page.Boxes) != 2 {
+		t.Fatalf("%v: %s", err, out)
+	}
+	if box := page.Boxes[0]; box.Name != "box" || box.LastAnswerAt.IsZero() || !box.NoAnswerSince.IsZero() || box.Error != "" {
+		t.Errorf("a box that answers: %+v", box)
+	}
+	if box := page.Boxes[1]; box.LastAnswerAt.IsZero() || !box.NoAnswerSince.Equal(silent.FailingSince) || box.Error != "timeout" {
+		t.Errorf("a silent box: %+v", box)
 	}
 }
 

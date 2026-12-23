@@ -30,12 +30,14 @@ type boxRead struct {
 	reason  string
 	// asOf is when the daemon read the box, zero when it did not say.
 	asOf time.Time
+	// failing is since when no read has reached it, zero under an older daemon.
+	failing time.Time
 }
 
 func boxReadOf(peer proxy.PeerUsageView) boxRead {
 	// The daemon takes the box's address out of its errors. A tenant's key is
 	// taken out here too, so that no build of the daemon can put one on screen.
-	box := boxRead{name: peer.Name, url: peer.URL,
+	box := boxRead{name: peer.Name, url: peer.URL, failing: peer.FailingSince,
 		reason: tenantPathErrorPattern.ReplaceAllString(strings.TrimSpace(peer.Error), "/t/[redacted]")}
 	body := bytes.TrimSpace(peer.Accounts)
 	if len(body) == 0 || bytes.Equal(body, []byte("null")) {
@@ -54,6 +56,25 @@ func boxReadOf(peer proxy.PeerUsageView) boxRead {
 	return box
 }
 
+// silence is what a person reads of a box that gave no answer just now. It lasts
+// once two minutes have passed: before that it may be one lost packet, and the
+// daemon asks again with the next look. The owner, 2026-12-23: "it says one box is
+// down or another is down and it's an intermittent issue. It should be clearer, or
+// show last known and continue to poll."
+func (box boxRead) silence(now time.Time) (words string, lasts bool) {
+	since := box.failing
+	if since.IsZero() {
+		since = box.asOf
+	}
+	switch {
+	case since.IsZero():
+		return "no answer: " + box.reason, true
+	case box.held && !box.asOf.IsZero() && now.Sub(since) < boxStaleAfter:
+		return "last answer " + formatAge(box.asOf.Format(time.RFC3339)) + ", trying again", false
+	}
+	return "no answer since " + clockWords(since, now) + ": " + box.reason, true
+}
+
 // boxStaleAfter is how old a reading may be before its heading says so. The
 // daemon reads a box again after 10 s while anything asks.
 const boxStaleAfter = 2 * time.Minute
@@ -65,7 +86,9 @@ func (box boxRead) heading() string {
 		title, about = about[0], nil
 	}
 	dated := !box.asOf.IsZero()
+	_, lasts := box.silence(time.Now())
 	switch {
+	case !box.current && !lasts: // the line below says how old it is
 	case !box.held || box.current && (!dated || time.Since(box.asOf) < boxStaleAfter):
 	case !dated:
 		about = append(about, "last good reading")
@@ -133,9 +156,6 @@ func printLocalAccountsHeading(out io.Writer, boxes *boxReads) {
 	}
 }
 
-// boxUnreachable prefixes why the daemon could not read a box.
-const boxUnreachable = "unreachable from this machine's daemon: "
-
 // printBoxes prints a section for each box and returns the rows it printed, for
 // the total. A box without a reading prints one red line: losing a box never
 // costs the view of the rest, and is never silent.
@@ -146,7 +166,12 @@ func (r srRunner) printBoxes(reads *boxReads) []srUsageRow {
 	for _, box := range reads.boxes {
 		fmt.Fprintln(r.out, style(colored, ansiBold+ansiDim, box.heading()))
 		if !box.current {
-			fmt.Fprintf(r.out, "  %s\n", style(colored, ansiRed, boxUnreachable+box.reason))
+			words, lasts := box.silence(time.Now())
+			colour := ansiDim
+			if lasts {
+				colour = ansiRed
+			}
+			fmt.Fprintf(r.out, "  %s\n", style(colored, colour, words))
 		}
 		rows := usageRowsFromServerUsageStatuses(box.statuses)
 		switch {
@@ -166,4 +191,18 @@ func (r srRunner) printBoxes(reads *boxReads) []srUsageRow {
 		fmt.Fprintf(r.out, "  %s\n\n", style(colored, ansiRed, "The boxes are not shown: the daemon of this machine did not say how they stand ("+reads.err.Error()+")"))
 	}
 	return shown
+}
+
+// clockWords is a moment as a person here says it: the hour, with the day when
+// that is not today.
+func clockWords(at, now time.Time) string {
+	at, now = at.Local(), now.Local()
+	layout := "2006-01-02 15:04"
+	switch days := now.Sub(at).Abs().Hours() / 24; {
+	case at.YearDay() == now.YearDay() && days < 1:
+		layout = "15:04"
+	case days < 6:
+		layout = "Mon 15:04"
+	}
+	return at.Format(layout)
 }

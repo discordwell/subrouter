@@ -452,6 +452,8 @@ type remotePoolAdminEntry struct {
 	body []byte
 	at   time.Time
 	err  string
+	// failing is when the first fetch failed after the last good one.
+	failing time.Time
 	// tried is when the last fetch FINISHED, success or not. The decision
 	// path's refresh clock (usageForDecision): a peer whose fetches fail is
 	// retried once per remotePoolAdminTTL, not on every decision.
@@ -466,6 +468,8 @@ type AdminSnapshot struct {
 	At        time.Time
 	Reachable bool
 	Err       string
+	// Failing is since when no read has reached the peer.
+	Failing time.Time
 }
 
 // AdminGet reads an admin path from the peer, cached and last-good-retaining.
@@ -507,8 +511,11 @@ func (c *remotePoolAdminCache) store(path string, body []byte, err error) AdminS
 		cached := c.entries[path]
 		cached.err = err.Error()
 		cached.tried = time.Now()
+		if cached.failing.IsZero() {
+			cached.failing = cached.tried
+		}
 		c.entries[path] = cached
-		return AdminSnapshot{Body: cached.body, At: cached.at, Reachable: false, Err: err.Error()}
+		return AdminSnapshot{Body: cached.body, At: cached.at, Reachable: false, Err: err.Error(), Failing: cached.failing}
 	}
 	now := time.Now()
 	entry := remotePoolAdminEntry{body: body, at: now, tried: now}

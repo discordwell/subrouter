@@ -36,6 +36,8 @@ type PeerUsageView struct {
 	Reachable bool   `json:"reachable"`
 	AsOf      string `json:"as_of"`
 	Error     string `json:"error"`
+	// FailingSince is when the first read failed after the last good one.
+	FailingSince time.Time `json:"failing_since,omitzero"`
 	// Accounts is the peer's usage-status array verbatim, so the CLI decodes
 	// it with the same type and renders it with the same code as a box it
 	// reads directly. Null means no body at all, which is not the same thing
@@ -89,7 +91,7 @@ func peerUsageViewOf(p *RemotePool, deadline time.Time) PeerUsageView {
 	}
 	usage := p.usageForDecision(deadline)
 	view.Reachable = usage.Reachable
-	view.Error = peerViewError(usage.Err)
+	view.Error, view.FailingSince = peerViewError(usage.Err), usage.Failing.UTC()
 	if len(usage.Body) == 0 {
 		return view
 	}

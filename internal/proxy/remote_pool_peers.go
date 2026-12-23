@@ -205,7 +205,7 @@ func (p *RemotePool) usageForDecision(deadline time.Time) AdminSnapshot {
 		// the TTL has passed, so an unreachable peer costs one fetch per TTL,
 		// not the decision budget on every request.
 		p.admin.mu.Unlock()
-		return AdminSnapshot{Body: cached.body, At: cached.at, Reachable: false, Err: cached.err}
+		return AdminSnapshot{Body: cached.body, At: cached.at, Reachable: false, Err: cached.err, Failing: cached.failing}
 	}
 	if p.admin.inflight == nil {
 		p.admin.inflight = map[string]chan struct{}{}
@@ -250,7 +250,7 @@ func (p *RemotePool) cachedUsage() AdminSnapshot {
 	if !ok {
 		return AdminSnapshot{}
 	}
-	return AdminSnapshot{Body: cached.body, At: cached.at, Reachable: cached.err == "", Err: cached.err}
+	return AdminSnapshot{Body: cached.body, At: cached.at, Reachable: cached.err == "", Err: cached.err, Failing: cached.failing}
 }
 
 // --- per-peer target marks -------------------------------------------------
