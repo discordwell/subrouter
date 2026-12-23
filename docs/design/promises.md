@@ -30,7 +30,7 @@ Held by every turn of every scenario and world, by `a-box-has-room-again-while-t
 
 A turn waits out an outage of up to 8 minutes. Then the client gets a status that it tries again: never a 401 of a provider or of another machine, and never a wait of over 60 seconds.
 
-Held by `an-outage-of-five-minutes`, `packets-vanish-for-five-minutes`, `an-outage-of-an-hour`, `the-provider-is-gone-for-the-laptop-alone`, `forty-chats-begin-while-only-the-box-has-a-way-out`, `more-chats-wait-than-a-daemon-keeps`, `no-login-is-left` and the worlds with faults.
+Held by `an-outage-of-five-minutes`, `packets-vanish-for-five-minutes`, `an-outage-of-an-hour`, `the-provider-is-gone-for-the-laptop-alone`, `forty-chats-begin-while-only-the-box-has-a-way-out`, `more-chats-wait-than-a-daemon-keeps`, `ten-long-chats-and-one-account-that-pauses`, `a-hundred-chats-and-one-account`, `no-login-is-left` and the worlds with faults.
 
 ### Answer whole
 
@@ -152,7 +152,7 @@ Held by every refusal with a time in it, and by `both-windows-are-spent`: an acc
 
 What a daemon says of an account is what its provider said last, by the usage page or with an answer: each limit, when it rolls, and each saved reset with its end. It says so at the second look at the latest, and what it heard earlier never replaces what it heard later. It also says which account answered each chat last, and whether an account takes a new chat, as its books have it.
 
-Held by `what-the-page-says`, `what-the-daemon-says-of-its-chats`, `what-each-account-has-used`, `another-login-under-the-same-name`, `accounts-that-openai-counts-otherwise`, `a-week-that-waits-for-its-first-turn`, `what-lies-on-another-day-than-the-week`, `a-login-is-barred-and-can-be-renewed`, `what-a-daemon-knows-when-it-starts`, `a-new-login-while-the-usage-page-holds-off-the-old-one`, `a-seat-that-costs-money-and-nobody-can-read-it`, and by each story and world in which somebody reads the page every minute, `saved-resets`, `shared-resets` and `hearsay` among them. What a refusal is worth until the limit rolls, over a restart, an update and on a box, is on the tapes of `what-a-refusal-teaches` and `what-a-refusal-on-a-box-teaches`, and what is left when a file of the daemon is torn on that of `what-the-daemon-wrote-down-is-torn`. What a status line, a launcher and the scripts of a deploy read is on that of `what-other-programs-read`.
+Held by `what-the-page-says`, `what-the-daemon-says-of-its-chats`, `what-each-account-has-used`, `another-login-under-the-same-name`, `accounts-that-openai-counts-otherwise`, `a-week-that-waits-for-its-first-turn`, `what-lies-on-another-day-than-the-week`, `a-login-is-barred-and-can-be-renewed`, `what-a-daemon-knows-when-it-starts`, `a-new-login-while-the-usage-page-holds-off-the-old-one`, `a-seat-that-costs-money-and-nobody-can-read-it`, `haiku-meets-the-five-hours-on-a-spent-week`, and by each story and world in which somebody reads the page every minute, `saved-resets`, `shared-resets` and `hearsay` among them. What a refusal is worth until the limit rolls, over a restart, an update and on a box, is on the tapes of `what-a-refusal-teaches` and `what-a-refusal-on-a-box-teaches`, and what is left when a file of the daemon is torn on that of `what-the-daemon-wrote-down-is-torn`. What a status line, a launcher and the scripts of a deploy read is on that of `what-other-programs-read`.
 
 ### Update without a gap
 

@@ -90,3 +90,6 @@ step 19 | warm-chat-stays | codex | gpt-5.6-codex
 step 15 | reset-once-never-lapses | he-asks-again-when-the-account-was-not-as-he-saw-it | and nobody can use it by hand since he was turned down once
 step 19 | outage-waited-out | ten-long-chats-and-one-account-that-pauses | nobody waits that out for the agents
 step 19 | served-while-anyone-can | a-hundred-chats-and-one-account | no non-exhausted claude accounts available
+step 16 | shown-as-told | haiku-meets-the-five-hours-on-a-spent-week | the page calls it used up until
+step 16 | shown-as-told | hearsay | the page calls it used up until
+step 16 | shown-as-told | shared-resets | the page calls it used up until
