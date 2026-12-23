@@ -208,3 +208,29 @@ func TestTheLiveDebitClosesNothingOnBudget(t *testing.T) {
 		t.Errorf("after 60 turns the verdict is %+v", v)
 	}
 }
+
+// The owner, 2026-12-23: a chat at the limit "shouldn't switch immediately if it was
+// going to do a reset". Once a refusal has marked the account, no reset came.
+func TestAChatStaysForAResetUntilItIsRefused(t *testing.T) {
+	now := time.Now()
+	for _, c := range []struct {
+		name               string
+		resetNext, refused bool
+		leaves             bool
+	}{
+		{"a reading says the week is spent, and its reset is next", true, false, false},
+		{"no reset is next", false, false, true},
+		{"the provider refused, and the reset was not used", true, true, true},
+	} {
+		holds := &budget.Account{ID: "a", ResetNext: c.resetNext, Resets: []budget.Reset{{Expires: now.Add(20 * time.Hour)}},
+			Meters: []budget.Meter{{Size: 1, Window: 7 * 24 * time.Hour, Refills: now.Add(40 * time.Hour)}}}
+		score := Score{AccountID: "a", Provider: account.ProviderClaude, ShortHeadroom: 1, Fresh: true}
+		if c.refused {
+			score.ShortHeadroom = 0
+		}
+		s := NewScheduler([]Score{score}).WithBudgets(map[string]*budget.Account{ScoreKey(account.ProviderClaude, "a"): holds}).RankOnBudget(true)
+		if got := s.Evicted(account.ProviderClaude, "a"); got != c.leaves {
+			t.Errorf("%s: its chats leave %v, want %v", c.name, got, c.leaves)
+		}
+	}
+}
