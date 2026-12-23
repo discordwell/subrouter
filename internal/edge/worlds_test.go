@@ -534,6 +534,7 @@ func (l *Lab) happens(draw *rand.Rand, count int, things ...func()) {
 func (m *Machine) pause(draw *rand.Rand) func() {
 	d := time.Duration(1+draw.IntN(60)) * time.Second
 	return func() {
+		defer m.alone()()
 		m.stop()
 		time.Sleep(d)
 		m.start()
@@ -631,6 +632,7 @@ func (l *Lab) day(draw *rand.Rand, m *Machine, faults bool) {
 // Played is what one world had to show.
 type Played struct {
 	Turns    int
+	Judged   int // of them, those that were held against the promises: the others fell into something that the world had closed
 	Broken   []Broken
 	Schedule uint64 // what ran and when, down to each step of each goroutine
 	Tape     string
@@ -666,9 +668,12 @@ func TestWorlds(t *testing.T) {
 				})
 			}
 			all.Wait()
-			turns := 0
+			turns, judged := 0, 0
 			for n, p := range played {
-				turns += p.Turns
+				turns, judged = turns+p.Turns, judged+p.Judged
+				if p.Judged < p.Turns/2 {
+					t.Errorf("world %d is blind: only %d of its %d turns were judged", n, p.Judged, p.Turns)
+				}
 				times, first := map[string]int{}, map[string]string{}
 				for _, b := range p.Broken {
 					if !known(k.name, fmt.Sprint(n), b) {
@@ -681,7 +686,7 @@ func TestWorlds(t *testing.T) {
 					t.Errorf("broken: %s, %d times in world %d, first: %s\n    again: go test ./internal/edge -run TestWorlds -kind %s -seed %d", promise, count, n, first[promise], k.name, n)
 				}
 			}
-			t.Logf("%d worlds, %d turns", last-first+1, turns)
+			t.Logf("%d worlds, %d turns, %d of them judged", last-first+1, turns, judged)
 			for _, b := range knownBreaks {
 				if b.where == k.name && b.seen > 0 {
 					t.Logf("known, %d times in %d worlds: %s | %s | %s. %v", b.seen, len(b.worlds), b.step, b.promise, b.words, b.worlds)
@@ -779,7 +784,7 @@ func TestOneWorld(t *testing.T) {
 		for _, n := range l.turns {
 			turns += n
 		}
-		p = Played{turns, l.judge.broken, runtime.EdgeSchedule, l.tape.String()}
+		p = Played{turns, l.judges, l.judge.broken, runtime.EdgeSchedule, l.tape.String()}
 		time.Sleep(time.Hour)
 		if *steps {
 			var out bytes.Buffer

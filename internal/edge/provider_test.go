@@ -23,6 +23,7 @@ import (
 
 // World is both providers, with their own books. The program learns of an account only by what they answer.
 type World struct {
+	judges   int // how many turns were held against the promises
 	mu       sync.Mutex
 	accounts []*Account
 	calls    []Call
