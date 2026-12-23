@@ -552,7 +552,7 @@ func localCodexStoreServesLegacy(store accounts.CodexStore) bool {
 
 // printCodexIsolationStatus is upstream's `sr status` banner: a count of the
 // records serve refuses. The fork's status names each one under the local
-// table instead (printCodexNotServing). Kept, with upstream's test, so
+// table instead (printRowNotes). Kept, with upstream's test, so
 // upstream edits to it merge.
 func printCodexIsolationStatus(out io.Writer, store accounts.CodexStore) error {
 	targets, err := codexIsolationTargets(store)

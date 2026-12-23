@@ -5,7 +5,6 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
-	"github.com/discordwell/subrouter/selectacct"
 )
 
 func TestServerUsageRowsClassify429AsThrottleAndKeepResetWindows(t *testing.T) {
@@ -44,14 +43,12 @@ func TestServerUsageRowsTreatHeaderlessThrottleAsUsableWithoutQuotaEvidence(t *t
 	if len(rows) != 1 {
 		t.Fatalf("rows = %d, want one", len(rows))
 	}
-	if got := usageGridState(rows[0]); got != "throttled" {
-		t.Fatalf("state = %q, want throttled", got)
+	state, cell := usageRowStatus(rows[0])
+	if state != srStatusStateThrottled || cell.Text != "usage throttled" {
+		t.Fatalf("status = %q %q, want throttled", state, cell.Text)
 	}
-	if !usableForNewSession(rows[0].score) {
-		t.Fatalf("headerless telemetry throttle should remain score-eligible: %+v", rows[0])
-	}
-	if got := compactPickReason(rows[0]); got != "usage throttled" {
-		t.Fatalf("Use = %q, want usage throttled", got)
+	if !takesNewSession(rows[0]) {
+		t.Fatalf("a throttled reading says nothing of the quota: %+v", rows[0])
 	}
 }
 
@@ -64,10 +61,10 @@ func TestCompactPickReasonDoesNotCallModelScopedThrottleFableOut(t *testing.T) {
 			Name: "oauth-apps-weekly", Feature: "claude-fable-5", UsedPercent: 100,
 			LimitWindowSeconds: int64(7 * 24 * time.Hour / time.Second), ResetAfterSeconds: 30 * 60,
 		}},
-		score: selectacct.Score{AccountID: "claude@example.com", Headroom: 1, ShortHeadroom: 1},
+		headroom: 1,
 	}
-	if got := compactPickReason(row); got != "usage throttled" {
-		t.Fatalf("model-scoped throttle Use = %q, want usage throttled", got)
+	if _, cell := usageRowStatus(row); cell.Text != "usage throttled" {
+		t.Fatalf("model-scoped throttle reads %q, want usage throttled", cell.Text)
 	}
 }
 

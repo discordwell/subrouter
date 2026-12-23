@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/proxy"
 )
 
 // codexServingMachine is a machine whose Codex store holds an isolated pool
@@ -59,8 +61,29 @@ func (m codexServingMachine) save(t *testing.T, email, accountID string, origin 
 	return auth
 }
 
+// daemonOf makes store this machine's daemon's: its page of its accounts is what
+// a real sweep of them gives, where OpenAI answers each usage read with openAI.
+func daemonOf(t *testing.T, store accounts.CodexStore, openAI srRoundTripFunc) {
+	t.Helper()
+	previous := fetchLocalDaemonUsage
+	fetchLocalDaemonUsage = func(_ srRunner, ctx context.Context) ([]remoteServerUsageStatus, bool, error) {
+		serving := store
+		serving.DisableActiveAuthSync, serving.RequireIsolatedOAuth = true, true
+		sweep, _ := proxy.NewAccountRef(serving, nil, &http.Client{Transport: openAI}).UsageStatusesFreshAvailable(ctx)
+		body, err := json.Marshal(sweep)
+		if err != nil {
+			return nil, true, err
+		}
+		var statuses []remoteServerUsageStatus
+		err = json.Unmarshal(body, &statuses)
+		return statuses, true, err
+	}
+	t.Cleanup(func() { fetchLocalDaemonUsage = previous })
+}
+
 func (m codexServingMachine) run(t *testing.T, program string, args ...string) string {
 	t.Helper()
+	daemonOf(t, m.store, func(*http.Request) (*http.Response, error) { return usageResponse(10), nil })
 	var out bytes.Buffer
 	runner := srRunner{
 		program: program,
@@ -68,10 +91,9 @@ func (m codexServingMachine) run(t *testing.T, program string, args ...string) s
 		in:      strings.NewReader(""),
 		out:     &out,
 		errOut:  &out,
-		kimi:    fakeKimiUsageStore{},
 		grok:    &fakeGrokStore{},
-		client: &http.Client{Transport: srRoundTripFunc(func(*http.Request) (*http.Response, error) {
-			return usageResponse(10), nil
+		client: &http.Client{Transport: srRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+			return nil, fmt.Errorf("sr itself asked %s", req.URL)
 		})},
 	}
 	if err := runner.run(context.Background(), args); err != nil {
@@ -114,8 +136,8 @@ func TestSRStatusNamesEachCodexAccountTheDaemonDoesNotServe(t *testing.T) {
 		}
 	}
 	for _, want := range []string{
-		"  bob@example.com does not serve the pool: it is your own Codex login (~/.codex). Give the pool its own login: sr codex add bob@example.com\n",
-		"  carol@example.com does not serve the pool: it was stored before isolated logins. Give the pool its own login: sr codex add carol@example.com\n",
+		"  bob@example.com does not serve the pool: it is your own Codex login (~/.codex). Its daemon does not read its usage. Give the pool its own login: sr codex add bob@example.com\n",
+		"  carol@example.com does not serve the pool: it was stored before isolated logins. Its daemon does not read its usage. Give the pool its own login: sr codex add carol@example.com\n",
 		"  All at once: sr codex migrate-isolation\n",
 	} {
 		if !strings.Contains(text, want) {
@@ -156,8 +178,8 @@ func TestSRStatusNotServingLinesFollowTheRecordAndTheProgram(t *testing.T) {
 	}
 	text := m.run(t, "cx", "status")
 	for _, want := range []string{
-		"  alice@example.com does not serve the pool: it holds the same login as your own Codex login (~/.codex). Give the pool its own login: cx codex add alice@example.com\n",
-		"  bob@example.com does not serve the pool: it came from your own Codex login (~/.codex). Give the pool its own login: cx codex add bob@example.com\n",
+		"  alice@example.com does not serve the pool: it holds the same login as your own Codex login (~/.codex). Its daemon does not read its usage. Give the pool its own login: cx codex add alice@example.com\n",
+		"  bob@example.com does not serve the pool: it came from your own Codex login (~/.codex). Its daemon does not read its usage. Give the pool its own login: cx codex add bob@example.com\n",
 		"  All at once: cx codex migrate-isolation\n",
 	} {
 		if !strings.Contains(text, want) {
@@ -254,7 +276,7 @@ func TestSRStatusOneNamesWhyItsCodexAccountDoesNotServe(t *testing.T) {
 	m := newCodexServingMachine(t)
 	text := m.run(t, "sr", "carol@example.com")
 	if !strings.Contains(tableLine(t, text, "carol@example.com"), "not serving") ||
-		!strings.Contains(text, "  carol@example.com does not serve the pool: it was stored before isolated logins. Give the pool its own login: sr codex add carol@example.com\n") {
+		!strings.Contains(text, "  carol@example.com does not serve the pool: it was stored before isolated logins. Its daemon does not read its usage. Give the pool its own login: sr codex add carol@example.com\n") {
 		t.Errorf("sr carol@example.com:\n%s", text)
 	}
 	if strings.Contains(text, "bob@example.com") || strings.Contains(text, "All at once") {
@@ -262,37 +284,6 @@ func TestSRStatusOneNamesWhyItsCodexAccountDoesNotServe(t *testing.T) {
 	}
 	if text := m.run(t, "sr", "alice@example.com"); strings.Contains(text, "does not serve") || strings.Contains(text, "not serving") {
 		t.Errorf("sr alice@example.com says the isolated login does not serve:\n%s", text)
-	}
-}
-
-// In a shell whose login session has ended the rows are the daemon's
-// (PATCHES §47), and the table names a Codex record by its stored key. The
-// serving answer still comes from this machine's store, and the line names
-// the record by its label, never the stored key (PATCHES §87).
-func TestSRStatusFromTheDaemonStillNamesTheRecordTheDaemonRefuses(t *testing.T) {
-	m := newCodexServingMachine(t)
-	endedLoginSession(t, endedSupersetSession())
-	previousFetch := fetchLocalDaemonUsage
-	fetchLocalDaemonUsage = func(srRunner, context.Context) ([]remoteServerUsageStatus, bool, error) {
-		var statuses []remoteServerUsageStatus
-		for _, id := range []string{"alice@example.com", "bob@example.com", "carol@example.com"} {
-			status := remoteServerUsageStatus{ID: id, Email: id, Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, AuthChecked: true, AuthValid: true}
-			if id != "alice@example.com" {
-				status.AuthValid = false
-				status.Error = (&accounts.CodexUnisolatedCredentialError{}).Error()
-			}
-			statuses = append(statuses, status)
-		}
-		return statuses, true, nil
-	}
-	t.Cleanup(func() { fetchLocalDaemonUsage = previousFetch })
-
-	text := m.run(t, "sr", "status")
-	if !strings.Contains(tableLine(t, text, "carol@example.com"), "not serving") {
-		t.Errorf("the daemon's row for carol does not say not serving:\n%s", text)
-	}
-	if !strings.Contains(text, "  carol@example.com does not serve the pool: it was stored before isolated logins.") {
-		t.Errorf("the line does not name carol by her label:\n%s", text)
 	}
 }
 

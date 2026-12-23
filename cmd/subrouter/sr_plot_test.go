@@ -8,8 +8,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"net"
 	"net/http"
@@ -42,21 +44,12 @@ func pinPlotClock(t *testing.T, now time.Time) {
 	t.Cleanup(func() { plotNow = previous })
 }
 
-func shrinkPlotBudgets(t *testing.T, budgets plotBudgetSet) {
-	t.Helper()
-	previous := plotBudgets
-	plotBudgets = budgets
-	t.Cleanup(func() { plotBudgets = previous })
-}
-
-// plotMachine is a scratch machine with no remote key, a 104-column page,
-// no colour and the clock pinned. A test that reads beyond this machine says
-// so with unlockRemoteGateForTest.
+// plotMachine is a scratch machine with a 104-column page, no colour and the
+// clock pinned.
 func plotMachine(t *testing.T) {
 	t.Helper()
 	sandboxHostConfig(t)
 	t.Setenv("SUBROUTER_CODEX_SERVER", "")
-	t.Setenv("SR_STATUS_SERVERS", "")
 	t.Setenv("COLUMNS", "104")
 	t.Setenv("LINES", "40")
 	t.Setenv("NO_COLOR", "1")
@@ -98,44 +91,6 @@ func serveLocalPlotDaemon(t *testing.T, usage, peers http.HandlerFunc) *plotDaem
 	fetchLocalDaemonUsage, fetchLocalPeerView = srRunner.localDaemonUsageStatuses, srRunner.fetchLocalPeerUsage
 	t.Cleanup(func() { fetchLocalDaemonUsage, fetchLocalPeerView = previousUsage, previousPeers })
 	return daemon
-}
-
-// plotBox is one loopback box, saved into servers.json.
-type plotBox struct {
-	url      string
-	requests atomic.Int32
-}
-
-// A nil handler is a box that refuses the connection.
-func servePlotBoxes(t *testing.T, handlers map[string]http.HandlerFunc) map[string]*plotBox {
-	t.Helper()
-	boxes := map[string]*plotBox{}
-	var servers []srServerConfig
-	for name, handler := range handlers {
-		box := &plotBox{url: closedLoopbackURL(t)}
-		if handler != nil {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-				box.requests.Add(1)
-				if req.Method != http.MethodGet || req.URL.Path != "/_subrouter/usage-status" {
-					t.Errorf("box %s was asked for %s %s", name, req.Method, req.URL.Path)
-					http.NotFound(w, req)
-					return
-				}
-				handler(w, req)
-			}))
-			t.Cleanup(server.Close)
-			box.url = server.URL
-		}
-		boxes[name] = box
-		servers = append(servers, srServerConfig{Name: name, URL: box.url, AdminToken: "plot-box-token"})
-	}
-	if err := defaultSRServerStore(accounts.DefaultCodexStore()).update(func(file *srServerFile) error {
-		file.Servers = append(file.Servers, servers...)
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	return boxes
 }
 
 // runPlot runs `sr plot` through runner.run, as the user's shell does.
@@ -234,8 +189,10 @@ func plotLocalRows(t *testing.T) http.HandlerFunc {
 	return plotRowsBody(t, plotRow(accounts.ProviderClaude, "l-one", 50, 40), plotRow(accounts.ProviderCodex, "l-two", 20, 100))
 }
 
-func plotHomeRows(t *testing.T) http.HandlerFunc {
-	return plotRowsBody(t, plotRow(accounts.ProviderClaude, "h-one", 40, 30))
+// plotHome is the daemon's page of the boxes with one box, home, read just now.
+func plotHome(t *testing.T) http.HandlerFunc {
+	return plotPeersBody(t, wirePeer("home", []remoteServerUsageStatus{plotRow(accounts.ProviderClaude, "h-one", 40, 30)},
+		true, plotThursday.Add(-5*time.Second), ""))
 }
 
 func plotNoPeers(t *testing.T) http.HandlerFunc { return plotPeersBody(t) }
@@ -302,250 +259,51 @@ func requireGoldenPage(t *testing.T, got, want string) {
 	t.Fatalf("first difference at line %d\n--- want\n%s--- got\n%s", line+1, want, got)
 }
 
-// --- the adapter draws the captured pages ------------------------------------
-
-// plotFailures are the errors the captured pages' failed reads end in, each
-// returned by the reader `sr plot` makes that read with.
-type plotFailures struct {
-	refused, noRoute, redirect error
-	localTimeout               error
-	peersTimeout, peersHTTP500 error
-	// noPeerRoute is the peer view of a daemon older than the route, which
-	// answers 404, or 405.
-	noPeerRoute map[int]poolRead
-}
-
-func readPlotFailures(t *testing.T) plotFailures {
-	t.Helper()
-	ctx := context.Background()
-	reader := func(transport *http.Transport) srRunner {
-		return srRunner{program: "sr", client: &http.Client{Transport: transport}}
-	}
-	direct := reader(http.DefaultTransport.(*http.Transport).Clone())
-	serve := func(handler http.HandlerFunc) string {
-		server := httptest.NewServer(handler)
-		t.Cleanup(server.Close)
-		return server.URL
-	}
-	boxRead := func(r srRunner, url string) error {
-		t.Helper()
-		_, _, _, err := r.fetchServerUsageStatusesVia(ctx, srServerConfig{Name: "home", URL: url, AdminToken: "plot-box-token"})
-		if err == nil {
-			t.Fatal("a box read that should fail succeeded")
-		}
-		return err
-	}
-	expired := func(read func(context.Context) error) error {
-		t.Helper()
-		readCtx, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
-		defer cancel()
-		err := read(readCtx)
-		if err == nil {
-			t.Fatal("a read past its deadline succeeded")
-		}
-		return err
-	}
-
-	f := plotFailures{noPeerRoute: map[int]poolRead{}}
-	f.refused = boxRead(direct, closedLoopbackURL(t))
-	// The sandbox has nothing but loopback, so no host is unreachable for real:
-	// the dial fails as the kernel fails it, and every layer above is the read's.
-	unreachable := http.DefaultTransport.(*http.Transport).Clone()
-	unreachable.DialContext = func(_ context.Context, network, address string) (net.Conn, error) {
-		remote, err := net.ResolveTCPAddr(network, address)
-		if err != nil {
-			return nil, err
-		}
-		return nil, &net.OpError{Op: "dial", Net: network, Addr: remote, Err: os.NewSyscallError("connect", syscall.EHOSTUNREACH)}
-	}
-	f.noRoute = boxRead(reader(unreachable), closedLoopbackURL(t))
-	elsewhere := serve(plotJSON("[]"))
-	f.redirect = boxRead(direct, serve(func(w http.ResponseWriter, req *http.Request) {
-		http.Redirect(w, req, elsewhere+req.URL.Path, http.StatusFound)
-	}))
-
-	t.Setenv("SUBROUTER_LOCAL_BASE_URL", serve(func(_ http.ResponseWriter, req *http.Request) { <-req.Context().Done() })+"/v1")
-	f.localTimeout = expired(func(c context.Context) error { _, _, err := direct.localDaemonUsageStatuses(c); return err })
-	f.peersTimeout = expired(func(c context.Context) error { _, _, err := direct.fetchLocalPeerUsage(c); return err })
-	for _, code := range []int{http.StatusInternalServerError, http.StatusNotFound, http.StatusMethodNotAllowed} {
-		t.Setenv("SUBROUTER_LOCAL_BASE_URL", serve(plotStatus(code))+"/v1")
-		peers, available, err := direct.fetchLocalPeerUsage(ctx)
-		view := poolRead{peers: peers, peersAvailable: available, peersErr: err}
-		switch {
-		case code == http.StatusInternalServerError && err != nil:
-			f.peersHTTP500 = err
-		case code != http.StatusInternalServerError && err == nil && !available:
-			f.noPeerRoute[code] = view
-		default:
-			t.Fatalf("the peer view answering %d read as available %v, err %v", code, available, err)
-		}
-	}
-	return f
-}
-
-// adapterPage is one captured page in the CLI's own types.
-type adapterPage struct {
-	golden string
-	// how tells two replays of one golden apart.
-	how     string
-	reads   plotReads
-	dropped []string
-}
-
-// adapterPages is internal/burnpace's pages() table as the CLI holds it:
-// wire rows, the daemon's peer view with RFC 3339 stamps, and real errors.
-// No same-box mark is given here; peerSections decides it from the rosters.
-func adapterPages(t *testing.T, now time.Time) []adapterPage {
-	f := readPlotFailures(t)
-	ago := func(seconds float64) time.Time { return now.Add(-time.Duration(seconds * float64(time.Second))) }
-	claude := func(id string, used, resetHours float64) remoteServerUsageStatus {
-		return plotRow(accounts.ProviderClaude, id, used, resetHours)
-	}
-	codex := func(id string, used, resetHours float64) remoteServerUsageStatus {
-		return plotRow(accounts.ProviderCodex, id, used, resetHours)
-	}
-	cut := func(provider accounts.Provider, id string) remoteServerUsageStatus {
-		return remoteServerUsageStatus{ID: id, Provider: provider, AuthMode: accounts.AuthModeOAuth, SweepCut: true}
-	}
-	localRows := []remoteServerUsageStatus{claude("l-one", 50, 40), claude("l-two", 30, 100), codex("shared-codex", 10, 90)}
-	boxRows := []remoteServerUsageStatus{claude("b-one", 60, 30), claude("b-two", 20, 120), codex("shared-codex", 10, 90)}
-	allCut := make([]remoteServerUsageStatus, 12)
-	for i := range allCut {
-		allCut[i] = cut(accounts.ProviderClaude, fmt.Sprintf("cut-%d", i))
-	}
-	const ioTimeout = "dial tcp 203.0.113.7:31416: i/o timeout"
-
-	answered := func(rows ...remoteServerUsageStatus) localUsageRead {
-		return localUsageRead{statuses: rows, available: true}
-	}
-	server := func(name string) srServerConfig {
-		return srServerConfig{Name: name, URL: "http://127.0.0.1:1", AdminToken: "plot-box-token"}
-	}
-	box := func(name string, rows ...remoteServerUsageStatus) serverUsageRead {
-		return serverUsageRead{server: server(name), statuses: rows, available: true}
-	}
-	unread := func(name string, err error) serverUsageRead { return serverUsageRead{server: server(name), err: err} }
-	peers := func(views ...proxy.PeerUsageView) poolRead { return poolRead{peers: views, peersAvailable: true} }
-	peersFailed := func(err error) poolRead { return poolRead{peersErr: err} }
-	noPeers := f.noPeerRoute[http.StatusNotFound]
-	read := func(local localUsageRead, view poolRead, boxes ...serverUsageRead) plotReads {
-		plan := poolPlan{key: remoteGateVerdict{unlocked: true}}
-		for _, b := range boxes {
-			plan.servers = append(plan.servers, b.server)
-		}
-		view.boxes = boxes
-		return plotReads{plan: plan, local: local, pool: view}
-	}
-	boxPeer := func(seconds float64) poolRead {
-		return peers(wirePeer("box.example", boxRows, true, ago(seconds), ""))
-	}
-
-	return []adapterPage{
-		{golden: "01-local-failed",
-			reads: read(localUsageRead{err: f.localTimeout}, peersFailed(f.peersTimeout), box("home", boxRows...))},
-		{golden: "02-cold-local", reads: read(answered(localRows...), noPeers, box("home", boxRows...))},
-		{golden: "03-box-through-peer-view", reads: read(answered(localRows...), boxPeer(5), unread("home", f.noRoute))},
-		{golden: "03b-a-dated", reads: read(answered(localRows...), boxPeer(300), unread("home", f.noRoute))},
-		{golden: "03b-b-last-good", reads: read(answered(localRows...),
-			peers(wirePeer("box.example", boxRows, false, ago(600), ioTimeout)), unread("home", f.noRoute))},
-		{golden: "03c-too-old", reads: read(answered(localRows...),
-			peers(wirePeer("box.example", []remoteServerUsageStatus{
-				claude("b-one", 95, 1), claude("b-two", 90, 2), codex("shared-codex", 10, 96),
-			}, false, ago(6*3600), ioTimeout)),
-			unread("home", f.noRoute))},
-		{golden: "03d-rebased", reads: read(answered(localRows...),
-			peers(wirePeer("box.example", []remoteServerUsageStatus{claude("b-one", 60, 0.1), claude("b-two", 20, 3)}, true, ago(600), "")),
-			unread("home", f.noRoute))},
-		{golden: "04-other-box-counts", reads: read(answered(localRows...),
-			peers(
-				wirePeer("box.example", boxRows[:2], true, ago(5), ""),
-				wirePeer("other-box", []remoteServerUsageStatus{claude("o-one", 70, 20), claude("b-two", 20, 120)}, true, ago(5), ""),
-			),
-			box("home", boxRows...))},
-		{golden: "04b-a-bodiless", reads: read(answered(localRows...),
-			peers(wirePeer("home", nil, false, time.Time{}, "dial tcp: connection refused")), box("home", boxRows...))},
-		{golden: "04b-b-own-scope", reads: read(answered(localRows...),
-			peers(wirePeer("home", []remoteServerUsageStatus{claude("h-extra", 30, 50)}, true, ago(5), "")), box("home", boxRows...))},
-		{golden: "04c-two-boxes-one-peer", reads: read(answered(localRows...),
-			peers(wirePeer("boxpeer", boxRows, true, ago(5), "")), unread("home", f.noRoute), unread("work", f.noRoute))},
-		{golden: "05-unmeasured-named", reads: read(answered(
-			claude("l-one", 50, 40),
-			claude("l-two", 30, 100),
-			cut(accounts.ProviderClaude, "cut-new"),
-			remoteServerUsageStatus{ID: "cut-old", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, AuthChecked: true, Error: "context deadline exceeded"},
-			remoteServerUsageStatus{ID: "dead-one", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, AuthChecked: true, Error: "invalid_grant"},
-			remoteServerUsageStatus{ID: "key-row", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeAPIKey},
-			remoteServerUsageStatus{ID: "kimi", Provider: "kimi", SweepCut: true},
-			cut(accounts.ProviderCodex, "shared-codex"),
-		), noPeers, box("home", boxRows...))},
-		{golden: "05b-no-weekly-window", reads: read(answered(append(slices.Clone(localRows), remoteServerUsageStatus{
-			ID: "codex-5h", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, AuthChecked: true, AuthValid: true,
-			Windows: []accounts.UsageWindow{{Name: "primary", UsedPercent: 5, LimitWindowSeconds: 18000, ResetAfterSeconds: 900}},
-		})...), noPeers, box("home", boxRows...))},
-		{golden: "05c-a-local-unmeasured", reads: read(answered(allCut...), noPeers, box("home", boxRows[:2]...))},
-		{golden: "05c-b-nothing-measured", reads: read(answered(allCut...), noPeers, unread("home", f.noRoute))},
-		{golden: "06-peer-view-absent", how: " (404)",
-			reads: read(answered(localRows...), f.noPeerRoute[http.StatusNotFound], unread("home", f.refused))},
-		{golden: "06-peer-view-absent", how: " (405)",
-			reads: read(answered(localRows...), f.noPeerRoute[http.StatusMethodNotAllowed], unread("home", f.refused))},
-		{golden: "07-no-fallback", reads: read(answered(localRows...), peersFailed(f.peersHTTP500), unread("home", f.refused))},
-		{golden: "08-nothing-read",
-			reads: read(localUsageRead{err: f.localTimeout}, peersFailed(f.peersTimeout), unread("home", f.refused))},
-		// The captured reasons are the reference runtime's exception names, so
-		// they enter as error text.
-		{golden: "09-reasons", reads: read(answered(localRows...), noPeers,
-			unread("home", errors.New("ValueError")), unread("lab", errors.New("InvalidURL")))},
-		{golden: "10-redirect", reads: read(answered(localRows...), noPeers, unread("home", f.redirect))},
-		{golden: "11c-built-in-name", reads: read(answered(localRows...),
-			peers(wirePeer("box.example", boxRows, true, ago(5), "")), box("home", boxRows...))},
-		{golden: "11d-next-entry-read",
-			reads: read(answered(localRows...), peers(wirePeer("box.example", boxRows, true, ago(5), "")),
-				box("home", boxRows...), box("work", claude("w-one", 10, 50))),
-			dropped: []string{"servers.json entry #2 unreadable (KeyError); not read"}},
-	}
-}
-
-// TestPlotAdapterDrawsTheCapturedPages is the reference's own fixture pages
-// again, from the CLI's types: the wire-to-row mapping, the one peer parse, the
-// roster's same-box verdict and the reason words all stand between the reads
-// and the golden.
-func TestPlotAdapterDrawsTheCapturedPages(t *testing.T) {
-	plotMachine(t)
-	runner := srRunner{program: "sr"}
-	for _, page := range adapterPages(t, plotThursday) {
-		t.Run(page.golden+page.how, func(t *testing.T) {
-			model := burnpace.Derive(runner.plotSnapshot(page.reads), plotThursday)
-			var got strings.Builder
-			if err := burnpace.Render(&got, model, burnpace.Page{Cols: 100, Lines: 40}); err != nil {
-				t.Fatal(err)
-			}
-			requireGoldenPage(t, got.String(), capturedPage(t, page.golden, page.dropped...))
-		})
-	}
-}
-
 // --- wiring, through runner.run ----------------------------------------------
 
-func TestPlotIsNotRoutedAwayToTheServer(t *testing.T) {
+// The page is drawn from the daemon's two GETs and nothing else, whatever
+// server is selected: no box is dialled, nothing on disk changes, and no
+// request carries a credential.
+func TestPlotAsksOnlyThisMachinesDaemon(t *testing.T) {
 	if shouldRouteSRCommand("plot") {
 		t.Fatal("sr plot is routed to a selected server; it draws this machine's view of the pool")
 	}
 	plotMachine(t)
 	unlockRemoteGateForTest(t)
-	boxes := servePlotBoxes(t, map[string]http.HandlerFunc{"home": plotHomeRows(t)})
-	serveLocalPlotDaemon(t, plotLocalRows(t), plotNoPeers(t))
+	if err := defaultSRServerStore(accounts.DefaultCodexStore()).save(srServerFile{Default: "home",
+		Servers: []srServerConfig{{Name: "home", URL: "http://203.0.113.7:31415", AdminToken: secretSentinel(t, "admin token")}}}); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("SUBROUTER_CODEX_SERVER", "home")
+	daemon := serveLocalPlotDaemon(t, plotLocalRows(t), plotHome(t))
+	address, err := url.Parse(os.Getenv("SUBROUTER_LOCAL_BASE_URL"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.DialContext = func(ctx context.Context, network, to string) (net.Conn, error) {
+		if to != address.Host {
+			t.Errorf("sr plot dialed %s, which is not the daemon", to)
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, to)
+	}
+	home := os.Getenv("HOME")
+	before := snapshotTree(t, home)
 
-	out, errOut, err := runPlot(t)
+	out, errOut, err := runPlotThrough(t, transport)
 	if err != nil || errOut != "" {
-		t.Fatalf("sr plot with a selected server: err = %v, stderr = %q\n%s", err, errOut, out)
+		t.Fatalf("err = %v, stderr = %q\n%s", err, errOut, out)
 	}
 	if got := plotScopes(t, out); got != "local + home" {
-		t.Fatalf("scopes = %q, want this machine's view, local + home", got)
+		t.Fatalf("scopes = %q, want local + home", got)
 	}
-	if got := boxes["home"].requests.Load(); got != 1 {
-		t.Fatalf("home got %d requests, want its one usage-status read", got)
+	if u, p := daemon.usageRequests.Load(), daemon.peerRequests.Load(); u != 1 || p != 1 {
+		t.Fatalf("requests: own accounts %d, boxes %d; want one GET each", u, p)
 	}
+	if after := snapshotTree(t, home); !maps.Equal(before, after) {
+		t.Errorf("sr plot changed the home folder")
+	}
+	assertNoSecret(t, out, errOut)
 }
 
 func TestPlotIsAllowedInAnEndedLoginSession(t *testing.T) {
@@ -568,19 +326,14 @@ func TestPlotIsAllowedInAnEndedLoginSession(t *testing.T) {
 
 func TestPlotRejectsArguments(t *testing.T) {
 	plotMachine(t)
-	unlockRemoteGateForTest(t)
-	boxes := servePlotBoxes(t, map[string]http.HandlerFunc{"home": plotHomeRows(t)})
 	daemon := serveLocalPlotDaemon(t, plotLocalRows(t), plotNoPeers(t))
 
 	out, _, err := runPlot(t, "extra")
 	if err == nil || err.Error() != "unexpected arguments: extra" {
 		t.Fatalf("sr plot extra: err = %v, want \"unexpected arguments: extra\"", err)
 	}
-	if out != "" {
-		t.Fatalf("sr plot extra drew a page:\n%s", out)
-	}
-	if n := daemon.usageRequests.Load() + daemon.peerRequests.Load() + boxes["home"].requests.Load(); n != 0 {
-		t.Fatalf("sr plot extra made %d requests, want none", n)
+	if n := daemon.usageRequests.Load() + daemon.peerRequests.Load(); out != "" || n != 0 {
+		t.Fatalf("sr plot extra made %d requests and drew:\n%s", n, out)
 	}
 }
 
@@ -607,154 +360,35 @@ func TestPlotHelpLineSurvivesTheKeylessStrip(t *testing.T) {
 	}
 }
 
-func TestPlotReadsOnlyLocalWhenStatusServersIsOff(t *testing.T) {
-	for _, value := range []string{"0", "false", "no", "off", " OFF "} {
-		t.Run(strings.TrimSpace(value), func(t *testing.T) {
-			plotMachine(t)
-			unlockRemoteGateForTest(t)
-			boxes := servePlotBoxes(t, map[string]http.HandlerFunc{"home": plotHomeRows(t)})
-			daemon := serveLocalPlotDaemon(t, plotLocalRows(t), plotNoPeers(t))
-			t.Setenv("SR_STATUS_SERVERS", value)
-
-			out, errOut, err := runPlot(t)
-			if err != nil || errOut != "" {
-				t.Fatalf("err = %v, stderr = %q\n%s", err, errOut, out)
-			}
-			if u, p, b := daemon.usageRequests.Load(), daemon.peerRequests.Load(), boxes["home"].requests.Load(); u != 1 || p != 0 || b != 0 {
-				t.Fatalf("requests: local %d, peer view %d, home %d; want 1, 0, 0", u, p, b)
-			}
-			requirePlotSays(t, out, "SR_STATUS_SERVERS=0: local only; the box and the daemon's peer view were not read")
-			if got := plotScopes(t, out); got != "local" {
-				t.Fatalf("scopes = %q, want local", got)
-			}
-		})
-	}
-}
-
-func TestPlotReadsOnlyLocalWithNoRemoteKey(t *testing.T) {
-	for _, statusServers := range []string{"", "0"} {
-		t.Run("SR_STATUS_SERVERS="+statusServers, func(t *testing.T) {
-			plotMachine(t)
-			boxes := servePlotBoxes(t, map[string]http.HandlerFunc{"home": plotHomeRows(t)})
-			daemon := serveLocalPlotDaemon(t, plotLocalRows(t), plotNoPeers(t))
-			t.Setenv("SR_STATUS_SERVERS", statusServers)
-
-			var out, errOut string
-			var err error
-			gate := captureProcessStderr(t, func() { out, errOut, err = runPlot(t) })
-			if err != nil {
-				t.Fatalf("sr plot: %v\n%s", err, out)
-			}
-			if u, p, b := daemon.usageRequests.Load(), daemon.peerRequests.Load(), boxes["home"].requests.Load(); u != 1 || p != 0 || b != 0 {
-				t.Fatalf("requests: local %d, peer view %d, home %d; want 1, 0, 0", u, p, b)
-			}
-			for name, text := range map[string]string{"stdout": out, "stderr": errOut, "the gate's stderr": gate} {
-				lower := strings.ToLower(text)
-				for _, word := range []string{"key", "unknown account command", "server", "box", "peer"} {
-					if strings.Contains(lower, word) {
-						t.Errorf("%s says %q on a keyless machine, where remote does not exist:\n%s", name, word, text)
-					}
-				}
-			}
-			if got := plotScopes(t, out); got != "local" {
-				t.Fatalf("scopes = %q, want local", got)
-			}
-		})
-	}
-}
-
-func TestPlotSaysWhyTheRemoteKeyWasRefused(t *testing.T) {
-	cases := []struct {
-		name    string
-		plant   func(t *testing.T, path string)
-		line    string
-		warning string
-	}{
-		{"mode", func(t *testing.T, path string) { writeWorldReadableRemoteKey(t) },
-			"%s is mode 0644; chmod 600 it to read the box",
-			"subrouter: %s is mode 0644; chmod 600 it to enable remote\n"},
-		{"directory", func(t *testing.T, path string) {
-			if err := os.MkdirAll(path, 0o700); err != nil {
-				t.Fatal(err)
-			}
-		}, "%s is not a regular file; the box was not read",
-			"subrouter: %s is not a regular file; remote stays off\n"},
-		{"short", func(t *testing.T, path string) {
-			if err := os.WriteFile(path, []byte("abc"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-		}, "%s is too short to be a key; the box was not read",
-			"subrouter: %s is too short to be a key; remote stays off\n"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			plotMachine(t)
-			boxes := servePlotBoxes(t, map[string]http.HandlerFunc{"home": plotHomeRows(t)})
-			daemon := serveLocalPlotDaemon(t, plotLocalRows(t), plotNoPeers(t))
-			path := remoteKeyPath()
-			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			tc.plant(t, path)
-
-			var out, errOut string
-			var err error
-			gate := captureProcessStderr(t, func() { out, errOut, err = runPlot(t) })
-			if err != nil || errOut != "" {
-				t.Fatalf("err = %v, stderr = %q\n%s", err, errOut, out)
-			}
-			requirePlotSays(t, out, fmt.Sprintf(tc.line, path))
-			if want := fmt.Sprintf(tc.warning, path); gate != want {
-				t.Fatalf("the gate's own warning = %q, want it unchanged: %q", gate, want)
-			}
-			if u, p, b := daemon.usageRequests.Load(), daemon.peerRequests.Load(), boxes["home"].requests.Load(); u != 1 || p != 0 || b != 0 {
-				t.Fatalf("requests: local %d, peer view %d, home %d; want 1, 0, 0", u, p, b)
-			}
-		})
-	}
-}
-
-func TestPlotNeverRequestsABuiltInOrURLlessEntry(t *testing.T) {
+// With no box, nothing on the page names one.
+func TestPlotNamesNoBoxWhereTheDaemonHasNone(t *testing.T) {
 	plotMachine(t)
-	unlockRemoteGateForTest(t)
-	boxes := servePlotBoxes(t, map[string]http.HandlerFunc{
-		"local": plotHomeRows(t),
-		"home":  plotHomeRows(t),
-		"work":  plotRowsBody(t, plotRow(accounts.ProviderClaude, "w-one", 10, 80)),
-	})
-	if err := defaultSRServerStore(accounts.DefaultCodexStore()).update(func(file *srServerFile) error {
-		file.Servers = append(file.Servers, srServerConfig{Name: "lab", AdminToken: "plot-box-token"})
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
 	serveLocalPlotDaemon(t, plotLocalRows(t), plotNoPeers(t))
-
 	out, errOut, err := runPlot(t)
-	if err != nil || errOut != "" {
-		t.Fatalf("err = %v, stderr = %q\n%s", err, errOut, out)
+	if err != nil {
+		t.Fatalf("sr plot: %v\n%s", err, out)
 	}
-	if l, h, w := boxes["local"].requests.Load(), boxes["home"].requests.Load(), boxes["work"].requests.Load(); l != 0 || h != 1 || w != 1 {
-		t.Fatalf("requests: the built-in entry %d, home %d, work %d; want 0, 1, 1", l, h, w)
+	for _, word := range []string{"key", "server", "box", "peer"} {
+		if strings.Contains(strings.ToLower(out+errOut), word) {
+			t.Errorf("the page says %q on a machine without a box:\n%s", word, out+errOut)
+		}
 	}
-	if got := plotScopes(t, out); got != "local + home + work" {
-		t.Fatalf("scopes = %q, want local + home + work", got)
+	if got := plotScopes(t, out); got != "local" {
+		t.Fatalf("scopes = %q, want local", got)
 	}
 }
 
-func TestPlotSaysWhenServersJSONIsUnreadable(t *testing.T) {
+// With no daemon there is nothing to draw, and the command says how to start it.
+func TestPlotWithNoDaemonSaysHowToStartIt(t *testing.T) {
 	plotMachine(t)
-	unlockRemoteGateForTest(t)
-	writePoolServers(t, accounts.DefaultCodexStore(), `{"servers": [`)
-	daemon := serveLocalPlotDaemon(t, plotLocalRows(t), plotNoPeers(t))
-
-	out, errOut, err := runPlot(t)
-	if err != nil || errOut != "" {
-		t.Fatalf("err = %v, stderr = %q\n%s", err, errOut, out)
+	serveLocalPlotDaemon(t, plotLocalRows(t), plotNoPeers(t))
+	t.Setenv("SUBROUTER_LOCAL_BASE_URL", closedLoopbackURL(t)+"/v1")
+	out, _, err := runPlot(t)
+	if err == nil || !strings.Contains(err.Error(), "no daemon is running on this machine") || !strings.Contains(err.Error(), "sr daemon start") {
+		t.Fatalf("err = %v, want how to start the daemon", err)
 	}
-	requirePlotSays(t, out, "servers.json unreadable (not valid JSON); its boxes were not read")
-	if got := daemon.peerRequests.Load(); got != 1 {
-		t.Fatalf("the peer view got %d requests; it does not depend on servers.json and must still be read", got)
+	if out != "" {
+		t.Fatalf("drew a page of nothing:\n%s", out)
 	}
 }
 
@@ -780,214 +414,78 @@ func TestPlotWaitsAtLeastSixtySecondsForTheLocalDaemon(t *testing.T) {
 
 func TestPlotBoundsEachReadOnItsOwn(t *testing.T) {
 	plotMachine(t)
-	unlockRemoteGateForTest(t)
-	shrinkPlotBudgets(t, plotBudgetSet{local: 65 * time.Second, box: 50 * time.Millisecond, peerView: 15 * time.Second})
-	release := make(chan struct{})
-	servePlotBoxes(t, map[string]http.HandlerFunc{"home": func(_ http.ResponseWriter, req *http.Request) {
-		select {
-		case <-req.Context().Done():
-		case <-release:
-		case <-time.After(5 * time.Second):
-		}
-	}})
-	t.Cleanup(func() { close(release) })
-	var localDeadline, peerDeadline time.Time
-	previousUsage, previousPeers := fetchLocalDaemonUsage, fetchLocalPeerView
-	fetchLocalDaemonUsage = func(_ srRunner, ctx context.Context) ([]remoteServerUsageStatus, bool, error) {
-		localDeadline, _ = ctx.Deadline()
-		return []remoteServerUsageStatus{plotRow(accounts.ProviderClaude, "l-one", 50, 40)}, true, nil
-	}
-	fetchLocalPeerView = func(_ srRunner, ctx context.Context) ([]proxy.PeerUsageView, bool, error) {
-		peerDeadline, _ = ctx.Deadline()
-		return nil, true, nil
-	}
-	t.Cleanup(func() { fetchLocalDaemonUsage, fetchLocalPeerView = previousUsage, previousPeers })
+	previous := plotUsageBudget
+	plotUsageBudget = 50 * time.Millisecond
+	t.Cleanup(func() { plotUsageBudget = previous })
+	serveLocalPlotDaemon(t, func(_ http.ResponseWriter, req *http.Request) { <-req.Context().Done() }, plotHome(t))
 
-	start := time.Now()
 	out, errOut, err := runPlot(t)
-	if took := time.Since(start); took > 4*time.Second {
-		t.Fatalf("sr plot took %v; the box's own 50 ms budget did not bound its read", took)
-	}
 	if err != nil || errOut != "" {
-		t.Fatalf("a box timing out must not cost the page: err = %v, stderr = %q\n%s", err, errOut, out)
+		t.Fatalf("a page timing out must not cost the other: err = %v, stderr = %q\n%s", err, errOut, out)
 	}
-	requirePlotSays(t, out, "HOME MISSING — home's accounts are not in the numbers below (timeout after 0.05s)")
-	if got := plotScopes(t, out); got != "local" {
-		t.Fatalf("scopes = %q, want local, still drawn", got)
-	}
-	if wait := localDeadline.Sub(start); wait < 60*time.Second {
-		t.Fatalf("the local read had %v; it keeps its own budget when a box's is short", wait)
-	}
-	if wait := peerDeadline.Sub(start); wait < 14*time.Second {
-		t.Fatalf("the peer view had %v; it keeps its own budget when a box's is short", wait)
+	requirePlotSays(t, out, "LOCAL MISSING — this machine's accounts are not in the numbers below (timeout after 0.05s)")
+	if got := plotScopes(t, out); got != "home" {
+		t.Fatalf("scopes = %q, want home, still drawn", got)
 	}
 }
 
 func TestPlotReadsEachAnswerForWhatItIs(t *testing.T) {
-	failedHome := "HOME MISSING — home's accounts are not in the numbers below (HTTP 500)"
-	undecodablePeer := `{"peers":[{"name":"box.example","url":"https://box.example:31416","reachable":true,` +
-		`"as_of":"2026-11-19T13:01:31Z","error":"","accounts":{"a":1}}]}`
+	status := func(code int) func(*testing.T) http.HandlerFunc {
+		return func(*testing.T) http.HandlerFunc { return plotStatus(code) }
+	}
+	rows := []remoteServerUsageStatus{plotRow(accounts.ProviderClaude, "h-one", 40, 30)}
+	box := func(reachable bool, age time.Duration, reason string) func(*testing.T) http.HandlerFunc {
+		return func(t *testing.T) http.HandlerFunc {
+			return plotPeersBody(t, wirePeer("home", rows, reachable, plotThursday.Add(-age), reason))
+		}
+	}
+	body := func(accounts string) func(*testing.T) http.HandlerFunc {
+		return func(*testing.T) http.HandlerFunc {
+			return plotJSON(`{"peers":[{"name":"home","url":"https://home.example:31416","reachable":true,` +
+				`"as_of":"2026-11-19T13:01:31Z","error":"","accounts":` + accounts + `}]}`)
+		}
+	}
+	const noLocal = "LOCAL MISSING — this machine's accounts are not in the numbers below "
+	const noHome = "HOME MISSING — this machine's peer link to it has no reading, so its accounts are not in the numbers below "
+	const noBoxes = "BOXES MISSING — this machine's daemon did not say how they stand, so their accounts are not in the numbers below "
 	cases := []struct {
-		name               string
-		local, peers, home func(*testing.T) http.HandlerFunc
-		says               []string
-		silent             []string
-		scopes             string
+		name         string
+		local, boxes func(*testing.T) http.HandlerFunc
+		says         []string
+		scopes       string
 	}{
-		{name: "a null box body is an empty pool",
-			local: plotLocalRows, peers: plotNoPeers, home: func(*testing.T) http.HandlerFunc { return plotJSON("null") },
-			silent: []string{"HOME MISSING"}, scopes: "local + home"},
-		{name: "a box body that is not a list",
-			local: plotLocalRows, peers: plotNoPeers, home: func(*testing.T) http.HandlerFunc { return plotJSON(`{"a":1}`) },
-			says:   []string{"HOME MISSING — home's accounts are not in the numbers below (its answer was not a list of accounts)"},
-			scopes: "local"},
-		{name: "a box that drops the connection before it answers",
-			local: plotLocalRows, peers: plotNoPeers, home: func(*testing.T) http.HandlerFunc {
-				return func(w http.ResponseWriter, _ *http.Request) {
-					if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
-						_ = conn.Close()
-					}
-				}
-			},
-			says:   []string{"HOME MISSING — home's accounts are not in the numbers below (Get", `": EOF)`},
-			silent: []string{"not a list of accounts"}, scopes: "local"},
-		{name: "a box with no usage-status route (404)",
-			local: plotLocalRows, peers: plotNoPeers, home: func(*testing.T) http.HandlerFunc { return plotStatus(404) },
-			says:   []string{"HOME MISSING — home's accounts are not in the numbers below (no usage-status route)"},
-			scopes: "local"},
-		{name: "a box with no usage-status route (405)",
-			local: plotLocalRows, peers: plotNoPeers, home: func(*testing.T) http.HandlerFunc { return plotStatus(405) },
-			says:   []string{"HOME MISSING — home's accounts are not in the numbers below (no usage-status route)"},
-			scopes: "local"},
-		{name: "a local daemon with no usage-status route (404)",
-			local: func(*testing.T) http.HandlerFunc { return plotStatus(404) }, peers: plotNoPeers, home: plotHomeRows,
-			says:   []string{"LOCAL MISSING — this machine's accounts are not in the numbers below (no usage-status route)"},
-			scopes: "home"},
-		{name: "a local daemon with no usage-status route (405)",
-			local: func(*testing.T) http.HandlerFunc { return plotStatus(405) }, peers: plotNoPeers, home: plotHomeRows,
-			says:   []string{"LOCAL MISSING — this machine's accounts are not in the numbers below (no usage-status route)"},
-			scopes: "home"},
-		{name: "a local daemon that answers 503",
-			local: func(*testing.T) http.HandlerFunc { return plotStatus(503) }, peers: plotNoPeers, home: plotHomeRows,
-			says:   []string{"LOCAL MISSING — this machine's accounts are not in the numbers below (HTTP 503)", "local unreachable — HTTP 503"},
-			scopes: "home"},
-		{name: "a peer view older than the route (404) is silent",
-			local: plotLocalRows, peers: func(*testing.T) http.HandlerFunc { return plotStatus(404) },
-			home: func(*testing.T) http.HandlerFunc { return plotStatus(500) },
-			says: []string{failedHome}, silent: []string{"no fallback"}, scopes: "local"},
-		{name: "a peer view older than the route (405) is silent",
-			local: plotLocalRows, peers: func(*testing.T) http.HandlerFunc { return plotStatus(405) },
-			home: func(*testing.T) http.HandlerFunc { return plotStatus(500) },
-			says: []string{failedHome}, silent: []string{"no fallback"}, scopes: "local"},
-		{name: "a peer view that failed is said when a box failed",
-			local: plotLocalRows, peers: func(*testing.T) http.HandlerFunc { return plotStatus(500) },
-			home:   func(*testing.T) http.HandlerFunc { return plotStatus(500) },
-			says:   []string{failedHome, "no fallback through this machine's daemon: HTTP 500"},
-			scopes: "local"},
-		{name: "a peer view body that does not decode",
-			local: plotLocalRows, peers: func(*testing.T) http.HandlerFunc { return plotJSON(`{"peers":7}`) },
-			home:   func(*testing.T) http.HandlerFunc { return plotStatus(500) },
-			says:   []string{failedHome, "no fallback through this machine's daemon: its answer did not decode"},
-			scopes: "local"},
-		{name: "a peer whose accounts do not decode",
-			local: plotLocalRows, peers: func(*testing.T) http.HandlerFunc { return plotJSON(undecodablePeer) }, home: plotHomeRows,
-			says: []string{"peer link to box.example has no reading (its accounts did not decode) — " +
-				"unless it is home, its accounts are not in the numbers below"},
-			scopes: "local + home"},
+		{"an empty box is an empty pool", plotLocalRows, body("[]"), nil, "local + home"},
+		{"a box without a body", plotLocalRows, body("null"), []string{noHome + "(no reading yet)"}, "local"},
+		{"a box whose body is no list", plotLocalRows, body(`{"a":1}`), []string{noHome + "(its accounts did not decode)"}, "local"},
+		{"a box that the daemon cannot reach now", plotLocalRows, box(false, 10*time.Minute, "dial tcp: i/o timeout"),
+			[]string{"home is a last-good reading — this machine's daemon cannot reach it now (dial tcp: i/o timeout)"},
+			"local + home, last good as of 10m ago"},
+		{"a box that was read long ago", plotLocalRows, box(false, 6*time.Hour, "dial tcp: i/o timeout"),
+			[]string{"HOME MISSING — this machine's peer link last read it 6h ago, too old to count (dial tcp: i/o timeout)"}, "local"},
+		{"a reading of some minutes", plotLocalRows, box(true, 5*time.Minute, ""), nil, "local + home, as of 5m ago"},
+		{"a daemon from before the page of its accounts", status(404), plotHome, []string{noLocal + "(no usage-status route)"}, "home"},
+		{"a daemon that is still reading", status(503), plotHome, []string{noLocal + "(HTTP 503)", "local unreachable — HTTP 503"}, "home"},
+		{"a daemon from before the page of its boxes", plotLocalRows, status(404), nil, "local"},
+		{"a page of the boxes that failed", plotLocalRows, status(500), []string{noBoxes + "(HTTP 500)"}, "local"},
+		{"a page of the boxes that does not decode", plotLocalRows, func(*testing.T) http.HandlerFunc { return plotJSON(`{"peers":7}`) },
+			[]string{noBoxes + "(its answer did not decode)"}, "local"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			plotMachine(t)
-			unlockRemoteGateForTest(t)
-			servePlotBoxes(t, map[string]http.HandlerFunc{"home": tc.home(t)})
-			serveLocalPlotDaemon(t, tc.local(t), tc.peers(t))
-
+			serveLocalPlotDaemon(t, tc.local(t), tc.boxes(t))
 			out, errOut, err := runPlot(t)
 			if err != nil || errOut != "" {
 				t.Fatalf("err = %v, stderr = %q\n%s", err, errOut, out)
 			}
 			requirePlotSays(t, out, tc.says...)
-			for _, absent := range tc.silent {
-				if strings.Contains(out, absent) {
-					t.Errorf("the page says %q:\n%s", absent, out)
-				}
+			if len(tc.says) == 0 && strings.Contains(out, "MISSING") {
+				t.Errorf("the page says that something is missing:\n%s", out)
 			}
 			if got := plotScopes(t, out); got != tc.scopes {
 				t.Errorf("scopes = %q, want %q", got, tc.scopes)
 			}
 		})
-	}
-}
-
-// plotGate holds one read until the test releases it.
-type plotGate struct {
-	arrived, released chan struct{}
-	arrive, release   sync.Once
-}
-
-func newPlotGate() *plotGate {
-	return &plotGate{arrived: make(chan struct{}), released: make(chan struct{})}
-}
-
-func (g *plotGate) hold(next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, req *http.Request) {
-		g.arrive.Do(func() { close(g.arrived) })
-		<-g.released
-		next(w, req)
-	}
-}
-
-func (g *plotGate) open() { g.release.Do(func() { close(g.released) }) }
-
-func TestPlotDrawsTheSamePageWhateverOrderReadsFinish(t *testing.T) {
-	draw := func(t *testing.T, order ...string) string {
-		plotMachine(t)
-		unlockRemoteGateForTest(t)
-		gates := map[string]*plotGate{"home": newPlotGate(), "work": newPlotGate(), "peers": newPlotGate()}
-		homeRows := []remoteServerUsageStatus{
-			plotRow(accounts.ProviderClaude, "h-one", 40, 30),
-			plotRow(accounts.ProviderCodex, "h-two", 60, 50),
-		}
-		asOf := plotThursday.Add(-5 * time.Second)
-		servePlotBoxes(t, map[string]http.HandlerFunc{
-			"home": gates["home"].hold(plotRowsBody(t, homeRows...)),
-			"work": gates["work"].hold(plotRowsBody(t, plotRow(accounts.ProviderClaude, "w-one", 10, 80))),
-		})
-		serveLocalPlotDaemon(t, plotLocalRows(t), gates["peers"].hold(plotPeersBody(t,
-			measuredPeer(t, "box.example", homeRows[:1], true, asOf),
-			measuredPeer(t, "other-box", []remoteServerUsageStatus{plotRow(accounts.ProviderClaude, "o-one", 70, 20)}, true, asOf),
-		)))
-		t.Cleanup(func() {
-			for _, gate := range gates {
-				gate.open()
-			}
-		})
-		go func() {
-			for _, name := range order {
-				select {
-				case <-gates[name].arrived:
-				case <-time.After(5 * time.Second):
-				}
-			}
-			for _, name := range order {
-				gates[name].open()
-				time.Sleep(50 * time.Millisecond)
-			}
-		}()
-		out, errOut, err := runPlot(t)
-		if err != nil || errOut != "" {
-			t.Fatalf("err = %v, stderr = %q\n%s", err, errOut, out)
-		}
-		if got := plotScopes(t, out); got != "local + home + work + other-box via peer link" {
-			t.Fatalf("scopes = %q, want every box and the peer that is not home", got)
-		}
-		return out
-	}
-	var forward, backward string
-	t.Run("home, work, then the peer view", func(t *testing.T) { forward = draw(t, "home", "work", "peers") })
-	t.Run("the peer view, work, then home", func(t *testing.T) { backward = draw(t, "peers", "work", "home") })
-	if forward == "" || forward != backward {
-		t.Fatalf("the page depends on the order the reads finished in:\n--- one order\n%s--- the other\n%s", forward, backward)
 	}
 }
 
@@ -997,7 +495,6 @@ func TestPlotDrawsTheSamePageWhateverOrderReadsFinish(t *testing.T) {
 // first 30 characters of its ID.
 func TestPlotNamesAnAccountByItsLabel(t *testing.T) {
 	plotMachine(t)
-	unlockRemoteGateForTest(t)
 	owner := func(c string) string { return "codex-owner-" + strings.Repeat(c, 64) }
 	labelled := func(c string, used, resetHours float64) remoteServerUsageStatus {
 		row := plotRow(accounts.ProviderCodex, owner(c), used, resetHours)
@@ -1149,337 +646,49 @@ func assertNoSecret(t *testing.T, out, errOut string) {
 	}
 }
 
-func TestPlotOnlyEverSendsItsThreeGETs(t *testing.T) {
-	plotMachine(t)
-	unlockRemoteGateForTest(t)
-	boxes := servePlotBoxes(t, map[string]http.HandlerFunc{"home": plotHomeRows(t), "work": plotStatus(500)})
-	daemon := serveLocalPlotDaemon(t, plotLocalRows(t), plotPeersBody(t,
-		measuredPeer(t, "other-box", []remoteServerUsageStatus{plotRow(accounts.ProviderClaude, "o-one", 70, 20)}, true, plotThursday.Add(-5*time.Second))))
-	daemonURL, err := url.Parse(os.Getenv("SUBROUTER_LOCAL_BASE_URL"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	known := map[string]bool{daemonURL.Host: true}
-	for _, box := range boxes {
-		known[strings.TrimPrefix(box.url, "http://")] = true
-	}
-	var dialed struct {
-		sync.Mutex
-		elsewhere []string
-	}
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	var dialer net.Dialer
-	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
-		if !known[address] {
-			dialed.Lock()
-			dialed.elsewhere = append(dialed.elsewhere, address)
-			dialed.Unlock()
-		}
-		return dialer.DialContext(ctx, network, address)
-	}
-	home := os.Getenv("HOME")
-	before := snapshotTree(t, home)
-
-	out, errOut, err := runPlotThrough(t, transport)
-	if err != nil || errOut != "" {
-		t.Fatalf("err = %v, stderr = %q\n%s", err, errOut, out)
-	}
-	requirePlotSays(t, out, "WORK NOT READ (HTTP 500)")
-	if u, p, h, w := daemon.usageRequests.Load(), daemon.peerRequests.Load(), boxes["home"].requests.Load(), boxes["work"].requests.Load(); u != 1 || p != 1 || h != 1 || w != 1 {
-		t.Fatalf("requests: local %d, peer view %d, home %d, work %d; want one GET each", u, p, h, w)
-	}
-	if len(dialed.elsewhere) > 0 {
-		t.Fatalf("sr plot dialed %v, which is neither the daemon nor a box", dialed.elsewhere)
-	}
-	after := snapshotTree(t, home)
-	for path := range before {
-		if _, kept := after[path]; !kept {
-			t.Errorf("sr plot removed %s", path)
-		} else if after[path] != before[path] {
-			t.Errorf("sr plot changed %s", path)
-		}
-	}
-	for path := range after {
-		if _, existed := before[path]; !existed {
-			t.Errorf("sr plot wrote %s", path)
-		}
-	}
-}
-
-func TestPlotDaemonReadsCarryNoCredential(t *testing.T) {
-	plotMachine(t)
-	unlockRemoteGateForTest(t)
-	localToken := secretSentinel(t, "built-in local entry's admin token")
-	var seen struct {
-		sync.Mutex
-		daemon []http.Header
-		box    []string
-	}
-	recordDaemon := func(next http.HandlerFunc) http.HandlerFunc {
-		return func(w http.ResponseWriter, req *http.Request) {
-			seen.Lock()
-			seen.daemon = append(seen.daemon, req.Header.Clone())
-			seen.Unlock()
-			next(w, req)
-		}
-	}
-	serveLocalPlotDaemon(t, recordDaemon(plotLocalRows(t)), recordDaemon(plotNoPeers(t)))
-	homeRows := plotHomeRows(t)
-	servePlotBoxes(t, map[string]http.HandlerFunc{"home": func(w http.ResponseWriter, req *http.Request) {
-		seen.Lock()
-		seen.box = append(seen.box, req.Header.Get("Authorization"))
-		seen.Unlock()
-		homeRows(w, req)
-	}})
-	if err := defaultSRServerStore(accounts.DefaultCodexStore()).update(func(file *srServerFile) error {
-		file.Servers = append(file.Servers, srServerConfig{
-			Name: "local", URL: strings.TrimSuffix(os.Getenv("SUBROUTER_LOCAL_BASE_URL"), "/v1"), AdminToken: localToken,
-		})
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	out, errOut, err := runPlot(t)
-	if err != nil || errOut != "" {
-		t.Fatalf("err = %v, stderr = %q\n%s", err, errOut, out)
-	}
-	if len(seen.box) != 1 || seen.box[0] != "Bearer plot-box-token" {
-		t.Fatalf("the box read did not carry its admin token, so this run had no credential to leak to the daemon")
-	}
-	if len(seen.daemon) != 2 {
-		t.Fatalf("the daemon got %d reads, want its usage and its peer view", len(seen.daemon))
-	}
-	for _, header := range seen.daemon {
-		if header.Get("Authorization") != "" {
-			t.Errorf("a daemon read carried an Authorization header; loopback is the authority")
-		}
-		for name, values := range header {
-			for _, value := range values {
-				if strings.Contains(value, localToken) || strings.Contains(value, "plot-box-token") {
-					t.Errorf("a daemon read carried a credential in its %s header", name)
-				}
-			}
-		}
-	}
-	assertNoSecret(t, out, errOut)
-}
-
 func TestPlotPutsNoSecretOnEitherStream(t *testing.T) {
-	failedHome := "HOME MISSING — home's accounts are not in the numbers below"
-	blocked := func(_ http.ResponseWriter, req *http.Request) { <-req.Context().Done() }
-	dropped := func(w http.ResponseWriter, _ *http.Request) {
-		if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
-			_ = conn.Close()
-		}
+	plotMachine(t)
+	tenant, userinfo := secretSentinel(t, "tenant key"), secretSentinel(t, "URL userinfo")
+	serveLocalPlotDaemon(t, plotLocalRows(t), plotJSON(`{"peers":[{"name":"home","url":"https://u:`+userinfo+`@home.example:31416","reachable":false,`+
+		`"as_of":"","error":"Get \"https://home.example:31416/t/`+tenant+`/_subrouter/usage-status\": EOF","accounts":null}]}`))
+	out, errOut, err := runPlot(t)
+	if err != nil {
+		t.Fatalf("sr plot: %v\n%s", err, out)
 	}
-	type sentinels struct{ admin, newlineAdmin, tenant, userinfo string }
-	peersBody := func(peers string) func(sentinels) http.HandlerFunc {
-		return func(s sentinels) http.HandlerFunc {
-			return plotJSON(strings.NewReplacer("TENANT", s.tenant, "USERINFO", s.userinfo).Replace(peers))
-		}
-	}
-	noPeers := peersBody(`{"peers":[]}`)
-	cases := []struct {
-		name string
-		// home nil is a home whose address refuses the dial.
-		home         http.HandlerFunc
-		local        http.HandlerFunc
-		peers        func(sentinels) http.HandlerFunc
-		shortBoxRead bool
-		says         string
-	}{
-		{name: "a box body that is not a list", home: plotJSON(`{"a":1}`), says: failedHome},
-		{name: "a box that drops the connection", home: dropped, says: failedHome},
-		{name: "a box with no usage-status route (404)", home: plotStatus(404), says: failedHome},
-		{name: "a box with no usage-status route (405)", home: plotStatus(405), says: failedHome},
-		{name: "a box that answers 500", home: plotStatus(500), says: failedHome},
-		{name: "a box that redirects", home: func(w http.ResponseWriter, req *http.Request) {
-			http.Redirect(w, req, "http://127.0.0.1:1"+req.URL.Path, http.StatusFound)
-		}, says: failedHome},
-		{name: "a box that refuses the dial", says: failedHome},
-		{name: "a box past its budget", home: blocked, shortBoxRead: true, says: failedHome},
-		{name: "a local daemon with no usage-status route (404)", home: plotHomeRows(t), local: plotStatus(404), says: "LOCAL MISSING"},
-		{name: "a local daemon with no usage-status route (405)", home: plotHomeRows(t), local: plotStatus(405), says: "LOCAL MISSING"},
-		{name: "a local daemon that answers 503", home: plotHomeRows(t), local: plotStatus(503), says: "LOCAL MISSING"},
-		{name: "a peer view older than the route (404)", home: plotStatus(500),
-			peers: func(sentinels) http.HandlerFunc { return plotStatus(404) }, says: failedHome},
-		{name: "a peer view that answers 500", home: plotStatus(500),
-			peers: func(sentinels) http.HandlerFunc { return plotStatus(500) }, says: "no fallback through this machine's daemon"},
-		{name: "a peer view body that does not decode", home: plotStatus(500),
-			peers: peersBody(`{"peers":7}`), says: "no fallback through this machine's daemon"},
-		{name: "a peer named only by a URL with userinfo, whose accounts do not decode", home: plotHomeRows(t),
-			peers: peersBody(`{"peers":[{"name":"","url":"https://u:USERINFO@box.example:31416","reachable":true,` +
-				`"as_of":"2026-11-19T13:01:31Z","error":"","accounts":{"a":1}}]}`),
-			says: "peer link to box.example has no reading"},
-		{name: "a bodiless peer whose error names a tenant path", home: plotHomeRows(t),
-			peers: peersBody(`{"peers":[{"name":"box.example","url":"https://box.example:31416","reachable":false,"as_of":"",` +
-				`"error":"Get \"https://box.example:31416/t/TENANT/_subrouter/usage-status\": EOF","accounts":null}]}`),
-			says: "peer link to box.example has no reading"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			plotMachine(t)
-			unlockRemoteGateForTest(t)
-			s := sentinels{
-				admin:        secretSentinel(t, "admin token"),
-				newlineAdmin: secretSentinel(t, "admin token with a trailing newline") + "\n",
-				tenant:       secretSentinel(t, "tenant key"),
-				userinfo:     secretSentinel(t, "URL userinfo"),
-			}
-			if tc.shortBoxRead {
-				shrinkPlotBudgets(t, plotBudgetSet{local: 65 * time.Second, box: 50 * time.Millisecond, peerView: 15 * time.Second})
-			}
-			homeURL := closedLoopbackURL(t)
-			var homeAsked atomic.Int32
-			if tc.home != nil {
-				tenantRoute := "/t/" + s.tenant + "/_subrouter/usage-status"
-				box := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-					homeAsked.Add(1)
-					if req.Method != http.MethodGet || req.URL.Path != tenantRoute {
-						t.Errorf("home was asked for %s on a path off its tenant's usage-status route", req.Method)
-					}
-					tc.home(w, req)
-				}))
-				t.Cleanup(box.Close)
-				homeURL = box.URL
-			}
-			// Go sends no header value that ends in a newline, so the spare's
-			// read fails unsent; home's clean token is the one that travels.
-			if err := defaultSRServerStore(accounts.DefaultCodexStore()).update(func(file *srServerFile) error {
-				file.Servers = append(file.Servers,
-					srServerConfig{Name: "home", URL: homeURL, AdminToken: s.admin, TenantKey: s.tenant},
-					srServerConfig{Name: "lab", URL: "http://u:" + s.userinfo + "@127.0.0.1:1", AdminToken: s.admin},
-					srServerConfig{Name: "spare", URL: closedLoopbackURL(t), AdminToken: s.newlineAdmin},
-				)
-				return nil
-			}); err != nil {
-				t.Fatal(err)
-			}
-			local, peers := plotLocalRows(t), noPeers(s)
-			if tc.local != nil {
-				local = tc.local
-			}
-			if tc.peers != nil {
-				peers = tc.peers(s)
-			}
-			serveLocalPlotDaemon(t, local, peers)
-
-			var out, errOut string
-			var err error
-			processStderr := captureProcessStderr(t, func() { out, errOut, err = runPlot(t) })
-			if err != nil {
-				t.Fatalf("sr plot: %v\n%s", err, out)
-			}
-			if tc.home != nil && homeAsked.Load() != 1 {
-				t.Fatalf("home was asked %d times; this case is a box's answer, so it must be asked once", homeAsked.Load())
-			}
-			requirePlotSays(t, out, tc.says, "LAB MISSING", "SPARE MISSING")
-			assertNoSecret(t, out, errOut+processStderr)
-		})
-	}
-}
-
-func TestPlotTreatsARedirectingBoxAsUnread(t *testing.T) {
-	for _, code := range []int{http.StatusFound, http.StatusTemporaryRedirect} {
-		t.Run(http.StatusText(code), func(t *testing.T) {
-			plotMachine(t)
-			unlockRemoteGateForTest(t)
-			var arrived atomic.Int32
-			destination := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-				arrived.Add(1)
-				plotJSON("[]")(w, req)
-			}))
-			t.Cleanup(destination.Close)
-			servePlotBoxes(t, map[string]http.HandlerFunc{"home": func(w http.ResponseWriter, req *http.Request) {
-				http.Redirect(w, req, destination.URL+req.URL.Path, code)
-			}})
-			serveLocalPlotDaemon(t, plotLocalRows(t), plotNoPeers(t))
-
-			out, errOut, err := runPlot(t)
-			if err != nil || errOut != "" {
-				t.Fatalf("err = %v, stderr = %q\n%s", err, errOut, out)
-			}
-			if n := arrived.Load(); n != 0 {
-				t.Fatalf("the redirect's destination got %d requests; a box's answer is read where it was asked", n)
-			}
-			requirePlotSays(t, out, "HOME MISSING — home's accounts are not in the numbers below (redirected to another address)")
-			if got := plotScopes(t, out); got != "local" {
-				t.Fatalf("scopes = %q; a box that redirected was not read", got)
-			}
-		})
-	}
+	requirePlotSays(t, out, "HOME MISSING", "/t/[redacted]/")
+	assertNoSecret(t, out, errOut)
 }
 
 // --- units -------------------------------------------------------------------
 
 func TestPlotReasonWords(t *testing.T) {
 	dial := func(errno syscall.Errno) error {
-		return &url.Error{Op: "Get", URL: "http://127.0.0.1:1/_subrouter/usage-status", Err: &net.OpError{
-			Op: "dial", Net: "tcp", Err: os.NewSyscallError("connect", errno),
-		}}
-	}
-	viaAdmin := func(err error) error {
-		return newServerAdminError(srServerConfig{Name: "home", URL: "http://127.0.0.1:1"}, err, true)
+		return &net.OpError{Op: "dial", Net: "tcp", Err: os.NewSyscallError("connect", errno)}
 	}
 	var notAList []remoteServerUsageStatus
 	mistyped := json.Unmarshal([]byte(`{"a":1}`), &notAList)
-	empty := json.NewDecoder(strings.NewReader("")).Decode(&notAList)
-	dropped := &url.Error{Op: "Get", URL: "http://127.0.0.1:1/_subrouter/usage-status", Err: io.EOF}
-	long := strings.Repeat("x", 59) + "éé"
 	cut := func(err error) string {
 		text := []rune(strings.TrimSpace(err.Error()))
 		return string(text[:min(60, len(text))])
 	}
-
-	cases := []struct {
-		name   string
-		err    error
-		read   plotReadKind
-		budget time.Duration
-		server srServerConfig
-		want   string
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
 	}{
-		{"refused", dial(syscall.ECONNREFUSED), usageRead, 8 * time.Second, srServerConfig{}, "Connection refused"},
-		{"refused, through the admin client", viaAdmin(dial(syscall.ECONNREFUSED)), usageRead, 8 * time.Second, srServerConfig{}, "Connection refused"},
-		{"no route", dial(syscall.EHOSTUNREACH), usageRead, 8 * time.Second, srServerConfig{}, "No route to host"},
-		{"no route, through the admin client", viaAdmin(dial(syscall.EHOSTUNREACH)), usageRead, 8 * time.Second, srServerConfig{}, "No route to host"},
-		{"no network", dial(syscall.ENETUNREACH), usageRead, 8 * time.Second, srServerConfig{}, "Network is unreachable"},
-		{"no network, through the admin client", viaAdmin(dial(syscall.ENETUNREACH)), usageRead, 8 * time.Second, srServerConfig{}, "Network is unreachable"},
-		{"reset", dial(syscall.ECONNRESET), usageRead, 8 * time.Second, srServerConfig{}, "Connection reset by peer"},
-		{"reset, through the admin client", viaAdmin(dial(syscall.ECONNRESET)), usageRead, 8 * time.Second, srServerConfig{}, "Connection reset by peer"},
-		{"local deadline", fmt.Errorf("read: %w", context.DeadlineExceeded), usageRead, 65 * time.Second, srServerConfig{}, "timeout after 65s"},
-		{"box deadline", viaAdmin(&url.Error{Op: "Get", URL: "http://127.0.0.1:1", Err: context.DeadlineExceeded}), usageRead, 8 * time.Second, srServerConfig{}, "timeout after 8s"},
-		{"peer view deadline", fmt.Errorf("read: %w", context.DeadlineExceeded), peerViewRead, 15 * time.Second, srServerConfig{}, "timeout after 15s"},
-		{"a short budget", fmt.Errorf("read: %w", context.DeadlineExceeded), usageRead, 50 * time.Millisecond, srServerConfig{}, "timeout after 0.05s"},
-		{"a deadline the client's error does not call a timeout",
-			&url.Error{Op: "Get", URL: "http://127.0.0.1:1", Err: fmt.Errorf("reading the body: %w", context.DeadlineExceeded)},
-			usageRead, 8 * time.Second, srServerConfig{}, "timeout after 8s"},
-		{"a network timeout", &url.Error{Op: "Get", URL: "http://box.example", Err: &net.DNSError{Err: "i/o timeout", Name: "box.example", IsTimeout: true}},
-			usageRead, 8 * time.Second, srServerConfig{}, "timeout after 8s"},
-		{"a redirect", &adminStatusError{lead: "server usage status failed: ", code: 302, status: "302 Found"}, usageRead, 8 * time.Second, srServerConfig{}, "redirected to another address"},
-		{"HTTP 500", &adminStatusError{lead: "server usage status failed: ", code: 500, status: "500 Internal Server Error"}, usageRead, 8 * time.Second, srServerConfig{}, "HTTP 500"},
-		{"HTTP 503 from the peer view", &adminStatusError{lead: "it answered ", code: 503, status: "503 Service Unavailable"}, peerViewRead, 15 * time.Second, srServerConfig{}, "HTTP 503"},
-		{"a body that is not a list", mistyped, usageRead, 8 * time.Second, srServerConfig{}, "its answer was not a list of accounts"},
-		{"a peer view that is not a list", fmt.Errorf("its answer did not decode: %w", mistyped), peerViewRead, 15 * time.Second, srServerConfig{}, "its answer did not decode"},
-		{"an empty body", empty, usageRead, 8 * time.Second, srServerConfig{}, "its answer was not a list of accounts"},
-		{"an empty peer view", empty, peerViewRead, 15 * time.Second, srServerConfig{}, "its answer did not decode"},
-		{"a connection dropped before any answer", viaAdmin(dropped), usageRead, 8 * time.Second, srServerConfig{}, cut(viaAdmin(dropped))},
-		{"an errno with no fixed words", dial(syscall.EPERM), usageRead, 8 * time.Second, srServerConfig{}, cut(dial(syscall.EPERM))},
-		{"a long message", errors.New(long), usageRead, 8 * time.Second, srServerConfig{}, strings.Repeat("x", 59) + "é"},
-		{"an empty message", errors.New(""), usageRead, 8 * time.Second, srServerConfig{}, "read failed"},
-		{"a blank message", errors.New(" \n"), usageRead, 8 * time.Second, srServerConfig{}, "read failed"},
-		{"an admin token, kept with a newline", errors.New("rejected s3cr3t-admin-token by box"), usageRead, 8 * time.Second,
-			srServerConfig{AdminToken: "s3cr3t-admin-token\n"}, "rejected [redacted] by box"},
-		{"a proxy token, path-escaped", errors.New("rejected tok%2Fen by box"), usageRead, 8 * time.Second,
-			srServerConfig{ProxyToken: "tok/en"}, "rejected [redacted] by box"},
-		{"the tenant key in the entry's URL", errors.New("rejected urlkey by box"), usageRead, 8 * time.Second,
-			srServerConfig{URL: "http://127.0.0.1:1/t/urlkey"}, "rejected [redacted] by box"},
-		{"userinfo", errors.New(`Get "http://u:p@127.0.0.1:1/x": refused`), usageRead, 8 * time.Second, srServerConfig{}, `Get "http://[redacted]@127.0.0.1:1/x": refused`},
-		{"a tenant path", errors.New(`Get "http://127.0.0.1:1/t/tenantkey/x": refused`), usageRead, 8 * time.Second, srServerConfig{}, `Get "http://127.0.0.1:1/t/[redacted]/x": refused`},
-	}
-	for _, tc := range cases {
-		if got := plotReason(tc.err, tc.read, tc.budget, tc.server); got != tc.want {
+		{"refused", dial(syscall.ECONNREFUSED), "Connection refused"},
+		{"reset", dial(syscall.ECONNRESET), "Connection reset by peer"},
+		{"a deadline", fmt.Errorf("read: %w", context.DeadlineExceeded), "timeout after 8s"},
+		{"a network timeout", &net.DNSError{Err: "i/o timeout", Name: "box.example", IsTimeout: true}, "timeout after 8s"},
+		{"a redirect", &adminStatusError{lead: "it answered ", code: 302, status: "302 Found"}, "redirected to another address"},
+		{"HTTP 503", &adminStatusError{lead: "it answered ", code: 503, status: "503 Service Unavailable"}, "HTTP 503"},
+		{"a page that does not decode", fmt.Errorf("its answer did not decode: %w", mistyped), "its answer did not decode"},
+		{"an errno with no fixed words", dial(syscall.EPERM), cut(dial(syscall.EPERM))},
+		{"a long message", errors.New(strings.Repeat("x", 59) + "éé"), strings.Repeat("x", 59) + "é"},
+		{"a blank message", errors.New(" \n"), "read failed"},
+		{"userinfo", errors.New(`Get "http://u:p@127.0.0.1:1/x": refused`), `Get "http://[redacted]@127.0.0.1:1/x": refused`},
+	} {
+		if got := plotReason(tc.err, 8*time.Second); got != tc.want {
 			t.Errorf("%s: reason = %q, want %q", tc.name, got, tc.want)
 		}
 	}
@@ -1506,20 +715,7 @@ func (w *plotStderr) String() string {
 
 func TestPlotWaitNote(t *testing.T) {
 	t.Setenv("COLUMNS", "")
-	plan := poolPlan{key: remoteGateVerdict{unlocked: true}, servers: []srServerConfig{{Name: "home"}, {Name: "work"}}}
-	parts := plotWaitParts(plan)
-	want := []string{
-		"local, up to 65s: its daemon may be mid-sweep",
-		"home, up to 8s",
-		"work, up to 8s",
-		"the daemon's peer view, up to 15s",
-	}
-	if strings.Join(parts, "|") != strings.Join(want, "|") {
-		t.Fatalf("parts = %q, want %q", parts, want)
-	}
-	if closed := plotWaitParts(poolPlan{serversOff: true}); len(closed) != 1 || closed[0] != want[0] {
-		t.Fatalf("parts of a local-only plan = %q, want the local read alone", closed)
-	}
+	parts := []string{"local, up to 65s: its daemon may be mid-sweep", "home, up to 8s", "work, up to 8s", "the boxes, up to 15s"}
 	waitFor := func(t *testing.T, w *plotStderr) string {
 		t.Helper()
 		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
@@ -1544,14 +740,14 @@ func TestPlotWaitNote(t *testing.T) {
 	t.Run("the reads still out, in plan order, then erased once", func(t *testing.T) {
 		var w plotStderr
 		note := startPlotWaitNote(&w, true, 30*time.Millisecond, parts)
-		note.done(plotWaitPart(0, len(plan.servers)))
-		note.done(plotWaitPart(peerViewRef, len(plan.servers)))
+		note.done(1)
+		note.done(3)
 		shown := waitFor(t, &w)
 		if want := "  reading… local, up to 65s: its daemon may be mid-sweep; work, up to 8s"; shown != want {
-			t.Fatalf("note = %q, want %q: home and the peer view had finished", shown, want)
+			t.Fatalf("note = %q, want %q: home and the boxes had finished", shown, want)
 		}
 		note.done(0)
-		note.done(plotWaitPart(1, len(plan.servers)))
+		note.done(2)
 		note.stop()
 		note.stop()
 		if got := w.String(); got != shown+"\r\033[K" {
@@ -1638,6 +834,8 @@ func TestTerminalSize(t *testing.T) {
 
 // --- end to end --------------------------------------------------------------
 
+var updatePlotGolden = flag.Bool("update-plot-golden", false, "rewrite the pages of sr plot that are this code's own output")
+
 func plotFixture(t *testing.T, name string) http.HandlerFunc {
 	t.Helper()
 	body, err := os.ReadFile(filepath.Join("testdata", name))
@@ -1654,14 +852,17 @@ func TestSRPlotTextMatchesGolden(t *testing.T) {
 	for _, cols := range []string{"104", "80"} {
 		t.Run(cols, func(t *testing.T) {
 			plotMachine(t)
-			unlockRemoteGateForTest(t)
 			t.Setenv("COLUMNS", cols)
 			serveLocalPlotDaemon(t, plotFixture(t, "sr_plot_usage_status.json"), plotFixture(t, "sr_plot_peers_usage_status.json"))
-			servePlotBoxes(t, map[string]http.HandlerFunc{"home": plotFixture(t, "sr_plot_box_usage_status.json")})
 
 			out, errOut, err := runPlot(t)
 			if err != nil || errOut != "" {
 				t.Fatalf("err = %v, stderr = %q\n%s", err, errOut, out)
+			}
+			if *updatePlotGolden {
+				if err := os.WriteFile(filepath.Join("testdata", "sr_plot_text_"+cols+".golden"), []byte(out), 0o644); err != nil {
+					t.Fatal(err)
+				}
 			}
 			want, err := os.ReadFile(filepath.Join("testdata", "sr_plot_text_"+cols+".golden"))
 			if err != nil {
@@ -1673,45 +874,27 @@ func TestSRPlotTextMatchesGolden(t *testing.T) {
 }
 
 type plotParityScenario struct {
-	Now              time.Time       `json:"now"`
-	UTCOffsetSeconds int             `json:"utc_offset_seconds"`
-	Zone             string          `json:"zone"`
-	Lines            int             `json:"lines"`
-	Local            plotParityRead  `json:"local"`
-	PeerView         plotParityRead  `json:"peer_view"`
-	Boxes            []plotParityBox `json:"boxes"`
+	Now              time.Time      `json:"now"`
+	UTCOffsetSeconds int            `json:"utc_offset_seconds"`
+	Zone             string         `json:"zone"`
+	Lines            int            `json:"lines"`
+	Local            plotParityRead `json:"local"`
+	Boxes            plotParityRead `json:"boxes"`
 }
 
-type plotParityBox struct {
-	Name string `json:"name"`
-	plotParityRead
-}
-
-// plotParityRead is how one read was answered: exactly one of a body file,
-// a status with an empty body, or a refused connection.
+// plotParityRead is how one page was answered: a body file, or a status with
+// an empty body.
 type plotParityRead struct {
-	Body    string `json:"body"`
-	Status  int    `json:"status"`
-	Refused bool   `json:"refused"`
+	Body   string `json:"body"`
+	Status int    `json:"status"`
 }
 
-// handler answers the read as the reference's driver did. nil is a refused
-// connection.
 func (r plotParityRead) handler(t *testing.T, dir string) http.HandlerFunc {
 	t.Helper()
-	kinds := 0
-	for _, set := range []bool{r.Body != "", r.Status != 0, r.Refused} {
-		if set {
-			kinds++
-		}
+	if (r.Body == "") == (r.Status == 0) {
+		t.Fatalf("outcome %+v; a page is answered exactly one way", r)
 	}
-	if kinds != 1 {
-		t.Fatalf("outcome %+v has %d kinds; a read is answered exactly one way", r, kinds)
-	}
-	switch {
-	case r.Refused:
-		return nil
-	case r.Status != 0:
+	if r.Status != 0 {
 		return plotStatus(r.Status)
 	}
 	body, err := os.ReadFile(filepath.Join(dir, r.Body))
@@ -1732,11 +915,6 @@ func readPlotParityScenario(t *testing.T, dir string) plotParityScenario {
 	var scenario plotParityScenario
 	if err := decoder.Decode(&scenario); err != nil {
 		t.Fatalf("%s/scenario.json: %v", dir, err)
-	}
-	// The store keeps servers.json sorted by name and the reference keeps
-	// file order, so only a sorted list is read alike by both.
-	if !slices.IsSortedFunc(scenario.Boxes, func(a, b plotParityBox) int { return strings.Compare(a.Name, b.Name) }) {
-		t.Fatalf("%s: boxes are not sorted by name", dir)
 	}
 	return scenario
 }
@@ -1772,28 +950,11 @@ func TestPlotMatchesTheReferenceOnACapturedRead(t *testing.T) {
 			cols := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(file), "expected-"), ".txt")
 			t.Run(entry.Name()+"/"+cols, func(t *testing.T) {
 				plotMachine(t)
-				unlockRemoteGateForTest(t)
 				pinPlotClock(t, scenario.Now.In(time.FixedZone(scenario.Zone, scenario.UTCOffsetSeconds)))
 				t.Setenv("COLUMNS", cols)
 				t.Setenv("LINES", strconv.Itoa(scenario.Lines))
 
-				usage, peers := scenario.Local.handler(t, dir), scenario.PeerView.handler(t, dir)
-				switch {
-				case usage == nil && peers == nil:
-					t.Setenv("SUBROUTER_LOCAL_BASE_URL", closedLoopbackURL(t)+"/v1")
-				case usage == nil || peers == nil:
-					t.Fatal("local and peer_view are one daemon's two routes: both are refused or neither")
-				default:
-					serveLocalPlotDaemon(t, usage, peers)
-				}
-				boxes := map[string]http.HandlerFunc{}
-				for _, box := range scenario.Boxes {
-					if _, seen := boxes[box.Name]; seen {
-						t.Fatalf("two boxes are named %s", box.Name)
-					}
-					boxes[box.Name] = box.handler(t, dir)
-				}
-				servePlotBoxes(t, boxes)
+				serveLocalPlotDaemon(t, scenario.Local.handler(t, dir), scenario.Boxes.handler(t, dir))
 
 				out, errOut, err := runPlot(t)
 				if errOut != "" {

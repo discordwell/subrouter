@@ -140,7 +140,7 @@ func (r srRunner) attestLegacySkipLine(target codexNotServing, err error) string
 	shared := target
 	shared.refusal = accounts.CodexRefusalSharesPersonalLogin
 	return fmt.Sprintf("%s: %s. Give the pool its own login: %s",
-		shared.name, codexNotServingReason(shared), codexAddCommand(r.programOrSubrouter(), shared.pinEmail()))
+		shared.name, codexNotServingReason(shared.refusal, shared.active), codexAddCommand(r.programOrSubrouter(), shared.pinEmail()))
 }
 
 func selectCodexAttestTargets(targets []codexNotServing, only stringList) ([]codexNotServing, error) {

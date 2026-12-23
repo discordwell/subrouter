@@ -168,14 +168,11 @@ func TestCodexSwitchThatStopsAfterItsPreSyncStillSaysWhatItCost(t *testing.T) {
 			if err := accounts.WriteActiveCodexAuth(own); err != nil {
 				t.Fatal(err)
 			}
+			// bob's week is spent, so the switch is refused after the pre-sync.
+			serveLocalDaemonUsage(t, []remoteServerUsageStatus{{ID: "bob@example.com", Provider: accounts.ProviderCodex,
+				AuthMode: accounts.AuthModeOAuth, Windows: codexWindows(100)}}, true, nil)
 			var out bytes.Buffer
-			runner := srRunner{
-				program: "sr", store: store, in: strings.NewReader(""), out: &out, errOut: &out,
-				// bob's week is spent, so the switch is refused after the pre-sync.
-				client: &http.Client{Transport: srRoundTripFunc(func(*http.Request) (*http.Response, error) {
-					return usageResponseWindows(0, 100), nil
-				})},
-			}
+			runner := srRunner{program: "sr", store: store, in: strings.NewReader(""), out: &out, errOut: &out, client: &http.Client{}}
 			err := runner.run(context.Background(), []string{"switch", "bob@example.com"})
 			if err == nil || !strings.Contains(err.Error(), "cannot switch to bob@example.com: account is cooked") {
 				t.Fatalf("calibration: the switch was not refused as cooked: %v\n%s", err, out.String())

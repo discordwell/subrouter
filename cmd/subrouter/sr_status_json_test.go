@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/selectacct"
 )
 
 func srStatusCodexWindows(shortUsed, longUsed float64) []accounts.UsageWindow {
@@ -29,7 +30,7 @@ func srStatusCodexRow(shortUsed, longUsed float64) srUsageRow {
 		provider: accounts.ProviderCodex,
 		authMode: accounts.AuthModeOAuth,
 		windows:  windows,
-		score:    scoreFromWindows("acct", windows),
+		headroom: leastLeft(windows),
 	}
 	row.cooked, row.cookedReason = cookedFromWindows(windows)
 	row.tempCooked, row.tempCookedReason = tempCookedFromWindows(windows)
@@ -38,6 +39,7 @@ func srStatusCodexRow(shortUsed, longUsed float64) srUsageRow {
 
 func TestSRStatusAccountStateMapping(t *testing.T) {
 	healthy := srStatusCodexRow(10, 20)
+	refused := &selectacct.NewSessionVerdict{Reason: selectacct.VerdictBelowReserve}
 	tests := []struct {
 		name string
 		row  func() srUsageRow
@@ -47,17 +49,19 @@ func TestSRStatusAccountStateMapping(t *testing.T) {
 		{"rec", func() srUsageRow { r := healthy; r.gtoRecommended = true; return r }, srStatusStateRec},
 		{"active", func() srUsageRow { r := healthy; r.active = true; return r }, srStatusStateActive},
 		{"active rec", func() srUsageRow { r := healthy; r.active = true; r.gtoRecommended = true; return r }, srStatusStateActive},
-		// Upstream's protected row is 25% weekly left, under its flat 40% floor.
-		// The fork has no flat floor (PATCHES §23): "protected" is the router's
-		// own no-new-session verdict ("not routable"), here a 5h window under
-		// MinShortHeadroomFloor that is not yet fully consumed (not temp).
-		{"protected", func() srUsageRow { return srStatusCodexRow(97, 20) }, srStatusStateProtected},
-		{"active protected", func() srUsageRow { r := srStatusCodexRow(97, 20); r.active = true; return r }, srStatusStateActive},
-		{"low weekly is not protected", func() srUsageRow { return srStatusCodexRow(10, 75) }, srStatusStateReady},
+		{"protected", func() srUsageRow { r := healthy; r.verdict = refused; return r }, srStatusStateProtected},
+		{"active protected", func() srUsageRow { r := healthy; r.verdict = refused; r.active = true; return r }, srStatusStateActive},
+		// The router did not say, and the state does not guess: a 5h window at 3%.
+		{"no verdict", func() srUsageRow { return srStatusCodexRow(97, 20) }, srStatusStateReady},
+		{"not serving", func() srUsageRow {
+			r := healthy
+			r.active, r.servingRefusal = true, accounts.CodexRefusalLegacy
+			return r
+		}, srStatusStateError},
 		{"temp", func() srUsageRow { return srStatusCodexRow(100, 20) }, srStatusStateTemp},
 		{"cooked", func() srUsageRow { return srStatusCodexRow(0, 100) }, srStatusStateCooked},
 		{"active cooked", func() srUsageRow { r := srStatusCodexRow(0, 100); r.active = true; return r }, srStatusStateCooked},
-		{"throttled", func() srUsageRow { r := healthy; r.usageThrottled = true; return r }, srStatusStateThrottled},
+		{"throttled", func() srUsageRow { r := healthy; r.usageThrottled, r.windows = true, nil; return r }, srStatusStateThrottled},
 		{"error", func() srUsageRow { r := healthy; r.err = errors.New("refresh failed"); return r }, srStatusStateError},
 		{"cooked error", func() srUsageRow { r := srStatusCodexRow(0, 100); r.err = errors.New("x"); return r }, srStatusStateError},
 		{"keyed bad key", func() srUsageRow {
@@ -80,25 +84,6 @@ func TestSRStatusAccountStateMapping(t *testing.T) {
 	}
 }
 
-// TestSRStatusUsableMatchesTextMarkers keeps summary.usable equal to what a
-// reader of the text table counts: rows whose State or Use cell says cooked,
-// temp, or error are not usable.
-func TestSRStatusUsableMatchesTextMarkers(t *testing.T) {
-	rows := []srUsageRow{
-		srStatusCodexRow(10, 20), srStatusCodexRow(10, 75), srStatusCodexRow(100, 20), srStatusCodexRow(0, 100),
-	}
-	errored := srStatusCodexRow(10, 20)
-	errored.err = errors.New("usage unavailable")
-	rows = append(rows, errored)
-	for _, row := range rows {
-		text := usageGridState(row) + " " + compactPickReason(row)
-		textUsable := !strings.Contains(text, "cooked") && !strings.Contains(text, "temp") && !strings.Contains(text, "error") && !strings.Contains(text, "unavailable")
-		if got := srStatusUsableState(srStatusAccountState(row)); got != textUsable {
-			t.Fatalf("usable = %t, text %q says %t", got, text, textUsable)
-		}
-	}
-}
-
 // TestSRStatusClaudeCreditCooldownIsTemporary keeps capacity state separate
 // from credential health in both text and machine-readable status.
 func TestSRStatusClaudeCreditCooldownIsTemporary(t *testing.T) {
@@ -109,22 +94,16 @@ func TestSRStatusClaudeCreditCooldownIsTemporary(t *testing.T) {
 		providerHealth:        "auth ok",
 		creditsExhaustedUntil: time.Now().Add(time.Hour),
 	}
-	if got := usageGridState(row); got != "temp, credit cooldown" {
-		t.Fatalf("text state = %q, want temporary credit cooldown", got)
-	}
-	if got := srStatusAccountState(row); got != srStatusStateTemp {
-		t.Fatalf("JSON state = %q, want %q", got, srStatusStateTemp)
-	}
-	if got := compactPickReason(row); !strings.Contains(got, "credit cooldown") {
-		t.Fatalf("Use = %q, want credit cooldown", got)
+	if state, cell := usageRowStatus(row); state != srStatusStateTemp || !strings.HasPrefix(cell.Text, "credit spent, probe in ") {
+		t.Fatalf("status = %q %q, want temporary, credit spent", state, cell.Text)
 	}
 	if recommendedForNewSession(row) {
 		t.Fatal("a Claude API key in an active credit cooldown must not be recommended")
 	}
 
 	row.creditsExhaustedUntil = time.Now().Add(-time.Second)
-	if got := usageGridState(row); got != "API key fallback" {
-		t.Fatalf("expired cooldown state = %q, want API key fallback", got)
+	if state, cell := usageRowStatus(row); state != srStatusStateReady || cell.Text != "" {
+		t.Fatalf("after the cooldown: %q %q, want ready", state, cell.Text)
 	}
 }
 

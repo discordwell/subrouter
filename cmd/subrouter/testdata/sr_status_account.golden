@@ -1,0 +1,39 @@
+Server: box (https://203.0.113.7:31416)
+
+Claude · Max 20x ($200) · % left                    
+Account  Week  Fable  Rolls  Resets     Status      
+───────  ────  ─────  ─────  ─────────  ────────────
+tango     62%    55%  4d5h   1 +1F 1/4  draining 1/3
+
+Saved resets
+  1 of the week, expires 2027-01-04 07:59
+  1 of the Fable limit, the provider gives no expiry
+
+Last decision on a claim
+  2026-12-20 14:02: refused by condition, 62% of the week is left
+
+Tokens, and what they would cost at API list prices
+                         last 24h          last 7d
+  read from the cache       3.48B    $697    9.10B   $1,820
+  written to the cache       193M  $3,088     415M   $6,640
+    for an hour              190M             412M
+    for five minutes        1.00M            1.20M
+    for a time not said     2.00M            2.00M
+  other input                700K   $5.60    2.10M   $16.80
+  output                    15.5M    $506    48.0M   $1,571
+  all                       3.69B  $4,296    9.57B  $10,048
+  turns                     19.4K            51.2K
+
+Cache rebuilds: turns that wrote more to the cache than they read, and the tokens written
+                                             last 24h         last 7d
+  the chat's first turn here                      120  9.00M      410  31.0M
+  subrouter moved the chat to this account          3   400K        3   400K
+  the chat was idle until the cache ran out         0      0       75  8.20M
+  moonlight                                         1  1.00K        1  1.00K
+
+How far its meters rose, in points of 100 (~ where under 90% of the time was read)
+                last 24h  last 7d
+  the week           221      310
+  Fable's week      3.1~      88~
+
+Counted without a cost, for want of a list price: claude-next-9

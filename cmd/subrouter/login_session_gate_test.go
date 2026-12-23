@@ -592,7 +592,6 @@ func seedEndedSessionHome(t *testing.T) string {
 	unlockRemoteGate(t)
 	t.Setenv("PATH", t.TempDir())
 	t.Setenv("SUBROUTER_LOCAL_BASE_URL", "http://127.0.0.1:1/v1")
-	t.Setenv("SR_STATUS_SERVERS", "0")
 	t.Setenv("SUBROUTER_CODEX_SERVER", "")
 	store := accounts.DefaultCodexStore()
 	if err := store.SaveStored(accounts.StoredCodexAccount{

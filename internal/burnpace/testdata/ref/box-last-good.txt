@@ -1,13 +1,13 @@
 
-  subrouter · 7d burn pace · local + box.example via peer link                         Thu 07:01
+  subrouter · 7d burn pace · local + home, last good as of 5s ago                      Thu 07:01
   ────────────────────────────────────────────────────────────────────────────────────────────────
-  HOME NOT READ (No route to host) — box.example (peer link) is in the numbers; if that is home,
-    nothing is missing
+  home is a last-good reading — this machine's daemon cannot reach it now (dial tcp
+    203.0.113.7:31416: i/o timeout)
 
   claude   0.70×  ▕█████████████▍     ╎                                              ▏  ceil 1.76×
   codex    0.22×  ▕████               ╎                                              ▏  ceil 2.15×
                    0×                 1×                                         3.5×
-                   5 accounts across local + box.example (peer link) · 1 held on both, counted once
+                   5 accounts across local + home · 1 held on both, counted once
 
   ceiling · next 168h   claude, 4 accounts
   3.5×┤                                                                 █▄                        
@@ -28,5 +28,4 @@
   b-one                            40%  in  30.0h
   l-one                            50%  in  40.0h
   shared-codex                     90%  in  90.0h
-  home's servers.json address is down (No route to host); a peer link stood in, see above
 

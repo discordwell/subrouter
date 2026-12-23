@@ -335,76 +335,67 @@ func compactDuration(seconds int64) string {
 	return strings.ReplaceAll(formatDuration(seconds), " ", "")
 }
 
-// usageTableStatusCell is the Status cell (PATCHES §113): what matters now,
-// in a few words. The first of these that holds:
+// usageRowStatus is what matters now about a Claude or Codex account, for the
+// table and for the JSON alike: the Status cell in a few words (PATCHES §113),
+// and the state that `sr status --json` names. The first of these that holds:
 //
-//   - a local Codex record the serving daemon refuses: its spent meter if
-//     one is spent (below), else "not serving". The meter
-//     says when the account is back, which a switch to it needs; the line
-//     under sr status's table still says it does not serve. The pool will
-//     not use it whatever else is true, and in the daemon's rows its error
-//     is the refusal itself;
-//   - a dead or unread login, in the words the State column used:
-//     "revoked", "org disabled", "credit spent, probe in 3h" (an API key
-//     whose credit is spent), "usage throttled", "error";
+//   - a Codex record that its daemon refuses to serve: "not serving". The
+//     line under the table says why;
+//   - a dead or unread login: "revoked", "org disabled", "credit spent, probe
+//     in 3h" (an API key whose credit is spent), "usage throttled", "error";
 //   - a spent meter: "week out" (Codex: "limit reached", "spend cap
-//     reached"), "5h out, back 2h25m", "Fable out";
+//     reached"), "5h out, back 2h25m", "Fable out". An account whose Fable
+//     meter alone is spent still works, so its state is the one below;
 //   - the router draining the account: "draining 0/2", sessions in flight
 //     of its allowance;
 //   - "active";
 //   - the router refusing the account a new session, in its verdict's words
-//     ("below reserve", "at cap 2/2"). A row with no verdict -- one this
-//     process read itself while no daemon answered, or one from a server
-//     before §31 -- says what the CLI's own check says, "not routable",
-//     which is not the router's gate (ops/skills/subrouter/SKILL.md).
+//     ("below reserve", "at cap 2/2"). A row with no verdict says nothing.
 //
 // An account chosen for its saved reset prints nothing here. Owner,
 // 2026-12-21: turn it off, it confused more than it told (PATCHES §139).
-func usageTableStatusCell(row srUsageRow) usageGridCell {
-	if row.servingRefusal != "" {
-		if cell, spent := spentMeterStatusCell(row); spent {
-			return cell
-		}
-		return usageGridCell{Text: "not serving", Style: ansiRed}
-	}
-	if !row.revokedSince.IsZero() {
-		return usageGridCell{Text: revokedLabel(row), Style: ansiRed}
-	}
-	if claudeCreditCooldownActive(row) {
-		return usageGridCell{Text: "credit spent, probe in " + compactDuration(int64(time.Until(row.creditsExhaustedUntil).Seconds())), Style: ansiYellow}
-	}
+func usageRowStatus(row srUsageRow) (state string, cell usageGridCell) {
 	throttled := row.usageThrottled || (row.err != nil && serverUsageThrottleError(row.err.Error()))
+	spentState, spent := spentMeterStatus(row)
 	switch {
+	case row.servingRefusal != "":
+		return srStatusStateError, usageGridCell{Text: "not serving", Style: ansiRed}
+	case !row.revokedSince.IsZero():
+		return srStatusStateError, usageGridCell{Text: revokedLabel(row), Style: ansiRed}
+	case claudeCreditCooldownActive(row):
+		return srStatusStateTemp, usageGridCell{Text: "credit spent, probe in " + compactDuration(int64(time.Until(row.creditsExhaustedUntil).Seconds())), Style: ansiYellow}
 	case throttled && !hasAccountWideQuotaEvidence(row.windows):
 		// A telemetry 429 proves nothing about quota (compactPickReason);
 		// with an account-wide reading the meters below speak instead.
-		return usageGridCell{Text: "usage throttled", Style: ansiYellow}
+		return srStatusStateThrottled, usageGridCell{Text: "usage throttled", Style: ansiYellow}
 	case !throttled && (row.err != nil || (row.authChecked && !row.authValid)):
-		return usageGridCell{Text: "error", Style: ansiRed}
-	}
-	if cell, spent := spentMeterStatusCell(row); spent {
-		return cell
+		return srStatusStateError, usageGridCell{Text: "error", Style: ansiRed}
+	case spentState != "":
+		return spentState, spent
 	}
 	verdict := row.verdict
+	switch {
+	case usageRowActive(row):
+		state, cell = srStatusStateActive, usageGridCell{Text: "active", Style: ansiCyan}
+	case verdict != nil && !verdict.Eligible:
+		state, cell = srStatusStateProtected, usageGridCell{Text: verdictRefusalWords(verdict), Style: ansiYellow}
+	case row.gtoRecommended:
+		state = srStatusStateRec
+	default:
+		state = srStatusStateReady
+	}
 	if verdict != nil && verdict.Reason == selectacct.VerdictBurndown {
-		return usageGridCell{Text: "draining" + verdictSessions(verdict), Style: ansiGreen}
+		cell = usageGridCell{Text: "draining" + verdictSessions(verdict), Style: ansiGreen}
 	}
-	if usageRowActive(row) {
-		return usageGridCell{Text: "active", Style: ansiCyan}
+	if models := spentClaudeModelMeters(row); len(models) > 0 {
+		cell = usageGridCell{Text: strings.Join(models, "/") + " out", Style: ansiYellow}
 	}
-	if verdict != nil {
-		if verdict.Eligible {
-			return usageGridCell{}
-		}
-		return usageGridCell{Text: verdictRefusalWords(verdict), Style: ansiYellow}
-	}
-	if row.authMode == accounts.AuthModeOAuth && len(row.windows) > 0 && !usableForNewSession(row.score) {
-		return usageGridCell{Text: "not routable"}
-	}
-	return usageGridCell{}
+	return state, cell
 }
 
-func spentMeterStatusCell(row srUsageRow) (usageGridCell, bool) {
+// spentMeterStatus is the state and the cell of an account with a spent meter
+// that every model needs, "" without one.
+func spentMeterStatus(row srUsageRow) (string, usageGridCell) {
 	if window, cooked := accounts.WeeklyCookedWindow(slices.DeleteFunc(slices.Clone(row.windows), isClaudeModelMeterWindow)); cooked {
 		text := "week out"
 		switch {
@@ -413,7 +404,7 @@ func spentMeterStatusCell(row srUsageRow) (usageGridCell, bool) {
 		case accounts.IsSpendWindow(window):
 			text = "spend cap reached"
 		}
-		return usageGridCell{Text: text, Style: ansiRed}, true
+		return srStatusStateCooked, usageGridCell{Text: text, Style: ansiRed}
 	}
 	for _, window := range row.windows {
 		if accountWideWindow(isShortQuotaWindow)(window) && clampUsagePercent(window.UsedPercent) >= 100 {
@@ -421,13 +412,10 @@ func spentMeterStatusCell(row srUsageRow) (usageGridCell, bool) {
 			if window.ResetAfterSeconds > 0 {
 				text += ", back " + compactDuration(window.ResetAfterSeconds)
 			}
-			return usageGridCell{Text: text, Style: ansiYellow}, true
+			return srStatusStateTemp, usageGridCell{Text: text, Style: ansiYellow}
 		}
 	}
-	if spent := spentClaudeModelMeters(row); len(spent) > 0 {
-		return usageGridCell{Text: strings.Join(spent, "/") + " out", Style: ansiYellow}, true
-	}
-	return usageGridCell{}, false
+	return "", usageGridCell{}
 }
 
 // spentClaudeModelMeters names each per-model meter of a Claude row that is
@@ -525,13 +513,4 @@ func usageTableSpendCell(row srUsageRow) usageGridCell {
 		text = "0 " + text + " (deadline)"
 	}
 	return usageGridCell{Text: text, Style: ansiDim}
-}
-
-// usageTableVerdict reads a status row's router verdict off its normalized
-// view. Absent is no verdict, never "ineligible".
-func usageTableVerdict(normalized *proxy.NormalizedUsage) *selectacct.NewSessionVerdict {
-	if normalized == nil {
-		return nil
-	}
-	return normalized.NewSession
 }

@@ -1,17 +1,13 @@
 package main
 
 import (
-	"bytes"
-	"context"
 	"flag"
-	"net/http"
-	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
-	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/proxy"
 )
 
 var updateStatusGolden = flag.Bool("update-status-golden", false, "rewrite testdata/sr_status_text.golden from the current renderer")
@@ -19,72 +15,35 @@ var updateStatusGolden = flag.Bool("update-status-golden", false, "rewrite testd
 const (
 	srStatusUsageFixture = "testdata/sr_status_usage_status.json"
 	srStatusTextGolden   = "testdata/sr_status_text.golden"
-	srStatusServerURLKey = "http://SERVER"
 )
 
-// srStatusFixtureServer serves the recorded usage-status fixture and answers
-// every other status section with 404, so the trailing best-effort sections
-// stay silent and the rendered text depends only on the fixture.
-func srStatusFixtureServer(t *testing.T, fixturePaths ...string) *httptest.Server {
+// runSRStatusAgainstFixture runs `sr <args>` on a machine without an account,
+// whose daemon has the recorded page of one box. The page is in the box's
+// section, "Server: team".
+func runSRStatusAgainstFixture(t *testing.T, args []string, fixturePaths ...string) (string, error) {
 	t.Helper()
-	fixturePath := srStatusUsageFixture
-	if len(fixturePaths) > 0 {
-		fixturePath = fixturePaths[0]
+	columns := os.Getenv("COLUMNS")
+	runner, out := statusMachine(t)
+	if columns != "" {
+		t.Setenv("COLUMNS", columns)
 	}
-	fixture, err := os.ReadFile(fixturePath)
+	unlockRemoteGateForTest(t)
+	(&daemonPages{own: plotJSON("[]"), boxes: plotPeersBody(t, recordedBox(t, append(fixturePaths, srStatusUsageFixture)[0]))}).serve(t)
+	err := runner.run(t.Context(), args)
+	return out.String(), err
+}
+
+// recordedBox is a box whose page of its accounts was recorded in a file.
+func recordedBox(t *testing.T, path string) proxy.PeerUsageView {
+	t.Helper()
+	body, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if req.URL.Path != "/_subrouter/usage-status" {
-			http.NotFound(w, req)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write(fixture)
-	}))
-	t.Cleanup(server.Close)
-	return server
+	return proxy.PeerUsageView{Name: "team", URL: "https://203.0.113.7:31416", Reachable: true, AsOf: time.Now().UTC().Format(time.RFC3339), Accounts: body}
 }
 
-// runSRStatusAgainstFixture runs `sr <args>` against a default remote server
-// that serves the fixture. In this fork `sr status` renders this machine's
-// accounts first and then one section per configured server (PATCHES 19), so
-// the fixture shows up as the "Server: team" section after an empty local
-// view; upstream renders the selected server alone.
-func runSRStatusAgainstFixture(t *testing.T, args []string, fixturePaths ...string) (string, error) {
-	t.Helper()
-	if os.Getenv("COLUMNS") == "" {
-		t.Setenv("COLUMNS", "200")
-	}
-	t.Setenv("NO_COLOR", "1")
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("SUBROUTER_CLOUD_CONFIG", filepath.Join(home, "cloud.json"))
-	// A default server is a remote path: keyless, the PATCHES 17 gate ignores
-	// servers.json and this would render an empty local view.
-	unlockRemoteGateForTest(t)
-	store := accounts.DefaultCodexStore()
-	server := srStatusFixtureServer(t, fixturePaths...)
-	if err := defaultSRServerStore(store).save(srServerFile{
-		Default: "team",
-		Servers: []srServerConfig{{Name: "team", URL: server.URL, AdminToken: "fixture-admin-token"}},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	var out bytes.Buffer
-	runner := srRunner{
-		program: "sr",
-		store:   store,
-		out:     &out,
-		errOut:  &out,
-		client:  server.Client(),
-	}
-	err := runner.run(context.Background(), args)
-	return strings.ReplaceAll(out.String(), server.URL, srStatusServerURLKey), err
-}
-
-// Exercise the status command through the remote usage-status response, including
+// Exercise the status command through a recorded page, including
 // tier/credit metadata and revoked credentials that previously crowded out quota.
 func TestSRStatusQuotaTableFitsTerminal(t *testing.T) {
 	for _, width := range []string{"200", "0"} {
@@ -150,7 +109,7 @@ func assertSRStatusQuotaTable(t *testing.T) {
 // TestSRStatusTextMatchesGolden pins the human `sr status` table byte for
 // byte, so machine-readable output can be added without moving a column. The
 // golden is this fork's view (upstream merge 2026-11): the local section, then
-// the server's (unnumbered, as printRemoteAccountSections renders it), the
+// the box's (unnumbered, as printBoxes renders it), the
 // Claude and Codex tables of PATCHES §113 (the plan in the title, Week, 5h,
 // Rolls, Resets and one Status cell), and the §36 repair hint.
 func TestSRStatusTextMatchesGolden(t *testing.T) {

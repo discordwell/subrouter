@@ -1,6 +1,7 @@
 package burnpace
 
 import (
+	"flag"
 	"fmt"
 	"math"
 	"os"
@@ -49,7 +50,8 @@ func cutRow(provider, id string) Row {
 	return Row{Provider: provider, ID: id, AuthMode: "oauth", SweepCut: true}
 }
 
-func home(r Reading) []Box { return []Box{{Name: "home", Reading: r}} }
+// home is a box of that name, read just now.
+func home(rows ...Row) []Box { return []Box{BoxCurrent("home", time.Time{}, rows...)} }
 
 const ioTimeout = "dial tcp 203.0.113.7:31416: i/o timeout"
 
@@ -68,127 +70,26 @@ type page struct {
 	dropped []string
 }
 
-// pages is every captured page. Peer ages are whole seconds; the captured run
-// stamped peers to the second and read its clock a fraction of a second later.
+// pages is every recorded page. The numbered ones are the reference script's
+// own, captured before the daemon gave the boxes; the others are this code's,
+// for what only the daemon knows of a box.
 func pages() []page {
-	noRoute := Unread("No route to host")
-	refused := Unread("Connection refused")
 	allCut := make([]Row, 12)
 	for i := range allCut {
 		allCut[i] = cutRow("claude", fmt.Sprintf("cut-%d", i))
 	}
-	boxPeer := func(seconds float64) PeerView {
-		return PeersAnswered(PeerCurrent("box.example", secondsAgo(seconds), boxRows()...))
-	}
-	sameBoxPeer := PeersAnswered(PeerCurrent("box.example", secondsAgo(5), boxRows()...).SameBoxAs("home"))
-
 	return []page{
 		{
-			golden: "01-local-failed",
-			snapshot: Snapshot{
-				Local: Unread("timeout after 65s"),
-				Boxes: home(Answered(boxRows()...)),
-				Peers: PeersFailed("timeout after 15s"),
-			},
+			golden:    "01-local-failed",
+			snapshot:  Snapshot{Local: Unread("timeout after 65s"), Boxes: home(boxRows()...)},
 			outcome:   Numbers,
 			standings: []Standing{Missing, Counted},
 		},
 		{
-			golden: "02-cold-local",
-			snapshot: Snapshot{
-				Local: Answered(localRows()...),
-				Boxes: home(Answered(boxRows()...)),
-				Peers: PeersAbsent(),
-			},
+			golden:    "02-cold-local",
+			snapshot:  Snapshot{Local: Answered(localRows()...), Boxes: home(boxRows()...)},
 			outcome:   Numbers,
 			standings: []Standing{Counted, Counted},
-		},
-		{
-			golden:    "03-box-through-peer-view",
-			snapshot:  Snapshot{Local: Answered(localRows()...), Boxes: home(noRoute), Peers: boxPeer(5)},
-			outcome:   Numbers,
-			standings: []Standing{Counted, Hedged, Counted},
-		},
-		{
-			golden:    "03b-a-dated",
-			snapshot:  Snapshot{Local: Answered(localRows()...), Boxes: home(noRoute), Peers: boxPeer(300)},
-			outcome:   Numbers,
-			standings: []Standing{Counted, Hedged, Counted},
-		},
-		{
-			golden: "03b-b-last-good",
-			snapshot: Snapshot{
-				Local: Answered(localRows()...),
-				Boxes: home(noRoute),
-				Peers: PeersAnswered(PeerLastGood("box.example", secondsAgo(600), ioTimeout, boxRows()...)),
-			},
-			outcome:   Numbers,
-			standings: []Standing{Counted, Hedged, Counted},
-		},
-		{
-			golden: "03c-too-old",
-			snapshot: Snapshot{
-				Local: Answered(localRows()...),
-				Boxes: home(noRoute),
-				Peers: PeersAnswered(PeerLastGood("box.example", secondsAgo(6*3600), ioTimeout,
-					claude("b-one", 95, 1), claude("b-two", 90, 2), codex("shared-codex", 10, 96))),
-			},
-			outcome:   Numbers,
-			standings: []Standing{Counted, Missing, TooOld},
-		},
-		{
-			golden: "03d-rebased",
-			snapshot: Snapshot{
-				Local: Answered(localRows()...),
-				Boxes: home(noRoute),
-				Peers: PeersAnswered(PeerCurrent("box.example", secondsAgo(600),
-					claude("b-one", 60, 0.1), claude("b-two", 20, 3))),
-			},
-			outcome:   Numbers,
-			standings: []Standing{Counted, Hedged, Counted},
-		},
-		{
-			golden: "04-other-box-counts",
-			snapshot: Snapshot{
-				Local: Answered(localRows()...),
-				Boxes: home(Answered(boxRows()...)),
-				Peers: PeersAnswered(
-					PeerCurrent("box.example", secondsAgo(5), boxRows()[:2]...).SameBoxAs("home"),
-					PeerCurrent("other-box", secondsAgo(5), claude("o-one", 70, 20), claude("b-two", 20, 120)),
-				),
-			},
-			outcome:   Numbers,
-			standings: []Standing{Counted, Counted, SameBox, Counted},
-		},
-		{
-			golden: "04b-a-bodiless",
-			snapshot: Snapshot{
-				Local: Answered(localRows()...),
-				Boxes: home(Answered(boxRows()...)),
-				Peers: PeersAnswered(PeerBodiless("home", "dial tcp: connection refused")),
-			},
-			outcome:   Numbers,
-			standings: []Standing{Counted, Counted, NoReading},
-		},
-		{
-			golden: "04b-b-own-scope",
-			snapshot: Snapshot{
-				Local: Answered(localRows()...),
-				Boxes: home(Answered(boxRows()...)),
-				Peers: PeersAnswered(PeerCurrent("home", secondsAgo(5), claude("h-extra", 30, 50))),
-			},
-			outcome:   Numbers,
-			standings: []Standing{Counted, Counted, Counted},
-		},
-		{
-			golden: "04c-two-boxes-one-peer",
-			snapshot: Snapshot{
-				Local: Answered(localRows()...),
-				Boxes: []Box{{Name: "home", Reading: noRoute}, {Name: "work", Reading: noRoute}},
-				Peers: PeersAnswered(PeerCurrent("boxpeer", secondsAgo(5), boxRows()...)),
-			},
-			outcome:   Numbers,
-			standings: []Standing{Counted, Outnumbered, Outnumbered, Counted},
 		},
 		{
 			golden: "05-unmeasured-named",
@@ -203,8 +104,7 @@ func pages() []page {
 					Row{Provider: "kimi", ID: "kimi", SweepCut: true},
 					cutRow("codex", "shared-codex"),
 				),
-				Boxes: home(Answered(boxRows()...)),
-				Peers: PeersAbsent(),
+				Boxes: home(boxRows()...),
 			},
 			outcome:   Numbers,
 			standings: []Standing{Counted, Counted},
@@ -216,93 +116,70 @@ func pages() []page {
 					Provider: "codex", ID: "codex-5h", AuthMode: "oauth", AuthChecked: true, AuthValid: true,
 					Windows: []Window{{Name: "primary", UsedPercent: 5, LimitSeconds: 18000, ResetAfterSeconds: 900}},
 				})...),
-				Boxes: home(Answered(boxRows()...)),
-				Peers: PeersAbsent(),
+				Boxes: home(boxRows()...),
 			},
 			outcome:   Numbers,
 			standings: []Standing{Counted, Counted},
 		},
 		{
-			golden: "05c-a-local-unmeasured",
-			snapshot: Snapshot{
-				Local: Answered(allCut...),
-				Boxes: home(Answered(boxRows()[:2]...)),
-				Peers: PeersAbsent(),
-			},
+			golden:    "05c-a-local-unmeasured",
+			snapshot:  Snapshot{Local: Answered(allCut...), Boxes: home(boxRows()[:2]...)},
 			outcome:   Numbers,
 			standings: []Standing{AnsweredUnmeasured, Counted},
-		},
-		{
-			golden:    "05c-b-nothing-measured",
-			snapshot:  Snapshot{Local: Answered(allCut...), Boxes: home(noRoute), Peers: PeersAbsent()},
-			outcome:   NothingMeasured,
-			standings: []Standing{AnsweredUnmeasured, Missing},
-		},
-		{
-			golden:    "06-peer-view-absent",
-			snapshot:  Snapshot{Local: Answered(localRows()...), Boxes: home(refused), Peers: PeersAbsent()},
-			outcome:   Numbers,
-			standings: []Standing{Counted, Missing},
-		},
-		{
-			golden:    "07-no-fallback",
-			snapshot:  Snapshot{Local: Answered(localRows()...), Boxes: home(refused), Peers: PeersFailed("HTTP 500")},
-			outcome:   Numbers,
-			standings: []Standing{Counted, Missing},
-		},
-		{
-			golden: "08-nothing-read",
-			snapshot: Snapshot{
-				Local: Unread("timeout after 65s"),
-				Boxes: home(refused),
-				Peers: PeersFailed("timeout after 15s"),
-			},
-			outcome:   NothingRead,
-			standings: []Standing{Missing, Missing},
-		},
-		{
-			golden: "09-reasons",
-			snapshot: Snapshot{
-				Local: Answered(localRows()...),
-				Boxes: []Box{{Name: "home", Reading: Unread("ValueError")}, {Name: "lab", Reading: Unread("InvalidURL")}},
-				Peers: PeersAbsent(),
-			},
-			outcome:   Numbers,
-			standings: []Standing{Counted, Missing, Missing},
-		},
-		{
-			golden: "10-redirect",
-			snapshot: Snapshot{
-				Local: Answered(localRows()...),
-				Boxes: home(Unread("redirected to another address")),
-				Peers: PeersAbsent(),
-			},
-			outcome:   Numbers,
-			standings: []Standing{Counted, Missing},
-		},
-		{
-			golden: "11c-built-in-name",
-			snapshot: Snapshot{
-				Local: Answered(localRows()...),
-				Boxes: home(Answered(boxRows()...)),
-				Peers: sameBoxPeer,
-			},
-			outcome:   Numbers,
-			standings: []Standing{Counted, Counted, SameBox},
 		},
 		{
 			golden: "11d-next-entry-read",
 			snapshot: Snapshot{
 				Local: Answered(localRows()...),
-				Boxes: []Box{
-					{Name: "home", Reading: Answered(boxRows()...)},
-					{Name: "work", Reading: Answered(claude("w-one", 10, 50))},
-				},
-				Peers: sameBoxPeer,
+				Boxes: append(home(boxRows()...), BoxCurrent("work", time.Time{}, claude("w-one", 10, 50))),
 			},
 			outcome:   Numbers,
-			standings: []Standing{Counted, Counted, Counted, SameBox},
+			standings: []Standing{Counted, Counted, Counted},
 			dropped:   []string{"servers.json entry #2 unreadable (KeyError); not read"},
+		},
+		{
+			golden:    "box-dated",
+			snapshot:  Snapshot{Local: Answered(localRows()...), Boxes: []Box{BoxCurrent("home", secondsAgo(300), boxRows()...)}},
+			outcome:   Numbers,
+			standings: []Standing{Counted, Counted},
+		},
+		{
+			golden:    "box-last-good",
+			snapshot:  Snapshot{Local: Answered(localRows()...), Boxes: []Box{BoxLastGood("home", secondsAgo(5), ioTimeout, boxRows()...)}},
+			outcome:   Numbers,
+			standings: []Standing{Counted, Counted},
+		},
+		{
+			golden: "box-too-old",
+			snapshot: Snapshot{Local: Answered(localRows()...), Boxes: []Box{BoxLastGood("home", secondsAgo(6*3600), ioTimeout,
+				claude("b-one", 95, 1), claude("b-two", 90, 2), codex("shared-codex", 10, 96))}},
+			outcome:   Numbers,
+			standings: []Standing{Counted, TooOld},
+		},
+		{
+			golden: "box-rebased",
+			snapshot: Snapshot{Local: Answered(localRows()...), Boxes: []Box{BoxCurrent("home", secondsAgo(600),
+				claude("b-one", 60, 0.1), claude("b-two", 20, 3))}},
+			outcome:   Numbers,
+			standings: []Standing{Counted, Counted},
+		},
+		{
+			golden:    "box-without-a-reading",
+			snapshot:  Snapshot{Local: Answered(localRows()...), Boxes: []Box{BoxBodiless("home", "dial tcp: connection refused")}},
+			outcome:   Numbers,
+			standings: []Standing{Counted, NoReading},
+		},
+		{
+			golden:    "nothing-measured",
+			snapshot:  Snapshot{Local: Answered(allCut...), BoxesUnread: "HTTP 500"},
+			outcome:   NothingMeasured,
+			standings: []Standing{AnsweredUnmeasured},
+		},
+		{
+			golden:    "nothing-read",
+			snapshot:  Snapshot{Local: Unread("timeout after 65s"), BoxesUnread: "timeout after 15s"},
+			outcome:   NothingRead,
+			standings: []Standing{Missing},
 		},
 	}
 }
@@ -365,11 +242,19 @@ func requirePage(t *testing.T, got, want string) {
 	t.Fatalf("first difference at line %d\n--- want\n%s--- got\n%s", line+1, want, got)
 }
 
+var updatePages = flag.Bool("update-pages", false, "rewrite the recorded pages that are this code's own")
+
 func TestRenderMatchesTheCapturedPages(t *testing.T) {
 	for _, p := range pages() {
 		t.Run(p.golden, func(t *testing.T) {
 			m := Derive(p.snapshot, thursday0701)
-			requirePage(t, render(t, m, pagesFrame), goldenText(t, p))
+			got := render(t, m, pagesFrame)
+			if *updatePages && p.golden[0] > '9' {
+				if err := os.WriteFile("testdata/ref/"+p.golden+".txt", []byte(got), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			requirePage(t, got, goldenText(t, p))
 			if m.Outcome() != p.outcome || m.Drawn() != (p.outcome == Numbers) {
 				t.Fatalf("outcome %v, drawn %v; want %v", m.Outcome(), m.Drawn(), p.outcome)
 			}

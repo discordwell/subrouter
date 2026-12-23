@@ -14,69 +14,6 @@ import (
 	"github.com/discordwell/subrouter/internal/accounts"
 )
 
-// A spent meter is the first thing a Status cell says, ahead of "not
-// serving" (PATCHES §136): it says when the account is back, which a switch
-// to it needs to know. The realistic state is an account the person uses
-// themselves: a record from before isolated logins whose chain ~/.codex
-// holds. Bare sr shows the meter; sr status shows the meter in the cell and
-// still says under the table that the account does not serve, so nothing
-// is hidden.
-func TestStatusCellPutsASpentMeterAheadOfNotServing(t *testing.T) {
-	for _, tc := range []struct {
-		name            string
-		primary, second float64
-		cell            string
-	}{
-		{"week out", 0, 100, "week out"},
-		{"5h out", 100, 55, "5h out, back "},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("HOME", t.TempDir())
-			t.Setenv("CODEX_HOME", "")
-			t.Setenv("SUBROUTER_STATE_DIR", "")
-			t.Setenv("COLUMNS", "200")
-			t.Setenv("NO_COLOR", "1")
-			store := accounts.DefaultCodexStore()
-			auth := testCodexAuth("alice@example.com", "acct_active")
-			if err := store.SaveStored(accounts.StoredCodexAccount{
-				Email: "alice@example.com", AddedAt: time.Now().UTC().Format(time.RFC3339), Auth: auth,
-			}); err != nil {
-				t.Fatal(err)
-			}
-			if err := accounts.WriteActiveCodexAuth(auth); err != nil {
-				t.Fatal(err)
-			}
-			run := func(args ...string) string {
-				t.Helper()
-				var out bytes.Buffer
-				runner := srRunner{
-					program: "sr", store: store, in: strings.NewReader(""), out: &out, errOut: &out,
-					kimi: fakeKimiUsageStore{}, grok: &fakeGrokStore{},
-					client: &http.Client{Transport: srRoundTripFunc(func(*http.Request) (*http.Response, error) {
-						return usageResponseWindows(tc.primary, tc.second), nil
-					})},
-				}
-				if err := runner.run(context.Background(), args); err != nil {
-					t.Fatalf("sr %v: %v\n%s", args, err, out.String())
-				}
-				return out.String()
-			}
-
-			for _, args := range [][]string{nil, {"status"}} {
-				text := run(args...)
-				row := tableRowNaming(t, text, "alice@example.com")
-				if !strings.Contains(row, tc.cell) || strings.Contains(row, "not serving") {
-					t.Errorf("sr %v: alice's row = %q, want %q and not \"not serving\":\n%s", args, row, tc.cell, text)
-				}
-			}
-			text := run("status")
-			if want := "  alice@example.com does not serve the pool: it was stored before isolated logins. Give the pool its own login: sr codex add alice@example.com\n"; !strings.Contains(text, want) {
-				t.Errorf("sr status no longer says alice does not serve, want %q:\n%s", want, text)
-			}
-		})
-	}
-}
-
 // tableRowNaming is the table row that names account, numbered (bare sr) or
 // not (sr status).
 func tableRowNaming(t *testing.T, text, account string) string {
@@ -158,17 +95,22 @@ func TestNotServingLineNamesTheAccountAsItsRowDoes(t *testing.T) {
 		"frank@example.com": "  frank@example.com does not serve the pool: it was stored before isolated logins. Give the pool its own login: sr codex add frank@example.com\n",
 	}
 
+	// The table goes by the daemon's label (PATCHES §87), and its lines with it.
+	named := map[string]string{"gina@example.com": "work", "frank@example.com": frank.DisplayName()}
+	inStatus := func(login string) string {
+		return strings.Replace(strings.Replace(lines[login], login, named[login], 1), ". Give", ". Its daemon does not read its usage. Give", 1)
+	}
 	text := m.run(t, "sr", "status")
-	for account, line := range lines {
-		if row := tableRowNaming(t, text, account); !strings.Contains(row, "not serving") {
-			t.Errorf("%s's row does not say not serving: %q", account, row)
+	for login, name := range named {
+		if row := tableLine(t, text, name); !strings.Contains(row, "not serving") {
+			t.Errorf("%s's row does not say not serving: %q", name, row)
 		}
-		if !strings.Contains(text, line) {
-			t.Errorf("sr status is missing %q:\n%s", line, text)
+		if !strings.Contains(text, inStatus(login)) {
+			t.Errorf("sr status is missing %q:\n%s", inStatus(login), text)
 		}
 	}
-	if strings.Contains(text, "work does not serve") || strings.Contains(text, "[workspace") || strings.Contains(text, frank.Email) {
-		t.Errorf("sr status names an account other than as its row does:\n%s", text)
+	if strings.Contains(text, frank.Email) {
+		t.Errorf("sr status names an account by its ID:\n%s", text)
 	}
 
 	var status srStatusJSON
@@ -179,12 +121,12 @@ func TestNotServingLineNamesTheAccountAsItsRowDoes(t *testing.T) {
 	for _, account := range status.Providers["codex"].Accounts {
 		labels[account.ID] = account.Label
 	}
-	if labels["gina@example.com"] != "gina@example.com" || labels[frank.Email] != "frank@example.com" {
-		t.Errorf("sr status --json labels = %v, want the login emails the lines print", labels)
+	if labels["gina@example.com"] != "work" || labels[frank.Email] != frank.DisplayName() {
+		t.Errorf("sr status --json labels = %v, want the names that the table prints", labels)
 	}
 
 	one := m.run(t, "sr", "frank@example.com")
-	if !strings.Contains(one, lines["frank@example.com"]) || strings.Contains(one, frank.Email) || strings.Contains(one, "[workspace") {
+	if !strings.Contains(one, inStatus("frank@example.com")) || strings.Contains(one, frank.Email) {
 		t.Errorf("sr frank@example.com:\n%s", one)
 	}
 
@@ -199,7 +141,7 @@ func TestNotServingLineNamesTheAccountAsItsRowDoes(t *testing.T) {
 		}
 	}
 	if strings.Contains(out.String(), frank.Email) || strings.Contains(out.String(), "[workspace") || strings.Contains(out.String(), "work does not serve") {
-		t.Errorf("isolation-check names an account other than as sr status does:\n%s", out.String())
+		t.Errorf("isolation-check names an account other than by its login:\n%s", out.String())
 	}
 }
 
@@ -235,8 +177,8 @@ func TestRecordsThatShareALabelAreToldApartByWorkspace(t *testing.T) {
 
 	status := m.run(t, "sr", "status")
 	for _, want := range []string{
-		"  " + aliceFirst + " does not serve the pool: it was stored before isolated logins. Give the pool its own login: sr codex add alice@example.com\n",
-		"  " + aliceSecond + " does not serve the pool: it was stored before isolated logins. Give the pool its own login: sr codex add alice@example.com\n",
+		"  " + aliceFirst + " does not serve the pool: it was stored before isolated logins. Its daemon does not read its usage. Give the pool its own login: sr codex add alice@example.com\n",
+		"  " + aliceSecond + " does not serve the pool: it was stored before isolated logins. Its daemon does not read its usage. Give the pool its own login: sr codex add alice@example.com\n",
 		"  erin@example.com does not serve the pool: it was stored before isolated logins.",
 	} {
 		if !strings.Contains(status, want) {
@@ -670,23 +612,25 @@ func TestSharedLabelRowsCarryTheWorkspaceInStatusAndList(t *testing.T) {
 		t.Errorf("sr list sent the reader to --ids for names it now tells apart:\n%s", list)
 	}
 
-	// A row's repair still pins the bare login email, not its name.
+	// A row's repair still pins the bare login email, not its name. The daemon
+	// reads the account only while it serves it.
 	failing, ok, err := m.store.FindStoredKey("alice@example.com#" + first)
 	if err != nil || !ok {
 		t.Fatalf("fixture: %v %v", ok, err)
 	}
-	var out bytes.Buffer
-	runner := srRunner{
-		program: "sr", store: m.store, in: strings.NewReader(""), out: &out, errOut: &out,
-		kimi: fakeKimiUsageStore{}, grok: &fakeGrokStore{},
-		client: &http.Client{Transport: srRoundTripFunc(func(req *http.Request) (*http.Response, error) {
-			if req.Header.Get("Authorization") == "Bearer "+failing.Auth.Tokens.AccessToken {
-				return &http.Response{StatusCode: http.StatusUnauthorized, Status: "401 Unauthorized",
-					Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"error":{"code":"invalid_token"}}`))}, nil
-			}
-			return usageResponse(10), nil
-		})},
+	failing.OAuthCredentialOrigin = accounts.CodexOAuthOriginIsolatedServerLogin
+	if err := m.store.SaveStored(failing); err != nil {
+		t.Fatal(err)
 	}
+	daemonOf(t, m.store, func(req *http.Request) (*http.Response, error) {
+		if req.Header.Get("Authorization") == "Bearer "+failing.Auth.Tokens.AccessToken {
+			return &http.Response{StatusCode: http.StatusUnauthorized, Status: "401 Unauthorized",
+				Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"error":{"code":"invalid_token"}}`))}, nil
+		}
+		return usageResponse(10), nil
+	})
+	var out bytes.Buffer
+	runner := srRunner{program: "sr", store: m.store, in: strings.NewReader(""), out: &out, errOut: &out, client: &http.Client{}}
 	if err := runner.run(context.Background(), []string{"status"}); err != nil {
 		t.Fatalf("sr status: %v\n%s", err, out.String())
 	}

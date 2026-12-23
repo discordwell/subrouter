@@ -34,8 +34,6 @@ import (
 	"golang.org/x/term"
 )
 
-const srUsageCacheTTL = time.Hour
-
 const (
 	ansiReset    = "\x1b[0m"
 	ansiBold     = "\x1b[1m"
@@ -57,9 +55,7 @@ const srHelp = `sr - Manage Subrouter accounts
 
 Usage:
   sr                    Show usage across all configured providers
-                           Local accounts first, then each configured server
-                           and each peer server this machine's daemon reaches;
-                           set SR_STATUS_SERVERS=0 to stay local-only
+                           Local accounts first, then each server its daemon reaches
   sr <provider> <verb>  Provider first always works: sr claude add, sr codex add
   sr add                Ask whether to add Codex or Claude
   sr add codex [<email>] [--device-auth]
@@ -94,6 +90,8 @@ Usage:
   sr gui [email]        Switch active account and restart Codex.app
   sr gui-switch [email] Switch active account and restart Codex.app
   sr status [--json]    Show usage across all configured providers (non-interactive)
+  sr status <account>   Show one account: its saved resets, its tokens by kind
+                        and what they would cost, and its cache rebuilds
   sr plot               Chart 7-day burn pace per provider, with its ceiling
                         and the unspent accounts expiring soonest
   sr agent claude|codex -m MODEL -e EFFORT -f BRIEF.md
@@ -301,7 +299,6 @@ type srRunner struct {
 	errOut                      io.Writer
 	client                      *http.Client
 	cmd                         srCommandRunner
-	kimi                        srKimiUsageStore
 	grok                        srGrokStore
 	withCodexRefreshPublication func(context.Context, string, func(func() error) error) error
 	// adminReach remembers, for one command, the servers.json entries whose
@@ -337,25 +334,6 @@ type srGrokStore interface {
 	RemoveCredential() (baseaccount.Account, bool, error)
 	ListAccounts(context.Context) ([]baseaccount.Account, error)
 	RefreshAccount(context.Context, *http.Client, baseaccount.Account) (baseaccount.Account, error)
-}
-
-type srGrokRefreshStore interface {
-	srGrokStore
-	RefreshAccountIfNeeded(context.Context, *http.Client, baseaccount.Account) (baseaccount.Account, bool, error)
-}
-
-type srOAuthRefreshPreflight interface {
-	AccountRefreshState(baseaccount.Account, time.Time) (baseaccount.Account, bool, error)
-}
-
-type srKimiUsageStore interface {
-	ListAccounts(context.Context) ([]baseaccount.Account, error)
-	FetchUsage(context.Context, *http.Client, baseaccount.Account) (string, []accounts.UsageWindow, error)
-}
-
-type srKimiRefreshStore interface {
-	srKimiUsageStore
-	RefreshAccountIfNeeded(context.Context, *http.Client, baseaccount.Account) (baseaccount.Account, bool, error)
 }
 
 type srSwitchOptions struct {
@@ -399,11 +377,12 @@ type srUsageRow struct {
 	complimentaryReset *accounts.ComplimentaryResetInfo
 	extraUsage         *accounts.ExtraUsageInfo
 	// resets is the daemon's list of every saved reset the account holds
-	// (PATCHES §91), on a row read from a daemon, and on a Codex row this
-	// process read itself when this machine's daemon counted the same
-	// credits (fillResetsFromLocalDaemon); nil otherwise, as this process
-	// reads no credit list.
+	// (PATCHES §91).
 	resets []accounts.HeldReset
+	// lastClaim and tokenomics are for the page of the account alone: the last
+	// decision on claiming one of its resets, and what it spent.
+	lastClaim  *proxy.AutoResetDecision
+	tokenomics proxy.AccountTokenomics
 	// resetsFromClaim marks complimentaryReset as known from the account's
 	// last landed claim, not from a reading (the daemon's resets_from_claim,
 	// PATCHES §102): the Resets cell ends in "^".
@@ -417,21 +396,23 @@ type srUsageRow struct {
 	// OAuth credential Anthropic revoked.
 	credit *proxy.ClaudeCreditStatus
 	// verdict is the router's own answer to a new session on the account
-	// (normalized.new_session, PATCHES §31). A server's row and a row this
-	// machine's daemon read carry it (usageTableVerdict); nil is no verdict,
-	// never "ineligible". The Status cell reads it (§113).
-	verdict      *selectacct.NewSessionVerdict
+	// (normalized.new_session, PATCHES §31); nil is no verdict, never
+	// "ineligible". The Status cell reads it (§113).
+	verdict *selectacct.NewSessionVerdict
+	// headroom is the share the daemon counts as left on the tightest meter, 0
+	// to 1, or that of the row's own meters when it gives no such figure.
+	headroom float64
+	// stale is a row whose figures are not a present reading: the daemon's
+	// latest read failed or its sweep was cut, and these are its last good ones.
+	stale        bool
 	revokedSince time.Time
 	// revokedKind is the server's death kind: "revoked" or
 	// "org_oauth_disallowed".
 	revokedKind      string
 	loginEndsAt      time.Time
 	apiKeySpend      *accounts.APIKeyUsageSnapshot
-	apiKeyHint       string
 	usageThrottled   bool
 	err              error
-	score            selectacct.Score
-	gtoReason        string
 	gtoRecommended   bool
 	cooked           bool
 	cookedReason     string
@@ -439,27 +420,21 @@ type srUsageRow struct {
 	tempCookedReason string
 	authMode         accounts.AuthMode
 	provider         accounts.Provider
-	// claudeProfile is the local Claude profile a row was read from, and
-	// claudeSetupToken whether that profile's credential is a one-year setup
-	// token. They name the command in the row's re-add hint
-	// (claudeUsageRowRepair). A server's row carries neither: its account is a
-	// profile on the server, not here, and serverClaudeProfile names it --
-	// the status's ID, never the email the row displays, which for an OAuth
-	// profile is its oauthAccount address and names no profile at all.
+	// claudeProfile names the profile of a row of this machine, and
+	// serverClaudeProfile that of a server's row, for the command in the row's
+	// repair hint (claudeUsageRowRepair): the status's ID, never the email the
+	// row displays, which for an OAuth profile is its oauthAccount address and
+	// names no profile at all.
 	// hostedAccount marks a row of hosted cmux storage, whose accounts are
 	// added only through that storage.
 	claudeProfile       string
-	claudeSetupToken    bool
 	serverClaudeProfile string
 	hostedAccount       bool
-	// fromServer marks a row a server published (usageRowsFromServerUsageStatuses);
-	// localRowsFromDaemonUsage clears it on this machine's daemon's rows.
+	// fromServer marks a server's row. This machine's rows are repaired here.
 	fromServer bool
-	// servingChecked marks a Codex row of this machine's store that was asked
-	// the serving daemon's question (accounts.CodexServingCheck);
-	// servingRefusal is why the daemon refuses it, "" when it serves. A
-	// server's row is never checked: its store is not here.
-	servingChecked bool
+	// serving is the holding daemon's word on whether it serves a Codex record,
+	// nil when it says nothing, and servingRefusal why it does not.
+	serving        *bool
 	servingRefusal accounts.CodexServingRefusal
 }
 
@@ -885,6 +860,9 @@ func (r srRunner) runTeamCredentialCommand(
 		if err != nil {
 			return true, err
 		}
+		if opts.account != "" {
+			return false, nil
+		}
 		if opts.json {
 			return true, r.cloudStatusJSON(ctx)
 		}
@@ -991,6 +969,9 @@ func (r srRunner) runRemoteAccountCommand(ctx context.Context, server srServerCo
 		opts, err := r.parseStatusArgs(args[1:])
 		if err != nil {
 			return err
+		}
+		if opts.account != "" {
+			return r.statusOneRemote(ctx, server, opts.account)
 		}
 		if opts.json {
 			return r.serverStatusJSONFor(ctx, server)
@@ -1412,58 +1393,6 @@ func (r srRunner) importActive(ctx context.Context) error {
 	return nil
 }
 
-// autoImportIfEmpty is upstream's bootstrap: on an empty store, import the
-// active ~/.codex login. It is deliberately NOT called from status, statusOne,
-// pick or defaultInteractive (see status): under the isolated-Codex model that
-// login is the human's own, and the record it makes is one serve refuses. Kept,
-// with upstream's tests, so upstream edits to it merge; do not re-wire it
-// (TestSRViewsNeverImportThePersonalCodexLogin).
-func (r srRunner) autoImportIfEmpty(ctx context.Context) error {
-	all, err := r.store.ListStored()
-	if err != nil || len(all) > 0 {
-		return err
-	}
-	// Kimi and Grok OAuth credentials live outside the Codex store. They still
-	// make this a configured provider installation, so status/pick must not try
-	// to bootstrap an unrelated Codex account first. A source error also proves
-	// that provider state exists (for example, an unreadable credential), and
-	// fetchUsageRows will surface that error in its own provider section.
-	kimiStore := r.kimi
-	if kimiStore == nil {
-		kimiStore = agentkimi.ServingStore()
-	}
-	if providerAccounts, providerErr := kimiStore.ListAccounts(ctx); len(providerAccounts) > 0 || providerErr != nil {
-		return nil
-	}
-	grokStore := r.grok
-	if grokStore == nil {
-		defaultStore := agentgrok.DefaultStore()
-		grokStore = defaultStore
-	}
-	if providerAccounts, providerErr := grokStore.ListAccounts(ctx); len(providerAccounts) > 0 || providerErr != nil {
-		return nil
-	}
-	// PublishAccountDiskMutation deliberately publishes before invoking the
-	// mutation so a committed credential change can never be missed. Avoid
-	// entering that transaction when Codex has no active auth to import.
-	ready, activeErr := activeCodexOAuthImportReady()
-	if activeErr != nil || !ready {
-		return activeErr
-	}
-	var account accounts.StoredCodexAccount
-	var imported bool
-	err = proxy.PublishAccountDiskMutation(ctx, r.store.StoreDir(), func() (bool, error) {
-		var importErr error
-		account, _, importErr = r.store.ImportActive()
-		imported = importErr == nil && strings.TrimSpace(account.Email) != ""
-		return imported, importErr
-	})
-	if err == nil && imported {
-		fmt.Fprintf(r.out, "Auto-imported active account: %s\n\n", account.DisplayName())
-	}
-	return nil
-}
-
 // activeCodexOAuthImportReady mirrors ImportActive's non-mutating validation.
 // Keeping this check outside PublishAccountDiskMutation avoids advertising a
 // new account generation when there is no importable Codex OAuth credential.
@@ -1683,6 +1612,9 @@ func appendKV(parts *[]string, key, value string) {
 }
 
 func (r srRunner) status(ctx context.Context, opts srStatusOptions) error {
+	if opts.account != "" {
+		return r.statusOne(ctx, opts.account)
+	}
 	config, err := cloudModeConfig()
 	if err != nil {
 		return err
@@ -1694,69 +1626,50 @@ func (r srRunner) status(ctx context.Context, opts srStatusOptions) error {
 		}
 		return r.cloudStatus(ctx)
 	}
-	// A legacy (server-configured) machine used to RETURN here with the box's
-	// table and nothing else, so `sr` and `sr status` showed the server's
-	// accounts while this machine's were invisible -- on a laptop whose own
-	// Claude profiles were actively serving traffic. The help text has
-	// always promised "Local accounts first, then each configured server", and
-	// the code to do that is the fall-through below: it renders local rows AND
-	// one section per server. Only the early return stood between them, and it
-	// was spelled three separate times (here, status, and the dispatch routing),
-	// which is how it survived.
+	// The accounts of this machine first, then each box. The credential source
+	// has no bearing on which accounts exist, so a machine that is set to a
+	// server shows its own accounts too: its daemon spans both.
 	//
-	// The daemon spans both pools, so "which pool is my credential source" has
-	// no bearing on which accounts exist. Replacing one view with the other
-	// answered a question nobody asked. Upstream's serving-API returns for
-	// Legacy/Local (977e933) are the same early return again and are not taken.
+	// Nothing is imported here, nor in statusOne, pick or defaultInteractive.
+	// ~/.codex is the person's own login, never the pool's, and to look is no
+	// request to change the pool. `sr import` stays the explicit way.
 	if opts.json {
-		// `sr status --json` (upstream #499) is this machine's accounts. Upstream
-		// answers it on a Legacy machine with the selected server's table alone
-		// (serverStatusJSONFor, the early return above again), and otherwise
-		// through localStatusJSON, which auto-imports ~/.codex into an empty
-		// store first (see below). Neither is taken here: the rows are the
-		// local table's (fetchLocalStatusRows), nothing is imported, and stdout
-		// stays one JSON document -- no isolation banner and no server
-		// sections, which the schema (one server or none) has no place for.
-		//
-		// fetchLocalStatusRows, not fetchUsageRows: in a shell whose macOS
-		// login session has ended the rows are the daemon's (PATCHES §47),
-		// since fetchUsageRows would read the Keychain and refresh tokens over
-		// TLS from here. The banner and the stale-row notes go to stderr there.
-		rows, view, err := r.fetchLocalStatusRows(ctx)
+		// The accounts of this machine alone, as one JSON document: the schema
+		// has no place for a box.
+		rows, notice, err := r.localRows(ctx)
 		if err != nil {
 			return err
 		}
-		if view.fromDaemon() && r.errOut != nil {
-			printLocalDaemonViewBanner(r.errOut, view)
-			printLocalDaemonViewNotes(r.errOut, view)
+		if notice != "" {
+			fmt.Fprintln(r.errOut, notice)
 		}
 		return writeSRStatusJSON(r.out, rows, "", time.Now())
 	}
-	// No autoImportIfEmpty here, in statusOne, pick or defaultInteractive
-	// (upstream calls it in all four). Under the isolated-Codex model
-	// (decision 1) ~/.codex is the human's personal login, never a pool chain:
-	// importing it on an empty store stamped an interactive-import record that
-	// serve refuses, and a status view is not a request to change the pool.
-	// `sr import` stays the explicit way to do it (PATCHES 19).
-	remote := r.startRemoteAccountSections(ctx)
-	rows, view, err := r.fetchLocalStatusRows(ctx)
+	boxes := r.startBoxReads(ctx)
+	rows, notice, err := r.localRows(ctx)
 	if err != nil {
 		return err
 	}
-	if view.fromDaemon() {
-		printLocalDaemonViewBanner(r.out, view)
-	} else {
-		printLocalAccountsHeading(r.out, remote)
-	}
-	r.displayUsageRowsOrNone(rows)
-	printLocalDaemonViewNotes(r.out, view)
-	printCodexNotServing(r.out, r.programOrSubrouter(), view.notServing)
-	serverRows := r.printRemoteAccountSections(remote)
-	// One total across every pool. The count used to come from the box-only
-	// view, so it undercounted on a machine that also holds local accounts.
-	printAccountCountSummary(r.out, append(append([]srUsageRow{}, rows...), serverRows...))
+	r.printLocalTable(boxes, rows, notice, false)
+	// One total across every pool.
+	printAccountCountSummary(r.out, append(rows, r.printBoxes(boxes)...))
 	printKimiCLIOnlyStatusHint(r.out, rows)
 	return nil
+}
+
+// printLocalTable prints this machine's accounts under their heading, with the
+// notes that follow them.
+func (r srRunner) printLocalTable(boxes *boxReads, rows []srUsageRow, notice string, numbered bool) {
+	printLocalAccountsHeading(r.out, boxes)
+	if notice != "" {
+		fmt.Fprintln(r.out, style(colorEnabled(r.out), ansiYellow, notice))
+	}
+	if len(rows) == 0 {
+		fmt.Fprintln(r.out, r.noAccountsConfigured())
+		return
+	}
+	displayUsageRows(r.out, r.programOrSubrouter(), rows, numbered)
+	printRowNotes(r.out, r.programOrSubrouter(), rows)
 }
 
 func explicitLocalStateAuthority() bool {
@@ -1789,33 +1702,8 @@ func printKimiCLIOnlyStatusHint(out io.Writer, rows []srUsageRow) {
 	fmt.Fprintln(out, "The plain 'kimi' login is direct. Run 'sr kimi login <label>' to add a managed account, then use 'sr kimi'.")
 }
 
-func (r srRunner) statusOne(ctx context.Context, selector string) error {
-	all, view, err := r.fetchLocalStatusRows(ctx)
-	if err != nil {
-		return err
-	}
-	var matches []srUsageRow
-	lower := strings.ToLower(selector)
-	for _, row := range all {
-		if strings.Contains(strings.ToLower(row.email), lower) ||
-			strings.Contains(strings.ToLower(displayUsageAccountName(row)), lower) {
-			matches = append(matches, row)
-		}
-	}
-	if len(matches) == 0 {
-		return fmt.Errorf("no account found for %s", selector)
-	}
-	if view.fromDaemon() {
-		fmt.Fprintln(r.out, style(colorEnabled(r.out), ansiDim, fmt.Sprintf("(read from this machine's daemon: %s; `%s status` says more)",
-			view.session.situation(), r.programOrSubrouter())))
-	}
-	displayUsageRows(r.out, r.programOrSubrouter(), matches, false)
-	printCodexNotServing(r.out, r.programOrSubrouter(), codexNotServingIn(matches, view.notServing))
-	return nil
-}
-
 func (r srRunner) pick(ctx context.Context, opts srSwitchOptions) error {
-	rows, err := r.fetchUsageRows(ctx)
+	rows, _, err := r.localRows(ctx)
 	if err != nil {
 		return err
 	}
@@ -1862,31 +1750,10 @@ func (r srRunner) defaultInteractive(ctx context.Context, opts srSwitchOptions) 
 			return r.cloudStatus(ctx)
 		}
 	}
-	// Same fall-through as status: local rows first, then every server. See the
-	// comment there for why the Legacy early return (and upstream's serving-API
-	// returns for Legacy/Local) are not taken, and why nothing is auto-imported.
-	remote := r.startRemoteAccountSections(ctx)
-	rows, view, err := r.fetchLocalStatusRows(ctx)
+	boxes := r.startBoxReads(ctx)
+	rows, notice, err := r.localRows(ctx)
 	if err != nil {
 		return err
-	}
-	if view.fromDaemon() {
-		// PATCHES §47: the daemon's rows, unnumbered, with no recommendation
-		// and no prompt. recommendOverExhaustedActive says "pick its number
-		// below", and a switch from here would be made blind
-		// (switchingOffLine). `sr switch|g|pick` are refused by the gate.
-		printLocalDaemonViewBanner(r.out, view)
-		r.displayUsageRowsOrNone(rows)
-		printLocalDaemonViewNotes(r.out, view)
-		serverRows := r.printRemoteAccountSections(remote)
-		printAccountCountSummary(r.out, append(append([]srUsageRow{}, rows...), serverRows...))
-		fmt.Fprintln(r.out, switchingOffLine(r.programOrSubrouter()))
-		return nil
-	}
-	if len(rows) == 0 {
-		fmt.Fprintln(r.out, r.noAccountsConfigured())
-		r.printRemoteAccountSections(remote)
-		return nil
 	}
 	allCooked := allOAuthRowsCooked(rows)
 	allBlocked := allOAuthRowsBlockedForNewSession(rows)
@@ -1897,11 +1764,14 @@ func (r srRunner) defaultInteractive(ctx context.Context, opts srSwitchOptions) 
 		fmt.Fprintln(r.out)
 		fmt.Fprintln(r.out, "All of your OAuth accounts are unavailable for new sessions. Usable windows are exhausted, so sr will keep the current active account and will not switch.")
 	}
-	printLocalAccountsHeading(r.out, remote)
-	displayUsageRows(r.out, r.programOrSubrouter(), rows, true)
-	serverRows := r.printRemoteAccountSections(remote)
-	printAccountCountSummary(r.out, append(append([]srUsageRow{}, rows...), serverRows...))
+	r.printLocalTable(boxes, rows, notice, true)
+	printAccountCountSummary(r.out, append(rows, r.printBoxes(boxes)...))
 	if allCooked || allBlocked || !hasSwitchableUsageRows(rows) {
+		return nil
+	}
+	if err := refuseInUnusableLoginSession(r.programOrSubrouter(), []string{"switch"}, srVerbAllowedInEndedSession); err != nil {
+		// The table is the daemon's and right in any shell. A switch is not.
+		fmt.Fprintln(r.out, err)
 		return nil
 	}
 	r.recommendOverExhaustedActive(rows)
@@ -1960,7 +1830,7 @@ func parsePickerNumber(answer string, n int) (index int, isNumber bool, err erro
 // the prompt below, or `sr switch|g <account>`, is.
 func (r srRunner) recommendOverExhaustedActive(rows []srUsageRow) {
 	active := activeCodexUsageRow(rows)
-	if active == nil || active.err != nil || active.authMode != accounts.AuthModeOAuth || !exhaustedForNewSession(active.score) {
+	if active == nil || active.err != nil || active.authMode != accounts.AuthModeOAuth || !spentRow(*active) {
 		return
 	}
 	target := recommendedUsableOAuthRow(rows)
@@ -2005,414 +1875,6 @@ func recommendedUsableUsageRow(rows []srUsageRow) *srUsageRow {
 		}
 	}
 	return nil
-}
-
-func (r srRunner) fetchUsageRows(ctx context.Context) ([]srUsageRow, error) {
-	kimiStore := r.kimi
-	if kimiStore == nil {
-		kimiStore = agentkimi.ServingStore()
-	}
-	all, err := r.store.ListStored()
-	if err != nil {
-		return nil, err
-	}
-	active, err := r.store.DetectActiveAccount()
-	if err != nil {
-		return nil, err
-	}
-	admins, err := r.store.ListAdminKeys()
-	if err != nil {
-		return nil, err
-	}
-
-	rows := make([]srUsageRow, len(all))
-
-	names := codexRecordNames(all)
-	var wg sync.WaitGroup
-	for i, account := range all {
-		i, account := i, account
-		display, login := "", ""
-		if !account.IsAPIKey() {
-			display, login = names[account.Email], strings.TrimSpace(account.LoginEmail())
-		}
-		rows[i] = srUsageRow{email: account.Email, displayAccount: display, loginEmail: login, active: account.Email == active, provider: account.ProviderOrDefault()}
-		if account.IsAPIKey() {
-			rowProvider := rows[i].provider
-			rows[i].authMode = accounts.AuthModeAPIKey
-			rows[i].keyFingerprint = accounts.APIKeyFingerprint(account.Auth.OpenAIAPIKey)
-			rows[i].score = selectacct.Score{AccountID: account.Email, Headroom: 0.01, ShortHeadroom: 0.01}
-			rows[i].planType = apiKeyPlanLabel(rowProvider)
-			rows[i].providerModels = -1
-			// The standalone status process does not know whether serve overrides
-			// this provider to a gateway. Sending a gateway key to the built-in
-			// vendor default would disclose it, so validation must remain explicit
-			// until it can run through the configured daemon upstream.
-			if isKeyedProviderSection(rowProvider) {
-				rows[i].providerHealth = "not checked"
-			}
-			if metering := proxy.ProviderMetering(rowProvider); metering != "" {
-				rows[i].planType = metering
-			}
-			if rowProvider == accounts.ProviderQwenToken {
-				wg.Add(1)
-				go func(idx int, accountID string) {
-					defer wg.Done()
-					rows[idx].accountIdentity = agentqwen.ConsoleAccount(accountID)
-					hasCredential, credentialErr := agentqwen.HasConsoleCredential(accountID)
-					if credentialErr != nil {
-						rows[idx].quotaStatus = "error"
-						return
-					}
-					if !hasCredential {
-						rows[idx].quotaStatus = "login needed"
-						return
-					}
-					usage, usageErr := agentqwen.FetchUsage(ctx, r.client, accountID)
-					subscription, subscriptionErr := agentqwen.FetchSubscription(ctx, r.client, accountID)
-					if subscriptionErr == nil {
-						rows[idx].planType = subscription.Plan
-						if rows[idx].accountIdentity == "" {
-							rows[idx].accountIdentity = subscription.InstanceCode
-						}
-						if subscription.Status != "" && subscription.Status != "valid" {
-							rows[idx].quotaStatus = subscription.Status
-						} else {
-							rows[idx].quotaStatus = "live"
-						}
-					}
-					if usageErr == nil {
-						rows[idx].quotaUsageKnown = true
-						rows[idx].usageFetchedAt = time.Now().UTC()
-						if usage.FiveHour != nil {
-							rows[idx].windows = append(rows[idx].windows, *usage.FiveHour)
-						}
-						if usage.Weekly != nil {
-							rows[idx].windows = append(rows[idx].windows, *usage.Weekly)
-						}
-					}
-					if usageErr != nil || subscriptionErr != nil {
-						rows[idx].err = agentqwen.StatusError(accountID, usageErr, subscriptionErr)
-						if errors.Is(rows[idx].err, agentqwen.ErrConsoleLoginRequired) {
-							rows[idx].quotaStatus = "login needed"
-						} else if usageErr != nil && subscriptionErr != nil {
-							rows[idx].quotaStatus = "error"
-						} else if subscriptionErr != nil || subscription.Status == "" || subscription.Status == "valid" {
-							rows[idx].quotaStatus = "partial"
-						}
-					}
-				}(i, account.Email)
-			}
-			rows[i].apiKeyHint = r.apiKeyHint(account, admins)
-			if admin, ok, err := r.store.PickAdminKeyFor(account); err == nil && ok {
-				if fresh, ok, err := r.store.ReadUsageCache(admin.Label, account.ProjectID, srUsageCacheTTL); err == nil && ok {
-					rows[i].apiKeySpend = &fresh
-					rows[i].apiKeyHint = ""
-				} else if stale, ok, err := r.store.ReadUsageCacheStale(admin.Label, account.ProjectID); err == nil && ok {
-					rows[i].apiKeySpend = &stale
-					rows[i].apiKeyHint = ""
-				}
-			}
-			continue
-		}
-
-		rows[i].authMode = accounts.AuthModeOAuth
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			refreshCtx := accounts.WithCodexRefreshReason(ctx, "sr.status")
-			refreshed, _, refreshErr := r.store.RefreshStoredIfExpired(refreshCtx, r.client, account)
-			if refreshErr != nil {
-				if !yourOwnCodexLogin(refreshErr) { // that is said under the table (codexNotServingLine)
-					rows[i].err = refreshErr
-				}
-				rows[i].score = selectacct.Score{AccountID: account.Email, Headroom: 0, ShortHeadroom: 0}
-				return
-			}
-			if display == codexRecordLabel(account) {
-				rows[i].displayAccount = refreshed.LoginEmail()
-			}
-			acct := accountFromStored(refreshed)
-			details, err := accounts.FetchCodexUsageDetails(ctx, r.client, acct)
-			if err != nil {
-				rows[i].err = err
-				rows[i].score = selectacct.Score{AccountID: account.Email, Headroom: 0, ShortHeadroom: 0}
-				return
-			}
-			rows[i].planType = details.PlanType
-			rows[i].windows = details.Windows
-			rows[i].usageFetchedAt = time.Now().UTC()
-			rows[i].credits = details.Credits
-			rows[i].complimentaryReset = details.ComplimentaryReset
-			rows[i].score = scoreFromWindows(account.Email, details.Windows)
-			rows[i].cooked, rows[i].cookedReason = cookedFromWindows(details.Windows)
-			rows[i].tempCooked, rows[i].tempCookedReason = tempCookedFromWindows(details.Windows)
-		}()
-	}
-	wg.Wait()
-	kimiAccounts, kimiErr := kimiStore.ListAccounts(ctx)
-	if kimiErr != nil {
-		rows = append(rows, srUsageRow{
-			email: "kimi", displayAccount: "credential source", provider: accounts.ProviderKimi,
-			authMode: accounts.AuthModeOAuth, planType: "subscription", err: kimiErr,
-			score: selectacct.Score{AccountID: "kimi"},
-		})
-	}
-	kimiOffset := len(rows)
-	for _, account := range kimiAccounts {
-		accountID := strings.TrimSpace(account.ID)
-		if accountID == "" {
-			accountID = "kimi-code"
-		}
-		rows = append(rows, srUsageRow{
-			email: accountID, displayAccount: strings.TrimSpace(account.Label), provider: accounts.ProviderKimi,
-			authMode: accounts.AuthModeOAuth, planType: "subscription",
-			score: selectacct.Score{AccountID: accountID, Headroom: 1, ShortHeadroom: 1},
-		})
-	}
-	// Finalize the slice before workers receive row indices. Appending another
-	// Kimi row while a worker writes rows[idx] could reallocate the backing
-	// array and race the slice header or strand an update in the old allocation.
-	for i, account := range kimiAccounts {
-		rowIndex := kimiOffset + i
-		wg.Add(1)
-		go func(idx int, acct baseaccount.Account) {
-			defer wg.Done()
-			if refresher, ok := kimiStore.(srKimiRefreshStore); ok {
-				refreshed, refreshErr := r.refreshStatusOAuthAccount(ctx, acct, refresher)
-				if refreshErr != nil {
-					rows[idx].err = refreshErr
-					rows[idx].score = selectacct.Score{AccountID: rows[idx].email}
-					return
-				}
-				acct = refreshed
-			}
-			plan, windows, usageErr := kimiStore.FetchUsage(ctx, r.client, acct)
-			if plan != "" {
-				rows[idx].planType = plan
-			}
-			if usageErr != nil {
-				rows[idx].err = usageErr
-				rows[idx].score = selectacct.Score{AccountID: rows[idx].email}
-				return
-			}
-			rows[idx].windows = windows
-			rows[idx].usageFetchedAt = time.Now().UTC()
-			rows[idx].score = scoreFromWindows(rows[idx].email, windows)
-			rows[idx].cooked, rows[idx].cookedReason = cookedFromWindows(windows)
-			rows[idx].tempCooked, rows[idx].tempCookedReason = tempCookedFromWindows(windows)
-		}(rowIndex, account)
-	}
-	wg.Wait()
-	grokStore := r.grokStore()
-	grokAccounts, grokErr := grokStore.ListAccounts(ctx)
-	if grokErr != nil {
-		rows = append(rows, srUsageRow{
-			email: "grok", displayAccount: "credential source", provider: accounts.ProviderGrok,
-			authMode: accounts.AuthModeOAuth, planType: "subscription", err: grokErr,
-			score: selectacct.Score{AccountID: "grok"},
-		})
-	}
-	for _, account := range grokAccounts {
-		accountID := strings.TrimSpace(account.ID)
-		if accountID == "" {
-			accountID = "grok-subscription"
-		}
-		display := strings.TrimSpace(account.Email)
-		if display == "" {
-			display = strings.TrimSpace(account.Label)
-		}
-		row := srUsageRow{
-			email: accountID, displayAccount: display, provider: accounts.ProviderGrok,
-			authMode: accounts.AuthModeOAuth, planType: "subscription",
-			score: selectacct.Score{AccountID: accountID, Headroom: 1, ShortHeadroom: 1},
-		}
-		var refreshed baseaccount.Account
-		var refreshErr error
-		if refresher, ok := grokStore.(srGrokRefreshStore); ok {
-			refreshed, refreshErr = r.refreshStatusOAuthAccount(ctx, account, refresher)
-		} else {
-			refreshed, refreshErr = grokStore.RefreshAccount(ctx, r.client, account)
-		}
-		if refreshErr != nil {
-			row.err = refreshErr
-			row.score = selectacct.Score{AccountID: accountID}
-		} else {
-			// RefreshAccount validates and rotates locally stored token material;
-			// it does not make a live Grok API request. Describe only what was
-			// observed instead of claiming that the credential is currently valid.
-			row.providerHealth = "stored"
-			if identity := strings.TrimSpace(refreshed.Email); identity != "" {
-				row.displayAccount = identity
-			}
-		}
-		rows = append(rows, row)
-	}
-	for i := range rows {
-		if (rows[i].provider != accounts.ProviderQwenToken && rows[i].provider != accounts.ProviderKimi) || !rows[i].quotaUsageKnown {
-			continue
-		}
-		rows[i].score = scoreFromWindows(rows[i].email, rows[i].windows)
-		rows[i].cooked, rows[i].cookedReason = cookedFromWindows(rows[i].windows)
-		rows[i].tempCooked, rows[i].tempCookedReason = tempCookedFromWindows(rows[i].windows)
-	}
-	// A standalone local status process cannot discover an arbitrary --sessions
-	// flag used by a separately launched daemon. Installed daemons export the
-	// same path as SUBROUTER_SESSIONS; without that explicit shared setting,
-	// leave session activity unknown instead of reading the default store and
-	// presenting unrelated assignments as current.
-	sessionsPath := strings.TrimSpace(os.Getenv("SUBROUTER_SESSIONS"))
-	if sessionsPath != "" {
-		if sessionStore, sessionErr := session.NewStore(sessionsPath); sessionErr == nil {
-			counts := proxy.SchedulerSessionCounts(sessionStore)
-			for i := range rows {
-				if rows[i].authMode == accounts.AuthModeAPIKey ||
-					((rows[i].provider == accounts.ProviderKimi || rows[i].provider == accounts.ProviderGrok) && rows[i].authMode == accounts.AuthModeOAuth) {
-					rows[i].assignedSessions = counts[selectacct.ScoreKey(rows[i].provider, rows[i].email)]
-					rows[i].sessionsKnown = true
-					if rows[i].provider == accounts.ProviderKimi || rows[i].provider == accounts.ProviderGrok {
-						rows[i].active = rows[i].assignedSessions > 0
-					}
-				}
-			}
-		}
-	}
-	claudeStore := agentclaude.DefaultStore()
-	claudeProfiles := claudeStore.ListProfiles()
-	claudeOffset := len(rows)
-	rows = append(rows, make([]srUsageRow, len(claudeProfiles))...)
-	activeClaude := claudeStore.ActiveProfile()
-	for i, profile := range claudeProfiles {
-		i, profile := claudeOffset+i, profile
-		rows[i] = srUsageRow{
-			email:         profile.Name,
-			active:        profile.Name == activeClaude,
-			planType:      "unknown",
-			authMode:      accounts.AuthModeOAuth,
-			provider:      accounts.ProviderClaude,
-			score:         selectacct.Score{AccountID: profile.Name, Headroom: 1, ShortHeadroom: 1},
-			claudeProfile: profile.Name,
-		}
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			account, credential, err := r.refreshStatusClaudeCredential(ctx, claudeStore, profile)
-			// The credential comes back with most errors too (an expired setup
-			// token, a refresh the provider refused), so the hint can name the
-			// repair for the kind of login the profile actually holds.
-			rows[i].claudeSetupToken = credential != nil && credential.LongLived()
-			rows[i].loginEndsAt = credential.LoginEndsAt()
-			if agentclaude.CredentialCannotReadResets(credential) {
-				// A setup token cannot read the saved reset: "n/a", not "none".
-				rows[i].complimentaryReset = agentclaude.UnreadableResetInfo()
-			}
-			if err != nil {
-				rows[i].err = err
-				rows[i].score = selectacct.Score{AccountID: profile.Name, Headroom: 0, ShortHeadroom: 0}
-				return
-			}
-			rows[i].planType = credential.PlanType()
-			windows, reset, err := fetchClaudeUsageWindowsAndReset(ctx, r.client, account.Token)
-			if err != nil {
-				rows[i].err = err
-				rows[i].score = selectacct.Score{AccountID: profile.Name, Headroom: 0, ShortHeadroom: 0}
-				return
-			}
-			if rows[i].complimentaryReset == nil {
-				rows[i].complimentaryReset = reset
-			}
-			rows[i].windows = windows
-			rows[i].score = scoreFromWindows(profile.Name, rows[i].windows)
-		}()
-	}
-	wg.Wait()
-	if err := claudeStore.ProfileListError(); err != nil {
-		rows = append(rows, srUsageRow{
-			email: claudeListRow, displayAccount: "the list of accounts", provider: accounts.ProviderClaude,
-			authMode: accounts.AuthModeOAuth, err: err,
-		})
-	}
-	for _, record := range r.store.Unreadable() {
-		rows = append(rows, srUsageRow{email: record.ID(), displayAccount: record.Login, provider: accounts.ProviderCodex, authMode: record.AuthMode(), err: record})
-	}
-	fillResetsFromLocalDaemon(ctx, r, rows)
-	rankUsageRows(rows)
-	return rows, nil
-}
-
-type srStatusOAuthRefresher interface {
-	RefreshAccountIfNeeded(context.Context, *http.Client, baseaccount.Account) (baseaccount.Account, bool, error)
-}
-
-func (r srRunner) refreshStatusOAuthAccount(
-	ctx context.Context,
-	account baseaccount.Account,
-	refresher srStatusOAuthRefresher,
-) (baseaccount.Account, error) {
-	if preflight, ok := refresher.(srOAuthRefreshPreflight); ok {
-		// This re-read returns one complete atomic credential snapshot; it does
-		// not claim to pin that token through the later usage request. The old
-		// refresh path also released the account transaction before FetchUsage.
-		// Its purpose here is to avoid publishing unchanged state while still
-		// using a rotation that committed after ListAccounts.
-		current, needsRefresh, err := preflight.AccountRefreshState(account, time.Now())
-		if err != nil {
-			return account, err
-		}
-		account = current
-		if !needsRefresh {
-			return account, nil
-		}
-	}
-	var refreshed baseaccount.Account
-	var didRefresh bool
-	err := proxy.PublishAccountDiskMutation(ctx, r.store.StoreDir(), func() (bool, error) {
-		var refreshErr error
-		refreshed, didRefresh, refreshErr = refresher.RefreshAccountIfNeeded(ctx, r.client, account)
-		return didRefresh, refreshErr
-	})
-	if err != nil {
-		if didRefresh {
-			return refreshed, err
-		}
-		return account, err
-	}
-	return refreshed, nil
-}
-
-func (r srRunner) refreshStatusClaudeCredential(
-	ctx context.Context,
-	store agentclaude.Store,
-	profile agentclaude.Profile,
-) (baseaccount.Account, *agentclaude.CredentialInfo, error) {
-	account, credential, needsRefresh, err := store.CredentialRefreshState(ctx, profile, time.Now())
-	if err != nil || !needsRefresh {
-		return account, credential, err
-	}
-
-	var refreshedAccount baseaccount.Account
-	var refreshedCredential *agentclaude.CredentialInfo
-	err = proxy.WithAccountDiskMutationPublication(ctx, r.store.StoreDir(), func(publish func() error) error {
-		var refreshErr error
-		refreshedAccount, refreshedCredential, _, refreshErr = store.RefreshCredentialDetailsIfExpiredBeforeRefresh(
-			ctx, r.client, profile, publish,
-		)
-		return refreshErr
-	})
-	if err != nil {
-		return account, credential, err
-	}
-	return refreshedAccount, refreshedCredential, nil
-}
-
-func (r srRunner) apiKeyHint(account accounts.StoredCodexAccount, admins []accounts.AdminKeyEntry) string {
-	if len(admins) == 0 {
-		return "no admin key, run 'subrouter add-admin-key' to enable spend display"
-	}
-	admin, ok, err := r.store.PickAdminKeyFor(account)
-	if err != nil || !ok {
-		return "no admin key linked"
-	}
-	return fmt.Sprintf("no cached usage, run 'subrouter usage' (admin: %s)", admin.Label)
 }
 
 func (r srRunner) switchAccount(ctx context.Context, selector string, opts srSwitchOptions) error {
@@ -2474,7 +1936,7 @@ func (r srRunner) switchAccount(ctx context.Context, selector string, opts srSwi
 	} else if didRefresh {
 		account = refreshed
 	}
-	if err := r.ensureSwitchableForFreshUsage(ctx, account); err != nil {
+	if err := r.ensureSwitchable(ctx, account); err != nil {
 		return err
 	}
 	var activated accounts.StoredCodexAccount
@@ -2815,12 +2277,7 @@ func (r srRunner) usage(ctx context.Context, days int) error {
 				fmt.Fprintf(r.out, "  %s via %s: failed (%s)\n", account.APIKeyLabel(), admin.Label, time.Since(started).Round(time.Second))
 				return
 			}
-			if err := r.store.WriteUsageCache(snapshot); err != nil {
-				rows[i].err = err
-				return
-			}
 			rows[i].apiKeySpend = &snapshot
-			rows[i].score = selectacct.Score{AccountID: account.Email, Headroom: 0.01, ShortHeadroom: 0.01}
 			fmt.Fprintf(r.out, "  %s via %s: ok (%s)\n", account.APIKeyLabel(), admin.Label, time.Since(started).Round(time.Second))
 		}()
 	}
@@ -2828,61 +2285,6 @@ func (r srRunner) usage(ctx context.Context, days int) error {
 	rankUsageRows(rows)
 	displayUsageRows(r.out, r.programOrSubrouter(), rows, false)
 	return nil
-}
-
-func accountFromStored(account accounts.StoredCodexAccount) accounts.Account {
-	out := accounts.Account{
-		ID:       account.Email,
-		Provider: account.ProviderOrDefault(),
-		Label:    account.Email,
-		Email:    account.Email,
-		Source:   account.Email,
-	}
-	if account.IsAPIKey() {
-		out.AuthMode = accounts.AuthModeAPIKey
-		out.Token = account.Auth.OpenAIAPIKey
-		return out
-	}
-	out.AuthMode = accounts.AuthModeOAuth
-	if account.Auth.Tokens != nil {
-		out.Token = account.Auth.Tokens.AccessToken
-		out.AccountID = account.Auth.Tokens.AccountID
-	}
-	return out
-}
-
-func scoreFromWindows(accountID string, windows []accounts.UsageWindow) selectacct.Score {
-	limitWindows := make([]selectacct.LimitWindow, 0, len(windows)*2)
-	hasFableWindow := false
-	for _, window := range windows {
-		if window.Feature == agentclaude.FableFeature || window.Feature == agentclaude.FableModel || window.Name == agentclaude.FableWindowName {
-			hasFableWindow = true
-			break
-		}
-	}
-	for _, window := range windows {
-		if window.ExtraUsage != nil {
-			continue
-		}
-		limitWindows = append(limitWindows, selectacct.LimitWindow{
-			Name:               window.Name,
-			UsedPercent:        window.UsedPercent,
-			LimitWindowSeconds: window.LimitWindowSeconds,
-			ResetAfterSeconds:  window.ResetAfterSeconds,
-			Feature:            window.Feature,
-			SpendCap:           accounts.IsSpendWindow(window),
-		})
-		if hasFableWindow && window.Feature == "" {
-			limitWindows = append(limitWindows, selectacct.LimitWindow{
-				Name:               window.Name,
-				UsedPercent:        window.UsedPercent,
-				LimitWindowSeconds: window.LimitWindowSeconds,
-				ResetAfterSeconds:  window.ResetAfterSeconds,
-				Feature:            agentclaude.FableFeature,
-			})
-		}
-	}
-	return selectacct.ScoreFromLimitWindows(accountID, 0, limitWindows)
 }
 
 // isModelScopedWindow reports whether a window is a per-model quota pool (e.g.
@@ -3010,7 +2412,7 @@ func allOAuthRowsBlockedForNewSession(rows []srUsageRow) bool {
 			continue
 		}
 		seenOAuth = true
-		if !row.cooked && !row.tempCooked && !exhaustedForNewSession(row.score) {
+		if !spentRow(row) {
 			return false
 		}
 	}
@@ -3040,156 +2442,26 @@ func ensureUsageRowSwitchable(program string, row srUsageRow) error {
 		return err
 	}
 	if row.cooked {
-		return fmt.Errorf("cannot switch to %s: account is cooked (%s)", row.email, row.cookedReason)
+		return fmt.Errorf("cannot switch to %s: account is cooked (%s)", displayUsageAccountName(row), row.cookedReason)
 	}
 	if row.tempCooked {
-		return fmt.Errorf("cannot switch to %s: account is temporarily cooked (%s)", row.email, row.tempCookedReason)
+		return fmt.Errorf("cannot switch to %s: account is temporarily cooked (%s)", displayUsageAccountName(row), row.tempCookedReason)
 	}
 	return nil
 }
 
-func claudeUsageWindows(usage *agentclaude.UsageResponse) []accounts.UsageWindow {
-	if usage == nil {
-		return nil
-	}
-	var windows []accounts.UsageWindow
-	add := func(name string, windowSeconds int64, limit *agentclaude.RateLimit) {
-		if limit == nil || limit.Utilization == nil {
-			return
-		}
-		window := accounts.UsageWindow{Name: name, UsedPercent: *limit.Utilization, LimitWindowSeconds: windowSeconds}
-		switch name {
-		case agentclaude.FableWindowName:
-			window.Feature = agentclaude.FableFeature
-		case "opus-weekly":
-			window.Feature = agentclaude.OpusFeature
-		case "sonnet-weekly":
-			window.Feature = agentclaude.SonnetFeature
-		}
-		if reset, err := time.Parse(time.RFC3339, limit.ResetsAt); err == nil {
-			window.ResetAt = reset
-			seconds := int64(time.Until(reset).Seconds())
-			if seconds < 0 {
-				seconds = 0
-			}
-			window.ResetAfterSeconds = seconds
-		}
-		windows = append(windows, window)
-	}
-	const (
-		fiveHourSeconds = int64(5 * 60 * 60)
-		sevenDaySeconds = int64(7 * 24 * 60 * 60)
-	)
-	add("5h", fiveHourSeconds, usage.FiveHour)
-	add("7d", sevenDaySeconds, usage.SevenDay)
-	add(agentclaude.FableWindowName, sevenDaySeconds, usage.FableLimit())
-	add("opus-weekly", sevenDaySeconds, usage.SevenDayOpus)
-	add("sonnet-weekly", sevenDaySeconds, usage.SevenDaySonnet)
-	if usage.ExtraUsage != nil {
-		extra := agentclaude.ExtraUsageInfoFromUsage(usage)
-		used := 0.0
-		if extra.Utilization != nil {
-			used = *extra.Utilization
-		}
-		windows = append(windows, accounts.UsageWindow{Name: "extra", UsedPercent: used, ExtraUsage: extra})
-	}
-	return windows
-}
-
-func fetchClaudeUsageWindows(ctx context.Context, client *http.Client, accessToken string) ([]accounts.UsageWindow, error) {
-	windows, _, err := fetchClaudeUsageWindowsAndReset(ctx, client, accessToken)
-	return windows, err
-}
-
-// fetchClaudeUsageWindowsAndReset is fetchClaudeUsageWindows plus the saved
-// usage-limit reset the same usage answer carries (PATCHES §46): nil when it
-// carried none, which the table shows as "?", never as "none".
-func fetchClaudeUsageWindowsAndReset(ctx context.Context, client *http.Client, accessToken string) ([]accounts.UsageWindow, *accounts.ComplimentaryResetInfo, error) {
-	usage, err := agentclaude.FetchUsage(ctx, client, accessToken)
-	windows := claudeUsageWindows(usage)
-	var reset *accounts.ComplimentaryResetInfo
-	if err == nil {
-		if status, statusErr := usage.ResetStatus(); statusErr == nil {
-			reset = agentclaude.ResetInfo(status, time.Now())
-		}
-	}
-	if !usageWindowNamed(windows, agentclaude.FableWindowName) {
-		fableWindows, probeErr := agentclaude.FetchFableUsageWindows(ctx, client, accessToken)
-		if probeErr == nil && len(fableWindows) > 0 {
-			if err == nil || fableProbeHasPrimaryWindows(fableWindows) {
-				windows = mergeUsageWindows(windows, fableWindows)
-			}
-		} else if err != nil {
-			if probeErr != nil {
-				return nil, nil, probeErr
-			}
-			return nil, nil, err
-		}
-	}
-	if err != nil && len(windows) == 0 {
-		return nil, nil, err
-	}
-	return agentclaude.WithUnusedFableWindow(windows), reset, nil
-}
-
-func fableProbeHasPrimaryWindows(windows []accounts.UsageWindow) bool {
-	for _, window := range windows {
-		if window.Name == "5h" || window.Name == "7d" {
-			return true
-		}
-	}
-	return false
-}
-
-func mergeUsageWindows(base, extra []accounts.UsageWindow) []accounts.UsageWindow {
-	out := append([]accounts.UsageWindow(nil), base...)
-	index := make(map[string]int, len(out))
-	for i, window := range out {
-		index[usageWindowMergeKey(window)] = i
-	}
-	for _, window := range extra {
-		key := usageWindowMergeKey(window)
-		if i, ok := index[key]; ok {
-			out[i] = window
-			continue
-		}
-		index[key] = len(out)
-		out = append(out, window)
-	}
-	return out
-}
-
-func usageWindowNamed(windows []accounts.UsageWindow, name string) bool {
-	for _, window := range windows {
-		if window.Name == name {
-			return true
-		}
-	}
-	return false
-}
-
-func usageWindowMergeKey(window accounts.UsageWindow) string {
-	return strings.ToLower(window.Name) + "\x00" + strings.ToLower(window.Feature)
-}
-
-func (r srRunner) ensureSwitchableForFreshUsage(ctx context.Context, account accounts.StoredCodexAccount) error {
+// ensureSwitchable refuses a switch to an account whose meters are spent, by the
+// daemon's figures. Without any, or for an account that it does not read,
+// nothing speaks against the switch.
+func (r srRunner) ensureSwitchable(ctx context.Context, account accounts.StoredCodexAccount) error {
 	if account.IsAPIKey() {
 		return nil
 	}
-	if r.client == nil {
-		return nil
-	}
-	details, err := accounts.FetchCodexUsageDetails(ctx, r.client, accountFromStored(account))
-	if err != nil {
-		return nil
-	}
-	cooked, reason := cookedFromWindows(details.Windows)
-	if cooked {
-		return fmt.Errorf("cannot switch to %s: account is cooked (%s)", account.DisplayName(), reason)
-	}
-	tempCooked, reason := tempCookedFromWindows(details.Windows)
-	if tempCooked {
-		return fmt.Errorf("cannot switch to %s: account is temporarily cooked (%s)", account.DisplayName(), reason)
+	rows, _, _ := r.localRows(ctx)
+	for _, row := range rows {
+		if usageProvider(row) == accounts.ProviderCodex && row.email == account.Email {
+			return ensureUsageRowSwitchable(r.programOrSubrouter(), row)
+		}
 	}
 	return nil
 }
@@ -3201,26 +2473,56 @@ func rankUsageRows(rows []srUsageRow) {
 	sortUsageRowsWithinHeadings(rows, usageRowRankLess)
 	recommended := map[string]bool{}
 	for i := range rows {
-		rows[i].gtoRecommended = false
 		group := usageProviderLabel(rows[i])
-		if !recommended[group] && displayRecommendedForNewSession(rows[i]) {
-			rows[i].gtoRecommended = true
-			recommended[group] = true
-		}
-		rows[i].gtoReason = gtoReason(rows[i])
+		rows[i].gtoRecommended = !recommended[group] && displayRecommendedForNewSession(rows[i])
+		recommended[group] = recommended[group] || rows[i].gtoRecommended
 	}
 	sortUsageRowsWithinHeadings(rows, usageRowWeekLess)
 }
 
-// usageRowRankLess is the ranking. It decides which row is `rec`, and which
-// of two equal weekly waits the older-server reset fallback redeems.
+// usageRowRankLess is the order that `sr pick` and `rec` go by, on the daemon's
+// word alone: a row that works, one that it gives a new session, a plan before
+// an API key, one that it drains before its roll, and the most left.
 func usageRowRankLess(a, b srUsageRow) bool {
-	// No Claude row is ever `rec`, so the Claude order has no visible effect.
-	// It stays so this ranking keeps matching upstream's.
-	if usageProvider(a) == accounts.ProviderClaude {
-		return claudeUsageRowLess(a, b)
+	if at, bt := usageRowStatusTier(a), usageRowStatusTier(b); at != bt {
+		return at < bt
 	}
-	return codexUsageRowLess(a, b)
+	if at, bt := takesNewSession(a), takesNewSession(b); at != bt {
+		return at
+	}
+	if ak, bk := a.authMode == accounts.AuthModeAPIKey, b.authMode == accounts.AuthModeAPIKey; ak != bk {
+		return bk
+	}
+	if ad, bd := a.verdict != nil && a.verdict.Burndown, b.verdict != nil && b.verdict.Burndown; ad != bd {
+		return ad
+	}
+	if a.headroom != b.headroom {
+		return a.headroom > b.headroom
+	}
+	return a.email < b.email
+}
+
+// takesNewSession is the daemon's answer to a new session on the account. Where
+// it gives none, only a spent meter speaks against one.
+func takesNewSession(row srUsageRow) bool {
+	return !row.cooked && !row.tempCooked && (row.verdict == nil || row.verdict.Eligible)
+}
+
+// spentRow is an account with nothing left on a meter that every model needs.
+func spentRow(row srUsageRow) bool {
+	return row.cooked || row.tempCooked || row.headroom <= 0
+}
+
+// leastLeft is the share left on the tightest of an account's own meters, 1
+// without one.
+func leastLeft(windows []accounts.UsageWindow) float64 {
+	left := 1.0
+	for _, window := range windows {
+		if window.ExtraUsage == nil && !isModelScopedWindow(window) {
+			left = min(left, 1-clampUsagePercent(window.UsedPercent)/100)
+		}
+	}
+	return left
 }
 
 func sortUsageRowsWithinHeadings(rows []srUsageRow, less func(a, b srUsageRow) bool) {
@@ -3277,149 +2579,31 @@ func usageRowWeekLess(a, b srUsageRow) bool {
 }
 
 func displayRecommendedForNewSession(row srUsageRow) bool {
-	if usageProvider(row) == accounts.ProviderKimi && row.authMode == accounts.AuthModeOAuth {
-		return row.err == nil && !row.cooked && !row.tempCooked && usableForNewSession(row.score)
+	if row.cooked || row.tempCooked {
+		return false
 	}
-	if usageProvider(row) == accounts.ProviderQwenToken {
+	switch provider := usageProvider(row); {
+	case provider == accounts.ProviderKimi && row.authMode == accounts.AuthModeOAuth:
+		return row.err == nil && takesNewSession(row)
+	case provider == accounts.ProviderQwenToken:
 		healthUsable := row.providerHealth == "auth ok" ||
 			(row.providerHealth == "" && (row.quotaStatus == "live" || row.quotaStatus == "partial"))
-		quotaUsable := !row.quotaUsageKnown || usableForNewSession(row.score)
-		return row.authMode == accounts.AuthModeAPIKey && healthUsable && quotaUsable &&
-			!row.cooked && !row.tempCooked && (row.err == nil || qwenTelemetryOnlyFailure(row))
-	}
-	if usageProvider(row) == accounts.ProviderGrok && row.authMode == accounts.AuthModeOAuth {
+		return row.authMode == accounts.AuthModeAPIKey && healthUsable && (row.err == nil || qwenTelemetryOnlyFailure(row))
+	case provider == accounts.ProviderGrok && row.authMode == accounts.AuthModeOAuth:
 		// Grok currently exposes no live status/usage probe. A locally refreshable
 		// token is not enough evidence to recommend it for a new session.
 		return false
-	}
-	if isKeyedProviderSection(usageProvider(row)) {
-		quotaUsable := !row.quotaUsageKnown ||
-			(row.quotaStatus != "exhausted" && usableForNewSession(row.score))
+	case isKeyedProviderSection(provider):
 		return row.err == nil && row.authMode == accounts.AuthModeAPIKey &&
-			row.providerHealth == "auth ok" && quotaUsable && !row.cooked && !row.tempCooked
+			row.providerHealth == "auth ok" && row.quotaStatus != "exhausted"
 	}
 	return recommendedForNewSession(row)
-}
-
-func codexUsageRowLess(a, b srUsageRow) bool {
-	if at, bt := usageRowStatusTier(a), usageRowStatusTier(b); at != bt {
-		return at < bt
-	}
-	at, bt := usageRowTier(a), usageRowTier(b)
-	if at != bt {
-		return at < bt
-	}
-	au, bu := usableForNewSession(a.score), usableForNewSession(b.score)
-	if au != bu {
-		return au
-	}
-	if au && bu && a.score.ExpiryPressure != b.score.ExpiryPressure {
-		return a.score.ExpiryPressure > b.score.ExpiryPressure
-	}
-	if a.score.Headroom != b.score.Headroom {
-		return a.score.Headroom > b.score.Headroom
-	}
-	if a.score.ShortResetAfterSeconds != b.score.ShortResetAfterSeconds {
-		if a.score.ShortResetAfterSeconds == 0 {
-			return false
-		}
-		if b.score.ShortResetAfterSeconds == 0 {
-			return true
-		}
-		return a.score.ShortResetAfterSeconds < b.score.ShortResetAfterSeconds
-	}
-	return a.email < b.email
-}
-
-func claudeUsageRowLess(a, b srUsageRow) bool {
-	if at, bt := usageRowStatusTier(a), usageRowStatusTier(b); at != bt {
-		return at < bt
-	}
-	if a.active != b.active {
-		return a.active
-	}
-	au, bu := usableForNewSession(a.score), usableForNewSession(b.score)
-	if au != bu {
-		return au
-	}
-	if !au && !bu {
-		if ar, aok := claudeAvailabilityReset(a); aok {
-			if br, bok := claudeAvailabilityReset(b); !bok || ar != br {
-				return !bok || ar < br
-			}
-		} else if _, bok := claudeAvailabilityReset(b); bok {
-			return false
-		}
-	}
-	if a.score.Headroom != b.score.Headroom {
-		return a.score.Headroom > b.score.Headroom
-	}
-	if a.score.ShortResetAfterSeconds != b.score.ShortResetAfterSeconds {
-		if a.score.ShortResetAfterSeconds == 0 {
-			return false
-		}
-		if b.score.ShortResetAfterSeconds == 0 {
-			return true
-		}
-		return a.score.ShortResetAfterSeconds < b.score.ShortResetAfterSeconds
-	}
-	return a.email < b.email
-}
-
-// claudeAvailabilityReset returns the reset that can make an unavailable row
-// usable. A remaining weekly quota means the session window is the relevant
-// bottleneck; once weekly quota is exhausted, every account-wide weekly window
-// must reset, so the latest such reset is the earliest time the account can
-// actually become usable.
-func claudeAvailabilityReset(row srUsageRow) (int64, bool) {
-	if row.creditsExhaustedUntil.After(time.Now()) {
-		seconds := int64(time.Until(row.creditsExhaustedUntil).Seconds())
-		if seconds < 1 {
-			seconds = 1
-		}
-		return seconds, true
-	}
-	if claudeWeeklyCapacityRemaining(row) {
-		if row.score.ShortResetAfterSeconds > 0 {
-			return row.score.ShortResetAfterSeconds, true
-		}
-		return 0, false
-	}
-	var reset int64
-	found := false
-	for _, window := range row.windows {
-		if !accountWideWindow(isLongQuotaWindow)(window) || window.ResetAfterSeconds <= 0 {
-			continue
-		}
-		if window.ResetAfterSeconds > reset {
-			reset = window.ResetAfterSeconds
-		}
-		found = true
-	}
-	return reset, found
 }
 
 // claudeCreditCooldownActive reports whether a Claude API-credit row is held
 // out until its next bounded probe.
 func claudeCreditCooldownActive(row srUsageRow) bool {
 	return usageProvider(row) == accounts.ProviderClaude && row.creditsExhaustedUntil.After(time.Now())
-}
-
-// claudeWeeklyCapacityRemaining reads the row's account-wide weekly windows.
-// Upstream first trusts Score.WeeklyHeadroom when its WeeklyHeadroomKnown
-// flag is set; this fork's Score has no such flag (WeeklyHeadroom is the
-// spendable share after the Fable reservation, and zero means unmeasured), so
-// the windows the row was scored from decide, as upstream's fallback does.
-func claudeWeeklyCapacityRemaining(row srUsageRow) bool {
-	for _, window := range row.windows {
-		if !accountWideWindow(isLongQuotaWindow)(window) {
-			continue
-		}
-		if window.UsedPercent >= 100 {
-			return false
-		}
-	}
-	return true
 }
 
 func usageProvider(row srUsageRow) accounts.Provider {
@@ -3473,28 +2657,6 @@ func providerDisplayName(provider accounts.Provider) string {
 	return string(runes)
 }
 
-func usageRowTier(row srUsageRow) int {
-	if row.provider != "" && row.provider != accounts.ProviderCodex {
-		return 5
-	}
-	if row.authMode == accounts.AuthModeOAuth && usableForNewSession(row.score) {
-		return 0
-	}
-	if row.authMode == accounts.AuthModeAPIKey {
-		return 1
-	}
-	if row.authMode == accounts.AuthModeOAuth && !row.tempCooked && !row.cooked {
-		return 2
-	}
-	if row.authMode == accounts.AuthModeOAuth && row.tempCooked {
-		return 3
-	}
-	if row.authMode == accounts.AuthModeOAuth && row.cooked {
-		return 4
-	}
-	return 5
-}
-
 func recommendedForNewSession(row srUsageRow) bool {
 	if row.provider != "" && row.provider != accounts.ProviderCodex {
 		return false
@@ -3505,60 +2667,17 @@ func recommendedForNewSession(row srUsageRow) bool {
 	if row.authMode == accounts.AuthModeAPIKey {
 		return true
 	}
-	return row.authMode == accounts.AuthModeOAuth && usableForNewSession(row.score)
-}
-
-// The router's answer, not a second opinion. The private copy this replaces
-// gated the `sr status` usable column and its ordering on a flat 40%, which is
-// why the table could call an account "protected" while the pool was routing
-// to it.
-func usableForNewSession(score selectacct.Score) bool {
-	return score.UsableForNewSession()
-}
-
-func exhaustedForNewSession(score selectacct.Score) bool {
-	return score.Headroom <= 0 || score.ShortHeadroom <= 0
-}
-
-func gtoReason(row srUsageRow) string {
-	if row.err != nil {
-		return "usage unavailable"
-	}
-	if row.cooked {
-		return "cooked, cannot switch"
-	}
-	if row.tempCooked {
-		return "temporarily cooked, cannot start new session"
-	}
-	if row.authMode == accounts.AuthModeAPIKey {
-		return "API key fallback"
-	}
-	left := fmt.Sprintf("%d%% bottleneck left", int(row.score.Headroom*100+0.5))
-	if !usableForNewSession(row.score) {
-		return left + ", not routable for a new session"
-	}
-	if row.score.ShortResetAfterSeconds > 0 {
-		return fmt.Sprintf("%s, 5h resets in %s", left, formatDuration(row.score.ShortResetAfterSeconds))
-	}
-	return left
+	return row.authMode == accounts.AuthModeOAuth && takesNewSession(row)
 }
 
 func (r srRunner) noAccountsConfigured() string {
 	return fmt.Sprintf("No accounts configured. Run '%s add' to add one.", r.programOrSubrouter())
 }
 
-func (r srRunner) displayUsageRowsOrNone(rows []srUsageRow) {
-	if len(rows) == 0 {
-		fmt.Fprintln(r.out, r.noAccountsConfigured())
-		return
-	}
-	displayUsageRows(r.out, r.programOrSubrouter(), rows, false)
-}
-
 // displayUsageRows renders the table; program is the name the user typed,
 // which the rows' repair hints name (usageRowErrorHint). Its callers say "no
-// accounts" in their own words (displayUsageRowsOrNone); the line below is
-// only a guard, and names no command.
+// accounts" in their own words; the line below is only a guard, and names no
+// command.
 func displayUsageRows(out io.Writer, program string, rows []srUsageRow, numbered bool) {
 	if len(rows) == 0 {
 		fmt.Fprintln(out, "No accounts configured.")
@@ -3720,51 +2839,6 @@ func revokedClaudeRepair(row srUsageRow) string {
 	return claudeUsageRowRepair(row)
 }
 
-// revokedPickReason is the Use cell of a revoked Claude row: the repair's
-// verb (revokedClaudeRepair names the command below the table). Upstream's
-// "re-add" is the setup-token verb, which on an OAuth row is the mistake
-// §36 records.
-func revokedPickReason(row srUsageRow) string {
-	switch {
-	case row.revokedKind == "org_oauth_disallowed":
-		return "use another"
-	case row.claudeSetupToken:
-		return "re-add"
-	default:
-		return "re-auth"
-	}
-}
-
-const srStatusStaleAfter = 2 * time.Minute
-
-func usageRowsHaveStaleUsage(rows []srUsageRow) bool {
-	for _, row := range rows {
-		if _, ok := usageRowStaleAge(row); ok {
-			return true
-		}
-	}
-	return false
-}
-
-func usageRowStaleAge(row srUsageRow) (string, bool) {
-	observedAt := row.usageFetchedAt
-	staleAfter := srStatusStaleAfter
-	if observedAt.IsZero() && row.apiKeySpend != nil {
-		if parsed, err := time.Parse(time.RFC3339, row.apiKeySpend.FetchedAt); err == nil {
-			observedAt = parsed
-			staleAfter = srUsageCacheTTL
-		}
-	}
-	if observedAt.IsZero() {
-		return "", false
-	}
-	age := time.Since(observedAt)
-	if age < staleAfter {
-		return "", false
-	}
-	return formatAge(observedAt.UTC().Format(time.RFC3339)), true
-}
-
 // claudeListRow is the row that says that the list of the Claude accounts
 // cannot be read. It is no account.
 const claudeListRow = "claude.json"
@@ -3773,7 +2847,7 @@ const claudeListRow = "claude.json"
 // can see how many accounts are configured at a glance, e.g.
 // "Total: 23 Codex accounts, 2 Claude profiles (25 accounts)".
 func printAccountCountSummary(out io.Writer, rows []srUsageRow) {
-	rows = slices.DeleteFunc(slices.Clone(rows), func(row srUsageRow) bool { return row.email == claudeListRow })
+	rows = slices.DeleteFunc(slices.Clone(rows), func(row srUsageRow) bool { return row.email == claudeListRow || row.email == unnamedRow })
 	if len(rows) <= 1 {
 		return
 	}
@@ -3875,9 +2949,8 @@ func codexRowLoginEmail(row srUsageRow) string {
 // Claude row -- the setup-token verb, with no name, which refuses without one
 // -- and on 2026-09-27 following it minted setup tokens for OAuth accounts.
 //
-// A local row knows its kind from the credential it read. A server's row is
-// judged by its error: only an expired setup token says so, and a setup token
-// never refreshes, so everything else is an OAuth login. A server's account is
+// A row is judged by its error: only an expired setup token says so, and a
+// setup token never refreshes, so everything else is an OAuth login. A server's account is
 // a profile on that server, so the hint says to run the command there. The
 // same command on this machine reaches that server only with remote.key and
 // when it is the one configured server holding the name (PATCHES §109);
@@ -3900,7 +2973,7 @@ func claudeUsageRowRepair(row srUsageRow) string {
 		// A server that sent no ID: say what goes there rather than guess.
 		name = "<name>"
 	}
-	if row.claudeSetupToken || (row.err != nil && strings.Contains(strings.ToLower(row.err.Error()), "setup token expired")) {
+	if row.err != nil && strings.Contains(strings.ToLower(row.err.Error()), "setup token expired") {
 		return "re-add" + where + " with: sr claude add " + name
 	}
 	return "re-auth" + where + " with: sr claude addr " + name
@@ -3980,10 +3053,6 @@ func printUsageGridGroup(out io.Writer, columns []usageGridColumn, label string,
 		width = min(width, max(termWidth, usageGridWidth(columns)))
 	}
 	fmt.Fprintln(out, style(colored, ansiBold+ansiDim, fitCell(label, width)))
-}
-
-func usageGridColumns(out io.Writer, numbered bool, row srUsageRow) []usageGridColumn {
-	return usageGridColumnsForRows(out, numbered, []srUsageRow{row})
 }
 
 func usageGridColumnsForRows(out io.Writer, numbered bool, rows []srUsageRow) []usageGridColumn {
@@ -4123,6 +3192,7 @@ func widenUsageGridColumnForRows(columns []usageGridColumn, rows []srUsageRow, k
 }
 
 func usageGridValues(row srUsageRow, rowIndex string) map[string]usageGridCell {
+	_, status := usageRowStatus(row)
 	return map[string]usageGridCell{
 		"#":          {Text: rowIndex, Style: ansiDim},
 		"Account":    {Text: displayUsageAccountName(row), Style: ansiBold + ansiWhite},
@@ -4150,7 +3220,7 @@ func usageGridValues(row srUsageRow, rowIndex string) map[string]usageGridCell {
 		"Sonnet":          usageTableMeterCell(row, isClaudeSonnetWeeklyWindow),
 		"Short":           usageTablePercentCell(row.windows, accountWideWindow(isShortQuotaWindow)),
 		"Rolls":           usageTableRollsCell(row),
-		"Status":          usageTableStatusCell(row),
+		"Status":          status,
 		"Spend":           usageTableSpendCell(row),
 		"Extra":           usageGridClaudeExtraCell(row),
 		"Credit":          usageGridClaudeCreditCell(row),
@@ -4624,27 +3694,9 @@ func printUsageGridSeparator(out io.Writer, columns []usageGridColumn, colored b
 	fmt.Fprintln(out)
 }
 
+// usageGridState is the State cell of the providers beside Claude and Codex,
+// whose one Status cell is usageRowStatus.
 func usageGridState(row srUsageRow) string {
-	if usageProvider(row) == accounts.ProviderClaude && !row.revokedSince.IsZero() {
-		return revokedLabel(row)
-	}
-	if usageProvider(row) == accounts.ProviderClaude {
-		if claudeCreditCooldownActive(row) {
-			return "temp, credit cooldown"
-		}
-		if row.cooked {
-			if row.active {
-				return "active, cooked"
-			}
-			return "cooked"
-		}
-		if row.tempCooked {
-			if row.active {
-				return "active, temp"
-			}
-			return "temp"
-		}
-	}
 	if row.usageThrottled {
 		if row.err != nil {
 			return "error"
@@ -4653,12 +3705,6 @@ func usageGridState(row srUsageRow) string {
 			return "active, throttled"
 		}
 		return "throttled"
-	}
-	if usageProvider(row) == accounts.ProviderClaude && row.authMode == accounts.AuthModeAPIKey {
-		if row.active || (row.sessionsKnown && row.assignedSessions > 0) {
-			return "active, API key fallback"
-		}
-		return "API key fallback"
 	}
 	if usageProvider(row) == accounts.ProviderGrok && row.authMode == accounts.AuthModeOAuth {
 		var states []string
@@ -4779,10 +3825,6 @@ func usageGridState(row srUsageRow) string {
 
 func usageGridStateColor(row srUsageRow) string {
 	switch {
-	case !row.revokedSince.IsZero():
-		return ansiRed
-	case claudeCreditCooldownActive(row):
-		return ansiYellow
 	case qwenTelemetryOnlyFailure(row) && row.gtoRecommended:
 		return ansiGreen
 	case qwenTelemetryOnlyFailure(row) && (row.active || (row.sessionsKnown && row.assignedSessions > 0)):
@@ -4814,16 +3856,11 @@ func usageGridStateColor(row srUsageRow) string {
 
 func usageGridPickColor(row srUsageRow) string {
 	switch {
-	case claudeCreditCooldownActive(row):
-		return ansiYellow
 	case row.usageThrottled:
 		return ansiYellow
 	case (row.err != nil && !qwenTelemetryOnlyFailure(row)) || row.cooked:
 		return ansiRed
 	case row.tempCooked || !displayRecommendedForNewSession(row):
-		if usageProvider(row) == accounts.ProviderClaude {
-			return ""
-		}
 		return ansiYellow
 	case row.gtoRecommended:
 		return ansiGreen
@@ -4832,20 +3869,8 @@ func usageGridPickColor(row srUsageRow) string {
 	}
 }
 
-func usageGridError(row srUsageRow) string {
-	if row.err == nil {
-		return ""
-	}
-	return "error"
-}
-
+// compactPickReason is their Use cell.
 func compactPickReason(row srUsageRow) string {
-	if !row.revokedSince.IsZero() {
-		return revokedPickReason(row)
-	}
-	if claudeCreditCooldownActive(row) {
-		return "credit cooldown, probe in " + formatDuration(int64(time.Until(row.creditsExhaustedUntil).Seconds()))
-	}
 	if qwenTelemetryOnlyFailure(row) {
 		switch row.quotaStatus {
 		case "login needed":
@@ -4881,49 +3906,19 @@ func compactPickReason(row srUsageRow) string {
 	if row.err != nil {
 		return "usage unavailable"
 	}
-	if isKeyedProviderSection(usageProvider(row)) && row.quotaStatus == "exhausted" {
+	switch {
+	case row.quotaStatus == "exhausted":
 		return "0% left, cannot start"
-	}
-	if row.cooked {
+	case row.cooked:
 		return "cooked, cannot switch"
-	}
-	if row.tempCooked {
+	case row.tempCooked:
 		return "temp cooked, cannot start"
+	case row.quotaUsageKnown && len(row.windows) > 0:
+		return fmt.Sprintf("%d%% left", int(row.headroom*100+0.5))
+	case usageProvider(row) == accounts.ProviderKimi:
+		return "OAuth quota only"
 	}
-	if isKeyedProviderSection(usageProvider(row)) && row.quotaUsageKnown && len(row.windows) > 0 {
-		return fmt.Sprintf("%d%% left", int(row.score.Headroom*100+0.5))
-	}
-	if isKeyedProviderSection(usageProvider(row)) {
-		if usageProvider(row) == accounts.ProviderKimi {
-			return "OAuth quota only"
-		}
-		return "quota not exposed"
-	}
-	if row.authMode == accounts.AuthModeAPIKey {
-		return "API key fallback"
-	}
-	if usageProvider(row) == accounts.ProviderClaude && len(row.windows) == 0 {
-		return "Claude profile"
-	}
-	left := fmt.Sprintf("%d%% left", int(row.score.Headroom*100+0.5))
-	suffix := exhaustedModelSuffix(row.windows)
-	if !usableForNewSession(row.score) {
-		return fmt.Sprintf("%s, not routable%s", left, suffix)
-	}
-	// Claude's account-wide windows are rendered in the explicit 5h and 7d
-	// columns below. Keep Use compact so those reset values remain readable in
-	// the same row instead of repeating the 5h reset here.
-	if usageProvider(row) == accounts.ProviderClaude && hasAccountWideQuotaEvidence(row.windows) {
-		return left + suffix
-	}
-	if row.score.ShortResetAfterSeconds > 0 {
-		if usageProvider(row) == accounts.ProviderClaude {
-			reset := strings.ReplaceAll(formatDuration(row.score.ShortResetAfterSeconds), " ", "")
-			return fmt.Sprintf("%s, session reset %s%s", left, reset, suffix)
-		}
-		return fmt.Sprintf("%s, 5h reset %s%s", left, formatDuration(row.score.ShortResetAfterSeconds), suffix)
-	}
-	return left + suffix
+	return "quota not exposed"
 }
 
 func hasAccountWideQuotaEvidence(windows []accounts.UsageWindow) bool {
@@ -4941,29 +3936,6 @@ func hasAccountWideQuotaEvidence(windows []accounts.UsageWindow) bool {
 func qwenTelemetryOnlyFailure(row srUsageRow) bool {
 	return usageProvider(row) == accounts.ProviderQwenToken &&
 		row.authMode == accounts.AuthModeAPIKey && row.providerHealth == "auth ok" && row.err != nil
-}
-
-// exhaustedModelSuffix names any per-model quota pools that are fully consumed
-// (e.g. Fable) so the Use column makes clear the account still works for other
-// models even when one model's weekly pool is out.
-func exhaustedModelSuffix(windows []accounts.UsageWindow) string {
-	var out []string
-	seen := map[string]bool{}
-	for _, window := range windows {
-		if !isModelScopedWindow(window) || clampUsagePercent(window.UsedPercent) < 100 {
-			continue
-		}
-		label := modelScopedWindowLabel(window)
-		if label == "" || seen[label] {
-			continue
-		}
-		seen[label] = true
-		out = append(out, label)
-	}
-	if len(out) == 0 {
-		return ""
-	}
-	return " (" + strings.Join(out, "/") + " out)"
 }
 
 func modelScopedWindowLabel(window accounts.UsageWindow) string {
@@ -5058,24 +4030,6 @@ func usageRowsHaveErrors(rows []srUsageRow) bool {
 		}
 	}
 	return false
-}
-
-func displayAPIKeySpend(out io.Writer, snapshot *accounts.APIKeyUsageSnapshot, width int, colored bool) {
-	scope := "org-wide"
-	if snapshot.ProjectID != "" {
-		scope = "proj " + firstNonEmpty(snapshot.ProjectName, snapshot.ProjectID)
-	}
-	fmt.Fprintf(out, "  %s: %s %s\n", style(colored, ansiDim, pad("scope", width)), scope, style(colored, ansiDim, "via "+snapshot.AdminKeyLabel+", "+formatAge(snapshot.FetchedAt)))
-	today := fmtUSD(snapshot.TodayUSD)
-	if snapshot.TodayCostEstimated {
-		today = "~" + today + " est"
-	}
-	fmt.Fprintf(out, "  %s: %s %s\n", style(colored, ansiDim, pad("today", width)), today, style(colored, ansiDim, "("+fmtTokens(snapshot.TodayTokens)+" tok)"))
-	fmt.Fprintf(out, "  %s: %s %s\n", style(colored, ansiDim, pad("7d", width)), fmtUSD(snapshot.WeekUSD), style(colored, ansiDim, "("+fmtTokens(snapshot.WeekTokens)+" tok)"))
-	fmt.Fprintf(out, "  %s: %s %s\n", style(colored, ansiDim, pad("30d", width)), fmtUSD(snapshot.MonthUSD), style(colored, ansiDim, "("+fmtTokens(snapshot.MonthTokens)+" tok)"))
-	if snapshot.TopModel != nil && snapshot.TopModel.Tokens > 0 {
-		fmt.Fprintf(out, "  %s: %s %s\n", style(colored, ansiDim, pad("top model", width)), snapshot.TopModel.Model, style(colored, ansiDim, "("+fmtTokens(snapshot.TopModel.Tokens)+" tok 30d)"))
-	}
 }
 
 func parseSRSwitchArgs(args []string, defaults srSwitchOptions) (string, srSwitchOptions, error) {
@@ -5411,15 +4365,6 @@ func fitCell(value string, width int) string {
 	return pad(value, width)
 }
 
-func firstNonEmpty(values ...string) string {
-	for _, value := range values {
-		if value != "" {
-			return value
-		}
-	}
-	return ""
-}
-
 func indexOf(values []string, needle string) int {
 	for i, value := range values {
 		if value == needle {
@@ -5434,15 +4379,6 @@ func max(a, b int) int {
 		return a
 	}
 	return b
-}
-
-// apiKeyPlanLabel names an API-key account's provider in the usage table, so a
-// Qwen or Grok key is not described with the same bare label as a Codex one.
-func apiKeyPlanLabel(provider accounts.Provider) string {
-	if provider == "" || provider == accounts.ProviderCodex {
-		return "api key"
-	}
-	return string(provider) + " key"
 }
 
 // isKeyedProviderSection reports whether a status section belongs to a
@@ -5461,22 +4397,6 @@ func usageGridModels(row srUsageRow) string {
 	return strconv.Itoa(row.providerModels)
 }
 
-func usageGridEndpoints(row srUsageRow) string {
-	endpoints := row.providerEndpoints
-	if len(endpoints) == 0 {
-		endpoints = proxy.ProviderEndpoints(row.provider)
-	}
-	return strings.Join(endpoints, " ")
-}
-
-// probeProviderKey asks the explicitly configured upstream whether this key
-// works and how many models it may use. An unknown upstream deliberately
-// reports no result rather than sending a possibly gateway-specific secret to
-// a vendor default.
-func probeProviderKey(ctx context.Context, client *http.Client, provider accounts.Provider, upstream, token string) (state string, models int) {
-	return proxy.ProbeProviderKey(ctx, client, provider, upstream, token)
-}
-
 // dropUsageGridColumn removes a column that does not apply to a section.
 func dropUsageGridColumn(columns []usageGridColumn, key string) []usageGridColumn {
 	out := columns[:0]
@@ -5486,14 +4406,4 @@ func dropUsageGridColumn(columns []usageGridColumn, key string) []usageGridColum
 		}
 	}
 	return out
-}
-
-// setUsageGridColumnWidth widens a column that carries a phrase rather than a
-// short token, so it is not truncated to an ellipsis.
-func setUsageGridColumnWidth(columns []usageGridColumn, key string, width int) {
-	for i := range columns {
-		if columns[i].Key == key && columns[i].Width < width {
-			columns[i].Width = width
-		}
-	}
 }

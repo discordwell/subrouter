@@ -144,6 +144,7 @@ const (
 	completeAgentWords
 	completeClaudeAccounts
 	completeCodexAccounts
+	completeAccounts
 	completeServers
 )
 
@@ -273,6 +274,8 @@ func completionCandidates(typed []string, partial string) []string {
 		return shownWordsAfter("sr agent")
 	case completeServers:
 		return completionServerNames()
+	case completeAccounts:
+		return append(completionAccountNames(completeClaudeAccounts), completionAccountNames(completeCodexAccounts)...)
 	case completeClaudeAccounts, completeCodexAccounts:
 		// The names this machine and its daemon hold are not that server's,
 		// a Codex add pinned by --email takes no second email, and --new
@@ -327,6 +330,10 @@ func completionPositionAfter(words []string) completionPosition {
 	case "agent":
 		if len(rest) == 0 {
 			return completionPosition{kind: completeAgentWords}
+		}
+	case "status":
+		if len(rest) == 0 {
+			return completionPosition{kind: completeAccounts}
 		}
 	case "add":
 		if len(rest) == 0 {

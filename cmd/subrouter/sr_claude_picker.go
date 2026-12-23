@@ -142,11 +142,11 @@ func claudePickerTierFor(row srUsageRow, hasRow bool) claudePickerTier {
 		return claudePickerBroken
 	case row.err != nil:
 		return claudePickerUnknown
-	case row.cooked || row.tempCooked || exhaustedForNewSession(row.score):
+	case spentRow(row):
 		return claudePickerExhausted
 	case len(row.windows) == 0:
 		return claudePickerUnknown
-	case !usableForNewSession(row.score):
+	case !takesNewSession(row):
 		return claudePickerProtected
 	default:
 		return claudePickerUsable
@@ -203,9 +203,7 @@ func newAccountPicker(provider accounts.Provider, eligible []remoteServerAccount
 			return a.tier < b.tier
 		}
 		if a.tier == claudePickerUsable || a.tier == claudePickerProtected {
-			left := minFloat(a.row.score.Headroom, a.row.score.ShortHeadroom)
-			right := minFloat(b.row.score.Headroom, b.row.score.ShortHeadroom)
-			if left != right {
+			if left, right := a.row.headroom, b.row.headroom; left != right {
 				return left > right
 			}
 		}

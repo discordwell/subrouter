@@ -28,7 +28,7 @@ func tableClaudeRow(id, plan string, weekUsed, fableUsed float64, roll time.Dura
 	}
 	return srUsageRow{
 		email: id, provider: accounts.ProviderClaude, authMode: accounts.AuthModeOAuth, planType: plan,
-		authChecked: true, authValid: true, windows: windows, score: scoreFromWindows(id, windows),
+		authChecked: true, authValid: true, windows: windows, headroom: leastLeft(windows),
 		costTier: "plan", costTierRank: 1, extraUsage: &accounts.ExtraUsageInfo{},
 		verdict: &selectacct.NewSessionVerdict{Eligible: true, Reason: selectacct.VerdictEligible},
 	}
@@ -41,7 +41,7 @@ func tableCodexRow(email, plan string, weekUsed float64, roll time.Duration) srU
 	}
 	return srUsageRow{
 		email: email, provider: accounts.ProviderCodex, authMode: accounts.AuthModeOAuth, planType: plan,
-		windows: windows, score: scoreFromWindows(email, windows),
+		windows: windows, headroom: leastLeft(windows),
 		complimentaryReset: &accounts.ComplimentaryResetInfo{Known: true, Remaining: new(int)},
 	}
 }
@@ -214,7 +214,7 @@ bravo     70%    80%  65%  2d3h   ?
 // Status is the first thing that matters now: a dead or unread login, a
 // spent meter, the router draining it, its holder's reset choice, active,
 // then the router's refusal in its own words. A row with no verdict says
-// what the CLI's own check says.
+// nothing.
 func TestStatusTableStatusSaysWhatMattersNow(t *testing.T) {
 	day := 24 * time.Hour
 	row := func(id string, edit func(*srUsageRow)) srUsageRow {
@@ -240,10 +240,8 @@ func TestStatusTableStatusSaysWhatMattersNow(t *testing.T) {
 			r.verdict = &selectacct.NewSessionVerdict{Reason: selectacct.VerdictAtCap, AtCap: true, LiveSessions: 2, AllowedSessions: 2}
 		}),
 		row("no-verdict", func(r *srUsageRow) {
-			// A 5h nearly spent: the CLI's own check refuses it.
-			r.verdict = nil
+			// A 5h nearly spent. The router would refuse it, but it did not say so.
 			r.windows = append(r.windows, accounts.UsageWindow{Name: "5h", UsedPercent: 99, LimitWindowSeconds: 5 * 3600, ResetAfterSeconds: 3600})
-			r.score = scoreFromWindows(r.email, r.windows)
 		}),
 		row("steady", func(*srUsageRow) {}),
 	}
@@ -259,7 +257,7 @@ loaded       60%    80%      3d     ?
 active       60%    80%      3d     ?       active
 reserved     60%    80%      3d     ?       below reserve
 full         60%    80%      3d     ?       at cap 2/2
-no-verdict   60%    80%  1%  3d     ?       not routable
+no-verdict   60%    80%  1%  3d     ?
 steady       60%    80%      3d     ?
 `)
 }

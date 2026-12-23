@@ -362,7 +362,6 @@ func (r srRunner) resetLocalGTO(ctx context.Context, n int, dryRun bool) error {
 			provider:           accounts.ProviderCodex,
 			windows:            details.Windows,
 			complimentaryReset: details.ComplimentaryReset,
-			score:              scoreFromWindows(stored.Email, details.Windows),
 		}
 		row.cooked, row.cookedReason = cookedFromWindows(details.Windows)
 		row.tempCooked, row.tempCookedReason = tempCookedFromWindows(details.Windows)

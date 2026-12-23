@@ -198,40 +198,6 @@ func assertOnlyTheNamedToken(t *testing.T, requests []recordedRequest, forbidden
 	}
 }
 
-// The incident this is for: Tailscale off, the box's tailnet address refused
-// by the transport policy, and the box answered through its public admin
-// path with the named token. `sr status` says which path answered.
-func TestSRStatusReadsTheBoxThroughPublicAdminWhenTheTailnetIsOff(t *testing.T) {
-	store := peerStatusMachine(t)
-	tailscaleOffline(t)
-	box := newPublicBox(t)
-	publicURL, pin := box.servePublic(t)
-
-	// Calibration: the same entry without the token is today's red line, and
-	// the public listener is never asked.
-	setHomeEntry(t, store, srServerConfig{URL: "http://100.64.0.9:31415", PublicURL: publicURL, Fingerprint: pin})
-	got := runPeerStatus(t, store, nil)
-	if !tailscaleRefusal.MatchString(got) || len(box.seen()) != 0 {
-		t.Fatalf("without publicAdminToken: %d public requests\n%s", len(box.seen()), got)
-	}
-
-	setHomeEntry(t, store, publicEntry("http://100.64.0.9:31415", publicURL, pin))
-	got = runPeerStatus(t, store, nil)
-	for _, want := range []string{"Server: home (via public admin, " + publicURL + ")", "boxcodex@example.com", "boxclaude", "(3 accounts)"} {
-		if !strings.Contains(got, want) {
-			t.Fatalf("status output missing %q:\n%s", want, got)
-		}
-	}
-	if strings.Contains(got, testNamedAdminToken) || strings.Contains(got, "Tailscale is offline") && !strings.Contains(got, "via public admin") {
-		t.Fatalf("output:\n%s", got)
-	}
-	requests := box.seen()
-	assertOnlyTheNamedToken(t, requests)
-	if requests[0].path != "/_subrouter/usage-status" || requests[0].method != http.MethodGet {
-		t.Fatalf("public request = %s %s", requests[0].method, requests[0].path)
-	}
-}
-
 // `sr server status <name>` takes the same path, and an entry recorded with a
 // Tailscale node ID is not stopped by a heal that cannot find the node off
 // the tailnet.
@@ -291,7 +257,7 @@ func TestPublicAdminIsTriedOnlyWhenThePrivateURLIsUnreachable(t *testing.T) {
 
 // A tailnet that `tailscale status` calls up but that black-holes the SYN (a
 // VPN kill switch): the private dial is bounded when a public path stands
-// behind it, so `sr status`'s 5 s budget still reaches the box.
+// behind it, so the read still reaches the box.
 func TestABlackHoledPrivateDialLeavesThePublicPathTime(t *testing.T) {
 	store := peerStatusMachine(t)
 	public := newPublicBox(t)
@@ -302,9 +268,11 @@ func TestABlackHoledPrivateDialLeavesThePublicPathTime(t *testing.T) {
 		return nil, ctx.Err()
 	}}
 	started := time.Now()
-	got := runPeerStatus(t, store, &http.Client{Transport: blackHole})
-	if !strings.Contains(got, "Server: home (via public admin, "+publicURL+")") || !strings.Contains(got, "boxcodex@example.com") {
-		t.Fatalf("a black-holed private dial left no time for the public path (%s):\n%s", time.Since(started), got)
+	var out bytes.Buffer
+	runner := srRunner{program: "sr", store: store, in: strings.NewReader(""), out: &out, errOut: &out, client: &http.Client{Transport: blackHole}}
+	err := runner.run(context.Background(), []string{"server", "status", "home"})
+	if got := out.String(); err != nil || !strings.Contains(got, "Server: home (via public admin, "+publicURL+")") || !strings.Contains(got, "boxcodex@example.com") {
+		t.Fatalf("a black-holed private dial left no time for the public path (%s): %v\n%s", time.Since(started), err, got)
 	}
 }
 

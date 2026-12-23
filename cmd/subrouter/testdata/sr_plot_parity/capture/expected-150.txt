@@ -25,6 +25,4 @@
   acct8035                         14%  in   2.1h
   acct7415                         35%  in   2.1h
   acct7769                         40%  in   7.7h
-  this machine's peer link to boxb is failing (dial tcp 203.0.113.10:31416: i/o timeout); its
-    accounts are in the numbers via boxb
 

@@ -9,7 +9,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -32,7 +31,6 @@ import (
 	"github.com/discordwell/subrouter/internal/broker"
 	"github.com/discordwell/subrouter/internal/proxy"
 	"github.com/discordwell/subrouter/selectacct"
-	"github.com/discordwell/subrouter/session"
 	"github.com/mattn/go-runewidth"
 )
 
@@ -509,323 +507,6 @@ func TestGenericRemoveStillRemovesKimiAPIKeyAccounts(t *testing.T) {
 	}
 }
 
-func TestLocalKimiStatusRefreshesBeforeFetchingUsage(t *testing.T) {
-	root := t.TempDir()
-	t.Setenv("HOME", filepath.Join(root, "home"))
-	t.Setenv("SUBROUTER_STATE_DIR", filepath.Join(root, "state"))
-	store := &refreshingKimiUsageStore{needsRefresh: true}
-	runner := srRunner{
-		store: accounts.CodexStore{Dir: filepath.Join(root, "codex", "accounts")},
-		kimi:  store,
-	}
-	rows, err := runner.fetchUsageRows(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if store.fetchedToken != "fresh" {
-		t.Fatal("local Kimi status fetched usage with the stale access token")
-	}
-	if store.preflights != 1 || store.refreshes != 1 {
-		t.Fatalf("Kimi refresh preflights=%d refreshes=%d, want 1/1", store.preflights, store.refreshes)
-	}
-	found := false
-	for _, row := range rows {
-		if row.email == "kimi-subscription:work" && row.err == nil {
-			found = true
-		}
-	}
-	if !found {
-		t.Fatal("refreshed Kimi status row is missing")
-	}
-}
-
-func TestStatusRefreshPublishesAndReturnsCommittedAccountWithPostCommitError(t *testing.T) {
-	store := accounts.CodexStore{Dir: filepath.Join(t.TempDir(), "accounts")}
-	original := baseaccount.Account{ID: "kimi-code", Provider: baseaccount.ProviderKimi, AuthMode: baseaccount.AuthModeOAuth, Token: "stale"}
-	committed := original
-	committed.Token = "fresh"
-	postCommitErr := errors.New("post-commit lock release failed")
-	runner := srRunner{store: store, client: http.DefaultClient}
-
-	got, err := runner.refreshStatusOAuthAccount(t.Context(), original, committedRefreshErrorRefresher{
-		refreshed: committed,
-		err:       postCommitErr,
-	})
-	if !errors.Is(err, postCommitErr) {
-		t.Fatalf("status refresh error = %v, want post-commit error", err)
-	}
-	if got.Token != "fresh" {
-		t.Fatalf("status refresh returned token %q, want committed token", got.Token)
-	}
-	if _, statErr := os.Stat(filepath.Join(store.StoreDir(), ".account-generation")); statErr != nil {
-		t.Fatalf("committed refresh was not published: %v", statErr)
-	}
-}
-
-func TestLocalProviderStatusDoesNotPublishFreshOAuthCredentials(t *testing.T) {
-	root := t.TempDir()
-	store := accounts.CodexStore{Dir: filepath.Join(root, "codex", "accounts")}
-	t.Setenv("HOME", filepath.Join(root, "home"))
-	t.Setenv("SUBROUTER_STATE_DIR", filepath.Join(root, "state"))
-
-	kimi := &refreshingKimiUsageStore{preflightToken: "current-kimi"}
-	grok := &fakeGrokStore{account: baseaccount.Account{
-		ID: "grok-subscription", Provider: baseaccount.ProviderGrok,
-		AuthMode: baseaccount.AuthModeOAuth, Token: "fresh-grok",
-	}}
-	if _, err := (srRunner{store: store, kimi: kimi, grok: grok}).fetchUsageRows(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	if kimi.preflights != 1 || kimi.refreshes != 0 {
-		t.Fatalf("Kimi preflights=%d refreshes=%d, want 1/0", kimi.preflights, kimi.refreshes)
-	}
-	if kimi.fetchedToken != "current-kimi" {
-		t.Fatalf("Kimi status used %q, want the credential returned by preflight", kimi.fetchedToken)
-	}
-	if grok.preflights != 1 || grok.refreshes != 0 {
-		t.Fatalf("Grok preflights=%d refreshes=%d, want 1/0", grok.preflights, grok.refreshes)
-	}
-	if _, err := os.Stat(filepath.Join(store.StoreDir(), ".account-generation")); !os.IsNotExist(err) {
-		t.Fatalf("fresh provider status published an account generation: %v", err)
-	}
-}
-
-func TestLocalClaudeStatusRefreshPublishesBeforeUsageAndReloadsAccount(t *testing.T) {
-	root := t.TempDir()
-	t.Setenv("HOME", filepath.Join(root, "home"))
-	t.Setenv("SUBROUTER_STATE_DIR", filepath.Join(root, "state"))
-	store := accounts.DefaultCodexStore()
-	claudeStore := agentclaude.DefaultStore()
-	profile := seedClaudeStatusCredential(t, claudeStore, "primary", agentclaude.CredentialInfo{
-		AccessToken: "stale-access", RefreshToken: "stale-refresh",
-		ExpiresAt: time.Now().Add(-time.Hour).UnixMilli(), SubscriptionType: "pro",
-	})
-
-	ref, err := proxy.OpenAccountRef(store, claudeStore, http.DefaultClient)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := accountToken(ref.All(), accounts.ProviderClaude, profile.Name); got != "stale-access" {
-		t.Fatalf("initial Claude token = %q, want stale-access", got)
-	}
-
-	var refreshCalls, usageCalls atomic.Int32
-	client := &http.Client{Transport: srRoundTripFunc(func(req *http.Request) (*http.Response, error) {
-		switch req.URL.Path {
-		case "/v1/oauth/token":
-			refreshCalls.Add(1)
-			return srJSONResponse(req, http.StatusOK, `{"access_token":"fresh-access","refresh_token":"fresh-refresh","expires_in":3600}`), nil
-		case "/api/oauth/usage":
-			usageCalls.Add(1)
-			if got := req.Header.Get("Authorization"); got != "Bearer fresh-access" {
-				return nil, fmt.Errorf("Claude usage authorization = %q, want refreshed access token", got)
-			}
-			if _, err := os.Stat(filepath.Join(store.StoreDir(), ".account-generation")); err != nil {
-				return nil, fmt.Errorf("Claude refresh was not published before usage: %w", err)
-			}
-			lockCtx, cancel := context.WithTimeout(req.Context(), time.Second)
-			defer cancel()
-			if err := proxy.PublishAccountDiskMutation(lockCtx, store.StoreDir(), func() (bool, error) {
-				return false, nil
-			}); err != nil {
-				return nil, fmt.Errorf("Claude usage ran while account transaction remained locked: %w", err)
-			}
-			return srJSONResponse(req, http.StatusOK, `{"seven_day_oauth_apps":{"utilization":0.1,"resets_at":""}}`), nil
-		default:
-			return nil, fmt.Errorf("unexpected Claude status request %s %s", req.Method, req.URL)
-		}
-	})}
-
-	rows, err := (srRunner{store: store, client: client}).fetchUsageRows(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if row := usageRowFor(rows, accounts.ProviderClaude, profile.Name); row == nil || row.err != nil {
-		t.Fatalf("refreshed Claude status row = %+v", row)
-	}
-	if refreshCalls.Load() != 1 || usageCalls.Load() != 1 {
-		t.Fatalf("Claude status calls refresh=%d usage=%d, want 1/1", refreshCalls.Load(), usageCalls.Load())
-	}
-	daemon := (proxy.Server{AccountRef: ref, AdminToken: "test-admin"}).Handler()
-	request := httptest.NewRequest(http.MethodGet, "/_subrouter/accounts", nil)
-	request.Header.Set("Authorization", "Bearer test-admin")
-	response := httptest.NewRecorder()
-	daemon.ServeHTTP(response, request)
-	if response.Code != http.StatusOK {
-		t.Fatalf("daemon account lookup status = %d, body = %s", response.Code, response.Body.String())
-	}
-	if got := accountToken(ref.All(), accounts.ProviderClaude, profile.Name); got != "fresh-access" {
-		t.Fatalf("generation-triggered daemon reload token = %q, want fresh-access", got)
-	}
-}
-
-func TestLocalClaudeStatusDoesNotPublishFreshCredential(t *testing.T) {
-	root := t.TempDir()
-	t.Setenv("HOME", filepath.Join(root, "home"))
-	t.Setenv("SUBROUTER_STATE_DIR", filepath.Join(root, "state"))
-	store := accounts.DefaultCodexStore()
-	claudeStore := agentclaude.DefaultStore()
-	profile := seedClaudeStatusCredential(t, claudeStore, "fresh", agentclaude.CredentialInfo{
-		AccessToken: "current-access", RefreshToken: "current-refresh",
-		ExpiresAt: time.Now().Add(time.Hour).UnixMilli(), SubscriptionType: "max",
-	})
-
-	client := &http.Client{Transport: srRoundTripFunc(func(req *http.Request) (*http.Response, error) {
-		if req.URL.Path != "/api/oauth/usage" {
-			return nil, fmt.Errorf("fresh Claude credential made unexpected request %s %s", req.Method, req.URL)
-		}
-		return srJSONResponse(req, http.StatusOK, `{"seven_day_oauth_apps":{"utilization":0.1,"resets_at":""}}`), nil
-	})}
-	rows, err := (srRunner{store: store, client: client}).fetchUsageRows(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if row := usageRowFor(rows, accounts.ProviderClaude, profile.Name); row == nil || row.err != nil {
-		t.Fatalf("fresh Claude status row = %+v", row)
-	}
-	if _, err := os.Stat(filepath.Join(store.StoreDir(), ".account-generation")); !os.IsNotExist(err) {
-		t.Fatalf("fresh Claude status published an account generation: %v", err)
-	}
-}
-
-// A Claude Max account with no `five_hour` bucket, no Fable meter, and a Fable
-// probe that answers a headerless 429, with 4% of its week left three days
-// from the roll. The daemon routes it (PATCHES §62), so `sr status` must not
-// call it not routable.
-func TestLocalClaudeStatusRoutesAnAccountWithNoFiveHourOrFableReading(t *testing.T) {
-	root := t.TempDir()
-	t.Setenv("HOME", filepath.Join(root, "home"))
-	t.Setenv("SUBROUTER_STATE_DIR", filepath.Join(root, "state"))
-	store := accounts.DefaultCodexStore()
-	claudeStore := agentclaude.DefaultStore()
-	profile := seedClaudeStatusCredential(t, claudeStore, "pixel", agentclaude.CredentialInfo{
-		AccessToken: "current-access", RefreshToken: "current-refresh",
-		ExpiresAt: time.Now().Add(time.Hour).UnixMilli(), SubscriptionType: "max",
-	})
-	roll := time.Now().Add(72 * time.Hour).UTC().Format(time.RFC3339)
-	client := &http.Client{Transport: srRoundTripFunc(func(req *http.Request) (*http.Response, error) {
-		switch req.URL.Path {
-		case "/api/oauth/usage":
-			return srJSONResponse(req, http.StatusOK, `{"five_hour":null,"seven_day":{"utilization":96,"resets_at":"`+roll+`"},"seven_day_oauth_apps":null}`), nil
-		case "/v1/messages":
-			return srJSONResponse(req, http.StatusTooManyRequests, `{"type":"error","error":{"type":"rate_limit_error"}}`), nil
-		default:
-			return nil, fmt.Errorf("unexpected Claude status request %s %s", req.Method, req.URL)
-		}
-	})}
-	rows, err := (srRunner{store: store, client: client}).fetchUsageRows(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	row := usageRowFor(rows, accounts.ProviderClaude, profile.Name)
-	if row == nil || row.err != nil {
-		t.Fatalf("Claude status row = %+v", row)
-	}
-	if got := compactPickReason(*row); got != "4% left" {
-		t.Fatalf("sr status reads %q, want \"4%% left\": the daemon routes this account", got)
-	}
-}
-
-func TestLocalClaudeStatusPublicationFailurePreventsRefresh(t *testing.T) {
-	root := t.TempDir()
-	t.Setenv("HOME", filepath.Join(root, "home"))
-	t.Setenv("SUBROUTER_STATE_DIR", filepath.Join(root, "state"))
-	store := accounts.DefaultCodexStore()
-	claudeStore := agentclaude.DefaultStore()
-	profile := seedClaudeStatusCredential(t, claudeStore, "blocked", agentclaude.CredentialInfo{
-		AccessToken: "stale-access", RefreshToken: "stale-refresh",
-		ExpiresAt: time.Now().Add(-time.Hour).UnixMilli(),
-	})
-	if err := os.MkdirAll(filepath.Join(store.StoreDir(), ".account-generation"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-
-	var requests atomic.Int32
-	client := &http.Client{Transport: srRoundTripFunc(func(req *http.Request) (*http.Response, error) {
-		requests.Add(1)
-		return nil, fmt.Errorf("credential request ran after publication failure: %s", req.URL)
-	})}
-	rows, err := (srRunner{store: store, client: client}).fetchUsageRows(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if row := usageRowFor(rows, accounts.ProviderClaude, profile.Name); row == nil || row.err == nil {
-		t.Fatalf("Claude publication failure row = %+v", row)
-	}
-	if requests.Load() != 0 {
-		t.Fatalf("Claude publication failure made %d credential requests, want 0", requests.Load())
-	}
-	credential, err := claudeStore.ReadCredential(t.Context(), claudeStore.ClaudeConfigDir(profile.Name))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if credential == nil || credential.AccessToken != "stale-access" || credential.RefreshToken != "stale-refresh" {
-		t.Fatalf("credential changed after publication failure: %+v", credential)
-	}
-}
-
-// The hint under a Claude row of `sr status` names the repair for the login
-// that profile really holds, with its own name, through the real status read
-// (PATCHES §36): the OAuth profile whose refresh the provider refused is signed
-// in again with `addr`, and both setup tokens -- the expired one and the one
-// whose 401 says nothing about its kind -- are re-minted with `add`.
-func TestLocalClaudeStatusHintNamesTheRepairForTheLogin(t *testing.T) {
-	root := t.TempDir()
-	t.Setenv("HOME", filepath.Join(root, "home"))
-	t.Setenv("SUBROUTER_STATE_DIR", filepath.Join(root, "state"))
-	t.Setenv("COLUMNS", "200")
-	// Every credential read also asks the keychain. Answer "no such item" from
-	// a stub so the test never reaches the real one.
-	bin := filepath.Join(root, "bin")
-	if err := os.MkdirAll(bin, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(bin, "security"), []byte("#!/bin/sh\nexit 44\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	store := accounts.DefaultCodexStore()
-	claudeStore := agentclaude.DefaultStore()
-	seedClaudeStatusCredential(t, claudeStore, "seven-alpha", agentclaude.CredentialInfo{
-		AccessToken: "dead-access", RefreshToken: "dead-refresh",
-		ExpiresAt: time.Now().Add(-time.Hour).UnixMilli(),
-	})
-	seedClaudeStatusCredential(t, claudeStore, "year-token", agentclaude.SetupTokenCredential(testSetupToken, time.Now()))
-	seedClaudeStatusCredential(t, claudeStore, "old-token", agentclaude.SetupTokenCredential(testSetupToken, time.Now().AddDate(-2, 0, 0)))
-
-	client := &http.Client{Transport: srRoundTripFunc(func(req *http.Request) (*http.Response, error) {
-		if req.URL.Path == "/v1/oauth/token" {
-			return srJSONResponse(req, http.StatusBadRequest, `{"error":"invalid_grant","error_description":"Refresh token not found or invalid"}`), nil
-		}
-		return srJSONResponse(req, http.StatusUnauthorized, `{"type":"error","error":{"type":"authentication_error"}}`), nil
-	})}
-	rows, err := (srRunner{store: store, client: client}).fetchUsageRows(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Calibration: the year-long token failed with a bare 401, so only the
-	// credential kind the row carries can name `add` for it.
-	if row := usageRowFor(rows, accounts.ProviderClaude, "year-token"); row == nil || row.err == nil ||
-		strings.Contains(row.err.Error(), "setup token") || !authErrorNeedsReadd(row.err) {
-		t.Fatalf("year-token row = %+v, want a re-add error that does not name the setup token", row)
-	}
-	var out bytes.Buffer
-	displayUsageRows(&out, "sr", rows, false)
-	text := out.String()
-	for _, want := range []string{
-		"(re-auth with: sr claude addr seven-alpha)",
-		"(re-add with: sr claude add year-token)",
-		"(re-add with: sr claude add old-token)",
-	} {
-		if !strings.Contains(text, want) {
-			t.Fatalf("status output missing %q:\n%s", want, text)
-		}
-	}
-	if strings.Contains(text, "sr add claude") || strings.Contains(text, "on that server") {
-		t.Fatalf("a local profile's hint names the wrong command:\n%s", text)
-	}
-}
-
 func seedClaudeStatusCredential(t *testing.T, store agentclaude.Store, name string, credential agentclaude.CredentialInfo) agentclaude.Profile {
 	t.Helper()
 	if _, err := store.CreateProfile(name); err != nil {
@@ -871,36 +552,6 @@ func accountToken(all []baseaccount.Account, provider accounts.Provider, account
 		}
 	}
 	return ""
-}
-
-func TestLocalKimiStatusSeparatesPartialSourceErrorFromHealthyAccount(t *testing.T) {
-	root := t.TempDir()
-	t.Setenv("HOME", filepath.Join(root, "home"))
-	t.Setenv("SUBROUTER_STATE_DIR", root)
-	runner := srRunner{
-		store: accounts.CodexStore{Dir: filepath.Join(root, "codex", "accounts")},
-		kimi:  partialKimiUsageStore{},
-	}
-	rows, err := runner.fetchUsageRows(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	var sourceErrors, healthy int
-	for _, row := range rows {
-		switch row.email {
-		case "kimi":
-			if row.err != nil && row.displayAccount == "credential source" && !row.active {
-				sourceErrors++
-			}
-		case "kimi-subscription:healthy":
-			if row.err == nil {
-				healthy++
-			}
-		}
-	}
-	if sourceErrors != 1 || healthy != 1 {
-		t.Fatalf("partial Kimi rows = source-errors:%d healthy:%d", sourceErrors, healthy)
-	}
 }
 
 func TestKimiListPrintsHealthyProfilesAlongsidePartialWarning(t *testing.T) {
@@ -953,66 +604,6 @@ func TestKimiListMarksInteractiveCLICredentialNotRouted(t *testing.T) {
 	}
 }
 
-func TestFetchUsageRowsExcludesKimiCLICredentialWithoutRefreshingIt(t *testing.T) {
-	root := t.TempDir()
-	kimiHome := filepath.Join(root, "kimi-home")
-	t.Setenv("HOME", filepath.Join(root, "home"))
-	t.Setenv("KIMI_CODE_HOME", kimiHome)
-	t.Setenv("SUBROUTER_STATE_DIR", filepath.Join(root, "state"))
-	path := filepath.Join(kimiHome, "credentials", "kimi-code.json")
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	before := []byte(`{"access_token":"cli-stale","refresh_token":"cli-refresh","expires_at":1}`)
-	if err := os.WriteFile(path, before, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	requests := 0
-	client := &http.Client{Transport: srRoundTripFunc(func(*http.Request) (*http.Response, error) {
-		requests++
-		return nil, errors.New("unexpected network request")
-	})}
-	runner := srRunner{store: accounts.CodexStore{Dir: filepath.Join(root, "codex", "accounts")}, client: client}
-	rows, err := runner.fetchUsageRows(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, row := range rows {
-		if row.provider == accounts.ProviderKimi && row.email == "kimi-code" {
-			t.Fatalf("status exposed non-routable interactive Kimi credential: %+v", row)
-		}
-	}
-	if requests != 0 {
-		t.Fatalf("status made %d request(s) for the CLI-only credential", requests)
-	}
-	after, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(after, before) {
-		t.Fatal("status changed the interactive Kimi CLI credential bytes")
-	}
-	var out bytes.Buffer
-	printKimiCLIOnlyStatusHint(&out, nil)
-	if !strings.Contains(out.String(), "plain 'kimi' login is direct") || !strings.Contains(out.String(), "sr kimi") {
-		t.Fatalf("status hint is not actionable: %q", out.String())
-	}
-	out.Reset()
-	printKimiCLIOnlyStatusHint(&out, []srUsageRow{{
-		email: "kimi-code", provider: accounts.ProviderKimi, authMode: accounts.AuthModeOAuth,
-	}})
-	if !strings.Contains(out.String(), "Plain 'kimi' uses the local direct login") || !strings.Contains(out.String(), "sr kimi") || strings.Contains(out.String(), "sr kimi login") {
-		t.Fatalf("status did not distinguish direct and managed Kimi launchers: %q", out.String())
-	}
-	out.Reset()
-	printKimiCLIOnlyStatusHint(&out, []srUsageRow{{
-		email: "kimi:key", provider: accounts.ProviderKimi, authMode: accounts.AuthModeAPIKey,
-	}})
-	if !strings.Contains(out.String(), "routed Subrouter Kimi key pool") || !strings.Contains(out.String(), "sr kimi") || strings.Contains(out.String(), "sr kimi login") {
-		t.Fatalf("status did not recognize an API-key-only Kimi pool: %q", out.String())
-	}
-}
-
 func (f fakeKimiUsageStore) ListAccounts(context.Context) ([]baseaccount.Account, error) {
 	return f.accounts, f.err
 }
@@ -1022,122 +613,6 @@ func (f fakeKimiUsageStore) FetchUsage(context.Context, *http.Client, baseaccoun
 		*f.fetches++
 	}
 	return f.plan, f.windows, f.err
-}
-
-func TestFetchUsageRowsDoesNotSendKimiAPIKeyToUnconfiguredVendorQuota(t *testing.T) {
-	root := t.TempDir()
-	t.Setenv("HOME", filepath.Join(root, "home"))
-	t.Setenv("SUBROUTER_STATE_DIR", filepath.Join(root, "state"))
-	store := accounts.CodexStore{Dir: filepath.Join(root, "accounts")}
-	if _, _, err := store.AddAPIKeyForProvider("gateway", "gateway-only-key", accounts.ProviderKimi); err != nil {
-		t.Fatal(err)
-	}
-	fetches := 0
-	runner := srRunner{store: store, kimi: fakeKimiUsageStore{fetches: &fetches}}
-	rows, err := runner.fetchUsageRows(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	var found bool
-	for _, row := range rows {
-		if row.provider == accounts.ProviderKimi && row.authMode == accounts.AuthModeAPIKey {
-			found = true
-			break
-		}
-	}
-	if !found {
-		t.Fatalf("Kimi API-key row is missing: %+v", rows)
-	}
-	if fetches != 0 {
-		t.Fatalf("standalone status sent Kimi API key to vendor quota endpoint %d time(s)", fetches)
-	}
-}
-
-func TestAutoImportIfEmptySkipsProviderOnlyOAuthInstallations(t *testing.T) {
-	for _, test := range []struct {
-		name string
-		kimi srKimiUsageStore
-		grok srGrokStore
-	}{
-		{
-			name: "Kimi",
-			kimi: fakeKimiUsageStore{accounts: []baseaccount.Account{{
-				ID: "kimi-subscription:work", Provider: baseaccount.ProviderKimi, AuthMode: baseaccount.AuthModeOAuth,
-			}}},
-		},
-		{
-			name: "Grok",
-			grok: &fakeGrokStore{account: baseaccount.Account{
-				ID: "grok-subscription", Provider: baseaccount.ProviderGrok, AuthMode: baseaccount.AuthModeOAuth,
-			}},
-		},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			root := t.TempDir()
-			t.Setenv("HOME", filepath.Join(root, "home"))
-			t.Setenv("SUBROUTER_STATE_DIR", filepath.Join(root, "state"))
-			store := accounts.CodexStore{Dir: filepath.Join(root, "codex", "accounts")}
-			var out bytes.Buffer
-			runner := srRunner{store: store, out: &out, kimi: test.kimi, grok: test.grok}
-			if err := runner.autoImportIfEmpty(t.Context()); err != nil {
-				t.Fatal(err)
-			}
-			if out.Len() != 0 {
-				t.Fatalf("provider-only status printed Codex import output: %q", out.String())
-			}
-			if _, err := os.Stat(filepath.Join(store.StoreDir(), ".account-generation")); !os.IsNotExist(err) {
-				t.Fatalf("provider-only status published a Codex mutation: %v", err)
-			}
-		})
-	}
-}
-
-func TestAutoImportIfEmptyDoesNotPublishMissingActiveCodexAuth(t *testing.T) {
-	root := t.TempDir()
-	t.Setenv("HOME", filepath.Join(root, "home"))
-	t.Setenv("CODEX_HOME", filepath.Join(root, "codex-home"))
-	t.Setenv("SUBROUTER_STATE_DIR", filepath.Join(root, "state"))
-	store := accounts.CodexStore{Dir: filepath.Join(root, "codex", "accounts")}
-	var out bytes.Buffer
-	runner := srRunner{
-		store: store, out: &out,
-		kimi: fakeKimiUsageStore{},
-		grok: &fakeGrokStore{},
-	}
-	if err := runner.autoImportIfEmpty(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	if out.Len() != 0 {
-		t.Fatalf("missing active auth printed false import success: %q", out.String())
-	}
-	if _, err := os.Stat(filepath.Join(store.StoreDir(), ".account-generation")); !os.IsNotExist(err) {
-		t.Fatalf("missing active auth published a mutation: %v", err)
-	}
-}
-
-func TestAutoImportIfEmptyDoesNotPublishNonOAuthActiveCodexAuth(t *testing.T) {
-	root := t.TempDir()
-	t.Setenv("HOME", filepath.Join(root, "home"))
-	t.Setenv("SUBROUTER_STATE_DIR", filepath.Join(root, "state"))
-	if err := accounts.WriteActiveCodexAuth(accounts.CodexAuthFile{OpenAIAPIKey: "sk-test"}); err != nil {
-		t.Fatal(err)
-	}
-	store := accounts.CodexStore{Dir: filepath.Join(root, "codex", "accounts")}
-	var out bytes.Buffer
-	runner := srRunner{
-		store: store, out: &out,
-		kimi: fakeKimiUsageStore{},
-		grok: &fakeGrokStore{},
-	}
-	if err := runner.autoImportIfEmpty(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	if out.Len() != 0 {
-		t.Fatalf("non-OAuth auth printed false import success: %q", out.String())
-	}
-	if _, err := os.Stat(filepath.Join(store.StoreDir(), ".account-generation")); !os.IsNotExist(err) {
-		t.Fatalf("non-OAuth auth published a mutation: %v", err)
-	}
 }
 
 func TestImportActiveRejectsMissingAuthBeforePublishingGeneration(t *testing.T) {
@@ -1157,133 +632,11 @@ func TestImportActiveRejectsMissingAuthBeforePublishingGeneration(t *testing.T) 
 	}
 }
 
-func TestFetchUsageRowsIncludesLocalKimiSubscription(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("SUBROUTER_SESSIONS", session.DefaultStorePath())
-	windows := []accounts.UsageWindow{
-		{Name: "weekly", UsedPercent: 25, LimitWindowSeconds: int64((7 * 24 * time.Hour) / time.Second), ResetAfterSeconds: 2 * 24 * 60 * 60},
-		{Name: "5h", UsedPercent: 40, LimitWindowSeconds: int64((5 * time.Hour) / time.Second), ResetAfterSeconds: 2 * 60 * 60},
-	}
-	runner := srRunner{
-		store:  accounts.CodexStore{Dir: filepath.Join(home, ".codex", "accounts")},
-		client: &http.Client{Timeout: time.Second},
-		kimi: fakeKimiUsageStore{
-			accounts: []baseaccount.Account{{ID: "kimi-code", Provider: baseaccount.ProviderKimi, AuthMode: baseaccount.AuthModeOAuth}},
-			plan:     "subscription", windows: windows,
-		},
-	}
-	rows, err := runner.fetchUsageRows(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, row := range rows {
-		if row.provider != accounts.ProviderKimi {
-			continue
-		}
-		if row.email != "kimi-code" || row.active || row.planType != "subscription" {
-			t.Fatalf("Kimi row metadata = %+v", row)
-		}
-		if !row.sessionsKnown {
-			t.Fatal("Kimi row did not distinguish ready from an assigned session")
-		}
-		if !slices.Equal(row.windows, windows) {
-			t.Fatalf("Kimi windows = %+v, want %+v", row.windows, windows)
-		}
-		return
-	}
-	t.Fatal("local Kimi subscription row is missing")
-}
-
-func TestFetchUsageRowsKeepsMultipleKimiAccountsDistinct(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	runner := srRunner{
-		store:  accounts.CodexStore{Dir: filepath.Join(home, ".codex", "accounts")},
-		client: &http.Client{Timeout: time.Second},
-		kimi: fakeKimiUsageStore{
-			accounts: []baseaccount.Account{
-				{ID: "kimi-code:first", Provider: baseaccount.ProviderKimi, AuthMode: baseaccount.AuthModeOAuth},
-				{ID: "kimi-code:second", Provider: baseaccount.ProviderKimi, AuthMode: baseaccount.AuthModeOAuth},
-			},
-			plan: "subscription",
-			windows: []accounts.UsageWindow{{
-				Name: "5h", UsedPercent: 20,
-				LimitWindowSeconds: int64((5 * time.Hour) / time.Second),
-			}},
-		},
-	}
-	rows, err := runner.fetchUsageRows(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := map[string]bool{}
-	for _, row := range rows {
-		if row.provider == accounts.ProviderKimi {
-			got[row.email] = row.planType == "subscription" && len(row.windows) == 1
-		}
-	}
-	for _, accountID := range []string{"kimi-code:first", "kimi-code:second"} {
-		if !got[accountID] {
-			t.Fatalf("Kimi account %q was lost or incompletely updated: %v", accountID, got)
-		}
-	}
-}
-
-func TestFetchUsageRowsIncludesAuthOnlyGrokSubscriptionActivity(t *testing.T) {
-	root := t.TempDir()
-	t.Setenv("HOME", filepath.Join(root, "home"))
-	t.Setenv("SUBROUTER_STATE_DIR", filepath.Join(root, "state"))
-	t.Setenv("SUBROUTER_SESSIONS", session.DefaultStorePath())
-	grokStore := &fakeGrokStore{account: baseaccount.Account{
-		ID: "grok-subscription", Provider: baseaccount.ProviderGrok,
-		AuthMode: baseaccount.AuthModeOAuth, Token: "access", Email: "person@example.com",
-	}}
-	sessions, err := session.NewStore(session.DefaultStorePath())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := sessions.Put("grok", "conversation", "grok-subscription", ""); err != nil {
-		t.Fatal(err)
-	}
-	runner := srRunner{
-		store: accounts.CodexStore{Dir: filepath.Join(root, "codex", "accounts")},
-		grok:  grokStore,
-	}
-	rows, err := runner.fetchUsageRows(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, row := range rows {
-		if row.provider != accounts.ProviderGrok || row.authMode != accounts.AuthModeOAuth {
-			continue
-		}
-		if row.email != "grok-subscription" || row.displayAccount != "person@example.com" || row.planType != "subscription" {
-			t.Fatalf("Grok row metadata = %+v", row)
-		}
-		if row.providerHealth != "stored" || row.err != nil || len(row.windows) != 0 {
-			t.Fatalf("Grok row should expose only stored auth without invented validation or quota: %+v", row)
-		}
-		if !row.sessionsKnown || row.assignedSessions != 1 || !row.active {
-			t.Fatalf("Grok activity = %+v", row)
-		}
-		rankUsageRows(rows)
-		if row.gtoRecommended || displayRecommendedForNewSession(row) {
-			t.Fatalf("unverified Grok credential was recommended: %+v", row)
-		}
-		if state := usageGridState(row); state != "active" {
-			t.Fatalf("Grok state = %q, want only observed active session", state)
-		}
-		return
-	}
-	t.Fatal("local Grok subscription row is missing")
-}
-
 func TestUnverifiedGrokStatusIsStoredAndNeverRecommended(t *testing.T) {
 	rows := []srUsageRow{{
 		email: "grok-subscription", provider: accounts.ProviderGrok,
 		authMode: accounts.AuthModeOAuth, providerHealth: "stored",
-		score: selectacct.Score{AccountID: "grok-subscription", Headroom: 1, ShortHeadroom: 1},
+		headroom: 1,
 	}}
 	rankUsageRows(rows)
 	if rows[0].gtoRecommended || displayRecommendedForNewSession(rows[0]) {
@@ -1295,70 +648,6 @@ func TestUnverifiedGrokStatusIsStoredAndNeverRecommended(t *testing.T) {
 	if color := usageGridStateColor(rows[0]); color != ansiDim {
 		t.Fatalf("Grok stored state color = %q, want informational dim", color)
 	}
-}
-
-func TestFetchUsageRowsUsesOnlyConfiguredSessionStore(t *testing.T) {
-	root := t.TempDir()
-	t.Setenv("HOME", filepath.Join(root, "home"))
-	configuredPath := filepath.Join(root, "daemon", "assignments.json")
-	t.Setenv("SUBROUTER_SESSIONS", configuredPath)
-	configured, err := session.NewStore(configuredPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := configured.Put("kimi", "configured-session", "kimi-code", ""); err != nil {
-		t.Fatal(err)
-	}
-	defaultStore, err := session.NewStore(session.DefaultStorePath())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := defaultStore.Put("kimi", "wrong-session", "someone-else", ""); err != nil {
-		t.Fatal(err)
-	}
-	runner := srRunner{
-		store: accounts.CodexStore{Dir: filepath.Join(root, "codex", "accounts")},
-		kimi: fakeKimiUsageStore{accounts: []baseaccount.Account{{
-			ID: "kimi-code", Provider: baseaccount.ProviderKimi, AuthMode: baseaccount.AuthModeOAuth,
-		}}, plan: "subscription"},
-	}
-	rows, err := runner.fetchUsageRows(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, row := range rows {
-		if row.provider == accounts.ProviderKimi {
-			if !row.sessionsKnown || row.assignedSessions != 1 || !row.active {
-				t.Fatalf("Kimi session activity = %+v", row)
-			}
-			return
-		}
-	}
-	t.Fatal("local Kimi subscription row is missing")
-}
-
-func TestFetchUsageRowsLeavesSessionsUnknownWithoutConfiguredStore(t *testing.T) {
-	root := t.TempDir()
-	t.Setenv("HOME", filepath.Join(root, "home"))
-	runner := srRunner{
-		store: accounts.CodexStore{Dir: filepath.Join(root, "codex", "accounts")},
-		kimi: fakeKimiUsageStore{accounts: []baseaccount.Account{{
-			ID: "kimi-code", Provider: baseaccount.ProviderKimi, AuthMode: baseaccount.AuthModeOAuth,
-		}}, plan: "subscription"},
-	}
-	rows, err := runner.fetchUsageRows(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, row := range rows {
-		if row.provider == accounts.ProviderKimi {
-			if row.sessionsKnown || row.active {
-				t.Fatalf("Kimi session activity was inferred without a configured store: %+v", row)
-			}
-			return
-		}
-	}
-	t.Fatal("local Kimi subscription row is missing")
 }
 
 func TestSRListReadsNativeCodexStore(t *testing.T) {
@@ -1477,15 +766,6 @@ func TestLocalAccountCommandsUseThisMachinesStoreNotALoopbackServingAPI(t *testi
 	}
 	if _, ok, err := store.FindStored("openrouter:network"); err != nil || !ok {
 		t.Fatalf("add-key did not land in this machine's store: found=%t err=%v", ok, err)
-	}
-	for _, args := range [][]string{{"status"}, nil} {
-		out.Reset()
-		if err := runner.run(t.Context(), args); err != nil {
-			t.Fatalf("%v: %v", args, err)
-		}
-		if text := out.String(); !strings.Contains(text, "disk-only") || !strings.Contains(text, "network") {
-			t.Fatalf("%v did not render this machine's accounts:\n%s", args, text)
-		}
 	}
 	if requests.Load() != 0 {
 		t.Fatalf("local account commands sent %d request(s) to the loopback daemon", requests.Load())
@@ -1820,27 +1100,6 @@ func TestHostedAddKeyRejectsRegistryProviderInsteadOfReclassifyingIt(t *testing.
 	}
 	if err == nil || !strings.Contains(err.Error(), "hosted credential storage does not support openrouter API keys") {
 		t.Fatalf("error = %v, want explicit hosted OpenRouter rejection", err)
-	}
-}
-
-func TestUsageRowsKeepProviderAPIKeysOutOfCodexSwitching(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	store := accounts.DefaultCodexStore()
-	if _, _, err := store.AddProviderAPIKey(accounts.ProviderOpenRouter, "work", "sk-or-v1-test"); err != nil {
-		t.Fatal(err)
-	}
-	runner := srRunner{store: store, client: http.DefaultClient}
-
-	rows, err := runner.fetchUsageRows(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(rows) != 1 || rows[0].provider != accounts.ProviderOpenRouter {
-		t.Fatalf("usage rows = %+v, want one OpenRouter row", rows)
-	}
-	if err := ensureUsageRowSwitchable("sr", rows[0]); err == nil {
-		t.Fatal("OpenRouter API key was switchable as an active Codex credential")
 	}
 }
 
@@ -3091,11 +2350,10 @@ func TestSRRecommendsButDoesNotSwitchWhenActiveCodexLoginIsExhausted(t *testing.
 		before[i] = read(path)
 	}
 
-	usageByToken := map[string]float64{
-		poolAlice.Tokens.AccessToken:     100,
-		personalAlice.Tokens.AccessToken: 100,
-		poolBob.Tokens.AccessToken:       1,
-	}
+	serveLocalDaemonUsage(t, []remoteServerUsageStatus{
+		codexRow("alice@example.com", true, 100, 100),
+		codexRow("bob@example.com", false, 1, 1),
+	}, true, nil)
 	newRunner := func(in string, out *bytes.Buffer) srRunner {
 		return srRunner{
 			program: "sr",
@@ -3103,10 +2361,6 @@ func TestSRRecommendsButDoesNotSwitchWhenActiveCodexLoginIsExhausted(t *testing.
 			in:      strings.NewReader(in),
 			out:     out,
 			errOut:  out,
-			client: &http.Client{Transport: srRoundTripFunc(func(req *http.Request) (*http.Response, error) {
-				used := usageByToken[strings.TrimPrefix(req.Header.Get("Authorization"), "Bearer ")]
-				return usageResponse(used), nil
-			})},
 		}
 	}
 
@@ -3171,19 +2425,19 @@ func TestSRRecommendsButDoesNotSwitchWhenActiveCodexLoginIsExhausted(t *testing.
 func TestRecommendOverExhaustedActiveReadsOnlyTheActiveCodexRow(t *testing.T) {
 	oauth := accounts.AuthModeOAuth
 	bob := srUsageRow{email: "bob@example.com", provider: accounts.ProviderCodex, authMode: oauth, gtoRecommended: true,
-		score: selectacct.Score{AccountID: "bob@example.com", Headroom: 0.9, ShortHeadroom: 0.9}}
+		headroom: 0.9}
 	claudeSpent := srUsageRow{email: "work", provider: accounts.ProviderClaude, authMode: oauth, active: true,
-		score: selectacct.Score{AccountID: "work"}}
+		headroom: 0}
 	aliceFresh := srUsageRow{email: "alice@example.com", provider: accounts.ProviderCodex, authMode: oauth, active: true,
-		score: selectacct.Score{AccountID: "alice@example.com", Headroom: 0.8, ShortHeadroom: 0.8}}
+		headroom: 0.8}
 	aliceSpent := srUsageRow{email: "alice@example.com", provider: accounts.ProviderCodex, authMode: oauth, active: true,
-		score: selectacct.Score{AccountID: "alice@example.com"}}
+		headroom: 0}
 	// gtoRecommended marks one row per provider heading: with every Codex row
 	// spent, the recommended row is a Claude profile ~/.codex cannot hold, and
 	// the recommendation must not name it (recommendedForNewSession refuses
 	// non-Codex rows).
 	claudeFresh := srUsageRow{email: "spare", provider: accounts.ProviderClaude, authMode: oauth, gtoRecommended: true,
-		score: selectacct.Score{AccountID: "spare", Headroom: 0.9, ShortHeadroom: 0.9}}
+		headroom: 0.9}
 	for _, tc := range []struct {
 		name string
 		rows []srUsageRow
@@ -3233,7 +2487,6 @@ func TestSRViewsNeverImportThePersonalCodexLogin(t *testing.T) {
 				in:      strings.NewReader(""),
 				out:     &out,
 				errOut:  &out,
-				kimi:    fakeKimiUsageStore{},
 				grok:    &fakeGrokStore{},
 				client: &http.Client{Transport: srRoundTripFunc(func(*http.Request) (*http.Response, error) {
 					return usageResponse(1), nil
@@ -3278,20 +2531,16 @@ func TestSRPickSwitchesToRecommendedAccount(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	usageByToken := map[string]float64{
-		activeAuth.Tokens.AccessToken: 80,
-		bestAuth.Tokens.AccessToken:   1,
-	}
+	serveLocalDaemonUsage(t, []remoteServerUsageStatus{
+		codexRow("alice@example.com", true, 0, 80),
+		codexRow("bob@example.com", false, 0, 1),
+	}, true, nil)
 	var out bytes.Buffer
 	runner := srRunner{
 		store:  store,
 		in:     strings.NewReader(""),
 		out:    &out,
 		errOut: &out,
-		client: &http.Client{Transport: srRoundTripFunc(func(req *http.Request) (*http.Response, error) {
-			used := usageByToken[strings.TrimPrefix(req.Header.Get("Authorization"), "Bearer ")]
-			return usageResponse(used), nil
-		})},
 	}
 
 	if err := runner.run(context.Background(), []string{"pick"}); err != nil {
@@ -3337,15 +2586,13 @@ func TestSRPickSucceedsWhenRecommendedActiveHasQuota(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	serveLocalDaemonUsage(t, []remoteServerUsageStatus{codexRow("alice@example.com", true, 20, 20)}, true, nil)
 	var out bytes.Buffer
 	runner := srRunner{
 		store:  store,
 		in:     strings.NewReader(""),
 		out:    &out,
 		errOut: &out,
-		client: &http.Client{Transport: srRoundTripFunc(func(req *http.Request) (*http.Response, error) {
-			return usageResponseWindows(20, 20), nil
-		})},
 	}
 
 	if err := runner.run(context.Background(), []string{"pick"}); err != nil {
@@ -3373,15 +2620,13 @@ func TestSRPickFailsWhenNoRecommendedAccountHasQuota(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	serveLocalDaemonUsage(t, []remoteServerUsageStatus{codexRow("alice@example.com", true, 100, 100)}, true, nil)
 	var out bytes.Buffer
 	runner := srRunner{
 		store:  store,
 		in:     strings.NewReader(""),
 		out:    &out,
 		errOut: &out,
-		client: &http.Client{Transport: srRoundTripFunc(func(req *http.Request) (*http.Response, error) {
-			return usageResponseWindows(100, 100), nil
-		})},
 	}
 
 	err := runner.run(context.Background(), []string{"pick"})
@@ -3421,15 +2666,13 @@ func TestSRDefaultShowsCookedAccountAndDoesNotPromptWhenAllCooked(t *testing.T) 
 		t.Fatal(err)
 	}
 
+	serveLocalDaemonUsage(t, []remoteServerUsageStatus{codexRow("alice@example.com", true, 0, 100)}, true, nil)
 	var out bytes.Buffer
 	runner := srRunner{
 		store:  store,
 		in:     strings.NewReader(""),
 		out:    &out,
 		errOut: &out,
-		client: &http.Client{Transport: srRoundTripFunc(func(req *http.Request) (*http.Response, error) {
-			return usageResponseWindows(0, 100), nil
-		})},
 	}
 
 	if err := runner.run(context.Background(), nil); err != nil {
@@ -3467,15 +2710,13 @@ func TestSRDefaultShowsTemporarilyCookedAccountWhenShortWindowConsumed(t *testin
 		t.Fatal(err)
 	}
 
+	serveLocalDaemonUsage(t, []remoteServerUsageStatus{codexRow("alice@example.com", true, 100, 55)}, true, nil)
 	var out bytes.Buffer
 	runner := srRunner{
 		store:  store,
 		in:     strings.NewReader("\n"),
 		out:    &out,
 		errOut: &out,
-		client: &http.Client{Transport: srRoundTripFunc(func(req *http.Request) (*http.Response, error) {
-			return usageResponseWindows(100, 55), nil
-		})},
 	}
 
 	if err := runner.run(context.Background(), nil); err != nil {
@@ -3547,19 +2788,16 @@ func TestSRInteractiveRefusesTemporarilyCookedSelection(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	serveLocalDaemonUsage(t, []remoteServerUsageStatus{
+		codexRow("active@example.com", true, 0, 20),
+		codexRow("temp@example.com", false, 100, 20),
+	}, true, nil)
 	var out bytes.Buffer
 	runner := srRunner{
 		store:  store,
 		in:     strings.NewReader("2\n"),
 		out:    &out,
 		errOut: &out,
-		client: &http.Client{Transport: srRoundTripFunc(func(req *http.Request) (*http.Response, error) {
-			token := strings.TrimPrefix(req.Header.Get("Authorization"), "Bearer ")
-			if token == tempCookedAuth.Tokens.AccessToken {
-				return usageResponseWindows(100, 20), nil
-			}
-			return usageResponseWindows(0, 20), nil
-		})},
 	}
 
 	err := runner.run(context.Background(), nil)
@@ -3606,19 +2844,16 @@ func TestSRInteractiveRefusesCookedSelection(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	serveLocalDaemonUsage(t, []remoteServerUsageStatus{
+		codexRow("active@example.com", true, 0, 0),
+		codexRow("cooked@example.com", false, 0, 100),
+	}, true, nil)
 	var out bytes.Buffer
 	runner := srRunner{
 		store:  store,
 		in:     strings.NewReader("2\n"),
 		out:    &out,
 		errOut: &out,
-		client: &http.Client{Transport: srRoundTripFunc(func(req *http.Request) (*http.Response, error) {
-			token := strings.TrimPrefix(req.Header.Get("Authorization"), "Bearer ")
-			if token == cookedAuth.Tokens.AccessToken {
-				return usageResponseWindows(0, 100), nil
-			}
-			return usageResponseWindows(0, 0), nil
-		})},
 	}
 
 	err := runner.run(context.Background(), nil)
@@ -3665,15 +2900,16 @@ func TestSRSwitchRefusesCookedAccount(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	serveLocalDaemonUsage(t, []remoteServerUsageStatus{
+		codexRow("active@example.com", true, 0, 0),
+		codexRow("cooked@example.com", false, 0, 100),
+	}, true, nil)
 	var out bytes.Buffer
 	runner := srRunner{
 		store:  store,
 		in:     strings.NewReader(""),
 		out:    &out,
 		errOut: &out,
-		client: &http.Client{Transport: srRoundTripFunc(func(req *http.Request) (*http.Response, error) {
-			return usageResponseWindows(0, 100), nil
-		})},
 	}
 
 	err := runner.run(context.Background(), []string{"switch", "cooked@example.com"})
@@ -3702,36 +2938,24 @@ func TestSRRankRowsKeepsAPIKeyAsFallback(t *testing.T) {
 		{
 			email:    "apikey:paid",
 			authMode: accounts.AuthModeAPIKey,
-			score:    selectacct.Score{AccountID: "apikey:paid", Headroom: 1, ShortHeadroom: 1},
+			headroom: 1,
 		},
 		{
-			email:    "later@example.com",
+			email:    "fuller@example.com",
 			authMode: accounts.AuthModeOAuth,
-			score: selectacct.Score{
-				AccountID:              "later@example.com",
-				Headroom:               1,
-				ShortHeadroom:          1,
-				ShortResetAfterSeconds: int64((5 * time.Hour) / time.Second),
-				ExpiryPressure:         1 / float64((5*time.Hour)/time.Second),
-			},
+			headroom: 1,
 		},
 		{
-			email:    "soon@example.com",
+			email:    "emptier@example.com",
 			authMode: accounts.AuthModeOAuth,
-			score: selectacct.Score{
-				AccountID:              "soon@example.com",
-				Headroom:               0.90,
-				ShortHeadroom:          0.90,
-				ShortResetAfterSeconds: int64((2 * time.Hour) / time.Second),
-				ExpiryPressure:         0.90 / float64((2*time.Hour)/time.Second),
-			},
+			headroom: 0.90,
 		},
 	}
 
 	rankUsageRows(rows)
 
-	if got := recommendedUsageRowEmails(rows); !slices.Equal(got, []string{"soon@example.com"}) {
-		t.Fatalf("rec rows = %v, want only soon@example.com, never the API key", got)
+	if got := recommendedUsageRowEmails(rows); !slices.Equal(got, []string{"fuller@example.com"}) {
+		t.Fatalf("rec rows = %v, want only fuller@example.com, never the API key", got)
 	}
 }
 
@@ -3750,12 +2974,12 @@ func TestSRRankRowsFallsBackToAPIKeyBeforeExhaustedOAuth(t *testing.T) {
 		{
 			email:    "empty@example.com",
 			authMode: accounts.AuthModeOAuth,
-			score:    selectacct.Score{AccountID: "empty@example.com", Headroom: 0, ShortHeadroom: 0},
+			verdict:  &selectacct.NewSessionVerdict{Reason: selectacct.VerdictExhausted},
 		},
 		{
 			email:    "apikey:paid",
 			authMode: accounts.AuthModeAPIKey,
-			score:    selectacct.Score{AccountID: "apikey:paid", Headroom: 0.01, ShortHeadroom: 0.01},
+			headroom: 0.01,
 		},
 	}
 
@@ -3771,14 +2995,14 @@ func TestSRRankRowsRecommendsNeitherCookedNorTemporarilyCooked(t *testing.T) {
 		{
 			email:        "cooked@example.com",
 			authMode:     accounts.AuthModeOAuth,
-			score:        selectacct.Score{AccountID: "cooked@example.com", Headroom: 0, ShortHeadroom: 1, ShortResetAfterSeconds: int64((5 * time.Hour) / time.Second)},
+			headroom:     0,
 			cooked:       true,
 			cookedReason: "7d limit fully consumed",
 		},
 		{
 			email:            "temp@example.com",
 			authMode:         accounts.AuthModeOAuth,
-			score:            selectacct.Score{AccountID: "temp@example.com", Headroom: 0, ShortHeadroom: 0, ShortResetAfterSeconds: int64((3 * time.Hour) / time.Second)},
+			headroom:         0,
 			tempCooked:       true,
 			tempCookedReason: "5h limit fully consumed",
 		},
@@ -3797,26 +3021,26 @@ func TestSRRankRowsGroupsProvidersSeparately(t *testing.T) {
 			email:    "claude-inactive@example.com",
 			authMode: accounts.AuthModeOAuth,
 			provider: accounts.ProviderClaude,
-			score:    selectacct.Score{AccountID: "claude-inactive@example.com", Headroom: 1, ShortHeadroom: 1},
+			headroom: 1,
 		},
 		{
 			email:    "codex-low@example.com",
 			authMode: accounts.AuthModeOAuth,
 			provider: accounts.ProviderCodex,
-			score:    selectacct.Score{AccountID: "codex-low@example.com", Headroom: 0.3, ShortHeadroom: 0.3},
+			headroom: 0.3,
 		},
 		{
 			email:    "claude-active@example.com",
 			active:   true,
 			authMode: accounts.AuthModeOAuth,
 			provider: accounts.ProviderClaude,
-			score:    selectacct.Score{AccountID: "claude-active@example.com", Headroom: 0.5, ShortHeadroom: 0.5},
+			headroom: 0.5,
 		},
 		{
 			email:    "codex-high@example.com",
 			authMode: accounts.AuthModeOAuth,
 			provider: accounts.ProviderCodex,
-			score:    selectacct.Score{AccountID: "codex-high@example.com", Headroom: 0.9, ShortHeadroom: 0.9},
+			headroom: 0.9,
 		},
 	}
 
@@ -3838,20 +3062,19 @@ func TestSRRankRowsGroupsProvidersSeparately(t *testing.T) {
 func TestSRStatusShowsATelemetryThrottledCookedClaudeRowAsCooked(t *testing.T) {
 	row := srUsageRow{
 		email: "cooked@example.com", provider: accounts.ProviderClaude,
-		authMode: accounts.AuthModeOAuth, usageThrottled: true, cooked: true,
-		score: selectacct.Score{AccountID: "cooked@example.com", Headroom: 0, ShortHeadroom: 0},
+		authMode: accounts.AuthModeOAuth, usageThrottled: true, windows: claudeWindows(0, 100),
 	}
-	if got := usageGridState(row); got != "cooked" {
-		t.Fatalf("cooked Claude state = %q, want cooked", got)
+	if state, cell := usageRowStatus(row); state != srStatusStateCooked || cell.Text != "week out" {
+		t.Fatalf("status = %q %q, want cooked, week out", state, cell.Text)
 	}
 }
 
 func TestSRRankRowsMovesCheckedAuthFailureRowsToLowSignalGroup(t *testing.T) {
 	rows := []srUsageRow{
 		{email: "auth-failed", provider: accounts.ProviderCodex, authMode: accounts.AuthModeOAuth, authChecked: true, authValid: false,
-			score: selectacct.Score{AccountID: "auth-failed", Headroom: 1, ShortHeadroom: 1}},
+			headroom: 1},
 		{email: "healthy", provider: accounts.ProviderCodex, authMode: accounts.AuthModeOAuth, authChecked: true, authValid: true,
-			score: selectacct.Score{AccountID: "healthy", Headroom: 0.5, ShortHeadroom: 0.5}},
+			headroom: 0.5},
 	}
 
 	rankUsageRows(rows)
@@ -3863,9 +3086,9 @@ func TestSRRankRowsMovesCheckedAuthFailureRowsToLowSignalGroup(t *testing.T) {
 func TestSRRankRowsMovesProviderFailureRowsToLowSignalGroup(t *testing.T) {
 	rows := []srUsageRow{
 		{email: "bad-key", provider: accounts.ProviderCodex, authMode: accounts.AuthModeAPIKey, providerHealth: "invalid key",
-			score: selectacct.Score{AccountID: "bad-key", Headroom: 1, ShortHeadroom: 1}},
+			headroom: 1},
 		{email: "healthy", provider: accounts.ProviderCodex, authMode: accounts.AuthModeAPIKey, providerHealth: "auth ok",
-			score: selectacct.Score{AccountID: "healthy", Headroom: 0.5, ShortHeadroom: 0.5}},
+			headroom: 0.5},
 	}
 
 	rankUsageRows(rows)
@@ -3879,12 +3102,12 @@ func TestSRRankRowsMovesReauthRowsToLowSignalGroup(t *testing.T) {
 		{
 			email: "needs-reauth@example.com", provider: accounts.ProviderCodex,
 			authMode: accounts.AuthModeOAuth, err: errors.New("401 Unauthorized"),
-			score: selectacct.Score{AccountID: "needs-reauth@example.com", Headroom: 1, ShortHeadroom: 1},
+			headroom: 1,
 		},
 		{
 			email: "healthy@example.com", provider: accounts.ProviderCodex,
 			authMode: accounts.AuthModeOAuth,
-			score:    selectacct.Score{AccountID: "healthy@example.com", Headroom: 0.5, ShortHeadroom: 0.5},
+			headroom: 0.5,
 		},
 	}
 
@@ -3908,7 +3131,7 @@ func weekUsageRow(provider accounts.Provider, email string, weeklyUsed float64, 
 		{Name: short, UsedPercent: 10, LimitWindowSeconds: int64(5 * time.Hour / time.Second), ResetAfterSeconds: int64(2 * time.Hour / time.Second)},
 		{Name: long, UsedPercent: weeklyUsed, LimitWindowSeconds: int64(7 * 24 * time.Hour / time.Second), ResetAfterSeconds: int64(weeklyReset / time.Second)},
 	}
-	return srUsageRow{email: email, provider: provider, authMode: accounts.AuthModeOAuth, windows: windows, score: scoreFromWindows(email, windows)}
+	return srUsageRow{email: email, provider: provider, authMode: accounts.AuthModeOAuth, windows: windows, headroom: leastLeft(windows)}
 }
 
 func requireListedInOrder(t *testing.T, text string, names ...string) {
@@ -3983,18 +3206,6 @@ func TestSRStatusListsRowsWithoutAWeeklyResetBelowAndErrorsLast(t *testing.T) {
 	requireListedInOrder(t, out.String(), "tie-more-left", "tie-less-left", "unknown-roll", "no-week", "broken", "auth-failed")
 }
 
-func TestScoreFromWindowsUsesAllDisplayedRateLimits(t *testing.T) {
-	score := scoreFromWindows("a@example.com", []accounts.UsageWindow{
-		{Name: "primary", UsedPercent: 10, LimitWindowSeconds: int64((5 * time.Hour) / time.Second), ResetAfterSeconds: int64((3 * time.Hour) / time.Second)},
-		{Name: "secondary", UsedPercent: 10, LimitWindowSeconds: int64((7 * 24 * time.Hour) / time.Second), ResetAfterSeconds: int64((6 * 24 * time.Hour) / time.Second)},
-		{Name: "GPT-5.3-Codex-Spark (weekly)", UsedPercent: 100, LimitWindowSeconds: int64((7 * 24 * time.Hour) / time.Second), ResetAfterSeconds: int64((2 * 24 * time.Hour) / time.Second)},
-	})
-
-	if score.Headroom != 0 {
-		t.Fatalf("headroom = %.2f, want 0", score.Headroom)
-	}
-}
-
 func TestRenderBarSupportsANSIColors(t *testing.T) {
 	plain := renderBar(25, false)
 	if !strings.HasPrefix(plain, "[") || !strings.HasSuffix(plain, "]") {
@@ -4016,7 +3227,6 @@ func TestDisplayUsageRowsGridWhenForced(t *testing.T) {
 			planType:       "pro",
 			active:         true,
 			gtoRecommended: true,
-			gtoReason:      "45% bottleneck left, 5h resets in 1h",
 			authMode:       accounts.AuthModeOAuth,
 			windows: []accounts.UsageWindow{
 				{Name: "primary", UsedPercent: 55, LimitWindowSeconds: int64((5 * time.Hour) / time.Second), ResetAfterSeconds: int64(time.Hour / time.Second)},
@@ -4066,18 +3276,6 @@ func TestUsageGridCreditsHidesPlaceholderZero(t *testing.T) {
 	}
 	if got := usageGridCreditsCell(srUsageRow{credits: &accounts.CreditsInfo{Balance: "12.50"}}); got.Text != "$12.50" {
 		t.Fatalf("non-zero balance = %q, want $12.50", got.Text)
-	}
-}
-
-func TestUsageRowStaleAgeUsesProviderObservationTime(t *testing.T) {
-	row := srUsageRow{displayAccount: "stale@example.com", usageFetchedAt: time.Now().Add(-3 * time.Minute)}
-	age, ok := usageRowStaleAge(row)
-	if !ok || age != "3m ago" {
-		t.Fatalf("stale age = %q, %v; want 3m ago, true", age, ok)
-	}
-	row.usageFetchedAt = time.Now().Add(-time.Minute)
-	if _, ok := usageRowStaleAge(row); ok {
-		t.Fatal("recent provider observation was marked stale")
 	}
 }
 
@@ -4165,14 +3363,14 @@ func TestDisplayUsageRowsGridGroupsProviders(t *testing.T) {
 			planType: "pro",
 			authMode: accounts.AuthModeOAuth,
 			provider: accounts.ProviderCodex,
-			score:    selectacct.Score{AccountID: "codex@example.com", Headroom: 0.9, ShortHeadroom: 0.9},
+			headroom: 0.9,
 		},
 		{
 			email:    "claude@example.com",
 			planType: "max",
 			authMode: accounts.AuthModeOAuth,
 			provider: accounts.ProviderClaude,
-			score:    selectacct.Score{AccountID: "claude@example.com", Headroom: 0.8, ShortHeadroom: 0.8},
+			headroom: 0.8,
 		},
 	}, true)
 
@@ -4202,7 +3400,7 @@ func TestDisplayUsageRowsGridUsesClaudeLimitLabels(t *testing.T) {
 			planType: "claude",
 			authMode: accounts.AuthModeOAuth,
 			provider: accounts.ProviderClaude,
-			score:    selectacct.Score{AccountID: "lawrence@manaflow.ai", Headroom: 0.46, ShortHeadroom: 0.89, ShortResetAfterSeconds: int64((3 * time.Hour) / time.Second)},
+			headroom: 0.46,
 			windows: []accounts.UsageWindow{
 				{Name: "5h", UsedPercent: 11, ResetAfterSeconds: int64((3 * time.Hour) / time.Second)},
 				{Name: "7d", UsedPercent: 54, ResetAfterSeconds: int64((5 * 24 * time.Hour) / time.Second)},
@@ -4269,7 +3467,7 @@ func TestClaudeUsageGridPrioritizesPopulatedColumnsWithoutTruncatingCore(t *test
 		sessionReset := int64(profile.sessionReset / time.Second)
 		rows[i] = srUsageRow{
 			email: profile.email, planType: profile.plan, authMode: accounts.AuthModeOAuth, provider: accounts.ProviderClaude,
-			score: selectacct.Score{AccountID: profile.email, Headroom: profile.headroom, ShortHeadroom: profile.headroom, ShortResetAfterSeconds: sessionReset},
+			headroom: profile.headroom,
 			windows: []accounts.UsageWindow{
 				{Name: "5h", UsedPercent: profile.sessionUsed, ResetAfterSeconds: sessionReset},
 				{Name: "7d", UsedPercent: profile.weeklyUsed, ResetAfterSeconds: int64(profile.weeklyReset / time.Second)},
@@ -4321,8 +3519,8 @@ func TestClaudeUsageGridNarrowSchemaIsDeterministicAndOmitsEmptyColumns(t *testi
 	t.Setenv("COLUMNS", "80")
 	rows := []srUsageRow{{
 		email: "long-claude-account@example.com", planType: "max", authMode: accounts.AuthModeOAuth, provider: accounts.ProviderClaude,
-		score:   selectacct.Score{AccountID: "long-claude-account@example.com", Headroom: .74, ShortHeadroom: .74, ShortResetAfterSeconds: 3600},
-		windows: []accounts.UsageWindow{{Name: "5h", UsedPercent: 10, ResetAfterSeconds: 3600}, {Name: "7d", UsedPercent: 20, ResetAfterSeconds: 86400}},
+		headroom: .74,
+		windows:  []accounts.UsageWindow{{Name: "5h", UsedPercent: 10, ResetAfterSeconds: 3600}, {Name: "7d", UsedPercent: 20, ResetAfterSeconds: 86400}},
 	}}
 	var first, second bytes.Buffer
 	displayUsageRows(&first, "sr", rows, false)
@@ -4339,8 +3537,8 @@ func TestClaudeUsageGridNarrowSchemaIsDeterministicAndOmitsEmptyColumns(t *testi
 
 	shortRows := []srUsageRow{{
 		email: "work", planType: "max", provider: accounts.ProviderClaude,
-		score:   selectacct.Score{AccountID: "work", Headroom: .74, ShortHeadroom: .74, ShortResetAfterSeconds: 3600},
-		windows: []accounts.UsageWindow{{Name: "5h", UsedPercent: 0, ResetAfterSeconds: 3600}, {Name: "7d", UsedPercent: 0, ResetAfterSeconds: 86400}},
+		headroom: .74,
+		windows:  []accounts.UsageWindow{{Name: "5h", UsedPercent: 0, ResetAfterSeconds: 3600}, {Name: "7d", UsedPercent: 0, ResetAfterSeconds: 86400}},
 	}}
 	var shortOut bytes.Buffer
 	displayUsageRows(&shortOut, "sr", shortRows, false)
@@ -4368,7 +3566,7 @@ func TestClaudeUsageGridDropsLowerPriorityPopulatedWindowsBeforeTruncatingCore(t
 	reset := int64((4*time.Hour + 34*time.Minute) / time.Second)
 	row := srUsageRow{
 		email: "claude@example.com", planType: "max", provider: accounts.ProviderClaude,
-		score: selectacct.Score{AccountID: "claude@example.com", Headroom: .74, ShortHeadroom: .74, ShortResetAfterSeconds: reset},
+		headroom: .74,
 		windows: []accounts.UsageWindow{
 			{Name: "5h", UsedPercent: 0, ResetAfterSeconds: reset},
 			{Name: "7d", UsedPercent: 0, ResetAfterSeconds: 86400},
@@ -4410,7 +3608,7 @@ func TestClaudeUsageGridUsesOneSchemaForMixedRows(t *testing.T) {
 func TestClaudeUsageGridFitsUnicodeAccountsByDisplayWidth(t *testing.T) {
 	row := srUsageRow{
 		email: "工程师-👩🏽‍💻-équipe@example.com", planType: "max", provider: accounts.ProviderClaude,
-		score: selectacct.Score{AccountID: "unicode", Headroom: .74, ShortHeadroom: .74, ShortResetAfterSeconds: 3600},
+		headroom: .74,
 		windows: []accounts.UsageWindow{
 			{Name: "5h", UsedPercent: 0, ResetAfterSeconds: 3600},
 			{Name: "7d", UsedPercent: 0, ResetAfterSeconds: 86400},
@@ -4484,150 +3682,6 @@ func renderedUsageGridCell(line string, columns []usageGridColumn, key string) s
 	return ""
 }
 
-func TestClaudeUsageWindowsIncludeOAuthAppsWeekly(t *testing.T) {
-	reset := time.Now().Add(4 * 24 * time.Hour).Format(time.RFC3339)
-	windows := claudeUsageWindows(&agentclaude.UsageResponse{
-		FiveHour:          &agentclaude.RateLimit{Utilization: srFloatPtr(0), ResetsAt: time.Now().Add(time.Hour).Format(time.RFC3339)},
-		SevenDay:          &agentclaude.RateLimit{Utilization: srFloatPtr(60), ResetsAt: reset},
-		SevenDayOAuthApps: &agentclaude.RateLimit{Utilization: srFloatPtr(100), ResetsAt: reset},
-	})
-
-	var oauthApps *accounts.UsageWindow
-	for i := range windows {
-		if windows[i].Name == "oauth-apps-weekly" {
-			oauthApps = &windows[i]
-			break
-		}
-	}
-	if oauthApps == nil {
-		t.Fatalf("missing oauth-apps-weekly window: %+v", windows)
-	}
-	if oauthApps.LimitWindowSeconds != int64((7*24*time.Hour)/time.Second) {
-		t.Fatalf("oauth apps LimitWindowSeconds = %d, want 7d", oauthApps.LimitWindowSeconds)
-	}
-	if oauthApps.Feature != agentclaude.FableFeature {
-		t.Fatalf("oauth apps Feature = %q, want %q", oauthApps.Feature, agentclaude.FableFeature)
-	}
-	score := scoreFromWindows("claude@example.com", windows)
-	if score.Headroom == 0 {
-		t.Fatalf("base headroom = %.2f, hidden Fable bucket should not exhaust non-Fable Claude models", score.Headroom)
-	}
-	fableScore, ok := score.ModelScores[selectacct.ModelKey(agentclaude.FableFeature)]
-	if !ok {
-		t.Fatalf("missing Fable model score: %+v", score.ModelScores)
-	}
-	if fableScore.Headroom != 0 {
-		t.Fatalf("Fable headroom = %.2f, want 0 from saturated oauth app weekly bucket", fableScore.Headroom)
-	}
-	// A saturated Fable (per-model) pool must NOT cook the account: Opus/Sonnet
-	// and the base weekly quota remain usable. The Use column instead notes that
-	// Fable specifically is out.
-	cooked, reason := cookedFromWindows(windows)
-	if cooked {
-		t.Fatalf("account should not be cooked when only the Fable pool is exhausted (reason=%q)", reason)
-	}
-	if suffix := exhaustedModelSuffix(windows); !strings.Contains(suffix, "Fable") {
-		t.Fatalf("Use suffix = %q, want it to note Fable is out", suffix)
-	}
-}
-
-func TestClaudeUsageWindowsTagModelWeeklyBuckets(t *testing.T) {
-	windows := claudeUsageWindows(&agentclaude.UsageResponse{
-		SevenDayOpus:   &agentclaude.RateLimit{Utilization: srFloatPtr(80)},
-		SevenDaySonnet: &agentclaude.RateLimit{Utilization: srFloatPtr(20)},
-	})
-	byName := make(map[string]accounts.UsageWindow, len(windows))
-	for _, window := range windows {
-		byName[window.Name] = window
-	}
-	if got := byName["opus-weekly"].Feature; got != agentclaude.OpusFeature {
-		t.Fatalf("opus-weekly Feature = %q, want %q", got, agentclaude.OpusFeature)
-	}
-	if got := byName["sonnet-weekly"].Feature; got != agentclaude.SonnetFeature {
-		t.Fatalf("sonnet-weekly Feature = %q, want %q", got, agentclaude.SonnetFeature)
-	}
-	score := scoreFromWindows("claude@example.com", windows)
-	if got := score.ModelScores[selectacct.ModelKey(agentclaude.OpusFeature)].Headroom; math.Abs(got-0.2) > 1e-9 {
-		t.Fatalf("Opus headroom = %.2f, want 0.20", got)
-	}
-	if got := score.ModelScores[selectacct.ModelKey(agentclaude.SonnetFeature)].Headroom; math.Abs(got-0.8) > 1e-9 {
-		t.Fatalf("Sonnet headroom = %.2f, want 0.80", got)
-	}
-}
-
-// The CLI's own usage read builds the Fable window as the daemon does: from
-// the limits[] Fable row ("Fable 5.2" counts), ahead of seven_day_oauth_apps.
-func TestLocalClaudeUsageReadTakesTheFableWindowFromTheLimitsRow(t *testing.T) {
-	rowResets := time.Now().Add(2 * 24 * time.Hour).UTC().Truncate(time.Second)
-	client := &http.Client{Transport: srRoundTripFunc(func(req *http.Request) (*http.Response, error) {
-		if req.URL.Path != "/api/oauth/usage" {
-			t.Fatalf("unexpected request to %s: the limits[] row is the Fable meter, no probe", req.URL.Path)
-		}
-		body := `{"seven_day":{"utilization":40,"resets_at":"2030-01-02T00:00:00Z"},` +
-			`"seven_day_oauth_apps":{"utilization":0,"resets_at":"2030-01-05T00:00:00Z"},"limits":[` +
-			`{"kind":"weekly_scoped","group":"weekly","percent":88,"resets_at":"` + rowResets.Format(time.RFC3339) + `","severity":"warning","is_active":false,"scope":{"model":{"display_name":"Fable 5.2"}}}]}`
-		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body))}, nil
-	})}
-	windows, _, err := fetchClaudeUsageWindowsAndReset(context.Background(), client, "access-token")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var fable *accounts.UsageWindow
-	for i := range windows {
-		if windows[i].Name == agentclaude.FableWindowName {
-			fable = &windows[i]
-		}
-	}
-	if fable == nil || fable.UsedPercent != 88 || fable.Feature != agentclaude.FableFeature {
-		t.Fatalf("Fable window = %+v, want 88%% used from the Fable 5.2 row, not 0 from seven_day_oauth_apps", fable)
-	}
-	want := int64(2 * 24 * 60 * 60)
-	if fable.ResetAfterSeconds > want || fable.ResetAfterSeconds < want-60 {
-		t.Fatalf("Fable ResetAfterSeconds = %d, want ~%d from the row's resets_at", fable.ResetAfterSeconds, want)
-	}
-}
-
-// sr's Fable window is a weekly_scoped row named Fable in any case; a
-// weekly_all or session row scoped to Fable is not it, so the window falls
-// back to seven_day_oauth_apps.
-func TestLocalClaudeUsageReadTakesAWeeklyScopedRowNamedFableInAnyCase(t *testing.T) {
-	row := func(kind, group, name string, percent int) string {
-		return `{"kind":"` + kind + `","group":"` + group + `","percent":` + strconv.Itoa(percent) +
-			`,"resets_at":"2030-01-02T00:00:00.000Z","severity":"normal","is_active":false,"scope":{"model":{"display_name":"` + name + `"}}}`
-	}
-	for _, tc := range []struct {
-		name string
-		rows []string
-		want float64
-	}{
-		{"weekly_all and session rows named Fable", []string{row("weekly_all", "weekly", "Fable", 99), row("session", "session", "Fable", 97)}, 10},
-		{"lower case", []string{row("weekly_scoped", "weekly", "fable", 30)}, 30},
-		{"upper case with a version", []string{row("weekly_scoped", "weekly", "FABLE 5.2", 40)}, 40},
-	} {
-		body := `{"seven_day":{"utilization":40,"resets_at":"2030-01-02T00:00:00Z"},` +
-			`"seven_day_oauth_apps":{"utilization":10,"resets_at":"2030-01-05T00:00:00Z"},"limits":[` + strings.Join(tc.rows, ",") + `]}`
-		client := &http.Client{Transport: srRoundTripFunc(func(req *http.Request) (*http.Response, error) {
-			if req.URL.Path != "/api/oauth/usage" {
-				t.Fatalf("%s: unexpected request to %s", tc.name, req.URL.Path)
-			}
-			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body))}, nil
-		})}
-		windows, _, err := fetchClaudeUsageWindowsAndReset(context.Background(), client, "access-token")
-		if err != nil {
-			t.Fatalf("%s: %v", tc.name, err)
-		}
-		var fable []accounts.UsageWindow
-		for _, window := range windows {
-			if window.Name == agentclaude.FableWindowName {
-				fable = append(fable, window)
-			}
-		}
-		if len(fable) != 1 || fable[0].UsedPercent != tc.want {
-			t.Fatalf("%s: Fable windows = %+v, want one at %v%% used", tc.name, fable, tc.want)
-		}
-	}
-}
-
 func TestClaudeStatusRendersExtraUsageBalanceAndDisabledState(t *testing.T) {
 	t.Setenv("COLUMNS", "220")
 	limit, used := 2000.0, 750.0
@@ -4660,7 +3714,7 @@ func TestClaudeStatusRendersExtraUsageBalanceAndDisabledState(t *testing.T) {
 			displayUsageRows(&out, "sr", []srUsageRow{{
 				email: "claude@example.com", provider: accounts.ProviderClaude, authMode: accounts.AuthModeOAuth,
 				planType: "max", extraUsage: tc.extra,
-				score: selectacct.Score{AccountID: "claude@example.com", Headroom: 0, ShortHeadroom: 0},
+				headroom: 0,
 			}}, false)
 			if tc.hidden {
 				if strings.Contains(out.String(), "Extra usage") || strings.Contains(out.String(), "off") {
@@ -4687,7 +3741,7 @@ func TestDisplayUsageRowsGridCompactsForNarrowTerminals(t *testing.T) {
 			gtoRecommended: true,
 			authMode:       accounts.AuthModeOAuth,
 			provider:       accounts.ProviderCodex,
-			score:          selectacct.Score{AccountID: "test@example.invalid", Headroom: 0.67, ShortHeadroom: 0.96, ShortResetAfterSeconds: int64(time.Minute / time.Second)},
+			headroom:       0.67,
 			windows: []accounts.UsageWindow{
 				{Name: "primary", UsedPercent: 4, LimitWindowSeconds: int64((5 * time.Hour) / time.Second), ResetAfterSeconds: int64(time.Minute / time.Second)},
 				{Name: "secondary", UsedPercent: 33, LimitWindowSeconds: int64((7 * 24 * time.Hour) / time.Second), ResetAfterSeconds: int64((5 * 24 * time.Hour) / time.Second)},
@@ -4701,7 +3755,7 @@ func TestDisplayUsageRowsGridCompactsForNarrowTerminals(t *testing.T) {
 			planType: "claude",
 			authMode: accounts.AuthModeOAuth,
 			provider: accounts.ProviderClaude,
-			score:    selectacct.Score{AccountID: "austin@manaflow.ai", Headroom: 0.95, ShortHeadroom: 0.95},
+			headroom: 0.95,
 			windows: []accounts.UsageWindow{
 				{Name: "5h", UsedPercent: 5, ResetAfterSeconds: int64((4 * time.Hour) / time.Second)},
 				{Name: "7d", UsedPercent: 1, ResetAfterSeconds: int64((2 * 24 * time.Hour) / time.Second)},
@@ -4738,14 +3792,12 @@ func TestDisplayUsageRowsGridColorsWhenForced(t *testing.T) {
 		{
 			email:          "ok@example.com",
 			gtoRecommended: true,
-			gtoReason:      "90% bottleneck left",
 			authMode:       accounts.AuthModeOAuth,
-			score:          selectacct.Score{AccountID: "ok@example.com", Headroom: 0.9, ShortHeadroom: 0.9},
+			headroom:       0.9,
 			windows:        []accounts.UsageWindow{{Name: "primary", UsedPercent: 10, LimitWindowSeconds: int64((5 * time.Hour) / time.Second)}},
 		},
 		{
 			email:            "temp@example.com",
-			gtoReason:        "temporarily cooked, cannot start new session",
 			authMode:         accounts.AuthModeOAuth,
 			tempCooked:       true,
 			tempCookedReason: "5h limit fully consumed",
@@ -4753,7 +3805,6 @@ func TestDisplayUsageRowsGridColorsWhenForced(t *testing.T) {
 		},
 		{
 			email:        "cooked@example.com",
-			gtoReason:    "cooked, cannot switch",
 			authMode:     accounts.AuthModeOAuth,
 			cooked:       true,
 			windows:      []accounts.UsageWindow{{Name: "secondary", UsedPercent: 100, LimitWindowSeconds: int64((7 * 24 * time.Hour) / time.Second)}},
@@ -4813,9 +3864,8 @@ func TestDisplayUsageRowsIgnoresDetailedModeEnv(t *testing.T) {
 	var out bytes.Buffer
 	displayUsageRows(&out, "sr", []srUsageRow{
 		{
-			email:     "a@example.com",
-			gtoReason: "80% bottleneck left",
-			authMode:  accounts.AuthModeOAuth,
+			email:    "a@example.com",
+			authMode: accounts.AuthModeOAuth,
 		},
 	}, true)
 
@@ -4941,9 +3991,9 @@ func usageResponseWindows(primaryUsedPercent, secondaryUsedPercent float64) *htt
 }
 
 // A credential Anthropic revoked is published with no error, so the error
-// footnote never covered it, and upstream's Use cell said "re-add" -- the
-// setup-token verb, which on 2026-09-27 minted setup tokens for OAuth accounts
-// (PATCHES §36). A revoked OAuth row says re-auth and names the command.
+// footnote never covered it, and the table said "re-add" -- the setup-token
+// verb, which on 2026-09-27 minted setup tokens for OAuth accounts (PATCHES
+// §36). A revoked OAuth row says re-auth and names the command.
 func TestRevokedClaudeServerRowNamesTheReauthCommand(t *testing.T) {
 	t.Setenv("COLUMNS", "200")
 	rows := usageRowsFromServerUsageStatuses([]remoteServerUsageStatus{{
@@ -4953,9 +4003,6 @@ func TestRevokedClaudeServerRowNamesTheReauthCommand(t *testing.T) {
 	if len(rows) != 1 || rows[0].err != nil {
 		t.Fatalf("rows = %+v, want one revoked row without an error", rows)
 	}
-	if got := compactPickReason(rows[0]); got != "re-auth" {
-		t.Fatalf("Use = %q, want re-auth for a revoked OAuth login", got)
-	}
 	var out bytes.Buffer
 	displayUsageRows(&out, "sr", rows, false)
 	text := out.String()
@@ -4964,11 +4011,6 @@ func TestRevokedClaudeServerRowNamesTheReauthCommand(t *testing.T) {
 	}
 	if strings.Contains(text, "re-add") || strings.Contains(text, "sr claude add ") {
 		t.Fatalf("revoked OAuth row names the setup-token verb:\n%s", text)
-	}
-	// An organization that disallows subscription logins is fixed by neither.
-	rows[0].revokedKind = "org_oauth_disallowed"
-	if got := compactPickReason(rows[0]); got != "use another" {
-		t.Fatalf("Use = %q for an org-disabled login, want use another", got)
 	}
 }
 
@@ -5009,13 +4051,10 @@ func TestUsageErrorFootnoteShowsProviderAndReaddCommand(t *testing.T) {
 			err:           errors.New("Claude OAuth refresh failed: 400 Bad Request: invalid_grant"),
 		},
 		{
-			// A setup token whose error does not say so: only the credential
-			// the row was read from knows the kind.
-			email:            "year-token",
-			provider:         accounts.ProviderClaude,
-			claudeProfile:    "year-token",
-			claudeSetupToken: true,
-			err:              errors.New("usage fetch failed: 401 Unauthorized"),
+			email:         "year-token",
+			provider:      accounts.ProviderClaude,
+			claudeProfile: "year-token",
+			err:           errors.New(`Claude profile "year-token" has no usable credential: setup token expired 2026-09-01`),
 		},
 		{
 			email:    "codex-flaky@example.com",
@@ -5034,7 +4073,7 @@ func TestUsageErrorFootnoteShowsProviderAndReaddCommand(t *testing.T) {
 	// verb, nameless, which minted setup tokens for OAuth accounts on 2026-09-27.
 	for _, want := range []string{
 		"seven-alpha [claude]: Claude OAuth refresh failed: 400 Bad Request: invalid_grant (re-auth with: sr claude addr seven-alpha)",
-		"year-token [claude]: usage fetch failed: 401 Unauthorized (re-add with: sr claude add year-token)",
+		"setup token expired 2026-09-01 (re-add with: sr claude add year-token)",
 		"user@corp.example [claude]: Claude OAuth refresh failed: 400 Bad Request: invalid_grant (re-auth on that server with: sr claude addr chip-5)",
 		"(re-add on that server with: sr claude add old-token)",
 	} {
@@ -5074,23 +4113,19 @@ func TestUsageRowsGroupByTheirOwnProvider(t *testing.T) {
 	cases := []struct {
 		provider  accounts.Provider
 		wantLabel string
-		wantPlan  string
 	}{
-		{provider: accounts.ProviderCodex, wantLabel: "Codex accounts", wantPlan: "api key"},
-		{provider: "", wantLabel: "Codex accounts", wantPlan: "api key"},
-		{provider: accounts.ProviderClaude, wantLabel: "Claude profiles", wantPlan: "claude key"},
-		{provider: accounts.ProviderQwenToken, wantLabel: "Qwen accounts", wantPlan: "qwen-token key"},
-		{provider: accounts.ProviderQwenAnthropic, wantLabel: "Qwen-anthropic accounts", wantPlan: "qwen-anthropic key"},
-		{provider: accounts.ProviderGrok, wantLabel: "Grok accounts", wantPlan: "grok key"},
+		{provider: accounts.ProviderCodex, wantLabel: "Codex accounts"},
+		{provider: "", wantLabel: "Codex accounts"},
+		{provider: accounts.ProviderClaude, wantLabel: "Claude profiles"},
+		{provider: accounts.ProviderQwenToken, wantLabel: "Qwen accounts"},
+		{provider: accounts.ProviderQwenAnthropic, wantLabel: "Qwen-anthropic accounts"},
+		{provider: accounts.ProviderGrok, wantLabel: "Grok accounts"},
 	}
 	for _, tc := range cases {
 		t.Run(string(tc.provider), func(t *testing.T) {
 			row := srUsageRow{email: "acct", provider: tc.provider}
 			if got := usageProviderLabel(row); got != tc.wantLabel {
 				t.Fatalf("usageProviderLabel = %q, want %q", got, tc.wantLabel)
-			}
-			if got := apiKeyPlanLabel(tc.provider); got != tc.wantPlan {
-				t.Fatalf("apiKeyPlanLabel = %q, want %q", got, tc.wantPlan)
 			}
 		})
 	}
@@ -5132,7 +4167,7 @@ func TestRankUsageRowsKeepsProviderHeadingsContiguous(t *testing.T) {
 // that publishes no quota, so a keyed-provider section gets its own columns.
 func TestKeyedProviderSectionUsesItsOwnColumns(t *testing.T) {
 	var out bytes.Buffer
-	keyed := usageGridColumns(&out, false, srUsageRow{provider: accounts.ProviderQwenToken, authMode: accounts.AuthModeAPIKey, showShortWindow: true, showLongWindow: true})
+	keyed := usageGridColumnsForRows(&out, false, []srUsageRow{srUsageRow{provider: accounts.ProviderQwenToken, authMode: accounts.AuthModeAPIKey, showShortWindow: true, showLongWindow: true}})
 	keys := map[string]int{}
 	for _, column := range keyed {
 		keys[column.Key] = column.Width
@@ -5148,11 +4183,11 @@ func TestKeyedProviderSectionUsesItsOwnColumns(t *testing.T) {
 		}
 	}
 	// Codex keeps its own table (PATCHES §113).
-	codex := usageGridColumns(&out, false, srUsageRow{provider: accounts.ProviderCodex, authMode: accounts.AuthModeOAuth,
+	codex := usageGridColumnsForRows(&out, false, []srUsageRow{{provider: accounts.ProviderCodex, authMode: accounts.AuthModeOAuth,
 		windows: []accounts.UsageWindow{
 			{Name: "primary", UsedPercent: 10, LimitWindowSeconds: 5 * 3600, ResetAfterSeconds: 3600},
 			{Name: "secondary", UsedPercent: 20, LimitWindowSeconds: 7 * 86400, ResetAfterSeconds: 86400},
-		}})
+		}}})
 	codexKeys := map[string]bool{}
 	for _, column := range codex {
 		codexKeys[column.Key] = true
@@ -5170,9 +4205,9 @@ func TestKeyedProviderSectionUsesItsOwnColumns(t *testing.T) {
 	// stored provider still identifies this as an API-key section. It must not
 	// fall back to Codex quota and switch columns merely because metering is
 	// unknown locally.
-	custom := usageGridColumns(&out, false, srUsageRow{
+	custom := usageGridColumnsForRows(&out, false, []srUsageRow{{
 		provider: accounts.Provider("acme-relay"), authMode: accounts.AuthModeAPIKey,
-	})
+	}})
 	customKeys := map[string]bool{}
 	for _, column := range custom {
 		customKeys[column.Key] = true
@@ -5185,7 +4220,7 @@ func TestKeyedProviderSectionUsesItsOwnColumns(t *testing.T) {
 func TestKimiSubscriptionSectionShowsIndependentQuotaWindows(t *testing.T) {
 	t.Setenv("COLUMNS", "120")
 	var out bytes.Buffer
-	columns := usageGridColumns(&out, false, srUsageRow{provider: accounts.ProviderKimi, authMode: accounts.AuthModeOAuth})
+	columns := usageGridColumnsForRows(&out, false, []srUsageRow{srUsageRow{provider: accounts.ProviderKimi, authMode: accounts.AuthModeOAuth}})
 	keys := map[string]bool{}
 	for _, column := range columns {
 		keys[column.Key] = true
@@ -5226,7 +4261,7 @@ func TestKimiSubscriptionSectionShowsIndependentQuotaWindows(t *testing.T) {
 func TestKimiSubscriptionStateDistinguishesReadyRecommendedAndActive(t *testing.T) {
 	ready := srUsageRow{
 		provider: accounts.ProviderKimi, authMode: accounts.AuthModeOAuth,
-		sessionsKnown: true, score: selectacct.Score{Headroom: 1, ShortHeadroom: 1},
+		sessionsKnown: true, headroom: 1,
 	}
 	if got := usageGridState(ready); got != "ready" {
 		t.Fatalf("ready Kimi state = %q", got)
@@ -5242,26 +4277,13 @@ func TestKimiSubscriptionStateDistinguishesReadyRecommendedAndActive(t *testing.
 	}
 }
 
-func TestClaudeAPIKeyStateSaysFallback(t *testing.T) {
-	row := srUsageRow{provider: accounts.ProviderClaude, authMode: accounts.AuthModeAPIKey}
-	if got := usageGridState(row); got != "API key fallback" {
-		t.Fatalf("Claude API-key state = %q, want explicit fallback label", got)
-	}
-	row.active = true
-	row.sessionsKnown = true
-	row.assignedSessions = 1
-	if got := usageGridState(row); got != "active, API key fallback" {
-		t.Fatalf("active Claude API-key state = %q, want explicit active fallback label", got)
-	}
-}
-
 func TestKimiAPIKeyShowsQuotaWindowsOnlyWhenAvailable(t *testing.T) {
 	withQuota := srUsageRow{
 		provider: accounts.ProviderKimi, authMode: accounts.AuthModeAPIKey,
 		quotaUsageKnown: true,
 	}
 	keys := map[string]bool{}
-	for _, column := range usageGridColumns(&bytes.Buffer{}, false, withQuota) {
+	for _, column := range usageGridColumnsForRows(&bytes.Buffer{}, false, []srUsageRow{withQuota}) {
 		keys[column.Key] = true
 	}
 	if !keys["5h"] || !keys["Weekly"] {
@@ -5270,7 +4292,7 @@ func TestKimiAPIKeyShowsQuotaWindowsOnlyWhenAvailable(t *testing.T) {
 	withoutQuota := withQuota
 	withoutQuota.quotaUsageKnown = false
 	keys = map[string]bool{}
-	for _, column := range usageGridColumns(&bytes.Buffer{}, false, withoutQuota) {
+	for _, column := range usageGridColumnsForRows(&bytes.Buffer{}, false, []srUsageRow{withoutQuota}) {
 		keys[column.Key] = true
 	}
 	if keys["5h"] || keys["Weekly"] {
@@ -5290,7 +4312,7 @@ func TestQwenTokenPlanNamesAndQuotaWindowsDoNotTruncate(t *testing.T) {
 	if got := usageGridPlan(row); got != "Token Plan Standard" {
 		t.Fatalf("usageGridPlan = %q, want Token Plan Standard", got)
 	}
-	for _, column := range usageGridColumns(&bytes.Buffer{}, false, row) {
+	for _, column := range usageGridColumnsForRows(&bytes.Buffer{}, false, []srUsageRow{row}) {
 		switch column.Key {
 		case "Plan":
 			if column.Width < len("Token Plan Standard") {
@@ -5306,15 +4328,12 @@ func TestQwenTokenPlanNamesAndQuotaWindowsDoNotTruncate(t *testing.T) {
 
 func TestCompactPickReasonUsesCachedWindowsWhenUsageRefreshFails(t *testing.T) {
 	row := srUsageRow{
-		provider: accounts.ProviderClaude, authMode: accounts.AuthModeOAuth,
+		provider: accounts.ProviderQwenToken, authMode: accounts.AuthModeAPIKey, quotaUsageKnown: true,
 		err: errors.New("usage fetch failed: 429 Too Many Requests"),
 		windows: []accounts.UsageWindow{{
 			Name: "5h", UsedPercent: 26, ResetAfterSeconds: 3600,
 		}},
-		score: selectacct.Score{
-			AccountID: "claude@example.com", Headroom: .74, ShortHeadroom: .74,
-			ShortResetAfterSeconds: 3600,
-		},
+		headroom: .74,
 	}
 	if got := compactPickReason(row); got != "74% left" {
 		t.Fatalf("cached quota Use = %q, want compact value", got)
@@ -5332,7 +4351,7 @@ func TestCompactPickReasonKeepsUnavailableWithoutCachedWindows(t *testing.T) {
 }
 
 func TestKimiAPIKeySectionDoesNotClaimSubscriptionQuota(t *testing.T) {
-	columns := usageGridColumns(&bytes.Buffer{}, false, srUsageRow{provider: accounts.ProviderKimi, authMode: accounts.AuthModeAPIKey})
+	columns := usageGridColumnsForRows(&bytes.Buffer{}, false, []srUsageRow{srUsageRow{provider: accounts.ProviderKimi, authMode: accounts.AuthModeAPIKey}})
 	keys := map[string]bool{}
 	for _, column := range columns {
 		keys[column.Key] = true
@@ -5378,7 +4397,7 @@ func TestQwenStatusKeepsMultipleKeysAsSeparateAccounts(t *testing.T) {
 	}
 	for i := range rows {
 		rows[i].quotaUsageKnown = true
-		rows[i].score = scoreFromWindows(rows[i].email, rows[i].windows)
+		rows[i].headroom = leastLeft(rows[i].windows)
 	}
 	rankUsageRows(rows)
 	displayUsageRows(&out, "sr", rows, false)
@@ -5402,7 +4421,7 @@ func TestQwenStatusOmitsUnreportedQuotaWindow(t *testing.T) {
 		authMode: accounts.AuthModeAPIKey, providerHealth: "auth ok", quotaStatus: "live",
 		quotaUsageKnown: true, windows: []accounts.UsageWindow{{Name: "7d", UsedPercent: 5}},
 	}}
-	rows[0].score = scoreFromWindows(rows[0].email, rows[0].windows)
+	rows[0].headroom = leastLeft(rows[0].windows)
 	rankUsageRows(rows)
 	displayUsageRows(&out, "sr", rows, false)
 	text := out.String()
@@ -5485,7 +4504,7 @@ func TestQwenValidatedKeyWithoutTelemetryIsReadyButKnownExhaustionBlocks(t *test
 		Name: "7d", UsedPercent: 100,
 		LimitWindowSeconds: int64((7 * 24 * time.Hour) / time.Second),
 	}}
-	row.score = scoreFromWindows("qwen-token:work", row.windows)
+	row.cooked, row.cookedReason = cookedFromWindows(row.windows)
 	if displayRecommendedForNewSession(row) {
 		t.Fatal("known exhausted Qwen quota remained eligible")
 	}
@@ -5505,43 +4524,6 @@ func TestRemoteQwenValidatedKeyKeepsTelemetryFailureSeparate(t *testing.T) {
 		!displayRecommendedForNewSession(row) || compactPickReason(row) != "quota login needed" {
 		t.Fatalf("remote Qwen telemetry failure contaminated routing status: %+v", row)
 	}
-}
-
-func TestLocalQwenStatusExplainsExpiredConsoleLoginOnce(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("SUBROUTER_STATE_DIR", t.TempDir())
-	store := accounts.DefaultCodexStore()
-	stored := accounts.StoredCodexAccount{
-		Email: "qwen-token:work", Provider: accounts.ProviderQwenToken,
-		Auth: accounts.CodexAuthFile{AuthMode: "apikey", OpenAIAPIKey: "model-secret"},
-	}
-	if err := store.SaveStored(stored); err != nil {
-		t.Fatal(err)
-	}
-	if err := agentqwen.SaveConsoleCredential(stored.Email, agentqwen.ConsoleCredential{
-		AccessToken: "expired-console-token", Account: "saved-account@example.test",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	client := &http.Client{Transport: srRoundTripFunc(func(req *http.Request) (*http.Response, error) {
-		body := `{"code":"BailianGateway.Login.NotLogined","message":"login expired"}`
-		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
-	})}
-	rows, err := (srRunner{store: store, client: client}).fetchUsageRows(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, row := range rows {
-		if row.email != stored.Email {
-			continue
-		}
-		if row.quotaStatus != "login needed" || row.accountIdentity != "saved-account@example.test" || row.err == nil ||
-			!strings.Contains(row.err.Error(), "sr qwen login 'qwen-token:work'") || strings.Count(row.err.Error(), "login needed") != 1 {
-			t.Fatalf("expired local Qwen row = %+v", row)
-		}
-		return
-	}
-	t.Fatal("Qwen status row was missing")
 }
 
 func TestUsageRowsFromServerPreserveKeyIdentityAndSessions(t *testing.T) {
@@ -5567,7 +4549,7 @@ func TestUsageRowsFromServerApplyKimiAPIKeyQuota(t *testing.T) {
 			{Name: "weekly", UsedPercent: 20, LimitWindowSeconds: int64((7 * 24 * time.Hour) / time.Second)},
 		},
 	}})
-	if len(rows) != 1 || rows[0].providerHealth != "auth ok" || !rows[0].tempCooked || rows[0].score.ShortHeadroom != 0 {
+	if len(rows) != 1 || rows[0].providerHealth != "auth ok" || !rows[0].tempCooked || rows[0].headroom != 0 {
 		t.Fatalf("remote Kimi quota was not applied: %+v", rows)
 	}
 }
@@ -5588,7 +4570,7 @@ func TestUsageRowsFromServerRecommendAValidatedKimiAPIKey(t *testing.T) {
 
 func TestKeyedProviderSectionFitsNarrowTerminal(t *testing.T) {
 	t.Setenv("COLUMNS", "80")
-	columns := usageGridColumns(&bytes.Buffer{}, false, srUsageRow{provider: accounts.ProviderQwenToken, authMode: accounts.AuthModeAPIKey})
+	columns := usageGridColumnsForRows(&bytes.Buffer{}, false, []srUsageRow{srUsageRow{provider: accounts.ProviderQwenToken, authMode: accounts.AuthModeAPIKey}})
 	if width := usageGridWidth(columns); width > 80 {
 		t.Fatalf("keyed provider grid width = %d, want <= 80", width)
 	}
@@ -5612,7 +4594,7 @@ func TestProviderEndpointsCollapseASharedSubscription(t *testing.T) {
 // The health probe must classify what the vendor actually returns, since these
 // providers offer no quota API and key validity is the only live signal.
 func TestProbeProviderKeyClassifiesTheResponse(t *testing.T) {
-	if state, models := probeProviderKey(context.Background(), nil, accounts.ProviderQwenAnthropic, "", "k"); state != "" || models != -1 {
+	if state, models := proxy.ProbeProviderKey(context.Background(), nil, accounts.ProviderQwenAnthropic, "", "k"); state != "" || models != -1 {
 		t.Fatalf("a provider with no health endpoint should report nothing, got %q %d", state, models)
 	}
 	cases := []struct {
@@ -5632,7 +4614,7 @@ func TestProbeProviderKeyClassifiesTheResponse(t *testing.T) {
 			w.WriteHeader(tc.status)
 			_, _ = io.WriteString(w, tc.body)
 		}))
-		state, models := probeProviderKey(context.Background(), nil, accounts.ProviderQwenToken, server.URL, "k")
+		state, models := proxy.ProbeProviderKey(context.Background(), nil, accounts.ProviderQwenToken, server.URL, "k")
 		server.Close()
 		if state != tc.state || models != tc.models {
 			t.Fatalf("status %d body %q => (%q, %d), want (%q, %d)", tc.status, tc.body, state, models, tc.state, tc.models)

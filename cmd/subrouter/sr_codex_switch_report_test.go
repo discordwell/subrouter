@@ -236,7 +236,9 @@ func newCodexSwitchMachine(t *testing.T) accounts.CodexStore {
 	t.Setenv("CODEX_HOME", filepath.Join(home, ".codex"))
 	t.Setenv("XDG_DATA_HOME", "")
 	t.Setenv("PI_CODING_AGENT_DIR", filepath.Join(home, ".pi", "agent"))
-	return accounts.DefaultCodexStore()
+	store := accounts.DefaultCodexStore()
+	daemonOf(t, store, func(*http.Request) (*http.Response, error) { return usageResponse(1), nil })
+	return store
 }
 
 func saveCodexRecord(t *testing.T, store accounts.CodexStore, key string, origin accounts.CodexOAuthCredentialOrigin, auth accounts.CodexAuthFile) {
@@ -250,8 +252,8 @@ func saveCodexRecord(t *testing.T, store accounts.CodexStore, key string, origin
 }
 
 // runCodexSwitch runs a switch through srRunner.run (the dispatch every
-// switch reaches) with in as the picker's answer, and a usage endpoint that
-// says every account is fresh, so pick and the picker have a row to take.
+// switch reaches) with in as the picker's answer, beside a daemon that says
+// every account is fresh, so pick and the picker have a row to take.
 func runCodexSwitch(store accounts.CodexStore, program, in string, args ...string) (string, error) {
 	var out bytes.Buffer
 	runner := srRunner{

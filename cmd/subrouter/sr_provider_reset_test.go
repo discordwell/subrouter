@@ -21,39 +21,12 @@ import (
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 	"github.com/discordwell/subrouter/internal/proxy"
-	"github.com/discordwell/subrouter/selectacct"
 )
 
 // PATCHES §46: the "1x reset" column for Claude, and `sr claude reset` /
 // `sr codex reset`.
 
 var resetUseBy = time.Date(2026, 10, 22, 16, 0, 0, 0, time.UTC)
-
-// The local-daemon fill-in for `sr status` rows is off for the whole package:
-// otherwise any test that lists Claude rows whose read carried no block, or
-// Codex rows holding credits, would ask whatever answers at 127.0.0.1:31415
-// -- on a developer machine, the real daemon. Tests that want it turn it on
-// against their own fake.
-func init() {
-	fetchLocalDaemonResets = noLocalDaemonResets
-}
-
-func noLocalDaemonResets(srRunner, context.Context) []remoteServerUsageStatus {
-	return nil
-}
-
-// serveLocalDaemonResets stands in for the fill-in's read of this machine's
-// daemon and counts the reads.
-func serveLocalDaemonResets(t *testing.T, statuses []remoteServerUsageStatus) *int {
-	t.Helper()
-	calls := new(int)
-	fetchLocalDaemonResets = func(srRunner, context.Context) []remoteServerUsageStatus {
-		*calls++
-		return statuses
-	}
-	t.Cleanup(func() { fetchLocalDaemonResets = noLocalDaemonResets })
-	return calls
-}
 
 const testResetOrganization = "0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0"
 
@@ -149,15 +122,15 @@ func TestClaudeTablesPutTheResetColumnBetweenFableAndExtraUsage(t *testing.T) {
 	displayUsageRows(&out, "sr", usageRowsFromServerUsageStatuses(decoded), false)
 	assertResetColumnBetweenFableAndExtra(t, "server", out.String())
 
-	section := peerAccountSection(proxy.PeerUsageView{
+	box := boxReadOf(proxy.PeerUsageView{
 		Name: "box", URL: "https://203.0.113.7:31416", Reachable: true,
 		AsOf: time.Now().UTC().Format(time.RFC3339), Accounts: body,
 	})
-	if section.err != nil {
-		t.Fatal(section.err)
+	if !box.current {
+		t.Fatal(box.reason)
 	}
 	out.Reset()
-	displayUsageRows(&out, "sr", section.rows, false)
+	displayUsageRows(&out, "sr", usageRowsFromServerUsageStatuses(box.statuses), false)
 	assertResetColumnBetweenFableAndExtra(t, "peer", out.String())
 }
 
@@ -1171,42 +1144,6 @@ func TestResetVerbsAreNeverLaunches(t *testing.T) {
 	}
 }
 
-// This machine's own `sr status` rows read the reset from the CLI's usage
-// read (the same request, with cedar_ember=1): known when the answer carried
-// the block, nil ("?") when it did not. The grant ends a week from now: read
-// past its end it is expired, with none left (TestResetInfoMapsTheBlockOntoTheUsageRow).
-func TestLocalClaudeUsageReadCarriesTheReset(t *testing.T) {
-	endsAt := time.Now().Add(7 * 24 * time.Hour).UTC().Format(time.RFC3339)
-	block := `{"eligible":true,"grants":[{"id":"opus_5_5_launch","resets_total":1,"resets_left":1,"ends_at":"` + endsAt + `","clears":["five_hour"]}]}`
-	for _, tc := range []struct {
-		name, cedar string
-		want        bool
-	}{{"with block", `,"cedar_ember":` + block, true}, {"null block", `,"cedar_ember":null`, false}, {"no block", ``, false}} {
-		var queries []string
-		client := &http.Client{Transport: srRoundTripFunc(func(req *http.Request) (*http.Response, error) {
-			body := `{"type":"message"}`
-			if req.URL.Path == "/api/oauth/usage" {
-				queries = append(queries, req.URL.RawQuery)
-				body = `{"five_hour":{"utilization":10,"resets_at":"2026-09-29T20:00:00Z"},"seven_day_oauth_apps":{"utilization":5,"resets_at":"2026-10-01T00:00:00Z"}` + tc.cedar + `}`
-			}
-			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body))}, nil
-		})}
-		windows, reset, err := fetchClaudeUsageWindowsAndReset(context.Background(), client, "access-token")
-		if err != nil || len(windows) == 0 {
-			t.Fatalf("%s: %v %v", tc.name, windows, err)
-		}
-		if (reset != nil) != tc.want {
-			t.Fatalf("%s: reset = %+v, want present %v", tc.name, reset, tc.want)
-		}
-		if tc.want && (reset.Remaining == nil || *reset.Remaining != 1 || reset.Source != agentclaude.ResetProgram) {
-			t.Fatalf("%s: reset = %+v", tc.name, reset)
-		}
-		if len(queries) != 1 || queries[0] != "cedar_ember=1" {
-			t.Fatalf("%s: usage reads %q; want one, with cedar_ember=1", tc.name, queries)
-		}
-	}
-}
-
 // A row with no id is never a match: an empty email sent to rate-limit-reset
 // is the route's smart pick, which would spend some other account's credit.
 func TestCodexResetNeverSendsARowWithoutAnID(t *testing.T) {
@@ -1294,51 +1231,6 @@ func TestClaudeResetColumnNeverPushesOutPaidUsage(t *testing.T) {
 	}
 	if narrow["Reset"] {
 		t.Fatalf("at width %d the dated reset column still fitted: %v", width, narrow)
-	}
-}
-
-// `sr status` rows whose own read carried no block take the reset this
-// machine's daemon publishes for the same profile -- one loopback read, only
-// when a row needs it. Since §113 a row also takes the daemon's verdict on a
-// new session there, so a row needs the read until it has both.
-func TestLocalRowsTakeTheDaemonsResetWhenTheirReadHasNone(t *testing.T) {
-	daemonRow := func(id string) remoteServerUsageStatus {
-		return remoteServerUsageStatus{ID: id, Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, ComplimentaryReset: heldResetInfo(),
-			Normalized: &proxy.NormalizedUsage{NewSession: &selectacct.NewSessionVerdict{Reason: selectacct.VerdictBelowReserve}}}
-	}
-	calls := serveLocalDaemonResets(t, []remoteServerUsageStatus{daemonRow("missing"), daemonRow("known")})
-	own := &accounts.ComplimentaryResetInfo{Known: true, Source: agentclaude.ResetProgram}
-	rows := []srUsageRow{
-		{email: "missing", provider: accounts.ProviderClaude, authMode: accounts.AuthModeOAuth},
-		{email: "known", provider: accounts.ProviderClaude, authMode: accounts.AuthModeOAuth, complimentaryReset: own},
-		{email: "failed", provider: accounts.ProviderClaude, authMode: accounts.AuthModeOAuth, err: errors.New("x")},
-	}
-	fillResetsFromLocalDaemon(context.Background(), srRunner{}, rows)
-	if *calls != 1 || rows[0].complimentaryReset == nil || rows[1].complimentaryReset != own || rows[2].complimentaryReset != nil {
-		t.Fatalf("calls %d, rows %+v %+v %+v", *calls, rows[0].complimentaryReset, rows[1].complimentaryReset, rows[2].complimentaryReset)
-	}
-	if rows[0].verdict == nil || rows[1].verdict == nil || rows[2].verdict != nil {
-		t.Fatalf("verdicts %+v %+v %+v; want the daemon's on the rows it read", rows[0].verdict, rows[1].verdict, rows[2].verdict)
-	}
-	if got := usageTableStatusCell(rows[1]).Text; got != "below reserve" {
-		t.Fatalf("status %q, want the daemon's verdict", got)
-	}
-	fillResetsFromLocalDaemon(context.Background(), srRunner{}, rows[1:2])
-	if *calls != 1 {
-		t.Fatal("the daemon was asked although every row had its reset and verdict")
-	}
-
-	// Against a fake daemon: the real read gives the Claude rows its resets.
-	daemon := &resetDaemonFake{t: t, statuses: claudeResetStatuses()}
-	resetMachine(t, daemon)
-	fetchLocalDaemonResets = srRunner.localDaemonResetRows
-	rows = []srUsageRow{
-		{email: "held", provider: accounts.ProviderClaude, authMode: accounts.AuthModeOAuth},
-		{email: "unread", provider: accounts.ProviderClaude, authMode: accounts.AuthModeOAuth},
-	}
-	fillResetsFromLocalDaemon(context.Background(), srRunner{}, rows)
-	if held := rows[0].complimentaryReset; held == nil || held.Remaining == nil || *held.Remaining != 1 || rows[1].complimentaryReset != nil {
-		t.Fatalf("daemon resets = %+v, %+v", rows[0].complimentaryReset, rows[1].complimentaryReset)
 	}
 }
 

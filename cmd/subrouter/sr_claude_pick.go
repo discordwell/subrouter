@@ -11,8 +11,8 @@ import (
 
 // pickClaudeProfile switches the active Claude profile to the one with the
 // most quota headroom. Usage comes from the selected server's pool view (the
-// same data `sr` renders), and from local per-profile usage fetches without a
-// server or when it reports no Claude account.
+// same data `sr` renders), and from this machine's daemon without a server or
+// when it reports no Claude account.
 func (r srRunner) pickClaudeProfile(ctx context.Context) error {
 	rows, err := r.claudeUsageRowsForPick(ctx)
 	if err != nil {
@@ -72,7 +72,7 @@ func (r srRunner) claudeUsageRowsForPick(ctx context.Context) ([]srUsageRow, err
 		}
 		// Server old/empty: fall through to local usage.
 	}
-	all, err := r.fetchUsageRows(ctx)
+	all, _, err := r.localRows(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -85,37 +85,20 @@ func (r srRunner) claudeUsageRowsForPick(ctx context.Context) ([]srUsageRow, err
 	return claudeRows, nil
 }
 
-// bestClaudeUsageRow returns the healthy row with the most constrained-window
-// headroom, or nil when every profile is errored or exhausted. Claude rows
-// never get gtoRecommended (that flag is codex-only), so pick sorts directly.
+// bestClaudeUsageRow is the first healthy row in the order of `sr pick`
+// (usageRowRankLess), or nil when every profile is errored or exhausted. Claude
+// rows never get gtoRecommended (that flag is codex-only), so pick sorts
+// directly.
 func bestClaudeUsageRow(rows []srUsageRow) *srUsageRow {
 	usable := make([]srUsageRow, 0, len(rows))
 	for _, row := range rows {
-		if row.err != nil || row.cooked || row.tempCooked {
-			continue
+		if row.err == nil && !spentRow(row) {
+			usable = append(usable, row)
 		}
-		if row.score.Headroom <= 0 || row.score.ShortHeadroom <= 0 {
-			continue
-		}
-		usable = append(usable, row)
 	}
 	if len(usable) == 0 {
 		return nil
 	}
-	sort.SliceStable(usable, func(i, j int) bool {
-		left := minFloat(usable[i].score.Headroom, usable[i].score.ShortHeadroom)
-		right := minFloat(usable[j].score.Headroom, usable[j].score.ShortHeadroom)
-		if left != right {
-			return left > right
-		}
-		return usable[i].email < usable[j].email
-	})
+	sort.SliceStable(usable, func(i, j int) bool { return usageRowRankLess(usable[i], usable[j]) })
 	return &usable[0]
-}
-
-func minFloat(a, b float64) float64 {
-	if a < b {
-		return a
-	}
-	return b
 }

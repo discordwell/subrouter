@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -123,27 +122,6 @@ func codexActiveRecord(stored []accounts.StoredCodexAccount) string {
 	return match
 }
 
-func (report codexServingReport) mark(rows []srUsageRow) {
-	for i := range rows {
-		if usageProvider(rows[i]) != accounts.ProviderCodex {
-			continue
-		}
-		if refusal, ok := report.refusals[rows[i].email]; ok {
-			rows[i].servingChecked, rows[i].servingRefusal = true, refusal
-		}
-	}
-}
-
-func codexNotServingIn(rows []srUsageRow, notServing []codexNotServing) []codexNotServing {
-	var shown []codexNotServing
-	for _, account := range notServing {
-		if slices.ContainsFunc(rows, func(row srUsageRow) bool { return row.servingChecked && row.email == account.Email }) {
-			shown = append(shown, account)
-		}
-	}
-	return shown
-}
-
 // codexRecordLabel is the name the local table and `sr status --json` give
 // a stored Codex OAuth record: its login email (PATCHES §87). It is not
 // DisplayName, which prefers an explicit label and gives an owner-keyed
@@ -152,47 +130,21 @@ func codexRecordLabel(account accounts.StoredCodexAccount) string {
 	return strings.TrimSpace(account.LoginEmail())
 }
 
-// codexRecordNames is, by stored key, the name a view that lists stored
-// Codex records prints for each of records: its label (codexRecordLabel)
-// and, only when another Codex OAuth record of records has that label too,
-// the workspace that tells them apart: "alice@example.com
-// (workspace 1a2b3c4d)", the whole workspace ID when two of them begin
-// alike (accounts.StoredCodexAccount.InWorkspace). A record with no
-// workspace ID keeps its label.
+// codexRecordNames is, by stored key, the name a view that lists stored Codex
+// records prints for each of records: its label (codexRecordLabel), with the
+// workspace where two share it (accounts.CodexRecordNames).
 func codexRecordNames(records []accounts.StoredCodexAccount) map[string]string {
-	names := make(map[string]string, len(records))
-	sharing := map[string][]accounts.StoredCodexAccount{}
-	for _, record := range records {
-		names[record.Email] = codexRecordLabel(record)
-		if record.ProviderOrDefault() == accounts.ProviderCodex && !record.IsAPIKey() && record.Auth.Tokens != nil {
-			label := strings.ToLower(names[record.Email])
-			sharing[label] = append(sharing[label], record)
-		}
-	}
-	for _, same := range sharing {
-		if len(same) < 2 {
-			continue
-		}
-		short := map[string]int{}
-		for _, record := range same {
-			short[strings.ToLower(record.InWorkspace(false))]++
-		}
-		for _, record := range same {
-			if name := record.InWorkspace(short[strings.ToLower(record.InWorkspace(false))] > 1); name != "" {
-				names[record.Email] = name
-			}
-		}
-	}
-	return names
+	return accounts.CodexRecordNames(records, codexRecordLabel)
 }
 
 // pinnableCodexEmail is candidate when it is an address `codex add` can pin,
-// else "". A view's name may carry a workspace suffix ("alice@example.com
-// [workspace 1a2b3c4d]"), which is not part of the address.
+// else "". A view's name may carry a workspace after it ("alice@example.com
+// (workspace 1a2b3c4d)", or in square brackets), and a stored key one behind a
+// "#". Neither is part of the address.
 func pinnableCodexEmail(candidate string) string {
 	candidate = strings.TrimSpace(candidate)
-	if index := strings.Index(candidate, " ["); index > 0 {
-		candidate = candidate[:index]
+	for _, suffix := range []string{" [", " (workspace ", "#"} {
+		candidate, _, _ = strings.Cut(candidate, suffix)
 	}
 	if session.NormalizeUserEmail(candidate) == "" {
 		return ""
@@ -207,13 +159,13 @@ func codexAddCommand(program, email string) string {
 	return program + " codex add " + email
 }
 
-func codexNotServingReason(account codexNotServing) string {
-	switch account.refusal {
+func codexNotServingReason(refusal accounts.CodexServingRefusal, active bool) string {
+	switch refusal {
 	case accounts.CodexRefusalPersonalLogin:
 		// An interactive-import record is the account ~/.codex holds only
 		// while it is the active one; after a later switch it is the login
 		// ~/.codex once held, and "is" would claim what was not checked.
-		if account.active {
+		if active {
 			return "it is your own Codex login (~/.codex)"
 		}
 		return "it came from your own Codex login (~/.codex)"
@@ -224,13 +176,18 @@ func codexNotServingReason(account codexNotServing) string {
 	}
 }
 
+// codexNotServingWords says why the pool does not use a Codex account, and the
+// command that gives the pool a login of its own for it.
+func codexNotServingWords(program, name, email, reason string) string {
+	return fmt.Sprintf("%s does not serve the pool: %s. Give the pool its own login: %s", name, reason, codexAddCommand(program, email))
+}
+
 func codexNotServingLine(program string, account codexNotServing) string {
-	reason := codexNotServingReason(account)
+	reason := codexNotServingReason(account.refusal, account.active)
 	if account.refusal != accounts.CodexRefusalLegacy && accounts.IsJWTExpired(account.Auth.Tokens.AccessToken, 60*time.Second) {
 		reason += ". Its usage is not read, since the copy here has run out and only Codex renews that login"
 	}
-	return fmt.Sprintf("%s does not serve the pool: %s. Give the pool its own login: %s",
-		account.name, reason, codexAddCommand(program, account.pinEmail()))
+	return codexNotServingWords(program, account.name, account.pinEmail(), reason)
 }
 
 // yourOwnCodexLogin reports a renewal that the Codex store refused because the
@@ -255,7 +212,7 @@ func codexNotServingLines(program string, notServing []codexNotServing) []string
 // whose own work is the remedy (migrate-isolation, attest-legacy).
 func printCodexTargetReasons(out io.Writer, targets []codexNotServing) {
 	for _, target := range targets {
-		fmt.Fprintf(out, "  %s: %s\n", target.name, codexNotServingReason(target))
+		fmt.Fprintf(out, "  %s: %s\n", target.name, codexNotServingReason(target.refusal, target.active))
 	}
 }
 
@@ -265,14 +222,4 @@ func codexTargetLabels(targets []codexNotServing) string {
 		labels[i] = target.name
 	}
 	return strings.Join(labels, ", ")
-}
-
-func printCodexNotServing(out io.Writer, program string, notServing []codexNotServing) {
-	if len(notServing) == 0 {
-		return
-	}
-	for _, line := range codexNotServingLines(program, notServing) {
-		fmt.Fprintln(out, "  "+line)
-	}
-	fmt.Fprintln(out)
 }

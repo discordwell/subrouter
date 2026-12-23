@@ -1,19 +1,15 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"testing"
 	"time"
-
-	"github.com/discordwell/subrouter/internal/accounts"
 )
 
 // PATCHES §102: sr status's 1x reset cell of a row whose saved resets its
 // daemon knows from the account's last landed claim, not from a reading, ends
-// in "^", dated or not, for Claude and Codex, and for a Claude row this
-// process read itself and completed from this machine's daemon. A row with no
-// mark, a daemon from before §102 among them, reads as before.
+// in "^", dated or not, for Claude and Codex. A row with no mark, a daemon from
+// before §102 among them, reads as before.
 func TestTheResetCellMarksResetsKnownFromAClaim(t *testing.T) {
 	fableEnds := time.Date(2027, 3, 9, 7, 59, 0, 0, time.UTC)
 	claude := func(id string, fromClaim bool) string {
@@ -65,14 +61,5 @@ func TestTheResetCellMarksResetsKnownFromAClaim(t *testing.T) {
 		if got := usageGridResetCellUndated(*row).Text; got != c.undated {
 			t.Errorf("%s: undated cell %q, want %q", c.id, got, c.undated)
 		}
-	}
-
-	// A Claude row this process read itself, whose read carried no block,
-	// takes the daemon's block and its mark.
-	serveLocalDaemonResets(t, statuses[:1])
-	local := []srUsageRow{{email: "claude-claimed", provider: accounts.ProviderClaude, authMode: accounts.AuthModeOAuth}}
-	fillResetsFromLocalDaemon(context.Background(), srRunner{}, local)
-	if got := usageGridResetCell(local[0]).Text; got != fable+"^" {
-		t.Fatalf("a local row completed from the daemon: cell %q, want %q", got, fable+"^")
 	}
 }
