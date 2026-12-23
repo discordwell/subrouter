@@ -46,7 +46,9 @@ func (c *Chat) look() {
 	c.w.mu.Lock()
 	defer c.w.mu.Unlock()
 	home := c.w.account(c.was)
-	c.crowded = home != nil && home.running >= atOnce
+	if c.crowded = home != nil && home.running >= atOnce; home != nil {
+		home.turned = time.Now()
+	}
 }
 
 // Chat is one conversation as its agent has it, and what it remembers of its last answer.

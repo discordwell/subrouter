@@ -79,8 +79,8 @@ func (m *Machine) shows(rows []Row, now time.Time) {
 			used, rolls := told(last)
 			if !now.Before(rolls) || slices.ContainsFunc(heard, func(t Told) bool {
 				used, rolls := told(t)
-				off := w.At.Sub(rolls)
-				return int(math.Round(w.UsedPercent)) == used && off < 2*time.Second && off > -2*time.Second
+				off, shown := w.At.Sub(rolls), int(math.Round(w.UsedPercent))
+				return (shown == used || shown < 100 && used < 100 && max(shown-used, used-shown) <= 2) && off.Abs() < 2*time.Second
 			}) {
 				continue // nobody has said anything of a window that is new
 			}
@@ -94,6 +94,9 @@ func (m *Machine) shows(rows []Row, now time.Time) {
 // somebody pays more for a seat that is billed by use, nobody can say.
 func (a *Account) out(j *Judge, until, now time.Time) {
 	near := func(t time.Time) bool { return until.Sub(t).Abs() < time.Minute }
+	if (a.Week >= 100 || a.Five >= 100 || a.Fable >= 100) && until.Sub(now) <= 10*time.Minute {
+		return // it is, and the daemon does not know for how long
+	}
 	if now.Before(a.catchesUp) || a.Meters == byUse || a.Week >= 100 && near(a.WeekRolls) || a.Five >= 100 && near(a.FiveRolls) || a.Fable >= 100 && near(a.WeekRolls) || until.Sub(now) < 2*time.Minute {
 		return
 	}
