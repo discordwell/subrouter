@@ -310,6 +310,8 @@ type autoResetNext struct {
 	kind      autoResetKind
 	id        string
 	expiresAt string
+	// left is how many uses its provider lists for it, 0 when that is not known.
+	left int
 	// what names an unknown kind: what it clears, or its type.
 	what string
 	// none says why no reset can be claimed now; "" when one can.
@@ -1162,7 +1164,7 @@ func (s Server) autoResetNextFor(account accounts.Account, row *AccountUsageStat
 	if _, soon := aboutToExpire(grant.EndsAt, now); moment == autoResetBeforeExpiry && firstSoon && !soon {
 		return autoResetNext{none: "the reset about to expire is not the one Anthropic offers next, and only that one can be claimed", expiresAt: first.ExpiresAt}
 	}
-	return autoResetNext{kind: claudeKind(*grant), id: grant.ID, expiresAt: grant.EndsAt, what: "clears " + strings.Join(grant.Clears, ", ")}
+	return autoResetNext{kind: claudeKind(*grant), id: grant.ID, expiresAt: grant.EndsAt, left: grant.ResetsLeft, what: "clears " + strings.Join(grant.Clears, ", ")}
 }
 
 // claimAgain is the reset of the account's last claim when that is about to expire
@@ -1217,7 +1219,7 @@ func (s Server) autoResetCodexCredit(ctx context.Context, memory *autoResets, ac
 
 // autoResetNextCredit is credit as the next reset a claim would spend.
 func autoResetNextCredit(credit accounts.RateLimitResetCredit) autoResetNext {
-	next := autoResetNext{kind: autoResetKindCodexCredit, id: credit.ID, expiresAt: credit.ExpiresAt}
+	next := autoResetNext{kind: autoResetKindCodexCredit, id: credit.ID, expiresAt: credit.ExpiresAt, left: 1}
 	if resetType := strings.TrimSpace(credit.ResetType); resetType != "" && resetType != codexRateLimitsResetType {
 		next.kind, next.what = autoResetKindUnknown, "reset_type "+resetType
 	}

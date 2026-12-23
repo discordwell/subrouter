@@ -293,6 +293,9 @@ func (l autoResetLatch) blocks(moment autoResetMoment, next autoResetNext, now t
 	case l.unsettled() && !(moment == autoResetBeforeExpiry && (l.usedNothing() || l.open(now) && l.Reset == next.id)):
 		return fmt.Sprintf("never twice: the %s sent at %s is not settled, and only a reading that shows %s back settles it",
 			l.words(), l.sentAt().UTC().Format(time.RFC3339), autoResetMetersWords(l.Meters))
+	case l.stillShown(next):
+		return fmt.Sprintf("never twice: the %s sent at %s used this very reset, and the provider's page still lists it",
+			l.words(), l.sentAt().UTC().Format(time.RFC3339))
 	}
 	return ""
 }
@@ -481,7 +484,7 @@ func (s Server) startAutoResetClaim(account accounts.Account, f autoResetFacts, 
 		claim.early = reading.left >= autoResetNearEmptyLeft
 		claim.latch.BackUsed = backUsedAfter(reading, f.now)
 	}
-	if latch.open(f.now) || latch.Untold {
+	if latch.open(f.now) || latch.Untold || latch.unanswered() && latch.asksFor(d.Reset, d.ResetExpiresAt) {
 		// What somebody still has to ask about stays on record until a request
 		// goes out.
 		latch.TriedAt = f.now
@@ -559,8 +562,8 @@ func (s Server) finishAutoResetClaim(key string, claim *autoResetClaim, d AutoRe
 	memory.mu.Lock()
 	now := memory.now()
 	latch := memory.latches[key]
-	// A try that sent nothing leaves the record of an open or untold claim as it is,
-	// but for a reading that shows its reset used.
+	// A try that sent nothing leaves the record that it asked about as it is, but for
+	// a reading that shows its reset used.
 	if latch.StartedAt.Equal(claim.latch.StartedAt) {
 		latch.Finished, latch.Sent, latch.Refused, latch.Outcome = true, result.sent, result.refused, result.reason
 	}

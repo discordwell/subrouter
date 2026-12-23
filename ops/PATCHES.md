@@ -7551,12 +7551,13 @@ The net's builder played claims whose answers go wrong, on 2026-12-23. None of t
 - Why ten minutes: a page may show the old figures for some time after a claim, five minutes in the net's stories. `autoResetClaimFloor` is as long, so five more tries fit in the hour. Should a page be older than that, the same request for the same reset still uses nothing more. Claude Code and Codex send a request again that way.
 - One reading right after the lost answer often tells at once. The turns that wait at a limit are then served in place. In the net's `the-answer-to-a-claim-is-lost` a chat was turned away for five turns before.
 - The record of an account's last claim (§93.2) now names the request, the reset, its count, the organization and the time. It is on disk before each request goes out, so the next worker asks the same question. A claim by hand is on it too. After one that landed, or may have, no automatic claim follows for ten minutes, nor before a reading shows the meter back. One that was refused holds back none.
+- A week that reads back settles a claim (§93.2), and an old page may still list the reset that the claim used. That reset gets no request but the claim's own, and none at all when the claim is known to have landed. A reset of the same name with another end is another one.
 - A record from an older build names no count. Then only a reset of which no use is gone counts as not used.
 - At the wall and on a reading a claim that may have landed holds as before.
 - Two boxes: the record stays with the box that sent the claim. A login that moves on is judged by the new box's own reading, which shows the reset gone and the week given back.
 - Knobs: none. The time is `claimShownWithin`.
 - Code: `internal/proxy/last_claim.go`, `internal/proxy/claude_reset.go` (`claudeReset`), `internal/proxy/proxy.go` (`redeemAccount`), `internal/proxy/auto_reset_claim.go` (`autoResetLatch`, `finishAutoResetClaim`), `internal/proxy/auto_reset.go` (`claimAgain`)
-- Tests: `internal/proxy/last_claim_test.go`, `TestALostAnswerInTheLastHourNeverUsesASecondReset`, `TestAClaimThatUsedNothingIsTriedAgainInTheLastHour`, and the net's `anthropic-fails-in-the-last-hour-of-a-reset` and `openai-refuses-in-the-last-hour-of-a-credit`, in which the resets lapsed before the change
+- Tests: `internal/proxy/last_claim_test.go` (what an old page gets: `TestAPageThatStillListsAUsedResetGetsNoOtherRequest`), `TestALostAnswerInTheLastHourNeverUsesASecondReset`, `TestAClaimThatUsedNothingIsTriedAgainInTheLastHour`, and the net's `anthropic-fails-in-the-last-hour-of-a-reset` and `openai-refuses-in-the-last-hour-of-a-credit`, in which the resets lapsed before the change
 - Amends: §160.2 (what is not tried again), §93.2 (whose claims the record holds), §169 (never twice)
 
 ### 170.5. A claim by hand whose answer got lost never moves on to another reset
