@@ -4,7 +4,7 @@ the same for Codex: credit of a2 after 2h00, 498h00 before it ends. 0 of 180 tur
 it is used up 20 hours before it rolls: nothing used. 143 of 216 turns refused, 0 moves, now on a3 a3 a3, none slower than 1 s
 the same for Codex: nothing used. 143 of 216 turns refused, 0 moves, now on a4 a4 a4, none slower than 1 s
 it is used up 20 hours before it rolls, and the reset ends ten hours after that: week_reset of a5 after 2h00, 30h00 before it ends. 0 of 216 turns refused, 0 moves, now on a5 a5 a5, none slower than 1 s
-it is used up 20 hours before it rolls, and the reset ends 30 hours after that: nothing used. 143 of 216 turns refused, 0 moves, now on a6 a6 a6, none slower than 1 s
+it is used up 20 hours before it rolls, and the reset ends 30 hours after that: week_reset of a6 after 2h00, 50h00 before it ends. 0 of 216 turns refused, 0 moves, now on a6 a6 a6, none slower than 1 s
 it is used up, and the reset ends before it rolls: week_reset of a7 after 2h00, 10h00 before it ends. 0 of 216 turns refused, 0 moves, now on a7 a7 a7, none slower than 1 s
 it is used up while eleven others have most of theirs, and little is used: nothing used. 0 of 180 turns refused, 3 moves, now on pc8 pa8 pb8, none slower than 1 s
 Fable is used up, and the reset is one for Fable: fable_reset of a9 after 2h00, 1998h00 before it ends. 0 of 180 turns refused, 0 moves, now on a9 a9 a9, none slower than 2 s
@@ -28,5 +28,6 @@ it is used up on a machine that may not use resets: nothing used. 107 of 180 tur
 it is used up on a machine that only says what it would do: nothing used. 107 of 180 turns refused, 0 moves, now on a27 a27 a27, none slower than 1 s
 it is used up on a machine that nobody told to use resets: nothing used. 107 of 180 turns refused, 0 moves, now on a28 a28 a28, none slower than 1 s
 the same for Codex: nothing used. 107 of 180 turns refused, 0 moves, now on a29 a29 a29, none slower than 1 s
-read profile: a0 a1 a12 a15 a16 a17 a19 a24 a5 a7 a9
-read usage: a0 a1 a10 a11 a12 a13 a14 a15 a16 a17 a18 a19 a2 a20 a21 a22 a23 a24 a25 a26 a27 a28 a29 a3 a4 a5 a6 a7 a8 a9 pa8 pb8 pc8 pd8 pe8 pf8 pg8 ph8 pi8 pj8 pk8
+it is used up 20 hours before it rolls, the reset ends 61 hours after that, and little is used: nothing used. 36 of 216 turns refused, 0 moves, now on a30 a30 a30, none slower than 1 s
+read profile: a0 a1 a12 a15 a16 a17 a19 a24 a5 a6 a7 a9
+read usage: a0 a1 a10 a11 a12 a13 a14 a15 a16 a17 a18 a19 a2 a20 a21 a22 a23 a24 a25 a26 a27 a28 a29 a3 a30 a4 a5 a6 a7 a8 a9 pa8 pb8 pc8 pd8 pe8 pf8 pg8 ph8 pi8 pj8 pk8

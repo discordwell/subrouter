@@ -468,6 +468,47 @@ var claims = []Scenario{
 			}
 		}
 	}},
+	{"a-week-refills-before-its-reset-ends", virtual, func(s *Stage) {
+		// The laptop's own account of 2026-12-23: 6% left, a free week in 18 hours, and a reset good for 19 hours after that. Six
+		// agents work on there, each starting a new chat every half hour, and a box has room for all of them.
+		mac, _ := s.macAndBox([]*Account{{Name: "m1", Week: 94, WeekRolls: hours(18), Resets: []*Reset{{ID: "week_reset", Ends: time.Now().Add(37 * time.Hour)}}}},
+			[]*Account{{Name: "b1", Week: 10, WeekRolls: hours(120)}})
+		s.watch(mac)
+		s.burn, s.five = 0.125, 5 // of a turn of five minutes: 0.015 of a week an hour, and no five-hour limit in the way
+		s.mu.Lock()
+		s.fault = func(string, int) Answer { return Answer{Drips: time.Minute} } // five minutes
+		s.mu.Unlock()
+		began, moved := time.Now(), 0
+		s.quietly(func() {
+			var all sync.WaitGroup
+			var mu sync.Mutex
+			for i := range 6 {
+				time.Sleep(3 * time.Minute)
+				all.Go(func() {
+					for n := 0; time.Since(began) < 17*time.Hour; n++ {
+						c := mac.chat(fmt.Sprintf("s%d-%d", i, n), opus)
+						for range 6 {
+							was := c.was
+							if c.turn(); was != "" && c.was != was {
+								mu.Lock()
+								moved++
+								mu.Unlock()
+							}
+							time.Sleep(10 * time.Second)
+						}
+					}
+				})
+			}
+			all.Wait()
+		})
+		a := s.account("m1")
+		if len(a.Resets[0].Claimed) == 0 {
+			s.say("the reset is not used before the week refills, and %.0f%% of the week is left", 100-a.Week)
+			s.judge.broke(resetOnceNeverLapses, "six agents had 18 hours for what was left of m1 and the week behind its reset, and its reset was not used")
+			return
+		}
+		s.say("the reset is used in hour %d, an hour before the refill %.0f0%% of its week is spent, and %d chats changed their account", int(a.Resets[0].Claimed[0].Sub(began).Hours())+1, a.Week/10, moved)
+	}},
 	{"empty-accounts-hold-resets", virtual, func(s *Stage) {
 		d := s.daemon("mac")
 		d.hold(&Account{Name: "a1", Week: 100, WeekRolls: hours(120), Resets: []*Reset{{ID: "week_reset_0", Ends: in(3)}}}, &Account{Name: "a2", Week: 30, WeekRolls: hours(130)})

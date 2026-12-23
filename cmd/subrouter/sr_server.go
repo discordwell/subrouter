@@ -1704,10 +1704,12 @@ type remoteServerUsageStatus struct {
 	// its meters' rise (PATCHES §119), as the page of one account shows it.
 	Tokenomics proxy.AccountTokenomics `json:"tokenomics,omitempty"`
 	// SessionBurn is what a running session spends on the account an hour, and
-	// SessionCap the most it was found to take (PATCHES §156). Decoded so this
+	// SessionCap the most it was found to take (PATCHES §156). ResetNext is whether
+	// its next reset is used once its week is spent. Decoded so this
 	// type takes every field the daemon publishes (the §47 wire test).
 	SessionBurn float64 `json:"session_burn,omitempty"`
 	SessionCap  int     `json:"session_cap,omitempty"`
+	ResetNext   bool    `json:"reset_next,omitempty"`
 	// Serving is whether the daemon serves its own Codex record, and
 	// NotServingReason why not. Both are absent on every other row and from a
 	// daemon that does not say.

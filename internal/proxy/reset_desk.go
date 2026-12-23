@@ -32,6 +32,8 @@ type DeskAccount struct {
 	Reserve float64
 	// Own marks an account of the desk's daemon: only those are chosen.
 	Own bool
+	// ResetNext is budget.Choose's answer for it.
+	ResetNext bool
 }
 
 func (a DeskAccount) nextReset() (accounts.HeldReset, bool) {
@@ -46,7 +48,7 @@ func (a DeskAccount) nextReset() (accounts.HeldReset, bool) {
 
 func (a DeskAccount) candidate() resetCandidate {
 	c := resetCandidate{key: selectacct.ScoreKey(a.Provider, a.ID), provider: string(a.Provider), id: a.ID, label: a.ID,
-		readings: autoResetReadingsIn(a.Provider, a.Windows, a.ReadAt), burn: a.Burn}
+		readings: autoResetReadingsIn(a.Provider, a.Windows, a.ReadAt), burn: a.Burn, resetNext: a.ResetNext}
 	next, held := a.nextReset()
 	switch {
 	case a.Reserve > 0:
@@ -122,6 +124,7 @@ func (d *ResetDesk) Decide(all []DeskAccount, a DeskAccount, demand bool, now ti
 	}
 	spec, _ := accounts.ResetKindNamed(a.Provider, next.Kind)
 	f.worth = d.pool(all, now).worth(string(a.Provider), spec, f, a.Burn)
+	f.worth.next = a.ResetNext
 	for _, other := range all {
 		if other.Provider == a.Provider && other.ID != a.ID && unused(f.next.kind.meter(), autoResetReadingsIn(other.Provider, other.Windows, other.ReadAt)) {
 			f.worth.ahead = unusedWords(f.next.kind.meter(), other.ID)

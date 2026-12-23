@@ -219,37 +219,6 @@ func TestTheValueOfAClaim(t *testing.T) {
 	}
 }
 
-// Behaviour 5. A reset is in its last chance when less time is left between
-// the roll and its expiry than between the account's limit and the roll (since
-// §142; before, when it expired before the account's next wall).
-func TestLastChance(t *testing.T) {
-	roll := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
-	const hour = time.Hour
-	for _, tc := range []struct {
-		name          string
-		before, after time.Duration
-		want          bool
-	}{
-		{"20h before the roll and 1h after", 20 * hour, hour, true},
-		{"20.5h before and 61.5h after", 20*hour + hour/2, 61*hour + hour/2, false},
-		{"10h on either side", 10 * hour, 10 * hour, false},
-		{"expires with the roll", 10 * hour, 0, true},
-		{"expires before the roll", 10 * hour, -hour, true},
-		{"expires before the roll, the limit projected past it", -5 * hour, -hour, true},
-		{"expires after the roll, the limit projected past it", -5 * hour, hour, false},
-	} {
-		if got := lastChance(roll.Add(tc.after), roll, roll.Add(-tc.before)); got != tc.want {
-			t.Errorf("%s: last chance %v, want %v", tc.name, got, tc.want)
-		}
-	}
-	if lastChance(time.Time{}, roll, roll.Add(-hour)) {
-		t.Error("a reset with no date is in its last chance")
-	}
-	if lastChance(roll, time.Time{}, roll) {
-		t.Error("a reset is in its last chance with the roll not read")
-	}
-}
-
 // Behaviour 6, the function. The lead is 1.5 times the time the pool needs
 // to spend what the holders have left, never under 24 hours and never more
 // than the time left; 24 hours when the demand is not known.

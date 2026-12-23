@@ -110,33 +110,29 @@ func TestOnlyLastChanceClaimsInsideADayOfTheRoll(t *testing.T) {
 	})
 }
 
-// Inside a day of the roll a reset is claimed at the limit only when more time
-// to spend the week is left before the roll than between the roll and the
-// reset's expiry. The first case is the claim of 2026-12-21 21:32Z, which was
-// made: 20.5 hours before the roll of a reset good for 61.5 hours after it. It
-// waits for the roll, and the last hour before its expiry still claims it
-// (§142). The second reset is as good as gone an hour after the roll.
-func TestInsideADayOfTheRollTheSideWithMoreTimeDecides(t *testing.T) {
-	const minute = time.Minute
+// Inside a day of the roll a reset is claimed at the limit only when it expires
+// before the roll, or when the budget model uses it before the roll. The first case
+// is the claim of 2026-12-21 21:32Z, which was made: 20.5 hours before the roll of
+// a reset good for 61.5 hours after it. It waits for the roll, and the last hour
+// before its expiry still claims it (§142).
+func TestInsideADayOfTheRollTheBudgetModelDecides(t *testing.T) {
 	var cases []gateCase
 	for _, c := range []struct {
 		name            string
 		toRoll, expires time.Duration
+		next            bool
 		verdict         AutoResetVerdict
 		by              AutoResetRuleStep
 		reason          string
 	}{
-		{"20.5h before the roll and 61.5h after", 20*time.Hour + 30*minute, 82 * time.Hour, AutoResetHeldBack, AutoResetByRollGate,
+		{"20.5h before the roll and 61.5h after", 20*time.Hour + 30*time.Minute, 82 * time.Hour, false, AutoResetHeldBack, AutoResetByRollGate,
 			"held back: the week rolls in 20h30m, under 24h"},
-		{"20h before the roll and 1h after", 20 * time.Hour, 21 * time.Hour, AutoResetWouldClaim, AutoResetByLastChance,
-			"its last chance: 20h left before the week rolls, and only 1h after that before the reset expires"},
-		{"10h before the roll and a minute less after", 10 * time.Hour, 20*time.Hour - minute, AutoResetWouldClaim, AutoResetByLastChance,
-			"10h left before the week rolls, and only 9h59m after that"},
-		{"10h on either side: it waits", 10 * time.Hour, 20 * time.Hour, AutoResetHeldBack, AutoResetByRollGate, "held back: the week rolls in 10h"},
-		{"the reset expires before the roll", 20 * time.Hour, 15 * time.Hour, AutoResetWouldClaim, AutoResetByLastChance,
+		{"18h before the roll and 19h after, and the model says before", 18 * time.Hour, 37 * time.Hour, true, AutoResetWouldClaim, AutoResetByLastChance,
+			"its last chance: less is lost when its fresh week is spent before the week rolls at 2026-11-24T06:00:00Z than after that, before the reset expires at 2026-11-25T01:00:00Z"},
+		{"the reset expires before the roll", 20 * time.Hour, 15 * time.Hour, false, AutoResetWouldClaim, AutoResetByLastChance,
 			"its last chance: it expires at 2026-11-24T03:00:00Z, before the week rolls at 2026-11-24T08:00:00Z"},
 	} {
-		fixture := windowOpen(worthFixture{kind: autoResetKindWeek, left: 0, toRoll: c.toRoll, expires: c.expires, pool: 0.88, own: 1.01})
+		fixture := windowOpen(worthFixture{kind: autoResetKindWeek, left: 0, toRoll: c.toRoll, expires: c.expires, next: c.next, pool: 0.88, own: 1.01})
 		wall := fixture.facts(true)
 		wall.moment, wall.wallMeter, wall.readingMeter = autoResetAtTheWall, autoResetWeek, ""
 		cases = append(cases, gateCase{c.name + ", at the wall", wall, c.verdict, c.by, []string{c.reason}},
@@ -227,13 +223,12 @@ func TestTheChoiceLoadsNothingTowardAClaimTheGateWouldHold(t *testing.T) {
 		"a claim of its week reset at its limit would be held: the week rolls in 19h58m, under 24h")
 	wantChosen(t, "calibration: the roll 24h58m past its wall", choose(choiceNow, resetCodexHold{}, nearRoll(30*time.Hour, 17*burnDay)...),
 		selectacct.ResetChoiceWeek, "held")
-	last := choose(choiceNow, resetCodexHold{}, nearRoll(25*time.Hour, 30*time.Hour)...)
+	goesBefore := nearRoll(25*time.Hour, 30*time.Hour)
+	wantChosen(t, "the model waits for the roll", choose(choiceNow, resetCodexHold{}, goesBefore...), selectacct.ResetChoiceWeek)
+	goesBefore[0].next = true
+	last := choose(choiceNow, resetCodexHold{}, goesBefore...)
 	wantChosen(t, "its last chance", last, selectacct.ResetChoiceWeek, "held")
-	wantWords(t, "its last chance", last.chosen["held"].Why, "last chance: 19h58m left before the week rolls, and only 5h after that")
-	// 21 hours after the roll are fewer than the 25 before it, and more than
-	// the 19h58m from the wall.
-	wantChosen(t, "more time after the roll than from its wall", choose(choiceNow, resetCodexHold{}, nearRoll(25*time.Hour, 46*time.Hour)...),
-		selectacct.ResetChoiceWeek)
+	wantWords(t, "its last chance", last.chosen["held"].Why, "last chance: less is lost when its fresh week is spent before the week rolls")
 
 	// Four holders of one week reset expiring in 250 hours, at 0.5 a week:
 	// they need 1.65 weeks for the 3.3 weeks they have left, so the window is

@@ -371,6 +371,9 @@ type autoResetWorth struct {
 	expires time.Time
 	// window is the kind and date's expiry window (§94.1); nil without one.
 	window *accounts.ResetExpiryWindow
+	// next is whether the reset is used as soon as the meter is spent
+	// (budget.Choose).
+	next bool
 	// idle is an account with no demand of its own, and ahead why another
 	// account of the pool goes before it, "" when none does (§157).
 	idle  bool
@@ -442,7 +445,7 @@ func (w autoResetWorth) rate() claimRate {
 
 // hold is §103's gate on claiming w's reset, which gives back meter, at now.
 func (w autoResetWorth) hold(meter autoResetMeter, now time.Time) resetHold {
-	return resetHoldOf(meter, w.roll.Sub(now), !w.roll.IsZero(), lastChance(w.expires, w.roll, now))
+	return resetHoldOf(meter, w.roll.Sub(now), !w.roll.IsZero(), lastChance(w.next, w.expires, w.roll))
 }
 
 // decideWorth is §94.2's rule, once every check of §93.1 has passed. A reset
@@ -481,8 +484,10 @@ func decideWorth(w autoResetWorth, meter autoResetMeter, now time.Time, reason s
 	case AutoResetNoClaim:
 		return hold.verdict, reason + "; " + hold.why + ", so nothing is claimed", by(hold.by)
 	}
-	asked := !w.idle || w.need.Answer == ResetNeedYes
-	if w.idle && asked {
+	// With the roll first, an account that was emptied for its reset has only until
+	// then, also when its last session is gone.
+	asked := !w.idle || w.need.Answer == ResetNeedYes || w.next && w.roll.Before(w.expires)
+	if w.idle && w.need.Answer == ResetNeedYes {
 		reason += fmt.Sprintf("; no session is on the account, and the pool needs its saved resets on the %s (%s)", w.label, w.need.Why)
 		if w.ahead != "" && w.roll.Sub(now) >= ResetRollWaste {
 			return AutoResetHeldBack, reason + "; held back: empty accounts are claimed one at a time, and " + w.ahead, by(AutoResetByOneAtATime)
@@ -490,8 +495,8 @@ func decideWorth(w autoResetWorth, meter autoResetMeter, now time.Time, reason s
 	}
 	// Before the window, so that a claim the gate let through on its last chance
 	// says so.
-	if asked && lastChance(w.expires, w.roll, now) {
-		return AutoResetWouldClaim, reason + "; " + lastChanceWords(meter, w.expires, w.roll, now), by(AutoResetByLastChance)
+	if asked && lastChance(w.next, w.expires, w.roll) {
+		return AutoResetWouldClaim, reason + "; " + lastChanceWords(meter, w.expires, w.roll), by(AutoResetByLastChance)
 	}
 	if asked && w.window != nil && !now.Before(w.window.OpensAt) {
 		return AutoResetWouldClaim, fmt.Sprintf("%s; inside its expiry window, open since %s, %s before the reset expires: any demand at the limit is enough",
@@ -956,6 +961,11 @@ func (s Server) autoResetWorthFor(account accounts.Account, f autoResetFacts) *a
 		}
 	}
 	worth := s.resetPoolOf(rows, f.now).worth(provider, spec, f, own)
+	atLimit := account.ID
+	if !f.demand {
+		atLimit = ""
+	}
+	worth.next = s.resetsNext(s.ownRows(), atLimit, f.now)[autoResetKey(account)]
 	if worth.idle && worth.need.Answer == ResetNeedYes {
 		worth.ahead = s.goesBefore(account, f.next.kind.meter(), f.now)
 	}

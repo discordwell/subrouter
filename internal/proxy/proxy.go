@@ -459,8 +459,9 @@ type ActiveSessions struct {
 	// placing makes a choice one step: the live counts it reads and the
 	// placement it records (turnPlacement.choose, PATCHES §117).
 	placing sync.Mutex
-	// placed is every turn's placement in flight, under mu.
-	placed map[*turnPlacement]bool
+	// placed is every turn's placement in flight, and turns every turn, wherever it
+	// is served: counts has only those on this daemon's accounts. Under mu.
+	placed, turns map[*turnPlacement]bool
 }
 
 // forcedRerankTTL bounds how long a forced re-rank waits for the session's
@@ -2196,6 +2197,10 @@ type AccountUsageStatus struct {
 	// its own account (PATCHES §156.1), which a peer holds to as well. Absent
 	// when it was refused none lately.
 	SessionCap int `json:"session_cap,omitempty"`
+	// ResetNext is whether this daemon uses the next reset of its own account as
+	// soon as the week is spent (budget.Choose). A peer goes by it, and an older
+	// daemon's absence is a no.
+	ResetNext bool `json:"reset_next,omitempty"`
 	// Tokenomics is what this daemon's own account spent by token kind over
 	// 24 hours and 7 days, at API list prices, beside its meters' rise
 	// (PATCHES §119). Outside normalized, like burn. Absent with the token

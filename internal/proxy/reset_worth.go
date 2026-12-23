@@ -478,24 +478,20 @@ func claimValueOf(restarts accounts.ClockRestart, toRoll time.Duration, rate cla
 			shortDuration(toRoll), rate, value)}
 }
 
-// lastChance reports whether a reset is better claimed when the account meets
-// its limit, at at, than after the roll of the meter it gives back: more time to
-// spend the fresh meter is left before the roll than between the roll and the
-// reset's expiry. With as much or more after the roll the claim waits: the roll
-// gives the meter back free, and the last hour before the expiry claims the
-// reset for what was spent since (§142). A reset that expires before the roll is
-// always in its last chance, even for a limit projected past the roll.
-func lastChance(expires, roll, at time.Time) bool {
-	return !expires.IsZero() && expires.Sub(roll) < max(roll.Sub(at), 0)
+// lastChance reports a reset that is used as soon as its meter is spent, whatever
+// the pool needs: one that expires before the meter's roll, or that the budget
+// model uses before the roll (next, budget.Choose).
+func lastChance(next bool, expires, roll time.Time) bool {
+	return next || !expires.IsZero() && expires.Before(roll)
 }
 
 // lastChanceWords says why lastChance holds, for the reasons people read.
-func lastChanceWords(meter autoResetMeter, expires, roll, at time.Time) string {
+func lastChanceWords(meter autoResetMeter, expires, roll time.Time) string {
 	if expires.Before(roll) {
 		return fmt.Sprintf("its last chance: it expires at %s, before %s rolls at %s", rfc3339(expires), meter.words(), rfc3339(roll))
 	}
-	return fmt.Sprintf("its last chance: %s left before %s rolls, and only %s after that before the reset expires at %s",
-		shortDuration(roll.Sub(at)), meter.words(), shortDuration(expires.Sub(roll)), rfc3339(expires))
+	return fmt.Sprintf("its last chance: less is lost when its fresh week is spent before %s rolls at %s than after that, before the reset expires at %s",
+		meter.words(), rfc3339(roll), rfc3339(expires))
 }
 
 // ResetRollWaste is how near its own roll a meter makes a reset of it mostly
@@ -511,8 +507,8 @@ func lastChanceWords(meter autoResetMeter, expires, roll, at time.Time) string {
 //
 // 2026-12-21 owner, on a claim 20.5 hours before the roll of a reset good for
 // 82: "we shouldn't be doing that by default ... then we have 2 days to use the
-// whole thing versus half a day". So last chance goes to the side of the roll
-// with more time to spend the week.
+// whole thing versus half a day". So last chance goes to the side of the roll on
+// which less is lost (budget.Choose).
 const ResetRollWaste = 24 * time.Hour
 
 // resetHold is what §103's gate holds an automatic claim back by: the rule's

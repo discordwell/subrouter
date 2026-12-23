@@ -39,8 +39,8 @@ tunnel-3: answered after 73 seconds
 tunnel-4: answered after 33 seconds
 tunnel-5: answered after 0 seconds
 tunnel-6: answered after 43 seconds
-two-cla: answered after 79 seconds 
-two-gpt: answered after 49 seconds 
+two-cla: answered after 68 seconds 
+two-gpt: answered after 38 seconds 
 no Claude account has room, and only the reset of b2 helps
 the chat that lives there: answered by b2 after 225 seconds, with 2 resets used
 a new chat: answered by b2 after 0 seconds, with 2 resets used

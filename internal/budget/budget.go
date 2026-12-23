@@ -42,6 +42,11 @@ type Account struct {
 	// Billed is an account that is paid for by use. Its one meter is what may
 	// still be spent.
 	Billed bool
+	// ResetNext is whether its next reset is used as soon as what that gives
+	// back is spent (Choose).
+	ResetNext bool
+	// First is an account that somebody put first: it takes all it can (Most).
+	First bool
 }
 
 // Meter is one limit. Budgets are in weeks of the provider's standard account.
@@ -89,11 +94,11 @@ const (
 	// nearlySpent is the share under which a meter counts as spent. A claim at
 	// the limit needs it (the owner, 2026-11-23).
 	nearlySpent = 0.01
-	// fastestWeek is how long a full week takes to spend: the fastest day on
-	// record took one. A claim with less time than that gives less than a week,
-	// which is the owner's rule of 2026-11-24 against claims in the last 24
-	// hours before a refill.
-	fastestWeek = 24 * time.Hour
+	// lastDay is what comes first wherever it is (the owner, 2026-09-28), and how
+	// near its refill a week gets no reset but one that goes before it by Choose
+	// (the owner, 2026-11-24: "it shouldn't be firing automatically for anything
+	// with under 24 hours left").
+	lastDay = 24 * time.Hour
 	// ClaimLead is how long before its expiry a reset is claimed whatever is
 	// left: time for six tries, ten minutes apart (PATCHES §142).
 	ClaimLead = time.Hour
@@ -150,24 +155,45 @@ func (a *Account) Room(model string) float64 {
 // lost. Sessions above the target stay where they are.
 //
 // An account burns down when the usual number would not finish it in time, and
-// when that many would finish it before most of them end. In every state each
-// meter has to last its sessions to their end, or to its refill, and the
-// provider has to serve them.
+// when that many would finish it before most of them end, since a session that is
+// forced to another account writes its cache again (the owner, 2026-12-23: "the
+// taper is absolutely correct"). One put First takes the most until its sessions
+// have an hour left. A meter with a reset behind it has no end to prepare for
+// (ResetNext; the owner, the same day: "You go at full blast and then right before
+// you hit zero ... you trigger the reset"). With the expiry before the refill that
+// is so for the last two days: sooner, the sessions would stay on the fresh week,
+// and leave what the other holders lose at the same expiry. In every state each
+// other meter has to last its sessions to their end, or to its refill, and the
+// provider to serve them.
 func (a *Account) Most(model string, now time.Time) int {
 	if a.Room(model) == 0 {
 		return 0
 	}
 	w, target := a.week(), 0.0
-	left := w.Left - a.Kept
-	if lost := a.Loss(model, now).At; lost.After(now) {
-		target = left / (a.burn() * lost.Sub(now).Hours())
+	left, lost := w.Left-a.Kept, a.Loss(model, now)
+	if lost.At.After(now) {
+		target = left / (a.burn() * lost.At.Sub(now).Hours())
+		if lost.Share > 1 { // the week behind its reset as well
+			target += w.Size / (a.burn() * lost.At.Sub(now).Hours())
+		}
 	}
-	most := usualSessions * w.Size
-	if target > most || left < most*a.burn()*sessionHours {
+	most, hours := usualSessions*w.Size, usualSessions*w.Size*sessionHours
+	if a.First {
+		most, hours = MostSessions*w.Size, float64(a.Sessions)
+	}
+	endless := Meter{}
+	if a.ResetNext && (a.Resets[0].Model == "" || a.Resets[0].Model == model) && (a.Resets[0].Expires.After(w.Refills) || a.Resets[0].Expires.Sub(now) < 2*lastDay) {
+		endless = a.given(a.Resets[0])
+	}
+	ends := w != endless && left < hours*a.burn()
+	if target > most || ends {
 		most = min(max(target, 1), MostSessions*w.Size)
 	}
 	for _, m := range a.Meters {
-		if use := a.use(m, now); m.counts(model) && use > 0 {
+		if m == endless || a.First && m == w && !ends || !m.counts(model) {
+			continue
+		}
+		if use := a.use(m, now); use > 0 {
 			most = min(most, m.Left/use)
 		}
 	}
@@ -179,9 +205,10 @@ func (a *Account) Most(model string, now time.Time) int {
 
 // Loss is what becomes of an account's budget if nobody spends it.
 type Loss struct {
-	// Share of the week is gone At that time. At is zero for a week that has
-	// not started, so such an account comes first: one session starts its clock
-	// (the owner, 2026-11-22: it needs "some traffic as soon as possible").
+	// Share of the week is gone At that time, more than one when a reset is to be
+	// used before then. At is zero for a week that has not started, so such an
+	// account comes first: one session starts its clock (the owner, 2026-11-22: it
+	// needs "some traffic as soon as possible").
 	Share float64
 	At    time.Time
 	// Expiry is whether a saved reset expires then: it gives back only what
@@ -205,6 +232,9 @@ func (a *Account) Loss(model string, now time.Time) Loss {
 		if (r.Model == "" || r.Model == model) && r.Expires.Before(l.At) {
 			l.At, l.Expiry = r.Expires, true
 		}
+	}
+	if a.ResetNext && !l.Expiry && !a.Resets[0].Restarts && (a.Resets[0].Model == "" || a.Resets[0].Model == model) {
+		l.Share++
 	}
 	l.StartBy = l.At
 	if !l.At.IsZero() {
@@ -248,49 +278,103 @@ func (a *Account) given(r Reset) Meter {
 	return a.week()
 }
 
-// claimable reports whether what the next reset gives back is spent, and a
-// claim after the free refill would not give more.
+// claimable reports whether what the next reset gives back is spent, and the free
+// refill is no reason to wait: the reset goes before it (Choose), or a day is left,
+// which is enough to spend a week.
 func (a *Account) claimable(now time.Time) bool {
 	if len(a.Resets) == 0 {
 		return false
 	}
-	m := a.given(a.Resets[0])
-	return m.Left < nearlySpent*m.Size && a.Gain(now) > 0 && a.usable(now) >= a.gainAfterRefill()
-}
-
-// usable is the part of Gain there is time to spend.
-func (a *Account) usable(now time.Time) float64 {
-	if a.Resets[0].Restarts {
-		return a.Gain(now)
-	}
-	return min(a.Gain(now), a.spending(a.week().Refills.Sub(now)))
-}
-
-// gainAfterRefill is what the next reset would add if the free refill were
-// spent first and the reset claimed then, before it expires.
-func (a *Account) gainAfterRefill() float64 {
-	r, w := a.Resets[0], a.week()
-	spent := a.spending(r.Expires.Sub(w.Refills))
+	r, w, m := a.Resets[0], a.week(), a.given(a.Resets[0])
+	enough := max(lastDay, a.throttled(""))
 	if r.Restarts {
-		return spent * (1 - float64(a.spendTime())/float64(w.Window))
+		enough = w.Window - enough
 	}
-	return spent
+	return m.Left < nearlySpent*m.Size && a.Gain(now) > 0 &&
+		(a.ResetNext || r.Expires.Before(w.Refills) || w.Refills.Sub(now) >= enough)
 }
 
-// spending is the share of a full week that can be spent in d.
-func (a *Account) spending(d time.Duration) float64 {
-	return max(0, min(1, float64(d)/float64(a.spendTime())))
+// Choose settles for each account of a pool whether its next reset is used as
+// soon as its week is spent (ResetNext), for as many agents as run now.
+//
+// A reset that expires before the week refills is. One that outlasts the next week
+// too is not. One between can go on either side of the refill (the owner, 2026-12-23: "do I spend it
+// before the roll or after?"). It goes where less is lost if the work stops at an
+// hour that nobody knows ("I'm going to lose as little as possible"), by what the
+// agents spend there that they would not without the reset:
+//
+//   - Before: once what is left is spent, and without leaving what others lose by a
+//     day after the refill. The account nearest its end is asked first, so few
+//     agents empty one after the other, and the rest keep their resets.
+//   - After: once the free week is spent. That comes late, so it counts by the
+//     share of the week still to come then, and by half at least.
+//
+// Over 4,050 made-up cases, with the work stopping or falling to a third at each
+// hour, that loses 0.002 of a week more than the better side, and the side with more
+// hours 0.03 more.
+func Choose(pool []*Account, agents float64, now time.Time) {
+	byDate := slices.SortedFunc(slices.Values(pool), func(x, y *Account) int { return x.week().Refills.Compare(y.week().Refills) })
+	for _, a := range pool {
+		a.ResetNext = len(a.Resets) > 0 && a.Resets[0].Expires.Before(a.week().Refills)
+	}
+	for _, a := range slices.SortedFunc(slices.Values(pool), func(x, y *Account) int {
+		return cmp.Or(cmp.Compare(x.week().Left/x.week().Size, y.week().Left/y.week().Size), cmp.Compare(x.ID, y.ID))
+	}) {
+		w := a.week()
+		if len(a.Resets) == 0 || a.ResetNext || a.Resets[0].Model != "" || !a.Resets[0].Expires.Before(w.Refills.Add(w.Window)) || agents <= 0 {
+			continue
+		}
+		r := a.Resets[0]
+		each, window, until := a.hours(agents), w.Window.Hours(), w.Refills.Add(lastDay)
+		without := spent(byDate, agents, now, until)
+		a.ResetNext = true
+		before := (spent(byDate, agents, now, until) - without) / w.Size
+		after := min(1, r.Expires.Sub(w.Refills).Hours()/each)
+		late := 1 - (1+after/2)*each/window
+		if r.Restarts {
+			// Its new week starts at the claim, so what it gives is the wait it skips.
+			before = max(0, w.Refills.Sub(now).Hours()-w.Left/w.Size*each) / max(window, each)
+			late = 1 - each/window
+		}
+		a.ResetNext = before > after*max(0.5, late)
+	}
 }
 
-// spendTime is how long a full week takes on this account. The owner,
-// 2026-12-22, of a five-hour window: it "limits how fast you can spend it
-// down", which "changes the 12 hour rule to a 25 hour one".
-func (a *Account) spendTime() time.Duration { return max(fastestWeek, a.throttled("")) }
+// spent is how much the agents spend of what the accounts lose until then, each
+// before its week refills, the first to refill first.
+func spent(byDate []*Account, agents float64, now, until time.Time) (weeks float64) {
+	busy := sessionHours / 2.0 // the agents come as what they run elsewhere ends
+	for _, a := range byDate {
+		w, each := a.week(), a.hours(agents)
+		if w.Refills.After(until) {
+			break
+		}
+		share := w.Left / w.Size
+		if a.ResetNext && !a.Resets[0].Restarts {
+			share++
+		}
+		share = min(share, max(0, w.Refills.Sub(now).Hours()-busy)/each)
+		busy, weeks = busy+share*each, weeks+share*w.Size
+	}
+	return weeks
+}
+
+// hours is how long the agents take for a full week of the account, all of them
+// on it, up to the usual number, and as fast as short windows let them. The owner,
+// 2026-12-22, of a five-hour window: it "limits how fast you can spend it down",
+// which "changes the 12 hour rule to a 25 hour one".
+func (a *Account) hours(agents float64) float64 {
+	most := usualSessions * a.week().Size
+	if a.Cap > 0 {
+		most = min(most, float64(a.Cap))
+	}
+	return max(a.week().Size/(min(agents, most)*a.burn()), a.throttled("").Hours())
+}
 
 // claimed is the account once its next reset is claimed.
 func (a *Account) claimed(now time.Time) *Account {
 	r, out := a.Resets[0], *a
-	out.Resets, out.Meters = a.Resets[1:], slices.Clone(a.Meters)
+	out.Resets, out.Meters, out.ResetNext = a.Resets[1:], slices.Clone(a.Meters), false
 	for i := range out.Meters {
 		m := &out.Meters[i]
 		if r.Model != "" && r.Model != m.Model {
@@ -365,7 +449,7 @@ func (a *Account) Offer(model string, now time.Time) Offer {
 	}
 	fresh := a.claimed(now)
 	o.Standing, o.Claim, o.Room, o.Loss = Open, true, fresh.Room(model), fresh.Loss(model, now)
-	if expires := a.Resets[0].Expires; expires.After(o.Loss.At) {
+	if expires := a.Resets[0].Expires; !a.ResetNext && expires.After(o.Loss.At) {
 		// The week refills by itself first, and the reset can still be used
 		// after that.
 		o.Loss.At, o.Loss.StartBy, o.Loss.Expiry = expires, expires, true
@@ -411,8 +495,8 @@ func Compare(x, y Offer, now time.Time) int {
 	// is (the owner, 2026-09-28).
 	counted := func(o Offer) time.Duration {
 		in := hour(o)
-		if o.double && in > fastestWeek {
-			in = max(in/2, fastestWeek)
+		if o.double && in > lastDay {
+			in = max(in/2, lastDay)
 		}
 		return in
 	}
@@ -532,7 +616,10 @@ func (a *Account) Status(now time.Time) string {
 }
 
 func weeks(share float64) string {
-	if percent(share) == 100 {
+	switch n := percent(share); {
+	case n > 100:
+		return weeks(share-1) + " and its saved reset"
+	case n == 100:
 		return "a full week"
 	}
 	return fmt.Sprintf("%d%% of a week", percent(share))
