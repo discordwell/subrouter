@@ -7615,3 +7615,29 @@ The net's builder and the coordinator found ten faults in claims and in what a d
 - Code: `internal/proxy/claude_reset.go` (`claudeResetStatusEntry`, `keepClaudeResets`, `knownClaudeResets`, `usageReadReset`), `internal/proxy/proxy.go` (`usageWindowsEntry`, `fetchUsageWindowsShared`, the Claude sweep row), `internal/accounts/codex_usage.go` (`ReadAt`), `cmd/subrouter/sr.go`
 - Tests: `TestAResetStaysKnownWhileThePageCannotBeRead`, and the net's `the-last-hour-of-a-saved-reset` (the two rows "for the last two hours"), `he-uses-a-saved-reset-himself` (the two rows "for an hour now") and `an-account-that-is-never-idle-holds-a-reset`, in which nothing was used or known before the change
 - Amends: §46, §46.1 (where a block is kept, and what a failed read leaves on the row), §167, §170.7
+
+### 171.2. What a claim gave back counts as whole until somebody reads it
+
+- What: when the provider says that a claim used a reset, each meter that it gave back stands at 0% used from then on. The window carries `from_claim: true`, on the row and to the peers. A Claude week keeps its roll, and a Codex week starts anew. A figure measured after the claim replaces it, from the page or from an answer.
+- Why, first: Anthropic often refuses the usage page after a claim (§102). The week was then unknown, and an unknown account comes last. So new conversations went to an account at 90% and not to the one that had just got its week back.
+- Why, second: an empty account's reset waits while another account has its whole week (§157). An unknown week did not count as one. So a box with several empty accounts used one reset after the other, ten minutes apart, for one need.
+- The mark is no reading. It settles no claim, starts none and proves nothing about one: only what the provider's page or answers say does that (§93.2). `not_read_since_claim` names the meters as before.
+- OpenAI's own word that a limit is reached (`limit_reached`) goes with the meter that the redeem gave back. It kept the account at its limit until the next reading.
+- A row whose last reading is older than 15 minutes ranks on nothing but what a claim gave back since.
+- What stays: a claim whose answer got lost gives back nothing until a reading says so. The mark lives in memory, so after a restart such an account is unknown again until it is read. The rebuilt pool keeps it on disk.
+- Knobs: none.
+- Code: `internal/proxy/reset_from_claim.go` (`givenBack`, `claudeGivenBack`, `codexGivenBack`, `withoutMeters`, `withResetsFromClaims`), `internal/proxy/auto_reset_idle.go` (`whole`), `internal/proxy/budget.go` (`budgetAccount`), `internal/proxy/auto_reset.go` (`autoResetMeterOf`, `autoResetReadingsIn`), `internal/accounts/codex_usage.go` (`FromClaim`)
+- Tests: `TestAFigureFromBeforeTheClaimIsNotShownOrRankedOn` and its neighbours, which asked for no figure before, and the net's `two-boxes-and-one-need` and `what-was-said-before-a-claim`
+- Amends: §102.1 (part D: what stands for a meter that a claim gave back), §146.1 (a missing or stale week), §157 (which account goes first)
+
+### 171.3. A refusal from before a claim is no news after it
+
+- What: a turn that went out before a claim landed, and is refused for a limit after it, is sent again on the same account, once. The refusal marks nothing, moves nobody and asks for no other reset. On Codex's socket the client is told to connect again and finds the same account. If part of the answer is with the client already, it gets the refusal, and still nothing is marked.
+- Why: such a refusal shut the account until its usage page was read again. While nobody could read the page, a week that a reset had just given back stood unused.
+- The daemon keeps the time of an account's last landed claim for as long as it runs, where it forgot the claim once a reading had replaced it.
+- A turn that is refused again went out after the claim, so that refusal counts.
+- Not covered: a request too large to be kept is not sent again, and its refusal marks the account as before.
+- Knobs: none.
+- Code: `internal/proxy/reset_from_claim.go` (`afterClaimTransport`, `claimedReset.over`), `internal/proxy/upstream_attempt.go` (`inflightAttemptTransport`), `internal/proxy/proxy.go` (`copyWebSocketMessages`)
+- Tests: the net's `what-was-said-before-a-claim`. Its Codex rows named the pinned account by its address, which a daemon does not know, so no turn of theirs had crossed a claim before.
+- Amends: §93.2 (what a refusal at the wall does), §102.1 (what is measured before a claim)

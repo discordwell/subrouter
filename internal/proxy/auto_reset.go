@@ -1046,30 +1046,37 @@ func autoResetReadingsOf(row *AccountUsageStatus) map[autoResetMeter]autoResetRe
 	return autoResetReadingsIn(accountProviderFor(row.Provider), row.Windows, row.UsageMeasuredAt)
 }
 
-// autoResetReadingsIn is those meters in windows, a reading measured at.
+// autoResetReadingsIn is those meters in windows, a reading measured at. What only a
+// claim says of a meter is no reading, and settles or decides no claim.
 func autoResetReadingsIn(provider accounts.Provider, windows []accounts.UsageWindow, at time.Time) map[autoResetMeter]autoResetReading {
 	out := map[autoResetMeter]autoResetReading{}
-	note := func(meter autoResetMeter, window accounts.UsageWindow) {
+	for _, window := range windows {
+		meter, ok := autoResetMeterOf(provider, window)
+		if !ok || window.FromClaim {
+			continue
+		}
 		left := min(max((100-window.UsedPercent)/100, 0), 1)
 		if current, ok := out[meter]; !ok || left < current.left {
 			out[meter] = autoResetReading{left: left, at: at, roll: window.ResetTime(at), length: time.Duration(window.LimitWindowSeconds) * time.Second}
 		}
 	}
-	for _, window := range windows {
-		if window.ExtraUsage != nil {
-			continue
-		}
-		switch {
-		case provider == accounts.ProviderClaude && window.Name == "7d" && window.Feature == "":
-			note(autoResetWeek, window)
-		case provider == accounts.ProviderClaude && window.Name == agentclaude.FableWindowName:
-			note(autoResetFable, window)
-		case provider == accounts.ProviderCodex && !accounts.IsModelScopedWindow(window) &&
-			!accounts.IsSpendWindow(window) && accounts.IsLongQuotaWindow(window):
-			note(autoResetWeek, window)
-		}
-	}
 	return out
+}
+
+// autoResetMeterOf is the meter that window measures, of those a saved reset gives
+// back.
+func autoResetMeterOf(provider accounts.Provider, window accounts.UsageWindow) (autoResetMeter, bool) {
+	switch {
+	case window.ExtraUsage != nil:
+	case provider == accounts.ProviderClaude && window.Name == "7d" && window.Feature == "":
+		return autoResetWeek, true
+	case provider == accounts.ProviderClaude && window.Name == agentclaude.FableWindowName:
+		return autoResetFable, true
+	case provider == accounts.ProviderCodex && !accounts.IsModelScopedWindow(window) &&
+		!accounts.IsSpendWindow(window) && accounts.IsLongQuotaWindow(window):
+		return autoResetWeek, true
+	}
+	return "", false
 }
 
 // autoResetDeadCredential says why account's credential is dead, or "".

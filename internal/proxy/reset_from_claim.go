@@ -3,6 +3,7 @@ package proxy
 import (
 	"context"
 	"log/slog"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -20,7 +21,9 @@ import (
 // ends; and no figure measured before the claim stands for a meter the claim
 // gave back.
 
-// claimedReset is what one landed claim told the daemon about its account.
+// claimedReset is what one landed claim told the daemon about its account. Its time
+// stands for good: whatever was sent before it is from the time before the claim
+// (claimedBefore).
 type claimedReset struct {
 	// at is when the provider's answer said it used the reset. A read sent
 	// after it is a reading after the claim.
@@ -37,29 +40,46 @@ type claimedReset struct {
 	block *accounts.ComplimentaryResetInfo
 	// read is the reading that replaced block.
 	read *accounts.ComplimentaryResetInfo
-	// meters are the meters the claim gave back.
-	meters []claimedMeter
+	// meters are the meters the claim gave back, as it left them (givenBack), until
+	// each was read again.
+	meters []accounts.UsageWindow
 	// followUp reads the account again when the claim path's own read did
 	// not read the block (§102.2); nil otherwise and once it ends.
 	followUp *claimFollowUp
 }
 
-// claimedMeter is one meter a claim gave back, as the usage windows name it.
-type claimedMeter struct{ name, feature string }
-
-func (m claimedMeter) is(window accounts.UsageWindow) bool {
-	return window.ExtraUsage == nil && window.Name == m.name && window.Feature == m.feature
+// over is what stays of c once readings have replaced everything that it said.
+func (c *claimedReset) over() *claimedReset {
+	return &claimedReset{at: c.at, provider: c.provider, id: c.id}
 }
 
-func (c *claimedReset) gaveBack(window accounts.UsageWindow) bool {
-	return slices.ContainsFunc(c.meters, func(m claimedMeter) bool { return m.is(window) })
+// givenBack is window as a claim that cleared it leaves it (PATCHES §171.2): nothing
+// is used. It rolls when it would have, unless the claim starts it again. A short one
+// opens at its next use.
+func givenBack(window accounts.UsageWindow, restarts bool, now time.Time) accounts.UsageWindow {
+	out := accounts.UsageWindow{Name: window.Name, Feature: window.Feature, LimitWindowSeconds: window.LimitWindowSeconds, FromClaim: true}
+	switch rolls := window.ResetAt; {
+	case restarts:
+		out.ResetAt, out.ResetAfterSeconds = now.Add(time.Duration(window.LimitWindowSeconds)*time.Second), window.LimitWindowSeconds
+	case accounts.IsLongQuotaWindow(window) && rolls.After(now):
+		out.ResetAt, out.ResetAfterSeconds = rolls, int64(rolls.Sub(now)/time.Second)
+	}
+	return out
 }
 
-// withoutMeters is windows without the meters c gave back.
+func sameMeter(a accounts.UsageWindow) func(accounts.UsageWindow) bool {
+	return func(b accounts.UsageWindow) bool {
+		return a.ExtraUsage == nil && b.ExtraUsage == nil && a.Name == b.Name && a.Feature == b.Feature
+	}
+}
+
+// withoutMeters is windows without the meters c gave back, and without OpenAI's word
+// that a limit is reached, which says no more than the meter that reached it.
 func (c *claimedReset) withoutMeters(windows []accounts.UsageWindow) []accounts.UsageWindow {
 	out := make([]accounts.UsageWindow, 0, len(windows))
 	for _, window := range windows {
-		if !c.gaveBack(window) {
+		reached := c.provider == accounts.ProviderCodex && window.Name == "reached" && window.Feature == ""
+		if !reached && !slices.ContainsFunc(c.meters, sameMeter(window)) {
 			out = append(out, window)
 		}
 	}
@@ -68,16 +88,16 @@ func (c *claimedReset) withoutMeters(windows []accounts.UsageWindow) []accounts.
 
 // claudeClearedMeters maps what a Claude grant clears to the window that
 // meters it.
-var claudeClearedMeters = map[string]claimedMeter{
-	"five_hour":                  {"5h", ""},
-	"seven_day":                  {"7d", ""},
-	"seven_day_overage_included": {agentclaude.FableWindowName, agentclaude.FableFeature},
+var claudeClearedMeters = map[string]accounts.UsageWindow{
+	"five_hour":                  {Name: "5h", LimitWindowSeconds: 5 * 60 * 60},
+	"seven_day":                  {Name: "7d", LimitWindowSeconds: 7 * 24 * 60 * 60},
+	"seven_day_overage_included": {Name: agentclaude.FableWindowName, Feature: agentclaude.FableFeature, LimitWindowSeconds: 7 * 24 * 60 * 60},
 }
 
 // claudeGivenBack is the meters a Claude claim gave back: what Anthropic
 // says it cleared, else what the grant clears, else (October's shape, which
-// names nothing) the week.
-func claudeGivenBack(cleared, clears []string) []claimedMeter {
+// names nothing) the week. before is the last reading before it.
+func claudeGivenBack(cleared, clears []string, before []accounts.UsageWindow, now time.Time) []accounts.UsageWindow {
 	names := cleared
 	if len(names) == 0 {
 		names = clears
@@ -85,25 +105,27 @@ func claudeGivenBack(cleared, clears []string) []claimedMeter {
 	if len(names) == 0 {
 		names = []string{"seven_day"}
 	}
-	var meters []claimedMeter
+	var meters []accounts.UsageWindow
 	for _, name := range names {
-		if meter, ok := claudeClearedMeters[name]; ok && !slices.Contains(meters, meter) {
-			meters = append(meters, meter)
+		meter, ok := claudeClearedMeters[name]
+		if !ok || slices.ContainsFunc(meters, sameMeter(meter)) {
+			continue
 		}
+		if i := slices.IndexFunc(before, sameMeter(meter)); i >= 0 {
+			meter = before[i]
+		}
+		meters = append(meters, givenBack(meter, false, now))
 	}
 	return meters
 }
 
 // codexGivenBack is the meters a Codex redeem gives back: the account's
 // week, as the reading before it named it.
-func codexGivenBack(before []accounts.UsageWindow) []claimedMeter {
-	var meters []claimedMeter
+func codexGivenBack(before []accounts.UsageWindow, now time.Time) []accounts.UsageWindow {
+	var meters []accounts.UsageWindow
 	for _, window := range before {
-		if _, week := autoResetReadingsIn(accounts.ProviderCodex, []accounts.UsageWindow{window}, time.Time{})[autoResetWeek]; week {
-			meter := claimedMeter{window.Name, window.Feature}
-			if !slices.Contains(meters, meter) {
-				meters = append(meters, meter)
-			}
+		if meter, ok := autoResetMeterOf(accounts.ProviderCodex, window); ok && meter == autoResetWeek && !slices.ContainsFunc(meters, sameMeter(window)) {
+			meters = append(meters, givenBack(window, true, now))
 		}
 	}
 	return meters
@@ -205,7 +227,7 @@ type resetClaimed struct {
 	// beforeAt.
 	before   []accounts.UsageWindow
 	beforeAt time.Time
-	meters   []claimedMeter
+	meters   []accounts.UsageWindow
 }
 
 // noteResetClaimed records that the provider used a reset on account, and
@@ -235,7 +257,7 @@ func (s Server) noteResetClaimed(account accounts.Account, used resetClaimed) {
 	if s.SchedulerRef == nil {
 		return
 	}
-	score := scoreFromUsageWindows(schedulerAccountProvider(provider), account.ID, claim.withoutMeters(used.before))
+	score := scoreFromUsageWindows(schedulerAccountProvider(provider), account.ID, append(claim.withoutMeters(used.before), claim.meters...))
 	score.MeasuredAt = used.beforeAt
 	score.ResetHeldUntil = resetHeldUntil(used.block, selectacct.Score{}, claim.at)
 	s.SchedulerRef.MergeScoresForAccountGeneration([]selectacct.Score{score}, ref.Generation())
@@ -282,7 +304,7 @@ func (r *AccountRef) noteResetBlockRead(provider accounts.Provider, id string, r
 	expected := claim.block
 	claim.block, claim.read = nil, cloneResetInfo(read)
 	if len(claim.meters) == 0 {
-		delete(memory.byKey, claimedResetKey(provider, id))
+		memory.byKey[claimedResetKey(provider, id)] = claim.over()
 	}
 	memory.mu.Unlock()
 	if claim.logger == nil {
@@ -333,12 +355,12 @@ func (c *claimedReset) blockOn(row *AccountUsageStatus) (*accounts.Complimentary
 // withResetsFromClaims puts on each row of an account whose last landed
 // claim no reading has replaced yet the block that claim left, marked
 // (resets_from_claim), and on a Codex row read before the claim the reading
-// that replaced it, unmarked (blockOn). It names each meter the claim gave
-// back that no figure measured after it shows yet (not_read_since_claim). A
-// row read before the claim shows no figure for those meters. Once a reading
-// has replaced the block and every meter has a figure again, the claim is
-// forgotten. The input may be the shared snapshot: rows are changed in the
-// copy the caller made.
+// that replaced it, unmarked (blockOn). A meter that the claim gave back and that no
+// figure measured after it shows yet stands as the claim left it, marked (FromClaim,
+// not_read_since_claim), and never as it was read before the claim. Once a reading
+// has replaced the block and every meter has a figure again, only the claim's time is
+// kept. The input may be the shared snapshot: rows are changed in the copy the caller
+// made.
 func (s Server) withResetsFromClaims(rows []AccountUsageStatus) {
 	memory := s.AccountRef.sharedClaimedResets()
 	memory.mu.Lock()
@@ -363,12 +385,13 @@ func (s Server) withResetsFromClaims(rows []AccountUsageStatus) {
 		}
 		row.NotReadSinceClaim = nil
 		for _, meter := range claim.meters {
-			if !slices.ContainsFunc(row.Windows, meter.is) {
-				row.NotReadSinceClaim = append(row.NotReadSinceClaim, meter.name)
+			if !slices.ContainsFunc(row.Windows, sameMeter(meter)) {
+				row.Windows = append(slices.Clip(row.Windows), meter)
+				row.NotReadSinceClaim = append(row.NotReadSinceClaim, meter.Name)
 			}
 		}
 		if claim.block == nil && len(row.NotReadSinceClaim) == 0 {
-			delete(memory.byKey, key)
+			memory.byKey[key] = claim.over()
 		}
 	}
 }
@@ -395,7 +418,7 @@ func (r *AccountRef) readAfterClaimMissing(ctx context.Context, account accounts
 		return false
 	}
 	for _, meter := range claim.meters {
-		if !slices.ContainsFunc(windows, meter.is) {
+		if !slices.ContainsFunc(windows, sameMeter(meter)) {
 			return true
 		}
 	}
@@ -408,4 +431,46 @@ func (r *AccountRef) readAfterClaimMissing(ctx context.Context, account accounts
 func (r *AccountRef) claimedBefore(account accounts.Account, requestStarted time.Time) bool {
 	claim, ok := r.claimedResetFor(accountProviderOrCodex(account), account.ID)
 	return ok && !requestStarted.After(claim.at)
+}
+
+// afterClaimTransport sends a request once more that its account refused for a limit,
+// when a claim gave the limit back after the request went out (PATCHES §171.3). That
+// refusal is older than the claim: it marks nothing, moves nobody and asks for no
+// other reset. It is the innermost layer, so no other one hears of it.
+type afterClaimTransport struct {
+	base    http.RoundTripper
+	attempt *upstreamAttempt
+	account accounts.Account
+}
+
+func (t afterClaimTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	sent := time.Now()
+	response, err := t.base.RoundTrip(req)
+	server := t.attempt.server
+	if err != nil || !t.attempt.replayable() || !server.AccountRef.claimedBefore(t.account, sent) || !refusedForALimit(t.account, response) {
+		return response, err
+	}
+	again, err := t.attempt.replay(req, nil)
+	if err != nil {
+		return response, nil
+	}
+	if server.Logger != nil {
+		server.Logger.Info("a refusal from before the account's reset was used came after it; sending the turn again on the same account",
+			"account", t.account.ID, "provider", string(t.account.Provider), "session", t.attempt.session, "sent", sent.UTC().Format(time.RFC3339))
+	}
+	if response.Body != nil {
+		_ = response.Body.Close()
+	}
+	return t.base.RoundTrip(again)
+}
+
+// refusedForALimit reports an answer that says a limit of account is used up.
+func refusedForALimit(account accounts.Account, response *http.Response) bool {
+	switch {
+	case response == nil:
+		return false
+	case accountProviderOrCodex(account) == accounts.ProviderClaude:
+		return claudeResponseRejected(response.Header)
+	}
+	return response.StatusCode == http.StatusTooManyRequests && usageLimitJSON(peekResponseBodyPrefix(response))
 }

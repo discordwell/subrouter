@@ -56,8 +56,7 @@ func planSize(provider accounts.Provider, plan string) float64 {
 //
 // It is nil when no current reading says what the account has, and the ranking
 // then places the account as neither empty nor full (budget.Unread):
-//   - missing: the row has no windows, or none for the week, as after a claim
-//     that no reading has followed yet;
+//   - missing: the row has no windows, or none for the week;
 //   - stale: it was read more than usageStatusLastGoodTTL ago, or the week it
 //     describes has rolled since;
 //   - refused: the provider would not answer, and the last good reading has
@@ -67,7 +66,8 @@ func budgetAccount(row AccountUsageStatus, pool string, now time.Time) *budget.A
 		return &budget.Account{ID: row.ID, Billed: true, Meters: []budget.Meter{{Size: 1, Left: left}}}
 	}
 	if row.UsageFetchedAt.IsZero() || now.Sub(row.UsageFetchedAt) > usageStatusLastGoodTTL {
-		return nil
+		// What a claim gave back stands until it is read (§171.2).
+		row.Windows = slices.DeleteFunc(slices.Clone(row.Windows), func(window accounts.UsageWindow) bool { return !window.FromClaim })
 	}
 	windows, ownPool := budgetWindows(row, pool)
 	size := planSize(row.Provider, row.PlanType)

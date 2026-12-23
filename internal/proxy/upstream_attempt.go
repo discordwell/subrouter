@@ -174,6 +174,7 @@ func (t inflightAttemptTransport) RoundTrip(req *http.Request) (*http.Response, 
 		// a retried request is recorded against the account that answered.
 		base = errorRecordingTransport{base: base, attempt: t.attempt, account: account}
 	}
+	base = afterClaimTransport{base: base, attempt: t.attempt, account: account}
 	if t.attempt.server.CredentialBroker != nil ||
 		(t.attempt.server.SchedulerRef == nil && t.attempt.server.admission == nil) {
 		return base.RoundTrip(req)

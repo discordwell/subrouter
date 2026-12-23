@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
@@ -17,6 +18,17 @@ import (
 func unused(meter autoResetMeter, readings map[autoResetMeter]autoResetReading) bool {
 	reading, read := readings[meter]
 	return read && 1-reading.left < autoResetExpiryGain
+}
+
+// whole reports a row with nothing spent of meter: by its last reading, or by the
+// claim that gave it back when nobody has read it since (PATCHES §171.2).
+func whole(row AccountUsageStatus, meter autoResetMeter) bool {
+	provider := accountProviderFor(row.Provider)
+	return time.Since(row.UsageFetchedAt) < usageStatusLastGoodTTL && unused(meter, autoResetReadingsIn(provider, row.Windows, row.UsageFetchedAt)) ||
+		slices.ContainsFunc(row.Windows, func(window accounts.UsageWindow) bool {
+			of, ok := autoResetMeterOf(provider, window)
+			return ok && of == meter && window.FromClaim
+		})
 }
 
 func unusedWords(meter autoResetMeter, label string) string {
@@ -40,10 +52,9 @@ func (s Server) goesBefore(account accounts.Account, meter autoResetMeter, now t
 			return fmt.Sprintf("the claim on %s started at %s, under %s ago", autoResetLabel(s.autoResetRow(other), other.ID), rfc3339(last.StartedAt), autoResetClaimFloor)
 		}
 	}
-	rows, _ := s.AccountRef.UsageStatusSnapshot()
 	scheduler := s.selectionScheduler("", "")
-	for _, row := range rows {
-		if accountProviderFor(row.Provider) != provider || !unused(meter, autoResetReadingsOf(&row)) {
+	for _, row := range s.ownRows() {
+		if row.ID == account.ID || accountProviderFor(row.Provider) != provider || !whole(row, meter) {
 			continue
 		}
 		if verdict := newSessionVerdictForRow(scheduler, schedulerAccountProvider(provider), row, now); verdict != nil && verdict.Eligible {
@@ -64,8 +75,7 @@ func (s Server) goesBefore(account accounts.Account, meter autoResetMeter, now t
 			if accountProviderFor(accounts.Provider(row.Provider)) != provider || verdict == nil || !verdict.Eligible {
 				continue
 			}
-			if unused(meter, autoResetReadingsIn(provider, row.Windows.value, usage.At)) {
-				status := row.budgetRow(usage.At)
+			if status := row.budgetRow(usage.At); whole(status, meter) {
 				return unusedWords(meter, autoResetLabel(&status, row.ID))
 			}
 		}

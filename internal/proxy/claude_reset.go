@@ -681,7 +681,7 @@ func (s Server) claudeReset(work, caller context.Context, request ClaudeResetReq
 		// any reading (§102.1).
 		s.noteResetClaimed(account, resetClaimed{
 			kind: string(grant.Kind()), block: claudeBlockAfterClaim(state.status, grant.ID, time.Now()),
-			before: state.windows, beforeAt: state.at, meters: claudeGivenBack(claim.Cleared, grant.Clears),
+			before: state.windows, beforeAt: state.at, meters: claudeGivenBack(claim.Cleared, grant.Clears, state.windows, time.Now()),
 		})
 	case asks && claim.Result == agentclaude.ResetResultAlreadyUsed:
 		// By the earlier claim, whose request this was.
