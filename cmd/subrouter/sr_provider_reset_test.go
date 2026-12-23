@@ -516,6 +516,33 @@ func TestClaudeResetClaimsInOneCall(t *testing.T) {
 	}
 }
 
+// An account that refused a turn carries the daemon's mark: its Fable meter
+// shows as spent, whatever was read. A claim by hand must name what was read, or
+// the daemon finds the meter fallen and uses nothing (PATCHES §170.6).
+func TestAClaimByHandNamesTheMetersAsReadUnderARefusalsMark(t *testing.T) {
+	statuses := claudeResetStatuses()
+	held := &statuses[0]
+	held.MeasuredWindows = slices.Clone(held.Windows)
+	held.Windows[2].UsedPercent = 100
+	daemon := &resetDaemonFake{t: t, statuses: statuses, preview: claimablePreview(), claim: claimedResponse()}
+	store := resetMachine(t, daemon)
+	devNull, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer devNull.Close()
+	if got, err := runReset(t, store, devNull, "claude", "reset", "held", "--yes"); err != nil {
+		t.Fatalf("claim: %v\n%s", err, got)
+	}
+	requests := daemon.claudeRequests()
+	if len(requests) != 1 || requests[0].Seen == nil || len(requests[0].Seen.Windows) != 3 {
+		t.Fatalf("requests = %+v, want one that says what he saw", requests)
+	}
+	if fable := requests[0].Seen.Windows[2]; fable.UsedPercent != 10 {
+		t.Fatalf("the claim says that he saw %s at %d%%, want the 10%% that was read", fable.Name, int(fable.UsedPercent))
+	}
+}
+
 // --dry-run is the opt-in preview: one dry-run request, never a claim, and
 // it exits 0 either way.
 func TestClaudeResetDryRunNeverClaims(t *testing.T) {
