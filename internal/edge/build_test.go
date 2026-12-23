@@ -374,7 +374,16 @@ func build() (int, error) {
 	if list, err = overlay("edge.json"); err != nil {
 		return 0, err
 	}
-	if err := run("test", "-c", "-trimpath", "-vet=off", "-tags", "edge,"+os.Getenv("EDGE_TAGS"), "-overlay", list, "-o", filepath.Join(work, "edge"), "./internal/edge"); err != nil {
+	test := []string{"test", "-c", "-trimpath", "-vet=off", "-tags", "edge," + os.Getenv("EDGE_TAGS"), "-overlay", list, "-o", filepath.Join(work, "edge")}
+	// EDGE_COVER=<folder> keeps which lines of the program ran in the lab: go tool covdata textfmt -i=<folder> -o=<file>.
+	if folder := os.Getenv("EDGE_COVER"); folder != "" {
+		if err := os.Mkdir(filepath.Join(work, "cover"), 0o755); err != nil {
+			return 0, err
+		}
+		defer os.CopyFS(folder, os.DirFS(filepath.Join(work, "cover")))
+		test = append(test, "-covermode=atomic", "-coverpkg=./internal/proxy,./internal/accounts,./internal/budget,./internal/agents/claude,./selectacct,./session")
+	}
+	if err := run(append(test, "./internal/edge")...); err != nil {
 		return 0, err
 	}
 	inner, err := fenced(work, here)
