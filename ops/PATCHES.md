@@ -7482,3 +7482,17 @@ Five tests in `cmd/subrouter` are red under `sr-local-ci` on the Mac at every co
 - Knobs: none.
 - Code: `ops/deploy/lightsail/bootstrap.sh`, `ops/deploy/lightsail/deploy-box.sh` (`needrestart_conf`)
 - Tests: `box-system-updates-leave-the-router` and `boot-system-updates-leave-the-router` in `ops/deploy/tests/deploy-scripts-test.sh`, which found no such file before the change
+
+## 169. The last twenty minutes before a reset expires need no fresh reading
+
+- What: in the last 20 minutes before a Claude reset expires, a claim whose live reading fails goes by the last answered one, under the terms of a claim by hand (§46.7): under 24 hours old, read by the same login, and read after the account's last claim request. Anthropic's answer to the claim decides.
+- Why: the claim before an expiry insisted on a fresh reading (§142). When Anthropic refused every reading of the last hour, nothing was claimed and the reset lapsed, while a claim by hand would have used it. The owner, 2026-12-21: "If it's not automatically claimed, we 100% want to be claiming it right before expiration."
+- A fresh reading is still tried first, and what it says wins. It is tried once, since the wait after a 429 would eat the time that is left. Before the last 20 minutes nothing is sent without one, as before.
+- What a claim must add (§142) is not judged on an old reading. What was spent since is not known, and a Claude reset keeps the roll, so claiming it costs nothing.
+- A try that sent nothing before the last 20 minutes does not hold off the first one inside them for ten minutes. A claim that was sent does, and one that may have landed blocks the next one as before.
+- Never twice, repaired: when the account had no usage row at the claim, its record let a week of up to 50% used count as given back. So a claim at 40% whose answer got lost was followed by a second one at the next reading. A claim that lands drops the rows of all accounts of its daemon until somebody asks for its usage, so with twelve resets that end together the second claim of a daemon already began without one. The record now goes by the reading that the claim goes by, and is on disk before the claim is sent.
+- A login that the daemon renews stays the same login, so what it read before still counts. A token lasts eight hours. Until now a renewal while no reading could be had left nothing to go by, for a claim by hand too. A new sign-in still starts with nothing.
+- Knobs: none. The time is `autoResetLastMinutes`.
+- Code: `internal/proxy/auto_reset_expiry.go` (`inLastMinutes`, `checkBeforeExpiry`), `internal/proxy/auto_reset_claim.go` (`autoResetLatch.rests`, `backUsedAfter`, `noteClaimGoesBy`), `internal/proxy/claude_reset.go` (`ClaudeResetRequest.lastMinutes`, `keepClaudeResetBlocks`), `internal/agents/claude/store.go` (`refreshProfileCredential`)
+- Tests: `TestTwelveResetsAreUsedOnceWhenEveryReadingIsRefused`, `TestOnlyASentClaimHoldsOffTheLastMinutes`, `TestALostAnswerInTheLastHourIsNeverFollowedByASecondClaim`, `TestAnOldReadingDoesNotSayWhatAClaimAdds`, `TestAClaimOnAnOldReadingIsSettledByALaterOne` and `TestTheLastMinutesGoByAReadingOfThisLoginOnly`. Before the change the twelve resets lapsed, and the lost answer was followed by a second claim. The net plays the same night as `twelve-resets-end-while-nobody-can-read-them`, and once more with a lost answer.
+- Amends: §142 (the live read before a claim), §46.7 (whose block a claim may go by), §93.2 (never twice), §160.2 (what holds off the next try)
