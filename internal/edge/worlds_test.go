@@ -700,6 +700,12 @@ func TestOneWorld(t *testing.T) {
 	if *steps {
 		runtime.EdgeSteps = new([1 << 22]runtime.EdgeStep)
 	}
+	// The collector's helpers take their numbers before the world begins. When it first runs in a world (newLab) depends on
+	// the size of the heap, which is never quite the same, and every goroutine after that would have another number.
+	helped := make(chan bool)
+	runtime.AddCleanup(new([64]byte), func(int) { close(helped) }, 0)
+	runtime.GC()
+	<-helped
 	var p Played
 	synctest.Test(t, func(t *testing.T) {
 		ca := newAuthority(filepath.Join(*inside, "ca.pem")) // in the bubble, whose keys come from the seed
