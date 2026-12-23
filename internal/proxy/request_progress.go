@@ -88,7 +88,16 @@ type requestProgress struct {
 	session  string
 	account  string
 	phase    requestPhase
+	upload   *peerUpload // the last one, nil before the first
 	hijacked net.Conn
+}
+
+// peerUpload is a request on its way to a peer.
+type peerUpload struct {
+	peer  string
+	size  int64
+	sent  atomic.Int64
+	since time.Time
 }
 
 type requestProgressKey struct{}
@@ -128,6 +137,69 @@ func (p *requestProgress) at(phase requestPhase, account string) {
 		}
 		p.mu.Unlock()
 	}
+}
+
+// toPeer notes that the request waits for account on peer now, and counts what of out,
+// the request that goes there, leaves.
+func (p *requestProgress) toPeer(peer, account string, out *http.Request) {
+	if p == nil {
+		return
+	}
+	p.at(phasePeer, account)
+	upload := &peerUpload{peer: peer, size: out.ContentLength, since: time.Now()}
+	p.mu.Lock()
+	p.upload = upload
+	p.mu.Unlock()
+	if out.Body == nil || out.Body == http.NoBody {
+		return
+	}
+	counted := func(body io.ReadCloser) io.ReadCloser {
+		upload.sent.Store(0)
+		return &progressBody{ReadCloser: body, progress: p, total: &upload.sent}
+	}
+	out.Body = counted(out.Body)
+	if again := out.GetBody; again != nil {
+		out.GetBody = func() (io.ReadCloser, error) {
+			body, err := again()
+			if err != nil {
+				return nil, err
+			}
+			return counted(body), nil
+		}
+	}
+}
+
+// waitsFor is what the request waits for, for a log line.
+func (p *requestProgress) waitsFor(now time.Time) []any {
+	if p == nil {
+		return nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	said := []any{"phase", string(p.phase), "account", p.account, "age", now.Sub(p.started).Round(time.Second).String()}
+	if up := p.upload; up != nil && p.phase == phasePeer {
+		said = append(said, "peer", up.peer, "sent_bytes", up.sent.Load(), "of_bytes", up.size, "waited", now.Sub(up.since).Round(time.Second).String())
+	}
+	return said
+}
+
+const clientLeftMessage = "the client left before its turn was answered; nothing else is tried for it"
+
+// clientLeft ends a turn whose client hung up, and says once what it was waiting for
+// (PATCHES §171.7). Whatever came after would be done for nobody, and its log lines
+// would name accounts that had no part in the turn.
+func (s Server) clientLeft(w http.ResponseWriter, r *http.Request, agentType, sessionID string) bool {
+	err := r.Context().Err()
+	if err == nil {
+		return false
+	}
+	progress := progressOf(r.Context())
+	if cut := progress != nil && progress.cut.Load(); s.Logger != nil && !cut { // cutNow says it
+		s.Logger.Info(clientLeftMessage, append([]any{"agent", agentType, "session", sessionID}, progress.waitsFor(time.Now())...)...)
+	}
+	markTrafficErrorClass(r.Context(), trafficErrorClass(err))
+	http.Error(w, "the client left before its turn was answered", http.StatusBadGateway)
+	return true
 }
 
 func (p *requestProgress) silentFor(now time.Time) time.Duration {

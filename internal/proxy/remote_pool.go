@@ -2337,7 +2337,7 @@ func (s Server) forwardToPeer(pool *RemotePool, r *http.Request, agentType, sess
 			}
 			body.Attach(outReq)
 		}
-		progressOf(r.Context()).at(phasePeer, target)
+		progressOf(r.Context()).toPeer(pool.name(), target, outReq)
 		send := pool.client.Do
 		if box := pool.forFront(); s.Front != nil && box != nil {
 			send = box.Do

@@ -7622,11 +7622,12 @@ The net's builder and the coordinator found ten faults in claims and in what a d
 - Why, first: Anthropic often refuses the usage page after a claim (§102). The week was then unknown, and an unknown account comes last. So new conversations went to an account at 90% and not to the one that had just got its week back.
 - Why, second: an empty account's reset waits while another account has its whole week (§157). An unknown week did not count as one. So a box with several empty accounts used one reset after the other, ten minutes apart, for one need.
 - The mark is no reading. It settles no claim, starts none and proves nothing about one: only what the provider's page or answers say does that (§93.2). `not_read_since_claim` names the meters as before.
+- The figures of an answer are dated by when its own attempt went out, where they were dated by when the client asked. So the first answer to a turn that waited for the claim fills the meters in. Its figures were thrown away as older than the claim.
 - OpenAI's own word that a limit is reached (`limit_reached`) goes with the meter that the redeem gave back. It kept the account at its limit until the next reading.
 - A row whose last reading is older than 15 minutes ranks on nothing but what a claim gave back since.
-- What stays: a claim whose answer got lost gives back nothing until a reading says so. The mark lives in memory, so after a restart such an account is unknown again until it is read. The rebuilt pool keeps it on disk.
+- What stays: a claim whose answer got lost gives back nothing until a reading says so. A peer still ranks only an account that was read lately (§31), so the new conversations of a laptop find a box's account once the box has had one answer or one page from it. The mark lives in memory, so after a restart such an account is unknown again until it is read. The rebuilt pool keeps it on disk.
 - Knobs: none.
-- Code: `internal/proxy/reset_from_claim.go` (`givenBack`, `claudeGivenBack`, `codexGivenBack`, `withoutMeters`, `withResetsFromClaims`), `internal/proxy/auto_reset_idle.go` (`whole`), `internal/proxy/budget.go` (`budgetAccount`), `internal/proxy/auto_reset.go` (`autoResetMeterOf`, `autoResetReadingsIn`), `internal/accounts/codex_usage.go` (`FromClaim`)
+- Code: `internal/proxy/reset_from_claim.go` (`givenBack`, `claudeGivenBack`, `codexGivenBack`, `withoutMeters`, `withResetsFromClaims`, `attemptSent`), `internal/proxy/auto_reset_idle.go` (`whole`), `internal/proxy/budget.go` (`budgetAccount`), `internal/proxy/auto_reset.go` (`autoResetMeterOf`, `autoResetReadingsIn`), `internal/accounts/codex_usage.go` (`FromClaim`)
 - Tests: `TestAFigureFromBeforeTheClaimIsNotShownOrRankedOn` and its neighbours, which asked for no figure before, and the net's `two-boxes-and-one-need` and `what-was-said-before-a-claim`
 - Amends: §102.1 (part D: what stands for a meter that a claim gave back), §146.1 (a missing or stale week), §157 (which account goes first)
 
@@ -7671,3 +7672,15 @@ The net's builder and the coordinator found ten faults in claims and in what a d
 - Code: `internal/proxy/auto_reset.go` (`autoResetWarmSessionOn`)
 - Tests: the net's `a-chat-is-only-tried-on-an-account-with-a-reset`, in which the reset was used before the change, and its worlds of kind `shared-resets`
 - Amends: §93.1 (what demand on an account is), §157
+
+### 171.7. A turn whose client left ends there, with one line that says what it waited for
+
+- What: when a held chat's client hangs up while its turn is on the way to a box, the daemon does nothing more for that turn. It logs `the client left before its turn was answered; nothing else is tried for it` at Info. The line says what the turn waited for (`phase`), the box (`peer`), the account there, how much of the body had been sent (`sent_bytes` of `of_bytes`), for how long (`waited`), and how old the turn was (`age`). The same goes for a client that leaves while its account's login is renewed.
+- Why: the daemon went on to choose an account with the dead request. The laptop's log had 2,218 such lines from 2026-12-21 to 2026-12-23, `selected account refresh reached no verdict` with `context canceled` among them. They named an account that had no part in the turn, and somebody took it for broken. Nothing was served and nothing was lost.
+- The chat keeps its place on the box, as before. The turn counts as a 502 with the class `context_canceled`, as before.
+- `sent_bytes` is what the connection took from the daemon, which may be a little more than what has left the machine.
+- Not covered: a client that leaves later, while an account here answers its turn, is logged as before (§39).
+- Knobs: none.
+- Code: `internal/proxy/request_progress.go` (`toPeer`, `waitsFor`, `clientLeft`), `internal/proxy/remote_pool.go` (`forwardToPeer`), `internal/proxy/proxy.go`
+- Test: `TestATurnWhoseClientLeftEndsThere`
+- Amends: §33, §39 (what is logged when a client hangs up)
