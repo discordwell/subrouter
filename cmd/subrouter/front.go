@@ -13,6 +13,10 @@ import (
 	"github.com/discordwell/subrouter/internal/storepath"
 )
 
+// moves is relay.Front's Moves. The owner hasn't said yet whether a chat may leave
+// a box that is gone, so it is off (2026-12-23). Tests turn it on (front_moves.go).
+var moves bool
+
 // startFront has server's own front carry its clients' turns. stop ends it and
 // saves where each chat lives a last time.
 func startFront(server *proxy.Server, stateDir, publicAddr string) (stop func(), err error) {
@@ -26,7 +30,7 @@ func startFront(server *proxy.Server, stateDir, publicAddr string) (stop func(),
 	slog.Warn(forTests)
 	life, end := context.WithCancel(context.Background())
 	front := server.NewFront(life)
-	front.Moves = true
+	front.Moves = moves
 	askInOrder(front)
 	kept := front.Keep(filepath.Join(stateDir, "peer-holds.json"))
 	go front.Run()
@@ -48,7 +52,7 @@ func newRelayFront(boxes []*relay.Box, token string, logger *slog.Logger) (front
 	logger.Warn(forTests)
 	life, end := context.WithCancel(context.Background())
 	front = relay.NewFront(life, func() []*relay.Box { return boxes }, logger)
-	front.Moves = true
+	front.Moves = moves
 	askInOrder(front)
 	front.NewToken = "\"subrouter token mint <name> --role membership\" there makes a new one. Put it in the relay's --token-file and restart the relay."
 	// A rented machine can be small, and its work comes first.

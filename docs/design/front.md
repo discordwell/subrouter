@@ -39,7 +39,7 @@ Only a look tells. A look asks the box on an open connection. If that fails, or 
 
 A box that a look does not find is silent. No turn goes to it, and one goroutine looks for it every 5 seconds until it answers.
 
-A silent box is gone after 15 minutes. Those minutes count only while this machine is online. So every 30 seconds the front opens a new connection to another box or to a provider, and a failed look counts only if that works. After 2 minutes in which no look counted, because the machine slept or was offline, the 15 minutes start again. They go on through an update. If `Moves` is off, a chat waits for its box until an hour after its last answer. Then its cache is cold, and it goes on like a new chat.
+A silent box is gone after 15 minutes. Those minutes count only while this machine is online. So every 30 seconds the front opens a new connection to another box or to a provider, and a failed look counts only if that works. After 2 minutes in which no look counted, because the machine slept or was offline, the 15 minutes start again. They go on through an update. What happens to the chats of such a box is up to `Moves`. If it is on, they go on elsewhere at once. If it is off, as it is until the owner decides, a chat waits for its box until an hour after its last answer. Then its cache is cold, and it goes on like a new chat.
 
 ## What is sent again
 
