@@ -74,6 +74,8 @@ type Chat struct {
 	compacts   bool           // its next turns are Codex\'s compaction, which sends the whole chat
 	aside      bool           // not a turn of the chat itself, so it may go to any account
 	heard      map[int32]bool // the machines that had a turn of it: those that it ran on, and those that answered
+	busy       int            // its turns that are under way
+	wrong      time.Time      // when the daemon last named another account for it
 }
 
 // Answered is what an agent gets for one turn, and by whom the provider's books say that it was answered.
@@ -96,6 +98,8 @@ func body(model, session, id string) string {
 
 // Turn sends the chat's next turn and judges what came of it.
 func (c *Chat) Turn(ctx context.Context) Answered {
+	c.busy++
+	defer func() { c.busy-- }()
 	id := c.w.nextTurn(c.name)
 	path, agent := "/v1/messages", "claude"
 	if strings.HasPrefix(c.model, "gpt") {
@@ -161,6 +165,8 @@ func (c *Chat) small() {
 // again and the turn sent again, as Codex does.
 func (c *Chat) SocketTurn() Answered {
 	c.sockets = true
+	c.busy++
+	defer func() { c.busy-- }()
 	id := c.w.nextTurn(c.name)
 	began, slept := time.Now(), c.slept()
 	before := c.able(began, began)
@@ -639,6 +645,14 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 			broke(refusalNamesAll, "it promises %s, whose login no longer works, and it was told so: %s", strings.Join(ended, " and "), a.said())
 		default:
 			broke(refusalNamesAll, "it names a time at which no account is free either: %s. By the books %s", a.said(), w.allBooks(c.model))
+		}
+	}
+	if c.from != nil && !away && server != nil && a.By != c.was && a.By != c.lent && c.pin == "" && !c.aside && !c.crowded && failed == 0 && !busy && model == c.model && began.Sub(c.from.since) > settles {
+		w.mu.Lock()
+		passed := w.passedOver(c, server, able, began)
+		w.mu.Unlock()
+		if passed != "" {
+			broke(weekSpentToTheEnd, "it goes to %s, %s", a.By, passed)
 		}
 	}
 	if a.By != "" && strings.Contains(c.model, "fable") && !strings.Contains(model, "fable") && len(able) > 0 {

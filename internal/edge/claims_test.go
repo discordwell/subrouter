@@ -510,6 +510,7 @@ func (s *Stage) watch(m *Machine) {
 		for looked := false; m.gone.IsZero(); looked = true {
 			if rows := m.page(); len(rows) > 0 && looked { // the first look gets what somebody asked for long ago
 				m.shows(rows, time.Now())
+				m.knowsItsChats(rows, time.Now())
 			}
 			time.Sleep(time.Minute)
 		}

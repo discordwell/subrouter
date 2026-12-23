@@ -29,6 +29,12 @@ type Row struct {
 		ExpiresAt string `json:"expires_at"`
 		Expiry    string
 	}
+	Normalized *struct {
+		NewSession struct {
+			Eligible bool
+			Reason   string
+		} `json:"new_session"`
+	}
 }
 
 func (m *Machine) page() (rows []Row) {
@@ -88,6 +94,7 @@ func (m *Machine) shows(rows []Row, now time.Time) {
 			a.wrongly(m.lab.judge, which, now, "%s at %s: %.0f%% of its %s are used by the page, until %s. Its provider said %d%%, until %s, %v before", a.Name, now.UTC().Format("Mon 15:04:05"), w.UsedPercent, name, at(w.At), used, at(rolls), now.Sub(last.at).Round(time.Second))
 		}
 		m.showsResets(a, row, heard, now)
+		m.takesChats(a, row, heard, now)
 	}
 }
 

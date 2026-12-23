@@ -51,6 +51,7 @@ type Lab struct {
 	late     float64          // how many of a day's answers begin late
 	asleep   time.Duration    // for how long lids were closed
 	unread   *rand.Rand       // draws when Anthropic refuses readings, nil for never
+	chats    []*Chat
 }
 
 // Machine is a computer with a home folder of its own. Its worker is the program's own serve or relay.
@@ -521,7 +522,11 @@ func (m *Machine) chat(name, model string, headers ...string) *Chat {
 	if m.bears != "" {
 		headers = append(headers, "Authorization", "Bearer "+m.bears)
 	}
-	return &Chat{w: m.lab.World, client: m.client(), dial: m.dial, url: "http://" + door, from: m, name: name, model: model, headers: headers}
+	c := &Chat{w: m.lab.World, client: m.client(), dial: m.dial, url: "http://" + door, from: m, name: name, model: model, headers: headers}
+	m.lab.mu.Lock()
+	defer m.lab.mu.Unlock()
+	m.lab.chats = append(m.lab.chats, c)
+	return c
 }
 
 // slept is how long a lid was closed so far.
