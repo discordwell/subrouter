@@ -251,6 +251,9 @@ func (s *Stage) lessons(all []lesson) {
 		if !l.alone {
 			s.watch(m)
 		}
+		if door != m {
+			s.watch(door)
+		}
 		if l.models == nil {
 			l.models = []string{map[bool]string{false: opus, true: gpt}[a.Codex]}
 		}

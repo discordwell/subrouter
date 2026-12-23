@@ -115,7 +115,8 @@ var seldom = []Scenario{
 		}
 	}},
 	{"two-turns-of-a-chat-while-it-gets-a-new-place", virtual, func(s *Stage) {
-		mac, one, _ := s.macAndTwo(disliked("m1"), liked("b1"), disliked("c1"))
+		mac, one, two := s.macAndTwo(disliked("m1"), liked("b1"), disliked("c1"))
+		two.hold(disliked("c2")) // as good as c1
 		mac.works("m1")
 		c := mac.chat("s1", opus)
 		c.turn()
@@ -124,23 +125,17 @@ var seldom = []Scenario{
 		s.mu.Lock()
 		s.fault = func(string, int) Answer { return Answer{Slow: 6 * time.Second} }
 		s.mu.Unlock()
-		by := map[string]bool{}
+		title, by := mac.chat("s1", haiku), ""
+		title.aside = true
 		s.quietly(func() {
-			title := mac.chat("s1", haiku)
-			title.aside = true
-			for began := time.Now(); time.Since(began) < 40*time.Minute; time.Sleep(10 * time.Second) {
+			for began := time.Now(); time.Since(began) < 40*time.Minute && c.was == "b1"; time.Sleep(10 * time.Second) {
 				done := make(chan Answered)
 				go func() { time.Sleep(500 * time.Millisecond); done <- title.turn() }()
 				c.turn()
-				if other := <-done; other.Code == 200 {
-					by[other.By] = true
-				}
-				if by[c.was] && c.was != "b1" {
-					break
-				}
+				by = (<-done).By
 			}
 		})
-		s.say("it goes on on %s, and so does the title: %v", c.was, by[c.was])
+		s.say("it goes on on %s, and so does the title: %v", c.was, by == c.was)
 		s.quietly(func() {
 			for range 5 {
 				c.turn()
@@ -258,6 +253,47 @@ var seldom = []Scenario{
 				s.say("%s: GET %s -> %d %s", m.name, path, code, fields(body))
 			}
 		}
+	}},
+	{"what-the-daemon-says-of-its-chats", virtual, func(s *Stage) {
+		// The owner's status line shows for each chat the account and the machine that it runs on.
+		m1, m2 := liked("m1"), disliked("m2")
+		m1.Five, m1.FiveRolls, m2.Five, m2.FiveRolls = 100, time.Now().Add(5*time.Minute), 100, time.Now().Add(5*time.Minute)
+		mac, box := s.macAndBox([]*Account{m1, m2}, []*Account{{Name: "b1", Week: 40, WeekRolls: hours(100)}})
+		here, there := mac.chat("s1", opus), mac.chat("s2", opus)
+		there.turn()
+		time.Sleep(10 * time.Minute)
+		where := func(when string) {
+			for _, c := range []*Chat{here, there} {
+				c.turn()
+			}
+			time.Sleep(10 * time.Second)
+			for _, m := range []*Machine{mac, box} {
+				var list []lives
+				_, body := m.call("GET", "/_subrouter/sessions", nil)
+				must(json.Unmarshal(body, &list))
+				said := []string{}
+				for _, l := range list {
+					if l.By == "remote" {
+						l.Account = l.Remote + " at " + l.Peer
+					}
+					said = append(said, l.Session+" on "+l.Account)
+				}
+				slices.Sort(said)
+				s.say("%s, %s: %s", when, m.name, strings.Join(said, ", "))
+			}
+		}
+		where("in the beginning")
+		mac.restart()
+		where("the laptop's daemon is restarted")
+		s.set("m1", func(a *Account) { a.Week = 100 })
+		where("the week of m1 is used up")
+		s.set("m2", func(a *Account) { a.Week = 100 })
+		where("so is that of m2")
+		box.deploy()
+		s.set("b1", func(a *Account) { a.Next = []Answer{{Shed: true}, {Shed: true}} })
+		where("the box is updated, and b1 puts two turns off")
+		time.Sleep(50 * time.Minute)
+		where("fifty minutes later")
 	}},
 	{"what-each-account-has-used", virtual, func(s *Stage) {
 		// The owner, 2026-11-29: "I want to track the tokenomics by account".
