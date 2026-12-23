@@ -54,15 +54,16 @@ func (c *claimedReset) over() *claimedReset {
 }
 
 // givenBack is window as a claim that cleared it leaves it (PATCHES §171.2): nothing
-// is used. It rolls when it would have, unless the claim starts it again. A short one
-// opens at its next use.
-func givenBack(window accounts.UsageWindow, restarts bool, now time.Time) accounts.UsageWindow {
+// is used. It rolls when it would have, or, where the claim starts it again, a whole
+// window after at, when the claim was sent: the clock runs, and nobody has to start
+// it. A short one opens at its next use.
+func givenBack(window accounts.UsageWindow, restarts bool, at time.Time) accounts.UsageWindow {
 	out := accounts.UsageWindow{Name: window.Name, Feature: window.Feature, LimitWindowSeconds: window.LimitWindowSeconds, FromClaim: true}
 	switch rolls := window.ResetAt; {
 	case restarts:
-		out.ResetAt, out.ResetAfterSeconds = now.Add(time.Duration(window.LimitWindowSeconds)*time.Second), window.LimitWindowSeconds
-	case accounts.IsLongQuotaWindow(window) && rolls.After(now):
-		out.ResetAt, out.ResetAfterSeconds = rolls, int64(rolls.Sub(now)/time.Second)
+		out.ResetAt = at.Add(time.Duration(window.LimitWindowSeconds) * time.Second)
+	case accounts.IsLongQuotaWindow(window) && rolls.After(at):
+		out.ResetAt = rolls
 	}
 	return out
 }
@@ -96,8 +97,8 @@ var claudeClearedMeters = map[string]accounts.UsageWindow{
 
 // claudeGivenBack is the meters a Claude claim gave back: what Anthropic
 // says it cleared, else what the grant clears, else (October's shape, which
-// names nothing) the week. before is the last reading before it.
-func claudeGivenBack(cleared, clears []string, before []accounts.UsageWindow, now time.Time) []accounts.UsageWindow {
+// names nothing) the week. before is the last reading before it, of at.
+func claudeGivenBack(cleared, clears []string, before []accounts.UsageWindow, at time.Time) []accounts.UsageWindow {
 	names := cleared
 	if len(names) == 0 {
 		names = clears
@@ -114,18 +115,18 @@ func claudeGivenBack(cleared, clears []string, before []accounts.UsageWindow, no
 		if i := slices.IndexFunc(before, sameMeter(meter)); i >= 0 {
 			meter = before[i]
 		}
-		meters = append(meters, givenBack(meter, false, now))
+		meters = append(meters, givenBack(meter, false, at))
 	}
 	return meters
 }
 
 // codexGivenBack is the meters a Codex redeem gives back: the account's
 // week, as the reading before it named it.
-func codexGivenBack(before []accounts.UsageWindow, now time.Time) []accounts.UsageWindow {
+func codexGivenBack(before []accounts.UsageWindow, at time.Time) []accounts.UsageWindow {
 	var meters []accounts.UsageWindow
 	for _, window := range before {
 		if meter, ok := autoResetMeterOf(accounts.ProviderCodex, window); ok && meter == autoResetWeek && !slices.ContainsFunc(meters, sameMeter(window)) {
-			meters = append(meters, givenBack(window, true, now))
+			meters = append(meters, givenBack(window, true, at))
 		}
 	}
 	return meters

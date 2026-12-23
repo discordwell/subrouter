@@ -71,5 +71,4 @@ step 19 | served-while-anyone-can | shared-resets | usage_limit_reached
 step 10 | served-while-anyone-can | shared-resets | though
 step 10 | warm-chat-stays | shared-resets | went from
 step 10 | silent-box | shared-resets | went from
-step 15 | reset-once-never-lapses | what-a-claim-is-answered | 429 twice, without a time: used 0 0, and not 1 0
 step 15 | reset-once-never-lapses | shared-resets | though nobody worked on the account
