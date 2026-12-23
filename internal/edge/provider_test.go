@@ -185,13 +185,14 @@ func later(a, b time.Time) time.Time {
 
 // Reset is a saved usage-limit reset.
 type Reset struct {
-	ID     string
-	asked  string   // the request that claimed it: the same request again is the same claim
-	Clears []string // the limits that it gives back, when that is not the week or Fable
-	Type   string   // of a credit, when it is another than the usual one
-	Paused bool
-	Count  int // how often it can be used, once if nothing is said
-	Fable  bool
+	ID      string
+	asked   string   // the request that claimed it: the same request again is the same claim
+	Clears  []string // the limits that it gives back, when that is not the week or Fable
+	Type    string   // of a credit, when it is another than the usual one
+	Paused  bool
+	Endless bool // the provider names no end
+	Count   int  // how often it can be used, once if nothing is said
+	Fable   bool
 	// NeedsLimit: it cannot be used below a limit. Every reset said so in November 2026. On
 	// 2026-12-22 none did, for all 19 accounts that held one, whatever was used of their week.
 	NeedsLimit bool
@@ -721,7 +722,7 @@ func (a *Account) claudeUsage(now time.Time) any {
 	}
 	grants := []any{}
 	for _, g := range a.listed(now) {
-		grants = append(grants, map[string]any{"id": g.ID, "resets_total": max(1, g.Count), "resets_left": g.left(), "paused": g.Paused, "usable_now": !g.Paused && (!g.NeedsLimit || a.Week >= 100 || a.Fable >= 100), "use_requires_limit": g.NeedsLimit, "ends_at": at(g.Ends), "clears": g.clears()})
+		grants = append(grants, map[string]any{"id": g.ID, "resets_total": max(1, g.Count), "resets_left": g.left(), "paused": g.Paused, "usable_now": !g.Paused && (!g.NeedsLimit || a.Week >= 100 || a.Fable >= 100), "use_requires_limit": g.NeedsLimit, "ends_at": g.end(), "clears": g.clears()})
 	}
 	exhausted := []string{}
 	if a.Week >= 100 {
@@ -777,6 +778,14 @@ func (a *Account) gaveBack(answer any) {
 	a.heard = append(a.heard, said)
 }
 
+// end is what the provider says of it.
+func (r *Reset) end() any {
+	if r.Endless {
+		return nil
+	}
+	return at(r.Ends)
+}
+
 func (r *Reset) clears() []string {
 	switch {
 	case r.Clears != nil:
@@ -822,7 +831,7 @@ func (a *Account) credits(now time.Time) []any {
 			status = "redeemed" // it stays on the list
 		}
 		if now.Before(r.Ends.Add(day)) {
-			out = append(out, map[string]any{"id": r.ID, "reset_type": cmp.Or(r.Type, "codex_rate_limits"), "status": status, "expires_at": at(r.Ends)})
+			out = append(out, map[string]any{"id": r.ID, "reset_type": cmp.Or(r.Type, "codex_rate_limits"), "status": status, "expires_at": r.end()})
 		}
 	}
 	return out
