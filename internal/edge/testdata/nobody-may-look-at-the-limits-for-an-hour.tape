@@ -73,16 +73,15 @@ turn s1 claude-opus-5-6 -> 200 hello from b1 (x-subrouter-account b1; x-subroute
 turn s1 claude-opus-5-6 -> 200 hello from b1 (x-subrouter-account b1; x-subrouter-peer box; x-subrouter-pool remote)
   provider messages as b1 (model claude-opus-5-6)
 turn n5 claude-opus-5-6 -> 200 hello from b1 (x-subrouter-account b1; x-subrouter-peer box; x-subrouter-pool remote)
-  provider messages as m1 (model claude-fable-5; changed max_tokens; changed messages; changed model; changed system; without stream)
 the laptop: sr status says, <nil>:
 Local (this machine)
 
-Claude · Max 20x ($200) · % left         
-Account  Week  Fable    5h  Rolls  Status
-───────  ────  ─────  ────  ─────  ──────
-m1        40%   100%  100%  5d19h  active
+Claude · Max 20x ($200)         
+Account  Resets  Status         
+───────  ──────  ───────────────
+m1       ?       usage throttled
 
-Server: box (via this machine's peer link, https://198.51.100.2:8443)
+Server: box (https://198.51.100.2:8443)
 
 Claude · Max 20x ($200) · % left                  
 Account  Week  Fable    5h  Rolls   Resets  Status
@@ -90,7 +89,6 @@ Account  Week  Fable    5h  Rolls   Resets  Status
 b1        70%   100%  100%  19h28m  ?       active
 
 Total: 2 Claude profiles (2 accounts)
-  provider messages as b1 (model claude-fable-5; changed max_tokens; changed messages; changed model; changed system; without stream)
 the box: sr status says, <nil>:
 Claude · Max 20x ($200) · % left                  
 Account  Week  Fable    5h  Rolls   Resets  Status

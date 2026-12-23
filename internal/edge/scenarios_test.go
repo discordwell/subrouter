@@ -55,7 +55,7 @@ func (s *Stage) daemon(name string, env ...string) Daemon {
 	must(os.WriteFile(filepath.Join(p.home, ".subrouter/codex/remote.key"), []byte(strings.Repeat("k", 40)), 0o600))
 	p.log = must1(os.Create(filepath.Join(p.home, "log")))
 	p.env = append([]string{"HOME=" + p.home, "TMPDIR=" + p.home, "PATH=/usr/bin:/bin", "TZ=UTC", "TERM=dumb", "NO_COLOR=1", "HTTPS_PROXY=" + s.proxy, "SSL_CERT_FILE=" + s.ca, "GODEBUG=x509usefallbackroots=1",
-		"EDGE_SECURITY=" + filepath.Join(os.Getenv("EDGE_WORK"), "security"), "SUBROUTER_ADMIN_TOKEN=" + adminToken, "SUBROUTER_URL=" + p.doorURL, "SUBROUTER_BUDGET_ROUTING=1", "SUBROUTER_AUTO_RESET=1"}, env...)
+		"EDGE_SECURITY=" + filepath.Join(os.Getenv("EDGE_WORK"), "security"), "SUBROUTER_ADMIN_TOKEN=" + adminToken, "SUBROUTER_URL=" + p.doorURL, "SUBROUTER_LOCAL_BASE_URL=" + p.doorURL + "/v1", "SUBROUTER_BUDGET_ROUTING=1", "SUBROUTER_AUTO_RESET=1"}, env...)
 	p.args = []string{"serve", "--addr", strings.TrimPrefix(p.doorURL, "http://"), "--sessions", filepath.Join(p.home, ".subrouter/sessions.json"), "--shutdown-timeout", "20s"}
 	s.procs = append(s.procs, p)
 	p.up()

@@ -9,18 +9,18 @@ turn s1 claude-opus-5-6 -> 503 "subrouter: claude refused the login of account \
   provider refuses the login of a turn
 turn x1 gpt-5.6-codex -> 503 "subrouter: codex refused the login of account \"codex-owner-HASH\" (re-add it with 'sr add codex'), and no other account took this turn" (x-subrouter-account codex-owner-HASH; x-subrouter-pool local; x-subrouter-reason login_refused)
 sr status says, <nil>:
-Codex                              
-Account             Resets   Status
-──────────────────  ───────  ──────
-copper@example.com  unknown  error 
+Codex · % left                               
+Account             Week    5h  Rolls  Status
+──────────────────  ────  ────  ─────  ──────
+copper@example.com   60%  100%  3d8h   error 
 
-Claude                 
-Account  Resets  Status
-───────  ──────  ──────
-harbor   ?       error 
+Claude · % left                           
+Account  Week  Fable    5h  Rolls   Status
+───────  ────  ─────  ────  ──────  ──────
+harbor    70%   100%  100%  20h29m  error 
 
-  copper@example.com [codex]: usage fetch failed: 401 Unauthorized (re-add with: subrouter codex add copper@example.com)
-  harbor [claude]: fable probe failed: 401 Unauthorized (re-auth with: sr claude addr harbor)
+  copper@example.com [codex]: the provider answered 401 Unauthorized to a turn (re-add with: subrouter codex add copper@example.com)
+  harbor [claude]: the provider answered 401 Unauthorized to a turn (re-auth with: sr claude addr harbor)
 
 Total: 1 Codex, 1 Claude profile (2 accounts)
 he runs [claude addr harbor]
