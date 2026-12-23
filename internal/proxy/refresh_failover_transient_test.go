@@ -3,9 +3,12 @@ package proxy
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net"
+	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -89,6 +92,29 @@ func TestClientCancelDuringRefreshMarksNothingAndMovesNothing(t *testing.T) {
 
 	if _, err := p.refresh(t, ctx); err == nil {
 		t.Fatal("a cancelled refresh reported success")
+	}
+	p.assertUntouched(t)
+}
+
+// The turn then ends with one line that says that its client left, and the log does not
+// call the account's login into question (PATCHES §171.7).
+func TestATurnWhoseClientLeavesDuringRefreshEndsThere(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	p := newRefreshProbe(t, func(ctx context.Context, _ accounts.Account) error {
+		cancel()
+		return ctx.Err()
+	})
+	logs := &logRecords{}
+	p.server.Logger = slog.New(logs)
+	request := claudeMessagesRequest().WithContext(ctx)
+	request.Header.Set("X-Subrouter-Agent", "claude")
+	request.Header.Set("X-Subrouter-Session", "s1")
+	p.server.Handler().ServeHTTP(httptest.NewRecorder(), request)
+	if left := logs.attrs(clientLeftMessage, "session"); !slices.Equal(left, []string{"s1"}) {
+		t.Errorf("the log says %q, want one line that the client of s1 left", logs.messages())
+	}
+	if said := logs.attrs("selected account refresh reached no verdict; this turn is not served on it", "account"); len(said) > 0 {
+		t.Errorf("the log blames the login of %v", said)
 	}
 	p.assertUntouched(t)
 }

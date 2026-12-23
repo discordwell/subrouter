@@ -512,23 +512,24 @@ func (t afterClaimTransport) claims(ctx context.Context, response *http.Response
 	if mode, _ := AutoReset(); !ok || mode != AutoResetReal || server.AccountRef == nil || server.CredentialBroker != nil {
 		return false
 	}
+	wait, stop := context.WithTimeout(ctx, forwardedClaimWait) // the decision counts
+	defer stop()
 	consider, cancel := context.WithTimeout(context.WithoutCancel(ctx), autoResetConsiderTimeout)
 	defer cancel()
 	claim := server.autoResetDecideAtTheWall(consider, wall, autoResetTurnWaits)
 	markAutoResetWallsSeen(response)
-	wait, stop := context.WithTimeout(ctx, forwardedClaimWait)
-	defer stop()
 	result, answered := claim.waitFor(wait, server.Lifecycle)
 	return answered && result.servesInPlace()
 }
 
-// refusedForALimit reports an answer that says a limit of account is used up.
+// refusedForALimit reports an answer that says a limit of account is used up. A turn
+// that Anthropic served from paid usage says so too, and has been answered.
 func refusedForALimit(account accounts.Account, response *http.Response) bool {
 	switch {
-	case response == nil:
+	case response == nil || response.StatusCode != http.StatusTooManyRequests:
 		return false
 	case accountProviderOrCodex(account) == accounts.ProviderClaude:
 		return claudeResponseRejected(response.Header)
 	}
-	return response.StatusCode == http.StatusTooManyRequests && usageLimitJSON(peekResponseBodyPrefix(response))
+	return usageLimitJSON(peekResponseBodyPrefix(response))
 }
