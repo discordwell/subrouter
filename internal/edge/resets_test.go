@@ -53,6 +53,7 @@ func (s *Stage) fate(n int, f fate) string {
 	m.hold(f.hold...)
 	if !f.alone {
 		go func() {
+			time.Sleep(7 * time.Second) // never at the very moment of a turn: which of the two came first was a matter of luck
 			for m.stopped.IsZero() {
 				m.call("GET", "/_subrouter/usage-status", nil)
 				time.Sleep(time.Minute)
