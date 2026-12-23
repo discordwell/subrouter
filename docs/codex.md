@@ -83,11 +83,11 @@ the refusal from that sweep on, never the meters it had while it served.
 `sr codex <verb>` command, what an add prints, and the three reasons a record
 does not serve. These commands show and repair such records:
 
-- `sr status` prints `not serving` in a refused row's `Status` cell, or its
-  spent meter while one is spent, and one line under the local table for each
-  refused account, with its reason and the `sr codex add <email>` that gives
-  the pool its own login.
-  `sr status --json` gives each local Codex account `serving` and, while it
+- `sr status` prints `not serving` in a refused row's `Status` cell, and one
+  line under the table for each refused account, with its reason and the
+  `sr codex add <email>` that gives the pool its own login. The daemon reads no
+  meters for such an account.
+  `sr status --json` gives each Codex account `serving` and, while it
   does not serve, `not_serving_reason` (`personal-login`, `legacy` or
   `shares-personal-login`). `sr list` marks it `(not serving)`, and `sr doctor`
   prints the same line as a FAIL row. Where two records share a login email,
@@ -306,7 +306,7 @@ chatgpt_base_url = "http://100.64.0.1:31415/backend-api"
 experimental_realtime_ws_base_url = "http://100.64.0.1:31415/v1"
 ```
 
-Use `--no-codex-config` to change only Subrouter's selected server. Use `sr server use local` or `sr server clear-default` to restore local routing. When a remote server is selected, bare `sr` and `sr status` render that server's usage table.
+Use `--no-codex-config` to change only Subrouter's selected server. Use `sr server use local` or `sr server clear-default` to restore local routing. Bare `sr` and `sr status` show what this machine's daemon knows, whatever server is selected. `sr server status <name>` shows one server.
 
 ## Codex Desktop
 
