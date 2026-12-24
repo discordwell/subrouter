@@ -386,6 +386,12 @@ var resets = []Scenario{
 		}
 		s.fates(all)
 	}},
+	{"a-provider-fails-for-most-of-the-last-hour-of-a-reset", virtual, func(s *Stage) {
+		// Each of its answers takes a moment, as in life, so a request goes out a little after its try began.
+		s.claiming = func(string) time.Duration { return 300 * time.Millisecond }
+		fails := slices.Repeat([]ClaimAnswer{{Status: 500}}, 4)
+		s.fates([]fate{answered(false, true, "500 four times", "1 0", fails...), answered(true, true, "500 four times", "1 0", fails...)})
+	}},
 	{"he-uses-a-saved-reset-himself", virtual, func(s *Stage) {
 		s.byHand([]hand{
 			{words: "the week is used up", commands: "a", hold: &Account{Week: 100}},

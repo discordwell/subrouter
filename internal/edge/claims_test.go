@@ -67,7 +67,7 @@ func (s *Stage) replacedInAClaim(begins, goesOn func(*Machine)) {
 			begun, _ := filepath.Glob(filepath.Join(m.home, ".subrouter/auto-reset/*.json"))
 			long := map[string]time.Duration{before: 5 * time.Second, unread: 15 * time.Second, sent: 5 * time.Second, refused: 5 * time.Second}[moment]
 			switch reading := what == "a reading"; {
-			case len(begun) == 0 || reading != (moment == before || moment == unread):
+			case what == "a list" || len(begun) == 0 || reading != (moment == before || moment == unread):
 				return 0
 			case !hit.IsZero() && time.Since(hit) < time.Second:
 				return long // the daemon reads for the claim and for other reasons at once
