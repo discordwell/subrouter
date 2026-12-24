@@ -1364,7 +1364,7 @@ func TestGrammarCodexAccountWordWithNoCodexMeaningStartsNothing(t *testing.T) {
 				{"codex", "upload", "work"}, {"codex", "env"}, {"codex", "Move"}} {
 				_, err := m.run("sr", args...)
 				want := "`sr codex " + args[1] + "` is not a Codex account command (those are: add, list, remove, switch, pick, " +
-					"import, trace, usage, status, isolation-check, migrate-isolation, enroll-isolated, attest-legacy, reset). " +
+					"import, trace, usage, status, isolation-check, migrate-isolation, enroll-isolated, attest-legacy, reset, first). " +
 					"To send \"" + args[1] + "\" to Codex as a prompt: sr codex -- " + args[1]
 				if err == nil || err.Error() != want {
 					t.Errorf("sr %s: %v\nwant %s", strings.Join(args, " "), err, want)

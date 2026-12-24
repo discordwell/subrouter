@@ -469,3 +469,33 @@ func TestPace(t *testing.T) {
 		}
 	}
 }
+
+// An account that somebody put first goes before every other one that is open,
+// whatever it loses and wherever it is. It is no reason to use a reset, or to crowd
+// an account that is full.
+func TestAnAccountThatSomebodyPutFirst(t *testing.T) {
+	first := func(a *Account) *Account { a.First = true; return a }
+	soon := Reset{Expires: in(60)}
+	for _, c := range []struct {
+		name string
+		pool []*Account
+		want string
+	}{
+		{"it loses its budget last", []*Account{account("soon", 0.9, 5), first(account("wish", 0.2, 160))}, "wish"},
+		{"two of them: the usual order", []*Account{first(account("late", 0.9, 160)), first(account("soon", 0.9, 30)), account("sooner", 0.9, 5)}, "soon"},
+		{"it is empty", []*Account{account("late", 0.9, 160), first(account("wish", 0, 5))}, "late"},
+		{"it is empty, with a reset that is no sooner for it", []*Account{account("soon", 0.9, 5), first(account("wish", 0, 100).with(soon))}, "soon"},
+		{"it has as many as the provider serves", []*Account{account("late", 0.9, 160), first(&Account{ID: "wish", Meters: account("", 0.9, 5).Meters, Sessions: 4, Cap: 4})}, "late"},
+	} {
+		if got := place(t, "opus", c.pool...); got.ID != c.want {
+			t.Errorf("%s: %s, want %s", c.name, got.ID, c.want)
+		}
+	}
+	far, own := first(account("wish", 0.9, 160)).Offer("opus", now), account("own", 0.9, 5).Offer("opus", now)
+	if Compare(far.SeenHere(false), own.SeenHere(true), now) >= 0 {
+		t.Error("an account of the agent's own machine goes before it")
+	}
+	if why := far.Why(now); why != "somebody put it first" {
+		t.Errorf("why: %q", why)
+	}
+}

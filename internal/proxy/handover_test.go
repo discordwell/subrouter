@@ -262,6 +262,7 @@ func newPairBox(t *testing.T, name, provider string, claude map[string]string, c
 		}
 	}
 	server.LocalProxyToken = "static-proxy-" + name
+	server.AutoResetStateDir = dir
 	server.MaxBodyBytes = 8 << 20
 	server.TokenUsage = NewTokenUsageRecorder("", nil)
 	server.CodexOverloadFailover = withoutCapacityRetry()

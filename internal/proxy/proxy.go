@@ -2204,6 +2204,9 @@ type AccountUsageStatus struct {
 	// soon as the week is spent (budget.Choose). A peer goes by it, and an older
 	// daemon's absence is a no.
 	ResetNext bool `json:"reset_next,omitempty"`
+	// First is the wish of somebody who put the account first (FirstPath). A peer
+	// goes by it, and by its own clock.
+	First *First `json:"first,omitempty"`
 	// Tokenomics is what this daemon's own account spent by token kind over
 	// 24 hours and 7 days, at API list prices, beside its meters' rise
 	// (PATCHES §119). Outside normalized, like burn. Absent with the token
@@ -4690,6 +4693,8 @@ func (s Server) routeTable() []serverRoute {
 		// loopback and tailnet identity are refused there. With the flag off
 		// it is private, as before.
 		admin(ClaudeResetPath, s.requireAdmin(s.handleClaudeReset)),
+		// The same people may put an account first.
+		admin(FirstPath, s.requireAdmin(s.handleFirst)),
 		fn("/_subrouter/reload-accounts", s.requireAdmin(s.handleReloadAccounts), false),
 		admin("/_subrouter/account-import", s.requireAccountImportAuth(s.handleAccountImport)),
 		admin("/_subrouter/sessions", s.requireAdmin(s.handleSessions)),

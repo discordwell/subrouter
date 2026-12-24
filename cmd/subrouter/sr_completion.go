@@ -162,6 +162,7 @@ var (
 	claudeAddFlags  = []string{"--new", "--oauth", "--setup-token", "--token"}
 	claudeAddrFlags = []string{"--new"}
 	serverFlags     = []string{"--server"}
+	firstFlags      = []string{"--until", "--off"}
 )
 
 // claudeAccountVerbs are the `sr claude` verbs whose first argument is a
@@ -170,7 +171,7 @@ var (
 // only a server, so a keyless machine refuses them as typos (PATCHES 17).
 var claudeAccountVerbs = map[string]string{
 	"addr": "addr", "login": "login", "remove": "remove", "rm": "remove",
-	"rename": "rename", "env": "env", "reset": "reset", "switch": "switch",
+	"rename": "rename", "env": "env", "reset": "reset", "first": "first", "switch": "switch",
 	"use": "switch", "run": "run", "move": "move", "push": "push", "upload": "push",
 }
 
@@ -178,7 +179,7 @@ var claudeAccountVerbs = map[string]string{
 // the name its help line shows.
 var claudeAccountVerbOptions = map[string][]string{
 	"addr": claudeAddrFlags, "login": claudeAddrFlags,
-	"remove": serverFlags, "reset": serverFlags,
+	"remove": serverFlags, "reset": serverFlags, "first": firstFlags,
 }
 
 // codexAccountArgumentVerbs are the bare Codex account commands whose
@@ -190,7 +191,7 @@ var codexAccountArgumentVerbs = map[string]bool{
 
 // completionValueOptions take the next word as their value, as
 // firstPositional reads them.
-var completionValueOptions = []string{"--server", "--email", "--token"}
+var completionValueOptions = []string{"--server", "--email", "--token", "--until"}
 
 // completionOptionRefusals are the options a parser refuses beside one
 // already typed: --oauth (or its --login) and --token together.
@@ -208,7 +209,7 @@ func endsWithUnknownOption(typed []string) bool {
 		(n > 1 && slices.Contains(completionValueOptions, typed[n-2])) {
 		return false
 	}
-	for _, options := range [][]string{codexAddFlags, claudeAddFlags, claudeAddrFlags, serverFlags} {
+	for _, options := range [][]string{codexAddFlags, claudeAddFlags, claudeAddrFlags, serverFlags, firstFlags} {
 		if slices.Contains(options, typed[n-1]) {
 			return false
 		}
@@ -373,8 +374,8 @@ func completionPositionAfter(words []string) completionPosition {
 		if len(rest) == 0 {
 			return completionPosition{kind: completeCodexVerbs}
 		}
-		if strings.ToLower(rest[0]) == "reset" {
-			position := completionPosition{options: serverFlags}
+		if verb := strings.ToLower(rest[0]); verb == "reset" || verb == "first" {
+			position := completionPosition{options: claudeAccountVerbOptions[verb]}
 			if len(rest) == 1 {
 				position.kind = completeCodexAccounts
 			}

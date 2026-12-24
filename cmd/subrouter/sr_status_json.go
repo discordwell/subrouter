@@ -100,7 +100,8 @@ type srStatusAccountJSON struct {
 	Chats      *int   `json:"chats,omitempty"`
 	Most       *int   `json:"most,omitempty"`
 	// Pace is in weeks of the provider's standard plan.
-	Pace *proxy.AccountPace `json:"pace,omitempty"`
+	Pace  *proxy.AccountPace `json:"pace,omitempty"`
+	First *proxy.First       `json:"first,omitempty"`
 	// ResetUsableNow is whether its saved reset could be claimed by hand now,
 	// omitted when there is none or nobody can say.
 	ResetUsableNow    *bool  `json:"reset_usable_now,omitempty"`
@@ -311,6 +312,7 @@ func srStatusAccountFromRow(row srUsageRow, now time.Time) srStatusAccountJSON {
 	}
 	if told := row.budget; told != nil {
 		out.TakesChats, out.Why, out.Chats, out.Most, out.Pace = &told.TakesChats, told.Why, &told.Sessions, &told.Most, told.Pace
+		out.First = told.First
 	}
 	if usable, why, known := resetUsableNow(row); known {
 		if out.ResetUsableNow = &usable; !usable {

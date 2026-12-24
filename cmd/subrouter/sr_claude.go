@@ -72,6 +72,9 @@ Usage:
                                 daemon that holds it. The exact profile name or account email;
                                 one account per call, no --all. It asks first only when the
                                 week has more than 10% left or rolls within a day
+  sr claude first [<name|email>] [--until roll|empty|TIME] [--off]
+                                New chats go to this account before all others, until its week rolls,
+                                it is empty, or a time (18:00, 3h). Without a name: what is on
   sr claude reset <name|email> --server <server>
                                 The same against that server's daemon
   sr claude proxy [options] [args...]
@@ -124,6 +127,8 @@ type claudeRunner struct {
 	// reset is `sr claude reset` (PATCHES §46): it finds the daemon holding
 	// the account and claims through it. nil without server support.
 	reset func(ctx context.Context, args []string) error
+	// first is `sr claude first`.
+	first func(ctx context.Context, args []string) error
 	// moveToServer, renameProfile and removeFromServer are this fork's
 	// provider-first verbs (`sr claude move|rename|remove --server`). nil when
 	// the runner is built without server support.
@@ -259,6 +264,7 @@ func (r srRunner) newClaudeRunner(store claude.Store) claudeRunner {
 		pushAfterAdd:     r.pushClaudeProfileAfterAdd,
 		pick:             r.pickClaudeProfile,
 		reset:            r.claudeReset,
+		first:            r.claudeFirst,
 		moveToServer:     r.moveClaudeProfile,
 		cancelMove:       r.cancelClaudeMove,
 		renameProfile:    r.renameClaudeProfile,
@@ -1712,6 +1718,11 @@ func (r claudeRunner) run(ctx context.Context, args []string) error {
 			return fmt.Errorf("pick is not available")
 		}
 		return r.pick(ctx)
+	case "first":
+		if r.first == nil {
+			return fmt.Errorf("first is not available")
+		}
+		return r.first(ctx, args[1:])
 	case "reset":
 		if r.reset == nil {
 			return fmt.Errorf("reset is not available")

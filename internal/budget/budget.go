@@ -106,6 +106,9 @@ const (
 
 func (a *Account) week() Meter { return a.Meters[0] }
 
+// Empty reports whether the week counts as spent.
+func (a *Account) Empty() bool { return a.week().Left < nearlySpent*a.week().Size }
+
 func (m Meter) counts(model string) bool { return m.Model == "" || m.Model == model }
 
 // Burned is budget that sessions spent, and the hours they ran for, all of them
@@ -425,8 +428,9 @@ type Offer struct {
 	// Room is what the session could spend, Sessions who shares it.
 	Room     float64
 	Sessions int
-	// double is whether the agent prefers the account (SeenHere).
-	double bool
+	// double is whether the agent prefers the account (SeenHere), and first
+	// whether somebody put it first (Account.First).
+	double, first bool
 }
 
 // SeenHere is the offer to an agent on the machine that chooses. An account of
@@ -465,7 +469,7 @@ func (a *Account) Unclaimed(model string, now time.Time) Offer {
 	case a.Billed && o.Room > 0:
 		o.Standing = Billed
 	case a.Sessions < a.Most(model, now):
-		o.Standing = Open
+		o.Standing, o.first = Open, a.First
 	case o.Room > 0:
 		o.Standing = Crowded
 	}
@@ -500,11 +504,12 @@ func Compare(x, y Offer, now time.Time) int {
 		}
 		return in
 	}
-	// Of two that lose budget in the same hour, the one that counts double goes
-	// first. Then what is there goes before what has to be claimed, and the one
-	// with less left goes first, so that it reaches its limit and the other
-	// keeps its room.
-	return cmp.Or(cmp.Compare(counted(x), counted(y)), last(y.double)-last(x.double),
+	// What somebody put first goes before all that (the owner, 2026-12-23: "I want
+	// a particular account to be prioritized"). Of two that lose budget in the same
+	// hour, the one that counts double goes first. Then what is there goes before
+	// what has to be claimed, and the one with less left goes first, so that it
+	// reaches its limit and the other keeps its room.
+	return cmp.Or(last(y.first)-last(x.first), cmp.Compare(counted(x), counted(y)), last(y.double)-last(x.double),
 		cmp.Compare(hour(x), hour(y)), last(x.Claim)-last(y.Claim), cmp.Compare(x.Room, y.Room))
 }
 
@@ -577,6 +582,8 @@ func (o Offer) Why(now time.Time) string {
 		return fmt.Sprintf("its %d sessions are expected to use the %s it has", o.Sessions, weeks(o.Room))
 	case o.Claim:
 		return fmt.Sprintf("its saved reset adds %s, and nothing else is lost sooner", weeks(o.Loss.Share))
+	case o.first:
+		return "somebody put it first"
 	}
 	return o.Loss.Words(now)
 }

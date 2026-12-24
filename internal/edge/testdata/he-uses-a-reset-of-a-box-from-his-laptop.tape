@@ -1,7 +1,7 @@
   provider renews b2
 his laptop knows the box as a peer alone
 $ sr claude reset b1
-    Claude account "b1" is on box (https://198.51.100.2:8443) (peer link), which this machine reaches only through its daemon's peer link; the peer link carries no admin path, so no reset can be sent there from here. Run `sr claude reset b1` on that box, or add it to servers.json and pass --server
+    Claude account "b1" is on box (https://198.51.100.2:8443) (peer link), which this machine reaches only through its daemon's peer link; the peer link carries no admin path, so nothing can be sent there from here. Run `sr claude reset b1` on that box, or add it to servers.json and pass --server
 now also as a server that he may command
   provider claims reset_b1 of b1, whose week was 100% used
 $ sr claude reset b1

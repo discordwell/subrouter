@@ -95,10 +95,13 @@ type BudgetedEntry struct {
 	Why        string `json:"why"`
 	// Pace is how fast it is spent, and what is lost of it as its group is spent.
 	Pace *AccountPace `json:"pace,omitempty"`
+	// First is the wish of somebody who put it first.
+	First *First `json:"first,omitempty"`
 
 	offer  budget.Offer
 	dues   []budget.Due
 	spends map[string]float64
+	rolls  time.Time
 }
 
 // AccountPace is in weeks of the provider's standard plan, as GroupPace is.
@@ -211,6 +214,7 @@ func budgetedEntry(pool string, row AccountUsageStatus, verdict *selectacct.NewS
 	if holds != nil {
 		holds.Sessions, holds.Kept = sessions, reserve*holds.Meters[0].Size
 		out.offer, out.Most, out.Why = holds.Unclaimed("", now), holds.Most("", now), holds.Status(now)
+		out.rolls = holds.Meters[0].Refills
 		if verdict == nil || verdict.Reason != targetRefusedAuthInvalid {
 			out.dues, out.spends = holds.Dues(), map[string]float64{}
 			for window, figure := range row.Burn[usageMeterWeek] {
@@ -230,6 +234,13 @@ func budgetedEntry(pool string, row AccountUsageStatus, verdict *selectacct.NewS
 		out.TakesChats, out.Why = false, holds.Full("", now)
 	default:
 		out.TakesChats, out.Most, out.Why = false, 0, refusedWords(verdict.Reason, row, holds, now)
+	}
+	if row.First.on(now) {
+		if out.First = row.First; out.TakesChats {
+			out.Why = "somebody put it first, and it " + strings.TrimPrefix(out.Why, "it ")
+		} else {
+			out.Why = "first, but takes none now: " + out.Why
+		}
 	}
 	return out
 }
@@ -266,6 +277,20 @@ func refusedWords(reason string, row AccountUsageStatus, holds *budget.Account, 
 	return "the provider refused it a turn"
 }
 
+// ownBudgets is this daemon's own accounts, without those for pinned chats.
+func (s Server) ownBudgets(now time.Time) (out []BudgetedEntry) {
+	scheduler := s.selectionScheduler("", "")
+	for _, row := range s.AccountRef.withUsageBurn(s.withRequestTimeExhaustionWindows(s.ownRows())) {
+		if s.pinOnlyAccount(row.ID) {
+			continue
+		}
+		score, _ := scheduler.KnownScore(schedulerAccountProvider(row.Provider), row.ID)
+		out = append(out, budgetedEntry(poolNameLocal, row,
+			newSessionVerdictForRow(scheduler, schedulerAccountProvider(row.Provider), row, now), score.LiveSessions, score.Reserve, now))
+	}
+	return out
+}
+
 func (s Server) handleBudget(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -273,15 +298,7 @@ func (s Server) handleBudget(w http.ResponseWriter, r *http.Request) {
 	}
 	now := time.Now()
 	report := BudgetReport{GeneratedAt: now.UTC(), Routing: BudgetRouting(), Judged: true, Accounts: []BudgetedEntry{}, UnreadPeers: map[string]string{}}
-	scheduler := s.selectionScheduler("", "")
-	for _, row := range s.AccountRef.withUsageBurn(s.withRequestTimeExhaustionWindows(s.ownRows())) {
-		if s.pinOnlyAccount(row.ID) {
-			continue
-		}
-		score, _ := scheduler.KnownScore(schedulerAccountProvider(row.Provider), row.ID)
-		report.Accounts = append(report.Accounts, budgetedEntry(poolNameLocal, row,
-			newSessionVerdictForRow(scheduler, schedulerAccountProvider(row.Provider), row, now), score.LiveSessions, score.Reserve, now))
-	}
+	report.Accounts = append(report.Accounts, s.ownBudgets(now)...)
 	peers := s.peers()
 	bodies := make([]AdminSnapshot, len(peers))
 	deadline := now.Add(peerViewReadWait)
