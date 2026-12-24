@@ -504,7 +504,7 @@ func (r srRunner) run(ctx context.Context, args []string) error {
 	// One guard for every gated command, placed above both switches -- the
 	// recovery switch below handles login/logout/storage, so a guard inside the
 	// main switch alone would leave those three reachable. `subrouter <cmd>` and
-	// `cx <cmd>` funnel here too (main.go directSRCommands), so this is the only
+	// `cx <cmd>` funnel here too (dispatch.go directSRCommands), so this is the only
 	// dispatch gate the CLI needs.
 	if len(args) > 0 && !remoteUnlocked() && isRemoteCommand(args[0]) {
 		return unknownRemoteCommandError(args[0])

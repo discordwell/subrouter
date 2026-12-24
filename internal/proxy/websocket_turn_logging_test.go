@@ -147,7 +147,7 @@ func TestHTTPTurnLogsProxyRequestWithHTTPTransport(t *testing.T) {
 }
 
 // REGRESSION GUARD, not a proof of the fix above. The peer hop already logged
-// its success line -- reverting the proxy.go change leaves this test green,
+// its success line -- reverting the change to proxyWebSocket leaves this test green,
 // which is exactly how it was discovered that the matching remote_pool.go edit
 // was a DUPLICATE of an existing log rather than a missing one. It is kept
 // because that line was otherwise untested, and because the pair of transports

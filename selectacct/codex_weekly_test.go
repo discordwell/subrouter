@@ -124,7 +124,7 @@ func TestCodexPrefersTheSoonestRefresh(t *testing.T) {
 }
 
 // spreadAdjusted must ride on live concurrency, not on the lifetime session
-// ledger. ~/.subrouter/sessions.json is never pruned -- proxy.go:244-250 says
+// ledger. ~/.subrouter/sessions.json is never pruned -- activeSessionCountsByAccount says
 // so in as many words -- and measured counts today span 1..45, which turns a
 // "±13% nudge" into a 6.7x multiplier swing (0.870 vs 0.129) driven by
 // eight-day-old history rather than by anything the account is doing now.

@@ -16,7 +16,7 @@ import (
 // when the file was written without an fsync before its rename: APFS (and ext4
 // mounted without auto_da_alloc) can commit the rename before the data blocks.
 // NewStore used to fail on it, and NewStore failing is fatal to `serve`
-// (cmd/subrouter/main.go) and to loading a tenant (internal/proxy/multitenant.go),
+// (cmd/subrouter/serve.go) and to loading a tenant (internal/proxy/multitenant.go),
 // so launchd/systemd restarted the daemon into the same parse error forever.
 func TestNewStoreStartsOnZeroLengthStoreLeftByPowerLoss(t *testing.T) {
 	dir := t.TempDir()

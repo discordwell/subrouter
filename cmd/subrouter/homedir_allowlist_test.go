@@ -44,7 +44,7 @@ var homeDirCallers = map[string]bool{
 	"cmd/subrouter/sr_session_status.go": true,
 	"cmd/subrouter/install_daemon.go":    true,
 	"cmd/subrouter/lifecycle.go":         true,
-	"cmd/subrouter/main.go":              true,
+	"cmd/subrouter/bedrock_sources.go":   true,
 	"cmd/subrouter/sr_claude_upload.go":  true,
 	"cmd/subrouter/sr_cloud.go":          true,
 	"cmd/subrouter/sr_daemon.go":         true,

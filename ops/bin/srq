@@ -881,7 +881,7 @@ def local_fallback(r):
 
     The verdict is tier 0 of Pick's ranking. Locally a refused account that is
     not evicted ranks in tier 2 -- demoted, not refused -- and takes new
-    sessions whenever nothing in tier 0 is left (selectionTier; proxy.go routes
+    sessions whenever nothing in tier 0 is left (selectionTier; select_account.go routes
     it "optimistically"). A peer never does: for a peer the verdict is exact.
     A pin_only account (§98) takes no new session at all, so it is never a
     fallback either.

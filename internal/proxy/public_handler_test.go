@@ -16,7 +16,7 @@ import (
 // carry provider traffic and NOTHING else.
 //
 // This is enforced by not mounting the admin surface at all, rather than by
-// gating it. On the private listener authorizeAdmin (proxy.go) returns true
+// gating it. On the private listener authorizeAdmin (admin_auth.go) returns true
 // for isLoopbackRemote BEFORE any token check, and -- since owner decision 8
 // took upstream's tokenless fallback -- for ANY caller when no admin or import
 // token is configured; those branches grant accounts, drain, reload, sessions,

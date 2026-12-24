@@ -36,7 +36,7 @@ func TestDocsSayWhatARowShowsRightAfterAClaim(t *testing.T) {
 }
 
 // PATCHES §102.2 cites code by file and line, each line followed by the
-// function or constant it is in: `internal/proxy/proxy.go:1294`
+// function or constant it is in: `internal/proxy/usage_cache.go:89`
 // (`usageWindowsThrottleUntil`), or a range as `...go:1686-1704`. Lines move
 // with every edit and the test does not pin them; the name says where the
 // code went, so it must still be declared in the file.
