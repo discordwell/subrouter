@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"time"
 )
 
 type AdminKeyEntry struct {
@@ -155,12 +154,4 @@ func safeFilename(value string) string {
 		}
 	}
 	return b.String()
-}
-
-func parseTime(value string) (time.Time, error) {
-	return time.Parse(time.RFC3339, value)
-}
-
-func nowUTC() time.Time {
-	return time.Now().UTC()
 }

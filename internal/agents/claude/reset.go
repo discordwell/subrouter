@@ -626,12 +626,6 @@ func FetchResetProfile(ctx context.Context, client *http.Client, accessToken str
 	return out, nil
 }
 
-// FetchOrganizationUUID is FetchResetProfile's organization alone.
-func FetchOrganizationUUID(ctx context.Context, client *http.Client, accessToken string) (string, error) {
-	profile, err := FetchResetProfile(ctx, client, accessToken)
-	return profile.OrganizationUUID, err
-}
-
 // Reset claim results. The first six are Anthropic's enum; the last three
 // are Claude Code's own names for a claim that got no such answer.
 const (

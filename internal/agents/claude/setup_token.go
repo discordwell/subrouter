@@ -181,18 +181,13 @@ type TokenIdentity struct {
 	WeeklyResetAt time.Time
 }
 
-// VerifyAccessToken sends the one-token Messages probe Claude Code itself
+// VerifyAccessTokenIdentity sends the one-token Messages probe Claude Code itself
 // would send and reports ErrSetupTokenRejected on an authentication failure.
 // Any 2xx or quota response proves the token is accepted; the probe has the
 // Claude Code request shape because Anthropic answers a bare subscription
 // OAuth call with a headerless 429 regardless of the token.
-func VerifyAccessToken(ctx context.Context, client *http.Client, accessToken string) error {
-	_, err := VerifyAccessTokenIdentity(ctx, client, accessToken)
-	return err
-}
-
-// VerifyAccessTokenIdentity is VerifyAccessToken that also returns the
-// identity the same probe response carries.
+//
+// It also returns the identity the same probe response carries.
 func VerifyAccessTokenIdentity(ctx context.Context, client *http.Client, accessToken string) (TokenIdentity, error) {
 	if client == nil {
 		client = &http.Client{Timeout: 20 * time.Second}

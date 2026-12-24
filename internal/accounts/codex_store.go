@@ -1091,28 +1091,6 @@ func (s CodexStore) FindStoredKey(key string) (StoredCodexAccount, bool, error) 
 	return s.findStoredExact(key)
 }
 
-// RemoveStoredExact holds the account's credential lock across the final
-// identity check and unlink. A same-ID repair that wins before this lock is
-// rejected; one that starts afterward cannot be unlinked by this deletion.
-func (s CodexStore) RemoveStoredExact(expected StoredCodexAccount) (StoredCodexAccount, bool, error) {
-	lock, err := s.lockStoredAccount(expected.Email)
-	if err != nil {
-		return StoredCodexAccount{}, false, err
-	}
-	defer lock.Close()
-	current, found, err := s.findStoredExact(expected.Email)
-	if err != nil || !found {
-		return current, found, err
-	}
-	if !reflect.DeepEqual(current, expected) {
-		return current, false, fmt.Errorf("stored account %q changed during removal", expected.Email)
-	}
-	if err := os.Remove(current.SourcePath(s)); err != nil {
-		return current, false, err
-	}
-	return current, true, nil
-}
-
 const storedRemovalStageSuffix = ".delete-staged"
 
 // RemoveStoredExactDurable stages the exact record out of the live namespace,

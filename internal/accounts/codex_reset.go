@@ -41,15 +41,6 @@ type RateLimitResetCredit struct {
 	RedeemedAt      string `json:"redeemed_at,omitempty"`
 }
 
-// RateLimitResetCreditStatus reports a single account's reset-credit balance.
-// It is derived from wham/usage (rate_limit_reset_credits.available_count) so
-// callers can decide whether a redeem is possible without a second request.
-type RateLimitResetCreditStatus struct {
-	Known            bool
-	AvailableCount   int
-	AvailableCredits []RateLimitResetCredit
-}
-
 type rateLimitResetCreditsResponse struct {
 	Credits []RateLimitResetCredit `json:"credits"`
 }
