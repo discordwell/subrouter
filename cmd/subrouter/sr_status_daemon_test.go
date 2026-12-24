@@ -368,6 +368,34 @@ func TestStatusWithoutTheDaemonsPageSaysWhatToDo(t *testing.T) {
 	}
 }
 
+// An account's row says to sign in again when the provider refused its login, and not because a file that cannot be read lies
+// in a folder with the digits of such a refusal in its name.
+func TestDigitsInAPathDoNotAskForANewLogin(t *testing.T) {
+	page := func(failure string) string {
+		runner, out := statusMachine(t)
+		rows := someAccounts()
+		rows[0].Windows, rows[0].Normalized, rows[0].Error = nil, nil, failure
+		(&daemonPages{own: plotRowsBody(t, rows...)}).serve(t)
+		if err := runner.run(t.Context(), []string{"status"}); err != nil {
+			t.Fatal(err)
+		}
+		return out.String()
+	}
+	lies := func(digits string) string {
+		return strings.ReplaceAll(page("the Claude profile list /tmp/e-"+digits+"/claude.json cannot be read (unexpected end of JSON input)"), digits, "")
+	}
+	for _, digits := range []string{"724013", "724293"} {
+		if got, want := lies(digits), lies("725553"); got != want {
+			t.Errorf("a folder named e-%s changes the page:\n%s\nwithout it:\n%s", digits, got, want)
+		}
+	}
+	for _, refusal := range []string{"usage fetch failed: 401 Unauthorized", "usage returned HTTP 401", `the provider said {"code":401}`} {
+		if got := page(refusal); !strings.Contains(got, "sr claude addr work") {
+			t.Errorf("%q does not say how to sign in again:\n%s", refusal, got)
+		}
+	}
+}
+
 // A box holds two Codex logins that it does not serve. Whoever looks at it from here reads why, and that the repair is on
 // the box: `sr codex migrate-isolation` signs in the accounts of the machine that runs it.
 func TestABoxsUnservedLoginsAreRepairedOnTheBox(t *testing.T) {

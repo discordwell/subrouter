@@ -3009,12 +3009,20 @@ func authErrorNeedsReadd(err error) bool {
 	if strings.Contains(msg, "permission denied") {
 		return false // the login is there, and its file's rights are what is wrong
 	}
-	for _, marker := range []string{"401", "unauthorized", "invalid_grant", "reauth", "refresh failed", "access_expired", "setup token expired", "cannot be read from"} {
+	for _, marker := range []string{"unauthorized", "invalid_grant", "reauth", "refresh failed", "access_expired", "setup token expired", "cannot be read from"} {
 		if strings.Contains(msg, marker) {
 			return true
 		}
 	}
-	return false
+	return saysStatus(msg, "401")
+}
+
+// saysStatus reports an error text that names an HTTP status, as "HTTP 401" and
+// "401 Unauthorized" do. Inside a longer word, such as the path of a file, the
+// same digits stand by chance.
+func saysStatus(text, status string) bool {
+	words := strings.FieldsFunc(text, func(r rune) bool { return unicode.IsSpace(r) || strings.ContainsRune(`()[]{}:;,"'`, r) })
+	return slices.ContainsFunc(words, func(word string) bool { return strings.TrimSuffix(word, ".") == status })
 }
 
 // usageStatusTierFailed is usageRowStatusTier's last tier: a failed usage
