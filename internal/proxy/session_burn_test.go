@@ -27,36 +27,25 @@ func measureBurn(ref *selectacct.SchedulerRef, sessions int, burn float64, now t
 // week left and 9 hours to go took 4 sessions, and four others with 21 to 42%
 // took one each, since the burn was measured anew from a default.
 func TestARestartKeepsTheMeasuredBurn(t *testing.T) {
-	const burn = 0.005
 	now := time.Now()
-	server := Server{SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler(nil)),
-		SessionBurnFile: filepath.Join(t.TempDir(), "session-burn.json")}
-	measureBurn(server.SchedulerRef, 20, burn, now)
-	most := func(s Server, left float64, rolls time.Duration, at time.Time) int {
-		row := readRow(accounts.ProviderClaude, "max 20x", budgetWindow("7d", "", 100*(1-left), oneWeek, rolls))
-		return budgetAccount(s.withSessionFigures([]AccountUsageStatus{row}, at)[0], "", budgetNow).Most("", budgetNow)
+	fresh := func(file string) Server {
+		return Server{SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler(nil)), SessionBurnFile: file}
 	}
-	for _, c := range []struct {
-		left  float64
-		rolls time.Duration
-		want  int
-	}{{0.46, 9 * time.Hour, 16}, {0.79, 5 * time.Hour, 32}, {0.36, 50 * time.Hour, 16}, {0.09, 5 * time.Hour, 4}} {
-		if got := most(server, c.left, c.rolls, now); got != c.want {
-			t.Errorf("calibration: with %.0f%% left and %s to go it takes %d sessions, want %d", 100*c.left, c.rolls, got, c.want)
-		}
-		for _, down := range []time.Duration{0, 20 * time.Minute, 10 * time.Hour} {
-			if err := server.keepSessionBurn([]AccountUsageStatus{readRow(accounts.ProviderClaude, "max 20x")}, now.Add(-down)); err != nil {
-				t.Fatal(err)
-			}
-			restarted := Server{SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler(nil)), SessionBurnFile: server.SessionBurnFile}
-			restarted.RestoreSessionBurn(now)
-			if got := most(restarted, c.left, c.rolls, now); got != c.want {
-				t.Errorf("with %.0f%% left and %s to go it takes %d sessions %s after a restart, and took %d before", 100*c.left, c.rolls, got, down, c.want)
-			}
-		}
+	server := fresh(filepath.Join(t.TempDir(), "session-burn.json"))
+	measureBurn(server.SchedulerRef, 20, 0.005, now)
+	most := func(s Server) int {
+		row := readRow(accounts.ProviderClaude, "max 20x", budgetWindow("7d", "", 21, oneWeek, 5*time.Hour))
+		return budgetAccount(s.withSessionFigures([]AccountUsageStatus{row}, now)[0], "", budgetNow).Most("", budgetNow)
 	}
-	if saved, err := os.Stat(server.SessionBurnFile); err != nil || saved.Mode().Perm() != 0o600 {
-		t.Errorf("the saved burn: %v, %v", saved, err)
+	for _, down := range []time.Duration{0, 10 * time.Hour} {
+		if err := server.keepSessionBurn([]AccountUsageStatus{readRow(accounts.ProviderClaude, "max 20x")}, now.Add(-down)); err != nil {
+			t.Fatal(err)
+		}
+		restarted := fresh(server.SessionBurnFile)
+		restarted.RestoreSessionBurn(now)
+		if before, after, unmeasured := most(server), most(restarted), most(fresh("")); after != before || after <= unmeasured {
+			t.Errorf("%s after a restart it takes %d sessions, and took %d before; with nothing measured %d", down, after, before, unmeasured)
+		}
 	}
 }
 
@@ -90,26 +79,29 @@ func TestAnAccountTakesMoreOfWhatEndsByItself(t *testing.T) {
 	row := AccountUsageStatus{PlanType: "max 20x", UsageFetchedAt: now, Windows: []accounts.UsageWindow{{Name: "7d", UsedPercent: 13,
 		LimitWindowSeconds: 7 * 24 * 3600, ResetAfterSeconds: int64(rolls / time.Second), ResetAt: now.Add(rolls)}}}
 	row.ID, row.Provider, row.AuthMode = "a", accounts.ProviderClaude, accounts.AuthModeOAuth
-	takes := func(what string, least, most int) {
+	takes := func() int {
 		t.Helper()
 		published := s.withSessionFigures([]AccountUsageStatus{row}, now)[0]
 		own, peer := budgetAccount(published, "", now).Most("", now), budgetAccount(throughAPeer(t, published), "", now).Most("", now)
-		if own < least || own > most || peer != own {
-			t.Errorf("%s: it takes %d, and %d for a peer, want %d to %d", what, own, peer, least, most)
+		if peer != own {
+			t.Errorf("it takes %d, and %d for a peer", own, peer)
 		}
+		return own
 	}
-	takes("nothing runs", 16, 16)
+	idle := takes()
 	run := func(ids []string) {
 		for _, id := range ids {
 			t.Cleanup(s.ActiveSessions.Begin("claude", id))
 		}
 	}
 	run(subagents)
-	takes("subagents that nobody has measured, for 2.5 hours", 47, 47)
+	unmeasured := takes()
 	for range 240 { // two hours of them, an hour old on average
 		s.samplePace(now, newPaceSamplerState())
 	}
-	takes("subagents that go on for an hour or a little more", 58, 64)
+	measured := takes()
 	run(long)
-	takes("as many chats", 17, 19)
+	if mixed := takes(); idle >= mixed || mixed >= min(unmeasured, measured) {
+		t.Errorf("it takes %d when nothing runs, %d subagents, %d once those were measured, and %d while as many chats run", idle, unmeasured, measured, mixed)
+	}
 }

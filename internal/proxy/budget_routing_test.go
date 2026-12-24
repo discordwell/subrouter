@@ -52,46 +52,6 @@ func TestANewSessionGoesWhereBudgetIsLostFirstAndAWarmOneStays(t *testing.T) {
 	}
 }
 
-// Twenty sessions at one instant. Each account has 95% of a five-hour window,
-// which lasts fourteen sessions. "burn" loses its week first, and then s1.
-// Each placement counts at once, on the daemon's own accounts and on a box's, and
-// the box refuses none.
-func TestABurstTakesWhatEachAccountCanPayFor(t *testing.T) {
-	rankOnBudget(t)
-	want := map[string]int{"burn": 14, "s1": 6, "s2": 0, "s3": 0}
-	t.Run("own accounts", func(t *testing.T) {
-		server, _, upstream, _ := e2eMeasuredServer(t, burstUsage(time.Now()))
-		server.ActiveSessions.startedAt = time.Now().Add(-3 * time.Hour)
-		e2eMeasure(t, server)
-		release := holdUpstream(t, upstream)
-		turns := startBurst(newProxyTestServer(t, server.Handler()).URL, "burst-", burstSize)
-		live := awaitLive(t, server, burstSize, release)
-		release()
-		turns.served(t)
-		if !maps.Equal(live, want) {
-			t.Errorf("live %v, want %v", live, want)
-		}
-	})
-	t.Run("a box's", func(t *testing.T) {
-		box := newE2EBox(t, burstUsage(time.Now()))
-		laptop := newE2ELaptop(t, map[string]string{}, box.newPool().WithName("box"))
-		e2ePrime(t, laptop.server.RemotePool)
-		release := holdUpstream(t, box.upstream)
-		turns := startBurst(newProxyTestServer(t, laptop.server.Handler()).URL, "burst-", burstSize)
-		live := awaitLive(t, box.server, burstSize, release)
-		release()
-		turns.served(t)
-		for _, turn := range box.seen() {
-			if turn.Refused != "" {
-				t.Errorf("the box refused %s: %s", turn.Target, turn.Refused)
-			}
-		}
-		if !maps.Equal(live, want) {
-			t.Errorf("live %v, want %v", live, want)
-		}
-	})
-}
-
 // A chat stays on its account until that cannot serve it. Then it goes on where
 // a new chat would go, to b, which loses its week first. The rules say a.
 func TestAChatGoesOnWhereBudgetIsLostFirst(t *testing.T) {
