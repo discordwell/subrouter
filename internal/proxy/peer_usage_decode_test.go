@@ -20,9 +20,6 @@ func TestATurnDoesNotDecodeAPeersUsageAgain(t *testing.T) {
 	snapshot := AdminSnapshot{Body: peer.usageBody(), At: time.Now()}
 	claude := string(accounts.ProviderClaude)
 	look := func() {
-		if !pool.publishesVerdicts(snapshot, claude) {
-			t.Fatal("calibration: the body carries no verdicts")
-		}
 		pool.cachedHoldVerdict(snapshot, claude, "p1")
 		pool.cachedFableHeld(snapshot, "claude-opus", "p1")
 		pool.cachedFableSpentOpusServes(snapshot, "p1")

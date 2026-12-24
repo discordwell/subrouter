@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -50,18 +51,12 @@ func (c e2eColdLinkTransport) RoundTrip(req *http.Request) (*http.Response, erro
 }
 
 // e2eWriteHolds writes peer-holds.json as a laptop left it: each session held on
-// the box's account, for the rest of an hour-long idle bound. targeted adds the
-// bit §54 persists ("the box served this account when targeted at it"); a file
-// from an older build has no such field.
-func e2eWriteHolds(t *testing.T, path, peer string, holds map[string]string, targeted bool) {
+// the box's account, for the rest of an hour-long idle bound.
+func e2eWriteHolds(t *testing.T, path, peer string, holds map[string]string) {
 	t.Helper()
 	stored := map[string]map[string]any{}
 	for sessionID, account := range holds {
-		entry := map[string]any{"Until": time.Now().Add(warmSessionIdleTTL - 5*time.Minute), "Account": account, "Peer": peer}
-		if targeted {
-			entry["Targeted"] = true
-		}
-		stored[session.ScopedSessionKey("claude", sessionID)] = entry
+		stored[session.ScopedSessionKey("claude", sessionID)] = map[string]any{"Until": time.Now().Add(warmSessionIdleTTL - 5*time.Minute), "Account": account, "Peer": peer}
 	}
 	body, err := json.Marshal(stored)
 	if err != nil {
@@ -133,7 +128,7 @@ func e2eRebootOffline(t *testing.T) (laptop *e2eLaptop, pool *RemotePool, holdsP
 	})
 	e2eMeasure(t, box.server) // the box itself never went down
 	holdsPath = filepath.Join(t.TempDir(), "peer-holds.json")
-	e2eWriteHolds(t, holdsPath, box.newPool().name(), e2eRebootHolds(), true)
+	e2eWriteHolds(t, holdsPath, box.newPool().name(), e2eRebootHolds())
 	laptop, pool = e2eRestartedLaptop(t, box, map[string]string{
 		"nine-alpha": e2eUsage(now, 10, 3*time.Hour, 20, 120*time.Hour),
 		"main":       e2eUsage(now, 10, 3*time.Hour, 20, 120*time.Hour),
@@ -442,7 +437,7 @@ func TestE2EADeadBoxOnALaptopIdleApartFromItsHeldSessionsIsFoundDown(t *testing.
 	})
 	e2eMeasure(t, box.server)
 	holdsPath := filepath.Join(t.TempDir(), "peer-holds.json")
-	e2eWriteHolds(t, holdsPath, box.newPool().name(), e2eRebootHolds(), true)
+	e2eWriteHolds(t, holdsPath, box.newPool().name(), e2eRebootHolds())
 	laptop, pool := e2eRestartedLaptop(t, box, map[string]string{
 		"nine-alpha": e2eUsage(now, 10, 3*time.Hour, 20, 120*time.Hour),
 		"main":       e2eUsage(now, 10, 3*time.Hour, 20, 120*time.Hour),
@@ -474,28 +469,14 @@ func TestE2EADeadBoxOnALaptopIdleApartFromItsHeldSessionsIsFoundDown(t *testing.
 }
 
 // T16: a restart loses the box's usage body. When the first fetch misses the
-// 250 ms decision budget (the box is slow) or fails, a hold the box served
-// targeted keeps its target; a hold from an older file stays untargeted, as
-// before; and a box that then serves another account clears the hold and is
-// marked as ignoring targets.
+// 250 ms decision budget (the box is slow) or fails, a held turn still goes to
+// its hold's account; a box that then serves another account clears the hold.
 func TestARestartedHeldTurnWithNoUsageBodyStillTargetsItsAccount(t *testing.T) {
 	now := time.Now()
 	local := map[string]string{"main": e2eUsage(now, 10, 3*time.Hour, 20, 120*time.Hour)}
-	for _, tc := range []struct {
-		name     string
-		targeted bool
-		// ignore: the box keeps publishing verdicts but places the turn itself.
-		ignore bool
-		// legacy: an old box whose usage body arrives, with no verdicts in it.
-		legacy     bool
-		wantTarget string
-	}{
-		{name: "a targeted hold stays targeted", targeted: true, wantTarget: "acct-p"},
-		{name: "a hold from an older file stays untargeted", targeted: false, wantTarget: ""},
-		{name: "a box that substitutes ends the hold", targeted: true, ignore: true, wantTarget: "acct-p"},
-		{name: "a body without verdicts still blanks the target", targeted: true, legacy: true, wantTarget: ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+	// ignore: the box places the turn itself.
+	for _, ignore := range []bool{false, true} {
+		t.Run("the box ignores the target "+strconv.FormatBool(ignore), func(t *testing.T) {
 			box := newE2EBox(t, map[string]string{
 				// acct-p is the busier of the two, so a box that places the
 				// turn itself puts it on chip-a.
@@ -505,66 +486,27 @@ func TestARestartedHeldTurnWithNoUsageBodyStillTargetsItsAccount(t *testing.T) {
 			e2eMeasure(t, box.server)
 			box.mu.Lock()
 			// Blackholed: the laptop's admin read gives up after 3 s and no
-			// body ever arrives, so every held turn here decides without one.
-			// The legacy box answers instead, with a body that has no verdicts.
-			if !tc.legacy {
-				box.usageDelay = time.Minute
-			}
-			box.legacy = tc.legacy
-			box.ignoreTarget = tc.ignore
+			// body ever arrives, so the held turn here decides without one.
+			box.usageDelay = time.Minute
+			box.ignoreTarget = ignore
 			box.mu.Unlock()
 			holdsPath := filepath.Join(t.TempDir(), "peer-holds.json")
-			e2eWriteHolds(t, holdsPath, box.newPool().name(), map[string]string{"s1": "acct-p", "s2": "acct-p"}, tc.targeted)
-			laptop, pool := e2eRestartedLaptop(t, box, local, holdsPath, map[string]string{"s1": "main", "s2": "main"})
-			if tc.legacy {
-				// The body is in before the held turn decides: fetched here,
-				// waiting for it, not raced against the 250 ms budget.
-				if body := pool.usageForDecision(time.Now().Add(10 * time.Second)).Body; len(body) == 0 {
-					t.Fatal("calibration: the legacy box's usage body did not arrive")
-				}
-			}
+			e2eWriteHolds(t, holdsPath, box.newPool().name(), map[string]string{"s1": "acct-p"})
+			laptop, pool := e2eRestartedLaptop(t, box, local, holdsPath, map[string]string{"s1": "main"})
 
 			got := laptop.turn(t, "s1")
-			turns := box.seen()
-			if len(turns) != 1 {
-				t.Fatalf("the box saw %d turns, want the held turn: %+v", len(turns), turns)
+			if turns := box.seen(); len(turns) != 1 || turns[0].Target != "acct-p" || len(pool.cachedUsage().Body) != 0 {
+				t.Fatalf("the box saw %+v, its usage body arrived=%v; want the held turn, targeted at acct-p, and no body", turns, len(pool.cachedUsage().Body) != 0)
 			}
-			if arrived := len(pool.cachedUsage().Body) != 0; arrived != tc.legacy {
-				t.Fatalf("calibration: the box's usage body arrived=%v, want %v", arrived, tc.legacy)
+			account, held := e2eHold(pool, "s1")
+			if ignore {
+				if got.ServedBy != "chip-a" || held || len(e2eLogLines(laptop.logs, "remote pool peer substituted the target")) != 1 {
+					t.Fatalf("served by %q, held=%v; want chip-a, no hold and one substitution line", got.ServedBy, held)
+				}
+				return
 			}
-			if turns[0].Target != tc.wantTarget {
-				t.Fatalf("the held turn reached the box targeted at %q, want %q", turns[0].Target, tc.wantTarget)
-			}
-			switch {
-			case tc.ignore:
-				if got.ServedBy != "chip-a" {
-					t.Fatalf("calibration: the box placed the turn on %q, want chip-a", got.ServedBy)
-				}
-				if _, held := e2eHold(pool, "s1"); held {
-					t.Fatal("the box served another account than the target and the session stayed held")
-				}
-				if len(e2eLogLines(laptop.logs, "remote pool peer substituted the target")) != 1 {
-					t.Fatal("no substitution line for a box that served another account")
-				}
-				if !pool.ignoresTargets(pool.cachedUsage().At) {
-					t.Fatal("the box was not marked as ignoring targets")
-				}
-				// s2's hold is targeted too, but the box has just been seen
-				// ignoring a target: its held turn goes untargeted (X1).
-				laptop.turn(t, "s2")
-				if turns := box.seen(); len(turns) != 2 || turns[1].Session != "s2" || turns[1].Target != "" {
-					t.Fatalf("box turns %+v; s2's held turn must reach the box untargeted after the substitution", turns)
-				}
-			case tc.legacy:
-				// Untargeted, the legacy box placed the turn by its own rules,
-				// as it always has.
-			case tc.targeted:
-				if got.ServedBy != "acct-p" {
-					t.Fatalf("served by %q, want acct-p", got.ServedBy)
-				}
-				if account, held := e2eHold(pool, "s1"); !held || account != "acct-p" {
-					t.Fatalf("hold after the turn = %q/%v, want acct-p", account, held)
-				}
+			if got.ServedBy != "acct-p" || !held || account != "acct-p" {
+				t.Fatalf("served by %q, hold %q/%v; want acct-p for both", got.ServedBy, account, held)
 			}
 		})
 	}

@@ -26,7 +26,7 @@ func TestEverySessionADownBoxHeldIsPlacedAsARefugeeOnItsNextTurn(t *testing.T) {
 	})
 	e2eMeasure(t, box.server)
 	holdsPath := filepath.Join(t.TempDir(), "peer-holds.json")
-	e2eWriteHolds(t, holdsPath, box.newPool().name(), e2eRebootHolds(), true)
+	e2eWriteHolds(t, holdsPath, box.newPool().name(), e2eRebootHolds())
 	laptop, pool := e2eRestartedLaptop(t, box, map[string]string{
 		"nine-alpha": e2eUsage(now, 10, 3*time.Hour, 20, 120*time.Hour),
 		"main":       e2eUsage(now, 10, 3*time.Hour, 20, 120*time.Hour),
@@ -82,7 +82,7 @@ func heldOnSWithItsBreakerOpen(t *testing.T, local map[string]string) (laptop *e
 	b = newE2EBox(t, map[string]string{"b2d": e2eUsage(now, 0, 4*time.Hour, 0, 48*time.Hour)})
 	laptop = newE2ELaptop(t, local, nil)
 	sPool, bPool = e2eTwoPeers(t, laptop, s, b, true)
-	sPool.delegations.setServed(session.ScopedSessionKey("claude", "s1"), now, remotePoolDelegationTTLFor("claude"), "s-acct", sPool.name(), true)
+	sPool.delegations.set(session.ScopedSessionKey("claude", "s1"), now, remotePoolDelegationTTLFor("claude"), "s-acct", sPool.name())
 	sPool.breaker.mu.Lock()
 	sPool.breaker.openUntil = time.Now().Add(remotePoolCooldown)
 	sPool.breaker.failures = remotePoolFailuresToOpen - 1
@@ -196,7 +196,7 @@ func TestAHeldTurnItsBoxMayBeRunningIsNotRankedOntoItWhenLocalCannotServe(t *tes
 	laptop.server.RemotePeers = []*RemotePool{sPool}
 	e2ePrime(t, sPool)
 	sPool.client.Transport.(*http.Transport).ResponseHeaderTimeout = 50 * time.Millisecond
-	sPool.delegations.setServed(session.ScopedSessionKey("claude", "s1"), now, remotePoolDelegationTTLFor("claude"), "s-acct", sPool.name(), true)
+	sPool.delegations.set(session.ScopedSessionKey("claude", "s1"), now, remotePoolDelegationTTLFor("claude"), "s-acct", sPool.name())
 
 	got := laptop.turn(t, "s1")
 	if failed := e2eLogLines(laptop.logs, "remote pool forward failed"); len(failed) != 1 || !e2eLineSays(failed[0], "breaker_opened", false) {

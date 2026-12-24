@@ -86,14 +86,15 @@ func TestSessionsListsAPeerHeldSessionWithNoLocalAccount(t *testing.T) {
 	}
 }
 
-// The untargeted last resort (Deviation X2) -- an old peer that publishes no
-// verdicts, so nothing is eligible and the turn is forwarded untargeted -- also
-// leaves a hold, so it is listed the same way.
+// The untargeted last resort (Deviation X2) -- nobody has read the peer's usage,
+// so nothing is eligible and the turn is forwarded untargeted -- also leaves a
+// hold, so it is listed the same way.
 func TestSessionsListsAnUntargetedPeerServeWithNoLocalAccount(t *testing.T) {
 	box := newE2EBox(t, map[string]string{"b1": e2eUsage(time.Now(), 5, 3*time.Hour, 10, 100*time.Hour)})
-	box.legacy = true
+	t.Cleanup(box.srv.CloseClientConnections) // the read of its usage, which would hold up the end
+	e2eMeasure(t, box.server)
+	box.usageDelay = time.Minute
 	laptop := newE2ELaptop(t, map[string]string{}, box.newPool().WithName("box"))
-	e2ePrime(t, laptop.server.RemotePool)
 
 	got := laptop.turn(t, "s1")
 	turns := box.seen()

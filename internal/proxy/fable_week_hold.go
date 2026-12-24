@@ -126,7 +126,7 @@ func (s Server) anotherAccountTakesWithoutHold(r *http.Request, scheduler select
 	peers, _, _ := ranking.peerCandidates()
 	now := time.Now()
 	for _, candidate := range peers {
-		if (candidate.Peer == held && candidate.Account == heldAccount) || candidate.Legacy {
+		if candidate.Peer == held && candidate.Account == heldAccount {
 			continue
 		}
 		if !candidate.Score.FableHeld(now) {

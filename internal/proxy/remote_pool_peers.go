@@ -17,7 +17,7 @@ import (
 // N peers (PATCHES §31, D0; owner rule P7): a deciding daemon ranks its own
 // accounts and the accounts of EVERY peer it is configured to use -- "the best
 // across everything you can see". Each peer keeps its own client, dialer,
-// breaker, admin cache, carry and hold table, so one slow or dead peer costs
+// breaker, admin cache and hold table, so one slow or dead peer costs
 // only its own candidates.
 //
 // The single-peer environment configuration (SUBROUTER_REMOTE_POOL, _TOKEN,
@@ -215,8 +215,7 @@ func (p *RemotePool) usageForDecision(deadline time.Time) AdminSnapshot {
 		done = make(chan struct{})
 		p.admin.inflight[path] = done
 		go func() {
-			// Its own context: the result outlives the request that started
-			// it, exactly like probeCapacity.
+			// Its own context: the result outlives the request that started it.
 			ctx, cancel := context.WithTimeout(context.Background(), remotePoolBackgroundReadTimeout)
 			defer cancel()
 			body, err := p.adminFetch(ctx, path)
@@ -255,19 +254,13 @@ func (p *RemotePool) cachedUsage() AdminSnapshot {
 
 // --- per-peer target marks -------------------------------------------------
 
-// remotePoolTargetMarks is what one peer has told this daemon about targeting
-// since its last usage body. Both kinds of mark lapse on the next body: a
-// fresh verdict supersedes a refusal, and a peer that ignored a target once
-// may have been upgraded since.
+// remotePoolTargetMarks is which of one peer's accounts refused a targeted turn
+// since its last usage body: a fresh verdict supersedes a refusal.
 type remotePoolTargetMarks struct {
 	mu sync.Mutex
 	// refused: (provider, account) -> the usage body time the refusal was
 	// judged against, so a body measured after it lifts the mark.
 	refused map[string]time.Time
-	// untargetedThrough: the peer served a target on a DIFFERENT account (a
-	// peer that ignores the header) while its body was this old; until a newer
-	// body it is ranked as a legacy peer and sent no target (D4).
-	untargetedThrough time.Time
 }
 
 func targetMarkKey(provider, account string) string {
@@ -305,33 +298,6 @@ func (p *RemotePool) refusedFor(provider, account string, bodyAt time.Time) bool
 		return false
 	}
 	return true
-}
-
-// markTargetIgnored records that the peer served a target on another account.
-func (p *RemotePool) markTargetIgnored(bodyAt time.Time) {
-	if p == nil {
-		return
-	}
-	p.targets.mu.Lock()
-	defer p.targets.mu.Unlock()
-	if bodyAt.After(p.targets.untargetedThrough) {
-		p.targets.untargetedThrough = bodyAt
-	}
-	if p.targets.untargetedThrough.IsZero() {
-		// No body yet: stand until the first one.
-		p.targets.untargetedThrough = time.Unix(0, 1)
-	}
-}
-
-// ignoresTargets reports whether a body measured at bodyAt predates evidence
-// that this peer ignores targets.
-func (p *RemotePool) ignoresTargets(bodyAt time.Time) bool {
-	if p == nil {
-		return false
-	}
-	p.targets.mu.Lock()
-	defer p.targets.mu.Unlock()
-	return !p.targets.untargetedThrough.IsZero() && !bodyAt.After(p.targets.untargetedThrough)
 }
 
 // --- SUBROUTER_REMOTE_POOLS_FILE -------------------------------------------

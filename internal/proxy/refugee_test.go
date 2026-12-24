@@ -31,7 +31,7 @@ func refugeeHoldsOn(pool *RemotePool, account string, n int, idle time.Duration)
 		}
 		at := time.Now().Add(-idle)
 		pool.delegations.entries[key] = remotePoolDelegation{Until: holdUntil(at, remotePoolDelegationTTLFor("claude")), Account: account,
-			Peer: pool.name(), Targeted: true, Refugee: &session.Refugee{Origin: "box-a/acct-a", PlacedAt: at}}
+			Peer: pool.name(), Refugee: &session.Refugee{Origin: "box-a/acct-a", PlacedAt: at}}
 		pool.delegations.mu.Unlock()
 	}
 }
@@ -198,7 +198,7 @@ func TestRefugeeMarksSurviveARestart(t *testing.T) {
 		if id == 0 {
 			t.Fatalf("calibration: refugee %d not claimed", i)
 		}
-		before.setServed(key, now, remotePoolDelegationTTLFor("claude"), "acct-b", "box-b", true)
+		before.set(key, now, remotePoolDelegationTTLFor("claude"), "acct-b", "box-b")
 	}
 	before.flush(path, now)
 	var after remotePoolDelegations

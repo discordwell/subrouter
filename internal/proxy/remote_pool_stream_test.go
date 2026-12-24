@@ -688,27 +688,6 @@ func TestRemotePoolControlReadsStayBoundedWithoutAClientTimeout(t *testing.T) {
 			t.Fatalf("admin read took %v, want its own %v bound", elapsed, remotePoolAdminTimeout)
 		}
 	})
-
-	synctest.Test(t, func(t *testing.T) {
-		pool := newPipePeer(t, stalledBody)
-		start := time.Now()
-		done := make(chan bool, 1)
-		go func() {
-			_, _, measured := pool.probeCapacity()
-			done <- measured
-		}()
-		select {
-		case measured := <-done:
-			if measured {
-				t.Fatal("a stalled body was measured")
-			}
-		case <-time.After(time.Hour):
-			t.Fatal("the capacity probe of a stalled body never returned")
-		}
-		if elapsed := time.Since(start); elapsed != remotePoolAdminTimeout {
-			t.Fatalf("capacity probe took %v, want its own %v bound", elapsed, remotePoolAdminTimeout)
-		}
-	})
 }
 
 // peerStreamLogLine returns the first log line containing msg, or "".
