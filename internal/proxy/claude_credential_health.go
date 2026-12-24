@@ -1,7 +1,6 @@
 package proxy
 
 import (
-	"bufio"
 	"bytes"
 	"compress/flate"
 	"context"
@@ -11,8 +10,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -36,11 +33,7 @@ import (
 // the existing revoked overlay of claude-cost-state.json (which keeps the
 // account out of routing until a re-login changes the credential), logs one
 // event per alive-to-dead transition, and appends the transition to an
-// append-only ledger served at ClaudeCredentialDeathsPath.
-
-// ClaudeCredentialDeathsPath serves the death ledger and the accounts that
-// are dead right now.
-const ClaudeCredentialDeathsPath = "/_subrouter/claude-credential-deaths"
+// append-only ledger.
 
 const (
 	claudeCredentialLedgerFile = "claude-credential-deaths.jsonl"
@@ -56,7 +49,6 @@ const (
 	// claudeAliveRecheckEvery bounds how often a stream of successful
 	// responses rereads the dead overlay to notice a recovery.
 	claudeAliveRecheckEvery = time.Minute
-	claudeLedgerReadLimit   = 1000
 	claudeErrorBodyMax      = 64 << 10
 )
 
@@ -81,25 +73,6 @@ type ClaudeCredentialEvent struct {
 	LastOKAt     *time.Time `json:"last_ok_at,omitempty"`
 	Session      string     `json:"session,omitempty"`
 	Path         string     `json:"path,omitempty"`
-}
-
-// ClaudeDeadCredential is one account whose current credential is dead.
-type ClaudeDeadCredential struct {
-	Account      string     `json:"account"`
-	Kind         string     `json:"kind"`
-	FirstSeen    time.Time  `json:"first_seen"`
-	Status       int        `json:"status,omitempty"`
-	ErrorType    string     `json:"error_type,omitempty"`
-	ErrorMessage string     `json:"error_message,omitempty"`
-	RequestID    string     `json:"request_id,omitempty"`
-	Source       string     `json:"source,omitempty"`
-	LastOKAt     *time.Time `json:"last_ok_at,omitempty"`
-}
-
-// ClaudeCredentialDeathReport is the ClaudeCredentialDeathsPath payload.
-type ClaudeCredentialDeathReport struct {
-	Dead   []ClaudeDeadCredential  `json:"dead"`
-	Events []ClaudeCredentialEvent `json:"events"`
 }
 
 // claudeDeathEvidence is what one upstream answer proves.
@@ -323,38 +296,6 @@ func (h *claudeCredentialHealth) appendLedger(event ClaudeCredentialEvent) {
 	}
 	defer file.Close()
 	_, _ = file.Write(append(line, '\n'))
-}
-
-// readLedger returns the newest ledger lines, oldest first.
-func (h *claudeCredentialHealth) readLedger(account string, limit int) []ClaudeCredentialEvent {
-	out := []ClaudeCredentialEvent{}
-	if h == nil || h.ledgerPath == "" {
-		return out
-	}
-	file, err := os.Open(h.ledgerPath)
-	if err != nil {
-		return out
-	}
-	defer file.Close()
-	scanner := bufio.NewScanner(file)
-	scanner.Buffer(make([]byte, 64<<10), 1<<20)
-	for scanner.Scan() {
-		var event ClaudeCredentialEvent
-		if json.Unmarshal(scanner.Bytes(), &event) != nil {
-			continue
-		}
-		if account != "" && event.Account != account {
-			continue
-		}
-		out = append(out, event)
-		if len(out) > 2*limit {
-			out = append(out[:0:0], out[len(out)-limit:]...)
-		}
-	}
-	if len(out) > limit {
-		out = out[len(out)-limit:]
-	}
-	return out
 }
 
 // markClaudeCredentialDead records a dead Claude OAuth credential in the
@@ -627,60 +568,4 @@ func decodedUpstreamBody(body []byte, header http.Header) []byte {
 		return body
 	}
 	return decoded
-}
-
-// claudeDeadCredentials lists accounts whose current credential is dead.
-func (s Server) claudeDeadCredentials(account string) []ClaudeDeadCredential {
-	costs := s.claudeCosts
-	if costs == nil {
-		costs = s.AccountRef.claudeCostStore()
-	}
-	out := []ClaudeDeadCredential{}
-	if costs == nil {
-		return out
-	}
-	file := costs.snapshot()
-	health := s.claudeHealth()
-	for id, state := range file.Revoked {
-		if account != "" && id != account {
-			continue
-		}
-		if _, dead := claudeRevokedSince(file, id, s.claudeCredentialIdentity(id)); !dead {
-			continue
-		}
-		out = append(out, ClaudeDeadCredential{
-			Account: id, Kind: state.kind(), FirstSeen: state.FirstSeen.UTC(), Status: state.Status,
-			ErrorType: state.ErrorType, ErrorMessage: state.ErrorMessage, RequestID: state.RequestID,
-			Source: state.Source, LastOKAt: health.lastOKAt(id),
-		})
-	}
-	sort.Slice(out, func(i, j int) bool {
-		if !out[i].FirstSeen.Equal(out[j].FirstSeen) {
-			return out[i].FirstSeen.Before(out[j].FirstSeen)
-		}
-		return out[i].Account < out[j].Account
-	})
-	return out
-}
-
-func (s Server) handleClaudeCredentialDeaths(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	values := r.URL.Query()
-	limit := claudeLedgerReadLimit
-	if raw := values.Get("limit"); raw != "" {
-		parsed, err := strconv.Atoi(raw)
-		if err != nil || parsed < 1 || parsed > claudeLedgerReadLimit {
-			http.Error(w, "limit must be 1..1000", http.StatusBadRequest)
-			return
-		}
-		limit = parsed
-	}
-	account := strings.TrimSpace(values.Get("account"))
-	writeJSON(w, ClaudeCredentialDeathReport{
-		Dead:   s.claudeDeadCredentials(account),
-		Events: s.claudeHealth().readLedger(account, limit),
-	})
 }

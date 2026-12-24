@@ -462,68 +462,16 @@ func TestADrainEndsAStrandedHoldWithA502(t *testing.T) {
 	}
 }
 
-// A quiesce (POST /_subrouter/quiesce, a deploy's loopback stop) also ends a
-// stranded hold with the 502 it kept, and runs no attempt after it: a quiesce
-// admits nothing new, a hold's retry included. The hold's backoff is a second
-// or more, so the quiesce comes while it waits.
-func TestAQuiesceEndsAStrandedHoldWithA502AndRunsNoAttemptAfterIt(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		heldOnA bool
-	}{
-		{"a chat held on a box", true},
-		{"a spent pool's turn no box could be asked for", false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			lifecycle := NewLifecycle()
-			policy := strandedPolicy(nil)
-			policy.baseBackoff, policy.maxBackoff = 2*time.Second, 2*time.Second
-			boxA := newContractBox(t, eligibleBoxAccount("acct-a"))
-			dials := cutPeer(t, boxA.pool, func(int64) error { return refusedFailure() })
-			rig := newHoldRig(t, holdRigOptions{hold: policy, upstream: noLocalUpstream(t), exhausted: true,
-				peers: []*RemotePool{boxA.pool}, lifecycle: lifecycle})
-			if tc.heldOnA {
-				holdOn(t, boxA.pool, "hold-session", "acct-a")
-			}
-			answer := rig.sendAsync(t, holdTurnBody)
-			awaitHeld(t, rig, policy, answer, "the stranded wait")
-			e2eRewindCooldown(boxA.pool)
-			before := dials.Load()
-			resp, err := http.Post(rig.daemon.URL+"/_subrouter/quiesce", "application/json", nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			resp.Body.Close()
-			if resp.StatusCode != http.StatusOK || !lifecycle.Quiesced() {
-				t.Fatalf("calibration: quiesce status = %d quiesced = %v", resp.StatusCode, lifecycle.Quiesced())
-			}
-			got := <-answer
-			rig.settle(t, 2)
-			retryable(t, got, http.StatusBadGateway)
-			if after := dials.Load() - before; after != 0 {
-				t.Fatalf("box A was dialed %d times after the quiesce, want no attempt after it; logs:\n%s", after, rig.logs.String())
-			}
-			if active := lifecycle.ActiveProxyRequests(); active != 0 {
-				t.Fatalf("%d proxy requests still counted active after the hold ended", active)
-			}
-			if !strings.Contains(rig.logs.String(), "outcome=quiesced") {
-				t.Fatalf("want the hold ended by the quiesce; logs:\n%s", rig.logs.String())
-			}
-		})
-	}
-}
-
-// A quiesce that comes as a hold's retry starts does not turn that retry
-// away: the hold admitted it first, so it runs, and the hold ends with the
-// 502 it kept. The proxy's fault hook, which runs before the quiesce gate,
-// quiesces at that moment.
-func TestAHoldsRetryAdmittedBeforeAQuiesceRunsAndTheHoldEndsWithA502(t *testing.T) {
+// A drain that comes as a hold's retry starts does not turn that retry away: it
+// runs, counted as active, and the hold ends with the 502 it kept. The proxy's
+// fault hook, which runs before the drain gate, drains at that moment.
+func TestAHoldsRetryBegunBeforeADrainRunsAndTheHoldEndsWithA502(t *testing.T) {
 	lifecycle := NewLifecycle()
 	var activeAtRetry atomic.Int64
 	injectedProxyFault = func(r *http.Request) bool {
-		if holdRetry(r) && !lifecycle.Quiesced() {
+		if holdRetry(r) && !lifecycle.Draining() {
 			activeAtRetry.Store(lifecycle.ActiveProxyRequests())
-			lifecycle.Quiesce()
+			lifecycle.Drain()
 		}
 		return false
 	}
@@ -537,11 +485,11 @@ func TestAHoldsRetryAdmittedBeforeAQuiesceRunsAndTheHoldEndsWithA502(t *testing.
 	got := <-rig.sendAsync(t, holdTurnBody)
 	rig.settle(t, 1)
 	retryable(t, got, http.StatusBadGateway)
-	if !lifecycle.Quiesced() || !strings.Contains(rig.logs.String(), "outcome=draining") {
-		t.Fatalf("calibration: quiesced = %v; want the retry run and the hold ended after it; logs:\n%s", lifecycle.Quiesced(), rig.logs.String())
+	if !lifecycle.Draining() || !strings.Contains(rig.logs.String(), "outcome=draining") {
+		t.Fatalf("calibration: draining = %v; want the retry run and the hold ended after it; logs:\n%s", lifecycle.Draining(), rig.logs.String())
 	}
 	if n := activeAtRetry.Load(); n != 1 {
-		t.Fatalf("%d proxy requests counted active as the retry started, want the retry itself: a quiesce waits for what it counts", n)
+		t.Fatalf("%d proxy requests counted active as the retry started, want the retry itself: a deploy waits for what it counts", n)
 	}
 	if active := lifecycle.ActiveProxyRequests(); active != 0 {
 		t.Fatalf("%d proxy requests still counted active after the hold ended", active)

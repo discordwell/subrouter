@@ -352,10 +352,6 @@ func TestDrainAndResumeTakeTheAdminTokenFromTheTailnet(t *testing.T) {
 		t.Fatalf("drain status %v lacks active_websocket_turns, the count a restart would wait for", status)
 	}
 
-	// Quiesce is not widened: it refuses sessions already running.
-	if resp := tailnetPost("/_subrouter/quiesce", "admin-secret"); resp.Code != http.StatusForbidden || lifecycle.Quiesced() {
-		t.Fatalf("quiesce from the tailnet = %d (quiesced=%v), want 403", resp.Code, lifecycle.Quiesced())
-	}
 	if resp := tailnetPost("/_subrouter/resume", "proxy-secret"); resp.Code == http.StatusOK || !lifecycle.Draining() {
 		t.Fatalf("resume with the proxy token = %d (draining=%v), want a refusal", resp.Code, lifecycle.Draining())
 	}
@@ -403,42 +399,21 @@ func TestDrainTakesAnAdmittedTailnetIdentityButNotTheTokenlessFallback(t *testin
 }
 
 // Resume takes the admin credential from the tailnet so a remote drain can be
-// undone remotely. Lifecycle.Resume also lifts a quiesce, which only loopback
-// can set, so from anywhere else resume lifts the drain and refuses to touch a
-// quiesce.
-func TestResumeFromTheTailnetUndoesADrainButNotAQuiesce(t *testing.T) {
+// undone remotely.
+func TestResumeFromTheTailnetUndoesADrain(t *testing.T) {
 	lifecycle := NewLifecycle()
 	handler := Server{Lifecycle: lifecycle, AdminToken: "admin-secret"}.Handler()
-	post := func(path, remoteAddr, host string) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(http.MethodPost, path, nil)
-		req.RemoteAddr = remoteAddr
-		req.Host = host
+	for _, step := range []struct {
+		path     string
+		draining bool
+	}{{"/_subrouter/drain", true}, {"/_subrouter/resume", false}} {
+		req := httptest.NewRequest(http.MethodPost, step.path, nil)
+		req.RemoteAddr, req.Host = "100.64.10.3:51234", "100.64.10.1:31415"
 		req.Header.Set("Authorization", "Bearer admin-secret")
 		resp := httptest.NewRecorder()
 		handler.ServeHTTP(resp, req)
-		return resp
-	}
-	loopback := func(path string) *httptest.ResponseRecorder {
-		return post(path, "127.0.0.1:52000", "127.0.0.1:31415")
-	}
-	tailnet := func(path string) *httptest.ResponseRecorder {
-		return post(path, "100.64.10.3:51234", "100.64.10.1:31415")
-	}
-
-	if resp := loopback("/_subrouter/quiesce"); resp.Code != http.StatusOK || !lifecycle.Quiesced() {
-		t.Fatalf("quiesce from loopback = %d %s, want 200 and quiesced", resp.Code, resp.Body.String())
-	}
-	if resp := tailnet("/_subrouter/resume"); resp.Code != http.StatusForbidden || !lifecycle.Quiesced() || !lifecycle.Draining() {
-		t.Fatalf("resume from the tailnet of a loopback quiesce = %d (quiesced=%v draining=%v), want 403 and both still set",
-			resp.Code, lifecycle.Quiesced(), lifecycle.Draining())
-	}
-	if resp := loopback("/_subrouter/resume"); resp.Code != http.StatusOK || lifecycle.Quiesced() || lifecycle.Draining() {
-		t.Fatalf("resume from loopback = %d (quiesced=%v draining=%v), want 200 and neither", resp.Code, lifecycle.Quiesced(), lifecycle.Draining())
-	}
-	if resp := tailnet("/_subrouter/drain"); resp.Code != http.StatusOK || !lifecycle.Draining() {
-		t.Fatalf("drain from the tailnet = %d, want 200 and draining", resp.Code)
-	}
-	if resp := tailnet("/_subrouter/resume"); resp.Code != http.StatusOK || lifecycle.Draining() {
-		t.Fatalf("resume of a plain drain from the tailnet = %d (draining=%v), want 200 and not draining", resp.Code, lifecycle.Draining())
+		if resp.Code != http.StatusOK || lifecycle.Draining() != step.draining {
+			t.Fatalf("%s from the tailnet = %d (draining=%v), want 200 and draining=%v", step.path, resp.Code, lifecycle.Draining(), step.draining)
+		}
 	}
 }

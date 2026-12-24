@@ -66,20 +66,6 @@ func readCredentialLedger(t *testing.T, path string) []ClaudeCredentialEvent {
 	return events
 }
 
-func getCredentialDeaths(t *testing.T, baseURL string) ClaudeCredentialDeathReport {
-	t.Helper()
-	response, err := http.Get(baseURL + ClaudeCredentialDeathsPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close()
-	var report ClaudeCredentialDeathReport
-	if response.StatusCode != http.StatusOK || json.NewDecoder(response.Body).Decode(&report) != nil {
-		t.Fatalf("GET %s = %d", ClaudeCredentialDeathsPath, response.StatusCode)
-	}
-	return report
-}
-
 // TestClaudeCredentialDeathsFromCompressedUpstreamAnswers drives requests
 // through Server.Handler() against an Anthropic stand-in that answers one
 // account with a brotli-compressed 401 "token has been revoked" and another
@@ -220,7 +206,7 @@ func TestClaudeCredentialDeathsFromCompressedUpstreamAnswers(t *testing.T) {
 		t.Fatalf("ledger kinds = %+v", kinds)
 	}
 
-	report := getCredentialDeaths(t, subrouter.URL)
+	report := server.credentialDeaths()
 	if len(report.Dead) != 2 || len(report.Events) != 2 {
 		t.Fatalf("endpoint = %+v, want both dead accounts and both events", report)
 	}
@@ -312,16 +298,6 @@ func TestClaudeLivenessProbeFindsDeathOfExhaustedAccount(t *testing.T) {
 		Logger:       logger,
 	}
 	ref.claudeHealth().setLogger(logger)
-	deaths := func() ClaudeCredentialDeathReport {
-		t.Helper()
-		recorder := httptest.NewRecorder()
-		server.handleClaudeCredentialDeaths(recorder, httptest.NewRequest(http.MethodGet, ClaudeCredentialDeathsPath, nil))
-		var report ClaudeCredentialDeathReport
-		if recorder.Code != http.StatusOK || json.Unmarshal(recorder.Body.Bytes(), &report) != nil {
-			t.Fatalf("GET %s = %d", ClaudeCredentialDeathsPath, recorder.Code)
-		}
-		return report
-	}
 
 	for pass := 0; pass < 4; pass++ {
 		server.scoreAccounts(context.Background(), []accounts.Account{account})
@@ -340,7 +316,7 @@ func TestClaudeLivenessProbeFindsDeathOfExhaustedAccount(t *testing.T) {
 	if ledger := readCredentialLedger(t, ledgerPath); len(ledger) != 1 || ledger[0].Source != "probe" || ledger[0].Kind != agentclaude.CredentialDeathRevoked {
 		t.Fatalf("ledger = %+v, want one probe-sourced revoked death", ledger)
 	}
-	report := deaths()
+	report := server.credentialDeaths()
 	if len(report.Dead) != 1 || report.Dead[0].Account != account.ID || report.Dead[0].Source != "probe" {
 		t.Fatalf("endpoint = %+v, want the dead account", report)
 	}
@@ -373,7 +349,7 @@ func TestClaudeLivenessProbeFindsDeathOfExhaustedAccount(t *testing.T) {
 	if len(ledger) != 2 || ledger[1].Event != "recovered" || ledger[1].LastOKAt == nil {
 		t.Fatalf("ledger = %+v, want the death then one recovery", ledger)
 	}
-	if report := deaths(); len(report.Dead) != 0 || len(report.Events) != 2 {
+	if report := server.credentialDeaths(); len(report.Dead) != 0 || len(report.Events) != 2 {
 		t.Fatalf("endpoint after re-login = %+v, want no dead account and both events", report)
 	}
 }

@@ -92,7 +92,7 @@ func TestPublicAdminPathsAreTheMarkedRoutes(t *testing.T) {
 		t.Fatalf("publicAdminPatterns drifted from routeTable:\nmarked:\n  %s\nlisted:\n  %s",
 			strings.Join(marked, "\n  "), strings.Join(listed, "\n  "))
 	}
-	for _, path := range []string{"/_subrouter/tenants", PeersUsageStatusPath, "/_subrouter/quiesce", "/_subrouter/usage-status/x"} {
+	for _, path := range []string{"/_subrouter/tenants", PeersUsageStatusPath, "/_subrouter/usage-status/x"} {
 		if PublicAdminPath(path) {
 			t.Errorf("PublicAdminPath(%q) = true; it is private", path)
 		}

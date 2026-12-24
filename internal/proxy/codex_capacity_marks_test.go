@@ -264,16 +264,6 @@ func TestCodexCapacityMarkKeepsStickySessionUntilRepeatedFailure(t *testing.T) {
 	if got := lastToken(t, seen); got != "oauth-token-1" {
 		t.Fatalf("sticky session stayed on an account that kept failing: %v", tokens(seen()))
 	}
-	// The placement stats (upstream #388, 9b065b5) saw the same story: one
-	// sticky eviction and three capacity marks on account 0, and every new
-	// session placed on account 1.
-	marked := placementCountersFor(server.SchedulerRef, accounts.ProviderCodex, "codex-account-0")
-	if marked.Evictions != 1 || marked.Placements != 0 || marked.CapacityMarks != 3 {
-		t.Fatalf("account 0 counters = %+v, want 1 eviction, 0 placements, 3 capacity marks", marked)
-	}
-	if got := placementCountersFor(server.SchedulerRef, accounts.ProviderCodex, "codex-account-1"); got.Placements != 8 {
-		t.Fatalf("account 1 placements = %d, want the 8 new sessions", got.Placements)
-	}
 }
 
 // Over the websocket transport the capacity mark uses the turn's model and

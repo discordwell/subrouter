@@ -38,12 +38,11 @@ import (
 //
 // Least privilege:
 //   - It serves DrainSocketHandler, never the private mux: no change to an
-//     account, no proxy, no quiesce. A process that can reach it gains a
-//     drain, which a restart or a resume undoes, and a look at the accounts.
+//     account, no proxy. A process that can reach it gains a drain, which a
+//     restart or a resume undoes, and a look at the accounts.
 //   - It is never bound on TCP. The box's tailnet admin surface is unchanged:
 //     drain there still takes the admin token or an admitted tailnet identity
 //     (PATCHES section 38).
-//   - Resume lifts a drain and never a quiesce.
 //
 // On by default, at <state dir>/drain.sock: the box needs nothing configured,
 // and a unit file, a plist or a rolled-back binary that knows nothing of it is

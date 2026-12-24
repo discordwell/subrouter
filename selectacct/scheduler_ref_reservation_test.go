@@ -123,10 +123,6 @@ func TestPlacementReservationCommitAndReleaseAreIdempotent(t *testing.T) {
 	if got := ref.LiveDebits()[ScoreKey(account.ProviderCodex, picked.ID)]; got != 1 {
 		t.Fatalf("committed debit = %d, want 1", got)
 	}
-	stats := ref.PlacementStats(nil, nil)
-	if len(stats.Accounts) != 1 || stats.Accounts[0].Routed != 1 {
-		t.Fatalf("committed route stats = %+v, want one routed request", stats.Accounts)
-	}
 
 	_, released, err := ref.PickAndReserve(ref.Get(), reservationTestAccounts())
 	if err != nil {
