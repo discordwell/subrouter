@@ -581,6 +581,37 @@ var claims = []Scenario{
 			}
 		}
 	}},
+	{"two-accounts-meet-their-limits-one-after-the-other", virtual, func(s *Stage) {
+		// Each holds a reset that ends before its week rolls. Nobody looks at the usage page in between.
+		for n, codex := range []bool{false, true} {
+			kind, model := "Claude", opus
+			if codex {
+				kind, model = "Codex", gpt
+			}
+			m := s.lab.machine(fmt.Sprintf("m%d", n))
+			m.up()
+			var both []*Account
+			var chats []*Chat
+			for i, rolls := range []time.Duration{60 * time.Hour, 50 * time.Hour} {
+				a := &Account{Name: fmt.Sprintf("a%d-%d", n, i), Codex: codex, Week: 90, WeekRolls: time.Now().Add(rolls), Resets: []*Reset{{ID: fmt.Sprintf("week_reset_%d_%d", n, i), Ends: in(1.25)}}}
+				m.hold(a)
+				both, chats = append(both, a), append(chats, m.chat(fmt.Sprintf("s%d-%d", n, i), model))
+				s.quietly(func() { chats[i].turn() })
+				if chats[i].was != a.Name {
+					m.stuck("a chat begins on %s", chats[i].was)
+				}
+			}
+			time.Sleep(3 * time.Minute)
+			for i, a := range both {
+				s.set(a.Name, func(a *Account) { a.Week = 100 })
+				s.quietly(func() { chats[i].until(15*time.Second, 8) })
+				s.say("%s: %s is spent. Its reset is used %s times, and its chat is on %s", kind, a.Name, a.used(), chats[i].was)
+				if a.used() != "1" || chats[i].was != a.Name {
+					s.judge.broke(resetOnceNeverLapses, "%s is spent: its reset is used %s times, and its chat is on %s", a.Name, a.used(), chats[i].was)
+				}
+			}
+		}
+	}},
 	{"empty-accounts-hold-resets", virtual, func(s *Stage) {
 		d := s.daemon("mac")
 		d.hold(&Account{Name: "a1", Week: 100, WeekRolls: hours(120), Resets: []*Reset{{ID: "week_reset_0", Ends: in(3)}}}, &Account{Name: "a2", Week: 30, WeekRolls: hours(130)})
