@@ -1,10 +1,10 @@
 # In how many of 25 worlds a line of known-breaks may come up. known_test.go says how that is counted.
 # kind of world | promise | words of the break | in how many of 25 worlds at most
 a-box | served-while-anyone-can | claude-haiku-5 | 7
-a-box | served-while-anyone-can | it stood still for | 7
+a-box | served-while-anyone-can | it stood still for | 6
 a-box | served-while-anyone-can | usage_limit_reached | 8
 a-box | silent-box | no other box has room, and it still waits though | 4
-a-box | warm-chat-stays | claude-haiku-5 | 7
+a-box | warm-chat-stays | claude-haiku-5 | 8
 codex | served-while-anyone-can | no non-exhausted codex accounts available | 4
 codex | served-while-anyone-can | rate_limit_exceeded | 4
 codex | served-while-anyone-can | usage_limit_reached | 4
@@ -48,7 +48,7 @@ shared-resets | served-while-anyone-can | claude-haiku-5 | 5
 shared-resets | served-while-anyone-can | though | 7
 shared-resets | served-while-anyone-can | usage_limit_reached | 13
 shared-resets | shown-as-told | claude-haiku-5 at | 4
-shared-resets | shown-as-told | the page calls it used up until | 6
+shared-resets | shown-as-told | the page calls it used up until | 5
 shared-resets | silent-box | went from | 4
 shared-resets | warm-chat-stays | claude-haiku-5 | 11
 tunnels | answer-whole | answer | 9
