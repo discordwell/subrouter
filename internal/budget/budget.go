@@ -190,7 +190,7 @@ func (a *Account) Most(model string, now time.Time) int {
 		most, hours = MostSessions*w.Size, float64(a.Sessions)
 	}
 	endless := Meter{}
-	if a.ResetNext && (a.Resets[0].Model == "" || a.Resets[0].Model == model) && (a.Resets[0].Expires.After(w.Refills) || a.Resets[0].Expires.Sub(now) < 2*lastDay) {
+	if a.ResetNext && a.Kept == 0 && (a.Resets[0].Model == "" || a.Resets[0].Model == model) && (a.Resets[0].Expires.After(w.Refills) || a.Resets[0].Expires.Sub(now) < 2*lastDay) {
 		endless = a.given(a.Resets[0])
 	}
 	ends := w != endless && left < hours*a.burn()
@@ -217,9 +217,10 @@ func (a *Account) Most(model string, now time.Time) int {
 // Loss is what becomes of an account's budget if nobody spends it.
 type Loss struct {
 	// Share of the week is gone At that time, more than one when a reset is to be
-	// used before then. At is zero for a week that has not started, so such an
-	// account comes first: one session starts its clock (the owner, 2026-11-22: it
-	// needs "some traffic as soon as possible").
+	// used before then. Chats leave an account at what its owner keeps back, and its
+	// week is never spent to a reset, so there one counts for nothing. At is zero for
+	// a week that has not started, so such an account comes first: one session starts
+	// its clock (the owner, 2026-11-22: it needs "some traffic as soon as possible").
 	Share float64
 	At    time.Time
 	// Expiry is whether a saved reset expires then: it gives back only what
@@ -244,7 +245,7 @@ func (a *Account) Loss(model string, now time.Time) Loss {
 			l.At, l.Expiry = r.Expires, true
 		}
 	}
-	if a.ResetNext && !l.Expiry && !a.Resets[0].Restarts && (a.Resets[0].Model == "" || a.Resets[0].Model == model) {
+	if a.ResetNext && a.Kept == 0 && !l.Expiry && !a.Resets[0].Restarts && (a.Resets[0].Model == "" || a.Resets[0].Model == model) {
 		l.Share++
 	}
 	l.StartBy = l.At
