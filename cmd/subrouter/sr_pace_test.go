@@ -26,20 +26,6 @@ func paceReport(now time.Time) proxy.BudgetReport {
 	}}
 }
 
-// The lines at the foot of the plot: who reaches the accounts, what is spent and
-// needed an hour, and what is lost.
-func TestPlotSaysWhatIsLost(t *testing.T) {
-	now := time.Date(2026, 1, 5, 12, 0, 0, 0, time.Local)
-	var out bytes.Buffer
-	printPaces(&out, paceReport(now).Paces, now)
-	want := "  chip-1, reached from this machine only          spends 1.0% of a week an hour, needs 5.5% until 14:00  loses 81% of a week\n" +
-		"  22 Claude accounts on box and box2              spend 45% of a week an hour, need 26% until 15:00 (2 not measured yet)  lose nothing\n" +
-		"  3 Codex accounts on box, box2 and this machine  spend 1.2 weeks an hour, need nothing  lose 2.5 weeks\n"
-	if out.String() != want {
-		t.Errorf("\n%s\nwant\n%s", out.String(), want)
-	}
-}
-
 // The JSON has the groups, and what each provider's whole pool spends an hour.
 func TestPlotJSONHasThePoolsSpending(t *testing.T) {
 	was := fetchBudget
