@@ -81,7 +81,7 @@ func TestTrafficAnswersTheSupervisorOverTheWorkerSocket(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := &http.Server{Handler: trafficGateServer(t).Handler(), ConnContext: LocalDataConnContext}
+	server := &http.Server{Handler: trafficGateServer(t).Handler()}
 	go func() { _ = server.Serve(front.NewProxyProtocolListener(listener)) }()
 	t.Cleanup(func() { _ = server.Close() })
 

@@ -979,6 +979,7 @@ A session that went to a chosen account stays there, as every warm session does.
 | `~/.subrouter/` | The store, with the accounts, `sessions.json`, `peer-holds.json`, and the sockets. |
 | `~/.subrouter/codex/remote.key` | The remote gate (§17). |
 | `~/.subrouter/claude.sock` | The daemon's Claude socket. |
+| `~/.subrouter/control.sock` | How `sr` gives the daemon a command, whatever address it listens on. Root and the daemon's own user get in with no token. It takes no turns. On a box it is in the service's state folder, so `sudo sr status` works there. |
 | `~/.subrouter/supervisor.sock` | The supervisor's control socket. |
 | `~/.subrouter/worker-config.json` | The supervised worker's `serve` arguments and extra environment. |
 | `~/Library/LaunchAgents/ai.manaflow.subrouter-standby.plist` | The stand-in's LaunchAgent, written by `install-standby.sh` (§79.5). |
@@ -999,7 +1000,7 @@ A session that went to a chosen account stays there, as every warm session does.
 
 ### Routes
 
-All are on `127.0.0.1:31415` and answer loopback with no token.
+All are on `127.0.0.1:31415`, where they answer loopback with no token, and on `control.sock`: `curl --unix-socket ~/.subrouter/control.sock http://x/_subrouter/health`.
 
 | Route | Answer |
 |---|---|
@@ -1016,7 +1017,7 @@ All are on `127.0.0.1:31415` and answer loopback with no token.
 | `POST /_subrouter/claude-reset` | Claims a saved Claude reset. Use `sr claude reset` only, and only when asked. |
 | `GET /_subrouter/burn.json` | The pool's burn per meter over this daemon's and every peer's accounts, with the trend, the share at the limit, each account's figures (§92.2), and whether the pool needs its saved resets (`need`, §94.1). |
 
-`DELETE /_subrouter/accounts` removes one account's credential, which cannot be undone. Unlike the routes above, it needs a credential even on loopback: the account-import token, the admin token, a tailnet identity the daemon allows, or a connection that proved it reads this machine's account store. `confirm` must repeat the account. With `provider=codex` or `provider=claude` (§136), only that provider's store is touched, a Codex account must match its whole name, and `confirm` is `<provider>:<account>`. With `provider=codex`, a name that two records share answers 409 and names neither, because the import token may remove accounts but not list them, and a name with no Codex account answers 404 with JSON, `{"error":"account not found","held_as":[...]}`: `claude` for a Claude profile of exactly that name, or another provider's id for its key. The reply carries `removed_from` and, when it removed a Codex record, `codex_label`, the name views print for it. Without `provider`, both stores are tried and a Codex account is matched by any unique part of its email, as before §136. Use `sr codex remove` or `sr claude remove --server` rather than the route.
+`DELETE /_subrouter/accounts` removes one account's credential, which cannot be undone. Unlike the routes above, it needs a credential even on loopback: the account-import token, the admin token, or a tailnet identity the daemon allows. Over `control.sock` it needs none. `confirm` must repeat the account. With `provider=codex` or `provider=claude` (§136), only that provider's store is touched, a Codex account must match its whole name, and `confirm` is `<provider>:<account>`. With `provider=codex`, a name that two records share answers 409 and names neither, because the import token may remove accounts but not list them, and a name with no Codex account answers 404 with JSON, `{"error":"account not found","held_as":[...]}`: `claude` for a Claude profile of exactly that name, or another provider's id for its key. The reply carries `removed_from` and, when it removed a Codex record, `codex_label`, the name views print for it. Without `provider`, both stores are tried and a Codex account is matched by any unique part of its email, as before §136. Use `sr codex remove` or `sr claude remove --server` rather than the route.
 
 ### Settings
 

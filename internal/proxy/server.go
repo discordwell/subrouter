@@ -53,14 +53,11 @@ type Server struct {
 	// when the socket is not configured. The socket puts it in front of the
 	// private listener's whole handler when it starts serving.
 	ClaudeSocketGuard *ClaudeSocketGuard
-	// LegacyStoreAttestation keeps v1/direct loopback clients compatible. A
-	// supervisor with a private v2 data socket disables this public proof path.
-	LegacyStoreAttestation bool
-	Accounts               []accounts.Account
-	AccountRef             *AccountRef
-	Sessions               *session.Store
-	Scheduler              selectacct.Scheduler
-	SchedulerRef           *selectacct.SchedulerRef
+	Accounts          []accounts.Account
+	AccountRef        *AccountRef
+	Sessions          *session.Store
+	Scheduler         selectacct.Scheduler
+	SchedulerRef      *selectacct.SchedulerRef
 	// SessionBurnFile is where what sessions were measured to spend is kept for
 	// the next start, "" for nowhere.
 	SessionBurnFile string
@@ -215,7 +212,7 @@ type Server struct {
 	// PublicAdmin mounts the admin routes on the PUBLIC listener too, behind
 	// named admin-role access tokens and nothing else (PATCHES §43.1): never
 	// the static admin token, never the import token, never loopback, a
-	// store handshake or a tailnet identity. serve sets it from
+	// control.sock or a tailnet identity. serve sets it from
 	// --public-admin / SUBROUTER_PUBLIC_ADMIN=1, off by default. Off, the
 	// public listener is exactly what it was: no admin route mounted, admin
 	// to nobody. It changes nothing on the private listener. See
@@ -346,6 +343,8 @@ type Server struct {
 	// public listener" a property of the gate as well, so a route later
 	// promoted to public cannot inherit an open door.
 	publicSurface bool
+	// control is set only on the copy that ControlHandler builds: each of its callers is root or the daemon's own user.
+	control bool
 	// rootHealth answers a root health probe (rootHealthProbeRequest) in
 	// proxyHandler; nil means handleHealth. PublicHandler sets it on its
 	// credential-stripped copy to the configured server's health handler

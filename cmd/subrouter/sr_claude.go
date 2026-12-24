@@ -666,7 +666,7 @@ func (r srRunner) pickClaudeProxyAccount(ctx context.Context, route claudeProxyR
 		if !ensureLocalHealthy(ctx, fallbackHTTPClient(), localBaseURL(), defaultDaemonStarter(), r.errOut) {
 			return "", "", false, fmt.Errorf("local proxy is unavailable; run '%s doctor'", r.programOrSubrouter())
 		}
-		server = srServerConfig{Name: "local", URL: localBaseURL()}
+		server = localDaemon()
 	}
 	// Usage is display-only and can be slow; fetch it alongside the inventory
 	// so its bounded wait overlaps the account listing.
@@ -809,9 +809,7 @@ func (r srRunner) proxyClaudeSelectedRemote(ctx context.Context, args []string, 
 		return fmt.Errorf("Claude proxy scope changed (expected %s, current %s); no request was sent", options.expectedScope, actualScope)
 	}
 	if !ok {
-		// Prove the exact local serving store before reading any durable proxy
-		// credential or requesting a server-side account inventory.
-		localServer, _, servingErr := r.readyLocalServingServerWithAuthority(ctx, defaultDaemonStarter())
+		localServer, servingErr := r.readyLocalDaemon(ctx, defaultDaemonStarter())
 		if servingErr != nil {
 			return servingErr
 		}
@@ -1094,10 +1092,6 @@ func (r srRunner) proxyClaudeArgsTo(
 		return fmt.Errorf("prepare shared Claude proxy history: %w", err)
 	}
 	if sameLocalProxyEndpoint(baseURL, localBaseURL()) {
-		_, servingStoreErr := localServingStore(r.store)
-		if servingStoreErr != nil {
-			return fmt.Errorf("resolve local Claude serving store: %w", servingStoreErr)
-		}
 		upstreamToken := strings.TrimSpace(proxyToken)
 		if upstreamToken == "" {
 			upstreamToken = "subrouter"
@@ -1109,7 +1103,7 @@ func (r srRunner) proxyClaudeArgsTo(
 		// daemon, and each `claude -p` process got its own sticky session.
 		relay, relayErr := startClaudeLocalRelay(
 			codexProxyRootURL(baseURL), "v1", "claude", claudeProxySessionKey(), upstreamToken,
-			accountID, preferredAccountID, r.store,
+			accountID, preferredAccountID,
 		)
 		if relayErr != nil {
 			return fmt.Errorf("start local Claude proxy relay: %w", relayErr)
@@ -1124,7 +1118,7 @@ func (r srRunner) proxyClaudeArgsTo(
 
 // startClaudeLocalRelay starts the relay a local pooled Claude launch talks
 // through. A variable so a test can see what the relay is asked to stamp.
-var startClaudeLocalRelay = startLocalServingProxyRelay
+var startClaudeLocalRelay = startLocalProxyRelay
 
 func (r srRunner) proxyClaudeArgsToServer(
 	ctx context.Context,

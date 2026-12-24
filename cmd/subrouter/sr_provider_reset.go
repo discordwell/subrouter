@@ -205,7 +205,7 @@ func (h resetHolder) seen() *proxy.SeenReset {
 }
 
 func localResetServer() srServerConfig {
-	return srServerConfig{Name: "local", URL: localBaseURL()}
+	return localDaemon()
 }
 
 // findResetHolder finds the one daemon a claim may be sent to: --server when

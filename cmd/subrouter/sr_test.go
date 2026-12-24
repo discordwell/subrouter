@@ -785,25 +785,13 @@ func TestFreshLocalServingDaemonKeepsOnboardingOnLocalCommandPath(t *testing.T) 
 	var nonHealthRequests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		if request.URL.Path == "/_subrouter/health" {
-			authorityID, err := accounts.StoreAuthorityID(store.Dir)
-			if err != nil {
-				t.Fatal(err)
-			}
-			proof := ""
-			if challenge := request.Header.Get(accounts.StoreAuthorityChallengeHeader); challenge != "" {
-				proof, err = accounts.StoreAuthorityProof(store.Dir, challenge)
-				if err != nil {
-					t.Fatal(err)
-				}
-			}
-			_, _ = fmt.Fprintf(w, `{"ok":true,"account_import":"disabled","account_store_id":%q,"account_store_proof":%q}`, authorityID, proof)
+			_, _ = io.WriteString(w, `{"ok":true,"account_import":"disabled"}`)
 			return
 		}
 		nonHealthRequests.Add(1)
 		http.Error(w, "protected account import credential required", http.StatusUnauthorized)
 	}))
 	defer server.Close()
-	attachPrivateLocalTestListener(t, server, store)
 	t.Setenv("SUBROUTER_LOCAL_BASE_URL", server.URL)
 	cloudPath := filepath.Join(home, "cloud.json")
 	t.Setenv("SUBROUTER_CLOUD_CONFIG", cloudPath)
@@ -855,21 +843,9 @@ func TestLegacyLocalServingDaemonKeepsUnprotectedOnboardingOnLocalStore(t *testi
 			http.Error(w, "account import is disabled", http.StatusUnauthorized)
 			return
 		}
-		authorityID, err := accounts.StoreAuthorityID(store.Dir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		proof := ""
-		if challenge := request.Header.Get(accounts.StoreAuthorityChallengeHeader); challenge != "" {
-			proof, err = accounts.StoreAuthorityProof(store.Dir, challenge)
-			if err != nil {
-				t.Fatal(err)
-			}
-		}
-		_, _ = fmt.Fprintf(w, `{"ok":true,"account_import":"disabled","account_store_id":%q,"account_store_proof":%q}`, authorityID, proof)
+		_, _ = io.WriteString(w, `{"ok":true,"account_import":"disabled"}`)
 	}))
 	defer server.Close()
-	attachPrivateLocalTestListener(t, server, store)
 	t.Setenv("SUBROUTER_LOCAL_BASE_URL", server.URL)
 	cloudPath := filepath.Join(home, "cloud.json")
 	t.Setenv("SUBROUTER_CLOUD_CONFIG", cloudPath)
@@ -909,26 +885,14 @@ func TestReadyLocalServingServerStartsColdDaemon(t *testing.T) {
 			http.Error(w, "cold", http.StatusServiceUnavailable)
 			return
 		}
-		authorityID, err := accounts.StoreAuthorityID(store.Dir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		proof := ""
-		if challenge := request.Header.Get(accounts.StoreAuthorityChallengeHeader); challenge != "" {
-			proof, err = accounts.StoreAuthorityProof(store.Dir, challenge)
-			if err != nil {
-				t.Fatal(err)
-			}
-		}
-		_, _ = fmt.Fprintf(w, `{"ok":true,"account_store_id":%q,"account_store_proof":%q}`, authorityID, proof)
+		_, _ = io.WriteString(w, `{"ok":true}`)
 	}))
 	defer server.Close()
-	attachPrivateLocalTestListener(t, server, store)
 	t.Setenv("SUBROUTER_LOCAL_BASE_URL", server.URL)
 
 	var starts atomic.Int32
 	runner := srRunner{store: store, errOut: io.Discard, client: server.Client()}
-	resolved, err := runner.readyLocalServingServer(t.Context(), func() error {
+	resolved, err := runner.readyLocalDaemon(t.Context(), func() error {
 		starts.Add(1)
 		healthy.Store(true)
 		return nil

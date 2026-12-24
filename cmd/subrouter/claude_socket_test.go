@@ -140,8 +140,8 @@ func TestClaudeSocketServesFirstPartyClaudeCode(t *testing.T) {
 		MaxBodyBytes:       1 << 20,
 		ClaudeSocketStatus: sock.statusFunc(),
 	}.Handler()
-	server := &http.Server{Handler: handler, ConnContext: proxy.LocalDataConnContext, ReadHeaderTimeout: 10 * time.Second}
-	sock.start(server.Serve, "", slog.New(slog.NewTextHandler(io.Discard, nil)))
+	server := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}
+	sock.start(server.Serve, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	t.Cleanup(func() { _ = server.Close() })
 	if got := sock.Status(); got != claudeSocketServing {
 		t.Fatalf("status = %q, want %q", got, claudeSocketServing)
@@ -208,7 +208,7 @@ func TestClaudeSocketPeerIsLoopback(t *testing.T) {
 	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		remote <- r.RemoteAddr
 	}), ReadHeaderTimeout: 10 * time.Second}
-	sock.start(server.Serve, "", slog.New(slog.NewTextHandler(io.Discard, nil)))
+	sock.start(server.Serve, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	t.Cleanup(func() { _ = server.Close() })
 	response, err := unixClient(socketPath).Get("http://api.anthropic.com/")
 	if err != nil {
@@ -348,7 +348,7 @@ func TestClaudeSocketTooLongPathNamesTheLimit(t *testing.T) {
 		sock := newClaudeSocket("", claudeSocketEnvFor(map[string]string{claudeSocketEnv: socketPath}))
 		server := &http.Server{Handler: http.NotFoundHandler(), ReadHeaderTimeout: 10 * time.Second}
 		t.Cleanup(func() { _ = server.Close() })
-		sock.start(server.Serve, "", slog.New(slog.NewTextHandler(&logged, nil)))
+		sock.start(server.Serve, slog.New(slog.NewTextHandler(&logged, nil)))
 		if got := sock.Status(); got != claudeSocketUnavailable {
 			t.Fatalf("status = %q, want %q", got, claudeSocketUnavailable)
 		}
@@ -423,7 +423,7 @@ func TestClaudeSocketFailureKeepsTCPServingAndShowsInHealth(t *testing.T) {
 		t.Cleanup(func() { _ = server.Close() })
 		// As serve does: the socket starts (and puts its guard on the
 		// server) before the server serves TCP.
-		sock.startGuarded(server, "", slog.New(slog.NewTextHandler(io.Discard, nil)))
+		sock.startGuarded(server, slog.New(slog.NewTextHandler(io.Discard, nil)))
 		go func() { _ = server.Serve(tcp) }()
 		return server, tcp.Addr().String()
 	}
@@ -483,7 +483,7 @@ func TestClaudeSocketLeftToTheSupervisorInSupervisedWorker(t *testing.T) {
 	}))
 	server := &http.Server{Handler: http.NotFoundHandler(), ReadHeaderTimeout: 10 * time.Second}
 	t.Cleanup(func() { _ = server.Close() })
-	sock.start(server.Serve, "", slog.New(slog.NewTextHandler(io.Discard, nil)))
+	sock.start(server.Serve, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if got := sock.Status(); got != "owned_by_supervisor" {
 		t.Fatalf("status = %q, want owned_by_supervisor", got)
 	}
@@ -515,8 +515,8 @@ func TestClaudeSocketSecondOwnerIsSoft(t *testing.T) {
 		first.close()
 		second.close()
 	})
-	first.start(firstServer.Serve, "", logger)
-	second.start(secondServer.Serve, "", logger)
+	first.start(firstServer.Serve, logger)
+	second.start(secondServer.Serve, logger)
 	if first.Status() != claudeSocketServing || second.Status() != "waiting" {
 		t.Fatalf("statuses = %q, %q; want serving, waiting", first.Status(), second.Status())
 	}
@@ -550,22 +550,6 @@ func TestClaudeSocketSecondOwnerIsSoft(t *testing.T) {
 	}
 	if got := second.Status(); got != claudeSocketServing {
 		t.Fatalf("second owner's status = %q once it serves, want %q", got, claudeSocketServing)
-	}
-}
-
-// The same path for both sockets is refused for the Claude one, before either
-// lease can decide it, so the fatal local-data socket keeps its path.
-func TestClaudeSocketRefusesLocalDataSocketPath(t *testing.T) {
-	socketPath := filepath.Join(claudeSocketTestDir(t), "local-data.sock")
-	sock := newClaudeSocket("", claudeSocketEnvFor(map[string]string{claudeSocketEnv: socketPath}))
-	server := &http.Server{Handler: http.NotFoundHandler(), ReadHeaderTimeout: 10 * time.Second}
-	t.Cleanup(func() { _ = server.Close() })
-	sock.start(server.Serve, socketPath, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	if got := sock.Status(); got != claudeSocketUnavailable {
-		t.Fatalf("status = %q, want %q", got, claudeSocketUnavailable)
-	}
-	if _, err := os.Lstat(socketPath + ".lock"); !os.IsNotExist(err) {
-		t.Fatalf("claude socket took the local-data socket's lease: %v", err)
 	}
 }
 
@@ -610,7 +594,7 @@ func TestClaudeChildEnvironmentsStripUnixSocket(t *testing.T) {
 // observable job is the refusal, which TestClaudeSocketRefusesUnsafeEntryAtServedPath
 // pins.
 //
-// Watched red: with the claudeSocketAnswers check removed, the second case
+// Watched red: with the unixAnswers check removed, the second case
 // unlinks the live socket and binds over it.
 func TestClaudeSocketStaleSocketRemovedOnlyWhenNobodyListens(t *testing.T) {
 	bindAt := func(t *testing.T, path string) *net.UnixListener {
@@ -739,7 +723,7 @@ func TestClaudeSocketRemovedOnGracefulShutdown(t *testing.T) {
 	socketPath := filepath.Join(claudeSocketTestDir(t), "claude.sock")
 	sock := newClaudeSocket("", claudeSocketEnvFor(map[string]string{claudeSocketEnv: socketPath}))
 	server := &http.Server{Handler: http.NotFoundHandler(), ReadHeaderTimeout: 10 * time.Second}
-	sock.start(server.Serve, "", slog.New(slog.NewTextHandler(io.Discard, nil)))
+	sock.start(server.Serve, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if sock.Status() != claudeSocketServing {
 		t.Fatalf("status = %q", sock.Status())
 	}
@@ -769,8 +753,8 @@ func TestClaudeSocketFlagWinsOverEnvironment(t *testing.T) {
 	}
 }
 
-// supervise refuses --unix-socket in worker args, as it refuses
-// --local-data-socket: every generation would bind the same path.
+// supervise refuses --unix-socket in worker args: every generation would bind
+// the same path.
 func TestSupervisorRefusesWorkerUnixSocket(t *testing.T) {
 	for _, args := range [][]string{{"--unix-socket", "/x/claude.sock"}, {"--unix-socket=/x/claude.sock"}} {
 		config := supervisorConfig{
@@ -812,8 +796,8 @@ func TestClaudeSocketPeerGetsNoMoreThanTCPLoopback(t *testing.T) {
 	}.Handler()
 	socketPath := filepath.Join(claudeSocketTestDir(t), "claude.sock")
 	sock := newClaudeSocket("", claudeSocketEnvFor(map[string]string{claudeSocketEnv: socketPath}))
-	server := &http.Server{Handler: handler, ConnContext: proxy.LocalDataConnContext, ReadHeaderTimeout: 10 * time.Second}
-	sock.startGuarded(server, "", slog.New(slog.NewTextHandler(io.Discard, nil)))
+	server := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}
+	sock.startGuarded(server, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	t.Cleanup(func() { _ = server.Close() })
 	tcp, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -885,8 +869,8 @@ func TestClaudeSocketAnswers503WhereTCPAnswers401(t *testing.T) {
 		ClaudeSocketStatus: sock.statusFunc(),
 		ClaudeSocketGuard:  guard,
 	}.Handler()
-	server := &http.Server{Handler: handler, ConnContext: proxy.LocalDataConnContext, ReadHeaderTimeout: 10 * time.Second}
-	sock.startGuarded(server, "", slog.New(slog.NewTextHandler(io.Discard, nil)))
+	server := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}
+	sock.startGuarded(server, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	t.Cleanup(func() { _ = server.Close() })
 	tcp, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

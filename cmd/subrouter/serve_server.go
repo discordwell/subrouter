@@ -61,7 +61,6 @@ func (w *worker) buildServer(activeGenerationCtx context.Context) {
 		QwenUpstream:             w.qwenUpstream,
 		QwenTokenUpstream:        w.qwenTokenUpstream,
 		QwenAnthropicUpstream:    w.qwenAnthropicUpstream,
-		LegacyStoreAttestation:   strings.TrimSpace(*w.localDataSocket) == "" && !envTrue("SUBROUTER_PRIVATE_DATA_ROUTER"),
 		ClaudeSocketStatus:       w.claudeSock.statusFunc(),
 		ClaudeSocketGuard:        w.claudeSock.socketGuard(),
 		Accounts:                 nil,

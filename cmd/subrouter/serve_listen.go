@@ -22,11 +22,9 @@ import (
 // privateServer serves everything, on the private address.
 func (w *worker) privateServer() *http.Server {
 	return &http.Server{
-		Addr:    *w.addr,
-		Handler: w.server.Lifecycle.TrackRequests(w.multiTenantHandler.Handler(w.server.Handler())),
-		ConnContext: func(ctx context.Context, conn net.Conn) context.Context {
-			return proxy.ConnContext(proxy.LocalDataConnContext(ctx, conn), conn)
-		},
+		Addr:              *w.addr,
+		Handler:           answerHeld(w.server.Lifecycle.TrackRequests(w.multiTenantHandler.Handler(w.server.Handler()))),
+		ConnContext:       proxy.ConnContext,
 		ConnState:         w.server.Lifecycle.TrackConnection,
 		ReadHeaderTimeout: 10 * time.Second,
 		// Bound how long an idle client connection can pin this worker. The
@@ -198,89 +196,10 @@ func tcpAnswers(address string) bool {
 // variadic stop hooks, so no caller can reach listenAndServeHTTP without
 // deciding about it: it is the only §12 refusal an inherited listener gets.
 //
-// public is the --public-addr server, or nil. serve starts it; the signal
-// handling here retires and drains it with the private server, so neither
-// listener's clients are treated worse than the other's.
-func listenAndServeWithSignalsAndLocalSocket(server, public *http.Server, socket string, lifecycle *proxy.Lifecycle, shutdownTimeout time.Duration, logger *slog.Logger, guard listenerGuard, stopActiveGenerationTasks ...func()) error {
-	socket = filepath.Clean(strings.TrimSpace(socket))
-	if socket == "." || socket == "" {
-		return listenAndServeWithSignals(server, public, lifecycle, shutdownTimeout, logger, guard, stopActiveGenerationTasks...)
-	}
-	listener, err := openPrivateLocalDataListener(socket)
-	if err != nil {
-		return fmt.Errorf("local-data-socket: %w", err)
-	}
-	defer func() {
-		_ = listener.Close()
-	}()
-	localErrCh := make(chan error, 1)
-	go func() {
-		serveErr := server.Serve(listener)
-		if errors.Is(serveErr, http.ErrServerClosed) || errors.Is(serveErr, net.ErrClosed) {
-			serveErr = nil
-		}
-		localErrCh <- serveErr
-	}()
-	return listenAndServeWithSignalsExtra(server, public, lifecycle, shutdownTimeout, logger, guard, localErrCh, stopActiveGenerationTasks...)
-}
-
-func openPrivateLocalDataListener(socket string) (net.Listener, error) {
-	if !filepath.IsAbs(socket) || socket == string(filepath.Separator) {
-		return nil, errors.New("path must be absolute")
-	}
-	parent, err := validatePrivateLocalServingStorePath(filepath.Dir(socket), true)
-	if err != nil || parent != filepath.Dir(socket) {
-		return nil, errors.New("parent must be canonical, current-user-owned, and not group/world writable")
-	}
-	parentInfo, err := os.Stat(parent)
-	if err != nil {
-		return nil, err
-	}
-	lease, err := acquireLocalDataSocketLease(socket)
-	if err != nil {
-		return nil, err
-	}
-	releaseLease := true
-	defer func() {
-		if releaseLease {
-			_ = lease.Close()
-		}
-	}()
-	if !lease.parentMatches(parentInfo) {
-		return nil, errors.New("local data socket parent changed during lease acquisition")
-	}
-	if err := lease.removeStaleSocket(); err != nil {
-		return nil, err
-	}
-	listener, err := net.Listen("unix", socket)
-	if err != nil {
-		return nil, err
-	}
-	if unixListener, ok := listener.(*net.UnixListener); ok {
-		unixListener.SetUnlinkOnClose(false)
-	}
-	if currentParent, err := os.Stat(parent); err != nil || !lease.parentMatches(currentParent) {
-		_ = listener.Close()
-		return nil, errors.New("local data socket parent changed during listener creation")
-	}
-	if err := unixFchmodatLocalDataSocket(lease, 0o600); err != nil {
-		_ = listener.Close()
-		return nil, err
-	}
-	owned, err := wrapOwnedLocalDataListener(listener, socket, lease)
-	if err != nil {
-		_ = listener.Close()
-		return nil, err
-	}
-	releaseLease = false
-	return owned, nil
-}
-
-func listenAndServeWithSignals(server, public *http.Server, lifecycle *proxy.Lifecycle, shutdownTimeout time.Duration, logger *slog.Logger, guard listenerGuard, stopActiveGenerationTasks ...func()) error {
-	return listenAndServeWithSignalsExtra(server, public, lifecycle, shutdownTimeout, logger, guard, nil, stopActiveGenerationTasks...)
-}
-
-func listenAndServeWithSignalsExtra(server, public *http.Server, lifecycle *proxy.Lifecycle, shutdownTimeout time.Duration, logger *slog.Logger, guard listenerGuard, extraErrCh <-chan error, stopActiveGenerationTasks ...func()) error {
+// beside are the servers of --public-addr and control.sock, where there are
+// any. serve starts them; the signal handling here retires and drains them with
+// the private server, so no caller is treated worse than another.
+func listenAndServeWithSignals(server *http.Server, beside []*http.Server, lifecycle *proxy.Lifecycle, shutdownTimeout time.Duration, logger *slog.Logger, guard listenerGuard, stopActiveGenerationTasks ...func()) error {
 	errCh := make(chan error, 1)
 	go func() {
 		err := listenAndServeHTTP(server, logger, guard)
@@ -297,7 +216,7 @@ func listenAndServeWithSignalsExtra(server, public *http.Server, lifecycle *prox
 	}
 	signal.Notify(sigCh, watched...)
 	defer signal.Stop(sigCh)
-	return serveUntilSignal(server, public, lifecycle, shutdownTimeout, logger, errCh, extraErrCh, sigCh, stopActiveGenerationTasks...)
+	return serveUntilSignal(server, beside, lifecycle, shutdownTimeout, logger, errCh, sigCh, stopActiveGenerationTasks...)
 }
 
 // listenerGuard inspects the address actually being served and may refuse it.

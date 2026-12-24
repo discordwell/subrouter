@@ -372,6 +372,29 @@ if [ -n "$sock" ]; then
     [ -n "$fmt" ] && { [ "$up" = 1 ] && printf "%b" "${fmt//"$pat"/200}" || printf "%b" "${fmt//"$pat"/000}"; }
     [ "$up" = 1 ] && exit 0; exit 7
   fi
+  # control.sock, of a build that has it. FAKE_BAD=commands-silent: the NEW
+  # build does not serve it. FAKE_SOCK_LATE=<n>: the worker before it still
+  # has the path for that many answers.
+  if [ "${sock##*/}" = control.sock ]; then
+    echo "curl at control.sock $method $lpath auth=${auth:-none}" >> "$FAKE_LOG"
+    up=0; [ -n "$running" ] && grep -Fxq "$running" "$FAKE_LOG.socks" 2>/dev/null && up=1
+    case "$running ${FAKE_BAD:-} " in "$FAKE_NEW_ID "*"commands-silent "*) up=0 ;; esac
+    code=200; body="{}"
+    case "$lpath" in
+      /_subrouter/health)
+        pid=4242; grep -Fxq supervisor.sock "$FAKE_SYSTEMD/sockets" 2>/dev/null && pid=4343
+        late=$(cat "$FAKE_LOG.late" 2>/dev/null || echo "${FAKE_SOCK_LATE:-0}")
+        [ "$late" -gt 0 ] && { echo $((late - 1)) > "$FAKE_LOG.late"; pid=1111; }
+        body=$(printf "{\n  \"ok\": true,\n  \"pid\": %s\n}" "$pid") ;;
+      /_subrouter/accounts)
+        n=${FAKE_POOL_SIZE:-12}; [ "$running" = "$FAKE_NEW_ID" ] && case " ${FAKE_BAD:-} " in *" few-accounts "*) n=3 ;; esac
+        body=$(i=0; while [ $i -lt $n ]; do printf "{\"provider\":\"claude\"},"; i=$((i+1)); done) ;;
+      *) code=404 ;;
+    esac
+    if [ "$up" = 0 ]; then [ -n "$fmt" ] && printf "%b" "${fmt//"$pat"/000}"; exit 7; fi
+    printf "%s" "$body"; [ -n "$fmt" ] && printf "%b" "${fmt//"$pat"/$code}"
+    exit 0
+  fi
   if [ "$sock" = "${FAKE_CONTROL_SOCKET:-}" ]; then door=control
   elif [ "$sock" = "${FAKE_CLAUDE_SOCKET:-}" ]; then door=claude
   elif [ -n "${FAKE_DRAIN:-}" ]; then door=drain; fi
@@ -493,10 +516,11 @@ fi
 if [ "$scheme" = https ]; then
   case "$path" in
     /_subrouter/usage-status)
-      if [ "$auth" = "$FAKE_PROXY" ]; then code=200; else code=401; fi ;;
+      if [ "$auth" = "$FAKE_PROXY" ] || { [ -n "$auth" ] && [ "$auth" = "$(cat "$FAKE_LOG.minted" 2>/dev/null)" ]; }; then code=200; else code=401; fi ;;
     # A daemon started with --public-admin (PATCHES §43.1) mounts these for
     # named admin tokens and refuses the static admin and import tokens with
-    # 401. public-admin-static lets the static admin token in; public-import-
+    # 401. public-admin-static lets the static admin token in, public-admin-peer
+    # that of a peer; public-import-
     # static lets the import token past the import gate (a GET then 405s);
     # public-admin-unmounted mounts nothing. Transcripts are never mounted
     # there (§43.2); public-transcripts is a build that still mounts them.
@@ -506,14 +530,15 @@ if [ "$scheme" = https ]; then
       if [ -n "${FAKE_PUBLIC_ADMIN:-}" ] && ! bad public-admin-unmounted; then
         if [ -n "$import" ]; then
           if bad public-import-static && [ "$import" = "$FAKE_IMPORT" ]; then code=405; else code=401; fi
-        elif bad public-admin-static; then code=200; else code=401; fi
+        elif [ "$auth" = "$FAKE_ADMIN" ] && bad public-admin-static; then code=200
+        elif [ "$auth" != "$FAKE_ADMIN" ] && bad public-admin-peer; then code=200; else code=401; fi
       else code=404; body="404 page not found"; fi ;;
     # The Claude reset claim is marked since §46.9: mounted with the rest
     # (a request with no token is 401 at the gate); public-reset-unmounted is
     # a build from before §46.9 that keeps it private.
     /_subrouter/claude-reset)
       if [ -n "${FAKE_PUBLIC_ADMIN:-}" ] && ! bad public-admin-unmounted && ! bad public-reset-unmounted; then
-        if [ -n "$auth" ] && bad public-admin-static; then code=405; else code=401; fi
+        if [ "$auth" = "$FAKE_ADMIN" ] && bad public-admin-static; then code=405; else code=401; fi
       else code=404; body="404 page not found"; fi ;;
     /internal/v1/session-leases)
       if bad public-leases; then code=401; else code=404; body="404 page not found"; fi ;;
@@ -554,10 +579,13 @@ exit 0'
 make_build() { # path pre|main|post id
   local supervise='"supervise ") echo "claude_socket=owned_by_supervisor"; exit 0 ;;'
   [ "$2" = main ] && supervise=""
+  # A post build takes commands over control.sock.
+  [ "$2" != post ] || echo "$3" >> "$C/log.socks"
   if [ "$2" != pre ]; then
     cat > "$1" <<EOF
 #!/bin/bash
 # fake subrouter build $3 (post-isolation)
+$([ "$2" != post ] || echo "# control.sock uid=%d")
 echo "exec build=$3 bin=\$0 args=\$* sudo_user=\${FAKE_SUDO_USER:-none} HOME=\$HOME STATE=\${SUBROUTER_STATE_DIR:-<unset>} CODEX_HOME=\${CODEX_HOME:-<unset>} daemon=\$(cat "\$FAKE_DAEMON" 2>/dev/null)" >> "\$FAKE_LOG"
 store="\${SUBROUTER_STATE_DIR:-\$HOME/.subrouter}/fake-codex-needing-migration"
 case "\${1:-} \${2:-}" in
@@ -580,6 +608,8 @@ case "\${1:-} \${2:-}" in
   echo "\$shared" > "\$store"
   echo "Attested \$((n - shared)), skipped \$shared, failed 0."
   exit 0 ;;
+"token mint") echo "srk_\$\$" | tee "\$FAKE_LOG.minted"; exit 0 ;;
+"token revoke") rm -f "\$FAKE_LOG.minted"; exit 0 ;;
 $supervise
 esac
 exit 0
@@ -589,6 +619,7 @@ EOF
 #!/bin/bash
 # fake subrouter build $3 (pre-isolation)
 echo "exec build=$3 bin=\$0 args=\$* (pre-isolation build: would launch the codex CLI)" >> "\$FAKE_LOG"
+[ "\${1:-}" != token ] || exit 1
 exit 0
 EOF
   fi
@@ -699,6 +730,8 @@ expect_loaded() { # serve | supervised
 after_first_bootstrap() {
   awk '/^launchctl bootstrap/ && !seen { seen = 1; next } seen && /^launchctl bootout/ { exit } seen' "$C/log"
 }
+expect_file() { [ -e "$1" ] && ok || bad "$(basename "$1") is gone"; }
+expect_no_file() { [ -e "$1" ] && bad "$(basename "$1") is still there" || ok; }
 expect_build() { # path id
   local got; got=$(build_id "$1")
   [ "$got" = "$2" ] && ok || bad "$(basename "$1") holds build '$got', want '$2'"
@@ -1076,12 +1109,69 @@ if begin box-admin-token-from-env-file; then
   finish
 fi
 
-# "-" with no SUBROUTER_ADMIN_TOKEN in the file stops before anything changes.
+# "-" with no SUBROUTER_ADMIN_TOKEN in the file stops before anything changes,
+# when the new build is from before control.sock.
 if begin box-admin-token-dash-without-one-refused; then
-  box_setup pre post
+  box_setup pre main
   BOX_ADMIN_ARG=- run_box
   expect_rc 1; expect_out "no admin token"; expect_out "Nothing was changed"
   expect_build "$DEST" old; expect_no_log "systemctl restart"
+  finish
+fi
+
+# A box with no shared token at all. The daemon is asked over control.sock, and
+# the public listener with a peer token that is gone afterwards.
+if begin box-without-a-shared-token; then
+  box_setup post post; sed -i.orig '/_TOKEN=/d' "$R/etc/default/subrouter"
+  BOX_ADMIN_ARG=- run_box
+  expect_rc 0; expect_out "DEPLOY OK"; expect_build "$DEST" new; expect_no_out WARNING
+  expect_out "accounts visible before the swap: 12   (asked by control.sock)"
+  expect_out "the account list, asked by control.sock -> 200"
+  expect_no_log "curl http://127.0.0.1:[0-9]*/_subrouter/accounts"
+  expect_log "exec build=new bin=[^ ]* args=token mint deploy-check --sessions [^ ]*/root/var/lib/subrouter/sessions.json --role peer --expires 1h $SVC_ENV_RE"
+  expect_order "args=token mint deploy-check" "curl https://127.0.0.1:31416/_subrouter/usage-status"
+  expect_no_file "$C/log.minted"
+  finish
+fi
+
+# The running build is from before control.sock.
+if begin box-running-build-without-control-sock; then
+  box_setup main post; run_box
+  expect_rc 0; expect_out "DEPLOY OK"
+  expect_out "accounts visible before the swap: 12   (asked by the admin token)"
+  expect_out "the account list, asked by control.sock -> 200"
+  finish
+fi
+
+# The worker before the new one has the path for some seconds more, and its
+# account list says nothing about the new one.
+if begin box-waits-for-the-new-build-on-control-sock; then
+  box_setup post post; run_box FAKE_SOCK_LATE=3
+  expect_rc 0; expect_out "DEPLOY OK"; expect_no_out WARNING
+  n=$(grep -c 'curl at control.sock GET /_subrouter/health' "$C/log")
+  [ "$n" = 4 ] && ok || bad "asked $n times for the new build, want 4"
+  finish
+fi
+
+# A new build that does not serve its control.sock is asked with the shared
+# admin token, and goes back where there is none.
+if begin box-control-sock-silent; then
+  box_setup post post; run_box FAKE_BAD=commands-silent
+  expect_rc 0; expect_out "WARNING: control.sock is not answered by the new build, pid 4242 (got nobody)"
+  expect_out "the account list, asked by the admin token -> 200"; expect_out "DEPLOY OK"
+  finish
+fi
+if begin box-control-sock-silent-and-no-token-rolls-back; then
+  box_setup post post; sed -i.orig '/_TOKEN=/d' "$R/etc/default/subrouter"
+  BOX_ADMIN_ARG=- run_box FAKE_BAD=commands-silent
+  expect_rc 1; expect_out "!! ROLLING BACK: the new build takes no command from this machine"; expect_build "$DEST" old
+  finish
+fi
+
+# A deploy that goes back leaves no token either.
+if begin box-rollback-revokes-the-check-token; then
+  box_setup post post; run_box FAKE_BAD=public-leases
+  expect_rc 1; expect_out "!! ROLLING BACK"; expect_no_file "$C/log.minted"
   finish
 fi
 
@@ -1142,7 +1232,7 @@ fi
 if begin box-public-listener-among-many; then
   box_setup pre post
   run_box FAKE_SS_TAIL=1
-  expect_rc 0; expect_out "DEPLOY OK"; expect_out "usage-status + PROXY token -> 200"
+  expect_rc 0; expect_out "DEPLOY OK"; expect_out "usage-status + a peer token -> 200"
   expect_no_out "no public listener configured"
   finish
 fi
@@ -1240,6 +1330,15 @@ if begin box-public-admin-static-token-rolls-back; then
   run_box FAKE_PUBLIC_ADMIN=1 FAKE_BAD=public-admin-static
   expect_rc 1; expect_out "ROLLING BACK"
   expect_out "answered 200 to the STATIC admin token on the public listener"
+  expect_build "$DEST" old
+  finish
+fi
+
+if begin box-public-admin-peer-token-rolls-back; then
+  box_setup pre post; echo "SUBROUTER_PUBLIC_ADMIN=1" >> "$R/etc/default/subrouter"
+  run_box FAKE_PUBLIC_ADMIN=1 FAKE_BAD=public-admin-peer
+  expect_rc 1; expect_out "ROLLING BACK"
+  expect_out "answered 200 to a peer token on the public listener"
   expect_build "$DEST" old
   finish
 fi
@@ -1777,6 +1876,8 @@ if begin box-downgrade-no-migrated-records; then
   run_box
   expect_rc 0; expect_out "DEPLOY OK"; expect_no_out "refusing to replace"
   expect_out "replacing a post-isolation build with a pre-isolation one: allowed, no Codex record in"
+  # It is too old to mint a token or to have a control.sock.
+  expect_out "the account list, asked by the admin token -> 200"; expect_out "usage-status + the shared proxy token -> 200"
   expect_build "$DEST" new
   finish
 fi
@@ -1912,14 +2013,14 @@ fi
 
 if begin box-bracketed-ipv6-address-ok; then
   box_setup post post; run_box "SUBROUTER_BOX_ADDR=[2001:db8::1]:31415"
-  expect_rc 0; expect_out "DEPLOY OK"; expect_log "^curl http://\\[2001:db8::1\\]:31415/_subrouter/accounts$"
+  expect_rc 0; expect_out "DEPLOY OK"; expect_log "^curl http://\\[2001:db8::1\\]:31415/v1/messages$"
   finish
 fi
 
 if begin box-address-from-the-environment; then
   box_setup post post; run_box SUBROUTER_BOX_ADDR=100.64.0.10:31415
   expect_rc 0; expect_out "DEPLOY OK"; expect_out "private listener: 100.64.0.10:31415"
-  expect_log "curl http://100.64.0.10:31415/_subrouter/accounts"; expect_no_log "curl http://127.0.0.1"
+  expect_log "curl http://100.64.0.10:31415/v1/messages"; expect_no_log "curl http://127.0.0.1"
   finish
 fi
 
@@ -3184,8 +3285,6 @@ seed_backups() { # era stamp...
   for stamp in "$@"; do make_build "$H/bin/subrouter.bak-$stamp" "$era" "bak-$stamp"; done
 }
 count_backups() { local n=0 f; for f in "$H/bin/subrouter.bak-"*; do [ -e "$f" ] && n=$((n + 1)); done; echo "$n"; }
-expect_file() { [ -e "$1" ] && ok || bad "$(basename "$1") is gone"; }
-expect_no_file() { [ -e "$1" ] && bad "$(basename "$1") is still there" || ok; }
 OLD_STAMPS="20200101-000000 20200102-000000 20200103-000000 20200104-000000 20200105-000000 20200106-000000 20200107-000000 20200108-000000"
 
 # git for the fixtures only, never reading this machine's git config.

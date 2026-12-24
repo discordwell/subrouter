@@ -11,7 +11,7 @@ import (
 // be the reason that the daemon does not run.
 
 var retiredFlags = []string{
-	"hold-deadline", "hold-max-requests", "hold-max-bytes", "reset-credit-interval", "reset-credit-autospend", "cx-switch-interval",
+	"hold-deadline", "hold-max-requests", "hold-max-bytes", "reset-credit-interval", "reset-credit-autospend", "cx-switch-interval", "local-data-socket",
 }
 
 var retiredBoolFlags = []string{"allow-unauthenticated-admin"}

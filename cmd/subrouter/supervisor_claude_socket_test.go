@@ -99,7 +99,7 @@ func TestSupervisedWorkerGuardsTheSocketHeaderThisReleaseWrites(t *testing.T) {
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
-	sock.startGuarded(server, "", slog.New(slog.NewTextHandler(io.Discard, nil)))
+	sock.startGuarded(server, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	private := filepath.Join(dir, "worker.sock")
 	listener, err := net.Listen("unix", private)
 	if err != nil {

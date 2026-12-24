@@ -70,16 +70,7 @@ func codex(args []string) error {
 	)
 	var localRelayTransport *http.Transport
 	if localTarget {
-		_, servingStoreErr := localServingStore(accounts.DefaultCodexStore())
-		if servingStoreErr != nil {
-			return fmt.Errorf("resolve local Codex serving store: %w", servingStoreErr)
-		}
-		// Construct the store-attesting transport before reading the durable
-		// daemon credential. Its DialContext proves every connection before the
-		// relay can send a credential-bearing request on that connection.
-		localRelayTransport, err = localServingRelayTransport(
-			codexProxyRootURL(baseURL), accounts.DefaultCodexStore(),
-		)
+		localRelayTransport, err = nativeProxyRelayTransport(codexProxyRootURL(baseURL))
 		if err != nil {
 			return fmt.Errorf("secure local Codex relay transport: %w", err)
 		}

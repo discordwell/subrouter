@@ -29,7 +29,7 @@ func servedClaudeSocket(t *testing.T) string {
 	socketPath := filepath.Join(claudeSocketTestDir(t), "claude.sock")
 	sock := newClaudeSocket(socketPath, claudeSocketEnvFor(nil))
 	server := &http.Server{Handler: proxy.Server{ClaudeSocketStatus: sock.statusFunc()}.Handler(), ReadHeaderTimeout: 10 * time.Second}
-	sock.start(server.Serve, "", slog.New(slog.NewTextHandler(io.Discard, nil)))
+	sock.start(server.Serve, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	t.Cleanup(func() { _ = server.Close() })
 	if sock.Status() != claudeSocketServing {
 		t.Fatalf("calibration: socket status %q", sock.Status())

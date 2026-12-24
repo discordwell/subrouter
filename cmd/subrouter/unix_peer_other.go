@@ -5,7 +5,7 @@ package main
 import "net"
 
 // unixPeerCredentials: no peer credentials are read on this OS, and the
-// socket's mode is the only gate (drainSocketListener).
+// socket's mode is the only gate (peerListener).
 func unixPeerCredentials(net.Conn) (unixPeer, error) {
 	return unixPeer{}, errUnixPeerUnsupported
 }

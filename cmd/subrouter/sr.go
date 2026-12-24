@@ -132,10 +132,6 @@ Usage:
                         The older Codex spelling, verb first, with its smart pick
   sr errors [--provider claude|codex] [--since 1h] [--account ID] [--json]
                         Show recent upstream errors and every account's quota at the newest one
-  sr daemon bind-state <absolute-state-dir>
-                        Bind loopback CLI relays to an isolated supervised daemon store
-  sr daemon unbind-state
-                        Remove the loopback serving-store binding
   sr az status          Show whether the Azure Codex fallback is armed
   sr az test [model]    Prove the Azure route with one forced request
   sr az codex [args]    Run Codex exclusively on Azure (alias: sr azure codex)
@@ -1187,7 +1183,6 @@ func (r srRunner) addCodexPinned(ctx context.Context, deviceAuth bool, expectedE
 	if err != nil {
 		return err
 	}
-	added.daemon = readCodexDaemonStore(r.store)
 	r.reportCodexAdd(added)
 	return nil
 }

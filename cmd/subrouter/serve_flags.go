@@ -13,7 +13,7 @@ import (
 // serveFlags is the command line of serve. A flag that the environment or a secret file can fill holds that value once its
 // lane has read it.
 type serveFlags struct {
-	addr, publicAddr, localDataSocket, claudeSocketFlag            *string
+	addr, publicAddr, claudeSocketFlag                             *string
 	publicAdminFlag                                                *bool
 	given                                                          map[string]bool
 	shutdownTimeout                                                *time.Duration
@@ -101,7 +101,6 @@ func (w *worker) readFlags(args []string) error {
 	w.sharingPolicy = flags.String("sharing-policy", "observe",
 		"machine-sharing policy: off | observe | enforce. observe records and logs decisions without refusing anything; "+
 			"enforce refuses a route when an account has reached its machine cap or is held by another machine")
-	w.localDataSocket = flags.String("local-data-socket", "", "private mode-0600 Unix socket for local credential-bearing requests")
 	// PATCHES section 29. Put SUBROUTER_CLAUDE_SOCKET in a LaunchAgent plist,
 	// never this flag: a rolled-back older binary exits on an unknown flag and
 	// launchd respawns it forever (claude_socket.go).

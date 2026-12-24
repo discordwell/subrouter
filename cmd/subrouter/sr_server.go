@@ -189,9 +189,8 @@ type srServerConfig struct {
 	// base URLs gain a /t/<key> prefix, _subrouter reads go through the
 	// tenant-scoped endpoints, and account uploads land in the tenant dir.
 	TenantKey string `json:"tenantKey,omitempty"`
-	// requestClient is installed only for an attested built-in local server.
-	// It is deliberately process-local and must never be persisted with remote
-	// server configuration.
+	// requestClient reaches this machine's own daemon over control.sock
+	// (localDaemon). It is never written with an entry.
 	requestClient *http.Client
 
 	// PublicURL is this server's internet-reachable TLS address, used when the
@@ -1066,7 +1065,7 @@ func (r srRunner) selectedRemoteServer() (srServerConfig, bool, error) {
 // control plane. Reuse a uniquely matching registered server credential when
 // available; otherwise protected mutations fail closed at the server.
 func (r srRunner) localServingServer() (srServerConfig, error) {
-	server := srServerConfig{Name: "local", URL: localBaseURL()}
+	server := localDaemon()
 	var err error
 	server.AccountImportToken, err = secretFromEnvironment("SUBROUTER_ACCOUNT_IMPORT_TOKEN", "SUBROUTER_ACCOUNT_IMPORT_TOKEN_FILE")
 	if err != nil {
@@ -1090,105 +1089,6 @@ func (r srRunner) localServingServer() (srServerConfig, error) {
 		}
 	}
 	return server, nil
-}
-
-func (r srRunner) readyLocalServingServer(ctx context.Context, start daemonStarter) (srServerConfig, error) {
-	server, _, err := r.readyLocalServingServerWithAuthority(ctx, start)
-	return server, err
-}
-
-func (r srRunner) readyLocalServingServerWithAuthority(ctx context.Context, start daemonStarter) (srServerConfig, localServingStoreAuthority, error) {
-	if !ensureLocalHealthy(ctx, fallbackHTTPClient(), localBaseURL(), start, r.errOut) {
-		return srServerConfig{}, localServingStoreAuthority{}, fmt.Errorf("local proxy is unavailable; run '%s doctor'", r.programOrSubrouter())
-	}
-	// Bind every new connection to a listener that proves this CLI's private
-	// account store before loading any credential that could later be attached
-	// to an HTTP request. The initial authority read also prewarms the transport.
-	baseClient := r.client
-	if baseClient == nil {
-		baseClient = &http.Client{Timeout: 30 * time.Second}
-	}
-	servingStore, err := localServingStore(r.store)
-	if err != nil {
-		return srServerConfig{}, localServingStoreAuthority{}, err
-	}
-	binding, found, err := readLocalServingStoreBinding(r.store)
-	if err != nil {
-		return srServerConfig{}, localServingStoreAuthority{}, err
-	}
-	var localClient *http.Client
-	privateOverride := strings.TrimSpace(os.Getenv("SUBROUTER_LOCAL_DATA_SOCKET")) != ""
-	explicitState := strings.TrimSpace(os.Getenv("SUBROUTER_STATE_DIR")) != ""
-	if privateOverride || explicitState || (found && binding.Schema == localServingStoreSchema) {
-		localClient, err = newLocalDataClientWithStoreResolvers(
-			baseClient, localBaseURL(),
-			func() (accounts.CodexStore, error) { return r.store, nil },
-			func() (accounts.CodexStore, error) { return servingStore, nil },
-		)
-	} else {
-		// v1 bindings and direct/unbound daemons predate the private Unix data
-		// channel. Preserve their per-connection loopback attestation during a
-		// rolling upgrade; v2 never falls back to the public listener.
-		localClient, err = newLegacyLocalStoreAttestedClient(baseClient, localBaseURL(), servingStore)
-	}
-	if err != nil {
-		return srServerConfig{}, localServingStoreAuthority{}, err
-	}
-	bare := srServerConfig{Name: "local", URL: localBaseURL(), requestClient: localClient}
-	authority, err := r.localServingStoreAuthorityForStore(ctx, bare, servingStore)
-	if err != nil {
-		return srServerConfig{}, localServingStoreAuthority{}, err
-	}
-	if !authority.storeMatches {
-		return srServerConfig{}, localServingStoreAuthority{}, fmt.Errorf("local proxy account store does not match this CLI; set SUBROUTER_STATE_DIR to the daemon's state root or select it as a named authenticated remote")
-	}
-	server, err := r.localServingServer()
-	if err != nil {
-		return srServerConfig{}, localServingStoreAuthority{}, err
-	}
-	server.requestClient = localClient
-	return server, authority, nil
-}
-
-type localServingStoreAuthority struct {
-	storeMatches         bool
-	accountImportEnabled bool
-}
-
-func (r srRunner) localServingStoreAuthorityForStore(ctx context.Context, server srServerConfig, servingStore accounts.CodexStore) (localServingStoreAuthority, error) {
-	healthURL, err := healthURLFor(server.URL)
-	if err != nil {
-		return localServingStoreAuthority{}, fmt.Errorf("build local proxy store-attestation URL: %w", err)
-	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, healthURL, nil)
-	if err != nil {
-		return localServingStoreAuthority{}, fmt.Errorf("build local proxy store-attestation request: %w", err)
-	}
-	client := server.requestClient
-	if client == nil {
-		client = r.client
-	}
-	if client == nil {
-		client = fallbackHTTPClient()
-	}
-	response, err := client.Do(request)
-	if err != nil {
-		return localServingStoreAuthority{}, fmt.Errorf("read local proxy store attestation: %w", err)
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		return localServingStoreAuthority{}, fmt.Errorf("local proxy store attestation failed: %s", response.Status)
-	}
-	var payload struct {
-		AccountImport string `json:"account_import"`
-	}
-	if err := json.NewDecoder(io.LimitReader(response.Body, 16<<10)).Decode(&payload); err != nil {
-		return localServingStoreAuthority{}, fmt.Errorf("decode local proxy store attestation: %w", err)
-	}
-	return localServingStoreAuthority{
-		storeMatches:         true,
-		accountImportEnabled: payload.AccountImport == proxy.AccountImportEnabled,
-	}, nil
 }
 
 func (r srRunner) namedRemoteServer(ctx context.Context, store srServerStore, name string) (srServerConfig, error) {
@@ -2029,8 +1929,7 @@ func usageRowsFromServerUsageStatuses(statuses []remoteServerUsageStatus, box ..
 }
 
 func addServerAdminAuth(req *http.Request, server srServerConfig) {
-	// Loopback administration is authorized by the server's RemoteAddr check.
-	// Never expose a reusable administrator credential on the local transport.
+	// control.sock asks for no credential.
 	if server.requestClient != nil {
 		return
 	}

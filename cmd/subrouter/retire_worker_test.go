@@ -35,7 +35,7 @@ func TestALeavingWorkerStopsActiveGenerationTasks(t *testing.T) {
 		sigCh := make(chan os.Signal, 2)
 		served := make(chan error, 1)
 		go func() {
-			served <- serveUntilSignal(private, nil, proxy.NewLifecycle(), 10*time.Second, nil, errCh, nil, sigCh, stop)
+			served <- serveUntilSignal(private, nil, proxy.NewLifecycle(), 10*time.Second, nil, errCh, sigCh, stop)
 		}()
 		sigCh <- sig
 		select {

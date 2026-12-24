@@ -13,15 +13,28 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func localDataSocketIdentity(socket string) (string, error) {
-	var stat unix.Stat_t
-	if err := unix.Lstat(socket, &stat); err != nil {
+// privateFolder is path with its links resolved, when the folder is this user's and nobody else may write there.
+func privateFolder(path string) (string, error) {
+	canonical, err := filepath.EvalSymlinks(path)
+	if err != nil {
 		return "", err
 	}
-	if stat.Mode&unix.S_IFMT != unix.S_IFSOCK {
-		return "", errors.New("local data socket identity requires a Unix socket")
+	if canonical, err = filepath.Abs(canonical); err != nil {
+		return "", err
 	}
-	return fmt.Sprintf("unix:%d:%d", uint64(stat.Dev), stat.Ino), nil
+	descriptor, err := unix.Open(canonical, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_DIRECTORY, 0)
+	if err != nil {
+		return "", err
+	}
+	defer unix.Close(descriptor)
+	var stat unix.Stat_t
+	if err := unix.Fstat(descriptor, &stat); err != nil {
+		return "", err
+	}
+	if int(stat.Uid) != os.Geteuid() || stat.Mode&0o022 != 0 {
+		return "", errors.New("path must be current-user-owned and not group/world writable")
+	}
+	return canonical, nil
 }
 
 // maxUnixSocketPath is the longest socket path bind(2) and connect(2) accept:
@@ -191,10 +204,6 @@ func (l *localDataSocketLease) removeStaleBind(temp string) error {
 	return nil
 }
 
-func unixFchmodatLocalDataSocket(lease *localDataSocketLease, mode os.FileMode) error {
-	return unix.Fchmodat(int(lease.parent.Fd()), lease.name, uint32(mode.Perm()), 0)
-}
-
 type ownedLocalDataListener struct {
 	net.Listener
 	lease *localDataSocketLease
@@ -246,7 +255,7 @@ func (l *ownedLocalDataListener) pathState(socket string) socketPathState {
 	}
 	// The dial comes after the inode check, so this listener never dials
 	// itself. A socket that answers is somebody's, and is never replaced.
-	if err == nil && claudeSocketAnswers(socket) {
+	if err == nil && unixAnswers(socket) {
 		return socketPathForeign
 	}
 	return socketPathFree

@@ -638,7 +638,7 @@ func startServedClaudeSocket(t *testing.T, socketPath string, open func(string) 
 	}
 	server := &http.Server{Handler: http.NotFoundHandler(), ReadHeaderTimeout: 10 * time.Second}
 	t.Cleanup(func() { _ = server.Close() })
-	sock.start(server.Serve, "", slog.New(slog.NewTextHandler(io.Discard, nil)))
+	sock.start(server.Serve, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	t.Cleanup(sock.close)
 	return sock
 }
@@ -799,7 +799,7 @@ func startRoutedClaudeSocket(t *testing.T, socketPath string, failures ...syscal
 		}
 		return failing, nil
 	}
-	sock.start(router.Serve, "", slog.New(slog.NewTextHandler(io.Discard, nil)))
+	sock.start(router.Serve, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	t.Cleanup(sock.close)
 	return sock
 }

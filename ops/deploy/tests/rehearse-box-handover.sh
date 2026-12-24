@@ -4,8 +4,8 @@
 #
 #   bash ops/deploy/tests/rehearse-box-handover.sh <old-linux-build> <new-linux-build>
 #
-# Both are builds for Docker's own architecture: <old> from before §151.3 and
-# <new> from this tree. The container is Ubuntu 24.04 with systemd, as a box
+# Both are builds for Docker's own architecture: <old> is what a box runs now, or
+# one from before §151.3, and <new> is from this tree. The container is Ubuntu 24.04 with systemd, as a box
 # is, set up by <old>'s install-systemd on 127.0.0.1:31415 and 0.0.0.0:31416,
 # with one made-up Codex account and a made-up provider. It reaches no network.
 #
@@ -24,6 +24,8 @@
 #                deploy killed half way
 #   4. back      PLAIN=1, and an old build
 #   5. the rest  an edited environment, a killed worker, a reboot
+#   6. tokens    a box whose environment has no shared token any more
+#   7. the file  config.json, read by a worker of <new> under the supervisor of <old>
 # One PASS or FAIL per check, and one REHEARSAL line. KEEP=1 keeps the container.
 set -uo pipefail
 [ $# = 2 ] || { sed -n '2,8p' "$0" >&2; exit 2; }
@@ -31,6 +33,7 @@ HERE=$(cd "$(dirname "$0")" && pwd -P)
 DEPLOY="$HERE/../lightsail/deploy-box.sh"
 OLD=$1 NEW=$2 NAME="sr-handover-$$" IMAGE=subrouter-box-rehearsal
 FAILS=0
+OLD_SHAPE=plain; LC_ALL=C grep -aq SUBROUTER_PUBLIC_LISTEN_FD "$OLD" && OLD_SHAPE=supervised
 
 docker build -q -t "$IMAGE" - >/dev/null <<'DOCKERFILE' || exit 2
 FROM ubuntu:24.04
@@ -145,21 +148,27 @@ step "1. move: the plain unit to the supervised one" deploy new DRAIN_GRACE_SECO
 check "the deploy says OK" said "DEPLOY OK"
 check "the box is supervised" shaped supervised
 check "the deploy read the new process's log" said "public admin: ON"
+check "the old build is asked with the admin token" said "before the swap: 1   .asked by the admin token"
+check "the new build is asked over control.sock" said "asked by control.sock -> 200"
 check "the new build serves" runs new
 check "nobody waited over $WAIT_MAX ms or was turned away" under 5
 finish_streams
 check "the bridge is gone" no_bridge
 
+cuts() { sh_box 'journalctl -u subrouter --no-pager | grep -c "stuck request cut"'; }
+CUTS=$(cuts) # an <old> that cuts them too has done so in step 1
 step "2. upgrade: another build on a supervised box" deploy new2
 check "the deploy says OK" said "DEPLOY OK"
 check "the deploy read the new worker's log" said "public admin: ON"
+check "both builds are asked over control.sock" said "before the swap: 1   .asked by control.sock"
+check "and the new one answers there" said "asked by control.sock -> 200"
 check "the new build serves" runs new2
 check "nobody waited over $WAIT_MAX ms or was turned away" under 0
 sleep 25
 finish_streams
 check "each silent turn was cut, with a 502 that says why" held stuck 'r.get("status") == 502 and r.get("reason") == "stuck_in_drain"'
 check "each streaming turn ended whole" held stream 'r.get("complete") and r["parts"] > 40'
-check "each cut turn is in the journal once" sh_box '[ "$(journalctl -u subrouter --no-pager | grep -c "stuck request cut")" = 2 ]'
+check "each cut turn is in the journal once" [ "$(cuts)" = $((CUTS + 2)) ]
 sh_box 'journalctl -u subrouter --no-pager -o cat | grep "stuck request cut"' | sed 's/^/  journal: /'
 check "the old worker is gone" until_true 60 '[ "$(pgrep -fc "[s]ubrouter serve")" = 1 ]'
 
@@ -173,6 +182,7 @@ step "4a. back: PLAIN=1" deploy new PLAIN=1 DRAIN_GRACE_SECONDS=30
 check "the deploy says OK" said "DEPLOY OK"
 check "the box is plain" shaped plain
 check "the build serves" runs new
+check "the new build is asked over control.sock, and no bridge or old worker" said "asked by control.sock -> 200"
 check "nobody waited over $WAIT_MAX ms or was turned away" under 5
 finish_streams
 
@@ -209,7 +219,7 @@ finish_streams
 
 step "4b. back: an old build" deploy old DRAIN_GRACE_SECONDS=30
 check "the deploy says OK" said "DEPLOY OK"
-check "the box is plain" shaped plain
+check "the box has the shape that the old build can hold" shaped "$OLD_SHAPE"
 check "the old build serves" runs old
 check "nobody waited over $WAIT_MAX ms or was turned away" under 5
 finish_streams
@@ -238,6 +248,41 @@ echo "== 5d. a reboot"
 docker restart "$NAME" >/dev/null
 check "the box comes back" until_true 90 'curl -fs -m 2 http://127.0.0.1:31415/_subrouter/health && curl -fsk -m 2 https://127.0.0.1:31416/_subrouter/health'
 check "the box is supervised" shaped supervised
+
+echo "== 6. the shared tokens leave the environment"
+sh_box 'sed -i "/_TOKEN=/d" /etc/default/subrouter; ! grep -q TOKEN /etc/default/subrouter'
+deploy new2 > "$T/deploy.log" 2>&1; RC=$?
+check "the deploy says OK" said "DEPLOY OK"
+check "the new build is asked over control.sock" said "asked by control.sock -> 200"
+check "a peer's token opens the public listener" said "usage-status . a peer token -> 200"
+sh_box '. /etc/default/subrouter; sudo -u subrouter /usr/local/bin/subrouter token list --sessions "$SUBROUTER_SESSIONS"' > "$T/tokens" 2>&1
+check "each deploy revoked its own" sh -c 'grep -q "deploy-check.*revoked" "$1" && ! grep deploy-check "$1" | grep -v revoked' sh "$T/tokens"
+check "root's own commands find the service's daemon" sh_box 'cd /root && env -i HOME=/root PATH="$PATH" /usr/local/bin/subrouter config | grep -E "^public_listen +0.0.0.0:31416 +--public-addr"'
+check "another user's do not" sh_box 'cd / && ! sudo -u deployer curl -fs -m 5 --unix-socket /var/lib/subrouter/control.sock http://x/_subrouter/health'
+deploy old > "$T/deploy.log" 2>&1; RC=$?
+check "a build from before control.sock is refused there" said "is from before control.sock, so step 6 could not check"
+check "the last good build serves" runs new2
+
+echo "== 7. config.json, under the supervisor of the old build"
+printf '%s' '{"listen":"127.0.0.1:31415","public_listen":"0.0.0.0:31416","public_admin":true,"turns":50}' | in_box sh -c 'cat > /root/config.json'
+in_box python3 - <<'PY'
+p = "/etc/default/subrouter"
+lines = [l for l in open(p) if not l.startswith("SUBROUTER_PROXY_TOKEN=")]
+open(p, "w").write("".join(lines) + "SUBROUTER_PROXY_TOKEN=proxy-token\nSUBROUTER_ADMIN_TOKEN=admin-token\n") # <old> asks for them
+PY
+{ deploy old RESTART_SUPERVISOR=1 DRAIN_GRACE_SECONDS=30 && deploy new; } > "$T/deploy.log" 2>&1; RC=$?
+check "both deploys say OK" rc 0
+[ "$OLD_SHAPE" = plain ] || check "the supervisor is the old build" sh_box '[ "$(sha256sum < /proc/$(systemctl show subrouter -p MainPID --value)/exe)" = "$(sha256sum < /root/old)" ]'
+SINCE=$(sh_box 'date +%s')
+sh_box 'install -m 600 -o subrouter -g subrouter /root/config.json /var/lib/subrouter/config.json && systemctl reload subrouter'
+serves_file() { sh_box 'cd /root && env -i HOME=/root PATH="$PATH" /usr/local/bin/subrouter config | grep -E "^public_listen +0.0.0.0:31416 +config.json"'; }
+no_alarm() { ! sh_box "journalctl -u subrouter --since @$SINCE --no-pager -o cat | grep -E 'is not opened|says something else|address already in use'"; }
+check "the new worker goes by the file" until_true 20 'cd /root && env -i HOME=/root PATH="$PATH" /usr/local/bin/subrouter config | grep -E "^public_listen +0.0.0.0:31416 +config.json"'
+check "it reports no disagreement that is none" no_alarm
+sh_box 'systemctl restart subrouter'
+check "the box comes up on the file" until_true 90 'curl -fs -m 2 http://127.0.0.1:31415/_subrouter/health && curl -fsk -m 2 https://127.0.0.1:31416/_subrouter/health'
+check "and goes by it" serves_file
+check "with no false alarm either" no_alarm
 
 [ "$FAILS" = 0 ] && echo "REHEARSAL PASSED" || echo "REHEARSAL FAILED: $FAILS check(s)"
 [ "$FAILS" = 0 ]

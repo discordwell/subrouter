@@ -145,7 +145,7 @@ func startDrainSocket(getenv func(string) string, handler http.Handler, logger *
 // serveDrainSocket opens the socket at path and serves handler on it, on its
 // own http.Server: the private server's Shutdown at SIGTERM must not close it.
 func serveDrainSocket(path string, handler http.Handler, logger *slog.Logger) *drainSocket {
-	listener, err := openPrivateDrainSocketListener(path, drainSocketPeerAllowed, logger)
+	listener, err := openPrivateDrainSocketListener(path, daemonsOwn, logger)
 	if err != nil {
 		logger.Error("drain socket not served; drain with the admin token instead", "path", path, "error", err)
 		return nil
@@ -160,7 +160,7 @@ func serveDrainSocketOn(listener net.Listener, path string, handler http.Handler
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      30 * time.Second,
 		IdleTimeout:       time.Minute,
-		ConnContext:       drainSocketConnContext,
+		ConnContext:       withUnixPeer,
 	}
 	go func() {
 		if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) && !errors.Is(err, net.ErrClosed) {
@@ -188,7 +188,7 @@ func openPrivateDrainSocketListener(socket string, allow func(unixPeer) bool, lo
 	if err != nil {
 		return nil, err
 	}
-	return drainSocketListener{Listener: owned, addr: &net.UnixAddr{Name: socket, Net: "unix"}, allow: allow, logger: logger}, nil
+	return peerListener{Listener: owned, addr: &net.UnixAddr{Name: socket, Net: "unix"}, allow: allow, what: "drain socket", logger: logger}, nil
 }
 
 // unixPeer is who is on the other end of a Unix socket, as the kernel reports
@@ -202,23 +202,24 @@ type unixPeer struct {
 // socket's mode is the only gate.
 var errUnixPeerUnsupported = errors.New("peer credentials are not available on this OS")
 
-// drainSocketPeerAllowed admits root and the daemon's own user: the two the
+// daemonsOwn admits root and the daemon's own user: the two the
 // socket's mode admits.
-func drainSocketPeerAllowed(peer unixPeer) bool {
+func daemonsOwn(peer unixPeer) bool {
 	return peer.UID == 0 || peer.UID == os.Geteuid()
 }
 
-// drainSocketListener refuses, before any byte is read, a peer whose uid
+// peerListener refuses, before any byte is read, a peer whose uid
 // allow does not accept. It keeps accepting after a refusal: an error from
 // Accept would stop http.Server.Serve.
-type drainSocketListener struct {
+type peerListener struct {
 	net.Listener
 	addr   net.Addr
 	allow  func(unixPeer) bool
+	what   string // for the log
 	logger *slog.Logger
 }
 
-func (l drainSocketListener) Accept() (net.Conn, error) {
+func (l peerListener) Accept() (net.Conn, error) {
 	for {
 		conn, err := l.Listener.Accept()
 		if err != nil {
@@ -229,9 +230,9 @@ func (l drainSocketListener) Accept() (net.Conn, error) {
 		case errors.Is(err, errUnixPeerUnsupported):
 			return conn, nil
 		case err != nil:
-			l.logger.Warn("drain socket refused a peer it could not identify", "error", err)
+			l.logger.Warn(l.what+" refused a peer it could not identify", "error", err)
 		case !l.allow(peer):
-			l.logger.Warn("drain socket refused a peer", "uid", peer.UID, "pid", peer.PID)
+			l.logger.Warn(l.what+" refused a peer", "uid", peer.UID, "pid", peer.PID)
 		default:
 			return conn, nil
 		}
@@ -240,23 +241,23 @@ func (l drainSocketListener) Accept() (net.Conn, error) {
 }
 
 // Addr is the served path, not the temporary name the socket was bound under.
-func (l drainSocketListener) Addr() net.Addr {
+func (l peerListener) Addr() net.Addr {
 	return l.addr
 }
 
-type drainSocketPeerKey struct{}
+type unixPeerKey struct{}
 
-// drainSocketConnContext records the peer for the lifecycle log line.
-func drainSocketConnContext(ctx context.Context, conn net.Conn) context.Context {
+// withUnixPeer records the peer for the log.
+func withUnixPeer(ctx context.Context, conn net.Conn) context.Context {
 	if peer, err := unixPeerCredentials(conn); err == nil {
-		return context.WithValue(ctx, drainSocketPeerKey{}, peer)
+		return context.WithValue(ctx, unixPeerKey{}, peer)
 	}
 	return ctx
 }
 
 // drainSocketCaller names the caller in `subrouter lifecycle control`.
 func drainSocketCaller(r *http.Request) string {
-	if peer, ok := r.Context().Value(drainSocketPeerKey{}).(unixPeer); ok {
+	if peer, ok := r.Context().Value(unixPeerKey{}).(unixPeer); ok {
 		return fmt.Sprintf("uid=%d pid=%d", peer.UID, peer.PID)
 	}
 	return "drain socket"

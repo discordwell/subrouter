@@ -170,7 +170,7 @@ func TestDrainSocketPathDefaultsToTheStateDir(t *testing.T) {
 // refuses gets its connection closed and changes nothing. The real check
 // admits root and this user, and reads this process's own uid and pid.
 //
-// Watched red: with drainSocketListener.Accept returning every connection
+// Watched red: with peerListener.Accept returning every connection
 // unchecked, the refused client drains the daemon.
 func TestDrainSocketRefusesAPeerTheCredentialCheckRejects(t *testing.T) {
 	// The listener's Accept runs on the server's goroutine.
@@ -210,10 +210,10 @@ func TestDrainSocketRefusesAPeerTheCredentialCheckRejects(t *testing.T) {
 		}
 	}
 
-	if !drainSocketPeerAllowed(unixPeer{UID: 0}) || !drainSocketPeerAllowed(unixPeer{UID: os.Geteuid()}) {
+	if !daemonsOwn(unixPeer{UID: 0}) || !daemonsOwn(unixPeer{UID: os.Geteuid()}) {
 		t.Fatal("root or the daemon's own user refused")
 	}
-	if os.Geteuid() != 12345 && drainSocketPeerAllowed(unixPeer{UID: 12345}) {
+	if os.Geteuid() != 12345 && daemonsOwn(unixPeer{UID: 12345}) {
 		t.Fatal("another user admitted")
 	}
 }

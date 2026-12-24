@@ -39,8 +39,12 @@ func startDrainTestServer(t *testing.T, handler http.Handler) (*http.Server, str
 // Close was the whole public shutdown before PATCHES §38.
 func serveUntilSignalForTest(private, public *http.Server, lifecycle *proxy.Lifecycle, timeout time.Duration, errCh chan error, sigCh chan os.Signal) chan error {
 	served := make(chan error, 1)
+	var beside []*http.Server
+	if public != nil {
+		beside = append(beside, public)
+	}
 	go func() {
-		err := serveUntilSignal(private, public, lifecycle, timeout, nil, errCh, nil, sigCh)
+		err := serveUntilSignal(private, beside, lifecycle, timeout, nil, errCh, sigCh)
 		if public != nil {
 			_ = public.Close()
 		}

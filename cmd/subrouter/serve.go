@@ -47,7 +47,7 @@ type worker struct {
 // serve runs one worker. The order matters twice. At the start the first bad setting is the one that is reported, and a lane
 // finds what the ones before it have opened. At the end, what a start function leaves running is ended here and nowhere else:
 //
-//   - A signal stops the background passes and drains both listeners (shutdownOnSignal).
+//   - A signal stops the background passes and drains the listeners and control.sock (shutdownOnSignal).
 //   - Then the token counts, the meters' history and the transcripts are written for the last time, below.
 //   - Then the deferred calls run, the last one first: the drain socket, the Claude socket, the public listener, the front,
 //     the sessions, the records' loops, the background passes once more for a return without a signal.
@@ -166,7 +166,7 @@ func serve(args []string) error {
 	w.startNewAddress(httpServer, guard)
 	// Soft by design: a socket that cannot open is logged and reported in
 	// health, and TCP serves regardless (claude_socket.go).
-	w.claudeSock.startGuarded(httpServer, *w.localDataSocket, slog.Default())
+	w.claudeSock.startGuarded(httpServer, slog.Default())
 	defer w.claudeSock.close()
 	// The drain socket (PATCHES section 38.1): drain, resume, drain-status and
 	// what `subrouter status` reads, for root and this user on this machine,
@@ -175,7 +175,9 @@ func serve(args []string) error {
 	// the SIGTERM drain and closes only when serve returns.
 	drainSock := startDrainSocket(os.Getenv, w.server.DrainSocketHandler(drainSocketCaller), slog.Default())
 	defer drainSock.close()
-	serveErr := listenAndServeWithSignalsAndLocalSocket(httpServer, w.publicServer, *w.localDataSocket, w.server.Lifecycle, *w.shutdownTimeout, slog.Default(), guard, stopActiveGenerationTasks)
+	controlSock := w.openControlSock()
+	defer controlSock.close()
+	serveErr := listenAndServeWithSignals(httpServer, w.beside(controlSock), w.server.Lifecycle, *w.shutdownTimeout, slog.Default(), guard, stopActiveGenerationTasks)
 	if err := w.tokenUsage.Flush(); err != nil {
 		slog.Warn("token usage flush at shutdown failed", "error", err)
 	}

@@ -335,6 +335,51 @@ func TestTheMachinesOwnTokenCountsOnThisMachineAlone(t *testing.T) {
 	}
 }
 
+// control.sock asks for no token, whatever tokens the daemon knows, and takes every command. It takes no turn, no path that would
+// go to a provider, and nothing that a web page sends. The private address is as it was: a caller without a token who is not here
+// gets nothing by naming the same route.
+func TestControlSockTakesCommandsAndNoTurns(t *testing.T) {
+	names, pools, secrets := callerPools(t)
+	ask := func(handler http.Handler, method, path string, header ...string) int {
+		r := httptest.NewRequest(method, "http://anything"+path, strings.NewReader("{}"))
+		r.RemoteAddr = "control.sock uid=0 pid=7"
+		for i := 0; i+1 < len(header); i += 2 {
+			r.Header.Set(header[i], header[i+1])
+		}
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		return w.Code
+	}
+	for _, name := range names {
+		control, private := pools[name].ControlHandler(), pools[name].Handler()
+		for _, route := range pools[name].normalized().routeTable() {
+			if !strings.HasPrefix(route.pattern, "/_subrouter/") || strings.HasSuffix(route.pattern, "/") || route.public && !route.publicAdmin {
+				continue // turns, folders, and what has a gate of its own
+			}
+			for _, method := range []string{http.MethodGet, http.MethodDelete} {
+				if code := ask(control, method, route.pattern); code == http.StatusUnauthorized || code == http.StatusForbidden {
+					t.Errorf("%s: %s %s over control.sock answers %d", name, method, route.pattern, code)
+				}
+			}
+			if name == "rows alone, a box after the import" && route.pattern != "/_subrouter/stream-stats" {
+				if code := ask(private, http.MethodGet, route.pattern); code != http.StatusUnauthorized && code != http.StatusForbidden {
+					t.Errorf("%s at the private address, with no token and from elsewhere, answers %d", route.pattern, code)
+				}
+			}
+		}
+		for _, path := range []string{"/", "/v1/messages", "/v1/responses", "/backend-api/codex/responses", "/t/key/v1/messages", "/bedrock/model/x/invoke"} {
+			for _, method := range []string{http.MethodPost, http.MethodHead} {
+				if code := ask(control, method, path, "Authorization", "Bearer "+secrets["live peer"]); code != http.StatusNotFound {
+					t.Errorf("%s: a turn over control.sock, %s %s, answers %d, want 404", name, method, path, code)
+				}
+			}
+		}
+		if code := ask(control, http.MethodGet, "/_subrouter/sessions", "Origin", "https://evil.example"); code != http.StatusForbidden {
+			t.Errorf("%s: a web page's request over control.sock answers %d", name, code)
+		}
+	}
+}
+
 // Once an administrator's token was made, administration needs one for good: revoked, run out, gone from the file or
 // unreadable, it never falls back to "anybody" while the daemon runs.
 func TestAdministrationStaysClosedOnceThereWasAnAdministrator(t *testing.T) {
