@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -970,5 +971,35 @@ func TestTheBoxSetWritesNothingInTheStateFolder(t *testing.T) {
 		if now, ok := after[path]; !ok || now != was {
 			t.Errorf("%s changed: %+v, then %+v", path, was, now)
 		}
+	}
+}
+
+// A machine that gets config.json while the stand-in runs: its boxes count from the next reading on, and what a box is near at
+// comes from there too. A torn file leaves them.
+func TestTheBoxesOfConfigJSONCountWithoutARestart(t *testing.T) {
+	f := newBoxSetFixture(t, peerEntry{Name: "old", URL: "https://203.0.113.9:31416"})
+	set := startSet(t, f, "", time.Hour, &lockedBuffer{})
+	names := func() (all []string) {
+		for _, box := range set.Status().Boxes {
+			all = append(all, box.Name)
+		}
+		return all
+	}
+	eventually(t, "the peers file", func() bool { return slices.Equal(names(), []string{"old"}) })
+	path := filepath.Join(f.stateDir, "config.json")
+	put := func(text string) {
+		if err := os.WriteFile(path+".new", []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(path+".new", path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put(`{"boxes":[{"name":"one","address":"https://203.0.113.5:31416","near":"100.64.0.7"},{"name":"two","address":"https://203.0.113.6:31416"}]}`)
+	eventually(t, "config.json", func() bool { return slices.Equal(names(), []string{"one", "two"}) })
+	put(`{"boxes":`)
+	time.Sleep(100 * time.Millisecond)
+	if got := names(); !slices.Equal(got, []string{"one", "two"}) {
+		t.Fatalf("a torn file left %v", got)
 	}
 }

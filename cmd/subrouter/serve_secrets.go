@@ -85,6 +85,9 @@ func shadowHealthKeyFromEnvironment() ([]byte, error) {
 
 // readSecrets reads the tokens of the admin routes and the key of the shadow rehearsal.
 func (w *worker) readSecrets() (err error) {
+	if w.shadowHealthKey, err = shadowHealthKeyFromEnvironment(); err != nil || w.fromFile {
+		return err // beside config.json each administrator has a token of their own
+	}
 	*w.adminToken, err = secretValue(*w.adminToken, "SUBROUTER_ADMIN_TOKEN", "SUBROUTER_ADMIN_TOKEN_FILE")
 	if err != nil {
 		return err
@@ -102,9 +105,5 @@ func (w *worker) readSecrets() (err error) {
 	// it. What stays: a wide bind still needs a PROXY token (readProxyToken), the public
 	// listener needs one too (publicListenerRefusal), and admin routes are never
 	// mounted on the public listener (TestServeStartsTokenlessAdminOnAWideBind).
-	w.shadowHealthKey, err = shadowHealthKeyFromEnvironment()
-	if err != nil {
-		return err
-	}
 	return nil
 }

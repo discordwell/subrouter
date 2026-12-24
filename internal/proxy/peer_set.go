@@ -14,6 +14,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/discordwell/subrouter/internal/config"
 )
 
 // The peers file, re-read while serving (PATCHES §125). A daemon serving a
@@ -142,9 +144,14 @@ func (ps *PeerSet) reload(startup bool) {
 	// The peers file: its entries, or why they stand as they were.
 	var entries []RemotePeerEntry
 	var fresh []*RemotePool
+	var tailnet string
 	switch {
 	case peersErr != nil:
 		warn("%s: %v; the peers stay as they were", ps.cfg.Source, peersErr)
+		next.present, next.peers, next.members = old.present, old.peers, old.members
+	case peersInfo == nil && filepath.Base(ps.cfg.Path) == config.FileName && !startup:
+		// The next worker reads the places from before; this one began with the file.
+		warn("%s is gone; the boxes stay as they were", ps.cfg.Source)
 		next.present, next.peers, next.members = old.present, old.peers, old.members
 	case peersInfo == nil:
 		next.present = false
@@ -154,6 +161,12 @@ func (ps *PeerSet) reload(startup bool) {
 		if err == nil {
 			pools, err = file.Pools()
 		}
+		if !startup { // serve names what it found at the start itself
+			for _, problem := range file.Problems {
+				warn("%s: %s", ps.cfg.Source, problem)
+			}
+		}
+		tailnet = file.TailnetOr(ps.cfg.Tailnet)
 		if err != nil {
 			if startup {
 				warn("%s: %v; no remote peers are configured", ps.cfg.Source, err)
@@ -206,7 +219,7 @@ func (ps *PeerSet) reload(startup bool) {
 
 	// Fresh peers: the tailnet, then their holds.
 	if len(fresh) > 0 {
-		ps.dialFreshOverTailnet(next.peers, fresh)
+		ps.dialFreshOverTailnet(next.peers, fresh, tailnet)
 		for i, entry := range entries {
 			member := next.members[strings.ToLower(strings.TrimSpace(entry.Name))]
 			if slices.Contains(fresh, member.pool) {
@@ -238,14 +251,14 @@ func errText(err error) string {
 	return err.Error()
 }
 
-// dialFreshOverTailnet routes the fresh peers SUBROUTER_PEER_TAILNET names,
-// judging the value against the whole set as serve's start does. A kept peer
-// keeps the route it has.
-func (ps *PeerSet) dialFreshOverTailnet(all, fresh []*RemotePool) {
-	if strings.TrimSpace(ps.cfg.Tailnet) == "" {
+// dialFreshOverTailnet routes the fresh peers that tailnet names, judging the
+// value against the whole set as serve's start does. A kept peer keeps the
+// route it has.
+func (ps *PeerSet) dialFreshOverTailnet(all, fresh []*RemotePool, tailnet string) {
+	if strings.TrimSpace(tailnet) == "" {
 		return
 	}
-	addrs, err := parsePeerTailnet(all, ps.cfg.Tailnet)
+	addrs, err := parsePeerTailnet(all, tailnet)
 	if err != nil {
 		if ps.cfg.OnTailnetError != nil {
 			ps.cfg.OnTailnetError(err)

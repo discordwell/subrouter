@@ -34,7 +34,11 @@ func (w *worker) buildServer(activeGenerationCtx context.Context) {
 	if frontCarries {
 		peerHoldsPath = "" // the front writes it (startFront)
 	}
-	singlePeer := remotePoolFromEnv(filepath.Dir(*w.sessionPath)).PersistHolds(activeGenerationCtx, nil, peerHoldsPath)
+	var singlePeer *proxy.RemotePool
+	if !w.fromFile {
+		singlePeer = remotePoolFromEnv(filepath.Dir(*w.sessionPath))
+	}
+	singlePeer = singlePeer.PersistHolds(activeGenerationCtx, nil, peerHoldsPath)
 	w.server = proxy.Server{
 		StreamDrops:              &proxy.StreamDropStats{},
 		TokenUsage:               w.tokenUsage,
@@ -65,7 +69,7 @@ func (w *worker) buildServer(activeGenerationCtx context.Context) {
 		CredentialBroker:         w.credentialBroker,
 		Sessions:                 w.store,
 		MachinePolicy:            w.machinePolicy,
-		AccountReserves:          w.reservedAccounts,
+		AccountReserves:          w.keptShares(),
 		SchedulerRef:             w.schedulerRef,
 		SessionBurnFile:          w.sessionBurnFile,
 		UsageScoreTTL:            usageScoreTTLForServe(*w.fetchUsage, *w.usageScoreTTL),
@@ -97,16 +101,18 @@ func (w *worker) buildServer(activeGenerationCtx context.Context) {
 		// single-peer variables above are ignored. serve re-reads it while
 		// it serves (§125). The first peer keeps
 		// peer-holds.json, every other one peer-holds-<name>.json.
-		PeerSet:                   remotePeerSet(os.Stderr, filepath.Dir(*w.sessionPath), activeGenerationCtx, peerHoldsPath, singlePeer),
+		PeerSet:                   remotePeerSet(os.Stderr, w.settingsFile(""), filepath.Dir(*w.sessionPath), activeGenerationCtx, peerHoldsPath, singlePeer),
 		LocalProxyToken:           w.localProxyToken,
+		MachineTokens:             w.machineTokens,
+		Settings:                  w.settingsReport,
 		AllowUnauthenticatedProxy: *w.allowUnauthenticatedProxy,
 		PublicRateLimit:           proxy.RateLimitMode(strings.TrimSpace(*w.publicRateLimit)),
-		PublicAdmin:               w.publicAdmin,
+		PublicAdmin:               w.settings.PublicAdmin,
 		Lends:                     strings.TrimSpace(*w.publicAddr) != "" || bindAddrRequiresAdminToken(*w.addr),
 		MaxBodyBytes:              *w.maxBodyBytes,
 		Bedrock:                   w.bedrockConfig,
 		ClaudeFableAPIKey:         w.fableAPIKey,
-		IdentityAccountID:         w.identityPin,
+		IdentityAccountID:         w.settings.Identity,
 		// With the Claude socket configured, Claude Code's policy call has no
 		// credential of its own, so its identity must be the named one or a
 		// loud 503, never a fallback account.
@@ -121,7 +127,7 @@ func (w *worker) buildServer(activeGenerationCtx context.Context) {
 		// Named access tokens (PATCHES §43), from the same state dir as the
 		// session store and the box identity. No file means none.
 		AccessTokens:  serveAccessTokens(filepath.Dir(*w.sessionPath), slog.Default()),
-		SharedClients: serveSharedClients(filepath.Dir(*w.sessionPath), os.Getenv(sharedClientsEnv)),
+		SharedClients: w.sharedClients(),
 		// Each account's last automatic claim (PATCHES §93.2), kept for the
 		// next worker generation.
 		AutoResetStateDir: filepath.Dir(*w.sessionPath),

@@ -1020,7 +1020,36 @@ All are on `127.0.0.1:31415` and answer loopback with no token.
 
 ### Settings
 
-The daemon reads these from its environment when it starts.
+A machine has its settings in one file, `config.json` in the state folder (mode 0600), or in the places from before: the environment and flags of the service, `worker-config.json`, `cloud.json`, `admission.json`, the peers file and `servers.json`. The file wins as a whole. Once it is there, nothing in the other places counts, and the daemon names each of them that says something else, in its log and under `sr status`.
+
+`sr config` shows every setting, its value, and where it comes from. `sr config set <key> <value>` and `sr config unset <key>` change the file, and `sr peer` its boxes. On a machine whose settings stand in the places from before, `sr config set` writes nothing: a first file with one key in it would switch off all the others.
+
+| Key | Default | Effect |
+|---|---|---|
+| `listen` | `127.0.0.1:31415` | The private address. One that other machines reach needs an administrator's token first. |
+| `public_listen`, `public_admin` | none, `false` | The address that the internet reaches, and whether named admin tokens are taken there. Over the tailnet they always are. |
+| `token` | none | What this machine's own programs send the daemon. It opens nothing for a caller from elsewhere. It is read from a file: `sr config set token --from <file>`. |
+| `tailscale_access` | nobody | `users` and `tags` whose Tailscale login is an administrator's credential. |
+| `claude_socket`, `identity` | none | The Unix socket for Claude Code (§30), and the account that answers its account calls there. |
+| `claim_resets` | `false` | Whether a saved reset is claimed, or only logged ([Automatic resets](#automatic-resets)). |
+| `start_codex_weeks` | `false` | Whether the daemon starts a Codex week that has not begun (§90). |
+| `memory` | 60% of a Linux machine's, no limit on a Mac | Go's limit for the process, such as `2500MiB`. |
+| `turns` | 6 | Turns at once on one account, before the daemon tunes it. |
+| `claude_code_version`, `log_level` | the built-in one, `info` | The version named in calls about resets. `debug` for more lines. |
+| `accounts.<name>` | | `keep`, a share of the week held back for you (§60). `pinned_only`, for pinned sessions only (§98). `turns`, its own number. |
+| `boxes` | none | Each with `name`, `address`, `pin`, `token`, and if wanted `near` (its Tailscale address), `admin_token` and `shares_clients` (§153). |
+
+Boxes and turns count within two seconds, the rest with the next worker: a deploy, or the command that `sr config set` prints. On a supervised machine do not run `sr daemon restart` for it: that cuts every agent.
+
+A new `token` is taken at once. Each one before it stays good on this machine until the next worker starts, and then the agents that run with it are refused. So to end a token that leaked, ask for a new worker with the command that `sr config set token` prints. Without a `token` in the file, a misspelt key included, every program on this machine gets turns at once with none.
+
+To cut a box off, take its entry out of the file (`sr peer remove <name>`) or blank its `token`. Nothing goes there from then on. A slip in its entry, such as a wrong pin, cuts nothing until the daemon starts again.
+
+An unknown key or a bad value is named, and its default counts. `sr config set` and `sr peer` then write nothing until it is corrected, since they would drop it. Behind another program that writes the file they wait ten seconds and say so. While the file cannot be read at all, the running daemon goes on with what it read last, and a new worker starts on the last good copy (`config.last-good.json`). `sr status`, `sr doctor` and `settings` in the health body say so. With neither, the daemon does not start. Until the supervisor reads the file itself, an address that the service opens is served beside the file's, and it opens the Claude socket that its own environment names.
+
+The shared tokens of the environment (`SUBROUTER_PROXY_TOKEN`, `SUBROUTER_ADMIN_TOKEN`, `SUBROUTER_ACCOUNT_IMPORT_TOKEN`) open nothing beside the file. Each caller has a named token of its own (`subrouter token mint`).
+
+On a machine without the file, the daemon reads these from its environment when it starts.
 
 | Variable | Default | Effect |
 |---|---|---|

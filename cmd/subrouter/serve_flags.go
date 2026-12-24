@@ -15,7 +15,7 @@ import (
 type serveFlags struct {
 	addr, publicAddr, localDataSocket, claudeSocketFlag            *string
 	publicAdminFlag                                                *bool
-	publicAdminFlagSet                                             bool
+	given                                                          map[string]bool
 	shutdownTimeout                                                *time.Duration
 	adminToken, accountImportToken, publicRateLimit, sharingPolicy *string
 	allowUnauthenticatedProxy, requireSessionLeases                *bool
@@ -173,11 +173,7 @@ func (w *worker) readFlags(args []string) error {
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
-	w.publicAdminFlagSet = false
-	flags.Visit(func(f *flag.Flag) {
-		if f.Name == "public-admin" {
-			w.publicAdminFlagSet = true
-		}
-	})
+	w.given = map[string]bool{}
+	flags.Visit(func(f *flag.Flag) { w.given[f.Name] = true })
 	return nil
 }

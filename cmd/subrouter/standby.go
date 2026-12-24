@@ -21,6 +21,7 @@ import (
 	"syscall"
 	"time"
 
+	configfile "github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/fsutil"
 	"github.com/discordwell/subrouter/internal/standby"
 	"github.com/discordwell/subrouter/internal/storepath"
@@ -371,7 +372,7 @@ func parseStandbyConfig(args []string, getenv func(string) string) (standbyConfi
 	}
 	if config.PeersFile == "" {
 		// serve's own default when the variable is unset (PATCHES §121).
-		config.PeersFile = daemonPeersFileIn(config.StateDir)
+		config.PeersFile = configfile.InPlaceOf(daemonPeersFileIn(config.StateDir), config.StateDir)
 	}
 	if config.Tailnet == "" {
 		config.Tailnet = daemonSetting(peerTailnetEnv)
@@ -740,7 +741,7 @@ func (s *standIn) armingVerdict(now time.Time) (bool, string) {
 	switch {
 	case !s.cfg.RemoteUnlocked:
 		return false, standbyRemoteLocked
-	case s.set == nil || !fileExists(s.cfg.PeersFile):
+	case s.set == nil || !configfile.Exists(s.cfg.StateDir) && !fileExists(s.cfg.PeersFile):
 		return false, standbyPeersFileMissing
 	case s.last == nil || now.Sub(s.last.At) >= standbyReadingMaxAge:
 		return false, standbyNoSupervisorReading

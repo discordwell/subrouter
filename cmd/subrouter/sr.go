@@ -173,6 +173,9 @@ Advanced setup:
   sr account repair <id>
                         Replace a broken shared credential in place
   sr doctor             Diagnose login, team, daemon, and credential access
+  sr config             Show this machine's settings and where each comes from
+  sr config set <key> <value>
+                        Change one in config.json; sr config unset <key> undoes it
   sr cleanup            Remove the local daemon (--yes to apply, --purge for credentials)
   sr version            Print build version, commit, and build date
 
@@ -746,6 +749,8 @@ func (r srRunner) run(ctx context.Context, args []string) error {
 	case "help", "-h", "--help":
 		fmt.Fprint(r.out, r.helpText())
 		return nil
+	case "config":
+		return r.config(ctx, args[1:])
 	case "daemon":
 		return runDaemonCommand(ctx, args[1:], r.store, r.out, r.errOut)
 	case "setup":
@@ -821,7 +826,7 @@ func shouldRouteSRCommand(command string) bool {
 		return false
 	// Setup, cleanup and doctor act on this machine, never the remote server,
 	// and so does peer, which edits this daemon's peers file.
-	case "setup", "cleanup", "daemon", "doctor", "login", "logout", "team", "account", "accounts", "storage", "peer", "peers":
+	case "setup", "cleanup", "config", "daemon", "doctor", "login", "logout", "team", "account", "accounts", "storage", "peer", "peers":
 		return false
 	// Upstream's session and error views read this machine's session ledger
 	// and choose their own server. Routed, a Legacy machine handed them to
@@ -1636,6 +1641,7 @@ func (r srRunner) status(ctx context.Context, opts srStatusOptions) error {
 	printAccountCountSummary(r.out, append(rows, r.printBoxes(boxes)...))
 	printKimiCLIOnlyStatusHint(r.out, rows)
 	r.printNeeds(ctx)
+	r.printSettingsNotes(ctx)
 	return nil
 }
 
@@ -1749,6 +1755,7 @@ func (r srRunner) defaultInteractive(ctx context.Context, opts srSwitchOptions) 
 	r.printLocalTable(boxes, rows, notice, true)
 	printAccountCountSummary(r.out, append(rows, r.printBoxes(boxes)...))
 	r.printNeeds(ctx)
+	r.printSettingsNotes(ctx)
 	if allCooked || allBlocked || !hasSwitchableUsageRows(rows) {
 		return nil
 	}

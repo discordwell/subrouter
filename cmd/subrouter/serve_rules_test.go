@@ -78,7 +78,7 @@ func TestServeSetsTheAutoReset(t *testing.T) {
 	}
 	for _, raw := range []string{"2", "true", "on", "off", "Shadow", "real"} {
 		t.Setenv("SUBROUTER_AUTO_RESET", raw)
-		if _, err := autoResetMode(); err == nil || !strings.Contains(err.Error(), "SUBROUTER_AUTO_RESET") {
+		if _, err := (&worker{}).oldForTest(t); err == nil || !strings.Contains(err.Error(), "SUBROUTER_AUTO_RESET") {
 			t.Errorf("SUBROUTER_AUTO_RESET=%q accepted (err %v)", raw, err)
 		}
 	}
@@ -98,7 +98,7 @@ func TestServeSetsTheSelfStartWeek(t *testing.T) {
 	}
 	for _, raw := range []string{"2", "maybe", "disabled"} {
 		t.Setenv("SUBROUTER_SELF_START_WEEK", raw)
-		if _, err := selfStartWeekEnabled(); err == nil || !strings.Contains(err.Error(), "SUBROUTER_SELF_START_WEEK") {
+		if _, err := (&worker{}).oldForTest(t); err == nil || !strings.Contains(err.Error(), "SUBROUTER_SELF_START_WEEK") {
 			t.Errorf("SUBROUTER_SELF_START_WEEK=%q accepted (err %v)", raw, err)
 		}
 	}

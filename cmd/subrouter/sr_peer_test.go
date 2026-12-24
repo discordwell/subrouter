@@ -210,7 +210,7 @@ func TestPeerAddRefusesBadInputBeforeWriting(t *testing.T) {
 // exists, gains the peer within the second it re-reads in, and loses it again.
 func TestARunningDaemonFollowsSrPeerWithoutARestart(t *testing.T) {
 	m := newPeerMachine(t)
-	set := remotePeerSet(io.Discard, m.stateDir, context.Background(), "", nil)
+	set := remotePeerSet(io.Discard, "", m.stateDir, context.Background(), "", nil)
 	if set == nil {
 		t.Fatal("a keyed machine has no peer set")
 	}
@@ -250,7 +250,7 @@ func TestARunningDaemonFollowsSrPeerWithoutARestart(t *testing.T) {
 
 	// The gate still holds: a machine without remote.key keeps no set.
 	isolateGate(t)
-	if remotePeerSet(io.Discard, m.stateDir, context.Background(), "", nil) != nil {
+	if remotePeerSet(io.Discard, "", m.stateDir, context.Background(), "", nil) != nil {
 		t.Fatal("a keyless machine keeps a peer set")
 	}
 }

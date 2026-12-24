@@ -46,6 +46,14 @@ type bodyBudget struct {
 
 var processBodies = &bodyBudget{limit: defaultBodyLimit()}
 
+// SetMemoryLimit is Go's limit for this process, and what the turns may keep under it. serve calls it before any turn.
+func SetMemoryLimit(bytes int64) {
+	debug.SetMemoryLimit(bytes)
+	processBodies.mu.Lock()
+	defer processBodies.mu.Unlock()
+	processBodies.limit = defaultBodyLimit()
+}
+
 func (s Server) bodyBudget() *bodyBudget {
 	if s.bodies != nil {
 		return s.bodies

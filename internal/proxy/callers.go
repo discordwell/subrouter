@@ -4,6 +4,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strings"
 )
 
@@ -66,7 +67,20 @@ func (s Server) needsNoToken(r *http.Request) bool {
 	if _, leased, err := s.resolveSessionLease(r); leased && err == nil {
 		return true // the lease that an administrator gave a sandbox is its token
 	}
-	return s.here(r)
+	if !s.here(r) || s.MachineTokens == nil {
+		return s.here(r)
+	}
+	asked, _ := s.MachineTokens()
+	return !asked
+}
+
+// showsMachineToken reports whether a caller on this machine shows a token of the machine's own.
+func (s Server) showsMachineToken(r *http.Request, bearer string) bool {
+	if !s.here(r) || s.MachineTokens == nil {
+		return false
+	}
+	_, good := s.MachineTokens()
+	return slices.ContainsFunc(good, func(token string) bool { return bearerMatches(bearer, token) })
 }
 
 // administrationIsOpen reports a daemon that takes any caller of its private address as its administrator: one that never

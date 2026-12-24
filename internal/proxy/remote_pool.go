@@ -191,6 +191,8 @@ const DefaultPeerDownGrace = remotePoolDecisionBodyMaxAge
 type RemotePool struct {
 	URL   *url.URL
 	Token string
+	// SharesClients: config.json says that this box's client machines are this daemon's too.
+	SharesClients bool
 	// AllowFrom restricts which callers may spend the peer's accounts. Empty
 	// means open to every caller.
 	//

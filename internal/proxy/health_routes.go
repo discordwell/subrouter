@@ -108,6 +108,11 @@ func (s Server) handleHealth(w http.ResponseWriter, request *http.Request) {
 	if s.ClaudeSocketStatus != nil {
 		payload["claude_socket"] = s.ClaudeSocketStatus()
 	}
+	if s.Settings != nil {
+		if word := s.Settings().word(); word != "" {
+			payload["settings"] = word
+		}
+	}
 	payload["request_bodies"] = s.bodyBudget().status()
 	if s.ClaudeSocketGuard != nil && !s.publicSurface {
 		// The adoption canary: non-zero means a socket session holds a stored

@@ -88,6 +88,10 @@ var (
 	resetAPIBase = "https://api.anthropic.com"
 )
 
+// NameClaudeCodeVersion has the daemon's own requests name this Claude Code; "" is the built-in one. serve calls it before
+// it sends anything.
+func NameClaudeCodeVersion(version string) { ResetClientUserAgent = claudeCodeUserAgent(version) }
+
 // claudeCodeUserAgent is Claude Code's User-Agent for version, or for
 // DefaultClaudeCodeVersion when version is not a plain x.y.z.
 func claudeCodeUserAgent(version string) string {

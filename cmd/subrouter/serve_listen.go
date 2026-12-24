@@ -54,7 +54,16 @@ func (w *worker) startPublicListener() error {
 	// Also not wrapped in multiTenantHandler: tenant routing would put /t/<key>/
 	// surfaces on the internet, and the rule for this listener is that anything
 	// not explicitly public is absent.
-	if publicListenAddr := strings.TrimSpace(*w.publicAddr); publicListenAddr != "" {
+	// A supervisor holds the port itself and hands connections over.
+	inherited, err := inheritedListenerNamed(publicListenerFDEnv)
+	if err != nil {
+		return fmt.Errorf("public listener: %w", err)
+	}
+	publicListenAddr := strings.TrimSpace(*w.publicAddr)
+	if publicListenAddr == "" && inherited != nil {
+		publicListenAddr = w.openedBefore.public
+	}
+	if publicListenAddr != "" {
 		// The public listener needs its OWN refusal: the guards of the private one key on
 		// --addr and never see this second listener at all.
 		if err := publicListenerRefusal(publicListenAddr, w.anyToken()); err != nil {
@@ -83,24 +92,106 @@ func (w *worker) startPublicListener() error {
 		// commonest question is "what is this box's pin".
 		slog.Info("subrouter public listener",
 			"addr", publicListenAddr, "fingerprint", identity.Fingerprint)
-		// A supervisor holds the port itself and hands connections over.
-		publicListener, err := inheritedListenerNamed(publicListenerFDEnv)
-		if err == nil && publicListener == nil {
-			publicListener, err = (&net.ListenConfig{Control: setReusePort}).
-				Listen(context.Background(), "tcp", publicListenAddr)
+		// Certificates come from TLSConfig, so the file arguments are empty.
+		serve := func(listener net.Listener) error { return w.publicServer.ServeTLS(listener, "", "") }
+		if inherited != nil {
+			go sayWhyItStopped(serve, inherited, "public", publicListenAddr)
 		}
-		if err != nil {
-			return fmt.Errorf("public listener %s: %w", publicListenAddr, err)
-		}
-		go func() {
-			// Certificates come from TLSConfig, so the file arguments are empty.
-			if err := w.publicServer.ServeTLS(publicListener, "", ""); err != nil &&
-				!errors.Is(err, http.ErrServerClosed) {
-				slog.Error("public listener stopped, and no other machine reaches this one", "do", "restart the daemon", "addr", publicListenAddr, "error", err)
+		if inherited == nil || publicListenAddr != w.openedBefore.public {
+			own, err := openShared(publicListenAddr)
+			switch {
+			case err == nil:
+				w.serveUntilLeaving(serve, own, "public")
+			case inherited == nil:
+				return fmt.Errorf("public listener %s: %w", publicListenAddr, err)
+			default:
+				slog.Error("the new public address cannot be opened; the one of the service file is served", "addr", publicListenAddr, "error", err)
 			}
-		}()
+		}
 	}
 	return nil
+}
+
+func sayWhyItStopped(serve func(net.Listener) error, listener net.Listener, which, address string) {
+	if err := serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) && !errors.Is(err, net.ErrClosed) {
+		slog.Error(which+" listener stopped", "do", "restart the daemon", "addr", address, "error", err)
+	}
+}
+
+// serveUntilLeaving serves an address that this worker opened itself. The next worker has opened it too by the time that this one
+// is told to leave, and what comes then is that one's: what a supervisor hands over goes there as well.
+func (w *worker) serveUntilLeaving(serve func(net.Listener) error, listener net.Listener, which string) {
+	listener = closedTwice{listener}
+	go sayWhyItStopped(serve, listener, which, listener.Addr().String())
+	go func() {
+		<-w.server.Lifecycle.Leaving()
+		_ = listener.Close()
+	}()
+}
+
+// closedTwice is a listener that two may close. http.Server.Shutdown closes it as well, and would report the second close as its own
+// failure: shutdownOnSignal then waits neither for the turns on websockets nor for a login that is being renewed.
+type closedTwice struct{ net.Listener }
+
+func (l closedTwice) Close() error {
+	if err := l.Listener.Close(); !errors.Is(err, net.ErrClosed) {
+		return err
+	}
+	return nil
+}
+
+// openShared opens an address that the worker before this one may still hold.
+func openShared(address string) (net.Listener, error) {
+	return (&net.ListenConfig{Control: setReusePort}).Listen(context.Background(), "tcp", address)
+}
+
+// startNewAddress serves the private address of config.json beside the one that a supervisor or systemd opened, when they
+// differ: a change of address needs a new worker and no restart. An address that cannot be opened is said, and costs nothing
+// that was served before.
+func (w *worker) startNewAddress(server *http.Server, guard listenerGuard) {
+	inherited := w.supervised || strings.TrimSpace(os.Getenv("LISTEN_FDS")) != ""
+	before, listen := w.openedBefore.listen, w.settings.Listen
+	if !w.fromFile || !inherited || listen == before {
+		return
+	}
+	cannot := func(why error) {
+		slog.Error("the private address of config.json is not opened; the one of the service file is served", "addr", listen, "error", why)
+	}
+	if before == "" {
+		cannot(errors.New("it may be the supervisor's own, which cannot be told"))
+		return
+	}
+	go func() {
+		// A supervisor opens its address once its first worker is ready. Until then even another address may be in its way, as
+		// 127.0.0.1 is in that of 0.0.0.0, and a supervisor that finds its address taken ends.
+		for !tcpAnswers(before) {
+			select {
+			case <-w.server.Lifecycle.Leaving():
+				return
+			case <-time.After(100 * time.Millisecond):
+			}
+		}
+		listener, err := openShared(listen)
+		if err != nil {
+			cannot(err)
+			return
+		}
+		if err := guard(listener.Addr()); err != nil {
+			_ = listener.Close()
+			cannot(err)
+			return
+		}
+		w.serveUntilLeaving(server.Serve, listener, "private")
+	}()
+}
+
+func tcpAnswers(address string) bool {
+	conn, err := net.DialTimeout("tcp", address, time.Second)
+	if err != nil {
+		return false
+	}
+	_ = conn.Close()
+	return true
 }
 
 // The guard is a fixed parameter on every serving entry point, ahead of the

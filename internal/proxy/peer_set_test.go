@@ -8,10 +8,12 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/session"
 )
 
@@ -262,4 +264,48 @@ func TestAReloadKeepsEachPeersHoldsFileItsOwn(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(f.dir, "peer-holds-a.json")); err == nil {
 		t.Fatal("a wrote a second holds file")
 	}
+}
+
+// config.json as serve reads it while it runs, for the boxes and the turns. A box that was removed does not come back when the
+// file breaks: on 2026-12-23 the copy of the worker's start counted then, with the box in it.
+func TestABrokenConfigJSONLeavesTheBoxesAndTurnsThatRun(t *testing.T) {
+	f := &peerFileFixture{t: t, dir: t.TempDir(), logs: &syncBuffer{}}
+	f.path = config.PathIn(f.dir)
+	box := func(name string) string {
+		return fmt.Sprintf(`{"name":%q,"address":"https://%s.example.com:31416","token":"t","pin":%q}`, name, name, strings.Repeat("ab", 32))
+	}
+	f.writeRaw(config.FileName, `{"turns":12,"boxes":[`+box("one")+`,`+box("two")+`]}`)
+	if err := config.KeepGood(f.dir); err != nil { // serve's start
+		t.Fatal(err)
+	}
+	f.set = NewPeerSet(PeerSetConfig{Path: f.path, Source: f.path, Logger: slogTo(f.logs)})
+	f.set.every = 0
+	f.set.next.Store(0)
+	control := &admissionControl{limits: defaultAdmissionLimits()}
+	limits := newAdmissionLimitsFile(f.path, control, slogTo(f.logs))
+	runs := func(when string, turns int, want ...string) {
+		t.Helper()
+		var names []string
+		peers, _ := f.set.Peers()
+		for _, peer := range peers {
+			names = append(names, peer.Name)
+		}
+		limits.poll()
+		if !slices.Equal(names, want) || control.limits.Limit != turns {
+			t.Errorf("%s: boxes %v and %d turns, want %v and %d\n%s", when, names, control.limits.Limit, want, turns, f.logs.String())
+		}
+	}
+	runs("at the start", 12, "one", "two")
+	two := f.peer("two")
+	f.writeRaw(config.FileName, `{"turns":9,"boxes":[`+box("two")+`]}`)
+	runs("without one", 9, "two")
+	f.writeRaw(config.FileName, `{"turns":9,"boxes":[`)
+	runs("torn", 9, "two")
+	f.writeRaw(config.FileName, `{"turns":9,"boxes":[`+strings.Replace(box("two"), "abab", "ab-b", 1)+`]}`)
+	runs("with a slip in the pin", 9, "two")
+	if f.peer("two") != two {
+		t.Error("the box is another one than before: its holds and its connections are gone")
+	}
+	f.writeRaw(config.FileName, `{"boxes":[]}`)
+	runs("with no box", config.DefaultTurns)
 }

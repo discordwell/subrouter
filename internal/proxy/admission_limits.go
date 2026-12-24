@@ -10,10 +10,12 @@ import (
 	"io/fs"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/budget"
+	"github.com/discordwell/subrouter/internal/config"
 )
 
 // admissionLimits sizes the admission gate. One value is swapped whole under
@@ -150,6 +152,17 @@ func parseAdmissionLimits(data []byte) (admissionLimits, error) {
 	return limits, nil
 }
 
+// TurnsIn is what an admission.json says of the turns at once: on any account, and on single ones. found is false for a file
+// that is not there or not usable.
+func TurnsIn(path string) (turns int, own map[string]int, found bool) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return 0, nil, false
+	}
+	limits, err := parseAdmissionLimits(data)
+	return limits.Limit, limits.PerAccount, err == nil
+}
+
 // parseAdmissionOverrides trims and names each key of a per_model or
 // per_account table; each limit must be at least 1.
 func parseAdmissionOverrides(field string, raw map[string]int, name func(string) string) (map[string]int, error) {
@@ -172,6 +185,22 @@ func parseAdmissionOverrides(field string, raw map[string]int, name func(string)
 		out[named] = limit
 	}
 	return out, nil
+}
+
+// configLimits is what config.json says of the gate: turns, and an account's own.
+func configLimits(stateDir string) (admissionLimits, error) {
+	settings, _, _, err := config.Now(stateDir)
+	limits := defaultAdmissionLimits()
+	limits.Limit = settings.Turns
+	for name, account := range settings.Accounts {
+		if account.Turns > 0 {
+			if limits.PerAccount == nil {
+				limits.PerAccount = map[string]int{}
+			}
+			limits.PerAccount[name] = account.Turns
+		}
+	}
+	return limits, err
 }
 
 // setLimits puts next in force and returns the limits it replaced. A bucket
@@ -241,6 +270,11 @@ func (f *admissionLimitsFile) poll() {
 	f.seen = seen
 	next := defaultAdmissionLimits()
 	switch {
+	case filepath.Base(f.path) == config.FileName:
+		if next, err = configLimits(filepath.Dir(f.path)); err != nil {
+			f.logger.Error("the turns of config.json cannot be read; keeping the limits in force", "error", err)
+			return
+		}
 	case errors.Is(err, fs.ErrNotExist):
 	case err != nil:
 		f.logger.Error("admission limits file unreadable; keeping the limits in force", "path", f.path, "error", err)
@@ -269,7 +303,8 @@ func watchAdmissionLimits(ctx context.Context, file *admissionLimitsFile, every 
 	}
 }
 
-// StartAdmission puts the admission limits at path in force, then, while
+// StartAdmission puts the admission limits at path, which is admission.json or
+// config.json, in force, then, while
 // ctx lives, re-reads them, so a change takes effect with no restart, tunes
 // the Claude buckets and logs the gate's minute lines.
 func (r *AccountRef) StartAdmission(ctx context.Context, path string, logger *slog.Logger) {

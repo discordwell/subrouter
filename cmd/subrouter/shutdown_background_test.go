@@ -1,7 +1,9 @@
 package main
 
 import (
+	"net"
 	"net/http"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -15,7 +17,48 @@ import (
 // refresh token. shutdownOnSignal returns only once that work is done, or at
 // the shutdown deadline.
 func TestShutdownOnSignalWaitsForBackgroundWork(t *testing.T) {
-	lifecycle := proxy.NewLifecycle()
+	t.Run("on an address of the supervisor's", func(t *testing.T) {
+		requireWaitForBackgroundWork(t, proxy.NewLifecycle(), &http.Server{})
+	})
+	// An address that the worker opened itself is closed as it is told to leave, and by the server's shutdown again. Between the two
+	// Serve has not come back yet.
+	t.Run("on an address of its own", func(t *testing.T) {
+		w := &worker{server: proxy.Server{Lifecycle: proxy.NewLifecycle()}}
+		server, own := &http.Server{}, &slowToClose{closed: make(chan struct{}, 2), accept: make(chan struct{})}
+		w.serveUntilLeaving(server.Serve, own, "private")
+		<-own.accept
+		w.server.Lifecycle.Retire()
+		<-own.closed
+		requireWaitForBackgroundWork(t, w.server.Lifecycle, server)
+	})
+}
+
+// slowToClose is a listener whose Accept comes back with the second close alone.
+type slowToClose struct {
+	closed, accept chan struct{}
+	closes         atomic.Int32
+}
+
+func (l *slowToClose) Accept() (net.Conn, error) {
+	close(l.accept)
+	for l.closes.Load() < 2 {
+		time.Sleep(time.Millisecond)
+	}
+	return nil, net.ErrClosed
+}
+
+func (l *slowToClose) Close() error {
+	defer func() { l.closed <- struct{}{} }()
+	if l.closes.Add(1) > 1 {
+		return net.ErrClosed
+	}
+	return nil
+}
+
+func (l *slowToClose) Addr() net.Addr { return &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 31415} }
+
+func requireWaitForBackgroundWork(t *testing.T, lifecycle *proxy.Lifecycle, server *http.Server) {
+	t.Helper()
 	release := make(chan struct{})
 	finished := make(chan struct{})
 	if !lifecycle.StartBackground(func() {
@@ -28,7 +71,7 @@ func TestShutdownOnSignalWaitsForBackgroundWork(t *testing.T) {
 	errCh <- nil
 	returned := make(chan error, 1)
 	go func() {
-		returned <- shutdownOnSignal(&http.Server{}, nil, lifecycle, syscall.SIGTERM, time.Minute, nil, errCh)
+		returned <- shutdownOnSignal(server, nil, lifecycle, syscall.SIGTERM, time.Minute, nil, errCh)
 	}()
 	select {
 	case err := <-returned:

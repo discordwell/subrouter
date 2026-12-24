@@ -4,7 +4,6 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -19,8 +18,6 @@ import (
 
 // serveAccounts is the accounts of this daemon and the scheduler that ranks them.
 type serveAccounts struct {
-	reservedAccounts  map[string]float64
-	identityPin       string
 	accountRef        *proxy.AccountRef
 	accountGeneration uint64
 	initialAccounts   []accounts.Account
@@ -32,16 +29,6 @@ type serveAccounts struct {
 
 // openAccounts opens the logins and seeds the scheduler. It sends nothing to a provider.
 func (w *worker) openAccounts() (err error) {
-	// Start anyway, and complain. A malformed holdout must never be the reason
-	// the daemon is not listening: that turns a typo into the same outage the
-	// holdout exists to keep you out of, and takes the tooling to diagnose it
-	// down at the same time.
-	var reserveProblems []string
-	w.reservedAccounts, reserveProblems = accountReserves(os.Getenv("SUBROUTER_RESERVED_ACCOUNTS"))
-	for _, problem := range reserveProblems {
-		slog.Default().Error("SUBROUTER_RESERVED_ACCOUNTS is malformed; starting without that holdout", "problem", problem)
-	}
-
 	// Serving must not perform the account manager's one-time legacy-store
 	// migration. Account-manager commands own that import, while a daemon
 	// startup may only inspect the effective source and enforce isolation.
@@ -57,8 +44,6 @@ func (w *worker) openAccounts() (err error) {
 	codexStore.RequireIsolatedOAuth = true
 	claudeStore := agentclaude.DefaultStoreForReadOnlyInspection()
 	oauthSources := []proxy.OAuthAccountSource{agentkimi.ServingStore(), agentgrok.DefaultStore()}
-	// The Claude control plane's identity (internal/proxy/control_plane.go).
-	w.identityPin = strings.TrimSpace(os.Getenv("SUBROUTER_IDENTITY_ACCOUNT"))
 	var credentialRevision uint64
 	if w.credentialBroker == nil {
 		w.accountRef, err = proxy.OpenAccountRefWithSources(context.Background(), codexStore, claudeStore, &http.Client{
@@ -74,9 +59,9 @@ func (w *worker) openAccounts() (err error) {
 		// carries it.
 		w.accountRef.EnableClaudeResetFallback(time.Hour)
 		// PATCHES §98, before any sweep or pass can start.
-		if pinOnly := pinOnlyAccounts(os.Getenv("SUBROUTER_PIN_ONLY_ACCOUNTS")); len(pinOnly) > 0 {
+		if pinOnly := w.pinnedOnly(); len(pinOnly) > 0 {
 			w.accountRef.SetPinOnlyAccounts(pinOnly)
-			slog.Default().Warn("SUBROUTER_PIN_ONLY_ACCOUNTS: these accounts take pinned sessions only; the pool places no new session, failover or refugee on them and claims none of their resets",
+			slog.Default().Warn("these accounts take pinned sessions only; the pool places no new session, failover or refugee on them and claims none of their resets",
 				"accounts", strings.Join(pinOnly, ","))
 		}
 		var generation, revision uint64

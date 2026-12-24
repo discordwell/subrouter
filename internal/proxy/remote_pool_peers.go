@@ -8,10 +8,14 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/discordwell/subrouter/internal/config"
 )
 
 // N peers (PATCHES §31, D0; owner rule P7): a deciding daemon ranks its own
@@ -320,6 +324,9 @@ func RemotePeerNameValid(name string) bool {
 // and arm no peer.
 type RemotePeersFile struct {
 	Peers []RemotePeerEntry `json:"peers"`
+	// Problems is what in config.json does not count.
+	Problems   []string `json:"-"`
+	fromConfig bool
 }
 
 type RemotePeerEntry struct {
@@ -328,6 +335,41 @@ type RemotePeerEntry struct {
 	Token       string `json:"token"`
 	Fingerprint string `json:"fingerprint,omitempty"`
 	Allow       string `json:"allow,omitempty"`
+	// Near and SharesClients stand in config.json alone. For a peers file they are SUBROUTER_PEER_TAILNET and
+	// SUBROUTER_SHARED_CLIENTS.
+	Near          string `json:"-"`
+	SharesClients bool   `json:"-"`
+}
+
+// configPeers is the boxes of config.json, for the daemon and for the stand-in alike.
+func configPeers(path string) (RemotePeersFile, error) {
+	settings, problems, broken, err := config.Now(filepath.Dir(path))
+	if err != nil {
+		return RemotePeersFile{}, err
+	}
+	if broken != nil {
+		problems = append(slices.Clone(problems), broken.Error()+"; what it said before counts")
+	}
+	file := RemotePeersFile{fromConfig: true, Problems: problems}
+	for _, box := range settings.Boxes {
+		file.Peers = append(file.Peers, RemotePeerEntry{Name: box.Name, URL: box.Address, Token: string(box.Token), Fingerprint: box.Pin,
+			Near: box.Near, SharesClients: box.SharesClients})
+	}
+	return file, nil
+}
+
+// tailnet is the boxes' Tailscale addresses as SUBROUTER_PEER_TAILNET would name them, or what that setting says.
+func (file RemotePeersFile) TailnetOr(setting string) string {
+	if !file.fromConfig {
+		return setting
+	}
+	var all []string
+	for _, entry := range file.Peers {
+		if entry.Near != "" {
+			all = append(all, entry.Name+"="+entry.Near)
+		}
+	}
+	return strings.Join(all, ",")
 }
 
 // LoadRemotePeersFile reads the peers file and builds its peers
@@ -344,7 +386,12 @@ func LoadRemotePeersFile(path string) ([]*RemotePool, error) {
 // tighter (the remote.key rule), at most 64 KiB of strict JSON
 // {"peers":[{name,url,token,fingerprint,allow}]}. Errors never quote the
 // file's contents.
+//
+// In place of a peers file it takes config.json, whose boxes are the same record.
 func ReadRemotePeersFile(path string) (RemotePeersFile, error) {
+	if filepath.Base(path) == config.FileName {
+		return configPeers(path)
+	}
 	body, err := readPrivateFile(path, "remote peers file", remotePeersFileMaxBytes)
 	if err != nil {
 		return RemotePeersFile{}, err
@@ -416,6 +463,9 @@ func decodeStrictJSON(body []byte, v any, what, allowed string) error {
 // operator did not write down.
 func (file RemotePeersFile) Pools() ([]*RemotePool, error) {
 	if len(file.Peers) == 0 {
+		if file.fromConfig {
+			return nil, nil
+		}
 		return nil, errors.New("remote peers file lists no peers")
 	}
 	if len(file.Peers) > remotePeersMax {
@@ -442,7 +492,9 @@ func (file RemotePeersFile) Pools() ([]*RemotePool, error) {
 			return nil, fmt.Errorf("remote peers file entry %d (%s): field url duplicates an earlier peer", i, name)
 		}
 		urls[identity] = true
-		peers = append(peers, p.WithFingerprint(entry.Fingerprint).WithName(name))
+		p = p.WithFingerprint(entry.Fingerprint).WithName(name)
+		p.SharesClients = entry.SharesClients
+		peers = append(peers, p)
 	}
 	return peers, nil
 }

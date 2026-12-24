@@ -161,7 +161,7 @@ func resetRemoteGateCache() {
 // peers file (the single-peer variables then apply, unchanged:
 // remotePoolFromEnv).
 func remotePeersFromEnv(warn io.Writer, stateDir string) []*proxy.RemotePool {
-	set := remotePeerSet(warn, stateDir, context.Background(), "", nil)
+	set := remotePeerSet(warn, "", stateDir, context.Background(), "", nil)
 	if set == nil {
 		return nil
 	}
