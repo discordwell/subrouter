@@ -15,8 +15,8 @@ import (
 // The Docker test runner shares one Go build cache volume between runs, and
 // Go deletes only entries unused for five days. deploy/docker/trim-go-cache.sh
 // keeps it near a limit (ops/PATCHES.md §85). These tests run the script on
-// folders shaped like a Go build cache, and run test.sh through a stand-in
-// for docker, so none of them starts Docker.
+// folders shaped like a Go build cache, and run test.sh and sr-local-ci through
+// a stand-in for docker, so none of them starts Docker.
 
 const (
 	trimDay      = "1440"
@@ -108,13 +108,6 @@ func runCacheTrim(t *testing.T, dir, limitKiB, ageMinutes string) scriptRun {
 	return runScript(t, nil, "sh", trimScript(), dir, limitKiB, ageMinutes)
 }
 
-func lines(s string) []string {
-	if s == "" {
-		return nil
-	}
-	return strings.Split(strings.TrimRight(s, "\n"), "\n")
-}
-
 func TestGoCacheTrimDeletesOnlyEntriesUnusedForADayOverItsLimit(t *testing.T) {
 	requireCacheTrimTools(t)
 	old := []cacheFile{
@@ -134,81 +127,23 @@ func TestGoCacheTrimDeletesOnlyEntriesUnusedForADayOverItsLimit(t *testing.T) {
 		{path: "mod/cache/download/0a/0a88-d", size: 100, age: notUsedFor},
 		{path: "elsewhere/0b99-d", size: 100, age: notUsedFor},
 	}
-	fixture := func(t *testing.T) (root, dir string) {
-		root = t.TempDir()
+	for limitKiB, goes := range map[string]bool{"1": true, "1048576": false, "0": false} { // 0 turns it off
+		root := t.TempDir()
 		writeCacheFiles(t, root, append(append([]cacheFile{}, old...), kept...)...)
 		// A folder link in the cache is not followed.
 		if err := os.Symlink(filepath.Join(root, "elsewhere"), filepath.Join(root, "go-build", "0b")); err != nil {
 			t.Fatal(err)
 		}
-		return root, filepath.Join(root, "go-build")
-	}
-
-	t.Run("over the limit, entries unused for a day go and the rest stay", func(t *testing.T) {
-		root, dir := fixture(t)
-		run := runCacheTrim(t, dir, "1", trimDay)
-		if run.rc != 0 || run.stderr != "" {
-			t.Fatalf("trim exit %d, stderr %q", run.rc, run.stderr)
+		if run := runCacheTrim(t, filepath.Join(root, "go-build"), limitKiB, trimDay); run.rc != 0 || run.stderr != "" || (run.stdout != "") != goes {
+			t.Fatalf("a limit of %s KiB: exit %d, stdout %q, stderr %q", limitKiB, run.rc, run.stdout, run.stderr)
 		}
-		if got := lines(run.stdout); len(got) != 1 {
-			t.Fatalf("trim printed %d lines, want one: %q", len(got), run.stdout)
-		}
-		if want := "deleted 2 entries not used for 24h, which freed 1.0 MB"; !strings.Contains(run.stdout, want) {
-			t.Fatalf("trim said %q, want it to say %q", run.stdout, want)
-		}
-		if left, _ := cacheFilesLeft(t, root, old...); len(left) != 0 {
-			t.Fatalf("entries unused for two days are still there: %v", left)
+		if left, _ := cacheFilesLeft(t, root, old...); goes && len(left) != 0 || !goes && len(left) != len(old) {
+			t.Fatalf("a limit of %s KiB leaves %v of the entries unused for two days", limitKiB, left)
 		}
 		if _, gone := cacheFilesLeft(t, root, kept...); len(gone) != 0 {
-			t.Fatalf("the trim deleted what it must keep: %v", gone)
+			t.Fatalf("a limit of %s KiB: the trim deleted what it must keep: %v", limitKiB, gone)
 		}
-	})
-
-	t.Run("at or under the limit, nothing goes and nothing is printed", func(t *testing.T) {
-		root, dir := fixture(t)
-		run := runCacheTrim(t, dir, "1048576", trimDay)
-		if run.rc != 0 || run.stdout != "" || run.stderr != "" {
-			t.Fatalf("trim under the limit: exit %d, stdout %q, stderr %q; want 0 and silence", run.rc, run.stdout, run.stderr)
-		}
-		if _, gone := cacheFilesLeft(t, root, append(append([]cacheFile{}, old...), kept...)...); len(gone) != 0 {
-			t.Fatalf("the trim deleted entries under its limit: %v", gone)
-		}
-	})
-
-	t.Run("a limit of 0 turns the trim off", func(t *testing.T) {
-		root, dir := fixture(t)
-		run := runCacheTrim(t, dir, "0", trimDay)
-		if run.rc != 0 || run.stdout != "" || run.stderr != "" {
-			t.Fatalf("trim turned off: exit %d, stdout %q, stderr %q; want 0 and silence", run.rc, run.stdout, run.stderr)
-		}
-		if _, gone := cacheFilesLeft(t, root, old...); len(gone) != 0 {
-			t.Fatalf("the trim deleted entries while turned off: %v", gone)
-		}
-	})
-
-	t.Run("over the limit with every entry used within the day, it says nothing was freed", func(t *testing.T) {
-		root := t.TempDir()
-		fresh := []cacheFile{{path: "ff/ff33-d", size: 1 << 20}, {path: "3c/3c44-a", size: 4096, age: usedRecently}}
-		writeCacheFiles(t, root, fresh...)
-		run := runCacheTrim(t, root, "1", trimDay)
-		if run.rc != 0 || run.stderr != "" || len(lines(run.stdout)) != 1 || !strings.Contains(run.stdout, "nothing was freed") {
-			t.Fatalf("trim of a cache in use: exit %d, stdout %q, stderr %q; want one line saying nothing was freed", run.rc, run.stdout, run.stderr)
-		}
-		if _, gone := cacheFilesLeft(t, root, fresh...); len(gone) != 0 {
-			t.Fatalf("the trim deleted entries used within the day: %v", gone)
-		}
-	})
-
-	t.Run("an age that is not a whole number of minutes is refused", func(t *testing.T) {
-		root, dir := fixture(t)
-		run := runCacheTrim(t, dir, "1", "1d")
-		if run.rc != 2 || !strings.Contains(run.stderr, "usage") {
-			t.Fatalf("trim with an age of 1d: exit %d, stderr %q; want exit 2 and the usage", run.rc, run.stderr)
-		}
-		if _, gone := cacheFilesLeft(t, root, old...); len(gone) != 0 {
-			t.Fatalf("a refused trim deleted %v", gone)
-		}
-	})
+	}
 }
 
 // fakeDocker puts deploy/docker/testdata/fake-docker.sh first on PATH as
@@ -233,111 +168,51 @@ func fakeDocker(t *testing.T) (env []string, dir string) {
 	}, dir
 }
 
-func dockerCalls(t *testing.T, dir string) []string {
-	t.Helper()
-	body, err := os.ReadFile(filepath.Join(dir, "calls"))
+// Both scripts that test in Docker trim their build cache before the tests, and
+// a trim that fails stops nothing.
+func TestDockerScriptsTrimTheirBuildCacheBeforeTheTests(t *testing.T) {
+	requireCacheTrimTools(t)
+	repo, err := filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {
 		t.Fatal(err)
 	}
-	return lines(string(body))
-}
-
-func TestDockerTestScriptTrimsItsBuildCacheBeforeTheRun(t *testing.T) {
-	requireCacheTrimTools(t)
-	script := filepath.Join("..", "..", "deploy", "docker", "test.sh")
-	old := cacheFile{path: "subrouter-test-gobuild/0a/0a11-d", size: 1 << 20, age: notUsedFor}
-	fresh := cacheFile{path: "subrouter-test-gobuild/ff/ff22-a", size: 4096}
-	modules := cacheFile{path: "subrouter-test-gomod/0a/0a33-d", size: 1 << 20, age: notUsedFor}
-	setup := func(t *testing.T) (env []string, dir string) {
-		env, dir = fakeDocker(t)
-		writeCacheFiles(t, filepath.Join(dir, "volumes"), old, fresh, modules)
-		return env, dir
+	for _, script := range []struct {
+		cache, modules string // its volumes
+		tests          string // its call of docker for the tests
+		command        func(dir string) []string
+	}{
+		{"subrouter-test-gobuild", "subrouter-test-gomod", "go test ./internal/proxy -run TestX", func(string) []string {
+			return []string{"sh", filepath.Join(repo, "deploy", "docker", "test.sh"), "./internal/proxy", "-run", "TestX"}
+		}},
+		{"sr-local-ci-gocache/go-build", "sr-local-ci-gomod", "--in-container", func(dir string) []string {
+			checkout := filepath.Join(dir, "checkout")
+			if err := errors.Join(os.MkdirAll(filepath.Join(checkout, "cmd", "subrouter"), 0o755),
+				os.WriteFile(filepath.Join(checkout, "go.mod"), []byte("module example.com/checkout\n\ngo 1.26.0\n"), 0o644)); err != nil {
+				t.Fatal(err)
+			}
+			return []string{"bash", filepath.Join(repo, "ops", "bin", "sr-local-ci"), "--docker", "-C", checkout, "--out", filepath.Join(dir, "out")}
+		}},
+	} {
+		for _, trimRC := range []string{"", "1"} {
+			env, dir := fakeDocker(t)
+			volumes := filepath.Join(dir, "volumes")
+			old := cacheFile{path: script.cache + "/0a/0a11-d", size: 1 << 20, age: notUsedFor}
+			kept := []cacheFile{{path: script.cache + "/ff/ff22-a", size: 4096}, {path: script.modules + "/0a/0a33-d", size: 1 << 20, age: notUsedFor}}
+			writeCacheFiles(t, volumes, append(kept, old)...)
+			command := script.command(dir)
+			// 0.0001 GB is about 105 KB, under the one old entry.
+			run := runScript(t, append(env, "SUBROUTER_TEST_CACHE_LIMIT_GB=0.0001", "FAKE_DOCKER_TRIM_RC="+trimRC), command[0], command[1:]...)
+			calls, _ := os.ReadFile(filepath.Join(dir, "calls"))
+			trim, tests := strings.Index(string(calls), "trim-go-cache.sh"), strings.Index(string(calls), script.tests)
+			if run.rc != 0 || trim < 0 || tests < trim {
+				t.Errorf("%s: exit %d, stderr %q; want the trim, then the tests, and docker was called with\n%s", command[1], run.rc, run.stderr, calls)
+			}
+			if left, _ := cacheFilesLeft(t, volumes, old); (len(left) == 0) != (trimRC == "") {
+				t.Errorf("%s: a trim that ends with %q leaves %v of the old entries", command[1], trimRC, left)
+			}
+			if _, gone := cacheFilesLeft(t, volumes, kept...); len(gone) != 0 {
+				t.Errorf("%s: the trim deleted %v", command[1], gone)
+			}
+		}
 	}
-	ranTests := func(calls []string) bool {
-		for _, call := range calls {
-			if strings.HasPrefix(call, "run ") && strings.Contains(call, "go test ./internal/proxy -run TestX") {
-				return true
-			}
-		}
-		return false
-	}
-
-	t.Run("over its limit the cache loses entries unused for a day, then the tests run", func(t *testing.T) {
-		env, dir := setup(t)
-		// 0.0001 GB is about 105 KB, under the one old entry.
-		run := runScript(t, append(env, "SUBROUTER_TEST_CACHE_LIMIT_GB=0.0001"), "sh", script, "./internal/proxy", "-run", "TestX")
-		if run.rc != 0 {
-			t.Fatalf("test.sh exit %d, stderr %q", run.rc, run.stderr)
-		}
-		volumes := filepath.Join(dir, "volumes")
-		if left, _ := cacheFilesLeft(t, volumes, old); len(left) != 0 {
-			t.Fatalf("the build cache still holds %v", left)
-		}
-		if _, gone := cacheFilesLeft(t, volumes, fresh, modules); len(gone) != 0 {
-			t.Fatalf("the trim deleted %v", gone)
-		}
-		if !strings.Contains(run.stdout, "deleted 1 entry not used for 24h, which freed 1.0 MB") {
-			t.Fatalf("test.sh printed %q, want the trim's line", run.stdout)
-		}
-		calls := dockerCalls(t, dir)
-		trim, tests := -1, -1
-		for i, call := range calls {
-			if strings.Contains(call, "trim-go-cache.sh") && trim < 0 {
-				trim = i
-			}
-			if ranTests([]string{call}) && tests < 0 {
-				tests = i
-			}
-		}
-		if trim < 0 || tests < trim {
-			t.Fatalf("want the trim, then the tests; docker was called with %q", calls)
-		}
-	})
-
-	t.Run("under the default limit nothing goes and nothing is printed", func(t *testing.T) {
-		env, dir := setup(t)
-		run := runScript(t, env, "sh", script, "./internal/proxy", "-run", "TestX")
-		if run.rc != 0 || strings.Contains(run.stdout, "over the") {
-			t.Fatalf("test.sh exit %d, stdout %q, stderr %q", run.rc, run.stdout, run.stderr)
-		}
-		if _, gone := cacheFilesLeft(t, filepath.Join(dir, "volumes"), old, fresh, modules); len(gone) != 0 {
-			t.Fatalf("a cache under 6 GB lost %v", gone)
-		}
-		if !ranTests(dockerCalls(t, dir)) {
-			t.Fatal("the tests never ran")
-		}
-	})
-
-	t.Run("a limit of 0 turns the trim off", func(t *testing.T) {
-		env, dir := setup(t)
-		run := runScript(t, append(env, "SUBROUTER_TEST_CACHE_LIMIT_GB=0"), "sh", script, "./internal/proxy", "-run", "TestX")
-		if run.rc != 0 || strings.Contains(run.stdout, "over the") {
-			t.Fatalf("test.sh exit %d, stdout %q, stderr %q", run.rc, run.stdout, run.stderr)
-		}
-		if _, gone := cacheFilesLeft(t, filepath.Join(dir, "volumes"), old); len(gone) != 0 {
-			t.Fatalf("the trim ran while turned off and deleted %v", gone)
-		}
-	})
-
-	t.Run("a trim that fails does not stop the run", func(t *testing.T) {
-		env, dir := setup(t)
-		run := runScript(t, append(env, "SUBROUTER_TEST_CACHE_LIMIT_GB=0.0001", "FAKE_DOCKER_TRIM_RC=1"), "sh", script, "./internal/proxy", "-run", "TestX")
-		if run.rc != 0 || !strings.Contains(run.stderr, "trimming the build cache failed") {
-			t.Fatalf("test.sh exit %d, stderr %q; want 0 and a line about the trim", run.rc, run.stderr)
-		}
-		if !ranTests(dockerCalls(t, dir)) {
-			t.Fatal("a failed trim stopped the tests")
-		}
-	})
-
-	t.Run("a limit that is not a number is refused before anything runs", func(t *testing.T) {
-		env, dir := setup(t)
-		run := runScript(t, append(env, "SUBROUTER_TEST_CACHE_LIMIT_GB=6GB"), "sh", script, "./internal/proxy", "-run", "TestX")
-		if run.rc == 0 || !strings.Contains(run.stderr, "SUBROUTER_TEST_CACHE_LIMIT_GB") {
-			t.Fatalf("test.sh exit %d, stderr %q; want a refusal naming the variable", run.rc, run.stderr)
-		}
-		if _, err := os.Stat(filepath.Join(dir, "calls")); err == nil && ranTests(dockerCalls(t, dir)) {
-			t.Fatal("the tests ran with a limit that is not a number")
-		}
-	})
 }

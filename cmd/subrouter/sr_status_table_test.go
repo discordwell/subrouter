@@ -114,7 +114,7 @@ foxtrot                7%    80%              1d1h   1 Fable  draining 0/2
 }
 
 // Plans that differ get a Plan column, each named with its price, and the
-// title names none. One plan for every row goes in the title.
+// title names none. The owner's table above has one plan for every row.
 func TestStatusTableNamesThePlanOnceOrPerRow(t *testing.T) {
 	day := 24 * time.Hour
 	rows := []srUsageRow{
@@ -129,53 +129,25 @@ alpha    Max 20x ($200)   90%   100%  6d1h   ?
 bravo    Max 5x ($100)    70%    80%  2d3h   ?
 charlie  Pro ($20)        10%    50%  20h    ?
 `)
-	for i := range rows {
-		rows[i].planType = "max 5x"
-	}
-	// A row whose read failed says nothing about its plan.
-	failed := tableClaudeRow("delta", "unknown", 0, 0, day)
-	failed.err = errors.New("Claude OAuth refresh failed")
-	rows = append(rows, failed)
-	got := renderUsageTable(t, "120", rows)
-	if block := usageTableBlock(t, got, "Claude · "); !strings.HasPrefix(block, "Claude · Max 5x ($100) · % left\nAccount  Week") {
-		t.Fatalf("one plan for every row read belongs in the title:\n%s", block)
-	}
 }
 
 // The cost tier and the spend order say something only when an account is
-// not on its plan; paid usage only when an account has it on.
+// not on its plan; paid usage only when an account has it on. The owner's table
+// above has neither.
 func TestStatusTableShowsSpendAndPaidUsageOnlyWhenTheyDiffer(t *testing.T) {
 	day := 24 * time.Hour
-	plans := []srUsageRow{
-		tableClaudeRow("alpha", "max 20x", 10, 0, 6*day+time.Hour),
-		tableClaudeRow("bravo", "max 20x", 30, 20, 2*day+3*time.Hour),
-	}
-	got := renderUsageTable(t, "120", plans)
-	for _, unwanted := range []string{"Spend", "spend order", "1 plan", "Extra usage", "off"} {
-		if strings.Contains(got, unwanted) {
-			t.Fatalf("every row on its plan, paid usage off, yet the table prints %q:\n%s", unwanted, got)
-		}
-	}
-
+	on := tableClaudeRow("alpha", "max 20x", 10, 0, 6*day+time.Hour)
+	on.extraUsage = &accounts.ExtraUsageInfo{IsEnabled: true, MonthlyLimit: srFloatPtr(5000), UsedCredits: srFloatPtr(1250)}
 	key := srUsageRow{email: "key-one", provider: accounts.ProviderClaude, authMode: accounts.AuthModeAPIKey, planType: "api key",
 		costTier: "api-credits", costTierRank: 2, creditsExhaustedUntil: time.Now().Add(3*time.Hour + 5*time.Minute + 30*time.Second)}
-	assertUsageTable(t, "an API key", usageTableBlock(t, renderUsageTable(t, "160", append(plans[:2:2], key)), "Claude · "),
+	rows := []srUsageRow{on, tableClaudeRow("bravo", "max 20x", 30, 20, 2*day+3*time.Hour), key}
+	assertUsageTable(t, "an API key and paid usage", usageTableBlock(t, renderUsageTable(t, "160", rows), "Claude · "),
 		`Claude · % left · spend order: plan > API credits > 503 (paid extra usage is never used)
-Account  Plan            Week  Fable  Rolls  Resets  Status                       Spend
-───────  ──────────────  ────  ─────  ─────  ──────  ───────────────────────────  ─────────────
-alpha    Max 20x ($200)   90%   100%  6d1h   ?                                    1 plan
-bravo    Max 20x ($200)   70%    80%  2d3h   ?                                    1 plan
+Account  Plan            Week  Fable  Rolls  Resets  Status                       Spend          Extra usage
+───────  ──────────────  ────  ─────  ─────  ──────  ───────────────────────────  ─────────────  ─────────────
+alpha    Max 20x ($200)   90%   100%  6d1h   ?                                    1 plan         $12.50/$50.00
+bravo    Max 20x ($200)   70%    80%  2d3h   ?                                    1 plan         off
 key-one  API key                                     credit spent, probe in 3h5m  2 api credits
-`)
-
-	on := plans[0]
-	on.extraUsage = &accounts.ExtraUsageInfo{IsEnabled: true, MonthlyLimit: srFloatPtr(5000), UsedCredits: srFloatPtr(1250)}
-	assertUsageTable(t, "paid usage on", usageTableBlock(t, renderUsageTable(t, "120", []srUsageRow{on, plans[1]}), "Claude · "),
-		`Claude · Max 20x ($200) · % left
-Account  Week  Fable  Rolls  Resets  Extra usage
-───────  ────  ─────  ─────  ──────  ─────────────
-alpha     90%   100%  6d1h   ?       $12.50/$50.00
-bravo     70%    80%  2d3h   ?       off
 `)
 }
 
@@ -250,22 +222,24 @@ steady       60%    80%      3d     ?
 `)
 }
 
-// `sr status --json` keeps the plan string a row carries, never the table's
-// label, and nothing else in it moved: the six accounts above give the JSON
-// the tree before §113 gave them, byte for byte (the server's plan_type is
-// "max 20x" there too).
+// Scripts read `sr status --json`: the two recorded pools give these bytes. Its
+// plan is the string that a row carries, never the table's label, and a field
+// that nobody knows is null and not left out.
 func TestStatusJSONOfTheTableFixtureIsUnchanged(t *testing.T) {
-	body, err := os.ReadFile("testdata/sr_status_grid_usage_status.json")
-	if err != nil {
-		t.Fatal(err)
-	}
 	var statuses []remoteServerUsageStatus
-	if err := json.Unmarshal(body, &statuses); err != nil {
-		t.Fatal(err)
+	for _, path := range []string{"testdata/sr_status_grid_usage_status.json", srStatusUsageFixture} {
+		body, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var pool []remoteServerUsageStatus
+		if err := json.Unmarshal(body, &pool); err != nil {
+			t.Fatal(err)
+		}
+		statuses = append(statuses, pool...)
 	}
 	var out bytes.Buffer
-	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
-	if err := writeSRStatusJSON(&out, usageRowsFromServerUsageStatuses(statuses), "team", now); err != nil {
+	if err := writeSRStatusJSON(&out, usageRowsFromServerUsageStatuses(statuses), "team", time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)); err != nil {
 		t.Fatal(err)
 	}
 	want, err := os.ReadFile("testdata/sr_status_grid_status.json")

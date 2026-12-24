@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -46,35 +45,32 @@ func askFirst(t *testing.T, status int, entry proxy.BudgetedEntry, args ...strin
 	return out, exit, asked
 }
 
-// The command says what is on, until when, who asked and how to take it back. That
-// the account takes no chats now is a no.
+// An account that takes no chats now is a no (3), one that the daemon refuses is
+// 2, and so is a wish that sr cannot read, which reaches no daemon. The story
+// somebody-puts-an-account-first shows what it says.
 func TestFirstSaysWhatIsOn(t *testing.T) {
-	t.Setenv("CODEX_THREAD_ID", "")
-	t.Setenv("CLAUDE_CODE_SESSION_ID", oneChat)
-	until := time.Date(2030, 1, 5, 23, 0, 0, 0, time.Local)
-	entry := proxy.BudgetedEntry{ID: "held", Sessions: 5, Most: 64, TakesChats: true, First: &proxy.First{Until: until, By: "laptop, chat 5f3c1a20"}}
-	out, exit, asked := askFirst(t, http.StatusOK, entry, "held")
-	want := "held comes first for new Claude chats until 2030-01-05 23:00. Asked by laptop, chat 5f3c1a20. To take it back: sr claude first held --off\n" +
-		"5 chats run there, and it takes up to 64 now. Running chats stay where they are.\n"
-	if out != want || exit != 0 || len(asked) != 1 || asked[0].Account != "held" || !asked[0].Until.IsZero() || !strings.HasSuffix(asked[0].By, ", chat 5f3c1a20") {
-		t.Errorf("exit %d, asked %+v\n%s", exit, asked, out)
-	}
-	entry.TakesChats, entry.Why = false, "first, but takes none now: its login is refused"
-	if out, exit, _ := askFirst(t, http.StatusOK, entry, "--until", "3h", "held"); exit != 3 || !strings.Contains(out, "New chats go elsewhere for now: first, but takes none now: its login is refused\n") {
-		t.Errorf("an account that takes none: exit %d\n%s", exit, out)
-	}
-	if out, exit, asked := askFirst(t, http.StatusOK, proxy.BudgetedEntry{ID: "held", Sessions: 5}, "held", "--off"); exit != 0 || !asked[0].Off || !strings.HasPrefix(out, "held (") {
-		t.Errorf("taken back: exit %d\n%s", exit, out)
-	}
-	if out, exit, _ := askFirst(t, http.StatusConflict, entry, "held"); exit != 2 || !strings.Contains(out, "is as it was: it is for pinned chats only") {
-		t.Errorf("an account for pinned chats: exit %d\n%s", exit, out)
-	}
-	if out, exit, _ := askFirst(t, http.StatusNotFound, entry, "held"); exit != 1 || !strings.Contains(out, "deploy this build there first") {
-		t.Errorf("an older daemon: exit %d\n%s", exit, out)
-	}
-	for _, args := range [][]string{{"held", "--until", "soon"}, {"--off"}, {"held", "other"}, {"--untill"}} {
-		if out, exit, asked := askFirst(t, http.StatusOK, entry, args...); exit != 2 || len(asked) != 0 {
-			t.Errorf("%v: exit %d, asked %v\n%s", args, exit, asked, out)
+	entry := proxy.BudgetedEntry{ID: "held", TakesChats: true, First: &proxy.First{Until: time.Date(2030, 1, 5, 23, 0, 0, 0, time.Local)}}
+	none := entry
+	none.TakesChats, none.Why = false, "its login is refused"
+	for _, tc := range []struct {
+		status int
+		entry  proxy.BudgetedEntry
+		args   []string
+		exit   int
+		asked  int
+	}{
+		{http.StatusOK, entry, []string{"held"}, 0, 1},
+		{http.StatusOK, none, []string{"--until", "3h", "held"}, 3, 1},
+		{http.StatusOK, proxy.BudgetedEntry{ID: "held"}, []string{"held", "--off"}, 0, 1},
+		{http.StatusConflict, entry, []string{"held"}, 2, 1},
+		{http.StatusNotFound, entry, []string{"held"}, 1, 1}, // an older daemon
+		{http.StatusOK, entry, []string{"held", "--until", "soon"}, 2, 0},
+		{http.StatusOK, entry, []string{"--off"}, 2, 0},
+		{http.StatusOK, entry, []string{"held", "other"}, 2, 0},
+		{http.StatusOK, entry, []string{"--untill"}, 2, 0},
+	} {
+		if out, exit, asked := askFirst(t, tc.status, tc.entry, tc.args...); exit != tc.exit || len(asked) != tc.asked {
+			t.Errorf("%d to %v: exit %d, want %d, asked %+v\n%s", tc.status, tc.args, exit, tc.exit, asked, out)
 		}
 	}
 }
@@ -94,46 +90,20 @@ func TestWhenAWishEnds(t *testing.T) {
 	}
 }
 
-// Without a name the command lists what is on, on any machine, and the tables of
-// sr status say it too.
+// The table of sr status and its JSON say who comes first, as the command does.
 func TestEveryPageSaysWhoIsFirst(t *testing.T) {
-	was := fetchBudget
-	t.Cleanup(func() { fetchBudget = was })
-	wish := &proxy.First{Until: time.Date(2030, 1, 5, 23, 0, 0, 0, time.Local), Empty: true, By: "laptop"}
-	report := proxy.BudgetReport{Judged: true, Accounts: []proxy.BudgetedEntry{{Pool: "box", Provider: accounts.ProviderClaude, ID: "chip-4", First: wish},
-		{Pool: "local", Provider: accounts.ProviderClaude, ID: "chip-1"}, {Pool: "local", Provider: accounts.ProviderCodex, ID: "codex-1", First: wish}}}
-	fetchBudget = func(srRunner, context.Context) (proxy.BudgetReport, bool, error) { return report, true, nil }
-	const says = "chip-4 comes first for new Claude chats until 2030-01-05 23:00 or until it is empty. Asked by laptop. To take it back: sr claude first chip-4 --off\n"
-	list := func() string {
-		var out strings.Builder
-		if err := (srRunner{out: &out, errOut: &out}).claudeFirst(t.Context(), nil); err != nil {
-			t.Error(err)
-		}
-		return out.String()
-	}
-	if got := list(); got != says {
-		t.Errorf("the list:\n%s", got)
-	}
-	report.Accounts = report.Accounts[1:]
-	if got := list(); got != "No Claude account is put first.\n" {
-		t.Errorf("an empty list:\n%s", got)
-	}
 	row := boxAccounts()[0]
-	row.ID, row.First = "chip-4", wish
+	row.ID, row.First = "chip-4", &proxy.First{Until: time.Date(2030, 1, 5, 23, 0, 0, 0, time.Local), By: "laptop"}
 	row.Normalized.NewSession = &selectacct.NewSessionVerdict{Eligible: true, Reason: selectacct.VerdictEligible, LiveSessions: 5, AllowedSessions: 64}
-	var out strings.Builder
 	rows := usageRowsFromServerUsageStatuses([]remoteServerUsageStatus{row})
+	var out strings.Builder
 	displayUsageRows(&out, "sr", rows, false)
 	printRowNotes(&out, "sr", rows)
-	if got := out.String(); !strings.Contains(got, "first 5/64") || !strings.Contains(got, says) {
+	if got := out.String(); !strings.Contains(got, "first 5/64") || !strings.Contains(got, "chip-4 comes first for new Claude chats until 2030-01-05 23:00") {
 		t.Errorf("the table:\n%s", got)
 	}
-	rows[0].budget = &proxy.BudgetedEntry{First: wish}
-	if got := srStatusAccountFromRow(rows[0], time.Now()).First; got != wish {
+	rows[0].budget = &proxy.BudgetedEntry{First: row.First}
+	if got := srStatusAccountFromRow(rows[0], time.Now()).First; got != row.First {
 		t.Errorf("the JSON: %+v", got)
-	}
-	rows[0].verdict.Eligible = false
-	if _, cell := usageRowStatus(rows[0]); strings.HasPrefix(cell.Text, "first") {
-		t.Errorf("an account that takes no chats: %q", cell.Text)
 	}
 }

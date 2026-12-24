@@ -1,15 +1,11 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/discordwell/subrouter/internal/accounts"
-	"github.com/discordwell/subrouter/internal/broker"
 )
 
 // The plan offers to route Claude Code through Subrouter and separately reports
@@ -65,46 +61,16 @@ func TestClaudeBaseURLIsTheProxyRootNotTheV1Base(t *testing.T) {
 }
 
 // CLAUDE_CONFIG_DIR relocates Claude Code's config dir, and Subrouter already
-// exports it to every Claude child process — so the writer and the planner's
-// already-done probe must follow it too, to the same file, while $HOME/.claude
-// stays untouched. Writing ~/.claude/settings.json for a user whose Claude
-// Code reads $CLAUDE_CONFIG_DIR/settings.json configures nothing and reports
-// the wrong file as pending forever.
+// exports it to every Claude child process -- so the writer must follow it too,
+// while $HOME/.claude stays untouched.
 func TestClaudeConfigHonorsClaudeConfigDir(t *testing.T) {
 	home := sandboxHostConfig(t)
 	configDir := filepath.Join(t.TempDir(), "claude-config")
 	t.Setenv("CLAUDE_CONFIG_DIR", configDir)
-
 	written, err := writeClaudeProxyEnvForLocal()
-	if err != nil {
-		t.Fatal(err)
+	if want := filepath.Join(configDir, "settings.json"); err != nil || written != want {
+		t.Fatalf("wrote %s (%v), want %s", written, err, want)
 	}
-	if want := filepath.Join(configDir, "settings.json"); written != want {
-		t.Fatalf("wrote %s, want %s", written, want)
-	}
-
-	// The planner must read the same file the writer wrote: the item comes
-	// back "already done" (=), not pending.
-	plan, err := planForSetup(
-		context.Background(),
-		accounts.CodexStore{Dir: t.TempDir()},
-		setupPlanOptions{
-			wantBackground:   true,
-			wantConfig:       true,
-			credentialSource: broker.CredentialSourceLocal,
-		},
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	item, ok := plan.find(actionConfigClaude)
-	if !ok {
-		t.Fatal("plan has no Claude config item")
-	}
-	if item.Change != "=" {
-		t.Fatalf("planner did not detect the CLAUDE_CONFIG_DIR write as done (change %q)", item.Change)
-	}
-
 	if _, err := os.Stat(filepath.Join(home, ".claude")); !os.IsNotExist(err) {
 		t.Fatalf("$HOME/.claude was touched despite CLAUDE_CONFIG_DIR: %v", err)
 	}

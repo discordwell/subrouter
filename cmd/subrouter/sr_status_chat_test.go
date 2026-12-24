@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -42,36 +41,12 @@ func askChat(t *testing.T, views proxy.ChatViews, args ...string) (out, errOut s
 	return stdout.String(), stderr.String(), exit, asked
 }
 
-// The page says where the chat is, since when, why, and where it was before, in
-// three lines, and what is not recorded.
-func TestStatusOfAChat(t *testing.T) {
-	at := time.Now().Add(-26 * time.Hour)
-	since := clockWords(at, time.Now())
-	moved := session.Chosen{Place: session.Place{Account: "chip-9", On: "box2"}, At: at, Why: "loses 35% of a week in 36h, when its saved reset expires",
-		From: session.Place{Account: "codex-owner-1"}, Left: "it was at its limit"}
-	for want, view := range map[string]proxy.ChatView{
-		"chat 5f3c1a20, claude-opus, on chip-9 on box2 since " + since + ". 159 of its 167 subagents are there too.\n" +
-			"  why      loses 35% of a week in 36h, when its saved reset expires\n" +
-			"  before   code-3 on this machine, left because it was at its limit\n": {Chat: oneChat, Model: "claude-opus", Chosen: moved, Subagents: 167, SubagentsThere: 159},
-		"chat 5f3c1a20, on chip-1 on this machine since " + since + ".\n  why      not recorded\n  before   not recorded\n": {Chat: oneChat,
-			Chosen: session.Chosen{Place: session.Place{Account: "chip-1"}, At: at}},
-		"chat 5f3c1a20, on chip-9 on box2.\n  why      not recorded here\n  before   not recorded\n": {Chat: oneChat,
-			Chosen: session.Chosen{Place: session.Place{Account: "chip-9", On: "box2"}, At: at, Told: true}},
-	} {
-		chat := view
-		if out, errOut, exit, asked := askChat(t, proxy.ChatViews{Chats: []*proxy.ChatView{&chat}}, oneChat); out != want || errOut != "" || exit != 0 || asked != oneChat {
-			t.Errorf("exit %d, asked %q, stderr %q\n%s\nwant\n%s", exit, asked, errOut, out, want)
-		}
-	}
-	out, _, exit, _ := askChat(t, proxy.ChatViews{Chats: []*proxy.ChatView{{Chat: oneChat, Chosen: moved}}}, oneChat, "--json")
-	var got struct {
-		Chat, Account, On, Why, Left string
-		Since                        time.Time
-		Before                       session.Place
-	}
-	if err := json.Unmarshal([]byte(out), &got); err != nil || exit != 0 || got.Account != "chip-9" || got.On != "box2" || !got.Since.Equal(at) ||
-		got.Before != (session.Place{Account: "code-3", On: "this machine"}) || got.Left == "" {
-		t.Errorf("exit %d, %v: %s", exit, err, out)
+// The story a-chat-says-where-it-is-and-why shows the rest of the page.
+func TestStatusOfAChatCountsItsSubagents(t *testing.T) {
+	chat := proxy.ChatView{Chat: oneChat, Chosen: session.Chosen{Place: session.Place{Account: "chip-9", On: "box2"}, At: time.Now()}, Subagents: 167, SubagentsThere: 159}
+	out, errOut, exit, asked := askChat(t, proxy.ChatViews{Chats: []*proxy.ChatView{&chat}}, oneChat)
+	if !strings.Contains(out, " 159 of its 167 subagents are there too.\n") || errOut != "" || exit != 0 || asked != oneChat {
+		t.Errorf("exit %d, asked %q, stderr %q\n%s", exit, asked, errOut, out)
 	}
 }
 

@@ -48,7 +48,7 @@ func TestClaudeProxyHomeStartsWithTheUsersFolderTrust(t *testing.T) {
 	}
 	// Trust accepted inside an earlier proxy session. Upstream copied it back
 	// into the user's file; here it must stay in the proxy home.
-	proxySeed := `{"projects":{"/work/proxy-only":{"hasTrustDialogAccepted":true}}}`
+	proxySeed := `{"userID":"proxy-user","projects":{"/work/proxy-only":{"hasTrustDialogAccepted":true,"history":["x"]}}}`
 	if err := os.WriteFile(filepath.Join(proxyHome, ".claude.json"), []byte(proxySeed), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -61,6 +61,7 @@ func TestClaudeProxyHomeStartsWithTheUsersFolderTrust(t *testing.T) {
 		t.Fatal(err)
 	}
 	var proxy struct {
+		UserID   string                    `json:"userID"`
 		Projects map[string]map[string]any `json:"projects"`
 	}
 	if err := json.Unmarshal(proxyBody, &proxy); err != nil {
@@ -69,8 +70,8 @@ func TestClaudeProxyHomeStartsWithTheUsersFolderTrust(t *testing.T) {
 	if proxy.Projects["/work/trusted"]["hasTrustDialogAccepted"] != true {
 		t.Fatalf("the user's folder trust did not reach the proxy home, so Claude asks again: %s", proxyBody)
 	}
-	if proxy.Projects["/work/proxy-only"]["hasTrustDialogAccepted"] != true {
-		t.Fatalf("the proxy home lost its own trust: %s", proxyBody)
+	if own := proxy.Projects["/work/proxy-only"]; own["hasTrustDialogAccepted"] != true || own["history"] == nil || proxy.UserID != "proxy-user" {
+		t.Fatalf("the proxy home lost its own fields: %s", proxyBody)
 	}
 	if _, ok := proxy.Projects["/work/trusted"]["allowedTools"]; ok {
 		t.Fatalf("tool permissions were copied with the trust flag: %s", proxyBody)

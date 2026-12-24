@@ -5,14 +5,10 @@ import (
 	"time"
 )
 
-const gcpBackendKeepaliveTimeout = 600 * time.Second
-
+// GCP keeps a connection to a backend for 600 seconds. A worker that closes it
+// sooner gives the next request on it a 502.
 func TestWorkerIdleTimeoutOutlivesGCPBackendKeepalive(t *testing.T) {
-	if workerIdleTimeout <= gcpBackendKeepaliveTimeout {
-		t.Fatalf(
-			"worker idle timeout = %s, must exceed GCP backend keepalive timeout %s to prevent reused connections from receiving 502",
-			workerIdleTimeout,
-			gcpBackendKeepaliveTimeout,
-		)
+	if workerIdleTimeout <= 600*time.Second {
+		t.Fatalf("worker idle timeout = %s", workerIdleTimeout)
 	}
 }
