@@ -51,7 +51,7 @@ While the daemon keeps an account out after a refused turn, a spent meter stands
 
 ### Without the daemon
 
-With no daemon there is no table. `sr status` says so and how to start it (`sr daemon start`), names the boxes that `sr server status <name>` can ask meanwhile, and exits 1. It starts nothing itself. A daemon that is still reading its accounts after 15 seconds gives its last figures, and a line above the table says how old they are.
+With no daemon there is no table. `sr status` says so and how to start it (`sr daemon start`), names the boxes that `sr server status <name>` can ask meanwhile, and exits 1. It starts nothing itself. On a box, whose daemon listens on its tailnet address alone, only root and the daemon's own user may ask it: `sudo subrouter status`. A daemon that is still reading its accounts after 15 seconds gives its last figures, and a line above the table says how old they are.
 
 ### Read one account
 

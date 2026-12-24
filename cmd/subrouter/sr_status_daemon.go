@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -64,7 +66,8 @@ func (r srRunner) fetchLocalPeerUsage(ctx context.Context) ([]proxy.PeerUsageVie
 }
 
 // daemonPage reads one page of this machine's daemon, over loopback with no
-// credential. The caller's ctx bounds it.
+// credential, or over its drain socket where nothing listens there: a box's
+// daemon listens on its tailnet address alone. The caller's ctx bounds it.
 func (r srRunner) daemonPage(ctx context.Context, path string, into any) (available bool, err error) {
 	local := srServerConfig{Name: "local", URL: localBaseURL()}
 	if !loopbackEndpoint(local.URL) {
@@ -84,6 +87,11 @@ func (r srRunner) daemonPage(ctx context.Context, path string, into any) (availa
 		return false, err
 	}
 	response, err := client.Do(request)
+	if err != nil && nothingListens(err) {
+		if socket := drainSocketHere(); socket != "" {
+			response, err = drainSocketClient(socket).Do(request)
+		}
+	}
 	if err != nil {
 		var transport *url.Error
 		if errors.As(err, &transport) {
@@ -103,6 +111,32 @@ func (r srRunner) daemonPage(ctx context.Context, path string, into any) (availa
 		return false, fmt.Errorf("its answer did not decode: %w", err)
 	}
 	return true, nil
+}
+
+// drainSocketHere is the drain socket of a daemon on this machine, or "". Where
+// SUBROUTER_LOCAL_BASE_URL names a daemon, that one is asked and no other.
+func drainSocketHere() string {
+	if strings.TrimSpace(os.Getenv("SUBROUTER_LOCAL_BASE_URL")) != "" {
+		return ""
+	}
+	socket, _, err := resolveDrainSocket("", os.Getenv)
+	if err != nil {
+		return ""
+	}
+	// Not through a link, as in drainCommand.
+	if info, err := os.Lstat(socket); err == nil && info.Mode().Type() != os.ModeSocket || errors.Is(err, fs.ErrNotExist) {
+		return ""
+	}
+	return socket
+}
+
+func drainSocketClient(socket string) *http.Client {
+	return &http.Client{Transport: &http.Transport{
+		DisableKeepAlives: true,
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "unix", socket)
+		},
+	}}
 }
 
 // daemonWords is what an answer that is not a page says: the message of an
@@ -156,6 +190,9 @@ func (r srRunner) noDaemonPage(cause error) error {
 	case errors.As(cause, &status):
 		return fmt.Errorf("the daemon of this machine did not say how its accounts stand: %w. `%s daemon logs` says more.%s",
 			cause, program, r.boxesByThemselves())
+	case errors.Is(cause, fs.ErrPermission):
+		return fmt.Errorf("nothing answers at %s, and only root and the daemon's own user may ask a daemon that listens elsewhere: sudo %s status (%w)",
+			redactedServerURL(codexProxyRootURL(localBaseURL())), program, cause)
 	case nothingListens(cause):
 		return fmt.Errorf("no daemon is running on this machine (nothing answers at %s), so there is nothing to show. Start it with: %s daemon start%s",
 			redactedServerURL(codexProxyRootURL(localBaseURL())), program, r.boxesByThemselves())
