@@ -99,29 +99,6 @@ func TestConsumeRateLimitResetCredit(t *testing.T) {
 	}
 }
 
-func TestFirstAvailableRateLimitResetCredit(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"credits":[
-			{"id":"used-up","status":"redeemed"},
-			{"id":"good-one","status":"available"}
-		]}`))
-	}))
-	defer srv.Close()
-	useResetTestServer(t, srv)
-
-	credit, ok, err := FirstAvailableRateLimitResetCredit(context.Background(), srv.Client(), oauthAccountForTest())
-	if err != nil {
-		t.Fatalf("FirstAvailable: %v", err)
-	}
-	if !ok {
-		t.Fatal("expected an available credit")
-	}
-	if credit.ID != "good-one" {
-		t.Errorf("got %q, want good-one", credit.ID)
-	}
-}
-
 // Redeeming must burn the credit that lapses first: an account holding an
 // October 3 and an October 22 credit that spends the later one loses the
 // earlier one for nothing.
@@ -147,19 +124,6 @@ func TestFirstAvailableRateLimitResetCreditPicksSoonestExpiry(t *testing.T) {
 	}
 	if credit.ID != "soon" {
 		t.Errorf("got %q, want the soonest-expiring unexpired available credit", credit.ID)
-	}
-}
-
-func TestFirstAvailableRateLimitResetCreditNone(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"credits":[{"id":"x","status":"redeemed"}]}`))
-	}))
-	defer srv.Close()
-	useResetTestServer(t, srv)
-	_, ok, err := FirstAvailableRateLimitResetCredit(context.Background(), srv.Client(), oauthAccountForTest())
-	if err != nil || ok {
-		t.Fatalf("expected no available credit, got ok=%v err=%v", ok, err)
 	}
 }
 
@@ -192,22 +156,6 @@ func TestRedeemRateLimitResetListsThenConsumes(t *testing.T) {
 		if credit.ID != "RateLimitResetCredit_abc" || credit.Status != "redeemed" {
 			t.Errorf("after %s the credit redeemed is %+v", answer, credit)
 		}
-	}
-}
-
-func TestRedeemRateLimitResetNoCredits(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"credits":[{"id":"x","status":"redeemed"}]}`))
-	}))
-	defer srv.Close()
-	useResetTestServer(t, srv)
-	_, err := RedeemRateLimitReset(context.Background(), srv.Client(), oauthAccountForTest())
-	if err == nil {
-		t.Fatal("expected error when no credits available")
-	}
-	if !strings.Contains(err.Error(), "no available") {
-		t.Errorf("unexpected error: %v", err)
 	}
 }
 

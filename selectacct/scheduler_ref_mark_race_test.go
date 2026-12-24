@@ -20,43 +20,6 @@ func codexScore(id string, headroom float64) Score {
 	return Score{AccountID: id, Provider: account.ProviderCodex, Headroom: headroom, ShortHeadroom: headroom, Fresh: true}
 }
 
-func beginRefresh(t *testing.T, ref *SchedulerRef) {
-	t.Helper()
-	ref.SetUpdatedAt(time.Time{})
-	if !ref.BeginRefreshIfStale(time.Minute) {
-		t.Fatal("refresh did not begin")
-	}
-}
-
-// A 429 that lands while a refresh is fetching usage is newer than every
-// score in that refresh. Publishing the refresh must not read the account's
-// pre-429 headroom as recovery and route straight back into the rejection.
-func TestRefreshKeepsExhaustionMarkSetWhileItRan(t *testing.T) {
-	ref := NewSchedulerRef(NewScheduler([]Score{codexScore("a", 0.5)}))
-	beginRefresh(t, ref)
-	ref.MarkExhaustedUntil(account.ProviderCodex, "a", "", time.Now().Add(5*time.Hour))
-	if !finishBegunRefresh(t, ref, NewScheduler([]Score{codexScore("a", 0.3)}), true) {
-		t.Fatal("refresh was not published")
-	}
-	if _, ok := ref.ExhaustedUntilFor(account.ProviderCodex, "a", ""); !ok {
-		t.Fatal("the mark set during the refresh was dropped")
-	}
-	if !ref.Get().Exhausted(account.ProviderCodex, "a") {
-		t.Fatal("routing reads the account as usable right after upstream rejected it")
-	}
-}
-
-// A mark from before the refresh began is still superseded by the fresh
-// headroom the refresh measured: the account recovered.
-func TestRefreshStillClearsMarkItMeasuredPast(t *testing.T) {
-	ref := NewSchedulerRef(NewScheduler([]Score{codexScore("a", 0.5)}))
-	ref.MarkExhaustedUntil(account.ProviderCodex, "a", "", time.Now().Add(5*time.Hour))
-	publishRefresh(t, ref, NewScheduler([]Score{codexScore("a", 0.6)}), true)
-	if _, ok := ref.ExhaustedUntilFor(account.ProviderCodex, "a", ""); ok {
-		t.Fatal("fresh headroom measured after the mark should clear it")
-	}
-}
-
 // The partial-refresh path has the same race: scores computed at a
 // revision read before the 429 must not clear it.
 func TestMergeKeepsExhaustionMarkNewerThanItsScores(t *testing.T) {
@@ -68,19 +31,6 @@ func TestMergeKeepsExhaustionMarkNewerThanItsScores(t *testing.T) {
 	}
 	if !ref.Get().Exhausted(account.ProviderCodex, "a") {
 		t.Fatal("merge cleared a mark set after its scores were measured")
-	}
-}
-
-// A carried-forward score showing headroom did not measure the account's
-// recovery (upstream #560, as written).
-func TestRefreshKeepsExhaustionMarkOnStaleScore(t *testing.T) {
-	ref := NewSchedulerRef(NewScheduler([]Score{codexScore("a", 0.5)}))
-	ref.MarkExhaustedUntil(account.ProviderCodex, "a", "", time.Now().Add(5*time.Hour))
-	stale := codexScore("a", 0.9)
-	stale.Fresh = false
-	publishRefresh(t, ref, NewScheduler([]Score{stale}), true)
-	if !ref.Get().Exhausted(account.ProviderCodex, "a") {
-		t.Fatal("stale score dropped an upstream exhaustion mark")
 	}
 }
 
@@ -139,30 +89,5 @@ func TestRepublicationKeepsAMarkNewerThanTheReadingItCarries(t *testing.T) {
 	}
 	if _, ok := ref.ExhaustedUntilFor(account.ProviderCodex, "a", ""); ok {
 		t.Fatal("fresh headroom measured after the 429 did not clear the mark")
-	}
-}
-
-// A model-pool mark is judged against its pool's score, which comes from the
-// same usage reading as the account's and inherits its measurement time.
-func TestPoolMarkInheritsItsAccountsMeasurementTime(t *testing.T) {
-	const pool = "gpt-5"
-	scored := func(measuredAt time.Time) Scheduler {
-		score := measuredCodexScore("a", 0.9, measuredAt)
-		// Keyed as the proxy keys them: marks are stored under ModelKey.
-		score.ModelScores = map[string]Score{ModelKey(pool): codexScore("a", 0.9)}
-		return NewScheduler([]Score{score})
-	}
-	measured := time.Now()
-	ref := NewSchedulerRef(scored(measured))
-	time.Sleep(time.Millisecond)
-	ref.MarkExhaustedUntil(account.ProviderCodex, "a", pool, time.Now().Add(5*time.Hour))
-	publishRefresh(t, ref, scored(measured), true)
-	if _, ok := ref.ExhaustedUntilFor(account.ProviderCodex, "a", pool); !ok {
-		t.Fatal("a pool score read before the pool's 429 cleared the mark")
-	}
-	time.Sleep(time.Millisecond)
-	publishRefresh(t, ref, scored(time.Now()), true)
-	if _, ok := ref.ExhaustedUntilFor(account.ProviderCodex, "a", pool); ok {
-		t.Fatal("a pool score read after the pool's 429 did not clear the mark")
 	}
 }

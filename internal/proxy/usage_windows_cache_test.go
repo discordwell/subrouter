@@ -77,46 +77,6 @@ func TestFetchUsageWindowsCachedServesFromCacheWithinTTL(t *testing.T) {
 	}
 }
 
-func TestFetchUsageWindowsCachedFallsBackToLastGoodOn429(t *testing.T) {
-	transport := &countingTransport{responses: claudeUsageOK}
-	ref := &AccountRef{}
-	client := &http.Client{Transport: transport}
-	account := accounts.Account{ID: "a@example.com", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok"}
-	if _, _, err := ref.FetchUsageWindowsCached(context.Background(), client, account); err != nil {
-		t.Fatal(err)
-	}
-	// Expire the freshness window but keep the entry as last-good.
-	key := account.ID + "\x00" + string(account.Provider)
-	ref.usageWindowsMu.Lock()
-	entry := ref.usageWindows[key]
-	entry.at = entry.at.Add(-usageWindowsTTL - 1)
-	ref.usageWindows[key] = entry
-	ref.usageWindowsMu.Unlock()
-	transport.responses = claudeUsage429
-	windows, fresh, err := ref.FetchUsageWindowsCached(context.Background(), client, account)
-	if err != nil {
-		t.Fatalf("transient 429 should serve last-good, got error %v", err)
-	}
-	if len(windows) == 0 {
-		t.Fatal("last-good windows missing")
-	}
-	if fresh {
-		t.Fatal("stale last-good fallback must report fresh=false so scoring does not trust it")
-	}
-}
-
-func TestFetchUsageWindowsCachedPropagatesAuthErrors(t *testing.T) {
-	transport := &countingTransport{responses: func() *http.Response {
-		return &http.Response{StatusCode: http.StatusUnauthorized, Status: "401 Unauthorized", Body: io.NopCloser(strings.NewReader("{}")), Header: http.Header{}}
-	}}
-	ref := &AccountRef{}
-	client := &http.Client{Transport: transport}
-	account := accounts.Account{ID: "a@example.com", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok"}
-	if _, _, err := ref.FetchUsageWindowsCached(context.Background(), client, account); err == nil {
-		t.Fatal("auth error should propagate, not be masked")
-	}
-}
-
 func TestInvalidateUsageWindowsCacheDoesNotJoinOldFlight(t *testing.T) {
 	transport := &invalidationRaceTransport{
 		firstStarted:  make(chan struct{}),

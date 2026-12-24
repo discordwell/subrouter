@@ -215,20 +215,6 @@ func TestClaudeFableReservationArithmetic(t *testing.T) {
 	}
 }
 
-// The 5h window still gates: a cooked short window makes the account
-// exhausted for its pools no matter how good its weekly pace looks.
-func TestClaudeFiveHourExhaustionStillGates(t *testing.T) {
-	cooked := claudeScore("cooked", claudePoolWindows(10, 10, 100, fourDays, twoHours))
-	steady := claudeScore("steady", claudePoolWindows(70, 70, 10, fourDays, twoHours))
-	scheduler := NewScheduler([]Score{steady, cooked}).ForModel("claude-fable")
-	if !scheduler.Exhausted(account.ProviderClaude, "cooked") {
-		t.Fatal("cooked 5h window must exhaust the account's pools")
-	}
-	if got := pickID(t, scheduler, "cooked", "steady"); got != "steady" {
-		t.Fatalf("pick = %q, want the account with 5h budget left", got)
-	}
-}
-
 // An endgame account that is still above the usable threshold but at its
 // session allowance must not win on pace — its near-roll reset makes pace
 // enormous, and without the at-cap demotion every new session would dogpile

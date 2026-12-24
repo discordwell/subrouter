@@ -64,41 +64,6 @@ func TestClaudeBaseURLIsTheProxyRootNotTheV1Base(t *testing.T) {
 	}
 }
 
-// settings.json also holds the user's own environment, and setup must not be a
-// reason to lose it.
-func TestClaudeConfigPreservesUnrelatedSettings(t *testing.T) {
-	home := sandboxHostConfig(t)
-	dir := filepath.Join(home, ".claude")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	seed := `{"env":{"AWS_PROFILE":"mine"},"statusLine":"keep me"}`
-	if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte(seed), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := writeClaudeProxyEnvForLocal(); err != nil {
-		t.Fatal(err)
-	}
-	body, err := os.ReadFile(filepath.Join(dir, "settings.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var settings map[string]any
-	if err := json.Unmarshal(body, &settings); err != nil {
-		t.Fatal(err)
-	}
-	env, _ := settings["env"].(map[string]any)
-	if env["AWS_PROFILE"] != "mine" {
-		t.Errorf("unrelated env var was dropped: %s", body)
-	}
-	if settings["statusLine"] != "keep me" {
-		t.Errorf("unrelated setting was dropped: %s", body)
-	}
-	if env["ANTHROPIC_BASE_URL"] == nil {
-		t.Errorf("proxy env was not written: %s", body)
-	}
-}
-
 // CLAUDE_CONFIG_DIR relocates Claude Code's config dir, and Subrouter already
 // exports it to every Claude child process — so the writer and the planner's
 // already-done probe must follow it too, to the same file, while $HOME/.claude

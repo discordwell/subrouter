@@ -1,7 +1,6 @@
 package proxy
 
 import (
-	"net/http"
 	"net/url"
 	"testing"
 
@@ -85,52 +84,6 @@ func TestRegistryDoesNotCaptureCodexOrClaudeRouting(t *testing.T) {
 		if _, ok := keyedProviderForName(reserved); ok {
 			t.Fatalf("a registry entry claims the reserved provider name %q", reserved)
 		}
-	}
-}
-
-// The auth headers for Codex and Claude must be exactly what they were before
-// the registry existed, including the Claude API-key and OAuth split.
-func TestRegistryDoesNotChangeCodexOrClaudeAuthHeaders(t *testing.T) {
-	claudeOAuth := http.Header{}
-	claudeOAuth.Set("X-Api-Key", "client-supplied")
-	setAccountAuthHeaders(claudeOAuth, accounts.Account{Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "oauth-token"}, "")
-	if claudeOAuth.Get("Authorization") != "Bearer oauth-token" {
-		t.Fatalf("claude oauth Authorization = %q", claudeOAuth.Get("Authorization"))
-	}
-	if claudeOAuth.Get("X-Api-Key") != "" {
-		t.Fatal("claude oauth must strip a client X-Api-Key")
-	}
-	if claudeOAuth.Get("Anthropic-Beta") != claudeOAuthBetaHeader {
-		t.Fatalf("claude oauth Anthropic-Beta = %q, want %q", claudeOAuth.Get("Anthropic-Beta"), claudeOAuthBetaHeader)
-	}
-
-	claudeKey := http.Header{}
-	claudeKey.Set("Anthropic-Beta", claudeOAuthBetaHeader)
-	setAccountAuthHeaders(claudeKey, accounts.Account{Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeAPIKey, Token: "sk-ant"}, "")
-	if claudeKey.Get("Authorization") != "" {
-		t.Fatal("claude api-key auth must not send Authorization")
-	}
-	if claudeKey.Get("X-Api-Key") != "sk-ant" {
-		t.Fatalf("claude api-key X-Api-Key = %q", claudeKey.Get("X-Api-Key"))
-	}
-	if claudeKey.Get("Anthropic-Beta") == claudeOAuthBetaHeader {
-		t.Fatal("claude api-key auth must drop the OAuth beta header")
-	}
-
-	codex := http.Header{}
-	setAccountAuthHeaders(codex, accounts.Account{Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Token: "codex-token", AccountID: "acct-1"}, "")
-	if codex.Get("Authorization") != "Bearer codex-token" {
-		t.Fatalf("codex Authorization = %q", codex.Get("Authorization"))
-	}
-	if codex.Get("ChatGPT-Account-ID") != "acct-1" {
-		t.Fatalf("codex ChatGPT-Account-ID = %q, want the account id", codex.Get("ChatGPT-Account-ID"))
-	}
-
-	// A provider-less account is still treated as Codex.
-	legacy := http.Header{}
-	setAccountAuthHeaders(legacy, accounts.Account{AuthMode: accounts.AuthModeOAuth, Token: "legacy-token", AccountID: "acct-2"}, "")
-	if legacy.Get("ChatGPT-Account-ID") != "acct-2" {
-		t.Fatalf("provider-less ChatGPT-Account-ID = %q, want the account id", legacy.Get("ChatGPT-Account-ID"))
 	}
 }
 

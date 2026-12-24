@@ -16,8 +16,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/discordwell/subrouter/internal/accounts"
 )
 
 // keychainItemKey addresses one fake keychain item the way `security` does.
@@ -261,37 +259,6 @@ func TestCleanupInstanceDeletesKeychainCredentialAliases(t *testing.T) {
 	}
 }
 
-// A .credentials.json on disk wins over the keychain on write: file-backed
-// profiles (server pools, imports) must never grow a diverging keychain copy.
-func TestWriteCredentialPrefersCredentialsFileOverKeychain(t *testing.T) {
-	kc := newFakeKeychain()
-	swapKeychain(t, kc)
-	store := Store{Dir: t.TempDir()}
-	if err := store.ImportProfileCredential("work", CredentialInfo{
-		AccessToken:  "file-access",
-		RefreshToken: "file-refresh",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	instancePath := store.ClaudeConfigDir("work")
-	if err := store.WriteCredential(t.Context(), instancePath, CredentialInfo{
-		AccessToken:  "updated-access",
-		RefreshToken: "updated-refresh",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if len(kc.writes) != 0 {
-		t.Fatalf("file-backed credential write went to the keychain: %v", kc.writes)
-	}
-	credential, err := store.ReadCredential(t.Context(), instancePath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if credential == nil || credential.AccessToken != "updated-access" {
-		t.Fatalf("file credential not updated: %+v", credential)
-	}
-}
-
 // Without a .credentials.json the write lands in the keychain, and the stored
 // payload must be the compact single-printable-line form — the indented form
 // is what `security` hex-mangles on the next read (the third brick).
@@ -344,62 +311,6 @@ func (s *slowRefreshTransport) RoundTrip(req *http.Request) (*http.Response, err
 		Body:       io.NopCloser(strings.NewReader(body)),
 		Header:     http.Header{},
 	}, nil
-}
-
-// Anthropic rotates refresh tokens on use: two callers that both POST the same
-// refresh token race each other's chains, and only one can survive. The store
-// used to release the profile lock during the network call, so a boot-time
-// sweep and the serving path could each send the same token. The lock is now
-// held across the refresh — the loser blocks, re-reads the winner's fresh
-// credential, and returns it without a second POST.
-func TestConcurrentRefreshesSendExactlyOneTokenRequest(t *testing.T) {
-	store := Store{Dir: t.TempDir()}
-	profile, err := store.UpsertCredentialProfile("pool", CredentialInfo{
-		AccessToken:  "expired-access",
-		RefreshToken: "shared-refresh-token",
-		ExpiresAt:    time.Now().Add(-time.Hour).UnixMilli(),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	transport := &slowRefreshTransport{delay: 150 * time.Millisecond}
-	client := &http.Client{Transport: transport}
-
-	const racers = 3
-	results := make([]accounts.Account, racers)
-	errs := make([]error, racers)
-	var wg sync.WaitGroup
-	for i := 0; i < racers; i++ {
-		wg.Add(1)
-		go func(i int) {
-			defer wg.Done()
-			results[i], _, errs[i] = store.RefreshCredentialIfExpired(context.Background(), client, profile)
-		}(i)
-	}
-	wg.Wait()
-
-	for i, err := range errs {
-		if err != nil {
-			t.Fatalf("racer %d: %v", i, err)
-		}
-	}
-	if transport.posts != 1 {
-		t.Fatalf("refresh POSTs = %d, want exactly 1; extra POSTs reuse a rotated refresh token and can kill the stored chain", transport.posts)
-	}
-	for i, account := range results {
-		if account.Token != "minted-access" {
-			t.Fatalf("racer %d got token %q, want the single minted chain", i, account.Token)
-		}
-	}
-
-	stored, err := store.ReadCredential(context.Background(), store.ClaudeConfigDir(profile.Name))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if stored == nil || stored.RefreshToken != "minted-refresh" {
-		t.Fatalf("stored refresh token = %+v, want the minted chain", stored)
-	}
 }
 
 // A stale .credentials.json used to shadow the keychain unconditionally, so

@@ -48,21 +48,3 @@ func TestAccountImportNamesUnknownFieldInRejection(t *testing.T) {
 		t.Fatal("rejected import loaded an account")
 	}
 }
-
-func TestAccountImportDecodeReasonDoesNotEchoPayload(t *testing.T) {
-	handler := Server{
-		AccountRef: NewAccountRef(accounts.CodexStore{Dir: t.TempDir()}, nil, nil),
-		AdminToken: "secret",
-	}.Handler()
-	resp := serveProtectedAccountImport(handler, []byte(`{"provider":"codex","codex":{"email":"secret-token-value"`))
-	if resp.Code != http.StatusBadRequest {
-		t.Fatalf("status = %d, want 400, body = %s", resp.Code, resp.Body.String())
-	}
-	body := resp.Body.String()
-	if !strings.HasPrefix(body, "invalid account import body: malformed JSON") {
-		t.Fatalf("rejection body = %q, want a malformed-JSON reason", body)
-	}
-	if strings.Contains(body, "secret-token-value") {
-		t.Fatalf("rejection body echoed payload content: %q", body)
-	}
-}

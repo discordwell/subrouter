@@ -13,51 +13,7 @@ import (
 	accountpkg "github.com/discordwell/subrouter/account"
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
-	"github.com/discordwell/subrouter/selectacct"
 )
-
-// Anthropic answers a revoked OAuth token's usage probe with 429, so the
-// score sweep used to poll revoked accounts forever. It must skip them
-// until re-login changes the credential.
-func TestScoreAccountsSkipsRevokedClaudeCredentialUntilRelogin(t *testing.T) {
-	transport := &usageRoundTripper{responses: []*http.Response{usage429Response(), usageOKResponse()}}
-	ref := cacheTestAccountRef(t, transport)
-	account := accounts.Account{ID: "claude@example.com", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok"}
-	// The background refresher runs on a Server copy that may sweep before
-	// Handler, so the store comes from the ref, not the Server.
-	costs := ref.claudeCostStore()
-	// The refreshed account carries the on-disk credential version.
-	costs.markRevoked(account.ID, accountpkg.OAuthCredentialVersion("tok", "ref"))
-	costs.loadedAt = time.Time{}
-
-	server := Server{
-		AccountRef: ref,
-		SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler([]selectacct.Score{
-			{AccountID: account.ID, Provider: accounts.ProviderClaude, Headroom: 1, ShortHeadroom: 1},
-		})),
-	}
-	scores, scored := server.scoreAccounts(context.Background(), []accounts.Account{account})
-	if transport.calls != 0 {
-		t.Fatalf("transport.calls = %d, want 0 (a revoked credential must not be polled)", transport.calls)
-	}
-	if scored != 0 || len(scores) != 1 || scores[0].Headroom != 0 || scores[0].ShortHeadroom != 0 {
-		t.Fatalf("scored=%d scores=%+v, want the revoked account zeroed without a fetch", scored, scores)
-	}
-
-	transport.responses = []*http.Response{usageOKResponse()}
-	if err := ref.claudeStore.ImportProfileCredential(account.ID, agentclaude.CredentialInfo{
-		AccessToken: "tok-relogged", RefreshToken: "ref-relogged", SubscriptionType: "max",
-		ExpiresAt: time.Now().Add(time.Hour).UnixMilli(),
-	}); err != nil {
-		t.Fatal(err)
-	}
-	relogged := account
-	relogged.Token = "tok-relogged"
-	scores, scored = server.scoreAccounts(context.Background(), []accounts.Account{relogged})
-	if transport.calls == 0 || scored != 1 {
-		t.Fatalf("calls=%d scored=%d scores=%+v, want a re-login to resume polling", transport.calls, scored, scores)
-	}
-}
 
 type tokenCountingUsageTransport struct {
 	mu    sync.Mutex

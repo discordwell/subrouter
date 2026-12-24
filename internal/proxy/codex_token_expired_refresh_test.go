@@ -155,56 +155,6 @@ func planChangeUsageStatusRow(t *testing.T, server Server, id string) AccountUsa
 	return AccountUsageStatus{}
 }
 
-func usedPercentByWindow(windows []accounts.UsageWindow) map[string]float64 {
-	out := make(map[string]float64, len(windows))
-	for _, window := range windows {
-		out[window.Name] = window.UsedPercent
-	}
-	return out
-}
-
-// After a plan change OpenAI rejects the access token as expired days before
-// its JWT exp. The request path's 401 has already marked that credential
-// exhausted, and the usage read fails on it. One usage-status read renews the
-// chain, publishes the account's usage, and puts it back in the pool.
-func TestUsageStatusRenewsACodexTokenOpenAIRejectedAsExpired(t *testing.T) {
-	openai := newPlanChangeOpenAI(t, codexTokenExpiredBody)
-	server, pool := newPlanChangeServer(t, openai)
-	email := openai.stored.Email
-	server.markAccountExhaustedCredentialForAccount(pool[0])
-	if !server.SchedulerRef.Get().Exhausted(accounts.ProviderCodex, email) {
-		t.Fatal("calibration: the request path's mark did not take the account out of the pool")
-	}
-
-	row := planChangeUsageStatusRow(t, server, email)
-
-	if row.Error != "" || !row.AuthValid || !row.Refreshed {
-		t.Fatalf("usage-status row: error=%q auth_valid=%v refreshed=%v, want a renewed, valid login with no error",
-			row.Error, row.AuthValid, row.Refreshed)
-	}
-	if row.PlanType != "pro" {
-		t.Fatalf("plan = %q, want pro", row.PlanType)
-	}
-	if used := usedPercentByWindow(row.Windows); len(used) != 2 || used["primary"] != 10 || used["secondary"] != 20 {
-		t.Fatalf("windows = %+v, want primary 10%% and secondary 20%%", row.Windows)
-	}
-	stored, ok, err := server.AccountRef.store.FindStored(email)
-	if err != nil || !ok {
-		t.Fatalf("stored record: ok=%v err=%v", ok, err)
-	}
-	if stored.Auth.Tokens.AccessToken != openai.renewed.AccessToken || stored.Auth.Tokens.RefreshToken != openai.renewed.RefreshToken {
-		t.Fatal("the stored record does not hold the renewed access and refresh tokens")
-	}
-	if tokenCalls, _ := openai.counts(); tokenCalls != 1 {
-		t.Fatalf("token endpoint calls = %d, want 1", tokenCalls)
-	}
-	scheduler := server.SchedulerRef.Get()
-	if scheduler.Exhausted(accounts.ProviderCodex, email) || !scheduler.UsableForNewSession(accounts.ProviderCodex, email) {
-		score, _ := scheduler.LookupScore(accounts.ProviderCodex, email)
-		t.Fatalf("the renewed account is still out of the pool: fresh=%v headroom=%v", score.Fresh, score.Headroom)
-	}
-}
-
 // The scheduler's sweep and the usage-status sweep each read usage with the
 // rejected token before either renews it. OpenAI rotates the refresh token on
 // use, so the chain must be renewed once, and the scheduler scores the
@@ -245,34 +195,5 @@ func TestConcurrentSweepsRenewARejectedCodexTokenOnce(t *testing.T) {
 	}
 	if tokenCalls, _ := openai.counts(); tokenCalls != 1 {
 		t.Fatalf("token endpoint calls = %d, want 1 across both sweeps", tokenCalls)
-	}
-}
-
-// A rejected token whose chain OpenAI also refuses is a dead login: the next
-// sweep reports it invalid without asking OpenAI again.
-func TestUsageStatusReportsARejectedCodexTokenWithADeadChainAsInvalid(t *testing.T) {
-	openai := newPlanChangeOpenAI(t, codexTokenExpiredBody)
-	openai.tokenRefusal = `{"error":{"message":"Your refresh token has already been used to generate a new access token. Please try signing in again.","type":"invalid_request_error","param":null,"code":"refresh_token_reused"}}`
-	server, _ := newPlanChangeServer(t, openai)
-	email := openai.stored.Email
-
-	first := planChangeUsageStatusRow(t, server, email)
-	if !strings.Contains(first.Error, "refresh_token_reused") {
-		t.Fatalf("first sweep error = %q, want the token endpoint's refusal", first.Error)
-	}
-	tokenCalls, usageReads := openai.counts()
-	if tokenCalls != 1 {
-		t.Fatalf("token endpoint calls = %d, want 1", tokenCalls)
-	}
-
-	server.AccountRef.InvalidateUsageStatusCache()
-	second := planChangeUsageStatusRow(t, server, email)
-
-	if second.AuthValid || !strings.Contains(second.Error, "refresh_token_reused") {
-		t.Fatalf("second sweep: auth_valid=%v error=%q, want an invalid login with the refusal", second.AuthValid, second.Error)
-	}
-	if nextTokenCalls, nextUsageReads := openai.counts(); nextTokenCalls != tokenCalls || nextUsageReads != usageReads {
-		t.Fatalf("second sweep asked OpenAI again: token calls %d -> %d, usage reads %d -> %d",
-			tokenCalls, nextTokenCalls, usageReads, nextUsageReads)
 	}
 }

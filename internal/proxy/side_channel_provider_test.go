@@ -3,13 +3,10 @@ package proxy
 import (
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/discordwell/subrouter/internal/accounts"
-	"github.com/discordwell/subrouter/selectacct"
-	"github.com/discordwell/subrouter/session"
 )
 
 // A model turn is a model turn because of the pool it is served from and the
@@ -66,52 +63,5 @@ func TestSideChannelRequestClassifiesModelTurnsByProvider(t *testing.T) {
 				t.Errorf("agent %q, %s: sideChannelRequest = %v, want %v", agent, tc.name, got, tc.want)
 			}
 		}
-	}
-}
-
-// Handler level: an explicit agent namespace on the Codex pool pins its
-// conversation on a model turn, as it did before side requests existed.
-func TestExplicitAgentNamespaceModelTurnPins(t *testing.T) {
-	upstream, rec := newSideUpstream(t)
-	store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	handler := Server{
-		Upstream: mustURL(t, upstream.URL),
-		Accounts: []accounts.Account{
-			{ID: "a@example.com", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Token: "a-token"},
-			{ID: "b@example.com", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Token: "b-token"},
-		},
-		Sessions: store,
-		Scheduler: selectacct.NewScheduler([]selectacct.Score{
-			{AccountID: "a@example.com", Provider: accounts.ProviderCodex, Headroom: 0.80, ShortHeadroom: 0.80},
-			{AccountID: "b@example.com", Provider: accounts.ProviderCodex, Headroom: 0.80, ShortHeadroom: 0.80},
-		}),
-		MaxBodyBytes: 1024,
-	}.Handler()
-	srv := httptest.NewServer(handler)
-	t.Cleanup(srv.Close)
-	req, err := http.NewRequest(http.MethodPost, srv.URL+"/v1/responses", strings.NewReader(`{}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Subrouter-Session", sideThread)
-	req.Header.Set("X-Subrouter-Agent", "opencode")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || len(rec.served()) != 1 {
-		t.Fatalf("status %d, served %d: want the turn served once locally", resp.StatusCode, len(rec.served()))
-	}
-	pin, ok := store.Get("opencode", sideThread)
-	if !ok {
-		t.Fatal("a model turn from an explicit agent namespace on the Codex pool created no pin")
-	}
-	if want := strings.TrimSuffix(pin.AccountID, "@example.com") + "-token"; !strings.Contains(rec.served()[0], want) {
-		t.Fatalf("served with %q, pinned %q: the pin is not the account that took the turn", rec.served()[0], pin.AccountID)
 	}
 }

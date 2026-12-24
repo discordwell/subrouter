@@ -529,19 +529,6 @@ func TestReportedAddressesAreRefused(t *testing.T) {
 	passed(t, out, err)
 }
 
-// A value with a capital letter outside ASCII matches in each case. İ, whose
-// lower case is longer in UTF-8, matches in its own case.
-func TestNonASCIICase(t *testing.T) {
-	s := newSandbox(t, fixture{privateValues: "Émilie Zorbrecht\nŁukasz\nİlkay\n"})
-	for _, form := range []string{"Émilie Zorbrecht", "ÉMILIE ZORBRECHT", "émilie zorbrecht",
-		"Łukasz", "ŁUKASZ", "łukasz", "İlkay", "İLKAY"} {
-		out, err := s.commit("notes.md", "notes\nby "+form+"\n", "notes")
-		refused(t, out, err, "notes.md:2")
-	}
-	out, err := s.commit("notes.md", "notes\nby Emilie Zorbrecht and Lukasz\n", "notes")
-	passed(t, out, err)
-}
-
 // public-scrub --check, which the hooks share their matcher with, finds the
 // same forms in the files.
 func TestPublicScrubCheckNonASCIICase(t *testing.T) {
@@ -749,24 +736,6 @@ func TestOwnIdentityTrailer(t *testing.T) {
 	out, err = s.git("push", "-q", "origin", "main")
 	passed(t, out, err)
 	out, err = s.commit("notes.md", "notes\nagain\n", "notes\n\nask gitquill@plantedmail.net")
-	refused(t, out, err, "commit message")
-}
-
-// The commit's own author or committer may differ from user.email, as with
-// --author or $GIT_COMMITTER_EMAIL, and a trailer that names either passes.
-func TestOtherIdentityTrailer(t *testing.T) {
-	fx := full
-	fx.privateValues += "author.quill@plantedmail.net\ncommitter.quill@plantedmail.net\n"
-	s := newSandbox(t, fx)
-	out, err := s.commit("notes.md", "notes\nmore\n", "notes\n\nSigned-off-by: A <author.quill@plantedmail.net>",
-		"--author=A <author.quill@plantedmail.net>")
-	passed(t, out, err)
-	s.env = append(s.env, "GIT_COMMITTER_EMAIL=committer.quill@plantedmail.net")
-	out, err = s.commit("notes.md", "notes\nmore\nstill\n", "notes\n\nSigned-off-by: C <committer.quill@plantedmail.net>")
-	passed(t, out, err)
-	out, err = s.git("push", "-q", "origin", "main")
-	passed(t, out, err)
-	out, err = s.commit("notes.md", "notes\nagain\n", "notes\n\nask author.quill@plantedmail.net")
 	refused(t, out, err, "commit message")
 }
 

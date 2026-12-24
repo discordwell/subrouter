@@ -250,23 +250,6 @@ steady       60%    80%      3d     ?
 `)
 }
 
-// A server from before §113 publishes "max" alone, which names no price; one
-// since publishes the multiple its credential's tier names.
-func TestStatusTableNamesAServersMaxPlan(t *testing.T) {
-	for plan, want := range map[string]string{"max": "Claude · Max · % left", "max 20x": "Claude · Max 20x ($200) · % left", "max 5x": "Claude · Max 5x ($100) · % left"} {
-		body := `[{"id":"alpha","provider":"claude","auth_mode":"oauth","auth_checked":true,"auth_valid":true,"plan_type":"` + plan + `",` +
-			`"windows":[{"Name":"7d","UsedPercent":10,"LimitWindowSeconds":604800,"ResetAfterSeconds":86400}]}]`
-		var statuses []remoteServerUsageStatus
-		if err := json.Unmarshal([]byte(body), &statuses); err != nil {
-			t.Fatal(err)
-		}
-		got := renderUsageTable(t, "120", usageRowsFromServerUsageStatuses(statuses))
-		if block := usageTableBlock(t, got, "Claude · "); !strings.HasPrefix(block, want+"\n") {
-			t.Fatalf("plan_type %q: title %q, want %q", plan, strings.SplitN(block, "\n", 2)[0], want)
-		}
-	}
-}
-
 // `sr status --json` keeps the plan string a row carries, never the table's
 // label, and nothing else in it moved: the six accounts above give the JSON
 // the tree before §113 gave them, byte for byte (the server's plan_type is

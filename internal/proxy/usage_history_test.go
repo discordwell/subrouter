@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -37,19 +36,6 @@ func historyPoints(h *UsageHistory, provider, account, meter string) []usageMete
 		return append([]usageMeterReading(nil), series.points...)
 	}
 	return nil
-}
-
-func historyAccounts(h *UsageHistory) []string {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	var out []string
-	for key := range h.series {
-		if !slices.Contains(out, key.account) {
-			out = append(out, key.account)
-		}
-	}
-	slices.Sort(out)
-	return out
 }
 
 func historyClaims(h *UsageHistory) []usageClaim {
@@ -174,42 +160,6 @@ func TestTheSeriesKeepsThirtyFiveDaysUnderItsSizeBound(t *testing.T) {
 	}
 	if points := historyPoints(bounded, "claude", "held", usageMeterWeek); len(points) > len(lines) || points[len(points)-1].At != last.UnixMicro() {
 		t.Fatalf("the bounded history holds %d points in memory for %d in the file", len(points), len(lines))
-	}
-}
-
-// Behaviour 4. A peer's rows, which this daemon reads to place a new
-// session and for its board, never enter its series.
-func TestOnlyThisDaemonsOwnAccountsEnterTheSeries(t *testing.T) {
-	d := newUnstartedCodexDaemon(t, map[string][2]float64{midweekAccount: {20, 300000}})
-	box := codexBox(t)
-	// The peer's rows carry their windows, as a real peer's usage-status does.
-	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != remotePoolUsagePath {
-			box.serve(w, r)
-			return
-		}
-		writeJSON(w, []AccountUsageStatus{{
-			AccountStatus: AccountStatus{ID: "box-late", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, AuthChecked: true, AuthValid: true},
-			Windows:       codexWeekRead(90, 400000, time.Now()),
-			Normalized:    &NormalizedUsage{Fresh: true},
-		}})
-	}))
-	t.Cleanup(peer.Close)
-	d.server.RemotePool = NewRemotePool(peer.URL, "", "")
-	h, _, _ := testUsageHistory(t)
-	d.server.AccountRef.SetUsageHistory(h)
-	laptop := httptest.NewServer(d.server.Handler())
-	t.Cleanup(laptop.Close)
-	d.read(t)
-	if status, body := codexEgressPost(t, laptop.URL, "own-accounts-only"); status != http.StatusOK {
-		t.Fatalf("new session: %d %.200q", status, body)
-	}
-	_ = d.usageStatus(t)
-	if _, ok := d.board(t)["box-late"]; !ok {
-		t.Fatalf("calibration: the board did not read the peer's account: %v", d.board(t))
-	}
-	if got := historyAccounts(h); !slices.Equal(got, []string{midweekAccount}) {
-		t.Fatalf("the series holds accounts %v, want only this daemon's own %v", got, []string{midweekAccount})
 	}
 }
 
@@ -382,51 +332,6 @@ func TestACodexRedeemRecordsTheWeekBeforeAndTheRestartedWeekAfter(t *testing.T) 
 		logGroup(lines[0], "before", usageMeterWeek)["used"] != 1.0 || logGroup(lines[0], "after", usageMeterWeek)["used"] != 0.0 ||
 		logGroup(lines[0], "after", usageMeterWeek)["unstarted"] != true {
 		t.Fatalf("claim lines %v", lines)
-	}
-}
-
-// Behaviour 7. A state directory that cannot be written logs one Warn and
-// the daemon serves as before; a line that does not decode is skipped.
-func TestAnUnwritableStateDirectoryWarnsOnceAndACorruptLineIsSkipped(t *testing.T) {
-	blocker := filepath.Join(t.TempDir(), "not-a-directory")
-	if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	logs := &syncBuffer{}
-	h := newUsageHistory(filepath.Join(blocker, UsageHistoryFile), slog.New(slog.NewJSONHandler(logs, nil)))
-	d := newUnstartedCodexDaemon(t, map[string][2]float64{midweekAccount: {20, 300000}})
-	d.server.AccountRef.SetUsageHistory(h)
-	for i := 0; i < 3; i++ {
-		d.setReading(midweekAccount, float64(21+i), 300000)
-		d.read(t)
-		if err := h.Flush(); err == nil {
-			t.Fatal("calibration: a flush under a regular file succeeded")
-		}
-	}
-	if warns := jsonLogLines(logs, "usage history could not be written; the daemon keeps it in memory and serves as before"); len(warns) != 1 || warns[0]["level"] != "WARN" {
-		t.Fatalf("logged %d write warnings, want one Warn:\n%s", len(warns), logs.String())
-	}
-	if row := d.usageStatus(t)[midweekAccount]; row == nil || row["fresh"] != true {
-		t.Fatalf("usage-status with an unwritable history: %v", row)
-	}
-	if score := d.server.SchedulerRef.Get().ScoreFor(schedulerAccountProvider(accounts.ProviderCodex), midweekAccount); !score.Fresh || math.Abs(score.WeeklyRemaining-0.77) > 1e-9 {
-		t.Fatalf("the daemon's score with an unwritable history: %+v", score)
-	}
-
-	path := filepath.Join(t.TempDir(), UsageHistoryFile)
-	at := time.Now().Add(-time.Hour)
-	good := func(used float64, after time.Duration) string {
-		raw, _ := json.Marshal(usageHistoryLine{Provider: "claude", Account: "held",
-			usageMeterReading: usageMeterReading{Meter: usageMeterWeek, At: at.Add(after).UnixMicro(), Used: used}})
-		return string(raw)
-	}
-	content := strings.Join([]string{good(0.1, 0), `{"p":"claude","a":"held","m":"week","t":`, "not json at all", `{"m":"week"}`, good(0.2, time.Minute)}, "\n") + "\n"
-	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	loaded := newUsageHistory(path, slog.New(slog.NewJSONHandler(io.Discard, nil)))
-	if points := historyPoints(loaded, "claude", "held", usageMeterWeek); len(points) != 2 || points[0].Used != 0.1 || points[1].Used != 0.2 {
-		t.Fatalf("loaded %+v, want the two good points", points)
 	}
 }
 

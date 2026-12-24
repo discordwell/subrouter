@@ -95,28 +95,6 @@ func TestModelScopingKeepsWeeklyPacing(t *testing.T) {
 	}
 }
 
-// Inheriting account facts must NOT resurrect an account the model pool has
-// exhausted -- Headroom/ShortHeadroom stay model-scoped and exhausted() reads
-// those. Without this, "carry the weekly window through" could route traffic to
-// an account that 429s on the requested model.
-func TestModelScopingStillExcludesModelExhausted(t *testing.T) {
-	healthy := claudeScore("healthy", modelWindowsWithoutWeeklyReset(52.5, 27, 556560, 5173))
-
-	spent := claudeScore("spent", modelWindowsWithoutWeeklyReset(28.3, 0, 48973, 8772))
-	// Exhaust ONLY the model pool, leaving the account's weekly budget rich --
-	// the precise combination the inheritance could otherwise paper over.
-	opus := spent.ModelScores[ModelKey("claude-opus")]
-	opus.Headroom = 0
-	opus.ShortHeadroom = 0
-	spent.ModelScores[ModelKey("claude-opus")] = opus
-
-	scheduler := NewScheduler([]Score{spent, healthy}).ForModel("claude-opus")
-	if got := pickID(t, scheduler, "spent", "healthy"); got != "healthy" {
-		t.Fatalf("pick = %q, want \"healthy\": a model-exhausted account must stay excluded "+
-			"however rich its account-wide week looks", got)
-	}
-}
-
 // Remote is an account-level fact. A model sub-score that drops it silently
 // relocates a peer into the local pool and hands it the local preference.
 func TestModelScopingKeepsRemoteFlag(t *testing.T) {

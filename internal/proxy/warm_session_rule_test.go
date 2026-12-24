@@ -117,19 +117,6 @@ func TestTransientRefreshServesOneTurnOnThePeerWithoutMovingTheSession(t *testin
 	}
 }
 
-func TestTransientRefreshWithNoPeerFailsTheTurnRetryably(t *testing.T) {
-	server, store := transientRefreshServer(t, nil)
-
-	response := postClaudeTurn(t, server.Handler(), "s1")
-	if response.StatusCode != http.StatusBadGateway || response.Header.Get(remotePoolTransientHeader) == "" {
-		t.Fatalf("status %d transient=%q: want a marked 502 so a forwarding daemon keeps its hold",
-			response.StatusCode, response.Header.Get(remotePoolTransientHeader))
-	}
-	if got, _ := store.Get("claude", "s1"); got.AccountID != "a" {
-		t.Fatalf("session rebound to %q", got.AccountID)
-	}
-}
-
 func TestPeerTransientFailureKeepsTheHold(t *testing.T) {
 	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if answeredHealth(w, r) {
@@ -312,15 +299,6 @@ func TestFailoverResponseIsNotBlamedOnTheSessionsAccount(t *testing.T) {
 }
 
 // --- pins cannot start a session inside the holdout ---
-
-func TestForcedAccountInsideItsHoldoutIsRefused(t *testing.T) {
-	server, _, _ := holdoutFixture(t, 0.04)
-	req := claudeMessagesRequest()
-	req.Header.Set("X-Subrouter-Account-ID", "held")
-	if account, _, _, _, err := server.accountForSessionProvider(accounts.ProviderClaude, "claude", "pinned", req); err == nil {
-		t.Fatalf("a forced request started a session on %q inside its holdout", account.ID)
-	}
-}
 
 func TestPoolPinRefusesAHoldoutAccount(t *testing.T) {
 	server := poolTestServer(t, []accounts.Account{

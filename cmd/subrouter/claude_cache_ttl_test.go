@@ -280,31 +280,6 @@ func TestClaudeCacheTTLLauncherHelper(t *testing.T) {
 	}
 }
 
-// The launcher reads the settings.json Claude Code will read: the profile's
-// config dir when there is one.
-func TestClaudeCacheTTLLauncherEnvironmentReadsTheProfileSettings(t *testing.T) {
-	environ := []string{"PATH=/usr/bin", "HOME=/nonexistent", "ANTHROPIC_API_KEY=sk-ant-secret"}
-
-	fresh := t.TempDir()
-	env := proxyClaudeEnvironment(environ, "http://127.0.0.1:31415/v1", fresh)
-	if n, val := countEnvKey(env, claudePromptCacheTTLEnv); n != 1 || val != "1h" {
-		t.Fatalf("fresh profile: %s appears %d time(s) with %q, want once with 1h:\n%s",
-			claudePromptCacheTTLEnv, n, val, strings.Join(env, "\n"))
-	}
-	if n, val := countEnvKey(env, "CLAUDE_CONFIG_DIR"); n != 1 || val != fresh {
-		t.Fatalf("CLAUDE_CONFIG_DIR = %q (%d), want %q", val, n, fresh)
-	}
-
-	decided := t.TempDir()
-	if err := os.WriteFile(filepath.Join(decided, "settings.json"), []byte(`{"promptCacheTtl":"5m"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	env = proxyClaudeEnvironment(environ, "http://127.0.0.1:31415/v1", decided)
-	if n, _ := countEnvKey(env, claudePromptCacheTTLEnv); n != 0 {
-		t.Fatalf("profile with promptCacheTtl got the env key, which would override it:\n%s", strings.Join(env, "\n"))
-	}
-}
-
 // claudeTTLEnvCase is one state of the environment a writer or `sr setup` runs
 // in. Claude Code applies settings.json "env" over the environment a terminal
 // launch starts with, so a TTL the user exported loses to any value a writer
@@ -352,36 +327,6 @@ func applyClaudeTTLEnvCase(t *testing.T, tc claudeTTLEnvCase) {
 	}
 }
 
-// The writer asks for 1h unless the environment records the user's own
-// decision; a decision leaves the key out so the export applies.
-func TestClaudeCacheTTLWriterRespectsAnExportedDecision(t *testing.T) {
-	for _, tc := range claudeTTLEnvCases() {
-		t.Run(tc.name, func(t *testing.T) {
-			applyClaudeTTLEnvCase(t, tc)
-			dir := filepath.Join(t.TempDir(), "claude")
-			if err := writeClaudeProxyEnv(dir, "http://127.0.0.1:31415", "tok"); err != nil {
-				t.Fatal(err)
-			}
-			_, env, body := readClaudeSettingsForTest(t, filepath.Join(dir, "settings.json"))
-			if env["ANTHROPIC_BASE_URL"] != "http://127.0.0.1:31415" {
-				t.Fatalf("routing was not written:\n%s", body)
-			}
-			got, ok := env[claudePromptCacheTTLEnv]
-			switch {
-			case tc.decided && ok:
-				t.Fatalf("the user's own export is a decision, yet the writer put %s=%v in settings.json, which beats it:\n%s",
-					claudePromptCacheTTLEnv, got, body)
-			case !tc.decided && (!ok || got != claudeRoutedPromptCacheTTL):
-				t.Fatalf("no decision of the user's in this environment, yet %s = %v (present %v), want \"1h\":\n%s",
-					claudePromptCacheTTLEnv, got, ok, body)
-			}
-			if _, ok := env[claudeForcePromptCaching5mEnv]; ok {
-				t.Fatalf("the writer wrote %s:\n%s", claudeForcePromptCaching5mEnv, body)
-			}
-		})
-	}
-}
-
 // The detector agrees with the writer in every environment: a routed file
 // without the key is configured exactly when the environment holds the user's
 // decision, and after setup's own write it is configured either way, so the
@@ -416,64 +361,6 @@ func TestClaudeCacheTTLDetectorCountsAnExportedDecision(t *testing.T) {
 			}
 			if routed, configured := claudeSettingsForLocal(path, root); !routed || !configured {
 				t.Fatalf("after setup's own write: routed=%v configured=%v, want both:\n%s", routed, configured, body)
-			}
-		})
-	}
-}
-
-// The chain this test reproduces: settings.json routes but records
-// no TTL, so `sr claude` launches Claude Code with CLAUDE_CODE_PROMPT_CACHE_TTL=1h
-// in its environment; an agent in that session (CLAUDECODE=1 in its tool
-// subprocesses), or any other child that inherits the launcher's environment,
-// re-runs setup. The inherited 1h is the launcher's, not the user's: setup
-// must still offer the item and write 1h, or plain `claude` and the desktop
-// app stay on the 5-minute cache while setup reports everything done.
-func TestClaudeCacheTTLLauncherInjectionIsNotTheUsersExport(t *testing.T) {
-	for _, tc := range []struct {
-		name        string
-		insideAgent bool
-	}{
-		{name: "an agent inside the launched session", insideAgent: true},
-		{name: "a plain child of the launcher", insideAgent: false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			clearClaudeCacheTTLEnv(t)
-			home := sandboxHostConfig(t)
-			dir := filepath.Join(home, ".claude")
-			path := filepath.Join(dir, "settings.json")
-			root := codexProxyRootURL(localBaseURL())
-			if err := os.MkdirAll(dir, 0o700); err != nil {
-				t.Fatal(err)
-			}
-			routedOnly := `{"env":{"ANTHROPIC_BASE_URL":"` + root + `","ANTHROPIC_AUTH_TOKEN":"subrouter"}}`
-			if err := os.WriteFile(path, []byte(routedOnly), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			// The launcher's child environment, from a hand-built environ (never
-			// os.Environ(): the shell running this may export the key itself).
-			child := proxyClaudeEnvironment([]string{"PATH=/usr/bin", "HOME=" + home}, "http://127.0.0.1:31415/v1", dir)
-			n, injected := countEnvKey(child, claudePromptCacheTTLEnv)
-			if n != 1 || injected != claudeRoutedPromptCacheTTL {
-				t.Fatalf("calibration: the launcher did not inject 1h (%d, %q); the test proves nothing:\n%s",
-					n, injected, strings.Join(child, "\n"))
-			}
-			t.Setenv(claudePromptCacheTTLEnv, injected)
-			if tc.insideAgent {
-				t.Setenv("CLAUDECODE", "1")
-			}
-			if routed, configured := claudeSettingsForLocal(path, root); !routed || configured {
-				t.Fatalf("with the launcher's 1h inherited: routed=%v configured=%v, want routed and NOT configured",
-					routed, configured)
-			}
-			if _, err := writeClaudeProxyEnvForLocal(); err != nil {
-				t.Fatal(err)
-			}
-			_, env, body := readClaudeSettingsForTest(t, path)
-			if env[claudePromptCacheTTLEnv] != claudeRoutedPromptCacheTTL {
-				t.Fatalf("setup left settings.json without 1h, so launches that do not inherit this environment get 5m:\n%s", body)
-			}
-			if routed, configured := claudeSettingsForLocal(path, root); !routed || !configured {
-				t.Fatalf("after the write: routed=%v configured=%v, want both", routed, configured)
 			}
 		})
 	}

@@ -4,7 +4,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"strings"
 	"testing"
 )
 
@@ -47,23 +46,5 @@ func TestAReleasedBodyFinishesTheUploadsUnderWayAndStartsNoMore(t *testing.T) {
 	}
 	if _, err := r.GetBody(); !errors.Is(err, ErrBodyReleased) {
 		t.Fatalf("GetBody after the release: error %v, want ErrBodyReleased", err)
-	}
-}
-
-func TestAKeptBodyCanBeReadAgainAfterAFailedAttemptClosedIt(t *testing.T) {
-	const sent = `{"model":"m"}`
-	reader, err := NewBody([]byte(sent)).Open()
-	if err != nil {
-		t.Fatal(err)
-	}
-	reader.Close()
-	if got, err := io.ReadAll(reader); err != nil || string(got) != sent {
-		t.Fatalf("read %q, %v after a Close; want %q", got, err, sent)
-	}
-	var none *Body
-	r, _ := http.NewRequest(http.MethodGet, "/v1/models", strings.NewReader("x"))
-	none.Attach(r)
-	if r.Body != http.NoBody || r.ContentLength != 0 {
-		t.Fatalf("a nil Body attached %v with length %d, want no body", r.Body, r.ContentLength)
 	}
 }

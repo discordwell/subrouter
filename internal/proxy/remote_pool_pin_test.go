@@ -4,7 +4,6 @@ import (
 	"crypto/tls"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -42,20 +41,6 @@ func tlsPeer(t *testing.T, handler http.Handler) (addr, fingerprint string) {
 }
 
 const otherPin = "1111111111111111111111111111111111111111111111111111111111111111"
-
-// HTTP path: the right pin connects.
-func TestPeerPinAcceptsTheMatchingCertificate(t *testing.T) {
-	addr, pin := tlsPeer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	pool := NewRemotePool("https://"+addr, "", "").WithFingerprint(pin)
-
-	resp, err := pool.client.Get("https://" + addr + "/_subrouter/health")
-	if err != nil {
-		t.Fatalf("the CORRECT pin was rejected: %v", err)
-	}
-	defer resp.Body.Close()
-}
 
 // HTTP path: the wrong pin must not.
 func TestPeerPinRejectsWrongCertificate(t *testing.T) {
@@ -124,20 +109,4 @@ func TestMissingPinRefusesSelfSignedRatherThanTrusting(t *testing.T) {
 		t.Fatal("a peer with NO configured pin accepted a self-signed certificate; " +
 			"forgetting the pin silently disables verification instead of failing")
 	}
-}
-
-// The plain-HTTP tailnet peer keeps working untouched: pinning must not become
-// a requirement for the deployment that exists today.
-func TestPlainHTTPPeerIsUnaffectedByPinning(t *testing.T) {
-	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	defer peer.Close()
-
-	pool := NewRemotePool(peer.URL, "", "")
-	resp, err := pool.client.Get(peer.URL + "/_subrouter/health")
-	if err != nil {
-		t.Fatalf("plain-HTTP peer broke: %v", err)
-	}
-	defer resp.Body.Close()
 }

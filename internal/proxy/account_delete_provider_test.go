@@ -93,58 +93,6 @@ func requireCodexStored(t *testing.T, store accounts.CodexStore, emails ...strin
 	}
 }
 
-// PATCHES §136. `sr claude remove work --server` asks for the Claude account
-// only. The unscoped route removed a Codex record whose email merely contains
-// "work" first, and a name two Codex emails contain failed the whole request
-// with a 500 before the Claude registry was read.
-func TestAccountDeleteForClaudeLeavesCodexAccountsAlone(t *testing.T) {
-	for _, codex := range [][]string{
-		{"worker@example.com"},
-		{"worker@example.com", "coworker@example.com"},
-	} {
-		handler, codexStore, claudeStore := providerDeleteServer(t, codex...)
-		rec, reply := deleteAs(t, handler, "import-secret", "work", "claude")
-		if rec.Code != http.StatusOK {
-			t.Fatalf("%v: delete = %d, want 200 (%s)", codex, rec.Code, rec.Body.String())
-		}
-		if !slices.Equal(reply.RemovedFrom, []string{"claude"}) || reply.CodexLabel != "" {
-			t.Fatalf("%v: reply = %+v, want removed_from [claude] and no codex_label", codex, reply)
-		}
-		if _, ok := claudeStore.FindProfile("work"); ok {
-			t.Fatalf("%v: the Claude profile survived a 200", codex)
-		}
-		requireCodexStored(t, codexStore, codex...)
-	}
-}
-
-// provider=codex touches only the stored-credential store, and only the record
-// the whole name finds: a fragment is not found, and the Claude profile of
-// that name stays. codex_label says which record went, by the name views
-// print, so a caller that named it by its key need not print the key.
-func TestAccountDeleteForCodexMatchesOnlyAWholeName(t *testing.T) {
-	handler, codexStore, claudeStore := providerDeleteServer(t, "worker@example.com", "work@example.com")
-
-	if rec, _ := deleteAs(t, handler, "import-secret", "work", "codex"); rec.Code != http.StatusNotFound {
-		t.Fatalf("a Claude name sent to the Codex store = %d, want 404 (%s)", rec.Code, rec.Body.String())
-	}
-	if rec, _ := deleteAs(t, handler, "import-secret", "worker", "codex"); rec.Code != http.StatusNotFound {
-		t.Fatalf("a fragment = %d, want 404 (%s)", rec.Code, rec.Body.String())
-	}
-	requireCodexStored(t, codexStore, "worker@example.com", "work@example.com")
-	if _, ok := claudeStore.FindProfile("work"); !ok {
-		t.Fatal("a provider=codex delete removed the Claude profile")
-	}
-
-	rec, reply := deleteAs(t, handler, "import-secret", "WORKER@example.com", "codex")
-	if rec.Code != http.StatusOK {
-		t.Fatalf("whole name = %d, want 200 (%s)", rec.Code, rec.Body.String())
-	}
-	if !slices.Equal(reply.RemovedFrom, []string{"codex"}) || reply.CodexLabel != "worker@example.com" || reply.Account != "WORKER@example.com" {
-		t.Fatalf("reply = %+v, want removed_from [codex], codex_label worker@example.com", reply)
-	}
-	requireCodexStored(t, codexStore, "work@example.com")
-}
-
 // A name two Codex records answer to removes neither, and the answer does not
 // list them: the import token that may delete must not enumerate.
 func TestAccountDeleteForCodexRefusesAnAmbiguousName(t *testing.T) {

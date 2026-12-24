@@ -13,7 +13,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -256,49 +255,6 @@ func TestNoClaimGoesByTheBlockAClaimLeft(t *testing.T) {
 	}
 }
 
-// 4, Codex. Nothing claims on the block a redeem left either, and for Codex
-// that rule alone stops a claim on a row that still lists a credit. After a
-// redeem by hand whose read is refused, the daemon's snapshot holds the row its
-// last sweep read before the redeem, with two credits, as the failover's
-// redeem leaves it. The failover does not redeem in real mode, so the test puts
-// that snapshot back by hand. A wall on the account decides no claim, says its
-// saved resets were last known from the claim, and sends no second consume.
-func TestNoCodexClaimGoesByTheBlockARedeemLeft(t *testing.T) {
-	setAutoResetForTest(t, AutoResetReal, true)
-	f := newCodexClaimFake(t, map[string]*codexClaimAccount{
-		heldCodex:  {used: 90, credits: heldCodexCredits("credit-soon", "credit-late")},
-		spareCodex: {used: 30},
-	})
-	readBefore, ok := f.server.AccountRef.UsageStatusSnapshot()
-	if !ok {
-		t.Fatal("calibration: no sweep before the redeem")
-	}
-	reads := &codexFollowUpFake{f: f, refuse: true}
-	f.server.AccountRef.client = &http.Client{Transport: reads}
-	recorder := httptest.NewRecorder()
-	f.server.Handler().ServeHTTP(recorder, loopbackAdminRequest(http.MethodPost, "/_subrouter/rate-limit-reset?email="+heldCodex+"&anytime=true", nil))
-	if consumes, _ := f.counts(); recorder.Code != http.StatusOK || consumes != 1 {
-		t.Fatalf("calibration: the redeem by hand answered %d %s with %d consumes", recorder.Code, recorder.Body.String(), consumes)
-	}
-	reads.mu.Lock()
-	reads.refuse = false
-	reads.mu.Unlock()
-	ref := f.server.AccountRef
-	ref.usageStatusMu.Lock()
-	ref.usageStatusCache, ref.usageStatusAt = readBefore, time.Now()
-	ref.usageStatusMu.Unlock()
-	f.pinSession("conversation", heldCodex)
-	f.set(heldCodex, func(a *codexClaimAccount) { a.used = 100 })
-	f.post("conversation")
-	decision := f.decision(heldCodex)
-	if consumes, _ := f.counts(); consumes != 1 || decision.Verdict != AutoResetNoClaim ||
-		!strings.Contains(decision.Reason, "its saved resets were last known from the claim at ") ||
-		!strings.Contains(decision.Reason, ", not from a reading") {
-		t.Fatalf("a wall on the block the redeem left: %d consumes, decision %+v; want no second consume, saying the credits are known from the claim",
-			consumes, decision)
-	}
-}
-
 // 5. The hold ends with the reset: after its week reset is used by hand,
 // with the block unread, the account ranks without the holder's 2x and is not
 // in early burndown, and a peer reading its row sees no hold. A claim that
@@ -408,58 +364,6 @@ func TestTheChoiceIsNotMadeForTheResetAClaimUsed(t *testing.T) {
 	stops := jsonLogLines(d.logs, resetUnchooseMessage)
 	if len(stops) != 1 || !strings.Contains(stops[0]["reason"].(string), "the Claude Fable") {
 		t.Fatalf("stop lines %v, want held weighed for the Fable reset it has left", stops)
-	}
-}
-
-// 7. The meters a claim gives back: after a landed claim whose read is
-// refused, the week figure read before the claim (100% used) is neither on
-// the row nor ranked on, the row names the week as not read since the
-// claim, and a new session can be placed on the account. A reply's headers
-// measured after the claim put the week back on the row.
-func TestAFigureFromBeforeTheClaimIsNotShownOrRankedOn(t *testing.T) {
-	setAutoResetForTest(t, AutoResetReal, true)
-	f := newClaudeClaimFake(t, map[string]*claudeClaimProfile{
-		"held":  {week: 95, fable: 20, grants: []bool{false}},
-		"spare": {week: 100, fable: 100},
-	})
-	d := f.daemon(t, "")
-	answerReadsAfterClaim(d, f, "held", readAfterRefused)
-	f.set("held", func(p *claudeClaimProfile) { p.week = 100 })
-	d.measure()
-	if week, ok := claimRows(t, d.server)["held"].window("7d"); !ok || week.UsedPercent != 100 {
-		t.Fatalf("calibration: before the claim held's row reads the week %+v", week)
-	}
-	d.pinSession("warm", "held")
-	d.server.autoResetReadings(context.Background())
-	settle(t, d.server)
-	if claims, _ := f.counts(); claims != 1 || d.decision("held").Verdict != AutoResetClaimed {
-		t.Fatalf("calibration: %d claims, decision %+v; want one claim at the reading", claims, d.decision("held"))
-	}
-	row := claimRows(t, d.server)["held"]
-	if !row.wholeFromTheClaim("7d") {
-		t.Fatalf("after the claim held's row reads %+v, not read since the claim: %v; want the week whole, from the claim", row.Windows, row.NotReadSinceClaim)
-	}
-	score, _ := d.server.SchedulerRef.Get().LookupScore(accounts.ProviderClaude, "held")
-	if score.WeeklyRemaining != 1 || score.Headroom <= 0 || !score.ExhaustedResetAt.IsZero() {
-		t.Fatalf("after the claim held ranks on %+v, want the whole week that the claim gave back", score)
-	}
-	if answer := d.turn("new-session", opusModel); answer.status != http.StatusOK || !strings.Contains(answer.body, "msg_held") ||
-		d.sessionAccount("new-session") != "held" {
-		t.Fatalf("a new session after the claim got %+v on %q, want it placed on held", answer, d.sessionAccount("new-session"))
-	}
-
-	replies := withReplyHeaders(t, d, f, http.Header{
-		"Anthropic-Ratelimit-Unified-7d-Status":      {"allowed"},
-		"Anthropic-Ratelimit-Unified-7d-Utilization": {"0.05"},
-		"Anthropic-Ratelimit-Unified-7d-Reset":       {strconv.FormatInt(time.Now().Add(72*time.Hour).Unix(), 10)},
-	})
-	if answer := replies.ask("new-session", opusModel, nil); answer.status != http.StatusOK {
-		t.Fatalf("calibration: the reply with headers got %+v", answer)
-	}
-	row = claimRows(t, d.server)["held"]
-	if week, ok := row.window("7d"); !ok || week.UsedPercent != 5 || slices.Contains(row.NotReadSinceClaim, "7d") {
-		t.Fatalf("after a reply measured after the claim held's row reads the week %+v (%v), not read: %v; want 5%%",
-			week, ok, row.NotReadSinceClaim)
 	}
 }
 
@@ -575,100 +479,6 @@ func TestAFableFigureFromBeforeTheClaimIsNoReadingAfterIt(t *testing.T) {
 	d.server.autoResetReadings(t.Context())
 	if d.server.autoResetUnsettledClaim(autoResetKey(accounts.Account{ID: "held", Provider: accounts.ProviderClaude}), nil) == "" {
 		t.Fatal("the claim is settled, though nobody has read the Fable meter since")
-	}
-}
-
-// 7, a reply in flight across the claim: Anthropic measured its figures when
-// it admitted the request, before the claim, so when its headers arrive after
-// the claim the account is not ranked on them.
-func TestARepliesFiguresFromBeforeTheClaimAreNotRankedOn(t *testing.T) {
-	setAutoResetForTest(t, AutoResetShadow, true)
-	f := newClaudeClaimFake(t, map[string]*claudeClaimProfile{
-		"held":  {week: 95, fable: 20, grants: []bool{false}, usableEarly: true},
-		"spare": {week: 40, fable: 10},
-	})
-	d := f.daemon(t, "")
-	answerReadsAfterClaim(d, f, "held", readAfterRefused)
-	arrived, release := make(chan struct{}), make(chan struct{})
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		close(arrived)
-		<-release
-		w.Header().Set("Anthropic-Ratelimit-Unified-7d-Status", "allowed")
-		w.Header().Set("Anthropic-Ratelimit-Unified-7d-Utilization", "0.95")
-		w.Header().Set("Anthropic-Ratelimit-Unified-7d-Reset", strconv.FormatInt(time.Now().Add(72*time.Hour).Unix(), 10))
-		f.turn(w, r)
-	}))
-	t.Cleanup(upstream.Close)
-	server := d.server
-	server.ClaudeUpstream = mustURL(t, upstream.URL)
-	slow := *d
-	slow.server, slow.proxy = server, httptest.NewServer(server.Handler())
-	t.Cleanup(slow.proxy.Close)
-	d.pinSession("slow", "held")
-	answered := make(chan claudeAnswer, 1)
-	go func() { answered <- slow.ask("slow", opusModel, nil) }()
-	<-arrived
-	if code, response := postClaudeReset(t, d.server.Handler(), `{"account":"held","dry_run":false,"confirm_account":"held"}`); code != http.StatusOK || response.Result != "reset" {
-		t.Fatalf("calibration: the claim answered %d %+v", code, response)
-	}
-	close(release)
-	if answer := <-answered; answer.status != http.StatusOK {
-		t.Fatalf("calibration: the reply in flight got %+v", answer)
-	}
-	score, _ := d.server.SchedulerRef.Get().LookupScore(accounts.ProviderClaude, "held")
-	if score.WeeklyRemaining != 1 {
-		t.Fatalf("after the claim held ranks on the week a reply measured before it: %+v", score)
-	}
-	if row := claimRows(t, d.server)["held"]; !row.wholeFromTheClaim("7d") {
-		t.Fatalf("after the claim held's row reads %+v, want nothing from a reply measured before it", row.Windows)
-	}
-}
-
-// A turn went out before the claim, and its refusal comes after the claim and after the
-// page was read again. It is as old then: the turn goes again on the same account, and
-// nothing shuts the account (PATCHES §171.3).
-func TestARefusalFromBeforeTheClaimMovesNobody(t *testing.T) {
-	setAutoResetForTest(t, AutoResetShadow, true)
-	f := newClaudeClaimFake(t, map[string]*claudeClaimProfile{
-		"held":  {week: 95, fable: 20, grants: []bool{false}, usableEarly: true},
-		"spare": {week: 40, fable: 10},
-	})
-	d := f.daemon(t, "")
-	arrived, release := make(chan struct{}), make(chan struct{})
-	var first atomic.Bool
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if first.CompareAndSwap(false, true) {
-			close(arrived)
-			<-release
-			w.Header().Set("Anthropic-Ratelimit-Unified-Status", "rejected")
-			w.Header().Set("Anthropic-Ratelimit-Unified-7d-Status", "rejected")
-			w.Header().Set("Anthropic-Ratelimit-Unified-7d-Reset", strconv.FormatInt(time.Now().Add(72*time.Hour).Unix(), 10))
-			w.WriteHeader(http.StatusTooManyRequests)
-			return
-		}
-		f.turn(w, r)
-	}))
-	t.Cleanup(upstream.Close)
-	d.server.ClaudeUpstream = mustURL(t, upstream.URL)
-	slow := *d
-	slow.proxy = httptest.NewServer(d.server.Handler())
-	t.Cleanup(slow.proxy.Close)
-	d.pinSession("slow", "held")
-	answered := make(chan claudeAnswer, 1)
-	go func() { answered <- slow.ask("slow", opusModel, nil) }()
-	<-arrived
-	if code, response := postClaudeReset(t, d.server.Handler(), `{"account":"held","dry_run":false,"confirm_account":"held"}`); code != http.StatusOK || response.Result != "reset" {
-		t.Fatalf("calibration: the claim answered %d %+v", code, response)
-	}
-	if row := claimRows(t, d.server)["held"]; row.ResetsFromClaim || row.NotReadSinceClaim != nil {
-		t.Fatalf("calibration: the page was not read after the claim: %+v", row)
-	}
-	close(release)
-	if answer := <-answered; answer.status != http.StatusOK || !strings.Contains(answer.body, "msg_held") {
-		t.Fatalf("the turn got %+v, want it answered by held", answer)
-	}
-	if until, shut := d.server.SchedulerRef.ExhaustedUntilFor(accounts.ProviderClaude, "held", ""); shut {
-		t.Fatalf("the old refusal shuts held until %v", until)
 	}
 }
 

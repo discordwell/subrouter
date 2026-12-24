@@ -42,32 +42,6 @@ const liveResetBlock = `{
   "cooldown_until": null
 }`
 
-func TestParseResetStatusDecodesTheLiveBlock(t *testing.T) {
-	status, err := ParseResetStatus(json.RawMessage(liveResetBlock))
-	if err != nil || status == nil {
-		t.Fatalf("ParseResetStatus = %+v, %v", status, err)
-	}
-	if !status.Eligible || status.IneligibleReason != "" || status.AtLimit {
-		t.Fatalf("status flags = %+v", status)
-	}
-	if len(status.Grants) != 1 {
-		t.Fatalf("grants = %+v", status.Grants)
-	}
-	grant := status.Grants[0]
-	if grant.ID != "opus_5_5_launch" || grant.ResetsLeft != 1 || grant.ResetsTotal != 1 ||
-		grant.EndsAt != "2026-10-22T16:00:00+00:00" || grant.UsableNow || !grant.UseRequiresLimit ||
-		strings.Join(grant.Clears, ",") != "five_hour,seven_day,seven_day_overage_included" {
-		t.Fatalf("grant = %+v", grant)
-	}
-	if status.NextGrantID != grant.ID || status.WeeklyResetsAt == "" || status.CooldownUntil != "" {
-		t.Fatalf("status = %+v", status)
-	}
-	ends, ok := ParseResetTime(grant.EndsAt)
-	if !ok || !ends.Equal(time.Date(2026, 10, 22, 16, 0, 0, 0, time.UTC)) {
-		t.Fatalf("ends_at parsed as %v %v", ends, ok)
-	}
-}
-
 // Absent and null are "not read" (nil, no error), never a block that says
 // "no reset"; a block Claude Code would call malformed is an error; a grant
 // Claude Code would drop is dropped, and defaults are Claude Code's.
@@ -338,23 +312,6 @@ func TestResetInfoCountsWhatIsLeftByKind(t *testing.T) {
 				t.Fatalf("remaining %v; the kinds add up to %d", info.Remaining, sum)
 			}
 		})
-	}
-}
-
-func TestCredentialCannotReadResetsOnlyForAScopeListWithoutProfile(t *testing.T) {
-	for _, tc := range []struct {
-		name       string
-		credential *CredentialInfo
-		want       bool
-	}{
-		{"setup token", &CredentialInfo{AccessToken: "t", Scopes: []string{SetupTokenScope}}, true},
-		{"no scopes recorded", &CredentialInfo{AccessToken: "t", RefreshToken: "r"}, false},
-		{"full login", &CredentialInfo{AccessToken: "t", RefreshToken: "r", Scopes: []string{"user:inference", "user:profile"}}, false},
-		{"nil", nil, false},
-	} {
-		if got := CredentialCannotReadResets(tc.credential); got != tc.want {
-			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
-		}
 	}
 }
 

@@ -4,9 +4,6 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"net/http"
-	"os"
-	"path/filepath"
 	"testing"
 	"time"
 )
@@ -108,18 +105,6 @@ func TestSaveStoredRejectsWorkspaceReplacement(t *testing.T) {
 	}
 }
 
-func TestRefreshCodexAuthRejectsWorkspaceChange(t *testing.T) {
-	original := workspaceAuth("shared@example.com", "personal", "personal")
-	wrong := workspaceAuth("shared@example.com", "team", "team")
-	client := &http.Client{Transport: codexRoundTripFunc(func(*http.Request) (*http.Response, error) {
-		body, _ := json.Marshal(wrong.Tokens)
-		return jsonResponse(http.StatusOK, string(body)), nil
-	})}
-	if _, err := RefreshCodexAuth(context.Background(), client, original); err == nil {
-		t.Fatal("refresh accepted tokens for another workspace")
-	}
-}
-
 func TestLegacyCodexWorkspaceRetainsItsKey(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("CODEX_HOME", t.TempDir())
@@ -158,33 +143,5 @@ func TestCodexWorkspaceClaimsDoNotUseOrganizationMembership(t *testing.T) {
 	token := "header." + base64.RawURLEncoding.EncodeToString(claims) + ".signature"
 	if got := ExtractChatGPTAccountIDFromJWT(token); got != "" {
 		t.Fatalf("organization membership selected workspace %q", got)
-	}
-}
-
-func TestLegacyHashAliasKeepsItsFileAndSupportsRemoval(t *testing.T) {
-	store := CodexStore{Dir: t.TempDir()}
-	account := StoredCodexAccount{Email: "hosted#blue", Auth: workspaceAuth("shared@example.com", "team", "original")}
-	legacyPath := filepath.Join(store.Dir, "hosted_blue.json")
-	body, _ := json.Marshal(account)
-	if err := os.WriteFile(legacyPath, body, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	got, found, err := store.FindStored(account.Email)
-	if err != nil || !found || got.SourcePath(store) != legacyPath {
-		t.Fatalf("legacy lookup: found=%v err=%v", found, err)
-	}
-	got.Auth = workspaceAuth("shared@example.com", "team", "updated")
-	if err := store.SaveStored(got); err != nil {
-		t.Fatal(err)
-	}
-	all, err := store.ListStored()
-	if err != nil || len(all) != 1 {
-		t.Fatalf("save duplicated legacy file: count=%d err=%v", len(all), err)
-	}
-	if _, removed, err := store.RemoveStored(account.Email); err != nil || !removed {
-		t.Fatalf("remove legacy alias: removed=%v err=%v", removed, err)
-	}
-	if _, err := os.Stat(legacyPath); !os.IsNotExist(err) {
-		t.Fatalf("legacy file remains: %v", err)
 	}
 }

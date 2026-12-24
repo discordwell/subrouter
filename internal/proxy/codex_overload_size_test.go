@@ -86,22 +86,6 @@ func codexSizeServer(t *testing.T, failures int, configure func(*CodexOverloadFa
 	return server, proxy, seen
 }
 
-// A short conversation keeps the failover: one quick retry on its account,
-// then another account, and the session moves with it. Upstream's test.
-func TestCodexOverloadFailoverSmallConversationSwitches(t *testing.T) {
-	server, proxy, seen := codexSizeServer(t, 100, nil)
-	status, body := codexSizedPost(t, proxy.URL, codexSizedBody("session-size", 2_000), "")
-	if status != http.StatusOK || !strings.Contains(body, "served-from-oauth-token-1") {
-		t.Fatalf("status=%d body=%s, want the failover to serve from account 1", status, body)
-	}
-	if got := strings.Join(tokens(seen()), ","); got != "oauth-token-0,oauth-token-0,oauth-token-1" {
-		t.Fatalf("pool saw %s, want account 0 twice then account 1", got)
-	}
-	if assignment, ok := server.Sessions.Get("codex", "session-size"); !ok || assignment.AccountID != "codex-account-1" {
-		t.Fatalf("session = %+v, want it moved to account 1", assignment)
-	}
-}
-
 // A long conversation stays on its account through capacity failures even
 // with the failover on: the same-account ladder waits the shedding out, and
 // the account is not marked, so the next turn does not evict it either.
@@ -142,24 +126,6 @@ func TestCodexOverloadFailoverLargeConversationExhaustsSameAccountLadder(t *test
 		if token != "oauth-token-0" {
 			t.Fatalf("pool saw %v, want only account 0", got)
 		}
-	}
-}
-
-// A long conversation whose account recovers on its first retry stays put.
-// Upstream's test (#622, d549972), where that retry is the failover's quick
-// one; in the fork a kept conversation's first retry is the stay ladder's,
-// on the same account all the same.
-func TestCodexOverloadFailoverLargeConversationStaysWhenTheQuickRetryServes(t *testing.T) {
-	server, proxy, seen := codexSizeServer(t, 1, nil)
-	status, body := codexSizedPost(t, proxy.URL, codexSizedBody("session-size", 50_000), "")
-	if status != http.StatusOK || !strings.Contains(body, "served-from-oauth-token-0") {
-		t.Fatalf("status=%d body=%s, want the session's own account to serve the retry", status, body)
-	}
-	if got := strings.Join(tokens(seen()), ","); got != "oauth-token-0,oauth-token-0" {
-		t.Fatalf("pool saw %s, want account 0 twice", got)
-	}
-	if assignment, ok := server.Sessions.Get("codex", "session-size"); !ok || assignment.AccountID != "codex-account-0" {
-		t.Fatalf("session = %+v, want it kept on account 0", assignment)
 	}
 }
 

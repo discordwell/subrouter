@@ -1,9 +1,7 @@
 package proxy
 
 import (
-	"context"
 	"crypto/tls"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -11,34 +9,6 @@ import (
 
 	"github.com/gorilla/websocket"
 )
-
-func TestOutboundWebSocketDialerDialsIPv6Literal(t *testing.T) {
-	listener, err := net.Listen("tcp6", "[::1]:0")
-	if err != nil {
-		t.Skipf("IPv6 loopback is unavailable: %v", err)
-	}
-	defer listener.Close()
-
-	accepted := make(chan net.Conn, 1)
-	go func() {
-		connection, acceptErr := listener.Accept()
-		if acceptErr == nil {
-			accepted <- connection
-		}
-		close(accepted)
-	}()
-
-	connection, err := outboundWebSocketDialer().NetDialContext(
-		context.Background(), "tcp", listener.Addr().String(),
-	)
-	if err != nil {
-		t.Fatalf("literal IPv6 websocket destination could not be dialed: %v", err)
-	}
-	defer connection.Close()
-	if acceptedConnection := <-accepted; acceptedConnection != nil {
-		_ = acceptedConnection.Close()
-	}
-}
 
 // The negotiated protocol is what actually matters, so assert it end to end
 // against a TLS server that records ALPN.

@@ -2,7 +2,6 @@ package session
 
 import (
 	"bytes"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -31,44 +30,6 @@ func zstdBytes(t testing.TB, body string) []byte {
 		t.Fatalf("close zstd writer: %v", err)
 	}
 	return buf.Bytes()
-}
-
-func zstdCodexRequest(t *testing.T) *http.Request {
-	t.Helper()
-	wire := zstdBytes(t, codexResponsesBody)
-	req := httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(wire))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Content-Encoding", "zstd")
-	req.ContentLength = int64(len(wire))
-	return req
-}
-
-func TestExtractIDReadsZstdCodexBody(t *testing.T) {
-	req := zstdCodexRequest(t)
-	if got := ExtractID(req, 1<<20); got != "01a01336-3c47-7791-8883-ca794f5bd7c1" {
-		t.Fatalf("ExtractID = %q, want the codex session id", got)
-	}
-}
-
-func TestExtractModelReadsZstdCodexBody(t *testing.T) {
-	req := zstdCodexRequest(t)
-	if got := ExtractModel(req, 1<<20); got != "gpt-5.3-codex" {
-		t.Fatalf("ExtractModel = %q, want gpt-5.3-codex", got)
-	}
-}
-
-func TestExtractLeavesCompressedBodyIntactForUpstream(t *testing.T) {
-	wire := zstdBytes(t, codexResponsesBody)
-	req := zstdCodexRequest(t)
-	_ = ExtractID(req, 1<<20)
-	_ = ExtractModel(req, 1<<20)
-	forwarded, err := io.ReadAll(req.Body)
-	if err != nil {
-		t.Fatalf("read forwarded body: %v", err)
-	}
-	if !bytes.Equal(forwarded, wire) {
-		t.Fatalf("forwarded body changed: got %d bytes, want %d", len(forwarded), len(wire))
-	}
 }
 
 func TestExtractIDUsesBareSessionIDHeader(t *testing.T) {

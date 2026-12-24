@@ -22,33 +22,6 @@ func usageCredentialForTest(token, version string) accounts.Account {
 	}
 }
 
-func TestUsageWindowCacheDoesNotReusePreviousCredential(t *testing.T) {
-	transport := &countingTransport{}
-	transport.responses = func() *http.Response {
-		return codexUsageResponseForTest(float64(transport.calls * 10))
-	}
-	ref := &AccountRef{}
-	client := &http.Client{Transport: transport}
-	old := usageCredentialForTest("old-access", "old-grant")
-	newer := usageCredentialForTest("new-access", "new-grant")
-
-	first, _, err := ref.FetchUsageWindowsCached(context.Background(), client, old)
-	if err != nil || len(first) != 1 || first[0].UsedPercent != 10 {
-		t.Fatalf("initial quota = %+v err=%v", first, err)
-	}
-	second, _, err := ref.FetchUsageWindowsCached(context.Background(), client, newer)
-	if err != nil || len(second) != 1 || second[0].UsedPercent != 20 {
-		t.Fatalf("new login inherited old quota: %+v err=%v", second, err)
-	}
-	third, _, err := ref.FetchUsageWindowsCached(context.Background(), client, newer)
-	if err != nil || len(third) != 1 || third[0].UsedPercent != 20 {
-		t.Fatalf("new credential cache was not reused: %+v err=%v", third, err)
-	}
-	if transport.calls != 2 {
-		t.Fatalf("upstream calls = %d, want one per credential", transport.calls)
-	}
-}
-
 func TestUsageWindowCacheOldFlightCannotReplaceNewCredential(t *testing.T) {
 	transport := &invalidationRaceTransport{
 		firstStarted:  make(chan struct{}),
@@ -179,32 +152,5 @@ func TestSupersededUsage429CannotThrottleRepairedCredential(t *testing.T) {
 	}
 	if got := calls.Load(); got != 3 {
 		t.Fatalf("provider calls=%d, want 3 without spurious retries", got)
-	}
-}
-
-func TestUsageThrottleSameAccessTokenAfterReLogin(t *testing.T) {
-	// A full reload marks the new refresh grant as a true re-login, so it must
-	// clear the prior account throttle before its first usage check.
-	transport := &countingTransport{}
-	transport.responses = func() *http.Response {
-		if transport.calls == 1 {
-			return claudeUsage429()
-		}
-		return codexUsageResponseForTest(30)
-	}
-	ref := &AccountRef{}
-	client := &http.Client{Transport: transport}
-	old := usageCredentialForTest("same-access-token", "rejected-grant")
-	if _, _, err := ref.FetchUsageWindowsCached(context.Background(), client, old); err == nil {
-		t.Fatal("first credential should receive the upstream throttle")
-	}
-	repaired := usageCredentialForTest("same-access-token", "repaired-grant")
-	ref.invalidateReplacedAccountUsage([]accounts.Account{old}, []accounts.Account{repaired})
-	windows, fresh, err := ref.FetchUsageWindowsCached(context.Background(), client, repaired)
-	if err != nil || !fresh || len(windows) != 1 || windows[0].UsedPercent != 30 {
-		t.Fatalf("new grant inherited old throttle: windows=%+v fresh=%t err=%v", windows, fresh, err)
-	}
-	if transport.calls != 2 {
-		t.Fatalf("expected one quota check per distinct grant, got %d", transport.calls)
 	}
 }

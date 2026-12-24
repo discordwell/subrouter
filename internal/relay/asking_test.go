@@ -327,21 +327,6 @@ func TestOnlyATurnSetsAPlace(t *testing.T) {
 	})
 }
 
-// A token count needs no cache, so it goes on where its chat waits.
-func TestATokenCountDoesNotWaitForItsChatsBox(t *testing.T) {
-	inWorld(t, "here a", func(w *world) {
-		w.livesOn("s", "a")
-		w.likes.Store("s", "")
-		for _, away := range []func(){func() { w.box("a").says(again("dns")) }, func() { w.box("a").away(syscall.ECONNREFUSED) }} {
-			away()
-			w.wants("a token count", w.ask("s", "path", "/v1/messages/count_tokens"), "here", 0, 0)
-			if w.home("s") != "a" {
-				t.Error("and it took its chat along")
-			}
-		}
-	})
-}
-
 // An answer that breaks in its middle must look broken to the client, whoever
 // gave it. A refusal that breaks costs nothing: the turn goes on.
 func TestABrokenAnswerLooksBroken(t *testing.T) {

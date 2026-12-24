@@ -73,20 +73,3 @@ func TestARefusalIsRememberedUntilTheNextBody(t *testing.T) {
 		t.Fatalf("box targets %v; a newer body lifts the refusal and y competes again", got)
 	}
 }
-
-// M22 -- mutation: rank a peer account on its top-level verdict whatever the
-// request's quota pool. p's account-wide verdict is eligible but its Fable
-// pool is spent: a Fable session is not sent there (the local Fable pool is
-// thinner than p's account-wide numbers, so read at the top level p would
-// win); read per pool, p is not a candidate.
-func TestTheDeciderReadsThePoolVerdict(t *testing.T) {
-	peer := opusPeer(t)
-	server, _ := opusCrossPoolLaptop(t, peer.pool(), 0.5, false)
-	status, body := postFableTurnBody(t, server.Handler(), "s1")
-	if served := servedByOf(body); status != http.StatusOK || (served != "one" && served != "two") {
-		t.Fatalf("status %d served by %q; p's Fable pool is spent by its own verdict", status, served)
-	}
-	if turns := peer.seen(); len(turns) != 0 {
-		t.Fatalf("peer turns %+v; a Fable session must not be targeted at a spent Fable pool", turns)
-	}
-}

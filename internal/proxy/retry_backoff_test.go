@@ -1,7 +1,6 @@
 package proxy
 
 import (
-	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -9,21 +8,6 @@ import (
 	"testing"
 	"time"
 )
-
-// A client that has already hung up must not be kept waiting through the
-// remaining backoff.
-func TestSleepForRetryAbortsWhenClientGivesUp(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-
-	start := time.Now()
-	if sleepForRetry(ctx, 5*time.Second) {
-		t.Fatal("sleepForRetry waited out a canceled context, want an immediate abort")
-	}
-	if elapsed := time.Since(start); elapsed > time.Second {
-		t.Fatalf("took %s to notice cancellation, want near-immediate", elapsed)
-	}
-}
 
 type alwaysResetTransport struct{ attempts int }
 

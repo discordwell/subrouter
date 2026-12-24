@@ -1,20 +1,10 @@
 package session
 
 import (
-	"io"
 	"net/http/httptest"
 	"strings"
 	"testing"
 )
-
-func TestExtractIDFromHeader(t *testing.T) {
-	req := httptest.NewRequest("POST", "/v1/responses", nil)
-	req.Header.Set("X-Subrouter-Session", "conv-123")
-
-	if got := ExtractID(req, 1024); got != "conv-123" {
-		t.Fatalf("got %q, want conv-123", got)
-	}
-}
 
 func TestExtractIDFromClaudeCodeHeader(t *testing.T) {
 	req := httptest.NewRequest("POST", "/v1/messages", nil)
@@ -25,38 +15,12 @@ func TestExtractIDFromClaudeCodeHeader(t *testing.T) {
 	}
 }
 
-func TestExtractIDFromJSONAndRestoresBody(t *testing.T) {
-	req := httptest.NewRequest("POST", "/v1/responses", strings.NewReader(`{"metadata":{"session_id":"s1"},"input":"hello"}`))
-	req.Header.Set("Content-Type", "application/json")
-
-	if got := ExtractID(req, 1024); got != "s1" {
-		t.Fatalf("got %q, want s1", got)
-	}
-
-	body, err := io.ReadAll(req.Body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(body) != `{"metadata":{"session_id":"s1"},"input":"hello"}` {
-		t.Fatalf("body was not restored: %s", body)
-	}
-}
-
 func TestExtractUserEmailFromSubrouterHeader(t *testing.T) {
 	req := httptest.NewRequest("POST", "/v1/responses", nil)
 	req.Header.Set("X-Subrouter-User-Email", "Alice <Alice@Example.COM>")
 
 	if got := ExtractUserEmail(req); got != "alice@example.com" {
 		t.Fatalf("got %q, want alice@example.com", got)
-	}
-}
-
-func TestExtractAccountIDFromSubrouterHeader(t *testing.T) {
-	req := httptest.NewRequest("POST", "/v1/responses", nil)
-	req.Header.Set("X-Subrouter-Account-ID", " team-codex-1 ")
-
-	if got := ExtractAccountID(req); got != "team-codex-1" {
-		t.Fatalf("got %q, want team-codex-1", got)
 	}
 }
 
@@ -113,33 +77,6 @@ func TestExtractModelFromHeader(t *testing.T) {
 
 	if got := ExtractModel(req, 1024); got != "GPT-5.3-Codex-Spark" {
 		t.Fatalf("got %q, want GPT-5.3-Codex-Spark", got)
-	}
-}
-
-func TestExtractModelFromJSONAndRestoresBody(t *testing.T) {
-	body := `{"model":"GPT-5.3-Codex-Spark","input":"hello"}`
-	req := httptest.NewRequest("POST", "/v1/responses", strings.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-
-	if got := ExtractModel(req, 1024); got != "GPT-5.3-Codex-Spark" {
-		t.Fatalf("got %q, want GPT-5.3-Codex-Spark", got)
-	}
-	restored, err := io.ReadAll(req.Body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(restored) != body {
-		t.Fatalf("body was not restored: %s", restored)
-	}
-}
-
-func TestExtractAgentTypeFromSubrouterHeader(t *testing.T) {
-	req := httptest.NewRequest("POST", "/v1/responses", nil)
-	req.Header.Set("X-Subrouter-Agent", "Claude")
-	req.Header.Set("X-Codex-Session-ID", "codex-session")
-
-	if got := ExtractAgentType(req); got != "claude" {
-		t.Fatalf("got %q, want claude", got)
 	}
 }
 

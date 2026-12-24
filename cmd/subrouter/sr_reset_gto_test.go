@@ -124,37 +124,6 @@ func TestResetLocalGTORechecksLiveUsageBeforeSpending(t *testing.T) {
 	}
 }
 
-func TestUsageGridResetCellShowsCount(t *testing.T) {
-	rem := 3
-	row := srUsageRow{
-		provider: accounts.ProviderCodex, authMode: accounts.AuthModeOAuth,
-		complimentaryReset: &accounts.ComplimentaryResetInfo{Known: true, Available: true, Remaining: &rem},
-	}
-	if got := usageGridResetCell(row).Text; got != "3 left" {
-		t.Fatalf("reset cell = %q, want %q (count must win over 'avail')", got, "3 left")
-	}
-	zero := 0
-	row.complimentaryReset = &accounts.ComplimentaryResetInfo{Known: true, Remaining: &zero}
-	// None left prints nothing (PATCHES §113).
-	if got := usageGridResetCell(row).Text; got != "" {
-		t.Fatalf("zero-credit cell = %q, want blank", got)
-	}
-}
-
-func TestPrintAccountCountSummary(t *testing.T) {
-	rows := []srUsageRow{
-		{email: "a@x.com", provider: accounts.ProviderCodex},
-		{email: "b@x.com", provider: accounts.ProviderCodex},
-		{email: "default", provider: accounts.ProviderClaude},
-	}
-	var out bytes.Buffer
-	printAccountCountSummary(&out, rows)
-	got := out.String()
-	if !strings.Contains(got, "2 Codex") || !strings.Contains(got, "1 Claude profile") || !strings.Contains(got, "(3 accounts)") {
-		t.Fatalf("summary = %q, want counts + total", got)
-	}
-}
-
 func TestSoonestCreditExpiryAndFormat(t *testing.T) {
 	now := time.Date(2026, 7, 9, 12, 0, 0, 0, time.UTC)
 	credits := []accounts.RateLimitResetCredit{

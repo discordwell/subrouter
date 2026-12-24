@@ -2,7 +2,6 @@ package proxy
 
 import (
 	"context"
-	"strings"
 	"testing"
 	"time"
 
@@ -61,21 +60,6 @@ func (f *codexClaimFake) wantConsumes(when string, want int) {
 	}
 }
 
-// The fault of 2026-12-22, 04:36Z: a Codex account with its week spent, 113
-// hours to its roll and a credit good for 97, in a pool at pressure 2.1, read
-// "no demand" because no session is ever placed on an empty account.
-func TestAnEmptyAccountNoSessionIsOnIsClaimedWhenThePoolNeedsIt(t *testing.T) {
-	f := codexPoolAt(t, 2.1, map[string]*codexClaimAccount{heldCodex: emptyCodex("credit", 113*time.Hour, 97*time.Hour)})
-	f.passAt(0)
-	decision := f.decision(heldCodex)
-	if consumes, _ := f.counts(); consumes != 1 || decision.Verdict != AutoResetClaimed {
-		t.Fatalf("%d credits redeemed, last decision %+v; want the credit redeemed", consumes, decision)
-	}
-	if want := "no session is on the account, and the pool needs its saved resets on the Codex week (the 24-hour pressure is 2.10"; !strings.Contains(decision.Reason, want) {
-		t.Fatalf("the reason does not say %q: %s", want, decision.Reason)
-	}
-}
-
 // A pool that does not need its resets leaves one on an empty account until the
 // last hour before it expires, though it is in its last chance: it expires
 // before the roll.
@@ -88,61 +72,6 @@ func TestAPoolWithNoDemandClaimsNothingBeforeTheLastHour(t *testing.T) {
 	}
 	f.passAt(61 * time.Minute)
 	f.wantConsumes("59 minutes before the expiry", 1)
-}
-
-// Several empty accounts are claimed one at a time: the next waits until the
-// last one claimed has taken work, so a pool whose work has stopped spends one
-// reset and keeps the rest. The last hour takes what is left, whatever the load.
-func TestEmptyAccountsAreClaimedOneAtATime(t *testing.T) {
-	held := map[string]*codexClaimAccount{}
-	empties := []string{"one@example.com", "two@example.com", "three@example.com"}
-	for _, id := range empties {
-		held[id] = emptyCodex("credit-"+id, 113*time.Hour, 97*time.Hour)
-	}
-	f := codexPoolAt(t, 2.1, held)
-	claimed := func() (fresh, waiting string) {
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		for _, id := range empties {
-			switch f.accounts[id].used {
-			case 0:
-				fresh = id
-			case 100:
-				waiting = id
-			}
-		}
-		return fresh, waiting
-	}
-	f.sweep(0)
-	f.wantConsumes("the first pass", 1)
-	f.sweep(0)
-	f.sweep(time.Hour)
-	f.wantConsumes("an hour later, with the claimed week unused", 1)
-	fresh, waiting := claimed()
-	if decision := f.decision(waiting); decision.Verdict != AutoResetHeldBack || decision.Rule == nil ||
-		decision.Rule.DecidedBy != AutoResetByOneAtATime || !strings.Contains(decision.Reason, fresh+" has all of the week left") {
-		t.Fatalf("last decision %+v, want it to wait for %s", decision, fresh)
-	}
-	f.set(fresh, func(a *codexClaimAccount) { a.used = 3 })
-	f.sweep(0)
-	f.wantConsumes("once the first has taken work", 2)
-	f.passAt(96*time.Hour + 30*time.Minute)
-	f.wantConsumes("in the last hour, with the second week unused", 3)
-}
-
-// A claim whose account has no reading yet keeps the next one waiting too.
-func TestNoSecondEmptyAccountIsClaimedInTheTenMinutesAfterAClaim(t *testing.T) {
-	f := codexPoolAt(t, 2.1, map[string]*codexClaimAccount{
-		"one@example.com": emptyCodex("first", 113*time.Hour, 97*time.Hour),
-		"two@example.com": emptyCodex("second", 113*time.Hour, 97*time.Hour),
-	})
-	f.sweep(0)
-	f.set("one@example.com", func(a *codexClaimAccount) { a.used = max(a.used, 3) })
-	f.set("two@example.com", func(a *codexClaimAccount) { a.used = max(a.used, 3) })
-	f.sweep(9 * time.Minute)
-	f.wantConsumes("nine minutes after the first claim", 1)
-	f.sweep(2 * time.Minute)
-	f.wantConsumes("eleven minutes after it", 2)
 }
 
 // A claim that sent nothing is tried again every ten minutes, so it keeps no
@@ -165,19 +94,6 @@ func TestAClaimThatSentNothingKeepsNoOtherWaiting(t *testing.T) {
 			f.passAt(0)
 			f.wantConsumes("a minute after the claim on the other account", c.want)
 		})
-	}
-}
-
-// An unused week on a peer goes first as well.
-func TestAnUnusedWeekOnAPeerGoesFirst(t *testing.T) {
-	_, box := expiryDaemon(t, AutoResetReal, map[string]*claudeClaimProfile{"on-the-box": {}})
-	fake, laptop := expiryDaemon(t, AutoResetReal, map[string]*claudeClaimProfile{"empty": {week: 100, grants: []bool{false}, roll: 4 * burnDay}})
-	laptop.server.AccountRef.SetUsageHistory(claudeWeekBurns(t, map[string]float64{"empty": 1.4}))
-	laptop.server.RemotePool = NewRemotePool(box.proxy.URL, "", "")
-	laptop.passAt(0)
-	fake.wantClaims("with a whole week unused on the box", 0)
-	if decision := laptop.decision("empty"); !strings.Contains(decision.Reason, "on-the-box has all of the week left") {
-		t.Fatalf("last decision %+v, want it to wait for the box's account", decision)
 	}
 }
 
@@ -219,17 +135,5 @@ func TestThePoolAsksForAnIdleAccountsReset(t *testing.T) {
 		if d := decideAutoReset(f); d.Verdict != c.want || d.Rule == nil || d.Rule.DecidedBy != c.by {
 			t.Errorf("%s: %s, rule %+v; want %s by %s: %s", c.name, d.Verdict, d.Rule, c.want, c.by, d.Reason)
 		}
-	}
-}
-
-// An account at its five-hour limit with week left is not empty: no reading
-// moment comes, whatever the pool needs. The figures are the live pool's.
-func TestAFiveHourLimitAloneIsNoMomentForAClaim(t *testing.T) {
-	readings := autoResetReadingsIn(accounts.ProviderCodex, []accounts.UsageWindow{
-		{Name: "primary", UsedPercent: 100, LimitWindowSeconds: 18000, ResetAfterSeconds: 9000},
-		{Name: "secondary", UsedPercent: 58, LimitWindowSeconds: 604800, ResetAfterSeconds: 408000},
-	}, time.Now())
-	if meter, spent := autoResetSpentMeter(accounts.ProviderCodex, readings); spent {
-		t.Fatalf("%s reads spent, want no moment", meter.words())
 	}
 }

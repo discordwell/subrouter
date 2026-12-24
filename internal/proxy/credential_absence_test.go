@@ -40,8 +40,7 @@ import (
 // `security` exit 44 and an empty keychain item are the vault's own answer of
 // absence, and on the way here they are the same error as a missing
 // credentials file on a vault-less host -- `Claude profile "a" has no access
-// token`, byte for byte, pinned in the claude package
-// (TestRefreshReportsASecurityThatAnsweredNoItemAsNoAccessToken).
+// token`, byte for byte.
 //
 // With no credentials file the store asks the vault, and whether there IS a
 // vault is the platform's fact (the claude package's defaultKeychain): a Mac

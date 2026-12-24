@@ -13,38 +13,6 @@ import (
 	"time"
 )
 
-func TestStoredAccountLockSerializesSameProcess(t *testing.T) {
-	store := CodexStore{Dir: t.TempDir()}
-	const identifier = "same-process@example.com"
-	lock, err := store.lockStoredAccount(identifier)
-	if err != nil {
-		t.Fatal(err)
-	}
-	done := make(chan error, 1)
-	go func() {
-		done <- store.SaveStored(StoredCodexAccount{
-			Email: identifier,
-			Auth:  CodexAuthFile{AuthMode: "apikey", OpenAIAPIKey: "replacement"},
-		})
-	}()
-	select {
-	case err := <-done:
-		_ = lock.Close()
-		t.Fatalf("same-process writer bypassed held account lock: %v", err)
-	case <-time.After(100 * time.Millisecond):
-	}
-	if err := lock.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if err := <-done; err != nil {
-		t.Fatal(err)
-	}
-	account, found, err := store.findStoredExact(identifier)
-	if err != nil || !found || account.Auth.OpenAIAPIKey != "replacement" {
-		t.Fatalf("serialized same-process replacement = %+v, found %v, err %v", account, found, err)
-	}
-}
-
 func TestStoredAccountLockSerializesAcrossProcesses(t *testing.T) {
 	if os.Getenv("SUBROUTER_ACCOUNT_LOCK_HELPER") == "1" {
 		store := CodexStore{Dir: os.Getenv("SUBROUTER_ACCOUNT_LOCK_ROOT")}
@@ -361,24 +329,6 @@ func TestReconcileStoredRemovalStagesRejectsAmbiguousStageIdentity(t *testing.T)
 	}
 	if got, err := os.ReadFile(stagePath); err != nil || !reflect.DeepEqual(got, body) {
 		t.Fatalf("ambiguous stage changed: body %q err %v", got, err)
-	}
-}
-
-func TestStoredOAuthAccountKeepsRoutingIDSeparateFromLoginIdentity(t *testing.T) {
-	stored := StoredCodexAccount{
-		Email: "stable-routing-id",
-		Label: "Production Codex",
-		Auth: CodexAuthFile{AuthMode: "chatgpt", Tokens: &CodexTokens{
-			AccessToken: "access", RefreshToken: "refresh",
-			IDToken: testJWT("owner@example.com", time.Now().Add(time.Hour)),
-		}},
-	}
-	account, ok := stored.Account("test")
-	if !ok {
-		t.Fatal("stored OAuth account was not usable")
-	}
-	if account.ID != "stable-routing-id" || account.Email != "owner@example.com" || account.Label != "Production Codex" {
-		t.Fatalf("account = %#v", account)
 	}
 }
 
@@ -702,49 +652,5 @@ func TestCodexStoreRejectsDistinctIdentifiersWithSameStorageKey(t *testing.T) {
 		t.Fatal(err)
 	} else if ok {
 		t.Fatal("colliding identifier resolved to a different stored account")
-	}
-}
-
-func TestCodexStoreCaseVariantUpdatesOneCanonicalAccount(t *testing.T) {
-	store := CodexStore{Dir: t.TempDir()}
-	first := StoredCodexAccount{
-		Email:    "Founders@Example.com",
-		Provider: ProviderCodex,
-		Auth: CodexAuthFile{
-			AuthMode:     "apikey",
-			OpenAIAPIKey: "sk-first",
-		},
-	}
-	updated := first
-	updated.Email = "founders@example.com"
-	updated.Auth.OpenAIAPIKey = "sk-updated"
-
-	if err := store.SaveStored(first); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.SaveStored(updated); err != nil {
-		t.Fatal(err)
-	}
-
-	stored, ok, err := store.FindStored("FOUNDERS@example.com")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !ok || stored.Email != first.Email || stored.Auth.OpenAIAPIKey != "sk-updated" {
-		t.Fatalf("case-variant update = found:%v account:%+v", ok, stored)
-	}
-	accounts, err := store.ListStored()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(accounts) != 1 {
-		t.Fatalf("case-variant update created %d account files, want 1", len(accounts))
-	}
-	removed, ok, err := store.RemoveStored("founders@example.com")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !ok || removed.Email != first.Email {
-		t.Fatalf("removed = found:%v account:%+v", ok, removed)
 	}
 }

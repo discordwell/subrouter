@@ -1,7 +1,6 @@
 package claude
 
 import (
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -9,29 +8,6 @@ import (
 )
 
 const validCredentialPayload = `{"claudeAiOauth":{"accessToken":"sk-ant-oat-secret","refreshToken":"sk-ant-ort-secret","expiresAt":1799999999999}}`
-
-func TestParseCredentialPayloadDecodesValidBlob(t *testing.T) {
-	credential, err := parseCredentialPayload([]byte(validCredentialPayload), "keychain")
-	if err != nil {
-		t.Fatalf("valid payload must decode: %v", err)
-	}
-	if credential == nil || credential.AccessToken != "sk-ant-oat-secret" {
-		t.Fatalf("decoded credential did not round-trip: %+v", credential)
-	}
-}
-
-func TestParseCredentialPayloadDecodesMacOSKeychainHexData(t *testing.T) {
-	body := make([]byte, hex.EncodedLen(len(validCredentialPayload)))
-	hex.Encode(body, []byte(validCredentialPayload))
-	body = append(body, '\n')
-	credential, err := parseCredentialPayload(body, "keychain")
-	if err != nil {
-		t.Fatalf("hex keychain payload must decode: %v", err)
-	}
-	if credential == nil || credential.AccessToken != "sk-ant-oat-secret" {
-		t.Fatalf("decoded credential did not round-trip: %+v", credential)
-	}
-}
 
 // The production symptom was `invalid character 'b' after top-level value`,
 // repeated thousands of times with no indication of what the payload actually

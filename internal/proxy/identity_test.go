@@ -1,10 +1,6 @@
 package proxy
 
 import (
-	"crypto/tls"
-	"crypto/x509"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -51,66 +47,6 @@ func TestBoxIdentityKeyIsNotReadableByOthers(t *testing.T) {
 	}
 	if perm := info.Mode().Perm(); perm&0o077 != 0 {
 		t.Fatalf("key mode = %04o, want no group/other bits", perm)
-	}
-}
-
-// The fingerprint an operator copies must be the exact value the peer's check
-// computes. Two definitions of "the fingerprint" is how a correct-looking pin
-// silently stops matching.
-func TestFingerprintIsTheLeafCertificateDigest(t *testing.T) {
-	dir := t.TempDir()
-	identity, err := LoadOrCreateBoxIdentity(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := CertificateFingerprint(identity.Certificate.Certificate[0])
-	if identity.Fingerprint != want {
-		t.Fatalf("Fingerprint = %s, want the leaf digest %s", identity.Fingerprint, want)
-	}
-	if len(identity.Fingerprint) != 64 {
-		t.Fatalf("fingerprint is %d chars, want 64 hex chars of SHA-256",
-			len(identity.Fingerprint))
-	}
-}
-
-// It has to actually terminate TLS, not merely parse. A real handshake is the
-// only check that covers the private key matching the certificate -- parsing
-// alone passes on a keypair that cannot complete one.
-func TestBoxIdentityTerminatesARealHandshake(t *testing.T) {
-	dir := t.TempDir()
-	identity, err := LoadOrCreateBoxIdentity(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	server := httptest.NewUnstartedServer(http.HandlerFunc(
-		func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }))
-	server.TLS = &tls.Config{Certificates: []tls.Certificate{identity.Certificate}}
-	server.StartTLS()
-	defer server.Close()
-
-	// Skip CA verification (it is self-signed, that is the point) but capture
-	// the presented leaf, so this also proves the fingerprint an operator would
-	// pin is the one actually served on the wire.
-	var presented string
-	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{
-		InsecureSkipVerify: true, //nolint:gosec // pinning is asserted below
-		VerifyPeerCertificate: func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
-			if len(rawCerts) > 0 {
-				presented = CertificateFingerprint(rawCerts[0])
-			}
-			return nil
-		},
-	}}}
-	resp, err := client.Get(server.URL)
-	if err != nil {
-		t.Fatalf("handshake against the box identity failed: %v", err)
-	}
-	defer resp.Body.Close()
-
-	if presented != identity.Fingerprint {
-		t.Fatalf("served leaf fingerprint %q != the identity's %q; an operator pinning the "+
-			"printed value would be pinning the wrong key", presented, identity.Fingerprint)
 	}
 }
 

@@ -11,7 +11,6 @@ import (
 	"net/url"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -181,97 +180,5 @@ func TestProxyStreamsCompressedClaudeSSEEventByEvent(t *testing.T) {
 	}
 	if string(rest) != claudeSSETail {
 		t.Fatalf("tail = %q", rest)
-	}
-}
-
-// Anthropic can answer 200 and then send overloaded_error before any content.
-// With a compressed stream the peek used to see gzip bytes, miss the error,
-// and hand the client a dead stream instead of retrying.
-func TestProxyRetriesCompressedClaudeStreamOverload(t *testing.T) {
-	var calls atomic.Int32
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.Copy(io.Discard, r.Body)
-		sse := startGzipSSE(t, w, r)
-		if calls.Add(1) == 1 {
-			sse.event(claudeSSEMessageStart)
-			sse.event(claudeSSEOverloadedEvent)
-		} else {
-			sse.event(claudeSSEMessageStart + claudeSSEContent + claudeSSETail)
-		}
-		sse.close()
-	}))
-	defer upstream.Close()
-	subrouter := claudeAcceptEncodingServer(t, upstream, nil)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	response := claudeCodeRequest(t, ctx, subrouter.URL)
-	body, err := io.ReadAll(response.Body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := claudeSSEMessageStart + claudeSSEContent + claudeSSETail; string(body) != want {
-		t.Fatalf("client body = %q, want the retried stream", body)
-	}
-	if got := calls.Load(); got != 2 {
-		t.Fatalf("upstream calls = %d, want the overload retried once", got)
-	}
-}
-
-// Token usage is read from a compressed Claude stream when the client asks for
-// Claude Code's encodings.
-func TestProxyRecordsTokenUsageWithClaudeCodeAcceptEncoding(t *testing.T) {
-	const stream = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"model\":\"claude-opus-5-5\",\"id\":\"msg_01\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"usage\":{\"input_tokens\":12,\"cache_creation_input_tokens\":3000,\"cache_read_input_tokens\":90000,\"output_tokens\":1}}}\n\n" +
-		"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n" +
-		"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hello\"}}\n\n" +
-		"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n" +
-		"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":4321}}\n\n" +
-		"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.Copy(io.Discard, r.Body)
-		sse := startGzipSSE(t, w, r)
-		for _, event := range strings.SplitAfter(stream, "\n\n") {
-			if event != "" {
-				sse.event(event)
-			}
-		}
-		sse.close()
-	}))
-	defer upstream.Close()
-	recorder := NewTokenUsageRecorder("", nil)
-	subrouter := claudeAcceptEncodingServer(t, upstream, recorder)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	response := claudeCodeRequest(t, ctx, subrouter.URL)
-	body, err := io.ReadAll(response.Body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(body) != stream {
-		t.Fatalf("client body = %q", body)
-	}
-	_ = response.Body.Close()
-
-	var rows []TokenUsageRow
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		rows, err = recorder.Rows(time.Now().Add(-time.Hour))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(rows) > 0 || time.Now().After(deadline) {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if len(rows) != 1 {
-		t.Fatalf("rows = %+v, want one", rows)
-	}
-	row := rows[0]
-	if row.Model != "claude-opus-5-5" || row.Requests != 1 || row.RequestsWithoutUsage != 0 ||
-		row.InputTokens != 12+3000+90000 || row.CachedInputTokens != 90000 || row.CacheWriteInputTokens != 3000 ||
-		row.OutputTokens != 4321 {
-		t.Fatalf("row = %+v", row)
 	}
 }

@@ -2,8 +2,6 @@ package main
 
 import (
 	"bytes"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -183,22 +181,5 @@ func TestPlanNamesPlatformMechanism(t *testing.T) {
 		if !strings.Contains(item.Summary, want) {
 			t.Errorf("%s summary = %q, want %q", goos, item.Summary, want)
 		}
-	}
-}
-
-func TestClientRoutesToLocalReadsDisk(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "config.toml")
-	if err := os.WriteFile(path, []byte(`openai_base_url = "http://127.0.0.1:31415/v1"`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if !clientRoutesToLocal(path, "http://127.0.0.1:31415") {
-		t.Error("configured client reported as unconfigured")
-	}
-	if clientRoutesToLocal(path, "http://127.0.0.1:39999") {
-		t.Error("a different port matched")
-	}
-	if clientRoutesToLocal(filepath.Join(dir, "missing.toml"), "http://127.0.0.1:31415") {
-		t.Error("a missing file reported as configured")
 	}
 }

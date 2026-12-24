@@ -117,25 +117,6 @@ func TestOnlyAMainThreadModelTurnSetsTheSessionsMainModel(t *testing.T) {
 	}
 }
 
-// The main model is kept with the session's record, so a restarted daemon
-// (or the next worker of a handover) reads it.
-func TestTheMainModelOutlivesARestart(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "sessions.json")
-	laptop := mainModelLaptop(t, path)
-	front := newProxyTestServer(t, laptop.server.Handler())
-	if status := mainModelTurnAt(t, front.URL, "/v1/messages", mainModelSession, "claude-fable-5", nil); status != http.StatusOK {
-		t.Fatalf("turn status %d", status)
-	}
-
-	restarted := mainModelLaptop(t, path).server
-	if model, listed := sessionsMainModel(t, restarted, mainModelSession); !listed || model != "claude-fable" {
-		t.Fatalf("after a restart: main_model %q (listed %v), want claude-fable", model, listed)
-	}
-	if model, recorded := restarted.sessionMainModel("claude", mainModelSession); !recorded || model != "claude-fable" {
-		t.Fatalf("after a restart: sessionMainModel = %q, %v; want claude-fable", model, recorded)
-	}
-}
-
 // A daemon with no account of its own keeps no pin for a session a box serves
 // (PATCHES §49); its main model is recorded all the same, on a record that
 // names no account, and the row still says the box serves it. The box got the

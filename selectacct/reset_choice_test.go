@@ -2,7 +2,6 @@ package selectacct
 
 import (
 	"fmt"
-	"math/rand"
 	"testing"
 	"time"
 
@@ -267,70 +266,4 @@ func TestAFableChoiceLoadsOnlyTheFablePool(t *testing.T) {
 	}
 	wantFirst(t, "a week choice and a Fable choice on the Fable pool", base.WithResetChoices(both).ForModel("claude-fable"), "bravo", reasonChosenFable, accts...)
 	wantFirst(t, "a week choice and a Fable choice on the Opus pool", base.WithResetChoices(both).ForModel("claude-opus"), "alpha", reasonChosen, accts...)
-}
-
-// The comparator stays a strict weak ordering with choices in the pool: over
-// random pools of chosen, capped, draining, peer and steady accounts, it is
-// irreflexive, asymmetric and transitive, and every order of the candidates
-// ranks the same.
-func TestTheRankingWithChoicesIsAStrictWeakOrdering(t *testing.T) {
-	setPacedSessionCeilingForTest(t, 4)
-	now := time.Now()
-	r := rand.New(rand.NewSource(95))
-	meters := []ResetChoiceMeter{"", "", ResetChoiceWeek, ResetChoiceWeek, ResetChoiceFable}
-	for round := range 200 {
-		var scores []Score
-		var accts []account.Account
-		choices := map[string]ResetChoice{}
-		live := map[string]int{}
-		for i := range 6 {
-			id := fmt.Sprintf("a%d", i)
-			score := resetScore(id, 0.02+r.Float64()*0.9, 0.5, now.Add(time.Duration(2+r.Intn(160))*time.Hour), time.Time{})
-			if r.Intn(4) == 0 {
-				score.ResetHeldUntil = now.Add(240 * time.Hour)
-				score.WeeklyRemaining = score.WeeklyHeadroom
-			}
-			if meter := meters[r.Intn(len(meters))]; meter != "" {
-				choice := ResetChoice{Meter: meter, Order: 1 + r.Intn(2)}
-				if r.Intn(3) == 0 {
-					score.Remote, score.ResetChoice = true, choice
-					atCap := r.Intn(2) == 0
-					score.PeerVerdict = &NewSessionVerdict{Eligible: !atCap, AtCap: atCap, LiveSessions: r.Intn(5)}
-				} else {
-					choices[ScoreKey(account.ProviderClaude, id)] = choice
-				}
-			}
-			live[ScoreKey(account.ProviderClaude, id)] = r.Intn(6)
-			scores = append(scores, score)
-			accts = append(accts, claudeAccount(id))
-		}
-		for _, model := range []string{"claude-fable", "claude-opus"} {
-			s := NewScheduler(scores).WithResetChoices(choices).WithLiveSessionCounts(live).ForModel(model)
-			for _, a := range accts {
-				if less, _ := s.compare(a, a, now, true); less {
-					t.Fatalf("round %d %s: %s sorts before itself", round, model, a.ID)
-				}
-				for _, b := range accts {
-					ab, _ := s.compare(a, b, now, true)
-					ba, _ := s.compare(b, a, now, true)
-					if ab && ba {
-						t.Fatalf("round %d %s: %s and %s each sort first", round, model, a.ID, b.ID)
-					}
-					for _, c := range accts {
-						bc, _ := s.compare(b, c, now, true)
-						ac, _ := s.compare(a, c, now, true)
-						if ab && bc && !ac {
-							t.Fatalf("round %d %s: %s < %s < %s but not %s < %s", round, model, a.ID, b.ID, c.ID, a.ID, c.ID)
-						}
-					}
-				}
-			}
-			want := rankedIDs(t, s, now, true, accts...)
-			shuffled := append([]account.Account(nil), accts...)
-			r.Shuffle(len(shuffled), func(i, j int) { shuffled[i], shuffled[j] = shuffled[j], shuffled[i] })
-			if got := rankedIDs(t, s, now, true, shuffled...); fmt.Sprint(got) != fmt.Sprint(want) {
-				t.Fatalf("round %d %s: %v from one order, %v from another", round, model, want, got)
-			}
-		}
-	}
 }

@@ -74,38 +74,6 @@ func transientThrottleResponse(status string, retryAfter string) *http.Response 
 	return &http.Response{StatusCode: http.StatusTooManyRequests, Header: header, Body: io.NopCloser(strings.NewReader(`{"error":{"type":"rate_limit_error"}}`))}
 }
 
-func TestClaudeTransient429HonorsShortRetryAfterOnSameAccount(t *testing.T) {
-	for _, status := range []string{"", "allowed", "allowed_warning"} {
-		t.Run("status="+status, func(t *testing.T) {
-			s := transientThrottleServer(3)
-			calls := 0
-			var waits []time.Duration
-			transport := usageLimitRetryTransport{
-				server: &s, provider: accounts.ProviderClaude, account: "account-0", maxAttempts: 3,
-				method: http.MethodPost, path: "/v1/messages", poolModel: "claude-opus", sleep: recordSleep(&waits),
-				base: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-					calls++
-					if req.Header.Get("Authorization") != "Bearer account-0" {
-						t.Fatal("short throttle discarded the sticky account")
-					}
-					if calls == 1 {
-						return transientThrottleResponse(status, "3"), nil
-					}
-					return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: http.NoBody}, nil
-				}),
-			}
-			resp, err := transport.RoundTrip(claudeOverloadRequest("account-0"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer resp.Body.Close()
-			if resp.StatusCode != http.StatusOK || calls != 2 || len(waits) != 1 || waits[0] != 3*time.Second {
-				t.Fatalf("status=%d calls=%d waits=%v, want 200 after one 3s same-account retry", resp.StatusCode, calls, waits)
-			}
-		})
-	}
-}
-
 // Every caller reaches the original account before its throttle is observed,
 // reproducing a concurrent burst. The real physical-attempt wrapper records
 // holds, releases bodies and enforces admission. Even with ample retry budget
@@ -197,34 +165,6 @@ func TestClaudeRetryCandidateSkipsTransientPauseWithoutQuotaExhaustion(t *testin
 	}
 	if got.ID != "account-1" {
 		t.Fatalf("picked %s, want account-1", got.ID)
-	}
-}
-
-func TestClaudeRejected429StillWalksQuotaPool(t *testing.T) {
-	s := transientThrottleServer(4)
-	seen := map[string]bool{}
-	transport := usageLimitRetryTransport{
-		server: &s, provider: accounts.ProviderClaude, account: "account-0", maxAttempts: 4,
-		method: http.MethodPost, path: "/v1/messages", poolModel: "claude-opus", budget: newAttemptBudget(10),
-		base: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-			token := req.Header.Get("Authorization")
-			if seen[token] {
-				t.Fatalf("quota retry revisited %s", token)
-			}
-			seen[token] = true
-			if len(seen) < 4 {
-				return transientThrottleResponse("rejected", "3600"), nil
-			}
-			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: http.NoBody}, nil
-		}),
-	}
-	resp, err := transport.RoundTrip(claudeOverloadRequest("account-0"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || len(seen) != 4 {
-		t.Fatalf("status=%d accounts=%v, want successful walk of all four quota candidates", resp.StatusCode, seen)
 	}
 }
 

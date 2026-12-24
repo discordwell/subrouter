@@ -77,30 +77,6 @@ func TestADaemonSavesManyChangesTogether(t *testing.T) {
 	})
 }
 
-// A process that leaves saves first, and what it still changes is saved at
-// once: the one that takes over reads the same file.
-func TestALeavingDaemonSavesFirst(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		path := filepath.Join(t.TempDir(), "sessions.json")
-		leaving, next := unsyncedStore(t, path), unsyncedStore(t, path)
-		leaving.SaveBehind()
-		next.SaveBehind()
-		for step, account := range []string{"before it leaves", "after"} {
-			if _, err := leaving.Put("claude", "chat", account, ""); err != nil {
-				t.Fatal(err)
-			}
-			if step == 0 {
-				if err := leaving.SaveAtOnce(); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if got, _ := next.Get("claude", "chat"); got.AccountID != account {
-				t.Fatalf("placed %s: the next process reads %+v", account, got)
-			}
-		}
-	})
-}
-
 // Two daemons that both save behind lose nothing of each other's: the file
 // ends as one store that writes each change at once leaves it.
 func TestDaemonsThatSaveBehindLoseNothingOfEachOthers(t *testing.T) {

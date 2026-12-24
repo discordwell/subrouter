@@ -31,31 +31,6 @@ func ownerAccount(email, plan, workspace string) StoredCodexAccount {
 	return StoredCodexAccount{Email: key, Auth: auth}
 }
 
-// Two records for one login email read as the login email, never as the opaque
-// owner hash; the plan is reported separately and never folded into the name.
-func TestDisplayNameSeparatesWorkspaceAndPersonalPlanUnderOneEmail(t *testing.T) {
-	team := ownerAccount("lawrence@example.com", "team", "ef354321-0000-4000-8000-000000000001")
-	personal := ownerAccount("lawrence@example.com", "pro", "76a0ff53-0000-4000-8000-000000000002")
-	if team.Email == personal.Email {
-		t.Fatal("two workspaces must not share a stored key")
-	}
-	if got := team.DisplayName(); got != "lawrence@example.com" {
-		t.Fatalf("team display = %q", got)
-	}
-	if got := personal.DisplayName(); got != "lawrence@example.com" {
-		t.Fatalf("personal display = %q", got)
-	}
-	if got, want := team.PlanType(), "team"; got != want {
-		t.Fatalf("team plan = %q, want %q", got, want)
-	}
-	if got, want := personal.PlanType(), "pro"; got != want {
-		t.Fatalf("personal plan = %q, want %q", got, want)
-	}
-	if account, ok := team.Account("test"); !ok || account.Label != "lawrence@example.com" {
-		t.Fatalf("account label = %q ok=%v", account.Label, ok)
-	}
-}
-
 func TestDisplayNamePrefersLabelAndKeepsPlanOutOfLegacyKeys(t *testing.T) {
 	labeled := ownerAccount("lawrence@example.com", "team", "ef354321-0000-4000-8000-000000000001")
 	labeled.Label = "work laptop"

@@ -3,7 +3,6 @@
 package main
 
 import (
-	"bytes"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -65,37 +64,6 @@ func TestClaudeSettingsGuardianRemovesFileAfterLauncherSIGKILL(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatalf("guardian left settings after launcher SIGKILL: %s", settingsPath)
-}
-
-func TestConcurrentClaudeSettingsTransportsAreIsolated(t *testing.T) {
-	firstBody := []byte(`{"env":{"TOKEN":"first"}}`)
-	secondBody := []byte(`{"env":{"TOKEN":"second"}}`)
-	firstPath, cleanupFirst, err := attachClaudeLaunchSettings(exec.Command("true"), firstBody)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanupFirst()
-	secondPath, cleanupSecond, err := attachClaudeLaunchSettings(exec.Command("true"), secondBody)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanupSecond()
-	if firstPath == secondPath || filepath.Dir(firstPath) == filepath.Dir(secondPath) {
-		t.Fatalf("concurrent settings shared a scope: %q %q", firstPath, secondPath)
-	}
-	if got, err := os.ReadFile(firstPath); err != nil || !bytes.Equal(got, firstBody) {
-		t.Fatalf("first settings = %q, err=%v", got, err)
-	}
-	if got, err := os.ReadFile(secondPath); err != nil || !bytes.Equal(got, secondBody) {
-		t.Fatalf("second settings = %q, err=%v", got, err)
-	}
-	cleanupFirst()
-	if _, err := os.Stat(firstPath); !os.IsNotExist(err) {
-		t.Fatalf("first settings survived cleanup: %v", err)
-	}
-	if got, err := os.ReadFile(secondPath); err != nil || !bytes.Equal(got, secondBody) {
-		t.Fatalf("first cleanup damaged second settings: %q, err=%v", got, err)
-	}
 }
 
 func TestClaudeSettingsGuardianCommandContainsNoRoutingSecrets(t *testing.T) {

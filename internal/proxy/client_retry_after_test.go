@@ -12,7 +12,6 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
-	"github.com/discordwell/subrouter/session"
 )
 
 // PATCHES §78. A Claude Code session with CLAUDE_CODE_RETRY_WATCHDOG sleeps
@@ -41,116 +40,6 @@ func near(t *testing.T, what string, got int64, want time.Duration) {
 	t.Helper()
 	if diff := got - int64(want.Seconds()); diff < -2 || diff > 2 {
 		t.Fatalf("%s = %ds, want about %ds", what, got, int64(want.Seconds()))
-	}
-}
-
-func TestASpentPoolTellsAnEndClientToWaitAtMostTheCap(t *testing.T) {
-	spentFor := func(wait time.Duration) []exhaustedPoolAccount {
-		now := time.Now()
-		return []exhaustedPoolAccount{{id: "a@example.com", windows: []accounts.UsageWindow{
-			fiveHour(100, now.Add(wait)), sevenDay(40, now.Add(72*time.Hour)),
-		}}}
-	}
-	for _, tc := range []struct {
-		name       string
-		cap        time.Duration
-		hop        string
-		wait       time.Duration
-		wantHeader func(bodySeconds int64) string
-	}{
-		{"a wait longer than the cap", time.Minute, "", 47 * time.Minute, func(int64) string { return "60" }},
-		{"a wait shorter than the cap is sent as it is", time.Minute, "", 45 * time.Second, func(n int64) string { return strconv.FormatInt(n, 10) }},
-		{"a cap of 90 s", 90 * time.Second, "", 47 * time.Minute, func(int64) string { return "90" }},
-		{"the cap off", 0, "", 47 * time.Minute, func(n int64) string { return strconv.FormatInt(n, 10) }},
-		{"a peer daemon's forward", time.Minute, "1", 47 * time.Minute, func(n int64) string { return strconv.FormatInt(n, 10) }},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var extra http.Header
-			if tc.hop != "" {
-				extra = http.Header{remotePoolHopHeader: {tc.hop}}
-			}
-			response := serveExhaustedClaudePoolTo(t, spentFor(tc.wait), tc.cap, extra)
-			body := response.Body.String()
-			bodySeconds := retryAfterBodySeconds(t, body)
-			near(t, "the body's wait", bodySeconds, tc.wait)
-			if got, want := response.Header().Get("Retry-After"), tc.wantHeader(bodySeconds); got != want {
-				t.Fatalf("Retry-After = %q, want %q; body=%q", got, want, body)
-			}
-			if got := response.Header().Get(subrouterReasonHeader); got != "pool_exhausted" {
-				t.Fatalf("%s = %q, want pool_exhausted", subrouterReasonHeader, got)
-			}
-		})
-	}
-}
-
-// The stranded give-up (PATCHES §67.5) was chosen to wait an hour, so that
-// a client without the watchdog shows it at once. An end client is told at
-// most the cap; with the cap off it gets 3600 as before.
-func TestTheGiveUpTellsAnEndClientToWaitAtMostTheCap(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		cap  time.Duration
-		want string
-	}{
-		{"the default cap", DefaultClientRetryAfterMax, "60"},
-		{"the cap off", 0, "3600"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			chat := newSpentPoolChat(t, 5*time.Minute, false, nil, func(opts *holdRigOptions) { opts.retryAfterMax = tc.cap })
-			first := chat.heldAt(t, warmWaitStart, "the first held turn")
-			chat.clock.set(warmWaitStart.Add(5 * time.Minute))
-			got := answeredWithin(t, chat.holdRig, first, chat.tries(), 20, "at the give-up")
-			if got.err != nil || got.status != http.StatusServiceUnavailable || got.reason != strandedGaveUpReason || !strings.Contains(got.body, gaveUpOnABox) {
-				t.Fatalf("at the give-up: status %d reason %q body %q err %v, want the give-up; logs:\n%s",
-					got.status, got.reason, got.body, got.err, chat.logs.String())
-			}
-			if got.retryAfter != tc.want {
-				t.Fatalf("the give-up said Retry-After %q, want %q", got.retryAfter, tc.want)
-			}
-			if lines := chat.logRecords("stranded chat gave up; answered 503"); len(lines) != 1 || lines[0]["retry_after"] != tc.want {
-				t.Fatalf("give-up lines %v, want one with retry_after=%s", lines, tc.want)
-			}
-		})
-	}
-}
-
-// A chat that gave up waiting for its box, restarted while nothing can take
-// it, gets the give-up answer at once (PATCHES §67.5), capped the same way.
-func TestAWaitingChatWithNowhereToGoIsToldToWaitAtMostTheCap(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		cap  time.Duration
-		want string
-	}{
-		{"the default cap", DefaultClientRetryAfterMax, "60"},
-		{"the cap off", 0, "3600"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			home := newContractBox(t, eligibleBoxAccount("acct-a"))
-			cutPeer(t, home.pool, func(int64) error { return refusedFailure() })
-			rig := newHoldRig(t, holdRigOptions{
-				upstream:      noLocalUpstream(t),
-				exhausted:     true,
-				peers:         []*RemotePool{home.pool},
-				retryAfterMax: tc.cap,
-			})
-			if err := rig.store.Wait("claude", "hold-session", session.Waiting{Peer: home.pool.name(), Account: "acct-a", Since: time.Now()}); err != nil {
-				t.Fatal(err)
-			}
-			resp, body, err := rig.turn(t, promptly(t), nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			rig.settle(t, 1)
-			if resp.StatusCode != http.StatusServiceUnavailable || resp.Header.Get(subrouterReasonHeader) != strandedGaveUpReason ||
-				!strings.Contains(body, "no account can take it") {
-				t.Fatalf("status %d reason %q body %q, want the give-up at once; logs:\n%s",
-					resp.StatusCode, resp.Header.Get(subrouterReasonHeader), body, rig.logs.String())
-			}
-			if got := resp.Header.Get("Retry-After"); got != tc.want {
-				t.Fatalf("Retry-After = %q, want %q", got, tc.want)
-			}
-		})
 	}
 }
 

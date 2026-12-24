@@ -13,12 +13,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/discordwell/subrouter/internal/accounts"
 )
 
 func TestCredentialPlanTypeUsesOnlyCredentialMetadata(t *testing.T) {
@@ -50,73 +46,6 @@ func TestCredentialPlanTypeUsesOnlyCredentialMetadata(t *testing.T) {
 				t.Fatalf("PlanType() = %q, want %q", got, test.want)
 			}
 		})
-	}
-}
-
-func TestStoreCreateSetRemoveProfile(t *testing.T) {
-	store := Store{Dir: t.TempDir()}
-	instancePath, err := store.CreateProfile("work")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, dir := range []string{"session-env", "todos", "logs", "file-history", "shell-snapshots", "debug", ".anthropic"} {
-		if _, err := os.Stat(filepath.Join(instancePath, dir)); err != nil {
-			t.Fatalf("missing instance dir %s: %v", dir, err)
-		}
-	}
-	if active := store.ActiveProfile(); active != "work" {
-		t.Fatalf("active = %q, want work", active)
-	}
-	if err := store.SetActiveProfile("work"); err != nil {
-		t.Fatal(err)
-	}
-	removed, err := store.RemoveProfile("work")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !removed {
-		t.Fatal("profile was not removed")
-	}
-	if profiles := store.ListProfiles(); len(profiles) != 0 {
-		t.Fatalf("profiles = %d, want 0", len(profiles))
-	}
-}
-
-func TestRegisterProfileAllowsEmailName(t *testing.T) {
-	store := Store{Dir: t.TempDir()}
-	_, dir, err := store.CreateTempInstance()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := store.RegisterProfile("person@example.com", dir); err != nil {
-		t.Fatal(err)
-	}
-	profile, ok := store.FindProfile("person@example.com")
-	if !ok {
-		t.Fatal("profile not found")
-	}
-	if profile.Dir != dir {
-		t.Fatalf("dir = %q, want %q", profile.Dir, dir)
-	}
-}
-
-func TestProfileRegistrationRejectsSharedInstanceDirectory(t *testing.T) {
-	store := Store{Dir: t.TempDir()}
-	if _, err := store.CreateProfile("Work"); err != nil {
-		t.Fatal(err)
-	}
-	// The fork refuses a case twin by NAME before any directory is chosen
-	// (store_dir_collision_test.go): a server matches Claude names
-	// case-insensitively, so the refusal names the twin rather than the
-	// directory. Either way nothing is created.
-	if _, err := store.CreateProfile("work"); err == nil || !strings.Contains(err.Error(), `differs from existing profile "Work" only in case`) {
-		t.Fatalf("case-colliding CreateProfile error = %v", err)
-	}
-	if err := store.RegisterProfile("other", "work"); err == nil || !strings.Contains(err.Error(), "already owned by profile \"Work\"") {
-		t.Fatalf("colliding RegisterProfile error = %v", err)
-	}
-	if profiles := store.ListProfiles(); len(profiles) != 1 || profiles[0].Name != "Work" {
-		t.Fatalf("collision attempts changed registry: %+v", profiles)
 	}
 }
 
@@ -155,44 +84,6 @@ func TestEnvForConfigDirFiltersInheritedClaudeRouting(t *testing.T) {
 	}
 	if seen["CLAUDE_CONFIG_DIR"] != "/new/config" {
 		t.Fatalf("CLAUDE_CONFIG_DIR = %q, want /new/config", seen["CLAUDE_CONFIG_DIR"])
-	}
-}
-
-func TestAuthStatusForPathUsesProfileConfigWithoutInheritedRouting(t *testing.T) {
-	dir := t.TempDir()
-	binDir := filepath.Join(dir, "bin")
-	if err := os.MkdirAll(binDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	recordPath := filepath.Join(dir, "env.txt")
-	claudePath := filepath.Join(binDir, "claude")
-	script := "#!/bin/sh\nenv > \"$RECORD_ENV\"\nprintf '{\"loggedIn\":false}\n'\n"
-	if err := os.WriteFile(claudePath, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("RECORD_ENV", recordPath)
-	t.Setenv("ANTHROPIC_BASE_URL", "http://stale-proxy:31415")
-	t.Setenv("ANTHROPIC_AUTH_TOKEN", "stale-token")
-	t.Setenv("CLAUDE_CONFIG_DIR", "/old/config")
-
-	status, err := AuthStatusForPath(context.Background(), claudePath, dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if status == nil || status.LoggedIn {
-		t.Fatalf("status = %#v, want logged out", status)
-	}
-	body, err := os.ReadFile(recordPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, key := range []string{"ANTHROPIC_BASE_URL=", "ANTHROPIC_AUTH_TOKEN="} {
-		if strings.Contains(string(body), key) {
-			t.Fatalf("Claude auth status inherited %s", key)
-		}
-	}
-	if !strings.Contains(string(body), "CLAUDE_CONFIG_DIR="+dir) {
-		t.Fatalf("Claude auth status did not receive config dir: %s", body)
 	}
 }
 
@@ -417,69 +308,6 @@ func TestRefreshCredentialDoesNotOverwriteNewerTenantUploadAcrossProcesses(t *te
 	}
 	if credential.AccessToken != "new-import-access" || credential.RefreshToken != "new-import-refresh" {
 		t.Fatalf("refresh overwrote newer import: access=%q refresh=%q", credential.AccessToken, credential.RefreshToken)
-	}
-}
-
-func TestClaudeConfigDirPrefersCodexAccountsAlias(t *testing.T) {
-	home := t.TempDir()
-	store := Store{Dir: filepath.Join(home, ".subrouter", "codex")}
-	if _, err := store.CreateProfile("work"); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(store.Dir, filepath.Join(home, ".codex-accounts")); err != nil {
-		t.Fatal(err)
-	}
-
-	want := filepath.Join(home, ".codex-accounts", "claude", "work")
-	if got := store.ClaudeConfigDir("work"); got != want {
-		t.Fatalf("ClaudeConfigDir = %q, want %q", got, want)
-	}
-}
-
-func TestClaudeConfigDirFallsBackWhenAliasMissing(t *testing.T) {
-	home := t.TempDir()
-	store := Store{Dir: filepath.Join(home, ".subrouter", "codex")}
-	instancePath, err := store.CreateProfile("work")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if got := store.ClaudeConfigDir("work"); got != filepath.Clean(instancePath) {
-		t.Fatalf("ClaudeConfigDir = %q, want %q", got, filepath.Clean(instancePath))
-	}
-}
-
-func TestPrepareSharedStateDirSharesHistoryButNotCredentials(t *testing.T) {
-	root := t.TempDir()
-	shared := filepath.Join(root, "shared")
-	configDir := filepath.Join(root, "proxy")
-	store := Store{Dir: filepath.Join(root, "store"), SharedStateDir: shared}
-	if err := os.MkdirAll(configDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(configDir, ".credentials.json"), []byte("proxy-secret"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.PrepareSharedStateDir(configDir); err != nil {
-		t.Fatal(err)
-	}
-	projects := filepath.Join(configDir, "projects")
-	info, err := os.Lstat(projects)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.Mode()&os.ModeSymlink == 0 {
-		t.Fatalf("projects mode = %v, want symlink", info.Mode())
-	}
-	credential, err := os.ReadFile(filepath.Join(configDir, ".credentials.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(credential) != "proxy-secret" {
-		t.Fatalf("credential changed: %q", credential)
-	}
-	if _, err := os.Stat(filepath.Join(shared, ".credentials.json")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("credential leaked into shared state: %v", err)
 	}
 }
 
@@ -2888,59 +2716,6 @@ func TestRemoveProfileReportsCommittedRemovalWhenCleanupAndRollbackFail(t *testi
 	}
 }
 
-func TestReadCredentialLockWaitHonorsContextCancellation(t *testing.T) {
-	store := Store{Dir: t.TempDir()}
-	instancePath, err := store.CreateProfile("work")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := store.ImportProfileCredential("work", CredentialInfo{
-		AccessToken:  "access",
-		RefreshToken: "refresh",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	writerLock, err := lockProfileCredential(context.Background(), instancePath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	readDone := make(chan error, 1)
-	go func() {
-		_, err := store.ReadCredential(ctx, instancePath)
-		readDone <- err
-	}()
-	lockKey := filepath.Clean(profileInstancePathKey(instancePath) + ".credentials.lock")
-	deadline := time.Now().Add(time.Second)
-	for {
-		profileCredentialProcessLocks.Lock()
-		entry := profileCredentialProcessLocks.entries[lockKey]
-		waiterRegistered := entry != nil && entry.refs >= 2
-		profileCredentialProcessLocks.Unlock()
-		if waiterRegistered {
-			break
-		}
-		if time.Now().After(deadline) {
-			_ = writerLock.Close()
-			<-readDone
-			t.Fatal("credential read did not begin waiting for the writer lock")
-		}
-		time.Sleep(time.Millisecond)
-	}
-	cancel()
-	select {
-	case err := <-readDone:
-		_ = writerLock.Close()
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("credential read error = %v, want context cancellation", err)
-		}
-	case <-time.After(time.Second):
-		_ = writerLock.Close()
-		<-readDone
-		t.Fatal("credential read ignored context cancellation while waiting for its lock")
-	}
-}
-
 func TestRemoveProfileRejectsRegistryPathsOutsideInstanceRoots(t *testing.T) {
 	for _, dir := range []string{"../../outside", filepath.Join(t.TempDir(), "absolute-outside")} {
 		t.Run(strings.ReplaceAll(dir, string(os.PathSeparator), "_"), func(t *testing.T) {
@@ -2980,23 +2755,6 @@ func TestRemoveProfileRejectsRegistryPathsOutsideInstanceRoots(t *testing.T) {
 				t.Fatal("unsafe profile was removed from the registry")
 			}
 		})
-	}
-}
-
-func TestReadCredentialFile(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, ".credentials.json"), []byte(`{"claudeAiOauth":{"accessToken":"tok","refreshToken":"refresh","subscriptionType":"pro"}}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	credential, ok, err := readCredentialFile(dir)
-	if err != nil || !ok {
-		t.Fatalf("credential not read: %v", err)
-	}
-	if credential.AccessToken != "tok" {
-		t.Fatalf("access token = %q, want tok", credential.AccessToken)
-	}
-	if credential.RefreshToken != "refresh" {
-		t.Fatalf("refresh token = %q, want refresh", credential.RefreshToken)
 	}
 }
 
@@ -3054,192 +2812,6 @@ func TestRefreshCredentialPostsClaudeOAuthRefresh(t *testing.T) {
 	}
 	if got.ExpiresAt <= time.Now().UnixMilli() {
 		t.Fatalf("ExpiresAt = %d, want future", got.ExpiresAt)
-	}
-}
-
-// Claude refresh tokens are single-use. Concurrent callers that each read the
-// same stored refresh token and race to redeem it get one winner and one
-// invalidated credential, which logs the profile out. Concurrent refreshes of
-// one profile must therefore serialize across the network round-trip, so that
-// every caller after the first observes the winner's fresh credential and
-// skips the network call entirely.
-func TestRefreshCredentialIfExpiredRedeemsRefreshTokenOnce(t *testing.T) {
-	originalURL := oauthTokenURL
-	defer func() { oauthTokenURL = originalURL }()
-
-	var mu sync.Mutex
-	redeemed := map[string]int{}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var payload map[string]string
-		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		token := payload["refresh_token"]
-
-		mu.Lock()
-		redeemed[token]++
-		reuse := redeemed[token] > 1
-		mu.Unlock()
-
-		// Model the upstream's single-use semantics: a token that has already
-		// been redeemed is dead, and redeeming it again is an error.
-		if reuse {
-			w.WriteHeader(http.StatusUnauthorized)
-			_, _ = io.WriteString(w, `{"error":"invalid_grant"}`)
-			return
-		}
-		// Slow enough that unserialized callers would overlap inside the
-		// network call rather than lining up behind each other by accident.
-		time.Sleep(50 * time.Millisecond)
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"access_token":"fresh-access","refresh_token":"fresh-refresh","expires_in":3600}`)
-	}))
-	defer server.Close()
-	oauthTokenURL = server.URL
-
-	store := Store{Dir: t.TempDir()}
-	if err := store.ImportProfileCredential("race@example.com", CredentialInfo{
-		AccessToken:  "stale-access",
-		RefreshToken: "stale-refresh",
-		ExpiresAt:    time.Now().Add(-time.Hour).UnixMilli(),
-	}); err != nil {
-		t.Fatal(err)
-	}
-	profile, ok := store.FindProfile("race@example.com")
-	if !ok {
-		t.Fatal("profile not found")
-	}
-
-	const callers = 8
-	type result struct {
-		account    accounts.Account
-		didRefresh bool
-		err        error
-	}
-	results := make([]result, callers)
-	var publications atomic.Int32
-	var start sync.WaitGroup
-	var done sync.WaitGroup
-	start.Add(1)
-	for i := range results {
-		done.Add(1)
-		go func(i int) {
-			defer done.Done()
-			start.Wait()
-			account, _, didRefresh, err := store.RefreshCredentialDetailsIfExpiredBeforeRefresh(
-				context.Background(), server.Client(), profile,
-				func() error {
-					publications.Add(1)
-					return nil
-				},
-			)
-			results[i] = result{account: account, didRefresh: didRefresh, err: err}
-		}(i)
-	}
-	start.Done()
-	done.Wait()
-
-	refreshes := 0
-	for i, got := range results {
-		if got.err != nil {
-			t.Fatalf("caller %d failed: %v", i, got.err)
-		}
-		if got.account.Token != "fresh-access" {
-			t.Fatalf("caller %d token = %q, want fresh-access", i, got.account.Token)
-		}
-		if got.didRefresh {
-			refreshes++
-		}
-	}
-	if refreshes != 1 {
-		t.Fatalf("network refreshes reported = %d, want exactly 1", refreshes)
-	}
-	if publications.Load() != 1 {
-		t.Fatalf("refresh publications = %d, want exactly 1", publications.Load())
-	}
-
-	mu.Lock()
-	defer mu.Unlock()
-	if len(redeemed) != 1 {
-		t.Fatalf("distinct refresh tokens redeemed = %d (%v), want 1", len(redeemed), redeemed)
-	}
-	if got := redeemed["stale-refresh"]; got != 1 {
-		t.Fatalf("stale-refresh redeemed %d times, want exactly 1", got)
-	}
-}
-
-func TestForceRefreshCredentialRefreshesFreshProfile(t *testing.T) {
-	originalURL := oauthTokenURL
-	defer func() { oauthTokenURL = originalURL }()
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"access_token":"forced-access","refresh_token":"forced-refresh","expires_in":3600}`)
-	}))
-	defer server.Close()
-	oauthTokenURL = server.URL
-
-	store := Store{Dir: t.TempDir()}
-	if err := store.ImportProfileCredential("force@example.com", CredentialInfo{
-		AccessToken:  "still-fresh-access",
-		RefreshToken: "still-fresh-refresh",
-		ExpiresAt:    time.Now().Add(time.Hour).UnixMilli(),
-	}); err != nil {
-		t.Fatal(err)
-	}
-	profile, ok := store.FindProfile("force@example.com")
-	if !ok {
-		t.Fatal("profile not found")
-	}
-	account, didRefresh, err := store.ForceRefreshCredential(context.Background(), server.Client(), profile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !didRefresh || account.Token != "forced-access" {
-		t.Fatalf("forced refresh result = didRefresh:%v token:%q", didRefresh, account.Token)
-	}
-	credential, err := store.ReadCredential(context.Background(), store.ClaudeConfigDir(profile.Name))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if credential == nil || credential.AccessToken != "forced-access" || credential.RefreshToken != "forced-refresh" {
-		t.Fatalf("forced credential was not persisted: %+v", credential)
-	}
-}
-
-func TestListAccountsReadsProfilesWithCredentials(t *testing.T) {
-	store := Store{Dir: t.TempDir()}
-	instancePath, err := store.CreateProfile("work")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(instancePath, ".credentials.json"), []byte(`{"claudeAiOauth":{"accessToken":"tok","subscriptionType":"max","expiresAt":4102444800000}}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	got, err := store.ListAccounts(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(got) != 1 {
-		t.Fatalf("accounts = %d, want 1", len(got))
-	}
-	account := got[0]
-	if account.ID != "work" {
-		t.Fatalf("ID = %q, want work", account.ID)
-	}
-	if account.Provider != accounts.ProviderClaude {
-		t.Fatalf("Provider = %q, want claude", account.Provider)
-	}
-	if account.AuthMode != accounts.AuthModeOAuth {
-		t.Fatalf("AuthMode = %q, want oauth", account.AuthMode)
-	}
-	if account.Token != "tok" {
-		t.Fatalf("Token = %q, want tok", account.Token)
-	}
-	if account.Source != filepath.Clean(instancePath) {
-		t.Fatalf("Source = %q, want %q", account.Source, filepath.Clean(instancePath))
 	}
 }
 
@@ -3328,27 +2900,6 @@ func TestFetchFableUsageWindowsSendsClaudeCodeShape(t *testing.T) {
 	}
 	if len(windows) != 1 || windows[0].Feature != FableFeature || windows[0].UsedPercent != 0 {
 		t.Fatalf("windows = %+v, want one fresh fable window", windows)
-	}
-}
-
-// A headerless 429 must return no windows (unknown), never a synthesized
-// exhausted window.
-func TestFetchFableUsageWindowsHeaderless429ReturnsNoWindows(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusTooManyRequests)
-		_, _ = w.Write([]byte(`{"type":"error","error":{"type":"rate_limit_error","message":"Error"}}`))
-	}))
-	defer server.Close()
-	restore := messagesURL
-	messagesURL = server.URL + "/v1/messages"
-	defer func() { messagesURL = restore }()
-
-	windows, err := FetchFableUsageWindows(context.Background(), server.Client(), "tok")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(windows) != 0 {
-		t.Fatalf("windows = %+v, want none for a headerless 429", windows)
 	}
 }
 

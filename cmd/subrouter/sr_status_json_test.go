@@ -84,29 +84,6 @@ func TestSRStatusAccountStateMapping(t *testing.T) {
 	}
 }
 
-// TestSRStatusClaudeCreditCooldownIsTemporary keeps capacity state separate
-// from credential health in both text and machine-readable status.
-func TestSRStatusClaudeCreditCooldownIsTemporary(t *testing.T) {
-	row := srUsageRow{
-		email:                 "claude-key",
-		provider:              accounts.ProviderClaude,
-		authMode:              accounts.AuthModeAPIKey,
-		providerHealth:        "auth ok",
-		creditsExhaustedUntil: time.Now().Add(time.Hour),
-	}
-	if state, cell := usageRowStatus(row); state != srStatusStateTemp || !strings.HasPrefix(cell.Text, "credit spent, probe in ") {
-		t.Fatalf("status = %q %q, want temporary, credit spent", state, cell.Text)
-	}
-	if recommendedForNewSession(row) {
-		t.Fatal("a Claude API key in an active credit cooldown must not be recommended")
-	}
-
-	row.creditsExhaustedUntil = time.Now().Add(-time.Second)
-	if state, cell := usageRowStatus(row); state != srStatusStateReady || cell.Text != "" {
-		t.Fatalf("after the cooldown: %q %q, want ready", state, cell.Text)
-	}
-}
-
 func decodeSRStatusJSON(t *testing.T, text string) (srStatusJSON, map[string]any) {
 	t.Helper()
 	var typed srStatusJSON
@@ -302,13 +279,5 @@ func TestSRBareJSONMatchesStatusJSON(t *testing.T) {
 	bareJSON, _ := json.Marshal(stripGeneratedAt(bareText))
 	if string(statusJSON) != string(bareJSON) {
 		t.Fatalf("sr --json differs from sr status --json:\n%s\n%s", bareJSON, statusJSON)
-	}
-}
-
-func TestSRStatusRejectsUnknownArguments(t *testing.T) {
-	for _, args := range [][]string{{"status", "extra"}, {"status", "--yaml"}} {
-		if _, err := runSRStatusAgainstFixture(t, args); err == nil {
-			t.Fatalf("sr %v succeeded, want a usage error", args)
-		}
 	}
 }

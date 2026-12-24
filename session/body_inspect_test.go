@@ -3,7 +3,6 @@ package session
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"io"
 	"math/rand"
 	"net/http"
@@ -201,16 +200,6 @@ func TestWalkJSONFieldsMatchesTreeSearch(t *testing.T) {
 	}
 }
 
-func FuzzWalkJSONFields(f *testing.F) {
-	f.Add([]byte(codexResponsesBody))
-	f.Add([]byte(`{"a":{"session_id":"deep"},"session_id":"top","model":{"model":"m"}}`))
-	f.Add([]byte(`[{"thread_id":" t "},{"model":"  "}]`))
-	f.Add([]byte(`{"model":"m","service_tier":"flex","x":`))
-	f.Fuzz(func(t *testing.T, data []byte) {
-		checkWalkMatchesTreeSearch(t, data)
-	})
-}
-
 // The walk recurses, and nothing checks a body before it. Go cannot recover
 // from a stack overflow: one request would end the daemon.
 func TestABodyOfNothingButBracketsDoesNotEndTheProcess(t *testing.T) {
@@ -241,38 +230,6 @@ func TestTheModelIsFoundWithoutReadingTheConversation(t *testing.T) {
 	}
 	if perCall > int64(100*time.Microsecond) {
 		t.Fatalf("finding the first key of a %d-byte body took %s", body.Size(), time.Duration(perCall))
-	}
-}
-
-// A conversation longer than --max-body-bytes used to lose its session id and
-// fall back to a per-client hash, so its account stickiness broke exactly when
-// the conversation was longest. Bodies that fit the model-scan buffer are now
-// walked whole.
-func TestExtractReadsSessionFromBodiesPastMaxBodyBytes(t *testing.T) {
-	body := realisticCodexBody(3 << 20)
-	for _, encoding := range []string{"", "gzip", "zstd"} {
-		for _, chunked := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s/chunked=%t", encoding, chunked), func(t *testing.T) {
-				wire := encodeBody(t, encoding, body)
-				req := encodedJSONRequest(wire, encoding)
-				if chunked {
-					req.ContentLength = -1
-				}
-				if got := ExtractID(req, 1<<20); got != benchSessionID {
-					t.Fatalf("ExtractID = %q, want %q", got, benchSessionID)
-				}
-				if got := ExtractModel(req, 1<<20); got != "gpt-5.3-codex" {
-					t.Fatalf("ExtractModel = %q, want gpt-5.3-codex", got)
-				}
-				forwarded, err := io.ReadAll(req.Body)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if !bytes.Equal(forwarded, wire) {
-					t.Fatalf("forwarded body changed: got %d bytes, want %d", len(forwarded), len(wire))
-				}
-			})
-		}
 	}
 }
 

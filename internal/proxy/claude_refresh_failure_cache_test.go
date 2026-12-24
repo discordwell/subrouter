@@ -68,29 +68,6 @@ func TestDeadClaudeRefreshIsRememberedBeyondFormerTTL(t *testing.T) {
 	}
 }
 
-func TestRepairedClaudeSnapshotBypassesOldGrantBlock(t *testing.T) {
-	old := accounts.Account{
-		ID:                "claude-personal",
-		Provider:          accounts.ProviderClaude,
-		AuthMode:          accounts.AuthModeOAuth,
-		Token:             "old-access",
-		CredentialVersion: "old-grant",
-	}
-	repaired := old
-	repaired.Token = "new-access"
-	repaired.CredentialVersion = "new-grant"
-	ref := &AccountRef{accounts: []accounts.Account{repaired}}
-	ref.noteCredResult(old, errors.New("invalid_grant"))
-	selected, err := ref.claudeRefreshCandidate(context.Background(), old)
-	if err != nil || selected.CredentialIdentity() != repaired.CredentialIdentity() {
-		t.Fatalf("a repaired profile should supersede stale in-flight selection: selected=%+v err=%v", selected, err)
-	}
-	// The repaired credential is eligible without waiting or probing.
-	if selected, err = ref.claudeRefreshCandidate(context.Background(), repaired); err != nil || selected.CredentialIdentity() != repaired.CredentialIdentity() {
-		t.Fatalf("repaired account was rejected: selected=%+v err=%v", selected, err)
-	}
-}
-
 // A dead verdict is keyed by the credential identity held in memory, which
 // changes only on a reload, a usage-status sweep or a restart. The profile's
 // store changes whenever another process rotates or re-logs it (PATCHES

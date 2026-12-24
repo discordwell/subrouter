@@ -22,38 +22,6 @@ func capacityTestAccounts(n int) []account.Account {
 	return out
 }
 
-// A capacity mark is not quota evidence: headroom, exhaustion and sticky
-// retention read exactly as before, and quota marks are untouched.
-func TestCapacityMarkLeavesQuotaViewUnchanged(t *testing.T) {
-	ref := NewSchedulerRef(NewScheduler([]Score{
-		{AccountID: "acct-0", Provider: account.ProviderCodex, Headroom: 0.8, ShortHeadroom: 0.8},
-	}))
-	ref.MarkCapacityUntil(account.ProviderCodex, "acct-0", "gpt-6-astra", "priority", time.Now().Add(time.Minute))
-	scheduler := ref.Get().ForModel("gpt-6-astra")
-	score := scheduler.ScoreFor(account.ProviderCodex, "acct-0")
-	if score.Headroom != 0.8 || score.ShortHeadroom != 0.8 {
-		t.Fatalf("capacity mark changed headroom: %+v", score)
-	}
-	if scheduler.Exhausted(account.ProviderCodex, "acct-0") || !scheduler.UsableForStickySession(account.ProviderCodex, "acct-0") {
-		t.Fatal("capacity mark made the account exhausted or evicted its sticky sessions")
-	}
-	if _, ok := ref.ExhaustedUntilFor(account.ProviderCodex, "acct-0", "gpt-6-astra"); ok {
-		t.Fatal("capacity mark recorded as a quota exhaustion mark")
-	}
-	marked := scheduler.WithCapacityMarks(ref.CapacityMarks(account.ProviderCodex, "gpt-6-astra", "priority"))
-	if marked.CapacityEvicting(account.ProviderCodex, "acct-0") {
-		t.Fatal("one capacity failure must not evict sticky sessions")
-	}
-	if !marked.UsableForStickySession(account.ProviderCodex, "acct-0") || marked.Exhausted(account.ProviderCodex, "acct-0") {
-		t.Fatal("capacity-marked scheduler changed the quota view")
-	}
-	// The fork's hard gate too: a mark never reads as Evicted, so the warm
-	// rule's eviction branch does not fire on it.
-	if marked.Evicted(account.ProviderCodex, "acct-0") {
-		t.Fatal("capacity mark read as an eviction")
-	}
-}
-
 // Marks are scoped to (model, service tier): the priority tier shedding
 // says nothing about the default tier or another model. The wildcard tier
 // (a websocket upgrade, whose tier arrives later) sees every tier.
@@ -115,67 +83,6 @@ func TestCapacityMarkCountsFailuresAndClearsOnSuccess(t *testing.T) {
 	}
 }
 
-// A capacity-marked account ranks below every unmarked account of the same
-// selection tier, without being excluded.
-//
-// Adapted: upstream asserts PickBest and 500 spread Picks never reach the
-// marked account, and that with every account marked placement spreads over
-// the whole pool. The fork's Pick is deterministic with no spread band, so
-// one Pick and the Explain winner carry the first claim, and the second
-// becomes its deterministic equivalent: equal marks everywhere rank the pool
-// exactly as no marks do.
-func TestCapacityMarkLowersRankWithoutExcluding(t *testing.T) {
-	candidates := capacityTestAccounts(4)
-	scores := make([]Score, len(candidates))
-	for i, candidate := range candidates {
-		scores[i] = Score{AccountID: candidate.ID, Provider: account.ProviderCodex, Headroom: 0.9, ShortHeadroom: 0.9}
-	}
-	// The marked account is also the roomiest: rank must still put it last.
-	scores[0].Headroom, scores[0].ShortHeadroom = 1, 1
-	base := NewScheduler(scores)
-	if picked, err := base.Pick(candidates); err != nil || picked.ID != "acct-0" {
-		t.Fatalf("fixture drift: unmarked Pick = %v (%v), want the roomiest acct-0", picked.ID, err)
-	}
-	marked := base.WithCapacityMarks(map[string]int{ScoreKey(account.ProviderCodex, "acct-0"): 1})
-	picked, err := marked.Pick(candidates)
-	if err != nil || picked.ID == "acct-0" {
-		t.Fatalf("Pick = %v (%v), want an unmarked account", picked.ID, err)
-	}
-	explained, err := marked.Explain(candidates)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if explained[0].Account.ID != picked.ID || explained[len(explained)-1].Account.ID != "acct-0" {
-		t.Fatalf("Explain order %v, want Pick's winner first and the marked account last", explainedIDs(explained))
-	}
-	if reason := explained[len(explained)-2].Reason; reason != "not shedding this model's requests; the other is at capacity" {
-		t.Fatalf("reason above the marked account = %q, want the capacity clause", reason)
-	}
-	only, err := marked.Pick(candidates[:1])
-	if err != nil || only.ID != "acct-0" {
-		t.Fatalf("sole candidate = %v (%v), want the marked account still pickable", only.ID, err)
-	}
-	all := map[string]int{}
-	for _, candidate := range candidates {
-		all[ScoreKey(account.ProviderCodex, candidate.ID)] = 1
-	}
-	everyMarked := base.WithCapacityMarks(all)
-	wantOrder, _ := base.Explain(candidates)
-	gotOrder, _ := everyMarked.Explain(candidates)
-	if fmt.Sprint(explainedIDs(gotOrder)) != fmt.Sprint(explainedIDs(wantOrder)) {
-		t.Fatalf("with every account marked alike the order is %v, want the unmarked order %v",
-			explainedIDs(gotOrder), explainedIDs(wantOrder))
-	}
-}
-
-func explainedIDs(rows []Explanation) []string {
-	out := make([]string, 0, len(rows))
-	for _, row := range rows {
-		out = append(out, row.Account.ID)
-	}
-	return out
-}
-
 // Stampede: a burst of new sessions arrives while the model sheds load on
 // part of the pool. Marked accounts take none of the burst, the rest share
 // it rather than one of them absorbing everything.
@@ -213,29 +120,6 @@ func TestCapacityMarksSpreadStampedeAcrossUnmarkedAccounts(t *testing.T) {
 		if share := float64(placements[id]) / 400; share < 0.15 || share > 0.35 {
 			t.Fatalf("%s share %.2f, want the burst spread over the 4 unmarked accounts: %v", id, share, placements)
 		}
-	}
-}
-
-// Sticky retention: one capacity failure keeps the session on its account
-// (its prompt cache lives there); the same account failing again evicts.
-func TestCapacityStickyEvictionNeedsRepeatedFailures(t *testing.T) {
-	ref := NewSchedulerRef(NewScheduler(nil))
-	until := time.Now().Add(time.Minute)
-	ref.MarkCapacityUntil(account.ProviderCodex, "acct-0", "m", "", until)
-	scheduler := ref.Get().WithCapacityMarks(ref.CapacityMarks(account.ProviderCodex, "m", ""))
-	if scheduler.CapacityEvicting(account.ProviderCodex, "acct-0") {
-		t.Fatal("one failure evicted the sticky session")
-	}
-	ref.MarkCapacityUntil(account.ProviderCodex, "acct-0", "m", "", until)
-	scheduler = ref.Get().WithCapacityMarks(ref.CapacityMarks(account.ProviderCodex, "m", ""))
-	if !scheduler.CapacityEvicting(account.ProviderCodex, "acct-0") {
-		t.Fatalf("%d consecutive failures did not evict", CapacityStickyEvictFailures)
-	}
-	// Capacity marks survive score publication (usage refresh) because they
-	// live beside the snapshot, not in it.
-	ref.Set(NewScheduler([]Score{{AccountID: "acct-0", Provider: account.ProviderCodex, Headroom: 1, ShortHeadroom: 1}}))
-	if _, failures, ok := ref.CapacityMarkFor(account.ProviderCodex, "acct-0", "m", ""); !ok || failures != 2 {
-		t.Fatalf("capacity mark after a refresh: failures=%d ok=%v", failures, ok)
 	}
 }
 

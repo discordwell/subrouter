@@ -99,7 +99,8 @@ func pages() []page {
 					claude("l-two", 30, 100),
 					cutRow("claude", "cut-new"),
 					Row{Provider: "claude", ID: "cut-old", AuthMode: "oauth", AuthChecked: true, Error: "context deadline exceeded"},
-					Row{Provider: "claude", ID: "dead-one", AuthMode: "oauth", AuthChecked: true, Error: "invalid_grant"},
+					// Its login has ended, and what was read of its week before that does not count.
+					Row{Provider: "claude", ID: "dead-one", AuthMode: "oauth", AuthChecked: true, Error: "invalid_grant", Windows: claude("dead-one", 40, 60).Windows},
 					Row{Provider: "codex", ID: "key-row", AuthMode: "apikey"},
 					Row{Provider: "kimi", ID: "kimi", SweepCut: true},
 					cutRow("codex", "shared-codex"),

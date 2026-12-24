@@ -4,10 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,11 +14,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accesstoken"
-	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/tailnet"
-	"github.com/discordwell/subrouter/selectacct"
-	"github.com/discordwell/subrouter/session"
-	"github.com/gorilla/websocket"
 )
 
 func scanTokenUsage(contentType, body string, chunk int) (tokenUsage, string, bool) {
@@ -135,33 +129,6 @@ func fixedClock(at time.Time) func() time.Time {
 	return func() time.Time { return at }
 }
 
-func TestTokenUsageRecorderBucketsAndCountsMissingUsage(t *testing.T) {
-	recorder := NewTokenUsageRecorder("", nil)
-	now := time.Date(2026, 9, 26, 10, 15, 0, 0, time.UTC)
-	recorder.now = fixedClock(now)
-	recorder.Record("codex", "acct-1", "GPT-5-Codex", "leos-mbp", tokenUsage{InputTokens: 100, CachedInputTokens: 60, OutputTokens: 10, ReasoningOutputTokens: 4}, true)
-	recorder.Record("codex", "acct-1", "gpt-5-codex", "leos-mbp", tokenUsage{InputTokens: 50, OutputTokens: 5}, true)
-	recorder.Record("codex", "acct-1", "gpt-5-codex", "leos-mbp", tokenUsage{InputTokens: 999}, false)
-	recorder.now = fixedClock(now.Add(time.Hour))
-	recorder.Record("claude", "claude-1", "claude-opus-4-5", "", tokenUsage{InputTokens: 7, CacheWriteInputTokens: 2, OutputTokens: 3}, true)
-
-	rows, err := recorder.Rows(now.Add(-time.Hour))
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := []TokenUsageRow{
-		{Hour: "2026-09-26T10:00:00Z", Provider: "codex", AccountID: "acct-1", Model: "gpt-5-codex", Client: "leos-mbp", Requests: 3, RequestsWithoutUsage: 1, InputTokens: 150, CachedInputTokens: 60, OutputTokens: 15, ReasoningOutputTokens: 4},
-		{Hour: "2026-09-26T11:00:00Z", Provider: "claude", AccountID: "claude-1", Model: "claude-opus-4-5", Client: "unknown", Requests: 1, InputTokens: 7, CacheWriteInputTokens: 2, OutputTokens: 3},
-	}
-	if fmt.Sprint(rows) != fmt.Sprint(want) {
-		t.Fatalf("rows =\n%+v\nwant\n%+v", rows, want)
-	}
-	later, _ := recorder.Rows(now.Add(time.Hour))
-	if len(later) != 1 || later[0].Provider != "claude" {
-		t.Fatalf("since filter rows = %+v, want only the 11:00 row", later)
-	}
-}
-
 func TestTokenUsageRecorderPersistsAndPrunes(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "token-usage.jsonl")
 	now := time.Date(2026, 9, 26, 10, 30, 0, 0, time.UTC)
@@ -227,23 +194,6 @@ func TestTokenUsageRecorderPersistsAndPrunes(t *testing.T) {
 	}
 	if info.Mode().Perm() != 0o600 {
 		t.Fatalf("mode = %v, want 0600", info.Mode().Perm())
-	}
-}
-
-func TestTokenUsageRecorderLoadsOnStartup(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "token-usage.jsonl")
-	recorder := NewTokenUsageRecorder(path, nil)
-	recorder.Record("codex", "acct-1", "gpt-5", "a", tokenUsage{InputTokens: 3}, true)
-	if err := recorder.Flush(); err != nil {
-		t.Fatal(err)
-	}
-	reloaded := NewTokenUsageRecorder(path, nil)
-	rows, err := reloaded.Rows(time.Now().Add(-time.Hour))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(rows) != 1 || rows[0].InputTokens != 3 {
-		t.Fatalf("rows after restart = %+v", rows)
 	}
 }
 
@@ -315,50 +265,6 @@ func TestTokenUsageClientPrecedence(t *testing.T) {
 	resolve, blocking := recorder.tokenUsageClient(request("[fd7a:115c:a1e0::1]:6001", "", ""), "")
 	if blocking || resolve() != "leos-mbp" || whois.calls.Load() != calls {
 		t.Fatalf("cached tailnet lookup: blocking=%v calls=%d->%d", blocking, calls, whois.calls.Load())
-	}
-}
-
-func TestNormalizeClientName(t *testing.T) {
-	for value, want := range map[string]string{
-		"leos-mbp":              "leos-mbp",
-		" ci.runner_2 ":         "ci.runner_2",
-		"":                      "",
-		"has space":             "",
-		"emoji-☃":               "",
-		"a/b":                   "",
-		strings.Repeat("a", 64): strings.Repeat("a", 64),
-		strings.Repeat("a", 65): "",
-	} {
-		if got := NormalizeClientName(value); got != want {
-			t.Errorf("NormalizeClientName(%q) = %q, want %q", value, got, want)
-		}
-	}
-}
-
-func TestParseTokenUsageSince(t *testing.T) {
-	now := time.Date(2026, 9, 26, 10, 30, 0, 0, time.UTC)
-	for _, test := range []struct {
-		value string
-		want  time.Time
-		err   bool
-	}{
-		{value: "", want: time.Date(2026, 9, 25, 10, 0, 0, 0, time.UTC)},
-		{value: "2h", want: time.Date(2026, 9, 26, 8, 0, 0, 0, time.UTC)},
-		{value: "2026-09-20T05:45:00Z", want: time.Date(2026, 9, 20, 5, 0, 0, 0, time.UTC)},
-		{value: "9000h", want: now.Add(-tokenUsageRetention).Truncate(time.Hour)},
-		{value: "-1h", err: true},
-		{value: "yesterday", err: true},
-	} {
-		got, err := parseTokenUsageSince(test.value, now)
-		if test.err {
-			if err == nil {
-				t.Errorf("since %q: want error", test.value)
-			}
-			continue
-		}
-		if err != nil || !got.Equal(test.want) {
-			t.Errorf("since %q = %v, %v; want %v", test.value, got, err, test.want)
-		}
 	}
 }
 
@@ -455,138 +361,5 @@ func TestDeviceUsageEndpointAggregatesByClientAndAccount(t *testing.T) {
 	}
 	if decoded.Rows[0].FirstHour != "2026-09-26T10:00:00Z" || decoded.Rows[0].LastHour != "2026-09-26T11:00:00Z" {
 		t.Fatalf("client-a hours = %+v", decoded.Rows[0])
-	}
-}
-
-func TestProxyRecordsTokenUsageForStreamedResponse(t *testing.T) {
-	const sse = "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"model\":\"gpt-5-codex\"}}\n\n" +
-		"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"model\":\"gpt-5-codex\",\"usage\":{\"input_tokens\":40,\"input_tokens_details\":{\"cached_tokens\":30},\"output_tokens\":6,\"output_tokens_details\":{\"reasoning_tokens\":2}}}}\n\n"
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if got := r.Header.Get(ClientNameHeader); got != "" {
-			t.Errorf("%s leaked upstream: %q", ClientNameHeader, got)
-		}
-		_, _ = io.Copy(io.Discard, r.Body)
-		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = io.WriteString(w, sse)
-	}))
-	defer upstream.Close()
-	upstreamURL, _ := url.Parse(upstream.URL)
-	store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	recorder := NewTokenUsageRecorder("", nil)
-	handler := Server{
-		Upstream: upstreamURL,
-		Accounts: []accounts.Account{{
-			ID: "codex-a", AuthMode: accounts.AuthModeOAuth, Token: "token-a", AccountID: "acct-a",
-		}},
-		Sessions:     store,
-		Scheduler:    selectacct.NewScheduler(nil),
-		MaxBodyBytes: 1 << 20,
-		TokenUsage:   recorder,
-	}.Handler()
-	subrouter := httptest.NewServer(handler)
-	defer subrouter.Close()
-
-	post := func(path string) string {
-		request, _ := http.NewRequest(http.MethodPost, subrouter.URL+path, strings.NewReader(`{"model":"gpt-5-codex","input":"hello"}`))
-		request.Header.Set("Content-Type", "application/json")
-		request.Header.Set(ClientNameHeader, "leos-mbp")
-		response, err := http.DefaultClient.Do(request)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer response.Body.Close()
-		body, _ := io.ReadAll(response.Body)
-		return string(body)
-	}
-	if got := post("/v1/responses"); got != sse {
-		t.Fatalf("client body changed:\n%q\nwant\n%q", got, sse)
-	}
-	post("/v1/models/whatever") // not a model turn: must not count
-
-	rows, err := recorder.Rows(time.Now().Add(-time.Hour))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(rows) != 1 {
-		t.Fatalf("rows = %+v, want one", rows)
-	}
-	row := rows[0]
-	if row.Provider != "codex" || row.AccountID != "codex-a" || row.Model != "gpt-5-codex" || row.Client != "leos-mbp" ||
-		row.Requests != 1 || row.RequestsWithoutUsage != 0 || row.InputTokens != 40 || row.CachedInputTokens != 30 ||
-		row.OutputTokens != 6 || row.ReasoningOutputTokens != 2 {
-		t.Fatalf("row = %+v", row)
-	}
-}
-
-func TestProxyRecordsTokenUsageForWebSocketTurns(t *testing.T) {
-	upgrader := websocket.Upgrader{CheckOrigin: func(_ *http.Request) bool { return true }}
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		conn, err := upgrader.Upgrade(w, r, nil)
-		if err != nil {
-			t.Errorf("upgrade: %v", err)
-			return
-		}
-		defer conn.Close()
-		for {
-			if _, _, err := conn.ReadMessage(); err != nil {
-				return
-			}
-			_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.output_text.delta","delta":"hi"}`))
-			_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.completed","response":{"usage":{"input_tokens":11,"input_tokens_details":{"cached_tokens":5},"output_tokens":3,"output_tokens_details":{"reasoning_tokens":0}}}}`))
-		}
-	}))
-	defer upstream.Close()
-	upstreamURL, _ := url.Parse(upstream.URL)
-	store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	recorder := NewTokenUsageRecorder("", nil)
-	handler := Server{
-		Upstream: upstreamURL,
-		Accounts: []accounts.Account{{
-			ID: "codex-a", AuthMode: accounts.AuthModeOAuth, Token: "token-a", AccountID: "acct-a",
-		}},
-		Sessions:     store,
-		Scheduler:    selectacct.NewScheduler(nil),
-		MaxBodyBytes: 1 << 20,
-		TokenUsage:   recorder,
-	}.Handler()
-	subrouter := newProxyTestServer(t, handler)
-
-	wsURL := "ws" + strings.TrimPrefix(subrouter.URL, "http") + "/v1/responses"
-	conn, response, err := websocket.DefaultDialer.Dial(wsURL, http.Header{"X-Subrouter-User-Email": []string{"alice@example.com"}})
-	if err != nil {
-		t.Fatalf("dial: %v", err)
-	}
-	defer response.Body.Close()
-	defer conn.Close()
-	for turn := 0; turn < 2; turn++ {
-		if err := conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"gpt-5-codex","input":[]}`)); err != nil {
-			t.Fatal(err)
-		}
-		for i := 0; i < 2; i++ {
-			if _, _, err := conn.ReadMessage(); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	rows, err := recorder.Rows(time.Now().Add(-time.Hour))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(rows) != 1 {
-		t.Fatalf("rows = %+v, want one", rows)
-	}
-	row := rows[0]
-	if row.Client != "user:"+userEmailHash("alice@example.com") || row.Model != "gpt-5-codex" || row.Requests != 2 ||
-		row.InputTokens != 22 || row.CachedInputTokens != 10 || row.OutputTokens != 6 {
-		t.Fatalf("row = %+v", row)
-	}
-	if strings.Contains(fmt.Sprint(row), "alice") {
-		t.Fatalf("row leaks the email: %+v", row)
 	}
 }

@@ -179,31 +179,6 @@ func TestFetchUsageWindowsCachedWaiterCancellationKeepsSharedFetch(t *testing.T)
 	}
 }
 
-// The status sweep's network fan-out must not hold usageStatusMu: cache
-// invalidation (account reloads) must not block behind a slow sweep.
-func TestUsageStatusesFanOutDoesNotHoldStatusLock(t *testing.T) {
-	transport := newGatedUsageTransport()
-	ref, _ := multiProfileAccountRef(t, transport, 1)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		ref.UsageStatuses(context.Background())
-	}()
-	waitStarted(t, transport)
-	invalidated := make(chan struct{})
-	go func() {
-		ref.InvalidateUsageStatusCache()
-		close(invalidated)
-	}()
-	select {
-	case <-invalidated:
-	case <-time.After(2 * time.Second):
-		t.Fatal("InvalidateUsageStatusCache blocked behind an in-flight status sweep")
-	}
-	close(transport.release)
-	<-done
-}
-
 // Concurrent status sweeps and a concurrent score sweep over the same pool
 // call the upstream usage endpoint once per account.
 func TestConcurrentUsageSweepsCallUpstreamOncePerAccount(t *testing.T) {

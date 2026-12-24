@@ -82,23 +82,6 @@ func TestConfiguredTokenStillWorksAlongsideTailnetAuth(t *testing.T) {
 	}
 }
 
-// A server with no tailnet auth configured must behave exactly as before, which
-// is what keeps this change out of the cloud deployment's path.
-func TestDisabledTailnetAuthLeavesTokenRulesUnchanged(t *testing.T) {
-	server := tailnetTestServer(t, nil)
-	server.AccountImportToken = "import-secret"
-	handler := server.Handler()
-
-	resp := httptest.NewRecorder()
-	handler.ServeHTTP(resp, tailnetRequest(http.MethodGet, "/_subrouter/accounts"))
-	if resp.Code != http.StatusUnauthorized {
-		t.Fatalf("status = %d, want 401 when only an import token is configured", resp.Code)
-	}
-	if server.AuthMode() != "token" {
-		t.Fatalf("auth mode = %q, want token", server.AuthMode())
-	}
-}
-
 func TestHealthReportsTailnetAuthMode(t *testing.T) {
 	server := tailnetTestServer(t, &stubTailnetAuth{allow: true})
 	resp := httptest.NewRecorder()

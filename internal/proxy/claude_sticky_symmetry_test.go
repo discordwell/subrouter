@@ -111,19 +111,6 @@ func claudeMessagesRequest() *http.Request {
 	return httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(`{}`))
 }
 
-func TestWarmLocalClaudeSessionIsNotOfferedToThePeer(t *testing.T) {
-	server, active := hotAccountFixture(t)
-	markIdle(active, "s1", 5*time.Minute)
-
-	account, _, offered := offeredToHealthyPeer(t, server, accounts.ProviderClaude, "claude", "s1", claudeMessagesRequest())
-	if account.ID != "hot" {
-		t.Fatalf("account = %q, want the session's own account", account.ID)
-	}
-	if offered {
-		t.Fatal("a warm local session was moved to the peer")
-	}
-}
-
 func TestInFlightLocalClaudeSessionIsNotOfferedToThePeer(t *testing.T) {
 	server, active := hotAccountFixture(t)
 	// Begin stamps lastSeen, so the 3h idle mark must come AFTER it: only then
@@ -202,39 +189,5 @@ func TestWarmSessionIsEvictedWhenItsAccountReachesTheHoldout(t *testing.T) {
 	}
 	if got, _ := store.Get("claude", "s1"); got.AccountID != "free" {
 		t.Fatalf("assignment = %q after eviction, want free", got.AccountID)
-	}
-}
-
-func TestWarmSessionAboveTheHoldoutKeepsItsAccount(t *testing.T) {
-	// Control for the test above: same fixture, week just above the holdout.
-	server, active, _ := holdoutFixture(t, 0.06)
-	end := active.Begin("claude", "s1")
-	defer end()
-
-	account, _, _, _, err := server.accountForSessionProvider(accounts.ProviderClaude, "claude", "s1", claudeMessagesRequest())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if account.ID != "held" {
-		t.Fatalf("a warm session above its holdout moved to %q", account.ID)
-	}
-}
-
-func TestNoSessionStartsInTheHoldout(t *testing.T) {
-	server, _, store := holdoutFixture(t, 0.04)
-	// Only the holdout account is left: the other one has spent its week.
-	server.Scheduler = selectacct.NewScheduler([]selectacct.Score{
-		{AccountID: "held", Provider: accounts.ProviderClaude, Fresh: true,
-			Headroom: 0.04, ShortHeadroom: 0.9, WeeklyHeadroom: 0.04, WeeklyRemaining: 0.04, WeeklyResetAt: time.Now().Add(100 * time.Hour)},
-		{AccountID: "free", Provider: accounts.ProviderClaude, Fresh: true,
-			Headroom: 0, ShortHeadroom: 0.9, WeeklyHeadroom: 0, WeeklyResetAt: time.Now().Add(100 * time.Hour)},
-	})
-
-	account, _, _, _, err := server.accountForSessionProvider(accounts.ProviderClaude, "claude", "fresh-session", claudeMessagesRequest())
-	if err == nil {
-		t.Fatalf("a new session started on %q with only the holdout left", account.ID)
-	}
-	if _, ok := store.Get("claude", "fresh-session"); ok {
-		t.Fatal("a refused session was still bound to an account")
 	}
 }

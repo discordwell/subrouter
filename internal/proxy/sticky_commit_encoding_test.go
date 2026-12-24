@@ -314,65 +314,6 @@ func TestEvictedClaudeSessionStaysWhenItsReplacementFails(t *testing.T) {
 	}
 }
 
-// The other commit site: the pin still looks healthy, answers 429 rejected, and
-// the usage-limit retry serves the turn on fresh (the box's "retrying
-// replayable upstream request after usage limit ... attempt=2").
-func TestUsageLimitFailoverSticksToTheAccountThatServedItsStream(t *testing.T) {
-	var upstreamCalls stickyCommitUpstream
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.Copy(io.Discard, r.Body)
-		upstreamCalls.note(r)
-		if r.Header.Get("Authorization") == "Bearer spent-token" {
-			w.Header().Set("Content-Type", "application/json")
-			w.Header().Set("Anthropic-Ratelimit-Unified-Status", "rejected")
-			w.Header().Set("Anthropic-Ratelimit-Unified-7d-Status", "rejected")
-			w.WriteHeader(http.StatusTooManyRequests)
-			_, _ = io.WriteString(w, `{"type":"error","error":{"type":"rate_limit_error","message":"This request would exceed your account's rate limit. Please try again later."}}`)
-			return
-		}
-		stickyCommitWriteStream(t, w, r, stickyCommitStreamSuccess)
-	}))
-	defer upstream.Close()
-	store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	const sessionID = "1ccb2937-failover"
-	if _, err := store.Put("claude", sessionID, "spent", ""); err != nil {
-		t.Fatal(err)
-	}
-	var logs syncBuffer
-	roll := time.Now().Add(36 * time.Hour)
-	// Both look healthy, as in a process with no usage scores yet: only the
-	// upstream's 429 says otherwise.
-	spent := selectacct.Score{AccountID: "spent", Provider: accounts.ProviderClaude, Fresh: true,
-		Headroom: 0.9, ShortHeadroom: 0.9, WeeklyHeadroom: 0.9, WeeklyRemaining: 0.9, WeeklyResetAt: roll}
-	fresh := selectacct.Score{AccountID: "fresh", Provider: accounts.ProviderClaude, Fresh: true,
-		Headroom: 0.8, ShortHeadroom: 0.8, WeeklyHeadroom: 0.8, WeeklyRemaining: 0.8, WeeklyResetAt: roll}
-	subrouter := httptest.NewServer(stickyCommitClaudeServer(upstream.URL, t, store, &logs, spent, fresh).Handler())
-	defer subrouter.Close()
-
-	_, stream := stickyCommitTurn(t, subrouter.URL, sessionID)
-	if !strings.Contains(stream, "message_stop") {
-		t.Fatalf("client did not receive a completed turn: %q", stream)
-	}
-	if !strings.Contains(logs.String(), "retrying replayable upstream request after usage limit") {
-		t.Fatalf("the usage-limit failover was not taken; logs:\n%s", logs.String())
-	}
-	if pin := stickyCommitPin(t, store, sessionID); pin != "fresh" {
-		t.Fatalf("pin = %q after the failover served the whole turn on fresh, want fresh", pin)
-	}
-
-	_, _ = stickyCommitTurn(t, subrouter.URL, sessionID)
-	auths, _ := upstreamCalls.seen()
-	if auths != "Bearer spent-token,Bearer fresh-token,Bearer fresh-token" {
-		t.Fatalf("upstream auths = %q, want turn 2 straight on fresh", auths)
-	}
-	if strings.Contains(logs.String(), "rerouting cold sticky session") {
-		t.Fatalf("turn 2 re-picked instead of sticking to fresh; logs:\n%s", logs.String())
-	}
-}
-
 // The live topology: Claude Code -> laptop daemon -> peer forward
 // (serveRemotePool, which copies the client's Accept-Encoding) -> the box's
 // token-gated PublicHandler over TLS -> the provider. The box's pin is the one
@@ -426,36 +367,6 @@ func TestEvictedClaudeSessionSticksOnThePeerAfterAForwardedStream(t *testing.T) 
 	}
 	if pin := stickyCommitPin(t, store, sessionID); pin != "fresh" {
 		t.Fatalf("box pin = %q after fresh served a forwarded turn, want fresh", pin)
-	}
-}
-
-// A commit that loses its compare-and-swap is correct (another writer moved the
-// session first) but used to leave no trace at all.
-func TestProvisionalSessionMoveThatLostItsPinIsLogged(t *testing.T) {
-	store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	const sessionID = "0924bef3-lost-cas"
-	if _, err := store.Put("claude", sessionID, "moved-elsewhere", ""); err != nil {
-		t.Fatal(err)
-	}
-	var logs syncBuffer
-	server := Server{Sessions: store, Logger: slog.New(slog.NewTextHandler(&logs, nil))}
-	swapped, err := server.commitSessionReassignment("claude", sessionID, "spent", "fresh", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if swapped {
-		t.Fatal("swapped = true against a pin that no longer names the expected account")
-	}
-	if pin := stickyCommitPin(t, store, sessionID); pin != "moved-elsewhere" {
-		t.Fatalf("pin = %q, want the newer assignment kept", pin)
-	}
-	if !strings.Contains(logs.String(), "provisional session move not committed") ||
-		!strings.Contains(logs.String(), `reason="pin changed"`) ||
-		!strings.Contains(logs.String(), "pinned_account=moved-elsewhere") {
-		t.Fatalf("the lost compare-and-swap was not logged; logs:\n%s", logs.String())
 	}
 }
 

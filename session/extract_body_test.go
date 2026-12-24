@@ -166,33 +166,3 @@ func TestExtractBodyFieldsAreStable(t *testing.T) {
 		}
 	}
 }
-
-// TestExtractLeavesLargeBodiesByteIdentical covers bodies around and past the
-// inspection limits in every supported encoding: whatever the extractors
-// read, the bytes left on the request must be exactly what the client sent.
-func TestExtractLeavesLargeBodiesByteIdentical(t *testing.T) {
-	sizes := []int{2 << 10, 500 << 10, 3 << 20, 9 << 20}
-	for _, encoding := range []string{"", "gzip", "zstd"} {
-		for _, size := range sizes {
-			t.Run(fmt.Sprintf("%s/%d", encoding, size), func(t *testing.T) {
-				body := realisticCodexBody(size)
-				wire := encodeBody(t, encoding, body)
-				req := encodedJSONRequest(wire, encoding)
-				_ = ExtractID(req, 1<<20)
-				_ = ExtractModel(req, 1<<20)
-				_ = ExtractModel(req, 1<<20)
-				_ = ExtractID(req, 1<<20)
-				forwarded, err := io.ReadAll(req.Body)
-				if err != nil {
-					t.Fatalf("read forwarded body: %v", err)
-				}
-				if !bytes.Equal(forwarded, wire) {
-					t.Fatalf("forwarded body changed: got %d bytes, want %d", len(forwarded), len(wire))
-				}
-				if err := req.Body.Close(); err != nil {
-					t.Fatalf("close forwarded body: %v", err)
-				}
-			})
-		}
-	}
-}

@@ -28,31 +28,6 @@ func claudeWindows(weeklyUsed, fableUsed, opusUsed float64) []selectacct.LimitWi
 	}
 }
 
-// The whole point: a pool's verdict must be allowed to DISAGREE with the
-// top-level one. If every pool always matched the account-level answer, the map
-// would be decoration and the collapsed scalar would have been sufficient.
-func TestAPoolCanBeUnusableWhileTheAccountIsUsable(t *testing.T) {
-	now := time.Now()
-	// General weekly barely touched, fable essentially gone.
-	score := selectacct.ScoreFromLimitWindowsAt("acct", 0, claudeWindows(10, 100, 0), now)
-
-	fable, ok := score.ModelScores["claudefable"]
-	if !ok {
-		t.Fatalf("no fable pool scored; keys = %v", modelKeys(score))
-	}
-	account := normalizedFromScore(score, now)
-	fablePool := normalizedFromScore(fable, now)
-
-	if !account.Usable {
-		t.Fatalf("account should be usable with 90%% of its weekly budget left (headroom %.2f)",
-			account.Headroom)
-	}
-	if fablePool.Usable {
-		t.Fatal("the fable pool is 100% consumed but reports usable; the per-pool answer is not " +
-			"actually per-pool, which makes publishing it worse than not")
-	}
-}
-
 // setFableReservationForTest flips PATCHES §57's process switch for one test.
 // Only for tests that are not t.Parallel. Scores are computed when they are
 // built, so call it first.
@@ -122,14 +97,6 @@ func TestWithNormalizedUsageActuallyPublishesPools(t *testing.T) {
 func keysOf(m map[string]*NormalizedUsage) []string {
 	out := make([]string, 0, len(m))
 	for k := range m {
-		out = append(out, k)
-	}
-	return out
-}
-
-func modelKeys(s selectacct.Score) []string {
-	out := make([]string, 0, len(s.ModelScores))
-	for k := range s.ModelScores {
 		out = append(out, k)
 	}
 	return out

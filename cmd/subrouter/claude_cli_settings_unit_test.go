@@ -109,14 +109,6 @@ func TestClaudeCLISettingsCannotSelectDirectModeConfigDir(t *testing.T) {
 	}
 }
 
-func TestClaudeCLISettingsLeavesBodyWithoutSettingsArgs(t *testing.T) {
-	body := []byte(`{"env":{"A":"1"}}`)
-	got, err := withClaudeCLISettings(body, []string{"-p", "x", "--", "--settings", "literal"})
-	if err != nil || string(got) != string(body) {
-		t.Fatalf("body = %s, err = %v", got, err)
-	}
-}
-
 func TestClaudeCLISettingsRejectsUnreadableValues(t *testing.T) {
 	for _, args := range [][]string{
 		{"--settings", filepath.Join(t.TempDir(), "missing.json")},

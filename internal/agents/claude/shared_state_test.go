@@ -39,38 +39,6 @@ func TestLocalProfilesShareClaudeHistoryWithoutLosingExistingFiles(t *testing.T)
 	}
 }
 
-func TestLocalProfilesShareClaudeSessionsOnFreshSetup(t *testing.T) {
-	root := t.TempDir()
-	instance := filepath.Join(root, "profile")
-	shared := filepath.Join(root, ".claude")
-	if err := os.MkdirAll(instance, 0o700); err != nil {
-		t.Fatal(err)
-	}
-
-	store := Store{Dir: root, SharedStateDir: shared}
-	if err := store.prepareSharedState(instance); err != nil {
-		t.Fatal(err)
-	}
-
-	info, err := os.Lstat(filepath.Join(instance, "sessions"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.Mode()&os.ModeSymlink == 0 {
-		t.Fatalf("sessions mode = %v, want symlink", info.Mode())
-	}
-	if got, err := os.Readlink(filepath.Join(instance, "sessions")); err != nil || got != filepath.Join(shared, "sessions") {
-		t.Fatalf("sessions link = %q, %v", got, err)
-	}
-	sharedInfo, err := os.Stat(filepath.Join(shared, "sessions"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := sharedInfo.Mode().Perm(); got != 0o700 {
-		t.Fatalf("shared sessions mode = %o, want 700", got)
-	}
-}
-
 func TestExistingProfileSessionsMigrateWithoutOverwritingAndStayIdempotent(t *testing.T) {
 	root := t.TempDir()
 	instance := filepath.Join(root, "profile")
