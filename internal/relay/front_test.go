@@ -378,7 +378,7 @@ func TestWhatCountsAgainstABox(t *testing.T) {
 		{"it said something on an open connection since", 20 * minute, 30 * second, 10 * second, true, false},
 	} {
 		f, now := NewFront(t.Context(), func() []*Box { return nil }, nil), time.Now().Round(0)
-		b := &Box{silence: &silence{err: errors.New("no answer")}, counted: stretch{now.Add(-c.since), now.Add(-c.last)}}
+		b := &Box{silence: &silence{err: errors.New("no answer")}, counted: Silence{Began: now.Add(-c.since), Since: now.Add(-c.since), Last: now.Add(-c.last)}}
 		b.heard.Store(now.Add(-c.heard).UnixNano())
 		if f.Gone(b) != c.gone {
 			t.Errorf("%s: gone before the look: %v", c.name, !c.gone)

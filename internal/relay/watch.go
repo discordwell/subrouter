@@ -36,11 +36,6 @@ type silence struct {
 	err  error // what the latest look met
 }
 
-// stretch is the first and the last look that count against a silent box: they
-// failed while this machine was online. It is on disk too (Keep), since an update
-// ends no silence.
-type stretch struct{ Since, Last time.Time }
-
 // look finds out whether the box is there, and is its failure or nil. Whoever
 // wants to know meanwhile shares the look. It runs on its own clock, so a client
 // that leaves ends its own wait alone.
@@ -106,16 +101,19 @@ func (b *Box) answers(ctx context.Context) (failure error) {
 // found notes what a look found, and is the only one that does.
 func (f *Front) found(b *Box, err error) {
 	b.mu.Lock()
-	was := b.silence
+	was, met := b.silence, b.counted
 	b.looking = nil
 	switch {
 	case err == nil:
-		b.silence, b.counted = nil, stretch{}
+		b.silence, b.counted = nil, Silence{}
 	case was != nil:
 		was.err = err
 	case f.life.Err() == nil:
 		over, end := context.WithCancel(f.life)
 		b.silence = &silence{over: over, end: end, err: err}
+		if heard := b.lastWord(); b.counted.Began.IsZero() || heard.After(b.counted.Began) { // else it was silent before an update
+			b.counted = Silence{Heard: heard, Began: time.Now().Round(0)}
+		}
 		go f.watch(b, over)
 	}
 	b.mu.Unlock()
@@ -123,9 +121,9 @@ func (f *Front) found(b *Box, err error) {
 	case err == nil && was != nil:
 		was.end()
 		f.wantConnections()
-		f.logger.Info("a box is back", "box", b.Name)
+		f.logger.Info("a box is back", "box", b.Name, "silent_for", time.Since(met.Began).Round(time.Second).String())
 	case err != nil && was == nil:
-		f.logger.Warn("a box is silent", "box", b.Name, "error", err)
+		f.logger.Info("a box is silent, trying again", "box", b.Name, "error", err)
 	}
 }
 
@@ -150,11 +148,17 @@ func (b *Box) quiet() bool {
 // for each turn that waits.
 func (f *Front) watch(b *Box, over context.Context) {
 	var proved time.Time
+	said := false
 	for wait := time.Second; ; wait = min(2*wait, lookEvery) {
 		if time.Since(proved) >= countEvery {
 			if proved = time.Now(); f.online(b) {
 				b.count()
 			}
+		}
+		if s := b.Silence(); !said && slices.Contains([]State{Down, Gone}, s.State(time.Now(), f.Patience)) {
+			said = true
+			_, err := b.silent()
+			f.logger.Warn("a box does not answer", "box", b.Name, "since", s.Since, "error", err)
 		}
 		if !pause(over, wait) || f.look(over, b) == nil {
 			return
@@ -197,9 +201,25 @@ func (b *Box) count() {
 // that time. A machine that slept, had no network, or sat behind a gateway that
 // refused new connections learned nothing about any box (PATCHES §67.1).
 func (f *Front) Gone(b *Box) bool {
+	return b.Silence().State(time.Now(), f.Patience) == Gone
+}
+
+// Silence is the box's, zero while it answers.
+func (b *Box) Silence() Silence {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.silence != nil && b.counted.Last.Sub(b.counted.Since) >= f.Patience && time.Since(b.counted.Last) < unwatched
+	if b.silence == nil {
+		return Silence{}
+	}
+	return b.counted
+}
+
+// lastWord is when the box last said anything, zero for never in this process.
+func (b *Box) lastWord() time.Time {
+	if at := b.heard.Load(); at != 0 {
+		return time.Unix(0, at)
+	}
+	return time.Time{}
 }
 
 // Run keeps connections to each box open until the front ends, so that a turn

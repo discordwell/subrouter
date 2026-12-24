@@ -59,12 +59,14 @@ A box that can't be asked is waited for, and asked when it is back. It keeps a n
 | What | Where | Who changes it |
 |---|---|---|
 | The home of each chat | `places`, and one file for each box | a turn that was answered, and every 5 seconds the files |
-| Whether a box is silent, and since when | `Box`, and one file | looks |
+| Whether a box is silent, since when, and the words for it | `Silence` in `Box`, and one file | looks |
 | How many turns wait | `Room` | a turn when it begins to wait and when that ends |
 | Which turns came to a box | `Numbers`, in the box | a turn when it comes, begins, and ends, and a question |
 | What the boxes said to a turn | `round` | that turn alone |
 
 Each of the first four has a lock, and nobody holds one while waiting. During an update two processes write the same files. Each reads them before it writes, and the later use of a chat stands. So no lock on the files is needed, and a process that hangs holds up nobody.
+
+A box that a look did not find is asked again after 1, 2 and 4 seconds and then every 5. For two minutes nobody is told more than the time of its last answer, since most silences last seconds. Then it is down, which is one warning in the log, and the page, a refusal and `sr status` say since when. It is gone after 15 minutes, and that is for a person. Only looks that failed while this machine was online count.
 
 A turn waits for 8 minutes at most, and its agent then sends it again. Most agents leave sooner by themselves: Claude Code after 3 to 5 minutes. A wait that ends costs an agent one of its tries, so a shorter wait has it give up sooner.
 

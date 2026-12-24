@@ -68,7 +68,7 @@ type Box struct {
 
 	mu      sync.Mutex
 	silence *silence      // nil while the box is there (watch.go)
-	counted stretch       // what counts against it, zero once it answers
+	counted Silence       // zero once it answers
 	looking chan struct{} // closed once the look under way has ended, nil for none
 }
 

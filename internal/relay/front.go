@@ -200,15 +200,16 @@ func (f *Front) Carry(w http.ResponseWriter, in *http.Request, boxes []*Box, bod
 // the round, so that one step of it does not contradict another.
 func (f *Front) hear(t *turn, box *Box) {
 	over, err := box.silent()
+	words := box.Silence().Words(time.Now(), f.Patience)
 	switch {
-	case err == nil:
+	case err == nil || words == "":
 		return
 	case errors.As(err, new(errWrongBox)):
 		t.said[box] = word{ending: notOurs, err: err}
 	case f.Gone(box):
-		t.said[box] = word{gone, err, over}
+		t.said[box] = word{gone, err, over, words}
 	default:
-		t.said[box] = word{silent, err, over}
+		t.said[box] = word{silent, err, over, words}
 	}
 }
 
@@ -250,7 +251,7 @@ func (f *Front) goRound(w http.ResponseWriter, in *http.Request, t *turn) (await
 		default:
 			t.said[box] = word{ending: t.kind, err: t.err}
 		}
-		f.logger.Warn("a box did not take a turn", "box", box.Name, "session", t.key.id(), "path", in.URL.Path, "why", t.said[box].String(), "error", t.said[box].err)
+		f.logger.Info("a box did not take a turn", "box", box.Name, "session", t.key.id(), "path", in.URL.Path, "why", t.said[box].String(), "error", t.said[box].err)
 		if t.once && t.refusal != nil {
 			f.refuse(w, t, "refused")
 			return nil
@@ -394,7 +395,7 @@ func (f *Front) startWaiting(t *turn) bool {
 			why = said.err.Error()
 		}
 	}
-	f.logger.Warn("proxy hold started", "reason", why, "agent", t.key.agent, "session", t.key.id(),
+	f.logger.Info("proxy hold started", "reason", why, "agent", t.key.agent, "session", t.key.id(),
 		"method", t.in.Method, "path", t.in.URL.Path, "waiting", f.Room.Waiting())
 	return true
 }
@@ -444,7 +445,7 @@ func (f *Front) refuse(w http.ResponseWriter, t *turn, outcome string) {
 		case said.ending == notOurs:
 			status, message = http.StatusBadGateway, "the box that has this session does not show the certificate it is known by"
 		case said.ending == silent, said.ending == gone:
-			message = "the box that has this session cannot be reached. Retry shortly."
+			message = "the box that has this session cannot be reached: " + said.words + ". Retry shortly."
 		}
 	}
 	if t.socket {
@@ -485,14 +486,15 @@ func (f *Front) say(w http.ResponseWriter, t *turn, outcome string, status int, 
 
 func (f *Front) health(w http.ResponseWriter) {
 	type state struct {
-		Box string `json:"box"`
-		Up  bool   `json:"up"`
+		Box    string `json:"box"`
+		Up     bool   `json:"up"`
+		Silent string `json:"silent,omitempty"`
 	}
 	var boxes []state
 	up := false
 	for _, box := range f.boxes() {
-		_, err := box.silent()
-		boxes, up = append(boxes, state{box.Name, err == nil}), up || err == nil
+		words := box.Silence().Words(time.Now(), f.Patience)
+		boxes, up = append(boxes, state{box.Name, words == "", words}), up || words == ""
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{"ok": up, "relay": true, "boxes": boxes, "sessions": f.places.count(), "waiting": f.Room.Waiting()})

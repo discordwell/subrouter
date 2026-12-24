@@ -168,7 +168,7 @@ func subagentOf(in *http.Request) (id string, rides bool) {
 // leaving still places chats, and the next one has to know where (PATCHES §153.1).
 func (f *Front) Keep(path string) (saved <-chan struct{}) {
 	silences := filepath.Join(filepath.Dir(path), "silent-"+filepath.Base(path))
-	var counted map[string]stretch
+	var counted map[string]Silence
 	raw, err := os.ReadFile(silences)
 	if err == nil && json.Unmarshal(raw, &counted) == nil {
 		for _, b := range far(f.boxes()) {
@@ -186,11 +186,11 @@ func (f *Front) Keep(path string) (saved <-chan struct{}) {
 				seen = ""
 			}
 		}
-		counted := map[string]stretch{}
+		counted := map[string]Silence{}
 		for _, b := range far(f.boxes()) {
 			b.mu.Lock()
-			if b.counted.Last != (time.Time{}) {
-				counted[b.Name] = b.counted
+			if s := b.counted; !s.Began.IsZero() && !b.lastWord().After(s.Began) { // else it was heard since
+				counted[b.Name] = s
 			}
 			b.mu.Unlock()
 		}
