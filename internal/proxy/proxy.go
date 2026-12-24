@@ -5198,7 +5198,11 @@ func (s Server) handleUsageStatus(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		statuses = s.withResetChoices(s.withAutoResets(s.withHeldResets(s.withNewSessionVerdicts(s.withNormalizedUsage(s.withCodexCapacityMarks(s.withClaudeCostTiers(s.AccountRef.withResetAdvice(withWeeklyCooked(s.withSessionActivity(s.withSessionCounts(s.withRequestTimeExhaustionWindows(statuses))))))))))))
-		writeLargeJSON(w, r, s.withResetWindows(s.withTokenomics(s.AccountRef.withUsageBurn(statuses))))
+		statuses = s.withResetWindows(s.AccountRef.withUsageBurn(statuses))
+		if parseBoolParam(r, "detail") {
+			statuses = s.withTokenomics(statuses)
+		}
+		writeLargeJSON(w, r, statuses)
 		return
 	}
 	accounts := s.accountListContext(r.Context())

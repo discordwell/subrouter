@@ -292,7 +292,7 @@ What the figures cannot say:
 - A meter's rise needs its usage history: `covered` under 1 means part of the window had no readings. The rise sums every increase, and a claimed reset or a roll takes nothing off it, so over a window with claims it can pass 100 points. Only the few minutes across each claim or roll go uncounted.
 - The block is computed at most once a minute, so `to` can be a minute old.
 
-Each own row of `/_subrouter/usage-status` carries the block as `tokenomics`, keyed `24h` and `7d`, and the peer link carries it to the other daemon. §119.2 lists every field. A daemon from before §119 publishes none, and `srq tokens` says so for its accounts. The counts come from `token-usage.jsonl` (30 days), whose rows carry `cache_write_5m_input_tokens`, `cache_write_1h_input_tokens`, `cache_rebuilds` and `cache_rebuild_write_tokens` since §119. Nothing ranks or routes on any of it.
+With `?detail=1`, each own row of `/_subrouter/usage-status` carries the block as `tokenomics`, keyed `24h` and `7d`, and `/_subrouter/peers/usage-status` asks each box for it. §119.2 lists every field. A daemon from before §119 publishes none, and neither does a box that is too slow just then: `srq tokens` says so for its accounts. The counts come from `token-usage.jsonl` (30 days), whose rows carry `cache_write_5m_input_tokens`, `cache_write_1h_input_tokens`, `cache_rebuilds` and `cache_rebuild_write_tokens` since §119. Nothing ranks or routes on any of it.
 
 ## Avoid the dangerous commands
 
@@ -994,11 +994,11 @@ All are on `127.0.0.1:31415` and answer loopback with no token.
 |---|---|
 | `GET /_subrouter/health` | Liveness, `claude_socket`, `control_plane_identity`, and the build. |
 | `GET /_subrouter/ready` | 503 while draining. With Codex accounts in the pool, also 503 until their first scores load. |
-| `GET /_subrouter/usage-status` | Each account's `windows` and `normalized` block, with `new_session`, and on this daemon's own accounts `burn` (§92.2) and `tokenomics` (§119). |
+| `GET /_subrouter/usage-status` | Each account's `windows` and `normalized` block, with `new_session`, and on this daemon's own accounts `burn` (§92.2). `?detail=1` adds `tokenomics` (§119). |
 | `GET /_subrouter/sessions` | Each session's account, with `served_by` and, for a peer, `served_peer` and `served_account`. A subagent placed on its own has its own row, with `parent_session_id` and `agent_id` (§115). |
 | `GET /_subrouter/accounts` | The pool: ID, provider, and auth mode. |
 | `GET /_subrouter/pool.json` | The router's order, with `rank` and `reason`. `/_subrouter/pool` is the same as a page. |
-| `GET /_subrouter/peers/usage-status` | Each peer's `usage-status` as the peer link last read it. |
+| `GET /_subrouter/peers/usage-status` | Each peer's `usage-status` as the peer link last read it. `?detail=1` asks each peer for its `tokenomics` too. |
 | `GET /_subrouter/peers/account-names` | The accounts this daemon's peers hold, as a list of `peer`, `provider` and `name`, for tab completion (§136). The names come from the usage body the peer link last read for each peer: a Claude account by its profile name, and a Codex browser login by its login email or label, never its stored key. It starts no read of a peer and reads no credential. Loopback only: a tailnet caller gets 403 even with the admin token, the public listener does not serve it, and any method but GET gets 405. |
 | `POST /_subrouter/reload-accounts` | Re-reads the store. |
 | `GET /_subrouter/drain-status` | Whether the daemon is draining. `sr drain`, `sr resume`, and `sr drain-status` use the drain socket. |

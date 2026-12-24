@@ -3,6 +3,7 @@ package proxy
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -106,6 +108,117 @@ func TestPeersUsageStatusReturnsEveryPeerVerbatim(t *testing.T) {
 		if !sameJSON(t, got.Accounts, []byte(want.body)) {
 			t.Errorf("peer %s: accounts = %s, want the peer's body %s", got.Name, got.Accounts, want.body)
 		}
+	}
+}
+
+// The token figures are most of a peer's page, so only somebody who looks for them
+// (?detail=1) gets them. All else that such a look shows is what a plain one shows,
+// also when the peer is slow or fails to give them: the owner reads there what is
+// left now, and whether the peer answers.
+func TestALookForTokenFiguresIsAPlainOneWithTokenFigures(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const well, fails, hangs = "answers", "fails", "hangs"
+		plain, detailed, used := well, well, 0
+		pool := NewRemotePool("http://box.test", "peer-token", "").WithName("box")
+		pool.client = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			does, tokens := plain, ""
+			if r.URL.Query().Get("detail") != "" {
+				does, tokens = detailed, `,"tokenomics":{}`
+			}
+			answer := httptest.NewRecorder()
+			switch does {
+			case hangs:
+				<-r.Context().Done()
+				return nil, r.Context().Err()
+			case fails:
+				answer.WriteHeader(http.StatusBadGateway)
+			default:
+				fmt.Fprintf(answer, `[{"id":"a1","used":%d%s}]`, used, tokens)
+			}
+			return answer.Result(), nil
+		})}
+		handler := peerViewServer(t, pool).Handler()
+		type row struct {
+			Used       int
+			Tokenomics *struct{}
+		}
+		look := func(query string) (PeerUsageView, row) {
+			t.Helper()
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, loopbackRequest(http.MethodGet, PeersUsageStatusPath+query, ""))
+			var page PeersUsageStatus
+			if err := json.Unmarshal(rec.Body.Bytes(), &page); err != nil || len(page.Peers) != 1 {
+				t.Fatalf("status %d: %v in %s", rec.Code, err, rec.Body.String())
+			}
+			view, rows := page.Peers[0], []row{}
+			if err := json.Unmarshal(view.Accounts, &rows); err != nil || len(rows) != 1 {
+				t.Fatalf("%v in %s", err, view.Accounts)
+			}
+			view.Accounts = nil
+			return view, rows[0]
+		}
+		for _, at := range []struct {
+			plain, detailed   string
+			reachable, tokens bool
+		}{
+			{well, well, true, true},
+			{well, hangs, true, false},
+			{well, fails, true, false},
+			{well, well, true, true},
+			{fails, hangs, false, false},
+			{hangs, hangs, false, false},
+			{well, hangs, true, false},
+		} {
+			plain, detailed, used = at.plain, at.detailed, used+10
+			time.Sleep(time.Hour)
+			look("")
+			time.Sleep(remotePoolBackgroundReadTimeout) // so that a read of a peer that hangs has failed
+			look("")
+			got, its := look("?detail=1")
+			want, plainly := look("")
+			if !reflect.DeepEqual(got, want) || got.Reachable != at.reachable || its.Used != plainly.Used {
+				t.Errorf("the peer %s, and for its token figures it %s: %+v with %d used, and a plain look has %+v with %d",
+					at.plain, at.detailed, got, its.Used, want, plainly.Used)
+			}
+			if (its.Tokenomics != nil) != at.tokens || plainly.Tokenomics != nil {
+				t.Errorf("the peer %s, and for its token figures it %s: a look for them has them: %v, and a plain one: %v",
+					at.plain, at.detailed, its.Tokenomics != nil, plainly.Tokenomics != nil)
+			}
+		}
+	})
+}
+
+// A box reads its providers anew when somebody asks half a minute after the last time,
+// and one that is slow keeps that reader waiting. A look for token figures never is
+// that reader.
+func TestABoxGivesItsTokenFiguresWhileItsProviderIsSilent(t *testing.T) {
+	box := newE2EBox(t, map[string]string{"a1": e2eUsage(time.Now(), 5, 3*time.Hour, 10, 90*time.Hour)})
+	box.server.TokenUsage, _ = newTestTokenUsageRecorder("")
+	ref, silent := box.server.AccountRef, make(chan struct{})
+	provider := ref.client.Transport
+	ref.client = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		select {
+		case <-silent:
+			<-r.Context().Done()
+			return nil, r.Context().Err()
+		default:
+			return provider.RoundTrip(r)
+		}
+	})}
+	pool := box.newPool().WithName("box")
+	e2ePrime(t, pool)
+	close(silent)
+	ref.usageWindowsMu.Lock()
+	clear(ref.usageWindows)
+	ref.usageWindowsMu.Unlock()
+	ref.usageStatusMu.Lock()
+	ref.usageStatusAt = time.Now().Add(-time.Hour)
+	ref.usageStatusMu.Unlock()
+
+	rec := httptest.NewRecorder()
+	peerViewServer(t, pool).Handler().ServeHTTP(rec, loopbackRequest(http.MethodGet, PeersUsageStatusPath+"?detail=1", ""))
+	if !strings.Contains(rec.Body.String(), `"tokenomics"`) {
+		t.Fatalf("a box whose provider is silent gave no token figures: %s", rec.Body.String())
 	}
 }
 

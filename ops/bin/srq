@@ -1698,21 +1698,22 @@ def _render_resets(items, notes, now):
     print("totals: " + ("; ".join(totals) if totals else "no saved resets"))
 
 
-def usage_sources(what, local=True, remote=True):
+def usage_sources(what, local=True, remote=True, detail=""):
     """Every daemon's usage-status rows: this daemon's, then each peer's from
     its peers/usage-status (§32), so no peer credential is needed here.
 
     Returns (sources, notes, unreadable): sources is [(where, rows)], notes
     the lines to print about peers read from an old body or not at all, and
     unreadable the peers with no rows. `what` names what an unreadable peer's
-    rows would have shown ("its resets are MISSING").
+    rows would have shown ("its resets are MISSING"). `detail` "?detail=1" asks
+    each daemon for its token figures too.
     """
-    sources = [("local", _get_list("/_subrouter/usage-status"))] if local else []
+    sources = [("local", _get_list("/_subrouter/usage-status" + detail))] if local else []
     notes, unreadable = [], []
     if not remote:
         return sources, notes, unreadable
     try:
-        body = _get(PEERS_USAGE_PATH)
+        body = _get(PEERS_USAGE_PATH + detail)
         peers = body.get("peers") if isinstance(body, dict) else None
     except SrqError as e:
         if "HTTP 404" not in str(e):
@@ -1945,7 +1946,7 @@ FIVE_MINUTE_SHARE = 1.25 / 2
 COST_KINDS = (("cache_write", "cache writes"), ("cache_read", "cache reads"), ("output", "output"),
               ("uncached_input", "uncached input"))
 WRITE_KINDS = ("cache_write_5m", "cache_write_1h", "cache_write_unsplit")
-NO_TOKENOMICS = "no tokenomics (its daemon predates §119 or has its token recorder off)"
+NO_TOKENOMICS = "no tokenomics (its daemon predates §119, has its token recorder off, or is too slow just now)"
 TOKENS_HEAD = ("account", "turns", "read", "1h write", "5m write", "uncached", "output", "rebuilds", "API $",
                "week", "fable", "$/1%wk")
 
@@ -2224,8 +2225,8 @@ def render_tokens(report):
         for provider in sorted({e["provider"] for e in here if e["provider"]}):
             lines.extend(_tokens_section([e for e in here if e["provider"] == provider], where, provider, window))
     if not report["pools"]:
-        lines.append(f"no account has tokenomics for the last {window}: every daemon read predates §119 or has its"
-                     " token recorder off")
+        lines.append(f"no account has tokenomics for the last {window}: every daemon read predates §119, has its"
+                     " token recorder off, or is too slow just now")
         return "\n".join(lines) + "\n"
     lines.extend(textwrap.wrap(
         "(turns = requests; read = cache reads; 1h, 5m write = cache writes kept 1 hour or 5 minutes, +u = it also wrote"
@@ -2254,7 +2255,7 @@ def cmd_tokens(argv):
             window = arg.split("=", 1)[1]
     if window not in TOKENS_WINDOWS:
         raise SrqError(TOKENS_USAGE)
-    sources, notes, unreadable = usage_sources("tokens", local="--remote" not in argv, remote="--local" not in argv)
+    sources, notes, unreadable = usage_sources("tokens", local="--remote" not in argv, remote="--local" not in argv, detail="?detail=1")
     report = tokens_report(sources, window, notes, unreadable)
     if "--json" in argv:
         print(json.dumps(report, indent=2))
@@ -3765,7 +3766,10 @@ def cmd_selftest(_argv):
 
     def tokens_output(usage, peers, *argv):
         def fake_get(path):
+            path, detail, _ = path.partition("?detail=1")
             reads.append(path)
+            if not detail:
+                raise SrqError(f"{path} gives no token figures without ?detail=1")
             if path == PEERS_USAGE_PATH:
                 return peers
             if path == "/_subrouter/usage-status":

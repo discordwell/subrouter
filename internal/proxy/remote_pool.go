@@ -517,7 +517,9 @@ func (c *remotePoolAdminCache) store(path string, body []byte, err error) AdminS
 // own, so ctx must bound the whole read, body included.
 func (p *RemotePool) adminFetch(ctx context.Context, path string) ([]byte, error) {
 	target := *p.URL
+	path, query, _ := strings.Cut(path, "?")
 	target.Path = strings.TrimSuffix(target.Path, "/") + path
+	target.RawQuery = strings.Trim(target.RawQuery+"&"+query, "&")
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
 	if err != nil {
 		return nil, err
