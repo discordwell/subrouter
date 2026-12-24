@@ -101,6 +101,7 @@ type Account struct {
 	Seldom               int           // its usage page answers one question in so many
 	Refused              []span        // when its usage page answers none
 	SaysWhen             bool          // and says so, with a Retry-After. early is how often it was asked before that all the same
+	SaysFor              time.Duration // which names this, and not the time until it answers
 	early                int
 	NoUsage              bool // its usage is refused with a 429
 	running              int
@@ -567,7 +568,7 @@ func (w *World) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 	if usage := path == "api.anthropic.com/api/oauth/usage" || path == "chatgpt.com/backend-api/wham/usage"; usage && a.refusesUsage(now) {
 		for _, s := range a.Refused {
 			if a.SaysWhen && now.Before(s.to) && !now.Before(s.from) {
-				rw.Header().Set("Retry-After", fmt.Sprint(int(s.to.Sub(now).Seconds())+1))
+				rw.Header().Set("Retry-After", fmt.Sprint(int(cmp.Or(a.SaysFor, s.to.Sub(now)).Seconds())+1))
 			}
 		}
 		reply(429, map[string]any{"error": map[string]string{"type": "rate_limit_error", "message": "Too many usage requests"}})

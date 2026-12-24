@@ -534,10 +534,12 @@ func FetchCodexUsageDetails(ctx context.Context, client *http.Client, account Ac
 			status = fmt.Sprintf("%d %s", res.StatusCode, http.StatusText(res.StatusCode))
 		}
 		if res.StatusCode == http.StatusTooManyRequests {
-			return CodexUsageDetails{}, &CodexUsageThrottleError{
-				Status:  status,
-				RetryAt: codexUsageRetryAfter(res.Header.Get("Retry-After"), time.Now()),
+			now := time.Now()
+			refused := &CodexUsageThrottleError{Status: status, RetryAt: codexUsageRetryAfter(res.Header.Get("Retry-After"), now)}
+			if most := now.Add(codexUsageHoldMost); refused.RetryAt.After(most) {
+				refused.RetryAt = most
 			}
+			return CodexUsageDetails{}, refused
 		}
 		statusErr := &CodexUsageStatusError{StatusCode: res.StatusCode, Status: status}
 		if res.StatusCode == http.StatusUnauthorized {
@@ -572,6 +574,11 @@ func FetchCodexUsageDetails(ctx context.Context, client *http.Client, account Ac
 	}
 	return details, nil
 }
+
+// codexUsageHoldMost is how long OpenAI's time for the next usage read is kept at
+// most (PATCHES §171.8). It has to be shorter than a daemon goes by an account's
+// last reading, 15 minutes: after that no other machine places a chat there.
+const codexUsageHoldMost = 10 * time.Minute
 
 func codexUsageRetryAfter(raw string, now time.Time) time.Time {
 	raw = strings.TrimSpace(raw)
