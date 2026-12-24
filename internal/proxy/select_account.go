@@ -201,11 +201,11 @@ func (s Server) accountForSessionProviderWithOptions(provider accounts.Provider,
 	// conversation too large for the overload failover to move (§27).
 	stickyScheduler := scheduler
 	sizeKeptEstimate := int64(0)
-	if provider == accounts.ProviderCodex && s.SchedulerRef != nil && s.SchedulerRef.HasRankMarks() {
+	if provider == accounts.ProviderCodex && s.SchedulerRef != nil && (s.SchedulerRef.HasCapacityMarks() || len(s.restingCodex()) > 0) {
 		// Capacity marks for this request's (model, tier) pool: they rank a
 		// shedding account last within its tier and, repeated, release a
-		// sticky session from it (PATCHES section 27). Rate-limit marks ride
-		// along and only rank (§35.3). Attached here, not in
+		// sticky session from it (PATCHES section 27). A resting account
+		// only ranks last (§35.3). Attached here, not in
 		// selectionSchedulerFrom, because only a request knows its tier. A
 		// websocket upgrade names no model: it reads the marks of the model
 		// its session's last capacity reroute marked.

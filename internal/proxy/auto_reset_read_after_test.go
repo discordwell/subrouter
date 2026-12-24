@@ -482,8 +482,7 @@ func pauseAdmissionUntil(server Server, provider accounts.Provider, account stri
 // 7. The marks. When the reading after a claim cannot be taken, the turn sent
 // again is not refused by the daemon itself: the exhaustion mark another
 // turn's refusal left while the claim ran, and the admission pause the wall's
-// own refusal set, are cleared by the claim. A Codex rate-limit mark (§35.3)
-// only ranks, and refuses no turn.
+// own refusal set, are cleared by the claim.
 func TestTheTurnSentAgainIsNotRefusedByTheDaemonsOwnMarks(t *testing.T) {
 	setAutoResetForTest(t, AutoResetReal, true)
 	t.Run("claude", func(t *testing.T) {
@@ -562,7 +561,6 @@ func TestTheTurnSentAgainIsNotRefusedByTheDaemonsOwnMarks(t *testing.T) {
 		// second; a Codex 429 whose Retry-After runs to its reset pauses the
 		// account that long.
 		pauseAdmissionUntil(f.server, accounts.ProviderCodex, heldCodex, time.Now().Add(time.Hour))
-		f.server.SchedulerRef.MarkRateLimitedUntil(accounts.ProviderCodex, heldCodex, time.Now().Add(time.Hour))
 		close(f.consumeHold)
 		got := <-answers
 		settle(t, f.server)
@@ -571,9 +569,6 @@ func TestTheTurnSentAgainIsNotRefusedByTheDaemonsOwnMarks(t *testing.T) {
 			!reflect.DeepEqual(served, []string{heldCodex + " 429", heldCodex + " 200"}) {
 			t.Fatalf("the waiting turn got %d %.200q; %d consumes, served %v; want one redeem and the turn served on held",
 				got.status, got.body, consumes, served)
-		}
-		if _, marked := f.server.SchedulerRef.RateLimitedUntilFor(accounts.ProviderCodex, heldCodex); !marked {
-			t.Fatal("the rate-limit mark is gone; it was meant to stand while the turn was served")
 		}
 	})
 }

@@ -220,11 +220,11 @@ func (t usageLimitRetryTransport) responseUsageLimited(response *http.Response) 
 		// Codex can return a headerless 429 for a short request burst. Treat it
 		// as request-scoped failover, but do not poison the account scheduler;
 		// only an explicit usage_limit_reached payload (or an account refusal,
-		// below) marks exhaustion. The burst gets a rate-limit mark instead,
-		// which only ranks (markCodexAccountRateLimited, PATCHES §35.3). The
-		// body must be read HERE (upstream #399): when the failover succeeds,
-		// the passive response inspection only ever sees the replacement's 200,
-		// so this is the one place the refusal is visible. Without the mark the
+		// below) marks exhaustion. After a burst the account only ranks last
+		// for a while (restingCodex, PATCHES §35.3). The body must be read HERE
+		// (upstream #399): when the failover succeeds, the passive response
+		// inspection only ever sees the replacement's 200, so this is the one
+		// place the refusal is visible. Without the exhaustion mark the
 		// account keeps taking new sessions, each paying a 429 and a failover
 		// until its reset -- days for a weekly window, and for a workspace
 		// spend cap or depleted credits indefinitely, since wham/usage reports
@@ -233,9 +233,7 @@ func (t usageLimitRetryTransport) responseUsageLimited(response *http.Response) 
 		// A body that cannot be read is no evidence either way. Upstream hands
 		// the read error back, which makes the transport return the 429 to the
 		// client instead of failing over; the status alone always earned a
-		// failover here, so it keeps that and simply does not mark it exhausted
-		// (the rate-limit mark still applies: the status says a request was
-		// refused now, which is all that mark claims).
+		// failover here, so it keeps that and simply does not mark it exhausted.
 		//
 		// A 429 whose code says the account itself cannot serve (a plan
 		// without Codex, no quota left: codexAccountRefusalJSON) is marked
@@ -1006,12 +1004,6 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 			t.server.markAccountExhaustedFromResponseBodyForAccount(accounts.Account{
 				ID: accountID, Provider: t.provider, CredentialVersion: accountCredential,
 			}, exhaustionPool, response.StatusCode, response.Header, peekResponseBodyPrefix(response))
-		} else if t.server != nil && t.provider == accounts.ProviderCodex && usageLimited && !modelUnsupported &&
-			response.StatusCode == http.StatusTooManyRequests {
-			// A Codex burst 429: the session keeps its account (P8), but the
-			// next placement need not land on it mid-burst. A rate-limit mark
-			// ranks it last and moves nobody (PATCHES §35.3).
-			t.server.markCodexAccountRateLimited(accountID, response)
 		}
 		if probeSent {
 			// Refused, and re-marked above with the reset it named. Every

@@ -361,13 +361,6 @@ func TestCodexBurst429RanksTheAccountLastWithoutEvicting(t *testing.T) {
 		}
 	}
 	post("session-a", "oauth-token-1")
-	until, marked := server.SchedulerRef.RateLimitedUntilFor(accounts.ProviderCodex, "codex-account-0")
-	if !marked {
-		t.Fatal("the burst 429 left account 0 unmarked, so the next placement can land on it mid-burst")
-	}
-	if ttl := time.Until(until); ttl <= 0 || ttl > codexCapacityMarkMaxTTL {
-		t.Fatalf("rate-limit mark lasts %s, want a short mark", ttl)
-	}
 	post("session-b", "oauth-token-1")
 	if got := seen(); len(got) != 3 || got[2] != "oauth-token-1" {
 		t.Fatalf("pool saw %v, want the new session placed straight on account 1", got)

@@ -1,0 +1,20 @@
+  provider renews a
+  provider renews b
+  provider responses as a (model gpt-5.6-codex)
+turn first gpt-5.6-codex -> 200 hello from a (x-subrouter-account codex-owner-HASH; x-subrouter-pool local)
+  provider responses as a (model gpt-5.6-codex)
+  provider responses as b (model gpt-5.6-codex)
+turn first gpt-5.6-codex -> 200 hello from b (x-subrouter-account codex-owner-HASH; x-subrouter-pool local)
+  provider responses as b (model gpt-5.6-codex)
+turn new0 gpt-5.6-codex -> 200 hello from b (x-subrouter-account codex-owner-HASH; x-subrouter-pool local)
+  provider responses as b (model gpt-5.6-codex)
+turn new1 gpt-5.6-codex -> 200 hello from b (x-subrouter-account codex-owner-HASH; x-subrouter-pool local)
+  provider responses as b (model gpt-5.6-codex)
+turn new2 gpt-5.6-codex -> 200 hello from b (x-subrouter-account codex-owner-HASH; x-subrouter-pool local)
+  provider responses as b (model gpt-5.6-codex)
+turn new3 gpt-5.6-codex -> 200 hello from b (x-subrouter-account codex-owner-HASH; x-subrouter-pool local)
+  provider responses as b (model gpt-5.6-codex)
+turn new4 gpt-5.6-codex -> 200 hello from b (x-subrouter-account codex-owner-HASH; x-subrouter-pool local)
+  provider responses as b (model gpt-5.6-codex)
+turn new5 gpt-5.6-codex -> 200 hello from b (x-subrouter-account codex-owner-HASH; x-subrouter-pool local)
+read usage: a b

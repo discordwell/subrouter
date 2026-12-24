@@ -259,7 +259,7 @@ func (s Server) selfStartWeeks(ctx context.Context, starts *selfStarts, now time
 
 // selfStartAllowed reports whether account may take the turn: its credential
 // is not known dead, the router would route to it, and it carries no capacity
-// or rate-limit mark. An account without a weekly window, or a usage-based
+// mark and is not resting. An account without a weekly window, or a usage-based
 // seat, never reads as unstarted and so never gets here.
 func (s Server) selfStartAllowed(account accounts.Account, provider accounts.Provider) bool {
 	if _, dead := s.AccountRef.terminalCredFailure(account); dead {
@@ -272,7 +272,7 @@ func (s Server) selfStartAllowed(account accounts.Account, provider accounts.Pro
 	if _, blocked := s.SchedulerRef.BlockedUntilFor(provider, account.ID, "", time.Now()); blocked {
 		return false
 	}
-	if _, limited := s.SchedulerRef.RateLimitedUntilFor(provider, account.ID); limited {
+	if _, resting := s.restingCodex()[account.ID]; resting {
 		return false
 	}
 	for _, mark := range s.SchedulerRef.CapacityMarkList() {

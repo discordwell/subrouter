@@ -9,6 +9,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
@@ -54,7 +55,7 @@ func (s Server) markRefusedSocket(account accounts.Account, poolModel string, re
 		s.markAccountExhaustedFromResponseBodyForAccount(account, poolModel, response.StatusCode, response.Header, body)
 		return true, accountMoveUsageLimit
 	}
-	s.markCodexAccountRateLimited(account.ID, response)
+	s.admissionGate().observe(admissionKeyFor(accounts.ProviderCodex, account.ID, poolModel), response.StatusCode, response.Header, time.Now())
 	return true, ""
 }
 
