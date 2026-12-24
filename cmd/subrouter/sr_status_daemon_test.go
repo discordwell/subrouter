@@ -335,7 +335,7 @@ func TestStatusWithoutTheDaemonsPageSaysWhatToDo(t *testing.T) {
 		{"the stand-in while the daemon is down", says(503, `{"type":"error","error":{"type":"api_error","message":"subrouter standby: the local daemon is down, and the stand-in serves only /_subrouter/health."}}`),
 			[]string{"503 Service Unavailable: subrouter standby: the local daemon is down"}},
 		{"a relay, which has no accounts", says(404, "this is a relay; ask a box\n"), []string{"404 Not Found: this is a relay; ask a box"}},
-		{"a daemon from before the page", says(404, "404 page not found\n"), []string{"too old", "sr daemon restart"}},
+		{"a daemon from before the page", says(404, "404 page not found\n"), []string{"older build"}},
 		{"an answer that is no page", says(200, `{"a":1}`), []string{"its answer did not decode"}},
 	} {
 		for _, args := range [][]string{{"status"}, {"status", "--json"}, {"status", "work"}, {}} {
@@ -364,6 +364,25 @@ func TestStatusWithoutTheDaemonsPageSaysWhatToDo(t *testing.T) {
 					t.Errorf("printed a page all the same:\n%s", out)
 				}
 			})
+		}
+	}
+}
+
+// An update puts the command in place seconds before its daemon. Until then the build before it answers: it has no word on
+// what an account takes, and no page of a chat. `sr daemon restart` ends the supervisor in the middle of the update, so
+// nothing tells anybody to run it.
+func TestAnOlderDaemonIsNoReasonToRestartIt(t *testing.T) {
+	runner, out := statusMachine(t)
+	(&daemonPages{}).serve(t)
+	previousBudget, previousChat := fetchBudget, fetchChat
+	t.Cleanup(func() { fetchBudget, fetchChat = previousBudget, previousChat })
+	fetchBudget = func(srRunner, context.Context) (proxy.BudgetReport, bool, error) {
+		return proxy.BudgetReport{}, true, nil
+	}
+	fetchChat = realFetchChat
+	for _, args := range [][]string{{"status"}, {"status", "--why"}, {"status", "0b1c2d3e"}, {"codex", "first"}, {"claude", "first"}} {
+		if err := runner.run(t.Context(), args); err == nil || strings.Contains(err.Error(), "restart") {
+			t.Errorf("sr %s: %v\n%s", strings.Join(args, " "), err, out)
 		}
 	}
 }
