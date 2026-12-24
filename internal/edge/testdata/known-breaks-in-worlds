@@ -10,6 +10,11 @@ codex | served-while-anyone-can | rate_limit_exceeded | 4
 codex | served-while-anyone-can | usage_limit_reached | 4
 codex | warm-chat-stays | gpt-5.6-codex | 10
 codex | warm-chat-stays | which had put it off before | 7
+crowds | fable-last | and none of them surely has room for one more chat | 5
+crowds | served-while-anyone-can | usage_limit_reached | 4
+crowds | shown-as-told | , and its owner keeps a share of it | 12
+crowds | shown-as-told | and its usage page has refused since | 7
+crowds | week-spent-to-the-end | and its usage page has refused since | 7
 hearsay | served-while-anyone-can | claude refused the login of account | 5
 hearsay | served-while-anyone-can | claude-haiku-5 | 4
 hearsay | served-while-anyone-can | is paused after a rate limit | 4
@@ -35,6 +40,7 @@ late-answers | silent-box | it waited | 7
 late-answers | silent-box | went from | 9
 late-answers | warm-chat-stays | claude-haiku-5 | 9
 late-answers | warm-chat-stays | went from | 8
+reboots | silent-box | Its relay has started anew since, and remembers no chat | 7
 rented | answer-whole | after its agent had left | 5
 rented | answer-whole | after its answer had begun on | 12
 rented | outage-waited-out | 502 "upstream request failed" | 9

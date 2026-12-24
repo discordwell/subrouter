@@ -3,6 +3,7 @@
 package edge
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -59,6 +60,7 @@ type Chat struct {
 	url        string   // the door that the agent was pointed at
 	from       *Machine // that it runs on, nil beside a real process
 	name       string
+	session    string // whose subagent it is
 	model      string
 	headers    []string
 	pin        string
@@ -131,7 +133,7 @@ func (c *Chat) Turn(ctx context.Context) Answered {
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Subrouter-Agent", agent)
 	if c.name != "" {
-		req.Header.Set("X-Subrouter-Session", c.name)
+		req.Header.Set("X-Subrouter-Session", cmp.Or(c.session, c.name))
 	}
 	req.Header.Set("Anthropic-Version", "2023-06-01")
 	req.Header.Set("X-Subrouter-Made-Up", "1") // no list of names can know this one
@@ -549,7 +551,7 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 	cut, home, blamed := w.cut[id], w.account(c.was), w.blamed[id]
 	lender := w.account(c.lent)
 	lentStill := lender != nil && began.Before(lender.Pauses)
-	couldStay := home != nil && home.can(c.model, began) && home.can(c.model, now) && now.Sub(home.rolled) > settles
+	couldStay := home != nil && home.can(c.model, began) && home.can(c.model, now) && began.Sub(home.rolled) > settles
 	w.mu.Unlock()
 	broke := func(promise, format string, args ...any) {
 		if w.table && promise != answerWhole {
@@ -575,8 +577,9 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 				boxSilent = now.Sub(since)
 				// A chat that is taken from a box which has been back for a while has another reason to go. In world 19 of a-box
 				// it was chance whether that hit a turn that had waited for the box or the next one (2026-12-23).
-				_, still := c.from.silentSince(home.machine, asked.Add(-noticed))
-				back = !asked.IsZero() && !still
+				_, before := c.from.silentSince(home.machine, asked.Add(-noticed))
+				_, then := c.from.silentSince(home.machine, asked)
+				back = !asked.IsZero() && !before && !then
 			}
 		}
 	}
@@ -611,7 +614,11 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 	case moved && boxSilent > 0 && !c.heard[c.from.id] && !c.heard[w.machineOf(a.By)]:
 		// Somebody goes on with it on another machine while its box is silent. Nobody who answers can know that it is warm.
 	case moved && boxSilent > 0 && !back && boxSilent < patience-time.Minute:
-		broke(silentBox, "went from %s to %s, though its box had said nothing for only %v", c.was, a.By, boxSilent.Round(time.Second))
+		how := ""
+		if c.from.relays && c.from.since.After(c.last) && !withFront() {
+			how = ". Its relay has started anew since, and remembers no chat"
+		}
+		broke(silentBox, "went from %s to %s, though its box had said nothing for only %v%s", c.was, a.By, boxSilent.Round(time.Second), how)
 	case moved && (boxSilent == 0 || back && boxSilent < patience-time.Minute):
 		how := ""
 		switch {
@@ -688,7 +695,7 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 	w.mu.Lock()
 	server := w.account(a.By)
 	pauses := warm && home != nil && began.Before(home.Pauses)
-	pinnedOnly, kept := server != nil && server.PinnedOnly, server != nil && server.Keeps > 0 && server.Week > 100-server.Keeps+2 && server.WeekRolls.Sub(now) > day
+	pinnedOnly, kept := server != nil && server.PinnedOnly, server != nil && server.Keeps > 0 && server.Week > 100-server.Keeps+2+w.underWay(server) && server.WeekRolls.Sub(now) > day
 	w.mu.Unlock()
 	if c.pin == "" && pinnedOnly {
 		broke(pinnedOnlyUntouched, "answered by %s, which is kept for pinned sessions", a.By)
@@ -713,14 +720,19 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 	}
 	if c.from != nil && !away && server != nil && a.By != c.was && a.By != c.lent && c.pin == "" && !c.aside && !c.crowded && failed == 0 && !busy && model == c.model && began.Sub(c.from.since) > settles {
 		w.mu.Lock()
-		passed := w.passedOver(c, server, able, began)
+		promise, passed := weekSpentToTheEnd, ""
+		if w.judgesChoice != nil {
+			promise, passed = w.judgesChoice(c, server, able, asked)
+		} else {
+			passed = w.passedOver(c, server, able, began)
+		}
 		w.mu.Unlock()
 		if passed != "" {
-			broke(weekSpentToTheEnd, "it goes to %s, %s", a.By, passed)
+			broke(promise, "it goes to %s, %s", a.By, passed)
 		}
 	}
 	if a.By != "" && strings.Contains(c.model, "fable") && !strings.Contains(model, "fable") && len(able) > 0 {
-		broke(fableLast, "answered by %s though %s has Fable", model, strings.Join(able, " and "))
+		broke(fableLast, "answered by %s though %s has Fable%s", model, strings.Join(able, " and "), w.allCrowded(able, c, asked))
 	}
 	switch {
 	case a.By != "" && a.Whole:
