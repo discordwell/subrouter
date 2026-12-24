@@ -362,6 +362,30 @@ var resets = []Scenario{
 		}
 		s.fates(all)
 	}},
+	{"a-claim-without-an-answer-holds-back-no-other-reset", virtual, func(s *Stage) {
+		// Every claim in the last hour of the first reset fails, until it has ended. The second one is good for longer.
+		var all []fate
+		for _, codex := range []bool{false, true} {
+			for _, last := range []bool{false, true} {
+				f := answered(codex, true, "500 until the reset has ended", "0 1", slices.Repeat([]ClaimAnswer{{Status: 500}}, 20)...)
+				if f.lasts = 7; last {
+					f.words += ". Then the last hour of the second one comes"
+					f.hold[0].Resets[1].Ends = reset("", 6).Ends
+				} else {
+					f.words += ". Then the week is used up"
+				}
+				f.meanwhile = func(m *Machine) {
+					time.Sleep(2 * time.Hour)
+					m.lab.set(m.accounts()[0].Name, func(a *Account) { a.NextClaims = nil })
+					if time.Sleep(time.Hour); !last {
+						m.lab.set(m.accounts()[0].Name, func(a *Account) { a.Week = 100 })
+					}
+				}
+				all = append(all, f)
+			}
+		}
+		s.fates(all)
+	}},
 	{"he-uses-a-saved-reset-himself", virtual, func(s *Stage) {
 		s.byHand([]hand{
 			{words: "the week is used up", commands: "a", hold: &Account{Week: 100}},
