@@ -1,0 +1,4 @@
+# name  kind  what ssh calls it          (the laptop is this Mac itself)
+# source <a plain clone that builds are made in>
+box     box   box
+laptop  laptop
