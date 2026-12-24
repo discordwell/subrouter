@@ -690,6 +690,7 @@ var logins = []Scenario{
 		for i, what := range []string{"somebody adds lantern", "the daemon starts again"} {
 			s.say("for ten seconds too many files are open whenever the program opens harbor's login, and %s", what)
 			mac.tooMany.Store(folder)
+			s.lab.closed(Trouble{To: "the login of harbor"}, 10*time.Second) // no way is closed, and the judge knows
 			time.AfterFunc(10*time.Second, func() { mac.tooMany.Store("") })
 			[]func(){func() { mac.hold(lantern) }, mac.restart}[i]()
 			began := time.Now()
