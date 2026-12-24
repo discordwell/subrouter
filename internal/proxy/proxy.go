@@ -2222,6 +2222,8 @@ type AccountUsageStatus struct {
 	// counts by it how many sessions the account can pay for, and by
 	// budget.DefaultBurn where it is absent.
 	SessionBurn float64 `json:"session_burn,omitempty"`
+	// SessionHours is how long a running session is still expected to go on, for this daemon alone.
+	SessionHours float64 `json:"-"`
 	// SessionCap is the most sessions this daemon found the provider to serve on
 	// its own account (PATCHES §156.1), which a peer holds to as well. Absent
 	// when it was refused none lately.

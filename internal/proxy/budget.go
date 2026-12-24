@@ -86,7 +86,7 @@ func budgetAccount(row AccountUsageStatus, pool string, now time.Time) *budget.A
 	if week == nil {
 		return nil
 	}
-	out := &budget.Account{ID: row.ID, Meters: append([]budget.Meter{*week}, others...), Burn: row.SessionBurn, Cap: row.SessionCap}
+	out := &budget.Account{ID: row.ID, Meters: append([]budget.Meter{*week}, others...), Burn: row.SessionBurn, Hours: row.SessionHours, Cap: row.SessionCap}
 	if !ownPool {
 		out.Resets = budgetResets(row, now)
 	}
@@ -206,6 +206,10 @@ func (s Server) ownRows() []AccountUsageStatus {
 	return s.withSessionFigures(s.withHeldResets(s.AccountRef.lastReadings()), time.Now())
 }
 
+// runningHours is how long a subagent that ran six hours before a refill still
+// went on, on 2026-12-23. The next build measures it.
+const runningHours = 2.3
+
 // withSessionFigures is this daemon's rows, copied, with the most sessions each
 // Claude account was found to take (session_cap.go) and what a running one
 // spends there (session_burn.go).
@@ -217,7 +221,7 @@ func (s Server) withSessionFigures(rows []AccountUsageStatus, now time.Time) []A
 	caps, burn := s.admissionGate().sessionCapsAt(now), s.sessionBurnOf(rows, now)
 	for i, row := range out {
 		if row.Provider == accounts.ProviderClaude {
-			out[i].SessionCap, out[i].SessionBurn = caps[row.ID], burn(row)
+			out[i].SessionCap, out[i].SessionBurn, out[i].SessionHours = caps[row.ID], burn(row), runningHours
 		}
 	}
 	return out

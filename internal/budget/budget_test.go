@@ -117,6 +117,25 @@ func TestHowManySessionsAnAccountTakes(t *testing.T) {
 	}
 }
 
+// The owner, 2026-12-23, of an account with 63% left six hours before its week
+// rolled, which took 19 sessions, just enough, and lost what they did not spend.
+func TestAnAccountOnItsLastDayTakesMoreThanJustEnough(t *testing.T) {
+	for _, c := range []struct{ left, toGo, burn, want float64 }{
+		{0.63, 6.07, 0.0054, 51},
+		{0.87, 13.5, 0.0039, 64},
+		{0.40, 6, 0.0075, 24},
+		{0.10, 6, 0.0075, 6},
+		{0.15, 1, 0.0075, 20},  // just enough is more
+		{0.87, 25, 0.0075, 16}, // the day before
+	} {
+		a := account("a", c.left, c.toGo)
+		a.Burn, a.Hours = c.burn, 2.3
+		if got := a.Most("opus", now); got != int(c.want) {
+			t.Errorf("%.0f%% left, %v hours to go, %v an hour each: it takes %d, want %v", 100*c.left, c.toGo, c.burn, got, c.want)
+		}
+	}
+}
+
 func TestAMeterForOneModelBindsThatModelAlone(t *testing.T) {
 	a, b := account("a", 1, 9), account("b", 1, 90)
 	a.Meters = append(a.Meters, Meter{Model: "fable", Size: 0.5, Window: week, Refills: in(9)})

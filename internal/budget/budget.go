@@ -36,6 +36,9 @@ type Account struct {
 	// Burn is what a running session spends on it an hour (Burned.PerSession),
 	// zero when nobody has measured any.
 	Burn float64
+	// Hours is how long one that runs on it is still expected to go on, zero when
+	// nobody has measured it.
+	Hours float64
 	// Cap is the most sessions the provider was found to serve on it, zero when
 	// it has refused none lately.
 	Cap int
@@ -165,6 +168,12 @@ func (a *Account) Most(model string, now time.Time) int {
 	most := usualSessions * w.Size
 	if target > most || left < most*a.burn()*sessionHours {
 		most = min(max(target, 1), MostSessions*w.Size)
+	}
+	// On its last day it takes more, as long as those that run on it would end
+	// by themselves inside what is left (the owner, 2026-12-23: "Can I put on
+	// more load so I need less later?").
+	if until := a.Loss(model, now).At.Sub(now); a.Hours > 0 && until > 0 && until <= 24*time.Hour {
+		most = max(most, min(left/(a.burn()*a.Hours), MostSessions*w.Size))
 	}
 	for _, m := range a.Meters {
 		if use := a.use(m, now); m.counts(model) && use > 0 {
