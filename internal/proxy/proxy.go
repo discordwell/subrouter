@@ -7188,6 +7188,9 @@ func (s Server) redeemAccount(ctx context.Context, account accounts.Account, ask
 		if earlier, asks = s.claimBefore(key, ask.auto); asks && earlier.Organization != "" && earlier.Organization != account.AccountID {
 			asks = false // the record is of another login
 		}
+		if now := ref.sharedAutoResets().clock(); !ask.byHand && ask.auto == nil && !earlier.open(now) && now.Sub(earlier.sentAt()) >= claimShownWithin {
+			asks = false // the usage page shows by now what became of it, and only who names the account is told
+		}
 		if asks {
 			result.Lost, result.Unconfirmed = earlier.lost(true), true
 		}

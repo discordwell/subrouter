@@ -330,6 +330,39 @@ func TestAClaimThatNobodyHeardOfIsTold(t *testing.T) {
 	f.wantUses("after both", "held", 1)
 }
 
+// `sr reset`, which names no account, once said "redeemed" each time and redeemed
+// nothing, for as long as an earlier redeem was not told to whoever had asked.
+func TestThePickAfterARedeemThatNobodyHeardOfRedeemsAnother(t *testing.T) {
+	for name, pick := range map[string]func(Server) []RateLimitResetResult{
+		"the best": func(s Server) []RateLimitResetResult { return s.rateLimitResetBest(t.Context(), false, 0) },
+		"all":      func(s Server) []RateLimitResetResult { return s.rateLimitResetAllAccounts(t.Context(), false, 0) },
+	} {
+		f := expiringCodex(t, &codexClaimAccount{used: 100, credits: heldCodexCredits("credit-0", "credit-1")})
+		hold, done := make(chan struct{}), make(chan struct{})
+		f.consumeHold = hold
+		caller, leave := context.WithCancel(t.Context())
+		go func() {
+			defer close(done)
+			f.server.rateLimitResetOne(caller, heldCodex, redeemAsk{anytime: true, patient: true, byHand: true})
+		}()
+		<-f.consuming
+		leave()
+		close(hold)
+		<-done
+		f.mu.Lock()
+		f.consumeHold = nil
+		f.mu.Unlock()
+		f.measure() // the week reads back, and two days later it is spent again
+		setAutoResetClock(f.server, later(48*time.Hour))
+		f.set(heldCodex, func(a *codexClaimAccount) { a.used = 100 })
+		f.measure()
+		if said := pick(f.server); len(said) != 1 || !said[0].Reset {
+			t.Errorf("%s: %+v, want a redeem", name, said)
+		}
+		f.wantConsumes(name+", two days after the redeem that nobody heard of", 2)
+	}
+}
+
 // A daemon dies while a claim by hand is on the wire. Its record is on disk by then,
 // so the next daemon asks what became of it.
 func TestAClaimOnTheWireOutlivesItsDaemon(t *testing.T) {
