@@ -82,7 +82,7 @@ func (w *worker) buildServer(activeGenerationCtx context.Context) {
 		RequireSessionLease:      *w.requireSessionLeases || envTrue("SUBROUTER_REQUIRE_SESSION_LEASES"),
 		ForwardSessionHeaders:    envTrue("SUBROUTER_FORWARD_SESSION_HEADERS"),
 		// The first box keeps peer-holds.json, every other one peer-holds-<name>.json.
-		PeerSet:                   boxesForTurns(storepath.StateDir(), activeGenerationCtx, peerHoldsPath),
+		PeerSet:                   proxy.NewPeerSet(proxy.PeerSetConfig{StateDir: storepath.StateDir(), HoldsPath: peerHoldsPath, Generation: activeGenerationCtx, Logger: slog.Default()}),
 		LocalProxyToken:           w.localProxyToken,
 		MachineTokens:             w.machineTokens,
 		Settings:                  w.settingsReport,

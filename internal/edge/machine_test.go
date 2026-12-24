@@ -268,7 +268,7 @@ func (l *Lab) machine(name string, env ...string) *Machine {
 		k, v, _ := strings.Cut(kv, "=")
 		m.env[k] = v
 	}
-	// The key that lets a machine have other machines: ops/OPERATING.md.
+	// The key without which a build from before 2026-12-24 has no other machines.
 	must(os.MkdirAll(filepath.Join(m.home, ".subrouter/codex"), 0o700))
 	must(os.WriteFile(filepath.Join(m.home, ".subrouter/codex/remote.key"), []byte(strings.Repeat("k", 40)), 0o600))
 	m.log = must1(os.Create(filepath.Join(m.home, "log")))

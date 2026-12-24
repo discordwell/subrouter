@@ -19,11 +19,11 @@ import (
 	"github.com/discordwell/subrouter/internal/config"
 )
 
-// noDefaultMachine is the owner's laptop that day: keyed, Legacy storage, the
+// noDefaultMachine is the owner's laptop that day: Legacy storage, the
 // named servers configured and none of them the default.
 func noDefaultMachine(t *testing.T, boxNames ...string) *grammarMachine {
 	t.Helper()
-	m := newGrammarMachine(t, true, boxNames...)
+	m := newGrammarMachine(t, boxNames...)
 	t.Setenv("SUBROUTER_CODEX_SERVER", "")
 	config, err := cloudModeConfig()
 	if err != nil {
@@ -101,7 +101,7 @@ func TestPushToANamedServerWithNoDefault(t *testing.T) {
 
 // A named server beats the default.
 func TestPushToANamedServerOverTheDefault(t *testing.T) {
-	m := newGrammarMachine(t, true, "home", "box2") // home is the default
+	m := newGrammarMachine(t, "home", "box2") // home is the default
 	m.addSetupTokenProfile("st")
 	out, err := m.run("sr", "claude", "push", "st", "box2")
 	if err != nil {
@@ -229,7 +229,7 @@ func TestPushAndMoveWithNoBoxSaySo(t *testing.T) {
 	for _, verb := range []string{"push", "move"} {
 		for named, want := range map[string]string{"": "this machine knows no box, so `sr claude " + verb + " work` has nowhere to send it", "home": `there is no box "home": this machine knows none`} {
 			t.Run(verb+" "+named, func(t *testing.T) {
-				m := newGrammarMachine(t, true, "home")
+				m := newGrammarMachine(t, "home")
 				boxesHere(t)
 				t.Setenv("SUBROUTER_CODEX_SERVER", named)
 				m.addOAuthProfile("work")
@@ -245,14 +245,14 @@ func TestPushAndMoveWithNoBoxSaySo(t *testing.T) {
 	}
 }
 
-// PATCHES 51: nothing says who answers at a plain http address, whatever pin its record has, so no Claude login goes there. The daemon refuses it too, and here
+// PATCHES 51: nothing says who answers at a plain http address, so no Claude login goes there. The daemon refuses it too, and here
 // it is refused before the login is read or marked.
 func TestNoClaudeLoginGoesToABoxKnownByPlainHTTP(t *testing.T) {
 	for _, verb := range []string{"push", "move"} {
 		t.Run(verb, func(t *testing.T) {
 			m := noDefaultMachine(t, "home")
 			m.addOAuthProfile("work")
-			boxesHere(t, config.Box{Name: "home", Address: "http://100.64.0.9:31415", Pin: testPin, AdminToken: "t"})
+			boxesHere(t, config.Box{Name: "home", Address: "http://100.64.0.9:31415", AdminToken: "t"})
 			boxesOutOfReach.Store(1000)
 			before := m.files()
 			out, err := m.run("sr", "claude", verb, "work", "home")
@@ -285,7 +285,7 @@ func TestPushRefusesAThirdPositional(t *testing.T) {
 // resolveServer no longer reads a blank name as the default, so `--server ""`
 // (an unset shell variable) deletes nothing on the default server.
 func TestRemoveWithABlankServerDeletesNothing(t *testing.T) {
-	m := newGrammarMachine(t, true, "home")
+	m := newGrammarMachine(t, "home")
 	m.boxes["home"].plant("work")
 	for _, blank := range []string{"", " "} {
 		_, err := m.run("sr", "claude", "remove", "work", "--server", blank)

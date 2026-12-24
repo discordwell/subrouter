@@ -9,7 +9,7 @@ package main
 // offers what that prints. __complete answers from the tables the dispatch
 // reads, behind the filters "did you mean" uses (sr_grammar.go): no word a
 // help this machine shows does not name, so no alias or internal verb, and on
-// a machine with no remote.key no server, remote command or --server (PATCHES
+// a machine without a box no box, no command for one and no --server (PATCHES
 // 17). So the candidates cannot drift from what the program accepts.
 
 import (
@@ -115,8 +115,6 @@ complete -F FUNCTION PROGRAM
 // a position it does not know, offers nothing.
 func runComplete(args []string, out io.Writer) {
 	defer func() { _ = recover() }()
-	// A refused remote.key would be explained on stderr (resolveRemoteGate).
-	resolveRemoteGateQuietly()
 	if len(args) == 0 {
 		args = []string{""}
 	}
@@ -168,7 +166,7 @@ var (
 // claudeAccountVerbs are the `sr claude` verbs whose first argument is a
 // Claude profile, each with the name its help line shows. A verb whose name
 // this machine's help does not show takes nothing here: move and push reach
-// only a server, so a keyless machine refuses them as typos (PATCHES 17).
+// only a box (PATCHES 17).
 var claudeAccountVerbs = map[string]string{
 	"addr": "addr", "login": "login", "remove": "remove", "rm": "remove",
 	"rename": "rename", "env": "env", "reset": "reset", "first": "first", "switch": "switch",
@@ -252,7 +250,7 @@ func completionCandidates(typed []string, partial string) []string {
 		var options []string
 		for _, option := range position.options {
 			refused := slices.ContainsFunc(completionOptionRefusals[option], func(other string) bool { return given[other] })
-			if !given[option] && !refused && (option != "--server" || remoteUnlocked()) {
+			if !given[option] && !refused && (option != "--server" || knowsABox()) {
 				options = append(options, option)
 			}
 		}
@@ -404,8 +402,7 @@ func shownWordsAfter(prefix string) []string {
 	return words
 }
 
-// completionServerNames is the boxes that this machine's daemon knows, when it answers in time, and none without remote.key
-// (PATCHES 17).
+// completionServerNames is the boxes that this machine's daemon knows, when it answers in time.
 func completionServerNames() (names []string) {
 	ctx, cancel := context.WithTimeout(context.Background(), completionDaemonBudget)
 	defer cancel()
@@ -421,8 +418,8 @@ func completionServerNames() (names []string) {
 // account's login email and never its stored key (PATCHES §87). They are
 // read from the on-disk registries, without the legacy store migration and
 // without a credential, and from this machine's daemon when it answers in
-// time (daemonAccountNames); on a machine with remote.key, also the names
-// its daemon's peers hold (daemonPeerAccountNames, PATCHES 17).
+// time (daemonAccountNames); also the names its
+// boxes hold (daemonPeerAccountNames).
 func completionAccountNames(kind completionKind) []string {
 	var names []string
 	if kind == completeClaudeAccounts {
@@ -442,7 +439,7 @@ func completionAccountNames(kind completionKind) []string {
 	var claude, codex, peerClaude, peerCodex []string
 	var wg sync.WaitGroup
 	wg.Go(func() { claude, codex = daemonAccountNames(ctx) })
-	if remoteUnlocked() {
+	if knowsABox() {
 		wg.Go(func() { peerClaude, peerCodex = daemonPeerAccountNames(ctx) })
 	}
 	wg.Wait()

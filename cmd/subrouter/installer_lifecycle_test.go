@@ -17,9 +17,7 @@ import (
 
 // Ported from upstream manaflow-ai/subrouter #370 (6bcbcbd), adapted to this
 // fork: the extra-args explicit/empty distinction (install-systemd's
-// ExtraArgsExplicit) rides the same flag.Visit, and `sr server install` sits
-// behind the remote gate (PATCHES 17), so the server-install tests unlock it --
-// without that the SSH refusal test would pass on the gate's own error.
+// ExtraArgsExplicit) rides the same flag.Visit.
 
 // useTempSystemdEtc points the systemd installer and controller at a scratch
 // /etc so tests never read or write the host's configuration.

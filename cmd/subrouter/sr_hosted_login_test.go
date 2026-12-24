@@ -109,7 +109,7 @@ func TestSRLoginNativeStackConfiguresBuiltInCMUXRemote(t *testing.T) {
 		config.TenantKey != tenantKey || config.HostedURL != server.URL {
 		t.Fatalf("config = %#v", config)
 	}
-	unlockRemoteGateForTest(t)
+	t.Setenv("SUBROUTER_STATE_DIR", t.TempDir())
 	if hosted, ok, err := (srRunner{store: store}).selectedRemoteServer(); err != nil || !ok || hosted.Name != "cmux" || hosted.TenantKey != tenantKey {
 		t.Fatalf("account commands go to %#v (%v, %v)", hosted, ok, err)
 	}
@@ -319,9 +319,7 @@ func TestTeamAndHostedCodexAddHonourThePin(t *testing.T) {
 			for _, key := range []string{"SUBROUTER_SERVER", "SUBROUTER_CODEX_SERVER"} {
 				t.Setenv(key, "")
 			}
-			resetRemoteGateCache()
-			t.Cleanup(resetRemoteGateCache)
-			unlockRemoteGateForTest(t)
+			t.Setenv("SUBROUTER_STATE_DIR", t.TempDir())
 			var mu sync.Mutex
 			uploads := 0
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -667,9 +665,6 @@ func TestHostedDefaultOutputUsesUsageDashboard(t *testing.T) {
 	for _, key := range []string{"SUBROUTER_SERVER", "SUBROUTER_CODEX_SERVER", "SUBROUTER_STATE_DIR"} {
 		t.Setenv(key, "")
 	}
-	// Hosted storage is a remote path: on a keyless machine the PATCHES 17
-	// gate resolves every credential source to Local (C6).
-	unlockRemoteGateForTest(t)
 	t.Setenv("COLUMNS", "160")
 	tenantKey := "srt_0123456789abcdef0123456789abcdef"
 	var requests int
@@ -735,7 +730,6 @@ func TestHostedDefaultOutputWithoutAccountsSaysHowToAdd(t *testing.T) {
 	for _, key := range []string{"SUBROUTER_SERVER", "SUBROUTER_CODEX_SERVER", "SUBROUTER_STATE_DIR"} {
 		t.Setenv(key, "")
 	}
-	unlockRemoteGateForTest(t) // PATCHES 17 C6, as above
 	tenantKey := "srt_0123456789abcdef0123456789abcdef"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode([]broker.UsageStatus{})
@@ -766,8 +760,7 @@ func TestHostedDefaultOutputWithoutAccountsSaysHowToAdd(t *testing.T) {
 // switch, and sr status on the local store even when hosted storage is
 // configured. Upstream spells it SUBROUTER_SERVER=local; this fork's run()
 // reads SUBROUTER_CODEX_SERVER (PATCHES 29.5 did not take explicitServerTarget
-// there), and the gate is unlocked so hosted storage is really in play --
-// keyless, C6 would make this pass without the override.
+// there).
 func TestHostedDefaultOutputHonorsExplicitLocalServer(t *testing.T) {
 	for _, args := range [][]string{nil, {"switch"}, {"status"}} {
 		t.Run(strings.Join(append([]string{"sr"}, args...), " "), func(t *testing.T) {
@@ -775,7 +768,6 @@ func TestHostedDefaultOutputHonorsExplicitLocalServer(t *testing.T) {
 			for _, key := range []string{"SUBROUTER_SERVER", "SUBROUTER_STATE_DIR"} {
 				t.Setenv(key, "")
 			}
-			unlockRemoteGateForTest(t)
 			t.Setenv("SUBROUTER_CODEX_SERVER", "local")
 			tenantKey := "srt_0123456789abcdef0123456789abcdef"
 			var requests int

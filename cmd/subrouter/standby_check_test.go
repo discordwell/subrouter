@@ -16,8 +16,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/discordwell/subrouter/internal/storepath"
 )
 
 // PATCHES section 79.5. The install script asks `subrouter standby --check`
@@ -115,22 +113,6 @@ func TestStandbyCheckSaysWhetherItWouldArm(t *testing.T) {
 		requireUntouched(t, f, "after the check")
 	})
 
-	t.Run("with the gate locked", func(t *testing.T) {
-		box, requests := countedBox(t)
-		f := newStandbyFixture(t, box)
-		startFakeSupervisor(t, f, supervisorSays("serving"))
-		got := check(t, f, func(config *standbyConfig) { config.RemoteUnlocked = false })
-		requireLines(t, got, "verdict disarmed remote_locked")
-		for _, line := range got {
-			if strings.HasPrefix(line, "box ") || strings.HasPrefix(line, "peers_file ") {
-				t.Fatalf("with the gate locked the check read the boxes: %q", line)
-			}
-		}
-		if n := requests.Load(); n != 0 {
-			t.Fatalf("with the gate locked the box got %d requests", n)
-		}
-	})
-
 	t.Run("without config.json", func(t *testing.T) {
 		f := newStandbyFixture(t, startStandbyBox(t, "box-one"))
 		startFakeSupervisor(t, f, supervisorSays("serving"))
@@ -138,6 +120,15 @@ func TestStandbyCheckSaysWhetherItWouldArm(t *testing.T) {
 			t.Fatal(err)
 		}
 		requireLines(t, check(t, f, nil), "peers_file file_missing "+f.peersFile, "verdict disarmed peers_file_missing")
+	})
+
+	t.Run("with no box", func(t *testing.T) {
+		f := newStandbyFixture(t, startStandbyBox(t, "box-one"))
+		startFakeSupervisor(t, f, supervisorSays("serving"))
+		for _, none := range []string{`{}`, `{"boxes":[{"name":"one","address":"https://203.0.113.5:31416","admin_token":"srk_commands-alone"}]}`} {
+			putFile(t, f.peersFile, none)
+			requireLines(t, check(t, f, nil), "verdict disarmed no_box")
+		}
 	})
 
 	t.Run("without a token file", func(t *testing.T) {
@@ -151,19 +142,12 @@ func TestStandbyCheckSaysWhetherItWouldArm(t *testing.T) {
 	})
 }
 
-// The command as the install script runs it: the flags, the gate read from
-// the state folder's remote.key, the printed lines, and a return. A stand-in
+// The command as the install script runs it: the flags, the
+// printed lines, and a return. A stand-in
 // that ran instead would take the free path here.
 func TestStandbyCommandWithCheckPrintsAndReturns(t *testing.T) {
 	f := newStandbyFixture(t, startStandbyBox(t, "box-one"))
 	startFakeSupervisor(t, f, supervisorSays("serving"))
-	key := filepath.Join(storepath.CodexDirForStateRootReadOnlyInspection(f.stateDir), remoteKeyFileName)
-	if err := os.MkdirAll(filepath.Dir(key), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(key, []byte(strings.Repeat("k", 32)), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	args := []string{"--check", "--state-dir", f.stateDir, "--socket", f.socket, "--control-socket", f.control,
 		"--daemon-addr", f.daemonAddr}
 	run := func() []string {
@@ -203,12 +187,6 @@ func TestStandbyCommandWithCheckPrintsAndReturns(t *testing.T) {
 		t.Fatalf("standby --check printed\n%s\nwant the box and verdict armed", strings.Join(got, "\n"))
 	}
 	requireUntouched(t, f, "after standby --check")
-	if err := os.Remove(key); err != nil {
-		t.Fatal(err)
-	}
-	if got := run(); !slices.Contains(got, "verdict disarmed remote_locked") {
-		t.Fatalf("without the key standby --check printed\n%s\nwant verdict disarmed remote_locked", strings.Join(got, "\n"))
-	}
 }
 
 func TestStandbyCheckIsAFlag(t *testing.T) {

@@ -11,7 +11,6 @@ Tools and docs for running this fork on your own Mac and, optionally, your own L
 | `bin/sr-local-ci` | Runs the Go suite locally, isolated from the live pool, logins, and keychain. |
 | `bin/claude-route` | Switches new Claude Code and Codex launches between the pool and your own login, and turns the daemon's Claude socket on and off. |
 | `bin/subrouter-quickstart` | Takes a Mac from nothing to a laptop daemon every client uses, and points no client at it until a separate process has proved a real turn through it. It can peer the laptop with your box. |
-| `bin/subrouter-remote-key` | Mints, checks and removes `<store>/remote.key`, which makes the remote commands exist (PATCHES §17). |
 | `bin/subrouter-unbrick` | Finds and undoes client settings that point Claude Code or Codex at a daemon that does not answer. |
 | `bin/public-scrub` | Replaces private values with placeholders from a map kept outside the repo. `--check` lists any that remain. |
 | `skills/subrouter/` | A Claude Code skill for agents that inspect or operate a subrouter install. `skills/README.md` says how to install it. |

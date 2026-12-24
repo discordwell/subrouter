@@ -204,7 +204,7 @@ func TestCodexImportSaysThePoolDoesNotServeIt(t *testing.T) {
 				"alice@example.com is your own Codex login (~/.codex), so the pool does not serve it."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			m := newGrammarMachine(t, false)
+			m := newGrammarMachine(t)
 			store := accounts.DefaultCodexStore()
 			if tc.stored != nil {
 				pool := testCodexAuth("alice@example.com", "acct_alice")

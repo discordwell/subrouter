@@ -60,8 +60,7 @@ func codexCommandShapes(t *testing.T, program string) map[string]string {
 // CLI's. Every Codex account verb has its line, so a verb added to a table is
 // missing from no help, and the bare spellings are the fold's bare verbs.
 func TestHelpNamesOnlyCodexAccountCommandsThatExist(t *testing.T) {
-	isolateGate(t)
-	unlockRemoteGateForTest(t)
+	ownHome(t)
 	var bareVerbs []string
 	for _, verb := range codexBareAccountVerbs {
 		bareVerbs = append(bareVerbs, verb[0])
@@ -135,10 +134,10 @@ func TestHelpNamesOnlyCodexAccountCommandsThatExist(t *testing.T) {
 
 // The section reads the same in each help on each machine, laid out for the
 // program typed, through the commands that print it: on a machine with
-// remote.key its server line shows, and on one without it nothing names a
+// a box its server line shows, and on one without it nothing names a
 // server (PATCHES 17). No help shows the add pinned by --email as the way to
 // add, nor the bare Codex lines the section replaced.
-func TestCodexAccountsHelpOnKeyedAndKeylessMachines(t *testing.T) {
+func TestCodexAccountsHelpWithAndWithoutABox(t *testing.T) {
 	sections := map[string][]string{
 		"sr": {
 			"  sr codex add [<email>] [--device-auth]",
@@ -177,16 +176,14 @@ func TestCodexAccountsHelpOnKeyedAndKeylessMachines(t *testing.T) {
 			"  subrouter list|status|remove|switch|pick|import|trace|usage",
 		},
 	}
-	keyedLine := map[string]string{
+	boxedLine := map[string]string{
 		"sr":        "                        With SUBROUTER_CODEX_SERVER=<box> the account is added there",
 		"subrouter": "                               With SUBROUTER_CODEX_SERVER=<box> the account is added there",
 	}
-	for _, keyed := range []bool{true, false} {
-		var m *grammarMachine
-		if keyed {
-			m = newGrammarMachine(t, true, "home")
-		} else {
-			m = newGrammarMachine(t, false)
+	for _, boxed := range []bool{true, false} {
+		m := newGrammarMachine(t)
+		if boxed {
+			m = newGrammarMachine(t, "home")
 		}
 		for _, tc := range []struct{ name, program string }{
 			{"sr --help", "sr"}, {"subrouter --help", "subrouter"}, {"cx --help", "sr"},
@@ -204,16 +201,16 @@ func TestCodexAccountsHelpOnKeyedAndKeylessMachines(t *testing.T) {
 			section := codexAccountsSection(t, tc.name, out)
 			for _, want := range sections[tc.program] {
 				if !slices.Contains(section, want) {
-					t.Errorf("keyed=%v %s lacks the line %q:\n%s", keyed, tc.name, want, strings.Join(section, "\n"))
+					t.Errorf("with a box=%v %s lacks the line %q:\n%s", boxed, tc.name, want, strings.Join(section, "\n"))
 				}
 			}
-			if got := slices.Contains(section, keyedLine[tc.program]); got != keyed {
-				t.Errorf("keyed=%v %s: the server line shows = %v", keyed, tc.name, got)
+			if got := slices.Contains(section, boxedLine[tc.program]); got != boxed {
+				t.Errorf("with a box=%v %s: the server line shows = %v", boxed, tc.name, got)
 			}
-			if !keyed {
+			if !boxed {
 				for _, line := range section {
 					if namesRemoteSurface(line) {
-						t.Errorf("keyless %s names a server: %q", tc.name, line)
+						t.Errorf("without a box, %s names a server: %q", tc.name, line)
 					}
 				}
 			}
@@ -223,11 +220,11 @@ func TestCodexAccountsHelpOnKeyedAndKeylessMachines(t *testing.T) {
 					continue
 				}
 				if fields[1] == "add" && strings.Contains(line, "--email") {
-					t.Errorf("keyed=%v %s shows the add pinned by --email: %q", keyed, tc.name, line)
+					t.Errorf("with a box=%v %s shows the add pinned by --email: %q", boxed, tc.name, line)
 				}
 				switch fields[1] {
 				case "import", "list", "switch", "remove", "pick", "trace", "usage":
-					t.Errorf("keyed=%v %s still has the bare line %q", keyed, tc.name, line)
+					t.Errorf("with a box=%v %s still has the bare line %q", boxed, tc.name, line)
 				}
 			}
 		}
@@ -238,12 +235,10 @@ func TestCodexAccountsHelpOnKeyedAndKeylessMachines(t *testing.T) {
 // the first word offers it because that help names it. `cx --help` does not
 // name it, and cx's typo help does not offer it: cx does not dispatch it.
 func TestHelpNamesCompletionWhereItIsDispatched(t *testing.T) {
-	for _, keyed := range []bool{true, false} {
-		var m *grammarMachine
-		if keyed {
-			m = newGrammarMachine(t, true, "home")
-		} else {
-			m = newGrammarMachine(t, false)
+	for _, boxed := range []bool{true, false} {
+		m := newGrammarMachine(t)
+		if boxed {
+			m = newGrammarMachine(t, "home")
 		}
 		for _, program := range []string{"sr", "subrouter"} {
 			out, err := m.run(program, "--help")
@@ -253,7 +248,7 @@ func TestHelpNamesCompletionWhereItIsDispatched(t *testing.T) {
 			want := "\n  " + program + " completion zsh|bash\n" +
 				strings.Repeat(" ", srHelpColumn+len(program)-len("sr")) + "Print a tab-completion script for zsh or bash\n"
 			if !strings.Contains(out, want) {
-				t.Errorf("keyed=%v %s --help lacks %q:\n%s", keyed, program, want, out)
+				t.Errorf("with a box=%v %s --help lacks %q:\n%s", boxed, program, want, out)
 			}
 		}
 		out, err := m.runCX("--help")
@@ -261,13 +256,13 @@ func TestHelpNamesCompletionWhereItIsDispatched(t *testing.T) {
 			t.Fatalf("cx --help: %v", err)
 		}
 		if strings.Contains(out, "completion") {
-			t.Errorf("keyed=%v cx --help names completion, which cx does not dispatch", keyed)
+			t.Errorf("with a box=%v cx --help names completion, which cx does not dispatch", boxed)
 		}
 		if got := m.complete("comp"); !slices.Equal(got, []string{"completion"}) {
-			t.Errorf("keyed=%v sr __complete comp = %q", keyed, got)
+			t.Errorf("with a box=%v sr __complete comp = %q", boxed, got)
 		}
 		if _, err := m.runCX("completoin"); err == nil || strings.Contains(err.Error(), "Did you mean") {
-			t.Errorf("keyed=%v cx completoin: %v", keyed, err)
+			t.Errorf("with a box=%v cx completoin: %v", boxed, err)
 		}
 	}
 }
@@ -275,23 +270,23 @@ func TestHelpNamesCompletionWhereItIsDispatched(t *testing.T) {
 // `sr claude help` names --new and the question it skips (PATCHES §136): a
 // Claude add whose new name is one character from an existing account asks
 // "Did you mean ...?", and off a terminal refuses with "add --new", which no
-// help named. With remote.key the question also comes for a name that differs
+// help named. With a box the question also comes for a name that differs
 // from a server's account only in letter case, and the entry says so; without
-// the key no line names a server (PATCHES 17), and a case-only match is this
+// one no line names a server (PATCHES 17), and a case-only match is this
 // machine's profile, which the add signs in again with no question.
 func TestClaudeHelpNamesNewAndTheQuestionItSkips(t *testing.T) {
 	entry := "  sr claude login [name]        Same as 'sr claude addr'\n" +
 		"    --new                       On add, addr or login: the name is a new account, so do not ask\n" +
 		"                                \"Did you mean ...?\" when it is one character from an existing one\n"
-	for _, keyed := range []bool{true, false} {
+	for _, boxed := range []bool{true, false} {
 		var m *grammarMachine
 		want := entry + "  sr claude list                List "
-		if keyed {
-			m = newGrammarMachine(t, true, "home")
+		if boxed {
+			m = newGrammarMachine(t, "home")
 			want = entry + "                                or differs only in letter case from a server's account\n" +
 				"  sr claude list                List "
 		} else {
-			m = newGrammarMachine(t, false)
+			m = newGrammarMachine(t)
 		}
 		for _, program := range []string{"sr", "subrouter"} {
 			out, err := m.run(program, "claude", "help")
@@ -299,7 +294,7 @@ func TestClaudeHelpNamesNewAndTheQuestionItSkips(t *testing.T) {
 				t.Fatalf("%s claude help: %v", program, err)
 			}
 			if !strings.Contains(out, want) {
-				t.Errorf("keyed=%v %s claude help lacks %q:\n%s", keyed, program, want, out)
+				t.Errorf("with a box=%v %s claude help lacks %q:\n%s", boxed, program, want, out)
 			}
 		}
 	}
@@ -310,12 +305,10 @@ func TestClaudeHelpNamesNewAndTheQuestionItSkips(t *testing.T) {
 // (PATCHES §136). They were a usage error, "flag provided but not defined:
 // --help". With a server selected the server is not asked either.
 func TestCodexAddHelpPrintsItsUsage(t *testing.T) {
-	for _, keyed := range []bool{false, true} {
-		var m *grammarMachine
-		if keyed {
-			m = newGrammarMachine(t, true, "home")
-		} else {
-			m = newGrammarMachine(t, false)
+	for _, boxed := range []bool{false, true} {
+		m := newGrammarMachine(t)
+		if boxed {
+			m = newGrammarMachine(t, "home")
 		}
 		for _, tc := range []struct {
 			program string
@@ -330,17 +323,17 @@ func TestCodexAddHelpPrintsItsUsage(t *testing.T) {
 		} {
 			out, err := m.run(tc.program, tc.args...)
 			if want := "usage: " + tc.program + " codex add [<email>] [--device-auth]\n"; err != nil || out != want {
-				t.Errorf("keyed=%v %s %s: %v, printed %q; want %q", keyed, tc.program, strings.Join(tc.args, " "), err, out, want)
+				t.Errorf("with a box=%v %s %s: %v, printed %q; want %q", boxed, tc.program, strings.Join(tc.args, " "), err, out, want)
 			}
 		}
 		if out, err := m.runCX("add", "codex", "-h"); err != nil || out != "usage: cx codex add [<email>] [--device-auth]\n" {
-			t.Errorf("keyed=%v cx add codex -h: %v, printed %q", keyed, err, out)
+			t.Errorf("with a box=%v cx add codex -h: %v, printed %q", boxed, err, out)
 		}
 		if runs := m.codexInvocations(); len(runs) > 0 {
-			t.Errorf("keyed=%v: a Codex login ran: %v", keyed, runs)
+			t.Errorf("with a box=%v: a Codex login ran: %v", boxed, runs)
 		}
 		m.requireDaemonUntouched()
-		if keyed {
+		if boxed {
 			if seen := m.boxes["home"].seen(); len(seen) > 0 {
 				t.Errorf("the help reached the server: %v", seen)
 			}

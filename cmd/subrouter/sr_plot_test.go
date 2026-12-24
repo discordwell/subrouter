@@ -54,8 +54,6 @@ func plotMachine(t *testing.T) {
 	t.Setenv("COLUMNS", "104")
 	t.Setenv("LINES", "40")
 	t.Setenv("NO_COLOR", "1")
-	resetRemoteGateCache()
-	t.Cleanup(resetRemoteGateCache)
 	pinPlotClock(t, plotThursday)
 }
 
@@ -270,8 +268,8 @@ func TestPlotAsksOnlyThisMachinesDaemon(t *testing.T) {
 		t.Fatal("sr plot is routed to a selected server; it draws this machine's view of the pool")
 	}
 	plotMachine(t)
-	unlockRemoteGateForTest(t)
-	boxesHere(t, config.Box{Name: "home", Address: "http://203.0.113.7:31415", AdminToken: config.Secret(secretSentinel(t, "admin token"))})
+	t.Setenv("SUBROUTER_STATE_DIR", t.TempDir())
+	boxesHere(t, config.Box{Name: "home", Address: "https://203.0.113.7:31415", AdminToken: config.Secret(secretSentinel(t, "admin token"))})
 	t.Setenv("SUBROUTER_CODEX_SERVER", "home")
 	t.Setenv("SUBROUTER_CODEX_SERVER", "home")
 	daemon := serveLocalPlotDaemon(t, plotLocalRows(t), plotHome(t))
@@ -336,11 +334,8 @@ func TestPlotRejectsArguments(t *testing.T) {
 	}
 }
 
-func TestPlotHelpLineSurvivesTheKeylessStrip(t *testing.T) {
+func TestPlotHelpLineIsOnAMachineWithoutABox(t *testing.T) {
 	plotMachine(t)
-	if remoteUnlocked() {
-		t.Fatal("the scratch machine has no remote key, but the gate read unlocked")
-	}
 	runner := srRunner{program: "sr"}
 	surfaces := map[string]string{
 		"sr help": runner.helpText(),
@@ -354,7 +349,7 @@ func TestPlotHelpLineSurvivesTheKeylessStrip(t *testing.T) {
 	}
 	for name, text := range surfaces {
 		if !strings.Contains(text, wants[name]) {
-			t.Errorf("%s on a keyless machine lacks the plot lines:\n%s", name, text)
+			t.Errorf("%s without a box lacks the plot lines:\n%s", name, text)
 		}
 	}
 }

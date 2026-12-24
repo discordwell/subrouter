@@ -236,8 +236,7 @@ var claudeHolderReadTimeout = 15 * time.Second
 // named name. holders are the servers that list one, usable or not: a dead
 // copy is the usual reason to sign in again. unread are the servers that did
 // not answer. The reads run at once, each within claudeHolderReadTimeout, so
-// a dead tailnet costs one timeout. A keyless machine lists no servers
-// (PATCHES 17), so it reads nothing.
+// a dead tailnet costs one timeout.
 //
 // Only a Claude row counts, as in verifyServerHoldsAccount, and the name must
 // match exactly, as that check does. A server's import matches a name without
@@ -727,9 +726,7 @@ func (r srRunner) deleteServerClaudeCopy(ctx context.Context, server srServerCon
 // one label across one pool is the confusion this verb exists to remove. A
 // server that cannot be reached is a warning and the local rename proceeds --
 // the tailnet drops often enough that blocking a local relabel on it would make
-// the verb useless exactly when someone is cleaning up after an outage. A
-// keyless machine lists no servers (PATCHES 17), so it renames locally and
-// asks nobody.
+// the verb useless exactly when someone is cleaning up after an outage.
 func (r srRunner) renameClaudeProfile(ctx context.Context, oldName, newName string) error {
 	store := agentclaude.DefaultStore()
 	profile, ok := store.FindProfile(oldName)

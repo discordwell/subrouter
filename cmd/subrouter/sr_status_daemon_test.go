@@ -201,8 +201,6 @@ func statusMachine(t *testing.T) (srRunner, *bytes.Buffer) {
 	t.Setenv("COLUMNS", "200")
 	t.Setenv("NO_COLOR", "1")
 	t.Setenv("SUBROUTER_CODEX_SERVER", "")
-	resetRemoteGateCache()
-	t.Cleanup(resetRemoteGateCache)
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
 		if t.Context().Err() != nil {
@@ -348,8 +346,8 @@ func TestStatusWithoutTheDaemonsPageSaysWhatToDo(t *testing.T) {
 		for _, args := range [][]string{{"status"}, {"status", "--json"}, {"status", "work"}, {}} {
 			t.Run(tc.name+": sr "+strings.Join(args, " "), func(t *testing.T) {
 				runner, out := statusMachine(t)
-				unlockRemoteGateForTest(t)
-				boxesHere(t, config.Box{Name: "home", Address: "http://203.0.113.7:31415", AdminToken: "box-token"})
+				t.Setenv("SUBROUTER_STATE_DIR", t.TempDir())
+				boxesHere(t, config.Box{Name: "home", Address: "https://203.0.113.7:31415", AdminToken: "box-token"})
 				if tc.own == nil {
 					t.Setenv("SUBROUTER_LOCAL_BASE_URL", closedLoopbackURL(t)+"/v1")
 					useRealDaemonReads(t)
@@ -424,7 +422,6 @@ func TestABoxsUnservedLoginsAreRepairedOnTheBox(t *testing.T) {
 		}
 	}
 	runner, out := statusMachine(t)
-	unlockRemoteGateForTest(t)
 	(&daemonPages{own: plotRowsBody(t, someAccounts()...), boxes: plotPeersBody(t, livePeer(t, "box", unserved()))}).serve(t)
 	if err := runner.run(t.Context(), []string{"status"}); err != nil {
 		t.Fatal(err)

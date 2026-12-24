@@ -358,11 +358,7 @@ func TestNativeProxyAccountSelectionIsProviderScopedAndFailsClosed(t *testing.T)
 }
 
 func TestTeamNativeProxyLaunchUsesBrokerForPooledAndPinnedQwen(t *testing.T) {
-	// Team credential storage is a remote feature: on a keyless machine the
-	// PATCHES 17 gate resolves Local whatever cloud.json says, the team refusal
-	// never fires, and the launch would exec whatever `kimi` is on the
-	// developer's PATH. State the unlock.
-	unlockRemoteGateForTest(t)
+	t.Setenv("SUBROUTER_STATE_DIR", t.TempDir())
 	localStore := accounts.CodexStore{Dir: filepath.Join(t.TempDir(), "local-state", "codex", "accounts")}
 	var accountRequests atomic.Int32
 	var pinnedRequests atomic.Int32
@@ -848,9 +844,7 @@ func TestNativeProxyServerUsesReadyLocalServingAuthorityForUnselectedLegacy(t *t
 }
 
 func TestNativeProxyServerUsesHostedAuthorityWithoutLegacyRegistry(t *testing.T) {
-	// A box path: on a keyless machine the PATCHES 17 gate ignores servers.json
-	// and the remote selection entirely, so this upstream test states the unlock.
-	unlockRemoteGateForTest(t)
+	t.Setenv("SUBROUTER_STATE_DIR", t.TempDir())
 	cloudPath := filepath.Join(t.TempDir(), "cloud.json")
 	t.Setenv("SUBROUTER_CLOUD_CONFIG", cloudPath)
 	if err := broker.SaveConfig(cloudPath, broker.Config{

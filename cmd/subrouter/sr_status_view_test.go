@@ -5,46 +5,13 @@ package main
 
 import (
 	"context"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/broker"
 	"github.com/discordwell/subrouter/internal/config"
-	"github.com/discordwell/subrouter/internal/storepath"
 )
-
-// PATCHES.md 17 claims a keyless machine names no remote. It did not: the help
-// still printed `sr export <name> [--copy] [--server <name>]`, `sr remove
-// <email> [--server <name>]`, and three lines of prose about "the server",
-// because the filter only ever inspected each line's SECOND field.
-//
-// Asserted through helpText(), the production path. PATCHES.md records that the
-// earlier version of this test called stripRemoteHelp directly and let the
-// mutant survive.
-func TestLockedHelpNamesNoRemoteSurface(t *testing.T) {
-	sandboxHostConfig(t)
-	resetRemoteGateCache()
-	t.Cleanup(resetRemoteGateCache)
-	if remoteUnlocked() {
-		t.Fatal("sandbox has no remote.key but the gate read unlocked")
-	}
-	runner := srRunner{program: "sr"}
-	help := strings.ToLower(runner.helpText())
-	for _, token := range []string{"--server", "<server>", "server", "remote", "tenant", "cmux"} {
-		if strings.Contains(help, token) {
-			t.Errorf("locked help names the remote surface via %q", token)
-		}
-	}
-	// Calibration: the filter must not have simply emptied the help.
-	for _, token := range []string{"sr add", "sr status"} {
-		if !strings.Contains(help, token) {
-			t.Errorf("locked help lost %q, so this test proves nothing", token)
-		}
-	}
-}
 
 // `sr` and `sr status` showed the BOX and nothing else on any machine with a
 // configured server -- a laptop whose own Claude profiles were actively
@@ -56,20 +23,6 @@ func TestLockedHelpNamesNoRemoteSurface(t *testing.T) {
 // table has this machine's accounts and then each box.
 func TestUsageViewsShowLocalAndServerTogether(t *testing.T) {
 	sandboxHostConfig(t)
-	resetRemoteGateCache()
-	t.Cleanup(resetRemoteGateCache)
-
-	codexDir := storepath.CodexDir()
-	if err := os.MkdirAll(codexDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(codexDir, "remote.key"),
-		[]byte(strings.Repeat("k", 32)), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if !remoteUnlocked() {
-		t.Fatal("fixture failed to unlock the remote gate")
-	}
 
 	serveLocalPeerView(t, peerViewHandler(t, livePeer(t, "box", nil)))
 

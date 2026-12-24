@@ -21,7 +21,7 @@ func TestCodexAddPinIsABareAddress(t *testing.T) {
 		{"add", "codex", "--email", "<a@example.com>"},
 		{"codex", "add", "--email=Alice <a@example.com>"},
 	} {
-		m := newGrammarMachine(t, false)
+		m := newGrammarMachine(t)
 		_, err := m.run("sr", args...)
 		typed := args[len(args)-1]
 		typed = strings.TrimPrefix(typed, "--email=")
@@ -52,7 +52,7 @@ func TestCodexAddPinIsABareAddress(t *testing.T) {
 // and told `sr add qwen` that "qwen" is not an email.
 func TestAddWithoutAProviderWordAnswersAlikeEverywhere(t *testing.T) {
 	const want = "unknown provider \"fresh@example.com\"; a Codex account is added with 'sr codex add fresh@example.com'"
-	m := newGrammarMachine(t, false)
+	m := newGrammarMachine(t)
 	// An option before the email does not change the answer: the pool read
 	// the option as the provider word and named the bare `sr add codex`.
 	for _, args := range [][]string{{"add", "fresh@example.com"}, {"add", "--device-auth", "fresh@example.com"}} {
@@ -98,7 +98,7 @@ func TestAddWithoutAProviderWordAnswersAlikeEverywhere(t *testing.T) {
 // provider "--email"` and named no Codex add.
 func TestAddWithOnlyAnEmailOptionNamesTheCodexAdd(t *testing.T) {
 	const want = "unknown provider \"fresh@example.com\"; a Codex account is added with 'sr codex add fresh@example.com'"
-	m := newGrammarMachine(t, false)
+	m := newGrammarMachine(t)
 	for _, args := range [][]string{
 		{"add", "--email", "fresh@example.com"},
 		{"add", "--email=fresh@example.com"},
@@ -129,7 +129,7 @@ func TestCodexAddPrintsOnlyThePlanTierItRead(t *testing.T) {
 		{"unknown", "Added Codex account fresh@example.com to this machine's pool.\n"},
 		{"Unknown", "Added Codex account fresh@example.com to this machine's pool.\n"},
 	} {
-		m := newGrammarMachine(t, false)
+		m := newGrammarMachine(t)
 		m.cannedCodexLogin(testCodexAuthOnPlan("fresh@example.com", "acct_fresh", tc.claim))
 		out, err := m.run("sr", "codex", "add", "fresh@example.com")
 		if err != nil {

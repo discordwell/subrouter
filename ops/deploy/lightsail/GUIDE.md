@@ -216,19 +216,6 @@ curl -sk https://203.0.113.10:31416/_subrouter/health
   "ok": true<...>
 ```
 
-`sr` hides its commands for boxes until the laptop has a key file. Make it:
-
-```bash
-ops/bin/subrouter-remote-key
-```
-
-```text
-wrote <...>/.subrouter/codex/remote.key
-Remote is on here from the next `sr` call.
-```
-
-`Nothing to do` is right as well. The laptop's daemon reads the key when it starts, so it needs one restart. Tell the person before you do that, since every agent on the laptop uses it. The last lines of the output have the command. For a daemon that `install-daemon` started, it is `launchctl kickstart -k gui/$(id -u)/ai.manaflow.subrouter`.
-
 The installation made two tokens for the laptop, one for turns and one for commands. This takes them, and the fingerprint of the box's certificate, from the file of step 4 without showing them:
 
 ```bash

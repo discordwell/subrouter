@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"sync"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
@@ -77,11 +76,4 @@ func startNativeProxyRelay(targetRoot string, spec nativeProxySpec, sessionID, p
 func claudeSettingsForLocal(path, root string) (routed, configured bool) {
 	routed, missing := claudeRoutedSettingsForLocal(path, root)
 	return routed, routed && len(missing) == 0
-}
-
-// resetRemoteGateCache is test-only: the Once is the production contract, and
-// tests need to change HOME/SUBROUTER_STATE_DIR between cases.
-func resetRemoteGateCache() {
-	remoteGateOnce = sync.Once{}
-	remoteGateCurrent = remoteGateVerdict{}
 }

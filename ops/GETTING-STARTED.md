@@ -256,25 +256,6 @@ ops/deploy/macos/deploy-laptop.sh bin/subrouter
 
 A good run ends with `DEPLOY OK`. [LAPTOP.md](LAPTOP.md) covers rollback and recovery.
 
-## Unlock the remote commands
-
-Skip this part if you have no box.
-
-A build is local-only until this Mac holds `~/.subrouter/codex/remote.key` (PATCHES §17). Without it, nothing that sends a credential off this Mac exists. `sr box` and `sr claude move` are missing from `sr --help`, and the daemon sends no turn to a box. On a Mac with no box that is the intended state, not a broken install.
-
-The key is a file of mode 0600 that holds 16 or more characters. It is not access control. The box's own tokens are. `ops/bin/subrouter-remote-key` creates it, or you can create it by hand:
-
-```bash
-(umask 077; head -c 32 /dev/urandom | base64 > ~/.subrouter/codex/remote.key)
-sr box help
-```
-
-`sr box help` now shows how to add a box. The daemon reads the key when it starts, so deploy once more before you add one:
-
-```bash
-ops/deploy/macos/deploy-laptop.sh bin/subrouter
-```
-
 ## Add a box
 
 A box is a cheap Linux machine on your tailnet that runs a second daemon. The laptop ranks the box's accounts beside its own and sends a turn there when one of them is the better pick, or when the laptop cannot reach the provider (PATCHES §31, §59).

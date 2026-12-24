@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -453,7 +454,7 @@ func claimedLine(label string) string {
 // resetMachine is a scratch machine whose local daemon is daemon.
 func resetMachine(t *testing.T, daemon *resetDaemonFake) accounts.CodexStore {
 	t.Helper()
-	isolateGate(t)
+	ownHome(t)
 	t.Setenv("COLUMNS", "200")
 	if daemon != nil {
 		local := daemon.serve(t)
@@ -1007,7 +1008,7 @@ func TestProviderResetGoesToTheDaemonThatHoldsTheAccount(t *testing.T) {
 	t.Run("local", func(t *testing.T) {
 		local := &resetDaemonFake{t: t, statuses: claudeResetStatuses(), preview: claimablePreview(), claim: claimedResponse()}
 		store := resetMachine(t, local)
-		unlockRemoteGateForTest(t)
+		t.Setenv("SUBROUTER_STATE_DIR", t.TempDir())
 		boxStatuses := claudeResetStatuses()[1:] // the box has no "held"
 		box := &resetDaemonFake{t: t, token: "box-token", statuses: boxStatuses, preview: claimablePreview(), claim: claimedResponse()}
 		boxesHere(t, config.Box{Name: "box", Address: box.serve(t).URL, AdminToken: "box-token"})
@@ -1019,7 +1020,7 @@ func TestProviderResetGoesToTheDaemonThatHoldsTheAccount(t *testing.T) {
 	t.Run("server", func(t *testing.T) {
 		local := &resetDaemonFake{t: t, statuses: nil}
 		store := resetMachine(t, local)
-		unlockRemoteGateForTest(t)
+		t.Setenv("SUBROUTER_STATE_DIR", t.TempDir())
 		preview := claimablePreview()
 		box := &resetDaemonFake{t: t, token: "box-token", statuses: claudeResetStatuses(), preview: preview, claim: claimedResponse()}
 		boxServer := box.serve(t)
@@ -1035,7 +1036,7 @@ func TestProviderResetGoesToTheDaemonThatHoldsTheAccount(t *testing.T) {
 	t.Run("a box for turns alone", func(t *testing.T) {
 		local := &resetDaemonFake{t: t, statuses: nil}
 		store := resetMachine(t, local)
-		unlockRemoteGateForTest(t)
+		t.Setenv("SUBROUTER_STATE_DIR", t.TempDir())
 		box := &resetDaemonFake{t: t, token: "peer-token", statuses: claudeResetStatuses(), preview: claimablePreview(), claim: claimedResponse()}
 		boxesHere(t, config.Box{Name: "home", Address: box.serve(t).URL, Token: "peer-token"})
 		got, err := runReset(t, store, strings.NewReader(""), "claude", "reset", "held", "--confirm", "held", "--yes")
@@ -1046,12 +1047,47 @@ func TestProviderResetGoesToTheDaemonThatHoldsTheAccount(t *testing.T) {
 			t.Fatalf("a claim was sent: %d here, %d to the box", len(local.claudeRequests()), len(box.claudeRequests()))
 		}
 	})
+	// On a box the daemon is a service with a folder of its own, and sr comes to it with sudo. What is claimed there is that box's,
+	// whatever the other one holds.
+	t.Run("on the box itself", func(t *testing.T) {
+		local := &resetDaemonFake{t: t, statuses: claudeResetStatuses(), preview: claimablePreview(), claim: claimedResponse()}
+		store := resetMachine(t, nil)
+		t.Setenv("SUBROUTER_STATE_DIR", "")
+		t.Setenv("SUBROUTER_LOCAL_BASE_URL", "")
+		etc, service := systemdEtcDir, systemdServiceHome
+		t.Cleanup(func() { systemdEtcDir, systemdServiceHome = etc, service })
+		systemdEtcDir, systemdServiceHome = t.TempDir(), claudeSocketTestDir(t)
+		listener, err := net.Listen("unix", filepath.Join(systemdServiceHome, controlSockName))
+		if err != nil {
+			t.Fatal(err)
+		}
+		daemon := &http.Server{Handler: local.handler()}
+		go func() { _ = daemon.Serve(listener) }()
+		t.Cleanup(func() { _ = daemon.Close() })
+		putFile(t, config.PathIn(systemdServiceHome), `{"boxes":[{"name":"box","address":"https://203.0.113.5:31416","admin_token":"srk_x"}]}`)
+		statuses := append(claudeResetStatuses(), claudeResetStatuses()[0])
+		statuses[len(statuses)-1].ID = "elsewhere"
+		box := &resetDaemonFake{t: t, token: "box-token", statuses: statuses, preview: claimablePreview(), claim: claimedResponse()}
+		boxesHere(t, config.Box{Name: "box", Address: box.serve(t).URL, AdminToken: "box-token"})
+		if got, err := runReset(t, store, strings.NewReader(""), "claude", "reset", "held", "--yes"); err != nil || len(local.claudeRequests()) != 1 {
+			t.Fatalf("held here and there: %v, %d claims here\n%s", err, len(local.claudeRequests()), got)
+		}
+		if got, err := runReset(t, store, strings.NewReader(""), "claude", "reset", "elsewhere", "--yes"); err == nil {
+			t.Fatalf("held by the other box alone:\n%s", got)
+		}
+		if len(box.claudeRequests()) != 0 {
+			t.Fatalf("the other box got %d claims", len(box.claudeRequests()))
+		}
+		if got, err := runReset(t, store, strings.NewReader(""), "claude", "reset", "held", "--server", "box", "--yes"); err != nil || len(box.claudeRequests()) != 1 {
+			t.Fatalf("the other box by its name: %v\n%s", err, got)
+		}
+	})
 	// Names are unique only within one store: the same name on this machine
 	// and on a box is two logins, and nothing is guessed.
 	t.Run("same name here and on a box", func(t *testing.T) {
 		local := &resetDaemonFake{t: t, statuses: claudeResetStatuses(), preview: claimablePreview(), claim: claimedResponse()}
 		store := resetMachine(t, local)
-		unlockRemoteGateForTest(t)
+		t.Setenv("SUBROUTER_STATE_DIR", t.TempDir())
 		box := &resetDaemonFake{t: t, token: "box-token", statuses: claudeResetStatuses(), preview: claimablePreview(), claim: claimedResponse()}
 		boxesHere(t, config.Box{Name: "box", Address: box.serve(t).URL, AdminToken: "box-token"})
 		got, err := runReset(t, store, strings.NewReader(""), "claude", "reset", "held", "--confirm", "held", "--yes")
@@ -1085,7 +1121,7 @@ func TestProviderResetGoesToTheDaemonThatHoldsTheAccount(t *testing.T) {
 				t.Cleanup(local.Close)
 			}
 			t.Setenv("SUBROUTER_LOCAL_BASE_URL", local.URL+"/v1")
-			unlockRemoteGateForTest(t)
+			t.Setenv("SUBROUTER_STATE_DIR", t.TempDir())
 			box := &resetDaemonFake{t: t, token: "box-token", statuses: claudeResetStatuses(), preview: claimablePreview(), claim: claimedResponse()}
 			boxesHere(t, config.Box{Name: "box", Address: box.serve(t).URL, AdminToken: "box-token"})
 			got, err := runReset(t, store, strings.NewReader(""), "claude", "reset", "held", "--confirm", "held", "--yes")
@@ -1352,7 +1388,7 @@ func TestVerbFirstClaudeResetIsTheClaudeVerb(t *testing.T) {
 func TestVerbFirstClaudeResetIsNeverRoutedAsACodexReset(t *testing.T) {
 	local := &resetDaemonFake{t: t, statuses: nil}
 	store := resetMachine(t, local)
-	unlockRemoteGateForTest(t)
+	t.Setenv("SUBROUTER_STATE_DIR", t.TempDir())
 	box := &resetDaemonFake{t: t, token: "box-token", statuses: claudeResetStatuses(), preview: claimablePreview(), claim: claimedResponse()}
 	boxesHere(t, config.Box{Name: "box", Address: box.serve(t).URL, AdminToken: "box-token"})
 	t.Setenv("SUBROUTER_CODEX_SERVER", "box")
@@ -1543,7 +1579,7 @@ func TestProviderResetAsksOnlyWhenPartlyWasted(t *testing.T) {
 // for a reset verb names it. Only the unrelated attest-legacy and account
 // import commands keep theirs.
 func TestResetHelpNeverNamesDryRun(t *testing.T) {
-	isolateGate(t)
+	ownHome(t)
 	var resetHelp bytes.Buffer
 	if err := (srRunner{out: &resetHelp, errOut: &resetHelp}).resetAgainstServer(t.Context(), []string{"-h"}, nil); err != nil {
 		t.Fatal(err)
@@ -1557,8 +1593,8 @@ func TestResetHelpNeverNamesDryRun(t *testing.T) {
 		"sr codex reset -h":  providerResetUsage(accounts.ProviderCodex),
 		"sr codex usage":     codexAccountUsage("sr"),
 	}
-	unlockRemoteGateForTest(t)
-	texts["sr claude reset -h, keyed"] = providerResetUsage(accounts.ProviderClaude)
+	boxesHere(t, config.Box{Name: "home", Address: "https://box.example.com", AdminToken: "t"})
+	texts["sr claude reset -h, with a box"] = providerResetUsage(accounts.ProviderClaude)
 	for name, text := range texts {
 		for _, line := range strings.Split(text, "\n") {
 			for _, part := range strings.Split(line, ", ") {

@@ -407,8 +407,8 @@ if begin installer-refuses-every-other-label; then
 fi
 
 if begin installer-refuses-what-the-stand-in-would-not-arm-for; then
-  for pair in "supervisor_without_marker|lacks claude_socket_waits_for_lock" "remote_locked|remote.key gate is locked" \
-      "peers_file_missing|there is no config.json with the boxes" "no_supervisor_reading|no supervisor answered on $H/.subrouter/supervisor.sock" \
+  for pair in "supervisor_without_marker|lacks claude_socket_waits_for_lock" \
+      "peers_file_missing|there is no config.json with the boxes" "no_box|config.json names no box with a token for turns" "no_supervisor_reading|no supervisor answered on $H/.subrouter/supervisor.sock" \
       "supervisor_keeps_no_socket|keeps no Claude socket now (claude_socket: unavailable)"; do
     printf 'supervisor unavailable waits_for_lock=true\nverdict disarmed %s\n' "${pair%%|*}" > "$C/ld/check-out"
     installer install "$C/bin/subrouter"

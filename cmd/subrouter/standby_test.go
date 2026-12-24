@@ -366,7 +366,7 @@ func (f *standbyFixture) writePeersFile(t *testing.T) {
 func (f *standbyFixture) config() standbyConfig {
 	return standbyConfig{
 		StateDir: f.stateDir, Socket: f.socket, ControlSocket: f.control, DaemonAddr: f.daemonAddr,
-		Hold: standbyHold, RemoteUnlocked: true,
+		Hold:        standbyHold,
 		StatusEvery: 20 * time.Millisecond, StatusEveryBusy: 20 * time.Millisecond, StatusTimeout: 10 * time.Second,
 		OpenRetry: 50 * time.Millisecond, BoxReloadEvery: 20 * time.Millisecond,
 		clock:  f.clock.Now,
@@ -896,61 +896,44 @@ func TestStandbyArmsFromASavedReadingUnderADayOld(t *testing.T) {
 	})
 }
 
-// Without the remote.key the machine reaches no box: the
-// stand-in is disarmed, and it reads no token and dials no box. Without the
-// peers file it has no box to send to.
-func TestStandbyIsDisarmedWithoutTheRemoteKeyOrThePeersFile(t *testing.T) {
-	t.Run("remote.key", func(t *testing.T) {
-		box := startStandbyBox(t, "box-one")
-		f := newStandbyFixture(t, box)
-		startFakeSupervisor(t, f, supervisorSays("yielded"))
-		var tested atomic.Int32
-		inner := box.server.Config.Handler
-		box.server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			tested.Add(1)
-			inner.ServeHTTP(w, r)
-		})
-		f.startStandby(t, func(config *standbyConfig) { config.RemoteUnlocked = false })
-		f.waitForState(t, standbyDisarmed, standbyRemoteLocked)
-		time.Sleep(10 * standbyLockPoll)
-		requireUntouched(t, f, "with the gate locked")
-		if got := tested.Load(); got != 0 {
-			t.Fatalf("with the gate locked the box got %d requests, want none", got)
-		}
-	})
-	t.Run("the gate reads the key in the state folder it is given", func(t *testing.T) {
-		stateDir := t.TempDir()
-		key := filepath.Join(storepath.CodexDirForStateRootReadOnlyInspection(stateDir), remoteKeyFileName)
-		if resolveRemoteGateAt(key, io.Discard).unlocked {
-			t.Fatal("the gate is open with no key")
-		}
-		if err := os.MkdirAll(filepath.Dir(key), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(key, []byte(strings.Repeat("k", 32)), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if !resolveRemoteGateAt(key, io.Discard).unlocked {
-			t.Fatal("the gate is locked with a private key of 32 bytes in the state folder")
-		}
-	})
-	t.Run("peers file", func(t *testing.T) {
-		box := startStandbyBox(t, "box-one")
-		f := newStandbyFixture(t, box)
-		startFakeSupervisor(t, f, supervisorSays("yielded"))
-		if err := os.Remove(f.peersFile); err != nil {
-			t.Fatal(err)
-		}
-		f.startStandby(t, nil)
-		f.waitForState(t, standbyDisarmed, standbyPeersFileMissing)
-		time.Sleep(10 * standbyLockPoll)
-		requireUntouched(t, f, "with no peers file")
-		// The file arrives: the stand-in arms with no restart.
-		f.writePeersFile(t)
-		f.waitForState(t, standbyHolding, "")
-		f.clock.advance(standbyHold)
-		waitForAnswerFrom(t, f, "box")
-	})
+// Without the peers file the stand-in has no box to send to.
+func TestStandbyIsDisarmedWithoutThePeersFile(t *testing.T) {
+	box := startStandbyBox(t, "box-one")
+	f := newStandbyFixture(t, box)
+	startFakeSupervisor(t, f, supervisorSays("yielded"))
+	if err := os.Remove(f.peersFile); err != nil {
+		t.Fatal(err)
+	}
+	f.startStandby(t, nil)
+	f.waitForState(t, standbyDisarmed, standbyPeersFileMissing)
+	time.Sleep(10 * standbyLockPoll)
+	requireUntouched(t, f, "with no peers file")
+	// The file arrives: the stand-in arms with no restart.
+	f.writePeersFile(t)
+	f.waitForState(t, standbyHolding, "")
+	f.clock.advance(standbyHold)
+	waitForAnswerFrom(t, f, "box")
+}
+
+// A stand-in whose last box is removed lets the socket alone when the daemon goes: it would answer each turn with 503.
+func TestStandbyIsDisarmedWithItsLastBox(t *testing.T) {
+	f := newStandbyFixture(t, startStandbyBox(t, "box-one"))
+	startFakeSupervisor(t, f, supervisorSays("serving"))
+	lease, err := acquireLocalDataSocketLease(f.socket) // as a serving supervisor has it
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.startStandby(t, nil)
+	f.waitForState(t, standbyArmed, "")
+	putFile(t, f.peersFile, `{}`)
+	f.waitForState(t, standbyDisarmed, standbyNoBox)
+	if err := lease.Close(); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(10 * standbyLockPoll)
+	if _, err := os.Lstat(f.socket); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("with no box it took the socket (%v)\n%s", err, f.logs.String())
+	}
 }
 
 // A live listener the stand-in does not own is never replaced,
@@ -1541,8 +1524,7 @@ func runStandbyChild(spec string) {
 	}
 	config := standbyConfig{
 		StateDir: child.StateDir, Socket: child.Socket, ControlSocket: child.ControlSocket, DaemonAddr: child.DaemonAddr,
-		RemoteUnlocked: true,
-		StatusEvery:    20 * time.Millisecond, StatusEveryBusy: 20 * time.Millisecond, StatusTimeout: 10 * time.Second,
+		StatusEvery: 20 * time.Millisecond, StatusEveryBusy: 20 * time.Millisecond, StatusTimeout: 10 * time.Second,
 		HandBackLimit: 300 * time.Millisecond, StopGrace: 500 * time.Millisecond,
 		SelfCheckEvery: 50 * time.Millisecond, SelfCheckTimeout: 300 * time.Millisecond,
 		BoxReloadEvery: 20 * time.Millisecond,

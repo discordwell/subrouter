@@ -30,7 +30,7 @@ func TestGrammarCodexAccountWordsIgnoreCase(t *testing.T) {
 	} {
 		for _, program := range []string{"sr", "subrouter", "cx"} {
 			t.Run(program+" "+strings.Join(tc.typed, " "), func(t *testing.T) {
-				m := newGrammarMachine(t, false)
+				m := newGrammarMachine(t)
 				m.plantCodexAccount("alice@example.com")
 				runAs := func(args []string) (string, string) {
 					var out string
@@ -113,7 +113,7 @@ func TestEndedSessionAllowsAccountWordsInAnyCase(t *testing.T) {
 // (codexSubcommandAt), so `sr codex -m o3 move` is refused as `sr codex move`
 // is. It read only the word right after `codex` (PATCHES §136).
 func TestGrammarCodexLauncherGuardSkipsTheLaunchersOptions(t *testing.T) {
-	m := newGrammarMachine(t, false)
+	m := newGrammarMachine(t)
 	for _, tc := range []struct {
 		args   []string
 		prompt string
@@ -220,7 +220,7 @@ func TestGrammarACommandNamingBothProvidersIsRefused(t *testing.T) {
 		{[]string{"codex", "trace", "claude", "x"}, "`sr codex trace x`"},
 	} {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
-			m := newGrammarMachine(t, false)
+			m := newGrammarMachine(t)
 			m.addOAuthProfile("work")
 			m.plantCodexAccount("work@example.com")
 			before := m.claudeInvocations()
@@ -245,7 +245,7 @@ func TestGrammarACommandNamingBothProvidersIsRefused(t *testing.T) {
 
 	// cx reaches the same fold without runForProgram, and a spelling that
 	// names one provider twice is still that provider's command.
-	m := newGrammarMachine(t, false)
+	m := newGrammarMachine(t)
 	m.addOAuthProfile("work")
 	if _, err := m.runCX("codex", "remove", "claude", "work"); err == nil ||
 		err.Error() != "`cx codex remove claude work` names two providers, Codex and Claude; name one: `cx codex remove work` or `cx claude remove work`" {
@@ -256,23 +256,22 @@ func TestGrammarACommandNamingBothProvidersIsRefused(t *testing.T) {
 		t.Errorf("sr claude remove claude is a removal of the profile \"claude\", which does not exist: %v\n%s", err, out)
 	}
 
-	// With the remote key, a spelling with --server offers no command that
-	// is itself retired or refused, and the server is not asked
-	// (TestGrammarTwoProviderRefusalWithServerOffersOnlyWhatWorks). Keyless,
-	// the flag is a typo (TestGrammarKeylessMachineHasNoServerVerbs).
-	keyed := newGrammarMachine(t, true, "home")
-	keyed.addOAuthProfile("work")
-	if _, err := keyed.run("sr", "codex", "remove", "claude", "work", "--server", "home"); err == nil || err.Error() !=
+	// A spelling with --server offers no command that is itself retired or
+	// refused, and the server is not asked
+	// (TestGrammarTwoProviderRefusalWithServerOffersOnlyWhatWorks).
+	boxed := newGrammarMachine(t, "home")
+	boxed.addOAuthProfile("work")
+	if _, err := boxed.run("sr", "codex", "remove", "claude", "work", "--server", "home"); err == nil || err.Error() !=
 		"`sr codex remove claude work --server home` names two providers, Codex and Claude; name one" {
-		t.Errorf("keyed sr codex remove claude work --server home: %v", err)
+		t.Errorf("with a box, sr codex remove claude work --server home: %v", err)
 	}
-	if seen := keyed.boxes["home"].seen(); len(seen) > 0 {
+	if seen := boxed.boxes["home"].seen(); len(seen) > 0 {
 		t.Errorf("the refusal reached the server: %v", seen)
 	}
-	keyed.requireLocalProfile("work")
+	boxed.requireLocalProfile("work")
 }
 
-// On a keyed machine, the refusal of a spelling that names both providers and
+// On a machine with a box, the refusal of a spelling that names both providers and
 // carries --server offers only commands that take --server as typed (PATCHES
 // §136): reset, under either provider. Its offers repeated the typed tail
 // without the provider words, so `sr codex remove claude work --server home`
@@ -300,7 +299,7 @@ func TestGrammarTwoProviderRefusalWithServerOffersOnlyWhatWorks(t *testing.T) {
 				"`sr codex reset a@example.com --server home` or `sr claude reset a@example.com --server home`"},
 	} {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
-			m := newGrammarMachine(t, true, "home")
+			m := newGrammarMachine(t, "home")
 			_, err := m.run("sr", tc.args...)
 			if err == nil || err.Error() != tc.want {
 				t.Fatalf("got %v\nwant %s", err, tc.want)
@@ -328,7 +327,7 @@ func TestGrammarTwoProviderRefusalOffersTheVerbInLowerCase(t *testing.T) {
 		{[]string{"Remove", "Codex", "Claude", "work"}, "`sr codex remove work` or `sr claude remove work`"},
 		{[]string{"claude", "Switch", "openai", "Work"}, "`sr codex switch Work` or `sr claude switch Work`"},
 	} {
-		m := newGrammarMachine(t, false)
+		m := newGrammarMachine(t)
 		_, err := m.run("sr", tc.args...)
 		want := "`sr " + strings.Join(tc.args, " ") + "` names two providers, Codex and Claude; name one: " + tc.fix
 		if err == nil || err.Error() != want {
@@ -337,20 +336,20 @@ func TestGrammarTwoProviderRefusalOffersTheVerbInLowerCase(t *testing.T) {
 	}
 
 	// The Claude offer is a command the dispatch runs.
-	m := newGrammarMachine(t, false)
+	m := newGrammarMachine(t)
 	m.addOAuthProfile("work")
 	if out, err := m.run("sr", "claude", "list"); err != nil || !strings.Contains(out, "work") {
 		t.Errorf("sr claude list: %v\n%s", err, out)
 	}
 
 	// With the remote key, reset is offered with --server, in lower case too.
-	keyed := newGrammarMachine(t, true, "home")
-	_, err := keyed.run("sr", "codex", "Reset", "claude", "x", "--server", "home")
+	boxed := newGrammarMachine(t, "home")
+	_, err := boxed.run("sr", "codex", "Reset", "claude", "x", "--server", "home")
 	if want := "`sr codex Reset claude x --server home` names two providers, Codex and Claude; name one: " +
 		"`sr codex reset x --server home` or `sr claude reset x --server home`"; err == nil || err.Error() != want {
-		t.Errorf("keyed sr codex Reset claude x --server home: %v\nwant %s", err, want)
+		t.Errorf("with a box, sr codex Reset claude x --server home: %v\nwant %s", err, want)
 	}
-	if seen := keyed.boxes["home"].seen(); len(seen) > 0 {
+	if seen := boxed.boxes["home"].seen(); len(seen) > 0 {
 		t.Errorf("the refusal reached the server: %v", seen)
 	}
 }
@@ -362,7 +361,7 @@ func TestGrammarTwoProviderRefusalOffersTheVerbInLowerCase(t *testing.T) {
 // such word as Codex: no spelling could switch, rename or remove such a
 // profile, and `sr claude help codex` was refused.
 func TestGrammarAProviderWordAloneInTheAccountSlotIsTheAccountsName(t *testing.T) {
-	m := newGrammarMachine(t, false)
+	m := newGrammarMachine(t)
 	for _, name := range []string{"codex", "openai", "chatgpt"} {
 		m.plantProfileNamedBeforeItWasReserved(name)
 	}
@@ -397,12 +396,12 @@ func TestGrammarAProviderWordAloneInTheAccountSlotIsTheAccountsName(t *testing.T
 
 	// An option after the word leaves it the name: this removes the server's
 	// Claude account "codex".
-	keyed := newGrammarMachine(t, true, "home")
-	keyed.boxes["home"].plant("codex")
-	if out, err := keyed.run("sr", "claude", "remove", "codex", "--server", "home"); err != nil {
-		t.Fatalf("keyed sr claude remove codex --server home: %v\n%s", err, out)
+	boxed := newGrammarMachine(t, "home")
+	boxed.boxes["home"].plant("codex")
+	if out, err := boxed.run("sr", "claude", "remove", "codex", "--server", "home"); err != nil {
+		t.Fatalf("with a box, sr claude remove codex --server home: %v\n%s", err, out)
 	}
-	if _, ok := keyed.boxes["home"].holds("codex"); ok {
+	if _, ok := boxed.boxes["home"].holds("codex"); ok {
 		t.Fatal("the server still holds its Claude account \"codex\"")
 	}
 }
@@ -445,7 +444,7 @@ func (m *grammarMachine) plantProfileNamedBeforeItWasReserved(name string) {
 // <email>`: the account's own view (PATCHES §136). It started Codex with the
 // email as its prompt. Any other word after it is still a prompt.
 func TestGrammarCodexEmailAloneIsTheAccountsView(t *testing.T) {
-	m := newGrammarMachine(t, false)
+	m := newGrammarMachine(t)
 	m.plantCodexAccount("alice@example.com")
 	serveLocalDaemonUsage(t, []remoteServerUsageStatus{codexRow("alice@example.com", true, 0, 20)}, true, nil)
 	for _, program := range []string{"sr", "subrouter", "cx"} {
@@ -483,7 +482,7 @@ func TestGrammarCodexEmailAloneIsTheAccountsView(t *testing.T) {
 // dropped it, and `sr openai add <email>` dropped it either way.
 func TestGrammarRetiredCodexAddPointersKeepTheEmail(t *testing.T) {
 	for _, tc := range []struct {
-		keyed bool
+		boxed bool
 		args  []string
 		want  string
 	}{
@@ -499,10 +498,10 @@ func TestGrammarRetiredCodexAddPointersKeepTheEmail(t *testing.T) {
 	} {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
 			boxes := []string{}
-			if tc.keyed {
+			if tc.boxed {
 				boxes = []string{"home", "box2"}
 			}
-			m := newGrammarMachine(t, tc.keyed, boxes...)
+			m := newGrammarMachine(t, boxes...)
 			_, err := m.run("sr", tc.args...)
 			if err == nil || err.Error() != tc.want {
 				t.Fatalf("sr %s: %v\nwant %s", strings.Join(tc.args, " "), err, tc.want)
@@ -520,7 +519,7 @@ func TestGrammarRetiredCodexAddPointersKeepTheEmail(t *testing.T) {
 // did before the pointers kept the email.
 func TestGrammarRetiredCodexAddPointersEchoOnlyAnEmail(t *testing.T) {
 	for _, tc := range []struct {
-		keyed bool
+		boxed bool
 		args  []string
 		want  string
 	}{
@@ -534,10 +533,10 @@ func TestGrammarRetiredCodexAddPointersEchoOnlyAnEmail(t *testing.T) {
 	} {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
 			boxes := []string{}
-			if tc.keyed {
+			if tc.boxed {
 				boxes = []string{"home", "box2"}
 			}
-			m := newGrammarMachine(t, tc.keyed, boxes...)
+			m := newGrammarMachine(t, boxes...)
 			_, err := m.run("sr", tc.args...)
 			if err == nil || err.Error() != tc.want {
 				t.Fatalf("sr %s: %v\nwant %s", strings.Join(tc.args, " "), err, tc.want)
@@ -554,7 +553,7 @@ func TestGrammarRetiredCodexAddPointersEchoOnlyAnEmail(t *testing.T) {
 // "unexpected arguments: --help" and "unexpected arguments: " with nothing
 // after it. None of them logs this machine out.
 func TestGrammarLogoutHelpPrintsItsUsage(t *testing.T) {
-	m := newGrammarMachine(t, true, "home")
+	m := newGrammarMachine(t, "home")
 	path, err := broker.DefaultConfigPath()
 	if err != nil {
 		t.Fatal(err)
@@ -597,7 +596,7 @@ func TestGrammarLogoutHelpPrintsItsUsage(t *testing.T) {
 // subrouter. isolation-check's JSON keeps naming `sr codex migrate-isolation`
 // as its remediation, which deploy scripts read.
 func TestGrammarIsolationUsageNamesTheProgramTyped(t *testing.T) {
-	m := newGrammarMachine(t, false)
+	m := newGrammarMachine(t)
 	for _, tc := range []struct {
 		args []string
 		want string

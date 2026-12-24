@@ -35,7 +35,6 @@ func configMachine(t *testing.T, file string) *boxMachine {
 	t.Helper()
 	m := newBoxMachine(t)
 	t.Setenv("SUBROUTER_STATE_DIR", m.stateDir)
-	unlockRemoteGateForTest(t)
 	if file != "" {
 		putFile(t, config.PathIn(m.stateDir), file)
 	}

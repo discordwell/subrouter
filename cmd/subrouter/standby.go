@@ -23,6 +23,7 @@ import (
 
 	configfile "github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/fsutil"
+	"github.com/discordwell/subrouter/internal/proxy"
 	"github.com/discordwell/subrouter/internal/standby"
 	"github.com/discordwell/subrouter/internal/storepath"
 )
@@ -134,10 +135,10 @@ const (
 // Why a stand-in is disarmed. standbySupervisorWithoutMarker is also the
 // warning of a stand-in that holds the path while such a supervisor answers.
 const (
-	// The remote.key gate is locked: this machine reaches no box.
-	standbyRemoteLocked = "remote_locked"
 	// There is no config.json, which has the boxes.
 	standbyPeersFileMissing = "peers_file_missing"
+	// It names no box that takes turns, so there is nobody to stand in for this machine's daemon.
+	standbyNoBox = "no_box"
 	// The supervisor has not answered, and no saved reading is fresh enough.
 	standbyNoSupervisorReading = "no_supervisor_reading"
 	// The supervisor does not say that it waits for the lock. Such a
@@ -238,8 +239,6 @@ type standbyConfig struct {
 	// PolicyEvery is how often the daemon is asked for its policy_limits
 	// answer while it serves the socket.
 	PolicyEvery time.Duration
-	// RemoteUnlocked is the remote.key gate's verdict for StateDir.
-	RemoteUnlocked bool
 	// Check asks for one look and a printed verdict in place of a run.
 	Check bool
 
@@ -365,9 +364,6 @@ func standbyCommand(args []string) error {
 	if err != nil {
 		return err
 	}
-	// The gate is asked once, for the state folder this stand-in serves.
-	keyPath := filepath.Join(storepath.CodexDirForStateRootReadOnlyInspection(config.StateDir), remoteKeyFileName)
-	config.RemoteUnlocked = resolveRemoteGateAt(keyPath, os.Stderr).unlocked
 	if config.Check {
 		return checkStandby(context.Background(), config, os.Stdout)
 	}
@@ -385,10 +381,8 @@ func runStandbyUntilSignalled(config standbyConfig) error {
 type standIn struct {
 	cfg    standbyConfig
 	logger *slog.Logger
-	// set is nil when the gate is locked, and
-	// then the stand-in stays disarmed.
-	set   *standby.Set
-	boxes http.Handler
+	set    *standby.Set
+	boxes  http.Handler
 	// supervisor asks the control socket, daemon the daemon's TCP address,
 	// and own the stand-in's own socket path.
 	supervisor, daemon, own *http.Client
@@ -539,17 +533,11 @@ func runStandby(ctx context.Context, config standbyConfig) error {
 		own:        unixSocketClient(config.Socket, config.SelfCheckTimeout),
 	}
 	s.view = standbyView{State: standbyDisarmed, Reason: standbyNoSupervisorReading, Since: config.clock(), PID: os.Getpid()}
-	// The gate comes before the box set: a machine without the key reads no
-	// token and dials no box.
-	if !config.RemoteUnlocked {
-		s.view.Reason = standbyRemoteLocked
-	} else {
-		set, err := standby.NewSet(standby.Config{StateDir: config.StateDir, Logger: config.logger, ReloadEvery: config.BoxReloadEvery, TestEvery: config.BoxTestEvery})
-		if err != nil {
-			return err
-		}
-		s.set, s.boxes = set, standby.NewHandler(set, config.logger)
+	set, err := standby.NewSet(standby.Config{StateDir: config.StateDir, Logger: config.logger, ReloadEvery: config.BoxReloadEvery, TestEvery: config.BoxTestEvery})
+	if err != nil {
+		return err
 	}
+	s.set, s.boxes = set, standby.NewHandler(set, config.logger)
 	if saved, ok := readSupervisorReading(filepath.Join(config.StateDir, standbyReadingFile)); ok {
 		s.last, s.saved = &saved, saved
 	}
@@ -558,18 +546,16 @@ func runStandby(ctx context.Context, config standbyConfig) error {
 		s.policy.saved.Store(saved)
 	}
 	s.logger.Info("standby: started", "socket", config.Socket, "control_socket", config.ControlSocket,
-		"remote_unlocked", config.RemoteUnlocked, "hold", config.Hold)
+		"hold", config.Hold)
 	s.publish()
 
 	var background sync.WaitGroup
 	defer background.Wait()
-	if s.set != nil {
-		background.Add(1)
-		go func() {
-			defer background.Done()
-			s.set.Run(ctx)
-		}()
-	}
+	background.Add(1)
+	go func() {
+		defer background.Done()
+		s.set.Run(ctx)
+	}()
 	sights := make(chan supervisorSight)
 	background.Add(1)
 	go func() {
@@ -697,11 +683,12 @@ func (s *standIn) saw(sight supervisorSight) {
 // armingVerdict is whether the stand-in may ask for the lock now, and the
 // reason word when it may not.
 func (s *standIn) armingVerdict(now time.Time) (bool, string) {
+	settings, _, _, err := configfile.Load(s.cfg.StateDir)
 	switch {
-	case !s.cfg.RemoteUnlocked:
-		return false, standbyRemoteLocked
 	case !configfile.Exists(s.cfg.StateDir):
 		return false, standbyPeersFileMissing
+	case err == nil && len(proxy.BoxesForTurns(settings)) == 0:
+		return false, standbyNoBox
 	case s.last == nil || now.Sub(s.last.At) >= standbyReadingMaxAge:
 		return false, standbyNoSupervisorReading
 	case !s.last.WaitsForLock:
@@ -943,7 +930,7 @@ func (s *standIn) reapDrained() {
 		}
 	}
 	s.draining = kept
-	if len(kept) == 0 && s.tenure == nil && s.set != nil {
+	if len(kept) == 0 && s.tenure == nil {
 		s.set.CloseIdleConnections()
 	}
 }
@@ -964,9 +951,7 @@ func (s *standIn) stop() {
 		}
 	}
 	s.draining = nil
-	if s.set != nil {
-		s.set.CloseIdleConnections()
-	}
+	s.set.CloseIdleConnections()
 	s.become(standbyStopped, "", s.cfg.clock())
 	s.publish()
 }
@@ -1036,10 +1021,8 @@ func (s *standIn) snapshot() standbyView {
 	view := s.view
 	s.mu.Unlock()
 	view.Parked = s.parked.Load()
-	if s.set != nil {
-		boxes := s.set.Status()
-		view.Boxes = &boxes
-	}
+	boxes := s.set.Status()
+	view.Boxes = &boxes
 	view.PolicyCopy = s.policyView(s.cfg.clock())
 	return view
 }

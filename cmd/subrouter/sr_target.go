@@ -58,7 +58,7 @@ var controlOfBoxes = func() *http.Client { return localDaemon().requestClient }
 
 // boxes are the other machines that this one's daemon knows. A machine that knows none names none.
 func (r srRunner) boxes(ctx context.Context) ([]srServerConfig, error) {
-	if !remoteUnlocked() {
+	if !knowsABox() {
 		return nil, nil
 	}
 	report, available, err := fetchSettings(r, ctx, false)
@@ -90,9 +90,6 @@ func (r srRunner) noBox(name string, boxes []srServerConfig) error {
 
 // resolveServer is the box of that name. A blank name is refused, since `--server ""` is what an unset shell variable gives.
 func (r srRunner) resolveServer(name string) (srServerConfig, error) {
-	if !remoteUnlocked() { // a box does not exist there (PATCHES 17)
-		return srServerConfig{}, errors.New("unknown flag: --server")
-	}
 	if strings.TrimSpace(name) == "" {
 		return srServerConfig{}, errors.New("--server needs the name of a box")
 	}
@@ -134,9 +131,6 @@ func hostedServer(stored broker.Config) srServerConfig {
 // selectedRemoteServer is where an account command goes when not to this machine: the box that the environment names, or the
 // hosted cmux while credentials are stored there.
 func (r srRunner) selectedRemoteServer() (srServerConfig, bool, error) {
-	if !remoteUnlocked() {
-		return srServerConfig{}, false, nil
-	}
 	target := explicitServerTarget()
 	if target != "" && !strings.EqualFold(target, hostedServerName) {
 		if isLocalServerName(target) {
@@ -159,6 +153,9 @@ func (r srRunner) launchServer() (srServerConfig, bool, error) {
 	server, ok, err := r.selectedRemoteServer()
 	if err == nil && ok && server.box != nil {
 		return server, false, launchGoesToNoBox(server.Name)
+	}
+	if err != nil && explicitServerTarget() != "" {
+		err = fmt.Errorf("%w. SUBROUTER_SERVER or SUBROUTER_CODEX_SERVER names it: unset that to launch here", err)
 	}
 	return server, ok, err
 }

@@ -23,7 +23,7 @@ import (
 func TestHelpNeverRunsTheCommand(t *testing.T) {
 	store := newCodexSwitchMachine(t)
 	home := os.Getenv("HOME")
-	unlockRemoteGateForTest(t)
+	t.Setenv("SUBROUTER_STATE_DIR", t.TempDir())
 	saveCodexRecord(t, store, "pool@example.com", accounts.CodexOAuthOriginIsolatedServerLogin, testCodexAuth("pool@example.com", "acct_pool"))
 	if err := accounts.WriteActiveCodexAuth(testCodexAuth("own@example.com", "acct_own")); err != nil {
 		t.Fatal(err)

@@ -70,7 +70,7 @@ class Kit(unittest.TestCase):
     def a_box(self, name="box", plan="small_3_0", public=True):
         """A finished box that serves with a login: made by create and the real bootstrap.sh."""
         self.box("create", name, "--plan", plan, "--region", "us-east-1")
-        self.run_("mkdir -p ~/.ssh ~/.subrouter/codex && echo key > ~/.subrouter/codex/remote.key && echo 'Include ~/.config/subrouter/boxes/*.ssh_config' > ~/.ssh/config")
+        self.run_("mkdir -p ~/.ssh ~/.subrouter && echo 'Include ~/.config/subrouter/boxes/*.ssh_config' > ~/.ssh/config")
         rc, text = self.run_("go build -o $TMPDIR/subrouter ./cmd/subrouter && SUBROUTER_PUBLIC_PORT=31416 SUBROUTER_BOX_NAME=%s "
                              "ops/deploy/lightsail/push-box.sh bootstrap $TMPDIR/subrouter --host %s-public" % (name, name))
         self.assertEqual(rc, 0, text)

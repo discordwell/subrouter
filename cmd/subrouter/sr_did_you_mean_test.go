@@ -40,7 +40,7 @@ func TestMistypedCommandNamesTheCommandItWasLikelyMeantToBe(t *testing.T) {
 		{"sr", []string{"Codex", "ad", "a@example.com"}, `unknown command "Codex". Did you mean: sr codex`},
 	} {
 		t.Run(tc.program+" "+strings.Join(tc.args, " "), func(t *testing.T) {
-			m := newGrammarMachine(t, true, "home")
+			m := newGrammarMachine(t, "home")
 			var out string
 			var err error
 			if tc.program == "cx" {
@@ -70,7 +70,7 @@ func TestMistypedCommandNamesTheCommandItWasLikelyMeantToBe(t *testing.T) {
 // profile is named "lits". It now answers as the other storage does, before
 // any launch.
 func TestMistypedClaudeVerbIsAnsweredBeforeTheLaunchPathOnEveryStorage(t *testing.T) {
-	m := newGrammarMachine(t, false)
+	m := newGrammarMachine(t)
 	_, err := m.run("sr", "claude", "lits")
 	if want := "unknown command: sr claude lits. Did you mean: sr claude list"; err == nil || err.Error() != want {
 		t.Fatalf("got %v\nwant %s", err, want)
@@ -81,7 +81,7 @@ func TestMistypedClaudeVerbIsAnsweredBeforeTheLaunchPathOnEveryStorage(t *testin
 // A word a profile answers to is that profile's launch, as before, even when
 // it is one edit from a verb: the typo help never takes a launch away.
 func TestClaudeProfileNamedLikeAVerbStillLaunches(t *testing.T) {
-	m := newGrammarMachine(t, true, "home")
+	m := newGrammarMachine(t, "home")
 	m.addOAuthProfile("lits")
 	before := m.claudeInvocations()
 	_, err := m.run("sr", "claude", "lits")
@@ -97,11 +97,11 @@ func TestClaudeProfileNamedLikeAVerbStillLaunches(t *testing.T) {
 // word as near two commands (add and addr), a near miss of a command no help
 // shows (breadcrumbs is an alias of trace), a blank or one-letter word, which
 // is one edit from g, the command that switches the account (`sr "$ACCOUNT"`
-// with the variable unset must not be told to run it), and, on a machine with
-// no remote.key, a near miss of a remote command, which is answered as any
+// with the variable unset must not be told to run it), and, on a machine
+// without a box, a near miss of a remote command, which is answered as any
 // typo and names nothing remote (PATCHES 17).
 func TestCommandWithNoSingleNearMissIsAnsweredAsBefore(t *testing.T) {
-	keyed := newGrammarMachine(t, true, "home")
+	boxed := newGrammarMachine(t, "home")
 	for _, tc := range []struct {
 		args []string
 		want string
@@ -115,40 +115,40 @@ func TestCommandWithNoSingleNearMissIsAnsweredAsBefore(t *testing.T) {
 		{[]string{"h"}, `unknown command "h"`},
 		{[]string{"G"}, `unknown command "G"`},
 	} {
-		if _, err := keyed.run("sr", tc.args...); err == nil || err.Error() != tc.want {
+		if _, err := boxed.run("sr", tc.args...); err == nil || err.Error() != tc.want {
 			t.Errorf("sr %q: %v\nwant %s", tc.args, err, tc.want)
 		}
 	}
 	for _, word := range []string{"", "h"} {
-		if _, err := keyed.runCX(word); err == nil || !strings.HasPrefix(err.Error(), "unknown account command \""+word+"\"\nsr - Manage") {
+		if _, err := boxed.runCX(word); err == nil || !strings.HasPrefix(err.Error(), "unknown account command \""+word+"\"\nsr - Manage") {
 			t.Errorf("cx %q: %v", word, err)
 		}
 	}
 	// Legacy storage reaches claudeRunner, which answers with the help.
-	if _, err := keyed.run("sr", "claude", "zzzz"); err == nil ||
+	if _, err := boxed.run("sr", "claude", "zzzz"); err == nil ||
 		!strings.HasPrefix(err.Error(), "unknown command: sr claude zzzz\nsr claude - Manage local profiles") {
 		t.Errorf("sr claude zzzz: %v", err)
 	}
-	if _, err := keyed.runCX("zzzz"); err == nil || !strings.HasPrefix(err.Error(), "unknown account command \"zzzz\"\nsr - Manage") {
+	if _, err := boxed.runCX("zzzz"); err == nil || !strings.HasPrefix(err.Error(), "unknown account command \"zzzz\"\nsr - Manage") {
 		t.Errorf("cx zzzz: %v", err)
 	}
 
-	keyless := newGrammarMachine(t, false)
+	alone := newGrammarMachine(t)
 	for _, args := range [][]string{{"tenat", "list"}, {"servr"}, {"peerr", "list"}, {""}, {"h"}} {
-		_, err := keyless.run("sr", args...)
+		_, err := alone.run("sr", args...)
 		if want := `unknown command "` + args[0] + `"`; err == nil || err.Error() != want {
-			t.Errorf("keyless sr %s: %v\nwant %s", strings.Join(args, " "), err, want)
+			t.Errorf("without a box, sr %s: %v\nwant %s", strings.Join(args, " "), err, want)
 		}
 	}
 	for _, args := range [][]string{{"claude", "mvoe", "work"}, {"claude", "puhs"}} {
-		_, err := keyless.run("sr", args...)
+		_, err := alone.run("sr", args...)
 		if err == nil {
-			t.Fatalf("keyless sr %s: no error", strings.Join(args, " "))
+			t.Fatalf("without a box, sr %s: no error", strings.Join(args, " "))
 		}
 		lower := strings.ToLower(err.Error())
 		for _, token := range []string{"did you mean", "server", "remote", "move", "push"} {
 			if regexp.MustCompile(`(^|[^a-z])` + token + `([^a-z]|$)`).MatchString(lower) {
-				t.Errorf("keyless sr %s named %q: %v", strings.Join(args, " "), token, err)
+				t.Errorf("without a box, sr %s named %q: %v", strings.Join(args, " "), token, err)
 			}
 		}
 	}
@@ -158,11 +158,11 @@ func TestCommandWithNoSingleNearMissIsAnsweredAsBefore(t *testing.T) {
 // (PATCHES §136). The dispatch matches verbs as typed, so it took the word for
 // a profile and launched Claude. It is answered as `sr Status` is, with the
 // verb as the help spells it; an alias (ls), or a verb this machine's help
-// does not show (move, on a machine with no remote.key), offers nothing, and
+// does not show (move, on a machine without a box), offers nothing, and
 // still nothing runs.
 func TestClaudeVerbInAnotherCaseNeverLaunches(t *testing.T) {
 	for _, tc := range []struct {
-		keyed   bool
+		boxed   bool
 		program string
 		args    []string
 		want    string
@@ -179,12 +179,10 @@ func TestClaudeVerbInAnotherCaseNeverLaunches(t *testing.T) {
 		{false, "sr", []string{"claude", "LIST"}, "unknown command: sr claude LIST. Did you mean: sr claude list"},
 		{false, "sr", []string{"claude", "MOVE", "work"}, "unknown command: sr claude MOVE\nsr claude - Manage local profiles"},
 	} {
-		t.Run(fmt.Sprintf("keyed=%v %s %s", tc.keyed, tc.program, strings.Join(tc.args, " ")), func(t *testing.T) {
-			var m *grammarMachine
-			if tc.keyed {
-				m = newGrammarMachine(t, true, "home")
-			} else {
-				m = newGrammarMachine(t, false)
+		t.Run(fmt.Sprintf("with a box=%v %s %s", tc.boxed, tc.program, strings.Join(tc.args, " ")), func(t *testing.T) {
+			m := newGrammarMachine(t)
+			if tc.boxed {
+				m = newGrammarMachine(t, "home")
 			}
 			// A profile the word is part of: the launch took it.
 			m.addOAuthProfile("worklist")
@@ -202,8 +200,8 @@ func TestClaudeVerbInAnotherCaseNeverLaunches(t *testing.T) {
 			if !strings.Contains(tc.want, "\n") && err.Error() != tc.want {
 				t.Fatalf("got %v\nwant exactly %s", err, tc.want)
 			}
-			if !tc.keyed && strings.Contains(strings.ToLower(err.Error()), "did you mean: sr claude move") {
-				t.Fatalf("a keyless machine offered a remote verb: %v", err)
+			if !tc.boxed && strings.Contains(strings.ToLower(err.Error()), "did you mean: sr claude move") {
+				t.Fatalf("a machine without a box is offered a remote verb: %v", err)
 			}
 			if runs := strings.TrimPrefix(m.claudeInvocations(), before); runs != "" {
 				t.Fatalf("the real Claude CLI ran: %s", runs)
@@ -233,7 +231,7 @@ func TestCodexAccountVerbTypoIsRefusedBeforeTheLauncher(t *testing.T) {
 			"\"rest\" is not a Codex account command. Did you mean: sr codex reset\nTo send \"rest\" to Codex as a prompt: sr codex -- rest"},
 	} {
 		t.Run(tc.program+" "+strings.Join(tc.args, " "), func(t *testing.T) {
-			m := newGrammarMachine(t, false)
+			m := newGrammarMachine(t)
 			var err error
 			if tc.program == "cx" {
 				_, err = m.runCX(tc.args...)
@@ -267,7 +265,7 @@ func TestCodexPromptsThatAreNoVerbTypoStillLaunch(t *testing.T) {
 		{"codex", "a", "b"},
 	} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
-			m := newGrammarMachine(t, false)
+			m := newGrammarMachine(t)
 			if out, err := m.run("sr", args...); err != nil {
 				t.Fatalf("%v\n%s", err, out)
 			}

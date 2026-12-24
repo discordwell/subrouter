@@ -6,12 +6,12 @@ func usage(program string) {
 	fmt.Print(visibleUsageText(program))
 }
 
-// visibleUsageText is usageText with the gated commands removed when this
-// machine holds no key. usageText itself stays whole -- see srRunner.helpText
+// visibleUsageText is usageText without what would reach another machine, on
+// one that knows no box. usageText itself stays whole -- see srRunner.helpText
 // for why the constant is not the thing that changes.
 func visibleUsageText(program string) string {
 	text := usageText(program)
-	if remoteUnlocked() {
+	if knowsABox() {
 		return text
 	}
 	return stripRemoteHelp(text, program)

@@ -135,7 +135,7 @@ type claudeRunner struct {
 	renameProfile    func(ctx context.Context, oldName, newName string) error
 	removeFromServer func(ctx context.Context, name, server string) error
 	// settleOAuthAdd runs once a browser OAuth add has registered its profile
-	// on a machine with remote.key. It prints where the login stays, or moves
+	// on a machine that knows a box. It prints where the login stays, or moves
 	// it to the one configured server that already holds a Claude account of
 	// that name and reports moved. nil without server support.
 	settleOAuthAdd func(ctx context.Context, name string) (moved bool, err error)
@@ -253,7 +253,7 @@ func (r srRunner) claude(ctx context.Context, args []string) error {
 
 // newClaudeRunner is the profile manager with every server hook wired. The
 // hooks reach a box only through claudeUploadTarget, resolveServer and
-// selectedRemoteServer, all behind the PATCHES 17 gate.
+// selectedRemoteServer.
 func (r srRunner) newClaudeRunner(store claude.Store) claudeRunner {
 	return claudeRunner{
 		store:            store,
@@ -1308,11 +1308,10 @@ func withClaudeToolSearch(env []string) []string {
 }
 
 // claudeHelpText is srClaudeHelp as this machine may see it. It was printed
-// unfiltered, so `sr claude help` on a keyless machine still described pushing
-// to "the default Subrouter server pool" -- a remote surface PATCHES 17 hides
-// everywhere else.
+// unfiltered, so `sr claude help` on a machine without a box still described
+// pushing to one (PATCHES 17).
 func claudeHelpText() string {
-	if remoteUnlocked() {
+	if knowsABox() {
 		return srClaudeHelp
 	}
 	return stripRemoteHelp(srClaudeHelp, "sr")
@@ -1389,8 +1388,6 @@ func (r claudeRunner) run(ctx context.Context, args []string) error {
 		}
 		name := strings.TrimSpace(rest[0])
 		if hasServer {
-			// resolveServer answers `unknown flag: --server` on a keyless
-			// machine, so nothing remote is reached or named there.
 			if r.removeFromServer == nil {
 				return fmt.Errorf("unknown flag: --server")
 			}
@@ -1406,11 +1403,6 @@ func (r claudeRunner) run(ctx context.Context, args []string) error {
 		}
 		return r.renameProfile(ctx, args[1], args[2])
 	case "move":
-		// A move only ever reaches a server, so a keyless machine refuses it
-		// exactly as it refuses a typo (PATCHES 17).
-		if !remoteUnlocked() {
-			return unknownClaudeCommandError(args[0])
-		}
 		if r.moveToServer == nil {
 			return fmt.Errorf("server move is not available")
 		}
@@ -1483,12 +1475,6 @@ func (r claudeRunner) run(ctx context.Context, args []string) error {
 		}
 		return r.reset(ctx, args[1:])
 	case "push", "upload":
-		// Push only ever reaches a server, so a keyless machine refuses it as an
-		// unknown subcommand and names nothing remote (PATCHES 17). It answered
-		// "no default Subrouter server is configured".
-		if !remoteUnlocked() {
-			return unknownClaudeCommandError(args[0])
-		}
 		if r.pushToServer == nil {
 			return fmt.Errorf("server push is not available")
 		}
@@ -1548,11 +1534,9 @@ func (r claudeRunner) run(ctx context.Context, args []string) error {
 	}
 }
 
-// claudeRemoveUsage names --server only where the flag exists: on a keyless
-// machine the remote does not exist, and a usage line that names it would teach
-// that it does (PATCHES 17).
+// claudeRemoveUsage names --server only where there is a box (PATCHES 17).
 func claudeRemoveUsage() string {
-	if remoteUnlocked() {
+	if knowsABox() {
 		return "usage: sr claude remove <name> [--server <server>]"
 	}
 	return "usage: sr claude remove <name>"
@@ -1560,13 +1544,9 @@ func claudeRemoveUsage() string {
 
 // takeClaudeServerFlag reads `--server <server>` / `--server=<server>` out of a
 // `sr claude remove` tail. A bare `--server` is an error rather than a name.
-// Keyless, every spelling of the flag -- bare, empty or valued -- is the same
-// unknown flag, so no answer ever describes what it would have taken.
 func takeClaudeServerFlag(args []string) (rest []string, server string, hasServer bool, err error) {
 	for i := 0; i < len(args); i++ {
 		switch arg := args[i]; {
-		case (arg == "--server" || strings.HasPrefix(arg, "--server=")) && !remoteUnlocked():
-			return nil, "", false, errors.New("unknown flag: --server")
 		case arg == "--server":
 			if i+1 >= len(args) || strings.HasPrefix(args[i+1], "-") {
 				return nil, "", false, errors.New("--server needs the name of a box")
@@ -1665,10 +1645,8 @@ func parseClaudeAddArgs(args []string) (claudeAddOptions, error) {
 		case arg == "--new":
 			options.isNew = true
 		case arg == "--push":
-			// Retired with the house grammar (2026-09). A keyless machine has no
-			// such option at all (PATCHES 17), so it is refused there as any
-			// unknown option is, naming nothing remote.
-			if !remoteUnlocked() {
+			// Retired with the house grammar (2026-09). A machine without a box is told of none (PATCHES 17).
+			if !knowsABox() {
 				return options, fmt.Errorf("unknown option %q\n%s", arg, claudeHelpText())
 			}
 			return options, errors.New(retiredClaudePushPointer)
@@ -2215,9 +2193,9 @@ func (r claudeRunner) addOAuth(ctx context.Context, name string) error {
 	}
 
 	fmt.Fprintf(r.out, "\nAdded Claude profile %q.%s%s\n", profileName, email, plan)
-	// What it prints names servers, so a keyless machine does not run it
+	// What it prints names servers, so a machine without a box does not run it
 	// (PATCHES 17).
-	if r.settleOAuthAdd != nil && remoteUnlocked() {
+	if r.settleOAuthAdd != nil && knowsABox() {
 		moved, err := r.settleOAuthAdd(ctx, profileName)
 		if err != nil || moved {
 			return err

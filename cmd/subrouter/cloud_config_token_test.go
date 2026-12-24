@@ -93,7 +93,6 @@ func TestLoginRecoveryKeepsTheTokenWhenTheConfigParses(t *testing.T) {
 // already-written client config agree on it.
 func TestStorageLocalRecoveryPreservesTheTokenOnDisk(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	unlockRemoteGateForTest(t)
 	configPath := filepath.Join(t.TempDir(), "cloud.json")
 	writeParseableInvalidConfig(t, configPath)
 	t.Setenv("SUBROUTER_CLOUD_CONFIG", configPath)

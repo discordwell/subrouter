@@ -2,10 +2,13 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -21,11 +24,12 @@ import (
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/proxy"
+	"github.com/discordwell/subrouter/internal/storepath"
 )
 
 const boxTestToken = "srk_box-test-s3cr3t"
 
-// boxMachine is a machine with the key for boxes, and a state folder of its own.
+// boxMachine is a machine with a state folder of its own.
 type boxMachine struct {
 	t        *testing.T
 	stateDir string
@@ -34,8 +38,7 @@ type boxMachine struct {
 
 func newBoxMachine(t *testing.T) *boxMachine {
 	t.Helper()
-	isolateGate(t)
-	writeRemoteKey(t)
+	ownHome(t)
 	return &boxMachine{t: t, stateDir: t.TempDir(), scratch: t.TempDir()}
 }
 
@@ -83,6 +86,12 @@ func boxesHere(t *testing.T, boxes ...config.Box) {
 	}
 	settings := config.Default()
 	settings.Boxes = boxes
+	if home := os.Getenv("HOME"); os.Getenv("SUBROUTER_STATE_DIR") == "" && (home == realHomeAtStartup || home == isolatedHome) {
+		t.Setenv("SUBROUTER_STATE_DIR", t.TempDir())
+	}
+	if err := errors.Join(os.MkdirAll(storepath.StateDir(), 0o700), config.Write(storepath.StateDir(), settings)); err != nil {
+		t.Fatal(err)
+	}
 	daemon := proxy.Server{Boxes: func() []config.Box { return boxes }, Settings: func() proxy.SettingsReport { return proxy.SettingsReport{Settings: settings.Masked()} }}
 	boxesOutOfReach.Store(0)
 	handler := daemon.ControlHandler()
@@ -118,7 +127,7 @@ func boxesHere(t *testing.T, boxes ...config.Box) {
 func TestSrBoxKeepsOneRecordForABox(t *testing.T) {
 	m := configMachine(t, `{"turns":12,"boxes":[{"name":"one","address":"https://203.0.113.5:31416","pin":"`+testPin+`","near":"100.64.0.7","token":"srk_old","admin_token":"srk_admin","shares_clients":true}]}`)
 	daemonSays(t, proxy.SettingsReport{}, true, nil)
-	peers := boxesForTurns(m.stateDir, t.Context(), "")
+	peers := proxy.NewPeerSet(proxy.PeerSetConfig{StateDir: m.stateDir, Generation: t.Context(), Logger: slog.Default()})
 	read := func() config.Settings {
 		t.Helper()
 		settings, problems, err := config.Read(m.stateDir)
@@ -237,7 +246,7 @@ func TestSrBoxAddRefusesWhatWouldNotCount(t *testing.T) {
 
 // What a box answers instead of doing the command, as a daemon of this build answers at its public address.
 func TestWhatARefusalOfABoxMeans(t *testing.T) {
-	unlockRemoteGateForTest(t)
+	t.Setenv("SUBROUTER_STATE_DIR", t.TempDir())
 	const off = "public_admin is off there"
 	for name, c := range map[string]struct {
 		path, body string
@@ -278,21 +287,12 @@ func TestWhatARefusalOfABoxMeans(t *testing.T) {
 	}
 }
 
-// A machine without the key has no such word, and says so as of a typo (PATCHES §17).
-func TestSrBoxIsUnknownOnAKeylessMachine(t *testing.T) {
-	m := newBoxMachine(t)
-	isolateGate(t)
-	for _, args := range [][]string{{"box"}, {"boxes"}, {"box", "add", "one", "--address", "https://box.example.com"}, {"server", "list"}, {"remote", "-v"}, {"peer", "list"}} {
-		if out, err := m.run("", args...); err == nil || !strings.HasPrefix(err.Error(), `unknown account command "`+args[0]+`"`) || strings.Contains(err.Error(), "sr box") || out != "" {
-			t.Errorf("keyless sr %v: %v, %q", args, err, out)
-		}
-	}
-}
-
 // A word that is gone says what there is now, does nothing and exits 2, whatever stands behind it.
 func TestTheOldWordsForABoxNameTheNewOne(t *testing.T) {
 	m := newBoxMachine(t)
-	for word, now := range goneWords {
+	boxesHere(t, config.Box{Name: "one", Address: "https://box.example.com", Token: boxTestToken})
+	for _, word := range strings.Fields("server servers remote remotes peer peers install-launchd") {
+		now := cmp.Or(goneWords[word], "?")
 		for _, rest := range [][]string{nil, {"list"}, {"remove", "one"}, {"why does this fail?"}} {
 			out, err := m.run("", append([]string{word}, rest...)...)
 			var said bytes.Buffer

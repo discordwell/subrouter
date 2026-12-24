@@ -23,7 +23,7 @@ func TestFreshMachineKeepsCredentialsOnThisComputer(t *testing.T) {
 
 // Choosing the hosted vault stays available; it just has to be asked for.
 func TestExplicitStorageFlagStillReachesEverySource(t *testing.T) {
-	unlockRemoteGateForTest(t)
+	t.Setenv("SUBROUTER_STATE_DIR", t.TempDir())
 	for flag, want := range map[string]broker.CredentialSource{
 		"local":  broker.CredentialSourceLocal,
 		"hosted": broker.CredentialSourceHosted,

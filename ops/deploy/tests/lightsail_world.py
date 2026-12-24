@@ -694,9 +694,6 @@ class World:
                     return on
             sys.stderr.write("%s does not answer\n" % name)
 
-        if not os.path.exists(home + "/.subrouter/codex/remote.key") and args[:2] != ["claude", "list"]:
-            sys.stderr.write('unknown account command "%s"\n' % args[0])
-            return 1
         if args[:2] == ["box", "add"]:
             given = dict(zip(args[3::2], args[4::2]))
             for option in ("--token-file", "--admin-token-file"):

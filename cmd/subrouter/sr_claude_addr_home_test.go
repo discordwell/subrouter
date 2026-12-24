@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
-	"github.com/discordwell/subrouter/internal/config"
 )
 
 // The refresh token the stub `claude` writes for every browser login.
@@ -251,23 +250,15 @@ func TestOAuthAddDoesNotCountACodexRowWithItsName(t *testing.T) {
 	m.requireRefreshToken(grammarLoginEmail)
 }
 
-// A machine without remote.key reads no server and names none, even with a
-// servers.json whose server holds the name (PATCHES 17).
-func TestOAuthAddOnAKeylessMachineReadsNoServer(t *testing.T) {
-	m := newGrammarMachine(t, false)
-	box := startGrammarBox(t, "home")
-	plantDeadCopy(box, "work")
-	boxesHere(t, config.Box{Name: "home", Address: box.URL, AdminToken: "t"})
-	t.Setenv("SUBROUTER_CODEX_SERVER", "home")
+// A machine without a box is told of none (PATCHES 17).
+func TestOAuthAddOnAMachineWithoutABoxNamesNone(t *testing.T) {
+	m := newGrammarMachine(t)
 	out, err := m.run("sr", "claude", "addr", "work")
 	if err != nil {
 		t.Fatalf("add: %v\n%s", err, out)
 	}
-	if seen := box.seen(); len(seen) > 0 {
-		t.Fatalf("a keyless add reached the server: %v\n%s", seen, out)
-	}
 	if named := regexp.MustCompile(`(^|[^a-z])(server|remote|move)([^a-z]|$)`).FindString(strings.ToLower(out)); named != "" {
-		t.Fatalf("a keyless add named the remote via %q:\n%s", named, out)
+		t.Fatalf("the add named a box via %q:\n%s", named, out)
 	}
 	m.requireRefreshToken("work")
 }
@@ -275,7 +266,7 @@ func TestOAuthAddOnAKeylessMachineReadsNoServer(t *testing.T) {
 // A setup-token add is unchanged: it is copied to the selected server, as
 // before, and never moved to a server that holds its name.
 func TestSetupTokenAddIgnoresAServerHoldingItsName(t *testing.T) {
-	m := newGrammarMachine(t, true, "home", "box2") // home is the default
+	m := newGrammarMachine(t, "home", "box2") // home is the default
 	m.boxes["box2"].plant("st")
 	out, err := m.run("sr", "claude", "add", "st")
 	if err != nil {
@@ -297,7 +288,7 @@ func TestSetupTokenAddIgnoresAServerHoldingItsName(t *testing.T) {
 // login goes, and it goes there: to the server holding its name, not to the
 // selected one.
 func TestOAuthAddUnderASelectedServerSaysWhereItGoes(t *testing.T) {
-	m := newGrammarMachine(t, true, "home", "box2") // home is the default
+	m := newGrammarMachine(t, "home", "box2") // home is the default
 	plantDeadCopy(m.boxes["box2"], "work")
 	out, err := m.run("sr", "add", "claude", "work", "--oauth")
 	if err != nil {

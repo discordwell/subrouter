@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
-	"github.com/discordwell/subrouter/internal/config"
 )
 
 // The owner's names, one dropped letter apart.
@@ -133,7 +132,7 @@ func TestClaudeAddToASelectedServerAsksFirst(t *testing.T) {
 		{"add", "claude", droppedLetter, "--oauth"},
 	} {
 		t.Run(strings.Join(args, " ")+", no terminal", func(t *testing.T) {
-			m := newGrammarMachine(t, true, "home", "box2") // home is the default
+			m := newGrammarMachine(t, "home", "box2") // home is the default
 			plantDeadCopy(m.boxes["box2"], serverHeldName)
 			before := m.claudeInvocations()
 			out, err := m.run("sr", args...)
@@ -153,7 +152,7 @@ func TestClaudeAddToASelectedServerAsksFirst(t *testing.T) {
 	}
 
 	t.Run("Enter, --oauth", func(t *testing.T) {
-		m := newGrammarMachine(t, true, "home", "box2")
+		m := newGrammarMachine(t, "home", "box2")
 		plantDeadCopy(m.boxes["box2"], serverHeldName)
 		out, err := m.runAnswering("\n", "add", "claude", droppedLetter, "--oauth")
 		if err != nil {
@@ -184,7 +183,7 @@ func TestClaudeAddOneCharacterFromALocalProfileAsksFirst(t *testing.T) {
 		"If it is a new account, add --new.", droppedLetter, serverHeldName)
 
 	t.Run("y signs the existing profile in again", func(t *testing.T) {
-		m := newGrammarMachine(t, false)
+		m := newGrammarMachine(t)
 		m.addOAuthProfile(serverHeldName)
 		// The stub's login writes this access token; a re-auth must see a new one.
 		writeCredentialAsClaudeCode(t, serverHeldName, "sk-ant-oat01-dead", "sk-ant-ort01-dead", time.Now().Add(-time.Hour))
@@ -201,7 +200,7 @@ func TestClaudeAddOneCharacterFromALocalProfileAsksFirst(t *testing.T) {
 
 	for _, answer := range []string{"", "maybe\n"} {
 		t.Run(fmt.Sprintf("answer %q", answer), func(t *testing.T) {
-			m := newGrammarMachine(t, false)
+			m := newGrammarMachine(t)
 			m.addOAuthProfile(serverHeldName)
 			before := m.claudeInvocations()
 			out, err := m.runAnswering(answer, "claude", "addr", droppedLetter)
@@ -226,7 +225,7 @@ func TestClaudeAddOneCharacterFromALocalProfileAsksFirst(t *testing.T) {
 		{"setup token on stdin", testSetupToken + "\n", []string{"claude", "add", droppedLetter, "--token", "-"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			m := newGrammarMachine(t, false)
+			m := newGrammarMachine(t)
 			m.addOAuthProfile(serverHeldName)
 			before := m.claudeInvocations()
 			var out string
@@ -251,7 +250,7 @@ func TestClaudeAddOneCharacterFromALocalProfileAsksFirst(t *testing.T) {
 // On a name this machine already holds, in any case, it is an error that says
 // so, since the add would sign that profile in again.
 func TestClaudeAddNewSkipsTheQuestionAndRefusesAnExistingName(t *testing.T) {
-	m := newGrammarMachine(t, false)
+	m := newGrammarMachine(t)
 	m.addOAuthProfile(serverHeldName)
 	for _, args := range [][]string{
 		{"claude", "addr", droppedLetter, "--new"},
@@ -350,20 +349,12 @@ func TestClaudeAddNamesTheNearestByMachineThenBox(t *testing.T) {
 	})
 }
 
-// A machine with no remote.key reads no server and names none, even with a
-// servers.json whose server holds a near name (PATCHES 17).
-func TestClaudeAddOnAKeylessMachineChecksOnlyThisMachine(t *testing.T) {
-	m := newGrammarMachine(t, false)
-	box := startGrammarBox(t, "home")
-	plantDeadCopy(box, serverHeldName)
-	boxesHere(t, config.Box{Name: "home", Address: box.URL, AdminToken: "t"})
-	t.Setenv("SUBROUTER_CODEX_SERVER", "home")
+// A machine without a box has nobody to ask for a near name.
+func TestClaudeAddOnAMachineWithoutABoxAsksNobody(t *testing.T) {
+	m := newGrammarMachine(t)
 	out, err := m.run("sr", "claude", "addr", droppedLetter)
 	if err != nil {
 		t.Fatalf("add: %v\n%s", err, out)
-	}
-	if seen := box.seen(); len(seen) > 0 {
-		t.Fatalf("a keyless add reached the server: %v", seen)
 	}
 	m.requireRefreshToken(droppedLetter)
 }
@@ -392,7 +383,7 @@ func TestCodexAddPinOneCharacterFromAStoredLoginAsksFirst(t *testing.T) {
 			`warning: "` + typo + `" is one character from "fresh@example.com", a Codex account on this machine; the login must sign in as "` + typo + `", as typed.`, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			m := newGrammarMachine(t, false)
+			m := newGrammarMachine(t)
 			m.plantCodexAccount("fresh@example.com")
 			var out string
 			var err error
@@ -428,7 +419,7 @@ func TestCodexAddPinOneCharacterFromAStoredLoginAsksFirst(t *testing.T) {
 	// A pin that is a stored login, in any case, or two characters from one,
 	// asks nothing.
 	for _, pin := range []string{"FRESH@example.com", "frsh@exmple.com"} {
-		m := newGrammarMachine(t, false)
+		m := newGrammarMachine(t)
 		m.plantCodexAccount("fresh@example.com")
 		out, _ := m.runAnswering("", "codex", "add", pin)
 		if strings.Contains(out, "one character from") {
@@ -574,7 +565,7 @@ func TestClaudeAddNewOnANameAServerHoldsIsRefused(t *testing.T) {
 			[]string{"claude", "addr", serverHeldName, "--new"}},
 		{"claude add --oauth", func(t *testing.T) *grammarMachine { return noDefaultMachine(t, "home", "box2") },
 			[]string{"claude", "add", "--new", serverHeldName, "--oauth"}},
-		{"add claude --oauth, a server selected", func(t *testing.T) *grammarMachine { return newGrammarMachine(t, true, "home", "box2") },
+		{"add claude --oauth, a server selected", func(t *testing.T) *grammarMachine { return newGrammarMachine(t, "home", "box2") },
 			[]string{"add", "claude", serverHeldName, "--oauth", "--new"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

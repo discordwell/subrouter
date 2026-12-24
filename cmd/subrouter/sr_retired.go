@@ -13,7 +13,7 @@ package main
 //
 // The old spellings are not kept as aliases -- that would re-create the
 // divergence. A retired spelling prints ONE line naming its replacement and
-// does nothing else. On a keyless machine (PATCHES 17) a retired spelling that
+// does nothing else. On a machine without a box (PATCHES 17) a retired spelling that
 // named a server is left to fail exactly as a typo does, so the pointer never
 // teaches that a remote exists.
 
@@ -68,14 +68,14 @@ func retiredSpellingError(program string, args []string) error {
 		return nil
 	}
 	verb := strings.ToLower(strings.TrimSpace(args[0]))
-	if now := goneWords[verb]; now != "" && remoteUnlocked() {
+	if now := goneWords[verb]; now != "" && knowsABox() {
 		return goneWordError(fmt.Sprintf("`%s %s` is gone. Now: %s", program, verb, now))
 	}
 	switch verb {
 	case "shove":
-		// A move reaches a server by definition. Keyless, `shove` stays the
+		// A move reaches a server by definition. Without one, `shove` stays the
 		// unknown command it is to every other caller.
-		if !remoteUnlocked() {
+		if !knowsABox() {
 			return nil
 		}
 		name, server := retiredNameAndScope(args[1:])
@@ -144,7 +144,7 @@ func (r srRunner) retiredScope(token string) (scope string, server string, ok bo
 	if lower == "local" {
 		return "local", "", true
 	}
-	if !remoteUnlocked() {
+	if !knowsABox() {
 		return "", "", false
 	}
 	if lower == "remote" {
@@ -168,10 +168,10 @@ func (r srRunner) retiredScopedAdd(program string, args []string) error {
 	}
 	// `sr add claude <name> --server <s>` (and `sr claude add …`, which folds
 	// into it) was the old flag spelling of `sr add <s> claude <name>`: sign in
-	// here, then move. It gets the same pointer. Keyless, the flag does not
-	// exist, so it is left to parseClaudeAddArgs's `unknown option "--server"`.
+	// here, then move. It gets the same pointer. Without a box it is
+	// left to parseClaudeAddArgs's `unknown option "--server"`.
 	if claudeProviderWords[strings.ToLower(args[1])] && hasServerFlag(args[2:]) {
-		if !remoteUnlocked() {
+		if !knowsABox() {
 			return nil
 		}
 		rest, server := takeServerFlag(args[2:])
@@ -200,9 +200,9 @@ func (r srRunner) retiredScopedAdd(program string, args []string) error {
 		}
 	}
 	// "Keep it on this machine" in upstream's grammar is the environment
-	// override, and only a keyed machine can have anything else.
+	// override, and only a machine with a box can have anything else.
 	localPrefix := ""
-	if remoteUnlocked() {
+	if knowsABox() {
 		localPrefix = "SUBROUTER_CODEX_SERVER=local "
 	}
 	switch {
@@ -251,10 +251,7 @@ func (r srRunner) retiredScopedRemove(program, verb string, args []string) error
 		if arg != "--server" && !strings.HasPrefix(arg, "--server=") {
 			continue
 		}
-		// The flag does not exist on a keyless machine (PATCHES 17): refused as
-		// an unknown flag, naming nothing -- and before upstream's `remove`,
-		// which would otherwise remove the LOCAL account the name matches.
-		if !remoteUnlocked() {
+		if !knowsABox() {
 			return errors.New("unknown flag: --server")
 		}
 		rest, server := takeServerFlag(args[1:])
@@ -285,9 +282,9 @@ func (r srRunner) retiredScopedRemove(program, verb string, args []string) error
 		return retiredError(program, typed, program+" claude remove "+name)
 	}
 	// "Keep it on this machine" in upstream's grammar is the environment
-	// override, and only a keyed machine can have anything else.
+	// override, and only a machine with a box can have anything else.
 	prefix := ""
-	if remoteUnlocked() {
+	if knowsABox() {
 		prefix = "SUBROUTER_CODEX_SERVER=local "
 	}
 	return retiredError(program, typed, prefix+program+retiredRemovalVerb(provider)+name)

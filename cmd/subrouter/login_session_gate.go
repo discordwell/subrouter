@@ -133,18 +133,12 @@ func mainVerbAllowedInEndedSession(program string, args []string) bool {
 }
 
 // runnerVerbAllowedInEndedSession judges a verb runForProgram hands to
-// srRunner.run, by run's list and after run's fold. A remote verb on a
-// keyless machine passes: run answers it as a typo before its own gate, and a
-// refusal here would name a remote command on a machine that must name none
-// (PATCHES 17).
+// srRunner.run, by run's list and after run's fold.
 func runnerVerbAllowedInEndedSession(args []string) bool {
 	args, err := foldAccountGrammar("sr", args)
 	if err != nil {
 		// A spelling that names both providers is refused as a usage error,
 		// before anything runs.
-		return true
-	}
-	if len(args) > 0 && !remoteUnlocked() && isRemoteCommand(args[0]) {
 		return true
 	}
 	return srVerbAllowedInEndedSession(args)
@@ -178,7 +172,7 @@ func refuseInUnusableLoginSession(program string, args []string, allowed func([]
 // daemon here, or "" when it would. srRunner.run hands `status` to cloudStatus
 // on team or hosted credential storage, before the daemon view is ever
 // reached, so there the refusal must not send the user to it. A file read
-// (cloud.json, the remote key): nothing here needs the login services.
+// (cloud.json): nothing here needs the login services.
 func statusAsksElsewhere() string {
 	config, err := cloudModeConfig()
 	if err != nil {

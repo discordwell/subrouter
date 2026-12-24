@@ -103,7 +103,7 @@ All at once: sr codex migrate-isolation
 
 `sr status --json` gives the reason as `not_serving_reason`. It is `personal-login` for your own login, which a switch or `sr import` made, and `legacy` for a record stored before isolated logins. It is `shares-personal-login` for an isolated or attested record whose chain `~/.codex` holds. Run the `sr codex add <email>` the line names, or `sr codex migrate-isolation` for every such record at once. Each is a browser login. `sr list` marks such a record `(not serving)`, and `sr doctor` and `sr codex isolation-check` print the same lines (§136). Codex renews your own login, and no `sr` command does.
 
-A Codex row whose credential fails shows a footnote with its repair: `re-add with: sr codex add <login email>` for a local login, `re-add with: sr add-key` for an OpenAI key, and `re-add with: sr add-key --provider <p>` for another provider's key. For a login on a server the command is typed on this machine too, as `SUBROUTER_CODEX_SERVER=box sr codex add <login email>`. For a server's key a machine with `remote.key` says `re-add on that server with: …`.
+A Codex row whose credential fails shows a footnote with its repair: `re-add with: sr codex add <login email>` for a local login, `re-add with: sr add-key` for an OpenAI key, and `re-add with: sr add-key --provider <p>` for another provider's key. For a login on a server the command is typed on this machine too, as `SUBROUTER_CODEX_SERVER=box sr codex add <login email>`. For a server's key it says `re-add on that server with: …`.
 
 ### Read the router's verdict
 
@@ -313,7 +313,7 @@ These commands change state that every running client depends on, or spend somet
 | bare `sr` | Ends at a `Switch to (#):` prompt. A digit and Enter switch your active account. | `sr status </dev/null`, or `srq`. |
 | `sr switch`, `sr g`, `sr gui`, `sr pick`, or the prompt's digit, on a Codex pool account | Exports that pool login into `~/.codex/auth.json`, which takes the record out of serving (§23). When `~/.codex` held another pool account's login, the switch first copies it into that account's record, unless that record's own login is newer, which takes that one out too. The switch prints a line for each record that stopped serving, the copied-over one even when the switch is then refused, unless this machine's daemon serves another account store or the CLI cannot tell (§136). | Leave pool accounts in the pool. Give a demoted one its own login with the `sr codex add <email>` its line names, or run `sr codex migrate-isolation` for several. |
 | `sr setup` | Installs the daemon, mints a proxy token, and can point Claude Code and Codex at the daemon in their config files. Those files override `claude-route`, and the `claude-route` launches they do not override get 401. | `install-daemon` and `claude-route`. See [Fix 401s after `sr setup`](#fix-401s-after-sr-setup). |
-| `sr storage`, `sr login`, `sr logout` | Rewrite `cloud.json` or the Codex config that clients read. | Run them in an isolated home first, with its own `remote.key` (below). |
+| `sr storage`, `sr login`, `sr logout` | Rewrite `cloud.json` or the Codex config that clients read. | Run them in an isolated home first (below). |
 | `subrouter serve` by hand | Starts a second daemon against the same store. | `deploy-laptop.sh`. |
 | `sr daemon restart`, `sr daemon stop` | Restart or boot out the LaunchAgent outside `deploy-laptop.sh`'s lock, route checks, and rollback. On a supervised job, a restart also closes the port and the Claude socket. | `deploy-laptop.sh`, with `--restart-supervisor` when the supervisor itself must restart. |
 | `sr cleanup --purge --yes` | Removes the daemon and deletes every local credential. Each account then needs a new browser login. | `sr cleanup --yes` keeps the credentials. |
@@ -332,15 +332,6 @@ go build -o /tmp/sr-try ./cmd/subrouter
 t=$(mktemp -d)
 env -u CODEX_HOME -u SUBROUTER_CLOUD_CONFIG SUBROUTER_STATE_DIR=$t/state HOME=$t CLAUDE_CONFIG_DIR=$t/claude /tmp/sr-try setup --plan --storage local
 ```
-
-`sr storage`, `sr login`, `sr logout`, and `sr box` are remote commands (§17). The build hides them until it finds a `remote.key` in `codex/` under `SUBROUTER_STATE_DIR`, so a key under the isolated `HOME` does not count. Give the isolated store a key of its own:
-
-```bash
-mkdir -p $t/state/codex && (umask 077; head -c 32 /dev/urandom | base64 > $t/state/codex/remote.key)
-env -u CODEX_HOME -u SUBROUTER_CLOUD_CONFIG SUBROUTER_STATE_DIR=$t/state HOME=$t CLAUDE_CONFIG_DIR=$t/claude /tmp/sr-try server list
-```
-
-`server list` then prints `No servers configured`. Without the key, it fails with `unknown account command "server"`.
 
 ## Query the daemon
 
@@ -562,8 +553,6 @@ A box is a second daemon on an always-on Linux machine. The laptop ranks the box
 
 [ops/deploy/lightsail/GUIDE.md](deploy/lightsail/GUIDE.md) creates the box, installs this fork on it, measures it, and moves it to a bigger or smaller plan. [ops/deploy/lightsail/README.md](deploy/lightsail/README.md) says how to deploy an upgrade. The box serves its private listener on its tailnet address, port 31415, and a TLS public listener on port 31416. The public listener shows the internet no admin route unless the box says so (`public_admin`).
 
-The laptop needs a `remote.key` before its daemon sends turns to a box and before `sr box` and `sr claude move` exist ([GETTING-STARTED.md](GETTING-STARTED.md), "Unlock the remote commands"). The box needs none, since it only serves.
-
 ### Mint tokens on the box
 
 Named access tokens give each caller its own secret, role, and expiry, and each request logs `caller=<name>` (§43). Mint them on the box. Pass the `--sessions` path the box's daemon runs with, which is `SUBROUTER_SESSIONS` in `/etc/default/subrouter`:
@@ -611,8 +600,6 @@ Take the pin only from bootstrap's output or from the box itself, never from the
 Any peer that has been quiet for 10 seconds must answer `/_subrouter/health` before a turn goes to it. One that takes the check and does not answer it, as a box that stops itself when idle, is skipped for 30 seconds, and no turn is held for it (§132).
 
 A client pinned to an account (`X-Subrouter-Account`) that this daemon does not have is sent to the peers, each in turn, until one holds it. A pin to a local account never leaves the laptop. When the peer that holds it refuses the connection, the pinned turn is held until it is back (§124).
-
-No box of the file arms without `remote.key`.
 
 ### Give a client machine both boxes
 
@@ -706,7 +693,7 @@ When a box is found down, each of its chats becomes a refugee. It goes to anothe
 
 None of the above helps when the supervisor is not running: a Claude Code session talks only to the daemon's socket. `subrouter standby` (§79.3) is a second process for that case. It waits on the lock of the Claude socket. When the supervisor lets go of the lock, the stand-in binds the same path, holds new requests for 30 seconds in case the daemon comes straight back, and after that sends turns to a box. It gives the path back when the supervisor asks for it and the daemon has answered ready 3 times in a row. `ops/deploy/macos/install-standby.sh` runs it as its own LaunchAgent, `ai.manaflow.subrouter-standby` (§79.5).
 
-It needs the peers file, one `membership` token for each box in `~/.subrouter/standby-tokens/<box name>` (mode 0600, §79.2), the remote gate's key (§17), and a supervisor that waits for the socket's lock: `claude_socket_waits_for_lock` in `supervisor-status`. Beside an older supervisor it stays disarmed and touches nothing.
+It needs the peers file, one `membership` token for each box in `~/.subrouter/standby-tokens/<box name>` (mode 0600, §79.2), and a supervisor that waits for the socket's lock: `claude_socket_waits_for_lock` in `supervisor-status`. Beside an older supervisor it stays disarmed and touches nothing.
 
 Install it from the checkout. Mint one `membership` token on each box (see [Mint tokens on the box](#mint-tokens-on-the-box)) and give it to the stand-in through standard input, so it never shows on screen or in your shell's history:
 
@@ -718,7 +705,7 @@ bash ops/deploy/macos/install-standby.sh status
 bash ops/deploy/macos/install-standby.sh uninstall                       # turns it off; the tokens stay
 ```
 
-`install` copies the build to `~/.subrouter/standby/subrouter-standby`, which no deploy of the daemon replaces, and loads the job with the daemon's own settings, read from the daemon's plist. First it asks the build, with `subrouter standby --check`, whether the stand-in would arm, and refuses with one line when it would not: the gate is locked, the peers file is missing, no supervisor answers, or the supervisor lacks `claude_socket_waits_for_lock` and must be restarted on a newer build first. A box without a token is a warning. Run `install` again with a new build to upgrade; it refuses while the stand-in holds the socket, because the restart would cut every session it carries. It adds the job to the watchdog's list (§81), and `uninstall` takes it off. `status` shows the job, the copy's sha256, the state, each box's token word and last day (`renew_soon` in the last 7 days, `lapsed` after), the age of the saved `policy_limits` answer, and whether the watchdog watches the job. Its log is `~/Library/Logs/subrouter-standby.log`.
+`install` copies the build to `~/.subrouter/standby/subrouter-standby`, which no deploy of the daemon replaces, and loads the job with the daemon's own settings, read from the daemon's plist. First it asks the build, with `subrouter standby --check`, whether the stand-in would arm, and refuses with one line when it would not: the peers file is missing, no supervisor answers, or the supervisor lacks `claude_socket_waits_for_lock` and must be restarted on a newer build first. A box without a token is a warning. Run `install` again with a new build to upgrade; it refuses while the stand-in holds the socket, because the restart would cut every session it carries. It adds the job to the watchdog's list (§81), and `uninstall` takes it off. `status` shows the job, the copy's sha256, the state, each box's token word and last day (`renew_soon` in the last 7 days, `lapsed` after), the age of the saved `policy_limits` answer, and whether the watchdog watches the job. Its log is `~/Library/Logs/subrouter-standby.log`.
 
 ```bash
 cat ~/.subrouter/standby-state.json                                          # its state, written at each change
@@ -915,7 +902,7 @@ A session that went to a chosen account stays there, as every warm session does.
 
 **A pinned launch, `claude <account>`, is refused before it starts.** On this build, a pin to a Claude account on this Mac must name the identity account. `claude-route status` shows which account that is.
 
-**`sr box` or `sr claude move` is missing.** This Mac holds no `remote.key` (§17). That is the intended state without a box.
+**`sr --help` does not name `sr box` or `sr claude move`.** This Mac knows no box (§17). `sr box add` works all the same.
 
 **A script says launchd refused to answer, or `sr` fails on the Keychain or TLS in an old terminal.** The terminal outlived a logout (§47). Open a new Terminal.app window.
 
@@ -952,7 +939,6 @@ A session that went to a chosen account stays there, as every warm session does.
 | `~/bin/subrouter-supervisor` | The supervisor, under supervised mode. |
 | `~/bin/subrouter.bak-<stamp>` | Builds that deploys replaced. |
 | `~/.subrouter/` | The store, with the accounts, `sessions.json`, `peer-holds.json`, and the sockets. |
-| `~/.subrouter/codex/remote.key` | The remote gate (§17). |
 | `~/.subrouter/claude.sock` | The daemon's Claude socket. |
 | `~/.subrouter/control.sock` | How `sr` gives the daemon a command, whatever address it listens on. Root and the daemon's own user get in with no token. It takes no turns. On a box it is in the service's state folder, so `sudo sr status` works there. |
 | `~/.subrouter/supervisor.sock` | The supervisor's control socket. |
@@ -1021,7 +1007,7 @@ Boxes and turns count within two seconds, the rest with the next worker: a deplo
 
 A new `token` is taken at once. Each one before it stays good on this machine until the next worker starts, and then the agents that run with it are refused. So to end a token that leaked, ask for a new worker with the command that `sr config set token` prints. Without a `token` in the file, a misspelt key included, every program on this machine gets turns at once with none.
 
-To cut a box off, take its entry out of the file (`sr box remove <name>`) or blank its `token`. Nothing goes there from then on, and with a blank `token` `sr config set` and `sr box` write nothing until it has one again. A slip in its entry, such as a wrong pin, cuts nothing until the daemon starts again.
+To cut a box off, take its entry out of the file (`sr box remove <name>`) or blank its `token`. Nothing goes there from then on, and with a blank `token` `sr config set` and `sr box` write nothing until it has one again. That is the only way to take a machine off its boxes: `remote.key` is read no more, so a machine that lost its key uses the boxes of its file. A slip in its entry, such as a wrong pin, cuts nothing until the daemon starts again.
 
 An unknown key or a bad value is named, and its default counts. `sr config set` and `sr box` then write nothing until it is corrected, since they would drop it. Behind another program that writes the file they wait ten seconds and say so. While the file cannot be read at all, or is gone, the running daemon goes on with what it read last, and a new worker starts on the last good copy (`config.last-good.json`). A change while it is gone begins with that copy, so to begin anew remove both. `sr status`, `sr doctor` and `settings` in the health body say so. Without a copy, a file that cannot be read stops the start. Until the supervisor reads the file itself, an address that the service opens is served beside the file's, and it opens the Claude socket that its own environment names.
 

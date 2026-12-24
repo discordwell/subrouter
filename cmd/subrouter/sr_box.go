@@ -33,7 +33,8 @@ const boxUsage = "usage: sr box\n" +
 	"       sr box status <name>\n" +
 	"       sr box add <name> --address <https://host:port> --pin <sha256> [--near <Tailscale address>]\n" +
 	"              [--token-file <file|->] [--admin-token-file <file|->] [--shares-clients[=false]] [--keep-tokens]\n" +
-	"       sr box remove <name>"
+	"       sr box remove <name>\n" +
+	"To keep a box in config.json and send it nothing, make its token \"\" there. sr writes nothing to the file until it has one again."
 
 func (r srRunner) box(ctx context.Context, args []string) error {
 	usage := errors.New(boxUsage)

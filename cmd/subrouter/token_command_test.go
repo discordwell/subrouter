@@ -236,14 +236,14 @@ func TestTokenListMarksTokensToRenew(t *testing.T) {
 	}
 }
 
-// The token verbs run on the box, which usually holds no remote.key, so its
+// The token verbs run on the box, which usually knows no other box, so its
 // help is the stripped one. A help line that said "server" would be filtered
 // out there as remote surface and the operator would never see the verbs.
-func TestTokenVerbsSurviveTheKeylessHelp(t *testing.T) {
+func TestTokenVerbsAreInTheHelpWithoutABox(t *testing.T) {
 	help := stripRemoteHelp(usageText("subrouter"), "subrouter")
 	for _, verb := range []string{"token mint", "token list", "token revoke"} {
 		if !strings.Contains(help, "subrouter "+verb) {
-			t.Errorf("keyless help lacks %q:\n%s", verb, help)
+			t.Errorf("the help lacks %q:\n%s", verb, help)
 		}
 	}
 }

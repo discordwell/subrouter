@@ -102,13 +102,12 @@ func tailscaleOffline(t *testing.T) {
 	t.Setenv(tailscaleBinaryEnv, binary)
 }
 
-// peerStatusMachine is a scratch machine holding the remote key and one local
+// peerStatusMachine is a scratch machine holding one local
 // account. Its state root is its own even when the shell exports
 // SUBROUTER_STATE_DIR: these tests write servers.json.
 func peerStatusMachine(t *testing.T) accounts.CodexStore {
 	t.Helper()
-	isolateGate(t)
-	unlockRemoteGateForTest(t)
+	ownHome(t)
 	t.Setenv("COLUMNS", "200")
 	store := accounts.DefaultCodexStore()
 	seedLocalAPIKeyAccount(t, store)

@@ -102,12 +102,6 @@ func foldAccountGrammar(program string, args []string) ([]string, error) {
 		named[provider] = true
 	}
 	if named["codex"] && named["claude"] {
-		// A keyless machine has no --server (PATCHES 17), and the refusal
-		// would echo it: the flag is a typo there, as it is in the spelling
-		// that names one provider.
-		if !remoteUnlocked() && hasServerFlag(typed) {
-			return nil, errors.New("unknown flag: --server")
-		}
 		return nil, namesBothProvidersError(program, typed)
 	}
 	return args, nil
@@ -236,7 +230,7 @@ func isClaudeCommandWordAsTyped(word string) bool {
 // A "did you mean" offers only a command the dispatch would accept here:
 // its candidates are the tables above, less every word no help text this
 // machine shows names. That drops aliases (ls, rm, use), internal
-// verbs (breadcrumbs, why) and, on a machine with no remote.key, every remote
+// verbs (breadcrumbs, why) and, on a machine without a box, every remote
 // command and server-only Claude verb, which the shown help strips (PATCHES
 // 17). A suggestion is only ever printed; nothing runs it.
 

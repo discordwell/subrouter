@@ -64,6 +64,9 @@ func (w *worker) readSettings() error {
 	for _, problem := range append(problems, w.besideTheFile(settings)...) {
 		slog.Warn("config.json: " + problem)
 	}
+	if len(settings.Boxes) > 0 {
+		slog.Info("this machine uses its boxes, with a remote.key or without one; `sr box remove <name>` takes one off", "boxes", strings.Join(boxNames(settings.Boxes), " "))
+	}
 	*w.addr, *w.publicAddr = settings.Listen, settings.PublicListen
 	if *w.publicAddr == "" && w.publicHanded {
 		*w.publicAddr = w.opened.public
@@ -142,6 +145,13 @@ func (w *worker) settingsReport() proxy.SettingsReport {
 	report.Waiting = config.Differ(runs, now)
 	report.Settings = runs.Masked()
 	return report
+}
+
+func boxNames(boxes []config.Box) (names []string) {
+	for _, box := range boxes {
+		names = append(names, box.Name)
+	}
+	return names
 }
 
 // boxes are the machines that this one knows, as they stand now.

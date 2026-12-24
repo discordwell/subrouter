@@ -11,7 +11,7 @@
 #
 # It runs a scratch supervisor job (label test.subrouter.sbrehearsal.<pid>.sup,
 # its worker on 127.0.0.1:31496, its Claude socket <scratch-dir>/run.<pid>/claude.sock)
-# with a home, a state dir and a remote.key of its own, and installs a scratch
+# with a home and a state dir of its own, and installs a scratch
 # stand-in beside it with install-standby.sh. A probe asks the socket path for
 # its health every 50 ms and notes who answered. Then:
 #   1. it boots the supervisor's job out: the path's owner goes from the daemon
@@ -216,7 +216,6 @@ echo "== stand-in rehearsal: $SUP and $SB, in $S"
 echo "   load average: $(sysctl -n vm.loadavg)"
 [ "$(lc managername 2>&1)" = Aqua ] || { failed "this shell is not in the logged-in GUI session (launchctl managername is not Aqua); run it from a Terminal.app window"; exit 1; }
 
-head -c 32 /dev/urandom | base64 > "$STATE/codex/remote.key" && chmod 600 "$STATE/codex/remote.key"
 mkdir -p "$STATE/standby-tokens" && chmod 700 "$STATE/standby-tokens"
 n=0
 for f in "$TOKENS_IN"/*; do

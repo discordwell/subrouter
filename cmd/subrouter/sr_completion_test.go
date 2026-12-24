@@ -24,7 +24,6 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
-	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/proxy"
 	"github.com/discordwell/subrouter/internal/storepath"
 )
@@ -52,7 +51,7 @@ func TestCompletionPrintsAScriptForTheProgramTyped(t *testing.T) {
 		{"subrouter", "bash", []string{`< <(subrouter __complete "${COMP_WORDS[@]:1:COMP_CWORD}"`, "\ncomplete -F _subrouter subrouter\n"}},
 	} {
 		t.Run(tc.program+" "+tc.shell, func(t *testing.T) {
-			m := newGrammarMachine(t, false)
+			m := newGrammarMachine(t)
 			out, err := m.run(tc.program, "completion", tc.shell)
 			if err != nil {
 				t.Fatalf("%v\n%s", err, out)
@@ -76,7 +75,7 @@ func TestCompletionPrintsAScriptForTheProgramTyped(t *testing.T) {
 // `sr completion` with no shell, another word or more words is a usage error
 // that names the two shells, and prints nothing else.
 func TestCompletionWithoutOneOfItsShellsIsAUsageError(t *testing.T) {
-	m := newGrammarMachine(t, false)
+	m := newGrammarMachine(t)
 	for _, tc := range []struct {
 		program string
 		args    []string
@@ -103,7 +102,7 @@ func TestCompletionWithoutOneOfItsShellsIsAUsageError(t *testing.T) {
 // under the programs that have it; `cx` does not dispatch it, so it is not
 // offered there.
 func TestMistypedCompletionNamesIt(t *testing.T) {
-	m := newGrammarMachine(t, false)
+	m := newGrammarMachine(t)
 	for _, program := range []string{"sr", "subrouter"} {
 		_, err := m.run(program, "completoin", "zsh")
 		if want := `unknown command "completoin". Did you mean: ` + program + ` completion`; err == nil || err.Error() != want {
@@ -117,7 +116,7 @@ func TestMistypedCompletionNamesIt(t *testing.T) {
 
 // `sr codex completion` is the real Codex CLI's own command, as before.
 func TestCodexCompletionStaysTheRealCodexCLIs(t *testing.T) {
-	m := newGrammarMachine(t, false)
+	m := newGrammarMachine(t)
 	if out, err := m.run("sr", "codex", "completion", "zsh"); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
@@ -130,7 +129,7 @@ func TestCodexCompletionStaysTheRealCodexCLIs(t *testing.T) {
 // Each shell that is here accepts its script. Nothing runs it: the Go tests
 // never drive a shell's completion machinery.
 func TestCompletionScriptsParse(t *testing.T) {
-	m := newGrammarMachine(t, false)
+	m := newGrammarMachine(t)
 	for _, shell := range []string{"bash", "zsh"} {
 		t.Run(shell, func(t *testing.T) {
 			path, err := exec.LookPath(shell)
@@ -154,14 +153,14 @@ func TestCompletionScriptsParse(t *testing.T) {
 
 // completionMachine is a machine holding Claude profiles work and personal,
 // a Codex account whose stored key is not its email (PATCHES §87), and a
-// daemon that serves one more of each, with servers box and home when keyed.
-func completionMachine(t *testing.T, keyed bool) *grammarMachine {
+// daemon that serves one more of each, with servers box and home when boxed.
+func completionMachine(t *testing.T, boxed bool) *grammarMachine {
 	t.Helper()
 	var m *grammarMachine
-	if keyed {
-		m = newGrammarMachine(t, true, "box", "home")
+	if boxed {
+		m = newGrammarMachine(t, "box", "home")
 	} else {
-		m = newGrammarMachine(t, false)
+		m = newGrammarMachine(t)
 	}
 	m.addSetupTokenProfile("work")
 	m.addSetupTokenProfile("personal")
@@ -186,7 +185,7 @@ var (
 // command takes, filtered by the word being completed; a position it does not
 // know offers nothing.
 func TestCompleteOffersWhatEachPositionTakes(t *testing.T) {
-	keyed := completionMachine(t, true)
+	boxed := completionMachine(t, true)
 	for _, tc := range []struct {
 		words []string
 		want  []string
@@ -249,8 +248,8 @@ func TestCompleteOffersWhatEachPositionTakes(t *testing.T) {
 		{[]string{"claude", "remove", "codex", "w"}, nil},
 		{[]string{"zzzz", ""}, nil},
 	} {
-		if got := keyed.complete(tc.words...); !slices.Equal(got, tc.want) {
-			t.Errorf("keyed sr __complete %q = %q, want %q", tc.words, got, tc.want)
+		if got := boxed.complete(tc.words...); !slices.Equal(got, tc.want) {
+			t.Errorf("with a box, sr __complete %q = %q, want %q", tc.words, got, tc.want)
 		}
 	}
 }
@@ -263,7 +262,7 @@ func TestCompleteOffersWhatEachPositionTakes(t *testing.T) {
 // is not; an option typed as --opt=value is typed; and --email beside a
 // positional email, or --oauth beside --token, is refused by the parser.
 func TestCompleteOffersOnlyWhatTheDispatchTakes(t *testing.T) {
-	keyed := completionMachine(t, true)
+	boxed := completionMachine(t, true)
 	for _, tc := range []struct {
 		words []string
 		want  []string
@@ -301,18 +300,18 @@ func TestCompleteOffersOnlyWhatTheDispatchTakes(t *testing.T) {
 		// An add option that takes no value leaves the account slot open.
 		{[]string{"codex", "add", "--device-auth", "a"}, []string{"alice@example.com"}},
 	} {
-		if got := keyed.complete(tc.words...); !slices.Equal(got, tc.want) {
-			t.Errorf("keyed sr __complete %q = %q, want %q", tc.words, got, tc.want)
+		if got := boxed.complete(tc.words...); !slices.Equal(got, tc.want) {
+			t.Errorf("with a box, sr __complete %q = %q, want %q", tc.words, got, tc.want)
 		}
 	}
 
-	first := keyed.complete("")
+	first := boxed.complete("")
 	for _, want := range []string{"add", "claude", "codex", "completion", "remove", "box", "status", "switch"} {
 		if !slices.Contains(first, want) {
 			t.Errorf("the first word does not offer %q: %q", want, first)
 		}
 	}
-	codexVerbs := keyed.complete("codex", "")
+	codexVerbs := boxed.complete("codex", "")
 	for _, want := range []string{"add", "list", "remove", "switch", "reset", "isolation-check", "migrate-isolation"} {
 		if !slices.Contains(codexVerbs, want) {
 			t.Errorf("sr codex does not offer %q: %q", want, codexVerbs)
@@ -325,7 +324,7 @@ func TestCompleteOffersOnlyWhatTheDispatchTakes(t *testing.T) {
 	}{
 		{first, []string{"__complete", "ls", "rm", "use", "breadcrumbs", "why"}},
 		{codexVerbs, []string{"ls", "rm", "use", "login", "logout", "exec", "completion"}},
-		{keyed.complete("claude", ""), []string{"ls", "rm", "use", "upload"}},
+		{boxed.complete("claude", ""), []string{"ls", "rm", "use", "upload"}},
 	} {
 		for _, hidden := range tc.hidden {
 			if slices.Contains(tc.offered, hidden) {
@@ -340,8 +339,8 @@ func TestCompleteOffersOnlyWhatTheDispatchTakes(t *testing.T) {
 // which it refuses on this machine in any case and, on a browser login, on a
 // server. `sr claude addr --new w` offered work, an existing profile.
 func TestCompleteOffersNoNameAfterNew(t *testing.T) {
-	keyed := completionMachine(t, true)
-	keyed.daemon.peerNames = []proxy.PeerAccountName{{Peer: "box", Provider: accounts.ProviderClaude, Name: "boxed"}}
+	boxed := completionMachine(t, true)
+	boxed.daemon.peerNames = []proxy.PeerAccountName{{Peer: "box", Provider: accounts.ProviderClaude, Name: "boxed"}}
 	for _, words := range [][]string{
 		{"claude", "addr", "--new", ""},
 		{"claude", "addr", "--new", "w"},
@@ -350,8 +349,8 @@ func TestCompleteOffersNoNameAfterNew(t *testing.T) {
 		{"add", "claude", "--new", ""},
 		{"addr", "claude", "--new", "d"},
 	} {
-		if got := keyed.complete(words...); len(got) > 0 {
-			t.Errorf("keyed sr __complete %q = %q, want nothing", words, got)
+		if got := boxed.complete(words...); len(got) > 0 {
+			t.Errorf("with a box, sr __complete %q = %q, want nothing", words, got)
 		}
 	}
 	// Without --new the slot offers the names, and after it the other
@@ -363,8 +362,8 @@ func TestCompleteOffersNoNameAfterNew(t *testing.T) {
 		{[]string{"claude", "addr", "b"}, []string{"boxed"}},
 		{[]string{"add", "claude", "--new", "--"}, []string{"--oauth", "--setup-token", "--token"}},
 	} {
-		if got := keyed.complete(tc.words...); !slices.Equal(got, tc.want) {
-			t.Errorf("keyed sr __complete %q = %q, want %q", tc.words, got, tc.want)
+		if got := boxed.complete(tc.words...); !slices.Equal(got, tc.want) {
+			t.Errorf("with a box, sr __complete %q = %q, want %q", tc.words, got, tc.want)
 		}
 	}
 }
@@ -376,7 +375,7 @@ func TestCompleteOffersNoNameAfterNew(t *testing.T) {
 // own options. Completion offered the verbs and names there, because --new,
 // --token, --email and --server are add options it knows.
 func TestCompleteOffersNothingAfterAnOptionBeforeTheVerb(t *testing.T) {
-	keyed := completionMachine(t, true)
+	boxed := completionMachine(t, true)
 	for _, words := range [][]string{
 		{"claude", "--new", ""},
 		{"claude", "--new", "re"},
@@ -389,8 +388,8 @@ func TestCompleteOffersNothingAfterAnOptionBeforeTheVerb(t *testing.T) {
 		{"codex", "--device-auth", "re"},
 		{"codex", "--server", "b"},
 	} {
-		if got := keyed.complete(words...); len(got) > 0 {
-			t.Errorf("keyed sr __complete %q = %q, want nothing", words, got)
+		if got := boxed.complete(words...); len(got) > 0 {
+			t.Errorf("with a box, sr __complete %q = %q, want nothing", words, got)
 		}
 	}
 	// Right after the command word, the verbs are offered.
@@ -400,16 +399,16 @@ func TestCompleteOffersNothingAfterAnOptionBeforeTheVerb(t *testing.T) {
 		{[]string{"claude", "re"}, []string{"remove", "rename", "reset"}},
 		{[]string{"codex", "re"}, []string{"remove", "reset"}},
 	} {
-		if got := keyed.complete(tc.words...); !slices.Equal(got, tc.want) {
-			t.Errorf("keyed sr __complete %q = %q, want %q", tc.words, got, tc.want)
+		if got := boxed.complete(tc.words...); !slices.Equal(got, tc.want) {
+			t.Errorf("with a box, sr __complete %q = %q, want %q", tc.words, got, tc.want)
 		}
 	}
 }
 
-// On a machine with remote.key, an account slot also offers the names this
+// On a machine with a box, an account slot also offers the names this
 // machine's daemon says its peers hold (PATCHES §136), so `sr claude addr
 // <TAB>` offers a server's Claude accounts: the owner's typo was a name one
-// letter from one a server held. A machine without the key does not ask
+// letter from one a server held. A machine without a box does not ask
 // (PATCHES 17), and a daemon from before the route answers 404, which offers
 // what this machine holds, as before (TestCompleteOffersWhatEachPositionTakes).
 func TestCompleteOffersTheNamesServersHold(t *testing.T) {
@@ -418,8 +417,8 @@ func TestCompleteOffersTheNamesServersHold(t *testing.T) {
 		{Peer: "box", Provider: accounts.ProviderCodex, Name: "carol@example.com"},
 		{Peer: "box", Provider: accounts.ProviderClaude, Name: "work"},
 	}
-	keyed := completionMachine(t, true)
-	keyed.daemon.peerNames = peerNames
+	boxed := completionMachine(t, true)
+	boxed.daemon.peerNames = peerNames
 	for _, tc := range []struct {
 		words []string
 		want  []string
@@ -429,30 +428,28 @@ func TestCompleteOffersTheNamesServersHold(t *testing.T) {
 		{[]string{"remove", ""}, []string{"alice@example.com", "bob@example.com", "carol@example.com"}},
 		{[]string{"codex", "add", "c"}, []string{"carol@example.com"}},
 	} {
-		if got := keyed.complete(tc.words...); !slices.Equal(got, tc.want) {
-			t.Errorf("keyed sr __complete %q = %q, want %q", tc.words, got, tc.want)
+		if got := boxed.complete(tc.words...); !slices.Equal(got, tc.want) {
+			t.Errorf("with a box, sr __complete %q = %q, want %q", tc.words, got, tc.want)
 		}
 	}
-	if !keyed.daemon.sawMethod(http.MethodGet, proxy.PeerAccountNamesPath) {
-		t.Error("a keyed completion did not ask the daemon for its peers' names")
+	if !boxed.daemon.sawMethod(http.MethodGet, proxy.PeerAccountNamesPath) {
+		t.Error("a completion did not ask the daemon for its peers' names")
 	}
 
-	keyless := completionMachine(t, false)
-	keyless.daemon.peerNames = peerNames
-	if got := keyless.complete("claude", "addr", ""); !slices.Equal(got, claudeNamesHere) {
-		t.Errorf("keyless sr __complete claude addr '' = %q, want %q", got, claudeNamesHere)
+	alone := completionMachine(t, false)
+	alone.daemon.peerNames = peerNames
+	if got := alone.complete("claude", "addr", ""); !slices.Equal(got, claudeNamesHere) {
+		t.Errorf("without a box, sr __complete claude addr '' = %q, want %q", got, claudeNamesHere)
 	}
-	if keyless.daemon.sawMethod(http.MethodGet, proxy.PeerAccountNamesPath) {
-		t.Error("a keyless completion asked the daemon for its peers' names")
+	if alone.daemon.sawMethod(http.MethodGet, proxy.PeerAccountNamesPath) {
+		t.Error("a completion without a box asked the daemon for its peers' names")
 	}
 }
 
-// A machine with no remote.key is offered no server, remote command, server
-// verb or --server, whatever servers.json holds (PATCHES 17).
-func TestCompleteOffersNothingRemoteWithoutTheKey(t *testing.T) {
+// A machine without a box is offered none, nor a command, a verb or --server
+// that needs one (PATCHES 17).
+func TestCompleteOffersNothingRemoteWithoutABox(t *testing.T) {
 	m := completionMachine(t, false)
-	box := startGrammarBox(t, "home")
-	boxesHere(t, config.Box{Name: "home", Address: box.URL, AdminToken: "t"})
 	for _, tc := range []struct {
 		words []string
 		want  []string
@@ -469,26 +466,23 @@ func TestCompleteOffersNothingRemoteWithoutTheKey(t *testing.T) {
 		{[]string{"completion", ""}, []string{"bash", "zsh"}},
 	} {
 		if got := m.complete(tc.words...); !slices.Equal(got, tc.want) {
-			t.Errorf("keyless sr __complete %q = %q, want %q", tc.words, got, tc.want)
+			t.Errorf("without a box, sr __complete %q = %q, want %q", tc.words, got, tc.want)
 		}
 	}
 	for _, offered := range [][]string{m.complete(""), m.complete("claude", ""), m.complete("codex", "")} {
 		for _, word := range offered {
 			for _, remote := range []string{"server", "servers", "remote", "remotes", "tenant", "tenants", "peer", "peers", "move", "push", "home"} {
 				if word == remote {
-					t.Errorf("keyless machine offered %q: %q", word, offered)
+					t.Errorf("without a box, offered %q: %q", word, offered)
 				}
 			}
 		}
-	}
-	if seen := box.seen(); len(seen) > 0 {
-		t.Fatalf("a completion reached a server: %v", seen)
 	}
 }
 
 // No help names __complete.
 func TestCompleteIsInNoHelp(t *testing.T) {
-	newGrammarMachine(t, true, "home")
+	newGrammarMachine(t, "home")
 	for name, text := range map[string]string{
 		"sr --help": usageText("sr"), "subrouter --help": usageText("subrouter"),
 		"sr help": srHelp, "sr claude help": srClaudeHelp,
@@ -501,9 +495,7 @@ func TestCompleteIsInNoHelp(t *testing.T) {
 
 // Every option a completion offers is one its command takes.
 func TestCompletionOffersOnlyOptionsTheCommandTakes(t *testing.T) {
-	unlockRemoteGateForTest(t)
-	resetRemoteGateCache()
-	t.Cleanup(resetRemoteGateCache)
+	t.Setenv("SUBROUTER_STATE_DIR", t.TempDir())
 	withValue := func(option string) []string {
 		switch option {
 		case "--email":
@@ -621,14 +613,9 @@ func loggingStubs(t *testing.T) string {
 // __complete through main() itself: candidates on stdout and nothing else,
 // exit 0, no file written (main opens a log file for every other command), no
 // Keychain read, no daemon started, only the daemon's read-only account list
-// asked, and nothing printed for a remote.key it refuses, which every other
-// command explains on stderr.
+// asked.
 func TestCompleteIsBoring(t *testing.T) {
 	m := completionMachine(t, false)
-	key := filepath.Join(storepath.CodexDir(), remoteKeyFileName)
-	if err := os.WriteFile(key, []byte(strings.Repeat("k", 32)), 0o644); err != nil {
-		t.Fatal(err)
-	}
 	record := loggingStubs(t)
 	firstWords := strings.Join(m.complete(""), "\n") + "\n"
 	// A legacy store beside the current one: the store that migrates it
@@ -671,11 +658,8 @@ func TestCompleteIsBoring(t *testing.T) {
 	if len(m.daemon.seen()) == 0 {
 		t.Error("the account positions did not ask the daemon")
 	}
-	// Calibration, last, since it writes the log file: the fixture's key is
-	// refused, and another command says so.
-	if _, stderr, _ := mainChild(t, "sr", "help"); !strings.Contains(stderr, remoteKeyFileName) {
-		t.Fatalf("fixture: the refused key is not reported by sr help: %q", stderr)
-	}
+	// Calibration, last: another command writes the log file.
+	mainChild(t, "sr", "help")
 	if after := homeSnapshot(t, m.home); maps.Equal(before, after) {
 		t.Fatal("fixture: sr help wrote no file, so the snapshot cannot tell a write")
 	}
@@ -712,7 +696,7 @@ func TestCompleteDoesNotWaitOnASlowDaemon(t *testing.T) {
 // whose login session has ended (runMainChild's), where most verbs are
 // refused. It writes the CLI log, as every command but __complete does.
 func TestCompletionWorksInAnEndedLoginSession(t *testing.T) {
-	newGrammarMachine(t, false)
+	newGrammarMachine(t)
 	stdout, stderr, code := mainChild(t, "sr", "completion", "zsh")
 	if code != 0 || !strings.HasPrefix(stdout, "#compdef sr\n") || stderr != "" {
 		t.Fatalf("exit %d, stdout %q, stderr %q", code, stdout, stderr)
