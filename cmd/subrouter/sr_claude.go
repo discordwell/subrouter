@@ -1050,24 +1050,6 @@ func validClaudeProxyAccountID(accountID string) bool {
 	return true
 }
 
-// cloudClaude launches Claude against the local proxy. The proxy leases an
-// access-only team credential from cmux.com and sends the provider request from
-// this machine, so Claude never sees a shared refresh token.
-func (r srRunner) cloudClaude(ctx context.Context, args []string) error {
-	config, err := cloudModeConfig()
-	if err != nil {
-		return fmt.Errorf("load cmux.com login: %w", err)
-	}
-	if !config.TeamModeReady() {
-		return fmt.Errorf("cmux.com team vault is not configured; run '%s login'", programBase())
-	}
-	return r.proxyClaude(
-		ctx,
-		args,
-		cloudClientProxyToken(config, localBaseURL()),
-	)
-}
-
 func (r srRunner) proxyClaude(
 	ctx context.Context,
 	args []string,
@@ -1197,10 +1179,6 @@ func prepareClaudeProxySharedState(configDir, storeDir string) error {
 		slog.Warn("share Claude folder trust with proxy config", "error", err)
 	}
 	return nil
-}
-
-func (r srRunner) runProxyClaudeForServer(ctx context.Context, args []string, server srServerConfig, proxyToken, configDir string) error {
-	return r.runProxyClaudeForServerAccount(ctx, args, server, proxyToken, configDir, "", "")
 }
 
 func (r srRunner) runProxyClaudeForServerAccount(ctx context.Context, args []string, server srServerConfig, proxyToken, configDir, accountID, preferredAccountID string) error {
@@ -2667,17 +2645,6 @@ func (r claudeRunner) rollbackProfileInventory(ctx context.Context, name string)
 	rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), claudeProfileReconcileTimeout)
 	defer cancel()
 	return r.removeProfileInventory(rollbackCtx, name)
-}
-
-func (r claudeRunner) removeUnpublishedProfile(ctx context.Context, name string) (bool, error) {
-	removed, err := r.store.RemoveUnpublishedProfileContext(ctx, name)
-	if err != nil {
-		return removed, err
-	}
-	if !removed {
-		return false, fmt.Errorf("profile %q not found", name)
-	}
-	return true, nil
 }
 
 func wrapClaudeReconcileError(operation string, err error) error {

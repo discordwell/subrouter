@@ -482,16 +482,6 @@ func (r srRunner) helpText() string {
 	return stripRemoteHelp(srHelp, "sr")
 }
 
-// normalizeProviderAddArgs is upstream's (c0af43c): provider-first `add`
-// folds into the verb-first form. foldAccountGrammar folds this and the
-// fork's other spellings; this stays, unwired, so upstream edits to it merge.
-func normalizeProviderAddArgs(args []string) []string {
-	if len(args) >= 2 && args[1] == "add" && (args[0] == "codex" || args[0] == "claude") {
-		return append([]string{"add", args[0]}, args[2:]...)
-	}
-	return args
-}
-
 func (r srRunner) run(ctx context.Context, args []string) error {
 	if r.adminReach == nil {
 		r.adminReach = &serverAdminReach{}
@@ -1026,19 +1016,6 @@ func (r srRunner) runRemoteAccountCommand(ctx context.Context, server srServerCo
 	}
 }
 
-func parseRemoteAddArgs(command string, args []string) (bool, error) {
-	flags := flag.NewFlagSet(command, flag.ContinueOnError)
-	flags.SetOutput(io.Discard)
-	deviceAuth := flags.Bool("device-auth", false, "use codex login --device-auth")
-	if err := flags.Parse(args); err != nil {
-		return false, err
-	}
-	if flags.NArg() != 0 {
-		return false, fmt.Errorf("unexpected arguments: %s", strings.Join(flags.Args(), " "))
-	}
-	return *deviceAuth, nil
-}
-
 func (r srRunner) unsupportedRemoteCommand(command string, server srServerConfig, detail string) error {
 	return fmt.Errorf("%s is configured to use server %s (%s), so %s will not edit local Codex state; %s", r.programOrSubrouter(), server.Name, redactedServerURL(server.URL), r.programOrSubrouter()+" "+command, detail)
 }
@@ -1157,19 +1134,11 @@ func (r srRunner) promptProvider() (string, error) {
 	}
 }
 
-func (r srRunner) add(ctx context.Context) error { return r.addCodex(ctx, false) }
-
-// addCodex is upstream's isolated add (decision 1 of the 2026-09 merge): the
-// login runs in a throwaway CODEX_HOME, the record is stamped
-// isolated-server-login, and ~/.codex/auth.json is never read into the store
-// or written. The fork's old first-account activation (SwitchActive on a fresh
-// machine) is gone with it: auth.json belongs to the human's own Codex login.
-func (r srRunner) addCodex(ctx context.Context, deviceAuth bool) error {
-	return r.addCodexPinned(ctx, deviceAuth, "")
-}
-
-// addCodexPinned layers the fork's optional identity pin on upstream's
-// isolated add. The pin is checked AFTER the login and BEFORE anything is
+// addCodexPinned is upstream's isolated add (decision 1 of the 2026-09 merge),
+// with the fork's optional identity pin: the login runs in a throwaway
+// CODEX_HOME, the record is stamped isolated-server-login, and
+// ~/.codex/auth.json is never read into the store or written, since it belongs
+// to the human's own Codex login. The pin is checked AFTER the login and BEFORE anything is
 // stored, exactly as serverLoginOne checks it for a server add: a browser
 // signed in as someone else cannot enrol itself here either.
 func (r srRunner) addCodexPinned(ctx context.Context, deviceAuth bool, expectedEmail string) error {
@@ -1416,18 +1385,6 @@ func activeCodexOAuthImportReady() (bool, error) {
 		return false, fmt.Errorf("could not extract email from current auth token")
 	}
 	return true, nil
-}
-
-func (r srRunner) publishActiveSync(ctx context.Context) error {
-	return proxy.PublishAccountDiskMutation(ctx, r.store.StoreDir(), func() (bool, error) {
-		if err := r.store.SyncActiveToStore(); err != nil {
-			return false, err
-		}
-		// SyncActiveToStore intentionally has no changed return. Publishing an
-		// unchanged generation is harmless and prevents a rotated active token
-		// from remaining stale in a running worker.
-		return true, nil
-	})
 }
 
 func (r srRunner) accountListIDs(args []string) (bool, error) {

@@ -135,13 +135,6 @@ func resolveRemoteGateQuietly() {
 	})
 }
 
-// resetRemoteGateCache is test-only: the Once is the production contract, and
-// tests need to change HOME/SUBROUTER_STATE_DIR between cases.
-func resetRemoteGateCache() {
-	remoteGateOnce = sync.Once{}
-	remoteGateCurrent = remoteGateVerdict{}
-}
-
 func resolveRemoteGate(warn io.Writer) remoteGateVerdict {
 	return resolveRemoteGateAt(remoteKeyPath(), warn)
 }
@@ -306,22 +299,6 @@ func remotePeerSet(warn io.Writer, stateDir string, generation context.Context, 
 		HoldsPath: holdsPath, HoldsPathTaken: singlePeer != nil,
 		Generation: generation, Startup: warn, Logger: slog.Default(),
 	})
-}
-
-// remotePeersFromEnv is the peer set a daemon started now arms from its peers
-// file (remotePeerSet), or nil when this machine holds no key or there is no
-// peers file (the single-peer variables then apply, unchanged:
-// remotePoolFromEnv).
-func remotePeersFromEnv(warn io.Writer, stateDir string) []*proxy.RemotePool {
-	set := remotePeerSet(warn, stateDir, context.Background(), "", nil)
-	if set == nil {
-		return nil
-	}
-	peers, present := set.Peers()
-	if !present {
-		return nil
-	}
-	return peers
 }
 
 // remoteCommands is the ONE list. Dispatch, both help texts, and the tests all

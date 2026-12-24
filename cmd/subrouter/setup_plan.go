@@ -521,9 +521,9 @@ func clientRoutesToLocal(path, localURL string) bool {
 	return strings.Contains(string(body), target)
 }
 
-// claudeSettingsForLocal reports whether a Claude Code settings.json routes
-// through the local daemon (routed) and whether it is fully configured: routed
-// AND recording a prompt-cache TTL decision, in the file or as the user's own
+// claudeRoutedSettingsForLocal reports whether a Claude Code settings.json routes
+// through the local daemon (routed) and what it lacks of being fully configured:
+// routed AND recording a prompt-cache TTL decision, in the file or as the user's own
 // export in this process's environment. The export test is the writer's own
 // (claudeCacheTTLExported: nothing counts inside Claude Code, an exported 1h
 // never counts): the writer leaves the file alone exactly then, so counting
@@ -543,15 +543,9 @@ func clientRoutesToLocal(path, localURL string) bool {
 // for both). That does not include tool search: this is the user's own config
 // dir, which plain `claude` reads, and no writer adds ENABLE_TOOL_SEARCH there
 // (claudeRoutedToolSearch), so a routed file without it is still done.
-func claudeSettingsForLocal(path, root string) (routed, configured bool) {
-	routed, missing := claudeRoutedSettingsForLocal(path, root)
-	return routed, routed && len(missing) == 0
-}
-
-// claudeRoutedSettingsForLocal is claudeSettingsForLocal that also names the
-// keys a routed file still lacks, so the plan can say which change it makes.
-// An unparsable file that textually routes keeps its old "done" answer with
-// nothing missing.
+//
+// missing names the keys a routed file still lacks, so the plan can say which
+// change it makes.
 func claudeRoutedSettingsForLocal(path, root string) (routed bool, missing []string) {
 	file, err := readClaudeConfigFile(path)
 	if err != nil {
@@ -1004,7 +998,7 @@ func setupStdin() io.Reader {
 // daemon's own environment (a systemd EnvironmentFile drop-in, the LaunchAgent
 // plist), which `sr setup` never sees, so reading it here would say "no peer"
 // on exactly the machine that has one. The daemon already publishes its
-// verdict -- remotePoolFromEnv/remotePeersFromEnv behind its own remote.key
+// verdict -- remotePoolFromEnv/remotePeerSet behind its own remote.key
 // check -- as the peer list on PeersUsageStatusPath, the read `sr status`
 // makes (§32). This counts that list rather than deriving a second answer.
 // A peer counts whether or not the daemon's last read of it succeeded: armed

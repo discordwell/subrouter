@@ -316,10 +316,6 @@ func formatSessionResetTime(reset, now time.Time) string {
 // is the one thing worth knowing.
 const compactQuotaResetLeftPercent = 20
 
-func formatQuotaWindow(name string, window *accounts.UsageWindow, fetchedAt, now time.Time) string {
-	return formatQuotaWindowWith(name, window, fetchedAt, now, false)
-}
-
 func formatQuotaWindowWith(name string, window *accounts.UsageWindow, fetchedAt, now time.Time, compact bool) string {
 	if window == nil {
 		return ""

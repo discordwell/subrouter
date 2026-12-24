@@ -187,10 +187,6 @@ func codexIsolationTargets(store accounts.CodexStore) ([]codexNotServing, error)
 	return codexIsolationTargetsFromList(store, store.ListStored)
 }
 
-func codexIsolationTargetsReadOnly(store accounts.CodexStore) ([]codexNotServing, error) {
-	return codexIsolationTargetsFromList(store, store.ListStoredReadOnly)
-}
-
 func codexIsolationTargetsReadOnlyWithAllowlist(
 	store accounts.CodexStore,
 	allowShared map[string]struct{},
@@ -549,21 +545,6 @@ func localCodexStoreServesLegacy(store accounts.CodexStore) bool {
 	}
 	configured, err := defaultCodexBaseURLForHealth()
 	return err == nil && (configured == "" || sameEndpoint(configured, localBaseURL()))
-}
-
-// printCodexIsolationStatus is upstream's `sr status` banner: a count of the
-// records serve refuses. The fork's status names each one under the local
-// table instead (printRowNotes). Kept, with upstream's test, so
-// upstream edits to it merge.
-func printCodexIsolationStatus(out io.Writer, store accounts.CodexStore) error {
-	targets, err := codexIsolationTargets(store)
-	if err != nil {
-		return err
-	}
-	if len(targets) > 0 {
-		_, err = fmt.Fprintf(out, "Codex isolation: %d account(s) need isolated re-login; run '%s'\n\n", len(targets), codexIsolationRemediation)
-	}
-	return err
 }
 
 // reportCodexIsolationRemaining names, when a migration stops, each account

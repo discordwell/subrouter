@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -415,29 +414,6 @@ func (s sessionLedger) appendEvent(event sessionSwitchEvent) error {
 	}
 	_, err = file.Write(append(body, '\n'))
 	return err
-}
-
-// recentEvents returns switch events for one session, oldest first.
-func (s sessionLedger) sessionEvents(agent, sessionID string) []sessionSwitchEvent {
-	file, err := os.Open(filepath.Join(s.dir, "events.jsonl"))
-	if err != nil {
-		return nil
-	}
-	defer file.Close()
-	agent = sanitizeLedgerAgent(agent)
-	var out []sessionSwitchEvent
-	scanner := bufio.NewScanner(file)
-	scanner.Buffer(make([]byte, 0, 4096), 1<<20)
-	for scanner.Scan() {
-		var event sessionSwitchEvent
-		if json.Unmarshal(scanner.Bytes(), &event) != nil {
-			continue
-		}
-		if event.Agent == agent && event.SessionID == sessionID {
-			out = append(out, event)
-		}
-	}
-	return out
 }
 
 func (s sessionLedger) linkLaunchSession(launchID, sessionID string) error {

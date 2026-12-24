@@ -38,10 +38,6 @@ func serverControlBaseURL(ctx context.Context, server srServerConfig) (string, e
 	return serverControlBaseURLFor(ctx, server, false)
 }
 
-func protectedServerControlBaseURL(ctx context.Context, server srServerConfig) (string, error) {
-	return serverControlBaseURLFor(ctx, server, true)
-}
-
 func serverControlBaseURLFor(ctx context.Context, server srServerConfig, forceProtected bool) (string, error) {
 	return serverControlBaseURLForResolvers(ctx, server, forceProtected, net.DefaultResolver.LookupIPAddr, defaultTailscaleStatusLoader)
 }
@@ -242,24 +238,6 @@ func (s srServerConfig) secrets() []string {
 		secrets = append(secrets, tenantKeyFromURL(parsed))
 	}
 	return secrets
-}
-
-// peerAddresses returns this server's addresses in PREFERENCE ORDER, tailnet
-// first.
-//
-// Returning an ordered list rather than a single resolved address is the shape
-// multibox needs: with N peers the daemon has to try each peer's addresses in
-// turn, and a caller that has already collapsed to one string cannot fall back.
-// Choosing that shape now avoids migrating servers.json twice.
-func (c srServerConfig) peerAddresses() []string {
-	var addresses []string
-	if url := strings.TrimSpace(c.URL); url != "" {
-		addresses = append(addresses, url)
-	}
-	if url := strings.TrimSpace(c.PublicURL); url != "" {
-		addresses = append(addresses, url)
-	}
-	return addresses
 }
 
 type srServerFile struct {
@@ -1176,14 +1154,6 @@ type localServingStoreAuthority struct {
 	accountImportEnabled bool
 }
 
-func (r srRunner) localServingStoreAuthority(ctx context.Context, server srServerConfig) (localServingStoreAuthority, error) {
-	servingStore, err := localServingStore(r.store)
-	if err != nil {
-		return localServingStoreAuthority{}, err
-	}
-	return r.localServingStoreAuthorityForStore(ctx, server, servingStore)
-}
-
 func (r srRunner) localServingStoreAuthorityForStore(ctx context.Context, server srServerConfig, servingStore accounts.CodexStore) (localServingStoreAuthority, error) {
 	healthURL, err := healthURLFor(server.URL)
 	if err != nil {
@@ -1724,11 +1694,6 @@ type remoteServerUsageStatus struct {
 	// among Windows as a spent one; the table shows these.
 	LoginUnusable   string                 `json:"login_unusable,omitempty"`
 	MeasuredWindows []accounts.UsageWindow `json:"measured_windows,omitzero"`
-}
-
-func (r srRunner) fetchServerAccountsResponse(ctx context.Context, server srServerConfig) (*http.Response, error) {
-	res, _, err := r.fetchServerAccountsResponseVia(ctx, server, false)
-	return res, err
 }
 
 // fetchServerAccountsResponseVia is GET /_subrouter/accounts, and which of

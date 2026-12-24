@@ -167,14 +167,6 @@ func tailscaleNodeByID(data []byte, nodeID string) (tailscaleNodeStatus, bool, e
 	return tailscaleNodeStatus{}, false, nil
 }
 
-func tailscaleServerURL(serverURL string, node tailscaleNodeStatus) (string, error) {
-	candidates, err := tailscaleServerURLs(serverURL, node)
-	if err != nil {
-		return "", err
-	}
-	return candidates[0], nil
-}
-
 func tailscaleServerURLs(serverURL string, node tailscaleNodeStatus) ([]string, error) {
 	parsed, err := url.Parse(strings.TrimSpace(serverURL))
 	if err != nil {

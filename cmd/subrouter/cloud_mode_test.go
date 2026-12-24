@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
-	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 	"github.com/discordwell/subrouter/internal/broker"
 )
 
@@ -458,39 +457,6 @@ func TestRecoveryCommandsSurviveMalformedCloudConfig(t *testing.T) {
 	}
 	if !recovered || config.BaseURL != broker.DefaultBaseURL {
 		t.Fatalf("login recovery = (%+v, %v), want a fresh default config", config, recovered)
-	}
-}
-
-func TestTeamProxySkipsMalformedLocalCredentialStores(t *testing.T) {
-	codexStore := accounts.CodexStore{Dir: t.TempDir()}
-	accountsDir := filepath.Join(codexStore.StoreDir(), "accounts")
-	if err := os.MkdirAll(accountsDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(
-		filepath.Join(accountsDir, "broken.json"),
-		[]byte("{"),
-		0o600,
-	); err != nil {
-		t.Fatal(err)
-	}
-	claudeStore := agentclaude.Store{Dir: t.TempDir()}
-
-	codexAccounts, claudeAccounts, err := loadProxyAccounts(
-		context.Background(),
-		true,
-		codexStore,
-		claudeStore,
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(codexAccounts) != 0 || len(claudeAccounts) != 0 {
-		t.Fatalf(
-			"team proxy loaded local accounts: codex=%d claude=%d",
-			len(codexAccounts),
-			len(claudeAccounts),
-		)
 	}
 }
 

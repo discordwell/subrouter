@@ -87,7 +87,7 @@ type serverAdminCall struct {
 	// clientTimeout, when set, replaces every client's timeout (a Claude
 	// claim waits minutes for its answer).
 	clientTimeout time.Duration
-	// protected builds the private base URL as protectedServerControlBaseURL.
+	// protected is serverControlBaseURLFor's forceProtected.
 	protected bool
 	// privateAuth sets the PRIVATE request's credential; nil is
 	// addServerAdminAuth. The public request carries publicAdminToken only.
