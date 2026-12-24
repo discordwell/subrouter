@@ -52,4 +52,30 @@ var unread = []Scenario{
 			box.leaves()
 		}
 	}},
+	{"a-page-refuses-once-and-names-three-hours", virtual, func(s *Stage) {
+		// OpenAI would answer again after five minutes. The account loses its week five days before the laptop's own.
+		mac, box := s.lab.machine("mac"), s.lab.machine("box").box()
+		mac.up()
+		box.up()
+		mac.hold(&Account{Name: "m", Codex: true, Week: 60, WeekRolls: hours(140)})
+		box.hold(&Account{Name: "b", Codex: true, Week: 30, WeekRolls: hours(20)})
+		mac.knows(box)
+		time.Sleep(20 * time.Minute)
+		s.set("b", func(a *Account) {
+			a.SaysWhen, a.SaysFor, a.Refused = true, 3*time.Hour, []span{{time.Now(), time.Now().Add(5 * time.Minute)}}
+		})
+		went := 0
+		s.quietly(func() {
+			for i := range 12 {
+				time.Sleep(5 * time.Minute)
+				if mac.chat(fmt.Sprintf("s%d", i), gpt).turn().By == "b" {
+					went++
+				}
+			}
+		})
+		s.say("OpenAI refuses one look at the limits of a box's account and names three hours. Of twelve new chats in the next hour %d go to it from the laptop", went)
+		if went < 12 {
+			s.judge.broke(weekSpentToTheEnd, "%d of twelve new chats of the laptop pass over a box's account that OpenAI would show again", 12-went)
+		}
+	}},
 }

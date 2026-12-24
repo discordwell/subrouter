@@ -7688,7 +7688,7 @@ The net's builder and the coordinator found ten faults in claims and in what a d
 
 ### 171.8. OpenAI's own time for the next usage read is kept
 
-- What: when OpenAI refuses a usage read and names a time (`Retry-After`), nothing asks for that account's usage before it, over a restart too, as for Claude. The row shows the last good figures meanwhile.
+- What: when OpenAI refuses a usage read and names a time (`Retry-After`), nothing asks for that account's usage before it, over a restart too, as for Claude, but for ten minutes at most. The row shows the last good figures meanwhile. After 15 minutes without a reading no other machine would place a chat on the account.
 - Why: only the reads for the ranking kept that time. The reads for the usage page asked every minute while somebody looked, 41 times in the 40 minutes that OpenAI had named, in the net.
 - A claim still reads the account when it is made (§93.4).
 - Knobs: none.

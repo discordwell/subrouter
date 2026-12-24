@@ -272,7 +272,7 @@ func TestCodexUsageWindowsCacheHonorsRetryAfterAcrossRefreshes(t *testing.T) {
 		{
 			StatusCode: http.StatusTooManyRequests,
 			Status:     "429 Too Many Requests",
-			Header:     http.Header{"Retry-After": []string{"1800"}},
+			Header:     http.Header{"Retry-After": []string{"300"}},
 			Body:       io.NopCloser(strings.NewReader(`{"type":"error"}`)),
 		},
 		usageOKResponse(),
@@ -290,8 +290,8 @@ func TestCodexUsageWindowsCacheHonorsRetryAfterAcrossRefreshes(t *testing.T) {
 		break
 	}
 	ref.usageWindowsMu.Unlock()
-	if retryAt.Before(time.Now().Add(1799 * time.Second)) {
-		t.Fatalf("Codex Retry-After deadline = %s, want at least 1800s", retryAt)
+	if retryAt.Before(time.Now().Add(299 * time.Second)) {
+		t.Fatalf("Codex Retry-After deadline = %s, want at least 300s", retryAt)
 	}
 	_, _, _, _, err = ref.FetchUsageWindowsCachedWithObservation(context.Background(), ref.client, account)
 	if err == nil || transport.calls != 1 {

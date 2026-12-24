@@ -73,7 +73,7 @@ func TestFetchCodexUsageThrottlePreservesRetryAfter(t *testing.T) {
 		return &http.Response{
 			StatusCode: http.StatusTooManyRequests,
 			Status:     "429 Too Many Requests",
-			Header:     http.Header{"Retry-After": []string{"1800"}},
+			Header:     http.Header{"Retry-After": []string{"300"}},
 			Body:       io.NopCloser(strings.NewReader(`{"type":"error"}`)),
 		}, nil
 	})}
@@ -82,8 +82,8 @@ func TestFetchCodexUsageThrottlePreservesRetryAfter(t *testing.T) {
 	if !errors.As(err, &throttle) {
 		t.Fatalf("error = %v, want CodexUsageThrottleError", err)
 	}
-	if throttle.RetryAt.Before(now.Add(1799*time.Second)) || throttle.RetryAt.After(now.Add(1801*time.Second)) {
-		t.Fatalf("RetryAt = %s, want about 1800s after request", throttle.RetryAt)
+	if throttle.RetryAt.Before(now.Add(299*time.Second)) || throttle.RetryAt.After(now.Add(301*time.Second)) {
+		t.Fatalf("RetryAt = %s, want about 300s after request", throttle.RetryAt)
 	}
 }
 
