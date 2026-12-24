@@ -368,6 +368,45 @@ func TestStatusWithoutTheDaemonsPageSaysWhatToDo(t *testing.T) {
 	}
 }
 
+// A box holds two Codex logins that it does not serve. Whoever looks at it from here reads why, and that the repair is on
+// the box: `sr codex migrate-isolation` signs in the accounts of the machine that runs it.
+func TestABoxsUnservedLoginsAreRepairedOnTheBox(t *testing.T) {
+	unserved := func() (rows []remoteServerUsageStatus) {
+		for _, email := range []string{"one@example.com", "two@example.com"} {
+			row := codexRow(email, false, 0, 0)
+			row.Windows, row.NotServingReason, row.Error = nil, accounts.CodexRefusalLegacy, (&accounts.CodexUnisolatedCredentialError{}).Error()
+			rows = append(rows, row)
+		}
+		return rows
+	}
+	reads := func(what, page string) {
+		t.Helper()
+		for _, want := range []string{"one@example.com does not serve", "two@example.com does not serve", "on that server"} {
+			if !strings.Contains(page, want) {
+				t.Errorf("%s lacks %q:\n%s", what, want, page)
+			}
+		}
+		if strings.Contains(page, "migrate-isolation") {
+			t.Errorf("%s names a command that repairs this machine's own accounts:\n%s", what, page)
+		}
+	}
+	runner, out := statusMachine(t)
+	unlockRemoteGateForTest(t)
+	(&daemonPages{own: plotRowsBody(t, someAccounts()...), boxes: plotPeersBody(t, livePeer(t, "box", unserved()))}).serve(t)
+	if err := runner.run(t.Context(), []string{"status"}); err != nil {
+		t.Fatal(err)
+	}
+	reads("sr status", out.String())
+
+	box := &adminBox{t: t, statuses: unserved()}
+	setHomeEntry(t, runner.store, srServerConfig{URL: box.servePrivate(t)})
+	page, _, err := runSR(t, runner.store, nil, "server", "status", "home")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reads("sr server status", page)
+}
+
 // An update puts the command in place seconds before its daemon. Until then the build before it answers: it has no word on
 // what an account takes, and no page of a chat. `sr daemon restart` ends the supervisor in the middle of the update, so
 // nothing tells anybody to run it.
