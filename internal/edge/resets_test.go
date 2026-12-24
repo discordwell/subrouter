@@ -428,6 +428,32 @@ var resets = []Scenario{
 			s.judge.broke(resetOnceNeverLapses, "he asked for a reset by the figures that the program showed him, and got none: %s, %v", said, err)
 		}
 	}},
+	{"another-reset-comes-first-after-a-claim-that-failed", virtual, func(s *Stage) {
+		// He asks for a reset, and Anthropic fails and uses nothing. Then it names the account's other reset first.
+		s.World.byHand = true
+		for n, c := range []struct{ words, daemon string }{{"he asks again", ""}, {"its last hour comes", "1"}} {
+			m := s.lab.machine(fmt.Sprintf("m%d", n), "SUBROUTER_AUTO_RESET="+c.daemon)
+			m.up()
+			a := &Account{Name: fmt.Sprintf("a%d", n), Week: 60, WeekRolls: hours(100), Resets: []*Reset{reset("lasts", 60), reset("ends", 4)}, NextClaims: []ClaimAnswer{{Status: 500}}}
+			m.hold(a)
+			lasts, ends := a.Resets[0], a.Resets[1]
+			s.quietly(func() {
+				_, _ = m.tries("claude", "reset", a.Name, "--yes")
+				time.Sleep(15 * time.Minute)
+				s.set(a.Name, func(a *Account) { slices.Reverse(a.Resets) })
+				if c.daemon == "" {
+					_, _ = m.tries("claude", "reset", a.Name, "--yes")
+					return
+				}
+				s.watch(m)
+				time.Sleep(4 * time.Hour)
+			})
+			m.leaves()
+			if s.say("%s: the reset that comes first now is used %d times, and the one that he asked for %d times", c.words, len(ends.Claimed), len(lasts.Claimed)); len(ends.Claimed) != 1 || len(lasts.Claimed) != 0 {
+				s.judge.broke(resetOnceNeverLapses, "%s: the reset that comes first now is used %d times, and the one that he asked for %d times", c.words, len(ends.Claimed), len(lasts.Claimed))
+			}
+		}
+	}},
 	{"a-chat-from-elsewhere-meets-the-limit-of-an-account-with-a-reset", virtual, func(s *Stage) {
 		// The account lives on a box, and its chat comes from a laptop, from a rented machine or through a tunnel.
 		for n, from := range []string{"the box itself", "a laptop", "a rented machine", "a tunnel"} {

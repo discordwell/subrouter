@@ -278,8 +278,8 @@ func (l autoResetLatch) rests(moment autoResetMoment, expiresAt string, now time
 
 // blocks says why l forbids an automatic claim of next at now, or "". Before a
 // reset expires a refused claim holds only autoResetClaimFloor (§160.2), and so
-// does one that is still open for its own reset, which asks a reading before it
-// sends anything (§170.4). At the wall and on a reading both hold until a reading
+// does one that is still open, for its own reset or, on Claude, for any: it asks a
+// reading before it sends anything (§170.4). At the wall and on a reading both hold until a reading
 // settles them. One that nobody knows to have landed holds back no other reset once
 // its own has ended.
 func (l autoResetLatch) blocks(moment autoResetMoment, next autoResetNext, now time.Time) string {
@@ -289,8 +289,8 @@ func (l autoResetLatch) blocks(moment autoResetMoment, next autoResetNext, now t
 	case l.rests(moment, next.expiresAt, now):
 		return fmt.Sprintf("never twice: the last %s on this account started at %s, and no other follows within %s",
 			l.words(), l.StartedAt.UTC().Format(time.RFC3339), autoResetClaimFloor)
-	case l.unsettled() && !(l.ended(now) && !l.Landed && !l.asksFor(next.id, next.expiresAt)) &&
-		!(moment == autoResetBeforeExpiry && (l.usedNothing() || l.open(now) && l.Reset == next.id)):
+	case l.unsettled() && !(l.ended(now) && !l.Landed && !l.asksFor(next.id, next.expiresAt)) && !(moment == autoResetBeforeExpiry &&
+		(l.usedNothing() || l.open(now) && (l.Reset == next.id || l.Provider == accounts.ProviderClaude))):
 		return fmt.Sprintf("never twice: the %s sent at %s is not settled, and only a reading that shows %s back settles it",
 			l.words(), l.sentAt().UTC().Format(time.RFC3339), autoResetMetersWords(l.Meters))
 	case l.stillShown(next):
