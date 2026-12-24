@@ -584,8 +584,12 @@ var oneMachine = []Scenario{
 		}
 	}},
 	{"what-sr-prints", real, func(s *Stage) {
+		ends := hours(400).UTC()
+		for len(ends.Format("1/2")) != len("1/10") { // the column is as wide as its date, and that shows on the tape
+			ends = ends.AddDate(0, 0, 1)
+		}
 		d := s.daemon("mac")
-		d.hold(&Account{Name: "a1", Week: 20, WeekRolls: hours(100)}, &Account{Name: "a2", Week: 60, Fable: 80, WeekRolls: hours(20), Resets: []*Reset{{ID: "week_reset_0", Ends: hours(400)}}}, &Account{Name: "c1", Codex: true, Week: 40, WeekRolls: hours(30)})
+		d.hold(&Account{Name: "a1", Week: 20, WeekRolls: hours(100)}, &Account{Name: "a2", Week: 60, Fable: 80, WeekRolls: hours(20), Resets: []*Reset{{ID: "week_reset_0", Ends: ends}}}, &Account{Name: "c1", Codex: true, Week: 40, WeekRolls: hours(30)})
 		d.chat("s1", opus).turn()
 		for _, args := range [][]string{{"status"}, {"list"}, {"claude", "list"}, {"codex", "list"}, {"claude", "env", "a1"}, {"nonsense"}, {"claude", "rename", "a1", "work"}, {"claude", "list"}, {"claude", "remove", "a2"}, {"claude", "list"}, {"token", "mint", "laptop", "--role", "membership"}, {"token", "list"}} {
 			d.sr(args...)
