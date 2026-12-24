@@ -522,6 +522,106 @@ var resets = []Scenario{
 		time.Sleep(10 * time.Minute)
 		s.say("the reset of m2 is used %s times", s.account("m2").used())
 	}},
+	{"a-refusal-that-passes-uses-up-no-reset", virtual, func(s *Stage) {
+		// The account of a chat is refused. The laptop's other one is spent and holds a reset, and nobody works on it.
+		pauses, sheds := func(a *Account) { a.Pauses = time.Now().Add(45 * time.Second) }, func(a *Account) { a.Next = slices.Repeat([]Answer{{Status: 429, Shed: true}}, 4) }
+		spent := func(a *Account) { a.Week = 100 }
+		n := 0
+		for _, model := range []string{opus, fable, gpt} {
+			for _, c := range []struct {
+				words string
+				does  func(*Account)
+				box   float64 // percent used of the week of the one account there, 0 without a box
+				uses  string
+			}{
+				{"it is told to wait for 45 seconds, and a box has room", pauses, 10, "0"},
+				{"it is refused four times in a row, and a box has room", sheds, 10, "0"},
+				{"it is told to wait for 45 seconds, and there is no other", pauses, 0, "0"},
+				{"its week is used up, and a box has nothing left", spent, 100, "1"},
+				{"its week is used up, and there is no other", spent, 0, "1"},
+			} {
+				codex, in := model == gpt, func(h time.Duration) time.Time { return time.Now().Add(h * time.Hour) }
+				p := &Account{Name: fmt.Sprintf("p%d", n), Codex: codex, Week: 40, WeekRolls: in(26)}
+				q := &Account{Name: fmt.Sprintf("q%d", n), Codex: codex, Week: 100, WeekRolls: in(120), Resets: []*Reset{reset(fmt.Sprintf("week_reset_%d", n), 60)}}
+				code, took := 0, time.Duration(0)
+				s.quietly(func() {
+					mac := s.lab.machine(fmt.Sprintf("mac%d", n))
+					mac.up()
+					mac.hold(p, q)
+					defer mac.leaves()
+					chats := []*Chat{mac.chat(fmt.Sprintf("s%d", n), model)}
+					if c.box > 0 {
+						box := s.lab.machine(fmt.Sprintf("box%d", n)).box()
+						box.up()
+						box.hold(&Account{Name: fmt.Sprintf("b%d", n), Codex: codex, Week: c.box, WeekRolls: in(130)})
+						mac.knows(box)
+						defer box.leaves()
+					} else {
+						chats = append(chats, mac.chat(fmt.Sprintf("t%d", n), model)) // which finds the account pausing already
+					}
+					for _, chat := range chats {
+						if chat.turn(); chat.was != p.Name {
+							mac.stuck("a chat begins on %s", chat.was)
+						}
+					}
+					time.Sleep(3 * time.Minute)
+					s.set(p.Name, c.does)
+					began := time.Now()
+					for _, chat := range chats {
+						code = max(code, chat.until(15*time.Second, 20).Code)
+					}
+					took = time.Since(began)
+				})
+				n++
+				s.say("%s, %s: the reset of the other account is used %s times", model, c.words, q.used())
+				if q.used() != c.uses {
+					s.judge.broke(resetOnceNeverLapses, "%s, %s: the reset of an account on which nobody works is used %s times, and not %s", model, c.words, q.used(), c.uses)
+				}
+				if code != 200 || took > 3*time.Minute {
+					s.judge.broke(servedWhileAnyoneCan, "%s, %s: %d after %v", model, c.words, code, took.Round(time.Second))
+				}
+			}
+		}
+	}},
+	{"a-turn-that-a-box-puts-off-uses-up-no-reset", virtual, func(s *Stage) {
+		// A chat of a laptop lives on a box, which puts one turn off. The laptop's own account is spent since the chat began, and
+		// holds a reset.
+		for n, codex := range []bool{false, true} {
+			mac, box, kind, model := s.lab.machine(fmt.Sprintf("mac%d", n)), s.lab.machine(fmt.Sprintf("box%d", n)).box(), "Claude", opus
+			mac.up()
+			box.up()
+			if codex {
+				kind, model = "Codex", gpt
+			}
+			m := &Account{Name: fmt.Sprintf("m%d", n), Codex: codex, Week: 50, WeekRolls: time.Now().Add(120 * time.Hour), Resets: []*Reset{reset(fmt.Sprintf("week_reset_%d", n), 60)}}
+			b, d := &Account{Name: fmt.Sprintf("b%d", n), Codex: codex, Week: 40, WeekRolls: time.Now().Add(26 * time.Hour)}, &Account{Name: fmt.Sprintf("d%d", n), Codex: codex, Week: 30, WeekRolls: time.Now().Add(100 * time.Hour)}
+			mac.hold(m)
+			box.hold(b, d)
+			mac.knows(box)
+			var a Answered
+			lives := ""
+			s.quietly(func() {
+				c := mac.chat(fmt.Sprintf("s%d", n), model)
+				c.turn()
+				time.Sleep(3 * time.Minute)
+				c.turn()
+				lives = c.was
+				s.set(m.Name, func(a *Account) { a.Week = 100 })
+				mac.settle()
+				mac.page()
+				time.Sleep(3 * time.Minute)
+				s.set(lives, func(a *Account) { a.Pauses = time.Now().Add(45 * time.Second) })
+				a = c.until(15*time.Second, 8)
+			})
+			s.say("%s: a chat on %s, and one turn is put off there. The reset of the laptop's own account is used %s times", kind, lives, m.used())
+			if m.used() != "0" {
+				s.judge.broke(resetOnceNeverLapses, "%s: one turn that %s put off for 45 seconds used up the reset of %s", kind, lives, m.Name)
+			}
+			if a.Code != 200 {
+				s.judge.broke(servedWhileAnyoneCan, "%s: %d, and %s has room", kind, a.Code, d.Name)
+			}
+		}
+	}},
 	{"he-uses-a-reset-of-a-box-from-his-laptop", virtual, func(s *Stage) {
 		s.World.byHand = true
 		mac, box := s.lab.machine("mac", "SUBROUTER_AUTO_RESET="), s.lab.machine("box", "SUBROUTER_AUTO_RESET=", "SUBROUTER_PUBLIC_ADMIN=1").box().joins()

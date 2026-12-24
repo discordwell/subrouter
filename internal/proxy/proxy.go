@@ -13563,7 +13563,11 @@ func (s Server) accountForSessionProviderWithOptions(provider accounts.Provider,
 				}
 			}
 			candidate := placement.Account
-			if selectionRefusesAccount(provider, scheduler, candidate) {
+			at := schedulerAccountProvider(candidate.Provider)
+			// Of an account of Codex a reading alone does not say that it is spent, but
+			// one that awaits its reset is, and a turn that a box lends uses up none.
+			awaits := scheduler.Exhausted(at, candidate.ID) && !scheduler.Evicted(at, candidate.ID)
+			if selectionRefusesAccount(provider, scheduler, candidate) || awaits && s.remotePoolDelegated(agentType, sessionID) {
 				// The whole pool is evicted: Pick ranks evicted accounts last but
 				// still returns one, and the tail would refuse it. Refuse here
 				// instead, before logging a "rerouting" to an account that is
@@ -14121,8 +14125,10 @@ func (s Server) reuseStickyAssignment(agentType, sessionID string, account accou
 func (s Server) reuseStickyAssignmentAcross(agentType, sessionID string, account accounts.Account, scheduler selectacct.Scheduler, availableAccounts []accounts.Account, ranking *crossPoolRanking) bool {
 	// What evicts a warm session: its account spent a window or reached the
 	// owner's holdout. Nothing softer -- a burn projection, a ranking, a
-	// single transient error -- moves it.
-	if scheduler.Evicted(schedulerAccountProvider(account.Provider), account.ID) {
+	// single transient error -- moves it. A chat that lives on a box is only lent
+	// here for a turn, and uses up no reset for that.
+	at := schedulerAccountProvider(account.Provider)
+	if scheduler.Evicted(at, account.ID) || scheduler.Exhausted(at, account.ID) && s.remotePoolDelegated(agentType, sessionID) {
 		return false
 	}
 	// The one owner-approved exception (PATCHES section 27): the account keeps
@@ -16281,6 +16287,9 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 			tried[accountID] = struct{}{}
 			queueFull := errors.Is(err, errAdmissionQueueFull) && !errors.Is(err, errAdmissionPaused)
 			keepsPin := queueFull && (spilledFrom != "" || (!quotaFailedOver && !t.commitFirstSuccess))
+			// With the holdout (WithReserves), or a paused account inside the
+			// owner's reserve read as a transient leave.
+			evicted := evictionCause(t.server.scheduler().ForModel(t.poolModel).WithReserves(t.server.AccountReserves), addressed)
 			var next accounts.Account
 			var pickErr error
 			switch {
@@ -16292,7 +16301,7 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 			case keepsPin:
 				next, pickErr = t.server.oauthOverflowCandidate(req.Context(), t.provider, t.poolModel, tried, t.fableFallback != nil)
 			default:
-				next, pickErr = t.server.oauthRetryCandidate(req.Context(), t.provider, t.agent, t.session, t.userEmail, t.poolModel, tried, t.fableFallback != nil, false)
+				next, pickErr = t.server.oauthRetryCandidate(req.Context(), t.provider, t.agent, t.session, t.userEmail, t.poolModel, tried, t.fableFallback != nil, evicted == "")
 			}
 			if pickErr == nil {
 				if nextReq, replayErr := a.replay(replayReq, &next); replayErr == nil {
@@ -16324,9 +16333,6 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 							spilledFrom = accountID
 						}
 					} else {
-						// With the holdout (WithReserves), or a paused account
-						// inside the owner's reserve read as a transient leave.
-						evicted := evictionCause(t.server.scheduler().ForModel(t.poolModel).WithReserves(t.server.AccountReserves), addressed)
 						if evicted != "" {
 							noteLeave(accountID, accountSwitchEvidence{Evicted: evicted})
 							quotaFailedOver = true
@@ -16810,9 +16816,8 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 				pickErr = errors.New("no untried Claude API-key account can take a third-party client")
 			}
 		} else if !modelUnsupported {
-			// No extra-usage revisit (the last argument): the fork does not
-			// route onto paid overage (PATCHES §23).
-			nextAccount, pickErr = t.server.oauthRetryCandidate(req.Context(), t.provider, t.agent, t.session, t.userEmail, t.poolModel, tried, t.fableFallback != nil, false)
+			nextAccount, pickErr = t.server.oauthRetryCandidate(req.Context(), t.provider, t.agent, t.session, t.userEmail, t.poolModel, tried, t.fableFallback != nil,
+				classifyAccountSwitch(leaveEvidence).Kind != switchForced)
 		}
 		if pickErr != nil && !claudeThirdPartyKeyOnly {
 			// Same last resort as the websocket path: a pool where every
@@ -17756,14 +17761,14 @@ func (s Server) oauthRetryAccount(ctx context.Context, provider accounts.Provide
 // accounts whose admission queue is closed, since the session arrives there
 // as a new one (PATCHES §72). The HTTP
 // usage failover alone takes the narrow part of ddb8744 back, after this has
-// nothing left: oauthRecoveryProbeCandidate. The final
-// bool is accepted for call-site compatibility and ignored: it armed upstream's
-// paid Claude extra-usage revisit (2269757), which is not wired here.
+// nothing left: oauthRecoveryProbeCandidate. A passing switch (switchTransient)
+// passes over an account that awaits its reset too: this turn would use the reset
+// up, for an account that is itself about to serve again. A forced one may take it.
 // Upstream's reservation variant (#644, oauthRetryCandidateWithReservation)
 // is not taken: a replacement is debited with NoteRouted when it is used, as
 // selection's pick is (PATCHES §26).
-func (s Server) oauthRetryCandidate(ctx context.Context, provider accounts.Provider, agentType, sessionID, userEmail, poolModel string, tried map[string]struct{}, oauthOnly, _ bool) (accounts.Account, error) {
-	return s.oauthCandidate(ctx, provider, poolModel, tried, oauthOnly, false)
+func (s Server) oauthRetryCandidate(ctx context.Context, provider accounts.Provider, agentType, sessionID, userEmail, poolModel string, tried map[string]struct{}, oauthOnly, passing bool) (accounts.Account, error) {
+	return s.oauthCandidate(ctx, provider, poolModel, tried, oauthOnly, false, passing)
 }
 
 // oauthOverflowCandidate is oauthRetryCandidate for one request a full
@@ -17771,10 +17776,10 @@ func (s Server) oauthRetryCandidate(ctx context.Context, provider accounts.Provi
 // admissionSpill it may land on an account whose queue is closed: the session
 // does not arrive there.
 func (s Server) oauthOverflowCandidate(ctx context.Context, provider accounts.Provider, poolModel string, tried map[string]struct{}, oauthOnly bool) (accounts.Account, error) {
-	return s.oauthCandidate(ctx, provider, poolModel, tried, oauthOnly, true)
+	return s.oauthCandidate(ctx, provider, poolModel, tried, oauthOnly, true, true)
 }
 
-func (s Server) oauthCandidate(ctx context.Context, provider accounts.Provider, poolModel string, tried map[string]struct{}, oauthOnly, overflow bool) (accounts.Account, error) {
+func (s Server) oauthCandidate(ctx context.Context, provider accounts.Provider, poolModel string, tried map[string]struct{}, oauthOnly, overflow, passing bool) (accounts.Account, error) {
 	allCandidates := filterAccountsForProvider(s.accountListContext(ctx), provider)
 	if len(allCandidates) == 0 {
 		return accounts.Account{}, fmt.Errorf("no %s accounts available", provider)
@@ -17812,7 +17817,8 @@ func (s Server) oauthCandidate(ctx context.Context, provider accounts.Provider, 
 			// below covers accounts under the new-session floor, not a stale
 			// exhaustion zero, which never gets past this filter; the HTTP
 			// usage failover probes those last (oauthRecoveryProbeCandidate).
-			if account.AuthMode == accounts.AuthModeOAuth && scheduler.Evicted(schedulerAccountProvider(account.Provider), account.ID) {
+			if at := schedulerAccountProvider(account.Provider); account.AuthMode == accounts.AuthModeOAuth &&
+				(scheduler.Evicted(at, account.ID) || passing && scheduler.Exhausted(at, account.ID)) {
 				continue
 			}
 			candidates = append(candidates, account)
