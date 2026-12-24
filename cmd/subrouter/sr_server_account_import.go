@@ -75,17 +75,14 @@ func (r srRunner) ensureServerAccountImportProviderAvailable(ctx context.Context
 				}
 			}
 			if !available {
-				return fmt.Errorf("server %s does not advertise %s account import; run '%s install %s' first", server.Name, provider, r.serverCommand(), server.Name)
+				return fmt.Errorf("server %s does not advertise %s account import; update it first", server.Name, provider)
 			}
 		}
 		return nil
 	case res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden:
-		if !serverHasAccountImportCredential(server) {
-			return fmt.Errorf("server %s has no protected HTTP account-import credential; run '%s install %s' first", server.Name, r.serverCommand(), server.Name)
-		}
-		return fmt.Errorf("server %s rejected its protected HTTP account-import credential; run '%s install %s' to rotate it", server.Name, r.serverCommand(), server.Name)
+		return fmt.Errorf("server %s refuses an account import from here: %s", server.Name, res.Status)
 	case res.StatusCode == http.StatusNotFound || res.StatusCode == http.StatusMethodNotAllowed:
-		return fmt.Errorf("server %s is too old for HTTP account import; run '%s install %s' first", server.Name, r.serverCommand(), server.Name)
+		return fmt.Errorf("server %s is too old for HTTP account import; update it first", server.Name)
 	default:
 		return fmt.Errorf("server %s account-import preflight failed: %s", server.Name, res.Status)
 	}
@@ -173,32 +170,18 @@ func (r srRunner) postServerAccountImport(ctx context.Context, server srServerCo
 	return nil
 }
 
-// serverHasAccountImportCredential reports whether this entry carries anything
-// the server could have rejected, which decides whether a 401 means "add a
-// credential" or "the one you have is wrong".
-func serverHasAccountImportCredential(server srServerConfig) bool {
-	return strings.TrimSpace(server.AccountImportToken) != "" ||
-		strings.TrimSpace(server.AdminToken) != "" ||
-		strings.TrimSpace(server.TenantKey) != ""
-}
-
 func (r srRunner) doServerAccountImportRequest(ctx context.Context, server srServerConfig, method string, body []byte) (*http.Response, error) {
 	header := http.Header{}
 	if method == http.MethodPost {
 		header.Set("Content-Type", "application/json")
 	}
-	if body == nil {
-		body = []byte{}
-	}
-	res, _, err := r.doServerAdmin(ctx, server, serverAdminCall{
-		method:      method,
-		path:        serverAccountImportPath,
-		body:        body,
-		header:      header,
-		timeout:     30 * time.Second,
-		protected:   true,
-		privateAuth: addServerAccountImportAuth,
-		publicOnly:  r.credentialUploadPublicOnly,
+	res, err := r.doServerAdmin(ctx, server, serverAdminCall{
+		method:    method,
+		path:      serverAccountImportPath,
+		body:      body,
+		header:    header,
+		timeout:   30 * time.Second,
+		protected: true,
 	})
 	if err != nil {
 		// Redacted, and still saying whether the request certainly did
@@ -223,17 +206,6 @@ func redactServerRequestError(err error, server srServerConfig) error {
 	}
 	message = tenantPathErrorPattern.ReplaceAllString(message, "/t/[redacted]")
 	return errors.New(message)
-}
-
-func addServerAccountImportAuth(req *http.Request, server srServerConfig) {
-	token := strings.TrimSpace(server.AccountImportToken)
-	if token == "" {
-		token = strings.TrimSpace(server.AdminToken)
-	}
-	if token == "" {
-		return
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
 }
 
 func securedServerRequestClient(base *http.Client, rawURL string) (*http.Client, error) {

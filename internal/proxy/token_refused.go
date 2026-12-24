@@ -44,6 +44,6 @@ func (s Server) tokenRefusals(r *http.Request) string {
 	case servingAccountHidden(r):
 		return "; another box did not take this one's token"
 	}
-	return fmt.Sprintf("; box %s did not take this machine's token (if that lasts, run \"subrouter token list\" there to see what became of it, and put a new one in with \"sr peer add\")",
+	return fmt.Sprintf("; box %s did not take this machine's token (if that lasts, run \"subrouter token list\" there to see what became of it, and put a new one in with \"sr box add <name> --token-file <file>\")",
 		strings.Join(names, " and "))
 }

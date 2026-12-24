@@ -63,7 +63,7 @@ Usage:
                         The same as sr codex add
   sr add claude <name>  Add a Claude profile from a 1-year setup token (same as
                         sr claude add <name>): no refresh token, nothing rotates
-                        With a selected server the token is also copied there
+                        With SUBROUTER_SERVER=<box> the token is also copied there
   sr addr claude [<name>]
                         Add a Claude profile with the browser OAuth login: a
                         refresh token, name inferred from the email (same as
@@ -144,12 +144,6 @@ Getting started:
   sr add codex          Add a Codex account to hosted cmux
   sr add claude         Add a Claude account to hosted cmux
   sr logout             Revoke this machine's cmux.com session
-  sr remote -v          List local, cmux hosted, and self-hosted remotes
-  sr remote use local   Route agents through this computer
-  sr remote use cmux    Route agents through hosted cmux
-  sr remote add <name> <url>
-                        Add a self-hosted Subrouter
-  sr remote use <name>  Route agents through a self-hosted Subrouter
 
 Advanced setup:
   sr setup              Install the local daemon and verify it
@@ -158,7 +152,6 @@ Advanced setup:
   sr storage            Show the active credential source
   sr storage hosted     Use credentials hosted for the selected Stack team
   sr storage local      Keep and use credentials only on this machine
-  sr storage legacy     Use the selected legacy remote Subrouter server
   sr team list          List available Stack teams
   sr team use <team>    Select the team whose accounts this machine uses
   sr account list       List credentials shared with the selected team
@@ -192,23 +185,18 @@ Running agents:
   sr kimi proxy [args]  Explicit launcher alias for sr kimi
   sr qwen proxy [args]  Explicit launcher alias for sr qwen
 
-  sr server             Legacy form of sr remote
-  sr server add <name> --url <url> [--default]
-  sr server use <name|local> [--no-codex-config]
-  sr server rename <old> <new>
-  sr server install <name>
-  sr server login <name> [--device-auth]
-  sr server sync <name> [--device-auth] [--yes]
+  sr box                Show the other machines that this one's daemon knows, and which
+                        way each takes commands
+  sr box add <name> --address <https://host:port> --pin <sha256> [--near <address>]
+                        [--token-file <file|->] [--admin-token-file <file|->]
+                        Add one, for turns, for commands or for both, or change it
+  sr box status <name>  Its accounts and their usage
+  sr box remove <name>  No turn and no command goes there any more
 
-  sr peer add <name> --url <url> --token-file <path|-> [--fingerprint <sha256>]
-                        Spend another daemon's pool from this one; the running daemon picks it up
-  sr peer remove <name>
-  sr peer list
-
-  sr tenant create <name> [--server <name>]
-  sr tenant list [--server <name>]
-  sr tenant key create <tenant> [--server <name>]
-  sr tenant key revoke <tenant> <key-prefix> [--server <name>]
+  sr tenant create <name>
+  sr tenant list
+  sr tenant key create <tenant>
+  sr tenant key revoke <tenant> <key-prefix>
 
   sr admin-keys         List stored OpenAI admin keys
   sr add-admin-key      Add an sk-admin-* key
@@ -236,7 +224,7 @@ const srCodexAccountsHelp = `Codex accounts:
                         its own (--device-auth: with a device code). The email
                         pins who must sign in; --email <email> is the same.
                         Your own ~/.codex is not touched
-                        With a selected server the account is added there
+                        With SUBROUTER_CODEX_SERVER=<box> the account is added there
   sr codex list [--ids] List the stored accounts and API keys; --ids adds
                         exact identifiers
   sr codex status [--json]
@@ -305,17 +293,6 @@ type srRunner struct {
 	cmd                         srCommandRunner
 	grok                        srGrokStore
 	withCodexRefreshPublication func(context.Context, string, func(func() error) error) error
-	// adminReach remembers, for one command, the servers.json entries whose
-	// private URL was out of reach (PATCHES §43.2). run sets it.
-	adminReach *serverAdminReach
-	// credentialUploadPublicOnly sends a credential upload's whole
-	// conversation with the server -- the account-import preflight, the POST
-	// that carries the credential, and a Claude move's usage-status check --
-	// to the entry's public admin path only (serverAdminCall.publicOnly).
-	// pushClaudeProfileTo, moveClaudeProfileTo and serverLoginOne (a Codex
-	// login) set it on their own copies of the runner for an unpinned
-	// plaintext entry (PATCHES §51).
-	credentialUploadPublicOnly bool
 	// credentialUploadDated sends a Claude login only with its end date: a
 	// server that keeps none then refuses it, and nothing is installed
 	// (loginOnServer, PATCHES §161).
@@ -491,9 +468,6 @@ func (r srRunner) helpText() string {
 }
 
 func (r srRunner) run(ctx context.Context, args []string) error {
-	if r.adminReach == nil {
-		r.adminReach = &serverAdminReach{}
-	}
 	// runForProgram has folded already; `cx` reaches here without it. The fold
 	// is idempotent.
 	args, err := foldAccountGrammar(r.programOrSubrouter(), args)
@@ -730,18 +704,14 @@ func (r srRunner) run(ctx context.Context, args []string) error {
 			projectID = args[idx+1]
 		}
 		return r.attachProject(ctx, args[1], projectID)
-	case "server", "servers":
-		return r.server(ctx, args[1:])
 	// Upstream's `sr host attach|status|watch|detach` (#437, #440) is not
 	// dispatched: attach installs a release binary (or a `go install` build of
 	// this module) on the other machine and points it at this pool, a remote
 	// surface outside the PATCHES 17 gate.
-	case "remote", "remotes":
-		return r.remote(ctx, args[1:])
 	case "tenant", "tenants":
 		return r.tenant(ctx, args[1:])
-	case "peer", "peers":
-		return r.peer(args[1:])
+	case "box", "boxes":
+		return r.box(ctx, args[1:])
 	case "help", "-h", "--help":
 		fmt.Fprint(r.out, r.helpText())
 		return nil
@@ -801,10 +771,10 @@ func isQwenManagementCommand(args []string) bool {
 	}
 }
 
-// runSelectedRemoteAccountCommand runs an account command on the selected
-// server, and reports false when none is selected. A selected server that
-// cannot be found ends the command: the accounts on this machine are not the
-// ones it is for (PATCHES §162.1).
+// runSelectedRemoteAccountCommand runs an account command on the box that the
+// environment names, and reports false when it names none. A name that is no
+// box ends the command: the accounts on this machine are not the ones it is for
+// (PATCHES §162.1).
 func (r srRunner) runSelectedRemoteAccountCommand(ctx context.Context, args []string) (bool, error) {
 	server, ok, err := r.selectedRemoteServer()
 	if err != nil {
@@ -818,11 +788,10 @@ func (r srRunner) runSelectedRemoteAccountCommand(ctx context.Context, args []st
 
 func shouldRouteSRCommand(command string) bool {
 	switch command {
-	case "server", "servers", "remote", "remotes", "tenant", "tenants", "codex", "claude", "claude-aws", "claude-direct", "spend", "cost", "az", "azure", "oai", "openai", "recover", "help", "-h", "--help":
+	case "tenant", "tenants", "codex", "claude", "claude-aws", "claude-direct", "spend", "cost", "az", "azure", "oai", "openai", "recover", "help", "-h", "--help":
 		return false
-	// Setup, cleanup and doctor act on this machine, never the remote server,
-	// and so does peer, which edits this daemon's peers file.
-	case "setup", "cleanup", "config", "daemon", "doctor", "login", "logout", "team", "account", "accounts", "storage", "peer", "peers":
+	// Setup, cleanup and doctor act on this machine, and box on its settings.
+	case "setup", "cleanup", "config", "daemon", "doctor", "login", "logout", "team", "account", "accounts", "storage", "box", "boxes":
 		return false
 	// Upstream's session and error views read this machine's session ledger
 	// and choose their own server. Routed, a Legacy machine handed them to
@@ -912,12 +881,12 @@ func (r srRunner) runTeamCredentialCommand(
 	case "qwen":
 		return true, r.cloudQwen(ctx, args[1:])
 	case "kimi":
-		return true, fmt.Errorf("hosted Kimi profile management is not available yet; use 'sr remote use local' or a self-hosted server")
+		return true, fmt.Errorf("hosted Kimi profile management is not available yet; use 'sr storage local' or a box of your own")
 	case "remove", "rm":
 		return true, r.cloudAccount(ctx, args)
 	case "switch", "use", "g", "gui", "gui-switch", "gui-use", "pick", "reset":
 		return true, fmt.Errorf(
-			"hosted cmux selects an account per request; use 'sr account list' or switch with 'sr remote use local'",
+			"hosted cmux selects an account per request; use 'sr account list' or switch with 'sr storage local'",
 		)
 	default:
 		return false, nil
@@ -941,7 +910,7 @@ func (r srRunner) runRemoteAccountCommand(ctx context.Context, server srServerCo
 			return r.kimiRemote(ctx, server, append([]string{"login"}, args[2:]...))
 		}
 		if command == "add" && len(args) > 1 && (strings.EqualFold(args[1], "grok") || strings.EqualFold(args[1], "xai")) {
-			return r.unsupportedRemoteCommand(command, server, "self-hosted Grok subscription import is not available yet; use 'sr remote use local' and then 'sr add grok'")
+			return r.unsupportedRemoteCommand(command, server, "self-hosted Grok subscription import is not available yet; run 'sr add grok' on this machine")
 		}
 		loginArgs := args[1:]
 		if len(loginArgs) > 0 && codexProviderWords[strings.ToLower(loginArgs[0])] {
@@ -986,7 +955,7 @@ func (r srRunner) runRemoteAccountCommand(ctx context.Context, server srServerCo
 		return r.serverStatusFor(ctx, server)
 	case "usage":
 		if len(args) > 1 {
-			return fmt.Errorf("remote usage does not accept a day count; use %s server status %s", r.programOrSubrouter(), server.Name)
+			return fmt.Errorf("remote usage does not accept a day count; use %s box status %s", r.programOrSubrouter(), server.Name)
 		}
 		return r.serverStatusFor(ctx, server)
 	case "pick":
@@ -1007,7 +976,7 @@ func (r srRunner) runRemoteAccountCommand(ctx context.Context, server srServerCo
 		}
 		return r.unsupportedRemoteCommand(command, server, "remote servers select accounts per session; use SUBROUTER_CODEX_ACCOUNT_ID for a one-off forced account")
 	case "import":
-		return r.unsupportedRemoteCommand(command, server, "copying a local refresh-token chain to a server is unsafe; use "+r.programOrSubrouter()+" codex add <email> or "+r.programOrSubrouter()+" server sync "+server.Name)
+		return r.unsupportedRemoteCommand(command, server, "copying a local refresh-token chain to a server is unsafe; use "+r.programOrSubrouter()+" codex add <email>")
 	case "remove", "rm":
 		// The selected server's Codex account, by its whole name, through the
 		// one DELETE the account-import token may send.

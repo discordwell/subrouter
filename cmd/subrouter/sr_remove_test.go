@@ -18,6 +18,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/proxy"
 )
 
@@ -314,7 +315,8 @@ func TestRemoveWithAServerSelectedOnAnOlderBuildRemovesNothing(t *testing.T) {
 func TestRemoveOnAKeylessMachineStaysLocal(t *testing.T) {
 	m := newGrammarMachine(t, false)
 	box := startGrammarBox(t, "home")
-	writeServersJSON(t, fmt.Sprintf(`{"default":"home","servers":[{"name":"home","url":%q,"adminToken":"t"}]}`, box.URL))
+	boxesHere(t, config.Box{Name: "home", Address: box.URL, AdminToken: "t"})
+	t.Setenv("SUBROUTER_CODEX_SERVER", "home")
 	t.Setenv("SUBROUTER_CODEX_SERVER", "home")
 	box.plantCodex(t, "alice@example.com", "alice@example.com")
 	plantLocalCodex(t, "alice@example.com", "alice@example.com")
@@ -431,7 +433,8 @@ func TestServerRemovalAgainstTheRealRoute(t *testing.T) {
 	server := httptest.NewServer(proxy.Server{AccountRef: ref, AdminToken: "t"}.Handler())
 	t.Cleanup(server.Close)
 	// The machine's "home" entry now points at the real route.
-	writeServersJSON(t, fmt.Sprintf(`{"default":"home","servers":[{"name":"home","url":%q,"adminToken":"t"}]}`, server.URL))
+	boxesHere(t, config.Box{Name: "home", Address: server.URL, AdminToken: "t"})
+	t.Setenv("SUBROUTER_CODEX_SERVER", "home")
 	t.Cleanup(func() {
 		if seen := m.boxes["home"].seen(); len(seen) != 0 {
 			t.Errorf("the grammar box answered %v; every request was for the real route", seen)
@@ -488,13 +491,35 @@ func startRealRoute(t *testing.T, m *grammarMachine) (accounts.CodexStore, agent
 	}
 	server := httptest.NewServer(proxy.Server{AccountRef: ref, AdminToken: "t"}.Handler())
 	t.Cleanup(server.Close)
-	writeServersJSON(t, fmt.Sprintf(`{"default":"home","servers":[{"name":"home","url":%q,"adminToken":"t"}]}`, server.URL))
+	boxesHere(t, config.Box{Name: "home", Address: server.URL, AdminToken: "t"})
+	t.Setenv("SUBROUTER_CODEX_SERVER", "home")
 	t.Cleanup(func() {
 		if seen := m.boxes["home"].seen(); len(seen) != 0 {
 			t.Errorf("the grammar box answered %v; every request was for the real route", seen)
 		}
 	})
 	return codexStore, claudeStore
+}
+
+// A command without a box's name acts here. If only a box has the account, the answer says which.
+func TestARemovalNamesTheBoxThatHasTheAccount(t *testing.T) {
+	m := newGrammarMachine(t, true, "home")
+	t.Setenv("SUBROUTER_CODEX_SERVER", "")
+	m.daemon.peerNames = []proxy.PeerAccountName{{Peer: "home", Provider: accounts.ProviderCodex, Name: "alice@example.com"}, {Peer: "home", Provider: accounts.ProviderClaude, Name: "work"}}
+	asks := func(when string, args ...string) {
+		for name, want := range map[string]bool{args[len(args)-1]: true, "bob@example.com": false} {
+			if _, err := m.run("sr", append(args[:len(args)-1:len(args)-1], name)...); err == nil || strings.Contains(err.Error(), "the box home") != want {
+				t.Errorf("%s, sr %v of %s: %v; it names the box: want %v", when, args[:len(args)-1], name, err, want)
+			}
+		}
+	}
+	asks("with nothing here", "remove", "Alice@example.com")
+	asks("with nothing here", "claude", "remove", "work")
+	m.plantCodexAccount("malice@example.com")
+	m.addSetupTokenProfile("work2")
+	asks("with a similar name here", "remove", "Alice@example.com")
+	asks("with a similar name here", "claude", "remove", "work")
+	m.requireBoxUntouched("home", "")
 }
 
 // Local `sr claude remove <name>` removes only the profile whose whole name it
@@ -636,13 +661,12 @@ func TestRetiredRemovalPointersNameTheRemovalForTheProviderTyped(t *testing.T) {
 		{true, []string{"remove", "local", "kimi", "plan"}, "`sr remove local kimi` is retired; use `SUBROUTER_CODEX_SERVER=local sr kimi remove plan`"},
 		{true, []string{"remove", "local", "grok", "grok-subscription"}, "`sr remove local grok` is retired; use `SUBROUTER_CODEX_SERVER=local sr remove grok-subscription`"},
 		{true, []string{"remove", "home", "claude", "work"}, "`sr remove home claude` is retired; use `sr claude remove work --server home`"},
-		{true, []string{"remove", "remote", "claude", "work"}, "`sr remove remote claude` is retired; use `sr claude remove work --server home`"},
+		{true, []string{"remove", "remote", "claude", "work"}, "`sr remove remote claude` is retired; use `sr claude remove work --server <box>`"},
 		{true, []string{"remove", "box2", "Anthropic", "work"}, "`sr remove box2 Anthropic` is retired; use `sr claude remove work --server box2`"},
 		{true, []string{"remove", "home", "worker@example.com"}, "`sr remove home` is retired; " + fmt.Sprintf(bothForms, "worker@example.com", "home")},
-		{true, []string{"remove", "remote", "work"}, "`sr remove remote` is retired; use `sr claude remove work --server home` for a Claude account, " +
-			"or `sr codex remove work` with the server selected for a Codex account"},
+		{true, []string{"remove", "remote", "work"}, "`sr remove remote` is retired; " + fmt.Sprintf(bothForms, "work", "<box>")},
 		{true, []string{"remove", "box2", "codex", "a@example.com"}, "`sr remove box2 codex` is retired; use `SUBROUTER_CODEX_SERVER=box2 sr codex remove a@example.com`"},
-		{true, []string{"remove", "remote", "openai", "a@example.com"}, "`sr remove remote openai` is retired; use `sr codex remove a@example.com` with the server selected (`sr remote use <server>`)"},
+		{true, []string{"remove", "remote", "openai", "a@example.com"}, "`sr remove remote openai` is retired; use `SUBROUTER_CODEX_SERVER=<box> sr codex remove a@example.com`"},
 		{true, []string{"remove", "home", "kimi", "plan"}, "`sr remove home kimi` is retired; use `SUBROUTER_CODEX_SERVER=home sr kimi remove plan`"},
 		{true, []string{"remove", "home", "grok", "x"}, "`sr remove home grok` is retired, and no command removes a Grok account or key from a server"},
 		{true, []string{"rm", "work", "--server", "home"}, "`sr rm --server` is retired; " + fmt.Sprintf(bothForms, "work", "home")},

@@ -1,7 +1,7 @@
   provider messages as b1 (model claude-opus-5-6)
 turn s1 claude-opus-5-6 -> 200 hello from b1 (x-subrouter-account b1; x-subrouter-peer one; x-subrouter-pool remote)
 $ sr claude first c1 --until 3h, on mac
-    Claude account "c1" is on two (https://198.51.100.3:8443) (peer link), which this machine reaches only through its daemon's peer link; the peer link carries no admin path, so nothing can be sent there from here. Run `sr claude first c1` on that box, or add it to servers.json and pass --server
+    c1 (server two) is as it was: two gets no commands from here: its record has no admin token (sr box add two --admin-token-file <file|->)
 now also a server that the laptop may command
 $ sr claude first c1 --until 3h, on mac
     c1 comes first for new Claude chats until 03:03. Asked by laptop. To take it back: sr claude first c1 --off
@@ -17,7 +17,7 @@ the box of the first account is silent for twenty minutes
   provider messages as b1 (model claude-opus-5-6)
 turn s3 claude-opus-5-6 -> 200 hello from b1 (x-subrouter-account b1; x-subrouter-peer one; x-subrouter-pool remote)
 $ sr claude first c1 --until 5h, on mac
-    Claude account "c1" is on two (https://198.51.100.3:8443) (peer link), which this machine reaches only through its daemon's peer link; the peer link carries no admin path, so nothing can be sent there from here. servers.json lists two, which could not be read directly; if that is the same box, fix the direct read (server two (http://100.64.0.3:31415) could not be read: could not verify Tailscale for plaintext tenant routing; public admin https://198.51.100.3:8443 failed too: Get "https://198.51.100.3:8443/_subrouter/usage-status": dial tcp 198.51.100.3:8443: i/o timeout) and pass --server, or run `sr claude first c1` on that box
+    no daemon this machine can reach holds a Claude account "c1" (server two (https://198.51.100.3:8443) could not be read: two does not answer: dial tcp 198.51.100.3:8443: i/o timeout)
 it is back
   provider messages as c1 (model claude-opus-5-6)
 turn s4 claude-opus-5-6 -> 200 hello from c1 (x-subrouter-account c1; x-subrouter-peer two; x-subrouter-pool remote)

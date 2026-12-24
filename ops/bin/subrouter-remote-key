@@ -6,28 +6,26 @@
   subrouter-remote-key --remove   take it away: this machine goes local-only
   subrouter-remote-key --force    replace the key that is there
 
-Without a key this build is local-only (PATCHES §17). `sr server`, `sr remote`,
-`sr tenant`, `sr login`, `sr logout`, `sr storage`, `sr team`, `sr account` and
+Without a key this build is local-only (PATCHES §17). `sr box`, `sr tenant`,
+`sr login`, `sr logout`, `sr storage`, `sr team`, `sr account` and
 `sr key-credit` are not merely refused: they are absent from `sr help` and
-answer like a typo. The peer pool stays off however SUBROUTER_REMOTE_POOL or
-SUBROUTER_REMOTE_POOLS_FILE is set, and a configured servers.json is ignored. A
-machine meant to stay on its own accounts shows nothing that could send a
-credential off it.
+answer like a typo. No turn goes to a box, whatever the settings say. A machine
+meant to stay on its own accounts shows nothing that could send a credential
+off it.
 
 Run this only on a machine that is meant to reach your box, such as the laptop
 that peers with it.
 
 *** ORDER MATTERS on a machine that already reaches a box. *** The gate ships in
-the binary, so a gated build installed on a machine with a servers.json or a
-peer but no key loses the remote at the next `sr` call, and its peer pool at the
-next daemon start. Mint first, install second.
+the binary, so a gated build installed on a machine with a box but no key loses
+it at the next `sr` call, and its turns there at the next daemon start. Mint
+first, install second.
 
 The contents are random and mean nothing to the box. The file is proof of
 possession, not a credential, and the gate is no access control: the source is
 public, so anyone can create the file. The box's own tokens are the boundary.
-They live in servers.json and the daemon's environment, never here, so losing
-this file leaks no box access, and a copy on a machine with no tokens reaches
-nothing.
+They live in the daemon's settings, never here, so losing this file leaks no box
+access, and a copy on a machine with no tokens reaches nothing.
 
 Other ops tools import this file for the same answers (key_path, problem,
 daemon_env, daemon_store, remedy), so the rules below are written once.

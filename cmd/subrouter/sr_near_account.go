@@ -213,7 +213,7 @@ func (r claudeRunner) refuseNewOnAServersName(ctx context.Context, typed string)
 // server that holds typed itself makes the add the §109 path, not a new
 // profile, and nothing is asked.
 func (r claudeRunner) nearClaudeName(ctx context.Context, typed string) (nearName, bool) {
-	// By server name: servers.json loads sorted by name.
+	// In the order in which the settings list the boxes.
 	var servers []serverClaudeNames
 	if r.serverClaudeNames != nil {
 		servers = r.serverClaudeNames(ctx)

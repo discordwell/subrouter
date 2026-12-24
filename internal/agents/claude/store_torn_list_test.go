@@ -18,7 +18,7 @@ func TestAProfileListThatCannotBeReadIsNeverWrittenOver(t *testing.T) {
 		"import":   func(s Store) error { return s.ImportProfileCredential("new", login) },
 		"activate": func(s Store) error { return s.SetActiveProfile("alpha") },
 		"rename":   func(s Store) error { return s.RenameProfile("alpha", "new") },
-		"move":     func(s Store) error { return s.MarkProfileMoving("alpha", "box") },
+		"move":     func(s Store) error { return s.MarkProfileMoving("alpha", "box", "") },
 		"remove":   func(s Store) error { _, err := s.RemoveProfile("alpha"); return err },
 	} {
 		t.Run(name, func(t *testing.T) {

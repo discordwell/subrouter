@@ -111,11 +111,3 @@ func readSystemdAdminToken(input io.Reader) (string, error) {
 	}
 	return tokens[0], nil
 }
-
-func tailscaleServerURL(serverURL string, node tailscaleNodeStatus) (string, error) {
-	candidates, err := tailscaleServerURLs(serverURL, node)
-	if err != nil {
-		return "", err
-	}
-	return candidates[0], nil
-}

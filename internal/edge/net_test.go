@@ -4,14 +4,17 @@ package edge
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
 	"net"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -64,7 +67,97 @@ func (n *memNet) address(machine int32) string {
 	return "127.0.0.1"
 }
 
+// sockets counts the Unix sockets that this process has bound.
+var sockets atomic.Int64
+
+// socketAt is who listens at a Unix socket: its file. Whoever renames the file takes the listener along, and a file whose
+// listener has gone refuses.
+func socketAt(path string) (string, error) {
+	var file syscall.Stat_t
+	err := syscall.Stat(path, &file)
+	return fmt.Sprint("socket ", file.Ino), err
+}
+
+// listenUnix binds a real socket, since the program looks at the file, and answers there itself. It binds in a folder with a
+// short path, for a socket's may have 104 bytes.
+func (n *memNet) listenUnix(path string) (net.Listener, error) {
+	l := &memListener{n: n, conns: make(chan net.Conn), done: make(chan struct{}), at: path, unix: true}
+	short := filepath.Join(os.Getenv("EDGE_WORK"), fmt.Sprintf("s%d.%d", os.Getpid(), sockets.Add(1)))
+	fd, err := syscall.Socket(syscall.AF_UNIX, syscall.SOCK_STREAM, 0)
+	if err == nil {
+		err = syscall.Bind(fd, &syscall.SockaddrUnix{Name: short})
+		_ = syscall.Close(fd)
+	}
+	if err == nil {
+		err = syscall.Rename(short, path)
+	}
+	file, statErr := socketAt(path)
+	if err = errors.Join(err, statErr); err != nil {
+		return nil, &net.OpError{Op: "listen", Net: "unix", Err: err}
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.listeners[file] = l
+	return l, nil
+}
+
+func (n *memNet) dialUnix(ctx context.Context, path string) (net.Conn, error) {
+	fail := func(err error) (net.Conn, error) {
+		return nil, &net.OpError{Op: "dial", Net: "unix", Addr: text(path), Err: err}
+	}
+	file, err := socketAt(path)
+	if err != nil {
+		return fail(err)
+	}
+	n.mu.Lock()
+	l := n.listeners[file]
+	n.mu.Unlock()
+	if l == nil {
+		return fail(syscall.ECONNREFUSED)
+	}
+	at := &net.UnixAddr{Name: path, Net: "unix"}
+	a, b := newPipe(), newPipe()
+	from := runtime.EdgeMachine()
+	near := &memConn{n: n, r: a, w: b, from: from, within: true, local: &net.UnixAddr{Net: "unix"}, remote: at}
+	far := &memConn{n: n, r: b, w: a, from: from, within: true, local: at, remote: &net.UnixAddr{Net: "unix"}, by: l}
+	if err := n.offer(ctx, l, near, far); err != nil {
+		return fail(err)
+	}
+	return near, nil
+}
+
+// offer hands a new connection to who listens, and counts both its ends.
+func (n *memNet) offer(ctx context.Context, l *memListener, near, far *memConn) error {
+	select {
+	case l.conns <- far:
+	case <-l.done:
+		return syscall.ECONNREFUSED
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.made += 2
+	near.number, far.number = n.made, n.made+1
+	n.conns[near], n.conns[far] = true, true
+	return nil
+}
+
+// Addrs is the addresses of the machine that asks. In a tailnet it has one that only Tailscale gives out.
+func (n *memNet) Addrs() (all []net.Addr) {
+	from := runtime.EdgeMachine()
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if from > 0 && n.owner[fmt.Sprint(private, from)] == from {
+		all = append(all, &net.IPNet{IP: net.ParseIP(fmt.Sprintf("fd7a:115c:a1e0::%d", from)), Mask: net.CIDRMask(128, 128)})
+	}
+	return all
+}
+
 func (n *memNet) Listen(network, address string) (net.Listener, error) {
+	if network == "unix" {
+		return n.listenUnix(address)
+	}
 	if !strings.HasPrefix(network, "tcp") {
 		return nil, &net.OpError{Op: "listen", Net: network, Err: syscall.EAFNOSUPPORT}
 	}
@@ -100,6 +193,9 @@ func (n *memNet) Dial(ctx context.Context, d *net.Dialer, network, address strin
 		}
 		return nil, &net.OpError{Op: "dial", Net: "tcp", Addr: text(address), Err: err}
 	}
+	if network == "unix" {
+		return n.dialUnix(ctx, address)
+	}
 	host, port, err := net.SplitHostPort(address)
 	if err != nil {
 		return fail(err)
@@ -127,6 +223,9 @@ func (n *memNet) Dial(ctx context.Context, d *net.Dialer, network, address strin
 	takes, breaks := false, false
 	if !local {
 		mine.IP = net.ParseIP(n.address(from))
+		if strings.HasPrefix(ip, private) {
+			mine.IP = net.ParseIP(fmt.Sprint(private, from))
+		}
 		if away != nil {
 			switch err := away(from, host); err {
 			case nil:
@@ -165,20 +264,11 @@ func (n *memNet) Dial(ctx context.Context, d *net.Dialer, network, address strin
 	}
 	near := &memConn{n: n, r: a, w: b, from: from, to: host, within: local, local: &mine, remote: &theirs}
 	far := &memConn{n: n, r: b, w: a, from: from, to: host, within: local, local: &theirs, remote: &mine, by: l}
-	select {
-	case l.conns <- far:
-	case <-l.done:
-		return fail(syscall.ECONNREFUSED)
-	case <-ctx.Done():
-		return fail(ctx.Err())
-	}
-	n.mu.Lock()
-	n.made += 2
 	near.gives, near.limited = givesUp(d)
 	far.gives, _ = givesUp(&net.Dialer{})
-	near.number, far.number = n.made, n.made+1
-	n.conns[near], n.conns[far] = true, true
-	n.mu.Unlock()
+	if err := n.offer(ctx, l, near, far); err != nil {
+		return fail(err)
+	}
 	return near, nil
 }
 
@@ -289,6 +379,7 @@ type memListener struct {
 	conns chan net.Conn
 	done  chan struct{}
 	once  sync.Once
+	unix  bool
 }
 
 func (l *memListener) Accept() (net.Conn, error) {
@@ -315,6 +406,9 @@ func (l *memListener) Close() error {
 }
 
 func (l *memListener) Addr() net.Addr {
+	if l.unix {
+		return &net.UnixAddr{Name: l.at, Net: "unix"}
+	}
 	host, port, _ := net.SplitHostPort(l.at)
 	a := &net.TCPAddr{IP: net.ParseIP(host)}
 	fmt.Sscan(port, &a.Port)

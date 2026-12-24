@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"flag"
@@ -25,21 +24,18 @@ func srTenantHelp(program string) string {
 	return fmt.Sprintf(`%[1]s - Manage Subrouter tenants (per-tenant account pools)
 
 Usage:
-  %[1]s create <name> [--server <name>]
-  %[1]s list [--server <name>]
-  %[1]s key create <tenant> [--server <name>]
-  %[1]s key revoke <tenant> <key-prefix> [--server <name>]
+  %[1]s create <name>
+  %[1]s list
+  %[1]s key create <tenant>
+  %[1]s key revoke <tenant> <key-prefix>
 
-Commands talk to a named server's admin endpoints (or the selected server).
-Without one they operate on the local state dir, for use on
-the server host itself.
+They work on the state dir of the machine that they run on. For the
+tenants of a box, run them there.
 `, command)
 }
 
-// tenant dispatches sr tenant subcommands. Tenant CRUD goes over the server's
-// admin API when a server is named or selected, and
-// falls back to direct filesystem access against the local state dir so the
-// same commands work when run on the server host.
+// tenant dispatches sr tenant subcommands. They work on the local state dir,
+// but over the admin API of the hosted cmux while credentials are stored there.
 func (r srRunner) tenant(ctx context.Context, args []string) error {
 	if len(args) == 0 {
 		fmt.Fprint(r.out, srTenantHelp(r.programOrSubrouter()))
@@ -79,7 +75,7 @@ func (r srRunner) tenantKey(ctx context.Context, args []string) error {
 func (r srRunner) parseTenantArgs(name string, args []string, positional int) ([]string, srServerConfig, bool, error) {
 	flags := flag.NewFlagSet(r.programOrSubrouter()+" tenant "+name, flag.ContinueOnError)
 	flags.SetOutput(r.errOut)
-	serverName := flags.String("server", "", "named Subrouter server to manage tenants on; defaults to the selected server, then the local state dir")
+	serverName := flags.String("server", "", "the box to manage tenants on; without it, the one that SUBROUTER_CODEX_SERVER names, then the local state dir")
 	args, err := parseFlagsAnywhere(flags, args)
 	if err != nil {
 		return nil, srServerConfig{}, false, err
@@ -91,7 +87,7 @@ func (r srRunner) parseTenantArgs(name string, args []string, positional int) ([
 		if isLocalServerName(*serverName) {
 			return args, srServerConfig{}, false, nil
 		}
-		server, err := r.namedRemoteServer(context.Background(), defaultSRServerStore(r.store), *serverName)
+		server, err := r.resolveServer(*serverName)
 		if err != nil {
 			return nil, srServerConfig{}, false, err
 		}
@@ -278,36 +274,10 @@ func (r srRunner) resolveRemoteTenant(ctx context.Context, server srServerConfig
 }
 
 func (r srRunner) tenantAdminRequest(ctx context.Context, server srServerConfig, method, path string, body []byte, out any) error {
-	var reader io.Reader
-	if body != nil {
-		reader = bytes.NewReader(body)
-	}
-	protectedServer := server
-	if strings.TrimSpace(protectedServer.TenantKey) == "" {
-		protectedServer.TenantKey = "protected-tenant-admin-request"
-	}
-	baseURL, err := secureTenantServerURL(ctx, codexProxyRootURL(server.URL), protectedServer)
-	if err != nil {
-		return privateOnlyUnreachable(server, path, err)
-	}
-	req, err := http.NewRequestWithContext(ctx, method, baseURL+path, reader)
-	if err != nil {
-		return redactServerRequestError(err, server)
-	}
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	addServerAdminAuth(req, server)
-	secured, err := r.securedRequestClientForServer(server, baseURL, 15*time.Second)
+	res, err := r.doServerAdmin(ctx, server, serverAdminCall{method: method, path: path, body: body, header: http.Header{"Content-Type": {"application/json"}},
+		timeout: 15 * time.Second, protected: true})
 	if err != nil {
 		return err
-	}
-	res, trace, err := doTraced(secured, req)
-	if err != nil {
-		if !trace.connected {
-			return privateOnlyUnreachable(server, path, err)
-		}
-		return redactServerRequestError(err, server)
 	}
 	defer res.Body.Close()
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
@@ -315,7 +285,6 @@ func (r srRunner) tenantAdminRequest(ctx context.Context, server srServerConfig,
 		return redactServerRequestError(fmt.Errorf("tenant admin request failed: %s: %s", res.Status, strings.TrimSpace(string(message))), server)
 	}
 	if out == nil {
-		_, _ = io.Copy(io.Discard, res.Body)
 		return nil
 	}
 	return json.NewDecoder(res.Body).Decode(out)

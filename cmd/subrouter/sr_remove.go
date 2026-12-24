@@ -21,7 +21,6 @@ import (
 // and (since PATCHES §136) the removed Codex record's display name.
 type serverAccountDelete struct {
 	status      int
-	via         serverAdminVia
 	refusal     string
 	RemovedFrom []string `json:"removed_from"`
 	CodexLabel  string   `json:"codex_label"`
@@ -36,8 +35,8 @@ func (d serverAccountDelete) fromOlderBuild() bool {
 }
 
 // deleteServerAccount removes one provider's account from a server, `sr claude
-// remove <name> --server <server>` for Claude and `sr remove <account>` with a
-// server selected for Codex, and says what the server says it removed.
+// remove <name> --server <box>` for Claude and `sr remove <account>` for a box
+// that the environment names for Codex, and says what the server says it removed.
 //
 // It sends only the DELETE: the account-import token may remove but cannot
 // list, so the removal never needs a list. provider=<provider> scopes the
@@ -73,9 +72,6 @@ func (r srRunner) deleteServerAccount(ctx context.Context, server srServerConfig
 		return fmt.Errorf("delete %s on %s: HTTP %d", name, server.Name, answer.status)
 	}
 	where := "server " + server.Name
-	if answer.via == viaPublicAdmin {
-		where += " (via public admin)"
-	}
 	if !slices.Contains(answer.RemovedFrom, string(provider)) {
 		return fmt.Errorf("server %s answered the removal of %q without saying it removed a %s account", server.Name, name, kind)
 	}
@@ -117,26 +113,21 @@ func (r srRunner) serverCodexRemovalMiss(server srServerConfig, name, refusal st
 		server.Name, name, strings.Join(held, " and as "), strings.Join(remedies, ". "))
 }
 
-// sendServerAccountDelete sends the one DELETE and reads its answer. Upstream's
-// control-request transport policy (c96c072, f97faf2): the base URL is
-// verified (HTTPS, loopback, or a verified tailnet node) and the client is
-// pinned to it. When the private URL is out of reach, the same DELETE goes to
-// the box's public admin path, if the entry has one (PATCHES §43.2). Errors
+// sendServerAccountDelete sends the one DELETE and reads its answer. Errors
 // carry the request URL, so they are redacted.
 func (r srRunner) sendServerAccountDelete(ctx context.Context, server srServerConfig, name, confirm string, provider accounts.Provider) (serverAccountDelete, error) {
 	query := url.Values{"account": {name}, "confirm": {confirm}, "provider": {string(provider)}}
-	res, via, err := r.doServerAdmin(ctx, server, serverAdminCall{
+	res, err := r.doServerAdmin(ctx, server, serverAdminCall{
 		method:  http.MethodDelete,
 		path:    "/_subrouter/accounts?" + query.Encode(),
 		timeout: 15 * time.Second,
-		quiet:   true,
 	})
 	if err != nil {
 		return serverAccountDelete{}, fmt.Errorf("delete %s on %s: %w", name, server.Name, redactServerRequestError(err, server))
 	}
 	defer res.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(res.Body, 64<<10))
-	answer := serverAccountDelete{status: res.StatusCode, via: via}
+	answer := serverAccountDelete{status: res.StatusCode}
 	if res.StatusCode != http.StatusOK {
 		answer.refusal = string(body)
 		return answer, nil
@@ -157,6 +148,18 @@ func removeTarget(program string, args []string) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("usage: %s remove <account>", program)
+}
+
+// onABox ends the answer to a name that nothing here has: a box may have it, and a command without a box's name acts here.
+func onABox(provider accounts.Provider, name string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), completionDaemonBudget)
+	defer cancel()
+	for _, account := range peerAccountNames(ctx) {
+		if account.Provider == provider && strings.EqualFold(account.Name, name) {
+			return "; the box " + account.Peer + " has one of that name"
+		}
+	}
+	return ""
 }
 
 // storedRemovalMiss is local `sr remove`'s answer when selector names no one
@@ -191,13 +194,13 @@ func (r srRunner) storedRemovalMiss(selector string, findErr error) error {
 		}
 	}
 	if len(near) == 0 {
-		return fmt.Errorf("no account found matching %q", selector)
+		return fmt.Errorf("no account found matching %q%s", selector, onABox(accounts.ProviderCodex, selector))
 	}
 	slices.Sort(near)
 	if len(near) > 3 {
 		near = near[:3]
 	}
-	return fmt.Errorf("no account is named %q; did you mean %s? nothing was removed", selector, strings.Join(near, " or "))
+	return fmt.Errorf("no account is named %q%s; did you mean %s? nothing was removed", selector, onABox(accounts.ProviderCodex, selector), strings.Join(near, " or "))
 }
 
 // storedRemovalName is the name to suggest for account: an API key's label
@@ -245,11 +248,11 @@ func claudeRemovalMiss(profiles []agentclaude.Profile, selector string) error {
 		}
 	}
 	if len(near) == 0 {
-		return fmt.Errorf("profile %q not found", selector)
+		return fmt.Errorf("profile %q not found%s", selector, onABox(accounts.ProviderClaude, selector))
 	}
 	slices.Sort(near)
 	if len(near) > 3 {
 		near = near[:3]
 	}
-	return fmt.Errorf("no Claude profile is named %q; did you mean %s? nothing was removed", selector, strings.Join(near, " or "))
+	return fmt.Errorf("no Claude profile is named %q%s; did you mean %s? nothing was removed", selector, onABox(accounts.ProviderClaude, selector), strings.Join(near, " or "))
 }

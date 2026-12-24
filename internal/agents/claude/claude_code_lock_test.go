@@ -387,7 +387,7 @@ func TestAMoveHoldsClaudeCodesLock(t *testing.T) {
 // Claude Code holding it does not delay the refusal.
 func TestAMarkedProfileIsRefusedWithoutWaitingForClaudeCode(t *testing.T) {
 	store, profile, configDir := dueProfile(t)
-	if err := store.MarkProfileMoving("work", "box"); err != nil {
+	if err := store.MarkProfileMoving("work", "box", ""); err != nil {
 		t.Fatal(err)
 	}
 	startFakeClaudeCode(t, configDir)

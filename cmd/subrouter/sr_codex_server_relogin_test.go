@@ -12,13 +12,13 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/config"
 )
 
-// A server add or `sr server sync` of an account the server already held
-// says "Signed in again", as this machine's re-login does (PATCHES §136). The
-// import's reply does not say whether the server held it, so the login asks
-// the server's account list before the upload. Both said "Added", although
-// sync had just listed the account as on the server.
+// An add for a box of an account that the box already held says "Signed in
+// again", as this machine's re-login does (PATCHES §136). The import's reply
+// does not say whether the box held it, so the login asks the box's account
+// list before the upload.
 func TestCodexReloginOnAServerSaysSignedInAgain(t *testing.T) {
 	login := testCodexAuthOnPlan("fresh@example.com", "acct_fresh", "plus")
 	key, err := accounts.CodexOAuthIdentifier(login)
@@ -43,11 +43,6 @@ func TestCodexReloginOnAServerSaysSignedInAgain(t *testing.T) {
 			[]remoteServerAccount{{ID: "other@example.com", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth}}, added},
 		{"add, held as an API key of that name", []string{"codex", "add"},
 			[]remoteServerAccount{{ID: "fresh@example.com", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeAPIKey}}, added},
-		{"server login, held", []string{"server", "login", "home"},
-			[]remoteServerAccount{{ID: key, Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth}}, again},
-		{"sync, held", []string{"server", "sync", "home", "--email", "fresh@example.com", "--yes"},
-			[]remoteServerAccount{{ID: "fresh@example.com", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Email: "fresh@example.com"}}, again},
-		{"sync, not held", []string{"server", "sync", "home", "--yes"}, nil, added},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			runner, out := newCodexHoldingServer(t, login, tc.held)
@@ -77,8 +72,7 @@ var listForbidden = []remoteServerAccount{{ID: "list-forbidden"}}
 
 // newCodexHoldingServer is a keyed machine whose default server home lists
 // held as its accounts and takes any import, and whose `codex login` signs in
-// with login. This machine's pool holds login's account too, which
-// `sr server sync` reads.
+// with login. This machine's pool holds login's account too.
 func newCodexHoldingServer(t *testing.T, login accounts.CodexAuthFile, held []remoteServerAccount) (srRunner, *bytes.Buffer) {
 	t.Helper()
 	sandboxHostConfig(t)
@@ -105,24 +99,13 @@ func newCodexHoldingServer(t *testing.T, login accounts.CodexAuthFile, held []re
 				return
 			}
 			_ = json.NewEncoder(w).Encode(held)
-		case req.URL.Path == "/_subrouter/account-status" && req.Method == http.MethodGet:
-			statuses := []remoteServerAccountStatus{}
-			for _, account := range held {
-				statuses = append(statuses, remoteServerAccountStatus{ID: account.ID, Provider: account.Provider,
-					AuthMode: account.AuthMode, Email: account.Email, AuthChecked: true, AuthValid: true})
-			}
-			_ = json.NewEncoder(w).Encode(statuses)
 		default:
 			http.Error(w, "unexpected path", http.StatusNotFound)
 		}
 	}))
 	t.Cleanup(server.Close)
-	if err := defaultSRServerStore(store).save(srServerFile{
-		Default: "home",
-		Servers: []srServerConfig{{Name: "home", URL: server.URL, AdminToken: "t"}},
-	}); err != nil {
-		t.Fatal(err)
-	}
+	boxesHere(t, config.Box{Name: "home", Address: server.URL, AdminToken: "t"})
+	t.Setenv("SUBROUTER_CODEX_SERVER", "home")
 	var out bytes.Buffer
 	return srRunner{
 		program: "sr", store: store, in: strings.NewReader(""), out: &out, errOut: &out,

@@ -745,12 +745,20 @@ var record = []Scenario{
 			return nil
 		}))
 		slices.Sort(files)
+		var whole []byte
 		for n, name := range append([]string{"none"}, files...) {
 			was := ""
 			s.quietly(func() {
 				m.stop()
 				if n > 0 {
+					if whole != nil { // the person corrects this one, as the daemon asks
+						must(os.WriteFile(filepath.Join(root, "config.json"), whole, 0o600))
+						whole = nil
+					}
 					text := must1(os.ReadFile(filepath.Join(root, name)))
+					if name == "config.json" {
+						whole = text
+					}
 					must(os.WriteFile(filepath.Join(root, name), text[:len(text)/2], 0o600))
 					m.forgot = time.Now()
 				}

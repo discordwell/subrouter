@@ -2,15 +2,9 @@ package proxy
 
 // The peers' usage, as this daemon already reads it (PATCHES §32).
 //
-// `sr status` draws each servers.json box from that box's usage-status, read
-// at the servers.json address -- for our box, its tailnet address, which the
-// CLI refuses to use in plaintext while Tailscale is off. This daemon reads
-// the very same body over its own peer link (SUBROUTER_REMOTE_POOL or
-// SUBROUTER_REMOTE_POOLS_FILE: the pinned-TLS public listener, or whatever
-// address it was given) for every routing decision and for the pool board.
-// Handing the CLI that body lets it show the box whether or not this machine
-// is on the tailnet, without a second path to the box or a second copy of the
-// peer's credentials.
+// This daemon reads each box's usage-status over its link for every routing
+// decision and for the pool board. Handing the CLI that body lets it show the
+// box as this daemon last saw it, without a read of its own.
 
 import (
 	"cmp"
@@ -115,7 +109,7 @@ func (s Server) handlePeersUsageStatus(w http.ResponseWriter, r *http.Request) {
 	wg.Wait()
 	w.Header().Set("Cache-Control", "no-store")
 	page := PeersUsageStatus{Peers: views}
-	if isLoopbackRemote(r.RemoteAddr) { // else somebody on a box asks over its socket, and no command that he types there reaches these accounts
+	if s.loopbackPeer(r) && !(s.control && s.Lends) { // else somebody on a box asks over its socket, and no command that he types there reaches these accounts
 		page.Needs = s.needs(views)
 	}
 	writeJSON(w, page)

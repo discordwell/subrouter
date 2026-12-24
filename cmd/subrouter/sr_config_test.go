@@ -4,8 +4,9 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
@@ -22,14 +23,16 @@ import (
 func daemonSays(t *testing.T, report proxy.SettingsReport, available bool, err error) {
 	t.Helper()
 	was := fetchSettings
-	fetchSettings = func(srRunner, context.Context) (proxy.SettingsReport, bool, error) { return report, available, err }
+	fetchSettings = func(srRunner, context.Context, bool) (proxy.SettingsReport, bool, error) {
+		return report, available, err
+	}
 	t.Cleanup(func() { fetchSettings = was })
 }
 
 // configMachine is a machine whose state folder is that of serve and of sr alike.
-func configMachine(t *testing.T, file string) *peerMachine {
+func configMachine(t *testing.T, file string) *boxMachine {
 	t.Helper()
-	m := newPeerMachine(t)
+	m := newBoxMachine(t)
 	t.Setenv("SUBROUTER_STATE_DIR", m.stateDir)
 	unlockRemoteGateForTest(t)
 	if file != "" {
@@ -181,7 +184,7 @@ func TestSrConfigSetWritesTheFileAndNothingElse(t *testing.T) {
 	refused("command line", "config", "set", "token", "typed")
 	refused("turns", "config", "set", "turns", "none")
 	refused("no setting", "config", "set", "colour", "blue")
-	refused("sr peer add", "config", "set", "boxes", "[]")
+	refused("sr box add", "config", "set", "boxes", "[]")
 	refused("usage:", "config", "set", "turns")
 
 	// An address that others reach needs somebody who may come in: without an administrator's token everybody there would be one.
@@ -204,8 +207,8 @@ func TestSrConfigSetWritesTheFileAndNothingElse(t *testing.T) {
 	refused("by hand", "config", "set", "turns", "13")
 	putFile(t, config.PathIn(m.stateDir), `{"boxes":[{"name":"two","address":"https://203.0.113.6:31416","pin":"abc","token":"srk_two"}]}`)
 	refused("boxes.two.pin", "config", "set", "log_level", "warn")
-	refused("boxes.two.pin", "peer", "add", "one", "--url", "https://203.0.113.5:31416", "--token-file", m.file("token", peerTestToken+"\n", 0o600))
-	refused("boxes.two.pin", "peer", "remove", "one")
+	refused("boxes.two.pin", "box", "add", "one", "--address", "https://203.0.113.5:31416", "--token-file", m.file("token", boxTestToken+"\n", 0o600))
+	refused("boxes.two.pin", "box", "remove", "one")
 	putFile(t, config.PathIn(m.stateDir), `{"a_key_of_a_newer_build":1}`)
 	refused("a_key_of_a_newer_build", "config", "set", "log_level", "warn")
 }
@@ -213,14 +216,15 @@ func TestSrConfigSetWritesTheFileAndNothingElse(t *testing.T) {
 // Of several changes at once each is in the file afterwards. On 2026-12-23 one of six was.
 func TestChangesOfTheFileAtOnceAreAllKept(t *testing.T) {
 	m := configMachine(t, `{}`)
-	token := m.file("token", peerTestToken+"\n", 0o600)
+	daemonSays(t, proxy.SettingsReport{File: true}, true, nil)
+	token := m.file("token", boxTestToken+"\n", 0o600)
 	var done sync.WaitGroup
 	for i := range 6 {
 		run := func(args ...string) {
 			runner := srRunner{program: "sr", store: accounts.DefaultCodexStore(), out: io.Discard, errOut: io.Discard}
 			var err error
-			if args[0] == "peer" {
-				err = runner.peer(args[1:])
+			if args[0] == "box" {
+				err = runner.box(t.Context(), args[1:])
 			} else {
 				err = runner.config(t.Context(), args[1:])
 			}
@@ -230,7 +234,7 @@ func TestChangesOfTheFileAtOnceAreAllKept(t *testing.T) {
 		}
 		done.Go(func() { run("config", "set", fmt.Sprintf("accounts.a%d.turns", i), "7") })
 		done.Go(func() {
-			run("peer", "add", fmt.Sprintf("box%d", i), "--url", fmt.Sprintf("https://203.0.113.%d:31416", i+1), "--token-file", token)
+			run("box", "add", fmt.Sprintf("box%d", i), "--address", fmt.Sprintf("https://203.0.113.%d:31416", i+1), "--token-file", token)
 		})
 	}
 	done.Wait()
@@ -239,30 +243,17 @@ func TestChangesOfTheFileAtOnceAreAllKept(t *testing.T) {
 	}
 }
 
-// On a machine with config.json `sr peer` keeps the boxes there, and what it does not know of a box stays as it was.
-func TestSrPeerKeepsTheBoxesInConfigJSON(t *testing.T) {
-	m := configMachine(t, `{"turns":12,"boxes":[{"name":"one","address":"https://203.0.113.5:31416","near":"100.64.0.7","token":"srk_old","admin_token":"srk_admin","shares_clients":true}]}`)
-	token := m.file("token", peerTestToken+"\n", 0o600)
-	pin := strings.Repeat("ab", 32)
-	m.mustRun("", "peer", "add", "two", "--url", "https://203.0.113.6:31416", "--token-file", token, "--fingerprint", pin)
-	m.mustRun("", "peer", "add", "one", "--url", "https://203.0.113.7:31416", "--token-file", token)
-	settings, problems, err := config.Read(m.stateDir)
-	want := []config.Box{
-		{Name: "one", Address: "https://203.0.113.7:31416", Near: "100.64.0.7", Token: peerTestToken, AdminToken: "srk_admin", SharesClients: true},
-		{Name: "two", Address: "https://203.0.113.6:31416", Pin: pin, Token: peerTestToken},
-	}
-	if err != nil || len(problems) > 0 || settings.Turns != 12 || !reflect.DeepEqual(settings.Boxes, want) {
-		t.Fatalf("the file says %+v (%v, %v), want the boxes %+v", settings, problems, err, want)
-	}
-	requireAbsent(t, filepath.Join(m.stateDir, "peers.json"))
-	if said := m.mustRun("", "peer", "list"); !strings.Contains(said, "one") || !strings.Contains(said, "two") || strings.Contains(said, "srk_") {
-		t.Errorf("sr peer list:\n%s", said)
-	}
-	if said := m.mustRun("", "peer", "remove", "one"); !strings.Contains(said, "no turn goes there") {
-		t.Errorf("a box is cut off at once, and sr says %q", said)
-	}
-	m.mustRun("", "peer", "remove", "two")
-	if settings, _, err = config.Read(m.stateDir); err != nil || len(settings.Boxes) != 0 || settings.Turns != 12 {
-		t.Fatalf("after both went the file says %+v (%v)", settings, err)
+// The daemon looks at a box for three seconds each way before it says that the way is shut. sr waits for that.
+func TestSrWaitsForTheLookAtTheBoxes(t *testing.T) {
+	daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("ways") != "" {
+			time.Sleep(lastFiguresBudget + 300*time.Millisecond)
+		}
+		_, _ = io.WriteString(w, `{"file":true,"settings":{"turns":7}}`)
+	}))
+	defer daemon.Close()
+	t.Setenv("SUBROUTER_LOCAL_BASE_URL", daemon.URL)
+	if report, available, err := (srRunner{}).daemonSettings(t.Context(), true); err != nil || !available || report.Settings.Turns != 7 {
+		t.Errorf("sr has %d turns, %t, %v", report.Settings.Turns, available, err)
 	}
 }

@@ -7,7 +7,7 @@ package main
 // 2 and the verbs `shove` and `rename`. The owner adopted upstream's grammar
 // instead: provider first always works (`sr claude <verb>`, `sr codex add`),
 // `sr add <provider>` is accepted for add, and the pool comes from ambient
-// state (the selected server, SUBROUTER_CODEX_SERVER), never a positional word.
+// state (SUBROUTER_CODEX_SERVER), never a positional word.
 // Our verbs were re-homed provider-first: `sr claude move|rename|addr`,
 // `sr claude remove --server`.
 //
@@ -18,14 +18,15 @@ package main
 // teaches that a remote exists.
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
 )
 
 // retiredClaudePushPointer answers `--push` on a Claude add (keyed machines).
-const retiredClaudePushPointer = "--push is retired: a setup token ('sr claude add <name>') is copied to the " +
-	"selected server automatically, and a refresh-token profile moves with 'sr claude move <name>'"
+const retiredClaudePushPointer = "--push is retired: a setup token ('sr claude add <name>') is copied with " +
+	"'sr claude push <name>', and a refresh-token profile moves with 'sr claude move <name>'"
 
 // codexProviderWords and claudeProviderWords are the spellings the old grammar
 // accepted in its provider slot.
@@ -33,13 +34,24 @@ var (
 	codexProviderWords  = map[string]bool{"codex": true, "openai": true, "chatgpt": true}
 	claudeProviderWords = map[string]bool{"claude": true, "anthropic": true}
 	// addProviderWords can never be read as a scope word: a server named
-	// "claude" must not shadow the provider (sr server add refuses such names).
+	// "claude" must not shadow the provider.
 	addProviderWords = map[string]bool{
 		"codex": true, "openai": true, "chatgpt": true,
 		"claude": true, "anthropic": true,
 		"grok": true, "xai": true, "kimi": true, "moonshot": true,
 	}
 )
+
+// goneWords are the first words of commands that are no more, with what there is now (2026-12-23). Each is refused with exit 2.
+var goneWords = map[string]string{
+	"server": "sr box, and sr daemon for this machine's own", "servers": "sr box",
+	"remote": "sr box", "remotes": "sr box",
+	"peer": "sr box", "peers": "sr box",
+}
+
+type goneWordError string
+
+func (e goneWordError) Error() string { return string(e) }
 
 // retiredError is the one-line pointer.
 func retiredError(program, typed, replacement string) error {
@@ -55,6 +67,9 @@ func retiredSpellingError(program string, args []string) error {
 		return nil
 	}
 	verb := strings.ToLower(strings.TrimSpace(args[0]))
+	if now := goneWords[verb]; now != "" && remoteUnlocked() {
+		return goneWordError(fmt.Sprintf("`%s %s` is gone. Now: %s", program, verb, now))
+	}
 	switch verb {
 	case "shove":
 		// A move reaches a server by definition. Keyless, `shove` stays the
@@ -132,12 +147,9 @@ func (r srRunner) retiredScope(token string) (scope string, server string, ok bo
 		return "", "", false
 	}
 	if lower == "remote" {
-		if server, ok, err := r.defaultRemoteServer(); err == nil && ok {
-			return "remote", server.Name, true
-		}
 		return "remote", "", true
 	}
-	servers, err := r.configuredRemoteServers()
+	servers, err := r.boxes(context.Background())
 	if err != nil {
 		return "", "", false
 	}
@@ -221,8 +233,7 @@ func (r srRunner) retiredScopedAdd(program string, args []string) error {
 		case "local":
 			return retiredError(program, typed, localPrefix+program+verb+email)
 		case "remote":
-			return fmt.Errorf("`%s %s` is retired; use `%s%s%s` with the server selected (`%s remote use <server>`)",
-				program, typed, program, verb, email, program)
+			return retiredError(program, typed, "SUBROUTER_CODEX_SERVER=<box> "+program+verb+email)
 		default:
 			return retiredError(program, typed, "SUBROUTER_CODEX_SERVER="+server+" "+program+verb+email)
 		}
@@ -251,7 +262,7 @@ func (r srRunner) retiredScopedRemove(program, verb string, args []string) error
 		if typedProvider != "" {
 			typed += " " + typedProvider
 		}
-		return retiredServerRemoval(program, typed+" --server", strings.ToLower(typedProvider), name, server, false)
+		return retiredServerRemoval(program, typed+" --server", strings.ToLower(typedProvider), name, server)
 	}
 	if len(args) < 3 {
 		return nil
@@ -267,7 +278,7 @@ func (r srRunner) retiredScopedRemove(program, verb string, args []string) error
 	}
 	provider := strings.ToLower(typedProvider)
 	if scope != "local" {
-		return retiredServerRemoval(program, typed, provider, name, server, scope == "remote")
+		return retiredServerRemoval(program, typed, provider, name, server)
 	}
 	if claudeProviderWords[provider] {
 		return retiredError(program, typed, program+" claude remove "+name)
@@ -316,17 +327,14 @@ func retiredRemovalVerb(provider string) string {
 // retiredServerRemoval points a retired server removal at the command that
 // removes that provider's account from that server: `sr claude remove
 // --server` for a Claude account, which removes only that, and for a
-// Codex or Kimi account its removal with the server selected. A removal that
+// Codex or Kimi account its removal with the box before it. A removal that
 // names no provider gets the Claude and Codex forms; a Grok account has no
-// server removal, which is said instead. remote is the `remote` scope word,
-// which meant the default server, so the selected-server forms name none.
-func retiredServerRemoval(program, typed, provider, name, server string, remote bool) error {
-	claudeForm := fmt.Sprintf("`%s claude remove %s --server %s`", program, name, orPlaceholder(server, "<server>"))
-	selected := func(command, how string) string {
-		if remote {
-			return fmt.Sprintf("`%s` with the server selected%s", command, how)
-		}
-		return fmt.Sprintf("`SUBROUTER_CODEX_SERVER=%s %s`", orPlaceholder(server, "<server>"), command)
+// server removal, which is said instead.
+func retiredServerRemoval(program, typed, provider, name, server string) error {
+	server = orPlaceholder(server, "<box>")
+	claudeForm := fmt.Sprintf("`%s claude remove %s --server %s`", program, name, server)
+	selected := func(command string) string {
+		return fmt.Sprintf("`SUBROUTER_CODEX_SERVER=%s %s`", server, command)
 	}
 	switch {
 	case claudeProviderWords[provider]:
@@ -335,10 +343,10 @@ func retiredServerRemoval(program, typed, provider, name, server string, remote 
 		return fmt.Errorf("`%s %s` is retired, and no command removes a Grok account or key from a server", program, typed)
 	case provider != "":
 		return fmt.Errorf("`%s %s` is retired; use %s", program, typed,
-			selected(program+retiredRemovalVerb(provider)+name, fmt.Sprintf(" (`%s remote use <server>`)", program)))
+			selected(program+retiredRemovalVerb(provider)+name))
 	}
 	return fmt.Errorf("`%s %s` is retired; use %s for a Claude account, or %s for a Codex account",
-		program, typed, claudeForm, selected(program+" codex remove "+name, ""))
+		program, typed, claudeForm, selected(program+" codex remove "+name))
 }
 
 // hasServerFlag reports whether args spell --server in either form.

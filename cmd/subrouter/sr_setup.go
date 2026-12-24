@@ -404,7 +404,7 @@ func runDoctorWith(ctx context.Context, controller serviceController, controller
 			checks = append(checks, doctorCheck{"warn", "commands", "the daemon answers no " + controlSockName + "; it is of a build from before it, or its log says why"})
 		}
 	}
-	if report, available, err := fetchSettings(srRunner{store: store, client: client}, ctx); err == nil && available {
+	if report, available, err := fetchSettings(srRunner{store: store, client: client}, ctx, true); err == nil && available {
 		for _, note := range settingsNotes(report, programBase()) {
 			checks = append(checks, doctorCheck{"warn", "settings", note})
 		}
@@ -456,10 +456,8 @@ func runDoctorWith(ctx context.Context, controller serviceController, controller
 				checks = append(checks, doctorCheck{"ok", "configured server", "local"})
 			} else if serverHealthy(ctx, client, configured) {
 				checks = append(checks, doctorCheck{"ok", "configured server", configured})
-			} else if localOK && !fallbackDisabled() {
-				checks = append(checks, doctorCheck{"warn", "configured server", fmt.Sprintf("%s unreachable; codex will fall back to %s", configured, local)})
 			} else {
-				checks = append(checks, doctorCheck{"fail", "configured server", fmt.Sprintf("%s unreachable and no local fallback available", configured)})
+				checks = append(checks, doctorCheck{"fail", "configured server", configured + " does not answer"})
 			}
 		}
 
@@ -520,11 +518,6 @@ func remoteAccountImportChecks(
 	if !ok {
 		return nil
 	}
-	// The path too: the preflight goes where serverLoginOne sends a Codex
-	// login's, the public admin path only for an unpinned plaintext entry
-	// with a usable one (PATCHES §51.5).
-	_, publicOK, _ := publicAdminFor(server)
-	runner.credentialUploadPublicOnly = unpinnedPlaintextServer(server) && publicOK
 	if err := runner.ensureServerAccountImportAvailable(ctx, server); err != nil {
 		return []doctorCheck{{"fail", "server account import", err.Error()}}
 	}

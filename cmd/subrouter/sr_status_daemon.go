@@ -33,6 +33,8 @@ var usagePageBudget = 15 * time.Second
 const (
 	// lastFiguresBudget is the wait for the reading that it has already.
 	lastFiguresBudget = 3 * time.Second
+	// waysBudget is the wait for a look at the boxes, which the daemon ends after three seconds, or twice that behind another one.
+	waysBudget = 8 * time.Second
 	// boxesPageBudget is the wait for its page of the boxes, which it answers
 	// within some three seconds, or six with token figures, whatever a box does.
 	boxesPageBudget = 15 * time.Second
@@ -207,17 +209,17 @@ func (r srRunner) noDaemonPage(cause error) error {
 		// update puts this command in place seconds before its daemon.
 		return errors.New("the daemon that serves this machine is of an older build than this command, and does not answer that. During an update, try again in a minute. If it stays so, deploy the build again")
 	case waitedInVain(cause):
-		return fmt.Errorf("the daemon of this machine did not answer in %s, so there is nothing to show. Try again in a minute; `%s daemon logs` shows what it is doing.%s",
-			usagePageBudget, program, r.boxesByThemselves())
+		return fmt.Errorf("the daemon of this machine did not answer in %s, so there is nothing to show. Try again in a minute; `%s daemon logs` shows what it is doing.",
+			usagePageBudget, program)
 	case errors.As(cause, &status):
-		return fmt.Errorf("the daemon of this machine did not say how its accounts stand: %w. `%s daemon logs` says more.%s",
-			cause, program, r.boxesByThemselves())
+		return fmt.Errorf("the daemon of this machine did not say how its accounts stand: %w. `%s daemon logs` says more.",
+			cause, program)
 	case errors.Is(cause, fs.ErrPermission):
 		return fmt.Errorf("nothing answers at %s, and only root and the daemon's own user may ask a daemon that listens elsewhere: sudo %s status (%w)",
 			redactedServerURL(codexProxyRootURL(localBaseURL())), program, cause)
 	case nothingListens(cause):
-		return fmt.Errorf("no daemon is running on this machine (nothing answers at %s), so there is nothing to show. Start it with: %s daemon start%s",
-			redactedServerURL(codexProxyRootURL(localBaseURL())), program, r.boxesByThemselves())
+		return fmt.Errorf("no daemon is running on this machine (nothing answers at %s), so there is nothing to show. Start it with: %s daemon start",
+			redactedServerURL(codexProxyRootURL(localBaseURL())), program)
 	}
 	return fmt.Errorf("the daemon of this machine could not be read: %w", cause)
 }
@@ -230,20 +232,6 @@ func waitedInVain(err error) bool {
 func nothingListens(err error) bool {
 	var dial *net.OpError
 	return errors.As(err, &dial) && dial.Op == "dial"
-}
-
-// boxesByThemselves names the boxes that `sr server status` can ask while the
-// daemon here cannot.
-func (r srRunner) boxesByThemselves() string {
-	servers, _ := r.configuredRemoteServers()
-	if len(servers) == 0 {
-		return ""
-	}
-	commands := make([]string, len(servers))
-	for i, server := range servers {
-		commands[i] = r.serverCommand() + " status " + server.Name
-	}
-	return "\nA box answers by itself: " + strings.Join(commands, " or ")
 }
 
 // localRows is this machine's accounts, from its daemon. notice is a line that

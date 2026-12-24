@@ -13,6 +13,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/broker"
+	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/storepath"
 )
 
@@ -140,24 +141,17 @@ func TestRemoteGateLookupDoesNotMigrateTheLegacyStore(t *testing.T) {
 	}
 }
 
-// plantServer writes a fully configured box into servers.json and points the
-// environment at it. A locked machine must ignore all of it.
-func plantServer(t *testing.T, store accounts.CodexStore) {
+// plantServer has the daemon know a box, and the environment name it. A locked machine must ignore both.
+func plantServer(t *testing.T) {
 	t.Helper()
-	path := defaultSRServerStore(store).Path
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	body := `{"default":"home","servers":[{"name":"home","url":"http://100.64.10.1:31415","adminToken":"planted-admin-token"}]}`
-	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	boxesHere(t, config.Box{Name: "home", Address: "http://100.64.10.1:31415", AdminToken: "planted-admin-token"})
+	t.Setenv("SUBROUTER_CODEX_SERVER", "home")
 }
 
 func TestRemoteGateLockedIgnoresConfiguredServer(t *testing.T) {
 	isolateGate(t)
 	store := accounts.DefaultCodexStore()
-	plantServer(t, store)
+	plantServer(t)
 	t.Setenv("SUBROUTER_CODEX_SERVER", "home")
 
 	runner := srRunner{store: store, in: strings.NewReader(""), out: &bytes.Buffer{}, errOut: &bytes.Buffer{}}
@@ -167,7 +161,7 @@ func TestRemoteGateLockedIgnoresConfiguredServer(t *testing.T) {
 		t.Fatalf("locked machine resolved a server: ok=%v err=%v", ok, err)
 	}
 	// C2: and it shows none either.
-	servers, err := runner.configuredRemoteServers()
+	servers, err := runner.boxes(t.Context())
 	if err != nil || len(servers) != 0 {
 		t.Fatalf("locked machine listed servers: %d err=%v", len(servers), err)
 	}
@@ -179,7 +173,7 @@ func TestRemoteGateUnlockedHonorsConfiguredServer(t *testing.T) {
 	// gate and hide a build that had simply broken the remote.
 	isolateGate(t)
 	store := accounts.DefaultCodexStore()
-	plantServer(t, store)
+	plantServer(t)
 	writeRemoteKey(t)
 
 	runner := srRunner{store: store, in: strings.NewReader(""), out: &bytes.Buffer{}, errOut: &bytes.Buffer{}}
@@ -191,7 +185,7 @@ func TestRemoteGateUnlockedHonorsConfiguredServer(t *testing.T) {
 	if server.Name != "home" {
 		t.Fatalf("resolved %q, want home", server.Name)
 	}
-	servers, err := runner.configuredRemoteServers()
+	servers, err := runner.boxes(t.Context())
 	if err != nil || len(servers) != 1 {
 		t.Fatalf("unlocked machine listed %d servers, err=%v", len(servers), err)
 	}
@@ -200,7 +194,7 @@ func TestRemoteGateUnlockedHonorsConfiguredServer(t *testing.T) {
 func TestRemoteGateLockedRefusesEveryRemoteCommand(t *testing.T) {
 	isolateGate(t)
 	store := accounts.DefaultCodexStore()
-	plantServer(t, store)
+	plantServer(t)
 
 	for _, command := range remoteCommands {
 		var out, errOut bytes.Buffer
@@ -285,11 +279,11 @@ func TestRemoteGateUnlockedHelpKeepsRemoteCommands(t *testing.T) {
 	writeRemoteKey(t)
 
 	runner := srRunner{store: accounts.DefaultCodexStore(), in: strings.NewReader(""), out: &bytes.Buffer{}, errOut: &bytes.Buffer{}}
-	if !strings.Contains(runner.helpText(), "sr server") {
-		t.Error("unlocked srHelp lost the server commands")
+	if !strings.Contains(runner.helpText(), "sr box") {
+		t.Error("unlocked srHelp lost the commands for a box")
 	}
-	if !strings.Contains(visibleUsageText("subrouter"), "subrouter remote") {
-		t.Error("unlocked usageText lost the remote commands")
+	if !strings.Contains(visibleUsageText("subrouter"), "subrouter box") {
+		t.Error("unlocked usageText lost the commands for a box")
 	}
 }
 

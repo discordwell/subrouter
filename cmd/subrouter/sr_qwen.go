@@ -449,14 +449,13 @@ func (r srRunner) syncQwenConsoleToServer(ctx context.Context, root string, serv
 	if err != nil {
 		return err
 	}
-	res, _, err := r.doServerAdmin(ctx, server, serverAdminCall{
-		method:      http.MethodPost,
-		path:        "/_subrouter/qwen-console",
-		body:        body,
-		header:      http.Header{"Content-Type": {"application/json"}},
-		timeout:     15 * time.Second,
-		protected:   true,
-		privateAuth: addServerAccountImportAuth,
+	res, err := r.doServerAdmin(ctx, server, serverAdminCall{
+		method:    http.MethodPost,
+		path:      "/_subrouter/qwen-console",
+		body:      body,
+		header:    http.Header{"Content-Type": {"application/json"}},
+		timeout:   15 * time.Second,
+		protected: true,
 	})
 	if err != nil {
 		return fmt.Errorf("sync Qwen console credential to server %s: %w", server.Name, redactServerRequestError(err, server))

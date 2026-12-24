@@ -30,6 +30,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/burnpace"
+	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/proxy"
 )
 
@@ -270,10 +271,8 @@ func TestPlotAsksOnlyThisMachinesDaemon(t *testing.T) {
 	}
 	plotMachine(t)
 	unlockRemoteGateForTest(t)
-	if err := defaultSRServerStore(accounts.DefaultCodexStore()).save(srServerFile{Default: "home",
-		Servers: []srServerConfig{{Name: "home", URL: "http://203.0.113.7:31415", AdminToken: secretSentinel(t, "admin token")}}}); err != nil {
-		t.Fatal(err)
-	}
+	boxesHere(t, config.Box{Name: "home", Address: "http://203.0.113.7:31415", AdminToken: config.Secret(secretSentinel(t, "admin token"))})
+	t.Setenv("SUBROUTER_CODEX_SERVER", "home")
 	t.Setenv("SUBROUTER_CODEX_SERVER", "home")
 	daemon := serveLocalPlotDaemon(t, plotLocalRows(t), plotHome(t))
 	address, err := url.Parse(os.Getenv("SUBROUTER_LOCAL_BASE_URL"))

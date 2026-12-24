@@ -11,7 +11,6 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/broker"
 )
 
@@ -54,7 +53,7 @@ func (c launchdController) domain() string {
 
 // start brings the agent up WITHOUT disturbing one that is already running.
 //
-// Its callers are `sr up` / `sr server up`, `sr setup` right after it installs
+// Its callers are `sr up`, `sr setup` right after it installs
 // the agent, and -- the one that made this matter -- the launcher autostart
 // (ensureLocalHealthy), which calls it whenever a 1.5 s health probe misses.
 // A probe misses on a daemon that is merely busy or draining, not only on one
@@ -369,17 +368,8 @@ func defaultCodexBaseURLForHealth() (string, error) {
 		config.EffectiveCredentialSource() == broker.CredentialSourceLocal {
 		return localBaseURL(), nil
 	}
-	store := defaultSRServerStore(accounts.DefaultCodexStore())
-	file, err := store.load()
-	if err != nil {
-		return "", err
-	}
-	if strings.TrimSpace(file.Default) == "" {
+	if config.EffectiveCredentialSource() != broker.CredentialSourceHosted {
 		return "", nil
 	}
-	server, ok := file.find(file.Default)
-	if !ok {
-		return "", nil
-	}
-	return codexBaseURLForServer(server)
+	return codexBaseURLForServer(hostedServer(config))
 }

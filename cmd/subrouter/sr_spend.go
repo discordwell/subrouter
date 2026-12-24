@@ -35,7 +35,7 @@ type bedrockCostSummaryView struct {
 // fetchBedrockSummary pulls the server's AWS Bedrock cost/throttle summary.
 func (r srRunner) fetchBedrockSummary(ctx context.Context, server srServerConfig) (bedrockCostSummaryView, error) {
 	var summary bedrockCostSummaryView
-	res, _, err := r.doServerAdmin(ctx, server, serverAdminCall{
+	res, err := r.doServerAdmin(ctx, server, serverAdminCall{
 		method:  http.MethodGet,
 		path:    "/_subrouter/bedrock-cost",
 		timeout: 15 * time.Second,
@@ -77,12 +77,12 @@ func (r srRunner) printBedrockStatus(ctx context.Context, server srServerConfig)
 
 // spend reports AWS Bedrock spend tracked by the default Subrouter server.
 func (r srRunner) spend(ctx context.Context) error {
-	server, ok, err := r.defaultRemoteServer()
+	server, ok, err := r.selectedRemoteServer()
 	if err != nil {
 		return err
 	}
 	if !ok {
-		return fmt.Errorf("sr spend needs a default Subrouter server; run '%s server use <name>'", r.programOrSubrouter())
+		server = localDaemon()
 	}
 	summary, err := r.fetchBedrockSummary(ctx, server)
 	if err != nil {
@@ -155,7 +155,7 @@ type azureCodexCostSummaryView struct {
 // fetchAzureCodexSummary pulls the server's Azure Codex spend summary.
 func (r srRunner) fetchAzureCodexSummary(ctx context.Context, server srServerConfig) (azureCodexCostSummaryView, error) {
 	var summary azureCodexCostSummaryView
-	res, _, err := r.doServerAdmin(ctx, server, serverAdminCall{
+	res, err := r.doServerAdmin(ctx, server, serverAdminCall{
 		method:  http.MethodGet,
 		path:    "/_subrouter/azure-codex-cost",
 		timeout: 15 * time.Second,

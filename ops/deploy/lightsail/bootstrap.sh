@@ -11,9 +11,9 @@
 #   (unset)                           leave whatever is configured alone
 #
 # SUBROUTER_BOX_NAME (default box) names the box: its Tailscale host name on the
-# first `tailscale up`, and the name the printed laptop configuration uses
-# (`sr server add <name>`, the peers-file entry, SUBROUTER_PEER_TAILNET). It is
-# a DNS label: lower-case letters, digits and hyphens, 63 at most.
+# first `tailscale up`, and the name in the printed command for the laptop
+# (`sr box add <name>`). It is a DNS label: lower-case letters, digits and
+# hyphens, 63 at most.
 #
 # Run ON the instance. From the laptop, push-box.sh uploads the binary and this
 # script, then runs it:
@@ -26,8 +26,8 @@
 # One exception: it refuses to upgrade an installed pre-isolation build to a
 # post-isolation one (see the guard below); use deploy-box.sh ATTEST_FIRST=1.
 #
-# Adapted from the recipe `sr server install` generates (cmd/subrouter/sr_server.go),
-# with two deliberate changes:
+# Adapted from the recipe that upstream's `sr server install` generates, with
+# two deliberate changes:
 #   1. The binary is uploaded, NOT fetched from the public install script, so
 #      the box runs the build push-box.sh sends. Before PATCHES §107 that
 #      script installed UPSTREAM's release, which lacks the startup guard that
@@ -106,10 +106,6 @@ fi
 TSIP="$(tailscale ip -4 | head -1)"
 [ -n "$TSIP" ] || die "no tailnet IPv4 address; is 'tailscale up' complete?"
 printf '    tailnet address: %s\n' "$TSIP"
-# The laptop's sr entry needs the box's stable node ID: without it, and with no
-# public admin path, `sr claude move` to a plain http URL sends nothing.
-NODE_ID="$(tailscale status --json 2>/dev/null |
-  python3 -c 'import json, sys; print(json.load(sys.stdin)["Self"]["ID"])' 2>/dev/null || true)"
 
 say "2/7 install binary as /usr/local/bin/subrouter (+ sr symlink)"
 # Staged and checked beside the installed binary, then renamed over it: a build
@@ -364,84 +360,59 @@ cat <<EOF
 
 == done
 
-Server:        http://$TSIP:$PORT
-Admin token:   $ADMIN_TOKEN
-Import token:  $IMPORT_TOKEN
-Proxy token:   $PROXY_TOKEN
-
-The two tokens are NOT interchangeable, and which one you hand out matters:
-
-  admin  enumerates accounts, drains, mints credentials. Tailnet/loopback only,
-         never accepted on the public listener. Treat it as the box itself.
-  proxy  spends the pool and reads stats. This is the one a peer or a public
-         client gets. Admin also opens the proxy surface, so a client holding
-         admin needs nothing else.
-
-== the laptop's sr (Tailscale must be on the same tailnet)
-
-sr reaches this box only on a laptop that holds remote.key (PATCHES §17).
-Without the key, sr answers 'unknown account command "server"', as to a typo.
-
-  sr server add $BOX_NAME --url http://$TSIP:$PORT \\
-    --tailscale-node-id '${NODE_ID:-<node-id>}' \\
-    --admin-token '$ADMIN_TOKEN' \\
-    --account-import-token '$IMPORT_TOKEN'
-
-Leave out --default: it rewrites the laptop's Codex config and cloud.json, and
-restarts the daemon outside deploy-laptop.sh.
+Server:  http://$TSIP:$PORT
 EOF
-if [ -z "$NODE_ID" ]; then
-  echo "<node-id> is this box's ID under Peer in 'tailscale status --json' on the laptop."
-fi
 
 if [ -n "$FINGERPRINT" ]; then
+# The laptop gets two tokens of its own, which can be revoked without touching
+# anybody else's. A token is shown once, so a re-run shows none.
+mint() { # name role
+  local token
+  token="$("$INSTALLED" token mint "$1" --role "$2" --sessions "$SESSIONS" 2>/dev/null | grep -o 'srk_[^ ]*' | sed -n 1p)" || token=""
+  printf '%s' "${token:-shown when it was minted. For a new one: subrouter token revoke $1 --sessions $SESSIONS, then token mint $1 --role $2 with the same --sessions}"
+}
 cat <<EOF
+Turns token:     $(mint laptop peer)
+Commands token:  $(mint laptop-commands admin)
 
-== the laptop's daemon (a peer of this box)
+== the laptop
 
-It reads its peers from the file SUBROUTER_REMOTE_POOLS_FILE names (mode 0600),
-and only on a machine that holds remote.key (PATCHES §17). This box's entry, over
-the tailnet:
+Put each token into a file of its own, and tell the laptop's daemon of the box.
+Turns go there from then on, and sr gives the box commands through that daemon.
+The laptop needs a remote.key (PATCHES §17). Without the key, sr answers
+'unknown account command "box"', as to a typo.
 
-  {"peers": [{"name": "$BOX_NAME", "url": "https://$TSIP:$EFFECTIVE_PUBLIC_PORT", "token": "$PROXY_TOKEN", "fingerprint": "$FINGERPRINT"}]}
-
-== public access (no Tailscale)
+  sr box add $BOX_NAME --address '$PUBLIC_URL' \\
+    --pin '$FINGERPRINT' \\
+    --near '$TSIP' \\
+    --token-file <file> --admin-token-file <file>
 
   Public URL:  $PUBLIC_URL
   Pin:         $FINGERPRINT
 
-Add the fallback path to sr's entry:
-
-  sr server add $BOX_NAME --url http://$TSIP:$PORT \\
-    --public-url '$PUBLIC_URL' \\
-    --fingerprint '$FINGERPRINT'
-
-and to the daemon's: set the entry's "url" to $PUBLIC_URL, and
-SUBROUTER_PEER_TAILNET=$BOX_NAME=$TSIP in the daemon's environment, so it still
-dials the tailnet first, with the same pin (PATCHES §68).
-
-The tailnet URL stays PREFERRED; the public one is a fallback for when the
-tailnet is unavailable -- a VPN kill switch, for instance, blocks it while
-leaving everything else routed.
+The tailnet goes FIRST; the public address is for when the tailnet is
+unavailable -- a VPN kill switch, for instance, blocks it while leaving
+everything else routed. For a box on the tailnet alone, give
+--address 'https://$TSIP:$EFFECTIVE_PUBLIC_PORT' and no --near.
 
 The pin is not decoration. There is no CA behind this certificate, so the
-fingerprint IS the trust decision: a peer configured without it refuses to
-connect rather than trusting whatever it is handed.
+fingerprint IS the trust decision: without it the laptop refuses to connect
+rather than trusting whatever it is handed.
 
 LAST, and only once the above is verified end to end, open the port:
   Lightsail console > Networking > IPv4 Firewall > add TCP $EFFECTIVE_PUBLIC_PORT.
 
 That step is the irreversible one. Scanners find an open port within hours and
-it cannot be un-found, so leave it until the pin, the token split, and the
-404s on every admin path have all been confirmed from off-tailnet.
+it cannot be un-found, so leave it until the pin and the 404s on every admin
+path have all been confirmed from off-tailnet.
 EOF
 else
 cat <<EOF
 
-== the laptop's daemon
+== the laptop
 
-It peers with a box over the box's TLS listener, which this box does not have.
-To add it, from the laptop:
+It reaches a box at the box's TLS listener, which this box does not have. To add
+it, from the laptop:
   SUBROUTER_PUBLIC_PORT=31416 push-box.sh bootstrap <linux-binary> --host <ssh-target>
 EOF
 fi

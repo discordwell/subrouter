@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"flag"
@@ -33,7 +34,7 @@ func (r srRunner) reset(ctx context.Context, args []string) error {
 }
 
 // resetAgainstServer keeps a command already routed through the serving API
-// bound to that exact daemon. Re-resolving the selected server here could send
+// bound to that exact daemon. Resolving the box again here could send
 // a one-time reset credit to a stale remote or the CLI's unrelated disk store.
 func (r srRunner) resetAgainstServer(ctx context.Context, args []string, fixedServer *srServerConfig) error {
 	flags := flag.NewFlagSet("reset", flag.ContinueOnError)
@@ -54,7 +55,7 @@ func (r srRunner) resetAgainstServer(ctx context.Context, args []string, fixedSe
 		fmt.Fprintln(r.errOut, "  -n N:  with --gto, redeem the top N ranked accounts (default 1).")
 		fmt.Fprintln(r.errOut, "  --list: show every account's available reset credits with expiry (no redeem).")
 		fmt.Fprintln(r.errOut, "  --local: use tokens stored on this machine. When sr has already routed reset")
-		fmt.Fprintln(r.errOut, "         to a selected server, use SUBROUTER_CODEX_SERVER=local instead.")
+		fmt.Fprintln(r.errOut, "         to a box, use SUBROUTER_CODEX_SERVER=local instead.")
 	}
 	all := flags.Bool("all", false, "reset every cooked account that has an available credit")
 	gto := flags.Bool("gto", false, "reset weekly-cooked account(s) ranked by the weekly wait a credit skips; never 5h-only cooks")
@@ -98,7 +99,7 @@ func (r srRunner) resetAgainstServer(ctx context.Context, args []string, fixedSe
 	if minWait > 0 && (email != "" || *gto || *list) {
 		return fmt.Errorf("--min-wait applies to the default pick, --all, and --candidates")
 	}
-	// sr routes reset to a selected server before this runs (shouldRouteSRCommand),
+	// sr routes reset to a named box before this runs (shouldRouteSRCommand),
 	// and a routed command stays bound to that daemon (see above), so --local
 	// cannot un-route it here. Name the spelling that does: the environment
 	// override is read before routing, and §22 documents it.
@@ -430,13 +431,11 @@ type resetRemoteQuery struct {
 // decoded payload without printing, so callers (sweep, GTO) can aggregate. It
 // never redeems anytime: `sr reset` keeps the cooked-only rule.
 func (r srRunner) resetRemoteRequest(ctx context.Context, server srServerConfig, email string, all, dryRun bool, minWait int64) (remoteResetPayload, error) {
-	payload, _, err := r.resetRemoteRequestVia(ctx, server, resetRemoteQuery{email: email, all: all, dryRun: dryRun, minWait: minWait}, false)
-	return payload, err
+	return r.resetRemoteQuery(ctx, server, resetRemoteQuery{email: email, all: all, dryRun: dryRun, minWait: minWait})
 }
 
-// resetRemoteRequestVia is resetRemoteRequest for any query, with which of
-// the server's paths answered (PATCHES §43.2).
-func (r srRunner) resetRemoteRequestVia(ctx context.Context, server srServerConfig, query resetRemoteQuery, quiet bool) (remoteResetPayload, serverAdminVia, error) {
+// resetRemoteQuery is resetRemoteRequest for any query.
+func (r srRunner) resetRemoteQuery(ctx context.Context, server srServerConfig, query resetRemoteQuery) (remoteResetPayload, error) {
 	q := url.Values{}
 	if query.all {
 		q.Set("all", "true")
@@ -460,7 +459,6 @@ func (r srRunner) resetRemoteRequestVia(ctx context.Context, server srServerConf
 		method:  http.MethodPost,
 		path:    "/_subrouter/rate-limit-reset?" + q.Encode(),
 		timeout: 60 * time.Second,
-		quiet:   quiet,
 	}
 	if query.email != "" && !query.dryRun {
 		// The daemon may wait out OpenAI's 429s (PATCHES §170.2).
@@ -471,29 +469,33 @@ func (r srRunner) resetRemoteRequestVia(ctx context.Context, server srServerConf
 		call.body, _ = json.Marshal(map[string]any{"seen": query.seen})
 		call.header = http.Header{"Content-Type": {"application/json"}}
 	}
-	res, via, err := r.doServerAdmin(ctx, server, call)
+	res, err := r.doServerAdmin(ctx, server, call)
 	if err != nil {
 		redacted := redactServerRequestError(err, server)
 		if !query.dryRun && !resetRequestNeverSent(err) {
 			// Same message; the type lets `sr codex reset` say it may
 			// have landed (PATCHES §46.7).
-			return remoteResetPayload{}, via, &resetAnswerLostError{err: redacted}
+			return remoteResetPayload{}, &resetAnswerLostError{err: redacted}
 		}
-		return remoteResetPayload{}, via, redacted
+		return remoteResetPayload{}, redacted
 	}
 	defer res.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
+	body, readErr := io.ReadAll(io.LimitReader(res.Body, 1<<20))
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
 		if len(body) == 0 {
-			return remoteResetPayload{}, via, fmt.Errorf("rate-limit reset failed: %s", res.Status)
+			return remoteResetPayload{}, fmt.Errorf("rate-limit reset failed: %s", res.Status)
 		}
-		return remoteResetPayload{}, via, fmt.Errorf("rate-limit reset failed: %s\n%s", res.Status, bytes.TrimSpace(body))
+		return remoteResetPayload{}, fmt.Errorf("rate-limit reset failed: %s\n%s", res.Status, bytes.TrimSpace(body))
 	}
 	var payload remoteResetPayload
-	if err := json.Unmarshal(body, &payload); err != nil {
-		return remoteResetPayload{}, via, fmt.Errorf("decode reset response: %w", err)
+	if err := cmp.Or(readErr, json.Unmarshal(body, &payload)); err != nil {
+		err = fmt.Errorf("decode reset response: %w", err)
+		if !query.dryRun { // it was answered with success, and then cut
+			err = &resetAnswerLostError{err: err}
+		}
+		return remoteResetPayload{}, err
 	}
-	return payload, via, nil
+	return payload, nil
 }
 
 func (r srRunner) resetRemoteSweep(ctx context.Context, server srServerConfig, email string, all, dryRun bool, minWait int64) error {

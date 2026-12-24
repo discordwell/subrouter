@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/config"
 )
 
 // `sr add codex` on a machine with a default server died at `unexpected
@@ -278,12 +279,8 @@ func newCodexBoxMachine(t *testing.T, loginEmail string) (srRunner, *recordingSR
 		_, _ = io.WriteString(w, `{"ok":true}`)
 	}))
 	t.Cleanup(box.Close)
-	if err := defaultSRServerStore(store).save(srServerFile{
-		Default: "home",
-		Servers: []srServerConfig{{Name: "home", URL: box.URL, AdminToken: "t"}},
-	}); err != nil {
-		t.Fatal(err)
-	}
+	boxesHere(t, config.Box{Name: "home", Address: box.URL, AdminToken: "t"})
+	t.Setenv("SUBROUTER_CODEX_SERVER", "home")
 	fake := &recordingSRCommandRunner{loginAuth: testCodexAuth(loginEmail, "acct_fresh")}
 	var out bytes.Buffer
 	return srRunner{

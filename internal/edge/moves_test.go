@@ -66,6 +66,9 @@ func (m *Machine) peers(tokens map[string]string, at map[*Machine]string) {
 		list = append(list, map[string]string{"name": p.name, "url": "https://" + at[p] + ":" + publicPort, "token": tokens[p.name], "fingerprint": p.says("fingerprint", "--sessions", p.sessions())})
 	}
 	must(os.WriteFile(filepath.Join(m.home, ".subrouter/peers.json"), must1(json.Marshal(map[string]any{"peers": list})), 0o600))
+	for _, p := range list {
+		m.hasBox(p["name"], map[string]any{"address": p["url"], "token": p["token"], "pin": p["fingerprint"], "shares_clients": m.shares(p["name"])})
+	}
 }
 
 // tunnelled is a machine without a program of ours, as most of those are on which the owner's sessions run (2026-12-23): its
@@ -316,7 +319,7 @@ func (s *Stage) moved(how move) {
 		list := filepath.Join(next.home, ".subrouter/access-tokens.json")
 		text := must1(os.ReadFile(list))
 		if how.noList > 0 {
-			must(os.Remove(list))
+			must(os.WriteFile(list, labsToken(), 0o600))
 		}
 		time.Sleep(time.Until(stopped.Add(how.gap)))
 		if how.unread > 0 {

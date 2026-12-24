@@ -47,7 +47,7 @@ func TestHelpNeverRunsTheCommand(t *testing.T) {
 		{"pick", "claude"}, {"import", "codex"}, {"switch", "pool@example.com"}, {"g", "pool@example.com"}, {"remove", "pool@example.com"},
 		{"codex", "add", "new@example.com"}, {"codex", "remove", "pool@example.com"}, {"codex", "attest-legacy"}, {"codex", "reset", "pool@example.com"},
 		{"add", "claude", "work"}, {"claude", "add", "work"}, {"claude", "addr", "work"}, {"claude", "remove", "work"}, {"claude", "run"}, {"claude", "proxy"},
-		{"daemon", "stop"}, {"daemon", "restart"}, {"peer", "remove", "box"}, {"server", "add", "box"}, {"storage", "local"}, {"agent", "codex"},
+		{"daemon", "stop"}, {"daemon", "restart"}, {"box", "remove", "home"}, {"box", "add", "home"}, {"storage", "local"}, {"agent", "codex"},
 		{"reset", "pool@example.com"}, {"status", "--json"},
 	}
 	for _, word := range slices.Sorted(maps.Keys(directSRCommands)) {

@@ -75,7 +75,7 @@ func printResetCredits(out io.Writer, now time.Time, entries []resetCreditsAccou
 // resetListRemote fetches per-account reset-credit detail (count + expiry) from
 // the team server, which alone holds live tokens to query the upstream.
 func (r srRunner) resetListRemote(ctx context.Context, server srServerConfig) error {
-	res, _, err := r.doServerAdmin(ctx, server, serverAdminCall{
+	res, err := r.doServerAdmin(ctx, server, serverAdminCall{
 		method:  http.MethodGet,
 		path:    "/_subrouter/reset-credits",
 		timeout: 60 * time.Second,

@@ -2149,9 +2149,9 @@ run_boot() {
 # A box bootstrap.sh runs to the end on. Tailscale joins on `up` and then has
 # 100.64.0.10, and the daemon answers health once restarted. The upload carries
 # the guard (unless "unguarded"); its install-systemd writes the env file from
-# the three tokens on stdin, keeping SUBROUTER_EXTRA_ARGS when not passed, and
-# its fingerprint prints BOOT_PIN for the service's own store and fails for any
-# other, as the real ones do.
+# the three tokens on stdin, keeping SUBROUTER_EXTRA_ARGS when not passed, its
+# fingerprint prints BOOT_PIN for the service's own store and fails for any
+# other, and it mints no second token under a name, as the real ones do.
 BOOT_PIN=9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08
 make_boot_build() { # path id guard|unguarded
   local guard="; refusing to bind"; [ "$3" = unguarded ] && guard=""
@@ -2176,6 +2176,9 @@ case "${1:-}" in
   fingerprint)
     if [ "$*" = "fingerprint --sessions $BOOTSTRAP_TEST_ROOT/var/lib/subrouter/sessions.json" ]; then echo "$FAKE_PIN"
     else echo "subrouter: no TLS identity in $(dirname "${3:-.}")" >&2; exit 1; fi ;;
+  token)
+    if [ -e "$FAKE_LOG.token-$3" ]; then echo "subrouter: an active token named \"$3\" already exists" >&2; exit 1; fi
+    : > "$FAKE_LOG.token-$3"; echo "srk_$3" ;;
 esac
 exit 0
 EOF
@@ -2187,8 +2190,7 @@ boot_full_setup() { # [unguarded]
   make_boot_build "$C/subrouter-upload" new "${1:-guard}"
   stub tailscale 'echo "tailscale $*" >> "$FAKE_LOG"
 case "$1" in
-  status) [ -e "$FAKE_TS_UP" ] || exit 1
-    [ "${2:-}" = --json ] && [ -z "${FAKE_TS_NO_NODE_ID:-}" ] && echo "{\"Self\": {\"ID\": \"nTESTNODE1CNTRL\"}}"; exit 0 ;;
+  status) [ -e "$FAKE_TS_UP" ] ;;
   up) : > "$FAKE_TS_UP" ;;
   ip) [ -e "$FAKE_TS_UP" ] && echo 100.64.0.10 ;;
 esac'
@@ -2202,26 +2204,16 @@ case "$url" in
 esac || exit 7'
   stub ss 'printf "State Recv-Q Send-Q Local Address:Port Peer Address:Port\nLISTEN 0 4096 100.64.0.10:31415 0.0.0.0:*\nLISTEN 0 4096 *:31416 *:*\n"'
 }
-# The one peers-file entry bootstrap printed, read as the daemon reads the
-# file: exactly these keys, with these values.
-expect_peers_entry() { # name url
-  local proxy why
-  proxy=$(sed -n 's/^SUBROUTER_PROXY_TOKEN=//p' "$R/etc/default/subrouter")
-  why=$("$PY3" - "$C/out" "$1" "$2" "$proxy" "$BOOT_PIN" 2>&1 <<'PY'
-import json, sys
-out, name, url, token, pin = sys.argv[1:]
-lines = [l.strip() for l in open(out) if l.lstrip().startswith('{"peers"')]
-if len(lines) != 1:
-    sys.exit("%d peers-file lines printed, want 1" % len(lines))
-try:
-    doc = json.loads(lines[0])
-except ValueError as e:
-    sys.exit("the peers-file line is not JSON (%s): %s" % (e, lines[0]))
-want = {"peers": [{"name": name, "url": url, "token": token, "fingerprint": pin}]}
-if doc != want:
-    sys.exit("the peers-file line is %s, want %s" % (json.dumps(doc), json.dumps(want)))
-PY
-  ) && ok || bad "$why"
+# The one command for the laptop, whole, and the two tokens that go with it.
+expect_box_add() { # name address
+  expect_line "  sr box add $1 --address '$2' \\"
+  expect_line "    --pin '$BOOT_PIN' \\"
+  expect_line "    --near '100.64.0.10' \\"
+  expect_line "    --token-file <file> --admin-token-file <file>"
+  expect_log "exec subrouter token mint laptop --role peer --sessions $R/var/lib/subrouter/sessions.json"
+  expect_log "exec subrouter token mint laptop-commands --role admin --sessions $R/var/lib/subrouter/sessions.json"
+  expect_line "Turns token:     srk_laptop"
+  expect_line "Commands token:  srk_laptop-commands"
 }
 expect_no_stage() { [ -e "$R/usr/local/bin/subrouter.stage" ] && bad "the staged build was left behind" || ok; }
 
@@ -2275,49 +2267,43 @@ if begin boot-bad-box-name-refused; then
   finish
 fi
 
-# The laptop configuration bootstrap prints is what the operator pastes, and
-# the daemon reads its peers file strictly: one wrong key arms no peer at all.
+# What bootstrap prints for the laptop is what the operator pastes.
 if begin boot-prints-the-laptop-configuration; then
   boot_full_setup; run_boot SUBROUTER_BOX_NAME=box-2 SUBROUTER_PUBLIC_PORT=31416
   expect_rc 0; expect_out "== done"; expect_build "$R/usr/local/bin/subrouter" new
-  expect_out "sr reaches this box only on a laptop that holds remote.key"
-  [ "$(grep -Fxc '  sr server add box-2 --url http://100.64.0.10:31415 \' "$C/out")" = 2 ] && ok ||
-    bad "output lacks two 'sr server add box-2 --url http://100.64.0.10:31415' commands"
-  expect_line "    --public-url 'https://203.0.113.10:31416' \\"
-  expect_line "    --fingerprint '$BOOT_PIN'"
-  expect_out "SUBROUTER_PEER_TAILNET=box-2=100.64.0.10 "
-  expect_peers_entry box-2 https://100.64.0.10:31416
-  # The entry carries the box's node ID, or `sr claude move` sends nothing, and
-  # never --default, which rewrites the laptop's client configs.
-  expect_line "    --tailscale-node-id 'nTESTNODE1CNTRL' \\"
-  if grep -Eq -- "--default( |$)" "$C/out"; then bad "the printed sr server add carries --default"; else ok; fi
+  expect_out "The laptop needs a remote.key"
+  expect_box_add box-2 https://203.0.113.10:31416
+  # The shared tokens stay on the box: the laptop has its own.
+  if grep -Fq "$(sed -n 's/^SUBROUTER_ADMIN_TOKEN=//p' "$R/etc/default/subrouter")" "$C/out"; then bad "the shared admin token is printed"; else ok; fi
   finish
 fi
 
-if begin boot-node-id-unknown-prints-where-to-find-it; then
-  boot_full_setup; run_boot SUBROUTER_BOX_NAME=box-2 FAKE_TS_NO_NODE_ID=1
-  expect_rc 0; expect_out "== done"
-  expect_line "    --tailscale-node-id '<node-id>' \\"
-  expect_out "<node-id> is this box's ID under Peer in 'tailscale status --json' on the laptop."
+# Without the TLS listener there is nothing for a laptop to reach.
+if begin boot-without-a-public-port-says-how-to-get-one; then
+  boot_full_setup; run_boot SUBROUTER_BOX_NAME=box-2
+  expect_rc 0; expect_out "== done"; expect_out "SUBROUTER_PUBLIC_PORT=31416 push-box.sh bootstrap"
+  if grep -q "sr box add\|token mint" "$C/out" "$C/log"; then bad "a command for the laptop, or a token, without a door"; else ok; fi
   finish
 fi
 
 if begin boot-public-ip-lookup-failure-still-finishes; then
   boot_full_setup; run_boot SUBROUTER_PUBLIC_PORT=31416 FAKE_NO_CHECKIP=1
   expect_rc 0; expect_out "Public URL:  https://<public-ip>:31416"
-  expect_peers_entry box https://100.64.0.10:31416
+  expect_box_add box 'https://<public-ip>:31416'
   finish
 fi
 
 # A re-run keeps the tokens every client holds, and never renames the box.
 if begin boot-rerun-keeps-the-tokens; then
   boot_full_setup; run_boot SUBROUTER_PUBLIC_PORT=31416
+  expect_line "Turns token:     srk_laptop"
   grep TOKEN "$R/etc/default/subrouter" > "$C/first-tokens"
   run_boot
   expect_rc 0
   grep TOKEN "$R/etc/default/subrouter" | cmp -s - "$C/first-tokens" && ok || bad "the re-run changed a token"
   [ "$(grep -c '^tailscale up' "$C/log")" = 1 ] && ok || bad "the re-run ran tailscale up again"
-  expect_peers_entry box https://100.64.0.10:31416
+  expect_out "Turns token:     shown when it was minted."
+  expect_out "Commands token:  shown when it was minted."
   finish
 fi
 

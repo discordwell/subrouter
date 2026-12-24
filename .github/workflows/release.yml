@@ -1,7 +1,7 @@
 name: Release
 
 # A pushed tag builds and tests, then publishes the immutable binaries that
-# install.sh and `sr server install` fetch.
+# install.sh fetches.
 
 on:
   push:

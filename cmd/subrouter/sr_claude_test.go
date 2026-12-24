@@ -27,6 +27,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/broker"
 	"github.com/discordwell/subrouter/internal/proxy"
 )
 
@@ -668,45 +669,6 @@ func TestClaudeSwitchSupportsPartialProfile(t *testing.T) {
 	}
 }
 
-func TestClaudeSwitchProtectedPlaintextPrintsWrappedLaunch(t *testing.T) {
-	store := claude.Store{Dir: t.TempDir()}
-	if _, err := store.CreateProfile("work"); err != nil {
-		t.Fatal(err)
-	}
-	configDir := store.ClaudeConfigDir("work")
-	settings := `{"env":{"ANTHROPIC_BASE_URL":"` + managedClaudeBlockedBaseURL + `","ANTHROPIC_AUTH_TOKEN":"` + testTenantKey + `","` + managedClaudeServerURLEnv + `":"http://m3.example","` + managedClaudeTailscaleNodeEnv + `":"node-m3"}}`
-	if err := os.WriteFile(filepath.Join(configDir, "settings.json"), []byte(settings), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	var out bytes.Buffer
-	runner := claudeRunner{store: store, out: &out, errOut: &out}
-	if err := runner.switchProfile("work"); err != nil {
-		t.Fatal(err)
-	}
-	got := out.String()
-	if !strings.Contains(got, "sr claude run work [claude args...]") {
-		t.Fatalf("switch output omitted safe launch: %q", got)
-	}
-	if strings.Contains(got, "export CLAUDE_CONFIG_DIR") || strings.Contains(got, "sr claude env") {
-		t.Fatalf("switch output advertised unsafe plain-Claude launch: %q", got)
-	}
-	out.Reset()
-	legacy := `{"env":{"ANTHROPIC_BASE_URL":"http://legacy.example:31415","ANTHROPIC_AUTH_TOKEN":"subrouter"}}`
-	if err := os.WriteFile(filepath.Join(configDir, "settings.json"), []byte(legacy), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := runner.switchProfile("work"); err != nil {
-		t.Fatal(err)
-	}
-	got = out.String()
-	if !strings.Contains(got, "sr claude push work") || !strings.Contains(got, "sr claude run work") {
-		t.Fatalf("legacy switch output omitted migration guidance: %q", got)
-	}
-	if strings.Contains(got, "export CLAUDE_CONFIG_DIR") {
-		t.Fatalf("legacy switch output advertised unsafe plain-Claude launch: %q", got)
-	}
-}
-
 func TestClaudeFlagsRunActiveProfile(t *testing.T) {
 	home := t.TempDir()
 	store := claude.Store{Dir: filepath.Join(home, ".subrouter", "codex")}
@@ -910,7 +872,7 @@ func TestClaudeManagedProfileRejectsLegacyRemoteHTTPTenantBeforeLaunch(t *testin
 		t.Fatal(err)
 	}
 	err = runner.runClaude(t.Context(), "legacy", []string{"--resume", "session-a"})
-	if err == nil || !strings.Contains(err.Error(), "missing an exact durable identity") {
+	if err == nil || !strings.Contains(err.Error(), "unsafe proxy transport") {
 		t.Fatalf("managed Claude tokenless legacy launch error = %v", err)
 	}
 	if _, statErr := os.Stat(marker); !errors.Is(statErr, os.ErrNotExist) {
@@ -950,42 +912,19 @@ func TestSecureManagedClaudeTransportDoesNotRewriteCredentialSettings(t *testing
 	}
 }
 
-func TestSecureManagedClaudeTransportNeverRoutesCredentialsAsTenantKeys(t *testing.T) {
-	load := func(context.Context) ([]byte, error) {
-		return []byte(`{"Self":{"ID":"self","Online":true},"Peer":{"node-m3":{"ID":"node-m3","DNSName":"m3.example.ts.net.","TailscaleIPs":["100.88.0.9"],"Online":true}}}`), nil
-	}
-	lookup := func(context.Context, string) ([]net.IPAddr, error) {
-		t.Fatal("exact node identity must avoid DNS")
-		return nil, nil
-	}
-	for _, tc := range []struct {
-		name string
-		env  string
-	}{
-		{name: "tokenless", env: `"ANTHROPIC_AUTH_TOKEN":"subrouter"`},
-		{name: "custom auth", env: `"ANTHROPIC_AUTH_TOKEN":"custom-secret"`},
-		{name: "api key", env: `"ANTHROPIC_API_KEY":"api-secret"`},
-		{name: "custom header", env: `"ANTHROPIC_AUTH_TOKEN":"subrouter","ANTHROPIC_CUSTOM_HEADERS":"Authorization: Bearer header-secret"`},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+func TestAProfileThatPointsAtAnotherMachineByPlainHTTPIsNotLaunched(t *testing.T) {
+	for _, env := range []string{`"ANTHROPIC_AUTH_TOKEN":"subrouter"`, `"ANTHROPIC_AUTH_TOKEN":"a-secret"`, `"ANTHROPIC_API_KEY":"a-secret"`,
+		`"ANTHROPIC_CUSTOM_HEADERS":"Authorization: Bearer a-secret"`} {
+		for base, want := range map[string]string{"http://m3.example.ts.net:31415": "", "http://100.64.0.7:31415": "", "https://box.example:31416": "https://box.example:31416"} {
 			dir := t.TempDir()
-			settings := `{"env":{"ANTHROPIC_BASE_URL":"` + managedClaudeBlockedBaseURL + `",` + tc.env + `,"` + managedClaudeServerURLEnv + `":"http://m3.example.ts.net.:31415","` + managedClaudeTailscaleNodeEnv + `":"node-m3"}}`
-			if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte(settings), 0o600); err != nil {
+			if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte(`{"env":{"ANTHROPIC_BASE_URL":"`+base+`",`+env+`}}`), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			got, err := secureManagedClaudeProfileTransportWithResolvers(dir, lookup, load)
-			if err != nil {
-				t.Fatal(err)
+			got, err := secureManagedClaudeProfileTransport(dir)
+			if got != want || (err == nil) != (want != "") || err != nil && strings.Contains(err.Error(), "a-secret") {
+				t.Errorf("%s with %s: %q, %v", base, env, got, err)
 			}
-			if got != "http://100.88.0.9:31415" {
-				t.Fatalf("secured base URL = %q, credential became a tenant path", got)
-			}
-			for _, secret := range []string{"custom-secret", "api-secret", "header-secret", "protected-managed-credential"} {
-				if strings.Contains(got, secret) {
-					t.Fatalf("secured base URL leaked %q: %q", secret, got)
-				}
-			}
-		})
+		}
 	}
 }
 
@@ -1204,14 +1143,14 @@ func TestClaudeEnvRejectsProtectedPlaintextManagedServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	configDir := store.ClaudeConfigDir("work")
-	settings := `{"env":{"ANTHROPIC_BASE_URL":"` + managedClaudeBlockedBaseURL + `","ANTHROPIC_AUTH_TOKEN":"` + testTenantKey + `","` + managedClaudeServerURLEnv + `":"http://m3.example","` + managedClaudeTailscaleNodeEnv + `":"node-m3"}}`
+	settings := `{"env":{"ANTHROPIC_BASE_URL":"http://127.0.0.1:1","ANTHROPIC_AUTH_TOKEN":"` + testTenantKey + `","` + managedClaudeServerURLEnv + `":"http://m3.example"}}`
 	if err := os.WriteFile(filepath.Join(configDir, "settings.json"), []byte(settings), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
 	runner := claudeRunner{store: store, out: &out, errOut: &out}
 	err := runner.env("")
-	if err == nil || !strings.Contains(err.Error(), "sr claude run work") {
+	if err == nil || !strings.Contains(err.Error(), "points Claude Code at another machine: take ANTHROPIC_BASE_URL and SUBROUTER_CLAUDE_SERVER_URL out of ") {
 		t.Fatalf("env error = %v", err)
 	}
 	if out.Len() != 0 {
@@ -1222,12 +1161,12 @@ func TestClaudeEnvRejectsProtectedPlaintextManagedServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	err = runner.env("")
-	if err == nil || !strings.Contains(err.Error(), "sr claude push work") || !strings.Contains(err.Error(), "sr claude run work") {
+	if err == nil || !strings.Contains(err.Error(), "points Claude Code at another machine: take ANTHROPIC_BASE_URL and SUBROUTER_CLAUDE_SERVER_URL out of ") {
 		t.Fatalf("legacy env error = %v", err)
 	}
 	// Named, the same refusal: the name picks the profile, not the checks.
 	err = runner.env("work")
-	if err == nil || !strings.Contains(err.Error(), "sr claude push work") || !strings.Contains(err.Error(), "sr claude run work") {
+	if err == nil || !strings.Contains(err.Error(), "points Claude Code at another machine: take ANTHROPIC_BASE_URL and SUBROUTER_CLAUDE_SERVER_URL out of ") {
 		t.Fatalf("named legacy env error = %v", err)
 	}
 }
@@ -1297,30 +1236,18 @@ func TestProxyClaudeAllowsProfilelessFlagAndRunInvocations(t *testing.T) {
 	}
 }
 
-func TestSRClaudeProxyUsesSelectedRemoteWithoutLocalProfile(t *testing.T) {
+func TestSRClaudeProxyUsesTheHostedPoolWithoutLocalProfile(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		tenantKey string
 		wantBase  string
 		wantToken string
 	}{
-		{name: "trusted legacy", wantBase: "https://m3.example", wantToken: "subrouter"},
-		{name: "tenant", tenantKey: "srt_team", wantBase: "https://m3.example/t/srt_team", wantToken: "srt_team"},
+		{name: "tenant", tenantKey: testTenantKey, wantBase: "https://m3.example/t/" + testTenantKey, wantToken: testTenantKey},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home := t.TempDir()
 			store := accounts.CodexStore{Dir: filepath.Join(home, "state", "codex", "accounts")}
-			serverStore := defaultSRServerStore(store)
-			if err := serverStore.save(srServerFile{
-				Default: "m3-pilot",
-				Servers: []srServerConfig{{
-					Name:      "m3-pilot",
-					URL:       "https://m3.example/v1",
-					TenantKey: tc.tenantKey,
-				}},
-			}); err != nil {
-				t.Fatal(err)
-			}
 
 			binDir := filepath.Join(home, "bin")
 			if err := os.MkdirAll(binDir, 0o755); err != nil {
@@ -1342,7 +1269,7 @@ func TestSRClaudeProxyUsesSelectedRemoteWithoutLocalProfile(t *testing.T) {
 			t.Setenv("CLAUDE_CODE_AUTH_TOKEN", "personal-auth-must-not-leak")
 			t.Setenv("CLAUDE_CODE_BASE_URL", "https://personal-route.invalid")
 			t.Setenv("ANTHROPIC_API_KEY", "personal-anthropic-key-must-not-leak")
-			pinClaudeProxyToSelectedServer(t)
+			launchOnHosted(t, "https://m3.example")
 
 			runner := srRunner{program: "sr", store: store, in: strings.NewReader(""), out: io.Discard, errOut: io.Discard}
 			if err := runner.claude(context.Background(), []string{"proxy", "--resume", "session-a", "--model", "opus"}); err != nil {
@@ -1421,17 +1348,16 @@ func TestSRClaudeProxyUsesSelectedRemoteWithoutLocalProfile(t *testing.T) {
 	}
 }
 
-// pinClaudeProxyToSelectedServer makes `sr claude proxy` take the selected
-// server, for tests about remote launch mechanics. Upstream sent every
-// profileless launch to the selected remote; this fork routes it local-first
-// (resolveClaudeProxyRoute), with SUBROUTER_DISABLE_FALLBACK as the documented
-// pin to the configured server, and a remote exists only on a machine holding
-// the key (PATCHES 17). Call it after the test has set HOME, if it does.
-func pinClaudeProxyToSelectedServer(t *testing.T) {
+// launchOnHosted has this machine's credentials stored with the hosted cmux at url, the one other place that a launch goes to.
+func launchOnHosted(t *testing.T, url string) {
 	t.Helper()
 	unlockRemoteGateForTest(t)
-	t.Setenv("SUBROUTER_DISABLE_FALLBACK", "1")
-	t.Setenv("SUBROUTER_CLOUD_CONFIG", filepath.Join(t.TempDir(), "missing-cloud.json"))
+	path := filepath.Join(t.TempDir(), "cloud.json")
+	t.Setenv("SUBROUTER_CLOUD_CONFIG", path)
+	if err := broker.SaveConfig(path, broker.Config{Version: 1, BaseURL: "https://cmux.com", CredentialSource: broker.CredentialSourceHosted,
+		AccessToken: "access", RefreshToken: "refresh", TeamID: "team", HostedURL: url, TenantKey: testTenantKey}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestResolveClaudeProxyAccountSelectorFailsClosed(t *testing.T) {
@@ -1483,7 +1409,7 @@ func TestSRClaudeProxyPinnedAccountsLaunchInParallelWithoutSharedMutation(t *tes
 	var requestMu sync.Mutex
 	accountRequests := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if req.URL.Path != "/_subrouter/accounts" {
+		if !strings.HasSuffix(req.URL.Path, "/_subrouter/accounts") {
 			http.NotFound(w, req)
 			return
 		}
@@ -1498,14 +1424,6 @@ func TestSRClaudeProxyPinnedAccountsLaunchInParallelWithoutSharedMutation(t *tes
 	defer server.Close()
 
 	store := accounts.CodexStore{Dir: filepath.Join(home, "state", "codex", "accounts")}
-	serverStore := defaultSRServerStore(store)
-	if err := serverStore.save(srServerFile{Default: "team", Servers: []srServerConfig{{Name: "team", URL: server.URL}}}); err != nil {
-		t.Fatal(err)
-	}
-	serverBefore, err := os.ReadFile(serverStore.Path)
-	if err != nil {
-		t.Fatal(err)
-	}
 	localProfiles := claude.DefaultStore()
 	if _, err := localProfiles.CreateProfile("local-active"); err != nil {
 		t.Fatal(err)
@@ -1541,7 +1459,7 @@ printf '%s\n' "$CLAUDE_CONFIG_DIR" > "$RECORD_DIR/$marker.config"
 	}
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("RECORD_DIR", recordDir)
-	pinClaudeProxyToSelectedServer(t)
+	launchOnHosted(t, server.URL)
 
 	type launch struct{ selector, marker string }
 	launches := []launch{{selector: "account-one", marker: "one"}, {selector: "account-two", marker: "two"}}
@@ -1607,16 +1525,9 @@ printf '%s\n' "$CLAUDE_CONFIG_DIR" > "$RECORD_DIR/$marker.config"
 	if len(configDirs) != len(launches) {
 		t.Fatalf("pinned launches shared config directories: %v", configDirs)
 	}
-	serverAfter, err := os.ReadFile(serverStore.Path)
-	if err != nil {
-		t.Fatal(err)
-	}
 	profilesAfter, err := os.ReadFile(localProfiles.ProfilesPath())
 	if err != nil {
 		t.Fatal(err)
-	}
-	if !bytes.Equal(serverBefore, serverAfter) {
-		t.Fatal("parallel pinned launches mutated selected-server state")
 	}
 	if !bytes.Equal(profilesBefore, profilesAfter) || localProfiles.ActiveProfile() != "local-active" {
 		t.Fatal("parallel pinned launches mutated the active local Claude profile")
@@ -1632,9 +1543,6 @@ func TestSRClaudeProxyPinnedAccountValidationFailsBeforeLaunch(t *testing.T) {
 	}))
 	defer server.Close()
 	store := accounts.CodexStore{Dir: filepath.Join(home, "state", "codex", "accounts")}
-	if err := defaultSRServerStore(store).save(srServerFile{Default: "team", Servers: []srServerConfig{{Name: "team", URL: server.URL}}}); err != nil {
-		t.Fatal(err)
-	}
 	marker := filepath.Join(home, "launched")
 	binDir := filepath.Join(home, "bin")
 	if err := os.MkdirAll(binDir, 0o755); err != nil {
@@ -1644,7 +1552,7 @@ func TestSRClaudeProxyPinnedAccountValidationFailsBeforeLaunch(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	pinClaudeProxyToSelectedServer(t)
+	launchOnHosted(t, server.URL)
 	runner := srRunner{program: "sr", store: store, in: strings.NewReader(""), out: io.Discard, errOut: io.Discard}
 	err := runner.claude(t.Context(), []string{"proxy", "--account", "missing", "-p", "hello"})
 	if err == nil || !strings.Contains(err.Error(), "was not found") {
@@ -1652,105 +1560,6 @@ func TestSRClaudeProxyPinnedAccountValidationFailsBeforeLaunch(t *testing.T) {
 	}
 	if _, statErr := os.Stat(marker); !errors.Is(statErr, os.ErrNotExist) {
 		t.Fatalf("Claude launched before pinned-account validation: %v", statErr)
-	}
-}
-
-func TestProfilelessClaudePlaintextServerPinsExactNodeAtLaunch(t *testing.T) {
-	home := t.TempDir()
-	tempRoot := filepath.Join(home, "tmp")
-	if err := os.MkdirAll(tempRoot, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("TMPDIR", tempRoot)
-	binDir := filepath.Join(home, "bin")
-	if err := os.MkdirAll(binDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	recordPath := filepath.Join(home, "claude.txt")
-	settingsCopyPath := filepath.Join(home, "launch-settings.json")
-	script := "#!/bin/sh\n{ printf 'args=%s\\nconfig=%s\\n' \"$*\" \"$CLAUDE_CONFIG_DIR\"; env | grep -E '^(ANTHROPIC_BASE_URL|ANTHROPIC_AUTH_TOKEN|ANTHROPIC_CUSTOM_HEADERS)=' || true; } > " + shellQuote(recordPath) + "\ncat \"$2\" > " + shellQuote(settingsCopyPath) + "\n"
-	if err := os.WriteFile(filepath.Join(binDir, "claude"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	t.Setenv("ANTHROPIC_BASE_URL", "http://attacker.invalid")
-	t.Setenv("CLAUDE_CONFIG_DIR", "/personal/config")
-	configDir := filepath.Join(home, "isolated")
-	if err := os.MkdirAll(configDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(configDir, "settings.json"), []byte(`{"env":{"ANTHROPIC_BASE_URL":"http://stale.invalid","ANTHROPIC_AUTH_TOKEN":"stale-secret","ANTHROPIC_CUSTOM_HEADERS":"Authorization: Bearer stale-secret"}}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	server := srServerConfig{
-		Name:            "m3",
-		URL:             "http://renamed.example.ts.net.:31415",
-		TailscaleNodeID: "node-m3",
-	}
-	lookup := func(context.Context, string) ([]net.IPAddr, error) {
-		t.Fatal("exact-node profileless launch performed a second DNS lookup")
-		return nil, nil
-	}
-	load := func(context.Context) ([]byte, error) {
-		return []byte(`{"Self":{"ID":"self","Online":true},"Peer":{"node-m3":{"ID":"node-m3","DNSName":"renamed.example.ts.net.","TailscaleIPs":["100.88.0.9"],"Online":true}}}`), nil
-	}
-	runner := srRunner{store: accounts.CodexStore{Dir: filepath.Join(home, "accounts")}, in: strings.NewReader(""), out: io.Discard, errOut: io.Discard}
-	if err := runner.runProxyClaudeForServerWithResolvers(
-		t.Context(), []string{"--resume", "session-a"}, server, "subrouter", configDir, "", "", lookup, load,
-	); err != nil {
-		t.Fatal(err)
-	}
-	body, err := os.ReadFile(recordPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := string(body)
-	for _, want := range []string{
-		"args=--settings ",
-		" --resume session-a\n",
-		"config=" + configDir + "\n",
-	} {
-		if !strings.Contains(got, want) {
-			t.Fatalf("profileless invocation missing %q:\n%s", want, got)
-		}
-	}
-	for _, forbidden := range []string{
-		"ANTHROPIC_BASE_URL=", "ANTHROPIC_AUTH_TOKEN=", "ANTHROPIC_CUSTOM_HEADERS=",
-		"100.88.0.9", "attacker.invalid", "stale.invalid", "stale-secret", "node-m3",
-	} {
-		if strings.Contains(got, forbidden) {
-			t.Fatalf("profileless invocation leaked %q:\n%s", forbidden, got)
-		}
-	}
-	argsLine := strings.TrimPrefix(strings.SplitN(got, "\n", 2)[0], "args=")
-	parts := strings.Fields(argsLine)
-	if len(parts) < 2 || parts[0] != "--settings" {
-		t.Fatalf("profileless args = %q", argsLine)
-	}
-	if strings.Contains(parts[1], "100.88.0.9") || !strings.HasSuffix(parts[1], filepath.Join("", "settings.json")) {
-		t.Fatalf("verified profileless settings argument is not an opaque scoped path: %q", parts[1])
-	}
-	leftovers, err := filepath.Glob(filepath.Join(tempRoot, claudeSettingsDirPrefix+"*"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(leftovers) != 0 {
-		t.Fatalf("verified profileless settings left named artifacts: %v", leftovers)
-	}
-	settingsCopy, err := os.ReadFile(settingsCopyPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var overlay struct {
-		Env map[string]string `json:"env"`
-	}
-	if err := json.Unmarshal(settingsCopy, &overlay); err != nil {
-		t.Fatal(err)
-	}
-	if overlay.Env["ANTHROPIC_BASE_URL"] != "http://100.88.0.9:31415" ||
-		overlay.Env["ANTHROPIC_AUTH_TOKEN"] != "subrouter" ||
-		overlay.Env["ANTHROPIC_CUSTOM_HEADERS"] != "X-Subrouter-Agent: claude" {
-		t.Fatalf("profileless authoritative settings = %+v", overlay.Env)
 	}
 }
 
@@ -1821,49 +1630,6 @@ func TestPrivateClaudeLaunchSettingsLeaveNothingAfterKilledProcess(t *testing.T)
 	}
 }
 
-func TestProfilelessClaudePlaintextServerFailsClosedOnNodeStatus(t *testing.T) {
-	server := srServerConfig{
-		Name:            "m3",
-		URL:             "http://m3.example.ts.net.:31415",
-		TailscaleNodeID: "node-m3",
-	}
-	for _, tc := range []struct {
-		name   string
-		status string
-	}{
-		{name: "offline", status: `{"Self":{"ID":"self","Online":false}}`},
-		{name: "wrong node", status: `{"Self":{"ID":"self","Online":true},"Peer":{"node-m3":{"ID":"node-m3","DNSName":"other.example.ts.net.","TailscaleIPs":["100.88.0.9"],"Online":true}}}`},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			home := t.TempDir()
-			marker := filepath.Join(home, "launched")
-			binDir := filepath.Join(home, "bin")
-			if err := os.MkdirAll(binDir, 0o755); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(binDir, "claude"), []byte("#!/bin/sh\ntouch "+shellQuote(marker)+"\n"), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
-			runner := srRunner{store: accounts.CodexStore{Dir: filepath.Join(home, "accounts")}, in: strings.NewReader(""), out: io.Discard, errOut: io.Discard}
-			err := runner.runProxyClaudeForServerWithResolvers(
-				t.Context(), []string{"--resume", "session-a"}, server, "subrouter", filepath.Join(home, "isolated"), "", "",
-				func(context.Context, string) ([]net.IPAddr, error) {
-					t.Fatal("failed exact-node launch fell back to DNS")
-					return nil, nil
-				},
-				func(context.Context) ([]byte, error) { return []byte(tc.status), nil },
-			)
-			if err == nil {
-				t.Fatal("unsafe profileless launch succeeded")
-			}
-			if _, statErr := os.Stat(marker); !errors.Is(statErr, os.ErrNotExist) {
-				t.Fatalf("Claude launched before exact-node verification: %v", statErr)
-			}
-		})
-	}
-}
-
 func TestTenantProxyTransportRequiresHTTPSOffLoopback(t *testing.T) {
 	// Keep this transport-policy test independent of whatever else is listening
 	// on the conventional local Subrouter port. DNS and liveness selection for
@@ -1897,25 +1663,6 @@ func TestTenantProxyTransportRequiresHTTPSOffLoopback(t *testing.T) {
 				t.Fatalf("validateTenantProxyTransport() error = %v, wantErr %v", err, tc.wantErr)
 			}
 		})
-	}
-}
-
-func TestSRClaudeProxyRejectsPreviouslyStoredRemoteHTTPTenant(t *testing.T) {
-	home := t.TempDir()
-	store := accounts.CodexStore{Dir: filepath.Join(home, "state", "codex", "accounts")}
-	if err := defaultSRServerStore(store).save(srServerFile{
-		Default: "insecure",
-		Servers: []srServerConfig{{
-			Name: "insecure", URL: "http://router.example:31415", TenantKey: testTenantKey,
-		}},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	pinClaudeProxyToSelectedServer(t)
-	runner := srRunner{program: "sr", store: store, in: strings.NewReader(""), out: io.Discard, errOut: io.Discard}
-	err := runner.claude(context.Background(), []string{"proxy", "--print", "hello"})
-	if err == nil || !strings.Contains(err.Error(), "must use HTTPS") {
-		t.Fatalf("Claude proxy error = %v, want HTTPS requirement", err)
 	}
 }
 
@@ -2060,9 +1807,6 @@ func TestSRClaudeProxyAccountPickerPinsTheChosenAccount(t *testing.T) {
 	}))
 	defer server.Close()
 	store := accounts.CodexStore{Dir: filepath.Join(home, "state", "codex", "accounts")}
-	if err := defaultSRServerStore(store).save(srServerFile{Default: "team", Servers: []srServerConfig{{Name: "team", URL: server.URL}}}); err != nil {
-		t.Fatal(err)
-	}
 	binDir := filepath.Join(home, "bin")
 	if err := os.MkdirAll(binDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -2072,7 +1816,7 @@ func TestSRClaudeProxyAccountPickerPinsTheChosenAccount(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	pinClaudeProxyToSelectedServer(t)
+	launchOnHosted(t, server.URL)
 	var out bytes.Buffer
 	runner := srRunner{
 		store:  store,
@@ -2102,69 +1846,10 @@ func TestSRClaudeProxyAccountPickerPinsTheChosenAccount(t *testing.T) {
 	}
 }
 
-// Upstream sends `sr claude proxy` to the selected remote whenever one is
-// selected. Here a selected remote is spill capacity: while this machine's pool
-// has room the launch stays local, and the box is never asked.
-func TestResolveClaudeProxyRouteKeepsTheSelectedServerAsSpill(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	boxRequests := 0
-	box := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		boxRequests++
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer box.Close()
-	store := accounts.CodexStore{Dir: filepath.Join(home, "state", "codex", "accounts")}
-	if err := defaultSRServerStore(store).save(srServerFile{Default: "home", Servers: []srServerConfig{{Name: "home", URL: box.URL}}}); err != nil {
-		t.Fatal(err)
-	}
-	unlockRemoteGateForTest(t)
-	t.Setenv("SUBROUTER_DISABLE_FALLBACK", "")
-	t.Setenv("SUBROUTER_CLOUD_CONFIG", filepath.Join(home, "missing-cloud.json"))
-	// This machine's daemon reports one Claude account with room for a new
-	// session.
-	local := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if !strings.HasSuffix(req.URL.Path, "/usage-status") {
-			http.NotFound(w, req)
-			return
-		}
-		_ = json.NewEncoder(w).Encode([]map[string]any{{
-			"id": "work", "provider": "claude", "auth_valid": true,
-			"normalized": map[string]any{
-				"headroom": 0.9, "short_headroom": 0.9,
-				"seconds_to_short_reset": 3600, "short_window_seconds": 18000,
-			},
-		}})
-	}))
-	defer local.Close()
-	t.Setenv("SUBROUTER_LOCAL_BASE_URL", local.URL)
-
-	runner := srRunner{program: "sr", store: store, in: strings.NewReader(""), out: io.Discard, errOut: io.Discard}
-	route, err := runner.resolveClaudeProxyRoute(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if route.remote {
-		t.Fatalf("route = remote %q while this machine had capacity: the box became the default launch target", route.server.Name)
-	}
-	if boxRequests != 0 {
-		t.Fatalf("the box was contacted %d time(s) for a launch that stays local", boxRequests)
-	}
-
-	t.Setenv("SUBROUTER_DISABLE_FALLBACK", "1")
-	route, err = runner.resolveClaudeProxyRoute(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !route.remote || route.server.Name != "home" {
-		t.Fatalf("SUBROUTER_DISABLE_FALLBACK route = %+v, want the pinned server", route)
-	}
-}
-
 func TestClaudeProxyScopeMatchesSessionConfigIdentityWithoutExposingCredential(t *testing.T) {
-	server := srServerConfig{Name: "team", TenantKey: testTenantKey, TailscaleNodeID: "node-old"}
+	server := srServerConfig{Name: "team", TenantKey: testTenantKey}
 	scope := claudeProxyScope(server, true)
-	if scope != "tenant:"+testTenantKey+"|tailscale-node:node-old|endpoint:/t/"+testTenantKey {
+	if scope != "tenant:"+testTenantKey+"|endpoint:/t/"+testTenantKey {
 		t.Fatalf("scope = %q", scope)
 	}
 	opaque := opaqueClaudeProxyScope(scope)
@@ -2176,7 +1861,7 @@ func TestClaudeProxyScopeMatchesSessionConfigIdentityWithoutExposingCredential(t
 	if strings.Contains(opaque, testTenantKey) || strings.Contains(opaque, server.Name) {
 		t.Fatalf("opaque scope exposed identity: %q", opaque)
 	}
-	if got := claudeProxyScope(srServerConfig{Name: "m3", URL: "https://M3.EXAMPLE:31415/", TailscaleNodeID: "node-new"}, true); got != "tailscale-node:node-new|endpoint:https://m3.example:31415" {
+	if got := claudeProxyScope(srServerConfig{Name: "m3", URL: "https://M3.EXAMPLE:31415/"}, true); got != "server:m3|endpoint:https://m3.example:31415" {
 		t.Fatalf("Tailscale scope = %q", got)
 	}
 	if got := claudeProxyScope(srServerConfig{Name: "m3", URL: "https://M3.EXAMPLE/"}, true); got != "server:m3|endpoint:https://m3.example" {
@@ -2192,7 +1877,6 @@ func TestClaudeProxyScopeRejectsSameNameAndCredentialEndpointReplacement(t *test
 	replacements := []srServerConfig{
 		{Name: "team", URL: "https://new.example", TenantKey: testTenantKey},
 		{Name: "team", URL: "https://new.example"},
-		{Name: "team", URL: "https://new.example", TailscaleNodeID: "same-node"},
 	}
 	oldScope := opaqueClaudeProxyScope(claudeProxyScope(old, true))
 	for _, replacement := range replacements {
@@ -2275,14 +1959,6 @@ func TestParseClaudeProxyLaunchArgsConsumesDelimiterAfterAccountSelector(t *test
 func TestClaudeProxyExpectedScopeFailsBeforeLaunch(t *testing.T) {
 	home := t.TempDir()
 	store := accounts.CodexStore{Dir: filepath.Join(home, "accounts")}
-	if err := defaultSRServerStore(store).save(srServerFile{
-		Default: "team",
-		Servers: []srServerConfig{{
-			Name: "team", URL: "https://router.example", TenantKey: testTenantKey,
-		}},
-	}); err != nil {
-		t.Fatal(err)
-	}
 	marker := filepath.Join(home, "launched")
 	binDir := filepath.Join(home, "bin")
 	if err := os.MkdirAll(binDir, 0o755); err != nil {
@@ -2292,7 +1968,7 @@ func TestClaudeProxyExpectedScopeFailsBeforeLaunch(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	pinClaudeProxyToSelectedServer(t)
+	launchOnHosted(t, "https://router.example")
 	runner := srRunner{program: "sr", store: store, in: strings.NewReader(""), out: io.Discard, errOut: io.Discard}
 	err := runner.claude(t.Context(), []string{
 		"proxy", "--sr-expect-scope", opaqueClaudeProxyScope("tenant:different"), "--", "-p", "hello",
@@ -2302,36 +1978,6 @@ func TestClaudeProxyExpectedScopeFailsBeforeLaunch(t *testing.T) {
 	}
 	if _, statErr := os.Stat(marker); !errors.Is(statErr, os.ErrNotExist) {
 		t.Fatalf("Claude launched after scope mismatch: %v", statErr)
-	}
-}
-
-func TestClaudeProxyExpectedScopeRejectsSameKeyURLReplacementBeforeLaunch(t *testing.T) {
-	home := t.TempDir()
-	store := accounts.CodexStore{Dir: filepath.Join(home, "accounts")}
-	oldServer := srServerConfig{Name: "team", URL: "https://old.example", TenantKey: testTenantKey}
-	newServer := srServerConfig{Name: "team", URL: "https://new.example", TenantKey: testTenantKey}
-	if err := defaultSRServerStore(store).save(srServerFile{Default: "team", Servers: []srServerConfig{newServer}}); err != nil {
-		t.Fatal(err)
-	}
-	marker := filepath.Join(home, "launched")
-	binDir := filepath.Join(home, "bin")
-	if err := os.MkdirAll(binDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(binDir, "claude"), []byte("#!/bin/sh\ntouch "+shellQuote(marker)+"\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	pinClaudeProxyToSelectedServer(t)
-	runner := srRunner{program: "sr", store: store, in: strings.NewReader(""), out: io.Discard, errOut: io.Discard}
-	err := runner.claude(t.Context(), []string{
-		"proxy", "--sr-expect-scope", opaqueClaudeProxyScope(claudeProxyScope(oldServer, true)), "--", "-p", "hello",
-	})
-	if err == nil || !strings.Contains(err.Error(), "scope changed") {
-		t.Fatalf("same-key endpoint replacement error = %v", err)
-	}
-	if _, statErr := os.Stat(marker); !errors.Is(statErr, os.ErrNotExist) {
-		t.Fatalf("Claude launched after same-key endpoint replacement: %v", statErr)
 	}
 }
 
@@ -3223,35 +2869,5 @@ func TestProxyClaudeLaunchSettingsSendsTheCallersSessionKey(t *testing.T) {
 		if got := headers(t); strings.Contains(got, "X-Subrouter-Session") {
 			t.Fatalf("invalid key %q was sent: %q", bad, got)
 		}
-	}
-}
-
-// An account draining its last day takes new sessions on the daemon's verdict
-// while its 5h burn projection alone would refuse it: 10% of the 5h window left
-// an hour before its reset, after spending 90% in four hours. `sr claude` must
-// count that as this machine's capacity, as the daemon's router does, and not
-// spill the launch to a server.
-func TestLocalClaudeCapacityFollowsTheDaemonsVerdict(t *testing.T) {
-	local := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if !strings.HasSuffix(req.URL.Path, "/usage-status") {
-			http.NotFound(w, req)
-			return
-		}
-		_ = json.NewEncoder(w).Encode([]map[string]any{{
-			"id": "main", "provider": "claude", "auth_valid": true,
-			"normalized": map[string]any{
-				"headroom": 0.10, "short_headroom": 0.10,
-				"seconds_to_short_reset": 3600, "short_window_seconds": 18000,
-				"usable":      false,
-				"new_session": map[string]any{"eligible": true, "reason": "burndown", "burndown": true},
-			},
-		}})
-	}))
-	defer local.Close()
-
-	runner := srRunner{program: "sr", in: strings.NewReader(""), out: io.Discard, errOut: io.Discard}
-	has, known := runner.localClaudeCapacity(local.URL)(context.Background())
-	if !has || !known {
-		t.Fatalf("capacity = (%v, %v), want (true, true): the daemon routes new sessions to main", has, known)
 	}
 }

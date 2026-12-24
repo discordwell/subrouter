@@ -149,152 +149,34 @@ def _get_list(path):
     return body
 
 
-# --- the remote peer pool ----------------------------------------------------
-# The peer serves a large share of this machine's traffic and has NO row in
-# `sr status`: that command renders servers.json (the legacy admin path, which
-# points at the tailnet), while routing actually uses SUBROUTER_REMOTE_POOL. So
-# "read the peer" meant hand-rolled curl -- the exact thing this tool exists to
-# stop. `srq pool` now shows both sides from the daemon's own config.
+# --- the boxes ---------------------------------------------------------------
+# This machine's daemon reads each of them (PATCHES §32) and has the way there
+# and the token, so nothing here does.
 
-REMOTE_PLIST = os.path.expanduser(
-    "~/Library/LaunchAgents/ai.manaflow.subrouter.plist")
+PEERS_USAGE_PATH = "/_subrouter/peers/usage-status"
 REMOTE_UNREADABLE = "!!! remote pool UNREADABLE"
+NO_PEERS_PAGE = "(this daemon does not list its peers -- before PATCHES §32 -- so only its own accounts are shown)"
 
 
-def _plist_env():
-    """The daemon's own environment, read from its launchd plist.
-
-    Read the SAME source the daemon reads, so srq can never disagree with
-    routing about which peer is in play. Env vars still win, for the box.
-    """
+def peer_readings(detail=""):
+    """Each box as the daemon last read it: its name, its url, its usage-status rows (None with no reading at all) and, when
+    the latest read failed, why. None from a daemon that lists no boxes.
+    `detail` is usage_sources'."""
     try:
-        import plistlib
-        with open(REMOTE_PLIST, "rb") as fh:
-            return plistlib.load(fh).get("EnvironmentVariables") or {}
-    except Exception:
-        return {}
+        body = _get(PEERS_USAGE_PATH + detail)
+    except SrqError as e:
+        if "HTTP 404" not in str(e):
+            raise
+        return None
+    peers = body.get("peers") if isinstance(body, dict) else None
+    return [{"name": p.get("name") or _peer_label(p.get("url")), "url": p.get("url") or "",
+             "rows": p["accounts"] if isinstance(p.get("accounts"), list) else None,
+             "as_of": p.get("as_of"), "error": None if p.get("reachable") is True else p.get("error") or "no reading"}
+            for p in (peers if isinstance(peers, list) else [])]
 
 
-def remote_config(env=None):
-    env = os.environ if env is None else env
-    cache = {}
-
-    def pick(key):
-        v = (env.get(key) or "").strip()
-        if v:
-            return v
-        if "plist" not in cache:
-            cache["plist"] = _plist_env()
-        return (cache["plist"].get(key) or "").strip()
-
-    return {
-        "url": pick("SUBROUTER_REMOTE_POOL").rstrip("/"),
-        "token": pick("SUBROUTER_REMOTE_POOL_TOKEN"),
-        "fingerprint": pick("SUBROUTER_REMOTE_POOL_FINGERPRINT").lower().replace(":", ""),
-    }
-
-
-def remote_configs(env=None):
-    """Every configured peer, in the daemon's order (PATCHES §31).
-
-    SUBROUTER_REMOTE_POOLS_FILE, when set (env or plist), IS the peer set -- the
-    daemon ignores the single-peer variables then, so srq does too. Same rules
-    as the daemon: a file readable by others, or one that does not parse, is a
-    refusal, never a silent fall back to the single peer.
-    """
-    from_process = env is None
-    env = os.environ if env is None else env
-    path = (env.get("SUBROUTER_REMOTE_POOLS_FILE") or "").strip()
-    if not path and from_process:
-        # The daemon's own environment, like remote_config's fallback; an
-        # explicit env (the selftest) is the whole configuration.
-        path = (_plist_env().get("SUBROUTER_REMOTE_POOLS_FILE") or "").strip()
-    if not path:
-        cfg = remote_config(env)
-        return [dict(cfg, name=_peer_label(cfg["url"]))] if cfg["url"] else []
-    try:
-        if os.stat(path).st_mode & 0o077:
-            raise SrqError(f"{path} is readable by others; the daemon arms no peers from it")
-        with open(path) as fh:
-            peers = json.load(fh).get("peers") or []
-    except SrqError:
-        raise
-    except Exception as e:
-        raise SrqError(f"cannot read SUBROUTER_REMOTE_POOLS_FILE ({type(e).__name__}); the daemon arms no peers")
-    return [{"name": p.get("name") or _peer_label(p.get("url")),
-             "url": (p.get("url") or "").rstrip("/"),
-             "token": p.get("token") or "",
-             "fingerprint": (p.get("fingerprint") or "").lower().replace(":", "")}
-            for p in peers]
-
-
-def _check_pin(der, fingerprint):
-    """Verify the peer certificate BEFORE anything secret is sent.
-
-    The public listener carries a self-signed cert, so ordinary verification
-    cannot work and the daemon pins sha256(DER) instead. Turning verification
-    off WITHOUT pinning would hand the proxy token to whatever answers on that
-    address, so a missing or mismatched pin is a refusal, not a warning.
-    """
-    import hashlib
-    if not fingerprint:
-        raise SrqError(
-            "remote pool has no SUBROUTER_REMOTE_POOL_FINGERPRINT -- refusing to "
-            "send the proxy token to an unpinned public endpoint")
-    got = hashlib.sha256(der).hexdigest()
-    if got != fingerprint:
-        raise SrqError(
-            "remote pool certificate does NOT match the pin -- no token was sent"
-            f"\n  expected {fingerprint}\n  got      {got}")
-    return got
-
-
-def _remote_get(cfg, path):
-    import ssl, http.client
-    from urllib.parse import urlparse
-
-    url = cfg.get("url") or ""
-    u = urlparse(url)
-    if u.scheme != "https":
-        raise SrqError(f"remote pool must be https, got {url!r}")
-    conn = http.client.HTTPSConnection(
-        u.hostname, u.port or 443, timeout=TIMEOUT,
-        context=ssl._create_unverified_context())
-    try:
-        conn.connect()
-        _check_pin(conn.sock.getpeercert(binary_form=True), cfg.get("fingerprint"))
-        headers = {}
-        token = cfg.get("token")
-        if token:
-            headers["Authorization"] = f"Bearer {token}"
-        conn.request("GET", path, headers=headers)
-        r = conn.getresponse()
-        body = r.read()
-        if r.status == 401:
-            # The split is deliberate and load-bearing; naming it saves the hunt.
-            raise SrqError(
-                "401 from the remote pool -- the public listener wants the PROXY "
-                "token or a named peer token. The static admin token never works "
-                "there, and a named admin token only on a box with "
-                "SUBROUTER_PUBLIC_ADMIN=1. A named token may also be revoked or "
-                "expired (PATCHES §43.1)")
-        if r.status != 200:
-            raise SrqError(f"HTTP {r.status} from remote pool {path}")
-        return json.loads(body) if body else None
-    finally:
-        conn.close()
-
-
-def remote_rows(cfg):
-    body = _remote_get(cfg, "/_subrouter/usage-status")
-    if body is None:
-        return []
-    if not isinstance(body, list):
-        raise SrqError(
-            f"expected a list from the remote pool, got {type(body).__name__}")
-    # Same summarize() as local. A separate render path here is precisely how the
-    # codex-weekly-window bug would come back on one side only.
-    return [summarize(r) for r in body]
+def stale_note(peer):
+    return f"(peer {peer['name']}: the last good reading, from {peer['as_of']}; its latest read failed: {peer['error']})"
 
 
 def _remote_failure_lines(url, err):
@@ -1345,21 +1227,15 @@ def cmd_pool(argv):
         return cmd_pool_why(argv)
     want_local = "--remote" not in argv
     want_remote = "--local" not in argv
-    cfgs = remote_configs() if want_remote else []
 
     local_rows = []
     if want_local:
         local_rows = [summarize(r) for r in _get_list("/_subrouter/usage-status")]
-    # One section per peer (PATCHES §31): each read, pinned and reported on its
-    # own, so one unreadable peer is loud without hiding the others.
-    remotes = []
-    for cfg in cfgs:
-        rows, err = [], None
-        try:
-            rows = remote_rows(cfg)
-        except SrqError as e:
-            err = str(e)
-        remotes.append({"name": cfg["name"], "url": cfg["url"], "rows": rows, "error": err})
+    # One section per peer (PATCHES §31), so one that cannot be read is loud
+    # without hiding the others. The rows go through the same summarize() as the
+    # local ones.
+    peers = peer_readings() if want_remote else []
+    remotes = [dict(p, rows=[summarize(r) for r in p["rows"] or []], read=p["rows"] is not None) for p in peers or []]
 
     burn_line, burn = None, None
     if want_local:
@@ -1381,12 +1257,14 @@ def cmd_pool(argv):
         _render_sections(local_rows, "local")
     if want_remote:
         if not remotes:
-            print("(no remote pool configured -- SUBROUTER_REMOTE_POOL and SUBROUTER_REMOTE_POOLS_FILE unset)\n")
+            print((NO_PEERS_PAGE if peers is None else "(this machine's daemon knows no box: sr box)") + "\n")
         for peer in remotes:
-            if peer["error"]:
+            if not peer["read"]:
                 print("\n".join(_remote_failure_lines(peer["url"], peer["error"])) + "\n")
-            else:
-                _render_sections(peer["rows"], f"peer {peer['name']}", peer=True)
+                continue
+            if peer["error"]:
+                print(stale_note(peer))
+            _render_sections(peer["rows"], f"peer {peer['name']}", peer=True)
     if burn_line:
         print(burn_line)
     return 0
@@ -1434,9 +1312,6 @@ CLAUDE_RESET_ORDER = {"week": 1, "fable": 2}
 # the claim the provider says it used, and no reading has replaced them yet.
 RESETS_FROM_CLAIM_LEGEND = ("^ = known from the claim just made, not read since: the last block read with the reset it used"
                             " counted as used; no automatic claim goes by it until a reading")
-PEERS_USAGE_PATH = "/_subrouter/peers/usage-status"
-
-
 def _held_resets(row):
     """The row's saved resets, flattened for summarize(): `resets`, one entry
     per kind and expiry, and `resets_partial`, true when the row's daemon
@@ -1712,24 +1587,17 @@ def usage_sources(what, local=True, remote=True, detail=""):
     notes, unreadable = [], []
     if not remote:
         return sources, notes, unreadable
-    try:
-        body = _get(PEERS_USAGE_PATH + detail)
-        peers = body.get("peers") if isinstance(body, dict) else None
-    except SrqError as e:
-        if "HTTP 404" not in str(e):
-            raise
-        peers = None
-        notes.append("(this daemon does not list its peers -- before PATCHES §32 -- so only its own accounts are shown)")
-    for peer in peers if isinstance(peers, list) else []:
-        name = peer.get("name") or _peer_label(peer.get("url"))
-        accounts = peer.get("accounts")
-        if not isinstance(accounts, list):
-            notes.append(f"{REMOTE_UNREADABLE}  peer {name}: {peer.get('error') or 'no reading'}; its {what} are MISSING")
-            unreadable.append(f"peer {name}")
+    peers = peer_readings(detail)
+    if peers is None:
+        notes.append(NO_PEERS_PAGE)
+    for peer in peers or []:
+        if peer["rows"] is None:
+            notes.append(f"{REMOTE_UNREADABLE}  peer {peer['name']}: {peer['error']}; its {what} are MISSING")
+            unreadable.append(f"peer {peer['name']}")
             continue
-        if peer.get("reachable") is not True:
-            notes.append(f"(peer {name}: the last good reading, from {peer.get('as_of')}; its latest read failed: {peer.get('error')})")
-        sources.append((f"peer {name}", accounts))
+        if peer["error"]:
+            notes.append(stale_note(peer))
+        sources.append((f"peer {peer['name']}", peer["rows"]))
     return sources, notes, unreadable
 
 
@@ -2526,13 +2394,8 @@ def cmd_selftest(_argv):
     check("local: burndown reads live/allowed", "new=yes (burndown 1/2)\n" in local)
     check("local: at_cap reads live/allowed, still a fallback", "new=fallback (at_cap 2/2)\n" in local)
     check("local: the legend explains n/m", "NO = evicted;\n" + legend in local)
-    saved = globals()["_remote_get"]
-    globals()["_remote_get"] = lambda cfg, path: slotted
-    try:
-        remote = rendered(remote_rows({"url": "https://box:31416", "token": "t", "fingerprint": "f"}),
-                          peer=True)
-    finally:
-        globals()["_remote_get"] = saved
+    remote = rendered([summarize(r) for r in slotted],
+                      peer=True)
     check("peer: the same counts on a peer's rows",
           "new=yes (burndown 1/2)\n" in remote and "new=NO (at_cap 2/2)\n" in remote)
     check("peer: the legend explains n/m", "placed from here;\n" + legend in remote)
@@ -2582,13 +2445,8 @@ def cmd_selftest(_argv):
     check("local: at its cap it reads at_cap·reset n/m, still a fallback",
           "new=fallback (at_cap·reset 2/2)\n" in local)
     check("local: the legend explains ·reset after n/m", legend.replace(")", ";") + f"       {reset_legend})\n" in local)
-    saved = globals()["_remote_get"]
-    globals()["_remote_get"] = lambda cfg, path: early
-    try:
-        remote = rendered(remote_rows({"url": "https://box:31416", "token": "t", "fingerprint": "f"}),
-                          peer=True)
-    finally:
-        globals()["_remote_get"] = saved
+    remote = rendered([summarize(r) for r in early],
+                      peer=True)
     check("peer: the box's cause on its rows",
           "new=yes (burndown·reset 1/2)\n" in remote and "new=NO (at_cap·reset 2/2)\n" in remote)
     rolling = [holder_row(0, True, "burndown", "roll", roll_secs=72000, live_sessions=1, allowed_sessions=2)]
@@ -2660,13 +2518,8 @@ def cmd_selftest(_argv):
     check("both causes in one section: each marked, ·reset's legend before ·pace's",
           "(burndown·pace 0/4)" in both and "(burndown·reset 1/2)" in both
           and f"       {reset_legend};\n       {pace_legend})\n" in both)
-    saved = globals()["_remote_get"]
-    globals()["_remote_get"] = lambda cfg, path: paced
-    try:
-        remote = rendered(remote_rows({"url": "https://box:31416", "token": "t", "fingerprint": "f"}),
-                          peer=True)
-    finally:
-        globals()["_remote_get"] = saved
+    remote = rendered([summarize(r) for r in paced],
+                      peer=True)
     check("peer: the box's pace cause on its rows",
           "new=yes (burndown·pace 0/4)\n" in remote and "new=NO (at_cap·pace 4/4)\n" in remote)
     unknown = [holder_row(0, True, "burndown", "dusk", roll_secs=180000, live_sessions=0, allowed_sessions=4)]
@@ -2799,12 +2652,9 @@ def cmd_selftest(_argv):
     check("a subscription seat's 'primary' is still not limit-reached", summarize(codex)["limit_reached"] is False)
 
     print("regression: a fresh server serves literal null, not []")
-    saved = globals()["_get"], globals()["remote_configs"]
+    saved = globals()["_get"]
     try:
         globals()["_get"] = lambda path: None
-        # No peer either: the real remote_configs reads this machine's plist,
-        # and a selftest must not reach whatever pool that names.
-        globals()["remote_configs"] = lambda env=None: []
         check("_get_list turns null into an empty list", _get_list("/anything") == [])
         with contextlib.redirect_stdout(io.StringIO()):
             empty = cmd_pool([])
@@ -2812,21 +2662,20 @@ def cmd_selftest(_argv):
         check("serving returns None on an empty session store",
               serving("whoever", _get_list("/_subrouter/sessions"))[0] is None)
     finally:
-        globals()["_get"], globals()["remote_configs"] = saved
+        globals()["_get"] = saved
 
     print("regression: `srq pool` renders a peer's section as a peer's")
     at_cap = claude_row(0, False, "at_cap")
-    saved = globals()["_get"], globals()["remote_configs"], globals()["remote_rows"]
+    saved = globals()["_get"]
     try:
-        globals()["_get"] = lambda path: [at_cap] if path == "/_subrouter/usage-status" else None
-        globals()["remote_configs"] = lambda env=None: [{"name": "box", "url": "https://box.example"}]
-        globals()["remote_rows"] = lambda cfg: [summarize(at_cap)]
+        globals()["_get"] = {"/_subrouter/usage-status": [at_cap],
+                             PEERS_USAGE_PATH: {"peers": [{"name": "box", "reachable": True, "accounts": [at_cap]}]}}.get
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             cmd_pool([])
         local_part, _, peer_part = out.getvalue().partition("@ peer box")
     finally:
-        globals()["_get"], globals()["remote_configs"], globals()["remote_rows"] = saved
+        globals()["_get"] = saved
     check("the local section ranks", "new=fallback (at_cap)" in local_part)
     check("the peer section refuses", "take a new session from a peer" in peer_part
           and "new=NO (at_cap)" in peer_part)
@@ -2843,18 +2692,17 @@ def cmd_selftest(_argv):
     mine, theirs = owner_row("a"), owner_row("b")
     mine["normalized"] = {"headroom": 0.9, "seconds_to_weekly_reset": 86400, "fresh": True,
                           "new_session": {"eligible": True, "reason": "healthy"}}
-    saved = globals()["_get"], globals()["remote_configs"], globals()["remote_rows"]
+    saved = globals()["_get"]
     try:
-        globals()["_get"] = lambda path: [mine] if path == "/_subrouter/usage-status" else None
-        globals()["remote_configs"] = lambda env=None: [{"name": "box", "url": "https://box.example"}]
-        globals()["remote_rows"] = lambda cfg: [summarize(theirs)]
+        globals()["_get"] = {"/_subrouter/usage-status": [mine],
+                             PEERS_USAGE_PATH: {"peers": [{"name": "box", "reachable": True, "accounts": [theirs]}]}}.get
         out, as_json = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out):
             cmd_pool([])
         with contextlib.redirect_stdout(as_json):
             cmd_pool(["--json"])
     finally:
-        globals()["_get"], globals()["remote_configs"], globals()["remote_rows"] = saved
+        globals()["_get"] = saved
     local_part, _, peer_part = out.getvalue().partition("@ peer box")
     check("this machine's account is named by its label", "  owner-a@example.com " in local_part)
     check("the peer's account is named by its label", "  owner-b@example.com " in peer_part)
@@ -2923,23 +2771,12 @@ def cmd_selftest(_argv):
           code == 1 and "not listed by the daemon" in line
           and "no local assignment" in line and "no live peer hold" not in line)
 
-    print("remote: the cert pin gates the token, and a missing pin is a REFUSAL")
-    import hashlib
-    der = b"pretend-certificate-bytes"
-    good = hashlib.sha256(der).hexdigest()
-    check("matching pin is accepted", _check_pin(der, good) == good)
-
     def raises(fn):
         try:
             fn()
             return False
         except SrqError:
             return True
-
-    check("WRONG pin refuses (token must not be sent)",
-          raises(lambda: _check_pin(der, "0" * 64)))
-    check("EMPTY pin refuses -- unpinned public endpoint is not a fallback",
-          raises(lambda: _check_pin(der, "")))
 
     print("remote: an unreachable peer is LOUD, never a silently absent section")
     lines = _remote_failure_lines("https://peer:31416", "i/o timeout")
@@ -2950,42 +2787,32 @@ def cmd_selftest(_argv):
     check("failure text says the peer half is MISSING, not empty",
           any("MISSING" in ln for ln in lines))
 
-    print("remote: peer rows go through the SAME summarize (codex bug, one side only)")
-    saved = globals()["_remote_get"]
-    globals()["_remote_get"] = lambda cfg, path: [
-        {"id": "peer@x", "provider": "codex", "auth_valid": True,
-         "windows": [{"Name": "primary", "UsedPercent": 0, "ResetAfterSeconds": 604800}]}]
-    try:
-        pr = remote_rows({"url": "https://peer:31416", "token": "t", "fingerprint": "f"})
-    finally:
-        globals()["_remote_get"] = saved
-    check("peer codex row resolves its weekly window", pr[0]["known"] is True)
-    check("untouched peer codex account is NOT reported exhausted",
-          pr[0]["headroom_percent"] == 100)
-    check("peer rows carry the summarize shape (not a parallel renderer)",
-          "has_short_window" in pr[0])
+    print("srq pool: each box by the daemon's own reading, the unread one loud (PATCHES §31, §32)")
+    codex_peer_row = {"id": "peer@x", "provider": "codex", "auth_valid": True,
+                      "windows": [{"Name": "primary", "UsedPercent": 0, "ResetAfterSeconds": 604800}]}
+    pages = {PEERS_USAGE_PATH: {"peers": [
+        {"name": "box", "url": "https://b:1", "reachable": True, "accounts": [codex_peer_row]},
+        {"name": "old", "url": "https://o:1", "reachable": False, "as_of": "09:00", "error": "timed out", "accounts": [codex_peer_row]},
+        {"name": "gone", "url": "https://g:1", "reachable": False, "error": "i/o timeout", "accounts": None}]}}
 
-    print("peers file: several peers, and the single-peer vars are ignored (PATCHES §31)")
-    import tempfile
-    with tempfile.TemporaryDirectory() as tmp:
-        path = os.path.join(tmp, "peers.json")
-        with open(path, "w") as fh:
-            json.dump({"peers": [{"name": "box", "url": "http://a:1/", "token": "t1"},
-                                 {"name": "box2", "url": "https://b:2", "token": "t2",
-                                  "fingerprint": "AB:12"}]}, fh)
-        os.chmod(path, 0o600)
-        env = {"SUBROUTER_REMOTE_POOLS_FILE": path, "SUBROUTER_REMOTE_POOL": "http://single:9"}
-        got = remote_configs(env)
-        check("two peers, in order, named", [c["name"] for c in got] == ["box", "box2"])
-        check("the single-peer variable is ignored when the file is set",
-              all(c["url"] != "http://single:9" for c in got))
-        check("pins normalise like the single peer's", got[1]["fingerprint"] == "ab12")
-        os.chmod(path, 0o644)
-        check("a world-readable peers file is refused, not read",
-              raises(lambda: remote_configs(env)))
-        single = remote_configs({"SUBROUTER_REMOTE_POOL": "http://single:9"})
-        check("no file: the single peer, unchanged",
-              [c["url"] for c in single] == ["http://single:9"])
+    def pool_output(argv):
+        out, saved_get = io.StringIO(), globals()["_get"]
+        try:
+            globals()["_get"] = pages.get
+            with contextlib.redirect_stdout(out):
+                cmd_pool(argv)
+        finally:
+            globals()["_get"] = saved_get
+        return out.getvalue()
+
+    pr = json.loads(pool_output(["--remote", "--json"]))["remotes"]
+    check("the boxes in the daemon's order", [p["name"] for p in pr] == ["box", "old", "gone"])
+    check("peer codex row resolves its weekly window", pr[0]["rows"][0]["known"] is True)
+    check("untouched peer codex account is NOT reported exhausted", pr[0]["rows"][0]["headroom_percent"] == 100)
+    check("peer rows carry the summarize shape (not a parallel renderer)", "has_short_window" in pr[0]["rows"][0])
+    text = pool_output(["--remote"])
+    check("the one with no reading is loud, the one with an old reading says so",
+          "UNREADABLE  https://g:1" in text and "(peer old: the last good reading, from 09:00; its latest read failed: timed out)" in text)
 
     print("an unstarted week is marked beside its roll; an older daemon reads as before (PATCHES §86)")
     # A Codex account whose week has not started takes the next new session
@@ -3636,10 +3463,12 @@ def cmd_selftest(_argv):
     check("a string, a bool or null is no figure",
           render_burn(odd).count("not enough history yet\n") == 3 and "Codex week not enough history yet" in burn_pool_line(odd))
 
-    saved = {name: globals()[name] for name in ("_get", "_get_list", "remote_configs")}
+    saved = {name: globals()[name] for name in ("_get", "_get_list")}
     burn_answer = {"value": report}
 
     def fake_get(path):
+        if path == PEERS_USAGE_PATH:
+            return {"peers": []}
         if path != BURN_PATH:
             raise SrqError(f"unexpected read of {path}")
         if isinstance(burn_answer["value"], int):
@@ -3654,7 +3483,7 @@ def cmd_selftest(_argv):
         return out.getvalue()
 
     try:
-        globals().update(_get=fake_get, _get_list=lambda path: [], remote_configs=lambda env=None: [])
+        globals().update(_get=fake_get, _get_list=lambda path: [])
         lines = pool_output().splitlines()
         check("srq pool ends with the one burn line", lines[-1] == burn_pool_line(report)
               and sum(ln.startswith("pool burn") for ln in lines) == 1)

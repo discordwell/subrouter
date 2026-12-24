@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/proxy"
 	"github.com/discordwell/subrouter/internal/storepath"
 )
@@ -306,7 +307,7 @@ func TestCompleteOffersOnlyWhatTheDispatchTakes(t *testing.T) {
 	}
 
 	first := keyed.complete("")
-	for _, want := range []string{"add", "claude", "codex", "completion", "remove", "server", "status", "switch"} {
+	for _, want := range []string{"add", "claude", "codex", "completion", "remove", "box", "status", "switch"} {
 		if !slices.Contains(first, want) {
 			t.Errorf("the first word does not offer %q: %q", want, first)
 		}
@@ -451,7 +452,7 @@ func TestCompleteOffersTheNamesServersHold(t *testing.T) {
 func TestCompleteOffersNothingRemoteWithoutTheKey(t *testing.T) {
 	m := completionMachine(t, false)
 	box := startGrammarBox(t, "home")
-	writeServersJSON(t, `{"default":"home","servers":[{"name":"home","url":"`+box.URL+`","adminToken":"t"}]}`)
+	boxesHere(t, config.Box{Name: "home", Address: box.URL, AdminToken: "t"})
 	for _, tc := range []struct {
 		words []string
 		want  []string

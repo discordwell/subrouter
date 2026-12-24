@@ -86,8 +86,7 @@ func listAccounts() error {
 // identity was ever replaced.
 //
 // Bare hex on stdout, no label and no trailing prose: bootstrap captures this in
-// a command substitution and an operator pastes it into `sr server add
-// --fingerprint`. Anything else printed here ends up inside the pin.
+// a command substitution and an operator pastes it into `sr box add --pin`. Anything else printed here ends up inside the pin.
 func fingerprintCommand(args []string) error {
 	flags := flag.NewFlagSet("fingerprint", flag.ContinueOnError)
 	sessionPath := flags.String("sessions", session.DefaultStorePath(),

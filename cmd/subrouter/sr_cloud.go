@@ -227,7 +227,7 @@ func (r srRunner) cloudLogin(ctx context.Context, args []string) error {
 
 func hostedExchangeLoginError(err error) error {
 	return fmt.Errorf(
-		"hosted cmux.com tenant exchange failed: %w\nIf you want the team server instead, run:\n  sr storage legacy\n  sr server add team --url http://127.0.0.1:31415 --default",
+		"hosted cmux.com tenant exchange failed: %w",
 		err,
 	)
 }
@@ -288,57 +288,11 @@ func matchNativeStackTeam(teams []stackauth.Team, selector string) (stackauth.Te
 }
 
 func (r srRunner) configureHostedCMUX(config broker.Config) error {
-	store := defaultSRServerStore(r.store)
-	hosted := srServerConfig{
-		Name: "cmux", URL: strings.TrimRight(config.HostedURL, "/"),
-		TenantKey: config.TenantKey,
+	path, err := writeCodexConfigForServer(hostedServer(config))
+	if err == nil {
+		fmt.Fprintf(r.out, "Codex config: %s\n", path)
 	}
-	var previous srServerConfig
-	var previousFound bool
-	var previousDefault string
-	if err := store.update(func(file *srServerFile) error {
-		previousDefault = file.Default
-		for i := range file.Servers {
-			if file.Servers[i].Name == hosted.Name {
-				previous = file.Servers[i]
-				previousFound = true
-				file.Servers[i] = hosted
-				file.Default = hosted.Name
-				return nil
-			}
-		}
-		file.Servers = append(file.Servers, hosted)
-		file.Default = hosted.Name
-		return nil
-	}); err != nil {
-		return err
-	}
-	path, err := writeCodexConfigForServer(hosted)
-	if err != nil {
-		rollbackErr := store.update(func(file *srServerFile) error {
-			for i := range file.Servers {
-				if file.Servers[i] != hosted {
-					continue
-				}
-				if previousFound {
-					file.Servers[i] = previous
-				} else {
-					file.Servers = append(file.Servers[:i], file.Servers[i+1:]...)
-				}
-				if file.Default == hosted.Name {
-					file.Default = previousDefault
-				}
-				return nil
-			}
-			return errors.New("hosted remote changed before rollback")
-		})
-		if rollbackErr != nil {
-			return errors.Join(err, fmt.Errorf("restore hosted remote: %w", rollbackErr))
-		}
-		return err
-	}
-	fmt.Fprintf(r.out, "Codex config: %s\n", path)
-	return nil
+	return err
 }
 
 func cloudModeConfig() (broker.Config, error) {
@@ -733,11 +687,13 @@ func (r srRunner) cloudLogout(ctx context.Context) error {
 	if err := broker.SaveConfig(path, config); err != nil {
 		return err
 	}
-	if err := r.clearDefaultServer(defaultSRServerStore(r.store), true); err != nil {
-		return fmt.Errorf(
-			"logout incomplete: the cmux.com session was cleared, but the hosted remote and tenant key remain; rerun 'sr logout': %w",
-			err,
-		)
+	codexPath, err := writeCodexConfigForLocal()
+	if err != nil {
+		return fmt.Errorf("logout incomplete: the cmux.com session was cleared, but the Codex config still names the hosted remote; rerun 'sr logout': %w", err)
+	}
+	fmt.Fprintf(r.out, "Codex config: %s\n", codexPath)
+	if err := r.cloudStorage([]string{"local"}); err != nil {
+		return err
 	}
 	fmt.Fprintln(r.out, "Logged out of cmux.com. Credential storage is now local.")
 	return nil
@@ -1380,7 +1336,7 @@ func (r srRunner) hostedAccountAdd(
 		}
 		return r.hostedAPIKeyAdd(ctx, client, args[0])
 	case "grok", "xai":
-		return fmt.Errorf("hosted Grok subscription accounts are not supported yet; use 'sr remote use local' and then 'sr add grok'")
+		return fmt.Errorf("hosted Grok subscription accounts are not supported yet; use 'sr storage local' and then 'sr add grok'")
 	default:
 		return fmt.Errorf(
 			"unknown provider %q; use codex, claude, openai-key, or anthropic-key",
@@ -1854,14 +1810,14 @@ func (r srRunner) routeClaudeConfigDirThroughHosted(configDir string, profileOwn
 	if !info.IsDir() {
 		return errors.New("Claude credential source path is not a directory")
 	}
-	server, ok, err := r.selectedRemoteServer()
+	stored, err := cloudModeConfig()
 	if err != nil {
 		return err
 	}
-	if !ok || server.Name != "cmux" || strings.TrimSpace(server.TenantKey) == "" {
-		return fmt.Errorf("hosted cmux remote is not selected")
+	if stored.HostedURL == "" || stored.TenantKey == "" {
+		return errors.New("this machine has no hosted cmux pool; run 'sr login'")
 	}
-	return writeClaudeProxyEnvForServer(filepath.Clean(configDir), server, profileOwned)
+	return writeClaudeProxyEnvForHosted(filepath.Clean(configDir), hostedServer(stored), profileOwned)
 }
 
 type localAccountUpload struct {

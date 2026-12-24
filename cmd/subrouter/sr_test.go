@@ -29,6 +29,7 @@ import (
 	agentkimi "github.com/discordwell/subrouter/internal/agents/kimi"
 	agentqwen "github.com/discordwell/subrouter/internal/agents/qwen"
 	"github.com/discordwell/subrouter/internal/broker"
+	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/proxy"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/mattn/go-runewidth"
@@ -133,11 +134,11 @@ func TestGrokSignInAuthorizesThenPublishesWithoutPrintingIdentityOrTokens(t *tes
 func TestRemoteAndHostedGrokAddAreExplicitlyUnsupported(t *testing.T) {
 	runner := srRunner{program: "sr", out: io.Discard}
 	remoteErr := runner.runRemoteAccountCommand(t.Context(), srServerConfig{Name: "test", URL: "https://example.invalid"}, []string{"add", "grok"})
-	if remoteErr == nil || !strings.Contains(remoteErr.Error(), "Grok subscription import is not available yet") || !strings.Contains(remoteErr.Error(), "sr remote use local") {
+	if remoteErr == nil || !strings.Contains(remoteErr.Error(), "Grok subscription import is not available yet") || !strings.Contains(remoteErr.Error(), "'sr add grok' on this machine") {
 		t.Fatalf("remote Grok error = %v", remoteErr)
 	}
 	hostedErr := runner.hostedAccountAdd(t.Context(), nil, []string{"grok"})
-	if hostedErr == nil || !strings.Contains(hostedErr.Error(), "hosted Grok subscription accounts are not supported yet") || !strings.Contains(hostedErr.Error(), "sr remote use local") {
+	if hostedErr == nil || !strings.Contains(hostedErr.Error(), "hosted Grok subscription accounts are not supported yet") || !strings.Contains(hostedErr.Error(), "sr storage local") {
 		t.Fatalf("hosted Grok error = %v", hostedErr)
 	}
 }
@@ -253,6 +254,10 @@ func TestRemoteAddCodexWithDeviceAuthReachesIsolatedLogin(t *testing.T) {
 	var uploaded serverAccountImportRequest
 	var uploadCount int
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path == "/_subrouter/accounts" { // whether it held the account already (PATCHES §136)
+			_, _ = io.WriteString(w, `[]`)
+			return
+		}
 		if req.URL.Path != "/_subrouter/account-import" {
 			t.Errorf("path = %q, want account import endpoint", req.URL.Path)
 			http.NotFound(w, req)
@@ -311,6 +316,10 @@ func TestRemoteAddCodexWithoutDeviceAuthReachesLogin(t *testing.T) {
 	t.Setenv("HOME", home)
 	var uploadCount int
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path == "/_subrouter/accounts" { // whether it held the account already (PATCHES §136)
+			_, _ = io.WriteString(w, `[]`)
+			return
+		}
 		if req.URL.Path != "/_subrouter/account-import" {
 			t.Errorf("path = %q, want account import endpoint", req.URL.Path)
 			http.NotFound(w, req)
@@ -749,13 +758,6 @@ func TestLocalAccountCommandsUseThisMachinesStoreNotALoopbackServingAPI(t *testi
 	cloudPath := filepath.Join(t.TempDir(), "cloud.json")
 	t.Setenv("SUBROUTER_CLOUD_CONFIG", cloudPath)
 	if err := os.WriteFile(cloudPath, []byte(`{"version":1,"baseUrl":"https://cmux.com","credentialSource":"local"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := defaultSRServerStore(store).update(func(file *srServerFile) error {
-		file.Default = "local-candidate"
-		file.Servers = []srServerConfig{{Name: "local-candidate", URL: server.URL, AccountImportToken: "import-token"}}
-		return nil
-	}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1547,9 +1549,8 @@ func TestQwenConsoleCredentialSyncsToExplicitRemote(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	defer server.Close()
-	if err := defaultSRServerStore(store).save(srServerFile{Default: "test", Servers: []srServerConfig{{Name: "test", URL: server.URL, AdminToken: "admin-secret"}}}); err != nil {
-		t.Fatal(err)
-	}
+	boxesHere(t, config.Box{Name: "test", Address: server.URL, AdminToken: "admin-secret"})
+	t.Setenv("SUBROUTER_CODEX_SERVER", "test")
 	t.Setenv("SUBROUTER_SERVER", "test")
 	var out bytes.Buffer
 	runner := srRunner{store: store, out: &out, errOut: &out, client: server.Client()}
@@ -1580,7 +1581,7 @@ func TestQwenConsoleCredentialSyncNeverFollowsRedirects(t *testing.T) {
 	defer source.Close()
 	runner := srRunner{client: source.Client(), out: io.Discard}
 	err := runner.syncQwenConsoleToServer(t.Context(), root, srServerConfig{
-		Name: "team", URL: source.URL, AdminToken: "admin-secret",
+		Name: "team", URL: source.URL, AccountImportToken: "admin-secret",
 	}, "qwen-token:work")
 	if err == nil || !strings.Contains(err.Error(), "307") {
 		t.Fatalf("Qwen redirect error = %v", err)
@@ -1653,9 +1654,8 @@ func TestSRQwenLoginTargetsSelectedRemoteAccount(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	if err := defaultSRServerStore(store).save(srServerFile{Default: "test", Servers: []srServerConfig{{Name: "test", URL: server.URL, AdminToken: "admin-secret"}}}); err != nil {
-		t.Fatal(err)
-	}
+	boxesHere(t, config.Box{Name: "test", Address: server.URL, AdminToken: "admin-secret"})
+	t.Setenv("SUBROUTER_CODEX_SERVER", "test")
 	t.Setenv("SUBROUTER_CODEX_SERVER", "test")
 	command := &qwenLoginCommandRunner{}
 	var out bytes.Buffer

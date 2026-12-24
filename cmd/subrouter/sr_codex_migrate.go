@@ -536,7 +536,7 @@ func codexIsolationDoctorChecks(store accounts.CodexStore, program string) []doc
 
 func localCodexStoreServesLegacy(store accounts.CodexStore) bool {
 	runner := srRunner{store: store}
-	server, selected, err := runner.defaultRemoteServer()
+	server, selected, err := runner.selectedRemoteServer()
 	if err != nil {
 		return false
 	}

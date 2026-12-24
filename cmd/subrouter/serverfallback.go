@@ -115,17 +115,6 @@ func connectionRefused(err error) bool {
 	return errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, windowsConnectionRefused)
 }
 
-// fallbackDisabled lets an operator pin the configured server even when it is
-// down, for cases where routing through local accounts is worse than failing.
-func fallbackDisabled() bool {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("SUBROUTER_DISABLE_FALLBACK"))) {
-	case "", "0", "false", "no":
-		return false
-	default:
-		return true
-	}
-}
-
 // localBaseURL resolves where the per-machine daemon listens, allowing an
 // override for non-default installs and for tests.
 func localBaseURL() string {
@@ -133,14 +122,6 @@ func localBaseURL() string {
 		return override
 	}
 	return localFallbackBaseURL
-}
-
-// withLocalFallback returns baseURL when the configured server answers its
-// health probe. When it does not and the local daemon does, it returns the local
-// base URL so agents keep working through this machine's own accounts instead of
-// hanging against a wedged host.
-func withLocalFallback(ctx context.Context, client *http.Client, baseURL string, warn io.Writer) string {
-	return withLocalFallbackTo(ctx, client, baseURL, localBaseURL(), defaultDaemonStarter(), warn)
 }
 
 // daemonStarter brings the local daemon up. It is injected so tests can drive
@@ -166,7 +147,7 @@ func defaultDaemonStarter() daemonStarter {
 }
 
 // ensureLocalHealthy probes the local daemon and starts it if nothing answers,
-// so `sr codex` works on a cold machine without a separate `sr server up`.
+// so `sr codex` works on a cold machine without a separate `sr daemon start`.
 func ensureLocalHealthy(ctx context.Context, client *http.Client, local string, start daemonStarter, warn io.Writer) bool {
 	if serverHealthy(ctx, client, local) {
 		return true
@@ -190,34 +171,6 @@ func ensureLocalHealthy(ctx context.Context, client *http.Client, local string, 
 		return false
 	}
 	return true
-}
-
-// withLocalFallbackTo is withLocalFallback with an explicit local address and an
-// injected starter.
-//
-// Order matters: a healthy configured server always wins, so autostart only runs
-// when nothing is already serving the request.
-func withLocalFallbackTo(ctx context.Context, client *http.Client, baseURL, local string, start daemonStarter, warn io.Writer) string {
-	if serverHealthy(ctx, client, baseURL) {
-		return baseURL
-	}
-	// The configured target is down. If it *is* the local daemon, starting it
-	// fixes the configured target itself rather than substituting anything, so
-	// this path runs even when cross-host fallback is disabled.
-	if sameEndpoint(baseURL, local) {
-		ensureLocalHealthy(ctx, client, local, start, warn)
-		return baseURL
-	}
-	if fallbackDisabled() {
-		return baseURL
-	}
-	if !ensureLocalHealthy(ctx, client, local, start, warn) {
-		return baseURL
-	}
-	if warn != nil {
-		fmt.Fprintf(warn, "subrouter: %s is unreachable; falling back to the local daemon at %s\n", redactedServerURL(baseURL), redactedServerURL(local))
-	}
-	return local
 }
 
 // fallbackHTTPClient is the probe client. It deliberately does not follow

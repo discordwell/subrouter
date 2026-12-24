@@ -15,6 +15,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/broker"
+	"github.com/discordwell/subrouter/internal/config"
 )
 
 func saveReadyCloudConfig(t *testing.T) {
@@ -84,26 +85,48 @@ func TestCloudCodexAlwaysUsesLocalProxy(t *testing.T) {
 	local := healthServer(t, 200)
 	t.Setenv("SUBROUTER_LOCAL_BASE_URL", local.URL+"/v1")
 
-	store := srServerStore{Path: filepath.Join(t.TempDir(), "servers.json")}
-	if err := store.save(srServerFile{
-		Default: "remote",
-		Servers: []srServerConfig{{
-			Name: "remote",
-			URL:  "http://remote.example:31415",
-		}},
-	}); err != nil {
-		t.Fatal(err)
-	}
 	var warnings bytes.Buffer
-	got, err := codexBaseURLWithFallback(store, &warnings)
+	got, own, err := codexTarget(&warnings)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got != local.URL+"/v1" {
-		t.Fatalf("base URL = %q, want local proxy", got)
+	if got != local.URL+"/v1" || !own {
+		t.Fatalf("base URL = %q (own %v), want local proxy", got, own)
 	}
-	if strings.Contains(warnings.String(), "remote.example") {
-		t.Fatalf("cloud mode should not probe or fall back through the legacy remote: %q", warnings.String())
+}
+
+// A Codex launch goes to this machine's daemon, which takes the chat to its box, or to the hosted cmux, or where it is told.
+func TestWhereACodexLaunchGoes(t *testing.T) {
+	local := healthServer(t, 200).URL + "/v1"
+	for name, c := range map[string]struct {
+		hosted     bool
+		env        map[string]string
+		want, says string
+		own        bool
+	}{
+		"nothing said":                       {want: local, own: true},
+		"SUBROUTER_SERVER is for an account": {env: map[string]string{"SUBROUTER_SERVER": "team"}, want: local, own: true},
+		"a box is named":                     {env: map[string]string{"SUBROUTER_CODEX_SERVER": "team"}, says: "an agent runs on this machine's daemon"},
+		"hosted":                             {hosted: true, want: "https://hosted.example/t/" + testTenantKey + "/v1"},
+		"hosted, and here for once":          {hosted: true, env: map[string]string{"SUBROUTER_CODEX_SERVER": "local"}, want: local, own: true},
+		"a URL":                              {env: map[string]string{"SUBROUTER_CODEX_BASE_URL": "https://other.example/v1"}, want: "https://other.example/v1"},
+		"a URL in the clear":                 {env: map[string]string{"SUBROUTER_CODEX_BASE_URL": "http://203.0.113.5:1/v1"}, says: "must use HTTPS"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			t.Setenv("SUBROUTER_CLOUD_CONFIG", filepath.Join(t.TempDir(), "cloud.json"))
+			for _, variable := range []string{"SUBROUTER_SERVER", "SUBROUTER_CODEX_SERVER", "SUBROUTER_CODEX_BASE_URL"} {
+				t.Setenv(variable, c.env[variable])
+			}
+			t.Setenv("SUBROUTER_LOCAL_BASE_URL", local)
+			if c.hosted {
+				launchOnHosted(t, "https://hosted.example")
+			}
+			got, own, err := codexTarget(io.Discard)
+			if got != c.want || own != c.own || (err == nil) != (c.says == "") || err != nil && !strings.Contains(err.Error(), c.says) {
+				t.Errorf("%q (own %v), %v; want %q (own %v) %q", got, own, err, c.want, c.own, c.says)
+			}
+		})
 	}
 }
 
@@ -112,8 +135,7 @@ func TestTeamServerKeepsDedicatedProxyAuthenticationForRemoteOverride(t *testing
 	t.Setenv("SUBROUTER_CODEX_BASE_URL", "https://remote.example/v1")
 	unlockRemoteGateForTest(t)
 
-	store := srServerStore{Path: filepath.Join(t.TempDir(), "servers.json")}
-	if _, err := codexBaseURLWithFallback(store, nil); err == nil ||
+	if _, _, err := codexTarget(nil); err == nil ||
 		!strings.Contains(err.Error(), "team credentials") {
 		t.Fatalf("remote team pin error = %v, want a local-only rejection", err)
 	}
@@ -123,23 +145,6 @@ func TestTeamServerKeepsDedicatedProxyAuthenticationForRemoteOverride(t *testing
 	}
 	if token := cloudServerProxyToken(config); token != config.LocalProxyToken {
 		t.Fatal("server proxy token did not use the dedicated local secret")
-	}
-}
-
-func TestTeamServerRejectsNamedLoopbackRemoteOverride(t *testing.T) {
-	// A box path: on a keyless machine the PATCHES 17 gate ignores servers.json
-	// and the remote selection entirely, so this upstream test states the unlock.
-	unlockRemoteGateForTest(t)
-	saveReadyCloudConfig(t)
-	local := healthServer(t, 200)
-	t.Setenv("SUBROUTER_LOCAL_BASE_URL", local.URL+"/v1")
-	t.Setenv("SUBROUTER_CODEX_SERVER", "shadow")
-	store := srServerStore{Path: filepath.Join(t.TempDir(), "servers.json")}
-	if err := store.save(srServerFile{Servers: []srServerConfig{{Name: "shadow", URL: local.URL}}}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := codexBaseURLWithFallback(store, nil); err == nil || !strings.Contains(err.Error(), "team credentials") {
-		t.Fatalf("named loopback team pin error = %v", err)
 	}
 }
 
@@ -202,137 +207,6 @@ func TestLocalCredentialModeUsesDedicatedProxyAuthentication(t *testing.T) {
 	}
 }
 
-func TestTeamCodexIgnoresMalformedLegacyServerStore(t *testing.T) {
-	saveReadyCloudConfig(t)
-	local := healthServer(t, http.StatusOK)
-	t.Setenv("SUBROUTER_LOCAL_BASE_URL", local.URL+"/v1")
-
-	path := filepath.Join(t.TempDir(), "servers.json")
-	if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	got, err := codexBaseURLWithFallback(srServerStore{Path: path}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got != local.URL+"/v1" {
-		t.Fatalf("base URL = %q, want local proxy %q", got, local.URL+"/v1")
-	}
-}
-
-func TestLocalCodexIgnoresMalformedLegacyServerStore(t *testing.T) {
-	configPath := filepath.Join(t.TempDir(), "cloud.json")
-	t.Setenv("SUBROUTER_CLOUD_CONFIG", configPath)
-	if err := broker.SaveConfig(configPath, broker.Config{
-		CredentialSource: broker.CredentialSourceLocal,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	local := healthServer(t, http.StatusOK)
-	t.Setenv("SUBROUTER_LOCAL_BASE_URL", local.URL+"/v1")
-
-	path := filepath.Join(t.TempDir(), "servers.json")
-	if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	got, err := codexBaseURLWithFallback(srServerStore{Path: path}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got != local.URL+"/v1" {
-		t.Fatalf("base URL = %q, want local proxy %q", got, local.URL+"/v1")
-	}
-}
-
-func TestBareSRUsesSelectedTeamInsteadOfLegacyRemote(t *testing.T) {
-	cloud := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.Path != "/api/subrouter/accounts" {
-			http.NotFound(w, r)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{
-			"teamId":"team-a",
-			"accounts":[{
-				"id":"codex-cloud",
-				"kind":"codex",
-				"label":"shared@example.com",
-				"health":{"ok":true}
-			}]
-		}`))
-	}))
-	defer cloud.Close()
-
-	path := filepath.Join(t.TempDir(), "cloud.json")
-	t.Setenv("SUBROUTER_CLOUD_CONFIG", path)
-	unlockRemoteGateForTest(t)
-	if err := broker.SaveConfig(path, broker.Config{
-		BaseURL:      cloud.URL,
-		AccessToken:  "stack-access",
-		RefreshToken: "stack-refresh",
-		TeamID:       "team-a",
-		TeamName:     "Team A",
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	remoteRequests := atomic.Int32{}
-	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		remoteRequests.Add(1)
-		w.Header().Set("Content-Type", "application/json")
-		switch r.URL.Path {
-		case "/_subrouter/usage-status":
-			_, _ = w.Write([]byte(`[]`))
-		case "/_subrouter/bedrock-cost", "/_subrouter/azure-codex-cost":
-			_, _ = w.Write([]byte(`{"requests":0,"throttled":0}`))
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer remote.Close()
-
-	store := accounts.CodexStore{Dir: t.TempDir()}
-	if err := defaultSRServerStore(store).save(srServerFile{
-		Default: "team",
-		Servers: []srServerConfig{{Name: "team", URL: remote.URL}},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	var out bytes.Buffer
-	runner := srRunner{
-		program: "sr",
-		store:   store,
-		out:     &out,
-		errOut:  &out,
-		client:  remote.Client(),
-	}
-	if err := runner.run(context.Background(), nil); err != nil {
-		t.Fatal(err)
-	}
-	got := out.String()
-	if !strings.Contains(got, "Credential storage: team") ||
-		!strings.Contains(got, "Team A") ||
-		!strings.Contains(got, "shared@example.com") {
-		t.Fatalf("bare sr did not show the selected team vault:\n%s", got)
-	}
-	if strings.Contains(got, "Server: team") || remoteRequests.Load() != 0 {
-		t.Fatalf("bare sr contacted the stale legacy server (%d requests):\n%s", remoteRequests.Load(), got)
-	}
-	if strings.Contains(got, "codex-cloud") {
-		t.Fatalf("normal team status exposed the record ID:\n%s", got)
-	}
-	for _, args := range [][]string{{"list"}, {"list", "--ids"}} {
-		out.Reset()
-		if err := runner.run(context.Background(), args); err != nil {
-			t.Fatal(err)
-		}
-		if !strings.Contains(out.String(), "shared@example.com") ||
-			strings.Contains(out.String(), "codex-cloud") != (len(args) == 2) {
-			t.Fatalf("%v output = %q; only --ids should show record IDs", args, out.String())
-		}
-	}
-}
-
 func TestStorageLocalUsesLocalAccountsInsteadOfCloudOrLegacyRemote(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	unlockRemoteGateForTest(t)
@@ -363,12 +237,7 @@ func TestStorageLocalUsesLocalAccountsInsteadOfCloudOrLegacyRemote(t *testing.T)
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := defaultSRServerStore(store).save(srServerFile{
-		Default: "team",
-		Servers: []srServerConfig{{Name: "team", URL: remote.URL}},
-	}); err != nil {
-		t.Fatal(err)
-	}
+	boxesHere(t, config.Box{Name: "team", Address: remote.URL, AdminToken: "box-token"})
 
 	var out bytes.Buffer
 	runner := srRunner{

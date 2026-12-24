@@ -116,7 +116,7 @@ func (r srRunner) claudeViaUnixSocket(ctx context.Context, args []string, socket
 // says so, else exactly as `sr claude` launches against the local daemon today.
 func (r srRunner) launchLocalClaudeMaybeSocket(ctx context.Context, args []string, socket, local, proxyToken, configDir string) error {
 	if reason := claudeSocketUsable(ctx, socket, proxyToken); reason != "" {
-		warnf(r.errOut, "warning: %s; launching over TCP (%s) instead\n", reason, local)
+		fmt.Fprintf(r.errOut, "warning: %s; launching over TCP (%s) instead\n", reason, local)
 		return r.runProxyClaude(ctx, args, local, proxyToken, configDir, "", "")
 	}
 	return r.launchSocketClaude(ctx, args, socket, configDir)

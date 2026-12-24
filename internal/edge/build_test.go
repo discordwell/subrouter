@@ -170,10 +170,12 @@ var EdgeTimeout error = errTimeout
 var EdgeNet interface {
 	Dial(ctx context.Context, d *Dialer, network, address string) (Conn, error)
 	Listen(network, address string) (Listener, error)
+	Addrs() []Addr
 }
 
 // A Dialer contains options for connecting to an address.
 `},
+	{"net/interface.go", "func InterfaceAddrs() ([]Addr, error) {\n", "func InterfaceAddrs() ([]Addr, error) {\n\tif EdgeNet != nil {\n\t\treturn EdgeNet.Addrs(), nil\n\t}\n"},
 	// A server closes its connections in the order in which they came: a map of pointers has another order in each process.
 	{"net/http/server.go", "type conn struct {\n", "type conn struct {\n\tedgeNumber int64\n"},
 	{"net/http/server.go", "\t\tserver: s,\n\t\trwc:    rwc,\n", "\t\tserver: s,\n\t\trwc:    rwc,\n\t\tedgeNumber: edgeNumbers.Add(1),\n"},
@@ -344,7 +346,7 @@ func build() (int, error) {
 		if err != nil {
 			return 0, err
 		}
-		if err := put(filepath.Join(here, "program", filepath.Base(file)), "program/"+filepath.Base(file), packageMain.ReplaceAllString(string(text), "package program")); err != nil {
+		if err := put(filepath.Join(here, "program", filepath.Base(file)), "program/"+filepath.Base(file), inTheLab(filepath.Base(file), string(text))); err != nil {
 			return 0, err
 		}
 	}
@@ -517,7 +519,7 @@ func older(root, here, folder, commit string, put func(name, file, text string) 
 			text = strings.ReplaceAll(text, `"`+module+`/`, `"`+module+`/internal/edge/`+folder+`/`)
 		}
 		if in, ok := strings.CutPrefix(name, "cmd/subrouter/"); ok {
-			name, text = "program/"+in, packageMain.ReplaceAllString(text, "package program")
+			name, text = "program/"+in, inTheLab(in, text)
 		}
 		if err := place(name, text); err != nil {
 			return err
@@ -527,6 +529,15 @@ func older(root, here, folder, commit string, put func(name, file, text string) 
 }
 
 var packageMain = regexp.MustCompile(`(?m)^package main$`)
+
+// inTheLab is a file of the program in the package that a test can call. The lab makes Unix sockets up, so the kernel does not
+// know who is at the other end of one.
+func inTheLab(file, text string) string {
+	if file == "unix_peer_"+runtime.GOOS+".go" {
+		return "package program\n\nimport \"net\"\n\nfunc unixPeerCredentials(net.Conn) (unixPeer, error) { return unixPeer{}, errUnixPeerUnsupported }\n"
+	}
+	return packageMain.ReplaceAllString(text, "package program")
+}
 
 var running atomic.Pointer[os.Process]
 

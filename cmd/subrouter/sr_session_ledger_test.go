@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/config"
 )
 
 type ledgerClock struct{ now time.Time }
@@ -478,6 +479,7 @@ func TestSessionStatusLineEndToEnd(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	unlockRemoteGateForTest(t)
 	store := accounts.DefaultCodexStore()
 	serving := "acct-a"
 	var sessionQueries []string
@@ -501,9 +503,8 @@ func TestSessionStatusLineEndToEnd(t *testing.T) {
 		}
 	}))
 	defer serverHTTP.Close()
-	if err := defaultSRServerStore(store).save(srServerFile{Servers: []srServerConfig{{Name: "team", URL: serverHTTP.URL}}, Default: "team"}); err != nil {
-		t.Fatal(err)
-	}
+	boxesHere(t, config.Box{Name: "team", Address: serverHTTP.URL, AdminToken: "box-token"})
+	t.Setenv("SUBROUTER_CODEX_SERVER", "team")
 	runner := srRunner{store: store, out: &bytes.Buffer{}, errOut: &bytes.Buffer{}, client: serverHTTP.Client()}
 	ledger := newSessionLedger(store.StoreDir())
 	clock := &ledgerClock{now: time.Now().UTC()}

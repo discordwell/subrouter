@@ -98,31 +98,7 @@ func secureTenantServerURLWithResolvers(
 		return "", errors.New(secureTenantTransportRequirement)
 	}
 
-	if strings.TrimSpace(server.TailscaleNodeID) != "" && !isLoopbackServerHost(parsed.Hostname()) {
-		return pinTenantURLToTailscaleNode(ctx, parsed, server, load)
-	}
 	return pinTenantURLToVerifiedAddresses(ctx, parsed, lookup, load)
-}
-
-func pinTenantURLToTailscaleNode(ctx context.Context, parsed *url.URL, server srServerConfig, load tailscaleStatusLoader) (string, error) {
-	data, _, err := loadOnlineTailscaleStatus(ctx, load)
-	if err != nil {
-		return "", err
-	}
-	node, ok, err := tailscaleNodeByID(data, server.TailscaleNodeID)
-	if err != nil || !ok || !node.Online || !serverURLBelongsToTailscaleNode(server.URL, node) {
-		return "", errors.New("tenant server does not match an online Tailscale node")
-	}
-	addresses := make([]net.IPAddr, 0, len(node.TailscaleIPs))
-	for _, rawIP := range node.TailscaleIPs {
-		if ip := net.ParseIP(strings.TrimSpace(rawIP)); ip != nil && safeAccountImportHTTPIP(ip) {
-			addresses = append(addresses, net.IPAddr{IP: ip})
-		}
-	}
-	if len(addresses) == 0 {
-		return "", errors.New("Tailscale node has no verified tailnet address")
-	}
-	return pinParsedURL(parsed, addresses[0].IP), nil
 }
 
 func pinTenantURLToVerifiedAddresses(ctx context.Context, parsed *url.URL, lookup serverIPLookup, load tailscaleStatusLoader) (string, error) {
@@ -257,32 +233,4 @@ func tenantKeyFromURL(parsed *url.URL) string {
 		}
 	}
 	return ""
-}
-
-func validateTenantServerConfig(ctx context.Context, server srServerConfig) error {
-	return validateTenantServerConfigWithLookup(ctx, server, net.DefaultResolver.LookupIPAddr)
-}
-
-func validateTenantServerConfigWithLookup(ctx context.Context, server srServerConfig, lookup serverIPLookup) error {
-	parsed, err := url.Parse(strings.TrimSpace(server.URL))
-	if err != nil || parsed.Hostname() == "" || parsed.User != nil || parsed.Fragment != "" {
-		return errors.New("tenant-scoped server URL must be absolute")
-	}
-	if strings.TrimSpace(server.TenantKey) == "" && tenantKeyFromURL(parsed) == "" {
-		return nil
-	}
-	if strings.EqualFold(parsed.Scheme, "https") {
-		return nil
-	}
-	if !strings.EqualFold(parsed.Scheme, "http") {
-		return errors.New(secureTenantTransportRequirement)
-	}
-	if strings.TrimSpace(server.TailscaleNodeID) != "" {
-		if ip := net.ParseIP(parsed.Hostname()); ip != nil && !safeAccountImportHTTPIP(ip) {
-			return errors.New(secureTenantTransportRequirement)
-		}
-		return nil
-	}
-	_, err = safeAddressesForTenantURL(ctx, parsed, lookup)
-	return err
 }

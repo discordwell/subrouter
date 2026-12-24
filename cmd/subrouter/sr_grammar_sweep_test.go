@@ -492,7 +492,7 @@ func TestGrammarRetiredCodexAddPointersKeepTheEmail(t *testing.T) {
 		{false, []string{"add", "local", "openai", "-email", "a@example.com"}, "`sr add local openai` is retired; use `sr codex add a@example.com`"},
 		{true, []string{"add", "local", "codex", "--email", "a@example.com"}, "`sr add local codex` is retired; use `SUBROUTER_CODEX_SERVER=local sr codex add a@example.com`"},
 		{true, []string{"add", "box2", "codex", "--email", "a@example.com"}, "`sr add box2 codex` is retired; use `SUBROUTER_CODEX_SERVER=box2 sr codex add a@example.com`"},
-		{true, []string{"add", "remote", "codex", "--email=a@example.com"}, "`sr add remote codex` is retired; use `sr codex add a@example.com` with the server selected (`sr remote use <server>`)"},
+		{true, []string{"add", "remote", "codex", "--email=a@example.com"}, "`sr add remote codex` is retired; use `SUBROUTER_CODEX_SERVER=<box> sr codex add a@example.com`"},
 		{false, []string{"openai", "add", "a@example.com"}, "`sr openai add` is retired; use `sr codex add a@example.com`"},
 		{false, []string{"chatgpt", "login", "--email", "a@example.com"}, "`sr chatgpt login` is retired; use `sr codex add a@example.com`"},
 		{false, []string{"openai", "add"}, "`sr openai add` is retired; use `sr codex add`"},
@@ -530,7 +530,7 @@ func TestGrammarRetiredCodexAddPointersEchoOnlyAnEmail(t *testing.T) {
 		{false, []string{"add", "local", "codex", "work"}, "`sr add local codex` is retired; use `sr codex add`"},
 		{false, []string{"add", "local", "openai", "--email=work"}, "`sr add local openai` is retired; use `sr codex add`"},
 		{true, []string{"add", "box2", "codex", "work"}, "`sr add box2 codex` is retired; use `SUBROUTER_CODEX_SERVER=box2 sr codex add`"},
-		{true, []string{"add", "remote", "codex", "work"}, "`sr add remote codex` is retired; use `sr codex add` with the server selected (`sr remote use <server>`)"},
+		{true, []string{"add", "remote", "codex", "work"}, "`sr add remote codex` is retired; use `SUBROUTER_CODEX_SERVER=<box> sr codex add`"},
 	} {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
 			boxes := []string{}

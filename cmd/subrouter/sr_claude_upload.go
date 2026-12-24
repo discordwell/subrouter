@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -18,7 +17,6 @@ import (
 )
 
 const (
-	managedClaudeBlockedBaseURL   = "http://127.0.0.1:1"
 	managedClaudeServerURLEnv     = "SUBROUTER_CLAUDE_SERVER_URL"
 	managedClaudeTailscaleNodeEnv = "SUBROUTER_CLAUDE_TAILSCALE_NODE_ID"
 )
@@ -96,7 +94,7 @@ func (r srRunner) pushClaudeProfileToServer(ctx context.Context, name, serverNam
 }
 
 // pushClaudeProfileAfterAdd is upstream's automatic upload after a setup-token
-// add: a COPY to the default server, and a silent no-op wherever upstream's is
+// add: a COPY to the box that the environment names, and a silent no-op wherever upstream's is
 // (no server, or credential storage that is not Legacy). Only addSetupToken
 // calls it -- an OAuth add is never copied (addOAuth) -- and the chokepoint
 // would refuse a refresh-token copy even if one did. An add is not a request
@@ -107,29 +105,18 @@ func (r srRunner) pushClaudeProfileAfterAdd(ctx context.Context, name string) er
 	if err != nil || !ok {
 		return err
 	}
-	server, ok, err := r.defaultRemoteServer()
+	server, ok, err := r.selectedRemoteServer()
 	if err != nil || !ok {
 		return err
 	}
 	return r.copyClaudeProfileAfterAdd(ctx, name, server)
 }
 
-// copyClaudeProfileAfterAdd is the automatic copy itself, here and under a
-// selected remote (addClaudeToServer). An unpinned plaintext entry gets
-// nothing from it: an explicit push sends the credential over the entry's
-// public admin path (pushClaudeProfileTo), and an add was not aimed at the
-// internet (PATCHES §51). The profile stays here, on purpose, and says how to
-// copy it.
+// copyClaudeProfileAfterAdd is the automatic copy itself, here and for a box that is named (addClaudeToServer). To a box without a
+// pin it copies nothing, and says so (PATCHES §51).
 func (r srRunner) copyClaudeProfileAfterAdd(ctx context.Context, name string, server srServerConfig) error {
-	if unpinnedPlaintextServer(server) {
-		push := fmt.Sprintf("`%s claude push %s`", r.programOrSubrouter(), name)
-		next := push + " copies it there."
-		if _, ok, _ := publicAdminFor(server); !ok {
-			// That push would be refused (refusedUnpinnedUpload): name its fixes.
-			next = fmt.Sprintf("To copy it there, %s, then %s.", r.unpinnedUploadRemedy(server), push)
-		}
-		fmt.Fprintf(r.out, "Kept %q on this machine only: %s is plain http with no pinned Tailscale node, so an add does not copy to it. %s\n",
-			name, server.Name, next)
+	if err := r.refusedInTheClear(server); err != nil {
+		fmt.Fprintf(r.out, "Kept %q on this machine only: %v\n", name, err)
 		return nil
 	}
 	_, err := r.pushClaudeProfileTo(ctx, name, server, claudeUploadCopy)
@@ -196,20 +183,14 @@ func readLocalClaudeCredential(ctx context.Context, selector string) (string, *c
 // copy, push and move comes through here, so the refresh-token rule is
 // enforced once rather than at each caller.
 //
-// An unpinned plaintext entry (unpinnedPlaintextServer) is asked only over
-// its pinned public admin path, never its private URL; with no usable public
-// admin path it is refused before the credential is read (PATCHES §51).
+// A box without a pin is refused before the credential is read (PATCHES §51).
 //
 // It returns the credential it sent: a move removes the local profile only
 // while the profile still serves that one (moveClaudeProfileTo).
 func (r srRunner) pushClaudeProfileTo(ctx context.Context, name string, server srServerConfig, mode claudeUploadMode) (claude.CredentialInfo, error) {
-	unpinned := unpinnedPlaintextServer(server)
-	public, publicOK, publicErr := publicAdminFor(server)
-	if unpinned && !publicOK {
-		return claude.CredentialInfo{}, r.refusedUnpinnedUpload(server, publicErr)
+	if err := r.refusedInTheClear(server); err != nil {
+		return claude.CredentialInfo{}, err
 	}
-	// r is this call's copy: only this upload's requests go public-only.
-	r.credentialUploadPublicOnly = unpinned
 	store := claude.DefaultStore()
 	var profile claude.Profile
 	var ok bool
@@ -245,26 +226,10 @@ func (r srRunner) pushClaudeProfileTo(ctx context.Context, name string, server s
 		r.printUploadOutcome(false, fmt.Sprintf("Upload of Claude profile %s to server %s failed.", profile.Name, server.Name))
 		return claude.CredentialInfo{}, err
 	}
-	if unpinned {
-		r.notePublicOnlyUpload(profile.Name, server, public)
-	}
 	if mode == claudeUploadForMove {
-		// The move removes the local profile next; pointing its settings at
-		// the server first would only be undone.
 		return *credential, nil
 	}
-	if unpinned {
-		// writeClaudeProxyEnvForServer refuses this entry: `sr claude run` has
-		// no node to verify before routing to it. The upload stands.
-		r.printUploadOutcome(true, fmt.Sprintf("Copied Claude setup-token profile %s to server %s. Local runs of it stay on this machine's daemon: %s has no pinned Tailscale node to point them at.", profile.Name, server.Name, server.Name))
-		return *credential, nil
-	}
-	// configDir is this profile's own directory (store.ClaudeConfigDir), which
-	// only a launch pointed at the profile reads, so it may carry tool search.
-	if err := writeClaudeProxyEnvForServer(configDir, server, true); err != nil {
-		return *credential, fmt.Errorf("profile uploaded, but writing proxy env to settings.json failed: %w", err)
-	}
-	r.printUploadOutcome(true, fmt.Sprintf("Copied Claude setup-token profile %s to server %s and switched local runs to the server pool. A setup token does not refresh, so the two copies do not race.", profile.Name, server.Name))
+	r.printUploadOutcome(true, fmt.Sprintf("Copied Claude setup-token profile %s to server %s. A setup token does not refresh, so the two copies do not race.", profile.Name, server.Name))
 	return *credential, nil
 }
 
@@ -274,7 +239,7 @@ func (r srRunner) pushClaudeProfileTo(ctx context.Context, name string, server s
 //
 //   - A setup token (the default) is enrolled here and COPIED to that server,
 //     as upstream does. It has no refresh token, so the copies cannot race.
-//     An unpinned plaintext server gets no copy; it stays here
+//     A box without a pin gets no copy; it stays here
 //     (copyClaudeProfileAfterAdd, PATCHES §51).
 //   - `--oauth` is the refresh-token login (`sr claude addr`). Upstream copied
 //     it too; here it is never copied. It reaches a server only by a move,
@@ -608,82 +573,33 @@ func writeClaudeProxyEnv(configDir, baseURL, authToken string) error {
 	return writeClaudeProxyEnvCanonical(configDir, baseURL, authToken, false)
 }
 
-// writeClaudeProxyEnvForServer points configDir's settings.json at a server.
-// profileOwned is true only when configDir is a Subrouter profile directory
-// (store.ClaudeConfigDir), never the user's own ~/.claude: it decides whether
-// the write may add tool search (claudeRoutedToolSearch).
-func writeClaudeProxyEnvForServer(configDir string, server srServerConfig, profileOwned bool) error {
-	return writeClaudeProxyEnvForServerWithResolvers(configDir, server, profileOwned, net.DefaultResolver.LookupIPAddr, defaultTailscaleStatusLoader)
-}
-
-func writeClaudeProxyEnvForServerWithResolvers(configDir string, server srServerConfig, profileOwned bool, lookup serverIPLookup, load tailscaleStatusLoader) error {
-	if err := requireManagedClaudeServerIdentity(server); err != nil {
-		return err
-	}
+// writeClaudeProxyEnvForHosted points configDir's settings.json at the hosted cmux. profileOwned is true only when configDir is a
+// Subrouter profile directory (store.ClaudeConfigDir), never the user's own ~/.claude: it decides whether the write may add tool
+// search (claudeRoutedToolSearch).
+func writeClaudeProxyEnvForHosted(configDir string, server srServerConfig, profileOwned bool) error {
 	root := canonicalServerProxyRootURL(server)
-	if _, err := secureTenantServerURLWithResolvers(context.Background(), root, server, lookup, load); err != nil {
+	if _, err := secureTenantServerURL(context.Background(), root, server); err != nil {
 		return err
-	}
-	parsed, _ := url.Parse(root)
-	if parsed != nil && strings.EqualFold(parsed.Scheme, "http") && !isLoopbackServerHost(parsed.Hostname()) {
-		// A plain `claude` launch cannot revalidate the saved Tailscale node.
-		// Leave it on a closed loopback endpoint. The same atomic settings
-		// generation records the non-credential server identity; `sr claude
-		// run` verifies that exact node and overrides the base URL per process.
-		return writeClaudeProxyEnvCanonicalForServer(configDir, managedClaudeBlockedBaseURL, strings.TrimSpace(server.TenantKey), &server, profileOwned)
 	}
 	return writeClaudeProxyEnvCanonical(configDir, root, strings.TrimSpace(server.TenantKey), profileOwned)
 }
 
-func requireManagedClaudeServerIdentity(server srServerConfig) error {
-	if unpinnedPlaintextServer(server) {
-		return fmt.Errorf("plaintext remote Claude server %q has no exact Tailscale node identity; re-add the server before uploading credentials", server.Name)
+// refusedInTheClear refuses to send a Claude login to a box by plain http, before the login is read, but on this machine. The daemon
+// refuses it too.
+func (r srRunner) refusedInTheClear(server srServerConfig) error {
+	if server.box == nil || !server.box.InTheClear() {
+		return nil
 	}
-	return nil
+	return fmt.Errorf("a Claude login goes over https alone, and %s is known by plain http, so nothing was sent. `subrouter fingerprint` there says the pin; then: %s box add %s --address https://<host>:31416 --pin <pin>",
+		server.Name, r.programOrSubrouter(), server.Name)
 }
 
-// unpinnedPlaintextServer reports an entry reached over plain http on a
-// non-loopback host with no Tailscale node ID: no exact node to verify the
-// address against before a credential goes to it.
-func unpinnedPlaintextServer(server srServerConfig) bool {
-	parsed, _ := url.Parse(canonicalServerProxyRootURL(server))
-	return parsed != nil && strings.EqualFold(parsed.Scheme, "http") && !isLoopbackServerHost(parsed.Hostname()) && strings.TrimSpace(server.TailscaleNodeID) == ""
-}
-
-// refusedUnpinnedUpload is pushClaudeProfileTo's refusal for an unpinned
-// plaintext entry with no usable public admin path: nothing was sent.
-func (r srRunner) refusedUnpinnedUpload(server srServerConfig, publicErr error) error {
-	public := "no public admin path"
-	if publicErr != nil {
-		public = fmt.Sprintf("no usable public admin path (%v)", publicErr)
-	}
-	return fmt.Errorf("plaintext remote Claude server %q has no exact Tailscale node identity and %s, so nothing was sent; %s",
-		server.Name, public, r.unpinnedUploadRemedy(server))
-}
-
-// unpinnedUploadRemedy names what lets a Claude upload reach an unpinned
-// plaintext entry: a pinned node, or a public admin path, which no
-// tenant-scoped entry can have (publicAdminFor).
-func (r srRunner) unpinnedUploadRemedy(server srServerConfig) string {
-	command := r.serverCommand()
-	remedy := fmt.Sprintf("pin the node (`%s add %s --url <url> --tailscale-node-id <id>`)", command, server.Name)
-	if tenantScopedServer(server) {
-		return remedy
-	}
-	return remedy + fmt.Sprintf(" or configure the public path (`%s set-public %s`)", command, server.Name)
-}
-
-func writeClaudeProxyEnvCanonical(configDir, baseURL, authToken string, profileOwned bool) error {
-	return writeClaudeProxyEnvCanonicalForServer(configDir, baseURL, authToken, nil, profileOwned)
-}
-
-// writeClaudeProxyEnvCanonicalForServer is the one settings.json writer. It
+// writeClaudeProxyEnvCanonical is the one settings.json writer. It
 // keeps this fork's file discipline (readClaudeConfigFile / write: no rewrite
 // when nothing changes, a .bak of the prior bytes, an atomic fsync+rename) and
 // upstream's content: the X-Subrouter-Agent marker, which the daemon and a
-// PATCHES 16 peer read to pick the Claude pool, and the managed-server identity
-// keys `sr claude run` verifies before overriding the blocked base URL.
-func writeClaudeProxyEnvCanonicalForServer(configDir, baseURL, authToken string, server *srServerConfig, profileOwned bool) error {
+// PATCHES 16 peer read to pick the Claude pool.
+func writeClaudeProxyEnvCanonical(configDir, baseURL, authToken string, profileOwned bool) error {
 	settings, err := readClaudeConfigFile(filepath.Join(configDir, "settings.json"))
 	if err != nil {
 		return err
@@ -703,13 +619,8 @@ func writeClaudeProxyEnvCanonicalForServer(configDir, baseURL, authToken string,
 	// directories, never the settings.json plain `claude` reads, and an empty
 	// value the user set is their decision (claudeRoutedSettingsMissing below,
 	// PATCHES §29.9.1).
-	if server != nil {
-		env[managedClaudeServerURLEnv] = strings.TrimRight(strings.TrimSpace(server.URL), "/")
-		env[managedClaudeTailscaleNodeEnv] = strings.TrimSpace(server.TailscaleNodeID)
-	} else {
-		delete(env, managedClaudeServerURLEnv)
-		delete(env, managedClaudeTailscaleNodeEnv)
-	}
+	delete(env, managedClaudeServerURLEnv) // from a build that pointed a profile at a server
+	delete(env, managedClaudeTailscaleNodeEnv)
 	if authToken != "" {
 		env["ANTHROPIC_AUTH_TOKEN"] = authToken
 	} else if existing, ok := env["ANTHROPIC_AUTH_TOKEN"].(string); !ok || tenant.ValidKeyFormat(existing) {

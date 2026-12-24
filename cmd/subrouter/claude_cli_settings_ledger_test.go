@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/config"
 )
 
 func ledgerLaunchFiles(t *testing.T, storeDir string) []string {
@@ -36,12 +37,8 @@ func TestPooledClaudeRejectsBadSettingsBeforeLedgerLaunch(t *testing.T) {
 	}))
 	defer server.Close()
 	store := accounts.CodexStore{Dir: filepath.Join(home, "store", "accounts")}
-	if err := defaultSRServerStore(store).save(srServerFile{
-		Default: "team",
-		Servers: []srServerConfig{{Name: "team", URL: server.URL}},
-	}); err != nil {
-		t.Fatal(err)
-	}
+	boxesHere(t, config.Box{Name: "team", Address: server.URL, AdminToken: "box-token"})
+	t.Setenv("SUBROUTER_CODEX_SERVER", "team")
 	runner := srRunner{store: store, client: server.Client(), in: strings.NewReader(""), out: io.Discard, errOut: io.Discard}
 	for name, args := range map[string][]string{
 		"missing file": {"--settings", filepath.Join(home, "missing.json"), "-p", "hi"},

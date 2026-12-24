@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -32,20 +31,6 @@ func seedLocalAPIKeyAccount(t *testing.T, store accounts.CodexStore) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-}
-
-// addBoxServer registers a self-hosted server the way `sr remote add` does.
-func addBoxServer(t *testing.T, store accounts.CodexStore, out *bytes.Buffer, boxURL string) {
-	t.Helper()
-	runner := srRunner{store: store, in: strings.NewReader(""), out: out, errOut: out}
-	if err := runner.run(context.Background(), []string{
-		"server", "add", "box",
-		"--url", boxURL,
-		"--admin-token", "box-token",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	out.Reset()
 }
 
 // startBoxUsageServer is a box answering usage-status on loopback. It is a real
@@ -102,33 +87,6 @@ func boxUsageStatuses() []remoteServerUsageStatus {
 	}
 }
 
-func TestConfiguredRemoteServersSkipsBuiltIns(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	unlockRemoteGateForTest(t)
-	store := accounts.DefaultCodexStore()
-	serverStore := defaultSRServerStore(store)
-	if err := serverStore.update(func(file *srServerFile) error {
-		file.Servers = []srServerConfig{
-			{Name: "local", URL: "http://127.0.0.1:31415"},
-			{Name: "cmux-local", URL: "http://127.0.0.1:31415"},
-			{Name: "cmux", URL: "https://sr.cmux.com"},
-			{Name: "blank", URL: "  "},
-			{Name: "box", URL: "http://100.64.0.9:31415"},
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	servers, err := (srRunner{store: store}).configuredRemoteServers()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(servers) != 1 || servers[0].Name != "box" {
-		t.Fatalf("configured remote servers = %+v, want only box", servers)
-	}
-}
-
 // tailscaleOffline makes the transport policy see Tailscale switched off, the
 // state that collapses a tailnet server to one red line. The policy runs the
 // fake under a 2 s bound, so on a loaded machine the refusal can read "could
@@ -142,22 +100,6 @@ func tailscaleOffline(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv(tailscaleBinaryEnv, binary)
-}
-
-// addTailnetServer registers the box by a tailnet address, as servers.json
-// holds it. Written directly: `server add` would try to reach the address.
-func addTailnetServer(t *testing.T, store accounts.CodexStore) {
-	t.Helper()
-	if err := defaultSRServerStore(store).update(func(file *srServerFile) error {
-		file.Servers = append(file.Servers, srServerConfig{
-			Name:       "home",
-			URL:        "http://100.64.0.9:31415",
-			AdminToken: "box-token",
-		})
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
 }
 
 // peerStatusMachine is a scratch machine holding the remote key and one local

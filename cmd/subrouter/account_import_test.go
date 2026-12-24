@@ -189,7 +189,7 @@ func TestImportAllUploadsAndHandsOverEveryCredential(t *testing.T) {
 
 func TestImportAllRoutesDefaultClaudeConfigAndContinuesToLaterCredential(t *testing.T) {
 	runner, out, store := importRunner(t, "later@example.com")
-	unlockRemoteGateForTest(t)
+	launchOnHosted(t, "https://sr.cmux.com")
 	defaultClaudeDir := filepath.Join(os.Getenv("HOME"), ".claude")
 	if err := os.MkdirAll(defaultClaudeDir, 0o700); err != nil {
 		t.Fatal(err)
@@ -199,14 +199,6 @@ func TestImportAllRoutesDefaultClaudeConfigAndContinuesToLaterCredential(t *test
 		[]byte(`{"claudeAiOauth":{"accessToken":"claude-access","refreshToken":"claude-refresh"}}`),
 		0o600,
 	); err != nil {
-		t.Fatal(err)
-	}
-	if err := defaultSRServerStore(store).save(srServerFile{
-		Default: "cmux",
-		Servers: []srServerConfig{{
-			Name: "cmux", URL: "https://sr.cmux.com", TenantKey: "srt_test",
-		}},
-	}); err != nil {
 		t.Fatal(err)
 	}
 	vault := &fakeVault{}
@@ -234,10 +226,10 @@ func TestImportAllRoutesDefaultClaudeConfigAndContinuesToLaterCredential(t *test
 	if err := json.Unmarshal(settingsBody, &settings); err != nil {
 		t.Fatal(err)
 	}
-	if got := settings.Env["ANTHROPIC_BASE_URL"]; got != "https://sr.cmux.com/t/srt_test" {
+	if got := settings.Env["ANTHROPIC_BASE_URL"]; got != "https://sr.cmux.com/t/"+testTenantKey {
 		t.Fatalf("default Claude base URL = %q", got)
 	}
-	if got := settings.Env["ANTHROPIC_AUTH_TOKEN"]; got != "srt_test" {
+	if got := settings.Env["ANTHROPIC_AUTH_TOKEN"]; got != testTenantKey {
 		t.Fatalf("default Claude auth token = %q", got)
 	}
 }
@@ -248,8 +240,8 @@ func TestImportAllRoutesDefaultClaudeConfigAndContinuesToLaterCredential(t *test
 // `claude` reads, and client-config writers there are a known brick class
 // (claudeRoutedToolSearch). Drives the real import against a fake vault.
 func TestImportRoutesToolSearchIntoProfilesOnlyNeverTheUserClaudeConfig(t *testing.T) {
-	runner, out, store := importRunner(t)
-	unlockRemoteGateForTest(t)
+	runner, out, _ := importRunner(t)
+	launchOnHosted(t, "https://sr.cmux.com")
 	withoutEnvForTest(t, "CLAUDECODE")
 	withoutEnvForTest(t, "ENABLE_TOOL_SEARCH")
 	withoutEnvForTest(t, "CLAUDE_CONFIG_DIR")
@@ -276,14 +268,6 @@ func TestImportRoutesToolSearchIntoProfilesOnlyNeverTheUserClaudeConfig(t *testi
 	); err != nil {
 		t.Fatal(err)
 	}
-	if err := defaultSRServerStore(store).save(srServerFile{
-		Default: "cmux",
-		Servers: []srServerConfig{{
-			Name: "cmux", URL: "https://sr.cmux.com", TenantKey: "srt_test",
-		}},
-	}); err != nil {
-		t.Fatal(err)
-	}
 	vault := &fakeVault{}
 	client := vault.start(t)
 
@@ -307,7 +291,7 @@ func TestImportRoutesToolSearchIntoProfilesOnlyNeverTheUserClaudeConfig(t *testi
 		if err := json.Unmarshal(body, &settings); err != nil {
 			t.Fatal(err)
 		}
-		if settings.Env["ANTHROPIC_BASE_URL"] != "https://sr.cmux.com/t/srt_test" {
+		if settings.Env["ANTHROPIC_BASE_URL"] != "https://sr.cmux.com/t/"+testTenantKey {
 			t.Fatalf("calibration: %s base URL = %q", dir, settings.Env["ANTHROPIC_BASE_URL"])
 		}
 		return settings.Env

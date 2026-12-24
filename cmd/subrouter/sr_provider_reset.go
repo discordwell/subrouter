@@ -17,7 +17,7 @@ package main
 // The claim goes to the daemon that HOLDS the account, never from this CLI:
 // the daemon is the account's only refresher, and a claim needs a live token.
 // That is this machine's daemon when it holds the account, else a
-// servers.json server that does (admin over its own URL, like every other
+// box that does (through this machine's daemon, like every other
 // server command). An account this machine sees only through its daemon's
 // peer link cannot be claimed from here: the peer link carries spend traffic
 // and the usage roster, never an admin path.
@@ -29,7 +29,6 @@ package main
 import (
 	"bufio"
 	"bytes"
-	"cmp"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -72,12 +71,6 @@ type providerResetOptions struct {
 	// tell of one that does carry it, since they stand for a while after it is used or
 	// lost, and the next one may be good for weeks.
 	expiring bool
-	// command is the one that looks for the holder, empty for the reset itself.
-	command string
-}
-
-func (opts providerResetOptions) typed() string {
-	return cmp.Or(opts.command, providerResetCommand(opts.provider)) + " " + opts.account
 }
 
 func providerResetCommand(provider accounts.Provider) string {
@@ -210,8 +203,8 @@ func localResetServer() srServerConfig {
 
 // findResetHolder finds the one daemon a claim may be sent to: --server when
 // given, else this machine's daemon when it holds the account and no other
-// reachable daemon holds one of the same name, else the one servers.json
-// server that holds it. It never falls through past a local daemon that did
+// reachable daemon holds one of the same name, else the one box that
+// holds it. It never falls through past a local daemon that did
 // not answer: names are unique only within one store, so the box's account
 // of the same name may be a different login. It says exactly why when there
 // is no holder.
@@ -232,7 +225,7 @@ func (r srRunner) findResetHolder(ctx context.Context, opts providerResetOptions
 			where = fmt.Sprintf("server %s (%s)", server.Name, redactedServerURL(server.URL))
 			label = "server " + server.Name
 		}
-		statuses, available, _, err := r.fetchServerUsageStatusesVia(ctx, server)
+		statuses, available, err := r.fetchServerUsageStatuses(ctx, server)
 		if err != nil {
 			return resetHolder{}, fmt.Errorf("%s could not be read: %w", where, err)
 		}
@@ -277,23 +270,20 @@ func (r srRunner) findResetHolder(ctx context.Context, opts providerResetOptions
 		known = append(known, resetRowNames(statuses, opts.provider)...)
 	}
 
-	servers, err := r.configuredRemoteServers()
+	servers, err := r.boxes(ctx)
 	if err != nil {
-		notes = append(notes, "servers.json could not be read: "+err.Error())
+		notes = append(notes, err.Error())
 	}
 	var holders []resetHolder
-	var unread []string
 	for _, server := range servers {
-		statuses, available, _, err := r.fetchServerUsageStatusesVia(ctx, server)
+		statuses, available, err := r.fetchServerUsageStatuses(ctx, server)
 		where := fmt.Sprintf("server %s (%s)", server.Name, redactedServerURL(server.URL))
 		switch {
 		case err != nil:
 			notes = append(notes, where+" could not be read: "+err.Error())
-			unread = append(unread, server.Name)
 			continue
 		case !available:
 			notes = append(notes, where+" does not report usage")
-			unread = append(unread, server.Name)
 			continue
 		}
 		known = append(known, resetRowNames(statuses, opts.provider)...)
@@ -316,7 +306,6 @@ func (r srRunner) findResetHolder(ctx context.Context, opts providerResetOptions
 		for _, holder := range holders {
 			elsewhere = append(elsewhere, holder.server.Name)
 		}
-		elsewhere = append(elsewhere, peerResetHolders(ctx, r, opts)...)
 		if len(elsewhere) > 0 {
 			return resetHolder{}, fmt.Errorf("%s account %q is on this machine's daemon and also on %s (names are unique only within one daemon); "+
 				"nothing was sent. Name the daemon with --server local or --server <name>", kind, opts.account, strings.Join(elsewhere, ", "))
@@ -335,23 +324,6 @@ func (r srRunner) findResetHolder(ctx context.Context, opts providerResetOptions
 		return resetHolder{}, fmt.Errorf("%s account %q is on %d servers (%s); nothing was sent. Pick one with --server <name>", kind, opts.account, len(holders), strings.Join(names, ", "))
 	}
 
-	if peers := peerResetHolders(ctx, r, opts); len(peers) > 0 {
-		message := fmt.Sprintf(
-			"%s account %q is on %s, which this machine reaches only through its daemon's peer link; "+
-				"the peer link carries no admin path, so nothing can be sent there from here. ",
-			kind, opts.account, strings.Join(peers, ", "))
-		if len(unread) > 0 {
-			message += fmt.Sprintf("servers.json lists %s, which could not be read directly; if that is the same box, "+
-				"fix the direct read (%s) and pass --server, or run `%s` on that box",
-				strings.Join(unread, ", "), strings.Join(notes, "; "), opts.typed())
-		} else {
-			message += fmt.Sprintf("Run `%s` on that box, or add it to servers.json and pass --server", opts.typed())
-			if len(notes) > 0 {
-				message += " (" + strings.Join(notes, "; ") + ")"
-			}
-		}
-		return resetHolder{}, errors.New(message)
-	}
 	message := fmt.Sprintf("no daemon this machine can reach holds a %s account %q", kind, opts.account)
 	if len(notes) > 0 {
 		message += " (" + strings.Join(notes, "; ") + ")"
@@ -395,36 +367,6 @@ func resetNameHint(names []string, account string) string {
 		quoted[i] = strconvQuote(name)
 	}
 	return "; did you mean " + strings.Join(quoted, " or ") + "? nothing was sent"
-}
-
-// peerResetHolders names the boxes this machine's daemon sees through its
-// peer link that hold an account matching opts.account.
-func peerResetHolders(ctx context.Context, r srRunner, opts providerResetOptions) []string {
-	if !remoteUnlocked() {
-		return nil
-	}
-	peers, available, err := fetchLocalPeerView(r, ctx)
-	if err != nil || !available {
-		return nil
-	}
-	var names []string
-	for _, peer := range peers {
-		var statuses []remoteServerUsageStatus
-		if len(bytes.TrimSpace(peer.Accounts)) == 0 || json.Unmarshal(peer.Accounts, &statuses) != nil {
-			continue
-		}
-		if _, found, err := matchResetRow(statuses, opts.provider, opts.account); found || err != nil {
-			names = append(names, peerResetName(peer)+" (peer link)")
-		}
-	}
-	return names
-}
-
-func peerResetName(peer proxy.PeerUsageView) string {
-	if strings.TrimSpace(peer.Name) != "" && peer.Name != peer.URL {
-		return fmt.Sprintf("%s (%s)", peer.Name, peer.URL)
-	}
-	return peer.URL
 }
 
 // matchResetRow finds the account's row: by its id (the profile name) first,
@@ -588,33 +530,22 @@ func (r srRunner) claudeResetAt(ctx context.Context, opts providerResetOptions, 
 	if account == "" {
 		return errors.New("not claimed: the holding daemon's row has no account id")
 	}
-	// viaHolder names the path that answered: a box whose private URL is out
-	// of reach answers through its public admin path (PATCHES §46.9), and
-	// every line says so.
-	viaHolder := func(via serverAdminVia) resetHolder {
-		if via == viaPublicAdmin {
-			holder.label += via.suffix()
-			holder.where += ", via public admin"
-		}
-		return holder
-	}
 	if opts.dryRun {
 		dryRun := true
-		preview, via, err := r.postClaudeReset(ctx, holder.server, proxy.ClaudeResetRequest{Account: account, DryRun: &dryRun})
+		preview, err := r.postClaudeReset(ctx, holder.server, proxy.ClaudeResetRequest{Account: account, DryRun: &dryRun})
 		if err != nil {
 			return err
 		}
-		printClaudeResetPreview(r.out, viaHolder(via), preview, opts, time.Now())
+		printClaudeResetPreview(r.out, holder, preview, opts, time.Now())
 		if preview.Error != "" {
 			return fmt.Errorf("could not read the reset: %s", preview.Error)
 		}
 		return nil
 	}
 	claim := false
-	result, via, err := r.postClaudeReset(ctx, holder.server, proxy.ClaudeResetRequest{
+	result, err := r.postClaudeReset(ctx, holder.server, proxy.ClaudeResetRequest{
 		Account: account, DryRun: &claim, ConfirmAccount: account, Seen: holder.seen(),
 	})
-	holder = viaHolder(via)
 	who := account + " (" + holder.label + ")"
 	if err != nil {
 		var lost *resetAnswerLostError
@@ -663,41 +594,36 @@ func resetRequestNeverSent(err error) bool {
 	return errors.As(err, &certErr)
 }
 
-// postClaudeReset sends one request to the holding daemon's claim route, and
-// reports which path answered.
-func (r srRunner) postClaudeReset(ctx context.Context, server srServerConfig, request proxy.ClaudeResetRequest) (proxy.ClaudeResetResponse, serverAdminVia, error) {
+// postClaudeReset sends one request to the holding daemon's claim route.
+func (r srRunner) postClaudeReset(ctx context.Context, server srServerConfig, request proxy.ClaudeResetRequest) (proxy.ClaudeResetResponse, error) {
 	body, err := json.Marshal(request)
 	if err != nil {
-		return proxy.ClaudeResetResponse{}, viaPrivateURL, err
+		return proxy.ClaudeResetResponse{}, err
 	}
 	claim := request.DryRun != nil && !*request.DryRun
 	// sr's runner client carries its own timeout (120 s); the daemon may wait
 	// out 429s for minutes, so this call waits claudeResetCLITimeout whatever
-	// it says, on the private URL and on the public admin path alike. When
-	// the private URL is out of reach, the same request goes once to the
-	// box's public admin path with its named token (doServerAdmin, PATCHES
-	// §43.2, §46.9); a claim is never sent twice, since doServerAdmin falls
-	// back only when nothing reached the private URL.
-	res, via, err := r.doServerAdmin(ctx, server, serverAdminCall{
+	// it says. A claim for a box goes through this machine's daemon, which
+	// sends it once (2026-09-30: "make them work over public admin").
+	res, err := r.doServerAdmin(ctx, server, serverAdminCall{
 		method:        http.MethodPost,
 		path:          proxy.ClaudeResetPath,
 		body:          body,
 		header:        http.Header{"Content-Type": {"application/json"}},
 		timeout:       claudeResetCLITimeout,
 		clientTimeout: claudeResetCLITimeout,
-		quiet:         true,
 	})
 	if err != nil {
 		redacted := redactServerRequestError(err, server)
 		if claim && !resetRequestNeverSent(err) {
-			return proxy.ClaudeResetResponse{}, via, &resetAnswerLostError{err: redacted}
+			return proxy.ClaudeResetResponse{}, &resetAnswerLostError{err: redacted}
 		}
-		return proxy.ClaudeResetResponse{}, via, redacted
+		return proxy.ClaudeResetResponse{}, redacted
 	}
 	defer res.Body.Close()
 	raw, readErr := io.ReadAll(io.LimitReader(res.Body, 1<<20))
 	if res.StatusCode == http.StatusNotFound && !bytes.HasPrefix(bytes.TrimSpace(raw), []byte("{")) {
-		return proxy.ClaudeResetResponse{}, via, fmt.Errorf("%s does not have %s yet; deploy this build there first", server.Name, proxy.ClaudeResetPath)
+		return proxy.ClaudeResetResponse{}, fmt.Errorf("%s does not have %s yet; deploy this build there first", server.Name, proxy.ClaudeResetPath)
 	}
 	var response proxy.ClaudeResetResponse
 	if err := json.Unmarshal(raw, &response); err != nil {
@@ -705,20 +631,20 @@ func (r srRunner) postClaudeReset(ctx context.Context, server srServerConfig, re
 		case claim && res.StatusCode == http.StatusBadRequest && bytes.Contains(raw, []byte("expected_organization")):
 			// A §46.5 daemon: it takes a claim only with a preview's
 			// organization, which the one-call CLI no longer sends.
-			return proxy.ClaudeResetResponse{}, via, errors.New("the holding daemon runs an older build (PATCHES §46.5) that takes a claim only after a preview; " +
+			return proxy.ClaudeResetResponse{}, errors.New("the holding daemon runs an older build (PATCHES §46.5) that takes a claim only after a preview; " +
 				"deploy this build there (on this machine: restart the daemon) and run the command again")
 		case claim && (readErr != nil || res.StatusCode >= 500 || (res.StatusCode >= 200 && res.StatusCode < 300)):
 			// The daemon took the request and its answer did not arrive whole.
-			return proxy.ClaudeResetResponse{}, via, &resetAnswerLostError{err: fmt.Errorf("%s: %s", res.Status, orPlaceholder(strings.TrimSpace(string(raw)), "unreadable body"))}
+			return proxy.ClaudeResetResponse{}, &resetAnswerLostError{err: fmt.Errorf("%s: %s", res.Status, orPlaceholder(strings.TrimSpace(string(raw)), "unreadable body"))}
 		case res.StatusCode < 200 || res.StatusCode >= 300:
-			return proxy.ClaudeResetResponse{}, via, fmt.Errorf("the daemon refused the request: %s %s", res.Status, strings.TrimSpace(string(raw)))
+			return proxy.ClaudeResetResponse{}, fmt.Errorf("the daemon refused the request: %s %s", res.Status, strings.TrimSpace(string(raw)))
 		}
-		return proxy.ClaudeResetResponse{}, via, fmt.Errorf("decode claude reset response: %w", err)
+		return proxy.ClaudeResetResponse{}, fmt.Errorf("decode claude reset response: %w", err)
 	}
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		return response, via, errors.New(orPlaceholder(response.Error, res.Status))
+		return response, errors.New(orPlaceholder(response.Error, res.Status))
 	}
-	return response, via, nil
+	return response, nil
 }
 
 // printClaudeResetPreview is --dry-run's answer: what a claim would go by.
@@ -1106,8 +1032,8 @@ func (r srRunner) codexResetAt(ctx context.Context, opts providerResetOptions, h
 	// anytime: the explicit one-account verb redeems whether or not the
 	// account is at its weekly limit (the owner's decision, PATCHES §46.8).
 	// `sr reset`, the smart pick and the auto-reset never send it.
-	payload, via, err := r.resetRemoteRequestVia(ctx, holder.server, resetRemoteQuery{email: account, dryRun: opts.dryRun, anytime: true, seen: holder.seen()}, true)
-	who := holder.name() + " (" + holder.label + via.suffix() + ")"
+	payload, err := r.resetRemoteQuery(ctx, holder.server, resetRemoteQuery{email: account, dryRun: opts.dryRun, anytime: true, seen: holder.seen()})
+	who := holder.name() + " (" + holder.label + ")"
 	if err != nil {
 		var lost *resetAnswerLostError
 		if !opts.dryRun && errors.As(err, &lost) {

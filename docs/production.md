@@ -22,19 +22,9 @@ sudo sr install-systemd \
   --account-import-token "$IMPORT_TOKEN"
 ```
 
-Store the same token in local server config for CLI management:
-
-```bash
-sr server add team \
-  --url http://100.64.0.1:31415 \
-  --admin-token "$ADMIN_TOKEN" \
-  --account-import-token "$IMPORT_TOKEN" \
-  --default
-```
+To give it commands from another machine, mint that machine tokens of its own on the server (`subrouter token mint <machine> --role admin`, and `--role peer` for turns), and add the server there with `sr box add` ([OPERATING.md](../ops/OPERATING.md#give-the-laptop-a-box)).
 
 `install-systemd` preserves the existing admin, account-import and proxy tokens, the listen address (`--addr`), the switch interval, the session store and `--extra-args` whenever their flags are omitted, so a credential rotation or binary upgrade does not rebind the service to `0.0.0.0:31415`. Pass a flag to change its value, including `--extra-args ""` to clear it. When a reinstall changes the listen address, it restarts `subrouter.socket` as well as the service, because an active socket keeps its old address until the socket unit itself restarts. Every other line of `/etc/default/subrouter` that sets a key it does not write (a hand-set `CODEX_HOME`, a reservation) is carried over as written. A token it writes non-empty, whether passed or preserved, replaces that token's `_FILE` key, since `serve` refuses both; a `*_TOKEN_FILE` survives only a run that leaves that token empty. `/etc/default/subrouter` is written with mode `0600`.
-
-`sr server install` forwards only the `--addr`, `--sr-switch-interval` and `--extra-args` values you pass, so the host keeps its own configuration for the rest. Over SSH those flags are refused; configure them on the host. It installs this fork's release from `https://github.com/discordwell/subrouter/releases`: the latest, or the one `--version` names.
 
 ## Docker
 
@@ -85,7 +75,7 @@ Run these before announcing a shared server:
 ```bash
 curl -fsS http://<server>:31415/_subrouter/health
 curl -fsS http://<server>:31415/_subrouter/ready
-sr server status team
+sr box status team
 ```
 
 These client-side checks are the launch gate. Infrastructure operators can inspect the service journal or Cloud Logging separately, but ordinary users never need shell access to the VM.

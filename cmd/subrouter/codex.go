@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -61,13 +60,10 @@ func codex(args []string) error {
 			}),
 		)
 	}
-	baseURL, err := codexBaseURLWithFallback(defaultSRServerStore(accounts.DefaultCodexStore()), os.Stderr)
+	baseURL, localTarget, err := codexTarget(os.Stderr)
 	if err != nil {
 		return err
 	}
-	localTarget := codexResolvedTargetIsBuiltInLocal(
-		defaultSRServerStore(accounts.DefaultCodexStore()), baseURL,
-	)
 	var localRelayTransport *http.Transport
 	if localTarget {
 		localRelayTransport, err = nativeProxyRelayTransport(codexProxyRootURL(baseURL))
@@ -86,11 +82,10 @@ func codex(args []string) error {
 	userEmailRaw := os.Getenv("SUBROUTER_CODEX_USER_EMAIL")
 	accountID := session.NormalizeAccountID(os.Getenv("SUBROUTER_CODEX_ACCOUNT_ID"))
 	if accountOptions.requested() {
-		pickServer, serverErr := codexPickerServer(localTarget, baseURL)
-		if serverErr != nil {
-			return serverErr
+		if !localTarget {
+			return fmt.Errorf("--account picks only from this machine's daemon, and this launch goes to %s; set SUBROUTER_CODEX_ACCOUNT_ID to pin an account instead", redactedServerURL(baseURL))
 		}
-		pinned, chosen, pickErr := resolveCodexLaunchAccount(context.Background(), pickServer, accountOptions, os.Stdin, os.Stderr)
+		pinned, chosen, pickErr := resolveCodexLaunchAccount(context.Background(), localDaemon(), accountOptions, os.Stdin, os.Stderr)
 		if pickErr != nil {
 			return pickErr
 		}
@@ -151,16 +146,11 @@ func codex(args []string) error {
 	}
 	launchID := ""
 	if codexInvocationRecordsSession(args) {
-		// The server this launch resolved to (§29.5: SUBROUTER_CODEX_SERVER
-		// and the default, never SUBROUTER_SERVER), so the hooks, the status
-		// line and the exit summary ask the server that served it. Upstream
-		// #429 recorded selectedRemoteServer's choice (SUBROUTER_SERVER
-		// first), which named another server, or "local", for a remote Codex
-		// launch here. An unregistered SUBROUTER_CODEX_BASE_URL has no server
-		// to ask: "" leaves it to the ledger's default.
+		// The daemon that this launch goes to, so that the hooks, the status line and the exit summary ask the one that
+		// served it. Another address has no name.
 		serverName := ""
-		if server, ok := codexResolvedServer(localTarget, baseURL); ok {
-			serverName = server.Name
+		if localTarget {
+			serverName = "local"
 		}
 		launch, ledgerErr := newSessionLedger(accounts.DefaultCodexStore().StoreDir()).startLaunch(sessionLaunchRecord{
 			Agent:     "codex",
@@ -329,50 +319,40 @@ func takeCodexGoalResumeFlag(args []string) ([]string, bool) {
 	return out, found
 }
 
-// codexServerTarget is the one-command server a cx/sr codex launch targets:
-// SUBROUTER_CODEX_SERVER, the documented spelling (PATCHES §22). Upstream's
-// explicitServerTarget (#380) lets SUBROUTER_SERVER override it here too;
-// §29.5 did not take that for the Codex launcher, so a SUBROUTER_SERVER set
-// for Claude profile maintenance never redirects a Codex launch.
-func codexServerTarget() string {
-	return strings.TrimSpace(os.Getenv("SUBROUTER_CODEX_SERVER"))
-}
-
-// codexResolvedTargetIsBuiltInLocal distinguishes the built-in local daemon
-// from a deliberately named remote that happens to use a loopback URL. Only
-// the built-in target may consult the private local serving-store binding.
-func codexResolvedTargetIsBuiltInLocal(store srServerStore, resolvedURL string) bool {
-	local := localBaseURL()
-	if !sameLocalProxyEndpoint(resolvedURL, local) {
-		return false
-	}
-	if name := codexServerTarget(); name != "" {
-		return isLocalServerName(name)
-	}
-	if strings.TrimSpace(os.Getenv("SUBROUTER_CODEX_BASE_URL")) != "" {
-		return false
-	}
-	if config, err := cloudModeConfig(); err == nil {
-		source := config.EffectiveCredentialSource()
-		if source == broker.CredentialSourceTeam || source == broker.CredentialSourceLocal {
-			return true
-		}
-	}
-	file, err := store.load()
-	if err != nil || strings.TrimSpace(file.Default) == "" {
-		return true
-	}
-	configured, ok := file.find(file.Default)
-	if !ok {
-		return true
-	}
-	configuredURL, err := codexBaseURLForServer(configured)
+// codexTarget is where a Codex launch goes, and whether that is this machine's own daemon, which is started first when it does not
+// run: SUBROUTER_CODEX_BASE_URL when that is set, the hosted cmux while credentials are stored there, and else the daemon, which
+// takes each chat to the box that serves it. SUBROUTER_CODEX_SERVER can name this machine. SUBROUTER_SERVER is for account
+// commands and changes no Codex launch (PATCHES §29.5).
+func codexTarget(warn io.Writer) (baseURL string, own bool, err error) {
+	stored, err := cloudModeConfig()
 	if err != nil {
-		return true
+		return "", false, fmt.Errorf("load cmux.com login: %w", err)
 	}
-	// A distinct configured remote that failed health may have fallen back to
-	// local; that is the built-in daemon. A configured loopback remote did not.
-	return !sameLocalProxyEndpoint(configuredURL, local)
+	source, local := stored.EffectiveCredentialSource(), localBaseURL()
+	if source == broker.CredentialSourceTeam && !stored.Ready() {
+		return "", false, fmt.Errorf("team credential storage requires login and a selected team; run '%s login'", programBase())
+	}
+	if given := strings.TrimSpace(os.Getenv("SUBROUTER_CODEX_BASE_URL")); given != "" {
+		if source == broker.CredentialSourceTeam {
+			return "", false, fmt.Errorf("team credentials may only be sent through the local daemon at %s; unset SUBROUTER_CODEX_BASE_URL", local)
+		}
+		if baseURL, err = secureTenantProxyURL(context.Background(), given, "protected-codex-credential"); err != nil || !sameEndpoint(baseURL, local) {
+			return baseURL, false, err
+		}
+		local = baseURL
+	} else if named := strings.TrimSpace(os.Getenv("SUBROUTER_CODEX_SERVER")); isLocalServerName(named) {
+		if named == "" && source == broker.CredentialSourceHosted {
+			baseURL, err = codexBaseURLForServer(hostedServer(stored))
+			return baseURL, false, err
+		}
+		own = true
+	} else {
+		return "", false, launchGoesToNoBox(named)
+	}
+	if !ensureLocalHealthy(context.Background(), fallbackHTTPClient(), local, defaultDaemonStarter(), warn) {
+		return "", false, fmt.Errorf("local proxy is unavailable; run '%s doctor'", programBase())
+	}
+	return local, own, nil
 }
 
 func directPlainHTTPEnvironment(environ []string, baseURL string) []string {
@@ -418,184 +398,6 @@ func trustedCodexLauncher(launcher string) string {
 	default:
 		return "sr"
 	}
-}
-
-func codexBaseURL(store srServerStore) (string, error) {
-	if baseURL := strings.TrimSpace(os.Getenv("SUBROUTER_CODEX_BASE_URL")); baseURL != "" {
-		return secureTenantProxyURL(context.Background(), baseURL, "protected-codex-credential")
-	}
-	if serverName := codexServerTarget(); serverName != "" {
-		return codexBaseURLForNamedServer(store, serverName)
-	}
-	return defaultCodexBaseURLFor(store)
-}
-
-func defaultCodexBaseURLFor(store srServerStore) (string, error) {
-	file, err := store.load()
-	if err != nil {
-		return "", err
-	}
-	if strings.TrimSpace(file.Default) == "" {
-		return defaultCodexBaseURL, nil
-	}
-	server, ok := file.find(file.Default)
-	if !ok {
-		return "", fmt.Errorf("default Subrouter server %q not found; run sr server use <name> or sr server clear-default", file.Default)
-	}
-	return codexBaseURLForServer(server)
-}
-
-func codexBaseURLWithTailscaleHealing(store srServerStore, warn io.Writer) (string, error) {
-	if baseURL := strings.TrimSpace(os.Getenv("SUBROUTER_CODEX_BASE_URL")); baseURL != "" {
-		return secureTenantProxyURL(context.Background(), baseURL, "protected-codex-credential")
-	}
-	serverName := codexServerTarget()
-	if serverName == "local" || serverName == "localhost" {
-		return defaultCodexBaseURL, nil
-	}
-	if serverName != "" {
-		server, ok, err := store.find(serverName)
-		if err != nil {
-			return "", err
-		}
-		if !ok {
-			return "", fmt.Errorf("Subrouter server %q not found", serverName)
-		}
-		server, err = healTailscaleServer(
-			context.Background(), store, server, fallbackHTTPClient(), warn, nil,
-		)
-		if err != nil {
-			return "", err
-		}
-		return codexBaseURLForServer(server)
-	}
-	file, err := store.load()
-	if err != nil {
-		return "", err
-	}
-	if strings.TrimSpace(file.Default) == "" {
-		return defaultCodexBaseURL, nil
-	}
-	server, ok := file.find(file.Default)
-	if !ok {
-		return "", fmt.Errorf("default Subrouter server %q not found; run sr server use <name> or sr server clear-default", file.Default)
-	}
-	server, err = healTailscaleServer(
-		context.Background(), store, server, fallbackHTTPClient(), warn, nil,
-	)
-	if err != nil {
-		return "", err
-	}
-	return codexBaseURLForServer(server)
-}
-
-// codexBaseURLWithFallback resolves the base URL for launching codex, then
-// substitutes the local daemon when the configured server is unreachable. An
-// explicit SUBROUTER_CODEX_BASE_URL or server target (explicitServerTarget) is treated as a
-// deliberate pin and is never overridden.
-func codexBaseURLWithFallback(store srServerStore, warn io.Writer) (string, error) {
-	config, err := cloudModeConfig()
-	if err != nil {
-		return "", fmt.Errorf("load cmux.com login: %w", err)
-	}
-	source := config.EffectiveCredentialSource()
-	if source == broker.CredentialSourceTeam && !config.Ready() {
-		return "", fmt.Errorf("team credential storage requires login and a selected team; run '%s login'", programBase())
-	}
-	if source == broker.CredentialSourceTeam ||
-		source == broker.CredentialSourceLocal {
-		local := localBaseURL()
-		if strings.TrimSpace(os.Getenv("SUBROUTER_CODEX_BASE_URL")) != "" ||
-			codexServerTarget() != "" {
-			pinned, pinErr := codexBaseURLWithTailscaleHealing(store, warn)
-			if pinErr != nil {
-				return "", pinErr
-			}
-			pinnedToBuiltInLocal := strings.TrimSpace(os.Getenv("SUBROUTER_CODEX_BASE_URL")) == "" &&
-				isLocalServerName(codexServerTarget())
-			if source == broker.CredentialSourceTeam && !pinnedToBuiltInLocal {
-				return "", fmt.Errorf(
-					"team credentials may only be sent through the local daemon at %s; unset SUBROUTER_CODEX_BASE_URL and SUBROUTER_CODEX_SERVER",
-					local,
-				)
-			}
-			if source == broker.CredentialSourceLocal && !pinnedToBuiltInLocal {
-				return pinned, nil
-			}
-		}
-		if !ensureLocalHealthy(
-			context.Background(),
-			fallbackHTTPClient(),
-			local,
-			defaultDaemonStarter(),
-			warn,
-		) {
-			return "", fmt.Errorf("local proxy is unavailable; run '%s doctor'", programBase())
-		}
-		return local, nil
-	}
-
-	baseURL, err := codexBaseURLWithTailscaleHealing(store, warn)
-	if err != nil {
-		// An explicit environment selection is a deliberate fail-closed pin.
-		// For the registry default, preserve the existing local fallback contract
-		// without ever contacting the stale, identity-unverified remote URL.
-		var repairFailure tailscaleRepairFailure
-		if !errors.As(err, &repairFailure) ||
-			strings.TrimSpace(os.Getenv("SUBROUTER_CODEX_BASE_URL")) != "" ||
-			codexServerTarget() != "" ||
-			fallbackDisabled() {
-			return "", err
-		}
-		local := localBaseURL()
-		if !ensureLocalHealthy(
-			context.Background(),
-			fallbackHTTPClient(),
-			local,
-			defaultDaemonStarter(),
-			warn,
-		) {
-			return "", fmt.Errorf("repair default Subrouter server: %w; local proxy is unavailable", err)
-		}
-		if warn != nil {
-			fmt.Fprintf(warn, "subrouter: cannot safely resolve the configured server (%v); falling back to the local daemon at %s\n", err, local)
-		}
-		return local, nil
-	}
-	if strings.TrimSpace(os.Getenv("SUBROUTER_CODEX_BASE_URL")) != "" ||
-		codexServerTarget() != "" {
-		// A legacy pin is never substituted, but a local pin is still repaired.
-		local := localBaseURL()
-		if sameEndpoint(baseURL, local) &&
-			!ensureLocalHealthy(
-				context.Background(),
-				fallbackHTTPClient(),
-				local,
-				defaultDaemonStarter(),
-				warn,
-			) {
-			return "", fmt.Errorf(
-				"local proxy is unavailable; run '%s doctor'",
-				programBase(),
-			)
-		}
-		return baseURL, nil
-	}
-	return withLocalFallback(context.Background(), fallbackHTTPClient(), baseURL, warn), nil
-}
-
-func codexBaseURLForNamedServer(store srServerStore, name string) (string, error) {
-	if name == "local" || name == "localhost" {
-		return defaultCodexBaseURL, nil
-	}
-	server, ok, err := store.find(name)
-	if err != nil {
-		return "", err
-	}
-	if !ok {
-		return "", fmt.Errorf("Subrouter server %q not found", name)
-	}
-	return codexBaseURLForServer(server)
 }
 
 func codexBaseURLForServer(server srServerConfig) (string, error) {

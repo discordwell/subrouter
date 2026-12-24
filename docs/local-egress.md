@@ -22,9 +22,9 @@ The local machine stores a revocable Stack session in `~/.config/subrouter/cloud
 
 ## Credential storage
 
-`sr storage` reports the authoritative credential source. `sr storage team` leases shared credentials from the selected Stack team. `sr storage local` keeps provider credentials on the current machine while still sending requests through its loopback daemon. `sr storage legacy` preserves the old remote-server behavior for existing installations.
+`sr storage` reports the authoritative credential source. `sr storage team` leases shared credentials from the selected Stack team. `sr storage local` keeps provider credentials on the current machine while still sending requests through its loopback daemon. `sr storage legacy` leaves them with this machine's daemon.
 
-Team and local modes ignore stale defaults in `~/.subrouter/codex/servers.json`. Choosing a named server with `sr server use <name>` explicitly selects legacy mode; `sr server use local` selects local mode. Existing configurations with a complete cmux.com login migrate to team mode, while configurations without a login retain legacy behavior.
+A command goes to another machine only when it names one (`--server <box>`, or `SUBROUTER_CODEX_SERVER=<box>` before it). `sr box` lists them. Existing configurations with a complete cmux.com login migrate to team mode, while configurations without a login retain legacy behavior.
 
 ## Authorization
 

@@ -43,7 +43,7 @@ A Codex table has the same shape with no Fable column. The numbered table of bar
 
 The boxes follow this machine's accounts, each under `Server: <name> (<the address of the daemon's link>)`. A box that missed a question shows its last good reading and `last answer 20s ago, trying again`. Once it has been silent for two minutes, the line is red and says since when and why: `no answer since 14:05, trying again: ...`. The daemon asks again whenever somebody looks or a chat is placed, at most every ten seconds. `sr status --json` has both times for each box, under `boxes`. Under a table, `not a fresh reading` names each row whose last read failed.
 
-A server that is only in `servers.json`, with no link from the daemon, is not in the table. `sr server status <name>` asks it.
+A box whose record has no `token` for turns is not in the table. `sr box status <name>` asks it.
 
 While the daemon keeps an account out after a refused turn, a spent meter stands in that row's `windows` on its page (`/_subrouter/usage-status`), and `measured_windows` has the meters as they were read. The table shows the measured ones. `login_unusable` says what keeps a login from working, and the table then says `error`, with the repair below it.
 
@@ -67,7 +67,7 @@ A line stands while it is true and goes when it is done. Nothing else is told th
 
 ### Without the daemon
 
-With no daemon there is no table. `sr status` says so and how to start it (`sr daemon start`), names the boxes that `sr server status <name>` can ask meanwhile, and exits 1. It starts nothing itself. On a box, whose daemon listens on its tailnet address alone, only root and the daemon's own user may ask it: `sudo subrouter status`. A daemon that is still reading its accounts after 15 seconds gives its last figures, and a line above the table says how old they are.
+With no daemon there is no table. `sr status` says so and how to start it (`sr daemon start`), and exits 1. The boxes are asked through the daemon, so no command reaches one meanwhile. It starts nothing itself. On a box, whose daemon listens on its tailnet address alone, only root and the daemon's own user may ask it: `sudo subrouter status`. A daemon that is still reading its accounts after 15 seconds gives its last figures, and a line above the table says how old they are.
 
 ### Read one account
 
@@ -313,10 +313,9 @@ These commands change state that every running client depends on, or spend somet
 | bare `sr` | Ends at a `Switch to (#):` prompt. A digit and Enter switch your active account. | `sr status </dev/null`, or `srq`. |
 | `sr switch`, `sr g`, `sr gui`, `sr pick`, or the prompt's digit, on a Codex pool account | Exports that pool login into `~/.codex/auth.json`, which takes the record out of serving (§23). When `~/.codex` held another pool account's login, the switch first copies it into that account's record, unless that record's own login is newer, which takes that one out too. The switch prints a line for each record that stopped serving, the copied-over one even when the switch is then refused, unless this machine's daemon serves another account store or the CLI cannot tell (§136). | Leave pool accounts in the pool. Give a demoted one its own login with the `sr codex add <email>` its line names, or run `sr codex migrate-isolation` for several. |
 | `sr setup` | Installs the daemon, mints a proxy token, and can point Claude Code and Codex at the daemon in their config files. Those files override `claude-route`, and the `claude-route` launches they do not override get 401. | `install-daemon` and `claude-route`. See [Fix 401s after `sr setup`](#fix-401s-after-sr-setup). |
-| `sr storage`, `sr login`, `sr logout`, `sr server add`, `sr server use` | Rewrite `cloud.json`, `servers.json`, or the Codex config that clients read. | Run them in an isolated home first, with its own `remote.key` (below). |
-| `sr server add <name> ... --default` | Makes the box the default server for `sr codex`, and writes the four Codex base-URL keys into `~/.codex/config.toml`, so `codex local` still goes to the daemon. It also switches `cloud.json` to legacy storage and restarts the daemon outside `deploy-laptop.sh`. | Leave out `--default`, as in [Move accounts to the box](#move-accounts-to-the-box). |
+| `sr storage`, `sr login`, `sr logout` | Rewrite `cloud.json` or the Codex config that clients read. | Run them in an isolated home first, with its own `remote.key` (below). |
 | `subrouter serve` by hand | Starts a second daemon against the same store. | `deploy-laptop.sh`. |
-| `sr daemon restart`, `sr daemon stop`, and, with `remote.key`, `sr server restart` and `sr server down` | Restart or boot out the LaunchAgent outside `deploy-laptop.sh`'s lock, route checks, and rollback. On a supervised job, a restart also closes the port and the Claude socket. | `deploy-laptop.sh`, with `--restart-supervisor` when the supervisor itself must restart. |
+| `sr daemon restart`, `sr daemon stop` | Restart or boot out the LaunchAgent outside `deploy-laptop.sh`'s lock, route checks, and rollback. On a supervised job, a restart also closes the port and the Claude socket. | `deploy-laptop.sh`, with `--restart-supervisor` when the supervisor itself must restart. |
 | `sr cleanup --purge --yes` | Removes the daemon and deletes every local credential. Each account then needs a new browser login. | `sr cleanup --yes` keeps the credentials. |
 | `sr claude add <name>` | Stores a one-year setup token with no refresh token. A new name one character from an existing Claude account, the laptop's or a server's, asks `Did you mean "<existing>"? [Y/n]` first, and refuses without a terminal. A name that differs from a server's account only in letter case asks the same, after the line `"<name>" differs only in letter case from "<existing>", a Claude account on server <server>.` `--new` says the name is new and skips the question. | `sr claude addr <name>` for a browser login. |
 | `sr claude reset`, `sr codex reset`, `sr reset` | Spend a saved reset. | See [Saved resets](#saved-resets). |
@@ -334,7 +333,7 @@ t=$(mktemp -d)
 env -u CODEX_HOME -u SUBROUTER_CLOUD_CONFIG SUBROUTER_STATE_DIR=$t/state HOME=$t CLAUDE_CONFIG_DIR=$t/claude /tmp/sr-try setup --plan --storage local
 ```
 
-`sr storage`, `sr login`, `sr logout`, and `sr server` are remote commands (§17). The build hides them until it finds a `remote.key` in `codex/` under `SUBROUTER_STATE_DIR`, so a key under the isolated `HOME` does not count. Give the isolated store a key of its own:
+`sr storage`, `sr login`, `sr logout`, and `sr box` are remote commands (§17). The build hides them until it finds a `remote.key` in `codex/` under `SUBROUTER_STATE_DIR`, so a key under the isolated `HOME` does not count. Give the isolated store a key of its own:
 
 ```bash
 mkdir -p $t/state/codex && (umask 077; head -c 32 /dev/urandom | base64 > $t/state/codex/remote.key)
@@ -561,9 +560,9 @@ A box is a second daemon on an always-on Linux machine. The laptop ranks the box
 
 ### Deploy the box
 
-[ops/deploy/lightsail/GUIDE.md](deploy/lightsail/GUIDE.md) creates the box, installs this fork on it, measures it, and moves it to a bigger or smaller plan. [ops/deploy/lightsail/README.md](deploy/lightsail/README.md) says how to deploy an upgrade. The box serves its private listener on its tailnet address, port 31415, and a TLS public listener on port 31416. The public listener mounts no admin route unless the box sets `SUBROUTER_PUBLIC_ADMIN=1`.
+[ops/deploy/lightsail/GUIDE.md](deploy/lightsail/GUIDE.md) creates the box, installs this fork on it, measures it, and moves it to a bigger or smaller plan. [ops/deploy/lightsail/README.md](deploy/lightsail/README.md) says how to deploy an upgrade. The box serves its private listener on its tailnet address, port 31415, and a TLS public listener on port 31416. The public listener shows the internet no admin route unless the box says so (`public_admin`).
 
-The laptop needs a `remote.key` before it arms the peer link or runs `sr server` and `sr claude move` ([GETTING-STARTED.md](GETTING-STARTED.md), "Unlock the remote commands"). The box needs none. The key gates only the daemon that sends turns away and the commands that reach a server, and the box only serves.
+The laptop needs a `remote.key` before its daemon sends turns to a box and before `sr box` and `sr claude move` exist ([GETTING-STARTED.md](GETTING-STARTED.md), "Unlock the remote commands"). The box needs none, since it only serves.
 
 ### Mint tokens on the box
 
@@ -581,41 +580,46 @@ The token is shown once.
 |---|---|
 | `peer` | Spend the pool and read `usage-status` on the public listener. It is for a daemon's peer link. |
 | `membership` | Spend the pool, and nothing else. |
-| `admin` | Admin routes. On the public listener only with `SUBROUTER_PUBLIC_ADMIN=1`. |
+| `admin` | Admin routes. On the public listener over the tailnet always, and from the internet only with `public_admin` (`SUBROUTER_PUBLIC_ADMIN=1` on a box without `config.json`). |
 
 `subrouter token list` marks a token `RENEW` within 14 days of its expiry.
 
-### Peer the laptop with a box
+### Give the laptop a box
 
-The laptop finds its peers in its peers file. A peer link reads the box's `usage-status` to rank its accounts, so use the box's public listener with a `peer` token.
+A box has one record on the laptop, in `config.json`. Turns go there and `sr` commands go there by it, both through the laptop's daemon.
 
-1. On the box, print the public listener's certificate pin. Pass the same `--sessions` path as the token commands, because `fingerprint` reads no setting from the environment. Bootstrap's output also shows the pin.
+1. On the box, print the certificate's pin. Pass the same `--sessions` path as the token commands, because `fingerprint` reads no setting from the environment. Bootstrap's output also shows the pin.
 
    ```bash
    sudo subrouter fingerprint --sessions <sessions-path>
    ```
 
-2. On the laptop, add the peer. Put the token in a file, or pass `--token-file -` and type it on stdin. The token never goes on the command line (§121):
+2. On the box, mint a `peer` token for turns and an `admin` token for commands, as above. Put each into a file on the laptop. A token never goes on the command line (§121).
+3. On the laptop, add the box. A laptop whose settings stand in the places from before `config.json` runs [`sr config import`](#settings) first:
 
    ```bash
-   sr peer add box --url https://203.0.113.10:31416 --token-file ~/box.token --fingerprint <pin>
+   sr box add box --address https://203.0.113.10:31416 --pin <pin> --near 100.64.x.x --token-file ~/box.token --admin-token-file ~/box.admin
    ```
 
-   This writes `~/.subrouter/peers.json`, mode 0600. If the daemon's environment names `SUBROUTER_REMOTE_POOLS_FILE`, it writes that file instead. `sr peer list` shows the peers without their tokens, and `sr peer remove box` takes one out.
-3. Nothing to restart: the running daemon reads the peers file again within a second of a change, keeps the peers it already had, and logs `peers file reloaded` with the peers added and removed (§125). To dial the box over Tailscale first, add `SUBROUTER_PEER_TAILNET=box=100.64.x.x` to the daemon's environment (§68), which does need a restart. See [Change the daemon's environment](#change-the-daemons-environment).
-4. Check the link. `srq pool --remote` prints the box's accounts, and `GET /_subrouter/peers/usage-status` shows `reachable` and `as_of` for each peer.
+   It counts within two seconds, and nothing has to be restarted. `add` changes a box that is there already, and leaves what you do not name. With another address or pin it wants new tokens, or `--keep-tokens` when it is the same box. `sr box remove box` takes it out.
+4. `sr box` shows the boxes. It asks each of them, over Tailscale and at its address, whether it takes a command there, and says which has no second way in. `srq pool --remote` prints the boxes' accounts, and `GET /_subrouter/peers/usage-status` shows `reachable` and `as_of` for each.
+
+`near` is the box's Tailscale address. While this Mac is on the tailnet, turns and commands go there first, on the port of `--address` and with the same pin, and to the address when no connection is made. A command never goes out twice. The box takes a command over the tailnet from any named `admin` token, and from the internet only with `public_admin`: `sr config set public_admin true` there. A leaked `admin` token then opens every admin route from anywhere until you revoke it.
+
+Take the pin only from bootstrap's output or from the box itself, never from the address. Another certificate there can be an impersonator, and then nothing is sent. Plain `http` goes only to this machine or a Tailscale address, and there no Claude login.
 
 Any peer that has been quiet for 10 seconds must answer `/_subrouter/health` before a turn goes to it. One that takes the check and does not answer it, as a box that stops itself when idle, is skipped for 30 seconds, and no turn is held for it (§132).
 
 A client pinned to an account (`X-Subrouter-Account`) that this daemon does not have is sent to the peers, each in turn, until one holds it. A pin to a local account never leaves the laptop. When the peer that holds it refuses the connection, the pinned turn is held until it is back (§124).
 
-The settings:
+On a machine without `config.json`, the daemon knows its boxes from these:
 
-- The peers file lists every peer: `SUBROUTER_REMOTE_POOLS_FILE`, or, with that unset, `peers.json` in the daemon's state folder when it exists. Each entry has `name`, `url`, and `token`, plus `fingerprint` for an `https` URL and an optional `allow` string. `allow` is a comma-separated list of the CIDRs or IPs of the local callers that may spend the peer's accounts. With no `allow`, or with `*`, every caller can spend them. A file that does not parse, is readable by others, or holds an invalid entry arms no peer at all.
+- The peers file, for turns: `SUBROUTER_REMOTE_POOLS_FILE`, or, with that unset, `peers.json` in the daemon's state folder. Each entry has `name`, `url`, and `token`, plus `fingerprint` for an `https` URL and an optional `allow` string. `allow` is a comma-separated list of the CIDRs or IPs of the local callers that may spend the peer's accounts. With no `allow`, or with `*`, every caller can spend them. A file that does not parse, is readable by others, or holds an invalid entry arms no peer at all. The daemon reads it again whenever it changes.
+- `servers.json` in the account store, for commands. The daemon reads it when it starts.
 - `SUBROUTER_REMOTE_POOL`, `SUBROUTER_REMOTE_POOL_TOKEN`, `SUBROUTER_REMOTE_POOL_FINGERPRINT`, and `SUBROUTER_REMOTE_POOL_ALLOW` configure a single peer. They are ignored while there is a peers file.
-- `SUBROUTER_PEER_TAILNET` takes `name=IP` pairs, with each IP in `100.64.0.0/10` or `fd7a:115c:a1e0::/48`. While this Mac is on the tailnet, a new connection dials that IP on the URL's port first and falls back to the URL. A malformed value logs one warning and leaves every peer on its URL. The activation script's `--peer-tailnet` writes it into the worker config.
+- `SUBROUTER_PEER_TAILNET` takes `name=IP` pairs for `near`. Without one, the `url` of the box in `servers.json` is it, when that is a Tailscale address. A malformed value logs one warning and leaves every peer on its URL. The activation script's `--peer-tailnet` writes it into the worker config.
 
-None of these arm without `remote.key`. The daemon reads the variables when it starts, and the peers file again whenever it changes.
+`sr config import` puts them all into `config.json`. None of them, and no box of the file, arms without `remote.key`.
 
 ### Give a client machine both boxes
 
@@ -639,20 +643,11 @@ A machine with no accounts of its own runs `subrouter relay` and nothing else of
 
 `curl -s 127.0.0.1:31415/_subrouter/health` shows which boxes the relay reaches. To withdraw the token, run `subrouter token revoke build-7` at either box. The other one refuses it within 15 seconds. The machine's agents then get a 503 that names the boxes and says how to give the relay a new token. A box that refuses the token for less than a minute, as while it reads its list again, keeps its chats.
 
-For this the boxes must be each other's peers over `https` with a pin, and each must name the other in `SUBROUTER_SHARED_CLIENTS`. A client that has no relay, or that reaches only one box, is served as before: that box passes its turns on.
+For this each box must have the other as a box over `https` with a pin and `--shares-clients` (`SUBROUTER_SHARED_CLIENTS` on a machine without `config.json`). A client that has no relay, or that reaches only one box, is served as before: that box passes its turns on.
 
 ### Move accounts to the box
 
-Register the box for the `sr` commands that move and change accounts there. `sr status` and `sr plot` need no such entry: they show each box that the daemon has as a peer.
-
-```bash
-sr server add box --url http://100.64.x.x:31415 --tailscale-node-id <node-id> --admin-token <box-admin-token>
-sr server list
-```
-
-`--admin-token` puts the box's admin token in your shell history. Clear that line afterward. Leave out `--default`, even when a command you copy has it ([Avoid the dangerous commands](#avoid-the-dangerous-commands)).
-
-`<node-id>` is the box's stable Tailscale node ID. It is the `ID` of the box's entry under `Peer` in `tailscale status --json` on the laptop. Without it, and with no public admin path, `sr claude move` to a plain `http` URL sends nothing.
+The commands below need the `admin` token in the box's record ([Give the laptop a box](#give-the-laptop-a-box)).
 
 Move Claude accounts one at a time. `sr claude move` uploads the login, waits for the box to confirm that it can use it, and only then removes the local copy. Any failure keeps the local profile. When the box already lists the name, the move first compares the two logins by their end dates and never puts a worse one over a better one (§162):
 
@@ -666,25 +661,17 @@ When the box's login is the newer one, nothing is sent. The message has both end
 
 A move cut short anywhere, killed or with its connection lost, leaves the local profile marked as moving to the box. A marked profile is neither served nor refreshed on the laptop, so the box is the only place its refresh token can rotate. An upload that certainly never left the laptop takes the mark off again. Run the same `sr claude move <name> box` again to finish a move: it compares the login here with the box's by their end dates. When the box holds this very login, renewed or not, it removes the local copy. When the box holds nothing of the name, or an older login, it sends the local copy. When it cannot tell, it changes nothing and says so. Then sign in again with `sr claude addr <name>`, which is safe whatever the box holds. `sr claude move <name> --cancel` takes the mark off instead, unless the box holds this login or that cannot be told; with the box gone for good, `--cancel --force` skips that check. Do not remove the box's copy to get out of a stuck move: it may be the only one that still works (§123, §161).
 
-`sr claude push <name> box` sends a profile to that server too. It copies a setup token and moves a refresh-token profile, as `sr claude move` does. With no server named, both go to the default server, else to the only configured one. With two or more and no default, they send nothing and print the command for each server (§108).
+`sr claude push <name> box` sends a profile there too. It copies a setup token and moves a refresh-token profile, as `sr claude move` does. With no box named, both go to the only one. With two or more, they send nothing and print the command for each (§108).
 
 A Claude login ends some weeks after its browser sign-in, however much it is used. From eight days before the earliest day it may end, `sr status` says so under the table, as `login ends between 2026-12-25 and 2026-12-28`, with the command to run (§159).
 
-To sign a box's account in again, for example when its status says `re-auth with: sr claude addr <name>`, run that on the laptop. When exactly one configured server holds a Claude account of that name, the new login moves there as `sr claude move <name> <server>` would, and the laptop keeps no copy. A dead copy on the server counts. With two or more holders it sends nothing and prints the move to each. A server that does not answer within 15 seconds is named and not checked (§109). A login under a new name one character from an existing Claude account, the laptop's or a server's, asks `Did you mean "<existing>"? [Y/n]` before the browser opens, and refuses without a terminal; `--new` says the name is new (§136). A name that differs from a server's account only in letter case asks too, its first line `"<name>" differs only in letter case from "<existing>", a Claude account on server <server>.` A browser login with `--new` (`sr claude addr`, `sr claude login`, `sr claude add --oauth`) under a name a server holds exactly is refused before the browser opens: `--new: server <server> already has a Claude account named "<name>"; nothing was created. The same command without --new signs that account in again there.` With two or more such servers the line names them all and ends at `nothing was created.`
+To sign a box's account in again, for example when its status says `re-auth with: sr claude addr <name>`, run that on the laptop. When exactly one box holds a Claude account of that name, the new login moves there as `sr claude move <name> <server>` would, and the laptop keeps no copy. A dead copy on the server counts. With two or more holders it sends nothing and prints the move to each. A server that does not answer within 15 seconds is named and not checked (§109). A login under a new name one character from an existing Claude account, the laptop's or a server's, asks `Did you mean "<existing>"? [Y/n]` before the browser opens, and refuses without a terminal; `--new` says the name is new (§136). A name that differs from a server's account only in letter case asks too, its first line `"<name>" differs only in letter case from "<existing>", a Claude account on server <server>.` A browser login with `--new` (`sr claude addr`, `sr claude login`, `sr claude add --oauth`) under a name a server holds exactly is refused before the browser opens: `--new: server <server> already has a Claude account named "<name>"; nothing was created. The same command without --new signs that account in again there.` With two or more such servers the line names them all and ends at `nothing was created.`
 
 Keep the profile that `SUBROUTER_IDENTITY_ACCOUNT` names on the laptop. `sr claude move` does not check for it, and neither does `sr claude addr`: a login under that name moves to the one server that holds the name. With the socket on, moving it leaves `control_plane_identity` `missing` in `/_subrouter/health`. Every socket session's `/api/*` call then gets 503, and Claude Code withholds WebFetch. `claude-route status` shows which profile that is.
 
-`sr server login box` signs a Codex account in directly on the box, and so does `SUBROUTER_CODEX_SERVER=box sr codex add <email>`. Either prints `✓ Added Codex account <email> (<plan>) to server box.`, or `✓ Signed in again as <email> (<plan>): server box has the new login.` for an account the box already holds, and that the new refresh token is stored on the box. The email pins who must sign in.
+`SUBROUTER_CODEX_SERVER=box sr codex add <email>` signs a Codex account in directly on the box. It prints `✓ Added Codex account <email> (<plan>) to server box.`, or `✓ Signed in again as <email> (<plan>): server box has the new login.` for an account the box already holds, and that the new refresh token is stored on the box. The email pins who must sign in.
 
 `sr claude remove <name> --server box` deletes only the box's Claude account of that name. `SUBROUTER_CODEX_SERVER=box sr codex remove <email>` deletes only a Codex account there, by its whole name, and prints `Removed Codex account <email> from server box.` A name the box holds only as a Claude account gets the `sr claude remove` command that removes it, and another provider's key gets the answer that `sr remove` does not remove it from a server. Both send a request that only a build with §136 accepts. A box on an older build refuses it, nothing is removed, and the command says the box runs an older build and to update it, so deploy the box before you remove from it with a new laptop build.
-
-When the box's tailnet address is out of reach, `sr` can fall back to the box's public admin path. That needs `SUBROUTER_PUBLIC_ADMIN=1` on the box and a named admin token on the laptop. `sr` reads the token from a file and never prints it:
-
-```bash
-sr server set-public box --url https://203.0.113.10:31416 --fingerprint <pin> --token-file <token-file>
-```
-
-Take the pin only from bootstrap's output or from `sudo subrouter fingerprint --sessions <sessions-path>` on the box, never from the endpoint. A pin mismatch can be an impersonator, and `sr` then sends nothing. A leaked named admin token opens every public admin route until you revoke it.
 
 ## Turns held through an outage
 
@@ -940,7 +927,7 @@ A session that went to a chosen account stays there, as every warm session does.
 
 **A pinned launch, `claude <account>`, is refused before it starts.** On this build, a pin to a Claude account on this Mac must name the identity account. `claude-route status` shows which account that is.
 
-**`sr server` or `sr claude move` is missing.** This Mac holds no `remote.key` (§17). That is the intended state without a box.
+**`sr box` or `sr claude move` is missing.** This Mac holds no `remote.key` (§17). That is the intended state without a box.
 
 **A script says launchd refused to answer, or `sr` fails on the Keychain or TLS in an old terminal.** The terminal outlived a logout (§47). Open a new Terminal.app window.
 
@@ -1025,7 +1012,7 @@ A machine has its settings in one file, `config.json` in the state folder (mode 
 
 A machine from before gets its file from `sr config import`. That shows each setting, the place that it comes from, what changes with it, and what is in the way, and writes nothing. `sr config import --write` has the running daemon write the file from what it runs with. It leaves the old places as they are, and the file counts with the next worker. To go back, run the build from before: it does not know the file and finds everything where it was, without what was changed in the file since then. On this build, move `config.json` and its good copy `config.last-good.json` away, both, and start a new worker.
 
-`sr config` shows every setting, its value, and where it comes from. `sr config set <key> <value>` and `sr config unset <key>` change the file, and `sr peer` its boxes. On a machine whose settings stand in the places from before, `sr config set` writes nothing: a first file with one key in it would switch off all the others. Run `sr config import` there.
+`sr config` shows every setting, its value, and where it comes from. `sr config set <key> <value>` and `sr config unset <key>` change the file, and `sr box` its boxes. On a machine whose settings stand in the places from before, `sr config set` writes nothing: a first file with one key in it would switch off all the others. Run `sr config import` there.
 
 | Key | Default | Effect |
 |---|---|---|
@@ -1040,15 +1027,15 @@ A machine from before gets its file from `sr config import`. That shows each set
 | `turns` | 6 | Turns at once on one account, before the daemon tunes it. |
 | `claude_code_version`, `log_level` | the built-in one, `info` | The version named in calls about resets. `debug` for more lines. |
 | `accounts.<name>` | | `keep`, a share of the week held back for you (§60). `pinned_only`, for pinned sessions only (§98). `turns`, its own number. |
-| `boxes` | none | Each with `name`, `address`, `pin`, `token`, and if wanted `near` (its Tailscale address), `admin_token` and `shares_clients` (§153). |
+| `boxes` | none | Each with `name`, `address`, `pin`, `token` for turns, `admin_token` for commands, and if wanted `near` (its Tailscale address) and `shares_clients` (§153). One of the two tokens is enough for its half. |
 
 Boxes and turns count within two seconds, the rest with the next worker: a deploy, or the command that `sr config set` prints. On a supervised machine do not run `sr daemon restart` for it: that cuts every agent.
 
 A new `token` is taken at once. Each one before it stays good on this machine until the next worker starts, and then the agents that run with it are refused. So to end a token that leaked, ask for a new worker with the command that `sr config set token` prints. Without a `token` in the file, a misspelt key included, every program on this machine gets turns at once with none.
 
-To cut a box off, take its entry out of the file (`sr peer remove <name>`) or blank its `token`. Nothing goes there from then on. A slip in its entry, such as a wrong pin, cuts nothing until the daemon starts again.
+To cut a box off, take its entry out of the file (`sr box remove <name>`) or blank its `token`. Nothing goes there from then on. A slip in its entry, such as a wrong pin, cuts nothing until the daemon starts again.
 
-An unknown key or a bad value is named, and its default counts. `sr config set` and `sr peer` then write nothing until it is corrected, since they would drop it. Behind another program that writes the file they wait ten seconds and say so. While the file cannot be read at all, or is gone, the running daemon goes on with what it read last, and a new worker starts on the last good copy (`config.last-good.json`). A change while it is gone begins with that copy, so to begin anew remove both. `sr status`, `sr doctor` and `settings` in the health body say so. Without a copy, a file that cannot be read stops the start. Until the supervisor reads the file itself, an address that the service opens is served beside the file's, and it opens the Claude socket that its own environment names.
+An unknown key or a bad value is named, and its default counts. `sr config set` and `sr box` then write nothing until it is corrected, since they would drop it. Behind another program that writes the file they wait ten seconds and say so. While the file cannot be read at all, or is gone, the running daemon goes on with what it read last, and a new worker starts on the last good copy (`config.last-good.json`). A change while it is gone begins with that copy, so to begin anew remove both. `sr status`, `sr doctor` and `settings` in the health body say so. Without a copy, a file that cannot be read stops the start. Until the supervisor reads the file itself, an address that the service opens is served beside the file's, and it opens the Claude socket that its own environment names.
 
 The shared tokens of the environment (`SUBROUTER_PROXY_TOKEN`, `SUBROUTER_ADMIN_TOKEN`, `SUBROUTER_ACCOUNT_IMPORT_TOKEN`) open nothing beside the file. Each caller has a named token of its own (`subrouter token mint`).
 

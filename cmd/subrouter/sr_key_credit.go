@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -29,7 +28,7 @@ func (r srRunner) keyCredit(ctx context.Context, args []string) error {
 		return err
 	}
 	if !ok {
-		return errors.New("sr key-credit needs a server; select one with 'sr remote use <name>'")
+		server = localDaemon()
 	}
 	if len(args) == 0 || args[0] == "list" || args[0] == "ls" {
 		var out map[string]proxy.ClaudeCreditStatus
@@ -117,33 +116,17 @@ func printKeyCredit(out io.Writer, id string, status proxy.ClaudeCreditStatus) {
 }
 
 func (r srRunner) keyCreditRequest(ctx context.Context, server srServerConfig, method string, payload any, out any) error {
-	baseURL, err := serverControlBaseURL(ctx, server)
-	if err != nil {
-		return err
-	}
-	var body io.Reader
+	call := serverAdminCall{method: method, path: "/_subrouter/claude-key-credit", timeout: 15 * time.Second}
 	if payload != nil {
-		data, err := json.Marshal(payload)
+		body, err := json.Marshal(payload)
 		if err != nil {
 			return err
 		}
-		body = bytes.NewReader(data)
+		call.body, call.header = body, http.Header{"Content-Type": {"application/json"}}
 	}
-	req, err := http.NewRequestWithContext(ctx, method, baseURL+"/_subrouter/claude-key-credit", body)
-	if err != nil {
-		return redactServerRequestError(err, server)
-	}
-	addServerAdminAuth(req, server)
-	if payload != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	client, err := r.securedRequestClientForServer(server, baseURL, 15*time.Second)
+	res, err := r.doServerAdmin(ctx, server, call)
 	if err != nil {
 		return err
-	}
-	res, err := client.Do(req)
-	if err != nil {
-		return redactServerRequestError(err, server)
 	}
 	defer res.Body.Close()
 	if res.StatusCode == http.StatusNotFound && method == http.MethodGet {

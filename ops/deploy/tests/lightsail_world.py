@@ -37,6 +37,8 @@ FAKE_BUILD = r'''#!/bin/sh
 case "${1:-}" in
   version) echo "subrouter v0.0.0-rehearsal" ;;
   fingerprint) echo "PIN" ;;
+  token) f="$(dirname "$7")/access-tokens"; ! grep -q "^$3 " "$f" 2>/dev/null || exit 1
+    echo "$3 srk_$3-of-$$" >> "$f"; echo "srk_$3-of-$$" ;;
   codex) echo '{"ok":true,"accounts_requiring_migration":0}' ;;
   install-systemd)
     shift; addr=""; extra=""; keep=1; f="$BOX_ROOT/etc/default/subrouter"
@@ -679,33 +681,45 @@ class World:
 
     def sr(self, args):
         """The few sr commands that the guide uses, with sr's own words."""
-        path = os.environ["HOME"] + "/.sr-rehearsal"
-        servers = json.loads(slurp(path, "{}"))
+        home = os.environ["HOME"]
+        path = home + "/.sr-rehearsal"
+        boxes = json.loads(slurp(path, "{}"))
         here = json.loads(slurp(path + "-claude", '["home", "work"]'))
-        if not os.path.exists(os.environ["HOME"] + "/.subrouter/codex/remote.key") and args[:2] != ["claude", "list"]:
+
+        def reached(name):
+            """The machine that takes a command for a box: over the tailnet, else at its address. Its certificate and the token are checked."""
+            box = boxes[name]
+            for host in (box["--near"], re.match(r"https://([^:]+)", box["--address"]).group(1)):
+                on = self.at(host, 31416)
+                if on and self.serves(on) and box["--pin"] == PIN and "laptop-commands " + box["--admin-token-file"] in slurp(self.root(on) + "/var/lib/subrouter/access-tokens"):
+                    return on
+            sys.stderr.write("%s does not answer\n" % name)
+
+        if not os.path.exists(home + "/.subrouter/codex/remote.key") and args[:2] != ["claude", "list"]:
             sys.stderr.write('unknown account command "%s"\n' % args[0])
             return 1
-        if args[:2] == ["server", "add"]:
-            servers[args[2]] = args[args.index("--url") + 1]
-            spew(path, json.dumps(servers))
-            out("Added server: " + args[2])
-        elif args[:2] == ["server", "list"]:
-            for name, url in servers.items():
-                out("%s\t%s" % (name, url))
-        elif args[:2] == ["claude", "move"] and len(args) == 4 and args[3] in servers and args[2] in here:
-            name = self.at(re.match(r"http://([^:]+)", servers[args[3]]).group(1))
-            if not name or not self.serves(name):
-                sys.stderr.write("server %s does not answer\n" % args[3])
+        if args[:2] == ["box", "add"]:
+            given = dict(zip(args[3::2], args[4::2]))
+            for option in ("--token-file", "--admin-token-file"):
+                given[option] = slurp(given[option].replace("~", home, 1)).strip()
+            boxes[args[2]] = given
+            spew(path, json.dumps(boxes))
+            out("Added %s in %s/.subrouter/config.json. It counts within two seconds, without a restart." % (args[2], home))
+            if reached(args[2]):
+                out("%s has no second way in: over Tailscale it takes commands, and at its address public_admin is off there." % args[2])
+        elif args[:2] == ["box", "status"] and len(args) == 3 and args[2] in boxes:
+            on = reached(args[2])
+            if not on:
+                return 1
+            out("Server: %s (%s)" % (args[2], boxes[args[2]]["--address"]))
+            out("work     100%  active" if self.login(on)[1] else "No accounts")
+        elif args[:2] == ["claude", "move"] and len(args) == 4 and args[3] in boxes and args[2] in here:
+            name = reached(args[3])
+            if not name:
                 return 1
             spew(self.login(name)[0], json.dumps({"generation": self.a["login"]}))
             spew(path + "-claude", json.dumps([n for n in here if n != args[2]]))
             out('Moved "%s" to %s. %s is now its only owner.' % (args[2], args[3], args[3]))
-        elif args[:2] == ["peer", "add"]:
-            peers = os.environ["HOME"] + "/.subrouter/peers.json"
-            url = args[args.index("--url") + 1]
-            spew(peers, json.dumps({"peers": [{"name": args[2], "url": url, "token": slurp(args[args.index("--token-file") + 1].replace("~", os.environ["HOME"], 1)).strip(),
-                                               "fingerprint": args[args.index("--fingerprint") + 1]}]}), 0o600)
-            out("saved peer %s (%s) in %s" % (args[2], url, peers))
         elif args[:2] == ["claude", "list"]:
             for name in here:
                 out("%s  %s@example.com  Max" % (name, name))

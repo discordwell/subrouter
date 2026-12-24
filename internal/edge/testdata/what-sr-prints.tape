@@ -57,8 +57,9 @@ $ sr token mint laptop --role membership   [exit 0]
     Revoke with: subrouter token revoke laptop --sessions $HOME/.subrouter/sessions.json
 $ sr token list   [exit 0]
     Access tokens in $HOME/.subrouter/access-tokens.json
-    NAME    ROLE        STATE   PREFIX        CREATED     EXPIRES
-    laptop  membership  active  KEY  DATE  DATE (89d left)
+    NAME     ROLE        STATE   PREFIX        CREATED     EXPIRES
+    laptop   membership  active  KEY  DATE  DATE (89d left)
+    the-lab  admin       active  KEY      DATE  DATE (999d left)
   provider messages as a1 (model claude-opus-5-6)
 turn s1 claude-opus-5-6 -> 200 hello from a1 (x-subrouter-account work; x-subrouter-pool local)
 read usage: a1 a2 c1

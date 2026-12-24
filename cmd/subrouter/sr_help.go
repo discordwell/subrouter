@@ -5,9 +5,9 @@ import "slices"
 // answersHelp are the commands that print their own page or flags for a --help
 // right after the word. Every other one is explained on the program's page.
 var answersHelp = []string{
-	"add-api-key", "add-key", "agent", "az", "azure", "claude", "completion", "config", "daemon", "drain", "drain-status", "fingerprint",
-	"install-daemon", "install-launchd", "install-systemd", "kimi", "logout", "oai", "openai", "peer", "peers", "plot", "probe", "qwen", "recover",
-	"relay", "remote", "remotes", "reset", "resume", "serve", "server", "servers", "sessions", "standby", "status", "supervise", "tenant",
+	"add-api-key", "add-key", "agent", "az", "azure", "box", "boxes", "claude", "completion", "config", "daemon", "drain", "drain-status", "fingerprint",
+	"install-daemon", "install-launchd", "install-systemd", "kimi", "logout", "oai", "openai", "plot", "probe", "qwen", "recover",
+	"relay", "reset", "resume", "serve", "sessions", "standby", "status", "supervise", "tenant",
 	"tenants", "token", "whoami",
 }
 

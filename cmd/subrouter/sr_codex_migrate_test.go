@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/config"
 )
 
 func saveLegacyCodexAccount(t *testing.T, store accounts.CodexStore, email, accountID, refresh string) {
@@ -1292,25 +1293,13 @@ func TestLocalCodexStoreServingDoesNotAssumeUnconfiguredSelectedRemoteIsLocal(t 
 	// and the remote selection entirely, so this upstream test states the unlock.
 	unlockRemoteGateForTest(t)
 	store := accounts.DefaultCodexStore()
-	serverStore := defaultSRServerStore(store)
-	if err := serverStore.update(func(file *srServerFile) error {
-		file.Default = "remote"
-		file.Servers = []srServerConfig{{Name: "remote", URL: "https://remote.example.test"}}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+	boxesHere(t, config.Box{Name: "remote", Address: "https://remote.example.test", AdminToken: "box-token"})
+	t.Setenv("SUBROUTER_CODEX_SERVER", "remote")
 	if localCodexStoreServesLegacy(store) {
 		t.Fatal("selected remote server was treated as the local credential store")
 	}
 
-	if err := serverStore.update(func(file *srServerFile) error {
-		file.Default = "local-loopback"
-		file.Servers = []srServerConfig{{Name: "local-loopback", URL: localBaseURL()}}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+	t.Setenv("SUBROUTER_CODEX_SERVER", "local")
 	if !localCodexStoreServesLegacy(store) {
 		t.Fatal("selected loopback server was not treated as the local credential store")
 	}

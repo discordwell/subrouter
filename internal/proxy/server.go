@@ -11,6 +11,7 @@ import (
 	"github.com/discordwell/subrouter/internal/accesstoken"
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/broker"
+	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/relay"
 	"github.com/discordwell/subrouter/internal/transcript"
 	"github.com/discordwell/subrouter/selectacct"
@@ -200,6 +201,9 @@ type Server struct {
 	// Settings says what the daemon runs with, and what is wrong with it. Nil
 	// in tests.
 	Settings func() SettingsReport
+	// Boxes are the other machines that this one knows, for commands (AtPath).
+	Boxes func() []config.Box
+	ways  *boxWays
 	// ImportSettings writes config.json from what the daemon runs with, or
 	// without write says what it would say.
 	ImportSettings func(write bool) SettingsImport
@@ -372,6 +376,9 @@ func (s Server) normalized() Server {
 	}
 	if s.Lifecycle == nil {
 		s.Lifecycle = NewLifecycle()
+	}
+	if s.ways == nil {
+		s.ways = &boxWays{}
 	}
 	if s.sessionLeases == nil {
 		s.sessionLeases = newSessionLeaseStore()

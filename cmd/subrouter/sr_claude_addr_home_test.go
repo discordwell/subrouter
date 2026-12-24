@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/config"
 )
 
 // The refresh token the stub `claude` writes for every browser login.
@@ -256,7 +257,8 @@ func TestOAuthAddOnAKeylessMachineReadsNoServer(t *testing.T) {
 	m := newGrammarMachine(t, false)
 	box := startGrammarBox(t, "home")
 	plantDeadCopy(box, "work")
-	writeServersJSON(t, fmt.Sprintf(`{"default":"home","servers":[{"name":"home","url":%q,"adminToken":"t"}]}`, box.URL))
+	boxesHere(t, config.Box{Name: "home", Address: box.URL, AdminToken: "t"})
+	t.Setenv("SUBROUTER_CODEX_SERVER", "home")
 	out, err := m.run("sr", "claude", "addr", "work")
 	if err != nil {
 		t.Fatalf("add: %v\n%s", err, out)

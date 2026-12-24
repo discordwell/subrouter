@@ -16,6 +16,7 @@ import (
 	"time"
 
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/config"
 )
 
 // requireMarked fails unless the local profile is marked as moving to server.
@@ -142,7 +143,7 @@ func TestARerunNeverSendsTheMarkedCopyOverTheServersRotation(t *testing.T) {
 func TestAMoveKilledBeforeTheUploadIsFinishedByTheNextRun(t *testing.T) {
 	m := newGrammarMachine(t, true, "home")
 	m.addOAuthProfile("work")
-	if err := agentclaude.DefaultStore().MarkProfileMoving("work", "home"); err != nil {
+	if err := agentclaude.DefaultStore().MarkProfileMoving("work", "home", ""); err != nil {
 		t.Fatal(err)
 	}
 	m.requireLocalRefreshRefused("work")
@@ -153,6 +154,37 @@ func TestAMoveKilledBeforeTheUploadIsFinishedByTheNextRun(t *testing.T) {
 	}
 	if n := m.boxes["home"].importsSeen(); n != 1 {
 		t.Fatalf("the move run again uploaded %d times, want once\n%s", n, out)
+	}
+	m.requireNoLocalProfile("work")
+	m.requireRefreshTokenHeldOnce("work")
+}
+
+// The record of a box can change while a login is on its way there, and between a move that was cut short and the next run. The machine
+// under that name now does not hold the login, which says nothing about the one that got it: the mark stays.
+func TestAMoveGoesByTheBoxThatGotTheLogin(t *testing.T) {
+	m := newGrammarMachine(t, true, "home", "other")
+	m.addOAuthProfile("work")
+	home, other := m.boxes["home"], m.boxes["other"]
+	known := []config.Box{{Name: "home", Address: home.URL, AdminToken: "t"}}
+	boxesHere(t, known...)
+	armBox(home, func(b *grammarBox) { b.onImport = func() { known[0].Address = other.URL } })
+	marked := func(doing string, args ...string) {
+		t.Helper()
+		out, err := m.run("sr", append([]string{"claude", "move", "work"}, args...)...)
+		if err == nil || !strings.Contains(err.Error(), "marked") {
+			t.Errorf("%s: %v\n%s", doing, err, out)
+		}
+		m.requireLocalRefreshRefused("work")
+		if asked := other.seen(); len(asked) > 0 {
+			t.Errorf("%s: the other machine was asked %q", doing, asked)
+		}
+	}
+	marked("the record changes after the upload", "home")
+	marked("run again", "home")
+	marked("cancelled", "--cancel")
+	known[0].Address = home.URL
+	if out, err := m.run("sr", "claude", "move", "work", "home"); err != nil {
+		t.Fatalf("with the record put back: %v\n%s", err, out)
 	}
 	m.requireNoLocalProfile("work")
 	m.requireRefreshTokenHeldOnce("work")
@@ -205,7 +237,7 @@ func TestAMoveThatLeftNothingOnTheServerLeavesTheProfileServing(t *testing.T) {
 func TestAMarkedProfileIsNotSentElsewhere(t *testing.T) {
 	m := noDefaultMachine(t, "home", "box2")
 	m.addOAuthProfile("work")
-	if err := agentclaude.DefaultStore().MarkProfileMoving("work", "home"); err != nil {
+	if err := agentclaude.DefaultStore().MarkProfileMoving("work", "home", ""); err != nil {
 		t.Fatal(err)
 	}
 	_, err := m.run("sr", "claude", "move", "work", "box2")
@@ -236,7 +268,7 @@ func TestCancelAMove(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			m := newGrammarMachine(t, true, "home")
 			m.addOAuthProfile("work")
-			if err := agentclaude.DefaultStore().MarkProfileMoving("work", "home"); err != nil {
+			if err := agentclaude.DefaultStore().MarkProfileMoving("work", "home", ""); err != nil {
 				t.Fatal(err)
 			}
 			tc.there(m.boxes["home"])
@@ -263,7 +295,7 @@ func TestCancelAMove(t *testing.T) {
 	t.Run("the server cannot be read", func(t *testing.T) {
 		m := newGrammarMachine(t, true, "home")
 		m.addOAuthProfile("work")
-		if err := agentclaude.DefaultStore().MarkProfileMoving("work", "home"); err != nil {
+		if err := agentclaude.DefaultStore().MarkProfileMoving("work", "home", ""); err != nil {
 			t.Fatal(err)
 		}
 		m.boxes["home"].Close()
@@ -285,7 +317,7 @@ func TestANewCredentialClearsTheMark(t *testing.T) {
 	m := newGrammarMachine(t, true, "home")
 	m.addOAuthProfile("work")
 	store := agentclaude.DefaultStore()
-	if err := store.MarkProfileMoving("work", "home"); err != nil {
+	if err := store.MarkProfileMoving("work", "home", ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.ImportProfileCredential("work", agentclaude.CredentialInfo{
@@ -302,7 +334,7 @@ func TestANewCredentialClearsTheMark(t *testing.T) {
 func TestARenameInTheMiddleOfAMoveIsRefused(t *testing.T) {
 	m := newGrammarMachine(t, true, "home")
 	m.addOAuthProfile("work")
-	if err := agentclaude.DefaultStore().MarkProfileMoving("work", "home"); err != nil {
+	if err := agentclaude.DefaultStore().MarkProfileMoving("work", "home", ""); err != nil {
 		t.Fatal(err)
 	}
 	out, err := m.run("sr", "claude", "rename", "work", "lantern")

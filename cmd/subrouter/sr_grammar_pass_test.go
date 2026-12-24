@@ -33,8 +33,8 @@ import (
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 	"github.com/discordwell/subrouter/internal/broker"
+	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/proxy"
-	"github.com/discordwell/subrouter/internal/storepath"
 )
 
 const grammarLoginEmail = "someone@example.com"
@@ -55,11 +55,10 @@ type grammarBox struct {
 	// noDates is a build before PATCHES §159: it refuses an import that has the
 	// login's end date, and its usage-status has none. cutImport ends the
 	// upload's connection with no answer, after the import or, with
-	// failImport, before it. pinned answers the health probe that an entry with
-	// a Tailscale node gets. unchecked is a sweep that has not reached the
-	// logins. down answers the import's preflight with a 503, and noList the
-	// list of accounts with a 500.
-	noDates, cutImport, pinned, unchecked, down, noList bool
+	// failImport, before it. unchecked is a sweep that has not reached the
+	// logins. down answers the import's preflight with a 503, noList the list of
+	// accounts with a 500, and revoked everything with a 401.
+	noDates, cutImport, unchecked, down, noList, revoked bool
 	// failing has, for an account that the box cannot use, what its
 	// usage-status says about it.
 	failing map[string]string
@@ -89,10 +88,12 @@ func (b *grammarBox) serve(w http.ResponseWriter, r *http.Request) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.requests = append(b.requests, r.Method+" "+r.URL.Path)
+	if b.revoked {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	switch {
-	case r.URL.Path == "/_subrouter/health" && b.pinned:
-		_, _ = w.Write([]byte(`{"ok":true}`))
 	case r.URL.Path == serverAccountImportPath && r.Method == http.MethodGet:
 		if b.onPreflight != nil {
 			b.onPreflight()
@@ -313,9 +314,9 @@ type grammarMachine struct {
 }
 
 // newGrammarMachine builds a sandboxed machine. keyed gives it the remote key
-// (PATCHES 17); boxNames become servers.json entries, the first the default.
-// With a key, boxes and no cloud.json the credential source is Legacy -- the
-// owner's laptop, where upstream routes `sr add` to the selected server.
+// (PATCHES 17); boxNames become boxes that its daemon knows, the first the one
+// that the environment names. With a key, boxes and no cloud.json the
+// credential source is Legacy -- the owner's laptop.
 func newGrammarMachine(t *testing.T, keyed bool, boxNames ...string) *grammarMachine {
 	t.Helper()
 	home := sandboxHostConfig(t)
@@ -355,13 +356,11 @@ func newGrammarMachine(t *testing.T, keyed bool, boxNames ...string) *grammarMac
 	t.Cleanup(func() { verifyClaudeSetupToken = previous })
 
 	if len(boxNames) > 0 {
-		rows := make([]string, 0, len(boxNames))
 		for _, name := range boxNames {
-			box := startGrammarBox(t, name)
-			m.boxes[name] = box
-			rows = append(rows, fmt.Sprintf(`{"name":%q,"url":%q,"adminToken":"t"}`, name, box.URL))
+			m.boxes[name] = startGrammarBox(t, name)
 		}
-		writeServersJSON(t, fmt.Sprintf(`{"default":%q,"servers":[%s]}`, boxNames[0], strings.Join(rows, ",")))
+		m.knowsItsBoxes(t, boxNames...)
+		t.Setenv("SUBROUTER_CODEX_SERVER", boxNames[0])
 	}
 	want := broker.CredentialSourceLocal
 	if keyed && len(boxNames) > 0 {
@@ -375,6 +374,16 @@ func newGrammarMachine(t *testing.T, keyed bool, boxNames ...string) *grammarMac
 		t.Fatalf("fixture is not the machine it claims to be: credential source = %v, want %v", got, want)
 	}
 	return m
+}
+
+// knowsItsBoxes has the machine's daemon know the boxes of these names.
+func (m *grammarMachine) knowsItsBoxes(t *testing.T, names ...string) {
+	t.Helper()
+	var boxes []config.Box
+	for _, name := range names {
+		boxes = append(boxes, config.Box{Name: name, Address: m.boxes[name].URL, AdminToken: "t"})
+	}
+	boxesHere(t, boxes...)
 }
 
 func startGrammarBox(t *testing.T, name string) *grammarBox {
@@ -586,17 +595,6 @@ func (m *grammarMachine) requireRefreshTokenHeldOnce(name string) {
 	}
 	if len(holders) > 1 {
 		m.t.Fatalf("refresh-token credential %q is held in %d places: %v", name, len(holders), holders)
-	}
-}
-
-func writeServersJSON(t *testing.T, body string) {
-	t.Helper()
-	codexDir := storepath.CodexDir()
-	if err := os.MkdirAll(codexDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(codexDir, "servers.json"), []byte(body), 0o600); err != nil {
-		t.Fatal(err)
 	}
 }
 
@@ -952,7 +950,7 @@ func TestGrammarClaudeRemoveServerDeletesOnlyOnTheServer(t *testing.T) {
 	}
 	m.requireNoLocalProfile("work")
 	if _, err := m.run("sr", "claude", "remove", "x", "--server"); err == nil ||
-		!strings.Contains(err.Error(), "--server needs a server name") {
+		!strings.Contains(err.Error(), "--server needs the name of a box") {
 		t.Fatalf("a bare --server was not refused as a missing name: %v", err)
 	}
 	// Keyed, the usage line does name the flag (keyless it must not).
@@ -968,7 +966,8 @@ func TestGrammarKeylessMachineHasNoServerVerbs(t *testing.T) {
 	m := newGrammarMachine(t, false)
 	// A keyless machine that still holds a servers.json must ignore it.
 	box := startGrammarBox(t, "home")
-	writeServersJSON(t, fmt.Sprintf(`{"default":"home","servers":[{"name":"home","url":%q,"adminToken":"t"}]}`, box.URL))
+	boxesHere(t, config.Box{Name: "home", Address: box.URL, AdminToken: "t"})
+	t.Setenv("SUBROUTER_CODEX_SERVER", "home")
 	m.addOAuthProfile("work")
 	for _, tc := range []struct {
 		args []string
@@ -1228,7 +1227,7 @@ func TestGrammarRemoteImportNamesTheCodexAdd(t *testing.T) {
 	m := newGrammarMachine(t, true, "home")
 	for _, args := range [][]string{{"import"}, {"codex", "import"}} {
 		_, err := m.run("sr", args...)
-		if err == nil || !strings.Contains(err.Error(), "use sr codex add <email> or sr server sync home") {
+		if err == nil || !strings.Contains(err.Error(), "use sr codex add <email>") {
 			t.Errorf("%v: %v", args, err)
 		}
 	}
@@ -1436,14 +1435,14 @@ func TestGrammarRetiredSpellingsPointAtTheNewOne(t *testing.T) {
 		{true, []string{"rename", "a", "b", "--server", "home"}, "sr claude rename a b"},
 		{false, []string{"add", "local", "claude", "work"}, "sr claude addr work"},
 		{true, []string{"add", "local", "claude", "work", "--setup-token"}, "SUBROUTER_CODEX_SERVER=local sr claude add work"},
-		{true, []string{"add", "remote", "claude", "work"}, "sr claude addr work` then `sr claude move work home`"},
+		{true, []string{"add", "remote", "claude", "work"}, "sr claude addr work` then `sr claude move work`"},
 		{true, []string{"add", "box2", "claude", "work"}, "sr claude move work box2"},
 		{false, []string{"add", "local", "codex"}, "use `sr codex add`"},
 		{false, []string{"add", "local"}, "use `sr add`"},
 		{true, []string{"add", "box2"}, "SUBROUTER_CODEX_SERVER=box2 sr add"},
 		{true, []string{"add", "local", "codex", "a@example.com"}, "use `SUBROUTER_CODEX_SERVER=local sr codex add a@example.com`"},
 		{true, []string{"add", "box2", "codex", "a@example.com"}, "use `SUBROUTER_CODEX_SERVER=box2 sr codex add a@example.com`"},
-		{true, []string{"add", "remote", "codex", "a@example.com"}, "use `sr codex add a@example.com` with the server selected"},
+		{true, []string{"add", "remote", "codex", "a@example.com"}, "use `SUBROUTER_CODEX_SERVER=<box> sr codex add a@example.com`"},
 		{false, []string{"add", "local", "openai", "a@example.com"}, "use `sr codex add a@example.com`"},
 		{true, []string{"claude", "add", "work", "--push"}, "--push is retired"},
 		{true, []string{"add", "claude", "work", "--server", "box2"}, "sr claude addr work` then `sr claude move work box2`"},

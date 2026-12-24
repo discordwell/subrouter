@@ -314,6 +314,12 @@ func boxOf(problem string) string {
 	return ""
 }
 
+// HasSlip reports a box that the file names and nobody can use.
+func HasSlip(stateDir, name string) bool {
+	_, problems, _ := Read(stateDir)
+	return slices.ContainsFunc(problems, func(problem string) bool { return strings.EqualFold(boxOf(problem), name) })
+}
+
 func sameFile(a, b fs.FileInfo) bool {
 	if a == nil || b == nil {
 		return a == nil && b == nil
@@ -342,7 +348,8 @@ func KeepGood(stateDir string) error {
 
 // Change is how the file is changed, a first one included: change gets the settings as they stand, and nobody else writes
 // meanwhile. The file is written anew as a whole, so what it says and nobody can read would be gone, a box with its tokens for
-// one. That is refused, and the place named, unless it is the key that change sets, which mends names.
+// one. That is refused, and the place named, unless it is the key that change sets, or the box that it
+// removes, which mends names.
 func Change(stateDir, mends string, change func(*Settings) error) error {
 	lock, err := accesstoken.Lock(PathIn(stateDir))
 	if err != nil {
@@ -357,7 +364,9 @@ func Change(stateDir, mends string, change func(*Settings) error) error {
 		if err != nil || broken != nil && there(PathIn(stateDir)) {
 			return fmt.Errorf("%w. Nothing was written: correct it by hand first", cmp.Or(err, broken))
 		}
-		problems = slices.DeleteFunc(problems, func(problem string) bool { return mends != "" && strings.HasPrefix(problem, mends+" ") })
+		problems = slices.DeleteFunc(problems, func(problem string) bool {
+			return mends != "" && (strings.HasPrefix(problem, mends+" ") || strings.EqualFold(mends, "boxes."+boxOf(problem)))
+		})
 		if len(problems) > 0 {
 			return fmt.Errorf("%s: %s. Nothing was written, since that would be lost: correct it by hand first", FileName, strings.Join(problems, "; "))
 		}
@@ -706,9 +715,32 @@ func (b Box) problem(others []Box) string {
 		return ".address is that of another box"
 	case b.Pin != "" && !pinPattern.MatchString(b.Pin):
 		return ".pin is not the 64 hex digits that `subrouter fingerprint` says there"
+	case address.Scheme == "http" && !staysInside(address.Hostname()):
+		return ".address is plain http, and a token goes in the clear to this machine or a Tailscale address alone; use https"
+	case address.Scheme == "http" && b.Pin != "":
+		return ".pin is of a certificate, and plain http shows none; use https"
 	}
 	return ""
 }
+
+// staysInside reports a host that plain http may go to: this machine, or an address that Tailscale gives out and encrypts for.
+func staysInside(host string) bool {
+	return loopback(host) || TailscaleAddress(host)
+}
+
+func loopback(host string) bool {
+	ip, err := netip.ParseAddr(host)
+	return strings.EqualFold(host, "localhost") || err == nil && ip.IsLoopback()
+}
+
+// InTheClear reports a box that a request may leave this machine for by plain http: `near` is tried first, whatever the address is.
+func (b Box) InTheClear() bool {
+	address, err := url.Parse(b.Address)
+	return err == nil && address.Scheme == "http" && (b.Near != "" || !loopback(address.Hostname()))
+}
+
+// Place is where a box is and what it shows there, which a login that is on its way has to find again.
+func (b Box) Place() string { return strings.TrimSpace(b.Address + " " + b.Pin) }
 
 func addressPattern(address string) bool {
 	_, port, err := net.SplitHostPort(address)
