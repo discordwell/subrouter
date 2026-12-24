@@ -179,7 +179,7 @@ func newShapedGatewayRig(t *testing.T, heldA, heldB int, bAccounts ...string) *g
 		gb := &gatewayBox{e2eBox: box.e2e, pool: box.pool, account: box.account, addr: box.e2e.srv.Listener.Addr().String()}
 		for n := 1; n <= box.held; n++ {
 			sessionID := box.prefix + strconv.Itoa(n)
-			box.pool.delegations.setServed(session.ScopedSessionKey("claude", sessionID), now, remotePoolDelegationTTLFor("claude"), box.account, box.pool.name(), true)
+			box.pool.delegations.set(session.ScopedSessionKey("claude", sessionID), now, remotePoolDelegationTTLFor("claude"), box.account, box.pool.name())
 			if _, err := rig.laptop.store.Put("claude", sessionID, "owner", ""); err != nil {
 				t.Fatal(err)
 			}

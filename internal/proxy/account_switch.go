@@ -135,7 +135,7 @@ func classifyAccountSwitch(e accountSwitchEvidence) accountSwitch {
 		// The target is limited, not spent (the owning daemon stamped it).
 		return accountSwitch{switchTransient, "rate_limited"}
 	case e.PeerStatus == http.StatusTooManyRequests || e.PeerStatus == http.StatusServiceUnavailable:
-		// A legacy peer's "my pool is spent" (or a lifecycle 503): the hold ends.
+		// "My pool is spent" (or a lifecycle 503): the hold ends.
 		return accountSwitch{switchForced, "peer_declined"}
 	case e.RefreshErr != nil && errors.Is(e.RefreshErr, agentclaude.ErrCredentialUnchecked),
 		e.RefreshErr == nil && e.StoreSilent:

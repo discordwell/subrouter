@@ -662,7 +662,7 @@ func TestAStrandedCodexWebSocketTurnIsAnswered502UntilItsBoxIsFoundDown(t *testi
 			server.RemotePeers = []*RemotePool{boxA, boxB.pool()}
 			server.Hold = strandedPolicy(nil)
 			key := session.ScopedSessionKey("codex", "ws-stranded")
-			boxA.delegations.setServed(key, time.Now(), remotePoolDelegationTTLFor("codex"), "pa", boxA.name(), true)
+			boxA.delegations.set(key, time.Now(), remotePoolDelegationTTLFor("codex"), "pa", boxA.name())
 			if tc.breakerOpen {
 				boxA.breaker.mu.Lock()
 				boxA.breaker.openUntil = time.Now().Add(time.Hour)

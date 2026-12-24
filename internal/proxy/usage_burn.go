@@ -36,8 +36,8 @@ const (
 	// its limit: it could take no more of the demand sent to it.
 	usageBurnAtLimit = 0.995
 	// usageBurnPeerMaxAge is the oldest peer body whose figures are counted,
-	// the age at which a peer's carried reading ends (remotePoolCarryTTL).
-	usageBurnPeerMaxAge = remotePoolCarryTTL
+	// the age at which its verdicts no longer rank.
+	usageBurnPeerMaxAge = remotePoolDecisionBodyMaxAge
 )
 
 // usageBurnWindow is one window a figure is read over: length long, ending

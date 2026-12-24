@@ -147,8 +147,8 @@ const spillThread = "019a4d2e-7c1b-7f00-9c3e-5b2a1d0e8f77"
 
 // strongCodexPeer is a peer whose codex account paces far ahead of local "loc".
 const strongCodexPeer = `[
-  {"id":"cdx","provider":"codex","auth_checked":true,"auth_valid":true,
-   "normalized":{"headroom":0.95,"short_headroom":1,"fresh":true,
+  {"id":"peer-acct","provider":"codex","auth_checked":true,"auth_valid":true,
+   "normalized":{"new_session":{"eligible":true,"reason":"eligible"},"headroom":0.95,"short_headroom":1,"fresh":true,
                  "weekly_headroom":0.95,"seconds_to_weekly_reset":360000}}
 ]`
 

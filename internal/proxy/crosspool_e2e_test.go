@@ -130,10 +130,6 @@ type e2eBox struct {
 
 	mu    sync.Mutex
 	turns []e2eBoxTurn
-	// legacy makes the box look like one built before verdicts: its usage body
-	// carries no new_session (stripped on the way out) and a target header is
-	// dropped on the way in, so it places the turn by its own rules.
-	legacy bool
 	// ignoreTarget keeps the verdicts but drops the target header: a peer that
 	// publishes verdicts yet does not honour a target.
 	ignoreTarget bool
@@ -229,7 +225,7 @@ func newE2EBox(t *testing.T, usage map[string]string) *e2eBox {
 
 func (b *e2eBox) serve(w http.ResponseWriter, r *http.Request) {
 	b.mu.Lock()
-	legacy, ignoreTarget, delay := b.legacy, b.ignoreTarget, b.usageDelay
+	ignoreTarget, delay := b.ignoreTarget, b.usageDelay
 	b.mu.Unlock()
 	handler := b.server.Handler()
 	// The daemon answers its own health check; it is not a turn.
@@ -245,35 +241,7 @@ func (b *e2eBox) serve(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		if !legacy {
-			handler.ServeHTTP(w, r)
-			return
-		}
-		recorder := httptest.NewRecorder()
-		plain := r.Clone(r.Context())
-		plain.Header.Del("Accept-Encoding")
-		handler.ServeHTTP(recorder, plain)
-		var rows []map[string]any
-		if err := json.Unmarshal(recorder.Body.Bytes(), &rows); err == nil {
-			for _, row := range rows {
-				if normalized, ok := row["normalized"].(map[string]any); ok {
-					delete(normalized, "new_session")
-					if pools, ok := normalized["pools"].(map[string]any); ok {
-						for _, pool := range pools {
-							if entry, ok := pool.(map[string]any); ok {
-								delete(entry, "new_session")
-							}
-						}
-					}
-				}
-			}
-			body, _ := json.Marshal(rows)
-			w.WriteHeader(recorder.Code)
-			_, _ = w.Write(body)
-			return
-		}
-		w.WriteHeader(recorder.Code)
-		_, _ = w.Write(recorder.Body.Bytes())
+		handler.ServeHTTP(w, r)
 		return
 	}
 	body, _ := io.ReadAll(r.Body)
@@ -286,7 +254,7 @@ func (b *e2eBox) serve(w http.ResponseWriter, r *http.Request) {
 
 		ClientModel: r.Header.Get(clientModelHeader),
 	}
-	if legacy || ignoreTarget {
+	if ignoreTarget {
 		r.Header.Del("X-Subrouter-Target-Account")
 	}
 	// Recorded on ARRIVAL, completed after: a forwarding loop shows up as turns
@@ -1208,40 +1176,10 @@ func TestE2ESinglePeerConfigurationIsUnchanged(t *testing.T) {
 	}
 }
 
-// Mixed versions, new laptop + old box. An old box publishes no verdicts and
-// does not know the target header: the laptop ranks it as today (its best
-// score, re-derived) and forwards UNTARGETED -- it never sends a header an old
-// box would pass upstream. CHARACTERIZATION: origin/main forwarded exactly
-// this way; red there only on the decision line's target_legacy key.
-func TestE2ENewLaptopWithAnOldBox(t *testing.T) {
-	now := time.Now()
-	box := newE2EBox(t, map[string]string{
-		"chip-5": e2eUsage(now, 10, 150*time.Minute, 96, 16*time.Hour),
-		"b3d":    e2eUsage(now, 0, 4*time.Hour, 0, 72*time.Hour),
-	})
-	box.legacy = true
-	laptop := newE2ELaptop(t, e2eIncidentLocal(), box.newPool())
-	e2ePrime(t, laptop.server.RemotePool)
-	got := laptop.turn(t, "s1")
-	if got.Status != http.StatusOK || got.ServedBy != "chip-5" {
-		t.Fatalf("status %d served by %q; want today's call: the box, on its own pick", got.Status, got.ServedBy)
-	}
-	for _, turn := range box.seen() {
-		if turn.Target != "" {
-			t.Fatalf("an old box was sent a target: %+v", turn)
-		}
-	}
-	decisions := laptop.decisions()
-	if len(decisions) != 1 || decisions[0]["target_legacy"] != true {
-		t.Fatalf("decisions %v; want one legacy decision", decisions)
-	}
-}
-
-// Mixed versions, a box that publishes verdicts but does not honour a target
-// (D4): the laptop targets b2d and the box serves chip-5 instead. The turn is
-// kept -- it is already served -- but the session is not held on an account
-// the laptop never ranked, and the next turn re-ranks (the peer is treated as
-// legacy until its next body). On origin/main the substitute was held.
+// A box that does not honour a target: the laptop targets b2d and the box
+// serves chip-5 instead. The turn is kept -- it is already served -- but the
+// session is not held on an account the laptop never ranked, and the next turn
+// re-ranks.
 func TestE2EPeerThatSubstitutesTheTargetIsReRankedNextTurn(t *testing.T) {
 	now := time.Now()
 	box := newE2EBox(t, map[string]string{
@@ -1269,9 +1207,6 @@ func TestE2EPeerThatSubstitutesTheTargetIsReRankedNextTurn(t *testing.T) {
 	laptop.turn(t, "s1")
 	if after := len(laptop.decisions()); after != before+1 {
 		t.Fatalf("turn 2 made %d decisions; want a fresh ranking", after-before)
-	}
-	if turns := box.seen(); len(turns) == 2 && turns[1].Target != "" {
-		t.Fatalf("turn 2 targeted a peer seen ignoring targets: %+v", turns[1])
 	}
 }
 

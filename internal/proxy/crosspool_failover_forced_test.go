@@ -7,6 +7,7 @@ package proxy
 import (
 	"io"
 	"net/http"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -329,5 +330,42 @@ func TestCrossPoolForcedSwitchBackToLocalLeavesTheGiveUpStageArmed(t *testing.T)
 	}
 	if hits := laptop.upstream.accounts(); len(hits) < 3 || hits[len(hits)-1] != "fifteen" {
 		t.Fatalf("laptop upstream hits %v; fifteen is tried before the box's lower b7d", hits)
+	}
+}
+
+// A 5xx that carries anthropic-ratelimit-unified-status: rejected is the
+// target's window being spent, not provider overload
+// (targetedOverloadRetryTransport, stampTargetedResponse). The box does not
+// retry it and refuses it (forced), so the laptop ends the hold on chip-5 and
+// recomputes: nothing else on the incident box is eligible, so a local account
+// serves this very turn. Kills the fix-up-1 mutants N7 (stamped overload: the
+// client got the 529, the session stayed held on the spent chip-5) and N6
+// (retried the spent window three times with backoff).
+func TestCrossPoolRejected5xxOnATargetIsASpentWindowNotOverload(t *testing.T) {
+	box := e2eIncidentBox(t)
+	laptop := newE2ELaptop(t, e2eIncidentLocal(), box.newPool())
+	e2ePrime(t, laptop.server.RemotePool)
+	if got := laptop.turn(t, "s1"); got.ServedBy != "chip-5" {
+		t.Fatalf("turn 1 served by %q; want chip-5", got.ServedBy)
+	}
+	box.upstream.setAnswer(func(account string, w http.ResponseWriter) bool {
+		if account != "chip-5" {
+			return false
+		}
+		w.Header().Set("anthropic-ratelimit-unified-status", "rejected")
+		w.Header().Set("anthropic-ratelimit-unified-reset", strconv.FormatInt(time.Now().Add(2*time.Hour).Unix(), 10))
+		w.WriteHeader(529)
+		_, _ = io.WriteString(w, `{"type":"error","error":{"type":"overloaded_error","message":"overloaded"}}`)
+		return true
+	})
+	got := laptop.turn(t, "s1")
+	if got.Status != http.StatusOK || !e2eLocalAccount(got.ServedBy) {
+		t.Fatalf("turn 2: status %d served by %q, box turns %+v; a rejected 5xx is a spent window: refuse, recompute, serve locally", got.Status, got.ServedBy, box.seen())
+	}
+	if account, held := e2eHold(laptop.server.RemotePool, "s1"); held {
+		t.Fatalf("s1 still held on the box's %q after its window was spent", account)
+	}
+	if hits := box.upstream.accounts(); len(hits) != 2 {
+		t.Fatalf("box upstream hits %v; want 2 (turn 1, the rejected 5xx): a spent window is not retried as overload", hits)
 	}
 }

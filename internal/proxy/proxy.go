@@ -8814,7 +8814,7 @@ func (s Server) proxyHandler() http.Handler {
 		// A session the Codex websocket quota failover forced off its account
 		// mid-socket (markForcedRerank): this turn is that forced switch, so
 		// it re-ranks across every pool like a hold ended by force. Local can
-		// serve it, so a peer without verdicts is not asked (targetedOnly).
+		// serve it, so no peer is asked untargeted (targetedOnly).
 		forcedRerank := !sideChannel && peerAllowed && s.ActiveSessions.takeForcedRerank(sessionAgentType, sessionID)
 		if forcedRerank {
 			turn.forcedSwitch = true
@@ -9079,9 +9079,8 @@ func (s Server) proxyHandler() http.Handler {
 					// ranking does too: every ranking the Opus selection runs
 					// weighs peer accounts on THEIR Opus pool (P2/D7), never on
 					// the Fable pool the turn's first ranking read. Local
-					// cannot serve Fable, but it can serve Opus, and origin/main
-					// never asked a peer about this turn: a peer without
-					// verdicts is not in it (targetedOnly).
+					// cannot serve Fable, but it can serve Opus, so no peer is
+					// asked untargeted (targetedOnly).
 					var opusRanking *crossPoolRanking
 					if crossPool != nil {
 						opusRanking = s.newCrossPoolRanking(r, requestProvider, agentclaude.OpusFeature, turn)
@@ -14248,12 +14247,12 @@ func (s Server) migrateIdleSessionAcross(agentType, sessionID string, account ac
 	if placement.Account.ID == account.ID {
 		// The session's own account is still the best LOCAL one, so locally it
 		// stays -- the turn origin/main never compared with the peer at all
-		// (the P9 gap). A peer account with a verdict may take it now; a legacy
-		// peer, reachable only untargeted and free to place it past a burndown
-		// cap, may not (targetedOnly, D1). The best local account does not
-		// depend on the peers, so this is decided before the answer is used.
+		// (the P9 gap). A peer account with a verdict may take it now; a peer
+		// nobody has read, free to place it past a burndown cap, may not
+		// (targetedOnly). The best local account does not depend on the peers,
+		// so this is decided before the answer is used.
 		ranking.targetedPeersOnly()
-		if placement.Peer != nil && placement.Peer.Legacy {
+		if placement.Peer != nil && placement.Peer.Account == "" {
 			if placement, err = s.placeForSession(scheduler, availableAccounts, ranking, nil, "cold"); err != nil {
 				return false
 			}

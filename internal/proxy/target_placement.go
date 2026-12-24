@@ -377,8 +377,8 @@ func (s Server) refuseTarget(w http.ResponseWriter, r *http.Request, agent, sess
 //     that survived targetedOverloadRetryTransport's same-account retries, or
 //     a Codex capacity failure (codexOverloadFailure) that survived the
 //     targeted same-account ladder. The
-//     decider passes it through and keeps the hold; unstamped, a 503 read as a
-//     legacy peer's "my pool is spent" and ended it.
+//     decider passes it through and keeps the hold; unstamped, a 503 read as
+//     "my pool is spent" and ended it.
 //
 // Judged on the scheduler narrowed to the request's quota pool, the one the
 // target was placed on, so a spent Fable pool on an account with Opus left
@@ -418,8 +418,7 @@ func (s Server) stampTargetedResponse(response *http.Response, account accounts.
 	// (codexOverloadFailoverTransport.targeted). Checked before the 429
 	// rows, so a capacity-named 429 is not read as the account's limit; a
 	// usage_limit_reached body names no capacity and still falls through to
-	// the refusal. Unstamped, a bare 503 read as a legacy peer's
-	// peer_declined -- forced -- and ended the hold on a provider blip (P8).
+	// the refusal. Unstamped, a bare 503 read as peer_declined -- forced -- and ended the hold on a provider blip (P8).
 	// codexOverloadFailure restores what it peeks into response.Body.
 	if !claude {
 		if overloaded, _, _ := codexOverloadFailure(response); overloaded {
@@ -456,7 +455,7 @@ func (s Server) stampTargetedResponse(response *http.Response, account accounts.
 // writeTargetedAdmissionRejected answers a TARGETED turn the admission gate
 // turned away (a long pause after a 429, or a full queue). A targeted turn has
 // no failover, so the rejection reaches the decider as the answer; a bare 503
-// there reads as a legacy peer's peer_declined -- forced -- and ended the hold
+// there reads as peer_declined -- forced -- and ended the hold
 // on what is a throttle or a busy account, not a spent one (P8, PATCHES §31).
 // So the answer is stamped like stampTargetedResponse's 429 rows: a refusal
 // when the scheduler holds the target spent or in the owner's holdout, else a

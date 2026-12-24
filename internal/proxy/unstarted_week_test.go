@@ -144,7 +144,7 @@ func TestUsageStatusPublishesWhetherTheWeekHasStarted(t *testing.T) {
 	}
 	read := map[string]selectacct.Score{}
 	for _, row := range wire {
-		score, ok := row.score(time.Now())
+		score, ok := row.Normalized.score(row.ID, time.Now())
 		if !ok {
 			t.Fatalf("%s did not score: %+v", row.ID, row.Normalized)
 		}
@@ -163,7 +163,7 @@ func TestUsageStatusPublishesWhetherTheWeekHasStarted(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, row := range legacy {
-		if score, _ := row.score(time.Now()); score.WeeklyUnstarted {
+		if score, _ := row.Normalized.score(row.ID, time.Now()); score.WeeklyUnstarted {
 			t.Fatalf("%s reads unstarted from a body without the field", row.ID)
 		}
 	}

@@ -1019,14 +1019,8 @@ func TestLegacyPeerReaderIgnoresNewSessionVerdict(t *testing.T) {
 		t.Fatalf("an old reader sees different rows once verdicts are published:\nbefore %s\nnow    %s", oldJSON, strippedJSON)
 	}
 
-	// Calibration: the fixture discriminates. Read by numbers alone -- the
-	// old reader's view -- b wins (burndown); read with its verdict, b is at
-	// its cap and only a competes.
+	// Calibration: read with its verdict, b is at its cap and only a competes.
 	peer := NewRemotePool("http://peer.invalid", "", "")
-	legacy, _, ok := peer.bestPeerScoreFrom(AdminSnapshot{Body: strippedJSON, At: now}, string(accounts.ProviderClaude))
-	if !ok || legacy.AccountID != "b" {
-		t.Fatalf("calibration: the numbers-only winner is %q (ok=%v), want b", legacy.AccountID, ok)
-	}
 	candidates, _, _ := peer.decisionCandidates(AdminSnapshot{Body: withVerdicts, At: now}, string(accounts.ProviderClaude), "", nil, now)
 	if len(candidates) != 1 || candidates[0].Account != "a" {
 		t.Fatalf("calibration: verdict-aware candidates %+v, want only a (b is at its cap)", candidates)

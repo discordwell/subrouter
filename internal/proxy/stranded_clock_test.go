@@ -202,7 +202,7 @@ func TestAWebSocketTurnStartsTheHourOver(t *testing.T) {
 		server.RemotePeers = []*RemotePool{poolA}
 		policy := strandedPolicy(clock)
 		server.Hold = policy
-		poolA.delegations.setServed(session.ScopedSessionKey("codex", sid), time.Now(), remotePoolDelegationTTLFor("codex"), "pa", poolA.name(), true)
+		poolA.delegations.set(session.ScopedSessionKey("codex", sid), time.Now(), remotePoolDelegationTTLFor("codex"), "pa", poolA.name())
 		front := newProxyTestServer(t, server.Handler())
 		rig := &holdRig{logs: logs}
 		if got := <-codexTurnAsync(t, front.URL, "/backend-api/codex/responses/compact", sid); got.status != http.StatusOK || !strings.Contains(got.body, "pa") {

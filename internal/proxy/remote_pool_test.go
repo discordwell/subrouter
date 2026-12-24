@@ -632,43 +632,6 @@ func TestPeerDecisionRunsTheSharedComparator(t *testing.T) {
 		})
 	}
 }
-func TestProbeCapacityCountsNonActiveAccounts(t *testing.T) {
-	body := `[
-	  {"id":"serving","provider":"claude","active":true,
-	   "normalized":{"headroom":0.56,"short_headroom":0.89,"fresh":true,
-	                 "weekly_headroom":0.46,"seconds_to_weekly_reset":279274}},
-	  {"id":"idle-but-rich","provider":"claude",
-	   "normalized":{"headroom":0.75,"short_headroom":1,"fresh":true,
-	                 "weekly_headroom":0.485,"seconds_to_weekly_reset":549274}},
-	  {"id":"near-roll","provider":"claude",
-	   "normalized":{"headroom":0.09,"short_headroom":0.77,"fresh":true,
-	                 "weekly_headroom":0.09,"seconds_to_weekly_reset":45275}},
-	  {"id":"revoked","provider":"claude","auth_valid":false,
-	   "normalized":{"headroom":1,"short_headroom":1,"fresh":true,
-	                 "weekly_headroom":1,"seconds_to_weekly_reset":1000}}
-	]`
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != remotePoolUsagePath {
-			t.Errorf("probed %q, want %q", r.URL.Path, remotePoolUsagePath)
-		}
-		_, _ = io.WriteString(w, body)
-	}))
-	defer server.Close()
-
-	pool := NewRemotePool(server.URL, "", "")
-	got, ok := pool.BestCapacity("claude")
-	if !ok {
-		t.Fatal("peer reported unmeasured despite a 200 with usable rows")
-	}
-	if got.Headroom != 0.75 {
-		t.Fatalf("best headroom = %v, want 0.75 (the idle account, not the serving one)", got.Headroom)
-	}
-	// near-roll: 0.09/45275 beats idle-but-rich 0.485/549274.
-	wantPace := 0.09 / 45275.0
-	if !got.PaceOK || got.Pace != wantPace {
-		t.Fatalf("best pace = %v (ok=%v), want %v from the near-roll account", got.Pace, got.PaceOK, wantPace)
-	}
-}
 
 // The observability bug this fixes, stated as a test: a delegated session's
 // local assignment names the account selection picked BEFORE the request left,

@@ -556,7 +556,7 @@ func (s Server) sendToItsBox(w http.ResponseWriter, r *http.Request, provider ac
 		p.breaker.success(now)
 		if !sideChannelRequest(provider, agent, sessionID, r) {
 			s.clearHoldElsewhere(key, p)
-			p.delegations.setServed(key, now, remotePoolDelegationTTLFor(agent), answer.Account, p.name(), true)
+			p.delegations.set(key, now, remotePoolDelegationTTLFor(agent), answer.Account, p.name())
 		}
 		if s.Logger != nil {
 			s.Logger.Info("session sent to its own box", "remote", p.name(), "agent", agent, "session", answer.Session, "account", answer.Account)

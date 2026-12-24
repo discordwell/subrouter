@@ -52,9 +52,6 @@ type boxTurn struct {
 type contractBox struct {
 	mu       sync.Mutex
 	accounts []boxAccount
-	// legacy: an old box -- no new_session in its usage body, and a target
-	// header is ignored (it serves untargeted, on substitute).
-	legacy bool
 	// ignoreTarget: publishes verdicts but serves a targeted turn on
 	// substitute anyway (a peer that does not honour targets).
 	ignoreTarget bool
@@ -139,9 +136,7 @@ func (b *contractBox) usageBody() []byte {
 			normalized["short_window_seconds"] = s.ShortWindowSeconds
 			normalized["seconds_to_short_reset"] = s.ShortResetAfterSeconds
 		}
-		if !b.legacy {
-			normalized["new_session"] = scheduler.NewSessionVerdict(b.accountProvider(), s.AccountID, now)
-		}
+		normalized["new_session"] = scheduler.NewSessionVerdict(b.accountProvider(), s.AccountID, now)
 		if s.WeeklyUnstarted && !b.withholdUnstarted {
 			normalized["weekly_unstarted"] = true
 		}
@@ -200,7 +195,7 @@ func (b *contractBox) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	account := b.substitute
-	if target != "" && !b.legacy && !b.ignoreTarget {
+	if target != "" && !b.ignoreTarget {
 		// The contract (§3 B2): a targeted turn is served on exactly that
 		// account or refused before upstream; a continuing session only for
 		// eviction, a new placement on the full verdict.
@@ -658,43 +653,6 @@ func TestCrossPoolDecisionReportsTheRealRanking(t *testing.T) {
 	})
 }
 
-// CHARACTERIZATION (passes on origin/main by design): a peer too old to
-// publish verdicts is ranked exactly as before -- its best score against
-// local -- and is never sent a target (Deviation X1: an old daemon would pass
-// the header straight upstream).
-func TestCrossPoolLegacyPeerKeepsTodaysDecisionAndSendsNoTarget(t *testing.T) {
-	for _, tc := range []struct {
-		name     string
-		weekly   float64
-		wantPeer bool
-	}{
-		{"a much better legacy peer still takes the session", 1, true},
-		{"a worse legacy peer does not", 0.05, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			peer := crossPoolClaudeScore("old1", tc.weekly, 30*time.Hour)
-			peer.ShortHeadroom = 1
-			box := newContractBox(t, boxAccount{Score: peer})
-			box.legacy = true
-			laptop := newCrossPoolLaptop(t, []selectacct.Score{crossPoolClaudeScore("loc", 0.3, 150*time.Hour)}, box.pool)
-			_, servedBy := laptop.turn(t, "s1")
-			turns := box.seen()
-			if !tc.wantPeer {
-				if servedBy != "loc" || len(turns) != 0 {
-					t.Fatalf("served by %q, box turns %+v; want local", servedBy, turns)
-				}
-				return
-			}
-			if servedBy != "old1" || len(turns) != 1 {
-				t.Fatalf("served by %q, box turns %+v; want one forward to the legacy peer", servedBy, turns)
-			}
-			if turns[0].Target != "" {
-				t.Fatalf("a legacy peer was sent target %q", turns[0].Target)
-			}
-		})
-	}
-}
-
 // D3/P4/D5: a session placed on a box account is held on THAT account, and
 // every held turn names it.
 func TestTargetedForwardNamesTheAccountAndHoldsIt(t *testing.T) {
@@ -925,11 +883,9 @@ func TestTransientPeerBlipKeepsTheHoldAndServesOneTurnLocally(t *testing.T) {
 	}
 }
 
-// D4 mixed versions: a peer that publishes verdicts but serves a target on
-// another account. The turn is served (it already was); the session is not
-// held on an account nobody ranked, and until the peer's next usage body it is
-// treated as a legacy peer (no target).
-func TestPeerSubstitutedTargetIsKeptButReranksNextTurn(t *testing.T) {
+// A peer that serves a target on another account. The turn is served (it
+// already was); the session is not held on an account nobody ranked.
+func TestPeerSubstitutedTargetIsKeptButNotHeld(t *testing.T) {
 	a := crossPoolClaudeScore("acct-a", 1, 30*time.Hour)
 	a.ShortHeadroom = 1
 	other := crossPoolClaudeScore("other", 0.5, 30*time.Hour)
@@ -949,10 +905,6 @@ func TestPeerSubstitutedTargetIsKeptButReranksNextTurn(t *testing.T) {
 	}
 	if len(laptop.logLines("remote pool peer substituted the target")) != 1 {
 		t.Fatalf("no substitution line:\n%s", laptop.logs.String())
-	}
-	laptop.turn(t, "s2")
-	if turns := box.seen(); len(turns) != 2 || turns[1].Target != "" {
-		t.Fatalf("box turns %+v; a peer seen ignoring targets must be sent none until its next body", turns)
 	}
 }
 

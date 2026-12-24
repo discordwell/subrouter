@@ -154,8 +154,7 @@ const remotePoolTransientHeader = "X-Subrouter-Transient"
 // daemon already retried on the target (targetedOverloadRetryTransport): it
 // says nothing about the account, so the decider passes it through with the
 // hold kept (classifyAccountSwitch), exactly as it always passed a peer's 529.
-// Without it a 503 read as a legacy peer's "my pool is spent" and ended the
-// hold. PATCHES §31.
+// Without it a 503 read as "my pool is spent" and ended the hold. PATCHES §31.
 const remotePoolTransientOverload = "overload"
 
 // remotePoolWebSocketTouchInterval bounds how often traffic on a forwarded
@@ -185,7 +184,7 @@ const PeerHoldIdleTTL = warmSessionIdleTTL
 // nothing more. A box silent this long is found down for its held sessions
 // when it stops ranking for new ones (remotePoolDecisionBodyMaxAge, PATCHES
 // §67).
-const DefaultPeerDownGrace = remotePoolCarryTTL
+const DefaultPeerDownGrace = remotePoolDecisionBodyMaxAge
 
 // RemotePool is the configured peer daemon. A nil *RemotePool disables the
 // whole feature, which is what keeps it inert for everyone who has not opted in.
@@ -222,13 +221,10 @@ type RemotePool struct {
 	wsDialer    *websocket.Dialer
 	breaker     remotePoolBreaker
 	delegations remotePoolDelegations
-	capacity    remotePoolCapacityCache
 	admin       remotePoolAdminCache
 	decoded     decodedUsage
-	peerScores  remotePoolScoreCarry
-	// targets remembers, per peer, which of its accounts refused a targeted
-	// turn and whether it honours targets at all -- each until the peer's next
-	// usage body (remote_pool_peers.go).
+	// targets remembers which of the peer's accounts refused a targeted turn,
+	// until its next usage body (remote_pool_peers.go).
 	targets remotePoolTargetMarks
 	// routed counts the targeted turns this daemon sent each of the peer's
 	// accounts, for the live debit the ranking applies until a newer body.
@@ -269,8 +265,8 @@ type remotePoolRoutedTargets struct {
 }
 
 // remotePoolRoutedRetention bounds the memory: a body older than this is not
-// ranked on anyway (remotePoolCarryTTL).
-const remotePoolRoutedRetention = remotePoolCarryTTL
+// ranked on anyway (remotePoolDecisionBodyMaxAge).
+const remotePoolRoutedRetention = remotePoolDecisionBodyMaxAge
 
 func routedTargetKey(provider, account string) string {
 	return provider + "\x00" + account
@@ -400,9 +396,7 @@ func pinnedCertificateVerifier(want string) func([][]byte, [][]*x509.Certificate
 	}
 }
 
-// Peer control-plane reads, for the pool board. Distinct from probeCapacity,
-// which reduces the peer to two routing numbers and is on the request path;
-// these return the peer's raw admin JSON for rendering.
+// Peer control-plane reads: the peer's raw admin JSON.
 const (
 	// remotePoolAdminTimeout bounds the WHOLE request, not just the dial.
 	//
@@ -424,15 +418,14 @@ const (
 	// remotePoolAdminTTL keeps an open board from hammering the peer's
 	// daemon. Shared across page loads, so N tabs cost the same as one.
 	remotePoolAdminTTL = 10 * time.Second
-	// remotePoolAdminMaxBody matches probeCapacity's LimitReader: a peer
-	// cannot make this daemon allocate without bound.
+	// remotePoolAdminMaxBody is so that a peer cannot make this daemon allocate
+	// without bound.
 	remotePoolAdminMaxBody = 1 << 20
 )
 
 // remotePoolAdminCache holds the last GOOD response per path.
 //
-// The retention is the point, and it mirrors probeCapacity's measured=false
-// discipline: on any failure -- dial, status, decode -- the previous payload is
+// The retention is the point: on any failure -- dial, status, decode -- the previous payload is
 // returned with its original timestamp and Reachable false. Returning empty
 // would render a reachable-but-blipping peer as a pool with no accounts, which
 // is the one reading that must never be produced: "the box is empty" and "the
@@ -548,40 +541,6 @@ func (p *RemotePool) adminFetch(ctx context.Context, path string) ([]byte, error
 	return io.ReadAll(io.LimitReader(resp.Body, remotePoolAdminMaxBody))
 }
 
-// remotePoolCapacityCache holds the peer's best headroom per provider, so the
-// spill decision can compare two pools instead of guessing about one.
-//
-// Without this the daemon spills on a local-only signal and forwards blind: a
-// peer that is drier than we are still gets the request, and the client pays a
-// network hop to be told no. Refreshed at most once per TTL because this sits
-// on the request path.
-type remotePoolCapacityCache struct {
-	mu       sync.Mutex
-	at       time.Time
-	best     map[string]remotePoolProviderCapacity
-	measured bool
-	inflight bool
-}
-
-// remotePoolProviderCapacity is a peer pool reduced to the two numbers the
-// spill rule can compare. Pace is the primary signal and Headroom the fallback
-// for pools that publish no weekly window (Codex, carried seeds).
-type remotePoolProviderCapacity struct {
-	Pace     float64
-	PaceOK   bool
-	Headroom float64
-	// MeasuredAt is when these numbers were actually read off the peer. A
-	// carried entry (see remotePoolCarryTTL) keeps its original stamp, so the
-	// carry ages out instead of being refreshed by the act of carrying it.
-	MeasuredAt time.Time
-	// SecondsToRefresh is how long until this pool's soonest weekly window
-	// rolls. For a weekly-only provider it replaces Pace as the ordering
-	// signal: with no second window to price against, "how much is left" says
-	// nothing about urgency and "when does it evaporate" says everything.
-	SecondsToRefresh float64
-	RefreshOK        bool
-}
-
 // routingCapacity describes the LOCAL pool at the moment of selection: not
 // merely whether the pick cleared the floor, but how much was actually left.
 // The number is the point -- a bare below-floor bool cannot answer "is the peer
@@ -628,26 +587,11 @@ type routingCapacity struct {
 	RefreshOK        bool
 }
 
-// remotePoolCapacityTTL is short enough to notice a peer draining mid-session
-// and long enough that a busy client is not probing on every turn.
-const remotePoolCapacityTTL = 60 * time.Second
-
 // remotePoolUsagePath is the peer's account snapshot. It is admin-gated, so a
 // peer that enforces a token needs SUBROUTER_REMOTE_POOL_TOKEN set here;
 // without it the probe reads unmeasured and the caller falls back to the
 // absolute floor rather than to a fabricated capacity number.
 const remotePoolUsagePath = "/_subrouter/usage-status"
-
-// remotePoolCarryTTL bounds how long a provider's last MEASURED reading stands
-// in for rows the peer could not measure.
-//
-// A peer whose sweep was cut short (its own clock, or on an older binary a
-// reader's) publishes rows that reached no verdict. Those rows are not "dead"
-// and they are not "empty" -- they are unknown, and the only honest number for
-// an unknown pool is the last one actually measured, for as long as it is
-// plausibly still true. Matches the peer's own last-good horizon
-// (usageStatusLastGoodTTL) so the two ends of the wire age a reading alike.
-const remotePoolCarryTTL = 15 * time.Minute
 
 // remotePoolAccountUsage mirrors the peer's usage-status rows. Only the fields
 // the decision needs are modelled; the endpoint carries considerably more.
@@ -782,17 +726,15 @@ type remotePoolNormalized struct {
 	// NewSession is the peer's OWN verdict on a new session placed on this
 	// account now (PATCHES §31): computed by its selection scheduler, with
 	// the live session counts and reserves this daemon cannot see. A
-	// pointer so a peer too old to publish it reads as "no verdict" --
-	// never as eligible, never as ineligible.
+	// pointer, since an account with no reading has no verdict, and that is
+	// never eligible and never ineligible.
 	NewSession *selectacct.NewSessionVerdict `json:"new_session"`
 	// Pools carries the same fields per quota pool (claudefable, ...),
 	// keyed by selectacct.ModelKey; one level deep.
 	Pools map[string]remotePoolNormalized `json:"pools"`
 }
 
-// unmeasured reports whether the peer reached no verdict for this row. Such a
-// row is skipped AND remembered: a provider whose every row is unmeasured keeps
-// its last measured reading (see remotePoolCarryTTL) instead of vanishing.
+// unmeasured reports whether the peer reached no verdict for this row.
 //
 // Three tells, because two generations of peer publish the cut differently: a
 // current peer sets sweep_cut (and clears auth_checked when the cut landed
@@ -815,9 +757,9 @@ func (u remotePoolAccountUsage) unmeasured() bool {
 
 // knownInvalid is the peer's verdict that this credential does not work. It
 // is deliberately evaluated AFTER unmeasured: auth_valid:false alone is not a
-// verdict when the row also says nobody looked.
+// verdict when the row also says nobody looked, as that of an API key always does.
 func (u remotePoolAccountUsage) knownInvalid() bool {
-	return !u.unmeasured() && u.AuthValid != nil && !*u.AuthValid
+	return !u.unmeasured() && u.AuthValid != nil && !*u.AuthValid && (u.AuthChecked == nil || *u.AuthChecked)
 }
 
 // isContextErrorMessage matches the two context errors by their canonical
@@ -826,81 +768,6 @@ func (u remotePoolAccountUsage) knownInvalid() bool {
 func isContextErrorMessage(message string) bool {
 	return strings.Contains(message, context.Canceled.Error()) ||
 		strings.Contains(message, context.DeadlineExceeded.Error())
-}
-
-// remotePoolScoreCarry keeps the last measured BestPeerScore per provider so a
-// cut sweep on the peer does not read as an empty peer on the request path.
-type remotePoolScoreCarry struct {
-	mu      sync.Mutex
-	entries map[string]remotePoolScoreEntry
-}
-
-type remotePoolScoreEntry struct {
-	score selectacct.Score
-	at    time.Time
-}
-
-func (c *remotePoolScoreCarry) remember(provider string, score selectacct.Score, now time.Time) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.entries == nil {
-		c.entries = map[string]remotePoolScoreEntry{}
-	}
-	c.entries[provider] = remotePoolScoreEntry{score: score, at: now}
-}
-
-// carried returns the last measured score for provider while it is younger
-// than remotePoolCarryTTL.
-func (c *remotePoolScoreCarry) carried(provider string, now time.Time) (selectacct.Score, bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	entry, ok := c.entries[provider]
-	if !ok || now.Sub(entry.at) >= remotePoolCarryTTL {
-		return selectacct.Score{}, false
-	}
-	return entry.score, true
-}
-
-// effectiveHeadroom is the lower of the two windows, matching what
-// usableForNewSession gates on locally. A nil field means the peer did not
-// report that window; treat it as unknown rather than as zero or as full.
-func (u remotePoolAccountUsage) effectiveHeadroom() (float64, bool) {
-	if u.Normalized.Headroom == nil || u.Normalized.ShortHeadroom == nil {
-		return 0, false
-	}
-	if u.Normalized.Fresh != nil && !*u.Normalized.Fresh {
-		return 0, false
-	}
-	if *u.Normalized.Headroom < *u.Normalized.ShortHeadroom {
-		return *u.Normalized.Headroom, true
-	}
-	return *u.Normalized.ShortHeadroom, true
-}
-
-// weeklyPace mirrors selectacct.Score.weeklyPace: remaining weekly budget per
-// second until the roll. Absent weekly fields mean the peer published no
-// weekly window for this account (Codex, or a carried seed), not a pace of
-// zero -- those are very different answers to "where should this request go".
-func (u remotePoolAccountUsage) weeklyPace() (float64, bool) {
-	if u.Normalized.WeeklyHeadroom == nil || u.Normalized.SecondsToWeeklyRoll == nil {
-		return 0, false
-	}
-	if *u.Normalized.SecondsToWeeklyRoll <= 0 {
-		return 0, false
-	}
-	return *u.Normalized.WeeklyHeadroom / *u.Normalized.SecondsToWeeklyRoll, true
-}
-
-// score converts a peer row into the same currency selection uses locally.
-//
-// ShortWindowSeconds is deliberately absent: a peer running an older binary
-// does not publish it, so the burn gate cannot be evaluated here. That is
-// acceptable precisely because forwards are UNPINNED -- the peer applies its
-// own eligibility, its own fable reservation (when on, PATCHES §57) and its
-// own machine policy to its own accounts. These scores decide WHERE a request goes, not whether the peer
-// may serve it.
-func (u remotePoolAccountUsage) score(now time.Time) (selectacct.Score, bool) {
-	return u.Normalized.score(u.ID, now)
 }
 
 // score is remotePoolAccountUsage.score for one normalized block -- the row's
@@ -954,215 +821,6 @@ func (n remotePoolNormalized) score(id string, now time.Time) (selectacct.Score,
 		score.ResetChoice = *n.ResetChoice
 	}
 	return score, true
-}
-
-// BestPeerScore ranks the peer's accounts for a provider with the SAME
-// comparator selection uses, and returns the winner.
-//
-// Ranking rather than max-headroom: the account holding the most budget is
-// routinely not the one whose budget expires soonest, and pace is what decides
-// that. Returns false when the peer could not be measured -- which is not the
-// same as the peer being empty.
-func (p *RemotePool) BestPeerScore(ctx context.Context, provider string) (selectacct.Score, bool) {
-	score, _, ok := p.bestPeerScore(ctx, provider)
-	return score, ok
-}
-
-// bestPeerScore is BestPeerScore with the carry made visible: the middle
-// result is true when the score is the last measured reading standing in for
-// a peer that did not get to measure this provider.
-func (p *RemotePool) bestPeerScore(ctx context.Context, provider string) (selectacct.Score, bool, bool) {
-	if p == nil {
-		return selectacct.Score{}, false, false
-	}
-	return p.bestPeerScoreFrom(p.AdminGet(ctx, remotePoolUsagePath), provider)
-}
-
-// bestPeerScoreFrom is bestPeerScore over a snapshot the caller already holds,
-// so the cross-pool decision ranks a legacy peer from the same budgeted read
-// it uses for every other peer (usageForDecision) instead of a blocking one.
-func (p *RemotePool) bestPeerScoreFrom(snapshot AdminSnapshot, provider string) (selectacct.Score, bool, bool) {
-	if p == nil || len(snapshot.Body) == 0 {
-		return selectacct.Score{}, false, false
-	}
-	rows, err := p.decoded.rows(snapshot.Body)
-	if err != nil {
-		return selectacct.Score{}, false, false
-	}
-	now := time.Now()
-	var scores []selectacct.Score
-	var candidates []account.Account
-	unmeasured := false
-	verdictAgainst := map[string]bool{}
-	for _, row := range rows {
-		if row.Provider != provider {
-			continue
-		}
-		if row.unmeasured() {
-			unmeasured = true
-			continue
-		}
-		if row.knownInvalid() {
-			verdictAgainst[row.ID] = true
-			continue
-		}
-		score, ok := row.score(now)
-		if !ok {
-			continue
-		}
-		scores = append(scores, score)
-		candidates = append(candidates, account.Account{ID: row.ID, AuthMode: account.AuthModeOAuth})
-	}
-	if len(candidates) == 0 {
-		// Nothing scored. If that is because the peer did not get to look,
-		// the last reading it DID reach stands in -- unless this body carries
-		// a verdict against that very account; if every row was a real
-		// verdict (revoked, exhausted, absent) the pool is measured-empty.
-		if unmeasured {
-			if carried, ok := p.peerScores.carried(provider, now); ok && !verdictAgainst[carried.AccountID] {
-				return carried, true, true
-			}
-		}
-		return selectacct.Score{}, false, false
-	}
-	winner, err := selectacct.NewScheduler(scores).Pick(candidates)
-	if err != nil {
-		return selectacct.Score{}, false, false
-	}
-	for _, score := range scores {
-		if score.AccountID == winner.ID {
-			// Stamped with when the BODY was measured, not with now: AdminGet
-			// retains its last good body across peer failures, and a reading
-			// re-derived from an hour-old body is an hour old.
-			p.peerScores.remember(provider, score, snapshot.At)
-			return score, false, true
-		}
-	}
-	return selectacct.Score{}, false, false
-}
-
-// BestCapacity reports the peer's healthiest account for a provider. The bool
-// is false when the peer could not be measured -- unreachable, token refused,
-// or no scored account for that provider. Callers must not read a false as
-// "empty peer": an unmeasured pool is unknown, not dry.
-func (p *RemotePool) BestCapacity(provider string) (remotePoolProviderCapacity, bool) {
-	if p == nil {
-		return remotePoolProviderCapacity{}, false
-	}
-	p.capacity.mu.Lock()
-	fresh := time.Since(p.capacity.at) < remotePoolCapacityTTL
-	if fresh || p.capacity.inflight {
-		best, ok := p.capacity.best[provider]
-		measured := p.capacity.measured
-		p.capacity.mu.Unlock()
-		return best, measured && ok
-	}
-	p.capacity.inflight = true
-	p.capacity.mu.Unlock()
-
-	best, unmeasured, measured := p.probeCapacity()
-
-	p.capacity.mu.Lock()
-	now := time.Now()
-	p.capacity.at = now
-	p.capacity.inflight = false
-	if measured {
-		// A provider the peer did not get to measure this time keeps its
-		// previous reading while that is younger than remotePoolCarryTTL.
-		// Only providers with NO scored row are eligible: one measured row
-		// is a measurement, and it replaces the carry.
-		for provider, previous := range p.capacity.best {
-			if _, scored := best[provider]; scored || !unmeasured[provider] {
-				continue
-			}
-			if now.Sub(previous.MeasuredAt) < remotePoolCarryTTL {
-				best[provider] = previous
-			}
-		}
-		p.capacity.best = best
-		p.capacity.measured = true
-	}
-	value, ok := p.capacity.best[provider]
-	got := p.capacity.measured && ok
-	p.capacity.mu.Unlock()
-	return value, got
-}
-
-// probeCapacity fetches and reduces the peer's snapshot. Any failure returns
-// measured=false, which keeps the previous reading rather than replacing it
-// with zeros -- a transient tailnet blip must not read as a dry peer.
-func (p *RemotePool) probeCapacity() (map[string]remotePoolProviderCapacity, map[string]bool, bool) {
-	// Bounded explicitly. p.client has no total timeout (PATCHES §33), and
-	// remotePoolDialTimeout only covers CONNECTING -- so a half-open tailnet
-	// connection that dials fine and then goes silent stalled this probe, and
-	// the proxied request waiting on it, for the old five-minute client
-	// budget; without this it would stall for good. Its own context, not the
-	// request's: the cached result outlives the request that populated it.
-	ctx, cancel := context.WithTimeout(context.Background(), remotePoolAdminTimeout)
-	defer cancel()
-	target := *p.URL
-	target.Path = strings.TrimSuffix(target.Path, "/") + remotePoolUsagePath
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
-	if err != nil {
-		return nil, nil, false
-	}
-	if p.Token != "" {
-		req.Header.Set("Authorization", "Bearer "+p.Token)
-	}
-	resp, err := p.client.Do(req)
-	if err != nil {
-		return nil, nil, false
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, nil, false
-	}
-	var rows []remotePoolAccountUsage
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&rows); err != nil {
-		return nil, nil, false
-	}
-	now := time.Now()
-	best := map[string]remotePoolProviderCapacity{}
-	// unmeasured names the providers with at least one row the peer reached no
-	// verdict on; capacity() uses it to decide whether an absent provider is
-	// measured-empty or merely unread.
-	unmeasured := map[string]bool{}
-	for _, row := range rows {
-		if row.unmeasured() {
-			unmeasured[row.Provider] = true
-			continue
-		}
-		if row.knownInvalid() {
-			continue
-		}
-		headroom, ok := row.effectiveHeadroom()
-		if !ok {
-			continue
-		}
-		pace, paceOK := row.weeklyPace()
-		current, seen := best[row.Provider]
-		if !seen || headroom > current.Headroom {
-			current.Headroom = headroom
-		}
-		// Pace and headroom are maximised INDEPENDENTLY: the account holding
-		// the most budget is routinely not the one whose budget rolls soonest,
-		// and pinning pace to whichever account won on headroom would report
-		// the pool as slower than it is.
-		if paceOK && (!current.PaceOK || pace > current.Pace) {
-			current.Pace, current.PaceOK = pace, true
-		}
-		// Minimised, not maximised: the pool's deadline is its SOONEST one,
-		// because that is the budget about to be forfeited. Independent of both
-		// terms above for the same reason they are independent of each other.
-		if row.Normalized.SecondsToWeeklyRoll != nil && *row.Normalized.SecondsToWeeklyRoll > 0 {
-			if !current.RefreshOK || *row.Normalized.SecondsToWeeklyRoll < current.SecondsToRefresh {
-				current.SecondsToRefresh, current.RefreshOK = *row.Normalized.SecondsToWeeklyRoll, true
-			}
-		}
-		current.MeasuredAt = now
-		best[row.Provider] = current
-	}
-	return best, unmeasured, true
 }
 
 // parseAllowFrom accepts a comma-separated list of CIDRs and bare IPs.
@@ -1679,13 +1337,6 @@ type remotePoolDelegation struct {
 	// honestly "somewhere on the peer" rather than a wrong local name.
 	Account string
 	Peer    string
-	// Targeted: the peer served this exact account when it was targeted at
-	// it. A restart loses the peer's usage body, and with no body the peer
-	// cannot be known to honour targets (Deviation X1), so a held turn used
-	// to go untargeted until the first body arrived. A hold the peer has
-	// already honoured a target for keeps its target (PATCHES §54). Persisted;
-	// a file from before the field reads false, which is the old behaviour.
-	Targeted bool `json:",omitempty"`
 	// Refugee: the session was placed here because the box its cache was on
 	// was found down (placeRefugee, PATCHES §67). Persisted with the hold, so
 	// a restart keeps the account's refugee count.
@@ -1740,24 +1391,17 @@ func (d *remotePoolDelegations) lookup(key string, now time.Time) (remotePoolDel
 	return entry, true
 }
 
+// set records that the peer served one of the session's turns on account.
 func (d *remotePoolDelegations) set(key string, now time.Time, ttl time.Duration, account, peer string) {
-	d.setServed(key, now, ttl, account, peer, false)
-}
-
-// setServed is set for a turn the peer served, targeted when the forward named
-// account and the peer served it there. An untargeted serve on the same
-// account keeps the hold's Targeted bit: an untargeted forward is not evidence
-// that the peer stopped honouring targets.
-func (d *remotePoolDelegations) setServed(key string, now time.Time, ttl time.Duration, account, peer string, targeted bool) {
 	if key == "" {
 		return
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.setServedLocked(key, now, ttl, account, peer, targeted)
+	d.setLocked(key, now, ttl, account, peer)
 }
 
-// setServedIfHeld is setServed for a TARGETED turn the peer served on
+// setIfHeld is set for a TARGETED turn the peer served on
 // account: it writes only while the session's live entry still names that
 // account (or names none, a hold from a peer too old to say). A turn that was
 // in flight while another turn of its session moved the hold elsewhere, or
@@ -1765,7 +1409,7 @@ func (d *remotePoolDelegations) setServed(key string, now time.Time, ttl time.Du
 // go there and be refused again (a subagent's turn answered after the main
 // thread had moved the session off a Fable-spent account; PATCHES §71.4).
 // It reports whether it wrote.
-func (d *remotePoolDelegations) setServedIfHeld(key string, now time.Time, ttl time.Duration, account, peer string) bool {
+func (d *remotePoolDelegations) setIfHeld(key string, now time.Time, ttl time.Duration, account, peer string) bool {
 	if key == "" {
 		return false
 	}
@@ -1775,7 +1419,7 @@ func (d *remotePoolDelegations) setServedIfHeld(key string, now time.Time, ttl t
 	if !ok || now.After(entry.Until) || !holdNames(entry, account) {
 		return false
 	}
-	d.setServedLocked(key, now, ttl, account, peer, true)
+	d.setLocked(key, now, ttl, account, peer)
 	return true
 }
 
@@ -1803,7 +1447,7 @@ func holdNames(entry remotePoolDelegation, account string) bool {
 	return entry.Account == "" || strings.EqualFold(entry.Account, account)
 }
 
-func (d *remotePoolDelegations) setServedLocked(key string, now time.Time, ttl time.Duration, account, peer string, targeted bool) {
+func (d *remotePoolDelegations) setLocked(key string, now time.Time, ttl time.Duration, account, peer string) {
 	if d.entries == nil {
 		d.entries = map[string]remotePoolDelegation{}
 	}
@@ -1815,15 +1459,10 @@ func (d *remotePoolDelegations) setServedLocked(key string, now time.Time, ttl t
 	}
 	// Keep the last known account when a refresh cannot name one, rather than
 	// downgrading a precise answer to a vague one.
-	if prev, ok := d.entries[key]; ok {
-		if account == "" {
-			account = prev.Account
-		}
-		if !targeted && prev.Targeted && strings.EqualFold(prev.Account, account) {
-			targeted = true
-		}
+	if prev, ok := d.entries[key]; ok && account == "" {
+		account = prev.Account
 	}
-	entry := remotePoolDelegation{Until: holdUntil(now, ttl), Account: account, Peer: peer, Targeted: targeted}
+	entry := remotePoolDelegation{Until: holdUntil(now, ttl), Account: account, Peer: peer}
 	if prev, ok := d.entries[key]; ok {
 		entry.AnsweredAt = prev.AnsweredAt
 		if strings.EqualFold(prev.Account, account) {
@@ -2189,9 +1828,9 @@ type peerForwardOutcome struct {
 	// still named the target. nil when the refusal ended none.
 	endedHold *remotePoolDelegation
 	// ServedAccount is the peer account that answered (X-Subrouter-Account),
-	// and Substituted is true when that is not the target: a peer that ignores
-	// targets. The answer is kept -- the turn is served -- but the session is
-	// not held there, so the next turn re-ranks (D4 mixed versions).
+	// and Substituted is true when that is not the target. The answer is kept
+	// -- the turn is served -- but the session is not held there, so the next
+	// turn re-ranks.
 	ServedAccount string
 	Substituted   bool
 	// Unreachable: the peer did not answer at all this attempt. NeverSent:
@@ -2214,9 +1853,7 @@ func (o peerForwardOutcome) clientGone() bool {
 
 // forwardToPeer sends one request to pool and returns its response with the
 // body UNREAD, so callers can stream it; target, when non-empty, names the ONE
-// peer account the decider ranked first (X-Subrouter-Target-Account). Only a
-// peer that publishes verdicts is ever sent a target (Deviation X1: an older
-// daemon would pass an unknown header straight upstream).
+// peer account the decider ranked first (X-Subrouter-Target-Account).
 //
 // Every non-served answer is classified by classifyAccountSwitch and acted on
 // by Kind alone: forced ends the hold (a side request's never), transient and
@@ -2480,8 +2117,8 @@ func (s Server) forwardToPeer(pool *RemotePool, r *http.Request, agentType, sess
 	switch {
 	case pin != "":
 	case verdict.Kind == switchForced:
-		// peer_declined: the peer exhausted its own pool (a legacy peer's 429/503,
-		// or a lifecycle 503). Drop the delegation so the next turn re-decides
+		// peer_declined: the peer exhausted its own pool (a 429 or 503 to an
+		// untargeted turn, or a lifecycle 503). Drop the delegation so the next turn re-decides
 		// instead of pinning to a peer that has nothing left. A side request's
 		// 429/503 is its own endpoint's answer and ends nothing; the
 		// conversation's next model turn asks the peer's pool for real.
@@ -2531,17 +2168,14 @@ func (s Server) forwardToPeer(pool *RemotePool, r *http.Request, agentType, sess
 	// A new session placed on the target starts its week (PATCHES §86.2).
 	notePeerTargetServed(r.Context(), pool, target, out)
 	if target != "" && served != "" && !strings.EqualFold(served, target) {
-		// A peer that ignores targets (an older daemon, or one that failed over
-		// on its own) served the turn on an account this daemon never ranked.
-		// The answer stands -- it is already served -- but the session is not
-		// held there: the next turn re-ranks, and until the peer's next usage
-		// body it is treated as a legacy peer and sent no target.
+		// The peer failed over on its own, onto an account this daemon never
+		// ranked. The answer stands -- it is already served -- but the session
+		// is not held there: the next turn re-ranks.
 		out.Substituted = true
 		if !sideRequest {
 			pool.delegations.release(key, claimed)
 			pool.delegations.clear(key)
 		}
-		pool.markTargetIgnored(pool.cachedUsage().At)
 		if s.Logger != nil {
 			s.Logger.Warn("remote pool peer substituted the target",
 				"remote", pool.name(), "agent", agentType, "session", sessionID,
@@ -2556,10 +2190,10 @@ func (s Server) forwardToPeer(pool *RemotePool, r *http.Request, agentType, sess
 		served = target
 	}
 	// This also confirms a pre-claim. A targeted turn sets the hold only
-	// while it still names the account that served (setServedIfHeld).
+	// while it still names the account that served (setIfHeld).
 	if target == "" {
-		pool.delegations.setServed(key, now, ttl, served, pool.name(), false)
-	} else if !pool.delegations.setServedIfHeld(key, now, ttl, served, pool.name()) {
+		pool.delegations.set(key, now, ttl, served, pool.name())
+	} else if !pool.delegations.setIfHeld(key, now, ttl, served, pool.name()) {
 		if s.Logger != nil {
 			s.Logger.Info("remote pool turn served after its hold moved; hold left as it is",
 				"remote", pool.name(), "agent", agentType, "session", sessionID, "target_account", target)
@@ -2923,7 +2557,6 @@ func (s Server) serveWebSocketToPeer(w http.ResponseWriter, r *http.Request, poo
 			pool.delegations.clear(key)
 		}
 		holdHere = false
-		pool.markTargetIgnored(pool.cachedUsage().At)
 		if s.Logger != nil {
 			s.Logger.Warn("remote pool peer substituted the target",
 				"remote", pool.name(), "agent", agentType, "session", sessionID,
@@ -2961,7 +2594,7 @@ func (s Server) serveWebSocketToPeer(w http.ResponseWriter, r *http.Request, poo
 		if account == "" {
 			account = target
 		}
-		pool.delegations.setServed(key, time.Now(), ttl, account, pool.name(), target != "")
+		pool.delegations.set(key, time.Now(), ttl, account, pool.name())
 		s.chose(agentType, sessionID, account, pool.name(), "")
 		// Traffic is the conversation being used. Without this a socket that
 		// outlives the idle bound (one socket carries many turns) loses its
@@ -3082,7 +2715,7 @@ func (s Server) handSocketOver(w http.ResponseWriter, r *http.Request, pool *Rem
 	pool.routed.note(string(providerForRequest("", r.URL.Path)), target, time.Now())
 	notePeerTargetServed(r.Context(), pool, target, out)
 	if mode == remotePoolHoldSet {
-		pool.delegations.setServed(key, time.Now(), ttl, account, pool.name(), target != "")
+		pool.delegations.set(key, time.Now(), ttl, account, pool.name())
 		agentType, sessionID, _ := strings.Cut(key, ":")
 		s.chose(agentType, sessionID, account, pool.name(), "")
 	} else {
