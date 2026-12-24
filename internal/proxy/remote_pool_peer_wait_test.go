@@ -193,3 +193,28 @@ func TestASideRequestOfAHeldSessionNeverWaitsForItsBox(t *testing.T) {
 		})
 	}
 }
+
+// The connection breaks while the turn is still on its way out. No box can run a
+// part of one, so the turn waits and goes to its box again, and the client hears
+// nothing of it.
+func TestATurnThatDidNotGoOutWholeIsSentAgain(t *testing.T) {
+	var peerSeen atomic.Int64
+	policy := holdTestPolicy(20 * time.Second)
+	policy.MaxBytes = 64 << 20
+	rig := newHoldRig(t, holdRigOptions{hold: policy, upstream: noLocalUpstream(t), peer: func(w http.ResponseWriter, r *http.Request) {
+		if peerSeen.Add(1) == 1 {
+			panic(http.ErrAbortHandler) // with most of it unread
+		}
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"msg_box","type":"message"}`))
+	}})
+	cutPeer(t, rig.pool, func(int64) error { return nil })
+	holdOn(t, rig.pool, "hold-session", "peer-acct")
+	long := strings.Replace(holdTurnBody, "hi", strings.Repeat("hi ", 8<<20), 1) // more than two sockets hold
+	got := <-rig.sendAsync(t, long)
+	rig.settle(t, 1)
+	if got.err != nil || got.status != http.StatusOK || !strings.Contains(got.body, "msg_box") || peerSeen.Load() != 2 {
+		t.Fatalf("status = %d body = %q err = %v, the box saw %d turns, want its answer to the second; logs:\n%s", got.status, got.body, got.err, peerSeen.Load(), rig.logs.String())
+	}
+}
