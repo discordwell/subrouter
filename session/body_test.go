@@ -19,6 +19,7 @@ func TestAReleasedBodyFinishesTheUploadsUnderWayAndStartsNoMore(t *testing.T) {
 	if r.ContentLength != int64(len(sent)) {
 		t.Fatalf("ContentLength = %d, want %d", r.ContentLength, len(sent))
 	}
+	r.Body.Close() // as an attempt does that fails before it has sent anything
 	if model := ExtractModel(r, 1<<20); model != "claude-opus-5-5" {
 		t.Fatalf("model = %q", model)
 	}
