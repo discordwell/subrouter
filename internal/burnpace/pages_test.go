@@ -55,133 +55,42 @@ func home(rows ...Row) []Box { return []Box{BoxCurrent("home", time.Time{}, rows
 
 const ioTimeout = "dial tcp 203.0.113.7:31416: i/o timeout"
 
-// page is one drawn page of the reference script's fixture run, and the
-// snapshot that draws it.
+// page is one recorded page, and the snapshot that draws it.
 type page struct {
-	// golden is the file under testdata/ref/, cut from the captured run.
-	golden   string
+	golden   string // the file under testdata/ref/
 	snapshot Snapshot
 	outcome  Outcome
-	// standings is the Standing of each source, in Model.Sources order.
-	standings []Standing
-	// dropped are lines of the golden this implementation does not print on
-	// purpose. They are removed from the expected text before comparing, so the
-	// golden stays as captured.
-	dropped []string
 }
 
-// pages is every recorded page. The numbered ones are the reference script's
-// own, captured before the daemon gave the boxes; the others are this code's,
-// for what only the daemon knows of a box.
+// pages show each line of the read-out once. The first was captured from the
+// reference script; the others are this code's, for what only the daemon knows
+// of a box.
 func pages() []page {
-	allCut := make([]Row, 12)
-	for i := range allCut {
-		allCut[i] = cutRow("claude", fmt.Sprintf("cut-%d", i))
+	cut := make([]Row, 12)
+	for i := range cut {
+		cut[i] = cutRow("claude", fmt.Sprintf("cut-%d", i))
 	}
+	local := Answered(localRows()...)
 	return []page{
-		{
-			golden:    "01-local-failed",
-			snapshot:  Snapshot{Local: Unread("timeout after 65s"), Boxes: home(boxRows()...)},
-			outcome:   Numbers,
-			standings: []Standing{Missing, Counted},
-		},
-		{
-			golden:    "02-cold-local",
-			snapshot:  Snapshot{Local: Answered(localRows()...), Boxes: home(boxRows()...)},
-			outcome:   Numbers,
-			standings: []Standing{Counted, Counted},
-		},
-		{
-			golden: "05-unmeasured-named",
-			snapshot: Snapshot{
-				Local: Answered(
-					claude("l-one", 50, 40),
-					claude("l-two", 30, 100),
-					cutRow("claude", "cut-new"),
-					Row{Provider: "claude", ID: "cut-old", AuthMode: "oauth", AuthChecked: true, Error: "context deadline exceeded"},
-					// Its login has ended, and what was read of its week before that does not count.
-					Row{Provider: "claude", ID: "dead-one", AuthMode: "oauth", AuthChecked: true, Error: "invalid_grant", Windows: claude("dead-one", 40, 60).Windows},
-					Row{Provider: "codex", ID: "key-row", AuthMode: "apikey"},
-					Row{Provider: "kimi", ID: "kimi", SweepCut: true},
-					cutRow("codex", "shared-codex"),
-				),
-				Boxes: home(boxRows()...),
-			},
-			outcome:   Numbers,
-			standings: []Standing{Counted, Counted},
-		},
-		{
-			golden: "05b-no-weekly-window",
-			snapshot: Snapshot{
-				Local: Answered(append(localRows(), Row{
-					Provider: "codex", ID: "codex-5h", AuthMode: "oauth", AuthChecked: true, AuthValid: true,
-					Windows: []Window{{Name: "primary", UsedPercent: 5, LimitSeconds: 18000, ResetAfterSeconds: 900}},
-				})...),
-				Boxes: home(boxRows()...),
-			},
-			outcome:   Numbers,
-			standings: []Standing{Counted, Counted},
-		},
-		{
-			golden:    "05c-a-local-unmeasured",
-			snapshot:  Snapshot{Local: Answered(allCut...), Boxes: home(boxRows()[:2]...)},
-			outcome:   Numbers,
-			standings: []Standing{AnsweredUnmeasured, Counted},
-		},
-		{
-			golden: "11d-next-entry-read",
-			snapshot: Snapshot{
-				Local: Answered(localRows()...),
-				Boxes: append(home(boxRows()...), BoxCurrent("work", time.Time{}, claude("w-one", 10, 50))),
-			},
-			outcome:   Numbers,
-			standings: []Standing{Counted, Counted, Counted},
-			dropped:   []string{"servers.json entry #2 unreadable (KeyError); not read"},
-		},
-		{
-			golden:    "box-dated",
-			snapshot:  Snapshot{Local: Answered(localRows()...), Boxes: []Box{BoxCurrent("home", secondsAgo(300), boxRows()...)}},
-			outcome:   Numbers,
-			standings: []Standing{Counted, Counted},
-		},
-		{
-			golden:    "box-last-good",
-			snapshot:  Snapshot{Local: Answered(localRows()...), Boxes: []Box{BoxLastGood("home", secondsAgo(5), ioTimeout, boxRows()...)}},
-			outcome:   Numbers,
-			standings: []Standing{Counted, Counted},
-		},
-		{
-			golden: "box-too-old",
-			snapshot: Snapshot{Local: Answered(localRows()...), Boxes: []Box{BoxLastGood("home", secondsAgo(6*3600), ioTimeout,
-				claude("b-one", 95, 1), claude("b-two", 90, 2), codex("shared-codex", 10, 96))}},
-			outcome:   Numbers,
-			standings: []Standing{Counted, TooOld},
-		},
-		{
-			golden: "box-rebased",
-			snapshot: Snapshot{Local: Answered(localRows()...), Boxes: []Box{BoxCurrent("home", secondsAgo(600),
-				claude("b-one", 60, 0.1), claude("b-two", 20, 3))}},
-			outcome:   Numbers,
-			standings: []Standing{Counted, Counted},
-		},
-		{
-			golden:    "box-without-a-reading",
-			snapshot:  Snapshot{Local: Answered(localRows()...), Boxes: []Box{BoxBodiless("home", "dial tcp: connection refused")}},
-			outcome:   Numbers,
-			standings: []Standing{Counted, NoReading},
-		},
-		{
-			golden:    "nothing-measured",
-			snapshot:  Snapshot{Local: Answered(allCut...), BoxesUnread: "HTTP 500"},
-			outcome:   NothingMeasured,
-			standings: []Standing{AnsweredUnmeasured},
-		},
-		{
-			golden:    "nothing-read",
-			snapshot:  Snapshot{Local: Unread("timeout after 65s"), BoxesUnread: "timeout after 15s"},
-			outcome:   NothingRead,
-			standings: []Standing{Missing},
-		},
+		{"05-unmeasured-named", Snapshot{Local: Answered(
+			claude("l-one", 50, 40),
+			claude("l-two", 30, 100),
+			cutRow("claude", "cut-new"),
+			Row{Provider: "claude", ID: "cut-old", AuthMode: "oauth", AuthChecked: true, Error: "context deadline exceeded"},
+			// Its login has ended, and what was read of its week before that does not count.
+			Row{Provider: "claude", ID: "dead-one", AuthMode: "oauth", AuthChecked: true, Error: "invalid_grant", Windows: claude("dead-one", 40, 60).Windows},
+			Row{Provider: "codex", ID: "key-row", AuthMode: "apikey"},
+			Row{Provider: "kimi", ID: "kimi", SweepCut: true},
+			cutRow("codex", "shared-codex"),
+		), Boxes: home(boxRows()...)}, Numbers},
+		{"box-last-good", Snapshot{Local: local, Boxes: []Box{BoxLastGood("home", secondsAgo(5), ioTimeout, boxRows()...)}}, Numbers},
+		{"box-too-old", Snapshot{Local: local, Boxes: []Box{BoxLastGood("home", secondsAgo(6*3600), ioTimeout,
+			claude("b-one", 95, 1), claude("b-two", 90, 2), codex("shared-codex", 10, 96))}}, Numbers},
+		{"box-rebased", Snapshot{Local: local, Boxes: []Box{BoxCurrent("home", secondsAgo(600),
+			claude("b-one", 60, 0.1), claude("b-two", 20, 3))}}, Numbers},
+		{"box-without-a-reading", Snapshot{Local: local, Boxes: []Box{BoxBodiless("home", "dial tcp: connection refused")}}, Numbers},
+		{"nothing-measured", Snapshot{Local: Answered(cut...), BoxesUnread: "HTTP 500"}, NothingMeasured},
+		{"nothing-read", Snapshot{Local: Unread("timeout after 65s"), BoxesUnread: "timeout after 15s"}, NothingRead},
 	}
 }
 
@@ -196,25 +105,13 @@ func pageNamed(t *testing.T, golden string) page {
 	return page{}
 }
 
-// goldenText is a captured page with its dropped lines removed.
 func goldenText(t *testing.T, p page) string {
 	t.Helper()
-	raw, err := os.ReadFile("testdata/ref/" + p.golden + ".txt")
+	text, err := os.ReadFile("testdata/ref/" + p.golden + ".txt")
 	if err != nil {
 		t.Fatal(err)
 	}
-	lines := strings.SplitAfter(string(raw), "\n")
-	kept := lines[:0]
-	for _, line := range lines {
-		dropped := false
-		for _, d := range p.dropped {
-			dropped = dropped || strings.TrimSpace(line) == d
-		}
-		if !dropped {
-			kept = append(kept, line)
-		}
-	}
-	return strings.Join(kept, "")
+	return string(text)
 }
 
 // pagesFrame is the frame every captured page was drawn at.

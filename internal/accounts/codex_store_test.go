@@ -590,67 +590,23 @@ func TestCodexStoreRollbackIsAtomicForConcurrentReaders(t *testing.T) {
 	}
 }
 
-func TestCodexStoreRejectsAccountIdentifierThatWouldCreateHiddenState(t *testing.T) {
-	store := CodexStore{Dir: t.TempDir()}
-	account := StoredCodexAccount{
-		Email:    ".hidden@example.com",
-		Provider: ProviderCodex,
-		Auth: CodexAuthFile{
-			AuthMode:     "apikey",
-			OpenAIAPIKey: "sk-test",
-		},
-	}
-
-	if err := store.SaveStored(account); err == nil {
-		t.Fatal("hidden account identifier was accepted")
-	}
-	entries, err := os.ReadDir(store.Dir)
-	if err != nil && !os.IsNotExist(err) {
-		t.Fatal(err)
-	}
-	if len(entries) != 0 {
-		t.Fatalf("hidden account identifier created %d directory entries", len(entries))
-	}
-}
-
+// a_b never overwrites the login of a+b, which has the same file name, and no
+// name makes a hidden file.
 func TestCodexStoreRejectsDistinctIdentifiersWithSameStorageKey(t *testing.T) {
 	store := CodexStore{Dir: t.TempDir()}
-	first := StoredCodexAccount{
-		Email:    "a+b@example.com",
-		Provider: ProviderCodex,
-		Auth: CodexAuthFile{
-			AuthMode:     "apikey",
-			OpenAIAPIKey: "sk-first",
-		},
+	save := func(name, key string) error {
+		return store.SaveStored(StoredCodexAccount{Email: name, Provider: ProviderCodex, Auth: CodexAuthFile{AuthMode: "apikey", OpenAIAPIKey: key}})
 	}
-	second := StoredCodexAccount{
-		Email:    "a_b@example.com",
-		Provider: ProviderCodex,
-		Auth: CodexAuthFile{
-			AuthMode:     "apikey",
-			OpenAIAPIKey: "sk-second",
-		},
-	}
-	if emailToFilename(first.Email) != emailToFilename(second.Email) {
-		t.Fatal("test identifiers no longer reproduce the legacy storage-key collision")
-	}
-	if err := store.SaveStored(first); err != nil {
+	if err := save("a+b@example.com", "sk-first"); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.SaveStored(second); err == nil {
-		t.Fatal("distinct account identifier overwrote an existing storage key")
+	for _, name := range []string{"a_b@example.com", ".hidden@example.com"} {
+		if err := save(name, "sk-second"); err == nil {
+			t.Errorf("%s was accepted", name)
+		}
 	}
-
-	stored, ok, err := store.FindStored(first.Email)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !ok || stored.Email != first.Email || stored.Auth.OpenAIAPIKey != "sk-first" {
-		t.Fatalf("original account was not preserved: %+v", stored)
-	}
-	if _, ok, err := store.FindStored(second.Email); err != nil {
-		t.Fatal(err)
-	} else if ok {
-		t.Fatal("colliding identifier resolved to a different stored account")
+	stored, err := store.ListStored()
+	if err != nil || len(stored) != 1 || stored[0].Email != "a+b@example.com" || stored[0].Auth.OpenAIAPIKey != "sk-first" {
+		t.Fatalf("the store holds %+v (%v), want the first one alone", stored, err)
 	}
 }

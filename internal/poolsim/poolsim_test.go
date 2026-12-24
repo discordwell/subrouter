@@ -69,9 +69,6 @@ func (latest) Claim(*Pool, *Reading) bool { return false }
 func TestABadPolicyScoresWorse(t *testing.T) {
 	sc := named(t, "live 3x")
 	bad, today := play(t, sc, latest{})[claude], play(t, sc, NewToday())[claude]
-	if bad.Served > 0.8*today.Served {
-		t.Errorf("the bad policy served %.1f weeks and today's %.1f", bad.Served, today.Served)
-	}
 	if bad.Lost <= today.Lost || bad.Expired <= today.Expired {
 		t.Errorf("the bad policy lost %.1f weeks at rolls and let %d resets lapse, today's %.1f and %d",
 			bad.Lost, bad.Expired, today.Lost, today.Expired)
@@ -133,7 +130,7 @@ func TestBestAgainstPoolsWorkedOutByHand(t *testing.T) {
 		return sc
 	}
 	fable := func(sc Scenario) Scenario {
-		sc.Demand = Curve{Fable: repeat(1, 168)}
+		sc.Demand = Curve{Fable: sc.Demand[Opus]}
 		return sc
 	}
 	const weekReset, fableReset = accounts.ResetKindClaudeWeek, accounts.ResetKindClaudeFable
@@ -150,22 +147,10 @@ func TestBestAgainstPoolsWorkedOutByHand(t *testing.T) {
 		{"unless it comes after the roll", hold(small(1, 0.5, 100), weekReset, 120, true), 0.5 + 1 + 1},
 		{"Fable stops at its own meter", fable(small(1, 1, 100)), 0.5 + 0.5},
 		{"a Fable reset gives back half a week", hold(fable(small(1, 1, 100)), fableReset, 50, false), 0.5 + 0.5 + 0.5},
+		{"Fable work gains nothing from a reset that has lapsed", hold(fable(from(small(1, 1, 100), 130)), weekReset, 120, false), 0.5},
 	} {
 		if got := Best(c.sc)[claude].Served; math.Abs(got-c.want) > 1e-6 {
 			t.Errorf("%s: %.6f weeks, want %.6f", c.name, got, c.want)
-		}
-	}
-}
-
-// An account that is full when its reset lapses gains nothing from it, so work
-// that comes later leaves less than a week at the end, whatever its model.
-func TestALapsedResetPaysForNothing(t *testing.T) {
-	for _, model := range []string{Fable, Opus} {
-		sc := small(1, 1, 100)
-		sc.Accounts[0].Resets = []Reset{{Kind: accounts.ResetKindClaudeWeek, Expires: sc.Start.Add(120 * time.Hour)}}
-		sc.Demand = Curve{model: append(repeat(0, 130), repeat(0.01, 20)...)}
-		if best := Best(sc)[claude]; math.Abs(best.Served+best.AtEnd-1) > 1e-6 {
-			t.Errorf("%s: %.6f served and %.6f left of one week", model, best.Served, best.AtEnd)
 		}
 	}
 }

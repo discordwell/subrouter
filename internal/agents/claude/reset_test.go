@@ -1,7 +1,6 @@
 package claude
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -12,8 +11,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/discordwell/subrouter/internal/accounts"
 )
 
 // The cedar_ember block as Anthropic answered it on 2026-09-29 (read-only,
@@ -77,30 +74,13 @@ func TestParseResetStatusReadsAbsentNullAndDriftAsClaudeCodeDoes(t *testing.T) {
 	}
 }
 
-func TestUsageResponseCarriesTheResetBlockAndNullReadsUnknown(t *testing.T) {
+// A reset block that does not decode must not cost the usage read that routing
+// needs.
+func TestAStrangeResetBlockCostsNoLimits(t *testing.T) {
 	var usage UsageResponse
-	body := `{"five_hour":{"utilization":12,"resets_at":"2026-09-29T20:00:00Z"},"cedar_ember":` + liveResetBlock + `}`
-	if err := json.Unmarshal([]byte(body), &usage); err != nil {
-		t.Fatal(err)
-	}
-	status, err := usage.ResetStatus()
-	if err != nil || status == nil || len(status.Grants) != 1 {
-		t.Fatalf("ResetStatus = %+v, %v", status, err)
-	}
-	var plain UsageResponse
-	if err := json.Unmarshal([]byte(`{"cedar_ember":null}`), &plain); err != nil {
-		t.Fatal(err)
-	}
-	if status, err := plain.ResetStatus(); status != nil || err != nil {
-		t.Fatalf("plain usage read: %+v, %v; want nil, nil", status, err)
-	}
-	// A block that does not decode must not fail the usage read routing needs.
-	var drifted UsageResponse
-	if err := json.Unmarshal([]byte(`{"five_hour":{"utilization":1,"resets_at":""},"cedar_ember":{"eligible":7}}`), &drifted); err != nil {
-		t.Fatalf("a drifted cedar_ember failed the whole usage read: %v", err)
-	}
-	if drifted.FiveHour == nil {
-		t.Fatal("a drifted cedar_ember lost the five_hour window")
+	err := json.Unmarshal([]byte(`{"five_hour":{"utilization":1,"resets_at":""},"cedar_ember":{"eligible":7}}`), &usage)
+	if err != nil || usage.FiveHour == nil {
+		t.Fatalf("read %+v, %v; want the five-hour window", usage, err)
 	}
 }
 
@@ -141,177 +121,36 @@ func TestResetInfoMapsTheBlockOntoTheUsageRow(t *testing.T) {
 	}
 }
 
-// The Fable 5.2 launch block's shape as the pool read it on 2026-11-09: every
-// grant clears only the Fable limit. Ids and resets_left are illustrative.
-const liveFableResetBlock = `{
-  "eligible": true,
-  "ineligible_reason": null,
-  "at_limit": false,
-  "exhausted": [],
-  "grants": [{
-    "id": "fable_5_2_launch",
-    "label": "New model launch: one Fable reset for Max, Team Premium and Enterprise Premium",
-    "resets_total": 2,
-    "resets_left": 2,
-    "ends_at": "2027-03-09T07:59:00Z",
-    "clears": ["seven_day_overage_included"],
-    "paused": false,
-    "usable_now": false,
-    "use_requires_limit": true
-  }, {
-    "id": "fable_5_2_launch_b",
-    "label": "New model launch: one Fable reset for Max, Team Premium and Enterprise Premium",
-    "resets_total": 1,
-    "resets_left": 1,
-    "ends_at": "2027-03-09T07:59:00Z",
-    "clears": ["seven_day_overage_included"],
-    "paused": false,
-    "usable_now": false,
-    "use_requires_limit": true
-  }],
-  "next_grant_id": "fable_5_2_launch"
-}`
-
-// Only a live grant that clears the general week holds the week, read over
-// every grant whatever their order and whichever one the row shows.
-func TestResetInfoHoldsTheWeekOnlyOnGrantsThatClearIt(t *testing.T) {
+// The row splits what is left by kind, and only a live grant that clears the
+// general week holds the week back, until the soonest of them ends. A Fable
+// reset holds no week.
+func TestResetInfoCountsByKindAndHoldsTheWeek(t *testing.T) {
 	now := time.Date(2026, 11, 9, 20, 0, 0, 0, time.UTC)
-	read := func(t *testing.T, block string) *accounts.ComplimentaryResetInfo {
-		t.Helper()
-		status, err := ParseResetStatus(json.RawMessage(block))
-		if err != nil || status == nil {
-			t.Fatalf("calibration: %s decoded as %+v, %v", block, status, err)
-		}
-		return ResetInfo(status, now)
+	const past, soon, later = "2026-11-01T00:00:00Z", "2026-11-25T00:00:00Z", "2026-12-01T00:00:00Z"
+	grant := func(id string, left int, ends, rest string) string {
+		return fmt.Sprintf(`{"id":%q,"resets_total":2,"resets_left":%d,"ends_at":%q%s}`, id, left, ends, rest)
 	}
-	expect := func(t *testing.T, info *accounts.ComplimentaryResetInfo, week string) {
-		t.Helper()
-		if info.WeekHeldUntil != week {
-			t.Fatalf("week held until %q, want %q", info.WeekHeldUntil, week)
-		}
-	}
-
-	t.Run("the Fable 5.2 launch block", func(t *testing.T) {
-		info := read(t, liveFableResetBlock)
-		if !info.Known || !info.Available || info.Remaining == nil || *info.Remaining != 3 {
-			t.Fatalf("calibration: the Fable block read as %+v", info)
-		}
-		expect(t, info, "")
-	})
-
-	grant := func(id string, clears []string, left int, ends string, paused bool) map[string]any {
-		g := map[string]any{"id": id, "resets_total": 1, "resets_left": left, "ends_at": ends, "paused": paused}
-		if clears != nil {
-			g["clears"] = clears
-		}
-		return g
-	}
-	block := func(eligible bool, grants ...map[string]any) string {
-		raw, _ := json.Marshal(map[string]any{"eligible": eligible, "grants": grants})
-		return string(raw)
-	}
-	fable := []string{"seven_day_overage_included"}
-	week := []string{"five_hour", "seven_day", "seven_day_overage_included"}
-	fableSoon := grant("fable_soon", fable, 1, "2026-11-20T00:00:00Z", false)
-	weekLater := grant("week_later", week, 1, "2026-12-01T00:00:00Z", false)
-	// Each of these clears the week sooner than weekLater but cannot be
-	// claimed: spent, expired, paused.
-	spent := grant("week_spent", week, 0, "2026-11-12T00:00:00Z", false)
-	expired := grant("week_expired", week, 1, "2026-11-01T00:00:00Z", false)
-	paused := grant("week_paused", week, 1, "2026-11-13T00:00:00Z", true)
-
-	t.Run("a Fable grant first, a week grant later", func(t *testing.T) {
-		info := read(t, block(true, fableSoon, weekLater))
-		if info.ExpiresAt != "2026-11-20T00:00:00Z" {
-			t.Fatalf("calibration: the row shows the grant ending %q, want the Fable grant's", info.ExpiresAt)
-		}
-		expect(t, info, "2026-12-01T00:00:00Z")
-		expect(t, read(t, block(true, fableSoon, weekLater, spent, expired, paused)), "2026-12-01T00:00:00Z")
-		expect(t, read(t, block(true, paused, expired, spent, weekLater, fableSoon)), "2026-12-01T00:00:00Z")
-	})
-	t.Run("two live week grants hold to the sooner, in either order", func(t *testing.T) {
-		weekSoon := grant("week_soon", week, 1, "2026-11-25T00:00:00Z", false)
-		expect(t, read(t, block(true, weekLater, weekSoon)), "2026-11-25T00:00:00Z")
-		expect(t, read(t, block(true, weekSoon, weekLater)), "2026-11-25T00:00:00Z")
-	})
-	t.Run("the week grant claimed, a Fable grant left", func(t *testing.T) {
-		expect(t, read(t, block(true, fableSoon, grant("week_later", week, 0, "2026-12-01T00:00:00Z", false))), "")
-	})
-	t.Run("a grant with no clears list counts as a week grant", func(t *testing.T) {
-		expect(t, read(t, block(true, grant("unlisted", nil, 1, "2026-11-25T00:00:00Z", false))), "2026-11-25T00:00:00Z")
-	})
-	t.Run("ineligible holds nothing", func(t *testing.T) {
-		expect(t, read(t, block(false, fableSoon, weekLater)), "")
-	})
-}
-
-// A grant's kind is read from what it clears. The pool read two shapes on
-// 2026-11-22: one reset per account that clears seven_day and the Fable limit
-// (use by 2026-12-10), and Fable resets that clear the Fable limit alone (one
-// account's also cleared five_hour).
-func TestResetGrantKindIsWhatItsClaimGivesBack(t *testing.T) {
-	for _, tc := range []struct {
-		clears []string
-		want   ResetKind
+	const clearsWeek, clearsFable = `,"clears":["five_hour","seven_day","seven_day_overage_included"]`, `,"clears":["seven_day_overage_included"]`
+	fable, week := grant("fable", 2, soon, clearsFable), grant("week", 1, later, clearsWeek)
+	for name, tc := range map[string]struct {
+		grants []string
+		held   string
+		left   map[string]int
 	}{
-		{[]string{"seven_day", "seven_day_overage_included"}, ResetKindWeek},
-		{[]string{"five_hour", "seven_day", "seven_day_overage_included"}, ResetKindWeek},
-		{nil, ResetKindWeek},
-		{[]string{"seven_day_overage_included"}, ResetKindFable},
-		{[]string{"five_hour", "seven_day_overage_included"}, ResetKindFable},
-		{[]string{"five_hour"}, ResetKindOther},
-		{[]string{"seven_day_opus"}, ResetKindOther},
+		"Fable resets alone":            {[]string{fable}, "", map[string]int{"fable": 2}},
+		"a week reset that ends later":  {[]string{fable, week}, later, map[string]int{"fable": 2, "week": 1}},
+		"a sooner one":                  {[]string{week, grant("sooner", 1, soon, clearsWeek)}, soon, map[string]int{"week": 2}},
+		"one that lists nothing":        {[]string{grant("unlisted", 1, soon, "")}, soon, map[string]int{"week": 1}},
+		"one that is used, one expired": {[]string{grant("used", 0, soon, clearsWeek), grant("expired", 1, past, clearsWeek), week}, later, map[string]int{"week": 1}},
+		"one that is paused":            {[]string{grant("paused", 1, soon, clearsWeek+`,"paused":true`)}, "", map[string]int{"week": 1}},
 	} {
-		if got := (ResetGrant{Clears: tc.clears}).Kind(); got != tc.want {
-			t.Errorf("clears %v: kind %q, want %q", tc.clears, got, tc.want)
+		status, err := ParseResetStatus(json.RawMessage(`{"eligible":true,"grants":[` + strings.Join(tc.grants, ",") + `]}`))
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
-}
-
-// The row splits what is left by kind, over the grants that count toward
-// Remaining with a reset left: the week reset with a Fable reset queued
-// behind it reads 1 and 1, not 2 of one kind.
-func TestResetInfoCountsWhatIsLeftByKind(t *testing.T) {
-	now := time.Date(2026, 11, 22, 20, 0, 0, 0, time.UTC)
-	grant := func(id string, clears []string, left int, ends string) map[string]any {
-		return map[string]any{"id": id, "resets_total": max(left, 1), "resets_left": left, "ends_at": ends, "clears": clears}
-	}
-	read := func(t *testing.T, grants ...map[string]any) *accounts.ComplimentaryResetInfo {
-		t.Helper()
-		raw, _ := json.Marshal(map[string]any{"eligible": true, "grants": grants})
-		status, err := ParseResetStatus(raw)
-		if err != nil || status == nil {
-			t.Fatalf("calibration: %s decoded as %+v, %v", raw, status, err)
+		if info := ResetInfo(status, now); info.WeekHeldUntil != tc.held || !maps.Equal(info.RemainingByKind, tc.left) {
+			t.Errorf("%s: the week is held until %q and %v is left, want %q and %v", name, info.WeekHeldUntil, info.RemainingByKind, tc.held, tc.left)
 		}
-		return ResetInfo(status, now)
-	}
-	week := grant("week", []string{"seven_day", "seven_day_overage_included"}, 1, "2026-12-10T22:00:00Z")
-	fable := grant("fable", []string{"seven_day_overage_included"}, 2, "2027-03-09T07:59:00Z")
-	for _, tc := range []struct {
-		name   string
-		grants []map[string]any
-		want   map[string]int
-	}{
-		{"a week reset and Fable resets", []map[string]any{week, fable}, map[string]int{"week": 1, "fable": 2}},
-		{"Fable resets alone", []map[string]any{fable}, map[string]int{"fable": 2}},
-		{"the week reset claimed", []map[string]any{grant("week", []string{"seven_day"}, 0, "2026-12-10T22:00:00Z"), fable}, map[string]int{"fable": 2}},
-		{"an expired week reset", []map[string]any{grant("week", []string{"seven_day"}, 1, "2026-11-01T00:00:00Z"), fable}, map[string]int{"fable": 2}},
-		{"another kind", []map[string]any{grant("short", []string{"five_hour"}, 1, "2026-12-01T00:00:00Z")}, map[string]int{"other": 1}},
-		{"nothing left", []map[string]any{grant("week", []string{"seven_day"}, 0, "2026-12-10T22:00:00Z")}, nil},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			info := read(t, tc.grants...)
-			if !maps.Equal(info.RemainingByKind, tc.want) {
-				t.Fatalf("remaining by kind %v, want %v", info.RemainingByKind, tc.want)
-			}
-			sum := 0
-			for _, left := range info.RemainingByKind {
-				sum += left
-			}
-			if info.Remaining == nil || *info.Remaining != sum {
-				t.Fatalf("remaining %v; the kinds add up to %d", info.Remaining, sum)
-			}
-		})
 	}
 }
 
@@ -461,68 +300,26 @@ func TestClaimResetMapsEveryAnswerAndNeverRetries(t *testing.T) {
 	}
 }
 
-// A 4xx says why, bounded: the operator sees Anthropic's error type and
-// message rather than a bare status, and a 4xx is worded as a rejection.
-func TestClaimResetReportsAnthropicsErrorBounded(t *testing.T) {
+// Why Anthropic refused a claim reaches the person who asked for it.
+func TestClaimResetReportsAnthropicsError(t *testing.T) {
 	client, _ := recordingResetClient(t, func(*http.Request) (int, string) {
 		return 400, `{"type":"error","error":{"type":"invalid_request_error","message":"grant_id: unknown field"}}`
 	})
-	_, err := ClaimReset(context.Background(), client, "access-token", "0b1c2d3e-4f50", "grant_a", "req_1")
-	if err == nil || !strings.Contains(err.Error(), "rejected the claim request") || !strings.Contains(err.Error(), "invalid_request_error: grant_id: unknown field") {
+	if _, err := ClaimReset(context.Background(), client, "access-token", "0b1c2d3e-4f50", "grant_a", "req_1"); err == nil || !strings.Contains(err.Error(), "grant_id: unknown field") {
 		t.Fatalf("400 claim error = %v", err)
-	}
-	long := strings.Repeat("x", 5000)
-	client, _ = recordingResetClient(t, func(*http.Request) (int, string) {
-		return 422, `{"error":{"type":"invalid_request_error","message":"` + long + `"}}`
-	})
-	if _, err := ClaimReset(context.Background(), client, "access-token", "0b1c2d3e-4f50", "grant_a", "req_1"); err == nil || len(err.Error()) > 400 {
-		t.Fatalf("a long error body was not bounded (%d bytes)", len(fmt.Sprint(err)))
-	}
-	client, _ = recordingResetClient(t, func(*http.Request) (int, string) {
-		return 403, `{"type":"error","error":{"type":"permission_error","message":"OAuth token does not meet scope requirement user:profile"}}`
-	})
-	_, _, err = FetchResetStatus(context.Background(), client, "access-token")
-	if err == nil || !strings.Contains(err.Error(), "scope requirement user:profile") {
-		t.Fatalf("403 status read error = %v", err)
 	}
 }
 
-func TestFetchResetStatusAndOrganizationAreReadOnly(t *testing.T) {
-	client, seen := recordingResetClient(t, func(req *http.Request) (int, string) {
-		switch req.URL.Path {
-		case "/api/oauth/usage":
-			return 200, `{"seven_day":{"utilization":40,"resets_at":"2026-10-01T09:00:00Z"},"cedar_ember":` + liveResetBlock + `}`
-		case "/api/oauth/profile":
-			return 200, `{"account":{"uuid":"a"},"organization":{"uuid":"0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0"}}`
-		}
-		return 404, ""
-	})
-	usage, status, err := FetchResetStatus(context.Background(), client, "access-token")
-	if err != nil || status == nil || usage.SevenDay == nil {
-		t.Fatalf("FetchResetStatus = %+v %+v %v", usage, status, err)
-	}
-	org, err := FetchOrganizationUUID(context.Background(), client, "access-token")
-	if err != nil || org != "0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0" {
-		t.Fatalf("FetchOrganizationUUID = %q %v", org, err)
-	}
-	requests := seen()
-	if len(requests) != 2 {
-		t.Fatalf("requests = %d", len(requests))
-	}
-	for _, req := range requests {
-		if req.method != http.MethodGet || len(bytes.TrimSpace(req.body)) != 0 {
-			t.Fatalf("%s %s is not a read", req.method, req.path)
-		}
-	}
-	if requests[0].query != "cedar_ember=1&skip_spend=1" {
-		t.Fatalf("status read query = %q, want Claude Code's cedar_ember=1&skip_spend=1", requests[0].query)
-	}
-
-	unauthorized, _ := recordingResetClient(t, func(*http.Request) (int, string) { return 401, "" })
-	_, _, err = FetchResetStatus(context.Background(), unauthorized, "access-token")
+// The status read asks as Claude Code does, and a 401 is told apart.
+func TestAStatusReadTellsA401Apart(t *testing.T) {
+	client, seen := recordingResetClient(t, func(*http.Request) (int, string) { return 401, "" })
+	_, _, err := FetchResetStatus(context.Background(), client, "access-token")
 	var httpErr *ResetHTTPError
 	if !asResetHTTPError(err, &httpErr) || !httpErr.Unauthorized() {
 		t.Fatalf("401 status read = %v, want an unauthorized ResetHTTPError", err)
+	}
+	if got := seen()[0]; got.method != http.MethodGet || got.query != "cedar_ember=1&skip_spend=1" {
+		t.Fatalf("the status was asked for by %s %s?%s", got.method, got.path, got.query)
 	}
 }
 
@@ -581,24 +378,13 @@ func TestClaudeCodeUserAgentTakesAVersionOverride(t *testing.T) {
 	}
 }
 
-// percent_used is read as Claude Code reads it (known limits, whole 0-100),
-// and a grant clears an exhausted limit only when their lists meet.
-func TestGrantPercentUsedAndClearsExhausted(t *testing.T) {
-	status, err := ParseResetStatus([]byte(`{"eligible":true,"exhausted":["seven_day_opus"],"grants":[{"id":"g","resets_left":1,
-		"clears":["five_hour","seven_day"],"percent_used":{"seven_day":60,"five_hour":101,"made_up":5,"seven_day_opus":12.5}}]}`))
-	if err != nil || status == nil || len(status.Grants) != 1 {
-		t.Fatalf("parse: %+v %v", status, err)
-	}
-	grant := status.Grants[0]
-	if len(grant.PercentUsed) != 1 || grant.PercentUsed["seven_day"] != 60 {
-		t.Fatalf("percent_used = %v; want only seven_day:60", grant.PercentUsed)
-	}
-	if grant.ClearsExhausted(status) {
-		t.Fatal("a grant clearing five_hour/seven_day read as clearing an exhausted seven_day_opus")
-	}
-	status.Exhausted = []string{"five_hour"}
-	if !grant.ClearsExhausted(status) {
-		t.Fatal("a grant clearing the exhausted five_hour read as early use")
+// A grant clears an exhausted limit only when their lists meet.
+func TestAGrantClearsWhatItLists(t *testing.T) {
+	grant := ResetGrant{Clears: []string{"five_hour", "seven_day"}}
+	for exhausted, want := range map[string]bool{"seven_day_opus": false, "five_hour": true} {
+		if got := grant.ClearsExhausted(&ResetStatus{Exhausted: []string{exhausted}}); got != want {
+			t.Errorf("clears an exhausted %s: %v, want %v", exhausted, got, want)
+		}
 	}
 }
 

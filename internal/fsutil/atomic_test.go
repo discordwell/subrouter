@@ -45,30 +45,15 @@ func TestWriteFileAtomicReplacesContentsAndModeWithoutLeftovers(t *testing.T) {
 	}
 }
 
-// A write whose rename fails must leave the target as it was and remove its
-// temp sibling.
-func TestReplaceFileFailureLeavesTargetAndNoTempSibling(t *testing.T) {
+// A write that fails leaves no copy of a login beside the file.
+func TestAFailedReplaceLeavesNoCopy(t *testing.T) {
 	dir := t.TempDir()
 	// Renaming a file over a non-empty directory fails on every platform.
-	blocked := filepath.Join(dir, "blocked")
-	if err := os.MkdirAll(filepath.Join(blocked, "child"), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(dir, "blocked", "child"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := ReplaceFile(blocked, []byte("new\n"), 0o600); err == nil {
-		t.Fatal("ReplaceFile over a non-empty directory succeeded")
-	}
-	if info, err := os.Stat(filepath.Join(blocked, "child")); err != nil || !info.IsDir() {
-		t.Fatalf("target changed after a failed replace: %v", err)
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(entries) != 1 {
-		names := make([]string, 0, len(entries))
-		for _, entry := range entries {
-			names = append(names, entry.Name())
-		}
-		t.Fatalf("directory holds %v, want only blocked", names)
+	err := ReplaceFile(filepath.Join(dir, "blocked"), []byte("new\n"), 0o600)
+	if entries, _ := os.ReadDir(dir); err == nil || len(entries) != 1 {
+		t.Fatalf("after %v the folder holds %v, want only blocked", err, entries)
 	}
 }

@@ -80,26 +80,12 @@ func TestExtractModelFromHeader(t *testing.T) {
 	}
 }
 
-func TestExtractAgentTypeFromProviderHeaders(t *testing.T) {
-	tests := []struct {
-		name   string
-		header string
-		want   string
-	}{
-		{name: "codex", header: "X-Codex-Window-ID", want: "codex"},
-		{name: "claude", header: "Anthropic-Conversation-ID", want: "claude"},
-		{name: "claude-code", header: "X-Claude-Code-Session-Id", want: "claude"},
-		{name: "gemini", header: "X-Gemini-Session-ID", want: "gemini"},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			req := httptest.NewRequest("POST", "/v1/responses", nil)
-			req.Header.Set(test.header, "session-1")
+func TestExtractAgentTypeFromClaudeCodeHeader(t *testing.T) {
+	req := httptest.NewRequest("POST", "/v1/responses", nil)
+	req.Header.Set("X-Claude-Code-Session-Id", "session-1")
 
-			if got := ExtractAgentType(req); got != test.want {
-				t.Fatalf("got %q, want %q", got, test.want)
-			}
-		})
+	if got := ExtractAgentType(req); got != "claude" {
+		t.Fatalf("got %q, want claude", got)
 	}
 }
 

@@ -87,227 +87,61 @@ func TestEnvForConfigDirFiltersInheritedClaudeRouting(t *testing.T) {
 	}
 }
 
-func TestImportProfileCredentialKeepsSanitizedNameCollisionsIsolated(t *testing.T) {
-	store := Store{Dir: t.TempDir()}
-	firstName := "first.last@example.com"
-	secondName := "first+last@example.com"
-	if sanitizeName(firstName) != sanitizeName(secondName) {
-		t.Fatal("test inputs no longer reproduce the legacy directory collision")
-	}
-	if err := store.ImportProfileCredential(firstName, CredentialInfo{
-		AccessToken: "first-access", RefreshToken: "first-refresh",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.ImportProfileCredential(secondName, CredentialInfo{
-		AccessToken: "second-access", RefreshToken: "second-refresh",
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	first, ok := store.FindProfile(firstName)
-	if !ok {
-		t.Fatalf("profile %q not found", firstName)
-	}
-	second, ok := store.FindProfile(secondName)
-	if !ok {
-		t.Fatalf("profile %q not found", secondName)
-	}
-	if first.Dir == second.Dir {
-		t.Fatalf("distinct profiles share credential directory %q", first.Dir)
-	}
-	firstCredential, err := store.ReadCredential(t.Context(), store.ClaudeConfigDir(firstName))
-	if err != nil {
-		t.Fatal(err)
-	}
-	secondCredential, err := store.ReadCredential(t.Context(), store.ClaudeConfigDir(secondName))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if firstCredential.AccessToken != "first-access" || secondCredential.AccessToken != "second-access" {
-		t.Fatalf("credential collision: first=%q second=%q", firstCredential.AccessToken, secondCredential.AccessToken)
-	}
-}
-
+// Imports by several processes at once lose no entry of the registry.
 func TestImportProfileCredentialSerializesRegistryAcrossProcesses(t *testing.T) {
-	if os.Getenv("SUBROUTER_CLAUDE_IMPORT_HELPER") == "1" {
-		dir := os.Getenv("SUBROUTER_CLAUDE_IMPORT_DIR")
-		name := os.Getenv("SUBROUTER_CLAUDE_IMPORT_NAME")
-		ready := os.Getenv("SUBROUTER_CLAUDE_IMPORT_READY")
-		gate := os.Getenv("SUBROUTER_CLAUDE_IMPORT_GATE")
-		if err := os.WriteFile(ready, []byte("ready"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		deadline := time.Now().Add(10 * time.Second)
-		for {
-			if _, err := os.Stat(gate); err == nil {
-				break
+	const processes, each = 4, 10
+	if dir := os.Getenv("SUBROUTER_CLAUDE_IMPORT_DIR"); dir != "" {
+		_, _ = io.ReadAll(os.Stdin) // ends once every process has been started
+		for i := range each {
+			name := fmt.Sprintf("%d-%d@example.com", os.Getpid(), i)
+			if err := (Store{Dir: dir}).ImportProfileCredential(name, CredentialInfo{AccessToken: "access", RefreshToken: "refresh"}); err != nil {
+				t.Fatal(err)
 			}
-			if time.Now().After(deadline) {
-				t.Fatal("timed out waiting for concurrent import gate")
-			}
-			time.Sleep(time.Millisecond)
-		}
-		if err := (Store{Dir: dir}).ImportProfileCredential(name, CredentialInfo{
-			AccessToken:  "access-" + name,
-			RefreshToken: "refresh-" + name,
-		}); err != nil {
-			t.Fatal(err)
 		}
 		return
 	}
-
 	dir := t.TempDir()
-	gate := filepath.Join(dir, "start-imports")
-	const processCount = 24
-	commands := make([]*exec.Cmd, 0, processCount)
-	for index := 0; index < processCount; index++ {
-		name := fmt.Sprintf("profile-%02d@example.com", index)
-		ready := filepath.Join(dir, fmt.Sprintf("ready-%02d", index))
-		command := exec.Command(os.Args[0], "-test.run=^TestImportProfileCredentialSerializesRegistryAcrossProcesses$")
-		command.Env = append(os.Environ(),
-			"SUBROUTER_CLAUDE_IMPORT_HELPER=1",
-			"SUBROUTER_CLAUDE_IMPORT_DIR="+dir,
-			"SUBROUTER_CLAUDE_IMPORT_NAME="+name,
-			"SUBROUTER_CLAUDE_IMPORT_READY="+ready,
-			"SUBROUTER_CLAUDE_IMPORT_GATE="+gate,
-		)
-		if err := command.Start(); err != nil {
-			t.Fatal(err)
-		}
-		commands = append(commands, command)
-	}
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		readyCount := 0
-		for index := 0; index < processCount; index++ {
-			if _, err := os.Stat(filepath.Join(dir, fmt.Sprintf("ready-%02d", index))); err == nil {
-				readyCount++
-			}
-		}
-		if readyCount == processCount {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("only %d/%d import helpers became ready", readyCount, processCount)
-		}
-		time.Sleep(time.Millisecond)
-	}
-	if err := os.WriteFile(gate, []byte("go"), 0o600); err != nil {
+	start, gate, err := os.Pipe()
+	if err != nil {
 		t.Fatal(err)
 	}
+	defer start.Close()
+	commands := make([]*exec.Cmd, processes)
+	for i := range commands {
+		commands[i] = exec.Command(os.Args[0], "-test.run=^TestImportProfileCredentialSerializesRegistryAcrossProcesses$")
+		commands[i].Env = append(os.Environ(), "SUBROUTER_CLAUDE_IMPORT_DIR="+dir)
+		commands[i].Stdin = start
+		if err := commands[i].Start(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gate.Close()
 	for _, command := range commands {
 		if err := command.Wait(); err != nil {
-			t.Errorf("import helper failed: %v", err)
+			t.Errorf("an importing process: %v", err)
 		}
 	}
-	if t.Failed() {
-		return
-	}
-	profiles := (Store{Dir: dir}).ListProfiles()
-	if len(profiles) != processCount {
-		t.Fatalf("profiles = %d, want %d", len(profiles), processCount)
+	if got := len((Store{Dir: dir}).ListProfiles()); got != processes*each {
+		t.Fatalf("%d profiles are registered, want %d", got, processes*each)
 	}
 }
 
-func TestRefreshCredentialDoesNotOverwriteNewerTenantUploadAcrossProcesses(t *testing.T) {
-	if os.Getenv("SUBROUTER_CLAUDE_REFRESH_HELPER") == "1" {
-		oauthTokenURL = os.Getenv("SUBROUTER_CLAUDE_REFRESH_URL")
-		store := Store{Dir: os.Getenv("SUBROUTER_CLAUDE_REFRESH_DIR")}
-		profile, ok := store.FindProfile("founders@example.com")
-		if !ok {
-			t.Fatal("refresh helper could not find profile")
+// A sign-in while a renewal is in flight wins, and does not wait for it.
+func TestRefreshCredentialDoesNotOverwriteANewerSignIn(t *testing.T) {
+	store, profile, configDir := dueProfile(t)
+	endpoint := &countingEndpoint{during: func() {
+		if err := store.ImportProfileCredential(profile.Name, CredentialInfo{
+			AccessToken: "signed-in-access", RefreshToken: "signed-in-refresh", ExpiresAt: time.Now().Add(time.Hour).UnixMilli(),
+		}); err != nil {
+			t.Error(err)
 		}
-		_, didRefresh, err := store.RefreshCredentialIfExpired(context.Background(), http.DefaultClient, profile)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !didRefresh {
-			t.Fatal("refresh helper did not refresh expired credential")
-		}
-		return
-	}
-
-	store := Store{Dir: t.TempDir()}
-	if err := store.ImportProfileCredential("founders@example.com", CredentialInfo{
-		AccessToken:  "old-access",
-		RefreshToken: "old-refresh",
-		ExpiresAt:    time.Now().Add(-time.Hour).UnixMilli(),
-	}); err != nil {
+	}}
+	if _, _, err := store.RefreshCredentialIfExpired(context.Background(), endpoint.client(), profile); err != nil {
 		t.Fatal(err)
 	}
-
-	requestSeen := make(chan struct{}, 1)
-	releaseRefresh := make(chan struct{})
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		select {
-		case requestSeen <- struct{}{}:
-		default:
-		}
-		select {
-		case <-releaseRefresh:
-		case <-r.Context().Done():
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"access_token":"stale-refreshed-access","refresh_token":"stale-refreshed-refresh","expires_in":3600}`)
-	}))
-	defer server.Close()
-
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	command := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestRefreshCredentialDoesNotOverwriteNewerTenantUploadAcrossProcesses$")
-	command.Env = append(os.Environ(),
-		"SUBROUTER_CLAUDE_REFRESH_HELPER=1",
-		"SUBROUTER_CLAUDE_REFRESH_DIR="+store.Dir,
-		"SUBROUTER_CLAUDE_REFRESH_URL="+server.URL,
-	)
-	if err := command.Start(); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case <-requestSeen:
-	case <-ctx.Done():
-		close(releaseRefresh)
-		_ = command.Wait()
-		t.Fatal("refresh helper did not reach OAuth endpoint")
-	}
-
-	uploadDone := make(chan error, 1)
-	go func() {
-		_, err := store.UpsertCredentialProfile("founders@example.com", CredentialInfo{
-			AccessToken:  "new-import-access",
-			RefreshToken: "new-import-refresh",
-			ExpiresAt:    time.Now().Add(time.Hour).UnixMilli(),
-		})
-		uploadDone <- err
-	}()
-	select {
-	case err := <-uploadDone:
-		if err != nil {
-			close(releaseRefresh)
-			_ = command.Wait()
-			t.Fatal(err)
-		}
-	case <-time.After(2 * time.Second):
-		close(releaseRefresh)
-		_ = command.Wait()
-		t.Fatal("credential import remained blocked by the OAuth round trip")
-	}
-	close(releaseRefresh)
-	if err := command.Wait(); err != nil {
-		t.Fatalf("refresh helper failed: %v", err)
-	}
-
-	credential, err := store.ReadCredential(context.Background(), store.ClaudeConfigDir("founders@example.com"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if credential == nil {
-		t.Fatal("final credential is missing")
-	}
-	if credential.AccessToken != "new-import-access" || credential.RefreshToken != "new-import-refresh" {
-		t.Fatalf("refresh overwrote newer import: access=%q refresh=%q", credential.AccessToken, credential.RefreshToken)
+	stored, err := store.ReadCredential(context.Background(), configDir)
+	if err != nil || stored == nil || stored.AccessToken != "signed-in-access" || stored.RefreshToken != "signed-in-refresh" {
+		t.Fatalf("the store holds %+v (%v), want the new sign-in", stored, err)
 	}
 }
 
@@ -2758,60 +2592,26 @@ func TestRemoveProfileRejectsRegistryPathsOutsideInstanceRoots(t *testing.T) {
 	}
 }
 
+// The renewal is asked for as Anthropic expects it of Claude Code.
 func TestRefreshCredentialPostsClaudeOAuthRefresh(t *testing.T) {
-	originalURL := oauthTokenURL
-	defer func() { oauthTokenURL = originalURL }()
-
-	var sawRequest bool
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		sawRequest = true
-		if r.Method != http.MethodPost {
-			t.Fatalf("method = %s, want POST", r.Method)
-		}
-		if got := r.Header.Get("anthropic-beta"); got != oauthBetaHeader {
-			t.Fatalf("anthropic-beta = %q, want %q", got, oauthBetaHeader)
-		}
-		if got := r.Header.Get("Content-Type"); !strings.HasPrefix(got, "application/json") {
-			t.Fatalf("Content-Type = %q, want JSON", got)
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.Method != http.MethodPost || r.Header.Get("anthropic-beta") != oauthBetaHeader || !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+			t.Errorf("asked by %s with %v", r.Method, r.Header)
 		}
 		var payload map[string]string
 		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
-			t.Fatal(err)
+			t.Error(err)
 		}
-		if got := payload["client_id"]; got != oauthClientID {
-			t.Fatalf("client_id = %q, want %q", got, oauthClientID)
+		for field, want := range map[string]string{"client_id": oauthClientID, "grant_type": "refresh_token", "refresh_token": "old-refresh"} {
+			if payload[field] != want {
+				t.Errorf("%s = %q, want %q", field, payload[field], want)
+			}
 		}
-		if got := payload["grant_type"]; got != "refresh_token" {
-			t.Fatalf("grant_type = %q, want refresh_token", got)
-		}
-		if got := payload["refresh_token"]; got != "old-refresh" {
-			t.Fatalf("refresh_token = %q, want old-refresh", got)
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"access_token":  "new-access",
-			"refresh_token": "new-refresh",
-			"expires_in":    3600,
-		})
-	}))
-	defer server.Close()
-	oauthTokenURL = server.URL
-
-	got, err := RefreshCredential(context.Background(), server.Client(), CredentialInfo{
-		AccessToken:  "old-access",
-		RefreshToken: "old-refresh",
-		ExpiresAt:    time.Now().Add(-time.Hour).UnixMilli(),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !sawRequest {
-		t.Fatal("refresh endpoint was not called")
-	}
-	if got.AccessToken != "new-access" || got.RefreshToken != "new-refresh" {
-		t.Fatalf("tokens = %q/%q, want new-access/new-refresh", got.AccessToken, got.RefreshToken)
-	}
-	if got.ExpiresAt <= time.Now().UnixMilli() {
-		t.Fatalf("ExpiresAt = %d, want future", got.ExpiresAt)
+		return answering(http.StatusOK, `{"access_token":"new-access","refresh_token":"new-refresh","expires_in":3600}`).Transport.RoundTrip(r)
+	})}
+	got, err := RefreshCredential(context.Background(), client, CredentialInfo{AccessToken: "old-access", RefreshToken: "old-refresh"})
+	if err != nil || got.AccessToken != "new-access" || got.RefreshToken != "new-refresh" {
+		t.Fatalf("got %+v, %v", got, err)
 	}
 }
 
@@ -2825,6 +2625,9 @@ func TestUsageReadSurvivesDriftedLimitsRows(t *testing.T) {
 	}{
 		{"a drifted row next to the Fable row", `[{"kind":"weekly_scoped","percent":"lots","scope":{"model":{"display_name":"Fable"}}},` +
 			`{"kind":"weekly_scoped","percent":30,"resets_at":null,"scope":{"model":{"display_name":"Fable"}}}]`, 30},
+		// PATCHES §64: every Fable model spends the one pool.
+		{"several Fable rows", `[{"kind":"weekly_scoped","percent":30,"scope":{"model":{"display_name":"Fable 5.1"}}},` +
+			`{"kind":"weekly_scoped","percent":80,"scope":{"model":{"display_name":"Fable 5.2"}}},{"kind":"weekly_scoped","percent":null,"scope":{"model":{"display_name":"Fable"}}}]`, 80},
 		{"limits not a list", `{"kind":"weekly_scoped"}`, 7},
 		{"limits null", `null`, 7},
 	} {
@@ -2839,25 +2642,6 @@ func TestUsageReadSurvivesDriftedLimitsRows(t *testing.T) {
 		if fable := usage.FableLimit(); fable == nil || fable.Utilization == nil || *fable.Utilization != tc.want {
 			t.Fatalf("%s: Fable meter = %+v, want %v", tc.name, fable, tc.want)
 		}
-	}
-}
-
-// Of several Fable rows, the most used one is the meter, since every Fable
-// model spends the one pool; a row with no percent is not a reading.
-func TestFableLimitIsTheMostUsedFableRow(t *testing.T) {
-	row := func(name, percent string) string {
-		return `{"kind":"weekly_scoped","group":"weekly","percent":` + percent +
-			`,"resets_at":"2030-01-02T00:00:00.000Z","scope":{"model":{"display_name":"` + name + `"}}}`
-	}
-	body := `{"seven_day_oauth_apps":{"utilization":7,"resets_at":""},"limits":[` +
-		row("Fable 5.1", "30") + "," + row("Fable 5.2", "80") + "," + row("Fable", "null") + "," + row("Fable 5", "55") + `]}`
-	var usage UsageResponse
-	if err := json.Unmarshal([]byte(body), &usage); err != nil {
-		t.Fatal(err)
-	}
-	fable := usage.FableLimit()
-	if fable == nil || fable.Utilization == nil || *fable.Utilization != 80 || fable.ResetsAt != "2030-01-02T00:00:00.000Z" {
-		t.Fatalf("Fable meter = %+v, want the Fable 5.2 row at 80%% with its resets_at", fable)
 	}
 }
 

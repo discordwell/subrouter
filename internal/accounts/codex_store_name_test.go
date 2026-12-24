@@ -2,14 +2,14 @@ package accounts
 
 import (
 	"errors"
-	"slices"
 	"testing"
 	"time"
 )
 
 // nameStoreFixture is a store whose records answer to names a fragment of
 // another record's name could reach: worker@ holds "work", data@ holds "a@",
-// and two workspaces share one login email.
+// two workspaces share one login email, and one record is signed in with the
+// email that is another one's key.
 func nameStoreFixture(t *testing.T) CodexStore {
 	t.Helper()
 	store := CodexStore{Dir: t.TempDir()}
@@ -25,6 +25,7 @@ func nameStoreFixture(t *testing.T) CodexStore {
 		oauth("worker@example.com", "worker@example.com", "ws-worker"),
 		oauth("data@example.com", "data@example.com", "ws-data"),
 		oauth("codex-owner-1111", "owner@example.com", "ws-owner"),
+		oauth("codex-owner-2222", "worker@example.com", "ws-other"),
 		oauth("codex-owner-aaaa", "shared@example.com", "ws-shared-a"),
 		oauth("codex-owner-bbbb", "shared@example.com", "ws-shared-b"),
 		{Email: "apikey:work", Auth: CodexAuthFile{AuthMode: "apikey", OpenAIAPIKey: "sk-work"}},
@@ -37,91 +38,59 @@ func nameStoreFixture(t *testing.T) CodexStore {
 }
 
 // A destructive command names a record in full: its stored key, an API key's
-// label, its login email or the name views print for it, in any case. A
-// fragment of any of those finds nothing.
+// label, its login email or the name views print for it (PATCHES §136), in any
+// case. A stored key wins over an address. A fragment of any of those finds
+// nothing, and a name that two records share is refused.
 func TestFindStoredByNameMatchesOnlyAWholeName(t *testing.T) {
 	store := nameStoreFixture(t)
 	for name, want := range map[string]string{
-		"worker@example.com": "worker@example.com",
-		"WORKER@Example.com": "worker@example.com",
-		"work":               "apikey:work",
-		"apikey:work":        "apikey:work",
-		"owner@example.com":  "codex-owner-1111",
-		"Codex-Owner-1111":   "codex-owner-1111",
-		"codex-owner-aaaa":   "codex-owner-aaaa",
-		"wor":                "",
-		"worker":             "",
-		"a@example.com":      "",
-		"owner":              "",
-		"codex-owner-":       "",
-		"example.com":        "",
+		"worker@example.com":                     "worker@example.com",
+		"WORKER@Example.com":                     "worker@example.com",
+		"work":                                   "apikey:work",
+		"apikey:work":                            "apikey:work",
+		"owner@example.com":                      "codex-owner-1111",
+		"Codex-Owner-1111":                       "codex-owner-1111",
+		"codex-owner-aaaa":                       "codex-owner-aaaa",
+		"wor":                                    "",
+		"worker":                                 "",
+		"a@example.com":                          "",
+		"owner":                                  "",
+		"codex-owner-":                           "",
+		"example.com":                            "",
+		"shared@example.com":                     "ambiguous",
+		"OWNER@example.com (Workspace WS-OWNER)": "codex-owner-1111",
+		"shared@example.com (workspace ws-shared-b)": "codex-owner-bbbb",
+		"shared@example.com (workspace ws-share)":    "ambiguous",
+		"owner@example.com (workspace ws-own)":       "",
 	} {
 		found, ok, err := store.FindStoredByName(name)
-		if err != nil {
+		got := map[bool]string{true: found.Email}[ok]
+		if errors.Is(err, ErrAmbiguousStoredName) {
+			got += "ambiguous"
+		} else if err != nil {
 			t.Fatalf("%q: %v", name, err)
 		}
-		if got := map[bool]string{true: found.Email}[ok]; got != want {
+		if got != want {
 			t.Errorf("FindStoredByName(%q) = %q, want %q", name, got, want)
 		}
 	}
 }
 
-// A login email two workspaces share is ambiguous; each record's stored key
-// still selects it alone.
-func TestFindStoredByNameRefusesANameTwoRecordsShare(t *testing.T) {
-	store := nameStoreFixture(t)
-	_, ok, err := store.FindStoredByName("shared@example.com")
-	if ok || !errors.Is(err, ErrAmbiguousStoredName) {
-		t.Fatalf("shared login email: ok=%v err=%v, want ErrAmbiguousStoredName", ok, err)
-	}
-	for _, key := range []string{"codex-owner-aaaa", "codex-owner-bbbb"} {
-		if found, ok, err := store.FindStoredByName(key); err != nil || !ok || found.Email != key {
-			t.Errorf("FindStoredByName(%q) = %q ok=%v err=%v", key, found.Email, ok, err)
-		}
-	}
-}
-
-// RemoveStoredKey unlinks the record stored under exactly that key and
-// nothing a fragment reaches. A key that is gone by the time the lock is held
-// removes nothing; RemoveStored's substring fallback, which the daemon's
-// unscoped DELETE still uses, would take coworker@ for "worker@example.com"
-// then.
+// A key that is gone by the time the lock is held removes nothing. The daemon's
+// unscoped DELETE goes by a part of a name too, and would take coworker@ then.
 func TestRemoveStoredKeyRemovesOnlyThatKey(t *testing.T) {
-	store := nameStoreFixture(t)
-	if err := store.SaveStored(StoredCodexAccount{Email: "coworker@example.com", Provider: ProviderCodex,
-		Auth: CodexAuthFile{AuthMode: "apikey", OpenAIAPIKey: "sk-coworker"}}); err != nil {
-		t.Fatal(err)
-	}
-	keys := func() []string {
-		all, err := store.ListStored()
-		if err != nil {
+	store := CodexStore{Dir: t.TempDir()}
+	for _, key := range []string{"worker@example.com", "coworker@example.com"} {
+		if err := store.SaveStored(StoredCodexAccount{Email: key, Auth: CodexAuthFile{AuthMode: "apikey", OpenAIAPIKey: "sk-one"}}); err != nil {
 			t.Fatal(err)
 		}
-		var keys []string
-		for _, account := range all {
-			keys = append(keys, account.Email)
-		}
-		slices.Sort(keys)
-		return keys
 	}
-	before := keys()
-	for _, notAKey := range []string{"worker", "work", "", "owner@example.com"} {
-		if _, ok, err := store.RemoveStoredKey(notAKey); ok || err != nil {
-			t.Fatalf("RemoveStoredKey(%q) removed a record: ok=%v err=%v", notAKey, ok, err)
+	for _, there := range []bool{true, false} {
+		if _, removed, err := store.RemoveStoredKey("worker@example.com"); removed != there || err != nil {
+			t.Fatalf("removed %v (%v), want %v", removed, err, there)
 		}
 	}
-	if !slices.Equal(keys(), before) {
-		t.Fatalf("names that are not keys changed the store: %v", keys())
-	}
-	removed, ok, err := store.RemoveStoredKey("worker@example.com")
-	if err != nil || !ok || removed.Email != "worker@example.com" {
-		t.Fatalf("RemoveStoredKey(worker@example.com) = %q ok=%v err=%v", removed.Email, ok, err)
-	}
-	if _, ok, err := store.RemoveStoredKey("worker@example.com"); ok || err != nil {
-		t.Fatalf("a key already gone removed another record: ok=%v err=%v", ok, err)
-	}
-	want := slices.DeleteFunc(before, func(key string) bool { return key == "worker@example.com" })
-	if got := keys(); !slices.Equal(got, want) {
-		t.Fatalf("store holds %v, want %v", got, want)
+	if left, err := store.ListStored(); err != nil || len(left) != 1 || left[0].Email != "coworker@example.com" {
+		t.Fatalf("the store holds %+v (%v), want coworker@ alone", left, err)
 	}
 }

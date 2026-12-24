@@ -92,11 +92,13 @@ func encodedJSONRequest(wire []byte, encoding string) *http.Request {
 	return req
 }
 
-// TestExtractBodyFieldsAreStable pins what ExtractID and ExtractModel derive
-// from request bodies, including the edge cases of the JSON search: top-level
-// candidates beat nested ones, keys match case-insensitively and after
-// unescaping, a whitespace-only top-level model stops the search, and of a
-// repeated key the first counts, since the search stops there.
+// TestExtractBodyFieldsAreStable pins what the extractors derive from request
+// bodies, including the edge cases of the JSON search: top-level candidates
+// beat nested ones, keys match case-insensitively and after unescaping, a
+// whitespace-only top-level model stops the search, and of a repeated key the
+// first counts, since the search stops there. codex-cli compresses its bodies:
+// a service tier (PATCHES §27) not found there would mark failures in the
+// wrong pool.
 func TestExtractBodyFieldsAreStable(t *testing.T) {
 	type bodyCase struct {
 		name        string
@@ -104,6 +106,7 @@ func TestExtractBodyFieldsAreStable(t *testing.T) {
 		body        string
 		wantID      string // "" means the fallback id
 		wantModel   string
+		wantTier    string
 	}
 	longModel := strings.Repeat("m", 257)
 	cases := []bodyCase{
@@ -111,8 +114,10 @@ func TestExtractBodyFieldsAreStable(t *testing.T) {
 		{name: "top-level beats nested", body: `{"a":{"session_id":"deep"},"session_id":"top","model":"m"}`, wantID: "top", wantModel: "m"},
 		{name: "array trims value", body: `{"input":[{"x":1},{"thread_id":" t2 "}]}`, wantID: "t2", wantModel: ""},
 		{name: "case-insensitive key", body: `{"Session_ID":"up","MODEL":"ignored"}`, wantID: "up", wantModel: ""},
-		{name: "escaped keys", body: `{"session_id":"esc","model":"escm"}`, wantID: "esc", wantModel: "escm"},
+		{name: "escaped keys", body: `{"session\u005fid":"esc","m\u006fdel":"escm"}`, wantID: "esc", wantModel: "escm"},
 		{name: "nested model", body: `{"request":{"model":"nested"}}`, wantModel: "nested"},
+		{name: "service tier", body: `{"x":{"service_tier":"flex"},"service_tier" : "Priority"}`, wantTier: "priority"},
+		{name: "nested service tier", body: `{"x":{"service_tier":"flex"}}`},
 		{name: "blank top model stops search", body: `{"model":"  ","x":{"model":"inner"}}`, wantModel: ""},
 		{name: "non-string model searches children", body: `{"model":{"model":"inner"}}`, wantModel: "inner"},
 		{name: "blank id searches children", body: `{"session_id":"  ","x":{"session_id":"n"}}`, wantID: "n"},
@@ -153,6 +158,9 @@ func TestExtractBodyFieldsAreStable(t *testing.T) {
 					}
 					if got := ExtractModel(req, 1<<20); got != tc.wantModel {
 						t.Fatalf("round %d ExtractModel = %q, want %q", round, got, tc.wantModel)
+					}
+					if got := ExtractServiceTier(req, 1<<20); got != tc.wantTier {
+						t.Fatalf("round %d ExtractServiceTier = %q, want %q", round, got, tc.wantTier)
 					}
 				}
 				forwarded, err := io.ReadAll(req.Body)

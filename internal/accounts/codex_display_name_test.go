@@ -1,55 +1,16 @@
 package accounts
 
 import (
-	"encoding/base64"
-	"encoding/json"
 	"testing"
 	"time"
 )
 
-func planJWT(email, plan, workspace string) string {
-	header, _ := json.Marshal(map[string]string{"alg": "none", "typ": "JWT"})
-	auth := map[string]any{"chatgpt_user_id": "user-1", "chatgpt_account_id": workspace}
-	if plan != "" {
-		auth["chatgpt_plan_type"] = plan
-	}
-	payload, _ := json.Marshal(map[string]any{
-		"exp":                         time.Now().Add(time.Hour).Unix(),
-		"email":                       email,
-		"https://api.openai.com/auth": auth,
-	})
-	return base64.RawURLEncoding.EncodeToString(header) + "." + base64.RawURLEncoding.EncodeToString(payload) + ".sig"
-}
-
-func ownerAccount(email, plan, workspace string) StoredCodexAccount {
-	token := planJWT(email, plan, workspace)
-	auth := CodexAuthFile{Tokens: &CodexTokens{AccessToken: token, IDToken: token, RefreshToken: "r", AccountID: workspace}}
-	key, err := CodexOAuthIdentifier(auth)
-	if err != nil {
-		panic(err)
-	}
-	return StoredCodexAccount{Email: key, Auth: auth}
-}
-
-func TestDisplayNamePrefersLabelAndKeepsPlanOutOfLegacyKeys(t *testing.T) {
-	labeled := ownerAccount("lawrence@example.com", "team", "ef354321-0000-4000-8000-000000000001")
-	labeled.Label = "work laptop"
-	if got := labeled.DisplayName(); got != "work laptop" {
-		t.Fatalf("labeled display = %q", got)
-	}
-	legacy := StoredCodexAccount{Email: "lawrence@example.com", Auth: CodexAuthFile{Tokens: &CodexTokens{IDToken: planJWT("lawrence@example.com", "pro", "76a0ff53-0000-4000-8000-000000000002")}}}
-	if got := legacy.DisplayName(); got != "lawrence@example.com" {
-		t.Fatalf("legacy display = %q", got)
-	}
-	if got := legacy.PlanType(); got != "pro" {
-		t.Fatalf("legacy plan = %q", got)
-	}
-	noPlan := StoredCodexAccount{Email: "lawrence@example.com", Auth: CodexAuthFile{Tokens: &CodexTokens{IDToken: planJWT("lawrence@example.com", "", "76a0ff53-0000-4000-8000-000000000002")}}}
-	if got := noPlan.DisplayName(); got != "lawrence@example.com" {
-		t.Fatalf("legacy display without plan = %q", got)
-	}
+func TestDisplayNameOfAnAPIKeyAndOfAnOldRecord(t *testing.T) {
+	legacy := storedOAuthAccount("lawrence@example.com", "old", time.Now().Add(time.Hour))
 	apiKey := StoredCodexAccount{Email: "apikey:ops", Auth: CodexAuthFile{AuthMode: "apikey", OpenAIAPIKey: "sk-test"}}
-	if got := apiKey.DisplayName(); got != "apikey:ops" {
-		t.Fatalf("api key display = %q", got)
+	for want, account := range map[string]StoredCodexAccount{"lawrence@example.com": legacy, "apikey:ops": apiKey} {
+		if got := account.DisplayName(); got != want {
+			t.Errorf("shown as %q, want %q", got, want)
+		}
 	}
 }

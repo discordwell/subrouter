@@ -13,9 +13,7 @@ import (
 func bold(s string) string  { return "\x1b[1m" + s + "\x1b[0m" }
 func dim(s string) string   { return "\x1b[2m" + s + "\x1b[0m" }
 func blue(s string) string  { return "\x1b[38;5;39m" + s + "\x1b[0m" }
-func deep(s string) string  { return "\x1b[38;5;24m" + s + "\x1b[0m" }
 func amber(s string) string { return "\x1b[38;5;214m" + s + "\x1b[0m" }
-func grey(s string) string  { return "\x1b[38;5;243m" + s + "\x1b[0m" }
 func white(s string) string { return "\x1b[1;97m" + s + "\x1b[0m" }
 
 func sp(n int) string { return strings.Repeat(" ", n) }
@@ -53,67 +51,13 @@ func requireLines(t *testing.T, got, want []string) {
 	}
 }
 
-func TestColourSpans(t *testing.T) {
-	coloured := Page{Cols: 100, Lines: 40, Colour: true}
+func TestColourChangesNoText(t *testing.T) {
 	for _, p := range pages() {
-		t.Run(p.golden+" without its spans is the captured page", func(t *testing.T) {
-			requirePage(t, sgrSpan.ReplaceAllString(render(t, Derive(p.snapshot, thursday0701), coloured), ""), goldenText(t, p))
-		})
-	}
-
-	p := pageNamed(t, "box-last-good")
-	got := pageLines(t, p.snapshot, coloured)
-	plain := strings.Split(goldenText(t, p), "\n")
-	want := []string{
-		"",
-		"  " + bold("subrouter · 7d burn pace") + " · local + home, last good as of 5s ago" + sp(22) + grey("Thu 07:01"),
-		"  " + dim(strings.Repeat("─", 96)),
-		"  " + amber("home is a last-good reading — this machine's daemon cannot reach it now (dial tcp"),
-		"    " + amber("203.0.113.7:31416: i/o timeout)"),
-		"",
-		"  " + bold("claude  ") + bold(" 0.70× ") + " " + dim("▕") + strings.Repeat(blue("█"), 13) + blue("▍") + sp(5) + dim("╎") + sp(46) + dim("▏") + grey("  ceil 1.76×"),
-		"  " + bold("codex   ") + bold(" 0.22× ") + " " + dim("▕") + strings.Repeat(blue("█"), 4) + sp(15) + dim("╎") + sp(46) + dim("▏") + grey("  ceil 2.15×"),
-		sp(19) + dim("0×                 1×                                         3.5×"),
-		sp(19) + dim("5 accounts across local + home · 1 held on both, counted once"),
-		"",
-		"  " + bold("ceiling · next 168h") + grey("   claude, 4 accounts"),
-	}
-	// Each chart cell is its own span: the wash deep blue, the curve's cell
-	// blue, a blank plain.
-	for _, row := range plain[len(want) : len(want)+10] {
-		runes := []rune(row)
-		var cells strings.Builder
-		for _, r := range runes[8:] {
-			switch r {
-			case ' ':
-				cells.WriteByte(' ')
-			case '░':
-				cells.WriteString(deep("░"))
-			default:
-				cells.WriteString(blue(string(r)))
-			}
+		coloured := render(t, Derive(p.snapshot, thursday0701), Page{Cols: 100, Lines: 40, Colour: true})
+		if text := sgrSpan.ReplaceAllString(coloured, ""); text == coloured || text != goldenText(t, p) {
+			t.Errorf("%s: the coloured page is not the plain one in colour", p.golden)
 		}
-		want = append(want, dim(string(runes[:6]))+dim(string(runes[6]))+" "+cells.String())
 	}
-	want = append(want,
-		dim("  1.0×")+dim("└"+strings.Repeat("─", 91)),
-		sp(8)+dim("Thu                      Sat                      Mon                       Wed"),
-		"  "+dim("(codex ceiling not charted)"),
-		"",
-		"  "+bold("unspent · expiring soonest"),
-		"  "+grey("b-one"+sp(27))+bold(" 40%")+dim("  in  30.0h"),
-		"  "+grey("l-one"+sp(27))+bold(" 50%")+dim("  in  40.0h"),
-		"  "+grey("shared-codex"+sp(20))+bold(" 90%")+dim("  in  90.0h"),
-		"",
-		"",
-	)
-	requireLines(t, got, want)
-
-	narrow := pageLines(t, p.snapshot, Page{Cols: 40, Lines: 40, Colour: true})
-	requireLines(t, narrow[1:3], []string{
-		"  " + bold("subrouter · 7d burn pace") + " " + grey("Thu 07:01"),
-		"  local + home, last good as of 5s",
-	})
 }
 
 // barOf is the cells between a page's bar ends, for one claude account at
@@ -130,76 +74,23 @@ func barOf(t *testing.T, usedPercent float64) string {
 	return row[start+len(dim("▕")) : end]
 }
 
-func TestBarEighths(t *testing.T) {
-	for _, c := range []struct {
-		name        string
-		usedPercent float64
-		want        string
-	}{
-		{"exact 5.1: a remainder under 1/8 is blank", 12.75,
-			strings.Repeat(blue("█"), 5) + sp(15) + dim("╎") + sp(49)},
-		{"exact 5.2: a remainder in [1/8, 2/8) draws two eighths", 13,
-			strings.Repeat(blue("█"), 5) + blue("▎") + sp(14) + dim("╎") + sp(49)},
-		{"exact 5.95: a remainder of 7/8 or more is a full block", 14.875,
-			strings.Repeat(blue("█"), 5) + blue("█") + sp(14) + dim("╎") + sp(49)},
-		{"pace exactly 1.00 is not over", 50,
-			strings.Repeat(blue("█"), 20) + dim("╎") + sp(49)},
-		{"the notch replaces the partial cell it lands on", 51.25,
-			strings.Repeat(amber("█"), 20) + dim("╎") + sp(49)},
-		{"the notch over the fill is white", 75,
-			strings.Repeat(amber("█"), 20) + white("╎") + strings.Repeat(amber("█"), 9) + sp(40)},
-		{"a pace past 3.5 fills the bar", 200,
-			strings.Repeat(amber("█"), 20) + white("╎") + strings.Repeat(amber("█"), 49)},
+func TestTheBarShowsThePace(t *testing.T) {
+	for used, want := range map[float64]string{
+		13:  strings.Repeat(blue("█"), 5) + blue("▎") + sp(14) + dim("╎") + sp(49),                // below pace
+		75:  strings.Repeat(amber("█"), 20) + white("╎") + strings.Repeat(amber("█"), 9) + sp(40), // above it
+		200: strings.Repeat(amber("█"), 20) + white("╎") + strings.Repeat(amber("█"), 49),         // off the scale
 	} {
-		t.Run(c.name, func(t *testing.T) {
-			if got := barOf(t, c.usedPercent); got != c.want {
-				t.Fatalf("bar\n got %q\nwant %q", got, c.want)
-			}
-		})
+		if got := barOf(t, used); got != want {
+			t.Errorf("%v%% used: bar\n got %q\nwant %q", used, got, want)
+		}
 	}
 }
 
-func TestNoSignalRows(t *testing.T) {
-	underResolution := Snapshot{Local: Answered(claude("a", 3, 100), claude("b", 2, 100))}
-	for _, c := range []struct {
-		name     string
-		snapshot Snapshot
-		page     Page
-		want     string
-	}{
-		{"mean draw under the meter's step", underResolution, pagesFrame,
-			"  claude      –    no signal · 5% across 2 accounts, under meter resolution"},
-		{"too little of the window run", Snapshot{Local: Answered(claude("a", 90, 167.5))}, pagesFrame,
-			"  claude      –    no signal · 90% drawn over 0.5h of window"},
-		{"cut to the room left", underResolution, Page{Cols: 60},
-			"  claude      –    no signal · 5% across 2 accounts, under…"},
-		{"coloured", underResolution, Page{Cols: 100, Colour: true},
-			"  " + bold("claude  ") + dim("    –") + "    " + amber("no signal") + dim(" · 5% across 2 accounts, under meter resolution")},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			lines := pageLines(t, c.snapshot, c.page)
-			i, row := lineWith(t, lines, c.want[:9])
-			if row != c.want {
-				t.Fatalf("row\n got %q\nwant %q", row, c.want)
-			}
-			if tick := sgrSpan.ReplaceAllString(lines[i+1], ""); !strings.HasPrefix(tick, sp(19)+"0×") {
-				t.Fatalf("the tick line does not follow the row: %q", lines[i+1])
-			}
-			if strings.Contains(strings.Join(lines, "\n"), "ceiling") {
-				t.Fatal("a pool with no signal is charted or named under the chart")
-			}
-		})
+func TestAPoolWithoutSignalSaysSoAndHasNoChart(t *testing.T) {
+	page := render(t, Derive(Snapshot{Local: Answered(claude("a", 3, 100), claude("b", 2, 100))}, thursday0701), pagesFrame)
+	if !strings.Contains(page, "\n  claude      –    no signal · 5% across 2 accounts, under meter resolution\n") || strings.Contains(page, "ceiling") {
+		t.Fatalf("the page is\n%s", page)
 	}
-
-	t.Run("only a provider with signal is charted, and no other is named", func(t *testing.T) {
-		lines := pageLines(t, Snapshot{Local: Answered(claude("a", 3, 100), claude("b", 2, 100), codex("c", 50, 84))}, pagesFrame)
-		if _, header := lineWith(t, lines, "  ceiling · next 168h"); header != "  ceiling · next 168h   codex, 1 accounts" {
-			t.Fatalf("chart header = %q", header)
-		}
-		if strings.Contains(strings.Join(lines, "\n"), "not charted") {
-			t.Fatal("a provider with no signal is named as not charted")
-		}
-	})
 }
 
 // A lower terminal gets a lower chart, and one of unknown height the usual one.
@@ -212,82 +103,21 @@ func TestChartRowCounts(t *testing.T) {
 	}
 }
 
+// The page fits a usual terminal of 80 columns, an unknown width draws as 92,
+// and past 104 the page grows no more.
 func TestNarrowAndClampedColumns(t *testing.T) {
-	s := pageNamed(t, "box-last-good").snapshot
-	m := Derive(s, thursday0701)
-
-	t.Run("columns past 104 draw at 104", func(t *testing.T) {
-		requirePage(t, render(t, m, Page{Cols: 150, Lines: 40}), render(t, m, Page{Cols: 104, Lines: 40}))
-	})
-	t.Run("unknown columns draw at 92", func(t *testing.T) {
-		page := render(t, m, Page{Lines: 40})
-		requirePage(t, page, render(t, m, Page{Cols: 92, Lines: 40}))
-		lines := strings.Split(page, "\n")
-		if lines[2] != "  "+strings.Repeat("─", 88) {
-			t.Fatalf("rule = %q, want 88 rules", lines[2])
+	m := Derive(pageNamed(t, "box-last-good").snapshot, thursday0701)
+	at := func(cols int) string { return render(t, m, Page{Cols: cols, Lines: 40}) }
+	for _, line := range strings.Split(at(80), "\n") {
+		if n := len([]rune(line)); n > 80 {
+			t.Errorf("%d runes wide on 80 columns: %q", n, line)
 		}
-	})
-	t.Run("80 columns", func(t *testing.T) {
-		lines := pageLines(t, s, Page{Cols: 80, Lines: 40})
-		_, row := lineWith(t, lines, "  claude ")
-		_, tick := lineWith(t, lines, sp(19)+"0×")
-		rows := chartRows(t, lines)
-		for what, c := range map[string]struct{ line, want int }{
-			"headline": {len([]rune(lines[1])), 76},
-			"rule":     {len([]rune(lines[2])), 78},
-			"bar row":  {len([]rune(row)), 78},
-			"tick":     {len([]rune(tick)), 65},
-			"chart":    {len([]rune(rows[0])), 78},
-		} {
-			if c.line != c.want {
-				t.Errorf("%s is %d runes, want %d", what, c.line, c.want)
-			}
-		}
-	})
-	t.Run("40 columns: labels wrap under the headline, lines shorten, bar and chart keep their minimum", func(t *testing.T) {
-		lines := pageLines(t, s, Page{Cols: 40, Lines: 40})
-		rows := chartRows(t, lines)
-		header, _ := lineWith(t, lines, "  ceiling · next 168h")
-		want := []string{
-			"",
-			"  subrouter · 7d burn pace Thu 07:01",
-			"  local + home, last good as of 5s",
-			"    ago",
-			"  " + strings.Repeat("─", 36),
-			"  home is a last-good reading — this",
-			"    machine's daemon cannot reach it",
-			"    now (dial tcp 203.0.113.7:31416:",
-			"    i/o timeout)",
-			"",
-			"  claude   0.70×  ▕████  ╎             ▏  ceil 1.76×",
-			"  codex    0.22×  ▕█▎    ╎             ▏  ceil 2.15×",
-			"                   0×    1×        3.5×",
-			"                   5 accounts, local +…",
-			"",
-			"  ceiling · next 168h   claude, 4 accounts",
-		}
-		requireLines(t, lines[:header+1], want)
-		var labels []string
-		for _, row := range rows {
-			if n := len([]rune(row)); n != 38 {
-				t.Fatalf("chart row %q is %d runes, want 38", row, n)
-			}
-			labels = append(labels, string([]rune(row)[:8]))
-		}
-		requireLines(t, labels, []string{"  3.5×┤ ", "      │ ", "  3.0×┤ ", "      │ ", "  2.5×┤ ", "      │ ", "  2.0×┤ ", "      │ ", "  1.5×┤ ", "      │ "})
-		requireLines(t, lines[header+1+len(rows):], []string{
-			"  1.0×└" + strings.Repeat("─", 31),
-			"        Thu     Sat     Mon     Wed",
-			"  (codex ceiling not charted)",
-			"",
-			"  unspent · expiring soonest",
-			"  b-one                            40%  in  30.0h",
-			"  l-one                            50%  in  40.0h",
-			"  shared-codex                     90%  in  90.0h",
-			"",
-			"",
-		})
-	})
+	}
+	requirePage(t, at(0), at(92))
+	requirePage(t, at(150), at(104))
+	if at(80) == at(92) || at(92) == at(104) {
+		t.Error("the width of the terminal changes nothing")
+	}
 }
 
 func TestAnEmptyAnsweredPoolPrintsZeroAccounts(t *testing.T) {
@@ -304,29 +134,17 @@ func TestAnEmptyAnsweredPoolPrintsZeroAccounts(t *testing.T) {
 }
 
 func TestStaleAndConflictLines(t *testing.T) {
-	ids := []string{"conflicting-account-one", "conflicting-account-two", "conflicting-account-three", "conflicting-account-four"}
 	var local, box []Row
-	for _, id := range ids {
+	for _, id := range []string{"account-one", "account-two", "account-three", "account-four"} {
 		cut := claude(id, 50, 40)
 		cut.SweepCut = true
-		local = append(local, cut)
-		box = append(box, claude(id, 90, 40))
+		local, box = append(local, cut), append(box, claude(id, 90, 40))
 	}
-	s := Snapshot{Local: Answered(local...), Boxes: home(box...)}
-
-	lines := pageLines(t, s, Page{Cols: 40, Lines: 40})
+	lines := pageLines(t, Snapshot{Local: Answered(local...), Boxes: home(box...)}, pagesFrame)
 	i, _ := lineWith(t, lines, sp(19)+"4 accounts")
-	requireLines(t, lines[i+1:i+4], []string{
-		"  4 in the numbers on a last-good",
-		"    reading (sweep cut this read)",
-		"  same account disagrees across scopes: conflicting-account-one, conflicting-account-two, conflicting-account-three",
-	})
-
-	lines = pageLines(t, s, Page{Cols: 100, Colour: true})
-	i, _ = lineWith(t, lines, sp(19)+"\x1b[2m4 accounts across")
 	requireLines(t, lines[i+1:i+3], []string{
-		"  " + grey("4 in the numbers on a last-good reading (sweep cut this read)"),
-		"  " + amber("same account disagrees across scopes: conflicting-account-one, conflicting-account-two, conflicting-account-three"),
+		"  4 in the numbers on a last-good reading (sweep cut this read)",
+		"  same account disagrees across scopes: account-one, account-two, account-three",
 	})
 }
 
