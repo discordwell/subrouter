@@ -460,6 +460,36 @@ var resets = []Scenario{
 			}
 		}
 	}},
+	{"a-reset-on-an-account-whose-owner-keeps-a-share", virtual, func(s *Stage) {
+		// The owner of an account keeps a quarter of it, and 3% are left above that. Twelve chats begin at nearly the same time. The
+		// reset can't be reached from that share, so it brings no more of them there.
+		s.fault = func(string, int) Answer { return Answer{Slow: 15 * time.Second} }
+		var there [2]atomic.Int32
+		for n, held := range [][]*Reset{nil, {reset("week_reset", 40)}} {
+			s.quietly(func() {
+				m := s.lab.machine(fmt.Sprintf("m%d", n), fmt.Sprintf("SUBROUTER_RESERVED_ACCOUNTS=kept%d=0.25", n))
+				m.up()
+				kept := &Account{Name: fmt.Sprintf("kept%d", n), Week: 72, WeekRolls: hours(100), Keeps: 25, Resets: held}
+				m.hold(kept, &Account{Name: fmt.Sprintf("spare%d", n), Week: 20, WeekRolls: hours(140)})
+				var all sync.WaitGroup
+				for i := range 12 {
+					c := m.chat(fmt.Sprintf("m%d-s%d", n, i), opus)
+					all.Go(func() {
+						if c.turn(); c.was == kept.Name {
+							there[n].Add(1)
+						}
+					})
+					time.Sleep(time.Second)
+				}
+				all.Wait()
+				m.leaves()
+			})
+		}
+		without, with := there[0].Load(), there[1].Load()
+		if s.say("with the reset more of them begin there: %v", with > without+2); with > without+2 {
+			s.judge.broke(burstFits, "%d of twelve chats begin on an account whose owner keeps a share, and %d without its reset", with, without)
+		}
+	}},
 	{"a-chat-from-elsewhere-meets-the-limit-of-an-account-with-a-reset", virtual, func(s *Stage) {
 		// The account lives on a box, and its chat comes from a laptop, from a rented machine or through a tunnel.
 		for n, from := range []string{"the box itself", "a laptop", "a rented machine", "a tunnel"} {
