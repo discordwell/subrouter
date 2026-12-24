@@ -24,7 +24,7 @@ Held by `a-closed-lid`, `an-outage-of-an-hour`, `the-lid-closes-on-a-box`, `the-
 
 A turn is served while any account on any reachable box can serve it, except the turn of a warm chat that waits for its silent box.
 
-Held by every turn of every scenario and world, by `a-box-has-room-again-while-the-laptop-is-quiet`, and for a claude that somebody starts without Subrouter by `where-a-bare-claude-starts`.
+Held by every turn of every scenario and world, by `a-box-has-room-again-while-the-laptop-is-quiet`, `a-box-takes-turns-and-shows-no-page`, `a-command-starts-a-box`, `a-sleeping-box-behind-an-edge`, and for a claude that somebody starts without Subrouter by `where-a-bare-claude-starts`.
 
 ### Outage waited out
 
@@ -126,13 +126,13 @@ Held by `an-account-for-pins`, and `the-profile-of-a-bare-claude` for the profil
 
 A burst puts no more chats on an account than it takes while another account has room.
 
-Held by `forty-chats-at-once`, `twenty-chats-while-a-login-is-renewed`, `chats-that-come-together`, `thirty-chats-of-a-box-that-is-gone` and, for chats that leave a spent account together, `the-chats-of-a-spent-account-go-on-where-there-is-room`.
+Held by `forty-chats-at-once`, `twenty-chats-while-a-login-is-renewed`, `chats-that-come-together`, `thirty-chats-of-a-box-that-is-gone`, `a-big-plan-takes-more-chats` for plans of other sizes and, for chats that leave a spent account together, `the-chats-of-a-spent-account-go-on-where-there-is-room`.
 
 ### Holdout kept
 
 What you keep back on an account stays back, from chats that run there too, until the last 24 hours of its week.
 
-Held by `a-share-that-is-kept`.
+Held by `a-share-that-is-kept` and `a-share-is-kept-and-fable-runs-low`: the share is one of the week, whatever is left of its Fable.
 
 ### No token, no service
 
@@ -152,7 +152,7 @@ Held by every refusal with a time in it, and by `both-windows-are-spent`: an acc
 
 What a daemon says of an account is what its provider said last, by the usage page or with an answer: each limit, when it rolls, and each saved reset with its end. It says so at the second look at the latest, and what it heard earlier never replaces what it heard later. It also says which account answered each chat last, and whether an account takes a new chat, as its books have it.
 
-Held by `what-the-page-says`, `what-the-daemon-says-of-its-chats`, `what-each-account-has-used`, `another-login-under-the-same-name`, `accounts-that-openai-counts-otherwise`, `a-week-that-waits-for-its-first-turn`, `what-lies-on-another-day-than-the-week`, `a-login-is-barred-and-can-be-renewed`, `what-a-daemon-knows-when-it-starts`, `a-new-login-while-the-usage-page-holds-off-the-old-one`, `a-seat-that-costs-money-and-nobody-can-read-it`, `haiku-meets-the-five-hours-on-a-spent-week`, and by each story and world in which somebody reads the page every minute, `saved-resets`, `shared-resets` and `hearsay` among them. What a refusal is worth until the limit rolls, over a restart, an update and on a box, is on the tapes of `what-a-refusal-teaches` and `what-a-refusal-on-a-box-teaches`, and what is left when a file of the daemon is torn on that of `what-the-daemon-wrote-down-is-torn`. What a status line, a launcher and the scripts of a deploy read is on that of `what-other-programs-read`.
+Held by `what-the-page-says`, `what-the-daemon-says-of-its-chats`, `what-each-account-has-used`, `the-pool-list-names-who-comes-next`, `another-login-under-the-same-name`, `accounts-that-openai-counts-otherwise`, `a-week-that-waits-for-its-first-turn`, `what-lies-on-another-day-than-the-week`, `a-login-is-barred-and-can-be-renewed`, `what-a-daemon-knows-when-it-starts`, `a-new-login-while-the-usage-page-holds-off-the-old-one`, `a-seat-that-costs-money-and-nobody-can-read-it`, `haiku-meets-the-five-hours-on-a-spent-week`, and by each story and world in which somebody reads the page every minute, `saved-resets`, `shared-resets` and `hearsay` among them. What a refusal is worth until the limit rolls, over a restart, an update and on a box, is on the tapes of `what-a-refusal-teaches` and `what-a-refusal-on-a-box-teaches`, and what is left when a file of the daemon is torn on that of `what-the-daemon-wrote-down-is-torn`. What a status line, a launcher and the scripts of a deploy read is on that of `what-other-programs-read`.
 
 ### Update without a gap
 
