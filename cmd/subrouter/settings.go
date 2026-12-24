@@ -6,10 +6,8 @@ import (
 	"maps"
 	"math"
 	"os"
-	"reflect"
 	"runtime"
 	"slices"
-	"strings"
 
 	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/proxy"
@@ -22,6 +20,7 @@ type serveSettings struct {
 	// fromFile: config.json is in force, and none of the places from before counts.
 	fromFile bool
 	old      oldSettings
+	oldFixed oldSettings // what of it flags and variables say
 	// openedBefore are the two addresses that the service file opens. Until the supervisor reads config.json itself, they are
 	// served beside those that the file names. Under a supervisor listen is its address, or "" when that cannot be told.
 	openedBefore     struct{ listen, public string }
@@ -44,7 +43,7 @@ func (w *worker) readSettings() error {
 	}
 	settings, problems, broken, err := config.Load(stateDir)
 	if err != nil {
-		return fmt.Errorf("%w. Correct it, or move it away: without it the settings from before count", err)
+		return fmt.Errorf("%w. Correct it, or move it and its good copy away: without both the settings from before count", err)
 	}
 	w.settings = settings
 	if broken != nil {
@@ -149,13 +148,7 @@ func (w *worker) settingsReport() proxy.SettingsReport {
 		report.OldTokenGood = true
 	}
 	runs.Accounts, now.Accounts = withTurnsOf(runs.Accounts, now.Accounts), withTurnsOf(now.Accounts, now.Accounts)
-	running, next := reflect.ValueOf(runs), reflect.ValueOf(now)
-	for i := range running.NumField() {
-		key, _, _ := strings.Cut(running.Type().Field(i).Tag.Get("json"), ",")
-		if key != "-" && !reflect.DeepEqual(running.Field(i).Interface(), next.Field(i).Interface()) {
-			report.Waiting = append(report.Waiting, key)
-		}
-	}
+	report.Waiting = config.Differ(runs, now)
 	report.Settings = runs.Masked()
 	return report
 }

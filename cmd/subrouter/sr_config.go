@@ -22,13 +22,15 @@ import (
 //	sr config set <key> <value>
 //	sr config set token --from <file|->
 //	sr config unset <key>
+//	sr config import [--write]
 //
 // A key is a line of what `sr config` shows, such as listen or accounts.work.keep. A box is not set here.
 
 const configUsage = "usage: sr config\n" +
 	"       sr config set <key> <value>\n" +
 	"       sr config set token --from <file|->\n" +
-	"       sr config unset <key>"
+	"       sr config unset <key>\n" +
+	"       sr config import [--write]"
 
 func (r srRunner) config(ctx context.Context, args []string) error {
 	switch {
@@ -49,6 +51,8 @@ func (r srRunner) config(ctx context.Context, args []string) error {
 		return r.changeConfig(ctx, args[1], &args[2])
 	case len(args) == 2 && args[0] == "unset":
 		return r.changeConfig(ctx, args[1], nil)
+	case args[0] == "import" && (len(args) == 1 || len(args) == 2 && args[1] == "--write"):
+		return r.importConfig(ctx, len(args) == 2)
 	}
 	return errors.New(configUsage)
 }
@@ -82,6 +86,17 @@ func (r srRunner) showConfig(ctx context.Context) error {
 		}
 		fmt.Fprintln(r.out, "No daemon answers here. This is what the file says.")
 	}
+	if err := r.printSettings(report); err != nil {
+		return err
+	}
+	for _, line := range settingsNotes(report, r.programOrSubrouter()) {
+		fmt.Fprintln(r.out, line)
+	}
+	return nil
+}
+
+// printSettings is the table of the settings: each with its value and the place that it comes from.
+func (r srRunner) printSettings(report proxy.SettingsReport) error {
 	table := tabwriter.NewWriter(r.out, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(table, "SETTING\tVALUE\tFROM")
 	defaults := map[string]string{}
@@ -103,13 +118,7 @@ func (r srRunner) showConfig(ctx context.Context) error {
 		}
 		fmt.Fprintf(table, "%s\t%s\t%s\n", line[0], line[1], from)
 	}
-	if err := table.Flush(); err != nil {
-		return err
-	}
-	for _, line := range settingsNotes(report, r.programOrSubrouter()) {
-		fmt.Fprintln(r.out, line)
-	}
-	return nil
+	return table.Flush()
 }
 
 // configLines is each setting and its value, as config.json names it.
@@ -266,8 +275,8 @@ func (r srRunner) mayBegin(ctx context.Context) (config.Settings, error) {
 	if len(report.Before) == 0 {
 		return report.Settings, nil
 	}
-	return report.Settings, fmt.Errorf("this machine has no config.json yet, and its settings stand in other places (%s), which count no more once there is one. Nothing was written",
-		strings.Join(slices.Sorted(maps.Values(report.Before)), ", "))
+	return report.Settings, fmt.Errorf("this machine has no config.json yet, and its settings stand in other places (%s), which count no more once there is one. Nothing was written. First: %s config import",
+		strings.Join(slices.Sorted(maps.Values(report.Before)), ", "), r.programOrSubrouter())
 }
 
 // reachable refuses an address that others reach on a machine where they could not be told apart (2026-08-13, 2026-09-24): a

@@ -152,15 +152,28 @@ func parseAdmissionLimits(data []byte) (admissionLimits, error) {
 	return limits, nil
 }
 
-// TurnsIn is what an admission.json says of the turns at once: on any account, and on single ones. found is false for a file
-// that is not there or not usable.
-func TurnsIn(path string) (turns int, own map[string]int, found bool) {
+// TurnsIn is what an admission.json says of the turns at once: on any account, and on single ones. rest names what it changes
+// beside them, which config.json has no place for.
+func TurnsIn(path string) (turns int, own map[string]int, rest []string, err error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return 0, nil, false
+		return 0, nil, nil, err
 	}
 	limits, err := parseAdmissionLimits(data)
-	return limits.Limit, limits.PerAccount, err == nil
+	if err != nil {
+		return 0, nil, nil, err
+	}
+	plain := defaultAdmissionLimits()
+	if limits.Queue != plain.Queue || limits.SpillQueue != plain.SpillQueue || limits.ClosedQueue != plain.ClosedQueue {
+		rest = append(rest, "the queues")
+	}
+	if len(limits.PerModel) > 0 {
+		rest = append(rest, "per_model")
+	}
+	if limits.Tune != plain.Tune {
+		rest = append(rest, "tune")
+	}
+	return limits.Limit, limits.PerAccount, rest, nil
 }
 
 // parseAdmissionOverrides trims and names each key of a per_model or

@@ -200,6 +200,9 @@ type Server struct {
 	// Settings says what the daemon runs with, and what is wrong with it. Nil
 	// in tests.
 	Settings func() SettingsReport
+	// ImportSettings writes config.json from what the daemon runs with, or
+	// without write says what it would say.
+	ImportSettings func(write bool) SettingsImport
 	// AccessTokens is the store of NAMED access tokens (PATCHES §43): one
 	// secret per caller, each membership or admin, with an expiry and a
 	// revoked flag, re-read when the file changes. Nil, or no file, means

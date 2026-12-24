@@ -351,7 +351,25 @@ func TestControlSockTakesCommandsAndNoTurns(t *testing.T) {
 		return w.Code
 	}
 	for _, name := range names {
-		control, private := pools[name].ControlHandler(), pools[name].Handler()
+		server := pools[name]
+		server.ImportSettings = func(write bool) SettingsImport { return SettingsImport{} }
+		control, private := server.ControlHandler(), server.Handler()
+		// A machine's settings are moved by whoever may use the socket, and by nobody at an address.
+		for _, method := range []string{http.MethodGet, http.MethodPost} {
+			public := server.PublicHandler()
+			if code := ask(control, method, SettingsImportPath); code != http.StatusOK {
+				t.Errorf("%s: %s of the import over control.sock answers %d", name, method, code)
+			}
+			for where, handler := range map[string]http.Handler{"private": private, "public": public} {
+				r := httptest.NewRequest(method, "http://127.0.0.1:31415"+SettingsImportPath, nil)
+				r.RemoteAddr = "127.0.0.1:5555"
+				r.Header.Set("Authorization", "Bearer "+secrets["live admin"])
+				w := httptest.NewRecorder()
+				if handler.ServeHTTP(w, r); w.Code/100 == 2 {
+					t.Errorf("%s: %s of the import at the %s address answers %d", name, method, where, w.Code)
+				}
+			}
+		}
 		for _, route := range pools[name].normalized().routeTable() {
 			if !strings.HasPrefix(route.pattern, "/_subrouter/") || strings.HasSuffix(route.pattern, "/") || route.public && !route.publicAdmin {
 				continue // turns, folders, and what has a gate of its own

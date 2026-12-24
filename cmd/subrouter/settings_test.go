@@ -13,7 +13,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/discordwell/subrouter/internal/accesstoken"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/proxy"
@@ -183,7 +185,7 @@ func TestEachSettingMeansTheSameInTheFileAndWhereItStoodBefore(t *testing.T) {
 				return onePeer(w).SharesClients || w.server.SharedClients != nil && slices.Contains(w.server.SharedClients.Boxes, "one")
 			}},
 		{key: "boxes.*.admin_token", files: files{"peers.json": peers(""), "codex/servers.json": `{"servers":[{"name":"one","url":"http://100.64.0.7:31415","adminToken":"srk_admin"}]}`},
-			file: box(`,"admin_token":"srk_admin"`), want: config.Secret("srk_admin"), runs: func(w *worker) any { return firstBox(w).AdminToken }},
+			file: box(`,"near":"100.64.0.7","admin_token":"srk_admin"`), want: config.Secret("srk_admin"), runs: func(w *worker) any { return firstBox(w).AdminToken }},
 	} {
 		rows[row.key] = true
 		t.Run(row.key, func(t *testing.T) {
@@ -192,14 +194,15 @@ func TestEachSettingMeansTheSameInTheFileAndWhereItStoodBefore(t *testing.T) {
 			if err := os.WriteFile(cli, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
 				t.Fatal(err)
 			}
-			run := func(way string, args []string) {
+			run := func(way string, args []string) *worker {
 				w := ranWith(t, append([]string{"--tailscale-cli", cli}, args...)...)
 				if got := row.runs(w); !reflect.DeepEqual(got, row.want) {
 					t.Errorf("%s: serve runs with %v, want %v", way, got, row.want)
 				}
-				if way == "the file" && len(w.old.disagreements(w.settings)) > 0 {
-					t.Errorf("the file says the same as before, and the daemon names %v", w.old.disagreements(w.settings))
+				if strings.HasPrefix(way, "the file") && len(w.old.disagreements(w.settings)) > 0 {
+					t.Errorf("%s says the same as before, and the daemon names %v", way, w.old.disagreements(w.settings))
 				}
+				return w
 			}
 			stateDir := settingsHome(t)
 			sessions := []string{"--sessions", filepath.Join(stateDir, "sessions.json")}
@@ -210,7 +213,13 @@ func TestEachSettingMeansTheSameInTheFileAndWhereItStoodBefore(t *testing.T) {
 				t.Setenv(name, value)
 			}
 			before := append(sessions, row.args...)
-			run("the places from before", before)
+			if _, _, err := (accesstoken.Store{Path: accesstoken.PathIn(stateDir)}).Mint("laptop", accesstoken.RolePeer, time.Now().Add(time.Hour)); err != nil {
+				t.Fatal(err) // a public address is of no use without one
+			}
+			if done := run("the places from before", before).importSettings(true); done.Written == "" {
+				t.Fatalf("the import stops at %q", done.Stops)
+			}
+			run("the file that the daemon wrote", before)
 
 			// The file beside the places from before, which say the same, and then the file alone.
 			putFile(t, config.PathIn(stateDir), row.file)

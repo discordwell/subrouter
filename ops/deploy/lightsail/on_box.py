@@ -282,9 +282,9 @@ def start():
 
 
 def readdress(old, new):
-    """Put a machine's new private address where files here name its old one: peers files, and nginx."""
+    """Put a machine's new private address where files here name its old one: the settings, and nginx."""
     changed = []
-    named = [setting("SUBROUTER_REMOTE_POOLS_FILE"), STATE + "/remote-pools.json", STATE + "/peers.json"]
+    named = [STATE + "/config.json", setting("SUBROUTER_REMOTE_POOLS_FILE"), STATE + "/remote-pools.json", STATE + "/peers.json"]
     nginx = [p[len(ROOT):] for p in glob.glob(ROOT + "/etc/nginx/**", recursive=True) if os.path.isfile(p) and not os.path.islink(p)]
     for path in dict.fromkeys([p for p in named if p] + nginx):
         text = read(path)
