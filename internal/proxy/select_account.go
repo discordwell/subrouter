@@ -575,11 +575,15 @@ func (s Server) accountForSessionProviderWithOptions(provider accounts.Provider,
 		}
 		options.placement.leaves(leftWords[string(left)])
 	}
-	if options.pendingSessionCommit != nil && previousAccountID != "" && previousAccountID != account.ID {
+	here := options.crossPool == nil || options.crossPool.placement.Peer == nil
+	if options.pendingSessionCommit != nil && previousAccountID != "" && previousAccountID != account.ID && !(options.mainModelChanged && here) {
 		// Moving an existing session is provisional: the caller commits it
 		// (compare-and-swap against previousAccountID) only once the new
 		// account has answered 2xx, so a failed move leaves the session where
 		// its cache is. A turn the peer ends up serving never commits it.
+		// A turn on another model moves at once: where the cache of the model
+		// before is, is on record (Assignment.Models), and a commit that came
+		// after the chat had gone back there would take it away again.
 		*options.pendingSessionCommit = true
 		if options.pendingSessionMoveReason != nil {
 			*options.pendingSessionMoveReason = moveReason
@@ -593,7 +597,7 @@ func (s Server) accountForSessionProviderWithOptions(provider accounts.Provider,
 	if err != nil {
 		return accounts.Account{}, sessionID, userEmail, routingCapacity{}, err
 	}
-	if options.crossPool == nil || options.crossPool.placement.Peer == nil {
+	if here {
 		s.chose(agentType, sessionID, account.ID, "", "")
 	}
 	if previousAccountID != account.ID {

@@ -348,7 +348,7 @@ func TestAHeldTurnGivesUpAtTheHourNotAtItsNextBackoff(t *testing.T) {
 	// a held turn of which this is Claude Code's resend. That hold's own
 	// sleep would take the whole minute. That turn recorded the session's
 	// main model (PATCHES §114), so its record keeps the chain.
-	if _, err := rig.store.NoteMainModel("claude", "hold-session", agentclaude.OpusFeature); err != nil {
+	if _, err := rig.store.NoteMainModel("claude", "hold-session", agentclaude.OpusFeature, session.Place{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := rig.store.NoteHeld("claude", "hold-session", warmWaitStart, policy.chainGap()); err != nil {

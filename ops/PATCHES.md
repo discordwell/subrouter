@@ -5144,12 +5144,18 @@ The provider keeps a prompt cache per model. A turn on a new model finds no cach
 
 §114.2 The release.
 
-5. A main-thread model turn on another pool model than the recorded one is placed as a cold session is. Its peer hold ends, on every peer. Its local pin does not keep it: selection skips the warm rule for this one turn and ranks the session across the local accounts and every peer, on the new model's pool, as it does after a hold ends by force (P8). When the ranking picks the account the session was on, it stays.
+5. A main-thread model turn on another pool model than the recorded one is placed as a cold session is, unless the session ran that model within the hour (§114.3). Its peer hold ends, on every peer. Its local pin does not keep it: selection skips the warm rule for this one turn and ranks the session across the local accounts and every peer, on the new model's pool, as it does after a hold ends by force (P8). When the ranking picks the account the session was on, it stays.
 6. The first turn of a session, and a session whose record has no main model (every session alive at the deploy), records the model and moves nothing.
 7. A chat waiting for a box that was found down (§67) is placed by its wait, home or as a refugee, as before. Its model change is recorded and releases nothing.
-8. A local move is provisional, as every move is (§25): it is committed when the new account answers 2xx. The model is recorded when the turn is decided, so a change is one release. A turn that is answered nowhere leaves the session where that turn's failover left it, as a cold session's re-rank does.
+8. A local move counts at once. Every other move is provisional until the new account answers 2xx (§25), but a session can have gone back to its first model by then (§114.3), and a late commit would take it away again. The model is recorded when the turn is decided, so a change is one release.
 
-§114.3 Going back to a model the session ran before. Not done. The exception would prefer, on a switch back, the account that served the model for this session within its cache lifetime, when it can still take the session. The only record of that is the token-usage tracker's (`noteSessionAccountLocked`). It is in memory only and lost on a restart, keyed by a hash of the session and the model, and names an account with no peer. Using it needs a preferred account for a peer's account in the cross-pool ranking, which has none; `X-Subrouter-Preferred-Account-ID` serves local accounts only. So a switch back is ranked like any change. A session that alternates two models every few minutes pays a cache write on each switch back whenever the ranking picks another account. The ranking often picks the same one again, because little it reads changes in minutes, but nothing makes it. `ops/KNOWN-ISSUES.md` records it.
+§114.3 Going back to a model the session ran within the hour (since 2026-12-24). Its cache is still where that model was served, so the session goes back to that account, here or on a box, as if it had stayed there. It leaves for the reasons any warm session has: an account that is spent or gone is left, and the session is ranked. A model that it last ran over an hour ago is ranked like any change.
+
+- Why: Claude Code itself sends a turn of an Opus chat to Sonnet now and then. In 24 hours one chat came back from that 390 times, 95 times to another account, and was written anew there 65 times, 26.4 million tokens.
+- The session's record keeps the account, the box and the time of the last answer for each main model it has left (`models` in `sessions.json`). A daemon that does not know the field drops it, and then ranks such a turn as before.
+- A fork rides with its session (§141). When the session goes on with another model, the fork stays where its own was served, under an id of its own (§115).
+- While the record has such a model, this daemon passes the turns on to a box and does not hand the session over (§153). No box would know the way back.
+- Each return logs `session went back to the account that served its model` (Info).
 
 §114.4 Mixed versions. The laptop and the boxes deploy one at a time.
 
@@ -5172,13 +5178,11 @@ The provider keeps a prompt cache per model. A turn on a new model finds no cach
 
 §114.8 What this leaves open.
 
-- A switch back to a model the session ran minutes ago is ranked like any change (§114.3).
 - Codex is not covered. A Codex websocket turn names its model inside the socket, after the account is chosen.
-- A subagent that rides with its session shares the session's key, so it follows the main thread's move, and its own cache goes cold with it. Since §115 a subagent placed on its own does not.
-- A change whose turn is answered nowhere is not tried again on the next turn (§114.2, item 8).
+- A change to a box's account whose turn is answered nowhere is not tried again on the next turn.
 - A Haiku-only session, and a session whose main-thread turns all use a model outside the three pools, records nothing.
 
-§114.9 Tests, run through `ops/bin/sr-local-ci` on macOS.
+§114.9 Tests, run through `ops/bin/sr-local-ci` on macOS. The net's story `a-chat-asks-another-model-in-between` plays §114.3.
 
 `session/store_main_model_test.go`, `TestMainModelIsPersistedAndKeptByEveryPlacement`: the model is written to the file and read by a new store; a session with no assignment gets a record with no account; `Put`, `CompareAndPut`, `PutRefugee` and `Wait` keep it; the model already recorded leaves the file's modification time alone; a deleted session records again from none.
 
@@ -5207,7 +5211,7 @@ Changed tests. Five tests assumed what §114 changes. `TestABoxHeldChatKeepsItsG
 Each part was taken out of a copy of the working tree in turn, its tests run through `sr-local-ci`, by a script outside the repository. Each went red for the predicted reason: `Put` not keeping the model (the record lost it at the first placement); no record for a session with no assignment (the held session's switch went to `b-fab` and recorded nothing); Haiku counted, and a subagent's turn counted (each moved the session to `opu`); `count_tokens` counted, and a turn placed elsewhere counted (the main model became `claude-fable` on the side request and on the canary); a record with no account read as a placement (`session_state` `account_gone`); the pin kept on a change (the switch stayed on `fab`); the hold kept (it stayed on `b-fab`); the switch ignored (off, it moved to `opu`); a release with no model recorded (the first turn after the deploy moved to `opu`); no release line; the line not logged at the decision (`to_account` empty); a waiting chat released (a release line); and `serve` not setting the switch. The same runs with nothing taken out passed.
 
 - Knobs: `SUBROUTER_RELEASE_ON_MODEL_CHANGE` (on by default)
-- Code: `session/store.go` (`Assignment.MainModel`, `NoteMainModel`, the placements that keep it), `internal/proxy/main_model.go` (new: `claudeMainPoolModel`, `mainModelOfTurn`, `noteMainModel`, `sessionMainModel`, `releaseOnMainModelChange`, `logMainModelRelease`, `SetReleaseOnModelChange`), `internal/proxy/proxy.go` (the handler's record and release, a record with no account in selection), `internal/proxy/select_account.go` (`accountSelectionOptions.mainModelChanged`), `internal/proxy/sticky_session.go` (`accountMoveMainModel`), `internal/proxy/session_routes.go` (`sessionViews`), `internal/proxy/remote_pool_decide.go` (`remotePoolTurn.mainModelRelease`, the line in `logCrossPoolDecision`), `internal/proxy/pool_ui.go`, `cmd/subrouter/serve_switches.go` (`releaseOnModelChangeEnabled`)
+- Code: `session/store.go` (`Assignment.MainModel`, `NoteMainModel`, the placements that keep it), `internal/proxy/main_model.go` (new: `claudeMainPoolModel`, `mainModelOfTurn`, `noteMainModel`, `releaseOnMainModelChange`, `sendBack`, `remembersModels`, `logMainModelRelease`, `SetReleaseOnModelChange`), `internal/proxy/proxy.go` (the handler's record and release, a record with no account in selection), `internal/proxy/select_account.go` (`accountSelectionOptions.mainModelChanged`), `internal/proxy/sticky_session.go` (`accountMoveMainModel`), `internal/proxy/session_routes.go` (`sessionViews`), `internal/proxy/remote_pool_decide.go` (`remotePoolTurn.mainModelRelease`, the line in `logCrossPoolDecision`), `internal/proxy/pool_ui.go`, `cmd/subrouter/serve_switches.go` (`releaseOnModelChangeEnabled`)
 - Tests: as above
 - Docs: `ops/OPERATING.md` (A session moves when its main model changes, the settings table), `ops/skills/subrouter/SKILL.md`, `ops/KNOWN-ISSUES.md` (Residual gaps §114 leaves open), `README.md` (Selection policy)
 - Related: amends §20 and §31's warm rule (a main model change releases a warm session) and §49 (a held-only session has a record). §71's subagent rule and §11's Opus stage are unchanged.

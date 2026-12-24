@@ -81,7 +81,7 @@ func randomChange(store *Store, rng *rand.Rand, at Ref, account func() string, s
 	case 6:
 		return "a wait", store.Wait(at.AgentType, at.SessionID, Waiting{Peer: "box", Account: account(), Since: time.Now()})
 	case 7:
-		_, err = store.NoteMainModel(at.AgentType, at.SessionID, "claude-opus")
+		_, err = store.NoteMainModel(at.AgentType, at.SessionID, "claude-opus", Place{})
 		return "a main model", err
 	case 8:
 		_, _, err = store.Touch(at.AgentType, at.SessionID)

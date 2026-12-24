@@ -29,7 +29,8 @@ import (
 //
 // Two ride on their session: a fork, which starts from the session's own
 // cached prompt, and a subagent of a session with no main model recorded (§71
-// covers its Fable turn).
+// covers its Fable turn). When the session goes on with another model, a fork
+// stays where its own was served (sendBack).
 
 // subagentOwnPlacementOff is §115's switch for this process: the zero value
 // is on. The daemon sets it once at startup from
@@ -121,16 +122,16 @@ func (s Server) subagentOwnPlacement(r *http.Request, provider accounts.Provider
 		return subagentPlacement{}, false
 	}
 	derived := subagentSessionID(sessionID, agentID)
-	mainModel, recorded := s.sessionMainModel(agentType, sessionID)
+	chat, _ := s.Sessions.Get(agentType, sessionID)
 	placed := s.subagentPlaced(agentType, derived)
 	agentKind := strings.TrimSpace(r.Header.Get("X-Claude-Code-Agent-Type"))
-	if !placed && (!recorded || agentKind == claudeForkAgentType) {
+	if !placed && (chat.MainModel == "" || agentKind == claudeForkAgentType) && !s.sendBack(agentType, derived, poolModel, chat) {
 		return subagentPlacement{}, false
 	}
 	return subagentPlacement{
 		agentType: agentType, parent: sessionID, agentID: agentID,
 		agentKind: agentKind,
-		mainModel: mainModel, model: poolModel, session: derived, placedBefore: placed,
+		mainModel: chat.MainModel, model: poolModel, session: derived, placedBefore: placed,
 	}, true
 }
 

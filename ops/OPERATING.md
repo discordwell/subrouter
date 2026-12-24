@@ -194,12 +194,14 @@ To see it, `srq pool` prints `burndown·pace n/m` on the account, with a legend 
 
 A warm session keeps its account, except when its main model changes (§114). The provider keeps a prompt cache per model, so a turn on a new model has no cache to lose. The daemon records each Claude session's main model: the pool (`claude-fable`, `claude-opus` or `claude-sonnet`) of its last main-thread turn, as the client asked for it. When a main-thread turn asks for another pool, the session's hold on a box ends and its local pin does not keep it. The turn is ranked across the local accounts and every box, on the new model's pool, as a cold session is. If the ranking picks the account the session was on, it stays.
 
+A session that goes back to a model within an hour of its last answer on it goes back to the account that served that model, because its cache is still there. It is ranked only when that account can no longer take it.
+
 - These never set the main model or move the session: a subagent's turn, a side request such as `count_tokens`, a turn placed elsewhere (an account pin, a box's targeted forward, a lease), the `X-Subrouter-No-Retry` canary, and Haiku. Claude Code sends small Haiku requests on the main thread for titles and summaries, and nothing but the model tells them from a turn.
 - A session's first turn, and a session placed before §114, records the model and moves nothing.
 - The model is kept in `sessions.json` (`main_model`), so a restart, a deploy and a handover keep it. A session that a box serves with no local pin gets a record that names no account.
 - The laptop decides for the sessions it holds on a box. A box from before §114 serves the account the laptop targets.
 
-To see it, `/_subrouter/sessions` carries `main_model` on each row, and each release logs `session released on main model change` (Info) with `from_model`, `to_model`, `from_account`, `from_peer`, `to_account` and `to_peer`. A switch back to a model the session ran minutes ago is ranked like any change, so it can pay a cache write ([KNOWN-ISSUES](KNOWN-ISSUES.md#residual-gaps-114-leaves-open)).
+To see it, `/_subrouter/sessions` carries `main_model` on each row, and each release logs `session released on main model change` (Info) with `from_model`, `to_model`, `from_account`, `from_peer`, `to_account` and `to_peer`. Each return to an earlier model logs `session went back to the account that served its model`. When it still pays a cache write is in [KNOWN-ISSUES](KNOWN-ISSUES.md#residual-gaps-114-leaves-open).
 
 `SUBROUTER_RELEASE_ON_MODEL_CHANGE=0` and a restart keep a session on its account when its main model changes. The main model is still recorded.
 

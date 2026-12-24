@@ -90,7 +90,7 @@ func TestDaemonsThatSaveBehindLoseNothingOfEachOthers(t *testing.T) {
 					case 5:
 						_, _, err = store.NoteHeld("claude", id, time.Now(), time.Minute)
 					case 6:
-						_, err = store.NoteMainModel("claude", id, account)
+						_, err = store.NoteMainModel("claude", id, account, Place{})
 					case 7:
 						_, err = store.Delete("claude", id)
 					}
@@ -175,13 +175,13 @@ func TestAChangeNotSavedYetJoinsWhatAnotherProcessWrote(t *testing.T) {
 		},
 		"we marked it waiting, they named its model": {
 			func(s *Store) { s.Wait("claude", "chat", Waiting{Peer: "box"}) },
-			func(s *Store) { s.NoteMainModel("claude", "chat", "claude-opus") },
+			func(s *Store) { s.NoteMainModel("claude", "chat", "claude-opus", Place{}) },
 			func(got Assignment, ok bool) bool {
 				return got.Waiting != nil && got.MainModel == "claude-opus" && got.AccountID == "a"
 			},
 		},
 		"we named its model, they made it a refugee": {
-			func(s *Store) { s.NoteMainModel("claude", "chat", "claude-opus") },
+			func(s *Store) { s.NoteMainModel("claude", "chat", "claude-opus", Place{}) },
 			func(s *Store) {
 				s.PutRefugee("claude", "chat", "c", Refugee{Origin: "box", PlacedAt: time.Now()}, 4, all)
 			},

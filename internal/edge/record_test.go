@@ -511,33 +511,50 @@ var record = []Scenario{
 			name := fmt.Sprintf("s%d", n)
 			chat, other := door.chat(name, opus), door.chat(name, sonnet)
 			fork := door.chat(name, opus, "X-Claude-Code-Agent-Id", "agent-1", "X-Claude-Code-Agent-Type", "fork")
+			s.quietly(func() {
+				for range 7 { // the daemons have run for over an hour then
+					chat.turn()
+					time.Sleep(10 * time.Minute)
+				}
+			})
 			chat.turn()
 			fork.turn()
 			s.set(first.Name, func(a *Account) { a.Week, a.WeekRolls = 80, hours(150) })
 			s.set(second.Name, func(a *Account) { a.Week, a.WeekRolls = 30, hours(20) })
 			time.Sleep(12 * time.Minute)
-			s.say("a new chat would go to %s now", second.Name)
-			for _, again := range []bool{false, true} {
-				other.turn()
-				fork.turn()
-				if again {
-					s.say("every daemon is restarted")
-					for _, m := range all {
-						m.restart()
-					}
-				}
-				time.Sleep(time.Minute)
-				chat.turn()
-				fork.turn()
-				time.Sleep(5 * time.Minute)
+			s.say("a new chat would go to %s now. The other model thinks for 20 seconds, and the chat does not wait for it", second.Name)
+			s.set(second.Name, func(a *Account) { a.Next = append(a.Next, Answer{Slow: 20 * time.Second}) })
+			var asked sync.WaitGroup
+			asked.Go(func() { other.turn() })
+			time.Sleep(10 * time.Second)
+			fork.turn()
+			chat.turn()
+			asked.Wait()
+			time.Sleep(5 * time.Minute)
+			chat.turn()
+			fork.turn()
+			other.turn()
+			s.say("every daemon is restarted")
+			for _, m := range all {
+				m.restart()
 			}
+			time.Sleep(time.Minute)
+			fork.turn()
+			chat.turn()
 			s.say("a model that it has not used frees it from its account")
 			third := door.chat(name, fable)
-			for range 8 {
-				third.turn()
-				time.Sleep(9 * time.Minute)
-			}
+			third.turn()
+			s.quietly(func() {
+				for range 7 {
+					time.Sleep(9 * time.Minute)
+					third.turn()
+				}
+			})
 			s.say("and so does one that it has not used for an hour")
+			chat.turn()
+			other.turn()
+			s.set(second.Name, func(a *Account) { a.Five, a.FiveRolls = 100, hours(4) })
+			s.say("%s has used up its five hours when the chat comes back", second.Name)
 			chat.turn()
 		}
 	}},

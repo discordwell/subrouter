@@ -506,6 +506,9 @@ func (s Server) sendToItsBox(w http.ResponseWriter, r *http.Request, provider ac
 	var ask []*RemotePool
 	hereFor := time.Duration(-1) // since the session was used here, if it was
 	for i, id := range sessions {
+		if id == sessionID && s.remembersModels(agent, id) {
+			return false
+		}
 		if account, idle, sure := s.warmHere(agent, id); account != "" {
 			// A front goes on with another box when this one has no room, and the
 			// agent may go on on another machine, whose front remembers this one.

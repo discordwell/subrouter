@@ -21,7 +21,7 @@ func TestEveryMoveKeepsWhatBelongsToTheSession(t *testing.T) {
 	}{
 		{"Put", func() error {
 			_, err := store.Put("claude", "s1", "owner", "")
-			_, noted := store.NoteMainModel("claude", "s1", "claude-opus")
+			_, noted := store.NoteMainModel("claude", "s1", "claude-opus", Place{})
 			return errors.Join(err, noted, store.NoteAnswered("claude", "s1", at))
 		}},
 		{"Put on another account", func() error { _, err := store.Put("claude", "s1", "other", ""); return err }},

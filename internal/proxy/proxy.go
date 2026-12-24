@@ -333,8 +333,7 @@ func (s Server) proxyHandler() http.Handler {
 		var mainModelRelease *mainModelRelease
 		if mainModel := s.mainModelOfTurn(r, requestProvider, sessionID, requestModel,
 			!peerAllowed || boundLease != nil || s.CredentialBroker != nil); mainModel != "" {
-			mainModelRelease = s.releaseOnMainModelChange(sessionAgentType, sessionID,
-				s.noteMainModel(sessionAgentType, sessionID, mainModel), mainModel)
+			mainModelRelease = s.releaseOnMainModelChange(sessionAgentType, sessionID, mainModel)
 		}
 		// What a forward to the peer may do to the session's hold: a model
 		// turn the peer takes sets it; a turn served there for a non-eviction

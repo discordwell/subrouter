@@ -1918,7 +1918,7 @@ func (s Server) forwardToPeer(pool *RemotePool, r *http.Request, agentType, sess
 	var written atomic.Bool
 	// A client that can reach the peer itself is sent there (PATCHES §153). A
 	// question the peer does not answer has sent the turn nowhere.
-	handing := !checkFailed && pin == "" && pool.handsTo(r.Context())
+	handing := !checkFailed && pin == "" && pool.handsTo(r.Context()) && !s.remembersModels(agentType, sessionID)
 	if handing {
 		progressOf(r.Context()).at(phasePeer, target)
 		resp, err = s.placeOnPeer(pool, outReq, clientPath, session.ExtractModel(r, s.MaxBodyBytes))

@@ -82,6 +82,8 @@ type Assignment struct {
 	// last main-thread model turn (NoteMainModel), before any router
 	// rewrite. Empty is none recorded. A placement keeps it.
 	MainModel string `json:"main_model,omitempty"`
+	// Models is where the session's other main models were last served (Warm).
+	Models map[string]Served `json:"models,omitempty"`
 	// Chosen is the last choice of an account for the session that this daemon
 	// made, or was told of.
 	Chosen Chosen `json:"chosen,omitzero"`
@@ -91,6 +93,23 @@ type Assignment struct {
 type Place struct {
 	Account string `json:"account"`
 	On      string `json:"on,omitempty"`
+}
+
+// Served is where a session was last answered on a model, and when.
+type Served struct {
+	Place
+	At time.Time `json:"at"`
+}
+
+// Warm is where the session's other main models may still have their prompt cache.
+func (a Assignment) Warm(now time.Time) map[string]Served {
+	warm := map[string]Served{}
+	for model, served := range a.Models {
+		if now.Sub(served.At) < WarmSessionWindow {
+			warm[model] = served
+		}
+	}
+	return warm
 }
 
 // Chosen is where a session was sent, for a person who asks. It decides nothing.
@@ -243,7 +262,8 @@ func blank(agentType, sessionID string, now time.Time) (key string, assignment A
 // accountID. What belongs to the session stays, and a wait ends.
 func (a Assignment) placedOn(accountID, userEmail string, was Assignment) Assignment {
 	a.AccountID, a.UserEmail = accountID, NormalizeUserEmail(userEmail)
-	a.CreatedAt, a.AnsweredAt, a.Held, a.MainModel, a.Chosen = was.CreatedAt, was.AnsweredAt, was.Held, was.MainModel, was.Chosen
+	a.CreatedAt, a.AnsweredAt, a.Held, a.Chosen = was.CreatedAt, was.AnsweredAt, was.Held, was.Chosen
+	a.MainModel, a.Models = was.MainModel, was.Models
 	if a.UserEmail == "" {
 		a.UserEmail = was.UserEmail
 	}
@@ -385,27 +405,35 @@ func (s *Store) Wait(agentType, sessionID string, home Waiting) error {
 	})
 }
 
-// NoteMainModel records model as the session's main model and returns the one
-// recorded before it, empty for none. A session with no assignment gets one
+// NoteMainModel records model as the session's main model, and where the one
+// before it was served: held, on a peer, or else the session's account. It
+// returns the session's record before that. A session with no assignment gets one
 // that names no account, as Wait gives one: a session a peer serves has no
 // local pin (PATCHES §49), and its main model must still outlive this
 // process. Nothing changes when model is already the one recorded.
-func (s *Store) NoteMainModel(agentType, sessionID, model string) (previous string, err error) {
+func (s *Store) NoteMainModel(agentType, sessionID, model string, held Place) (was Assignment, err error) {
 	err = s.edit(placementSavedWithin, func(now time.Time) bool {
 		key, assignment := blank(agentType, sessionID, now)
 		s.noteUsedLocked(key, now)
-		if was, ok := s.data.rows[key]; ok {
-			assignment = was
+		if known, ok := s.data.rows[key]; ok {
+			assignment = known
 		}
-		previous, assignment.MainModel = assignment.MainModel, model
-		if previous == model {
+		if was = assignment; was.MainModel == model {
 			return false
+		}
+		assignment.MainModel, assignment.Models = model, was.Warm(now)
+		delete(assignment.Models, model)
+		if held.Account == "" {
+			held.Account = was.AccountID
+		}
+		if was.MainModel != "" {
+			assignment.Models[was.MainModel] = Served{held, was.AnsweredAt}
 		}
 		s.data.put(key, assignment)
 		s.pruneLocked()
 		return true
 	})
-	return previous, err
+	return was, err
 }
 
 // Choose records where an existing session was sent. Sent to where it is, it came

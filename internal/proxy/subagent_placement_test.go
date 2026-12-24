@@ -236,7 +236,7 @@ func TestAnOpusSubagentOfAFableSessionIsPlacedOnItsOwnLocally(t *testing.T) {
 	if got := subagentTurn(t, front.URL, subagentParent, subagentOpus, ""); got != "one" {
 		t.Fatalf("calibration: with the release off, the main thread's Opus turn was served by %q, want one", got)
 	}
-	if model, _ := laptop.server.sessionMainModel("claude", subagentParent); model != agentclaude.OpusFeature {
+	if model, _ := sessionsMainModel(t, laptop.server, subagentParent); model != agentclaude.OpusFeature {
 		t.Fatalf("calibration: main model %q, want %s", model, agentclaude.OpusFeature)
 	}
 	if got := subagentTurn(t, front.URL, subagentParent, subagentOpus, subagentAgentA); got != "two" {
@@ -355,7 +355,7 @@ func fableSpentPinnedLaptop(t *testing.T) (Server, *[]string, *syncBuffer) {
 func TestASubagentOfASessionWithNoMainModelRidesOnIt(t *testing.T) {
 	setSubagentOwnPlacementForTest(t, true)
 	server, served, logs := fableSpentPinnedLaptop(t)
-	if _, recorded := server.sessionMainModel("claude", fablePinSession); recorded {
+	if model, _ := sessionsMainModel(t, server, fablePinSession); model != "" {
 		t.Fatal("calibration: the session has a main model")
 	}
 	status, servedBy := postFablePinTurn(t, server.Handler(), fablePinSession, subagentFable, fablePinAgentID)
