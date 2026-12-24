@@ -234,9 +234,11 @@ type claimAnswer struct {
 }
 
 // claimEnds puts the answer to a claim by hand on record latch. The daemon's own
-// claims end in finishAutoResetClaim.
+// claims end in finishAutoResetClaim. A build from before §170.4 holds its claims
+// back over a record that says sent, so one by hand that used nothing does not.
 func (s Server) claimEnds(key string, latch autoResetLatch, answer claimAnswer) {
 	latch.Finished, latch.Landed, latch.Refused, latch.Outcome = true, answer.landed, answer.refused, answer.outcome
+	latch.Sent = latch.Sent && !(latch.ByHand && answer.refused)
 	latch.Untold = !answer.told || !answer.landed && !answer.refused && !answer.lost
 	memory := s.AccountRef.sharedAutoResets()
 	memory.mu.Lock()
