@@ -47,7 +47,7 @@ import (
 // complete (noteNewConnections). There is no probe.
 
 // localEgress is this machine's own upstream evidence, as unix nanoseconds. One
-// per peer, so the hot path takes no lock and nothing in main.go has to wire
+// per peer, so the hot path takes no lock and nothing in serve.go has to wire
 // it: the observer writes every configured peer's copy. A peer's breaker
 // notes a failure on its own copy only.
 type localEgress struct {

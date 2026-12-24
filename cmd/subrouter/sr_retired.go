@@ -46,7 +46,7 @@ func retiredError(program, typed, replacement string) error {
 	return fmt.Errorf("`%s %s` is retired; use `%s`", program, typed, replacement)
 }
 
-// retiredSpellingError is the half that needs no runner: verbs main.go would
+// retiredSpellingError is the half that needs no runner: verbs dispatch.go would
 // otherwise reject as unknown commands, or hand to a different command. It is
 // called by runForProgram (before the Codex launcher) and again by
 // srRunner.run, which is how `cx` reaches it.

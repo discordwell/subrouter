@@ -45,7 +45,7 @@ const (
 	claudeFirstPartyBaseURL = "http://api.anthropic.com"
 	// claudeSocketPlaceholderToken is Claude Code's own constant for its
 	// SSH-over-socket transport. It is not a credential: the daemon replaces
-	// Authorization with the pooled account's (proxy.go) and never forwards it.
+	// Authorization with the pooled account's (upstream_request.go) and never forwards it.
 	// The daemon's adoption canary counts any other bearer on the socket.
 	claudeSocketPlaceholderToken = proxy.ClaudeSocketPlaceholderToken
 	claudeSocketProbeTimeout     = 2 * time.Second

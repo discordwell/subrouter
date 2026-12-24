@@ -11,7 +11,7 @@ work=$(mktemp -d) && trap 'rm -rf "$work"' EXIT
 arch=$(docker version -f '{{.Server.Arch}}')
 (cd "$root" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -c -o "$work/link" ./internal/relay)
 # A conversation about code: this repository's own text, 4 MB of it.
-(cd "$root" && cat ops/PATCHES.md internal/proxy/proxy.go internal/proxy/*_test.go 2> /dev/null) | head -c 3700000 > "$work/text"
+(cd "$root" && cat ops/PATCHES.md internal/proxy/*.go 2> /dev/null) | head -c 3700000 > "$work/text"
 cat > "$work/run.sh" <<'RUN'
 set -eu
 apk add -q iproute2 > /dev/null
