@@ -199,17 +199,6 @@ func (a *admissionControl) setLimits(next admissionLimits) admissionLimits {
 	return previous
 }
 
-// closed reports whether key's bucket has so many requests waiting (the
-// closed queue) that its account should take no new session.
-func (a *admissionControl) closed(key admissionKey) bool {
-	if a == nil || key.account == "" {
-		return false
-	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.closedLocked(a.buckets[key])
-}
-
 func (a *admissionControl) closedLocked(bucket *admissionBucket) bool {
 	return bucket != nil && a.limits.ClosedQueue > 0 && len(bucket.waiters) >= a.limits.ClosedQueue
 }

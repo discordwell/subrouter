@@ -5,11 +5,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"net/http"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
-	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 )
 
 // The ordinary OAuth usage endpoint is still checked at its existing cadence.
@@ -131,11 +129,6 @@ func claudeSupplementalFreshEnough(cached claudeSupplementalUsage, now time.Time
 	return true
 }
 
-func (r *AccountRef) cachedClaudeSupplemental(account accounts.Account, now time.Time) ([]accounts.UsageWindow, bool) {
-	windows, _, ok := r.cachedClaudeSupplementalWithObservation(account, now)
-	return windows, ok
-}
-
 func (r *AccountRef) cachedClaudeSupplementalWithObservation(account accounts.Account, now time.Time) ([]accounts.UsageWindow, time.Time, bool) {
 	r.usageWindowsMu.Lock()
 	defer r.usageWindowsMu.Unlock()
@@ -196,97 +189,4 @@ func (r *AccountRef) rememberClaudeSupplemental(account accounts.Account, window
 		windows: append([]accounts.UsageWindow(nil), supplemental...),
 		at:      now,
 	}
-}
-
-// fetchClaudeUsageWindowsReusingSupplemental keeps normal usage checks fresh
-// while avoiding a second synthetic Messages request at every cache expiry.
-// It never delays inference, and keeps the preexisting error/fallback behavior
-// if the ordinary usage endpoint fails.
-func (r *AccountRef) fetchClaudeUsageWindowsReusingSupplemental(
-	ctx context.Context, client *http.Client, account accounts.Account,
-) ([]accounts.UsageWindow, error) {
-	windows, _, err := r.fetchClaudeUsageWindowsReusingSupplementalWithFreshness(ctx, client, account)
-	return windows, err
-}
-
-func (r *AccountRef) fetchClaudeUsageWindowsReusingSupplementalWithFreshness(
-	ctx context.Context, client *http.Client, account accounts.Account,
-) ([]accounts.UsageWindow, bool, error) {
-	var usage *agentclaude.UsageResponse
-	var err error
-	if r.claudeUsageScopeDeniedFor(ctx, account) {
-		// This credential cannot read the usage endpoint. Asking again only
-		// earns a 429 that would mark a healthy account throttled, so go
-		// straight to the Messages probe, whose headers are its usage source.
-		err = &agentclaude.UsageScopeError{Status: "403 Forbidden"}
-	} else {
-		usage, err = agentclaude.FetchUsage(ctx, client, account.Token)
-		var scope *agentclaude.UsageScopeError
-		if errors.As(err, &scope) {
-			r.rememberClaudeUsageScopeDenied(account)
-		}
-	}
-	windows := claudeUsageWindows(usage)
-	var throttle *agentclaude.UsageThrottleError
-	if errors.As(err, &throttle) {
-		// The provider's usage endpoint supplied an explicit retry deadline.
-		// Do not immediately issue the synthetic Messages probe as a fallback;
-		// that would double traffic while the account is already throttled.
-		// Keep any unified reset headers from that same response for status.
-		return append([]accounts.UsageWindow(nil), throttle.Windows...), false, err
-	}
-	if usageWindowNamed(windows, agentclaude.FableWindowName) {
-		// The ordinary endpoint's model bucket is newer than our probe cache.
-		// Save it so a later ordinary response that omits the bucket does not
-		// resurrect older supplemental evidence.
-		r.rememberClaudeSupplemental(account, windows)
-		return windows, true, nil
-	}
-
-	// A successful primary fetch can use prior supplementary evidence without
-	// another model request. On primary errors, leave the normal recovery
-	// probe intact so its primary windows may recover a usable status.
-	if err == nil && len(windows) > 0 {
-		if supplemental, observedAt, ok := r.cachedClaudeSupplementalWithObservation(account, time.Now()); ok {
-			// The primary endpoint is fresh, but the model-specific values may
-			// predate it. Do not let the scheduler treat old headroom as a live
-			// routing signal; keep the last score until a new probe observes it.
-			supplementalFresh := len(supplemental) == 0 || time.Since(observedAt) < usageWindowsTTL
-			windows = mergeUsageWindows(windows, supplemental)
-			// Passive replies can supply only one model family's bucket. Keep
-			// that evidence, but still probe the missing Fable/OAuth-app bucket;
-			// otherwise a fresh Opus-only observation makes Fable look unsupported
-			// and suppresses the only probe that can discover its quota.
-			if len(supplemental) == 0 || usageWindowNamed(windows, agentclaude.FableWindowName) {
-				return windows, supplementalFresh, nil
-			}
-		}
-	}
-
-	fableWindows, probeErr := r.claudeFableProbe(ctx, client, account)
-	if probeErr == nil {
-		if err == nil {
-			r.rememberClaudeSupplemental(account, fableWindows)
-		}
-		if err == nil {
-			// The usage endpoint is authoritative for account-wide 5h/7d. A
-			// probe rejection can carry exhausted 5h/7d headers for a healthy
-			// account, so only its model-scoped buckets may be merged.
-			windows = mergeUsageWindows(windows, supplementalClaudeWindows(fableWindows))
-		} else if fableProbeHasPrimaryWindows(fableWindows) {
-			windows = mergeUsageWindows(windows, fableWindows)
-		}
-	} else if err != nil {
-		return nil, true, probeErr
-	}
-	if err != nil && len(windows) == 0 {
-		var scope *agentclaude.UsageScopeError
-		if errors.As(err, &scope) {
-			// The token works for inference; only its usage reading is
-			// missing this time. That is not a bad credential.
-			return nil, true, errClaudeUsageProbeEmpty
-		}
-		return nil, true, err
-	}
-	return windows, true, nil
 }

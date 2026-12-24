@@ -11,7 +11,7 @@ import (
 // is the one cross-pool ranking (placeAcrossPools, PATCHES §31 D7); this table
 // only decides whether a session reaches it. Modelled on upstream's table of
 // the same name (internal/proxy/proxy.go, providerSelectionPolicy), and
-// encoding exactly the rules reuseStickyAssignment applied before it existed.
+// encoding exactly the rules reuseStickyAssignmentAcross applied before it existed.
 //
 // What no table entry can change, because it precedes the table: a session
 // whose account is EVICTED (a spent window, the owner's holdout) always
@@ -32,7 +32,7 @@ type providerSelectionPolicy struct {
 	retentionFloorGated bool
 	// coldRerank: a STALE session (idle a full warmSessionIdleTTL) re-ranks
 	// outright, and moves if anything -- another local account or any peer
-	// account -- now outranks its own (migrateIdleSession). Its upstream prompt
+	// account -- now outranks its own (migrateIdleSessionAcross). Its upstream prompt
 	// cache is gone by then, so a move costs nothing (PATCHES §20; owner rule
 	// P9, which names no provider). Claude and, since the cp3 fix-up, Codex:
 	// its warm rule (PATCHES §21) already stops the 15-second churn that the
@@ -50,7 +50,7 @@ type providerSelectionPolicy struct {
 	// twice in a row, §27's eviction threshold -- is forced and commits.
 	transientFailoverKeepsPin bool
 	// Upstream's capacity-eviction rule is in, for Codex, outside this table
-	// (PATCHES §27: Scheduler.CapacityEvicting in reuseStickyAssignment, and
+	// (PATCHES §27: Scheduler.CapacityEvicting in reuseStickyAssignmentAcross, and
 	// keepCapacityEvictedSession). Its constrainedMoveGated (a move only to a
 	// materially better account: a retention floor on the destination plus a
 	// +10pp headroom gain) is the one knob not taken; it waits on the owner.

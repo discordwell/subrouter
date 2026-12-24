@@ -88,7 +88,7 @@ func (s *Server) logFailoverKeptAccount(transport, agent, sessionID, accountID s
 }
 
 // codexStickyScheduler is the scheduler that decides whether a sticky Codex
-// session leaves its account (reuseStickyAssignment and
+// session leaves its account (reuseStickyAssignmentAcross and
 // keepCapacityEvictedSession). Normally the marked selection scheduler; for a
 // conversation too large for the failover to move, the same scheduler with
 // no capacity marks, so marks left by smaller sessions cannot evict it. The

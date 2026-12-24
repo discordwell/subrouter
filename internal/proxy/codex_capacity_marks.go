@@ -209,7 +209,7 @@ func codexServiceTierFromContext(ctx context.Context) string {
 
 // keepCapacityEvictedSession is the capacity half of upstream's
 // keepConstrainedStickyAssignment (862a5a5), the only half ported. It runs
-// when reuseStickyAssignment released a Codex OAuth session because its
+// when reuseStickyAssignmentAcross released a Codex OAuth session because its
 // account kept shedding the request's pool (CapacityEvicting), and reports
 // whether the session should stay anyway: leaving costs the prompt cache, so
 // it is worth it only for an account that is not shedding this pool too and
@@ -231,7 +231,7 @@ func codexServiceTierFromContext(ctx context.Context) string {
 //     ported: the hour-long warm rule already decides retention.
 //
 // It picks for itself so the call site stays a one-liner beside
-// reuseStickyAssignment; Pick is deterministic, so the move path that runs
+// reuseStickyAssignmentAcross; Pick is deterministic, so the move path that runs
 // when this returns false names the same candidate.
 func (s Server) keepCapacityEvictedSession(agentType, sessionID string, current accounts.Account, scheduler selectacct.Scheduler, availableAccounts []accounts.Account) bool {
 	if accountProviderOrCodex(current) != accounts.ProviderCodex || current.AuthMode != accounts.AuthModeOAuth {

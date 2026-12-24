@@ -402,12 +402,6 @@ func claudeCredentialFingerprint(identity string) string {
 	return hex.EncodeToString(sum[:12])
 }
 
-// markRevoked records a revoked credential the first time it is seen.
-func (s *claudeCostStore) markRevoked(accountID, credentialIdentity string) time.Time {
-	state, _ := s.markDead(accountID, credentialIdentity, claudeRevokedState{Kind: agentclaude.CredentialDeathRevoked})
-	return state.FirstSeen
-}
-
 // markDead records a dead credential with its evidence. It reports the
 // stored state and whether this call is the alive-to-dead transition. A
 // later answer for the same dead credential keeps the first evidence, except

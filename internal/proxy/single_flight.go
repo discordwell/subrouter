@@ -79,18 +79,6 @@ func (s *singleFlight) do(key string, fetch func() flightResult) (flightResult, 
 	return call.result, false
 }
 
-// waiting reports how many callers are parked on a fetch another caller is
-// running.
-func (s *singleFlight) waiting() int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	waiters := 0
-	for _, call := range s.calls {
-		waiters += call.waiters
-	}
-	return waiters
-}
-
 // flightFailedResult is the shared answer for a flight that could not
 // complete.
 func flightFailedResult() flightResult {

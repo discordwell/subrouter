@@ -142,7 +142,7 @@ func onceOpusSubstitute(substitute func(reason string) (*http.Response, bool)) f
 	}
 }
 
-// claudeOpusSubstituteResponse is the last stage of the Fable fallback chain: it
+// claudeOpusSubstituteResponseAcross is the last stage of the Fable fallback chain: it
 // re-serves a Fable request from the Opus quota pool on the same subscription
 // once the Fable pool has given up and the Bedrock/API-key stages declined or
 // are unconfigured. Anthropic meters Fable in its own weekly bucket, so a
@@ -164,12 +164,8 @@ func onceOpusSubstitute(substitute func(reason string) (*http.Response, bool)) f
 // started from. It used to be written before the request went out, so a decline
 // -- or a peer serving the turn instead -- left the session pinned to an account
 // that never answered (upstream a3745cc; PATCHES section 44).
-func (s Server) claudeOpusSubstituteResponse(r *http.Request, agentType, sessionID, userEmail, fableAccountID, reason string) (*http.Response, bool) {
-	return s.claudeOpusSubstituteResponseAcross(r, agentType, sessionID, userEmail, fableAccountID, fableAccountID, reason, nil)
-}
-
-// claudeOpusSubstituteResponseAcross is claudeOpusSubstituteResponse on a turn
-// that may go to a peer. The Fable window the session was on is spent -- a
+//
+// The turn may go to a peer. The Fable window the session was on is spent -- a
 // FORCED switch for the model (P8) -- so the Opus account is chosen by the
 // one ranking (D7), on the Opus pool: crossPool ranks the local Opus pick
 // against every peer account's Opus pool (forcedSwitchAcrossPools) and, when
@@ -283,7 +279,7 @@ func (s Server) claudeOpusSubstituteResponseAcross(r *http.Request, agentType, s
 		// stale Opus model id to today's behavior instead of leaking a 404 to the
 		// client, and guarantees the response flowing back into ModifyResponse can
 		// never be marked unusable - so an Opus rejection cannot poison the FABLE
-		// pool score that captureResponseBody is closed over.
+		// pool score that captureResponseBodyForRequest is closed over.
 		if s.Logger != nil {
 			s.Logger.Warn("claude opus substitution declined by upstream; returning the pool's own error",
 				"agent", agentType, "session", sessionID, "account", account.ID,

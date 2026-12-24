@@ -487,7 +487,7 @@ func (s Server) handlePoolPin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Exhausted targets are refused because a pin to one is self-erasing:
-	// reuseStickyAssignment drops it on the exhaustion check and selection then
+	// reuseStickyAssignmentAcross drops it on the exhaustion check and selection then
 	// overwrites the row with its own choice. The operator would see a switch
 	// that silently did not happen.
 	// Unscoped on purpose: a pin is not per-model, so the refusal must key on

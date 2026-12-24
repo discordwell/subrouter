@@ -227,7 +227,7 @@ func TestQueueFullAfterPausedFailoverKeepsThePin(t *testing.T) {
 // TestQueueFullOverflowKeepsTheSession drives Server.Handler(): while the
 // sticky account stays full, every overflow serves the turn elsewhere and
 // keeps the session (and its prompt cache) in place. Upstream moves it on the
-// admissionOverflowMoveAfter-th overflow; a busy account is never an eviction
+// 3-th overflow; a busy account is never an eviction
 // in this fork (PATCHES §20).
 func TestQueueFullOverflowKeepsTheSession(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -270,7 +270,7 @@ func TestQueueFullOverflowKeepsTheSession(t *testing.T) {
 	subrouter := httptest.NewServer(handler)
 	defer subrouter.Close()
 
-	for turn := 1; turn <= admissionOverflowMoveAfter; turn++ {
+	for turn := 1; turn <= 3; turn++ {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, subrouter.URL+"/v1/messages", strings.NewReader(`{"model":"claude-opus-5-5","messages":[]}`))
 		if err != nil {

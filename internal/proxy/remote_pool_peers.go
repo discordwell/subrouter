@@ -57,8 +57,7 @@ func (s Server) firstPeer() *RemotePool {
 	return nil
 }
 
-// peerForwardingAllowed is the half of the old remotePoolEligible that is
-// about the REQUEST, not about any one peer: no broker or lease mode, not
+// peerForwardingAllowed is about the REQUEST, not about any one peer: no broker or lease mode, not
 // already forwarded by another daemon, not a control-plane call.
 func (s Server) peerForwardingAllowed(r *http.Request) bool {
 	if len(s.peers()) == 0 {
@@ -95,8 +94,7 @@ func (s Server) peerForwardingAllowed(r *http.Request) bool {
 	return true
 }
 
-// peerUsable is the half of the old remotePoolEligible that is about ONE
-// peer: configured, allowed for this caller, breaker closed.
+// peerUsable is about ONE peer: configured, allowed for this caller, breaker closed.
 func (s Server) peerUsable(p *RemotePool, r *http.Request) bool {
 	return s.peerOpenTo(p, r) && p.breaker.allow(time.Now())
 }

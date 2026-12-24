@@ -83,17 +83,6 @@ func accountRollbackActive(storeDir string) (bool, error) {
 	return found, err
 }
 
-func setAccountRollbackActive(storeDir string) error {
-	if _, found, err := readAccountRollbackJournal(storeDir); err != nil || found {
-		return err
-	}
-	return writeAccountRollbackJournal(storeDir, accountRollbackJournal{
-		Version:  accountRollbackJournalVersion,
-		Target:   accountRollbackTargetGeneric,
-		Progress: accountRollbackPrepared,
-	})
-}
-
 func claudeProfileRollbackVersion(profileName, instanceDir string) string {
 	body := []byte(profileName + "\x00" + instanceDir)
 	digest := sha256.Sum256(body)
@@ -698,19 +687,6 @@ func markAccountRollbackPublished(storeDir string) error {
 	return writeAccountRollbackJournal(storeDir, journal)
 }
 
-func resetAccountRollbackForRetry(storeDir string) error {
-	journal, found, err := readAccountRollbackJournal(storeDir)
-	if err != nil {
-		return err
-	}
-	if !found || journal.Progress == accountRollbackPrepared {
-		return nil
-	}
-	journal.Progress = accountRollbackPrepared
-	journal.CompletionGeneration = ""
-	return writeAccountRollbackJournal(storeDir, journal)
-}
-
 func clearAccountRollbackActive(storeDir string) error {
 	if err := os.Remove(accountRollbackActivePath(storeDir)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
@@ -802,21 +778,6 @@ func WithAccountDiskMutationPublication(
 	return withAccountDiskMutationPublication(ctx, conventionalAccountStore(storeDir), advanceAccountDiskGeneration, mutate)
 }
 
-// RollbackUnpublishedAccountDiskMutation removes a credential that must never
-// remain observable after rollback. A durable fail-closed marker is installed
-// before removal; workers consult it independently of the generation marker
-// and evict their credential snapshots while it exists. If the process crashes
-// at any point, workers therefore serve no stored credentials rather than a
-// stale deleted secret. A successful rollback publishes the removal before the
-// marker is cleared.
-func RollbackUnpublishedAccountDiskMutation(
-	ctx context.Context,
-	storeDir string,
-	rollback func() error,
-) error {
-	return rollbackUnpublishedAccountDiskMutation(ctx, storeDir, advanceAccountDiskGeneration, rollback)
-}
-
 // RollbackUnpublishedClaudeProfileDiskMutation durably identifies and removes
 // one unpublished Claude profile. Unlike the compatibility callback form, its
 // prepared journal is replayable after a crash because it records the exact
@@ -866,42 +827,6 @@ func rollbackUnpublishedClaudeProfileDiskMutation(
 		return true, errors.Join(initialPublishErr, cleanupErr, err)
 	}
 	return true, errors.Join(initialPublishErr, cleanupErr, clearAccountRollbackActive(storeDir))
-}
-
-func rollbackUnpublishedAccountDiskMutation(
-	ctx context.Context,
-	storeDir string,
-	publishGeneration func(string) error,
-	rollback func() error,
-) (err error) {
-	lock, err := lockAccountImportTransaction(ctx, storeDir)
-	if err != nil {
-		return err
-	}
-	defer func() { err = errors.Join(err, lock.Close()) }()
-	if err := setAccountRollbackActive(storeDir); err != nil {
-		return err
-	}
-	if err := resetAccountRollbackForRetry(storeDir); err != nil {
-		return err
-	}
-	// Wake workers that are not already polling the fail-closed marker. The
-	// marker remains authoritative if this publication or a later step fails.
-	initialPublishErr := publishGeneration(storeDir)
-	if err := rollback(); err != nil {
-		return errors.Join(initialPublishErr, err)
-	}
-	if err := markAccountRollbackRemoved(storeDir); err != nil {
-		return errors.Join(initialPublishErr, err)
-	}
-	completionPublishErr := publishGeneration(storeDir)
-	if completionPublishErr != nil {
-		return errors.Join(initialPublishErr, completionPublishErr)
-	}
-	if err := markAccountRollbackPublished(storeDir); err != nil {
-		return errors.Join(initialPublishErr, err)
-	}
-	return errors.Join(initialPublishErr, clearAccountRollbackActive(storeDir))
 }
 
 func withAccountDiskMutationPublication(

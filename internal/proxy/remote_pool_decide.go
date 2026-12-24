@@ -33,7 +33,7 @@ import (
 // same function.
 //
 // Every re-rank site calls it: a new session, a cold session (P9, from
-// migrateIdleSession), a forced switch (P8: a hold ended by force, a refusal),
+// migrateIdleSessionAcross), a forced switch (P8: a hold ended by force, a refusal),
 // a refusal recompute (P6) and a delegated session whose account ran out (P4).
 // Stickiness -- the warm rule, eviction, forced-vs-transient, the per-provider
 // cold rules (selection_policy.go) -- decides only WHETHER a session re-ranks;

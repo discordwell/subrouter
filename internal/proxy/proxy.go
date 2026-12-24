@@ -692,11 +692,6 @@ func (l *Lifecycle) Leaving() <-chan struct{} {
 	return l.leaving
 }
 
-func (l *Lifecycle) BeginProxyRequest() func() {
-	end, _ := l.TryBeginProxyRequest()
-	return end
-}
-
 // TryBeginProxyRequest atomically admits a request against strict quiescence.
 // A successful quiesce therefore partitions requests cleanly: every request
 // either incremented active before the gate closed, or is rejected afterward.
@@ -1451,7 +1446,7 @@ func (r *AccountRef) credentialSnapshot(provider accounts.Provider, id string) a
 	return accounts.Account{ID: id, Provider: provider, AuthMode: accounts.AuthModeOAuth}
 }
 
-// FetchUsageWindowsCached is the single path for reading an account's usage
+// fetchUsageWindowsCachedReason is the single path for reading an account's usage
 // windows. Every consumer (scheduler scoring, the usage-status sweep,
 // auto-switch) used to fetch live, and with many pooled accounts the combined
 // rate tripped the upstream usage endpoints' per-IP limits, which then
@@ -1463,29 +1458,12 @@ func (r *AccountRef) credentialSnapshot(provider accounts.Provider, id string) a
 // fetch) versus a STALE last-known-good fallback. Callers must not treat stale
 // windows as a confident exhaustion signal: stale cooked data was overwriting
 // healthy accounts' scores and routing traffic to dead accounts.
-func (r *AccountRef) FetchUsageWindowsCached(ctx context.Context, client *http.Client, account accounts.Account) ([]accounts.UsageWindow, bool, error) {
-	windows, fresh, _, _, err := r.fetchUsageWindowsCachedReason(ctx, client, account)
-	return windows, fresh, err
-}
-
-// FetchUsageWindowsCachedWithObservation is FetchUsageWindowsCached plus the
-// provider observation time represented by the returned windows, and whether
-// an account-scoped usage-endpoint throttle (a provider Retry-After) is
-// active. The time is captured with the same cache/flight result, so a
-// concurrent refresh cannot pair old windows with an unrelated timestamp. It is
-// the same instant as fetchUsageWindowsCachedReason's measuredAt: when the
-// read that produced the windows started.
-func (r *AccountRef) FetchUsageWindowsCachedWithObservation(ctx context.Context, client *http.Client, account accounts.Account) ([]accounts.UsageWindow, bool, time.Time, bool, error) {
-	read := r.readUsageWindowsCached(ctx, client, account)
-	return read.windows, read.fresh, read.measuredAt, read.throttled, read.err
-}
-
-// fetchUsageWindowsCachedReason is FetchUsageWindowsCached with the reason a
-// last-good result was served made visible: servedOver is the error the live
-// fetch returned when the windows are last-good, and nil when they are fresh
-// or a cache hit. The usage sweep needs it -- a cut hidden behind last-good
-// windows is still a cut, and must be published as one (sweep_cut), or the
-// row is byte-for-byte a restarted peer's stale seed on the wire.
+//
+// servedOver is the error the live fetch returned when the windows are
+// last-good, and nil when they are fresh or a cache hit. The usage sweep needs
+// it -- a cut hidden behind last-good windows is still a cut, and must be
+// published as one (sweep_cut), or the row is byte-for-byte a restarted peer's
+// stale seed on the wire.
 //
 // measuredAt is when the returned windows were read upstream: the instant the
 // fetch that produced them STARTED, so a cache hit reports its entry's age,
@@ -1499,8 +1477,7 @@ func (r *AccountRef) fetchUsageWindowsCachedReason(ctx context.Context, client *
 }
 
 // usageWindowsRead is one read of an account's usage windows through the
-// cache: what fetchUsageWindowsCachedReason and
-// FetchUsageWindowsCachedWithObservation each report a part of.
+// cache.
 type usageWindowsRead struct {
 	windows []accounts.UsageWindow
 	fresh   bool
@@ -1778,26 +1755,14 @@ func (r *AccountRef) fetchUsageWindowsShared(ctx context.Context, client *http.C
 	}
 }
 
-// fetchAccountUsageWindowsLive dispatches subscription usage through the same
+// fetchAccountUsageLive dispatches subscription usage through the same
 // provider source that owns the OAuth credential. Without this dispatch, a
 // newer OAuth provider such as Kimi fell through to the legacy Codex endpoint,
 // which could incorrectly zero a healthy account's routing score on reload.
-func (r *AccountRef) fetchAccountUsageWindowsLive(ctx context.Context, client *http.Client, account accounts.Account) ([]accounts.UsageWindow, error) {
-	windows, _, _, err := r.fetchAccountUsageLive(ctx, client, account)
-	return windows, err
-}
-
-// fetchAccountUsageWindowsLiveWithFreshness is fetchAccountUsageWindowsLive
-// plus whether the windows are fresh as a whole (see fetchAccountUsageLive).
-func (r *AccountRef) fetchAccountUsageWindowsLiveWithFreshness(ctx context.Context, client *http.Client, account accounts.Account) ([]accounts.UsageWindow, bool, error) {
-	windows, _, fresh, err := r.fetchAccountUsageLive(ctx, client, account)
-	return windows, fresh, err
-}
-
-// fetchAccountUsageLive is fetchAccountUsageWindowsLive plus the saved reset
-// a Claude usage read carries (PATCHES §46), decoded, and whether the windows
-// are fresh as a whole. The reset rides on the same request as the windows;
-// no provider makes a second one for it.
+//
+// It also returns the saved reset a Claude usage read carries (PATCHES §46),
+// decoded, and whether the windows are fresh as a whole. The reset rides on the
+// same request as the windows; no provider makes a second one for it.
 func (r *AccountRef) fetchAccountUsageLive(ctx context.Context, client *http.Client, account accounts.Account) ([]accounts.UsageWindow, *agentclaude.ResetStatus, bool, error) {
 	if account.Provider == accounts.ProviderClaude && account.AuthMode == accounts.AuthModeOAuth {
 		// The reading is as old as its read's start (PATCHES §29); every
@@ -2505,14 +2470,9 @@ func OpenAccountRef(store accounts.CodexStore, claudeStore agentclaude.Store, cl
 	return OpenAccountRefWithSources(context.Background(), store, claudeStore, client, nil)
 }
 
-// OpenAccountRefContext loads one account snapshot while honoring cancellation
+// OpenAccountRefWithSources loads one account snapshot, with the OAuth account
+// sources of every provider beyond Codex and Claude, while honoring cancellation
 // if another process is currently committing an import transaction.
-func OpenAccountRefContext(ctx context.Context, store accounts.CodexStore, claudeStore agentclaude.Store, client *http.Client) (*AccountRef, error) {
-	return OpenAccountRefWithSources(ctx, store, claudeStore, client, nil)
-}
-
-// OpenAccountRefWithSources is OpenAccountRefContext plus the OAuth account
-// sources of every provider beyond Codex and Claude.
 func OpenAccountRefWithSources(ctx context.Context, store accounts.CodexStore, claudeStore agentclaude.Store, client *http.Client, sources []OAuthAccountSource) (*AccountRef, error) {
 	configuredSources := append([]OAuthAccountSource(nil), sources...)
 	refreshTransaction := func(ctx context.Context, refresh func() error) error {
@@ -3149,18 +3109,13 @@ func (r *AccountRef) UsageStatusesAvailable(ctx context.Context) ([]AccountUsage
 	}
 }
 
-// UsageStatusesFresh starts a live status sweep for an explicit user request.
+// UsageStatusesFreshAvailable starts a live status sweep for an explicit user request.
 // A sweep already in progress is shared instead of being invalidated and
 // restarted, so concurrent `sr status` callers cannot stampede the provider.
-func (r *AccountRef) UsageStatusesFresh(ctx context.Context) []AccountUsageStatus {
-	out, _ := r.UsageStatusesFreshAvailable(ctx)
-	return out
-}
-
-// UsageStatusesFreshAvailable is UsageStatusesFresh with "no answer" made
-// distinct from "no accounts", as UsageStatusesAvailable does: false when the
-// shared sweep this caller joined did not land before its context ended, or
-// ended without publishing (it panicked).
+//
+// It makes "no answer" distinct from "no accounts", as UsageStatusesAvailable
+// does: false when the shared sweep this caller joined did not land before its
+// context ended, or ended without publishing (it panicked).
 func (r *AccountRef) UsageStatusesFreshAvailable(ctx context.Context) ([]AccountUsageStatus, bool) {
 	if r == nil {
 		return nil, true
@@ -3513,23 +3468,6 @@ func (r *AccountRef) InvalidateUsageStatusCache() {
 	// of the re-sweep that the invalidation exists to force.
 	r.usageStatusCache = nil
 	r.usageStatusEpoch++
-}
-
-// InvalidateUsageWindowsCache drops cached quota windows, including model
-// supplements, while retaining the normal background 429 failure cache.
-func (r *AccountRef) InvalidateUsageWindowsCache() {
-	if r == nil {
-		return
-	}
-	r.usageWindowsMu.Lock()
-	r.usageWindows = nil
-	r.usageWindowsLatest = nil
-	r.claudeSupplemental = nil
-	// A manual status/cache refresh must not defeat the provider's explicit
-	// usage-endpoint Retry-After. The throttle cache is keyed by credential
-	// identity, so re-login with a new token bypasses the old deadline.
-	r.usageWindowsEpoch++
-	r.usageWindowsMu.Unlock()
 }
 
 func authLikeUsageError(message string) bool {
@@ -5584,10 +5522,6 @@ func (s Server) withKeyedProviderHealth(ctx context.Context, statuses []AccountU
 	return out
 }
 
-func (s Server) updateSchedulerFromUsageStatuses(statuses []AccountUsageStatus) {
-	s.updateSchedulerFromUsageStatusesContext(context.Background(), statuses)
-}
-
 func (s Server) updateSchedulerFromUsageStatusesContext(ctx context.Context, statuses []AccountUsageStatus) {
 	scoreRevision := uint64(0)
 	if s.SchedulerRef != nil {
@@ -6973,8 +6907,8 @@ func (s Server) scanRateLimitReset(ctx context.Context, minWait int64) (rateLimi
 	}
 	var total, serving int
 	// Cap concurrent usage fetches so a large pool does not trip the upstream
-	// usage endpoint's per-IP rate limit (the same reason FetchUsageWindowsCached
-	// exists). Eligibility is decided from usage, then redemption runs serially.
+	// usage endpoint's per-IP rate limit (the same reason the usage windows
+	// are cached). Eligibility is decided from usage, then redemption runs serially.
 	sem := make(chan struct{}, 4)
 	var wg sync.WaitGroup
 	candidates := make([]rateLimitResetCandidate, 0, len(storedAccounts))
@@ -9259,7 +9193,7 @@ func (s Server) proxyHandler() http.Handler {
 		// holdout (Score.Reserve), which selection enforces account by
 		// account, and a peer enforces in its verdict.
 		//
-		// A warm sticky session is never ranked (accountForSessionProvider):
+		// A warm sticky session is never ranked (accountForSessionProviderWithOptions):
 		// it stays on its account exactly as a delegated one stays on the
 		// peer's. A COLD one is ranked across every pool (owner rule P9) and
 		// the decision line says which it was. The winning peer account is
@@ -10906,11 +10840,6 @@ func (s *webSocketModelState) spendRegionRetry() bool {
 	return true
 }
 
-func codexWebSocketRequestModel(body []byte) string {
-	model, _ := codexWebSocketRequestModelEvent(body)
-	return model
-}
-
 func codexWebSocketRequestModelEvent(body []byte) (string, bool) {
 	var event map[string]any
 	if err := json.Unmarshal(body, &event); err != nil || !strings.EqualFold(stringField(event, "type"), "response.create") {
@@ -11848,19 +11777,13 @@ func (s Server) markAccountExhausted(provider accounts.Provider, accountID, pool
 	}
 }
 
-// markAccountExhaustedFromResponse marks the account exhausted until the reset
+// markAccountExhaustedFromResponseForAccount marks the account exhausted until the reset
 // time the upstream itself reported, so the mark self-expires exactly when the
 // account's window recovers. Observed live: an account whose weekly window had
 // reset (real quota available) stayed zero-scored for hours because marks only
 // cleared on a successful usage refresh, which the loaded usage endpoint kept
 // failing; failover then burned its attempts on genuinely-cooked accounts and
 // never reached the recovered one.
-func (s Server) markAccountExhaustedFromResponse(provider accounts.Provider, accountID, poolKey string, status int, header http.Header) {
-	s.markAccountExhaustedFromResponseForAccount(
-		s.AccountRef.credentialSnapshot(provider, accountID), poolKey, status, header,
-	)
-}
-
 func (s Server) markAccountExhaustedFromResponseForAccount(account accounts.Account, poolKey string, status int, header http.Header) {
 	if s.SchedulerRef == nil {
 		return
@@ -11938,10 +11861,6 @@ func claudeResponseCooksWeeklyWindow(header http.Header) bool {
 // must still lapse so a re-authed account rejoins without waiting for a
 // successful usage refresh.
 const credentialExhaustionTTL = time.Hour
-
-func (s Server) markAccountExhaustedCredential(provider accounts.Provider, accountID, poolKey string) {
-	s.markAccountExhaustedCredentialForAccount(s.AccountRef.credentialSnapshot(provider, accountID))
-}
 
 // forgetClaudeKeychainAnswer is agentclaude.ForgetKeychainAnswer, a var so a
 // test can see it called.
@@ -12167,17 +12086,6 @@ const (
 func codexTurnFailureClass(body []byte) codexFailureClass {
 	class, _ := codexTurnFailure(body)
 	return class
-}
-
-// codexCapacityFailureJSON reports whether a failure payload explicitly names
-// model capacity (server_is_overloaded, slow_down, "model is at capacity").
-// Unlike codexTurnFailureClass it does not treat an unknown code as the
-// provider's fault, so it is safe on bodies whose status alone says nothing,
-// such as a 400/429 or a 2xx JSON body. Client and quota failures never
-// qualify, whatever their message says.
-func codexCapacityFailureJSON(body []byte) bool {
-	class, capacity := codexTurnFailure(body)
-	return class == codexFailureServer && capacity
 }
 
 // codexTurnFailure classifies a failure payload and reports whether it names
@@ -12626,18 +12534,6 @@ func requestFailureLevel(clientCtx context.Context, err error) slog.Level {
 		return slog.LevelWarn
 	}
 	return slog.LevelError
-}
-
-func (s Server) captureResponseBody(response *http.Response, clientCtx context.Context, agentType, sessionID, accountID string, provider accounts.Provider, poolModel, compatibilityModel, path string) {
-	s.captureResponseBodyForAccount(
-		response, clientCtx, agentType, sessionID,
-		s.AccountRef.credentialSnapshot(provider, accountID),
-		poolModel, compatibilityModel, path,
-	)
-}
-
-func (s Server) captureResponseBodyForAccount(response *http.Response, clientCtx context.Context, agentType, sessionID string, account accounts.Account, poolModel, compatibilityModel, path string) {
-	s.captureResponseBodyForRequest(response, clientCtx, "", agentType, sessionID, account, poolModel, compatibilityModel, path)
 }
 
 func (s Server) captureResponseBodyForRequest(response *http.Response, clientCtx context.Context, requestID, agentType, sessionID string, account accounts.Account, poolModel, compatibilityModel, path string) {
@@ -13191,21 +13087,6 @@ func cloneURL(value *url.URL) *url.URL {
 	return &copy
 }
 
-func (s Server) accountFor(agentType string, r *http.Request) (accounts.Account, string, string, error) {
-	return s.accountForSession(agentType, session.ExtractID(r, s.MaxBodyBytes), r)
-}
-
-func (s Server) accountForSession(agentType, sessionID string, r *http.Request) (accounts.Account, string, string, error) {
-	// Drops belowFloor: these callers only need an account, not the routing
-	// hint the proxy handler uses to give a peer pool first refusal.
-	account, sid, email, _, err := s.accountForSessionProvider(providerForRequest(agentType, r.URL.Path), agentType, sessionID, r)
-	return account, sid, email, err
-}
-
-func (s Server) accountForSessionProvider(provider accounts.Provider, agentType, sessionID string, r *http.Request) (accounts.Account, string, string, routingCapacity, error) {
-	return s.accountForSessionProviderWithOptions(provider, agentType, sessionID, r, accountSelectionOptions{})
-}
-
 type accountSelectionOptions struct {
 	allowFableAPIKeyPool bool
 	ignoreForcedAccount  bool
@@ -13466,7 +13347,7 @@ func (s Server) accountForSessionProviderWithOptions(provider accounts.Provider,
 				//
 				// A WARM session (either provider) gets exactly the stickiness a
 				// delegated one gets on the peer: it stays until its account is exhausted
-				// (reuseStickyAssignment returns false above) or a turn actually
+				// (reuseStickyAssignmentAcross returns false above) or a turn actually
 				// fails, and a below-floor verdict does not move it. That verdict
 				// is mostly the 5h burn projection, which trips on accounts with
 				// most of their week left; handing it to the peer comparator
@@ -13494,7 +13375,7 @@ func (s Server) accountForSessionProviderWithOptions(provider accounts.Provider,
 					options.crossPool.keep(crossPoolKeptWarm, "warm")
 				case options.crossPool.rankedAlready():
 					// A cold session its provider re-ranks (Claude,
-					// migrateIdleSession): it was just ranked against every
+					// migrateIdleSessionAcross): it was just ranked against every
 					// local AND peer account and its own account won, so the
 					// cross-pool decision is already made (P9). The capacity is
 					// reported for the decision line only.
@@ -13519,7 +13400,7 @@ func (s Server) accountForSessionProviderWithOptions(provider accounts.Provider,
 			// constrained account" branch here beyond the capacity half,
 			// keepCapacityEvictedSession above (upstream's constrainedMoveGated
 			// is the one knob of providerSelectionPolicy, selection_policy.go,
-			// not taken): reuseStickyAssignment already
+			// not taken): reuseStickyAssignmentAcross already
 			// returned true for everything short of an eviction, a capacity
 			// eviction with somewhere better to go, or a cold session the
 			// ranking wants elsewhere. A side request lands
@@ -14095,7 +13976,7 @@ func (s Server) touchSessionBestEffort(agentType, sessionID string) {
 	}
 }
 
-// reuseStickyAssignment is the warm-session rule (PATCHES sections 20 and 21):
+// reuseStickyAssignmentAcross is the warm-session rule (PATCHES sections 20 and 21):
 // a WARM session, of either provider, keeps its account unless that account is
 // EVICTED -- a spent window or the owner's holdout (Scheduler.Evicted) -- or,
 // for Codex, CAPACITY-EVICTING (PATCHES section 27). The warm check runs before
@@ -14122,15 +14003,11 @@ func (s Server) touchSessionBestEffort(agentType, sessionID string) {
 // UsableForStickySession between turns: the same eligibility predicate as a
 // new session, on the MEASURED score, so live debits between refreshes cannot
 // push a 30%-headroom account under the floor and move it (upstream 1a1fcee).
-func (s Server) reuseStickyAssignment(agentType, sessionID string, account accounts.Account, scheduler selectacct.Scheduler, availableAccounts []accounts.Account) bool {
-	return s.reuseStickyAssignmentAcross(agentType, sessionID, account, scheduler, availableAccounts, nil)
-}
-
-// reuseStickyAssignmentAcross is reuseStickyAssignment with the turn's
-// cross-pool ranking, so a cold session its provider re-ranks is ranked
-// against every peer account too (P9). It decides only WHETHER the session
-// leaves; the per-provider cold rules are the providerSelectionPolicy table
-// (selection_policy.go).
+//
+// ranking is the turn's cross-pool ranking, so a cold session its provider
+// re-ranks is ranked against every peer account too (P9). It decides only
+// WHETHER the session leaves; the per-provider cold rules are the
+// providerSelectionPolicy table (selection_policy.go).
 func (s Server) reuseStickyAssignmentAcross(agentType, sessionID string, account accounts.Account, scheduler selectacct.Scheduler, availableAccounts []accounts.Account, ranking *crossPoolRanking) bool {
 	// What evicts a warm session: its account spent a window or reached the
 	// owner's holdout. Nothing softer -- a burn projection, a ranking, a
@@ -14199,8 +14076,8 @@ func (s Server) reuseStickyAssignmentAcross(agentType, sessionID string, account
 	return true
 }
 
-// migrateIdleSession decides whether a dormant session should be re-picked
-// (reuseStickyAssignment calls it for stale OAuth sessions of both providers). Pick already ranks by weekly pace, local preference, the weekly
+// migrateIdleSessionAcross decides whether a dormant session should be re-picked
+// (reuseStickyAssignmentAcross calls it for stale OAuth sessions of both providers). Pick already ranks by weekly pace, local preference, the weekly
 // reserve and session spread, but it only runs for sessions with no assignment:
 // a bound session keeps its account until that account is fully exhausted, so a
 // long-lived session sits wherever it happened to land on its first turn and
@@ -14225,16 +14102,12 @@ func (s Server) reuseStickyAssignmentAcross(agentType, sessionID string, account
 // Oscillation is bounded by construction rather than by the direction rule: a
 // session re-ranks only after another full idle TTL, and rankBucket quantizes
 // near-ties so two comparable accounts do not trade sessions on noise.
-func (s Server) migrateIdleSession(agentType, sessionID string, account accounts.Account, scheduler selectacct.Scheduler, availableAccounts []accounts.Account) bool {
-	return s.migrateIdleSessionAcross(agentType, sessionID, account, scheduler, availableAccounts, nil)
-}
-
-// migrateIdleSessionAcross is migrateIdleSession through the ONE cross-pool
-// ranking (PATCHES §31 D7, owner rule P9): with the turn's ranking it weighs
-// every eligible peer account alongside the local ones, so a cold session
-// whose own account is still the best LOCAL one moves to a peer account that
-// outranks it -- the gap where the sticky path returned a zero capacity and
-// the peer comparison read the cold session as warm.
+//
+// It is the ONE cross-pool ranking (PATCHES §31 D7, owner rule P9): with the
+// turn's ranking it weighs every eligible peer account alongside the local
+// ones, so a cold session whose own account is still the best LOCAL one moves
+// to a peer account that outranks it -- the gap where the sticky path returned
+// a zero capacity and the peer comparison read the cold session as warm.
 func (s Server) migrateIdleSessionAcross(agentType, sessionID string, account accounts.Account, scheduler selectacct.Scheduler, availableAccounts []accounts.Account, ranking *crossPoolRanking) bool {
 	idle, known := s.sessionIdle(agentType, sessionID)
 	if !known || idle < warmSessionIdleTTL {
@@ -14834,10 +14707,6 @@ func (s Server) accountList() []accounts.Account {
 func (s Server) accountListContext(ctx context.Context) []accounts.Account {
 	accounts, _ := s.accountListSnapshotContext(ctx)
 	return accounts
-}
-
-func (s Server) accountListSnapshot() ([]accounts.Account, uint64) {
-	return s.accountListSnapshotContext(context.Background())
 }
 
 func (s Server) accountListSnapshotContext(ctx context.Context) ([]accounts.Account, uint64) {
@@ -15840,37 +15709,6 @@ func claudeAccountUnusableStatus(code int) bool {
 	return code == http.StatusTooManyRequests || code == http.StatusUnauthorized || code == http.StatusForbidden
 }
 
-// claudeAccountExhaustedByResponse reports whether an upstream response means the
-// account is genuinely out of subscription quota and should be dropped from the
-// routing scheduler (not merely failed over for this one request). The
-// authoritative quota signal is the anthropic-ratelimit-unified-status header:
-// "rejected" marks the account exhausted regardless of HTTP status, because
-// Anthropic answers a depleted account with 200 via paid overage while still
-// reporting rejected.
-//
-// A bare 429 with no unified-status header is NOT treated as exhaustion.
-// Observed in production: healthy accounts (80-100% quota) return a headerless
-// rate_limit_error 429 under short-window request bursts, and poisoning their
-// routing score on that is wrong. Such a 429 still fails over
-// (claudeAccountUnusableStatus is status-based), but genuine quota exhaustion is
-// detected by the rejected header and the periodic usage-score refresh, not by a
-// bare 429. A 401 is always a dead/expired token.
-func claudeAccountExhaustedByResponse(status int, header http.Header) bool {
-	if status == http.StatusUnauthorized || status == http.StatusForbidden {
-		return true
-	}
-	if !claudeResponseRejected(header) {
-		return false
-	}
-	// A rejection caused solely by a model-scoped window (e.g. the Fable
-	// 7d_oi bucket) while the account-wide 5h/7d windows are still allowed
-	// must not cook the whole account: opus/sonnet traffic can still use it,
-	// and the usage refresh zeroes the affected pool on its own evidence.
-	// Before this, a wave of Fable traffic marked every account exhausted and
-	// starved opus/sonnet routing.
-	return !claudeRejectionIsModelPoolScoped(header)
-}
-
 // claudeModelPoolWindowPrefixes are the unified-header window prefixes that
 // meter a single model family rather than the whole account. 7d_oi is the
 // hidden Fable/OAuth-apps weekly bucket.
@@ -15879,7 +15717,8 @@ var claudeModelPoolWindowPrefixes = []string{"7d_oi"}
 // claudeRejectionIsModelPoolScoped reports whether a rejected response is
 // attributable only to a model-scoped window: some pool window says rejected
 // and no account-wide window does. Responses without per-window statuses are
-// treated as account-wide (conservative).
+// treated as account-wide (conservative). Before this, a wave of Fable traffic
+// marked every account used up, and Opus and Sonnet had none left.
 func claudeRejectionIsModelPoolScoped(header http.Header) bool {
 	windowStatus := func(prefix string) string {
 		return strings.ToLower(strings.TrimSpace(claudeHeaderGet(header, "anthropic-ratelimit-unified-"+prefix+"-status")))
@@ -15978,9 +15817,24 @@ func claudeResponseRejectedForPool(header http.Header, poolModel string) bool {
 	return prefix != "" && strings.EqualFold(strings.TrimSpace(claudeHeaderGet(header, "anthropic-ratelimit-unified-"+prefix+"-status")), "rejected")
 }
 
-// A model-specific 429 should quarantine the affected model pool until its
-// actual reset, without exhausting unrelated Claude model families. The
-// original model-blind classifier is preserved for legacy callers and tests.
+// claudeAccountExhaustedByResponseForPool reports whether an upstream response means the
+// account is genuinely out of subscription quota and should be dropped from the
+// routing scheduler (not merely failed over for this one request). The
+// authoritative quota signal is the anthropic-ratelimit-unified-status header:
+// "rejected" marks the account exhausted regardless of HTTP status, because
+// Anthropic answers a depleted account with 200 via paid overage while still
+// reporting rejected.
+//
+// A bare 429 with no unified-status header is NOT treated as exhaustion.
+// Observed in production: healthy accounts (80-100% quota) return a headerless
+// rate_limit_error 429 under short-window request bursts, and poisoning their
+// routing score on that is wrong. Such a 429 still fails over
+// (claudeAccountUnusableStatus is status-based), but genuine quota exhaustion is
+// detected by the rejected header and the periodic usage-score refresh, not by a
+// bare 429. A 401 is always a dead/expired token.
+//
+// A model-specific 429 quarantines the affected model pool until its actual
+// reset, without exhausting unrelated Claude model families.
 func claudeAccountExhaustedByResponseForPool(status int, header http.Header, poolModel string) bool {
 	if status == http.StatusUnauthorized || status == http.StatusForbidden {
 		return true
@@ -16331,11 +16185,10 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 					// A paused account moves the session only when the
 					// scheduler holds it evicted (a spent window, the owner's
 					// holdout); a pause for a short throttle is transient and
-					// the pin stays (PATCHES §20, P8). Upstream also moves a
-					// session after admissionOverflowMoveAfter overflows in a
-					// row; here a busy account is never an eviction.
+					// the pin stays (PATCHES §20, P8). A busy account is never
+					// an eviction.
 					if queueFull {
-						t.server.admission.noteQueueFullOverflow(admissionSessionKey{agent: t.agent, session: t.session}, accountID)
+						t.server.admission.noteQueueFullOverflow(admissionSessionKey{agent: t.agent, session: t.session})
 						// A move selection already started (commitFirstSuccess)
 						// still commits to the account that serves (§25).
 						if spilledFrom == "" && !quotaFailedOver && !t.commitFirstSuccess {
@@ -17902,20 +17755,6 @@ func (s Server) oauthCandidate(ctx context.Context, provider accounts.Provider, 
 		}
 		return refreshed, nil
 	}
-}
-
-// allOAuthCandidates reports a non-empty candidate set of OAuth accounts
-// only (upstream #644's reservation guard; kept for its callers' tests).
-func allOAuthCandidates(candidates []accounts.Account) bool {
-	if len(candidates) == 0 {
-		return false
-	}
-	for _, candidate := range candidates {
-		if candidate.AuthMode != accounts.AuthModeOAuth {
-			return false
-		}
-	}
-	return true
 }
 
 // oauthRecoveryProbeCandidate is the usage failover's last resort, asked only

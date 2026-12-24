@@ -130,67 +130,6 @@ func TestWithAccountDiskMutationPublicationRunsHookOnceBeforeMutation(t *testing
 	}
 }
 
-func TestRollbackUnpublishedAccountDiskMutationFailsClosedBeforeRemoval(t *testing.T) {
-	removed := false
-	published := 0
-	storeDir := t.TempDir()
-	err := rollbackUnpublishedAccountDiskMutation(
-		context.Background(),
-		storeDir,
-		func(string) error {
-			published++
-			if err := os.WriteFile(accountDiskGenerationPath(storeDir), []byte{byte('0' + published)}, 0o600); err != nil {
-				return err
-			}
-			active, err := accountRollbackActive(storeDir)
-			if err != nil || !active {
-				t.Fatalf("rollback publication %d did not retain fail-closed marker: active=%v err=%v", published, active, err)
-			}
-			if published == 2 && !removed {
-				t.Fatal("removal was not durable before completion publication")
-			}
-			return nil
-		},
-		func() error {
-			removed = true
-			return nil
-		},
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if published != 2 {
-		t.Fatalf("publication count = %d, want fail-closed and completion generations", published)
-	}
-	if active, err := accountRollbackActive(storeDir); err != nil || active {
-		t.Fatalf("rollback marker remained after success: active=%v err=%v", active, err)
-	}
-}
-
-func TestRollbackUnpublishedAccountDiskMutationFailsClosedWhenPublicationFails(t *testing.T) {
-	removed := false
-	wantErr := errors.New("generation unavailable")
-	storeDir := t.TempDir()
-	err := rollbackUnpublishedAccountDiskMutation(
-		context.Background(),
-		storeDir,
-		func(string) error { return wantErr },
-		func() error {
-			removed = true
-			return nil
-		},
-	)
-	if !errors.Is(err, wantErr) {
-		t.Fatalf("error = %v, want publication failure", err)
-	}
-	if !removed {
-		t.Fatal("durable fail-closed marker did not permit secret removal after generation failure")
-	}
-	if active, activeErr := accountRollbackActive(storeDir); activeErr != nil || !active {
-		t.Fatalf("publication failure did not retain fail-closed marker: active=%v err=%v", active, activeErr)
-	}
-}
-
 func TestOpenAccountRefDoesNotLoadCredentialsWhileRollbackMarkerExists(t *testing.T) {
 	store := accounts.CodexStore{Dir: filepath.Join(t.TempDir(), "accounts")}
 	if err := store.SaveStored(accounts.StoredCodexAccount{

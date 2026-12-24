@@ -1132,8 +1132,8 @@ func TestClaudeAccountExhaustedByResponse(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := claudeAccountExhaustedByResponse(tc.status, tc.header); got != tc.want {
-				t.Fatalf("claudeAccountExhaustedByResponse(%d, %v) = %v, want %v", tc.status, tc.header, got, tc.want)
+			if got := claudeAccountExhaustedByResponseForPool(tc.status, tc.header, agentclaude.OpusFeature); got != tc.want {
+				t.Fatalf("claudeAccountExhaustedByResponseForPool(%d, %v) = %v, want %v", tc.status, tc.header, got, tc.want)
 			}
 		})
 	}
@@ -2256,7 +2256,7 @@ func TestClaudeExhaustedByResponseIgnoresPoolScopedRejection(t *testing.T) {
 	poolOnly.Set("Anthropic-Ratelimit-Unified-5h-Status", "allowed")
 	poolOnly.Set("Anthropic-Ratelimit-Unified-7d-Status", "allowed")
 	poolOnly.Set("Anthropic-Ratelimit-Unified-7d_Oi-Status", "rejected")
-	if claudeAccountExhaustedByResponse(http.StatusOK, poolOnly) {
+	if !claudeRejectionIsModelPoolScoped(poolOnly) {
 		t.Fatal("fable-pool-only rejection must not exhaust the account")
 	}
 
@@ -2264,13 +2264,13 @@ func TestClaudeExhaustedByResponseIgnoresPoolScopedRejection(t *testing.T) {
 	accountWide.Set("Anthropic-Ratelimit-Unified-Status", "rejected")
 	accountWide.Set("Anthropic-Ratelimit-Unified-7d-Status", "rejected")
 	accountWide.Set("Anthropic-Ratelimit-Unified-7d_Oi-Status", "rejected")
-	if !claudeAccountExhaustedByResponse(http.StatusOK, accountWide) {
+	if claudeRejectionIsModelPoolScoped(accountWide) {
 		t.Fatal("7d rejection must exhaust the account")
 	}
 
 	bare := http.Header{}
 	bare.Set("Anthropic-Ratelimit-Unified-Status", "rejected")
-	if !claudeAccountExhaustedByResponse(http.StatusTooManyRequests, bare) {
+	if claudeRejectionIsModelPoolScoped(bare) {
 		t.Fatal("rejected with no per-window detail stays account-wide (conservative)")
 	}
 }
