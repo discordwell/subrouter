@@ -11,7 +11,7 @@ jobs:
   box:
     strategy:
       fail-fast: false
-      matrix: { part: [good, bad, ssh] }
+      matrix: { part: [good, bad, ssh, laptop] }
     runs-on: ubuntu-latest
     timeout-minutes: 75
     steps:
@@ -23,4 +23,4 @@ jobs:
       - run: bash roll/proof/kit.sh "$PWD" /tmp/kit/builds 988a3462 515967ba > /tmp/names; mkdir -p /tmp/kit; cp /tmp/names /tmp/kit/names; sed -i '/^[A-Z0-9]*=/!d' /tmp/kit/names; cat /tmp/kit/names
       - run: bash roll/proof/play.sh /tmp/kit ${{ matrix.part }}
       - if: always()
-        run: docker exec laptop bash -c 'tail -n 60 /home/ubuntu/Library/Logs/subrouter.err.log | cut -c1-260; tail -n 5 /home/ubuntu/.claude-route/launch.log'
+        run: docker exec laptop bash -c 'tail -n 60 /home/ubuntu/Library/Logs/subrouter.err.log | cut -c1-260'

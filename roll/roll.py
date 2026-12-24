@@ -190,38 +190,43 @@ def quiet(asked, answered, minutes, before):
         return "only %.1f answers a minute, where it was %.1f before the change: clients are missing" % (answered / minutes, usual)
 
 
-def clean_env():
+def clean_env(**more):
     """As a new terminal has it, and nothing of the agent that runs this."""
     keep = {k: os.environ[k] for k in ("HOME", "USER", "LOGNAME", "SHELL", "LANG", "TMPDIR") if k in os.environ}
-    return dict(keep, TERM="dumb", PATH="%s/.claude-route/bin:%s/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin" % ((os.path.expanduser("~"),) * 2))
+    return dict(keep, TERM="dumb", PATH=os.path.expanduser("~/.local/bin") + ":/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", **more)
 
 
 def real_turn(m, provider, account):
-    """One word from the real Claude Code or Codex on this Mac, through the router, held to one account. What went wrong, or None."""
-    began, said = time.time() - 2, ""
-    ask, session = "Reply with exactly one word, in lowercase: ready", str(uuid.uuid4())
-    with tempfile.TemporaryDirectory() as empty:
-        word = [os.path.expanduser("~/.claude-route/bin/") + provider, account]
+    """One word from the real Claude Code or Codex on this Mac, through the laptop's router, held to one account. What went wrong, or None.
+    The clients get a home of their own that goes afterwards: a turn held to an account would write its organization into the owner's files,
+    and `claude ACCOUNT` of claude-route refuses an account that lives on a box."""
+    began, said, session, ask = time.time() - 2, "", str(uuid.uuid4()), "Reply with exactly one word, in lowercase: ready"
+    router = "http://127.0.0.1:31415"
+    with tempfile.TemporaryDirectory() as own:
+        os.makedirs(own + "/work")
         if provider == "claude":
-            command = word + ["-p", ask, "--model", "haiku", "--session-id", session, "--strict-mcp-config", "--settings", '{"disableAllHooks":true}']
+            command = ["claude", "-p", ask, "--model", "haiku", "--session-id", session]
+            env = clean_env(CLAUDE_CONFIG_DIR=own, CLAUDE_SECURESTORAGE_CONFIG_DIR=own, ANTHROPIC_BASE_URL=router, ANTHROPIC_AUTH_TOKEN="subrouter", DISABLE_AUTOUPDATER="1",
+                            CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1", ANTHROPIC_CUSTOM_HEADERS="X-Subrouter-Agent: claude\nX-Subrouter-Account-ID: " + account)
         else:
-            command = word + ["exec", "--skip-git-repo-check", "--ephemeral", "-s", "read-only", "-o", empty + "/said", ask]
+            table = 'model_providers.subrouter={name="Subrouter",base_url="%s/v1",experimental_bearer_token="subrouter",wire_api="responses",supports_websockets=true,http_headers={"X-Subrouter-Agent"="codex","X-Subrouter-Account-ID"="%s"}}' % (router, account)
+            command = ["codex", "exec", "--skip-git-repo-check", "-s", "read-only", "-o", own + "/said", "-c", 'model_provider="subrouter"', "-c", table, ask]
+            env = clean_env(CODEX_HOME=own)
+        command[0] = shutil.which(command[0], path=env["PATH"]) or command[0]
         try:
-            r = subprocess.run(command, cwd=empty, env=clean_env(), stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=240)
+            r = subprocess.run(command, cwd=own + "/work", env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=240)
         except subprocess.TimeoutExpired:
             return "no answer in 240 s"
         except OSError as e:
             return str(e)
+        said = r.stdout
         if provider == "codex":
             session = (re.search(r"^session id: (\S+)", r.stderr + r.stdout, re.M) or [0, ""])[1]
-            if os.path.exists(empty + "/said"):
-                said = open(empty + "/said").read()
-        else:
-            said = r.stdout
+            said = open(own + "/said").read() if os.path.exists(own + "/said") else ""
     if "ready" not in said.lower():
-        return "it answered: " + ((said + " " + r.stderr).strip().replace("\n", " ")[:300] or "nothing, exit %d" % r.returncode)
+        return "it answered: " + ((said + " " + r.stderr).strip().replace("\n", " ")[-300:] or "nothing, exit %d" % r.returncode)
     if not session or not m.ask("log", since=began, session=session)["seen"]:
-        return "it was answered, but the log of %s has no turn of that chat: something else answered" % m.name
+        return "it was answered, but the log of %s has no turn of that chat (%s): something else answered" % (m.name, session or "no session id")
 
 
 def turns(m, f):
@@ -386,7 +391,7 @@ def tell(lines, shown):
 
 
 def deploy_laptop(scripts, program):
-    r = subprocess.run(["bash", scripts + "/macos/deploy-laptop.sh", program], capture_output=True, text=True, env=dict(clean_env(), KEEP_BACKUPS="8"))
+    r = subprocess.run(["bash", scripts + "/macos/deploy-laptop.sh", program], stdin=subprocess.DEVNULL, capture_output=True, text=True)
     out = (r.stdout + r.stderr).splitlines()
     tell(out, 0)
     return r.returncode, out

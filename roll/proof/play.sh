@@ -42,8 +42,7 @@ python3 -c "import plistlib; plistlib.dump({\"ProgramArguments\": [\"/usr/local/
 me "umask 077; echo '{\"peers\":[{\"name\":\"box\",\"url\":\"https://203.0.113.2:31416\",\"token\":\"$PEER\",\"fingerprint\":\"$PIN\"}]}' > .subrouter/remote-pools.json; echo '{\"servers\":[{\"name\":\"box\",\"url\":\"http://203.0.113.2:31415\",\"adminToken\":\"$ADMIN\"}]}' > .subrouter/codex/servers.json"
 root 'systemd-run -q --unit=daemon -p User=ubuntu -p StandardError=append:/home/ubuntu/Library/Logs/subrouter.err.log -E HOME=/home/ubuntu -E SUBROUTER_REMOTE_POOLS_FILE=/home/ubuntu/.subrouter/remote-pools.json /usr/local/bin/subrouter serve --addr 127.0.0.1:31415'
 wait_for 90 me 'curl -fs -m 9 http://127.0.0.1:31415/_subrouter/peers/usage-status | grep -c willow' || { me 'curl -s http://127.0.0.1:31415/_subrouter/peers/usage-status | head -c 600; tail -20 Library/Logs/subrouter.err.log'; exit 2; }
-me "PATH=\$HOME/.local/bin:\$PATH bash roll-kit/builds/$NEW/ops/bin/claude-route install" | tail -8
-systemd=$(root "systemd-run -q --unit=agents python3 /world.py load 203.0.113.2:31416 $AGENTS /tmp/seen.json /tmp/stop" 2>&1); [ -z "$systemd" ] || echo "$systemd"
+systemd=$(root "systemd-run -q --unit=agents python3 /world.py load https://203.0.113.2:31416 $AGENTS /tmp/seen.json /tmp/stop" 2>&1); [ -z "$systemd" ] || echo "$systemd"
 
 runs() { box 'curl -s -m 5 http://203.0.113.2:31415/_subrouter/health' | python3 -c 'import json,sys; print(json.load(sys.stdin)["build"]["commit"])' 2>/dev/null; }
 is() { local r; r=$(runs); [ -n "$r" ] && [ "${1:0:12}" = "$r" ] || { echo "       the box runs $r"; return 1; }; }

@@ -1,6 +1,6 @@
 """The made-up world of the proof.  provider: both providers, on this machine's port 443, under their own names (/etc/hosts and a
-made-up authority say so).  account FOLDER: writes the Codex account that a box begins with.  import ADDRESS: gives it two Claude ones.  load ADDRESS TOKEN OUT STOP: agents that ask a box's public
-door until STOP exists, and note what each answer was."""
+made-up authority say so).  account FOLDER: writes the Codex account that a box begins with.  import ADDRESS: gives it two Claude ones.  load URL TOKEN OUT STOP: agents that ask at that
+address until STOP exists, and note what each answer was."""
 import base64, collections, hashlib, http.client, http.server, json, os, ssl, struct, sys, threading, time, uuid
 
 DAY = 86400
@@ -53,7 +53,7 @@ class Provider(http.server.BaseHTTPRequestHandler):
                  "/api/oauth/profile": {"account": {"uuid": "acct-1", "email_address": "worker@example.com"}, "organization": {"uuid": "org-1"}},
                  "/backend-api/wham/usage": {"plan_type": "pro", "rate_limit": {"allowed": True, "limit_reached": False, "primary_window": window(10, 18000), "secondary_window": window(20, 604800)}, "rate_limit_reset_credits": {"available_count": 0}},
                  "/backend-api/wham/rate-limit-reset-credits": {"credits": []}, "/api/claude_code/policy_limits": {"restrictions": {}},
-                 "/oauth/token": {"access_token": token(), "id_token": token(), "refresh_token": "made-up-2"}, "/v1/oauth/token": {"access_token": "sk-ant-oat01-made-up-new", "refresh_token": "sk-ant-ort01-made-up-new", "expires_in": 28800}}
+                 "/oauth/token": {"access_token": codex_token(), "id_token": codex_token(), "refresh_token": "made-up-2"}, "/v1/oauth/token": {"access_token": "sk-ant-oat01-made-up-new", "refresh_token": "sk-ant-ort01-made-up-new", "expires_in": 28800}}
         self.answer(200, pages[path]) if path in pages else self.answer(404, {"error": "not found"})
 
     do_GET = do_POST = do_HEAD = go
@@ -94,7 +94,7 @@ def provider():
     s.serve_forever()
 
 
-def token():
+def codex_token():
     part = lambda v: base64.urlsafe_b64encode(json.dumps(v).encode()).rstrip(b"=").decode()
     auth = {"chatgpt_user_id": "user-1", "chatgpt_account_id": "ws-1", "chatgpt_plan_type": "pro"}
     return "%s.%s.sig" % (part({"alg": "none"}), part({"exp": int(time.time()) + 30 * DAY, "email": "coder@example.com", "https://api.openai.com/auth": auth, "https://api.openai.com/profile": {"email": "coder@example.com"}}))
@@ -104,7 +104,7 @@ def account(folder):
     os.makedirs(folder, exist_ok=True)
     with open(folder + "/coder@example.com.json", "w") as f:
         json.dump({"email": "coder@example.com", "addedAt": clock(time.time()), "oauthCredentialOrigin": "isolated-server-login",
-                   "auth": {"auth_mode": "chatgpt", "last_refresh": clock(time.time()), "tokens": {"access_token": token(), "id_token": token(), "refresh_token": "made-up", "account_id": "ws-1"}}}, f)
+                   "auth": {"auth_mode": "chatgpt", "last_refresh": clock(time.time()), "tokens": {"access_token": codex_token(), "id_token": codex_token(), "refresh_token": "made-up", "account_id": "ws-1"}}}, f)
 
 
 def imports(address):
@@ -119,7 +119,8 @@ def imports(address):
             sys.exit(1)
 
 
-def load(address, token, out, stop):
+def load(url, token, out, stop):
+    scheme, address = url.split("://")
     seen, lock, loose = collections.defaultdict(collections.Counter), threading.Lock(), ssl._create_unverified_context()
 
     def agent(kind):
@@ -136,7 +137,7 @@ def load(address, token, out, stop):
                 path, body = "/v1/responses", {"model": "gpt-test", "stream": True, "input": "turn %d" % turn}
                 headers["X-Subrouter-Session"] = chat
             try:
-                c = http.client.HTTPSConnection(address, timeout=100, context=loose)
+                c = http.client.HTTPSConnection(address, timeout=100, context=loose) if scheme == "https" else http.client.HTTPConnection(address, timeout=100)
                 c.request("POST", path, json.dumps(body), headers)
                 r = c.getresponse()
                 got = "%d%s" % (r.status, "" if b"ready" in r.read() or r.status != 200 else " without an answer")
