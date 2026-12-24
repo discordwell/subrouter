@@ -148,6 +148,14 @@ func (a *upstreamAttempt) send(base http.RoundTripper, req *http.Request, accoun
 	return base.RoundTrip(req)
 }
 
+// forwardedGateWait is how long a turn that a peer forwarded waits here for a place
+// on its account. The peer gives up on a box that has sent no headers after
+// remotePoolResponseHeaderTimeout. It then holds the turn for minutes, since that may
+// be running here, though it was sent to nobody yet. Turned away as by a full queue
+// before that, the turn goes on elsewhere, and the chat keeps its account. A var
+// only so that a test does not sit through it.
+var forwardedGateWait = remotePoolResponseHeaderTimeout * 2 / 3
+
 type inflightAttemptTransport struct {
 	base    http.RoundTripper
 	attempt *upstreamAttempt
@@ -184,9 +192,17 @@ func (t inflightAttemptTransport) RoundTrip(req *http.Request) (*http.Response, 
 	admission := t.attempt.takeReserved(account.ID)
 	if admission == nil && t.attempt.server.admission != nil {
 		key := admissionKeyFor(schedulerAccountProvider(account.Provider), account.ID, t.attempt.poolModel)
+		waits, stop := req.Context(), context.CancelFunc(func() {})
+		if t.attempt.forwarded {
+			waits, stop = context.WithTimeout(waits, forwardedGateWait)
+		}
 		var err error
-		admission, err = t.attempt.server.admission.acquireFor(req.Context(), key, admissionSessionKey{agent: t.attempt.agent, session: t.attempt.session})
+		admission, err = t.attempt.server.admission.acquireFor(waits, key, admissionSessionKey{agent: t.attempt.agent, session: t.attempt.session})
+		stop()
 		if err != nil {
+			if req.Context().Err() == nil && !admissionRejected(err) {
+				err = admissionQueueFullError{retryAfterSeconds: minAdmissionRetryAfter}
+			}
 			// A limiter rejection never reaches the upstream, so the error
 			// recorder below never sees it; record it here.
 			t.attempt.server.recordUpstreamFailure(req, t.attempt, account, nil, err)
