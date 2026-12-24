@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -108,20 +109,22 @@ const admissionReasonPaused = "admission_paused"
 
 // writeAdmissionRejected answers a request the admission gate turned away
 // after failover found no other account: a full queue, or a long pause.
-func writeAdmissionRejected(w http.ResponseWriter, err error) {
+func writeAdmissionRejected(w http.ResponseWriter, err error, seconds int64) {
+	reason, why := admissionReasonQueueFull, errAdmissionQueueFull.Error()
 	if errors.Is(err, errAdmissionPaused) {
-		w.Header().Set("Retry-After", strconv.Itoa(minAdmissionRetryAfter))
-		w.Header().Set(subrouterReasonHeader, admissionReasonPaused)
-		http.Error(w, errAdmissionPaused.Error(), http.StatusServiceUnavailable)
-		return
+		reason, why = admissionReasonPaused, errAdmissionPaused.Error()
 	}
-	w.Header().Set("Retry-After", strconv.Itoa(admissionRetryAfterSeconds(err)))
-	w.Header().Set(subrouterReasonHeader, admissionReasonQueueFull)
-	http.Error(w, errAdmissionQueueFull.Error(), http.StatusServiceUnavailable)
+	if seconds < int64(DefaultClientRetryAfterMax/time.Second) { // at the most that anybody is told, it can take longer
+		why += fmt.Sprintf(" (retry after %ds)", seconds)
+	}
+	w.Header().Set("Retry-After", strconv.FormatInt(seconds, 10))
+	w.Header().Set(subrouterReasonHeader, reason)
+	http.Error(w, why, http.StatusServiceUnavailable)
 }
 
 // pauses is when each account of provider may use model again, of those whose
-// pause ends after since. An empty model is any.
+// pause ends after since. An empty model is any. A spent Claude window is no
+// pause, though the gate rests it for a minute (admissionQuotaPauseMax).
 func (a *admissionControl) pauses(provider accounts.Provider, model string, since time.Time) map[string]time.Time {
 	if a == nil {
 		return nil
@@ -130,12 +133,28 @@ func (a *admissionControl) pauses(provider accounts.Provider, model string, sinc
 	defer a.mu.Unlock()
 	out := map[string]time.Time{}
 	for key, bucket := range a.buckets {
-		if key.provider == provider && (model == "" || key.model == model) &&
+		if key.provider == provider && (model == "" || key.model == model) && (bucket.recoverSlowly || provider != accounts.ProviderClaude) &&
 			bucket.pausedTil.After(since) && bucket.pausedTil.After(out[key.account]) {
 			out[key.account] = bucket.pausedTil
 		}
 	}
 	return out
+}
+
+// pauseEnds is when the first account may take a turn on model again, or only
+// that one. An account that no turn without a pin gets is none, and nor is a
+// spent one, whose pause can end long before its window does. A pause that ended
+// after since, while this turn asked elsewhere, counts as over. With none it is
+// an hour, longer than anybody waits.
+func (s Server) pauseEnds(provider accounts.Provider, model, only string, since time.Time) time.Time {
+	provider = schedulerAccountProvider(provider)
+	first, scheduler := time.Now().Add(time.Hour), s.selectionScheduler(model, "")
+	for id, until := range s.admissionGate().pauses(provider, model, since) {
+		if (only == id || only == "" && !scheduler.PinOnly(provider, id)) && !scheduler.Evicted(provider, id) && until.Before(first) {
+			first = until
+		}
+	}
+	return first
 }
 
 type admissionKey struct {
@@ -693,7 +712,7 @@ func (a *admissionControl) pauseWithRecovery(key admissionKey, until time.Time, 
 		bucket.minute.pauses++
 	}
 	if until.After(bucket.pausedTil) {
-		bucket.pausedTil = until
+		bucket.pausedTil = until.Round(0) // wall time, since the other clock stands still while a Mac sleeps
 		bucket.recoverSlowly = recoverSlowly
 	} else if !recoverSlowly {
 		// A shorter transient hint cannot change an authoritative quota

@@ -466,7 +466,7 @@ func (s Server) writeTargetedAdmissionRejected(w http.ResponseWriter, err error,
 	retryAfter := admissionRetryAfterSeconds(err)
 	if errors.Is(err, errAdmissionPaused) {
 		reason = admissionReasonPaused
-		retryAfter = minAdmissionRetryAfter
+		retryAfter = int(ceilSeconds(time.Until(s.pauseEnds(account.Provider, poolModel, account.ID, time.Now()))))
 	}
 	if retryAfter < minAdmissionRetryAfter {
 		retryAfter = minAdmissionRetryAfter

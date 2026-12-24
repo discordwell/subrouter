@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -156,6 +157,10 @@ func (s Server) proxyWebSocket(w http.ResponseWriter, r *http.Request, account a
 				s.writeAccountSelectionUnavailable(w, r, pickErr)
 				return
 			}
+		}
+		if status == http.StatusTooManyRequests {
+			// Codex ends a turn whose 429 names no time.
+			w.Header().Set("Retry-After", strconv.FormatInt(s.clientRetryAfter(r, ceilSeconds(time.Until(s.pauseEnds(account.Provider, poolModel, "", time.Now())))), 10))
 		}
 		http.Error(w, message, status)
 		return

@@ -35,6 +35,13 @@ func (s Server) copyWebSocketMessages(ctx context.Context, provider accounts.Pro
 	// neither swallowed behind a 1012 nor marked and reported twice.
 	filterHandledQuota := false
 	noteCodexQuota := func(body []byte) {
+		if said := bytes.ToLower(body); s.Logger != nil && bytes.Contains(said, []byte("rate_limit_exceeded")) {
+			// Nobody has recorded yet how OpenAI says on a socket that an account
+			// pauses, nor whether it says for how long.
+			s.Logger.Warn("codex rate limit on a socket", "account", accountID, "event", webSocketEventType(body),
+				"field_names_time", codexRetryHintJSON(body) > 0, "header_names_time", bytes.Contains(said, []byte(`"retry-after"`)),
+				"text_names_time", bytes.Contains(said, []byte("try again in")))
+		}
 		s.markCodexAccountExhaustedFromBody(provider, accountID, poolModel, body)
 		if reportLeaseFailure != nil {
 			reportLeaseFailure(http.StatusTooManyRequests)
