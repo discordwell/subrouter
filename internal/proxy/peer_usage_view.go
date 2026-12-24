@@ -13,6 +13,7 @@ package proxy
 // peer's credentials.
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/url"
@@ -63,6 +64,9 @@ const peerViewReadWait = remotePoolAdminTimeout + 250*time.Millisecond
 // TTL, and a dead one does not make every `sr` wait out the read timeout.
 // The fetch runs on its own context, so `sr status` hanging up after 5 s
 // cannot cut it short and have it stored as a failed read of the peer.
+//
+// With ?detail=1 a peer that answers is asked for its token figures too
+// (withTokenomics). How it stands is what that reading says, with or without them.
 func (s Server) handlePeersUsageStatus(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -76,7 +80,7 @@ func (s Server) handlePeersUsageStatus(w http.ResponseWriter, r *http.Request) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			views[i] = peerUsageViewOf(p, deadline)
+			views[i] = peerUsageViewOf(r.Context(), p, deadline, parseBoolParam(r, "detail"))
 		}()
 	}
 	wg.Wait()
@@ -84,12 +88,21 @@ func (s Server) handlePeersUsageStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, PeersUsageStatus{Peers: views})
 }
 
-func peerUsageViewOf(p *RemotePool, deadline time.Time) PeerUsageView {
+func peerUsageViewOf(ctx context.Context, p *RemotePool, deadline time.Time, detail bool) PeerUsageView {
 	view := PeerUsageView{
 		Name: p.name(),
 		URL:  (&url.URL{Scheme: p.URL.Scheme, Host: p.URL.Host}).String(),
 	}
 	usage := p.usageForDecision(deadline)
+	if detail && usage.Reachable {
+		// The box answers from its last sweep, without a new one, so with figures no
+		// older than the reading above. They are kept nowhere: a later look asks again.
+		ctx, cancel := context.WithTimeout(ctx, remotePoolAdminTimeout)
+		defer cancel()
+		if body, err := p.adminFetch(ctx, remotePoolUsagePath+"?snapshot=1&detail=1"); err == nil {
+			usage.Body = body
+		}
+	}
 	view.Reachable = usage.Reachable
 	view.Error, view.FailingSince = peerViewError(usage.Err), usage.Failing.UTC()
 	if len(usage.Body) == 0 {

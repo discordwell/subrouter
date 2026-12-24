@@ -34,7 +34,7 @@ const (
 	// lastFiguresBudget is the wait for the reading that it has already.
 	lastFiguresBudget = 3 * time.Second
 	// boxesPageBudget is the wait for its page of the boxes, which it answers
-	// within some three seconds, whatever a box does.
+	// within some three seconds, or six with token figures, whatever a box does.
 	boxesPageBudget = 15 * time.Second
 )
 
@@ -67,8 +67,16 @@ func (r srRunner) fetchLocalPeerUsage(ctx context.Context) ([]proxy.PeerUsageVie
 
 // daemonPage reads one page of this machine's daemon, over loopback with no
 // credential, or over its drain socket where nothing listens there: a box's
-// daemon listens on its tailnet address alone. The caller's ctx bounds it.
+// daemon listens on its tailnet address alone. The page of one account asks for
+// the token figures of each too (r.detail). The caller's ctx bounds it.
 func (r srRunner) daemonPage(ctx context.Context, path string, into any) (available bool, err error) {
+	if r.detail {
+		mark := "?"
+		if strings.Contains(path, mark) {
+			mark = "&"
+		}
+		path += mark + "detail=1"
+	}
 	local := srServerConfig{Name: "local", URL: localBaseURL()}
 	if !loopbackEndpoint(local.URL) {
 		// Any other address needs a credential and TLS.

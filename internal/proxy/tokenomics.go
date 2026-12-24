@@ -171,8 +171,9 @@ type tokenomicsCache struct {
 }
 
 // withTokenomics adds each row's tokenomics to usage-status, for this
-// daemon's own accounts, so the peer link carries it. None with the recorder
-// off.
+// daemon's own accounts. None with the recorder off. Only a reader that asks for
+// ?detail=1 gets them: they are two thirds of the page, and each box reads the
+// others' every ten seconds and ranks on the rest.
 func (s Server) withTokenomics(statuses []AccountUsageStatus) []AccountUsageStatus {
 	if s.TokenUsage == nil {
 		return statuses

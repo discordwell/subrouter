@@ -462,9 +462,9 @@ var seldom = []Scenario{
 		}
 		for _, m := range []*Machine{mac, box} {
 			var rows []used
-			m.call("GET", "/_subrouter/usage-status", nil)
+			m.call("GET", "/_subrouter/usage-status?detail=1", nil)
 			time.Sleep(2 * time.Minute)
-			_, body := m.call("GET", "/_subrouter/usage-status", nil)
+			_, body := m.call("GET", "/_subrouter/usage-status?detail=1", nil)
 			must(json.Unmarshal(body, &rows))
 			say(m.name, rows)
 		}

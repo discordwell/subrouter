@@ -35,7 +35,9 @@ type accountPlace struct {
 }
 
 func (r srRunner) statusOne(ctx context.Context, selector string, asJSON bool) error {
-	boxes, budget := r.startBoxReads(ctx), r.startBudgetRead(ctx)
+	budget := r.startBudgetRead(ctx)
+	r.detail = true
+	boxes := r.startBoxReads(ctx)
 	rows, notice, err := r.localRows(ctx)
 	if err != nil {
 		return err
@@ -163,7 +165,7 @@ func printAccountDetails(out io.Writer, row srUsageRow) {
 		fmt.Fprintf(out, "  %s: %s, %s\n\n", last.At.Local().Format("2006-01-02 15:04"), strings.ReplaceAll(string(last.Verdict), "_", " "), last.Reason)
 	}
 	if row.tokenomics == nil {
-		fmt.Fprintln(out, "Its daemon gives no token counts: it is from before them, or its recorder is off.")
+		fmt.Fprintln(out, "Its daemon gives no token counts: it is from before them, its recorder is off, or it is too slow just now.")
 		return
 	}
 	for _, table := range spendingTables(row.tokenomics) {

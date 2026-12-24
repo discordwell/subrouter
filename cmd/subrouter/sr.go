@@ -324,6 +324,9 @@ type srRunner struct {
 	// (settleClaudeOAuthAdd). It is newer than any that a server holds, so it
 	// is compared with none (compareFirstMove, PATCHES §162).
 	signedInNow bool
+	// detail asks the daemon for the token figures of each account too, which
+	// only the page of one shows (statusOne).
+	detail bool
 	// sessionLaunchID names this pooled launch in the local session ledger
 	// (see sr_session_ledger.go). Empty when the launch is not recorded.
 	sessionLaunchID string

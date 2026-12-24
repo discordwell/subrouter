@@ -744,10 +744,14 @@ func TestThePageOfOneAccount(t *testing.T) {
 	t.Cleanup(func() { time.Local = local })
 	page := func(t *testing.T, name string) (string, error) {
 		runner, out := statusMachine(t)
-		(&daemonPages{own: plotRowsBody(t, someAccounts()...),
+		daemon := &daemonPages{own: plotRowsBody(t, someAccounts()...),
 			boxes: plotPeersBody(t, proxy.PeerUsageView{Name: "box", URL: "https://203.0.113.7:31416", Reachable: true,
-				AsOf: time.Now().UTC().Format(time.RFC3339), Accounts: body})}).serve(t)
+				AsOf: time.Now().UTC().Format(time.RFC3339), Accounts: body})}
+		daemon.serve(t)
 		err := runner.run(t.Context(), []string{"status", name})
+		if got := strings.Join(slices.Sorted(slices.Values(daemon.asked)), ", "); got != "GET /_subrouter/peers/usage-status?detail=1, GET /_subrouter/usage-status?detail=1" {
+			t.Errorf("the daemon was asked %s", got) // without the detail it gives no token figures
+		}
 		return out.String(), err
 	}
 	got, err := page(t, "Tango") // a whole name, in any case

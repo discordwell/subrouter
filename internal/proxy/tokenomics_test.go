@@ -226,7 +226,7 @@ func TestTokenomicsSumsAnAccountsTokensAtListPrices(t *testing.T) {
 }
 
 // Through the usage-status handler of a Codex daemon: every own row carries
-// the block; a Codex model is unpriced, so there is no api_usd; the week's
+// the block for a reader that asks for it; a Codex model is unpriced, so there is no api_usd; the week's
 // rise across a roll counts only its increases; an account with no turns
 // reads zero; the block is recomputed at most once a minute; and with the
 // recorder off no row carries one.
@@ -267,10 +267,15 @@ func TestUsageStatusCarriesEachOwnAccountsTokenomics(t *testing.T) {
 	clock.now = now
 	d.server.TokenUsage = recorder
 
+	plain := httptest.NewRecorder()
+	d.server.handleUsageStatus(plain, loopbackRequest(http.MethodGet, "/_subrouter/usage-status", ""))
+	if strings.Contains(plain.Body.String(), `"tokenomics"`) {
+		t.Errorf("usage-status carries tokenomics that nobody asked for: %s", plain.Body.String())
+	}
 	read := func() map[string]map[string]specWindow {
 		t.Helper()
 		rec := httptest.NewRecorder()
-		d.server.handleUsageStatus(rec, loopbackRequest(http.MethodGet, "/_subrouter/usage-status", ""))
+		d.server.handleUsageStatus(rec, loopbackRequest(http.MethodGet, "/_subrouter/usage-status?detail=1", ""))
 		if rec.Code != http.StatusOK {
 			t.Fatalf("usage-status = %d: %s", rec.Code, rec.Body.String())
 		}
@@ -320,7 +325,7 @@ func TestUsageStatusCarriesEachOwnAccountsTokenomics(t *testing.T) {
 
 	off := newUnstartedCodexDaemon(t, readings)
 	rec := httptest.NewRecorder()
-	off.server.handleUsageStatus(rec, loopbackRequest(http.MethodGet, "/_subrouter/usage-status", ""))
+	off.server.handleUsageStatus(rec, loopbackRequest(http.MethodGet, "/_subrouter/usage-status?detail=1", ""))
 	if strings.Contains(rec.Body.String(), `"tokenomics"`) {
 		t.Fatalf("with the recorder off usage-status carries tokenomics: %s", rec.Body.String())
 	}
