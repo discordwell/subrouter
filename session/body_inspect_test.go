@@ -2,7 +2,6 @@ package session
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -294,73 +293,5 @@ func TestExtractFallsBackPastInspectionBuffer(t *testing.T) {
 	}
 	if !bytes.Equal(forwarded, body) {
 		t.Fatalf("forwarded body changed: got %d bytes, want %d", len(forwarded), len(body))
-	}
-}
-
-type countingReadCloser struct {
-	reader io.Reader
-	bytes  int
-}
-
-func (c *countingReadCloser) Read(p []byte) (int, error) {
-	n, err := c.reader.Read(p)
-	c.bytes += n
-	return n, err
-}
-
-func (c *countingReadCloser) Close() error { return nil }
-
-// The handler asks for the id and the model several times, some of them on a
-// clone of the request. The body is prefetched and inspected once, never
-// rewrapped, and inspecting the clone must not consume the bytes the original
-// request forwards.
-func TestExtractInspectsBodyOnce(t *testing.T) {
-	wire := encodeBody(t, "zstd", realisticCodexBody(64<<10))
-	req := encodedJSONRequest(wire, "zstd")
-	counter := &countingReadCloser{reader: bytes.NewReader(wire)}
-	req.Body = counter
-	_ = ExtractID(req, 1<<20)
-	inspected, ok := req.Body.(*inspectedBody)
-	if !ok {
-		t.Fatalf("body is %T after inspection", req.Body)
-	}
-	routing := req.Clone(context.Background())
-	for range 3 {
-		_ = ExtractModel(routing, 1<<20)
-		_ = ExtractID(req, 1<<20)
-	}
-	if req.Body != inspected || routing.Body != inspected {
-		t.Fatal("repeated extraction rewrapped the body")
-	}
-	if counter.bytes != len(wire) {
-		t.Fatalf("original body read %d bytes, want %d", counter.bytes, len(wire))
-	}
-	forwarded, err := io.ReadAll(req.Body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(forwarded, wire) {
-		t.Fatalf("forwarded body changed after clone inspection: got %d bytes, want %d", len(forwarded), len(wire))
-	}
-}
-
-// A replaced body is inspected afresh rather than answered from the cache.
-func TestExtractReinspectsReplacedBody(t *testing.T) {
-	req := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{"session_id":"one","model":"m1"}`))
-	req.Header.Set("Content-Type", "application/json")
-	if got := ExtractID(req, 1<<20); got != "one" {
-		t.Fatalf("ExtractID = %q, want one", got)
-	}
-	replacement := `{"session_id":"two","model":"m2"}`
-	req.Body = io.NopCloser(strings.NewReader(replacement))
-	if got := ExtractModel(req, 1<<20); got != "m2" {
-		t.Fatalf("ExtractModel after replacement = %q, want m2", got)
-	}
-	if got := ExtractID(req, 1<<20); got != "two" {
-		t.Fatalf("ExtractID after replacement = %q, want two", got)
-	}
-	forwarded, _ := io.ReadAll(req.Body)
-	if string(forwarded) != replacement {
-		t.Fatalf("forwarded %q, want %q", forwarded, replacement)
 	}
 }

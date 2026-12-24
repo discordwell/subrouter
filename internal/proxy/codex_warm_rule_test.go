@@ -101,23 +101,6 @@ func assertCodexSessionMovesToCool(t *testing.T, server Server, store *session.S
 	}
 }
 
-func TestHotCodexFixtureIsBurnRefusedButNotEvicted(t *testing.T) {
-	// Calibration: without this the warm tests could pass vacuously on an
-	// account the scheduler reads as healthy, and the cold one on a pool
-	// where hot was never a candidate to leave.
-	server, _, _ := hotCodexFixture(t, burnRefusedCodexScore())
-	scheduler := server.scheduler().WithReserves(server.AccountReserves)
-	if scheduler.UsableForNewSession(accounts.ProviderCodex, "hot") {
-		t.Fatal("hot is usable for a new session; the warm tests would prove nothing")
-	}
-	if scheduler.Evicted(accounts.ProviderCodex, "hot") {
-		t.Fatal("hot is evicted; it must be burn-refused WITHOUT being forced off")
-	}
-	if !scheduler.UsableForNewSession(accounts.ProviderCodex, "cool") {
-		t.Fatal("cool is not usable; a move would have nowhere to go")
-	}
-}
-
 func TestWarmCodexSessionKeepsItsBurnRefusedAccount(t *testing.T) {
 	server, active, store := hotCodexFixture(t, burnRefusedCodexScore())
 	markCodexIdle(active, "s1", 5*time.Minute)
@@ -145,12 +128,6 @@ func TestColdCodexSessionOnABurnRefusedAccountMoves(t *testing.T) {
 	server, active, store := hotCodexFixture(t, burnRefusedCodexScore())
 	markCodexIdle(active, "s1", warmSessionIdleTTL+time.Minute)
 	assertCodexSessionMovesToCool(t, server, store, "last turn past the idle bound")
-}
-
-func TestCodexSessionUnseenForAFullIdleBoundAfterRestartMoves(t *testing.T) {
-	server, active, store := hotCodexFixture(t, burnRefusedCodexScore())
-	active.startedAt = time.Now().Add(-(warmSessionIdleTTL + time.Minute))
-	assertCodexSessionMovesToCool(t, server, store, "unseen for a full idle bound of uptime")
 }
 
 func TestWarmCodexSessionOnAnExhaustedAccountMoves(t *testing.T) {

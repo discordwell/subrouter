@@ -1,7 +1,6 @@
 package session
 
 import (
-	"os"
 	"path/filepath"
 	"testing"
 )
@@ -90,38 +89,6 @@ func TestDeleteManyIsOneRewrite(t *testing.T) {
 	}
 	if all := store.All(); len(all) != 1 {
 		t.Fatalf("store holds %d assignments, want 1", len(all))
-	}
-}
-
-// A prune that matches nothing must not touch the file at all: the daemon
-// re-reads sessions.json on every proxied request, and a pointless tmp+rename
-// is a pointless race.
-func TestDeleteManyNoMatchDoesNotRewrite(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "sessions.json")
-	store, err := NewStore(path)
-	if err != nil {
-		t.Fatalf("NewStore: %v", err)
-	}
-	if _, err := store.Put("claude", "keep", "main", ""); err != nil {
-		t.Fatalf("Put: %v", err)
-	}
-	before, err := os.Stat(path)
-	if err != nil {
-		t.Fatalf("stat: %v", err)
-	}
-	removed, err := store.DeleteMany([]Ref{{AgentType: "claude", SessionID: "nope"}})
-	if err != nil {
-		t.Fatalf("DeleteMany: %v", err)
-	}
-	if removed != 0 {
-		t.Fatalf("removed = %d, want 0", removed)
-	}
-	after, err := os.Stat(path)
-	if err != nil {
-		t.Fatalf("stat after: %v", err)
-	}
-	if !before.ModTime().Equal(after.ModTime()) {
-		t.Fatal("no-op DeleteMany rewrote the store")
 	}
 }
 

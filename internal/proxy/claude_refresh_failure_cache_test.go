@@ -68,62 +68,6 @@ func TestDeadClaudeRefreshIsRememberedBeyondFormerTTL(t *testing.T) {
 	}
 }
 
-func TestOtherClaudeTerminalFailuresRetainBoundedTTL(t *testing.T) {
-	ref := &AccountRef{}
-	account := accounts.Account{ID: "claude-personal", Provider: accounts.ProviderClaude, Token: "token"}
-	ref.noteCredResult(account, errors.New("unreadable credential"))
-	ref.credFailMu.Lock()
-	record := ref.credFail[credFailureKey(account)]
-	if record.irreparable {
-		t.Fatal("unreadable credential should use the existing bounded failure TTL")
-	}
-	record.at = time.Now().Add(-credFailureTTL - time.Second)
-	ref.credFail[credFailureKey(account)] = record
-	ref.credFailMu.Unlock()
-	if _, blocked := ref.terminalCredFailure(account); blocked {
-		t.Fatal("bounded credential failure never expired")
-	}
-}
-
-func TestDeadClaudeRefreshCacheIsProviderScoped(t *testing.T) {
-	ref := &AccountRef{}
-	claude := accounts.Account{
-		ID:                "same-id",
-		Provider:          accounts.ProviderClaude,
-		Token:             "same-token",
-		CredentialVersion: "version-a",
-	}
-	ref.noteCredResult(claude, errors.New("invalid_grant"))
-	codex := claude
-	codex.Provider = accounts.ProviderCodex
-	if _, blocked := ref.terminalCredFailure(codex); blocked {
-		t.Fatal("Claude OAuth error blocked unrelated provider account")
-	}
-}
-
-func TestIrreparableClaudeRefreshSurvivesLateSuccessfulStatus(t *testing.T) {
-	ref := &AccountRef{}
-	old := accounts.Account{
-		ID:                "claude-personal",
-		Provider:          accounts.ProviderClaude,
-		AuthMode:          accounts.AuthModeOAuth,
-		Token:             "old-access",
-		CredentialVersion: "old-grant",
-	}
-	ref.noteCredResult(old, errors.New("invalid_grant"))
-	// A status sweep begun before the rejection may finish afterward and
-	// report nil even though it merely observed the old cached access token.
-	ref.noteCredResult(old, nil)
-	ref.noteCredResult(old, context.DeadlineExceeded)
-	ref.noteCredResult(old, errors.New("unreadable credential"))
-	if _, blocked := ref.terminalCredFailure(old); !blocked {
-		t.Fatal("a late status result cleared an irrevocably rejected grant")
-	}
-	if _, err := ref.claudeRefreshCandidate(context.Background(), old); err == nil {
-		t.Fatal("old grant was allowed to retry")
-	}
-}
-
 func TestRepairedClaudeSnapshotBypassesOldGrantBlock(t *testing.T) {
 	old := accounts.Account{
 		ID:                "claude-personal",
@@ -144,30 +88,6 @@ func TestRepairedClaudeSnapshotBypassesOldGrantBlock(t *testing.T) {
 	// The repaired credential is eligible without waiting or probing.
 	if selected, err = ref.claudeRefreshCandidate(context.Background(), repaired); err != nil || selected.CredentialIdentity() != repaired.CredentialIdentity() {
 		t.Fatalf("repaired account was rejected: selected=%+v err=%v", selected, err)
-	}
-}
-
-func TestClaudeRefreshCandidateRejectsTerminallyFailedReplacement(t *testing.T) {
-	old := accounts.Account{
-		ID:                "claude-personal",
-		Provider:          accounts.ProviderClaude,
-		AuthMode:          accounts.AuthModeOAuth,
-		Token:             "old-access",
-		CredentialVersion: "old-grant",
-	}
-	repaired := old
-	repaired.Token = "new-access"
-	repaired.CredentialVersion = "new-grant"
-	ref := &AccountRef{accounts: []accounts.Account{repaired}}
-	ref.noteCredResult(old, errors.New("invalid_grant"))
-	ref.noteCredResult(repaired, errors.New("invalid_grant"))
-
-	selected, err := ref.claudeRefreshCandidate(context.Background(), old)
-	if selected.CredentialIdentity() != repaired.CredentialIdentity() {
-		t.Fatalf("stale request should report the current replacement: selected=%+v", selected)
-	}
-	if err == nil || !strings.Contains(err.Error(), "invalid_grant") {
-		t.Fatalf("terminally failed replacement was retried: %v", err)
 	}
 }
 

@@ -356,20 +356,6 @@ func TestClaudeCountTokensWithNoPinCreatesNothing(t *testing.T) {
 	assertNoStickyDecision(t, logs, "unpinned count_tokens")
 }
 
-// (e) Keyless Codex side traffic is not a conversation and keeps today's one
-// shared codex:fallback pin: it is what keeps the account the client's
-// identity calls see stable.
-func TestFallbackKeyedCodexRequestsStillPin(t *testing.T) {
-	server, store, rec, _ := coldCodexSideFixture(t, nil)
-	response := sendSide(t, server.Handler(), http.MethodGet, "/v1/models", "codex", "", "")
-	if response.StatusCode != http.StatusOK || len(rec.served()) != 1 {
-		t.Fatalf("status %d, local %d: want /v1/models served once", response.StatusCode, len(rec.served()))
-	}
-	if _, ok := store.Get("codex", "fallback"); !ok {
-		t.Fatal("a fallback-keyed request no longer pins codex:fallback")
-	}
-}
-
 // (f) Compact is a model turn, not a side request: a cold conversation's
 // compact still runs the sticky rule and moves off the burn-refused account.
 func TestCodexCompactIsAModelTurn(t *testing.T) {

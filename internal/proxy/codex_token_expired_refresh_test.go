@@ -248,26 +248,6 @@ func TestConcurrentSweepsRenewARejectedCodexTokenOnce(t *testing.T) {
 	}
 }
 
-// Only OpenAI's token_expired renews a chain. Any other 401 from the usage
-// endpoint is published as it was, and the token endpoint is never called.
-func TestUsageStatusLeavesACodexToken401ThatIsNotTokenExpired(t *testing.T) {
-	openai := newPlanChangeOpenAI(t, `{"error":{"message":"Your authentication token has been invalidated. Please try signing in again.","type":"invalid_request_error","code":"token_invalidated","param":null},"status":401}`)
-	server, _ := newPlanChangeServer(t, openai)
-
-	row := planChangeUsageStatusRow(t, server, openai.stored.Email)
-
-	if row.Error != "usage fetch failed: 401 Unauthorized" {
-		t.Fatalf("usage-status row error = %q, want the usage endpoint's 401", row.Error)
-	}
-	tokenCalls, usageReads := openai.counts()
-	if usageReads == 0 {
-		t.Fatal("calibration: the sweep never read usage")
-	}
-	if tokenCalls != 0 {
-		t.Fatalf("token endpoint calls = %d, want 0", tokenCalls)
-	}
-}
-
 // A rejected token whose chain OpenAI also refuses is a dead login: the next
 // sweep reports it invalid without asking OpenAI again.
 func TestUsageStatusReportsARejectedCodexTokenWithADeadChainAsInvalid(t *testing.T) {

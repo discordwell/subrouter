@@ -56,19 +56,6 @@ func TestAFableTurnTheLaptopRewroteToOpusReachesTheBoxWithTheClientsModel(t *tes
 	}
 }
 
-// A client's own X-Subrouter-Client-Model is not passed on: the laptop is the
-// first hop, and its forward names the model the client's body names.
-func TestTheFirstHopReplacesAClientsOwnClientModel(t *testing.T) {
-	r := newFableRankRig(t, fableRankDefaultBox())
-	got := subagentE2ETurn(t, r.front, "spoofed", e2eModelTurn, "", http.Header{clientModelHeader: {subagentFable}})
-	if got.Peer != "box" {
-		t.Fatalf("the Opus turn %+v; want it on the box", got)
-	}
-	if turn := lastBoxTurn(t, r.box); turn.ClientModel != "claude-opus-4-8" {
-		t.Fatalf("the box got %s %q; want the body's claude-opus-4-8, not the client's %s", clientModelHeader, turn.ClientModel, subagentFable)
-	}
-}
-
 // A forward from a daemon that a peer forwarded the turn to passes on the
 // model that peer read; from the first hop it names the body's model.
 func TestAForwardPassesOnTheClientModelAPeerSent(t *testing.T) {

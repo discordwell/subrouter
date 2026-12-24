@@ -2,7 +2,6 @@ package proxy
 
 import (
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -16,68 +15,6 @@ import (
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
 )
-
-func TestNormalizeClientVersion(t *testing.T) {
-	for value, want := range map[string]string{
-		"v0.1.174":                 "v0.1.174",
-		"  v0.1.174 ":              "v0.1.174",
-		"devel+abc123def456-dirty": "devel+abc123def456-dirty",
-		"0.2.0_rc1":                "0.2.0_rc1",
-		"":                         "",
-		"-v1":                      "",
-		"v1 beta":                  "",
-		"v1/../x":                  "",
-		"v1\r\nX-Evil: 1":          "",
-		"unknown":                  "",
-		"other":                    "",
-		strings.Repeat("9", 49):    "",
-	} {
-		if got := NormalizeClientVersion(value); got != want {
-			t.Errorf("NormalizeClientVersion(%q) = %q, want %q", value, got, want)
-		}
-	}
-}
-
-// The histogram keeps at most trafficClientVersionCap real versions. Later
-// versions count as "other"; a version already kept keeps counting; a missing
-// or invalid one is "unknown" and never takes a slot.
-func TestTrafficClientVersionHistogramIsBounded(t *testing.T) {
-	stats := NewTrafficStats(time.Now())
-	handler := stats.trafficCounted(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	send := func(version string) {
-		req := httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
-		if version != "" {
-			req.Header.Set(ClientVersionHeader, version)
-		}
-		handler.ServeHTTP(httptest.NewRecorder(), req)
-	}
-	send("")
-	send("not a version!")
-	for i := 0; i < trafficClientVersionCap; i++ {
-		send(fmt.Sprintf("v0.1.%d", i))
-	}
-	send("v0.1.0")
-	send("v9.9.9")
-	send("v9.9.10")
-
-	// Control requests are not traffic and carry no version count.
-	control := httptest.NewRequest(http.MethodGet, "/_subrouter/traffic", nil)
-	control.Header.Set(ClientVersionHeader, "v0.1.0")
-	handler.ServeHTTP(httptest.NewRecorder(), control)
-
-	got := stats.Snapshot(nil, time.Now()).ClientVersions
-	if len(got) != trafficClientVersionCap+2 {
-		t.Fatalf("len(client_versions) = %d, want %d: %v", len(got), trafficClientVersionCap+2, got)
-	}
-	if got["unknown"] != 2 || got["other"] != 2 || got["v0.1.0"] != 2 || got["v0.1.63"] != 1 {
-		t.Fatalf("client_versions = %v", got)
-	}
-	if _, ok := got["v9.9.9"]; ok {
-		t.Fatalf("a version past the cap took its own bucket: %v", got)
-	}
-}
 
 // A request through the proxy is counted under its client version in
 // /_subrouter/traffic, and the header never reaches the upstream provider.

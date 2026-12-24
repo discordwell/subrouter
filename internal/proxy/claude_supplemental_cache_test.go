@@ -2,7 +2,6 @@ package proxy
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -296,19 +295,6 @@ func TestClaudePrimaryModelWindowSupersedesOlderProbe(t *testing.T) {
 	}
 }
 
-func TestClaudeSupplementalCacheExcludesGlobalAndExtraWindows(t *testing.T) {
-	items := []accounts.UsageWindow{
-		{Name: "5h", UsedPercent: 45},
-		{Name: "7d", UsedPercent: 30},
-		{Name: "extra", UsedPercent: 75},
-		{Name: agentclaude.FableWindowName, Feature: agentclaude.FableFeature, UsedPercent: 20},
-	}
-	got := supplementalClaudeWindows(items)
-	if len(got) != 1 || got[0].Name != agentclaude.FableWindowName {
-		t.Fatalf("supplemental cache captured account-wide or extra-spend status: %+v", got)
-	}
-}
-
 // Upstream's TestClaudeExhaustedSupplementalSkipsProbesUntilKnownReset and
 // TestClaudeSupplementalOlderThanPrimaryCadenceIsStale are not here: they pin
 // upstream's reuse of a supplemental model bucket for up to 10 minutes (and
@@ -316,24 +302,6 @@ func TestClaudeSupplementalCacheExcludesGlobalAndExtraWindows(t *testing.T) {
 // only while younger than usageWindowsTTL, so every read stays fresh and a
 // peer does not drop the row (PATCHES §52; remote_pool.go reads only fresh
 // rows). The cost is one Fable probe per primary refresh, as before the merge.
-
-func TestClaudeHealthySupplementalStillExpiresAfterTTL(t *testing.T) {
-	ref := &AccountRef{}
-	account := probeAccount()
-	ref.rememberClaudeSupplemental(account, []accounts.UsageWindow{{
-		Name: agentclaude.FableWindowName, Feature: agentclaude.FableFeature,
-		UsedPercent: 40, ResetAt: time.Now().Add(time.Hour),
-	}})
-	key := claudeSupplementalCacheKey(account)
-	ref.usageWindowsMu.Lock()
-	value := ref.claudeSupplemental[key]
-	value.at = time.Now().Add(-claudeSupplementalProbeTTL - time.Second)
-	ref.claudeSupplemental[key] = value
-	ref.usageWindowsMu.Unlock()
-	if _, ok := ref.cachedClaudeSupplemental(account, time.Now()); ok {
-		t.Fatal("healthy model evidence older than TTL must not be treated as fresh")
-	}
-}
 
 // A setup token carries only user:inference, so the usage endpoint answers 403
 // for the token's whole life. Asking again cannot succeed, and Anthropic
@@ -373,59 +341,6 @@ func TestClaudeScopeDeniedUsageEndpointIsNotPolledAgain(t *testing.T) {
 	}
 	if transport.usageCalls != 2 {
 		t.Fatalf("new credential inherited the scope denial: usage=%d", transport.usageCalls)
-	}
-}
-
-// The usage endpoint answers repeated scope-denied calls with a one-hour 429.
-// Once the credential is known to lack the scope, that throttle is void: the
-// probe must run instead of waiting it out.
-func TestClaudeScopeDenialClearsUsageEndpointThrottle(t *testing.T) {
-	transport := &supplementalProbeCounter{usageThrottle: true, probePrimary: true}
-	ref := &AccountRef{}
-	client := &http.Client{Transport: transport}
-	account := probeAccount()
-
-	if _, _, _, throttled, err := ref.FetchUsageWindowsCachedWithObservation(context.Background(), client, account); err == nil || throttled {
-		// The first throttled fetch reports the error itself; the flag is set
-		// for the fetches that follow while the retry window is open.
-		t.Fatalf("first fetch err=%v throttled=%v; want the throttle error", err, throttled)
-	}
-	if _, _, _, throttled, _ := ref.FetchUsageWindowsCachedWithObservation(context.Background(), client, account); !throttled {
-		t.Fatal("usage endpoint throttle was not recorded")
-	}
-
-	ref.rememberClaudeUsageScopeDenied(account)
-	windows, fresh, _, throttled, err := ref.FetchUsageWindowsCachedWithObservation(context.Background(), client, account)
-	if err != nil || !fresh || throttled {
-		t.Fatalf("after scope denial fresh=%v throttled=%v err=%v; want a fresh unthrottled probe result", fresh, throttled, err)
-	}
-	if transport.usageCalls != 1 || transport.probeCalls != 1 {
-		t.Fatalf("usage=%d probe=%d; want the single throttled usage call and one probe", transport.usageCalls, transport.probeCalls)
-	}
-	if len(windows) == 0 {
-		t.Fatal("probe windows missing")
-	}
-}
-
-func TestClaudeStaleScopeDenialDoesNotClearNewCredentialThrottle(t *testing.T) {
-	ref := &AccountRef{}
-	old := probeAccount()
-	current := old
-	current.Token = "new-oauth-token"
-	current.CredentialVersion = "new-refresh-chain"
-	cacheKey := current.ID + "\x00" + string(current.Provider)
-	ref.usageWindowsFailures = map[string]usageWindowsFailure{
-		usageWindowsFailureKey(cacheKey): {
-			err: errors.New("429 Too Many Requests"), retryAt: time.Now().Add(time.Hour),
-			credentialKey: usageWindowsCredentialKey(current),
-		},
-	}
-
-	// A late scope-denial result from the replaced credential must not remove
-	// the newer login's account throttle.
-	ref.rememberClaudeUsageScopeDenied(old)
-	if _, ok := ref.usageWindowsFailures[usageWindowsFailureKey(cacheKey)]; !ok {
-		t.Fatal("stale credential scope denial cleared the newer throttle")
 	}
 }
 

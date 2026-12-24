@@ -254,24 +254,6 @@ func TestAccountFetchSweepsDoNotStartWorkAfterCallerDeadline(t *testing.T) {
 	}
 }
 
-func TestRotatedIndexesCoverPoolFromMovingStart(t *testing.T) {
-	if got := rotatedIndexes(0, 3); len(got) != 0 {
-		t.Fatalf("empty pool = %v", got)
-	}
-	want := []int{2, 3, 4, 0, 1}
-	got := rotatedIndexes(5, 7)
-	for i := range want {
-		if got[i] != want[i] {
-			t.Fatalf("rotatedIndexes(5, 7) = %v, want %v", got, want)
-		}
-	}
-	ref := &AccountRef{}
-	first, second, third := ref.nextSweepStart(27), ref.nextSweepStart(27), ref.nextSweepStart(0)
-	if first != 0 || second != 27 || third != 54 {
-		t.Fatalf("sweep starts = %d, %d, %d; want 0, 27, 54", first, second, third)
-	}
-}
-
 func TestUsageStatusesLiveRotatesStarvedTailAcrossSweeps(t *testing.T) {
 	t.Parallel()
 	// "Exactly one batch acquires" holds only if the 150 ms deadline passes

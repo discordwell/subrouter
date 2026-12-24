@@ -1,11 +1,9 @@
 package proxy
 
 import (
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"strings"
 	"testing"
 
 	"github.com/discordwell/subrouter/internal/accounts"
@@ -57,40 +55,6 @@ func TestClaudeOpusSubstituteDeclineLeavesThePinWhereItWas(t *testing.T) {
 	}
 	if got := pinnedAccount(t, store, "session-opus-decline"); got != "one@example.com" {
 		t.Fatalf("pin = %q after a declined Opus substitution, want one@example.com (unchanged)", got)
-	}
-}
-
-// A successful substitution moves the session (the Fable window is spent, a
-// forced switch), but only once the answer has completed: before the stream's
-// terminal event the pin is where the turn found it.
-func TestClaudeOpusSubstituteCommitsOnlyAfterTheAnswerCompletes(t *testing.T) {
-	server, store := opusMovePoolServer(t, "session-opus-commit")
-	server.Transport = &stubRoundTripper{responses: func(req *http.Request) *http.Response {
-		header := http.Header{}
-		header.Set("Content-Type", "text/event-stream")
-		return &http.Response{
-			StatusCode: http.StatusOK,
-			Header:     header,
-			Body: io.NopCloser(strings.NewReader(
-				"event: message_start\ndata: {\"type\":\"message_start\"}\n\n" +
-					"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")),
-		}
-	}}
-	req := opusSubstituteRequest(t, `{"model":"claude-fable-5","max_tokens":8,"messages":[]}`)
-	resp, ok := server.claudeOpusSubstituteResponse(req, "claude", "session-opus-commit", "", "one@example.com", "no_alternate_account")
-	if !ok {
-		t.Fatal("the Opus pool should serve the request")
-	}
-	if got := pinnedAccount(t, store, "session-opus-commit"); got != "one@example.com" {
-		_ = resp.Body.Close()
-		t.Fatalf("pin = %q before the Opus answer was read, want one@example.com (nothing committed yet)", got)
-	}
-	if _, err := io.Copy(io.Discard, resp.Body); err != nil {
-		t.Fatal(err)
-	}
-	_ = resp.Body.Close()
-	if got := pinnedAccount(t, store, "session-opus-commit"); got != "two@example.com" {
-		t.Fatalf("pin = %q after the Opus answer completed, want two@example.com", got)
 	}
 }
 

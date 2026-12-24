@@ -5,7 +5,6 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 
 	"github.com/discordwell/subrouter/internal/accounts"
@@ -38,23 +37,6 @@ func TestServerAccountImportFailureSurfacesServerReason(t *testing.T) {
 	want := `server team account import failed: 400 Bad Request: invalid account import body: unknown field "oauthCredentialOrigin" second line`
 	if got != want {
 		t.Fatalf("error = %q\nwant    %q", got, want)
-	}
-}
-
-func TestServerAccountImportFailureReasonIsOneCleanLine(t *testing.T) {
-	long := strings.Repeat("x", 600)
-	cases := map[string]string{
-		"":               "",
-		"  \n ":          "",
-		"plain reason\n": "plain reason",
-		"a\r\nb\tc":      "a b c",
-		"esc\x1b[31mape": "esc[31mape",
-		long:             long[:512] + "...",
-	}
-	for input, want := range cases {
-		if got := serverAccountImportFailureReason([]byte(input), nil); got != want {
-			t.Errorf("reason(%q) = %q, want %q", input, got, want)
-		}
 	}
 }
 

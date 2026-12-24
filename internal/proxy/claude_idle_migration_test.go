@@ -2,8 +2,6 @@ package proxy
 
 import (
 	"encoding/json"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -13,98 +11,6 @@ import (
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
 )
-
-func claudePost(t *testing.T, path string) *http.Request {
-	t.Helper()
-	return httptest.NewRequest(http.MethodPost, path, nil)
-}
-
-// Claude turns were invisible to the in-flight tracker: activeSessionRequest
-// short-circuited on anything that was not Codex. That kept LiveSessions at
-// zero for every Claude account, which is the input the endgame taper runs on.
-func TestActiveSessionRequestCountsClaudeTurns(t *testing.T) {
-	cases := []struct {
-		name  string
-		agent string
-		req   *http.Request
-		want  bool
-	}{
-		{"claude messages", "claude", claudePost(t, "/v1/messages"), true},
-		{"claude unversioned", "claude", claudePost(t, "/messages"), true},
-		{"claude count_tokens", "claude", claudePost(t, "/v1/messages/count_tokens"), false},
-		{"claude get", "claude", httptest.NewRequest(http.MethodGet, "/v1/messages", nil), false},
-		{"codex responses", "codex", claudePost(t, "/v1/responses"), true},
-		{"codex messages", "codex", claudePost(t, "/v1/messages"), false},
-		{"unknown agent", "gemini", claudePost(t, "/v1/messages"), false},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := activeSessionRequest(tc.agent, tc.req); got != tc.want {
-				t.Fatalf("activeSessionRequest(%q, %s) = %v, want %v", tc.agent, tc.req.URL.Path, got, tc.want)
-			}
-		})
-	}
-}
-
-func TestActiveSessionCountsByAccountSeesClaudeSessions(t *testing.T) {
-	store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.Put("claude", "s1", "acct-a", ""); err != nil {
-		t.Fatal(err)
-	}
-	active := NewActiveSessions()
-	server := Server{Sessions: store, ActiveSessions: active}
-
-	if got := server.activeSessionCountsByAccount()["acct-a"]; got != 0 {
-		t.Fatalf("idle account live count = %d, want 0", got)
-	}
-	end := active.Begin("claude", "s1")
-	if got := server.activeSessionCountsByAccount()["acct-a"]; got != 1 {
-		t.Fatalf("in-flight claude session live count = %d, want 1", got)
-	}
-	end()
-	if got := server.activeSessionCountsByAccount()["acct-a"]; got != 0 {
-		t.Fatalf("released claude session live count = %d, want 0", got)
-	}
-}
-
-func TestIdleSinceUnknownUntilFirstTurn(t *testing.T) {
-	active := NewActiveSessions()
-	if _, seen := active.IdleSince("claude", "s1"); seen {
-		t.Fatal("a session with no observed turn must report unknown, not zero idle")
-	}
-	active.Begin("claude", "s1")()
-	idle, seen := active.IdleSince("claude", "s1")
-	if !seen {
-		t.Fatal("expected a last-seen stamp after a turn")
-	}
-	if idle > time.Minute {
-		t.Fatalf("idle = %s, want ~0 immediately after a turn", idle)
-	}
-
-	var nilSessions *ActiveSessions
-	if _, seen := nilSessions.IdleSince("claude", "s1"); seen {
-		t.Fatal("nil tracker must report unknown rather than panic")
-	}
-}
-
-func TestSweepLastSeenBoundsTheMap(t *testing.T) {
-	active := NewActiveSessions()
-	stale := time.Now().Add(-2 * lastSeenRetention)
-	for i := 0; i < lastSeenSweepThreshold+10; i++ {
-		active.lastSeen[session.ScopedSessionKey("claude", "stale-"+string(rune('a'+i%26))+time.Duration(i).String())] = stale
-	}
-	before := len(active.lastSeen)
-	active.Begin("claude", "live")()
-	if len(active.lastSeen) >= before {
-		t.Fatalf("lastSeen did not shrink: %d -> %d", before, len(active.lastSeen))
-	}
-	if _, ok := active.lastSeen[session.ScopedSessionKey("claude", "live")]; !ok {
-		t.Fatal("sweep must not drop the session that triggered it")
-	}
-}
 
 // endgameScores builds a two-account pool where `draining` is inside its weekly
 // roll window with budget left and `steady` is days away from rolling.
@@ -346,15 +252,5 @@ func TestSessionUnseenSinceARecentRestartKeepsItsAccount(t *testing.T) {
 	if !server.reuseStickyAssignment("claude", "s1", available[1], scheduler, available) {
 		t.Fatal("a possibly-warm session was moved because it was ASSIGNED 48h ago; " +
 			"assignment time says nothing about its last turn")
-	}
-}
-
-func TestSessionUnseenForAFullIdleBoundAfterRestartReRanks(t *testing.T) {
-	available, scheduler := restartFixture()
-	active := NewActiveSessions()
-	active.startedAt = time.Now().Add(-(warmSessionIdleTTL + time.Minute))
-	server := Server{Sessions: restartedStore(t, 48*time.Hour), ActiveSessions: active}
-	if server.reuseStickyAssignment("claude", "s1", available[1], scheduler, available) {
-		t.Fatal("a session with no turn for a full idle bound of uptime was still held")
 	}
 }

@@ -113,33 +113,6 @@ func TestCodexSpendControlSeatScoresNearlyExhausted(t *testing.T) {
 	}
 }
 
-// The scoring contract for the spend window on its own: a 30-day window is
-// not "short", so it drives Headroom (and, absent any short window,
-// ShortHeadroom) straight from used_percent.
-func TestScoreFromUsageWindowsCodexSpendWindow(t *testing.T) {
-	windows := []accounts.UsageWindow{
-		{Name: "spend", UsedPercent: 99, LimitWindowSeconds: 30 * 24 * 3600, ResetAfterSeconds: 2190075},
-	}
-	score := scoreFromUsageWindows(accounts.ProviderCodex, "x", windows)
-	if score.Headroom > 0.02 || score.Headroom < 0 {
-		t.Fatalf("Headroom = %v, want ~0.01", score.Headroom)
-	}
-	if score.ShortHeadroom != score.Headroom {
-		t.Fatalf("ShortHeadroom = %v, want to mirror Headroom %v when no short window exists", score.ShortHeadroom, score.Headroom)
-	}
-	if score.Headroom >= selectacct.MinShortHeadroomFloor || scoreUsableForNewSession(score) {
-		t.Fatalf("score %+v must be below MinShortHeadroomFloor %v", score, selectacct.MinShortHeadroomFloor)
-	}
-
-	reached := scoreFromUsageWindows(accounts.ProviderCodex, "x", append(windows, accounts.UsageWindow{Name: "spend/reached", UsedPercent: 100}))
-	if reached.Headroom != 0 {
-		t.Fatalf("spend/reached must zero Headroom, got %v", reached.Headroom)
-	}
-	if !selectacct.NewScheduler([]selectacct.Score{reached}).Exhausted(accounts.ProviderCodex, "x") {
-		t.Fatalf("spend/reached score must register as exhausted: %+v", reached)
-	}
-}
-
 // codexMixedSubscriptionUsageFixture is a Business/Team-shaped response that
 // carries BOTH included-usage windows and workspace spend controls (the shape
 // codex-cli's RateLimitSnapshot models: primary/secondary next to

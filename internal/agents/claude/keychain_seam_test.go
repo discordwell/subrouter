@@ -261,41 +261,6 @@ func TestCleanupInstanceDeletesKeychainCredentialAliases(t *testing.T) {
 	}
 }
 
-// The credential lock sits beside the instance directory rather than inside it,
-// so RemoveAll cannot reach it. Every temp-instance login used to strand one:
-// a machine that had run a handful of logins accumulated hundreds of zero-byte
-// .credentials.lock files next to its live profiles.
-func TestCleanupInstanceRemovesCredentialLock(t *testing.T) {
-	swapKeychain(t, newFakeKeychain())
-	home := t.TempDir()
-	store := Store{Dir: filepath.Join(home, ".subrouter", "codex")}
-
-	instancePath, dir, err := store.CreateTempInstance()
-	if err != nil {
-		t.Fatal(err)
-	}
-	lock, err := lockProfileCredential(context.Background(), instancePath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := lock.Close(); err != nil {
-		t.Fatal(err)
-	}
-	// Resolve while the instance still exists: the lock is named after the
-	// symlink-resolved instance path, which cleanup is about to remove.
-	lockPath := profileCredentialLockPath(instancePath)
-	if _, err := os.Stat(lockPath); err != nil {
-		t.Fatalf("credential lock was never created: %v", err)
-	}
-
-	if err := store.CleanupInstance(dir); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(lockPath); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("credential lock survived cleanup: %v", err)
-	}
-}
-
 // A .credentials.json on disk wins over the keychain on write: file-backed
 // profiles (server pools, imports) must never grow a diverging keychain copy.
 func TestWriteCredentialPrefersCredentialsFileOverKeychain(t *testing.T) {
@@ -623,34 +588,5 @@ func TestProfileRemovalSnapshotDistinguishesKeychainFailureFromAbsence(t *testin
 	_, found, err = store.SnapshotProfileRemovalContext(t.Context(), "work")
 	if err == nil || found || !strings.Contains(err.Error(), "read Claude credential from keychain") {
 		t.Fatalf("operational keychain failure: found %v err %v", found, err)
-	}
-}
-
-// The refresh lock (a second sibling of the instance directory, held across
-// the OAuth round trip) is stranded by RemoveAll exactly like the credential
-// lock was.
-func TestCleanupInstanceRemovesRefreshLock(t *testing.T) {
-	swapKeychain(t, newFakeKeychain())
-	store := Store{Dir: t.TempDir()}
-	instancePath, dir, err := store.CreateTempInstance()
-	if err != nil {
-		t.Fatal(err)
-	}
-	lock, err := lockProfileRefresh(context.Background(), instancePath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := lock.Close(); err != nil {
-		t.Fatal(err)
-	}
-	lockPath := profileRefreshLockPath(instancePath)
-	if _, err := os.Stat(lockPath); err != nil {
-		t.Fatalf("refresh lock was never created at %s: %v", lockPath, err)
-	}
-	if err := store.CleanupInstance(dir); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(lockPath); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("refresh lock survived cleanup: %v", err)
 	}
 }

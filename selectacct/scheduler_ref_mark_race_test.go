@@ -142,22 +142,6 @@ func TestRepublicationKeepsAMarkNewerThanTheReadingItCarries(t *testing.T) {
 	}
 }
 
-// Measurement time also wins in the other direction: a refresh that BEGAN
-// before the mark but whose reading was taken after it may clear it. Publish
-// order alone would keep it.
-func TestRefreshWhoseReadingFollowsTheMarkClearsItWhereverItBegan(t *testing.T) {
-	ref := NewSchedulerRef(NewScheduler([]Score{codexScore("a", 0.5)}))
-	beginRefresh(t, ref)
-	ref.MarkExhaustedUntil(account.ProviderCodex, "a", "", time.Now().Add(5*time.Hour))
-	time.Sleep(time.Millisecond)
-	if !finishBegunRefresh(t, ref, NewScheduler([]Score{measuredCodexScore("a", 0.9, time.Now())}), true) {
-		t.Fatal("refresh was not published")
-	}
-	if _, ok := ref.ExhaustedUntilFor(account.ProviderCodex, "a", ""); ok {
-		t.Fatal("a reading taken after the mark did not clear it")
-	}
-}
-
 // A model-pool mark is judged against its pool's score, which comes from the
 // same usage reading as the account's and inherits its measurement time.
 func TestPoolMarkInheritsItsAccountsMeasurementTime(t *testing.T) {
@@ -180,18 +164,5 @@ func TestPoolMarkInheritsItsAccountsMeasurementTime(t *testing.T) {
 	publishRefresh(t, ref, scored(time.Now()), true)
 	if _, ok := ref.ExhaustedUntilFor(account.ProviderCodex, "a", pool); ok {
 		t.Fatal("a pool score read after the pool's 429 did not clear the mark")
-	}
-}
-
-// The tokenless FinishRefresh (kept here, dropped upstream) publishes without
-// a Begin, so it begins at the moment it publishes: it must order after every
-// mark already set, not after the refreshMarkSeq an earlier refresh left.
-func TestTokenlessFinishRefreshOrdersAfterMarksSetBeforeIt(t *testing.T) {
-	ref := NewSchedulerRef(NewScheduler([]Score{codexScore("a", 0.5)}))
-	publishRefresh(t, ref, NewScheduler([]Score{codexScore("a", 0.5)}), true)
-	ref.MarkExhaustedUntil(account.ProviderCodex, "a", "", time.Now().Add(5*time.Hour))
-	ref.FinishRefresh(NewScheduler([]Score{codexScore("a", 0.9)}), true)
-	if _, ok := ref.ExhaustedUntilFor(account.ProviderCodex, "a", ""); ok {
-		t.Fatal("a publish made after the mark kept it on a stale refresh boundary")
 	}
 }

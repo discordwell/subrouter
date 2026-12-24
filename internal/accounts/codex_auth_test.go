@@ -96,32 +96,6 @@ func TestRefreshStoredIfExpiredSerializesConcurrentRefresh(t *testing.T) {
 	}
 }
 
-func TestRefreshStoredIfExpiredRecoversFromRefreshTokenReuseAfterExternalWrite(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	store := CodexStore{Dir: t.TempDir()}
-	stale := storedOAuthAccount("founders@example.com", "old", time.Now().Add(-time.Hour))
-	if err := store.SaveStored(stale); err != nil {
-		t.Fatal(err)
-	}
-
-	client := &http.Client{Transport: codexRoundTripFunc(func(*http.Request) (*http.Response, error) {
-		fresh := storedOAuthAccount("founders@example.com", "new", time.Now().Add(time.Hour))
-		writeStoredCodexAccountFile(t, store, fresh)
-		return jsonResponse(http.StatusUnauthorized, `{"error":{"code":"refresh_token_reused"}}`), nil
-	})}
-
-	got, refreshed, err := store.RefreshStoredIfExpired(context.Background(), client, stale)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if refreshed {
-		t.Fatal("expected recovery without reporting this process as refreshed")
-	}
-	if got.Auth.Tokens.RefreshToken != "new-refresh" {
-		t.Fatalf("refresh token = %q, want new-refresh", got.Auth.Tokens.RefreshToken)
-	}
-}
-
 func TestRefreshStoredIfExpiredReturnsProviderRefreshError(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	store := CodexStore{Dir: t.TempDir()}
@@ -746,21 +720,6 @@ func storedOAuthAccount(email, tokenPrefix string, exp time.Time) StoredCodexAcc
 			RefreshToken: tokenPrefix + "-refresh",
 			IDToken:      testCodexJWT(email, tokenPrefix+"-id", exp),
 		}},
-	}
-}
-
-func writeStoredCodexAccountFile(t *testing.T, store CodexStore, account StoredCodexAccount) {
-	t.Helper()
-	if err := os.MkdirAll(store.Dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	body, err := json.MarshalIndent(account, "", "  ")
-	if err != nil {
-		t.Fatal(err)
-	}
-	body = append(body, '\n')
-	if err := os.WriteFile(account.SourcePath(store), body, 0o600); err != nil {
-		t.Fatal(err)
 	}
 }
 

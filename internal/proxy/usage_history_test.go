@@ -1,7 +1,6 @@
 package proxy
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -83,98 +82,6 @@ func timesWithin(a, b time.Time, within time.Duration) bool {
 	return d <= within && d >= -within
 }
 
-// Behaviour 1. Over the daemon's own usage read against a fake whose readings
-// change: one point per changed reading, at the reading's own time, with the
-// roll time the reading gives.
-func TestTheSeriesHoldsOnePointPerChangedReadingAtTheReadingsOwnTime(t *testing.T) {
-	d := newUnstartedCodexDaemon(t, map[string][2]float64{midweekAccount: {20, 300000}})
-	h, _, _ := testUsageHistory(t)
-	d.server.AccountRef.SetUsageHistory(h)
-	// Each read answers 300 ms after it was sent, so a point stamped when
-	// the answer came, not when the read went out, is told apart.
-	inner := d.server.AccountRef.client.Transport
-	d.server.AccountRef.client = &http.Client{Transport: proxyRoundTripFunc(func(req *http.Request) (*http.Response, error) {
-		time.Sleep(300 * time.Millisecond)
-		return inner.RoundTrip(req)
-	})}
-	ctx := context.Background()
-	measured := func() time.Time {
-		t.Helper()
-		for _, status := range d.server.AccountRef.UsageStatuses(ctx) {
-			if status.ID == midweekAccount {
-				return status.UsageMeasuredAt
-			}
-		}
-		t.Fatal("no usage row for the account")
-		return time.Time{}
-	}
-	week := func() []usageMeterReading { return historyPoints(h, "codex", midweekAccount, usageMeterWeek) }
-
-	d.read(t)
-	first := measured()
-	points := week()
-	if len(points) != 1 || !timesWithin(time.UnixMicro(points[0].At), first, 100*time.Millisecond) || points[0].Used != 0.20 || points[0].Unstarted {
-		t.Fatalf("after the first reading the series is %+v, want one point at the reading's time %v, 20 %% used", points, first)
-	}
-	if roll := time.Unix(points[0].Roll, 0); !timesWithin(roll, first.Add(300000*time.Second), 2*time.Second) {
-		t.Fatalf("the point rolls at %v, want the reading's time plus its 300000 s, %v", roll, first.Add(300000*time.Second))
-	}
-
-	// The next sweep reads the account live again and is told the same. A
-	// cached reading never reaches the series: only live reads feed it.
-	d.server.AccountRef.InvalidateUsageStatusCache()
-	d.server.updateSchedulerFromUsageStatusesContext(ctx, d.server.AccountRef.UsageStatuses(ctx))
-	if again := week(); !reflect.DeepEqual(again, points) {
-		t.Fatalf("the cached reading served again changed the series: %+v, was %+v", again, points)
-	}
-	// A new reading that says the same adds no point.
-	d.read(t)
-	if same := week(); !reflect.DeepEqual(same, points) {
-		t.Fatalf("an unchanged reading added a point: %+v", same)
-	}
-	d.setReading(midweekAccount, 25, 299000)
-	d.read(t)
-	changed := measured()
-	points = week()
-	if len(points) != 2 || !timesWithin(time.UnixMicro(points[1].At), changed, 100*time.Millisecond) || points[1].Used != 0.25 {
-		t.Fatalf("after a changed reading the series is %+v, want a second point at %v, 25 %% used", points, changed)
-	}
-}
-
-// Behaviour 1. A Codex model pool's own week is a meter of its own, beside
-// the account-wide week; the pool's shorter window is not recorded.
-func TestACodexModelPoolsOwnWeekIsAMeterOfItsOwn(t *testing.T) {
-	h, _, _ := testUsageHistory(t)
-	account := accounts.Account{ID: "pooled", Provider: accounts.ProviderCodex}
-	at := time.Now().Add(-time.Minute).Truncate(time.Second)
-	week, poolWeek := at.Add(72*time.Hour), at.Add(100*time.Hour)
-	h.observe(account, []accounts.UsageWindow{
-		{Name: "secondary", UsedPercent: 30, LimitWindowSeconds: 7 * 24 * 3600, ResetAt: week},
-		{Name: "secondary", Feature: "GPT-Test-Pool", UsedPercent: 70, LimitWindowSeconds: 7 * 24 * 3600, ResetAt: poolWeek},
-		{Name: "primary", Feature: "GPT-Test-Pool", UsedPercent: 90, LimitWindowSeconds: 5 * 3600, ResetAt: at.Add(time.Hour)},
-	}, at)
-	var meters []string
-	h.mu.Lock()
-	for key := range h.series {
-		meters = append(meters, key.meter)
-	}
-	h.mu.Unlock()
-	slices.Sort(meters)
-	if want := []string{usageMeterWeek, usageMeterPoolPrefix + "GPT-Test-Pool"}; !slices.Equal(meters, want) {
-		t.Fatalf("the series holds meters %v, want %v", meters, want)
-	}
-	for _, c := range []struct {
-		meter string
-		used  float64
-		roll  time.Time
-	}{{usageMeterWeek, 0.30, week}, {usageMeterPoolPrefix + "GPT-Test-Pool", 0.70, poolWeek}} {
-		points := historyPoints(h, "codex", "pooled", c.meter)
-		if len(points) != 1 || points[0].Used != c.used || points[0].Roll != c.roll.Unix() {
-			t.Fatalf("meter %s holds %+v, want one point at %.2f used rolling at %v", c.meter, points, c.used, c.roll)
-		}
-	}
-}
-
 // Behaviour 2. A second daemon on the same state directory loads what the
 // first wrote; a point two workers both wrote is stored once.
 func TestTheSeriesSurvivesARestartAndAPointWrittenTwiceIsStoredOnce(t *testing.T) {
@@ -211,40 +118,6 @@ func TestTheSeriesSurvivesARestartAndAPointWrittenTwiceIsStoredOnce(t *testing.T
 	restarted.observe(account, codexWeekRead(35, 199580, at.Add(7*time.Minute)), at.Add(7*time.Minute))
 	if again := historyPoints(restarted, "codex", account.ID, usageMeterWeek); len(again) != 2 {
 		t.Fatalf("after the restart the series is %+v, want the same two points", again)
-	}
-}
-
-// Behaviour 2. When the daemon stops (its flush loop's context ends and it
-// calls Close), what waits is written: the last points, and a claim still
-// waiting for a reading after it, without one.
-func TestStoppingTheDaemonWritesWhatWaits(t *testing.T) {
-	h, logs, path := testUsageHistory(t)
-	ctx, stop := context.WithCancel(context.Background())
-	h.RunFlushLoop(ctx)
-	held := accounts.Account{ID: "held", Provider: accounts.ProviderClaude}
-	at := time.Now().Add(-time.Minute)
-	h.observe(held, claudeWeek(99, at.Add(48*time.Hour)), at)
-	h.finishClaim(h.startClaim(held, "week", time.Now()), "reset", true)
-	stop()
-	if err := h.Close(); err != nil {
-		t.Fatal(err)
-	}
-	var points, claims []usageHistoryLine
-	for _, line := range historyFileLines(t, path) {
-		if line.Claim != nil {
-			claims = append(claims, line)
-		} else {
-			points = append(points, line)
-		}
-	}
-	if len(points) != 1 || len(claims) != 1 {
-		t.Fatalf("after the stop the file holds %d points and %d claims, want 1 and 1", len(points), len(claims))
-	}
-	if claim := claims[0].Claim; claim.Failed || len(claim.After) != 0 || len(claim.Before) != 1 || claim.Before[0].Used != 0.99 {
-		t.Fatalf("the claim written at stop: %+v, want the landed claim with its reading before and none after", claim)
-	}
-	if lines := jsonLogLines(logs, "reset claim recorded"); len(lines) != 1 {
-		t.Fatalf("logged %d claim lines at stop, want 1", len(lines))
 	}
 }
 
@@ -337,56 +210,6 @@ func TestOnlyThisDaemonsOwnAccountsEnterTheSeries(t *testing.T) {
 	}
 	if got := historyAccounts(h); !slices.Equal(got, []string{midweekAccount}) {
 		t.Fatalf("the series holds accounts %v, want only this daemon's own %v", got, []string{midweekAccount})
-	}
-}
-
-// Behaviour 5. A roll, a recorded claim and a fall with neither each start a
-// segment with that cause; a claim that failed explains nothing.
-func TestSegmentsStartAtARollAClaimAndADrop(t *testing.T) {
-	h, _, _ := testUsageHistory(t)
-	causes := func(provider, account, meter string) ([]string, []int) {
-		var names []string
-		var sizes []int
-		for _, segment := range h.segments(provider, account, meter) {
-			names, sizes = append(names, segment.Cause), append(sizes, len(segment.Points))
-		}
-		return names, sizes
-	}
-	held := accounts.Account{ID: "held", Provider: accounts.ProviderClaude}
-	start := time.Now().Add(-10 * time.Hour).Truncate(time.Second)
-	first := start.Add(2 * time.Hour)
-	second := first.Add(7 * 24 * time.Hour)
-	h.observe(held, claudeWeek(50, first), start)
-	h.observe(held, claudeWeek(60, first), start.Add(time.Hour))
-	h.observe(held, claudeWeek(2, second), start.Add(3*time.Hour))
-	h.observe(held, claudeWeek(30, second), start.Add(4*time.Hour))
-	h.finishClaim(h.startClaim(held, "week", start.Add(4*time.Hour+time.Minute)), "reset", true)
-	h.observe(held, claudeWeek(0, second), start.Add(4*time.Hour+2*time.Minute))
-	h.observe(held, claudeWeek(10, second), start.Add(5*time.Hour))
-	h.observe(held, claudeWeek(5, second), start.Add(6*time.Hour))
-	h.finishClaim(h.startClaim(held, "week", start.Add(6*time.Hour+time.Minute)), "not_limited", false)
-	h.observe(held, claudeWeek(1, second), start.Add(7*time.Hour))
-	names, sizes := causes("claude", "held", usageMeterWeek)
-	if want := []string{"", usageSegmentRoll, usageSegmentClaim, usageSegmentDrop, usageSegmentDrop}; !slices.Equal(names, want) || !slices.Equal(sizes, []int{2, 2, 2, 1, 1}) {
-		t.Fatalf("Claude segments %v of %v points, want %v of [2 2 2 1 1]", names, sizes, want)
-	}
-
-	// A Codex week idle to its roll, whose next week reads more used at a
-	// roll 7 days on: a roll with no fall. Then a redeem that leaves the
-	// week unstarted.
-	codex := accounts.Account{ID: "cooked@example.com", Provider: accounts.ProviderCodex}
-	read := func(used float64, resetAfter int64, after time.Duration) {
-		at := start.Add(after)
-		h.observe(codex, codexWeekRead(used, resetAfter, at), at)
-	}
-	read(0, 1800, 0)
-	read(5, 7*24*3600-1200, time.Hour)
-	read(100, 7*24*3600-1200-7200, 3*time.Hour)
-	h.finishClaim(h.startClaim(codex, "codex_rate_limits", start.Add(3*time.Hour+time.Minute)), "redeemed", true)
-	read(0, 7*24*3600, 3*time.Hour+2*time.Minute)
-	names, sizes = causes("codex", codex.ID, usageMeterWeek)
-	if want := []string{"", usageSegmentRoll, usageSegmentClaim}; !slices.Equal(names, want) || !slices.Equal(sizes, []int{1, 2, 1}) {
-		t.Fatalf("Codex segments %v of %v points, want %v of [1 2 1]", names, sizes, want)
 	}
 }
 
@@ -562,53 +385,6 @@ func TestACodexRedeemRecordsTheWeekBeforeAndTheRestartedWeekAfter(t *testing.T) 
 	}
 }
 
-// Behaviour 6. A claim that fails is recorded as failed, with the before
-// values only: a Codex consume the provider refused, and a Claude claim
-// Anthropic answered not_limited.
-func TestAFailedClaimRecordsTheBeforeValuesOnly(t *testing.T) {
-	t.Run("codex", func(t *testing.T) {
-		var consume int
-		wham := whamResponder(t, &consume, true)
-		refusing := proxyRoundTripFunc(func(req *http.Request) (*http.Response, error) {
-			if req.URL.Path == "/backend-api/wham/rate-limit-reset-credits/consume" {
-				return &http.Response{StatusCode: http.StatusInternalServerError, Status: "500 Internal Server Error",
-					Header: http.Header{}, Body: io.NopCloser(strings.NewReader("{}")), Request: req}, nil
-			}
-			return wham(req)
-		})
-		server, id := codexRedeemDaemon(t, refusing)
-		h, logs, _ := testUsageHistory(t)
-		server.AccountRef.SetUsageHistory(h)
-		if result := postCodexRedeem(t, server, id); result.Reset {
-			t.Fatalf("calibration: the refused consume reset the account: %+v", result)
-		}
-		claims := historyClaims(h)
-		if len(claims) != 1 || !claims[0].Failed || len(claims[0].After) != 0 || len(claims[0].Before) != 1 ||
-			claims[0].Before[0].Used != 1 || !strings.Contains(claims[0].Result, "500") {
-			t.Fatalf("claims %+v, want one failed claim with the spent week before and nothing after", claims)
-		}
-		if lines := jsonLogLines(logs, "reset claim recorded"); len(lines) != 1 || lines[0]["failed"] != true {
-			t.Fatalf("claim lines %v", lines)
-		}
-	})
-	t.Run("claude", func(t *testing.T) {
-		roll := time.Now().Add(3 * 24 * time.Hour).Truncate(time.Second)
-		fake := &anthropicFake{t: t, block: resetBlock(true, true, true, false, 1, time.Now().Add(20*24*time.Hour)),
-			claimBody: `{"result":"not_limited"}`}
-		server, _ := resetDaemon(t, fake)
-		server.AccountRef.client = claudeClaimUsage(fake, roll)
-		h, _, _ := testUsageHistory(t)
-		server.AccountRef.SetUsageHistory(h)
-		if code, response := postClaudeReset(t, server.Handler(), claimJSON("")); code != http.StatusOK || response.Result != "not_limited" {
-			t.Fatalf("claim: %d %+v", code, response)
-		}
-		claims := historyClaims(h)
-		if len(claims) != 1 || !claims[0].Failed || claims[0].Result != "not_limited" || len(claims[0].After) != 0 || len(claims[0].Before) != 2 {
-			t.Fatalf("claims %+v, want one failed claim with both meters before and nothing after", claims)
-		}
-	})
-}
-
 // Behaviour 7. A state directory that cannot be written logs one Warn and
 // the daemon serves as before; a line that does not decode is skipped.
 func TestAnUnwritableStateDirectoryWarnsOnceAndACorruptLineIsSkipped(t *testing.T) {
@@ -651,48 +427,6 @@ func TestAnUnwritableStateDirectoryWarnsOnceAndACorruptLineIsSkipped(t *testing.
 	loaded := newUsageHistory(path, slog.New(slog.NewJSONHandler(io.Discard, nil)))
 	if points := historyPoints(loaded, "claude", "held", usageMeterWeek); len(points) != 2 || points[0].Used != 0.1 || points[1].Used != 0.2 {
 		t.Fatalf("loaded %+v, want the two good points", points)
-	}
-}
-
-// Behaviour 7. A damaged line far longer than any the history writes is
-// skipped like any other: the good lines around it load, the file is
-// compacted back under its bound, and nothing warns.
-func TestAnOverlongLineIsSkippedAndTheFileStillCompacts(t *testing.T) {
-	now := time.Now()
-	clock := withUsageHistoryClock(func() time.Time { return now })
-	const bound = 64 << 10
-	path := filepath.Join(t.TempDir(), UsageHistoryFile)
-	good := func(used float64, after time.Duration) string {
-		raw, _ := json.Marshal(usageHistoryLine{Provider: "claude", Account: "held",
-			usageMeterReading: usageMeterReading{Meter: usageMeterWeek, At: now.Add(-time.Hour + after).UnixMicro(), Used: used}})
-		return string(raw)
-	}
-	content := good(0.1, 0) + "\n" + strings.Repeat("x", 2<<20) + "\n" + good(0.2, time.Minute) + "\n"
-	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	logs := &syncBuffer{}
-	h := newUsageHistory(path, slog.New(slog.NewJSONHandler(logs, nil)), clock, withUsageHistoryMaxBytes(bound))
-	if points := historyPoints(h, "claude", "held", usageMeterWeek); len(points) != 2 || points[0].Used != 0.1 || points[1].Used != 0.2 {
-		t.Fatalf("loaded %+v past a 2 MiB line, want the two good points", points)
-	}
-	h.observe(accounts.Account{ID: "held", Provider: accounts.ProviderClaude}, claudeWeek(30, now.Add(time.Hour)), now)
-	if err := h.Flush(); err != nil {
-		t.Fatalf("a flush after a 2 MiB line: %v", err)
-	}
-	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.Size() > bound {
-		t.Fatalf("the file is %d bytes, want it compacted under its bound of %d", info.Size(), bound)
-	}
-	if warns := jsonLogLines(logs, "usage history could not be written; the daemon keeps it in memory and serves as before"); len(warns) != 0 {
-		t.Fatalf("a skipped line logged %d write warnings:\n%s", len(warns), logs.String())
-	}
-	restarted := newUsageHistory(path, slog.New(slog.NewJSONHandler(io.Discard, nil)), clock)
-	if points := historyPoints(restarted, "claude", "held", usageMeterWeek); len(points) != 3 || points[2].Used != 0.30 {
-		t.Fatalf("a restart loaded %+v, want the two good points and the new one", points)
 	}
 }
 

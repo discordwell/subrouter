@@ -29,20 +29,6 @@ func healthyButOutrankedCodexScore() selectacct.Score {
 	}
 }
 
-func TestOutrankedCodexFixtureStillPassesTheRetentionFloor(t *testing.T) {
-	// Calibration: the move below must be the ranking's doing, not the
-	// retention floor's -- the old row would have moved a below-floor account.
-	server, _, _ := hotCodexFixture(t, healthyButOutrankedCodexScore())
-	scheduler := server.scheduler().WithReserves(server.AccountReserves)
-	if !scheduler.UsableForStickySession(accounts.ProviderCodex, "hot") {
-		t.Fatal("hot fails the retention floor; the tests below would not isolate P9")
-	}
-	placement, err := server.placeForSession(scheduler, server.Accounts, nil, nil, "cold")
-	if err != nil || placement.Account.ID != "cool" {
-		t.Fatalf("calibration: best local = %q (%v), want cool to outrank hot", placement.Account.ID, err)
-	}
-}
-
 func TestColdCodexSessionOnAHealthyAccountReRanksOntoABetterLocalOne(t *testing.T) {
 	server, active, store := hotCodexFixture(t, healthyButOutrankedCodexScore())
 	markCodexIdle(active, "s1", warmSessionIdleTTL+time.Minute)

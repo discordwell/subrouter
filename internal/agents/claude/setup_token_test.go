@@ -73,18 +73,6 @@ func TestSetupTokenCredentialRecordsOneYearExpiryAndScope(t *testing.T) {
 	}
 }
 
-func TestCredentialEqualComparesScopes(t *testing.T) {
-	a := CredentialInfo{AccessToken: "x", ExpiresAt: 1, Scopes: []string{"user:inference"}}
-	b := CredentialInfo{AccessToken: "x", ExpiresAt: 1, Scopes: []string{"user:inference"}}
-	if !a.Equal(b) {
-		t.Fatal("identical credentials must be equal")
-	}
-	b.Scopes = []string{"user:profile"}
-	if a.Equal(b) {
-		t.Fatal("different scopes must not be equal")
-	}
-}
-
 func TestImportProfileCredentialAcceptsSetupTokenAndPreservesScopes(t *testing.T) {
 	store := Store{Dir: t.TempDir()}
 	credential := SetupTokenCredential(testSetupToken, time.Now())

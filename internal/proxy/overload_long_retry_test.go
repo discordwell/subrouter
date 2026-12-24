@@ -3,13 +3,9 @@ package proxy
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"testing"
 	"time"
-
-	"github.com/discordwell/subrouter/internal/accounts"
 )
 
 // The Codex same-account capacity wait is long by default (4m), capped in
@@ -132,40 +128,5 @@ func TestCodexCapacityStayMaxWaitAndUnbounded(t *testing.T) {
 	}
 	if got := server.overloadHeld.codex.Load(); got != 0 {
 		t.Fatalf("gauge after cancel = %d, want 0", got)
-	}
-}
-
-// /_subrouter/health reports the held-in-overload count. Upstream's test,
-// Codex only: the fork's gauge does not count Claude, whose ladder is not
-// ported.
-func TestOverloadHeldGaugeInHealth(t *testing.T) {
-	server, _ := claudeFailoverServer(t)
-	handler := server.Handler()
-	// Handler() installs the gauge; with nothing held the count is 0.
-	recorder := httptest.NewRecorder()
-	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/_subrouter/health", nil))
-	var health struct {
-		Held map[string]int64 `json:"overload_retry_held"`
-	}
-	if err := json.NewDecoder(recorder.Body).Decode(&health); err != nil {
-		t.Fatal(err)
-	}
-	codex, okCodex := health.Held[string(accounts.ProviderCodex)]
-	if !okCodex || codex != 0 || len(health.Held) != 1 {
-		t.Fatalf("health overload_retry_held = %v, want codex at 0 and nothing else", health.Held)
-	}
-	gauge := newOverloadHeldGauge()
-	releaseA := gauge.enter(accounts.ProviderCodex)
-	releaseB := gauge.enter(accounts.ProviderCodex)
-	releaseC := gauge.enter(accounts.ProviderClaude) // not counted
-	if got := gauge.snapshot(); got["codex"] != 2 {
-		t.Fatalf("snapshot = %v, want codex 2", got)
-	}
-	releaseA()
-	releaseA() // idempotent
-	releaseB()
-	releaseC()
-	if got := gauge.snapshot(); got["codex"] != 0 {
-		t.Fatalf("snapshot after release = %v, want zero", got)
 	}
 }

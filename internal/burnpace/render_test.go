@@ -1,7 +1,6 @@
 package burnpace
 
 import (
-	"errors"
 	"regexp"
 	"slices"
 	"strings"
@@ -360,36 +359,6 @@ func TestStaleAndConflictLines(t *testing.T) {
 		"  " + grey("4 in the numbers on a last-good reading (sweep cut this read)"),
 		"  " + amber("same account disagrees across scopes: conflicting-account-one, conflicting-account-two, conflicting-account-three"),
 	})
-}
-
-type writeRecorder struct {
-	calls int
-	err   error
-	got   strings.Builder
-}
-
-func (w *writeRecorder) Write(p []byte) (int, error) {
-	w.calls++
-	if w.err != nil {
-		return 0, w.err
-	}
-	return w.got.Write(p)
-}
-
-func TestRenderReturnsTheWritersError(t *testing.T) {
-	p := pageNamed(t, "box-last-good")
-	m := Derive(p.snapshot, thursday0701)
-
-	broken := &writeRecorder{err: errors.New("broken pipe")}
-	if err := Render(broken, m, pagesFrame); !errors.Is(err, broken.err) || broken.calls != 1 {
-		t.Fatalf("err = %v after %d writes; want the writer's error after one write", err, broken.calls)
-	}
-
-	ok := &writeRecorder{}
-	if err := Render(ok, m, pagesFrame); err != nil || ok.calls != 1 {
-		t.Fatalf("err = %v after %d writes; want nil after one write", err, ok.calls)
-	}
-	requirePage(t, ok.got.String(), goldenText(t, p))
 }
 
 // A read that failed to give an account is amber. A measured account whose

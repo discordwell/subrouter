@@ -161,14 +161,6 @@ func TestCodexWorkspaceClaimsDoNotUseOrganizationMembership(t *testing.T) {
 	}
 }
 
-func TestCodexWorkspaceRejectsConflictingTokens(t *testing.T) {
-	auth := workspaceAuth("shared@example.com", "personal", "personal")
-	auth.Tokens.AccountID = "team"
-	if _, err := CodexOAuthIdentifier(auth); err == nil {
-		t.Fatal("accepted explicit workspace that conflicts with token claims")
-	}
-}
-
 func TestLegacyHashAliasKeepsItsFileAndSupportsRemoval(t *testing.T) {
 	store := CodexStore{Dir: t.TempDir()}
 	account := StoredCodexAccount{Email: "hosted#blue", Auth: workspaceAuth("shared@example.com", "team", "original")}

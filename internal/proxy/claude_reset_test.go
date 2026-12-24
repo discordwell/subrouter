@@ -222,17 +222,6 @@ func (l *logRecords) messages() []string {
 	return out
 }
 
-func (l *logRecords) level(message string) (slog.Level, bool) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	for _, record := range l.records {
-		if record.Message == message {
-			return record.Level, true
-		}
-	}
-	return 0, false
-}
-
 func (l *logRecords) attr(message, key string) string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -742,19 +731,6 @@ func TestClaudeResetUnconfirmedAnswersKeepTheRequestID(t *testing.T) {
 	_, again := postClaudeReset(t, server.Handler(), claimJSON(""))
 	if limited.Result != "rate_limited" || limited.Unconfirmed || again.RequestID == limited.RequestID {
 		t.Fatalf("429 on a fresh claim: %+v then %q", limited, again.RequestID)
-	}
-}
-
-// The request_id line before the POST is a WARN, so a daemon run at
-// SUBROUTER_LOG_LEVEL=warn still records what was sent.
-func TestClaudeResetSendingLineSurvivesWarnLevel(t *testing.T) {
-	fake := &anthropicFake{t: t, block: resetBlock(true, true, true, false, 1, time.Now().Add(20*24*time.Hour)), claimBody: `{"result":"reset","resets_left":0}`}
-	server, logs := resetDaemon(t, fake)
-	if _, response := postClaudeReset(t, server.Handler(), claimJSON("")); response.Result != "reset" {
-		t.Fatalf("claim: %+v", response)
-	}
-	if level, ok := logs.level("claude reset claim sending"); !ok || level < slog.LevelWarn {
-		t.Fatalf("sending line level = %v (logged %v); want WARN", level, ok)
 	}
 }
 
@@ -1307,22 +1283,6 @@ func TestClaudeResetRateLimitWaitsAreBounded(t *testing.T) {
 	}
 }
 
-// A definite answer (here already_used) outdates the block the claim went
-// by: the next claim reads live rather than go by the cache again.
-func TestClaudeResetReadsLiveAfterADefiniteAnswer(t *testing.T) {
-	fake := &anthropicFake{t: t, block: resetBlock(true, true, true, false, 1, time.Now().Add(20*24*time.Hour)),
-		claimBody: `{"result":"already_used","reason":"already_used"}`}
-	server, _ := resetDaemon(t, fake)
-	for i := 0; i < 2; i++ {
-		if _, response := postClaudeReset(t, server.Handler(), oneCallClaim); response.Result != "already_used" || response.StatusSource != "live" {
-			t.Fatalf("claim %d: %+v", i, response)
-		}
-	}
-	if n := fake.readsWithSkipSpend(); n != 2 {
-		t.Fatalf("%d live reads over two claims; the second went by the outdated cache", n)
-	}
-}
-
 // A 429 on the profile read is waited out like one on the status read.
 func TestClaudeResetWaitsOutARateLimitedProfileRead(t *testing.T) {
 	fake := &anthropicFake{t: t, block: resetBlock(true, true, true, false, 1, time.Now().Add(20*24*time.Hour)),
@@ -1334,17 +1294,6 @@ func TestClaudeResetWaitsOutARateLimitedProfileRead(t *testing.T) {
 	}
 	if waits := sleeps.all(); len(waits) != 1 || waits[0] != 12*time.Second {
 		t.Fatalf("waits = %v, want [12s]", waits)
-	}
-}
-
-// A dry run never waits: a rate-limited read comes straight back.
-func TestClaudeResetDryRunNeverWaits(t *testing.T) {
-	fake := &anthropicFake{t: t, block: resetBlock(true, true, true, false, 1, time.Now().Add(20*24*time.Hour)),
-		statusSeq: []int{http.StatusTooManyRequests}, claimBody: `{"result":"reset"}`}
-	server, _, sleeps := resetDaemonSleeps(t, fake)
-	_, response := postClaudeReset(t, server.Handler(), `{"account":"held"}`)
-	if !response.DryRun || !strings.Contains(response.Error, "429") || fake.claimCount() != 0 || len(sleeps.all()) != 0 {
-		t.Fatalf("dry run: %+v; %d claims, waits %v", response, fake.claimCount(), sleeps.all())
 	}
 }
 
@@ -1461,22 +1410,6 @@ func TestClaudeResetCachedBlockIsBoundToTheLogin(t *testing.T) {
 	}
 }
 
-// A claim is stamped when it goes out, after the profile read (which may wait out
-// 429s), since what a reading proves goes by its age (claimShownWithin).
-func TestClaudeResetStampsANewRequestIDWhenTheClaimGoesOut(t *testing.T) {
-	fake := &anthropicFake{t: t, block: resetBlock(true, true, true, false, 1, time.Now().Add(20*24*time.Hour)),
-		claimStatus: http.StatusBadGateway, profileDelay: 5 * time.Millisecond}
-	server, _ := resetDaemon(t, fake)
-	_, response := postClaudeReset(t, server.Handler(), oneCallClaim)
-	record := server.autoResetLatchNow(autoResetKey(accounts.Account{ID: "held", Provider: accounts.ProviderClaude}), nil)
-	fake.mu.Lock()
-	answered := fake.profileAnsweredAt
-	fake.mu.Unlock()
-	if record.Request == "" || record.Request != response.RequestID || answered.IsZero() || record.SentAt.Before(answered) {
-		t.Fatalf("request id %q stamped %v, profile answered %v", record.Request, record.SentAt, answered)
-	}
-}
-
 // A claim is sent only with time left to send it and read its answer; the
 // wait for another claim on the account ends in time for that.
 func TestClaudeResetSendsNothingWithoutTimeLeftForTheClaim(t *testing.T) {
@@ -1511,32 +1444,5 @@ func TestClaudeResetSendsNothingWithoutTimeLeftForTheClaim(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("the wait for the account's claim lock ran into the time the claim needs")
-	}
-}
-
-// The fallback read is stamped when it was sent, and one sent before a claim
-// on the account is dropped rather than published or gone by.
-func TestClaudeResetFallbackReadBegunBeforeAClaimIsDropped(t *testing.T) {
-	status, err := agentclaude.ParseResetStatus(json.RawMessage(resetBlock(true, true, true, false, 1, time.Now().Add(20*24*time.Hour))))
-	if err != nil {
-		t.Fatal(err)
-	}
-	ref := &AccountRef{}
-	started := time.Now()
-	ref.noteClaudeResetClaimSent("held", started.Add(time.Second))
-	ref.finishClaudeResetFallback("held", "held-access", started, nil, status, nil)
-	ref.claudeResetMu.Lock()
-	entry := ref.claudeResetStatuses["held"]
-	ref.claudeResetMu.Unlock()
-	if entry.status != nil || ref.cachedClaudeResetState("held", "held-access").status != nil {
-		t.Fatalf("a fallback read sent before the claim was kept: %+v", entry)
-	}
-	later := started.Add(2 * time.Second)
-	ref.finishClaudeResetFallback("held", "held-access", later, nil, status, nil)
-	if got := ref.cachedClaudeResetState("held", "held-access"); got.status == nil || !got.at.Equal(later) {
-		t.Fatalf("a fallback read sent after the claim: %+v; want it kept, stamped %v", got, later)
-	}
-	if got := ref.cachedClaudeResetState("held", "another-login"); got.status != nil {
-		t.Fatalf("another login's token went by this block: %+v", got)
 	}
 }

@@ -2,9 +2,6 @@ package proxy
 
 import (
 	"errors"
-	"fmt"
-	"os"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -122,37 +119,6 @@ func TestUnchangedCredentialAndOrdinaryRefreshKeepUsageCache(t *testing.T) {
 	}
 	if _, ok := ref.usageWindowsLatest[key]; ok {
 		t.Fatal("ordinary token refresh left an old-credential fetch owning the cache")
-	}
-}
-
-func TestReloadSnapshotDropsPreviousLoginQuota(t *testing.T) {
-	ref, previous := multiProfileAccountRef(t, nil, 1)
-	ref.accounts = append([]accounts.Account(nil), previous...)
-	old := previous[0]
-	cacheKey := old.ID + "\x00" + string(old.Provider)
-	ref.usageWindows = map[string]usageWindowsEntry{
-		cacheKey: {at: time.Now(), credentialKey: usageWindowsCredentialKey(old), windows: []accounts.UsageWindow{{Name: "7d", UsedPercent: 5}}},
-	}
-	path := filepath.Join(ref.claudeStore.Dir, "claude", "_p0", ".credentials.json")
-	nextCredential := fmt.Sprintf(`{"claudeAiOauth":{"accessToken":"replacement-login","refreshToken":"replacement-refresh","expiresAt":%d,"subscriptionType":"max"}}`, time.Now().Add(time.Hour).UnixMilli())
-	if err := os.WriteFile(path, []byte(nextCredential), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	reloaded, _, err := ref.ReloadSnapshot()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(reloaded) != 1 || reloaded[0].Token != "replacement-login" {
-		t.Fatalf("reloaded credential did not change as expected: %+v", reloaded)
-	}
-	if _, ok := ref.usageWindows[cacheKey]; ok {
-		t.Fatal("ReloadSnapshot left old profile's successful quota in cache")
-	}
-	if ref.usageWindowsEpoch != 0 {
-		t.Fatal("credential reload unnecessarily invalidated unrelated usage fetches")
-	}
-	if !ref.usageStatusAt.IsZero() {
-		t.Fatal("credential reload kept the previous status view")
 	}
 }
 

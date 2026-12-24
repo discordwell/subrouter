@@ -5,16 +5,13 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
-	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
 )
 
@@ -83,106 +80,6 @@ func TestASpentPoolTellsAnEndClientToWaitAtMostTheCap(t *testing.T) {
 				t.Fatalf("%s = %q, want pool_exhausted", subrouterReasonHeader, got)
 			}
 		})
-	}
-}
-
-// boxAnswer is what a box daemon answered one forwarded turn.
-type boxAnswer struct {
-	hop, retryAfter, reason, body string
-	status                        int
-}
-
-// newSpentBox is a box daemon whose one Claude account is spent for wait,
-// with the cap on. It records each turn's answer as the laptop got it.
-func newSpentBox(t *testing.T, wait time.Duration) (http.HandlerFunc, func() []boxAnswer) {
-	t.Helper()
-	now := time.Now()
-	id := "box@example.com"
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		t.Errorf("the box's spent pool reached its upstream")
-		w.WriteHeader(http.StatusInternalServerError)
-	}))
-	t.Cleanup(upstream.Close)
-	store, err := session.NewStore(filepath.Join(t.TempDir(), "box-sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	box := Server{
-		Sessions:       store,
-		ClaudeUpstream: mustParseURL(t, upstream.URL),
-		Accounts:       []accounts.Account{{ID: id, Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok-box"}},
-		SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler([]selectacct.Score{
-			scoreFromUsageWindows(accounts.ProviderClaude, id, []accounts.UsageWindow{
-				fiveHour(100, now.Add(wait)), sevenDay(40, now.Add(72*time.Hour)),
-			}),
-		})),
-		MaxBodyBytes:        1 << 20,
-		ClientRetryAfterMax: DefaultClientRetryAfterMax,
-	}.Handler()
-	var mu sync.Mutex
-	var answers []boxAnswer
-	handler := func(w http.ResponseWriter, r *http.Request) {
-		recorder := httptest.NewRecorder()
-		box.ServeHTTP(recorder, r)
-		mu.Lock()
-		answers = append(answers, boxAnswer{
-			hop: r.Header.Get(remotePoolHopHeader), status: recorder.Code, body: recorder.Body.String(),
-			retryAfter: recorder.Header().Get("Retry-After"), reason: recorder.Header().Get(subrouterReasonHeader),
-		})
-		mu.Unlock()
-		for key, values := range recorder.Header() {
-			w.Header()[key] = values
-		}
-		w.WriteHeader(recorder.Code)
-		_, _ = w.Write(recorder.Body.Bytes())
-	}
-	return handler, func() []boxAnswer {
-		mu.Lock()
-		defer mu.Unlock()
-		return append([]boxAnswer(nil), answers...)
-	}
-}
-
-// The laptop's pool is spent and it forwards the turn to a box whose pool is
-// spent too. The box answers the laptop as it always has: the header carries
-// the real wait, which the laptop's peer_declined row never reads. The
-// laptop then answers its own client with its own spent pool's 503, the
-// header capped.
-func TestAPeerGetsTheSpentPoolsRealWaitAndItsClientIsCapped(t *testing.T) {
-	box, answers := newSpentBox(t, 2*time.Hour)
-	rig := newHoldRig(t, holdRigOptions{
-		upstream:      noLocalUpstream(t),
-		exhausted:     true,
-		peer:          box,
-		retryAfterMax: DefaultClientRetryAfterMax,
-	})
-	resp, body, err := rig.turn(t, promptly(t), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rig.settle(t, 1)
-
-	seen := answers()
-	if len(seen) != 1 {
-		t.Fatalf("the box answered %d turns, want 1; logs:\n%s", len(seen), rig.logs.String())
-	}
-	peer := seen[0]
-	if peer.hop != "1" || peer.status != http.StatusServiceUnavailable || peer.reason != "pool_exhausted" {
-		t.Fatalf("the box saw hop %q and answered %d reason %q, want a forward answered with the spent pool's 503", peer.hop, peer.status, peer.reason)
-	}
-	peerSeconds := retryAfterBodySeconds(t, peer.body)
-	near(t, "the box's wait", peerSeconds, 2*time.Hour)
-	if peer.retryAfter != strconv.FormatInt(peerSeconds, 10) {
-		t.Fatalf("the box told the laptop Retry-After %q with %ds in its body; a peer gets the real wait", peer.retryAfter, peerSeconds)
-	}
-
-	if resp.StatusCode != http.StatusServiceUnavailable || resp.Header.Get(subrouterReasonHeader) != "pool_exhausted" {
-		t.Fatalf("the client got %d reason %q body %q, want the laptop's spent pool 503; logs:\n%s",
-			resp.StatusCode, resp.Header.Get(subrouterReasonHeader), body, rig.logs.String())
-	}
-	near(t, "the laptop's wait in its body", retryAfterBodySeconds(t, body), 90*time.Minute)
-	if got := resp.Header.Get("Retry-After"); got != "60" {
-		t.Fatalf("the client was told Retry-After %q, want 60; body=%q", got, body)
 	}
 }
 

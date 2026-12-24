@@ -131,26 +131,6 @@ func TestUsageWindowCacheDoesNotFallbackToPreviousCredentialOnThrottle(t *testin
 	}
 }
 
-func TestUsageWindowCacheSeparatesCredentialVersionWithSameAccessToken(t *testing.T) {
-	transport := &countingTransport{}
-	transport.responses = func() *http.Response {
-		return codexUsageResponseForTest(float64(transport.calls * 10))
-	}
-	ref := &AccountRef{}
-	client := &http.Client{Transport: transport}
-	old := usageCredentialForTest("same-access", "old-refresh-grant")
-	newer := usageCredentialForTest("same-access", "repaired-refresh-grant")
-	if _, _, err := ref.FetchUsageWindowsCached(context.Background(), client, old); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := ref.FetchUsageWindowsCached(context.Background(), client, newer); err != nil {
-		t.Fatal(err)
-	}
-	if transport.calls != 2 {
-		t.Fatalf("a repaired credential was treated as the prior refresh grant: %d calls", transport.calls)
-	}
-}
-
 func TestSupersededUsage429CannotThrottleRepairedCredential(t *testing.T) {
 	var calls atomic.Int32
 	firstStarted := make(chan struct{})

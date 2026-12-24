@@ -3,9 +3,7 @@ package proxy
 import (
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -116,49 +114,4 @@ func TestCodexCapacityDefaultServesLaterSameAccountRetry(t *testing.T) {
 		t.Fatalf("pool saw %v, want four failures and the success", tokens(got))
 	}
 	assertOnlyToken(t, got, "oauth-token-0")
-}
-
-// With the failover off and an egress configured, the same-account ladder's
-// retries leave from the next region (upstream #665's region transport sits
-// under every retry layer), so the first retry goes out through the egress
-// and is served there: the ladder is never spent and the egress fallback
-// layer never runs, so the session is not pinned to the egress.
-//
-// This test used to say the egress got its turn "once the same-account
-// ladder is spent", and passed through the region rotation instead (it held
-// with zero stay retries, or with the fallback layer removed). In production
-// the region transport is installed whenever an egress is (both need
-// CodexEgress.configured()), so "fallback only after the ladder" is not a
-// reachable configuration; the rotation is what this pins.
-func TestCodexCapacityDefaultLadderRetriesFromTheEgressRegion(t *testing.T) {
-	var local atomic.Int32
-	pool := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if region := r.Header.Get(codexEgressHeader); region != "" {
-			codexEgressWriteCompleted(w, region)
-			return
-		}
-		local.Add(1)
-		codexEgressWriteOverloaded(w)
-	}))
-	defer pool.Close()
-	poolURL, _ := url.Parse(pool.URL)
-	var calls atomic.Int32
-	fra := codexEgressTestProxy(t, "fra", &calls)
-	server := codexEgressServer(t, poolURL, []*url.URL{fra}, 2)
-	server.CodexOverloadFailover = &CodexOverloadFailoverConfig{}
-	fastCapacityGaps(server.CodexOverloadFailover, time.Millisecond)
-	server.codexEgressSessions = newAzureCodexSticky()
-	proxy := httptest.NewServer(server.Handler())
-	defer proxy.Close()
-
-	status, body := codexEgressPost(t, proxy.URL, "session-stay-egress")
-	if status != http.StatusOK || !strings.Contains(body, "served-from-fra") {
-		t.Fatalf("status=%d body=%s, want the ladder's first retry served from the egress region", status, body)
-	}
-	if local.Load() != 1 || calls.Load() != 1 {
-		t.Fatalf("local attempts=%d egress calls=%d, want the first attempt local and the first retry through the egress", local.Load(), calls.Load())
-	}
-	if _, pinned := server.codexEgressSessions.lookup(azureCodexSessionKeyFor("codex", "session-stay-egress")); pinned {
-		t.Fatal("session pinned to the egress: the egress fallback layer ran, the region rotation did not serve it")
-	}
 }

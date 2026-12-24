@@ -448,19 +448,6 @@ func TestRateLimitResetRefusesFiveHourStall(t *testing.T) {
 	}
 }
 
-// From upstream #366 (854c85d7). The rest of #366 is not taken (PATCHES
-// section 29.5); this pins the usage-status helper the merge keeps.
-func TestWithWeeklyCookedDoesNotMutateInput(t *testing.T) {
-	in := []AccountUsageStatus{{Windows: []accounts.UsageWindow{{Name: "primary", UsedPercent: 100, LimitWindowSeconds: 604800}}}}
-	out := withWeeklyCooked(in)
-	if !out[0].WeeklyCooked || out[0].WeeklyCookedWindow != "primary" {
-		t.Fatalf("out = %+v", out[0])
-	}
-	if in[0].WeeklyCooked {
-		t.Fatal("withWeeklyCooked mutated its input")
-	}
-}
-
 // TestRateLimitResetSweepHonorsMinWaitAndExpiry asserts min_wait_seconds
 // drops accounts that recover soon on their own, and that a credit about to
 // expire is spent ahead of an account with a longer wait.

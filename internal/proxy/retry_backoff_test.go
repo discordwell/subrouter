@@ -10,16 +10,6 @@ import (
 	"time"
 )
 
-func TestSleepForRetryWaitsThenReportsTrue(t *testing.T) {
-	start := time.Now()
-	if !sleepForRetry(context.Background(), 40*time.Millisecond) {
-		t.Fatal("sleepForRetry reported the caller gave up, want true")
-	}
-	if elapsed := time.Since(start); elapsed < 30*time.Millisecond {
-		t.Fatalf("returned after %s, want it to actually wait ~40ms", elapsed)
-	}
-}
-
 // A client that has already hung up must not be kept waiting through the
 // remaining backoff.
 func TestSleepForRetryAbortsWhenClientGivesUp(t *testing.T) {

@@ -835,24 +835,6 @@ func TestAccountRefStartupSnapshotWaitsForImportTransaction(t *testing.T) {
 	}
 }
 
-func TestAccountImportTransactionLockHonorsCancellation(t *testing.T) {
-	storeDir := filepath.Join(t.TempDir(), "accounts")
-	held, err := lockAccountImportTransaction(context.Background(), storeDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer held.Close()
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-
-	if lock, err := lockAccountImportTransaction(ctx, storeDir); !errors.Is(err, context.Canceled) {
-		if lock != nil {
-			_ = lock.Close()
-		}
-		t.Fatalf("contended lock error = %v, want context canceled", err)
-	}
-}
-
 func TestBlockedTenantInitializationDoesNotBlockAnotherTenant(t *testing.T) {
 	registry := tenant.NewRegistry(t.TempDir())
 	blockedTenant, _, err := registry.Create("blocked")

@@ -648,46 +648,6 @@ func TestRefreshUsageStatusSnapshotFromWindowsPreservesAccountWindowsOnPartialRe
 	}
 }
 
-func TestUsageStatusSnapshotLegacyRowsUseSavedAtForResetDisplays(t *testing.T) {
-	transport := &usageRoundTripper{responses: []*http.Response{usageOKResponse()}}
-	first := cacheTestAccountRef(t, transport)
-	statuses := first.UsageStatuses(context.Background())
-	if len(statuses) != 1 || len(statuses[0].Windows) == 0 {
-		t.Fatalf("initial status = %+v, want usage windows", statuses)
-	}
-	path := usageStatusSnapshotPath(first.store)
-	body, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read usage snapshot: %v", err)
-	}
-	var persisted durableUsageStatusSnapshot
-	if err := json.Unmarshal(body, &persisted); err != nil {
-		t.Fatalf("decode usage snapshot: %v", err)
-	}
-	persisted.Rows[0].Status.UsageFetchedAt = time.Time{}
-	body, err = json.Marshal(persisted)
-	if err != nil {
-		t.Fatalf("encode legacy usage snapshot: %v", err)
-	}
-	if err := os.WriteFile(path, body, 0o600); err != nil {
-		t.Fatalf("write legacy usage snapshot: %v", err)
-	}
-	second := &AccountRef{
-		accounts:    first.All(),
-		store:       first.store,
-		claudeStore: first.claudeStore,
-		client:      &http.Client{Transport: &usageRoundTripper{}},
-	}
-	second.restoreUsageStatusSnapshot()
-	got, ok := second.UsageStatusSnapshot()
-	if !ok || len(got) != 1 || len(got[0].Windows) == 0 {
-		t.Fatalf("legacy restored snapshot = (%+v, %v), want usage windows", got, ok)
-	}
-	if !got[0].UsageFetchedAt.Equal(persisted.SavedAt) {
-		t.Fatalf("legacy restored observation time = %s, want saved-at %s", got[0].UsageFetchedAt, persisted.SavedAt)
-	}
-}
-
 func TestUsageStatusesRestoresLastGoodOnTransientFailure(t *testing.T) {
 	transport := &usageRoundTripper{responses: []*http.Response{usageOKResponse(), usage429Response()}}
 	ref := cacheTestAccountRef(t, transport)

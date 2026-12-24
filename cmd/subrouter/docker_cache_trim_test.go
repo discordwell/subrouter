@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"errors"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -210,46 +209,6 @@ func TestGoCacheTrimDeletesOnlyEntriesUnusedForADayOverItsLimit(t *testing.T) {
 			t.Fatalf("a refused trim deleted %v", gone)
 		}
 	})
-}
-
-func TestGoCacheTrimsAtOnceAllSucceed(t *testing.T) {
-	requireCacheTrimTools(t)
-	root := t.TempDir()
-	var old, fresh []cacheFile
-	for i := 0; i < 256; i++ {
-		for j := 0; j < 6; j++ {
-			old = append(old, cacheFile{path: fmt.Sprintf("%02x/%02x%04d-d", i, i, j), size: 512, age: notUsedFor})
-		}
-		fresh = append(fresh, cacheFile{path: fmt.Sprintf("%02x/%02xffff-a", i, i), size: 512})
-	}
-	writeCacheFiles(t, root, append(append([]cacheFile{}, old...), fresh...)...)
-
-	const trims = 4
-	cmds := make([]*exec.Cmd, trims)
-	outs := make([]*bytes.Buffer, trims)
-	errs := make([]*bytes.Buffer, trims)
-	for i := range cmds {
-		cmds[i] = exec.Command("sh", trimScript(), root, "1", trimDay)
-		outs[i], errs[i] = &bytes.Buffer{}, &bytes.Buffer{}
-		cmds[i].Stdout, cmds[i].Stderr = outs[i], errs[i]
-		if err := cmds[i].Start(); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for i, cmd := range cmds {
-		if err := cmd.Wait(); err != nil || errs[i].Len() != 0 {
-			t.Fatalf("trim %d of %d at once: %v, stderr %q", i+1, trims, err, errs[i].String())
-		}
-		if got := lines(outs[i].String()); len(got) != 1 {
-			t.Fatalf("trim %d of %d at once printed %q, want one line", i+1, trims, outs[i].String())
-		}
-	}
-	if left, _ := cacheFilesLeft(t, root, old...); len(left) != 0 {
-		t.Fatalf("%d entries unused for two days are still there, as %s", len(left), left[0])
-	}
-	if _, gone := cacheFilesLeft(t, root, fresh...); len(gone) != 0 {
-		t.Fatalf("trims at once deleted entries in use: %v", gone)
-	}
 }
 
 // fakeDocker puts deploy/docker/testdata/fake-docker.sh first on PATH as

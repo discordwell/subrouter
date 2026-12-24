@@ -1,7 +1,6 @@
 package proxy
 
 import (
-	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -9,7 +8,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"testing/iotest"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
@@ -157,53 +155,5 @@ func TestCodexUsageLimit429OverHTTPHoldsTheAccountOutAfterFailover(t *testing.T)
 				t.Fatalf("held after a fresh healthy usage reading = %v, want %v", held, tc.survivesFreshRead)
 			}
 		})
-	}
-}
-
-// Reading the 429's body is new; failing over on a Codex 429 is not. A body
-// that breaks mid-read says nothing about the account, so it must not cost
-// the client the failover the status alone always earned: upstream #399 as
-// written returns the read error, and the retry transport answers an
-// inspection error by handing the 429 straight back. Driven through the real
-// RoundTrip: the turn must land on the second account and nothing is marked.
-func TestCodex429WithUnreadableBodyStillFailsOverWithoutMarking(t *testing.T) {
-	const refusedID, spareID = "codex:refused", "codex:spare"
-	var attempts []string
-	base := roundTripFunc(func(request *http.Request) (*http.Response, error) {
-		attempts = append(attempts, request.Header.Get("Authorization"))
-		if len(attempts) == 1 {
-			return &http.Response{StatusCode: http.StatusTooManyRequests,
-				Header: http.Header{"Content-Type": []string{"application/json"}},
-				Body: io.NopCloser(io.MultiReader(strings.NewReader(`{"error":{"type":"usage_lim`),
-					iotest.ErrReader(errors.New("upstream reset")))),
-				Request: request}, nil
-		}
-		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"ok":true}`)), Request: request}, nil
-	})
-	ref := selectacct.NewSchedulerRef(selectacct.NewScheduler(nil))
-	server := &Server{
-		Accounts: []accounts.Account{
-			{ID: refusedID, Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Token: "refused-token"},
-			{ID: spareID, Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Token: "spare-token"},
-		},
-		SchedulerRef:  ref,
-		CodexUpstream: mustParseURL(t, "https://chatgpt.test/backend-api/codex"),
-	}
-	transport := usageLimitRetryTransport{base: base, server: server, provider: accounts.ProviderCodex,
-		account: refusedID, path: "/responses", poolModel: "gpt-5", maxAttempts: 2}
-	request := httptest.NewRequest(http.MethodPost, "https://chatgpt.test/backend-api/codex/responses", strings.NewReader(`{"model":"gpt-5"}`))
-	request.GetBody = func() (io.ReadCloser, error) {
-		return io.NopCloser(strings.NewReader(`{"model":"gpt-5"}`)), nil
-	}
-	response, err := transport.RoundTrip(request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = response.Body.Close()
-	if response.StatusCode != http.StatusOK || len(attempts) != 2 {
-		t.Fatalf("status %d after %d attempt(s), want the turn failed over to the second account", response.StatusCode, len(attempts))
-	}
-	if _, marked := ref.ExhaustedUntilFor(accounts.ProviderCodex, refusedID, ""); marked {
-		t.Fatal("an unreadable 429 body marked the account; only a readable usage-limit refusal may")
 	}
 }

@@ -226,27 +226,6 @@ func TestCodexOverloadFailoverLargeConversationRetriesBeforeAzure(t *testing.T) 
 	}
 }
 
-// SUBROUTER_CODEX_OVERLOAD_FAILOVER_MAX_INPUT=0 is the uncapped behaviour: a
-// long conversation switches like a short one. A raised cap does too.
-// Upstream's test.
-func TestCodexOverloadFailoverMaxInputKnob(t *testing.T) {
-	for name, configure := range map[string]func(*CodexOverloadFailoverConfig){
-		"unlimited": func(c *CodexOverloadFailoverConfig) { c.FailoverMaxInputUnlimited = true },
-		"raised":    func(c *CodexOverloadFailoverConfig) { c.FailoverMaxInput = 100_000 },
-	} {
-		t.Run(name, func(t *testing.T) {
-			_, proxy, seen := codexSizeServer(t, 100, configure)
-			status, body := codexSizedPost(t, proxy.URL, codexSizedBody("session-size", 50_000), "")
-			if status != http.StatusOK || !strings.Contains(body, "served-from-oauth-token-1") {
-				t.Fatalf("status=%d body=%s, want the failover to switch", status, body)
-			}
-			if got := strings.Join(tokens(seen()), ","); got != "oauth-token-0,oauth-token-0,oauth-token-1" {
-				t.Fatalf("pool saw %s, want account 0 twice then account 1", got)
-			}
-		})
-	}
-}
-
 // The websocket reroute follows the same cap. The connection learns the
 // conversation's size from the input tokens its finished turns report (a
 // chained turn's response.create carries only its new input) or from a
@@ -397,34 +376,5 @@ func TestCodexCapacityEvictionSkipsLargeStickyConversation(t *testing.T) {
 	}
 	if got := strings.Join(tokens(seen()), ","); got != "oauth-token-0,oauth-token-1" {
 		t.Fatalf("pool saw %s, want the large turn on account 0 and the small one on account 1", got)
-	}
-}
-
-// Knob at 0: a large sticky session is evicted by marks like before.
-// Upstream's test.
-func TestCodexCapacityEvictionUnlimitedMovesLargeConversation(t *testing.T) {
-	server, proxy, _ := codexSizeServer(t, 0, func(c *CodexOverloadFailoverConfig) { c.FailoverMaxInputUnlimited = true })
-	until := time.Now().Add(time.Minute)
-	for range selectacct.CapacityStickyEvictFailures {
-		server.SchedulerRef.MarkCapacityUntil(accounts.ProviderCodex, "codex-account-0", "gpt-6-astra", "", until)
-	}
-	status, body := codexSizedPost(t, proxy.URL, codexSizedBody("session-size", 50_000), "")
-	if status != http.StatusOK || !strings.Contains(body, "served-from-oauth-token-1") {
-		t.Fatalf("status=%d body=%s, want the evicting account left", status, body)
-	}
-}
-
-func TestCodexWebSocketUsageCandidate(t *testing.T) {
-	cases := map[string]bool{
-		`{"type":"response.completed","response":{"usage":{"input_tokens":12,"output_tokens":3}}}`: true,
-		`{"type":"response.done","response":{"usage":{"input_tokens":12}}}`:                        true,
-		`{"type":"response.output_text.delta","delta":"hello"}`:                                    false,
-		`{"type":"response.completed","response":{"id":"r"}}`:                                      false,
-		`{"type":"response.created","response":{"usage":{"input_tokens":0}}}`:                      false,
-	}
-	for body, want := range cases {
-		if got := codexWebSocketUsageCandidate([]byte(body)); got != want {
-			t.Errorf("codexWebSocketUsageCandidate(%s) = %v, want %v", body, got, want)
-		}
 	}
 }

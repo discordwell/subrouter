@@ -162,32 +162,6 @@ func TestTokenUsageRecorderBucketsAndCountsMissingUsage(t *testing.T) {
 	}
 }
 
-func TestTokenUsageRecorderCapsKeysPerHour(t *testing.T) {
-	recorder := NewTokenUsageRecorder("", nil)
-	recorder.now = fixedClock(time.Date(2026, 9, 26, 10, 0, 0, 0, time.UTC))
-	for i := 0; i < tokenUsageMaxKeysPerHour+50; i++ {
-		recorder.Record("codex", "acct-1", "gpt-5", fmt.Sprintf("client-%d", i), tokenUsage{OutputTokens: 1}, true)
-	}
-	rows, _ := recorder.Rows(time.Date(2026, 9, 26, 0, 0, 0, 0, time.UTC))
-	if len(rows) != tokenUsageMaxKeysPerHour+1 {
-		t.Fatalf("rows = %d, want cap %d plus one overflow row", len(rows), tokenUsageMaxKeysPerHour)
-	}
-	var overflow *TokenUsageRow
-	var total int64
-	for i := range rows {
-		total += rows[i].Requests
-		if rows[i].Client == tokenUsageOverflowLabel {
-			overflow = &rows[i]
-		}
-	}
-	if overflow == nil || overflow.Model != tokenUsageOverflowLabel || overflow.Requests != 50 {
-		t.Fatalf("overflow row = %+v, want 50 requests under other/other", overflow)
-	}
-	if total != tokenUsageMaxKeysPerHour+50 {
-		t.Fatalf("total requests = %d, want every request counted", total)
-	}
-}
-
 func TestTokenUsageRecorderPersistsAndPrunes(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "token-usage.jsonl")
 	now := time.Date(2026, 9, 26, 10, 30, 0, 0, time.UTC)

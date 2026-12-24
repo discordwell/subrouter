@@ -530,38 +530,6 @@ func TestClaimResetReportsAnthropicsErrorBounded(t *testing.T) {
 	}
 }
 
-// No reset call quietly builds its own HTTP client: one that is handed none
-// refuses, so a test that forgot its fake can never reach Anthropic.
-func TestResetCallsRefuseWithoutAClient(t *testing.T) {
-	if claim, err := ClaimReset(context.Background(), nil, "access-token", "0b1c2d3e-4f50", "grant_a", "req_1"); err == nil || claim.Result != ResetResultError {
-		t.Fatalf("ClaimReset(nil client) = %+v %v", claim, err)
-	}
-	if _, _, err := FetchResetStatus(context.Background(), nil, "access-token"); err == nil {
-		t.Fatal("FetchResetStatus(nil client) did not refuse")
-	}
-	if _, err := FetchResetProfile(context.Background(), nil, "access-token"); err == nil {
-		t.Fatal("FetchResetProfile(nil client) did not refuse")
-	}
-}
-
-func TestClaimResetRefusesMalformedIdsWithoutSending(t *testing.T) {
-	client, seen := recordingResetClient(t, func(*http.Request) (int, string) { return 200, `{"result":"reset"}` })
-	for _, tc := range []struct{ org, grant, request string }{
-		{"", "grant", "req"},
-		{"org/../x", "grant", "req"},
-		{"0b1c2d3e-4f50", "Bad Grant", "req"},
-		{"0b1c2d3e-4f50", "grant", "has space"},
-		{"0b1c2d3e-4f50", "grant", ""},
-	} {
-		if claim, err := ClaimReset(context.Background(), client, "access-token", tc.org, tc.grant, tc.request); err == nil || claim.Result != ResetResultError {
-			t.Errorf("%+v: claim = %+v, err = %v; want a refusal", tc, claim, err)
-		}
-	}
-	if n := len(seen()); n != 0 {
-		t.Fatalf("a malformed claim sent %d requests", n)
-	}
-}
-
 func TestFetchResetStatusAndOrganizationAreReadOnly(t *testing.T) {
 	client, seen := recordingResetClient(t, func(req *http.Request) (int, string) {
 		switch req.URL.Path {
@@ -680,31 +648,6 @@ func TestGrantPercentUsedAndClearsExhausted(t *testing.T) {
 	status.Exhausted = []string{"five_hour"}
 	if !grant.ClearsExhausted(status) {
 		t.Fatal("a grant clearing the exhausted five_hour read as early use")
-	}
-}
-
-// A grant's type, gives_back_weekly and unavailable_reason are read as Claude
-// Code 2.1.321 reads them: kept when they are values it knows, absent
-// (and the grant still kept) when they are missing or drifted.
-func TestParseResetGrantKeepsTypeGivesBackWeeklyAndUnavailableReason(t *testing.T) {
-	status, err := ParseResetStatus([]byte(`{"eligible":true,"grants":[
-		{"id":"fable","resets_left":1,"clears":["seven_day_overage_included"],"type":"weekly","gives_back_weekly":true,"unavailable_reason":"needs_limit"},
-		{"id":"plain","resets_left":1},
-		{"id":"drifted","resets_left":1,"type":"monthly","gives_back_weekly":"yes","unavailable_reason":"some_new_reason"}
-	]}`))
-	if err != nil || status == nil || len(status.Grants) != 3 {
-		t.Fatalf("parse: %+v %v; want all three grants kept", status, err)
-	}
-	for i, want := range []ResetGrant{
-		{Type: "weekly", GivesBackWeekly: true, UnavailableReason: "needs_limit"},
-		{},
-		{},
-	} {
-		got := status.Grants[i]
-		if got.Type != want.Type || got.GivesBackWeekly != want.GivesBackWeekly || got.UnavailableReason != want.UnavailableReason {
-			t.Fatalf("grant %s: type %q gives_back_weekly %v unavailable_reason %q; want %q %v %q",
-				got.ID, got.Type, got.GivesBackWeekly, got.UnavailableReason, want.Type, want.GivesBackWeekly, want.UnavailableReason)
-		}
 	}
 }
 

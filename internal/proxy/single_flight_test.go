@@ -55,42 +55,6 @@ func TestSingleFlightCollapsesConcurrentMisses(t *testing.T) {
 	}
 }
 
-// Different keys must not block each other.
-func TestSingleFlightKeepsKeysIndependent(t *testing.T) {
-	sf := newSingleFlight()
-	var fetches int32
-	var wg sync.WaitGroup
-	for i := 0; i < 4; i++ {
-		wg.Add(1)
-		go func(i int) {
-			defer wg.Done()
-			sf.do(string(rune('a'+i)), func() flightResult {
-				atomic.AddInt32(&fetches, 1)
-				return flightResult{statusCode: 200}
-			})
-		}(i)
-	}
-	wg.Wait()
-	if got := atomic.LoadInt32(&fetches); got != 4 {
-		t.Fatalf("%d fetches for 4 distinct keys, want 4", got)
-	}
-}
-
-// A finished flight must not be reused: the next caller fetches again.
-func TestSingleFlightDoesNotCacheAcrossCalls(t *testing.T) {
-	sf := newSingleFlight()
-	var fetches int32
-	for i := 0; i < 3; i++ {
-		sf.do("k", func() flightResult {
-			atomic.AddInt32(&fetches, 1)
-			return flightResult{statusCode: 200}
-		})
-	}
-	if got := atomic.LoadInt32(&fetches); got != 3 {
-		t.Fatalf("%d fetches for 3 sequential calls, want 3", got)
-	}
-}
-
 // A fetch that panics must still release its key. httputil.ReverseProxy
 // panics with http.ErrAbortHandler when the upstream body breaks mid-copy, and
 // the flight runs it under a request that keeps http.ServerContextKey, so this

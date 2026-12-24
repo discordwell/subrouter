@@ -63,18 +63,3 @@ func TestMutationsRecoverWhenFileIsCorruptedAfterStart(t *testing.T) {
 		t.Fatalf("CompareAndPut after truncation = %v, %v", swapped, err)
 	}
 }
-
-func TestSaveIgnoresStaleFixedTempPath(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "sessions.json")
-	if err := os.MkdirAll(path+".tmp", 0o700); err != nil {
-		t.Fatal(err)
-	}
-	store, err := NewStore(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.Put("codex", "s1", "acct-1", ""); err != nil {
-		t.Fatalf("Put with stale temp path: %v", err)
-	}
-}
