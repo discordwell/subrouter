@@ -324,6 +324,18 @@ var loop = []Scenario{
 			m.chat(fmt.Sprintf("new%d", i), gpt).turn()
 			time.Sleep(2 * time.Second)
 		}
+		// Nobody who lives there leaves for it, even if the model had no room there a moment before.
+		time.Sleep(10 * time.Minute)
+		var live []*Chat
+		for i := range 4 {
+			live = append(live, m.chat(fmt.Sprintf("lives%d", i), gpt))
+			live[i].turn()
+		}
+		s.set("a", func(a *Account) { a.Next = []Answer{{Inside: "server_is_overloaded"}, {Shed: true}} })
+		for _, c := range live {
+			c.turn()
+			time.Sleep(2 * time.Second)
+		}
 	}},
 	{"who-waits-for-a-pause-and-who-does-not", virtual, func(s *Stage) {
 		pauses := func(name string, seconds int) {
@@ -386,6 +398,14 @@ var loop = []Scenario{
 		served = waits(c, "near", "far")
 		took("the laptop's daemon stops and starts while the turn waits", 5, mac.restart)
 		served()
+		time.Sleep(2 * time.Minute)
+		s.set("near", func(a *Account) { a.Week = 100 })
+		pauses("far", 600)
+		took("the laptop has nothing left, and the box's account pauses for ten minutes", 5, func() {
+			first, second := 0, 0
+			s.quietly(func() { first, second = c.turn().Code, c.turn().Code })
+			s.say("two turns in a row are refused: %d and %d", first, second)
+		})
 	}},
 	{"ten-long-chats-and-one-account-that-pauses", virtual, func(s *Stage) {
 		// Seen live on 2026-12-22: OpenAI paused the one open account for 20 to 45 seconds again and again, each turn was refused after
@@ -402,10 +422,13 @@ var loop = []Scenario{
 			{"Claude, two accounts", false, []int{55, 20}, "", 10, 50},
 			{"Claude, and another account is spent for days", false, []int{40}, "spent", 10, 65},
 			{"Claude, through a tunnel", false, []int{30}, "tunnel", 20, 65},
+			{"Claude, on a box", false, []int{30}, "box", 10, 65},
+			{"Claude, on a box whose other account is free", false, []int{45, 0}, "box", 10, 15},
 			{"Claude, and a box has room", false, []int{30}, "room", 10, 15},
 			{"Codex over HTTPS, one account", true, []int{45}, "", 10, 65},
 			{"Codex over HTTPS, and another account is spent for days", true, []int{40}, "spent", 10, 65},
 			{"Codex over HTTPS, on a box", true, []int{45}, "box", 10, 65},
+			{"Codex over HTTPS, on a box whose other account is free", true, []int{45, 0}, "box", 10, 15},
 			{"Codex over HTTPS, and a box has room", true, []int{45}, "room", 10, 15},
 		} {
 			m := s.lab.machine(fmt.Sprintf("m%d", n)).box()
