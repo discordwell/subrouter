@@ -13,7 +13,7 @@
 #   KEEP_BACKUPS=<n> ...                 backups to keep once the routes verify (default 5)
 #
 # Once the routes verify it also prunes old backups and refreshes the checkout
-# srq runs from (step 7, PATCHES §40).
+# that srq and the agents' subrouter skill come from (step 7, PATCHES §40).
 #
 # Paths (env): SUBROUTER_LABEL (ai.manaflow.subrouter), SUBROUTER_PLIST
 # (~/Library/LaunchAgents/<label>.plist), SUBROUTER_ADDR (127.0.0.1:31415),
@@ -421,6 +421,7 @@ ops_tool_links() { # "<path under ops> <link>" per line; the link may hold space
     echo "bin/srq $HOME/bin/srq"
     on_path=$(command -v srq 2>/dev/null)
     case "$on_path" in /*) [ "$on_path" = "$HOME/bin/srq" ] || echo "bin/srq $on_path" ;; esac
+    echo "skills/subrouter $HOME/.claude/skills/subrouter"
 }
 
 real_path() { python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$1" 2>/dev/null; }

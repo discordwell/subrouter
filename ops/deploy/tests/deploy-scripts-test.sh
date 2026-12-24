@@ -3331,15 +3331,15 @@ fi
 if begin laptop-refreshes-a-stale-skill; then
   # srq is the same in both commits, and the agents' instructions are not.
   laptop_setup post post; ops_setup; mkdir -p "$G/ops/skills/subrouter" "$H/.claude/skills"
-  echo "skill v3" > "$G/ops/skills/subrouter/SKILL.md"; tgit -C "$G" add ops/skills; tgit -C "$G" commit -qm v3
+  echo "skill v3" > "$G/ops/skills/subrouter/SKILL"; tgit -C "$G" add ops/skills; tgit -C "$G" commit -qm v3
   tgit -C "$C/live" checkout -q --detach "$(tgit -C "$G" rev-parse HEAD)"
-  echo "skill v4" > "$G/ops/skills/subrouter/SKILL.md"; tgit -C "$G" commit -qam v4; V4=$(tgit -C "$G" rev-parse HEAD)
+  echo "skill v4" > "$G/ops/skills/subrouter/SKILL"; tgit -C "$G" commit -qam v4; V4=$(tgit -C "$G" rev-parse HEAD)
   tgit -C "$G" update-ref refs/remotes/origin/main "$V4"
   ln -s "$C/live/ops/skills/subrouter" "$H/.claude/skills/subrouter"
   run_laptop
   expect_rc 0; expect_out "$H/bin/srq: current"; expect_out "$H/.claude/skills/subrouter: STALE"
   [ "$(live_head)" = "$V4" ] && ok || bad "live is at $(live_head), want $V4"
-  grep -qx "skill v4" "$H/.claude/skills/subrouter/SKILL.md" && ok || bad "the skill did not refresh"
+  grep -qx "skill v4" "$H/.claude/skills/subrouter/SKILL" && ok || bad "the skill did not refresh"
   finish
 fi
 
