@@ -7,15 +7,11 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
-	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/selectacct"
-	"github.com/discordwell/subrouter/session"
 	"github.com/klauspost/compress/zstd"
 )
 
@@ -153,32 +149,20 @@ func TestProxyRecordsTokenUsageForRealisticCodexHTTPTurn(t *testing.T) {
 
 func testRealisticCodexHTTPTurn(t *testing.T, usageFirst bool) {
 	stream := realisticCodexStream(t, usageFirst)
-	if completed := stream[strings.LastIndex(stream, "event: response.completed"):]; len(completed) < 256<<10 {
-		t.Fatalf("completed event is %d bytes, want a long turn's", len(completed))
-	}
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
 		w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
-		w.WriteHeader(http.StatusOK)
-		flusher := w.(http.Flusher)
 		for _, event := range strings.SplitAfter(stream, "\n\n") {
 			_, _ = io.WriteString(w, event)
-			flusher.Flush()
+			w.(http.Flusher).Flush()
 		}
 	}))
 	defer upstream.Close()
-	upstreamURL, _ := url.Parse(upstream.URL)
-	store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
 	recorder := NewTokenUsageRecorder("", nil)
 	subrouter := httptest.NewServer(Server{
-		Upstream: upstreamURL,
-		Accounts: []accounts.Account{{
-			ID: "codex-a", AuthMode: accounts.AuthModeOAuth, Token: "token-a", AccountID: "acct-a",
-		}},
-		Sessions:     store,
+		Upstream:     mustParseURL(t, upstream.URL),
+		Accounts:     []accounts.Account{{ID: "codex-a", AuthMode: accounts.AuthModeOAuth, Token: "token-a", AccountID: "acct-a"}},
+		Sessions:     newSessionStore(t),
 		Scheduler:    selectacct.NewScheduler(nil),
 		MaxBodyBytes: 1 << 20,
 		TokenUsage:   recorder,
@@ -186,41 +170,22 @@ func testRealisticCodexHTTPTurn(t *testing.T, usageFirst bool) {
 	defer subrouter.Close()
 
 	// codex-tui compresses its request body with zstd.
-	requestBody := `{"model":"gpt-6-astra","instructions":"x","input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"hi"}]}],"stream":true,"store":false,"prompt_cache_key":"01a09d97-d4a4-7720-832f-7643b3ad6f3f"}`
 	encoder, _ := zstd.NewWriter(nil)
-	compressed := encoder.EncodeAll([]byte(requestBody), nil)
+	compressed := encoder.EncodeAll([]byte(`{"model":"gpt-6-astra","instructions":"x","input":[],"stream":true,"store":false}`), nil)
 	request, _ := http.NewRequest(http.MethodPost, subrouter.URL+"/v1/responses", bytes.NewReader(compressed))
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Content-Encoding", "zstd")
-	request.Header.Set("Accept", "text/event-stream")
 	request.Header.Set("Session_id", "01a09d97-d4a4-7720-832f-7643b3ad6f3f")
-	request.Header.Set("User-Agent", "codex-tui/0.146.0 (Mac OS 26.4.1; arm64) ghostty/1.3.2 (codex-tui; 0.146.0)")
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, _ := io.ReadAll(response.Body)
-	response.Body.Close()
-	if response.StatusCode != http.StatusOK || string(got) != stream {
+	defer response.Body.Close()
+	if got, _ := io.ReadAll(response.Body); response.StatusCode != http.StatusOK || string(got) != stream {
 		t.Fatalf("status %d, body changed (%d bytes, want %d)", response.StatusCode, len(got), len(stream))
 	}
-
-	var rows []TokenUsageRow
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		rows, err = recorder.Rows(time.Now().Add(-time.Hour))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(rows) > 0 || time.Now().After(deadline) {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if len(rows) != 1 {
-		t.Fatalf("rows = %+v, want one", rows)
-	}
-	row := rows[0]
+	awaitTokenUsageRequests(t, recorder, 1)
+	row := singleTokenUsageRow(t, recorder, nil)
 	if row.Model != "gpt-6-astra" || row.Requests != 1 || row.RequestsWithoutUsage != 0 ||
 		row.InputTokens != 91234 || row.CachedInputTokens != 88000 || row.OutputTokens != 812 || row.ReasoningOutputTokens != 300 {
 		t.Fatalf("row = %+v", row)

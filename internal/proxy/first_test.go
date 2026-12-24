@@ -35,31 +35,28 @@ func putFirst(t *testing.T, s Server, token string, request FirstRequest) (entry
 	return entry, w.Code, strings.TrimSpace(w.Body.String())
 }
 
-// A wish lasts to the roll of the week, to a time, or until the week is spent, and
-// then the account is one of the pool again, also when it has a new week.
+// The owner, 2026-12-23: a wish lasts to the roll of the week, to a time, or until
+// the week is spent, and then the account is one of the pool again, also when it has
+// a new week.
 func TestAWishEndsByItself(t *testing.T) {
 	usage := map[string]string{"ann": weekOf(40, 30*time.Hour), "bee": weekOf(10, 100*time.Hour)}
 	s, _, _, _ := e2eMeasuredServer(t, usage)
 	s.AutoResetStateDir = t.TempDir()
 	e2eMeasure(t, s)
 	now := time.Now()
-	entry, status, said := putFirst(t, s, "admin", FirstRequest{Account: "ann", By: "laptop\x1b[2J, chat 5f3c1a20"})
-	if status != http.StatusOK || entry.First == nil || entry.First.Until.Sub(now).Round(time.Hour) != 30*time.Hour || entry.First.By != "laptop[2J, chat 5f3c1a20" ||
-		!entry.TakesChats || !strings.HasPrefix(entry.Why, "somebody put it first, and it loses 60% of a week") || entry.Most != 15 { // its five hours still limit it
-		t.Fatalf("status %d, %+v: %s", status, entry, said)
+	on := func(in time.Duration) bool { _, ok := s.firsts(now.Add(in))["claude\x00ann"]; return ok }
+	entry, _, said := putFirst(t, s, "admin", FirstRequest{Account: "ann", By: "laptop\x1b[2J"})
+	if entry.First == nil || entry.First.By != "laptop[2J" || !on(29*time.Hour) || on(31*time.Hour) {
+		t.Errorf("to the end of the week: %+v: %s", entry.First, said)
 	}
-	on := func(at time.Time) bool { _, ok := s.firsts(at)["claude\x00ann"]; return ok }
-	if !on(now.Add(29*time.Hour)) || on(now.Add(31*time.Hour)) {
-		t.Error("it does not end with the week")
+	if putFirst(t, s, "admin", FirstRequest{Account: "ann", Until: now.Add(3 * time.Hour)}); !on(2*time.Hour) || on(4*time.Hour) {
+		t.Error("it does not end at the time that was asked for")
 	}
-	if entry, _, _ = putFirst(t, s, "admin", FirstRequest{Account: "ann", Until: now.Add(3 * time.Hour)}); entry.First == nil || on(now.Add(4*time.Hour)) || !on(now.Add(2*time.Hour)) {
-		t.Errorf("a time of its own: %+v", entry.First)
+	if putFirst(t, s, "admin", FirstRequest{Account: "ann", Off: true}); on(0) {
+		t.Error("it is on after it was taken back")
 	}
-	if entry, _, _ = putFirst(t, s, "admin", FirstRequest{Account: "ann", Off: true}); entry.First != nil || on(now) {
-		t.Errorf("taken back: %+v", entry.First)
-	}
-	if entry, _, _ = putFirst(t, s, "admin", FirstRequest{Account: "ann", Empty: true}); entry.First == nil || !entry.First.Empty {
-		t.Errorf("until it is empty: %+v", entry.First)
+	if putFirst(t, s, "admin", FirstRequest{Account: "ann", Empty: true}); !on(0) {
+		t.Error("it is not on until the week is spent")
 	}
 	for _, used := range []float64{100, 0} {
 		usage["ann"] = weekOf(used, 160*time.Hour)

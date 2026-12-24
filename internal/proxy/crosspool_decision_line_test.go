@@ -2,8 +2,10 @@ package proxy
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -13,37 +15,30 @@ import (
 	"github.com/discordwell/subrouter/selectacct"
 )
 
-// The pool board's spill row runs the one ranking over every peer: it names
-// the account a new session would be targeted at, reads eligibility off the
-// peer's verdicts (the incident box's chip-5 at its cap is not offered), and
-// reports the same clause and runner-up the decision line would.
+// The line PEER or LOCAL on the pool page names the account that the next new
+// chat gets (PATCHES §31): the box's chip-5, or one of this machine's while
+// chip-5 is full.
 func TestPoolBoardSpillIsTheOneRanking(t *testing.T) {
-	t.Run("an eligible peer account outranks local", func(t *testing.T) {
-		box := incidentBox(t, 0)
-		laptop := newCrossPoolLaptop(t, incidentLocal(), box.pool)
-		board := laptop.server.poolBoard(context.Background(), "", "")
-		if len(board.Spill) != 1 {
-			t.Fatalf("spill rows %+v; want one (claude)", board.Spill)
+	for _, full := range []bool{false, true} {
+		box := e2eIncidentBox(t)
+		if full {
+			defer box.live(t, "chip-5")()
 		}
-		spill := board.Spill[0]
-		if !spill.PreferPeer || spill.TargetAccount != "chip-5" || spill.TargetPeer != box.pool.name() {
-			t.Fatalf("spill %+v; want chip-5 on %s targeted (burndown outranks the roomy local pool)", spill, box.pool.name())
+		laptop := newE2ELaptop(t, e2eIncidentLocal(), box.newPool())
+		rec := httptest.NewRecorder()
+		laptop.server.handlePoolData(rec, loopbackRequest(http.MethodGet, "/_subrouter/pool.json", ""))
+		var board struct{ Spill []map[string]any }
+		if err := json.Unmarshal(rec.Body.Bytes(), &board); err != nil || len(board.Spill) != 1 {
+			t.Fatalf("pool.json %.300s: %v; want one line, for Claude", rec.Body, err)
 		}
-		if !strings.HasPrefix(spill.Reason, "peer outranks local") || spill.Clause == "" || spill.RunnerUp != spill.LocalBest || !spill.LocalKnown {
-			t.Fatalf("spill %+v; want the peer-wins reason, the clause, the best local account as runner-up, measured", spill)
+		line, named := board.Spill[0], "local_best"
+		if line["prefer_peer"] == true {
+			named = "target_account"
 		}
-	})
-	t.Run("an account at its cap is not offered", func(t *testing.T) {
-		box := incidentBox(t, 1)
-		laptop := newCrossPoolLaptop(t, incidentLocal(), box.pool)
-		board := laptop.server.poolBoard(context.Background(), "", "")
-		if len(board.Spill) != 1 {
-			t.Fatalf("spill rows %+v; want one (claude)", board.Spill)
+		if got := laptop.turn(t, "s1"); got.ServedBy != line[named] || (got.ServedBy == "chip-5") == full {
+			t.Fatalf("chip-5 full: %v; the page says %v and %s served", full, line, got.ServedBy)
 		}
-		if spill := board.Spill[0]; spill.PreferPeer || spill.TargetAccount != "" || spill.LocalBest == "" {
-			t.Fatalf("spill %+v; nothing on the box is eligible by its own verdicts", spill)
-		}
-	})
+	}
 }
 
 // PATCHES §34: a warm turn whose account's credential read got no answer is

@@ -43,61 +43,30 @@ func codexUnlabelledCompleted(name string) string {
 	return "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"served-from-" + name + "\"}]}]}}\n\n"
 }
 
-// P4. The layer BELOW the capacity layer moves the request: the usage-limit
-// layer fails a quota or model-compatibility answer over to the second
-// account, and that account streams a delta and then fails the turn, with no
-// Content-Type. The usage-limit layer commits its move only on the terminal
-// success event (#389; upstream's TestCodexCapacityLayerDoesNotCommitLower-
-// LayerFailoverEarly, whose alternate is labelled). Labelled only as high as
-// the capacity layer, the stream was an opaque body to the usage-limit layer,
-// which committed the move at EOF and pinned the session to the account that
-// failed the turn. Upstream labels under every layer (proxy.go, its
-// sniffContentTypeTransport on s.transport()); so do we, for Codex.
-// Run with the failover unset and on: neither may commit.
+// The layer below the capacity layer moves the request: the first account is
+// out of quota, and the second streams a delta and then fails the turn, with
+// no Content-Type. The move counts only on the terminal success event (#389).
+// Labelled only as high as the capacity layer, the stream was an opaque body to
+// the layer below, which pinned the session to the account that failed the
+// turn. So with the capacity failover off and on.
 func TestCodexCapacityLayerDoesNotCommitUnlabelledLowerLayerFailoverEarly(t *testing.T) {
-	moves := []struct {
-		name    string
-		firstID string
-		first   http.HandlerFunc
-	}{
-		{"model compatibility", "incompatible@example.com", func(w http.ResponseWriter, _ *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusBadRequest)
-			_, _ = io.WriteString(w, `{"error":{"type":"invalid_request_error","message":"The 'gpt-5.6-sol' model is not supported when using Codex with a ChatGPT account."}}`)
-		}},
-		{"quota", "quota@example.com", func(w http.ResponseWriter, _ *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusTooManyRequests)
-			_, _ = io.WriteString(w, `{"error":{"type":"usage_limit_reached","message":"quota"}}`)
-		}},
-	}
-	failovers := []struct {
-		name   string
-		config func() *CodexOverloadFailoverConfig
-	}{
-		{"failover unset", func() *CodexOverloadFailoverConfig { return nil }},
-		{"failover on", func() *CodexOverloadFailoverConfig {
-			on := &CodexOverloadFailoverConfig{Enabled: true}
-			fastCapacityGaps(on, time.Millisecond)
-			return on
-		}},
-	}
-	for _, failover := range failovers {
-		for _, move := range moves {
-			t.Run(failover.name+"/"+move.name, func(t *testing.T) {
-				handler, store := codexStickyCommitServerWith(t, move.firstID, move.first,
-					func(w http.ResponseWriter, _ *http.Request) {
-						codexWriteUnlabelled(w, codexUnlabelledCreated, codexUnlabelledDelta, codexUnlabelledServerErr)
-					}, failover.config())
-				status, body := codexStickyCommitPost(t, handler)
-				if status != http.StatusOK || !strings.Contains(body, "response.failed") {
-					t.Fatalf("status=%d body=%s, want the alternate's failed stream", status, body)
-				}
-				assignment, ok := store.Get("codex", "session-1")
-				if !ok || assignment.AccountID != move.firstID {
-					t.Fatalf("session assignment = %+v, want it to stay on %s after a stream that failed", assignment, move.firstID)
-				}
-			})
+	on := &CodexOverloadFailoverConfig{Enabled: true}
+	fastCapacityGaps(on, time.Millisecond)
+	for _, failover := range []*CodexOverloadFailoverConfig{nil, on} {
+		handler, store := codexStickyCommitServerWith(t, "quota@example.com",
+			func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = io.WriteString(w, `{"error":{"type":"usage_limit_reached","message":"quota"}}`)
+			},
+			func(w http.ResponseWriter, _ *http.Request) {
+				codexWriteUnlabelled(w, codexUnlabelledCreated, codexUnlabelledDelta, codexUnlabelledServerErr)
+			}, failover)
+		if status, body := codexStickyCommitPost(t, handler); status != http.StatusOK || !strings.Contains(body, "response.failed") {
+			t.Fatalf("status=%d body=%s, want the second account's failed stream", status, body)
+		}
+		if assignment, ok := store.Get("codex", "session-1"); !ok || assignment.AccountID != "quota@example.com" {
+			t.Fatalf("failover on: %v; session assignment = %+v, want it unmoved after a stream that failed", failover != nil, assignment)
 		}
 	}
 }

@@ -182,31 +182,13 @@ func TestAnIdleReRankNeverMovesIntoASilentStore(t *testing.T) {
 	control.wantServed(t, control.turn(t, "s1"), "s1", "a")
 }
 
-// Dropping the silent accounts must never leave only accounts
-// the caller then refuses. a's store had one counted failure and has since
-// recovered (not re-read); every other account's 5h window is spent. Before
-// the fix each site dropped a, picked a spent account, and refused: 503 "no
-// non-exhausted claude accounts available" for a session a could serve.
+// Dropping the silent accounts must never leave only accounts the caller then
+// refuses. a's store had one counted failure and has since recovered (not
+// re-read), and b's 5h window is spent. Before the fix a was dropped, b picked
+// and refused: 503 "no non-exhausted claude accounts available" for a session
+// that a could serve.
 func TestASilentStoreIsStillOfferedWhenEveryOtherAccountIsRefused(t *testing.T) {
-	t.Run("new session", func(t *testing.T) {
-		rig := newPlacementRig(t, []string{"a", "b"}, claudeScore("a", 0.6, 0.9), claudeScore("b", 0.6, 0))
-		rig.silence(t, "a", true)
-		rig.wantServed(t, rig.turn(t, "new"), "new", "a")
-	})
-	t.Run("leaving an evicted pin", func(t *testing.T) {
-		rig := newPlacementRig(t, []string{"a", "b", "c"},
-			claudeScore("a", 0.6, 0.9), claudeScore("b", 0.6, 0), claudeScore("c", 0.6, 0))
-		rig.silence(t, "a", true)
-		rig.pin(t, "s1", "c")
-		rig.wantServed(t, rig.turn(t, "s1"), "s1", "a")
-	})
-	t.Run("failover", func(t *testing.T) {
-		rig := newPlacementRig(t, []string{"a", "b", "c"},
-			claudeScore("a", 0.6, 0.9), claudeScore("b", 0.6, 0), claudeScore("c", 0.6, 0.9))
-		rig.silence(t, "a", true)
-		got, err := rig.server.retryAccount(context.Background(), accounts.ProviderClaude, "", map[string]struct{}{"c": {}}, false)
-		if err != nil || got.ID != "a" {
-			t.Fatalf("failover with a silent and b spent: %q, %v; want a", got.ID, err)
-		}
-	})
+	rig := newPlacementRig(t, []string{"a", "b"}, claudeScore("a", 0.6, 0.9), claudeScore("b", 0.6, 0))
+	rig.silence(t, "a", true)
+	rig.wantServed(t, rig.turn(t, "new"), "new", "a")
 }

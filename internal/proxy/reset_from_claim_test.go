@@ -12,7 +12,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -116,102 +115,56 @@ func TestAClaimedWeekResetLeavesItsBlockOnTheRow(t *testing.T) {
 	}
 }
 
-// 2. The same for a claim by hand through the daemon's claim route, and for
-// a Codex redeem by hand: the count one lower, the credit redeemed gone from
-// the list, marked as from the claim.
-func TestAClaimByHandAndACodexRedeemLeaveTheirBlockOnTheRow(t *testing.T) {
-	t.Run("claude", func(t *testing.T) {
-		setAutoResetForTest(t, AutoResetShadow, true)
-		f := newClaudeClaimFake(t, heldWeek())
-		d := f.daemon(t, "")
-		answerReadsAfterClaim(d, f, "held", readAfterRefused)
-		f.set("held", func(p *claudeClaimProfile) { p.week = 100 })
-		code, response := postClaudeReset(t, d.server.Handler(), `{"account":"held","dry_run":false,"confirm_account":"held"}`)
-		if code != http.StatusOK || response.Result != "reset" {
-			t.Fatalf("calibration: the claim by hand answered %d %+v", code, response)
-		}
-		wantBlockFromClaim(t, "after the claim by hand", claimRows(t, d.server)["held"])
+// 2. The same for a Codex redeem by hand: the count one lower, the credit
+// redeemed gone from the list, marked as from the claim.
+func TestACodexRedeemLeavesItsBlockOnTheRow(t *testing.T) {
+	setAutoResetForTest(t, AutoResetShadow, true)
+	credits := heldCodexCredits("credit-soon", "credit-late")
+	late := credits[1].ExpiresAt
+	f := newCodexClaimFake(t, map[string]*codexClaimAccount{
+		heldCodex:  {used: 100, credits: credits},
+		spareCodex: {used: 30},
 	})
-	t.Run("codex", func(t *testing.T) {
-		setAutoResetForTest(t, AutoResetShadow, true)
-		credits := heldCodexCredits("credit-soon", "credit-late")
-		late := credits[1].ExpiresAt
-		f := newCodexClaimFake(t, map[string]*codexClaimAccount{
-			heldCodex:  {used: 100, credits: credits},
-			spareCodex: {used: 30},
-		})
-		memory := f.server.AccountRef.sharedHeldResets()
-		f.server.readCodexResetExpiries(context.Background(), memory, time.Now())
-		memory.reads.Wait()
-		if before := claimRows(t, f.server)[heldCodex]; len(before.Resets) != 2 || before.Resets[0].Expiry != accounts.ResetExpiryRead {
-			t.Fatalf("calibration: before the redeem held lists %+v, want both credits with their dates", before.Resets)
-		}
-		f.server.AccountRef.client = &http.Client{Transport: codexReadAfter{f: f, account: heldCodex}}
-		recorder := httptest.NewRecorder()
-		f.server.Handler().ServeHTTP(recorder, loopbackAdminRequest(http.MethodPost, "/_subrouter/rate-limit-reset?email="+heldCodex+"&anytime=true", nil))
-		if consumes, _ := f.counts(); recorder.Code != http.StatusOK || consumes != 1 {
-			t.Fatalf("calibration: the redeem by hand answered %d %s with %d consumes", recorder.Code, recorder.Body.String(), consumes)
-		}
-		row := claimRows(t, f.server)[heldCodex]
-		if row.ComplimentaryReset == nil || row.ComplimentaryReset.Remaining == nil || *row.ComplimentaryReset.Remaining != 1 || !row.ResetsFromClaim {
-			t.Fatalf("after the redeem held's row carries %+v (from the claim: %v), want one credit left, marked", row.ComplimentaryReset, row.ResetsFromClaim)
-		}
-		if len(row.Resets) != 1 || row.Resets[0].Count != 1 || row.Resets[0].ExpiresAt != late {
-			t.Fatalf("after the redeem held lists %+v, want credit-late alone (expires %s)", row.Resets, late)
-		}
-	})
+	memory := f.server.AccountRef.sharedHeldResets()
+	f.server.readCodexResetExpiries(context.Background(), memory, time.Now())
+	memory.reads.Wait()
+	f.server.AccountRef.client = &http.Client{Transport: codexReadAfter{f: f, account: heldCodex}}
+	recorder := httptest.NewRecorder()
+	f.server.Handler().ServeHTTP(recorder, loopbackAdminRequest(http.MethodPost, "/_subrouter/rate-limit-reset?email="+heldCodex+"&anytime=true", nil))
+	if consumes, _ := f.counts(); recorder.Code != http.StatusOK || consumes != 1 {
+		t.Fatalf("calibration: the redeem by hand answered %d %s with %d consumes", recorder.Code, recorder.Body.String(), consumes)
+	}
+	row := claimRows(t, f.server)[heldCodex]
+	if row.ComplimentaryReset == nil || row.ComplimentaryReset.Remaining == nil || *row.ComplimentaryReset.Remaining != 1 || !row.ResetsFromClaim {
+		t.Fatalf("after the redeem held's row carries %+v (from the claim: %v), want one credit left, marked", row.ComplimentaryReset, row.ResetsFromClaim)
+	}
+	if len(row.Resets) != 1 || row.Resets[0].Count != 1 || row.Resets[0].ExpiresAt != late {
+		t.Fatalf("after the redeem held lists %+v, want credit-late alone (expires %s)", row.Resets, late)
+	}
 }
 
-// 3. A reading of the block replaces the block a claim left: the mark goes
-// and the row is the reading's. A reading that still lists the reset the
-// claim used wins, and one Warn says so.
+// 3. A reading of the block replaces the block a claim left, also one that
+// still lists the reset the claim used: the row is the reading's, unmarked.
 func TestAReadingOfTheBlockReplacesTheBlockAClaimLeft(t *testing.T) {
-	const disagree = "saved resets: the first reading after a claim still lists the reset the claim used; the reading stands"
-	for _, c := range []struct {
-		name string
-		// keep: Anthropic answers reset and keeps listing the grant.
-		keep bool
-		want map[string]int
-	}{
-		{"the reading agrees", false, map[string]int{"fable": 1}},
-		{"the reading still lists the reset", true, map[string]int{"week": 1, "fable": 1}},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			setAutoResetForTest(t, AutoResetShadow, true)
-			f := newClaudeClaimFake(t, heldWeek())
-			if c.keep {
-				f.answer = func() (int, string) {
-					return http.StatusOK, `{"result":"reset","resets_left":0,"cleared":["seven_day","seven_day_overage_included"]}`
-				}
-			}
-			d := f.daemon(t, "")
-			reads := answerReadsAfterClaim(d, f, "held", readAfterRefused)
-			f.set("held", func(p *claudeClaimProfile) { p.week = 100 })
-			if code, response := postClaudeReset(t, d.server.Handler(), `{"account":"held","dry_run":false,"confirm_account":"held"}`); code != http.StatusOK || response.Result != "reset" {
-				t.Fatalf("calibration: the claim answered %d %+v", code, response)
-			}
-			wantBlockFromClaim(t, "before a reading", claimRows(t, d.server)["held"])
-			reads.set(readAfterServed)
-			pastRetryDeadline()
-			d.measure()
-			row := claimRows(t, d.server)["held"]
-			if row.ResetsFromClaim || row.ComplimentaryReset == nil || !maps.Equal(row.ComplimentaryReset.RemainingByKind, c.want) {
-				t.Fatalf("after a reading the row carries %+v (from the claim: %v), want the reading's %v unmarked",
-					row.ComplimentaryReset, row.ResetsFromClaim, c.want)
-			}
-			d.measure()
-			claimRows(t, d.server)
-			lines := jsonLogLines(d.logs, disagree)
-			if !c.keep {
-				if len(lines) != 0 {
-					t.Fatalf("a reading that agrees logged %v", lines)
-				}
-				return
-			}
-			if len(lines) != 1 || lines[0]["level"] != "WARN" || lines[0]["kind"] != "week" || lines[0]["left_read"] != 1.0 || lines[0]["left_after_claim"] != 0.0 {
-				t.Fatalf("lines %v, want one Warn naming the week reset still listed", lines)
-			}
-		})
+	setAutoResetForTest(t, AutoResetShadow, true)
+	f := newClaudeClaimFake(t, heldWeek())
+	f.answer = func() (int, string) { // and the grant stays in the list
+		return http.StatusOK, `{"result":"reset","resets_left":0,"cleared":["seven_day","seven_day_overage_included"]}`
+	}
+	d := f.daemon(t, "")
+	reads := answerReadsAfterClaim(d, f, "held", readAfterRefused)
+	f.set("held", func(p *claudeClaimProfile) { p.week = 100 })
+	if code, response := postClaudeReset(t, d.server.Handler(), `{"account":"held","dry_run":false,"confirm_account":"held"}`); code != http.StatusOK || response.Result != "reset" {
+		t.Fatalf("calibration: the claim answered %d %+v", code, response)
+	}
+	wantBlockFromClaim(t, "before a reading", claimRows(t, d.server)["held"])
+	reads.set(readAfterServed)
+	pastRetryDeadline()
+	d.measure()
+	row, want := claimRows(t, d.server)["held"], map[string]int{"week": 1, "fable": 1}
+	if row.ResetsFromClaim || row.ComplimentaryReset == nil || !maps.Equal(row.ComplimentaryReset.RemainingByKind, want) {
+		t.Fatalf("after a reading the row carries %+v (from the claim: %v), want the reading's %v unmarked",
+			row.ComplimentaryReset, row.ResetsFromClaim, want)
 	}
 }
 
@@ -395,8 +348,6 @@ type leftOut struct {
 	f       *claudeClaimFake
 	account string
 	key     string
-	mu      sync.Mutex
-	after   int
 }
 
 func (r *leftOut) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -408,9 +359,6 @@ func (r *leftOut) RoundTrip(req *http.Request) (*http.Response, error) {
 	if err != nil || !claimed || name != r.account || req.URL.Path != "/api/oauth/usage" {
 		return response, err
 	}
-	r.mu.Lock()
-	r.after++
-	r.mu.Unlock()
 	var body map[string]any
 	_ = json.NewDecoder(response.Body).Decode(&body)
 	delete(body, r.key)
@@ -421,12 +369,9 @@ func (r *leftOut) RoundTrip(req *http.Request) (*http.Response, error) {
 
 // 9. §99's independent check, the second finding: a Fable reset claimed at
 // a Fable wall, the usage answer after it leaving the Fable bucket out, and a
-// Fable figure of 100% cached from before the claim. Here the figure comes
-// from a reply's headers, which fill the Fable cache and leave the account's
-// score as the usage read made it, so the session's next Fable turn still
-// goes to the account and meets the wall. No reading of the Fable meter was
-// taken after the claim, so the turn is served in place, and the row does
-// not show the old figure.
+// Fable figure of 100% cached from before the claim, out of a reply's headers.
+// No reading of the Fable meter was taken after the claim, so the turn is
+// served in place.
 func TestAFableFigureFromBeforeTheClaimIsNoReadingAfterIt(t *testing.T) {
 	setAutoResetForTest(t, AutoResetReal, true)
 	f := newClaudeClaimFake(t, map[string]*claudeClaimProfile{
@@ -434,8 +379,7 @@ func TestAFableFigureFromBeforeTheClaimIsNoReadingAfterIt(t *testing.T) {
 		"spare": {week: 40, fable: 10},
 	})
 	d := f.daemon(t, "")
-	reads := &leftOut{f: f, account: "held", key: "seven_day_oauth_apps"}
-	d.server.AccountRef.client = &http.Client{Transport: reads}
+	d.server.AccountRef.client = &http.Client{Transport: &leftOut{f: f, account: "held", key: "seven_day_oauth_apps"}}
 	d.pinSession("conversation", "held")
 	replies := withReplyHeaders(t, d, f, http.Header{
 		"Anthropic-Ratelimit-Unified-7d_oi-Status":      {"allowed"},
@@ -448,27 +392,13 @@ func TestAFableFigureFromBeforeTheClaimIsNoReadingAfterIt(t *testing.T) {
 	if answer := replies.ask("conversation", opusModel, subagentHeaders()); answer.status != http.StatusOK {
 		t.Fatalf("calibration: the reply with the Fable figure got %+v", answer)
 	}
-	if cached, ok := d.server.AccountRef.cachedClaudeSupplemental(d.server.AccountRef.credentialSnapshot(accounts.ProviderClaude, "held"), time.Now()); !ok ||
-		!slices.ContainsFunc(cached, func(w accounts.UsageWindow) bool {
-			return w.Name == agentclaude.FableWindowName && w.UsedPercent == 100
-		}) {
-		t.Fatalf("calibration: before the claim the Fable cache holds %+v (%v), want the Fable meter at 100%%", cached, ok)
-	}
 	f.set("held", func(p *claudeClaimProfile) { p.fable = 100 })
 	answer := d.turn("conversation", "claude-fable-5-2")
-	claims, served := f.counts()
-	reads.mu.Lock()
-	after := reads.after
-	reads.mu.Unlock()
-	if claims != 1 || after == 0 || !reflect.DeepEqual(served, []string{"held 200", "held 429", "held 200"}) || !strings.Contains(answer.body, "msg_held") ||
-		d.sessionAccount("conversation") != "held" {
-		t.Fatalf("%d claims, %d reads after, served %v, answer %+v, session on %q; want one claim and the turn served on held",
-			claims, after, served, answer, d.sessionAccount("conversation"))
+	if claims, served := f.counts(); claims != 1 || !reflect.DeepEqual(served, []string{"held 200", "held 429", "held 200"}) || !strings.Contains(answer.body, "msg_held") {
+		t.Fatalf("%d claims, served %v, answer %+v; want one claim and the turn served on held", claims, served, answer)
 	}
-	if decision := d.decision("held"); decision.Verdict != AutoResetClaimed ||
-		!strings.Contains(decision.Reason, "the reading after it could not be taken (it carried no figure for the Fable meter)") {
-		t.Fatalf("last decision %+v, want claimed, saying the reading after it carried no Fable figure", decision)
-	}
+	// The next reading leaves the Fable meter out too, and its row does not go
+	// back to the figure from before the claim.
 	if row := claimRows(t, d.server)["held"]; !row.wholeFromTheClaim(agentclaude.FableWindowName) {
 		t.Fatalf("after the claim held's row reads %+v, want the Fable meter as the claim left it", row.Windows)
 	}

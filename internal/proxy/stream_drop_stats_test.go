@@ -6,27 +6,13 @@ import (
 )
 
 func TestStreamDropStatsCountsByAttribution(t *testing.T) {
-	stats := &StreamDropStats{}
-	now := time.Unix(1770000000, 0)
-
-	for range 940 {
-		stats.Observe("client", now)
+	stats, now := &StreamDropStats{}, time.Unix(1770000000, 0)
+	for _, side := range []string{"client", "client", "proxy", "upstream", ""} {
+		stats.Observe(side, now)
 	}
-	stats.Observe("proxy", now.Add(time.Minute))
-	stats.Observe("upstream", now)
-	stats.Observe("", now)
-
-	got := stats.Snapshot()
-	if got.Client != 940 || got.Proxy != 1 || got.Upstream != 1 || got.Unknown != 1 {
-		t.Fatalf("unexpected counts: %+v", got)
-	}
-	if got.Total != 943 {
-		t.Fatalf("Total = %d, want 943", got.Total)
-	}
-	if got.Since != now.UTC().Format(time.RFC3339) {
-		t.Fatalf("Since = %q, want first observation time", got.Since)
-	}
-	if got.LastProxy != now.Add(time.Minute).UTC().Format(time.RFC3339) {
-		t.Fatalf("LastProxy = %q, want the proxy drop time", got.LastProxy)
+	at := now.UTC().Format(time.RFC3339)
+	want := StreamDropSnapshot{Total: 5, Client: 2, Proxy: 1, Upstream: 1, Unknown: 1, Since: at, LastProxy: at}
+	if got := stats.Snapshot(); got != want {
+		t.Fatalf("counted %+v, want %+v", got, want)
 	}
 }

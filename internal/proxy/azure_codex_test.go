@@ -1220,72 +1220,28 @@ func TestAzureCodexStreamPassthroughKeepsBytes(t *testing.T) {
 	}
 }
 
+// What a 200 that fails inside its stream counts as, from OpenAI too. What was
+// read to see it still reaches the client.
 func TestAzureCodexStreamFailureDetection(t *testing.T) {
-	cases := map[string]struct {
-		contentType string
-		body        string
-		want        codexFailureClass
-	}{
-		"failed first event": {
-			contentType: "text/event-stream",
-			body:        "data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"server_is_overloaded\"}}}\n\n",
-			want:        codexFailureServer,
-		},
-		"slow_down after created": {
-			contentType: "text/event-stream",
-			body: "data: {\"type\":\"response.created\"}\n\n" +
-				"data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"slow_down\"}}}\n\n",
-			want: codexFailureServer,
-		},
-		"unknown future code after in_progress": {
-			contentType: "text/event-stream",
-			body: "data: {\"type\":\"response.created\"}\n\n" +
-				"data: {\"type\":\"response.in_progress\"}\n\n" +
-				"data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"quantum_flux_disruption\",\"message\":\"try later\"}}}\n\n",
-			want: codexFailureServer,
-		},
-		"quota event": {
-			contentType: "text/event-stream",
-			body:        "data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"usage_limit_reached\"}}}\n\n",
-			want:        codexFailureQuota,
-		},
-		"context window failure passes through": {
-			contentType: "text/event-stream",
-			body:        "data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"context_length_exceeded\"}}}\n\n",
-			want:        codexFailureNone,
-		},
-		"healthy stream": {
-			contentType: "text/event-stream",
-			body:        "data: {\"type\":\"response.created\"}\n\ndata: {\"type\":\"response.output_item.added\"}\n\n",
-			want:        codexFailureNone,
-		},
-		"not sse": {
-			contentType: "application/json",
-			body:        `{"error":{"code":"server_is_overloaded"}}`,
-			want:        codexFailureNone,
-		},
-		"truncated failed event without trailing blank line": {
-			contentType: "text/event-stream",
-			body:        "data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"server_is_overloaded\"}}}\n",
-			want:        codexFailureServer,
-		},
+	const created = "data: {\"type\":\"response.created\"}\n\n"
+	failed := func(code string) string {
+		return `data: {"type":"response.failed","response":{"error":{"code":"` + code + `"}}}` + "\n"
 	}
-	for name, test := range cases {
-		response := &http.Response{
+	for body, want := range map[string]codexFailureClass{
+		failed("server_is_overloaded"):                                  codexFailureServer, // cut off before its blank line
+		created + failed("slow_down") + "\n":                            codexFailureServer,
+		created + failed("quantum_flux_disruption") + "\n":              codexFailureServer, // a code nobody knows
+		failed("usage_limit_reached") + "\n":                            codexFailureQuota,
+		failed("context_length_exceeded") + "\n":                        codexFailureNone, // the client's own
+		created + "data: {\"type\":\"response.output_item.added\"}\n\n": codexFailureNone,
+	} {
+		class, replaced := azureCodexStreamFailure(&http.Response{
 			StatusCode: http.StatusOK,
-			Header:     http.Header{"Content-Type": []string{test.contentType}},
-			Body:       io.NopCloser(strings.NewReader(test.body)),
-		}
-		class, replaced := azureCodexStreamFailure(response)
-		if class != test.want {
-			t.Fatalf("%s: class = %v, want %v", name, class, test.want)
-		}
-		rest, err := io.ReadAll(replaced.Body)
-		if err != nil {
-			t.Fatalf("%s: read restitched body: %v", name, err)
-		}
-		if string(rest) != test.body {
-			t.Fatalf("%s: restitched body = %q, want the original %q", name, rest, test.body)
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+			Body:       io.NopCloser(strings.NewReader(body)),
+		})
+		if rest, err := io.ReadAll(replaced.Body); class != want || err != nil || string(rest) != body {
+			t.Errorf("%q counts as %v, want %v; the client gets %q (err %v)", body, class, want, rest, err)
 		}
 	}
 }

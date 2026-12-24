@@ -28,19 +28,9 @@ func deleteTestServer(t *testing.T) (admin http.Handler, public http.Handler, st
 // public listener. It must never be able to destroy an account.
 func TestPublicListenerCannotDeleteAccounts(t *testing.T) {
 	_, public, store := deleteTestServer(t)
-
-	req := httptest.NewRequest(http.MethodDelete,
-		"/_subrouter/accounts?account=seven-alpha&confirm=seven-alpha", nil)
-	req.RemoteAddr = "203.0.113.7:5555" // off-tailnet, like the public listener
-	req.Header.Set("Authorization", "Bearer proxy-secret")
-	rec := httptest.NewRecorder()
-	public.ServeHTTP(rec, req)
-
-	if rec.Code == http.StatusOK {
-		t.Fatal("the PROXY token deleted an account -- every pooled caller holds it")
-	}
-	if _, ok := store.FindProfile("seven-alpha"); !ok {
-		t.Fatal("profile was removed via the public path")
+	code := serveCode(public, http.MethodDelete, "/_subrouter/accounts?account=seven-alpha&confirm=seven-alpha", "203.0.113.7:5555", bearer("proxy-secret"))
+	if _, ok := store.FindProfile("seven-alpha"); code == http.StatusOK || !ok {
+		t.Fatalf("the proxy token's DELETE on the public listener = %d, and the account is still there: %v", code, ok)
 	}
 }
 

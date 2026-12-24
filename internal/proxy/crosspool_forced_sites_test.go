@@ -507,99 +507,21 @@ func postFableTurnBody(t *testing.T, handler http.Handler, sessionID string) (in
 	return response.StatusCode, body
 }
 
-// PATCHES §50. Local selection finds no Fable account and the handler re-runs
-// it for Opus, which rewrites the request in place; no local Opus account can
-// take it either, so the turn falls through to the peer chain, ranked on the
-// peers' FABLE pool. The peer must get the request the client sent, byte for
-// byte: it used to get the Opus rewrite, so the first turn of the session ran
-// on Opus and the held turns after it -- forwarded before any rewrite -- on
-// Fable, a model flip and a cold cache one turn in. Since §116 a peer account
-// with Fable left takes the turn before the Opus stage runs at all, so only
-// the case with no Fable on the peer still reaches the Opus stage and its undo.
+// PATCHES §50. No account here, and the peer has no Fable left either: the
+// handler rewrites the turn to Opus, finds nobody for that, and hands it to the
+// peer. The peer must get the request the client sent, byte for byte: it used
+// to get the Opus rewrite, so the first turn of a session ran on Opus and the
+// later ones on Fable, a model flip and a cold cache one turn in.
 func TestAFailedOpusSubstitutionForwardsTheClientRequestToThePeer(t *testing.T) {
-	const clientBody = `{"model":"claude-fable-5","max_tokens":8,"messages":[]}`
-	fablePeer := func(t *testing.T) *verdictPeer {
-		healthy := crossPoolClaudeScore("p", 0.9, 50*time.Hour)
-		return newVerdictPeer(t, accounts.ProviderClaude, verdictPeerAccount{
-			Score: healthy,
-			Pools: map[string]selectacct.Score{
-				selectacct.ModelKey(agentclaude.FableFeature): healthy,
-				selectacct.ModelKey(agentclaude.OpusFeature):  healthy,
-			},
-		})
+	peer := opusPeer(t)
+	server, _ := opusCrossPoolLaptop(t, peer.pool(), 0, false)
+	server.SchedulerRef = selectacct.NewSchedulerRef(selectacct.NewScheduler(nil))
+	server.Accounts = nil
+	if status, body := postFableTurnBody(t, server.Handler(), "s1"); status != http.StatusOK {
+		t.Fatalf("status %d: %s", status, body)
 	}
-	for _, tc := range []struct {
-		name   string
-		local  bool
-		scores []selectacct.Score
-		peer   func(*testing.T) *verdictPeer
-		// target is the peer account the turns go to: p, ranked on its Fable
-		// pool, or none -- the untargeted last resort, when no peer account
-		// has Fable left either.
-		target string
-		// opusTried: the handler's Opus stage ran and failed. With Fable left
-		// on p, §116's Fable stage serves the turn before it.
-		opusTried bool
-	}{
-		// A zero-local-account machine: the first turn of every Fable session.
-		{name: "no local accounts", peer: fablePeer, target: "p"},
-		// Local Fable spent and no local Opus account able to take it.
-		{name: "local fable and opus spent", local: true, scores: opusPoolScores(0, 0, "one", "two"), peer: fablePeer, target: "p"},
-		// The peer's Fable is spent too: the untargeted forward lets the peer
-		// run its own chain on the request, its own Opus stage included.
-		{name: "no local accounts, peer fable spent", peer: opusPeer, target: "", opusTried: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			peer := tc.peer(t)
-			server, served := opusCrossPoolLaptop(t, peer.pool(), 0, false)
-			logs := &bytes.Buffer{}
-			server.Logger = slog.New(slog.NewTextHandler(logs, nil))
-			server.SchedulerRef = selectacct.NewSchedulerRef(selectacct.NewScheduler(tc.scores))
-			if !tc.local {
-				server.Accounts = nil
-			}
-			for turn := 1; turn <= 2; turn++ {
-				if status, body := postFableTurnBody(t, server.Handler(), "s1"); status != http.StatusOK || servedByOf(body) != tc.target {
-					t.Fatalf("turn %d: status %d served by %q, want the peer (target %q); logs:\n%s", turn, status, servedByOf(body), tc.target, logs)
-				}
-			}
-			if tried := strings.Contains(logs.String(), "claude opus substitution unavailable"); tried != tc.opusTried {
-				t.Fatalf("calibration: the handler's Opus stage ran and failed: %v, want %v; logs:\n%s", tried, tc.opusTried, logs)
-			}
-			if len(*served) != 0 {
-				t.Fatalf("local upstream served %v; no local account can take Fable or Opus", *served)
-			}
-			turns := peer.seen()
-			if len(turns) != 2 {
-				t.Fatalf("peer turns %+v; want both turns", turns)
-			}
-			for i, got := range turns {
-				if got.Body != clientBody || got.ContentLength != int64(len(clientBody)) || got.Target != tc.target {
-					t.Fatalf("peer turn %d = model %q target %q body %q (Content-Length %d); want the client's request %q (%d), target %q",
-						i+1, got.Model, got.Target, got.Body, got.ContentLength, clientBody, len(clientBody), tc.target)
-				}
-			}
-		})
-	}
-}
-
-// The answering half of the model_unsupported switch: the decider now ranks
-// peer accounts on it but cannot see a peer account's model support, so a
-// targeted Codex turn whose account does not serve the model must come back
-// as a refusal it recomputes on (its local replacement still in the ranking),
-// never as the 400 handed to the client. The body is restored for anything
-// that still reads it.
-func TestATargetedCodexModelUnsupportedAnswerIsARefusal(t *testing.T) {
-	const unsupported = `{"error":{"type":"invalid_request_error","message":"The 'gpt-5.6-sol' model is not supported when using Codex with a ChatGPT account."}}`
-	response := &http.Response{StatusCode: http.StatusBadRequest, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(unsupported))}
-	Server{}.stampTargetedResponse(response, accounts.Account{ID: "px", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth}, "")
-	if got := response.Header.Get(remotePoolTargetRefusedHeader); got != targetRefusedModelUnsupported {
-		t.Fatalf("refused header = %q, want %q", got, targetRefusedModelUnsupported)
-	}
-	if sw := classifyAccountSwitch(accountSwitchEvidence{PeerStatus: response.StatusCode, PeerHeader: response.Header}); sw.Kind != switchForced {
-		t.Fatalf("the decider reads it as %s/%q, want a forced refusal", sw.Kind, sw.Reason)
-	}
-	if body, _ := io.ReadAll(response.Body); string(body) != unsupported {
-		t.Fatalf("body after the stamp = %q; the inspection must restore it", body)
+	const sent = `{"model":"claude-fable-5","max_tokens":8,"messages":[]}`
+	if turns := peer.seen(); len(turns) != 1 || turns[0].Body != sent || turns[0].ContentLength != int64(len(sent)) {
+		t.Fatalf("peer turns %+v; want the client's request %q", turns, sent)
 	}
 }

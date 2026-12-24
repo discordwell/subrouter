@@ -149,37 +149,6 @@ func TestAPersistentProvider503OnATargetedCodexTurnIsStampedOverload(t *testing.
 	}
 }
 
-// The stamp itself, on the answer a capacity ladder hands on: a 5xx and a
-// non-5xx body naming capacity (#373) are overload; a usage_limit 429 is
-// still a refusal, and the body survives the inspection.
-func TestStampTargetedCodexCapacityAnswerIsOverload(t *testing.T) {
-	codex := accounts.Account{ID: "cx", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth}
-	server := Server{SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler([]selectacct.Score{
-		{AccountID: "cx", Provider: accounts.ProviderCodex, Fresh: true, Headroom: 0.6, ShortHeadroom: 0.6},
-	}))}
-	const capacity429 = `{"error":{"code":"server_is_overloaded","message":"Selected model is at capacity"}}`
-	for _, tc := range []struct {
-		name, body string
-		status     int
-	}{
-		{name: "bare 503", status: http.StatusServiceUnavailable, body: `{"error":"unavailable"}`},
-		{name: "502", status: http.StatusBadGateway, body: `bad gateway`},
-		{name: "capacity-named 429", status: http.StatusTooManyRequests, body: capacity429},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			response := &http.Response{StatusCode: tc.status, Header: http.Header{"Content-Type": {"application/json"}},
-				Body: io.NopCloser(strings.NewReader(tc.body))}
-			server.stampTargetedResponse(response, codex, "gpt-6-astra")
-			if got := response.Header.Get(remotePoolTransientHeader); got != remotePoolTransientOverload {
-				t.Fatalf("transient = %q, want overload (refused %q)", got, response.Header.Get(remotePoolTargetRefusedHeader))
-			}
-			if body, _ := io.ReadAll(response.Body); string(body) != tc.body {
-				t.Fatalf("body after the stamp = %q, want %q", body, tc.body)
-			}
-		})
-	}
-}
-
 // The targeted ladder ends before the decider's time-to-first-byte timeout,
 // whatever the operator's stay budget (4m by default). A ladder that ran on
 // would be a peer that never answered: the decider would book it

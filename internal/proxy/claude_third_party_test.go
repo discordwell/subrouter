@@ -15,42 +15,26 @@ import (
 
 const anthropicThirdPartyExtraUsageBody = `{"type":"error","error":{"type":"invalid_request_error","message":"Third-party apps now draw from your extra usage, not your plan limits. Turn on extra usage to keep going."},"request_id":"req_test"}`
 
+// The refusal as it was seen, and what is not one. Looking leaves the body whole.
 func TestResponseClaudeThirdPartyExtraUsage(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
 		status int
 		body   string
 		want   bool
 	}{
-		{name: "observed 400", status: http.StatusBadRequest, body: anthropicThirdPartyExtraUsageBody, want: true},
-		{name: "reworded", status: http.StatusBadRequest, body: `{"type":"error","error":{"message":"Requests from third party applications are now billed to extra usage."}}`, want: true},
-		{name: "top-level message 403", status: http.StatusForbidden, body: `{"message":"Third-party apps draw from your Extra Usage"}`, want: true},
-		{name: "credit balance is not third-party", status: http.StatusBadRequest, body: anthropicCreditBalanceBody},
-		{name: "extra usage alone", status: http.StatusBadRequest, body: `{"error":{"message":"Your extra usage limit is reached."}}`},
-		{name: "other 400", status: http.StatusBadRequest, body: `{"type":"error","error":{"type":"invalid_request_error","message":"messages: field required"}}`},
-		{name: "rate limit 429", status: http.StatusTooManyRequests, body: anthropicThirdPartyExtraUsageBody},
-		{name: "success is never read", status: http.StatusOK, body: anthropicThirdPartyExtraUsageBody},
+		{http.StatusBadRequest, anthropicThirdPartyExtraUsageBody, true},
+		{http.StatusTooManyRequests, anthropicThirdPartyExtraUsageBody, false},
+		{http.StatusBadRequest, anthropicCreditBalanceBody, false},
+		{http.StatusBadRequest, `{"error":{"message":"Your extra usage limit is reached."}}`, false},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			response := &http.Response{StatusCode: tc.status, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(tc.body))}
-			got, err := responseClaudeThirdPartyExtraUsage(response)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got != tc.want {
-				t.Fatalf("third-party extra usage = %v, want %v", got, tc.want)
-			}
-			body, err := io.ReadAll(response.Body)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if string(body) != tc.body {
-				t.Fatalf("body after inspection = %q, want it preserved", body)
-			}
-		})
+		response := &http.Response{StatusCode: tc.status, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(tc.body))}
+		got, err := responseClaudeThirdPartyExtraUsage(response)
+		if left, readErr := io.ReadAll(response.Body); got != tc.want || err != nil || readErr != nil || string(left) != tc.body {
+			t.Errorf("%d %s reads as %v (err %v), want %v; left of the body: %q", tc.status, tc.body, got, err, tc.want, left)
+		}
 	}
 	if claudeCreditExhaustedMessage([]byte(anthropicThirdPartyExtraUsageBody)) {
-		t.Fatal("the third-party refusal must not read as a spent API credit balance")
+		t.Error("the refusal reads as a spent API credit balance too")
 	}
 }
 

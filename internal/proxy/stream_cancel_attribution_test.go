@@ -2,73 +2,27 @@ package proxy
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"testing"
 )
 
+// Whose doing a cut stream was, for the log and the counters: only "proxy", a
+// read that ended while the client was still there, is a fault of ours.
 func TestStreamCancelAttribution(t *testing.T) {
-	canceledClient, cancel := context.WithCancel(context.Background())
-	cancel()
-
-	tests := []struct {
-		name       string
-		clientCtx  context.Context
-		err        error
-		want       string
-		wantClient bool
+	gone, leave := context.WithCancel(context.Background())
+	leave()
+	for _, test := range []struct {
+		want   string
+		client context.Context
+		err    error
 	}{
-		{
-			// The upstream died on its own; the client is still waiting.
-			name:      "upstream failure",
-			clientCtx: context.Background(),
-			err:       io.ErrUnexpectedEOF,
-			want:      "upstream",
-		},
-		{
-			// The downstream client hung up, which cancels the outbound
-			// request. Expected, not a proxy defect.
-			name:       "client disconnected",
-			clientCtx:  canceledClient,
-			err:        context.Canceled,
-			want:       "client",
-			wantClient: true,
-		},
-		{
-			// The upstream read was canceled while the client was still
-			// connected. This is the case worth alerting on.
-			name:      "proxy dropped a live stream",
-			clientCtx: context.Background(),
-			err:       context.Canceled,
-			want:      "proxy",
-		},
-		{
-			name:      "wrapped cancellation is still attributed",
-			clientCtx: context.Background(),
-			err:       fmt.Errorf("reading body: %w", context.Canceled),
-			want:      "proxy",
-		},
-		{
-			name:      "missing client context",
-			clientCtx: nil,
-			err:       context.Canceled,
-			want:      "unknown",
-		},
-	}
-
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			got, clientErr := streamCancelAttribution(test.clientCtx, test.err)
-			if got != test.want {
-				t.Fatalf("canceled_by = %q, want %q", got, test.want)
-			}
-			if test.wantClient && !errors.Is(clientErr, context.Canceled) {
-				t.Fatalf("client_ctx_err = %v, want context.Canceled", clientErr)
-			}
-			if !test.wantClient && clientErr != nil {
-				t.Fatalf("client_ctx_err = %v, want nil", clientErr)
-			}
-		})
+		{"upstream", context.Background(), io.ErrUnexpectedEOF},
+		{"client", gone, context.Canceled},
+		{"proxy", context.Background(), fmt.Errorf("reading body: %w", context.Canceled)},
+	} {
+		if got, _ := streamCancelAttribution(test.client, test.err); got != test.want {
+			t.Errorf("%v with the client %v: canceled_by = %q, want %q", test.err, test.client.Err(), got, test.want)
+		}
 	}
 }

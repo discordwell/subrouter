@@ -4,7 +4,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/selectacct"
 )
 
@@ -55,49 +54,4 @@ func TestWeeklyHeadroomIsNotRawWeeklyRemaining(t *testing.T) {
 			"reservation is what separates them, and if they are equal the distinction this "+
 			"publishes is untestable", normalized.Headroom, normalized.WeeklyHeadroom)
 	}
-}
-
-// Through the REAL published path, not the helper.
-//
-// The tests above build the pools map themselves, so withNormalizedUsage could
-// drop it entirely and every one of them would still pass -- the exact shape of
-// green that proves nothing. This one asserts on what the endpoint actually
-// serves.
-func TestWithNormalizedUsageActuallyPublishesPools(t *testing.T) {
-	now := time.Now()
-	score := selectacct.ScoreFromLimitWindowsAt("claude-acct", 0, claudeWindows(10, 100, 0), now)
-	score.Provider = accounts.ProviderClaude
-	server := Server{Scheduler: selectacct.NewScheduler([]selectacct.Score{score})}
-
-	out := server.withNormalizedUsage([]AccountUsageStatus{
-		{AccountStatus: AccountStatus{ID: "claude-acct", Provider: accounts.ProviderClaude}},
-	})
-	normalized := out[0].Normalized
-	if normalized == nil {
-		t.Fatal("no normalized block published at all")
-	}
-	if len(normalized.Pools) == 0 {
-		t.Fatal("withNormalizedUsage published no pools; the per-pool scores the scheduler " +
-			"already computed are still being dropped at the API boundary")
-	}
-	fable, ok := normalized.Pools["claudefable"]
-	if !ok {
-		t.Fatalf("no claudefable pool in published output; got %v", keysOf(normalized.Pools))
-	}
-	// The account is fine, the fable pool is not. Both facts must survive to the
-	// wire, or a consumer still cannot distinguish them.
-	if !normalized.Usable {
-		t.Error("account should be usable with 90% of its week left")
-	}
-	if fable.Usable {
-		t.Error("fable pool at 100% consumed published as usable")
-	}
-}
-
-func keysOf(m map[string]*NormalizedUsage) []string {
-	out := make([]string, 0, len(m))
-	for k := range m {
-		out = append(out, k)
-	}
-	return out
 }

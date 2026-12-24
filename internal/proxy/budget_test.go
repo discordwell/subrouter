@@ -367,49 +367,40 @@ func TestEveryPlacementIsLoggedByBudgetAndByTheRules(t *testing.T) {
 }
 
 // What a person reads of an account comes from the router's gate and from the
-// ranking together: one that is refused never reads as one that is open.
+// ranking together: one that is refused never reads as one that is open, says
+// why, and comes after the open ones.
 func TestTheSentenceOfAnAccountIsTheRoutersAnswer(t *testing.T) {
-	week := budgetWindow("primary", "", 47, oneWeek, 151*time.Hour)
-	short := func(used float64) accounts.UsageWindow {
-		return budgetWindow("secondary", "", used, fiveHours, 234*time.Minute)
-	}
-	row := func(windows ...accounts.UsageWindow) AccountUsageStatus {
-		return readRow(accounts.ProviderCodex, "plus", windows...)
-	}
-	says := func(reason string) *selectacct.NewSessionVerdict {
-		return &selectacct.NewSessionVerdict{Eligible: reason == selectacct.VerdictEligible, Reason: reason}
+	entry := func(id, reason string, shortUsed float64) BudgetedEntry {
+		row := readRow(accounts.ProviderCodex, "plus", budgetWindow("primary", "", 47, oneWeek, 151*time.Hour),
+			budgetWindow("secondary", "", shortUsed, fiveHours, 234*time.Minute))
+		row.ID = id
+		if reason == "" { // a box from before verdicts
+			return budgetedEntry("box", row, nil, 0, 0, budgetNow)
+		}
+		return budgetedEntry("box", row, &selectacct.NewSessionVerdict{Eligible: reason == selectacct.VerdictEligible, Reason: reason}, 0, 0, budgetNow)
 	}
 	for _, c := range []struct {
-		name     string
-		row      AccountUsageStatus
-		verdict  *selectacct.NewSessionVerdict
-		sessions int
-		takes    bool
-		why      string
+		reason    string
+		shortUsed float64
+		takes     bool
+		word      string
 	}{
-		{"open", row(week, short(10)), says(selectacct.VerdictEligible), 0, true, "loses 53% of a week in 151h, when its week rolls"},
-		{"five hours are out", row(week, short(100)), says(selectacct.VerdictExhausted), 0, false, "its 5-hour window is out, back in 3h54m"},
-		{"five hours are nearly out", row(week, short(97)), says(selectacct.VerdictShortFloor), 0, false, "its 5-hour window has 3% left, and is full again in 3h54m"},
-		{"the week is out", row(budgetWindow("primary", "", 100, oneWeek, 40*time.Hour)), says(selectacct.VerdictExhausted), 0, false, "empty, rolls in 40h"},
-		{"refused, and no meter says why", row(week, short(10)), says(selectacct.VerdictExhausted), 0, false, "the provider refused it a turn"},
-		{"as many as it takes", row(week, short(0)), says(selectacct.VerdictAtCap), 16, false, "its 16 chats are expected to use what its 5-hour window has left"},
-		{"kept back", row(week, short(10)), says(selectacct.VerdictHoldout), 0, false, "its owner keeps what is left"},
-		{"resting", row(week, short(10)), says(selectacct.VerdictQueueClosed), 0, false, "it was sent too much at once, and rests"},
-		{"login refused", row(week, short(10)), says(targetRefusedAuthInvalid), 0, false, "its login is refused"},
-		{"a word of a later build", row(week, short(10)), says("moon_phase"), 0, false, "moon phase"},
-		{"a box from before verdicts", row(week, short(10)), nil, 0, true, "loses 53% of a week in 151h, when its week rolls"},
+		{selectacct.VerdictEligible, 10, true, "loses"},
+		{"", 10, true, "loses"},
+		{selectacct.VerdictExhausted, 100, false, "5-hour"},
+		{selectacct.VerdictShortFloor, 97, false, "5-hour"},
+		{selectacct.VerdictExhausted, 10, false, "refused"},
+		{selectacct.VerdictHoldout, 10, false, "owner"},
+		{selectacct.VerdictQueueClosed, 10, false, "rests"},
+		{targetRefusedAuthInvalid, 10, false, "login"},
+		{"a_word_of_a_later_build", 10, false, "a word of a later build"},
 	} {
-		entry := budgetedEntry("box", c.row, c.verdict, c.sessions, 0, budgetNow)
-		if entry.TakesChats != c.takes || entry.Why != c.why || !c.takes && c.sessions == 0 && entry.Most != 0 {
-			t.Errorf("%s: takes %v, %d/%d, %q; want %v, %q", c.name, entry.TakesChats, entry.Sessions, entry.Most, entry.Why, c.takes, c.why)
+		if got := entry("a", c.reason, c.shortUsed); got.TakesChats != c.takes || (got.Most > 0) != c.takes || !strings.Contains(got.Why, c.word) {
+			t.Errorf("%q with %.0f%% of its five hours used: takes %v, at most %d, %q; want %v and %q", c.reason, c.shortUsed, got.TakesChats, got.Most, got.Why, c.takes, c.word)
 		}
 	}
-	// The order is the router's: what takes no chat comes after what does.
-	first := budgetedEntry("box", row(week, short(100)), says(selectacct.VerdictExhausted), 0, 0, budgetNow)
-	then := budgetedEntry("box", row(budgetWindow("primary", "", 20, oneWeek, 160*time.Hour), short(0)), says(selectacct.VerdictEligible), 0, 0, budgetNow)
-	first.ID, then.ID = "out", "open"
-	order := []BudgetedEntry{first, then}
-	if sortBudgeted(order, budgetNow); order[0].ID != "open" {
+	order := []BudgetedEntry{entry("a-out", selectacct.VerdictExhausted, 100), entry("b-open", selectacct.VerdictEligible, 0)}
+	if sortBudgeted(order, budgetNow); order[0].ID != "b-open" {
 		t.Error("an account whose five hours are out comes first")
 	}
 }

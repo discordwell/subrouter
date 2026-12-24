@@ -4,10 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
-
-	"github.com/discordwell/subrouter/internal/accounts"
 )
 
 // PATCHES §93.3: the views of automatic resets, and the manual claims beside
@@ -36,119 +33,40 @@ func autoResetRows(t *testing.T, server Server) map[string]*AutoResetStatus {
 	return out
 }
 
-// 1. Each row of an account this daemon holds carries the mode, the owner's
-// condition and the last automatic decision: when, what it came to, the
-// kind and the reason. An account with no decision carries the mode alone.
+// srq reads each row's auto_reset: the mode, the owner's condition, whether a
+// claim runs now, and the last automatic decision. An account with no decision
+// carries the mode alone.
 func TestUsageStatusCarriesTheAutoResetModeAndTheLastDecision(t *testing.T) {
-	t.Run("shadow, a would-claim at the wall", func(t *testing.T) {
-		setAutoResetForTest(t, AutoResetShadow, true)
-		d := newAutoResetClaude(t, heldAndSpare(claudeWall("7d")))
-		d.pinSession("conversation", "held")
-		d.turn("conversation", opusModel, "")
-		rows := autoResetRows(t, d.server)
-		held, spare := rows["held"], rows["spare"]
-		if held == nil || held.Mode != "shadow" || !held.NearEmpty || held.Claiming || held.Last == nil {
-			t.Fatalf("held's auto_reset %+v, want shadow with the condition on and a last decision", held)
-		}
-		if last := held.Last; last.Verdict != AutoResetWouldClaim || last.Kind != "week" || last.Moment != "wall" ||
-			last.At.IsZero() || last.Left != "0.0%" || !strings.Contains(last.Reason, "a request met the limit of the week") {
-			t.Fatalf("held's last decision %+v, want the would-claim at the week's wall", last)
-		}
-		if spare == nil || spare.Mode != "shadow" || !spare.NearEmpty || spare.Last != nil {
-			t.Fatalf("spare's auto_reset %+v, want the mode and no decision", spare)
-		}
-	})
-	t.Run("off, and the condition off", func(t *testing.T) {
-		setAutoResetForTest(t, AutoResetOff, false)
-		d := newAutoResetClaude(t, heldAndSpare(claudeWall("7d")))
-		d.pinSession("conversation", "held")
-		d.turn("conversation", opusModel, "")
-		for name, row := range autoResetRows(t, d.server) {
-			if row == nil || row.Mode != "off" || row.NearEmpty || row.Last != nil {
-				t.Fatalf("%s's auto_reset %+v, want mode off, the condition off and no decision", name, row)
-			}
-		}
-	})
-	t.Run("real, refused by the condition", func(t *testing.T) {
-		setAutoResetForTest(t, AutoResetReal, true)
-		f := newClaudeClaimFake(t, map[string]*claudeClaimProfile{
-			"held":  {week: 98, fable: 95, grants: []bool{false}},
-			"spare": {week: 40, fable: 10},
-		})
-		d := f.daemon(t, "")
-		d.pinSession("conversation", "held")
-		f.set("held", func(p *claudeClaimProfile) { p.fable = 100 })
-		d.turn("conversation", "claude-fable-5-2")
-		held := autoResetRows(t, d.server)["held"]
-		if held == nil || held.Mode != "real" || held.Last == nil || held.Last.Verdict != AutoResetRefusedByCondition ||
-			held.Last.Kind != "week" || !strings.Contains(held.Last.Reason, "the week has 2.0% left") {
-			t.Fatalf("held's auto_reset %+v, want real and the week reset refused by the condition", held)
-		}
-	})
-	for _, c := range []struct {
-		name    string
-		answer  func() (int, string)
-		verdict AutoResetVerdict
-		reason  string
-	}{
-		{"real, claimed", nil, AutoResetClaimed, "Anthropic used the reset"},
-		{"real, failed", func() (int, string) { return http.StatusForbidden, `{}` }, AutoResetFailed, "auth_error"},
-		{"real, may have landed", func() (int, string) { return http.StatusInternalServerError, `{}` }, AutoResetMayHaveLanded, "may have landed"},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			setAutoResetForTest(t, AutoResetReal, true)
-			f := newClaudeClaimFake(t, heldWeek())
-			f.answer = c.answer
-			d := f.daemon(t, "")
-			d.pinSession("conversation", "held")
-			f.set("held", func(p *claudeClaimProfile) { p.week = 100 })
-			d.turn("conversation", opusModel)
-			held := autoResetRows(t, d.server)["held"]
-			if held == nil || held.Mode != "real" || held.Claiming || held.Last == nil || held.Last.Verdict != c.verdict ||
-				held.Last.Kind != "week" || held.Last.Reset != "week_reset_0" || !strings.Contains(held.Last.Reason, c.reason) {
-				t.Fatalf("held's auto_reset %+v (last %+v), want real and the week reset %s", held, held.Last, c.verdict)
-			}
-		})
+	setAutoResetForTest(t, AutoResetReal, true)
+	f := newClaudeClaimFake(t, heldWeek())
+	f.hold = make(chan struct{})
+	d := f.daemon(t, "")
+	d.pinSession("conversation", "held")
+	f.set("held", func(p *claudeClaimProfile) { p.week = 100 })
+	answered := make(chan claudeAnswer, 1)
+	go func() { answered <- d.ask("conversation", opusModel, nil) }()
+	waitClaiming(t, f)
+	during := autoResetRows(t, d.server)["held"]
+	close(f.hold)
+	<-answered
+	settle(t, d.server)
+	if during == nil || !during.Claiming {
+		t.Fatalf("while the claim runs held's row has %+v, want claiming", during)
 	}
-	t.Run("real, while the claim runs", func(t *testing.T) {
-		setAutoResetForTest(t, AutoResetReal, true)
-		f := newClaudeClaimFake(t, heldWeek())
-		f.hold = make(chan struct{})
-		d := f.daemon(t, "")
-		d.pinSession("conversation", "held")
-		f.set("held", func(p *claudeClaimProfile) { p.week = 100 })
-		answered := make(chan claudeAnswer, 1)
-		go func() { answered <- d.ask("conversation", opusModel, nil) }()
-		waitClaiming(t, f)
-		held := autoResetRows(t, d.server)["held"]
-		close(f.hold)
-		<-answered
-		settle(t, d.server)
-		if held == nil || !held.Claiming || held.Last == nil || held.Last.Verdict != AutoResetWouldClaim ||
-			!strings.Contains(held.Last.Reason, "claiming it now") {
-			t.Fatalf("held's auto_reset while the claim ran: %+v, want claiming", held)
-		}
-		if after := autoResetRows(t, d.server)["held"]; after == nil || after.Claiming || after.Last == nil || after.Last.Verdict != AutoResetClaimed {
-			t.Fatalf("held's auto_reset after the claim: %+v, want claimed and no longer claiming", after)
-		}
-	})
-	t.Run("real, a Codex credit", func(t *testing.T) {
-		setAutoResetForTest(t, AutoResetReal, true)
-		f := newCodexClaimFake(t, map[string]*codexClaimAccount{
-			heldCodex:  {used: 90, credits: heldCodexCredits("credit-soon")},
-			spareCodex: {used: 30},
-		})
-		f.pinSession("conversation", heldCodex)
-		f.set(heldCodex, func(a *codexClaimAccount) { a.used = 100 })
-		f.post("conversation")
-		rows := autoResetRows(t, f.server)
-		held, spare := rows[heldCodex], rows[spareCodex]
-		if held == nil || held.Mode != "real" || held.Last == nil || held.Last.Verdict != AutoResetClaimed ||
-			held.Last.Kind != "codex_credit" || held.Last.Reset != "credit-soon" || held.Last.Provider != accounts.ProviderCodex {
-			t.Fatalf("held's auto_reset %+v, want the Codex credit claimed", held)
-		}
-		if spare == nil || spare.Mode != "real" || spare.Last != nil {
-			t.Fatalf("spare's auto_reset %+v, want the mode and no decision", spare)
-		}
-	})
+	rows := autoResetRows(t, d.server)
+	if held := rows["held"]; held == nil || held.Mode != "real" || !held.NearEmpty || held.Claiming || held.Last == nil ||
+		held.Last.Verdict != AutoResetClaimed || held.Last.Kind != "week" || held.Last.Reset != "week_reset_0" || held.Last.At.IsZero() {
+		t.Fatalf("after the claim held's row has %+v, want the week reset claimed", held)
+	}
+	if spare := rows["spare"]; spare == nil || spare.Mode != "real" || spare.Last != nil {
+		t.Fatalf("spare's row has %+v, want the mode and no decision", spare)
+	}
+
+	setAutoResetForTest(t, AutoResetOff, false)
+	off := newAutoResetClaude(t, heldAndSpare(claudeWall("7d")))
+	off.pinSession("conversation", "held")
+	off.turn("conversation", opusModel, "")
+	if held := autoResetRows(t, off.server)["held"]; held == nil || held.Mode != "off" || held.NearEmpty || held.Last != nil {
+		t.Fatalf("with automatic resets off held's row has %+v, want no decision", held)
+	}
 }

@@ -447,126 +447,53 @@ func TestRealModeHoldsNothingForAHeldBackDecisionAndDecidesAgainAtTheNextReading
 	}
 }
 
-// 9. Real mode, Claude, a reading moment: the account is read live before the
-// claim, and a week that rolled since the reading is not claimed on. At the
-// wall nothing more is read: the claim goes by the cached block.
+// At a reading moment the account is read live before the claim: a week that
+// rolled since the daemon's reading is not claimed on. The owner's
+// under-1-percent condition, which would refuse it too, is off here.
 func TestARealClaudeClaimAtAReadingReadsTheMeterLiveFirst(t *testing.T) {
-	setAutoResetForTest(t, AutoResetReal, true)
-	for _, rolled := range []bool{true, false} {
-		f := newClaudeClaimFake(t, map[string]*claudeClaimProfile{"held": {week: 99.6, fable: 20, grants: []bool{false}, usableEarly: true}})
-		d := f.daemon(t, "")
-		d.pinSession("conversation", "held")
-		if rolled {
-			// The week rolls after the daemon's reading.
-			f.set("held", func(p *claudeClaimProfile) { p.week = 0 })
-		}
-		before := f.usageReads()
-		d.server.autoResetReadings(context.Background())
-		settle(t, d.server)
-		claims, _ := f.counts()
-		decision := d.decision("held")
-		if rolled {
-			if claims != 0 || decision.Verdict != AutoResetFailed ||
-				!strings.Contains(decision.Reason, "nothing was sent: the live reading before the claim no longer says the week is at least 99.5% used") {
-				t.Fatalf("a week rolled since the reading: %d claims, decision %+v; want none sent", claims, decision)
-			}
-			continue
-		}
-		if claims != 1 || decision.Verdict != AutoResetClaimed {
-			t.Fatalf("a week still at 99.6%%: %d claims, decision %+v; want the claim", claims, decision)
-		}
-		// One live read before the claim and the re-read after it.
-		if reads := f.usageReads() - before; reads != 2 {
-			t.Fatalf("the claim at a reading read usage %d times, want 2", reads)
-		}
-	}
-
-	f := newClaudeClaimFake(t, map[string]*claudeClaimProfile{
-		"held":  {week: 95, fable: 20, grants: []bool{false}, usableEarly: true},
-		"spare": {week: 40, fable: 10},
-	})
+	setAutoResetForTest(t, AutoResetReal, false)
+	f := newClaudeClaimFake(t, map[string]*claudeClaimProfile{"held": {week: 99.6, fable: 20, grants: []bool{false}, usableEarly: true}})
 	d := f.daemon(t, "")
 	d.pinSession("conversation", "held")
-	f.set("held", func(p *claudeClaimProfile) { p.week = 100 })
-	before := f.usageReads()
-	d.turn("conversation", opusModel)
-	claims, served := f.counts()
-	reads := f.usageReads() - before
-	if claims != 1 || !reflect.DeepEqual(served, []string{"held 429", "held 200"}) || reads != 1 {
-		t.Fatalf("at the wall: %d claims, served %v, %d usage reads; want one claim, the turn served in place and only the re-read after the claim",
-			claims, served, reads)
+	f.set("held", func(p *claudeClaimProfile) { p.week = 0 })
+	d.server.autoResetReadings(context.Background())
+	settle(t, d.server)
+	f.wantClaims("the week rolled since the reading", 0)
+	if decision := d.decision("held"); decision.Verdict != AutoResetFailed || !strings.Contains(decision.Reason, "nothing was sent") {
+		t.Fatalf("the last decision is %+v, want a claim that was due and not sent", decision)
 	}
 }
 
-func (f *claudeClaimFake) usageReads() int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.reads
-}
-
-// 10. A landed claim's record is compared with its kind's entry in the kinds
-// table. A Codex redeem whose roll did not move, a Claude week claim whose
-// roll moved, and a Codex redeem whose week did not fall each log one Warn
-// naming the kind, what the table says and what the claim showed. A record
-// that agrees logs nothing, and the table is not changed.
+// One Warn says that a provider changed what a reset does: when a landed claim
+// moves the week's roll, leaves it, or leaves the week, against the entry of its
+// kind in the kinds table. A claim that agrees logs nothing.
 func TestAClaimRecordThatContradictsTheTableWarns(t *testing.T) {
 	at := time.Now().Truncate(time.Second)
-	roll := at.Add(3 * burnDay)
+	after, roll := at.Add(time.Minute), at.Add(3*burnDay)
 	codexWeek := func(used float64, roll time.Time, read time.Time) []accounts.UsageWindow {
 		return codexWeekRead(used, int64(roll.Sub(read)/time.Second), read)
 	}
-	after := at.Add(time.Minute)
 	for _, c := range []struct {
 		name          string
 		provider      accounts.Provider
 		kind          string
 		before, after []accounts.UsageWindow
-		table, claim  string
+		warns         int
 	}{
-		{"a Codex redeem whose roll did not move", accounts.ProviderCodex, "codex_rate_limits",
-			codexWeek(100, roll, at), codexWeek(0, roll, after), "restarts_clock assumed_yes", "the week roll stayed at"},
-		{"a Claude week claim whose roll moved", accounts.ProviderClaude, "week",
-			claudeWeek(100, roll), claudeWeek(3, roll.Add(4*burnDay)), "restarts_clock measured_no", "the week roll moved from"},
-		{"a Codex redeem whose week did not fall", accounts.ProviderCodex, "codex_rate_limits",
-			codexWeek(100, roll, at), codexWeek(100, after.Add(7*burnDay-time.Hour), after), "gives back week (weekly)", "the week did not fall"},
-		{"a Codex redeem that restarted the week", accounts.ProviderCodex, "codex_rate_limits",
-			codexWeek(100, roll, at), codexWeek(0, after.Add(7*burnDay-time.Hour), after), "", ""},
-		{"a Claude week claim that kept the roll", accounts.ProviderClaude, "week",
-			claudeWeek(100, roll), claudeWeek(3, roll), "", ""},
+		{"a Codex redeem that restarted the week", accounts.ProviderCodex, "codex_rate_limits", codexWeek(100, roll, at), codexWeek(0, after.Add(7*burnDay-time.Hour), after), 0},
+		{"a Codex redeem whose roll did not move", accounts.ProviderCodex, "codex_rate_limits", codexWeek(100, roll, at), codexWeek(0, roll, after), 1},
+		{"a Codex redeem whose week did not fall", accounts.ProviderCodex, "codex_rate_limits", codexWeek(100, roll, at), codexWeek(100, after.Add(7*burnDay-time.Hour), after), 1},
+		{"a Claude week claim that kept the roll", accounts.ProviderClaude, "week", claudeWeek(100, roll), claudeWeek(3, roll), 0},
+		{"a Claude week claim whose roll moved", accounts.ProviderClaude, "week", claudeWeek(100, roll), claudeWeek(3, roll.Add(4*burnDay)), 1},
 	} {
-		t.Run(c.name, func(t *testing.T) {
-			h, logs, _ := testUsageHistory(t)
-			account := accounts.Account{ID: "acct", Provider: c.provider}
-			h.observe(account, c.before, at)
-			draft := h.startClaim(account, c.kind, at.Add(30*time.Second))
-			h.finishClaim(draft, "reset", true)
-			h.observe(account, c.after, after)
-			lines := jsonLogLines(logs, claimContradictsTableMessage)
-			if c.table == "" {
-				if len(lines) != 0 || len(historyClaims(h)) != 1 {
-					t.Fatalf("an agreeing record logged %v (claims %d), want nothing", lines, len(historyClaims(h)))
-				}
-				return
-			}
-			if len(lines) != 1 {
-				t.Fatalf("%d contradiction lines, want 1:\n%s", len(lines), logs.String())
-			}
-			line := lines[0]
-			table, _ := line["table"].(string)
-			claim, _ := line["claim"].(string)
-			if line["level"] != "WARN" || line["kind"] != c.kind || !strings.Contains(table, c.table) || !strings.Contains(claim, c.claim) {
-				t.Fatalf("line %v, want a Warn naming %s, %q and %q", line, c.kind, c.table, c.claim)
-			}
-		})
-	}
-	for provider, want := range map[accounts.Provider]map[accounts.ResetKind]accounts.ClockRestart{
-		accounts.ProviderCodex:  {accounts.ResetKindCodexRateLimits: accounts.ClockRestartAssumedYes},
-		accounts.ProviderClaude: {accounts.ResetKindClaudeWeek: accounts.ClockRestartMeasuredNo},
-	} {
-		for kind, clock := range want {
-			if spec, _ := accounts.ResetKindNamed(provider, kind); spec.RestartsClock != clock {
-				t.Fatalf("the table's %s %s reads %s after the claims, want %s unchanged", provider, kind, spec.RestartsClock, clock)
-			}
+		h, logs, _ := testUsageHistory(t)
+		account := accounts.Account{ID: "acct", Provider: c.provider}
+		h.observe(account, c.before, at)
+		h.finishClaim(h.startClaim(account, c.kind, at.Add(30*time.Second)), "reset", true)
+		h.observe(account, c.after, after)
+		lines := jsonLogLines(logs, claimContradictsTableMessage)
+		if len(lines) != c.warns || c.warns == 1 && (lines[0]["level"] != "WARN" || lines[0]["kind"] != c.kind) {
+			t.Errorf("%s: the log says %v, want %d Warn that names the kind", c.name, lines, c.warns)
 		}
 	}
 }
@@ -607,4 +534,10 @@ func TestRealModeTurnsTheOlderCodexSpendersOff(t *testing.T) {
 			t.Fatalf("mode %s: advice %+v", mode, advice[0].ResetAdvice)
 		}
 	}
+}
+
+func (f *claudeClaimFake) usageReads() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.reads
 }

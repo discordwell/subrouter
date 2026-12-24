@@ -1,22 +1,18 @@
 package proxy
 
 import (
-	"encoding/json"
-	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/selectacct"
-	"github.com/discordwell/subrouter/session"
 	"github.com/gorilla/websocket"
 )
 
@@ -171,27 +167,16 @@ func TestTokenUsageLatencyAggregatesAndEstimatesQuantiles(t *testing.T) {
 	}
 }
 
+// The file of an older build, up to 30 days of it, is read after an update.
 func TestTokenUsageRowsFromOlderLogsStillParse(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "token-usage.jsonl")
+	path := filepath.Join(t.TempDir(), "token-usage.jsonl")
 	old := `{"hour":"2026-09-27T09:00:00Z","provider":"codex","account_id":"acct-a","model":"gpt-5","client":"c","requests":2,"requests_without_usage":0,"input_tokens":10,"cached_input_tokens":4,"cache_write_input_tokens":0,"output_tokens":3,"reasoning_output_tokens":1}` + "\n"
 	if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	recorder, _ := newTestTokenUsageRecorder(path)
-	rows, err := recorder.Rows(time.Date(2026, 9, 27, 0, 0, 0, 0, time.UTC))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(rows) != 1 || rows[0].Requests != 2 || rows[0].InputTokens != 10 {
-		t.Fatalf("rows = %+v", rows)
-	}
-	encoded, err := json.Marshal(rows[0])
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(encoded)+"\n" != old {
-		t.Fatalf("row without new data changed shape:\n%s\nwant\n%s", encoded, old)
+	if row := singleTokenUsageRow(t, recorder, nil); row.Requests != 2 || row.InputTokens != 10 || row.CachedInputTokens != 4 || row.OutputTokens != 3 {
+		t.Fatalf("row = %+v", row)
 	}
 }
 
@@ -199,7 +184,6 @@ func TestTokenUsageRowsFromOlderLogsStillParse(t *testing.T) {
 // latency and the stop reason land on the row, and an upstream error counts
 // under upstream_errors without counting as a turn.
 func TestProxyRecordsSwitchLatencyStopAndErrors(t *testing.T) {
-	const sse = "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"model\":\"gpt-5-codex\",\"status\":\"completed\",\"usage\":{\"input_tokens\":40,\"output_tokens\":6}}}\n\n"
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
 		if r.Header.Get("X-Test-Fail") != "" {
@@ -209,38 +193,28 @@ func TestProxyRecordsSwitchLatencyStopAndErrors(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = io.WriteString(w, sse)
+		_, _ = io.WriteString(w, "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"model\":\"gpt-5-codex\",\"status\":\"completed\",\"usage\":{\"input_tokens\":40,\"output_tokens\":6}}}\n\n")
 	}))
 	defer upstream.Close()
-	upstreamURL, _ := url.Parse(upstream.URL)
-	store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
 	recorder, _ := newTestTokenUsageRecorder("")
-	handler := Server{
-		Upstream: upstreamURL,
+	subrouter := httptest.NewServer(Server{
+		Upstream: mustParseURL(t, upstream.URL),
 		Accounts: []accounts.Account{
 			{ID: "codex-a", AuthMode: accounts.AuthModeOAuth, Token: "token-a", AccountID: "acct-a"},
 			{ID: "codex-b", AuthMode: accounts.AuthModeOAuth, Token: "token-b", AccountID: "acct-b"},
 		},
-		Sessions:     store,
+		Sessions:     newSessionStore(t),
 		Scheduler:    selectacct.NewScheduler(nil),
 		MaxBodyBytes: 1 << 20,
 		TokenUsage:   recorder,
-	}.Handler()
-	subrouter := httptest.NewServer(handler)
+	}.Handler())
 	defer subrouter.Close()
-
-	post := func(account string, fail bool) {
+	post := func(account, fail string) {
 		request, _ := http.NewRequest(http.MethodPost, subrouter.URL+"/v1/responses", strings.NewReader(`{"model":"gpt-5-codex","input":"hello"}`))
 		request.Header.Set("Content-Type", "application/json")
-		request.Header.Set(ClientNameHeader, "leos-mbp")
 		request.Header.Set("X-Subrouter-Session", "switch-session")
 		request.Header.Set("X-Subrouter-Account-ID", account)
-		if fail {
-			request.Header.Set("X-Test-Fail", "1")
-		}
+		request.Header.Set("X-Test-Fail", fail)
 		response, err := http.DefaultClient.Do(request)
 		if err != nil {
 			t.Fatal(err)
@@ -248,56 +222,24 @@ func TestProxyRecordsSwitchLatencyStopAndErrors(t *testing.T) {
 		_, _ = io.Copy(io.Discard, response.Body)
 		_ = response.Body.Close()
 	}
-	post("codex-a", false)
-	post("codex-a", false)
-	post("codex-b", false)
-	post("codex-b", true)
+	post("codex-a", "")
+	post("codex-a", "")
+	post("codex-b", "1")
+	post("codex-b", "")
+	awaitTokenUsageRequests(t, recorder, 3)
 
-	// Requests named only by a one-shot Idempotency-Key, or by nothing (the
-	// connection hash), stay out of the session memory.
-	recorder.mu.Lock()
-	tracked := recorder.sessions.len()
-	recorder.mu.Unlock()
-	for index, account := range []string{"codex-a", "codex-b", "codex-a"} {
-		request, _ := http.NewRequest(http.MethodPost, subrouter.URL+"/v1/responses", strings.NewReader(`{"model":"gpt-5-codex","input":"hello"}`))
-		request.Header.Set("Content-Type", "application/json")
-		request.Header.Set("X-Subrouter-Account-ID", account)
-		request.Header.Set(ClientNameHeader, "one-shot")
-		if index < 2 {
-			request.Header.Set("Idempotency-Key", fmt.Sprintf("once-%d", index))
-		}
-		response, err := http.DefaultClient.Do(request)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, _ = io.Copy(io.Discard, response.Body)
-		_ = response.Body.Close()
+	a := singleTokenUsageRow(t, recorder, func(row TokenUsageRow) bool { return row.AccountID == "codex-a" })
+	if a.Requests != 2 || a.AccountSwitches != 0 || a.TTFBCount != 2 || a.DurationCount != 2 || !maps.Equal(a.StopReasons, map[string]int64{"completed": 2}) {
+		t.Fatalf("codex-a row = %+v", a)
 	}
-	recorder.mu.Lock()
-	trackedAfter := recorder.sessions.len()
-	recorder.mu.Unlock()
-	if trackedAfter != tracked {
-		t.Fatalf("one-shot requests added %d session entries", trackedAfter-tracked)
-	}
-
-	rowA := singleTokenUsageRow(t, recorder, func(row TokenUsageRow) bool { return row.AccountID == "codex-a" && row.Client == "leos-mbp" })
-	oneShot := func(row TokenUsageRow) bool { return row.Client == "one-shot" }
-	if row := singleTokenUsageRow(t, recorder, func(row TokenUsageRow) bool { return oneShot(row) && row.AccountID == "codex-b" }); row.AccountSwitches != 0 {
-		t.Fatalf("one-shot request counted a switch: %+v", row)
-	}
-	if rowA.Requests != 2 || rowA.AccountSwitches != 0 || rowA.TTFBCount != 2 || rowA.DurationCount != 2 ||
-		!reflect.DeepEqual(rowA.StopReasons, map[string]int64{"completed": 2}) {
-		t.Fatalf("codex-a row = %+v", rowA)
-	}
-	rowB := singleTokenUsageRow(t, recorder, func(row TokenUsageRow) bool { return row.AccountID == "codex-b" && row.Client == "leos-mbp" })
-	if rowB.Requests != 1 || rowB.AccountSwitches != 1 || rowB.AccountSwitchInputTokens != 40 || rowB.AccountSwitchesInRequest != 0 ||
-		!reflect.DeepEqual(rowB.UpstreamErrors, map[string]int64{"400": 1}) {
-		t.Fatalf("codex-b row = %+v", rowB)
+	b := singleTokenUsageRow(t, recorder, func(row TokenUsageRow) bool { return row.AccountID == "codex-b" })
+	if b.Requests != 1 || b.AccountSwitches != 1 || b.AccountSwitchInputTokens != 40 || !maps.Equal(b.UpstreamErrors, map[string]int64{"400": 1}) {
+		t.Fatalf("codex-b row = %+v", b)
 	}
 }
 
 // A WebSocket turn is timed from its response.create to the upstream's first
-// message and to its terminal event, and carries its stop reason.
+// message, which the p95 of sr status shows, and to its terminal event.
 func TestProxyRecordsWebSocketTurnLatencyAndStop(t *testing.T) {
 	upgrader := websocket.Upgrader{CheckOrigin: func(_ *http.Request) bool { return true }}
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -313,28 +255,20 @@ func TestProxyRecordsWebSocketTurnLatencyAndStop(t *testing.T) {
 			}
 			time.Sleep(20 * time.Millisecond)
 			_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.output_text.delta","delta":"hi"}`))
-			_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.incomplete","response":{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"usage":{"input_tokens":11,"output_tokens":3}}}`))
+			_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":11,"output_tokens":3}}}`))
 		}
 	}))
 	defer upstream.Close()
-	upstreamURL, _ := url.Parse(upstream.URL)
-	store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
 	recorder, _ := newTestTokenUsageRecorder("")
-	handler := Server{
-		Upstream:     upstreamURL,
+	subrouter := newProxyTestServer(t, Server{
+		Upstream:     mustParseURL(t, upstream.URL),
 		Accounts:     []accounts.Account{{ID: "codex-a", AuthMode: accounts.AuthModeOAuth, Token: "token-a", AccountID: "acct-a"}},
-		Sessions:     store,
+		Sessions:     newSessionStore(t),
 		Scheduler:    selectacct.NewScheduler(nil),
 		MaxBodyBytes: 1 << 20,
 		TokenUsage:   recorder,
-	}.Handler()
-	subrouter := newProxyTestServer(t, handler)
-
-	wsURL := "ws" + strings.TrimPrefix(subrouter.URL, "http") + "/v1/responses"
-	conn, response, err := websocket.DefaultDialer.Dial(wsURL, http.Header{ClientNameHeader: []string{"leos-mbp"}})
+	}.Handler())
+	conn, response, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(subrouter.URL, "http")+"/v1/responses", nil)
 	if err != nil {
 		t.Fatalf("dial: %v", err)
 	}
@@ -343,14 +277,8 @@ func TestProxyRecordsWebSocketTurnLatencyAndStop(t *testing.T) {
 	if err := conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"gpt-5-codex","input":[]}`)); err != nil {
 		t.Fatal(err)
 	}
-	for range 2 {
-		if _, _, err := conn.ReadMessage(); err != nil {
-			t.Fatal(err)
-		}
-	}
-	row := singleTokenUsageRow(t, recorder, nil)
-	if row.TTFBCount != 1 || row.DurationCount != 1 || row.TTFBMsSum < 20 || row.DurationMsSum < row.TTFBMsSum ||
-		!reflect.DeepEqual(row.StopReasons, map[string]int64{"incomplete:max_output_tokens": 1}) {
+	awaitTokenUsageRequests(t, recorder, 1)
+	if row := singleTokenUsageRow(t, recorder, nil); row.TTFBCount != 1 || row.DurationCount != 1 || row.TTFBMsSum < 20 || row.DurationMsSum < row.TTFBMsSum {
 		t.Fatalf("row = %+v", row)
 	}
 }

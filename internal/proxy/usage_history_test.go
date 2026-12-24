@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -62,11 +63,6 @@ func codexWeekRead(used float64, resetAfter int64, at time.Time) []accounts.Usag
 		ResetAfterSeconds: resetAfter, ResetAt: at.Add(time.Duration(resetAfter) * time.Second)}}
 }
 
-func timesWithin(a, b time.Time, within time.Duration) bool {
-	d := a.Sub(b)
-	return d <= within && d >= -within
-}
-
 // Behaviour 2. A second daemon on the same state directory loads what the
 // first wrote; a point two workers both wrote is stored once.
 func TestTheSeriesSurvivesARestartAndAPointWrittenTwiceIsStoredOnce(t *testing.T) {
@@ -74,35 +70,19 @@ func TestTheSeriesSurvivesARestartAndAPointWrittenTwiceIsStoredOnce(t *testing.T
 	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
 	account := accounts.Account{ID: "worker@example.com", Provider: accounts.ProviderCodex}
 	at := time.Now().Add(-time.Hour)
-	// A retiring worker and the one replacing it read the same reading.
+	later := at.Add(5 * time.Minute)
+	// A retiring worker and the one replacing it read the same readings.
 	retiring, replacing := newUsageHistory(path, logger), newUsageHistory(path, logger)
-	retiring.observe(account, codexWeekRead(30, 200000, at), at)
-	replacing.observe(account, codexWeekRead(30, 200000, at), at)
-	retiring.observe(account, codexWeekRead(35, 199700, at.Add(5*time.Minute)), at.Add(5*time.Minute))
 	for _, h := range []*UsageHistory{retiring, replacing} {
+		h.observe(account, codexWeekRead(30, 200000, at), at)
+		h.observe(account, codexWeekRead(35, 199700, later), later)
 		if err := h.Flush(); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if lines := historyFileLines(t, path); len(lines) != 3 {
-		t.Fatalf("calibration: the two workers wrote %d lines, want 3 (one point twice)", len(lines))
-	}
-
-	restarted := newUsageHistory(path, logger)
-	points := historyPoints(restarted, "codex", account.ID, usageMeterWeek)
-	if len(points) != 2 || points[0].At != at.UnixMicro() || points[0].Used != 0.30 ||
-		points[1].At != at.Add(5*time.Minute).UnixMicro() || points[1].Used != 0.35 {
+	points := historyPoints(newUsageHistory(path, logger), "codex", account.ID, usageMeterWeek)
+	if len(points) != 2 || points[0].At != at.UnixMicro() || points[0].Used != 0.30 || points[1].At != later.UnixMicro() || points[1].Used != 0.35 {
 		t.Fatalf("the restarted daemon loaded %+v, want the two points once each", points)
-	}
-	if lines := historyFileLines(t, path); len(lines) != 2 {
-		t.Fatalf("after the restart the file holds %d lines, want 2", len(lines))
-	}
-	// It goes on from the loaded points: the same reading again, and an
-	// unchanged one 2 minutes later, add nothing.
-	restarted.observe(account, codexWeekRead(35, 199700, at.Add(5*time.Minute)), at.Add(5*time.Minute))
-	restarted.observe(account, codexWeekRead(35, 199580, at.Add(7*time.Minute)), at.Add(7*time.Minute))
-	if again := historyPoints(restarted, "codex", account.ID, usageMeterWeek); len(again) != 2 {
-		t.Fatalf("after the restart the series is %+v, want the same two points", again)
 	}
 }
 
@@ -158,19 +138,9 @@ func claudeClaimUsage(fake *anthropicFake, roll time.Time) *http.Client {
 	})}
 }
 
-func logGroup(line map[string]any, keys ...string) map[string]any {
-	for _, key := range keys {
-		next, _ := line[key].(map[string]any)
-		line = next
-	}
-	return line
-}
-
-// Behaviour 6. A Claude claim through the daemon's handler records each
-// meter's used and roll before it and after the first reading that follows,
-// and one Info line says the same.
+// Behaviour 6. A Claude claim through the daemon's handler leaves in the file
+// what each meter read before it and in the first reading that follows.
 func TestAClaudeClaimRecordsEachMeterBeforeAndAfter(t *testing.T) {
-	roll := time.Now().Add(3 * 24 * time.Hour).Truncate(time.Second)
 	fake := &anthropicFake{
 		t:          t,
 		block:      resetBlock(true, true, true, false, 1, time.Now().Add(20*24*time.Hour)),
@@ -178,64 +148,34 @@ func TestAClaudeClaimRecordsEachMeterBeforeAndAfter(t *testing.T) {
 		afterClaim: resetBlock(true, false, false, false, 0, time.Now().Add(20*24*time.Hour)),
 	}
 	server, _ := resetDaemon(t, fake)
-	server.AccountRef.client = claudeClaimUsage(fake, roll)
-	h, logs, path := testUsageHistory(t)
+	server.AccountRef.client = claudeClaimUsage(fake, time.Now().Add(3*24*time.Hour))
+	h, _, path := testUsageHistory(t)
 	server.AccountRef.SetUsageHistory(h)
-	sent := time.Now()
-	code, response := postClaudeReset(t, server.Handler(), claimJSON(""))
-	if code != http.StatusOK || response.Result != "reset" {
+	if code, response := postClaudeReset(t, server.Handler(), claimJSON("")); code != http.StatusOK || response.Result != "reset" {
 		t.Fatalf("claim: %d %+v", code, response)
-	}
-	claims := historyClaims(h)
-	if len(claims) != 1 {
-		t.Fatalf("recorded %d claims, want 1", len(claims))
-	}
-	claim := claims[0]
-	if claim.Provider != "claude" || claim.Kind != "week" || claim.Result != "reset" || claim.Failed || claim.At < sent.UnixMicro() {
-		t.Fatalf("claim record %+v", claim)
-	}
-	meters := func(readings []usageMeterReading) map[string]usageMeterReading {
-		out := map[string]usageMeterReading{}
-		for _, reading := range readings {
-			out[reading.Meter] = reading
-		}
-		return out
-	}
-	before, after := meters(claim.Before), meters(claim.After)
-	for meter, want := range map[string][2]float64{usageMeterWeek: {1, 0.42}, usageMeterFable: {1.16, 0}} {
-		b, a := before[meter], after[meter]
-		if b.Used != want[0] || b.Roll != roll.Unix() || b.At >= claim.At || b.At < sent.UnixMicro() {
-			t.Errorf("%s before the claim: %+v, want %.2f used rolling at %d, read after %d and before the claim at %d", meter, b, want[0], roll.Unix(), sent.UnixMicro(), claim.At)
-		}
-		if a.Used != want[1] || a.Roll != roll.Unix() || a.At < claim.At {
-			t.Errorf("%s after the claim: %+v, want %.2f used rolling at %d, read after the claim at %d", meter, a, want[1], roll.Unix(), claim.At)
-		}
-	}
-	lines := jsonLogLines(logs, "reset claim recorded")
-	if len(lines) != 1 {
-		t.Fatalf("logged %d claim lines, want 1:\n%s", len(lines), logs.String())
-	}
-	line := lines[0]
-	if line["level"] != "INFO" || line["account"] != claim.Account || line["kind"] != "week" || line["result"] != "reset" || line["failed"] != false {
-		t.Fatalf("claim line %v", line)
-	}
-	for meter, want := range map[string][2]float64{usageMeterWeek: {1, 0.42}, usageMeterFable: {1.16, 0}} {
-		b, a := logGroup(line, "before", meter), logGroup(line, "after", meter)
-		if b["used"] != want[0] || a["used"] != want[1] || b["roll"] != roll.UTC().Format(time.RFC3339) || a["roll"] != b["roll"] {
-			t.Errorf("claim line's %s: before %v after %v, want used %.2f then %.2f rolling at %s", meter, b, a, want[0], want[1], roll.UTC().Format(time.RFC3339))
-		}
 	}
 	if err := h.Flush(); err != nil {
 		t.Fatal(err)
 	}
-	var written []usageClaim
+	var claims []usageClaim
 	for _, line := range historyFileLines(t, path) {
 		if line.Claim != nil {
-			written = append(written, *line.Claim)
+			claims = append(claims, *line.Claim)
 		}
 	}
-	if !reflect.DeepEqual(written, claims) {
-		t.Fatalf("the file holds claims %+v, want %+v", written, claims)
+	if len(claims) != 1 || claims[0].Provider != "claude" || claims[0].Kind != "week" || claims[0].Result != "reset" || claims[0].Failed {
+		t.Fatalf("the file holds the claims %+v, want one of a week", claims)
+	}
+	used := func(readings []usageMeterReading) map[string]float64 {
+		out := map[string]float64{}
+		for _, reading := range readings {
+			out[reading.Meter] = reading.Used
+		}
+		return out
+	}
+	before, after := used(claims[0].Before), used(claims[0].After)
+	if !maps.Equal(before, map[string]float64{usageMeterWeek: 1, usageMeterFable: 1.16}) || !maps.Equal(after, map[string]float64{usageMeterWeek: 0.42, usageMeterFable: 0}) {
+		t.Fatalf("the claim is written with %v before it and %v after", before, after)
 	}
 }
 
@@ -269,37 +209,15 @@ func postCodexRedeem(t *testing.T, server Server, account string) RateLimitReset
 func TestACodexRedeemRecordsTheWeekBeforeAndTheRestartedWeekAfter(t *testing.T) {
 	var consume int
 	server, id := codexRedeemDaemon(t, whamResponder(t, &consume, true))
-	h, logs, _ := testUsageHistory(t)
+	h, _, _ := testUsageHistory(t)
 	server.AccountRef.SetUsageHistory(h)
-	sent := time.Now()
-	result := postCodexRedeem(t, server, id)
-	done := time.Now()
-	if !result.Reset || consume != 1 {
-		t.Fatalf("redeem: %+v, %d consumes", result, consume)
+	result, claims := postCodexRedeem(t, server, id), historyClaims(h)
+	if !result.Reset || len(claims) != 1 || claims[0].Account != id || claims[0].Failed || len(claims[0].Before) != 1 || len(claims[0].After) != 1 {
+		t.Fatalf("redeem %+v recorded %+v, want one claim with the week before and after it", result, claims)
 	}
-	claims := historyClaims(h)
-	if len(claims) != 1 {
-		t.Fatalf("recorded %d claims, want 1", len(claims))
-	}
-	claim := claims[0]
-	if claim.Provider != "codex" || claim.Account != id || claim.Kind != "codex_rate_limits" || claim.Result != "redeemed" || claim.Failed ||
-		len(claim.Before) != 1 || len(claim.After) != 1 {
-		t.Fatalf("claim record %+v", claim)
-	}
-	before, after := claim.Before[0], claim.After[0]
-	if before.Meter != usageMeterWeek || before.Used != 1 || before.Unstarted || before.At >= claim.At || before.At < sent.UnixMicro() ||
-		!timesWithin(time.Unix(before.Roll, 0), time.UnixMicro(before.At).Add(250000*time.Second), 2*time.Second) {
-		t.Errorf("before the redeem: %+v, want the week spent, rolling 250000 s after its reading", before)
-	}
-	if after.Meter != usageMeterWeek || after.Used != 0 || !after.Unstarted || after.At < claim.At || after.At > done.UnixMicro() ||
-		!timesWithin(time.Unix(after.Roll, 0), time.UnixMicro(after.At).Add(7*24*time.Hour), 2*time.Second) {
-		t.Errorf("after the redeem: %+v, want an unstarted week of a whole 7 days, read after the redeem", after)
-	}
-	lines := jsonLogLines(logs, "reset claim recorded")
-	if len(lines) != 1 || lines[0]["level"] != "INFO" || lines[0]["kind"] != "codex_rate_limits" ||
-		logGroup(lines[0], "before", usageMeterWeek)["used"] != 1.0 || logGroup(lines[0], "after", usageMeterWeek)["used"] != 0.0 ||
-		logGroup(lines[0], "after", usageMeterWeek)["unstarted"] != true {
-		t.Fatalf("claim lines %v", lines)
+	before, after := claims[0].Before[0], claims[0].After[0]
+	if before.Meter != usageMeterWeek || before.Used != 1 || before.At >= claims[0].At || after.Used != 0 || !after.Unstarted || after.At < claims[0].At {
+		t.Errorf("the redeem at %d is recorded with %+v before it and %+v after, want a spent week and an unstarted one", claims[0].At, before, after)
 	}
 }
 

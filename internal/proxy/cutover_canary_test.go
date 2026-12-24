@@ -154,42 +154,19 @@ func TestCutoverCanaryLogEvidenceOmitsRawAccountIdentity(t *testing.T) {
 	}
 }
 
+// Other programs read /_subrouter/sessions for the chats whose turn runs now.
+// The story what-other-programs-read has a chat at rest.
 func TestSessionInventoryReportsExplicitActivity(t *testing.T) {
-	store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
+	server := Server{Sessions: newSessionStore(t), ActiveSessions: NewActiveSessions()}
+	if _, err := server.Sessions.Put("codex", "selected", "account", ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.Put("codex", "selected", "account", ""); err != nil {
-		t.Fatal(err)
-	}
-	active := NewActiveSessions()
-	end := active.Begin("codex", "selected")
-	server := Server{Sessions: store, ActiveSessions: active}
-	// Loopback: /_subrouter/sessions is admin-only, and a tokenless remote
-	// caller is refused here (PATCHES.md section 12).
-	request := loopbackAdminRequest(http.MethodGet, "/_subrouter/sessions", nil)
+	defer server.ActiveSessions.Begin("codex", "selected")()
 	response := httptest.NewRecorder()
-	server.Handler().ServeHTTP(response, request)
-	if response.Code != http.StatusOK {
-		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
-	}
-	var activeRows []sessionStatusForTest
-	if err := json.Unmarshal(response.Body.Bytes(), &activeRows); err != nil {
-		t.Fatal(err)
-	}
-	if len(activeRows) != 1 || activeRows[0].Active == nil || !*activeRows[0].Active {
-		t.Fatalf("active inventory=%s", response.Body.String())
-	}
-
-	end()
-	response = httptest.NewRecorder()
 	server.Handler().ServeHTTP(response, loopbackAdminRequest(http.MethodGet, "/_subrouter/sessions", nil))
-	var idleRows []sessionStatusForTest
-	if err := json.Unmarshal(response.Body.Bytes(), &idleRows); err != nil {
-		t.Fatal(err)
-	}
-	if len(idleRows) != 1 || idleRows[0].Active == nil || *idleRows[0].Active {
-		t.Fatalf("idle inventory=%s", response.Body.String())
+	var rows []struct{ Active bool }
+	if err := json.Unmarshal(response.Body.Bytes(), &rows); err != nil || len(rows) != 1 || !rows[0].Active {
+		t.Fatalf("a chat whose turn runs is listed as %s", response.Body)
 	}
 }
 
@@ -256,11 +233,6 @@ func zstdCutoverBytes(t *testing.T, body []byte) []byte {
 		t.Fatal(err)
 	}
 	return compressed.Bytes()
-}
-
-type sessionStatusForTest struct {
-	session.Assignment
-	Active *bool `json:"active"`
 }
 
 func TestSessionInventoryFiltersByAgentAndSession(t *testing.T) {

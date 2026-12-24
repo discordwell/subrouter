@@ -18,39 +18,22 @@ import (
 	"github.com/discordwell/subrouter/session"
 )
 
-// Codex's web-search POST carries a query, not a mutation, so a transport-level
-// failure is safe to replay. It was missing from the allowlist, so every TLS
-// record failure, ephemeral-port exhaustion, and broken pipe on /alpha/search
-// reached the client as a 502 while the identical failure on /responses was
-// absorbed by the retry transport.
-func TestAlphaSearchPostIsRetryable(t *testing.T) {
-	post := func(path string) *http.Request {
-		return &http.Request{Method: http.MethodPost, URL: &url.URL{Path: path}}
-	}
-
-	for _, path := range []string{"/alpha/search", "/v1/alpha/search"} {
-		if !retryableUpstreamPostRequest(accounts.ProviderCodex, post(path)) {
-			t.Errorf("POST %s is not retryable; a transport blip becomes a user-visible 502", path)
-		}
-	}
-	// The allowlist stays an allowlist: unrelated codex POSTs must not replay.
+// A web search is sent again after a broken connection, as the next test
+// shows. A POST that may have changed something is not.
+func TestAPostThatMayChangeSomethingIsNotSentAgain(t *testing.T) {
 	for _, path := range []string{"/alpha/search/save", "/codex/analytics-events/events"} {
-		if retryableUpstreamPostRequest(accounts.ProviderCodex, post(path)) {
-			t.Errorf("POST %s became retryable; only known-safe paths may replay", path)
+		if retryableUpstreamPostRequest(accounts.ProviderCodex, httptest.NewRequest(http.MethodPost, path, nil)) {
+			t.Errorf("POST %s is sent again after a broken connection", path)
 		}
-	}
-	if retryableUpstreamPostRequest(accounts.ProviderCodex, &http.Request{
-		Method: http.MethodGet,
-		URL:    &url.URL{Path: "/alpha/search"},
-	}) {
-		t.Error("GET /alpha/search took the replayable-POST path")
 	}
 }
 
-// End to end: the first upstream attempt dies at the transport layer, exactly
-// like the "tls: bad record MAC" and "can't assign requested address" failures
-// observed in production. With the path allowlisted the proxy replays the
-// buffered body and the client sees the successful second attempt.
+// Codex's web-search POST carries a query, not a mutation, so a transport-level
+// failure is safe to replay. The first upstream attempt dies exactly like the
+// "tls: bad record MAC" and "can't assign requested address" failures observed
+// in production, which reached the client as a 502 while the same failure on
+// /responses was absorbed. The proxy replays the buffered body and the client
+// sees the successful second attempt.
 func TestAlphaSearchTransportFailureIsRetried(t *testing.T) {
 	t.Parallel()
 	var attempts atomic.Int32

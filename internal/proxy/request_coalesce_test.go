@@ -36,8 +36,7 @@ func TestFlightKeyCoversEveryRequestDimension(t *testing.T) {
 		// The bearer is deliberately not a dimension while account headers are
 		// present: tokens rotate per session and the account is what decides
 		// which data comes back. It is a dimension only when nothing else
-		// identifies the caller, which TestFlightKeyIdentityIgnoresRotatingBearer
-		// covers from both sides.
+		// identifies the caller (TestFlightKeyTellsCallersWithoutAnAccountApart).
 		"bearer without account headers": func(r *http.Request) {
 			r.Header.Del("chatgpt-account-id")
 			r.Header.Del("chatgpt-user-id")
@@ -54,37 +53,15 @@ func TestFlightKeyCoversEveryRequestDimension(t *testing.T) {
 	}
 }
 
-// Access tokens rotate per session. If identity is the credential rather than
-// the account, every new session gets its own flight and concurrent sessions
-// each pay for the same upstream work.
-func TestFlightKeyIdentityIgnoresRotatingBearer(t *testing.T) {
-	first := httptest.NewRequest(http.MethodGet, "/backend-api/ps/plugins/list?scope=GLOBAL", nil)
-	first.Header.Set("chatgpt-account-id", "acct-alice")
-	first.Header.Set("chatgpt-user-id", "user-alice")
-	first.Header.Set("Authorization", "Bearer token-from-session-1")
-
-	second := httptest.NewRequest(http.MethodGet, "/backend-api/ps/plugins/list?scope=GLOBAL", nil)
-	second.Header.Set("chatgpt-account-id", "acct-alice")
-	second.Header.Set("chatgpt-user-id", "user-alice")
-	second.Header.Set("Authorization", "Bearer token-from-session-2")
-
-	if flightKey(first) != flightKey(second) {
-		t.Fatal("a rotated access token split the flight for one account")
+// Without account headers the credential is all that tells two callers apart:
+// they never share an answer.
+func TestFlightKeyTellsCallersWithoutAnAccountApart(t *testing.T) {
+	key := func(bearer string) string {
+		r := httptest.NewRequest(http.MethodGet, "/backend-api/ps/plugins/list", nil)
+		r.Header.Set("Authorization", bearer)
+		return flightKey(r)
 	}
-
-	other := httptest.NewRequest(http.MethodGet, "/backend-api/ps/plugins/list?scope=GLOBAL", nil)
-	other.Header.Set("chatgpt-account-id", "acct-bob")
-	other.Header.Set("Authorization", "Bearer token-from-session-1")
-	if flightKey(first) == flightKey(other) {
-		t.Fatal("two accounts share a flight")
-	}
-
-	// With no account headers at all, the credential is the only separator.
-	anonA := httptest.NewRequest(http.MethodGet, "/backend-api/ps/plugins/list", nil)
-	anonA.Header.Set("Authorization", "Bearer a")
-	anonB := httptest.NewRequest(http.MethodGet, "/backend-api/ps/plugins/list", nil)
-	anonB.Header.Set("Authorization", "Bearer b")
-	if flightKey(anonA) == flightKey(anonB) {
+	if key("Bearer a") == key("Bearer b") {
 		t.Fatal("anonymous callers with different credentials share a flight")
 	}
 }

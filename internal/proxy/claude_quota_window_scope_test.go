@@ -1,7 +1,6 @@
 package proxy
 
 import (
-	"bytes"
 	"io"
 	"net/http"
 	"strconv"
@@ -52,51 +51,25 @@ func TestClaudeQuotaExpiryUsesLatestBindingWindowReset(t *testing.T) {
 	}
 }
 
+// A good answer to an Opus turn may name Fable's week as spent. It goes to the
+// client and not to another account.
 func TestHealthyOpusResponseDoesNotFailOverOnFableRejection(t *testing.T) {
-	server, store := claudeFailoverServer(t)
-	if _, err := store.Put("claude", "healthy-opus", "cooked@example.com", ""); err != nil {
-		t.Fatal(err)
-	}
-	calls := 0
-	transport := &stubRoundTripper{responses: func(req *http.Request) *http.Response {
-		calls++
-		headers := http.Header{}
-		headers.Set("Anthropic-Ratelimit-Unified-Status", "allowed")
-		headers.Set("Anthropic-Ratelimit-Unified-7d_Oi-Status", "rejected")
-		return &http.Response{
-			StatusCode: http.StatusOK,
-			Header:     headers,
-			Body:       io.NopCloser(strings.NewReader(`{"id":"opus-answered"}`)),
-			Request:    req,
-		}
+	server, _ := claudeFailoverServer(t)
+	stub := &stubRoundTripper{responses: func(*http.Request) *http.Response {
+		header := http.Header{}
+		header.Set("Anthropic-Ratelimit-Unified-Status", "allowed")
+		header.Set("Anthropic-Ratelimit-Unified-7d_Oi-Status", "rejected")
+		return &http.Response{StatusCode: http.StatusOK, Header: header, Body: io.NopCloser(strings.NewReader("opus-answered"))}
 	}}
-	proxy := usageLimitRetryTransport{
-		base:        transport,
-		server:      &server,
-		provider:    accounts.ProviderClaude,
-		agent:       "claude",
-		session:     "healthy-opus",
-		account:     "cooked@example.com",
-		method:      http.MethodPost,
-		path:        "/v1/messages",
-		poolModel:   agentclaude.OpusFeature,
-		maxAttempts: 3,
-	}
-	req, err := http.NewRequest(http.MethodPost, "https://api.anthropic.com/v1/messages", bytes.NewBufferString(`{"model":"claude-opus-4-8"}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Header.Set("Authorization", "Bearer tok-cooked")
-	response, err := proxy.RoundTrip(req)
+	response, err := usageLimitRetryTransport{
+		base: stub, server: &server, provider: accounts.ProviderClaude, agent: "claude", session: "healthy-opus", account: "cooked@example.com",
+		method: http.MethodPost, path: "/v1/messages", poolModel: agentclaude.OpusFeature, maxAttempts: 3,
+	}.RoundTrip(claudeCostTierRequest(t, ""))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK || calls != 1 {
-		t.Fatalf("healthy Opus response=%d upstream attempts=%d, want 200 with one attempt", response.StatusCode, calls)
-	}
-	body, err := io.ReadAll(response.Body)
-	if err != nil || !bytes.Contains(body, []byte("opus-answered")) {
-		t.Fatalf("Opus output lost after unrelated Fable quota rejection: %q, err=%v", body, err)
+	if body, err := io.ReadAll(response.Body); err != nil || string(body) != "opus-answered" || stub.calls != 1 {
+		t.Fatalf("the client gets %q (err %v) after %d attempts, want the answer of the only one", body, err, stub.calls)
 	}
 }

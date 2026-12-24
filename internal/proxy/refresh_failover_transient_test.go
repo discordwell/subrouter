@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net"
+	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
@@ -126,7 +127,8 @@ func TestNetworkFailureDuringRefreshMarksNothingAndMovesNothing(t *testing.T) {
 
 // Control: an account that genuinely cannot serve still fails over. These are
 // the 1,382 "profile not found" / "no access token" failures in the same window
-// -- the change must not strand sessions on them.
+// -- the change must not strand sessions on them. The turn leaves at once; the
+// session follows when the other account has answered.
 func TestAccountThatCannotServeStillFailsOver(t *testing.T) {
 	p := newRefreshProbe(t, func(_ context.Context, account accounts.Account) error {
 		if account.ID == "a" {
@@ -134,31 +136,18 @@ func TestAccountThatCannotServeStillFailsOver(t *testing.T) {
 		}
 		return nil
 	})
-
-	// Since the upstream merge (2026-09) a refresh failover is PROVISIONAL:
-	// refreshSelectedAccount hands back the replacement with pending=true and
-	// the handler commits the session only once that account answers 2xx
-	// (upstream's commit-on-success). So the session still names "a" here;
-	// what must hold is that the turn moves off the dead account and the dead
-	// account is marked.
 	got, pending, err := p.server.refreshSelectedAccount(context.Background(), accounts.ProviderClaude, "claude", "s1", "", claudeMessagesRequest(), p.server.Accounts[0])
-	if err != nil {
-		t.Fatalf("failover from a missing profile failed: %v", err)
+	if err != nil || got.ID == "a" || !p.server.scheduler().Exhausted(accounts.ProviderClaude, "a") {
+		t.Fatalf("the turn goes to %q (%v); want it off a, and a marked", got.ID, err)
 	}
-	if got.ID == "a" {
-		t.Fatal("stayed on an account whose profile does not exist")
-	}
-	if !pending {
-		t.Fatal("the failover account was not reported as a pending reassignment, so the handler would never commit it")
-	}
-	if assignment, _ := p.store.Get("claude", "s1"); assignment.AccountID != "a" {
-		t.Fatalf("assignment = %q before the replacement answered; the commit must wait for a 2xx", assignment.AccountID)
-	}
-	if !p.server.scheduler().Exhausted(accounts.ProviderClaude, "a") {
-		t.Fatal("the dead account was not marked")
+	if assignment, _ := p.store.Get("claude", "s1"); assignment.AccountID != "a" || !pending {
+		t.Fatalf("the session is on %q, to be moved %v; want it moved only after an answer", assignment.AccountID, pending)
 	}
 }
 
+// PATCHES §20: a renewal that ended without a verdict, cut off on the way or
+// refused by an endpoint that is overloaded itself, marked account after account
+// as spent. Only an answer about the login is one.
 func TestRefreshNeverReachedAccountClassification(t *testing.T) {
 	live := context.Background()
 	gone, cancel := context.WithCancel(context.Background())
@@ -174,6 +163,10 @@ func TestRefreshNeverReachedAccountClassification(t *testing.T) {
 		{"deadline", live, context.DeadlineExceeded, true},
 		{"dns", live, &net.DNSError{Err: "no such host", Name: "api.anthropic.com"}, true},
 		{"dial", live, &net.OpError{Op: "dial", Err: errors.New("operation timed out")}, true},
+		{"endpoint answered 429", live, errors.New("Claude OAuth refresh failed: 429 Too Many Requests: slow down"), true},
+		{"endpoint answered 503", live, errors.New("Claude OAuth refresh failed: 503 Service Unavailable: "), true},
+		{"codex answered 502", live, &accounts.CodexAuthRefreshError{StatusCode: http.StatusBadGateway}, true},
+		{"codex refused", live, &accounts.CodexAuthRefreshError{StatusCode: http.StatusUnauthorized, ProviderCode: "invalid_grant"}, false},
 		{"endpoint answered 400", live, errors.New("Claude OAuth refresh failed: 400 Bad Request: invalid_grant"), false},
 		{"profile missing", live, errors.New(`Claude profile "a" not found`), false},
 		{"no access token", live, errors.New(`Claude profile "a" has no access token`), false},

@@ -5,16 +5,15 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/selectacct"
-	"github.com/discordwell/subrouter/session"
 )
 
 // codexOverloadPool is a fake pool where a named set of OAuth tokens is
@@ -242,47 +241,26 @@ func TestCodexStreamPeekContinuesUntilFirstVisibleOutput(t *testing.T) {
 // summary) must not hold the stream hostage: the peek gives up after its time
 // cap and hands back every byte, including ones that arrive later.
 func TestCodexStreamPeekIsTimeBounded(t *testing.T) {
-	reader, writer := io.Pipe()
-	defer writer.Close()
-	head := "data: {\"type\":\"response.created\"}\n\n" +
-		"data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"reasoning\"}}\n\n"
-	go func() { _, _ = io.WriteString(writer, head) }()
-	response := &http.Response{
-		StatusCode: http.StatusOK,
-		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
-		Body:       reader,
-	}
-	type result struct {
-		class    codexFailureClass
-		response *http.Response
-	}
-	done := make(chan result, 1)
-	started := time.Now()
-	go func() {
-		class, replaced := azureCodexStreamFailure(response)
-		done <- result{class, replaced}
-	}()
-	var got result
-	select {
-	case got = <-done:
-	case <-time.After(6 * time.Second):
-		t.Fatal("stream peek blocked on a silent upstream past its time cap")
-	}
-	if elapsed := time.Since(started); elapsed < 2*time.Second {
-		t.Fatalf("peek returned after %v, want it to wait for output up to its cap", elapsed)
-	}
-	if got.class != codexFailureNone {
-		t.Fatalf("class = %v, want none after the time cap", got.class)
-	}
-	tail := "data: {\"type\":\"response.output_text.delta\",\"delta\":\"late\"}\n\n"
-	go func() {
-		_, _ = io.WriteString(writer, tail)
-		_ = writer.Close()
-	}()
-	rest, err := io.ReadAll(got.response.Body)
-	if err != nil || string(rest) != head+tail {
-		t.Fatalf("body after timeout = %q (err %v), want %q", rest, err, head+tail)
-	}
+	const head = "data: {\"type\":\"response.created\"}\n\ndata: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"reasoning\"}}\n\n"
+	const tail = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"late\"}\n\n"
+	synctest.Test(t, func(t *testing.T) {
+		reader, writer := io.Pipe()
+		go func() {
+			_, _ = io.WriteString(writer, head)
+			time.Sleep(time.Minute)
+			_, _ = io.WriteString(writer, tail)
+			_ = writer.Close()
+		}()
+		started := time.Now()
+		class, response := azureCodexStreamFailure(&http.Response{
+			StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: reader})
+		if held := time.Since(started); class != codexFailureNone || held == 0 || held >= time.Minute {
+			t.Fatalf("a stream that is quiet for a minute counts as %v and is held for %v, want no failure and a part of the minute", class, held)
+		}
+		if rest, err := io.ReadAll(response.Body); err != nil || string(rest) != head+tail {
+			t.Fatalf("the client gets %q (err %v), want %q", rest, err, head+tail)
+		}
+	})
 }
 
 // The regional egress treats a 2xx JSON capacity body like an in-stream one.
@@ -310,142 +288,48 @@ func TestCodexEgressReplaysJSONCapacityBody(t *testing.T) {
 
 // --- upstream #371 (a794582), the prerequisite of #389's same-account replay ---
 
-// The overload layer switches accounts above the usage-limit layer. After it
-// moves the request from A (overloaded) to B, a 401 from B must be charged to
-// B, not A: the usage layer has to start from the account the overload layer
-// actually selected, so it marks B credential-dead, does not replay B, fails
-// over to C, and the response and session land on C.
-//
-// Two stacks. "built" is upstream #405's version of this test: the stack
-// upstreamLayers.build composes, whose layers share the request's attempt
-// state. "standalone" is the fork's: the two layers constructed on their own,
-// with no shared attempt, where only the attempt account the capacity layer
-// puts on the request context (withAttemptAccount) tells the layer below
-// about the move. The capacity layer announces the move both ways, so the
-// usage-limit layer may read either.
+// The capacity layer moves a turn from account 0, which is overloaded, to
+// another, and that one answers 401. The layer below it has to count the 401
+// against the account that gave it and not against the overloaded one, and the
+// turn and its session land on the third.
 func TestCodexOverloadSwitchChargesUsageFailureToSelectedAccount(t *testing.T) {
-	stacks := []struct {
-		name  string
-		build func(stub http.RoundTripper, server *Server, req *http.Request) http.RoundTripper
-	}{
-		{"built", func(stub http.RoundTripper, server *Server, req *http.Request) http.RoundTripper {
-			return upstreamLayers{
-				usageLimit:    &usageLimitRetryTransport{method: http.MethodPost, maxAttempts: 3},
-				codexOverload: &codexOverloadFailoverTransport{},
-			}.build(stub, &upstreamAttempt{
-				server:    server,
-				provider:  accounts.ProviderCodex,
-				agent:     "codex",
-				session:   "session-g",
-				path:      "/responses",
-				poolModel: "gpt-6-astra",
-				account:   accounts.Account{ID: "codex-a", Provider: accounts.ProviderCodex, CredentialVersion: "tok-a"},
-				getBody:   req.GetBody,
-			})
-		}},
-		{"standalone", func(stub http.RoundTripper, server *Server, _ *http.Request) http.RoundTripper {
-			return codexOverloadFailoverTransport{
-				base: usageLimitRetryTransport{
-					base:              stub,
-					server:            server,
-					provider:          accounts.ProviderCodex,
-					agent:             "codex",
-					session:           "session-g",
-					account:           "codex-a",
-					accountCredential: "tok-a",
-					method:            http.MethodPost,
-					path:              "/responses",
-					maxAttempts:       3,
-					poolModel:         "gpt-6-astra",
-				},
-				server:    server,
-				agent:     "codex",
-				session:   "session-g",
-				account:   "codex-a",
-				poolModel: "gpt-6-astra",
-			}
-		}},
+	var rejected atomic.Value
+	poolURL, seen := codexPinPool(t, func(w http.ResponseWriter, token string, _ int) bool {
+		if token == "oauth-token-0" {
+			codexEgressWriteOverloaded(w)
+			return true
+		}
+		if rejected.CompareAndSwap(nil, token); rejected.Load() != token {
+			return false
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = io.WriteString(w, `{"error":{"code":"token_expired","message":"expired"}}`)
+		return true
+	})
+	server := codexOverloadServer(t, poolURL, 3, true)
+	server.SchedulerRef = selectacct.NewSchedulerRef(server.Scheduler)
+	fastCapacityGaps(server.CodexOverloadFailover, time.Millisecond)
+	if _, err := server.Sessions.Put("codex", "session-g", "codex-account-0", ""); err != nil {
+		t.Fatal(err)
 	}
-	for _, stack := range stacks {
-		t.Run(stack.name, func(t *testing.T) {
-			store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := store.Put("codex", "session-g", "codex-a", ""); err != nil {
-				t.Fatal(err)
-			}
-			server := Server{
-				Accounts: []accounts.Account{
-					{ID: "codex-a", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Token: "tok-a"},
-					{ID: "codex-b", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Token: "tok-b"},
-					{ID: "codex-c", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Token: "tok-c"},
-				},
-				Sessions:              store,
-				SchedulerRef:          selectacct.NewSchedulerRef(selectacct.NewScheduler(nil)),
-				CodexOverloadFailover: &CodexOverloadFailoverConfig{Enabled: true},
-			}
-			// A is overloaded. Whichever account the overload layer switches
-			// to (call it B) answers 401; any other account completes.
-			var seen []string
-			rejected := ""
-			stub := &stubRoundTripper{responses: func(req *http.Request) *http.Response {
-				token := strings.TrimPrefix(req.Header.Get("Authorization"), "Bearer ")
-				seen = append(seen, token)
-				if token != "tok-a" && rejected == "" {
-					rejected = token
-				}
-				recorder := httptest.NewRecorder()
-				switch token {
-				case "tok-a":
-					codexEgressWriteOverloaded(recorder)
-				case rejected:
-					recorder.Header().Set("Content-Type", "application/json")
-					recorder.WriteHeader(http.StatusUnauthorized)
-					_, _ = io.WriteString(recorder, `{"error":{"code":"token_expired","message":"expired"}}`)
-				default:
-					codexEgressWriteCompleted(recorder, token)
-				}
-				return recorder.Result()
-			}}
-			body := `{"model":"gpt-6-astra","input":[]}`
-			req, err := http.NewRequest(http.MethodPost, "https://chatgpt.example/backend-api/codex/responses", strings.NewReader(body))
-			if err != nil {
-				t.Fatal(err)
-			}
-			req.Header.Set("Authorization", "Bearer tok-a")
-			response, err := stack.build(stub, &server, req).RoundTrip(req)
-			if err != nil {
-				t.Fatal(err)
-			}
-			payload, _ := io.ReadAll(response.Body)
-			_ = response.Body.Close()
+	proxy := httptest.NewServer(server.Handler())
+	defer proxy.Close()
 
-			accountB := "codex-" + strings.TrimPrefix(rejected, "tok-")
-			accountC, tokenC := "codex-b", "tok-b"
-			if accountB == "codex-b" {
-				accountC, tokenC = "codex-c", "tok-c"
-			}
-			// The default ladder retries A once before switching.
-			if strings.Join(seen, ",") != "tok-a,tok-a,"+rejected+","+tokenC {
-				t.Fatalf("upstream saw %v, want A twice, B (%s) once, then C (%s)", seen, rejected, tokenC)
-			}
-			if response.StatusCode != http.StatusOK || !strings.Contains(string(payload), "served-from-"+tokenC) {
-				t.Fatalf("status=%d body=%s, want completion from account C", response.StatusCode, payload)
-			}
-			if _, marked := server.SchedulerRef.ExhaustedUntilFor(accounts.ProviderCodex, accountB, ""); !marked {
-				t.Fatal("account B answered 401 but was not marked credential-exhausted")
-			}
-			if _, marked := server.SchedulerRef.ExhaustedUntilFor(accounts.ProviderCodex, "codex-a", ""); marked {
-				t.Fatal("account A was marked credential-exhausted for B's 401; A was only overloaded")
-			}
-			routed, ok := routedResponseAccount(response)
-			if !ok || routed.ID != accountC || routed.CredentialVersion != tokenC {
-				t.Fatalf("response attributed to %+v (%t), want %s", routed, ok, accountC)
-			}
-			if assignment, ok := store.Get("codex", "session-g"); !ok || assignment.AccountID != accountC {
-				t.Fatalf("session assignment = %+v (%t), want %s", assignment, ok, accountC)
-			}
-		})
+	status, body := codexEgressPost(t, proxy.URL, "session-g")
+	second, third := "1", "2"
+	if rejected.Load() == "oauth-token-2" {
+		second, third = third, second
+	}
+	if status != http.StatusOK || !strings.Contains(body, "served-from-oauth-token-"+third) {
+		t.Fatalf("status=%d body=%s after %v, want account %s to serve the turn", status, body, seen(), third)
+	}
+	for id, want := range map[string]bool{"codex-account-0": false, "codex-account-" + second: true} {
+		if _, marked := server.SchedulerRef.ExhaustedUntilFor(accounts.ProviderCodex, id, ""); marked != want {
+			t.Errorf("the 401 of account %s counts against %s: %v, want %v", second, id, marked, want)
+		}
+	}
+	if pinned := codexPinnedTo(t, server, "session-g"); pinned != "codex-account-"+third {
+		t.Errorf("the session is on %s, want account %s", pinned, third)
 	}
 }

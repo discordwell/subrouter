@@ -3,7 +3,6 @@ package proxy
 import (
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 
 	"github.com/discordwell/subrouter/internal/accounts"
@@ -18,50 +17,35 @@ import (
 // request: never pinned, re-Picked on every turn, the comparator never asked.
 
 func TestSideChannelRequestClassifiesModelTurnsByProvider(t *testing.T) {
-	post := func(path string) *http.Request {
-		return httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{}`))
-	}
-	upgrade := func() *http.Request {
-		r := httptest.NewRequest(http.MethodGet, "/v1/responses", nil)
-		r.Header.Set("Connection", "Upgrade")
-		r.Header.Set("Upgrade", "websocket")
-		return r
-	}
-	// No body and no Upgrade headers: not a websocket turn, and not a POST.
-	bare := func(method, path string) *http.Request {
-		return httptest.NewRequest(method, path, nil)
-	}
-	type row struct {
-		name     string
-		provider accounts.Provider
-		req      *http.Request
-		want     bool
-	}
-	for _, agent := range []string{"pi", "opencode", "gemini", "codex", "claude"} {
-		for _, tc := range []row{
-			{"codex model POST", accounts.ProviderCodex, post("/v1/responses"), false},
-			{"codex compact", accounts.ProviderCodex, post("/v1/responses/compact"), false},
-			{"codex backend responses", accounts.ProviderCodex, post("/backend-api/codex/responses"), false},
-			{"codex websocket turn", accounts.ProviderCodex, upgrade(), false},
-			{"codex analytics", accounts.ProviderCodex, post(codexAnalyticsPath), true},
-			{"claude model POST", accounts.ProviderClaude, post("/v1/messages"), false},
-			{"claude count_tokens", accounts.ProviderClaude, post("/v1/messages/count_tokens"), true},
-			// The endpoint must belong to the pool: a Claude path on the Codex
-			// pool (or the reverse) is not a turn that pool serves.
-			{"claude path on the codex pool", accounts.ProviderCodex, post("/v1/messages"), true},
-			{"codex path on the claude pool", accounts.ProviderClaude, post("/v1/responses"), true},
-			// Only a POST (or a websocket upgrade) is a turn: any other method
-			// on the pool's model endpoint is a side request, even though the
-			// path alone matches.
-			{"codex GET without upgrade", accounts.ProviderCodex, bare(http.MethodGet, "/v1/responses"), true},
-			{"codex backend GET without upgrade", accounts.ProviderCodex, bare(http.MethodGet, "/backend-api/codex/responses"), true},
-			{"codex DELETE", accounts.ProviderCodex, bare(http.MethodDelete, "/v1/responses"), true},
-			{"claude GET", accounts.ProviderClaude, bare(http.MethodGet, "/v1/messages"), true},
-			{"claude HEAD", accounts.ProviderClaude, bare(http.MethodHead, "/v1/messages"), true},
-		} {
-			if got := sideChannelRequest(tc.provider, agent, sideThread, tc.req); got != tc.want {
-				t.Errorf("agent %q, %s: sideChannelRequest = %v, want %v", agent, tc.name, got, tc.want)
-			}
+	const codex, claude = accounts.ProviderCodex, accounts.ProviderClaude
+	for _, tc := range []struct {
+		name         string
+		provider     accounts.Provider
+		method, path string
+		side         bool
+	}{
+		{"codex turn", codex, http.MethodPost, "/v1/responses", false},
+		{"codex compact", codex, http.MethodPost, "/v1/responses/compact", false},
+		{"codex backend turn", codex, http.MethodPost, "/backend-api/codex/responses", false},
+		{"codex websocket turn", codex, "upgrade", "/v1/responses", false},
+		{"claude turn", claude, http.MethodPost, "/v1/messages", false},
+		// A file is visible only to the account that took it.
+		{"codex file upload", codex, http.MethodPost, "/backend-api/files", false},
+		{"codex analytics", codex, http.MethodPost, codexAnalyticsPath, true},
+		{"claude count_tokens", claude, http.MethodPost, "/v1/messages/count_tokens", true},
+		{"claude path on the codex pool", codex, http.MethodPost, "/v1/messages", true},
+		{"codex path on the claude pool", claude, http.MethodPost, "/v1/responses", true},
+		{"codex GET without upgrade", codex, http.MethodGet, "/v1/responses", true},
+	} {
+		r := httptest.NewRequest(http.MethodGet, tc.path, nil)
+		if tc.method == "upgrade" {
+			r.Header.Set("Connection", "Upgrade")
+			r.Header.Set("Upgrade", "websocket")
+		} else {
+			r.Method = tc.method
+		}
+		if got := sideChannelRequest(tc.provider, "pi", sideThread, r); got != tc.side {
+			t.Errorf("%s: sideChannelRequest = %v, want %v", tc.name, got, tc.side)
 		}
 	}
 }

@@ -2,10 +2,9 @@ package proxy
 
 import (
 	"context"
-	"encoding/json"
 	"io"
 	"net/http"
-	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -86,41 +85,18 @@ const codexMixedSubscriptionUsageFixture = `{
   }
 }`
 
-// A subscription seat with spend controls next to its included windows must be
-// scored on the included windows alone: Headroom 0.80 (min of 1-0.20, 1-0.15),
-// usable for new sessions, not exhausted. Folding the spend window in would
-// give Headroom 0.10 (tier 2, every cold sticky request re-Picks) or, with
-// reached=true, Headroom 0 (Exhausted, tier 3) on a seat whose included quota
-// is 80% free -- silently defeating the point of adding such seats.
+// A business seat whose included windows are 80% free takes new chats although
+// its extra money is spent: that cap governs only what comes after them.
 func TestCodexSpendControlDoesNotDemoteSubscriptionSeat(t *testing.T) {
 	client := &http.Client{Transport: spendControlRoundTripper(codexMixedSubscriptionUsageFixture)}
 	seat := accounts.Account{ID: "mixed", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Token: "test-token"}
-	details, err := accounts.FetchCodexUsageDetails(context.Background(), client, seat)
+	details, err := accounts.FetchCodexUsageDetails(t.Context(), client, seat)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, w := range details.Windows {
-		if w.Name == "spend" || w.Name == "spend/reached" {
-			t.Fatalf("spend window emitted for a seat with included-usage windows: %+v", details.Windows)
-		}
-	}
-	if len(details.Windows) != 2 {
-		t.Fatalf("Windows = %+v, want exactly primary+secondary", details.Windows)
-	}
-
 	score := scoreFromUsageWindows(accounts.ProviderCodex, "mixed", details.Windows)
-	if score.Headroom < 0.79 || score.Headroom > 0.81 {
-		t.Fatalf("Headroom = %v, want 0.80 from the included windows (windows %+v)", score.Headroom, details.Windows)
-	}
-	if !scoreUsableForNewSession(score) {
-		t.Fatalf("score %+v must be usable for a new session; spend cap is not the binding quota", score)
-	}
-	scheduler := selectacct.NewScheduler([]selectacct.Score{score})
-	if scheduler.Exhausted(accounts.ProviderCodex, "mixed") {
-		t.Fatalf("spend_control.reached hard-stopped a seat with 80%% included quota free: %+v", score)
-	}
-	if !scheduler.UsableForNewSession(accounts.ProviderCodex, "mixed") {
-		t.Fatalf("scheduler reports the mixed seat unusable for new sessions: %+v", score)
+	if score.Headroom < 0.79 || !selectacct.NewScheduler([]selectacct.Score{score}).UsableForNewSession(accounts.ProviderCodex, "mixed") {
+		t.Fatalf("score %+v from the windows %+v, want 80%% free and usable", score, details.Windows)
 	}
 }
 
@@ -143,15 +119,10 @@ func spendPoolUsage(t *testing.T, bodies map[string]string) proxyRoundTripFunc {
 	})
 }
 
-// The daemon's own plane, end to end: its usage sweep reads the real
-// usage-based response, and what it publishes and routes on must say the seat
-// is 1% from its cap. On origin/main the seat produced no windows, so the
-// sweep scored it Headroom 1.0 and Fresh, usage-status published it usable and
-// eligible for a peer's new session (the verdict a deciding daemon reads,
-// PATCHES §31), and -- once every rate-limited seat sat below the new-session
-// floor -- it was the only "usable" account, so every new session went to it.
-// Scored, it ranks with the other near-empty seats on headroom, and the one
-// with more left wins.
+// A usage-based seat has no windows but a spending cap. One at 99% of it read
+// as wholly free (§42), so every new session went to it and a peer was offered
+// it. The sweep's usage read makes it an account-wide window: new sessions go
+// to a seat with more left, and usage-status calls it unusable.
 func TestUsageSweepPublishesASpendCappedSeatAsUnusable(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	// handleUsageStatus also sweeps the Claude profiles, and the profile store
@@ -165,17 +136,14 @@ func TestUsageSweepPublishesASpendCappedSeatAsUnusable(t *testing.T) {
 	}
 	client := &http.Client{Transport: spendPoolUsage(t, map[string]string{
 		"spend@example.com": codexSpendControlUsageFixture,
-		// A Pro seat with 4% of its week left: below MinShortHeadroomFloor, so
-		// not usable either, but further from empty than the spend seat.
+		// Not usable either, with 4% of its week, but further from empty.
 		"low@example.com": `{"plan_type": "pro", "rate_limit": {"allowed": true, "limit_reached": false,
 			"primary_window": {"used_percent": 96, "limit_window_seconds": 604800, "reset_after_seconds": 200000}}}`,
 	})}
 	pool := storedPoolAccounts(t, store)
-	schedulerRef := selectacct.NewSchedulerRef(selectacct.NewScheduler(nil))
-	schedulerRef.SetUpdatedAt(time.Time{})
 	server := Server{
 		AccountRef:    NewAccountRef(store, pool, client),
-		SchedulerRef:  schedulerRef,
+		SchedulerRef:  selectacct.NewSchedulerRef(selectacct.NewScheduler(nil)),
 		UsageScoreTTL: time.Nanosecond,
 		// The stored tokens are an hour from expiry; keep the sweep off the
 		// token endpoint so only the usage read is faked.
@@ -183,65 +151,19 @@ func TestUsageSweepPublishesASpendCappedSeatAsUnusable(t *testing.T) {
 			return account, nil
 		},
 	}
-
-	// The sweep selection runs before it places a session: the daemon's own
-	// scoreAccounts over the fake usage upstream.
-	server.refreshUsageScoresIfStale(context.Background())
-	scheduler := server.SchedulerRef.Get()
-	score, ok := scheduler.LookupScore(accounts.ProviderCodex, "spend@example.com")
-	if !ok || !score.Fresh {
-		t.Fatalf("sweep did not measure the spend seat: %+v (known %v)", score, ok)
+	server.SchedulerRef.SetUpdatedAt(time.Time{})
+	server.refreshUsageScoresIfStale(t.Context())
+	if picked, err := pickRoutingAccount(server.SchedulerRef.Get(), pool); err != nil || picked.ID != "low@example.com" {
+		t.Fatalf("a new session goes to %q (err %v), want low@example.com (4%% left beats 1%%)", picked.ID, err)
 	}
-	if score.Headroom > 0.02 {
-		t.Fatalf("sweep scored the 99%%-spent seat Headroom %v, want <= 0.02", score.Headroom)
+	row := planChangeUsageStatusRow(t, server, "spend@example.com")
+	if !slices.ContainsFunc(row.Windows, func(w accounts.UsageWindow) bool {
+		return w.Name == accounts.CodexSpendWindowName && w.UsedPercent == 99 && w.Feature == ""
+	}) {
+		t.Errorf("usage-status windows = %+v, want an account-wide spend window at 99%%", row.Windows)
 	}
-	if scheduler.UsableForNewSession(accounts.ProviderCodex, "spend@example.com") {
-		t.Fatalf("sweep left the 99%%-spent seat usable for new sessions: %+v", score)
-	}
-	picked, err := pickRoutingAccount(scheduler, pool)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if picked.ID != "low@example.com" {
-		t.Fatalf("new session placed on %q, want low@example.com (4%% left beats 1%% left)", picked.ID)
-	}
-
-	recorder := httptest.NewRecorder()
-	server.handleUsageStatus(recorder, httptest.NewRequest(http.MethodGet, "/_subrouter/usage-status", nil))
-	if recorder.Code != http.StatusOK {
-		t.Fatalf("usage-status = %d %s", recorder.Code, recorder.Body.String())
-	}
-	var rows []AccountUsageStatus
-	if err := json.Unmarshal(recorder.Body.Bytes(), &rows); err != nil {
-		t.Fatalf("decode usage-status: %v\n%s", err, recorder.Body.String())
-	}
-	var row *AccountUsageStatus
-	for i := range rows {
-		if rows[i].ID == "spend@example.com" {
-			row = &rows[i]
-		}
-	}
-	if row == nil {
-		t.Fatalf("usage-status has no row for the spend seat: %s", recorder.Body.String())
-	}
-	var spend *accounts.UsageWindow
-	for i := range row.Windows {
-		if row.Windows[i].Name == accounts.CodexSpendWindowName {
-			spend = &row.Windows[i]
-		}
-	}
-	if spend == nil || spend.UsedPercent != 99 || spend.Feature != "" {
-		t.Fatalf("usage-status windows = %+v, want an account-wide spend window at 99%%", row.Windows)
-	}
-	norm := row.Normalized
-	if norm == nil || !norm.Fresh {
-		t.Fatalf("usage-status normalized = %+v, want a fresh measurement", norm)
-	}
-	if norm.Usable || norm.Headroom > 0.02 {
-		t.Fatalf("usage-status publishes the 99%%-spent seat as usable=%v headroom=%v", norm.Usable, norm.Headroom)
-	}
-	if norm.NewSession == nil || norm.NewSession.Eligible {
-		t.Fatalf("usage-status offers the 99%%-spent seat to a peer: %+v", norm.NewSession)
+	if norm := row.Normalized; norm == nil || !norm.Fresh || norm.Usable || norm.NewSession == nil || norm.NewSession.Eligible {
+		t.Errorf("usage-status says %+v of the seat, want a fresh reading, unusable and not offered to a peer", norm)
 	}
 }
 

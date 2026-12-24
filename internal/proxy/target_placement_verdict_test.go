@@ -110,27 +110,29 @@ func TestWithNewSessionVerdictsDoesNotMutateInput(t *testing.T) {
 // The pass-through stamp on a targeted turn's upstream answer, per provider.
 // A Codex usage_limit_reached is marked by the passive capture only once the
 // body is read -- after the stamp runs -- so the stamp reads the body itself,
-// and must hand every byte of it on.
+// and must hand every byte of it on. What the provider itself failed at is
+// overload, which keeps the hold; a model the plan does not serve is a refusal.
 func TestStampTargetedResponse(t *testing.T) {
 	codex := accounts.Account{ID: "cx", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth}
 	server := Server{SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler([]selectacct.Score{
 		{AccountID: "cx", Provider: accounts.ProviderCodex, Fresh: true, Headroom: 0.6, ShortHeadroom: 0.6},
 	}))}
-	const usageLimit = `{"error":{"type":"usage_limit_reached","message":"The usage limit has been reached"}}`
 	for _, tc := range []struct {
-		name, body            string
-		status                int
-		wantRefused, wantBody string
-		wantTransient         bool
+		name, body                 string
+		status                     int
+		wantRefused, wantTransient string
 	}{
-		{name: "usage limit reached", status: http.StatusTooManyRequests, body: usageLimit,
-			wantRefused: selectacct.VerdictExhausted, wantBody: usageLimit},
-		{name: "headerless burst 429", status: http.StatusTooManyRequests, body: `{"error":{"type":"rate_limit"}}`,
-			wantTransient: true, wantBody: `{"error":{"type":"rate_limit"}}`},
-		{name: "dead credential", status: http.StatusUnauthorized, body: `{}`,
-			wantRefused: targetRefusedAuthInvalid, wantBody: `{}`},
-		{name: "served", status: http.StatusOK, body: `{"id":"r"}`, wantBody: `{"id":"r"}`},
-		{name: "client error", status: http.StatusBadRequest, body: `{"error":"bad"}`, wantBody: `{"error":"bad"}`},
+		{name: "usage limit reached", status: http.StatusTooManyRequests, wantRefused: selectacct.VerdictExhausted,
+			body: `{"error":{"type":"usage_limit_reached","message":"The usage limit has been reached"}}`},
+		{name: "headerless burst 429", status: http.StatusTooManyRequests, body: `{"error":{"type":"rate_limit"}}`, wantTransient: "1"},
+		{name: "dead credential", status: http.StatusUnauthorized, body: `{}`, wantRefused: targetRefusedAuthInvalid},
+		{name: "model not in the plan", status: http.StatusBadRequest, wantRefused: targetRefusedModelUnsupported,
+			body: `{"error":{"type":"invalid_request_error","message":"The 'gpt-5.6-sol' model is not supported when using Codex with a ChatGPT account."}}`},
+		{name: "503", status: http.StatusServiceUnavailable, body: `{"error":"unavailable"}`, wantTransient: remotePoolTransientOverload},
+		{name: "429 that names capacity", status: http.StatusTooManyRequests, wantTransient: remotePoolTransientOverload,
+			body: `{"error":{"code":"server_is_overloaded","message":"Selected model is at capacity"}}`},
+		{name: "served", status: http.StatusOK, body: `{"id":"r"}`},
+		{name: "client error", status: http.StatusBadRequest, body: `{"error":"bad"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			response := &http.Response{StatusCode: tc.status, Header: http.Header{},
@@ -139,12 +141,11 @@ func TestStampTargetedResponse(t *testing.T) {
 			if got := response.Header.Get(remotePoolTargetRefusedHeader); got != tc.wantRefused {
 				t.Fatalf("refused = %q, want %q", got, tc.wantRefused)
 			}
-			if got := response.Header.Get(remotePoolTransientHeader) != ""; got != tc.wantTransient {
-				t.Fatalf("transient = %v, want %v", got, tc.wantTransient)
+			if got := response.Header.Get(remotePoolTransientHeader); got != tc.wantTransient {
+				t.Fatalf("transient = %q, want %q", got, tc.wantTransient)
 			}
-			body, _ := io.ReadAll(response.Body)
-			if string(body) != tc.wantBody {
-				t.Fatalf("body after the stamp = %q, want it intact: %q", body, tc.wantBody)
+			if body, _ := io.ReadAll(response.Body); string(body) != tc.body {
+				t.Fatalf("body after the stamp = %q, want it intact: %q", body, tc.body)
 			}
 		})
 	}

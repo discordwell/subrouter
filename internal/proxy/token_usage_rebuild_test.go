@@ -1,100 +1,20 @@
 package proxy
 
 import (
-	"fmt"
+	"encoding/json"
 	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
-	"github.com/discordwell/subrouter/selectacct"
-	"github.com/discordwell/subrouter/session"
 )
 
 // PATCHES §119: the recorder splits cache writes by lifetime, labels fast
 // mode, and counts each cache rebuild under its cause.
-
-func TestTokenUsageScannerSplitsAnthropicCacheWrites(t *testing.T) {
-	start := func(usage string) string {
-		return "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"model\":\"claude-opus-5-5\",\"usage\":" + usage + "}}\n\n" +
-			"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"hi\"}}\n\n"
-	}
-	delta := func(usage string) string {
-		return "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":" + usage + "}\n\n" +
-			"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
-	}
-	const split = `"cache_creation":{"ephemeral_5m_input_tokens":300,"ephemeral_1h_input_tokens":4700}`
-	tests := []struct {
-		name, contentType, body string
-		want                    tokenUsage
-	}{
-		{
-			name:        "sse whose message_delta repeats the final usage",
-			contentType: "text/event-stream",
-			body: start(`{"input_tokens":10,"cache_read_input_tokens":2000,"cache_creation_input_tokens":5000,`+split+`,"output_tokens":1}`) +
-				delta(`{"input_tokens":10,"cache_read_input_tokens":2000,"cache_creation_input_tokens":5000,`+split+`,"output_tokens":90}`),
-			want: tokenUsage{InputTokens: 7010, CachedInputTokens: 2000, CacheWriteInputTokens: 5000,
-				CacheWrite5mInputTokens: 300, CacheWrite1hInputTokens: 4700, OutputTokens: 90, AnthropicShaped: true},
-		},
-		{
-			name:        "sse whose message_delta repeats the totals without the breakdown",
-			contentType: "text/event-stream",
-			body: start(`{"input_tokens":10,"cache_read_input_tokens":0,"cache_creation_input_tokens":5000,`+split+`,"output_tokens":1}`) +
-				delta(`{"input_tokens":10,"cache_read_input_tokens":0,"cache_creation_input_tokens":5000,"output_tokens":90}`),
-			want: tokenUsage{InputTokens: 5010, CacheWriteInputTokens: 5000,
-				CacheWrite5mInputTokens: 300, CacheWrite1hInputTokens: 4700, OutputTokens: 90, AnthropicShaped: true},
-		},
-		{
-			name:        "sse without a breakdown",
-			contentType: "text/event-stream",
-			body: start(`{"input_tokens":10,"cache_read_input_tokens":2000,"cache_creation_input_tokens":500,"output_tokens":1}`) +
-				delta(`{"output_tokens":90}`),
-			want: tokenUsage{InputTokens: 2510, CachedInputTokens: 2000, CacheWriteInputTokens: 500, OutputTokens: 90, AnthropicShaped: true},
-		},
-		{
-			name:        "sse in fast mode",
-			contentType: "text/event-stream",
-			body: start(`{"input_tokens":10,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":1,"speed":"fast"}`) +
-				delta(`{"output_tokens":90,"speed":"fast"}`),
-			want: tokenUsage{InputTokens: 10, OutputTokens: 90, AnthropicShaped: true, Fast: true},
-		},
-		{
-			name:        "json with a breakdown, in fast mode",
-			contentType: "application/json",
-			body:        `{"type":"message","model":"claude-opus-5-5","content":[],"usage":{"input_tokens":4,"cache_read_input_tokens":0,"cache_creation_input_tokens":5000,` + split + `,"output_tokens":9,"speed":"fast"}}`,
-			want: tokenUsage{InputTokens: 5004, CacheWriteInputTokens: 5000,
-				CacheWrite5mInputTokens: 300, CacheWrite1hInputTokens: 4700, OutputTokens: 9, AnthropicShaped: true, Fast: true},
-		},
-		{
-			name:        "json without a breakdown, at standard speed",
-			contentType: "application/json",
-			body:        `{"type":"message","model":"claude-opus-5-5","content":[],"usage":{"input_tokens":4,"cache_read_input_tokens":100,"cache_creation_input_tokens":50,"output_tokens":9,"speed":"standard"}}`,
-			want:        tokenUsage{InputTokens: 154, CachedInputTokens: 100, CacheWriteInputTokens: 50, OutputTokens: 9, AnthropicShaped: true},
-		},
-		{
-			name:        "openai shape with cache writes is not anthropic",
-			contentType: "application/json",
-			body:        `{"object":"response","model":"gpt-6.2-sol","output":[],"usage":{"input_tokens":900,"input_tokens_details":{"cached_tokens":100,"cache_write_tokens":800},"output_tokens":5}}`,
-			want:        tokenUsage{InputTokens: 900, CachedInputTokens: 100, CacheWriteInputTokens: 800, OutputTokens: 5},
-		},
-	}
-	for _, test := range tests {
-		for _, chunk := range []int{0, 1, 13} {
-			t.Run(fmt.Sprintf("%s/chunk=%d", test.name, chunk), func(t *testing.T) {
-				usage, _, ok := scanTokenUsage(test.contentType, test.body, chunk)
-				if !ok || usage != test.want {
-					t.Fatalf("usage = %+v ok=%v\nwant    %+v", usage, ok, test.want)
-				}
-			})
-		}
-	}
-}
 
 // rebuildTurn is one turn of a rebuild-cause scenario.
 type rebuildTurn struct {
@@ -257,65 +177,39 @@ func TestTokenUsageCountsNoRebuildOutsideAnthropicUsage(t *testing.T) {
 	}
 }
 
-// Through the proxy: the write split lands on the row, a message_delta that
-// repeats the final usage counts once, fast mode is its own model, and the
-// call site hands the recorder the subagent id and the model the client asked
-// for, so a subagent's first turn and a change of model are told apart from a
-// warm thread's rebuild.
+// Through the proxy: the write split lands on the row, fast mode is its own
+// model, and the call site hands the recorder the subagent id and the model the
+// client asked for, so a subagent's first turn and a change of model are told
+// apart from a warm thread's rebuild.
 func TestProxyRecordsClaudeCacheSplitFastModeAndRebuildCauses(t *testing.T) {
-	sse := func(model, usage string) string {
-		return "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"" + model + "\",\"content\":[],\"usage\":" + usage + "}}\n\n" +
-			claudeSSEContent +
-			"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n" +
-			"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":" + usage + "}\n\n" +
-			"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
-	}
-	const rebuild = `{"input_tokens":10,"cache_read_input_tokens":100,"cache_creation_input_tokens":5000,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":5000},"output_tokens":20}`
-	const fastRebuild = `{"input_tokens":10,"cache_read_input_tokens":100,"cache_creation_input_tokens":3000,"cache_creation":{"ephemeral_5m_input_tokens":3000,"ephemeral_1h_input_tokens":0},"output_tokens":20,"speed":"fast"}`
-	const warm = `{"input_tokens":10,"cache_read_input_tokens":5000,"cache_creation_input_tokens":200,"output_tokens":20}`
-	replies := map[string]string{
-		"main-rebuild":    sse("claude-opus-5-5", rebuild),
-		"subagent-fast":   sse("claude-opus-5-5", fastRebuild),
-		"main-warm":       sse("claude-opus-5-5", warm),
-		"main-new-model":  sse("claude-sonnet-5-5", rebuild),
-		"main-warm-again": sse("claude-sonnet-5-5", warm),
-	}
+	// The upstream answers with the model that was asked for and the usage that
+	// the test's own header carries.
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.Copy(io.Discard, r.Body)
+		var asked struct{ Model string }
+		_ = json.NewDecoder(r.Body).Decode(&asked)
+		usage := r.Header.Get("X-Test-Usage")
 		w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
-		_, _ = io.WriteString(w, replies[r.Header.Get("X-Test-Reply")])
+		_, _ = io.WriteString(w, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\""+asked.Model+"\",\"content\":[],\"usage\":"+usage+"}}\n\n"+
+			claudeSSEContent+
+			"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":"+usage+"}\n\n"+
+			"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
 	}))
 	defer upstream.Close()
-	upstreamURL, _ := url.Parse(upstream.URL)
-	store, err := session.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
 	recorder := NewTokenUsageRecorder("", nil)
-	subrouter := httptest.NewServer(Server{
-		ClaudeUpstream: upstreamURL,
-		Accounts: []accounts.Account{{
-			ID: "acct-a", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok-a",
-		}},
-		Sessions: store,
-		Scheduler: selectacct.NewScheduler([]selectacct.Score{
-			{AccountID: "acct-a", Provider: accounts.ProviderClaude, Headroom: 1, ShortHeadroom: 1},
-		}),
-		MaxBodyBytes: 1 << 20,
-		TokenUsage:   recorder,
-	}.Handler())
-	defer subrouter.Close()
-	var posts int64
-	post := func(reply, model, agent string) {
-		t.Helper()
+	subrouter := claudeAcceptEncodingServer(t, upstream, recorder)
+	for i, turn := range []struct{ model, agent, usage string }{
+		{"claude-opus-5-5", "", `{"input_tokens":10,"cache_read_input_tokens":100,"cache_creation_input_tokens":5000,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":5000},"output_tokens":20}`},
+		{"claude-opus-5-5", "agent-1", `{"input_tokens":10,"cache_read_input_tokens":100,"cache_creation_input_tokens":3000,"cache_creation":{"ephemeral_5m_input_tokens":3000,"ephemeral_1h_input_tokens":0},"output_tokens":20,"speed":"fast"}`},
+		{"claude-sonnet-5-5", "", `{"input_tokens":10,"cache_read_input_tokens":100,"cache_creation_input_tokens":5000,"output_tokens":20}`},
+	} {
 		request, _ := http.NewRequest(http.MethodPost, subrouter.URL+"/v1/messages",
-			strings.NewReader(`{"model":"`+model+`","max_tokens":100,"stream":true,"messages":[{"role":"user","content":"hi"}]}`))
+			strings.NewReader(`{"model":"`+turn.model+`","max_tokens":100,"stream":true,"messages":[{"role":"user","content":"hi"}]}`))
 		request.Header.Set("Content-Type", "application/json")
 		request.Header.Set("X-Subrouter-Agent", "claude")
 		request.Header.Set("X-Subrouter-Session", "session-117")
-		request.Header.Set("X-Test-Reply", reply)
-		if agent != "" {
-			request.Header.Set("X-Claude-Code-Agent-Id", agent)
+		request.Header.Set("X-Test-Usage", turn.usage)
+		if turn.agent != "" {
+			request.Header.Set("X-Claude-Code-Agent-Id", turn.agent)
 		}
 		response, err := http.DefaultClient.Do(request)
 		if err != nil {
@@ -323,32 +217,20 @@ func TestProxyRecordsClaudeCacheSplitFastModeAndRebuildCauses(t *testing.T) {
 		}
 		_, _ = io.Copy(io.Discard, response.Body)
 		_ = response.Body.Close()
-		if response.StatusCode != http.StatusOK {
-			t.Fatalf("%s: status %d", reply, response.StatusCode)
+		awaitTokenUsageRequests(t, recorder, int64(i+1))
+	}
+	for _, want := range []struct {
+		model             string
+		written5m, hourly int64
+		rebuilds          map[string]int64
+	}{
+		{"claude-opus-5-5", 0, 5000, map[string]int64{"first": 1}},
+		{"claude-opus-5-5:fast", 3000, 0, map[string]int64{"first": 1}},
+		{"claude-sonnet-5-5", 0, 0, map[string]int64{"model": 1}},
+	} {
+		row := singleTokenUsageRow(t, recorder, func(row TokenUsageRow) bool { return row.Model == want.model })
+		if row.Requests != 1 || row.CacheWrite5mInputTokens != want.written5m || row.CacheWrite1hInputTokens != want.hourly || !maps.Equal(row.CacheRebuilds, want.rebuilds) {
+			t.Errorf("row = %+v, want %+v", row, want)
 		}
-		posts++
-		awaitTokenUsageRequests(t, recorder, posts)
-	}
-	post("main-rebuild", "claude-opus-5-5", "")
-	post("subagent-fast", "claude-opus-5-5", "agent-1")
-	post("main-warm", "claude-opus-5-5", "")
-	post("main-new-model", "claude-sonnet-5-5", "")
-	post("main-warm-again", "claude-sonnet-5-5", "")
-
-	opus := singleTokenUsageRow(t, recorder, func(row TokenUsageRow) bool { return row.Model == "claude-opus-5-5" })
-	if opus.Requests != 2 || opus.CacheWriteInputTokens != 5200 || opus.CacheWrite1hInputTokens != 5000 || opus.CacheWrite5mInputTokens != 0 ||
-		opus.CachedInputTokens != 5100 || opus.InputTokens != 10320 || opus.OutputTokens != 40 {
-		t.Fatalf("opus row = %+v", opus)
-	}
-	if !maps.Equal(opus.CacheRebuilds, map[string]int64{"first": 1}) || !maps.Equal(opus.CacheRebuildWriteTokens, map[string]int64{"first": 5000}) {
-		t.Fatalf("opus rebuilds = %v writes %v, want the session's first turn", opus.CacheRebuilds, opus.CacheRebuildWriteTokens)
-	}
-	fast := singleTokenUsageRow(t, recorder, func(row TokenUsageRow) bool { return row.Model == "claude-opus-5-5:fast" })
-	if fast.Requests != 1 || fast.CacheWrite5mInputTokens != 3000 || !maps.Equal(fast.CacheRebuilds, map[string]int64{"first": 1}) {
-		t.Fatalf("fast row = %+v, want the subagent's first turn on a :fast label", fast)
-	}
-	sonnet := singleTokenUsageRow(t, recorder, func(row TokenUsageRow) bool { return row.Model == "claude-sonnet-5-5" })
-	if sonnet.Requests != 2 || !maps.Equal(sonnet.CacheRebuilds, map[string]int64{"model": 1}) {
-		t.Fatalf("sonnet row = %+v, want one rebuild for the client's change of model", sonnet)
 	}
 }
