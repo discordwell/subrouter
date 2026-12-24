@@ -275,26 +275,27 @@ func TestUsageStatusSnapshotQueryReusesLastSweep(t *testing.T) {
 	}
 }
 
+// After a restart each reading keeps the time at which it was taken, and a
+// login that has changed since has none.
 func TestUsageStatusSnapshotRejectsCredentialRotation(t *testing.T) {
-	transport := &usageRoundTripper{responses: []*http.Response{usageOKResponse()}}
-	first := cacheTestAccountRef(t, transport)
-	if statuses := first.UsageStatuses(context.Background()); len(statuses) != 1 {
+	first := cacheTestAccountRef(t, &usageRoundTripper{responses: []*http.Response{usageOKResponse()}})
+	statuses := first.UsageStatuses(context.Background())
+	if len(statuses) != 1 {
 		t.Fatalf("initial statuses = %+v, want one row", statuses)
 	}
-	rotated := first.All()
-	if len(rotated) != 1 {
-		t.Fatalf("accounts = %+v, want one account", rotated)
+	restarted := func(credentialVersion string) []AccountUsageStatus {
+		all := first.All()
+		all[0].CredentialVersion = credentialVersion
+		second := &AccountRef{accounts: all, store: first.store, claudeStore: first.claudeStore, client: &http.Client{Transport: &usageRoundTripper{}}}
+		second.restoreUsageStatusSnapshot()
+		rows, _ := second.UsageStatusSnapshot()
+		return rows
 	}
-	rotated[0].CredentialVersion = "rotated-credential"
-	second := &AccountRef{
-		accounts:    rotated,
-		store:       first.store,
-		claudeStore: first.claudeStore,
-		client:      &http.Client{Transport: &usageRoundTripper{}},
+	if rows := restarted(first.All()[0].CredentialVersion); len(rows) != 1 || !rows[0].UsageFetchedAt.Equal(statuses[0].UsageFetchedAt) {
+		t.Fatalf("after a restart: %+v, want the reading of %s", rows, statuses[0].UsageFetchedAt)
 	}
-	second.restoreUsageStatusSnapshot()
-	if _, ok := second.UsageStatusSnapshot(); ok {
-		t.Fatal("snapshot survived a credential rotation")
+	if rows := restarted("rotated-credential"); len(rows) != 0 {
+		t.Fatalf("a changed login has the old one's reading: %+v", rows)
 	}
 }
 
