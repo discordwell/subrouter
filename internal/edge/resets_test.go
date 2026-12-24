@@ -302,6 +302,10 @@ var resets = []Scenario{
 				time.Sleep(2 * time.Hour)
 				m.lab.set(m.accounts()[0].Name, func(a *Account) { a.Silent = "nothing" })
 			}},
+			{words: "Codex, and the usage page says nothing of credits for the last two hours", uses: "1", hold: only(at(70, 100, true, reset("credit", 4))), model: gpt, pace: 0.6, lasts: 5, meanwhile: func(m *Machine) {
+				time.Sleep(2 * time.Hour)
+				m.lab.set(m.accounts()[0].Name, func(a *Account) { a.Silent = "nothing" })
+			}},
 			{words: "the usage page calls the resets unavailable for the last two hours", uses: "1", hold: only(at(30, 100, false, reset("week_reset", 4))), pace: 0.6, lasts: 5, meanwhile: func(m *Machine) {
 				time.Sleep(2 * time.Hour)
 				m.lab.set(m.accounts()[0].Name, func(a *Account) { a.Silent = "unavailable" })

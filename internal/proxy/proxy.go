@@ -7258,7 +7258,9 @@ func (s Server) redeemAccount(ctx context.Context, account accounts.Account, ask
 		}
 		result.EarlyUse = true
 	}
-	if !rateLimitHasCredit(before) {
+	// A page that says nothing of credits is no answer about them: the list, which is
+	// read before a redeem, names them.
+	if silent := before.ComplimentaryReset == nil && !ask.dryRun; !rateLimitHasCredit(before) && !silent {
 		result.Eligible = false
 		result.Error = "no rate-limit reset credits available"
 		return result
