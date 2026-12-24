@@ -1267,16 +1267,6 @@ func TestCodexIsolationSummaryIsAggregateAndNoOpWhenClean(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	store := accounts.DefaultCodexStore()
 	saveLegacyCodexAccount(t, store, "private@example.com", "acct-private", "secret-refresh")
-	// The fork's sr doctor names each account instead of a count:
-	// TestDoctorNamesEachCodexAccountTheDaemonDoesNotServe (PATCHES §136).
-	var status bytes.Buffer
-	if err := printCodexIsolationStatus(&status, store); err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(status.String(), "private@example.com") || !strings.Contains(status.String(), codexIsolationRemediation) {
-		t.Fatalf("status summary = %q", status.String())
-	}
-
 	stored, _, err := store.FindStored("private@example.com")
 	if err != nil {
 		t.Fatal(err)

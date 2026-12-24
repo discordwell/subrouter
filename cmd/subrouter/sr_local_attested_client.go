@@ -27,23 +27,9 @@ const (
 	localStoreAttestationTimeout   = 15 * time.Second
 )
 
-// newLocalDataClient returns an HTTP client whose connections use the private
+// newLocalDataClientWithStoreResolvers returns an HTTP client whose connections use the private
 // Unix data socket published with the selected serving store. Credential-
 // bearing traffic never crosses the public loopback/Tailscale listener.
-func newLocalDataClient(base *http.Client, rawURL string, store accounts.CodexStore) (*http.Client, error) {
-	return newLocalDataClientWithResolver(base, rawURL, func() (accounts.CodexStore, error) {
-		return store, nil
-	})
-}
-
-func newLocalDataClientWithResolver(
-	base *http.Client,
-	rawURL string,
-	resolveStore func() (accounts.CodexStore, error),
-) (*http.Client, error) {
-	return newLocalDataClientWithStoreResolvers(base, rawURL, resolveStore, resolveStore)
-}
-
 func newLocalDataClientWithStoreResolvers(
 	base *http.Client,
 	rawURL string,

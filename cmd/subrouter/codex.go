@@ -336,17 +336,6 @@ func takeCodexGoalResumeFlag(args []string) ([]string, bool) {
 	return out, found
 }
 
-// codexGoalResumeEnabled remains for scripts that probe the old setting. The
-// launcher no longer uses it to inject provider retry counts.
-func codexGoalResumeEnabled() bool {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv(subrouterCodexGoalResumeEnv))) {
-	case "0", "false", "no", "off":
-		return false
-	default:
-		return true
-	}
-}
-
 // codexServerTarget is the one-command server a cx/sr codex launch targets:
 // SUBROUTER_CODEX_SERVER, the documented spelling (PATCHES §22). Upstream's
 // explicitServerTarget (#380) lets SUBROUTER_SERVER override it here too;
@@ -637,16 +626,6 @@ func canonicalServerProxyRootURL(server srServerConfig) string {
 		root += "/t/" + key
 	}
 	return root
-}
-
-func codexArgs(args []string, baseURL, userEmail, accountID string) []string {
-	return codexArgsWithLocalProxyToken(
-		args,
-		baseURL,
-		userEmail,
-		accountID,
-		"",
-	)
 }
 
 func codexArgsWithLocalProxyToken(

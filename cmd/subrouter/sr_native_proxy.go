@@ -705,14 +705,6 @@ func sameLocalProxyEndpoint(left, right string) bool {
 	return port(leftURL) == port(rightURL)
 }
 
-func (r srRunner) requireNativeProxyDataPlane(ctx context.Context, root, proxyToken string) error {
-	client := r.client
-	if client == nil {
-		client = &http.Client{Timeout: 15 * time.Second}
-	}
-	return r.requireNativeProxyDataPlaneWithClient(ctx, root, proxyToken, client)
-}
-
 func (r srRunner) requireNativeProxyDataPlaneWithClient(ctx context.Context, root, proxyToken string, client *http.Client) error {
 	probeURL := strings.TrimRight(root, "/") + "/"
 	request, err := http.NewRequestWithContext(ctx, http.MethodHead, probeURL, nil)
@@ -874,11 +866,6 @@ func nativeProxyTeamAccounts(ctx context.Context, config broker.Config, spec nat
 		mode = " " + string(spec.authMode)
 	}
 	return nil, fmt.Errorf("no routed %s%s account is available in the selected team", spec.display, mode)
-}
-
-func (r srRunner) requireNativeProxyAccount(ctx context.Context, server srServerConfig, spec nativeProxySpec) error {
-	_, err := r.nativeProxyAccounts(ctx, server, spec)
-	return err
 }
 
 func nativeProxyAccountEligible(spec nativeProxySpec, account remoteServerAccount) bool {
@@ -1080,12 +1067,6 @@ func nativeProxyRelayTransport(targetRoot string) (*http.Transport, error) {
 	return transport, nil
 }
 
-func localStoreAttestedRelayTransport(targetRoot string, store accounts.CodexStore) (*http.Transport, error) {
-	return localStoreAttestedRelayTransportWithResolver(targetRoot, func() (accounts.CodexStore, error) {
-		return store, nil
-	})
-}
-
 func localStoreAttestedRelayTransportWithResolvers(
 	targetRoot string,
 	resolveBindingStore func() (accounts.CodexStore, error),
@@ -1102,13 +1083,6 @@ func localStoreAttestedRelayTransportWithResolvers(
 		return nil, errors.New("local proxy relay requires a direct attested HTTP transport")
 	}
 	return transport, nil
-}
-
-func localStoreAttestedRelayTransportWithResolver(
-	targetRoot string,
-	resolveStore func() (accounts.CodexStore, error),
-) (*http.Transport, error) {
-	return localStoreAttestedRelayTransportWithResolvers(targetRoot, resolveStore, resolveStore)
 }
 
 func localServingStoreResolver(store accounts.CodexStore) func() (accounts.CodexStore, error) {
@@ -1141,64 +1115,6 @@ func localServingRelayTransport(targetRoot string, bindingStore accounts.CodexSt
 		return nil, errors.New("legacy local proxy relay requires a direct attested HTTP transport")
 	}
 	return transport, nil
-}
-
-func startNativeProxyRelay(targetRoot string, spec nativeProxySpec, sessionID, proxyToken, forcedAccountID string) (*nativeProxyRelay, error) {
-	transport, err := nativeProxyRelayTransport(targetRoot)
-	if err != nil {
-		return nil, fmt.Errorf("secure proxy target transport: %w", err)
-	}
-	return startProxyRelay(targetRoot, spec.route, spec.agent, sessionID, proxyToken, forcedAccountID, "", "", "", transport)
-}
-
-func startLocalStoreAttestedProxyRelay(
-	targetRoot string,
-	route string,
-	agent string,
-	sessionID string,
-	proxyToken string,
-	forcedAccountID string,
-	preferredAccountID string,
-	store accounts.CodexStore,
-) (*nativeProxyRelay, error) {
-	return startLocalStoreAttestedProxyRelayWithResolver(
-		targetRoot, route, agent, sessionID, proxyToken, forcedAccountID,
-		preferredAccountID, func() (accounts.CodexStore, error) { return store, nil },
-	)
-}
-
-func startLocalStoreAttestedProxyRelayWithResolver(
-	targetRoot string,
-	route string,
-	agent string,
-	sessionID string,
-	proxyToken string,
-	forcedAccountID string,
-	preferredAccountID string,
-	resolveStore func() (accounts.CodexStore, error),
-) (*nativeProxyRelay, error) {
-	return startLocalStoreAttestedProxyRelayWithResolvers(
-		targetRoot, route, agent, sessionID, proxyToken, forcedAccountID,
-		preferredAccountID, resolveStore, resolveStore,
-	)
-}
-
-func startLocalStoreAttestedProxyRelayWithResolvers(
-	targetRoot string,
-	route string,
-	agent string,
-	sessionID string,
-	proxyToken string,
-	forcedAccountID string,
-	preferredAccountID string,
-	resolveBindingStore func() (accounts.CodexStore, error),
-	resolveServingStore func() (accounts.CodexStore, error),
-) (*nativeProxyRelay, error) {
-	transport, err := localStoreAttestedRelayTransportWithResolvers(targetRoot, resolveBindingStore, resolveServingStore)
-	if err != nil {
-		return nil, fmt.Errorf("secure local proxy target transport: %w", err)
-	}
-	return startProxyRelay(targetRoot, route, agent, sessionID, proxyToken, forcedAccountID, preferredAccountID, "", "", transport)
 }
 
 func startLocalServingProxyRelay(

@@ -153,14 +153,6 @@ func parseInstallSystemdArgs(args []string, input io.Reader) (systemdConfig, err
 	return config, nil
 }
 
-func readSystemdAdminToken(input io.Reader) (string, error) {
-	tokens, err := readSystemdTokens(input, 1)
-	if err != nil {
-		return "", err
-	}
-	return tokens[0], nil
-}
-
 func readSystemdTokens(input io.Reader, count int) ([]string, error) {
 	if input == nil {
 		return nil, errors.New("token input is unavailable")

@@ -653,6 +653,7 @@ func shadowHealthKeyFromEnvironment() ([]byte, error) {
 	return key, nil
 }
 
+// run is also how internal/edge starts the program in its lab.
 func run(args []string) error {
 	return runForProgram("subrouter", args)
 }
@@ -2418,30 +2419,6 @@ func normalizePublicSubrouterURL(raw string) (string, error) {
 		return "", err
 	}
 	return strings.TrimSuffix(normalized, "/"), nil
-}
-
-func loadProxyAccounts(
-	ctx context.Context,
-	teamMode bool,
-	codexStore accounts.CodexStore,
-	claudeStore agentclaude.Store,
-) ([]accounts.Account, []accounts.Account, error) {
-	if teamMode {
-		// Team mode never reads local provider credentials. Besides enforcing
-		// central refresh custody, this keeps a corrupt legacy file from taking
-		// down an otherwise healthy team daemon.
-		return nil, nil, nil
-	}
-	codexAccounts, err := codexStore.List()
-	if err != nil {
-		return nil, nil, err
-	}
-	claudeAccounts, err := claudeStore.ListAccounts(ctx)
-	if err != nil {
-		slog.Warn("Claude accounts skipped", "error", err)
-		claudeAccounts = nil
-	}
-	return codexAccounts, claudeAccounts, nil
 }
 
 func loadBedrockAWSSources(ctx context.Context, region string, profiles []string, autobump bool) (aws.Config, []proxy.BedrockCredentialSource, error) {
