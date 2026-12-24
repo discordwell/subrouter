@@ -197,7 +197,7 @@ func TestDockerScriptsTrimTheirBuildCacheBeforeTheTests(t *testing.T) {
 			env, dir := fakeDocker(t)
 			volumes := filepath.Join(dir, "volumes")
 			old := cacheFile{path: script.cache + "/0a/0a11-d", size: 1 << 20, age: notUsedFor}
-			kept := []cacheFile{{path: script.cache + "/ff/ff22-a", size: 4096}, {path: script.modules + "/0a/0a33-d", size: 1 << 20, age: notUsedFor}}
+			kept := []cacheFile{{path: script.cache + "/ff/ff22-a", size: 4096, age: usedRecently}, {path: script.modules + "/0a/0a33-d", size: 1 << 20, age: notUsedFor}}
 			writeCacheFiles(t, volumes, append(kept, old)...)
 			command := script.command(dir)
 			// 0.0001 GB is about 105 KB, under the one old entry.
