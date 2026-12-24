@@ -187,8 +187,8 @@ var knows = []Scenario{
 				s.mu.Lock()
 				asked := a.asked - before
 				s.mu.Unlock()
-				about := "under ten times"
-				for _, times := range []int{10, 30, 60, 120, 300, 600} {
+				about := "under nine times" // no number is near these limits: with chance alone it is 6 or 7, 11 or 12, and 59 to 61
+				for _, times := range []int{9, 40, 200} {
 					if asked >= times {
 						about = fmt.Sprintf("over %d times", times)
 					}
