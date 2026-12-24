@@ -183,7 +183,9 @@ func (r srRunner) noDaemonPage(cause error) error {
 	var status *adminStatusError
 	switch {
 	case cause == nil:
-		return fmt.Errorf("the daemon of this machine is too old to say how its accounts stand. Start the installed build with: %s daemon restart", program)
+		// Not "daemon restart": where a supervisor serves, that ends it, and an
+		// update puts this command in place seconds before its daemon.
+		return errors.New("the daemon that serves this machine is of an older build than this command, and does not answer that. During an update, try again in a minute. If it stays so, deploy the build again")
 	case waitedInVain(cause):
 		return fmt.Errorf("the daemon of this machine did not answer in %s, so there is nothing to show. Try again in a minute; `%s daemon logs` shows what it is doing.%s",
 			usagePageBudget, program, r.boxesByThemselves())

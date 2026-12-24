@@ -121,7 +121,7 @@ func TestStatusUnderADaemonThatDoesNotJudge(t *testing.T) {
 	for args, want := range map[string]struct {
 		says string
 		exit int
-	}{"chip-1": {"Takes new chats   yes\n", 0}, "chip-2": {"Takes new chats   no: it is for pinned chats only\n", 3}, "--why": {"daemon restart", 1}} {
+	}{"chip-1": {"Takes new chats   yes\n", 0}, "chip-2": {"Takes new chats   no: it is for pinned chats only\n", 3}, "--why": {"older build", 1}} {
 		var out, errOut bytes.Buffer
 		runner := srRunner{program: "sr", out: &out, errOut: &errOut}
 		opts, err := runner.parseStatusArgs([]string{args})
