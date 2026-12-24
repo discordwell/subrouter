@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/proxy"
+	"github.com/discordwell/subrouter/internal/relay"
 )
 
 // boxRead is a box as this machine's daemon has it. The daemon keeps a link to
@@ -32,12 +33,17 @@ type boxRead struct {
 	asOf time.Time
 	// failing is since when no read has reached it, zero under an older daemon.
 	failing time.Time
+	state   relay.State
+	words   string
 }
 
 func boxReadOf(peer proxy.PeerUsageView) boxRead {
+	if peer.State == relay.Answers && peer.Words == "" { // it answers, or the daemon is older
+		peer.State, peer.Words = peer.Stands()
+	}
 	// The daemon takes the box's address out of its errors. A tenant's key is
 	// taken out here too, so that no build of the daemon can put one on screen.
-	box := boxRead{name: peer.Name, url: peer.URL, failing: peer.FailingSince,
+	box := boxRead{name: peer.Name, url: peer.URL, failing: peer.FailingSince, state: peer.State, words: peer.Words,
 		reason: tenantPathErrorPattern.ReplaceAllString(strings.TrimSpace(peer.Error), "/t/[redacted]")}
 	body := bytes.TrimSpace(peer.Accounts)
 	if len(body) == 0 || bytes.Equal(body, []byte("null")) {
@@ -56,23 +62,16 @@ func boxReadOf(peer proxy.PeerUsageView) boxRead {
 	return box
 }
 
-// silence is what a person reads of a box that gave no answer just now. It lasts
-// once two minutes have passed: before that it may be one lost packet, and the
-// daemon asks again with the next look. The owner, 2026-12-23: "it says one box is
-// down or another is down and it's an intermittent issue. It should be clearer, or
-// show last known and continue to poll."
-func (box boxRead) silence(now time.Time) (words string, lasts bool) {
-	since := box.failing
-	if since.IsZero() {
-		since = box.asOf
+// silence is what a person reads of a box that gave no answer just now, in the words
+// of the daemon (relay.Silence), and whether it lasts.
+func (box boxRead) silence() (words string, lasts bool) {
+	switch box.state {
+	case relay.Down, relay.Gone:
+		return box.words + ", trying again: " + box.reason, true
+	case relay.Answers:
+		return cmp.Or(box.words, "it answers, and "+box.reason), false
 	}
-	switch {
-	case since.IsZero():
-		return "no answer: " + box.reason, true
-	case box.held && !box.asOf.IsZero() && now.Sub(since) < boxStaleAfter:
-		return "last answer " + formatAge(box.asOf.Format(time.RFC3339)) + ", trying again", false
-	}
-	return "no answer since " + clockWords(since, now) + ": " + box.reason, true
+	return box.words + ", trying again", false
 }
 
 // boxStaleAfter is how old a reading may be before its heading says so. The
@@ -86,9 +85,9 @@ func (box boxRead) heading() string {
 		title, about = about[0], nil
 	}
 	dated := !box.asOf.IsZero()
-	_, lasts := box.silence(time.Now())
+	_, lasts := box.silence()
 	switch {
-	case !box.current && !lasts: // the line below says how old it is
+	case !box.current && !lasts && box.state != relay.Offline: // the line below says how old it is
 	case !box.held || box.current && (!dated || time.Since(box.asOf) < boxStaleAfter):
 	case !dated:
 		about = append(about, "last good reading")
@@ -163,10 +162,10 @@ func (r srRunner) printBoxes(reads *boxReads) []srUsageRow {
 	<-reads.done
 	colored := colorEnabled(r.out)
 	var shown []srUsageRow
-	for _, box := range reads.boxes {
+	for i, box := range reads.boxes {
 		fmt.Fprintln(r.out, style(colored, ansiBold+ansiDim, box.heading()))
-		if !box.current {
-			words, lasts := box.silence(time.Now())
+		if !box.current && (box.state != relay.Offline || i == 0 || reads.boxes[i-1].state != relay.Offline) { // said of this machine once
+			words, lasts := box.silence()
 			colour := ansiDim
 			if lasts {
 				colour = ansiRed

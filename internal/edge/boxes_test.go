@@ -527,6 +527,30 @@ var boxes = []Scenario{
 		s.quietly(func() { c.until(20*time.Second, 40) })
 		s.say("about %d minutes later the chat went on with %s", 10*int(time.Since(began).Minutes()/10+0.5), c.was)
 	}},
+	{"a-box-is-away-for-twenty-minutes", virtual, func(s *Stage) {
+		mac, box := s.macAndBox([]*Account{disliked("m1")}, []*Account{liked("b1")})
+		mac.chat("s1", opus).turn()
+		says := func() (since string, asked bool) {
+			for line := range strings.Lines(mac.says("status")) {
+				if _, at, found := strings.Cut(line, "no answer since "); found && !strings.HasPrefix(line, "look at box") {
+					since = at[:len("15:04")]
+				}
+				asked = asked || strings.HasPrefix(line, "look at box")
+			}
+			return since, asked
+		}
+		s.lab.off(box, 20*time.Minute)
+		s.quietly(func() { time.Sleep(time.Minute); says(); time.Sleep(9 * time.Minute) })
+		before, early := says()
+		mac.restart()
+		s.quietly(func() { time.Sleep(time.Minute); says(); time.Sleep(8 * time.Minute) })
+		after, late := says()
+		s.say("the box is away, and after ten minutes the laptop's daemon starts anew. sr status says since when the box gave no answer: %v, and the same after the start: %v. It asks to look at the box after 10 minutes: %v, after 19: %v",
+			before != "", before == after, early, late)
+		s.quietly(func() { time.Sleep(3 * time.Minute); says(); time.Sleep(time.Minute) })
+		since, still := says()
+		s.say("the box is back. sr status says that it is away: %v, and asks to look at it: %v", since != "", still)
+	}},
 	{"a-box-whose-handshakes-break", virtual, func(s *Stage) {
 		mac, _ := s.macAndBox([]*Account{disliked("m1")}, []*Account{liked("b1")})
 		c := mac.chat("s1", opus)

@@ -1,6 +1,9 @@
 package relay
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 // Silence is what this machine knows of a box that does not answer, and the zero
 // value while it answers. Every place that says something about a box says these
@@ -58,7 +61,11 @@ func (s Silence) Words(now time.Time, patience time.Duration) string {
 		if s.Heard.IsZero() {
 			return "no answer yet"
 		}
-		return "last answer " + now.Sub(s.Heard).Round(time.Second).String() + " ago"
+		ago := now.Sub(s.Heard)
+		if ago < time.Minute {
+			return "last answer " + ago.Round(time.Second).String() + " ago"
+		}
+		return "last answer " + strings.TrimSuffix(ago.Truncate(time.Minute).String(), "0s") + " ago"
 	}
 	return "no answer since " + Clock(s.Since, now)
 }

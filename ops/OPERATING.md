@@ -41,7 +41,7 @@ foxtrot                7%    80%              1d1h   1 Fable 3/9  draining 0/2
 
 A Codex table has the same shape with no Fable column. The numbered table of bare `sr` adds `#` in front. On a narrow terminal the saved resets lose their date first, then the wordy columns shrink. Where two Codex records share a login email, each one's name adds `(workspace <id>)`.
 
-The boxes follow this machine's accounts, each under `Server: <name> (<the address of the daemon's link>)`. A box that missed a question shows its last good reading and `last answer 20s ago, trying again`. Once it has been silent for two minutes, the line is red and says since when and why: `no answer since 14:05: ...`. The daemon asks again whenever somebody looks or a chat is placed, at most every ten seconds. `sr status --json` has both times for each box, under `boxes`. Under a table, `not a fresh reading` names each row whose last read failed.
+The boxes follow this machine's accounts, each under `Server: <name> (<the address of the daemon's link>)`. A box that missed a question shows its last good reading and `last answer 20s ago, trying again`. Once it has been silent for two minutes, the line is red and says since when and why: `no answer since 14:05, trying again: ...`. The daemon asks again whenever somebody looks or a chat is placed, at most every ten seconds. `sr status --json` has both times for each box, under `boxes`. Under a table, `not a fresh reading` names each row whose last read failed.
 
 A server that is only in `servers.json`, with no link from the daemon, is not in the table. `sr server status <name>` asks it.
 

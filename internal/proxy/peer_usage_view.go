@@ -13,13 +13,17 @@ package proxy
 // peer's credentials.
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
+	"math"
 	"net/http"
 	"net/url"
 	"regexp"
 	"sync"
 	"time"
+
+	"github.com/discordwell/subrouter/internal/relay"
 )
 
 // PeersUsageStatusPath is the CLI's read of every configured peer.
@@ -39,6 +43,9 @@ type PeerUsageView struct {
 	Error     string `json:"error"`
 	// FailingSince is when the first read failed after the last good one.
 	FailingSince time.Time `json:"failing_since,omitzero"`
+	// State and Words are how the box stands (stands).
+	State relay.State `json:"state,omitempty"`
+	Words string      `json:"words,omitempty"`
 	// Accounts is the peer's usage-status array verbatim, so the CLI decodes
 	// it with the same type and renders it with the same code as a box it
 	// reads directly. Null means no body at all, which is not the same thing
@@ -84,21 +91,25 @@ func (s Server) handlePeersUsageStatus(w http.ResponseWriter, r *http.Request) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if parseBoolParam(r, "snapshot") {
-				views[i] = peerUsageViewOf(p, p.cachedUsage())
-				return
-			}
-			usage := p.usageForDecision(deadline)
-			if usage.Reachable && parseBoolParam(r, "detail") {
-				// The box answers from its last sweep, without a new one, so with figures no
-				// older than the reading above. They are kept nowhere: a later look asks again.
-				ctx, cancel := context.WithTimeout(r.Context(), remotePoolAdminTimeout)
-				defer cancel()
-				if body, err := p.adminFetch(ctx, remotePoolUsagePath+"?snapshot=1&detail=1"); err == nil {
-					usage.Body = body
+			usage := p.cachedUsage()
+			if !parseBoolParam(r, "snapshot") {
+				wait := deadline
+				if box := s.carried(p); box != nil && !box.Silence().Began.IsZero() {
+					wait = time.Time{} // the front looks for it, and nobody need wait
+				}
+				usage = p.usageForDecision(wait)
+				if usage.Reachable && parseBoolParam(r, "detail") {
+					// The box answers from its last sweep, without a new one, so with figures no
+					// older than the reading above. They are kept nowhere: a later look asks again.
+					ctx, cancel := context.WithTimeout(r.Context(), remotePoolAdminTimeout)
+					defer cancel()
+					if body, err := p.adminFetch(ctx, remotePoolUsagePath+"?snapshot=1&detail=1"); err == nil {
+						usage.Body = body
+					}
 				}
 			}
 			views[i] = peerUsageViewOf(p, usage)
+			views[i].State, views[i].Words = s.stands(p, views[i])
 		}()
 	}
 	wg.Wait()
@@ -108,6 +119,47 @@ func (s Server) handlePeersUsageStatus(w http.ResponseWriter, r *http.Request) {
 		page.Needs = s.needs(views)
 	}
 	writeJSON(w, page)
+}
+
+// carried is the box of p, where the front carries its turns.
+func (s Server) carried(p *RemotePool) *relay.Box {
+	if s.Front == nil {
+		return nil
+	}
+	return p.forFront()
+}
+
+// stands is how the box of p stands, and the words for it. The front says so. Where it
+// does not carry the box, or has not heard of it yet, the read behind view does.
+func (s Server) stands(p *RemotePool, view PeerUsageView) (relay.State, string) {
+	now, box := time.Now(), s.carried(p)
+	if box == nil || !box.Heard() && box.Silence().Began.IsZero() {
+		return view.Stands()
+	}
+	if silence := box.Silence(); !silence.Began.IsZero() {
+		return silence.State(now, s.Front.Patience), silence.Words(now, s.Front.Patience)
+	}
+	if view.Reachable {
+		return relay.Answers, ""
+	}
+	s.Front.Doubt(box) // it may have fallen silent just now
+	if asOf, err := time.Parse(time.RFC3339, view.AsOf); err == nil {
+		return relay.Answers, "it answers, and its figures are from " + relay.Clock(asOf, now)
+	}
+	return relay.Answers, "it answers, and has not shown its accounts yet"
+}
+
+// Stands is how the box stands by this read of it alone. `sr` asks it too, for the
+// page of a daemon from before State. No box is gone by it.
+func (v PeerUsageView) Stands() (relay.State, string) {
+	if v.Reachable {
+		return relay.Answers, ""
+	}
+	now := time.Now()
+	asOf, _ := time.Parse(time.RFC3339, v.AsOf)
+	since := cmp.Or(v.FailingSince, asOf, now)
+	silence := relay.Silence{Heard: asOf, Began: since, Since: since, Last: now}
+	return silence.State(now, math.MaxInt64), silence.Words(now, math.MaxInt64)
 }
 
 func peerUsageViewOf(p *RemotePool, usage AdminSnapshot) PeerUsageView {

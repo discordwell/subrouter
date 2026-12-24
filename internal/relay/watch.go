@@ -214,6 +214,14 @@ func (b *Box) Silence() Silence {
 	return b.counted
 }
 
+// Heard: the box has said something in this process.
+func (b *Box) Heard() bool { return b.heard.Load() != 0 }
+
+// Doubt has the front look for a box of which somebody else had no answer.
+func (f *Front) Doubt(b *Box) {
+	go func() { _ = f.look(f.life, b) }()
+}
+
 // lastWord is when the box last said anything, zero for never in this process.
 func (b *Box) lastWord() time.Time {
 	if at := b.heard.Load(); at != 0 {

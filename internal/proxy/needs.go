@@ -11,14 +11,15 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/relay"
 	"github.com/discordwell/subrouter/selectacct"
 )
 
 // Need is what only the person can do now. Nobody keeps one: it stands while it is
 // true, so no restart, no second worker and no other machine tells it again.
 type Need struct {
-	Kind  string `json:"kind"`  // reset, pool or login, which the owner agreed to on 2026-12-23, and no others
-	About string `json:"about"` // the account or the provider
+	Kind  string `json:"kind"`  // reset, box, pool or login, which the owner agreed to on 2026-12-23, and no others
+	About string `json:"about"` // the account, the box or the provider
 	// Do is what to do, empty where nothing can be done. A command in it is typed here
 	// as it stands, whichever machine the account is on. It does what the line says and
 	// nothing else, also when it is typed twice or too late.
@@ -53,8 +54,9 @@ const (
 // when that box said so.
 type heldAccount struct {
 	AccountUsageStatus
-	box string
-	at  time.Time
+	box  string
+	at   time.Time
+	gone bool // that box is, so no command reaches the account
 }
 
 // refuses is why the account takes no new chat, one of selectacct.Verdict*.
@@ -144,7 +146,11 @@ func NextReset(provider accounts.Provider, resets []accounts.HeldReset, block *a
 }
 
 func (a heldAccount) next() (first accounts.HeldReset, hindered string) {
-	return NextReset(a.Provider, a.Resets, a.ComplimentaryReset, a.ResetsFromClaim)
+	first, hindered = NextReset(a.Provider, a.Resets, a.ComplimentaryReset, a.ResetsFromClaim)
+	if a.gone {
+		hindered = a.box + " does not answer"
+	}
+	return first, hindered
 }
 
 // worthClaiming is the rule that the daemon claims by. A reset of a kind that it does
@@ -163,7 +169,7 @@ func (a heldAccount) worthClaiming(reset accounts.HeldReset, ends, now time.Time
 func needsOf(own []AccountUsageStatus, boxes []PeerUsageView, now time.Time) []Need {
 	var held []heldAccount
 	for _, row := range own {
-		held = append(held, heldAccount{row, "", now})
+		held = append(held, heldAccount{row, "", now, false})
 	}
 	unread := false
 	for _, box := range boxes {
@@ -171,10 +177,10 @@ func needsOf(own []AccountUsageStatus, boxes []PeerUsageView, now time.Time) []N
 		unread = unread || json.Unmarshal(box.Accounts, &rows) != nil || rows == nil
 		at, _ := time.Parse(time.RFC3339, box.AsOf)
 		for _, row := range rows {
-			held = append(held, heldAccount{row, box.Name, at})
+			held = append(held, heldAccount{row, box.Name, at, box.State == relay.Gone})
 		}
 	}
-	needs := []Need{resetNeed(held, now), poolNeed(held, now), loginNeed(held, now)}
+	needs := []Need{resetNeed(held, now), boxNeed(boxes), poolNeed(held, now), loginNeed(held, now)}
 	return slices.DeleteFunc(needs, func(n Need) bool {
 		return n.Words == "" || n.Kind == "pool" && unread // a box may have room that nobody knows of
 	})
@@ -207,11 +213,29 @@ func resetNeed(held []heldAccount, now time.Time) Need {
 		return Need{}
 	}
 	a := slices.MinFunc(due, func(a, b dueAccount) int { return a.ends.Compare(b.ends) })
-	lost := "is lost at " + needClock(a.ends, now) + andMore(len(due)-1)
+	lost := "is lost at " + relay.Clock(a.ends.Round(time.Minute), now) + andMore(len(due)-1)
 	if a.hindered != "" {
 		return Need{"reset", a.ID, "", "a saved reset of " + cmp.Or(a.address(), a.ID) + " " + lost + ", and nothing can be done: " + a.hindered}
 	}
 	return Need{"reset", a.ID, a.reset(held) + " --expiring", "its saved reset " + lost}
+}
+
+func boxNeed(boxes []PeerUsageView) Need {
+	var gone, words []string
+	for _, box := range boxes {
+		if box.State == relay.Gone {
+			gone, words = append(gone, box.Name), append(words, box.Words)
+		}
+	}
+	if gone == nil {
+		return Need{}
+	}
+	about := strings.Join(gone, " and ")
+	do := "look at " + about
+	if len(gone) == len(boxes) { // only a provider answers here, so the network may be what keeps them out
+		do += ", or try another network"
+	}
+	return Need{"box", about, do, strings.Join(slices.Compact(words), ", ")}
 }
 
 func poolNeed(held []heldAccount, now time.Time) Need {
@@ -241,7 +265,7 @@ func poolNeed(held []heldAccount, now time.Time) Need {
 			continue
 		}
 		if first := slices.MinFunc(back, time.Time.Compare); first.After(now) {
-			return Need{"pool", string(of), "wait until " + needClock(first, now) + ", or " + do, "every " + string(of) + " account has under 5% of its week left" + kept}
+			return Need{"pool", string(of), "wait until " + relay.Clock(first.Round(time.Minute), now) + ", or " + do, "every " + string(of) + " account has under 5% of its week left" + kept}
 		}
 	}
 	return Need{}
@@ -253,6 +277,7 @@ func loginNeed(held []heldAccount, now time.Time) Need {
 	var due []dueAccount
 	for _, a := range held {
 		switch ended := a.worked(now); {
+		case a.gone:
 		case a.loginEnded() && ended.Before(now.Add(-loginCall)):
 			due = append(due, dueAccount{a, now.AddDate(1, 0, 0), ""})
 		case a.loginEnded():
@@ -282,14 +307,6 @@ func andMore(n int) string {
 		return ""
 	}
 	return fmt.Sprintf(" (and %d more)", n)
-}
-
-func needClock(at, now time.Time) string {
-	at = at.Round(time.Minute)
-	if at.Sub(now).Abs() < 20*time.Hour {
-		return at.Local().Format("15:04")
-	}
-	return at.Local().Format("Mon 2 Jan 15:04")
 }
 
 // needs are those of this machine and of the boxes in views. They are nil until this
