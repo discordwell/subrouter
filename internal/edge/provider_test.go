@@ -881,6 +881,9 @@ func (a *Account) codexUsage(now time.Time) any {
 	}
 	page := map[string]any{"plan_type": a.Plan, "rate_limit": map[string]any{"allowed": !full, "limit_reached": full, "primary_window": window(a.Five, five, a.FiveRolls), "secondary_window": whole},
 		"rate_limit_reset_credits": map[string]any{"available_count": len(a.held(now))}}
+	if a.Silent == "nothing" {
+		delete(page, "rate_limit_reset_credits")
+	}
 	switch a.Meters {
 	case weekFirst:
 		page["rate_limit"] = map[string]any{"allowed": !full, "limit_reached": full, "primary_window": window(a.Week, week, a.WeekRolls), "secondary_window": nil}
