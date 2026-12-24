@@ -387,6 +387,9 @@ func usageRowStatus(row srUsageRow) (state string, cell usageGridCell) {
 	if verdict != nil && verdict.Reason == selectacct.VerdictBurndown {
 		cell = usageGridCell{Text: "draining" + verdictSessions(verdict), Style: ansiGreen}
 	}
+	if row.first != nil && verdict != nil && verdict.Eligible {
+		cell = usageGridCell{Text: "first" + verdictSessions(verdict), Style: ansiGreen}
+	}
 	if models := spentClaudeModelMeters(row); len(models) > 0 {
 		cell = usageGridCell{Text: strings.Join(models, "/") + " out", Style: ansiYellow}
 	}

@@ -40,6 +40,7 @@ var (
 		{"codex", "isolation-check"}, {"codex", "isolation-check", "--json"},
 		{"codex", "reset", "x@example.com"}, {"codex", "reset", "--dry-run", "x@example.com"},
 		{"claude", "reset", "work"}, {"claude", "reset", "--dry-run", "work"},
+		{"claude", "first", "work"}, {"codex", "first"},
 		{"claude", "help"}, {"claude", "-h"}, {"claude", "--help"},
 		{"kimi", "help"}, {"qwen", "--help"},
 		{"tenant"}, {"tenant", "help"}, {"tenants", "--help"},

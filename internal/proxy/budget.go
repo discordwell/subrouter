@@ -91,6 +91,7 @@ func budgetAccount(row AccountUsageStatus, pool string, now time.Time) *budget.A
 	if !ownPool {
 		out.Resets = budgetResets(row, now)
 		out.ResetNext = row.ResetNext && len(out.Resets) > 0
+		out.First = row.First.on(now)
 	}
 	return out
 }
@@ -214,7 +215,7 @@ func (s Server) ownRows() []AccountUsageStatus {
 // spent, which is so only where the daemon claims by itself.
 func (s Server) withSessionFigures(rows []AccountUsageStatus, now time.Time) []AccountUsageStatus {
 	out := slices.Clone(rows)
-	if s.SchedulerRef == nil {
+	if s.withFirsts(out, now); s.SchedulerRef == nil {
 		return out
 	}
 	caps, burn := s.admissionGate().sessionCapsAt(now), s.sessionBurnOf(rows, now)

@@ -256,6 +256,10 @@ const srCodexAccountsHelp = `Codex accounts:
                         Redeem one account's saved reset credit now (same as
                         sr reset codex <name|email>). It asks first when the
                         week has more than 10% left or rolls within a day
+  sr codex first [<name|email>] [--until roll|empty|TIME] [--off]
+                        New chats go to this account before all others, until
+                        its week rolls, it is empty, or a time (18:00, 3h).
+                        Without a name: what is on
   sr codex trace <email>
                         Show an account's OAuth refresh breadcrumbs
   sr codex usage [days] Refresh and show API-key spend
@@ -361,6 +365,7 @@ type srUsageRow struct {
 	// displayAccount may carry a workspace, or a server's when it reports one;
 	// email may instead hold a stable ID or profile name.
 	loginEmail string
+	first      *proxy.First
 	// budget is the daemon's word on new chats, nil when it was not asked.
 	budget *proxy.BudgetedEntry
 	// accountID is the server's routing ID for the row, when known.

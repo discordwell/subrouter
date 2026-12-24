@@ -19,6 +19,7 @@ var publicAdminPatterns = []string{
 	"/_subrouter/rate-limit-reset",
 	"/_subrouter/reset-credits",
 	ClaudeResetPath,
+	FirstPath,
 	"/_subrouter/account-import",
 	"/_subrouter/sessions",
 	"/_subrouter/bedrock-cost",

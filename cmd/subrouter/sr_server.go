@@ -1710,6 +1710,8 @@ type remoteServerUsageStatus struct {
 	SessionBurn float64 `json:"session_burn,omitempty"`
 	SessionCap  int     `json:"session_cap,omitempty"`
 	ResetNext   bool    `json:"reset_next,omitempty"`
+	// First is the wish of somebody who put the account first.
+	First *proxy.First `json:"first,omitempty"`
 	// Serving is whether the daemon serves its own Codex record, and
 	// NotServingReason why not. Both are absent on every other row and from a
 	// daemon that does not say.
@@ -1969,6 +1971,7 @@ func usageRowsFromServerUsageStatuses(statuses []remoteServerUsageStatus) []srUs
 			credits:               status.Credits,
 			complimentaryReset:    status.ComplimentaryReset,
 			resets:                status.Resets,
+			first:                 status.First,
 			resetsFromClaim:       status.ResetsFromClaim,
 			extraUsage:            status.ExtraUsage,
 			costTier:              status.CostTier,

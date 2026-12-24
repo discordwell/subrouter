@@ -49,6 +49,7 @@ func codexAccountCommands() []codexAccountCommand {
 		{"attest-legacy", "[--state-dir PATH] [--dry-run] [--only ACCOUNT]...", srRunner.attestLegacyCodexCredentials},
 
 		{"reset", "<name|email>", srRunner.codexReset},
+		{"first", "[<name|email>] [--until roll|empty|TIME] [--off]", srRunner.codexFirst},
 	}
 }
 

@@ -94,9 +94,9 @@ func srVerbAllowedInEndedSession(args []string) bool {
 	case "daemon":
 		return oneOf(sub, "", "status", "logs", "help", "-h", "--help")
 	case "codex":
-		return oneOf(codexAccountVerb(args), "isolation-check", "reset")
+		return oneOf(codexAccountVerb(args), "isolation-check", "reset", "first")
 	case "claude":
-		return oneOf(sub, "reset", "help", "-h", "--help")
+		return oneOf(sub, "reset", "first", "help", "-h", "--help")
 	case "kimi", "qwen":
 		// run answers these before anything else; bare, each is a launch.
 		return oneOf(sub, "help", "-h", "--help")

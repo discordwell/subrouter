@@ -150,7 +150,8 @@ func TestCodexLauncherRefusalNamesTheAccountCommands(t *testing.T) {
 func TestCodexAccountUsageIsTheTable(t *testing.T) {
 	const sr = "sr codex isolation-check [--json] [--retiring-state-dir PATH] [--allow-shared-active ACCOUNT]..., " +
 		"sr codex migrate-isolation [--device-auth], sr codex enroll-isolated --retiring-state-dir PATH [--device-auth] " +
-		"[--only ACCOUNT]..., sr codex attest-legacy [--state-dir PATH] [--dry-run] [--only ACCOUNT]..., or sr codex reset <name|email>"
+		"[--only ACCOUNT]..., sr codex attest-legacy [--state-dir PATH] [--dry-run] [--only ACCOUNT]..., sr codex reset <name|email>, " +
+		"or sr codex first [<name|email>] [--until roll|empty|TIME] [--off]"
 	if got := codexAccountUsage("sr"); got != sr {
 		t.Errorf("sr usage:\n%s\nwant\n%s", got, sr)
 	}

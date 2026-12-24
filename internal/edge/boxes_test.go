@@ -634,6 +634,58 @@ var boxes = []Scenario{
 		asked(one) // which does not know the laptop
 		s.say("$ sr status --json 5f3c1a20\n    %s", mac.says("status", "--json", "5f3c1a20"))
 	}},
+	{"somebody-puts-an-account-first", virtual, func(s *Stage) {
+		mac, one, two := s.lab.machine("mac", "SUBROUTER_CLIENT_NAME=laptop"), s.lab.machine("one").box(), s.lab.machine("two", "SUBROUTER_PUBLIC_ADMIN=1").box().joins()
+		for i, m := range []*Machine{mac, one, two} {
+			m.up()
+			m.hold([]*Account{disliked("m1"), liked("b1"), disliked("c1")}[i])
+		}
+		mac.knows(one, two)
+		first := func(m *Machine, args ...string) {
+			said, err := m.tries(append([]string{"claude", "first"}, args...)...)
+			if err != nil {
+				said += "\n" + err.Error()
+			}
+			s.say("$ sr %s, on %s\n    %s", strings.Join(append([]string{"claude", "first"}, args...), " "), m.name, strings.ReplaceAll(strings.TrimSpace(said), "\n", "\n    "))
+		}
+		chats := 0
+		turn := func() *Chat {
+			time.Sleep(2 * time.Minute)
+			chats++
+			c := mac.chat(fmt.Sprintf("s%d", chats), opus)
+			c.turn()
+			return c
+		}
+		stays := turn()
+		first(mac, "c1", "--until", "3h")
+		mac.servedBy(true, false, two)
+		s.say("now also a server that the laptop may command")
+		first(mac, "c1", "--until", "3h")
+		turn()
+		s.say("the chat that was there before")
+		stays.turn()
+		first(mac)
+		s.lab.off(two, 20*time.Minute)
+		s.say("the box of the first account is silent for twenty minutes")
+		time.Sleep(3 * time.Minute)
+		turn()
+		first(mac, "c1", "--until", "5h")
+		s.quietly(func() { time.Sleep(20 * time.Minute) })
+		s.say("it is back")
+		turn()
+		s.set("c1", func(a *Account) { a.Five, a.FiveRolls = 100, hours(1) })
+		s.quietly(func() { time.Sleep(10 * time.Minute) })
+		s.say("c1 has used up its five hours")
+		turn()
+		first(mac, "c1", "--until", "4h")
+		s.quietly(func() { time.Sleep(2 * time.Hour) })
+		s.say("they are full again")
+		turn()
+		s.quietly(func() { time.Sleep(150 * time.Minute) })
+		s.say("and the four hours are over")
+		turn()
+		first(mac)
+	}},
 	{"a-chat-that-moved-on-from-another-machine", virtual, func(s *Stage) {
 		names := []string{"one", "two", "three"}
 		var boxes []*Machine

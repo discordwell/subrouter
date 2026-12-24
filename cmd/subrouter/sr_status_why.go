@@ -170,7 +170,7 @@ func resetUsableNow(row srUsageRow) (usable bool, why string, known bool) {
 }
 
 // errTakesNoChats is the answer no.
-var errTakesNoChats = quietFailure{what: "sr status: the account takes no new chats", code: 3}
+var errTakesNoChats = quietFailure{what: "the account takes no new chats", code: 3}
 
 func (row srUsageRow) answer() error {
 	if row.budget != nil && !row.budget.TakesChats {

@@ -247,9 +247,10 @@ var claudeManagementSubcommands = map[string]struct{}{
 	"env":  {},
 	"pick": {},
 	// reset spends a saved usage-limit reset through a daemon (PATCHES §46);
-	// read as a launch it would start a session on a profile named "reset".
-	"reset": {},
-	"push":  {}, "upload": {},
+	// read as a launch it would start a session on a profile named "reset". So
+	// would first.
+	"reset": {}, "first": {},
+	"push": {}, "upload": {},
 	"proxy-scope": {},
 	"help":        {}, "-h": {}, "--help": {},
 }

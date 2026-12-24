@@ -29,6 +29,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -67,6 +68,12 @@ type providerResetOptions struct {
 	dryRun bool
 	// yes answers the y/N a partly wasted reset asks.
 	yes bool
+	// command is the one that looks for the holder, empty for the reset itself.
+	command string
+}
+
+func (opts providerResetOptions) typed() string {
+	return cmp.Or(opts.command, providerResetCommand(opts.provider)) + " " + opts.account
 }
 
 func providerResetCommand(provider accounts.Provider) string {
@@ -325,15 +332,14 @@ func (r srRunner) findResetHolder(ctx context.Context, opts providerResetOptions
 	if peers := peerResetHolders(ctx, r, opts); len(peers) > 0 {
 		message := fmt.Sprintf(
 			"%s account %q is on %s, which this machine reaches only through its daemon's peer link; "+
-				"the peer link carries no admin path, so no reset can be sent there from here. ",
+				"the peer link carries no admin path, so nothing can be sent there from here. ",
 			kind, opts.account, strings.Join(peers, ", "))
 		if len(unread) > 0 {
 			message += fmt.Sprintf("servers.json lists %s, which could not be read directly; if that is the same box, "+
-				"fix the direct read (%s) and pass --server, or run `%s %s` on that box",
-				strings.Join(unread, ", "), strings.Join(notes, "; "), providerResetCommand(opts.provider), opts.account)
+				"fix the direct read (%s) and pass --server, or run `%s` on that box",
+				strings.Join(unread, ", "), strings.Join(notes, "; "), opts.typed())
 		} else {
-			message += fmt.Sprintf("Run `%s %s` on that box, or add it to servers.json and pass --server",
-				providerResetCommand(opts.provider), opts.account)
+			message += fmt.Sprintf("Run `%s` on that box, or add it to servers.json and pass --server", opts.typed())
 			if len(notes) > 0 {
 				message += " (" + strings.Join(notes, "; ") + ")"
 			}

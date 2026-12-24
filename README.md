@@ -489,6 +489,7 @@ it follows the selected server (`ops/PATCHES.md` §22, §46, §136).
 | `sr codex pick` | Switches to the recommended account, at the same cost. |
 | `sr codex import` | Stores your own `~/.codex` login as a record. The pool does not serve it. |
 | `sr codex reset <name\|email>` | Spends that account's saved reset credit. It does not come back. |
+| `sr codex first [<name\|email>]` | Sends new chats to that account before all others until its week rolls. `--until roll\|empty\|TIME` names another end, `--off` takes it back, and without a name it lists what is on. |
 | `sr codex trace <email>` | Shows the account's OAuth refresh breadcrumbs. |
 | `sr codex usage [days]` | Shows API-key spend. |
 | `sr codex isolation-check [--json]` | Names each record the daemon refuses, with its reason, and changes nothing. |
