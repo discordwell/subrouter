@@ -34,6 +34,28 @@ type SettingsReport struct {
 	Supervisor string `json:"supervisor,omitempty"`
 }
 
+// SettingsImportPath writes the first config.json of a machine (POST), or says what it would write (GET). Only control.sock has it.
+const SettingsImportPath = SettingsPath + "/import"
+
+// SettingsImport is what a first config.json would say, or says since it was written.
+type SettingsImport struct {
+	SettingsReport
+	// Stops is why nothing can be written yet.
+	Stops []string `json:"stops,omitempty"`
+	// Lost is what counts today and has no place in the file.
+	Lost []string `json:"lost,omitempty"`
+	// Written is the file's path, once it stands.
+	Written string `json:"written,omitempty"`
+}
+
+func (s Server) handleSettingsImport(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodPost || s.ImportSettings == nil {
+		http.NotFound(w, r)
+		return
+	}
+	writeJSON(w, s.ImportSettings(r.Method == http.MethodPost))
+}
+
 // word is the report for the health body, which the public address serves too: that something is wrong, and not what.
 func (r SettingsReport) word() string {
 	switch {

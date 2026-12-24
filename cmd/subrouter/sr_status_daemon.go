@@ -86,7 +86,10 @@ func (r srRunner) daemonPage(ctx context.Context, path string, into any) (availa
 		}
 		path += mark + "detail=1"
 	}
-	local := localDaemon()
+	return r.askDaemon(ctx, localDaemon(), http.MethodGet, path, into)
+}
+
+func (r srRunner) askDaemon(ctx context.Context, local srServerConfig, method, path string, into any) (available bool, err error) {
 	if !loopbackEndpoint(local.URL) {
 		// Any other address needs a credential and TLS.
 		return false, fmt.Errorf("its address %s is not on this machine", redactedServerURL(local.URL))
@@ -95,7 +98,7 @@ func (r srRunner) daemonPage(ctx context.Context, path string, into any) (availa
 	if err != nil {
 		return false, err
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+path, nil)
+	request, err := http.NewRequestWithContext(ctx, method, baseURL+path, nil)
 	if err != nil {
 		return false, err
 	}

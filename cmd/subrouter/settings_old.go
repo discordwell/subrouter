@@ -1,14 +1,19 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
+	"maps"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/discordwell/subrouter/internal/accesstoken"
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/broker"
 	"github.com/discordwell/subrouter/internal/config"
@@ -26,12 +31,23 @@ type oldSettings struct {
 	config.Settings
 	stands   map[string]string
 	problems []string
+	// unread is what the four files say and nobody can read, and lost what counts today and has no place in config.json: both for
+	// the import alone.
+	unread, lost []string
+	// sharedGate is what SUBROUTER_PROXY_TOKEN holds, which keeps out who does not show it, on this machine too.
+	sharedGate string
 }
 
 // sharedTokens are the variables of the tokens that have no name. Each has a form with _FILE.
 var sharedTokens = []string{"SUBROUTER_PROXY_TOKEN", "SUBROUTER_ADMIN_TOKEN", "SUBROUTER_ACCOUNT_IMPORT_TOKEN"}
 
-func (w *worker) oldSettings() (oldSettings, error) {
+// oldSettings reads the flags and variables of this process, which stay as they are while it runs, and the files beside them.
+func (w *worker) oldSettings() (old oldSettings, err error) {
+	w.oldFixed, err = w.oldFlags()
+	return w.oldFiles(), err
+}
+
+func (w *worker) oldFlags() (oldSettings, error) {
 	old := oldSettings{Settings: config.Default(), stands: map[string]string{}}
 	old.StartCodexWeeks = true // on today, and off by default in the file
 	env := func(name string) string { return strings.TrimSpace(os.Getenv(name)) }
@@ -73,11 +89,6 @@ func (w *worker) oldSettings() (oldSettings, error) {
 			return old, err
 		}
 	}
-	if cloud, err := broker.LoadConfig(*w.cloudConfigPath); err == nil { // readProxyToken says what is wrong with it
-		if old.Token = config.Secret(cloudServerProxyToken(cloud)); old.Token != "" {
-			old.stands["token"] = "cloud.json"
-		}
-	}
 	// PATCHES §93: 0 is off, shadow (and unset) decides and logs what a claim would be and claims nothing, 1 claims. A typo
 	// never picks a side.
 	if raw := env("SUBROUTER_AUTO_RESET"); raw != "" {
@@ -85,7 +96,9 @@ func (w *worker) oldSettings() (oldSettings, error) {
 		if !slices.Contains([]string{"shadow", "0", "1"}, raw) {
 			return old, fmt.Errorf("SUBROUTER_AUTO_RESET=%q: want shadow (the default), 0 or 1", raw)
 		}
-		old.ClaimResets, old.ClaimsOff = raw == "1", raw == "0"
+		if old.ClaimResets, old.ClaimsOff = raw == "1", raw == "0"; old.ClaimsOff {
+			old.lost = append(old.lost, "SUBROUTER_AUTO_RESET=0: the daemon will claim no reset either, but say in its log which it would")
+		}
 	}
 	// PATCHES §90: the daemon sends one tiny Codex turn itself on each of its own accounts whose weekly window has not started.
 	if raw := env("SUBROUTER_SELF_START_WEEK"); raw != "" {
@@ -105,6 +118,7 @@ func (w *worker) oldSettings() (oldSettings, error) {
 			shared = append(shared, name)
 		}
 	}
+	old.sharedGate, _ = secretFromEnvironment("SUBROUTER_PROXY_TOKEN", "SUBROUTER_PROXY_TOKEN_FILE") // readProxyToken stops the start for its error
 	if *w.adminToken != "" {
 		shared = append(shared, "--admin-token")
 	}
@@ -113,99 +127,216 @@ func (w *worker) oldSettings() (oldSettings, error) {
 	}
 	if len(shared) > 0 {
 		old.stands["shared tokens"] = strings.Join(shared, ", ")
+		old.lost = append(old.lost, old.stands["shared tokens"]+": a shared token opens nothing any more. Each caller from elsewhere needs its own (subrouter token mint)")
 	}
 	if limit, err := config.ParseSize(os.Getenv("GOMEMLIMIT")); err == nil {
 		old.Memory, old.stands["memory"] = limit, "GOMEMLIMIT"
 	}
 
-	account := func(name string, change func(*config.Account)) {
-		if old.Accounts == nil {
-			old.Accounts = map[string]config.Account{}
-		}
-		a := old.Accounts[name]
-		change(&a)
-		old.Accounts[name] = a
-	}
 	var accountPlaces []string
 	keeps, problems := accountReserves(env("SUBROUTER_RESERVED_ACCOUNTS"))
 	for _, problem := range problems {
 		old.problems = append(old.problems, "SUBROUTER_RESERVED_ACCOUNTS is malformed; starting without that holdout: "+problem)
 	}
 	for name, keep := range keeps {
-		account(name, func(a *config.Account) { a.Keep = keep })
+		old.account(name, func(a *config.Account) { a.Keep = keep })
 	}
 	if len(keeps) > 0 {
 		accountPlaces = append(accountPlaces, "SUBROUTER_RESERVED_ACCOUNTS")
 	}
 	pinned := pinOnlyAccounts(env("SUBROUTER_PIN_ONLY_ACCOUNTS"))
 	for _, name := range pinned {
-		account(name, func(a *config.Account) { a.PinnedOnly = true })
+		old.account(name, func(a *config.Account) { a.PinnedOnly = true })
 	}
 	if len(pinned) > 0 {
 		accountPlaces = append(accountPlaces, "SUBROUTER_PIN_ONLY_ACCOUNTS")
 	}
-	stateDir := filepath.Dir(*w.sessionPath)
-	if turns, own, found := proxy.TurnsIn(filepath.Join(stateDir, "admission.json")); found {
-		old.Turns, old.stands["turns"] = turns, "admission.json"
-		for name, turns := range own {
-			account(name, func(a *config.Account) { a.Turns = turns })
-		}
-		if len(own) > 0 {
-			accountPlaces = append(accountPlaces, "admission.json")
-		}
-	}
 	if len(accountPlaces) > 0 {
 		old.stands["accounts"] = strings.Join(accountPlaces, ", ")
-	}
-	old.Boxes, old.stands["boxes"] = oldBoxes(stateDir)
-	if old.stands["boxes"] == "" {
-		delete(old.stands, "boxes")
 	}
 	return old, nil
 }
 
-// oldBoxes is the peers file, with what stands about each of its peers in SUBROUTER_PEER_TAILNET, SUBROUTER_SHARED_CLIENTS
-// and servers.json.
-func oldBoxes(stateDir string) (boxes []config.Box, places string) {
-	path := daemonPeersFile(stateDir)
-	if path == "" || !remoteUnlocked() {
-		return nil, ""
+func (old *oldSettings) account(name string, change func(*config.Account)) {
+	if old.Accounts == nil {
+		old.Accounts = map[string]config.Account{}
 	}
-	file, err := proxy.ReadRemotePeersFile(path)
-	if err != nil {
-		return nil, ""
-	}
-	near := map[string]string{}
-	for pair := range strings.SplitSeq(os.Getenv(peerTailnetEnv), ",") {
-		if name, address, ok := strings.Cut(pair, "="); ok {
-			near[strings.ToLower(strings.TrimSpace(name))] = strings.TrimSpace(address)
+	a := old.Accounts[name]
+	change(&a)
+	old.Accounts[name] = a
+}
+
+// oldFiles is oldFixed with what the four files say now.
+func (w *worker) oldFiles() oldSettings {
+	old := w.oldFixed
+	old.stands, old.Accounts, old.lost = maps.Clone(old.stands), maps.Clone(old.Accounts), slices.Clone(old.lost)
+	if cloud, err := broker.LoadConfig(*w.cloudConfigPath); err != nil { // readProxyToken stops the start for it
+		old.unread = append(old.unread, "cloud.json: "+err.Error())
+	} else if old.Token = config.Secret(cloudServerProxyToken(cloud)); old.Token != "" {
+		old.stands["token"] = "cloud.json"
+		if old.sharedGate != "" && old.sharedGate != string(old.Token) {
+			old.unread = append(old.unread, "SUBROUTER_PROXY_TOKEN and localProxyToken in cloud.json are two secrets, and config.json has room for one: programs that show the other would get no turns. Make them the same first")
 		}
+	} else if old.sharedGate != "" && servesThisMachine(old.Settings) {
+		old.unread = append(old.unread, "SUBROUTER_PROXY_TOKEN: programs on this machine get turns only with it, and with config.json they would get them with nothing. First take it out of the service, if they may, or put the same secret into cloud.json as localProxyToken: then it becomes the token of this machine")
 	}
-	var shares []string
-	for name := range strings.SplitSeq(os.Getenv(sharedClientsEnv), ",") {
-		shares = append(shares, strings.ToLower(strings.TrimSpace(name)))
+	stateDir := filepath.Dir(*w.sessionPath)
+	turns, own, rest, err := proxy.TurnsIn(filepath.Join(stateDir, "admission.json"))
+	switch {
+	case err == nil:
+		old.Turns, old.stands["turns"] = turns, "admission.json"
+		for name, turns := range own {
+			old.account(name, func(a *config.Account) { a.Turns = turns })
+		}
+		if len(own) > 0 {
+			old.stands["accounts"] = strings.TrimPrefix(old.stands["accounts"]+", admission.json", ", ")
+		}
+		if len(rest) > 0 {
+			old.lost = append(old.lost, "admission.json: "+strings.Join(rest, ", ")+" go back to the default")
+		}
+	case !errors.Is(err, fs.ErrNotExist):
+		old.unread = append(old.unread, "admission.json: "+err.Error())
 	}
-	servers, _ := defaultSRServerStore(accounts.DefaultCodexStoreForReadOnlyInspection()).load()
-	for _, peer := range file.Peers {
-		name := strings.ToLower(strings.TrimSpace(peer.Name))
-		box := config.Box{Name: strings.TrimSpace(peer.Name), Address: strings.TrimSpace(peer.URL), Pin: strings.ToLower(strings.TrimSpace(peer.Fingerprint)),
-			Token: config.Secret(strings.TrimSpace(peer.Token)), Near: near[name], SharesClients: slices.Contains(shares, name)}
-		for _, server := range servers.Servers {
-			if strings.EqualFold(server.Name, name) {
-				box.AdminToken = config.Secret(server.AdminToken)
+	old.readBoxes(stateDir)
+	return old
+}
+
+// servesThisMachine reports an address or a socket where a caller comes from this machine, and `token` alone asks him for one.
+func servesThisMachine(s config.Settings) bool {
+	host, _, _ := net.SplitHostPort(s.Listen)
+	ip := net.ParseIP(host)
+	return s.ClaudeSocket != "" || host == "" || strings.EqualFold(host, "localhost") || ip != nil && (ip.IsLoopback() || ip.IsUnspecified())
+}
+
+// readBoxes takes the boxes from the peers file, with what stands about each of them in SUBROUTER_PEER_TAILNET,
+// SUBROUTER_SHARED_CLIENTS and servers.json. A server that is no peer is a box for commands alone: it has no token for turns.
+func (old *oldSettings) readBoxes(stateDir string) {
+	if !remoteUnlocked() {
+		return
+	}
+	named := func(variable string) map[string]string { // name=value, or a name alone
+		all := map[string]string{}
+		for entry := range strings.SplitSeq(os.Getenv(variable), ",") {
+			name, value, _ := strings.Cut(entry, "=")
+			all[strings.ToLower(strings.TrimSpace(name))] = strings.TrimSpace(value)
+		}
+		return all
+	}
+	near, shares := named(peerTailnetEnv), named(sharedClientsEnv)
+	var places []string
+	peersFile := "the peers file"
+	if path := daemonPeersFile(stateDir); path != "" {
+		peersFile = filepath.Base(path)
+		file, err := proxy.ReadRemotePeersFile(path)
+		if err != nil {
+			old.unread = append(old.unread, err.Error())
+		} else {
+			places = append(places, filepath.Base(path))
+		}
+		for _, peer := range file.Peers {
+			name := strings.TrimSpace(peer.Name)
+			_, sharing := shares[strings.ToLower(name)]
+			old.Boxes = append(old.Boxes, config.Box{Name: name, Address: strings.TrimSpace(peer.URL), Pin: strings.ToLower(strings.TrimSpace(peer.Fingerprint)),
+				Token: config.Secret(strings.TrimSpace(peer.Token)), Near: near[strings.ToLower(name)], SharesClients: sharing})
+			if strings.TrimSpace(peer.Token) == "" {
+				old.unread = append(old.unread, name+" has no token in "+filepath.Base(path)+", and turns go only to a box that has one")
+			}
+			if strings.TrimSpace(peer.Allow) != "" {
+				old.unread = append(old.unread, "allow of "+name+" in "+filepath.Base(path)+" says who may spend that box, and config.json has no such list: everybody with a token for turns here could. If that is right, take it out there first")
 			}
 		}
-		boxes = append(boxes, box)
+	} else if strings.TrimSpace(os.Getenv("SUBROUTER_REMOTE_POOL")) != "" {
+		old.unread = append(old.unread, "SUBROUTER_REMOTE_POOL is a box without a name: add it with sr peer add")
 	}
-	return boxes, filepath.Base(path)
+	servers, err := defaultSRServerStore(accounts.DefaultCodexStoreForReadOnlyInspection()).load()
+	if err != nil {
+		old.unread = append(old.unread, "servers.json cannot be read") // the decoder's words can quote a token
+	}
+	for _, server := range servers.Servers {
+		if isBuiltInRemoteName(server.Name) || strings.TrimSpace(server.URL) == "" {
+			continue
+		}
+		place := server.Name + " in servers.json"
+		public, pin := strings.TrimRight(strings.TrimSpace(server.PublicURL), "/"), strings.ToLower(strings.TrimSpace(server.Fingerprint))
+		private := strings.TrimRight(strings.TrimSpace(server.URL), "/")
+		i := slices.IndexFunc(old.Boxes, func(b config.Box) bool { return strings.EqualFold(b.Name, server.Name) })
+		known := i >= 0
+		if !known {
+			box := config.Box{Name: server.Name, Address: private}
+			if public != "" {
+				box.Address, box.Pin = public, pin
+			}
+			old.Boxes, i = append(old.Boxes, box), len(old.Boxes)
+		}
+		box := &old.Boxes[i]
+		at := hostOf(private)
+		sameHost := at != "" && (at == hostOf(box.Address) || at == box.Near)
+		near := !sameHost && box.Near == "" && config.TailscaleAddress(at)
+		switch {
+		case known && (public != "" && public != strings.TrimRight(box.Address, "/") || pin != "" && pin != box.Pin || public+pin == "" && !sameHost && !near):
+			// A token was minted on one box, and the peers file has another one under the name. The name alone joins them only where
+			// the entry says no other address than the box's own or a Tailscale one.
+			old.unread = append(old.unread, place+" has another address or fingerprint than the box of that name in "+peersFile+", so its admin token was not joined to that box. Make them the same, or take the wrong entry out")
+			continue
+		case known && public+pin == "":
+			old.lost = append(old.lost, place+" has a private address alone ("+private+") and is taken for the box of that name in "+peersFile+": its admin token goes to "+box.Address)
+		case !sameHost && !near:
+			old.lost = append(old.lost, place+": its url "+private+" is not taken over")
+		}
+		if near {
+			box.Near = at
+		}
+		admin, second := strings.TrimSpace(server.PublicAdminToken), strings.TrimSpace(server.AdminToken)
+		if admin == "" || second == "" {
+			admin, second = admin+second, ""
+		}
+		switch {
+		case second != "" && second != admin:
+			old.unread = append(old.unread, place+" has two admin tokens, and the record of a box has one: take adminToken or publicAdminToken out")
+		case admin != "" && !strings.HasPrefix(admin, accesstoken.Prefix):
+			// The box would refuse it at its public address, where it would go across the internet at each look.
+			old.unread = append(old.unread, place+" has a shared admin token, and a box takes commands from a named one alone (srk_...): subrouter token mint <this machine> --role admin, there")
+		default:
+			box.AdminToken = config.Secret(admin)
+		}
+		if other := server.withoutPlace(); len(other) > 0 {
+			old.lost = append(old.lost, place+": "+strings.Join(other, ", ")+" is not taken over")
+		}
+	}
+	if len(servers.Servers) > 0 {
+		places = append(places, "servers.json")
+	}
+	if servers.Default != "" {
+		old.lost = append(old.lost, "the default server in servers.json, "+servers.Default+": a command without the name of a box acts on this machine from then on")
+	}
+	if len(places) > 0 {
+		old.stands["boxes"] = strings.Join(places, ", ")
+	}
+}
+
+func hostOf(address string) string {
+	if at, err := url.Parse(address); err == nil {
+		return at.Hostname()
+	}
+	return ""
+}
+
+// withoutPlace names what an entry of servers.json holds and the record of a box does not.
+func (s srServerConfig) withoutPlace() (names []string) {
+	for name, value := range map[string]string{"accountImportToken": s.AccountImportToken, "proxyToken": s.ProxyToken, "tenantKey": s.TenantKey,
+		"tailscaleNodeID": s.TailscaleNodeID, "sshHost": s.SSHHost, "gcpInstance": s.GCPInstance} {
+		if strings.TrimSpace(value) != "" {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	return names
 }
 
 // disagreements names each old place that says something else than the file, and never what it says.
 func (old oldSettings) disagreements(file config.Settings) (all []string) {
-	was, now := reflect.ValueOf(old.Settings), reflect.ValueOf(file)
-	for i := range was.NumField() {
-		key, _, _ := strings.Cut(was.Type().Field(i).Tag.Get("json"), ",")
-		if place := old.stands[key]; place != "" && !reflect.DeepEqual(was.Field(i).Interface(), now.Field(i).Interface()) {
+	for _, key := range config.Differ(old.Settings, file) {
+		if place := old.stands[key]; place != "" {
 			all = append(all, place+" says something else than "+key)
 		}
 	}

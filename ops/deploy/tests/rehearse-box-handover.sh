@@ -25,7 +25,7 @@
 #   4. back      PLAIN=1, and an old build
 #   5. the rest  an edited environment, a killed worker, a reboot
 #   6. tokens    a box whose environment has no shared token any more
-#   7. the file  config.json, read by a worker of <new> under the supervisor of <old>
+#   7. the file  sr config import on a worker of <new> under the supervisor of <old>, back to <old>, and forth
 # One PASS or FAIL per check, and one REHEARSAL line. KEEP=1 keeps the container.
 set -uo pipefail
 [ $# = 2 ] || { sed -n '2,8p' "$0" >&2; exit 2; }
@@ -264,7 +264,6 @@ check "a build from before control.sock is refused there" said "is from before c
 check "the last good build serves" runs new2
 
 echo "== 7. config.json, under the supervisor of the old build"
-printf '%s' '{"listen":"127.0.0.1:31415","public_listen":"0.0.0.0:31416","public_admin":true,"turns":50}' | in_box sh -c 'cat > /root/config.json'
 in_box python3 - <<'PY'
 p = "/etc/default/subrouter"
 lines = [l for l in open(p) if not l.startswith("SUBROUTER_PROXY_TOKEN=")]
@@ -274,7 +273,21 @@ PY
 check "both deploys say OK" rc 0
 [ "$OLD_SHAPE" = plain ] || check "the supervisor is the old build" sh_box '[ "$(sha256sum < /proc/$(systemctl show subrouter -p MainPID --value)/exe)" = "$(sha256sum < /root/old)" ]'
 SINCE=$(sh_box 'date +%s')
-sh_box 'install -m 600 -o subrouter -g subrouter /root/config.json /var/lib/subrouter/config.json && systemctl reload subrouter'
+as_root() { sh_box "cd /root && env -i HOME=/root PATH=\"\$PATH\" /usr/local/bin/subrouter $*"; }
+# Not access-tokens.json: each deploy mints a token of its own there and revokes it.
+old_places() { sh_box 'cd /var/lib/subrouter && sha256sum /etc/default/subrouter admission.json && stat -c "%U %a" /etc/default/subrouter admission.json'; }
+as_root config import --write > "$T/import" 2>&1
+check "the import stops while nobody has a token for the public address" grep -q -- "--role peer" "$T/import"
+sh_box 'sudo -u subrouter /usr/local/bin/subrouter token mint laptop --role peer --sessions /var/lib/subrouter/sessions.json >/dev/null'
+old_places > "$T/places"
+as_root config import > "$T/import" 2>&1
+check "it shows each setting and its place, and writes nothing" sh -c 'grep -Eq "^turns +50 +admission.json" "$1" && grep -q "Nothing was written" "$1" && ! grep -Eq "(proxy|admin|import)-token" "$1"' sh "$T/import"
+check "so there is no file" sh_box '[ ! -e /var/lib/subrouter/config.json ]'
+as_root config import --write > "$T/import" 2>&1 || cat "$T/import"
+check "with --write there is one, of the service's user" sh_box '[ "$(stat -c "%U %a" /var/lib/subrouter/config.json)" = "subrouter 600" ]'
+same_places() { old_places | cmp -s - "$T/places"; }
+check "and the places from before are as they were" same_places
+sh_box 'systemctl reload subrouter'
 serves_file() { sh_box 'cd /root && env -i HOME=/root PATH="$PATH" /usr/local/bin/subrouter config | grep -E "^public_listen +0.0.0.0:31416 +config.json"'; }
 no_alarm() { ! sh_box "journalctl -u subrouter --since @$SINCE --no-pager -o cat | grep -E 'is not opened|says something else|address already in use'"; }
 check "the new worker goes by the file" until_true 20 'cd /root && env -i HOME=/root PATH="$PATH" /usr/local/bin/subrouter config | grep -E "^public_listen +0.0.0.0:31416 +config.json"'
@@ -283,6 +296,13 @@ sh_box 'systemctl restart subrouter'
 check "the box comes up on the file" until_true 90 'curl -fs -m 2 http://127.0.0.1:31415/_subrouter/health && curl -fsk -m 2 https://127.0.0.1:31416/_subrouter/health'
 check "and goes by it" serves_file
 check "with no false alarm either" no_alarm
+deploy old > "$T/deploy.log" 2>&1; RC=$?
+check "the old build goes back with its binary alone" said "DEPLOY OK"
+check "and serves" runs old
+check "and is what the box had" same_places
+deploy new > "$T/deploy.log" 2>&1; RC=$?
+check "forth again" said "DEPLOY OK"
+check "by the file" serves_file
 
 [ "$FAILS" = 0 ] && echo "REHEARSAL PASSED" || echo "REHEARSAL FAILED: $FAILS check(s)"
 [ "$FAILS" = 0 ]

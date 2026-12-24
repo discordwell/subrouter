@@ -217,11 +217,13 @@ class Kit(unittest.TestCase):
     def test_the_other_box_learns_the_new_private_address(self):
         self.a_box()
         self.a_box("second")
-        peers = self.world().root("second") + "/var/lib/subrouter/peers.json"
-        spew(peers, '{"peers": [{"name": "box", "url": "https://172.26.0.11:31416"}]}', 0o600)
+        state = self.world().root("second") + "/var/lib/subrouter/"
+        spew(state + "peers.json", '{"peers": [{"name": "box", "url": "https://172.26.0.11:31416"}]}', 0o600)
+        spew(state + "config.json", '{"boxes": [{"name": "box", "address": "https://172.26.0.11:31416"}]}', 0o600)
         self.box("resize", "box", "--plan", "medium_3_0")
-        self.assertIn("https://172.26.0.13:31416", slurp(peers))
-        self.assertEqual(os.stat(peers).st_mode & 0o777, 0o600)
+        for name in ("peers.json", "config.json"):
+            self.assertIn("https://172.26.0.13:31416", slurp(state + name))
+            self.assertEqual(os.stat(state + name).st_mode & 0o777, 0o600)
 
     def test_resize_a_box_whose_public_ssh_is_closed(self):
         self.a_box()

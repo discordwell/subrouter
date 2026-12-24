@@ -995,7 +995,8 @@ func TestTheBoxesOfConfigJSONCountWithoutARestart(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	put(`{"boxes":[{"name":"one","address":"https://203.0.113.5:31416","near":"100.64.0.7"},{"name":"two","address":"https://203.0.113.6:31416"}]}`)
+	put(`{"boxes":[{"name":"one","address":"https://203.0.113.5:31416","near":"100.64.0.7","token":"srk_one"},{"name":"two","address":"https://203.0.113.6:31416","token":"srk_two"},` +
+		`{"name":"for-commands-alone","address":"https://203.0.113.7:31416","admin_token":"srk_three"}]}`)
 	eventually(t, "config.json", func() bool { return slices.Equal(names(), []string{"one", "two"}) })
 	put(`{"boxes":`)
 	time.Sleep(100 * time.Millisecond)

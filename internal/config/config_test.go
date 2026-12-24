@@ -104,7 +104,8 @@ func TestTheLastGoodCopyCountsWhileTheFileCannotBeUsed(t *testing.T) {
 		"open to others": func() error {
 			return errorsOf(os.WriteFile(PathIn(dir), []byte(`{"turns":3}`), 0o600), os.Chmod(PathIn(dir), 0o644))
 		},
-		"a folder":          func() error { return errorsOf(os.Remove(PathIn(dir)), os.Mkdir(PathIn(dir), 0o700)) },
+		"gone":              func() error { return os.RemoveAll(PathIn(dir)) },
+		"a folder":          func() error { return errorsOf(os.RemoveAll(PathIn(dir)), os.Mkdir(PathIn(dir), 0o700)) },
 		"a link to nowhere": func() error { return errorsOf(os.RemoveAll(PathIn(dir)), os.Symlink("nowhere", PathIn(dir))) },
 		"with a token of 17": func() error {
 			return errorsOf(os.RemoveAll(PathIn(dir)), os.WriteFile(PathIn(dir), []byte(`{"token":17}`), 0o600))
@@ -271,6 +272,24 @@ func TestAChangeLosesNothing(t *testing.T) {
 	if got, _, broken, err := Load(dir); err != nil || broken == nil || got.LogLevel != "warn" {
 		t.Fatalf("what sr wrote is no good copy for a daemon that never read it: %+v (%v, %v)", got, broken, err)
 	}
+	if err := Change(dir, "turns", func(s *Settings) error { s.Turns = 8; return nil }); err == nil {
+		t.Error("a file that somebody has yet to correct was written over with its good copy")
+	}
+	// While the file is gone its good copy is changed, and a first file is begun only when both are.
+	if err := os.Remove(PathIn(dir)); err != nil {
+		t.Fatal(err)
+	}
+	if err := Begin(dir, Default()); err == nil {
+		t.Error("a first file was begun beside a good copy")
+	}
+	if err := Change(dir, "", func(s *Settings) error { s.LogLevel = "error"; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{FileName, lastGoodName} {
+		if got, _, err := readFile(filepath.Join(dir, name)); err != nil || got.Turns != 7 || got.LogLevel != "error" {
+			t.Errorf("after a change without the file %s says %+v (%v)", name, got, err)
+		}
+	}
 	put(t, dir, `{}`)
 
 	var writers sync.WaitGroup
@@ -330,6 +349,47 @@ func TestWhatIsWrittenReadsBack(t *testing.T) {
 	}
 	if after, _ := os.ReadFile(PathIn(dir)); string(after) != string(text) {
 		t.Error("a refused write changed the file")
+	}
+}
+
+// The first file has its name only once it stands whole and says what was given, and takes nobody else's place.
+func TestTheFirstFileIsReadBackBeforeItCounts(t *testing.T) {
+	dir := t.TempDir()
+	left := func(want ...string) {
+		t.Helper()
+		var names []string
+		entries, _ := os.ReadDir(dir)
+		for _, entry := range entries {
+			names = append(names, entry.Name())
+		}
+		if !slices.Equal(names, want) {
+			t.Errorf("the folder holds %v, want %v", names, want)
+		}
+	}
+	was := Default()
+	was.Turns, was.Boxes = 12, []Box{{Name: "one", Address: "https://203.0.113.5:31416", Pin: "abc"}}
+	if err := Begin(dir, was); err == nil || !strings.Contains(err.Error(), "boxes.one.pin") {
+		t.Errorf("a box that would not count: %v", err)
+	}
+	left(FileName + ".lock")
+	was.Boxes[0].Pin, was.Accounts = pin, map[string]Account{}
+	if err := Begin(dir, was); err != nil {
+		t.Fatal(err)
+	}
+	left(FileName, FileName+".lock", lastGoodName)
+	if got, problems, err := Read(dir); err != nil || len(problems) > 0 || len(Differ(got, was)) > 0 {
+		t.Errorf("the file says %+v (%v, %v)", got, problems, err)
+	}
+	if err := Begin(dir, Default()); err == nil || !strings.Contains(err.Error(), "already") {
+		t.Errorf("a second first file: %v", err)
+	}
+	if got, _, _ := Read(dir); got.Turns != 12 {
+		t.Error("a second first file took the place of the first")
+	}
+	other := was
+	other.Turns, other.Boxes, other.ClaimsOff = 13, nil, true
+	if keys := Differ(was, other); !slices.Equal(keys, []string{"turns", "boxes"}) {
+		t.Errorf("they differ in %v", keys)
 	}
 }
 

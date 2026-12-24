@@ -8,6 +8,7 @@ package config
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -185,9 +186,17 @@ func Default() Settings {
 // PathIn is the file in a state folder.
 func PathIn(stateDir string) string { return filepath.Join(stateDir, FileName) }
 
-// Exists reports whether the machine has the file: then it is in force, and the old places are not.
-func Exists(stateDir string) bool {
-	_, err := os.Lstat(PathIn(stateDir))
+// Exists reports whether the machine has the file: then it is in force, and the old places are not. While it is gone its last good
+// copy is the file, for a start, for a change and for whoever asks here. To begin anew, both have to go.
+func Exists(stateDir string) bool { return slices.ContainsFunc(Files(stateDir), there) }
+
+// Files are the file and its last good copy, which hold the tokens of this machine and of its boxes.
+func Files(stateDir string) []string {
+	return []string{PathIn(stateDir), filepath.Join(stateDir, lastGoodName)}
+}
+
+func there(path string) bool {
+	_, err := os.Lstat(path)
 	return !errors.Is(err, fs.ErrNotExist)
 }
 
@@ -343,8 +352,10 @@ func Change(stateDir, mends string, change func(*Settings) error) error {
 	settings := Default()
 	if Exists(stateDir) {
 		var problems []string
-		if settings, problems, err = Read(stateDir); err != nil {
-			return fmt.Errorf("%w. Nothing was written: correct it by hand first", err)
+		var broken error
+		settings, problems, broken, err = Load(stateDir)
+		if err != nil || broken != nil && there(PathIn(stateDir)) {
+			return fmt.Errorf("%w. Nothing was written: correct it by hand first", cmp.Or(err, broken))
 		}
 		problems = slices.DeleteFunc(problems, func(problem string) bool { return mends != "" && strings.HasPrefix(problem, mends+" ") })
 		if len(problems) > 0 {
@@ -361,11 +372,70 @@ func Change(stateDir, mends string, change func(*Settings) error) error {
 	return nil
 }
 
+// Begin writes the first file of a machine. It gets its name only after it was read back and says each setting as it was given.
+func Begin(stateDir string, settings Settings) error {
+	lock, err := accesstoken.Lock(PathIn(stateDir))
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if Exists(stateDir) {
+		return errors.New("this machine has " + FileName + " already, or its good copy " + lastGoodName + ". Nothing was written")
+	}
+	body, err := written(settings)
+	if err != nil {
+		return err
+	}
+	candidate := PathIn(stateDir) + ".new"
+	defer os.Remove(candidate)
+	if err := accesstoken.WritePrivate(candidate, body); err != nil {
+		return err
+	}
+	back, problems, err := readFile(candidate)
+	if err != nil {
+		return fmt.Errorf("%w. Nothing was written", err)
+	}
+	if other := append(problems, Differ(back, settings)...); len(other) > 0 {
+		return fmt.Errorf("the file would not say the same as before: %s. Nothing was written", strings.Join(other, ", "))
+	}
+	if err := os.Rename(candidate, PathIn(stateDir)); err != nil {
+		return err
+	}
+	_ = KeepGood(stateDir)
+	return nil
+}
+
+// Differ names the keys in which two settings are not the same. None and an empty list are.
+func Differ(a, b Settings) (keys []string) {
+	is, other := reflect.ValueOf(a), reflect.ValueOf(b)
+	for i := range is.NumField() {
+		key, _, _ := strings.Cut(is.Type().Field(i).Tag.Get("json"), ",")
+		one, two := is.Field(i), other.Field(i)
+		if one.Kind() == reflect.Slice || one.Kind() == reflect.Map {
+			if one.Len() == 0 && two.Len() == 0 {
+				continue
+			}
+		}
+		if key != "-" && !reflect.DeepEqual(one.Interface(), two.Interface()) {
+			keys = append(keys, key)
+		}
+	}
+	return keys
+}
+
 // Write replaces the file with settings that Check has no word against. Written by root, it belongs to the folder's owner,
 // who runs the daemon.
 func Write(stateDir string, settings Settings) error {
+	body, err := written(settings)
+	if err != nil {
+		return err
+	}
+	return accesstoken.WritePrivate(PathIn(stateDir), body)
+}
+
+func written(settings Settings) ([]byte, error) {
 	if problems := Check(settings); len(problems) > 0 {
-		return errors.New(strings.Join(problems, "; "))
+		return nil, errors.New(strings.Join(problems, "; "))
 	}
 	// What is at its default stays out, so that the file says what was decided and nothing else.
 	value, defaults := reflect.ValueOf(&settings).Elem(), reflect.ValueOf(Default())
@@ -375,10 +445,7 @@ func Write(stateDir string, settings Settings) error {
 		}
 	}
 	body, err := json.MarshalIndent(settings, "", "  ")
-	if err != nil {
-		return err
-	}
-	return accesstoken.WritePrivate(PathIn(stateDir), append(body, '\n'))
+	return append(body, '\n'), err
 }
 
 func readFile(path string) (Settings, []string, error) {
@@ -612,7 +679,7 @@ func settle(s *Settings) (problems []string) {
 			say("%s%s; the box is left out", where, problem)
 			continue
 		}
-		if box.Near != "" && !tailscaleAddress(box.Near) {
+		if box.Near != "" && !TailscaleAddress(box.Near) {
 			say("boxes.%s.near is no Tailscale address; its address alone counts", box.Name)
 			box.Near = ""
 		}
@@ -652,7 +719,8 @@ func addressPattern(address string) bool {
 	return err == nil
 }
 
-func tailscaleAddress(address string) bool {
+// TailscaleAddress reports an IP that Tailscale gives out.
+func TailscaleAddress(address string) bool {
 	ip, err := netip.ParseAddr(address)
 	return err == nil && (tailscaleIPv4.Contains(ip) || tailscaleIPv6.Contains(ip))
 }

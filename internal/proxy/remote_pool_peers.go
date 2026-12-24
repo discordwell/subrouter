@@ -352,6 +352,9 @@ func configPeers(path string) (RemotePeersFile, error) {
 	}
 	file := RemotePeersFile{fromConfig: true, Problems: problems}
 	for _, box := range settings.Boxes {
+		if box.Token == "" {
+			continue // a box for commands alone
+		}
 		file.Peers = append(file.Peers, RemotePeerEntry{Name: box.Name, URL: box.Address, Token: string(box.Token), Fingerprint: box.Pin,
 			Near: box.Near, SharesClients: box.SharesClients})
 	}

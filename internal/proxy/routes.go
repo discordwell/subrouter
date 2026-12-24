@@ -351,6 +351,7 @@ func (s Server) ControlHandler() http.Handler {
 			mux.Handle(route.pattern, route.handler)
 		}
 	}
+	mux.HandleFunc(SettingsImportPath, s.requireAdmin(s.handleSettingsImport))
 	return mux
 }
 

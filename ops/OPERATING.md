@@ -1023,7 +1023,9 @@ All are on `127.0.0.1:31415`, where they answer loopback with no token, and on `
 
 A machine has its settings in one file, `config.json` in the state folder (mode 0600), or in the places from before: the environment and flags of the service, `worker-config.json`, `cloud.json`, `admission.json`, the peers file and `servers.json`. The file wins as a whole. Once it is there, nothing in the other places counts, and the daemon names each of them that says something else, in its log and under `sr status`.
 
-`sr config` shows every setting, its value, and where it comes from. `sr config set <key> <value>` and `sr config unset <key>` change the file, and `sr peer` its boxes. On a machine whose settings stand in the places from before, `sr config set` writes nothing: a first file with one key in it would switch off all the others.
+A machine from before gets its file from `sr config import`. That shows each setting, the place that it comes from, what changes with it, and what is in the way, and writes nothing. `sr config import --write` has the running daemon write the file from what it runs with. It leaves the old places as they are, and the file counts with the next worker. To go back, run the build from before: it does not know the file and finds everything where it was, without what was changed in the file since then. On this build, move `config.json` and its good copy `config.last-good.json` away, both, and start a new worker.
+
+`sr config` shows every setting, its value, and where it comes from. `sr config set <key> <value>` and `sr config unset <key>` change the file, and `sr peer` its boxes. On a machine whose settings stand in the places from before, `sr config set` writes nothing: a first file with one key in it would switch off all the others. Run `sr config import` there.
 
 | Key | Default | Effect |
 |---|---|---|
@@ -1046,7 +1048,7 @@ A new `token` is taken at once. Each one before it stays good on this machine un
 
 To cut a box off, take its entry out of the file (`sr peer remove <name>`) or blank its `token`. Nothing goes there from then on. A slip in its entry, such as a wrong pin, cuts nothing until the daemon starts again.
 
-An unknown key or a bad value is named, and its default counts. `sr config set` and `sr peer` then write nothing until it is corrected, since they would drop it. Behind another program that writes the file they wait ten seconds and say so. While the file cannot be read at all, the running daemon goes on with what it read last, and a new worker starts on the last good copy (`config.last-good.json`). `sr status`, `sr doctor` and `settings` in the health body say so. With neither, the daemon does not start. Until the supervisor reads the file itself, an address that the service opens is served beside the file's, and it opens the Claude socket that its own environment names.
+An unknown key or a bad value is named, and its default counts. `sr config set` and `sr peer` then write nothing until it is corrected, since they would drop it. Behind another program that writes the file they wait ten seconds and say so. While the file cannot be read at all, or is gone, the running daemon goes on with what it read last, and a new worker starts on the last good copy (`config.last-good.json`). A change while it is gone begins with that copy, so to begin anew remove both. `sr status`, `sr doctor` and `settings` in the health body say so. Without a copy, a file that cannot be read stops the start. Until the supervisor reads the file itself, an address that the service opens is served beside the file's, and it opens the Claude socket that its own environment names.
 
 The shared tokens of the environment (`SUBROUTER_PROXY_TOKEN`, `SUBROUTER_ADMIN_TOKEN`, `SUBROUTER_ACCOUNT_IMPORT_TOKEN`) open nothing beside the file. Each caller has a named token of its own (`subrouter token mint`).
 
