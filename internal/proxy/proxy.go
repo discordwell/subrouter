@@ -3341,6 +3341,11 @@ func (r *AccountRef) refreshUsageStatusRowsFromWindows(persist bool, scores ...s
 		row.ExtraUsage = extraUsageFromWindows(mergedWindows)
 		row.Error = ""
 		rows[idx] = row
+		if r.lastGoodUsage != nil {
+			// What a sweep shows while the usage page refuses is this, and not
+			// the page's last answer, so that other machines know as much.
+			r.lastGoodUsage[statusKey] = usageStatusSnapshot{status: row, at: row.UsageFetchedAt}
+		}
 	}
 	r.usageStatusCache = rows
 	r.usageStatusMu.Unlock()

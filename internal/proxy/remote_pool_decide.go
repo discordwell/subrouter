@@ -847,8 +847,9 @@ func (d *decodedUsage) rows(body []byte) ([]remotePoolAccountUsage, error) {
 // decisionCandidates turns one peer usage body into ranking candidates.
 //
 // A VERDICT peer (some row of the provider carries new_session) contributes
-// every account that is measured, fresh, not known-invalid, and ELIGIBLE by its
-// own verdict (P3) -- and not refused this turn or since this body. The score
+// every account that is measured, not known-invalid, and ELIGIBLE by its own
+// verdict (P3) -- and not refused this turn or since this body. Measured is a
+// fresh row, or one whose last reading the peer itself still goes by. The score
 // is the row's pool entry for this request's quota pool when the peer publishes
 // one, else its top level.
 //
@@ -928,6 +929,13 @@ func (p *RemotePool) decisionCandidates(snapshot AdminSnapshot, provider, poolMo
 			excluded++
 			continue
 		}
+		held := budgetAccount(row.budgetRow(bodyAt), poolKey, now)
+		if held != nil && !row.UsageFetchedAt.value.IsZero() {
+			// Its usage page may refuse just now. The peer then goes by the
+			// last reading until that is too old (budgetAccount), and so does
+			// this daemon.
+			normalized.Fresh = nil
+		}
 		// The body's seconds are counted from when it was read, not from
 		// now: a deadline re-anchored to the clock never arrives.
 		score, ok := normalized.score(row.ID, bodyAt)
@@ -946,7 +954,7 @@ func (p *RemotePool) decisionCandidates(snapshot AdminSnapshot, provider, poolMo
 		// sent the account since that body are debited here exactly as a
 		// local account's routed requests are (ApplyLiveDebit).
 		score = selectacct.ApplyLiveDebit(score, p.routed.since(provider, row.ID, snapshot.At))
-		score.Budget = budgetAccount(row.budgetRow(bodyAt), poolKey, now)
+		score.Budget = held
 		out = append(out, crossPoolCandidate{
 			Peer: p, Account: row.ID, Provider: accountProviderFor(accounts.Provider(provider)), Score: score, Reason: verdict.Reason, BodyAt: snapshot.At,
 			Placed: placed,
