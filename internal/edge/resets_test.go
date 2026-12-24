@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -533,6 +534,59 @@ var resets = []Scenario{
 			mac.leaves()
 			if boxed {
 				at.leaves()
+			}
+		}
+	}},
+	{"an-account-meets-its-limit-just-after-an-update", virtual, func(s *Stage) {
+		// Five chats work on an account that refills in 20 hours and holds a reset for ten hours longer. Before the refill they spend
+		// more of the week behind it than after, so it is used at the limit, and they stay.
+		for n, change := range []string{"nothing", "a handover", "a restart"} {
+			m := s.lab.machine(fmt.Sprintf("m%d", n))
+			m.up()
+			x := &Account{Name: fmt.Sprintf("x%d", n), Week: 50, WeekRolls: hours(20), Resets: []*Reset{reset(fmt.Sprintf("week_reset_%d", n), 30)}}
+			m.hold(x, &Account{Name: fmt.Sprintf("y%d", n), Week: 40, WeekRolls: hours(28)}, &Account{Name: fmt.Sprintf("z%d", n), Week: 20, WeekRolls: hours(110)})
+			s.watch(m)
+			s.mu.Lock()
+			s.burn, s.five = 0.02, 5
+			s.fault = func(string, int) Answer { return Answer{Drips: time.Minute} } // five minutes
+			s.mu.Unlock()
+			left := 0
+			s.quietly(func() {
+				var all sync.WaitGroup
+				var over atomic.Bool
+				var chats []*Chat
+				for i := range 5 {
+					c := m.chat(fmt.Sprintf("m%d-s%d", n, i), opus)
+					chats = append(chats, c)
+					all.Go(func() {
+						for !over.Load() {
+							c.turn()
+							time.Sleep(10 * time.Second)
+						}
+					})
+					time.Sleep(20 * time.Second)
+				}
+				time.Sleep(40 * time.Minute)
+				switch change {
+				case "a handover":
+					m.deploy()
+				case "a restart":
+					m.restart()
+				}
+				time.Sleep(time.Minute)
+				s.set(x.Name, func(a *Account) { a.Week = 100 })
+				time.Sleep(20 * time.Minute)
+				over.Store(true)
+				all.Wait()
+				for _, c := range chats {
+					if c.was != x.Name {
+						left++
+					}
+				}
+			})
+			m.leaves()
+			if s.say("%s a minute before the limit: the reset is used %s times, and %d of five chats have left", change, x.used(), left); x.used() != "1" || left > 0 {
+				s.judge.broke(warmChatStays, "%s a minute before the limit of %s: its reset is used %s times, and %d of five chats have left", change, x.Name, x.used(), left)
 			}
 		}
 	}},

@@ -1,6 +1,7 @@
 package selectacct
 
 import (
+	"maps"
 	"math"
 	"sync"
 	"sync/atomic"
@@ -543,6 +544,21 @@ func (r *SchedulerRef) Agents(provider account.Provider) float64 {
 		return 0
 	}
 	return r.pace.agents[provider]
+}
+
+// AgentCounts is the average behind Agents and of how many counts it is, for
+// RestoreAgents in the next process.
+func (r *SchedulerRef) AgentCounts() (agents map[account.Provider]float64, counts int) {
+	r.pace.mu.Lock()
+	defer r.pace.mu.Unlock()
+	return maps.Clone(r.pace.agents), r.pace.notes
+}
+
+// RestoreAgents goes on from the counts of the process before this one.
+func (r *SchedulerRef) RestoreAgents(agents map[account.Provider]float64, counts int) {
+	r.pace.mu.Lock()
+	defer r.pace.mu.Unlock()
+	r.pace.agents, r.pace.notes = agents, min(max(counts, 0), 240)
 }
 
 // Burned is what the sessions on each local Claude account spent over the last
