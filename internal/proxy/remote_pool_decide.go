@@ -1343,9 +1343,9 @@ func (s Server) servePeersAlone(w http.ResponseWriter, r *http.Request, ranking 
 
 // serveLastResort is Deviation X2: nothing is eligible anywhere and local
 // cannot serve, so forward untargeted to the first usable peer, which judges
-// the turn by its own (pre-§31) rules. A peer whose dial fails sent nothing,
-// so the next usable peer is asked; one that answered, or may be running the
-// turn, ends it.
+// the turn by its own (pre-§31) rules. A peer whose dial fails was sent
+// nothing, and one with nothing left ran nothing, so the next usable peer is
+// asked; any other failure, or a peer that may be running the turn, ends it.
 func (s Server) serveLastResort(w http.ResponseWriter, r *http.Request, agentType, sessionID string, body *session.Body, mode remotePoolHoldMode, turn *remotePoolTurn, ranking *crossPoolRanking, recompute bool, local crossPoolLocal) bool {
 	p := s.firstUsablePeer(r, turn)
 	if p == nil {
@@ -1362,7 +1362,7 @@ func (s Server) serveLastResort(w http.ResponseWriter, r *http.Request, agentTyp
 			return out.Served
 		}
 		turn.recordFailure(p.name(), "", out)
-		if !out.NeverSent {
+		if !out.NeverSent && out.Switch.Reason != "peer_declined" {
 			return false
 		}
 	}
@@ -1519,6 +1519,9 @@ func (s Server) transportStageAcrossPools(r *http.Request, ranking *crossPoolRan
 			out := send(p, r, "")
 			if !out.Served {
 				turn.recordFailure(p.name(), "", out)
+				if out.Switch.Reason == "peer_declined" {
+					continue
+				}
 				return nil, false
 			}
 			return served(p, out)

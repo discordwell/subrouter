@@ -63,9 +63,10 @@ tunnels | served-while-anyone-can | usage_limit_reached | 4
 tunnels | silent-box | went from | 13
 tunnels | warm-chat-stays | claude-haiku-5 | 10
 tunnels | warm-chat-stays | went from | 13
-two-boxes | outage-waited-out | 503 "no non-exhausted | 8
+two-boxes | outage-waited-out | 503 "no non-exhausted | 5
+two-boxes | outage-waited-out | is paused after a rate limit | 5
 two-boxes | served-while-anyone-can | claude-haiku-5 | 8
-two-boxes | served-while-anyone-can | though | 12
+two-boxes | served-while-anyone-can | though | 5
 two-boxes | served-while-anyone-can | usage_limit_reached | 8
 two-boxes | silent-box | it waited | 4
 two-boxes | silent-box | went from | 7

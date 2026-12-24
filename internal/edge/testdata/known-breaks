@@ -42,6 +42,7 @@ step 10 | silent-box | a-chat-goes-on-elsewhere-while-its-box-is-silent | went f
 step 19 | served-while-anyone-can | two-boxes | usage_limit_reached
 step 16 | served-while-anyone-can | two-boxes | claude-haiku-5
 step 16 | warm-chat-stays | two-boxes | claude-haiku-5
+step 16 | outage-waited-out | two-boxes | is paused after a rate limit
 step 10 | served-while-anyone-can | a-turn-arrives-long-after-it-was-sent | it stood still for
 step 10 | served-while-anyone-can | a-box-hands-a-turn-on-and-the-answer-begins-late | 503 "no non-exhausted
 step 10 | answer-whole | a-box-hands-a-turn-on-and-the-answer-begins-late | c1
