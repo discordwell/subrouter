@@ -534,6 +534,10 @@ func (s Server) claudeReset(work, caller context.Context, request ClaudeResetReq
 					after: response.WindowsAfter, read: response.readAfter})
 			}
 			return response, http.StatusOK
+		case proven && state.status != nil && state.status.NextGrantID != "" && state.status.NextGrantID != earlier.Reset:
+			// It used nothing, and Anthropic offers another reset now.
+			s.claimEnds(key, earlier, claimAnswer{refused: true, outcome: "a reading after it shows the reset unused", told: caller.Err() == nil})
+			asks, proven, response.Lost, response.RequestID, response.Unconfirmed = false, false, nil, "", false
 		case request.auto != nil && earlier.Reset != request.GrantID:
 			response.Refusal = earlier.notKnown("it asked for another reset than this one")
 			return response, http.StatusOK
