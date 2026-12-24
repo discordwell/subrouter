@@ -77,15 +77,15 @@ func TestARefreshKeepsTheDayALoginEnds(t *testing.T) {
 	}
 }
 
-func TestALoginEndIsSaidFromFiveDaysBefore(t *testing.T) {
+func TestALoginEndIsSaidSomeDaysBefore(t *testing.T) {
 	by := time.Date(2026, 12, 28, 11, 0, 0, 0, time.UTC)
 	from := time.Date(2026, 12, 25, 11, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
 		now  time.Time
 		soon bool
 	}{
-		{from.Add(-5*24*time.Hour - time.Minute), false},
-		{from.Add(-5*24*time.Hour + time.Minute), true},
+		{from.Add(-loginEndNotice - time.Minute), false},
+		{from.Add(-loginEndNotice + time.Minute), true},
 		{by.Add(24 * time.Hour), true},
 	} {
 		if got := LoginEndsSoon(by, tc.now); got != tc.soon {

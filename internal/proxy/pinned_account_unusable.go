@@ -5,10 +5,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"os"
+	"regexp"
 	"strings"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/session"
 )
 
 // A pinned account whose credential is dead (PATCHES section 28, from upstream
@@ -64,6 +65,58 @@ func claudeSetupTokenExpired(err error) bool {
 	return err != nil && strings.Contains(strings.ToLower(err.Error()), "setup token expired")
 }
 
+// SignInHelps reports whether said, which is what a row says of an account's login, is a
+// trouble that a new sign-in ends, or a new key. The table of `sr status` and the needs
+// go by it. An account on hold, a file that may not be read and a renewal that the
+// provider has not judged are none.
+func SignInHelps(said string) bool {
+	return !signInIsNoUse.MatchString(said) && (signInEnds.MatchString(said) || LoginEnded(said))
+}
+
+var (
+	signInIsNoUse = regexp.MustCompile(`(?i)account_on_hold|permission denied`)
+	signInEnds    = regexp.MustCompile(`(?i)(^|[\s(:"'])401\b|unauthorized|reauth|cannot be read from|refresh failed[: (]+40\d`)
+)
+
+// ClaudeRepair is how a Claude login is repaired that failed with cause, and the command,
+// typed at the machine where the person sits. box holds the account, "" for that machine
+// itself. Only a one-year setup token is minted anew. Every other login is signed in again
+// in place (PATCHES §36), and goes to the box that has the name by itself (§109).
+func ClaudeRepair(name, box string, cause error) (verb, command string) {
+	switch {
+	case !claudeSetupTokenExpired(cause):
+		return "re-auth", "sr claude addr " + name
+	case box != "":
+		return "re-add", "sr claude add " + name + " && sr claude push " + name + " " + box
+	}
+	return "re-add", "sr claude add " + name
+}
+
+// CodexRepair is the same for a login of Codex. email is "" where none is known.
+func CodexRepair(program, email, box string) string {
+	command := strings.TrimSpace(program + " codex add " + email)
+	if box != "" {
+		command = "SUBROUTER_CODEX_SERVER=" + box + " " + command
+	}
+	return command
+}
+
+// CodexLoginEmail is the first of names that is an address `sr codex add` can pin, or
+// "". A name may carry a workspace after it ("alice@example.com (workspace 1a2b3c4d)",
+// or in square brackets), and a stored key one behind a "#". Neither is part of the
+// address. A stored key may also be an opaque codex-owner-<hash>, which is none.
+func CodexLoginEmail(names ...string) string {
+	for _, name := range names {
+		for _, suffix := range []string{" [", " (workspace ", "#"} {
+			name, _, _ = strings.Cut(name, suffix)
+		}
+		if name = strings.TrimSpace(name); session.NormalizeUserEmail(name) != "" {
+			return name
+		}
+	}
+	return ""
+}
+
 // pinnedAccountCannotRecover reports whether a pinned account's failure is a
 // verdict no retry can change: a dead credential or an Anthropic hold. A
 // failure that reached no verdict is never one, whatever its text says.
@@ -74,50 +127,24 @@ func pinnedAccountCannotRecover(ctx context.Context, err error) bool {
 	return accountOnHold(err) || isTerminalCredentialError(err)
 }
 
-// pinnedAccountRepairHost says where a pin's repair must run when the caller is
-// on another machine, and is "" when the pin arrived over loopback. A pin only
-// ever names an account of the daemon answering (never a peer's; point 2
-// above), and `sr claude proxy --account` with a server selected launches
-// straight at that server, so the 403 is read on the laptop while the account
-// is a profile on the box. There `sr claude addr <name>` would sign in a NEW
-// local profile -- an OAuth login never uploads -- and leave the box's copy,
-// and the pin, dead. The socket peer is the evidence (clientRemoteIP's
-// reasoning: nothing sits in front of the daemon), and the host name is the
-// daemon's own, the one name for that machine it can vouch for.
-func pinnedAccountRepairHost(r *http.Request) string {
-	if r == nil || isLoopbackRemote(r.RemoteAddr) {
-		return ""
-	}
-	if host, err := os.Hostname(); err == nil && strings.TrimSpace(host) != "" {
-		return "the server that holds it (host " + strings.TrimSpace(host) + ")"
-	}
-	return "the server that holds it"
-}
-
 // pinnedAccountHints returns how to revive the account and how to pin another
 // one, in this fork's CLI. Providers without a single re-add or pin command get
 // the plain instruction rather than a command that does not exist.
 //
-// A Claude pin names the account, so the command carries that name, and
-// repairHost (pinnedAccountRepairHost) the machine it must run on when that is
-// not the caller's. Which command depends on the login (PATCHES §36): a dead
+// A Claude pin names the account, so the command carries that name. It is run
+// where the person sits, also when a server holds the account: the new login
+// goes on to it (PATCHES §109). Which command depends on the login (§36): a dead
 // OAuth refresh token is signed in again in place with `sr claude addr
 // <name>`, and only an expired one-year setup token is re-minted with `sr
 // claude add <name>`. This said `sr add claude` for both -- the setup-token
 // verb, which turns an OAuth account into a setup token and refuses without a
 // name.
-func pinnedAccountHints(provider accounts.Provider, accountID string, cause error, repairHost string) (readd, repin string) {
+func pinnedAccountHints(provider accounts.Provider, accountID string, cause error) (readd, repin string) {
 	switch provider {
 	case accounts.ProviderClaude:
 		repin = "Pick another account (sr claude proxy --account) or launch pooled (sr claude proxy)."
-		where := ""
-		if repairHost != "" {
-			where = " on " + repairHost
-		}
-		if claudeSetupTokenExpired(cause) {
-			return fmt.Sprintf("re-add it%s with 'sr claude add %s'", where, accountID), repin
-		}
-		return fmt.Sprintf("re-auth it%s with 'sr claude addr %s'", where, accountID), repin
+		verb, command := ClaudeRepair(accountID, "", cause)
+		return fmt.Sprintf("%s it with '%s'", verb, command), repin
 	case accounts.ProviderCodex:
 		return "re-add it with 'sr add codex'", "Set SUBROUTER_CODEX_ACCOUNT_ID to another account, or unset it to launch pooled."
 	default:
@@ -128,7 +155,7 @@ func pinnedAccountHints(provider accounts.Provider, accountID string, cause erro
 // writePinnedAccountUnusable answers a pinned request whose account cannot
 // serve with a non-retryable 403 in the provider's error shape.
 func writePinnedAccountUnusable(w http.ResponseWriter, r *http.Request, provider accounts.Provider, accountID string, cause error) {
-	readd, repin := pinnedAccountHints(provider, accountID, cause, pinnedAccountRepairHost(r))
+	readd, repin := pinnedAccountHints(provider, accountID, cause)
 	reason := "its credential needs re-login (refresh token invalid or expired); " + readd
 	if !refusedByProvider(cause) {
 		reason = "its login " + failedHere(cause, readd)

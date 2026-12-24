@@ -390,6 +390,11 @@ func TestPeersUsageStatusReadsAFailingPeerOncePerTTL(t *testing.T) {
 	entry.tried = entry.at
 	pool.admin.entries[poolPeerUsagePath] = entry
 	pool.admin.mu.Unlock()
+	idle := httptest.NewRecorder() // a chat that only stands open asks like this
+	server.Handler().ServeHTTP(idle, loopbackRequest(http.MethodGet, PeersUsageStatusPath+"?snapshot=1", ""))
+	if hits.Load() != 1 || !strings.Contains(idle.Body.String(), "box-codex") {
+		t.Fatalf("the peer was read %d times, and what is known of it is %s", hits.Load(), idle.Body)
+	}
 	failing.Store(true)
 	measured := entry.at.UTC().Format(time.RFC3339)
 

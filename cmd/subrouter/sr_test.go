@@ -4006,7 +4006,7 @@ func TestRevokedClaudeServerRowNamesTheReauthCommand(t *testing.T) {
 	var out bytes.Buffer
 	displayUsageRows(&out, "sr", rows, false)
 	text := out.String()
-	if !strings.Contains(text, "chip-6@corp.example [claude]: revoked since 10-09 01:00Z (re-auth on that server with: sr claude addr chip-6)") {
+	if !strings.Contains(text, "chip-6@corp.example [claude]: revoked since 10-09 01:00Z (re-auth with: sr claude addr chip-6)") {
 		t.Fatalf("revoked row names no repair command:\n%s", text)
 	}
 	if strings.Contains(text, "re-add") || strings.Contains(text, "sr claude add ") {
@@ -4030,12 +4030,16 @@ func TestUsageErrorFootnoteShowsProviderAndReaddCommand(t *testing.T) {
 			ID: "old-token", Email: "old@corp.example", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth,
 			Error: `Claude profile "old-token" has no usable credential: setup token expired 2026-09-01; re-add with 'sr claude add old-token'`,
 		},
-	})
+		{
+			ID: "codex-owner-1a", Label: "tin@example.com", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth,
+			LoginUnusable: "the provider answered 401 Unauthorized to a turn",
+		},
+	}, "box")
 	// Calibration: the rows show the emails, so a hint built from what the
 	// row shows would name them. Since upstream #406 a server row keeps the
 	// stable ID in email and shows the login address (displayUsageAccountName).
-	if len(serverRows) != 2 || !slices.ContainsFunc(serverRows, func(row srUsageRow) bool { return displayUsageAccountName(row) == "user@corp.example" }) {
-		t.Fatalf("server rows = %+v, want two rows displaying the account emails", serverRows)
+	if len(serverRows) != 3 || !slices.ContainsFunc(serverRows, func(row srUsageRow) bool { return displayUsageAccountName(row) == "user@corp.example" }) {
+		t.Fatalf("server rows = %+v, want three rows displaying the account emails", serverRows)
 	}
 	var out bytes.Buffer
 	displayUsageRows(&out, "sr", append([]srUsageRow{
@@ -4074,8 +4078,9 @@ func TestUsageErrorFootnoteShowsProviderAndReaddCommand(t *testing.T) {
 	for _, want := range []string{
 		"seven-alpha [claude]: Claude OAuth refresh failed: 400 Bad Request: invalid_grant (re-auth with: sr claude addr seven-alpha)",
 		"setup token expired 2026-09-01 (re-add with: sr claude add year-token)",
-		"user@corp.example [claude]: Claude OAuth refresh failed: 400 Bad Request: invalid_grant (re-auth on that server with: sr claude addr chip-5)",
-		"(re-add on that server with: sr claude add old-token)",
+		"user@corp.example [claude]: Claude OAuth refresh failed: 400 Bad Request: invalid_grant (re-auth with: sr claude addr chip-5)",
+		"(re-add with: sr claude add old-token && sr claude push old-token box)",
+		"(re-add with: SUBROUTER_CODEX_SERVER=box sr codex add tin@example.com)",
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("claude footnote missing %q:\n%s", want, text)

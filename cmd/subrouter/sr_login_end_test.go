@@ -30,7 +30,7 @@ func TestStatusSaysALoginIsAboutToEnd(t *testing.T) {
 	}), false)
 	text := out.String()
 	day := func(days int) string { return now.Add(time.Duration(days) * 24 * time.Hour).UTC().Format("2006-01-02") }
-	want := "soon [claude]: login ends between " + day(3) + " and " + day(6) + " (re-auth on that server with: sr claude addr soon)"
+	want := "soon [claude]: login ends between " + day(3) + " and " + day(6) + " (re-auth with: sr claude addr soon)"
 	if !strings.Contains(text, want) {
 		t.Errorf("no line %q in:\n%s", want, text)
 	}

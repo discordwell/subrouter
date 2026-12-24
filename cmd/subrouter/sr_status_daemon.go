@@ -38,12 +38,13 @@ const (
 	boxesPageBudget = 15 * time.Second
 )
 
-// fetchLocalDaemonUsage and fetchLocalPeerView read the daemon's two pages.
+// fetchLocalDaemonUsage, fetchLocalPeerView and fetchLocalNeeds read the daemon's two pages.
 // They are variables so that no test of this package reaches the machine's
 // real daemon.
 var (
 	fetchLocalDaemonUsage = srRunner.localDaemonUsageStatuses
 	fetchLocalPeerView    = srRunner.fetchLocalPeerUsage
+	fetchLocalNeeds       = srRunner.daemonNeeds
 )
 
 // localDaemonUsageStatuses is the daemon's page of its own accounts. available
@@ -63,6 +64,14 @@ func (r srRunner) fetchLocalPeerUsage(ctx context.Context) ([]proxy.PeerUsageVie
 	var view proxy.PeersUsageStatus
 	available, err := r.daemonPage(ctx, proxy.PeersUsageStatusPath, &view)
 	return view.Peers, available, err
+}
+
+// daemonNeeds is what only the person can do, by what the daemon knows already: it asks
+// no provider and no box for this. Nil is that it does not know, or did not answer.
+func (r srRunner) daemonNeeds(ctx context.Context) []proxy.Need {
+	var view proxy.PeersUsageStatus
+	_, _ = r.daemonPage(ctx, proxy.PeersUsageStatusPath+"?snapshot=1", &view)
+	return view.Needs
 }
 
 // daemonPage reads one page of this machine's daemon, over loopback with no
@@ -307,7 +316,7 @@ func printRowNotes(out io.Writer, program string, rows []srUsageRow) {
 			if len(row.windows) == 0 {
 				reason += ". Its daemon does not read its usage"
 			}
-			unserved = append(unserved, codexNotServingWords(program, displayUsageAccountName(row), codexRowLoginEmail(row), reason, serverRowRepairPlace(row)))
+			unserved = append(unserved, codexNotServingWords(program, displayUsageAccountName(row), codexRowLoginEmail(row), reason, row.box))
 			if !row.fromServer {
 				own++
 			}

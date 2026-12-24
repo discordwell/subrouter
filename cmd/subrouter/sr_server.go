@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -1310,7 +1311,7 @@ func (r srRunner) serverStatusFor(ctx context.Context, server srServerConfig) er
 	// once (PATCHES 43.2).
 	sections := r.startServerStatusSections(ctx, server, serverStatusSectionPrinters(via)...)
 	if available {
-		rows := usageRowsFromServerUsageStatuses(usage)
+		rows := usageRowsFromServerUsageStatuses(usage, server.Name)
 		fmt.Fprintln(r.out, r.serverHeadingVia(server, via))
 		if len(rows) == 0 {
 			fmt.Fprintln(r.out, r.noAccountsConfigured())
@@ -1522,7 +1523,7 @@ func (r srRunner) statusOneRemote(ctx context.Context, server srServerConfig, se
 		return err
 	}
 	if available {
-		rows := usageRowsFromServerUsageStatuses(usage)
+		rows := usageRowsFromServerUsageStatuses(usage, server.Name)
 		matches := make([]srUsageRow, 0)
 		lower := strings.ToLower(selector)
 		for _, row := range rows {
@@ -1689,6 +1690,9 @@ type remoteServerUsageStatus struct {
 	// daemon that does not say.
 	Serving          *bool                        `json:"serving,omitempty"`
 	NotServingReason accounts.CodexServingRefusal `json:"not_serving_reason,omitempty"`
+	// LoginWorkedAt is read by the daemon alone (proxy.Need). Decoded so this type takes
+	// every field that the daemon publishes.
+	LoginWorkedAt time.Time `json:"login_worked_at,omitzero"`
 	// LoginUnusable is what keeps the login from working. MeasuredWindows is
 	// the meters as they were read, sent while a mark of the daemon stands
 	// among Windows as a spent one; the table shows these.
@@ -1901,7 +1905,9 @@ func serverUsageThrottleError(message string) bool {
 // account store that cannot be read.
 const unnamedRow = "server"
 
-func usageRowsFromServerUsageStatuses(statuses []remoteServerUsageStatus) []srUsageRow {
+// usageRowsFromServerUsageStatuses are the rows of a server's accounts. box is its name,
+// where this machine's commands know it by one.
+func usageRowsFromServerUsageStatuses(statuses []remoteServerUsageStatus, box ...string) []srUsageRow {
 	rows := make([]srUsageRow, 0, len(statuses))
 	now := time.Now()
 	for _, status := range statuses {
@@ -1958,6 +1964,7 @@ func usageRowsFromServerUsageStatuses(statuses []remoteServerUsageStatus) []srUs
 			assignedSessions:      status.AssignedSessions,
 			sessionsKnown:         status.SessionsKnown,
 			fromServer:            true,
+			box:                   cmp.Or(box...),
 			serving:               status.Serving,
 			servingRefusal:        status.NotServingReason,
 			headroom:              leastLeft(status.Windows),
@@ -1999,10 +2006,10 @@ func usageRowsFromServerUsageStatuses(statuses []remoteServerUsageStatus) []srUs
 		switch {
 		case row.servingRefusal != "" && status.Error == (&accounts.CodexUnisolatedCredentialError{}).Error():
 			// The line under the table says it, with what to do (printRowNotes).
+		case status.LoginUnusable != "" && row.servingRefusal == "" && !proxy.SignInHelps(status.Error):
+			row.err = errors.New(status.LoginUnusable)
 		case status.Error != "":
 			row.err = errors.New(status.Error)
-		case status.LoginUnusable != "" && row.servingRefusal == "":
-			row.err = errors.New(status.LoginUnusable)
 		case status.AuthMode == accounts.AuthModeAPIKey && status.QuotaStatus == "exhausted" && status.QuotaUsageKnown:
 			row.cooked, row.cookedReason = true, "provider quota exhausted"
 		}

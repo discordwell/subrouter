@@ -3,12 +3,10 @@ package proxy
 import (
 	"context"
 	"encoding/json"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
@@ -158,16 +156,6 @@ func (r *AccountRef) claudeProfileStatus(ctx context.Context, profile agentclaud
 	status.Refreshed = didRefresh
 	r.replace(account)
 	return status
-}
-
-func (r *AccountRef) warnLoginEndsSoon(name string, endsAt, now time.Time) {
-	if !agentclaude.LoginEndsSoon(endsAt, now) {
-		return
-	}
-	today := now.UTC().Format(time.DateOnly)
-	if last, _ := r.loginEndWarned.Swap(name, today); last != today {
-		slog.Warn("Claude login ends soon", "account", name, "when", agentclaude.LoginEndWords(endsAt), "sign_in_again", "sr claude addr "+name)
-	}
 }
 
 // claudeProfileEmail reports the account email for a Claude profile.

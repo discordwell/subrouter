@@ -227,6 +227,10 @@ func (m *Machine) browser(c *exec.Cmd) (int, error) {
 	case args == "auth status" && exists(filepath.Join(home, ".credentials.json")):
 		_, err := fmt.Fprint(c.Stdout, `{"loggedIn":true}`)
 		return 0, err
+	case args == "setup-token":
+		m.lab.set(m.signing, func(a *Account) { a.Setup += "again"; a.issue(time.Now()) })
+		_, err := fmt.Fprintln(c.Stdout, m.lab.account(m.signing).Setup)
+		return 0, err
 	case strings.HasPrefix(args, "--settings "):
 		m.lab.tape.line("  Claude Code starts with the login in %s", filepath.Base(home))
 		return 0, nil

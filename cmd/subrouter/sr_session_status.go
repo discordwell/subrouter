@@ -21,6 +21,7 @@ import (
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/agentrun"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/proxy"
 	"github.com/discordwell/subrouter/session"
 )
 
@@ -217,8 +218,9 @@ func (r srRunner) cachedServerUsage(ctx context.Context, ledger sessionLedger, s
 	var cache sessionUsageCache
 	haveCache, _ := readLedgerJSON(path, &cache)
 	now := ledger.clock()
-	if haveCache && now.Sub(cache.FetchedAt) < sessionUsageCacheTTL && now.Sub(cache.FetchedAt) >= 0 {
-		return cache.Statuses, cache.FetchedAt, true
+	fresh := haveCache && now.Sub(cache.FetchedAt) < sessionUsageCacheTTL && now.Sub(cache.FetchedAt) >= 0
+	if fresh || r.idle {
+		return cache.Statuses, cache.FetchedAt, fresh
 	}
 	release, ok := tryLease(path+".refresh", sessionRefreshLease)
 	if !ok {
@@ -232,6 +234,27 @@ func (r srRunner) cachedServerUsage(ctx context.Context, ledger sessionLedger, s
 	_ = ledger.writeJSON(path, cache)
 	release()
 	return statuses, now, true
+}
+
+func needsPath(ledger sessionLedger) string { return filepath.Join(ledger.dir, "cache", "needs.json") }
+
+// readNeeds asks this machine's daemon what only the person can do, for all chats
+// once in sessionUsageCacheTTL. What it said last stays when it does not answer or know.
+func (r srRunner) readNeeds(ctx context.Context, ledger sessionLedger) {
+	if _, due := tryLease(needsPath(ledger)+".refresh", sessionUsageCacheTTL); !due {
+		return
+	}
+	if needs := fetchLocalNeeds(r, ctx); needs != nil {
+		_ = ledger.writeJSON(needsPath(ledger), needs)
+	}
+}
+
+// savedNeeds are what it said, unless that is old.
+func savedNeeds(ledger sessionLedger) (needs []proxy.Need) {
+	if leaseHeld(needsPath(ledger), sessionStaleAfter) {
+		_, _ = readLedgerJSON(needsPath(ledger), &needs)
+	}
+	return needs
 }
 
 func usageStatusForAccount(statuses []remoteServerUsageStatus, provider accounts.Provider, accountID string) (remoteServerUsageStatus, bool) {
@@ -700,10 +723,16 @@ func runSessionStatusLine(program string, args []string, in io.Reader, out io.Wr
 	if due {
 		startSessionRefreshOnce(ledger, hook, sessionID)
 	}
-	if user := <-userLine; user != "" {
+	user := <-userLine
+	if user != "" {
 		fmt.Fprintln(out, user)
 	}
 	fmt.Fprintln(out, line)
+	for _, need := range savedNeeds(ledger) {
+		if !strings.Contains(user, need.Line()) {
+			fmt.Fprintln(out, need.Line())
+		}
+	}
 	return nil
 }
 
@@ -775,9 +804,12 @@ func runSessionRefresh(program string, args []string) error {
 func (r srRunner) refreshSession(ledger sessionLedger, launch sessionLaunchRecord, sessionID string) {
 	ctx, cancel := context.WithTimeout(context.Background(), sessionRefreshTimeout)
 	defer cancel()
+	record, _, _ := ledger.loadSession("claude", sessionID)
+	r.idle = ledger.clock().Sub(record.WorkedAt) > sessionStaleAfter
 	if view, _ := r.observeSession(ctx, ledger, launch, "claude", sessionID, nil); !view.Stale {
 		_ = os.Remove(sessionRefreshLeasePath(ledger, "claude", sessionID))
 	}
+	r.readNeeds(ctx, ledger)
 }
 
 // hookLaunch is the launch a hook was baked for, or a bare record when the
@@ -943,6 +975,8 @@ func claudeStatusLineSetting(launchID, storeDir string, settingSources *string) 
 		"type":    "command",
 		"command": command,
 		"padding": 0,
+		// An idle chat draws its line anew too, so a need goes when it is done.
+		"refreshInterval": 30,
 	}
 }
 
@@ -980,6 +1014,7 @@ func runSessionNotify(program string, args []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	r.observeSession(ctx, ledger, launch, "codex", threadID, nil)
+	r.readNeeds(ctx, ledger)
 	return nil
 }
 
@@ -998,6 +1033,11 @@ func printLaunchSessionSummary(out io.Writer, ledger sessionLedger, launchID, pr
 		fmt.Fprintf(out, "%s: session %s served by %s\n", program, sessionID, formatSessionAccountSpans(record.Accounts))
 		if resumeCommand != "" {
 			fmt.Fprintf(out, "%s: resume with: %s %s\n", program, resumeCommand, sessionID)
+		}
+	}
+	if launch.Agent == "codex" { // it has no status line
+		for _, need := range savedNeeds(ledger) {
+			fmt.Fprintln(out, need.Line())
 		}
 	}
 }

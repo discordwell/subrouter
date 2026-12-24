@@ -439,6 +439,7 @@ func (r *AccountRef) mergeUsageStatusesLocked(out []AccountUsageStatus, epoch ui
 		// A refused credential is a verdict, not a blip, even when its text
 		// reads like neither.
 		if authLikeUsageError(status.Error) || !status.RevokedSince.IsZero() || status.CredentialRefused {
+			out[i].LoginWorkedAt = r.lastGoodUsage[key].at
 			continue
 		}
 		snapshot, ok := r.lastGoodUsage[key]
@@ -832,7 +833,6 @@ func (r *AccountRef) usageStatusesLive(ctx context.Context) []AccountUsageStatus
 			next.AuthValid = true
 			next.PlanType = details.PlanType()
 			next.LoginEndsAt = details.LoginEndsAt()
-			r.warnLoginEndsSoon(profile.Name, next.LoginEndsAt, time.Now())
 			// A token that cannot read the saved reset (a setup token) says so,
 			// whatever its usage read does, rather than reading as "none"
 			// (PATCHES §46).

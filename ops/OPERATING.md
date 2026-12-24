@@ -49,6 +49,22 @@ While the daemon keeps an account out after a refused turn, a spent meter stands
 
 `sr status --json` is this machine's accounts alone. A Claude or Codex account's `state` and its `Status` cell come from one function, so they cannot disagree: `error` for a dead login and for `not serving`, `cooked` for a spent week, `temp` for a spent 5h or credit, then `active`, `protected` where the router refuses a new session, `rec`, and `ready`. Each Codex account has `serving`, and `not_serving_reason` while it does not serve, when its daemon says so. An account that does not serve is left out of `summary.usable`.
 
+### What only you can do
+
+`sr status` ends with a line for each thing that waits for you. The same lines stand below the status line of a chat that `sr claude` started, and come after a chat of `sr codex` has ended. Each begins with what to do. A command in it is typed on this machine as it stands, also for an account of a box, which needs the box in `sr server list`:
+
+```
+sr claude addr alpha: its login ends between 2026-12-30 and 2027-01-02 (and 3 more)
+```
+
+There are three:
+
+- A saved reset may go unused: in its last day when no daemon claims it by itself, in its last 20 minutes when one should have. With `--expiring` the command uses a reset that ends within a day, or none, so the line does no harm when it is typed twice or too late. Anthropic lets you use only the reset that it names next. When that is another one, the line comes without a command and says so.
+- Every account of Claude, or of Codex, has under 5% of its week left, or its owner keeps what is left. A single account says so in its own row.
+- A login no longer works, or ends within five days of its date. The line names the one that ends first, and last one that stopped working over five days ago. It counts every login that is due within eleven.
+
+A line stands while it is true and goes when it is done. Nothing else is told this way: what the daemon can wait out or go around, it does.
+
 ### Without the daemon
 
 With no daemon there is no table. `sr status` says so and how to start it (`sr daemon start`), names the boxes that `sr server status <name>` can ask meanwhile, and exits 1. It starts nothing itself. On a box, whose daemon listens on its tailnet address alone, only root and the daemon's own user may ask it: `sudo subrouter status`. A daemon that is still reading its accounts after 15 seconds gives its last figures, and a line above the table says how old they are.
@@ -87,7 +103,7 @@ All at once: sr codex migrate-isolation
 
 `sr status --json` gives the reason as `not_serving_reason`. It is `personal-login` for your own login, which a switch or `sr import` made, and `legacy` for a record stored before isolated logins. It is `shares-personal-login` for an isolated or attested record whose chain `~/.codex` holds. Run the `sr codex add <email>` the line names, or `sr codex migrate-isolation` for every such record at once. Each is a browser login. `sr list` marks such a record `(not serving)`, and `sr doctor` and `sr codex isolation-check` print the same lines (§136). Codex renews your own login, and no `sr` command does.
 
-A Codex row whose credential fails shows a footnote with its repair: `re-add with: sr codex add <login email>` for a local login, `re-add with: sr add-key` for an OpenAI key, and `re-add with: sr add-key --provider <p>` for another provider's key. On a machine with `remote.key`, a server's row says `re-add on that server with: …`, since the repair runs there.
+A Codex row whose credential fails shows a footnote with its repair: `re-add with: sr codex add <login email>` for a local login, `re-add with: sr add-key` for an OpenAI key, and `re-add with: sr add-key --provider <p>` for another provider's key. For a login on a server the command is typed on this machine too, as `SUBROUTER_CODEX_SERVER=box sr codex add <login email>`. For a server's key a machine with `remote.key` says `re-add on that server with: …`.
 
 ### Read the router's verdict
 
@@ -658,9 +674,9 @@ A move cut short anywhere, killed or with its connection lost, leaves the local 
 
 `sr claude push <name> box` sends a profile to that server too. It copies a setup token and moves a refresh-token profile, as `sr claude move` does. With no server named, both go to the default server, else to the only configured one. With two or more and no default, they send nothing and print the command for each server (§108).
 
-A Claude login ends some weeks after its browser sign-in, however much it is used. From five days before the earliest day it may end, `sr status` says so under the table, as `login ends between 2026-12-25 and 2026-12-28`, with the command to run (§159).
+A Claude login ends some weeks after its browser sign-in, however much it is used. From eight days before the earliest day it may end, `sr status` says so under the table, as `login ends between 2026-12-25 and 2026-12-28`, with the command to run (§159).
 
-To sign a box's account in again, for example when its status says `re-auth on that server with: sr claude addr <name>`, run `sr claude addr <name>` on the laptop. When exactly one configured server holds a Claude account of that name, the new login moves there as `sr claude move <name> <server>` would, and the laptop keeps no copy. A dead copy on the server counts. With two or more holders it sends nothing and prints the move to each. A server that does not answer within 15 seconds is named and not checked (§109). A login under a new name one character from an existing Claude account, the laptop's or a server's, asks `Did you mean "<existing>"? [Y/n]` before the browser opens, and refuses without a terminal; `--new` says the name is new (§136). A name that differs from a server's account only in letter case asks too, its first line `"<name>" differs only in letter case from "<existing>", a Claude account on server <server>.` A browser login with `--new` (`sr claude addr`, `sr claude login`, `sr claude add --oauth`) under a name a server holds exactly is refused before the browser opens: `--new: server <server> already has a Claude account named "<name>"; nothing was created. The same command without --new signs that account in again there.` With two or more such servers the line names them all and ends at `nothing was created.`
+To sign a box's account in again, for example when its status says `re-auth with: sr claude addr <name>`, run that on the laptop. When exactly one configured server holds a Claude account of that name, the new login moves there as `sr claude move <name> <server>` would, and the laptop keeps no copy. A dead copy on the server counts. With two or more holders it sends nothing and prints the move to each. A server that does not answer within 15 seconds is named and not checked (§109). A login under a new name one character from an existing Claude account, the laptop's or a server's, asks `Did you mean "<existing>"? [Y/n]` before the browser opens, and refuses without a terminal; `--new` says the name is new (§136). A name that differs from a server's account only in letter case asks too, its first line `"<name>" differs only in letter case from "<existing>", a Claude account on server <server>.` A browser login with `--new` (`sr claude addr`, `sr claude login`, `sr claude add --oauth`) under a name a server holds exactly is refused before the browser opens: `--new: server <server> already has a Claude account named "<name>"; nothing was created. The same command without --new signs that account in again there.` With two or more such servers the line names them all and ends at `nothing was created.`
 
 Keep the profile that `SUBROUTER_IDENTITY_ACCOUNT` names on the laptop. `sr claude move` does not check for it, and neither does `sr claude addr`: a login under that name moves to the one server that holds the name. With the socket on, moving it leaves `control_plane_identity` `missing` in `/_subrouter/health`. Every socket session's `/api/*` call then gets 503, and Claude Code withholds WebFetch. `claude-route status` shows which profile that is.
 

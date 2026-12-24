@@ -50,7 +50,7 @@ func (r srRunner) statusOne(ctx context.Context, selector string, asJSON bool) e
 			unread = append(unread, box.name+": "+box.reason)
 			continue
 		}
-		place := accountPlace{heading: box.heading(), pool: box.name, rows: usageRowsFromServerUsageStatuses(box.statuses)}
+		place := accountPlace{heading: box.heading(), pool: box.name, rows: usageRowsFromServerUsageStatuses(box.statuses, box.name)}
 		if !box.current {
 			place.warning, _ = box.silence(time.Now())
 		}

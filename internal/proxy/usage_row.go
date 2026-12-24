@@ -105,6 +105,8 @@ type AccountUsageStatus struct {
 	// Codex store's isolation gate refusing the record, and not a transient
 	// failure, so the last-good backfill leaves the row as it is.
 	CredentialRefused bool `json:"-"`
+	// LoginWorkedAt is the last good reading of an account whose login is refused now.
+	LoginWorkedAt time.Time `json:"login_worked_at,omitzero"`
 	// CapacityMarks is a Codex account's live capacity marks, one per
 	// (model, tier) pool; omitted when it has none.
 	CapacityMarks []AccountCapacityMark `json:"capacity_marks,omitempty"`

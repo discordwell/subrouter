@@ -156,7 +156,7 @@ func refusedLoginsMessage(r *http.Request, provider accounts.Provider, refused [
 	var ended, says, faults []string
 	failed := map[string][]string{} // the accounts by what is wrong here: one full disk stops them all
 	for _, login := range refused {
-		repair, _ := pinnedAccountHints(provider, login.accountID, login.cause, pinnedAccountRepairHost(r))
+		repair, _ := pinnedAccountHints(provider, login.accountID, login.cause)
 		switch {
 		case accountOnHold(login.cause):
 			says = append(says, fmt.Sprintf("%s has put account %q on hold and says %q (a new sign-in does not lift that: ask its support, or add another account)",
