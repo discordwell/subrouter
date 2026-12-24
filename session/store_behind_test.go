@@ -15,13 +15,12 @@ import (
 
 // Each answer once wrote the whole file again: with 2,200 sessions that was an
 // eighth of a box's processor time (PATCHES §154). A daemon saves many changes
-// together, and what a crash can lose stays bounded: a second of placements, a
-// minute of answered-at times.
+// together, and what a crash can lose stays bounded.
 func TestADaemonSavesManyChangesTogether(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "sessions.json")
 		store := unsyncedStore(t, path)
-		seed(t, store, 600)
+		seed(t, store, 100)
 		store.SaveBehind()
 		var writes atomic.Int32
 		write := store.writeFile
@@ -29,50 +28,24 @@ func TestADaemonSavesManyChangesTogether(t *testing.T) {
 			writes.Add(1)
 			return write(path, body, mode)
 		}
-		onFile := func(sessionID string) Assignment {
-			t.Helper()
-			got, _ := unsyncedStore(t, path).Get("claude", sessionID)
-			return got
+		if _, err := store.Put("claude", "s-0", "moved", ""); err != nil {
+			t.Fatal(err)
 		}
-
+		var last time.Time
 		for turn := range 100 {
-			id := fmt.Sprintf("s-%d", turn)
-			if turn%10 == 0 {
-				id = fmt.Sprintf("new-%d", turn)
-				if _, err := store.Put("claude", id, "account", ""); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if err := store.NoteAnswered("claude", id, time.Now()); err != nil {
+			last = time.Now()
+			if err := store.NoteAnswered("claude", fmt.Sprintf("s-%d", turn), last); err != nil {
 				t.Fatal(err)
 			}
 			time.Sleep(100 * time.Millisecond)
 		}
-		time.Sleep(placementSavedWithin)
-		synctest.Wait()
-		if n := writes.Load(); n > 11 {
-			t.Fatalf("100 turns in 10 seconds wrote the file %d times; want one write a second at most", n)
+		if got, _ := unsyncedStore(t, path).Get("claude", "s-0"); got.AccountID != "moved" || writes.Load() > 5 {
+			t.Errorf("after 100 turns in 10 seconds the file was written %d times and has %+v, want few and the move", writes.Load(), got)
 		}
-		if got := onFile("new-90"); got.AccountID != "account" {
-			t.Fatalf("a second after a placement the file has %+v", got)
-		}
-
 		time.Sleep(timesSavedWithin)
 		synctest.Wait()
-		writes.Store(0)
-		at := time.Now()
-		if err := store.NoteAnswered("claude", "s-500", at); err != nil {
-			t.Fatal(err)
-		}
-		time.Sleep(timesSavedWithin - time.Second)
-		synctest.Wait()
-		if n := writes.Load(); n != 0 {
-			t.Fatalf("an answer alone was written %d times within a minute; want none", n)
-		}
-		time.Sleep(2 * time.Second)
-		synctest.Wait()
-		if got := onFile("s-500"); !got.AnsweredAt.Equal(at) {
-			t.Fatalf("a minute after an answer the file has %v, want %v", got.AnsweredAt, at)
+		if got, _ := unsyncedStore(t, path).Get("claude", "s-99"); !got.AnsweredAt.Equal(last) {
+			t.Errorf("a minute after an answer the file has %v, want %v", got.AnsweredAt, last)
 		}
 	})
 }

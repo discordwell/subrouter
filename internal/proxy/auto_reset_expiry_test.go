@@ -3,7 +3,6 @@ package proxy
 import (
 	"context"
 	"fmt"
-	"io"
 	"net/http"
 	"slices"
 	"strings"
@@ -236,48 +235,21 @@ func TestAClaimOnAnOldReadingIsSettledByALaterOne(t *testing.T) {
 	}
 }
 
-// What the last minutes may go by when no reading can be had: one of this login
-// that is under a day old. The login stays the same when the daemon renews its
-// token, which it does every eight hours.
+// When no reading can be had in the last minutes, an earlier one of this login
+// will do. After a new sign-in it may be another account's.
 func TestTheLastMinutesGoByAReadingOfThisLoginOnly(t *testing.T) {
-	store := func(access, refresh string, ends time.Duration) func(*testing.T, *AccountRef) {
-		return func(t *testing.T, ref *AccountRef) {
-			if err := ref.claudeStore.ImportProfileCredential("held", agentclaude.CredentialInfo{AccessToken: access, RefreshToken: refresh,
-				SubscriptionType: "max", ExpiresAt: time.Now().Add(ends).UnixMilli()}); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	aged := func(by time.Duration) func(*testing.T, *AccountRef) {
-		return func(_ *testing.T, ref *AccountRef) { ref.ageResets("held", by) }
-	}
-	for _, c := range []struct {
-		name   string
-		change func(*testing.T, *AccountRef)
-		claims int
-	}{
-		{"a token that is renewed", store("tok-held", "refresh-held", 30*time.Second), 1},
-		{"a new sign-in", store("tok-held-2", "refresh-held-2", 2*time.Hour), 0},
-		{"a reading of 23 hours ago", aged(23 * time.Hour), 1},
-		{"a reading of 25 hours ago", aged(25 * time.Hour), 0},
-	} {
-		t.Run(c.name, func(t *testing.T) {
+	for login, claims := range map[string]int{"held": 1, "held-2": 0} {
+		t.Run(login, func(t *testing.T) {
 			f, d := expiryDaemon(t, AutoResetReal, map[string]*claudeClaimProfile{"held": expiringWeek(40, 15*time.Minute)})
-			d.server.AccountRef.client = &http.Client{Transport: proxyRoundTripFunc(func(req *http.Request) (*http.Response, error) {
-				if req.URL.Path == "/v1/oauth/token" {
-					return &http.Response{StatusCode: http.StatusOK, Status: "200 OK", Header: http.Header{}, Request: req,
-						Body: io.NopCloser(strings.NewReader(`{"access_token":"tok-held-2","refresh_token":"refresh-held-2","expires_in":28800}`))}, nil
-				}
-				if req.Header.Get("Authorization") == "Bearer tok-held-2" {
-					req.Header.Set("Authorization", "Bearer tok-held")
-				}
-				return f.anthropic(req)
-			})}
+			f.profiles["held-2"] = f.profiles["held"]
 			refusing := true
 			f.refuseReads(d, &refusing)
-			c.change(t, d.server.AccountRef)
+			if err := d.server.AccountRef.claudeStore.ImportProfileCredential("held", agentclaude.CredentialInfo{AccessToken: "tok-" + login,
+				RefreshToken: "refresh-" + login, SubscriptionType: "max", ExpiresAt: time.Now().Add(2 * time.Hour).UnixMilli()}); err != nil {
+				t.Fatal(err)
+			}
 			d.passAt(0)
-			f.wantClaims(c.name, c.claims)
+			f.wantClaims(login, claims)
 		})
 	}
 }

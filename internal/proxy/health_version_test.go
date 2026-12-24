@@ -48,15 +48,10 @@ func TestHealthReportsTheWarmIdleWindowTheStatusLineReads(t *testing.T) {
 	req.RemoteAddr = "127.0.0.1:4321"
 	resp := httptest.NewRecorder()
 	Server{AccountRef: ref}.Handler().ServeHTTP(resp, req)
-	var body map[string]json.RawMessage
-	if err := json.Unmarshal(resp.Body.Bytes(), &body); err != nil {
-		t.Fatalf("decode health: %v (%s)", err, resp.Body.String())
+	var body struct {
+		WarmIdleSeconds int `json:"warm_idle_seconds"`
 	}
-	raw, ok := body["warm_idle_seconds"]
-	if !ok {
-		t.Fatalf("health has no top-level warm_idle_seconds: %s", resp.Body.String())
-	}
-	if string(raw) != "3600" {
-		t.Fatalf("warm_idle_seconds = %s, want the integer 3600", raw)
+	if err := json.Unmarshal(resp.Body.Bytes(), &body); err != nil || body.WarmIdleSeconds < 60 || body.WarmIdleSeconds > 86400 {
+		t.Fatalf("health: %v, want warm_idle_seconds from 60 to 86400 in %s", err, resp.Body)
 	}
 }

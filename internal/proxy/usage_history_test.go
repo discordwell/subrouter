@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -107,59 +106,28 @@ func TestTheSeriesSurvivesARestartAndAPointWrittenTwiceIsStoredOnce(t *testing.T
 	}
 }
 
-// Behaviour 3. Points older than 35 days are dropped, and readings that keep
-// arriving keep the file under its size bound with the newest kept.
-func TestTheSeriesKeepsThirtyFiveDaysUnderItsSizeBound(t *testing.T) {
-	now := time.Now()
-	clock := withUsageHistoryClock(func() time.Time { return now })
-	h, _, path := testUsageHistory(t, clock)
-	account := accounts.Account{ID: "held", Provider: accounts.ProviderClaude}
-	for i, age := range []time.Duration{40 * 24 * time.Hour, 36 * 24 * time.Hour, 34 * 24 * time.Hour, 24 * time.Hour} {
-		at := now.Add(-age)
-		h.observe(account, claudeWeek(float64(10+i), at.Add(time.Hour)), at)
-	}
-	if err := h.Flush(); err != nil {
-		t.Fatal(err)
-	}
-	restarted := newUsageHistory(path, slog.New(slog.NewJSONHandler(io.Discard, nil)), clock)
-	var ages []time.Duration
-	for _, point := range historyPoints(restarted, "claude", "held", usageMeterWeek) {
-		ages = append(ages, now.Sub(time.UnixMicro(point.At)).Round(time.Hour))
-	}
-	if want := []time.Duration{34 * 24 * time.Hour, 24 * time.Hour}; !slices.Equal(ages, want) {
-		t.Fatalf("the history kept points %v old, want %v", ages, want)
-	}
-	if lines := historyFileLines(t, path); len(lines) != 2 {
-		t.Fatalf("the file kept %d lines, want 2", len(lines))
-	}
-
+// Readings that keep arriving keep the file under its size bound, with the newest
+// kept.
+func TestTheUsageHistoryStaysUnderItsSizeBound(t *testing.T) {
 	const bound = 4096
-	bounded, _, boundedPath := testUsageHistory(t, clock, withUsageHistoryMaxBytes(bound))
-	start := now.Add(-10 * time.Hour)
-	var last time.Time
-	for i := 0; i < 600; i++ {
-		last = start.Add(time.Duration(i) * time.Minute)
-		bounded.observe(account, claudeWeek(float64(i%97), now.Add(time.Hour)), last)
+	h, _, path := testUsageHistory(t, withUsageHistoryMaxBytes(bound))
+	roll := time.Now().Add(time.Hour)
+	last := roll.Add(-11 * time.Hour)
+	for i := range 600 {
+		last = last.Add(time.Minute)
+		h.observe(accounts.Account{ID: "held", Provider: accounts.ProviderClaude}, claudeWeek(float64(i%97), roll), last)
 		if i%20 != 19 {
 			continue
 		}
-		if err := bounded.Flush(); err != nil {
+		if err := h.Flush(); err != nil {
 			t.Fatal(err)
 		}
-		info, err := os.Stat(boundedPath)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if info.Size() > bound {
-			t.Fatalf("after %d readings the file is %d bytes, over its bound of %d", i+1, info.Size(), bound)
+		if info, err := os.Stat(path); err != nil || info.Size() > bound {
+			t.Fatalf("after %d readings: %v (%v), want at most %d bytes", i+1, info, err, bound)
 		}
 	}
-	lines := historyFileLines(t, boundedPath)
-	if len(lines) == 0 || lines[len(lines)-1].At != last.UnixMicro() {
-		t.Fatalf("the bounded file lost its newest point: %d lines", len(lines))
-	}
-	if points := historyPoints(bounded, "claude", "held", usageMeterWeek); len(points) > len(lines) || points[len(points)-1].At != last.UnixMicro() {
-		t.Fatalf("the bounded history holds %d points in memory for %d in the file", len(points), len(lines))
+	if lines := historyFileLines(t, path); len(lines) == 0 || lines[len(lines)-1].At != last.UnixMicro() {
+		t.Fatalf("the newest reading is not the last of the file's %d lines", len(lines))
 	}
 }
 

@@ -54,6 +54,9 @@ type world struct {
 	mu    sync.Mutex
 }
 
+// patience is the world's own, so that no test hangs on the one in use.
+const patience = 15 * time.Minute
+
 // fakeBox is a box, or for the name "here" the daemon in the front's process. It
 // answers each turn with its name, unless reply does it.
 type fakeBox struct {
@@ -173,7 +176,7 @@ func (w *world) start(life context.Context) (end func()) {
 		slices.SortStableFunc(boxes, func(a, b *Box) int { return slices.Index(w.order, a.Name) - slices.Index(w.order, b.Name) })
 		return boxes // the daemon here is none of them, and so the first
 	}
-	w.f.Moves, w.f.Leaving, w.f.Draining = true, w.leaving, w.draining.Load
+	w.f.Patience, w.f.Moves, w.f.Leaving, w.f.Draining = patience, true, w.leaving, w.draining.Load
 	if w.own[0].Here != nil {
 		w.f.Elsewhere = func(context.Context) error {
 			w.mu.Lock()

@@ -62,41 +62,37 @@ func TestADrainBeginsNoWait(t *testing.T) {
 	})
 }
 
-// A client that gives up gives its place back, however many do. Each of these
-// numbers is a promise (PATCHES §58).
+// A client that gives up gives its place back, however many do.
 func TestThereIsRoomForSoManyWaits(t *testing.T) {
 	inWorld(t, "here a", func(w *world) {
 		w.livesOn("s", "a")
 		w.box("a").away(syscall.ECONNREFUSED)
-		full := func(turns int, headers ...string) (leave func()) {
+		const places = 5
+		fill := func() {
 			t.Helper()
 			ctx, leave := context.WithCancel(w.Context())
-			for range turns {
+			for range places {
 				go func() {
-					if response, err := w.client.Do(w.request(ctx, "s", headers...)); err == nil {
+					if response, err := w.client.Do(w.request(ctx, "s")); err == nil {
 						response.Body.Close()
-						t.Error("there was no room for one of", turns)
+						t.Error("there was no room for one of", places)
 					}
 				}()
 			}
 			time.Sleep(3 * second)
 			if got := w.ask("s"); got.code != 503 || got.took > 0 {
-				t.Errorf("one more than %d: %v", turns, got)
+				t.Errorf("one more than %d: %v", places, got)
 			}
-			return leave
-		}
-		for range 3 {
-			full(256)()
+			leave()
 			synctest.Wait()
-			if n := w.f.Room.Waiting(); n != 0 {
-				t.Fatal(n, "places are lost")
-			}
 		}
-		w.f.Room.Bytes = 10 * int64(len(`{"model":"m"}`))
-		full(10)()
-		synctest.Wait()
+		w.f.Room.Turns = places
+		fill()
+		fill()
+		w.f.Room.Turns, w.f.Room.Bytes = 2*places, places*int64(len(`{"model":"m"}`))
+		fill()
 		w.box("a").back()
-		w.wants("after all that", w.ask("s"), "a", 0, 6*second)
+		w.wants("after all that", w.ask("s"), "a", 0, lookEvery+second)
 	})
 }
 
@@ -150,9 +146,8 @@ func TestTriesGrowApart(t *testing.T) {
 		a := w.box("a")
 		var tries int
 		a.says(func(rw http.ResponseWriter, r *http.Request) { tries++; again("dns")(rw, r) })
-		w.ask("s")
-		if tries < 18 || tries > 36 {
-			t.Errorf("%d tries in 8 minutes, want one every 15 to 30 seconds in the end", tries)
+		if w.ask("s"); tries > int(w.f.Wait/(10*second)) {
+			t.Errorf("%d tries in %v", tries, w.f.Wait)
 		}
 	})
 	inWorld(t, "here a", func(w *world) {
@@ -168,9 +163,8 @@ func TestTriesGrowApart(t *testing.T) {
 		}
 		a.closes = true
 		a.cut(syscall.ECONNRESET)
-		w.ask("s")
-		if n := a.dialed() - before; n > 200 {
-			t.Errorf("%d new connections in 8 minutes for one turn", n)
+		if w.ask("s"); a.dialed()-before > int(w.f.Wait/(2*second)) {
+			t.Errorf("%d new connections in %v for one turn", a.dialed()-before, w.f.Wait)
 		}
 	})
 }

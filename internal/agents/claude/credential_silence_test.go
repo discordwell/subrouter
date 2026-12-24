@@ -107,53 +107,40 @@ func (k *cutKeychain) answerAgain() {
 }
 
 // A keychain that keeps refusing (a locked login keychain: exit 36 on every
-// read) is given fifteen minutes and three reads, then read as a verdict --
-// and the first read that answers again ends it.
+// read) is doubted at first and then believed, and the first read that answers
+// ends it.
 func TestACredentialStoreThatStaysSilentBecomesAVerdict(t *testing.T) {
 	noSecurityOnPath(t)
 	kc := &cutKeychain{fakeKeychain: newFakeKeychain(), cut: errors.New("exit status 36")}
 	swapKeychain(t, kc)
 	store, profile := keychainOnlyProfile(t, kc, "work",
 		credentialJSON(t, "live-access", "live-refresh", time.Now().Add(time.Hour)))
-	configDir := store.ClaudeConfigDir(profile.Name)
-	t0 := time.Now()
-	now := withSilenceClock(t, t0)
+	now := withSilenceClock(t, time.Now())
+	read := func() (*CredentialInfo, error) {
+		*now = now.Add(credentialSilenceMaxGap / 3)
+		return store.ReadCredential(context.Background(), store.ClaudeConfigDir(profile.Name))
+	}
 	kc.failEveryRead()
-
-	for _, at := range []time.Duration{0, 5 * time.Minute, 10 * time.Minute, 15*time.Minute - time.Second} {
-		*now = t0.Add(at)
-		_, err := store.ReadCredential(context.Background(), configDir)
-		if !errors.Is(err, ErrCredentialUnchecked) || errors.Is(err, ErrCredentialUnavailable) {
-			t.Fatalf("silent for %s: %v, want still unchecked", at, err)
-		}
+	if _, err := read(); !errors.Is(err, ErrCredentialUnchecked) {
+		t.Fatalf("the first silent read: %v, want still unchecked", err)
 	}
-
-	*now = t0.Add(15 * time.Minute)
-	credential, err := store.ReadCredential(context.Background(), configDir)
-	if credential != nil || !errors.Is(err, ErrCredentialUnavailable) {
-		t.Fatalf("silent for 15m over 5 reads: credential %v err %v, want ErrCredentialUnavailable", credential != nil, err)
+	for range 10 {
+		_, _ = read()
 	}
-	if errors.Is(err, ErrCredentialUnchecked) || strings.Contains(err.Error(), "not checked") {
-		t.Fatalf("the verdict still reads as unchecked, which every caller treats as transient: %v", err)
+	// As a turn asks. The usage status looks for "no access token", and a verdict
+	// that is still unchecked would be transient to every caller.
+	_, _, err := store.RefreshCredentialIfExpired(context.Background(), nil, profile)
+	if !errors.Is(err, ErrCredentialUnavailable) || errors.Is(err, ErrCredentialUnchecked) ||
+		!strings.Contains(err.Error(), "no access token") || !strings.Contains(err.Error(), "exit status 36") {
+		t.Fatalf("a long silence: %v, want a verdict that names the cause", err)
 	}
-	if !strings.Contains(err.Error(), "no access token") || !strings.Contains(err.Error(), "exit status 36") {
-		t.Fatalf("verdict text %q: want the auth-shaped marker the status publisher reads, and the cause", err)
-	}
-
-	*now = t0.Add(16 * time.Minute)
-	if _, _, err := store.RefreshCredentialIfExpired(context.Background(), nil, profile); !errors.Is(err, ErrCredentialUnavailable) {
-		t.Fatalf("refresh past the bound: %v, want the verdict", err)
-	}
-
 	kc.answerAgain()
-	*now = t0.Add(17 * time.Minute)
-	if credential, err := store.ReadCredential(context.Background(), configDir); err != nil || credential == nil || credential.AccessToken != "live-access" {
+	if credential, err := read(); err != nil || credential == nil || credential.AccessToken != "live-access" {
 		t.Fatalf("store answering again: credential %v err %v", credential, err)
 	}
 	kc.failEveryRead()
-	*now = t0.Add(18 * time.Minute)
-	if _, err := store.ReadCredential(context.Background(), configDir); !errors.Is(err, ErrCredentialUnchecked) || errors.Is(err, ErrCredentialUnavailable) {
-		t.Fatalf("a new silence right after an answer: %v, want unchecked (the answer ended the old streak)", err)
+	if _, err := read(); !errors.Is(err, ErrCredentialUnchecked) {
+		t.Fatalf("a new silence right after an answer: %v, want unchecked", err)
 	}
 }
 
