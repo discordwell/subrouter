@@ -104,16 +104,15 @@ def log(m, ask):
     """What the log says since then: turns sent on for each kind of agent, refusals for want of an account, and the commonest complaints."""
     turns, refusals, complaints, seen = collections.Counter(), collections.Counter(), collections.Counter(), 0
     for l in m.log(ask["since"]):
-        if " INFO proxy request " in l and " method=POST " in l:
-            turns[(re.search(r" agent=(\S+)", l) or [0, "?"])[1]] += 1
-        if ask.get("session") and ask["session"] in l and " INFO proxy request " in l:
-            seen += 1
+        if " INFO proxy request " in l or " INFO serving from remote pool " in l:  # on an account of its own, or on another machine's
+            turns[(re.search(r" agent=(\S+)", l) or [0, "?"])[1]] += " method=POST " in l
+            seen += bool(ask.get("session")) and ask["session"] in l
         if "account selection failed" in l:
             refusals[(re.search(r" reason=(\S+)", l) or [0, "?"])[1]] += 1
         c = re.match(r"\S+ \S+ (?:WARN|ERROR) (.*?)(?= [a-z_]+=|$)", l)
         if c:
             complaints[c[1][:90]] += 1
-    return {"turns": turns, "refusals": refusals, "complaints": complaints.most_common(6), "seen": seen}
+    return {"turns": +turns, "refusals": refusals, "complaints": complaints.most_common(6), "seen": seen}
 
 
 def claims(m, ask):

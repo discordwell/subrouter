@@ -19,6 +19,7 @@ sys.dont_write_bytecode = True
 from on_machine import built_from, digest  # noqa: E402
 
 MINUTES = float(os.environ.get("ROLL_MINUTES", 10))  # how long the clients are watched after a change. ROLL_ variables are for the rehearsal
+MEASURE = int(os.environ.get("ROLL_MEASURE", 120))  # the least time, in seconds, that says how busy a machine is before a change
 PATIENCE = int(os.environ.get("ROLL_PATIENCE", 600))  # how long a machine may be out of reach, in seconds
 SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=20", "-o", "ControlPath=none", "-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=3"]
 utc = lambda text: calendar.timegm(time.strptime(text, "%Y-%m-%d %H:%M"))
@@ -196,10 +197,11 @@ def clean_env(**more):
     return dict(keep, TERM="dumb", PATH=os.path.expanduser("~/.local/bin") + ":/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", **more)
 
 
-def real_turn(m, provider, account):
+def real_turn(m, provider, account, here):
     """One word from the real Claude Code or Codex on this Mac, through the laptop's router, held to one account. What went wrong, or None.
     The clients get a home of their own that goes afterwards: a turn held to an account would write its organization into the owner's files,
-    and `claude ACCOUNT` of claude-route refuses an account that lives on a box."""
+    and `claude ACCOUNT` of claude-route refuses an account that lives on a box. Codex gets no socket for one that is not here: the laptop's
+    router refuses that seven times before Codex asks without one."""
     began, said, session, ask = time.time() - 2, "", str(uuid.uuid4()), "Reply with exactly one word, in lowercase: ready"
     router = "http://127.0.0.1:31415"
     with tempfile.TemporaryDirectory() as own:
@@ -209,7 +211,7 @@ def real_turn(m, provider, account):
             env = clean_env(CLAUDE_CONFIG_DIR=own, CLAUDE_SECURESTORAGE_CONFIG_DIR=own, ANTHROPIC_BASE_URL=router, ANTHROPIC_AUTH_TOKEN="subrouter", DISABLE_AUTOUPDATER="1",
                             CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1", ANTHROPIC_CUSTOM_HEADERS="X-Subrouter-Agent: claude\nX-Subrouter-Account-ID: " + account)
         else:
-            table = 'model_providers.subrouter={name="Subrouter",base_url="%s/v1",experimental_bearer_token="subrouter",wire_api="responses",supports_websockets=true,http_headers={"X-Subrouter-Agent"="codex","X-Subrouter-Account-ID"="%s"}}' % (router, account)
+            table = 'model_providers.subrouter={name="Subrouter",base_url="%s/v1",experimental_bearer_token="subrouter",wire_api="responses",supports_websockets=%s,http_headers={"X-Subrouter-Agent"="codex","X-Subrouter-Account-ID"="%s"}}' % (router, "true" if here else "false", account)
             command = ["codex", "exec", "--skip-git-repo-check", "-s", "read-only", "-o", own + "/said", "-c", 'model_provider="subrouter"', "-c", table, ask]
             env = clean_env(CODEX_HOME=own)
         command[0] = shutil.which(command[0], path=env["PATH"]) or command[0]
@@ -241,7 +243,7 @@ def turns(m, f):
             untried += [provider + " (no account with room)"] if held else []
             continue
         for a in able[:2]:  # the second one because a provider may be busy
-            wrong = real_turn(m, provider, a["id"])
+            wrong = real_turn(m, provider, a["id"], not m.box and a in mine)
             say("   a real turn of %s on %s: %s" % (provider, a["id"], wrong or "answered"))
             if not wrong:
                 break
@@ -364,7 +366,7 @@ def deploy_box(m, scripts, sha, fetch):
         script = f.read()
     m.run("mkdir -p -m 700 roll %s && cat > %s/deploy-box.sh" % (run, run), script)
     fetch(run + "/new")
-    once = "mkdir started 2>/dev/null || exit 0; bash deploy-box.sh %s - $PWD/new > out 2>&1; echo $? > rc.next; mv rc.next rc" % sha
+    once = "mkdir started 2>/dev/null || exit 0; bash deploy-box.sh %s - $PWD/new > out 2>&1; echo $? > rc.next; rm -f new; mv rc.next rc" % sha
     start = "cd %s && (setsid sh -c '%s' </dev/null >/dev/null 2>&1 &)" % (run, once)
     say("   deploy-box.sh begins on %s (its output: ~/%s/out there)" % (m.name, run))
     shown, until = 0, time.time() + 1800
@@ -375,7 +377,7 @@ def deploy_box(m, scripts, sha, fetch):
             m.run("[ -d %s/started ] || { %s; }" % (run, start))  # a connection that broke before it began
             out = m.run("cat %s/rc 2>/dev/null || echo running; cat %s/out" % (run, run)).stdout.decode("utf-8", "replace").splitlines()
         except Unreachable as e:
-            raise Unreachable("%s. The deploy goes on there by itself. When the box answers again: roll.py look %s says which build runs" % (e, m.name))
+            raise Unreachable("%s. Nobody knows how the deploy ended: it does not need this Mac, so it should go on there. When the box answers again: roll.py look %s says which build runs" % (e, m.name))
         shown = tell(out[1:], shown)
         if out[0] != "running":
             return int(out[0]), out[1:]
@@ -391,7 +393,8 @@ def tell(lines, shown):
 
 
 def deploy_laptop(scripts, program):
-    r = subprocess.run(["bash", scripts + "/macos/deploy-laptop.sh", program], stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    r = subprocess.run(["bash", scripts + "/macos/deploy-laptop.sh", program], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                       env=dict(os.environ, GIT_CEILING_DIRECTORIES=HERE + "/builds"))  # or it takes the repository around this folder for its own
     out = (r.stdout + r.stderr).splitlines()
     tell(out, 0)
     return r.returncode, out
@@ -435,8 +438,8 @@ def to(name, commit):
         raise Stop("the copy of the running program is %s, not %s. Nothing was changed" % (kept["commit"], first["commit"]))
     say("kept: %s and the state without logins, in %s on %s" % (first["commit"], kept["dir"], name))
     second = m.ask("facts")
-    while second["now"] - first["now"] < 120:  # two minutes are the least that say how busy a machine is
-        time.sleep(10)
+    while second["now"] - first["now"] < MEASURE:
+        time.sleep(5)
         second = m.ask("facts")
     minutes = (second["now"] - first["now"]) / 60
     before = dict(kept, to=b.commit, at=time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime()), share=share(second), answered_a_minute=(second["answered"] - first["answered"]) / minutes,
@@ -471,11 +474,18 @@ def look(name):
         raise Stop("%s does not answer as a router. The way back: roll.py back %s" % (name, name))
     if not before.get("to", "-").startswith(commit):
         if before.get("commit", "-").startswith(commit):
-            raise Stop("%s runs %s, the build from before the last change to it" % (name, commit))
+            raise Stop("%s runs %s, the build from before the last change to it, so that change did not go through or was taken back%s. It serves as before" % (
+                name, commit, "" if not m.box else ". What the deploy said: " + last_words(m)))
         before = {}
         say("%s runs %s, of which no time before is known: only its own refusals and the traffic are judged" % (name, commit))
     untried = watch(m, commit, before)
     return "GO: %s runs %s and its clients are served%s" % (name, commit, ". NOT PROVEN: " + ", ".join(untried) if untried else "")
+
+
+def last_words(m):
+    """The end of what the last deploy on a box said, with its exit code."""
+    said = m.run("cd roll && d=$(ls -d run-* | tail -1) && echo \"$(cat $d/rc 2>/dev/null || echo no exit code)\" && tail -n 2 $d/out").stdout.decode("utf-8", "replace").split("\n")
+    return "%s, %s" % (said[0] or "nothing", " ".join(l.strip() for l in said[1:] if l.strip())[-300:] or "without a word")
 
 
 def back(name):
@@ -503,7 +513,12 @@ def back(name):
         raise Stop("going back ended with %d (%s), and %s serves there" % (code, last, f["commit"] or "NOTHING"))
     if not m.box and was.get("tools"):
         move_tools(was["tools"], forward=False)
-    watch(m, was["commit"], {"share": was["share"]}, minutes=min(3, MINUTES))
+    try:
+        watch(m, was["commit"], {"share": was["share"]}, minutes=min(3, MINUTES))
+    except Unreachable:
+        raise
+    except Stop as e:
+        raise Stop("%s runs %s again, but %s" % (name, f["commit"], e))
     return "BACK: %s runs %s again and its clients are served" % (name, f["commit"])
 
 
@@ -610,9 +625,11 @@ def main(args):
         last = verbs[args[0]][0](*args[1:])
     except BlockingIOError:
         last = "STOP: another roll.py is running"
+    except Unreachable as e:  # says nothing about the build, so it names no way back
+        last = "STOP: %s%s" % (e, "" if "roll.py look" in str(e) or "Nothing was changed" in str(e) else ". That is no fault of the build. When it answers again: roll.py look %s" % args[1])
     except Stop as e:
         last = "STOP: %s" % e
-        if args[0] in ("to", "look") and "Nothing was changed" not in last and Machine(args[1]).before() and "roll.py back" not in last:
+        if args[0] in ("to", "look") and not re.search("Nothing was changed|serves as before", last) and os.path.exists("%s/before/%s.json" % (HERE, args[1])) and "roll.py back" not in last:
             last += ". The way back, if it runs the new build: roll.py back %s" % args[1]
     except KeyboardInterrupt:
         last = "STOP: interrupted. A deploy that had begun goes on by itself: roll.py look %s" % (args[1] if len(args) > 1 else "")

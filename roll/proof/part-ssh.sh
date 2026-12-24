@@ -7,13 +7,17 @@ wait $breaker; check "it met both breaks" eval '[ $(grep -c "no connection to bo
 check "deploy-box.sh ran once" box '[ $(ls -d /home/ubuntu/roll/run-* | wc -l) = 1 ] && [ $(ls /home/ubuntu/.subrouter/transitions/deploy-box-*.log | wc -l) = 2 ]'
 check "the new build serves, byte for byte" exactly $NEW; seen
 WITH=$FAST roll "back" BACK back box
-runs_before=$(box 'ls -d /home/ubuntu/roll/run-* | wc -l')
-( wait_for 600 box "[ \$(ls -d /home/ubuntu/roll/run-*/started | wc -l) -gt $runs_before ]" && sever ) & breaker=$!
-WITH="$FAST ROLL_PATIENCE=60" roll "ssh breaks half way and does not come back" STOP to box $NEW
-wait $breaker; mend; check "it says that the deploy goes on by itself" eval '[[ $LAST == *"goes on there by itself"* ]]'
-wait_for 200 exactly $NEW; check "and it did" exactly $NEW
-WITH=$FAST roll "the look, once the box answers again" GO look box
-WITH=$FAST roll "back" BACK back box
+QUICK="ROLL_NOW='2026-12-25 09:00' ROLL_MINUTES=1 ROLL_MEASURE=20"
+for later in 0 0.4 1 2; do  # after how long the connection goes
+  before=$(box 'ls -d /home/ubuntu/roll/run-* | wc -l')
+  ( until box "[ \$(ls -d /home/ubuntu/roll/run-*/started | wc -l) -gt $before ]"; do sleep 0.1; done; sleep $later; sever ) & breaker=$!
+  WITH="$QUICK ROLL_PATIENCE=45" roll "ssh breaks $later s after the start and does not come back" STOP to box $NEW
+  wait $breaker; mend; check "it blames no build" eval '[[ $LAST == *"Nobody knows how the deploy ended"* && $LAST != *"roll.py back"* ]]'
+  wait_for 60 exactly $NEW; check "the deploy went on by itself" exactly $NEW
+  box 'cd /home/ubuntu/roll; d=$(ls -d run-* | tail -1); ls -la --time-style=full-iso $d; cat $d/rc; tail -n 12 $d/out'
+  WITH=$QUICK roll "the look, once the box answers again" GO look box
+  WITH=$QUICK roll "back" BACK back box
+done
 echo "== the agents fall silent"; root 'touch /tmp/stop.pause'; sleep 5
 WITH=$FAST roll "an update that nobody uses" STOP to box $NEW
 check "no traffic is not called good" eval '[[ $LAST == *"no client asked anything"* ]]'; root 'rm /tmp/stop.pause'
