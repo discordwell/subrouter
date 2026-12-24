@@ -35,9 +35,7 @@ import (
 // which is an account switch, and switching is the failover's. Upstream makes
 // it opt-in; the fork ships it on (SUBROUTER_CODEX_OVERLOAD_FAILOVER=0 turns
 // it off, cmd/subrouter codexOverloadFailoverEnabled). With the failover off
-// no capacity mark is written. The rate-limit mark below is not one: it only
-// ranks and never evicts, so the usage-limit failover writes it on a Codex
-// burst 429 whatever this switch says (PATCHES §35.3).
+// no capacity mark is written.
 
 const (
 	codexCapacityMarkMinTTL = 30 * time.Second
@@ -139,39 +137,30 @@ func (s *Server) clearAccountCapacity(accountID, model string) {
 	}
 }
 
-// markCodexAccountRateLimited records a Codex 429 that names no usage limit
-// (a burst) as a rate-limit mark: the account ranks after unmarked ones for
-// new placements and failover replacements until the mark expires, and no
-// session moves for it (selectacct/rate_limit_marks.go, PATCHES §35.3). The
-// mark lasts the upstream's retry hint when it gives one, clamped like a
-// capacity mark's to [30s, 5m], else the 30 s floor.
-func (s Server) markCodexAccountRateLimited(accountID string, response *http.Response) {
-	if s.SchedulerRef == nil || accountID == "" {
-		return
-	}
-	hint := codexCapacityRetryHint(response)
-	if hint <= 0 {
-		hint = codexRetryHintJSON(peekResponseBodyPrefix(response))
-	}
-	ttl := min(max(hint, codexCapacityMarkMinTTL), codexCapacityMarkMaxTTL)
-	until := time.Now().Add(ttl)
-	s.SchedulerRef.MarkRateLimitedUntil(accounts.ProviderCodex, accountID, until)
-	if s.Logger != nil {
-		s.Logger.Info("codex 429 names no usage limit; account ranked last for new placements until the mark expires",
-			"account", accountID, "until", until.UTC().Format(time.RFC3339), "ttl", ttl.String())
-	}
+// restingCodex is the accounts that new chats rank last: those that pause, and
+// for 30 s more. A burst's refusals and successes come mixed, and a 429 that
+// names no time pauses for a second (PATCHES §35.3). No chat leaves for it.
+func (s Server) restingCodex() map[string]time.Time {
+	return s.admissionGate().pauses(accounts.ProviderCodex, "", time.Now().Add(-codexCapacityMarkMinTTL))
 }
 
 // withCapacityMarks attaches the Codex capacity marks for the request's
-// (model, tier) pool to a scheduler, with the rate-limit marks folded in
-// (SchedulerRef.RankMarks). tier may be selectacct.CapacityAnyTier.
+// (model, tier) pool to a scheduler, and counts a resting account among them,
+// as after one capacity failure. tier may be selectacct.CapacityAnyTier.
 // Any other provider gets the scheduler back unchanged: Claude overload keeps
 // its same-account wait (claude_overload.go) and is never marked.
 func (s Server) withCapacityMarks(scheduler selectacct.Scheduler, provider accounts.Provider, model, tier string) selectacct.Scheduler {
 	if s.SchedulerRef == nil || accountProviderFor(provider) != accounts.ProviderCodex {
 		return scheduler
 	}
-	marks := s.SchedulerRef.RankMarks(accounts.ProviderCodex, model, tier)
+	marks := s.SchedulerRef.CapacityMarks(accounts.ProviderCodex, model, tier)
+	for id := range s.restingCodex() {
+		if marks == nil {
+			marks = map[string]int{}
+		}
+		key := selectacct.ScoreKey(accounts.ProviderCodex, id)
+		marks[key] = max(marks[key], 1)
+	}
 	if len(marks) == 0 {
 		return scheduler
 	}

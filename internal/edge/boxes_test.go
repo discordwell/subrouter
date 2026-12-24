@@ -459,6 +459,7 @@ var boxes = []Scenario{
 			}
 			s.set("m1", func(a *Account) { a.Week = 40 })
 			mac.settle()
+			time.Sleep(time.Minute) // new chats rank an account last for a while after a refusal
 			turn()
 			s.set("m1", func(a *Account) { a.Week = 100 })
 			s.say("%s, the laptop's account meets its limit", how)

@@ -308,6 +308,22 @@ var loop = []Scenario{
 			c.SocketTurn()
 		}
 	}},
+	{"a-codex-account-that-has-just-refused", virtual, func(s *Stage) {
+		// The owner asked for it on 2026-09-28 (PATCHES §35): after a 429 the next pick does not land on the same account. This one
+		// names no time, and a burst's refusals and successes come mixed, so half a minute counts and not a second.
+		m := s.lab.machine("mac")
+		m.up()
+		m.hold(&Account{Name: "a", Codex: true, Week: 30, WeekRolls: hours(20)}, &Account{Name: "b", Codex: true, Week: 60, WeekRolls: hours(140)})
+		c := m.chat("first", gpt)
+		c.turn()
+		s.set("a", func(a *Account) { a.Next = []Answer{{Shed: true}} })
+		c.turn()
+		time.Sleep(3 * time.Second)
+		for i := range 6 {
+			m.chat(fmt.Sprintf("new%d", i), gpt).turn()
+			time.Sleep(2 * time.Second)
+		}
+	}},
 	{"ten-long-chats-and-one-account-that-pauses", virtual, func(s *Stage) {
 		// Seen live on 2026-12-22: OpenAI paused the one open account for 20 to 45 seconds again and again, each turn was refused after
 		// its whole body had been read, and the agents came back at once: 1,069 of 1,703 requests in half an hour. Step 19 is to wait

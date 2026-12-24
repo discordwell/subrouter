@@ -120,6 +120,24 @@ func writeAdmissionRejected(w http.ResponseWriter, err error) {
 	http.Error(w, errAdmissionQueueFull.Error(), http.StatusServiceUnavailable)
 }
 
+// pauses is when each account of provider may use model again, of those whose
+// pause ends after since. An empty model is any.
+func (a *admissionControl) pauses(provider accounts.Provider, model string, since time.Time) map[string]time.Time {
+	if a == nil {
+		return nil
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	out := map[string]time.Time{}
+	for key, bucket := range a.buckets {
+		if key.provider == provider && (model == "" || key.model == model) &&
+			bucket.pausedTil.After(since) && bucket.pausedTil.After(out[key.account]) {
+			out[key.account] = bucket.pausedTil
+		}
+	}
+	return out
+}
+
 type admissionKey struct {
 	provider accounts.Provider
 	account  string

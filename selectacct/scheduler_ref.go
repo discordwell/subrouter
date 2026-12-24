@@ -107,10 +107,6 @@ type SchedulerRef struct {
 	// see capacity.go. Living beside the snapshot, they survive Set() and
 	// usage refreshes, and they are never persisted across restarts.
 	capacityUntil map[capacityMarkKey]capacityMark
-	// rateLimitedUntil holds rate-limit marks per account (ScoreKey): a
-	// request-rate refusal that ranks the account last for new placements
-	// and never evicts (rate_limit_marks.go). Never persisted either.
-	rateLimitedUntil map[string]time.Time
 	// startSentUntil holds start marks per account (ScoreKey): a new session
 	// was given to an account whose week had not started, so the priority of
 	// PATCHES §86 is off it until the mark expires (unstarted_week.go); the

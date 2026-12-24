@@ -381,7 +381,7 @@ func TestAFailedSelfStartCountsAndMovesNothing(t *testing.T) {
 			if _, dead := d.server.AccountRef.terminalCredFailure(fresh); dead {
 				t.Fatalf("the failed send recorded %s's credential dead", freshAccount)
 			}
-			if _, limited := d.server.SchedulerRef.RateLimitedUntilFor(accounts.ProviderCodex, freshAccount); limited {
+			if _, limited := d.server.restingCodex()[freshAccount]; limited {
 				t.Fatalf("the failed send marked %s rate limited", freshAccount)
 			}
 
@@ -423,7 +423,7 @@ func TestTheDaemonSendsNothingForAnExcludedAccount(t *testing.T) {
 			d.server.SchedulerRef.MarkCapacityUntil(accounts.ProviderCodex, freshAccount, SelfStartDefaultModel, "", time.Now().Add(time.Minute))
 		}},
 		{"a rate-limit mark", func(t *testing.T, d *unstartedCodexDaemon) {
-			d.server.SchedulerRef.MarkRateLimitedUntil(accounts.ProviderCodex, freshAccount, time.Now().Add(time.Minute))
+			d.server.admissionGate().pause(admissionKeyFor(accounts.ProviderCodex, freshAccount, SelfStartDefaultModel), time.Now().Add(time.Minute))
 		}},
 		{"no weekly window", func(t *testing.T, d *unstartedCodexDaemon) {
 			// A five-hour window read whole, and no week.
