@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -13,7 +12,6 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
-	"github.com/discordwell/subrouter/internal/proxy"
 )
 
 // What tests call by a shorter name than the program does.
@@ -86,28 +84,4 @@ func claudeSettingsForLocal(path, root string) (routed, configured bool) {
 func resetRemoteGateCache() {
 	remoteGateOnce = sync.Once{}
 	remoteGateCurrent = remoteGateVerdict{}
-}
-
-// remotePeersFromEnv is the peer set a daemon started now arms from its peers
-// file (remotePeerSet), or nil when this machine holds no key or there is no
-// peers file (the single-peer variables then apply, unchanged:
-// remotePoolFromEnv).
-func remotePeersFromEnv(warn io.Writer, stateDir string) []*proxy.RemotePool {
-	set := remotePeerSet(warn, "", stateDir, context.Background(), "", nil)
-	if set == nil {
-		return nil
-	}
-	peers, present := set.Peers()
-	if !present {
-		return nil
-	}
-	return peers
-}
-
-func readSystemdAdminToken(input io.Reader) (string, error) {
-	tokens, err := readSystemdTokens(input, 1)
-	if err != nil {
-		return "", err
-	}
-	return tokens[0], nil
 }

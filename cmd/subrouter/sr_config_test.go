@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
@@ -47,13 +48,12 @@ func TestSrConfigShowsEachSettingAndWhereItComesFrom(t *testing.T) {
 	before.PublicListen, before.Turns, before.Token = "0.0.0.0:31416", 12, "s3cret"
 	before.Accounts = map[string]config.Account{"me@example.com": {Keep: 0.05, Turns: 30}}
 	before.Boxes = []config.Box{{Name: "one", Address: "https://203.0.113.5:31416", Near: "100.64.0.7", Token: "s3cret", SharesClients: true}}
-	daemonSays(t, proxy.SettingsReport{Settings: before.Masked(), Before: map[string]string{
-		"public_listen": "--public-addr", "turns": "admission.json", "accounts": "SUBROUTER_RESERVED_ACCOUNTS, admission.json", "boxes": "remote-pools.json", "token": "cloud.json"}}, true, nil)
+	daemonSays(t, proxy.SettingsReport{Settings: before.Masked()}, true, nil)
 	said := m.mustRun("", "config")
 	for _, want := range []string{
-		"listen 127.0.0.1:31415 default", "public_listen 0.0.0.0:31416 --public-addr", "turns 12 admission.json", "token [secret] cloud.json", "identity - default",
-		"accounts.me@example.com keep 0.05, turns 30 SUBROUTER_RESERVED_ACCOUNTS, admission.json",
-		"boxes.one https://203.0.113.5:31416, near 100.64.0.7, no pin, shares clients remote-pools.json",
+		"listen 127.0.0.1:31415 default", "public_listen 0.0.0.0:31416 config.json", "turns 12 config.json", "token [secret] config.json", "identity - default",
+		"accounts.me@example.com keep 0.05, turns 30 config.json",
+		"boxes.one https://203.0.113.5:31416, near 100.64.0.7, no pin, shares clients config.json",
 	} {
 		if !strings.Contains(strings.Join(strings.Fields(said), " "), want) {
 			t.Errorf("sr config lacks %q:\n%s", want, said)
@@ -62,9 +62,9 @@ func TestSrConfigShowsEachSettingAndWhereItComesFrom(t *testing.T) {
 
 	in := config.Default()
 	in.Turns = 7
-	daemonSays(t, proxy.SettingsReport{File: true, Settings: in, Problems: []string{"colour is no setting"}, Disagree: []string{"GOMEMLIMIT says something else than memory"}, Waiting: []string{"identity"}}, true, nil)
+	daemonSays(t, proxy.SettingsReport{Settings: in, Problems: []string{"colour is no setting"}, Waiting: []string{"identity"}}, true, nil)
 	said = m.mustRun("", "config")
-	for _, want := range []string{"turns 7 config.json", "listen 127.0.0.1:31415 default", "colour is no setting", "GOMEMLIMIT says something else than memory", "Changed since the daemon started: identity."} {
+	for _, want := range []string{"turns 7 config.json", "listen 127.0.0.1:31415 default", "colour is no setting", "Changed since the daemon started: identity."} {
 		if !strings.Contains(strings.Join(strings.Fields(said), " "), want) {
 			t.Errorf("sr config lacks %q:\n%s", want, said)
 		}
@@ -73,32 +73,27 @@ func TestSrConfigShowsEachSettingAndWhereItComesFrom(t *testing.T) {
 	if said = m.mustRun("", "status"); !strings.Contains(said, "Settings of this machine:") || !strings.Contains(said, "colour is no setting") {
 		t.Errorf("sr status:\n%s", said)
 	}
-	daemonSays(t, proxy.SettingsReport{File: true, Settings: in}, true, nil)
+	daemonSays(t, proxy.SettingsReport{Settings: in}, true, nil)
 	if said = m.mustRun("", "status"); strings.Contains(said, "Settings of this machine") {
 		t.Errorf("sr status of a machine where all is well:\n%s", said)
 	}
 
 	// What the daemon does with a token that changed, and an address that it cannot tell, stand under the table as well.
-	daemonSays(t, proxy.SettingsReport{File: true, Settings: in, TokenGone: true}, true, nil)
+	daemonSays(t, proxy.SettingsReport{Settings: in, TokenGone: true}, true, nil)
 	if said = m.mustRun("", "status"); !strings.Contains(said, "every program on this machine gets turns without a token") {
 		t.Errorf("sr status of a machine whose token went:\n%s", said)
 	}
-	daemonSays(t, proxy.SettingsReport{File: true, Settings: in, OldTokenGood: true, Supervisor: "/x/supervisor.sock"}, true, nil)
+	daemonSays(t, proxy.SettingsReport{Settings: in, OldTokenGood: true, Supervisor: "/x/supervisor.sock"}, true, nil)
 	if said = m.mustRun("", "status"); !strings.Contains(said, "stays good") || !strings.Contains(said, "--unix-socket /x/supervisor.sock") {
 		t.Errorf("sr status of a machine whose old token is good:\n%s", said)
 	}
-	untold := config.Default()
-	untold.Listen = ""
-	daemonSays(t, proxy.SettingsReport{Settings: untold, Untold: "no such process"}, true, nil)
-	if said = m.mustRun("", "config"); !strings.Contains(strings.Join(strings.Fields(said), " "), "listen cannot be told") || !strings.Contains(said, "no such process") {
+	daemonSays(t, proxy.SettingsReport{Settings: in, Untold: "no such process"}, true, nil)
+	if said = m.mustRun("", "config"); !strings.Contains(said, "cannot be told") || !strings.Contains(said, "no such process") {
 		t.Errorf("sr config where the supervisor's address cannot be told:\n%s", said)
 	}
 
-	// Without a daemon the file speaks for itself, and without either there is nothing to show.
+	// Without a daemon the file speaks for itself.
 	daemonSays(t, proxy.SettingsReport{}, false, os.ErrDeadlineExceeded)
-	if _, err := m.run("", "config"); err == nil {
-		t.Error("with neither a file nor a daemon sr config shows something")
-	}
 	putFile(t, config.PathIn(m.stateDir), `{"identity":"me","token":"s3cret"}`)
 	if said = m.mustRun("", "config"); !strings.Contains(said, "No daemon answers here") || strings.Contains(said, "s3cret") || !strings.Contains(strings.Join(strings.Fields(said), " "), "identity me config.json") {
 		t.Errorf("sr config of the file alone:\n%s", said)
@@ -126,49 +121,32 @@ func TestSrConfigSetWritesTheFileAndNothingElse(t *testing.T) {
 		}
 	}
 	// A first file would switch off what stands elsewhere, so a machine with settings from before gets none this way.
-	daemonSays(t, proxy.SettingsReport{Before: map[string]string{"boxes": "peers.json"}}, true, nil)
-	refused("peers.json", "config", "set", "turns", "12")
-	daemonSays(t, proxy.SettingsReport{Before: map[string]string{"shared tokens": "SUBROUTER_PROXY_TOKEN, SUBROUTER_ADMIN_TOKEN"}}, true, nil)
-	refused("SUBROUTER_PROXY_TOKEN", "config", "set", "turns", "12")
-	elsewhere := config.Default()
-	elsewhere.Listen = "100.64.0.7:31415"
-	daemonSays(t, proxy.SettingsReport{Settings: elsewhere, Before: map[string]string{"listen": "--addr"}}, true, nil)
-	refused("--addr", "config", "set", "turns", "12")
-	daemonSays(t, proxy.SettingsReport{}, false, os.ErrDeadlineExceeded)
-	refused("does not say what it runs with", "config", "set", "turns", "12")
-	daemonSays(t, proxy.SettingsReport{}, false, nil)
-	refused("cannot say", "config", "set", "turns", "12")
-	daemonSays(t, proxy.SettingsReport{Untold: "no such process"}, true, nil)
-	refused("cannot be told", "config", "set", "turns", "12")
-	daemonSays(t, proxy.SettingsReport{}, true, nil)
-	// The supervisor of a Mac names the default address. That is nothing to lose, and what the daemon does by itself goes on.
-	runs := config.Default()
-	runs.StartCodexWeeks = true
-	daemonSays(t, proxy.SettingsReport{Settings: runs, Before: map[string]string{"listen": "--addr"}}, true, nil)
-	m.mustRun("", "config", "set", "log_level", "warn")
-	if got := read(); !got.StartCodexWeeks || got.LogLevel != "warn" {
-		t.Errorf("the first file says %+v: the daemon would start no Codex week any more", got)
+	for name, text := range map[string]string{"peers.json": `{"peers":[]}`, "admission.json": `{"limit":12}`, "codex/servers.json": `{}`} {
+		putFile(t, filepath.Join(m.stateDir, name), text)
+		refused(name, "config", "set", "turns", "12")
+		if err := os.Remove(filepath.Join(m.stateDir, name)); err != nil {
+			t.Fatal(err)
+		}
 	}
-	m.mustRun("", "config", "unset", "log_level")
-	m.mustRun("", "config", "unset", "start_codex_weeks")
+	daemonSays(t, proxy.SettingsReport{}, true, nil)
 	if said := m.mustRun("", "config", "set", "turns", "12"); !strings.Contains(said, "within two seconds") {
 		t.Errorf("turns count at once, and sr says %q", said)
 	}
 	if said := m.mustRun("", "config", "set", "identity", "me"); !strings.Contains(said, "daemon restart") {
 		t.Errorf("identity waits for the next start, and sr says %q", said)
 	}
-	daemonSays(t, proxy.SettingsReport{File: true, Supervisor: "/x/supervisor.sock"}, true, nil)
+	daemonSays(t, proxy.SettingsReport{Supervisor: "/x/supervisor.sock"}, true, nil)
 	if said := m.mustRun("", "config", "set", "accounts.me@example.com.keep", "0.1"); strings.Contains(said, "restart") || !strings.Contains(said, "--unix-socket /x/supervisor.sock") {
 		t.Errorf("under a supervisor a restart would cut every agent, and sr says %q", said)
 	}
 	if said := m.mustRun("a-token\n", "config", "set", "token", "--from", "-"); !strings.Contains(said, "401") {
 		t.Errorf("agents that run lose their way in with the next worker, and sr says %q", said)
 	}
-	daemonSays(t, proxy.SettingsReport{File: true, Supervisor: "/x/supervisor.sock", TokenGone: true}, true, nil)
+	daemonSays(t, proxy.SettingsReport{Supervisor: "/x/supervisor.sock", TokenGone: true}, true, nil)
 	if said := m.mustRun("", "config", "unset", "token"); !strings.Contains(said, "every program on this machine gets turns without a token") || strings.Contains(said, "next deploy") {
 		t.Errorf("the turns of this machine are open at once, and sr says %q", said)
 	}
-	daemonSays(t, proxy.SettingsReport{File: true, Supervisor: "/x/supervisor.sock", OldTokenGood: true}, true, nil)
+	daemonSays(t, proxy.SettingsReport{Supervisor: "/x/supervisor.sock", OldTokenGood: true}, true, nil)
 	if said := m.mustRun("the-token\n", "config", "set", "token", "--from", "-"); !strings.Contains(said, "401") || !strings.Contains(said, "stays good") || !strings.Contains(said, "--unix-socket /x/supervisor.sock") {
 		t.Errorf("the token from before is good until the next worker, and sr says %q", said)
 	}
@@ -216,7 +194,7 @@ func TestSrConfigSetWritesTheFileAndNothingElse(t *testing.T) {
 // Of several changes at once each is in the file afterwards. On 2026-12-23 one of six was.
 func TestChangesOfTheFileAtOnceAreAllKept(t *testing.T) {
 	m := configMachine(t, `{}`)
-	daemonSays(t, proxy.SettingsReport{File: true}, true, nil)
+	daemonSays(t, proxy.SettingsReport{}, true, nil)
 	token := m.file("token", boxTestToken+"\n", 0o600)
 	var done sync.WaitGroup
 	for i := range 6 {

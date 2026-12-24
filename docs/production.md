@@ -7,28 +7,26 @@ Use this checklist before putting a shared Subrouter on a tailnet or a public-fa
 - Bind public/shared servers to the tailnet address or a private network. Avoid raw internet exposure.
 - Keep `/_subrouter/health` unauthenticated for liveness checks.
 - Use `/_subrouter/ready` for readiness checks. It returns 503 while the process is draining.
-- Set `SUBROUTER_ADMIN_TOKEN` for any non-loopback listener. Sensitive admin endpoints then require `Authorization: Bearer <token>` or `X-Subrouter-Admin-Token: <token>`.
-- Set a distinct `SUBROUTER_ACCOUNT_IMPORT_TOKEN` for account onboarding. It authorizes only `GET` and `POST /_subrouter/account-import`; it cannot read admin APIs or proxy traffic.
+- Give each caller a token of its own (`subrouter token mint`): `membership` for turns, `peer` for the daemon of another machine, `admin` for commands and for adding accounts. Each has an expiry, and is revoked alone.
 - Credential transfer uses authenticated HTTP `GET` and `POST`, never SSH, SCP, or gcloud.
 
 ## Linux install
 
 ```bash
-ADMIN_TOKEN="$(openssl rand -hex 32)"
-IMPORT_TOKEN="$(openssl rand -hex 32)"
-sudo sr install-systemd \
-  --addr 0.0.0.0:31415 \
-  --admin-token "$ADMIN_TOKEN" \
-  --account-import-token "$IMPORT_TOKEN"
+sudo sr install-systemd
+sudo subrouter token mint me --role admin --sessions /var/lib/subrouter/sessions.json
+sudo sr install-systemd --addr <private address>:31415
 ```
+
+The first run makes the service on `127.0.0.1:31415`. The daemon does not listen where other machines reach it while no token is good on it, and `install-systemd` refuses such an address while it has no administrator's.
 
 To give it commands from another machine, mint that machine tokens of its own on the server (`subrouter token mint <machine> --role admin`, and `--role peer` for turns), and add the server there with `sr box add` ([OPERATING.md](../ops/OPERATING.md#give-the-laptop-a-box)).
 
-`install-systemd` preserves the existing admin, account-import and proxy tokens, the listen address (`--addr`), the switch interval, the session store and `--extra-args` whenever their flags are omitted, so a credential rotation or binary upgrade does not rebind the service to `0.0.0.0:31415`. Pass a flag to change its value, including `--extra-args ""` to clear it. When a reinstall changes the listen address, it restarts `subrouter.socket` as well as the service, because an active socket keeps its old address until the socket unit itself restarts. Every other line of `/etc/default/subrouter` that sets a key it does not write (a hand-set `CODEX_HOME`, a reservation) is carried over as written. A token it writes non-empty, whether passed or preserved, replaces that token's `_FILE` key, since `serve` refuses both; a `*_TOKEN_FILE` survives only a run that leaves that token empty. `/etc/default/subrouter` is written with mode `0600`.
+The settings of the service are in `/var/lib/subrouter/config.json` ([OPERATING.md](../ops/OPERATING.md#settings)). `install-systemd` begins that file and writes `--addr` into it as `listen`. Without `--addr` it keeps the address that the file names, and it keeps the switch interval, the session store and `--extra-args` whenever their flags are omitted, so a binary upgrade changes none of them. When a reinstall changes the listen address, it restarts `subrouter.socket` as well as the service, because an active socket keeps its old address until the socket unit itself restarts. Every other line of `/etc/default/subrouter` that sets a key it does not write (a hand-set `CODEX_HOME`) is carried over as written.
 
 ## Docker
 
-Use [`deploy/docker/compose.yaml`](../deploy/docker/compose.yaml) for local-account or cmux.com team mode. Both profiles run non-root on a read-only root filesystem, mount credentials as Docker secrets, bind loopback by default, and enforce a 256 MiB memory limit. See [`deploy/docker/README.md`](../deploy/docker/README.md).
+Use [`deploy/docker/compose.yaml`](../deploy/docker/compose.yaml) for local-account or cmux.com team mode. Both profiles run non-root on a read-only root filesystem, bind loopback by default, and enforce a 256 MiB memory limit. See [`deploy/docker/README.md`](../deploy/docker/README.md).
 
 ## Transcripts
 

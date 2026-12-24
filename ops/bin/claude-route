@@ -121,7 +121,13 @@ print(v)
 PY
 }
 plist_sock() { plist_get EnvironmentVariables:SUBROUTER_CLAUDE_SOCKET 2>/dev/null; }
-plist_identity() { plist_get EnvironmentVariables:SUBROUTER_IDENTITY_ACCOUNT 2>/dev/null; }
+state_dir() { plist_get EnvironmentVariables:SUBROUTER_STATE_DIR 2>/dev/null || echo "$HOME/.subrouter"; }
+daemon_setting() { # <key>: what the daemon's config.json says of it, if anything
+    "$PY" -I -c 'import json, sys
+try: said = json.load(open(sys.argv[1])).get(sys.argv[2])
+except (OSError, ValueError): said = None
+print(said) if said else sys.exit(1)' "$(state_dir)/config.json" "$1"
+}
 read_mode() { local m=""; [ -f "$1" ] && [ -r "$1" ] && read -r m < "$1"; m="${m%$'\r'}"; case "$m" in pool|off) echo "$m" ;; *) echo off ;; esac; }
 mode_now() { read_mode "$MODE_FILE"; }
 codex_mode_now() { read_mode "$CODEX_MODE_FILE"; }
@@ -956,7 +962,8 @@ if [ -z "$route" ]; then
                     refuse="'$pin' lives on $pin_at, and this subrouter build pins only this laptop's own accounts. Nothing was launched. Plain claude may still be placed there; claude local is your own login"
                 fi
             elif ! [[ "$hb" =~ \"pin_control_plane\"[[:space:]]*:[[:space:]]*\"identity\" ]]; then
-                idn="$(/usr/libexec/PlistBuddy -c 'Print :EnvironmentVariables:SUBROUTER_IDENTITY_ACCOUNT' "$plist" 2>/dev/null)"
+                idn="$(/usr/libexec/PlistBuddy -c 'Print :EnvironmentVariables:SUBROUTER_STATE_DIR' "$plist" 2>/dev/null)"
+                idn="$(/usr/bin/plutil -extract identity raw -o - "${idn:-$HOME/.subrouter}/config.json" 2>/dev/null)" || idn=""
                 lidn="$(lower "$idn")"
                 if [ -z "$idn" ] || { [ "$lidn" != "$(lower "$pin")" ] && [ "$lidn" != "$(lower "$pin_label")" ]; }; then
                     route=refused; refuse_kind=not-identity
@@ -1571,6 +1578,11 @@ reload_daemon() { # PLIST_SET_ENV=<name>=<value> | PLIST_DELETE_ENV=<name>
     return "$rc"
 }
 
+set_socket() { # <path>, or "" for none
+    local change=(unset claude_socket); [ -z "$1" ] || change=(set claude_socket "$1")
+    SUBROUTER_STATE_DIR="$(state_dir)" "$JOB_BINARY" config "${change[@]}" >/dev/null
+}
+
 cmd_socket_on() {
     local cur owner; cur=$(plist_sock); owner=$(socket_owner)
     if [ "$cur" = "$SOCK" ] && [ "$owner" = serving ]; then echo "socket: already serving $SOCK"; return 0; fi
@@ -1579,10 +1591,14 @@ cmd_socket_on() {
         return 1
     fi
     supervisor_restart_allowed socket-on "${1:-}"
+    # The daemon goes by its config.json, and a supervisor by its own environment.
+    local was; was=$(daemon_setting claude_socket)
+    set_socket "$SOCK" || die "socket-on refused: config.json does not take the socket. Nothing was changed."
     echo "restarting the daemon on its own binary with SUBROUTER_CLAUDE_SOCKET=$SOCK (deploy-laptop.sh) ..."
     local rc=0; reload_daemon PLIST_SET_ENV="SUBROUTER_CLAUDE_SOCKET=$SOCK" || rc=$?
     owner=$(socket_owner)
     if [ "$rc" = 0 ] && [ "$owner" = serving ]; then echo "socket: serving $SOCK"; return 0; fi
+    set_socket "$was"
     echo "!! socket-on failed (deploy exit $rc, socket $owner); deploy-laptop.sh's output above says what it changed and what it put back" >&2
     if tcp_ok; then echo "daemon: healthy" >&2; else echo "!! daemon NOT healthy: tail -50 ~/Library/Logs/subrouter.err.log" >&2; fi
     return 1
@@ -1605,8 +1621,9 @@ cmd_socket_off() {
     if [ "$live" -gt 0 ] && [ -z "$force" ]; then
         die "$live running process(es) still route through $SOCK; they would hang once it closes (pids: $(pool_sessions | paste -sd' ' -)). Close them, or --force"
     fi
+    set_socket "" || die "socket-off refused: config.json does not take the change. Nothing was changed."
     reload_daemon PLIST_DELETE_ENV=SUBROUTER_CLAUDE_SOCKET \
-        || { echo "!! socket-off failed; deploy-laptop.sh's output above says what it changed and what it put back" >&2; return 1; }
+        || { set_socket "$SOCK"; echo "!! socket-off failed; deploy-laptop.sh's output above says what it changed and what it put back" >&2; return 1; }
     echo "socket: off"
 }
 
@@ -1710,7 +1727,7 @@ cmd_status() {
     esac
     echo "-- route words (claude local | claude <account>; codex local | codex <account>) --"
     local hb; hb=$(probe "$TCP/_subrouter/health")
-    echo "identity:    $(plist_identity || echo 'none set') (on this build a laptop Claude pin must name it)"
+    echo "identity:    $(daemon_setting identity || echo 'none set') (on this build a laptop Claude pin must name it)"
     if [[ "$hb" =~ \"account_pins\"[[:space:]]*:[[:space:]]*\"local\+peers\" ]]; then echo "peer pins:   supported by this daemon build"
     else echo "peer pins:   not supported by this daemon build (refused before launch, exit 2)"; fi
     directory_report "$ACCOUNTS" "$ALIASES" "$(shim_list "$SHIM" reserved)" "$(shim_list "$CODEX_SHIM" codex_cmds)"
@@ -1998,8 +2015,9 @@ FAKE
         for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do [ -s "$pf" ] && break; perl -e 'select(undef,undef,undef,0.1)'; done
         FAKE_PORT=$(cat "$pf" 2>/dev/null)
     }
-    mkplist() { # identity -> a plist naming it as the daemon's identity account
-        printf '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict><key>EnvironmentVariables</key><dict><key>SUBROUTER_IDENTITY_ACCOUNT</key><string>%s</string></dict></dict></plist>\n' "$1" > "$tmp/plist-$1"
+    mkplist() { # identity -> the plist of a daemon whose config.json names it
+        mkdir -p "$tmp/state-$1"; printf '{"identity": "%s"}\n' "$1" > "$tmp/state-$1/config.json"
+        printf '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict><key>EnvironmentVariables</key><dict><key>SUBROUTER_STATE_DIR</key><string>%s</string></dict></dict></plist>\n' "$tmp/state-$1" > "$tmp/plist-$1"
         echo "$tmp/plist-$1"
     }
 
@@ -2064,7 +2082,7 @@ NAIVE
     local LC LCE PC LX PX rc t0 UP hbl
     LC=$(pick claude laptop); LCE=$(pick claude laptop 4); PC=$(pick claude peer); LX=$(pick codex laptop); PX=$(pick codex peer)
     hbl=$(probe "$TCP/_subrouter/health")
-    echo "   (directory: claude laptop=${LC:-none} peer=${PC:-none}; codex laptop=${LX:-none} peer=${PX:-none}; identity=$(plist_identity || echo none))"
+    echo "   (directory: claude laptop=${LC:-none} peer=${PC:-none}; codex laptop=${LX:-none} peer=${PX:-none}; identity=$(daemon_setting identity || echo none))"
     mkdir -p "$tmp/rh"; echo pool > "$tmp/rh/mode"; echo pool > "$tmp/rh/codex-mode"
     cp "$ACCOUNTS" "$tmp/rh/accounts.tsv" 2>/dev/null
     printf 'claude\tdoctor\t%s\nclaude\tzz-gone-alias\tno-such-account\n' "$LC" > "$tmp/rh/aliases.tsv"

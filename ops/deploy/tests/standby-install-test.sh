@@ -113,7 +113,7 @@ for last; do :; done
 [ ! -e "$L/check-stderr" ] || cat "$L/check-stderr" >&2
 printf 'socket %s\ncontrol_socket %s\nstate_dir %s\n' "$HOME/.subrouter/claude.sock" "$HOME/.subrouter/supervisor.sock" "$HOME/.subrouter"
 if [ -e "$L/check-out" ]; then cat "$L/check-out"; else
-  printf 'peers_file ok %s\nbox box-a untested\nsupervisor serving waits_for_lock=true\nverdict armed\n' "$HOME/.subrouter/peers.json"
+  printf 'peers_file ok %s\nbox box-a untested\nsupervisor serving waits_for_lock=true\nverdict armed\n' "$HOME/.subrouter/config.json"
 fi
 SH
   cat > "$C/bin/date" <<'SH'
@@ -173,10 +173,6 @@ write_daemon_plist() {
 		<string>$H</string>
 		<key>SUBROUTER_CLAUDE_SOCKET</key>
 		<string>$H/.subrouter/claude.sock</string>
-		<key>SUBROUTER_PEER_TAILNET</key>
-		<string>box-a=100.64.0.9</string>
-		<key>SUBROUTER_REMOTE_POOLS_FILE</key>
-		<string>$H/.subrouter/peers.json</string>
 		<key>SUBROUTER_REMOTE_POOL_TOKEN</key>
 		<string>srk_peer_NOT_FOR_THE_STANDIN</string>
 	</dict>
@@ -338,13 +334,11 @@ if begin install-writes-the-plist-and-the-copy-and-loads-once; then
   sum=$(sha256sum "$COPY" | cut -d' ' -f1)
   expect_out "installed: gui/$UIDN/$LABEL runs $COPY (sha256 $sum)"
   got=$(plist_args_of "$PLIST")
-  want="$COPY standby --control-socket $H/.subrouter/supervisor.sock --daemon-addr 127.0.0.1:31415 --worker-config $H/.subrouter/worker-config.json "
+  want="$COPY standby --control-socket $H/.subrouter/supervisor.sock --daemon-addr 127.0.0.1:31415 "
   [ "$got" = "$want" ] && ok || bad "the plist runs
   $got
 want
   $want"
-  [ "$(plist_env_of "$PLIST" SUBROUTER_REMOTE_POOLS_FILE)" = "$H/.subrouter/peers.json" ] && ok || bad "the plist lacks the daemon's peers file"
-  [ "$(plist_env_of "$PLIST" SUBROUTER_PEER_TAILNET)" = "box-a=100.64.0.9" ] && ok || bad "the plist lacks the daemon's tailnet setting"
   [ "$(plist_env_of "$PLIST" SUBROUTER_CLAUDE_SOCKET)" = "$H/.subrouter/claude.sock" ] && ok || bad "the plist lacks the daemon's socket"
   [ "$(plist_env_of "$PLIST" HOME)" = "$H" ] && ok || bad "the plist's HOME is not the installer's"
   plist_has "$PLIST" "srk_peer_NOT_FOR_THE_STANDIN" && bad "the plist carries the daemon's peer token" || ok
@@ -357,9 +351,8 @@ want
       ok || bad "the plist does not parse as a plist with KeepAlive and RunAtLoad"
   fi
   # The check ran the binary with the job's own arguments and environment.
-  grep -Fxq "args: standby --control-socket $H/.subrouter/supervisor.sock --daemon-addr 127.0.0.1:31415 --worker-config $H/.subrouter/worker-config.json --check" "$C/ld/check-seen" &&
+  grep -Fxq "args: standby --control-socket $H/.subrouter/supervisor.sock --daemon-addr 127.0.0.1:31415 --check" "$C/ld/check-seen" &&
     ok || bad "the check did not run with the job's arguments: $(head -1 "$C/ld/check-seen")"
-  grep -Fxq "SUBROUTER_REMOTE_POOLS_FILE=$H/.subrouter/peers.json" "$C/ld/check-seen" && ok || bad "the check did not see the job's peers file"
   grep -q '^SUBROUTER_REMOTE_POOL_TOKEN=' "$C/ld/check-seen" && bad "the check was given the daemon's peer token" || ok
   # The watchdog now watches the stand-in, and the daemon by its default.
   check "the watchdog's plist was written" test -f "$WDPLIST"
@@ -415,7 +408,7 @@ fi
 
 if begin installer-refuses-what-the-stand-in-would-not-arm-for; then
   for pair in "supervisor_without_marker|lacks claude_socket_waits_for_lock" "remote_locked|remote.key gate is locked" \
-      "peers_file_missing|has no peers file" "no_supervisor_reading|no supervisor answered on $H/.subrouter/supervisor.sock" \
+      "peers_file_missing|there is no config.json with the boxes" "no_supervisor_reading|no supervisor answered on $H/.subrouter/supervisor.sock" \
       "supervisor_keeps_no_socket|keeps no Claude socket now (claude_socket: unavailable)"; do
     printf 'supervisor unavailable waits_for_lock=true\nverdict disarmed %s\n' "${pair%%|*}" > "$C/ld/check-out"
     installer install "$C/bin/subrouter"
@@ -438,7 +431,7 @@ if begin installer-refuses-what-the-stand-in-would-not-arm-for; then
 fi
 
 if begin installer-warns-of-a-missing-token-and-goes-on; then
-  printf 'peers_file ok %s\nbox box-a file_missing\nbox box-b file_mode\nbox box-c untested\nsupervisor serving waits_for_lock=true\nverdict armed\n' "$H/.subrouter/peers.json" > "$C/ld/check-out"
+  printf 'peers_file ok %s\nbox box-a file_missing\nbox box-b file_mode\nbox box-c untested\nsupervisor serving waits_for_lock=true\nverdict armed\n' "$H/.subrouter/config.json" > "$C/ld/check-out"
   installer install "$C/bin/subrouter"
   expect_rc 0
   expect_out "warning: box box-a has no token file; give it one with: bash $INSTALLER token box-a < file-holding-the-token"
@@ -644,7 +637,7 @@ if begin status-shows-the-job-state-boxes-and-watchdog-and-no-token; then
   expect_out "state: serving since 2026-11-22T11:58:00.123456789Z, written by pid 4242"
   expect_no_out "stale"
   expect_out "supervisor: serving, waits for the lock: true, answering: true"
-  expect_out "peers file: ok"
+  expect_out "config.json: ok"
   expect_out "box box-a: token ok at 2026-11-22T11:55:00Z, last day 2027-06-30: ok"
   expect_out "box box-b: token refused at 2026-11-22T11:56:00Z"
   expect_out "policy copy: held, saved 10 min ago, at 2026-11-22T03:50:00-08:00"
@@ -670,18 +663,18 @@ fi
 if begin a-scratch-label-keeps-to-its-folder; then
   S="$C/scratch"
   installer install "$C/bin/subrouter" --label test.subrouter.sbtests.x --dir "$S" --state-dir "$S/state" \
-    --socket "$S/claude.sock" --control-socket "$S/sv.sock" --daemon-addr 127.0.0.1:31497 --peers-file "$S/peers.json"
+    --socket "$S/claude.sock" --control-socket "$S/sv.sock" --daemon-addr 127.0.0.1:31497
   expect_rc 0
   check "its plist is in its folder" test -f "$S/test.subrouter.sbtests.x.plist"
   check "its copy is in its folder" test -x "$S/subrouter-standby"
   plist_has "$S/test.subrouter.sbtests.x.plist" "<key>StandardErrorPath</key><string>$S/standby.log</string>" && ok || bad "its log is not in its folder"
   got=$(plist_args_of "$S/test.subrouter.sbtests.x.plist")
-  want="$S/subrouter-standby standby --state-dir $S/state --socket $S/claude.sock --control-socket $S/sv.sock --daemon-addr 127.0.0.1:31497 --peers-file $S/peers.json "
+  want="$S/subrouter-standby standby --state-dir $S/state --socket $S/claude.sock --control-socket $S/sv.sock --daemon-addr 127.0.0.1:31497 "
   [ "$got" = "$want" ] && ok || bad "the scratch plist runs
   $got
 want
   $want"
-  grep -q 'SUBROUTER_REMOTE_POOLS_FILE\|SUBROUTER_PEER_TAILNET\|SUBROUTER_CLAUDE_SOCKET' "$C/ld/check-seen" && bad "a scratch install read the daemon's plist" || ok
+  grep -q SUBROUTER_CLAUDE_SOCKET "$C/ld/check-seen" && bad "a scratch install read the daemon's plist" || ok
   expect_calls "^wd-launchctl" 0
   nothing_written
   installer uninstall --label test.subrouter.sbtests.x --dir "$S"

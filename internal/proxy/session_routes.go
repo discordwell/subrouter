@@ -35,7 +35,7 @@ type sessionView struct {
 
 // handleSessions lists assignments (GET) or drops one (DELETE, upstream's
 // admin repair for a session stuck on the wrong account). Admin-only: it is
-// not mounted on the public listener unless serve runs with --public-admin
+// not mounted on the public listener unless serve runs with public_admin
 // (PATCHES §43.1), and then only a named admin-role token opens it.
 func (s Server) handleSessions(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {

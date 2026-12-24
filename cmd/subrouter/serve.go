@@ -102,7 +102,7 @@ func serve(args []string) error {
 	// The opt-in Claude Code socket (PATCHES section 29). Read before the proxy
 	// server exists so its health can report it; opened just before serving,
 	// once the private http.Server it shares exists.
-	w.claudeSock = newClaudeSocket(*w.claudeSocketFlag, w.claudeSocketEnv)
+	w.claudeSock = newClaudeSocket(w.settings.ClaudeSocket, w.claudeSocketEnv)
 	w.buildServer(activeGenerationCtx)
 	defer saveSessionsBehind(w.store, w.server.Lifecycle.Leaving(), slog.Default())()
 	if frontCarries {
@@ -118,9 +118,8 @@ func serve(args []string) error {
 	if w.credentialBroker == nil {
 		w.server.WarnControlPlaneIdentity(context.Background())
 	}
-	// The admission gate's limits, re-read while this worker serves (PATCHES
-	// §70). No file means 6/64/8 with self-tuning on.
-	w.accountRef.StartAdmission(activeGenerationCtx, w.settingsFile(filepath.Join(filepath.Dir(*w.sessionPath), "admission.json")), slog.Default())
+	// The turns at once on an account, re-read while this worker serves (PATCHES §70).
+	w.accountRef.StartAdmission(activeGenerationCtx, storepath.StateDir(), slog.Default())
 	if err := w.startTranscriptSync(); err != nil {
 		return err
 	}

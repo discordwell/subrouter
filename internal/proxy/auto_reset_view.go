@@ -12,7 +12,7 @@ import "github.com/discordwell/subrouter/internal/accounts"
 // publishes them. A peer's row carries the peer's own; nothing here ranks on
 // it (remotePoolAccountUsage has no such field).
 type AutoResetStatus struct {
-	// Mode is SUBROUTER_AUTO_RESET as this daemon runs it: off, shadow or
+	// Mode is claim_resets as this daemon runs it: off, shadow or
 	// real.
 	Mode string `json:"mode"`
 	// NearEmpty is the owner's under-1-percent condition

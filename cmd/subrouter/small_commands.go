@@ -104,7 +104,7 @@ func fingerprintCommand(args []string) error {
 	if err != nil {
 		if os.IsNotExist(err) {
 			return fmt.Errorf("no TLS identity in %s: this box has no public listener yet. "+
-				"Set --public-addr and start the daemon -- it generates the identity as the user "+
+				"Set public_listen (sr config) and start the daemon -- it generates the identity as the user "+
 				"it runs as, and this command then reads it", stateDir)
 		}
 		return err

@@ -73,9 +73,6 @@ type Settings struct {
 
 	Accounts map[string]Account `json:"accounts,omitempty"`
 	Boxes    []Box              `json:"boxes,omitempty"`
-
-	// ClaimsOff is SUBROUTER_AUTO_RESET=0, which the file cannot say: the daemon does not even say what it would claim.
-	ClaimsOff bool `json:"-"`
 }
 
 // Account is what was decided about one account.
@@ -200,14 +197,6 @@ func there(path string) bool {
 	return !errors.Is(err, fs.ErrNotExist)
 }
 
-// InPlaceOf is config.json where it is in force, else the file before.
-func InPlaceOf(before, stateDir string) string {
-	if Exists(stateDir) {
-		return PathIn(stateDir)
-	}
-	return before
-}
-
 // Read is the file as it stands. problems names what in it does not count, and never a secret. An error is a file that
 // cannot be used as a whole.
 func Read(stateDir string) (settings Settings, problems []string, err error) {
@@ -221,10 +210,14 @@ func Load(stateDir string) (settings Settings, problems []string, broken, err er
 		return settings, problems, nil, nil
 	}
 	broken = err
-	if settings, problems, err = readFile(filepath.Join(stateDir, lastGoodName)); err != nil {
-		return Settings{}, nil, broken, fmt.Errorf("%w, and there is no good copy of it from before (%s)", broken, lastGoodName)
+	settings, problems, err = readFile(filepath.Join(stateDir, lastGoodName))
+	switch {
+	case err == nil:
+		return settings, problems, broken, nil
+	case errors.Is(err, fs.ErrNotExist) && !Exists(stateDir):
+		return Default(), nil, nil, nil // nobody has set anything here
 	}
-	return settings, problems, broken, nil
+	return Settings{}, nil, broken, fmt.Errorf("%w, and there is no good copy of it from before (%s)", broken, lastGoodName)
 }
 
 // running is what this process read of each state folder last, and of which file.
@@ -351,6 +344,9 @@ func KeepGood(stateDir string) error {
 // one. That is refused, and the place named, unless it is the key that change sets, or the box that it
 // removes, which mends names.
 func Change(stateDir, mends string, change func(*Settings) error) error {
+	if err := os.MkdirAll(stateDir, 0o700); err != nil { // a new machine has none before its first daemon
+		return err
+	}
 	lock, err := accesstoken.Lock(PathIn(stateDir))
 	if err != nil {
 		return err
@@ -378,39 +374,6 @@ func Change(stateDir, mends string, change func(*Settings) error) error {
 		return err
 	}
 	_ = KeepGood(stateDir) // a daemon that has not read the file yet would not start on a broken one
-	return nil
-}
-
-// Begin writes the first file of a machine. It gets its name only after it was read back and says each setting as it was given.
-func Begin(stateDir string, settings Settings) error {
-	lock, err := accesstoken.Lock(PathIn(stateDir))
-	if err != nil {
-		return err
-	}
-	defer lock.Close()
-	if Exists(stateDir) {
-		return errors.New("this machine has " + FileName + " already, or its good copy " + lastGoodName + ". Nothing was written")
-	}
-	body, err := written(settings)
-	if err != nil {
-		return err
-	}
-	candidate := PathIn(stateDir) + ".new"
-	defer os.Remove(candidate)
-	if err := accesstoken.WritePrivate(candidate, body); err != nil {
-		return err
-	}
-	back, problems, err := readFile(candidate)
-	if err != nil {
-		return fmt.Errorf("%w. Nothing was written", err)
-	}
-	if other := append(problems, Differ(back, settings)...); len(other) > 0 {
-		return fmt.Errorf("the file would not say the same as before: %s. Nothing was written", strings.Join(other, ", "))
-	}
-	if err := os.Rename(candidate, PathIn(stateDir)); err != nil {
-		return err
-	}
-	_ = KeepGood(stateDir)
 	return nil
 }
 

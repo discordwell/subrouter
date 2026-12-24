@@ -20,7 +20,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/discordwell/subrouter/internal/accesstoken"
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/config"
+	"github.com/discordwell/subrouter/internal/storepath"
 )
 
 // supervisedServe is `subrouter supervise` with the real serve as its worker,
@@ -31,6 +34,7 @@ type supervisedServe struct {
 	control     *http.Client
 	private     string
 	public      string
+	token       string // of another machine
 	drainSocket string
 	output      *lockedBuffer
 	process     *exec.Cmd
@@ -56,6 +60,17 @@ func startSupervisedServe(t *testing.T, upstream string) *supervisedServe {
 		output:      &lockedBuffer{},
 		exited:      make(chan struct{}),
 	}
+	state := storepath.StateDir()
+	if err := config.Change(state, "", func(settings *config.Settings) error {
+		settings.Listen, settings.PublicListen = s.private, s.public
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var err error
+	if s.token, _, err = (accesstoken.Store{Path: accesstoken.PathIn(state)}).Mint("laptop", accesstoken.RolePeer, time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
 	control := filepath.Join(dir, "control.sock")
 	s.control = unixHTTPClient(control)
 	s.control.Timeout = 2 * time.Minute
@@ -66,8 +81,7 @@ func startSupervisedServe(t *testing.T, upstream string) *supervisedServe {
 		"--sr-switch-interval", "1h", "--fetch-usage=false",
 	}
 	s.env = append(os.Environ(),
-		serveWorkerEnv+"=1", "SUBROUTER_PROXY_TOKEN=proxy-token", "SUBROUTER_SELF_START_WEEK=0",
-		"SUBROUTER_DRAIN_SOCKET="+s.drainSocket, "SUBROUTER_STUCK_AFTER=2s",
+		serveWorkerEnv+"=1", "SUBROUTER_DRAIN_SOCKET="+s.drainSocket, "SUBROUTER_STUCK_AFTER=2s",
 		"HTTPS_PROXY=http://127.0.0.1:1", "HTTP_PROXY=http://127.0.0.1:1", "NO_PROXY=")
 	s.process = exec.Command(os.Args[0], s.args...)
 	s.process.Env, s.process.Stdout, s.process.Stderr = s.env, s.output, s.output
@@ -129,7 +143,7 @@ func (s *supervisedServe) post(base, turn string) (*http.Response, error) {
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer proxy-token")
+	req.Header.Set("Authorization", "Bearer "+s.token)
 	req.Header.Set("X-Subrouter-Agent", "codex")
 	req.Header.Set("X-Subrouter-Session", "session-"+url.PathEscape(turn))
 	return client.Do(req)

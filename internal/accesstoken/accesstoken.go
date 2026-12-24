@@ -71,8 +71,8 @@ const (
 	RolePeer Role = "peer"
 	// RoleAdmin is what the static admin token is: admin, and a spend
 	// credential, on the PRIVATE listener. On the public one it is no
-	// credential at all, unless serve runs with --public-admin
-	// (SUBROUTER_PUBLIC_ADMIN=1, PATCHES §43.1), where it is the ONLY admin
+	// credential at all, unless serve runs with public_admin
+	// (config.json, PATCHES §43.1), where it is the ONLY admin
 	// credential.
 	RoleAdmin Role = "admin"
 )

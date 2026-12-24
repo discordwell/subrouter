@@ -47,7 +47,7 @@ const (
 	// new session below the short floor.
 	VerdictChosen = "chosen"
 	// VerdictPinOnly is an account that takes pinned sessions only (PATCHES
-	// §98, SUBROUTER_PIN_ONLY_ACCOUNTS): no new session, refugee or failover
+	// §98, pinned_only): no new session, refugee or failover
 	// from the pool, here or from a peer. A pin by name is still served.
 	VerdictPinOnly = "pin_only"
 )

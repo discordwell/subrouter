@@ -21,7 +21,7 @@ func (s Server) handleDrain(w http.ResponseWriter, r *http.Request) {
 // drainControlAuthorized gates drain and its undo, resume: a loopback peer, as
 // upstream has it, or a CONFIGURED admin credential from wherever the private
 // listener is reachable -- the admin token, or a tailnet identity that
-// --tailscale-auth admits.
+// tailscale_access admits.
 //
 // Loopback alone left the box undrainable. It binds only its tailnet address,
 // so nothing reaching it is ever a loopback peer -- not even a curl on the box,
@@ -40,7 +40,7 @@ func (s Server) handleDrain(w http.ResponseWriter, r *http.Request) {
 // Deliberately not authorizeAdmin, which requireAdmin has already run: its
 // tokenless fallback admits every caller on a daemon with no admin token, and
 // that stays loopback-only here. Publicly the route is mounted only with
-// --public-admin (PATCHES §43.1), and there only a named admin-role token
+// public_admin (PATCHES §43.1), and there only a named admin-role token
 // reaches this: requireAdmin's grant is publicAdminGranted, loopbackPeer is
 // false on that listener, and its server copy has no static admin token or
 // tailnet authorizer to match.

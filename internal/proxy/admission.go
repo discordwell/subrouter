@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"net/http"
 	"sort"
 	"strconv"
@@ -329,11 +328,10 @@ type admissionSessionSnapshot struct {
 }
 
 type admissionSnapshot struct {
-	Limit       int            `json:"limit"`
-	Queue       int            `json:"queue"`
-	SpillQueue  int            `json:"spill_queue"`
-	ClosedQueue int            `json:"closed_queue"`
-	PerModel    map[string]int `json:"per_model,omitempty"`
+	Limit       int `json:"limit"`
+	Queue       int `json:"queue"`
+	SpillQueue  int `json:"spill_queue"`
+	ClosedQueue int `json:"closed_queue"`
 	// PerAccount is keyed by account hash, like Accounts.
 	PerAccount map[string]int             `json:"per_account,omitempty"`
 	Accounts   []admissionKeySnapshot     `json:"accounts,omitempty"`
@@ -868,7 +866,6 @@ func (a *admissionControl) snapshot() admissionSnapshot {
 		Queue:       a.limits.Queue,
 		SpillQueue:  a.limits.SpillQueue,
 		ClosedQueue: a.limits.ClosedQueue,
-		PerModel:    maps.Clone(a.limits.PerModel),
 		Tune:        a.limits.Tune,
 	}
 	for account, limit := range a.limits.PerAccount {

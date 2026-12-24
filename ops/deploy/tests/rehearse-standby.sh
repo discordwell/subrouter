@@ -2,11 +2,11 @@
 # Rehearse the stand-in (PATCHES §79.5) on this Mac's real launchd, with
 # scratch labels, a scratch home and a scratch socket path only:
 #
-#   bash ops/deploy/tests/rehearse-standby.sh <scratch-dir> <subrouter binary> <token-dir> <peers-file>
+#   bash ops/deploy/tests/rehearse-standby.sh <scratch-dir> <subrouter binary> <token-dir> <config.json>
 #
 # <subrouter binary> is a build of this tree. <token-dir> holds one stand-in
-# token file per box, named as the box is in <peers-file>, the daemon's peers
-# file (read in place, never copied or changed). Keep <scratch-dir> short, such
+# token file per box, named as the box is in <config.json>, the daemon's own
+# (only the boxes' names, addresses and pins are taken from it). Keep <scratch-dir> short, such
 # as /tmp/sbr: a socket path must stay under 104 bytes.
 #
 # It runs a scratch supervisor job (label test.subrouter.sbrehearsal.<pid>.sup,
@@ -26,12 +26,12 @@
 # in <scratch-dir> that refuses any label not starting with
 # test.subrouter.sbrehearsal., any plist outside <scratch-dir>, and every verb
 # but print, bootstrap, bootout, list and managername. No account, setting or
-# file of the Mac's daemon is read or written, the peers file aside. The token
+# file of the Mac's daemon is read or written, <config.json> aside. The token
 # copies are removed at the end; KEEP=1 keeps the rest of the scratch folder.
 set -u
 
 [ "$(uname)" = Darwin ] || { echo "this rehearsal needs macOS launchd" >&2; exit 2; }
-[ $# = 4 ] || { echo "usage: $0 <scratch-dir> <subrouter binary> <token-dir> <peers-file>" >&2; exit 2; }
+[ $# = 4 ] || { echo "usage: $0 <scratch-dir> <subrouter binary> <token-dir> <config.json>" >&2; exit 2; }
 HERE=$(cd "$(dirname "$0")" && pwd -P)
 MACOS=$(cd "$HERE/../macos" && pwd -P)
 mkdir -p "$1" && ROOT=$(cd "$1" && pwd -P) || exit 2
@@ -39,11 +39,10 @@ mkdir -p "$1" && ROOT=$(cd "$1" && pwd -P) || exit 2
 case "$ROOT/" in "$HOME/"|"$HOME/.subrouter/"*|"$HOME/.claude/"*|"$HOME/Library/"*|"$HOME/bin/"*|//|///)
     echo "refusing scratch dir $ROOT" >&2; exit 2 ;;
 esac
-BIN_IN=$2 TOKENS_IN=$3 PEERS=$4
+BIN_IN=$2 TOKENS_IN=$3 CONFIG=$4
 [ -f "$BIN_IN" ] && [ -x "$BIN_IN" ] || { echo "$BIN_IN is not an executable file" >&2; exit 2; }
 [ -d "$TOKENS_IN" ] || { echo "$TOKENS_IN is not a folder" >&2; exit 2; }
-case "$PEERS" in /*) ;; *) PEERS="$PWD/$PEERS" ;; esac
-[ -f "$PEERS" ] || { echo "$PEERS is not a file" >&2; exit 2; }
+[ -f "$CONFIG" ] || { echo "$CONFIG is not a file" >&2; exit 2; }
 
 PFX=test.subrouter.sbrehearsal.
 SUP="${PFX}$$.sup"
@@ -228,13 +227,20 @@ done
 [ "$n" -gt 0 ] || { failed "no token file in $TOKENS_IN"; exit 1; }
 cp "$BIN_IN" "$S/bin/subrouter" && chmod 755 "$S/bin/subrouter" || { failed "could not copy $BIN_IN"; exit 1; }
 
+# The scratch daemon's own settings, and no token of the real one: "x" stands where a box needs one.
+( umask 077; python3 - "$CONFIG" "$ADDR" > "$STATE/config.json" <<'PY'
+import json, sys
+boxes = json.load(open(sys.argv[1])).get("boxes") or []
+json.dump({"listen": sys.argv[2], "boxes": [dict({k: b[k] for k in ("name", "address", "near", "pin") if b.get(k)}, token="x") for b in boxes if b.get("token")]}, sys.stdout)
+PY
+) || { failed "could not take the boxes from $CONFIG"; exit 1; }
 write_supervisor_plist
 lc bootstrap "$DOM" "$SUP_PLIST" || { failed "could not load the scratch supervisor"; exit 1; }
 t0=$(now); until sv_status | grep -q '"claude_socket": *"serving"'; do under "$(since "$t0")" 60 || break; sleep 0.5; done
 if sv_status | grep -q '"claude_socket_waits_for_lock": *true'; then pass "the scratch supervisor serves its socket and waits for the lock ($(since "$t0") s)"
 else failed "the scratch supervisor does not serve its socket with the marker: $(sv_status | head -c 300)"; exit 1; fi
 
-if standby_installer install "$S/bin/subrouter" --socket "$SOCK" --control-socket "$CONTROL" --daemon-addr "$ADDR" --peers-file "$PEERS" > "$LOGS/install.out" 2>&1; then
+if standby_installer install "$S/bin/subrouter" --socket "$SOCK" --control-socket "$CONTROL" --daemon-addr "$ADDR" > "$LOGS/install.out" 2>&1; then
     pass "install-standby.sh installed the scratch stand-in ($(grep '^installed:' "$LOGS/install.out" | sed 's/.*(sha256 \([0-9a-f]\{12\}\).*/sha256 \1.../'))"
     grep '^warning' "$LOGS/install.out" | sed 's/^/        /'
 else

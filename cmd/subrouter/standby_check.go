@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"strings"
 
+	configfile "github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/standby"
 )
 
@@ -23,7 +24,7 @@ import (
 //	socket <path>
 //	control_socket <path>
 //	state_dir <path>
-//	peers_file <word> <path> | peers_file not_named   (only with the gate open)
+//	peers_file <word> <path>                          (config.json; only with the gate open)
 //	box <name> <token word>                           (each box, only with the gate open)
 //	supervisor <claude_socket> waits_for_lock=<bool> | supervisor no_answer
 //	verdict armed | verdict disarmed <reason>
@@ -31,24 +32,16 @@ func checkStandby(ctx context.Context, config standbyConfig, w io.Writer) error 
 	config = config.withDefaults()
 	s := &standIn{cfg: config, logger: config.logger, supervisor: unixSocketClient(config.ControlSocket, config.StatusTimeout)}
 	lines := []string{"socket " + config.Socket, "control_socket " + config.ControlSocket, "state_dir " + config.StateDir}
-	// As in a run, a machine without the key reads no peers file and no token.
+	// As in a run, a machine without the key reads no box and no token.
 	if config.RemoteUnlocked {
-		if config.PeersFile == "" {
-			lines = append(lines, "peers_file not_named")
-		} else {
-			set, err := standby.NewSet(standby.Config{
-				PeersFile: config.PeersFile, Tailnet: config.Tailnet, StateDir: config.StateDir,
-				Logger: slog.New(slog.DiscardHandler),
-			})
-			if err != nil {
-				return err
-			}
-			s.set = set
-			status := set.Status()
-			lines = append(lines, fmt.Sprintf("peers_file %s %s", status.PeersFile, config.PeersFile))
-			for _, box := range status.Boxes {
-				lines = append(lines, fmt.Sprintf("box %s %s", box.Name, box.Token))
-			}
+		set, err := standby.NewSet(standby.Config{StateDir: config.StateDir, Logger: slog.New(slog.DiscardHandler)})
+		if err != nil {
+			return err
+		}
+		status := set.Status()
+		lines = append(lines, fmt.Sprintf("peers_file %s %s", status.PeersFile, configfile.PathIn(config.StateDir)))
+		for _, box := range status.Boxes {
+			lines = append(lines, fmt.Sprintf("box %s %s", box.Name, box.Token))
 		}
 	}
 	if reading, ok := s.askSupervisor(ctx); ok {

@@ -11,7 +11,7 @@
 import base64, http.client, json, os, socket, ssl, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-TOKEN = "Bearer proxy-token"
+TOKEN = "Bearer " + (open("/tmp/turns-token").read().strip() if os.path.exists("/tmp/turns-token") else "")
 DOORS = {"31415": False, "31416": True}
 TLS = ssl.create_default_context()
 TLS.check_hostname, TLS.verify_mode = False, ssl.CERT_NONE

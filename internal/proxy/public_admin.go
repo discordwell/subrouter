@@ -19,7 +19,7 @@ import "net/http"
 //     requireAdmin).
 //
 //   - Admin over the public listener, behind an explicit opt-in
-//     (Server.PublicAdmin, serve's --public-admin / SUBROUTER_PUBLIC_ADMIN=1).
+//     (Server.PublicAdmin, public_admin in config.json).
 //     The routes marked publicAdmin in the route table are mounted there, and
 //     ONLY a named admin-role token opens them: from the internet with the
 //     opt-in, and over the tailnet without it too (adminOverTailnet), as the
@@ -35,7 +35,7 @@ import "net/http"
 //
 //	credential        listener           proxy   usage-status   admin route
 //	static proxy      private            yes     no             no
-//	static proxy      public             yes     yes            no (404, or 401 with --public-admin)
+//	static proxy      public             yes     yes            no (404, or 401 with public_admin)
 //	static admin      private            yes     yes            yes
 //	static admin      public             no      no             no
 //	named membership  either             yes     no (401 / 403) no
@@ -51,7 +51,7 @@ import "net/http"
 // a relay or a curl on the box itself presents 127.0.0.1 there, and must not
 // pass the loopback-only controls because of it. Every gate
 // that grants on loopback position alone asks this rather than
-// isLoopbackRemote, so a route that --public-admin mounts, or one promoted to
+// isLoopbackRemote, so a route that public_admin mounts, or one promoted to
 // public later, cannot inherit the grant.
 func (s Server) loopbackPeer(r *http.Request) bool {
 	return s.control || !s.publicSurface && isLoopbackRemote(r.RemoteAddr)
@@ -73,7 +73,7 @@ func (s Server) publicAdminGranted(r *http.Request) bool {
 // publicAdminOrPublic serves a route that is public for everyone and also an
 // admin route (the roster): a named admin token gets the admin handler, which
 // authorizes and logs it by name like any admin grant, and every other caller
-// gets the public handler exactly as without --public-admin. That includes a
+// gets the public handler exactly as without public_admin. That includes a
 // named admin token presented only as the bearer beside some other
 // X-Subrouter-Admin-Token: the public handler's gate (proxyCaller) refuses an
 // admin-role bearer, so the admin token reads the roster through the admin

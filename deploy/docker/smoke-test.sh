@@ -82,10 +82,15 @@ for _ in $(seq 1 100); do
 done
 curl -fsS --max-time 1 "http://127.0.0.1:${mock_port}/health" >/dev/null
 
-printf '%s\n' docker-proxy-token >"${work_dir}/proxy-token"
-printf '%s\n' docker-admin-token >"${work_dir}/admin-token"
-printf '%s\n' docker-import-token >"${work_dir}/account-import-token"
-chmod 0444 "${work_dir}"/*-token
+# minted has the image make a token on a state volume or folder, and prints it.
+minted() { # MOUNT NAME ROLE [USER]
+  docker run --rm ${4:+--user "$4"} --mount "$1,dst=/var/lib/subrouter" "${image}" token mint "$2" --role "$3" | grep -o 'srk_[^ ]*' | sed -n 1p
+}
+
+# listening has the config.json of a state volume name an address.
+listening() { # VOLUME ADDRESS
+  docker run --rm --mount "type=volume,src=$1,dst=/var/lib/subrouter" "${image}" config set listen "$2" >/dev/null
+}
 
 jq -n \
   --arg hosted_url "http://127.0.0.1:${mock_port}" \
@@ -94,7 +99,6 @@ jq -n \
     baseUrl: "https://cmux.com",
     accessToken: "docker-stack-access",
     refreshToken: "docker-stack-refresh",
-    localProxyToken: "docker-proxy-token",
     teamId: "docker-smoke-team",
     teamName: "Docker Smoke",
     credentialSource: "team",
@@ -138,17 +142,14 @@ docker build --pull -t "${image}" "${repo_root}"
 # them without weakening their host permissions.
 SUBROUTER_DOCKER_SECRET_DIR="${compose_secret_dir}" \
   SUBROUTER_DOCKER_STATE_DIR="${compose_state_dir}" \
-  "${repo_root}/deploy/docker/init-secrets.sh" >/dev/null
-compose_proxy_token="$(<"${compose_secret_dir}/proxy-token")"
+  "${repo_root}/deploy/docker/init-state.sh" >/dev/null
 jq -n \
   --arg hosted_url "http://127.0.0.1:${mock_port}" \
-  --arg proxy_token "${compose_proxy_token}" \
   '{
     version: 1,
     baseUrl: "https://cmux.com",
     accessToken: "docker-stack-access",
     refreshToken: "docker-stack-refresh",
-    localProxyToken: $proxy_token,
     teamId: "docker-smoke-team",
     teamName: "Docker Smoke",
     credentialSource: "team",
@@ -156,8 +157,17 @@ jq -n \
     tenantKey: "srt_0123456789abcdef0123456789abcdef"
   }' >"${compose_secret_dir}/team-cloud.json"
 chmod 0600 "${compose_secret_dir}/team-cloud.json"
+# A folder from before config.json is refused: its container would listen for nobody and call itself healthy.
+mv "${compose_state_dir}/local/config.json" "${work_dir}/config.json"
+if run_compose local config >/dev/null 2>"${work_dir}/refused" || ! grep -q "init-state.sh" "${work_dir}/refused"; then
+  echo "docker-smoke: compose.sh takes a state folder without config.json" >&2
+  exit 1
+fi
+mv "${work_dir}/config.json" "${compose_state_dir}/local/config.json"
 compose_port="$(free_port)"
 compose_profile="local"
+compose_admin_token="$(minted "type=bind,src=${compose_state_dir}/local" me admin "$(id -u):$(id -g)")"
+minted "type=bind,src=${compose_state_dir}/team" me admin "$(id -u):$(id -g)" >/dev/null
 run_compose local up --no-build -d >/dev/null
 compose_ready=false
 for _ in $(seq 1 100); do
@@ -176,7 +186,6 @@ compose_container="$(run_compose local ps -q subrouter-local)"
   echo "docker-smoke: Compose runtime user does not match the secret owner" >&2
   exit 1
 }
-compose_admin_token="$(<"${compose_secret_dir}/admin-token")"
 curl -fsS --max-time 1 -H "Authorization: Bearer ${compose_admin_token}" \
   "http://127.0.0.1:${compose_port}/_subrouter/accounts" >/dev/null
 run_compose local down -v >/dev/null
@@ -200,13 +209,13 @@ fi
 [[ "$(curl -sS -o /dev/null -w '%{http_code}' --max-time 1 \
   -H 'Content-Type: application/json' --data '{"model":"gpt-5.4","input":"auth probe"}' \
   "http://127.0.0.1:${compose_port}/v1/responses")" == "401" ]] || {
-  echo "docker-smoke: team Compose proxy did not load its config-backed proxy secret" >&2
+  echo "docker-smoke: team Compose proxy serves a caller without a token" >&2
   exit 1
 }
 run_compose team down -v >/dev/null
 compose_profile=""
 
-# A bare image must fail closed without its control secrets.
+# A bare image must fail closed while no token is good on it.
 standalone_name="subrouter-smoke-standalone-${run_id}"
 standalone_port="$(free_port)"
 container="${standalone_name}"
@@ -217,20 +226,22 @@ for _ in $(seq 1 100); do
   sleep 0.1
 done
 if docker inspect -f '{{.State.Running}}' "${container}" | grep -qx true; then
-  echo "docker-smoke: standalone image started without control secrets" >&2
+  echo "docker-smoke: standalone image started without a token" >&2
   docker logs "${container}" >&2 || true
   exit 1
 fi
 docker rm -fv "${container}" >/dev/null
 container=""
 
-# Mounting all default control secrets must make the default image reachable
-# through an explicitly loopback-published port while keeping admin APIs gated.
+# A token on its state must make the default image reachable through an
+# explicitly loopback-published port while keeping admin APIs gated.
+standalone_volume="subrouter-smoke-standalone-${run_id}"
+volumes+=("${standalone_volume}")
+docker volume create "${standalone_volume}" >/dev/null
+standalone_admin_token="$(minted "type=volume,src=${standalone_volume}" me admin)"
 container="${standalone_name}"
 docker run -d --name "${standalone_name}" \
-  --mount "type=bind,src=${work_dir}/proxy-token,dst=/run/secrets/proxy_token,readonly" \
-  --mount "type=bind,src=${work_dir}/admin-token,dst=/run/secrets/admin_token,readonly" \
-  --mount "type=bind,src=${work_dir}/account-import-token,dst=/run/secrets/account_import_token,readonly" \
+  --mount "type=volume,src=${standalone_volume},dst=/var/lib/subrouter" \
   -p "127.0.0.1:${standalone_port}:31415" "${image}" >/dev/null
 for _ in $(seq 1 100); do
   curl -fsS --max-time 1 "http://127.0.0.1:${standalone_port}/_subrouter/health" >/dev/null 2>&1 && break
@@ -245,7 +256,7 @@ curl -fsS --max-time 1 "http://127.0.0.1:${standalone_port}/_subrouter/health" >
   echo "docker-smoke: standalone admin endpoint was not protected" >&2
   exit 1
 }
-curl -fsS --max-time 1 -H 'Authorization: Bearer docker-admin-token' \
+curl -fsS --max-time 1 -H "Authorization: Bearer ${standalone_admin_token}" \
   "http://127.0.0.1:${standalone_port}/_subrouter/accounts" >/dev/null
 docker rm -fv "${container}" >/dev/null
 container=""
@@ -295,32 +306,29 @@ local_port="$(free_port)"
 container="${local_name}"
 volumes+=("${local_volume}")
 docker volume create "${local_volume}" >/dev/null
+listening "${local_volume}" "127.0.0.1:${local_port}"
+local_token="$(minted "type=volume,src=${local_volume}" agents membership)"
+import_token="$(minted "type=volume,src=${local_volume}" me admin)"
 docker run -d \
   --name "${local_name}" --network host --init --read-only --user 65532:65532 \
   --cap-drop ALL --security-opt no-new-privileges:true --pids-limit 256 \
   --memory 256m --memory-swap 256m --cpus 2 \
   --tmpfs /tmp:rw,noexec,nosuid,size=16m,mode=1777 \
   --mount "type=volume,src=${local_volume},dst=/var/lib/subrouter" \
-  --mount "type=bind,src=${work_dir}/proxy-token,dst=/run/secrets/proxy_token,readonly" \
-  --mount "type=bind,src=${work_dir}/admin-token,dst=/run/secrets/admin_token,readonly" \
-  --mount "type=bind,src=${work_dir}/account-import-token,dst=/run/secrets/account_import_token,readonly" \
   -e HOME=/var/lib/subrouter -e SUBROUTER_STATE_DIR=/var/lib/subrouter \
-  -e GOMEMLIMIT=192MiB -e GOMAXPROCS=2 \
-  -e SUBROUTER_PROXY_TOKEN_FILE=/run/secrets/proxy_token \
-  -e SUBROUTER_ADMIN_TOKEN_FILE=/run/secrets/admin_token \
-  -e SUBROUTER_ACCOUNT_IMPORT_TOKEN_FILE=/run/secrets/account_import_token \
-  "${image}" serve --addr "127.0.0.1:${local_port}" \
+  -e GOMAXPROCS=2 \
+  "${image}" serve \
     --sessions /var/lib/subrouter/sessions.json \
     --api-upstream "http://127.0.0.1:${mock_port}" \
     --fetch-usage=false --sr-switch-interval=0 >/dev/null
 container="${local_name}"
 wait_for_proxy "${local_port}"
 curl --fail-with-body -sS --max-time 5 \
-  -H 'Authorization: Bearer docker-import-token' \
+  -H "Authorization: Bearer ${import_token}" \
   -H 'Content-Type: application/json' \
   --data '{"provider":"codex","codex":{"email":"apikey:docker","addedAt":"2026-08-01T00:00:00Z","auth":{"auth_mode":"apikey","OPENAI_API_KEY":"sk-docker-upstream-token"}}}' \
   "http://127.0.0.1:${local_port}/_subrouter/account-import" >/dev/null
-run_load "${local_port}" docker-proxy-token
+run_load "${local_port}" "${local_token}"
 assert_container_healthy local
 docker rm -f "${container}" >/dev/null
 container=""
@@ -330,10 +338,11 @@ volumes=()
 team_name="subrouter-smoke-team-${run_id}"
 team_volume="subrouter-smoke-team-${run_id}"
 team_port="$(free_port)"
-standalone_team_proxy_token="$(jq -r '.localProxyToken' "${work_dir}/team-cloud.json")"
 container="${team_name}"
 volumes+=("${team_volume}")
 docker volume create "${team_volume}" >/dev/null
+listening "${team_volume}" "127.0.0.1:${team_port}"
+team_token="$(minted "type=volume,src=${team_volume}" agents membership)"
 docker run -d \
   --name "${team_name}" --network host --init --read-only --user 65532:65532 \
   --cap-drop ALL --security-opt no-new-privileges:true --pids-limit 256 \
@@ -341,19 +350,14 @@ docker run -d \
   --tmpfs /tmp:rw,noexec,nosuid,size=16m,mode=1777 \
   --mount "type=volume,src=${team_volume},dst=/var/lib/subrouter" \
   --mount "type=bind,src=${work_dir}/team-cloud.json,dst=/run/secrets/team_cloud_config,readonly" \
-  --mount "type=bind,src=${work_dir}/admin-token,dst=/run/secrets/admin_token,readonly" \
-  --mount "type=bind,src=${work_dir}/account-import-token,dst=/run/secrets/account_import_token,readonly" \
   -e HOME=/var/lib/subrouter -e SUBROUTER_STATE_DIR=/var/lib/subrouter \
-  -e GOMEMLIMIT=192MiB -e GOMAXPROCS=2 \
-  -e SUBROUTER_PROXY_TOKEN_FILE= \
+  -e GOMAXPROCS=2 \
   -e SUBROUTER_CLOUD_CONFIG=/run/secrets/team_cloud_config \
-  -e SUBROUTER_ADMIN_TOKEN_FILE=/run/secrets/admin_token \
-  -e SUBROUTER_ACCOUNT_IMPORT_TOKEN_FILE=/run/secrets/account_import_token \
-  "${image}" serve --addr "127.0.0.1:${team_port}" \
+  "${image}" serve \
     --sessions /var/lib/subrouter/sessions.json \
     --cloud-credential-source team \
     --api-upstream "http://127.0.0.1:${mock_port}" \
     --fetch-usage=false --sr-switch-interval=0 >/dev/null
 wait_for_proxy "${team_port}"
-run_load "${team_port}" "${standalone_team_proxy_token}"
+run_load "${team_port}" "${team_token}"
 assert_container_healthy team

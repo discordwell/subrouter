@@ -22,6 +22,7 @@ import (
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/broker"
 	"github.com/discordwell/subrouter/internal/config"
+	"github.com/discordwell/subrouter/internal/storepath"
 )
 
 func TestNativeProxyRelayComposesProviderPathAndScrubsClientCredentials(t *testing.T) {
@@ -424,6 +425,7 @@ func TestTeamNativeProxyLaunchUsesBrokerForPooledAndPinnedQwen(t *testing.T) {
 	}))
 	defer brokerServer.Close()
 
+	putFile(t, config.PathIn(storepath.StateDir()), `{"token":"test-local-proxy-token"}`)
 	cloudPath := filepath.Join(t.TempDir(), "cloud.json")
 	t.Setenv("SUBROUTER_CLOUD_CONFIG", cloudPath)
 	t.Setenv("SUBROUTER_LOCAL_BASE_URL", server.URL)
@@ -433,7 +435,6 @@ func TestTeamNativeProxyLaunchUsesBrokerForPooledAndPinnedQwen(t *testing.T) {
 		AccessToken:      "test-access",
 		RefreshToken:     "test-refresh",
 		TeamID:           "test-team",
-		LocalProxyToken:  "test-local-proxy-token",
 		HostedURL:        brokerServer.URL,
 		TenantKey:        testTenantKey,
 	}); err != nil {
@@ -710,11 +711,8 @@ func TestNativeProxyRelayTransportNeverUsesAmbientProxy(t *testing.T) {
 func TestNativeProxyUsesConfiguredLocalDaemonTokenWithoutExposingItToChild(t *testing.T) {
 	root := "http://127.0.0.1:43213"
 	t.Setenv("SUBROUTER_LOCAL_BASE_URL", root)
-	configPath := filepath.Join(t.TempDir(), "cloud.json")
-	t.Setenv("SUBROUTER_CLOUD_CONFIG", configPath)
-	if err := os.WriteFile(configPath, []byte(`{"version":1,"baseUrl":"https://cmux.com","credentialSource":"local","localProxyToken":"local-daemon-secret"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	t.Setenv("SUBROUTER_STATE_DIR", t.TempDir())
+	putFile(t, config.PathIn(storepath.StateDir()), `{"token":"local-daemon-secret"}`)
 	token, err := nativeProxyServerToken(srServerConfig{URL: root + "/tenantless"}, false)
 	if err != nil {
 		t.Fatal(err)

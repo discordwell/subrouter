@@ -153,17 +153,14 @@ order, and each runs only when the one before it found nothing:
    Subrouter does not replay model requests or tool calls itself.
 2. **A rate-limit-reset credit** (opt-in, off by default; see below). Runs only
    when a quota failure finds no alternate account.
-3. **The peer pool** (opt-in, `SUBROUTER_REMOTE_POOL`). The request is
-   forwarded to the peer daemon's pool.
+3. **The peer pool** (opt-in, the `boxes` of `config.json`). The request is
+   forwarded to the box's pool.
 
-   When this machine and a peer are on one Tailscale tailnet,
-   `SUBROUTER_PEER_TAILNET` makes Subrouter dial the peer's Tailscale address
-   first. A network that refuses new connections while it is busy still
-   passes traffic in a Tailscale tunnel that is already up.
-   The value is a comma-separated list of `name=IP` pairs, for example
-   `box=100.64.0.7,box2=fd7a:115c:a1e0::9`. The name is the peer's name in
-   the `SUBROUTER_REMOTE_POOLS_FILE` file, or the URL's `host:port` for
-   `SUBROUTER_REMOTE_POOL`. Subrouter dials the IP on the URL's port. The
+   When this machine and a box are on one Tailscale tailnet, `near` in the
+   box's record makes Subrouter dial its Tailscale address first. A network
+   that refuses new connections while it is busy still passes traffic in a
+   Tailscale tunnel that is already up. Subrouter dials it on the port of the
+   box's address. The
    URL, the `Host` header, and the certificate pin do not change.
    A dial to the tailnet address fails when it cannot connect, or when the
    listener there fails the TLS handshake or the pin. Subrouter then dials
@@ -208,7 +205,7 @@ Failover spends none of them.
 The daemon claims saved resets by itself at an account's own usage limit
 (`ops/OPERATING.md`, Automatic resets; `ops/PATCHES.md` §93, §94). By default
 it runs in shadow mode, which logs what it would redeem and spends nothing. In
-real mode (`SUBROUTER_AUTO_RESET=1`) the daemon that holds the account redeems
+real mode (`claim_resets` in `config.json`) the daemon that holds the account redeems
 its credit that expires soonest, by default only while the week has under 1%
 left and only when the claim is worth making: the pool needs the credit and
 the wait it skips is at least a quarter of a week, or the credit is about to

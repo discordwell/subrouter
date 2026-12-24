@@ -213,10 +213,8 @@ type RemotePool struct {
 	// makes this the entire trust decision for a public peer.
 	Fingerprint string
 
-	// Name is how this peer is named in logs, holds and X-Subrouter-Peer. Set
-	// from a SUBROUTER_REMOTE_POOLS_FILE entry; empty for the single-peer env
-	// configuration, which keeps naming the peer by URL.Host exactly as before
-	// (PATCHES §31, D0).
+	// Name is how this peer is named in logs, holds and X-Subrouter-Peer: the
+	// box's in config.json. Empty, the peer is named by URL.Host.
 	Name string
 
 	client      *http.Client
@@ -592,7 +590,7 @@ type routingCapacity struct {
 }
 
 // remotePoolUsagePath is the peer's account snapshot. It is admin-gated, so a
-// peer that enforces a token needs SUBROUTER_REMOTE_POOL_TOKEN set here;
+// peer that enforces a token needs a token in its record here;
 // without it the probe reads unmeasured and the caller falls back to the
 // absolute floor rather than to a fabricated capacity number.
 const remotePoolUsagePath = "/_subrouter/usage-status"

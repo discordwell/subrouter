@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accesstoken"
+	"github.com/discordwell/subrouter/internal/config"
 )
 
 var tokenTestNow = time.Date(2026, 9, 28, 12, 0, 0, 0, time.UTC)
@@ -243,5 +245,21 @@ func TestTokenVerbsSurviveTheKeylessHelp(t *testing.T) {
 		if !strings.Contains(help, "subrouter "+verb) {
 			t.Errorf("keyless help lacks %q:\n%s", verb, help)
 		}
+	}
+}
+
+// A machine gets its tokens before its daemon starts for the first time: that one does not start at an address that others reach
+// while none is good. config.json says that the state folder is a daemon's, and without --sessions it is the folder that is meant.
+func TestTokensCanBeMintedBeforeTheFirstStart(t *testing.T) {
+	stateDir := settingsHome(t)
+	mint := func() error {
+		return tokenCommand([]string{"mint", "me", "--role", "admin"}, io.Discard, io.Discard, time.Now)
+	}
+	if err := mint(); err == nil || accesstoken.NewChecker(accesstoken.PathIn(stateDir), nil).HasAdmin() {
+		t.Fatalf("a folder that is no daemon's takes a token: %v", err)
+	}
+	putFile(t, config.PathIn(stateDir), `{}`)
+	if err := mint(); err != nil || !accesstoken.NewChecker(accesstoken.PathIn(stateDir), nil).HasAdmin() {
+		t.Fatalf("with a config.json: %v", err)
 	}
 }

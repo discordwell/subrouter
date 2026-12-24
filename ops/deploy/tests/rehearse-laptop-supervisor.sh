@@ -155,8 +155,11 @@ head -c 32 /dev/urandom | base64 > "$H/.subrouter/codex/remote.key"; chmod 600 "
 PEER_PID=$!
 cp "$A" "$H/bin/subrouter" && codesign -s - -f -i subrouter "$H/bin/subrouter" 2>/dev/null
 "$PY" - "$PLIST" "$JOB" "$H" "$ADDR" "$CLAUDE_SOCK" "$SOCKS/drain.sock" "$PEER_PORT" "$LOGS" <<'PY'
-import plistlib, sys
+import json, os, plistlib, sys
 path, job, home, addr, claude, drain, peer, logs = sys.argv[1:9]
+with open(os.open(home + "/.subrouter/config.json", os.O_WRONLY | os.O_CREAT, 0o600), "w") as f:
+    json.dump({"listen": addr, "claude_socket": claude,
+               "boxes": [{"name": "peer", "address": "http://127.0.0.1:" + peer, "token": "rehearsal-peer-token"}]}, f)
 with open(path, "wb") as f:
     plistlib.dump({
         "Label": job,
@@ -166,7 +169,6 @@ with open(path, "wb") as f:
             "SUBROUTER_STATE_DIR": home + "/.subrouter", "CLAUDE_CONFIG_DIR": home + "/.claude",
             "SUBROUTER_CLOUD_CONFIG": home + "/.config/subrouter/cloud.json", "CODEX_HOME": home + "/.codex",
             "SUBROUTER_CLAUDE_SOCKET": claude, "SUBROUTER_DRAIN_SOCKET": drain,
-            "SUBROUTER_REMOTE_POOL": "http://127.0.0.1:" + peer, "SUBROUTER_REMOTE_POOL_TOKEN": "rehearsal-peer-token",
         },
         "KeepAlive": True, "RunAtLoad": True, "WorkingDirectory": home,
         "StandardOutPath": logs + "/daemon.out.log", "StandardErrorPath": logs + "/daemon.err.log",
@@ -183,14 +185,14 @@ echo "    launchd: $(launchctl print "$LABEL" | grep -E 'exit timeout' | xargs)"
 probe_start steady; sleep 5; probe_stop steady
 
 echo "== activate =="
-run activate-dry-run "$MACOS/activate-laptop-supervisor.sh" "$A" --peer-tailnet rehearsal=192.0.2.10 --dry-run
+run activate-dry-run "$MACOS/activate-laptop-supervisor.sh" "$A" --dry-run
 expect "dry run exits 0" test "$(cat "$RES/activate-dry-run.rc")" = 0
 expect "dry run changed nothing" cmp -s "$RES/plist.direct" "$PLIST"
 PID_BEFORE=$(job_pid)
 stream activation-tcp tcp 30
 sleep 2
 probe_start activation
-run activate "$MACOS/activate-laptop-supervisor.sh" "$A" --peer-tailnet rehearsal=192.0.2.10 --wait-quiet 30
+run activate "$MACOS/activate-laptop-supervisor.sh" "$A" --wait-quiet 30
 probe_stop activation
 sed 's/^/    | /' "$RES/activate.txt"
 expect "activation exits 0" test "$(cat "$RES/activate.rc")" = 0
@@ -289,9 +291,8 @@ probe_stop rollback
 await_streams rollback-tcp rollback-socket
 sed 's/^/    | /' "$RES/rollback.txt"
 expect "rollback exits 0" test "$(cat "$RES/rollback.rc")" = 0
-expect "the plist is the original, plus the tailnet route the worker config held" "$PY" -c 'import plistlib, sys
+expect "the plist is the original" "$PY" -c 'import plistlib, sys
 new, orig = plistlib.load(open(sys.argv[1], "rb")), plistlib.load(open(sys.argv[2], "rb"))
-orig["EnvironmentVariables"]["SUBROUTER_PEER_TAILNET"] = "rehearsal=192.0.2.10"
 sys.exit(0 if new == orig else 1)' "$PLIST" "$RES/plist.direct"
 expect "the worker binary is still build-b, the one deployed since" test "$(cdhash "$H/bin/subrouter")" = "$(cdhash "$B")"
 expect "subrouter-supervisor and the worker config are gone" test ! -e "$H/bin/subrouter-supervisor" -a ! -e "$H/.subrouter/worker-config.json"

@@ -38,18 +38,6 @@ func bindAddrRequiresAdminToken(addr string) bool {
 	return !ip.IsLoopback()
 }
 
-// tailnetAllowlistRefusal refuses --tailscale-auth with nobody named. Upstream
-// reads an empty allowlist as "every tailnet peer", and an admitted peer gets
-// the full admin surface (accounts, transcripts, account import, drain) --
-// on our tailnet that is every device the ACLs admit plus anyone a node is
-// shared with. Naming the people or tags is the only form this daemon accepts.
-func tailnetAllowlistRefusal(users, tags []string) error {
-	if len(users) == 0 && len(tags) == 0 {
-		return errors.New("refusing --tailscale-auth with an empty allowlist: every tailnet peer would get the admin endpoints. Name who may connect with --tailscale-auth-users and/or --tailscale-auth-tags")
-	}
-	return nil
-}
-
 func validatePublicSubrouterURL(raw string) error {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -124,7 +112,7 @@ func publicListenerRefusal(publicAddr string, anyToken bool) error {
 	// it is never valid there.
 	if !anyToken {
 		return fmt.Errorf(
-			"refusing --public-addr %s without a proxy token: nobody could use the pool there. Mint a token for each caller with `subrouter token mint`, or set SUBROUTER_PROXY_TOKEN (the admin token is not accepted here, and is never valid on the public listener)",
+			"refusing public_listen %s: no token is good here, so nobody could use it. Mint one for each caller (subrouter token mint)",
 			publicAddr,
 		)
 	}
@@ -186,7 +174,7 @@ func (w *worker) inheritedListenerGuard() listenerGuard {
 		}
 		if !*w.allowUnauthenticatedProxy && !anyToken {
 			return fmt.Errorf(
-				"refusing to serve %s (inherited listener) without a proxy token: every host that can reach it would be a stranger. Mint a token for each with `subrouter token mint`, set SUBROUTER_PROXY_TOKEN, serve a loopback address, or pass --allow-unauthenticated-proxy",
+				"refusing to serve %s (inherited listener): no token is good here, so no other machine could use it. Mint one for each caller (subrouter token mint), serve a loopback address, or pass --allow-unauthenticated-proxy",
 				addr)
 		}
 		return nil

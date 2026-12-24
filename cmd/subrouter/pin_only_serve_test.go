@@ -11,16 +11,17 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/selectacct"
 )
 
-// PATCHES §98 as serve runs it: serve reads SUBROUTER_PIN_ONLY_ACCOUNTS from
-// its own environment, and the pool, the views and the sr auto-switch all
+// PATCHES §98 as serve runs it: serve reads pinned_only from
+// config.json, and the pool, the views and the sr auto-switch all
 // see the list. serve runs in a child of the test binary over two stored
 // Codex accounts with the first listed. Their usage reads go to a fake
 // chatgpt.com here, and the listed account reads the most headroom, so it is
 // the one anything unaware of the list would pick.
-func TestServeKeepsTheAccountItsEnvironmentListsForPinnedSessions(t *testing.T) {
+func TestServeKeepsTheAccountsItsFileListsForPinnedSessions(t *testing.T) {
 	home := t.TempDir()
 	store := accounts.CodexStore{Dir: filepath.Join(home, "state", "codex", "accounts")}
 	weekUsed := map[string]float64{"acct_listed": 5, "acct_spare": 60}
@@ -68,10 +69,8 @@ func TestServeKeepsTheAccountItsEnvironmentListsForPinnedSessions(t *testing.T) 
 	}))
 	t.Cleanup(fake.Close)
 
-	env := append(serveChildSandbox(home),
-		serveChildChatGPTEnv+"="+fake.Listener.Addr().String(),
-		"SUBROUTER_PIN_ONLY_ACCOUNTS="+listed,
-		"SUBROUTER_SELF_START_WEEK=0", "SUBROUTER_AUTO_RESET=")
+	putFile(t, config.PathIn(filepath.Join(home, "state")), `{"accounts":{"`+listed+`":{"pinned_only":true}}}`)
+	env := append(serveChildSandbox(home), serveChildChatGPTEnv+"="+fake.Listener.Addr().String())
 	child := startServeChild(t, env, "--sessions", filepath.Join(home, "sessions", "sessions.json"),
 		"--sr-switch-interval=2s")
 

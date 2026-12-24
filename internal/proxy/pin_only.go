@@ -7,7 +7,7 @@ import (
 	"github.com/discordwell/subrouter/selectacct"
 )
 
-// Pin-only accounts (PATCHES §98, SUBROUTER_PIN_ONLY_ACCOUNTS).
+// Pin-only accounts (PATCHES §98, pinned_only).
 //
 // 2026-11-23 owner: an account listed here takes pinned sessions only (the meter test).
 //

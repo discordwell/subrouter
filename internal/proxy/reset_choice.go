@@ -606,7 +606,7 @@ func (s Server) resetCandidateOf(row *AccountUsageStatus, scheduler selectacct.S
 	unsettled := s.autoResetUnsettledClaim(c.key, c.readings)
 	switch dead := s.autoResetDeadCredential(account); {
 	case s.pinOnlyAccount(account.ID):
-		c.out = "it takes pinned sessions only (SUBROUTER_PIN_ONLY_ACCOUNTS)"
+		c.out = "it takes pinned sessions only (pinned_only)"
 	case dead != "":
 		c.out = "its credential is dead: " + dead
 	case score.Reserve > 0:

@@ -6,9 +6,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/discordwell/subrouter/internal/config"
 )
 
 func TestDockerfileBuildsAHealthCheckedNonRootRuntime(t *testing.T) {
@@ -115,9 +118,6 @@ func TestDockerComposeDefinesHardenedLocalAndTeamModes(t *testing.T) {
 		"no-new-privileges:true",
 		"pids_limit: 256",
 		"mem_limit: 256m",
-		"SUBROUTER_PROXY_TOKEN_FILE: /run/secrets/proxy_token",
-		"SUBROUTER_ADMIN_TOKEN_FILE: /run/secrets/admin_token",
-		"SUBROUTER_ACCOUNT_IMPORT_TOKEN_FILE: /run/secrets/account_import_token",
 		"SUBROUTER_CLOUD_CONFIG: /run/secrets/team_cloud_config",
 		`--cloud-base-url`,
 		`${SUBROUTER_CLOUD_BASE_URL:-https://cmux.com}`,
@@ -129,21 +129,64 @@ func TestDockerComposeDefinesHardenedLocalAndTeamModes(t *testing.T) {
 			t.Fatalf("compose.yaml missing %q", want)
 		}
 	}
-	if strings.Contains(body, "SUBROUTER_ADMIN_TOKEN:") ||
-		strings.Contains(body, "SUBROUTER_ACCOUNT_IMPORT_TOKEN:") ||
-		strings.Contains(body, "SUBROUTER_PROXY_TOKEN:") {
-		t.Fatal("compose.yaml exposes a control token through container environment")
-	}
 }
 
-func TestDockerProfilesReserveMemoryOutsideTheGoHeap(t *testing.T) {
-	dockerfile := readRepositoryFile(t, "Dockerfile")
-	if !strings.Contains(dockerfile, "GOMEMLIMIT=192MiB") {
-		t.Fatal("Dockerfile has no Go heap limit below its 256 MiB container limit")
+// The daemon in a container reads config.json as everywhere: its address there, and a heap below the container's 256 MiB.
+func TestDockerStateBeginsWithAConfigJSONThatServeTakes(t *testing.T) {
+	want := config.Default()
+	want.Listen, want.Memory = "0.0.0.0:31415", 192<<20
+	read := func(name, text string) {
+		t.Helper()
+		stateDir := t.TempDir()
+		putFile(t, config.PathIn(stateDir), text)
+		if settings, problems, err := config.Read(stateDir); err != nil || len(problems) > 0 || !reflect.DeepEqual(settings, want) {
+			t.Errorf("%s: %+v, %v, %v", name, settings, problems, err)
+		}
 	}
-	compose := readRepositoryFile(t, filepath.Join("deploy", "docker", "compose.yaml"))
-	if got := strings.Count(compose, "GOMEMLIMIT: 192MiB"); got != 2 {
-		t.Fatalf("compose GOMEMLIMIT entries = %d, want one for each profile", got)
+	_, line, _ := strings.Cut(readRepositoryFile(t, "Dockerfile"), "printf '")
+	line, _, _ = strings.Cut(line, `\n' > /out/state/config.json`)
+	read("the image", line)
+
+	requireDockerScriptTools(t)
+	secrets := filepath.Join(t.TempDir(), "secrets")
+	initialize := func() ([]byte, error) {
+		command := exec.Command("sh", filepath.Join("..", "..", "deploy", "docker", "init-state.sh"))
+		command.Env = append(os.Environ(), "SUBROUTER_DOCKER_SECRET_DIR="+secrets)
+		return command.CombinedOutput()
+	}
+	if said, err := initialize(); err != nil {
+		t.Fatalf("init-state.sh: %v\n%s", err, said)
+	}
+	state := filepath.Join(filepath.Dir(secrets), "state")
+	for _, profile := range []string{"local", "team"} {
+		path := filepath.Join(state, profile, "config.json")
+		text, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		read(profile, string(text))
+		for path, mode := range map[string]os.FileMode{path: 0o600, filepath.Dir(path): 0o700, secrets: 0o700} {
+			if info, err := os.Lstat(path); err != nil || info.Mode().Perm() != mode {
+				t.Errorf("%s: %v, %v; want %o", path, info.Mode(), err, mode)
+			}
+		}
+	}
+	// Again, it leaves what a person set, and it follows no link.
+	putFile(t, filepath.Join(state, "local", "config.json"), `{"turns":7}`)
+	if said, err := initialize(); err != nil {
+		t.Fatalf("a second init-state.sh: %v\n%s", err, said)
+	}
+	if text, _ := os.ReadFile(filepath.Join(state, "local", "config.json")); string(text) != `{"turns":7}` {
+		t.Errorf("a second init-state.sh wrote %s", text)
+	}
+	if err := os.RemoveAll(secrets); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(t.TempDir(), secrets); err != nil {
+		t.Fatal(err)
+	}
+	if said, err := initialize(); err == nil {
+		t.Errorf("init-state.sh follows a link:\n%s", said)
 	}
 }
 
@@ -181,7 +224,7 @@ func TestServeReadsControlTokensFromSecretFiles(t *testing.T) {
 			t.Setenv("SUBROUTER_STATE_DIR", tempDir)
 			t.Setenv("SUBROUTER_CLOUD_CONFIG", filepath.Join(tempDir, "cloud.json"))
 			err := serve([]string{
-				"--addr", "invalid:::",
+				"--multi-tenant",
 				"--fetch-usage=false",
 				"--sr-switch-interval=0",
 			})
@@ -192,121 +235,12 @@ func TestServeReadsControlTokensFromSecretFiles(t *testing.T) {
 	}
 }
 
-func TestDockerSecretInitializerCreatesPrivateRegularFiles(t *testing.T) {
-	requireDockerSecretScriptTools(t)
-	repoRoot := filepath.Clean(filepath.Join("..", ".."))
-	secretDir := filepath.Join(t.TempDir(), "secrets")
-	command := exec.Command("sh", filepath.Join(repoRoot, "deploy", "docker", "init-secrets.sh"))
-	command.Env = append(os.Environ(), "SUBROUTER_DOCKER_SECRET_DIR="+secretDir)
-	if output, err := command.CombinedOutput(); err != nil {
-		t.Fatalf("init-secrets.sh failed: %v\n%s", err, output)
-	}
-	info, err := os.Stat(secretDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := info.Mode().Perm(); got != 0o700 {
-		t.Fatalf("secret directory mode = %o, want 700", got)
-	}
-	for _, name := range []string{"proxy-token", "admin-token", "account-import-token"} {
-		path := filepath.Join(secretDir, name)
-		info, err := os.Lstat(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !info.Mode().IsRegular() {
-			t.Fatalf("%s mode = %s, want regular file", name, info.Mode())
-		}
-		if got := info.Mode().Perm(); got != 0o600 {
-			t.Fatalf("%s mode = %o, want 600", name, got)
-		}
-		body, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(strings.TrimSpace(string(body))) != 64 {
-			t.Fatalf("%s length = %d, want 64 hex characters", name, len(strings.TrimSpace(string(body))))
-		}
-	}
-	stateDir := filepath.Join(filepath.Dir(secretDir), "state")
-	for _, path := range []string{stateDir, filepath.Join(stateDir, "local"), filepath.Join(stateDir, "team")} {
-		info, err := os.Lstat(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !info.IsDir() {
-			t.Fatalf("%s mode = %s, want directory", path, info.Mode())
-		}
-		if got := info.Mode().Perm(); got != 0o700 {
-			t.Fatalf("%s mode = %o, want 700", path, got)
-		}
-	}
-}
-
-func TestDockerSecretInitializerRejectsSymlinkDestination(t *testing.T) {
-	requireDockerSecretScriptTools(t)
-	repoRoot := filepath.Clean(filepath.Join("..", ".."))
-	secretDir := filepath.Join(t.TempDir(), "secrets")
-	if err := os.MkdirAll(secretDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	outside := filepath.Join(t.TempDir(), "outside")
-	previous := []byte("do not overwrite\n")
-	if err := os.WriteFile(outside, previous, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(outside, filepath.Join(secretDir, "proxy-token")); err != nil {
-		t.Fatal(err)
-	}
-	command := exec.Command("sh", filepath.Join(repoRoot, "deploy", "docker", "init-secrets.sh"))
-	command.Env = append(os.Environ(), "SUBROUTER_DOCKER_SECRET_DIR="+secretDir)
-	if output, err := command.CombinedOutput(); err == nil {
-		t.Fatalf("init-secrets.sh accepted symlink destination:\n%s", output)
-	}
-	got, err := os.ReadFile(outside)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(got) != string(previous) {
-		t.Fatalf("symlink target changed to %q", got)
-	}
-}
-
-func TestDockerSecretInitializerDoesNotKeepInterruptedSecret(t *testing.T) {
-	requireDockerSecretScriptTools(t)
-	repoRoot := filepath.Clean(filepath.Join("..", ".."))
-	secretDir := filepath.Join(t.TempDir(), "secrets")
-	fakeBin := t.TempDir()
-	opensslPath := filepath.Join(fakeBin, "openssl")
-	if err := os.WriteFile(opensslPath, []byte("#!/bin/sh\nprintf partial\nexit 1\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	command := exec.Command("sh", filepath.Join(repoRoot, "deploy", "docker", "init-secrets.sh"))
-	command.Env = append(os.Environ(),
-		"PATH="+fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"),
-		"SUBROUTER_DOCKER_SECRET_DIR="+secretDir,
-	)
-	if output, err := command.CombinedOutput(); err == nil {
-		t.Fatalf("interrupted secret generation unexpectedly succeeded:\n%s", output)
-	}
-	if _, err := os.Lstat(filepath.Join(secretDir, "proxy-token")); !os.IsNotExist(err) {
-		t.Fatalf("interrupted secret exists: %v", err)
-	}
-	matches, err := filepath.Glob(filepath.Join(secretDir, ".*.tmp.*"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(matches) != 0 {
-		t.Fatalf("temporary secrets left behind: %v", matches)
-	}
-}
-
-func requireDockerSecretScriptTools(t *testing.T) {
+func requireDockerScriptTools(t *testing.T) {
 	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX deployment scripts are not runnable on Windows")
 	}
-	for _, name := range []string{"sh", "openssl", "mktemp"} {
+	for _, name := range []string{"sh"} {
 		if _, err := exec.LookPath(name); err != nil {
 			t.Skipf("%s is required for this deployment-script test", name)
 		}

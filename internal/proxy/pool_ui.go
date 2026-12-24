@@ -168,7 +168,7 @@ type poolPanel struct {
 	// renders "–". It was an int64, so an unread count went out as 0 -- an idle
 	// box. The box's comes from its drain-status, and a box reached through its
 	// public listener never has one: that listener 404s drain-status for every
-	// token (TestPublicListenerCredentialSplit) -- and with --public-admin it
+	// token (TestPublicListenerCredentialSplit) -- and with public_admin it
 	// opens only to a named admin token, which the peer link never holds
 	// (PATCHES §43.1) -- so every https peer read as "0 in flight" however busy
 	// it was.
@@ -284,7 +284,7 @@ type poolRow struct {
 	// §90.2). It is shown, never ranked on.
 	SelfStart *SelfStartSent `json:"self_start,omitempty"`
 	// PinOnly is one of this daemon's accounts that takes pinned sessions
-	// only (PATCHES §98, SUBROUTER_PIN_ONLY_ACCOUNTS). A peer's row says it
+	// only (PATCHES §98, pinned_only). A peer's row says it
 	// through its verdict, which the board does not read.
 	PinOnly bool `json:"pin_only,omitempty"`
 
@@ -867,7 +867,7 @@ func (s Server) poolBoard(ctx context.Context, boardModel, machineID string) poo
 	board.Local.Pins = len(board.Sessions)
 
 	if !board.Box.Present {
-		board.Notes = append(board.Notes, "no peer configured (SUBROUTER_REMOTE_POOL unset); showing the local pool only")
+		board.Notes = append(board.Notes, "no box takes turns from here (sr box add); showing the local pool only")
 	} else if !board.Box.Reachable {
 		board.Notes = append(board.Notes, "peer unreachable; its rows are the last good reading, not a current one")
 	}
@@ -1091,7 +1091,7 @@ func classifyPoolState(
 		return poolStateWeek, "weekly window at zero; the router will not route here and a pin would be dropped"
 	}
 	if scheduler.PinOnly(provider, accountID) {
-		return poolStateBurn, "takes pinned sessions only (SUBROUTER_PIN_ONLY_ACCOUNTS): no new session, failover or refugee is placed here, and a pin by name is served"
+		return poolStateBurn, "takes pinned sessions only (pinned_only): no new session, failover or refugee is placed here, and a pin by name is served"
 	}
 	if !scheduler.UsableForNewSession(provider, accountID) {
 		return poolStateBurn, burnNote(score)

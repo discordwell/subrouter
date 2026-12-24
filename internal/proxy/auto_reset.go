@@ -28,7 +28,7 @@ import (
 // is seen on this daemon's own upstream answers, and a reading is one of this
 // daemon's own usage rows; a peer's body is never one.
 
-// AutoResetMode is SUBROUTER_AUTO_RESET.
+// AutoResetMode is what claim_resets says.
 type AutoResetMode int
 
 const (

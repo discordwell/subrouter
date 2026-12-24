@@ -3,7 +3,6 @@ package main
 import (
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 
 	"github.com/discordwell/subrouter/internal/broker"
@@ -17,10 +16,6 @@ func (w *worker) readProxyToken() (err error) {
 		if err != nil {
 			return fmt.Errorf("load cmux.com config: %w", err)
 		}
-	}
-	cloudConfigExists := false
-	if info, statErr := os.Stat(cloudConfigFile); statErr == nil && info.Mode().IsRegular() {
-		cloudConfigExists = true
 	}
 	w.cloudConfig, err = broker.LoadConfig(*w.cloudConfigPath)
 	if err != nil {
@@ -45,31 +40,9 @@ func (w *worker) readProxyToken() (err error) {
 		!w.cloudConfig.TeamModeReady() {
 		return errors.New("team credential storage requires login and a hosted tenant; run 'sr login'")
 	}
-	if w.cloudConfig.TeamModeReady() &&
-		strings.TrimSpace(w.cloudConfig.LocalProxyToken) == "" {
-		return errors.New("team credential storage has no local proxy secret; run 'sr setup' to repair it")
-	}
-	// The same fail-loud stance for local storage: a config file that selects
-	// local storage but holds no proxy secret means some writer skipped the
-	// key ceremony, and serving unauthenticated (or minting here, behind the
-	// clients' backs) is how machines got bricked. A machine with no config
-	// file at all still serves unenforced, exactly as before.
-	if !w.fromFile && w.cloudConfig.EffectiveCredentialSource() == broker.CredentialSourceLocal &&
-		cloudConfigExists &&
-		strings.TrimSpace(w.cloudConfig.LocalProxyToken) == "" {
-		return errors.New("local credential storage has no local proxy secret; run 'sr setup' to repair it")
-	}
-	if !w.fromFile {
-		w.localProxyToken = cloudServerProxyToken(w.cloudConfig)
-		configuredProxyToken, err := secretFromEnvironment("SUBROUTER_PROXY_TOKEN", "SUBROUTER_PROXY_TOKEN_FILE")
-		if err != nil {
+	if *w.multiTenant {
+		if w.localProxyToken, err = secretFromEnvironment("SUBROUTER_PROXY_TOKEN", "SUBROUTER_PROXY_TOKEN_FILE"); err != nil {
 			return err
-		}
-		if configuredProxyToken != "" {
-			if w.localProxyToken != "" && w.localProxyToken != configuredProxyToken {
-				return errors.New("configured proxy secret does not match the cloud config proxy secret")
-			}
-			w.localProxyToken = configuredProxyToken
 		}
 	}
 	// The same argument as for the admin token (readSecrets), applied to the surface that
@@ -86,7 +59,7 @@ func (w *worker) readProxyToken() (err error) {
 	// node with. So an address that others reach still needs a token to start.
 	if !*w.allowUnauthenticatedProxy && bindAddrRequiresAdminToken(*w.addr) && !w.anyToken() {
 		return fmt.Errorf(
-			"refusing to bind %s without a proxy token: no other machine could use it. Mint a token for each caller with `subrouter token mint`, set SUBROUTER_PROXY_TOKEN (or SUBROUTER_PROXY_TOKEN_FILE), bind a loopback address, or pass --allow-unauthenticated-proxy to serve every host that reaches this address without any credential",
+			"refusing to bind %s: no token is good here, so no other machine could use it. Mint one for each caller (subrouter token mint), listen on a loopback address, or pass --allow-unauthenticated-proxy to serve every host that reaches this address without any credential",
 			*w.addr,
 		)
 	}

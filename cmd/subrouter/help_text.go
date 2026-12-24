@@ -141,9 +141,9 @@ Usage:
                            Launch Claude Code directly on Anthropic (bypass subrouter)
   %[1]s spend              Show AWS Bedrock spend tracked by the server
 
-  %[1]s serve [--addr 127.0.0.1:31415] [--unix-socket PATH] [--fetch-usage=true] [--multi-tenant] [--codex-upstream URL] [--claude-upstream URL] [--kimi-upstream URL] [--zai-upstream URL] [--openrouter-upstream URL] [--deepseek-upstream URL] [--together-upstream URL] [--fireworks-upstream URL] [--opencode-zen-upstream URL] [--grok-upstream URL] [--grok-subscription-upstream URL] [--qwen-upstream URL] [--qwen-token-upstream URL] [--qwen-anthropic-upstream URL] [--openai-compatible name=URL] [--transcripts DIR] [--transcript-gcs-uri gs://bucket/prefix] [--transcript-gcs-sync-timeout 30m] [--transcript-local-retention 24h] [--transcript-max-local-bytes 2GiB]
+  %[1]s serve [--fetch-usage=true] [--multi-tenant] [--codex-upstream URL] [--claude-upstream URL] [--kimi-upstream URL] [--zai-upstream URL] [--openrouter-upstream URL] [--deepseek-upstream URL] [--together-upstream URL] [--fireworks-upstream URL] [--opencode-zen-upstream URL] [--grok-upstream URL] [--grok-subscription-upstream URL] [--qwen-upstream URL] [--qwen-token-upstream URL] [--qwen-anthropic-upstream URL] [--openai-compatible name=URL] [--transcripts DIR] [--transcript-gcs-uri gs://bucket/prefix] [--transcript-gcs-sync-timeout 30m] [--transcript-local-retention 24h] [--transcript-max-local-bytes 2GiB]
   %[1]s supervise --worker-bin PATH [--addr 127.0.0.1:31415] [--control-socket /var/run/subrouter-supervisor.sock] [--upgrade-inhibit-file PATH] [--expect-proxy-protocol] [--drain-timeout 10m] [--worker-stop-grace 30s] [--worker-probe-interval 15s] [--worker-probe-timeout 10s] [--worker-probe-misses 3] [--claude-socket-yield-exits 3] -- [serve flags]
-  %[1]s standby [--state-dir ~/.subrouter] [--socket PATH] [--control-socket PATH] [--daemon-addr 127.0.0.1:31415] [--worker-config PATH] [--peers-file PATH] [--tailnet name=IP,...] [--hold 30s] [--policy-every 30m] [--check]
+  %[1]s standby [--state-dir ~/.subrouter] [--socket PATH] [--control-socket PATH] [--daemon-addr 127.0.0.1:31415] [--hold 30s] [--policy-every 30m] [--check]
                            stand in on the daemon's Claude socket while the supervisor does not hold it, and send turns to a box;
                            --check prints whether it would arm now, and changes nothing
   %[1]s relay --box https://HOST:PORT#FINGERPRINT [--box ...] --token-file FILE [--listen 127.0.0.1:31415]
@@ -153,7 +153,6 @@ Usage:
   %[1]s codex [codex args...]
   %[1]s install-daemon [--start=true]       macOS LaunchAgent
   %[1]s install-systemd [--start=true]      Linux systemd service
-  %[1]s install-launchd [--start=true]      macOS shared-server credentials
   %[1]s fingerprint                         print this box's public-listener TLS pin
   %[1]s drain|resume|drain-status [--socket PATH]
                                             on the daemon's machine, with no token: drain it (new

@@ -79,7 +79,7 @@ an ad-hoc signature has no Team ID and cannot satisfy the constraint.
 
 `serve` drains on SIGTERM: it stops accepting, finishes in-flight requests, and
 exits, bounded by `--shutdown-timeout` (default 10 minutes). In this fork that
-covers the `--public-addr` listener and the websocket turns in flight too; an
+covers the public listener and the websocket turns in flight too; an
 idle websocket is not waited for (`ops/PATCHES.md` §38). launchd is the
 shorter fuse. Without an explicit `ExitTimeOut` in the direct `install-daemon`
 plist, the escalation timeout is system-defined and may be shorter than
@@ -184,113 +184,6 @@ Socket activation keeps the listener open, so clients are never refused. It does
 not keep established connections alive: those descriptors belong to the worker
 being replaced. For agent traffic, where one turn is one long streaming
 response, that difference is a cancelled turn.
-
-## Legacy unsupervised handoff
-
-The following guarded path is only for installations that have not migrated yet. It still has a listener restart. New builds enter drain mode and wait for in-flight proxy requests on SIGTERM/SIGINT, but clients can see a connection gap because the worker owns the public listener.
-
-On macOS, use the new binary's `install-daemon` path so launchd re-registers the LaunchAgent. Modern launchd can attach launch constraints to the binary it bootstrapped; a plain `mv` plus `launchctl kickstart -k` can fail with `OS_REASON_CODESIGNING | Launch Constraint Violation`.
-
-> **This fork: upgrade the laptop with `ops/deploy/macos/deploy-laptop.sh <binary>`, not this recipe.** Under the supervisor it installs the build as the worker and upgrades through the control socket (see the banner). On a LaunchAgent that still runs `serve` directly, it stages beside the live binary, re-signs and renames, restarts the job (with a full bootout and bootstrap when a kickstart is not enough), probes real routes, and rolls back. It never re-renders the plist. `install-daemon` does re-render it: the recipe below resets `--addr`, `--transcripts`, the switch interval and the working directory to what it passes. Since PATCHES §37 it keeps the `EnvironmentVariables` keys it does not write (the remote pool, the Claude socket, reservations); before that it deleted them.
-
-Run from the Subrouter checkout:
-
-```bash
-set -euo pipefail
-
-bin="${SUBROUTER_BIN:-$HOME/bin/subrouter}"
-label="${SUBROUTER_LABEL:-ai.manaflow.subrouter}"
-service="gui/$(id -u)/$label"
-health_url="${SUBROUTER_HEALTH_URL:-http://127.0.0.1:31415/_subrouter/health}"
-backup="$bin.backup-$(date +%Y%m%d-%H%M%S)"
-next="$(mktemp "$bin.next.XXXXXX")"
-smoke_log="${TMPDIR:-/tmp}/subrouter-upgrade-smoke.log"
-
-rollback() {
-  if [ -x "$backup" ]; then
-    "$backup" install-daemon \
-      --addr 127.0.0.1:31415 \
-      --sr-switch-interval 10m \
-      --working-directory "$PWD"
-  fi
-}
-
-go build -ldflags=-linkmode=external -o "$next" ./cmd/subrouter
-chmod 0755 "$next"
-if command -v codesign >/dev/null 2>&1; then
-  codesign --force --sign - "$next" >/dev/null
-  codesign --verify --verbose=4 "$next"
-fi
-"$next" help >/dev/null
-curl -fsS "$health_url" >/dev/null
-
-rm -f "$smoke_log"
-"$next" serve --addr 127.0.0.1:31416 --fetch-usage=false --sr-switch-interval 0 >"$smoke_log" 2>&1 &
-smoke_pid="$!"
-smoke_ok=0
-for _ in $(seq 1 40); do
-  if curl -fsS http://127.0.0.1:31416/_subrouter/health >/dev/null; then
-    smoke_ok=1
-    break
-  fi
-  sleep 0.25
-done
-kill "$smoke_pid" >/dev/null 2>&1 || true
-wait "$smoke_pid" >/dev/null 2>&1 || true
-if [ "$smoke_ok" != 1 ]; then
-  cat "$smoke_log" >&2
-  exit 1
-fi
-
-before_pid="$(launchctl print "$service" | awk '/pid =/ {print $3; exit}')"
-before_sha="$(shasum -a 256 "$bin" | awk '{print $1}')"
-
-cp -p "$bin" "$backup"
-"$next" install-daemon \
-  --addr 127.0.0.1:31415 \
-  --sr-switch-interval 10m \
-  --working-directory "$PWD"
-
-ok=0
-for _ in $(seq 1 80); do
-  if curl -fsS "$health_url" >/tmp/subrouter-health.json; then
-    ok=1
-    break
-  fi
-  sleep 0.25
-done
-
-after_pid="$(launchctl print "$service" | awk '/pid =/ {print $3; exit}')"
-after_sha="$(shasum -a 256 "$bin" | awk '{print $1}')"
-
-printf 'before_pid=%s\nafter_pid=%s\nbefore_sha=%s\nafter_sha=%s\nbackup=%s\nhealth_ok=%s\n' \
-  "${before_pid:-missing}" "${after_pid:-missing}" "$before_sha" "$after_sha" "$backup" "$ok"
-cat /tmp/subrouter-health.json
-
-if [ "$ok" != 1 ]; then
-  rollback
-  exit 1
-fi
-if [ "${before_pid:-}" = "${after_pid:-}" ]; then
-  echo "subrouter pid did not change" >&2
-  rollback
-  exit 1
-fi
-```
-
-Rollback uses the printed backup path:
-
-```bash
-set -euo pipefail
-
-backup="<printed-backup-path>"
-
-"$backup" install-daemon \
-  --addr 127.0.0.1:31415 \
-  --sr-switch-interval 10m \
-  --working-directory "$(pwd)"
-curl -fsS http://127.0.0.1:31415/_subrouter/health
-```
 
 ## Rules
 

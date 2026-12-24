@@ -327,6 +327,17 @@ func cloudModeConfig() (broker.Config, error) {
 	return broker.LoadConfig(path)
 }
 
+// saveCredentialSource writes cloud.json, but begins none that would only say what a machine without one does anyway: a build
+// from before config.json does not start on a cloud.json that says `local` and has no token.
+func saveCredentialSource(path string, config broker.Config) error {
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) && config.CredentialSource == broker.CredentialSourceLocal {
+		if without, err := cloudModeConfig(); err == nil && without.CredentialSource == broker.CredentialSourceLocal {
+			return nil
+		}
+	}
+	return broker.SaveConfig(path, config)
+}
+
 // loadCloudConfigForLogin loads the cloud config for the commands that are
 // allowed to replace an unusable one. Recovery must never rotate the local
 // proxy secret behind the daemon's clients: a config that parses still holds
@@ -428,30 +439,6 @@ func backUpRecoveredConfig(path string) (string, bool) {
 	return backupPath, true
 }
 
-func cloudServerProxyToken(config broker.Config) string {
-	source := config.EffectiveCredentialSource()
-	if source != broker.CredentialSourceLocal && !config.TeamModeReady() {
-		return ""
-	}
-	return strings.TrimSpace(config.LocalProxyToken)
-}
-
-func cloudClientProxyToken(config broker.Config, targetBaseURL string) string {
-	if token, fromFile := clientToken(); fromFile {
-		if !loopbackEndpoint(targetBaseURL) || !sameEndpoint(targetBaseURL, localBaseURL()) {
-			return ""
-		}
-		return token
-	}
-	source := config.EffectiveCredentialSource()
-	if (source != broker.CredentialSourceLocal && !config.TeamModeReady()) ||
-		!loopbackEndpoint(targetBaseURL) ||
-		!sameEndpoint(targetBaseURL, localBaseURL()) {
-		return ""
-	}
-	return strings.TrimSpace(config.LocalProxyToken)
-}
-
 // resolveSetupCredentialSource picks the storage a setup run will use. An
 // explicit --storage always wins; an already-configured machine keeps whatever
 // it recorded; and a machine that has never been set up keeps its credentials on
@@ -550,14 +537,10 @@ func (r srRunner) cloudSetup(ctx context.Context, args []string) error {
 		return fmt.Errorf("hosted cmux requires login and a selected team; run 'sr login'")
 	}
 	config.CredentialSource = source
-	if err := broker.SaveConfig(path, config); err != nil {
+	if err := saveCredentialSource(path, config); err != nil {
 		return err
 	}
-	// Setup is the key ceremony: SaveConfig never mints a local proxy secret,
-	// so guarantee one here, before runSetup starts the daemon and writes the
-	// client configs that must carry it. Minting only when absent keeps a
-	// re-run of setup from rotating a secret the daemon already enforces.
-	if _, err := broker.EnsureLocalProxyToken(path); err != nil {
+	if err := beginWithToken(); err != nil {
 		return err
 	}
 	setupArgs := append([]string{}, forwarded...)
@@ -672,19 +655,7 @@ func (r srRunner) cloudLogout(ctx context.Context) error {
 	config.TenantKey = ""
 	config.TenantCapabilities = nil
 	config.CredentialSource = broker.CredentialSourceLocal
-	// Logout lands the machine on the enforcing local source, so it is a key
-	// ceremony like any other switch into local: a machine that logged in
-	// without ever running setup has no secret yet, and saving local+tokenless
-	// would leave an installed daemon refusing to start until 'sr setup'.
-	// Minting in the same write keeps the switch atomic.
-	if strings.TrimSpace(config.LocalProxyToken) == "" {
-		token, err := broker.NewLocalProxyToken()
-		if err != nil {
-			return err
-		}
-		config.LocalProxyToken = token
-	}
-	if err := broker.SaveConfig(path, config); err != nil {
+	if err := saveCredentialSource(path, config); err != nil {
 		return err
 	}
 	codexPath, err := writeCodexConfigForLocal()
@@ -894,151 +865,13 @@ func (r srRunner) cloudStorage(args []string) error {
 		}
 	}
 	config.CredentialSource = source
-	// Switching INTO a source the daemon enforces a token for is a key
-	// ceremony: mint one only if the machine has none. This includes the
-	// true-corruption recovery above, which then self-heals end to end — the
-	// new secret is written to the client configs below, the daemon restart
-	// picks it up, and the probe afterwards proves they agree. Minting BEFORE
-	// the save lands the source switch and the secret in one atomic write; a
-	// second write could fail and strand the file source-switched but
-	// tokenless, which the daemon then refuses to serve.
-	if (source == broker.CredentialSourceLocal || source == broker.CredentialSourceTeam) &&
-		strings.TrimSpace(config.LocalProxyToken) == "" {
-		token, err := broker.NewLocalProxyToken()
-		if err != nil {
-			return err
-		}
-		config.LocalProxyToken = token
-	}
-	if err := broker.SaveConfig(path, config); err != nil {
+	if err := saveCredentialSource(path, config); err != nil {
 		return err
 	}
 	if err := r.printCredentialSource(config); err != nil {
 		return err
 	}
-	// Codex needs no rewrite here: its config.toml carries only base URLs, and
-	// `sr codex` injects the current token from cloud.json at every launch.
-	// Claude Code is different — settings.json persists ANTHROPIC_AUTH_TOKEN,
-	// so a switch that changes which secret the daemon enforces would strand it
-	// on a stale token with no fallback (the proxy env overrides its login).
-	// Rewrite it only when it already routes through this machine's daemon;
-	// hijacking a settings.json that routes elsewhere (or does not exist) is
-	// setup's decision, not a storage switch's.
-	if cloudServerProxyToken(config) != "" && claudeSettingsRoutedThroughLocalDaemon() {
-		if _, err := writeClaudeProxyEnvForLocal(); err != nil {
-			return fmt.Errorf(
-				"credential storage switched, but rewriting Claude Code's proxy env failed: %w",
-				err,
-			)
-		}
-	}
-	restarted, err := restartInstalledDaemonReporting()
-	if err != nil {
-		return err
-	}
-	return r.verifyLocalProxyToken(config, restarted)
-}
-
-// verifyLocalProxyToken proves the daemon accepts the secret the client
-// configs were just given, so a mismatch is learned about now instead of at
-// every agent's next request. The probe is a HEAD to the proxy root: 204 means
-// authorized, 401 means rejected. It only runs against a daemon this command
-// just restarted, or an explicitly overridden local base URL — with neither
-// there is no daemon of ours to ask, and the next daemon start re-checks.
-func (r srRunner) verifyLocalProxyToken(config broker.Config, restarted bool) error {
-	token := cloudClientProxyToken(config, localBaseURL())
-	if token == "" {
-		return nil
-	}
-	overridden := strings.TrimSpace(os.Getenv("SUBROUTER_LOCAL_BASE_URL")) != ""
-	if !restarted && !overridden {
-		fmt.Fprintln(
-			r.out,
-			"note: no installed daemon to verify the local proxy secret against; the next daemon start checks it",
-		)
-		return nil
-	}
-	if r.client == nil {
-		return nil
-	}
-	target := codexProxyRootURL(localBaseURL())
-	// A daemon that was just kickstarted needs a moment to listen again;
-	// without a restart there is nothing to wait for.
-	deadline := time.Now()
-	if restarted {
-		deadline = deadline.Add(3 * time.Second)
-	}
-	var response *http.Response
-	for {
-		request, err := http.NewRequest(http.MethodHead, target, nil)
-		if err != nil {
-			return err
-		}
-		request.Header.Set("Authorization", "Bearer "+token)
-		var doErr error
-		response, doErr = r.client.Do(request)
-		if doErr == nil {
-			break
-		}
-		if !time.Now().Before(deadline) {
-			fmt.Fprintf(
-				r.out,
-				"note: could not reach the local daemon at %s to verify the proxy secret (%v); skipped\n",
-				target,
-				doErr,
-			)
-			return nil
-		}
-		time.Sleep(250 * time.Millisecond)
-	}
-	defer response.Body.Close()
-	switch response.StatusCode {
-	case http.StatusNoContent:
-		fmt.Fprintf(r.out, "Local proxy secret verified against the daemon at %s.\n", target)
-		return nil
-	case http.StatusUnauthorized:
-		// Not returned as an error: the config writes above are complete and
-		// mutually consistent, and a daemon running with
-		// --require-session-leases rejects this probe even when the secret
-		// matches, so a hard failure here would falsely fail healthy machines.
-		// The warning is the point — the user learns now, with the repair
-		// commands in hand, instead of at the next 401ing agent request.
-		program := r.programOrSubrouter()
-		fmt.Fprintf(
-			r.errOut,
-			"WARNING: the daemon at %s rejected the local proxy secret that was just configured (HTTP 401).\n"+
-				"If the daemon requires session leases, this probe is always rejected and this may be a false alarm.\n"+
-				"Otherwise the running daemon is enforcing a DIFFERENT secret than %s holds, and every\n"+
-				"Codex and Claude Code request through it will fail until they agree. To repair, run:\n"+
-				"  %s daemon restart\n"+
-				"and if the warning persists:\n"+
-				"  %s setup\n",
-			target,
-			describeCloudConfigPath(),
-			program,
-			program,
-		)
-		return nil
-	default:
-		fmt.Fprintf(
-			r.out,
-			"note: unexpected status %d verifying the local proxy secret against %s; run '%s doctor' if agents cannot connect\n",
-			response.StatusCode,
-			target,
-			r.programOrSubrouter(),
-		)
-		return nil
-	}
-}
-
-// describeCloudConfigPath names the cloud config for messages without letting
-// a path-resolution error mask the warning it appears in.
-func describeCloudConfigPath() string {
-	path, err := broker.DefaultConfigPath()
-	if err != nil {
-		return "the cmux.com config"
-	}
-	return path
+	return restartInstalledDaemon()
 }
 
 func (r srRunner) printCredentialSource(config broker.Config) error {
@@ -2113,31 +1946,12 @@ func restartInstalledDaemon() error {
 	return restartInstalledDaemonWith(controller, err)
 }
 
-// restartInstalledDaemonReporting also reports whether a daemon was actually
-// restarted, so callers can decide whether there is a fresh daemon worth
-// probing for token agreement.
-func restartInstalledDaemonReporting() (bool, error) {
-	controller, err := newServiceController()
-	return restartInstalledDaemonWithReport(controller, err)
-}
-
-func restartInstalledDaemonWith(
-	controller serviceController,
-	controllerErr error,
-) error {
-	_, err := restartInstalledDaemonWithReport(controller, controllerErr)
-	return err
-}
-
-func restartInstalledDaemonWithReport(
-	controller serviceController,
-	controllerErr error,
-) (bool, error) {
+func restartInstalledDaemonWith(controller serviceController, controllerErr error) error {
 	if controllerErr != nil || controller == nil || !controller.installed() {
-		return false, nil
+		return nil
 	}
 	if err := controller.restart(); err != nil {
-		return false, fmt.Errorf("restart local daemon: %w", err)
+		return fmt.Errorf("restart local daemon: %w", err)
 	}
-	return true, nil
+	return nil
 }

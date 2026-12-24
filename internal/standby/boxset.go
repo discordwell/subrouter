@@ -1,17 +1,16 @@
 package standby
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
-	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -39,14 +38,7 @@ const (
 	tokenDir          = "standby-tokens"
 )
 
-// The Tailscale ranges, as the daemon checks SUBROUTER_PEER_TAILNET
-// (internal/proxy/remote_pool_tailnet.go).
-var (
-	tailscaleIPv4 = netip.MustParsePrefix("100.64.0.0/10")
-	tailscaleIPv6 = netip.MustParsePrefix("fd7a:115c:a1e0::/48")
-)
-
-// State is a word in the stand-in's status: a box's, or the peers file's.
+// State is a word in the stand-in's status: a box's, or config.json's.
 type State string
 
 const (
@@ -54,12 +46,12 @@ const (
 	StateOK          State = "ok"          // its last answer showed it takes the token
 	StateRefused     State = "refused"     // its last token test was a 401: it refuses the token
 	StateUnreachable State = "unreachable" // every address failed before a request was sent
-	// The token file, or the peers file, cannot be used.
+	// The token file, or config.json, cannot be used.
 	StateFileMissing    State = "file_missing"
 	StateFileMode       State = "file_mode" // group or others can read it
 	StateFileUnreadable State = "file_unreadable"
 	StateFileMalformed  State = "file_malformed"
-	// The peers-file entry cannot make a pinned https box.
+	// The box's record cannot make a pinned https box.
 	StateBoxInvalid State = "box_invalid"
 )
 
@@ -80,23 +72,17 @@ func (s State) tier() int {
 
 // Config names the daemon's files the box set reads.
 type Config struct {
-	// PeersFile is the daemon's SUBROUTER_REMOTE_POOLS_FILE, read for each
-	// box's name, URL and certificate pin. Its tokens are the daemon's peer
-	// link credentials and are never used.
-	PeersFile string
-	// Tailnet is the daemon's SUBROUTER_PEER_TAILNET (name=IP,...): an
-	// address to try before a box's URL. A value the daemon would ignore is
-	// ignored.
-	Tailnet string
-	// StateDir is the daemon's state folder. The set reads standby-tokens/<box>
-	// and the peer-holds files there, and never writes to it.
+	// StateDir is the daemon's state folder. The set reads config.json there
+	// for each box's name, addresses and pin, standby-tokens/<box> and the
+	// peer-holds files, and never writes to it. The tokens in config.json are
+	// the daemon's own and are never used.
 	StateDir string
 	Logger   *slog.Logger
 	// Zero is 2 s and 10 minutes.
 	ReloadEvery, TestEvery time.Duration
 }
 
-// Set is the boxes the stand-in may use: the peers file's boxes that have a
+// Set is the boxes the stand-in may use: the boxes of config.json that have a
 // stand-in token, each with its last test or request result. It is the
 // handler's Boxes.
 type Set struct {
@@ -104,10 +90,9 @@ type Set struct {
 	logger   *slog.Logger
 	sweeping atomic.Bool
 
-	// reloading serializes reloads; peers, tailnet and logged belong to it.
+	// reloading serializes reloads; peers and logged belong to it.
 	reloading sync.Mutex
 	peers     []peer
-	tailnet   string
 	logged    map[string]string
 
 	mu        sync.Mutex
@@ -117,14 +102,16 @@ type Set struct {
 	holds     map[string]string // session key: the name of the box that holds it
 }
 
-type peer struct{ name, url, pin string }
+type peer struct {
+	name, url, pin string
+	tailnet        string // https://<tailnet IP>:<port>, or ""
+}
 
 // entry is what one box is built from. Equal entries build the same box, so
 // a reload that changes nothing keeps each box, its connections and its
 // result.
 type entry struct {
 	peer
-	tailnet string // https://<tailnet IP>:<port>, or ""
 	token   string
 	problem State
 }
@@ -149,11 +136,11 @@ func (a *address) failed(now time.Time) bool {
 	return !a.failedAt.IsZero() && now.Sub(a.failedAt) < addressCooldown
 }
 
-// NewSet loads the box set once. A peers file that does not load yet is not an
+// NewSet loads the box set once. A config.json that does not load yet is not an
 // error: the set is empty, its status says why, and Run keeps reading.
 func NewSet(cfg Config) (*Set, error) {
-	if strings.TrimSpace(cfg.PeersFile) == "" || strings.TrimSpace(cfg.StateDir) == "" {
-		return nil, errors.New("standby: the box set needs the peers file and the state folder")
+	if strings.TrimSpace(cfg.StateDir) == "" {
+		return nil, errors.New("standby: the box set needs the state folder")
 	}
 	if cfg.ReloadEvery <= 0 {
 		cfg.ReloadEvery = defaultReloadEvery
@@ -392,10 +379,10 @@ type BoxStatus struct {
 
 // Status is the box set as a status body shows it.
 type Status struct {
-	// PeersFile is ok, or the word for why the peers file last failed to
-	// load (file_missing, file_mode, file_unreadable or file_malformed); the
-	// log has the loader's own message. The set keeps the boxes of the last
-	// file that loaded.
+	// PeersFile is ok, or the word for why config.json last failed to load
+	// (file_missing, file_mode, file_unreadable or file_malformed); the log
+	// has the loader's own message. The set keeps the boxes of the last file
+	// that loaded.
 	PeersFile State       `json:"peers_file"`
 	Boxes     []BoxStatus `json:"boxes"`
 }
@@ -410,45 +397,33 @@ func (s *Set) Status() Status {
 	return status
 }
 
-// reload reads the peers file, the tailnet addresses, every box's token file
-// and the peer-holds files, and keeps each box whose entry did not change.
+// reload reads config.json, every box's token file and the peer-holds files,
+// and keeps each box whose entry did not change.
 func (s *Set) reload() {
 	s.reloading.Lock()
 	defer s.reloading.Unlock()
 	peersFile, peersErr := StateOK, ""
-	path := config.InPlaceOf(s.cfg.PeersFile, s.cfg.StateDir)
-	file, err := proxy.ReadRemotePeersFile(path)
-	var pools []*proxy.RemotePool
-	if err == nil {
-		pools, err = file.Pools()
+	settings, _, broken, err := config.Load(s.cfg.StateDir) // it writes nothing
+	if why := cmp.Or(broken, err); why != nil {
+		peersFile, peersErr = peersFileState(config.PathIn(s.cfg.StateDir)), why.Error()
+	} else if !config.Exists(s.cfg.StateDir) {
+		peersFile, peersErr = StateFileMissing, config.PathIn(s.cfg.StateDir)+" is not there"
 	}
-	if err != nil {
-		peersFile, peersErr = peersFileState(path), err.Error()
-	} else {
-		s.tailnet = file.TailnetOr(s.cfg.Tailnet)
-		// Only the name, URL and pin are kept: the peer tokens go no further.
-		s.peers = make([]peer, 0, len(pools))
-		for _, pool := range pools {
-			s.peers = append(s.peers, peer{name: pool.Name, url: pool.URL.String(), pin: pool.Fingerprint})
+	if peersFile == StateOK || len(s.peers) == 0 {
+		// Only the name, the addresses and the pin are kept: the daemon's tokens go no further.
+		s.peers = nil
+		for _, box := range proxy.BoxesForTurns(settings) {
+			s.peers = append(s.peers, peer{name: box.Name, url: box.Address, pin: box.Pin, tailnet: nearURL(box)})
 		}
-	}
-	tailnet, err := parseTailnet(s.tailnet, s.peers)
-	tailnetErr := ""
-	if err != nil {
-		tailnet, tailnetErr = nil, err.Error()+"; every box dials its URL"
 	}
 	entries := make([]entry, 0, len(s.peers))
 	for _, p := range s.peers {
 		e := entry{peer: p}
-		if hostport := tailnet[p.name]; hostport != "" {
-			e.tailnet = "https://" + hostport
-		}
 		e.token, e.problem = readToken(filepath.Join(s.cfg.StateDir, tokenDir, p.name))
 		entries = append(entries, e)
 	}
 	holds := readHolds(s.cfg.StateDir, s.peers)
-	s.note("the peers file did not load", peersErr)
-	s.note("SUBROUTER_PEER_TAILNET is ignored", tailnetErr)
+	s.note("config.json did not load", peersErr)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -500,7 +475,7 @@ func (s *Set) build(e entry) *member {
 		box, err := NewBox(t.name, t.url, e.token, e.pin)
 		if err != nil {
 			m.addresses, m.result = nil, StateBoxInvalid
-			s.logger.Warn("standby: the box's peers-file entry cannot make a pinned https box", "box", e.name, "error", err)
+			s.logger.Warn("standby: the box's record cannot make a pinned https box", "box", e.name, "error", err)
 			return m
 		}
 		m.addresses = append(m.addresses, &address{box: box, member: m})
@@ -524,7 +499,7 @@ func fileState(path string) (fs.FileInfo, State) {
 	return info, ""
 }
 
-// peersFileState is the word for a peers file the daemon's loader refused.
+// peersFileState is the word for a config.json that the daemon refused too.
 func peersFileState(path string) State {
 	if _, problem := fileState(path); problem != "" {
 		return problem
@@ -586,50 +561,11 @@ func readHolds(stateDir string, peers []peer) map[string]string {
 	return holds
 }
 
-// parseTailnet reads SUBROUTER_PEER_TAILNET by the daemon's rules
-// (parsePeerTailnet): name=IP entries, each naming a box once, each IP a
-// Tailscale address, no two boxes on one IP and port. As the daemon does, it
-// refuses the whole value when one entry breaks a rule.
-func parseTailnet(raw string, peers []peer) (map[string]string, error) {
-	byName := map[string]peer{}
-	for _, p := range peers {
-		byName[strings.ToLower(p.name)] = p
+// nearURL is the box's Tailscale address, "" without one.
+func nearURL(box config.Box) string {
+	base, err := url.Parse(box.Address)
+	if err != nil || box.Near == "" {
+		return ""
 	}
-	out := map[string]string{}
-	owners := map[string]bool{}
-	for i, item := range strings.Split(raw, ",") {
-		if strings.TrimSpace(item) == "" {
-			continue
-		}
-		name, ip, ok := strings.Cut(item, "=")
-		if !ok {
-			return nil, fmt.Errorf("entry %d is not name=IP", i+1)
-		}
-		p, known := byName[strings.ToLower(strings.TrimSpace(name))]
-		if !known {
-			return nil, fmt.Errorf("entry %d names no box in the peers file", i+1)
-		}
-		if out[p.name] != "" {
-			return nil, fmt.Errorf("entry %d (%s) names a box an earlier entry named", i+1, p.name)
-		}
-		addr, err := netip.ParseAddr(strings.TrimSpace(ip))
-		if err != nil || !(tailscaleIPv4.Contains(addr) || tailscaleIPv6.Contains(addr)) {
-			return nil, fmt.Errorf("entry %d (%s) is not a Tailscale IP", i+1, p.name)
-		}
-		base, err := url.Parse(p.url)
-		if err != nil {
-			return nil, fmt.Errorf("entry %d (%s): the box's URL does not parse", i+1, p.name)
-		}
-		port := base.Port()
-		if port == "" {
-			port = "443"
-		}
-		hostport := net.JoinHostPort(addr.String(), port)
-		if owners[hostport] {
-			return nil, fmt.Errorf("entry %d (%s) gives an IP and port an earlier entry gave", i+1, p.name)
-		}
-		owners[hostport] = true
-		out[p.name] = hostport
-	}
-	return out, nil
+	return "https://" + net.JoinHostPort(box.Near, cmp.Or(base.Port(), "443"))
 }

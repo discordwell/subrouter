@@ -41,16 +41,15 @@ case "${1:-}" in
     echo "$3 srk_$3-of-$$" >> "$f"; echo "srk_$3-of-$$" ;;
   codex) echo '{"ok":true,"accounts_requiring_migration":0}' ;;
   install-systemd)
-    shift; addr=""; extra=""; keep=1; f="$BOX_ROOT/etc/default/subrouter"
-    while [ $# -gt 0 ]; do case "$1" in --addr) addr=$2; shift 2 ;; --extra-args) extra=$2; keep=0; shift 2 ;; *) shift ;; esac; done
-    [ "$keep" = 0 ] || extra=$(sed -n 's/^SUBROUTER_EXTRA_ARGS="\(.*\)"$/\1/p' "$f" 2>/dev/null)
-    read -r admin; read -r import; read -r proxy
-    mkdir -p "$BOX_ROOT/etc/default" "$BOX_ROOT/etc/systemd/system" "$BOX_ROOT/var/lib/subrouter" "$BOX_ROOT/var/log/subrouter"
-    printf 'SUBROUTER_ADDR=%s\nSUBROUTER_ADMIN_TOKEN=%s\nSUBROUTER_ACCOUNT_IMPORT_TOKEN=%s\nSUBROUTER_PROXY_TOKEN=%s\nSUBROUTER_EXTRA_ARGS="%s"\n' \
-      "$addr" "$admin" "$import" "$proxy" "$extra" > "$f"
+    shift; addr=127.0.0.1:31415; start=1; f="$BOX_ROOT/etc/default/subrouter"; state="$BOX_ROOT/var/lib/subrouter"
+    while [ $# -gt 0 ]; do case "$1" in --addr) addr=$2; shift 2 ;; --start=false) start=0; shift ;; --dry-run) exit 0 ;; *) shift ;; esac; done
+    mkdir -p "$BOX_ROOT/etc/default" "$BOX_ROOT/etc/systemd/system" "$state" "$BOX_ROOT/var/log/subrouter"
+    [ -e "$state/config.json" ] || echo '{}' > "$state/config.json"
+    printf 'SUBROUTER_ADDR=%s\n' "$addr" > "$f"
     printf '[Service]\nExecStart=/usr/local/bin/subrouter serve\n' > "$BOX_ROOT/etc/systemd/system/subrouter.service"
     printf '[Socket]\nListenStream=%s\n' "$addr" > "$BOX_ROOT/etc/systemd/system/subrouter.socket"
-    systemctl daemon-reload; systemctl enable subrouter.socket subrouter.service; systemctl restart subrouter.service ;;
+    systemctl daemon-reload; [ "$start" = 0 ] || { systemctl enable subrouter.socket subrouter.service; systemctl restart subrouter.service; } ;;
+  config) [ "$2 $3" != "set public_listen" ] || printf '{\n  "public_listen": "%s"\n}\n' "$4" > "$SUBROUTER_STATE_DIR/config.json" ;;
 esac
 '''.replace("PIN", PIN)
 
@@ -518,11 +517,11 @@ class World:
         elif "/_subrouter/" in url:
             address, port, path = re.match(r"https?://([^:/]+):(\d+)/_subrouter/(.*)", url).groups()
             name = self.at(address, int(port))
-            settings = slurp(self.root(name) + "/etc/default/subrouter") if name else ""
-            if name and self.serves(name) and (port == "31415" or "--public-addr" in settings):
+            settings = slurp(self.root(name) + "/var/lib/subrouter/config.json") if name else ""
+            if name and self.serves(name) and (port == "31415" or "public_listen" in settings):
                 code, body = ("200", '{\n  "ok": true\n}') if path == "health" else ("404", "404 page not found")
                 if port == "31415" and path == "accounts":
-                    admin = "Authorization: Bearer " + re.search(r"^SUBROUTER_ADMIN_TOKEN=(.*)$", settings, re.M).group(1)
+                    admin = "Authorization: Bearer " + (re.search(r"^laptop-commands (\S+)$", slurp(self.root(name) + "/var/lib/subrouter/access-tokens"), re.M) or [0, "none"])[1]
                     given = sys.stdin.read().strip() if "@-" in args else args[args.index("-H") + 1] if "-H" in args else ""
                     code, body = ("200", json.dumps([{"id": "work", "provider": "claude", "label": "work"}] if self.login(name)[1] else [])) if given == admin else ("401", "unauthorized")
         if "-o" not in args and body:
@@ -593,7 +592,7 @@ class World:
         if self.serves(self.here):
             settings = slurp(self.root() + "/etc/default/subrouter")
             lines.append((re.search(r"^SUBROUTER_ADDR=(.*)$", settings, re.M).group(1), "subrouter"))
-            lines += [("*:" + p, "subrouter") for p in re.findall(r"--public-addr \S+:(\d+)", settings)]
+            lines += [("*:" + p, "subrouter") for p in re.findall(r'"public_listen": "[^"]*:(\d+)"', slurp(self.root() + "/var/lib/subrouter/config.json"))]
         if os.path.isdir(self.root() + "/etc/nginx"):
             lines.append(("0.0.0.0:443", "nginx"))
         for address, who in lines:

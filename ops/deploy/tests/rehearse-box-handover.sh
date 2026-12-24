@@ -8,6 +8,8 @@
 # one from before §151.3, and <new> is from this tree. The container is Ubuntu 24.04 with systemd, as a box
 # is, set up by <old>'s install-systemd on 127.0.0.1:31415 and 0.0.0.0:31416,
 # with one made-up Codex account and a made-up provider. It reaches no network.
+# <old> may be from before config.json and go by its environment. The box has the
+# file beside it, as each box has since its settings were moved there.
 #
 # Eight clients ask both listeners on new connections throughout, and a turn
 # that is refused is sent again after 20 ms. Beside them each deploy meets one
@@ -25,7 +27,9 @@
 #   4. back      PLAIN=1, and an old build
 #   5. the rest  an edited environment, a killed worker, a reboot
 #   6. tokens    a box whose environment has no shared token any more
-#   7. the file  sr config import on a worker of <new> under the supervisor of <old>, back to <old>, and forth
+#   7. the file  a worker of <new> under the supervisor of <old>, a restart, back to <old>, and forth
+#   8. the door  bootstrap.sh closes the public address, and opens it again
+#   9. a stop    of a box whose worker opened that address itself
 # One PASS or FAIL per check, and one REHEARSAL line. KEEP=1 keeps the container.
 set -uo pipefail
 [ $# = 2 ] || { sed -n '2,8p' "$0" >&2; exit 2; }
@@ -77,13 +81,17 @@ printf "%s\n" admin-token import-token proxy-token | ./sr install-systemd --addr
   --extra-args "--public-addr 0.0.0.0:31416 --codex-upstream http://127.0.0.1:9000/backend-api/codex --fetch-usage=false --public-rate-limit observe"
 printf "%s\n" SUBROUTER_PUBLIC_ADMIN=1 SUBROUTER_STUCK_AFTER=20s SUBROUTER_SELF_START_WEEK=0 HTTPS_PROXY=http://127.0.0.1:1 >> /etc/default/subrouter
 python3 box.py account /var/lib/subrouter/codex/accounts
-echo "{\"limit\": 50}" > /var/lib/subrouter/admission.json
-chown -R subrouter:subrouter /var/lib/subrouter && chmod 600 /var/lib/subrouter/codex/accounts/*.json
+printf "{\n  \"public_listen\": \"0.0.0.0:31416\",\n  \"public_admin\": true,\n  \"turns\": 50\n}\n" > /var/lib/subrouter/config.json
+chown -R subrouter:subrouter /var/lib/subrouter && chmod 600 /var/lib/subrouter/codex/accounts/*.json /var/lib/subrouter/config.json
 systemd-run -q --unit=provider python3 /root/box.py upstream
 systemctl enable -q subrouter.socket subrouter.service && systemctl start subrouter.socket subrouter.service
 ' || { echo "the box could not be set up"; exit 2; }
 until_true 60 'curl -fs -m 2 http://127.0.0.1:31415/_subrouter/health && curl -fsk -m 2 https://127.0.0.1:31416/_subrouter/health' ||
   { sh_box 'journalctl -u subrouter -n 30 --no-pager'; echo "the old build never served"; exit 2; }
+
+# The clients have a token of their own, as the laptop and the other box have.
+sh_box '/root/old token mint clients --role peer --sessions /var/lib/subrouter/sessions.json | grep -o "srk_[^ ]*" > /tmp/turns-token
+  chown subrouter:subrouter /var/lib/subrouter/access-tokens.json; [ -s /tmp/turns-token ]' || { echo "no token for the clients"; exit 2; }
 
 shape() { sh_box 'curl -fs --unix-socket /var/lib/subrouter/supervisor.sock http://x/_subrouter/supervisor-status >/dev/null && echo supervised || echo plain'; }
 runs() { # build -> it is the installed one, and the one that serves
@@ -257,7 +265,7 @@ check "the new build is asked over control.sock" said "asked by control.sock -> 
 check "a peer's token opens the public listener" said "usage-status . a peer token -> 200"
 sh_box '. /etc/default/subrouter; sudo -u subrouter /usr/local/bin/subrouter token list --sessions "$SUBROUTER_SESSIONS"' > "$T/tokens" 2>&1
 check "each deploy revoked its own" sh -c 'grep -q "deploy-check.*revoked" "$1" && ! grep deploy-check "$1" | grep -v revoked' sh "$T/tokens"
-check "root's own commands find the service's daemon" sh_box 'cd /root && env -i HOME=/root PATH="$PATH" /usr/local/bin/subrouter config | grep -E "^public_listen +0.0.0.0:31416 +--public-addr"'
+check "root's own commands find the service's daemon" sh_box 'cd /root && env -i HOME=/root PATH="$PATH" /usr/local/bin/subrouter config | grep -E "^public_listen +0.0.0.0:31416 +config.json"'
 check "another user's do not" sh_box 'cd / && ! sudo -u deployer curl -fs -m 5 --unix-socket /var/lib/subrouter/control.sock http://x/_subrouter/health'
 deploy old > "$T/deploy.log" 2>&1; RC=$?
 check "a build from before control.sock is refused there" said "is from before control.sock, so step 6 could not check"
@@ -273,25 +281,10 @@ PY
 check "both deploys say OK" rc 0
 [ "$OLD_SHAPE" = plain ] || check "the supervisor is the old build" sh_box '[ "$(sha256sum < /proc/$(systemctl show subrouter -p MainPID --value)/exe)" = "$(sha256sum < /root/old)" ]'
 SINCE=$(sh_box 'date +%s')
-as_root() { sh_box "cd /root && env -i HOME=/root PATH=\"\$PATH\" /usr/local/bin/subrouter $*"; }
-# Not access-tokens.json: each deploy mints a token of its own there and revokes it.
-old_places() { sh_box 'cd /var/lib/subrouter && sha256sum /etc/default/subrouter admission.json && stat -c "%U %a" /etc/default/subrouter admission.json'; }
-as_root config import --write > "$T/import" 2>&1
-check "the import stops while nobody has a token for the public address" grep -q -- "--role peer" "$T/import"
-sh_box 'sudo -u subrouter /usr/local/bin/subrouter token mint laptop --role peer --sessions /var/lib/subrouter/sessions.json >/dev/null'
-old_places > "$T/places"
-as_root config import > "$T/import" 2>&1
-check "it shows each setting and its place, and writes nothing" sh -c 'grep -Eq "^turns +50 +admission.json" "$1" && grep -q "Nothing was written" "$1" && ! grep -Eq "(proxy|admin|import)-token" "$1"' sh "$T/import"
-check "so there is no file" sh_box '[ ! -e /var/lib/subrouter/config.json ]'
-as_root config import --write > "$T/import" 2>&1 || cat "$T/import"
-check "with --write there is one, of the service's user" sh_box '[ "$(stat -c "%U %a" /var/lib/subrouter/config.json)" = "subrouter 600" ]'
-same_places() { old_places | cmp -s - "$T/places"; }
-check "and the places from before are as they were" same_places
-sh_box 'systemctl reload subrouter'
 serves_file() { sh_box 'cd /root && env -i HOME=/root PATH="$PATH" /usr/local/bin/subrouter config | grep -E "^public_listen +0.0.0.0:31416 +config.json"'; }
-no_alarm() { ! sh_box "journalctl -u subrouter --since @$SINCE --no-pager -o cat | grep -E 'is not opened|says something else|address already in use'"; }
+no_alarm() { ! sh_box "journalctl -u subrouter --since @$SINCE --no-pager -o cat | grep -E 'is not opened|address already in use'"; }
 check "the new worker goes by the file" until_true 20 'cd /root && env -i HOME=/root PATH="$PATH" /usr/local/bin/subrouter config | grep -E "^public_listen +0.0.0.0:31416 +config.json"'
-check "it reports no disagreement that is none" no_alarm
+check "with no false alarm" no_alarm
 sh_box 'systemctl restart subrouter'
 check "the box comes up on the file" until_true 90 'curl -fs -m 2 http://127.0.0.1:31415/_subrouter/health && curl -fsk -m 2 https://127.0.0.1:31416/_subrouter/health'
 check "and goes by it" serves_file
@@ -299,10 +292,46 @@ check "with no false alarm either" no_alarm
 deploy old > "$T/deploy.log" 2>&1; RC=$?
 check "the old build goes back with its binary alone" said "DEPLOY OK"
 check "and serves" runs old
-check "and is what the box had" same_places
 deploy new > "$T/deploy.log" 2>&1; RC=$?
 check "forth again" said "DEPLOY OK"
 check "by the file" serves_file
+
+sh_box 'mkdir -p /root/away; mv /var/lib/subrouter/config.json /root/away/'
+deploy new2 > "$T/deploy.log" 2>&1; RC=$?
+check "without the file a deploy goes by its good copy" said "DEPLOY OK"
+check "and the new worker too" until_true 20 'cd /root && env -i HOME=/root PATH="$PATH" /usr/local/bin/subrouter config | grep -E "^public_listen +0.0.0.0:31416"'
+sh_box 'mv /var/lib/subrouter/config.last-good.json /root/away/'
+deploy new > "$T/deploy.log" 2>&1; RC=$?
+check "without both a deploy changes nothing" said "Nothing was changed"
+check "and the build that runs goes on" runs new2
+sh_box 'mv /root/away/config.* /var/lib/subrouter/'
+
+echo "== 8. bootstrap.sh closes the public address, which the service's arguments open"
+docker cp -q "$HERE/../lightsail/bootstrap.sh" "$NAME:/root/bootstrap.sh"
+sh_box 'printf "#!/bin/sh\n[ \"\$1\" != ip ] || echo 127.0.0.1\n" > /usr/local/bin/tailscale; chmod 755 /usr/local/bin/tailscale'
+bootstrap() { in_box env SUBROUTER_PUBLIC_PORT="$1" bash /root/bootstrap.sh /root/new > "$T/deploy.log" 2>&1; RC=$?; }
+answers() { sh_box "curl -sk -o /dev/null -m 5 https://127.0.0.1:$1/_subrouter/health"; }
+check "it is open" answers 31416
+bootstrap off
+check "SUBROUTER_PUBLIC_PORT=off ends well" rc 0
+check "and nobody answers there any more" sh_box '! curl -sk -o /dev/null -m 5 https://127.0.0.1:31416/_subrouter/health'
+bootstrap 31416
+check "SUBROUTER_PUBLIC_PORT=31416 opens it again" rc 0
+check "and it answers" answers 31416
+
+# The worker has opened that address itself now, as on each box that bootstrap.sh makes, and its connections are none of the
+# supervisor's. The reboot of 5d took the made-up provider and the clients' token along.
+sh_box 'systemctl reset-failed provider 2>/dev/null; systemd-run -q --unit=provider python3 /root/box.py upstream
+  sudo -u subrouter /usr/local/bin/subrouter token mint clients-again --role peer --sessions /var/lib/subrouter/sessions.json | grep -o "srk_[^ ]*" > /tmp/turns-token; [ -s /tmp/turns-token ]' ||
+  { echo "no provider or no token for step 9"; FAILS=$((FAILS + 1)); }
+BEGAN=$SECONDS
+step "9. a stop keeps to its limit on such a box: PLAIN=1" deploy new2 PLAIN=1 DRAIN_GRACE_SECONDS=30
+TOOK=$((SECONDS - BEGAN)); echo "  it took ${TOOK}s"
+check "the deploy says OK" said "DEPLOY OK"
+check "the box is plain" shaped plain
+check "it ended soon after its 30 s, and not with the unit's 10 minutes" [ "$TOOK" -lt 180 ]
+finish_streams
+check "while a turn ran on the address that the worker opened" held "31416 stream" 'r.get("status") == 200 and r["parts"] > 10'
 
 [ "$FAILS" = 0 ] && echo "REHEARSAL PASSED" || echo "REHEARSAL FAILED: $FAILS check(s)"
 [ "$FAILS" = 0 ]

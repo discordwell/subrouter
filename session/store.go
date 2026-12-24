@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/fsutil"
+	"github.com/discordwell/subrouter/internal/storepath"
 )
 
 // MaxRetainedAssignments bounds the on-disk and HTTP-visible routing history.
@@ -670,13 +671,7 @@ func (s *Store) pruneLocked() {
 	s.crowded = len(s.data.rows) > MaxRetainedAssignments
 }
 
-func DefaultStorePath() string {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return ".subrouter/sessions.json"
-	}
-	return filepath.Join(home, ".subrouter", "sessions.json")
-}
+func DefaultStorePath() string { return filepath.Join(storepath.StateDir(), "sessions.json") }
 
 func ScopedSessionKey(agentType, sessionID string) string {
 	normalizedAgent := NormalizeAgentType(agentType)

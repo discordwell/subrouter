@@ -2,7 +2,7 @@
 # Move the laptop LaunchAgent from `subrouter serve` to `subrouter supervise`,
 # once, and back.
 #
-#   activate-laptop-supervisor.sh <build> [--peer-tailnet <name>=<ip>[,...]] [--wait-quiet [seconds]] [--dry-run]
+#   activate-laptop-supervisor.sh <build> [--wait-quiet [seconds]] [--dry-run]
 #   activate-laptop-supervisor.sh --rollback [--backup <dir>]
 #
 # Every run reports the open websocket turns from the daemon's drain socket;
@@ -11,8 +11,8 @@
 # --dry-run prints the supervised plist, the worker config and the diff
 # against the live plist, and changes nothing. A job that already runs
 # supervise is left alone. --rollback writes a plain-serve plist derived from
-# the current supervised plist and its worker config, so later edits and
-# SUBROUTER_PEER_TAILNET survive, and keeps the current worker binary. It
+# the current supervised plist and its worker config, so later edits
+# survive, and keeps the current worker binary. It
 # prints how that plist differs from the one in the newest activation backup
 # (or --backup <dir>), puts the backup's worker config back, and removes the
 # supervisor binary when the activation created it. That is a supervisor
@@ -54,16 +54,14 @@ PLIST_LEFT=4
 STAMP=$(date +%Y%m%d-%H%M%S)
 
 usage() {
-    echo "usage: $(basename "$0") <build> [--peer-tailnet <name>=<ip>[,...]] [--wait-quiet [seconds]] [--dry-run]" >&2
+    echo "usage: $(basename "$0") <build> [--wait-quiet [seconds]] [--dry-run]" >&2
     echo "       $(basename "$0") --rollback [--backup <dir>]" >&2
     exit 1
 }
 
-BUILD=""; TAILNET=""; DRY=0; WAIT_QUIET=""; ROLLBACK=0; FROM=""
+BUILD=""; DRY=0; WAIT_QUIET=""; ROLLBACK=0; FROM=""
 while [ $# -gt 0 ]; do
     case "$1" in
-        --peer-tailnet) [ $# -ge 2 ] || usage; TAILNET="$2"; shift 2 ;;
-        --peer-tailnet=*) TAILNET="${1#*=}"; shift ;;
         --dry-run) DRY=1; shift ;;
         --wait-quiet)
             WAIT_QUIET=600; shift
@@ -82,9 +80,9 @@ fail() { echo "ACTIVATION FAILED: $*" >&2; }
 
 render() {
     python3 - "$1" "$2" "$3" "$SUPERVISOR_BIN" "$WORKER_BIN" "$CONTROL_SOCKET" "$WORKER_CONFIG" \
-        "$READY" "$STOP_GRACE" "$DRAIN_TIMEOUT" "$TAILNET" "${SUBROUTER_ADDR:-127.0.0.1:31415}" <<'PY'
+        "$READY" "$STOP_GRACE" "$DRAIN_TIMEOUT" "${SUBROUTER_ADDR:-127.0.0.1:31415}" <<'PY'
 import json, plistlib, sys
-live, out_plist, out_config, sup, worker, control, config_path, ready, grace, drain, tailnet, addr = sys.argv[1:13]
+live, out_plist, out_config, sup, worker, control, config_path, ready, grace, drain, addr = sys.argv[1:12]
 with open(live, "rb") as f:
     p = plistlib.load(f)
 serve = [str(a) for a in p["ProgramArguments"][2:]]
@@ -114,7 +112,7 @@ p["RunAtLoad"] = True
 with open(out_plist, "wb") as f:
     plistlib.dump(p, f)
 with open(out_config, "w") as f:
-    json.dump({"args": worker_args, "env": {"SUBROUTER_PEER_TAILNET": tailnet} if tailnet else {}}, f, indent=2)
+    json.dump({"args": worker_args, "env": {}}, f, indent=2)
     f.write("\n")
 PY
 }
@@ -497,6 +495,7 @@ if ! knows_supervised_socket "$BUILD"; then
     echo "refusing: $BUILD has no supervisor-owned Claude socket (it lacks owned_by_supervisor), which the supervised job needs. Build it from this repo; a build of upstream subrouter cannot run this job. Nothing was changed" >&2
     exit 1
 fi
+if MOVE_WHY=$(not_moved "$BUILD"); then echo "refusing: $MOVE_WHY. Nothing was changed" >&2; exit 1; fi
 if [ -f "$WORKER_BIN" ] && ! is_post_isolation "$WORKER_BIN"; then
     echo "refusing: $WORKER_BIN predates Codex credential isolation, and a failed activation would restore it. Deploy a current build with deploy-laptop.sh first; nothing was changed" >&2
     exit 1

@@ -90,8 +90,7 @@ func TestServeKeepsItsUsageHistoryBesideItsSessionsFile(t *testing.T) {
 	t.Cleanup(fake.Close)
 
 	env := append(serveChildSandbox(home),
-		serveChildChatGPTEnv+"="+fake.Listener.Addr().String(),
-		"SUBROUTER_SELF_START_WEEK=0")
+		serveChildChatGPTEnv+"="+fake.Listener.Addr().String())
 	child := startServeChild(t, env, "--sessions", sessions, "--fetch-usage=false", "--sr-switch-interval=0",
 		"--shutdown-timeout", "30s")
 

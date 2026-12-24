@@ -25,17 +25,14 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 
-	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/proxy"
 	"github.com/discordwell/subrouter/internal/storepath"
 )
@@ -178,131 +175,13 @@ func resolveRemoteGateAt(path string, warn io.Writer) remoteGateVerdict {
 	return remoteGateVerdict{unlocked: true}
 }
 
-// remotePoolFromEnv builds the peer-pool config from the environment, or
-// returns nil when this machine holds no key. nil is already NewRemotePool's own
-// "unset" answer -- the inert state the proxy handles everywhere, not a new one
-// to teach it.
-//
-// SUBROUTER_REMOTE_POOL_FINGERPRINT pins the peer's self-signed certificate.
-// Required for an https:// peer -- without it the dialers fall back to CA
-// validation, which refuses a self-signed box. Ignored for a plain-http tailnet
-// peer, which is what exists today.
-func remotePoolFromEnv(stateDir string) *proxy.RemotePool {
+// boxesForTurns is the boxes that the daemon sends turns to (PATCHES §125),
+// nil when this machine holds no key.
+func boxesForTurns(stateDir string, generation context.Context, holdsPath string) *proxy.PeerSet {
 	if !remoteUnlocked() {
 		return nil
 	}
-	if daemonPeersFile(stateDir) != "" {
-		// The peers file IS the peer set (PATCHES §31, D0): the single-peer
-		// variables are ignored, never merged, so the daemon routes to exactly
-		// the peers the operator wrote down.
-		return nil
-	}
-	pool := proxy.NewRemotePool(
-		os.Getenv("SUBROUTER_REMOTE_POOL"),
-		os.Getenv("SUBROUTER_REMOTE_POOL_TOKEN"),
-		os.Getenv("SUBROUTER_REMOTE_POOL_ALLOW"),
-	).WithFingerprint(os.Getenv("SUBROUTER_REMOTE_POOL_FINGERPRINT"))
-	dialPeersOverTailnet([]*proxy.RemotePool{pool})
-	return pool
-}
-
-// A peers-file field would make builds already deployed reject the whole file
-// and arm no peer at all.
-const peerTailnetEnv = "SUBROUTER_PEER_TAILNET"
-
-func dialPeersOverTailnet(peers []*proxy.RemotePool) {
-	if err := proxy.DialPeersOverTailnet(peers, os.Getenv(peerTailnetEnv)); err != nil {
-		slog.Warn(peerTailnetEnv+" ignored; every peer dials its URL", "error", err)
-	}
-}
-
-// remotePeersFileEnv names a JSON file listing SEVERAL peers (PATCHES §31, D0;
-// owner rule P7: rank "the best across everything you can see").
-const remotePeersFileEnv = "SUBROUTER_REMOTE_POOLS_FILE"
-
-// singlePeerEnv is the single-peer configuration the peers file supersedes.
-var singlePeerEnv = []string{
-	"SUBROUTER_REMOTE_POOL", "SUBROUTER_REMOTE_POOL_TOKEN",
-	"SUBROUTER_REMOTE_POOL_ALLOW", "SUBROUTER_REMOTE_POOL_FINGERPRINT",
-}
-
-func remotePeersFilePath() string {
-	return strings.TrimSpace(os.Getenv(remotePeersFileEnv))
-}
-
-// peersFileDefaultName is the peers file in serve's state folder, which serve
-// reads when SUBROUTER_REMOTE_POOLS_FILE is unset
-// (PATCHES §121).
-const peersFileDefaultName = "peers.json"
-
-// daemonPeersFile is the peers file serve reads: SUBROUTER_REMOTE_POOLS_FILE
-// when set, else daemonPeersFileIn(stateDir).
-func daemonPeersFile(stateDir string) string {
-	if path := remotePeersFilePath(); path != "" {
-		return path
-	}
-	return daemonPeersFileIn(stateDir)
-}
-
-// daemonPeersFileIn is peers.json in stateDir when it exists, else "": with
-// neither the variable nor the file, serve arms what it armed before.
-func daemonPeersFileIn(stateDir string) string {
-	path := filepath.Join(stateDir, peersFileDefaultName)
-	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
-		return ""
-	}
-	return path
-}
-
-// remotePeerSet is the peer set serve keeps from its peers file (PATCHES §31,
-// D0), re-read while it serves (PATCHES §125): SUBROUTER_REMOTE_POOLS_FILE
-// when set, else peers.json in stateDir, watched even before it exists so the
-// first change arms a peer on the running daemon. nil when this machine
-// holds no key.
-//
-// Behind the same remote.key gate as the single peer: a file on disk must not
-// arm what an environment variable cannot. While the file exists it IS the
-// peer set, and the single-peer variables are ignored, never merged. It fails
-// CLOSED at the start -- a file that does not parse, is readable by others, or
-// has any invalid entry yields NO peers, and the single-peer variables are not
-// consulted as a fallback, because the operator asked for the file -- and a
-// later bad read keeps the last good set. Every message names variables,
-// indexes, peer names and fields; never a URL's credentials, a token or a
-// fingerprint. holdsPath is peer-holds.json ("" persists nothing), and
-// singlePeer is the static peer serve built from the single-peer variables,
-// which keeps that file. file is config.json where that is in force: its boxes
-// are the peers, and nothing else is.
-func remotePeerSet(warn io.Writer, file, stateDir string, generation context.Context, holdsPath string, singlePeer *proxy.RemotePool) *proxy.PeerSet {
-	if !remoteUnlocked() {
-		return nil
-	}
-	path, source, present := remotePeersFilePath(), remotePeersFileEnv, "is set"
-	if file != "" {
-		path, source = file, config.FileName
-	} else if path == "" {
-		path = filepath.Join(stateDir, peersFileDefaultName)
-		source, present = path, "exists"
-	}
-	if file == "" && daemonPeersFile(stateDir) != "" {
-		var ignored []string
-		for _, name := range singlePeerEnv {
-			if strings.TrimSpace(os.Getenv(name)) != "" {
-				ignored = append(ignored, name)
-			}
-		}
-		if len(ignored) > 0 {
-			fmt.Fprintf(warn, "subrouter: %s %s; ignoring %s\n", source, present, strings.Join(ignored, ", "))
-		}
-	}
-	return proxy.NewPeerSet(proxy.PeerSetConfig{
-		Path: path, Source: source,
-		Tailnet: os.Getenv(peerTailnetEnv),
-		OnTailnetError: func(err error) {
-			slog.Warn(peerTailnetEnv+" ignored; every peer dials its URL", "error", err)
-		},
-		HoldsPath: holdsPath, HoldsPathTaken: singlePeer != nil,
-		Generation: generation, Startup: warn, Logger: slog.Default(),
-	})
+	return proxy.NewPeerSet(proxy.PeerSetConfig{StateDir: stateDir, HoldsPath: holdsPath, Generation: generation, Logger: slog.Default()})
 }
 
 // remoteCommands is the ONE list. Dispatch, both help texts, and the tests all

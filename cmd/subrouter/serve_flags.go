@@ -13,14 +13,12 @@ import (
 // serveFlags is the command line of serve. A flag that the environment or a secret file can fill holds that value once its
 // lane has read it.
 type serveFlags struct {
-	addr, publicAddr, claudeSocketFlag                             *string
-	publicAdminFlag                                                *bool
-	given                                                          map[string]bool
+	addr, publicAddr                                               *string
+	given                                                          map[string]string
 	shutdownTimeout                                                *time.Duration
 	adminToken, accountImportToken, publicRateLimit, sharingPolicy *string
 	allowUnauthenticatedProxy, requireSessionLeases                *bool
-	tailscaleAuth                                                  *bool
-	tailscaleAuthUsers, tailscaleAuthTags, tailscaleCLI            *string
+	tailscaleCLI                                                   *string
 	cloudConfigPath, cloudBaseURL, cloudCredentialSource           *string
 	sessionPath, releaseStatePath                                  *string
 	maxBodyBytes                                                   *int64
@@ -59,20 +57,14 @@ type serveFlags struct {
 // readFlags reads the command line, and which of the flags were given.
 func (w *worker) readFlags(args []string) error {
 	flags := flag.NewFlagSet("serve", flag.ContinueOnError)
-	w.addr = flags.String("addr", "127.0.0.1:31415", "listen address")
-	// The public listener is a SAFETY BOUNDARY, not a feature flag: empty means
-	// the daemon is exactly what it is today, and nothing about the tailnet
-	// deployment changes until an operator names an address here.
-	//
-	// It serves PublicHandler() -- provider traffic and liveness only. The admin
-	// surface is not mounted on it at all, so no gate has to hold for the
-	// internet to be unable to reach accounts, drain, the pool writes, tenant
-	// CRUD or lease minting. --public-admin (below) is the one exception, and
-	// the owner's explicit opt-in: admin routes behind named admin tokens only.
+	w.addr = flags.String("addr", "127.0.0.1:31415", "the address that the service opens; listen in config.json is the setting")
+	// The public listener serves PublicHandler(): provider traffic and liveness.
+	// The admin surface is not mounted on it at all, so no gate has to hold for
+	// the internet to be unable to reach accounts, drain, the pool writes, tenant
+	// CRUD or lease minting. public_admin is the one exception, and the owner's
+	// explicit opt-in: admin routes behind named admin tokens only.
 	w.publicAddr = flags.String("public-addr", "",
-		"additional TLS listen address serving ONLY provider traffic and liveness "+
-			"(no admin surface unless --public-admin). Empty disables it. Peers verify by pinned certificate "+
-			"fingerprint, printed at startup and by `subrouter fingerprint`")
+		"the public address that the service opens; public_listen in config.json is the setting")
 	// Defaults to ENFORCE, unlike --sharing-policy below.
 	//
 	// The two look alike and want opposite defaults. Machine sharing observes
@@ -84,27 +76,14 @@ func (w *worker) readFlags(args []string) error {
 	// heavy fan-out's measured ~0.8/s, keyed on the presented TOKEN so one busy
 	// peer cannot exhaust another's bucket.
 	//
-	// Deployments without --public-addr are unaffected; there is no listener for
+	// Deployments without a public address are unaffected; there is no listener for
 	// it to run on.
-	// Admin over the public listener (PATCHES §43.1): off by default, and even
-	// on it admits named admin-role access tokens and nothing else. Set
-	// SUBROUTER_PUBLIC_ADMIN=1 in the env file rather than this flag on a box:
-	// a rolled-back binary that predates it exits on the unknown flag.
-	// Given explicitly, the flag wins over the variable either way.
-	w.publicAdminFlag = flags.Bool("public-admin", false,
-		"also mount the admin routes on the --public-addr listener, opened ONLY by named admin-role access tokens "+
-			"(never the static admin or import token, loopback or a tailnet identity); env "+publicAdminEnv+"=1. "+
-			"Given explicitly, this flag wins over the variable")
 	w.publicRateLimit = flags.String("public-rate-limit", "enforce",
-		"rate limiting on the --public-addr listener: off | observe | enforce. "+
+		"rate limiting on the public listener: off | observe | enforce. "+
 			"observe logs what it would have refused and refuses nothing")
 	w.sharingPolicy = flags.String("sharing-policy", "observe",
 		"machine-sharing policy: off | observe | enforce. observe records and logs decisions without refusing anything; "+
 			"enforce refuses a route when an account has reached its machine cap or is held by another machine")
-	// PATCHES section 29. Put SUBROUTER_CLAUDE_SOCKET in a LaunchAgent plist,
-	// never this flag: a rolled-back older binary exits on an unknown flag and
-	// launchd respawns it forever (claude_socket.go).
-	w.claudeSocketFlag = flags.String("unix-socket", "", "opt-in private mode-0600 Unix socket serving Claude Code in first-party mode (env "+claudeSocketEnv+"; the flag wins)")
 	w.upstreamRaw = flags.String("upstream", "", "force one upstream base URL for all accounts")
 	w.codexUpstreamRaw = flags.String("codex-upstream", "https://chatgpt.com/backend-api/codex", "Codex subscription upstream base URL")
 	w.apiUpstreamRaw = flags.String("api-upstream", "https://api.openai.com", "OpenAI API-key upstream base URL")
@@ -141,12 +120,9 @@ func (w *worker) readFlags(args []string) error {
 	flags.DurationVar(&w.srSwitchInterval, "sr-switch-interval", defaultSRSwitchInterval, "interval for refreshing OAuth usage scores used by routing and rotating the active Claude profile; non-positive disables scheduled refresh")
 	w.usageScoreTTL = flags.Duration("usage-score-ttl", 30*time.Second, "maximum age for usage scores before account selection refreshes them; 0 disables")
 	w.shutdownTimeout = flags.Duration("shutdown-timeout", 10*time.Minute, "maximum time to drain in-flight proxy requests after SIGTERM/SIGINT")
-	w.adminToken = flags.String("admin-token", "", "admin token required for non-loopback _subrouter endpoints; defaults to SUBROUTER_ADMIN_TOKEN")
+	w.adminToken = flags.String("admin-token", "", "a server of tenants: its administrator's token; defaults to SUBROUTER_ADMIN_TOKEN")
 	w.allowUnauthenticatedProxy = flags.Bool("allow-unauthenticated-proxy", false, "serve the PROXY to REMOTE callers without any proxy token; they spend the pool's subscription credentials with no credential of their own")
-	w.accountImportToken = flags.String("account-import-token", "", "token limited to protected account import; defaults to SUBROUTER_ACCOUNT_IMPORT_TOKEN")
-	w.tailscaleAuth = flags.Bool("tailscale-auth", false, "authenticate non-loopback callers with their tailnet identity instead of a token; defaults to SUBROUTER_TAILSCALE_AUTH")
-	w.tailscaleAuthUsers = flags.String("tailscale-auth-users", "", "comma-separated tailnet logins allowed by --tailscale-auth; --tailscale-auth refuses to start unless this or --tailscale-auth-tags names someone")
-	w.tailscaleAuthTags = flags.String("tailscale-auth-tags", "", "comma-separated tailnet tags allowed by --tailscale-auth; --tailscale-auth refuses to start unless this or --tailscale-auth-users names someone")
+	w.accountImportToken = flags.String("account-import-token", "", "a server of tenants: the token limited to account import; defaults to SUBROUTER_ACCOUNT_IMPORT_TOKEN")
 	w.tailscaleCLI = flags.String("tailscale-cli", "", "path to the tailscale CLI used for peer identity")
 	w.requireSessionLeases = flags.Bool("require-session-leases", false, "reject proxy requests without a valid session lease; defaults to SUBROUTER_REQUIRE_SESSION_LEASES")
 	w.maxBodyBytes = flags.Int64("max-body-bytes", 1<<20, "max JSON request body bytes to inspect for session IDs")
@@ -169,10 +145,11 @@ func (w *worker) readFlags(args []string) error {
 	w.cloudBaseURL = flags.String("cloud-base-url", "", "override the cmux.com API origin loaded from the cloud config")
 	w.cloudCredentialSource = flags.String("cloud-credential-source", "", "override the credential source loaded from the cloud config: team, local, or legacy")
 	acceptRetiredFlags(flags, &w.retiredFlags)
+	acceptMovedFlags(flags)
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
-	w.given = map[string]bool{}
-	flags.Visit(func(f *flag.Flag) { w.given[f.Name] = true })
+	w.given = map[string]string{}
+	flags.Visit(func(f *flag.Flag) { w.given[f.Name] = f.Value.String() })
 	return nil
 }

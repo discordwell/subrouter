@@ -287,22 +287,18 @@ func TestRemoteGateUnlockedHelpKeepsRemoteCommands(t *testing.T) {
 	}
 }
 
-func TestRemoteGateLockedDisarmsPeerPoolFromEnv(t *testing.T) {
+// The daemon half. Hiding the CLI would be theatre if the file still
+// forwarded traffic to another machine.
+func TestRemoteGateLockedDisarmsTheBoxes(t *testing.T) {
 	isolateGate(t)
-	// The daemon half. Hiding the CLI would be theatre if an env var still
-	// forwarded traffic to another machine.
-	t.Setenv("SUBROUTER_REMOTE_POOL", "http://100.64.10.1:31416")
-	t.Setenv("SUBROUTER_REMOTE_POOL_TOKEN", "planted-pool-token")
-	t.Setenv("SUBROUTER_REMOTE_POOL_ALLOW", "*")
-	t.Setenv("SUBROUTER_REMOTE_POOL_FINGERPRINT", "sha256:planted")
-
-	if pool := remotePoolFromEnv(t.TempDir()); pool != nil {
-		t.Fatalf("locked daemon armed a peer pool: %+v", pool.URL)
+	stateDir := t.TempDir()
+	putFile(t, config.PathIn(stateDir), `{"boxes":[{"name":"one","address":"http://100.64.10.1:31416","token":"planted"}]}`)
+	if set := boxesForTurns(stateDir, t.Context(), ""); set != nil {
+		t.Fatal("a locked daemon sends turns to a box")
 	}
-
 	writeRemoteKey(t)
-	if pool := remotePoolFromEnv(t.TempDir()); pool == nil {
-		t.Fatal("unlocked daemon did not arm the peer pool")
+	if set := boxesForTurns(stateDir, t.Context(), ""); set == nil || len(set.Peers()) != 1 {
+		t.Fatal("an unlocked daemon knows no box")
 	}
 }
 

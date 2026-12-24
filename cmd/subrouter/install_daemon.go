@@ -2,13 +2,14 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"debug/buildinfo"
 	"encoding/xml"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
-	"net"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,17 +18,12 @@ import (
 	"strings"
 	"text/template"
 	"time"
-
-	"github.com/discordwell/subrouter/internal/broker"
 )
 
 const defaultDaemonLabel = "ai.manaflow.subrouter"
 
 type daemonConfig struct {
 	Label                string
-	Addr                 string
-	AdminToken           string
-	AdminTokenFile       string
 	InstallPath          string
 	TranscriptsDir       string
 	LogDir               string
@@ -91,9 +87,6 @@ func installDaemonReporting(args []string, foreignShimWarn io.Writer) error {
 	flags := flag.NewFlagSet("install-daemon", flag.ContinueOnError)
 	config := daemonConfig{}
 	flags.StringVar(&config.Label, "label", defaultDaemonLabel, "launchd label")
-	flags.StringVar(&config.Addr, "addr", "127.0.0.1:31415", "daemon listen address; a non-loopback address (e.g. a tailnet IP or MagicDNS name) requires --admin-token or --admin-token-file")
-	flags.StringVar(&config.AdminToken, "admin-token", "", "admin token for a non-loopback bind, written into the plist as SUBROUTER_ADMIN_TOKEN; the plist is then chmod 0600. Prefer --admin-token-file")
-	flags.StringVar(&config.AdminTokenFile, "admin-token-file", "", "path to a file holding the admin token, written into the plist as SUBROUTER_ADMIN_TOKEN_FILE; keeps the secret out of the plist entirely")
 	flags.StringVar(&config.InstallPath, "install-path", defaultInstallPath, "subrouter binary install path")
 	flags.StringVar(&config.TranscriptsDir, "transcripts", "", "local transcript directory; empty disables transcript recording")
 	flags.StringVar(&config.LogDir, "log-dir", filepath.Join(home, "Library", "Logs"), "daemon log directory")
@@ -133,20 +126,6 @@ func installDaemonWithConfig(config daemonConfig, home string, runner commandRun
 			return err
 		}
 	}
-	// The plist must carry the absolute path: launchd resolves relative paths
-	// against WorkingDirectory, not the installing shell's cwd.
-	resolvedTokenFile, err := resolveAdminTokenFile(config.AdminTokenFile)
-	if err != nil {
-		return err
-	}
-	if resolvedTokenFile != "" {
-		config.AdminTokenFile = resolvedTokenFile
-		if info, statErr := os.Stat(resolvedTokenFile); statErr == nil {
-			if warning := adminTokenFileWarning(resolvedTokenFile, info.Mode()); warning != "" {
-				fmt.Fprintln(os.Stderr, warning)
-			}
-		}
-	}
 	// Read the plist being replaced before anything is installed, so a plist
 	// this cannot read stops the install with nothing changed rather than
 	// losing its environment half way through.
@@ -155,15 +134,9 @@ func installDaemonWithConfig(config daemonConfig, home string, runner commandRun
 	if err != nil {
 		return err
 	}
-	cloudConfigPath, cloudProxySecret := daemonCloudProxySecret(home)
-	var dropped []string
-	config.KeepEnvironment, dropped = launchAgentKeptEnvironment(existing, config, cloudProxySecret)
-	droppedNote := ""
-	if len(dropped) > 0 {
-		droppedNote = fmt.Sprintf("%s: %s holds this daemon's proxy secret, and serve refuses a different one", strings.Join(dropped, ", "), cloudConfigPath)
-	}
+	config.KeepEnvironment = launchAgentKeptEnvironment(existing)
 	// A dry run refuses as the install would: it shows what installing does.
-	if err := launchAgentKeptEnvironmentRefusal(config.KeepEnvironment, config, plistPath); err != nil {
+	if err := launchAgentKeptEnvironmentRefusal(config.KeepEnvironment, config, home, plistPath); err != nil {
 		return err
 	}
 	if config.DryRun {
@@ -181,9 +154,6 @@ func installDaemonWithConfig(config daemonConfig, home string, runner commandRun
 		if len(config.KeepEnvironment) > 0 {
 			fmt.Fprintf(os.Stderr, "dry run: installing would also keep %s from %s (values not shown)\n",
 				strings.Join(launchAgentEnvKeys(config.KeepEnvironment), ", "), plistPath)
-		}
-		if droppedNote != "" {
-			fmt.Fprintf(os.Stderr, "dry run: installing would drop %s\n", droppedNote)
 		}
 		return nil
 	}
@@ -247,74 +217,15 @@ func installDaemonWithConfig(config daemonConfig, home string, runner commandRun
 	if len(config.KeepEnvironment) > 0 {
 		fmt.Printf("Kept %s from the previous plist\n", strings.Join(launchAgentEnvKeys(config.KeepEnvironment), ", "))
 	}
-	if droppedNote != "" {
-		fmt.Printf("Dropped %s\n", droppedNote)
-	}
 	if config.Start {
 		fmt.Printf("Started %s\n", config.Label)
 	}
 	return nil
 }
 
-// resolveAdminTokenFile turns --admin-token-file into the absolute path the
-// plist should carry, and proves the daemon will be able to read it.
-//
-// Both halves have to happen at install time rather than at boot. The plist
-// sets KeepAlive, so a token file the daemon cannot read is not one clear
-// failure: serve exits, launchd restarts it, and the only signal an operator
-// gets is churn in subrouter.err.log. And a relative path would be resolved
-// against the LaunchAgent's WorkingDirectory rather than the shell the
-// installer ran in, so it would quietly find a different file, or none.
-//
-// The readability check runs through the same readSecretFile the daemon uses,
-// so "install succeeded" implies "serve can start".
-func resolveAdminTokenFile(path string) (string, error) {
-	trimmed := strings.TrimSpace(path)
-	if trimmed == "" {
-		return "", nil
-	}
-	absolute, err := filepath.Abs(trimmed)
-	if err != nil {
-		return "", fmt.Errorf("admin-token-file %q: %w", trimmed, err)
-	}
-	info, err := os.Stat(absolute)
-	if err != nil {
-		return "", fmt.Errorf("admin-token-file %s: %w", absolute, err)
-	}
-	if info.IsDir() {
-		return "", fmt.Errorf("admin-token-file %s is a directory", absolute)
-	}
-	if _, err := readSecretFile(absolute, "admin-token-file"); err != nil {
-		return "", err
-	}
-	return absolute, nil
-}
-
-// adminTokenFileWarning reports a token file other local users can read. That
-// is not fatal -- the operator may have deliberate reasons -- but it defeats
-// the only thing --admin-token-file buys over --admin-token, so it should not
-// pass silently.
-func adminTokenFileWarning(path string, mode os.FileMode) string {
-	if mode.Perm()&0o077 == 0 {
-		return ""
-	}
-	return fmt.Sprintf(
-		"warning: %s is mode %04o, so other local users can read the admin token; chmod 600 it",
-		path, mode.Perm(),
-	)
-}
-
-// launchAgentMode mirrors systemdDefaultsMode: a plist carrying the admin token
-// inline is readable by every local user at the default 0644, which would hand
-// the credential to exactly the audience the token exists to gate. --admin-token-file
-// keeps the secret in a separate file, so the plist itself stays 0644.
-//
-// A kept entry named *_TOKEN counts as an inline token too: the remote pool's
-// proxy token is the usual one, and install-daemon now writes it back.
+// launchAgentMode keeps a plist with a token in it from the machine's other users: a kept entry named *_TOKEN is one, which
+// somebody wrote there before config.json had the tokens.
 func launchAgentMode(config daemonConfig) os.FileMode {
-	if strings.TrimSpace(config.AdminToken) != "" {
-		return 0o600
-	}
 	for _, entry := range config.KeepEnvironment {
 		if strings.HasSuffix(entry.Key, "_TOKEN") {
 			return 0o600
@@ -351,112 +262,78 @@ type launchAgentEnvEntry struct {
 
 // launchAgentKeptEnvironment is the part of an existing plist's
 // EnvironmentVariables that install-daemon does not own and must carry into
-// the plist it writes.
+// the plist it writes: all but HOME and PATH, which are the template's.
 //
 // The plist is re-rendered from a template on every install-daemon, and so on
 // every macOS `sr setup`. Before this, every key the template does not write
 // was deleted, and those are exactly the ones an operator adds by hand
-// because no flag exists for them: the remote pool (SUBROUTER_REMOTE_POOL,
-// _TOKEN, _FINGERPRINT), SUBROUTER_ALLOW_LOOPBACK_PROXY,
-// SUBROUTER_CLAUDE_SOCKET, SUBROUTER_RESERVED_ACCOUNTS,
-// SUBROUTER_IDENTITY_ACCOUNT. The daemon then came back up healthy with peer
-// routing, the Claude socket and the reservations gone. PATCHES section 37.
-//
-// HOME and PATH are always the template's. The admin token pair belongs to
-// the flags when either is given, since serve refuses a token and a token
-// file together; with neither, whatever the plist had is kept, as
-// install-systemd keeps an existing admin token.
-//
-// The proxy token pair belongs to the cloud config when cloudProxySecret says
-// it holds one (daemonCloudProxySecret): serve then refuses any other value,
-// so a kept SUBROUTER_PROXY_TOKEN is at best redundant and at worst a restart
-// loop. `sr setup` mints that secret just before it installs, over a plist
-// that may still name the one a tailnet-bound daemon used; before this the
-// key was deleted with the rest, and the daemon served the new secret. The
-// dropped keys are returned so the install can say so.
-func launchAgentKeptEnvironment(existing []launchAgentEnvEntry, config daemonConfig, cloudProxySecret bool) ([]launchAgentEnvEntry, []string) {
-	owned := map[string]bool{"HOME": true, "PATH": true}
-	if strings.TrimSpace(config.AdminToken) != "" || strings.TrimSpace(config.AdminTokenFile) != "" {
-		owned["SUBROUTER_ADMIN_TOKEN"] = true
-		owned["SUBROUTER_ADMIN_TOKEN_FILE"] = true
-	}
-	proxyKeys := map[string]bool{"SUBROUTER_PROXY_TOKEN": cloudProxySecret, "SUBROUTER_PROXY_TOKEN_FILE": cloudProxySecret}
-	var kept []launchAgentEnvEntry
-	var dropped []string
+// because no flag exists for them. PATCHES section 37.
+func launchAgentKeptEnvironment(existing []launchAgentEnvEntry) (kept []launchAgentEnvEntry) {
 	for _, entry := range existing {
-		switch {
-		case owned[entry.Key]:
-		case proxyKeys[entry.Key]:
-			dropped = append(dropped, entry.Key)
-		default:
+		if entry.Key != "HOME" && entry.Key != "PATH" {
 			kept = append(kept, entry)
 		}
 	}
-	return kept, dropped
+	return kept
 }
 
-// daemonCloudProxySecret reports whether the cloud config the plist points
-// serve at (--cloud-config) holds the daemon's proxy secret, read the way
-// serve reads it, and returns that config's path. A config that does not load
-// holds none here; serve refuses to start on it either way.
-func daemonCloudProxySecret(home string) (string, bool) {
-	path, err := daemonCloudConfigPath(home)
-	if err != nil {
-		return "", false
-	}
-	config, err := broker.LoadConfig(path)
-	if err != nil {
-		return path, false
-	}
-	return path, cloudServerProxyToken(config.Normalized()) != ""
-}
-
-// launchAgentKeptEnvironmentRefusal refuses an install whose kept entries
-// would stop serve from starting under the plist this install writes. Before
-// PATCHES section 37 such a key was deleted with the rest; now it is carried
-// over, while ProgramArguments and WorkingDirectory are still re-rendered, so
-// a key can outlive the flag or directory it depended on. Under KeepAlive that
-// is not one failure but a restart loop, and `sr setup` reports only a health
-// timeout. So these are checked before anything is installed, with the rules
-// serve applies:
-//
-//   - a *_TOKEN_FILE must pass readSecretFile, the reader serve uses, resolved
-//     against the new WorkingDirectory as serve would resolve a relative path;
-//   - SUBROUTER_TRANSCRIPT_AZURE_URL needs --transcripts;
-//   - SUBROUTER_TAILSCALE_AUTH needs an allowlist flag, which this template
-//     never writes.
+// launchAgentKeptEnvironmentRefusal refuses an install that would leave serve
+// without a start: under KeepAlive that is not one failure but a restart loop,
+// and `sr setup` reports only a health timeout. The kept entries may hold
+// settings of a machine that has no config.json yet, and
+// SUBROUTER_TRANSCRIPT_AZURE_URL needs --transcripts.
 //
 // The refusal leaves the old plist, and the daemon it runs, untouched.
-func launchAgentKeptEnvironmentRefusal(kept []launchAgentEnvEntry, config daemonConfig, plistPath string) error {
+func launchAgentKeptEnvironmentRefusal(kept []launchAgentEnvEntry, config daemonConfig, home, plistPath string) error {
+	env := map[string]string{}
 	for _, entry := range kept {
-		value, ok := launchAgentEnvString(entry)
-		value = strings.TrimSpace(value)
-		if !ok || value == "" {
-			continue
-		}
-		var problem string
-		switch {
-		case strings.HasSuffix(entry.Key, "_TOKEN_FILE"):
-			path := value
-			if !filepath.IsAbs(path) {
-				path = filepath.Join(config.WorkingDirectory, path)
-			}
-			if _, err := readSecretFile(path, entry.Key); err != nil {
-				problem = fmt.Sprintf("names %s, which serve cannot use (%v). Fix the file, or remove the key", path, err)
-			}
-		case entry.Key == "SUBROUTER_TRANSCRIPT_AZURE_URL" && strings.TrimSpace(config.TranscriptsDir) == "":
-			problem = "sets an Azure transcript destination, and serve refuses one without --transcripts, which this install does not pass. Pass --transcripts, or remove the key"
-		case entry.Key == "SUBROUTER_TAILSCALE_AUTH" && truthy(value):
-			problem = "turns on tailnet authentication, and serve refuses it without --tailscale-auth-users or --tailscale-auth-tags, which install-daemon never writes. Remove the key"
-		}
-		if problem != "" {
-			return fmt.Errorf(
-				"%s in %s %s, then re-run. Installing it as it is would leave the daemon restarting under KeepAlive",
-				entry.Key, plistPath, problem,
-			)
-		}
+		env[entry.Key], _ = launchAgentEnvString(entry)
+	}
+	if err := launchAgentPlaces(home, plistPath).notWithLess(); err != nil {
+		return err
+	}
+	if strings.TrimSpace(env["SUBROUTER_TRANSCRIPT_AZURE_URL"]) != "" && strings.TrimSpace(config.TranscriptsDir) == "" {
+		return fmt.Errorf(
+			"SUBROUTER_TRANSCRIPT_AZURE_URL in %s sets an Azure transcript destination, and serve refuses one without --transcripts, which this install does not pass. Pass --transcripts, or remove the key, then re-run. Installing it as it is would leave the daemon restarting under KeepAlive",
+			plistPath)
 	}
 	return nil
+}
+
+// launchAgentPlaces are those of the daemon that a plist starts, by itself or through a supervisor with its worker-config.json.
+func launchAgentPlaces(home, plistPath string) oldPlaces {
+	agent := oldPlaces{env: map[string]string{}}
+	agent.cloudConfig, _ = daemonCloudConfigPath(home)
+	entries, err := existingLaunchAgentEnvironment(plistPath)
+	if err != nil {
+		agent.unread = filepath.Base(plistPath)
+	}
+	for _, entry := range entries {
+		agent.env[entry.Key], _ = launchAgentEnvString(entry)
+	}
+	var plist struct {
+		Words []string `xml:"dict>array>string"` // of all lists, and only the command line has flags
+	}
+	if body, err := os.ReadFile(plistPath); err == nil {
+		_ = xml.Unmarshal(body, &plist)
+	}
+	if path := flagsIn(plist.Words)["worker-config"]; path != "" {
+		words, env, err := resolveWorkerLaunch(supervisorConfig{WorkerConfig: path})
+		if err != nil {
+			agent.unread = filepath.Base(path)
+		}
+		plist.Words = append(plist.Words, words...)
+		maps.Copy(agent.env, env)
+	}
+	agent.flags = flagsIn(plist.Words)
+	agent.stateDir = cmp.Or(agent.env["SUBROUTER_STATE_DIR"], filepath.Join(home, ".subrouter"))
+	return agent
+}
+
+// ownLaunchAgentPlaces are those of this user's daemon.
+func ownLaunchAgentPlaces() oldPlaces {
+	home, _ := os.UserHomeDir()
+	return launchAgentPlaces(home, launchAgentPath(home, defaultDaemonLabel))
 }
 
 // launchAgentEnvString decodes an entry's value element. launchd requires a
@@ -631,33 +508,6 @@ func launchAgentEnvDict(decoder *xml.Decoder, body []byte) ([]launchAgentEnvEntr
 func validateDaemonConfig(config daemonConfig) error {
 	if strings.TrimSpace(config.Label) == "" {
 		return errors.New("label is required")
-	}
-	if strings.TrimSpace(config.Addr) == "" {
-		return errors.New("addr is required")
-	}
-	if _, _, err := net.SplitHostPort(config.Addr); err != nil {
-		return fmt.Errorf("addr must include host and port: %w", err)
-	}
-	// A non-loopback bind is allowed — it is what tailnet sharing needs — but
-	// without an admin token every host the ACLs admit reaches the admin surface
-	// (accounts, transcripts, account-import, drain). `serve` itself stopped
-	// refusing that at startup (owner decision 8 took upstream's tokenless admin
-	// fallback); installing a persistent daemon that way stays refused here,
-	// where upstream's install-daemon refuses every non-localhost address. Reuse
-	// serve's predicate rather than a second spelling of "is this loopback".
-	if bindAddrRequiresAdminToken(config.Addr) &&
-		strings.TrimSpace(config.AdminToken) == "" &&
-		strings.TrimSpace(config.AdminTokenFile) == "" {
-		return fmt.Errorf(
-			"refusing to install a daemon bound to %s without an admin token: every host that can reach this address would get the admin endpoints (accounts, transcripts, account-import, drain). Pass --admin-token-file (preferred; keeps the secret out of the plist), --admin-token, or bind a loopback address such as 127.0.0.1:31415",
-			config.Addr,
-		)
-	}
-	if strings.TrimSpace(config.AdminToken) != "" && strings.TrimSpace(config.AdminTokenFile) != "" {
-		return errors.New("pass only one of --admin-token or --admin-token-file")
-	}
-	if _, err := resolveAdminTokenFile(config.AdminTokenFile); err != nil {
-		return err
 	}
 	if strings.TrimSpace(config.InstallPath) == "" {
 		return errors.New("install-path is required")
@@ -963,40 +813,30 @@ func launchAgentPlist(config daemonConfig, home string) (string, error) {
 		return "", err
 	}
 	data := struct {
-		Label             string
-		Home              string
-		Path              string
-		InstallPath       string
-		Addr              string
-		AdminToken        string
-		HasAdminToken     bool
-		AdminTokenFile    string
-		HasAdminTokenFile bool
-		TranscriptsDir    string
-		HasTranscripts    bool
-		SRSwitchInterval  string
-		LogPath           string
-		ErrorLogPath      string
-		WorkingDirectory  string
-		CloudConfigPath   string
-		Kept              []launchAgentEnvEntry
+		Label            string
+		Home             string
+		Path             string
+		InstallPath      string
+		TranscriptsDir   string
+		HasTranscripts   bool
+		SRSwitchInterval string
+		LogPath          string
+		ErrorLogPath     string
+		WorkingDirectory string
+		CloudConfigPath  string
+		Kept             []launchAgentEnvEntry
 	}{
-		Label:             escapeXMLString(config.Label),
-		Home:              escapeXMLString(home),
-		Path:              escapeXMLString(config.Path),
-		InstallPath:       escapeXMLString(config.InstallPath),
-		Addr:              escapeXMLString(config.Addr),
-		AdminToken:        escapeXMLString(config.AdminToken),
-		HasAdminToken:     strings.TrimSpace(config.AdminToken) != "",
-		AdminTokenFile:    escapeXMLString(config.AdminTokenFile),
-		HasAdminTokenFile: strings.TrimSpace(config.AdminTokenFile) != "",
-		TranscriptsDir:    escapeXMLString(config.TranscriptsDir),
-		HasTranscripts:    strings.TrimSpace(config.TranscriptsDir) != "",
-		SRSwitchInterval:  escapeXMLString(config.SRSwitchInterval),
-		LogPath:           escapeXMLString(filepath.Join(config.LogDir, "subrouter.log")),
-		ErrorLogPath:      escapeXMLString(filepath.Join(config.LogDir, "subrouter.err.log")),
-		WorkingDirectory:  escapeXMLString(config.WorkingDirectory),
-		CloudConfigPath:   escapeXMLString(cloudConfigPath),
+		Label:            escapeXMLString(config.Label),
+		Home:             escapeXMLString(home),
+		Path:             escapeXMLString(config.Path),
+		InstallPath:      escapeXMLString(config.InstallPath),
+		TranscriptsDir:   escapeXMLString(config.TranscriptsDir),
+		HasTranscripts:   strings.TrimSpace(config.TranscriptsDir) != "",
+		SRSwitchInterval: escapeXMLString(config.SRSwitchInterval),
+		LogPath:          escapeXMLString(filepath.Join(config.LogDir, "subrouter.log")),
+		ErrorLogPath:     escapeXMLString(filepath.Join(config.LogDir, "subrouter.err.log")),
+		WorkingDirectory: escapeXMLString(config.WorkingDirectory),
+		CloudConfigPath:  escapeXMLString(cloudConfigPath),
 	}
 	// Keys are re-escaped; values are the file's own bytes and go in as they are.
 	for _, entry := range config.KeepEnvironment {
@@ -1026,11 +866,7 @@ var launchAgentTemplate = template.Must(template.New("launch-agent").Parse(`<?xm
 		<string>{{.Home}}</string>
 		<key>PATH</key>
 		<string>{{.Path}}</string>
-		{{if .HasAdminTokenFile}}<key>SUBROUTER_ADMIN_TOKEN_FILE</key>
-		<string>{{.AdminTokenFile}}</string>
-		{{end}}{{if .HasAdminToken}}<key>SUBROUTER_ADMIN_TOKEN</key>
-		<string>{{.AdminToken}}</string>
-		{{end}}{{range .Kept}}<key>{{.Key}}</key>
+		{{range .Kept}}<key>{{.Key}}</key>
 		{{.Value}}
 		{{end}}</dict>
 	<key>KeepAlive</key>
@@ -1041,8 +877,6 @@ var launchAgentTemplate = template.Must(template.New("launch-agent").Parse(`<?xm
 	<array>
 		<string>{{.InstallPath}}</string>
 		<string>serve</string>
-		<string>--addr</string>
-		<string>{{.Addr}}</string>
 		<string>--cloud-config</string>
 		<string>{{.CloudConfigPath}}</string>
 		{{if .HasTranscripts}}<string>--transcripts</string>

@@ -91,7 +91,7 @@ func (s Server) identityAccount(available []accounts.Account) (accounts.Account,
 //     no scheduler mark (captureResponseBodyForRequest).
 //   - Health reports control_plane_identity, and serve warns at startup.
 const (
-	// identityPinned: SUBROUTER_IDENTITY_ACCOUNT names a Claude OAuth account
+	// identityPinned: identity names a Claude OAuth account
 	// here whose current credential is not recorded dead. It answers.
 	identityPinned = "pinned"
 	// identityDefault: no pin and no socket. The lowest live account ID answers.
@@ -212,9 +212,9 @@ func controlPlaneIdentityFix(state string, cause error) string {
 	}
 	switch state {
 	case identityUnpinned:
-		return "set SUBROUTER_IDENTITY_ACCOUNT to a working Claude account in your own organization"
+		return "sr config set identity <a working Claude account in your own organization>"
 	case identityMissing:
-		return "SUBROUTER_IDENTITY_ACCOUNT names no Claude OAuth account here; fix the name or add the account"
+		return "identity in config.json names no Claude OAuth account here; fix the name or add the account"
 	case identityDead, identityRefreshFailed:
 		return "sign the identity account in again ('sr claude addr <name>' for a browser login, 'sr claude add <name>' for a setup token), or pin another"
 	case identityNone:
@@ -253,7 +253,7 @@ type ControlPlaneIdentity struct {
 	// may.
 	ID    string `json:"id"`
 	State string `json:"state"`
-	// Pin is SUBROUTER_IDENTITY_ACCOUNT when it is set and does not answer.
+	// Pin is identity in config.json when it is set and does not answer.
 	Pin string `json:"pin,omitempty"`
 }
 

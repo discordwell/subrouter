@@ -22,6 +22,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/session"
 )
 
@@ -1010,127 +1011,19 @@ func TestPeerRouteLineSaysWhyTheTailnetDialFailed(t *testing.T) {
 	}
 }
 
-func TestPeerTailnetEnv(t *testing.T) {
-	peers := func() []*RemotePool {
-		return []*RemotePool{
-			NewRemotePool("https://203.0.113.10:31416", tailnetTestToken, "").WithName("alpha"),
-			NewRemotePool("https://203.0.113.11", "", "").WithName("Beta"),
-			NewRemotePool("https://203.0.113.12:31416", "", "").WithName("gamma"),
-		}
-	}
-	tailnetOf := func(p *RemotePool) string {
-		if p.tailnet == nil {
-			return ""
-		}
-		return p.tailnet.addr
-	}
-
-	t.Run("each named peer dials its tailnet IP on its URL's port", func(t *testing.T) {
-		set := peers()
-		if err := DialPeersOverTailnet(set, " alpha = 100.64.0.7 ,beta=fd7a:115c:a1e0::9,"); err != nil {
-			t.Fatal(err)
-		}
-		if got := tailnetOf(set[0]); got != "100.64.0.7:31416" {
-			t.Fatalf("alpha dials %q over the tailnet; want 100.64.0.7:31416", got)
-		}
-		if got := tailnetOf(set[1]); got != "[fd7a:115c:a1e0::9]:443" {
-			t.Fatalf("beta dials %q over the tailnet; want [fd7a:115c:a1e0::9]:443", got)
-		}
-	})
-	t.Run("the single-peer configuration is named by its URL's host", func(t *testing.T) {
-		single := NewRemotePool("http://203.0.113.10:31416", "", "")
-		if err := DialPeersOverTailnet([]*RemotePool{single}, "203.0.113.10:31416=100.64.0.9"); err != nil {
-			t.Fatal(err)
-		}
-		if got := tailnetOf(single); got != "100.64.0.9:31416" {
-			t.Fatalf("the peer dials %q over the tailnet; want 100.64.0.9:31416", got)
-		}
-	})
-	t.Run("two daemons on one tailnet host share its IP on their own ports", func(t *testing.T) {
-		set := peers()
-		if err := DialPeersOverTailnet(set, "alpha=100.64.0.7,beta=100.64.0.7"); err != nil {
-			t.Fatal(err)
-		}
-		if got := tailnetOf(set[0]) + " " + tailnetOf(set[1]); got != "100.64.0.7:31416 100.64.0.7:443" {
-			t.Fatalf("alpha and beta dial %q over the tailnet; want 100.64.0.7:31416 100.64.0.7:443", got)
-		}
-	})
-	t.Run("a peer the value leaves out is unchanged", func(t *testing.T) {
-		set := peers()
-		if err := DialPeersOverTailnet(set, "alpha=100.64.0.7"); err != nil {
-			t.Fatal(err)
-		}
-		if got := tailnetOf(set[1]); got != "" {
-			t.Fatalf("beta dials %q over the tailnet; it was never named", got)
-		}
-	})
-	t.Run("unset changes no peer", func(t *testing.T) {
-		set := peers()
-		if err := DialPeersOverTailnet(set, ""); err != nil {
-			t.Fatal(err)
-		}
-		for _, p := range set {
-			if got := tailnetOf(p); got != "" {
-				t.Fatalf("%s dials %q over the tailnet with the variable unset", p.name(), got)
-			}
-		}
-	})
-
-	t.Run("fails open on a peer whose client cannot be rerouted", func(t *testing.T) {
-		set := peers()
-		set[1].client.Transport = proxyRoundTripFunc(func(*http.Request) (*http.Response, error) {
-			return nil, errors.New("not dialed")
-		})
-		err := DialPeersOverTailnet(set, "alpha=100.64.0.7,beta=100.64.0.8")
-		if err == nil || !strings.Contains(err.Error(), "entry 2") {
-			t.Fatalf("error %v; want one naming entry 2", err)
-		}
-		for _, p := range set {
-			if got := tailnetOf(p); got != "" {
-				t.Fatalf("%s dials %q over the tailnet after an invalid value; want every peer on its URL", p.name(), got)
-			}
-		}
-	})
-
-	for _, tc := range []struct {
-		name, raw, entry string
-	}{
-		{"not name=IP", "alpha=100.64.0.7,beta", "entry 2"},
-		{"no IP", "alpha=", "entry 1"},
-		{"no name", "=100.64.0.7", "entry 1"},
-		{"a host name", "alpha=box.example", "entry 1"},
-		{"an IP with a port", "alpha=100.64.0.7:31416", "entry 1"},
-		{"an IP with a zone", "alpha=fd7a:115c:a1e0::9%utun4", "entry 1"},
-		{"an address outside 100.64.0.0/10", "alpha=100.128.0.1", "entry 1"},
-		{"an address outside fd7a:115c:a1e0::/48", "alpha=fd7a:115c:a1e1::7", "entry 1"},
-		{"an address in neither range", "alpha=203.0.113.7", "entry 1"},
-		{"an IPv4-mapped IPv6 address", "alpha=::ffff:100.64.0.7", "entry 1"},
-		{"a token where the IP goes", "alpha=" + tailnetTestToken, "entry 1"},
-		{"a name matching no peer", "alpha=100.64.0.7," + tailnetTestToken + "=100.64.0.8", "entry 2"},
-		{"one IP and port on two peers", "alpha=100.64.0.7,gamma=100.64.0.7", "entry 2"},
-		{"one peer named twice", "alpha=100.64.0.7,ALPHA=100.64.0.8", "entry 2"},
-		{"a valid entry before an invalid one", "alpha=100.64.0.7,beta=203.0.113.7", "entry 2"},
+// A box with a near address is dialed there first, on the port of its own address.
+func TestANearAddressHasThePortOfTheAddress(t *testing.T) {
+	for box, want := range map[config.Box]string{
+		{Address: "https://203.0.113.10:31416", Near: "100.64.0.7"}:  "100.64.0.7:31416",
+		{Address: "https://203.0.113.11", Near: "fd7a:115c:a1e0::9"}: "[fd7a:115c:a1e0::9]:443",
+		{Address: "https://203.0.113.12:31416"}:                      "",
 	} {
-		t.Run("fails open on "+tc.name, func(t *testing.T) {
-			set := peers()
-			err := DialPeersOverTailnet(set, tc.raw)
-			if err == nil {
-				t.Fatal("no error; want one naming the bad entry")
-			}
-			if !strings.Contains(err.Error(), tc.entry) {
-				t.Fatalf("error %q does not name %s", err, tc.entry)
-			}
-			if strings.Contains(err.Error(), tailnetTestToken) {
-				t.Fatalf("error %q repeats a token", err)
-			}
-			for _, p := range set {
-				if got := tailnetOf(p); got != "" {
-					t.Fatalf("%s dials %q over the tailnet after an invalid value; want every peer on its URL", p.name(), got)
-				}
-			}
-			if set[0].URL.Host != "203.0.113.10:31416" || set[0].Token != tailnetTestToken || set[0].name() != "alpha" {
-				t.Fatalf("alpha changed: %s %q", set[0].URL.Host, set[0].name())
-			}
-		})
+		got := ""
+		if p := poolOf(box); p.tailnet != nil {
+			got = p.tailnet.addr
+		}
+		if got != want {
+			t.Errorf("%+v is dialed at %q first, want %q", box, got, want)
+		}
 	}
 }

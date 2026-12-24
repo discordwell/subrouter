@@ -12,6 +12,9 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/discordwell/subrouter/internal/config"
+	"github.com/discordwell/subrouter/internal/storepath"
 )
 
 // localFallbackBaseURL is where the per-machine daemon listens. It is the same
@@ -115,11 +118,16 @@ func connectionRefused(err error) bool {
 	return errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, windowsConnectionRefused)
 }
 
-// localBaseURL resolves where the per-machine daemon listens, allowing an
-// override for non-default installs and for tests.
+// localBaseURL is where this machine's own programs reach its daemon: at the
+// port that config.json names, unless the environment says otherwise.
 func localBaseURL() string {
 	if override := strings.TrimSpace(os.Getenv("SUBROUTER_LOCAL_BASE_URL")); override != "" {
 		return override
+	}
+	settings, _, _, _ := config.Load(storepath.StateDir())
+	if host, port, err := net.SplitHostPort(settings.Listen); err == nil && settings.Listen != config.DefaultListen &&
+		(host == "" || isLoopbackServerHost(host) || net.ParseIP(host).IsUnspecified()) {
+		return "http://127.0.0.1:" + port + "/v1"
 	}
 	return localFallbackBaseURL
 }

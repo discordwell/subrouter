@@ -14,7 +14,7 @@ import (
 // handleAccountsAdmin serves the admin-gated /_subrouter/accounts route. DELETE
 // lives here and ONLY here: the public listener reaches this path with the proxy
 // token, which every pooled caller holds, and that token must never be able to
-// destroy an account. With --public-admin (PATCHES §43.1) the public listener
+// destroy an account. With public_admin (PATCHES §43.1) the public listener
 // also serves this handler, to named admin-role tokens only
 // (publicAdminOrPublic); every other public caller still gets
 // handleAccountsPublic, which is read-only.
@@ -290,7 +290,7 @@ func (s Server) trustedLoopbackAdminRequest(r *http.Request) bool {
 // where peerMayRead says so -- usage-status, which its daemon ranks this pool
 // on -- and is refused /_subrouter/accounts with 403. A named admin token
 // never passes here: the proxy gate refuses it on this listener whatever
-// --public-admin says, and with --public-admin the route's admin handler
+// public_admin says, and with public_admin the route's admin handler
 // serves it instead (publicAdminOrPublic). Everything that opened this gate before still does,
 // and a read is logged once an hour per caller -- the peer link polls this,
 // and it is the one static-token use no proxy request line shows.
@@ -350,7 +350,7 @@ func (s Server) requireLoopback(next func(http.ResponseWriter, *http.Request)) h
 func (s Server) requireAccountImportAuth(next func(http.ResponseWriter, *http.Request)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if s.publicSurface {
-			// On the public listener (mounted only with --public-admin,
+			// On the public listener (mounted only with public_admin,
 			// PATCHES §43.1) the import gate is the admin gate and nothing
 			// more: a named admin-role token that passes the browser checks.
 			// None of the grants below applies there -- the static tokens are
@@ -391,7 +391,7 @@ func (s Server) requireAccountImportAuth(next func(http.ResponseWriter, *http.Re
 func (s Server) matchesConfiguredAccountImportToken(r *http.Request) bool {
 	if s.publicSurface {
 		// A static secret, like the admin token: never a credential on the
-		// public listener, where --public-admin admits named admin tokens
+		// public listener, where public_admin admits named admin tokens
 		// alone (PATCHES §43.1).
 		return false
 	}
@@ -443,7 +443,7 @@ func (s Server) adminGranted(r *http.Request) bool {
 		// Nothing is admin on the internet-facing listener: not loopback (a
 		// relay on the box presents 127.0.0.1), and not the tokenless fallback
 		// below. A named admin-role
-		// token is, over the tailnet or with --public-admin, and nothing else
+		// token is, over the tailnet or with public_admin, and nothing else
 		// (PATCHES §43.1).
 		return s.publicAdminGranted(r)
 	}

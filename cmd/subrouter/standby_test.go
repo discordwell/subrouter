@@ -36,6 +36,7 @@ import (
 	"testing"
 	"time"
 
+	configfile "github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/storepath"
 )
 
@@ -328,7 +329,7 @@ func newStandbyFixture(t *testing.T, boxes ...*standbyBox) *standbyFixture {
 		dir:       dir,
 		stateDir:  filepath.Join(dir, "state"),
 		socket:    filepath.Join(dir, "claude.sock"),
-		peersFile: filepath.Join(dir, "peers.json"),
+		peersFile: configfile.PathIn(filepath.Join(dir, "state")),
 		clock:     &standbyTestClock{now: time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC)},
 		logs:      &lockedLog{},
 		boxes:     boxes,
@@ -353,15 +354,11 @@ func peerToken(box *standbyBox) string { return "srk_peerlink_" + box.name }
 
 func (f *standbyFixture) writePeersFile(t *testing.T) {
 	t.Helper()
-	peers := []map[string]string{}
+	settings := configfile.Default()
 	for _, box := range f.boxes {
-		peers = append(peers, map[string]string{"name": box.name, "url": box.url, "token": peerToken(box), "fingerprint": box.pin})
+		settings.Boxes = append(settings.Boxes, configfile.Box{Name: box.name, Address: box.url, Token: configfile.Secret(peerToken(box)), Pin: box.pin})
 	}
-	body, err := json.Marshal(map[string]any{"peers": peers})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(f.peersFile, body, 0o600); err != nil {
+	if err := configfile.Write(f.stateDir, settings); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -369,7 +366,7 @@ func (f *standbyFixture) writePeersFile(t *testing.T) {
 func (f *standbyFixture) config() standbyConfig {
 	return standbyConfig{
 		StateDir: f.stateDir, Socket: f.socket, ControlSocket: f.control, DaemonAddr: f.daemonAddr,
-		PeersFile: f.peersFile, Hold: standbyHold, RemoteUnlocked: true,
+		Hold: standbyHold, RemoteUnlocked: true,
 		StatusEvery: 20 * time.Millisecond, StatusEveryBusy: 20 * time.Millisecond, StatusTimeout: 10 * time.Second,
 		OpenRetry: 50 * time.Millisecond, BoxReloadEvery: 20 * time.Millisecond,
 		clock:  f.clock.Now,
@@ -883,6 +880,14 @@ func TestStandbyArmsFromASavedReadingUnderADayOld(t *testing.T) {
 		if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
 			t.Fatalf("the saved reading's mode is %v, %v; want 0600", info.Mode().Perm(), err)
 		}
+		// The same answer for longer than the time after which it is written again, in steps shorter than that.
+		for range 2 {
+			f.clock.advance(3 * time.Minute)
+			time.Sleep(5 * standbyLockPoll)
+		}
+		if reading, _ := readSupervisorReading(path); !reading.At.Equal(f.clock.Now()) {
+			t.Fatalf("after six minutes of the same answer the saved one is of %s, and it is %s", reading.At, f.clock.Now())
+		}
 		fake.say(map[string]any{"claude_socket": "serving"})
 		f.waitForState(t, standbyDisarmed, standbySupervisorWithoutMarker)
 		if reading, ok := readSupervisorReading(path); !ok || reading.WaitsForLock {
@@ -945,12 +950,6 @@ func TestStandbyIsDisarmedWithoutTheRemoteKeyOrThePeersFile(t *testing.T) {
 		f.waitForState(t, standbyHolding, "")
 		f.clock.advance(standbyHold)
 		waitForAnswerFrom(t, f, "box")
-	})
-	t.Run("no peers file named", func(t *testing.T) {
-		f := newStandbyFixture(t, startStandbyBox(t, "box-one"))
-		startFakeSupervisor(t, f, supervisorSays("yielded"))
-		f.startStandby(t, func(config *standbyConfig) { config.PeersFile = "" })
-		f.waitForState(t, standbyDisarmed, standbyPeersFileMissing)
 	})
 }
 
@@ -1484,45 +1483,18 @@ func TestStandbyDefaultsAreTheDaemons(t *testing.T) {
 		DaemonAddr: daemon.Addr, Hold: 30 * time.Second, PolicyEvery: 30 * time.Minute,
 	}
 	if config.StateDir != want.StateDir || config.Socket != want.Socket || config.ControlSocket != want.ControlSocket ||
-		config.DaemonAddr != want.DaemonAddr || config.Hold != want.Hold || config.PolicyEvery != want.PolicyEvery ||
-		config.PeersFile != "" || config.Tailnet != "" {
+		config.DaemonAddr != want.DaemonAddr || config.Hold != want.Hold || config.PolicyEvery != want.PolicyEvery {
 		t.Fatalf("defaults = %+v\nwant %+v", config, want)
 	}
 
-	// With no variable naming one, serve reads peers.json in its state
-	// folder when it exists, and so does the stand-in (PATCHES §121).
-	defaultPeers := filepath.Join(stateDir, "peers.json")
-	if err := os.WriteFile(defaultPeers, []byte(`{"peers":[]}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if config = parse(); config.PeersFile != defaultPeers {
-		t.Fatalf("with %s and no variable: peers file %q", defaultPeers, config.PeersFile)
-	}
-	if err := os.Remove(defaultPeers); err != nil {
-		t.Fatal(err)
-	}
-
 	env[claudeSocketEnv] = "/somewhere/else/claude.sock"
-	env[remotePeersFileEnv] = "/from/the/environment/peers.json"
-	env[peerTailnetEnv] = "box=100.64.0.1"
-	config = parse()
-	if config.Socket != "/somewhere/else/claude.sock" || config.PeersFile != "/from/the/environment/peers.json" || config.Tailnet != "box=100.64.0.1" {
-		t.Fatalf("with the daemon's variables in the environment: socket %q, peers file %q, tailnet %q", config.Socket, config.PeersFile, config.Tailnet)
+	if config = parse(); config.Socket != "/somewhere/else/claude.sock" {
+		t.Fatalf("with the daemon's variable in the environment: socket %q", config.Socket)
 	}
-
-	// A worker's settings come from the worker config before the environment.
-	workerConfig := `{"args": [], "env": {"SUBROUTER_PEER_TAILNET": "box=100.64.0.2", "SUBROUTER_REMOTE_POOLS_FILE": "/from/the/worker/config/peers.json"}}`
-	if err := os.WriteFile(filepath.Join(stateDir, "worker-config.json"), []byte(workerConfig), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Remove(filepath.Join(stateDir, "worker-config.json")) })
-	config = parse()
-	if config.PeersFile != "/from/the/worker/config/peers.json" || config.Tailnet != "box=100.64.0.2" {
-		t.Fatalf("with a worker config: peers file %q, tailnet %q; want the worker config's", config.PeersFile, config.Tailnet)
-	}
-	config = parse("--peers-file", "/flag/peers.json", "--tailnet", "box=100.64.0.3", "--socket", "/flag/claude.sock",
+	// An installed job names flags of before config.json. They are read past.
+	config = parse("--peers-file", "/flag/peers.json", "--tailnet", "box=100.64.0.3", "--worker-config", "/flag/worker-config.json", "--socket", "/flag/claude.sock",
 		"--control-socket", "/flag/supervisor.sock", "--daemon-addr", "127.0.0.1:1", "--hold", "45s", "--policy-every", "10m")
-	if config.PeersFile != "/flag/peers.json" || config.Tailnet != "box=100.64.0.3" || config.Socket != "/flag/claude.sock" ||
+	if config.Socket != "/flag/claude.sock" ||
 		config.ControlSocket != "/flag/supervisor.sock" || config.DaemonAddr != "127.0.0.1:1" || config.Hold != 45*time.Second ||
 		config.PolicyEvery != 10*time.Minute {
 		t.Fatalf("flags did not win: %+v", config)
@@ -1555,7 +1527,7 @@ func TestStandbyDefaultsAreTheDaemons(t *testing.T) {
 // how it ends. TestMain runs it when SUBROUTER_TEST_STANDBY_CHILD is set. It
 // reads the real clock, so it runs with no hold.
 type standbyChild struct {
-	StateDir, Socket, ControlSocket, DaemonAddr, PeersFile string
+	StateDir, Socket, ControlSocket, DaemonAddr string
 	// Fault is "lock_stays_held": the listener's Close never returns, so the
 	// lock is never freed; or "handler_stuck": no request is ever answered.
 	Fault string
@@ -1569,8 +1541,8 @@ func runStandbyChild(spec string) {
 	}
 	config := standbyConfig{
 		StateDir: child.StateDir, Socket: child.Socket, ControlSocket: child.ControlSocket, DaemonAddr: child.DaemonAddr,
-		PeersFile: child.PeersFile, RemoteUnlocked: true,
-		StatusEvery: 20 * time.Millisecond, StatusEveryBusy: 20 * time.Millisecond, StatusTimeout: 10 * time.Second,
+		RemoteUnlocked: true,
+		StatusEvery:    20 * time.Millisecond, StatusEveryBusy: 20 * time.Millisecond, StatusTimeout: 10 * time.Second,
 		HandBackLimit: 300 * time.Millisecond, StopGrace: 500 * time.Millisecond,
 		SelfCheckEvery: 50 * time.Millisecond, SelfCheckTimeout: 300 * time.Millisecond,
 		BoxReloadEvery: 20 * time.Millisecond,
@@ -1610,7 +1582,7 @@ type runningStandbyChild struct {
 func (f *standbyFixture) startStandbyChild(t *testing.T, fault string) *runningStandbyChild {
 	t.Helper()
 	spec, err := json.Marshal(standbyChild{
-		StateDir: f.stateDir, Socket: f.socket, ControlSocket: f.control, DaemonAddr: f.daemonAddr, PeersFile: f.peersFile, Fault: fault,
+		StateDir: f.stateDir, Socket: f.socket, ControlSocket: f.control, DaemonAddr: f.daemonAddr, Fault: fault,
 	})
 	if err != nil {
 		t.Fatal(err)

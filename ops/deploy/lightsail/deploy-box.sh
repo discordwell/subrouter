@@ -294,14 +294,11 @@ BOX="${SUBROUTER_BOX_ADDR:-$(env_val SUBROUTER_ADDR)}"
 # credential model right", not "is the firewall open", and routing the check out
 # and back would make a firewall change look like a route regression.
 #
-# Its port is the one the daemon is told to bind: --public-addr in the env
-# file's SUBROUTER_EXTRA_ARGS, and never a variable from this shell. An
-# override that named the wrong port, or bootstrap.sh's `off`, would skip step
-# 8 while a public listener serves. Without --public-addr there, step 8 still
-# checks :31416 when something listens on it.
-CONFIGURED_PUBLIC_PORT="$(env_val SUBROUTER_EXTRA_ARGS | sed -n 's/.*--public-addr[ =][^ ]*:\([0-9]\{1,\}\).*/\1/p')"
-PUBLIC_PORT="${CONFIGURED_PUBLIC_PORT:-31416}"
-PUBLIC="127.0.0.1:$PUBLIC_PORT"
+# Its port is the one the daemon is told to bind (public_listen in config.json,
+# below), and never a variable from this shell. An override that named the wrong
+# port, or bootstrap.sh's `off`, would skip step 8 while a public listener
+# serves. Without one there, step 8 still checks :31416 when something listens
+# on it.
 STAMP=$(date +%Y%m%d-%H%M%S)
 BACKUP="$DEST.bak-$STAMP"
 
@@ -318,6 +315,11 @@ SVC_HOME="$(svc_env HOME)"
 SVC_HOME="${SVC_HOME:-$R/var/lib/subrouter}"
 SVC_STATE="$(svc_env SUBROUTER_STATE_DIR)"
 SVC_STATE="${SVC_STATE:-$SVC_HOME}"
+CONFIG="$SVC_STATE/config.json"
+sudo test -f "$CONFIG" || ! sudo test -f "$SVC_STATE/config.last-good.json" || CONFIG="$SVC_STATE/config.last-good.json" # as every build reads them
+CONFIGURED_PUBLIC_PORT="$(sudo sed -n 's/.*"public_listen": *"[^"]*:\([0-9]\{1,\}\)".*/\1/p' "$CONFIG" 2>/dev/null | head -1)"
+PUBLIC_PORT="${CONFIGURED_PUBLIC_PORT:-31416}"
+PUBLIC="127.0.0.1:$PUBLIC_PORT"
 SVC_CODEX_HOME="$(svc_env CODEX_HOME)"
 AS_SVC_TEXT="sudo -u $SVC_USER env -u CODEX_HOME HOME=$SVC_HOME SUBROUTER_STATE_DIR=$SVC_STATE${SVC_CODEX_HOME:+ CODEX_HOME=$SVC_CODEX_HOME}"
 # The service's two shapes, and the bridge between them.
@@ -769,14 +771,8 @@ if [ "$GOT_SHA" != "$WANT_SHA" ]; then
   exit 1
 fi
 echo "   sha ok: ${GOT_SHA:0:16}"
-# --public-admin in the unit's arguments (PATCHES §43.1) is refused, in any
-# form. rollback() below restores the previous binary under the SAME
-# arguments, and a build that predates the flag exits on it ("flag provided
-# but not defined") and systemd restarts it forever: the first deploy of a
-# §43.1 build that then fails a check would take the box down. The variable
-# does the same thing, and an older build ignores a variable it does not know.
-if printf ' %s ' "$(env_val SUBROUTER_EXTRA_ARGS)" | grep -E '[[:space:]]--?public-admin(=[^[:space:]]*)?[[:space:]]' >/dev/null; then
-  fail "SUBROUTER_EXTRA_ARGS in $ENV_FILE carries --public-admin. Remove it and set SUBROUTER_PUBLIC_ADMIN=1 (or 0) in $ENV_FILE instead: a rollback to a build that predates the flag would exit on it and restart forever. Nothing was changed."
+if ! sudo test -f "$CONFIG"; then
+  fail "this box has no $CONFIG, and its settings stand in places that no build from here on reads. Run \`sr config import --write\` on it with the build that runs there now (OPERATING.md, \"The settings of a machine\"). Nothing was changed."
   exit 1
 fi
 if LC_ALL=C grep -aq 'subrouter_front is for tests' "$NEW"; then
@@ -950,7 +946,9 @@ restart_bounded() { # grace-seconds why variable-name [stop]
         # At most a second on a stalled socket: the deadline has passed.
         if body=$(drain_socket 1 GET /_subrouter/drain-status); then body=" with $(in_flight "$body")"; else body=""; fi
         echo "   old pid $old_pid still draining after ${grace}s ($var)$body -- forcing it"
-        sudo kill -9 "$old_pid" 2>/dev/null
+        # With its workers: one that opened the public address itself has turns
+        # of its own, and the stop would wait for them until systemd's limit.
+        sudo systemctl kill -s KILL subrouter.service 2>/dev/null
       fi
       break
     fi
@@ -1166,7 +1164,7 @@ echo "== 8. the PUBLIC surface serves stats and nothing else =="
 # no check, because it reads as one that ran.
 if ! sudo ss -ltn | awk '{print $4}' | grep ":$PUBLIC_PORT\$" >/dev/null; then
   [ -n "$CONFIGURED_PUBLIC_PORT" ] &&
-    rollback "nothing listens on :$PUBLIC_PORT, where SUBROUTER_EXTRA_ARGS in $ENV_FILE puts the public listener (--public-addr); peers cannot reach the box. For a box with no public listener, re-run bootstrap.sh with SUBROUTER_PUBLIC_PORT=off"
+    rollback "nothing listens on :$PUBLIC_PORT, where public_listen in $CONFIG puts the public listener; peers cannot reach the box. For a box with no public listener, re-run bootstrap.sh with SUBROUTER_PUBLIC_PORT=off"
   echo "   no public listener configured; skipping (private-only deployment)"
 else
   pub() { curl -sk -m 10 -o /dev/null -w '%{http_code}' "$@"; }
@@ -1248,13 +1246,11 @@ else
     sudo journalctl "_PID=$MAIN_PID" --since "@$RESTARTED_AT" -o cat --no-pager 2>/dev/null | grep 'PUBLIC ADMIN IS ON' >/dev/null; then
     PUBLIC_ADMIN=on
   else
-    case "$(svc_env SUBROUTER_PUBLIC_ADMIN | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" in
-      1|true|yes|on) PUBLIC_ADMIN=asked ;;
-    esac
+    sudo grep -q '"public_admin": *true' "$CONFIG" && PUBLIC_ADMIN=asked
   fi
   case "$PUBLIC_ADMIN" in
     on) echo "   public admin: ON (pid $MAIN_PID logged PUBLIC ADMIN IS ON): named admin tokens are admin on this listener; the static admin and import tokens must still be refused" ;;
-    asked) echo "   WARNING: SUBROUTER_PUBLIC_ADMIN asks for public admin, but pid ${MAIN_PID:-?} did not log PUBLIC ADMIN IS ON since the restart:"
+    asked) echo "   WARNING: public_admin is on in $CONFIG, but pid ${MAIN_PID:-?} did not log PUBLIC ADMIN IS ON since the restart:"
       echo "   a build that predates it ignores it, or the journal could not be read. The marked routes may answer 401 or 404." ;;
   esac
   # Session leases are served under /internal/v1/, not /_subrouter/.
@@ -1275,7 +1271,7 @@ else
         *)
           if [ "$CODE" != 404 ]; then
             HINT=""
-            [ "$CODE" = 401 ] && HINT=" (if SUBROUTER_PUBLIC_ADMIN is set where this script does not look, the daemon did not say so either: check the journal for PUBLIC ADMIN IS ON)"
+            [ "$CODE" = 401 ] && HINT=" (if public_admin is on, the daemon did not say so: check the journal for PUBLIC ADMIN IS ON)"
             rollback "$path is reachable on the public listener (got $CODE); it must not be mounted there$HINT"
           fi ;;
       esac

@@ -575,6 +575,7 @@ if [ "$MODE" = "--check" ]; then
     if [ $rc -ne 0 ]; then echo "CHECK FAILED"; exit $rc; fi
     if [ $iso -ne 0 ]; then echo "CHECK INCOMPLETE"; exit 3; fi
     if [ "$SOCKET_INCOMPLETE" = 1 ]; then echo "CHECK INCOMPLETE (claude socket $SOCKET_WHY)"; exit 3; fi
+    if MOVE_WHY=$(not_moved "$BIN"); then echo "   $MOVE_WHY"; echo "CHECK INCOMPLETE (a deploy of $BIN would refuse)"; exit 3; fi
     echo "CHECK OK"
     exit 0
 fi
@@ -595,6 +596,10 @@ fi
 
 if LC_ALL=C grep -aq 'subrouter_front is for tests' "$BIN"; then
     fail "$BIN was built with the tag subrouter_front, which is for tests and never for a machine. Nothing was changed."
+    exit 1
+fi
+if MOVE_WHY=$(not_moved "$BIN"); then
+    fail "$MOVE_WHY. Nothing was changed."
     exit 1
 fi
 

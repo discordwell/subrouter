@@ -215,8 +215,8 @@ func clientConfigBlockedReason(in setupPlanInput, agent string, accountCount int
 		}
 		if peerServes && in.RemoteUnlocked {
 			return fmt.Sprintf(
-				"waiting for a %s account or a remote pool; run 'sr add', or give the daemon a peer (SUBROUTER_REMOTE_POOL or %s in its environment) and restart it, then re-run setup",
-				agent, remotePeersFileEnv,
+				"waiting for a %s account or a box; run 'sr add' or 'sr box add', then re-run setup",
+				agent,
 			)
 		}
 		return fmt.Sprintf(
@@ -994,13 +994,10 @@ func setupStdin() io.Reader {
 
 // daemonArmedRemotePeers is how many peers the running daemon has armed.
 //
-// It asks the daemon, not this process's environment: the peer lives in the
-// daemon's own environment (a systemd EnvironmentFile drop-in, the LaunchAgent
-// plist), which `sr setup` never sees, so reading it here would say "no peer"
-// on exactly the machine that has one. The daemon already publishes its
-// verdict -- remotePoolFromEnv/remotePeerSet behind its own remote.key
-// check -- as the peer list on PeersUsageStatusPath, the read `sr status`
-// makes (§32). This counts that list rather than deriving a second answer.
+// It asks the daemon, which publishes its verdict -- behind its own
+// remote.key check -- as the peer list on PeersUsageStatusPath, the read
+// `sr status` makes (§32). This counts that list rather than deriving a second
+// answer.
 // A peer counts whether or not the daemon's last read of it succeeded: armed
 // is what the daemon will use, and a peer down right now is no different
 // from a local account spent right now. A daemon that does not answer, or

@@ -118,24 +118,7 @@ func readRelayToken(path string) (string, error) {
 	return strings.TrimSpace(string(body)), nil
 }
 
-// sharedClientsEnv names the peers, separated by commas, whose client
-// machines' tokens are good at this box, and its own at theirs once they name
-// it. Unset, a token is good at the box it was minted on, as before.
-const sharedClientsEnv = "SUBROUTER_SHARED_CLIENTS"
-
-func serveSharedClients(stateDir, names string) *proxy.SharedClients {
-	boxes := splitAndTrim(names)
-	if len(boxes) == 0 {
-		return nil
-	}
-	return &proxy.SharedClients{Store: accesstoken.Store{Path: accesstoken.PathIn(stateDir)}, Boxes: boxes}
-}
-
-// sharedClients goes by the variable, or by what config.json says of each box while the daemon runs.
+// sharedClients takes the tokens of the boxes that say shares_clients in config.json.
 func (w *worker) sharedClients() *proxy.SharedClients {
-	stateDir := filepath.Dir(*w.sessionPath)
-	if w.fromFile {
-		return &proxy.SharedClients{Store: accesstoken.Store{Path: accesstoken.PathIn(stateDir)}}
-	}
-	return serveSharedClients(stateDir, os.Getenv(sharedClientsEnv))
+	return &proxy.SharedClients{Store: accesstoken.Store{Path: accesstoken.PathIn(filepath.Dir(*w.sessionPath))}}
 }

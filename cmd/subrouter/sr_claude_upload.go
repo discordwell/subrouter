@@ -302,54 +302,19 @@ func homeClaudeConfigDir() (string, error) {
 // appends its own /v1; recording the /v1 base URL that Codex uses would address
 // every request to /v1/v1.
 //
-// The auth token has to be the daemon's local proxy token, not the dummy. In
-// local mode the daemon serves its provider routes behind localProxyAuthorized,
-// which compares the bearer token against cloud.json's localProxyToken; writing
-// the dummy instead points Claude Code at a daemon that rejects it, so every
-// request 401s and the login the proxy env overrode is not there to fall back
-// on. `sr codex` already passes the same token, which is why only Claude Code
-// broke. Symmetry holds when there is no token: cloudClientProxyToken and
-// cloudServerProxyToken gate on the same condition, so an empty client token
-// means the daemon is not enforcing one.
+// The auth token has to be the daemon's own (`token` in config.json), not the
+// dummy, or every request gets 401 and the login the proxy env overrode is not
+// there to fall back on.
 func writeClaudeProxyEnvForLocal() (string, error) {
 	configDir, err := defaultClaudeConfigDir()
 	if err != nil {
 		return "", err
 	}
-	cloudConfig, err := cloudModeConfig()
-	if err != nil {
-		return "", err
-	}
-	authToken := cloudClientProxyToken(cloudConfig, localBaseURL())
+	authToken := clientTokenFor(localBaseURL())
 	if err := writeClaudeProxyEnv(configDir, codexProxyRootURL(localBaseURL()), authToken); err != nil {
 		return "", err
 	}
 	return filepath.Join(configDir, "settings.json"), nil
-}
-
-// claudeSettingsRoutedThroughLocalDaemon reports whether the default Claude
-// Code settings.json already routes through this machine's daemon. That is the
-// only case a storage switch may rewrite: the persisted ANTHROPIC_AUTH_TOKEN
-// must track the secret the daemon enforces or every request 401s with no
-// fallback, while a settings.json routed elsewhere (or absent) belongs to a
-// different decision — setup's, or a hosted flow's.
-func claudeSettingsRoutedThroughLocalDaemon() bool {
-	configDir, err := defaultClaudeConfigDir()
-	if err != nil {
-		return false
-	}
-	body, err := os.ReadFile(filepath.Join(configDir, "settings.json"))
-	if err != nil {
-		return false
-	}
-	var settings struct {
-		Env map[string]any `json:"env"`
-	}
-	if err := json.Unmarshal(body, &settings); err != nil {
-		return false
-	}
-	base, _ := settings.Env["ANTHROPIC_BASE_URL"].(string)
-	return claudeBaseURLAddresses(base, localBaseURL())
 }
 
 // claudeBaseURLAddresses reports whether a Claude Code ANTHROPIC_BASE_URL

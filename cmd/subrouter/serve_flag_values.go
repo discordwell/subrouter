@@ -46,21 +46,6 @@ func parseByteSize(value string) (int64, error) {
 	return int64(parsed * float64(scale)), nil
 }
 
-// splitAndTrim parses a comma-separated flag value into non-empty entries.
-func splitAndTrim(value string) []string {
-	parts := strings.Split(value, ",")
-	result := make([]string, 0, len(parts))
-	for _, part := range parts {
-		if trimmed := strings.TrimSpace(part); trimmed != "" {
-			result = append(result, trimmed)
-		}
-	}
-	if len(result) == 0 {
-		return nil
-	}
-	return result
-}
-
 // stringList collects a repeatable string flag.
 type stringList []string
 

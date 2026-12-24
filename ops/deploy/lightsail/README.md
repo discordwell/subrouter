@@ -9,7 +9,7 @@ A box is a second subrouter daemon on a small Linux machine that stays on while 
 | `box.py` | the laptop | Makes the machine, measures the box, chooses its plan, and moves it to a bigger or smaller machine and back. |
 | `on_box.py` | the box | The part of `box.py` that needs root there. `box.py` sends it over ssh, and it is not installed. |
 | `push-box.sh` | the laptop | Uploads a Linux build and one of the two scripts below to the box over ssh, and runs it there. |
-| `bootstrap.sh` | the box | Installs Tailscale and the daemon, keeps or mints its three shared tokens, mints two for the laptop, and prints the laptop's configuration. |
+| `bootstrap.sh` | the box | Installs Tailscale and the daemon, writes its `config.json`, mints two tokens for the laptop, and prints the laptop's configuration. |
 | `deploy-box.sh` | the box | Swaps in a new build, verifies both listeners, and rolls back on a failed check. |
 
 Upstream's `sr server install` installs the release and then runs `install-systemd` on the host. `bootstrap.sh` adapts the same recipe, and its header names the two differences.
@@ -34,7 +34,7 @@ Move one account at a time, and never let both daemons hold the same one. A move
 - `SUBROUTER_PUBLIC_PORT=31416` adds the TLS listener, on every address. The laptop's daemon peers with the box there, pinned to the box's certificate. Until you open the port in the Lightsail firewall, only the tailnet reaches it. Left unset, a re-run keeps what is configured, and `off` removes the listener.
 - The private listener, on `:31415`, carries the admin surface. It binds only the box's tailnet address, and bootstrap checks that.
 
-Bootstrap runs the build before it replaces the installed binary, and refuses one that does not run on the box or that lacks the guard against a non-loopback bind without a proxy token (PATCHES §12). A re-run keeps the tokens, so the laptop's configuration stays valid. If the connection drops during bootstrap, run it again: a re-run converges. Bootstrap refuses to cross the Codex credential-isolation boundary (PATCHES §23). Use `push-box.sh deploy` with `ATTEST_FIRST=1` for that.
+Bootstrap runs the build before it replaces the installed binary, and refuses one that does not run on the box or that lacks the guard against a non-loopback bind without a token (PATCHES §12), and refuses a box whose settings do not stand in `config.json` yet. A re-run keeps the tokens, so the laptop's configuration stays valid. If the connection drops during bootstrap, run it again: a re-run converges. Bootstrap refuses to cross the Codex credential-isolation boundary (PATCHES §23). Use `push-box.sh deploy` with `ATTEST_FIRST=1` for that.
 
 ## Reach the box when the tailnet is down
 
@@ -48,7 +48,7 @@ sr box add box --address https://203.0.113.10:31416 --near 100.64.0.10 --pin <pi
 
 The pin is the trust decision, because no CA signs this certificate. Take it from bootstrap's output, or from `sudo subrouter fingerprint --sessions /var/lib/subrouter/sessions.json` on the box over the tailnet. Never take it from the public address: whoever answers there gives you their own.
 
-Bootstrap mints two tokens for the laptop, `laptop` for turns and `laptop-commands` for `sr`, and shows them once. Each can be revoked by itself (`subrouter token revoke`). The shared tokens in `/etc/default/subrouter` stay on the box, and the shared admin token is never accepted on `:31416`.
+Bootstrap mints two tokens for the laptop, `laptop` for turns and `laptop-commands` for `sr`, and shows them once. Each can be revoked by itself (`subrouter token revoke`).
 
 ## Close public SSH
 
@@ -76,10 +76,10 @@ ops/deploy/lightsail/push-box.sh deploy /tmp/subrouter-linux --host ubuntu@box
 - that the provider path is there on each listener, asked with `TRACE`, which the daemon answers itself, so no provider sees a deploy;
 - that the admin path answers on the private listener;
 - that the box lists at least as many accounts as before the swap;
-- that the public listener, when there is one, reads stats with the proxy token, refuses the admin token, and answers 404 on every private route;
+- that the public listener, when there is one, reads stats with a peer token, refuses the shared admin token of a box that has one, and answers 404 on every private route;
 - that `/_subrouter/ready` turns ok, which only warns, and that the Codex records pass the isolation check.
 
-The private listener is `SUBROUTER_BOX_ADDR`, else `SUBROUTER_ADDR` in `/etc/default/subrouter`. It refuses to run with neither, and it refuses an IPv6 address without brackets, such as `2001:db8::1:31415` instead of `[2001:db8::1]:31415`. The public listener's port is the one `--public-addr` names in the env file's `SUBROUTER_EXTRA_ARGS`, and no variable overrides it. When the env file names one and nothing listens there after the restart, the deploy rolls back.
+The private listener is `SUBROUTER_BOX_ADDR`, else `SUBROUTER_ADDR` in `/etc/default/subrouter`. It refuses to run with neither, and it refuses an IPv6 address without brackets, such as `2001:db8::1:31415` instead of `[2001:db8::1]:31415`. The public listener's port is the one that `public_listen` names in the box's `config.json`, and no variable overrides it. When it names one and nothing listens there after the restart, the deploy rolls back.
 
 The first deploy of a build with §151.3 moves the box from the plain unit to a supervised one. A second process, the bridge, serves while the unit changes, and the deploy waits for the old process to finish its requests, 10 minutes at most. Every deploy after that is a `systemctl reload`: the supervisor starts the new worker, sends it the new connections, and lets the old one finish. See which shape a box has with `systemctl cat subrouter.service`: the supervised one ends with `50-supervised.conf`.
 
@@ -89,7 +89,7 @@ To go back to the plain unit, deploy any build with `PLAIN=1`:
 PLAIN=1 ops/deploy/lightsail/push-box.sh deploy <linux-binary> --host <ssh-target>
 ```
 
-After you edit `/etc/default/subrouter` on a supervised box, run `sudo systemctl reload subrouter`. It applies the file and closes no connection. Only a changed `--public-addr` needs a restart. A `systemctl restart` closes `:31416` until the open requests have ended.
+After you edit `/etc/default/subrouter` on a supervised box, run `sudo systemctl reload subrouter`. It applies the file and closes no connection. A `systemctl restart` closes `:31416` until the open requests have ended.
 
 The deploy runs detached on the box, as the laptop's does (PATCHES §69.5). If the connection drops, the deploy goes on, verifies, and rolls back on a failed check. It writes its output to `~/.subrouter/transitions/deploy-box-<stamp>-<pid>.log` on the box, and its exit code to the `.rc` file beside the log. After a drop, follow the deploy, and do not push again until it ends:
 
@@ -126,8 +126,8 @@ Re-running `bootstrap.sh` with a newer build also upgrades the box, and keeps th
 A manual drain takes the box out of rotation until a resume, a deploy or the next restart.
 
 - On the box, with no token: `sudo subrouter drain`, `sudo subrouter drain-status`, and `sudo subrouter resume`. They use `/var/lib/subrouter/drain.sock`, which serves only those three (PATCHES §38.1).
-- From any machine on the tailnet that holds the admin token: `curl -X POST -H "Authorization: Bearer <admin token>" http://100.64.0.10:31415/_subrouter/drain`. `/_subrouter/resume` undoes it.
-- With `SUBROUTER_PUBLIC_ADMIN=1` in `/etc/default/subrouter`, a named admin token can also drain over `:31416`, and the static admin token never can (PATCHES §43.1). Set the variable, never `--public-admin` in `SUBROUTER_EXTRA_ARGS`: a rollback would restart an older build with a flag it does not know, so `deploy-box.sh` refuses the flag.
+- From any machine on the tailnet that holds an admin token of the box: `curl -X POST -H "Authorization: Bearer <admin token>" http://100.64.0.10:31415/_subrouter/drain`. `/_subrouter/resume` undoes it.
+- With `public_admin` in the box's `config.json`, a named admin token can also drain over `:31416` (PATCHES §43.1).
 
 A deploy that stops before its restart, on a sha mismatch or a failed backup, leaves a drained box drained.
 
