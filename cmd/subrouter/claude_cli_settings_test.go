@@ -12,7 +12,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/agents/claude"
 )
 
@@ -86,138 +85,63 @@ func requireCLIPreToolUseHook(t *testing.T, settings launchedClaudeSettings) {
 	t.Fatalf("the --settings PreToolUse hook did not reach the launched claude: %+v", settings.Hooks)
 }
 
-func cliSettingsArgVariants(t *testing.T, home string) map[string][]string {
-	t.Helper()
-	path := filepath.Join(home, "cli-settings.json")
+// Each launcher hands on the caller's --settings, its hooks and env and not its
+// route. managedClaudeLaunchArgs drops the flag from argv on every one, and a
+// healthy socket used to lose them (PATCHES §30).
+func TestEveryClaudeLaunchKeepsCLISettings(t *testing.T) {
+	inline := []string{"--settings", cliSettingsHookBody, "-p", "hi"}
+	path := filepath.Join(t.TempDir(), "cli-settings.json")
 	if err := os.WriteFile(path, []byte(cliSettingsHookBody), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return map[string][]string{
-		"file":        {"--settings", path, "-p", "hi"},
-		"file equals": {"--settings=" + path, "-p", "hi"},
-		"inline json": {"--settings", cliSettingsHookBody, "-p", "hi"},
+	runner := srRunner{in: strings.NewReader(""), out: io.Discard, errOut: io.Discard}
+	pooled := func(home string, args []string) error {
+		return runner.launchProxyClaude(t.Context(), args, "http://127.0.0.1:31415", "subrouter", filepath.Join(home, "proxy"), "", "")
 	}
-}
-
-func TestManagedClaudeLaunchKeepsCLISettingsHooks(t *testing.T) {
-	for name, args := range cliSettingsArgVariants(t, t.TempDir()) {
-		t.Run(name, func(t *testing.T) {
-			home := t.TempDir()
-			tempRoot := filepath.Join(home, "tmp")
-			if err := os.MkdirAll(tempRoot, 0o700); err != nil {
-				t.Fatal(err)
-			}
-			t.Setenv("TMPDIR", tempRoot)
+	socket := filepath.Join(t.TempDir(), "claude.sock")
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	managed := "http://" + listener.Addr().String()
+	for name, tc := range map[string]struct {
+		args       []string
+		launch     func(home string, args []string) error
+		key, route string
+	}{
+		"pooled, a file":      {[]string{"--settings", path, "-p", "hi"}, pooled, "ANTHROPIC_BASE_URL", "http://127.0.0.1:31415"},
+		"pooled, file equals": {[]string{"--settings=" + path, "-p", "hi"}, pooled, "ANTHROPIC_BASE_URL", "http://127.0.0.1:31415"},
+		"socket": {inline, func(home string, args []string) error {
+			return runner.launchSocketClaude(t.Context(), args, socket, filepath.Join(home, "proxy"))
+		}, "ANTHROPIC_UNIX_SOCKET", socket},
+		"managed": {inline, func(home string, args []string) error {
 			store := claude.Store{Dir: filepath.Join(home, ".subrouter", "codex")}
 			if _, err := store.CreateProfile("work"); err != nil {
-				t.Fatal(err)
+				return err
 			}
-			listener, err := net.Listen("tcp4", "127.0.0.1:0")
-			if err != nil {
-				t.Fatal(err)
+			routed := `{"env":{"ANTHROPIC_BASE_URL":"` + strings.Replace(managed, "127.0.0.1", "localhost", 1) + `","ANTHROPIC_AUTH_TOKEN":"secret"}}`
+			if err := os.WriteFile(filepath.Join(store.ClaudeConfigDir("work"), "settings.json"), []byte(routed), 0o600); err != nil {
+				return err
 			}
-			defer listener.Close()
-			_, port, err := net.SplitHostPort(listener.Addr().String())
-			if err != nil {
-				t.Fatal(err)
+			loggedIn := func(context.Context, string, string) (*claude.AuthStatus, error) {
+				return &claude.AuthStatus{LoggedIn: true}, nil
 			}
-			profileSettings := `{"env":{"ANTHROPIC_BASE_URL":"http://localhost:` + port + `","ANTHROPIC_AUTH_TOKEN":"secret"}}`
-			if err := os.WriteFile(filepath.Join(store.ClaudeConfigDir("work"), "settings.json"), []byte(profileSettings), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			capturePath, argsPath := installSettingsCapturingClaude(t, home)
-			runner := claudeRunner{
-				store: store, in: strings.NewReader(""), out: io.Discard, errOut: io.Discard,
-				authStatus: func(context.Context, string, string) (*claude.AuthStatus, error) {
-					return &claude.AuthStatus{LoggedIn: true}, nil
-				},
-			}
-			if err := runner.runClaude(t.Context(), "work", args); err != nil {
-				t.Fatal(err)
-			}
-			settings := readLaunchedClaudeSettings(t, capturePath, argsPath)
-			requireCLIPreToolUseHook(t, settings)
-			if settings.Env["CLI_SETTINGS_ONLY"] != "kept" {
-				t.Fatalf("--settings env did not reach the launched claude: %v", settings.Env)
-			}
-			if settings.Env["ANTHROPIC_BASE_URL"] != "http://127.0.0.1:"+port || settings.Env["ANTHROPIC_AUTH_TOKEN"] != "secret" {
-				t.Fatalf("--settings replaced the managed route: %v", settings.Env)
-			}
-		})
-	}
-}
-
-// The fork's socket launcher (PATCHES §30) keeps the caller's --settings too:
-// managedClaudeLaunchArgs drops them from argv on every pooled launcher, and
-// a healthy socket used to lose their hooks, permissions and env while the
-// TCP fallback for the same command kept them. The route stays the socket's.
-func TestSocketClaudeLaunchKeepsCLISettingsHooks(t *testing.T) {
-	for name, args := range cliSettingsArgVariants(t, t.TempDir()) {
+			return claudeRunner{store: store, in: strings.NewReader(""), out: io.Discard, errOut: io.Discard, authStatus: loggedIn}.runClaude(t.Context(), "work", args)
+		}, "ANTHROPIC_BASE_URL", managed},
+	} {
 		t.Run(name, func(t *testing.T) {
 			home := t.TempDir()
 			t.Setenv("HOME", home)
-			tempRoot := filepath.Join(home, "tmp")
-			if err := os.MkdirAll(tempRoot, 0o700); err != nil {
-				t.Fatal(err)
-			}
-			t.Setenv("TMPDIR", tempRoot)
+			t.Setenv("TMPDIR", home)
 			capturePath, argsPath := installSettingsCapturingClaude(t, home)
-			configDir := filepath.Join(home, "proxy-config")
-			if err := os.MkdirAll(configDir, 0o700); err != nil {
-				t.Fatal(err)
-			}
-			runner := srRunner{
-				store: accounts.CodexStore{Dir: filepath.Join(home, "hermetic-store", "accounts")},
-				in:    strings.NewReader(""), out: io.Discard, errOut: io.Discard,
-			}
-			socket := filepath.Join(home, "claude.sock")
-			if err := runner.launchSocketClaude(t.Context(), args, socket, configDir); err != nil {
+			if err := tc.launch(home, tc.args); err != nil {
 				t.Fatal(err)
 			}
 			settings := readLaunchedClaudeSettings(t, capturePath, argsPath)
 			requireCLIPreToolUseHook(t, settings)
-			if settings.Env["CLI_SETTINGS_ONLY"] != "kept" {
-				t.Fatalf("--settings env did not reach the socket-launched claude: %v", settings.Env)
-			}
-			if got := settings.Env["ANTHROPIC_UNIX_SOCKET"]; got != socket {
-				t.Fatalf("--settings replaced the socket route: ANTHROPIC_UNIX_SOCKET=%q, want %q", got, socket)
-			}
-			if got := settings.Env["ANTHROPIC_BASE_URL"]; got == "http://cli-settings.invalid" {
-				t.Fatalf("--settings replaced the socket route: ANTHROPIC_BASE_URL=%q", got)
-			}
-		})
-	}
-}
-
-func TestPooledClaudeLaunchKeepsCLISettingsHooks(t *testing.T) {
-	for name, args := range cliSettingsArgVariants(t, t.TempDir()) {
-		t.Run(name, func(t *testing.T) {
-			home := t.TempDir()
-			t.Setenv("HOME", home)
-			tempRoot := filepath.Join(home, "tmp")
-			if err := os.MkdirAll(tempRoot, 0o700); err != nil {
-				t.Fatal(err)
-			}
-			t.Setenv("TMPDIR", tempRoot)
-			capturePath, argsPath := installSettingsCapturingClaude(t, home)
-			configDir := filepath.Join(home, "proxy-config")
-			if err := os.MkdirAll(configDir, 0o700); err != nil {
-				t.Fatal(err)
-			}
-			runner := srRunner{
-				store: accounts.CodexStore{Dir: filepath.Join(home, "hermetic-store", "accounts")},
-				in:    strings.NewReader(""), out: io.Discard, errOut: io.Discard,
-			}
-			if err := runner.launchProxyClaude(t.Context(), args, "http://127.0.0.1:31415", "subrouter", configDir, "", ""); err != nil {
-				t.Fatal(err)
-			}
-			settings := readLaunchedClaudeSettings(t, capturePath, argsPath)
-			requireCLIPreToolUseHook(t, settings)
-			if settings.Env["CLI_SETTINGS_ONLY"] != "kept" {
-				t.Fatalf("--settings env did not reach the launched claude: %v", settings.Env)
-			}
-			if got := settings.Env["ANTHROPIC_BASE_URL"]; got == "http://cli-settings.invalid" || got == "" {
-				t.Fatalf("--settings replaced the pooled route: ANTHROPIC_BASE_URL=%q", got)
+			if settings.Env["CLI_SETTINGS_ONLY"] != "kept" || settings.Env[tc.key] != tc.route || settings.Env["ANTHROPIC_BASE_URL"] == "http://cli-settings.invalid" {
+				t.Fatalf("launched with %v, want the caller's env and %s=%s", settings.Env, tc.key, tc.route)
 			}
 		})
 	}

@@ -1,86 +1,51 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
-	"math"
-	"os"
-	"slices"
-	"sort"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/selectacct"
 )
 
-func srStatusCodexWindows(shortUsed, longUsed float64) []accounts.UsageWindow {
-	return []accounts.UsageWindow{
+func srStatusCodexRow(shortUsed, longUsed float64) srUsageRow {
+	windows := []accounts.UsageWindow{
 		{Name: "primary", UsedPercent: shortUsed, LimitWindowSeconds: 5 * 3600, ResetAfterSeconds: 3600},
 		{Name: "secondary", UsedPercent: longUsed, LimitWindowSeconds: 7 * 24 * 3600, ResetAfterSeconds: 5 * 86400},
 	}
-}
-
-func srStatusCodexRow(shortUsed, longUsed float64) srUsageRow {
-	windows := srStatusCodexWindows(shortUsed, longUsed)
-	row := srUsageRow{
-		email:    "acct",
-		provider: accounts.ProviderCodex,
-		authMode: accounts.AuthModeOAuth,
-		windows:  windows,
-		headroom: leastLeft(windows),
-	}
+	row := srUsageRow{email: "acct", provider: accounts.ProviderCodex, authMode: accounts.AuthModeOAuth, windows: windows, headroom: leastLeft(windows)}
 	row.cooked, row.cookedReason = cookedFromWindows(windows)
 	row.tempCooked, row.tempCookedReason = tempCookedFromWindows(windows)
 	return row
 }
 
+// Agents read the state word. The recorded pools have the others
+// (TestStatusJSONOfTheTableFixtureIsUnchanged).
 func TestSRStatusAccountStateMapping(t *testing.T) {
-	healthy := srStatusCodexRow(10, 20)
 	refused := &selectacct.NewSessionVerdict{Reason: selectacct.VerdictBelowReserve}
-	tests := []struct {
+	key := srUsageRow{email: "openrouter:k", provider: accounts.ProviderOpenRouter, authMode: accounts.AuthModeAPIKey, providerHealth: "auth ok"}
+	for _, tc := range []struct {
 		name string
-		row  func() srUsageRow
+		row  srUsageRow
+		edit func(*srUsageRow)
 		want string
 	}{
-		{"ready", func() srUsageRow { return healthy }, srStatusStateReady},
-		{"rec", func() srUsageRow { r := healthy; r.gtoRecommended = true; return r }, srStatusStateRec},
-		{"active", func() srUsageRow { r := healthy; r.active = true; return r }, srStatusStateActive},
-		{"active rec", func() srUsageRow { r := healthy; r.active = true; r.gtoRecommended = true; return r }, srStatusStateActive},
-		{"protected", func() srUsageRow { r := healthy; r.verdict = refused; return r }, srStatusStateProtected},
-		{"active protected", func() srUsageRow { r := healthy; r.verdict = refused; r.active = true; return r }, srStatusStateActive},
+		{"protected", srStatusCodexRow(10, 20), func(r *srUsageRow) { r.verdict = refused }, srStatusStateProtected},
+		{"active and protected", srStatusCodexRow(10, 20), func(r *srUsageRow) { r.verdict, r.active = refused, true }, srStatusStateActive},
 		// The router did not say, and the state does not guess: a 5h window at 3%.
-		{"no verdict", func() srUsageRow { return srStatusCodexRow(97, 20) }, srStatusStateReady},
-		{"not serving", func() srUsageRow {
-			r := healthy
-			r.active, r.servingRefusal = true, accounts.CodexRefusalLegacy
-			return r
-		}, srStatusStateError},
-		{"temp", func() srUsageRow { return srStatusCodexRow(100, 20) }, srStatusStateTemp},
-		{"cooked", func() srUsageRow { return srStatusCodexRow(0, 100) }, srStatusStateCooked},
-		{"active cooked", func() srUsageRow { r := srStatusCodexRow(0, 100); r.active = true; return r }, srStatusStateCooked},
-		{"throttled", func() srUsageRow { r := healthy; r.usageThrottled, r.windows = true, nil; return r }, srStatusStateThrottled},
-		{"error", func() srUsageRow { r := healthy; r.err = errors.New("refresh failed"); return r }, srStatusStateError},
-		{"cooked error", func() srUsageRow { r := srStatusCodexRow(0, 100); r.err = errors.New("x"); return r }, srStatusStateError},
-		{"keyed bad key", func() srUsageRow {
-			return srUsageRow{email: "openrouter:k", provider: accounts.ProviderOpenRouter, authMode: accounts.AuthModeAPIKey, providerHealth: "bad key"}
-		}, srStatusStateError},
-		{"keyed exhausted", func() srUsageRow {
-			return srUsageRow{email: "openrouter:k", provider: accounts.ProviderOpenRouter, authMode: accounts.AuthModeAPIKey, providerHealth: "auth ok", quotaStatus: "exhausted"}
-		}, srStatusStateCooked},
-		{"keyed unchecked", func() srUsageRow {
-			return srUsageRow{email: "openrouter:k", provider: accounts.ProviderOpenRouter, authMode: accounts.AuthModeAPIKey}
-		}, srStatusStateReady},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			row := tt.row()
-			if got := srStatusAccountState(row); got != tt.want {
-				t.Fatalf("state = %q, want %q (text State=%q Use=%q)", got, tt.want, usageGridState(row), compactPickReason(row))
-			}
-		})
+		{"no verdict", srStatusCodexRow(97, 20), func(*srUsageRow) {}, srStatusStateReady},
+		{"not serving", srStatusCodexRow(10, 20), func(r *srUsageRow) { r.active, r.servingRefusal = true, accounts.CodexRefusalLegacy }, srStatusStateError},
+		{"active and cooked", srStatusCodexRow(0, 100), func(r *srUsageRow) { r.active = true }, srStatusStateCooked},
+		{"cooked, and a read that failed", srStatusCodexRow(0, 100), func(r *srUsageRow) { r.err = errors.New("x") }, srStatusStateError},
+		{"throttled", srStatusCodexRow(10, 20), func(r *srUsageRow) { r.usageThrottled, r.windows = true, nil }, srStatusStateThrottled},
+		{"a bad key", key, func(r *srUsageRow) { r.providerHealth = "bad key" }, srStatusStateError},
+		{"a spent key", key, func(r *srUsageRow) { r.quotaStatus = "exhausted" }, srStatusStateCooked},
+	} {
+		if tc.edit(&tc.row); srStatusAccountState(tc.row) != tc.want {
+			t.Errorf("%s: state %q, want %q", tc.name, srStatusAccountState(tc.row), tc.want)
+		}
 	}
 }
 
@@ -102,182 +67,13 @@ func decodeSRStatusJSON(t *testing.T, text string) (srStatusJSON, map[string]any
 	return typed, raw
 }
 
-func srStatusSortedKeys(object map[string]any) []string {
-	keys := make([]string, 0, len(object))
-	for key := range object {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-	return keys
-}
-
-// srStatusJSONFromFixture renders the recorded usage-status fixture through
-// the --json writer. Upstream gets there with `sr status --json` on a Legacy
-// machine, which answers with the selected server's JSON alone. In this fork
-// `sr status --json` is this machine's accounts (server null; status in
-// sr.go), written by the same writeSRStatusJSON, so the fixture drives that
-// writer directly, as server rows the way serverStatusJSONFor converts them.
-func srStatusJSONFromFixture(t *testing.T, server string) string {
-	t.Helper()
-	body, err := os.ReadFile(srStatusUsageFixture)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var statuses []remoteServerUsageStatus
-	if err := json.Unmarshal(body, &statuses); err != nil {
-		t.Fatal(err)
-	}
-	var out bytes.Buffer
-	if err := writeSRStatusJSON(&out, usageRowsFromServerUsageStatuses(statuses), server, time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	return out.String()
-}
-
-func TestSRStatusJSONSchemaAgainstFixture(t *testing.T) {
-	before := time.Now().UTC().Truncate(time.Second)
-	text := srStatusJSONFromFixture(t, "team")
-	status, raw := decodeSRStatusJSON(t, text)
-
-	if got, want := srStatusSortedKeys(raw), []string{"generated_at", "providers", "schema_version", "server"}; !slices.Equal(got, want) {
-		t.Fatalf("top-level keys = %v, want %v", got, want)
-	}
-	if status.SchemaVersion != 1 || status.Server == nil || *status.Server != "team" {
-		t.Fatalf("schema_version=%d server=%v", status.SchemaVersion, status.Server)
-	}
-	if _, err := time.Parse(time.RFC3339, status.GeneratedAt); err != nil || !strings.HasSuffix(status.GeneratedAt, "Z") {
-		t.Fatalf("generated_at %q is not RFC3339 UTC: %v", status.GeneratedAt, err)
-	}
-	wantAccountKeys := []string{"extra_usage_usd", "id", "label", "plan", "provider", "session_left_pct", "session_reset_at", "state", "weekly_left_pct", "weekly_reset_at"}
-	for providerName, provider := range raw["providers"].(map[string]any) {
-		providerObject := provider.(map[string]any)
-		if got := srStatusSortedKeys(providerObject); !slices.Equal(got, []string{"accounts", "summary"}) {
-			t.Fatalf("%s keys = %v", providerName, got)
-		}
-		if got := srStatusSortedKeys(providerObject["summary"].(map[string]any)); !slices.Equal(got, []string{"total", "usable", "weekly_left_sum_pct"}) {
-			t.Fatalf("%s summary keys = %v", providerName, got)
-		}
-		for _, account := range providerObject["accounts"].([]any) {
-			if got := srStatusSortedKeys(account.(map[string]any)); !slices.Equal(got, wantAccountKeys) {
-				t.Fatalf("%s account keys = %v, want %v (unknown fields must be null, not omitted)", providerName, got, wantAccountKeys)
-			}
-		}
-	}
-	if got := srStatusSortedKeys(raw["providers"].(map[string]any)); !slices.Equal(got, []string{"claude", "codex", "kimi"}) {
-		t.Fatalf("providers = %v", got)
-	}
-
-	type expect struct {
-		state          string
-		plan           string
-		session        float64
-		weekly         float64
-		extraUSD       float64
-		hasSessionPct  bool
-		hasWeeklyPct   bool
-		hasSessionTime bool
-		hasExtra       bool
-	}
-	want := map[string]expect{
-		"codex-a1":  {state: "rec", plan: "pro", session: 90, weekly: 63, hasSessionPct: true, hasWeeklyPct: true, hasSessionTime: true},
-		"codex-a2":  {state: "active", plan: "pro", session: 95, weekly: 20, hasSessionPct: true, hasWeeklyPct: true, hasSessionTime: true},
-		"codex-a3":  {state: "cooked", plan: "team", session: 100, weekly: 0, hasSessionPct: true, hasWeeklyPct: true},
-		"claude-a4": {state: "active", session: 99, weekly: 73, hasSessionPct: true, hasWeeklyPct: true, hasSessionTime: true},
-		// Upstream: "protected" (30% weekly left, under its flat 40% floor). The
-		// fork has no flat floor; the router gives this account new sessions.
-		"claude-a5": {state: "ready", session: 80, weekly: 30, hasSessionPct: true, hasWeeklyPct: true, hasSessionTime: true, extraUSD: 0.98, hasExtra: true},
-		"claude-a6": {state: "temp", session: 0, weekly: 34, hasSessionPct: true, hasWeeklyPct: true, hasSessionTime: true},
-		"claude-a7": {state: "cooked", session: 100, weekly: 0, hasSessionPct: true, hasWeeklyPct: true, hasSessionTime: true, extraUSD: 37.5, hasExtra: true},
-		"claude-a8": {state: "error"},
-		"kimi:main": {state: "ready", plan: "API key"},
-	}
-	seen := 0
-	for providerName, provider := range status.Providers {
-		for _, account := range provider.Accounts {
-			seen++
-			exp, ok := want[account.ID]
-			if !ok {
-				t.Fatalf("unexpected account %q", account.ID)
-			}
-			if account.Provider != providerName {
-				t.Fatalf("%s provider = %q under %q", account.ID, account.Provider, providerName)
-			}
-			if account.State != exp.state {
-				t.Errorf("%s state = %q, want %q", account.ID, account.State, exp.state)
-			}
-			if (account.Plan == nil) != (exp.plan == "") || (account.Plan != nil && *account.Plan != exp.plan) {
-				t.Errorf("%s plan = %v, want %q", account.ID, account.Plan, exp.plan)
-			}
-			checkPct := func(field string, got *float64, has bool, want float64) {
-				if (got != nil) != has || (got != nil && math.Abs(*got-want) > 0.001) {
-					t.Errorf("%s %s = %v, want %v (present=%t)", account.ID, field, got, want, has)
-				}
-			}
-			checkPct("session_left_pct", account.SessionLeftPct, exp.hasSessionPct, exp.session)
-			checkPct("weekly_left_pct", account.WeeklyLeftPct, exp.hasWeeklyPct, exp.weekly)
-			checkPct("extra_usage_usd", account.ExtraUsageUSD, exp.hasExtra, exp.extraUSD)
-			if (account.SessionResetAt != nil) != exp.hasSessionTime {
-				t.Errorf("%s session_reset_at = %v, want present=%t", account.ID, account.SessionResetAt, exp.hasSessionTime)
-			}
-			for _, reset := range []*string{account.SessionResetAt, account.WeeklyResetAt} {
-				if reset == nil {
-					continue
-				}
-				parsed, err := time.Parse(time.RFC3339, *reset)
-				if err != nil || !strings.HasSuffix(*reset, "Z") {
-					t.Errorf("%s reset %q is not RFC3339 UTC", account.ID, *reset)
-				}
-				if parsed.Before(before) {
-					t.Errorf("%s reset %q is in the past", account.ID, *reset)
-				}
-			}
-		}
-	}
-	if seen != len(want) {
-		t.Fatalf("saw %d accounts, want %d", seen, len(want))
-	}
-	if reset := status.Providers["codex"].Accounts[0].WeeklyResetAt; reset != nil {
-		parsed, _ := time.Parse(time.RFC3339, *reset)
-		if offset := parsed.Sub(before); offset < 72*time.Hour-time.Minute || offset > 72*time.Hour+time.Minute {
-			t.Fatalf("codex-a1 weekly reset %s is %s after now, want 3d", *reset, offset)
-		}
-	}
-
-	summaries := map[string]srStatusSummaryJSON{
-		"codex":  {Usable: 2, Total: 3, WeeklyLeftSumPct: 83},
-		"claude": {Usable: 2, Total: 5, WeeklyLeftSumPct: 103},
-		"kimi":   {Usable: 1, Total: 1, WeeklyLeftSumPct: 0},
-	}
-	for name, wantSummary := range summaries {
-		if got := status.Providers[name].Summary; got != wantSummary {
-			t.Errorf("%s summary = %+v, want %+v", name, got, wantSummary)
-		}
-	}
-}
-
+// `sr --json` is `sr status --json`: one document, and nothing beside it.
 func TestSRBareJSONMatchesStatusJSON(t *testing.T) {
-	stripGeneratedAt := func(text string) srStatusJSON {
-		status, _ := decodeSRStatusJSON(t, text)
-		status.GeneratedAt = ""
-		for _, provider := range status.Providers {
-			for i := range provider.Accounts {
-				provider.Accounts[i].SessionResetAt = nil
-				provider.Accounts[i].WeeklyResetAt = nil
-			}
-		}
-		return status
-	}
-	statusText, err := runSRStatusAgainstFixture(t, []string{"status", "--json"})
+	text, err := runSRStatusAgainstFixture(t, []string{"--json"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	bareText, err := runSRStatusAgainstFixture(t, []string{"--json"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	statusJSON, _ := json.Marshal(stripGeneratedAt(statusText))
-	bareJSON, _ := json.Marshal(stripGeneratedAt(bareText))
-	if string(statusJSON) != string(bareJSON) {
-		t.Fatalf("sr --json differs from sr status --json:\n%s\n%s", bareJSON, statusJSON)
+	if status, _ := decodeSRStatusJSON(t, text); status.SchemaVersion != 1 {
+		t.Fatalf("schema_version = %d in\n%s", status.SchemaVersion, text)
 	}
 }

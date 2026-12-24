@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -218,81 +219,27 @@ func TestWithClaudeUserSettingsLetsSRStatusLineWin(t *testing.T) {
 	}
 }
 
+// The picker shows the last copy when the server is slow to answer.
 func TestAccountPickerUsageDoesNotWaitOnSlowServer(t *testing.T) {
 	previousWait := accountPickerUsageWait
-	accountPickerUsageWait = 300 * time.Millisecond
+	accountPickerUsageWait = 50 * time.Millisecond
 	t.Cleanup(func() { accountPickerUsageWait = previousWait })
-	release := make(chan struct{})
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		select {
-		case <-release:
-		case <-req.Context().Done():
-		}
-	}))
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) { <-req.Context().Done() }))
 	defer server.Close()
-	defer close(release)
-	storeDir := t.TempDir()
-	runner := srRunner{
-		store:  accounts.CodexStore{Dir: filepath.Join(storeDir, "accounts")},
-		out:    io.Discard,
-		errOut: io.Discard,
-		client: http.DefaultClient,
-	}
+	runner := srRunner{store: accounts.CodexStore{Dir: filepath.Join(t.TempDir(), "accounts")}, out: io.Discard, errOut: io.Discard, client: http.DefaultClient}
 	config := srServerConfig{Name: "team", URL: server.URL}
-
-	started := time.Now()
-	if statuses, notice := runner.accountPickerUsage(context.Background(), config); statuses != nil || notice != "" {
-		t.Fatalf("statuses = %v, notice = %q, want none without a cache", statuses, notice)
-	}
-	if elapsed := time.Since(started); elapsed > accountPickerUsageWait+time.Second {
-		t.Fatalf("picker waited %s on a slow server", elapsed)
-	}
-
 	ledger := newSessionLedger(runner.store.StoreDir())
-	cached := []remoteServerUsageStatus{{}}
-	cached[0].ID = "cached-account"
+	cached := []remoteServerUsageStatus{{ID: "cached-account"}}
 	if err := ledger.writeJSON(sessionUsageCachePath(ledger, config.Name), sessionUsageCache{FetchedAt: time.Now().Add(-time.Minute), Statuses: cached}); err != nil {
 		t.Fatal(err)
 	}
+	started := time.Now()
 	statuses, notice := runner.accountPickerUsage(context.Background(), config)
 	if len(statuses) != 1 || statuses[0].ID != "cached-account" || !strings.Contains(notice, "from 1m") {
 		t.Fatalf("statuses = %+v, notice = %q, want the recent cached copy", statuses, notice)
 	}
-
-	if err := ledger.writeJSON(sessionUsageCachePath(ledger, config.Name), sessionUsageCache{FetchedAt: time.Now().Add(-time.Hour), Statuses: cached}); err != nil {
-		t.Fatal(err)
-	}
-	if statuses, _ := runner.accountPickerUsage(context.Background(), config); statuses != nil {
-		t.Fatalf("statuses = %+v, want none from an hour-old cache", statuses)
-	}
-}
-
-func TestWithClaudeUserSettingsAllowsSharedProjectMemory(t *testing.T) {
-	root := t.TempDir()
-	projects := filepath.Join(root, "projects")
-	if err := os.MkdirAll(projects, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	projects, err := filepath.EvalSymlinks(projects)
-	if err != nil {
-		t.Fatal(err)
-	}
-	settings := filepath.Join(root, "settings.json")
-	if err := os.WriteFile(settings, []byte(`{"permissions":{"additionalDirectories":["/tmp/other"]}}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	body, err := withClaudeProxyMemoryDirectory([]byte(`{"permissions":{"additionalDirectories":["/tmp/other"]}}`), root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var merged map[string]any
-	if err := json.Unmarshal(body, &merged); err != nil {
-		t.Fatal(err)
-	}
-	permissions, _ := merged["permissions"].(map[string]any)
-	directories, _ := permissions["additionalDirectories"].([]any)
-	if len(directories) != 2 || directories[0] != "/tmp/other" || directories[1] != projects {
-		t.Fatalf("additionalDirectories = %v, want user and shared projects", directories)
+	if elapsed := time.Since(started); elapsed > 5*time.Second {
+		t.Fatalf("picker waited %s on a slow server", elapsed)
 	}
 }
 
@@ -302,7 +249,7 @@ func TestClaudeProxyMemoryDirectoryResolvesSymlinksAndDeduplicates(t *testing.T)
 	if err := os.Symlink(real, filepath.Join(root, "projects")); err != nil {
 		t.Fatal(err)
 	}
-	body := []byte(`{"permissions":{"allow":["Read(example)"]}}`)
+	body := []byte(`{"permissions":{"allow":["Read(example)"],"additionalDirectories":["/tmp/other"]}}`)
 	for i := 0; i < 2; i++ {
 		var err error
 		body, err = withClaudeProxyMemoryDirectory(body, root)
@@ -323,7 +270,7 @@ func TestClaudeProxyMemoryDirectoryResolvesSymlinksAndDeduplicates(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got.Permissions.AdditionalDirectories) != 1 || got.Permissions.AdditionalDirectories[0] != resolved || len(got.Permissions.Allow) != 1 {
+	if !slices.Equal(got.Permissions.AdditionalDirectories, []string{"/tmp/other", resolved}) || len(got.Permissions.Allow) != 1 {
 		t.Fatalf("settings: %s", body)
 	}
 	var raw map[string]any

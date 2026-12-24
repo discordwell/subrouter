@@ -6,6 +6,18 @@
     "claude": {
       "accounts": [
         {
+          "id": "claude-a4",
+          "label": "claude-a4",
+          "provider": "claude",
+          "plan": null,
+          "state": "active",
+          "session_left_pct": 99,
+          "session_reset_at": "2026-11-28T16:49:00Z",
+          "weekly_left_pct": 73,
+          "weekly_reset_at": "2026-12-05T04:00:00Z",
+          "extra_usage_usd": null
+        },
+        {
           "id": "alpha",
           "label": "alpha",
           "provider": "claude",
@@ -17,6 +29,30 @@
           "weekly_reset_at": "2026-12-05T03:20:00Z",
           "extra_usage_usd": null,
           "cost_tier": "plan"
+        },
+        {
+          "id": "claude-a6",
+          "label": "claude-a6",
+          "provider": "claude",
+          "plan": null,
+          "state": "temp",
+          "session_left_pct": 0,
+          "session_reset_at": "2026-11-28T12:09:00Z",
+          "weekly_left_pct": 34,
+          "weekly_reset_at": "2026-12-04T16:04:00Z",
+          "extra_usage_usd": null
+        },
+        {
+          "id": "claude-a5",
+          "label": "claude-a5",
+          "provider": "claude",
+          "plan": null,
+          "state": "ready",
+          "session_left_pct": 80,
+          "session_reset_at": "2026-11-28T13:59:00Z",
+          "weekly_left_pct": 30,
+          "weekly_reset_at": "2026-12-04T10:02:00Z",
+          "extra_usage_usd": 0.98
         },
         {
           "id": "bravo",
@@ -43,6 +79,18 @@
           "weekly_reset_at": "2026-12-03T03:20:00Z",
           "extra_usage_usd": null,
           "cost_tier": "plan"
+        },
+        {
+          "id": "claude-a7",
+          "label": "claude-a7",
+          "provider": "claude",
+          "plan": null,
+          "state": "cooked",
+          "session_left_pct": 100,
+          "session_reset_at": "2026-11-28T16:59:00Z",
+          "weekly_left_pct": 0,
+          "weekly_reset_at": "2026-12-02T16:00:00Z",
+          "extra_usage_usd": 37.5
         },
         {
           "id": "delta",
@@ -82,12 +130,90 @@
           "weekly_reset_at": "2026-11-29T13:20:00Z",
           "extra_usage_usd": null,
           "cost_tier": "plan"
+        },
+        {
+          "id": "claude-a8",
+          "label": "claude-a8",
+          "provider": "claude",
+          "plan": null,
+          "state": "error",
+          "session_left_pct": null,
+          "session_reset_at": null,
+          "weekly_left_pct": null,
+          "weekly_reset_at": null,
+          "extra_usage_usd": null
         }
       ],
       "summary": {
-        "usable": 4,
-        "total": 6,
-        "weekly_left_sum_pct": 255
+        "usable": 6,
+        "total": 11,
+        "weekly_left_sum_pct": 358
+      }
+    },
+    "codex": {
+      "accounts": [
+        {
+          "id": "codex-a1",
+          "label": "a1@example.test",
+          "provider": "codex",
+          "plan": "pro",
+          "state": "rec",
+          "session_left_pct": 90,
+          "session_reset_at": "2026-11-28T13:00:00Z",
+          "weekly_left_pct": 63,
+          "weekly_reset_at": "2026-12-01T12:00:00Z",
+          "extra_usage_usd": null
+        },
+        {
+          "id": "codex-a3",
+          "label": "a3@example.test",
+          "provider": "codex",
+          "plan": "team",
+          "state": "cooked",
+          "session_left_pct": 100,
+          "session_reset_at": null,
+          "weekly_left_pct": 0,
+          "weekly_reset_at": "2026-11-30T12:00:00Z",
+          "extra_usage_usd": null
+        },
+        {
+          "id": "codex-a2",
+          "label": "a2@example.test",
+          "provider": "codex",
+          "plan": "pro",
+          "state": "active",
+          "session_left_pct": 95,
+          "session_reset_at": "2026-11-28T14:00:00Z",
+          "weekly_left_pct": 20,
+          "weekly_reset_at": "2026-11-29T12:00:00Z",
+          "extra_usage_usd": null
+        }
+      ],
+      "summary": {
+        "usable": 2,
+        "total": 3,
+        "weekly_left_sum_pct": 83
+      }
+    },
+    "kimi": {
+      "accounts": [
+        {
+          "id": "kimi:main",
+          "label": "main",
+          "provider": "kimi",
+          "plan": "API key",
+          "state": "ready",
+          "session_left_pct": null,
+          "session_reset_at": null,
+          "weekly_left_pct": null,
+          "weekly_reset_at": null,
+          "extra_usage_usd": null
+        }
+      ],
+      "summary": {
+        "usable": 1,
+        "total": 1,
+        "weekly_left_sum_pct": 0
       }
     }
   }

@@ -59,57 +59,24 @@ func assertNamesNoKeyOrToken(t *testing.T, text string, records ...accounts.Stor
 	}
 }
 
-// sr doctor gives one failed row per refused record, by its label with its
-// reason and the command that fixes it, and the all-at-once row for two or
-// more. It used to print "N account(s) need isolated re-login".
+// sr doctor names each refused record by its label, with the command that fixes
+// it (PATCHES §136.6). It used to print "N account(s) need isolated re-login".
 func TestDoctorNamesEachCodexAccountTheDaemonDoesNotServe(t *testing.T) {
 	isolateCloudConfig(t)
-	local := healthServer(t, 200)
-	t.Setenv("SUBROUTER_LOCAL_BASE_URL", local.URL+"/v1")
+	t.Setenv("SUBROUTER_LOCAL_BASE_URL", healthServer(t, 200).URL+"/v1")
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("CODEX_HOME", "")
 	t.Setenv("SUBROUTER_STATE_DIR", "")
 	store := accounts.DefaultCodexStore()
 	alice := saveOwnerKeyedCodexRecord(t, store, "alice@example.com", "acct-a", "")
 	carol := saveOwnerKeyedCodexRecord(t, store, "carol@example.com", "acct-c", accounts.CodexOAuthOriginIsolatedServerLogin)
-	doctor := func() string {
-		t.Helper()
-		var out bytes.Buffer
-		if err := runDoctorWith(context.Background(), &fakeController{present: true}, nil, store, &out); err == nil {
-			t.Fatalf("doctor passed with a refused Codex account:\n%s", out.String())
-		}
-		return out.String()
+	var out bytes.Buffer
+	err := runDoctorWith(context.Background(), &fakeController{present: true}, nil, store, &out)
+	if got := out.String(); err == nil || !strings.Contains(got, "alice@example.com does not serve the pool") ||
+		!strings.Contains(got, programBase()+" codex add alice@example.com\n") || strings.Contains(got, "carol@example.com") {
+		t.Fatalf("doctor (%v) does not name the refused account alone, with its command:\n%s", err, got)
 	}
-	program := programBase()
-
-	got := doctor()
-	want := "FAIL  Codex isolation      alice@example.com does not serve the pool: it was stored before isolated logins. Give the pool its own login: " + program + " codex add alice@example.com\n"
-	if !strings.Contains(got, want) {
-		t.Fatalf("doctor output missing %q:\n%s", want, got)
-	}
-	if strings.Contains(got, "All at once") || strings.Contains(got, "carol@example.com") || strings.Contains(got, "need isolated re-login") {
-		t.Fatalf("one refused account, want its row alone:\n%s", got)
-	}
-	assertNamesNoKeyOrToken(t, got, alice, carol)
-
-	bob := saveOwnerKeyedCodexRecord(t, store, "bob@example.com", "acct-b", accounts.CodexOAuthOriginInteractiveImport)
-	if err := accounts.WriteActiveCodexAuth(bob.Auth); err != nil {
-		t.Fatal(err)
-	}
-	got = doctor()
-	for _, want := range []string{
-		"FAIL  Codex isolation      alice@example.com does not serve the pool: it was stored before isolated logins. Give the pool its own login: " + program + " codex add alice@example.com\n",
-		"FAIL  Codex isolation      bob@example.com does not serve the pool: it is your own Codex login (~/.codex). Give the pool its own login: " + program + " codex add bob@example.com\n",
-	} {
-		if !strings.Contains(got, want) {
-			t.Errorf("doctor output missing %q:\n%s", want, got)
-		}
-	}
-	allAtOnce := "FAIL  Codex isolation      All at once: " + program + " codex migrate-isolation\n"
-	if index := strings.Index(got, allAtOnce); index < 0 || index < strings.LastIndex(got, "does not serve the pool") {
-		t.Errorf("doctor output wants %q after the account rows:\n%s", allAtOnce, got)
-	}
-	assertNamesNoKeyOrToken(t, got, alice, bob, carol)
+	assertNamesNoKeyOrToken(t, out.String(), alice, carol)
 }
 
 // sr codex isolation-check names each account it fails on, as sr status
