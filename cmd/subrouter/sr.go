@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -327,6 +328,9 @@ type srRunner struct {
 	// detail asks the daemon for the token figures of each account too, which
 	// only the page of one shows (statusOne).
 	detail bool
+	// idle is a look for a chat in which nobody works. Claude Code draws its line anew
+	// all day, and no such look has the accounts read at their providers.
+	idle bool
 	// sessionLaunchID names this pooled launch in the local session ledger
 	// (see sr_session_ledger.go). Empty when the launch is not recorded.
 	sessionLaunchID string
@@ -441,7 +445,9 @@ type srUsageRow struct {
 	serverClaudeProfile string
 	hostedAccount       bool
 	// fromServer marks a server's row. This machine's rows are repaired here.
+	// box is its name, where the caller said it.
 	fromServer bool
+	box        string
 	// serving is the holding daemon's word on whether it serves a Codex record,
 	// nil when it says nothing, and servingRefusal why it does not.
 	serving        *bool
@@ -1629,6 +1635,7 @@ func (r srRunner) status(ctx context.Context, opts srStatusOptions) error {
 	// One total across every pool.
 	printAccountCountSummary(r.out, append(rows, r.printBoxes(boxes)...))
 	printKimiCLIOnlyStatusHint(r.out, rows)
+	r.printNeeds(ctx)
 	return nil
 }
 
@@ -1741,6 +1748,7 @@ func (r srRunner) defaultInteractive(ctx context.Context, opts srSwitchOptions) 
 	}
 	r.printLocalTable(boxes, rows, notice, true)
 	printAccountCountSummary(r.out, append(rows, r.printBoxes(boxes)...))
+	r.printNeeds(ctx)
 	if allCooked || allBlocked || !hasSwitchableUsageRows(rows) {
 		return nil
 	}
@@ -2889,30 +2897,25 @@ func codexUsageRowRepair(row srUsageRow, program string) string {
 	if row.authMode == accounts.AuthModeAPIKey {
 		return "re-add" + serverRowRepairPlace(row) + " with: " + program + " add-key"
 	}
-	return "re-add" + serverRowRepairPlace(row) + " with: " + codexAddCommand(program, codexRowLoginEmail(row))
+	return "re-add" + serverRowRepairPlace(row) + " with: " + proxy.CodexRepair(program, codexRowLoginEmail(row), row.box)
 }
 
-// serverRowRepairPlace is " on that server" for a server's row, whose
-// repair runs there, and "" for this machine's rows and hosted storage's,
-// whose add is run here against that storage. Only a machine holding
-// remote.key names a server (PATCHES §17).
+// serverRowRepairPlace is " on that server" for a server's row whose repair
+// runs there: a key's, and a login's where the command cannot name the server.
+// It is "" for this machine's rows and hosted storage's, whose add is run here
+// against that storage. Only a machine holding remote.key names a server
+// (PATCHES §17).
 func serverRowRepairPlace(row srUsageRow) string {
-	if row.fromServer && !row.hostedAccount && remoteUnlocked() {
+	if row.fromServer && !row.hostedAccount && remoteUnlocked() && (row.box == "" || row.authMode == accounts.AuthModeAPIKey) {
 		return " on that server"
 	}
 	return ""
 }
 
 // codexRowLoginEmail is the login email a Codex row shows or was read
-// with, "" when it has none that is an address: a stored key may be an
-// opaque codex-owner-<hash>, which no add can pin.
+// with, "" when it has none that is an address.
 func codexRowLoginEmail(row srUsageRow) string {
-	for _, candidate := range []string{row.loginEmail, row.displayAccount, row.email} {
-		if email := pinnableCodexEmail(candidate); email != "" {
-			return email
-		}
-	}
-	return ""
+	return proxy.CodexLoginEmail(row.loginEmail, row.displayAccount, row.email)
 }
 
 // claudeUsageRowRepair names the command that revives one Claude row's login,
@@ -2925,33 +2928,22 @@ func codexRowLoginEmail(row srUsageRow) string {
 // -- and on 2026-09-27 following it minted setup tokens for OAuth accounts.
 //
 // A row is judged by its error: only an expired setup token says so, and a
-// setup token never refreshes, so everything else is an OAuth login. A server's account is
-// a profile on that server, so the hint says to run the command there. The
-// same command on this machine reaches that server only with remote.key and
-// when it is the one configured server holding the name (PATCHES §109);
-// otherwise it signs in a new local profile and leaves the server's copy dead.
-// It names the server's profile ID, never the row's email: the email is the
-// account's address from .claude.json, and `sr claude addr <email>` on the
-// server would sign a NEW profile in under that name and leave the dead one in
-// the pool.
+// setup token never refreshes, so everything else is an OAuth login. A server's
+// account is signed in again on this machine too, where a browser is: the login
+// goes on to the server that has the name (PATCHES §109). It names the server's
+// profile ID, never the row's email: the email is the account's address from
+// .claude.json, and `sr claude addr <email>` would sign a NEW profile in under
+// that name and leave the dead one in the pool.
 func claudeUsageRowRepair(row srUsageRow) string {
 	if row.hostedAccount {
 		// Hosted cmux storage: there `sr add claude` is the storage's own add
 		// (cloudAccountAdd), the only way an account reaches it.
 		return "re-add with: sr add claude"
 	}
-	name, where := row.claudeProfile, ""
-	if name == "" {
-		name, where = row.serverClaudeProfile, " on that server"
-	}
-	if name == "" {
-		// A server that sent no ID: say what goes there rather than guess.
-		name = "<name>"
-	}
-	if row.err != nil && strings.Contains(strings.ToLower(row.err.Error()), "setup token expired") {
-		return "re-add" + where + " with: sr claude add " + name
-	}
-	return "re-auth" + where + " with: sr claude addr " + name
+	// A server that sent no ID: say what goes there rather than guess.
+	name := cmp.Or(row.claudeProfile, row.serverClaudeProfile, "<name>")
+	verb, command := proxy.ClaudeRepair(name, row.box, row.err)
+	return verb + " with: " + command
 }
 
 func providerReaddCommand(provider accounts.Provider) string {
@@ -2962,19 +2954,7 @@ func providerReaddCommand(provider accounts.Provider) string {
 }
 
 func authErrorNeedsReadd(err error) bool {
-	if err == nil {
-		return false
-	}
-	msg := strings.ToLower(err.Error())
-	if strings.Contains(msg, "permission denied") {
-		return false // the login is there, and its file's rights are what is wrong
-	}
-	for _, marker := range []string{"unauthorized", "invalid_grant", "reauth", "refresh failed", "access_expired", "setup token expired", "cannot be read from"} {
-		if strings.Contains(msg, marker) {
-			return true
-		}
-	}
-	return saysStatus(msg, "401")
+	return err != nil && proxy.SignInHelps(err.Error())
 }
 
 // saysStatus reports an error text that names an HTTP status, as "HTTP 401" and

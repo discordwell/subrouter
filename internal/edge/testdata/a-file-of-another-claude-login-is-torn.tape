@@ -19,9 +19,10 @@ Account  Week  Fable    5h  Rolls   Resets  Status
 harbor    70%   100%  100%  16h59m          active
 meadow                              ?       error 
 
-  meadow [claude]: Claude profile "meadow" has no access token
+  meadow [claude]: Claude profile "meadow" has no access token (re-auth with: sr claude addr meadow)
 
 Total: 2 Claude profiles (2 accounts)
+sr claude addr meadow: its login no longer works
 he runs [claude addr meadow]
   provider messages as harbor (model claude-opus-5-6)
   provider messages as meadow (model claude-opus-5-6)

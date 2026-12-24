@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
-	"github.com/discordwell/subrouter/session"
+	"github.com/discordwell/subrouter/internal/proxy"
 )
 
 // codexNotServing is one stored Codex record the daemon refuses, and why. A
@@ -26,7 +26,7 @@ type codexNotServing struct {
 // pinEmail is the login email `codex add` pins for the record, "" when it
 // has none that is an address.
 func (account codexNotServing) pinEmail() string {
-	return pinnableCodexEmail(account.LoginEmail())
+	return proxy.CodexLoginEmail(account.LoginEmail())
 }
 
 // storeError is err, from the Codex store about this record, read with the
@@ -137,28 +137,6 @@ func codexRecordNames(records []accounts.StoredCodexAccount) map[string]string {
 	return accounts.CodexRecordNames(records, codexRecordLabel)
 }
 
-// pinnableCodexEmail is candidate when it is an address `codex add` can pin,
-// else "". A view's name may carry a workspace after it ("alice@example.com
-// (workspace 1a2b3c4d)", or in square brackets), and a stored key one behind a
-// "#". Neither is part of the address.
-func pinnableCodexEmail(candidate string) string {
-	candidate = strings.TrimSpace(candidate)
-	for _, suffix := range []string{" [", " (workspace ", "#"} {
-		candidate, _, _ = strings.Cut(candidate, suffix)
-	}
-	if session.NormalizeUserEmail(candidate) == "" {
-		return ""
-	}
-	return candidate
-}
-
-func codexAddCommand(program, email string) string {
-	if email == "" {
-		return program + " codex add"
-	}
-	return program + " codex add " + email
-}
-
 func codexNotServingReason(refusal accounts.CodexServingRefusal, active bool) string {
 	switch refusal {
 	case accounts.CodexRefusalPersonalLogin:
@@ -177,10 +155,10 @@ func codexNotServingReason(refusal accounts.CodexServingRefusal, active bool) st
 }
 
 // codexNotServingWords says why the pool does not use a Codex account, and the
-// command that gives the pool a login of its own for it, run at place
-// (serverRowRepairPlace).
-func codexNotServingWords(program, name, email, reason, place string) string {
-	return fmt.Sprintf("%s does not serve the pool: %s. Give the pool its own login%s: %s", name, reason, place, codexAddCommand(program, email))
+// command that gives the pool a login of its own for it. box is the one that
+// holds it, "" for this machine.
+func codexNotServingWords(program, name, email, reason, box string) string {
+	return fmt.Sprintf("%s does not serve the pool: %s. Give the pool its own login: %s", name, reason, proxy.CodexRepair(program, email, box))
 }
 
 func codexNotServingLine(program string, account codexNotServing) string {

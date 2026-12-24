@@ -49,6 +49,9 @@ type PeerUsageView struct {
 // PeersUsageStatus is the route's whole body.
 type PeersUsageStatus struct {
 	Peers []PeerUsageView `json:"peers"`
+	// Needs is what only the person can do. It is absent while the daemon does not know,
+	// and then what it said before stands.
+	Needs []Need `json:"needs,omitzero"`
 }
 
 // peerViewReadWait is how long the route waits on a peer read it had to
@@ -67,6 +70,7 @@ const peerViewReadWait = remotePoolAdminTimeout + 250*time.Millisecond
 //
 // With ?detail=1 a peer that answers is asked for its token figures too
 // (withTokenomics). How it stands is what that reading says, with or without them.
+// With ?snapshot=1 nobody is asked, and the page is what is known already.
 func (s Server) handlePeersUsageStatus(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -80,28 +84,36 @@ func (s Server) handlePeersUsageStatus(w http.ResponseWriter, r *http.Request) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			views[i] = peerUsageViewOf(r.Context(), p, deadline, parseBoolParam(r, "detail"))
+			if parseBoolParam(r, "snapshot") {
+				views[i] = peerUsageViewOf(p, p.cachedUsage())
+				return
+			}
+			usage := p.usageForDecision(deadline)
+			if usage.Reachable && parseBoolParam(r, "detail") {
+				// The box answers from its last sweep, without a new one, so with figures no
+				// older than the reading above. They are kept nowhere: a later look asks again.
+				ctx, cancel := context.WithTimeout(r.Context(), remotePoolAdminTimeout)
+				defer cancel()
+				if body, err := p.adminFetch(ctx, remotePoolUsagePath+"?snapshot=1&detail=1"); err == nil {
+					usage.Body = body
+				}
+			}
+			views[i] = peerUsageViewOf(p, usage)
 		}()
 	}
 	wg.Wait()
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, PeersUsageStatus{Peers: views})
+	page := PeersUsageStatus{Peers: views}
+	if isLoopbackRemote(r.RemoteAddr) { // else somebody on a box asks over its socket, and no command that he types there reaches these accounts
+		page.Needs = s.needs(views)
+	}
+	writeJSON(w, page)
 }
 
-func peerUsageViewOf(ctx context.Context, p *RemotePool, deadline time.Time, detail bool) PeerUsageView {
+func peerUsageViewOf(p *RemotePool, usage AdminSnapshot) PeerUsageView {
 	view := PeerUsageView{
 		Name: p.name(),
 		URL:  (&url.URL{Scheme: p.URL.Scheme, Host: p.URL.Host}).String(),
-	}
-	usage := p.usageForDecision(deadline)
-	if detail && usage.Reachable {
-		// The box answers from its last sweep, without a new one, so with figures no
-		// older than the reading above. They are kept nowhere: a later look asks again.
-		ctx, cancel := context.WithTimeout(ctx, remotePoolAdminTimeout)
-		defer cancel()
-		if body, err := p.adminFetch(ctx, remotePoolUsagePath+"?snapshot=1&detail=1"); err == nil {
-			usage.Body = body
-		}
 	}
 	view.Reachable = usage.Reachable
 	view.Error, view.FailingSince = peerViewError(usage.Err), usage.Failing.UTC()

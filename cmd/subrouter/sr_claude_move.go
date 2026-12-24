@@ -216,8 +216,8 @@ func (r srRunner) cancelClaudeMove(ctx context.Context, name string, force bool)
 }
 
 // settleClaudeOAuthAdd is claudeRunner.settleOAuthAdd. A server whose account
-// died says `re-auth on that server with: sr claude addr <name>`, and run here
-// that login lands here. So when exactly one configured server already holds a
+// died says `re-auth with: sr claude addr <name>`, and run here that login
+// lands here. So when exactly one configured server already holds a
 // Claude account of the profile's name, the new login goes there by `sr claude
 // move <name> <server>`, and moved reports that it left this machine. With
 // several holders it sends nothing and names a move to each. With none it

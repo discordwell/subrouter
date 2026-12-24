@@ -16,7 +16,7 @@ import (
 // this to.
 const loginEndsEarlyBy = 3 * 24 * time.Hour
 
-const loginEndNotice = 5 * 24 * time.Hour
+const loginEndNotice = 8 * 24 * time.Hour
 
 // LoginEndsAt is the latest a login ends, zero when nobody said.
 func (credential *CredentialInfo) LoginEndsAt() time.Time {

@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
 	"strings"
 	"testing"
 
@@ -106,40 +105,6 @@ func TestPinnedClaudeAccountWithDeadCredentialFailsFast(t *testing.T) {
 			// other account was tried in its place.
 			if len(*refreshed) != 1 || (*refreshed)[0] != "cooked@example.com" {
 				t.Fatalf("refreshes = %v, want exactly one, on the pinned account", *refreshed)
-			}
-		})
-	}
-}
-
-// A pin that reached this daemon from another machine -- `sr claude proxy
-// --account` with a server selected launches straight at the server -- is read
-// there, and `sr claude addr <name>` run there signs in a NEW local profile and
-// leaves this daemon's copy, and the pin, dead (PATCHES §36). So the hint names
-// this machine. Over loopback it does not: the reader is here.
-func TestPinnedClaudeHintNamesTheServerForARemoteCaller(t *testing.T) {
-	host, err := os.Hostname()
-	if err != nil || strings.TrimSpace(host) == "" {
-		t.Skipf("no host name to assert on: %v", err)
-	}
-	for _, tc := range []struct {
-		name, refresh, hint string
-	}{
-		{name: "OAuth", refresh: `Claude OAuth refresh failed: 400 Bad Request: {"error": "invalid_grant"}`,
-			hint: "re-auth it on the server that holds it (host " + strings.TrimSpace(host) + ") with 'sr claude addr cooked@example.com'"},
-		{name: "setup token", refresh: `Claude profile "cooked@example.com" has no usable credential: setup token expired 2026-09-01`,
-			hint: "re-add it on the server that holds it (host " + strings.TrimSpace(host) + ") with 'sr claude add cooked@example.com'"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			server, _ := pinnedDeadCredentialServer(t, errors.New(tc.refresh))
-			req := pinnedClaudeRequest("cooked@example.com")
-			req.RemoteAddr = "100.64.0.7:5000" // a tailnet peer: the laptop
-			response := httptest.NewRecorder()
-			server.Handler().ServeHTTP(response, req)
-			if response.Code != http.StatusForbidden {
-				t.Fatalf("status = %d, want the final 403; body = %s", response.Code, response.Body.String())
-			}
-			if !strings.Contains(response.Body.String(), tc.hint) {
-				t.Fatalf("a remote caller's hint does not name this machine %q:\n%s", tc.hint, response.Body.String())
 			}
 		})
 	}

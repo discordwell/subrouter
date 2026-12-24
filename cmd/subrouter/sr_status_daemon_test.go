@@ -37,6 +37,7 @@ import (
 func init() {
 	fetchLocalDaemonUsage = noLocalDaemonUsage
 	fetchLocalPeerView = noLocalPeerView
+	fetchLocalNeeds = func(srRunner, context.Context) []proxy.Need { return nil }
 	fetchChat = func(srRunner, context.Context, string) (proxy.ChatViews, bool, error) {
 		return proxy.ChatViews{}, true, nil
 	}
@@ -82,9 +83,9 @@ func serveLocalPeerView(t *testing.T, handler http.HandlerFunc) {
 
 func useLocalPeerView(t *testing.T) {
 	t.Helper()
-	previous := fetchLocalPeerView
-	fetchLocalPeerView = srRunner.fetchLocalPeerUsage
-	t.Cleanup(func() { fetchLocalPeerView = previous })
+	previous, needs := fetchLocalPeerView, fetchLocalNeeds
+	fetchLocalPeerView, fetchLocalNeeds = srRunner.fetchLocalPeerUsage, srRunner.daemonNeeds
+	t.Cleanup(func() { fetchLocalPeerView, fetchLocalNeeds = previous, needs })
 }
 
 // peerViewHandler answers the page of the boxes with the given ones.
@@ -273,7 +274,7 @@ boxed     75%  90%  3d     ?
 Total: 1 Codex, 2 Claude profiles (3 accounts)
 `
 			assertPage(t, out.String(), want)
-			if got := strings.Join(slices.Sorted(slices.Values(daemon.asked)), ", "); got != "GET /_subrouter/peers/usage-status, GET /_subrouter/usage-status" {
+			if got := strings.Join(slices.Sorted(slices.Values(daemon.asked)), ", "); got != "GET /_subrouter/peers/usage-status, GET /_subrouter/peers/usage-status?snapshot=1, GET /_subrouter/usage-status" {
 				t.Errorf("the daemon was asked %s", got)
 			}
 
@@ -396,8 +397,8 @@ func TestDigitsInAPathDoNotAskForANewLogin(t *testing.T) {
 	}
 }
 
-// A box holds two Codex logins that it does not serve. Whoever looks at it from here reads why, and that the repair is on
-// the box: `sr codex migrate-isolation` signs in the accounts of the machine that runs it.
+// A box holds two Codex logins that it does not serve. Whoever looks at it from here reads why, and the command that signs in
+// for the box: `sr codex migrate-isolation` signs in the accounts of the machine that runs it.
 func TestABoxsUnservedLoginsAreRepairedOnTheBox(t *testing.T) {
 	unserved := func() (rows []remoteServerUsageStatus) {
 		for _, email := range []string{"one@example.com", "two@example.com"} {
@@ -407,9 +408,9 @@ func TestABoxsUnservedLoginsAreRepairedOnTheBox(t *testing.T) {
 		}
 		return rows
 	}
-	reads := func(what, page string) {
+	reads := func(what, page, box string) {
 		t.Helper()
-		for _, want := range []string{"one@example.com does not serve", "two@example.com does not serve", "on that server"} {
+		for _, want := range []string{"one@example.com does not serve", "two@example.com does not serve", "SUBROUTER_CODEX_SERVER=" + box + " "} {
 			if !strings.Contains(page, want) {
 				t.Errorf("%s lacks %q:\n%s", what, want, page)
 			}
@@ -424,7 +425,7 @@ func TestABoxsUnservedLoginsAreRepairedOnTheBox(t *testing.T) {
 	if err := runner.run(t.Context(), []string{"status"}); err != nil {
 		t.Fatal(err)
 	}
-	reads("sr status", out.String())
+	reads("sr status", out.String(), "box")
 
 	box := &adminBox{t: t, statuses: unserved()}
 	setHomeEntry(t, runner.store, srServerConfig{URL: box.servePrivate(t)})
@@ -432,7 +433,7 @@ func TestABoxsUnservedLoginsAreRepairedOnTheBox(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reads("sr server status", page)
+	reads("sr server status", page, "home")
 }
 
 // An update puts the command in place seconds before its daemon. Until then the build before it answers: it has no word on

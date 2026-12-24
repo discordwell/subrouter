@@ -206,6 +206,9 @@ func codex(args []string) error {
 		}
 		_, _ = ledger.finishLaunch(launchID, runErr)
 		launcher := trustedCodexLauncher(programBase())
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		srRunner{store: accounts.DefaultCodexStore()}.readNeeds(ctx, ledger)
+		cancel()
 		printLaunchSessionSummary(os.Stderr, ledger, launchID, launcher, launcher+" codex resume")
 	}
 	return runErr

@@ -99,6 +99,8 @@ type sessionRecord struct {
 	// LastLaunchCounters remembers which launch reported LastCounters, so a
 	// new process that has not yet caught up is still treated as a restart.
 	LastCountersLaunch string `json:"last_counters_launch,omitempty"`
+	// WorkedAt is when the counters last changed: since then the session is idle.
+	WorkedAt time.Time `json:"worked_at,omitzero"`
 	// Unattributed holds usage reported before any account was seen (for
 	// example while the server was unreachable); the first span absorbs it.
 	Unattributed sessionUsageCounters `json:"unattributed,omitempty"`
@@ -334,6 +336,9 @@ func (s sessionLedger) observe(observation sessionObservation) (sessionRecord, *
 				OutputTokens: current.OutputTokens - previous.OutputTokens,
 				CostUSD:      current.CostUSD - previous.CostUSD,
 			}
+		}
+		if current != previous {
+			record.WorkedAt = now
 		}
 		record.LastCounters = current
 		record.LastCountersLaunch = observation.LaunchID

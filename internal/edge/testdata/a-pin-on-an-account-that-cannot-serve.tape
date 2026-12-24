@@ -43,7 +43,7 @@ kept-there: told within a minute: true. Its agent tries again by itself: false
   provider refuses the login of a turn
   provider refuses the login of a turn
   provider refuses the login of a turn (and on)
-turn p-ended-there claude-opus-5-6 -> 503 "subrouter: claude refused the login of account \"ended-there\" (re-auth it on the server that holds it (host HOST) with 'sr claude addr ended-there'), and no other account took this turn" (x-subrouter-account ended-there; x-subrouter-peer box; x-subrouter-pool remote; x-subrouter-reason login_refused)
+turn p-ended-there claude-opus-5-6 -> 503 "subrouter: claude refused the login of account \"ended-there\" (re-auth it with 'sr claude addr ended-there'), and no other account took this turn" (x-subrouter-account ended-there; x-subrouter-peer box; x-subrouter-pool remote; x-subrouter-reason login_refused)
 ended-there: told within a minute: false. Its agent tries again by itself: true
   provider messages as held-there (model claude-opus-5-6)
 turn p-held-there claude-opus-5-6 -> 200 hello from held-there (x-subrouter-account held-there; x-subrouter-peer box; x-subrouter-pool remote)

@@ -23,6 +23,6 @@ Account                 Plan      State       Use
 ──────────────────────  ────────  ──────────  ──────────────────────
 main                    API key   unchecked   OAuth quota only      
 
-  claude-a8 [claude]: Claude OAuth refresh failed: 400 Bad Request: invalid_grant (re-auth on that server with: sr claude addr claude-a8)
+  claude-a8 [claude]: Claude OAuth refresh failed: 400 Bad Request: invalid_grant (re-auth with: sr claude addr claude-a8)
 
 Total: 3 Codex, 5 Claude profiles, 1 Kimi (9 accounts)

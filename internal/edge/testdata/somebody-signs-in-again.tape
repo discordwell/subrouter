@@ -23,6 +23,7 @@ harbor    70%   100%  100%  20h29m  error
   harbor [claude]: the provider answered 401 Unauthorized to a turn (re-auth with: sr claude addr harbor)
 
 Total: 1 Codex, 1 Claude profile (2 accounts)
+sr codex add copper@example.com: its login no longer works (and 1 more)
 he runs [claude addr harbor]
 he runs [codex add copper@example.com]
   provider messages as harbor (model claude-opus-5-6)

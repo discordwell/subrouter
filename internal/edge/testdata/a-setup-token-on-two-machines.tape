@@ -54,4 +54,5 @@ harbor    80%   100%  100%  10h29m  n/a     error
   harbor [claude]: the provider answered 401 Unauthorized to a turn (re-auth with: sr claude addr harbor)
 
 Total: 2 Claude profiles (2 accounts)
+sr claude addr harbor: its login no longer works
 read usage: meadow

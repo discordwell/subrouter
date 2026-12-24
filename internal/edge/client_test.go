@@ -706,7 +706,7 @@ func (w *World) judged(c *Chat, id string, a *Answered, before []string, began t
 	if strings.Count(a.Body, "hello from") > 1 {
 		broke(answerWhole, "its text came twice")
 	}
-	if c.pin != "" && a.By != "" && a.By != c.pin {
+	if c.pin != "" && a.By != "" && a.By != c.pin && !strings.HasPrefix(c.pin, "codex-owner-") { // that is one of OpenAI by its name inside
 		broke(pinServedOrRefused, "answered by %s", a.By)
 	}
 	w.mu.Lock()

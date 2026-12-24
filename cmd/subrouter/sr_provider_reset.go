@@ -68,6 +68,10 @@ type providerResetOptions struct {
 	dryRun bool
 	// yes answers the y/N a partly wasted reset asks.
 	yes bool
+	// expiring refuses to use a reset that does not end within a day. The lines that
+	// tell of one that does carry it, since they stand for a while after it is used or
+	// lost, and the next one may be good for weeks.
+	expiring bool
 	// command is the one that looks for the holder, empty for the reset itself.
 	command string
 }
@@ -84,7 +88,7 @@ func providerResetCommand(provider accounts.Provider) string {
 }
 
 func providerResetUsage(provider accounts.Provider) string {
-	flags := " [--yes]"
+	flags := " [--expiring] [--yes]"
 	if remoteUnlocked() {
 		flags = " [--server <name>]" + flags
 	}
@@ -128,6 +132,8 @@ func parseProviderResetArgs(provider accounts.Provider, args []string) (provider
 			confirms = append(confirms, strings.TrimSpace(strings.TrimPrefix(arg, "--confirm=")))
 		case arg == "--yes", arg == "-y":
 			opts.yes = true
+		case arg == "--expiring":
+			opts.expiring = true
 		case arg == "--early" && provider == accounts.ProviderClaude:
 		case arg == "--all" || arg == "--gto" || arg == "--best":
 			return opts, fmt.Errorf("%s resets one named account; %s is not taken here (the older `sr reset` has it for Codex)", providerResetCommand(provider), arg)
@@ -486,6 +492,15 @@ func (r srRunner) providerReset(ctx context.Context, provider accounts.Provider,
 	holder, err := r.findResetHolder(ctx, opts)
 	if err != nil {
 		return err
+	}
+	if opts.expiring {
+		reset, hindered := proxy.NextReset(provider, holder.row.Resets, holder.row.ComplimentaryReset, holder.row.ResetsFromClaim)
+		if ends, dated := reset.Expires(); hindered == "" && (!dated || time.Until(ends) > proxy.ResetByHand) {
+			hindered = "none of its saved resets ends within a day"
+		}
+		if hindered != "" {
+			return fmt.Errorf("%s (%s): nothing was used: %s", holder.name(), holder.label, hindered)
+		}
 	}
 	if !opts.dryRun && !opts.yes {
 		if err := r.confirmPartlyWastedReset(provider, holder); err != nil {

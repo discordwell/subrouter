@@ -19,4 +19,5 @@ $ sr status
       not a fresh reading (the daemon's latest read failed or its sweep was cut; these show its last good one, up to 15 min old): fable, hours, spent
     
     Total: 6 Claude profiles (6 accounts)
+    sr claude addr ended: its login no longer works
 read usage: ended fable hours kept pinned spent

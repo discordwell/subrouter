@@ -4,8 +4,8 @@ package main
 // server that already holds a Claude account of its name. The owner, on
 // 2026-11-27: "when I have an existing token name that's on a remote, doing
 // claude addr without params should automatically put it onto that remote."
-// A server whose account died says `re-auth on that server with: sr claude
-// addr <name>`. Run on the laptop, that login stayed on the laptop under the
+// A server whose account died says `re-auth with: sr claude addr <name>`. Run
+// on the laptop, that login stayed on the laptop under the
 // name the server still listed, and each one then took a `sr claude move
 // <name> <server>` by hand.
 

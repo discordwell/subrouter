@@ -47,7 +47,7 @@ func (e pinnedAccountHeldOutError) Error() string {
 // its owner's holdout, finally. weekRolls is the zero time when it is not
 // known.
 func writePinnedAccountHeldOut(w http.ResponseWriter, provider accounts.Provider, accountID string, weekRolls time.Time) {
-	_, repin := pinnedAccountHints(provider, accountID, nil, "")
+	_, repin := pinnedAccountHints(provider, accountID, nil)
 	when := ""
 	if !weekRolls.IsZero() {
 		when = " Its week rolls at " + weekRolls.UTC().Format("2006-01-02 15:04 UTC") + "."

@@ -77,9 +77,6 @@ type AccountRef struct {
 
 	credFailMu sync.Mutex
 	credFail   map[string]credFailure
-	// loginEndWarned is the day (UTC) each Claude account's login was last
-	// logged as ending soon.
-	loginEndWarned sync.Map
 
 	// Saved-reset claims (PATCHES §46): one claim at a time per account of either
 	// provider (resetClaimLocks, guarded by claudeResetMu).

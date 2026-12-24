@@ -97,8 +97,7 @@ func (s Server) handleUsageStatus(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "usage sweep in progress", http.StatusServiceUnavailable)
 			return
 		}
-		statuses = s.withResetChoices(s.withAutoResets(s.withHeldResets(s.withNewSessionVerdicts(s.withNormalizedUsage(s.withCodexCapacityMarks(s.withClaudeCostTiers(s.AccountRef.withResetAdvice(withWeeklyCooked(s.withSessionActivity(s.withSessionCounts(s.withRequestTimeExhaustionWindows(statuses))))))))))))
-		statuses = s.withResetWindows(s.AccountRef.withUsageBurn(statuses))
+		statuses = s.withResetWindows(s.AccountRef.withUsageBurn(s.usageRows(statuses)))
 		if parseBoolParam(r, "detail") {
 			statuses = s.withTokenomics(statuses)
 		}
@@ -121,6 +120,11 @@ func (s Server) handleUsageStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	out = s.withKeyedProviderHealth(r.Context(), out)
 	writeJSON(w, s.withCodexCapacityMarks(s.withClaudeCostTiers(withWeeklyCooked(s.withSessionActivity(s.withSessionCounts(s.withRequestTimeExhaustionWindows(out)))))))
+}
+
+// usageRows are this machine's accounts as its page shows them, and as the needs read them.
+func (s Server) usageRows(rows []AccountUsageStatus) []AccountUsageStatus {
+	return s.withResetChoices(s.withAutoResets(s.withHeldResets(s.withNewSessionVerdicts(s.withNormalizedUsage(s.withCodexCapacityMarks(s.withClaudeCostTiers(s.AccountRef.withResetAdvice(withWeeklyCooked(s.withSessionActivity(s.withSessionCounts(s.withRequestTimeExhaustionWindows(rows))))))))))))
 }
 
 func (s Server) withSessionCounts(statuses []AccountUsageStatus) []AccountUsageStatus {

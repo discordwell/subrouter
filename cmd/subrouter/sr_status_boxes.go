@@ -173,7 +173,7 @@ func (r srRunner) printBoxes(reads *boxReads) []srUsageRow {
 			}
 			fmt.Fprintf(r.out, "  %s\n", style(colored, colour, words))
 		}
-		rows := usageRowsFromServerUsageStatuses(box.statuses)
+		rows := usageRowsFromServerUsageStatuses(box.statuses, box.name)
 		switch {
 		case !box.held:
 			fmt.Fprintln(r.out)
@@ -191,6 +191,16 @@ func (r srRunner) printBoxes(reads *boxReads) []srUsageRow {
 		fmt.Fprintf(r.out, "  %s\n\n", style(colored, ansiRed, "The boxes are not shown: the daemon of this machine did not say how they stand ("+reads.err.Error()+")"))
 	}
 	return shown
+}
+
+// printNeeds prints what only the person can do. It comes last, where they look, and is
+// asked for last: the daemon has read its accounts for the table above.
+func (r srRunner) printNeeds(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, lastFiguresBudget)
+	defer cancel()
+	for _, need := range fetchLocalNeeds(r, ctx) {
+		fmt.Fprintf(r.out, "%s\n\n", style(colorEnabled(r.out), ansiYellow, need.Line()))
+	}
 }
 
 // clockWords is a moment as a person here says it: the hour, with the day when
