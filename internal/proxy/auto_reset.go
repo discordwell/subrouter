@@ -1100,21 +1100,23 @@ func (s Server) autoResetDeadCredential(account accounts.Account) string {
 	return ""
 }
 
-// autoResetWarmSessionOn reports demand on account between requests: a warm
-// session (a turn in flight, a turn in the last 70 minutes, or no evidence
-// since a restart) assigned to it. One that a peer holds is on the peer's account:
+// autoResetWarmSessionOn reports demand on account between requests: a session
+// assigned to it with a turn in flight or in the last 70 minutes, by the session
+// store, which outlives a restart. One that a peer holds is on the peer's account:
 // what stands here for it is only what the choice took before the turn left
 // (PATCHES §171.6).
 func (s Server) autoResetWarmSessionOn(account accounts.Account) bool {
 	if s.Sessions == nil {
 		return false
 	}
-	provider := string(schedulerAccountProvider(accountProviderOrCodex(account)))
+	provider, active := string(schedulerAccountProvider(accountProviderOrCodex(account))), s.AccountRef.sharedActiveSessions()
 	for _, assignment := range s.Sessions.All() {
 		if assignment.AccountID != account.ID || string(providerForStoredSession(assignment.AgentType)) != provider {
 			continue
 		}
-		if s.sessionWarm(assignment.AgentType, assignment.SessionID) && !s.remotePoolDelegated(assignment.AgentType, assignment.SessionID) {
+		warm := time.Since(assignment.UpdatedAt) < warmSessionIdleTTL || time.Since(assignment.AnsweredAt) < warmSessionIdleTTL ||
+			active.Active(assignment.AgentType, assignment.SessionID)
+		if warm && !s.remotePoolDelegated(assignment.AgentType, assignment.SessionID) {
 			return true
 		}
 	}

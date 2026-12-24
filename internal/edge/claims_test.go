@@ -527,6 +527,60 @@ var claims = []Scenario{
 		}
 		s.say("the reset is used in hour %d, an hour before the refill %.0f0%% of its week is spent, and %d chats changed their account", int(a.Resets[0].Claimed[0].Sub(began).Hours())+1, a.Week/10, moved)
 	}},
+	{"chats-of-long-ago-are-no-work-on-an-account", virtual, func(s *Stage) {
+		// Three accounts are spent and hold resets that last for weeks. On each there was one chat, four hours ago. Three chats work
+		// on a fourth account, so the pool needs one more week and not three.
+		for n, change := range []string{"nothing", "a handover", "a restart"} {
+			m := s.lab.machine(fmt.Sprintf("m%d", n))
+			m.up()
+			var empty []*Account
+			for i := range 3 {
+				empty = append(empty, &Account{Name: fmt.Sprintf("e%d-%d", n, i), Week: 90, WeekRolls: time.Now().Add(120 * time.Hour), Resets: []*Reset{{ID: fmt.Sprintf("week_reset_%d_%d", n, i), Ends: in(25)}}})
+			}
+			m.hold(append(empty, &Account{Name: fmt.Sprintf("f%d", n), Week: 30, WeekRolls: time.Now().Add(130 * time.Hour)})...)
+			used := 0
+			s.quietly(func() {
+				for _, e := range empty {
+					c := m.chat("old-"+e.Name, opus)
+					c.pin = e.Name
+					c.turn()
+				}
+				time.Sleep(4 * time.Hour)
+				switch change {
+				case "a handover":
+					m.deploy()
+				case "a restart":
+					m.restart()
+				}
+				time.Sleep(5 * time.Minute)
+				for _, e := range empty {
+					s.set(e.Name, func(a *Account) { a.Week = 100 })
+				}
+				m.settle()
+				s.watch(m)
+				s.mu.Lock()
+				s.burn, s.five = 0.3, 5
+				s.mu.Unlock()
+				var all sync.WaitGroup
+				for i := range 3 {
+					c := m.chat(fmt.Sprintf("w%d-%d", n, i), opus)
+					all.Go(func() {
+						for end := time.Now().Add(3 * time.Hour); time.Now().Before(end); time.Sleep(5 * time.Minute) {
+							c.until(time.Minute, 3)
+						}
+					})
+				}
+				all.Wait()
+			})
+			m.leaves()
+			for _, e := range empty {
+				used += len(e.Resets[0].Claimed)
+			}
+			if s.say("%s five minutes before three accounts read as spent: %d of their resets are used within three hours", change, used); used > 1 {
+				s.judge.broke(resetOnceNeverLapses, "after %s: %d resets are used at once, and the last chats on their accounts were four hours ago", change, used)
+			}
+		}
+	}},
 	{"empty-accounts-hold-resets", virtual, func(s *Stage) {
 		d := s.daemon("mac")
 		d.hold(&Account{Name: "a1", Week: 100, WeekRolls: hours(120), Resets: []*Reset{{ID: "week_reset_0", Ends: in(3)}}}, &Account{Name: "a2", Week: 30, WeekRolls: hours(130)})
