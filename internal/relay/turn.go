@@ -45,8 +45,9 @@ func (e ending) String() string {
 // word is the last that a turn knows of a box.
 type word struct {
 	ending
-	err  error
-	over context.Context // ends with the silence of a silent one
+	err   error
+	over  context.Context // ends with the silence of a silent one
+	words string          // what was said of that silence then
 }
 
 // turn is one request, from its arrival to its answer.
