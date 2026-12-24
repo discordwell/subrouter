@@ -111,9 +111,6 @@ func TestOnlyAMainThreadModelTurnSetsTheSessionsMainModel(t *testing.T) {
 		if !listed || model != step.want {
 			t.Fatalf("after %s: main_model %q (listed %v), want %q", step.name, model, listed, step.want)
 		}
-		if got, recorded := laptop.server.sessionMainModel("claude", mainModelSession); !recorded || got != step.want {
-			t.Fatalf("after %s: sessionMainModel = %q, %v; want %q", step.name, got, recorded, step.want)
-		}
 	}
 }
 

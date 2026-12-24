@@ -345,7 +345,7 @@ func TestABoxServesAnOldOriginsSubagentTurnUnderItsSession(t *testing.T) {
 			if _, err := box.store.Put("claude", subagentParent, "b-fable", ""); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := box.store.NoteMainModel("claude", subagentParent, agentclaude.FableFeature); err != nil {
+			if _, err := box.store.NoteMainModel("claude", subagentParent, agentclaude.FableFeature, session.Place{}); err != nil {
 				t.Fatal(err)
 			}
 			extra := http.Header{remotePoolHopHeader: {"1"}}
@@ -463,7 +463,7 @@ func TestAFanOutOfSubagentsIsPlacedWithinTheBoxsTaper(t *testing.T) {
 	if allowed != 4 {
 		t.Fatalf("calibration: burn allows %d sessions, want 4", allowed)
 	}
-	if _, err := laptop.store.NoteMainModel("claude", subagentParent, agentclaude.FableFeature); err != nil {
+	if _, err := laptop.store.NoteMainModel("claude", subagentParent, agentclaude.FableFeature, session.Place{}); err != nil {
 		t.Fatal(err)
 	}
 	front := newProxyTestServer(t, laptop.server.Handler())

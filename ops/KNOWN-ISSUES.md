@@ -431,10 +431,9 @@ A pre-§59 daemon (with §58) holds a turn whose lookup fails and retries the sa
 
 ## Residual gaps §114 leaves open
 
-- **A switch back to a model the session ran minutes ago pays a cache write.** A main model change ranks the session as a cold one, even when it goes back to a model whose cache may still be warm on the account that served it. A session that alternates two models every few minutes pays a cache write on each switch back whenever the ranking picks another account. The ranking often picks the same account again, but nothing makes it. Preferring that account needs two things the daemon lacks: a record of which account, local or on which peer, served each model for the session (the token-usage tracker keeps one in memory, hashed, with no peer), and a preferred peer account in the cross-pool ranking.
+- **A switch back pays a cache write when only another daemon knows the way.** A chat goes back to the account that served its model within the hour (§114.3), and only the daemon that decided that turn remembers which one it was. If an outage hands the chat to another box in between, or somebody goes on with it on another machine, the turn is ranked like any change.
 - **Codex sessions are not released on a model change.** A Codex websocket turn names its model inside the socket, after the account is chosen.
-- **A subagent that rides with its session follows the main thread's move.** It shares the session's key, so its own cache goes cold too. A subagent placed on its own (§115) keeps its account.
-- **A change whose turn is answered nowhere is not tried again.** The model is recorded when the turn is decided. A turn that fails everywhere leaves the session where its failover left it, and the next turn on the same model is no change.
+- **A change to a box's account whose turn is answered nowhere is not tried again.** The model is recorded when the turn is decided. When the turn then fails everywhere, the session is still on its account here, and the next turn on the same model is no change.
 - **Haiku never sets the main model.** Nothing but the model tells Claude Code's main-thread Haiku requests (titles, summaries) from its turns, so a session that runs only Haiku, or a model outside Fable, Opus and Sonnet, records none.
 
 ## Residual gaps §115 leaves open

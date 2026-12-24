@@ -2,7 +2,9 @@ package proxy
 
 import (
 	"net/http"
+	"slices"
 	"sync/atomic"
+	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
@@ -42,28 +44,23 @@ func (s Server) mainModelOfTurn(r *http.Request, provider accounts.Provider, ses
 	return claudeMainPoolModel(model)
 }
 
-// noteMainModel records model as the session's main model and returns the one
-// recorded before it, "" for none. A write that fails is logged and reads as
+// noteMainModel records model as the session's main model and returns the
+// session's record before that. A write that fails is logged and reads as
 // none recorded.
-func (s Server) noteMainModel(agentType, sessionID, model string) string {
-	previous, err := s.Sessions.NoteMainModel(agentType, sessionID, model)
+func (s Server) noteMainModel(agentType, sessionID, model string) session.Assignment {
+	var on session.Place
+	if p, hold, held := s.peerHold(session.ScopedSessionKey(agentType, sessionID)); held {
+		on = session.Place{Account: hold.Account, On: p.name()}
+	}
+	was, err := s.Sessions.NoteMainModel(agentType, sessionID, model, on)
 	if err != nil {
 		if s.Logger != nil {
 			s.Logger.Warn("session main model not saved",
 				"agent", agentType, "session", sessionID, "model", model, "error", err)
 		}
-		return ""
+		return session.Assignment{}
 	}
-	return previous
-}
-
-// sessionMainModel is the session's main model and whether one is recorded.
-func (s Server) sessionMainModel(agentType, sessionID string) (string, bool) {
-	if s.Sessions == nil {
-		return "", false
-	}
-	assignment, ok := s.Sessions.Get(agentType, sessionID)
-	return assignment.MainModel, ok && assignment.MainModel != ""
+	return was
 }
 
 // A change of the main model releases the session from its account. Owner,
@@ -76,6 +73,9 @@ func (s Server) sessionMainModel(agentType, sessionID string) (string, bool) {
 // any peer hold do not keep it, and it is ranked across the local accounts and
 // every peer on the new model's pool (forcedSwitch's path). When the ranking
 // picks the account the session was on, it stays.
+//
+// A model that the session ran within the hour still has its cache where it was
+// served, so the session goes back there (sendBack, PATCHES §114.3).
 
 var releaseOnModelChangeOff atomic.Bool
 
@@ -94,29 +94,74 @@ type mainModelRelease struct {
 	fromAccount, fromPeer string
 }
 
-// releaseOnMainModelChange releases the session when model is not previous,
-// the main model recorded before this turn, and returns what it released.
+// releaseOnMainModelChange records model as the session's main model, releases
+// the session when another one was recorded before, and returns what it released.
 // It ends the session's hold on every peer; the caller's selection re-ranks
 // the local pin (accountSelectionOptions.mainModelChanged). Nil, releasing
-// nothing: no model was recorded before, the same one was, the chat waits for
-// a box, or the release is off.
-func (s Server) releaseOnMainModelChange(agentType, sessionID, previous, model string) *mainModelRelease {
-	if previous == "" || previous == model || !ReleaseOnModelChange() {
+// nothing: no model was recorded before, the same one was, the session went back
+// to where model was served, the chat waits for a box, or the release is off.
+func (s Server) releaseOnMainModelChange(agentType, sessionID, model string) *mainModelRelease {
+	was := s.noteMainModel(agentType, sessionID, model)
+	if was.MainModel == "" || was.MainModel == model || !ReleaseOnModelChange() {
 		return nil
 	}
-	assignment, _ := s.Sessions.Get(agentType, sessionID)
-	if assignment.Waiting != nil {
+	if was.Waiting != nil {
 		// A chat waiting for a box that was found down is placed by its wait
 		// (resumeWaitingRefugee, PATCHES §67).
 		return nil
 	}
-	release := &mainModelRelease{agentType: agentType, sessionID: sessionID, from: previous, to: model, fromAccount: assignment.AccountID}
+	if s.sendBack(agentType, sessionID, model, was) {
+		return nil
+	}
+	release := &mainModelRelease{agentType: agentType, sessionID: sessionID, from: was.MainModel, to: model, fromAccount: was.AccountID}
 	key := session.ScopedSessionKey(agentType, sessionID)
 	if p, hold, held := s.peerHold(key); held {
 		release.fromPeer, release.fromAccount = p.name(), hold.Account
 		s.clearHoldElsewhere(key, nil)
 	}
 	return release
+}
+
+// sendBack puts a session, a chat or a fork of it, where chat was served on model
+// within the hour, and reports whether it was. From there it goes on, and
+// leaves, as any warm session does.
+func (s Server) sendBack(agentType, sessionID, model string, chat session.Assignment) bool {
+	to, ok := chat.Warm(time.Now())[model]
+	if !ok || to.Account == "" {
+		return false
+	}
+	key := session.ScopedSessionKey(agentType, sessionID)
+	var box *RemotePool
+	if to.On != "" {
+		peers := s.peers()
+		i := slices.IndexFunc(peers, func(p *RemotePool) bool { return p.name() == to.On })
+		if i < 0 {
+			return false
+		}
+		box = peers[i]
+		box.delegations.set(key, time.Now(), remotePoolDelegationTTLFor(agentType), to.Account, to.On)
+	} else if _, err := s.Sessions.Put(agentType, sessionID, to.Account, ""); err != nil {
+		return false
+	}
+	s.clearHoldElsewhere(key, box)
+	s.ActiveSessions.Begin(agentType, sessionID)() // a fork was never seen here under its own id, and would read as idle
+	s.noteChosen(agentType, sessionID, session.Chosen{Place: to.Place, Why: "it has the chat's cache for this model", Left: leftWords[string(accountMoveMainModel)]})
+	if s.Logger != nil {
+		s.Logger.Info("session went back to the account that served its model",
+			"agent", agentType, "session", sessionID, "model", model, "account", to.Account, "remote", to.On)
+	}
+	return true
+}
+
+// remembersModels reports that this daemon alone knows where another model of the chat
+// was served within the hour. Until then it hands the chat to no other box, and
+// passes its turns on instead.
+func (s Server) remembersModels(agentType, sessionID string) bool {
+	if s.Sessions == nil {
+		return false
+	}
+	chat, _ := s.Sessions.Get(agentType, sessionID)
+	return len(chat.Warm(time.Now())) > 0
 }
 
 const mainModelReleaseMessage = "session released on main model change"
