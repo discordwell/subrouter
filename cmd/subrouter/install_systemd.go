@@ -503,7 +503,7 @@ func applyExistingSystemdDefaults(config *systemdConfig, defaultPath string) {
 // and the value alone cannot tell "not passed" from "passed the default".
 //
 // Without this, any rerun that omitted --addr -- a credential rotation, a
-// binary upgrade, `sr server install` -- rewrote SUBROUTER_ADDR to 0.0.0.0:31415.
+// binary upgrade, a release's installer -- rewrote SUBROUTER_ADDR to 0.0.0.0:31415.
 // A box deliberately bound to its tailnet IP silently became a listener on every
 // interface, and a disabled sweep (interval 0) silently came back at 10m.
 // The box's bootstrap script always passes --addr, so the fleet box is not

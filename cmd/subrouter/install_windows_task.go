@@ -16,8 +16,7 @@ import (
 // purpose is holding one user's credentials on 127.0.0.1. A Startup-folder or
 // Run-key entry needs no elevation either but cannot restart after a crash and
 // has no queryable state. A logon-triggered task needs no administrator, starts
-// at sign-in, restarts on failure, and answers /Query, which is what `sr server
-// status` reports.
+// at sign-in, restarts on failure, and answers /Query.
 const (
 	// defaultWindowsTaskName is the task path shown in Task Scheduler.
 	defaultWindowsTaskName = `\Subrouter\Daemon`

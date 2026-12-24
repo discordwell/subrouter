@@ -231,7 +231,7 @@ func remotePeersFilePath() string {
 }
 
 // peersFileDefaultName is the peers file in serve's state folder, which serve
-// reads when SUBROUTER_REMOTE_POOLS_FILE is unset and `sr peer` writes
+// reads when SUBROUTER_REMOTE_POOLS_FILE is unset
 // (PATCHES §121).
 const peersFileDefaultName = "peers.json"
 
@@ -257,7 +257,7 @@ func daemonPeersFileIn(stateDir string) string {
 // remotePeerSet is the peer set serve keeps from its peers file (PATCHES §31,
 // D0), re-read while it serves (PATCHES §125): SUBROUTER_REMOTE_POOLS_FILE
 // when set, else peers.json in stateDir, watched even before it exists so the
-// first `sr peer add` arms a peer on the running daemon. nil when this machine
+// first change arms a peer on the running daemon. nil when this machine
 // holds no key.
 //
 // Behind the same remote.key gate as the single peer: a file on disk must not
@@ -310,10 +310,7 @@ func remotePeerSet(warn io.Writer, file, stateDir string, generation context.Con
 // another -- which is exactly the drift this repo has shipped before.
 var remoteCommands = []string{
 	// our self-hosted box
-	"server", "servers",
-	"remote", "remotes",
-	// the peer links this daemon spends other pools through (PATCHES §121)
-	"peer", "peers",
+	"box", "boxes",
 	"tenant", "tenants",
 	// the cmux hosted vault
 	"login", "logout",
@@ -361,7 +358,7 @@ func unknownRemoteCommandError(name string) error {
 // the whole gate exists to prevent.
 func namesRemoteSurface(line string) bool {
 	lower := strings.ToLower(line)
-	for _, token := range []string{"--server", "<server>", "server", "remote", "tenant", "cmux"} {
+	for _, token := range []string{"--server", "<server>", "server", "remote", "tenant", "cmux", " box "} {
 		if strings.Contains(lower, token) {
 			return true
 		}

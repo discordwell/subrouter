@@ -36,7 +36,6 @@ Credential storage:
   %[1]s storage            Show the active credential source
   %[1]s storage hosted     Use credentials hosted for the selected Stack team
   %[1]s storage local      Keep and use credentials only on this machine
-  %[1]s storage legacy     Use the selected legacy remote Subrouter server
 
 Team vault management:
   %[1]s team list          List Stack Auth teams
@@ -64,7 +63,7 @@ Usage:
   %[1]s add codex [<email>] [--device-auth]
                            The same as %[1]s codex add
   %[1]s add claude <name>  Add a Claude profile from a 1-year setup token (same as %[1]s claude add)
-                           With a selected server the token is also copied there
+                           With SUBROUTER_SERVER=<box> the token is also copied there
   %[1]s addr claude [<name>]
                            Add a Claude profile with the browser OAuth login: a refresh token
                            (same as %[1]s claude addr / %[1]s claude login). It stays on this machine
@@ -113,40 +112,22 @@ Usage:
                            %[1]s reset claude <name|email>); asks first only when the week has
                            more than 10%% left or rolls within a day
 
-  %[1]s remote -v          List local, cmux hosted, and self-hosted remotes
-  %[1]s remote use local   Route agents through this computer
-  %[1]s remote use cmux    Route agents through hosted cmux
-  %[1]s remote add <name> <url>
-                           Add a self-hosted Subrouter
-  %[1]s remote use <name>  Route agents through a self-hosted Subrouter
-
   %[1]s daemon start       Start this machine's local proxy
   %[1]s daemon stop        Stop this machine's local proxy
   %[1]s daemon restart     Restart this machine's local proxy
   %[1]s daemon status      Show local proxy health
   %[1]s daemon logs        Follow local proxy logs
 
-  %[1]s server             Manage legacy remote Subrouter servers
-  %[1]s server up          Compatibility alias for daemon start
-  %[1]s server down        Compatibility alias for daemon stop
-  %[1]s server restart     Compatibility alias for daemon restart
-  %[1]s server status      Compatibility health view
-  %[1]s server add <name> --url <url> [--default]
-  %[1]s server use <name|local> [--no-codex-config]
-  %[1]s server rename <old> <new>
-  %[1]s server install <name>
-  %[1]s server login <name> [--device-auth]
-  %[1]s server sync <name> [--device-auth] [--yes]
+  %[1]s box                Show the other machines that this one's daemon knows, and which way each takes commands
+  %[1]s box add <name> --address <https://host:port> --pin <sha256> [--near <address>] [--token-file <file|->] [--admin-token-file <file|->]
+                           Add one, for turns, for commands or for both, or change it
+  %[1]s box status <name>  Its accounts and their usage
+  %[1]s box remove <name>  No turn and no command goes there any more
 
-  %[1]s peer add <name> --url <url> --token-file <path|-> [--fingerprint <sha256>]
-                           Spend another daemon's pool from this one; the running daemon picks it up
-  %[1]s peer remove <name>
-  %[1]s peer list
-
-  %[1]s tenant create <name> [--server <name>]     Create an isolated per-tenant account pool
-  %[1]s tenant list [--server <name>]
-  %[1]s tenant key create <tenant> [--server <name>]
-  %[1]s tenant key revoke <tenant> <key-prefix> [--server <name>]
+  %[1]s tenant create <name>                       Create an isolated per-tenant account pool
+  %[1]s tenant list
+  %[1]s tenant key create <tenant>
+  %[1]s tenant key revoke <tenant> <key-prefix>
 
   %[1]s admin-keys         List stored OpenAI admin keys
   %[1]s add-admin-key      Add an sk-admin-* key

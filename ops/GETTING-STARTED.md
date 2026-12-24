@@ -260,16 +260,16 @@ A good run ends with `DEPLOY OK`. [LAPTOP.md](LAPTOP.md) covers rollback and rec
 
 Skip this part if you have no box.
 
-A build is local-only until this Mac holds `~/.subrouter/codex/remote.key` (PATCHES §17). Without it, nothing that sends a credential off this Mac exists. `sr server`, `sr remote`, and `sr claude move` are missing from `sr --help`, and the `SUBROUTER_REMOTE_POOL*` settings arm no peer. On a Mac with no box that is the intended state, not a broken install.
+A build is local-only until this Mac holds `~/.subrouter/codex/remote.key` (PATCHES §17). Without it, nothing that sends a credential off this Mac exists. `sr box` and `sr claude move` are missing from `sr --help`, and the daemon sends no turn to a box. On a Mac with no box that is the intended state, not a broken install.
 
 The key is a file of mode 0600 that holds 16 or more characters. It is not access control. The box's own tokens are. `ops/bin/subrouter-remote-key` creates it, or you can create it by hand:
 
 ```bash
 (umask 077; head -c 32 /dev/urandom | base64 > ~/.subrouter/codex/remote.key)
-sr server help
+sr box help
 ```
 
-`sr server help` now lists the server commands. The daemon reads the key when it starts, so deploy once more before you add a peer:
+`sr box help` now shows how to add a box. The daemon reads the key when it starts, so deploy once more before you add one:
 
 ```bash
 ops/deploy/macos/deploy-laptop.sh bin/subrouter
@@ -279,12 +279,11 @@ ops/deploy/macos/deploy-laptop.sh bin/subrouter
 
 A box is a cheap Linux machine on your tailnet that runs a second daemon. The laptop ranks the box's accounts beside its own and sends a turn there when one of them is the better pick, or when the laptop cannot reach the provider (PATCHES §31, §59).
 
-1. Create the box and install subrouter on it with [ops/deploy/lightsail/GUIDE.md](deploy/lightsail/GUIDE.md). You can give that guide to your coding agent. It also covers steps 2 to 4.
-2. Register the box on the laptop with `sr server add`, as "Move accounts to the box" in [OPERATING.md](OPERATING.md) shows. Leave out `--default`, even when a command you copy has it. That flag points Codex at the daemon in `~/.codex/config.toml`, rewrites `~/.config/subrouter/cloud.json`, and restarts the daemon outside `deploy-laptop.sh`.
-3. Move Claude accounts to the box one at a time with `sr claude move <name> box`. Keep the profile that `SUBROUTER_IDENTITY_ACCOUNT` names on the laptop. If it moves, socket sessions' account calls get 503, and Claude Code withholds WebFetch. Add Codex accounts to the box with `sr server login box`. Each one prints `✓ Added Codex account <email> (<plan>) to server box.`
-4. Peer the laptop with the box. [OPERATING.md](OPERATING.md) has the steps under "Peer the laptop with a box".
-5. Run `srq pool` again. It now prints a section for the box's accounts as well.
+1. Create the box and install subrouter on it with [ops/deploy/lightsail/GUIDE.md](deploy/lightsail/GUIDE.md). You can give that guide to your coding agent. It also covers steps 2 and 3.
+2. Give the laptop the box with `sr box add`, as "Give the laptop a box" in [OPERATING.md](OPERATING.md#give-the-laptop-a-box) shows. Turns and `sr` commands go there by that one record.
+3. Move Claude accounts to the box one at a time with `sr claude move <name> box`. Keep the profile that `SUBROUTER_IDENTITY_ACCOUNT` names on the laptop. If it moves, socket sessions' account calls get 503, and Claude Code withholds WebFetch. Add Codex accounts to the box with `SUBROUTER_CODEX_SERVER=box sr codex add <email>`. Each one prints `✓ Added Codex account <email> (<plan>) to server box.`
+4. Run `srq pool` again. It now prints a section for the box's accounts as well.
 
 Never keep one account on both daemons. Each login refresh rotates the refresh token, and the daemon that did not refresh holds a dead copy for good. `sr claude move` uploads the login, checks that the box can use it, and only then removes the local copy.
 
-To sign an account on the box in again, run `sr claude addr <name>` on the laptop. When the box is the only server that holds that name, the new login moves there the same way. With two or more holders, nothing is sent and the command prints the move to each (§109).
+To sign an account on the box in again, run `sr claude addr <name>` on the laptop. When the box is the only one that holds that name, the new login moves there the same way. With two or more holders, nothing is sent and the command prints the move to each (§109).

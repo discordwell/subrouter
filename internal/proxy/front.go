@@ -50,7 +50,7 @@ func (s Server) NewFront(life context.Context) *relay.Front {
 	f := relay.NewFront(life, func() []*relay.Box { return s.frontBoxes(nil) }, s.Logger)
 	f.Room.Bytes = s.bodyBudget().limit / 2 // a share of what serve keeps, so that an outage leaves room for others
 	f.Elsewhere = s.dialAProvider
-	f.NewToken = "\"sr peer add\" puts a new one in here."
+	f.NewToken = "\"sr box add <name> --token-file <file>\" puts a new one in here."
 	if s.Lifecycle != nil {
 		f.Leaving = s.Lifecycle.Leaving()
 		f.Draining = s.Lifecycle.Draining

@@ -60,6 +60,13 @@ func TestWhatIsWrongInTheFileIsNamedAndTheDefaultCounts(t *testing.T) {
 		{name: "a pin that is none", file: `{"boxes":[{"name":"one","address":"https://203.0.113.5:31416","pin":"abc"}]}`, want: Default(), problem: "boxes.one.pin"},
 		{name: "a box twice", file: `{"boxes":[` + good + `,` + strings.Replace(good, "one", "ONE", 1) + `]}`, want: is(func(s *Settings) { s.Boxes = []Box{box} }), problem: "boxes.ONE.name"},
 		{name: "a box near at no Tailscale address", file: `{"boxes":[` + strings.Replace(good, `"pin"`, `"near":"192.168.1.2","pin"`, 1) + `]}`, want: is(func(s *Settings) { s.Boxes = []Box{box} }), problem: "boxes.one.near"},
+		{name: "a token in the clear", file: `{"boxes":[{"name":"one","address":"http://203.0.113.5:31415","token":"t"}]}`, want: Default(), problem: "boxes.one.address is plain http"},
+		{name: "a token in the clear to a name", file: `{"boxes":[{"name":"one","address":"http://box.example.com:31415","token":"t"}]}`, want: Default(), problem: "boxes.one.address is plain http"},
+		{name: "plain http over Tailscale and to this machine", file: `{"boxes":[{"name":"one","address":"http://100.64.0.7:31415"},{"name":"two","address":"http://[::1]:31415"}]}`,
+			want: is(func(s *Settings) {
+				s.Boxes = []Box{{Name: "one", Address: "http://100.64.0.7:31415"}, {Name: "two", Address: "http://[::1]:31415"}}
+			})},
+		{name: "a pin that nothing shows", file: `{"boxes":[{"name":"one","address":"http://100.64.0.7:31415","pin":"` + pin + `"}]}`, want: Default(), problem: "boxes.one.pin is of a certificate"},
 		{name: "a box whose token is none", file: `{"boxes":[` + strings.Replace(good, `"pin"`, `"token":"two words","pin"`, 1) + `]}`, want: Default(), problem: "boxes.one.token"},
 
 		{name: "a token that is none", file: `{"token":17}`, broken: "token is no token"},

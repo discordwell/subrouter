@@ -9,10 +9,10 @@ A box is a second subrouter daemon on a small Linux machine that stays on while 
 | `box.py` | the laptop | Makes the machine, measures the box, chooses its plan, and moves it to a bigger or smaller machine and back. |
 | `on_box.py` | the box | The part of `box.py` that needs root there. `box.py` sends it over ssh, and it is not installed. |
 | `push-box.sh` | the laptop | Uploads a Linux build and one of the two scripts below to the box over ssh, and runs it there. |
-| `bootstrap.sh` | the box | Installs Tailscale and the daemon, keeps or mints its three tokens, and prints the laptop's configuration. |
+| `bootstrap.sh` | the box | Installs Tailscale and the daemon, keeps or mints its three shared tokens, mints two for the laptop, and prints the laptop's configuration. |
 | `deploy-box.sh` | the box | Swaps in a new build, verifies both listeners, and rolls back on a failed check. |
 
-`sr server install` installs the release and then runs `install-systemd` on the host. `bootstrap.sh` adapts the same recipe, and its header names the two differences.
+Upstream's `sr server install` installs the release and then runs `install-systemd` on the host. `bootstrap.sh` adapts the same recipe, and its header names the two differences.
 
 ## Read this before you move an account
 
@@ -38,21 +38,17 @@ Bootstrap runs the build before it replaces the installed binary, and refuses on
 
 ## Reach the box when the tailnet is down
 
-Once port 31416 is open in the Lightsail firewall, a peer entry can use `https://203.0.113.10:31416`. Add `SUBROUTER_PEER_TAILNET=box=100.64.0.10` to the environment of the laptop's daemon. It then dials the tailnet first, with the same pin, and falls back to the public address (PATCHES §68). Add the same fallback for `sr`:
+Once port 31416 is open in the Lightsail firewall, the box's record on the laptop can have both addresses. The laptop's daemon then dials the tailnet first, with the same pin, and falls back to the public address (PATCHES §68):
 
 ```bash
-sr server add box --url http://100.64.0.10:31415 \
-  --public-url 'https://203.0.113.10:31416' --fingerprint '<pin>'
+sr box add box --address https://203.0.113.10:31416 --near 100.64.0.10 --pin <pin> --keep-tokens
 ```
+
+`sr box` says whether the box takes commands by each of the two ways.
 
 The pin is the trust decision, because no CA signs this certificate. Take it from bootstrap's output, or from `sudo subrouter fingerprint --sessions /var/lib/subrouter/sessions.json` on the box over the tailnet. Never take it from the public address: whoever answers there gives you their own.
 
-The proxy token spends the pool and reads its stats, which is what a peer needs. The admin token is never accepted on `:31416`. To give the laptop a credential you can revoke alone, mint a peer-role token on the box and put it in the peer entry (PATCHES §43.1):
-
-```bash
-sudo -u subrouter /usr/local/bin/subrouter token mint laptop --role peer --expires 90d \
-  --sessions /var/lib/subrouter/sessions.json
-```
+Bootstrap mints two tokens for the laptop, `laptop` for turns and `laptop-commands` for `sr`, and shows them once. Each can be revoked by itself (`subrouter token revoke`). The shared tokens in `/etc/default/subrouter` stay on the box, and the shared admin token is never accepted on `:31416`.
 
 ## Close public SSH
 

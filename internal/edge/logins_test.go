@@ -102,32 +102,35 @@ func (c *Chat) refusalHelps() {
 	}
 }
 
-// servedBy has this machine know boxes as servers that it sends logins to: by their public doors, by the network that
-// Tailscale makes between somebody's machines, or by both.
+// servedBy has this machine give boxes commands: by their public address, over the tailnet, or by both. An older version has them
+// in servers.json.
 func (m *Machine) servedBy(public, tailnet bool, boxes ...*Machine) {
+	if m.tailnet = nil; tailnet {
+		m.joins().tailnet = func() string { return "" }
+	}
 	var servers []any
 	for _, b := range boxes {
-		e := map[string]any{"name": b.name, "url": "http://" + b.private() + ":31415", "tailscaleNodeID": "node-of-" + b.name, "adminToken": adminToken}
+		pin, token, near := b.says("fingerprint", "--sessions", b.sessions()), adminToken, ""
+		address := "https://" + b.private() + ":" + publicPort
 		if public {
-			e["publicUrl"], e["fingerprint"], e["publicAdminToken"] = b.address(), b.says("fingerprint", "--sessions", b.sessions()), b.token("admin-for-"+m.name, "admin")
+			address = b.address()
+			if tailnet {
+				near = b.private()
+			}
 		}
-		servers = append(servers, e)
+		servers = append(servers, map[string]any{"name": b.name, "url": address, "publicUrl": address, "fingerprint": pin, "publicAdminToken": token})
+		m.hasBox(b.name, map[string]any{"address": address, "pin": pin, "near": near, "admin_token": token})
 	}
 	must(os.WriteFile(filepath.Join(m.home, ".subrouter/codex/servers.json"), must1(json.Marshal(map[string]any{"servers": servers})), 0o600))
-	if tailnet {
-		m.tailnet = func() string { return "" }
-		m.has("tailscale")
-	}
 }
 
 func (m *Machine) private() string { return fmt.Sprint(private, m.id) }
 
-// joins puts a box into the tailnet before it is up: it has an address there, and its own door is open to it.
+// joins puts a machine into the tailnet, a box before it is up: it has an address there too.
 func (m *Machine) joins() *Machine {
 	m.lab.net.mu.Lock()
+	defer m.lab.net.mu.Unlock()
 	m.lab.net.owner[m.private()], m.lab.net.names[m.name+".tailnet"] = m.id, m.private()
-	m.lab.net.mu.Unlock()
-	m.args[slices.Index(m.args, door)] = "0.0.0.0:31415"
 	return m
 }
 
@@ -137,29 +140,6 @@ func (m *Machine) has(tool string) {
 	must(os.MkdirAll(filepath.Dir(file), 0o700))
 	must(os.WriteFile(file, []byte("#!/bin/sh\n"), 0o700))
 	m.env["PATH"] = filepath.Dir(file) + ":/usr/bin:/bin"
-}
-
-// tailscale is tailscale status --json.
-func (m *Machine) tailscale(c *exec.Cmd) (int, error) {
-	switch m.tailnet() {
-	case "slowly":
-		time.Sleep(5 * time.Second)
-	case "never":
-		time.Sleep(time.Hour)
-	case "with an error":
-		return 1, nil
-	}
-	node := func(n *Machine) any {
-		return map[string]any{"ID": "node-of-" + n.name, "DNSName": n.name + ".tailnet.", "TailscaleIPs": []string{n.private()}, "Online": true}
-	}
-	peers := map[string]any{}
-	for _, b := range m.lab.machines {
-		if b != m {
-			peers["key-of-"+b.name] = node(b)
-		}
-	}
-	must1(c.Stdout.Write(must1(json.Marshal(map[string]any{"Self": node(m), "Peer": peers}))))
-	return 0, nil
 }
 
 // signsIn is a person who signs in to an account with sr claude addr, and does what he is told if that fails.
@@ -276,7 +256,7 @@ func (m *Machine) states() string {
 }
 
 // disturb lets things happen while a command and those after it run, at some of the packets that it sends to a box and at
-// some of its questions to Tailscale. A nil draw ends that.
+// some of its connections over the tailnet. A nil draw ends that.
 func (l *Lab) disturb(draw *rand.Rand, mac *Machine, boxes []*Machine, a *Account) {
 	l.net.mu.Lock()
 	defer l.net.mu.Unlock()
@@ -945,7 +925,7 @@ var logins = []Scenario{
 			}
 			return strings.Join(on, " and ")
 		}
-		s.say("copper has a login on %s. Tailscale does not answer, and he runs, for the box:", has())
+		s.say("copper has a login on %s. The box is reached over the tailnet alone, which is down, and he runs, for the box:", has())
 		mac.tailnet = func() string { return "with an error" }
 		for _, command := range []string{"codex add copper@example.com", "codex remove copper@example.com"} {
 			mac.env["SUBROUTER_CODEX_SERVER"], mac.signing = "box", "copper"
@@ -1010,8 +990,8 @@ var logins = []Scenario{
 		}
 	}},
 	{"tailscale-fails-in-a-sign-in", virtual, func(s *Stage) {
-		// Tailscale is slow, silent or broken the first time that a sign-in asks it, then the second time in the next one,
-		// and so on. One such answer lost a fresh login (2026-12-22).
+		// The tailnet is slow, silent or broken for the first connection of a sign-in, then for the second one of the next,
+		// and so on. One such answer of Tailscale lost a fresh login (2026-12-22).
 		mac, box := s.lab.machine("mac"), s.lab.machine("box", "SUBROUTER_PUBLIC_ADMIN=1").box().joins()
 		mac.up()
 		box.up()
@@ -1021,7 +1001,7 @@ var logins = []Scenario{
 		for _, public := range []bool{false, true} {
 			mac.servedBy(public, true, box)
 			for _, how := range []string{"slowly", "never", "with an error"} {
-				s.say("Tailscale answers %s, and the box has a public door: %v", how, public)
+				s.say("the tailnet answers %s, and the box has a public door: %v", how, public)
 				for at, whole := 1, false; !whole; at++ {
 					asked := 0
 					mac.tailnet = func() string {
@@ -1040,7 +1020,7 @@ var logins = []Scenario{
 					whole = asked < at
 					s.say("%d: %s. The box goes by %s login, the laptop by %s", at, strings.Join(ran, "; then "), there, here)
 					if there != "the new" && here != "the new" {
-						s.judge.broke(loginSurvivesCommands, "Tailscale answered the call %d of a sign-in %s, and he ran %s. The login that he got in the browser is gone: the box goes by %s login, the laptop by %s", at, how, strings.Join(ran, "; then "), there, here)
+						s.judge.broke(loginSurvivesCommands, "The tailnet answered connection %d of a sign-in %s, and he ran %s. The login that he got in the browser is gone: the box goes by %s login, the laptop by %s", at, how, strings.Join(ran, "; then "), there, here)
 					}
 				}
 			}

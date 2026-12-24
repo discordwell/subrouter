@@ -215,7 +215,7 @@ Codex:
 - Read accounts from `~/.subrouter/codex/accounts/*.json`.
 - OAuth accounts provide `tokens.access_token` and optional `tokens.account_id`.
 - API-key accounts provide `OPENAI_API_KEY`.
-- Login, imports, switching, API-key accounts, server install/login, and admin-key usage are native Go commands under `sr` and `subrouter`. The older `cx` and `subrouter cx` forms remain compatibility aliases.
+- Login, imports, switching, API-key accounts, boxes, and admin-key usage are native Go commands under `sr` and `subrouter`. The older `cx` and `subrouter cx` forms remain compatibility aliases.
 
 Claude Code:
 
@@ -223,8 +223,7 @@ Claude Code:
 - Read per-profile credentials from `~/.subrouter/codex/claude/<profile>` or macOS Keychain using Claude Code's `Claude Code-credentials-<hash>` service naming.
 - Profile switching, env output, run, remove, and login are native Go commands under `sr claude`. `sr add claude <name>` (and `sr claude login <name>`, which folds to it) stores the refreshable browser OAuth credential. Only an explicit `sr add claude <name> --setup-token` stores a one-year `claude setup-token` credential instead (access token, recorded expiry, `user:inference` scope, no refresh token). Every refresh path no-ops without a refresh token, so a setup token is used until its expiry and then fails closed with a terminal `no usable credential` error naming the re-add command.
 - `sr claude` launches pooled Claude Code through the local daemon, which
-  prefers local accounts and spills to the selected server only when they run
-  low (`ops/PATCHES.md` §15/§16). `sr claude proxy [claude args...]` is the
+  takes each chat to the box that holds its account (`ops/PATCHES.md` §31). `sr claude proxy [claude args...]` is the
   explicit profileless pooled launcher and passes Claude arguments through
   unchanged.
 

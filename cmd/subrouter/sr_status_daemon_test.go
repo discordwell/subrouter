@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/proxy"
 	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
@@ -44,7 +45,7 @@ func init() {
 	fetchBudget = func(srRunner, context.Context) (proxy.BudgetReport, bool, error) {
 		return proxy.BudgetReport{Routing: true, Judged: true}, true, nil
 	}
-	fetchSettings = func(srRunner, context.Context) (proxy.SettingsReport, bool, error) {
+	fetchSettings = func(srRunner, context.Context, bool) (proxy.SettingsReport, bool, error) {
 		return proxy.SettingsReport{}, false, nil
 	}
 }
@@ -204,6 +205,9 @@ func statusMachine(t *testing.T) (srRunner, *bytes.Buffer) {
 	t.Cleanup(resetRemoteGateCache)
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		if t.Context().Err() != nil {
+			return nil, errors.New("the test is over") // a read of the boxes that the command did not wait for
+		}
 		if daemon, err := url.Parse(os.Getenv("SUBROUTER_LOCAL_BASE_URL")); err != nil || daemon.Host != address {
 			t.Errorf("sr dialed %s, which is not this machine's daemon", address)
 			return nil, errors.New("no network in this test")
@@ -333,9 +337,8 @@ func TestStatusWithoutTheDaemonsPageSaysWhatToDo(t *testing.T) {
 		own   http.HandlerFunc // nil: nothing listens
 		wants []string
 	}{
-		{"no daemon", nil, []string{"no daemon is running on this machine (nothing answers at http://127.0.0.1:", "Start it with: sr daemon start",
-			"A box answers by itself: sr server status home"}},
-		{"a daemon that does not answer", silent, []string{"did not answer in 100ms", "sr daemon logs", "sr server status home"}},
+		{"no daemon", nil, []string{"no daemon is running on this machine (nothing answers at http://127.0.0.1:", "Start it with: sr daemon start"}},
+		{"a daemon that does not answer", silent, []string{"did not answer in 100ms", "sr daemon logs"}},
 		{"the stand-in while the daemon is down", says(503, `{"type":"error","error":{"type":"api_error","message":"subrouter standby: the local daemon is down, and the stand-in serves only /_subrouter/health."}}`),
 			[]string{"503 Service Unavailable: subrouter standby: the local daemon is down"}},
 		{"a relay, which has no accounts", says(404, "this is a relay; ask a box\n"), []string{"404 Not Found: this is a relay; ask a box"}},
@@ -346,9 +349,7 @@ func TestStatusWithoutTheDaemonsPageSaysWhatToDo(t *testing.T) {
 			t.Run(tc.name+": sr "+strings.Join(args, " "), func(t *testing.T) {
 				runner, out := statusMachine(t)
 				unlockRemoteGateForTest(t)
-				if err := defaultSRServerStore(runner.store).save(srServerFile{Servers: []srServerConfig{{Name: "home", URL: "http://203.0.113.7:31415"}}}); err != nil {
-					t.Fatal(err)
-				}
+				boxesHere(t, config.Box{Name: "home", Address: "http://203.0.113.7:31415", AdminToken: "box-token"})
 				if tc.own == nil {
 					t.Setenv("SUBROUTER_LOCAL_BASE_URL", closedLoopbackURL(t)+"/v1")
 					useRealDaemonReads(t)
@@ -429,14 +430,6 @@ func TestABoxsUnservedLoginsAreRepairedOnTheBox(t *testing.T) {
 		t.Fatal(err)
 	}
 	reads("sr status", out.String(), "box")
-
-	box := &adminBox{t: t, statuses: unserved()}
-	setHomeEntry(t, runner.store, srServerConfig{URL: box.servePrivate(t)})
-	page, _, err := runSR(t, runner.store, nil, "server", "status", "home")
-	if err != nil {
-		t.Fatal(err)
-	}
-	reads("sr server status", page, "home")
 }
 
 // An update puts the command in place seconds before its daemon. Until then the build before it answers: it has no word on

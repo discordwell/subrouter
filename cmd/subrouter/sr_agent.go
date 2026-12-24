@@ -266,7 +266,7 @@ func (r srRunner) agentAccount(ctx context.Context, cli agentrun.CLI, conversati
 	}
 	var statuses []remoteServerUsageStatus
 	if on == "" {
-		statuses, _, _, _ = r.fetchServerUsageStatusesAt(ctx, local, usageStatusSnapshotRoute, true)
+		statuses, _, _ = r.fetchServerUsageStatusesAt(ctx, local, usageStatusSnapshotRoute)
 	} else if peers, _, err := fetchLocalPeerView(r, ctx); err == nil {
 		for _, peer := range peers {
 			if peer.Name == row.ServedPeer {

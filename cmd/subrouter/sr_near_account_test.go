@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/config"
 )
 
 // The owner's names, one dropped letter apart.
@@ -315,10 +316,10 @@ func TestClaudeAddAsksNothingOfANameThatIsNoNearMiss(t *testing.T) {
 	}
 }
 
-// Several near misses: this machine's is named before a server's, and of two
-// servers the first by name. A server that does not answer is not checked,
+// Several near misses: this machine's is named before a box's, and of two
+// boxes the first in the settings. A server that does not answer is not checked,
 // and the add goes on.
-func TestClaudeAddNamesTheNearestByMachineThenServerName(t *testing.T) {
+func TestClaudeAddNamesTheNearestByMachineThenBox(t *testing.T) {
 	t.Run("this machine first", func(t *testing.T) {
 		m := noDefaultMachine(t, "home", "box2")
 		m.addOAuthProfile("alice@protocol.examplf")
@@ -328,12 +329,12 @@ func TestClaudeAddNamesTheNearestByMachineThenServerName(t *testing.T) {
 			t.Fatalf("got %v", err)
 		}
 	})
-	t.Run("servers by name", func(t *testing.T) {
+	t.Run("boxes in their order", func(t *testing.T) {
 		m := noDefaultMachine(t, "home", "box2")
 		plantDeadCopy(m.boxes["home"], "alice@protocol.examplf")
 		plantDeadCopy(m.boxes["box2"], serverHeldName)
 		_, err := m.run("sr", "claude", "addr", "alice@protocol.exampl")
-		if err == nil || !strings.HasPrefix(err.Error(), `"alice@protocol.exampl" is one character from "alice@protocol.example", a Claude account on server box2;`) {
+		if err == nil || !strings.HasPrefix(err.Error(), `"alice@protocol.exampl" is one character from "alice@protocol.examplf", a Claude account on server home;`) {
 			t.Fatalf("got %v", err)
 		}
 	})
@@ -355,7 +356,8 @@ func TestClaudeAddOnAKeylessMachineChecksOnlyThisMachine(t *testing.T) {
 	m := newGrammarMachine(t, false)
 	box := startGrammarBox(t, "home")
 	plantDeadCopy(box, serverHeldName)
-	writeServersJSON(t, fmt.Sprintf(`{"default":"home","servers":[{"name":"home","url":%q,"adminToken":"t"}]}`, box.URL))
+	boxesHere(t, config.Box{Name: "home", Address: box.URL, AdminToken: "t"})
+	t.Setenv("SUBROUTER_CODEX_SERVER", "home")
 	out, err := m.run("sr", "claude", "addr", droppedLetter)
 	if err != nil {
 		t.Fatalf("add: %v\n%s", err, out)
@@ -474,34 +476,6 @@ func TestCodexAddPinOneCharacterFromAServerLoginAsksFirst(t *testing.T) {
 	}
 	if want := `warning: "svr@example.com" is one character from "srv@example.com", a Codex account on server home;`; !strings.Contains(out.String(), want) {
 		t.Fatalf("no warning %q:\n%s", want, out)
-	}
-}
-
-// `sr server sync` signs the server in as this machine's own accounts, emails
-// the user did not type, so one that is one character from another account
-// the server holds is synced as it is: no question, no warning, and Enter on
-// stdin does not turn the login toward the server's account.
-func TestServerSyncAsksNothingOfTheAccountsItSyncs(t *testing.T) {
-	login := testCodexAuthOnPlan("fresh@example.com", "acct_fresh", "plus")
-	held := []remoteServerAccount{{ID: "codex-owner-0123", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Email: "frseh@example.com"}}
-	for _, args := range [][]string{
-		{"server", "sync", "home", "--yes"},
-		{"server", "sync", "home", "--all", "--yes"},
-		{"server", "sync", "home", "--email", "fresh@example.com", "--yes"},
-	} {
-		t.Run(strings.Join(args, " "), func(t *testing.T) {
-			runner, out := newCodexHoldingServer(t, login, held)
-			runner.in = strings.NewReader("\n")
-			if err := runner.run(context.Background(), args); err != nil {
-				t.Fatalf("sync: %v\n%s", err, out)
-			}
-			if strings.Contains(out.String(), "one character from") {
-				t.Fatalf("sync asked about an account it was not typed:\n%s", out)
-			}
-			if !strings.Contains(out.String(), "Added Codex account fresh@example.com (Plus ($20)) to server home.") {
-				t.Fatalf("sync did not add this machine's account:\n%s", out)
-			}
-		})
 	}
 }
 

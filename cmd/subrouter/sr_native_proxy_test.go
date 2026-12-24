@@ -21,6 +21,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/broker"
+	"github.com/discordwell/subrouter/internal/config"
 )
 
 func TestNativeProxyRelayComposesProviderPathAndScrubsClientCredentials(t *testing.T) {
@@ -535,9 +536,6 @@ func TestTeamNativeProxyQwenChild(t *testing.T) {
 }
 
 func TestRemoteTenantNativeProxyAuthenticatesPreflightAndRelayWithoutExposingKeyToChild(t *testing.T) {
-	// A box path: on a keyless machine the PATCHES 17 gate ignores servers.json
-	// and the remote selection entirely, so this upstream test states the unlock.
-	unlockRemoteGateForTest(t)
 	var preflights atomic.Int32
 	var routedRequests atomic.Int32
 	remote := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
@@ -581,17 +579,7 @@ func TestRemoteTenantNativeProxyAuthenticatesPreflightAndRelayWithoutExposingKey
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	store := accounts.CodexStore{Dir: filepath.Join(home, ".subrouter", "codex", "accounts")}
-	if err := defaultSRServerStore(store).save(srServerFile{
-		Default: "tenant",
-		Servers: []srServerConfig{{Name: "tenant", URL: remote.URL, TenantKey: testTenantKey}},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	cloudPath := filepath.Join(t.TempDir(), "cloud.json")
-	t.Setenv("SUBROUTER_CLOUD_CONFIG", cloudPath)
-	if err := broker.SaveConfig(cloudPath, broker.Config{CredentialSource: broker.CredentialSourceLegacy}); err != nil {
-		t.Fatal(err)
-	}
+	launchOnHosted(t, remote.URL)
 	t.Setenv("SUBROUTER_LOCAL_BASE_URL", "http://127.0.0.1:1")
 	t.Setenv("QWEN_HOME", filepath.Join(t.TempDir(), "qwen-home"))
 
@@ -790,14 +778,7 @@ func TestNativeProxyServerIgnoresStaleRemoteDefaultForLocalStorage(t *testing.T)
 		t.Fatal(err)
 	}
 	store := accounts.CodexStore{Dir: filepath.Join(t.TempDir(), "accounts")}
-	serverStore := defaultSRServerStore(store)
-	if err := serverStore.update(func(file *srServerFile) error {
-		file.Default = "stale"
-		file.Servers = []srServerConfig{{Name: "stale", URL: stale.URL}}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+	boxesHere(t, config.Box{Name: "stale", Address: stale.URL, AdminToken: "box-token"})
 
 	server, remote, err := (srRunner{store: store, errOut: io.Discard}).nativeProxyServer(t.Context())
 	if err != nil {
@@ -886,9 +867,6 @@ func TestNativeProxyServerUsesHostedAuthorityWithoutLegacyRegistry(t *testing.T)
 	}
 	store := accounts.CodexStore{Dir: filepath.Join(t.TempDir(), "accounts")}
 	if err := os.MkdirAll(store.StoreDir(), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(defaultSRServerStore(store).Path, []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("SUBROUTER_LOCAL_BASE_URL", "http://127.0.0.1:1")

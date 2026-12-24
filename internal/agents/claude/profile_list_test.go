@@ -48,7 +48,7 @@ func TestADamagedProfileListIsReadFromItsLastCopy(t *testing.T) {
 		"a login came":          func(s Store) error { _, err := s.CreateProfile("copper"); return err },
 		"another one is active": func(s Store) error { return s.SetActiveProfile("meadow") },
 		"one got a new name":    func(s Store) error { return s.RenameProfile("harbor", "jetty") },
-		"one is on its way":     func(s Store) error { return s.MarkProfileMoving("meadow", "box") },
+		"one is on its way":     func(s Store) error { return s.MarkProfileMoving("meadow", "box", "") },
 		"one is newer there":    func(s Store) error { return s.MarkProfileSupersedes("meadow", "box") },
 		"one was removed":       func(s Store) error { _, err := s.RemoveProfile("meadow"); return err },
 	}
@@ -94,7 +94,7 @@ func TestAProfileListIsNeverAheadOfItsCopy(t *testing.T) {
 	if err := os.Mkdir(store.lastProfilesPath(), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.MarkProfileMoving("meadow", "box"); err == nil {
+	if err := store.MarkProfileMoving("meadow", "box", ""); err == nil {
 		t.Error("the move goes on without its mark in the copy")
 	}
 	if meadow, _ := store.FindProfile("meadow"); meadow.MovingTo != "" {
@@ -109,7 +109,7 @@ func TestTheStartOfTheDaemonCopiesTheProfileList(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.MarkProfileMoving("meadow", "box"); err != nil {
+	if err := store.MarkProfileMoving("meadow", "box", ""); err != nil {
 		t.Fatal(err)
 	}
 	want := store.readProfiles()

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -31,18 +30,7 @@ func defaultCodexConfigPath() (string, error) {
 }
 
 func writeCodexConfigForServer(server srServerConfig) (string, error) {
-	if err := validateTenantServerConfig(context.Background(), server); err != nil {
-		return "", err
-	}
-	baseURL := canonicalServerProxyRootURL(server) + "/v1"
-	parsed, _ := url.Parse(baseURL)
-	if parsed != nil && strings.EqualFold(parsed.Scheme, "http") && !isLoopbackServerHost(parsed.Hostname()) {
-		// A durable config cannot carry the result of a one-time DNS/Tailscale
-		// check. Keep ordinary Codex on the local proxy; `sr codex` supplies the
-		// freshly verified remote URL as a process-scoped override.
-		baseURL = defaultCodexBaseURL
-	}
-	return writeCodexConfigForBaseURL(baseURL)
+	return writeCodexConfigForBaseURL(canonicalServerProxyRootURL(server) + "/v1")
 }
 
 func isLoopbackServerHost(host string) bool {

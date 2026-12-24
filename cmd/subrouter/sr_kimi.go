@@ -152,7 +152,7 @@ func (r srRunner) kimiRemote(ctx context.Context, server srServerConfig, args []
 			fmt.Fprintf(r.out, "%s (%s)\n", label, acct.ID)
 		}
 		if !found {
-			fmt.Fprintln(r.out, "No Kimi subscription accounts configured on the selected server.")
+			fmt.Fprintln(r.out, "No Kimi subscription accounts are configured there.")
 		}
 		return nil
 	case "remove", "rm":

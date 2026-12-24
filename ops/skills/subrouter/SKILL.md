@@ -42,10 +42,9 @@ A Codex switch does more harm than a Claude one. The digit, `sr switch`, `sr use
 
 These commands rewrite the files that every local agent authenticates through (`~/.claude/settings.json`, `~/.codex/config.toml`, and `~/.config/subrouter/cloud.json`). If the daemon rejects the new token, every running Claude Code session fails with 401 at once, the agent's own session included.
 
-- `sr setup`, `sr storage`, `sr login`, `sr logout`, `sr server add`, `sr server use`, and `subrouter serve`.
+- `sr setup`, `sr storage`, `sr login`, `sr logout`, and `subrouter serve`.
 - `sr switch`, `sr use`, `sr g`, and `sr pick` on a Codex pool account (above).
 - `codex login` or `codex logout` with `CODEX_HOME` pointing at a pool store. Either one kills that account's chain.
-- `sr server install`. It rewrites the unit and plist that the deploy scripts in `ops/deploy/` assume (§107).
 - Any script under `ops/deploy/` against the live machine, unless the operator asks for that deploy. `ops/LAPTOP.md` describes the laptop scripts.
 
 To check a command's usage or plan, build the tree and run it with every store path moved. An exported store variable overrides `HOME`, so unset each one:
@@ -60,7 +59,7 @@ The binary must be named `sr` to take the `sr` grammar. The recipe moves the sto
 
 Prefer a Go test or `make docker-test` to running the CLI. Run tests of `./internal/proxy`, `./internal/agents/claude`, and `./cmd/subrouter` through `ops/bin/sr-local-ci <packages>`, never bare `go test`, because those packages reach the keychain.
 
-On a machine without a `remote.key` file in its store, the remote verbs (`sr server`, `sr remote`, `sr login`, `sr logout`, `sr storage`) are absent from `sr --help` by design (§17). A missing command there is not a broken install.
+On a machine without a `remote.key` file in its store, the remote verbs (`sr box`, `sr login`, `sr logout`, `sr storage`) are absent from `sr --help` by design (§17). A missing command there is not a broken install.
 
 ### A shell from an ended login session
 
@@ -204,8 +203,8 @@ Give these commands to the operator to run. Each sign-in needs a person at a bro
 | A Codex account into the pool | `sr codex add [<email>] [--device-auth]`. The email pins who must sign in, and it is the address alone. It signs in through a throwaway `CODEX_HOME`, then names the account, its plan, and the pool it went to. Over a record the daemon refused, it adds `It was not serving the pool before, and now it is.` An email one character from a stored login of that pool asks which was meant; without a terminal it prints a `warning:` line and keeps the email. |
 | A Claude account with browser OAuth (a refresh token) | `sr claude addr [<name>] [--new]`. It prints a URL and waits for a pasted code. |
 | A Claude account from a 1-year setup token | `sr claude add <name> [--new]`. |
-| A dead Claude account on the box, signed in again | `sr claude addr <name>` on a machine with `remote.key`. When exactly one configured server holds a Claude account of that name, the new login moves there. With two or more it sends nothing and prints the move to each (§109). |
-| A Claude account onto the box | `sr claude move <name> [<server>]` on a machine with `remote.key`. With no server named it goes to the default server, else to the only one. With several and no default it sends nothing and names them (§108). |
+| A dead Claude account on the box, signed in again | `sr claude addr <name>` on a machine with `remote.key`. When exactly one box holds a Claude account of that name, the new login moves there. With two or more it sends nothing and prints the move to each (§109). |
+| A Claude account onto the box | `sr claude move <name> [<server>]` on a machine with `remote.key`. With no box named it goes to the only one. With several it sends nothing and names them (§108). |
 | A setup-token Claude profile copied to the box | `sr claude push <name> [<server>]`. It picks the server as `move` does. On a refresh-token profile it moves instead. |
 | The operator's own Codex CLI login | `sr codex login`. It runs the real Codex CLI against `~/.codex`, never a pool account. |
 

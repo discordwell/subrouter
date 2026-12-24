@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -77,46 +76,10 @@ func errorSuffix(msg string) string {
 	return ": " + msg
 }
 
-// resolveServer picks the named server. A blank name is refused, not read as
-// the default: `--server ""` is what an unset shell variable gives. A push or
-// move with no server named goes through claudeUploadTarget instead.
-func (r srRunner) resolveServer(name string) (srServerConfig, error) {
-	// selectedRemoteServer is gated and this was not: on a keyless machine that
-	// still had a servers.json, a remove aimed at a server sent an
-	// authenticated DELETE to the box. A server does not exist there
-	// (PATCHES 17), so it is refused as an unknown flag, naming nothing.
-	if !remoteUnlocked() {
-		return srServerConfig{}, errors.New("unknown flag: --server")
-	}
-	if strings.TrimSpace(name) == "" {
-		return srServerConfig{}, errors.New("--server needs a server name")
-	}
-	// A named server heals as the default one does (selectedRemoteServer,
-	// namedRemoteServer): an entry recorded with a Tailscale node ID is
-	// re-resolved when its stored URL went stale. Without a node ID the heal
-	// is a no-op, so nothing here probes Tailscale by default.
-	store := defaultSRServerStore(r.store)
-	server, ok, err := store.find(name)
-	if err != nil {
-		return srServerConfig{}, err
-	}
-	if !ok {
-		return srServerConfig{}, fmt.Errorf("no server named %q (see `sr remote -v`)", name)
-	}
-	// Every caller is an admin command (a remove, a move's import, a reset),
-	// whose requests can fall back to the public admin path, so a heal that
-	// fails off the tailnet does not stop an entry that has one (§43.2).
-	return r.healAdminServer(context.Background(), store, server)
-}
-
-// claudeUploadTarget is where `sr claude push` and `sr claude move` send a
-// profile: the server named; else the selected one (SUBROUTER_SERVER or the
-// default); else the only configured server, healed as a named one is. With
-// several and no default it guesses nothing: before any credential is read it
-// names each server in the command to rerun with it. A SUBROUTER_SERVER that
-// names this machine is a choice too, so the only server does not override it.
-// flags are the typed flags the rerun must keep: dropping `--copy` would turn
-// a refused copy into a move.
+// claudeUploadTarget is where `sr claude push` and `sr claude move` send a profile: the box that is named, in the command or in the
+// environment, else the only one. With several it guesses nothing: before any credential is read it names each box in the command to
+// rerun with it. A SUBROUTER_SERVER that names this machine is a choice too, so the only box does not override it. flags are the
+// typed flags the rerun must keep: dropping `--copy` would turn a refused copy into a move.
 //
 // 2026-11-26, the owner: "I should be able to push to a target remote!"
 func (r srRunner) claudeUploadTarget(named, verb, profile string, flags ...string) (srServerConfig, error) {
@@ -127,26 +90,26 @@ func (r srRunner) claudeUploadTarget(named, verb, profile string, flags ...strin
 	if err != nil || ok {
 		return server, err
 	}
-	servers, err := r.configuredRemoteServers()
+	boxes, err := r.boxes(context.Background())
 	if err != nil {
 		return srServerConfig{}, err
 	}
 	pinnedLocal := explicitLocalServerTarget()
-	if len(servers) == 1 && !pinnedLocal {
-		return r.resolveServer(servers[0].Name)
+	if len(boxes) == 1 && !pinnedLocal {
+		return boxes[0], nil
 	}
 	command := fmt.Sprintf("%s claude %s %s", r.programOrSubrouter(), verb, profile)
-	if len(servers) == 0 {
-		return srServerConfig{}, fmt.Errorf("no server is configured on this machine, so `%s` has nowhere to send it", command)
+	if len(boxes) == 0 {
+		return srServerConfig{}, fmt.Errorf("this machine knows no box, so `%s` has nowhere to send it", command)
 	}
-	why := "no server is named and no default is set"
+	why := "there are several boxes and none is named"
 	if pinnedLocal {
-		why = "no server is named, and SUBROUTER_SERVER or SUBROUTER_CODEX_SERVER selects this machine"
+		why = "no box is named, and SUBROUTER_SERVER or SUBROUTER_CODEX_SERVER selects this machine"
 	}
 	var refusal strings.Builder
-	fmt.Fprintf(&refusal, "%s; nothing was sent. Name a server:", why)
-	for _, server := range servers {
-		refusal.WriteString("\n  " + strings.Join(append([]string{command, server.Name}, flags...), " "))
+	fmt.Fprintf(&refusal, "%s; nothing was sent. Name one:", why)
+	for _, box := range boxes {
+		refusal.WriteString("\n  " + strings.Join(append([]string{command, box.Name}, flags...), " "))
 	}
 	return srServerConfig{}, errors.New(refusal.String())
 }
@@ -187,7 +150,9 @@ func (r srRunner) cancelClaudeMove(ctx context.Context, name string, force bool)
 		if err != nil {
 			return fmt.Errorf("%s is moving to %s, which cannot be found (%v); %s", name, profile.MovingTo, err, forceHint)
 		}
-		r.credentialUploadPublicOnly = unpinnedPlaintextServer(server)
+		if err := r.sentElsewhere(profile, server); err != nil {
+			return err
+		}
 		here, err := store.ReadCredential(ctx, store.ClaudeConfigDir(name))
 		if err != nil {
 			return fmt.Errorf("read %s's copy here: %w", name, err)
@@ -299,9 +264,9 @@ type serverClaudeNames struct {
 
 // claudeServerAccounts reads every configured server's Claude accounts, at
 // once, each within bound: held for the servers that answered, by server
-// name as servers.json loads, unread for those that did not.
+// name, unread for those that did not.
 func (r srRunner) claudeServerAccounts(ctx context.Context, bound time.Duration) (held []serverClaudeNames, unread []string, err error) {
-	servers, err := r.configuredRemoteServers()
+	servers, err := r.boxes(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -312,9 +277,7 @@ func (r srRunner) claudeServerAccounts(ctx context.Context, bound time.Duration)
 		wg.Go(func() {
 			readCtx, cancel := context.WithTimeout(ctx, bound)
 			defer cancel()
-			// quiet: the reads share one output, and which of a server's
-			// paths answered does not matter here.
-			statuses, ok, _, err := r.fetchServerUsageStatusesAt(readCtx, server, usageStatusRoute, true)
+			statuses, ok, err := r.fetchServerUsageStatuses(readCtx, server)
 			answered[i] = ok && err == nil
 			for _, status := range statuses {
 				if status.Provider == accounts.ProviderClaude {
@@ -383,16 +346,15 @@ func (r srRunner) moveClaudeProfileTo(ctx context.Context, name string, server s
 		return fmt.Errorf("%s is already moving to %s (since %s); finish that move first: %s claude move %s %s",
 			name, profile.MovingTo, profile.MovingSince, program, name, profile.MovingTo)
 	}
-	// An unpinned plaintext entry hears the whole move over its public admin
-	// path only, the check below that decides the local copy's fate included
-	// (PATCHES §51). r is this call's copy.
-	r.credentialUploadPublicOnly = unpinnedPlaintextServer(server)
 	resuming := profile.MovingTo != ""
+	if err := r.sentElsewhere(profile, server); err != nil {
+		return err
+	}
 	if !resuming {
 		// What can refuse the move without a credential leaving runs before
 		// the mark, so a refusal leaves the profile as it was.
-		if _, publicOK, publicErr := publicAdminFor(server); r.credentialUploadPublicOnly && !publicOK {
-			return fmt.Errorf("move %s -- local copy KEPT: %w", name, r.refusedUnpinnedUpload(server, publicErr))
+		if err := r.refusedInTheClear(server); err != nil {
+			return fmt.Errorf("move %s -- local copy KEPT: %w", name, err)
 		}
 		if err := r.ensureServerAccountImportAvailable(ctx, server); err != nil {
 			return fmt.Errorf("move %s: nothing was uploaded -- local copy KEPT and untouched: %w", name, err)
@@ -407,7 +369,7 @@ func (r srRunner) moveClaudeProfileTo(ctx context.Context, name string, server s
 				if err := publish(); err != nil {
 					return err
 				}
-				if err := store.MarkProfileMoving(name, server.Name); err != nil {
+				if err := store.MarkProfileMoving(name, server.Name, server.place()); err != nil {
 					return err
 				}
 				marked = true
@@ -431,6 +393,15 @@ func (r srRunner) moveClaudeProfileTo(ctx context.Context, name string, server s
 		return r.dropReplacedServerCopy(ctx, name, server, err)
 	}
 	return err
+}
+
+// sentElsewhere refuses to go by what a box says of a login that was sent to another address or pin under the box's name.
+func (r srRunner) sentElsewhere(profile agentclaude.Profile, server srServerConfig) error {
+	if profile.MovingTo == "" || profile.MovingPlace == "" || profile.MovingPlace == server.place() {
+		return nil
+	}
+	return fmt.Errorf("%s was sent to %s at %s, and the record of %[2]s names another address or pin now, where nobody knows this login; so nothing was sent and nothing was removed, and it stays marked and is not used here. Put the record back and run the move again, or, if that machine is gone for good: %[4]s claude move %[1]s --cancel --force",
+		profile.Name, server.Name, profile.MovingPlace, r.programOrSubrouter())
 }
 
 // stillMarked is how every failure of a marked move ends: why the copy here is
@@ -631,12 +602,10 @@ func (r srRunner) failedMarkedMove(ctx context.Context, store agentclaude.Store,
 // server still holds and refreshes (verifyServerHoldsAccount), and sending a
 // marked copy over that account would replace a live chain with a spent one.
 func (r srRunner) serverListsClaudeAccount(ctx context.Context, server srServerConfig, name string) (bool, error) {
-	res, _, err := r.doServerAdmin(ctx, server, serverAdminCall{
-		method:     http.MethodGet,
-		path:       "/_subrouter/accounts",
-		timeout:    15 * time.Second,
-		quiet:      true,
-		publicOnly: r.credentialUploadPublicOnly,
+	res, err := r.doServerAdmin(ctx, server, serverAdminCall{
+		method:  http.MethodGet,
+		path:    "/_subrouter/accounts",
+		timeout: 15 * time.Second,
 	})
 	if err != nil {
 		return false, redactServerRequestError(err, server)
@@ -736,59 +705,13 @@ func (r srRunner) dropReplacedServerCopy(ctx context.Context, name string, serve
 		said, r.programOrSubrouter(), name, server.Name, cause)
 }
 
-// deleteServerClaudeCopy deletes the server's Claude account named name, and
-// only that. The server's DELETE /_subrouter/accounts also removes a stored
-// Codex account its selector matches, and that match is loose (an exact key,
-// "apikey:"+name, a display name, or a unique substring of an email), so the
-// delete is refused when any non-Claude account the server lists names this
-// one in its ID, email or label, or when the list cannot be read.
+// deleteServerClaudeCopy deletes the box's Claude account named name, and no other provider's (sendServerAccountDelete).
 func (r srRunner) deleteServerClaudeCopy(ctx context.Context, server srServerConfig, name string) error {
-	res, _, err := r.doServerAdmin(ctx, server, serverAdminCall{
-		method:     http.MethodGet,
-		path:       "/_subrouter/accounts",
-		timeout:    15 * time.Second,
-		quiet:      true,
-		publicOnly: r.credentialUploadPublicOnly,
-	})
-	if err != nil {
-		return fmt.Errorf("list %s's accounts before the delete: %w", server.Name, redactServerRequestError(err, server))
+	answer, err := r.sendServerAccountDelete(ctx, server, name, string(accounts.ProviderClaude)+":"+name, accounts.ProviderClaude)
+	if err == nil && answer.status != http.StatusOK {
+		err = fmt.Errorf("delete %s on %s: HTTP %d", name, server.Name, answer.status)
 	}
-	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		res.Body.Close()
-		return fmt.Errorf("list %s's accounts before the delete: HTTP %d", server.Name, res.StatusCode)
-	}
-	var listed []remoteServerAccount
-	err = json.NewDecoder(res.Body).Decode(&listed)
-	res.Body.Close()
-	if err != nil {
-		return fmt.Errorf("list %s's accounts before the delete: %w", server.Name, err)
-	}
-	needle := strings.ToLower(name)
-	for _, account := range listed {
-		if account.Provider == accounts.ProviderClaude {
-			continue
-		}
-		for _, field := range []string{account.ID, account.Email, account.Label} {
-			if strings.Contains(strings.ToLower(field), needle) {
-				return fmt.Errorf("%s's account delete would also match its %s account %q", server.Name, account.Provider, account.ID)
-			}
-		}
-	}
-	res, _, err = r.doServerAdmin(ctx, server, serverAdminCall{
-		method:     http.MethodDelete,
-		path:       fmt.Sprintf("/_subrouter/accounts?account=%s&confirm=%s", url.QueryEscape(name), url.QueryEscape(name)),
-		timeout:    15 * time.Second,
-		quiet:      true,
-		publicOnly: r.credentialUploadPublicOnly,
-	})
-	if err != nil {
-		return fmt.Errorf("delete %s on %s: %w", name, server.Name, redactServerRequestError(err, server))
-	}
-	defer res.Body.Close()
-	if res.StatusCode != http.StatusOK {
-		return fmt.Errorf("delete %s on %s: HTTP %d", name, server.Name, res.StatusCode)
-	}
-	return nil
+	return err
 }
 
 // renameClaudeProfile is `sr claude rename <old> <new>`: it re-labels a local
@@ -818,7 +741,8 @@ func (r srRunner) renameClaudeProfile(ctx context.Context, oldName, newName stri
 		return fmt.Errorf("%s is moving to %s, which may hold its login by that name already, so it is not renamed; finish the move with `%s claude move %s %s`, or end it with `%s claude move %s --cancel`, and rename it then",
 			oldName, profile.MovingTo, program, oldName, profile.MovingTo, program, oldName)
 	}
-	for _, server := range r.renameCheckTargets() {
+	boxes, _ := r.boxes(ctx)
+	for _, server := range boxes {
 		statuses, ok, err := r.fetchServerUsageStatuses(ctx, server)
 		if err != nil || !ok {
 			fmt.Fprintf(r.errOut, "Warning: could not read %s, so this rename was not "+
@@ -848,16 +772,6 @@ func (r srRunner) renameClaudeProfile(ctx context.Context, oldName, newName stri
 	}
 	fmt.Fprintf(r.out, "Renamed %q to %q.\n", oldName, newName)
 	return nil
-}
-
-// renameCheckTargets is every configured server. A locked machine has none,
-// so the check is skipped without ever naming a remote.
-func (r srRunner) renameCheckTargets() []srServerConfig {
-	servers, err := r.configuredRemoteServers()
-	if err != nil {
-		return nil
-	}
-	return servers
 }
 
 // deleteRemoteAccount is `sr claude remove <name> --server <server>`: it removes

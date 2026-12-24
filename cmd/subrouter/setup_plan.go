@@ -169,7 +169,7 @@ func credentialSummary(source broker.CredentialSource) string {
 	case broker.CredentialSourceTeam:
 		return "Lease credentials from the cmux.com team vault"
 	case broker.CredentialSourceLegacy:
-		return "Use credentials on the selected remote Subrouter"
+		return "Keep credentials with this machine's daemon"
 	default:
 		return "Keep credentials on this computer only"
 	}
@@ -182,7 +182,7 @@ func credentialDetail(source broker.CredentialSource, dir string) string {
 	case broker.CredentialSourceTeam:
 		return "leases shared credentials from cmux.com per request; provider egress stays on this machine"
 	case broker.CredentialSourceLegacy:
-		return "sends traffic to the remote Subrouter chosen by 'sr remote use'"
+		return "asks this machine's daemon, or the box that SUBROUTER_SERVER names for one command"
 	default:
 		if strings.TrimSpace(dir) == "" {
 			return "OAuth refresh tokens stay on this machine and are never uploaded"
@@ -606,7 +606,7 @@ const claudeRecipeHost = "api.anthropic.com"
 var errClaudeBaseURLResolvesToLoopback = errors.New("the name resolves to loopback")
 
 // judgeClaudeBaseURLTransport applies to a Claude Code base URL the transport
-// rule every sr server URL answers to per launch (sr_server_transport.go):
+// rule every proxy URL answers to per launch (sr_server_transport.go):
 // HTTPS, loopback HTTP, or plain HTTP to a Tailscale node that `tailscale status
 // --json` shows online. PATCHES §36.3 failed plain http to any non-loopback
 // host, tailnet included; the owner ruled that too strict (§36.4). sr's own

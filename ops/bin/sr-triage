@@ -93,11 +93,11 @@ STORE="${SUBROUTER_STATE_DIR:-$HOME/.subrouter}/codex"
 printf 'store dir:   %s %s\n' "$STORE" "$([ -d "$STORE" ] && echo exists || echo MISSING)"
 printf 'remote.key:  '; if [ -f "$STORE/remote.key" ]; then
   printf 'present (mode %s, %s bytes)\n' "$(stat -f %Lp "$STORE/remote.key" 2>/dev/null)" "$(wc -c <"$STORE/remote.key" | tr -d ' ')"
-else printf '>>> ABSENT <<<  gated build => sr server/remote/tenant/login vanish, servers.json IGNORED\n'; fi
-printf 'servers.json: '; [ -f "$STORE/servers.json" ] && echo "present ($(python3 -c "import json;print(len(json.load(open('$STORE/servers.json')).get('servers',[])))" 2>/dev/null) servers)" || echo "absent"
+else printf '>>> ABSENT <<<  gated build => sr box/tenant/login vanish, and no turn goes to a box\n'; fi
+printf 'config.json:  '; [ -f "${STORE%/codex}/config.json" ] && echo "present ($(python3 -c "import json;print(len(json.load(open('${STORE%/codex}/config.json')).get('boxes') or []))" 2>/dev/null) boxes)" || echo "absent (the settings stand in the places from before: sr config)"
 printf 'help shows remote verbs? '
 if [ -z "$SR" ]; then echo "not checked (no sr found)"
-else grep -qE "^  sr (server|remote|tenant) " "$TMP/help" && echo "YES (unlocked)" || echo "NO  => LOCKED (or no key)"; fi
+else grep -qE "^  sr (box|tenant) " "$TMP/help" && echo "YES (unlocked)" || echo "NO  => LOCKED (or no key)"; fi
 
 echo
 echo "=== 4. accounts this machine actually holds ==="

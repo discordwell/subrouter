@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,7 +9,6 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accesstoken"
-	"github.com/discordwell/subrouter/internal/accounts"
 )
 
 var tokenTestNow = time.Date(2026, 9, 28, 12, 0, 0, 0, time.UTC)
@@ -233,53 +231,6 @@ func TestTokenListMarksTokensToRenew(t *testing.T) {
 		case strings.HasPrefix(line, "later ") && strings.Contains(line, "RENEW"):
 			t.Errorf("a token 30 days from expiry is marked: %q", line)
 		}
-	}
-}
-
-// servers.json gains a proxy-only credential, kept like every other token
-// when `sr server add` is re-run to change something else.
-func TestSRServerAddStoresAndPreservesProxyToken(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	// HOME alone does not isolate the store: an exported SUBROUTER_STATE_DIR
-	// would still name the real one.
-	t.Setenv("SUBROUTER_STATE_DIR", filepath.Join(home, "state"))
-	unlockRemoteGateForTest(t)
-	store := accounts.DefaultCodexStore()
-
-	var out bytes.Buffer
-	runner := srRunner{store: store, out: &out, errOut: &out}
-	if err := runner.run(context.Background(), []string{
-		"server", "add", "box",
-		"--url", "http://100.64.0.1:31415",
-		"--admin-token", "admin-secret",
-		"--proxy-token", "srk_membership",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := runner.run(context.Background(), []string{
-		"server", "add", "box",
-		"--url", "http://100.64.0.2:31415",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	server, ok, err := defaultSRServerStore(store).find("box")
-	if err != nil || !ok {
-		t.Fatalf("find box: %v %v", ok, err)
-	}
-	if server.ProxyToken != "srk_membership" {
-		t.Fatalf("proxy token = %q after a re-add that did not name it", server.ProxyToken)
-	}
-	if server.AdminToken != "admin-secret" {
-		t.Fatalf("admin token = %q", server.AdminToken)
-	}
-	// server list never prints a credential.
-	out.Reset()
-	if err := runner.run(context.Background(), []string{"server", "list"}); err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(out.String(), "srk_membership") || strings.Contains(out.String(), "admin-secret") {
-		t.Fatalf("server list printed a token:\n%s", out.String())
 	}
 }
 

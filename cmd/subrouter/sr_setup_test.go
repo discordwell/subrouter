@@ -271,10 +271,7 @@ func TestUsageTextListsLifecycleCommands(t *testing.T) {
 		"sr setup",
 		"sr doctor",
 		"sr cleanup",
-		"sr server up",
-		"sr server down",
-		"sr server restart",
-		"sr server status",
+		"sr daemon",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("usage text missing %q", want)

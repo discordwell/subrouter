@@ -20,7 +20,7 @@ func Set(settings *Settings, key string, value *string) error {
 	var into reflect.Value
 	switch {
 	case parts[0] == "boxes":
-		return errors.New("a box is not set here: sr peer add and sr peer remove")
+		return errors.New("a box is not set here: sr box add and sr box remove")
 	case parts[0] == "accounts" && len(parts) >= 3:
 		// The name of an account may hold dots itself.
 		name := strings.Join(parts[1:len(parts)-1], ".")

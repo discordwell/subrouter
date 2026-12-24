@@ -177,16 +177,13 @@ func leaveCodexSharedHome() error {
 	return os.Setenv("CODEX_HOME", source)
 }
 
-// codexSharedHomeDir keys the shared home by source Codex home and by an
-// explicitly selected server, so neither leaks into another's windows.
+// codexSharedHomeDir keys the shared home by source Codex home, so that none
+// leaks into another's windows.
 func codexSharedHomeDir(source string) string {
 	name := codexSharedHomeDirName
 	var key []string
 	if def, err := defaultCodexHome(); err != nil || canonicalPath(source) != canonicalPath(def) {
 		key = append(key, "home="+canonicalPath(source))
-	}
-	if server := codexServerTarget(); server != "" {
-		key = append(key, "server="+server)
 	}
 	if len(key) > 0 {
 		sum := sha256.Sum256([]byte(strings.Join(key, "\n")))

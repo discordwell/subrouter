@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"net"
 	"os"
 	"path/filepath"
@@ -16,60 +15,6 @@ import (
 )
 
 const testTenantKey = "srt_0123456789abcdef0123456789abcdef"
-
-func TestSRServerAddStoresTenantKey(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	unlockRemoteGateForTest(t)
-	store := accounts.DefaultCodexStore()
-
-	var out bytes.Buffer
-	runner := srRunner{store: store, out: &out, errOut: &out}
-	err := runner.run(context.Background(), []string{
-		"server", "add", "hosted",
-		"--url", "https://router.example",
-		"--tenant-key", testTenantKey,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	server, ok, err := defaultSRServerStore(store).find("hosted")
-	if err != nil || !ok {
-		t.Fatalf("server missing: %v", err)
-	}
-	if server.TenantKey != testTenantKey {
-		t.Fatalf("tenant key = %q", server.TenantKey)
-	}
-
-	// Updating other metadata without --tenant-key preserves the stored key.
-	err = runner.run(context.Background(), []string{
-		"server", "add", "hosted",
-		"--url", "https://router.example",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	server, _, _ = defaultSRServerStore(store).find("hosted")
-	if server.TenantKey != testTenantKey {
-		t.Fatalf("tenant key not preserved: %q", server.TenantKey)
-	}
-}
-
-func TestSRServerAddRejectsMalformedTenantKey(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	unlockRemoteGateForTest(t)
-	var out bytes.Buffer
-	runner := srRunner{store: accounts.DefaultCodexStore(), out: &out, errOut: &out}
-	err := runner.run(context.Background(), []string{
-		"server", "add", "hosted",
-		"--url", "http://100.64.0.1:31415",
-		"--tenant-key", "srt_nothex",
-	})
-	if err == nil || !strings.Contains(err.Error(), "srt_") {
-		t.Fatalf("err = %v", err)
-	}
-}
 
 func TestTenantScopedBaseURLs(t *testing.T) {
 	server := srServerConfig{Name: "hosted", URL: "https://router.example", TenantKey: testTenantKey}
@@ -246,92 +191,6 @@ func TestTenantScopedHTTPRejectsHostileOrMixedDNS(t *testing.T) {
 	}
 }
 
-func TestTenantScopedHTTPUsesAuthenticatedTailscaleNode(t *testing.T) {
-	server := srServerConfig{
-		URL:             "http://M3.Example.TS.Net.:31415",
-		TenantKey:       testTenantKey,
-		TailscaleNodeID: "node-m3",
-	}
-	status := `{
-		"Self":{"ID":"self","Online":true},
-		"Peer":{"node-m3":{"ID":"node-m3","DNSName":"m3.example.ts.net.","TailscaleIPs":["100.88.0.9"],"Online":true}}
-	}`
-	load := func(context.Context) ([]byte, error) { return []byte(status), nil }
-	lookup := func(context.Context, string) ([]net.IPAddr, error) {
-		return nil, errors.New("DNS must not be used for a node-pinned request")
-	}
-	got, err := secureTenantServerURLWithResolvers(
-		t.Context(),
-		server.URL+"/t/"+testTenantKey,
-		server,
-		lookup,
-		load,
-	)
-	if err != nil || got != "http://100.88.0.9:31415/t/"+testTenantKey {
-		t.Fatalf("node-pinned URL = %q, %v", got, err)
-	}
-	wrongNodeURL := server
-	wrongNodeURL.URL = "http://funnel.ts.net:31415"
-	if _, err := secureTenantServerURLWithResolvers(
-		t.Context(), wrongNodeURL.URL+"/t/"+testTenantKey, wrongNodeURL, lookup, load,
-	); err == nil {
-		t.Fatal("a ts.net suffix without node ownership was accepted")
-	}
-
-	offline := strings.Replace(status, `"Online":true`, `"Online":false`, 1)
-	_, err = secureTenantServerURLWithResolvers(
-		t.Context(), server.URL+"/t/"+testTenantKey, server, lookup,
-		func(context.Context) ([]byte, error) { return []byte(offline), nil },
-	)
-	if err == nil || !strings.Contains(err.Error(), "offline") {
-		t.Fatalf("offline Tailscale error = %v", err)
-	}
-}
-
-func TestTokenlessControlHTTPWithNodeIdentityIsPinned(t *testing.T) {
-	server := srServerConfig{URL: "http://m3.example.ts.net.:31415", TailscaleNodeID: "node-m3"}
-	lookup := func(context.Context, string) ([]net.IPAddr, error) {
-		return nil, errors.New("node identity must avoid DNS")
-	}
-	load := func(context.Context) ([]byte, error) {
-		return []byte(`{"Self":{"ID":"self","Online":true},"Peer":{"node-m3":{"ID":"node-m3","DNSName":"m3.example.ts.net.","TailscaleIPs":["100.88.0.9"],"Online":true}}}`), nil
-	}
-	got, err := serverControlBaseURLForResolvers(t.Context(), server, false, lookup, load)
-	if err != nil || got != "http://100.88.0.9:31415" {
-		t.Fatalf("tokenless node control URL = %q, %v", got, err)
-	}
-
-	legacy := srServerConfig{URL: "http://legacy.lan:31415"}
-	got, err = serverControlBaseURLForResolvers(t.Context(), legacy, false, lookup, nil)
-	if err != nil || got != legacy.URL {
-		t.Fatalf("legacy tokenless LAN URL = %q, %v", got, err)
-	}
-
-	loopback := srServerConfig{URL: "http://127.0.0.1:31415", TailscaleNodeID: "stale-node"}
-	got, err = serverControlBaseURLForResolvers(t.Context(),
-		loopback, true, lookup,
-		func(context.Context) ([]byte, error) {
-			t.Fatal("loopback control must not consult a stale Tailscale identity")
-			return nil, nil
-		},
-	)
-	if err != nil || got != loopback.URL {
-		t.Fatalf("loopback control URL = %q, %v", got, err)
-	}
-	got, err = secureTenantServerURLWithResolvers(
-		t.Context(), loopback.URL+"/t/"+testTenantKey,
-		srServerConfig{URL: loopback.URL, TenantKey: testTenantKey, TailscaleNodeID: "stale-node"},
-		lookup,
-		func(context.Context) ([]byte, error) {
-			t.Fatal("loopback data-plane URL must not consult a stale Tailscale identity")
-			return nil, nil
-		},
-	)
-	if err != nil || got != loopback.URL+"/t/"+testTenantKey {
-		t.Fatalf("loopback data-plane URL = %q, %v", got, err)
-	}
-}
-
 func TestTenantTransportNilTailscaleLoaderFailsClosed(t *testing.T) {
 	lookup := func(context.Context, string) ([]net.IPAddr, error) {
 		return []net.IPAddr{{IP: net.ParseIP("100.88.0.9")}}, nil
@@ -405,6 +264,17 @@ func TestSRTenantLocalCreateListRevoke(t *testing.T) {
 	if !strings.Contains(out.String(), "Revoked 1 key(s)") {
 		t.Fatalf("revoke output = %q", out.String())
 	}
+}
+
+// A box has these routes at its private address alone, and a command comes to its public one.
+func TestTenantsAndCreditsAreForTheBoxItself(t *testing.T) {
+	m := newGrammarMachine(t, true, "home")
+	for _, args := range [][]string{{"tenant", "list"}, {"tenant", "create", "acme", "--server", "home"}, {"tenant", "key", "create", "acme"}, {"key-credit"}, {"key-credit", "set", "main", "--amount", "5"}} {
+		if out, err := m.run("sr", args...); err == nil || !strings.Contains(err.Error(), "only on the machine itself, so nothing was sent") {
+			t.Errorf("sr %v: %v\n%s", args, err, out)
+		}
+	}
+	m.requireBoxUntouched("home", "")
 }
 
 func TestWriteClaudeProxyEnvClearsStaleTenantKey(t *testing.T) {

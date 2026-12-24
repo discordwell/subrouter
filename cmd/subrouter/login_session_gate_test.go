@@ -20,6 +20,7 @@ import (
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 	"github.com/discordwell/subrouter/internal/broker"
+	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/storepath"
 )
 
@@ -33,9 +34,7 @@ var (
 		{"status"}, {"status", "x@example.com"}, {"x@example.com"},
 		{"list"}, {"ls"}, {"trace", "x@example.com"}, {"breadcrumbs", "x"}, {"why", "x"},
 		{"doctor"},
-		{"remote"}, {"remote", "-v"}, {"remote", "list"}, {"remote", "current"}, {"remotes", "ls"},
-		{"server"}, {"server", "list"}, {"servers", "ls"}, {"server", "current"},
-		{"server", "status"}, {"servers", "status"},
+		{"box"}, {"box", "list"}, {"boxes", "ls"}, {"box", "status", "home"},
 		{"daemon"}, {"daemon", "status"}, {"daemon", "logs"},
 		{"codex", "isolation-check"}, {"codex", "isolation-check", "--json"},
 		{"codex", "reset", "x@example.com"}, {"codex", "reset", "--dry-run", "x@example.com"},
@@ -52,9 +51,7 @@ var (
 		{"login"}, {"logout"}, {"team", "list"}, {"account", "list"}, {"accounts"}, {"storage"}, {"storage", "local"},
 		{"setup"}, {"cleanup", "--yes"},
 		{"daemon", "start"}, {"daemon", "up"}, {"daemon", "stop"}, {"daemon", "restart"},
-		{"server", "install", "box"}, {"server", "use", "box"}, {"server", "add", "box"}, {"server", "status", "box"}, {"server", "up"},
-		{"server", "restart"}, {"server", "login", "box"}, {"server", "sync", "box"}, {"server", "remove", "box"},
-		{"remote", "use", "box"}, {"remote", "add", "box", "http://100.64.0.9:31415"}, {"remote", "rm", "box"},
+		{"box", "add", "home", "--near", "http://100.64.0.9:31415"}, {"box", "remove", "home"},
 		{"claude"}, {"claude", "--model", "opus"}, {"claude", "proxy"}, {"claude", "work"}, {"claude", "run", "work"},
 		{"claude", "move", "work"}, {"claude", "push", "work"}, {"claude", "upload", "work"}, {"claude", "remove", "work"},
 		{"claude", "addr", "work"}, {"claude", "login"}, {"claude", "rename", "a", "b"}, {"claude", "list"},
@@ -86,7 +83,7 @@ var (
 	// comes before srRunner.run: there `accounts` is listAccounts (a read of
 	// the Codex store), not sr's team-account verb.
 	endedSessionSubrouterAllowed = [][]string{
-		{"accounts"}, {"help"}, {"status"}, {"list"}, {"claude", "help"}, {"server", "status"}, {"x@example.com"},
+		{"accounts"}, {"help"}, {"status"}, {"list"}, {"claude", "help"}, {"box"}, {"x@example.com"},
 		{"codex", "reset", "x@example.com"}, {"reset", "codex", "x@example.com"},
 	}
 	endedSessionSubrouterRefused = [][]string{
@@ -148,7 +145,6 @@ func TestEndedSessionRunsTheVerbsItAllows(t *testing.T) {
 		// `sr codex list` is `sr list` (PATCHES §136), allowed like it.
 		{"sr", []string{"codex", "list"}, "a@example.com"},
 		{"sr", []string{"list", "codex"}, "a@example.com"},
-		{"sr", []string{"server", "status"}, "UNREACHABLE"},
 		{"sr", []string{"daemon", "status"}, "UNREACHABLE"},
 		{"sr", []string{"claude", "help"}, "sr claude"},
 		{"sr", []string{"kimi", "help"}, "Usage: sr kimi"},
@@ -244,7 +240,7 @@ func TestEveryDirectVerbIsClassifiedForAnEndedSession(t *testing.T) {
 	unlockRemoteGate(t)
 	allowedBare := map[string]bool{
 		"status": true, "plot": true, "list": true, "ls": true, "trace": true, "breadcrumbs": true, "why": true, "doctor": true, "config": true,
-		"remote": true, "remotes": true, "server": true, "servers": true, "daemon": true,
+		"box": true, "boxes": true, "daemon": true,
 		// Bare, it prints its help (srRunner.tenant).
 		"tenant": true, "tenants": true,
 	}
@@ -268,13 +264,11 @@ func TestEveryDirectVerbIsClassifiedForAnEndedSession(t *testing.T) {
 // `security`, a browser or an agent binary from here.
 //
 // Not driven end to end: the daemons (serve, supervise), and the verbs that
-// would talk to cmux.com or a box if the gate were ever lost (login, team, account, setup, server install|login|sync,
-// token, drain): TestEndedSessionAllowList holds their classification.
+// would talk to cmux.com or a box if the gate were ever lost (login, team, account, setup, token, drain): TestEndedSessionAllowList holds their classification.
 func TestEndedSessionRefusesBeforeAnythingRuns(t *testing.T) {
 	skipEndToEnd := map[string]bool{
 		"serve": true, "supervise": true, "login": true, "team": true,
 		"account": true, "setup": true, "token": true, "drain": true, "resume": true, "drain-status": true,
-		"server install": true, "server login": true, "server sync": true,
 	}
 	cases := append(append([][]string{}, endedSessionRefused...), endedSessionMainRefused...)
 	for _, args := range cases {
@@ -353,7 +347,7 @@ func TestEndedSessionGateNamesNoRemoteVerbOnAKeylessMachine(t *testing.T) {
 	t.Cleanup(resetRemoteGateCache)
 	t.Setenv("PATH", t.TempDir())
 	endedLoginSession(t, endedSupersetSession())
-	for _, args := range [][]string{{"server", "install", "box"}, {"remote", "use", "box"}, {"storage", "local"}} {
+	for _, args := range [][]string{{"box", "add", "home"}, {"storage", "local"}} {
 		err := runForProgram("sr", args)
 		if err == nil || err.Error() != unknownRemoteCommandError(args[0]).Error() {
 			t.Errorf("keyless sr %s in an ended session: %v, want exactly %v", strings.Join(args, " "), err, unknownRemoteCommandError(args[0]))
@@ -584,7 +578,7 @@ func TestDoctorSaysFailFirstInAnEndedSession(t *testing.T) {
 }
 
 // seedEndedSessionHome is a sandboxed HOME holding what the refused verbs
-// would change: a Codex account, two Claude profiles, servers.json and the
+// would change: a Codex account, two Claude profiles, a box and the
 // remote key (so the remote verbs reach the gate rather than being answered as
 // typos). PATH is empty, and the local daemon address is a closed port.
 func seedEndedSessionHome(t *testing.T) string {
@@ -609,10 +603,7 @@ func seedEndedSessionHome(t *testing.T) string {
 	if err := claude.SetActiveProfile("work"); err != nil {
 		t.Fatal(err)
 	}
-	servers := `{"servers":[{"name":"box","url":"http://100.64.0.9:31415","adminToken":"t"}]}`
-	if err := os.WriteFile(filepath.Join(storepath.CodexDir(), "servers.json"), []byte(servers), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	boxesHere(t, config.Box{Name: "box", Address: "http://100.64.0.9:31415", AdminToken: "t"})
 	return home
 }
 

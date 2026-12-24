@@ -23,7 +23,7 @@ WORLD = HERE + "/lightsail_world.py"
 KIT = REPO + "/ops/deploy/lightsail/"
 sys.path.insert(0, HERE)
 sys.dont_write_bytecode = True
-from lightsail_world import World, slurp, spew  # noqa: E402
+from lightsail_world import PIN, World, slurp, spew  # noqa: E402
 
 
 class Kit(unittest.TestCase):
@@ -78,7 +78,8 @@ class Kit(unittest.TestCase):
         if public:
             self.run_("aws lightsail open-instance-public-ports --region us-east-1 --instance-name %s --port-info fromPort=31416,toPort=31416,protocol=TCP" % name)
         if name == "box":
-            rc, text = self.run_("sr server add %s --url http://%s:31415 && sr claude move work %s" % (name, address, name))
+            rc, text = self.run_("echo %s > ~/turns; echo %s > ~/commands; sr box add %s --address https://%s:31416 --near %s --pin %s --token-file ~/turns --admin-token-file ~/commands && sr claude move work %s"
+                                 % (tuple(re.findall(r"^(?:Turns|Commands) token: +(\S+)", text, re.M)) + (name, address, address, PIN, name)))
             self.assertEqual(rc, 0, text)
         return address
 

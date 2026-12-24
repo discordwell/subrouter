@@ -40,7 +40,7 @@ Write a test only for a real bug (a person reported it, or it was a significant 
 
 ## Never run this project's own commands against your host
 
-`sr setup`, `sr storage`, `sr server add|use`, `sr login`, `sr logout`, and
+`sr setup`, `sr storage`, `sr login`, `sr logout`, and
 `subrouter serve` rewrite the files the machine's agents authenticate through:
 `~/.claude/settings.json`, `~/.codex/config.toml`, and
 `~/.config/subrouter/cloud.json`. Run any of them to "just check" a change and

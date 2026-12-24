@@ -123,6 +123,9 @@ type Profile struct {
 	// import, a login) clears the mark. ops/PATCHES.md §123.
 	MovingTo    string `json:"movingTo,omitempty"`
 	MovingSince string `json:"movingSince,omitempty"`
+	// MovingPlace is the address and pin that it was sent to. Another machine
+	// under the server's name knows nothing of this login.
+	MovingPlace string `json:"movingPlace,omitempty"`
 	// Supersedes names the servers whose login of this name is older than the
 	// one here, whatever their end dates say or leave out: they held it when
 	// this one was signed in, or were sent this one before it was replaced
@@ -134,25 +137,26 @@ type Profile struct {
 // marked as moving to a server (Profile.MovingTo).
 var ErrProfileMoving = errors.New("Claude profile is moving to a server")
 
-// MarkProfileMoving marks a profile as moving to server. Its caller holds the
+// MarkProfileMoving marks a profile as moving to server, which is at place
+// ("" where that is not known). Its caller holds the
 // profile's refresh lock, so no refresh is in flight when the mark lands, and
 // every later refresh reads the mark under that lock and is refused.
-func (s Store) MarkProfileMoving(name, server string) error {
-	return s.setProfileMoving(name, server)
+func (s Store) MarkProfileMoving(name, server, place string) error {
+	return s.setProfileMoving(name, server, place)
 }
 
 // ClearProfileMoving takes the mark off, so the profile serves and refreshes
 // here again. Only a caller that knows the server does not hold the chain may.
 func (s Store) ClearProfileMoving(name string) error {
-	return s.setProfileMoving(name, "")
+	return s.setProfileMoving(name, "", "")
 }
 
-func (s Store) setProfileMoving(name, server string) error {
+func (s Store) setProfileMoving(name, server, place string) error {
 	return s.updateProfile("mark profile moving", name, func(profile *Profile) bool {
 		if profile.MovingTo == server {
 			return false
 		}
-		profile.MovingTo, profile.MovingSince = server, ""
+		profile.MovingTo, profile.MovingSince, profile.MovingPlace = server, "", place
 		if server != "" {
 			profile.MovingSince = time.Now().UTC().Format(time.RFC3339)
 		}
@@ -2069,7 +2073,7 @@ func (s Store) RegisterProfile(name, dir string) error {
 		profile.LastUsed = time.Now().UTC().Format(time.RFC3339)
 		profile.Dir = dir
 		// A login registered into the profile supersedes an unfinished move.
-		profile.MovingTo, profile.MovingSince = "", ""
+		profile.MovingTo, profile.MovingSince, profile.MovingPlace = "", "", ""
 	} else {
 		profile = Profile{
 			Name:      name,
@@ -2185,7 +2189,7 @@ func (s Store) ImportProfileCredential(name string, credential CredentialInfo) (
 	profile.LastUsed = time.Now().UTC().Format(time.RFC3339)
 	// The credential just written supersedes whatever a move was sending, and
 	// nobody knows how old it is.
-	profile.MovingTo, profile.MovingSince, profile.Supersedes = "", "", nil
+	profile.MovingTo, profile.MovingSince, profile.MovingPlace, profile.Supersedes = "", "", "", nil
 	data.Profiles[name] = profile
 	if data.Active == "" {
 		data.Active = name

@@ -101,7 +101,7 @@ func (r srRunner) ledgerServer(ctx context.Context, name string) (srServerConfig
 	if isLocalServerName(name) {
 		return r.localServingServer()
 	}
-	return r.namedRemoteServer(ctx, defaultSRServerStore(r.store), name)
+	return r.resolveServer(name)
 }
 
 func (r srRunner) fetchServerSessionAssignments(ctx context.Context, server srServerConfig, agent, sessionID string) ([]serverSessionAssignment, error) {
@@ -124,7 +124,6 @@ func (r srRunner) fetchServerSessionAssignments(ctx context.Context, server srSe
 	if err != nil {
 		return nil, redactServerRequestError(err, server)
 	}
-	addServerAdminAuth(req, server)
 	client, err := r.securedRequestClientForServer(server, baseURL, sessionLookupTimeout)
 	if err != nil {
 		return nil, err

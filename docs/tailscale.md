@@ -53,13 +53,21 @@ sudo sr install-systemd --addr 100.x.y.z:31415 --admin-token-stdin <<<"$TOKEN"
 
 ## Point the clients at it
 
-On each other machine:
+Each other machine runs a daemon of its own, which has the host as a box. On the host, mint the machine two tokens, and take the pin of the host's certificate if it has a TLS listener (`--public-addr`):
 
 ```bash
-sr server add pool --url http://host.tailnet-name.ts.net:31415 --admin-token "$TOKEN" --default
+subrouter token mint laptop --role peer
+subrouter token mint laptop-commands --role admin
 ```
 
-MagicDNS is fine here. The token is the same one the daemon was installed with; a client without it can still proxy provider traffic but cannot read accounts, sessions, the dashboard, or transcripts.
+On the machine, with each token in a file:
+
+```bash
+sr box add pool --address http://host.tailnet-name.ts.net:31415 --token-file turns.token --admin-token-file commands.token
+sr box
+```
+
+MagicDNS is fine here. Turns go to the host's accounts when they are the better pick, `sr` gives the host commands through the machine's daemon, and `sr box` says whether it takes them. A Claude login goes only to a host known by `https` and its pin (`--pin`).
 
 Account onboarding is a separate, narrower credential: `SUBROUTER_ACCOUNT_IMPORT_TOKEN` authorizes `GET` and `POST /_subrouter/account-import` and nothing else. Give that to a machine that only needs to hand accounts in, and it cannot read admin APIs or proxy traffic with it.
 
@@ -73,7 +81,7 @@ Account onboarding is a separate, narrower credential: `SUBROUTER_ACCOUNT_IMPORT
 
 Logs are `~/Library/Logs/subrouter.log` and `~/Library/Logs/subrouter.err.log`. The plist sets `KeepAlive`, so a bind that loses the race with `tailscaled` at login does not leave the daemon dead — launchd restarts it until the address is available. The tell is a burst of start/exit pairs in the error log that stops on its own. A burst that *doesn't* stop is a real bind failure: wrong IP, or the Tailscale node changed address.
 
-Rotating the token means rewriting the token file (or reinstalling with a new `--admin-token`), restarting the daemon, and running `sr server add` again on every client with the new value. Clients fail closed and loudly on a stale token — a 401 on the admin endpoints, not a silent downgrade to unauthenticated.
+Rotating the token means rewriting the token file (or reinstalling with a new `--admin-token`), and restarting the daemon. Each client machine has a named token of its own, which `subrouter token revoke` withdraws alone. Clients fail closed and loudly on a stale token — a 401 on the admin endpoints, not a silent downgrade to unauthenticated.
 
 ## Before you expose one
 

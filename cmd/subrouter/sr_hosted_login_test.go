@@ -109,13 +109,9 @@ func TestSRLoginNativeStackConfiguresBuiltInCMUXRemote(t *testing.T) {
 		config.TenantKey != tenantKey || config.HostedURL != server.URL {
 		t.Fatalf("config = %#v", config)
 	}
-	servers, err := defaultSRServerStore(store).load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	serverConfig, ok := servers.find("cmux")
-	if !ok || servers.Default != "cmux" || serverConfig.TenantKey != tenantKey {
-		t.Fatalf("servers = %#v", servers)
+	unlockRemoteGateForTest(t)
+	if hosted, ok, err := (srRunner{store: store}).selectedRemoteServer(); err != nil || !ok || hosted.Name != "cmux" || hosted.TenantKey != tenantKey {
+		t.Fatalf("account commands go to %#v (%v, %v)", hosted, ok, err)
 	}
 	codexConfig, err := os.ReadFile(filepath.Join(root, "codex-home", "config.toml"))
 	if err != nil {
@@ -135,7 +131,7 @@ func TestSRLoginNativeStackConfiguresBuiltInCMUXRemote(t *testing.T) {
 	}
 }
 
-func TestSRLoginHostedExchangeFailureSuggestsLegacyServer(t *testing.T) {
+func TestSRLoginSaysThatTheHostedExchangeFailed(t *testing.T) {
 	accessToken := testUnverifiedStackToken(t, map[string]any{
 		"sub": "user", "project_id": "project", "selected_team_id": "team-1",
 	})
@@ -200,8 +196,6 @@ func TestSRLoginHostedExchangeFailureSuggestsLegacyServer(t *testing.T) {
 	message := err.Error()
 	for _, want := range []string{
 		"hosted cmux.com tenant exchange failed",
-		"sr storage legacy",
-		"sr server add team --url http://127.0.0.1:31415 --default",
 	} {
 		if !strings.Contains(message, want) {
 			t.Fatalf("error = %q, missing %q", message, want)

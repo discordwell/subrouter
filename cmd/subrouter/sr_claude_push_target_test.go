@@ -10,12 +10,13 @@ package main
 // authenticates through.
 
 import (
-	"fmt"
+	"maps"
 	"net/http"
 	"strings"
 	"testing"
 
 	"github.com/discordwell/subrouter/internal/broker"
+	"github.com/discordwell/subrouter/internal/config"
 )
 
 // noDefaultMachine is the owner's laptop that day: keyed, Legacy storage, the
@@ -23,11 +24,7 @@ import (
 func noDefaultMachine(t *testing.T, boxNames ...string) *grammarMachine {
 	t.Helper()
 	m := newGrammarMachine(t, true, boxNames...)
-	rows := make([]string, 0, len(boxNames))
-	for _, name := range boxNames {
-		rows = append(rows, fmt.Sprintf(`{"name":%q,"url":%q,"adminToken":"t"}`, name, m.boxes[name].URL))
-	}
-	writeServersJSON(t, fmt.Sprintf(`{"servers":[%s]}`, strings.Join(rows, ",")))
+	t.Setenv("SUBROUTER_CODEX_SERVER", "")
 	config, err := cloudModeConfig()
 	if err != nil {
 		t.Fatal(err)
@@ -226,24 +223,48 @@ func TestPushAndMoveDoNotOverrideAnExplicitLocalTarget(t *testing.T) {
 	}
 }
 
-// With no server configured, push and move say so plainly. The box is dropped
-// from servers.json but still listens, so a request that reached it would show.
-func TestPushAndMoveWithNoServerSaySo(t *testing.T) {
+// With no box, push and move say so plainly. One that was removed still
+// listens here, so a request that reached it would show.
+func TestPushAndMoveWithNoBoxSaySo(t *testing.T) {
+	for _, verb := range []string{"push", "move"} {
+		for named, want := range map[string]string{"": "this machine knows no box, so `sr claude " + verb + " work` has nowhere to send it", "home": `there is no box "home": this machine knows none`} {
+			t.Run(verb+" "+named, func(t *testing.T) {
+				m := newGrammarMachine(t, true, "home")
+				boxesHere(t)
+				t.Setenv("SUBROUTER_CODEX_SERVER", named)
+				m.addOAuthProfile("work")
+				out, err := m.run("sr", "claude", verb, "work")
+				if err == nil || !strings.Contains(err.Error(), want) {
+					t.Fatalf("%s with no box: %v\n%s", verb, err, out)
+				}
+				m.requireBoxUntouched("home", out)
+				m.requireDaemonUntouched()
+				m.requireRefreshToken("work")
+			})
+		}
+	}
+}
+
+// PATCHES 51: nothing says who answers at a plain http address, whatever pin its record has, so no Claude login goes there. The daemon refuses it too, and here
+// it is refused before the login is read or marked.
+func TestNoClaudeLoginGoesToABoxKnownByPlainHTTP(t *testing.T) {
 	for _, verb := range []string{"push", "move"} {
 		t.Run(verb, func(t *testing.T) {
-			m := newGrammarMachine(t, true, "home")
-			writeServersJSON(t, `{"servers":[]}`)
+			m := noDefaultMachine(t, "home")
 			m.addOAuthProfile("work")
-			out, err := m.run("sr", "claude", verb, "work")
-			if err == nil || !strings.Contains(err.Error(), "no server is configured") {
-				t.Fatalf("%s with no server: %v\n%s", verb, err, out)
+			boxesHere(t, config.Box{Name: "home", Address: "http://100.64.0.9:31415", Pin: testPin, AdminToken: "t"})
+			boxesOutOfReach.Store(1000)
+			before := m.files()
+			out, err := m.run("sr", "claude", verb, "work", "home")
+			if err == nil || !strings.Contains(err.Error(), "goes over https alone") || !strings.Contains(err.Error(), "sr box add home --address https://") {
+				t.Fatalf("%s: %v\n%s", verb, err, out)
 			}
-			if strings.Contains(err.Error(), "server use") {
-				t.Fatalf("the refusal points at `sr server use`: %v", err)
+			if !maps.Equal(before, m.files()) {
+				t.Fatalf("%s changed a file here", verb)
 			}
-			m.requireBoxUntouched("home", out)
-			m.requireDaemonUntouched()
-			m.requireRefreshToken("work")
+			if asked := boxesOutOfReach.Load(); asked != 1000 {
+				t.Fatalf("%s asked the daemon to reach the box", verb)
+			}
 		})
 	}
 }
@@ -268,7 +289,7 @@ func TestRemoveWithABlankServerDeletesNothing(t *testing.T) {
 	m.boxes["home"].plant("work")
 	for _, blank := range []string{"", " "} {
 		_, err := m.run("sr", "claude", "remove", "work", "--server", blank)
-		if err == nil || !strings.Contains(err.Error(), "--server needs a server name") {
+		if err == nil || !strings.Contains(err.Error(), "--server needs the name of a box") {
 			t.Fatalf("remove --server %q: %v", blank, err)
 		}
 	}

@@ -33,40 +33,15 @@ func TestServerAccountImportNeverFollowsRedirects(t *testing.T) {
 
 	runner := srRunner{client: source.Client()}
 	err := runner.ensureServerAccountImportAvailable(t.Context(), srServerConfig{
-		Name:       "team",
-		URL:        source.URL,
-		AdminToken: "secret",
+		Name:               "team",
+		URL:                source.URL,
+		AccountImportToken: "secret",
 	})
 	if err == nil || !strings.Contains(err.Error(), "307") {
 		t.Fatalf("error = %v, want rejected redirect", err)
 	}
 	if redirected.Load() != 0 {
 		t.Fatalf("credential request followed redirect %d time(s)", redirected.Load())
-	}
-}
-
-func TestServerAccountImportUsesScopedTokenInsteadOfAdminToken(t *testing.T) {
-	var authorization string
-	serverHTTP := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		authorization = req.Header.Get("Authorization")
-		_, _ = io.WriteString(w, `{"ok":true}`)
-	}))
-	defer serverHTTP.Close()
-	runner := srRunner{client: serverHTTP.Client()}
-	server := srServerConfig{
-		Name:               "team",
-		URL:                serverHTTP.URL,
-		AdminToken:         "admin-secret",
-		AccountImportToken: "import-secret",
-	}
-
-	response, err := runner.doServerAccountImportRequest(t.Context(), server, http.MethodGet, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	response.Body.Close()
-	if authorization != "Bearer import-secret" {
-		t.Fatalf("Authorization = %q, want scoped account import token", authorization)
 	}
 }
 
@@ -89,9 +64,9 @@ func TestServerAccountImportFailureDoesNotEchoResponseOrCredential(t *testing.T)
 	}
 
 	err := runner.uploadServerAccount(t.Context(), srServerConfig{
-		Name:       "team",
-		URL:        server.URL,
-		AdminToken: "secret",
+		Name:               "team",
+		URL:                server.URL,
+		AccountImportToken: "secret",
 	}, account)
 	if err == nil {
 		t.Fatal("expected account import failure")
@@ -220,9 +195,9 @@ func TestPlainHTTPAccountImportBypassesConfiguredProxy(t *testing.T) {
 	}
 
 	if err := runner.uploadServerAccount(t.Context(), srServerConfig{
-		Name:       "team",
-		URL:        target.URL,
-		AdminToken: "secret",
+		Name:               "team",
+		URL:                target.URL,
+		AccountImportToken: "secret",
 	}, account); err != nil {
 		t.Fatal(err)
 	}
@@ -266,9 +241,9 @@ func TestUnsafeHTTPServerFailsBeforeCodexOAuth(t *testing.T) {
 	runner := srRunner{store: accounts.CodexStore{Dir: t.TempDir()}, out: &output, errOut: &output, cmd: fake}
 
 	err := runner.serverLoginOne(context.Background(), srServerConfig{
-		Name:       "unsafe",
-		URL:        "http://192.168.1.10:31415",
-		AdminToken: "secret",
+		Name:               "unsafe",
+		URL:                "http://192.168.1.10:31415",
+		AccountImportToken: "secret",
 	}, false, codexLoginPin{})
 	if err == nil || !strings.Contains(err.Error(), "must use HTTPS") {
 		t.Fatalf("error = %v, want unsafe plaintext rejection", err)

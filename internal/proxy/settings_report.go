@@ -30,6 +30,8 @@ type SettingsReport struct {
 	OldTokenGood bool `json:"old_token_good,omitempty"`
 	// Untold is why the address that the supervisor opens cannot be told, where it can't.
 	Untold string `json:"untold,omitempty"`
+	// Ways has each box that takes commands from here, when it was asked for (?ways=1).
+	Ways map[string]BoxWays `json:"ways,omitempty"`
 	// Supervisor is the socket where a new worker can be asked for, on a machine that has a supervisor.
 	Supervisor string `json:"supervisor,omitempty"`
 }
@@ -74,5 +76,9 @@ func (s Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	writeJSON(w, s.Settings())
+	report := s.Settings()
+	if r.URL.Query().Get("ways") != "" && s.Boxes != nil && s.ways != nil {
+		report.Ways = s.ways.look(r.Context(), s.Boxes())
+	}
+	writeJSON(w, report)
 }

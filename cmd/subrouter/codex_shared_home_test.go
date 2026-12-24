@@ -286,21 +286,16 @@ func TestTheSharedHomeLeavesTheUsersLoginAlone(t *testing.T) {
 	}
 }
 
-func TestCodexSharedHomeDirIsKeyedBySourceAndServer(t *testing.T) {
+func TestCodexSharedHomeDirIsKeyedBySource(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("HOME", root)
 	t.Setenv("SUBROUTER_STATE_DIR", filepath.Join(root, "state"))
-	t.Setenv("SUBROUTER_SERVER", "")
-	t.Setenv("SUBROUTER_CODEX_SERVER", "")
 	def := codexSharedHomeDir(filepath.Join(root, ".codex"))
 	if filepath.Base(def) != codexSharedHomeDirName {
 		t.Fatalf("default home dir = %s", def)
 	}
-	other := codexSharedHomeDir(filepath.Join(root, "other-codex"))
-	t.Setenv("SUBROUTER_CODEX_SERVER", "staging")
-	staging := codexSharedHomeDir(filepath.Join(root, ".codex"))
-	if other == def || staging == def || staging == other {
-		t.Fatalf("homes collide: %s %s %s", def, other, staging)
+	if other := codexSharedHomeDir(filepath.Join(root, "other-codex")); other == def {
+		t.Fatalf("two sources share the home %s", def)
 	}
 }
 
@@ -464,7 +459,6 @@ func TestCodexBareLaunchUsesSharedHomeWithRecoveryOverrides(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(home, "user-codex", "sessions"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	store := accounts.DefaultCodexStore()
 	upstream := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
 		if request.URL.Path != "/_subrouter/health" {
 			http.NotFound(response, request)
@@ -473,13 +467,7 @@ func TestCodexBareLaunchUsesSharedHomeWithRecoveryOverrides(t *testing.T) {
 		_, _ = fmt.Fprint(response, `{"status":"ok"}`)
 	}))
 	defer upstream.Close()
-	t.Setenv("SUBROUTER_LOCAL_BASE_URL", upstream.URL+"/v1")
-	t.Setenv("SUBROUTER_CODEX_SERVER", "shadow")
-	if err := defaultSRServerStore(store).save(srServerFile{
-		Servers: []srServerConfig{{Name: "shadow", URL: upstream.URL}},
-	}); err != nil {
-		t.Fatal(err)
-	}
+	launchOnHosted(t, upstream.URL)
 	bin := filepath.Join(home, "codex-fake")
 	record := filepath.Join(home, "record")
 	script := "#!/bin/sh\nprintf 'args:%s\\n' \"$*\" > " + shellQuote(record) + "\nprintf 'home:%s\\n' \"$CODEX_HOME\" >> " + shellQuote(record) + "\n"
@@ -497,7 +485,7 @@ func TestCodexBareLaunchUsesSharedHomeWithRecoveryOverrides(t *testing.T) {
 		t.Fatalf("shared launch = %q", got)
 	}
 	config, _ := os.ReadFile(filepath.Join(shared, "config.toml"))
-	if !strings.Contains(string(config), `base_url = "`+upstream.URL+`/v1"`) {
+	if !strings.Contains(string(config), `base_url = "`+upstream.URL+`/t/`+testTenantKey+`/v1"`) {
 		t.Fatalf("shared config lacks the resolved server:\n%s", config)
 	}
 	// Upstream's autonomous retry (#505) is not ported: the shared home asks

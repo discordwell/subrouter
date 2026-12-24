@@ -105,6 +105,7 @@ func (w *worker) buildServer(activeGenerationCtx context.Context) {
 		MachineTokens:             w.machineTokens,
 		Settings:                  w.settingsReport,
 		ImportSettings:            w.importSettings,
+		Boxes:                     w.boxes,
 		AllowUnauthenticatedProxy: *w.allowUnauthenticatedProxy,
 		PublicRateLimit:           proxy.RateLimitMode(strings.TrimSpace(*w.publicRateLimit)),
 		PublicAdmin:               w.settings.PublicAdmin,

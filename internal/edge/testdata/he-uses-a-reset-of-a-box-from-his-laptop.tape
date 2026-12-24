@@ -1,14 +1,14 @@
   provider renews b2
 his laptop knows the box as a peer alone
 $ sr claude reset b1
-    Claude account "b1" is on box (https://198.51.100.2:8443) (peer link), which this machine reaches only through its daemon's peer link; the peer link carries no admin path, so nothing can be sent there from here. Run `sr claude reset b1` on that box, or add it to servers.json and pass --server
+    b1 (server box): not claimed: box gets no commands from here: its record has no admin token (sr box add box --admin-token-file <file|->)
 now also as a server that he may command
   provider claims reset_b1 of b1, whose week was 100% used
 $ sr claude reset b1
-    b1 (server box, via public admin): week reset claimed — cleared seven_day, seven_day_overage_included; 7d 100% -> 0% used, 5h 0%, Fable 0% (before: the daemon's read 1m ago); weekly reset still Tue Jan 4 18:30 UTC; 0 resets left
+    b1 (server box): week reset claimed — cleared seven_day, seven_day_overage_included; 7d 100% -> 0% used, 5h 0%, Fable 0% (before: the daemon's read 1m ago); weekly reset still Tue Jan 4 18:30 UTC; 0 resets left
   provider claims reset_b2 of b2, whose week was 100% used
 $ sr codex reset codex-owner-HASH
-    b2@example.com (server box, via public admin): reset credit redeemed — 7d 100% -> 0% used
+    b2@example.com (server box): reset credit redeemed — 7d 100% -> 0% used
   provider claims reset_m1 of m1, whose week was 100% used
 $ sr claude reset m1
     m1 (local): week reset claimed — cleared seven_day, seven_day_overage_included; 7d 100% -> 0% used, 5h 0%, Fable 0% (before: the daemon's read 1m ago); weekly reset still Tue Jan 4 18:30 UTC; 0 resets left

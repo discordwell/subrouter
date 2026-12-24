@@ -178,8 +178,8 @@ func TestCodexAccountsHelpOnKeyedAndKeylessMachines(t *testing.T) {
 		},
 	}
 	keyedLine := map[string]string{
-		"sr":        "                        With a selected server the account is added there",
-		"subrouter": "                               With a selected server the account is added there",
+		"sr":        "                        With SUBROUTER_CODEX_SERVER=<box> the account is added there",
+		"subrouter": "                               With SUBROUTER_CODEX_SERVER=<box> the account is added there",
 	}
 	for _, keyed := range []bool{true, false} {
 		var m *grammarMachine

@@ -52,7 +52,7 @@ func (r srRunner) first(ctx context.Context, provider accounts.Provider, args []
 	if len(names) == 0 {
 		return r.printFirsts(ctx, provider, *asJSON)
 	}
-	holder, err := r.findResetHolder(ctx, providerResetOptions{provider: provider, account: names[0], server: *server, hasServer: *server != "", command: command})
+	holder, err := r.findResetHolder(ctx, providerResetOptions{provider: provider, account: names[0], server: *server, hasServer: *server != ""})
 	if err != nil {
 		return err
 	}
@@ -115,8 +115,8 @@ func (r srRunner) postFirst(ctx context.Context, holder resetHolder, request pro
 	if err != nil {
 		return account, err
 	}
-	res, _, err := r.doServerAdmin(ctx, holder.server, serverAdminCall{method: http.MethodPost, path: proxy.FirstPath, body: body,
-		header: http.Header{"Content-Type": {"application/json"}}, timeout: usagePageBudget, clientTimeout: usagePageBudget, quiet: true})
+	res, err := r.doServerAdmin(ctx, holder.server, serverAdminCall{method: http.MethodPost, path: proxy.FirstPath, body: body,
+		header: http.Header{"Content-Type": {"application/json"}}, timeout: usagePageBudget, clientTimeout: usagePageBudget})
 	if err != nil {
 		return account, fmt.Errorf("%s (%s) is as it was: %w", request.Account, holder.label, redactServerRequestError(err, holder.server))
 	}

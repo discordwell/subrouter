@@ -312,11 +312,11 @@ var seldom = []Scenario{
 		}
 	}},
 	{"more-chats-wait-than-a-daemon-keeps", virtual, func(s *Stage) {
-		d := s.daemon("mac", "SUBROUTER_HOLD_MAX_REQUESTS=5")
+		d := s.daemon("mac")
 		d.hold(liked("a1"), disliked("a2"))
 		var all []*Chat
 		s.quietly(func() {
-			for i := range 12 {
+			for i := range 262 {
 				all = append(all, d.chat(fmt.Sprintf("s%d", i), opus))
 				all[i].turn()
 			}
@@ -344,7 +344,7 @@ var seldom = []Scenario{
 			}
 			busy.Wait()
 		})
-		s.say("no provider for four minutes, and the daemon keeps five turns. Of twelve chats %d wait in it, and %d are told so at once and try again. All have an answer within five minutes: %v", waited, told, time.Since(began) < 5*time.Minute)
+		s.say("no provider for four minutes, and the daemon keeps 256 turns. Of 262 chats %d wait in it, and %d are told so at once and try again. All have an answer within five minutes: %v", waited, told, time.Since(began) < 5*time.Minute)
 	}},
 	{"a-codex-socket-lasts-an-hour", virtual, func(s *Stage) {
 		m := s.lab.machine("mac")

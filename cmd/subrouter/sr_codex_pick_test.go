@@ -91,47 +91,6 @@ func TestCodexAccountPickerUsesSharedHealth(t *testing.T) {
 	}
 }
 
-func TestCodexPickerServerFollowsTheLaunchTarget(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("SUBROUTER_LOCAL_BASE_URL", "http://127.0.0.1:31999")
-	store := accounts.DefaultCodexStore()
-	if err := defaultSRServerStore(store).save(srServerFile{Default: "team", Servers: []srServerConfig{
-		{Name: "team", URL: "http://100.64.0.1:31415"},
-		{Name: "other", URL: "http://100.64.0.2:31415"},
-	}}); err != nil {
-		t.Fatal(err)
-	}
-	// A launch that fell back to the local daemon lists local accounts.
-	if server, err := codexPickerServer(true, "http://100.64.0.1:31415/v1"); err != nil || server.Name != "local" || server.URL != "http://127.0.0.1:31999" {
-		t.Fatalf("local fallback server = %+v %v", server, err)
-	}
-	// Fork (PATCHES §17): servers.json is read only through the gated
-	// funnel, so a keyless machine never resolves -- nor sends the admin
-	// token of -- an entry left in it.
-	resetRemoteGateCache()
-	t.Cleanup(resetRemoteGateCache)
-	if server, err := codexPickerServer(false, "http://100.64.0.2:31415/v1"); err == nil {
-		t.Fatalf("keyless machine resolved remote %+v for the picker", server)
-	}
-	if _, ok := codexResolvedServer(false, "http://100.64.0.2:31415/v1"); ok {
-		t.Fatal("keyless machine resolved a registered remote for the launch ledger")
-	}
-	unlockRemoteGateForTest(t)
-	if server, err := codexPickerServer(false, "http://100.64.0.2:31415/v1"); err != nil || server.Name != "other" {
-		t.Fatalf("remote server = %+v %v", server, err)
-	}
-	if _, err := codexPickerServer(false, "http://10.9.9.9:1/v1"); err == nil || !strings.Contains(err.Error(), "SUBROUTER_CODEX_ACCOUNT_ID") {
-		t.Fatalf("unknown base URL = %v", err)
-	}
-	// The launch ledger records the server the launch resolved to, whatever
-	// SUBROUTER_SERVER (the Claude-maintenance spelling, §29.5) says: it used
-	// to record that variable's server, here "local", for a remote launch.
-	t.Setenv("SUBROUTER_SERVER", "local")
-	if server, ok := codexResolvedServer(false, "http://100.64.0.1:31415/v1"); !ok || server.Name != "team" {
-		t.Fatalf("ledger server = %+v %v, want team", server, ok)
-	}
-}
-
 func TestCodexPickerRefusesNonTerminalStdin(t *testing.T) {
 	_, _, err := resolveCodexLaunchAccount(context.Background(), srServerConfig{Name: "local", URL: "http://127.0.0.1:1"},
 		codexAccountOptions{pick: true}, strings.NewReader("1\n"), &bytes.Buffer{})

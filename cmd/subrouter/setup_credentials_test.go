@@ -90,7 +90,7 @@ func TestReviewScreenNamesTheCredentialDestination(t *testing.T) {
 		{broker.CredentialSourceLocal, "Keep credentials on this computer only"},
 		{broker.CredentialSourceHosted, "Store credentials in the cmux.com hosted vault"},
 		{broker.CredentialSourceTeam, "Lease credentials from the cmux.com team vault"},
-		{broker.CredentialSourceLegacy, "Use credentials on the selected remote Subrouter"},
+		{broker.CredentialSourceLegacy, "Keep credentials with this machine's daemon"},
 	} {
 		input := basePlanInput()
 		input.CredentialSource = testCase.source

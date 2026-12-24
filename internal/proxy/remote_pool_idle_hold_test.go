@@ -219,7 +219,7 @@ func TestATurnWhoseClientLeftEndsThere(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(t.Context())
 	body := `{"model":"claude-opus-5-6","messages":[{"role":"user","content":"` + strings.Repeat("x", 32<<20) + `"}]}`
-	req := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(body)).WithContext(ctx)
+	req := requestFromHere(http.MethodPost, "/v1/messages", strings.NewReader(body)).WithContext(ctx)
 	req.Header.Set("X-Subrouter-Agent", "claude")
 	req.Header.Set("X-Subrouter-Session", "s1")
 	go func() { <-arrived; cancel() }()

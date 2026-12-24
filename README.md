@@ -152,23 +152,24 @@ GET /_subrouter/dashboard
 GET /_subrouter/transcripts
 ```
 
-`/_subrouter/health` is liveness. `/_subrouter/ready` returns 503 while the process is draining. `/_subrouter/drain` tells the process to reject new proxy sessions while allowing active sessions to continue; it takes a loopback caller or, in this fork, a configured admin credential: the admin token, or a tailnet identity `--tailscale-auth` admits (`ops/PATCHES.md` §38). `/_subrouter/resume` undoes it; once SIGTERM has begun the shutdown's drain, every resume answers 409. On the daemon's own machine, `subrouter drain`, `subrouter resume` and `subrouter drain-status` do the same with no token. They use the daemon's drain socket, `<state dir>/drain.sock`, a mode-0600 Unix socket that serves only those three and what `subrouter status` reads, and never TCP (`ops/PATCHES.md` §38.1); `SUBROUTER_DRAIN_SOCKET=<path>|off` moves it or turns it off. `GET /_subrouter/account-status` validates only expired OAuth tokens; `POST /_subrouter/account-status` force-refreshes token chains and should be reserved for explicit diagnostics. `GET /_subrouter/usage-status` returns the account usage data rendered by `sr server status <name>`, from the daemon's shared sweep cache. `?refresh=1` asks for a live provider sweep (the CLI does not send it in this fork: each sweep refreshes every account's token, `ops/PATCHES.md` §44), and `?snapshot=1` returns a read-only historical controller snapshot without another provider usage sweep.
+`/_subrouter/health` is liveness. `/_subrouter/ready` returns 503 while the process is draining. `/_subrouter/drain` tells the process to reject new proxy sessions while allowing active sessions to continue; it takes a loopback caller or, in this fork, a configured admin credential: the admin token, or a tailnet identity `--tailscale-auth` admits (`ops/PATCHES.md` §38). `/_subrouter/resume` undoes it; once SIGTERM has begun the shutdown's drain, every resume answers 409. On the daemon's own machine, `subrouter drain`, `subrouter resume` and `subrouter drain-status` do the same with no token. They use the daemon's drain socket, `<state dir>/drain.sock`, a mode-0600 Unix socket that serves only those three and what `subrouter status` reads, and never TCP (`ops/PATCHES.md` §38.1); `SUBROUTER_DRAIN_SOCKET=<path>|off` moves it or turns it off. `GET /_subrouter/account-status` validates only expired OAuth tokens; `POST /_subrouter/account-status` force-refreshes token chains and should be reserved for explicit diagnostics. `GET /_subrouter/usage-status` returns the account usage data rendered by `sr box status <name>`, from the daemon's shared sweep cache. `?refresh=1` asks for a live provider sweep (the CLI does not send it in this fork: each sweep refreshes every account's token, `ops/PATCHES.md` §44), and `?snapshot=1` returns a read-only historical controller snapshot without another provider usage sweep.
 
 For servers that listen on a non-loopback address, set an admin token before exposing account, session, dashboard, or transcript endpoints:
 
 ```bash
 TOKEN="$(openssl rand -hex 32)"
 sudo sr install-systemd --addr 0.0.0.0:31415 --admin-token "$TOKEN"
-sr server add team --url http://100.64.0.1:31415 --admin-token "$TOKEN" --default
 ```
+
+[OPERATING.md](ops/OPERATING.md#give-the-laptop-a-box) has the steps that give another machine this server as a box.
 
 The macOS equivalent is `install-daemon --addr <tailnet-ip>:31415 --admin-token-file <path>`; [docs/tailscale.md](docs/tailscale.md) covers that topology, including why tailnet membership is not itself authorization.
 
 When `SUBROUTER_ADMIN_TOKEN` or `--admin-token` is set, non-loopback requests to sensitive `/_subrouter/*` endpoints must send `Authorization: Bearer <token>` or `X-Subrouter-Admin-Token: <token>`. Loopback stays trusted for ordinary admin endpoints. Account onboarding uses a distinct `SUBROUTER_ACCOUNT_IMPORT_TOKEN`; that token authorizes only `GET` and `POST /_subrouter/account-import` and cannot access admin APIs or proxy traffic.
 
-A server with neither credential configured rejects every account import, including `sr add`. That state is reported as `"account_import": "disabled"` by `/_subrouter/health` and logged as a warning at startup, and `sr doctor` runs the same preflight `sr add` runs against the selected server.
+A server with neither credential configured rejects every account import, including `sr add`. That state is reported as `"account_import": "disabled"` by `/_subrouter/health` and logged as a warning at startup, and `sr doctor` runs the same preflight `sr add` runs.
 
-Serving processes accept and refresh only Codex OAuth credentials created by an isolated Subrouter login. This keeps proxy refresh-token chains independent from interactive `~/.codex/auth.json`. After upgrading a local store that contains older accounts without provenance metadata, run `sr codex migrate-isolation` (or add `--device-auth`) once; it enumerates the affected accounts, requires each login to match the expected identity, and leaves the active Codex login unchanged. For a shared server use `sr server sync <name> --all`, or repair an individual hosted credential with `sr account repair <account-id>`. Complete this migration before starting the upgraded serving process: upgraded serving rejects affected credentials immediately rather than continuing to use them until their access tokens expire. `sr status`, `sr doctor` and `sr codex isolation-check` name each local record that still needs it, by its login email (with `(workspace <id>)` added where two records share one), with its reason and the `sr codex add <email>` that fixes it, and print no credential material.
+Serving processes accept and refresh only Codex OAuth credentials created by an isolated Subrouter login. This keeps proxy refresh-token chains independent from interactive `~/.codex/auth.json`. After upgrading a local store that contains older accounts without provenance metadata, run `sr codex migrate-isolation` (or add `--device-auth`) once; it enumerates the affected accounts, requires each login to match the expected identity, and leaves the active Codex login unchanged. For an account on a box use `SUBROUTER_CODEX_SERVER=<box> sr codex add <email>`, or repair an individual hosted credential with `sr account repair <account-id>`. Complete this migration before starting the upgraded serving process: upgraded serving rejects affected credentials immediately rather than continuing to use them until their access tokens expire. `sr status`, `sr doctor` and `sr codex isolation-check` name each local record that still needs it, by its login email (with `(workspace <id>)` added where two records share one), with its reason and the `sr codex add <email>` that fixes it, and print no credential material.
 
 Canary preflight has one explicit quarantine exception for a trusted server-attested account that is known to share the machine's interactive refresh chain but is already excluded from routing. Pass `--allow-shared-active ACCOUNT` to `sr codex isolation-check`, or set the host-local `SUBROUTER_CODEX_ISOLATION_ALLOW_SHARED` environment variable to a comma-separated list. Each entry is a stored key, as `sr list --ids` prints it, or an immutable ChatGPT account ID. A login email works only where it is the stored key, which it is not for an account enrolled with owner claims (`codex-owner-<hash>`). This exception changes only the preflight result; serving still rejects the shared chain before refresh. Keep the selector in private host configuration and never commit it to a public repository.
 
@@ -197,22 +198,13 @@ A server whose port is already restricted to a tailnet by ACL does not need a se
 
 ```bash
 subrouter serve --addr 0.0.0.0:31415 --tailscale-auth
-sr server add mac-mini --url http://mac-mini.tailnet.ts.net:31415   # no tokens
-sr add                                                              # just works
 ```
 
 Identity comes from this machine's own tailscaled through `tailscale whois`, so it is an assertion about a WireGuard-authenticated peer rather than a claim carried in the request, and account imports are logged with the tailnet user or tags that made them. Narrow it further with `--tailscale-auth-users lawrence@example.com` or `--tailscale-auth-tags tag:dev-workstation`; with neither, every tailnet peer is accepted, which is the point of the mode.
 
 Enabling it closes the unsecured legacy default: a caller the tailnet does not recognize gets only the token path, never open access. Configured tokens keep working alongside it. It is refused together with `--multi-tenant`, because a shared cloud deployment authenticates tenants rather than network peers, and `/_subrouter/health` reports the active mode as `"auth": "tailnet" | "token" | "tenant" | "open"`.
 
-`sr server install <name>` provisions those credentials for you and keeps both sides in step. It reaches a GCP instance through gcloud, and any other machine through SSH:
-
-```bash
-sr server add mac-mini --url http://100.64.0.9:31415 --ssh-host worker@mac-mini
-sr server install mac-mini
-```
-
-On the host it installs this fork's latest release, or the one `--version` names, with `install.sh`, then runs `sudo sr install-systemd` on Linux and `sudo sr install-launchd` on macOS. `install-launchd` provisions credentials into an existing LaunchDaemon rather than creating the service: it writes the tokens to 0600 files owned by the service user, points `SUBROUTER_ADMIN_TOKEN_FILE` and `SUBROUTER_ACCOUNT_IMPORT_TOKEN_FILE` at them, and reloads the job. Every other key in the plist is left alone, so a host keeps its supervisor layout, service user, and per-host flags across a credential rotation. The LaunchDaemon itself must exist first.
+`sudo sr install-launchd` provisions credentials into an existing LaunchDaemon rather than creating the service: it writes the tokens to 0600 files owned by the service user, points `SUBROUTER_ADMIN_TOKEN_FILE` and `SUBROUTER_ACCOUNT_IMPORT_TOKEN_FILE` at them, and reloads the job. Every other key in the plist is left alone, so a host keeps its supervisor layout, service user, and per-host flags across a credential rotation. The LaunchDaemon itself must exist first.
 
 ## Server deployment
 
@@ -385,57 +377,28 @@ present on the resumed process.
 
 `sr codex` owns its routing overrides. It removes older Subrouter provider,
 backend `-c`, and local-provider `--oss` values from a copied or saved command
-before adding the selected server, preventing another provider or a retired URL
-from overriding the current configuration. Session managers can preserve the
+before adding its own, preventing another provider or a retired URL from
+overriding the current configuration. Session managers can preserve the
 opt-in launcher identity via the exported `SUBROUTER_CODEX_LAUNCHER` and
 `SUBROUTER_CODEX_RESUME_COMMAND` variables; their value follows the invoked
 `sr`, `subrouter`, or `cx` alias.
 
 Override the subrouter URL with `SUBROUTER_CODEX_BASE_URL` if needed. See [docs/codex.md](docs/codex.md) for details and the custom-provider fallback.
 
-If `SUBROUTER_CODEX_BASE_URL` is not set, the wrapper uses local `127.0.0.1:31415/v1`. To make `sr codex`, Codex Desktop's app-server, and the default `sr` usage view use a remote Subrouter, register and select a named server:
+If `SUBROUTER_CODEX_BASE_URL` is not set, the wrapper uses this machine's daemon, `127.0.0.1:31415/v1`.
+
+### Other machines
+
+A daemon can use the accounts of other machines that run Subrouter. Each is a box with one record in this machine's `config.json`:
 
 ```bash
-sr server add team --url http://100.64.0.1:31415 --default
+sr box add team --address https://203.0.113.10:31416 --pin <pin> --token-file turns.token --admin-token-file commands.token
+sr box
 ```
 
-For a server reached through Tailscale, record its exact node ID so a MagicDNS
-rename does not strand clients:
+Turns go there when one of its accounts is the better pick, so `sr codex` and `sr claude` always run on this machine's daemon and never name a box. The name is a nickname of your own.
 
-```bash
-sr server add team \
-  --url http://current-host.example.ts.net:31415 \
-  --tailscale-node-id nEXAMPLE11CNTRL \
-  --default
-```
-
-Subrouter loads `tailscale status --json`, requires an exact node-ID match, and
-only trusts the stored URL when its host is still one of that node's advertised
-addresses and its health check passes. Otherwise it rebuilds only the URL host,
-tries the node's current MagicDNS name and Tailscale IPs, health-checks the
-candidate, and atomically updates the server registry. It never matches a
-similar hostname, and discovery is time-bounded and fail-closed. The CLI is
-found through `PATH` or the standard macOS Tailscale app bundle; set
-`SUBROUTER_TAILSCALE_BIN` only for a non-standard installation.
-Replacing a named server with a different `--url` clears its prior node binding
-unless `--tailscale-node-id` is supplied again. If discovery for the unpinned
-default fails, `sr codex` may use a healthy local daemon under the normal local
-fallback policy; an explicit environment pin remains fail-closed.
-
-`sr server add --default` and `sr server use <name>` write these top-level keys in `CODEX_HOME/config.toml`, or `~/.codex/config.toml` when `CODEX_HOME` is unset:
-
-```toml
-openai_base_url = "http://100.64.0.1:31415/v1"
-chatgpt_base_url = "http://100.64.0.1:31415/backend-api"
-experimental_realtime_ws_base_url = "http://100.64.0.1:31415/v1"
-```
-
-Use `--no-codex-config` to change only Subrouter's selected server. Use `sr server use local` or `sr server clear-default` to return to the local daemon and rewrite Codex config to `127.0.0.1:31415`.
-
-The server name is only a local nickname. Use whatever matches your setup, such as `team`, `prod`, or `staging`. For a one-off command, set `SUBROUTER_CODEX_SERVER=team`.
-Rename a local server nickname with `sr server rename <old> <new>`.
-
-Top-level `sr` account commands follow the selected target. If `sr server use team` is active, `sr add`, `sr add-key`, `sr list`, `sr usage`, `sr pick`, `sr reset`, and `sr remove` talk to that server, and `sr status` shows what this machine's daemon knows: its own accounts, then each box that it reaches. If the selected target is local, those same commands use the local account store. Commands without a remote-safe implementation fail before editing local auth when a server is selected. Use `SUBROUTER_CODEX_SERVER=local sr <command>` for a one-off local command.
+`sr add`, `sr add-key`, `sr list`, `sr usage`, `sr pick`, `sr reset` and `sr remove` act on this machine's accounts. With `SUBROUTER_CODEX_SERVER=team` before one, it goes through this machine's daemon to that box. Commands without a remote-safe implementation then fail before they edit local auth. `sr status` shows this machine's accounts, then each box's. [OPERATING.md](ops/OPERATING.md#give-the-laptop-a-box) has the tokens and the two ways to a box.
 
 Set `SUBROUTER_CODEX_USER_EMAIL` to attribute Codex traffic to a teammate:
 
@@ -469,14 +432,13 @@ nothing. The answer names the command under each provider that takes it, a
 Codex add only with an email or no account, or, for a `--server` spelling of
 any verb but `reset`, says only to name one.
 
-With a server selected (`sr server use`, or `SUBROUTER_CODEX_SERVER`), `add`,
-`list`, `usage`, `pick` and `remove` act on that server's pool. `switch` with an
-account and `import` refuse, and `switch` with no account shows that server's
-status. `status` shows this machine's pool and then each box its daemon reaches.
+With `SUBROUTER_CODEX_SERVER=<box>`, `add`, `list`, `usage`, `pick` and `remove`
+act on that box's pool. `switch` with an account and `import` refuse, and
+`switch` with no account shows that box's status. `status` shows this machine's pool and then each box its daemon reaches.
 `sr codex reset <account>` is not routed: it finds the one daemon that holds
 the account by its exact name, and `--server <server>` names one. Bare
 `sr reset` is another command, the redeem of a Codex account that is out, and
-it follows the selected server (`ops/PATCHES.md` §22, §46, §136).
+it follows `SUBROUTER_CODEX_SERVER` (`ops/PATCHES.md` §22, §46, §136).
 
 | Command | What it does |
 |---|---|
@@ -625,7 +587,7 @@ nothing and says to update the server first. On this machine,
 `sr claude remove <name>` takes only a whole profile name too, and a fragment
 gets `did you mean <name>? nothing was removed`.
 
-### The account store, and syncing a server
+### The account store
 
 Subrouter has a native Go implementation of the Codex account manager. It reads and writes its account store under Subrouter's data directory:
 
@@ -635,19 +597,7 @@ Subrouter has a native Go implementation of the Codex account manager. It reads 
 
 On first run, Subrouter migrates legacy `~/.codex-accounts` state into `~/.subrouter/codex`. Codex's own active auth file remains `~/.codex/auth.json`.
 
-Server-owned OAuth accounts must be created with fresh logins because Codex refresh tokens rotate. Do not copy local OAuth account files to a server. To compare local OAuth emails with a configured server, validate server refresh-token chains, and reauth missing or invalid accounts on the server, run:
-
-```bash
-sr server sync team
-```
-
-To only show the diff:
-
-```bash
-sr server diff team
-```
-
-`sr server sync` prints the plan and asks before opening login. Use `--yes` for unattended sync, `--email you@example.com` to reauth one email, or `--all` to replace every local OAuth email on the server with a new server-owned refresh-token chain. Each login it makes prints the add's lines, and an account the server already held is reported as `Signed in again as <email> (<plan>): server team has the new login.` The server status check may refresh valid server-owned OAuth chains in place because Codex refresh tokens rotate.
+Server-owned OAuth accounts must be created with fresh logins because Codex refresh tokens rotate. Do not copy local OAuth account files to a server: `SUBROUTER_CODEX_SERVER=<box> sr codex add <email>` signs the account in there.
 
 Account login first checks the protected endpoint with `GET`, then sends the new credential with authenticated `POST`. It never transfers credentials with SSH, SCP, or gcloud. The server validates and atomically stores the credential, hot-reloads the account pool, and leaves existing HTTP and WebSocket proxy connections running. Use `--device-auth` only when the browser and CLI cannot share a localhost callback, such as a headless or remote shell.
 
@@ -705,16 +655,15 @@ copy, `sr claude push` on such a profile MOVES it, and `sr claude move` is the
 explicit move. A setup token is still copied. See `ops/PATCHES.md` §22.
 
 On a machine with `remote.key`, `sr claude login`/`addr` moves the new login to
-the one configured server that already holds a Claude account of that name, as
+the one box that already holds a Claude account of that name, as
 `sr claude move <profile> <server>` would. A dead copy there counts, so this is
 how a server's account is signed in again from this machine. When two or more
 servers hold the name, nothing is sent and the move to each is printed. A
 server that does not answer within 15 seconds is named and not checked. See
 `ops/PATCHES.md` §109.
 
-Both verbs take the server to send to. With no server named, they go to the
-default server, else to the only configured one. With two or more and no
-default, they send nothing and print the command for each server. See
+Both verbs take the box to send to. With no box named, they go to the only one.
+With two or more, they send nothing and print the command for each. See
 `ops/PATCHES.md` §108.
 
 `sr claude addr`, `sr claude login` and `sr claude add` with a name that would
@@ -953,7 +902,7 @@ name alone is not trusted. Because `/t/<key>` contains a credential, URL logs
 and diagnostics must redact that path segment. The
 `X-Subrouter-Agent: claude` marker remains required as the agent discriminator;
 it does not replace the tenant path or token. `sr claude proxy` sets all three
-routing values correctly from the selected server.
+routing values correctly.
 Subrouter then selects a Claude OAuth account from its own store, strips client
 auth before forwarding, and adds the OAuth beta header. Subrouter keeps the same
 Claude conversation pinned to the same Claude account while it is warm, and
@@ -1259,11 +1208,11 @@ server is serving.
 
 ## Multi-tenant mode
 
-One hosted Subrouter can serve many isolated users, each with their own account pool under `<state-dir>/tenants/<id>/` (same layout as the single-tenant state dir). `sr tenant create <name>` registers a tenant against a named server's admin API (or the local state dir on the server host) and prints an `srt_<32 hex>` key once; only its SHA-256 hash is stored in `tenants.json`.
+One hosted Subrouter can serve many isolated users, each with their own account pool under `<state-dir>/tenants/<id>/` (same layout as the single-tenant state dir). `sr tenant create <name>`, run on the server itself, registers a tenant in its state dir and prints an `srt_<32 hex>` key once; only its SHA-256 hash is stored in `tenants.json`.
 
 Clients authenticate by base URL prefix, because agent CLIs can only override base URLs: point Codex at `https://host/t/<key>/v1` and Claude Code at `ANTHROPIC_BASE_URL=https://host/t/<key>`. The key is also accepted as a Bearer token or `x-api-key` header (Claude Code's `ANTHROPIC_AUTH_TOKEN` lands there). Account selection, sticky sessions, usage scoring, and transcripts are all scoped to the tenant's pool; an unknown or revoked key gets a 401. Requests without a tenant key keep the legacy single-tenant behavior.
 
-`sr server add <name> --url <url> --tenant-key srt_...` stores the key on a server entry, after which `sr codex`, `sr claude push`, `sr server login/sync`, and the status commands operate on that tenant's pool automatically. Tenant CRUD lives on the admin-gated `/_subrouter/tenants` endpoints; tenant-scoped reads and account import (`/t/<key>/_subrouter/{accounts,account-status,usage-status,sessions,account-import}`) are authorized by the tenant key itself.
+Tenant CRUD lives on the admin-gated `/_subrouter/tenants` endpoints; tenant-scoped reads and account import (`/t/<key>/_subrouter/{accounts,account-status,usage-status,sessions,account-import}`) are authorized by the tenant key itself.
 
 ## Selection policy
 

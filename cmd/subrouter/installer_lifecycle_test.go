@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"os"
 	"os/exec"
@@ -13,8 +12,6 @@ import (
 	"syscall"
 	"testing"
 	"time"
-
-	"github.com/discordwell/subrouter/internal/accounts"
 )
 
 // Ported from upstream manaflow-ai/subrouter #370 (6bcbcbd), adapted to this
@@ -767,159 +764,5 @@ func TestInstallWindowsTaskInstallsExecutable(t *testing.T) {
 	}
 	if end < 0 || create < 0 || end > create {
 		t.Fatalf("want schtasks /End before /Create: %v", runner.calls)
-	}
-}
-
-func saveGCPServer(t *testing.T) accounts.CodexStore {
-	t.Helper()
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	// Remote paths exist only on a keyed machine (PATCHES 17).
-	unlockRemoteGateForTest(t)
-	store := accounts.DefaultCodexStore()
-	if err := defaultSRServerStore(store).save(srServerFile{
-		Servers: []srServerConfig{{
-			Name:        "prod",
-			URL:         "http://100.64.0.1:31415",
-			GCPInstance: "subrouter-prod",
-			GCPZone:     "us-central1-a",
-		}},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	return store
-}
-
-// Only flags the operator passed are forwarded to install-systemd, so a
-// credential rotation keeps the host's configured address and interval.
-func TestServerInstallGCPForwardsOnlyExplicitFlags(t *testing.T) {
-	store := saveGCPServer(t)
-	var out bytes.Buffer
-	fake := &stdinCapturingRunner{}
-	runner := srRunner{program: "sr", store: store, in: strings.NewReader(""), out: &out, errOut: &out, cmd: fake}
-	if err := runner.run(context.Background(), []string{"server", "install", "prod"}); err != nil {
-		t.Fatal(err)
-	}
-	if len(fake.commands) != 1 || fake.commands[0][0] != "gcloud" {
-		t.Fatalf("commands = %v, want one gcloud invocation", fake.commands)
-	}
-	script := fake.commands[0][len(fake.commands[0])-1]
-	for _, flag := range []string{"--addr", "switch-interval", "--extra-args"} {
-		if strings.Contains(script, flag) {
-			t.Fatalf("unrequested %s forwarded; it would override the host's config:\n%s", flag, script)
-		}
-	}
-	if !strings.Contains(script, "sr install-systemd --admin-token-stdin --account-import-token-stdin") {
-		t.Fatalf("install-systemd invocation missing or reshaped:\n%s", script)
-	}
-
-	fake = &stdinCapturingRunner{}
-	runner.cmd = fake
-	if err := runner.run(context.Background(), []string{
-		"server", "install", "prod",
-		"--addr", "10.0.0.5:31415", "--sr-switch-interval", "0", "--extra-args", "--fetch-usage=false",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	script = fake.commands[0][len(fake.commands[0])-1]
-	for _, want := range []string{"--addr '10.0.0.5:31415'", "--sr-switch-interval '0'", "--extra-args '--fetch-usage=false'"} {
-		if !strings.Contains(script, want) {
-			t.Fatalf("explicit flag %q not forwarded:\n%s", want, script)
-		}
-	}
-}
-
-// The SSH install path cannot honor --addr and friends on every platform it
-// supports, so it must refuse them rather than silently drop them.
-func TestServerInstallOverSSHRejectsUnforwardedFlags(t *testing.T) {
-	newRunner := func(t *testing.T) (srRunner, *stdinCapturingRunner) {
-		t.Helper()
-		home := t.TempDir()
-		t.Setenv("HOME", home)
-		// Unlocked so a refusal below is the flag check's, not the remote
-		// gate's: on a locked machine every case would "pass" on the gate.
-		unlockRemoteGateForTest(t)
-		store := accounts.DefaultCodexStore()
-		if err := defaultSRServerStore(store).save(srServerFile{
-			Servers: []srServerConfig{{Name: "mac-mini", URL: "http://100.64.0.9:31415", SSHHost: "worker@mac-mini"}},
-		}); err != nil {
-			t.Fatal(err)
-		}
-		var out bytes.Buffer
-		fake := &stdinCapturingRunner{}
-		return srRunner{program: "sr", store: store, in: strings.NewReader(""), out: &out, errOut: &out, cmd: fake}, fake
-	}
-
-	// Control: without the flags the same setup reaches ssh.
-	runner, fake := newRunner(t)
-	if err := runner.run(context.Background(), []string{"server", "install", "mac-mini"}); err != nil {
-		t.Fatalf("plain SSH install failed, so the refusals below prove nothing: %v", err)
-	}
-	if len(fake.commands) != 1 || fake.commands[0][0] != "ssh" {
-		t.Fatalf("commands = %v, want one ssh invocation", fake.commands)
-	}
-
-	for _, args := range [][]string{
-		{"--addr", "127.0.0.1:4000"},
-		{"--sr-switch-interval", "0"},
-		{"--cx-switch-interval", "0"},
-		{"--extra-args", "--fetch-usage=false"},
-	} {
-		runner, fake := newRunner(t)
-		err := runner.run(context.Background(), append([]string{"server", "install", "mac-mini"}, args...))
-		if err == nil {
-			t.Fatalf("%v was silently ignored on the SSH path", args)
-		}
-		if !strings.Contains(err.Error(), "not supported when installing mac-mini over SSH") {
-			t.Fatalf("%v: refused for the wrong reason: %v", args, err)
-		}
-		if len(fake.commands) != 0 {
-			t.Fatalf("%v: ran %v despite rejecting the flag", args, fake.commands)
-		}
-	}
-}
-
-// Both install paths pipe this fork's install.sh, at the version asked for,
-// and the flag that once let them install upstream's release is gone
-// (PATCHES 107, which removed 37.3's refusal).
-func TestServerInstallPipesThisForksRelease(t *testing.T) {
-	const installScript = "https://github.com/discordwell/subrouter/releases/latest/download/install.sh"
-	for name, server := range map[string]srServerConfig{
-		"gcp": {Name: "prod", URL: "http://100.64.0.1:31415", GCPInstance: "subrouter-prod", GCPZone: "us-central1-a"},
-		"ssh": {Name: "prod", URL: "http://100.64.0.1:31415", SSHHost: "worker@box"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			newRunner := func(t *testing.T) (srRunner, *stdinCapturingRunner) {
-				t.Helper()
-				t.Setenv("HOME", t.TempDir())
-				unlockRemoteGateForTest(t)
-				store := accounts.DefaultCodexStore()
-				if err := defaultSRServerStore(store).save(srServerFile{Servers: []srServerConfig{server}}); err != nil {
-					t.Fatal(err)
-				}
-				var out bytes.Buffer
-				fake := &stdinCapturingRunner{}
-				return srRunner{program: "sr", store: store, in: strings.NewReader(""), out: &out, errOut: &out, cmd: fake}, fake
-			}
-
-			for args, wantVersion := range map[string]string{"": "latest", "--version 0.2.0": "0.2.0"} {
-				runner, fake := newRunner(t)
-				if err := runner.run(context.Background(), append([]string{"server", "install", "prod"}, strings.Fields(args)...)); err != nil {
-					t.Fatalf("install %q: %v", args, err)
-				}
-				want := "curl -fsSL '" + installScript + "' | sudo env SUBROUTER_VERSION='" + wantVersion + "' sh"
-				if len(fake.commands) != 1 || !strings.Contains(strings.Join(fake.commands[0], " "), want) {
-					t.Fatalf("install %q: commands = %v, want one invocation running %s", args, fake.commands, want)
-				}
-			}
-
-			runner, fake := newRunner(t)
-			if err := runner.run(context.Background(), []string{"server", "install", "prod", "--allow-upstream-release"}); err == nil || !strings.Contains(err.Error(), "allow-upstream-release") {
-				t.Fatalf("--allow-upstream-release: err = %v, want an unknown-flag error", err)
-			}
-			if len(fake.commands) != 0 {
-				t.Fatalf("--allow-upstream-release ran %v", fake.commands)
-			}
-		})
 	}
 }

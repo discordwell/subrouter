@@ -4,12 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -20,108 +18,8 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
-	"github.com/discordwell/subrouter/internal/broker"
+	"github.com/discordwell/subrouter/internal/config"
 )
-
-func TestSRServerAddStoresGCPServer(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	unlockRemoteGateForTest(t)
-	store := accounts.DefaultCodexStore()
-
-	var out bytes.Buffer
-	runner := srRunner{store: store, out: &out, errOut: &out}
-	err := runner.run(context.Background(), []string{
-		"server", "add", "community",
-		"--url", "http://100.64.0.1:31415",
-		"--gcp-instance", "subrouter-community",
-		"--gcp-zone", "us-central1-a",
-		"--gcp-project", "example-project",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	server, ok, err := defaultSRServerStore(store).find("community")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !ok {
-		t.Fatal("missing configured server")
-	}
-	if server.URL != "http://100.64.0.1:31415" || server.GCPInstance != "subrouter-community" || server.GCPZone != "us-central1-a" || server.GCPProject != "example-project" {
-		t.Fatalf("unexpected server config: %+v", server)
-	}
-}
-
-func TestSRServerAddRejectsTenantKeyOverRemoteHTTP(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	// `sr server` and SUBROUTER_SERVER exist only on a keyed machine (PATCHES 17).
-	unlockRemoteGateForTest(t)
-	store := accounts.DefaultCodexStore()
-	runner := srRunner{store: store, out: io.Discard, errOut: io.Discard}
-	err := runner.run(context.Background(), []string{
-		"server", "add", "insecure",
-		"--url", "http://router.example:31415",
-		"--tenant-key", testTenantKey,
-	})
-	if err == nil || !strings.Contains(err.Error(), "must use HTTPS") {
-		t.Fatalf("server add error = %v, want HTTPS requirement", err)
-	}
-	if _, ok, findErr := defaultSRServerStore(store).find("insecure"); findErr != nil || ok {
-		t.Fatalf("insecure tenant server was stored: ok=%v err=%v", ok, findErr)
-	}
-}
-
-func TestSRServerAddRejectsRemoteHTTPWhenPreservingTenantKey(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	// `sr server` and SUBROUTER_SERVER exist only on a keyed machine (PATCHES 17).
-	unlockRemoteGateForTest(t)
-	store := accounts.DefaultCodexStore()
-	runner := srRunner{store: store, out: io.Discard, errOut: io.Discard}
-	if err := runner.run(context.Background(), []string{
-		"server", "add", "hosted", "--url", "https://router.example", "--tenant-key", testTenantKey,
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	err := runner.run(context.Background(), []string{
-		"server", "add", "hosted", "--url", "http://192.168.1.10:31415",
-	})
-	if err == nil || !strings.Contains(err.Error(), "must use HTTPS") {
-		t.Fatalf("err = %v", err)
-	}
-	server, ok, findErr := defaultSRServerStore(store).find("hosted")
-	if findErr != nil || !ok {
-		t.Fatalf("server missing after rejected update: %v", findErr)
-	}
-	if server.URL != "https://router.example" || server.TenantKey != testTenantKey {
-		t.Fatalf("server changed after rejected update: %+v", server)
-	}
-}
-
-func TestSRServerAddAllowsOfflineTailscaleIdentityForTenantHTTP(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	// `sr server` and SUBROUTER_SERVER exist only on a keyed machine (PATCHES 17).
-	unlockRemoteGateForTest(t)
-	store := accounts.DefaultCodexStore()
-	runner := srRunner{store: store, out: io.Discard, errOut: io.Discard}
-	if err := runner.run(context.Background(), []string{
-		"server", "add", "m3",
-		"--url", "http://m3.unresolved.invalid:31415",
-		"--tenant-key", testTenantKey,
-		"--tailscale-node-id", "node-m3",
-	}); err != nil {
-		t.Fatalf("store offline node identity: %v", err)
-	}
-	server, ok, err := defaultSRServerStore(store).find("m3")
-	if err != nil || !ok || server.TailscaleNodeID != "node-m3" {
-		t.Fatalf("stored server = %+v, ok=%v err=%v", server, ok, err)
-	}
-}
 
 // A credential field that secrets leaves out passes through every redaction of
 // a server's error text.
@@ -139,7 +37,7 @@ func TestServerConfigSecretsNamesEveryCredential(t *testing.T) {
 			credentials = append(credentials, name)
 		}
 	}
-	if len(credentials) < 5 {
+	if len(credentials) < 2 {
 		t.Fatalf("found only %q; the scan no longer sees the credential fields", credentials)
 	}
 	secrets := server.secrets()
@@ -166,9 +64,6 @@ func TestServerControlRequestsNeverFollowRedirects(t *testing.T) {
 
 	if _, err := runner.fetchServerAccounts(t.Context(), server); err == nil || !strings.Contains(err.Error(), "307") {
 		t.Fatalf("accounts redirect error = %v", err)
-	}
-	if _, _, err := runner.fetchServerAccountStatuses(t.Context(), server, false); err == nil || !strings.Contains(err.Error(), "307") {
-		t.Fatalf("account status redirect error = %v", err)
 	}
 	if _, _, err := runner.fetchServerUsageStatuses(t.Context(), server); err == nil || !strings.Contains(err.Error(), "307") {
 		t.Fatalf("usage status redirect error = %v", err)
@@ -218,193 +113,7 @@ func TestServerControlTransportErrorRedactsEmbeddedTenantKey(t *testing.T) {
 	}
 }
 
-func TestSRServerStoreUpdateSerializesConcurrentMutations(t *testing.T) {
-	store := srServerStore{Path: filepath.Join(t.TempDir(), "servers.json")}
-	const writers = 24
-	start := make(chan struct{})
-	errors := make(chan error, writers)
-	var workers sync.WaitGroup
-	for index := 0; index < writers; index++ {
-		index := index
-		workers.Add(1)
-		go func() {
-			defer workers.Done()
-			<-start
-			errors <- store.update(func(file *srServerFile) error {
-				file.Servers = append(file.Servers, srServerConfig{
-					Name: fmt.Sprintf("server-%02d", index),
-					URL:  "https://subrouter.example.com",
-				})
-				return nil
-			})
-		}()
-	}
-	close(start)
-	workers.Wait()
-	close(errors)
-	for err := range errors {
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	file, err := store.load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(file.Servers) != writers {
-		t.Fatalf("servers = %d, want %d", len(file.Servers), writers)
-	}
-}
-
-func TestSRServerStoreUpdateSerializesAcrossProcesses(t *testing.T) {
-	t.Parallel()
-	if os.Getenv("SUBROUTER_SERVER_STORE_UPDATE_HELPER") == "1" {
-		path := os.Getenv("SUBROUTER_SERVER_STORE_UPDATE_PATH")
-		name := os.Getenv("SUBROUTER_SERVER_STORE_UPDATE_NAME")
-		ready := os.Getenv("SUBROUTER_SERVER_STORE_UPDATE_READY")
-		gate := os.Getenv("SUBROUTER_SERVER_STORE_UPDATE_GATE")
-		if err := os.WriteFile(ready, []byte("ready"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		deadline := time.Now().Add(10 * time.Second)
-		for {
-			if _, err := os.Stat(gate); err == nil {
-				break
-			}
-			if time.Now().After(deadline) {
-				t.Fatal("timed out waiting for server store update gate")
-			}
-			time.Sleep(time.Millisecond)
-		}
-		if err := (srServerStore{Path: path}).update(func(file *srServerFile) error {
-			file.Servers = append(file.Servers, srServerConfig{
-				Name: name,
-				URL:  "https://subrouter.example.com",
-			})
-			return nil
-		}); err != nil {
-			t.Fatal(err)
-		}
-		return
-	}
-
-	dir := t.TempDir()
-	path := filepath.Join(dir, "servers.json")
-	gate := filepath.Join(dir, "start-updates")
-	const processCount = 24
-	commands := make([]*exec.Cmd, 0, processCount)
-	for index := 0; index < processCount; index++ {
-		name := fmt.Sprintf("server-%02d", index)
-		ready := filepath.Join(dir, fmt.Sprintf("ready-%02d", index))
-		command := exec.Command(os.Args[0], "-test.run=^TestSRServerStoreUpdateSerializesAcrossProcesses$")
-		command.Env = append(os.Environ(),
-			"SUBROUTER_SERVER_STORE_UPDATE_HELPER=1",
-			"SUBROUTER_SERVER_STORE_UPDATE_PATH="+path,
-			"SUBROUTER_SERVER_STORE_UPDATE_NAME="+name,
-			"SUBROUTER_SERVER_STORE_UPDATE_READY="+ready,
-			"SUBROUTER_SERVER_STORE_UPDATE_GATE="+gate,
-		)
-		if err := command.Start(); err != nil {
-			t.Fatal(err)
-		}
-		commands = append(commands, command)
-	}
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		readyCount := 0
-		for index := 0; index < processCount; index++ {
-			if _, err := os.Stat(filepath.Join(dir, fmt.Sprintf("ready-%02d", index))); err == nil {
-				readyCount++
-			}
-		}
-		if readyCount == processCount {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("only %d/%d server store helpers became ready", readyCount, processCount)
-		}
-		time.Sleep(time.Millisecond)
-	}
-	if err := os.WriteFile(gate, []byte("go"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	for _, command := range commands {
-		if err := command.Wait(); err != nil {
-			t.Errorf("server store helper failed: %v", err)
-		}
-	}
-	if t.Failed() {
-		return
-	}
-	file, err := (srServerStore{Path: path}).load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(file.Servers) != processCount {
-		t.Fatalf("servers = %d, want %d", len(file.Servers), processCount)
-	}
-}
-
-func TestSRServerAddStoresAdminTokenForRemoteAdminEndpoints(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	unlockRemoteGateForTest(t)
-	store := accounts.DefaultCodexStore()
-
-	var out bytes.Buffer
-	runner := srRunner{store: store, out: &out, errOut: &out}
-	err := runner.run(context.Background(), []string{
-		"server", "add", "team",
-		"--url", "http://100.64.0.1:31415",
-		"--admin-token", "secret-token",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	server, ok, err := defaultSRServerStore(store).find("team")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !ok {
-		t.Fatal("missing configured server")
-	}
-	if server.AdminToken != "secret-token" {
-		t.Fatalf("admin token = %q", server.AdminToken)
-	}
-}
-
-func TestSRServerAddStoresScopedAccountImportToken(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	unlockRemoteGateForTest(t)
-	store := accounts.DefaultCodexStore()
-
-	var out bytes.Buffer
-	runner := srRunner{store: store, out: &out, errOut: &out}
-	err := runner.run(context.Background(), []string{
-		"server", "add", "team",
-		"--url", "http://100.64.0.1:31415",
-		"--account-import-token", "import-secret",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	server, ok, err := defaultSRServerStore(store).find("team")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !ok {
-		t.Fatal("missing configured server")
-	}
-	if server.AccountImportToken != "import-secret" {
-		t.Fatalf("account import token = %q", server.AccountImportToken)
-	}
-}
-
-func TestSRServerStatusSendsAdminToken(t *testing.T) {
+func TestSrBoxStatusReadsTheSweepCache(t *testing.T) {
 	t.Setenv("COLUMNS", "200")
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -436,14 +145,7 @@ func TestSRServerStatusSendsAdminToken(t *testing.T) {
 		}})
 	}))
 	defer serverHTTP.Close()
-	server := srServerConfig{
-		Name:       "team",
-		URL:        serverHTTP.URL,
-		AdminToken: "secret-token",
-	}
-	if err := defaultSRServerStore(store).save(srServerFile{Servers: []srServerConfig{server}}); err != nil {
-		t.Fatal(err)
-	}
+	boxesHere(t, config.Box{Name: "team", Address: serverHTTP.URL, AdminToken: "secret-token"})
 
 	var out bytes.Buffer
 	runner := srRunner{
@@ -452,7 +154,7 @@ func TestSRServerStatusSendsAdminToken(t *testing.T) {
 		errOut: &out,
 		client: serverHTTP.Client(),
 	}
-	if err := runner.run(context.Background(), []string{"server", "status", "team"}); err != nil {
+	if err := runner.run(context.Background(), []string{"box", "status", "team"}); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), "acct@example.com") {
@@ -465,7 +167,7 @@ func TestSRServerStatusSendsAdminToken(t *testing.T) {
 
 // Upstream's TestRemoteSingleAccountStatusChecksLiveUsage, adapted: in this
 // fork `sr status <account>` on a remote reads the daemon's shared sweep cache
-// with no ?refresh=1 (PATCHES §44, as in TestSRServerStatusSendsAdminToken).
+// with no ?refresh=1 (PATCHES §44, as in TestSrBoxStatusReadsTheSweepCache).
 func TestRemoteSingleAccountStatusReadsTheSweepCache(t *testing.T) {
 	serverHTTP := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if req.URL.Path != "/_subrouter/usage-status" || req.URL.RawQuery != "" {
@@ -487,298 +189,6 @@ func TestRemoteSingleAccountStatusReadsTheSweepCache(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "acct@example.com") || !strings.Contains(out.String(), "80%") {
 		t.Fatalf("single-account status failed to show the account's quota: %s", out.String())
-	}
-}
-
-func TestSRServerAddPreservesExistingAdminTokenWhenUpdatingMetadata(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	unlockRemoteGateForTest(t)
-	store := accounts.DefaultCodexStore()
-
-	var out bytes.Buffer
-	runner := srRunner{store: store, out: &out, errOut: &out}
-	if err := runner.run(context.Background(), []string{
-		"server", "add", "team",
-		"--url", "http://100.64.0.1:31415",
-		"--admin-token", "secret-token",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := runner.run(context.Background(), []string{
-		"server", "add", "team",
-		"--url", "http://100.64.0.2:31415",
-		"--gcp-instance", "subrouter-team",
-		"--gcp-zone", "us-south1-a",
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	server, ok, err := defaultSRServerStore(store).find("team")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !ok {
-		t.Fatal("missing configured server")
-	}
-	if server.URL != "http://100.64.0.2:31415" {
-		t.Fatalf("url = %q", server.URL)
-	}
-	if server.AdminToken != "secret-token" {
-		t.Fatalf("admin token = %q", server.AdminToken)
-	}
-}
-
-func TestSRServerAddAllowsURLOnlyServer(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	unlockRemoteGateForTest(t)
-	store := accounts.DefaultCodexStore()
-
-	var out bytes.Buffer
-	runner := srRunner{store: store, out: &out, errOut: &out}
-	if err := runner.run(context.Background(), []string{
-		"server", "add", "team",
-		"--url", "http://100.64.0.1:31415",
-		"--default",
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	file, err := defaultSRServerStore(store).load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if file.Default != "team" {
-		t.Fatalf("default = %q, want team", file.Default)
-	}
-	server, ok := file.find("team")
-	if !ok {
-		t.Fatal("missing team server")
-	}
-	if server.GCPInstance != "" || server.GCPZone != "" {
-		t.Fatalf("unexpected GCP metadata: %+v", server)
-	}
-}
-
-func TestSRServerUseSetsExplicitDefault(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	unlockRemoteGateForTest(t)
-	t.Setenv("CODEX_HOME", filepath.Join(home, "codex-home"))
-	store := accounts.DefaultCodexStore()
-
-	var out bytes.Buffer
-	runner := srRunner{store: store, out: &out, errOut: &out}
-	if err := runner.run(context.Background(), []string{
-		"server", "add", "community",
-		"--url", "http://100.64.0.1:31415",
-		"--gcp-instance", "subrouter-community",
-		"--gcp-zone", "us-central1-a",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := runner.run(context.Background(), []string{"server", "use", "community"}); err != nil {
-		t.Fatal(err)
-	}
-
-	file, err := defaultSRServerStore(store).load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if file.Default != "community" {
-		t.Fatalf("default = %q, want community", file.Default)
-	}
-	configBody, err := os.ReadFile(filepath.Join(home, "codex-home", "config.toml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{
-		`openai_base_url = "http://127.0.0.1:31415/v1"`,
-		`chatgpt_base_url = "http://127.0.0.1:31415/backend-api"`,
-		`experimental_realtime_ws_base_url = "http://127.0.0.1:31415/v1/live"`,
-		`experimental_realtime_webrtc_call_base_url = "http://127.0.0.1:31415/v1"`,
-	} {
-		if !strings.Contains(string(configBody), want) {
-			t.Fatalf("missing %q in config:\n%s", want, string(configBody))
-		}
-	}
-	if strings.Contains(string(configBody), "100.64.0.1") {
-		t.Fatalf("durable config retained a one-time remote plaintext pin:\n%s", string(configBody))
-	}
-	out.Reset()
-	if err := runner.run(context.Background(), []string{"server", "list"}); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(out.String(), "(default)") {
-		t.Fatalf("list did not mark default:\n%s", out.String())
-	}
-}
-
-func TestSRServerUseLocalClearsDefaultAndWritesLocalCodexConfig(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	unlockRemoteGateForTest(t)
-	t.Setenv("CODEX_HOME", filepath.Join(home, "codex-home"))
-	store := accounts.DefaultCodexStore()
-	serverStore := defaultSRServerStore(store)
-	cloudConfigPath, err := broker.DefaultConfigPath()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := broker.SaveConfig(cloudConfigPath, broker.Config{
-		BaseURL: "https://cmux.com", AccessToken: "access", RefreshToken: "refresh",
-		TeamID: "team", CredentialSource: broker.CredentialSourceHosted,
-		HostedURL: "https://sr.cmux.dev",
-		TenantKey: "srt_0123456789abcdef0123456789abcdef",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := serverStore.save(srServerFile{
-		Default: "team",
-		Servers: []srServerConfig{{
-			Name: "team",
-			URL:  "http://100.64.0.1:31415",
-		}},
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	var out bytes.Buffer
-	runner := srRunner{program: "sr", store: store, out: &out, errOut: &out}
-	if err := runner.run(context.Background(), []string{"server", "use", "local"}); err != nil {
-		t.Fatal(err)
-	}
-	file, err := serverStore.load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if file.Default != "" {
-		t.Fatalf("default = %q, want local", file.Default)
-	}
-	configBody, err := os.ReadFile(filepath.Join(home, "codex-home", "config.toml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(configBody), `openai_base_url = "http://127.0.0.1:31415/v1"`) {
-		t.Fatalf("local config not written:\n%s", string(configBody))
-	}
-	cloudConfig, err := broker.LoadConfig(cloudConfigPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cloudConfig.EffectiveCredentialSource() != broker.CredentialSourceLocal {
-		t.Fatalf("credential source = %q, want local", cloudConfig.EffectiveCredentialSource())
-	}
-	if got := strings.Count(out.String(), "Credential storage: local"); got != 1 {
-		t.Fatalf("local storage selected %d times:\n%s", got, out.String())
-	}
-}
-
-func TestSRRemoteUseCMUXLocalSelectsSharedCredentialsWithLocalEgress(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	unlockRemoteGateForTest(t)
-	t.Setenv("CODEX_HOME", filepath.Join(home, "codex-home"))
-	store := accounts.DefaultCodexStore()
-	serverStore := defaultSRServerStore(store)
-	cloudConfigPath, err := broker.DefaultConfigPath()
-	if err != nil {
-		t.Fatal(err)
-	}
-	tenantKey := "srt_0123456789abcdef0123456789abcdef"
-	if err := broker.SaveConfig(cloudConfigPath, broker.Config{
-		BaseURL: "https://cmux.com", AccessToken: "access", RefreshToken: "refresh",
-		TeamID: "team", TeamName: "Acme",
-		CredentialSource: broker.CredentialSourceHosted,
-		HostedURL:        "https://sr.cmux.dev",
-		TenantKey:        tenantKey,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := serverStore.save(srServerFile{
-		Default: "cmux",
-		Servers: []srServerConfig{{
-			Name: "cmux", URL: "https://sr.cmux.dev", TenantKey: tenantKey,
-		}},
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	var output bytes.Buffer
-	runner := srRunner{
-		program: "sr", store: store, out: &output, errOut: &output,
-	}
-	if err := runner.run(
-		context.Background(),
-		[]string{"remote", "use", "cmux-local"},
-	); err != nil {
-		t.Fatal(err)
-	}
-	config, err := broker.LoadConfig(cloudConfigPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !config.TeamModeReady() {
-		t.Fatalf("local-egress config is not ready: %#v", config)
-	}
-	file, err := serverStore.load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if file.Default != "" {
-		t.Fatalf("server default = %q, want local daemon", file.Default)
-	}
-	codexConfig, err := os.ReadFile(
-		filepath.Join(home, "codex-home", "config.toml"),
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(
-		string(codexConfig),
-		`openai_base_url = "http://127.0.0.1:31415/v1"`,
-	) {
-		t.Fatalf("Codex did not route through the local daemon:\n%s", codexConfig)
-	}
-	output.Reset()
-	if err := runner.run(
-		context.Background(),
-		[]string{"remote", "current"},
-	); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(output.String(), "cmux-local") {
-		t.Fatalf("current remote = %q", output.String())
-	}
-	output.Reset()
-	if err := runner.run(
-		context.Background(),
-		[]string{"remote", "list"},
-	); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(output.String(), "cmux-local") ||
-		!strings.Contains(output.String(), "cmux-local\thttp://127.0.0.1:31415\t(default)") {
-		t.Fatalf("remote list = %q", output.String())
-	}
-}
-
-func TestBuiltInCMUXRemoteUsesCanonicalProductionHostname(t *testing.T) {
-	t.Setenv("SUBROUTER_CLOUD_CONFIG", filepath.Join(t.TempDir(), "missing.json"))
-	var output bytes.Buffer
-	runner := srRunner{
-		program: "sr", store: accounts.CodexStore{Dir: t.TempDir()},
-		out: &output, errOut: &output,
-	}
-	if err := runner.remoteList(defaultSRServerStore(runner.store)); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(output.String(), "cmux\thttps://sr.cmux.com\t(login required)") {
-		t.Fatalf("remote list = %q", output.String())
-	}
-	if strings.Contains(output.String(), "https://sr.cmux.dev") {
-		t.Fatalf("deprecated hostname is still canonical: %q", output.String())
 	}
 }
 
@@ -807,16 +217,8 @@ func TestSRAddUsesDefaultRemoteServer(t *testing.T) {
 		_, _ = io.WriteString(w, `{"ok":true}`)
 	}))
 	defer remote.Close()
-	if err := defaultSRServerStore(store).save(srServerFile{
-		Default: "team",
-		Servers: []srServerConfig{{
-			Name:       "team",
-			URL:        remote.URL,
-			AdminToken: "import-secret",
-		}},
-	}); err != nil {
-		t.Fatal(err)
-	}
+	boxesHere(t, config.Box{Name: "team", Address: remote.URL, AdminToken: "import-secret"})
+	t.Setenv("SUBROUTER_CODEX_SERVER", "team")
 
 	var out bytes.Buffer
 	fake := &recordingSRCommandRunner{loginAuth: testCodexAuth("fresh@example.com", "acct_fresh")}
@@ -853,11 +255,11 @@ func TestSRAddUsesExplicitRemoteServerWhileTeamStorageIsActive(t *testing.T) {
 	}
 	var methods []string
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		methods = append(methods, req.Method)
 		if req.URL.Path != serverAccountImportPath {
 			http.NotFound(w, req)
 			return
 		}
+		methods = append(methods, req.Method)
 		if got := req.Header.Get("Authorization"); got != "Bearer import-secret" {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
@@ -867,15 +269,7 @@ func TestSRAddUsesExplicitRemoteServerWhileTeamStorageIsActive(t *testing.T) {
 	defer remote.Close()
 
 	store := accounts.DefaultCodexStore()
-	if err := defaultSRServerStore(store).save(srServerFile{
-		Servers: []srServerConfig{{
-			Name:               "gcp-staging",
-			URL:                remote.URL,
-			AccountImportToken: "import-secret",
-		}},
-	}); err != nil {
-		t.Fatal(err)
-	}
+	boxesHere(t, config.Box{Name: "gcp-staging", Address: remote.URL, AdminToken: "import-secret"})
 
 	var out bytes.Buffer
 	fake := &recordingSRCommandRunner{loginAuth: testCodexAuth("fresh@example.com", "acct_fresh")}
@@ -923,16 +317,8 @@ func TestSRListUsesDefaultRemoteServer(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := defaultSRServerStore(store).save(srServerFile{
-		Default: "team",
-		Servers: []srServerConfig{{
-			Name:       "team",
-			URL:        serverHTTP.URL,
-			AdminToken: "secret-token",
-		}},
-	}); err != nil {
-		t.Fatal(err)
-	}
+	boxesHere(t, config.Box{Name: "team", Address: serverHTTP.URL, AdminToken: "secret-token"})
+	t.Setenv("SUBROUTER_CODEX_SERVER", "team")
 
 	var out bytes.Buffer
 	runner := srRunner{
@@ -976,15 +362,8 @@ func TestSRPickFailsWhenDefaultRemoteServerLacksUsageStatus(t *testing.T) {
 		http.Error(w, "not found", http.StatusNotFound)
 	}))
 	defer serverHTTP.Close()
-	if err := defaultSRServerStore(store).save(srServerFile{
-		Default: "team",
-		Servers: []srServerConfig{{
-			Name: "team",
-			URL:  serverHTTP.URL,
-		}},
-	}); err != nil {
-		t.Fatal(err)
-	}
+	boxesHere(t, config.Box{Name: "team", Address: serverHTTP.URL, AdminToken: "box-token"})
+	t.Setenv("SUBROUTER_CODEX_SERVER", "team")
 
 	runner := srRunner{
 		program: "sr",
@@ -1012,15 +391,8 @@ func TestSRServerEnvLocalKeepsCommandsLocal(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := defaultSRServerStore(store).save(srServerFile{
-		Default: "team",
-		Servers: []srServerConfig{{
-			Name: "team",
-			URL:  "http://100.64.0.1:31415",
-		}},
-	}); err != nil {
-		t.Fatal(err)
-	}
+	boxesHere(t, config.Box{Name: "team", Address: "http://100.64.0.1:31415", AdminToken: "box-token"})
+	t.Setenv("SUBROUTER_CODEX_SERVER", "team")
 
 	var out bytes.Buffer
 	runner := srRunner{
@@ -1049,15 +421,8 @@ func TestSRServerGenericEnvSelectsNamedServer(t *testing.T) {
 	t.Setenv("SUBROUTER_SERVER", "team")
 	t.Setenv("SUBROUTER_CODEX_SERVER", "local")
 	store := accounts.DefaultCodexStore()
-	if err := defaultSRServerStore(store).save(srServerFile{
-		Default: "other",
-		Servers: []srServerConfig{
-			{Name: "team", URL: "http://team.example:31415"},
-			{Name: "other", URL: "http://other.example:31415"},
-		},
-	}); err != nil {
-		t.Fatal(err)
-	}
+	boxesHere(t, config.Box{Name: "team", Address: "http://team.example:31415", AdminToken: "box-token"}, config.Box{Name: "other", Address: "http://other.example:31415", AdminToken: "box-token"})
+	t.Setenv("SUBROUTER_CODEX_SERVER", "other")
 
 	runner := srRunner{store: store}
 	server, ok, err := runner.selectedRemoteServer()
@@ -1078,15 +443,8 @@ func TestSRSwitchDoesNotMutateLocalWhenDefaultRemoteServerSelected(t *testing.T)
 	if err := accounts.WriteActiveCodexAuth(localAuth); err != nil {
 		t.Fatal(err)
 	}
-	if err := defaultSRServerStore(store).save(srServerFile{
-		Default: "team",
-		Servers: []srServerConfig{{
-			Name: "team",
-			URL:  "http://100.64.0.1:31415",
-		}},
-	}); err != nil {
-		t.Fatal(err)
-	}
+	boxesHere(t, config.Box{Name: "team", Address: "http://100.64.0.1:31415", AdminToken: "box-token"})
+	t.Setenv("SUBROUTER_CODEX_SERVER", "team")
 
 	var out bytes.Buffer
 	runner := srRunner{program: "sr", store: store, out: &out, errOut: &out}
@@ -1208,40 +566,6 @@ func TestUsageRowsFromServerUsageStatusesPreservesProviderProbe(t *testing.T) {
 	}
 }
 
-func TestSRServerRenameUpdatesDefault(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	unlockRemoteGateForTest(t)
-	store := accounts.DefaultCodexStore()
-
-	var out bytes.Buffer
-	runner := srRunner{program: "sr", store: store, out: &out, errOut: &out}
-	if err := runner.run(context.Background(), []string{
-		"server", "add", "community",
-		"--url", "http://100.64.0.1:31415",
-		"--default",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := runner.run(context.Background(), []string{"server", "rename", "community", "team"}); err != nil {
-		t.Fatal(err)
-	}
-
-	file, err := defaultSRServerStore(store).load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if file.Default != "team" {
-		t.Fatalf("default = %q, want team", file.Default)
-	}
-	if _, ok := file.find("community"); ok {
-		t.Fatal("old server name still exists")
-	}
-	if _, ok := file.find("team"); !ok {
-		t.Fatal("new server name missing")
-	}
-}
-
 func TestSRServerLoginUploadsFreshAuthAndRestoresLocalChain(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -1276,7 +600,7 @@ func TestSRServerLoginUploadsFreshAuthAndRestoresLocalChain(t *testing.T) {
 			http.Error(w, "unexpected path", http.StatusNotFound)
 			return
 		}
-		if got := req.Header.Get("Authorization"); got != "Bearer scoped-import-secret" {
+		if got := req.Header.Get("Authorization"); got != "Bearer box-secret" {
 			t.Error("Authorization header did not match the expected protected import credential")
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
@@ -1318,16 +642,9 @@ func TestSRServerLoginUploadsFreshAuthAndRestoresLocalChain(t *testing.T) {
 	var out bytes.Buffer
 	fake := &recordingSRCommandRunner{loginAuth: freshServer}
 	runner := srRunner{store: store, in: strings.NewReader(""), out: &out, errOut: &out, cmd: fake, client: server.Client()}
-	if err := runner.run(context.Background(), []string{
-		"server", "add", "community",
-		"--url", server.URL,
-		"--admin-token", "admin-secret",
-		"--account-import-token", "scoped-import-secret",
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := runner.run(context.Background(), []string{"server", "login", "community", "--device-auth"}); err != nil {
+	boxesHere(t, config.Box{Name: "community", Address: server.URL, AdminToken: "box-secret"})
+	t.Setenv("SUBROUTER_CODEX_SERVER", "community")
+	if err := runner.run(context.Background(), []string{"codex", "add", "--device-auth"}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1413,11 +730,7 @@ func TestSRServerLoginRejectsUnexpectedEmailWithoutUpload(t *testing.T) {
 	var out bytes.Buffer
 	fake := &recordingSRCommandRunner{loginAuth: wrongLogin}
 	runner := srRunner{store: store, in: strings.NewReader(""), out: &out, errOut: &out, cmd: fake, client: remote.Client()}
-	server := srServerConfig{
-		Name:       "community",
-		URL:        remote.URL,
-		AdminToken: "import-secret",
-	}
+	server := srServerConfig{Name: "community", URL: remote.URL, AccountImportToken: "import-secret"}
 
 	err := runner.serverLoginOne(context.Background(), server, true, codexLoginPin{email: "alice@example.com", typed: true})
 	if err == nil || !strings.Contains(err.Error(), "expected alice@example.com") {
@@ -1443,423 +756,11 @@ func TestSRServerLoginRejectsUnexpectedEmailWithoutUpload(t *testing.T) {
 	}
 }
 
-func TestSRServerSyncUploadsMissingLocalOAuthOnly(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	unlockRemoteGateForTest(t)
-	store := accounts.DefaultCodexStore()
-
-	active := testCodexAuth("active@example.com", "acct_active")
-	alice := testCodexAuth("alice@example.com", "acct_alice")
-	bob := testCodexAuth("bob@example.com", "acct_bob")
-	if err := accounts.WriteActiveCodexAuth(active); err != nil {
-		t.Fatal(err)
-	}
-	for _, item := range []struct {
-		email string
-		auth  accounts.CodexAuthFile
-	}{
-		{"alice@example.com", alice},
-		{"bob@example.com", bob},
-	} {
-		if err := store.SaveStored(accounts.StoredCodexAccount{
-			Email:   item.email,
-			AddedAt: time.Now().UTC().Format(time.RFC3339),
-			Auth:    item.auth,
-		}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, _, err := store.AddAPIKey("paid", "sk-test-paid"); err != nil {
-		t.Fatal(err)
-	}
-
-	var out bytes.Buffer
-	fake := &recordingSRCommandRunner{loginAuths: []accounts.CodexAuthFile{alice}}
-	serverHTTP := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if req.URL.Path == serverAccountImportPath {
-			_, _ = io.WriteString(w, `{"ok":true}`)
-			return
-		}
-		if req.URL.Path != "/_subrouter/account-status" || req.Method != http.MethodGet {
-			http.Error(w, "unexpected request", http.StatusNotFound)
-			return
-		}
-		_ = json.NewEncoder(w).Encode([]remoteServerAccountStatus{
-			{ID: "bob@example.com", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Email: "bob@example.com", AuthChecked: true, AuthValid: true},
-			{ID: "old@example.com", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Email: "old@example.com", AuthChecked: true, AuthValid: true},
-			{ID: "apikey:paid", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeAPIKey, Email: "apikey:paid"},
-		})
-	}))
-	defer serverHTTP.Close()
-	runner := srRunner{
-		store:  store,
-		in:     strings.NewReader(""),
-		out:    &out,
-		errOut: &out,
-		cmd:    fake,
-		client: serverHTTP.Client(),
-	}
-	if err := runner.run(context.Background(), []string{
-		"server", "add", "community",
-		"--url", serverHTTP.URL,
-		"--gcp-instance", "subrouter-community",
-		"--gcp-zone", "us-central1-a",
-		"--gcp-project", "example-project",
-		"--admin-token", "import-secret",
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := runner.run(context.Background(), []string{"server", "sync", "community", "--device-auth", "--yes"}); err != nil {
-		t.Fatal(err)
-	}
-
-	output := out.String()
-	for _, want := range []string{
-		"Missing on server:\n  alice@example.com",
-		"Already on server:\n  bob@example.com",
-		"Invalid on server: none",
-		"Server-only OAuth accounts:\n  old@example.com",
-		"Synced 1 server-owned OAuth account(s) to community",
-		// Each login says it as a Codex add does (PATCHES §136).
-		"\u2713 Added Codex account alice@example.com to server community.\n" +
-			"The new alice@example.com refresh token is stored on community, not kept as your local active login.\n",
-	} {
-		if !strings.Contains(output, want) {
-			t.Fatalf("output missing %q:\n%s", want, output)
-		}
-	}
-	// The lines every add ends with come once, after the summary, not once
-	// per login.
-	if want := "Synced 1 server-owned OAuth account(s) to community.\nYour own Codex login (~/.codex) was not touched.\nSee it with: subrouter status\n"; !strings.HasSuffix(output, want) {
-		t.Fatalf("output does not end with %q:\n%s", want, output)
-	}
-	if n := strings.Count(output, "See it with:"); n != 1 {
-		t.Fatalf("the closing lines came %d times:\n%s", n, output)
-	}
-	if fake.countCommand("codex", "login", "--device-auth") != 1 {
-		t.Fatalf("login command count mismatch: %#v", fake.commands)
-	}
-	for _, forbidden := range []string{"ssh", "scp", "gcloud"} {
-		if fake.hasCommandPrefix(forbidden) {
-			t.Fatalf("server sync must not execute %s: %#v", forbidden, fake.commands)
-		}
-	}
-	restored, ok, err := accounts.ReadActiveCodexAuth()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !ok || restored.Tokens.RefreshToken != active.Tokens.RefreshToken {
-		t.Fatalf("active auth was not restored")
-	}
-}
-
-func TestSRServerSyncURLOnlyServerFailsBeforeOAuthWithoutProtectedImportCredential(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	unlockRemoteGateForTest(t)
-	store := accounts.DefaultCodexStore()
-	active := testCodexAuth("active@example.com", "acct_active")
-	fresh := testCodexAuth("alice@example.com", "acct_alice_fresh")
-	if err := accounts.WriteActiveCodexAuth(active); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.SaveStored(accounts.StoredCodexAccount{
-		Email:   "alice@example.com",
-		AddedAt: time.Now().UTC().Format(time.RFC3339),
-		Auth:    testCodexAuth("alice@example.com", "acct_alice"),
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	var out bytes.Buffer
-	fake := &recordingSRCommandRunner{loginAuth: fresh}
-	serverHTTP := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if strings.HasSuffix(req.URL.Path, serverAccountImportPath) {
-			http.Error(w, "protected account import credential required", http.StatusUnauthorized)
-			return
-		}
-		_, _ = io.WriteString(w, `[]`)
-	}))
-	defer serverHTTP.Close()
-	runner := srRunner{
-		store:  store,
-		out:    &out,
-		errOut: &out,
-		cmd:    fake,
-		client: serverHTTP.Client(),
-	}
-	if err := runner.run(context.Background(), []string{
-		"server", "add", "team",
-		"--url", serverHTTP.URL,
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	err := runner.run(context.Background(), []string{"server", "sync", "team", "--yes"})
-	if err == nil || !strings.Contains(err.Error(), "no protected HTTP account-import credential") {
-		t.Fatalf("error = %v, want protected import credential failure", err)
-	}
-	if fake.hasCommandPrefix("codex", "login") {
-		t.Fatalf("OAuth started before account-import preflight: %#v", fake.commands)
-	}
-	for _, forbidden := range []string{"ssh", "scp", "gcloud"} {
-		if fake.hasCommandPrefix(forbidden) {
-			t.Fatalf("URL-only server must not execute %s: %#v", forbidden, fake.commands)
-		}
-	}
-	restored, ok, err := accounts.ReadActiveCodexAuth()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !ok || restored.Tokens.RefreshToken != active.Tokens.RefreshToken {
-		t.Fatalf("active auth was not restored")
-	}
-}
-
-func TestSRServerSyncDryRunDoesNotLogin(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	unlockRemoteGateForTest(t)
-	store := accounts.DefaultCodexStore()
-	if err := store.SaveStored(accounts.StoredCodexAccount{
-		Email:   "alice@example.com",
-		AddedAt: time.Now().UTC().Format(time.RFC3339),
-		Auth:    testCodexAuth("alice@example.com", "acct_alice"),
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	var out bytes.Buffer
-	fake := &recordingSRCommandRunner{}
-	serverHTTP := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if req.URL.Path == serverAccountImportPath {
-			_, _ = io.WriteString(w, `{"ok":true}`)
-			return
-		}
-		if req.URL.Path != "/_subrouter/account-status" {
-			http.Error(w, "unexpected path", http.StatusNotFound)
-			return
-		}
-		_, _ = io.WriteString(w, `[]`)
-	}))
-	defer serverHTTP.Close()
-	runner := srRunner{
-		store:  store,
-		out:    &out,
-		errOut: &out,
-		cmd:    fake,
-		client: serverHTTP.Client(),
-	}
-	if err := runner.run(context.Background(), []string{
-		"server", "add", "community",
-		"--url", serverHTTP.URL,
-		"--gcp-instance", "subrouter-community",
-		"--gcp-zone", "us-central1-a",
-		"--admin-token", "import-secret",
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := runner.run(context.Background(), []string{"server", "sync", "community", "--dry-run"}); err != nil {
-		t.Fatal(err)
-	}
-	if fake.hasCommandPrefix("codex") || fake.hasCommandPrefix("gcloud") {
-		t.Fatalf("dry-run ran commands: %#v", fake.commands)
-	}
-	if !strings.Contains(out.String(), "Would reauth on server:\n  alice@example.com") {
-		t.Fatalf("unexpected output:\n%s", out.String())
-	}
-}
-
-func TestSRServerSyncRetainsSelectedIDWhenDisplayEmailsMatch(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if req.URL.Path != "/_subrouter/account-status" {
-			t.Errorf("unexpected request: %s", req.URL.Path)
-			http.NotFound(w, req)
-			return
-		}
-		_ = json.NewEncoder(w).Encode([]remoteServerAccountStatus{
-			{ID: "codex-owner-personal", Email: "shared@example.com", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth},
-			{ID: "codex-owner-team", Email: "shared@example.com", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth},
-		})
-	}))
-	defer remote.Close()
-	store := accounts.CodexStore{Dir: t.TempDir()}
-	servers := defaultSRServerStore(store)
-	if err := servers.save(srServerFile{Servers: []srServerConfig{{Name: "team", URL: remote.URL}}}); err != nil {
-		t.Fatal(err)
-	}
-	var out bytes.Buffer
-	runner := srRunner{program: "sr", store: store, out: &out, errOut: &out, client: remote.Client()}
-	if err := runner.serverSync(t.Context(), servers, []string{"team", "--email", "codex-owner-team", "--dry-run"}); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.HasSuffix(out.String(), "Would reauth on server:\n  codex-owner-team\n") {
-		t.Fatalf("sync lost the selected workspace:\n%s", out.String())
-	}
-}
-
-func TestSRServerSyncPromptsForInvalidServerAccount(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	unlockRemoteGateForTest(t)
-	t.Setenv("FORCE_COLOR", "1")
-	store := accounts.DefaultCodexStore()
-	active := testCodexAuth("active@example.com", "acct_active")
-	invalidFresh := testCodexAuth("old@example.com", "acct_old_fresh")
-	if err := accounts.WriteActiveCodexAuth(active); err != nil {
-		t.Fatal(err)
-	}
-
-	var out bytes.Buffer
-	fake := &recordingSRCommandRunner{loginAuths: []accounts.CodexAuthFile{invalidFresh}}
-	serverHTTP := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if req.URL.Path == serverAccountImportPath {
-			_, _ = io.WriteString(w, `{"ok":true}`)
-			return
-		}
-		if req.URL.Path != "/_subrouter/account-status" {
-			http.Error(w, "unexpected path", http.StatusNotFound)
-			return
-		}
-		_ = json.NewEncoder(w).Encode([]remoteServerAccountStatus{{ID: "old@example.com", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Email: "old@example.com", AuthChecked: true, AuthValid: false, Error: "token refresh failed (401): refresh_token_reused"}})
-	}))
-	defer serverHTTP.Close()
-	runner := srRunner{
-		store:  store,
-		in:     strings.NewReader("yes\n"),
-		out:    &out,
-		errOut: &out,
-		cmd:    fake,
-		client: serverHTTP.Client(),
-	}
-	if err := runner.run(context.Background(), []string{
-		"server", "add", "community",
-		"--url", serverHTTP.URL,
-		"--gcp-instance", "subrouter-community",
-		"--gcp-zone", "us-central1-a",
-		"--admin-token", "import-secret",
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := runner.run(context.Background(), []string{"server", "sync", "community", "--device-auth"}); err != nil {
-		t.Fatal(err)
-	}
-	output := out.String()
-	for _, want := range []string{
-		"Invalid on server:\n  old@example.com: token refresh failed",
-		"Reauth 1 account(s) on server community?",
-		"Sign in as " + ansiBold + ansiMagenta + "old@example.com" + ansiReset + " for server community.",
-		"Synced 1 server-owned OAuth account(s) to community",
-	} {
-		if !strings.Contains(output, want) {
-			t.Fatalf("output missing %q:\n%s", want, output)
-		}
-	}
-	if fake.countCommand("codex", "login", "--device-auth") != 1 {
-		t.Fatalf("login command count mismatch: %#v", fake.commands)
-	}
-}
-
-func TestSRServerInstallUsesPublicInstallerAndSystemdCommand(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	unlockRemoteGateForTest(t)
-	t.Setenv("TAILSCALE_AUTH_KEY", "tailscale-auth-test-secret")
-	store := accounts.DefaultCodexStore()
-
-	var out bytes.Buffer
-	fake := &recordingSRCommandRunner{}
-	runner := srRunner{store: store, out: &out, errOut: &out, cmd: fake}
-	if err := runner.run(context.Background(), []string{
-		"server", "add", "community",
-		"--url", "http://100.64.0.1:31415",
-		"--gcp-instance", "subrouter-community",
-		"--gcp-zone", "us-central1-a",
-		"--gcp-project", "example-project",
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := runner.run(context.Background(), []string{"server", "install", "community", "--version", "0.1.2"}); err != nil {
-		t.Fatal(err)
-	}
-
-	if !fake.hasCommandPrefix("gcloud", "compute", "ssh", "subrouter-community") {
-		t.Fatalf("missing gcloud ssh install command: %#v", fake.commands)
-	}
-	if !strings.Contains(strings.Join(fake.commands[len(fake.commands)-1], " "), "--tunnel-through-iap") {
-		t.Fatalf("gcloud install did not require IAP: %#v", fake.commands)
-	}
-	joined := strings.Join(fake.commands[0], " ")
-	if strings.Contains(joined, "tailscale-auth-test-secret") {
-		t.Fatalf("tailscale auth key leaked into command: %s", joined)
-	}
-	installCommand := strings.Join(fake.commands[len(fake.commands)-1], " ")
-	for _, want := range []string{
-		publicInstallScriptURL,
-		"SUBROUTER_VERSION='0.1.2'",
-		"/usr/local/bin/sr install-systemd",
-		"until curl -fsS http://127.0.0.1:31415/_subrouter/health",
-		">/dev/null 2>&1",
-		"--admin-token-stdin",
-		"--account-import-token-stdin",
-	} {
-		if !strings.Contains(installCommand, want) {
-			t.Fatalf("install command missing %q:\n%s", want, installCommand)
-		}
-	}
-	for _, forbidden := range []string{
-		"tailscale", "tailscale_auth_key", "--accept-routes", "--accept-dns",
-	} {
-		if strings.Contains(installCommand, forbidden) {
-			t.Fatalf("install command still depends on %q:\n%s", forbidden, installCommand)
-		}
-	}
-	if !strings.Contains(out.String(), "Installed Subrouter server: community") {
-		t.Fatalf("missing install message:\n%s", out.String())
-	}
-	server, ok, err := defaultSRServerStore(store).find("community")
-	if err != nil || !ok {
-		t.Fatalf("installed server config = found:%v err:%v", ok, err)
-	}
-	if len(server.AdminToken) < 40 {
-		t.Fatalf("server install did not provision a strong remote control token")
-	}
-	if len(server.AccountImportToken) < 40 || server.AccountImportToken == server.AdminToken {
-		t.Fatal("server install did not provision a distinct strong account import token")
-	}
-	if strings.Contains(out.String(), server.AdminToken) {
-		t.Fatal("server install printed its remote control token")
-	}
-	if strings.Contains(installCommand, server.AdminToken) {
-		t.Fatal("server install exposed its remote control token in process arguments")
-	}
-	if strings.Contains(out.String(), server.AccountImportToken) || strings.Contains(installCommand, server.AccountImportToken) {
-		t.Fatal("server install exposed its account import token")
-	}
-}
-
 func TestSRServerLoginPreflightFailureDoesNotStartOAuth(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	unlockRemoteGateForTest(t)
 	store := accounts.DefaultCodexStore()
-	serverStore := defaultSRServerStore(store)
-	if err := serverStore.save(srServerFile{
-		Default: "team",
-		Servers: []srServerConfig{{
-			Name:       "team",
-			URL:        "http://127.0.0.1:31415",
-			AdminToken: "import-secret",
-		}},
-	}); err != nil {
-		t.Fatal(err)
-	}
 
 	fake := &recordingSRCommandRunner{loginAuth: testCodexAuth("fresh@example.com", "fresh-refresh")}
 	var out bytes.Buffer
@@ -1867,10 +768,8 @@ func TestSRServerLoginPreflightFailureDoesNotStartOAuth(t *testing.T) {
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)
 	}))
 	defer serverHTTP.Close()
-	configured := srServerFile{Default: "team", Servers: []srServerConfig{{Name: "team", URL: serverHTTP.URL, AdminToken: "import-secret"}}}
-	if err := serverStore.save(configured); err != nil {
-		t.Fatal(err)
-	}
+	boxesHere(t, config.Box{Name: "team", Address: serverHTTP.URL, AdminToken: "import-secret"})
+	t.Setenv("SUBROUTER_CODEX_SERVER", "team")
 	runner := srRunner{
 		program: "sr",
 		store:   store,
@@ -2071,7 +970,7 @@ func TestParallelServerLoginSerializesAndPreservesLocalAuth(t *testing.T) {
 		_, _ = io.WriteString(w, `{"ok":true}`)
 	}))
 	defer remote.Close()
-	server := srServerConfig{Name: "team", URL: remote.URL, AdminToken: "import-secret"}
+	server := srServerConfig{Name: "team", URL: remote.URL, AccountImportToken: "import-secret"}
 
 	var outA bytes.Buffer
 	outB := &signalingWriter{marker: "Another sr add/login is in progress; waiting...", seen: make(chan struct{})}

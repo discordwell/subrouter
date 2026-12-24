@@ -51,24 +51,7 @@ func TestAccountImportProviderPreflightRejectsAnOlderServerBeforeOAuth(t *testin
 	}
 }
 
-func TestAccountImportPreflightExplainsAMissingCredential(t *testing.T) {
-	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		http.Error(w, "protected account import credential required", http.StatusUnauthorized)
-	}))
-	defer remote.Close()
-
-	var out bytes.Buffer
-	runner := srRunner{program: "sr", out: &out, errOut: &out, client: remote.Client()}
-	err := runner.ensureServerAccountImportAvailable(
-		context.Background(),
-		srServerConfig{Name: "mac-mini", URL: remote.URL},
-	)
-	if err == nil || !strings.Contains(err.Error(), "has no protected HTTP account-import credential") {
-		t.Fatalf("error = %v, want the missing-credential guidance", err)
-	}
-}
-
-func TestAccountImportPreflightExplainsARejectedCredential(t *testing.T) {
+func TestAccountImportPreflightSaysThatItIsRefused(t *testing.T) {
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "protected account import credential required", http.StatusUnauthorized)
 	}))
@@ -80,7 +63,7 @@ func TestAccountImportPreflightExplainsARejectedCredential(t *testing.T) {
 		context.Background(),
 		srServerConfig{Name: "mac-mini", URL: remote.URL, AccountImportToken: "stale"},
 	)
-	if err == nil || !strings.Contains(err.Error(), "rejected its protected HTTP account-import credential") {
-		t.Fatalf("error = %v, want the rotation guidance", err)
+	if err == nil || !strings.Contains(err.Error(), "mac-mini refuses an account import from here: 401") || strings.Contains(err.Error(), "stale") {
+		t.Fatalf("error = %v, want the refusal", err)
 	}
 }

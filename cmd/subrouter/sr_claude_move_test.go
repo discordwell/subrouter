@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -364,36 +365,29 @@ func TestMoveKeepsACredentialReplacedDuringItAndDeletesTheServersCopy(t *testing
 	m.requireLocalProfile("work")
 }
 
-// The box's account delete also removes a stored Codex account its selector
-// matches, loosely. When the box lists one the name could match, the move
-// keeps the replaced credential here and leaves the box's copy, saying so,
-// rather than delete an account it was never asked to touch. The move that it
-// says to run then sends the live copy here. It used to find its login on the
-// box by name, and remove the live copy.
-func TestMoveDoesNotSendADeleteThatCouldTakeACodexAccount(t *testing.T) {
+// The delete names its provider, so a Codex account of the box that the name
+// could match stays. The move that the refusal says to run then sends the live
+// copy here. It used to find its login on the box by name, and remove the live
+// copy.
+func TestTheDeleteOfAReplacedCopyTakesNoCodexAccount(t *testing.T) {
 	m := newGrammarMachine(t, true, "home")
 	m.addOAuthProfile("work")
 	endpoint := newFakeClaudeTokenEndpoint()
 	box := m.boxes["home"]
+	box.plantCodex(t, "codex-owner-0123abcd", "work@example.com")
 	armBox(box, func(b *grammarBox) {
-		b.others = []remoteServerAccount{{
-			ID: "codex-owner-0123abcd", Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth,
-			Email: "work@example.com", Label: "work@example.com",
-		}}
 		b.onImport = func() {
 			access, refresh, _ := endpoint.rotate("sk-ant-ort01-oauth-refresh")
 			writeCredentialAsClaudeCode(t, "work", access, refresh, time.Now().Add(time.Hour))
 		}
 	})
 	out, err := m.run("sr", "claude", "move", "work")
-	if err == nil || !strings.Contains(err.Error(), "local copy was KEPT") ||
-		!strings.Contains(err.Error(), "home still holds the copy it was sent") ||
-		!strings.Contains(err.Error(), "sr claude move work home") ||
-		!strings.Contains(err.Error(), "codex-owner-0123abcd") {
-		t.Fatalf("move with a delete that could widen: %v\n%s", err, out)
+	if err == nil || !strings.Contains(err.Error(), "local copy was KEPT") || !strings.Contains(err.Error(), "was deleted from it") ||
+		!strings.Contains(err.Error(), "sr claude move work home") {
+		t.Fatalf("move with the credential replaced under it: %v\n%s", err, out)
 	}
-	if box.sawMethod(http.MethodDelete, "/_subrouter/accounts") {
-		t.Fatal("the move sent a delete the box could have applied to its Codex account")
+	if _, held := box.holds("work"); held || !slices.Equal(box.codexKeys(t), []string{"codex-owner-0123abcd"}) {
+		t.Fatalf("the box holds the spent copy: %v, and the Codex accounts %v", held, box.codexKeys(t))
 	}
 	credential, ok := m.localCredential("work")
 	if !ok || credential.RefreshToken == "" || endpoint.spent(credential.RefreshToken) {

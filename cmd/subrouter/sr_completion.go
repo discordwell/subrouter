@@ -404,20 +404,14 @@ func shownWordsAfter(prefix string) []string {
 	return words
 }
 
-// completionServerNames is the configured servers, read from servers.json
-// without the legacy store migration, and none without remote.key (PATCHES
-// 17).
-func completionServerNames() []string {
-	if !remoteUnlocked() {
-		return nil
-	}
-	file, err := defaultSRServerStore(accounts.DefaultCodexStoreForReadOnlyInspection()).load()
-	if err != nil {
-		return nil
-	}
-	names := make([]string, 0, len(file.Servers))
-	for _, server := range file.Servers {
-		names = append(names, server.Name)
+// completionServerNames is the boxes that this machine's daemon knows, when it answers in time, and none without remote.key
+// (PATCHES 17).
+func completionServerNames() (names []string) {
+	ctx, cancel := context.WithTimeout(context.Background(), completionDaemonBudget)
+	defer cancel()
+	boxes, _ := srRunner{}.boxes(ctx)
+	for _, box := range boxes {
+		names = append(names, box.Name)
 	}
 	return names
 }
@@ -518,11 +512,7 @@ func daemonAccountNames(ctx context.Context) (claude, codex []string) {
 // its stored key. A daemon from before the route answers 404, and nothing is
 // added.
 func daemonPeerAccountNames(ctx context.Context) (claude, codex []string) {
-	var listed []proxy.PeerAccountName
-	if !daemonGet(ctx, proxy.PeerAccountNamesPath, &listed) {
-		return nil, nil
-	}
-	for _, account := range listed {
+	for _, account := range peerAccountNames(ctx) {
 		switch account.Provider {
 		case accounts.ProviderClaude:
 			claude = append(claude, account.Name)
@@ -531,6 +521,13 @@ func daemonPeerAccountNames(ctx context.Context) (claude, codex []string) {
 		}
 	}
 	return claude, codex
+}
+
+func peerAccountNames(ctx context.Context) (listed []proxy.PeerAccountName) {
+	if !daemonGet(ctx, proxy.PeerAccountNamesPath, &listed) {
+		return nil
+	}
+	return listed
 }
 
 // daemonGet decodes a GET of path on this machine's daemon, with no credential, into into. Any failure, a daemon address off loopback,

@@ -51,7 +51,7 @@ func (r srRunner) pickClaudeProfile(ctx context.Context) error {
 }
 
 func (r srRunner) claudeUsageRowsForPick(ctx context.Context) ([]srUsageRow, error) {
-	if server, ok, err := r.defaultRemoteServer(); err != nil {
+	if server, ok, err := r.selectedRemoteServer(); err != nil {
 		return nil, err
 	} else if ok {
 		usage, available, err := r.fetchServerUsageStatuses(ctx, server)

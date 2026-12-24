@@ -153,6 +153,15 @@ func (w *worker) settingsReport() proxy.SettingsReport {
 	return report
 }
 
+// boxes are the machines that this one knows, as they stand now.
+func (w *worker) boxes() []config.Box {
+	if !w.fromFile {
+		return w.settings.Boxes
+	}
+	settings, _, _, _ := config.Now(storepath.StateDir())
+	return settings.Boxes
+}
+
 // withTurnsOf is accounts with the turns that now gives each of them, and without those of which nothing is said.
 func withTurnsOf(accounts, now map[string]config.Account) map[string]config.Account {
 	with := map[string]config.Account{}

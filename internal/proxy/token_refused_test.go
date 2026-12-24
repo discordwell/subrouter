@@ -135,7 +135,7 @@ func TestARefusalNamesTheBoxThatDoesNotTakeTheToken(t *testing.T) {
 	l.lasts()
 	want := func(turn string, got turnResult) {
 		t.Helper()
-		if got.status != http.StatusServiceUnavailable || !strings.Contains(got.body, `"b"`) || !strings.Contains(got.body, "sr peer add") {
+		if got.status != http.StatusServiceUnavailable || !strings.Contains(got.body, `"b"`) || !strings.Contains(got.body, "sr box add") {
 			t.Errorf("%s: %d %q\n%s", turn, got.status, got.body, l.logged())
 		}
 		for _, word := range []string{"revoked", "oauth", "expired", "unauthorized"} {
@@ -180,7 +180,7 @@ func TestAProvidersRefusalThroughABoxIsNotTheTokens(t *testing.T) {
 	})
 	for range 2 {
 		got := l.claude(t, l.home, "s1", nil)
-		if got.status != http.StatusServiceUnavailable || strings.Contains(got.body, "sr peer add") {
+		if got.status != http.StatusServiceUnavailable || strings.Contains(got.body, "sr box add") {
 			t.Errorf("%d %q", got.status, got.body)
 		}
 	}

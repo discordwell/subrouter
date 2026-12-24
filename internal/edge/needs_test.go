@@ -74,7 +74,7 @@ var needs = []Scenario{
 			mac.up()
 			holder := mac
 			if h.onBox {
-				holder = s.lab.machine("box", "SUBROUTER_AUTO_RESET=").box().joins()
+				holder = s.lab.machine("box", "SUBROUTER_AUTO_RESET=", "SUBROUTER_PUBLIC_ADMIN=1").box().joins()
 				holder.up()
 				mac.servedBy(false, true, holder)
 				mac.knows(holder)
@@ -112,7 +112,7 @@ var needs = []Scenario{
 	// The provider refuses a login in the middle of a turn. The line stands there at once, and what it says is all that it takes,
 	// at the laptop, also for an account of a box.
 	{"he-signs-in-as-the-last-line-says", virtual, func(s *Stage) {
-		mac, box := s.lab.machine("mac"), s.lab.machine("box").box().joins()
+		mac, box := s.lab.machine("mac"), s.lab.machine("box", "SUBROUTER_PUBLIC_ADMIN=1").box().joins()
 		mac.up()
 		box.up()
 		meadow := &Account{Name: "meadow", Week: 30, WeekRolls: hours(40)}

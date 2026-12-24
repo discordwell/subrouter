@@ -12,6 +12,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/broker"
+	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/storepath"
 )
 
@@ -72,10 +73,7 @@ func TestUsageViewsShowLocalAndServerTogether(t *testing.T) {
 
 	serveLocalPeerView(t, peerViewHandler(t, livePeer(t, "box", nil)))
 
-	servers := `{"servers":[{"name":"box","url":"https://203.0.113.7:31415","adminToken":"t"}],"default":"box"}`
-	if err := os.WriteFile(filepath.Join(codexDir, "servers.json"), []byte(servers), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	boxesHere(t, config.Box{Name: "box", Address: "https://203.0.113.7:31415", AdminToken: "t"})
 
 	// The credential source here is Legacy -- the default for a machine with no
 	// usable cloud.json, which is exactly the machine that lost its local view.

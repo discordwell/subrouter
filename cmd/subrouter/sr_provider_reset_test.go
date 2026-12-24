@@ -20,6 +20,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/proxy"
 )
 
@@ -819,6 +820,19 @@ func TestClaudeResetLostAnswerSaysMayHaveLanded(t *testing.T) {
 		t.Fatalf("lost codex answer: %v\n%s", err, got)
 	}
 
+	// Answered with success, and then cut: the codes were spent. A dry run spends nothing.
+	cut := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "400")
+		_, _ = io.WriteString(w, `{"reset":1,"results":[`)
+	}))
+	defer cut.Close()
+	for _, dryRun := range []bool{false, true} {
+		var lost *resetAnswerLostError
+		if _, err := (srRunner{}).resetRemoteRequest(t.Context(), srServerConfig{Name: "local", URL: cut.URL}, "codex@example.com", false, dryRun, 0); err == nil || errors.As(err, &lost) == dryRun {
+			t.Errorf("a cut answer, dry run %t: %v", dryRun, err)
+		}
+	}
+
 	if !resetRequestNeverSent(&net.OpError{Op: "dial", Err: errors.New("connection refused")}) || resetRequestNeverSent(io.ErrUnexpectedEOF) {
 		t.Fatal("a dial error is never sent; an EOF after sending may have landed")
 	}
@@ -987,9 +1001,8 @@ func TestCodexResetDryRun(t *testing.T) {
 }
 
 // The claim goes to the daemon that holds the account: this machine's when it
-// does, else the servers.json box that does (with its admin token). A box
-// seen only through the peer link has no admin path, and the command says so
-// without sending anything.
+// does, else the box that does, with its admin token. A box for turns alone
+// takes no command, and sr says so without sending anything.
 func TestProviderResetGoesToTheDaemonThatHoldsTheAccount(t *testing.T) {
 	t.Run("local", func(t *testing.T) {
 		local := &resetDaemonFake{t: t, statuses: claudeResetStatuses(), preview: claimablePreview(), claim: claimedResponse()}
@@ -997,8 +1010,7 @@ func TestProviderResetGoesToTheDaemonThatHoldsTheAccount(t *testing.T) {
 		unlockRemoteGateForTest(t)
 		boxStatuses := claudeResetStatuses()[1:] // the box has no "held"
 		box := &resetDaemonFake{t: t, token: "box-token", statuses: boxStatuses, preview: claimablePreview(), claim: claimedResponse()}
-		var scratch bytes.Buffer
-		addBoxServer(t, store, &scratch, box.serve(t).URL)
+		boxesHere(t, config.Box{Name: "box", Address: box.serve(t).URL, AdminToken: "box-token"})
 		if got, err := runReset(t, store, strings.NewReader(""), "claude", "reset", "held"); err != nil || len(local.claudeRequests()) != 1 || len(box.claudeRequests()) != 0 ||
 			strings.TrimSpace(got) != claimedLine("local") {
 			t.Fatalf("err %v, local %d, box %d\n%s", err, len(local.claudeRequests()), len(box.claudeRequests()), got)
@@ -1011,8 +1023,7 @@ func TestProviderResetGoesToTheDaemonThatHoldsTheAccount(t *testing.T) {
 		preview := claimablePreview()
 		box := &resetDaemonFake{t: t, token: "box-token", statuses: claudeResetStatuses(), preview: preview, claim: claimedResponse()}
 		boxServer := box.serve(t)
-		var scratch bytes.Buffer
-		addBoxServer(t, store, &scratch, boxServer.URL)
+		boxesHere(t, config.Box{Name: "box", Address: boxServer.URL, AdminToken: "box-token"})
 		got, err := runReset(t, store, strings.NewReader(""), "claude", "reset", "held")
 		if err != nil || len(box.claudeRequests()) != 1 || len(local.claudeRequests()) != 0 {
 			t.Fatalf("err %v, box %d, local %d\n%s", err, len(box.claudeRequests()), len(local.claudeRequests()), got)
@@ -1021,20 +1032,18 @@ func TestProviderResetGoesToTheDaemonThatHoldsTheAccount(t *testing.T) {
 			t.Fatalf("box request auth %q\n%s", box.claudeAuth[0], got)
 		}
 	})
-	t.Run("peer only", func(t *testing.T) {
-		body, _ := json.Marshal(claudeResetStatuses())
-		local := &resetDaemonFake{t: t, statuses: nil, peers: []proxy.PeerUsageView{{
-			Name: "home", URL: "https://203.0.113.7:31416", Reachable: true, AsOf: time.Now().UTC().Format(time.RFC3339), Accounts: body,
-		}}}
+	t.Run("a box for turns alone", func(t *testing.T) {
+		local := &resetDaemonFake{t: t, statuses: nil}
 		store := resetMachine(t, local)
 		unlockRemoteGateForTest(t)
-		useLocalPeerView(t)
+		box := &resetDaemonFake{t: t, token: "peer-token", statuses: claudeResetStatuses(), preview: claimablePreview(), claim: claimedResponse()}
+		boxesHere(t, config.Box{Name: "home", Address: box.serve(t).URL, Token: "peer-token"})
 		got, err := runReset(t, store, strings.NewReader(""), "claude", "reset", "held", "--confirm", "held", "--yes")
-		if err == nil || !strings.Contains(err.Error(), "only through its daemon's peer link") || !strings.Contains(err.Error(), "no admin path") {
-			t.Fatalf("peer-only account: %v\n%s", err, got)
+		if err == nil || !strings.Contains(err.Error(), "home gets no commands from here") || !strings.Contains(err.Error(), "sr box add home --admin-token-file") {
+			t.Fatalf("an account on a box for turns alone: %v\n%s", err, got)
 		}
-		if len(local.claudeRequests()) != 0 || local.peerViewReads != 1 {
-			t.Fatalf("peer-only: %d claude-reset requests, %d peer reads", len(local.claudeRequests()), local.peerViewReads)
+		if len(local.claudeRequests()) != 0 || len(box.claudeRequests()) != 0 {
+			t.Fatalf("a claim was sent: %d here, %d to the box", len(local.claudeRequests()), len(box.claudeRequests()))
 		}
 	})
 	// Names are unique only within one store: the same name on this machine
@@ -1044,8 +1053,7 @@ func TestProviderResetGoesToTheDaemonThatHoldsTheAccount(t *testing.T) {
 		store := resetMachine(t, local)
 		unlockRemoteGateForTest(t)
 		box := &resetDaemonFake{t: t, token: "box-token", statuses: claudeResetStatuses(), preview: claimablePreview(), claim: claimedResponse()}
-		var scratch bytes.Buffer
-		addBoxServer(t, store, &scratch, box.serve(t).URL)
+		boxesHere(t, config.Box{Name: "box", Address: box.serve(t).URL, AdminToken: "box-token"})
 		got, err := runReset(t, store, strings.NewReader(""), "claude", "reset", "held", "--confirm", "held", "--yes")
 		if err == nil || !strings.Contains(err.Error(), "is on this machine's daemon and also on box") || !strings.Contains(err.Error(), "--server local or --server <name>") {
 			t.Fatalf("collision: %v\n%s", err, got)
@@ -1079,8 +1087,7 @@ func TestProviderResetGoesToTheDaemonThatHoldsTheAccount(t *testing.T) {
 			t.Setenv("SUBROUTER_LOCAL_BASE_URL", local.URL+"/v1")
 			unlockRemoteGateForTest(t)
 			box := &resetDaemonFake{t: t, token: "box-token", statuses: claudeResetStatuses(), preview: claimablePreview(), claim: claimedResponse()}
-			var scratch bytes.Buffer
-			addBoxServer(t, store, &scratch, box.serve(t).URL)
+			boxesHere(t, config.Box{Name: "box", Address: box.serve(t).URL, AdminToken: "box-token"})
 			got, err := runReset(t, store, strings.NewReader(""), "claude", "reset", "held", "--confirm", "held", "--yes")
 			if err == nil || !strings.Contains(err.Error(), "this machine's daemon") || !strings.Contains(err.Error(), "nothing was sent") {
 				t.Fatalf("%s local daemon: %v\n%s", name, err, got)
@@ -1088,26 +1095,6 @@ func TestProviderResetGoesToTheDaemonThatHoldsTheAccount(t *testing.T) {
 			if n := len(box.claudeRequests()); n != 0 {
 				t.Fatalf("%s local daemon: fell through to the box (%d requests)", name, n)
 			}
-		}
-	})
-	// The peer link reaches a box whose servers.json address cannot be read:
-	// the message says why the direct read failed rather than "add it".
-	t.Run("peer only, servers.json box unreadable", func(t *testing.T) {
-		body, _ := json.Marshal(claudeResetStatuses())
-		local := &resetDaemonFake{t: t, statuses: nil, peers: []proxy.PeerUsageView{{
-			Name: "home", URL: "https://203.0.113.7:31416", Reachable: true, AsOf: time.Now().UTC().Format(time.RFC3339), Accounts: body,
-		}}}
-		store := resetMachine(t, local)
-		unlockRemoteGateForTest(t)
-		useLocalPeerView(t)
-		gone := httptest.NewServer(http.NotFoundHandler())
-		gone.Close()
-		var scratch bytes.Buffer
-		addBoxServer(t, store, &scratch, gone.URL)
-		got, err := runReset(t, store, strings.NewReader(""), "claude", "reset", "held")
-		if err == nil || !strings.Contains(err.Error(), "only through its daemon's peer link") ||
-			!strings.Contains(err.Error(), "servers.json lists box, which could not be read directly") || strings.Contains(err.Error(), "add it to servers.json") {
-			t.Fatalf("peer-only with an unreadable box: %v\n%s", err, got)
 		}
 	})
 	t.Run("nowhere", func(t *testing.T) {
@@ -1367,8 +1354,7 @@ func TestVerbFirstClaudeResetIsNeverRoutedAsACodexReset(t *testing.T) {
 	store := resetMachine(t, local)
 	unlockRemoteGateForTest(t)
 	box := &resetDaemonFake{t: t, token: "box-token", statuses: claudeResetStatuses(), preview: claimablePreview(), claim: claimedResponse()}
-	var scratch bytes.Buffer
-	addBoxServer(t, store, &scratch, box.serve(t).URL)
+	boxesHere(t, config.Box{Name: "box", Address: box.serve(t).URL, AdminToken: "box-token"})
 	t.Setenv("SUBROUTER_CODEX_SERVER", "box")
 	got, err := runReset(t, store, strings.NewReader(""), "reset", "claude", "held")
 	if err != nil || len(box.claudeRequests()) != 1 || strings.TrimSpace(got) != claimedLine("server box") {

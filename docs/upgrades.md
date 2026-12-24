@@ -8,9 +8,7 @@
 > worker. `ops/LAPTOP.md` has the steps and `ops/PATCHES.md` §69 the reasons.
 > `ops/deploy/lightsail/deploy-box.sh` deploys the Linux box.
 > Upstream's migration scripts, autoupdaters and release tools are not in this
-> fork (`ops/PATCHES.md` §158). Do not run `sr server install` against the
-> laptop or the box. It rewrites the plist or unit that this fork's deploy
-> scripts write, and replaces the binary they installed. The
+> fork (`ops/PATCHES.md` §158). The
 > [credential-origin rollback boundary](#credential-origin-rollback-boundary)
 > does apply here.
 

@@ -234,7 +234,7 @@ func TestADamagedListOfClaudeAccountsStopsNobody(t *testing.T) {
 		t.Parallel()
 		home, list, serve := start(t)
 		store := agentclaude.Store{Dir: filepath.Join(home, "state/codex")}
-		if err := store.MarkProfileMoving("meadow", "box"); err != nil {
+		if err := store.MarkProfileMoving("meadow", "box", ""); err != nil {
 			t.Fatal(err)
 		}
 		damageFile(t, list, "torn")

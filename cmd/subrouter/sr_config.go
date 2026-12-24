@@ -40,7 +40,7 @@ func (r srRunner) config(ctx context.Context, args []string) error {
 		fmt.Fprintln(r.out, configUsage)
 		return nil
 	case len(args) == 4 && args[0] == "set" && args[1] == "token" && args[2] == "--from":
-		token, err := r.readPeerToken(args[3])
+		token, err := r.readTokenFile(args[3])
 		if err != nil {
 			return err
 		}
@@ -59,16 +59,23 @@ func (r srRunner) config(ctx context.Context, args []string) error {
 
 // fetchSettings asks this machine's daemon what it runs with. available is false for a daemon from before the page. A variable,
 // so that no test of this package reaches the machine's own daemon.
-var fetchSettings = func(r srRunner, ctx context.Context) (report proxy.SettingsReport, available bool, err error) {
-	ctx, cancel := context.WithTimeout(ctx, lastFiguresBudget)
+// With ways, it asks each box by each way first.
+var fetchSettings = srRunner.daemonSettings
+
+func (r srRunner) daemonSettings(ctx context.Context, ways bool) (report proxy.SettingsReport, available bool, err error) {
+	budget, path := lastFiguresBudget, proxy.SettingsPath
+	if ways {
+		budget, path = waysBudget, path+"?ways=1"
+	}
+	ctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
-	available, err = r.daemonPage(ctx, proxy.SettingsPath, &report)
+	available, err = r.daemonPage(ctx, path, &report)
 	return report, available, err
 }
 
 func (r srRunner) showConfig(ctx context.Context) error {
 	stateDir := daemonFolder()
-	report, available, err := fetchSettings(r, ctx)
+	report, available, err := fetchSettings(r, ctx, true)
 	if err != nil || !available {
 		if !config.Exists(stateDir) {
 			if err == nil {
@@ -166,7 +173,7 @@ func configLines(settings config.Settings) (lines [][2]string) {
 
 // printSettingsNotes says under a table what is wrong with the settings of this machine, if anything is.
 func (r srRunner) printSettingsNotes(ctx context.Context) {
-	report, available, err := fetchSettings(r, ctx)
+	report, available, err := fetchSettings(r, ctx, true)
 	if err != nil || !available {
 		return // the table came from the same daemon, so it is one from before the page
 	}
@@ -198,7 +205,7 @@ func settingsNotes(report proxy.SettingsReport, program string) (lines []string)
 	if len(report.Waiting) > 0 {
 		lines = append(lines, fmt.Sprintf("Changed since the daemon started: %s. %s", strings.Join(report.Waiting, ", "), nextWorker(report, program)))
 	}
-	return lines
+	return append(lines, boxNotes(report)...)
 }
 
 const tokenGone = "config.json has no token any more, and that counts at once: every program on this machine gets turns without a token."
@@ -217,8 +224,8 @@ func nextWorker(report proxy.SettingsReport, program string) string {
 	return fmt.Sprintf("It counts with the next deploy, or at once and without a cut after `curl -sS -X POST --unix-socket %s http://supervisor/_subrouter/upgrade`.", report.Supervisor)
 }
 
-// changeConfig sets key, or with no value puts it back to its default.
-func (r srRunner) changeConfig(ctx context.Context, key string, value *string) error {
+// changeFile has change work on config.json, and begins one where nothing stands elsewhere. mends is what config.Change takes.
+func (r srRunner) changeFile(ctx context.Context, mends string, change func(*config.Settings) error) error {
 	stateDir := daemonFolder()
 	startsWeeks := false
 	if !config.Exists(stateDir) {
@@ -228,9 +235,17 @@ func (r srRunner) changeConfig(ctx context.Context, key string, value *string) e
 		}
 		startsWeeks = runs.StartCodexWeeks
 	}
-	if err := config.Change(stateDir, key, func(settings *config.Settings) error {
+	return config.Change(stateDir, mends, func(settings *config.Settings) error {
 		// On by default before the file and off by default in it: what this daemon does it goes on doing.
 		settings.StartCodexWeeks = settings.StartCodexWeeks || startsWeeks
+		return change(settings)
+	})
+}
+
+// changeConfig sets key, or with no value puts it back to its default.
+func (r srRunner) changeConfig(ctx context.Context, key string, value *string) error {
+	stateDir := daemonFolder()
+	if err := r.changeFile(ctx, key, func(settings *config.Settings) error {
 		before := *settings
 		if err := config.Set(settings, key, value); err != nil {
 			return err
@@ -239,7 +254,7 @@ func (r srRunner) changeConfig(ctx context.Context, key string, value *string) e
 	}); err != nil {
 		return err
 	}
-	report, _, _ := fetchSettings(r, ctx)
+	report, _, _ := fetchSettings(r, ctx, false)
 	when := nextWorker(report, r.programOrSubrouter())
 	switch {
 	case key == "turns" || strings.HasSuffix(key, ".turns"):
@@ -258,7 +273,7 @@ func (r srRunner) changeConfig(ctx context.Context, key string, value *string) e
 // mayBegin keeps a first config.json from switching off the settings from before: with the file, those count no more. It gives
 // what the daemon runs with.
 func (r srRunner) mayBegin(ctx context.Context) (config.Settings, error) {
-	report, available, err := fetchSettings(r, ctx)
+	report, available, err := fetchSettings(r, ctx, false)
 	switch {
 	case err != nil:
 		return report.Settings, fmt.Errorf("this machine has no config.json yet, and its daemon does not say what it runs with, which the file would replace: %w", err)

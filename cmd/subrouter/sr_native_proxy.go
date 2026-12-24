@@ -752,9 +752,7 @@ func (r srRunner) nativeProxyServer(ctx context.Context) (srServerConfig, bool, 
 			if !config.HostedReady() {
 				return srServerConfig{}, false, errors.New("hosted credential storage is incomplete; run 'sr login'")
 			}
-			return srServerConfig{
-				Name: "cmux", URL: strings.TrimRight(config.HostedURL, "/"), TenantKey: config.TenantKey,
-			}, true, nil
+			return hostedServer(config), true, nil
 		case broker.CredentialSourceLegacy:
 			server, remote, resolveErr := r.selectedRemoteServer()
 			if resolveErr != nil {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -246,14 +247,21 @@ func (old *oldSettings) readBoxes(stateDir string) {
 			}
 		}
 	} else if strings.TrimSpace(os.Getenv("SUBROUTER_REMOTE_POOL")) != "" {
-		old.unread = append(old.unread, "SUBROUTER_REMOTE_POOL is a box without a name: add it with sr peer add")
+		old.unread = append(old.unread, "SUBROUTER_REMOTE_POOL is a box without a name: add it with sr box add")
 	}
-	servers, err := defaultSRServerStore(accounts.DefaultCodexStoreForReadOnlyInspection()).load()
-	if err != nil {
+	var servers struct {
+		Servers []oldServer `json:"servers"`
+		Default string      `json:"default"`
+	}
+	body, err := os.ReadFile(filepath.Join(accounts.DefaultCodexStoreForReadOnlyInspection().StoreDir(), "servers.json"))
+	if err == nil {
+		err = json.Unmarshal(body, &servers)
+	}
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		old.unread = append(old.unread, "servers.json cannot be read") // the decoder's words can quote a token
 	}
 	for _, server := range servers.Servers {
-		if isBuiltInRemoteName(server.Name) || strings.TrimSpace(server.URL) == "" {
+		if isLocalServerName(server.Name) || strings.EqualFold(server.Name, hostedServerName) || strings.TrimSpace(server.URL) == "" {
 			continue
 		}
 		place := server.Name + " in servers.json"
@@ -321,8 +329,25 @@ func hostOf(address string) string {
 	return ""
 }
 
-// withoutPlace names what an entry of servers.json holds and the record of a box does not.
-func (s srServerConfig) withoutPlace() (names []string) {
+// oldServer is an entry of servers.json, where sr had the boxes that it gave commands to.
+type oldServer struct {
+	Name             string `json:"name"`
+	URL              string `json:"url"`
+	AdminToken       string `json:"adminToken"`
+	PublicURL        string `json:"publicUrl"`
+	Fingerprint      string `json:"fingerprint"`
+	PublicAdminToken string `json:"publicAdminToken"`
+
+	AccountImportToken string `json:"accountImportToken"`
+	ProxyToken         string `json:"proxyToken"`
+	TenantKey          string `json:"tenantKey"`
+	TailscaleNodeID    string `json:"tailscaleNodeID"`
+	SSHHost            string `json:"sshHost"`
+	GCPInstance        string `json:"gcpInstance"`
+}
+
+// withoutPlace names what an entry holds and the record of a box does not.
+func (s oldServer) withoutPlace() (names []string) {
 	for name, value := range map[string]string{"accountImportToken": s.AccountImportToken, "proxyToken": s.ProxyToken, "tenantKey": s.TenantKey,
 		"tailscaleNodeID": s.TailscaleNodeID, "sshHost": s.SSHHost, "gcpInstance": s.GCPInstance} {
 		if strings.TrimSpace(value) != "" {

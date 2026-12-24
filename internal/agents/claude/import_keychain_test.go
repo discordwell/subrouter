@@ -79,7 +79,7 @@ func TestAMarkedProfileRefusesARefreshBeforeAskingTheProvider(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.MarkProfileMoving("work", "box"); err != nil {
+	if err := store.MarkProfileMoving("work", "box", ""); err != nil {
 		t.Fatal(err)
 	}
 	profile, _ := store.FindProfile("work")

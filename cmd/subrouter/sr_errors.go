@@ -77,10 +77,6 @@ func (r srRunner) upstreamErrors(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	baseURL, err := serverControlBaseURL(ctx, server)
-	if err != nil {
-		return err
-	}
 	query := url.Values{"since": {opts.since}, "limit": {strconv.Itoa(opts.limit)}}
 	if opts.provider != "" {
 		query.Set("provider", opts.provider)
@@ -88,16 +84,7 @@ func (r srRunner) upstreamErrors(ctx context.Context, args []string) error {
 	if opts.account != "" {
 		query.Set("account", opts.account)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+proxy.ErrorEventsPath+"?"+query.Encode(), nil)
-	if err != nil {
-		return err
-	}
-	addServerAdminAuth(req, server)
-	secured, err := r.securedRequestClientForServer(server, baseURL, 15*time.Second)
-	if err != nil {
-		return err
-	}
-	res, err := secured.Do(req)
+	res, err := r.doServerAdmin(ctx, server, serverAdminCall{method: http.MethodGet, path: proxy.ErrorEventsPath + "?" + query.Encode(), timeout: 15 * time.Second})
 	if err != nil {
 		return err
 	}
@@ -137,7 +124,7 @@ func (r srRunner) errorsServer(ctx context.Context) (srServerConfig, error) {
 		if explicitLocalStateAuthority() {
 			return srServerConfig{}, unavailable
 		}
-		if server, ok, err := r.defaultRemoteServer(); err != nil || ok {
+		if server, ok, err := r.selectedRemoteServer(); err != nil || ok {
 			return server, err
 		}
 		// Upstream reaches the local daemon here only when its CLI routes

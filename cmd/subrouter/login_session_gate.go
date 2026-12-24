@@ -25,9 +25,9 @@ import (
 //     ask this machine's daemon, in any shell (sr_status_daemon.go). Bare sr
 //     prints the table here and not its prompt, since a switch is refused;
 //   - `sr list` and `sr trace`: Codex store files (on a legacy machine the
-//     selected server's list, over its pinned path);
-//   - `sr remote [-v|list|current]`, `sr server [list|current]`: servers.json;
-//   - `sr daemon [status|logs]` and `sr server status` (no name): health probes
+//     box's that the environment names);
+//   - `sr box` and `sr box status <name>`: this machine's daemon says it;
+//   - `sr daemon [status|logs]`: health probes
 //     (runServerHealth; an https address is not probed here,
 //     serverHealthLabel) and `tail` of the log files;
 //   - `subrouter accounts` under any name but sr: listAccounts, the Codex
@@ -60,9 +60,6 @@ import (
 //   - `sr claude list|status` and `sr usage`: they print, but every row they
 //     print here is a Keychain or TLS failure dressed as the account's state;
 //     `sr status` shows the same accounts from the daemon;
-//   - `sr server status <name>`: not runServerHealth but serverStatusFor,
-//     which first heals the entry (healAdminServer may rewrite servers.json
-//     from Tailscale);
 //   - `sr claude env`: it prints one line, but resolving the directory
 //     (ClaudeConfigDir) migrates the profile's shared Claude state and takes
 //     its locks, and the line exists to point a `claude auth login` at a
@@ -70,7 +67,7 @@ import (
 //   - everything that writes credentials, auth files, the store, a plist or
 //     launchd, or decides a write from a Keychain or TLS answer: add, import,
 //     login, logout, move, push, remove, switch, pick, setup, cleanup, daemon
-//     start|stop|restart, server install, serve, supervise, front, the
+//     start|stop|restart, serve, supervise, front, the
 //     installers.
 
 // srVerbAllowedInEndedSession is the allow list for srRunner.run's verbs.
@@ -86,11 +83,8 @@ func srVerbAllowedInEndedSession(args []string) bool {
 	switch args[0] {
 	case "help", "-h", "--help", "status", "plot", "list", "ls", "trace", "breadcrumbs", "why", "doctor", "config":
 		return true
-	case "remote", "remotes":
-		return oneOf(sub, "", "-v", "list", "ls", "current", "default", "help", "-h", "--help")
-	case "server", "servers":
-		return oneOf(sub, "", "list", "ls", "current", "default", "help", "-h", "--help") ||
-			(sub == "status" && len(args) == 2)
+	case "box", "boxes":
+		return oneOf(sub, "", "list", "ls", "status", "help", "-h", "--help")
 	case "daemon":
 		return oneOf(sub, "", "status", "logs", "help", "-h", "--help")
 	case "codex":
@@ -239,7 +233,7 @@ func refusedVerb(args []string) string {
 	verb := args[0]
 	if len(args) > 1 && !strings.HasPrefix(args[1], "-") && !strings.Contains(args[1], "@") {
 		switch verb {
-		case "claude", "codex", "daemon", "server", "servers", "remote", "remotes", "kimi", "qwen",
+		case "claude", "codex", "daemon", "box", "boxes", "kimi", "qwen",
 			"tenant", "tenants", "team", "account", "accounts", "storage", "add":
 			verb += " " + args[1]
 		}
@@ -248,11 +242,12 @@ func refusedVerb(args []string) string {
 }
 
 // commandExit prints a failed command's error the way main always has and
-// returns the exit status: 2 for a verb the login-session gate refused, which
-// a script can tell from a verb that ran and failed (1).
+// returns the exit status: 2 for a verb the login-session gate refused and for
+// one that is gone, which a script can tell from a verb that ran and failed (1).
 func commandExit(w io.Writer, prefix string, err error) int {
 	var refusal *loginSessionRefusal
-	if errors.As(err, &refusal) {
+	var gone goneWordError
+	if errors.As(err, &refusal) || errors.As(err, &gone) {
 		fmt.Fprintln(w, err)
 		return 2
 	}

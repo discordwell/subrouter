@@ -10,7 +10,7 @@ Expires DATE (in 365 days). Re-run 'sr add claude harbor' before then; setup tok
 turn s1 claude-opus-5-6 -> 200 hello from harbor (x-subrouter-account harbor; x-subrouter-pool local)
   provider messages as harbor (model claude-fable-5; changed max_tokens; changed messages; changed model; changed system; without stream)
   provider messages as harbor (model claude-fable-5; changed max_tokens; changed messages; changed model; changed system; without stream)
-sr claude push harbor box --copy: ✓ Copied Claude setup-token profile harbor to server box and switched local runs to the server pool. A setup token does not refresh, so the two copies do not race. <nil>
+sr claude push harbor box --copy: ✓ Copied Claude setup-token profile harbor to server box. A setup token does not refresh, so the two copies do not race. <nil>
   provider messages as harbor (model claude-fable-5; changed max_tokens; changed messages; changed model; changed system; without stream)
   provider messages as harbor (model claude-fable-5; changed max_tokens; changed messages; changed model; changed system; without stream)
   provider messages as harbor (model claude-fable-5; changed max_tokens; changed messages; changed model; changed system; without stream)

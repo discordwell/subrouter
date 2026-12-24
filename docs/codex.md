@@ -1,6 +1,6 @@
 # Codex CLI Integration
 
-Current Codex does not use an `OPENAI_BASE_URL` environment variable for the built-in OpenAI provider. Use the Subrouter wrapper, or let `sr server use <name>` write the Codex config file.
+Current Codex does not use an `OPENAI_BASE_URL` environment variable for the built-in OpenAI provider. Use the Subrouter wrapper, or let `sr setup` write the Codex config file.
 
 ## Recommended
 
@@ -43,7 +43,7 @@ normal direct OpenAI configuration, while `sr codex` opts that process into the
 Subrouter pool. The launcher strips older Subrouter-owned `-c` routing values
 and local-provider `--oss` settings from copied or saved commands before adding
 the current provider settings, so another provider or a retired URL cannot
-override the selected server by argument precedence. It
+override this machine's daemon by argument precedence. It
 also exports `SUBROUTER_CODEX_LAUNCHER="<launcher> codex"` and
 `SUBROUTER_CODEX_RESUME_COMMAND="<launcher> codex resume"` for session managers
 that persist a resume command. The launcher name follows the invoked `sr`,
@@ -265,28 +265,13 @@ either names its target or previews first.
   that does not report weekly waits is refused rather than trusted.
 - `--candidates` lists what `--all` would redeem, without redeeming.
 - `--local` uses the tokens on this machine. When `sr` has already routed `reset`
-  to a selected server it is refused; `SUBROUTER_CODEX_SERVER=local sr reset`
+  to a box it is refused; `SUBROUTER_CODEX_SERVER=local sr reset`
   is the spelling that reaches the local store there.
 - The command exits non-zero when any redemption fails.
 
-## Server Switching
+## Other machines
 
-Register and select a remote server:
-
-```bash
-sr server add team --url http://100.64.0.1:31415 --default
-sr server use team
-```
-
-Both commands write the selected routing defaults to `CODEX_HOME/config.toml`, or `~/.codex/config.toml` when `CODEX_HOME` is unset:
-
-```toml
-openai_base_url = "http://100.64.0.1:31415/v1"
-chatgpt_base_url = "http://100.64.0.1:31415/backend-api"
-experimental_realtime_ws_base_url = "http://100.64.0.1:31415/v1"
-```
-
-Use `--no-codex-config` to change only Subrouter's selected server. Use `sr server use local` or `sr server clear-default` to restore local routing. Bare `sr` and `sr status` show what this machine's daemon knows, whatever server is selected. `sr server status <name>` shows one server.
+`sr codex` runs on this machine's daemon, which takes each chat to the machine that holds its account. So no launch names another machine. An account command does, with `SUBROUTER_CODEX_SERVER=<box>` before it. `sr box` lists the boxes, and `sr box status <name>` shows one of them.
 
 ## Codex Desktop
 
@@ -355,9 +340,9 @@ codex exec \
 ## Env Vars
 
 - `SUBROUTER_CODEX_BASE_URL`: base URL injected by `subrouter codex`; defaults to `http://127.0.0.1:31415/v1`.
-- `SUBROUTER_SERVER`: named server from `sr server add` (or `local`) for this one command; ignored when `SUBROUTER_CODEX_BASE_URL` is set.
+- `SUBROUTER_SERVER`: a box (or `local`) for this one account command. A launch refuses it.
 - `SUBROUTER_CODEX_SERVER`: older alias for `SUBROUTER_SERVER`, used only when `SUBROUTER_SERVER` is unset.
-- `SUBROUTER_TAILSCALE_BIN`: optional path to the Tailscale CLI used to repair a named server carrying `--tailscale-node-id`; normal `PATH` and macOS app-bundle locations are detected automatically.
+- `SUBROUTER_TAILSCALE_BIN`: optional path to the Tailscale CLI, which `sr doctor` asks; normal `PATH` and macOS app-bundle locations are detected automatically.
 - `SUBROUTER_CODEX_BIN`: Codex binary used by the wrapper; defaults to `codex`.
 - `SUBROUTER_CODEX_USER_EMAIL`: optional self-reported user email. When set, the wrapper sends `X-Subrouter-Agent: codex` and `X-Subrouter-User-Email` through a custom Subrouter provider.
 - `SUBROUTER_CODEX_ACCOUNT_ID`: optional Subrouter account id or API-key label. When set, the wrapper sends `X-Subrouter-Account-ID` and Subrouter forces that account for the session.

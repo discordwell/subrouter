@@ -10,7 +10,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/broker"
 	"time"
 )
@@ -23,153 +22,6 @@ func TestCodexArgsUsesAuthenticatedSubrouterProviderByDefault(t *testing.T) {
 	}
 }
 
-func TestDefaultCodexBaseURLDoesNotGuessSingleConfiguredServer(t *testing.T) {
-	store := srServerStore{Path: filepath.Join(t.TempDir(), "servers.json")}
-	if err := store.save(srServerFile{Servers: []srServerConfig{{
-		Name: "community",
-		URL:  "http://100.99.8.37:31415",
-	}}}); err != nil {
-		t.Fatal(err)
-	}
-
-	got, err := defaultCodexBaseURLFor(store)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got != defaultCodexBaseURL {
-		t.Fatalf("base URL = %q, want %q", got, defaultCodexBaseURL)
-	}
-}
-
-func TestDefaultCodexBaseURLUsesExplicitDefaultServer(t *testing.T) {
-	store := srServerStore{Path: filepath.Join(t.TempDir(), "servers.json")}
-	if err := store.save(srServerFile{
-		Default: "community",
-		Servers: []srServerConfig{
-			{Name: "community", URL: "http://100.99.8.37:31415"},
-			{Name: "other", URL: "http://100.99.8.38:31415"},
-		},
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	got, err := defaultCodexBaseURLFor(store)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got != "http://100.99.8.37:31415/v1" {
-		t.Fatalf("base URL = %q", got)
-	}
-}
-
-func TestCodexNamedLoopbackServerIsNotBuiltInLocal(t *testing.T) {
-	// A box path: on a keyless machine the PATCHES 17 gate ignores servers.json
-	// and the remote selection entirely, so this upstream test states the unlock.
-	unlockRemoteGateForTest(t)
-	serverStore := srServerStore{Path: filepath.Join(t.TempDir(), "servers.json")}
-	if err := serverStore.save(srServerFile{
-		Default: "shadow",
-		Servers: []srServerConfig{{Name: "shadow", URL: localBaseURL()}},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if codexResolvedTargetIsBuiltInLocal(serverStore, localBaseURL()) {
-		t.Fatal("named loopback server was classified as the built-in local daemon")
-	}
-	t.Setenv("SUBROUTER_CODEX_SERVER", "local")
-	if !codexResolvedTargetIsBuiltInLocal(serverStore, localBaseURL()) {
-		t.Fatal("explicit built-in local server was classified as remote")
-	}
-}
-
-func TestCodexRemoteFallbackIsBuiltInLocal(t *testing.T) {
-	serverStore := srServerStore{Path: filepath.Join(t.TempDir(), "servers.json")}
-	if err := serverStore.save(srServerFile{
-		Default: "remote",
-		Servers: []srServerConfig{{Name: "remote", URL: "https://router.example"}},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if !codexResolvedTargetIsBuiltInLocal(serverStore, localBaseURL()) {
-		t.Fatal("local fallback from a distinct remote was classified as remote")
-	}
-}
-
-func TestCodexExplicitLoopbackURLIsNotBuiltInLocal(t *testing.T) {
-	t.Setenv("SUBROUTER_CODEX_BASE_URL", localBaseURL())
-	serverStore := srServerStore{Path: filepath.Join(t.TempDir(), "servers.json")}
-	if codexResolvedTargetIsBuiltInLocal(serverStore, localBaseURL()) {
-		t.Fatal("explicit loopback URL was classified as the built-in local daemon")
-	}
-}
-
-func TestCodexLocalCredentialModeIgnoresNamedLoopbackDefault(t *testing.T) {
-	home := t.TempDir()
-	cloudPath := filepath.Join(home, "cloud.json")
-	t.Setenv("SUBROUTER_CLOUD_CONFIG", cloudPath)
-	if err := os.WriteFile(cloudPath, []byte(`{"version":1,"credentialSource":"local"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	serverStore := srServerStore{Path: filepath.Join(home, "servers.json")}
-	if err := serverStore.save(srServerFile{
-		Default: "stale-loopback",
-		Servers: []srServerConfig{{Name: "stale-loopback", URL: localBaseURL()}},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if !codexResolvedTargetIsBuiltInLocal(serverStore, localBaseURL()) {
-		t.Fatal("local credential mode did not classify its forced local daemon as built-in")
-	}
-	t.Setenv("SUBROUTER_CODEX_SERVER", "stale-loopback")
-	if codexResolvedTargetIsBuiltInLocal(serverStore, localBaseURL()) {
-		t.Fatal("explicit named loopback pin was classified as built-in local")
-	}
-}
-
-func TestCodexBaseURLUsesServerEnvOverride(t *testing.T) {
-	t.Setenv("SUBROUTER_CODEX_SERVER", "other")
-	store := srServerStore{Path: filepath.Join(t.TempDir(), "servers.json")}
-	if err := store.save(srServerFile{
-		Default: "community",
-		Servers: []srServerConfig{
-			{Name: "community", URL: "http://100.99.8.37:31415"},
-			{Name: "other", URL: "http://100.99.8.38:31415"},
-		},
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	got, err := codexBaseURL(store)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got != "http://100.99.8.38:31415/v1" {
-		t.Fatalf("base URL = %q", got)
-	}
-}
-
-func TestCodexBaseURLUsesExplicitURLBeforeServerDefault(t *testing.T) {
-	t.Setenv("SUBROUTER_CODEX_BASE_URL", "https://explicit.example/v1")
-	t.Setenv("SUBROUTER_CODEX_SERVER", "other")
-	store := srServerStore{Path: filepath.Join(t.TempDir(), "servers.json")}
-
-	got, err := codexBaseURL(store)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got != "https://explicit.example/v1" {
-		t.Fatalf("base URL = %q", got)
-	}
-}
-
-func TestCodexBaseURLRejectsExplicitRemoteHTTPWithoutTenantPath(t *testing.T) {
-	t.Setenv("SUBROUTER_CODEX_BASE_URL", "http://explicit.example/v1")
-	got, err := codexBaseURL(srServerStore{Path: filepath.Join(t.TempDir(), "servers.json")})
-	if err == nil || got != "" || !strings.Contains(err.Error(), "must use HTTPS") {
-		t.Fatalf("explicit plaintext base URL = %q, err = %v", got, err)
-	}
-}
-
 func TestDirectPlainHTTPEnvironmentStripsAmbientProxies(t *testing.T) {
 	env := []string{"HTTP_PROXY=http://proxy", "https_proxy=http://proxy", "ALL_PROXY=socks5://proxy", "no_proxy=localhost", "KEEP=value"}
 	got := directPlainHTTPEnvironment(env, "http://100.88.0.9:31415/v1")
@@ -179,14 +31,6 @@ func TestDirectPlainHTTPEnvironmentStripsAmbientProxies(t *testing.T) {
 	}
 	if gotHTTPS := directPlainHTTPEnvironment(env, "https://router.example/v1"); !slices.Equal(gotHTTPS, env) {
 		t.Fatalf("HTTPS environment changed: %v", gotHTTPS)
-	}
-}
-
-func TestCodexBaseURLRejectsExplicitRemoteHTTPTenantPath(t *testing.T) {
-	t.Setenv("SUBROUTER_CODEX_BASE_URL", "http://192.168.1.10:31415/t/"+testTenantKey+"/v1")
-	got, err := codexBaseURL(srServerStore{Path: filepath.Join(t.TempDir(), "servers.json")})
-	if err == nil || got != "" || !strings.Contains(err.Error(), "must use HTTPS") {
-		t.Fatalf("explicit tenant base URL = %q, err = %v", got, err)
 	}
 }
 
@@ -355,59 +199,6 @@ func TestCodexLocalLaunchKeepsDurableProxyTokenInShortLivedRelay(t *testing.T) {
 	if !strings.Contains(got, "SUBROUTER_CODEX_DUMMY_API_KEY=") ||
 		!strings.Contains(got, `model_providers.subrouter.base_url="http://127.0.0.1:`) {
 		t.Fatal("Codex child did not receive a loopback relay capability (record redacted)")
-	}
-}
-
-func TestCodexNamedLoopbackServerDoesNotReceiveDurableProxyToken(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	store := accounts.DefaultCodexStore()
-	upstream := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
-		if request.URL.Path != "/_subrouter/health" {
-			http.NotFound(response, request)
-			return
-		}
-		_, _ = fmt.Fprint(response, `{"status":"ok"}`)
-	}))
-	defer upstream.Close()
-	t.Setenv("SUBROUTER_LOCAL_BASE_URL", upstream.URL+"/v1")
-	t.Setenv("SUBROUTER_CODEX_SERVER", "shadow")
-	if err := defaultSRServerStore(store).save(srServerFile{
-		Servers: []srServerConfig{{Name: "shadow", URL: upstream.URL}},
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	const durableToken = "durable-codex-local-token-must-not-reach-named-server"
-	cloudPath := filepath.Join(home, "cloud.json")
-	t.Setenv("SUBROUTER_CLOUD_CONFIG", cloudPath)
-	if err := broker.SaveConfig(cloudPath, broker.Config{
-		CredentialSource: broker.CredentialSourceLocal,
-		LocalProxyToken:  durableToken,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	bin := filepath.Join(home, "codex-fake")
-	record := filepath.Join(home, "record")
-	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" > " + shellQuote(record) + "\nenv | grep '^SUBROUTER_CODEX_DUMMY_API_KEY=' >> " + shellQuote(record) + " || true\n"
-	if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("SUBROUTER_CODEX_BIN", bin)
-	if err := codex([]string{"exec", "prompt"}); err != nil {
-		t.Fatal(err)
-	}
-	body, err := os.ReadFile(record)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := string(body)
-	if strings.Contains(got, durableToken) || strings.Contains(got, "SUBROUTER_CODEX_DUMMY_API_KEY=") {
-		t.Fatal("named loopback Codex child received the durable local proxy credential")
-	}
-	if !strings.Contains(got, `model_providers.subrouter.base_url="`+upstream.URL+`/v1"`) ||
-		!strings.Contains(got, `experimental_bearer_token="subrouter"`) {
-		t.Fatal("named loopback Codex child did not retain unauthenticated compatibility routing")
 	}
 }
 

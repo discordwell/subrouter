@@ -10,7 +10,7 @@ Run every command from the root of this repository. The examples use a box named
 
 - **One login lives on one daemon.** A login's refresh token changes each time it is used, and the old one is dead from then on. Two daemons that hold one login log each other out, and only a person at a browser can repair that. Never copy `/var/lib/subrouter` by hand, and never start a daemon on a machine that `box.py` has moved a box away from.
 - **Ask the person first** before you create anything, since it costs money each month, and before you delete anything. They also have to open the Tailscale link in step 4 and do every browser login.
-- **Keep tokens out of your output.** Step 4 writes them to a file that only the person can read, and later steps read them from there. Do not print that file, and keep it, because step 10 needs it again.
+- **Keep tokens out of your output.** Step 4 writes them to a file that only the person can read, and step 5 reads them from there. Do not print that file.
 - **Run a command again after a failure.** Every `box.py` command looks at what is there and does only what is missing.
 - **Run a long command in the background**, with its output in a file, if your shell tool has a time limit. `create`, `resize` and `back` wait for AWS.
 
@@ -189,9 +189,34 @@ curl -fsS http://100.64.0.10:31415/_subrouter/health
   "ok": true<...>
 ```
 
-## 5. Register it on the laptop
+## 5. Tell the laptop of it
 
-`sr` hides its server commands until the laptop has a key file. Make it:
+The box has a second port, 31416, for the laptop's daemon. It speaks TLS, asks for a token, and must show no admin route. Check that over Tailscale, before anybody else can reach it:
+
+```bash
+curl -sk https://100.64.0.10:31416/_subrouter/health
+curl -sk -o /dev/null -w '%{http_code}\n' https://100.64.0.10:31416/_subrouter/sessions
+```
+
+```text
+  "ok": true<...>
+404
+```
+
+If the last line is not 404, stop and leave the port closed.
+
+Now open the port to the internet, so that the box stays in reach when Tailscale is down on the laptop. If the person wants the box on their tailnet only, skip this command. Further down, use `100.64.0.10` in place of `203.0.113.10`, and leave out `--near`.
+
+```bash
+aws lightsail open-instance-public-ports --region us-east-1 --instance-name box --port-info fromPort=31416,toPort=31416,protocol=TCP
+curl -sk https://203.0.113.10:31416/_subrouter/health
+```
+
+```text
+  "ok": true<...>
+```
+
+`sr` hides its commands for boxes until the laptop has a key file. Make it:
 
 ```bash
 ops/bin/subrouter-remote-key
@@ -204,15 +229,21 @@ Remote is on here from the next `sr` call.
 
 `Nothing to do` is right as well. The laptop's daemon reads the key when it starts, so it needs one restart. Tell the person before you do that, since every agent on the laptop uses it. The last lines of the output have the command. For a daemon that `install-daemon` started, it is `launchctl kickstart -k gui/$(id -u)/ai.manaflow.subrouter`.
 
-The next command takes the box's `sr server add` line from the file of step 4 and runs it unseen:
+The installation made two tokens for the laptop, one for turns and one for commands. This takes them, and the fingerprint of the box's certificate, from the file of step 4 without showing them:
 
 ```bash
-awk '/^  sr server add/{p=1} p{print} p && /account-import-token/{exit}' ~/.config/subrouter/boxes/box.bootstrap | sh
+(umask 077 && cd ~/.config/subrouter/boxes &&
+ awk '/^Turns token:/{print $3}' box.bootstrap > box.token && awk '/^Commands token:/{print $3}' box.bootstrap > box.admin &&
+ sr box add box --address https://203.0.113.10:31416 --near 100.64.0.10 --pin "$(awk '/^ +Pin:/{print $2}' box.bootstrap)" \
+   --token-file box.token --admin-token-file box.admin)
 ```
 
 ```text
-Added server: box
+Added box in <...>/.subrouter/config.json. It counts within two seconds, without a restart.
+box has no second way in: over Tailscale it takes commands, and at its address public_admin is off there.
 ```
+
+The second line is right. Turns go to the box by both ways. Commands from the internet are off until the box says otherwise ([Give the laptop a box](../../OPERATING.md#give-the-laptop-a-box)). If `sr` says instead that the settings of this machine stand in other places, run `sr config import`, read what it says, and go on as it tells you.
 
 ## 6. Give it accounts
 
@@ -228,60 +259,21 @@ sr claude move work box
 Moved "work" to box. box is now its only owner.
 ```
 
-A failed move leaves the account on the laptop. Run the same command again. Then ask the box which accounts it has. The admin token goes from the file to `curl` without being shown:
+A failed move leaves the account on the laptop. Run the same command again. Then ask the box which accounts it has:
 
 ```bash
-awk '/^Admin token:/{print "Authorization: Bearer " $3}' ~/.config/subrouter/boxes/box.bootstrap |
-  curl -fsS -H @- http://100.64.0.10:31415/_subrouter/accounts | grep -o '"label": *"[^"]*"'
+sr box status box
 ```
 
 ```text
-"label": "work"
+work<...>
 ```
 
 For a Codex account, the person signs in on the box directly: `SUBROUTER_CODEX_SERVER=box sr codex add <email>`.
 
-## 7. Let the laptop's daemon use it
+## 7. Check the whole way
 
-The box has a second port, 31416, for the laptop's daemon. It speaks TLS, asks for a token, and must show no admin route. Check that over Tailscale, before anybody else can reach it:
-
-```bash
-curl -sk https://100.64.0.10:31416/_subrouter/health
-curl -sk -o /dev/null -w '%{http_code}\n' https://100.64.0.10:31416/_subrouter/accounts
-```
-
-```text
-  "ok": true<...>
-404
-```
-
-If the last line is not 404, stop and leave the port closed.
-
-Now open the port to the internet, so that the box stays in reach when Tailscale is down on the laptop. If the person wants the box on their tailnet only, skip this command, and use `100.64.0.10` in place of `203.0.113.10` further down.
-
-```bash
-aws lightsail open-instance-public-ports --region us-east-1 --instance-name box --port-info fromPort=31416,toPort=31416,protocol=TCP
-curl -sk https://203.0.113.10:31416/_subrouter/health
-```
-
-```text
-  "ok": true<...>
-```
-
-Now add the box as a peer. The laptop's daemon checks the box's certificate against the fingerprint.
-
-```bash
-awk '/^Proxy token:/{print $3}' ~/.config/subrouter/boxes/box.bootstrap > ~/.config/subrouter/boxes/box.token
-chmod 600 ~/.config/subrouter/boxes/box.token
-sr peer add box --url https://203.0.113.10:31416 --token-file ~/.config/subrouter/boxes/box.token \
-  --fingerprint "$(awk '/^ +pin:/{print $2}' ~/.config/subrouter/boxes/box.bootstrap)"
-```
-
-```text
-saved peer box (https://203.0.113.10:31416) in <...>/.subrouter/peers.json
-```
-
-The daemon reads that file by itself. Now check the whole way with one short turn of the real Claude Code. It goes through the laptop's daemon to the account on the box:
+One short turn of the real Claude Code goes through the laptop's daemon to the account on the box:
 
 ```sh
 ops/bin/claude-route accounts
@@ -290,7 +282,7 @@ sid=$(uuidgen | tr '[:upper:]' '[:lower:]')
 ssh box-public "sudo journalctl -u subrouter --since '-10 min' --no-pager" | grep 'proxy request' | grep "$sid"
 ```
 
-Claude answers `ready`, and the box's log has a line for that session with `account=work`. The word `work` pins the launch to that account. A pinned launch never moves to another account or to the person's own login, so the two together prove the peer entry, the laptop's daemon and the login on the box. If it fails, the laptop's daemon has not been restarted since step 5, or the peer entry is wrong.
+Claude answers `ready`, and the box's log has a line for that session with `account=work`. The word `work` pins the launch to that account. A pinned launch never moves to another account or to the person's own login, so the two together prove the box's record, the laptop's daemon and the login on the box. If it fails, the laptop's daemon has not been restarted since step 5, or the record is wrong: `sr box` says what it holds and whether the box answers.
 
 `~/.claude-route/bin/claude` is the shim that `claude-route install` makes, in [Get started](../../GETTING-STARTED.md#point-claude-code-and-codex-at-the-pool). Without it you cannot choose the account. `sr claude proxy -p 'Reply with one word: ready' --session-id "$sid"` then proves only that the laptop's daemon serves a turn, and `ops/bin/srq serving "$sid"` says from which account.
 
@@ -416,13 +408,12 @@ If the last copy fails, the old daemon starts again by itself, and the command s
 
 ```bash
 ssh box-public 'nproc'
-awk '/^Admin token:/{print "Authorization: Bearer " $3}' ~/.config/subrouter/boxes/box.bootstrap |
-  curl -fsS -H @- http://100.64.0.10:31415/_subrouter/accounts | grep -o '"label": *"[^"]*"'
+sr box status box
 ```
 
 ```text
 4
-"label": "work"
+work<...>
 ```
 
 `nproc` prints the new plan's processors. Then send a turn of the real Claude Code to the account on the box, as at the end of step 7. Its line in the box's log comes from the new machine now. Measure again after a day.

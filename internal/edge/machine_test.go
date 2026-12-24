@@ -22,6 +22,7 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -30,6 +31,7 @@ import (
 
 	"crypto/tls"
 
+	"github.com/discordwell/subrouter/internal/accesstoken"
 	older "github.com/discordwell/subrouter/internal/edge/older/program"
 	"github.com/discordwell/subrouter/internal/edge/program"
 	third "github.com/discordwell/subrouter/internal/edge/third/program"
@@ -81,7 +83,7 @@ type Machine struct {
 	tooMany      atomic.Value      // a folder: too many files are open whenever its program opens one in there
 	signing      string            // the account that somebody signs in to here
 	inKeychain   bool              // Claude Code writes a new login into the Keychain, as it does on a Mac
-	tailnet      func() string     // how its tailscale answers the next time: "", "slowly", "never" or "with an error"
+	tailnet      func() string     // how the tailnet treats its next connection: "", "slowly", "never" or "with an error"
 }
 
 type worker struct {
@@ -92,7 +94,6 @@ type worker struct {
 const (
 	door       = "127.0.0.1:31415"
 	publicPort = "8443"
-	adminToken = "admin-token-for-the-edge-tests"
 )
 
 // newLab must be called in a bubble, in a process that does nothing else: the program keeps settings in globals.
@@ -110,6 +111,16 @@ func newLab(dir string, ca authority) *Lab {
 		l.net.owner[l.net.names[name]] = 0
 	}
 	l.net.away = func(from int32, to string) error {
+		if m := l.me(); m != nil && m.tailnet != nil && strings.HasSuffix(to, ".tailnet") {
+			switch m.tailnet() {
+			case "slowly":
+				time.Sleep(3 * time.Second) // not as long as the daemon waits: which of the two then comes first is no world's to say
+			case "never":
+				return errSilent
+			case "with an error":
+				return syscall.EHOSTUNREACH
+			}
+		}
 		l.mu.Lock()
 		defer l.mu.Unlock()
 		for _, t := range l.troubles {
@@ -158,8 +169,6 @@ func newLab(dir string, ca authority) *Lab {
 			return m.security(c)
 		case m != nil && (filepath.Base(c.Path) == "claude" || filepath.Base(c.Path) == "codex"):
 			return m.browser(c)
-		case m != nil && filepath.Base(c.Path) == "tailscale":
-			return m.tailscale(c)
 		}
 		return 0, &os.PathError{Op: "fork/exec", Path: c.Path, Err: os.ErrNotExist}
 	}
@@ -254,7 +263,7 @@ func (l *Lab) machine(name string, env ...string) *Machine {
 	m := &Machine{lab: l, id: id, name: name, ip: fmt.Sprintf("198.51.100.%d", id), home: filepath.Join(l.dir, fmt.Sprintf("m%d", id)), turn: make(chan struct{}, 1)}
 	m.keychain = map[string]string{}
 	m.another()
-	m.env = map[string]string{"HOME": m.home, "PATH": "/usr/bin:/bin", "TMPDIR": m.home, "SUBROUTER_ADMIN_TOKEN": adminToken, "SUBROUTER_BUDGET_ROUTING": "1", "SUBROUTER_AUTO_RESET": "1"}
+	m.env = map[string]string{"HOME": m.home, "PATH": "/usr/bin:/bin", "TMPDIR": m.home, "SUBROUTER_BUDGET_ROUTING": "1", "SUBROUTER_AUTO_RESET": "1"}
 	for _, kv := range env {
 		k, v, _ := strings.Cut(kv, "=")
 		m.env[k] = v
@@ -269,7 +278,17 @@ func (l *Lab) machine(name string, env ...string) *Machine {
 	l.net.owner[m.ip] = id
 	l.net.mu.Unlock()
 	l.machines = append(l.machines, m)
+	must(os.WriteFile(filepath.Join(m.home, ".subrouter/access-tokens.json"), labsToken(), 0o600))
 	return m
+}
+
+// adminToken is the token that the lab gives each machine commands with, and labsToken the list with it alone. It is written down
+// and not minted, since a draw of a random number at the start would change what every world draws after it.
+const adminToken = "srk_e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1"
+
+func labsToken() []byte {
+	return must1(json.Marshal(map[string]any{"version": 1, "tokens": []accesstoken.Token{{Name: "the-lab", Role: accesstoken.RoleAdmin,
+		Hash: accesstoken.HashSecret(adminToken), Prefix: adminToken[:8], CreatedAt: time.Now(), ExpiresAt: time.Now().Add(1000 * day)}}}))
 }
 
 func must(err error) {
@@ -338,6 +357,7 @@ func (l *Lab) readingsFail(m *Machine) {
 }
 
 func (m *Machine) up() {
+	m.writes(func(map[string]any) {})
 	m.lab.readingsFail(m)
 	m.lab.mu.Lock()
 	m.since = time.Now()
@@ -681,6 +701,63 @@ func (m *Machine) box() *Machine {
 	return m
 }
 
+// writes changes config.json, by which the newest version goes. An older one goes by the environment, the arguments and the
+// lists of boxes, which say the same. A machine that began on an older one has no file until somebody imports them.
+func (m *Machine) writes(change func(set map[string]any)) {
+	path := filepath.Join(m.home, ".subrouter/config.json")
+	if m.relays || !exists(path) && (m.release != 0 || !m.since.IsZero()) {
+		return
+	}
+	public := ""
+	if i := slices.Index(m.args, "--public-addr"); i > 0 {
+		public = m.args[i+1]
+	}
+	set := inTheFile(m.env, public)
+	if text, err := os.ReadFile(path); err == nil && json.Unmarshal(text, &set) != nil {
+		return // torn: the daemon goes by its last good copy
+	}
+	change(set)
+	must(os.WriteFile(path+".new", must1(json.Marshal(set)), 0o600))
+	must(os.Rename(path+".new", path))
+}
+
+// inTheFile is config.json for the settings that a machine was given as an environment.
+func inTheFile(env map[string]string, public string) map[string]any {
+	set := map[string]any{"start_codex_weeks": env["SUBROUTER_SELF_START_WEEK"] != "0", "claim_resets": env["SUBROUTER_AUTO_RESET"] == "1", "public_admin": env["SUBROUTER_PUBLIC_ADMIN"] == "1"}
+	if token := env["SUBROUTER_PROXY_TOKEN"]; token != "" {
+		set["token"] = token
+	}
+	if public != "" {
+		set["public_listen"] = public
+	}
+	accounts := map[string]any{}
+	for _, name := range strings.FieldsFunc(env["SUBROUTER_PIN_ONLY_ACCOUNTS"], func(r rune) bool { return r == ',' }) {
+		accounts[name] = map[string]any{"pinned_only": true}
+	}
+	for _, kept := range strings.Split(env["SUBROUTER_RESERVED_ACCOUNTS"], ",") {
+		if name, share, ok := strings.Cut(kept, "="); ok {
+			accounts[name] = map[string]any{"keep": must1(strconv.ParseFloat(share, 64))}
+		} else if name != "" {
+			accounts[name] = map[string]any{"keep": 0.05} // what it is when nobody says how much
+		}
+	}
+	set["accounts"] = accounts
+	return set
+}
+
+// hasBox writes fields of the record of a box down, beside those that are there.
+func (m *Machine) hasBox(name string, fields map[string]any) {
+	m.writes(func(set map[string]any) {
+		boxes, _ := set["boxes"].([]any)
+		i := slices.IndexFunc(boxes, func(b any) bool { return b.(map[string]any)["name"] == name })
+		if i < 0 {
+			i, boxes = len(boxes), append(boxes, map[string]any{"name": name})
+		}
+		maps.Copy(boxes[i].(map[string]any), fields)
+		set["boxes"] = boxes
+	})
+}
+
 // says runs a command of the program on this machine, and is what it printed.
 func (m *Machine) says(args ...string) string {
 	said, err := m.tries(args...)
@@ -731,7 +808,14 @@ func (m *Machine) knows(peers ...*Machine) {
 	}
 	must(os.WriteFile(filepath.Join(m.home, ".subrouter/peers.json"), must1(json.Marshal(map[string]any{"peers": list})), 0o600))
 	m.told = peers
+	for _, p := range list {
+		m.hasBox(p.Name, map[string]any{"address": p.URL, "token": p.Token, "pin": p.Fingerprint, "shares_clients": m.shares(p.Name)})
+	}
 	time.Sleep(time.Minute) // a daemon reads the file again by itself, and then asks each peer for its accounts
+}
+
+func (m *Machine) shares(box string) bool {
+	return slices.Contains(strings.Split(m.env["SUBROUTER_SHARED_CLIENTS"], ","), box)
 }
 
 // rented is a machine without accounts, whose relay goes to these boxes. Its token is minted at the first and shared.
