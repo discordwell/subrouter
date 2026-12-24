@@ -2,7 +2,6 @@ package proxy
 
 import (
 	"context"
-	"io"
 	"net/http"
 	"strings"
 	"sync"
@@ -117,40 +116,6 @@ func TestTheTurnAFullAdmissionQueueTurnsAwayIsHeldUntilASlotFrees(t *testing.T) 
 	}
 	if rig.countLog("proxy hold ended") != 1 || !strings.Contains(logs, "outcome=answered") {
 		t.Fatalf("want one hold end, answered; logs:\n%s", logs)
-	}
-}
-
-// PATCHES §67.6 leaves a paused account as it was: the turn the gate
-// turns away because a rate limit paused the only account fails fast with the
-// paused 503, unheld. The pause outlasts the hold's deadline, so holding it
-// would only delay that 503.
-func TestATurnAPausedAccountTurnsAwayIsNotHeld(t *testing.T) {
-	var hits atomic.Int64
-	rig := newHoldRig(t, holdRigOptions{hold: holdTestPolicy(3 * time.Second), admission: newAdmissionControl(), upstream: func(w http.ResponseWriter, r *http.Request) {
-		if hits.Add(1) == 1 {
-			w.Header().Set("Retry-After", "60")
-			w.WriteHeader(http.StatusTooManyRequests)
-			_, _ = io.WriteString(w, `{"type":"error","error":{"type":"rate_limit_error","message":"slow down"}}`)
-			return
-		}
-		answerOK(w, r)
-	}})
-	if _, _, err := rig.turn(t, context.Background(), nil); err != nil {
-		t.Fatal(err)
-	}
-	rig.settle(t, 1)
-	resp, body, err := rig.turn(t, context.Background(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rig.settle(t, 1)
-	logs := rig.logs.String()
-	if resp.StatusCode != http.StatusServiceUnavailable || resp.Header.Get(subrouterReasonHeader) != admissionReasonPaused || hits.Load() != 1 {
-		t.Fatalf("calibration: status %d reason %q body %q, upstream hits %d; want the paused 503 and the 429 that paused it; logs:\n%s",
-			resp.StatusCode, resp.Header.Get(subrouterReasonHeader), body, hits.Load(), logs)
-	}
-	if n := rig.countLog("proxy hold started"); n != 0 {
-		t.Fatalf("%d holds started; a turn a paused account turned away must fail fast; logs:\n%s", n, logs)
 	}
 }
 

@@ -17,7 +17,7 @@
 429 without a word of why. Once: 200 hello from a, at once. Asked: a 2, b 0. Then a a
     From everybody for two minutes: 429 rate_limit_error: Too many requests at once, at once. Asked: a 3, b 1. Then a a
 429, wait for five seconds. Once: 200 hello from a, at once. Asked: a 2, b 0. Then a a
-    From everybody for two minutes: 429 rate_limit_error: Please try again in Ns., at once. Asked: a 3, b 1. Then a a
+    From everybody for two minutes: 200 hello from a or b, after more than 1m. Asked: a over 3, b over 3. Then it stays there
 429, wait for eight minutes. Once: 200 hello from b, at once. Asked: a 1, b 1. Then b b
     From everybody for two minutes: 429 rate_limit_error: Please try again in Ns., at once. Asked: a 1, b 1. Then - -
 429, its week is used up. Once: 200 hello from b, at once. Asked: a 1, b 1. Then b b

@@ -37,18 +37,20 @@ import (
 // Now the request is HELD instead: nothing is written to the client, and the
 // whole proxy handler runs again after an exponential backoff with jitter
 // (capped at holdMaxBackoff per wait) until it is answered or the hold
-// deadline passes. Each attempt is a fresh run of the handler -- selection,
-// the token refresh, the peer ranking, the 429/529 failover -- so an attempt
-// may land on another account and still counts against the same deadline,
-// and a hold never pins anything: a move commits only on a 2xx, as before.
+// deadline passes. A turn that a short pause of an account refused runs again
+// when the pause ends (notePause). Each attempt is a fresh run of the handler
+// -- selection, the token refresh, the peer ranking, the 429/529 failover -- so
+// an attempt may land on another account and still counts against the same
+// deadline, and a hold never pins anything: a move commits only on a 2xx, as
+// before.
 //
 // What decides "transient" is the code that saw the failure. It marks the
 // attempt (noteHoldable) just before it writes the error, and the hold
-// writer swallows exactly that response. Everything unmarked -- a 429, a
-// 529, a drain, a refusal, an exhausted pool's 503 unless no peer could be
-// reached -- reaches the client as before, and so does anything after the
-// first byte: once a status has passed to the client, the attempt is the
-// answer.
+// writer swallows exactly that response. Everything unmarked -- a 429 that
+// names no time or more than a minute, a 529, a drain, a refusal, an exhausted
+// pool's 503 unless no peer could be reached -- reaches the client as before,
+// and so does anything after the first byte: once a status has passed to the
+// client, the attempt is the answer.
 //
 // The hold never starts for a websocket upgrade, a request with
 // X-Subrouter-No-Retry, a request forwarded by a peer daemon (the daemon
@@ -226,14 +228,17 @@ func (m holdMark) awaitedPeers() []string {
 	return nil
 }
 
-// sleepUntilRetry waits d, or less when one of peers answers again after mark
-// was taken, and reports false when ctx ended.
-func (p *HoldPolicy) sleepUntilRetry(ctx context.Context, d time.Duration, mark peerAnswerMark, peers []string) bool {
+// sleepUntilRetry waits d by the clock on the wall, or less when the process is
+// told to stop or one of peers answers again after mark was taken, and reports
+// false when ctx ended.
+func (p *HoldPolicy) sleepUntilRetry(ctx context.Context, d time.Duration, mark peerAnswerMark, peers []string, stopping func() bool) bool {
 	if d <= 0 {
 		return true
 	}
 	timer := time.NewTimer(d)
 	defer timer.Stop()
+	ends, look := time.Now().Round(0).Add(d), time.NewTicker(time.Second)
+	defer look.Stop()
 	for {
 		var early <-chan struct{}
 		if len(peers) > 0 {
@@ -242,6 +247,11 @@ func (p *HoldPolicy) sleepUntilRetry(ctx context.Context, d time.Duration, mark 
 		select {
 		case <-timer.C:
 			return true
+		case <-look.C:
+			// The timer stands still while a Mac sleeps.
+			if stopping() || time.Now().After(ends) {
+				return true
+			}
 		case <-early:
 			var answered bool
 			if answered, mark = p.answeredSince(mark, peers); answered {
@@ -616,6 +626,10 @@ type holdMark struct {
 	// peers is the boxes a turn held for want of one (waitsForABox) could
 	// not reach, which it waits for (PATCHES §133).
 	peers []string
+	// until is when the pause ends that refused the turn: no try before it. Any
+	// refusal is swallowed then, since a box may have said that it pauses before
+	// it was known who answers in its place.
+	until time.Time
 }
 
 // holdAttempt rides one attempt's request context. The handler's failure
@@ -671,6 +685,9 @@ func noteHoldable(ctx context.Context, mark holdMark) {
 		return
 	}
 	attempt.mu.Lock()
+	if sooner := attempt.mark.until; !mark.until.IsZero() && !sooner.IsZero() && sooner.Before(mark.until) {
+		mark.until = sooner // of a box and this machine, the first to be free counts
+	}
 	attempt.mark, attempt.set = mark, true
 	attempt.mu.Unlock()
 }
@@ -678,7 +695,8 @@ func noteHoldable(ctx context.Context, mark holdMark) {
 func (a *holdAttempt) holdable(status int) (holdMark, bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.mark, a.set && a.mark.status == status
+	refused := status == http.StatusTooManyRequests || status == http.StatusServiceUnavailable
+	return a.mark, a.set && (a.mark.status == status || refused && !a.mark.until.IsZero())
 }
 
 // holdableUpstreamStatus is an upstream answer the hold waits out: a server
@@ -1044,14 +1062,14 @@ func (s Server) holdOnTransientFailure(next http.Handler) http.Handler {
 			}
 			if giveUp == "" {
 				progressOf(r.Context()).at(phaseHeld, "")
-				wait := policy.backoff(attemptNo, rand.Float64)
+				wait := max(policy.backoff(attemptNo, rand.Float64), time.Until(last.until))
 				if remaining := attemptDeadline.Sub(policy.clock()); wait > remaining {
 					wait = remaining
 				}
 				// A wait for peers ends when one of them answers again; every
 				// other wait keeps its backoff (PATCHES §126, §133).
 				switch {
-				case !policy.sleepUntilRetry(r.Context(), wait, peerBack, last.awaitedPeers()):
+				case !policy.sleepUntilRetry(r.Context(), wait, peerBack, last.awaitedPeers(), s.Lifecycle.ShuttingDown):
 					giveUp = "client_canceled"
 				case s.noteAttemptAndGaveUp(last, policy.clock()):
 					// Read after the sleep, not from giveUpAt: a turn of the

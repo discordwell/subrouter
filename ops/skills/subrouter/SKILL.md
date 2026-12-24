@@ -135,7 +135,7 @@ Window names differ by provider. No single window name means the week for every 
 
 The daemon holds a turn whose upstream it cannot reach, instead of failing it. Causes are a DNS failure, a refused or timed-out dial, a token refresh with no answer, and an upstream 500, 502, 503, or 504. The client sees nothing while the daemon runs the whole turn again with backoff (1 s doubling to 30 s, jittered) for up to 8 minutes. Then the client gets the error it would have got at once.
 
-The daemon never holds a 429, a 529, an exhausted pool's 503, a 401, or anything after the first byte. It also never holds websocket turns, turns that a peer forwarded, `X-Subrouter-No-Retry` canaries, or turns on the box's public `:31416` listener. A laptop that is asleep holds nothing.
+The daemon holds a turn while its only accounts pause after a rate limit, for a minute at most, and logs the reason `admission_paused`. It never holds another 429, a 529, an exhausted pool's 503, a 401, or anything after the first byte. It also never holds websocket turns, turns that a peer forwarded, `X-Subrouter-No-Retry` canaries, or turns on the box's public `:31416` listener. A laptop that is asleep holds nothing.
 
 So a long silence during an outage is a hold, not a hang. Do not kill the client or restart the daemon. Each hold logs one start line and one end line:
 

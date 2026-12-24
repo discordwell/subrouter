@@ -1385,6 +1385,17 @@ func (s Server) proxyHandler() http.Handler {
 					responseAccount.Provider = requestProvider
 					s.answerLoginRefused(r, response, responseAccount, others, requestPoolModel)
 				}
+				// The turn that meets a pause waits it out, and so does one that meets
+				// a spent account while another pauses. A 429 without a time can be
+				// about the request alone: that one is the client's to read.
+				if response.StatusCode == http.StatusTooManyRequests {
+					body := peekResponseBodyPrefix(response)
+					spent := claudeResponseRejected(response.Header) || usageLimitJSON(body) || codexAccountRefusalJSON(body)
+					if response.Header.Get("Retry-After") != "" || spent && pinnedID == "" {
+						s.notePause(r, requestProvider, holdMark{agent: sessionAgentType, session: sessionID, account: responseAccount.ID},
+							s.pauseEnds(requestProvider, retryPoolModel, pinnedID, requestStarted))
+					}
+				}
 				if !forcedAccountSelection {
 					// Another account may serve in a minute, but never a pin's.
 					s.capProviderWait(r, response)
@@ -1424,16 +1435,18 @@ func (s Server) proxyHandler() http.Handler {
 					s.writeTargetedAdmissionRejected(w, err, accounts.Account{ID: rejected.ID, Provider: requestProvider}, requestPoolModel)
 					return
 				}
-				// A full queue drains in seconds, so the hold (PATCHES §58, §67)
-				// waits for a slot instead of answering 503. A paused account
-				// still fails fast.
-				if errors.Is(err, errAdmissionQueueFull) && !errors.Is(err, errAdmissionPaused) {
-					noteHoldable(r.Context(), holdMark{status: http.StatusServiceUnavailable, reason: admissionReasonQueueFull,
-						agent: sessionAgentType, session: sessionID, account: rejected.ID})
-				}
+				// The hold (PATCHES §58, §67) waits for a slot in a full queue, and
+				// for the end of a short pause if no box takes this one turn (P8).
+				mark := holdMark{status: http.StatusServiceUnavailable, reason: admissionReasonQueueFull,
+					agent: sessionAgentType, session: sessionID, account: rejected.ID}
 				seconds := int64(admissionRetryAfterSeconds(err))
-				if errors.Is(err, errAdmissionPaused) {
-					seconds = s.clientRetryAfter(r, ceilSeconds(time.Until(s.pauseEnds(requestProvider, retryPoolModel, pinnedID, requestStarted))))
+				if !errors.Is(err, errAdmissionPaused) {
+					noteHoldable(r.Context(), mark)
+				} else if peerAllowed && poolModelTurnRequest(requestProvider, r) && s.spillUnreachableTurn(w, r, proxyRequest, requestProvider, requestPoolModel,
+					sessionAgentType, sessionID, oneTurnHoldMode, turn, account.ID, admissionReasonPaused) {
+					return
+				} else {
+					seconds = s.notePause(r, requestProvider, mark, s.pauseEnds(requestProvider, retryPoolModel, pinnedID, requestStarted))
 				}
 				writeAdmissionRejected(w, err, seconds)
 				return
@@ -1457,7 +1470,7 @@ func (s Server) proxyHandler() http.Handler {
 					case s.waitsForItsUpstream(r, sessionAgentType, sessionID, oneTurnHoldMode, crossPool.keptWarm()):
 						mark.reason, mark.stranded = "warm_wait:"+mark.reason, waitsForItsCache
 					case s.spillUnreachableTurn(w, r, proxyRequest, requestProvider, requestPoolModel,
-						sessionAgentType, sessionID, oneTurnHoldMode, turn, account.ID, cause):
+						sessionAgentType, sessionID, oneTurnHoldMode, turn, account.ID, mark.reason):
 						return
 					}
 				}

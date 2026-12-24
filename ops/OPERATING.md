@@ -676,7 +676,7 @@ Take the pin only from bootstrap's output or from `sudo subrouter fingerprint --
 
 A long silence from the daemon can be a hold, not a hang (§58). When the upstream cannot be reached and nothing has reached the client yet, the daemon waits and runs the turn again. The wait starts at 1 second, doubles to 30 seconds, and has jitter. It continues for up to 8 minutes from the request's arrival. Then the client gets the failure it would have got at once. A turn that had left for the box of its chat when the connection broke does not wait: the box may be running it, so the client gets a 502 and sends it again.
 
-The daemon holds failed lookups, refused or timed-out dials, connection resets, a token refresh with no answer, and an upstream 500, 502, 503, or 504. It answers at once on a 429, a 529, an exhausted pool, a refusal, a drain, a 401, and anything after the first byte. It never holds a websocket turn (most Codex turns), a request a peer forwarded, or anything on the public listener. Nothing runs while the Mac sleeps.
+The daemon holds failed lookups, refused or timed-out dials, connection resets, a token refresh with no answer, and an upstream 500, 502, 503, or 504. It also holds a turn whose only accounts pause after a rate limit, until the first of them may work again, if that is within a minute (`reason=admission_paused`). A client that it does not hold is told that time in `Retry-After`. It answers at once on any other 429, a 529, an exhausted pool, a refusal, a drain, a 401, and anything after the first byte. It never holds a websocket turn (most Codex turns), a request a peer forwarded, or anything on the public listener. Nothing runs while the Mac sleeps.
 
 ```bash
 L=~/Library/Logs/subrouter.err.log
@@ -696,7 +696,7 @@ The daemon writes two 503s itself, one for a spent pool and one for a held chat 
 Two mechanisms act before a hold when this Mac's own path to the provider breaks (§59):
 
 - Sticky DNS. Each upstream dial remembers the public address it connected to. When a later lookup fails, the dial goes to that address if it is under a week old. TLS still checks the certificate against the real host name. The log line is `dialing its last good address`.
-- The outage spill. A turn whose request never left this Mac goes to a peer for that turn only. The session keeps its local account, and its next turn tries local first. Each spill logs `outage spill` with `outcome=served`, `capped`, or `not_served`.
+- The outage spill. A turn whose request never left this Mac, or whose account pauses after a rate limit, goes to a peer for that turn only. The session keeps its local account, and its next turn tries local first. Each spill logs `outage spill` with `outcome=served`, `capped`, or `not_served`.
 
 The settings are `SUBROUTER_STICKY_DNS_MAX_AGE` (default `168h`, and `0` turns it off), `SUBROUTER_OUTAGE_SPILL_RATE` (turns a second, default 5, and `0` turns it off), and `SUBROUTER_OUTAGE_SPILL_BURST` (default 10). The spill needs a peer.
 
