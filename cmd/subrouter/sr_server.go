@@ -1707,9 +1707,10 @@ type remoteServerUsageStatus struct {
 	// SessionCap the most it was found to take (PATCHES §156). ResetNext is whether
 	// its next reset is used once its week is spent. Decoded so this
 	// type takes every field the daemon publishes (the §47 wire test).
-	SessionBurn float64 `json:"session_burn,omitempty"`
-	SessionCap  int     `json:"session_cap,omitempty"`
-	ResetNext   bool    `json:"reset_next,omitempty"`
+	SessionBurn  float64 `json:"session_burn,omitempty"`
+	SessionHours float64 `json:"session_hours,omitempty"`
+	SessionCap   int     `json:"session_cap,omitempty"`
+	ResetNext    bool    `json:"reset_next,omitempty"`
 	// First is the wish of somebody who put the account first.
 	First *proxy.First `json:"first,omitempty"`
 	// Serving is whether the daemon serves its own Codex record, and

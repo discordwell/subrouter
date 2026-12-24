@@ -3,6 +3,7 @@ package proxy
 import (
 	"encoding/json"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
@@ -91,4 +92,29 @@ func (s Server) sessionBurnOf(rows []AccountUsageStatus, now time.Time) func(Acc
 	}
 	assumed = poolBurned(rows, burned).PerSession(assumed)
 	return func(row AccountUsageStatus) float64 { return accountBurned(row, burned).PerSession(assumed) }
+}
+
+// chatHours is how long a running chat is taken to go on. Nobody knows, and it may be
+// to the end of an account's last day, where this is needed (budget.Account.Most).
+const chatHours = 12
+
+// runningOn is how many chats and subagents run on each Claude account, by its ID,
+// and how many subagents there are and how old they are together.
+func (s Server) runningOn(now time.Time) (on map[string][2]float64, subagents float64, ages time.Duration) {
+	on = map[string][2]float64{}
+	for key := range s.ActiveSessions.ActiveKeys() {
+		agent, id, _ := strings.Cut(key, ":")
+		held, ok := s.Sessions.Get(agent, id)
+		if !ok || agent != "claude" {
+			continue
+		}
+		n := on[held.AccountID]
+		if strings.Contains(id, subagentSessionInfix) {
+			n[1], subagents, ages = n[1]+1, subagents+1, ages+now.Sub(held.CreatedAt)
+		} else {
+			n[0]++
+		}
+		on[held.AccountID] = n
+	}
+	return on, subagents, ages
 }

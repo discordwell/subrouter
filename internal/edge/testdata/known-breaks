@@ -27,6 +27,7 @@ step 10 | outage-waited-out | two-boxes | 503 "no non-exhausted
 step 10 | warm-chat-stays | two-boxes | went from
 step 10 | silent-box | two-boxes | went from
 step 10 | silent-box | two-boxes | it waited
+step 10 | silent-box | two-boxes | and it still waits though m1 has room
 step 10 | answer-whole | two-boxes | after its answer had begun on
 step 10 | warm-chat-stays | rented | went from
 step 10 | answer-whole | rented | after its answer had begun on

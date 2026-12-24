@@ -87,7 +87,7 @@ func budgetAccount(row AccountUsageStatus, pool string, now time.Time) *budget.A
 	if week == nil {
 		return nil
 	}
-	out := &budget.Account{ID: row.ID, Meters: append([]budget.Meter{*week}, others...), Burn: row.SessionBurn, Cap: row.SessionCap}
+	out := &budget.Account{ID: row.ID, Meters: append([]budget.Meter{*week}, others...), Burn: row.SessionBurn, Hours: row.SessionHours, Cap: row.SessionCap}
 	if !ownPool {
 		out.Resets = budgetResets(row, now)
 		out.ResetNext = row.ResetNext && len(out.Resets) > 0
@@ -211,7 +211,7 @@ func (s Server) ownRows() []AccountUsageStatus {
 
 // withSessionFigures is this daemon's rows, copied, with the most sessions each
 // Claude account was found to take (session_cap.go), what a running one spends
-// there (session_burn.go), and whether the next reset is used once the week is
+// there and how long it still goes on (session_burn.go), and whether the next reset is used once the week is
 // spent, which is so only where the daemon claims by itself.
 func (s Server) withSessionFigures(rows []AccountUsageStatus, now time.Time) []AccountUsageStatus {
 	out := slices.Clone(rows)
@@ -219,9 +219,13 @@ func (s Server) withSessionFigures(rows []AccountUsageStatus, now time.Time) []A
 		return out
 	}
 	caps, burn := s.admissionGate().sessionCapsAt(now), s.sessionBurnOf(rows, now)
+	on, _, _ := s.runningOn(now)
 	for i, row := range out {
 		if row.Provider == accounts.ProviderClaude {
 			out[i].SessionCap, out[i].SessionBurn = caps[row.ID], burn(row)
+			if n := on[row.ID]; n[0]+n[1] > 0 {
+				out[i].SessionHours = (n[0]*chatHours + n[1]*s.SchedulerRef.SubagentHours()) / (n[0] + n[1])
+			}
 		}
 	}
 	if mode, _ := AutoReset(); mode == AutoResetReal && s.CredentialBroker == nil {

@@ -36,6 +36,9 @@ type Account struct {
 	// Burn is what a running session spends on it an hour (Burned.PerSession),
 	// zero when nobody has measured any.
 	Burn float64
+	// Hours is how long one that runs on it is still expected to go on, zero when
+	// nobody has measured it.
+	Hours float64
 	// Cap is the most sessions the provider was found to serve on it, zero when
 	// it has refused none lately.
 	Cap int
@@ -82,8 +85,8 @@ const (
 	// count as much as what is assumed without it. The meters move in whole
 	// percents, and over ten hours one percent is 0.001 of a week an hour.
 	evidence = 10
-	// sessionHours is how long a running session is still expected to run. Of
-	// those running at any moment on 2026-12-22, 82% ended within it.
+	// sessionHours is how long a running session is still expected to run. Of the
+	// subagents running at any moment on 2026-12-23, 59% ended within it.
 	sessionHours = 2
 	// A standard account takes usualSessions however far off its deadline is,
 	// and up to MostSessions as it burns down. Both go by plan size, and this is
@@ -160,14 +163,16 @@ func (a *Account) Room(model string) float64 {
 // An account burns down when the usual number would not finish it in time, and
 // when that many would finish it before most of them end, since a session that is
 // forced to another account writes its cache again (the owner, 2026-12-23: "the
-// taper is absolutely correct"). One put First takes the most until its sessions
-// have an hour left. A meter with a reset behind it has no end to prepare for
-// (ResetNext; the owner, the same day: "You go at full blast and then right before
-// you hit zero ... you trigger the reset"). With the expiry before the refill that
-// is so for the last two days: sooner, the sessions would stay on the fresh week,
-// and leave what the other holders lose at the same expiry. In every state each
-// other meter has to last its sessions to their end, or to its refill, and the
-// provider to serve them.
+// taper is absolutely correct"). On its last day it takes more, as long as those
+// that run on it would end by themselves inside what is left (the owner, the same
+// day: "Can I put on more load so I need less later?"). One put First takes the
+// most until its sessions have an hour left. A meter with a reset behind it has
+// no end to prepare for (ResetNext; the owner, the same day: "You go at full
+// blast and then right before you hit zero ... you trigger the reset"). With the
+// expiry before the refill that is so for the last two days: sooner, the sessions
+// would stay on the fresh week, and leave what the other holders lose at the same
+// expiry. In every state each other meter has to last its sessions to their end,
+// or to its refill, and the provider to serve them.
 func (a *Account) Most(model string, now time.Time) int {
 	if a.Room(model) == 0 {
 		return 0
@@ -191,6 +196,9 @@ func (a *Account) Most(model string, now time.Time) int {
 	ends := w != endless && left < hours*a.burn()
 	if target > most || ends {
 		most = min(max(target, 1), MostSessions*w.Size)
+	}
+	if until := lost.At.Sub(now); a.Hours > 0 && until > 0 && until <= lastDay {
+		most = max(most, min(left/(a.burn()*a.Hours), MostSessions*w.Size))
 	}
 	for _, m := range a.Meters {
 		if m == endless || a.First && m == w && !ends || !m.counts(model) {
@@ -615,7 +623,7 @@ func (a *Account) Full(model string, now time.Time) string {
 		}
 	}
 	left, lost := a.week().Left-a.Kept, a.Loss(model, now).At
-	if float64(a.Sessions)*a.burn()*lost.Sub(now).Hours() < left {
+	if until := lost.Sub(now).Hours(); float64(a.Sessions)*a.burn()*min(cmp.Or(a.Hours, until), until) < left {
 		return fmt.Sprintf("it has %d chats, as many as an account takes", a.Sessions)
 	}
 	return fmt.Sprintf("%s expected to use the %s it has left", chats, weeks(left))

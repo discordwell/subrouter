@@ -57,13 +57,14 @@ func (c Curve) repeated(n int) Curve {
 
 // How sessions are drawn. The mean rate, where a scenario does not say another,
 // is the router's own measurement of 2026-11-19, 1.5 points of a week an hour
-// (PATCHES §72). The rest is assumed: most sessions
-// are short, and most of the budget goes to the few that run for hours.
+// (PATCHES §72). How long they run is what subagents did on 2026-12-23: 38 minutes
+// in the middle, 106 at three quarters and 227 at nine tenths. So most sessions are
+// short, and most of the budget goes to the few that run for hours.
 const (
 	meanRate     = 0.015
 	rateSpread   = 0.5
-	medianLength = 20 * time.Minute
-	lengthSpread = 1.2
+	medianLength = 38 * time.Minute
+	lengthSpread = 1.42
 	maxLength    = 12 * time.Hour
 )
 

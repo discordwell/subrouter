@@ -1,6 +1,8 @@
 package proxy
 
 import (
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -8,6 +10,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/selectacct"
+	"github.com/discordwell/subrouter/session"
 )
 
 // measureBurn has ref see sessions on account "a" spend burn an hour each for the
@@ -55,4 +58,58 @@ func TestARestartKeepsTheMeasuredBurn(t *testing.T) {
 	if saved, err := os.Stat(server.SessionBurnFile); err != nil || saved.Mode().Perm() != 0o600 {
 		t.Errorf("the saved burn: %v, %v", saved, err)
 	}
+}
+
+// The laptop's account on 2026-12-23: 87% left, 13.5 hours to go, and more work than
+// its 17 places took. The daemon goes by how old its subagents are as they run, a
+// chat may go on to the end, and a peer counts the same.
+func TestAnAccountTakesMoreOfWhatEndsByItself(t *testing.T) {
+	now := time.Now()
+	records, long, subagents := map[string]session.Assignment{}, []string{}, []string{}
+	for i := range 20 {
+		for id, age := range map[string]time.Duration{fmt.Sprintf("long%d", i): 30 * time.Hour, fmt.Sprintf("chat:agent-%d", i): time.Duration(i) * 6 * time.Minute} {
+			records[session.ScopedSessionKey("claude", id)] = session.Assignment{AgentType: "claude", SessionID: id, AccountID: "a", CreatedAt: now.Add(-age), UpdatedAt: now}
+		}
+		long, subagents = append(long, fmt.Sprintf("long%d", i)), append(subagents, fmt.Sprintf("chat:agent-%d", i))
+	}
+	raw, err := json.Marshal(records)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "sessions.json")
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := session.NewStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := Server{SchedulerRef: selectacct.NewSchedulerRef(selectacct.NewScheduler(nil)), ActiveSessions: NewActiveSessions(), Sessions: store, AccountRef: &AccountRef{}}
+	s.SchedulerRef.NotePoolBurn(0.0075, now)
+	rolls := 13*time.Hour + 30*time.Minute
+	row := AccountUsageStatus{PlanType: "max 20x", UsageFetchedAt: now, Windows: []accounts.UsageWindow{{Name: "7d", UsedPercent: 13,
+		LimitWindowSeconds: 7 * 24 * 3600, ResetAfterSeconds: int64(rolls / time.Second), ResetAt: now.Add(rolls)}}}
+	row.ID, row.Provider, row.AuthMode = "a", accounts.ProviderClaude, accounts.AuthModeOAuth
+	takes := func(what string, least, most int) {
+		t.Helper()
+		published := s.withSessionFigures([]AccountUsageStatus{row}, now)[0]
+		own, peer := budgetAccount(published, "", now).Most("", now), budgetAccount(throughAPeer(t, published), "", now).Most("", now)
+		if own < least || own > most || peer != own {
+			t.Errorf("%s: it takes %d, and %d for a peer, want %d to %d", what, own, peer, least, most)
+		}
+	}
+	takes("nothing runs", 16, 16)
+	run := func(ids []string) {
+		for _, id := range ids {
+			t.Cleanup(s.ActiveSessions.Begin("claude", id))
+		}
+	}
+	run(subagents)
+	takes("subagents that nobody has measured, for 2.5 hours", 47, 47)
+	for range 240 { // two hours of them, an hour old on average
+		s.samplePace(now, newPaceSamplerState())
+	}
+	takes("subagents that go on for an hour or a little more", 58, 64)
+	run(long)
+	takes("as many chats", 17, 19)
 }

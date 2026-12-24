@@ -81,6 +81,8 @@ type Reading struct {
 	At time.Time
 	// Live is how many sessions run on the account now.
 	Live int
+	// Hours is how long one of them is still expected to go on, zero with none.
+	Hours float64
 	// Down marks an account whose daemon does not answer.
 	Down bool
 }

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
+	"github.com/discordwell/subrouter/internal/budget"
 )
 
 // rebuild is what a warm session costs when it moves: its prompt cache is
@@ -90,6 +91,8 @@ type run struct {
 	// full names the models the policy has refused since the last sweep or
 	// claim: asking again would get the same answer.
 	full map[string]bool
+	// ages is how old the sessions were that ran (selectacct's NoteAges).
+	ages budget.Burned
 }
 
 // Play runs a policy through a scenario. An error means the run's books do not
@@ -147,6 +150,7 @@ func (r *run) tick(tick int) error {
 		}
 	}
 	r.sweep()
+	r.goOn()
 	for i := range r.accounts {
 		if reading := r.pool.Accounts[i]; !reading.Down && r.wantsClaim(i) {
 			r.claim(i)
@@ -170,6 +174,23 @@ func (r *run) tick(tick int) error {
 	r.jobs = running
 	r.noteDry()
 	return nil
+}
+
+// goOn puts on each reading how long its sessions are expected to go on. They are all
+// subagents.
+func (r *run) goOn() {
+	for _, j := range r.jobs {
+		if j.on != nowhere && r.accounts[j.on].Provider == claude {
+			keep := 1 - step.Hours()/200
+			r.ages.Spent = r.ages.Spent*keep + r.now.Sub(j.Start).Hours()*step.Hours()
+			r.ages.Hours = r.ages.Hours*keep + step.Hours()
+		}
+	}
+	for _, reading := range r.pool.Accounts {
+		if reading.Hours = 0; reading.Live > 0 {
+			reading.Hours = r.ages.PerSession(2.5)
+		}
+	}
 }
 
 // held is the share of a full pool a provider's accounts hold.
