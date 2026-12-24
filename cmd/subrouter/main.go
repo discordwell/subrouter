@@ -2207,6 +2207,7 @@ func serve(args []string) error {
 		ConnContext: func(ctx context.Context, conn net.Conn) context.Context {
 			return proxy.ConnContext(proxy.LocalDataConnContext(ctx, conn), conn)
 		},
+		ConnState:         server.Lifecycle.TrackConnection,
 		ReadHeaderTimeout: 10 * time.Second,
 		// Bound how long an idle client connection can pin this worker. The
 		// supervisor's drain waits for a retired generation's connections to
@@ -2253,6 +2254,7 @@ func serve(args []string) error {
 			Addr:        publicListenAddr,
 			Handler:     server.Lifecycle.TrackRequests(server.PublicHandler()),
 			ConnContext: proxy.ConnContext,
+			ConnState:   server.Lifecycle.TrackConnection,
 			TLSConfig: &tls.Config{
 				Certificates: []tls.Certificate{identity.Certificate},
 				MinVersion:   tls.VersionTLS12,
@@ -2623,9 +2625,9 @@ func numericAWSProfileSuffix(name string) (int, bool) {
 // drain can wait up to this long for an idle keep-alive client.
 const workerIdleTimeout = 620 * time.Second
 
-// retiredIdle is how often a retired worker closes the connections that nobody
-// uses. A variable only so that a test can shrink it.
-var retiredIdle = time.Minute
+// retiredIdle is how long a connection of a retired worker may go unused before
+// the worker closes it.
+const retiredIdle = time.Minute
 
 // The guard is a fixed parameter on every serving entry point, ahead of the
 // variadic stop hooks, so no caller can reach listenAndServeHTTP without
@@ -2767,7 +2769,12 @@ func serveUntilSignal(server, public *http.Server, lifecycle *proxy.Lifecycle, s
 				// the SIGTERM that follows the drain closes them.
 				stopTasks()
 				lifecycle.Retire()
-				go closeUnusedConnections(server, public)
+				go func() {
+					for !lifecycle.ShuttingDown() {
+						time.Sleep(retiredIdle)
+						lifecycle.CloseUnused(retiredIdle)
+					}
+				}()
 				if logger != nil {
 					logger.Info("subrouter worker retired; asking clients to reconnect")
 				}
@@ -2775,21 +2782,6 @@ func serveUntilSignal(server, public *http.Server, lifecycle *proxy.Lifecycle, s
 			}
 			stopTasks()
 			return shutdownOnSignal(server, public, lifecycle, sig, shutdownTimeout, logger, errCh)
-		}
-	}
-}
-
-// closeUnusedConnections closes, every retiredIdle until the process ends, the
-// connections of a retired worker that are idle at that moment. Closing them all
-// at once, as SetKeepAlivesEnabled does, also met the busy ones, whose next
-// request was on its way and failed. By the first round those were told.
-func closeUnusedConnections(servers ...*http.Server) {
-	for range time.Tick(retiredIdle) {
-		for _, server := range servers {
-			if server != nil {
-				server.SetKeepAlivesEnabled(false)
-				server.SetKeepAlivesEnabled(true)
-			}
 		}
 	}
 }
