@@ -215,7 +215,7 @@ func (l *rateLimiter) middleware(next http.Handler) http.Handler {
 			// Logged in BOTH modes: observe exists to produce this line before
 			// anyone arms enforcement on a guess.
 			l.logger.Warn("public rate limit exceeded",
-				"principal", key, "principal_kind", kind, "path", r.URL.Path,
+				"principal", key, "principal_kind", kind,
 				"mode", string(l.mode), "enforced", l.mode == RateLimitEnforce)
 		}
 		if l.mode != RateLimitEnforce {

@@ -259,7 +259,7 @@ func fetchClaudeUsageLive(ctx context.Context, client *http.Client, account acco
 		return nil, nil, err
 	}
 	windows := claudeUsageWindows(usage)
-	fableMeterDisagreement.check(account.ID, usage)
+	warnFableMetersDisagree(account.ID, usage)
 	var reset *agentclaude.ResetStatus
 	if err == nil {
 		// A malformed block is not read, never "none": reset stays nil.

@@ -586,7 +586,7 @@ func (s Server) proxyHandler() http.Handler {
 			if selectedAccountID != account.ID {
 				failedOverFrom = selectedAccountID
 			}
-			if s.Logger != nil {
+			if s.Logger != nil && !endedByClient(r.Context(), err) {
 				s.Logger.Warn("selected account refresh reached no verdict; this turn is not served on it",
 					"agent", sessionAgentType, "session", sessionID, "account", account.ID,
 					"failed_over_from", failedOverFrom, "session_pinned", sessionPinned, "error", err)
@@ -1451,9 +1451,8 @@ func (s Server) proxyHandler() http.Handler {
 				writeAdmissionRejected(w, err, seconds)
 				return
 			}
-			if s.Logger != nil {
-				s.Logger.Log(context.Background(), requestFailureLevel(r.Context(), err),
-					"proxy request failed", "agent", sessionAgentType, "session", sessionID, "account", account.ID, "method", r.Method, "path", proxyRequest.URL.Path, "upstream", upstream.Host, "error", err)
+			if s.Logger != nil && !endedByClient(r.Context(), err) {
+				s.Logger.Warn("proxy request failed", "agent", sessionAgentType, "session", sessionID, "account", account.ID, "method", r.Method, "path", proxyRequest.URL.Path, "upstream", upstream.Host, "error", err)
 			}
 			// The upstream could not be reached at all -- DNS, a refused or
 			// timed-out dial, a reset -- and nothing has reached the client:
@@ -1669,7 +1668,7 @@ type proxyErrorWriter struct {
 func (w proxyErrorWriter) Write(p []byte) (int, error) {
 	message := strings.TrimSpace(string(p))
 	if message != "" && w.logger != nil {
-		w.logger.Error("reverse proxy error", "agent", w.agent, "session", w.session, "account", w.account, "method", w.method, "path", w.path, "upstream", w.upstream, "message", message)
+		w.logger.Warn("reverse proxy error", "agent", w.agent, "session", w.session, "account", w.account, "method", w.method, "path", w.path, "upstream", w.upstream, "message", message)
 	}
 	return len(p), nil
 }

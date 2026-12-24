@@ -97,7 +97,7 @@ func (s Server) proxyWebSocket(w http.ResponseWriter, r *http.Request, account a
 		// first bytes of its body are what distinguish an edge challenge from
 		// an origin rejection, and they are discarded once this returns.
 		if s.Logger != nil {
-			s.Logger.Error("websocket upstream dial failed",
+			s.Logger.Warn("websocket upstream dial failed",
 				"agent", agentType,
 				"session", sessionID,
 				"account", account.ID,
@@ -222,7 +222,7 @@ func (s Server) proxyWebSocket(w http.ResponseWriter, r *http.Request, account a
 	if pendingSessionCommit {
 		if err := s.commitSuccessfulHTTPResponseWithReason(nil, agentType, sessionID, pendingSessionExpectedAccount, account.ID, userEmail, pendingSessionMoveReason); err != nil {
 			if s.Logger != nil {
-				s.Logger.Error("closing websocket after session reassignment persistence failed", "agent", agentType, "session", sessionID, "account", account.ID, "error", err)
+				s.Logger.Warn("closing websocket after session reassignment persistence failed", "agent", agentType, "session", sessionID, "account", account.ID, "error", err)
 			}
 			return
 		}

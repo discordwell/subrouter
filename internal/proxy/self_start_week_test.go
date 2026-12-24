@@ -270,8 +270,8 @@ func TestTheDaemonSendsAgainWithAGrowingWait(t *testing.T) {
 		last += wait
 	}
 	stuck := jsonLogLines(d.logs, selfStartStuckMessage)
-	if len(stuck) != 1 || stuck[0]["account"] != freshAccount || stuck[0]["sends"] != float64(3) || stuck[0]["last_status"] != "200" {
-		t.Fatalf("still-unstarted Warn lines %v, want one naming %s, 3 sends and status 200", stuck, freshAccount)
+	if len(stuck) == 0 || stuck[0]["account"] != freshAccount || stuck[0]["sends"] != float64(3) || stuck[0]["last_status"] != "200" {
+		t.Fatalf("still-unstarted Warn lines %v, want the first to name %s, 3 sends and status 200", stuck, freshAccount)
 	}
 	if stuck[0]["level"] != "WARN" {
 		t.Fatalf("the still-unstarted line is %v, want WARN", stuck[0]["level"])

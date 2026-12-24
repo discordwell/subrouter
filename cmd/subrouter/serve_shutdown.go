@@ -135,7 +135,7 @@ func shutdownOnSignal(server, public *http.Server, lifecycle *proxy.Lifecycle, s
 		_ = server.Close()
 	} else if err != nil {
 		if logger != nil {
-			logger.Error("subrouter graceful shutdown failed", "error", err)
+			logger.Warn("subrouter graceful shutdown failed", "error", err)
 		}
 		_ = server.Close()
 		if public != nil {
@@ -145,7 +145,7 @@ func shutdownOnSignal(server, public *http.Server, lifecycle *proxy.Lifecycle, s
 	}
 	if err := <-publicDone; err != nil {
 		if logger != nil && !onlyStuck() {
-			logger.Error("subrouter public listener graceful shutdown failed", "error", err)
+			logger.Warn("subrouter public listener graceful shutdown failed", "error", err)
 		}
 		_ = public.Close()
 	}
@@ -158,7 +158,7 @@ func shutdownOnSignal(server, public *http.Server, lifecycle *proxy.Lifecycle, s
 	// stale-score sweep refreshing OAuth tokens must not be cut between the
 	// provider's rotation and the save (PATCHES section 44). Same deadline.
 	if !lifecycle.WaitBackground(ctx) && logger != nil {
-		logger.Error("subrouter shutdown timed out waiting for background work", "timeout", shutdownTimeout.String())
+		logger.Warn("subrouter shutdown timed out waiting for background work", "timeout", shutdownTimeout.String())
 	}
 	return <-errCh
 }

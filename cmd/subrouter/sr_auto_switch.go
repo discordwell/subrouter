@@ -281,7 +281,7 @@ func srAutoSwitchOnce(ctx context.Context, cfg srAutoSwitchConfig) (string, erro
 		}
 	}
 
-	rotate := func(provider string, providerCandidates []accounts.Account, switchFn func(context.Context, string) error) (string, error) {
+	rotate := func(providerCandidates []accounts.Account, switchFn func(context.Context, string) error) (string, error) {
 		// PickSteady, not Pick: rotation chooses the long-lived interactive
 		// default (active Claude profile; the reported Codex pick), and the
 		// endgame drain widening is for disposable request routing — parking
@@ -293,7 +293,7 @@ func srAutoSwitchOnce(ctx context.Context, cfg srAutoSwitchConfig) (string, erro
 		}
 		if !scheduler.UsableForNewSession(picked.Provider, picked.ID) {
 			if scheduler.Exhausted(picked.Provider, picked.ID) {
-				return "", fmt.Errorf("no usable OAuth %s accounts available", provider)
+				return "", nil // its week or its window brings it back
 			}
 			logSRAutoSwitch(cfg.Logger, slog.LevelWarn, "sr auto-switch selected an account the router would not start a new session on", "account", picked.ID)
 		}
@@ -328,16 +328,16 @@ func srAutoSwitchOnce(ctx context.Context, cfg srAutoSwitchConfig) (string, erro
 	var picks []string
 	var rotationErrs []error
 	if len(codexCandidates) > 0 {
-		if picked, err := rotate("codex", codexCandidates, cfg.SwitchActive); err != nil {
+		if picked, err := rotate(codexCandidates, cfg.SwitchActive); err != nil {
 			rotationErrs = append(rotationErrs, fmt.Errorf("codex: %w", err))
-		} else {
+		} else if picked != "" {
 			picks = append(picks, picked)
 		}
 	}
 	if len(claudeCandidates) > 0 {
-		if picked, err := rotate("claude", claudeCandidates, switchClaude); err != nil {
+		if picked, err := rotate(claudeCandidates, switchClaude); err != nil {
 			rotationErrs = append(rotationErrs, fmt.Errorf("claude: %w", err))
-		} else {
+		} else if picked != "" {
 			picks = append(picks, picked)
 		}
 	}

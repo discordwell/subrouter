@@ -130,9 +130,7 @@ func (s Server) namedAdminToken(r *http.Request) (accesstoken.Token, bool) {
 // logNamedTokenRefusal names the holder of a real named token that a gate has
 // just REFUSED: revoked, expired, or an admin token on the public listener.
 // Gates call it only on their refusal path, so a request some other grant let
-// through (an open gate, loopback) never logs a refusal. Never the secret; at
-// most once a minute per name, so an operator can see who is still knocking
-// after being cut off without the log filling with it.
+// through (an open gate, loopback) never logs a refusal. Never the secret.
 func (s Server) logNamedTokenRefusal(result accesstoken.Result) {
 	reason := string(result.Verdict)
 	switch {
@@ -149,10 +147,7 @@ func (s Server) logNamedTokenRefusal(result accesstoken.Result) {
 // logTokenRefused is logNamedTokenRefusal's line, for a gate that knows the
 // reason itself.
 func (s Server) logTokenRefused(token accesstoken.Token, reason string) {
-	if s.Logger == nil {
-		return
-	}
-	if s.AccessTokens.ShouldLogDenial(token.Name) {
+	if s.Logger != nil {
 		s.Logger.Warn("access token refused", "caller", token.Name,
 			"role", string(token.Role), "reason", reason,
 			"expires_at", token.ExpiresAt)

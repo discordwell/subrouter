@@ -387,6 +387,12 @@ The daemon logs to `~/Library/Logs/subrouter.err.log`. The daemon caps the file 
 grep -h 'proxy request' ~/Library/Logs/subrouter.err.log* | tail -20
 ```
 
+An `ERROR` line with a `do` waits for you, and `do` says what to do. One without is a fault that you may have to look at yourself: most say in their words what goes on without it. A `WARN` line says that something is worse than it should be and that the daemon copes. Either is written when it begins. While it goes on, and once more when the daemon leaves, a line says how often it came since the last one (`times`), since when, and the newest error. A request whose client hung up writes neither.
+
+```bash
+grep -h ' ERROR .* do=' ~/Library/Logs/subrouter.err.log* | tail
+```
+
 Each `proxy request` line names the `agent`, `session`, `account`, `path`, and `upstream`. A `remote pool decision` line says why a turn went to a peer, with `target_peer`, `target_account`, and `session_state`. A `weekly window not started; this new session starts its clock` line names each account a new session was sent to so that its week starts (§86), and a `weekly window not started; the daemon sent one request to start its clock` line each account the daemon sent its own turn to (§90). A `claude subagent placed on its own` line names where a subagent on another model than its session's went (§115); the lines about its turns name its own key, `<session id>:agent-<agent id>`, as `session`. A turn kept on its account logs that line at Debug. To see those, set `SUBROUTER_LOG_LEVEL=debug` in the daemon's environment.
 
 ## Point clients at the pool

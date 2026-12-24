@@ -66,18 +66,20 @@ func TestTheFableMeterIsTheLimitsFableRowWhenTheAnswerHasOne(t *testing.T) {
 	}
 }
 
+// warnings has the process log write its warnings into the buffer that it returns.
+func warnings(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	logs, saved := new(bytes.Buffer), slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	t.Cleanup(func() { slog.SetDefault(saved) })
+	return logs
+}
+
 // The daemon says, at WARN, when an account's limits[] Fable row and its
-// seven_day_oauth_apps differ by more than a point, naming both values; at
-// most once an hour per account, and never for answers within a point.
-func TestClaudeFableMeterDisagreementWarnsOncePerAccountPerHour(t *testing.T) {
-	var logs bytes.Buffer
-	now := time.Date(2026, 11, 9, 20, 0, 0, 0, time.UTC)
-	saved := fableMeterDisagreement
-	fableMeterDisagreement = &fableMeterWarner{
-		now:    func() time.Time { return now },
-		logger: slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn})),
-	}
-	t.Cleanup(func() { fableMeterDisagreement = saved })
+// seven_day_oauth_apps differ by more than a point, naming both values, and
+// never for answers within a point.
+func TestClaudeFableMeterDisagreementWarns(t *testing.T) {
+	logs := warnings(t)
 
 	read := func(id string, rowPercent, appsPercent string) {
 		t.Helper()
@@ -109,22 +111,8 @@ func TestClaudeFableMeterDisagreementWarnsOncePerAccountPerHour(t *testing.T) {
 		}
 	}
 
-	now = now.Add(59 * time.Minute)
-	read("acct-a", "60", "116")
-	read("acct-b", "0", "94")
-	got = lines()
-	if len(got) != 2 || !strings.Contains(got[1], "account=acct-b") {
-		t.Fatalf("logs within the hour:\n%s\nwant acct-a quiet and acct-b's first line", logs.String())
-	}
-
-	now = now.Add(time.Minute)
-	read("acct-a", "60", "116")
-	if got = lines(); len(got) != 3 || !strings.Contains(got[2], "account=acct-a") {
-		t.Fatalf("logs an hour after acct-a's first line:\n%s\nwant it logged again", logs.String())
-	}
-
 	read("two-points", "40", "42")
-	if got = lines(); len(got) != 4 || !strings.Contains(got[3], "account=two-points") {
+	if got = lines(); len(got) != 2 || !strings.Contains(got[1], "account=two-points") {
 		t.Fatalf("logs after a two-point gap:\n%s\nwant one more line, for two-points", logs.String())
 	}
 }
@@ -133,12 +121,7 @@ func TestClaudeFableMeterDisagreementWarnsOncePerAccountPerHour(t *testing.T) {
 // (the key absent, or its utilization null) reads, its Fable window is the
 // row, and nothing is logged.
 func TestClaudeFableMeterIsQuietWithoutSevenDayOAuthApps(t *testing.T) {
-	var logs bytes.Buffer
-	saved := fableMeterDisagreement
-	fableMeterDisagreement = &fableMeterWarner{
-		logger: slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn})),
-	}
-	t.Cleanup(func() { fableMeterDisagreement = saved })
+	logs := warnings(t)
 
 	for name, apps := range map[string]string{
 		"absent":           ``,

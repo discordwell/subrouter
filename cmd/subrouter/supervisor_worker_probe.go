@@ -195,7 +195,7 @@ func (s *supervisor) replaceSilentWorker(silent *workerGeneration, reason string
 	if s.probeTargetLocked() != silent {
 		return
 	}
-	slog.Error("active subrouter worker stopped answering; replacing it",
+	slog.Warn("active subrouter worker stopped answering; replacing it",
 		"generation", silent.id, "pid", silent.command.Process.Pid, "reason", reason)
 	// A worker found silent failed as one that exited did. PATCHES section 77.3.
 	s.claudeSocket.workerFailed()

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -809,7 +810,7 @@ func (s Server) loadAutoResetLatch(key string) (autoResetLatch, bool) {
 	if err != nil {
 		// A claim was made when the file was written, and how it went can't be
 		// told. So it holds the next one as a claim without an answer does.
-		logOnce("the record of an account's last automatic claim cannot be read, so the next one waits until a reading shows its week back; if no claim was made at that time, delete the file", err, "path", path, "written", info.ModTime())
+		slog.Error("the record of an account's last automatic claim cannot be read, so the next one waits until a reading shows its week back", "do", "if no claim was made at that time, delete the file", "error", err, "path", path, "written", info.ModTime())
 		return autoResetLatch{StartedAt: info.ModTime().UTC(), Finished: true, Sent: true, Meters: []autoResetMeter{autoResetWeek}}, true
 	}
 	return latch, true

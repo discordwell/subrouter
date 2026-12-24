@@ -219,7 +219,7 @@ func (p *requestProgress) cutNow(now time.Time, grace time.Duration) {
 		return
 	}
 	p.mu.Lock()
-	slog.Warn(stuckCutMessage,
+	slog.Info(stuckCutMessage,
 		"agent", p.agent, "session", p.session, "account", p.account, "phase", string(p.phase),
 		"age", now.Sub(p.started).Round(time.Second).String(), "silent", p.silentFor(now).Round(time.Second).String(),
 		"bytes_in", p.bytesIn.Load(), "bytes_out", p.bytesOut.Load(),

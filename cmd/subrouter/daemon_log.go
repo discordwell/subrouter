@@ -2,11 +2,14 @@ package main
 
 import (
 	"fmt"
+	"log"
 	"log/slog"
 	"os"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/discordwell/subrouter/internal/daemonlog"
 )
 
 // The daemon's own log (PATCHES §39). serve, supervise and front write
@@ -34,20 +37,21 @@ func isDaemonLogCommand(args []string) bool {
 // configureDaemonLog applies SUBROUTER_LOG_LEVEL and starts the stderr cap for
 // a daemon command. main calls it once, before the command runs; it changes
 // process-wide state (the default logger's level, a goroutine on fd 2), so
-// nothing else may.
+// nothing else may. main calls what it returns when the command has ended.
 //
 // Start anyway, and complain: a malformed value falls back to its default and
 // says so. Refusing to start under launchd's KeepAlive would turn a typo into a
 // restart loop.
-func configureDaemonLog(args []string) {
+func configureDaemonLog(args []string) (leave func()) {
 	if !isDaemonLogCommand(args) {
-		return
+		return func() {}
 	}
 	level, problem := daemonLogLevel(os.Getenv("SUBROUTER_LOG_LEVEL"))
-	// serve never replaces the default logger, so this sets the level the
-	// default handler writes at: every slog call in the daemon, unchanged
-	// format.
-	slog.SetLogLoggerLevel(level)
+	handler := daemonlog.New(os.Stderr, level)
+	slog.SetDefault(slog.New(handler))
+	// What net/http says of a panic has no level, and is written at any.
+	log.SetOutput(os.Stderr)
+	log.SetFlags(log.LstdFlags)
 	if problem != "" {
 		slog.Warn("SUBROUTER_LOG_LEVEL is malformed; logging at info", "problem", problem)
 	}
@@ -58,6 +62,7 @@ func configureDaemonLog(args []string) {
 	if maxBytes > 0 {
 		startStderrLogCap(maxBytes, keep, daemonLogCapInterval, slog.Default())
 	}
+	return handler.Close
 }
 
 // daemonLogLevel parses SUBROUTER_LOG_LEVEL: debug, info (the default), warn

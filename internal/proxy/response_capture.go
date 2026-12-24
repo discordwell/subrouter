@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"hash"
 	"io"
-	"log/slog"
 	"net/http"
 	"sync"
 	"time"
@@ -37,16 +36,11 @@ func streamCancelAttribution(clientCtx context.Context, err error) (string, erro
 	return "proxy", nil
 }
 
-// requestFailureLevel is the level of an upstream request that failed with err
-// while clientCtx was the client's context. Warn when the client hung up first
-// -- an interrupted turn, or Codex abandoning its /api/hello and /wham probes,
-// which was most of the daemon's Error lines -- because nothing on this side
-// failed or can be fixed. Error for everything else (PATCHES §39).
-func requestFailureLevel(clientCtx context.Context, err error) slog.Level {
-	if canceledBy, _ := streamCancelAttribution(clientCtx, err); canceledBy == "client" {
-		return slog.LevelWarn
-	}
-	return slog.LevelError
+// endedByClient reports an upstream request that ended with err because its client
+// had hung up. Nothing failed then, so no line says so.
+func endedByClient(clientCtx context.Context, err error) bool {
+	canceledBy, _ := streamCancelAttribution(clientCtx, err)
+	return canceledBy == "client"
 }
 
 func (s Server) captureResponseBodyForRequest(response *http.Response, clientCtx context.Context, requestID, agentType, sessionID string, account accounts.Account, poolModel, compatibilityModel, path string) {
@@ -180,7 +174,7 @@ func (s Server) captureResponseBodyForRequest(response *http.Response, clientCtx
 				if kimiModelCapabilityErrorJSON(body) {
 					if compatibilityModel != "" {
 						if err := s.rerouteModelIncompatibilityForReconnect(responseCtx, provider, agentType, sessionID, "", accountID, compatibilityModel); err != nil && s.Logger != nil {
-							s.Logger.Error("http model reroute could not persist next account", "agent", agentType, "session", sessionID, "account", accountID, "model", compatibilityModel, "error", err)
+							s.Logger.Warn("http model reroute could not persist next account", "agent", agentType, "session", sessionID, "account", accountID, "model", compatibilityModel, "error", err)
 						}
 					}
 				} else {
@@ -204,7 +198,7 @@ func (s Server) captureResponseBodyForRequest(response *http.Response, clientCtx
 			}
 			if inspectModelCompatibility && codexChatGPTModelUnsupportedJSON(body) {
 				if err := s.rerouteModelIncompatibilityForReconnect(responseCtx, provider, agentType, sessionID, "", accountID, compatibilityModel); err != nil && s.Logger != nil {
-					s.Logger.Error("http model reroute could not persist next account", "agent", agentType, "session", sessionID, "account", accountID, "model", compatibilityModel, "error", err)
+					s.Logger.Warn("http model reroute could not persist next account", "agent", agentType, "session", sessionID, "account", accountID, "model", compatibilityModel, "error", err)
 				}
 			}
 			// Only log the body for the original hard rate-limit statuses
@@ -273,7 +267,7 @@ func (s Server) captureResponseBodyForRequest(response *http.Response, clientCtx
 				s.Logger.Debug("proxy response stream ended by client", "agent", agentType, "session", sessionID, "account", accountID, "path", path, "bytes", bytesRead, "stream_age_ms", time.Since(streamStarted).Milliseconds())
 				return
 			}
-			s.Logger.Error("proxy response stream read failed", "agent", agentType, "session", sessionID, "account", accountID, "path", path, "status", response.StatusCode, "bytes", bytesRead, "error", err, "canceled_by", canceledBy, "client_ctx_err", clientErr, "stream_age_ms", time.Since(streamStarted).Milliseconds())
+			s.Logger.Warn("proxy response stream read failed", "agent", agentType, "session", sessionID, "account", accountID, "path", path, "status", response.StatusCode, "bytes", bytesRead, "error", err, "canceled_by", canceledBy, "client_ctx_err", clientErr, "stream_age_ms", time.Since(streamStarted).Milliseconds())
 		},
 	})
 }

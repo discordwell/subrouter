@@ -104,7 +104,7 @@ func (w *worker) startPublicListener() error {
 			// Certificates come from TLSConfig, so the file arguments are empty.
 			if err := w.publicServer.ServeTLS(publicListener, "", ""); err != nil &&
 				!errors.Is(err, http.ErrServerClosed) {
-				slog.Error("public listener stopped", "addr", publicListenAddr, "error", err)
+				slog.Error("public listener stopped, and no other machine reaches this one", "do", "restart the daemon", "addr", publicListenAddr, "error", err)
 			}
 		}()
 	}

@@ -134,7 +134,7 @@ func (s Server) accountListSnapshotContext(ctx context.Context) ([]accounts.Acco
 	if s.AccountRef != nil {
 		reloaded, _, err := s.AccountRef.reloadIfDiskGenerationChanged(ctx)
 		if err != nil && s.Logger != nil {
-			s.Logger.Error("account state generation reload failed", "error", err)
+			s.Logger.Warn("account state generation reload failed", "error", err)
 		}
 		if reloaded {
 			// reloadIfDiskGenerationChanged releases the cross-process lock

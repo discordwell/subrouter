@@ -33,11 +33,6 @@ type Result struct {
 	Token   Token
 }
 
-// denialLogInterval bounds how often one token's refusal is logged. A revoked
-// peer daemon retries on every request and every capacity poll; one line a
-// minute says the same thing as thousands.
-const denialLogInterval = time.Minute
-
 // ExpiryWarning is how far ahead of its expiry a token starts warning. An
 // expired token is a 401 that tells its holder nothing, so an active one this
 // close to the end logs, at startup and then at most daily while it is used,
@@ -65,7 +60,6 @@ type Checker struct {
 	// (Token.Problem), which tokens leaves out.
 	unusable   int
 	lastLogged map[string]time.Time
-	lastBroken time.Time
 }
 
 // NewChecker reads the store at path. A nil logger logs nothing.
@@ -111,16 +105,8 @@ func (c *Checker) Check(presented string) Result {
 	}
 }
 
-// ShouldLogDenial reports whether a refusal of this token should be logged
-// now, at most once per denialLogInterval per name.
-func (c *Checker) ShouldLogDenial(name string) bool {
-	return c.ShouldLog(name, denialLogInterval)
-}
-
 // ShouldLog reports whether a line keyed by key should be logged now, at most
-// once per interval. Keys other than a bare token name carry a colon, which no
-// token name can contain, so they never share a name's budget. False on a nil
-// checker.
+// once per interval. False on a nil checker.
 func (c *Checker) ShouldLog(key string, interval time.Duration) bool {
 	if c == nil {
 		return false
@@ -242,12 +228,10 @@ func (c *Checker) loadLocked() ([]Token, bool) {
 }
 
 // broken forgets the cached entries -- a file that stopped parsing must not
-// keep honouring what it said before -- and says so, at most once a minute.
+// keep honouring what it said before -- and says so.
 func (c *Checker) broken(err error) {
 	c.info, c.tokens, c.unusable = nil, nil, 0
-	now := c.now()
-	if c.logger != nil && now.Sub(c.lastBroken) >= denialLogInterval {
-		c.lastBroken = now
+	if c.logger != nil {
 		c.logger.Error("named access tokens unreadable; every named token is refused until the file is fixed (static tokens are unaffected)",
 			"path", c.path, "error", err)
 	}

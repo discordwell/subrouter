@@ -225,7 +225,7 @@ func (s Server) copyWebSocketMessages(ctx context.Context, provider accounts.Pro
 					// until a replacement response succeeds.
 					err := s.rerouteModelIncompatibilityForReconnect(ctx, provider, agentType, sessionID, userEmail, accountID, model)
 					if err != nil && s.Logger != nil {
-						s.Logger.Error("websocket model reroute could not persist next account", "agent", agentType, "session", sessionID, "account", accountID, "model", model, "error", err)
+						s.Logger.Warn("websocket model reroute could not persist next account", "agent", agentType, "session", sessionID, "account", accountID, "model", model, "error", err)
 					}
 				}
 			}

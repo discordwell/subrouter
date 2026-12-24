@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"sync"
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
@@ -39,15 +38,6 @@ const (
 var errAccountRollbackIncomplete = errors.New("account credential rollback is incomplete")
 
 var errRollbackJournalUnreadable = errors.New("the account rollback journal cannot be read")
-
-var logged sync.Map
-
-// logOnce logs a fault that every look at the accounts meets again, once.
-func logOnce(what string, err error, args ...any) {
-	if _, again := logged.LoadOrStore(what+err.Error(), true); !again {
-		slog.Error(what, append(args, "error", err)...)
-	}
-}
 
 type accountRollbackJournal struct {
 	Version              int    `json:"version"`
@@ -313,7 +303,7 @@ func writeAccountRollbackJournal(storeDir string, journal accountRollbackJournal
 func reconcileCompletedAccountRollback(ctx context.Context, accountStore accounts.CodexStore, publishGeneration func(string) error) (bool, error) {
 	storeDir := accountStore.StoreDir()
 	if err := accountStore.ReconcileStoredRemovalStages(syncAccountStateDir); err != nil {
-		logOnce("a Codex account's removal was cut short and stays unfinished", err)
+		slog.Warn("a Codex account's removal was cut short and stays unfinished", "removal", err)
 	}
 	journal, found, err := readAccountRollbackJournal(storeDir)
 	if errors.Is(err, errRollbackJournalUnreadable) {

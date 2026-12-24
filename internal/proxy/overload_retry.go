@@ -32,10 +32,6 @@ const (
 	// to 4m, inside Codex CLI's 5-minute stream idle timeout.
 	codexCapacityDefaultStayInterval = 9 * time.Second
 	codexCapacityDefaultStayMaxWait  = 4 * time.Minute
-
-	// overloadRetryLogEvery is how often a long same-account wait is logged
-	// after its first retry.
-	overloadRetryLogEvery = time.Minute
 )
 
 // OverloadRetryMinInterval is the floor for a configured steady gap
@@ -117,18 +113,4 @@ func (s *Server) enterOverloadHold(provider accounts.Provider) func() {
 		s.recoveryCounters.add(provider, "held", time.Now())
 	}
 	return s.overloadHeld.enter(provider)
-}
-
-// overloadRetryLog rate-limits the retry log of one request: its first
-// retry, then about once a minute.
-type overloadRetryLog struct {
-	last time.Time
-}
-
-func (l *overloadRetryLog) due(now time.Time) bool {
-	if l.last.IsZero() || now.Sub(l.last) >= overloadRetryLogEvery {
-		l.last = now
-		return true
-	}
-	return false
 }

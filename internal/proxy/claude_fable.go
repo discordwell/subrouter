@@ -144,7 +144,7 @@ func (s Server) claudeFableFallbackResponse(r *http.Request, body []byte) (*http
 				return nil, false
 			}
 			if s.Logger != nil {
-				s.Logger.Error("claude-fable bedrock request failed", "error", err)
+				s.Logger.Warn("claude-fable bedrock request failed", "error", err)
 			}
 		}
 	}
@@ -152,7 +152,7 @@ func (s Server) claudeFableFallbackResponse(r *http.Request, body []byte) (*http
 		resp, err := s.claudeFableAPIKeyResponse(r, body)
 		if err != nil {
 			if s.Logger != nil && r.Context().Err() == nil {
-				s.Logger.Error("claude-fable api-key request failed", "error", err)
+				s.Logger.Warn("claude-fable api-key request failed", "error", err)
 			}
 			return nil, false
 		}

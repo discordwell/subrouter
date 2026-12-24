@@ -26,8 +26,10 @@ func main() {
 		}
 		return
 	}
-	configureDaemonLog(os.Args[1:])
-	if err := runForProgram(program, os.Args[1:]); err != nil {
+	leave := configureDaemonLog(os.Args[1:])
+	err := runForProgram(program, os.Args[1:])
+	leave()
+	if err != nil {
 		os.Exit(commandExit(os.Stderr, "subrouter", err))
 	}
 }
