@@ -127,7 +127,7 @@ func (b Burned) PerSession(assumed float64) float64 {
 // use is what a running session is still expected to spend of the meter before
 // it refills.
 func (a *Account) use(m Meter, now time.Time) float64 {
-	hours := float64(sessionHours)
+	hours := cmp.Or(a.Hours, sessionHours)
 	if !m.Refills.IsZero() {
 		hours = min(hours, m.Refills.Sub(now).Hours())
 	}

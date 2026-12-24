@@ -206,9 +206,11 @@ func (s Server) ownRows() []AccountUsageStatus {
 	return s.withSessionFigures(s.withHeldResets(s.AccountRef.lastReadings()), time.Now())
 }
 
-// runningHours is how long a subagent that ran six hours before a refill still
-// went on, on 2026-12-23. The next build measures it.
-const runningHours = 2.3
+// runningHours is what the last day of an account of this daemon counts for a
+// running session, so that it takes 64 until they have an hour left (the owner,
+// 2026-12-24: "we need to ramp it up to 64 allowed"). The next build has a wish
+// for that, sr claude first.
+const runningHours = 1.0
 
 // withSessionFigures is this daemon's rows, copied, with the most sessions each
 // Claude account was found to take (session_cap.go) and what a running one

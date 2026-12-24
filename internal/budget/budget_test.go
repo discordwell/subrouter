@@ -121,15 +121,15 @@ func TestHowManySessionsAnAccountTakes(t *testing.T) {
 // rolled, which took 19 sessions, just enough, and lost what they did not spend.
 func TestAnAccountOnItsLastDayTakesMoreThanJustEnough(t *testing.T) {
 	for _, c := range []struct{ left, toGo, burn, want float64 }{
-		{0.63, 6.07, 0.0054, 51},
-		{0.87, 13.5, 0.0039, 64},
-		{0.40, 6, 0.0075, 24},
-		{0.10, 6, 0.0075, 6},
-		{0.15, 1, 0.0075, 20},  // just enough is more
+		{0.57, 5.4, 0.006, 64},
+		{0.63, 6.07, 0.0054, 64},
+		{0.30, 3, 0.006, 50}, // and down from there
+		{0.10, 2, 0.006, 17},
+		{0.15, 1, 0.0075, 20},
 		{0.87, 25, 0.0075, 16}, // the day before
 	} {
 		a := account("a", c.left, c.toGo)
-		a.Burn, a.Hours = c.burn, 2.3
+		a.Burn, a.Hours = c.burn, 1
 		if got := a.Most("opus", now); got != int(c.want) {
 			t.Errorf("%.0f%% left, %v hours to go, %v an hour each: it takes %d, want %v", 100*c.left, c.toGo, c.burn, got, c.want)
 		}
