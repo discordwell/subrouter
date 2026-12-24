@@ -1929,8 +1929,7 @@ func serverUsageDisplayAccount(status remoteServerUsageStatus) string {
 }
 
 func serverUsageThrottleError(message string) bool {
-	lower := strings.ToLower(message)
-	return strings.Contains(lower, "429") || strings.Contains(lower, "too many requests")
+	return saysStatus(message, "429") || strings.Contains(strings.ToLower(message), "too many requests")
 }
 
 // unnamedRow is the row of an error that belongs to no account, such as an

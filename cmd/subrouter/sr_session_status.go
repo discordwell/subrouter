@@ -481,7 +481,7 @@ func (r srRunner) observeSession(ctx context.Context, ledger sessionLedger, laun
 		assignments, fetchErr := r.fetchServerSessionAssignments(ctx, server, session.NormalizeAgentType(agent), sessionID)
 		if fetchErr != nil {
 			stale = true
-			denied = strings.Contains(fetchErr.Error(), "401") || strings.Contains(fetchErr.Error(), "403")
+			denied = saysStatus(fetchErr.Error(), "401") || saysStatus(fetchErr.Error(), "403")
 			observation.LookupError = sessionLookupUnreachable
 			if denied {
 				observation.LookupError = sessionLookupDenied
