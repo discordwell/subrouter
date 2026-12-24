@@ -652,7 +652,7 @@ func (t codexOverloadFailoverTransport) planDefaultRetry(ctx context.Context, ac
 		t.logOverload("codex overload failover exhausted", accountID, reason, *switched, "retry_budget")
 		return codexCapacityAttemptPlan{}, false
 	}
-	next, pickErr := t.server.oauthRetryCandidate(ctx, accounts.ProviderCodex, t.agent, t.session, t.userEmail, t.poolModel, tried, false, false)
+	next, pickErr := t.server.oauthRetryCandidate(ctx, accounts.ProviderCodex, t.agent, t.session, t.userEmail, t.poolModel, tried, false, true)
 	if pickErr != nil {
 		t.logOverload("codex overload failover has no alternate account", accountID, reason, *switched, pickErr.Error())
 		return codexCapacityAttemptPlan{}, false
