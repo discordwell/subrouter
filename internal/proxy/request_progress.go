@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -362,6 +363,42 @@ type clientConnKey struct{}
 // ConnContext gives a server's requests their connection (http.Server).
 func ConnContext(ctx context.Context, conn net.Conn) context.Context {
 	return context.WithValue(ctx, clientConnKey{}, conn)
+}
+
+// unusedConnections are the connections that wait for a client's next request, the
+// one that has waited longest first.
+type unusedConnections struct {
+	mu      sync.Mutex
+	waiting []unusedConnection
+}
+
+type unusedConnection struct {
+	net.Conn
+	since time.Time
+}
+
+// TrackConnection notes since when a connection waits for its next request
+// (http.Server's ConnState).
+func (l *Lifecycle) TrackConnection(conn net.Conn, state http.ConnState) {
+	u := &l.unused
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.waiting = slices.DeleteFunc(u.waiting, func(known unusedConnection) bool { return known.Conn == conn })
+	if state == http.StateIdle {
+		u.waiting = append(u.waiting, unusedConnection{conn, time.Now()})
+	}
+}
+
+// CloseUnused closes the connections that have waited for their next request that
+// long. A client whose answer has only just ended may be sending one.
+func (l *Lifecycle) CloseUnused(after time.Duration) {
+	u := &l.unused
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	for len(u.waiting) > 0 && time.Since(u.waiting[0].since) >= after {
+		_ = u.waiting[0].Close()
+		u.waiting = u.waiting[1:]
+	}
 }
 
 // progressBody counts a body's bytes as they are read.

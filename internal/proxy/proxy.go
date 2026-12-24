@@ -674,6 +674,7 @@ type Lifecycle struct {
 	backgroundIdle chan struct{}
 	retired        chan struct{}
 	requests       requestTable
+	unused         unusedConnections
 	// leaving is closed by whichever comes first, Retire or BeginShutdown.
 	leaving chan struct{}
 	leave   sync.Once
