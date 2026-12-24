@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"os"
 	"strconv"
@@ -2330,6 +2331,11 @@ func (s Server) forwardToPeer(pool *RemotePool, r *http.Request, agentType, sess
 	err = pool.checkAwake(r.Context(), s.Hold.peerAnswered)
 	checkFailed := err != nil
 	var resp *http.Response
+	// written is whether the whole turn went out. Nobody can run a part of one,
+	// whatever the error says: a connection that breaks in its TLS handshake
+	// reads like one that breaks under a turn, and one that takes no more bytes
+	// times out like a box that thinks.
+	var written atomic.Bool
 	// A client that can reach the peer itself is sent there (PATCHES §153). A
 	// question the peer does not answer has sent the turn nowhere.
 	handing := !checkFailed && pin == "" && pool.handsTo(r.Context())
@@ -2352,8 +2358,11 @@ func (s Server) forwardToPeer(pool *RemotePool, r *http.Request, agentType, sess
 		send := pool.client.Do
 		if box := pool.forFront(); s.Front != nil && box != nil {
 			send = box.Do
+			written.Store(true) // the front looks after its connections itself
 		}
-		resp, err = send(noteNewConnections(outReq, s.peers()))
+		sent := noteNewConnections(outReq, s.peers())
+		resp, err = send(sent.WithContext(httptrace.WithClientTrace(sent.Context(),
+			&httptrace.ClientTrace{WroteRequest: func(info httptrace.WroteRequestInfo) { written.Store(info.Err == nil) }})))
 		if err == nil {
 			progressOf(r.Context()).at(phaseAnswering, "")
 		}
@@ -2413,7 +2422,7 @@ func (s Server) forwardToPeer(pool *RemotePool, r *http.Request, agentType, sess
 		_, neverSent, _ := transientNetworkCause(err)
 		return notServed(peerForwardOutcome{
 			Unreachable: true,
-			NeverSent:   neverSent || checkFailed || handing,
+			NeverSent:   neverSent || checkFailed || handing || !written.Load(),
 			Switch:      classifyAccountSwitch(accountSwitchEvidence{PeerErr: err, PeerBreakerOpened: opened, PeerOutageUnattributed: opened && !peerDown}),
 		})
 	}
