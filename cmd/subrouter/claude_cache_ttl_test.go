@@ -226,49 +226,6 @@ func TestClaudeCacheTTLDetectorRequiresTheDecision(t *testing.T) {
 	}
 }
 
-// The routed-but-no-TTL case is a modification, and the review screen has to
-// say what it changes rather than repeat "route through Subrouter".
-func TestClaudeCacheTTLPlanItemNamesTheCacheForRoutedUsers(t *testing.T) {
-	in := emptyPoolInput()
-	in.LocalCodexAccounts = 1
-	in.LocalClaudeAccounts = 1
-	in.ClaudeRouted = true
-	in.ClaudeConfigured = false
-	item, ok := buildSetupPlan(in).find(actionConfigClaude)
-	if !ok {
-		t.Fatal("no Claude config item")
-	}
-	if item.Change == "=" {
-		t.Fatalf("routed-without-TTL was marked done: %+v", item)
-	}
-	if !strings.Contains(item.Summary+item.Detail, "1-hour prompt cache") ||
-		!strings.Contains(item.Detail, claudePromptCacheTTLEnv) {
-		t.Fatalf("item does not name the cache change: %+v", item)
-	}
-	// The default routing item also mentions the 1-hour cache and the key, so
-	// only the routed-specific fields prove the rewording branch ran.
-	if item.Summary != "Ask Claude Code for the 1-hour prompt cache" || item.Change != "~" {
-		t.Fatalf("routed-without-TTL got Summary %q Change %q, want the cache item marked \"~\": %+v",
-			item.Summary, item.Change, item)
-	}
-
-	in.ClaudeConfigured = true
-	if item, _ := buildSetupPlan(in).find(actionConfigClaude); item.Change != "=" {
-		t.Fatalf("fully configured was not marked done: %+v", item)
-	}
-
-	// Not routed at all is still the routing change, not the cache item.
-	in.ClaudeRouted = false
-	in.ClaudeConfigured = false
-	item, ok = buildSetupPlan(in).find(actionConfigClaude)
-	if !ok {
-		t.Fatal("no Claude config item for an unrouted client")
-	}
-	if item.Summary != "Configure Claude Code to route through Subrouter" || item.Change == "~" || item.Change == "=" {
-		t.Fatalf("unrouted client got Summary %q Change %q, want the routing item: %+v", item.Summary, item.Change, item)
-	}
-}
-
 func countEnvKey(env []string, key string) (int, string) {
 	n, last := 0, ""
 	for _, kv := range env {

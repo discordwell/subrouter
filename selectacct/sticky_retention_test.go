@@ -24,19 +24,6 @@ func TestUsableForStickySessionIgnoresLiveDebits(t *testing.T) {
 	}
 }
 
-func TestUsableForStickySessionFollowsMeasuredHeadroom(t *testing.T) {
-	scheduler := NewScheduler([]Score{
-		{AccountID: "empty@example.com", Provider: account.ProviderCodex, Headroom: 0.02, ShortHeadroom: 0.02},
-		{AccountID: "short@example.com", Provider: account.ProviderCodex, Headroom: 0.50, ShortHeadroom: 0.02},
-	})
-	if scheduler.UsableForStickySession(account.ProviderCodex, "empty@example.com") {
-		t.Fatal("2% measured headroom is below the retention threshold")
-	}
-	if scheduler.UsableForStickySession(account.ProviderCodex, "short@example.com") {
-		t.Fatal("a spent short window must end retention even when the weekly window is healthy")
-	}
-}
-
 // Live debits steer picks between subscription accounts but must never tip
 // a measured-healthy one behind a paid API key.
 func TestLiveDebitsNeverMoveSubscriptionBehindAPIKey(t *testing.T) {

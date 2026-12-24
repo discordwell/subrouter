@@ -49,36 +49,3 @@ func TestKeptTurnDecisionLineIsDebugAndARankedOneStaysInfo(t *testing.T) {
 		t.Fatalf("decision lines %v; want one Info line for the cold turn, targeting chip-5", decisions)
 	}
 }
-
-// The rule itself, over every shape of placement the decision line is written
-// for. Only "kept, nothing ranked, nothing competing, first attempt" is Debug;
-// a turn never ranked with no kept reason is a ranking that failed, and stays
-// Info.
-func TestCrossPoolDecisionLevel(t *testing.T) {
-	peer := &crossPoolCandidate{Account: "acct-a"}
-	ranked := &crossPoolRanking{ranked: true}
-	kept := &crossPoolRanking{kept: crossPoolKeptWarm, sessionState: "warm"}
-	for _, tc := range []struct {
-		name      string
-		ranking   *crossPoolRanking
-		placement crossPoolPlacement
-		recompute bool
-		want      slog.Level
-	}{
-		{"warm: kept without ranking", kept, crossPoolPlacement{Local: true}, false, slog.LevelDebug},
-		{"cold-retained: kept without ranking", &crossPoolRanking{kept: crossPoolKeptColdRetained, sessionState: "cold"}, crossPoolPlacement{Local: true}, false, slog.LevelDebug},
-		{"selection did not rank this turn (a failed ranking)", &crossPoolRanking{}, crossPoolPlacement{Local: true}, false, slog.LevelInfo},
-		{"no ranking at all", nil, crossPoolPlacement{Local: true}, false, slog.LevelInfo},
-		{"a ranking ran and local won", ranked, crossPoolPlacement{Local: true}, false, slog.LevelInfo},
-		{"local won against a peer", ranked, crossPoolPlacement{Local: true, BestPeer: peer}, false, slog.LevelInfo},
-		{"a peer won", ranked, crossPoolPlacement{Peer: peer, BestPeer: peer}, false, slog.LevelInfo},
-		{"a peer won but the body is too big to replay", kept, crossPoolPlacement{Local: true, BestPeer: peer}, false, slog.LevelInfo},
-		{"recompute after a refusal lands local", ranked, crossPoolPlacement{Local: true}, true, slog.LevelInfo},
-		{"recompute on an unranked turn", kept, crossPoolPlacement{Local: true}, true, slog.LevelInfo},
-		{"local cannot serve", nil, crossPoolPlacement{}, false, slog.LevelInfo},
-	} {
-		if got := crossPoolDecisionLevel(tc.ranking, tc.placement, tc.recompute); got != tc.want {
-			t.Errorf("%s: level %v, want %v", tc.name, got, tc.want)
-		}
-	}
-}

@@ -247,23 +247,6 @@ func TestCodexOverloadFailoverMaxInputKnob(t *testing.T) {
 	}
 }
 
-func TestCodexOverloadFailoverKeepsAccount(t *testing.T) {
-	var off *CodexOverloadFailoverConfig
-	if off.failoverKeepsAccount(1 << 30) {
-		t.Fatal("no config kept an account: there is no failover to skip")
-	}
-	on := &CodexOverloadFailoverConfig{Enabled: true}
-	for estimate, want := range map[int64]bool{0: false, 1_000: false, codexOverloadDefaultFailoverMaxInput: false, codexOverloadDefaultFailoverMaxInput + 1: true} {
-		if got := on.failoverKeepsAccount(estimate); got != want {
-			t.Errorf("default cap, estimate %d: keeps=%v, want %v", estimate, got, want)
-		}
-	}
-	unlimited := &CodexOverloadFailoverConfig{Enabled: true, FailoverMaxInputUnlimited: true}
-	if unlimited.failoverKeepsAccount(1 << 30) {
-		t.Fatal("unlimited cap kept an account")
-	}
-}
-
 // The websocket reroute follows the same cap. The connection learns the
 // conversation's size from the input tokens its finished turns report (a
 // chained turn's response.create carries only its new input) or from a

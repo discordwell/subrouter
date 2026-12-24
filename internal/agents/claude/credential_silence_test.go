@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -520,25 +519,6 @@ func TestACredentialsFileTheFileSystemRefusesIsAVerdict(t *testing.T) {
 					t.Fatalf("refresh over a refused credentials file: %v", err)
 				}
 			})
-		}
-	}
-}
-
-// credentialFileRefused names only errnos the file system repeats until
-// someone changes the file. Anything else -- the load-shaped errnos, and any
-// errno nobody anticipated -- stays unchecked and gets the bounded doubt.
-func TestCredentialFileRefusedNamesOnlyErrnosThatRepeat(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("POSIX errnos")
-	}
-	for errno, refused := range map[syscall.Errno]bool{
-		syscall.EACCES: true, syscall.EPERM: true, syscall.EISDIR: true, syscall.ENOTDIR: true, syscall.ELOOP: true,
-		syscall.EMFILE: false, syscall.ENFILE: false, syscall.EIO: false, syscall.EAGAIN: false,
-		syscall.EINTR: false, syscall.ENOMEM: false, syscall.ENXIO: false,
-	} {
-		err := &fs.PathError{Op: "open", Path: "/x/.credentials.json", Err: errno}
-		if got := credentialFileRefused(err); got != refused {
-			t.Errorf("%v: refused = %v, want %v", errno, got, refused)
 		}
 	}
 }

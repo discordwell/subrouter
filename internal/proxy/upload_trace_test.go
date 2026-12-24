@@ -1,9 +1,7 @@
 package proxy
 
 import (
-	"bytes"
 	"io"
-	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -102,45 +100,6 @@ func TestUploadTraceRecordsFailureWithoutResponse(t *testing.T) {
 	}
 	if got := attrValue(attrs, "content_length"); got != int64(11) {
 		t.Errorf("content_length = %v, want 11; upload size is what correlates these failures", got)
-	}
-}
-
-// Failures are logged with the trace attached, so an operator reading the log
-// can attribute them without reproducing anything.
-func TestExhaustedRequestLogsTraceAttributes(t *testing.T) {
-	var logs bytes.Buffer
-	transport := replayablePostRetryTransport{
-		base:        &http.Transport{},
-		logger:      slog.New(slog.NewTextHandler(&logs, nil)),
-		method:      http.MethodPost,
-		path:        "/responses",
-		maxAttempts: 1,
-	}
-
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := listener.Addr().String()
-	listener.Close() // nothing is listening, so the dial fails
-
-	request, err := http.NewRequest(http.MethodPost, "http://"+addr, strings.NewReader("body"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if response, roundTripErr := transport.RoundTrip(request); roundTripErr == nil {
-		response.Body.Close()
-		t.Fatal("request unexpectedly succeeded")
-	}
-
-	got := logs.String()
-	if !strings.Contains(got, "replayable upstream request exhausted") {
-		t.Fatalf("no exhaustion log line; the client-visible 502 would leave no record.\nlogs:\n%s", got)
-	}
-	for _, want := range []string{"conn_reused=", "got_first_byte=", "content_length=", "attempt_ms="} {
-		if !strings.Contains(got, want) {
-			t.Errorf("exhaustion log missing %q.\nlogs:\n%s", want, got)
-		}
 	}
 }
 

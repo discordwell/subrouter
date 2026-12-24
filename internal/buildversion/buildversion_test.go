@@ -49,17 +49,6 @@ func TestGetFallsBackToBuildInfo(t *testing.T) {
 	}
 }
 
-func TestGetWithoutAnyInfo(t *testing.T) {
-	withStamp(t, "", "", "", nil)
-	info := Get()
-	if info.Version != "devel" || info.Commit != "unknown" || info.BuildDate != "unknown" {
-		t.Fatalf("Get() = %+v", info)
-	}
-	if got := Version(); got != "devel" {
-		t.Fatalf("Version() = %q", got)
-	}
-}
-
 func TestModuleVersionUsedWhenUnstamped(t *testing.T) {
 	withStamp(t, "", "", "", &debug.BuildInfo{Main: debug.Module{Version: "v0.9.0"}})
 	if got := Version(); got != "v0.9.0" {

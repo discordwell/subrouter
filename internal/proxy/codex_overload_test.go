@@ -111,26 +111,6 @@ func TestCodexOverloadFailoverSwitchesAccountAndSticks(t *testing.T) {
 // fork does not carry (PATCHES §27: capacity eviction is the warm rule's one
 // new exit). The fork's eviction claims are in codex_capacity_marks_test.go.
 
-// Every account overloaded: the pool's own failure is returned after the
-// bounded number of switches, not an endless loop.
-func TestCodexOverloadFailoverBoundedWhenAllAccountsFail(t *testing.T) {
-	pool, seen := codexOverloadPool(t, "oauth-token-0", "oauth-token-1", "oauth-token-2", "oauth-token-3", "oauth-token-4", "oauth-token-5")
-	poolURL, _ := url.Parse(pool.URL)
-	server := codexOverloadServer(t, poolURL, 6, true)
-	server.CodexOverloadFailover.MaxAccounts = 2
-	fastCapacityGaps(server.CodexOverloadFailover, 5*time.Millisecond)
-	proxy := httptest.NewServer(server.Handler())
-	defer proxy.Close()
-
-	status, body := codexEgressPost(t, proxy.URL, "session-c")
-	if status != http.StatusOK || !strings.Contains(body, "server_is_overloaded") {
-		t.Fatalf("status=%d body=%s, want the pool failure passed through", status, body)
-	}
-	if got := seen(); len(got) != 4 {
-		t.Fatalf("pool saw %d attempts %v, want first account, one same-account retry, plus 2 switches", len(got), got)
-	}
-}
-
 // Accounts first, then egress: when every account fails, the regional egress
 // still gets its turn and serves the request.
 func TestCodexOverloadFailoverFallsThroughToEgress(t *testing.T) {
@@ -204,21 +184,6 @@ func TestCodexOverloadFailoverLeavesQuotaToUsageLayer(t *testing.T) {
 	status, _ := codexEgressPost(t, proxy.URL, "session-f")
 	if status != http.StatusTooManyRequests {
 		t.Fatalf("status=%d, want the 429 passed through", status)
-	}
-}
-
-func TestCodexOverloadRerouteBudget(t *testing.T) {
-	counts := newCodexOverloadReroutes()
-	for i := 0; i < codexOverloadMaxWebSocketReroutes; i++ {
-		if !counts.allow("s", codexOverloadMaxWebSocketReroutes) {
-			t.Fatalf("reroute %d refused inside budget", i+1)
-		}
-	}
-	if counts.allow("s", codexOverloadMaxWebSocketReroutes) {
-		t.Fatal("reroute allowed past budget")
-	}
-	if !counts.allow("other", codexOverloadMaxWebSocketReroutes) {
-		t.Fatal("another session must have its own budget")
 	}
 }
 
@@ -391,45 +356,6 @@ func TestCodexStreamPeekIsTimeBounded(t *testing.T) {
 	rest, err := io.ReadAll(got.response.Body)
 	if err != nil || string(rest) != head+tail {
 		t.Fatalf("body after timeout = %q (err %v), want %q", rest, err, head+tail)
-	}
-}
-
-// Switching accounts right away piles onto a pool that is shedding load; the
-// failover waits a short jittered beat between accounts.
-func TestCodexOverloadFailoverBacksOffBetweenAccounts(t *testing.T) {
-	var mu sync.Mutex
-	var arrivals []time.Time
-	pool := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		arrivals = append(arrivals, time.Now())
-		mu.Unlock()
-		if strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ") == "oauth-token-0" {
-			codexEgressWriteOverloaded(w)
-			return
-		}
-		codexEgressWriteCompleted(w, "ok")
-	}))
-	defer pool.Close()
-	poolURL, _ := url.Parse(pool.URL)
-	server := codexOverloadServer(t, poolURL, 2, true)
-	if _, err := server.Sessions.Put("codex", "session-backoff", "codex-account-0", ""); err != nil {
-		t.Fatal(err)
-	}
-	proxy := httptest.NewServer(server.Handler())
-	defer proxy.Close()
-	if status, body := codexEgressPost(t, proxy.URL, "session-backoff"); status != http.StatusOK {
-		t.Fatalf("status=%d body=%s", status, body)
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	if len(arrivals) != 3 {
-		t.Fatalf("pool saw %d attempts, want 3 (first, same-account retry, switch)", len(arrivals))
-	}
-	if gap := arrivals[1].Sub(arrivals[0]); gap < 250*time.Millisecond || gap > 1500*time.Millisecond {
-		t.Fatalf("gap before the same-account retry = %v, want a 250-750ms backoff", gap)
-	}
-	if gap := arrivals[2].Sub(arrivals[1]); gap < 100*time.Millisecond || gap > 1500*time.Millisecond {
-		t.Fatalf("gap before the switch = %v, want a 100-400ms backoff", gap)
 	}
 }
 

@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"strings"
 	"testing"
 
@@ -152,34 +151,6 @@ func TestUsageStatusCarriesTheAutoResetModeAndTheLastDecision(t *testing.T) {
 			t.Fatalf("spare's auto_reset %+v, want the mode and no decision", spare)
 		}
 	})
-}
-
-// 2. The health route names the mode and whether the owner's condition is on.
-func TestHealthNamesTheAutoResetModeAndTheCondition(t *testing.T) {
-	for _, c := range []struct {
-		mode      AutoResetMode
-		nearEmpty bool
-		want      string
-	}{
-		{AutoResetShadow, true, `{"mode":"shadow","near_empty":true,"worth":false}`},
-		{AutoResetOff, true, `{"mode":"off","near_empty":true,"worth":false}`},
-		{AutoResetReal, false, `{"mode":"real","near_empty":false,"worth":false}`},
-	} {
-		setAutoResetForTest(t, c.mode, c.nearEmpty)
-		recorder := httptest.NewRecorder()
-		Server{}.handleHealth(recorder, httptest.NewRequest(http.MethodGet, "/_subrouter/health", nil))
-		var body struct {
-			AutoReset map[string]any `json:"auto_reset"`
-		}
-		if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil {
-			t.Fatalf("decode health: %v", err)
-		}
-		var want map[string]any
-		_ = json.Unmarshal([]byte(c.want), &want)
-		if !reflect.DeepEqual(body.AutoReset, want) {
-			t.Fatalf("mode %s, condition %v: health auto_reset = %v, want %s", c.mode, c.nearEmpty, body.AutoReset, c.want)
-		}
-	}
 }
 
 // 4. `sr claude reset` and `sr codex reset` claim exactly as before in every

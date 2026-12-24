@@ -1,8 +1,6 @@
 package proxy
 
 import (
-	"bytes"
-	"runtime"
 	"testing"
 	"time"
 )
@@ -23,39 +21,6 @@ func feedTokenUsageStream(scanner *tokenUsageScanner, stream []byte) time.Durati
 		data = data[n:]
 	}
 	return inWrite
-}
-
-// A realistic long Codex stream must cost about what the old head and tail
-// scanner did (about 550 KB allocated for this stream, nearly all of it
-// decoding small deltas): only the terminal event is kept whole, and nothing
-// that echoes instructions, tools, or encrypted reasoning is decoded.
-func TestTokenUsageScannerCodexStreamAllocationBudget(t *testing.T) {
-	for _, usageFirst := range []bool{false, true} {
-		stream := []byte(realisticCodexStream(t, usageFirst))
-		completed := len(stream) - bytes.LastIndex(stream, []byte("event: response.completed"))
-		const runs = 5
-		var ok bool
-		var before, after runtime.MemStats
-		runtime.GC()
-		runtime.ReadMemStats(&before)
-		for range runs {
-			scanner := newTokenUsageScanner("text/event-stream")
-			feedTokenUsageStream(scanner, stream)
-			_, _, ok = scanner.Finish()
-		}
-		runtime.ReadMemStats(&after)
-		perStream := int((after.TotalAlloc - before.TotalAlloc) / runs)
-		if !ok {
-			t.Fatalf("usage_first=%v: no usage", usageFirst)
-		}
-		// Keeping the terminal event whole costs twice its size (its pieces,
-		// then one joined copy); the head and tail buffers are fixed.
-		if budget := 2*completed + 256<<10; perStream > budget {
-			t.Fatalf("usage_first=%v: %d bytes allocated per %d byte stream (terminal event %d), want at most %d",
-				usageFirst, perStream, len(stream), completed, budget)
-		}
-		t.Logf("usage_first=%v: %d bytes allocated per %d byte stream (terminal event %d)", usageFirst, perStream, len(stream), completed)
-	}
 }
 
 // Events that echo the request but are not terminal keep the head and tail

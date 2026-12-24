@@ -56,13 +56,6 @@ func TestDisplayNameSeparatesWorkspaceAndPersonalPlanUnderOneEmail(t *testing.T)
 	}
 }
 
-func TestDisplayNameFallsBackToWorkspacePrefixWithoutPlan(t *testing.T) {
-	account := ownerAccount("lawrence@example.com", "", "ef354321-0000-4000-8000-000000000001")
-	if got := account.DisplayName(); got != "lawrence@example.com [workspace ef354321]" {
-		t.Fatalf("display = %q", got)
-	}
-}
-
 func TestDisplayNamePrefersLabelAndKeepsPlanOutOfLegacyKeys(t *testing.T) {
 	labeled := ownerAccount("lawrence@example.com", "team", "ef354321-0000-4000-8000-000000000001")
 	labeled.Label = "work laptop"

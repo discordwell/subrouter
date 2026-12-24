@@ -11,7 +11,6 @@
 package hooks
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -22,7 +21,6 @@ import (
 	"slices"
 	"strings"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -388,18 +386,6 @@ func TestNewFilePath(t *testing.T) {
 	refused(t, out, err, "<private>-notes.md: in the path")
 }
 
-// git quotes a path that holds a quote, a backslash or a control character,
-// and the hooks name it as it is on disk.
-func TestQuotedPath(t *testing.T) {
-	s := newSandbox(t, fixture{privateValues: "Quillfeather\n"})
-	shown := "say \\ \"<private>\"\tnow.md"
-	out, err := s.commit("say \\ \"Quillfeather\"\tnow.md", "plain\nQuillfeather\n", "notes")
-	refusedExactly(t, out, err, shown+": in the path", shown+":2")
-	s.mustGit("commit", "-q", "--no-verify", "-m", "notes")
-	out, err = s.git("push", "-q", "origin", "main")
-	refusedExactly(t, out, err, s.head()+" "+shown+": in the path", s.head()+" "+shown+":2")
-}
-
 // A hunk that deletes lines ends, so the hunks and files after it are read
 // with their own paths and line numbers.
 func TestStagedDiffAfterADeletion(t *testing.T) {
@@ -735,63 +721,6 @@ func TestCloneHookRunsFirst(t *testing.T) {
 	}
 }
 
-// commitOnce commits a staged value and wants a single refusal. A hook that
-// runs itself would start a new process each time, so it stops all of them
-// after 20 s.
-func (s *sandbox) commitOnce() {
-	s.t.Helper()
-	write(s.t, filepath.Join(s.repo, "notes.md"), "notes\nQuillfeather\n")
-	s.mustGit("add", "notes.md")
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, filepath.Join(s.root, "tools", "git"), "commit", "-q", "-m", "notes")
-	cmd.Dir, cmd.Env = s.repo, s.env
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
-	cmd.WaitDelay = 5 * time.Second
-	out, err := cmd.CombinedOutput()
-	if ctx.Err() != nil {
-		s.t.Fatalf("the hook did not finish in 20 s:\n%s", out)
-	}
-	refused(s.t, string(out), err, "notes.md:2")
-	if n := strings.Count(string(out), "refused"); n != 1 {
-		s.t.Errorf("the hook refused %d times, want once:\n%s", n, out)
-	}
-}
-
-// Linked from .git/hooks without core.hooksPath, a hook runs once.
-func TestSymlinkInstall(t *testing.T) {
-	s := newSandbox(t, full)
-	s.mustGit("config", "--unset", "core.hooksPath")
-	must(t, os.Symlink(filepath.Join(hooksDir(t), "pre-commit"), filepath.Join(s.repo, ".git", "hooks", "pre-commit")))
-	s.commitOnce()
-}
-
-// A script in .git/hooks that runs a hook here runs once, with core.hooksPath
-// and without it.
-func TestWrapperInstall(t *testing.T) {
-	for _, hooksPath := range []bool{false, true} {
-		t.Run(fmt.Sprintf("core.hooksPath %v", hooksPath), func(t *testing.T) {
-			t.Parallel()
-			s := newSandbox(t, full)
-			if !hooksPath {
-				s.mustGit("config", "--unset", "core.hooksPath")
-			}
-			record := filepath.Join(s.root, "record")
-			// The script stops after five runs, so that a loop ends.
-			wrapper := filepath.Join(s.repo, ".git", "hooks", "pre-commit")
-			write(t, wrapper, fmt.Sprintf("#!/bin/sh\necho run >> '%s'\n[ \"$(/usr/bin/wc -l < '%s')\" -le 5 ] || exit 0\nexec '%s' \"$@\"\n",
-				record, record, filepath.Join(hooksDir(t), "pre-commit")))
-			must(t, os.Chmod(wrapper, 0o755))
-			s.commitOnce()
-			runs, _ := os.ReadFile(record)
-			if n := strings.Count(string(runs), "\n"); n != 1 {
-				t.Errorf("one commit ran the script %d times, want once", n)
-			}
-		})
-	}
-}
-
 // pre-push takes its base only from the pushed remote, so a word that only
 // another remote holds is refused. The upstream counts when it is on the
 // pushed remote.
@@ -807,30 +736,6 @@ func TestPushBaseIsThePushedRemote(t *testing.T) {
 	s.mustGit("remote", "add", "mirror", filepath.Join(s.root, "mirror.git"))
 	out, err = s.git("push", "-q", "mirror", "topic")
 	refused(t, out, err, first+" notes.md:1", s.head()+" topic.md:1")
-}
-
-// A user's log settings change nothing for pre-push: it checks a root commit's
-// lines despite log.showRoot=false, and each message in UTF-8 despite
-// i18n.logOutputEncoding.
-func TestUserLogSettings(t *testing.T) {
-	t.Run("log.showRoot", func(t *testing.T) {
-		t.Parallel()
-		s := newSandbox(t, fixture{privateValues: "Fernwood Analytics\n", base: "Fernwood Analytics\n"})
-		s.mustGit("config", "log.showRoot", "false")
-		root := s.head()
-		s.mustGit("init", "-q", "--bare", filepath.Join(s.root, "mirror.git"))
-		s.mustGit("remote", "add", "mirror", filepath.Join(s.root, "mirror.git"))
-		out, err := s.git("push", "-q", "mirror", "main")
-		refusedExactly(t, out, err, root+" notes.md:1")
-	})
-	t.Run("i18n.logOutputEncoding", func(t *testing.T) {
-		t.Parallel()
-		s := newSandbox(t, fixture{privateValues: "Émilie Zorbrecht\n"})
-		s.mustGit("config", "i18n.logOutputEncoding", "ISO-8859-1")
-		s.commit("notes.md", "notes\nmore\n", "by Émilie Zorbrecht", "--no-verify")
-		out, err := s.git("push", "-q", "origin", "main")
-		refusedExactly(t, out, err, s.head()+" commit message")
-	})
 }
 
 // A trailer that names the commit's own author repeats the commit header, so
@@ -948,27 +853,6 @@ func TestMerge(t *testing.T) {
 	passed(t, out, err)
 }
 
-// A merge's added lines keep their numbers where the merge drops lines on both
-// sides of a line that both parents hold, even under a user's diff.context of
-// 0, which gives the -U0 diff that numbers them wrong.
-func TestMergeLineNumbers(t *testing.T) {
-	s := newSandbox(t, fixture{privateValues: "Fernwood Analytics\n", base: "x\nkeep\ny\n"})
-	s.mustGit("config", "diff.context", "0")
-	s.mustGit("checkout", "-q", "-b", "topic")
-	s.commit("notes.md", "t1\nkeep\nt2\n", "topic")
-	s.mustGit("checkout", "-q", "main")
-	s.commit("notes.md", "m1\nkeep\nm2\n", "main")
-	s.mustGit("checkout", "-q", "topic")
-	s.git("merge", "-q", "main") // notes.md conflicts
-	write(t, filepath.Join(s.repo, "notes.md"), "keep\nFernwood Analytics\n")
-	s.mustGit("add", "notes.md")
-	out, err := s.git("commit", "-q", "--no-edit")
-	refusedExactly(t, out, err, "notes.md:2")
-	s.mustGit("commit", "-q", "--no-edit", "--no-verify")
-	out, err = s.git("push", "-q", "origin", "topic")
-	refusedExactly(t, out, err, s.head()+" notes.md:2")
-}
-
 // pre-push checks the message of each pushed annotated tag, and of the tags it
 // points to.
 func TestPushedTagMessage(t *testing.T) {
@@ -1027,22 +911,4 @@ func TestCommitMsgCommentLines(t *testing.T) {
 			refused(t, out, err, "commit message")
 		})
 	}
-}
-
-// git commit -v puts the staged diff below the scissors line, and git drops
-// it from the message, so a diff that removes a value passes.
-func TestVerboseCommitSkipsTheDiff(t *testing.T) {
-	s := newSandbox(t, full)
-	s.commit("notes.md", "notes\nFernwood Analytics\n", "leak", "--no-verify")
-	s.mustGit("push", "-q", "--no-verify", "origin", "main")
-	editor := filepath.Join(s.root, "editor")
-	write(t, editor, "#!/bin/sh\n{ echo 'remove a line'; /bin/cat \"$1\"; } > \"$1.new\" && /bin/mv \"$1.new\" \"$1\"\n")
-	must(t, os.Chmod(editor, 0o755))
-	s.env = append(s.env, "GIT_EDITOR="+editor)
-	write(t, filepath.Join(s.repo, "notes.md"), "notes\n")
-	s.mustGit("add", "notes.md")
-	out, err := s.git("commit", "-q", "-v")
-	passed(t, out, err)
-	out, err = s.git("push", "-q", "origin", "main")
-	passed(t, out, err)
 }

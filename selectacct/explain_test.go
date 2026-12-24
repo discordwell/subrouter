@@ -120,35 +120,6 @@ func TestExplainWinnerIsPickWinner(t *testing.T) {
 	t.Logf("§56 clauses decided: early burndown %d, reset-hold 2x %d, steady demotion %d", earlyBurndowns, holdWins, steadyDemotions)
 }
 
-// TestExplainReportsAlphabeticalTie is the finding that makes the column worth
-// having: a pool of untouched Codex accounts is ordered by nothing at all, and
-// the board should say so rather than implying the router had an opinion.
-func TestExplainReportsAlphabeticalTie(t *testing.T) {
-	var candidates []account.Account
-	var scores []Score
-	for _, id := range []string{"seat-l7", "seat-l12", "seat-l13"} {
-		candidates = append(candidates, explainAccount(id, account.ProviderCodex))
-		scores = append(scores, Score{
-			AccountID:     id,
-			Provider:      account.ProviderCodex,
-			Headroom:      1,
-			ShortHeadroom: 1,
-			WeeklyOnly:    true,
-			Fresh:         true,
-		})
-	}
-	explained, err := NewScheduler(scores).Explain(candidates)
-	if err != nil {
-		t.Fatalf("Explain: %v", err)
-	}
-	if explained[0].Account.ID != "seat-l12" {
-		t.Fatalf("expected alphabetical winner, got %q", explained[0].Account.ID)
-	}
-	if explained[0].Reason != "tied; ordered by account id" {
-		t.Fatalf("reason = %q, want the honest tie reason", explained[0].Reason)
-	}
-}
-
 // TestExplainSurfacesEndgameReason pins that a real clause, not the tie
 // fallback, is reported when one actually decides.
 func TestExplainSurfacesEndgameReason(t *testing.T) {

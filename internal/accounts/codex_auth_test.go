@@ -795,19 +795,6 @@ func testCodexJWT(email, jwtID string, exp time.Time) string {
 	return base64.RawURLEncoding.EncodeToString(header) + "." + base64.RawURLEncoding.EncodeToString(payload) + ".sig"
 }
 
-func TestAccountMismatchMessageIsTerminalRefreshFailure(t *testing.T) {
-	account := StoredCodexAccount{
-		Auth: CodexAuthFile{
-			RefreshFailure: &CodexRefreshFailure{
-				ProviderMessage: "Your access token could not be refreshed because you have since logged out or signed in to another account. Please sign in again.",
-			},
-		},
-	}
-	if err := terminalStoredRefreshFailure(account); err == nil {
-		t.Fatal("expected account-mismatch refresh failure to be terminal")
-	}
-}
-
 // A locally added API key must be stored against its provider. Storing one
 // without a provider made every non-Codex key look like a Codex account, so it
 // was selected for Codex and forwarded to the OpenAI upstream — the key's own

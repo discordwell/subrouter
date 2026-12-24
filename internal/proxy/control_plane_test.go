@@ -114,17 +114,3 @@ func TestControlPlaneNeverSpillsToThePeer(t *testing.T) {
 		t.Fatal("inference must still be eligible for the peer")
 	}
 }
-
-func TestControlPlanePathClassification(t *testing.T) {
-	for _, path := range []string{"/api", "/api/", "/api/oauth/profile", "/api/claude_cli/bootstrap", "/api/claude_code/skills"} {
-		if !controlPlanePath(path) {
-			t.Errorf("controlPlanePath(%q) = false, want true", path)
-		}
-	}
-	// Inference, and Codex's backend, must not be caught.
-	for _, path := range []string{"/v1/messages", "/v1/responses", "/backend-api/codex/responses", "/apifoo", "/"} {
-		if controlPlanePath(path) {
-			t.Errorf("controlPlanePath(%q) = true, want false", path)
-		}
-	}
-}

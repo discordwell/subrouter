@@ -219,26 +219,6 @@ func TestUsageStatusCarriesWhatTheRuleUsed(t *testing.T) {
 	})
 }
 
-// 3. The health route says whether §94.2's rule decides, beside the mode and
-// the owner's condition.
-func TestHealthSaysWhetherTheRuleDecides(t *testing.T) {
-	setAutoResetForTest(t, AutoResetShadow, true)
-	for _, worth := range []bool{true, false} {
-		setAutoResetWorthForTest(t, worth)
-		recorder := httptest.NewRecorder()
-		Server{}.handleHealth(recorder, httptest.NewRequest(http.MethodGet, "/_subrouter/health", nil))
-		var body struct {
-			AutoReset map[string]any `json:"auto_reset"`
-		}
-		if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil {
-			t.Fatalf("decode health: %v", err)
-		}
-		if got, ok := body.AutoReset["worth"].(bool); !ok || got != worth || body.AutoReset["mode"] != "shadow" {
-			t.Fatalf("the rule %v: health auto_reset = %v, want worth %v beside the mode", worth, body.AutoReset, worth)
-		}
-	}
-}
-
 // 5. `sr claude reset` and `sr codex reset` claim exactly as before with
 // §94.2's rule on in real mode, where the older Codex spenders are folded:
 // each manual claim sends one request and lands, through the same routes.

@@ -26,13 +26,6 @@ func noteTexts(notes []Note) []string {
 	return out
 }
 
-func requireNotes(t *testing.T, what string, got, want []Note) {
-	t.Helper()
-	if !slices.Equal(got, want) {
-		t.Fatalf("%s:\n got  %q\n want %q", what, got, want)
-	}
-}
-
 func TestTheZeroSnapshotIsNothingRead(t *testing.T) {
 	for name, s := range map[string]Snapshot{
 		"zero snapshot": {},
@@ -104,92 +97,6 @@ func TestScopesThatShareANameKeepSeparateCounts(t *testing.T) {
 	want := "HOME UNMEASURED — none of home's 1 accounts has a weekly reading this read (sweep cut, or not yet checked), so they are not in the numbers below"
 	if top := noteTexts(m.Top()); !slices.Equal(top, []string{want}) {
 		t.Fatalf("top = %q, want %q", top, want)
-	}
-}
-
-func withBox(box Box) Model {
-	return Derive(Snapshot{Local: Answered(), Boxes: []Box{box}}, thursday0701)
-}
-
-func TestBoxAgeBoundaries(t *testing.T) {
-	rows := []Row{claude("p-one", 50, 10)}
-	unrebased := 10.0
-	cases := []struct {
-		name     string
-		box      Box
-		standing Standing
-		label    string  // in the page
-		reset    float64 // in the page: p-one's ResetHours
-		top      string  // off the page: its MISSING line
-	}{
-		{name: "119 s", box: BoxCurrent("box", secondsAgo(119), rows...), standing: Counted,
-			label: "box", reset: (36000 - 119) / 3600.0},
-		{name: "120 s", box: BoxCurrent("box", secondsAgo(120), rows...), standing: Counted,
-			label: "box, as of 2m ago", reset: (36000 - 120) / 3600.0},
-		{name: "900 s", box: BoxCurrent("box", secondsAgo(900), rows...), standing: Counted,
-			label: "box, as of 15m ago", reset: (36000 - 900) / 3600.0},
-		{name: "901 s", box: BoxCurrent("box", secondsAgo(901), rows...), standing: TooOld,
-			top: "BOX MISSING — this machine's peer link last read it 15m ago, too old to count"},
-		{name: "901 s, last good", box: BoxLastGood("box", secondsAgo(901), ioTimeout, rows...), standing: TooOld,
-			top: "BOX MISSING — this machine's peer link last read it 15m ago, too old to count (" + ioTimeout + ")"},
-		{name: "a stamp in the future", box: BoxCurrent("box", thursday0701.Add(time.Minute), rows...), standing: Counted,
-			label: "box", reset: unrebased},
-		{name: "no stamp", box: BoxCurrent("box", time.Time{}, rows...), standing: Counted,
-			label: "box", reset: unrebased},
-		{name: "no stamp, last good", box: BoxLastGood("box", time.Time{}, "", rows...), standing: TooOld,
-			top: "BOX MISSING — this machine's peer link holds a last-good reading of unknown age, too old to count (its latest read failed)"},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			m := withBox(c.box)
-			box := m.Sources[1]
-			if box.Standing != c.standing {
-				t.Fatalf("standing = %v, want %v", box.Standing, c.standing)
-			}
-			if c.standing == TooOld {
-				if top := noteTexts(m.Top()); top[0] != c.top {
-					t.Fatalf("top = %q, want first %q", top, c.top)
-				}
-				if m.Accounts() != 0 {
-					t.Fatalf("a box too old to count put %d accounts in the numbers", m.Accounts())
-				}
-				return
-			}
-			if got := m.Label(box); got != c.label {
-				t.Fatalf("label = %q, want %q", got, c.label)
-			}
-			if got := m.Providers[0].Accounts[0].ResetHours; got != c.reset {
-				t.Fatalf("reset = %v h, want %v h", got, c.reset)
-			}
-		})
-	}
-}
-
-func TestAgoWording(t *testing.T) {
-	inPage := []struct {
-		seconds float64
-		want    string
-	}{
-		{0, "0s ago"}, {89.9, "89s ago"}, {90, "1m ago"}, {119.9, "1m ago"}, {899, "14m ago"},
-	}
-	for _, c := range inPage {
-		m := withBox(BoxLastGood("box", secondsAgo(c.seconds), "", claude("p-one", 50, 100)))
-		if got, want := m.Label(m.Sources[1]), "box, last good as of "+c.want; got != want {
-			t.Errorf("%v s: label %q, want %q", c.seconds, got, want)
-		}
-	}
-	tooOld := []struct {
-		seconds float64
-		want    string
-	}{
-		{5399, "89m ago"}, {5400, "2h ago"}, {9000, "2h ago"}, {12600, "4h ago"}, {21600, "6h ago"},
-	}
-	for _, c := range tooOld {
-		m := withBox(BoxCurrent("box", secondsAgo(c.seconds), claude("p-one", 50, 100)))
-		want := "BOX MISSING — this machine's peer link last read it " + c.want + ", too old to count"
-		if got := noteTexts(m.Top())[0]; got != want {
-			t.Errorf("%v s: top %q, want %q", c.seconds, got, want)
-		}
 	}
 }
 

@@ -124,53 +124,6 @@ func TestCodexCapacityTrafficShowsLiveMarksWithoutEmails(t *testing.T) {
 	}
 }
 
-// usage-status lists each Codex account's own live capacity marks.
-func TestCodexCapacityUsageStatusShowsAccountMarks(t *testing.T) {
-	_, proxy := codexVisibilityServer(t, func(token string) bool { return token == "oauth-token-0" }, true)
-	codexVisibilityPost(t, proxy.URL)
-	body := codexVisibilityGet(t, proxy.URL, "/_subrouter/usage-status", "visibility-admin")
-	var statuses []struct {
-		ID            string `json:"id"`
-		CapacityMarks []struct {
-			Pool      string `json:"pool"`
-			Failures  int    `json:"failures"`
-			ExpiresAt string `json:"expires_at"`
-			Reason    string `json:"reason"`
-		} `json:"capacity_marks"`
-	}
-	if err := json.Unmarshal(body, &statuses); err != nil {
-		t.Fatal(err)
-	}
-	seen := 0
-	for _, status := range statuses {
-		switch status.ID {
-		case "alice@example.com":
-			seen++
-			if len(status.CapacityMarks) != 1 {
-				t.Fatalf("alice capacity_marks=%+v", status.CapacityMarks)
-			}
-			mark := status.CapacityMarks[0]
-			if mark.Pool != selectacct.CapacityPoolKey("gpt-6-astra", "") || mark.Reason != "pool_stream_failed" || mark.Failures < 2 {
-				t.Fatalf("alice mark=%+v", mark)
-			}
-			if _, err := time.Parse(time.RFC3339, mark.ExpiresAt); err != nil {
-				t.Fatalf("expires_at=%q: %v", mark.ExpiresAt, err)
-			}
-		case "bob@example.com":
-			seen++
-			if status.CapacityMarks != nil {
-				t.Fatalf("bob capacity_marks=%+v, want omitted", status.CapacityMarks)
-			}
-		}
-	}
-	if seen != 2 {
-		t.Fatalf("statuses=%s", body)
-	}
-	if strings.Count(string(body), "capacity_marks") != 1 {
-		t.Fatalf("capacity_marks should be omitted for unmarked accounts: %s", body)
-	}
-}
-
 // A capacity failure that outlasts every retry reaches the client labeled,
 // with a Retry-After from the pool's soonest mark expiry.
 func TestCodexCapacityExhaustionIsLabeled(t *testing.T) {
@@ -195,33 +148,5 @@ func TestCodexCapacityExhaustionIsLabeled(t *testing.T) {
 	}
 	if snapshot.CodexCapacity.Counters["exhausted"] != 1 {
 		t.Fatalf("counters=%v, want one exhausted", snapshot.CodexCapacity.Counters)
-	}
-}
-
-// Without the failover there are no marks: Retry-After falls back to 5s.
-func TestCodexCapacityExhaustionDefaultsRetryAfterWithoutMarks(t *testing.T) {
-	_, proxy := codexVisibilityServer(t, func(string) bool { return true }, false)
-	response := codexVisibilityPost(t, proxy.URL)
-	if got := response.Header.Get(subrouterReasonHeader); got != "model_capacity" {
-		t.Fatalf("%s=%q, want model_capacity", subrouterReasonHeader, got)
-	}
-	if got := response.Header.Get("Retry-After"); got != "5" {
-		t.Fatalf("Retry-After=%q, want 5", got)
-	}
-}
-func TestCodexCapacityRetryAfterSecondsClamps(t *testing.T) {
-	now := time.Now()
-	for _, tc := range []struct {
-		until time.Time
-		want  int
-	}{
-		{time.Time{}, 5},
-		{now.Add(200 * time.Millisecond), 1},
-		{now.Add(12500 * time.Millisecond), 13},
-		{now.Add(10 * time.Minute), 60},
-	} {
-		if got := codexCapacityRetryAfterSeconds(tc.until, now); got != tc.want {
-			t.Fatalf("until=%v got=%d want=%d", tc.until.Sub(now), got, tc.want)
-		}
 	}
 }

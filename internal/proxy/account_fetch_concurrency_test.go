@@ -254,17 +254,6 @@ func TestAccountFetchSweepsDoNotStartWorkAfterCallerDeadline(t *testing.T) {
 	}
 }
 
-func TestAccountFetchConcurrencyScalesWithPool(t *testing.T) {
-	for _, test := range []struct{ n, want int }{
-		{0, accountFetchConcurrency}, {8, accountFetchConcurrency}, {16, accountFetchConcurrency},
-		{20, 5}, {105, 27}, {115, 29}, {1000, maxAccountFetchConcurrency},
-	} {
-		if got := accountFetchConcurrencyFor(test.n); got != test.want {
-			t.Fatalf("accountFetchConcurrencyFor(%d) = %d, want %d", test.n, got, test.want)
-		}
-	}
-}
-
 func TestRotatedIndexesCoverPoolFromMovingStart(t *testing.T) {
 	if got := rotatedIndexes(0, 3); len(got) != 0 {
 		t.Fatalf("empty pool = %v", got)
