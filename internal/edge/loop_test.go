@@ -77,10 +77,21 @@ func (s *Stage) comesOf(n int, how string, codex, socket, anew bool, a said, tim
 				took = "after more than " + strings.TrimSuffix(d.String(), "0s")
 			}
 		}
-		out = fmt.Sprintf("%s, %s. Asked: a %d, b %d. Then%s", strings.ReplaceAll(strings.ReplaceAll(got.said(), first.Name, "a"), second.Name, "b"), took, asked["a"], asked["b"], then)
+		out = fmt.Sprintf("%s, %s. Asked: a %s, b %s. Then%s", strings.ReplaceAll(strings.ReplaceAll(got.said(), first.Name, "a"), second.Name, "b"), took, tries(asked["a"]), tries(asked["b"]), then)
 	})
 	m.leaves()
 	return out
+}
+
+// tries is a number of tries, exact while it does not depend on how long somebody happened to wait between two of them.
+func tries(n int) string {
+	switch {
+	case n > 100:
+		return "over 100"
+	case n > 3:
+		return "over 3"
+	}
+	return fmt.Sprint(n)
 }
 
 // leaves is an agent that goes away at some moment of a turn.

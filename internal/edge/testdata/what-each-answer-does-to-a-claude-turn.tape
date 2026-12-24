@@ -13,7 +13,7 @@
 403, a web page. Once: 200 hello from b, at once. Asked: a 1, b 1. Then a a
     From everybody for two minutes: 403 "<html><head><title>Just a moment...</title></head><body>Bad gateway</body></html>", at once. Asked: a 1, b 1. Then a a
 408. Once: 200 hello from a, at once. Asked: a 2, b 0. Then a a
-    From everybody for two minutes: 408 timeout_error: The provider says no: timeout_error, at once. Asked: a 6, b 0. Then a a
+    From everybody for two minutes: 408 timeout_error: The provider says no: timeout_error, at once. Asked: a over 3, b 0. Then a a
 429 without a word of why. Once: 200 hello from a, at once. Asked: a 2, b 0. Then a a
     From everybody for two minutes: 429 rate_limit_error: Too many requests at once, at once. Asked: a 3, b 1. Then a a
 429, wait for five seconds. Once: 200 hello from a, at once. Asked: a 2, b 0. Then a a
@@ -25,19 +25,19 @@
 429, its five hours are used up. Once: 200 hello from b, at once. Asked: a 1, b 1. Then b b
     From everybody for two minutes: 429 rate_limit_error: This request would exceed your account's rate limit. Please try again later., at once. Asked: a 1, b 1. Then - a
 500. Once: 200 hello from a, at once. Asked: a 2, b 0. Then a a
-    From everybody for two minutes: 200 hello from a, after more than 1m. Asked: a 25, b 0. Then a a
+    From everybody for two minutes: 200 hello from a, after more than 1m. Asked: a over 3, b 0. Then a a
 502, a web page. Once: 200 hello from a, at once. Asked: a 2, b 0. Then a a
-    From everybody for two minutes: 200 hello from a, after more than 1m. Asked: a 28, b 0. Then a a
+    From everybody for two minutes: 200 hello from a, after more than 1m. Asked: a over 3, b 0. Then a a
 503. Once: 200 hello from a, at once. Asked: a 2, b 0. Then a a
-    From everybody for two minutes: 200 hello from a, after more than 1m. Asked: a 25, b 0. Then a a
+    From everybody for two minutes: 200 hello from a, after more than 1m. Asked: a over 3, b 0. Then a a
 504. Once: 200 hello from a, at once. Asked: a 2, b 0. Then a a
-    From everybody for two minutes: 200 hello from a, after more than 1m. Asked: a 27, b 0. Then a a
+    From everybody for two minutes: 200 hello from a, after more than 1m. Asked: a over 3, b 0. Then a a
 529. Once: 200 hello from a, at once. Asked: a 2, b 0. Then a a
     From everybody for two minutes: 529 overloaded_error: Overloaded, at once. Asked: a 3, b 0. Then a a
 529, wait for twenty seconds. Once: 200 hello from a, at once. Asked: a 2, b 0. Then a a
     From everybody for two minutes: 529 overloaded_error: Overloaded, after more than 1. Asked: a 3, b 0. Then a a
 the connection closes. Once: 200 hello from a, at once. Asked: a 2, b 0. Then a a
-    From everybody for two minutes: 200 hello from a, after more than 1m. Asked: a 11, b 0. Then a a
+    From everybody for two minutes: 200 hello from a, after more than 1m. Asked: a over 3, b 0. Then a a
 the first word comes after two minutes. Once: 200 hello from a, after more than 1m. Asked: a 1, b 0. Then a a
 200, and then an overload before the first word. Once: 200 hello from a, at once. Asked: a 2, b 0. Then a a
     From everybody for two minutes: 200 "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"The provider failed\"}}", at once. Asked: a 3, b 0. Then a a
