@@ -264,11 +264,12 @@ type Call struct {
 }
 
 const (
-	opus  = "claude-opus-5-6"
-	fable = "claude-fable-5-2"
-	haiku = "claude-haiku-5"
-	gpt   = "gpt-5.6-codex"
-	spark = "gpt-5.3-codex-spark"
+	opus   = "claude-opus-5-6"
+	fable  = "claude-fable-5-2"
+	haiku  = "claude-haiku-5"
+	sonnet = "claude-sonnet-5"
+	gpt    = "gpt-5.6-codex"
+	spark  = "gpt-5.3-codex-spark"
 
 	weekFirst = "week first" // it has no five hours, and its week stands where they do elsewhere
 	byMonth   = "by month"   // its long limit is one of thirty days
