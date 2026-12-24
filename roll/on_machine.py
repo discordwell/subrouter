@@ -42,10 +42,12 @@ class Machine:
         except (OSError, ValueError, http.client.HTTPException):
             return None
 
-    def log(self, since):
-        """The log's lines from then on. The box's journal is only ever read with a start."""
+    def log(self, since, until=None):
+        """The log's lines of a short time. A box's journal holds gigabytes: two days of it are minutes of work for the box."""
+        until = until or time.time()
+        since = max(since, until - 1800)
         if BOX:
-            return subprocess.run(["journalctl", "-u", "subrouter", "--since", "@%d" % since, "-o", "cat", "--no-pager"], capture_output=True, text=True, errors="replace").stdout.splitlines()
+            return subprocess.run(["timeout", "60", "journalctl", "-u", "subrouter", "--since", "@%d" % since, "--until", "@%d" % (until + 1), "-o", "cat", "--no-pager"], capture_output=True, text=True, errors="replace").stdout.splitlines()
         with open(self.log_file, "rb") as f:
             f.seek(max(0, os.path.getsize(self.log_file) - (64 << 20)))
             lines = f.read().decode("utf-8", "replace").splitlines()
@@ -172,7 +174,7 @@ def door_state(m, ask):
     env = box_env()
     f = m.get("traffic") or {}
     began = when(f.get("started_at"))
-    said = any("PUBLIC ADMIN IS ON" in l for l in m.log(began - 30)) if began else False
+    said = any("PUBLIC ADMIN IS ON" in l for l in m.log(began - 60, began + 60)) if began else False
     listed = subprocess.run([m.program, "token", "list", "--sessions", env.get("SUBROUTER_SESSIONS") or m.state + "/sessions.json"], capture_output=True, text=True).stdout
     admins = [l.split()[0] for l in listed.splitlines() if re.match(r"\S+\s+admin\s+active\b", l)]
     port = re.search(r"--public-addr[ =]\S*:(\d+)", env.get("SUBROUTER_EXTRA_ARGS", ""))

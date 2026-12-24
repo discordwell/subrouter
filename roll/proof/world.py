@@ -1,5 +1,5 @@
 """The made-up world of the proof.  provider: both providers, on this machine's port 443, under their own names (/etc/hosts and a
-made-up authority say so).  import ADDRESS: gives a box its accounts.  load ADDRESS TOKEN OUT STOP: agents that ask a box's public
+made-up authority say so).  account FOLDER: writes the Codex account that a box begins with.  import ADDRESS: gives it two Claude ones.  load ADDRESS TOKEN OUT STOP: agents that ask a box's public
 door until STOP exists, and note what each answer was."""
 import base64, collections, hashlib, http.client, http.server, json, os, ssl, struct, sys, threading, time, uuid
 
@@ -52,7 +52,8 @@ class Provider(http.server.BaseHTTPRequestHandler):
                  "/api/oauth/usage": {"five_hour": meter(10, .1), "seven_day": meter(20, 4), "seven_day_oauth_apps": meter(5, 4), "cedar_ember": {"eligible": True, "at_limit": False, "exhausted": [], "grants": []}},
                  "/api/oauth/profile": {"account": {"uuid": "acct-1", "email_address": "worker@example.com"}, "organization": {"uuid": "org-1"}},
                  "/backend-api/wham/usage": {"plan_type": "pro", "rate_limit": {"allowed": True, "limit_reached": False, "primary_window": window(10, 18000), "secondary_window": window(20, 604800)}, "rate_limit_reset_credits": {"available_count": 0}},
-                 "/backend-api/wham/rate-limit-reset-credits": {"credits": []}, "/api/claude_code/policy_limits": {"restrictions": {}}}
+                 "/backend-api/wham/rate-limit-reset-credits": {"credits": []}, "/api/claude_code/policy_limits": {"restrictions": {}},
+                 "/oauth/token": {"access_token": token(), "id_token": token(), "refresh_token": "made-up-2"}, "/v1/oauth/token": {"access_token": "sk-ant-oat01-made-up-new", "refresh_token": "sk-ant-ort01-made-up-new", "expires_in": 28800}}
         self.answer(200, pages[path]) if path in pages else self.answer(404, {"error": "not found"})
 
     do_GET = do_POST = do_HEAD = go
@@ -93,20 +94,27 @@ def provider():
     s.serve_forever()
 
 
-def imports(address):
+def token():
     part = lambda v: base64.urlsafe_b64encode(json.dumps(v).encode()).rstrip(b"=").decode()
-    jwt = lambda v: "%s.%s.sig" % (part({"alg": "none"}), part(v))
-    end, auth = int(time.time()) + 30 * DAY, {"chatgpt_user_id": "user-1", "chatgpt_account_id": "ws-1"}
-    token = jwt({"exp": end, "email": "coder@example.com", "https://api.openai.com/auth": auth, "https://api.openai.com/profile": {"email": "coder@example.com"}})
-    accounts = [{"provider": "claude", "claude": {"name": n, "credential": {"accessToken": "sk-ant-oat01-made-up-" + n, "refreshToken": "sk-ant-ort01-made-up-" + n, "subscriptionType": "max", "rateLimitTier": "default_claude_max_20x",
-                 "scopes": ["user:inference", "user:profile"], "expiresAt": end * 1000}}} for n in ("willow", "meadow")]
-    accounts.append({"provider": "codex", "codex": {"email": "coder@example.com", "addedAt": clock(time.time()), "oauthCredentialOrigin": "isolated-server-login",
-                     "auth": {"auth_mode": "chatgpt", "last_refresh": clock(time.time()), "tokens": {"access_token": token, "id_token": token, "refresh_token": "made-up", "account_id": "ws-1"}}}})
-    for a in accounts:
+    auth = {"chatgpt_user_id": "user-1", "chatgpt_account_id": "ws-1", "chatgpt_plan_type": "pro"}
+    return "%s.%s.sig" % (part({"alg": "none"}), part({"exp": int(time.time()) + 30 * DAY, "email": "coder@example.com", "https://api.openai.com/auth": auth, "https://api.openai.com/profile": {"email": "coder@example.com"}}))
+
+
+def account(folder):
+    os.makedirs(folder, exist_ok=True)
+    with open(folder + "/coder@example.com.json", "w") as f:
+        json.dump({"email": "coder@example.com", "addedAt": clock(time.time()), "oauthCredentialOrigin": "isolated-server-login",
+                   "auth": {"auth_mode": "chatgpt", "last_refresh": clock(time.time()), "tokens": {"access_token": token(), "id_token": token(), "refresh_token": "made-up", "account_id": "ws-1"}}}, f)
+
+
+def imports(address):
+    for name in ("willow", "meadow"):
+        a = {"provider": "claude", "claude": {"name": name, "credential": {"accessToken": "sk-ant-oat01-made-up-" + name, "refreshToken": "sk-ant-ort01-made-up-" + name, "subscriptionType": "max", "rateLimitTier": "default_claude_max_20x",
+             "scopes": ["user:inference", "user:profile"], "expiresAt": int(time.time() + 30 * DAY) * 1000}}}
         c = http.client.HTTPConnection(address, timeout=60)
         c.request("POST", "/_subrouter/account-import", json.dumps(a), {"Authorization": "Bearer admin-token", "Content-Type": "application/json"})
         r = c.getresponse()
-        print(a["provider"], r.status, r.read()[:200].decode())
+        print(name, r.status, r.read()[:200].decode().split())
         if r.status >= 300:
             sys.exit(1)
 
@@ -146,4 +154,4 @@ def load(address, token, out, stop):
         threading.Thread(target=agent, args=(kind,)).start()
 
 
-{"provider": provider, "import": imports, "load": load}[sys.argv[1]](*sys.argv[2:])
+{"provider": provider, "account": account, "import": imports, "load": load}[sys.argv[1]](*sys.argv[2:])
