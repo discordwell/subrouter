@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -35,8 +36,12 @@ func TestRefreshStoredIfExpiredCachesTerminalRefreshError(t *testing.T) {
 			t.Fatalf("attempt %d: %v after %d calls, want an error after %d", attempt+1, err, calls, want)
 		}
 	}
-	if stored, _, _ := store.FindStored("founders@example.com"); stored.Auth.RefreshFailure == nil || stored.Auth.RefreshFailure.ProviderCode != "refresh_token_reused" {
+	stored, _, _ := store.FindStored("founders@example.com")
+	if stored.Auth.RefreshFailure == nil || stored.Auth.RefreshFailure.ProviderCode != "refresh_token_reused" {
 		t.Fatalf("the record keeps %+v", stored.Auth.RefreshFailure)
+	}
+	if !strings.Contains(fmt.Sprint(stored.Breadcrumbs), "refresh_token_reused") {
+		t.Fatal("sr codex trace does not say why the login ended")
 	}
 }
 

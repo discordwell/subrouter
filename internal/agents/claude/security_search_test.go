@@ -79,5 +79,10 @@ exit 44`
 		if err := (securityKeychain{}).delete(context.Background(), "svc", "acct"); err != nil {
 			t.Fatalf("deleting an item the keychain says is missing: %v, want nil", err)
 		}
+		// A locked Keychain keeps the login, so the account is not removed yet.
+		securityShim(t, `echo "security: unable to open the login keychain" >&2; exit 1`)
+		if err := (securityKeychain{}).delete(context.Background(), "svc", "acct"); err == nil {
+			t.Fatal("a delete that the keychain refused was taken for done")
+		}
 	})
 }

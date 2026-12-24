@@ -572,15 +572,17 @@ func TestPushBaseIsThePushedRemote(t *testing.T) {
 	passed(t, out, err)
 	s.mustGit("init", "-q", "--bare", filepath.Join(s.root, "mirror.git"))
 	s.mustGit("remote", "add", "mirror", filepath.Join(s.root, "mirror.git"))
+	s.mustGit("config", "log.showRoot", "false") // which would hide the first commit's lines
 	out, err = s.git("push", "-q", "mirror", "topic")
 	refused(t, out, err, first+" notes.md:1", s.head()+" topic.md:1")
 }
 
-// A trailer that names the commit's own author repeats the commit header, so
-// it passes, in any case; the same email in the body is refused.
+// A trailer that names the commit's own author or committer repeats the commit
+// header, so it passes, in any case; the same email in the body is refused.
 func TestOwnIdentityTrailer(t *testing.T) {
 	s := newSandbox(t, full)
-	out, err := s.commit("notes.md", "notes\nmore\n", "notes\n\nSigned-off-by: Q <gitquill@plantedmail.net>")
+	// Somebody else wrote this one, and he commits and signs it.
+	out, err := s.commit("notes.md", "notes\nmore\n", "notes\n\nSigned-off-by: Q <gitquill@plantedmail.net>", "--author=A <someone@example.com>")
 	passed(t, out, err)
 	out, err = s.commit("notes.md", "notes\nmore\nstill\n", "notes\n\nSigned-off-by: Q <GitQuill@PlantedMail.NET>")
 	passed(t, out, err)
@@ -706,18 +708,19 @@ func TestNewRefName(t *testing.T) {
 	passed(t, out, err)
 }
 
-// After the editor, git strips comment lines from the message, so commit-msg
-// skips them too and pre-push checks the message as git stored it. With -m,
-// git keeps them, so commit-msg checks them.
+// After the editor, git strips the message's comment lines and, with -v, what
+// follows the line above the diff. So commit-msg skips both too, and pre-push
+// checks the message as git stored it. With -m, git keeps comment lines, so
+// commit-msg checks them.
 func TestCommitMsgCommentLines(t *testing.T) {
 	s := newSandbox(t, full)
 	editor := filepath.Join(s.root, "editor")
-	write(t, editor, "#!/bin/sh\nprintf 'subject\\n# Quillfeather\\n' > \"$1\"\n")
+	write(t, editor, "#!/bin/sh\n{ printf 'subject\\n# Quillfeather\\n'; /bin/cat \"$1\"; echo Quillfeather; } > \"$1.new\" && /bin/mv \"$1.new\" \"$1\"\n")
 	must(t, os.Chmod(editor, 0o755))
 	s.env = append(s.env, "GIT_EDITOR="+editor)
 	write(t, filepath.Join(s.repo, "notes.md"), "notes\nmore\n")
 	s.mustGit("add", "notes.md")
-	out, err := s.git("commit", "-q")
+	out, err := s.git("commit", "-q", "-v")
 	passed(t, out, err)
 	out, err = s.git("push", "-q", "origin", "main")
 	passed(t, out, err)
