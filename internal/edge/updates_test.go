@@ -334,6 +334,37 @@ var updating = []Scenario{
 		s.say("the list of profiles is torn, and its copy says what the older version did: %v", mac.goesBy(lantern) == "the new" && mac.goesBy(&Account{Name: "meadow"}) == "no")
 		c.turn()
 	}},
+	{"what-the-older-version-makes-of-a-claim-by-hand", updates, func(s *Stage) {
+		// Somebody asks for a reset on the newer version, and the provider refuses. The machine goes back to the older one, and then
+		// the week is used up.
+		for n, codex := range []bool{false, true} {
+			kind, model := "Claude", opus
+			a := &Account{Name: fmt.Sprintf("a%d", n), Codex: codex, Week: 60, WeekRolls: hours(100), Resets: []*Reset{{ID: fmt.Sprintf("week_reset_%d", n), Ends: in(2)}}, NextClaims: []ClaimAnswer{{Result: "cooldown"}}}
+			mac := s.lab.machine(fmt.Sprintf("mac%d", n))
+			mac.up()
+			mac.hold(a)
+			name := a.Name
+			if codex {
+				kind, model, name = "Codex", gpt, mac.inside(a)
+				a.NextClaims = []ClaimAnswer{{Status: 409}}
+			}
+			s.quietly(func() {
+				c := mac.chat(fmt.Sprintf("s%d", n), model)
+				c.turn()
+				s.World.byHand = true
+				_, _ = mac.tries(strings.ToLower(kind), "reset", name, "--yes")
+				s.World.byHand = false
+				mac.goes(1).deploy()
+				time.Sleep(15 * time.Minute)
+				mac.settle() // before a reading a new worker knows of no credit
+				s.set(a.Name, func(a *Account) { a.Week = 100 })
+				c.until(30*time.Second, 6)
+			})
+			if s.say("%s: the provider refused the claim by hand, and at the limit the older version uses the reset %s times", kind, a.used()); a.used() != "1" {
+				s.judge.broke(resetOnceNeverLapses, "%s: after a claim by hand that used nothing the older version uses the reset %s times", kind, a.used())
+			}
+		}
+	}},
 	{"an-update-and-back", updates, func(s *Stage) {
 		mac, one, two := s.lab.machine("mac").goes(1), s.lab.machine("one").goes(1).box(), s.lab.machine("two").goes(1).box()
 		all := map[*Machine][]*Account{
