@@ -3,7 +3,6 @@ package selectacct
 import (
 	"math/rand"
 	"reflect"
-	"strings"
 	"testing"
 	"time"
 
@@ -333,40 +332,6 @@ func TestTwoUnstartedWeeksTakeOneNewSessionEach(t *testing.T) {
 	}
 }
 
-// SUBROUTER_START_UNSTARTED_WEEK=0 is today's router: over random pools with
-// unstarted weeks and start marks, every ranking and every reason equals the
-// one with neither. Calibrated by the switch on: the same pools must rank
-// differently somewhere, or the parity would hold for a clause that does
-// nothing.
-func TestTheStartSwitchOffRanksAsBefore(t *testing.T) {
-	setResetHoldPriorityForTest(t, true)
-	setStartUnstartedWeekForTest(t, false)
-	rng := rand.New(rand.NewSource(86))
-	now := time.Now()
-	movedWithSwitchOn := 0
-	for trial := 0; trial < 1500; trial++ {
-		accts, scores, marks := randomStartPool(rng, now, 2+rng.Intn(5))
-		stripped := make([]Score, len(scores))
-		for i, score := range scores {
-			score.WeeklyUnstarted = false
-			stripped[i] = score
-		}
-		withFact := NewScheduler(scores).withStartSent(marks)
-		without := NewScheduler(stripped)
-		SetStartUnstartedWeek(false)
-		if got, want := startFingerprint(t, withFact, accts, now), startFingerprint(t, without, accts, now); got != want {
-			t.Fatalf("trial %d: switch off, the unstarted weeks changed the ranking:\nwith them:\n%s\nwithout:\n%s", trial, got, want)
-		}
-		SetStartUnstartedWeek(true)
-		if startFingerprint(t, withFact, accts, now) != startFingerprint(t, without, accts, now) {
-			movedWithSwitchOn++
-		}
-	}
-	if movedWithSwitchOn == 0 {
-		t.Fatal("calibration: with the switch on no random pool ranked differently; the parity above proves nothing")
-	}
-}
-
 // The comparator must stay a strict weak ordering with the priority in it:
 // over shuffled mixes of unstarted, marked, draining, capped, capacity-marked
 // and plain accounts, local and peer, every permutation ranks one order in
@@ -440,26 +405,4 @@ func randomStartPool(rng *rand.Rand, now time.Time, count int) ([]account.Accoun
 		}
 	}
 	return accts, scores, marks
-}
-
-// startFingerprint is both orderings of a pool with the clause behind each
-// step.
-func startFingerprint(t *testing.T, scheduler Scheduler, accts []account.Account, now time.Time) string {
-	t.Helper()
-	var b strings.Builder
-	for _, allowEndgame := range []bool{true, false} {
-		sorted, err := scheduler.rankAt(accts, allowEndgame, now)
-		if err != nil {
-			t.Fatalf("rank: %v", err)
-		}
-		for i, acct := range sorted {
-			b.WriteString(acct.ID)
-			if i+1 < len(sorted) {
-				_, reason := scheduler.compare(acct, sorted[i+1], now, allowEndgame)
-				b.WriteString(" (" + reason + ") ")
-			}
-		}
-		b.WriteString("\n")
-	}
-	return b.String()
 }

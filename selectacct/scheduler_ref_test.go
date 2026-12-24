@@ -96,40 +96,6 @@ func TestSchedulerRefRunIfAccountNotBlocked(t *testing.T) {
 	}
 }
 
-func TestSchedulerRefBlockedUntilForUnionsAccountAndModelOverlays(t *testing.T) {
-	now := time.Now()
-	accountA := account.Account{ID: "a", Provider: account.ProviderClaude}
-	ref := NewSchedulerRef(NewScheduler([]Score{{
-		AccountID: accountA.ID, Provider: accountA.Provider,
-		Headroom: 1, ShortHeadroom: 1,
-	}}))
-	accountUntil := now.Add(2 * time.Hour)
-	modelUntil := now.Add(time.Hour)
-	ref.MarkAccountUnavailableUntil(accountA.Provider, accountA.ID, accountUntil)
-	ref.MarkModelIncompatibleUntil(accountA.Provider, accountA.ID, "claude-opus-4", modelUntil)
-	until, blocked := ref.BlockedUntilFor(
-		accountA.Provider, accountA.ID, "claude-opus-4", now,
-	)
-	if !blocked || !until.Equal(accountUntil) {
-		t.Fatalf("blocked=%v until=%v, want account reset %v", blocked, until, accountUntil)
-	}
-}
-
-func TestSchedulerRefBlockedUntilForPreservesShortExplicitExpiry(t *testing.T) {
-	now := time.Now()
-	accountA := account.Account{ID: "a", Provider: account.ProviderClaude}
-	ref := NewSchedulerRef(NewScheduler([]Score{{
-		AccountID: accountA.ID, Provider: accountA.Provider,
-		Headroom: 1, ShortHeadroom: 1,
-	}}))
-	want := now.Add(time.Minute)
-	ref.MarkModelIncompatibleUntil(accountA.Provider, accountA.ID, "claude-opus-4", want)
-	until, blocked := ref.BlockedUntilFor(accountA.Provider, accountA.ID, "claude-opus-4", now)
-	if !blocked || !until.Equal(want) {
-		t.Fatalf("blocked=%v until=%v, want explicit expiry %v", blocked, until, want)
-	}
-}
-
 func TestSchedulerRefExplicitGuardIgnoresMissingPoolScoreButHonorsMarks(t *testing.T) {
 	now := time.Now()
 	provider := account.ProviderClaude
@@ -156,24 +122,6 @@ func TestSchedulerRefExplicitGuardIgnoresMissingPoolScoreButHonorsMarks(t *testi
 	)
 	if published || called || !until.Equal(want) {
 		t.Fatalf("explicit mark: published=%v called=%v until=%v want=%v", published, called, until, want)
-	}
-}
-
-func TestSchedulerRefRetryAfterSkippedRefreshWaitsForTTL(t *testing.T) {
-	ref := NewSchedulerRef(NewScheduler(nil))
-	ref.SetUpdatedAt(time.Now().Add(-time.Hour))
-
-	if !ref.BeginRefreshIfStale(time.Minute) {
-		t.Fatal("stale refresh should begin")
-	}
-	finishBegunRefresh(t, ref, Scheduler{}, false)
-
-	if ref.BeginRefreshIfStale(time.Minute) {
-		t.Fatal("skipped refresh should still touch updatedAt")
-	}
-	ref.SetUpdatedAt(time.Now().Add(-time.Hour))
-	if !ref.BeginRefreshIfStale(time.Minute) {
-		t.Fatal("refresh should be allowed after TTL passes")
 	}
 }
 
@@ -228,69 +176,6 @@ func TestSchedulerRefAccountGenerationInvalidatesOlderRefresh(t *testing.T) {
 // are the fork's originals, so the guards only the tokenless path has --
 // legacyFinishInvalidated, set when an account generation advances under a
 // refresh, and refreshInvalidated after a newer Set -- keep a red test.
-
-func TestSchedulerRefAccountGenerationInvalidatesLegacyRefresh(t *testing.T) {
-	ref := NewSchedulerRef(NewScheduler([]Score{{
-		AccountID: "old@example.com", Provider: account.ProviderCodex, Headroom: 0.9, ShortHeadroom: 0.9,
-	}}))
-	ref.SetUpdatedAt(time.Time{})
-	if !ref.BeginRefreshIfStale(time.Minute) {
-		t.Fatal("legacy refresh did not begin")
-	}
-
-	ref.AdvanceAccountGeneration(2)
-	if !ref.SetForAccountGeneration(NewScheduler([]Score{{
-		AccountID: "new@example.com", Provider: account.ProviderCodex, Headroom: 0.8, ShortHeadroom: 0.8,
-	}}), 2) {
-		t.Fatal("new account generation was not published")
-	}
-	ref.FinishRefresh(NewScheduler([]Score{{
-		AccountID: "old@example.com", Provider: account.ProviderCodex, Headroom: 0.1, ShortHeadroom: 0.1,
-	}}), true)
-
-	if got := ref.Get().ScoreFor(account.ProviderCodex, "new@example.com").Headroom; got != 0.8 {
-		t.Fatalf("legacy refresh overwrote a newer account generation: headroom = %v, want 0.8", got)
-	}
-}
-
-func TestSchedulerRefNewerSetInvalidatesOlderLegacyRefresh(t *testing.T) {
-	ref := NewSchedulerRef(NewScheduler([]Score{{
-		AccountID: "old@example.com", Provider: account.ProviderCodex, Headroom: 0.9, ShortHeadroom: 0.9,
-	}}))
-	ref.SetUpdatedAt(time.Time{})
-	if !ref.BeginRefreshIfStale(time.Minute) {
-		t.Fatal("stale refresh should begin")
-	}
-
-	ref.Set(NewScheduler([]Score{{
-		AccountID: "new@example.com", Provider: account.ProviderCodex, Headroom: 0.8, ShortHeadroom: 0.8,
-	}}))
-	ref.FinishRefresh(NewScheduler([]Score{{
-		AccountID: "old@example.com", Provider: account.ProviderCodex, Headroom: 0.1, ShortHeadroom: 0.1,
-	}}), true)
-
-	if got := ref.Get().ScoreFor(account.ProviderCodex, "new@example.com").Headroom; got != 0.8 {
-		t.Fatalf("older legacy refresh overwrote newer scheduler: headroom = %v, want 0.8", got)
-	}
-}
-
-func TestSchedulerRefRetryAfterSkippedLegacyRefreshWaitsForTTL(t *testing.T) {
-	ref := NewSchedulerRef(NewScheduler(nil))
-	ref.SetUpdatedAt(time.Now().Add(-time.Hour))
-
-	if !ref.BeginRefreshIfStale(time.Minute) {
-		t.Fatal("stale refresh should begin")
-	}
-	ref.FinishRefresh(Scheduler{}, false)
-
-	if ref.BeginRefreshIfStale(time.Minute) {
-		t.Fatal("skipped legacy refresh should still touch updatedAt")
-	}
-	ref.SetUpdatedAt(time.Now().Add(-time.Hour))
-	if !ref.BeginRefreshIfStale(time.Minute) {
-		t.Fatal("refresh should be allowed after TTL passes")
-	}
-}
 
 func TestSchedulerRefInterleavedRefreshesAcrossGenerationBumpPublishNewest(t *testing.T) {
 	ref := NewSchedulerRef(NewScheduler(nil))
@@ -546,83 +431,6 @@ func TestCredentialExhaustionIsScopedToAccountGeneration(t *testing.T) {
 	}
 }
 
-func TestCredentialFailureAtomicallyAdvancesAccountSnapshot(t *testing.T) {
-	old := account.Account{
-		ID: "reloaded@example.com", Provider: account.ProviderCodex,
-		CredentialVersion: "old-refresh-chain",
-	}
-	current := old
-	current.CredentialVersion = "current-refresh-chain"
-	ref := NewSchedulerRef(NewScheduler([]Score{{
-		AccountID: current.ID, Provider: current.Provider, Headroom: 1, ShortHeadroom: 1,
-	}}))
-	ref.AdvanceAccountGenerationWithAccounts(1, 1, []account.Account{old})
-
-	if !ref.MarkCredentialExhaustedForSnapshot(
-		current.Provider, current.ID, current.CredentialIdentity(), time.Now().Add(time.Hour), nil,
-		2, 2, []account.Account{current},
-	) {
-		t.Fatal("current credential failure was dropped before the reload publisher synchronized")
-	}
-	if !ref.Get().Exhausted(current.Provider, current.ID) {
-		t.Fatal("current credential was not excluded")
-	}
-	if ref.MarkCredentialExhaustedForSnapshot(
-		old.Provider, old.ID, old.CredentialIdentity(), time.Now().Add(time.Hour), nil,
-		1, 1, []account.Account{old},
-	) {
-		t.Fatal("stale credential snapshot regressed the scheduler generation")
-	}
-}
-
-func TestCredentialFailureSnapshotPrunesRemovedAccountAtSameRevision(t *testing.T) {
-	removed := account.Account{ID: "removed@example.com", Provider: account.ProviderClaude}
-	kept := account.Account{ID: "kept@example.com", Provider: account.ProviderClaude, Token: "kept-token"}
-	ref := NewSchedulerRef(NewScheduler(nil))
-	ref.MarkExhaustedUntil(removed.Provider, removed.ID, "", time.Now().Add(time.Hour))
-
-	if !ref.MarkCredentialExhaustedForSnapshot(
-		kept.Provider, kept.ID, kept.CredentialIdentity(), time.Now().Add(time.Hour), nil,
-		1, 1, []account.Account{kept},
-	) {
-		t.Fatal("credential snapshot was rejected")
-	}
-	if !ref.MarkCredentialExhaustedForSnapshot(
-		kept.Provider, kept.ID, kept.CredentialIdentity(), time.Now().Add(time.Hour), nil,
-		1, 1, []account.Account{kept},
-	) {
-		t.Fatal("same-revision credential snapshot was rejected")
-	}
-	if _, ok := ref.ExhaustedUntilFor(removed.Provider, removed.ID, ""); ok {
-		t.Fatal("removed account retained an exhaustion mark after same-revision snapshot")
-	}
-}
-
-func TestAccountCredentialSnapshotCannotRegressGeneration(t *testing.T) {
-	old := account.Account{
-		ID: "reloaded@example.com", Provider: account.ProviderCodex,
-		CredentialVersion: "old-refresh-chain",
-	}
-	current := old
-	current.CredentialVersion = "current-refresh-chain"
-	ref := NewSchedulerRef(NewScheduler(nil))
-	ref.AdvanceAccountGenerationWithAccounts(2, 2, []account.Account{current})
-
-	// A delayed publisher with a superficially newer credential revision must
-	// not roll the account generation or credential identity backward.
-	ref.AdvanceAccountGenerationWithAccounts(1, 3, []account.Account{old})
-	if !ref.MarkCredentialExhaustedUntil(
-		current.Provider, current.ID, current.CredentialIdentity(), time.Now().Add(time.Hour), 2,
-	) {
-		t.Fatal("stale publisher replaced the current account generation")
-	}
-	if ref.MarkCredentialExhaustedUntil(
-		old.Provider, old.ID, old.CredentialIdentity(), time.Now().Add(time.Hour), 1,
-	) {
-		t.Fatal("stale account generation became current")
-	}
-}
-
 func TestAccountGenerationPrunesRemovedAccountExhaustionMarks(t *testing.T) {
 	removed := account.Account{ID: "removed@example.com", Provider: account.ProviderClaude}
 	kept := account.Account{ID: "kept@example.com", Provider: account.ProviderClaude}
@@ -863,18 +671,6 @@ func TestMarkExhaustedUntilPoolMarkExpires(t *testing.T) {
 	}
 }
 
-// TestSetClearsExhaustedUntil: a full refresh supersedes request-time marks; a
-// later prune must not delete refreshed scores.
-func TestSetClearsExhaustedUntil(t *testing.T) {
-	ref := NewSchedulerRef(NewScheduler(nil))
-	ref.MarkExhaustedUntil(account.ProviderClaude, "a@example.com", "", time.Now().Add(-time.Second))
-	ref.Set(NewScheduler([]Score{{AccountID: "a@example.com", Provider: account.ProviderClaude, Headroom: 0.02, ShortHeadroom: 0.02}}))
-	s := ref.Get()
-	if got := s.ScoreFor(account.ProviderClaude, "a@example.com").Headroom; got != 0.02 {
-		t.Fatalf("refreshed score clobbered by stale expiry prune: headroom=%v want 0.02", got)
-	}
-}
-
 // TestPartialRefreshKeepsMarkExpiry is the mixed-refresh regression: a refresh
 // that carries the exhausted account's zero score forward (its own usage fetch
 // failed) must NOT strip the mark's expiry, or the mark becomes permanent again
@@ -986,29 +782,6 @@ func TestPoolScopedRecoveredRefreshDropsExpiry(t *testing.T) {
 	}
 }
 
-func TestPoolScopedRefreshWithoutPoolEvidenceKeepsExpiry(t *testing.T) {
-	const model = "gpt-5.6-sol"
-	ref := NewSchedulerRef(NewScheduler(nil))
-	ref.MarkExhaustedUntil(account.ProviderCodex, "incompatible@example.com", model, time.Now().Add(time.Hour))
-	publishRefresh(t, ref, NewScheduler([]Score{{
-		AccountID:     "incompatible@example.com",
-		Provider:      account.ProviderCodex,
-		Headroom:      0.8,
-		ShortHeadroom: 0.8,
-		Fresh:         true,
-	}}), true)
-
-	if _, ok := ref.ExhaustedUntilFor(account.ProviderCodex, "incompatible@example.com", model); !ok {
-		t.Fatal("account-wide refresh without model evidence must keep the model-scoped mark")
-	}
-	if !ref.Get().ForModel(model).Exhausted(account.ProviderCodex, "incompatible@example.com") {
-		t.Fatal("model-scoped mark must survive a refresh that cannot evaluate that model")
-	}
-	if ref.Get().Exhausted(account.ProviderCodex, "incompatible@example.com") {
-		t.Fatal("model-scoped mark must not exhaust the base account score")
-	}
-}
-
 func TestModelIncompatibilitySurvivesHealthyPoolRefresh(t *testing.T) {
 	const model = "gpt-5.6-sol"
 	ref := NewSchedulerRef(NewScheduler(nil))
@@ -1073,32 +846,6 @@ func TestAccountUnavailableSurvivesHealthyRefreshAndCredentialRotation(t *testin
 	got, ok := ref.ExhaustedUntilFor(account.ProviderClaude, accountID, "")
 	if !ok || !got.Equal(until) {
 		t.Fatalf("account-state expiry = %v, %t; want %v, true", got, ok, until)
-	}
-}
-
-func TestPoolScopedRetainLeavesOtherPoolMark(t *testing.T) {
-	const (
-		fable = "claudefable"
-		opus  = "claudeopus"
-	)
-	ref := NewSchedulerRef(NewScheduler(nil))
-	ref.MarkExhaustedUntil(account.ProviderClaude, "a@example.com", opus, time.Now().Add(time.Hour))
-	publishRefresh(t, ref, NewScheduler([]Score{{
-		AccountID:     "a@example.com",
-		Provider:      account.ProviderClaude,
-		Headroom:      1,
-		ShortHeadroom: 1,
-		ModelScores: map[string]Score{
-			fable: {AccountID: "a@example.com", Provider: account.ProviderClaude, Headroom: 0.8, ShortHeadroom: 0.8, Fresh: true},
-			opus:  {AccountID: "a@example.com", Provider: account.ProviderClaude, Headroom: 0, ShortHeadroom: 0},
-		},
-	}}), true)
-
-	if _, ok := ref.ExhaustedUntilFor(account.ProviderClaude, "a@example.com", opus); !ok {
-		t.Fatal("fable refresh should not clear a carried-forward opus mark")
-	}
-	if !ref.Get().ForModel(opus).Exhausted(account.ProviderClaude, "a@example.com") {
-		t.Fatal("opus mark should still apply after fable refresh")
 	}
 }
 

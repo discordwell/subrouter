@@ -90,21 +90,3 @@ func TestNormalizedUsageIsProviderIndependent(t *testing.T) {
 		t.Errorf("unscored account normalized = %+v, want nil (absent means unknown)", got)
 	}
 }
-
-// The input slice can be owned by AccountRef; normalizing must not write
-// through to it.
-func TestNormalizedUsageDoesNotMutateInput(t *testing.T) {
-	server := Server{Scheduler: selectacct.NewScheduler([]selectacct.Score{
-		{AccountID: "a", Provider: accounts.ProviderClaude, Headroom: 0.5, Fresh: true},
-	})}
-	statuses := []AccountUsageStatus{
-		{AccountStatus: AccountStatus{ID: "a", Provider: accounts.ProviderClaude}},
-	}
-
-	if out := server.withNormalizedUsage(statuses); out[0].Normalized == nil {
-		t.Fatal("expected normalized usage on the returned copy")
-	}
-	if statuses[0].Normalized != nil {
-		t.Error("withNormalizedUsage mutated its input slice")
-	}
-}

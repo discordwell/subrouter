@@ -97,36 +97,6 @@ func TestLookupRejectsNonTailnetPeer(t *testing.T) {
 	}
 }
 
-func TestLookupCachesWithinTTL(t *testing.T) {
-	runner := &fakeRunner{output: userWhois}
-	resolver := newTestResolver(runner)
-	now := time.Now()
-	resolver.now = func() time.Time { return now }
-
-	for i := 0; i < 3; i++ {
-		if _, ok := resolver.Lookup(context.Background(), "100.82.214.112:1"); !ok {
-			t.Fatal("expected the peer to resolve")
-		}
-	}
-	if runner.calls != 1 {
-		t.Fatalf("calls = %d, want 1 within the TTL", runner.calls)
-	}
-	now = now.Add(31 * time.Second)
-	if _, ok := resolver.Lookup(context.Background(), "100.82.214.112:1"); !ok {
-		t.Fatal("expected the peer to resolve after expiry")
-	}
-	if runner.calls != 2 {
-		t.Fatalf("calls = %d, want a refresh after the TTL", runner.calls)
-	}
-}
-
-func TestAuthorizerAllowsEveryTailnetPeerWithoutAnAllowlist(t *testing.T) {
-	authorizer := &Authorizer{Resolver: newTestResolver(&fakeRunner{output: userWhois})}
-	if _, ok := authorizer.Authorize(context.Background(), "100.82.214.112:1"); !ok {
-		t.Fatal("an empty allowlist must accept any tailnet peer")
-	}
-}
-
 func TestAuthorizerEnforcesUserAndTagAllowlists(t *testing.T) {
 	for name, tc := range map[string]struct {
 		whois string

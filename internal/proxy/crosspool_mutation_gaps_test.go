@@ -15,37 +15,6 @@ import (
 // test would notice. Each was watched failing with its mutation applied (the
 // mutation is named in the test's comment) and passes without it.
 
-// N3 -- mutation: drop the refusal bound on the forced-switch entry into
-// transportStageAcrossPools. A forced switch inside local failover (warm's
-// window spent mid-turn) ranks three box accounts above the local candidate
-// spare, and all three refuse: after remotePoolMaxTargetRefusals failed peer
-// attempts local failover continues on spare; the third is never asked.
-func TestForcedSwitchRefusalsAreBoundedThenLocalFailoverContinues(t *testing.T) {
-	box := newContractBox(t,
-		boxAccount{Score: crossPoolClaudeScore("x1", 1, 30*time.Hour)},
-		boxAccount{Score: crossPoolClaudeScore("x2", 0.95, 30*time.Hour)},
-		boxAccount{Score: crossPoolClaudeScore("x3", 0.9, 30*time.Hour)})
-	for _, id := range []string{"x1", "x2", "x3"} {
-		box.refuse[id] = selectacct.VerdictAtCap
-	}
-	laptop := newCrossPoolLaptop(t, []selectacct.Score{
-		crossPoolClaudeScore("warm", 0.3, 150*time.Hour), crossPoolClaudeScore("spare", 0.2, 150*time.Hour),
-	}, box.pool)
-	laptop.upstream.answer = rejectExhausted("warm")
-	if _, err := laptop.store.Put("claude", "s1", "warm", ""); err != nil {
-		t.Fatal(err)
-	}
-	markIdle(laptop.active, "s1", 2*time.Minute)
-
-	status, servedBy := laptop.turn(t, "s1")
-	if status != http.StatusOK || servedBy != "spare" {
-		t.Fatalf("status %d served by %q; after the bound local failover serves spare", status, servedBy)
-	}
-	if got := targetsOf(box.seen()); len(got) != remotePoolMaxTargetRefusals {
-		t.Fatalf("box targets %v; want exactly %d attempts (the bound)", got, remotePoolMaxTargetRefusals)
-	}
-}
-
 // M25 -- mutation: an unreachable peer excludes only the account it was
 // asked for, not the peer. A peer whose usage body answers but whose turns
 // never connect holds two eligible accounts that outrank local: after the

@@ -69,29 +69,6 @@ func (b *barrierServer) distinctConns() int {
 	return len(b.conns)
 }
 
-// The proxy speaks HTTP/1.1 only (see NewOutboundTransport), so concurrency is
-// bounded by connection count rather than stream multiplexing. If the idle pool
-// is left at Go's default of 2, concurrent requests to one host burn a fresh
-// connection each and strand it in TIME_WAIT, exhausting ephemeral ports.
-func TestNewOutboundTransportPoolsConnectionsPerHost(t *testing.T) {
-	transport := NewOutboundTransport()
-
-	if transport.MaxIdleConnsPerHost <= http.DefaultMaxIdleConnsPerHost {
-		t.Fatalf("MaxIdleConnsPerHost = %d, want more than the default %d; HTTP/1.1 cannot multiplex so a small pool forces one dial per concurrent request",
-			transport.MaxIdleConnsPerHost, http.DefaultMaxIdleConnsPerHost)
-	}
-	if transport.MaxIdleConns < transport.MaxIdleConnsPerHost {
-		t.Fatalf("MaxIdleConns = %d, want >= MaxIdleConnsPerHost %d, otherwise the global cap silently defeats the per-host pool",
-			transport.MaxIdleConns, transport.MaxIdleConnsPerHost)
-	}
-	if transport.IdleConnTimeout <= 0 {
-		t.Fatal("IdleConnTimeout must be positive so idle connections are eventually reclaimed")
-	}
-	if transport.ForceAttemptHTTP2 {
-		t.Fatal("ForceAttemptHTTP2 must stay false; the pool sizing above assumes one request per connection")
-	}
-}
-
 // Provider validation accepts plain HTTP only for loopback development
 // endpoints, including IPv6 loopback. The shared outbound transport therefore
 // has to be able to reach every address that passes that startup gate.

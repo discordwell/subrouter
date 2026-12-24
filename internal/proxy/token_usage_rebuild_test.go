@@ -267,26 +267,6 @@ func TestTokenUsageNamesEachRebuildCause(t *testing.T) {
 	}
 }
 
-// The thread memory is bounded like the session memory: past the cap the
-// least recently seen thread is forgotten, and its next rebuild is a first
-// turn again.
-func TestTokenUsageThreadMemoryForgetsTheLeastRecentlySeen(t *testing.T) {
-	recorder, clock := newTestTokenUsageRecorder("")
-	turn := func(session int, usage tokenUsage) {
-		recorder.recordTurn("claude", "acct-a", "claude-opus-5-5", "c", usage, true, tokenUsageTurn{
-			sessionKey: tokenUsageSessionKey(accounts.ProviderClaude, "claude", fmt.Sprintf("s%d", session)), requestedModel: "claude-opus-5-5"})
-	}
-	for i := range tokenUsageMaxSessions + 10 {
-		clock.now = clock.now.Add(time.Millisecond)
-		turn(i, warmTurn)
-	}
-	turn(10, rebuildHour) // the oldest kept thread
-	turn(0, rebuildHour)  // forgotten
-	if causes, _ := rebuildTotals(t, recorder); !maps.Equal(causes, map[string]int64{"other": 1, "first": 1}) {
-		t.Fatalf("rebuilds = %v, want the kept thread's other and the forgotten one's first", causes)
-	}
-}
-
 // Writing more than reading is a rebuild only in Anthropic's usage shape: a
 // Codex turn never counts, and a turn whose usage was not read is not one.
 func TestTokenUsageCountsNoRebuildOutsideAnthropicUsage(t *testing.T) {

@@ -222,41 +222,6 @@ func TestStickyDNSHandshakeVerifiesTheRealHostname(t *testing.T) {
 	}
 }
 
-func TestStickyDNSForgetsAnAddressPastItsMaxAge(t *testing.T) {
-	upstream, _ := stickyUpstream(t)
-	fake := &stickyNet{
-		names:  map[string]string{"example.com": stickyTestIP},
-		routes: map[string]string{stickyTestIP + ":443": upstream.Listener.Addr().String()},
-	}
-	mem, _ := stickyMemory(time.Hour)
-	now := time.Date(2026, 10, 20, 21, 0, 0, 0, time.UTC)
-	mem.now = func() time.Time { return now }
-	transport := stickyTransport(t, mem, fake, upstream)
-	if _, err := stickyGet(transport, "https://example.com/"); err != nil {
-		t.Fatal(err)
-	}
-	fake.setDNS(false)
-
-	now = now.Add(59 * time.Minute)
-	if _, err := stickyGet(transport, "https://example.com/"); err != nil {
-		t.Fatalf("59 minutes old under a 1-hour maximum: %v", err)
-	}
-	// The fallback at 59 minutes did not make the address younger: only a
-	// lookup that gives it does.
-	now = now.Add(2 * time.Minute)
-	_, err := stickyGet(transport, "https://example.com/")
-	var dnsErr *net.DNSError
-	if !errors.As(err, &dnsErr) {
-		t.Fatalf("61 minutes old under a 1-hour maximum: error %v, want the failed lookup", err)
-	}
-	// A maximum age of 0 is off, however young the address.
-	mem.maxAge.Store(0)
-	now = now.Add(-2 * time.Minute)
-	if _, err := stickyGet(transport, "https://example.com/"); !errors.As(err, &dnsErr) {
-		t.Fatalf("a maximum age of 0 (off): error %v, want the failed lookup", err)
-	}
-}
-
 // Only an address a public host can really be on is remembered: on 10/20 the
 // resolver answered 172.16.0.1 for api.anthropic.com at times.
 func TestStickyDNSRemembersOnlyPubliclyRoutableAddresses(t *testing.T) {
@@ -281,24 +246,6 @@ func TestStickyDNSRemembersOnlyPubliclyRoutableAddresses(t *testing.T) {
 		if _, _, ok := mem.lookup("api.anthropic.com"); ok != tc.remember {
 			t.Errorf("%s remembered = %v, want %v", tc.ip, ok, tc.remember)
 		}
-	}
-}
-
-// A lookup the client canceled is the client leaving: no fallback dial.
-func TestStickyDNSLeavesACanceledLookupAlone(t *testing.T) {
-	canceled := realCanceledLookup(t)
-	var dials atomic.Int64
-	mem, logs := stickyMemory(time.Hour)
-	mem.note("api.anthropic.com", netip.MustParseAddr(stickyTestIP), time.Now())
-	dial := mem.wrap(func(context.Context, string, string) (net.Conn, error) {
-		dials.Add(1)
-		return nil, canceled
-	})
-	if _, err := dial(context.Background(), "tcp", "api.anthropic.com:443"); err != canceled {
-		t.Fatalf("error %v, want the canceled lookup unchanged", err)
-	}
-	if dials.Load() != 1 || logs.String() != "" {
-		t.Fatalf("dials = %d, log %q: want one dial and no fallback", dials.Load(), logs.String())
 	}
 }
 

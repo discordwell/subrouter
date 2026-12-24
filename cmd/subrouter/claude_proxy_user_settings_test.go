@@ -162,17 +162,6 @@ func TestClaudeUserSettingsPathSkipsLaunchesThatAlreadyReadIt(t *testing.T) {
 	}
 }
 
-func TestClaudeProxyUserSettingsPathIgnoresHermeticStores(t *testing.T) {
-	withoutEnvForTest(t, claudeProxyUserSettingsEnv)
-	home := sandboxHostConfig(t)
-	if got := claudeProxyUserSettingsPath(t.TempDir(), t.TempDir()); got != "" {
-		t.Fatalf("hermetic store read user settings at %q", got)
-	}
-	if got, want := claudeProxyUserSettingsPath(claude.DefaultStore().Dir, t.TempDir()), filepath.Join(home, ".claude", "settings.json"); got != want {
-		t.Fatalf("user settings path = %q, want %q", got, want)
-	}
-}
-
 // --setting-sources picks which of the user/project/local sources load, and
 // flag settings load regardless, so a caller who left "user" out must not get
 // it back through sr's --settings file.

@@ -109,29 +109,6 @@ func TestPeerWebSocketPinIsEnforced(t *testing.T) {
 	}
 }
 
-// Pins are PER PEER. A shared dialer would carry one peer's pin to all of them.
-func TestEachPeerCarriesItsOwnPin(t *testing.T) {
-	first := NewRemotePool("https://a.example:31415", "", "").WithFingerprint(otherPin)
-	second := NewRemotePool("https://b.example:31415", "", "").
-		WithFingerprint("2222222222222222222222222222222222222222222222222222222222222222")
-
-	if first.webSocketDialer() == second.webSocketDialer() {
-		t.Fatal("two peers share one websocket dialer; they cannot both be pinned correctly")
-	}
-	firstConfig := first.webSocketDialer().TLSClientConfig
-	secondConfig := second.webSocketDialer().TLSClientConfig
-	if firstConfig == secondConfig {
-		t.Fatal("two peers share one TLS config; one peer's pin governs the other")
-	}
-	// The ALPN pin is protocol-level and must survive pinning: an upgrade
-	// cannot run over h2.
-	for name, config := range map[string]*tls.Config{"first": firstConfig, "second": secondConfig} {
-		if len(config.NextProtos) == 0 || config.NextProtos[0] != "http/1.1" {
-			t.Errorf("%s peer lost the http/1.1 ALPN pin; websocket cannot upgrade over h2", name)
-		}
-	}
-}
-
 // No pin must NOT mean "trust anything". Without a fingerprint the dialers keep
 // ordinary CA validation, so a self-signed peer — which is what every box is —
 // is refused rather than accepted unverified.

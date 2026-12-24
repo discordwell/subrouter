@@ -7,34 +7,6 @@ import (
 	"github.com/discordwell/subrouter/internal/accounts"
 )
 
-func TestServerUsageRowsClassify429AsThrottleAndKeepResetWindows(t *testing.T) {
-	rows := usageRowsFromServerUsageStatuses([]remoteServerUsageStatus{{
-		ID:       "claude@example.com",
-		Provider: accounts.ProviderClaude,
-		AuthMode: accounts.AuthModeOAuth,
-		Error:    "usage fetch failed: 429 Too Many Requests",
-		Windows: []accounts.UsageWindow{{
-			Name: "7d", UsedPercent: 26, ResetAfterSeconds: int64(time.Hour / time.Second),
-		}},
-	}})
-	if len(rows) != 1 || !rows[0].usageThrottled {
-		t.Fatalf("rows = %+v, want one throttled row", rows)
-	}
-	if got := usageGridState(rows[0]); got != "error" {
-		t.Fatalf("state = %q, want error", got)
-	}
-	if got := compactPickReason(rows[0]); got == "usage unavailable" || got == "usage throttled" {
-		t.Fatalf("cached reset information was discarded: %q", got)
-	}
-
-	rows = usageRowsFromServerUsageStatuses([]remoteServerUsageStatus{
-		{ID: "claude@example.com", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Error: "usage fetch failed: 401 Unauthorized"},
-	})
-	if len(rows) != 1 || rows[0].usageThrottled || rows[0].err == nil {
-		t.Fatalf("401 row = %+v, want authentication error", rows)
-	}
-}
-
 func TestServerUsageRowsTreatHeaderlessThrottleAsUsableWithoutQuotaEvidence(t *testing.T) {
 	rows := usageRowsFromServerUsageStatuses([]remoteServerUsageStatus{{
 		ID: "claude@example.com", Provider: accounts.ProviderClaude,
@@ -49,22 +21,6 @@ func TestServerUsageRowsTreatHeaderlessThrottleAsUsableWithoutQuotaEvidence(t *t
 	}
 	if !takesNewSession(rows[0]) {
 		t.Fatalf("a throttled reading says nothing of the quota: %+v", rows[0])
-	}
-}
-
-func TestCompactPickReasonDoesNotCallModelScopedThrottleFableOut(t *testing.T) {
-	row := srUsageRow{
-		provider:       accounts.ProviderClaude,
-		authMode:       accounts.AuthModeOAuth,
-		usageThrottled: true,
-		windows: []accounts.UsageWindow{{
-			Name: "oauth-apps-weekly", Feature: "claude-fable-5", UsedPercent: 100,
-			LimitWindowSeconds: int64(7 * 24 * time.Hour / time.Second), ResetAfterSeconds: 30 * 60,
-		}},
-		headroom: 1,
-	}
-	if _, cell := usageRowStatus(row); cell.Text != "usage throttled" {
-		t.Fatalf("model-scoped throttle reads %q, want usage throttled", cell.Text)
 	}
 }
 

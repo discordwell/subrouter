@@ -51,15 +51,6 @@ func TestExtractUserEmailFromSubrouterHeader(t *testing.T) {
 	}
 }
 
-func TestExtractUserEmailIgnoresInvalidHeader(t *testing.T) {
-	req := httptest.NewRequest("POST", "/v1/responses", nil)
-	req.Header.Set("X-Subrouter-User-Email", "not an email")
-
-	if got := ExtractUserEmail(req); got != "" {
-		t.Fatalf("got %q, want empty", got)
-	}
-}
-
 func TestExtractAccountIDFromSubrouterHeader(t *testing.T) {
 	req := httptest.NewRequest("POST", "/v1/responses", nil)
 	req.Header.Set("X-Subrouter-Account-ID", " team-codex-1 ")

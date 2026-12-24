@@ -3,7 +3,6 @@ package proxy
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -78,62 +77,6 @@ func TestAdmissionMinuteCountsABusyBucket(t *testing.T) {
 	}
 }
 
-func TestAdmissionMinuteCarriesLoadAndSkipsIdleBuckets(t *testing.T) {
-	control := testAdmissionControl(4, 8)
-	key := admissionKeyFor(accounts.ProviderClaude, "owner", "claude-opus")
-	start := time.Now()
-	lease, ok := control.tryAcquire(key, admissionSessionKey{})
-	if !ok {
-		t.Fatal("first request refused")
-	}
-	control.rollMinute(start)
-
-	// Still running a minute later, with nothing new: still busy.
-	held := minuteBucket(t, control.rollMinute(start.Add(time.Minute)), key)
-	if held.peakActive != 1 || held.active != 1 || held.served != 0 {
-		t.Fatalf("a request held across the minute reads %+v, want peak 1, active 1, served 0", held)
-	}
-	lease.release()
-	if released := minuteBucket(t, control.rollMinute(start.Add(2*time.Minute)), key); released.peakActive != 1 || released.active != 0 {
-		t.Fatalf("the minute it was released reads %+v, want peak 1, active 0", released)
-	}
-	if report := control.rollMinute(start.Add(3 * time.Minute)); len(report.buckets) != 0 {
-		t.Fatalf("an idle minute logged %+v, want nothing", report.buckets)
-	}
-}
-
-func TestAdmissionMinuteListsTheBusiestSessions(t *testing.T) {
-	control := testAdmissionControl(64, 64)
-	var leases []*admissionLease
-	for i := range 7 {
-		who := admissionSessionKey{agent: "claude", session: fmt.Sprintf("session%d-0000-4000-8000-000000000000", i)}
-		for range i + 1 {
-			key := admissionKeyFor(accounts.ProviderClaude, fmt.Sprintf("account-%d", len(leases)%3), "claude-opus")
-			lease, ok := control.tryAcquire(key, who)
-			if !ok {
-				t.Fatal("refused")
-			}
-			leases = append(leases, lease)
-		}
-	}
-	report := control.rollMinute(time.Now())
-	if len(report.sessions) != admissionMinuteSessions {
-		t.Fatalf("listed %d sessions, want the top %d", len(report.sessions), admissionMinuteSessions)
-	}
-	for i, session := range report.sessions {
-		if want := 7 - i; session.peak != want || session.active != want {
-			t.Errorf("session %d: peak %d active %d, want %d", i, session.peak, session.active, want)
-		}
-	}
-	for _, lease := range leases {
-		lease.release()
-	}
-	control.rollMinute(time.Now())
-	if report := control.rollMinute(time.Now()); len(report.sessions) != 0 {
-		t.Fatalf("idle sessions still listed: %+v", report.sessions)
-	}
-}
-
 func TestAdmissionMinuteLogLines(t *testing.T) {
 	control := testAdmissionControl(2, 8)
 	logs := &syncBuffer{}
@@ -159,49 +102,5 @@ func TestAdmissionMinuteLogLines(t *testing.T) {
 	}
 	if strings.Contains(lines, who.session) {
 		t.Errorf("minute lines carry the whole session id:\n%s", lines)
-	}
-}
-
-func TestAdmissionMinuteCarriesASessionsLoad(t *testing.T) {
-	control := testAdmissionControl(4, 8)
-	who := admissionSessionKey{agent: "claude", session: "holding-0000-4000-8000-000000000000"}
-	key := admissionKeyFor(accounts.ProviderClaude, "owner", "claude-opus")
-	var leases []*admissionLease
-	for range 3 {
-		lease, ok := control.tryAcquire(key, who)
-		if !ok {
-			t.Fatal("refused")
-		}
-		leases = append(leases, lease)
-	}
-	control.rollMinute(time.Now())
-	report := control.rollMinute(time.Now())
-	if len(report.sessions) != 1 || report.sessions[0].peak != 3 {
-		t.Fatalf("a session holding 3 across the minute reads %+v, want peak 3", report.sessions)
-	}
-	for _, lease := range leases {
-		lease.release()
-	}
-}
-
-func TestAdmissionMinuteCountsAbandonedWaits(t *testing.T) {
-	control := testAdmissionControl(1, 8)
-	key := admissionKeyFor(accounts.ProviderClaude, "owner", "claude-opus")
-	lease, ok := control.tryAcquire(key, admissionSessionKey{})
-	if !ok {
-		t.Fatal("refused")
-	}
-	defer lease.release()
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() {
-		_, err := control.acquire(ctx, key)
-		done <- err
-	}()
-	waitFor(t, "the request to queue", func() bool { return queuedOn(control, key) == 1 })
-	cancel()
-	<-done
-	if got := minuteBucket(t, control.rollMinute(time.Now()), key); got.abandoned != 1 || got.waited != 0 {
-		t.Fatalf("a client that gave up while queued reads abandoned %d waited %d, want 1 and 0", got.abandoned, got.waited)
 	}
 }

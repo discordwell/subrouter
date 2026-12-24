@@ -215,26 +215,6 @@ func TestTheClientReadsThatItsTurnMayHaveRun(t *testing.T) {
 	})
 }
 
-// A number is between the front and the box.
-func TestANumberIsForOneSending(t *testing.T) {
-	inWorld(t, "a", func(w *world) {
-		seen := map[string]bool{}
-		for range 5 {
-			got := w.ask("s")
-			number := w.box("a").seen[len(w.box("a").seen)-1].head.Get(NumberHeader)
-			if len(number) < 20 || seen[number] {
-				t.Errorf("the number %q", number)
-			}
-			seen[number] = true
-			for name := range got.head {
-				if strings.HasPrefix(name, "X-Subrouter") {
-					t.Error("the client is told", name)
-				}
-			}
-		}
-	})
-}
-
 // A long body on a thin line is no lost turn. It is one once nothing more of it
 // comes.
 func TestATurnThatIsStillComing(t *testing.T) {

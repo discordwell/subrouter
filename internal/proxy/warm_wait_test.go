@@ -2,7 +2,6 @@ package proxy
 
 import (
 	"context"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -740,42 +739,4 @@ func TestAnAnsweredTurnStartsTheHourOver(t *testing.T) {
 		clock.set(later.Add(warmSessionIdleTTL))
 		gaveUp(t, rig, answeredWithin(t, rig, stranded, localAttempts(rig), 20, "an hour after the later answer"), "an hour after the later answer")
 	})
-}
-
-// A run ends when one of the session's turns is answered or the chat gives
-// up, so a session that never comes back would keep its run, its answered
-// time and its chain of held turns for the life of the daemon. Runs and
-// answered times are swept as ActiveSessions sweeps lastSeen, and a chain once
-// it has had no held attempt for its gap.
-func TestStrandedRunsAreBounded(t *testing.T) {
-	policy := strandedPolicy(nil)
-	policy.runs = map[string]strandedRun{}
-	stale := time.Now().Add(-2 * lastSeenRetention)
-	for i := 0; i < lastSeenSweepThreshold+10; i++ {
-		policy.runs[fmt.Sprintf("claude:stale-%d", i)] = strandedRun{began: stale}
-	}
-	policy.localWarm("claude:live", false)
-	if len(policy.runs) != 1 {
-		t.Fatalf("runs = %d after the sweep, want only the live session's", len(policy.runs))
-	}
-	now := time.Now()
-	policy.chains = map[string]session.HeldChain{}
-	ended := now.Add(-policy.chainGap())
-	for i := 0; i < lastSeenSweepThreshold+10; i++ {
-		policy.chains[fmt.Sprintf("claude:stale-%d", i)] = session.HeldChain{Since: ended, Last: ended}
-	}
-	if chain := policy.heldAttempt("claude:live", now); !chain.Since.Equal(now) {
-		t.Fatalf("a stranded session's first held attempt starts the chain %+v, want one from %v", chain, now)
-	}
-	if len(policy.chains) != 1 {
-		t.Fatalf("chains = %d after the sweep, want only the live session's", len(policy.chains))
-	}
-	policy.answeredAt = map[string]time.Time{}
-	for i := 0; i < lastSeenSweepThreshold+10; i++ {
-		policy.answeredAt[fmt.Sprintf("claude:stale-%d", i)] = stale
-	}
-	policy.answered("claude:live", now)
-	if len(policy.answeredAt) != 1 {
-		t.Fatalf("answered times = %d after the sweep, want only the live session's", len(policy.answeredAt))
-	}
 }

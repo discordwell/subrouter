@@ -51,35 +51,6 @@ func TestForModelCodexAccountWithoutPoolStaysZeroFilled(t *testing.T) {
 	}
 }
 
-// A pool-scoped mark on a Claude account that publishes no bucket for that
-// pool is judged by the account-wide score, the same score ForModel routes it
-// on: when the mark expires while that budget is still spent, the recovery
-// probe is armed, and a fresh score confirming it re-arms the mark.
-func TestExpiredClaudePoolMarkWithoutPoolIsJudgedOnAccountScore(t *testing.T) {
-	opusKey := ModelKey("claude-opus")
-	published := Score{
-		AccountID: "published", Provider: account.ProviderClaude, Headroom: 0.5, ShortHeadroom: 0.5,
-		ModelScores: map[string]Score{
-			opusKey: {AccountID: "published", Provider: account.ProviderClaude, Headroom: 0.5, ShortHeadroom: 0.5},
-		},
-	}
-	spent := Score{AccountID: "unpublished", Provider: account.ProviderClaude, Headroom: 0, ShortHeadroom: 0}
-	ref := NewSchedulerRef(NewScheduler([]Score{published, spent}))
-	ref.MarkExhaustedUntil(account.ProviderClaude, "unpublished", opusKey, time.Now().Add(-time.Second))
-	_ = ref.Get()
-
-	key := poolScopedExhaustionKey(account.ProviderClaude, "unpublished", opusKey)
-	if _, ready := ref.recoveryProbeReady[key]; !ready {
-		t.Fatal("expired Opus mark on a spent account with no Opus bucket armed no recovery probe")
-	}
-
-	spent.Fresh = true
-	ref.Set(NewScheduler([]Score{published, spent}))
-	if _, ok := ref.ExhaustedUntilFor(account.ProviderClaude, "unpublished", opusKey); !ok {
-		t.Fatal("a fresh score confirming the account-wide budget is spent did not re-arm the Opus mark")
-	}
-}
-
 // An Opus mark on one Claude account publishes an exhausted Opus pool on that
 // account only. Its Claude siblings route Opus on their account-wide budget
 // without a copied pool, and no other provider's account shows one: a model

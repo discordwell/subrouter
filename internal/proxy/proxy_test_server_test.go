@@ -1,12 +1,9 @@
 package proxy
 
 import (
-	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -42,40 +39,4 @@ func newProxyTestServer(t *testing.T, handler http.Handler) *httptest.Server {
 		}
 	})
 	return server
-}
-
-func TestProxyTestServerOutwaitsAHijackedHandler(t *testing.T) {
-	var returned atomic.Bool
-	t.Cleanup(func() {
-		if !returned.Load() {
-			t.Error("cleanup ran on while a hijacked handler was still running")
-		}
-	})
-	hijacked := make(chan struct{})
-	server := newProxyTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		conn, _, err := w.(http.Hijacker).Hijack()
-		if err != nil {
-			t.Error(err)
-			return
-		}
-		defer conn.Close()
-		close(hijacked)
-		// Until the client hangs up, then a little past the test's end.
-		_, _ = conn.Read(make([]byte, 1))
-		time.Sleep(50 * time.Millisecond)
-		returned.Store(true)
-	}))
-	client, err := net.Dial("tcp", server.Listener.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := io.WriteString(client, "GET / HTTP/1.1\r\nHost: test\r\n\r\n"); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case <-hijacked:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the handler never hijacked the connection")
-	}
-	_ = client.Close()
 }

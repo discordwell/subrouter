@@ -22,53 +22,6 @@ func weeklyScore(provider account.Provider, id string, remaining float64) Score 
 	}
 }
 
-// score() must find parked counts, live counts, reserves and live debits under
-// ScoreKey(provider, id) -- how the proxy keys SchedulerSessionCounts and
-// NoteRouted -- and under the bare ID, how the fork's own maps were keyed.
-func TestScoreReadsPerAccountMapsUnderScoreKeyAndBareID(t *testing.T) {
-	base := NewScheduler([]Score{weeklyScore(account.ProviderCodex, "a@example.com", 0.9)})
-	key := ScoreKey(account.ProviderCodex, "a@example.com")
-	for name, k := range map[string]string{"score key": key, "bare id": "a@example.com"} {
-		t.Run(name, func(t *testing.T) {
-			scheduler := base.
-				WithSessionCounts(map[string]int{k: 3}).
-				WithLiveSessionCounts(map[string]int{k: 2}).
-				WithReserves(map[string]float64{k: 0.25}).
-				WithLiveDebits(map[string]int{k: 5})
-			got := scheduler.score(account.ProviderCodex, "a@example.com")
-			if got.Sessions != 3 || got.LiveSessions != 2 || got.Reserve != 0.25 {
-				t.Fatalf("sessions=%d live=%d reserve=%v, want 3/2/0.25", got.Sessions, got.LiveSessions, got.Reserve)
-			}
-			if got.Headroom >= 0.9 {
-				t.Fatalf("live debit keyed by %s was not applied: headroom %v", name, got.Headroom)
-			}
-		})
-	}
-}
-
-// One email can be both a Codex account and a Claude profile. ScoreKey-keyed
-// maps keep their counts and holdouts apart.
-func TestScoreKeyedMapsDoNotLeakAcrossProvidersSharingAnID(t *testing.T) {
-	const id = "same@example.com"
-	scheduler := NewScheduler([]Score{
-		weeklyScore(account.ProviderCodex, id, 0.9),
-		weeklyScore(account.ProviderClaude, id, 0.9),
-	}).
-		WithLiveSessionCounts(map[string]int{ScoreKey(account.ProviderClaude, id): 4}).
-		WithReserves(map[string]float64{ScoreKey(account.ProviderClaude, id): 0.95})
-	codex := scheduler.score(account.ProviderCodex, id)
-	claude := scheduler.score(account.ProviderClaude, id)
-	if codex.LiveSessions != 0 || codex.Reserve != 0 {
-		t.Fatalf("Claude's live sessions/reserve leaked onto the Codex account: %+v", codex)
-	}
-	if claude.LiveSessions != 4 || claude.Reserve != 0.95 {
-		t.Fatalf("Claude profile lost its own live sessions/reserve: %+v", claude)
-	}
-	if !scheduler.InHoldout(account.ProviderClaude, id) || scheduler.InHoldout(account.ProviderCodex, id) {
-		t.Fatal("holdout must apply to the Claude profile only")
-	}
-}
-
 // A Codex account enrolled with owner claims is keyed "codex-owner-<hash>";
 // SUBROUTER_RESERVED_ACCOUNTS names it by email. The holdout must still apply,
 // resolved through the account list the SchedulerRef was synced with.

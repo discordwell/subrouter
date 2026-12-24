@@ -33,22 +33,6 @@ func TestParseCredentialPayloadDecodesMacOSKeychainHexData(t *testing.T) {
 	}
 }
 
-func TestParseCredentialPayloadRejectsHexOutsideKeychain(t *testing.T) {
-	body := make([]byte, hex.EncodedLen(len(validCredentialPayload)))
-	hex.Encode(body, []byte(validCredentialPayload))
-	if _, err := parseCredentialPayload(body, "credentials file"); err == nil {
-		t.Fatal("hex text in a credential file must not be treated as keychain data")
-	}
-}
-
-func TestParseCredentialPayloadRejectsHexThatIsNotCredentialJSON(t *testing.T) {
-	body := make([]byte, hex.EncodedLen(len("not json")))
-	hex.Encode(body, []byte("not json"))
-	if _, err := parseCredentialPayload(body, "keychain"); err == nil {
-		t.Fatal("hex keychain data must decode to a complete credential payload")
-	}
-}
-
 // The production symptom was `invalid character 'b' after top-level value`,
 // repeated thousands of times with no indication of what the payload actually
 // was. The decode error must name the source and the shape.

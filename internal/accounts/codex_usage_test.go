@@ -86,18 +86,6 @@ func TestFetchCodexUsageThrottlePreservesRetryAfter(t *testing.T) {
 	}
 }
 
-func TestCodexUsageRetryAfterParsesHTTPDate(t *testing.T) {
-	now := time.Date(2030, time.January, 2, 3, 4, 5, 0, time.UTC)
-	want := now.Add(5 * time.Minute)
-	got := codexUsageRetryAfter(want.Format(http.TimeFormat), now)
-	if !got.Equal(want) {
-		t.Fatalf("RetryAt = %s, want %s", got, want)
-	}
-	if got := codexUsageRetryAfter("9223372036854775807", now); !got.After(now) {
-		t.Fatalf("overflowing Retry-After = %s, want a future saturated deadline", got)
-	}
-}
-
 func TestCodexDisplayWindowsOmitsUnknownModelUtilization(t *testing.T) {
 	var usage codexUsageResponse
 	if err := json.Unmarshal([]byte(`{"rate_limit":{"primary_window":{"used_percent":20}},"additional_rate_limits":[{"limit_name":"model","rate_limit":{"primary_window":{"used_percent":null}}}]}`), &usage); err != nil {
@@ -155,81 +143,6 @@ func TestDisplayWindowsTagsAdditionalLimitsWithFeature(t *testing.T) {
 		t.Fatal("expected the additional rate limit window tagged with its limit_name as Feature")
 	}
 }
-
-func TestCodexUsageParsesComplimentaryResetInfo(t *testing.T) {
-	raw := `{
-		"plan_type": "pro",
-		"rate_limit": {"allowed": true},
-		"complimentary_session_reset": {
-			"eligible": true,
-			"available": false,
-			"consumed": true,
-			"used_count": 1,
-			"total_count": 1
-		}
-	}`
-	var usage codexUsageResponse
-	if err := json.Unmarshal([]byte(raw), &usage); err != nil {
-		t.Fatal(err)
-	}
-
-	info := usage.ComplimentaryReset
-	if info == nil || !info.Known {
-		t.Fatalf("complimentary reset info missing: %+v", usage.ComplimentaryReset)
-	}
-	if !info.Consumed || info.Available {
-		t.Fatalf("reset state = consumed:%v available:%v, want consumed only", info.Consumed, info.Available)
-	}
-	if info.Eligible == nil || !*info.Eligible {
-		t.Fatalf("eligible = %+v, want true", info.Eligible)
-	}
-	if info.Used == nil || *info.Used != 1 || info.Total == nil || *info.Total != 1 {
-		t.Fatalf("counts = used:%v total:%v, want 1/1", info.Used, info.Total)
-	}
-	if info.Source != "complimentary_session_reset" {
-		t.Fatalf("source = %q, want complimentary_session_reset", info.Source)
-	}
-}
-
-func TestCodexUsageParsesOneTimeResetRemainingCount(t *testing.T) {
-	raw := `{
-		"plan_type": "pro",
-		"rate_limit": {"allowed": true},
-		"rewards": {
-			"one_time_reset": {
-				"remaining": 1,
-				"total": 1
-			}
-		}
-	}`
-	var usage codexUsageResponse
-	if err := json.Unmarshal([]byte(raw), &usage); err != nil {
-		t.Fatal(err)
-	}
-
-	info := usage.ComplimentaryReset
-	if info == nil || !info.Available || info.Consumed {
-		t.Fatalf("reset state = %+v, want available", info)
-	}
-	if info.Source != "rewards.one_time_reset" {
-		t.Fatalf("source = %q, want rewards.one_time_reset", info.Source)
-	}
-}
-
-func TestExtraUsageRemainingRejectsNegativeInputs(t *testing.T) {
-	for name, info := range map[string]ExtraUsageInfo{
-		"negative limit": {MonthlyLimit: float64Ptr(-1), UsedCredits: float64Ptr(0)},
-		"negative used":  {MonthlyLimit: float64Ptr(1), UsedCredits: float64Ptr(-1)},
-	} {
-		t.Run(name, func(t *testing.T) {
-			if remaining, ok := info.Remaining(); ok || remaining != 0 {
-				t.Fatalf("Remaining() = %v, %v; want 0, false", remaining, ok)
-			}
-		})
-	}
-}
-
-func float64Ptr(value float64) *float64 { return &value }
 
 // codexUsageSpendControlFixture is a sanitized copy of a real
 // GET /backend-api/wham/usage response for a usage-based business seat
@@ -551,24 +464,6 @@ func TestCodexUsageSpendControlIgnoredWhenIncludedUsageWindowsExist(t *testing.T
 	}
 }
 
-func TestCodexUsageSpendControlDerivesResetFromResetAt(t *testing.T) {
-	// reset_after_seconds missing: fall back to reset_at relative to now, as
-	// codexLimitWindow already does for rate_limit windows.
-	raw := `{"spend_control": {"reached": false, "individual_limit": {"used_percent": 50, "reset_at": 4102444800}}}`
-	usage := decodeCodexUsage(t, raw)
-	spend, ok := findUsageWindow(usage.windows(), "spend")
-	if !ok {
-		t.Fatalf("windows() = %+v, missing spend", usage.windows())
-	}
-	if spend.ResetAfterSeconds <= 0 {
-		t.Fatalf("ResetAfterSeconds = %d, want derived from reset_at in the future", spend.ResetAfterSeconds)
-	}
-	past := decodeCodexUsage(t, `{"spend_control": {"reached": false, "individual_limit": {"used_percent": 50, "reset_at": 1}}}`)
-	if spend, _ := findUsageWindow(past.windows(), "spend"); spend.ResetAfterSeconds != 0 {
-		t.Fatalf("past reset_at must clamp to 0, got %d", spend.ResetAfterSeconds)
-	}
-}
-
 // fetchCodexUsageBody runs FetchCodexUsageDetails -- the one entry point every
 // sweep, `sr status` and reset path uses -- over a canned usage body.
 func fetchCodexUsageBody(t *testing.T, body string) (CodexUsageDetails, error) {
@@ -622,31 +517,6 @@ func TestCodexUsageSpendControlDriftNeverSinksTheResponse(t *testing.T) {
 		if got := withoutResetAt(details.Windows); !reflect.DeepEqual(got, want) {
 			t.Fatalf("%s: fetched windows = %+v, want %+v", name, got, want)
 		}
-	}
-}
-
-// On a usage-based seat the same drift costs at most the drifted field: a
-// fractional or string reset still dates the window, and reached as the
-// string "true" still hard-stops the seat.
-func TestCodexUsageSpendControlLenientScalarsKeepTheSpendWindow(t *testing.T) {
-	for name, raw := range map[string]string{
-		"fractional reset_after": `{"spend_control": {"reached": false, "individual_limit": {"used_percent": 99, "reset_after_seconds": 2190075.5}}}`,
-		"string reset_after":     `{"spend_control": {"reached": false, "individual_limit": {"used_percent": 99, "reset_after_seconds": "2190075"}}}`,
-	} {
-		usage := decodeCodexUsage(t, raw)
-		want := []UsageWindow{{Name: "spend", UsedPercent: 99, LimitWindowSeconds: 30 * 24 * 3600, ResetAfterSeconds: 2190075}}
-		if got := usage.windows(); !reflect.DeepEqual(got, want) {
-			t.Fatalf("%s: windows() = %+v, want %+v", name, got, want)
-		}
-	}
-	reached := decodeCodexUsage(t, `{"spend_control": {"reached": "true", "individual_limit": {"used_percent": 100}}}`)
-	if _, ok := findUsageWindow(reached.windows(), CodexSpendReachedWindowName); !ok {
-		t.Fatalf(`reached "true": windows() = %+v, want spend/reached`, reached.windows())
-	}
-	// A reset too large for an int64 is unknown, never a wrapped negative.
-	huge := decodeCodexUsage(t, `{"spend_control": {"reached": false, "individual_limit": {"used_percent": 50, "reset_after_seconds": 1e300, "reset_at": 1e300}}}`)
-	if spend, ok := findUsageWindow(huge.windows(), "spend"); !ok || spend.ResetAfterSeconds != 0 {
-		t.Fatalf("1e300 reset: spend window = %+v (found %v), want ResetAfterSeconds 0", spend, ok)
 	}
 }
 

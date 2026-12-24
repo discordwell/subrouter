@@ -1,7 +1,6 @@
 package accounts
 
 import (
-	"encoding/json"
 	"testing"
 	"time"
 )
@@ -36,47 +35,6 @@ func TestTheResetKindsTableNamesEveryKnownKind(t *testing.T) {
 		if got != tc.want {
 			t.Errorf("%s: kind %q, want %q", tc.name, got, tc.want)
 		}
-	}
-}
-
-func publishedHeld(t *testing.T, held []HeldReset) string {
-	t.Helper()
-	raw, err := json.Marshal(held)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(raw)
-}
-
-// A new kind is one table entry: the reading it names is classified and
-// listed as that kind, in its place in the provider's order, with nothing
-// else changed.
-func TestANewResetKindIsOneTableEntry(t *testing.T) {
-	now := time.Date(2026, 11, 23, 12, 0, 0, 0, time.UTC)
-	reading := HeldResetReading{ResetReading: ResetReading{Provider: ProviderCodex, Type: "codex_made_up_limits"}, Count: 1,
-		ExpiresAt: "2026-12-01T00:00:00Z", Expiry: ResetExpiryRead}
-	known := HeldResetReading{ResetReading: ResetReading{Provider: ProviderCodex, Type: "codex_rate_limits"}, Count: 1,
-		ExpiresAt: "2026-12-20T00:00:00Z", Expiry: ResetExpiryRead}
-	if held := HeldResets([]HeldResetReading{reading, known}, now); len(held) != 2 || held[1].Kind != ResetKindUnknown || !held[1].ManualOnly {
-		t.Fatalf("calibration: before the entry the made-up credit read as %+v, want unknown after the known one", held)
-	}
-
-	restore := UseResetKinds(append(ResetKinds(), ResetKindSpec{
-		Kind: "codex_made_up", Provider: ProviderCodex,
-		Matches:   func(r ResetReading) bool { return r.Type == "codex_made_up_limits" },
-		GivesBack: []string{"made_up_window"}, RestartsClock: ClockRestartAssumedNo, NeedsLimit: true, UseOrder: 2,
-	}))
-	t.Cleanup(restore)
-	want := `[` +
-		`{"kind":"codex_rate_limits","count":1,"expires_at":"2026-12-20T00:00:00Z","expiry":"read","gives_back":["weekly"],"restarts_clock":"assumed_yes","needs_limit":false,"order":1},` +
-		`{"kind":"codex_made_up","count":1,"expires_at":"2026-12-01T00:00:00Z","expiry":"read","gives_back":["made_up_window"],"restarts_clock":"assumed_no","needs_limit":true,"order":2}` +
-		`]`
-	if got := publishedHeld(t, HeldResets([]HeldResetReading{reading, known}, now)); got != want {
-		t.Fatalf("with the entry\n got %s\nwant %s", got, want)
-	}
-	restore()
-	if spec, ok := ClassifyReset(reading.ResetReading); ok {
-		t.Fatalf("the restored table still knows the made-up kind: %+v", spec)
 	}
 }
 

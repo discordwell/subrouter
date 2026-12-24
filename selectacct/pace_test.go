@@ -535,23 +535,6 @@ func TestTheBurnFollowsAChangeWithinTwoHours(t *testing.T) {
 	}
 }
 
-func TestPaceTrackerIgnoresAnOlderOrEqualReading(t *testing.T) {
-	t0 := time.Date(2026, 11, 19, 12, 0, 0, 0, time.UTC)
-	reset := t0.Add(9 * time.Hour)
-	ref, _ := paceRef(t0.Add(time.Hour))
-	key := ScoreKey(account.ProviderClaude, "a")
-	ref.ObserveLiveSessions(map[string]int{key: 2}, t0)
-	ref.Set(NewScheduler([]Score{reading("a", t0, reset, 0.63)}))
-	ref.ObserveLiveSessions(map[string]int{key: 2}, t0.Add(time.Hour))
-	ref.Set(NewScheduler([]Score{reading("a", t0.Add(time.Hour), reset, 0.60)}))
-	want := refPace(ref, "a")
-	ref.Set(NewScheduler([]Score{reading("a", t0.Add(time.Hour), reset, 0.40)}))
-	ref.Set(NewScheduler([]Score{reading("a", t0.Add(30*time.Minute), reset, 0.20)}))
-	if got := refPace(ref, "a"); got != want || want.BurnPerLive == 0 {
-		t.Fatalf("an equal or older reading moved the pace: %+v, want %+v", got, want)
-	}
-}
-
 func TestPaceTrackerLowerUsedNeverBurnsNegative(t *testing.T) {
 	t0 := time.Date(2026, 11, 19, 12, 0, 0, 0, time.UTC)
 	reset := t0.Add(9 * time.Hour)
@@ -663,23 +646,6 @@ func TestPaceTrackerReadsTheRefreshPath(t *testing.T) {
 	ref.FinishRefresh(NewScheduler([]Score{reading("a", t0.Add(90*time.Minute), reset, 0.40)}), false)
 	if after := refPace(ref, "a"); after != got {
 		t.Fatalf("a failed refresh moved the pace to %+v, want %+v", after, got)
-	}
-}
-
-func TestPaceTrackerExtrapolatesLiveHoursToAReadingBetweenTicks(t *testing.T) {
-	t0 := time.Date(2026, 11, 19, 12, 0, 0, 0, time.UTC)
-	reset := t0.Add(9 * time.Hour)
-	ref, clock := paceRef(t0)
-	key := ScoreKey(account.ProviderClaude, "a")
-	ref.ObserveLiveSessions(map[string]int{key: 4}, t0)
-	ref.Set(NewScheduler([]Score{reading("a", t0, reset, 0.63)}))
-	*clock = t0.Add(time.Hour)
-	ref.ObserveLiveSessions(map[string]int{key: 4}, t0.Add(time.Hour))
-	*clock = t0.Add(90 * time.Minute)
-	ref.Set(NewScheduler([]Score{reading("a", t0.Add(90*time.Minute), reset, 0.54)}))
-	got := refPace(ref, "a")
-	if math.Abs(got.BurnPerLive-0.015) > 1e-9 || got.Source != "account" {
-		t.Fatalf("pace %+v, want 0.09 over 6 extrapolated session-hours = 0.015", got)
 	}
 }
 

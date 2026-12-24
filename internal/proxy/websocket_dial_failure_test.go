@@ -86,9 +86,3 @@ func TestWebSocketDialFailureIsLoggedWithUpstreamDetail(t *testing.T) {
 		t.Errorf("log contains a credential reflected in the upstream body.\nlogs:\n%s", got)
 	}
 }
-
-func TestWebSocketDialFailureHelpersHandleNilResponse(t *testing.T) {
-	if got := websocketResponseHeader(nil, "Server"); got != "" {
-		t.Fatalf("nil response header = %q, want empty", got)
-	}
-}

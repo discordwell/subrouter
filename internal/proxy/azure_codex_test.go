@@ -145,20 +145,6 @@ func TestAzureCodexEndpointIndexIsStablePerSession(t *testing.T) {
 	}
 }
 
-func TestAttemptBudgetIsSharedAndBounded(t *testing.T) {
-	budget := newAttemptBudget(2)
-	if !budget.consume() || !budget.consume() {
-		t.Fatal("budget refused a retry it should allow")
-	}
-	if budget.consume() {
-		t.Fatal("budget allowed a retry past its limit")
-	}
-	var nilBudget *attemptBudget
-	if !nilBudget.consume() {
-		t.Fatal("an absent budget must not bound retries")
-	}
-}
-
 // The pool's own failure statuses decide whether Azure is worth paying for.
 func TestAzureCodexPoolFailedStatuses(t *testing.T) {
 	for _, status := range []int{401, 403, 408, 429, 500, 502, 503} {

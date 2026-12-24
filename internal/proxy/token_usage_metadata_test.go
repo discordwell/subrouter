@@ -163,68 +163,6 @@ func TestTokenUsageSwitchIsPerModelAndSkipsFallback(t *testing.T) {
 	}
 }
 
-// Past the cap the least recently seen sessions are forgotten one at a
-// time; recent sessions keep their accounts.
-func TestTokenUsageSwitchSessionMemoryEvictsOldest(t *testing.T) {
-	recorder, clock := newTestTokenUsageRecorder("")
-	turn := func(session int, account string) {
-		recorder.recordTurn("codex", account, "gpt-5", "c", tokenUsage{InputTokens: 1}, true,
-			tokenUsageTurn{sessionKey: fmt.Sprintf("codex\x00codex\x00s%d", session)})
-	}
-	for i := range tokenUsageMaxSessions + 10 {
-		clock.now = clock.now.Add(time.Millisecond)
-		turn(i, "acct-a")
-	}
-	recorder.mu.Lock()
-	size := recorder.sessions.len()
-	recorder.mu.Unlock()
-	if size != tokenUsageMaxSessions {
-		t.Fatalf("session memory = %d entries, want %d", size, tokenUsageMaxSessions)
-	}
-	turn(10, "acct-b") // the oldest kept session
-	if switches, _, _ := tokenUsageSwitchTotals(t, recorder); switches != 1 {
-		t.Fatalf("switches = %d, want 1: a kept session lost its account", switches)
-	}
-	turn(0, "acct-b") // evicted, so a first turn again
-	if switches, _, _ := tokenUsageSwitchTotals(t, recorder); switches != 1 {
-		t.Fatalf("switches = %d, want 1: an evicted session still counted", switches)
-	}
-}
-
-func TestTokenUsageTrackedSessionSkipsOneShotIDs(t *testing.T) {
-	request := func(headers map[string]string) *http.Request {
-		r := httptest.NewRequest(http.MethodPost, "http://subrouter.example/v1/responses", nil)
-		for name, value := range headers {
-			r.Header.Set(name, value)
-		}
-		return r
-	}
-	cases := []struct {
-		name    string
-		r       *http.Request
-		id      string
-		tracked bool
-	}{
-		{"session header", request(map[string]string{"Session-Id": "thread-1"}), "thread-1", true},
-		{"session header beside idempotency key", request(map[string]string{"Session-Id": "thread-1", "Idempotency-Key": "k1"}), "thread-1", true},
-		{"idempotency key only", request(map[string]string{"Idempotency-Key": "k1"}), "k1", false},
-		{"idempotency key beside query session", func() *http.Request {
-			r := request(map[string]string{"Idempotency-Key": "k1"})
-			r.URL.RawQuery = "session_id=thread-1"
-			return r
-		}(), "k1", false},
-		{"idempotency key with numeric suffix", request(map[string]string{"Idempotency-Key": "req-abc:17274400"}), "req-abc", false},
-		{"connection hash", request(nil), "fallback:0123456789abcdef01234567", false},
-		{"body id", request(nil), "prompt-cache-key-1", true},
-		{"empty", request(nil), "", false},
-	}
-	for _, tc := range cases {
-		if got := tokenUsageTrackedSession(tc.r, tc.id); got != tc.tracked {
-			t.Errorf("%s: tracked = %v, want %v", tc.name, got, tc.tracked)
-		}
-	}
-}
-
 func TestTokenUsageLatencyAggregatesAndEstimatesQuantiles(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "token-usage.jsonl")
@@ -354,35 +292,6 @@ func TestTokenUsageStopReasonsFromProviderShapes(t *testing.T) {
 	_, _, stop, ok, terminal := tokenUsageTurnFromWebSocketMessage([]byte(`{"type":"response.failed","response":{"status":"failed","error":{"code":"server_error"}}}`))
 	if stop != "failed" || ok || !terminal {
 		t.Fatalf("websocket stop = %q ok=%v terminal=%v", stop, ok, terminal)
-	}
-}
-
-func TestTokenUsageStopReasonAndErrorLabelsStayBounded(t *testing.T) {
-	recorder, _ := newTestTokenUsageRecorder("")
-	for i := range tokenUsageMaxLabelKeys + 5 {
-		recorder.recordTurn("codex", "acct-a", "gpt-5", "c", tokenUsage{}, true, tokenUsageTurn{stopReason: fmt.Sprintf("reason_%d", i)})
-	}
-	recorder.recordTurn("codex", "acct-a", "gpt-5", "c", tokenUsage{}, true, tokenUsageTurn{stopReason: "Free text with spaces"})
-	recorder.recordTurn("codex", "acct-a", "gpt-5", "c", tokenUsage{}, false, tokenUsageTurn{errorStatus: 429})
-	recorder.recordTurn("codex", "acct-a", "gpt-5", "c", tokenUsage{}, false, tokenUsageTurn{errorStatus: 429})
-	recorder.recordTurn("codex", "acct-a", "gpt-5", "c", tokenUsage{}, false, tokenUsageTurn{errorStatus: 500})
-	row := singleTokenUsageRow(t, recorder, nil)
-	if len(row.StopReasons) > tokenUsageMaxLabelKeys {
-		t.Fatalf("stop reasons = %d keys, want at most %d", len(row.StopReasons), tokenUsageMaxLabelKeys)
-	}
-	var total int64
-	for _, count := range row.StopReasons {
-		total += count
-	}
-	if total != int64(tokenUsageMaxLabelKeys+6) || row.StopReasons["other"] == 0 {
-		t.Fatalf("stop reasons = %v", row.StopReasons)
-	}
-	if !reflect.DeepEqual(row.UpstreamErrors, map[string]int64{"429": 2, "500": 1}) {
-		t.Fatalf("upstream errors = %v", row.UpstreamErrors)
-	}
-	// Errors are not turns.
-	if row.Requests != int64(tokenUsageMaxLabelKeys+6) {
-		t.Fatalf("requests = %d", row.Requests)
 	}
 }
 

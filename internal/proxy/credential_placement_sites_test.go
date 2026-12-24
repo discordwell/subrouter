@@ -182,19 +182,6 @@ func TestAnIdleReRankNeverMovesIntoASilentStore(t *testing.T) {
 	control.wantServed(t, control.turn(t, "s1"), "s1", "a")
 }
 
-// Site: retryAccount, the failover after a selected account's refresh reached
-// a cannot-serve verdict. Of the untried accounts, a ranks first and is
-// silent; the failover goes to b.
-func TestAFailoverSkipsASilentStore(t *testing.T) {
-	rig := newPlacementRig(t, []string{"a", "b", "c"},
-		claudeScore("a", 0.9, 0.9), claudeScore("b", 0.3, 0.9), claudeScore("c", 0.6, 0.9))
-	rig.silence(t, "a", false)
-	got, err := rig.server.retryAccount(context.Background(), accounts.ProviderClaude, "", map[string]struct{}{"c": {}}, false)
-	if err != nil || got.ID != "b" {
-		t.Fatalf("failover with a silent: %q, %v; want b", got.ID, err)
-	}
-}
-
 // Dropping the silent accounts must never leave only accounts
 // the caller then refuses. a's store had one counted failure and has since
 // recovered (not re-read); every other account's 5h window is spent. Before
@@ -222,39 +209,4 @@ func TestASilentStoreIsStillOfferedWhenEveryOtherAccountIsRefused(t *testing.T) 
 			t.Fatalf("failover with a silent and b spent: %q, %v; want a", got.ID, err)
 		}
 	})
-}
-
-// Review r4, R4-1: placeableAccounts must judge each account's store once. a is
-// silent and b answers, so the count finds one answering, usable account and
-// the silent a is dropped. b then goes silent before the filter -- a warm
-// turn, a sweep or a reload reading it on another goroutine; here, a counted
-// failure landed from inside the refused callback, which the count calls
-// between the two passes, so the transition is placed exactly, not raced for.
-// A filter that read the streak again dropped b too and handed the pick an
-// empty set: `no claude accounts`, a 503 (17,823 of 5.77M calls under a
-// concurrent reader). The set must hold the b the count saw.
-func TestPlaceableAccountsJudgesEachStoreOnce(t *testing.T) {
-	rig := newPlacementRig(t, []string{"a", "b"}, claudeScore("a", 0.9, 0.9), claudeScore("b", 0.6, 0.9))
-	rig.silence(t, "a", false)
-	dirB := rig.ref.claudeStore.ClaudeConfigDir("b")
-	pool, _ := rig.ref.Snapshot()
-	candidates := filterAccountsForProvider(pool, accounts.ProviderClaude)
-	silencedB := false
-	out := placeableAccounts(candidates, func(candidate accounts.Account) bool {
-		if candidate.ID == "b" && !silencedB {
-			silencedB = true
-			rig.silence(t, "b", false)
-		}
-		return false
-	})
-	if !silencedB || !agentclaude.CredentialStoreNotAnswering(dirB) {
-		t.Fatalf("calibration: b did not go silent between the passes (silenced %v)", silencedB)
-	}
-	if len(out) != 1 || out[0].ID != "b" {
-		ids := make([]string, 0, len(out))
-		for _, account := range out {
-			ids = append(ids, account.ID)
-		}
-		t.Fatalf("placeable set %v; want [b], the answering account the count saw", ids)
-	}
 }

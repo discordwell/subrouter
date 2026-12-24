@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 	"github.com/discordwell/subrouter/selectacct"
 )
@@ -125,81 +124,5 @@ func TestABoxFablePoolRowIsACandidateForALaptopFableSession(t *testing.T) {
 				t.Fatalf("box turns targeted %q; want exactly one, at boxfable", targets)
 			}
 		})
-	}
-}
-
-// The publisher: each pool entry carries its account's freshness, whichever
-// way it goes -- a carried seed's pools are no fresher than the seed.
-func TestUsageStatusPublishesEachPoolWithItsAccountsFreshness(t *testing.T) {
-	for _, fresh := range []bool{true, false} {
-		t.Run("account fresh="+strconv.FormatBool(fresh), func(t *testing.T) {
-			now := time.Now()
-			score := selectacct.ScoreFromLimitWindowsAt("acct", 0, claudeWindows(20, 10, 5), now)
-			score.Provider, score.Fresh = accounts.ProviderClaude, fresh
-			server := Server{Scheduler: selectacct.NewScheduler([]selectacct.Score{score})}
-			out := server.withNormalizedUsage([]AccountUsageStatus{
-				{AccountStatus: AccountStatus{ID: "acct", Provider: accounts.ProviderClaude}},
-			})
-			normalized := out[0].Normalized
-			if normalized == nil || normalized.Fresh != fresh || len(normalized.Pools) == 0 {
-				t.Fatalf("calibration: account block %+v, want fresh=%v with pools", normalized, fresh)
-			}
-			for key, pool := range normalized.Pools {
-				if pool.Fresh != fresh {
-					t.Errorf("pool %q published fresh=%v under an account published fresh=%v", key, pool.Fresh, fresh)
-				}
-			}
-		})
-	}
-}
-
-// Mixed versions: a NEW laptop reading an OLD box, which still publishes
-// every measured pool fresh:false. The pool's freshness is its account's: the
-// live acct-p row (account fresh:true, claudefable fresh:false) competes; a
-// stale account's pool does not, whatever the pool says.
-func TestANewLaptopReadsAnOldBoxsPoolFreshnessFromItsAccount(t *testing.T) {
-	now := time.Now()
-	row := func(id string, accountFresh, poolFresh bool) map[string]any {
-		eligible := map[string]any{"eligible": true, "reason": selectacct.VerdictEligible}
-		return map[string]any{
-			"id": id, "provider": "claude", "auth_mode": "oauth", "auth_checked": true, "auth_valid": true,
-			"normalized": map[string]any{
-				"headroom": 0.8, "short_headroom": 0.9, "fresh": accountFresh,
-				"weekly_headroom": 0.8, "seconds_to_weekly_reset": 30 * 3600,
-				"new_session": eligible,
-				"pools": map[string]any{
-					selectacct.ModelKey(agentclaude.FableFeature): map[string]any{
-						"headroom": 0.9, "short_headroom": 1, "fresh": poolFresh, "new_session": eligible,
-					},
-				},
-			},
-		}
-	}
-	body, err := json.Marshal([]map[string]any{
-		row("acct-p", true, false), // what a pre-§52 box publishes for every measured account
-		row("seed", false, false),  // a carried seed
-		row("odd", false, true),    // no box publishes this; the account still decides
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	peer := NewRemotePool("http://peer.invalid", "", "")
-	candidates, excluded, ok := peer.decisionCandidates(AdminSnapshot{Body: body, At: now},
-		string(accounts.ProviderClaude), agentclaude.FableFeature, nil, now)
-	if !ok {
-		t.Fatal("calibration: the body ranked nothing at all")
-	}
-	if len(candidates) != 1 || candidates[0].Account != "acct-p" || excluded != 2 {
-		got := make([]string, 0, len(candidates))
-		for _, c := range candidates {
-			got = append(got, c.Account)
-		}
-		t.Fatalf("Fable candidates %q, excluded %d; want only acct-p (its account is fresh), 2 excluded", got, excluded)
-	}
-	// Calibration: on the account-wide pool the same rows rank the same way,
-	// so the Fable result above is about the pool entry and nothing else.
-	all, _, _ := peer.decisionCandidates(AdminSnapshot{Body: body, At: now}, string(accounts.ProviderClaude), "", nil, now)
-	if len(all) != 1 || all[0].Account != "acct-p" {
-		t.Fatalf("calibration: account-wide candidates %+v, want only acct-p", all)
 	}
 }

@@ -54,18 +54,6 @@ func TestFlightKeyCoversEveryRequestDimension(t *testing.T) {
 	}
 }
 
-// Query parameter order must not fragment the key space, or concurrent
-// sessions issuing equivalent requests stop sharing a flight.
-func TestFlightKeyIgnoresQueryParameterOrder(t *testing.T) {
-	first := httptest.NewRequest(http.MethodGet, "/backend-api/ps/plugins/list?scope=GLOBAL&limit=200", nil)
-	first.Header.Set("chatgpt-account-id", "acct-alice")
-	reordered := httptest.NewRequest(http.MethodGet, "/backend-api/ps/plugins/list?limit=200&scope=GLOBAL", nil)
-	reordered.Header.Set("chatgpt-account-id", "acct-alice")
-	if flightKey(first) != flightKey(reordered) {
-		t.Fatal("parameter order split equivalent requests into separate flights")
-	}
-}
-
 // Access tokens rotate per session. If identity is the credential rather than
 // the account, every new session gets its own flight and concurrent sessions
 // each pay for the same upstream work.

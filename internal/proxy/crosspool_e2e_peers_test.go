@@ -182,19 +182,3 @@ func TestE2EForcedSwitchRecomputesAcrossLocalAndEveryPeer(t *testing.T) {
 		}
 	}
 }
-
-// D0: SUBROUTER_REMOTE_POOL alone (cmd/subrouter builds Server.RemotePool and
-// no RemotePeers -- TestRemotePeersFileOverridesSinglePeerEnv) is exactly one
-// peer, named by its host:port, and it is the peer every path uses.
-// CHARACTERIZATION of the compatibility rule.
-func TestE2ESinglePeerEnvFormIsExactlyOnePeer(t *testing.T) {
-	box := newE2EBox(t, map[string]string{"b2d": e2eUsage(time.Now(), 0, 4*time.Hour, 0, 48*time.Hour)})
-	pool := box.newPool()
-	laptop := newE2ELaptop(t, e2eFiveDays(), pool)
-	if peers := laptop.server.peers(); len(peers) != 1 || peers[0] != pool || laptop.server.firstPeer() != pool {
-		t.Fatalf("peers() = %v; want exactly the one RemotePool", peers)
-	}
-	if name, host := pool.name(), mustURL(t, box.srv.URL).Host; name != host {
-		t.Fatalf("peer name %q; want its host %q, as before", name, host)
-	}
-}

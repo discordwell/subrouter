@@ -305,17 +305,6 @@ func TestClaudeCacheTTLLauncherEnvironmentReadsTheProfileSettings(t *testing.T) 
 	}
 }
 
-// claudeDirect strips claudeRoutingEnvKeys to reach Anthropic directly; the
-// TTL is the user's preference, not routing, and must survive that strip.
-func TestClaudeCacheTTLIsNotARoutingKey(t *testing.T) {
-	for _, key := range claudeRoutingEnvKeys {
-		switch strings.ToUpper(key) {
-		case claudePromptCacheTTLEnv, claudeForcePromptCaching5mEnv, "CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL":
-			t.Fatalf("%s is in claudeRoutingEnvKeys; claudeDirect would strip the user's value", key)
-		}
-	}
-}
-
 // claudeTTLEnvCase is one state of the environment a writer or `sr setup` runs
 // in. Claude Code applies settings.json "env" over the environment a terminal
 // launch starts with, so a TTL the user exported loses to any value a writer

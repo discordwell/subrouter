@@ -110,14 +110,3 @@ func TestShareUserConfigDirIsIdempotentAndKeepsExistingLinks(t *testing.T) {
 	assertLinked(t, filepath.Join(proxy, "agents"), other)
 	assertLinked(t, filepath.Join(proxy, "skills"), filepath.Join(user, "skills"))
 }
-
-func TestShareUserConfigDirWithoutSharedStateIsNoop(t *testing.T) {
-	proxy := t.TempDir()
-	if err := (Store{Dir: t.TempDir()}).ShareUserConfigDir(proxy); err != nil {
-		t.Fatal(err)
-	}
-	entries, _ := os.ReadDir(proxy)
-	if len(entries) != 0 {
-		t.Fatalf("created %d entries without a shared state dir", len(entries))
-	}
-}

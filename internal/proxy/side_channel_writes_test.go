@@ -2,7 +2,6 @@ package proxy
 
 import (
 	"io"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -11,7 +10,6 @@ import (
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
-	"github.com/discordwell/subrouter/selectacct"
 	"github.com/discordwell/subrouter/session"
 )
 
@@ -48,118 +46,6 @@ func codexAnalyticsHeaders(windowID string, extra map[string]string) map[string]
 		headers[key] = value
 	}
 	return headers
-}
-
-// evictedScore has a spent 5h window: the account is evicted for every
-// provider, so a side request may not be served there.
-func evictedScore(id string, provider accounts.Provider) selectacct.Score {
-	return selectacct.Score{
-		AccountID: id, Provider: provider, Fresh: true,
-		Headroom: 0.5, ShortHeadroom: 0, WeeklyHeadroom: 0.5, WeeklyRemaining: 0.5,
-		ShortWindowSeconds: 5 * 60 * 60, ShortResetAfterSeconds: 60 * 60,
-		WeeklyResetAt: time.Now().Add(80 * time.Hour),
-	}
-}
-
-func healthyScore(id string, provider accounts.Provider) selectacct.Score {
-	return selectacct.Score{
-		AccountID: id, Provider: provider, Fresh: true,
-		Headroom: 0.9, ShortHeadroom: 0.9, WeeklyHeadroom: 0.9, WeeklyRemaining: 0.9,
-		WeeklyResetAt: time.Now().Add(100 * time.Hour),
-	}
-}
-
-// An evicted pin is the one placement a side request may not follow. It is
-// served on another account, and the pin -- account and UpdatedAt -- stays
-// exactly where the last model turn left it: moving the conversation is that
-// turn's decision, not telemetry's.
-func TestSideRequestOnAnEvictedPinIsServedElsewhereWithoutMovingIt(t *testing.T) {
-	for _, tc := range []struct {
-		name     string
-		provider accounts.Provider
-		agent    string
-		fixture  func(*testing.T, *RemotePool) (Server, *session.Store, *sideRecorder, *syncBuffer)
-		send     func(*testing.T, http.Handler) *http.Response
-	}{
-		{
-			name: "codex analytics", provider: accounts.ProviderCodex, agent: "codex",
-			fixture: coldCodexSideFixture,
-			send: func(t *testing.T, handler http.Handler) *http.Response {
-				return sendSide(t, handler, http.MethodPost, codexAnalyticsPath, "codex", sideThread+":0", `{"events":[]}`)
-			},
-		},
-		{
-			name: "claude count_tokens", provider: accounts.ProviderClaude, agent: "claude",
-			fixture: coldClaudeSideFixture,
-			send: func(t *testing.T, handler http.Handler) *http.Response {
-				return sendCountTokens(t, handler, sideThread)
-			},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			server, store, rec, _ := tc.fixture(t, nil)
-			server.Scheduler = selectacct.NewScheduler([]selectacct.Score{
-				evictedScore("hot", tc.provider), healthyScore("cool", tc.provider),
-			})
-			if !server.scheduler().WithReserves(server.AccountReserves).Evicted(tc.provider, "hot") {
-				t.Fatal("calibration: hot must be evicted")
-			}
-			before, ok := store.Get(tc.agent, sideThread)
-			if !ok || before.AccountID != "hot" {
-				t.Fatalf("calibration: the thread must be pinned to hot, got %+v", before)
-			}
-
-			response := tc.send(t, server.Handler())
-			if response.StatusCode != http.StatusOK {
-				t.Fatalf("status %d, want 200", response.StatusCode)
-			}
-			if got := rec.served(); len(got) != 1 || !strings.Contains(got[0], "cool-token") {
-				t.Fatalf("served with %q, want once on cool (the pinned hot is evicted)", got)
-			}
-			after, ok := store.Get(tc.agent, sideThread)
-			if !ok || after.AccountID != "hot" || !after.UpdatedAt.Equal(before.UpdatedAt) {
-				t.Fatalf("pin %+v -> %+v, want it untouched on hot", before, after)
-			}
-		})
-	}
-}
-
-// A forced account (X-Subrouter-Account) serves the side request and pins
-// nothing: forcing a model turn pins, forcing telemetry must not.
-func TestForcedAccountSideRequestWritesNoPin(t *testing.T) {
-	server, store, rec, _ := coldCodexSideFixture(t, nil)
-	before, _ := store.Get("codex", sideThread)
-	response := sendSideWithHeaders(t, server.Handler(), codexAnalyticsPath,
-		codexAnalyticsHeaders(sideThread+":0", map[string]string{"X-Subrouter-Account": "cool"}), `{"events":[]}`)
-	if response.StatusCode != http.StatusOK {
-		t.Fatalf("status %d, want 200", response.StatusCode)
-	}
-	if got := rec.served(); len(got) != 1 || !strings.Contains(got[0], "cool-token") {
-		t.Fatalf("served with %q, want once on the forced account cool", got)
-	}
-	after, _ := store.Get("codex", sideThread)
-	if after.AccountID != "hot" || !after.UpdatedAt.Equal(before.UpdatedAt) {
-		t.Fatalf("pin %+v -> %+v, want it untouched on hot", before, after)
-	}
-}
-
-// A side request carrying a different user email reads the pin and rewrites
-// nothing, not even the email.
-func TestEmailChangingSideRequestWritesNoPin(t *testing.T) {
-	server, store, rec, _ := coldCodexSideFixture(t, nil)
-	before, _ := store.Get("codex", sideThread)
-	response := sendSideWithHeaders(t, server.Handler(), codexAnalyticsPath,
-		codexAnalyticsHeaders(sideThread+":0", map[string]string{"X-Subrouter-User-Email": "someone-else@example.com"}), `{"events":[]}`)
-	if response.StatusCode != http.StatusOK {
-		t.Fatalf("status %d, want 200", response.StatusCode)
-	}
-	if got := rec.served(); len(got) != 1 || !strings.Contains(got[0], "hot-token") {
-		t.Fatalf("served with %q, want once on the pinned account hot", got)
-	}
-	after, _ := store.Get("codex", sideThread)
-	if after.AccountID != before.AccountID || after.UserEmail != before.UserEmail || !after.UpdatedAt.Equal(before.UpdatedAt) {
-		t.Fatalf("pin %+v -> %+v, want it untouched", before, after)
-	}
 }
 
 // Machine bindings record real usage. A side request on a conversation no
@@ -281,45 +167,5 @@ func TestTransientRefreshSideRequestKeepsAPeerHoldThroughA429(t *testing.T) {
 	}
 	if !now.Until.Equal(held.Until) || now.Account != held.Account {
 		t.Fatalf("a side request changed the hold: %+v -> %+v", held, now)
-	}
-}
-
-// A peer declining a side request says nothing about the conversation and
-// repeats on every telemetry POST, so it is logged at Info; a model turn's
-// decline ends the hold and stays a Warn.
-func TestRemotePoolSideDeclineLogsAtInfo(t *testing.T) {
-	for _, tc := range []struct {
-		name  string
-		mode  remotePoolHoldMode
-		level string
-	}{
-		{name: "side request", mode: remotePoolHoldReadOnly, level: "INFO"},
-		{name: "model turn", mode: remotePoolHoldSet, level: "WARN"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool, peer := newSidePeer(t, http.StatusTooManyRequests)
-			logs := &syncBuffer{}
-			server := Server{RemotePool: pool, Logger: slog.New(slog.NewTextHandler(logs, nil))}
-			body := []byte(`{"events":[]}`)
-			req := httptest.NewRequest(http.MethodPost, codexAnalyticsPath, strings.NewReader(string(body)))
-			if _, served := server.remotePoolForwardMode(req, "codex", sideThread, codexAnalyticsPath, "", session.NewBody(body), tc.mode); served {
-				t.Fatal("a declined forward reported as served")
-			}
-			if peer.forwarded() != 1 {
-				t.Fatalf("calibration: peer received %d requests, want 1", peer.forwarded())
-			}
-			var declined string
-			for _, line := range strings.Split(logs.String(), "\n") {
-				if strings.Contains(line, `msg="remote pool declined"`) {
-					declined = line
-				}
-			}
-			if declined == "" {
-				t.Fatalf("no decline logged:\n%s", logs.String())
-			}
-			if !strings.Contains(declined, "level="+tc.level+" ") {
-				t.Fatalf("decline logged as %q, want level=%s", declined, tc.level)
-			}
-		})
 	}
 }

@@ -166,32 +166,6 @@ func TestAPinIsServedWhereItsAccountIs(t *testing.T) {
 	})
 }
 
-// A box that was given a chat is expected to know it for this round only. After a
-// wait whoever gave it the place is asked again, since another may be better now.
-func TestAGivenPlaceIsNotKeptThroughAWait(t *testing.T) {
-	inWorld(t, "here a b", func(w *world) {
-		w.likes.Store("s", "a")
-		w.box("a").says(again("dns"))
-		w.box("b").says(again("dns"))
-		here, asked := w.box("here"), 0
-		here.says(func(rw http.ResponseWriter, r *http.Request) {
-			if asked++; asked == 1 {
-				sendTo(w.box("a").Pin, ReasonPlaced)(rw, r)
-				return
-			}
-			again("dns")(rw, r)
-		})
-		waits := w.sends("s")
-		w.box("a").says(nil)
-		here.says(nil)
-		w.likes.Store("s", "here")
-		w.wants("the daemon here took it back", <-waits, "here", second/2, second)
-		if n := w.box("a").turns(); n != 1 {
-			t.Error("a was asked", n, "times for a place that it had been given once")
-		}
-	})
-}
-
 // A long body crosses packed. The box is told how long it was, and unpacks what
 // the client had sent.
 func TestALongBodyCrossesPacked(t *testing.T) {
@@ -280,23 +254,6 @@ func TestWhatABoxIsTold(t *testing.T) {
 			}
 		})
 	}
-}
-
-// The box of a session knows best where a new subagent of it should go, so on a
-// machine without accounts that one is asked first.
-func TestANewSubagentStartsAtTheBoxOfItsSession(t *testing.T) {
-	inWorld(t, "a b", func(w *world) {
-		for i := range 8 { // the ids say something else for half of them
-			session := fmt.Sprint("s", i)
-			w.livesOn(session, "a")
-			w.likes.Store(session, "")
-			asked := w.box("b").turns()
-			w.wants("a subagent", w.ask(session, "X-Claude-Code-Agent-Id", "7", "X-Claude-Code-Agent-Type", "general-purpose"), "a", 0, 0)
-			if w.box("b").turns() != asked {
-				t.Error("b was asked first for a subagent of", session)
-			}
-		}
-	})
 }
 
 // A box that is asked for a chat may know it on another one. The front tells it

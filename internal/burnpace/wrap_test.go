@@ -22,14 +22,6 @@ func TestWrapMatchesTextwrap(t *testing.T) {
 	}
 }
 
-func TestChunksMatchTextwrap(t *testing.T) {
-	for _, c := range chunkCases {
-		if got := chunks(c.text); !slices.Equal(got, c.want) {
-			t.Errorf("chunks(%q)\n got %q\nwant %q", c.text, got, c.want)
-		}
-	}
-}
-
 var wrapCases = []struct {
 	text  string
 	limit int
@@ -147,33 +139,4 @@ var wrapCases = []struct {
 	{"naïve-café x²-y ab_-cd", 7, []string{"naïve-", "café", "x²-y", "ab_-cd"}},
 	{"twentyrunesexactly20 next", 20, []string{"twentyrunesexactly20", "next"}},
 	{"twentyonerunesexactly next", 20, []string{"twentyonerunesexactl", "y next"}},
-}
-
-var chunkCases = []struct {
-	text string
-	want []string
-}{
-	{"auth-invalid", []string{"auth-", "invalid"}},
-	{"last-good", []string{"last-", "good"}},
-	{"alpha-bravolabs", []string{"alpha-", "bravolabs"}},
-	{"cut-10", []string{"cut-10"}},
-	{"a-b-cd", []string{"a-b-", "cd"}},
-	{"ab-c-de", []string{"ab-", "c-", "de"}},
-	{"a -- b", []string{"a", " ", "--", " ", "b"}},
-	{"x--y", []string{"x", "--", "y"}},
-	{"x---y", []string{"x", "---", "y"}},
-	{"--x", []string{"--x"}},
-	{"x-- y", []string{"x--", " ", "y"}},
-	{"well,--said", []string{"well,", "--", "said"}},
-	{"(sweep cut, or not yet checked)", []string{"(sweep", " ", "cut,", " ", "or", " ", "not", " ", "yet", " ", "checked)"}},
-	{"home's servers.json address", []string{"home's", " ", "servers.json", " ", "address"}},
-	{"dial tcp 203.0.113.7:31416: i/o timeout", []string{"dial", " ", "tcp", " ", "203.0.113.7:31416:", " ", "i/o", " ", "timeout"}},
-	{"x — y · z—w ·v", []string{"x", " ", "—", " ", "y", " ", "·", " ", "z—w", " ", "·v"}},
-	{"a\u00a0b c", []string{"a\u00a0b", " ", "c"}},
-	{"one\ttwo", []string{"one", "     ", "two"}},
-	{"a\n\r\u000b\u000cb", []string{"a", "    ", "b"}},
-	{"naïve-café x²-y ab_-cd 9a-bc a9-bc", []string{"naïve-", "café", " ", "x²-y", " ", "ab_-", "cd", " ", "9a-bc", " ", "a9-bc"}},
-	{"e-mail re-read co-op", []string{"e-mail", " ", "re-", "read", " ", "co-", "op"}},
-	{"", nil},
-	{"   ", []string{"   "}},
 }

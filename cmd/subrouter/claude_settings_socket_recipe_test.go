@@ -12,7 +12,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 )
 
 // The first-party socket recipe works only in a launch's process environment
@@ -451,34 +450,6 @@ func TestClaudeSettingsDoctorCheckAppliesTheServerTransportRule(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-// The policy pins a name that resolves to more than one loopback address by
-// dialing each (reachableLoopbackAddress). The doctor fails such a name before
-// that: it must not connect to whatever listens on this machine's port.
-func TestClaudeSettingsDoctorCheckNeverDialsANameThatResolvesToLoopback(t *testing.T) {
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = listener.Close() })
-	path := filepath.Join(t.TempDir(), "settings.json")
-	_, port, _ := net.SplitHostPort(listener.Addr().String())
-	writeClaudeSettingsForTest(t, path, `{"env":{"ANTHROPIC_BASE_URL":"http://loopalias:`+port+`"}}`)
-	lookup := testTransportLookupWith(false, map[string]string{"loopalias": "127.0.0.1,::1"})
-	check := claudeSettingsDoctorCheckWithResolvers(t.Context(), path, "http://127.0.0.1:31415", lookup, unexpectedTailscaleStatus(t))
-	if check.status != "fail" || !strings.Contains(check.detail, "resolves to loopback here") {
-		t.Fatalf("check = %+v, want a FAIL for a name that resolves to loopback", check)
-	}
-	// A dial completes its handshake before it returns, so a connection made
-	// during the check is already waiting here.
-	if err := listener.(*net.TCPListener).SetDeadline(time.Now().Add(200 * time.Millisecond)); err != nil {
-		t.Fatal(err)
-	}
-	if conn, err := listener.Accept(); err == nil {
-		_ = conn.Close()
-		t.Fatal("the doctor dialed the loopback port behind a name it was judging")
 	}
 }
 

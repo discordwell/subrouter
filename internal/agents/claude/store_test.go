@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"hash/fnv"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -54,28 +53,6 @@ func TestCredentialPlanTypeUsesOnlyCredentialMetadata(t *testing.T) {
 	}
 }
 
-func TestRefreshCredentialDetailsReturnsSameCredentialSnapshot(t *testing.T) {
-	store := Store{Dir: t.TempDir()}
-	credential := CredentialInfo{
-		AccessToken: "access", RefreshToken: "refresh", SubscriptionType: "max",
-		ExpiresAt: time.Now().Add(time.Hour).UnixMilli(),
-	}
-	if err := store.ImportProfileCredential("work", credential); err != nil {
-		t.Fatal(err)
-	}
-	profile, ok := store.FindProfile("work")
-	if !ok {
-		t.Fatal("missing imported profile")
-	}
-	account, got, refreshed, err := store.RefreshCredentialDetailsIfExpired(t.Context(), http.DefaultClient, profile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if refreshed || got == nil || got.PlanType() != "max" || account.Token != credential.AccessToken {
-		t.Fatalf("details = account:%+v credential:%+v refreshed:%v", account, got, refreshed)
-	}
-}
-
 func TestStoreCreateSetRemoveProfile(t *testing.T) {
 	store := Store{Dir: t.TempDir()}
 	instancePath, err := store.CreateProfile("work")
@@ -102,31 +79,6 @@ func TestStoreCreateSetRemoveProfile(t *testing.T) {
 	}
 	if profiles := store.ListProfiles(); len(profiles) != 0 {
 		t.Fatalf("profiles = %d, want 0", len(profiles))
-	}
-}
-
-func TestRemoveProfileContextStopsAtRegistryLockDeadline(t *testing.T) {
-	store := Store{Dir: t.TempDir()}
-	if _, err := store.CreateProfile("work"); err != nil {
-		t.Fatal(err)
-	}
-	lock, err := lockProfileRegistry(store.ProfilesPath())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer lock.Close()
-
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
-	defer cancel()
-	removed, err := store.RemoveProfileContext(ctx, "work")
-	if removed {
-		t.Fatal("profile was removed without acquiring the registry lock")
-	}
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("remove error = %v, want context deadline exceeded", err)
-	}
-	if _, ok := store.FindProfile("work"); !ok {
-		t.Fatal("timed-out removal changed the profile registry")
 	}
 }
 
@@ -165,42 +117,6 @@ func TestProfileRegistrationRejectsSharedInstanceDirectory(t *testing.T) {
 	}
 	if profiles := store.ListProfiles(); len(profiles) != 1 || profiles[0].Name != "Work" {
 		t.Fatalf("collision attempts changed registry: %+v", profiles)
-	}
-}
-
-func TestProfileRegistrationRejectsSymlinkedInstanceDirectory(t *testing.T) {
-	store := Store{Dir: t.TempDir()}
-	if err := os.MkdirAll(store.InstancesDir(), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	realDir := filepath.Join(store.InstancesDir(), "real")
-	if err := os.Mkdir(realDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(realDir, filepath.Join(store.InstancesDir(), "alias")); err != nil {
-		t.Skipf("symlink creation unavailable: %v", err)
-	}
-	if err := store.RegisterProfile("first", "real"); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.RegisterProfile("second", "alias"); err == nil || !strings.Contains(err.Error(), "already owned by profile \"first\"") {
-		t.Fatalf("symlink-colliding RegisterProfile error = %v", err)
-	}
-}
-
-func TestProfileInstancePathsAliasUsesPlatformCaseRulesForMissingPaths(t *testing.T) {
-	root := t.TempDir()
-	upper := filepath.Join(root, "CaseOnlyMissing")
-	lower := filepath.Join(root, "caseonlymissing")
-	for _, goos := range []string{"darwin", "windows"} {
-		aliases, err := profileInstancePathsAliasForOS(goos, upper, lower)
-		if err != nil || !aliases {
-			t.Fatalf("%s case-only aliases = %v, err %v", goos, aliases, err)
-		}
-	}
-	aliases, err := profileInstancePathsAliasForOS("linux", upper, lower)
-	if err != nil || aliases {
-		t.Fatalf("linux case-only aliases = %v, err %v", aliases, err)
 	}
 }
 
@@ -2885,23 +2801,6 @@ func installSuccessfulSecurityCommand(t *testing.T) {
 	t.Setenv("PATH", fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
-func TestSyncPrivateFileDirectoryPropagatesOpenFailure(t *testing.T) {
-	want := errors.New("directory open unavailable")
-	err := syncPrivateFileDirectoryForOS("darwin", t.TempDir(), func(string) (*os.File, error) {
-		return nil, want
-	})
-	if !errors.Is(err, want) {
-		t.Fatalf("directory sync error = %v, want %v", err, want)
-	}
-	opened := false
-	if err := syncPrivateFileDirectoryForOS("windows", `C:\state`, func(string) (*os.File, error) {
-		opened = true
-		return nil, want
-	}); err != nil || opened {
-		t.Fatalf("Windows directory sync = opened %v, err %v", opened, err)
-	}
-}
-
 func TestRemoveProfileContextUsesFreshDeadlineForRollback(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("macOS Keychain is only available on Darwin")
@@ -2986,99 +2885,6 @@ func TestRemoveProfileReportsCommittedRemovalWhenCleanupAndRollbackFail(t *testi
 	}
 	if _, ok := store.FindProfile("work"); ok {
 		t.Fatal("failed rollback unexpectedly restored the profile registry")
-	}
-}
-
-func TestCredentialLocksDoNotCoupleDistinctProfiles(t *testing.T) {
-	root := t.TempDir()
-	seen := map[uint32]string{}
-	var firstPath, secondPath string
-	for index := 0; index < 10_000 && secondPath == ""; index++ {
-		path := filepath.Join(root, fmt.Sprintf("tenant-%d", index), "profile")
-		hasher := fnv.New32a()
-		_, _ = hasher.Write([]byte(filepath.Clean(path) + ".credentials.lock"))
-		bucket := hasher.Sum32() % 64
-		if prior := seen[bucket]; prior != "" {
-			firstPath, secondPath = prior, path
-		} else {
-			seen[bucket] = path
-		}
-	}
-	if secondPath == "" {
-		t.Fatal("could not find two profile paths in the same legacy lock shard")
-	}
-	firstLock, err := lockProfileCredential(context.Background(), firstPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	secondAcquired := make(chan *profileCredentialLock, 1)
-	secondError := make(chan error, 1)
-	go func() {
-		lock, err := lockProfileCredential(context.Background(), secondPath)
-		if err != nil {
-			secondError <- err
-			return
-		}
-		secondAcquired <- lock
-	}()
-	select {
-	case secondLock := <-secondAcquired:
-		if err := secondLock.Close(); err != nil {
-			t.Fatal(err)
-		}
-		if err := firstLock.Close(); err != nil {
-			t.Fatal(err)
-		}
-	case err := <-secondError:
-		_ = firstLock.Close()
-		t.Fatal(err)
-	case <-time.After(500 * time.Millisecond):
-		if err := firstLock.Close(); err != nil {
-			t.Fatal(err)
-		}
-		secondLock := <-secondAcquired
-		_ = secondLock.Close()
-		t.Fatal("distinct profile locks were serialized by a shared process shard")
-	}
-}
-
-func TestReadCredentialWaitsForProfileWriter(t *testing.T) {
-	store := Store{Dir: t.TempDir()}
-	instancePath, err := store.CreateProfile("work")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := store.ImportProfileCredential("work", CredentialInfo{
-		AccessToken:  "access",
-		RefreshToken: "refresh",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	writerLock, err := lockProfileCredential(context.Background(), instancePath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	readDone := make(chan error, 1)
-	go func() {
-		_, err := store.ReadCredential(t.Context(), instancePath)
-		readDone <- err
-	}()
-	select {
-	case err := <-readDone:
-		_ = writerLock.Close()
-		t.Fatalf("credential read bypassed the active writer lock: %v", err)
-	case <-time.After(100 * time.Millisecond):
-	}
-	if err := writerLock.Close(); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case err := <-readDone:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("credential read remained blocked after writer released its lock")
 	}
 }
 

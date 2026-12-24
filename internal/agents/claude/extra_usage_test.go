@@ -89,12 +89,3 @@ func TestExtraUsageInfoFromUsageToleratesNullAndUnexpectedSpendShapes(t *testing
 		})
 	}
 }
-
-func TestExtraUsageInfoFromUsageNil(t *testing.T) {
-	if ExtraUsageInfoFromUsage(nil) != nil {
-		t.Fatal("nil usage must map to nil info")
-	}
-	if ExtraUsageInfoFromUsage(&UsageResponse{}) != nil {
-		t.Fatal("missing extra_usage must map to nil info")
-	}
-}

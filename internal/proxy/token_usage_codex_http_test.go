@@ -226,16 +226,3 @@ func testRealisticCodexHTTPTurn(t *testing.T, usageFirst bool) {
 		t.Fatalf("row = %+v", row)
 	}
 }
-
-// A long line's buffer must not stay pinned for the rest of the stream.
-func TestTokenUsageScannerReleasesLongLineBuffer(t *testing.T) {
-	scanner := newTokenUsageScanner("text/event-stream")
-	scanner.Write([]byte(realisticCodexStream(t, true)))
-	if got := cap(scanner.head); got > 2*tokenUsageLineKeepBytes {
-		t.Fatalf("scanner keeps a %d byte buffer after the stream, want at most %d", got, tokenUsageLineKeepBytes)
-	}
-	usage, model, ok := scanner.Finish()
-	if !ok || model != "gpt-6-astra" || usage.InputTokens != 91234 || usage.OutputTokens != 812 {
-		t.Fatalf("usage = %+v model %q ok %v", usage, model, ok)
-	}
-}

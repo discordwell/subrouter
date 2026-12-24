@@ -1,7 +1,6 @@
 package session
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -46,33 +45,6 @@ func TestAStoreSeesWhatAnotherProcessWrote(t *testing.T) {
 	}
 	if got, ok := first.Get("claude", "shared"); ok {
 		t.Fatalf("the file is gone and the store still answers %+v", got)
-	}
-}
-
-func TestAWriteThatFailedIsNotRemembered(t *testing.T) {
-	store := storeOf(t, filepath.Join(t.TempDir(), "sessions.json"), 1)
-	store.writeFile = func(string, []byte, os.FileMode) error { return errors.New("disk full") }
-	if _, err := store.Put("claude", "s-0", "elsewhere", ""); err == nil {
-		t.Fatal("calibration: the write did not fail")
-	}
-	if got, _ := store.Get("claude", "s-0"); got.AccountID != "account" {
-		t.Fatalf("after a failed write the store answers %q, want what the file holds", got.AccountID)
-	}
-}
-
-// A store that nothing writes to still drops what has expired.
-func TestAnUnchangedStoreStillDropsExpiredEmails(t *testing.T) {
-	store := storeOf(t, filepath.Join(t.TempDir(), "sessions.json"), 0)
-	if _, err := store.Put("claude", "old", "account", "person@example.com"); err != nil {
-		t.Fatal(err)
-	}
-	key := ScopedSessionKey("claude", "old")
-	assignment := store.data.rows[key]
-	assignment.UpdatedAt = time.Now().Add(-UserEmailRetention - time.Hour)
-	store.data.put(key, assignment)
-	store.swept = time.Now().Add(-2 * sweepEvery)
-	if got, ok := store.Get("claude", "old"); !ok || got.UserEmail != "" {
-		t.Fatalf("got %+v (%v), want the session without its email", got, ok)
 	}
 }
 

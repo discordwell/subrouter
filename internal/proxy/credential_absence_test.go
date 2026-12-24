@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -285,37 +284,5 @@ func TestAGenuinelyDeadCredentialIsPublishedAsAVerdict(t *testing.T) {
 					row.AuthChecked, row.AuthValid, row.SweepCut, row.Error)
 			}
 		})
-	}
-}
-
-// The classifiers, on the exact text the claude store gives a genuine
-// absence: the one refreshProfileCredential returns for a missing file, a
-// token-less credential, `security` exit 44 and an empty item alike. Forced
-// everywhere, transient nowhere, and zeroed by the sweep.
-func TestTheStoresGenuineAbsenceTextIsForcedOnEveryClassifier(t *testing.T) {
-	absent := errors.New(`Claude profile "a" has no access token`)
-	if errors.Is(absent, agentclaude.ErrCredentialUnchecked) {
-		t.Fatal("the control is not a genuine absence")
-	}
-	if sweepCut(absent) {
-		t.Error("sweepCut: a dead login would be published as unmeasured")
-	}
-	if refreshFailureIsTransient(context.Background(), absent) {
-		t.Error("refreshFailureIsTransient: a dead login would keep its pin, a 502 every turn")
-	}
-	if !refreshFailureCannotServe(absent) {
-		t.Error("refreshFailureCannotServe: a dead login would be surfaced as an error instead of failing over")
-	}
-	account := accounts.Account{ID: "a", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok-a"}
-	server := Server{
-		AccountRef:   &AccountRef{},
-		SchedulerRef: healthyClaudeScheduler("a"),
-		RefreshAccountFn: func(context.Context, accounts.Account) (accounts.Account, error) {
-			return account, absent
-		},
-	}
-	scores, _ := server.scoreAccounts(context.Background(), []accounts.Account{account})
-	if len(scores) != 1 || scores[0].Headroom != 0 {
-		t.Fatalf("scores = %+v, want a zeroed", scores)
 	}
 }

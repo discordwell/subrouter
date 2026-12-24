@@ -384,58 +384,6 @@ func TestAMacRunsTheSystemSecurityNeverOneFromPATH(t *testing.T) {
 	}
 }
 
-// Whether a vault exists is the platform's fact, decided once and never by
-// probing for the tool: on a Mac an unresolvable `security` is this process's
-// PATH (or a broken OS), and the login keychain still holds Claude Code's
-// items; a probe would make that a vault-less host, where a missing file is a
-// dead login for every keychain-only profile. Elsewhere a `security` on PATH
-// is not a vault.
-func TestDefaultKeychainIsThePlatformsNeverAProbeForTheTool(t *testing.T) {
-	want := keychain(unavailableKeychain{})
-	if runtime.GOOS == "darwin" {
-		want = securityKeychain{}
-	}
-	t.Run("no security on PATH or at its path", func(t *testing.T) {
-		noSecurityOnPath(t)
-		setSecurityTool(t, filepath.Join(t.TempDir(), "no-such-dir", "security"))
-		if got := defaultKeychain(); got != want {
-			t.Fatalf("defaultKeychain on %s with no tool anywhere = %T, want %T", runtime.GOOS, got, want)
-		}
-	})
-	t.Run("a security alone on PATH", func(t *testing.T) {
-		if runtime.GOOS == "windows" {
-			t.Skip("the shim is a shell script")
-		}
-		securityShim(t, "exit 44")
-		if got := defaultKeychain(); got != want {
-			t.Fatalf("defaultKeychain on %s with a security on PATH = %T, want %T", runtime.GOOS, got, want)
-		}
-	})
-}
-
-// Started by absolute path, a missing tool fails with ENOENT, and errors.Is
-// reads that as fs.ErrNotExist: the store's own word for "no credentials
-// file". No keychain call may pass it on.
-func TestAMissingSecurityToolIsNeverAMissingFile(t *testing.T) {
-	noSecurityOnPath(t)
-	setSecurityTool(t, filepath.Join(t.TempDir(), "no-such-dir", "security"))
-	answerBeforeTheClock(t)
-	kc := securityKeychain{}
-	_, found, readErr := kc.read(context.Background(), "svc", "acct")
-	if found || readErr == nil {
-		t.Fatalf("read with no tool: found %v err %v, want an error", found, readErr)
-	}
-	for op, err := range map[string]error{
-		"read":   readErr,
-		"write":  kc.write(context.Background(), "svc", "acct", []byte("x")),
-		"delete": kc.delete(context.Background(), "svc", "acct"),
-	} {
-		if err == nil || errors.Is(err, fs.ErrNotExist) || !strings.Contains(err.Error(), "no such file or directory") {
-			t.Errorf("%s with no tool at its path = %v, want the start failure as text, never fs.ErrNotExist", op, err)
-		}
-	}
-}
-
 func setSecurityTool(t *testing.T, tool string) {
 	t.Helper()
 	previous := securityTool

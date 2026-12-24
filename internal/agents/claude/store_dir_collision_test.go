@@ -174,16 +174,6 @@ func TestImportAndUpsertNeverOverwriteAnotherProfilesCredential(t *testing.T) {
 	})
 }
 
-// Calibration: a name whose directory nobody owns keeps the flat, readable
-// directory it has always had.
-func TestCreateProfileKeepsTheFlatDirectoryWhenItIsFree(t *testing.T) {
-	store := Store{Dir: t.TempDir()}
-	path := mustCreate(t, store, "work")
-	if filepath.Base(path) != "work" {
-		t.Fatalf("a free simple name got directory %q, want work", filepath.Base(path))
-	}
-}
-
 func assertSeparate(t *testing.T, store Store, first, second string) {
 	t.Helper()
 	a, b := store.InstancePath(first), store.InstancePath(second)

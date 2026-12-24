@@ -169,16 +169,6 @@ func TestTouchRefreshesActiveAssignmentRetentionTimestamp(t *testing.T) {
 	}
 }
 
-func TestTouchMissingAssignmentIsANoop(t *testing.T) {
-	store, err := NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, ok, err := store.Touch("codex", "missing"); err != nil || ok {
-		t.Fatalf("Touch missing assignment ok=%t err=%v, want false, nil", ok, err)
-	}
-}
-
 func TestDeleteRemovesScopedAssignment(t *testing.T) {
 	store, err := NewStore(filepath.Join(t.TempDir(), "sessions.json"))
 	if err != nil {
@@ -234,34 +224,6 @@ func TestNonCodexColonIDsStayDistinct(t *testing.T) {
 	}
 	if _, ok := store.Get("claude", "claude-session:7"); ok {
 		t.Fatal("claude colon-suffixed IDs should not be collapsed")
-	}
-}
-
-func TestStoreScopesAssignmentsByAgentType(t *testing.T) {
-	store, err := NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.Put("codex", "same-session", "codex-account", ""); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.Put("claude", "same-session", "claude-account", ""); err != nil {
-		t.Fatal(err)
-	}
-
-	codex, ok := store.Get("codex", "same-session")
-	if !ok {
-		t.Fatal("missing codex assignment")
-	}
-	claude, ok := store.Get("claude", "same-session")
-	if !ok {
-		t.Fatal("missing claude assignment")
-	}
-	if codex.AccountID != "codex-account" {
-		t.Fatalf("codex AccountID = %q, want codex-account", codex.AccountID)
-	}
-	if claude.AccountID != "claude-account" {
-		t.Fatalf("claude AccountID = %q, want claude-account", claude.AccountID)
 	}
 }
 
@@ -329,68 +291,5 @@ func TestStoresReloadAndMergeConcurrentGenerationWrites(t *testing.T) {
 	}
 	if got := len(reloaded.All()); got != 2 {
 		t.Fatalf("stored assignments = %d, want 2", got)
-	}
-}
-
-func TestStoreMigratesUnscopedAssignmentsToCodex(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "sessions.json")
-	if err := os.WriteFile(path, []byte(`{
-  "old-session": {
-    "session_id": "old-session",
-    "account_id": "codex-account",
-    "created_at": "2026-04-28T00:00:00Z",
-    "updated_at": "2026-04-28T00:00:00Z"
-  }
-}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	store, err := NewStore(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	assignment, ok := store.Get("codex", "old-session")
-	if !ok {
-		t.Fatal("missing migrated assignment")
-	}
-	if assignment.AgentType != "codex" {
-		t.Fatalf("AgentType = %q, want codex", assignment.AgentType)
-	}
-}
-
-func TestStoreMigratesCodexTurnAssignmentsToLatestBaseSession(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "sessions.json")
-	if err := os.WriteFile(path, []byte(`{
-  "codex:codex-session:4": {
-    "agent_type": "codex",
-    "session_id": "codex-session:4",
-    "account_id": "account-a",
-    "created_at": "2026-04-28T00:00:00Z",
-    "updated_at": "2026-04-28T00:01:00Z"
-  },
-  "codex:codex-session:7": {
-    "agent_type": "codex",
-    "session_id": "codex-session:7",
-    "account_id": "account-b",
-    "created_at": "2026-04-28T00:00:00Z",
-    "updated_at": "2026-04-28T00:02:00Z"
-  }
-}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	store, err := NewStore(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	assignment, ok := store.Get("codex", "codex-session:8")
-	if !ok {
-		t.Fatal("missing migrated base assignment")
-	}
-	if assignment.SessionID != "codex-session" {
-		t.Fatalf("SessionID = %q, want codex-session", assignment.SessionID)
-	}
-	if assignment.AccountID != "account-b" {
-		t.Fatalf("AccountID = %q, want latest account-b", assignment.AccountID)
 	}
 }

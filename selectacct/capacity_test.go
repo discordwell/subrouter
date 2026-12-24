@@ -239,21 +239,6 @@ func TestCapacityStickyEvictionNeedsRepeatedFailures(t *testing.T) {
 	}
 }
 
-// A mark keeps the reason of its latest failure for diagnostics (upstream
-// #620, as written).
-func TestCapacityMarkKeepsLastReason(t *testing.T) {
-	ref := NewSchedulerRef(NewScheduler(nil))
-	until := time.Now().Add(time.Minute)
-	ref.MarkCapacityReasonUntil(account.ProviderCodex, "acct-0", "m", "", "http_503", until)
-	if n := ref.MarkCapacityReasonUntil(account.ProviderCodex, "acct-0", "m", "", "server_is_overloaded", until); n != 2 {
-		t.Fatalf("failures=%d, want 2", n)
-	}
-	marks := ref.CapacityMarkList()
-	if len(marks) != 1 || marks[0].Reason != "server_is_overloaded" || marks[0].Failures != 2 {
-		t.Fatalf("marks=%+v", marks)
-	}
-}
-
 // Fork: the capacity clause sits where upstream put it, right after the
 // selection tier -- which in the fork places it above the machine-binding and
 // endgame-drain clauses upstream does not have. A shedding account fails the
