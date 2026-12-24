@@ -210,7 +210,7 @@ func TestASilenceGoesOnThroughAnUpdateAndNotThroughARestart(t *testing.T) {
 				w.livesOn("s", "a")
 				w.likes.Store("s", "")
 				w.box("a").away(errSilent)
-				time.Sleep(25 * minute)
+				time.Sleep(patience + 10*minute)
 				w.exit()
 				<-saved
 				time.Sleep(c.gap)
@@ -223,8 +223,8 @@ func TestASilenceGoesOnThroughAnUpdateAndNotThroughARestart(t *testing.T) {
 				if got := n.ask("s"); got.code != 503 || got.took < n.f.Wait || n.home("s") != "a" {
 					t.Error("the first turn after it:", got)
 				}
-				time.Sleep(8 * minute)
-				n.wants("16 minutes after it", n.ask("s"), "b", 0, 0)
+				time.Sleep(patience - n.f.Wait + minute)
+				n.wants("the patience after it", n.ask("s"), "b", 0, 0)
 			})
 		})
 	}

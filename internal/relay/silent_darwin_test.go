@@ -1,9 +1,8 @@
 package relay
 
 import (
-	"context"
 	"net"
-	"net/http"
+	"strings"
 	"syscall"
 	"testing"
 
@@ -12,29 +11,32 @@ import (
 
 // What the kernel does with a connection on which nothing is confirmed cannot be
 // played on one Mac without root: its own packets are never lost. So this reads
-// what the kernel was told about a connection that the relay opened.
+// what the kernel was told about a connection to a box. By itself it goes on
+// trying for many minutes.
 func TestASilentBoxIsGivenUpOnAMac(t *testing.T) {
-	r, address := oneBox(t, func(http.ResponseWriter, *http.Request) {})
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	b, err := NewBox(At{Address: "https://box.example.com", Pin: strings.Repeat("e", 64)}, pinnedTo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := b.dialTCP(t.Context(), "tcp", l.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	raw, err := conn.(syscall.Conn).SyscallConn()
+	if err != nil {
+		t.Fatal(err)
+	}
 	dropAfter := -1
-	dial := r.boxes[0].dialTCP
-	r.boxes[0].dialTCP = func(ctx context.Context, network, address string) (net.Conn, error) {
-		conn, err := dial(ctx, network, address)
-		if err != nil {
-			return nil, err
-		}
-		raw, err := conn.(syscall.Conn).SyscallConn()
-		if err != nil {
-			return nil, err
-		}
-		_ = raw.Control(func(fd uintptr) {
-			dropAfter, err = unix.GetsockoptInt(int(fd), unix.IPPROTO_TCP, unix.TCP_RXT_CONNDROPTIME)
-		})
-		return conn, err
-	}
-	if status, answer := sendTurn(t, address, []byte(`{}`)); status != http.StatusOK {
-		t.Fatalf("%d %q", status, answer)
-	}
-	if dropAfter != 60 {
-		t.Errorf("a connection on which the box confirms nothing is dropped after %d seconds, want 60; 0 is the system's many minutes", dropAfter)
+	_ = raw.Control(func(fd uintptr) {
+		dropAfter, err = unix.GetsockoptInt(int(fd), unix.IPPROTO_TCP, unix.TCP_RXT_CONNDROPTIME)
+	})
+	if err != nil || dropAfter != int(silentAfter.Seconds()) {
+		t.Errorf("a silent connection is dropped after %d seconds (%v), want %v", dropAfter, err, silentAfter)
 	}
 }

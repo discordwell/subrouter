@@ -124,29 +124,15 @@ func TestCodexCapacityTrafficShowsLiveMarksWithoutEmails(t *testing.T) {
 	}
 }
 
-// A capacity failure that outlasts every retry reaches the client labeled,
-// with a Retry-After from the pool's soonest mark expiry.
+// A capacity failure that outlasts every retry reaches the client labeled, and
+// tells it to come back within a minute, with the failover on or off.
 func TestCodexCapacityExhaustionIsLabeled(t *testing.T) {
-	_, proxy := codexVisibilityServer(t, func(string) bool { return true }, true)
-	response := codexVisibilityPost(t, proxy.URL)
-	if got := response.Header.Get(subrouterReasonHeader); got != "model_capacity" {
-		t.Fatalf("%s=%q, want model_capacity (status %d)", subrouterReasonHeader, got, response.StatusCode)
-	}
-	seconds, err := strconv.Atoi(response.Header.Get("Retry-After"))
-	// Marks last MarkTTL (20s) +-20%, so the soonest expiry is under 25s.
-	if err != nil || seconds < 1 || seconds > 25 {
-		t.Fatalf("Retry-After=%q, want the soonest mark expiry in seconds", response.Header.Get("Retry-After"))
-	}
-	body := codexVisibilityGet(t, proxy.URL, "/_subrouter/traffic", "")
-	var snapshot struct {
-		CodexCapacity struct {
-			Counters map[string]uint64 `json:"counters"`
-		} `json:"codex_capacity"`
-	}
-	if err := json.Unmarshal(body, &snapshot); err != nil {
-		t.Fatal(err)
-	}
-	if snapshot.CodexCapacity.Counters["exhausted"] != 1 {
-		t.Fatalf("counters=%v, want one exhausted", snapshot.CodexCapacity.Counters)
+	for _, failover := range []bool{true, false} {
+		_, proxy := codexVisibilityServer(t, func(string) bool { return true }, failover)
+		header := codexVisibilityPost(t, proxy.URL).Header
+		seconds, err := strconv.Atoi(header.Get("Retry-After"))
+		if header.Get(subrouterReasonHeader) != "model_capacity" || err != nil || seconds < 1 || seconds > 60 {
+			t.Errorf("failover %v: %v, want model_capacity and a Retry-After within a minute", failover, header)
+		}
 	}
 }

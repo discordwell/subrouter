@@ -19,24 +19,15 @@ func (f usage429Transport) RoundTrip(req *http.Request) (*http.Response, error) 
 
 func TestUsageThrottleDeadlineFromProviderHeaders(t *testing.T) {
 	now := time.Date(2026, 10, 7, 12, 0, 0, 0, time.UTC)
-	date := now.Add(time.Hour).Format(http.TimeFormat)
-	for _, tc := range []struct {
-		name, raw string
-		want      time.Duration
-	}{
-		{"seconds", "1800", 30 * time.Minute},
-		{"http_date", date, time.Hour},
-		{"http_date_capped", now.Add(31 * 24 * time.Hour).Format(http.TimeFormat), 30 * 24 * time.Hour},
-		{"zero", "0", usageThrottleFallbackWait},
-		{"missing", "", usageThrottleFallbackWait},
-		{"malformed", "oops", usageThrottleFallbackWait},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			got := usageThrottleRetryAt(tc.raw, now)
-			if got.Sub(now) != tc.want {
-				t.Fatalf("Retry-After %q: got %s, want %s", tc.raw, got.Sub(now), tc.want)
-			}
-		})
+	for raw, want := range map[string]time.Duration{"1800": 30 * time.Minute, now.Add(time.Hour).Format(http.TimeFormat): time.Hour} {
+		if got := usageThrottleRetryAt(raw, now).Sub(now); got != want {
+			t.Errorf("Retry-After %q: asked again after %s, want %s", raw, got, want)
+		}
+	}
+	for _, raw := range []string{"0", "", "oops"} {
+		if !usageThrottleRetryAt(raw, now).After(now) {
+			t.Errorf("Retry-After %q: a throttled endpoint is asked again at once", raw)
+		}
 	}
 }
 

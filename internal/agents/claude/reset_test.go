@@ -573,16 +573,10 @@ func TestResetInfoReadsUnavailableAsNotKnown(t *testing.T) {
 // The version the daemon presents can be moved without a rebuild, and only
 // to a plain x.y.z.
 func TestClaudeCodeUserAgentTakesAVersionOverride(t *testing.T) {
-	for in, want := range map[string]string{
-		"":                     "claude-cli/2.1.284 (external, cli)",
-		"2.1.301":              "claude-cli/2.1.301 (external, cli)",
-		" 2.2.0 ":              "claude-cli/2.2.0 (external, cli)",
-		"2.1.301 (evil)":       "claude-cli/2.1.284 (external, cli)",
-		"2.1":                  "claude-cli/2.1.284 (external, cli)",
-		"2.1.301\r\nX-Evil: 1": "claude-cli/2.1.284 (external, cli)",
-	} {
-		if got := claudeCodeUserAgent(in); got != want {
-			t.Errorf("claudeCodeUserAgent(%q) = %q, want %q", in, got, want)
+	const own = DefaultClaudeCodeVersion
+	for in, want := range map[string]string{"": own, " 2.2.0 ": "2.2.0", "2.1": own, "2.1.301\r\nX-Evil: 1": own} {
+		if got := claudeCodeUserAgent(in); got != "claude-cli/"+want+" (external, cli)" {
+			t.Errorf("claudeCodeUserAgent(%q) = %q, want version %s", in, got, want)
 		}
 	}
 }

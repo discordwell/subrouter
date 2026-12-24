@@ -106,9 +106,7 @@ func TestALateTurnDoesNotRun(t *testing.T) {
 	})
 }
 
-// The box has the turn, and the connection to it dies. Nobody else runs it, and
-// the client hears of it: after a minute while it runs, and sooner once the box
-// has written an answer that is lost.
+// The box takes a turn back, and its "no" is lost on the way.
 func TestATurnWhoseNoIsLostIsSentAgain(t *testing.T) {
 	inWorld(t, "a", func(w *world) {
 		w.livesOn("s", "a")
@@ -123,25 +121,25 @@ func TestATurnWhoseNoIsLostIsSentAgain(t *testing.T) {
 	})
 }
 
+// The box has the turn, and the connection to it dies. Nobody else runs it, and
+// the client hears of it within a minute: at its end while the turn runs, and
+// sooner once the box has written an answer that is lost.
 func TestATurnThatRunsIsNotSentAgain(t *testing.T) {
-	for _, c := range []struct {
-		runs time.Duration
-		took [2]time.Duration
-	}{{3 * minute, [2]time.Duration{minute, minute}}, {second, [2]time.Duration{15 * second, 15 * second}}, {20 * second, [2]time.Duration{45 * second, 45 * second}}} {
+	for _, runs := range []time.Duration{3 * minute, second, 20 * second} {
 		inWorld(t, "a", func(w *world) {
 			w.livesOn("s", "a")
 			a := w.box("a")
 			a.says(func(rw http.ResponseWriter, r *http.Request) {
 				_, _ = io.Copy(io.Discard, r.Body)
 				a.cut(nil)
-				time.Sleep(c.runs)
+				time.Sleep(runs)
 				_, _ = io.WriteString(rw, "a")
 			})
 			got := w.ask("s")
-			if got.code != 502 || got.took < c.took[0] || got.took > c.took[1] || a.runs() != 2 || a.questions() == 0 {
-				t.Errorf("a turn that runs for %v: %v after %d questions, and the box ran %d", c.runs, got, a.questions(), a.runs()-1)
+			if got.code != 502 || got.took > minute || runs < minute && got.took == minute || a.runs() != 2 || a.questions() == 0 {
+				t.Errorf("a turn that runs for %v: %v after %d questions, and the box ran %d", runs, got, a.questions(), a.runs()-1)
 			}
-			time.Sleep(c.runs)
+			time.Sleep(runs)
 			a.says(nil)
 			w.wants("the client's next try", w.ask("s"), "a", 0, 0)
 		})

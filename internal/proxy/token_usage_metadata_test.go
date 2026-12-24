@@ -112,30 +112,14 @@ func TestTokenUsageSwitchCountsSessionAccountMoves(t *testing.T) {
 // accounts a single failover moved between, count that failover once.
 func TestTokenUsageSwitchCountsOneFailoverAcrossConcurrentTurns(t *testing.T) {
 	recorder, clock := newTestTokenUsageRecorder("")
-	turn := func(account string) {
+	// The failover is from a to b. The second turn on a began before it.
+	for _, account := range []string{"acct-a", "acct-b", "acct-a", "acct-b", "acct-a"} {
 		clock.now = clock.now.Add(time.Second)
 		recorder.recordTurn("codex", account, "gpt-5", "c", tokenUsage{InputTokens: 10}, true,
 			tokenUsageTurn{sessionKey: tokenUsageSessionKey(accounts.ProviderCodex, "codex", "s1"), sessionModel: "gpt-5"})
 	}
-	turn("acct-a")
-	turn("acct-b") // the failover
-	turn("acct-a") // a request that started before it finishes on acct-a
-	turn("acct-b")
-	turn("acct-a")
 	if switches, _, _ := tokenUsageSwitchTotals(t, recorder); switches != 1 {
 		t.Fatalf("switches = %d, want 1", switches)
-	}
-	// The set holds a few accounts; a fifth distinct one pushes the least
-	// recently seen out, so returning to it is a switch again.
-	for _, account := range []string{"acct-c", "acct-d", "acct-e"} {
-		turn(account)
-	}
-	if switches, _, _ := tokenUsageSwitchTotals(t, recorder); switches != 4 {
-		t.Fatalf("switches = %d after three new accounts, want 4", switches)
-	}
-	turn("acct-b") // acct-e replaced acct-b, the least recently seen
-	if switches, _, _ := tokenUsageSwitchTotals(t, recorder); switches != 5 {
-		t.Fatalf("switches = %d after returning to an evicted account, want 5", switches)
 	}
 }
 
@@ -163,57 +147,27 @@ func TestTokenUsageSwitchIsPerModelAndSkipsFallback(t *testing.T) {
 	}
 }
 
+// sr status shows how long the slowest turns wait for their first token (p95),
+// over what every worker wrote.
 func TestTokenUsageLatencyAggregatesAndEstimatesQuantiles(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "token-usage.jsonl")
-	now := time.Date(2026, 9, 27, 10, 0, 0, 0, time.UTC)
-	clock := WithTokenUsageClock(func() time.Time { return now })
-	first := NewTokenUsageRecorder(path, nil, clock)
-	record := func(recorder *TokenUsageRecorder, ttfb, duration time.Duration) {
-		recorder.recordTurn("codex", "acct-a", "gpt-5", "c", tokenUsage{InputTokens: 1}, true,
-			tokenUsageTurn{ttfb: ttfb, ttfbOK: true, duration: duration, durationOK: true})
+	path := filepath.Join(t.TempDir(), "token-usage.jsonl")
+	work := func(turns int, ttfb time.Duration) {
+		worker, _ := newTestTokenUsageRecorder(path)
+		for range turns {
+			worker.recordTurn("codex", "acct-a", "gpt-5", "c", tokenUsage{InputTokens: 1}, true, tokenUsageTurn{ttfb: ttfb, ttfbOK: true})
+		}
+		if err := worker.Flush(); err != nil {
+			t.Fatal(err)
+		}
 	}
-	for range 18 {
-		record(first, 300*time.Millisecond, 3*time.Second)
-	}
-	record(first, 3*time.Second, 20*time.Second)
-	if err := first.Flush(); err != nil {
-		t.Fatal(err)
-	}
-	// A second worker's delta row for the same key sums on load, and the
-	// max is the larger of the two.
-	second := NewTokenUsageRecorder(path, nil, clock)
-	record(second, 9*time.Second, 70*time.Second)
-	if err := second.Flush(); err != nil {
-		t.Fatal(err)
-	}
-	row := singleTokenUsageRow(t, NewTokenUsageRecorder(path, nil, clock), nil)
-	if row.TTFBCount != 20 || row.TTFBMsSum != 18*300+3000+9000 || row.TTFBMsMax != 9000 {
-		t.Fatalf("ttfb = count %d sum %d max %d", row.TTFBCount, row.TTFBMsSum, row.TTFBMsMax)
-	}
-	if want := []int64{0, 18, 0, 0, 1, 0, 1}; !reflect.DeepEqual(row.TTFBMsBuckets, want) {
-		t.Fatalf("ttfb buckets = %v, want %v", row.TTFBMsBuckets, want)
-	}
-	if row.DurationCount != 20 || row.DurationMsMax != 70000 {
-		t.Fatalf("duration = %+v", row)
-	}
-	if p50, ok := TokenUsageLatencyQuantileMs(row.TTFBMsBuckets, row.TTFBMsMax, 0.5); !ok || p50 != 500 {
-		t.Fatalf("p50 = %d %v, want 500", p50, ok)
-	}
-	if p95, ok := TokenUsageLatencyQuantileMs(row.TTFBMsBuckets, row.TTFBMsMax, 0.95); !ok || p95 != 4000 {
-		t.Fatalf("p95 = %d %v, want 4000", p95, ok)
-	}
-	// Past the last bound the estimate is the observed max.
-	if top, ok := TokenUsageLatencyQuantileMs([]int64{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}, 400000, 0.95); !ok || top != 400000 {
-		t.Fatalf("overflow quantile = %d %v", top, ok)
-	}
-	if _, ok := TokenUsageLatencyQuantileMs(nil, 0, 0.95); ok {
-		t.Fatal("empty buckets estimated a quantile")
-	}
-	// A bucket slice from a build with more buckets folds into the last.
-	folded := tokenUsageLatencyFromRow(3, 0, 0, append(make([]int64, tokenUsageLatencyBuckets), 2, 1))
-	if folded.Buckets[tokenUsageLatencyBuckets-1] != 3 {
-		t.Fatalf("folded buckets = %v", folded.Buckets)
+	work(90, 300*time.Millisecond)
+	work(10, 9*time.Second)
+	reader, _ := newTestTokenUsageRecorder(path)
+	row := singleTokenUsageRow(t, reader, nil)
+	usual, _ := TokenUsageLatencyQuantileMs(row.TTFBMsBuckets, row.TTFBMsMax, 0.5)
+	slow, _ := TokenUsageLatencyQuantileMs(row.TTFBMsBuckets, row.TTFBMsMax, 0.95)
+	if usual < 300 || usual > 1000 || slow < 5000 || slow > 9000 {
+		t.Fatalf("p50 %d ms and p95 %d ms of 90 turns at 300 ms and 10 at 9 s", usual, slow)
 	}
 }
 

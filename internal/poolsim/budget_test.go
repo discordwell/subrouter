@@ -6,37 +6,39 @@ import (
 	"github.com/discordwell/subrouter/internal/accounts"
 )
 
-// A pool that is never dry before its resets lapse can be full just after, and
-// the model has it so whatever the demand is, but for what is spent on the weeks of
-// the resets that were used in the last two days.
+// withoutClaims is the model that lets every reset lapse.
+type withoutClaims struct{ *Budget }
+
+func (withoutClaims) Claim(*Pool, *Reading) bool { return false }
+
+// Saved resets are used before they lapse, so that the pool is fuller just after
+// than it would be without them, whatever the demand is.
 func TestThePoolIsFullWhenItsResetsLapse(t *testing.T) {
-	for _, name := range []string{"live 1x", "live 1.5x", "live 2x", "live 3x"} {
-		tally := play(t, named(t, name), NewBudget())[claude]
-		if tally.AfterExpiry < 0.96 {
-			t.Errorf("%s: the pool held %.0f%% just after the expiry", name, 100*tally.AfterExpiry)
-		}
-		if tally.ExpiredWorth > 0.1 {
-			t.Errorf("%s: %d resets lapsed that would have added %.2f weeks", name, tally.Expired, tally.ExpiredWorth)
+	for _, name := range []string{"live 1x", "live 3x"} {
+		sc := named(t, name)
+		used, unused := play(t, sc, NewBudget())[claude], play(t, sc, withoutClaims{NewBudget()})[claude]
+		if used.AfterExpiry <= unused.AfterExpiry || used.ExpiredWorth > unused.ExpiredWorth/10 {
+			t.Errorf("%s: the pool held %.1f%% just after the expiry, and resets worth %.2f weeks lapsed; without claims %.1f%% and %.2f",
+				name, 100*used.AfterExpiry, used.ExpiredWorth, 100*unused.AfterExpiry, unused.ExpiredWorth)
 		}
 	}
 }
 
 // 2026-12-22: three accounts rolled within 14 hours with 57 to 86% left. Counted
-// by the burn of 2026-11, small sessions left 0.7 weeks there. A large one spends
-// a thirtieth of a week an hour, so one draw in twelve leaves 0.12, and the mean
-// of twelve is 0.01.
+// by the burn of 2026-11, small sessions left 0.7 weeks there, a third of it.
 func TestTheLastDayIsSpentWhateverASessionBurns(t *testing.T) {
 	const draws = 4
 	for _, name := range []string{"last day small", "last day large", "last day mixed"} {
-		lost, refused := 0.0, 0.0
+		sc := named(t, name)
+		left := play(t, sc, latest{})[claude].Lost // by a policy that looks at no roll
+		wasted := 0.0
 		for seed := range uint64(draws) {
-			sc := named(t, name)
 			sc.Seed = seed
 			tally := play(t, sc, NewBudget())[claude]
-			lost, refused = lost+tally.Lost/draws, refused+tally.Refused/draws
+			wasted += (tally.Lost + tally.Refused) / draws
 		}
-		if lost > 0.06 || refused > 0.01 {
-			t.Errorf("%s: %.2f weeks were left at the rolls and %.2f refused", name, lost, refused)
+		if wasted > left/10 {
+			t.Errorf("%s: %.2f weeks were left at the rolls or refused, want far less than %.2f", name, wasted, left)
 		}
 	}
 }

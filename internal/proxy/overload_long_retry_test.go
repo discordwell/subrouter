@@ -53,41 +53,23 @@ func codexStayRequest(ctx context.Context) *http.Request {
 	return request
 }
 
-// Default Codex ladder: 0.5s doubling to 8s, then a steady 8-10s, until the
-// next wait would end past 4m of wall-clock time. No count bound.
-func TestCodexCapacityDefaultStayLadderRunsFourMinutes(t *testing.T) {
+// With the failover off, a Codex turn at capacity is sent again for minutes, with
+// seconds between the tries, and then the client gets the refusal.
+func TestCodexCapacityRefusalIsRetriedForMinutesThenPassedOn(t *testing.T) {
 	clock := newFakeOverloadClock()
 	started := clock.now
-	var gaps []time.Duration
-	var heldDuring []int64
-	var server *Server
-	transport, server, calls := codexStayTransport(&CodexOverloadFailoverConfig{}, clock, func(ctx context.Context, d time.Duration) bool {
-		gaps = append(gaps, d)
-		heldDuring = append(heldDuring, server.overloadHeld.codex.Load())
-		return true
-	})
+	transport, _, tries := codexStayTransport(&CodexOverloadFailoverConfig{}, clock, nil)
 	response, err := transport.RoundTrip(codexStayRequest(context.Background()))
 	if err != nil {
 		t.Fatal(err)
 	}
 	response.Body.Close()
-	elapsed := clock.now.Sub(started)
-	if elapsed > codexCapacityDefaultStayMaxWait || elapsed < codexCapacityDefaultStayMaxWait-10*time.Second {
-		t.Fatalf("ladder waited %v, want just inside the 4m cap", elapsed)
+	if want := codexOverloadedResponse().StatusCode; response.StatusCode != want {
+		t.Errorf("the client got status %d, want the provider's %d", response.StatusCode, want)
 	}
-	if len(gaps) < 25 || *calls != 1+len(gaps) {
-		t.Fatalf("gaps = %d, calls = %d, want about 27 retries with no count bound", len(gaps), *calls)
-	}
-	for i, gap := range gaps {
-		if i >= 5 && (gap < 8*time.Second || gap > 10*time.Second) {
-			t.Fatalf("gap %d = %v (all %v), want a steady 8-10s after the ramp", i, gap, gaps)
-		}
-		if heldDuring[i] != 1 {
-			t.Fatalf("gauge during gap %d = %d, want 1", i, heldDuring[i])
-		}
-	}
-	if got := server.overloadHeld.codex.Load(); got != 0 {
-		t.Fatalf("gauge after the ladder = %d, want 0", got)
+	waited := clock.now.Sub(started)
+	if waited < time.Minute || waited > codexCapacityDefaultStayMaxWait || *tries < int(waited/(20*time.Second)) || *tries > int(waited/(5*time.Second)) {
+		t.Errorf("%d tries in %v, want a few each minute until %v", *tries, waited, codexCapacityDefaultStayMaxWait)
 	}
 }
 

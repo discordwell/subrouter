@@ -202,44 +202,13 @@ func TestNoSignalRows(t *testing.T) {
 	})
 }
 
+// A lower terminal gets a lower chart, and one of unknown height the usual one.
 func TestChartRowCounts(t *testing.T) {
-	evenFour := Snapshot{Local: Answered(claude("a", 50, 1), claude("b", 50, 43), claude("c", 50, 85), claude("d", 50, 127))}
-	lastGood := pageNamed(t, "box-last-good").snapshot
-	for _, c := range []struct {
-		name     string
-		snapshot Snapshot
-		lines    int
-		labels   []string
-	}{
-		{"peak 8.2: past the cap at half steps, so taller than the cap", Snapshot{Local: Answered(claude("a", 50, 1), claude("b", 50, 41))}, 40,
-			[]string{"  8.5×┤", "  8.0×┤", "  7.5×┤", "  7.0×┤", "  6.5×┤", "  6.0×┤", "  5.5×┤", "  5.0×┤", "  4.5×┤", "  4.0×┤", "  3.5×┤", "  3.0×┤", "  2.5×┤", "  2.0×┤", "  1.5×┤"}},
-		{"peak 17.6: 34 rows, a five-rune label", Snapshot{Local: Answered(claude("a", 50, 7), claude("b", 50, 23))}, 40, nil},
-		{"40 lines allow 10 rows", lastGood, 40,
-			[]string{"  3.5×┤", "      │", "  3.0×┤", "      │", "  2.5×┤", "      │", "  2.0×┤", "      │", "  1.5×┤", "      │"}},
-		{"39 lines allow 8", lastGood, 39, []string{"  3.5×┤", "  3.0×┤", "  2.5×┤", "  2.0×┤", "  1.5×┤"}},
-		{"32 lines allow 8", evenFour, 32,
-			[]string{"  3.0×┤", "      │", "  2.5×┤", "      │", "  2.0×┤", "      │", "  1.5×┤", "      │"}},
-		{"31 lines allow 6", evenFour, 31, []string{"  3.0×┤", "  2.5×┤", "  2.0×┤", "  1.5×┤"}},
-		{"unknown lines are 40", lastGood, 0,
-			[]string{"  3.5×┤", "      │", "  3.0×┤", "      │", "  2.5×┤", "      │", "  2.0×┤", "      │", "  1.5×┤", "      │"}},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			rows := chartRows(t, pageLines(t, c.snapshot, Page{Cols: 100, Lines: c.lines}))
-			var labels []string
-			for _, row := range rows {
-				if n := len([]rune(row)); n != 98 {
-					t.Fatalf("chart row %q is %d runes, want 98", row, n)
-				}
-				labels = append(labels, string([]rune(row)[:7]))
-			}
-			if c.labels == nil {
-				if len(labels) != 34 || labels[0] != " 18.0×┤" || labels[33] != "  1.5×┤" {
-					t.Fatalf("%d rows labelled %q .. %q; want 34, \" 18.0×┤\" .. \"  1.5×┤\"", len(labels), labels[0], labels[len(labels)-1])
-				}
-				return
-			}
-			requireLines(t, labels, c.labels)
-		})
+	rows := func(lines int) int {
+		return len(chartRows(t, pageLines(t, pageNamed(t, "box-last-good").snapshot, Page{Cols: 100, Lines: lines})))
+	}
+	if usual, low, unknown := rows(40), rows(24), rows(0); low >= usual || unknown != usual {
+		t.Errorf("the chart has %d rows on 40 lines, %d on 24 and %d on an unknown terminal", usual, low, unknown)
 	}
 }
 

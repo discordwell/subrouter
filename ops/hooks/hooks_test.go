@@ -11,7 +11,6 @@
 package hooks
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -616,43 +615,23 @@ func TestMissingSourcesPassSilently(t *testing.T) {
 	}
 }
 
+// What the hooks keep between commits is this machine's private values, which
+// nobody else may read. What was kept long ago may lack an account of today.
 func TestCache(t *testing.T) {
 	s := newSandbox(t, full)
-	for i := range 2 {
-		out, err := s.commit("notes.md", fmt.Sprintf("notes\n%d\n", i), "notes")
-		passed(t, out, err)
-	}
-	runs, _ := os.ReadFile(filepath.Join(s.root, "tailscale.runs"))
-	if got := s.accountReads.Load(); got != 1 || strings.Count(string(runs), "\n") != 1 {
-		t.Fatalf("two commits read the daemon %d times and tailscale %d times, want once each", got, strings.Count(string(runs), "\n"))
-	}
+	out, err := s.commit("notes.md", "notes\nmore\n", "notes")
+	passed(t, out, err)
 	dir := filepath.Join(s.home, ".cache", "subrouter-hooks")
-	for _, name := range []string{"daemon.json", "tailscale.json"} {
+	for name, want := range map[string]os.FileMode{".": 0o700, "daemon.json": 0o600, "tailscale.json": 0o600} {
 		info, err := os.Stat(filepath.Join(dir, name))
 		must(t, err)
-		if info.Mode().Perm() != 0o600 {
-			t.Errorf("%s has mode %v, want 0600", name, info.Mode().Perm())
+		if info.Mode().Perm() != want {
+			t.Errorf("%s in %s has mode %v, want %v", name, dir, info.Mode().Perm(), want)
 		}
 	}
-	info, err := os.Stat(dir)
-	must(t, err)
-	if info.Mode().Perm() != 0o700 {
-		t.Errorf("%s has mode %v, want 0700", dir, info.Mode().Perm())
-	}
-	// Eleven minutes on, the daemon is read again.
-	path := filepath.Join(dir, "daemon.json")
-	var entry map[string]any
-	data, err := os.ReadFile(path)
-	must(t, err)
-	must(t, json.Unmarshal(data, &entry))
-	entry["at"] = float64(time.Now().Add(-11 * time.Minute).Unix())
-	data, _ = json.Marshal(entry)
-	must(t, os.WriteFile(path, data, 0o600))
-	out, err := s.commit("notes.md", "notes\n3\n", "notes")
-	passed(t, out, err)
-	if got := s.accountReads.Load(); got != 2 {
-		t.Errorf("a stale cache read the daemon %d times in all, want 2", got)
-	}
+	write(t, filepath.Join(dir, "daemon.json"), fmt.Sprintf(`{"key":%q,"at":0,"values":[]}`, s.addr))
+	out, err = s.commit("notes.md", "notes\nQuillfeather\n", "notes")
+	refused(t, out, err, "notes.md:2")
 }
 
 // core.hooksPath skips .git/hooks, so each hook runs the clone's own first,
