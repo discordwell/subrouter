@@ -19,7 +19,7 @@ Where things live:
 | `ops/LAPTOP.md`, `ops/deploy/macos/` | The laptop's LaunchAgent and supervisor, and its deploy and rollback scripts. |
 | `ops/deploy/lightsail/` | Make, bootstrap, measure, resize and deploy a box on AWS Lightsail. An agent that sets one up follows `GUIDE.md` there. |
 | `ops/deploy/tests/` | The tests for the deploy scripts and the setup tools. |
-| `ops/bin/` | Operator tools: `srq`, `claude-route`, `sr-local-ci`, `subrouter-quickstart`, `subrouter-remote-key` and the rest (`ops/README.md` lists them). |
+| `ops/bin/` | Operator tools: `srq`, `claude-route`, `sr-local-ci`, `subrouter-quickstart` and the rest (`ops/README.md` lists them). |
 | `ops/skills/` | Claude Code skills for agents that operate subrouter. |
 | `ops/hooks/` | Privacy hooks. Install them with `git config core.hooksPath ops/hooks`. |
 | `ops/PATCHES.md`, `ops/KNOWN-ISSUES.md` | Every change against upstream and why; known problems and misleading meters. |

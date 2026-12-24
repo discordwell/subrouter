@@ -1289,9 +1289,6 @@ func TestCodexIsolationSummaryIsAggregateAndNoOpWhenClean(t *testing.T) {
 func TestLocalCodexStoreServingDoesNotAssumeUnconfiguredSelectedRemoteIsLocal(t *testing.T) {
 	isolateCloudConfig(t)
 	t.Setenv("HOME", t.TempDir())
-	// A box path: on a keyless machine the PATCHES 17 gate ignores servers.json
-	// and the remote selection entirely, so this upstream test states the unlock.
-	unlockRemoteGateForTest(t)
 	store := accounts.DefaultCodexStore()
 	boxesHere(t, config.Box{Name: "remote", Address: "https://remote.example.test", AdminToken: "box-token"})
 	t.Setenv("SUBROUTER_CODEX_SERVER", "remote")

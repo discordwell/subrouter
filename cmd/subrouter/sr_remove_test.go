@@ -42,7 +42,7 @@ func requireOnlyDeletes(t *testing.T, box *grammarBox) {
 // contains the Claude name, before the Claude profile, and the command
 // printed `Removed "work" from home.` either way.
 func TestClaudeRemoveServerLeavesACodexAccountWhoseEmailContainsTheName(t *testing.T) {
-	m := newGrammarMachine(t, true, "home")
+	m := newGrammarMachine(t, "home")
 	box := m.boxes["home"]
 	box.plant("work")
 	box.plantCodex(t, "worker@example.com", "worker@example.com")
@@ -70,7 +70,7 @@ func TestClaudeRemoveServerLeavesACodexAccountWhoseEmailContainsTheName(t *testi
 func TestRemoveRefusesABlankOrFlagName(t *testing.T) {
 	cases := [][]string{{"remove", "--all"}, {"rm", ""}, {"remove", "  "}}
 	t.Run("server selected", func(t *testing.T) {
-		m := newGrammarMachine(t, true, "home")
+		m := newGrammarMachine(t, "home")
 		home := m.boxes["home"]
 		home.plantCodex(t, "worker@example.com", "worker@example.com")
 		for _, args := range cases {
@@ -83,7 +83,7 @@ func TestRemoveRefusesABlankOrFlagName(t *testing.T) {
 		}
 	})
 	t.Run("this machine", func(t *testing.T) {
-		m := newGrammarMachine(t, false)
+		m := newGrammarMachine(t)
 		plantLocalCodex(t, "worker@example.com", "worker@example.com")
 		for _, args := range cases {
 			if out, err := m.run("sr", args...); err == nil || err.Error() != "usage: sr remove <account>" {
@@ -117,7 +117,7 @@ func TestClaudeRemoveServerOnAnOlderBuildRemovesNothing(t *testing.T) {
 		{"two Codex emails contain the name", []string{"coworker@example.com", "worker@example.com"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			m := newGrammarMachine(t, true, "home")
+			m := newGrammarMachine(t, "home")
 			box := m.boxes["home"]
 			box.olderBuild = true
 			box.plant("work")
@@ -148,7 +148,7 @@ func TestClaudeRemoveServerOnAnOlderBuildRemovesNothing(t *testing.T) {
 // A name the server does not hold as a Claude account is a not-found, even
 // when a Codex email there contains it.
 func TestClaudeRemoveServerOfANameOnlyACodexEmailContains(t *testing.T) {
-	m := newGrammarMachine(t, true, "home")
+	m := newGrammarMachine(t, "home")
 	box := m.boxes["home"]
 	box.plantCodex(t, "worker@example.com", "worker@example.com")
 	out, err := m.run("sr", "claude", "remove", "work", "--server", "home")
@@ -198,7 +198,7 @@ func localCodexKeys(t *testing.T) []string {
 // answer "this command has no remote-safe implementation yet". This
 // machine's copy and the server's Claude account of the same name stay.
 func TestRemoveWithAServerSelectedRemovesTheCodexAccountThere(t *testing.T) {
-	m := newGrammarMachine(t, true, "home", "box2")
+	m := newGrammarMachine(t, "home", "box2")
 	home, box2 := m.boxes["home"], m.boxes["box2"]
 	home.plantCodex(t, "alice@example.com", "alice@example.com")
 	home.plantCodex(t, "codex-owner-2222", "bob@example.com")
@@ -247,7 +247,7 @@ func TestRemoveWithAServerSelectedRemovesTheCodexAccountThere(t *testing.T) {
 // A fragment is not a name on a server either, and an extra positional is a
 // usage error that sends nothing.
 func TestRemoveWithAServerSelectedTakesOnlyAWholeName(t *testing.T) {
-	m := newGrammarMachine(t, true, "home")
+	m := newGrammarMachine(t, "home")
 	home := m.boxes["home"]
 	home.plantCodex(t, "worker@example.com", "worker@example.com")
 
@@ -280,7 +280,7 @@ func TestRemoveWithAServerSelectedTakesOnlyAWholeName(t *testing.T) {
 // remove work` took worker@example.com there, and `sr remove
 // alice@example.com`, which the server does not hold, took malice@.
 func TestRemoveWithAServerSelectedOnAnOlderBuildRemovesNothing(t *testing.T) {
-	m := newGrammarMachine(t, true, "home")
+	m := newGrammarMachine(t, "home")
 	home := m.boxes["home"]
 	home.olderBuild = true
 	home.plantCodex(t, "worker@example.com", "worker@example.com")
@@ -310,39 +310,13 @@ func TestRemoveWithAServerSelectedOnAnOlderBuildRemovesNothing(t *testing.T) {
 	}
 }
 
-// Keyless (PATCHES 17), no server can be selected: SUBROUTER_CODEX_SERVER and
-// a servers.json are ignored, and `sr remove` removes from this machine.
-func TestRemoveOnAKeylessMachineStaysLocal(t *testing.T) {
-	m := newGrammarMachine(t, false)
-	box := startGrammarBox(t, "home")
-	boxesHere(t, config.Box{Name: "home", Address: box.URL, AdminToken: "t"})
-	t.Setenv("SUBROUTER_CODEX_SERVER", "home")
-	t.Setenv("SUBROUTER_CODEX_SERVER", "home")
-	box.plantCodex(t, "alice@example.com", "alice@example.com")
-	plantLocalCodex(t, "alice@example.com", "alice@example.com")
-
-	out, err := m.run("sr", "remove", "alice@example.com")
-	if err != nil || !strings.Contains(out, "Removed account: alice@example.com") {
-		t.Fatalf("keyless remove: %v\n%s", err, out)
-	}
-	if keys := localCodexKeys(t); len(keys) != 0 {
-		t.Fatalf("this machine still holds %v", keys)
-	}
-	if seen := box.seen(); len(seen) != 0 {
-		t.Fatalf("a keyless remove reached a server: %v", seen)
-	}
-	if strings.Contains(strings.ToLower(out), "server") {
-		t.Fatalf("a keyless remove named a server:\n%s", out)
-	}
-}
-
 // Local `sr remove` takes a whole name too: a stored key, an API key's label,
 // a login email or the name `sr list` prints, in any case. A fragment used to
 // delete the one record whose email contained it, without asking; now it
 // names the account it is part of and removes nothing (the reset precedent,
 // PATCHES §46.7).
 func TestRemoveTakesOnlyAWholeName(t *testing.T) {
-	m := newGrammarMachine(t, false)
+	m := newGrammarMachine(t)
 	plantLocalCodex(t, "worker@example.com", "worker@example.com")
 	plantLocalCodex(t, "alice@example.com", "alice@example.com")
 	plantLocalCodex(t, "malia@example.com", "malia@example.com")
@@ -412,7 +386,7 @@ func TestRemoveTakesOnlyAWholeName(t *testing.T) {
 // contract are tested together: the server holds a Claude profile "work" and
 // Codex logins worker@example.com and alice@example.com.
 func TestServerRemovalAgainstTheRealRoute(t *testing.T) {
-	m := newGrammarMachine(t, true, "home")
+	m := newGrammarMachine(t, "home")
 	root := t.TempDir()
 	codexStore := accounts.CodexStore{Dir: filepath.Join(root, "codex-accounts")}
 	claudeStore := agentclaude.Store{Dir: filepath.Join(root, "claude")}
@@ -503,7 +477,7 @@ func startRealRoute(t *testing.T, m *grammarMachine) (accounts.CodexStore, agent
 
 // A command without a box's name acts here. If only a box has the account, the answer says which.
 func TestARemovalNamesTheBoxThatHasTheAccount(t *testing.T) {
-	m := newGrammarMachine(t, true, "home")
+	m := newGrammarMachine(t, "home")
 	t.Setenv("SUBROUTER_CODEX_SERVER", "")
 	m.daemon.peerNames = []proxy.PeerAccountName{{Peer: "home", Provider: accounts.ProviderCodex, Name: "alice@example.com"}, {Peer: "home", Provider: accounts.ProviderClaude, Name: "work"}}
 	asks := func(when string, args ...string) {
@@ -529,7 +503,7 @@ func TestARemovalNamesTheBoxThatHasTheAccount(t *testing.T) {
 // its loose match.
 func TestClaudeRemoveTakesOnlyAWholeName(t *testing.T) {
 	t.Run("a blank name", func(t *testing.T) {
-		m := newGrammarMachine(t, false)
+		m := newGrammarMachine(t)
 		plantLocalClaudeProfile(t, "work")
 		for _, blank := range []string{"", "  "} {
 			if out, err := m.run("sr", "claude", "remove", blank); err == nil || err.Error() != "usage: sr claude remove <name>" {
@@ -539,7 +513,7 @@ func TestClaudeRemoveTakesOnlyAWholeName(t *testing.T) {
 		}
 	})
 	t.Run("a fragment", func(t *testing.T) {
-		m := newGrammarMachine(t, false)
+		m := newGrammarMachine(t)
 		plantLocalClaudeProfile(t, "work")
 		plantLocalClaudeProfile(t, "personal")
 		for _, tc := range []struct{ name, want string }{
@@ -570,7 +544,7 @@ func TestClaudeRemoveTakesOnlyAWholeName(t *testing.T) {
 // account but compares confirm as sent, so the padded name was refused with a
 // bare HTTP 400.
 func TestClaudeRemoveServerTrimsTheName(t *testing.T) {
-	m := newGrammarMachine(t, true, "home")
+	m := newGrammarMachine(t, "home")
 	_, claudeStore := startRealRoute(t, m)
 	if _, err := claudeStore.CreateProfile("work"); err != nil {
 		t.Fatal(err)
@@ -593,7 +567,7 @@ func TestClaudeRemoveServerTrimsTheName(t *testing.T) {
 // (PATCHES §136). It used to say the server had no Codex account of that name
 // and suggest removing one from this machine, though the server held it.
 func TestRemoveWithAServerSelectedSaysWhatTheServerHoldsUnderTheName(t *testing.T) {
-	m := newGrammarMachine(t, true, "home")
+	m := newGrammarMachine(t, "home")
 	codexStore, claudeStore := startRealRoute(t, m)
 	if _, err := claudeStore.CreateProfile("work"); err != nil {
 		t.Fatal(err)
@@ -648,7 +622,7 @@ func TestRemoveWithAServerSelectedSaysWhatTheServerHoldsUnderTheName(t *testing.
 func TestRetiredRemovalPointersNameTheRemovalForTheProviderTyped(t *testing.T) {
 	const bothForms = "use `sr claude remove %[1]s --server %[2]s` for a Claude account, or `SUBROUTER_CODEX_SERVER=%[2]s sr codex remove %[1]s` for a Codex account"
 	for _, tc := range []struct {
-		keyed bool
+		boxed bool
 		args  []string
 		want  string
 	}{
@@ -680,10 +654,10 @@ func TestRetiredRemovalPointersNameTheRemovalForTheProviderTyped(t *testing.T) {
 	} {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
 			boxes := []string{}
-			if tc.keyed {
+			if tc.boxed {
 				boxes = []string{"home", "box2"}
 			}
-			m := newGrammarMachine(t, tc.keyed, boxes...)
+			m := newGrammarMachine(t, boxes...)
 			plantLocalClaudeProfile(t, "work")
 			plantLocalCodex(t, "worker@example.com", "worker@example.com")
 			for _, box := range m.boxes {
@@ -715,7 +689,7 @@ func TestRetiredRemovalPointersNameTheRemovalForTheProviderTyped(t *testing.T) {
 // SUBROUTER_CODEX_SERVER naming the server, `sr codex remove <account>`
 // removes that server's Codex account and nothing else.
 func TestRetiredRemovalPointersCodexFormRemovesTheServersCodexAccount(t *testing.T) {
-	m := newGrammarMachine(t, true, "home", "box2")
+	m := newGrammarMachine(t, "home", "box2")
 	box2 := m.boxes["box2"]
 	box2.plant("worker@example.com")
 	box2.plantCodex(t, "worker@example.com", "worker@example.com")

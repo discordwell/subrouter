@@ -26,7 +26,7 @@ import (
 	"github.com/discordwell/subrouter/internal/tailnet"
 )
 
-// settingsHome is an empty machine for one row: its own home, no variable of any setting, and the key for boxes.
+// settingsHome is an empty machine for one row: its own home and no variable of any setting.
 func settingsHome(t *testing.T) (stateDir string) {
 	t.Helper()
 	sandboxHostConfig(t)
@@ -39,9 +39,6 @@ func settingsHome(t *testing.T) (stateDir string) {
 	stateDir = t.TempDir()
 	t.Setenv("SUBROUTER_STATE_DIR", stateDir)
 	t.Setenv("SUBROUTER_CLOUD_CONFIG", filepath.Join(stateDir, "cloud.json"))
-	putFile(t, filepath.Join(stateDir, "codex", remoteKeyFileName), strings.Repeat("k", 40))
-	resetRemoteGateCache()
-	t.Cleanup(resetRemoteGateCache)
 	return stateDir
 }
 
@@ -345,7 +342,6 @@ func TestNobodyBeginsAFileOverWhatTheServiceSays(t *testing.T) {
 					putFile(t, launchAgentPath(home, defaultDaemonLabel), strings.ReplaceAll(c.plist, "WORKER", filepath.Join(home, "worker-config.json")))
 				}
 				t.Setenv("SUBROUTER_STATE_DIR", stateDir)
-				unlockRemoteGateForTest(t)
 				return home, stateDir
 			}
 			sr := func(args ...string) func(string, string) error {

@@ -117,7 +117,6 @@ func TestSrBoxStatusReadsTheSweepCache(t *testing.T) {
 	t.Setenv("COLUMNS", "200")
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	unlockRemoteGateForTest(t)
 	store := accounts.DefaultCodexStore()
 	serverHTTP := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if got := req.Header.Get("Authorization"); got != "Bearer secret-token" {
@@ -195,7 +194,6 @@ func TestRemoteSingleAccountStatusReadsTheSweepCache(t *testing.T) {
 func TestSRAddUsesDefaultRemoteServer(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	unlockRemoteGateForTest(t)
 	store := accounts.DefaultCodexStore()
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		// The login reads the account list, with the admin token, to say
@@ -246,7 +244,6 @@ func TestSRAddUsesDefaultRemoteServer(t *testing.T) {
 func TestSRAddUsesExplicitRemoteServerWhileTeamStorageIsActive(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	unlockRemoteGateForTest(t)
 	t.Setenv("SUBROUTER_CODEX_SERVER", "gcp-staging")
 	cloudConfigPath := filepath.Join(t.TempDir(), "cloud.json")
 	t.Setenv("SUBROUTER_CLOUD_CONFIG", cloudConfigPath)
@@ -297,7 +294,6 @@ func TestSRAddUsesExplicitRemoteServerWhileTeamStorageIsActive(t *testing.T) {
 func TestSRListUsesDefaultRemoteServer(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	unlockRemoteGateForTest(t)
 	store := accounts.DefaultCodexStore()
 	serverHTTP := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if req.URL.Path != "/_subrouter/accounts" {
@@ -353,7 +349,6 @@ func TestSRListUsesDefaultRemoteServer(t *testing.T) {
 func TestSRPickFailsWhenDefaultRemoteServerLacksUsageStatus(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	unlockRemoteGateForTest(t)
 	store := accounts.DefaultCodexStore()
 	serverHTTP := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if req.URL.Path != "/_subrouter/usage-status" {
@@ -392,7 +387,6 @@ func TestSRServerEnvLocalKeepsCommandsLocal(t *testing.T) {
 		t.Fatal(err)
 	}
 	boxesHere(t, config.Box{Name: "team", Address: "http://100.64.0.1:31415", AdminToken: "box-token"})
-	t.Setenv("SUBROUTER_CODEX_SERVER", "team")
 
 	var out bytes.Buffer
 	runner := srRunner{
@@ -416,12 +410,10 @@ func TestSRServerEnvLocalKeepsCommandsLocal(t *testing.T) {
 func TestSRServerGenericEnvSelectsNamedServer(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	// `sr server` and SUBROUTER_SERVER exist only on a keyed machine (PATCHES 17).
-	unlockRemoteGateForTest(t)
 	t.Setenv("SUBROUTER_SERVER", "team")
 	t.Setenv("SUBROUTER_CODEX_SERVER", "local")
 	store := accounts.DefaultCodexStore()
-	boxesHere(t, config.Box{Name: "team", Address: "http://team.example:31415", AdminToken: "box-token"}, config.Box{Name: "other", Address: "http://other.example:31415", AdminToken: "box-token"})
+	boxesHere(t, config.Box{Name: "team", Address: "https://team.example:31415", AdminToken: "box-token"}, config.Box{Name: "other", Address: "https://other.example:31415", AdminToken: "box-token"})
 	t.Setenv("SUBROUTER_CODEX_SERVER", "other")
 
 	runner := srRunner{store: store}
@@ -437,7 +429,6 @@ func TestSRServerGenericEnvSelectsNamedServer(t *testing.T) {
 func TestSRSwitchDoesNotMutateLocalWhenDefaultRemoteServerSelected(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	unlockRemoteGateForTest(t)
 	store := accounts.DefaultCodexStore()
 	localAuth := testCodexAuth("local@example.com", "acct_local")
 	if err := accounts.WriteActiveCodexAuth(localAuth); err != nil {
@@ -569,7 +560,6 @@ func TestUsageRowsFromServerUsageStatusesPreservesProviderProbe(t *testing.T) {
 func TestSRServerLoginUploadsFreshAuthAndRestoresLocalChain(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	unlockRemoteGateForTest(t)
 	store := accounts.DefaultCodexStore()
 
 	oldLocal := testCodexAuth("bob@example.com", "acct_old_local")
@@ -759,7 +749,6 @@ func TestSRServerLoginRejectsUnexpectedEmailWithoutUpload(t *testing.T) {
 func TestSRServerLoginPreflightFailureDoesNotStartOAuth(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	unlockRemoteGateForTest(t)
 	store := accounts.DefaultCodexStore()
 
 	fake := &recordingSRCommandRunner{loginAuth: testCodexAuth("fresh@example.com", "fresh-refresh")}

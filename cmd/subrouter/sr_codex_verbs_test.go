@@ -163,8 +163,6 @@ func TestSRAddCodexChecksThePinBeforeSigningIn(t *testing.T) {
 func TestLocalSRAddCodexHonoursDeviceAuth(t *testing.T) {
 	for _, args := range [][]string{{"add", "codex", "--device-auth"}, {"codex", "add", "--device-auth"}} {
 		sandboxHostConfig(t)
-		resetRemoteGateCache()
-		t.Cleanup(resetRemoteGateCache)
 		fake := &recordingSRCommandRunner{loginAuth: testCodexAuth("fresh@example.com", "acct_fresh")}
 		var out bytes.Buffer
 		runner := srRunner{program: "sr", store: accounts.DefaultCodexStore(), in: strings.NewReader(""), out: &out, errOut: &out, cmd: fake}
@@ -191,8 +189,6 @@ func TestLocalSRAddCodexEmailPinsTheIdentity(t *testing.T) {
 	newLocalMachine := func(t *testing.T) (srRunner, *recordingSRCommandRunner) {
 		t.Helper()
 		sandboxHostConfig(t)
-		resetRemoteGateCache()
-		t.Cleanup(resetRemoteGateCache)
 		fake := &recordingSRCommandRunner{loginAuth: testCodexAuth("fresh@example.com", "acct_fresh")}
 		var out bytes.Buffer
 		return srRunner{program: "sr", store: accounts.DefaultCodexStore(), in: strings.NewReader(""), out: &out, errOut: &out, cmd: fake}, fake
@@ -261,9 +257,7 @@ func newCodexBoxMachine(t *testing.T, loginEmail string) (srRunner, *recordingSR
 	t.Helper()
 	sandboxHostConfig(t)
 	t.Setenv("SUBROUTER_CODEX_SERVER", "")
-	resetRemoteGateCache()
-	t.Cleanup(resetRemoteGateCache)
-	unlockRemoteGateForTest(t)
+	t.Setenv("SUBROUTER_STATE_DIR", t.TempDir())
 	store := accounts.DefaultCodexStore()
 	box := &recordingImportBox{}
 	box.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -287,74 +281,6 @@ func newCodexBoxMachine(t *testing.T, loginEmail string) (srRunner, *recordingSR
 		program: "sr", store: store, in: strings.NewReader(""), out: &out, errOut: &out,
 		cmd: fake, client: box.Client(),
 	}, fake, box
-}
-
-// `sr claude help` printed srClaudeHelp unfiltered, so a keyless machine was
-// told about "the default Subrouter server pool". And `sr claude push`, which
-// can only reach a server, must answer exactly as a typo does there.
-func TestClaudeHelpAndPushHideTheRemoteOnAKeylessMachine(t *testing.T) {
-	sandboxHostConfig(t)
-	resetRemoteGateCache()
-	t.Cleanup(resetRemoteGateCache)
-	if remoteUnlocked() {
-		t.Fatal("fixture should be keyless")
-	}
-	help := strings.ToLower(claudeHelpText())
-	for _, token := range []string{"server", "remote", "tenant", "cmux", "--server"} {
-		if strings.Contains(help, token) {
-			t.Errorf("keyless `sr claude help` names the remote via %q", token)
-		}
-	}
-	for _, token := range []string{"sr claude add", "sr claude list", "sr claude run"} {
-		if !strings.Contains(help, token) {
-			t.Errorf("keyless help lost %q, so this test proves nothing", token)
-		}
-	}
-
-	// A typo under `sr claude` is a profile LAUNCH, which health-checks -- and
-	// can start -- the real daemon on 127.0.0.1, so it is not driven here. What
-	// push must do is refuse without naming a remote or reaching one.
-	runner := srRunner{
-		program: "sr", in: strings.NewReader(""), out: &bytes.Buffer{}, errOut: &bytes.Buffer{},
-		client: &http.Client{Transport: boxOnlyTransport{t: t, allowed: map[string]bool{}}.pinnable()},
-	}
-	for _, verb := range []string{"push", "upload", "move"} {
-		err := runner.run(context.Background(), []string{"claude", verb, "main"})
-		if err == nil || !strings.Contains(err.Error(), "unknown command: sr claude "+verb) {
-			t.Errorf("keyless `sr claude %s` was not refused as unknown: %v", verb, err)
-			continue
-		}
-		lower := strings.ToLower(err.Error())
-		for _, token := range []string{"server", "remote", "tenant", "cmux"} {
-			if strings.Contains(lower, token) {
-				t.Errorf("keyless `sr claude %s` named the remote via %q: %v", verb, token, err)
-			}
-		}
-	}
-
-	// The verb itself, not just the helper: `sr claude help` is the symptom.
-	for _, verb := range []string{"help", "-h", "--help"} {
-		var out bytes.Buffer
-		verbRunner := srRunner{program: "sr", in: strings.NewReader(""), out: &out, errOut: &out}
-		if err := verbRunner.run(context.Background(), []string{"claude", verb}); err != nil {
-			t.Fatalf("sr claude %s: %v", verb, err)
-		}
-		printed := strings.ToLower(out.String())
-		if !strings.Contains(printed, "sr claude add") {
-			t.Fatalf("sr claude %s printed no help:\n%s", verb, out.String())
-		}
-		for _, token := range []string{"server", "remote", "tenant", "cmux"} {
-			if strings.Contains(printed, token) {
-				t.Errorf("keyless `sr claude %s` names the remote via %q", verb, token)
-			}
-		}
-	}
-
-	// Calibration: a keyed machine still documents push.
-	unlockRemoteGateForTest(t)
-	if !strings.Contains(claudeHelpText(), "sr claude push") {
-		t.Error("keyed help lost `sr claude push`")
-	}
 }
 
 // boxOnlyTransport refuses every host except the allowed ones, so a regression

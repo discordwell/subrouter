@@ -300,31 +300,12 @@ func cloudModeConfig() (broker.Config, error) {
 	if err != nil {
 		return broker.Config{}, err
 	}
-	// Locked machines resolve Local whatever cloud.json says. This matters more
-	// than it looks: EffectiveCredentialSource returns Legacy for an empty
-	// source that is not Ready(), and Legacy is the branch that routes commands
-	// at a remote. Without this, a stale or empty cloud.json would send work
-	// down paths whose commands are hidden -- a broken machine rather than a
-	// local one.
-	//
-	// LoadConfigRaw, not LoadConfig: a cloud.json left saying "hosted" fails
-	// validation ("requires a valid tenant key"), and returning that error would
-	// hand a locked machine a hard failure on every command over a setting it is
-	// no longer allowed to act on. Raw parses without validating and preserves
-	// LocalProxyToken, which is the same reason 5 reaches for it -- and no write
-	// happens here, so nothing can remint the token.
-	//
-	// Gated here, in the single loader every consumer already calls, rather than
-	// in broker: the broker package has no business knowing a key file exists.
-	if !remoteUnlocked() {
-		config, err := broker.LoadConfigRaw(path)
-		if err != nil {
-			return config, err
-		}
+	config, err := broker.LoadConfig(path)
+	// Where nobody chose, credentials stay on this machine, as `sr setup` has it. The old default asks a box first.
+	if err == nil && config.CredentialSource == "" && !config.Ready() && !knowsABox() {
 		config.CredentialSource = broker.CredentialSourceLocal
-		return config, nil
 	}
-	return broker.LoadConfig(path)
+	return config, err
 }
 
 // saveCredentialSource writes cloud.json, but begins none that would only say what a machine without one does anyway: a build
@@ -451,12 +432,6 @@ func resolveSetupCredentialSource(config broker.Config, storage string) (broker.
 		source, err := parseCredentialSource(storage, false)
 		if err != nil {
 			return source, err
-		}
-		// `setup` stays visible on a locked machine, so --storage is the one
-		// flag that could still name a destination off this machine. Refuse it
-		// with the parser's own vocabulary rather than mentioning a gate.
-		if !remoteUnlocked() && source != broker.CredentialSourceLocal {
-			return "", fmt.Errorf("unsupported credential storage %q", strings.TrimSpace(storage))
 		}
 		return source, nil
 	}

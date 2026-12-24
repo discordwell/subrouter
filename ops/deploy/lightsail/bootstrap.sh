@@ -326,8 +326,6 @@ cat <<EOF
 
 Put each token into a file of its own, and tell the laptop's daemon of the box.
 Turns go there from then on, and sr gives the box commands through that daemon.
-The laptop needs a remote.key (PATCHES §17). Without the key, sr answers
-'unknown account command "box"', as to a typo.
 
   sr box add $BOX_NAME --address '$PUBLIC_URL' \\
     --pin '$FINGERPRINT' \\

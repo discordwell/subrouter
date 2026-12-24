@@ -292,8 +292,8 @@ field() { awk -F "$TAB" -v k="$1" '$1 == k { print $2; exit }'; }
 # One refusal line per reason word of `subrouter standby --check`.
 refusal() {
     case "$1" in
-        remote_locked) echo "refusing: this machine's remote.key gate is locked for the state dir $5 (its codex/remote.key is missing, or refused as said above), so the stand-in would reach no box" ;;
         peers_file_missing) echo "refusing: there is no config.json with the boxes ($2); \`sr box add\` writes one" ;;
+        no_box) echo "refusing: config.json names no box with a token for turns, so the stand-in would reach nobody; \`sr box add\` writes one" ;;
         no_supervisor_reading) echo "refusing: no supervisor answered on $3; the stand-in works only beside a daemon run by \`subrouter supervise\`, so start or activate that first" ;;
         supervisor_without_marker) echo "refusing: the supervisor's status lacks claude_socket_waits_for_lock, so it would never take the socket back from a stand-in; restart the supervisor on a build that has it first (PATCHES §77.1)" ;;
         supervisor_keeps_no_socket) echo "refusing: the supervisor keeps no Claude socket now (claude_socket: $4), so the stand-in would never arm; serve the socket first" ;;
@@ -322,7 +322,7 @@ check_would_arm() {
         "disarmed "*)
             [ ! -s "$err" ] || sed 's/^/    /' "$err" >&2
             rm -f "$err"
-            die "$(refusal "${verdict#disarmed }" "$peers" "$control" "$word" "$state")" ;;
+            die "$(refusal "${verdict#disarmed }" "$peers" "$control" "$word")" ;;
         *) rm -f "$err"; die "refusing: \`standby --check\` answered '$verdict'" ;;
     esac
     rm -f "$err"

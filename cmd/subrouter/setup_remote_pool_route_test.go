@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -26,17 +27,10 @@ import (
 
 // remotePoolMachine is a scratch machine with no account of either kind and a
 // running daemon, given a peer when withPeer is set: the remote-only box's
-// shape. withKey decides whether remote.key is on it before the daemon reads
-// its file, which is the whole difference between a configured peer and an
-// armed one.
-func remotePoolMachine(t *testing.T, withKey, withPeer bool) {
+// shape.
+func remotePoolMachine(t *testing.T, withPeer bool) {
 	t.Helper()
 	sandboxHostConfig(t)
-	resetRemoteGateCache()
-	t.Cleanup(resetRemoteGateCache)
-	if withKey {
-		writeRemoteKey(t)
-	}
 
 	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -47,7 +41,7 @@ func remotePoolMachine(t *testing.T, withKey, withPeer bool) {
 	if withPeer {
 		putFile(t, config.PathIn(stateDir), `{"boxes":[{"name":"one","address":"`+peer.URL+`","token":"srk_peer"}]}`)
 	}
-	daemon := httptest.NewServer(proxy.Server{PeerSet: boxesForTurns(stateDir, t.Context(), "")}.Handler())
+	daemon := httptest.NewServer(proxy.Server{PeerSet: proxy.NewPeerSet(proxy.PeerSetConfig{StateDir: stateDir, Generation: t.Context(), Logger: slog.Default()})}.Handler())
 	t.Cleanup(daemon.Close)
 	t.Setenv("SUBROUTER_LOCAL_BASE_URL", daemon.URL+"/v1")
 	useLocalPeerView(t)
@@ -73,7 +67,7 @@ func planRemotePoolMachine(t *testing.T) setupPlan {
 // The bug: no local Claude account, a peer the daemon has armed, and setup
 // still refused to route Claude Code.
 func TestSetupRoutesClaudeThroughAnArmedRemotePool(t *testing.T) {
-	remotePoolMachine(t, true, true)
+	remotePoolMachine(t, true)
 	plan := planRemotePoolMachine(t)
 	item, _ := plan.find(actionConfigClaude)
 	if !plan.selected(actionConfigClaude) {
@@ -85,37 +79,20 @@ func TestSetupRoutesClaudeThroughAnArmedRemotePool(t *testing.T) {
 	}
 }
 
-// A box in the file without remote.key is not armed: the daemon
-// leaves it off (§17), so setup must still refuse, and must not name the
-// remote on a keyless machine.
-func TestSetupRefusesAPeerConfiguredWithoutTheRemoteKey(t *testing.T) {
-	remotePoolMachine(t, false, true)
+// With neither an account nor a box setup still refuses, and names no box (§17).
+func TestSetupRefusesAMachineWithoutAccountsAndNamesNoBox(t *testing.T) {
+	remotePoolMachine(t, false)
 	plan := planRemotePoolMachine(t)
 	item, _ := plan.find(actionConfigClaude)
 	if plan.selected(actionConfigClaude) {
-		t.Fatal("Claude Code was routed on a peer the daemon does not use (no remote.key)")
+		t.Fatal("Claude Code was routed with neither a local account nor an armed peer")
 	}
 	if !strings.Contains(item.Blocked, "waiting for a Claude account; run 'sr add', then re-run setup") {
 		t.Errorf("blocked reason = %q, want the account refusal", item.Blocked)
 	}
 	for _, word := range []string{"remote", "box", "peer"} {
 		if strings.Contains(item.Blocked, word) {
-			t.Errorf("a keyless machine's refusal names %q: %q", word, item.Blocked)
-		}
-	}
-}
-
-// With the key but no peer, the refusal stays, and names both ways out.
-func TestSetupRefusalNamesBothWaysOutOnAKeyedMachine(t *testing.T) {
-	remotePoolMachine(t, true, false)
-	plan := planRemotePoolMachine(t)
-	item, _ := plan.find(actionConfigClaude)
-	if plan.selected(actionConfigClaude) {
-		t.Fatal("Claude Code was routed with neither a local account nor an armed peer")
-	}
-	for _, want := range []string{"sr add", "sr box add", "re-run setup"} {
-		if !strings.Contains(item.Blocked, want) {
-			t.Errorf("blocked reason %q does not name %q", item.Blocked, want)
+			t.Errorf("the refusal names %q: %q", word, item.Blocked)
 		}
 	}
 }

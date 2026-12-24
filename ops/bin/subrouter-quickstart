@@ -21,10 +21,7 @@ Two shapes, same six phases:
               §3) does not apply: the pool is at the other end. The box's
               public listener is self-signed and pinned by --peer-fingerprint;
               a plain-http tailnet address needs no pin. It is `sr box add box`
-              with these three, so it needs no restart. It needs remote.key
-              first (subrouter-remote-key): without it the build ignores the
-              box, so phase 1 stops rather than install a daemon with no pool
-              at either end.
+              with these three, so it needs no restart.
 
 Both end with Claude Code talking to the daemon on 127.0.0.1, carrying the
 daemon's local proxy token in its settings.json. No token goes into your shell
@@ -63,6 +60,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import plistlib
 import re
 import shutil
 import stat
@@ -117,12 +115,13 @@ def sibling(name: str):
     return module
 
 
-# Where the daemon's gate reads remote.key, and whether it opens (PATCHES §17).
-remote_key = sibling("subrouter-remote-key")
 # How a backup goes back, link or file.
 unbrick = sibling("subrouter-unbrick")
-# The LaunchAgent, which subrouter-remote-key finds as deploy-laptop.sh does.
-PLIST = str(remote_key.PLIST)
+# The LaunchAgent, by deploy-laptop.sh's SUBROUTER_LABEL and SUBROUTER_PLIST.
+# The tests give it a label of their own, so no run of theirs names the live
+# job (PATCHES §76).
+LABEL = os.environ.get("SUBROUTER_LABEL") or "ai.manaflow.subrouter"
+PLIST = os.environ.get("SUBROUTER_PLIST") or os.path.expanduser(f"~/Library/LaunchAgents/{LABEL}.plist")
 
 
 class Stop(Exception):
@@ -188,9 +187,45 @@ def pool_size() -> int:
     return len(accounts) if isinstance(accounts, list) else 0
 
 
+def job() -> dict:
+    """The LaunchAgent's keys, or {} when there is none or it does not parse."""
+    try:
+        with open(PLIST, "rb") as handle:
+            data = plistlib.load(handle)
+    except Exception:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def supervised_flag(argv: list, flag: str) -> str:
+    """The value of a `supervise` job's flag, or "" for a plain serve."""
+    if "supervise" in argv and flag in argv[:-1]:
+        return str(argv[argv.index(flag) + 1])
+    return ""
+
+
+def daemon_env() -> dict:
+    """The environment the LaunchAgent's DAEMON runs with, not this shell's.
+
+    launchd hands the daemon only its plist's EnvironmentVariables, so an
+    export in this shell does not reach it, and a supervised job's worker gets
+    its --worker-config env over the plist's.
+    """
+    plist = job()
+    env = dict(plist.get("EnvironmentVariables") or {})
+    try:
+        with open(supervised_flag(plist.get("ProgramArguments") or [], "--worker-config")) as handle:
+            env.update(json.load(handle).get("env") or {})
+    except Exception:
+        pass
+    return env
+
+
 def settings() -> dict:
     """The daemon's config.json, or its last good copy while that is gone; {} without both."""
-    folder = remote_key.daemon_store(True)[0]
+    env = daemon_env()
+    home = str(env.get("HOME") or "").strip() or os.path.expanduser("~")
+    folder = str(env.get("SUBROUTER_STATE_DIR") or "").strip() or os.path.join(home, ".subrouter")
     for path in (os.path.join(folder, "config.json"), os.path.join(folder, "config.last-good.json")):
         try:
             with open(path) as handle:
@@ -343,7 +378,6 @@ def configure_peer(peer: dict, check: bool) -> None:
     if check:
         say(f"  would run: {' '.join(command)}")
         return
-    require_remote_key(plist_kept=True)
     result = run(command)
     if result.returncode != 0:
         raise Stop("the daemon does not take the box:\n  " + (result.stderr or result.stdout).strip())
@@ -392,27 +426,6 @@ def shell_exports() -> list[str]:
             if export_pattern.match(line):
                 found.append(f"{name}:{number}: {line.strip()}")
     return found
-
-
-def require_remote_key(plist_kept: bool) -> None:
-    """No turn goes to a box from a machine without remote.key (PATCHES §17, §40).
-
-    Checked in phase 1, before anything is built or installed, and again in
-    phase 3 against the plist that launchd has by then.
-    """
-    state, home = remote_key.daemon_store(plist_kept)
-    path = remote_key.key_path(state, home)
-    problem = remote_key.problem(path)
-    if problem is None:
-        say(f"  remote:  {path} present -- the peer can arm")
-        return
-    fix = remote_key.remedy(path, state, problem)
-    raise Stop(
-        f"--peer needs this machine to hold remote.key, and {path} is {problem}.\n"
-        "  Without it the daemon sends no turn to a box, so it would have an empty pool.\n"
-        "  Fix it where the daemon reads it, then re-run:\n"
-        f"    {fix}"
-    )
 
 
 def version_tuple(text: str, pattern: str = r"(\d+)\.(\d+)(?:\.(\d+))?") -> tuple[int, int, int] | None:
@@ -475,9 +488,6 @@ def preflight(check: bool, peer: dict | None = None) -> None:
         raise Stop("delete those export lines first -- they route everything that shell starts, "
                    "outlive a rollback, and win over settings.json for host-orchestrated launches")
     say("  shell:   clean")
-    if peer:
-        # Phase 3 keeps the LaunchAgent only if the daemon already answers.
-        require_remote_key(daemon_alive())
     read_settings()
     say(f"  clients: claude={'present' if os.path.exists(CLAUDE) else 'none'} "
         f"codex={'present' if os.path.exists(CODEX) else 'none'} (untouched until phase 6)")
@@ -517,8 +527,8 @@ def same_build(a: str, b: str) -> bool:
 def job_binary() -> str:
     """The binary the LaunchAgent runs: a plain serve's program, or a supervised
     job's --worker-bin, which is the one deploy-laptop.sh replaces (LAPTOP.md)."""
-    argv = remote_key.job().get("ProgramArguments") or []
-    return remote_key.supervised_flag(argv, "--worker-bin") or (str(argv[0]) if argv else "")
+    argv = job().get("ProgramArguments") or []
+    return supervised_flag(argv, "--worker-bin") or (str(argv[0]) if argv else "")
 
 
 def stale_daemon() -> str | None:
@@ -577,7 +587,7 @@ def install(check: bool, peer: dict | None) -> str | None:
 
 
 def accounts(check: bool, peer: bool) -> None:
-    """Phase 4. `peer` is --peer; a box that the daemon knows already is one too, on a machine that holds remote.key."""
+    """Phase 4. `peer` is --peer; a box that the daemon knows already is one too."""
     phase(4, "accounts")
     if check:
         say("  would report the pool size" + (" (empty is fine with a peer)" if peer else " and stop if it is empty"))
@@ -586,8 +596,7 @@ def accounts(check: bool, peer: bool) -> None:
     if count:
         say(f"  pool:    {count} local account(s)")
         return
-    key = remote_key.key_path(*remote_key.daemon_store(True))
-    if peer or remote_key.problem(key) is None and any(box.get("token") for box in settings().get("boxes") or []):
+    if peer or any(box.get("token") for box in settings().get("boxes") or []):
         # "Never point a client at an empty pool" (PATCHES §3) does not apply
         # here. The pool is at the other end of the peer link.
         say("  pool:    0 local accounts, which is fine: the peer is the pool")

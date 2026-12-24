@@ -1351,7 +1351,7 @@ func TestSRClaudeProxyUsesTheHostedPoolWithoutLocalProfile(t *testing.T) {
 // launchOnHosted has this machine's credentials stored with the hosted cmux at url, the one other place that a launch goes to.
 func launchOnHosted(t *testing.T, url string) {
 	t.Helper()
-	unlockRemoteGateForTest(t)
+	t.Setenv("SUBROUTER_STATE_DIR", t.TempDir())
 	path := filepath.Join(t.TempDir(), "cloud.json")
 	t.Setenv("SUBROUTER_CLOUD_CONFIG", path)
 	if err := broker.SaveConfig(path, broker.Config{Version: 1, BaseURL: "https://cmux.com", CredentialSource: broker.CredentialSourceHosted,

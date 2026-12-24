@@ -138,10 +138,6 @@ type setupPlanInput struct {
 	// separate stores, so one says nothing about the other.
 	LocalCodexAccounts  int
 	LocalClaudeAccounts int
-	// RemoteUnlocked is remoteUnlocked(), this machine's remote.key verdict
-	// (§17). Without the key nothing may name the remote, so a blocked item
-	// then offers only 'sr add'.
-	RemoteUnlocked bool
 	// ArmedRemotePeers is how many peers the running daemon has armed, as the
 	// daemon itself reports them (daemonArmedRemotePeers). A peer serves Claude
 	// Code as surely as a local Claude account does (PATCHES §3.1).
@@ -212,12 +208,6 @@ func clientConfigBlockedReason(in setupPlanInput, agent string, accountCount int
 	default:
 		if accountCount > 0 || (peerServes && in.ArmedRemotePeers > 0) {
 			return ""
-		}
-		if peerServes && in.RemoteUnlocked {
-			return fmt.Sprintf(
-				"waiting for a %s account or a box; run 'sr add' or 'sr box add', then re-run setup",
-				agent,
-			)
 		}
 		return fmt.Sprintf(
 			"waiting for a %s account; run 'sr add', then re-run setup",
@@ -994,8 +984,7 @@ func setupStdin() io.Reader {
 
 // daemonArmedRemotePeers is how many peers the running daemon has armed.
 //
-// It asks the daemon, which publishes its verdict -- behind its own
-// remote.key check -- as the peer list on PeersUsageStatusPath, the read
+// It asks the daemon, which publishes its verdict as the peer list on PeersUsageStatusPath, the read
 // `sr status` makes (§32). This counts that list rather than deriving a second
 // answer.
 // A peer counts whether or not the daemon's last read of it succeeded: armed
@@ -1048,12 +1037,10 @@ func planForSetup(ctx context.Context, store accounts.CodexStore, opts setupPlan
 		return setupPlan{}, err
 	}
 	localClaudeAccounts := len(claudeStore.ListProfiles())
-	// The daemon is asked only where its answer can change the plan: a keyed
-	// machine (§17; a keyless one never names the remote, let alone dials it)
+	// The daemon is asked only where its answer can change the plan: a machine
 	// whose local Claude pool is empty.
-	remote := remoteUnlocked()
 	armedPeers := 0
-	if remote && localClaudeAccounts == 0 {
+	if localClaudeAccounts == 0 {
 		armedPeers = daemonArmedRemotePeers(ctx, store)
 	}
 
@@ -1073,7 +1060,6 @@ func planForSetup(ctx context.Context, store accounts.CodexStore, opts setupPlan
 		ClaudeMissing:           claudeMissing,
 		LocalCodexAccounts:      localCodexAccounts,
 		LocalClaudeAccounts:     localClaudeAccounts,
-		RemoteUnlocked:          remote,
 		ArmedRemotePeers:        armedPeers,
 		TeamModeReady:           teamReady,
 		CredentialSource:        opts.credentialSource,

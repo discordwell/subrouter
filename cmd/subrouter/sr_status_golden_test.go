@@ -27,7 +27,7 @@ func runSRStatusAgainstFixture(t *testing.T, args []string, fixturePaths ...stri
 	if columns != "" {
 		t.Setenv("COLUMNS", columns)
 	}
-	unlockRemoteGateForTest(t)
+	t.Setenv("SUBROUTER_STATE_DIR", t.TempDir())
 	(&daemonPages{own: plotJSON("[]"), boxes: plotPeersBody(t, recordedBox(t, append(fixturePaths, srStatusUsageFixture)[0]))}).serve(t)
 	err := runner.run(t.Context(), args)
 	return out.String(), err

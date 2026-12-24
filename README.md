@@ -48,7 +48,7 @@ This fork has no `sr update` or `sr rollback`, no `sr doctor` version check, and
 (`sr __complete`), so it stays in step with the build you run. It completes
 the commands, the Claude and Codex verbs, Claude profile names, Codex accounts
 by their login email, and the add options. Server names, `--server` and the
-account names a server holds appear only on a machine with `remote.key`, and
+account names a server holds appear only on a machine that knows a box, and
 those account names only when this machine's daemon peers with that server and
 runs a build that publishes them.
 
@@ -653,7 +653,7 @@ rotates the token, and the second holder dies): `sr claude login`/`addr` never
 copy, `sr claude push` on such a profile MOVES it, and `sr claude move` is the
 explicit move. A setup token is still copied. See `ops/PATCHES.md` §22.
 
-On a machine with `remote.key`, `sr claude login`/`addr` moves the new login to
+On a machine that knows a box, `sr claude login`/`addr` moves the new login to
 the one box that already holds a Claude account of that name, as
 `sr claude move <profile> <server>` would. A dead copy there counts, so this is
 how a server's account is signed in again from this machine. When two or more
@@ -667,7 +667,7 @@ With two or more, they send nothing and print the command for each. See
 
 `sr claude addr`, `sr claude login` and `sr claude add` with a name that would
 make a NEW profile ask first when the name is one character from an existing
-Claude account, this machine's or, with `remote.key`, a configured server's:
+Claude account, this machine's or a box's:
 
 ```text
 "alce@example.com" is one character from "alice@example.com", a Claude account on server box2.

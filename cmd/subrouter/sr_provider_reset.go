@@ -37,6 +37,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -45,6 +46,7 @@ import (
 	"github.com/discordwell/subrouter/internal/accounts"
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 	"github.com/discordwell/subrouter/internal/proxy"
+	"github.com/discordwell/subrouter/internal/storepath"
 	"github.com/discordwell/subrouter/selectacct"
 )
 
@@ -82,7 +84,7 @@ func providerResetCommand(provider accounts.Provider) string {
 
 func providerResetUsage(provider accounts.Provider) string {
 	flags := " [--expiring] [--yes]"
-	if remoteUnlocked() {
+	if knowsABox() {
 		flags = " [--server <name>]" + flags
 	}
 	return "usage: " + providerResetCommand(provider) + " <name|email>" + flags
@@ -98,8 +100,6 @@ func parseProviderResetArgs(provider accounts.Provider, args []string) (provider
 		switch {
 		case arg == "-h" || arg == "--help" || arg == "help":
 			return opts, flagHelpError(providerResetUsage(provider))
-		case (arg == "--server" || strings.HasPrefix(arg, "--server=")) && !remoteUnlocked():
-			return opts, errors.New("unknown flag: --server")
 		case arg == "--server":
 			if i+1 >= len(args) || strings.HasPrefix(args[i+1], "-") || strings.TrimSpace(args[i+1]) == "" {
 				return opts, fmt.Errorf("--server needs a value\n%s", providerResetUsage(provider))
@@ -244,7 +244,7 @@ func (r srRunner) findResetHolder(ctx context.Context, opts providerResetOptions
 	}
 
 	pickServer, retryLocal := "--server <name>", " (or pass --server local)"
-	if !remoteUnlocked() {
+	if !knowsABox() {
 		pickServer, retryLocal = "the command on the machine that holds it", ""
 	}
 	var notes, known []string
@@ -270,9 +270,12 @@ func (r srRunner) findResetHolder(ctx context.Context, opts providerResetOptions
 		known = append(known, resetRowNames(statuses, opts.provider)...)
 	}
 
-	servers, err := r.boxes(ctx)
-	if err != nil {
-		notes = append(notes, err.Error())
+	var servers []srServerConfig
+	if filepath.Clean(daemonFolder()) == filepath.Clean(storepath.StateDir()) { // else it is a service's, as on a box, where a claim (sudo sr) is meant for that box
+		var err error
+		if servers, err = r.boxes(ctx); err != nil {
+			notes = append(notes, err.Error())
+		}
 	}
 	var holders []resetHolder
 	for _, server := range servers {

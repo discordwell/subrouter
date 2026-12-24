@@ -38,7 +38,7 @@ func (r srRunner) first(ctx context.Context, provider accounts.Provider, args []
 	off := flags.Bool("off", false, "take it back")
 	asJSON := flags.Bool("json", false, "print the account as JSON")
 	server := new(string)
-	if remoteUnlocked() {
+	if knowsABox() {
 		server = flags.String("server", "", "the server that has it, where two have the name")
 	}
 	names, err := parseFlagsAnywhere(flags, args)

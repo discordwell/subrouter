@@ -133,7 +133,7 @@ func TestWhereACodexLaunchGoes(t *testing.T) {
 func TestATeamLaunchGoesNowhereElse(t *testing.T) {
 	saveReadyCloudConfig(t)
 	t.Setenv("SUBROUTER_CODEX_BASE_URL", "https://remote.example/v1")
-	unlockRemoteGateForTest(t)
+	t.Setenv("SUBROUTER_STATE_DIR", t.TempDir())
 
 	if _, _, err := codexTarget(nil); err == nil ||
 		!strings.Contains(err.Error(), "team credentials") {
@@ -159,7 +159,6 @@ func TestTheMachinesTokenGoesToItsOwnDaemonAlone(t *testing.T) {
 
 func TestStorageLocalUsesLocalAccountsInsteadOfCloudOrLegacyRemote(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	unlockRemoteGateForTest(t)
 	path := filepath.Join(t.TempDir(), "cloud.json")
 	t.Setenv("SUBROUTER_CLOUD_CONFIG", path)
 	if err := broker.SaveConfig(path, broker.Config{
@@ -215,7 +214,6 @@ func TestStorageLocalUsesLocalAccountsInsteadOfCloudOrLegacyRemote(t *testing.T)
 
 func TestRecoveryCommandsSurviveMalformedCloudConfig(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	unlockRemoteGateForTest(t)
 	configPath := filepath.Join(t.TempDir(), "cloud.json")
 	if err := os.WriteFile(configPath, []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
@@ -223,6 +221,8 @@ func TestRecoveryCommandsSurviveMalformedCloudConfig(t *testing.T) {
 	t.Setenv("SUBROUTER_CLOUD_CONFIG", configPath)
 	local := healthServer(t, http.StatusOK)
 	t.Setenv("SUBROUTER_LOCAL_BASE_URL", local.URL+"/v1")
+
+	boxesHere(t, config.Box{Name: "one", Address: "https://box.example.com", AdminToken: "t"}) // without one, help names no login (PATCHES §17)
 
 	store := accounts.CodexStore{Dir: t.TempDir()}
 	var out bytes.Buffer

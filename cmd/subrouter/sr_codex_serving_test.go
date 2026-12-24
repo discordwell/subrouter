@@ -37,8 +37,6 @@ func newCodexServingMachine(t *testing.T) codexServingMachine {
 	t.Setenv("SUBROUTER_LOCAL_BASE_URL", "http://127.0.0.1:1")
 	t.Setenv("COLUMNS", "200")
 	t.Setenv("NO_COLOR", "1")
-	resetRemoteGateCache()
-	t.Cleanup(resetRemoteGateCache)
 	m := codexServingMachine{store: accounts.CodexStore{Dir: filepath.Join(root, "state", "codex", "accounts")}}
 	m.save(t, "alice@example.com", "acct_alice", accounts.CodexOAuthOriginIsolatedServerLogin)
 	bob := m.save(t, "bob@example.com", "acct_bob", accounts.CodexOAuthOriginInteractiveImport)
@@ -292,7 +290,7 @@ func TestSRStatusOneNamesWhyItsCodexAccountDoesNotServe(t *testing.T) {
 // that prompts for a provider and names no account.
 func TestCodexErrorFootnoteNamesTheAddThatRepairsTheRow(t *testing.T) {
 	t.Setenv("COLUMNS", "200")
-	unlockRemoteGateForTest(t)
+	t.Setenv("SUBROUTER_STATE_DIR", t.TempDir())
 	expired := errors.New("usage fetch failed: 401 Unauthorized")
 	server := usageRowsFromServerUsageStatuses([]remoteServerUsageStatus{{
 		ID: "codex-owner-1a2b", Email: "codex-owner-1a2b", Label: "dana@example.com",
@@ -319,24 +317,5 @@ func TestCodexErrorFootnoteNamesTheAddThatRepairsTheRow(t *testing.T) {
 	}
 	if strings.Contains(text, "re-add with: sr add)") || strings.Contains(text, "cx add)") {
 		t.Errorf("a footnote still names the bare add:\n%s", text)
-	}
-}
-
-// A machine without remote.key names no server (PATCHES §17), not even in a
-// footnote's repair.
-func TestCodexErrorFootnoteNamesNoServerOnAKeylessMachine(t *testing.T) {
-	t.Setenv("COLUMNS", "200")
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("SUBROUTER_STATE_DIR", t.TempDir())
-	resetRemoteGateCache()
-	t.Cleanup(resetRemoteGateCache)
-	rows := usageRowsFromServerUsageStatuses([]remoteServerUsageStatus{{
-		ID: "codex-owner-1a2b", Email: "codex-owner-1a2b", Label: "dana@example.com",
-		Provider: accounts.ProviderCodex, AuthMode: accounts.AuthModeOAuth, Error: "usage fetch failed: 401 Unauthorized",
-	}})
-	var out bytes.Buffer
-	displayUsageRows(&out, "sr", rows, false)
-	if text := out.String(); strings.Contains(text, "server") || !strings.Contains(text, "(re-add with: sr codex add dana@example.com)") {
-		t.Fatalf("keyless footnote:\n%s", text)
 	}
 }

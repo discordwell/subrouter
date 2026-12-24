@@ -265,7 +265,7 @@ func TestMoveNeverLosesTheChainToARefresh(t *testing.T) {
 		{name: "rotation in flight at the removal", inFlight: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			m := newGrammarMachine(t, true, "home")
+			m := newGrammarMachine(t, "home")
 			m.addOAuthProfile("work")
 			endpoint := newFakeClaudeTokenEndpoint()
 			if tc.inFlight {
@@ -338,7 +338,7 @@ func writeCredentialAsClaudeCode(t *testing.T, name, access, refresh string, exp
 // off -- Claude Code refreshing the chain itself -- is kept here, and the
 // box's copy, whose refresh token that refresh spent, is deleted.
 func TestMoveKeepsACredentialReplacedDuringItAndDeletesTheServersCopy(t *testing.T) {
-	m := newGrammarMachine(t, true, "home")
+	m := newGrammarMachine(t, "home")
 	m.addOAuthProfile("work")
 	endpoint := newFakeClaudeTokenEndpoint()
 	box := m.boxes["home"]
@@ -370,7 +370,7 @@ func TestMoveKeepsACredentialReplacedDuringItAndDeletesTheServersCopy(t *testing
 // copy here. It used to find its login on the box by name, and remove the live
 // copy.
 func TestTheDeleteOfAReplacedCopyTakesNoCodexAccount(t *testing.T) {
-	m := newGrammarMachine(t, true, "home")
+	m := newGrammarMachine(t, "home")
 	m.addOAuthProfile("work")
 	endpoint := newFakeClaudeTokenEndpoint()
 	box := m.boxes["home"]
@@ -408,7 +408,7 @@ func TestTheDeleteOfAReplacedCopyTakesNoCodexAccount(t *testing.T) {
 // refresh lock and waits for the transaction, and the move's removal runs out of
 // time with the chain in both places.
 func TestMoveTakesTheTransactionBeforeTheRefreshLock(t *testing.T) {
-	m := newGrammarMachine(t, true, "home")
+	m := newGrammarMachine(t, "home")
 	m.addOAuthProfile("work")
 	// Inside the minute before expiry: a status read refreshes it.
 	writeCredentialAsClaudeCode(t, "work", "sk-ant-oat01-oauth-access", "sk-ant-ort01-oauth-refresh", time.Now().Add(30*time.Second))

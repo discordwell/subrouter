@@ -152,6 +152,9 @@ func removeTarget(program string, args []string) (string, error) {
 
 // onABox ends the answer to a name that nothing here has: a box may have it, and a command without a box's name acts here.
 func onABox(provider accounts.Provider, name string) string {
+	if !knowsABox() {
+		return ""
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), completionDaemonBudget)
 	defer cancel()
 	for _, account := range peerAccountNames(ctx) {

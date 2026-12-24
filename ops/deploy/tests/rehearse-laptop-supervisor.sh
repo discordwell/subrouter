@@ -150,7 +150,6 @@ run_killed() { # name <the detached log line to kill at> command...
 }
 
 echo "== setup: scratch job $JOB on $ADDR, sockets in $SOCKS =="
-head -c 32 /dev/urandom | base64 > "$H/.subrouter/codex/remote.key"; chmod 600 "$H/.subrouter/codex/remote.key"
 "$PY" -I "$HERE/rehearsal.py" peer "$PEER_PORT" "$RES/peer.log" > "$LOGS/peer.out" 2>&1 &
 PEER_PID=$!
 cp "$A" "$H/bin/subrouter" && codesign -s - -f -i subrouter "$H/bin/subrouter" 2>/dev/null

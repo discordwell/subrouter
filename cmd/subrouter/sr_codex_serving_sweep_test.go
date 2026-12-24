@@ -28,11 +28,9 @@ func tableRowNaming(t *testing.T, text, account string) string {
 	return ""
 }
 
-// On a machine holding remote.key, a server's API-key row is repaired on
-// that server, as its OAuth and Claude rows are: the footnote says so
-// (PATCHES §136). It named add-key with no place, a command that adds the
-// key to this machine. A machine without remote.key names no server
-// (PATCHES §17).
+// A server's API-key row is repaired on that server, as its OAuth and Claude
+// rows are: the footnote says so (PATCHES §136). It named add-key with no
+// place, a command that adds the key to this machine.
 func TestServerAPIKeyFootnoteSaysOnThatServer(t *testing.T) {
 	t.Setenv("COLUMNS", "200")
 	statuses := []remoteServerUsageStatus{
@@ -48,29 +46,15 @@ func TestServerAPIKeyFootnoteSaysOnThatServer(t *testing.T) {
 		return out.String()
 	}
 
-	t.Run("keyed machine", func(t *testing.T) {
-		unlockRemoteGateForTest(t)
-		text := footnotes(t)
-		for _, want := range []string{
-			"team (api key) [codex]: usage fetch failed: 401 Unauthorized (re-add on that server with: cx add-key)",
-			"(re-add on that server with: cx add-key --provider kimi)",
-		} {
-			if !strings.Contains(text, want) {
-				t.Errorf("footnotes are missing %q:\n%s", want, text)
-			}
+	text := footnotes(t)
+	for _, want := range []string{
+		"team (api key) [codex]: usage fetch failed: 401 Unauthorized (re-add on that server with: cx add-key)",
+		"(re-add on that server with: cx add-key --provider kimi)",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("footnotes are missing %q:\n%s", want, text)
 		}
-	})
-	t.Run("keyless machine", func(t *testing.T) {
-		t.Setenv("HOME", t.TempDir())
-		t.Setenv("SUBROUTER_STATE_DIR", t.TempDir())
-		resetRemoteGateCache()
-		t.Cleanup(resetRemoteGateCache)
-		text := footnotes(t)
-		if strings.Contains(text, "server") || !strings.Contains(text, "(re-add with: cx add-key)") ||
-			!strings.Contains(text, "(re-add with: cx add-key --provider kimi)") {
-			t.Fatalf("keyless footnotes:\n%s", text)
-		}
-	})
+	}
 }
 
 // A not-serving line names its account exactly as the account's table row

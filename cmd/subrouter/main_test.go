@@ -587,7 +587,6 @@ func TestSRAccountsAliasUsesTheSelectedTeamVault(t *testing.T) {
 	defer server.Close()
 
 	t.Setenv("SUBROUTER_STATE_DIR", t.TempDir())
-	unlockRemoteGateForTest(t)
 	// sr initializes the local Codex store before dispatching the hosted alias.
 	// Keep its legacy migration away from the developer's real HOME.
 	t.Setenv("HOME", t.TempDir())

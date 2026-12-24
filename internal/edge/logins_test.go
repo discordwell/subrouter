@@ -258,6 +258,10 @@ func (m *Machine) states() string {
 // disturb lets things happen while a command and those after it run, at some of the packets that it sends to a box and at
 // some of its connections over the tailnet. A nil draw ends that.
 func (l *Lab) disturb(draw *rand.Rand, mac *Machine, boxes []*Machine, a *Account) {
+	dir := ""
+	if draw != nil {
+		dir = mac.folder(a) // asks the machine, over this network
+	}
 	l.net.mu.Lock()
 	defer l.net.mu.Unlock()
 	if draw == nil {
@@ -273,7 +277,7 @@ func (l *Lab) disturb(draw *rand.Rand, mac *Machine, boxes []*Machine, a *Accoun
 		happens[1+draw.IntN(70)] = draw.IntN(7)
 		answers[1+draw.IntN(16)] = []string{"slowly", "never", "with an error"}[draw.IntN(3)]
 	}
-	box, long, dir := boxes[draw.IntN(len(boxes))], time.Duration(5+draw.IntN(120))*time.Second, mac.folder(a)
+	box, long := boxes[draw.IntN(len(boxes))], time.Duration(5+draw.IntN(120))*time.Second
 	l.net.passes = func(from int32, to string) bool {
 		if from != mac.id || slices.Contains(providers, to) {
 			return true

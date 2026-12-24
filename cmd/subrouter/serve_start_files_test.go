@@ -56,7 +56,6 @@ var startFiles = []startFile{
 	{path: "state/config.last-good.json"},
 	{path: "state/tenants.json", whole: `{"tenants":[]}`},
 	{path: "state/grok/oauth.json", whole: `{"access_token":"a","refresh_token":"b"}`, kept: true},
-	{path: "state/codex/remote.key", whole: "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk"},
 	{path: ".codex/auth.json", whole: `{"auth_mode":"chatgpt","tokens":{"access_token":"x","refresh_token":"y","id_token":"z"}}`},
 
 	// What the daemon keeps for itself. It is read again, or its loss is a

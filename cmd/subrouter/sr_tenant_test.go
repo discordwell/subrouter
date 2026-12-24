@@ -228,7 +228,6 @@ func TestWriteClaudeProxyEnvTenantKeySetsAuthToken(t *testing.T) {
 func TestSRTenantLocalCreateListRevoke(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	unlockRemoteGateForTest(t)
 	stateDir := filepath.Join(home, ".subrouter")
 	t.Setenv("SUBROUTER_STATE_DIR", stateDir)
 	store := accounts.CodexStore{Dir: filepath.Join(stateDir, "codex", "accounts")}
@@ -268,7 +267,7 @@ func TestSRTenantLocalCreateListRevoke(t *testing.T) {
 
 // A box has these routes at its private address alone, and a command comes to its public one.
 func TestTenantsAndCreditsAreForTheBoxItself(t *testing.T) {
-	m := newGrammarMachine(t, true, "home")
+	m := newGrammarMachine(t, "home")
 	for _, args := range [][]string{{"tenant", "list"}, {"tenant", "create", "acme", "--server", "home"}, {"tenant", "key", "create", "acme"}, {"key-credit"}, {"key-credit", "set", "main", "--amount", "5"}} {
 		if out, err := m.run("sr", args...); err == nil || !strings.Contains(err.Error(), "only on the machine itself, so nothing was sent") {
 			t.Errorf("sr %v: %v\n%s", args, err, out)

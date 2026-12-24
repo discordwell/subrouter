@@ -311,7 +311,7 @@ func assertLoggedOutConfig(t *testing.T, path string) {
 func TestHostedClaudeUploadGuidanceNamesHostedCMUX(t *testing.T) {
 	configPath := filepath.Join(t.TempDir(), "cloud.json")
 	t.Setenv("SUBROUTER_CLOUD_CONFIG", configPath)
-	unlockRemoteGateForTest(t)
+	t.Setenv("SUBROUTER_STATE_DIR", t.TempDir())
 	saveHostedTestConfig(t, configPath, broker.Config{})
 	runner := srRunner{
 		program: "sr", store: accounts.CodexStore{Dir: t.TempDir()},

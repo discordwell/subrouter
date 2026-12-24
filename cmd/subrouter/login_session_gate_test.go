@@ -21,7 +21,6 @@ import (
 	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
 	"github.com/discordwell/subrouter/internal/broker"
 	"github.com/discordwell/subrouter/internal/config"
-	"github.com/discordwell/subrouter/internal/storepath"
 )
 
 // PATCHES §47: the gate's allow list, verb by verb. A verb missing from both
@@ -94,7 +93,6 @@ var (
 
 func TestEndedSessionAllowList(t *testing.T) {
 	sandboxHostConfig(t)
-	unlockRemoteGate(t)
 	for _, args := range endedSessionAllowed {
 		if !srVerbAllowedInEndedSession(args) {
 			t.Errorf("sr %s is refused; it only prints or hands the work to a daemon", strings.Join(args, " "))
@@ -237,7 +235,6 @@ func TestHealthSendsNoTLSFromAnEndedSession(t *testing.T) {
 // reason it needs no Keychain, TLS or launchd in login_session_gate.go.
 func TestEveryDirectVerbIsClassifiedForAnEndedSession(t *testing.T) {
 	sandboxHostConfig(t)
-	unlockRemoteGate(t)
 	allowedBare := map[string]bool{
 		"status": true, "plot": true, "list": true, "ls": true, "trace": true, "breadcrumbs": true, "why": true, "doctor": true, "config": true,
 		"box": true, "boxes": true, "daemon": true,
@@ -339,22 +336,6 @@ func TestAUsableSessionRunsWhatTheGateRefuses(t *testing.T) {
 	}
 }
 
-// On a keyless machine a remote verb is answered as a typo (PATCHES 17), and
-// the login-session gate must not name it either.
-func TestEndedSessionGateNamesNoRemoteVerbOnAKeylessMachine(t *testing.T) {
-	sandboxHostConfig(t)
-	resetRemoteGateCache()
-	t.Cleanup(resetRemoteGateCache)
-	t.Setenv("PATH", t.TempDir())
-	endedLoginSession(t, endedSupersetSession())
-	for _, args := range [][]string{{"box", "add", "home"}, {"storage", "local"}} {
-		err := runForProgram("sr", args)
-		if err == nil || err.Error() != unknownRemoteCommandError(args[0]).Error() {
-			t.Errorf("keyless sr %s in an ended session: %v, want exactly %v", strings.Join(args, " "), err, unknownRemoteCommandError(args[0]))
-		}
-	}
-}
-
 // Every sentence of the refusal must be true in the case it prints in
 // (PATCHES §47). These pin each case's own words and the words it must not
 // carry.
@@ -436,7 +417,6 @@ func TestTheRefusalSaysWhatHappenedAndWhatToDo(t *testing.T) {
 	// never reaches the daemon view: the refusal must not send the user there.
 	t.Run("team credential storage", func(t *testing.T) {
 		sandboxHostConfig(t)
-		unlockRemoteGate(t)
 		endedLoginSession(t, endedSupersetSession())
 		allowNothing := func([]string) bool { return false }
 		local := refuseInUnusableLoginSession("sr", []string{"pick"}, allowNothing)
@@ -578,13 +558,11 @@ func TestDoctorSaysFailFirstInAnEndedSession(t *testing.T) {
 }
 
 // seedEndedSessionHome is a sandboxed HOME holding what the refused verbs
-// would change: a Codex account, two Claude profiles, a box and the
-// remote key (so the remote verbs reach the gate rather than being answered as
-// typos). PATH is empty, and the local daemon address is a closed port.
+// would change: a Codex account, two Claude profiles and a box.
+// PATH is empty, and the local daemon address is a closed port.
 func seedEndedSessionHome(t *testing.T) string {
 	t.Helper()
 	home := sandboxHostConfig(t)
-	unlockRemoteGate(t)
 	t.Setenv("PATH", t.TempDir())
 	t.Setenv("SUBROUTER_LOCAL_BASE_URL", "http://127.0.0.1:1/v1")
 	t.Setenv("SUBROUTER_CODEX_SERVER", "")
@@ -605,22 +583,6 @@ func seedEndedSessionHome(t *testing.T) string {
 	}
 	boxesHere(t, config.Box{Name: "box", Address: "http://100.64.0.9:31415", AdminToken: "t"})
 	return home
-}
-
-func unlockRemoteGate(t *testing.T) {
-	t.Helper()
-	dir := storepath.CodexDir()
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "remote.key"), []byte(strings.Repeat("k", 32)), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	resetRemoteGateCache()
-	t.Cleanup(resetRemoteGateCache)
-	if !remoteUnlocked() {
-		t.Fatal("fixture failed to unlock the remote gate")
-	}
 }
 
 // snapshotTree is every path under root with its mode and bytes.

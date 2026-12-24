@@ -61,19 +61,17 @@ func (w *localResetWham) client() *http.Client {
 	})}
 }
 
-// localResetRunner is a keyless scratch machine (no remote, so reset runs in
+// localResetRunner is a scratch machine without a box (so reset runs in
 // local mode) holding one stored Codex OAuth account.
 func localResetRunner(t *testing.T, email string, wham *localResetWham) (srRunner, *bytes.Buffer) {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
-	// The store, the remote gate and the server list all honour
-	// SUBROUTER_STATE_DIR before HOME: left inherited, SaveStored below would
-	// write into a real pool and a real remote.key could route --gto to a box.
+	// The store and config.json go by SUBROUTER_STATE_DIR before HOME: left
+	// inherited, SaveStored below would write into a real pool and a real box
+	// could get the --gto.
 	t.Setenv("SUBROUTER_STATE_DIR", t.TempDir())
 	t.Setenv("SUBROUTER_SERVER", "")
 	t.Setenv("SUBROUTER_CODEX_SERVER", "")
-	resetRemoteGateCache()
-	t.Cleanup(resetRemoteGateCache)
 	store := accounts.DefaultCodexStore()
 	if err := store.SaveStored(accounts.StoredCodexAccount{
 		Email:   email,

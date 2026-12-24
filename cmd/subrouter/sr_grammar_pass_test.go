@@ -313,18 +313,12 @@ type grammarMachine struct {
 	verified  *[]string
 }
 
-// newGrammarMachine builds a sandboxed machine. keyed gives it the remote key
-// (PATCHES 17); boxNames become boxes that its daemon knows, the first the one
-// that the environment names. With a key, boxes and no cloud.json the
-// credential source is Legacy -- the owner's laptop.
-func newGrammarMachine(t *testing.T, keyed bool, boxNames ...string) *grammarMachine {
+// newGrammarMachine builds a sandboxed machine. boxNames become boxes that its
+// daemon knows, the first the one that the environment names. With boxes and
+// no cloud.json the credential source is Legacy -- the owner's laptop.
+func newGrammarMachine(t *testing.T, boxNames ...string) *grammarMachine {
 	t.Helper()
 	home := sandboxHostConfig(t)
-	resetRemoteGateCache()
-	t.Cleanup(resetRemoteGateCache)
-	if keyed {
-		unlockRemoteGateForTest(t)
-	}
 	for _, name := range []string{"SUBROUTER_CODEX_SERVER", "SUBROUTER_SERVER", "SUBROUTER_CODEX_BIN"} {
 		t.Setenv(name, "")
 	}
@@ -362,13 +356,13 @@ func newGrammarMachine(t *testing.T, keyed bool, boxNames ...string) *grammarMac
 		m.knowsItsBoxes(t, boxNames...)
 		t.Setenv("SUBROUTER_CODEX_SERVER", boxNames[0])
 	}
-	want := broker.CredentialSourceLocal
-	if keyed && len(boxNames) > 0 {
-		want = broker.CredentialSourceLegacy
-	}
 	config, err := cloudModeConfig()
 	if err != nil {
 		t.Fatal(err)
+	}
+	want := broker.CredentialSourceLocal
+	if len(boxNames) > 0 {
+		want = broker.CredentialSourceLegacy
 	}
 	if got := config.EffectiveCredentialSource(); got != want {
 		t.Fatalf("fixture is not the machine it claims to be: credential source = %v, want %v", got, want)
@@ -601,12 +595,12 @@ func (m *grammarMachine) requireRefreshTokenHeldOnce(name string) {
 // --- Claude: add = setup token, addr/login = OAuth ------------------------------
 
 // `sr claude add <name>` and `sr add claude <name>` mint a one-year setup
-// token (upstream #305). On a keyless machine it stays here.
+// token (upstream #305). Without a box it stays here.
 func TestGrammarClaudeAddMintsASetupToken(t *testing.T) {
 	for _, args := range [][]string{{"claude", "add", "work"}, {"add", "claude", "work"}} {
 		for _, program := range []string{"sr", "subrouter"} {
 			t.Run(program+" "+strings.Join(args, " "), func(t *testing.T) {
-				m := newGrammarMachine(t, false)
+				m := newGrammarMachine(t)
 				out, err := m.run(program, args...)
 				if err != nil {
 					t.Fatalf("%v: %v\n%s", args, err, out)
@@ -632,7 +626,7 @@ func TestGrammarClaudeAddMintsASetupToken(t *testing.T) {
 
 // A setup token needs a name: it cannot say whose account it is.
 func TestGrammarClaudeAddWithoutANameRefusesBeforeMinting(t *testing.T) {
-	m := newGrammarMachine(t, false)
+	m := newGrammarMachine(t)
 	_, err := m.run("sr", "claude", "add")
 	if err == nil || !strings.Contains(err.Error(), "profile name is required") {
 		t.Fatalf("nameless setup-token add: %v", err)
@@ -660,7 +654,7 @@ func TestGrammarAddrAndLoginAreTheOAuthLogin(t *testing.T) {
 		{"sr", []string{"claude", "login"}, grammarLoginEmail},
 	} {
 		t.Run(tc.program+" "+strings.Join(tc.args, " "), func(t *testing.T) {
-			m := newGrammarMachine(t, false)
+			m := newGrammarMachine(t)
 			out, err := m.run(tc.program, tc.args...)
 			if err != nil {
 				t.Fatalf("%v: %v\n%s", tc.args, err, out)
@@ -684,7 +678,7 @@ func TestGrammarAddrRefusesASetupToken(t *testing.T) {
 		{"claude", "login", "work", "--token", testSetupToken},
 		{"addr", "claude", "work", "--token=-"},
 	} {
-		m := newGrammarMachine(t, false)
+		m := newGrammarMachine(t)
 		_, err := m.run("sr", args...)
 		if err == nil || !strings.Contains(err.Error(), "sr claude add <name>") {
 			t.Errorf("%v: not refused with the setup-token spelling: %v", args, err)
@@ -699,7 +693,7 @@ func TestGrammarAddrRefusesASetupToken(t *testing.T) {
 // TestGrammarCodexAddIsTheIsolatedPoolLogin.)
 func TestGrammarAddrNeedsTheClaudeProvider(t *testing.T) {
 	for _, args := range [][]string{{"addr"}, {"addr", "a@example.com"}} {
-		m := newGrammarMachine(t, false)
+		m := newGrammarMachine(t)
 		_, err := m.run("sr", args...)
 		if err == nil || !strings.Contains(err.Error(), "addr claude") || !strings.Contains(err.Error(), "a Codex account is 'sr codex add <email>'") {
 			t.Errorf("%v: %v", args, err)
@@ -712,7 +706,7 @@ func TestGrammarAddrNeedsTheClaudeProvider(t *testing.T) {
 
 // --- The invariant: a refresh-token credential is never left in two places ----
 
-// On the owner's laptop (keyed, a default box, Legacy source) every OAuth
+// On the owner's laptop (a default box, Legacy source) every OAuth
 // spelling stays on this machine when no server holds its name: upstream
 // copied the new profile to the server afterwards. The box may only be read
 // for the name (PATCHES 109), and nothing may print about an upload.
@@ -724,7 +718,7 @@ func TestGrammarOAuthAddNeverCopiesToTheServer(t *testing.T) {
 		{"add", "claude", "work", "--oauth"},
 	} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
-			m := newGrammarMachine(t, true, "home")
+			m := newGrammarMachine(t, "home")
 			out, err := m.run("sr", args...)
 			if err != nil {
 				t.Fatalf("%v: %v\n%s", args, err, out)
@@ -739,7 +733,7 @@ func TestGrammarOAuthAddNeverCopiesToTheServer(t *testing.T) {
 				t.Fatalf("an OAuth add attempted an upload:\n%s", out)
 			}
 			if !strings.Contains(out, "sr claude move work") {
-				t.Fatalf("the keyed OAuth add does not name the move:\n%s", out)
+				t.Fatalf("the OAuth add does not name the move:\n%s", out)
 			}
 			m.requireRefreshTokenHeldOnce("work")
 			m.requireDaemonUntouched()
@@ -752,7 +746,7 @@ func TestGrammarOAuthAddNeverCopiesToTheServer(t *testing.T) {
 func TestGrammarSetupTokenAddCopiesToTheSelectedServer(t *testing.T) {
 	for _, args := range [][]string{{"claude", "add", "work"}, {"add", "claude", "work"}} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
-			m := newGrammarMachine(t, true, "home")
+			m := newGrammarMachine(t, "home")
 			out, err := m.run("sr", args...)
 			if err != nil {
 				t.Fatalf("%v: %v\n%s", args, err, out)
@@ -769,7 +763,7 @@ func TestGrammarSetupTokenAddCopiesToTheSelectedServer(t *testing.T) {
 // `sr claude push` on a refresh-token profile is a MOVE: the server gets it,
 // this machine drops it, and the command says why first.
 func TestGrammarPushMovesARefreshTokenProfile(t *testing.T) {
-	m := newGrammarMachine(t, true, "home")
+	m := newGrammarMachine(t, "home")
 	m.addOAuthProfile("work")
 	out, err := m.run("sr", "claude", "push", "work")
 	if err != nil {
@@ -789,7 +783,7 @@ func TestGrammarPushMovesARefreshTokenProfile(t *testing.T) {
 // push matches a profile the way upstream's did (a unique substring), and the
 // move then removes exactly the matched profile.
 func TestGrammarPushBySelectorMovesTheMatchedProfile(t *testing.T) {
-	m := newGrammarMachine(t, true, "home")
+	m := newGrammarMachine(t, "home")
 	m.addOAuthProfile("workhorse")
 	out, err := m.run("sr", "claude", "push", "horse")
 	if err != nil {
@@ -804,7 +798,7 @@ func TestGrammarPushBySelectorMovesTheMatchedProfile(t *testing.T) {
 
 // `--copy` is refused for a refresh-token profile, before anything is sent.
 func TestGrammarPushCopyRefusesARefreshTokenProfile(t *testing.T) {
-	m := newGrammarMachine(t, true, "home")
+	m := newGrammarMachine(t, "home")
 	m.addOAuthProfile("work")
 	_, err := m.run("sr", "claude", "push", "work", "--copy")
 	if err == nil || !strings.Contains(err.Error(), "refusing to copy") || !strings.Contains(err.Error(), "sr claude move work") {
@@ -821,7 +815,7 @@ func TestGrammarPushCopyRefusesARefreshTokenProfile(t *testing.T) {
 func TestGrammarPushCopiesASetupTokenProfile(t *testing.T) {
 	for _, args := range [][]string{{"claude", "push", "st"}, {"claude", "push", "st", "--copy"}} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
-			m := newGrammarMachine(t, true, "home")
+			m := newGrammarMachine(t, "home")
 			m.addSetupTokenProfile("st")
 			out, err := m.run("sr", args...)
 			if err != nil {
@@ -846,7 +840,7 @@ func TestGrammarMoveHandsTheCredentialOver(t *testing.T) {
 		{[]string{"claude", "move", "work", "box2"}, "box2"},
 	} {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
-			m := newGrammarMachine(t, true, "home", "box2")
+			m := newGrammarMachine(t, "home", "box2")
 			m.addOAuthProfile("work")
 			out, err := m.run("sr", tc.args...)
 			if err != nil {
@@ -879,7 +873,7 @@ func TestGrammarMoveKeepsTheLocalCopyOnEveryFailure(t *testing.T) {
 		{"server cannot use it", func(b *grammarBox) { b.unusable = true }, "cannot use it -- local copy KEPT"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			m := newGrammarMachine(t, true, "home")
+			m := newGrammarMachine(t, "home")
 			m.addOAuthProfile("work")
 			tc.breakBox(m.boxes["home"])
 			_, err := m.run("sr", "claude", "move", "work")
@@ -893,7 +887,7 @@ func TestGrammarMoveKeepsTheLocalCopyOnEveryFailure(t *testing.T) {
 
 // move never copies.
 func TestGrammarMoveRefusesCopy(t *testing.T) {
-	m := newGrammarMachine(t, true, "home")
+	m := newGrammarMachine(t, "home")
 	m.addOAuthProfile("work")
 	_, err := m.run("sr", "claude", "move", "work", "--copy")
 	if err == nil || !strings.Contains(err.Error(), "never keeps a local copy") {
@@ -908,7 +902,7 @@ func TestGrammarMoveRefusesCopy(t *testing.T) {
 // --- rename / remove --server ----------------------------------------------------
 
 func TestGrammarClaudeRenameRelabelsLocallyAndChecksServers(t *testing.T) {
-	m := newGrammarMachine(t, true, "home")
+	m := newGrammarMachine(t, "home")
 	m.addOAuthProfile("old")
 	out, err := m.run("sr", "claude", "rename", "old", "new")
 	if err != nil {
@@ -929,7 +923,7 @@ func TestGrammarClaudeRenameRelabelsLocallyAndChecksServers(t *testing.T) {
 }
 
 func TestGrammarClaudeRemoveServerDeletesOnlyOnTheServer(t *testing.T) {
-	m := newGrammarMachine(t, true, "home")
+	m := newGrammarMachine(t, "home")
 	m.addOAuthProfile("work")
 	m.boxes["home"].plant("work")
 	for _, args := range [][]string{
@@ -953,79 +947,45 @@ func TestGrammarClaudeRemoveServerDeletesOnlyOnTheServer(t *testing.T) {
 		!strings.Contains(err.Error(), "--server needs the name of a box") {
 		t.Fatalf("a bare --server was not refused as a missing name: %v", err)
 	}
-	// Keyed, the usage line does name the flag (keyless it must not).
+	// With a box, the usage line does name the flag (without one it must not).
 	if _, err := m.run("sr", "claude", "remove"); err == nil ||
 		!strings.Contains(err.Error(), "usage: sr claude remove <name> [--server <server>]") {
-		t.Fatalf("keyed usage does not name --server: %v", err)
+		t.Fatalf("the usage does not name --server: %v", err)
 	}
 }
 
-// --- PATCHES 17: the move verbs do not exist on a keyless machine --------------
+// --- PATCHES 17: a machine without a box is told of none -----------------------
 
-func TestGrammarKeylessMachineHasNoServerVerbs(t *testing.T) {
-	m := newGrammarMachine(t, false)
-	// A keyless machine that still holds a servers.json must ignore it.
-	box := startGrammarBox(t, "home")
-	boxesHere(t, config.Box{Name: "home", Address: box.URL, AdminToken: "t"})
-	t.Setenv("SUBROUTER_CODEX_SERVER", "home")
+func TestGrammarOfAMachineWithoutABox(t *testing.T) {
+	m := newGrammarMachine(t)
 	m.addOAuthProfile("work")
 	for _, tc := range []struct {
 		args []string
 		want string
 	}{
-		{[]string{"claude", "move", "work"}, "unknown command: sr claude move"},
-		{[]string{"claude", "move", "work", "home"}, "unknown command: sr claude move"},
-		{[]string{"claude", "push", "work"}, "unknown command: sr claude push"},
-		{[]string{"claude", "push", "work", "home"}, "unknown command: sr claude push"},
-		{[]string{"claude", "remove", "work", "--server", "home"}, "unknown flag: --server"},
-		{[]string{"remove", "work", "--server", "home"}, "unknown flag: --server"},
-		// A spelling that names both providers is refused (PATCHES §136), but
-		// a keyless machine answers its remote verb or --server as a typo
-		// first, as it does for the spelling that names one.
-		{[]string{"codex", "remove", "claude", "work", "--server", "home"}, "unknown flag: --server"},
-		{[]string{"claude", "remove", "codex", "work", "--server=home"}, "unknown flag: --server"},
-		{[]string{"claude", "move", "codex"}, "unknown command: sr claude move"},
-		{[]string{"claude", "move", "codex", "work"}, "unknown command: sr claude move"},
-		{[]string{"claude", "push", "codex", "work"}, "unknown command: sr claude push"},
-		{[]string{"claude", "upload", "openai"}, "unknown command: sr claude upload"},
-		{[]string{"claude", "add", "st", "--push"}, `unknown option "--push"`},
+		{[]string{"claude", "move", "work"}, "this machine knows no box, so `sr claude move work` has nowhere to send it"},
+		{[]string{"claude", "push", "work", "home"}, `there is no box "home": this machine knows none`},
+		{[]string{"claude", "remove", "work", "--server", "home"}, `there is no box "home": this machine knows none`},
 		{[]string{"claude", "add", "work", "--server", "home"}, `unknown option "--server"`},
-		{[]string{"add", "claude", "work", "--server=home"}, `unknown option "--server=home"`},
-		// Usage and flag errors of `sr claude remove` name no --server either:
-		// not in the usage line, and not by describing what the flag takes.
+		// The usage line of `sr claude remove` names no --server.
 		{[]string{"claude", "remove"}, "usage: sr claude remove <name>"},
-		{[]string{"claude", "remove", "a", "b"}, "usage: sr claude remove <name>"},
 		{[]string{"claude", "remove", "work", "--bogus"}, `unknown option "--bogus"`},
-		{[]string{"claude", "remove", "work", "--server"}, "unknown flag: --server"},
-		{[]string{"claude", "remove", "work", "--server="}, "unknown flag: --server"},
-		{[]string{"claude", "remove", "--server", "--bogus"}, "unknown flag: --server"},
 	} {
 		_, err := m.run("sr", tc.args...)
-		if err == nil || !strings.Contains(err.Error(), tc.want) {
-			t.Errorf("keyless %v: %v", tc.args, err)
+		if err == nil || !strings.HasPrefix(err.Error(), tc.want) {
+			t.Errorf("%v: %v", tc.args, err)
 			continue
 		}
 		// The whole answer, not only its first line: a usage line printed
 		// under an error teaches just as much. Whole words, so the help's
 		// "remove" is not read as "move".
-		lower := strings.ToLower(err.Error())
-		for _, token := range []string{"server", "remote", "tenant", "cmux", "move"} {
-			named := regexp.MustCompile(`(^|[^a-z])` + token + `([^a-z]|$)`).MatchString(lower)
-			if named && !strings.Contains(tc.want, token) {
-				t.Errorf("keyless %v named the remote via %q: %v", tc.args, token, err)
-			}
+		if named := regexp.MustCompile(`(^|[^a-z])(server|remote|tenant|cmux|move)([^a-z]|$)`).FindString(strings.Replace(strings.ToLower(err.Error()), tc.want, "", 1)); named != "" {
+			t.Errorf("%v named a box via %q: %v", tc.args, named, err)
 		}
 	}
-	if seen := box.seen(); len(seen) > 0 {
-		t.Fatalf("a keyless machine reached the box: %v", seen)
-	}
 	m.requireRefreshToken("work")
-	// rename is local, so it still works -- and asks no server.
 	if out, err := m.run("sr", "claude", "rename", "work", "renamed"); err != nil {
-		t.Fatalf("keyless rename: %v\n%s", err, out)
-	}
-	if seen := box.seen(); len(seen) > 0 {
-		t.Fatalf("a keyless rename asked the box: %v", seen)
+		t.Fatalf("rename: %v\n%s", err, out)
 	}
 }
 
@@ -1037,7 +997,7 @@ func TestGrammarCodexLoginAndLogoutReachTheRealCodexCLI(t *testing.T) {
 	for _, program := range []string{"sr", "subrouter", "cx"} {
 		for _, verb := range []string{"login", "logout"} {
 			t.Run(program+" codex "+verb, func(t *testing.T) {
-				m := newGrammarMachine(t, true, "home")
+				m := newGrammarMachine(t, "home")
 				var out string
 				var err error
 				if program == "cx" {
@@ -1077,7 +1037,7 @@ func TestGrammarCodexAddIsTheIsolatedPoolLogin(t *testing.T) {
 			{"codex", "addr"}, {"addr", "codex"}, {"addr", "OpenAI"}, {"addr", "chatgpt", "--device-auth"},
 		} {
 			t.Run(program+" "+strings.Join(args, " "), func(t *testing.T) {
-				m := newGrammarMachine(t, false)
+				m := newGrammarMachine(t)
 				out, err := m.run(program, args...)
 				if err != nil {
 					t.Fatalf("%v: %v\n%s", args, err, out)
@@ -1110,7 +1070,7 @@ func TestGrammarCodexAddEmailPin(t *testing.T) {
 		{"codex", "addr", "--email", "fresh@example.com"},
 		{"addr", "codex", "--email=fresh@example.com"},
 	} {
-		m := newGrammarMachine(t, false)
+		m := newGrammarMachine(t)
 		if out, err := m.run("sr", args...); err != nil {
 			t.Fatalf("%v, a matching pin: %v\n%s", args, err, out)
 		}
@@ -1124,7 +1084,7 @@ func TestGrammarCodexAddEmailPin(t *testing.T) {
 		{"codex", "addr", "--email", "other@example.com"},
 		{"addr", "codex", "--email", "other@example.com"},
 	} {
-		m := newGrammarMachine(t, false)
+		m := newGrammarMachine(t)
 		_, err := m.run("sr", args...)
 		if err == nil || !strings.Contains(err.Error(), "expected other@example.com") {
 			t.Fatalf("%v: a mismatched login was not refused: %v", args, err)
@@ -1139,7 +1099,7 @@ func TestGrammarCodexAddEmailPin(t *testing.T) {
 		{"codex", "add", "--email"},
 		{"codex", "add", "stray"},
 	} {
-		m := newGrammarMachine(t, false)
+		m := newGrammarMachine(t)
 		if _, err := m.run("sr", args...); err == nil {
 			t.Errorf("%v was accepted", args)
 		}
@@ -1165,7 +1125,7 @@ func TestGrammarCodexAddTakesItsEmailPositionally(t *testing.T) {
 			{"codex", "add", "fresh@example.com", "--email", "fresh@example.com"},
 		} {
 			t.Run(program+" "+strings.Join(args, " "), func(t *testing.T) {
-				m := newGrammarMachine(t, false)
+				m := newGrammarMachine(t)
 				out, err := m.run(program, args...)
 				if err != nil {
 					t.Fatalf("%v: %v\n%s", args, err, out)
@@ -1181,7 +1141,7 @@ func TestGrammarCodexAddTakesItsEmailPositionally(t *testing.T) {
 		}
 	}
 
-	m := newGrammarMachine(t, false)
+	m := newGrammarMachine(t)
 	_, err := m.run("sr", "codex", "add", "other@example.com")
 	if err == nil || !strings.Contains(err.Error(), "logged in as fresh@example.com, expected other@example.com; no account was added") {
 		t.Fatalf("a login as someone else was not refused: %v", err)
@@ -1204,7 +1164,7 @@ func TestGrammarCodexAddTakesItsEmailPositionally(t *testing.T) {
 		{"subrouter", []string{"add", "codex", "--bogus"}, "usage: subrouter codex add [<email>] [--device-auth]"},
 		{"cx", []string{"codex", "add", "--bogus"}, "usage: cx codex add [<email>] [--device-auth]"},
 	} {
-		m := newGrammarMachine(t, false)
+		m := newGrammarMachine(t)
 		var err error
 		if tc.program == "cx" {
 			_, err = m.runCX(tc.args...)
@@ -1224,7 +1184,7 @@ func TestGrammarCodexAddTakesItsEmailPositionally(t *testing.T) {
 // gives the server its own login, not the bare `sr add`, which asks for a
 // provider.
 func TestGrammarRemoteImportNamesTheCodexAdd(t *testing.T) {
-	m := newGrammarMachine(t, true, "home")
+	m := newGrammarMachine(t, "home")
 	for _, args := range [][]string{{"import"}, {"codex", "import"}} {
 		_, err := m.run("sr", args...)
 		if err == nil || !strings.Contains(err.Error(), "use sr codex add <email>") {
@@ -1245,7 +1205,7 @@ func TestGrammarRemoteImportNamesTheCodexAdd(t *testing.T) {
 // login email is exactly the pin and the login is its owner: an account whose
 // email changed since it was stored.
 func TestGrammarCodexAddPinIsExact(t *testing.T) {
-	m := newGrammarMachine(t, false)
+	m := newGrammarMachine(t)
 	m.plantCodexAccount("fresh@example.com")
 	_, err := m.run("sr", "codex", "add", "--email", "sh@example.com")
 	if err == nil || !strings.Contains(err.Error(), "logged in as fresh@example.com, expected sh@example.com") {
@@ -1256,7 +1216,7 @@ func TestGrammarCodexAddPinIsExact(t *testing.T) {
 		t.Fatalf("the refused login replaced the stored record: found=%v err=%v origin=%q", found, err, stored.OAuthCredentialOrigin)
 	}
 
-	m = newGrammarMachine(t, false)
+	m = newGrammarMachine(t)
 	renamed := testCodexAuth("fresh@example.com", "acct_fresh")
 	renamed.Tokens.IDToken = testJWT(map[string]any{
 		"exp":                         time.Now().Add(time.Hour).Unix(),
@@ -1306,7 +1266,7 @@ func (m *grammarMachine) holdsCodexAccount(email string) bool {
 // after `codex` was handed to the real Codex CLI as its prompt, and `sr list
 // codex` read the provider word as an account.
 func TestGrammarCodexAccountVerbsSpeakProviderFirst(t *testing.T) {
-	m := newGrammarMachine(t, false)
+	m := newGrammarMachine(t)
 	m.plantCodexAccount("alice@example.com")
 	want, err := m.run("sr", "list")
 	if err != nil || !strings.Contains(want, "alice@example.com") {
@@ -1334,7 +1294,7 @@ func TestGrammarCodexRemoveIsTheBareRemove(t *testing.T) {
 		{"rm", "chatgpt", "alice@example.com"},
 	} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
-			m := newGrammarMachine(t, false)
+			m := newGrammarMachine(t)
 			m.plantCodexAccount("alice@example.com")
 			m.plantCodexAccount("bob@example.com")
 			out, err := m.run("sr", args...)
@@ -1356,9 +1316,9 @@ func TestGrammarCodexRemoveIsTheBareRemove(t *testing.T) {
 // prompt: one line says so and how to send it anyway, and nothing starts
 // (PATCHES §136).
 func TestGrammarCodexAccountWordWithNoCodexMeaningStartsNothing(t *testing.T) {
-	for _, keyed := range []bool{false, true} {
-		t.Run(fmt.Sprintf("keyed=%v", keyed), func(t *testing.T) {
-			m := newGrammarMachine(t, keyed, "home")
+	for _, boxes := range [][]string{nil, {"home"}} {
+		t.Run(fmt.Sprintf("boxes=%q", boxes), func(t *testing.T) {
+			m := newGrammarMachine(t, boxes...)
 			for _, args := range [][]string{{"codex", "move", "work"}, {"codex", "rename", "a", "b"}, {"codex", "push"},
 				{"codex", "upload", "work"}, {"codex", "env"}, {"codex", "Move"}} {
 				_, err := m.run("sr", args...)
@@ -1378,15 +1338,17 @@ func TestGrammarCodexAccountWordWithNoCodexMeaningStartsNothing(t *testing.T) {
 				t.Fatalf("the real Codex CLI ran: %v", runs)
 			}
 			m.requireDaemonUntouched()
-			if seen := m.boxes["home"].seen(); len(seen) > 0 {
-				t.Fatalf("reached the server: %v", seen)
+			for _, box := range m.boxes {
+				if seen := box.seen(); len(seen) > 0 {
+					t.Fatalf("reached the server: %v", seen)
+				}
 			}
 		})
 	}
 
 	// The way it names does send the word as the prompt.
 	t.Run("sr codex -- move", func(t *testing.T) {
-		m := newGrammarMachine(t, false)
+		m := newGrammarMachine(t)
 		if out, err := m.run("sr", "codex", "--", "move"); err != nil {
 			t.Fatalf("%v\n%s", err, out)
 		}
@@ -1403,7 +1365,7 @@ func TestGrammarCodexAccountWordWithNoCodexMeaningStartsNothing(t *testing.T) {
 func TestGrammarVerbFirstClaudeRemoveRemovesTheClaudeProfile(t *testing.T) {
 	for _, args := range [][]string{{"remove", "claude", "work"}, {"rm", "Anthropic", "work"}} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
-			m := newGrammarMachine(t, false)
+			m := newGrammarMachine(t)
 			m.addOAuthProfile("work")
 			m.plantCodexAccount("claudette@example.com")
 			if out, err := m.run("sr", args...); err != nil {
@@ -1424,7 +1386,7 @@ func TestGrammarVerbFirstClaudeRemoveRemovesTheClaudeProfile(t *testing.T) {
 
 func TestGrammarRetiredSpellingsPointAtTheNewOne(t *testing.T) {
 	for _, tc := range []struct {
-		keyed bool
+		boxed bool
 		args  []string
 		want  string
 	}{
@@ -1456,10 +1418,10 @@ func TestGrammarRetiredSpellingsPointAtTheNewOne(t *testing.T) {
 	} {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
 			boxes := []string{}
-			if tc.keyed {
+			if tc.boxed {
 				boxes = []string{"home", "box2"}
 			}
-			m := newGrammarMachine(t, tc.keyed, boxes...)
+			m := newGrammarMachine(t, boxes...)
 			m.addOAuthProfile("work")
 			claudeBefore := m.claudeInvocations()
 			out, err := m.run("sr", tc.args...)
@@ -1489,20 +1451,19 @@ func TestGrammarRetiredSpellingsPointAtTheNewOne(t *testing.T) {
 	}
 }
 
-// Keyless, a retired spelling that named a server fails as a typo does and
-// names nothing remote.
-func TestGrammarKeylessRetiredServerSpellingsStayTypos(t *testing.T) {
+// Without a box, a retired spelling that named one fails as a typo does.
+func TestGrammarRetiredServerSpellingsStayTyposWithoutABox(t *testing.T) {
 	for _, args := range [][]string{
 		{"shove", "work"},
 		{"add", "remote", "claude", "work"},
 	} {
-		m := newGrammarMachine(t, false)
+		m := newGrammarMachine(t)
 		_, err := m.run("sr", args...)
 		if err == nil {
 			t.Fatalf("%v was accepted", args)
 		}
 		if strings.Contains(err.Error(), "retired") || strings.Contains(err.Error(), "move") {
-			t.Errorf("keyless %v taught the remote: %v", args, err)
+			t.Errorf("without a box, %v taught the remote: %v", args, err)
 		}
 	}
 }
@@ -1510,7 +1471,7 @@ func TestGrammarKeylessRetiredServerSpellingsStayTypos(t *testing.T) {
 // --- Help, and the dispatch table --------------------------------------------------
 
 func TestGrammarHelpDocumentsTheProviderFirstVerbs(t *testing.T) {
-	m := newGrammarMachine(t, true, "home")
+	m := newGrammarMachine(t, "home")
 	out, err := m.run("sr", "help")
 	if err != nil {
 		t.Fatal(err)
@@ -1538,21 +1499,21 @@ func TestGrammarHelpDocumentsTheProviderFirstVerbs(t *testing.T) {
 		}
 	}
 
-	keyless := newGrammarMachine(t, false)
+	alone := newGrammarMachine(t)
 	for _, args := range [][]string{{"help"}, {"claude", "help"}} {
-		text, err := keyless.run("sr", args...)
+		text, err := alone.run("sr", args...)
 		if err != nil {
 			t.Fatal(err)
 		}
 		lower := strings.ToLower(text)
 		for _, token := range []string{"server", "remote", "claude move", "claude push", "tenant"} {
 			if strings.Contains(lower, token) {
-				t.Errorf("keyless `sr %s` names %q", strings.Join(args, " "), token)
+				t.Errorf("without a box, `sr %s` names %q", strings.Join(args, " "), token)
 			}
 		}
 		for _, keep := range []string{"addr", "rename"} {
 			if !strings.Contains(lower, keep) {
-				t.Errorf("keyless `sr %s` lost %q", strings.Join(args, " "), keep)
+				t.Errorf("without a box, `sr %s` lost %q", strings.Join(args, " "), keep)
 			}
 		}
 	}
@@ -1584,7 +1545,7 @@ func (m *grammarMachine) runCX(args ...string) (string, error) {
 
 // `cx` is upstream's compatibility alias and speaks the same grammar.
 func TestGrammarCXSpeaksTheSameGrammar(t *testing.T) {
-	m := newGrammarMachine(t, false)
+	m := newGrammarMachine(t)
 	if out, err := m.runCX("claude", "add", "st"); err != nil {
 		t.Fatalf("cx claude add: %v\n%s", err, out)
 	}
@@ -1627,16 +1588,16 @@ func TestGrammarCXSpeaksTheSameGrammar(t *testing.T) {
 		t.Fatalf("cx codex write tests ran Codex as %v; want one launch with the prompt", runs[before:])
 	}
 
-	keyed := newGrammarMachine(t, true, "home")
-	keyed.addOAuthProfile("work")
-	if out, err := keyed.runCX("claude", "move", "work"); err != nil {
+	boxed := newGrammarMachine(t, "home")
+	boxed.addOAuthProfile("work")
+	if out, err := boxed.runCX("claude", "move", "work"); err != nil {
 		t.Fatalf("cx claude move: %v\n%s", err, out)
 	}
-	if _, ok := keyed.boxes["home"].holds("work"); !ok {
+	if _, ok := boxed.boxes["home"].holds("work"); !ok {
 		t.Fatal("cx claude move did not reach the server")
 	}
-	keyed.requireNoLocalProfile("work")
-	if _, err := keyed.runCX("shove", "work"); err == nil || !strings.Contains(err.Error(), "cx claude move work") {
+	boxed.requireNoLocalProfile("work")
+	if _, err := boxed.runCX("shove", "work"); err == nil || !strings.Contains(err.Error(), "cx claude move work") {
 		t.Fatalf("cx shove: %v", err)
 	}
 }
@@ -1646,9 +1607,7 @@ func TestGrammarCXSpeaksTheSameGrammar(t *testing.T) {
 // transport that refuses every host, so a regression cannot reach cmux.com.
 func TestGrammarLoginTakesNoAccount(t *testing.T) {
 	sandboxHostConfig(t)
-	resetRemoteGateCache()
-	t.Cleanup(resetRemoteGateCache)
-	unlockRemoteGateForTest(t)
+	t.Setenv("SUBROUTER_STATE_DIR", t.TempDir())
 	runner := srRunner{
 		program: "sr", in: strings.NewReader(""), out: &strings.Builder{}, errOut: &strings.Builder{},
 		client: &http.Client{Transport: boxOnlyTransport{t: t, allowed: map[string]bool{}}.pinnable()},
@@ -1673,15 +1632,7 @@ func TestGrammarLoginTakesNoAccount(t *testing.T) {
 // arguments, so `sr logout codex` revoked the cmux.com session and rewrote
 // cloud.json when the operator meant their own Codex CLI (PATCHES §136).
 func TestGrammarLogoutTakesNoAccount(t *testing.T) {
-	// `logout` is a remote verb (PATCHES §17): a keyless machine answers it as
-	// a typo before it reads an argument, so the refusal below, which names
-	// cmux.com, is never shown there.
-	keyless := newGrammarMachine(t, false)
-	if _, err := keyless.run("sr", "logout", "codex"); err == nil || strings.Contains(err.Error(), "cmux") {
-		t.Fatalf("keyless sr logout codex: %v", err)
-	}
-
-	m := newGrammarMachine(t, true, "home")
+	m := newGrammarMachine(t, "home")
 	path, err := broker.DefaultConfigPath()
 	if err != nil {
 		t.Fatal(err)
@@ -1731,7 +1682,7 @@ func TestGrammarLogoutTakesNoAccount(t *testing.T) {
 // (PATCHES §136), as the rest of sr's do (TestAddCodexUsageErrorNamesActualProgram):
 // they used to say `subrouter` under sr and cx.
 func TestGrammarCodexAccountVerbsNameTheProgramTyped(t *testing.T) {
-	m := newGrammarMachine(t, false)
+	m := newGrammarMachine(t)
 	for _, tc := range []struct {
 		args []string
 		// want is the line under sr; "sr" in it becomes the program typed.

@@ -223,9 +223,17 @@ func TestAChangedBoxIsDialedAnew(t *testing.T) {
 	if !strings.Contains(f.logs.String(), `added="" removed="" changed=a`) {
 		t.Fatalf("the log does not name the changed box:\n%s", f.logs)
 	}
-	writeBoxes(t, f.dir, config.Box{Name: "a", Address: "https://new.example:31416", Near: "100.64.0.7", Token: "t"})
-	if near := f.peer("a"); near == after {
-		t.Error("a box that got a near address goes on by the old way")
+	box := config.Box{Name: "a", Address: "https://new.example:31416", Token: "t"}
+	writeBoxes(t, f.dir, box)
+	for field, change := range map[string]func(){
+		"near": func() { box.Near = "100.64.0.7" }, "pin": func() { box.Pin = strings.Repeat("cd", 32) }, "token": func() { box.Token = "another" },
+		"shares_clients": func() { box.SharesClients = true },
+	} {
+		before := f.peer("a")
+		change()
+		if writeBoxes(t, f.dir, box); f.peer("a") == before {
+			t.Errorf("a box goes on as it was after a change of its %s", field)
+		}
 	}
 }
 

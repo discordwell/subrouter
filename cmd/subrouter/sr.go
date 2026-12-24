@@ -457,11 +457,10 @@ func codexStoreForCommand(args []string) accounts.CodexStore {
 	return accounts.DefaultCodexStore()
 }
 
-// helpText is srHelp with the gated commands removed when this machine holds no
-// key. srHelp itself stays whole so the constant keeps describing the build's
-// full capability; what a locked machine may not do is see it.
+// helpText is srHelp without what would reach another machine, on one that knows
+// no box. srHelp itself stays whole: it describes what the build can do.
 func (r srRunner) helpText() string {
-	if remoteUnlocked() {
+	if knowsABox() {
 		return srHelp
 	}
 	return stripRemoteHelp(srHelp, "sr")
@@ -480,18 +479,8 @@ func (r srRunner) run(ctx context.Context, args []string) error {
 	if len(args) == 1 && args[0] == "--json" {
 		args = []string{"status", "--json"}
 	}
-	// One guard for every gated command, placed above both switches -- the
-	// recovery switch below handles login/logout/storage, so a guard inside the
-	// main switch alone would leave those three reachable. `subrouter <cmd>` and
-	// `cx <cmd>` funnel here too (dispatch.go directSRCommands), so this is the only
-	// dispatch gate the CLI needs.
-	if len(args) > 0 && !remoteUnlocked() && isRemoteCommand(args[0]) {
-		return unknownRemoteCommandError(args[0])
-	}
-	// The other one-guard-for-everything (PATCHES §47): a shell whose macOS
-	// login session has ended may run only what srVerbAllowedInEndedSession
-	// names. After the remote gate, so a keyless machine still answers a gated
-	// verb as a typo and names nothing remote.
+	// One guard for every command (PATCHES §47): a shell whose macOS login
+	// session has ended may run only what srVerbAllowedInEndedSession names.
 	if err := refuseInUnusableLoginSession(r.programOrSubrouter(), args, srVerbAllowedInEndedSession); err != nil {
 		return err
 	}
@@ -576,7 +565,7 @@ func (r srRunner) run(ctx context.Context, args []string) error {
 	// server even when this machine normally uses the team vault.
 	// Upstream's explicitServerTarget resolver (SUBROUTER_SERVER first, #380)
 	// is not taken: PATCHES 29.5 keeps SUBROUTER_CODEX_SERVER as the one
-	// spelling, and selectedRemoteServer and the PATCHES 17 gate untouched.
+	// spelling, and selectedRemoteServer untouched.
 	if target := strings.TrimSpace(os.Getenv("SUBROUTER_CODEX_SERVER")); target != "" && shouldRouteSRCommand(args[0]) {
 		if strings.EqualFold(target, "local") {
 			source = broker.CredentialSourceLocal
@@ -706,8 +695,7 @@ func (r srRunner) run(ctx context.Context, args []string) error {
 		return r.attachProject(ctx, args[1], projectID)
 	// Upstream's `sr host attach|status|watch|detach` (#437, #440) is not
 	// dispatched: attach installs a release binary (or a `go install` build of
-	// this module) on the other machine and points it at this pool, a remote
-	// surface outside the PATCHES 17 gate.
+	// this module) on the other machine and points it at this pool.
 	case "tenant", "tenants":
 		return r.tenant(ctx, args[1:])
 	case "box", "boxes":
@@ -2861,8 +2849,7 @@ func usageRowErrorHint(row srUsageRow, program string) string {
 // codexUsageRowRepair names the command that gives one Codex row a working
 // credential. An API key is replaced with add-key. An OAuth login is the
 // isolated add pinned to the row's login email; a server's row is repaired
-// on that server, as a Claude row is (claudeUsageRowRepair), and only a
-// machine holding remote.key may say so (PATCHES §17). Hosted storage's add
+// on that server, as a Claude row is (claudeUsageRowRepair). Hosted storage's add
 // is the same command, run against that storage.
 func codexUsageRowRepair(row srUsageRow, program string) string {
 	if row.authMode == accounts.AuthModeAPIKey {
@@ -2874,10 +2861,9 @@ func codexUsageRowRepair(row srUsageRow, program string) string {
 // serverRowRepairPlace is " on that server" for a server's row whose repair
 // runs there: a key's, and a login's where the command cannot name the server.
 // It is "" for this machine's rows and hosted storage's, whose add is run here
-// against that storage. Only a machine holding remote.key names a server
-// (PATCHES §17).
+// against that storage.
 func serverRowRepairPlace(row srUsageRow) string {
-	if row.fromServer && !row.hostedAccount && remoteUnlocked() && (row.box == "" || row.authMode == accounts.AuthModeAPIKey) {
+	if row.fromServer && !row.hostedAccount && (row.box == "" || row.authMode == accounts.AuthModeAPIKey) {
 		return " on that server"
 	}
 	return ""

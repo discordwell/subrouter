@@ -119,7 +119,7 @@ func readAnswerLine(in io.Reader) (line string, ended bool, err error) {
 
 // claudeNamesOnServers is the Claude account names of every configured server,
 // read before a login within claudeNearNameReadTimeout. A server that does not
-// answer is left out, and a keyless machine reads none (PATCHES 17).
+// answer is left out.
 func (r srRunner) claudeNamesOnServers(ctx context.Context) []serverClaudeNames {
 	held, _, err := r.claudeServerAccounts(ctx, claudeNearNameReadTimeout)
 	if err != nil {

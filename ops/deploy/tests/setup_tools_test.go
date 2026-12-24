@@ -12,30 +12,13 @@ import (
 	"testing"
 )
 
-// The setup tools' cases (setup-tools-test.sh): subrouter-remote-key,
-// subrouter-unbrick and subrouter-quickstart. Removing one from the harness
+// The setup tools' cases (setup-tools-test.sh): subrouter-unbrick
+// and subrouter-quickstart. Removing one from the harness
 // fails this test, so a behaviour cannot lose its test silently.
 var requiredSetupToolCases = []string{
 	// The harness fails a case whose stubs were handed the live job's label or
 	// port (PATCHES §76).
 	"harness-fails-a-stub-handed-the-live-job",
-	// subrouter-remote-key: the key goes where the gate reads it, and --check
-	// applies the gate's rules (PATCHES §17).
-	"remote-key-mints-where-the-gate-reads",
-	"remote-key-creates-a-private-store",
-	"remote-key-honours-the-state-dir",
-	"remote-key-mints-into-the-legacy-store",
-	"remote-key-legacy-store-after-the-import",
-	"remote-key-check-applies-the-gate-rules",
-	"remote-key-keeps-a-key-without-force",
-	"remote-key-ignored-key-is-not-success",
-	"remote-key-unreachable-store-is-not-a-key",
-	"remote-key-refuses-a-directory",
-	"remote-key-remove",
-	"remote-key-no-launchagent-no-restart-hint",
-	"remote-key-restart-hint-with-launchagent",
-	"remote-key-supervised-hint-deploys-the-worker",
-	"remote-key-hint-names-the-daemon-store",
 	// subrouter-unbrick: takes Claude Code and Codex off the daemon, where the
 	// Go writers put them, and can be undone.
 	"unbrick-removes-only-the-anthropic-keys",
@@ -45,33 +28,17 @@ var requiredSetupToolCases = []string{
 	"unbrick-leaves-a-settings-json-it-cannot-read",
 	"unbrick-check-touches-nothing",
 	"unbrick-restore-puts-back-the-newest-backup",
-	// subrouter-quickstart: it runs on macOS only; --peer stops before
-	// anything is built unless the daemon's store holds remote.key; setup is
-	// confirmed; a running daemon is upgraded only by deploy-laptop.sh; no
+	// subrouter-quickstart: it runs on macOS only; setup is confirmed; a running daemon is upgraded only by deploy-laptop.sh; no
 	// client goes to an empty pool or to a daemon that has not logged a turn;
 	// the cutover is proved, and put back exactly when its proof fails.
 	"quickstart-refuses-off-macos",
-	"quickstart-peer-refuses-without-remote-key",
-	"quickstart-peer-stops-before-build",
 	"quickstart-peer-needs-a-token-file",
 	"quickstart-peer-https-needs-a-fingerprint",
-	"quickstart-peer-key-mode-refused",
-	"quickstart-peer-key-too-short",
-	"quickstart-peer-with-key-proceeds",
-	"quickstart-peer-key-where-the-daemon-reads-it",
-	"quickstart-peer-key-from-plist-state-dir",
-	"quickstart-peer-plist-state-dir-survives-setup",
-	"quickstart-peer-plist-home-replaced-by-setup",
-	"quickstart-peer-key-from-the-worker-config",
-	"quickstart-peer-key-in-the-legacy-store",
+	"quickstart-peer-check-says-the-command",
 	"quickstart-a-box-is-a-pool",
-	"quickstart-peer-step-rechecks-the-key",
 	"quickstart-peer-step-adds-the-box",
-	"quickstart-peer-key-not-a-file",
-	"quickstart-peer-key-unreadable",
 	"quickstart-preflight-refuses-shell-exports",
 	"quickstart-preflight-refuses-a-broken-settings-json",
-	"quickstart-no-peer-needs-no-key",
 	"quickstart-go-version-read-in-the-module",
 	"quickstart-go-local-toolchain-below-go-mod",
 	"quickstart-go-failed-fetch-stops",
@@ -171,7 +138,7 @@ func TestSetupToolsRefuseAMacOutsideTheirSandbox(t *testing.T) {
 // macOS only inside the harness's sandbox (setupToolsFenceRefusal):
 //
 //	cd ops && go test -count=1 -run TestSetupTools ./deploy/tests
-//	cd ops && go test -count=1 -run 'TestSetupTools/remote-key-remove$' ./deploy/tests
+//	cd ops && go test -count=1 -run 'TestSetupTools/quickstart-a-box-is-a-pool$' ./deploy/tests
 func TestSetupTools(t *testing.T) {
 	if why := setupToolsFenceRefusal(runtime.GOOS, os.Getenv, exec.LookPath); why != "" {
 		t.Fatal(why)

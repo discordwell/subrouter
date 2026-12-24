@@ -71,7 +71,7 @@ func (b *grammarBox) importsSeen() int {
 // Run again once the server can use it, the move finishes without a second
 // upload.
 func TestAMoveCutShortAfterTheUploadLeavesOneRefresherAndFinishesWhenRunAgain(t *testing.T) {
-	m := newGrammarMachine(t, true, "home")
+	m := newGrammarMachine(t, "home")
 	m.addOAuthProfile("work")
 	box := m.boxes["home"]
 	armBox(box, func(b *grammarBox) { b.unusable = true })
@@ -105,7 +105,7 @@ func TestAMoveCutShortAfterTheUploadLeavesOneRefresherAndFinishesWhenRunAgain(t 
 // the copy here over a chain the server rotated in between. Before, the
 // rerun uploaded the spent copy and the server was left holding a dead login.
 func TestARerunNeverSendsTheMarkedCopyOverTheServersRotation(t *testing.T) {
-	m := newGrammarMachine(t, true, "home")
+	m := newGrammarMachine(t, "home")
 	m.addOAuthProfile("work")
 	box := m.boxes["home"]
 	endpoint := newFakeClaudeTokenEndpoint()
@@ -141,7 +141,7 @@ func TestARerunNeverSendsTheMarkedCopyOverTheServersRotation(t *testing.T) {
 // A move killed after the mark and before the upload is finished by the
 // next run: the server lists nothing of the name, so the copy here is sent.
 func TestAMoveKilledBeforeTheUploadIsFinishedByTheNextRun(t *testing.T) {
-	m := newGrammarMachine(t, true, "home")
+	m := newGrammarMachine(t, "home")
 	m.addOAuthProfile("work")
 	if err := agentclaude.DefaultStore().MarkProfileMoving("work", "home", ""); err != nil {
 		t.Fatal(err)
@@ -162,7 +162,7 @@ func TestAMoveKilledBeforeTheUploadIsFinishedByTheNextRun(t *testing.T) {
 // The record of a box can change while a login is on its way there, and between a move that was cut short and the next run. The machine
 // under that name now does not hold the login, which says nothing about the one that got it: the mark stays.
 func TestAMoveGoesByTheBoxThatGotTheLogin(t *testing.T) {
-	m := newGrammarMachine(t, true, "home", "other")
+	m := newGrammarMachine(t, "home", "other")
 	m.addOAuthProfile("work")
 	home, other := m.boxes["home"], m.boxes["other"]
 	known := []config.Box{{Name: "home", Address: home.URL, AdminToken: "t"}}
@@ -193,7 +193,7 @@ func TestAMoveGoesByTheBoxThatGotTheLogin(t *testing.T) {
 // A rerun while the server lists the account but cannot vouch for it sends
 // nothing and keeps both copies; the one here stays marked.
 func TestARerunWhileTheServerCannotVouchSendsNothing(t *testing.T) {
-	m := newGrammarMachine(t, true, "home")
+	m := newGrammarMachine(t, "home")
 	m.addOAuthProfile("work")
 	box := m.boxes["home"]
 	armBox(box, func(b *grammarBox) { b.unusable = true })
@@ -216,7 +216,7 @@ func TestARerunWhileTheServerCannotVouchSendsNothing(t *testing.T) {
 // nothing of the name, failed whole: the mark comes off and the profile
 // serves here again, as a failed move always left it.
 func TestAMoveThatLeftNothingOnTheServerLeavesTheProfileServing(t *testing.T) {
-	m := newGrammarMachine(t, true, "home")
+	m := newGrammarMachine(t, "home")
 	m.addOAuthProfile("work")
 	armBox(m.boxes["home"], func(b *grammarBox) { b.failImport = true })
 	_, err := m.run("sr", "claude", "move", "work", "home")
@@ -266,7 +266,7 @@ func TestCancelAMove(t *testing.T) {
 			refused: "may be a newer sign-in, so the move is not cancelled and nothing was removed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			m := newGrammarMachine(t, true, "home")
+			m := newGrammarMachine(t, "home")
 			m.addOAuthProfile("work")
 			if err := agentclaude.DefaultStore().MarkProfileMoving("work", "home", ""); err != nil {
 				t.Fatal(err)
@@ -293,7 +293,7 @@ func TestCancelAMove(t *testing.T) {
 		})
 	}
 	t.Run("the server cannot be read", func(t *testing.T) {
-		m := newGrammarMachine(t, true, "home")
+		m := newGrammarMachine(t, "home")
 		m.addOAuthProfile("work")
 		if err := agentclaude.DefaultStore().MarkProfileMoving("work", "home", ""); err != nil {
 			t.Fatal(err)
@@ -314,7 +314,7 @@ func TestCancelAMove(t *testing.T) {
 // A credential installed into a marked profile -- an import, as a new login
 // lands -- supersedes the move and clears the mark.
 func TestANewCredentialClearsTheMark(t *testing.T) {
-	m := newGrammarMachine(t, true, "home")
+	m := newGrammarMachine(t, "home")
 	m.addOAuthProfile("work")
 	store := agentclaude.DefaultStore()
 	if err := store.MarkProfileMoving("work", "home", ""); err != nil {
@@ -332,7 +332,7 @@ func TestANewCredentialClearsTheMark(t *testing.T) {
 // here, the next move or a --cancel would not find it there and would leave two
 // copies that both renew (PATCHES §163).
 func TestARenameInTheMiddleOfAMoveIsRefused(t *testing.T) {
-	m := newGrammarMachine(t, true, "home")
+	m := newGrammarMachine(t, "home")
 	m.addOAuthProfile("work")
 	if err := agentclaude.DefaultStore().MarkProfileMoving("work", "home", ""); err != nil {
 		t.Fatal(err)

@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Tests for the setup tools in ops/bin: subrouter-remote-key, subrouter-unbrick
-# and subrouter-quickstart.
+# Tests for the setup tools in ops/bin: subrouter-unbrick and subrouter-quickstart.
 #
 #   bash ops/deploy/tests/setup-tools-test.sh              all cases, in parallel
 #   bash ops/deploy/tests/setup-tools-test.sh <substring>  matching cases, in order
@@ -25,7 +24,6 @@ umask 022
 HERE=$(cd "$(dirname "$0")" && pwd -P)
 OPS=$(cd "$HERE/../.." && pwd -P)
 ROOT=$(cd "$OPS/.." && pwd -P)
-REMOTE_KEY="$OPS/bin/subrouter-remote-key"
 FILTER="${1:-}"
 
 PY3=$(command -v python3) || { echo "python3 is required" >&2; exit 2; }
@@ -115,12 +113,6 @@ make_common_stubs() {
 
 any_exists() { local f; for f in "$@"; do [ -e "$f" ] && return 0; done; return 1; }
 
-make_unreadable() { # path
-  chmod 000 "$1"
-  if [ -r "$1" ]; then bad "cannot make $1 unreadable (running as root?); the case proves nothing"; return 1; fi
-  return 0
-}
-
 mode_of() { "$PY3" -c 'import os, sys; print(oct(os.stat(sys.argv[1]).st_mode & 0o777))' "$1"; }
 
 # A LaunchAgent at the path the tools read, from a JSON dict of its keys.
@@ -151,13 +143,6 @@ expect_no_log() { grep -Eq -- "$1" "$C/log" && bad "log has /$1/" || ok; }
 expect_file() { [ -f "$1" ] && ok || bad "no file at $1"; }
 expect_no_file() { [ -e "$1" ] && bad "$1 exists" || ok; }
 expect_mode() { local got; got=$(mode_of "$1" 2>/dev/null); [ "$got" = "$2" ] && ok || bad "$1 has mode '$got', want $2"; }
-# remote.key opens the gate: a regular file, mode 600, at least 16 characters.
-expect_key() { # path
-  local body
-  expect_file "$1"; expect_mode "$1" 0o600
-  body=$(tr -d '[:space:]' < "$1" 2>/dev/null)
-  [ "${#body}" -ge 16 ] && ok || bad "$1 holds ${#body} characters, want at least 16"
-}
 
 begin() { # case name; returns 1 when filtered out
   CASE="$1"
@@ -209,11 +194,6 @@ run_tool() { # tool [env-assignments...] [-- args...]
     ${envs[@]+"${envs[@]}"} -- "$PY3" "$tool" ${args[@]+"${args[@]}"}
 }
 
-# --- subrouter-remote-key -----------------------------------------------------
-# The key goes where the daemon's gate reads it (cmd/subrouter/remote_gate.go,
-# PATCHES §17), and --check applies the gate's four rules.
-run_remote_key() { run_tool "$REMOTE_KEY" "$@"; }
-
 echo "== the harness"
 
 # What finish prints for a case named probe whose stubs logged this line.
@@ -234,219 +214,6 @@ if begin harness-fails-a-stub-handed-the-live-job; then
     "claude -p | settings-file=none env=none base=http://127.0.0.1:1 token=daemon"; do
     [ "$(finish_on "$line")" = "  ok   probe" ] && ok || bad "finish failed a case whose stub logged: $line"
   done
-  finish
-fi
-
-echo "== subrouter-remote-key"
-
-if begin remote-key-mints-where-the-gate-reads; then
-  run_remote_key
-  expect_rc 0; expect_out "wrote $H/.subrouter/codex/remote.key"
-  expect_key "$H/.subrouter/codex/remote.key"
-  run_remote_key -- --check
-  expect_rc 0; expect_out "$H/.subrouter/codex/remote.key: present -- this machine can reach the remote"
-  finish
-fi
-
-if begin remote-key-creates-a-private-store; then
-  # The store's file names are account emails, and the daemon creates it 0700.
-  # A mint on a fresh Mac comes before the daemon, so it creates the store.
-  run_remote_key
-  expect_rc 0; expect_mode "$H/.subrouter" 0o700; expect_mode "$H/.subrouter/codex" 0o700
-  run_remote_key SUBROUTER_STATE_DIR="$C/deep/state"
-  expect_rc 0; expect_mode "$C/deep" 0o700; expect_mode "$C/deep/state/codex" 0o700
-  # A directory that is already there keeps its mode, as with the Go side's MkdirAll.
-  mkdir -m 755 "$C/kept"
-  run_remote_key SUBROUTER_STATE_DIR="$C/kept"
-  expect_rc 0; expect_mode "$C/kept" 0o755; expect_mode "$C/kept/codex" 0o700
-  finish
-fi
-
-if begin remote-key-honours-the-state-dir; then
-  run_remote_key SUBROUTER_STATE_DIR="$C/state"
-  expect_rc 0; expect_key "$C/state/codex/remote.key"
-  expect_no_file "$H/.subrouter/codex/remote.key"
-  finish
-fi
-
-if begin remote-key-mints-into-the-legacy-store; then
-  # Before the daemon imports a pre-fork ~/.codex-accounts, that directory is
-  # the store the gate reads, and a file in the empty <state>/codex would make
-  # the import skip it. A lock file does not count as content.
-  mkdir -p "$H/.codex-accounts" "$H/.subrouter/codex/accounts"
-  echo '{}' > "$H/.codex-accounts/someone.json"
-  : > "$H/.subrouter/codex/accounts/.batch.json.lock"
-  run_remote_key
-  expect_rc 0; expect_key "$H/.codex-accounts/remote.key"
-  expect_no_file "$H/.subrouter/codex/remote.key"
-  finish
-fi
-
-if begin remote-key-legacy-store-after-the-import; then
-  # Calibration: once <state>/codex holds a file, or the import marker, it is
-  # the store, legacy directory or not.
-  mkdir -p "$H/.codex-accounts" "$H/.subrouter/codex/accounts"
-  echo '{}' > "$H/.subrouter/codex/accounts/someone.json"
-  run_remote_key
-  expect_rc 0; expect_key "$H/.subrouter/codex/remote.key"
-  rm -rf "$H/.subrouter"; mkdir -p "$H/.subrouter/codex"; : > "$H/.subrouter/codex/.legacy-codex-migrated"
-  run_remote_key
-  expect_rc 0; expect_key "$H/.subrouter/codex/remote.key"
-  expect_no_file "$H/.codex-accounts/remote.key"
-  finish
-fi
-
-if begin remote-key-check-applies-the-gate-rules; then
-  K="$H/.subrouter/codex/remote.key"
-  run_remote_key -- --check
-  expect_rc 0; expect_out "$K: absent -- this machine is local-only"
-  mkdir -p "$(dirname "$K")"
-  printf '0123456789abcdef0123\n' > "$K"; chmod 644 "$K"
-  run_remote_key -- --check
-  expect_out "$K: present but mode 0644; the gate ignores it (chmod 600 it)"
-  # Any group or other bit closes the gate, not only a read bit.
-  chmod 620 "$K"
-  run_remote_key -- --check
-  expect_out "$K: present but mode 0620; the gate ignores it (chmod 600 it)"
-  printf 'short\n' > "$K"; chmod 600 "$K"
-  run_remote_key -- --check
-  expect_out "$K: present but too short to be a key; the gate ignores it"
-  # Eight two-byte characters: 16 bytes, which is how the gate counts.
-  printf '\303\251%.0s' 1 2 3 4 5 6 7 8 > "$K"
-  run_remote_key -- --check
-  expect_out "$K: present -- this machine can reach the remote"
-  rm -f "$K"; mkdir "$K"
-  run_remote_key -- --check
-  expect_out "$K: present but not a regular file; the gate ignores it"
-  finish
-fi
-
-if begin remote-key-keeps-a-key-without-force; then
-  mkdir -p "$H/.subrouter/codex"
-  printf '0123456789abcdef0123456789abcdef\n' > "$H/.subrouter/codex/remote.key"; chmod 600 "$H/.subrouter/codex/remote.key"
-  run_remote_key
-  expect_rc 0; expect_out "Nothing to do. Pass --force to replace it."
-  [ "$(cat "$H/.subrouter/codex/remote.key")" = 0123456789abcdef0123456789abcdef ] && ok || bad "the key changed without --force"
-  run_remote_key -- --force
-  expect_rc 0; expect_key "$H/.subrouter/codex/remote.key"
-  [ "$(cat "$H/.subrouter/codex/remote.key")" != 0123456789abcdef0123456789abcdef ] && ok || bad "--force kept the old key"
-  finish
-fi
-
-if begin remote-key-ignored-key-is-not-success; then
-  # A key the gate ignores leaves the remote off, so keeping it is a failure a
-  # calling script must see; --force replaces it with one that opens the gate.
-  K="$H/.subrouter/codex/remote.key"
-  mkdir -p "$(dirname "$K")"
-  printf 'short\n' > "$K"; chmod 600 "$K"
-  run_remote_key
-  expect_rc 1; expect_out "$K: present but too short to be a key; the gate ignores it"
-  expect_out "To fix it: SUBROUTER_STATE_DIR=$H/.subrouter $REMOTE_KEY --force"
-  [ "$(cat "$K")" = short ] && ok || bad "the key changed without --force"
-  printf '0123456789abcdef0123456789abcdef\n' > "$K"; chmod 644 "$K"
-  run_remote_key
-  expect_rc 1; expect_out "mode 0644"; expect_out "To fix it: chmod 600 $K"
-  run_remote_key -- --force
-  expect_rc 0; expect_key "$K"
-  finish
-fi
-
-if begin remote-key-unreachable-store-is-not-a-key; then
-  # A store this user cannot search hides whether a key is there, from the
-  # gate too. The tool does not call the key present, and names what to look
-  # at: --force writes through the same directory, so it is no fix.
-  mkdir -p "$H/.subrouter/codex"
-  if make_unreadable "$H/.subrouter/codex"; then
-    run_remote_key
-    expect_rc 1; expect_out "$H/.subrouter/codex/remote.key: not reachable"
-    expect_out "To fix it: ls -ld $H/.subrouter/codex $H/.subrouter"
-    expect_no_out "present"; expect_no_out "--force"
-    run_remote_key -- --check
-    expect_rc 0; expect_out "not reachable"; expect_no_out "present"
-  fi
-  finish
-fi
-
-if begin remote-key-refuses-a-directory; then
-  # Opening a directory for writing would end in a traceback.
-  mkdir -p "$H/.subrouter/codex/remote.key"
-  run_remote_key -- --force
-  expect_rc 1; expect_out "is not a regular file, so nothing was written"
-  [ -d "$H/.subrouter/codex/remote.key" ] && ok || bad "the directory was replaced"
-  finish
-fi
-
-if begin remote-key-remove; then
-  run_remote_key
-  run_remote_key -- --remove
-  expect_rc 0; expect_out "removed $H/.subrouter/codex/remote.key"
-  expect_no_file "$H/.subrouter/codex/remote.key"
-  run_remote_key -- --remove
-  expect_rc 0; expect_out "already absent"
-  # The gate ignores a directory, so the remote is already off: say so, and
-  # leave the directory, which may hold someone's files.
-  mkdir -p "$H/.subrouter/codex/remote.key"
-  run_remote_key -- --remove
-  expect_rc 0; expect_out "is not a regular file, so nothing was removed"; expect_no_out Traceback
-  [ -d "$H/.subrouter/codex/remote.key" ] && ok || bad "the directory was removed"
-  finish
-fi
-
-if begin remote-key-no-launchagent-no-restart-hint; then
-  # A fresh Mac has no daemon yet: launchctl lines there only produce errors.
-  run_remote_key
-  expect_rc 0; expect_out "wrote $H/.subrouter/codex/remote.key"
-  expect_no_out "launchctl"; expect_out "no LaunchAgent"
-  # The plist is all it checks, so it must not claim no daemon runs here at all.
-  expect_out "restart it"
-  expect_no_log .
-  finish
-fi
-
-if begin remote-key-restart-hint-with-launchagent; then
-  write_plist "{\"ProgramArguments\": [\"$H/bin/subrouter\", \"serve\", \"--addr\", \"127.0.0.1:31415\"]}"
-  run_remote_key
-  expect_rc 0
-  # Only the key is new, so a restart that does not re-read the plist is enough,
-  # and it has no bootout to wait out before a bootstrap.
-  expect_line "  launchctl kickstart -k gui/\$(id -u)/$TEST_LABEL"
-  expect_no_out "bootstrap"
-  expect_no_log .
-  finish
-fi
-
-if begin remote-key-supervised-hint-deploys-the-worker; then
-  # A supervised job starts a new worker on a deploy, and the worker reads the
-  # key; restarting the supervisor would close the port for nothing.
-  write_plist "{\"ProgramArguments\": [\"$H/bin/subrouter-supervisor\", \"supervise\", \"--worker-bin\", \"$H/bin/subrouter\", \"--\", \"serve\"]}"
-  run_remote_key
-  expect_rc 0
-  expect_line "  $OPS/deploy/macos/deploy-laptop.sh $H/bin/subrouter"
-  expect_no_out "launchctl bootout"
-  finish
-fi
-
-if begin remote-key-hint-names-the-daemon-store; then
-  # A plist that names its own state dir is where the daemon reads the key, so
-  # a mint into this shell's store arms nothing there: the tool says so and
-  # names the command for the daemon's store, not a restart.
-  write_plist "{\"ProgramArguments\": [\"$H/bin/subrouter\", \"serve\"], \"EnvironmentVariables\": {\"HOME\": \"$H\", \"SUBROUTER_STATE_DIR\": \"$H/alt-state\"}}"
-  run_remote_key
-  expect_rc 0; expect_out "wrote $H/.subrouter/codex/remote.key"
-  expect_out "The LaunchAgent's daemon reads $H/alt-state/codex/remote.key, not this file, and that one is absent"
-  expect_line "  SUBROUTER_STATE_DIR=$H/alt-state $REMOTE_KEY"
-  expect_no_out "kickstart"
-  run_remote_key -- --check
-  expect_rc 0; expect_out "$H/alt-state/codex/remote.key: absent -- this machine is local-only (the LaunchAgent's daemon reads this one)"
-  # Minted where the daemon reads it, the restart is what is left.
-  run_remote_key SUBROUTER_STATE_DIR="$H/alt-state"
-  expect_rc 0; expect_line "  launchctl kickstart -k gui/\$(id -u)/$TEST_LABEL"
-  expect_no_out "not this file"
-  # The daemon's store already holds a good key, so a new one in this shell's
-  # store needs only the restart too.
-  run_remote_key -- --force
-  expect_rc 0; expect_line "  launchctl kickstart -k gui/\$(id -u)/$TEST_LABEL"
-  expect_no_out "not this file"; expect_no_out Traceback
   finish
 fi
 
@@ -704,11 +471,6 @@ if call:
 sys.exit(qs.main(sys.argv[1:]))
 PY
 }
-seed_remote_key() { # state-dir [mode] [contents]
-  mkdir -p "$1/codex"
-  printf '%s\n' "${3:-0123456789abcdef0123456789abcdef}" > "$1/codex/remote.key"
-  chmod "${2:-600}" "$1/codex/remote.key"
-}
 run_qs() { # extra env assignments... [-- script args]; --check --peer ... unless `--` is given
   local envs=() args=(--check --peer "$PEER_URL" --peer-fingerprint ab12 --peer-token-file "$C/peer-token")
   while [ $# -gt 0 ] && [ "$1" != -- ]; do envs+=("$1"); shift; done
@@ -756,25 +518,6 @@ if begin quickstart-refuses-off-macos; then
   finish
 fi
 
-if begin quickstart-peer-refuses-without-remote-key; then
-  qs_setup; run_qs
-  expect_rc 1
-  expect_out "--peer needs this machine to hold remote.key, and $H/.subrouter/codex/remote.key is absent"
-  expect_out "SUBROUTER_STATE_DIR=$H/.subrouter $OPS/bin/subrouter-remote-key"
-  expect_no_out "== 2/6"
-  finish
-fi
-
-if begin quickstart-peer-stops-before-build; then
-  # Not --check: the refusal must come before phase 2 builds or phase 3 installs.
-  qs_setup
-  run_qs -- --peer "$PEER_URL" --peer-fingerprint ab12 --peer-token-file "$C/peer-token"
-  expect_rc 1; expect_out "needs this machine to hold remote.key"
-  expect_no_log "^make"; expect_no_log "launchctl"
-  if any_exists "$H/Library/LaunchAgents/"*; then bad "a LaunchAgent was written"; else ok; fi
-  finish
-fi
-
 if begin quickstart-peer-needs-a-token-file; then
   # The token comes from a file only: argv is readable through ps.
   qs_setup; run_qs -- --check --peer "$PEER_URL" --peer-fingerprint ab12
@@ -789,7 +532,7 @@ if begin quickstart-peer-https-needs-a-fingerprint; then
   # An unpinned client fails CA validation against the box's self-signed
   # listener. Refused at the command line, before phase 3's setup installs a
   # daemon that its peer step would then refuse to peer.
-  qs_setup; seed_remote_key "$H/.subrouter"
+  qs_setup
   run_qs -- --check --peer "$PEER_URL" --peer-token-file "$C/peer-token"
   expect_rc 2; expect_out "an https peer is self-signed"; expect_no_out "== 1/6"
   # A plain-http tailnet peer needs no pin.
@@ -798,151 +541,50 @@ if begin quickstart-peer-https-needs-a-fingerprint; then
   finish
 fi
 
-if begin quickstart-peer-key-mode-refused; then
-  qs_setup; seed_remote_key "$H/.subrouter" 644; run_qs
-  expect_rc 1; expect_out "remote.key is mode 0644"; expect_out "chmod 600 $H/.subrouter/codex/remote.key"
-  finish
-fi
-
-if begin quickstart-peer-key-too-short; then
-  qs_setup; seed_remote_key "$H/.subrouter" 600 short; run_qs
-  expect_rc 1; expect_out "remote.key is too short to be a key"; expect_out "subrouter-remote-key --force"
-  finish
-fi
-
-if begin quickstart-peer-with-key-proceeds; then
-  qs_setup; seed_remote_key "$H/.subrouter"; run_qs
-  expect_rc 0; expect_out "remote:  $H/.subrouter/codex/remote.key present"
+if begin quickstart-peer-check-says-the-command; then
+  qs_setup; run_qs
+  expect_rc 0
   expect_out "box add box --address $PEER_URL --token-file $C/peer-token --pin ab12"
   expect_out "--check: nothing was modified"
   finish
 fi
 
-if begin quickstart-peer-key-where-the-daemon-reads-it; then
-  # This shell's SUBROUTER_STATE_DIR never reaches launchd: a key there arms
-  # nothing, so it is not accepted.
-  qs_setup; seed_remote_key "$C/shell-state"
-  run_qs SUBROUTER_STATE_DIR="$C/shell-state"
-  expect_rc 1; expect_out "and $H/.subrouter/codex/remote.key is absent"
-  finish
-fi
-
-if begin quickstart-peer-key-from-plist-state-dir; then
-  # A plist that names a state dir is where the daemon looks.
-  qs_setup; seed_remote_key "$H/alt-state"
-  write_plist "{\"EnvironmentVariables\": {\"HOME\": \"$H\", \"SUBROUTER_STATE_DIR\": \"$H/alt-state\"}}"
-  run_qs FAKE_DAEMON_UP=1
-  expect_rc 0; expect_out "remote:  $H/alt-state/codex/remote.key present"
-  finish
-fi
-
-if begin quickstart-peer-plist-state-dir-survives-setup; then
-  # The daemon does not answer, so phase 3's setup writes the plist again. It
-  # keeps every key but HOME and PATH (PATCHES §37), so the daemon still reads
-  # the state dir the old plist names, and a key only in ~/.subrouter arms nothing.
-  qs_setup; seed_remote_key "$H/.subrouter"
-  write_plist "{\"EnvironmentVariables\": {\"HOME\": \"$H\", \"SUBROUTER_STATE_DIR\": \"$H/alt-state\"}}"
-  run_qs
-  expect_rc 1; expect_out "and $H/alt-state/codex/remote.key is absent"
-  expect_out "SUBROUTER_STATE_DIR=$H/alt-state $OPS/bin/subrouter-remote-key"
-  expect_no_out "the peer can arm"
-  finish
-fi
-
-if begin quickstart-peer-plist-home-replaced-by-setup; then
-  # setup writes HOME and PATH into the plist again and keeps the rest (PATCHES
-  # §37). A plist that names another HOME and no state dir is read from that
-  # HOME while it is kept, and from this one once setup has written it.
-  qs_setup; seed_remote_key "$C/other-home/.subrouter"
-  write_plist "{\"EnvironmentVariables\": {\"HOME\": \"$C/other-home\"}}"
-  run_qs FAKE_DAEMON_UP=1
-  expect_rc 0; expect_out "remote:  $C/other-home/.subrouter/codex/remote.key present"
-  run_qs
-  expect_rc 1; expect_out "and $H/.subrouter/codex/remote.key is absent"
-  finish
-fi
-
-if begin quickstart-peer-key-from-the-worker-config; then
-  # A supervised worker gets its --worker-config env over the plist's, so a
-  # state dir set there is where the daemon reads the key.
-  qs_setup; seed_remote_key "$H/worker-state"; mkdir -p "$H/.subrouter"
-  printf '{"args": ["serve"], "env": {"SUBROUTER_STATE_DIR": "%s"}}\n' "$H/worker-state" > "$H/.subrouter/worker-config.json"
-  write_plist "{\"ProgramArguments\": [\"$H/bin/subrouter-supervisor\", \"supervise\", \"--worker-bin\", \"$H/bin/subrouter\", \"--worker-config\", \"$H/.subrouter/worker-config.json\", \"--\", \"serve\"], \"EnvironmentVariables\": {\"HOME\": \"$H\"}}"
-  run_qs FAKE_DAEMON_UP=1
-  expect_rc 0; expect_out "remote:  $H/worker-state/codex/remote.key present"
-  # Calibration: with no daemon answering, setup writes a plain serve job,
-  # and the worker config no longer applies.
-  run_qs
-  expect_rc 1; expect_out "and $H/.subrouter/codex/remote.key is absent"
-  finish
-fi
-
-if begin quickstart-peer-key-in-the-legacy-store; then
-  # Before its first start imports a pre-fork ~/.codex-accounts, the daemon
-  # reads the key there; the rule is subrouter-remote-key's.
-  qs_setup; mkdir -p "$H/.codex-accounts"; echo '{}' > "$H/.codex-accounts/someone.json"
-  run_qs
-  expect_rc 1; expect_out "and $H/.codex-accounts/remote.key is absent"
-  printf '0123456789abcdef0123456789abcdef\n' > "$H/.codex-accounts/remote.key"; chmod 600 "$H/.codex-accounts/remote.key"
-  run_qs
-  expect_rc 0; expect_out "remote:  $H/.codex-accounts/remote.key present"
-  finish
-fi
-
 if begin quickstart-a-box-is-a-pool; then
   # A box that takes turns, which the daemon knows already, is a pool as --peer
-  # is, where the machine holds remote.key. One for commands alone is none.
+  # is. One for commands alone is none. The settings are those of the daemon: of
+  # the state dir that its plist names, or its worker's config over that, never
+  # this shell's.
   box='{"name": "box", "address": "https://box.example.com:31416", "token": "srk_peer"}'
-  qs_setup; qs_token "$box"; seed_remote_key "$H/.subrouter"
+  qs_setup; qs_token "$box"
   run_qs_turns FAKE_ACCOUNTS='[]' FAKE_SERVE=peer --
   expect_rc 0; expect_out "pool:    0 local accounts, which is fine: the peer is the pool"; expect_out "served:  a full turn -- peer"
-  rm "$H/.subrouter/codex/remote.key"; : > "$C/log"
-  run_qs_turns FAKE_ACCOUNTS='[]' FAKE_SERVE=peer --
+  mkdir -p "$H/plists" "$H/workers"; mv "$H/.subrouter/config.json" "$H/plists/"; : > "$C/log"
+  run_qs_turns FAKE_ACCOUNTS='[]' FAKE_SERVE=peer SUBROUTER_STATE_DIR="$H/plists" --
   expect_rc 3; expect_out "the pool is empty"; expect_no_log "^claude "
-  seed_remote_key "$H/.subrouter"; qs_token "$(printf %s "$box" | sed 's/"token"/"admin_token"/')"
+  write_plist "{\"EnvironmentVariables\": {\"HOME\": \"$H\", \"SUBROUTER_STATE_DIR\": \"$H/plists\"}}"
+  run_qs_turns FAKE_ACCOUNTS='[]' FAKE_SERVE=peer --
+  expect_rc 0; expect_out "the peer is the pool"
+  mv "$H/plists/config.json" "$H/workers/"
+  printf '{"args": ["serve"], "env": {"SUBROUTER_STATE_DIR": "%s"}}\n' "$H/workers" > "$C/worker-config.json"
+  write_plist "{\"ProgramArguments\": [\"$H/bin/subrouter-supervisor\", \"supervise\", \"--worker-config\", \"$C/worker-config.json\", \"--\", \"serve\"], \"EnvironmentVariables\": {\"HOME\": \"$H\", \"SUBROUTER_STATE_DIR\": \"$H/plists\"}}"
+  run_qs_turns FAKE_ACCOUNTS='[]' FAKE_SERVE=peer --
+  expect_rc 0; expect_out "the peer is the pool"
+  rm "$H/Library/LaunchAgents/"*; qs_token "$(printf %s "$box" | sed 's/"token"/"admin_token"/')"
   run_qs_turns FAKE_ACCOUNTS='[]' FAKE_SERVE=peer --
   expect_rc 3; expect_out "the pool is empty"
   finish
 fi
 
-if begin quickstart-peer-step-rechecks-the-key; then
-  # Phase 3's peer step asks again, against the plist that launchd has by then:
-  # here one whose store holds no key.
-  qs_setup; seed_remote_key "$H/.subrouter"; fake_binary "$C/new" 'echo "box $*" >> "$FAKE_LOG"'
-  write_plist "{\"EnvironmentVariables\": {\"HOME\": \"$H\", \"SUBROUTER_STATE_DIR\": \"$H/keyless\"}}"
-  run_qs FAKE_QS_CALL=configure_peer FAKE_QS_BIN="$C/new"
-  expect_rc 1; expect_out "and $H/keyless/codex/remote.key is absent"; expect_no_log "^box "
-  finish
-fi
-
 if begin quickstart-peer-step-adds-the-box; then
-  # With the key it is one `sr box add` that names the token's file, and no
+  # It is one `sr box add` that names the token's file, and no
   # restart. What the command refuses with is what the run stops with.
-  qs_setup; write_plist "{\"EnvironmentVariables\": {\"HOME\": \"$H\"}}"; seed_remote_key "$H/.subrouter"
+  qs_setup; write_plist "{\"EnvironmentVariables\": {\"HOME\": \"$H\"}}"
   fake_binary "$C/new" 'echo "$*" >> "$FAKE_LOG"; [ -z "${FAKE_BOX_REFUSED:-}" ] || { echo "sr: the pin is not one" >&2; exit 1; }; echo "Added box"'
   run_qs FAKE_QS_CALL=configure_peer FAKE_QS_BIN="$C/new"
   expect_rc 0; expect_out "peer:    Added box"; expect_no_log "launchctl"
   expect_log "^box add box --address https://box.example.com:31416 --token-file /peer-token --pin ab12$"
   run_qs FAKE_QS_CALL=configure_peer FAKE_QS_BIN="$C/new" FAKE_BOX_REFUSED=1
   expect_rc 1; expect_out "sr: the pin is not one"
-  finish
-fi
-
-if begin quickstart-peer-key-not-a-file; then
-  qs_setup; mkdir -p "$H/.subrouter/codex/remote.key"; run_qs
-  expect_rc 1; expect_out "remote.key is not a regular file"
-  expect_out "mv $H/.subrouter/codex/remote.key $H/.subrouter/codex/remote.key.aside && SUBROUTER_STATE_DIR=$H/.subrouter"
-  expect_no_out "--force"
-  finish
-fi
-
-if begin quickstart-peer-key-unreadable; then
-  qs_setup; seed_remote_key "$H/.subrouter"
-  if make_unreadable "$H/.subrouter/codex/remote.key"; then
-    run_qs
-    expect_rc 1; expect_out "remote.key is unreadable"
-    expect_out "ls -l $H/.subrouter/codex/remote.key"; expect_no_out "--force"
-  fi
   finish
 fi
 
@@ -972,12 +614,6 @@ if begin quickstart-preflight-refuses-a-broken-settings-json; then
   expect_rc 1; expect_out "$H/$SETTINGS_REL is not"; expect_no_out "Traceback"
   cmp -s "$H/$SETTINGS_REL" "$C/before.json" && ok || bad "settings.json changed"
   any_exists "$H/$SETTINGS_REL.subrouter-bak-"* && bad "a backup was taken" || ok
-  finish
-fi
-
-if begin quickstart-no-peer-needs-no-key; then
-  qs_setup; run_qs -- --check
-  expect_rc 0; expect_no_out "remote.key"; expect_out "--check: nothing was modified"
   finish
 fi
 

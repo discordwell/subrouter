@@ -479,7 +479,6 @@ func TestSessionStatusLineEndToEnd(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
-	unlockRemoteGateForTest(t)
 	store := accounts.DefaultCodexStore()
 	serving := "acct-a"
 	var sessionQueries []string

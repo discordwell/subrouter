@@ -17,7 +17,7 @@ import (
 // and where to look. It used to print "Added account: <name>" and "Local
 // Codex auth was left unchanged.", which named neither the pool nor the plan.
 func TestCodexAddSaysWhereTheAccountWent(t *testing.T) {
-	m := newGrammarMachine(t, false)
+	m := newGrammarMachine(t)
 	m.cannedCodexLogin(testCodexAuthOnPlan("fresh@example.com", "acct_fresh", "plus"))
 	out, err := m.run("sr", "codex", "add", "fresh@example.com")
 	if err != nil {
@@ -37,7 +37,7 @@ func TestCodexAddSaysWhereTheAccountWent(t *testing.T) {
 
 	// A plan the login does not carry is left out, not printed empty; the
 	// next step names the program typed.
-	m = newGrammarMachine(t, false)
+	m = newGrammarMachine(t)
 	out, err = m.run("subrouter", "add", "codex")
 	if err != nil {
 		t.Fatalf("subrouter add codex: %v\n%s", err, out)
@@ -71,7 +71,7 @@ func TestCodexReloginSaysWhetherTheAccountNowServes(t *testing.T) {
 		{name: "shares ~/.codex", origin: accounts.CodexOAuthOriginIsolatedServerLogin, sharesCodex: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			m := newGrammarMachine(t, false)
+			m := newGrammarMachine(t)
 			m.cannedCodexLogin(login)
 			stored := testCodexAuthOnPlan("fresh@example.com", "acct_fresh", "plus")
 			stored.Tokens.RefreshToken = "old-chain"

@@ -13,9 +13,7 @@ import (
 
 func TestDoctorFailsWhenServerRejectsImportCredential(t *testing.T) {
 	isolateCloudConfig(t)
-	// A box check: a keyless machine has no selected remote (PATCHES 17), so
-	// doctor rightly skips it there. State the unlock.
-	unlockRemoteGateForTest(t)
+	t.Setenv("SUBROUTER_STATE_DIR", t.TempDir())
 	local := healthServer(t, http.StatusOK)
 	t.Setenv("SUBROUTER_LOCAL_BASE_URL", local.URL+"/v1")
 
@@ -37,9 +35,7 @@ func TestDoctorFailsWhenServerRejectsImportCredential(t *testing.T) {
 
 func TestDoctorPassesWhenServerAcceptsImports(t *testing.T) {
 	isolateCloudConfig(t)
-	// A box check: a keyless machine has no selected remote (PATCHES 17), so
-	// doctor rightly skips it there. State the unlock.
-	unlockRemoteGateForTest(t)
+	t.Setenv("SUBROUTER_STATE_DIR", t.TempDir())
 	local := healthServer(t, http.StatusOK)
 	t.Setenv("SUBROUTER_LOCAL_BASE_URL", local.URL+"/v1")
 

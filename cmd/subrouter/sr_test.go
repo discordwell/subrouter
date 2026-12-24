@@ -1513,8 +1513,6 @@ func TestSRQwenLoginPreservesCompletedAuthorizationWhenDurableSaveFails(t *testi
 func TestQwenConsoleCredentialSyncsToExplicitRemote(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	// Remote paths exist only on a keyed machine (PATCHES 17).
-	unlockRemoteGateForTest(t)
 	store := accounts.DefaultCodexStore()
 	if err := agentqwen.SaveConsoleCredential("qwen-token:work", agentqwen.ConsoleCredential{
 		AccessToken:   "console-secret",
@@ -1617,8 +1615,6 @@ func TestQwenConsoleCredentialSyncRedactsTenantKeyFromTransportError(t *testing.
 func TestSRQwenLoginTargetsSelectedRemoteAccount(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	// Remote paths exist only on a keyed machine (PATCHES 17).
-	unlockRemoteGateForTest(t)
 	store := accounts.DefaultCodexStore()
 	accountID := "qwen-token:work"
 	if err := store.SaveStored(accounts.StoredCodexAccount{

@@ -4,5 +4,6 @@ Removed Claude profile: meadow <nil>
   Claude Code starts with the login in harbor-c1d64b2d4cb30f1b
 sr claude run on harbor:  <nil>
 Removed Claude profile: harbor <nil>
-sr claude run on none:  no profile specified and no active profile set
+  Claude Code starts with the login in .
+sr claude run on none:  <nil>
 read usage: harbor meadow

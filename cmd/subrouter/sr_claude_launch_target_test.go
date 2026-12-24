@@ -51,11 +51,7 @@ func TestSRClaudeFlagAndProfileLaunchesGoThroughTheLocalPool(t *testing.T) {
 			home := t.TempDir()
 			t.Setenv("HOME", home)
 			t.Setenv("SUBROUTER_STATE_DIR", filepath.Join(home, "state"))
-			// Keyless, so cloudModeConfig resolves Local storage (PATCHES 17
-			// C6) and no box is ever consulted.
 			t.Setenv("SUBROUTER_CLOUD_CONFIG", filepath.Join(home, "missing-cloud.json"))
-			resetRemoteGateCache()
-			t.Cleanup(resetRemoteGateCache)
 			local := healthServer(t, http.StatusOK)
 			launchTargetEnv(t, local.URL)
 			if _, err := claude.DefaultStore().CreateProfile("work"); err != nil {

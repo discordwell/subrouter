@@ -13,6 +13,7 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/proxy"
 )
 
@@ -320,25 +321,23 @@ func TestParseClaudeAddArgs(t *testing.T) {
 
 // --push was retired with the house grammar: a setup token is copied to the
 // selected server automatically and a refresh-token profile moves with
-// `sr claude move`. A keyless machine has no such option at all (PATCHES 17),
-// so it is refused there as any unknown option is, naming nothing remote.
+// `sr claude move`. A machine without a box is told of none (PATCHES 17): it is
+// refused there as any unknown option is.
 func TestParseClaudeAddArgsRetiresPush(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("SUBROUTER_STATE_DIR", t.TempDir())
-	resetRemoteGateCache()
-	t.Cleanup(resetRemoteGateCache)
 	_, err := parseClaudeAddArgs([]string{"work", "--push"})
 	if err == nil || !strings.Contains(err.Error(), `unknown option "--push"`) {
-		t.Fatalf("keyless --push error = %v", err)
+		t.Fatalf("without a box, --push error = %v", err)
 	}
 	if strings.Contains(err.Error(), "server") {
-		t.Fatalf("keyless refusal names the remote: %v", err)
+		t.Fatalf("without a box, the refusal names one: %v", err)
 	}
 
-	unlockRemoteGateForTest(t)
+	boxesHere(t, config.Box{Name: "home", Address: "https://box.example.com", AdminToken: "t"})
 	_, err = parseClaudeAddArgs([]string{"work", "--push"})
 	if err == nil || !strings.Contains(err.Error(), "--push is retired") || !strings.Contains(err.Error(), "sr claude move") {
-		t.Fatalf("keyed --push error = %v", err)
+		t.Fatalf("with a box, --push error = %v", err)
 	}
 }
 

@@ -2267,7 +2267,6 @@ fi
 if begin boot-prints-the-laptop-configuration; then
   boot_full_setup; run_boot SUBROUTER_BOX_NAME=box-2 SUBROUTER_PUBLIC_PORT=31416
   expect_rc 0; expect_out "== done"; expect_build "$R/usr/local/bin/subrouter" new
-  expect_out "The laptop needs a remote.key"
   expect_box_add box-2 https://203.0.113.10:31416
   expect_order "token mint laptop-commands" "install-systemd --addr 100.64.0.10:31415"
   finish
@@ -6137,7 +6136,7 @@ if begin triage-never-installed-is-missing; then
   triage_setup; run_triage
   expect_rc 0; expect_out "which:     NOT ON PATH"; expect_out "binary:    MISSING"
   # No sr, so no help was read: that is not a locked build.
-  expect_out "help shows remote verbs? not checked (no sr found)"; expect_no_out "LOCKED"
+  expect_out "help shows remote verbs? not checked (no sr found)"; expect_no_out "names no box"
   finish
 fi
 

@@ -122,14 +122,10 @@ func TestSetupGivesANewMachineAToken(t *testing.T) {
 // A cloud.json that says only what a machine without one does closes the way back: the builds from before config.json do not start
 // on one without a token in it. So none is begun, and one that is there keeps its token.
 func TestNoCloudConfigIsBegunToSayNothing(t *testing.T) {
-	commands := map[string][]string{"setup": {"setup", "--storage", "local", "--yes", "--no-config", "--no-background"}}
+	commands := map[string][]string{"setup": {"setup", "--storage", "local", "--yes", "--no-config", "--no-background"}, "storage": {"storage", "local"}, "logout": {"logout"}}
 	for name, args := range commands {
 		t.Run(name, func(t *testing.T) {
-			settingsHome(t)
-			if err := os.Remove(remoteKeyPath()); err != nil { // with a key, credentials that nobody chose a place for go to a box
-				t.Fatal(err)
-			}
-			resetRemoteGateCache()
+			stateDir := settingsHome(t)
 			path := os.Getenv("SUBROUTER_CLOUD_CONFIG")
 			run := func() { // setup ends with an error, since no daemon is installed here
 				_ = srRunner{program: "sr", store: accounts.DefaultCodexStore(), in: strings.NewReader(""), out: io.Discard, errOut: io.Discard}.run(t.Context(), args)
@@ -142,6 +138,14 @@ func TestNoCloudConfigIsBegunToSayNothing(t *testing.T) {
 			run()
 			if stored, err := broker.LoadConfigRaw(path); err != nil || stored.LocalProxyToken != "own-token" || stored.CredentialSource != broker.CredentialSourceLocal {
 				t.Errorf("one that was there says %q and has its token: %t (%v)", stored.CredentialSource, stored.LocalProxyToken == "own-token", err)
+			}
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			putFile(t, config.PathIn(stateDir), `{"boxes":[{"name":"one","address":"https://203.0.113.5:31416","token":"srk_x"}]}`)
+			run()
+			if stored, err := broker.LoadConfigRaw(path); err != nil || stored.CredentialSource != broker.CredentialSourceLocal {
+				t.Errorf("beside a box nobody had chosen, and now it says %q (%v)", stored.CredentialSource, err)
 			}
 		})
 	}

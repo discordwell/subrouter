@@ -17,7 +17,7 @@ var answersHelp = []string{
 // to an agent that the command starts, is not ours to read. args are folded
 // (foldAccountGrammar).
 func onlyExplain(args []string) []string {
-	if len(args) < 2 || !remoteUnlocked() && isRemoteCommand(args[0]) {
+	if len(args) < 2 {
 		return args
 	}
 	word, ours := args[0], args[1:]
