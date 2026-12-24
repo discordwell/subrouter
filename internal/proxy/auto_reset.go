@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -823,6 +824,14 @@ func (s Server) autoResetDecideAtTheWall(ctx context.Context, wall autoResetWall
 		return claim
 	}
 	row := s.autoResetRow(account)
+	if row == nil { // another account's claim dropped the sweep, and nobody has asked for usage since
+		readings := s.AccountRef.lastReadings()
+		if i := slices.IndexFunc(readings, func(r AccountUsageStatus) bool {
+			return r.ID == account.ID && accountProviderFor(r.Provider) == accountProviderOrCodex(account)
+		}); i >= 0 {
+			row = &readings[i]
+		}
+	}
 	d, f := s.considerAutoReset(ctx, account, row, autoResetFacts{
 		moment: autoResetAtTheWall, wallMeter: wall.meter, demand: true,
 	}, turn)
