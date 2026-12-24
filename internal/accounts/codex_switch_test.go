@@ -7,27 +7,6 @@ import (
 	"testing"
 )
 
-func TestCodexStoreRawAuthForFindsStoredAccount(t *testing.T) {
-	dir := t.TempDir()
-	writeStoredAccount(t, dir, "b@example.com", `{"auth_mode":"chatgpt","tokens":{"access_token":"token"},"last_refresh":"now"}`)
-	store := CodexStore{Dir: dir}
-
-	account, rawAuth, err := store.rawAuthFor("b@example.com")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if account.ID != "b@example.com" {
-		t.Fatalf("account ID = %q, want b@example.com", account.ID)
-	}
-	var auth map[string]any
-	if err := json.Unmarshal(rawAuth, &auth); err != nil {
-		t.Fatal(err)
-	}
-	if auth["last_refresh"] != "now" {
-		t.Fatalf("last_refresh = %v, want now", auth["last_refresh"])
-	}
-}
-
 func TestSwitchActiveDowngradesIsolatedOAuthOriginBeforeExport(t *testing.T) {
 	t.Setenv("CODEX_HOME", t.TempDir())
 	store := CodexStore{Dir: t.TempDir()}

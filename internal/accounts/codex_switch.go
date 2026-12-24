@@ -100,30 +100,6 @@ func (s CodexStore) SwitchActiveStored(accountID string) (activated StoredCodexA
 	return stored, downgraded, nil
 }
 
-func (s CodexStore) rawAuthFor(accountID string) (Account, json.RawMessage, error) {
-	needle := strings.TrimSpace(accountID)
-	if needle == "" {
-		return Account{}, nil, errors.New("account id is required")
-	}
-	stored, ok, err := s.FindStored(needle)
-	if err != nil {
-		return Account{}, nil, err
-	}
-	if !ok {
-		return Account{}, nil, fmt.Errorf("account %q not found", accountID)
-	}
-	source := stored.SourcePath(s)
-	account, ok := stored.toAccount(source)
-	if !ok {
-		return Account{}, nil, fmt.Errorf("account %q is not usable", accountID)
-	}
-	rawAuth, err := readRawAuth(source)
-	if err != nil {
-		return Account{}, nil, err
-	}
-	return account, rawAuth, nil
-}
-
 func readRawAuth(path string) (json.RawMessage, error) {
 	body, err := os.ReadFile(path)
 	if err != nil {

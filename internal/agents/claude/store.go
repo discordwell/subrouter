@@ -789,25 +789,6 @@ type profileRemovalOperationMarker struct {
 	CredentialSetVersion string `json:"credential_set_version"`
 }
 
-func stageProfileInstancePaths(paths []string) ([]stagedProfileInstance, error) {
-	credentialSetVersion, err := filesystemProfileCredentialVersion(paths)
-	if err != nil {
-		return nil, err
-	}
-	return stageProfileInstancePathsWithVersion(paths, credentialSetVersion, syncProfileRemovalParents)
-}
-
-func stageProfileInstancePathsWithSync(
-	paths []string,
-	syncParents func(map[string]struct{}) error,
-) ([]stagedProfileInstance, error) {
-	credentialSetVersion, err := filesystemProfileCredentialVersion(paths)
-	if err != nil {
-		return nil, err
-	}
-	return stageProfileInstancePathsWithVersion(paths, credentialSetVersion, syncParents)
-}
-
 func stageProfileInstancePathsWithVersion(
 	paths []string,
 	credentialSetVersion string,
@@ -942,10 +923,6 @@ func (s Store) validateStagedProfileCommitBoundary(staged []stagedProfileInstanc
 	return nil
 }
 
-func rollbackStagedProfileInstances(staged []stagedProfileInstance) error {
-	return rollbackStagedProfileInstancesWithSync(staged, syncProfileRemovalParents)
-}
-
 func rollbackStagedProfileInstancesWithSync(
 	staged []stagedProfileInstance,
 	syncParents func(map[string]struct{}) error,
@@ -1051,12 +1028,6 @@ func syncPreparedProfileStages(
 	return syncErr
 }
 
-func deleteStagedProfileInstances(
-	staged []stagedProfileInstance,
-) error {
-	return deleteStagedProfileInstancesWithSync(staged, syncProfileRemovalParents)
-}
-
 func deleteStagedProfileInstancesWithSync(
 	staged []stagedProfileInstance,
 	syncParents func(map[string]struct{}) error,
@@ -1068,10 +1039,6 @@ func deleteStagedProfileInstancesWithSync(
 		parents[filepath.Dir(entry.stagingRoot)] = struct{}{}
 	}
 	return errors.Join(cleanupErr, syncParents(parents))
-}
-
-func deleteOrphanedStagedProfileInstances(instancePaths []string) error {
-	return deleteOrphanedStagedProfileInstancesWithSync(instancePaths, syncProfileRemovalParents)
 }
 
 func deleteOrphanedStagedProfileInstancesWithSync(
@@ -2653,19 +2620,6 @@ func (s Store) prepareExactProfileRemovalContext(
 	return snapshot, true, prepare(snapshot)
 }
 
-// CompleteUnpublishedProfileRemovalContext idempotently completes removal of
-// one exact journaled profile identity. It cleans the path-keyed Keychain
-// credential and every staged .remove-* directory even when registry removal
-// committed before a crash. A registry entry with the same name but a changed
-// instance directory is never removed.
-func (s Store) CompleteUnpublishedProfileRemovalContext(
-	ctx context.Context,
-	name string,
-	expectedInstanceDir string,
-) (completed bool, err error) {
-	return s.CompleteExactProfileRemovalContext(ctx, name, ProfileRemovalSnapshot{InstanceDir: expectedInstanceDir})
-}
-
 // CompleteExactProfileRemovalContext idempotently completes a journaled
 // removal. While the registry entry still exists, both its instance identity
 // and actual credential fingerprint must match. Once registry removal has
@@ -2919,31 +2873,6 @@ type profileCredentialVersionEntry struct {
 	payload         []byte
 }
 
-func filesystemProfileCredentialVersion(instancePaths []string) (string, error) {
-	entries := make([]profileCredentialVersionEntry, 0, len(instancePaths))
-	for _, instancePath := range instancePaths {
-		entry := profileCredentialVersionEntry{originalPath: instancePath}
-		info, err := os.Lstat(instancePath)
-		if err == nil {
-			if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-				return "", fmt.Errorf("Claude profile instance %q is not a regular directory", instancePath)
-			}
-			entry.instancePresent = true
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return "", err
-		}
-		payload, err := os.ReadFile(filepath.Join(instancePath, ".credentials.json"))
-		if err == nil {
-			entry.payloadPresent = true
-			entry.payload = payload
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return "", err
-		}
-		entries = append(entries, entry)
-	}
-	return profileCredentialEntriesVersion(entries)
-}
-
 func profileCredentialEntriesVersion(entries []profileCredentialVersionEntry) (string, error) {
 	ordered := append([]profileCredentialVersionEntry(nil), entries...)
 	for index := range ordered {
@@ -2993,10 +2922,6 @@ func absentProfileCredentialVersion(instancePaths []string) (string, error) {
 		entries = append(entries, profileCredentialVersionEntry{originalPath: path})
 	}
 	return profileCredentialEntriesVersion(entries)
-}
-
-func cleanupExactStagedProfileCredentialLocked(instancePaths []string, expectedVersion string) error {
-	return cleanupExactStagedProfileCredentialLockedWithSync(instancePaths, expectedVersion, syncProfileRemovalParents)
 }
 
 func cleanupExactStagedProfileCredentialLockedWithSync(
@@ -4903,34 +4828,6 @@ func (s Store) RefreshCredentialDetailsIfExpiredBeforeRefresh(
 	return s.refreshProfileCredential(ctx, client, profile, false, beforeRefresh)
 }
 
-// CredentialRefreshState returns one current credential snapshot and whether
-// status should enter the account-disk publication transaction to refresh it.
-// The refresh path rechecks this state under its per-profile refresh lock, so a
-// concurrent rotation between this preflight and refresh remains harmless.
-func (s Store) CredentialRefreshState(ctx context.Context, profile Profile, now time.Time) (accounts.Account, *CredentialInfo, bool, error) {
-	configDir := s.ClaudeConfigDir(profile.Name)
-	current, ok := s.FindProfile(profile.Name)
-	if !ok || profileInstancePathKey(s.ClaudeConfigDir(current.Name)) != profileInstancePathKey(configDir) {
-		return accounts.Account{}, nil, false, fmt.Errorf("Claude profile %q is no longer current", profile.Name)
-	}
-	credential, err := s.ReadCredential(ctx, configDir)
-	if err != nil {
-		return accounts.Account{}, nil, false, err
-	}
-	if credential == nil || credential.AccessToken == "" {
-		return accounts.Account{}, credential, false, noAccessTokenError(profile.Name, credential)
-	}
-	if err := longLivedCredentialError(profile.Name, credential, now); err != nil {
-		return accounts.Account{}, credential, false, err
-	}
-	account, ok := profileAccount(current, configDir, credential)
-	if !ok {
-		return accounts.Account{}, credential, false, fmt.Errorf("Claude profile %q has no usable credential", profile.Name)
-	}
-	needsRefresh := credential.RefreshToken != "" && credentialExpiredAt(credential, 60*time.Second, now)
-	return account, credential, needsRefresh, nil
-}
-
 // HoldProfileRefresh runs hold while holding name's refresh lock, which every
 // refresh of the profile holds from the read of the token it will present
 // until the rotation is written (refreshProfileCredential). While hold runs no
@@ -5537,14 +5434,6 @@ func (s Store) profileStillAt(profile Profile, instancePath string) bool {
 		profileInstancePathKey(s.claudeInstancePath(current.Name)) == profileInstancePathKey(instancePath)
 }
 
-func (s Store) RefreshAccountIfExpired(ctx context.Context, client *http.Client, account accounts.Account) (accounts.Account, bool, error) {
-	profile, err := s.Profile(account.ID)
-	if err != nil {
-		return account, false, err
-	}
-	return s.RefreshCredentialIfExpired(ctx, client, profile)
-}
-
 func (s Store) WriteCredential(ctx context.Context, instancePath string, credential CredentialInfo) (err error) {
 	lock, err := lockProfileCredential(ctx, instancePath)
 	if err != nil {
@@ -5718,10 +5607,6 @@ func (s Store) UpsertCredentialProfile(name string, credential CredentialInfo) (
 		return Profile{}, fmt.Errorf("Claude profile %q was not readable after registration", name)
 	}
 	return profile, importErr
-}
-
-func deleteKeychainCredential(instancePath string) error {
-	return deleteKeychainCredentialContext(context.Background(), instancePath)
 }
 
 func deleteKeychainCredentialContext(ctx context.Context, instancePath string) error {
@@ -5938,7 +5823,7 @@ func profileAccount(profile Profile, configDir string, credential *CredentialInf
 // daemon's entry for a profile whose read got no answer and that it has no
 // earlier listing of (ListAccountsKeeping). It carries no token on purpose.
 // Every path that serves or measures a Claude OAuth account refreshes it
-// through the store first (AccountRef.Refresh -> RefreshAccountIfExpired),
+// through the store first (AccountRef.Refresh -> RefreshCredentialIfExpired),
 // which reads the credential and returns the real account -- or, while the
 // store still does not answer, an unchecked error the proxy treats as
 // transient -- so an empty token never reaches an upstream, and the first read

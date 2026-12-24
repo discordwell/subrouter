@@ -1138,9 +1138,9 @@ func (r srRunner) promptProvider() (string, error) {
 // with the fork's optional identity pin: the login runs in a throwaway
 // CODEX_HOME, the record is stamped isolated-server-login, and
 // ~/.codex/auth.json is never read into the store or written, since it belongs
-// to the human's own Codex login. The pin is checked AFTER the login and BEFORE anything is
-// stored, exactly as serverLoginOne checks it for a server add: a browser
-// signed in as someone else cannot enrol itself here either.
+// to the human's own Codex login. The pin is checked AFTER the login and
+// BEFORE anything is stored, exactly as serverLoginOne checks it for a server
+// add: a browser signed in as someone else cannot enrol itself here either.
 func (r srRunner) addCodexPinned(ctx context.Context, deviceAuth bool, expectedEmail string) error {
 	if expectedEmail != "" {
 		pin, err := r.confirmNearCodexPin(expectedEmail, r.localCodexLoginEmails(), "on this machine")
