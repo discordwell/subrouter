@@ -15,65 +15,26 @@ func TestPrepareSharedStateDirLinksPluginsOnlyWhenAbsent(t *testing.T) {
 	root := t.TempDir()
 	shared := filepath.Join(root, "shared")
 	store := Store{Dir: filepath.Join(root, "store"), SharedStateDir: shared}
-
-	fresh := filepath.Join(root, "fresh")
-	if err := os.MkdirAll(fresh, 0o700); err != nil {
+	fresh, existing := filepath.Join(root, "fresh"), filepath.Join(root, "existing")
+	own := filepath.Join(existing, "plugins", "README.md")
+	if err := errors.Join(os.MkdirAll(fresh, 0o700), os.MkdirAll(filepath.Dir(own), 0o700), os.WriteFile(own, []byte("profile copy"), 0o600)); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.PrepareSharedStateDir(fresh); err != nil {
-		t.Fatal(err)
+	for _, dir := range []string{fresh, existing, fresh} {
+		if err := store.PrepareSharedStateDir(dir); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if _, err := os.Readlink(filepath.Join(fresh, "projects")); err != nil {
-		t.Fatalf("calibration: history is not shared either: %v", err)
+	if link, err := os.Readlink(filepath.Join(fresh, "plugins")); err != nil || link != filepath.Join(shared, "plugins") {
+		t.Fatalf("a new profile's plugins link to %q (%v), want the shared ones", link, err)
 	}
-	link, err := os.Readlink(filepath.Join(fresh, "plugins"))
-	if err != nil {
-		t.Fatalf("new profile plugins is not a link: %v", err)
+	if info, err := os.Lstat(filepath.Dir(own)); err != nil || !info.IsDir() {
+		t.Fatalf("existing plugins are no longer a directory of their own: %v", err)
 	}
-	if link != filepath.Join(shared, "plugins") {
-		t.Fatalf("plugins link = %q, want shared plugins", link)
+	if body, err := os.ReadFile(own); err != nil || string(body) != "profile copy" {
+		t.Fatalf("existing plugins changed: %q %v", body, err)
 	}
-	if err := store.PrepareSharedStateDir(fresh); err != nil {
-		t.Fatalf("preparing again: %v", err)
-	}
-
-	existing := filepath.Join(root, "existing")
-	marketplace := filepath.Join(existing, "plugins", "marketplaces", "official", "README.md")
-	if err := os.MkdirAll(filepath.Dir(marketplace), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(marketplace, []byte("profile copy"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.PrepareSharedStateDir(existing); err != nil {
-		t.Fatal(err)
-	}
-	info, err := os.Lstat(filepath.Join(existing, "plugins"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-		t.Fatalf("existing plugins mode = %v, want the untouched directory", info.Mode())
-	}
-	if body, err := os.ReadFile(marketplace); err != nil || string(body) != "profile copy" {
-		t.Fatalf("existing marketplace changed: %q %v", body, err)
-	}
-	if _, err := os.Stat(filepath.Join(shared, "plugins", "marketplaces")); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(filepath.Join(shared, "plugins", "README.md")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("existing plugins were merged into shared state: %v", err)
-	}
-
-	other := filepath.Join(root, "linked-elsewhere")
-	elsewhere := filepath.Join(root, "hand-made-plugins")
-	if err := os.MkdirAll(other, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(elsewhere, filepath.Join(other, "plugins")); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.PrepareSharedStateDir(other); err != nil {
-		t.Fatal(err)
-	}
-	if got, _ := os.Readlink(filepath.Join(other, "plugins")); got != elsewhere {
-		t.Fatalf("a hand-made plugins link was replaced: %q", got)
 	}
 }

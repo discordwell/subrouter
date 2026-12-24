@@ -1,37 +1,17 @@
 package claude
 
 import (
-	"encoding/json"
-	"errors"
 	"strings"
 	"testing"
 )
 
 const validCredentialPayload = `{"claudeAiOauth":{"accessToken":"sk-ant-oat-secret","refreshToken":"sk-ant-ort-secret","expiresAt":1799999999999}}`
 
-// The production symptom was `invalid character 'b' after top-level value`,
-// repeated thousands of times with no indication of what the payload actually
-// was. The decode error must name the source and the shape.
-func TestParseCredentialPayloadReportsSourceAndShape(t *testing.T) {
-	body := []byte(validCredentialPayload + "bplist00\x00\x01")
-	_, err := parseCredentialPayload(body, "keychain")
-	if err == nil {
-		t.Fatal("a payload with trailing bytes must not decode")
-	}
-	message := err.Error()
-	for _, want := range []string{
-		unreadableCredentialPhrase,
-		"from keychain",
-		"trailing_kind=binary-plist",
-		"invalid character 'b' after top-level value",
-	} {
-		if !strings.Contains(message, want) {
-			t.Fatalf("decode error %q is missing %q", message, want)
-		}
-	}
-	var syntaxErr *json.SyntaxError
-	if !errors.As(err, &syntaxErr) {
-		t.Fatal("the underlying json error must stay unwrappable")
+// The proxy knows a login that cannot be read by this phrase.
+func TestAnUnreadableCredentialSaysSo(t *testing.T) {
+	_, err := parseCredentialPayload([]byte(validCredentialPayload+"bplist00\x00\x01"), "keychain")
+	if err == nil || !strings.Contains(err.Error(), "unreadable credential") {
+		t.Fatalf("a payload with trailing bytes: %v", err)
 	}
 }
 

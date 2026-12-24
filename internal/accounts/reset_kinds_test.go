@@ -20,6 +20,7 @@ func TestTheResetKindsTableNamesEveryKnownKind(t *testing.T) {
 		{"a Fable reset", ResetReading{Provider: ProviderClaude, Clears: []string{"seven_day_overage_included"}}, ResetKindClaudeFable},
 		{"a Fable reset that also clears five_hour", ResetReading{Provider: ProviderClaude, Clears: []string{"five_hour", "seven_day_overage_included"}}, ResetKindClaudeFable},
 		{"a Claude grant that clears five_hour alone", ResetReading{Provider: ProviderClaude, Clears: []string{"five_hour"}}, ResetKindUnknown},
+		{"a Claude grant for another model", ResetReading{Provider: ProviderClaude, Clears: []string{"seven_day_opus"}}, ResetKindUnknown},
 		{"a Codex credit", ResetReading{Provider: ProviderCodex, Type: "codex_rate_limits"}, ResetKindCodexRateLimits},
 		{"a Codex count before its list", ResetReading{Provider: ProviderCodex, Source: CodexResetCountSource}, ResetKindCodexRateLimits},
 		{"a Codex credit of another type", ResetReading{Provider: ProviderCodex, Type: "codex_spark_limits"}, ResetKindUnknown},

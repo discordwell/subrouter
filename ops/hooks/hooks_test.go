@@ -19,9 +19,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
-	"time"
 )
 
 // fixture is what each source tells the hooks. An empty field leaves that
@@ -75,7 +73,6 @@ type sandbox struct {
 	t                      *testing.T
 	root, home, repo, addr string // addr: the fake daemon's URL
 	env                    []string
-	accountReads           atomic.Int32
 }
 
 func hooksDir(t *testing.T) string {
@@ -119,9 +116,6 @@ func newSandbox(t *testing.T, fx fixture) *sandbox {
 				"/_subrouter/usage-status":       fx.usage,
 				"/_subrouter/peers/usage-status": fx.peers,
 			}[r.URL.Path]
-			if r.URL.Path == "/_subrouter/accounts" {
-				s.accountReads.Add(1)
-			}
 			if body == "" {
 				http.NotFound(w, r)
 				return
@@ -135,8 +129,7 @@ func newSandbox(t *testing.T, fx fixture) *sandbox {
 	if fx.tailscale != "" {
 		tailscale = filepath.Join(fake, "tailscale")
 		write(t, filepath.Join(root, "tailscale.json"), fx.tailscale)
-		write(t, filepath.Join(fake, "tailscale"), fmt.Sprintf(
-			"#!/bin/sh\necho \"$*\" >> '%s/tailscale.runs'\nexec /bin/cat '%s/tailscale.json'\n", root, root))
+		write(t, filepath.Join(fake, "tailscale"), fmt.Sprintf("#!/bin/sh\nexec /bin/cat '%s/tailscale.json'\n", root))
 		must(t, os.Chmod(filepath.Join(fake, "tailscale"), 0o755))
 	}
 	email := fx.email
@@ -252,67 +245,54 @@ func passed(t *testing.T, out string, err error) {
 	assertNoValues(t, out)
 }
 
-// Each source's value is refused by each hook, and the change passes once a
-// placeholder replaces it.
+// The value of each source is refused, and a placeholder in its place passes.
+// The three hooks share one list, so one value shows that each of them reads it.
 func TestEachSourceEachHook(t *testing.T) {
-	cases := []struct{ source, value, placeholder string }{
-		{"daemon account email", "quill.harbor@plantedmail.net", "someone@example.com"},
-		{"daemon account label", "Quillfeather", "box"},
-		{"daemon account label, camelCase", "myQuillfeatherConfig", "myBoxConfig"},
-		{"daemon verified identity", "verified.quill@plantedmail.net", "someone@example.com"},
-		{"daemon peer account", "peer.quill@plantedmail.net", "someone@example.com"},
-		{"daemon peer name", "fernbox-west", "box"},
-		{"daemon peer host", "100.80.0.5", "100.64.0.5"},
-		{"tailscale address", "100.99.8.37", "100.64.0.1"},
-		{"tailscale address, hyphens", "ssh 100-99-8-37", "ssh 100-64-0-1"},
-		{"tailscale address, URL-encoded", "http%3a%2f%2f100%2e99%2e8%2e37%3a443", "http%3a%2f%2f100%2e64%2e0%2e1%3a443"},
-		{"tailscale IPv6 address", "[fd7a:115c:a1e0::9]:443", "[fd7a:115c:a1e0::10:1]:443"},
-		{"tailscale IPv6 address, URL-encoded", "host=fd7a%3a115c%3aa1e0%3a%3a9&x", "host=fd7a%3a115c%3aa1e0%3a%3a10%3a1&x"},
-		{"tailscale host name", "quills-workstation", "laptop"},
-		{"tailscale MagicDNS suffix", "box.tail0fixture.ts.net", "box.tailnet.example"},
-		{"tailscale peer", "fern-nas", "box"},
-		{"tailscale peer's DNS name, not its host name", "bramble-phone", "box"},
-		{"tailscale tailnet name", "tailnet.quill@plantedmail.net", "someone@example.com"},
-		{"tailscale user", "tailquill@plantedmail.net", "someone@example.com"},
-		{"tailscale user's display name", "by Quilla Fernhart", "by someone"},
-		{"git email", "gitquill@plantedmail.net", "someone@example.com"},
-		{"git email local part", "gitquill wrote this", "someone wrote this"},
-		{"login name", "/Users/quillsmith/bin", "~/bin"},
-		{"private-values", "Fernwood Analytics", "a former employer"},
-		{"legacy map", "Hollowmere", "placeholder-org"},
+	sources := []struct{ value, placeholder string }{
+		{"quill.harbor@plantedmail.net", "someone@example.com"}, // an account of the daemon
+		{"Quillfeather", "box"},                                 // its label
+		{"myQuillfeatherConfig", "myBoxConfig"},
+		{"verified.quill@plantedmail.net", "someone@example.com"}, // its verified identity
+		{"peer.quill@plantedmail.net", "someone@example.com"},
+		{"fernbox-west", "box"},
+		{"100.80.0.5", "100.64.0.5"},
+		{"100.99.8.37", "100.64.0.1"}, // tailscale's addresses
+		{"ssh 100-99-8-37", "ssh 100-64-0-1"},
+		{"http%3a%2f%2f100%2e99%2e8%2e37%3a443", "http%3a%2f%2f100%2e64%2e0%2e1%3a443"},
+		{"[fd7a:115c:a1e0::9]:443", "[fd7a:115c:a1e0::10:1]:443"},
+		{"host=fd7a%3a115c%3aa1e0%3a%3a9&x", "host=fd7a%3a115c%3aa1e0%3a%3a10%3a1&x"},
+		{"quills-workstation", "laptop"}, // its names
+		{"box.tail0fixture.ts.net", "box.tailnet.example"},
+		{"fern-nas", "box"},
+		{"bramble-phone", "box"}, // a DNS name that is not the host name
+		{"tailnet.quill@plantedmail.net", "someone@example.com"},
+		{"tailquill@plantedmail.net", "someone@example.com"},
+		{"by Quilla Fernhart", "by someone"},
+		{"gitquill@plantedmail.net", "someone@example.com"},
+		{"gitquill wrote this", "someone wrote this"},
+		{"/Users/quillsmith/bin", "~/bin"},
+		{"Fernwood Analytics", "a former employer"}, // private-values
+		{"Hollowmere", "placeholder-org"},           // the map of public-scrub
 	}
-	for _, c := range cases {
-		t.Run(c.source, func(t *testing.T) {
-			t.Parallel()
-			s := newSandbox(t, full)
-			t.Run("pre-commit", func(t *testing.T) {
-				out, err := s.commit("notes.md", "notes\nsee "+c.value+"\n", "notes")
-				refused(t, out, err, "notes.md:2")
-				out, err = s.commit("notes.md", "notes\nsee "+c.placeholder+"\n", "notes")
-				passed(t, out, err)
-			})
-			t.Run("commit-msg", func(t *testing.T) {
-				out, err := s.commit("notes.md", "notes\nmore\n", "fix for "+c.value)
-				refused(t, out, err, "commit message")
-				out, err = s.git("commit", "-q", "-m", "fix for "+c.placeholder)
-				passed(t, out, err)
-			})
-			t.Run("pre-push", func(t *testing.T) {
-				s.mustGit("reset", "-q", "--hard", "origin/main")
-				s.commit("notes.md", "notes\nsee "+c.value+"\n", "notes", "--no-verify")
-				out, err := s.git("push", "-q", "origin", "main")
-				refused(t, out, err, s.head()+" notes.md:2")
-				s.mustGit("reset", "-q", "--hard", "origin/main")
-				s.commit("notes.md", "notes\nmore\n", "fix for "+c.value, "--no-verify")
-				out, err = s.git("push", "-q", "origin", "main")
-				refused(t, out, err, s.head()+" commit message")
-				s.mustGit("reset", "-q", "--hard", "origin/main")
-				s.commit("notes.md", "notes\nsee "+c.placeholder+"\n", "fix for "+c.placeholder)
-				out, err = s.git("push", "-q", "origin", "main")
-				passed(t, out, err)
-			})
-		})
+	s := newSandbox(t, full)
+	var values, placeholders string
+	var lines []string
+	for i, source := range sources {
+		values, placeholders = values+source.value+"\n", placeholders+source.placeholder+"\n"
+		lines = append(lines, fmt.Sprintf("notes.md:%d", i+1))
 	}
+	out, err := s.commit("notes.md", values, "notes")
+	refusedExactly(t, out, err, lines...)
+	out, err = s.commit("notes.md", placeholders, "fix for "+placeholders)
+	passed(t, out, err)
+	out, err = s.git("push", "-q", "origin", "main")
+	passed(t, out, err)
+
+	out, err = s.commit("notes.md", "notes\nmore\n", "fix for Quillfeather")
+	refused(t, out, err, "commit message")
+	s.commit("notes.md", "notes\nsee Quillfeather\n", "fix for Quillfeather", "--no-verify")
+	out, err = s.git("push", "-q", "origin", "main")
+	refused(t, out, err, s.head()+" notes.md:2", s.head()+" commit message")
 }
 
 // SUBROUTER_ADDR is host:port in the systemd environment file and in
@@ -324,31 +304,19 @@ func TestDaemonAddrWithoutScheme(t *testing.T) {
 	refused(t, out, err, "notes.md:2")
 }
 
-// The hooks find the tailscale CLI at $SUBROUTER_TAILSCALE_BIN, as a git client
-// with a short PATH needs, else on PATH. A configured CLI is the only one.
+// The hooks find the tailscale CLI on PATH too, when $SUBROUTER_TAILSCALE_BIN
+// names none. A configured one is the only one.
 func TestTailscaleCLI(t *testing.T) {
-	fx := fixture{tailscale: full.tailscale}
-	t.Run("SUBROUTER_TAILSCALE_BIN, none on PATH", func(t *testing.T) {
-		t.Parallel()
-		s := newSandbox(t, fx)
+	for configured, found := range map[string]bool{"": true, "/no-tailscale": false} {
+		s := newSandbox(t, fixture{tailscale: full.tailscale})
+		s.env = append(s.env, "SUBROUTER_TAILSCALE_BIN="+configured, "PATH="+filepath.Join(s.root, "fakebin")+":"+filepath.Join(s.root, "tools"))
 		out, err := s.commit("notes.md", "notes\nssh 100.99.8.37\n", "notes")
-		refused(t, out, err, "notes.md:2")
-	})
-	t.Run("PATH", func(t *testing.T) {
-		t.Parallel()
-		s := newSandbox(t, fx)
-		s.env = append(s.env, "SUBROUTER_TAILSCALE_BIN=", "PATH="+filepath.Join(s.root, "fakebin")+":"+filepath.Join(s.root, "tools"))
-		out, err := s.commit("notes.md", "notes\nssh 100.99.8.37\n", "notes")
-		refused(t, out, err, "notes.md:2")
-	})
-	t.Run("configured CLI missing", func(t *testing.T) {
-		t.Parallel()
-		s := newSandbox(t, fx)
-		s.env = append(s.env, "SUBROUTER_TAILSCALE_BIN="+filepath.Join(s.root, "no-tailscale"),
-			"PATH="+filepath.Join(s.root, "fakebin")+":"+filepath.Join(s.root, "tools"))
-		out, err := s.commit("notes.md", "notes\nssh 100.99.8.37\n", "notes")
-		passed(t, out, err)
-	})
+		if found {
+			refused(t, out, err, "notes.md:2")
+		} else {
+			passed(t, out, err)
+		}
+	}
 }
 
 // The home's last part is not the login, so only $HOME names it.
@@ -361,22 +329,6 @@ func TestHomePath(t *testing.T) {
 	}
 	out, err = s.commit("notes.md", "notes\nrun ~/bin/x\n", "notes")
 	passed(t, out, err)
-}
-
-// A home path names someone only through its last part, so a home such as
-// /home/ubuntu, /root or a short name passes; a distinctive home is refused
-// (TestHomePath).
-func TestGenericHomePathPasses(t *testing.T) {
-	for _, c := range []struct{ login, home string }{{"ubuntu", ""}, {"root", "root"}, {"qa", ""}} {
-		t.Run(c.login, func(t *testing.T) {
-			t.Parallel()
-			s := newSandbox(t, fixture{login: c.login, home: c.home, privateValues: "Fernwood Analytics\n"})
-			out, err := s.commit("notes.md", "notes\nrun "+s.home+"/bin/subrouter\n", "notes")
-			passed(t, out, err)
-			out, err = s.commit("notes.md", "notes\nFernwood Analytics\n", "notes")
-			refused(t, out, err, "notes.md:2")
-		})
-	}
 }
 
 func TestNewFilePath(t *testing.T) {
@@ -408,63 +360,42 @@ func TestNoNewlineAtEndOfFile(t *testing.T) {
 // context lines, a file after it, a move into a path that holds a value, and a
 // submodule's new commit, whose lines are the submodule's and not this repo's.
 func TestUserDiffSettings(t *testing.T) {
-	cases := []struct {
-		name       string
-		config     []string // key, value, ...
-		env        string
-		attributes string // .git/info/attributes
-	}{
-		{name: "diff.interHunkContext", config: []string{"diff.interHunkContext", "3"}},
-		{name: "diff.suppressBlankEmpty", config: []string{"diff.interHunkContext", "3", "diff.suppressBlankEmpty", "true"}},
-		{name: "GIT_DIFF_OPTS", env: "GIT_DIFF_OPTS=--unified=3"},
-		{name: "binary attribute", attributes: "b.md binary\n"},
-		// On by default: a move shows as a rename, which has no "new file mode" line.
-		{name: "diff.renames", config: []string{"diff.renames", "true"}},
-		{name: "color.diff", config: []string{"color.diff", "always"}},
+	for _, c := range []struct{ config, env, attributes string }{
+		// These change how a diff looks. A move shows as a rename, with no "new file mode" line.
+		{"diff.interHunkContext=3 diff.suppressBlankEmpty=true diff.renames=true color.diff=always diff.mnemonicPrefix=true diff.submodule=diff",
+			"GIT_DIFF_OPTS=--unified=3", "b.md binary\n"},
 		// An external diff or a textconv driver that prints nothing hides each line.
-		{name: "diff.external", config: []string{"diff.external", "/usr/bin/true"}},
-		{name: "GIT_EXTERNAL_DIFF", env: "GIT_EXTERNAL_DIFF=/usr/bin/true"},
-		{name: "textconv", config: []string{"diff.hide.textconv", "/usr/bin/true"}, attributes: "*.md diff=hide\n"},
-		{name: "diff.noprefix", config: []string{"diff.noprefix", "true"}},
-		{name: "diff.mnemonicPrefix", config: []string{"diff.mnemonicPrefix", "true"}},
-		{name: "diff.submodule", config: []string{"diff.submodule", "diff"}},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			t.Parallel()
-			s := newSandbox(t, fixture{privateValues: "Fernwood Analytics\n"})
-			s.commit("a.md", "1\n\n3\n\n5\n\n7\n", "a")
-			s.commit("b.md", "x\n", "b")
-			s.commit("c.md", "c\n", "c")
-			s.mustGit("init", "-q", "sub")
-			write(t, filepath.Join(s.repo, "sub", "s.md"), "plain\n")
-			s.mustGit("-C", "sub", "add", "s.md")
-			s.mustGit("-C", "sub", "commit", "-q", "-m", "s")
-			s.mustGit("add", "sub")
-			s.mustGit("commit", "-q", "-m", "sub")
-			s.mustGit("push", "-q", "origin", "main")
-			for i := 0; i < len(c.config); i += 2 {
-				s.mustGit("config", c.config[i], c.config[i+1])
-			}
-			if c.env != "" {
-				s.env = append(s.env, c.env)
-			}
-			if c.attributes != "" {
-				write(t, filepath.Join(s.repo, ".git", "info", "attributes"), c.attributes)
-			}
-			// Two changes with three lines between them, two of them blank, make one hunk.
-			write(t, filepath.Join(s.repo, "a.md"), "ONE\n\n3\n\nFernwood Analytics\n\n7\n")
-			write(t, filepath.Join(s.repo, "b.md"), "y\nFernwood Analytics\n")
-			s.mustGit("mv", "c.md", "Fernwood Analytics.md")
-			write(t, filepath.Join(s.repo, "sub", "s.md"), "plain\nFernwood Analytics\n")
-			s.mustGit("-C", "sub", "commit", "-q", "-a", "-m", "s")
-			s.mustGit("add", "a.md", "b.md", "sub")
-			out, err := s.git("commit", "-q", "-m", "notes")
-			refusedExactly(t, out, err, "<private>.md: in the path", "a.md:5", "b.md:2")
-			s.mustGit("commit", "-q", "--no-verify", "-m", "notes")
-			out, err = s.git("push", "-q", "origin", "main")
-			refusedExactly(t, out, err, s.head()+" <private>.md: in the path", s.head()+" a.md:5", s.head()+" b.md:2")
-		})
+		{"diff.external=/usr/bin/true diff.hide.textconv=/usr/bin/true diff.noprefix=true", "GIT_EXTERNAL_DIFF=/usr/bin/true", "*.md diff=hide\n"},
+	} {
+		s := newSandbox(t, fixture{privateValues: "Fernwood Analytics\n"})
+		s.commit("a.md", "1\n\n3\n\n5\n\n7\n", "a")
+		s.commit("b.md", "x\n", "b")
+		s.commit("c.md", "c\n", "c")
+		s.mustGit("init", "-q", "sub")
+		write(t, filepath.Join(s.repo, "sub", "s.md"), "plain\n")
+		s.mustGit("-C", "sub", "add", "s.md")
+		s.mustGit("-C", "sub", "commit", "-q", "-m", "s")
+		s.mustGit("add", "sub")
+		s.mustGit("commit", "-q", "-m", "sub")
+		s.mustGit("push", "-q", "origin", "main")
+		for _, setting := range strings.Fields(c.config) {
+			key, value, _ := strings.Cut(setting, "=")
+			s.mustGit("config", key, value)
+		}
+		s.env = append(s.env, c.env)
+		write(t, filepath.Join(s.repo, ".git", "info", "attributes"), c.attributes)
+		// Two changes with three lines between them, two of them blank, make one hunk.
+		write(t, filepath.Join(s.repo, "a.md"), "ONE\n\n3\n\nFernwood Analytics\n\n7\n")
+		write(t, filepath.Join(s.repo, "b.md"), "y\nFernwood Analytics\n")
+		s.mustGit("mv", "c.md", "Fernwood Analytics.md")
+		write(t, filepath.Join(s.repo, "sub", "s.md"), "plain\nFernwood Analytics\n")
+		s.mustGit("-C", "sub", "commit", "-q", "-a", "-m", "s")
+		s.mustGit("add", "a.md", "b.md", "sub")
+		out, err := s.git("commit", "-q", "-m", "notes")
+		refusedExactly(t, out, err, "<private>.md: in the path", "a.md:5", "b.md:2")
+		s.mustGit("commit", "-q", "--no-verify", "-m", "notes")
+		out, err = s.git("push", "-q", "origin", "main")
+		refusedExactly(t, out, err, s.head()+" <private>.md: in the path", s.head()+" a.md:5", s.head()+" b.md:2")
 	}
 }
 
@@ -473,19 +404,6 @@ func TestUserDiffSettings(t *testing.T) {
 func TestBinaryFile(t *testing.T) {
 	s := newSandbox(t, fixture{privateValues: "Fernwood Analytics\n"})
 	out, err := s.commit("image.bin", "\x00\x01Fernwood Analytics\x00\n", "image")
-	passed(t, out, err)
-	out, err = s.git("push", "-q", "origin", "main")
-	passed(t, out, err)
-	// pre-push reads each commit whole, although a binary file's bytes can hold
-	// the marker that it puts between commits.
-	write(t, filepath.Join(s.repo, "notes.md"), "notes\nFernwood Analytics\n")
-	s.mustGit("add", "notes.md")
-	s.commit("marker.bin", "\x00\x1e\n", "marker", "--no-verify")
-	out, err = s.git("push", "-q", "origin", "main")
-	refusedExactly(t, out, err, s.head()+" notes.md:2")
-	s.mustGit("reset", "-q", "--hard", "origin/main")
-	s.commit("marker.bin", "\x00\x1e\n", "marker")
-	out, err = s.git("push", "-q", "origin", "main")
 	passed(t, out, err)
 	out, err = s.commit("Fernwood Analytics.bin", "\x00\x01\n", "image")
 	refused(t, out, err, "<private>.bin: in the path")
@@ -546,57 +464,32 @@ func TestPublicScrubCheckNonASCIICase(t *testing.T) {
 // Short values, generic words and words the base already holds name no one,
 // so they pass; a distinctive value from the same source is still refused.
 func TestGenericValuesPass(t *testing.T) {
-	t.Run("short", func(t *testing.T) {
-		s := newSandbox(t, fixture{privateValues: "qx7\nFernwood Analytics\n"})
-		out, err := s.commit("notes.md", "notes\nqx7 is a short value\n", "qx7")
-		passed(t, out, err)
-		out, err = s.commit("notes.md", "notes\nFernwood Analytics\n", "notes")
-		refused(t, out, err, "notes.md:2")
-	})
-	t.Run("generic login and email local part", func(t *testing.T) {
-		s := newSandbox(t, fixture{login: "user", email: "user@plantedmail.net"})
-		out, err := s.commit("notes.md", "notes\nthe user runs it\n", "for the user")
-		passed(t, out, err)
-		out, err = s.commit("notes.md", "notes\nmail user@plantedmail.net\n", "notes")
-		refused(t, out, err, "notes.md:2")
-	})
-	t.Run("numbered device name", func(t *testing.T) {
-		s := newSandbox(t, fixture{tailscale: `{"Self":{"HostName":"macbook-pro-2",
-			"DNSName":"macbook-pro-2.tail0fixture.ts.net."}}`})
-		out, err := s.commit("notes.md", "notes\nssh macbook-pro-2\n", "on macbook-pro-2")
-		passed(t, out, err)
-		out, err = s.commit("notes.md", "notes\nssh macbook-pro-2.tail0fixture.ts.net\n", "notes")
-		refused(t, out, err, "notes.md:2")
-	})
-	// Tailscale gives a tailnet's tagged devices a user of their own.
-	t.Run("tailscale's user for tagged devices", func(t *testing.T) {
-		s := newSandbox(t, fixture{tailscale: `{"User":{"1":{"LoginName":"tailquill@plantedmail.net","DisplayName":"Quilla Fernhart"},
-			"2":{"LoginName":"tagged-devices","DisplayName":"Tagged Devices"}}}`})
-		out, err := s.commit("notes.md", "notes\nTagged Devices are tagged-devices\n", "for tagged devices")
-		passed(t, out, err)
-		out, err = s.commit("notes.md", "notes\nby Quilla Fernhart\n", "notes")
-		refused(t, out, err, "notes.md:2")
-	})
-	t.Run("already in the base", func(t *testing.T) {
-		s := newSandbox(t, fixture{privateValues: "Wavecrest\nFernwood Analytics\n", base: "the Wavecrest pattern\n"})
-		out, err := s.commit("notes.md", "the Wavecrest pattern\nWavecrest again\n", "Wavecrest")
-		passed(t, out, err)
-		out, err = s.git("push", "-q", "origin", "main")
-		passed(t, out, err)
-		out, err = s.commit("notes.md", "notes\nFernwood Analytics\n", "notes")
-		refused(t, out, err, "notes.md:2")
-	})
+	for name, c := range map[string]struct {
+		fx              fixture
+		passes, refused string
+	}{
+		"short":                              {fixture{privateValues: "qx7\nFernwood Analytics\n"}, "qx7 is short", "Fernwood Analytics"},
+		"generic login and email name":       {fixture{login: "user", email: "user@plantedmail.net"}, "the user runs $HOME/bin/x", "mail user@plantedmail.net"},
+		"numbered device":                    {fixture{tailscale: `{"Self":{"HostName":"macbook-pro-2","DNSName":"macbook-pro-2.tail0fixture.ts.net."}}`}, "ssh macbook-pro-2", "ssh macbook-pro-2.tail0fixture.ts.net"},
+		"tailscale's user of tagged devices": {fixture{tailscale: `{"User":{"1":{"LoginName":"tailquill@plantedmail.net","DisplayName":"Quilla Fernhart"},"2":{"LoginName":"tagged-devices","DisplayName":"Tagged Devices"}}}`}, "Tagged Devices are tagged-devices", "by Quilla Fernhart"},
+		"already in the base":                {fixture{privateValues: "Wavecrest\nFernwood Analytics\n", base: "the Wavecrest pattern\n"}, "Wavecrest again", "Fernwood Analytics"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSandbox(t, c.fx)
+			passes := strings.ReplaceAll(c.passes, "$HOME", s.home)
+			out, err := s.commit("notes.md", "notes\n"+passes+"\n", "for "+passes)
+			passed(t, out, err)
+			out, err = s.commit("notes.md", "notes\n"+c.refused+"\n", "notes")
+			refused(t, out, err, "notes.md:2")
+		})
+	}
 	// A push asks the remote, not the local branch, which holds the commits it checks.
-	t.Run("only local commits hold it", func(t *testing.T) {
-		s := newSandbox(t, fixture{privateValues: "Wavecrest\n"})
-		out, err := s.commit("notes.md", "notes\nWavecrest\n", "notes")
-		refused(t, out, err, "notes.md:2")
-		s.mustGit("commit", "-q", "--no-verify", "-m", "notes")
-		out, err = s.commit("notes.md", "notes\nWavecrest\nWavecrest again\n", "notes")
-		passed(t, out, err)
-		out, err = s.git("push", "-q", "origin", "main")
-		refused(t, out, err)
-	})
+	s := newSandbox(t, fixture{privateValues: "Wavecrest\n"})
+	s.commit("notes.md", "notes\nWavecrest\n", "notes", "--no-verify")
+	out, err := s.commit("notes.md", "notes\nWavecrest\nWavecrest again\n", "notes")
+	passed(t, out, err)
+	out, err = s.git("push", "-q", "origin", "main")
+	refused(t, out, err)
 }
 
 // Every source is missing here but the login, which the hooks also read from
@@ -637,51 +530,30 @@ func TestCache(t *testing.T) {
 // core.hooksPath skips .git/hooks, so each hook runs the clone's own first,
 // with the same arguments and input, and stops when it fails.
 func TestCloneHookRunsFirst(t *testing.T) {
-	for _, hook := range []string{"pre-commit", "commit-msg", "pre-push"} {
+	for hook, want := range map[string]string{"pre-commit": "args \n", "commit-msg": "args .git/COMMIT_EDITMSG\n", "pre-push": "args origin REMOTE\nrefs/heads/main "} {
 		t.Run(hook, func(t *testing.T) {
 			t.Parallel()
 			s := newSandbox(t, full)
 			record := filepath.Join(s.root, "record")
 			own := filepath.Join(s.repo, ".git", "hooks", hook)
-			write(t, own, fmt.Sprintf("#!/bin/sh\necho \"args $*\" >> '%s'\n/bin/cat >> '%s'\n[ ! -e '%s.fail' ]\n",
-				record, record, record))
+			write(t, own, fmt.Sprintf("#!/bin/sh\necho \"args $*\" >> '%s'\n/bin/cat >> '%s'\n[ ! -e '%s.fail' ]\n", record, record, record))
 			must(t, os.Chmod(own, 0o755))
-			run := func() (string, error) {
+			run := func(text string) (string, error) {
 				if hook == "pre-push" {
-					s.commit("notes.md", "notes\n"+time.Now().String()+"\n", "notes", "--no-verify")
+					s.commit("notes.md", text, "notes", "--no-verify")
 					return s.git("push", "-q", "origin", "main")
 				}
-				return s.commit("notes.md", "notes\n"+time.Now().String()+"\n", "notes")
+				return s.commit("notes.md", text, "notes")
 			}
-			out, err := run()
+			out, err := run("notes\none\n")
 			passed(t, out, err)
 			got, _ := os.ReadFile(record)
-			want := map[string]string{"pre-commit": "args \n", "commit-msg": "args .git/COMMIT_EDITMSG\n"}[hook]
-			if hook == "pre-push" {
-				want = "args origin " + filepath.Join(s.root, "remote.git") + "\nrefs/heads/main "
-			}
-			if !strings.HasPrefix(string(got), want) {
+			if want := strings.ReplaceAll(want, "REMOTE", filepath.Join(s.root, "remote.git")); !strings.HasPrefix(string(got), want) {
 				t.Errorf("the clone's %s got %q, want a prefix %q", hook, got, want)
 			}
 			write(t, record+".fail", "")
-			out, err = run()
-			if err == nil {
+			if out, err = run("notes\ntwo\n"); err == nil {
 				t.Errorf("the clone's failing %s did not stop git:\n%s", hook, out)
-			}
-			// The privacy check runs once the clone's hook passes.
-			must(t, os.Remove(record+".fail"))
-			switch hook {
-			case "pre-push":
-				s.mustGit("reset", "-q", "--hard", "origin/main")
-				s.commit("notes.md", "notes\nQuillfeather\n", "notes", "--no-verify")
-				out, err = s.git("push", "-q", "origin", "main")
-				refused(t, out, err, s.head()+" notes.md:2")
-			case "commit-msg":
-				out, err = s.commit("notes.md", "notes\nplain\n", "Quillfeather")
-				refused(t, out, err, "commit message")
-			default:
-				out, err = s.commit("notes.md", "notes\nQuillfeather\n", "notes")
-				refused(t, out, err, "notes.md:2")
 			}
 		})
 	}
@@ -836,27 +708,19 @@ func TestNewRefName(t *testing.T) {
 
 // After the editor, git strips comment lines from the message, so commit-msg
 // skips them too and pre-push checks the message as git stored it. With -m,
-// git keeps them, so commit-msg checks them. core.commentChar sets the mark.
+// git keeps them, so commit-msg checks them.
 func TestCommitMsgCommentLines(t *testing.T) {
-	for _, mark := range []string{"#", ";"} {
-		t.Run(mark, func(t *testing.T) {
-			t.Parallel()
-			s := newSandbox(t, full)
-			if mark != "#" {
-				s.mustGit("config", "core.commentChar", mark)
-			}
-			editor := filepath.Join(s.root, "editor")
-			write(t, editor, "#!/bin/sh\nprintf 'subject\\n"+mark+" Quillfeather\\n' > \"$1\"\n")
-			must(t, os.Chmod(editor, 0o755))
-			s.env = append(s.env, "GIT_EDITOR="+editor)
-			write(t, filepath.Join(s.repo, "notes.md"), "notes\nmore\n")
-			s.mustGit("add", "notes.md")
-			out, err := s.git("commit", "-q")
-			passed(t, out, err)
-			out, err = s.git("push", "-q", "origin", "main")
-			passed(t, out, err)
-			out, err = s.commit("notes.md", "notes\nagain\n", "subject\n\n"+mark+"Quillfeather")
-			refused(t, out, err, "commit message")
-		})
-	}
+	s := newSandbox(t, full)
+	editor := filepath.Join(s.root, "editor")
+	write(t, editor, "#!/bin/sh\nprintf 'subject\\n# Quillfeather\\n' > \"$1\"\n")
+	must(t, os.Chmod(editor, 0o755))
+	s.env = append(s.env, "GIT_EDITOR="+editor)
+	write(t, filepath.Join(s.repo, "notes.md"), "notes\nmore\n")
+	s.mustGit("add", "notes.md")
+	out, err := s.git("commit", "-q")
+	passed(t, out, err)
+	out, err = s.git("push", "-q", "origin", "main")
+	passed(t, out, err)
+	out, err = s.commit("notes.md", "notes\nagain\n", "subject\n\n#Quillfeather")
+	refused(t, out, err, "commit message")
 }

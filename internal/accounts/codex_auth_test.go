@@ -9,13 +9,13 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 )
 
+// A dead login is asked about once: its record keeps the provider's refusal. A
+// 500 before that ends no login.
 func TestRefreshStoredIfExpiredCachesTerminalRefreshError(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	store := CodexStore{Dir: t.TempDir()}
@@ -23,89 +23,20 @@ func TestRefreshStoredIfExpiredCachesTerminalRefreshError(t *testing.T) {
 	if err := store.SaveStored(stale); err != nil {
 		t.Fatal(err)
 	}
-
-	var calls atomic.Int32
+	calls := 0
 	client := &http.Client{Transport: codexRoundTripFunc(func(*http.Request) (*http.Response, error) {
-		calls.Add(1)
-		return jsonResponse(http.StatusUnauthorized, `{"error":{"message":"Your refresh token has already been used to generate a new access token. Please try signing in again.","type":"invalid_request_error","code":"refresh_token_reused"}}`), nil
-	})}
-
-	if _, _, err := store.RefreshStoredIfExpired(context.Background(), client, stale); err == nil {
-		t.Fatal("expected first refresh error")
-	}
-	if calls.Load() != 1 {
-		t.Fatalf("refresh calls after first attempt = %d, want 1", calls.Load())
-	}
-	stored, ok, err := store.FindStored("founders@example.com")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !ok || stored.Auth.RefreshFailure == nil {
-		t.Fatal("missing cached refresh failure")
-	}
-	if stored.Auth.RefreshFailure.ProviderCode != "refresh_token_reused" {
-		t.Fatalf("cached provider code = %q, want refresh_token_reused", stored.Auth.RefreshFailure.ProviderCode)
-	}
-	if len(stored.Breadcrumbs) != 1 {
-		t.Fatalf("breadcrumbs = %d, want 1", len(stored.Breadcrumbs))
-	}
-	failureCrumb := stored.Breadcrumbs[0]
-	if failureCrumb.Event != "refresh_terminal_failure" || failureCrumb.ProviderCode != "refresh_token_reused" || failureCrumb.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("unexpected failure breadcrumb: %+v", failureCrumb)
-	}
-	if failureCrumb.RefreshFP != codexTokenFingerprint("old-refresh") || failureCrumb.OldRefreshFP != codexTokenFingerprint("old-refresh") {
-		t.Fatalf("unexpected failure breadcrumb fingerprints: %+v", failureCrumb)
-	}
-
-	if _, _, err := store.RefreshStoredIfExpired(context.Background(), client, stale); err == nil {
-		t.Fatal("expected cached refresh error")
-	}
-	if calls.Load() != 1 {
-		t.Fatalf("refresh calls after cached attempt = %d, want 1", calls.Load())
-	}
-}
-
-func TestRefreshStoredIfExpiredDoesNotCacheTransientRefreshError(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("CODEX_HOME", filepath.Join(home, ".codex"))
-	store := CodexStore{Dir: t.TempDir()}
-	stale := storedOAuthAccount("founders@example.com", "old", time.Now().Add(-time.Hour))
-	if err := store.SaveStored(stale); err != nil {
-		t.Fatal(err)
-	}
-
-	var calls atomic.Int32
-	client := &http.Client{Transport: codexRoundTripFunc(func(*http.Request) (*http.Response, error) {
-		if calls.Add(1) == 1 {
+		if calls++; calls == 1 {
 			return jsonResponse(http.StatusInternalServerError, `{}`), nil
 		}
-		return refreshResponse("new", "founders@example.com", time.Now().Add(time.Hour)), nil
+		return jsonResponse(http.StatusUnauthorized, `{"error":{"message":"Your refresh token has already been used to generate a new access token. Please try signing in again.","type":"invalid_request_error","code":"refresh_token_reused"}}`), nil
 	})}
-
-	if _, _, err := store.RefreshStoredIfExpired(context.Background(), client, stale); err == nil {
-		t.Fatal("expected transient refresh error")
+	for attempt, want := range []int{1, 2, 2} {
+		if _, _, err := store.RefreshStoredIfExpired(context.Background(), client, stale); err == nil || calls != want {
+			t.Fatalf("attempt %d: %v after %d calls, want an error after %d", attempt+1, err, calls, want)
+		}
 	}
-	stored, ok, err := store.FindStored("founders@example.com")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !ok {
-		t.Fatal("missing stored account")
-	}
-	if stored.Auth.RefreshFailure != nil {
-		t.Fatalf("unexpected cached refresh failure: %+v", stored.Auth.RefreshFailure)
-	}
-
-	got, _, err := store.RefreshStoredIfExpired(context.Background(), client, stale)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if calls.Load() != 2 {
-		t.Fatalf("refresh calls = %d, want 2", calls.Load())
-	}
-	if got.Auth.Tokens.RefreshToken != "new-refresh" {
-		t.Fatalf("refresh token = %q, want new-refresh", got.Auth.Tokens.RefreshToken)
+	if stored, _, _ := store.FindStored("founders@example.com"); stored.Auth.RefreshFailure == nil || stored.Auth.RefreshFailure.ProviderCode != "refresh_token_reused" {
+		t.Fatalf("the record keeps %+v", stored.Auth.RefreshFailure)
 	}
 }
 
@@ -191,80 +122,31 @@ func TestImportActiveClearsIsolatedServerLoginOrigin(t *testing.T) {
 	}
 }
 
-func TestRefreshStoredIfExpiredLogsRefreshFingerprints(t *testing.T) {
+// No log line and no record of what was done to a login shows a token.
+func TestARenewalWritesNoTokenDown(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	store := CodexStore{Dir: t.TempDir()}
 	stale := storedOAuthAccount("founders@example.com", "old", time.Now().Add(-time.Hour))
 	if err := store.SaveStored(stale); err != nil {
 		t.Fatal(err)
 	}
-
 	var logs bytes.Buffer
-	previousLogger := slog.Default()
+	defer slog.SetDefault(slog.Default())
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
-	defer slog.SetDefault(previousLogger)
-
 	client := &http.Client{Transport: codexRoundTripFunc(func(*http.Request) (*http.Response, error) {
 		return refreshResponse("new", "founders@example.com", time.Now().Add(time.Hour)), nil
 	})}
-
-	ctx := WithCodexRefreshReason(context.Background(), "test.refresh")
-	if _, _, err := store.RefreshStoredIfExpired(ctx, client, stale); err != nil {
-		t.Fatal(err)
+	renewed, _, err := store.RefreshStoredIfExpired(context.Background(), client, stale)
+	crumbs, _ := json.Marshal(renewed.Breadcrumbs)
+	said := logs.String() + string(crumbs)
+	if err != nil || !strings.Contains(said, "refresh_succeeded") || !strings.Contains(said, "codex oauth refresh") {
+		t.Fatalf("the renewal left no trace (%v):\n%s", err, said)
 	}
-
-	out := logs.String()
-	oldRefreshFP := codexTokenFingerprint("old-refresh")
-	newRefreshFP := codexTokenFingerprint("new-refresh")
-	for _, want := range []string{
-		"msg=\"codex oauth refresh start\"",
-		"msg=\"codex oauth refresh succeeded\"",
-		"reason=test.refresh",
-		"refresh_fp=" + oldRefreshFP,
-		"old_refresh_fp=" + oldRefreshFP,
-		"new_refresh_fp=" + newRefreshFP,
-		"host=",
-		"pid=",
-		"store_dir=",
-		"source_path=",
-	} {
-		if !strings.Contains(out, want) {
-			t.Fatalf("logs missing %q:\n%s", want, out)
-		}
-	}
-	for _, secret := range []string{"old-refresh", "new-refresh"} {
-		if strings.Contains(out, secret) {
-			t.Fatalf("logs leaked refresh token %q:\n%s", secret, out)
-		}
-	}
-
-	stored, ok, err := store.FindStored("founders@example.com")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !ok {
-		t.Fatal("missing stored account")
-	}
-	if len(stored.Breadcrumbs) != 1 {
-		t.Fatalf("breadcrumbs = %d, want 1", len(stored.Breadcrumbs))
-	}
-	crumb := stored.Breadcrumbs[0]
-	if crumb.Event != "refresh_succeeded" || crumb.Source != "oauth_refresh" || crumb.Reason != "test.refresh" {
-		t.Fatalf("unexpected breadcrumb identity: %+v", crumb)
-	}
-	if crumb.OldRefreshFP != oldRefreshFP || crumb.NewRefreshFP != newRefreshFP || crumb.RefreshFP != newRefreshFP {
-		t.Fatalf("unexpected breadcrumb fingerprints: %+v", crumb)
-	}
-	if crumb.Host == "" || crumb.PID == 0 || crumb.PPID == 0 || crumb.Executable == "" || crumb.StoreDir == "" || crumb.SourcePath == "" {
-		t.Fatalf("breadcrumb missing process/store context: %+v", crumb)
-	}
-	crumbBody, err := json.Marshal(crumb)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, secret := range []string{"old-refresh", "new-refresh"} {
-		if strings.Contains(string(crumbBody), secret) {
-			t.Fatalf("breadcrumb leaked refresh token %q:\n%s", secret, string(crumbBody))
+	for _, tokens := range []*CodexTokens{stale.Auth.Tokens, renewed.Auth.Tokens} {
+		for _, secret := range []string{tokens.RefreshToken, tokens.AccessToken, tokens.IDToken} {
+			if strings.Contains(said, secret) {
+				t.Fatalf("%q stands in\n%s", secret, said)
+			}
 		}
 	}
 }

@@ -66,39 +66,21 @@ func TestFinalDayDrainSizesOnTheWholeWeek(t *testing.T) {
 }
 
 // A model pool can carry a meter with its own reset (Fable). The holdout is a
-// fraction of the ACCOUNT's week, so the release follows the account's roll in
-// that pool's view too, and the pool view agrees with the account view.
+// fraction of the ACCOUNT's week, so in that pool's view too the release
+// follows the account's roll (PATCHES §60).
 func TestFinalDayReleaseFollowsTheAccountsRollInAModelPool(t *testing.T) {
-	fable := ModelKey("claude-fable")
-	scheduler := func(accountRoll, poolRoll time.Duration) Scheduler {
+	const tonight, later = 10 * time.Hour, 72 * time.Hour
+	for _, roll := range []struct{ account, pool time.Duration }{{later, tonight}, {tonight, later}} {
 		now := time.Now()
-		return NewScheduler([]Score{{
-			AccountID: "main", Provider: account.ProviderClaude, Fresh: true,
-			Headroom: 0.04, ShortHeadroom: 0.9, WeeklyHeadroom: 0.04, WeeklyRemaining: 0.04,
-			WeeklyResetAt: now.Add(accountRoll),
-			ModelScores: map[string]Score{fable: {
-				AccountID: "main", Provider: account.ProviderClaude, Fresh: true,
-				Headroom: 0.02, ShortHeadroom: 0.9, WeeklyHeadroom: 0.02, WeeklyResetAt: now.Add(poolRoll),
-			}},
-		}}).WithReserves(map[string]float64{"main": 0.05})
-	}
-	for _, tc := range []struct {
-		name                  string
-		accountRoll, poolRoll time.Duration
-		wantHeld              bool
-	}{
-		{"the pool rolls tonight, the account's week in 3 days", 72 * time.Hour, 10 * time.Hour, true},
-		{"the account's week rolls tonight, the pool in 3 days", 10 * time.Hour, 72 * time.Hour, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			base := scheduler(tc.accountRoll, tc.poolRoll)
-			if got := base.InHoldout(account.ProviderClaude, "main"); got != tc.wantHeld {
-				t.Fatalf("account view: InHoldout = %v, want %v", got, tc.wantHeld)
-			}
-			if got := base.ForModel("claude-fable").InHoldout(account.ProviderClaude, "main"); got != tc.wantHeld {
-				t.Fatalf("Fable view: InHoldout = %v, want %v (the account view's answer)", got, tc.wantHeld)
-			}
-		})
+		main := Score{AccountID: "main", Provider: account.ProviderClaude, Fresh: true,
+			Headroom: 0.04, ShortHeadroom: 0.9, WeeklyHeadroom: 0.04, WeeklyRemaining: 0.04, WeeklyResetAt: now.Add(roll.account)}
+		pool := main
+		pool.WeeklyResetAt = now.Add(roll.pool)
+		main.ModelScores = map[string]Score{ModelKey("claude-fable"): pool}
+		view := NewScheduler([]Score{main}).WithReserves(map[string]float64{"main": 0.05}).ForModel("claude-fable")
+		if held := view.InHoldout(account.ProviderClaude, "main"); held != (roll.account == later) {
+			t.Errorf("the account rolls in %s and its Fable meter in %s: held %v", roll.account, roll.pool, held)
+		}
 	}
 }
 

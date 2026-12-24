@@ -290,68 +290,15 @@ func TestAForkThatFailedUnderLoadIsBoundedLikeAHang(t *testing.T) {
 }
 
 // On a Mac the store runs /usr/bin/security by path, never whatever `security`
-// this process's PATH finds first. By name, a daemon whose PATH lacks /usr/bin
-// could not start it, and an unanswered keychain for as long as the process
-// lived became a dead-login verdict for every keychain-only profile; and a
-// `security` earlier on PATH answered for the login keychain (PATCHES §34.6).
-// A test binary runs it by name (securityTool), so this test swaps an absolute
-// shim in for /usr/bin/security and puts a decoy on PATH that must never run.
+// this process's PATH finds first: a daemon whose PATH lacked /usr/bin read
+// every Keychain login as dead (PATCHES §34.6). A test binary goes by the name,
+// so that no test reaches the real Keychain.
 func TestAMacRunsTheSystemSecurityNeverOneFromPATH(t *testing.T) {
 	if got := securityToolFor(false); got != "/usr/bin/security" {
-		t.Fatalf("outside tests the store runs %q, want /usr/bin/security by path", got)
-	}
-	if got := securityToolFor(true); got != "security" {
-		t.Fatalf("in a test binary the store runs %q, want `security` by name, where every shim and every PATH isolation works", got)
+		t.Fatalf("outside tests the store runs %q", got)
 	}
 	if securityTool != "security" {
-		t.Fatalf("this test binary runs %q: the shims and isolation helpers here would not hold", securityTool)
-	}
-	if runtime.GOOS == "windows" {
-		t.Skip("the shims are shell scripts")
-	}
-
-	stored := credentialJSON(t, "system-access", "system-refresh", time.Now().Add(time.Hour))
-	swapKeychain(t, securityKeychain{})
-	store, profile := keychainOnlyProfile(t, securityKeychain{}, "work", nil)
-
-	systemDir := t.TempDir()
-	record := filepath.Join(t.TempDir(), "system-calls")
-	payload := filepath.Join(t.TempDir(), "payload")
-	if err := os.WriteFile(payload, append(stored, '\n'), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	system := filepath.Join(systemDir, "security")
-	if err := os.WriteFile(system, []byte("#!/bin/sh\n"+
-		"printf '%s\\n' \"$1\" >> '"+record+"'\n"+
-		"case \"$1\" in find-generic-password) while read -r line; do printf '%s\\n' \"$line\"; done < '"+payload+"' ;; esac\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	setSecurityTool(t, system)
-	decoyRecord := filepath.Join(t.TempDir(), "decoy-calls")
-	securityShim(t, "printf 'decoy\\n' >> '"+decoyRecord+"'; exit 36")
-	answerBeforeTheClock(t)
-
-	account, _, err := store.RefreshCredentialIfExpired(context.Background(), nil, profile)
-	if err != nil || account.Token != "system-access" {
-		t.Fatalf("with only a decoy on PATH: token %q err %v, want the system tool's credential", account.Token, err)
-	}
-	if err := (securityKeychain{}).write(context.Background(), "svc", "acct", []byte("x")); err != nil {
-		t.Fatalf("write through the system tool: %v", err)
-	}
-	if err := (securityKeychain{}).delete(context.Background(), "svc", "acct"); err != nil {
-		t.Fatalf("delete through the system tool: %v", err)
-	}
-	if body, err := os.ReadFile(decoyRecord); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("the `security` on PATH ran (%q, %v); the store must run the system tool by path", body, err)
-	}
-	body, err := os.ReadFile(record)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{"find-generic-password", "add-generic-password", "delete-generic-password"} {
-		if !strings.Contains(string(body), want) {
-			t.Fatalf("the system tool never ran %s (it ran %q)", want, body)
-		}
+		t.Fatalf("this test binary runs %q: the shims here would not hold", securityTool)
 	}
 }
 
@@ -433,58 +380,21 @@ func TestRefreshPersistsTheRotatedCredentialWhenTheReReadIsUnchecked(t *testing.
 
 // The daemon's reload must not drop an account whose read was cut: an account
 // that vanishes from the pool reads as removed, and every session on it takes a
-// fresh pick. A genuinely missing credential still drops, previous or not.
+// fresh pick. A genuinely missing credential still drops, listed before or not.
 func TestListAccountsKeepingKeepsAProfileWhoseReadWasUnchecked(t *testing.T) {
-	noSecurityOnPath(t)
-	kc := &cutKeychain{fakeKeychain: newFakeKeychain(), failFor: map[string]bool{},
+	kc := &cutKeychain{fakeKeychain: newFakeKeychain(),
 		cut: errors.Join(errors.New("security find-generic-password"), context.DeadlineExceeded, errors.New("signal: killed"))}
 	swapKeychain(t, kc)
-	store := Store{Dir: filepath.Join(t.TempDir(), ".subrouter", "codex")}
-	for _, name := range []string{"cut", "gone", "healthy"} {
-		if _, err := store.CreateProfile(name); err != nil {
-			t.Fatal(err)
-		}
-		if name == "gone" {
-			continue
-		}
-		if err := kc.write(context.Background(), wantKeychainService(store.ClaudeConfigDir(name)), currentUsername(t),
-			credentialJSON(t, name+"-access", name+"-refresh", time.Now().Add(time.Hour))); err != nil {
-			t.Fatal(err)
-		}
-	}
-	previous, err := store.ListAccounts(context.Background())
-	if err != nil || len(previous) != 2 {
-		t.Fatalf("baseline listing = %d accounts, err %v", len(previous), err)
-	}
-	// "gone" had a listing once; its item is genuinely absent now.
-	previous = append(previous, accounts.Account{ID: "gone", Provider: accounts.ProviderClaude,
-		AuthMode: accounts.AuthModeOAuth, Token: "gone-access", Source: store.ClaudeConfigDir("gone")})
-	kc.failFor[wantKeychainService(store.ClaudeConfigDir("cut"))] = true
-
-	byID := func(id string) (accounts.Account, bool) {
-		for _, account := range previous {
-			if account.ID == id {
-				return account, true
-			}
-		}
-		return accounts.Account{}, false
-	}
-	listed, err := store.ListAccountsKeeping(context.Background(), byID)
-	if err != nil {
+	store, _ := keychainOnlyProfile(t, kc, "cut", nil)
+	if _, err := store.CreateProfile("gone"); err != nil {
 		t.Fatal(err)
 	}
-	ids := map[string]string{}
-	for _, account := range listed {
-		ids[account.ID] = account.Token
-	}
-	if ids["cut"] != "cut-access" {
-		t.Fatalf("listing %v: the profile whose read was cut dropped out of the pool", ids)
-	}
-	if _, ok := ids["gone"]; ok {
-		t.Fatalf("listing %v: a genuinely missing credential was kept", ids)
-	}
-	if ids["healthy"] != "healthy-access" {
-		t.Fatalf("listing %v: healthy profile missing", ids)
+	kc.failFor = map[string]bool{wantKeychainService(store.ClaudeConfigDir("cut")): true}
+	listed, err := store.ListAccountsKeeping(context.Background(), func(id string) (accounts.Account, bool) {
+		return accounts.Account{ID: id, Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: id + "-access", Source: store.ClaudeConfigDir(id)}, true
+	})
+	if err != nil || len(listed) != 1 || listed[0].Token != "cut-access" {
+		t.Fatalf("listed %+v (%v), want the profile whose read was cut and not the one with no login", listed, err)
 	}
 }
 

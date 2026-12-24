@@ -59,65 +59,30 @@ func TestRefreshCredentialExchangeOutlivesCallerCancellation(t *testing.T) {
 	}
 }
 
-// A rewrite of the same login with new metadata (plan, tier, scopes) that lands
-// while the exchange is in flight must not cost the rotated pair. The provider
-// has already spent the old refresh token, so dropping the rotation leaves the
-// profile on a dead chain; keeping the old metadata would lose the rewrite.
-// Both survive: the new tokens under the new metadata.
+// Claude Code records the plan of the same login while the exchange is in
+// flight. The provider has already spent the old refresh token, so dropping the
+// rotation leaves the profile on a dead chain; keeping the old metadata would
+// lose the rewrite. Both survive.
 func TestRefreshKeepsRotatedPairAcrossMetadataOnlyRewrite(t *testing.T) {
-	originalURL := oauthTokenURL
-	defer func() { oauthTokenURL = originalURL }()
-	swapKeychain(t, newFakeKeychain())
-
-	store := Store{Dir: t.TempDir()}
-	original := CredentialInfo{
-		AccessToken:      "spent-access",
-		RefreshToken:     "spent-refresh",
-		SubscriptionType: "pro",
-		ExpiresAt:        time.Now().Add(-time.Hour).UnixMilli(),
-	}
-	if err := store.ImportProfileCredential("meta@example.com", original); err != nil {
-		t.Fatal(err)
-	}
-	profile, ok := store.FindProfile("meta@example.com")
-	if !ok {
-		t.Fatal("profile not found")
-	}
-	configDir := store.ClaudeConfigDir(profile.Name)
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// The same pair, recorded again with the plan the account now has.
-		rewritten := original
-		rewritten.SubscriptionType = "max"
-		rewritten.RateLimitTier = "default_claude_max_20x"
-		rewritten.Scopes = []string{"user:inference", "user:profile"}
-		if err := store.WriteCredential(context.Background(), configDir, rewritten); err != nil {
+	store, profile, configDir := dueProfile(t)
+	endpoint := &countingEndpoint{during: func() {
+		if err := store.WriteCredential(context.Background(), configDir, CredentialInfo{
+			AccessToken: "old-access", RefreshToken: "old-refresh", ExpiresAt: time.Now().Add(30 * time.Second).UnixMilli(),
+			SubscriptionType: "max", RateLimitTier: "default_claude_max_20x", Scopes: []string{"user:inference", "user:profile"},
+		}); err != nil {
 			t.Errorf("metadata rewrite: %v", err)
 		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"access_token":"rotated-access","refresh_token":"rotated-refresh","expires_in":3600}`)
-	}))
-	defer server.Close()
-	oauthTokenURL = server.URL
-
-	account, didRefresh, err := store.RefreshCredentialIfExpired(context.Background(), server.Client(), profile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !didRefresh || account.Token != "rotated-access" {
-		t.Fatalf("refreshed=%v access=%q, want the rotated credential served", didRefresh, account.Token)
+	}}
+	account, refreshed, err := store.RefreshCredentialIfExpired(context.Background(), endpoint.client(), profile)
+	if err != nil || !refreshed || account.Token != "subrouter-access" {
+		t.Fatalf("refreshed=%v access=%q (%v), want the rotated credential served", refreshed, account.Token, err)
 	}
 	stored, err := store.ReadCredential(context.Background(), configDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if stored == nil || stored.AccessToken != "rotated-access" || stored.RefreshToken != "rotated-refresh" {
-		t.Fatalf("stored credential = %+v; want the rotated pair, not the spent one", stored)
+	if err != nil || stored == nil || stored.AccessToken != "subrouter-access" || stored.RefreshToken != "subrouter-refresh" ||
+		stored.ExpiresAt < time.Now().Add(7*time.Hour).UnixMilli() {
+		t.Fatalf("stored credential = %+v (%v); want the rotated pair with its eight hours", stored, err)
 	}
 	if stored.SubscriptionType != "max" || stored.RateLimitTier != "default_claude_max_20x" || len(stored.Scopes) != 2 {
 		t.Fatalf("stored metadata = %+v; want the concurrent metadata rewrite kept", stored)
-	}
-	if stored.ExpiresAt <= time.Now().UnixMilli() {
-		t.Fatalf("stored ExpiresAt = %d; want the refreshed expiry", stored.ExpiresAt)
 	}
 }

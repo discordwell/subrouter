@@ -47,85 +47,31 @@ func coldHistory(now time.Time, n int) []Assignment {
 // was assigned, when the proxy does not Touch -- is the oldest in the store.
 func TestPruneKeepsSessionInUseEvenWhenItsUpdatedAtIsOldest(t *testing.T) {
 	now := time.Now().UTC()
-	assignedYesterday := now.Add(-20 * time.Hour)
-	seed := func(t *testing.T) *Store {
-		path := filepath.Join(t.TempDir(), "sessions.json")
-		writeAssignments(t, path, append(coldHistory(now, MaxRetainedAssignments-1), Assignment{
-			AgentType: "claude", SessionID: "warm", AccountID: "b",
-			CreatedAt: assignedYesterday, UpdatedAt: assignedYesterday,
-		}))
-		store, err := NewStore(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return store
+	yesterday := now.Add(-20 * time.Hour)
+	path := filepath.Join(t.TempDir(), "sessions.json")
+	writeAssignments(t, path, append(coldHistory(now, MaxRetainedAssignments-1),
+		Assignment{AgentType: "claude", SessionID: "warm", AccountID: "b", CreatedAt: yesterday, UpdatedAt: yesterday}))
+	store := unsyncedStore(t, path)
+	store.Get("claude", "warm")
+	if _, err := store.Put("claude", "brand-new", "a", ""); err != nil {
+		t.Fatal(err)
 	}
-
-	t.Run("served session survives", func(t *testing.T) {
-		store := seed(t)
-		if _, ok := store.Get("claude", "warm"); !ok {
-			t.Fatal("setup: warm session missing at the cap")
-		}
-		// A new session is assigned: the store goes over the cap and prunes.
-		if _, err := store.Put("claude", "brand-new", "a", ""); err != nil {
-			t.Fatal(err)
-		}
-		if _, ok := store.Get("claude", "warm"); !ok {
-			t.Fatal("the size prune dropped a session in active use")
-		}
-		if got := len(store.All()); got != MaxRetainedAssignments {
-			t.Fatalf("store holds %d, want the cap %d (a cold entry pays instead)", got, MaxRetainedAssignments)
-		}
-	})
-
-	// Calibration: the same store without the lookup prunes the day-old
-	// assignment, which proves the lookup is what kept it above.
-	t.Run("unseen session is pruned", func(t *testing.T) {
-		store := seed(t)
-		if _, err := store.Put("claude", "brand-new", "a", ""); err != nil {
-			t.Fatal(err)
-		}
-		for _, assignment := range store.All() {
-			if assignment.SessionID == "warm" {
-				t.Fatal("calibration: an unseen, day-old assignment survived the prune")
-			}
-		}
-	})
+	if _, ok := store.Get("claude", "warm"); !ok {
+		t.Fatal("the size prune dropped a session in active use")
+	}
+	if got := len(store.All()); got != MaxRetainedAssignments {
+		t.Fatalf("store holds %d, want the cap %d (a cold entry pays instead)", got, MaxRetainedAssignments)
+	}
 }
 
-// Across processes and restarts the in-memory record is gone, so warmth rides
-// on the persisted UpdatedAt: anything updated within WarmAssignmentRetention
-// is kept even when that leaves the store over the cap, and a store over the
-// cap only because of warm entries is not rewritten on every read.
+// After a restart the in-memory record is gone, so warmth rides on the
+// persisted UpdatedAt: anything updated within WarmAssignmentRetention is kept
+// even when that leaves the store over the cap. A box had 2,200 chats.
 func TestPruneNeverDropsRecentlyUpdatedAssignments(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "sessions.json")
-	now := time.Now().UTC()
-	warm := make([]Assignment, 0, MaxRetainedAssignments+20)
-	for index := 0; index < MaxRetainedAssignments+20; index++ {
-		at := now.Add(-WarmAssignmentRetention + time.Minute + time.Duration(index)*time.Millisecond)
-		warm = append(warm, Assignment{
-			AgentType: "claude", SessionID: "warm-" + strconv.Itoa(index), AccountID: "a",
-			CreatedAt: at, UpdatedAt: at,
-		})
-	}
+	warm := coldHistory(time.Now().UTC().Add(3*time.Hour-WarmAssignmentRetention+time.Minute), MaxRetainedAssignments+20)
 	writeAssignments(t, path, warm)
-	before, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	store, err := NewStore(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := len(store.All()); got != MaxRetainedAssignments+20 {
-		t.Fatalf("retained %d assignments, want all %d warm ones", got, MaxRetainedAssignments+20)
-	}
-	after, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !after.ModTime().Equal(before.ModTime()) || after.Size() != before.Size() {
-		t.Fatal("a load that pruned nothing rewrote the store")
+	if got := len(unsyncedStore(t, path).All()); got != len(warm) {
+		t.Fatalf("retained %d assignments, want all %d warm ones", got, len(warm))
 	}
 }

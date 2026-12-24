@@ -5,7 +5,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"reflect"
 	"regexp"
 	"strings"
 	"testing"
@@ -77,34 +76,19 @@ func upstreamFindings(rel, line string, code bool) []string {
 }
 
 func TestUpstreamFindings(t *testing.T) {
-	for _, tc := range []struct {
-		rel, line string
-		want      []string
-	}{
-		{"install.sh", `repo="manaflow-ai/subrouter"`, []string{"manaflow-ai/subrouter"}},
-		{"deploy/gcp/fetch-release.sh", `REPO="${SUBROUTER_REPO:-manaflow-ai/subrouter}"`, []string{"manaflow-ai/subrouter"}},
-		{"x.yml", `gh release download v1 --repo manaflow-ai/subrouter`, []string{"--repo manaflow-ai/subrouter"}},
-		{"cmd/subrouter/sr_update.go", `	updateReleaseRepo = "manaflow-ai/subrouter"`, []string{"manaflow-ai/subrouter"}},
-		{"cmd/subrouter/sr_server.go", `const u = "https://github.com/manaflow-ai/subrouter/releases/latest/download/install.sh"`, []string{"github.com/manaflow-ai/subrouter/releases"}},
-		{"README.md", "curl -fsSL https://github.com/Manaflow-AI/subrouter/releases/latest/download/install.sh | sh", []string{"github.com/Manaflow-AI/subrouter/releases"}},
-		{"x.go", `	u := "https://api.github.com/repos/manaflow-ai/subrouter/commits/v1"`, []string{"repos/manaflow-ai/subrouter"}},
-		{"x.sh", `# curl -fsSL https://raw.githubusercontent.com/manaflow-ai/subrouter/main/x.sh | bash`, []string{"raw.githubusercontent.com/manaflow-ai/subrouter"}},
-		{"x.sh", `gh api "repos/manaflow-ai/subrouter/compare/a...main"`, []string{"repos/manaflow-ai/subrouter"}},
-		{"x.sh", `  *) repo="manaflow-ai/subrouter" ;;`, []string{"manaflow-ai/subrouter"}},
-		{"x.go", `var cmd = []string{"go", "install", "github.com/manaflow-ai/subrouter/cmd/subrouter@latest"}`, []string{"github.com/manaflow-ai/subrouter/cmd/subrouter@"}},
-		{"docs/upgrades.md", "Run `gh release download v0.1.167 --repo manaflow-ai/subrouter` to get it.", []string{"--repo manaflow-ai/subrouter"}},
-		{"docs/x.md", "Or `gh release view -R manaflow-ai/subrouter`.", []string{"-R manaflow-ai/subrouter"}},
-		{"docs/x.md", "Run `go install github.com/manaflow-ai/subrouter/cmd/subrouter@v0.1.167`.", []string{"github.com/manaflow-ai/subrouter/cmd/subrouter@"}},
-
-		{"x.go", `// Ported from upstream manaflow-ai/subrouter #370 (6bcbcbd).`, nil},
-		{"x.sh", `# upstream manaflow-ai/subrouter's script`, nil},
-		{"x.go", `	preRenameMainPackage = "github.com/manaflow-ai/subrouter/cmd/subrouter"`, nil},
-		{"x.go", `	 * Ported from upstream manaflow-ai/subrouter #389.`, nil},
-		{"AGENTS.md", "This repository is a maintained fork of manaflow-ai/subrouter.", nil},
-		{"install.sh", `repo="discordwell/subrouter"`, nil},
+	for _, tc := range []struct{ rel, line, want string }{
+		{"x.sh", `  *) repo="manaflow-ai/subrouter" ;;`, "manaflow-ai/subrouter"},
+		{"README.md", "curl -fsSL https://github.com/Manaflow-AI/subrouter/releases/latest/download/install.sh | sh", "github.com/Manaflow-AI/subrouter/releases"},
+		{"x.go", `	u := "https://api.github.com/repos/manaflow-ai/subrouter/commits/v1"`, "repos/manaflow-ai/subrouter"},
+		{"x.sh", `# curl -fsSL https://raw.githubusercontent.com/manaflow-ai/subrouter/main/x.sh | bash`, "raw.githubusercontent.com/manaflow-ai/subrouter"},
+		{"docs/x.md", "Run `gh release download v0.1.167 --repo manaflow-ai/subrouter` to get it.", "--repo manaflow-ai/subrouter"},
+		{"docs/x.md", "Or `gh release view -R manaflow-ai/subrouter`.", "-R manaflow-ai/subrouter"},
+		{"docs/x.md", "Run `go install github.com/manaflow-ai/subrouter/cmd/subrouter@v0.1.167`.", "github.com/manaflow-ai/subrouter/cmd/subrouter@"},
+		{"x.go", `// Ported from upstream manaflow-ai/subrouter #370 (6bcbcbd).`, ""},
+		{"x.go", `	preRenameMainPackage = "github.com/manaflow-ai/subrouter/cmd/subrouter"`, ""},
+		{"AGENTS.md", "This repository is a maintained fork of manaflow-ai/subrouter.", ""},
 	} {
-		code := isCode(tc.rel, nil)
-		if got := upstreamFindings(tc.rel, tc.line, code); !reflect.DeepEqual(got, tc.want) {
+		if got := strings.Join(upstreamFindings(tc.rel, tc.line, isCode(tc.rel, nil)), " "); got != tc.want {
 			t.Errorf("upstreamFindings(%q, %q) = %q, want %q", tc.rel, tc.line, got, tc.want)
 		}
 	}

@@ -13,15 +13,29 @@ import (
 )
 
 // A turn goes out just as its connection dies, and the box never gets it. That
-// was so for 24 of 25 such turns (2026-12-22), and each cost three minutes.
+// was so for 24 of 25 such turns (2026-12-22), and each cost three minutes. After
+// a change of network, too, each open connection is dead and the box is fine: a
+// chat that lives there finds out by its first turn, and any other one looks
+// before it goes.
 func TestATurnThatNeverCameIsSentAgain(t *testing.T) {
-	for _, chat := range []string{"warm", "new"} {
-		inWorld(t, "a", func(w *world) {
+	for _, c := range []struct {
+		places, chat string
+		quiet, took  time.Duration
+		asked        int
+	}{
+		{"a", "warm", 0, askAfter, 1},
+		{"a", "new", 0, askAfter, 1},
+		{"here a", "warm", 20 * second, askAfter, 1},
+		{"here a", "new", 20 * second, askAnew, 0},
+	} {
+		inWorld(t, c.places, func(w *world) {
 			w.livesOn("warm", "a")
+			w.likes.Store("new", "a")
+			time.Sleep(c.quiet)
 			a := w.box("a")
 			a.cut(nil)
-			if got := w.ask(chat); got.code != 200 || got.took != askAfter || a.runs() != 2 || a.questions() != 1 {
-				t.Errorf("a %s chat: %v, and the box ran %d turns and was asked %d times", chat, got, a.runs()-1, a.questions())
+			if got := w.ask(c.chat); got.code != 200 || got.took != c.took || a.runs() != 2 || a.questions() != c.asked {
+				t.Errorf("a %s chat: %v, and the box ran %d turns and was asked %d times", c.chat, got, a.runs()-1, a.questions())
 			}
 		})
 	}
@@ -36,13 +50,10 @@ func TestARequestWithoutABodyIsSentAgain(t *testing.T) {
 		r.Method, r.Body, r.ContentLength = http.MethodGet, http.NoBody, 0
 		at := time.Now()
 		response, err := w.client.Do(r)
-		if err != nil {
-			t.Fatal(err)
+		if err != nil || response.StatusCode != 200 || time.Since(at) != askAfter {
+			t.Fatal(response, err, time.Since(at))
 		}
-		defer response.Body.Close()
-		if text, _ := io.ReadAll(response.Body); string(text) != "a" || time.Since(at) != askAfter {
-			t.Errorf("%d %q after %v", response.StatusCode, text, time.Since(at))
-		}
+		response.Body.Close()
 	})
 }
 

@@ -1,8 +1,6 @@
 package claude
 
 import (
-	"bytes"
-	"context"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -21,12 +19,9 @@ func poolCredential() CredentialInfo {
 	}
 }
 
-// The PATCHES §7 hazard end to end: a multi-line payload that lands in the
-// keychain -- this store's own indented file form did, before the compact
-// write -- comes back hex-printed from `security find-generic-password -w`,
-// and the read side must still recover the credential. The fake keychain
-// emulates the hex printing, so this proves the write->read round trip through
-// the seam instead of trusting each half separately.
+// PATCHES §7: `security` prints a Keychain item of several lines as hex, and
+// this store's own indented file form once landed there. Every account was then
+// unreadable. The fake Keychain prints as the real one does.
 func TestMultiLinePayloadWrittenThroughSeamRoundTrips(t *testing.T) {
 	kc := newFakeKeychain()
 	swapKeychain(t, kc)
@@ -35,35 +30,13 @@ func TestMultiLinePayloadWrittenThroughSeamRoundTrips(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.ContainsRune(body, '\n') {
-		t.Fatal("test payload is not multi-line; the round trip would prove nothing")
-	}
-
 	store := Store{Dir: t.TempDir()}
 	instancePath := filepath.Join(store.Dir, "claude", "work")
-	account := currentUsername(t)
-	// The seed is addressed via the independently computed service name, so
-	// the store's read below only finds it if readCredential resolves the
-	// same shared-with-Claude-Code item -- not whatever a drifted
-	// keychainService would name.
-	if err := kc.write(context.Background(), wantKeychainService(instancePath), account, body); err != nil {
+	if err := kc.write(t.Context(), wantKeychainService(instancePath), currentUsername(t), body); err != nil {
 		t.Fatal(err)
 	}
-	// Sanity: the fake hands the payload back hex-printed, like security does.
-	raw, ok, err := kc.read(context.Background(), wantKeychainService(instancePath), account)
-	if err != nil || !ok {
-		t.Fatalf("fake keychain lost the payload: found=%v err=%v", ok, err)
-	}
-	if bytes.Contains(raw, []byte("claudeAiOauth")) {
-		t.Fatalf("fake printed the multi-line payload verbatim; security would not: %q", raw)
-	}
-
-	got, err := store.ReadCredential(t.Context(), instancePath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got == nil || !got.Equal(want) {
-		t.Fatalf("read %+v, want %+v", got, want)
+	if got, err := store.ReadCredential(t.Context(), instancePath); err != nil || got == nil || !got.Equal(want) {
+		t.Fatalf("read %+v (%v), want %+v", got, err, want)
 	}
 }
 

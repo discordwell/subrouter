@@ -3,7 +3,7 @@ package claude
 import (
 	"context"
 	"errors"
-	"io"
+	"github.com/discordwell/subrouter/internal/accounts"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -81,47 +81,38 @@ func TestImportProfileCredentialAcceptsSetupTokenAndPreservesScopes(t *testing.T
 	}
 }
 
+// A setup token is never renewed, by a forced refresh neither, which once took
+// the account out of the pool as dead. After its year it ends with the words
+// that the proxy knows a dead login by.
 func TestRefreshPathsKeepSetupTokenUsableUntilExpiry(t *testing.T) {
-	store := Store{Dir: t.TempDir()}
-	credential := SetupTokenCredential(testSetupToken, time.Now())
-	if err := store.ImportProfileCredential("work", credential); err != nil {
-		t.Fatal(err)
-	}
-	profile, _ := store.FindProfile("work")
-	ctx := context.Background()
 	client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
 		t.Fatal("a setup token must never trigger an OAuth refresh request")
 		return nil, nil
 	})}
-
-	account, refreshed, err := store.RefreshCredentialIfExpired(ctx, client, profile)
-	if err != nil || refreshed || account.Token != testSetupToken {
-		t.Fatalf("RefreshCredentialIfExpired = (%q, %v, %v)", account.Token, refreshed, err)
-	}
-	// Forced status refreshes must not classify a setup token as a dead
-	// credential; before this change the "has no refresh token" error was
-	// terminal and removed the account from routing.
-	account, refreshed, err = store.ForceRefreshCredential(ctx, client, profile)
-	if err != nil || refreshed || account.Token != testSetupToken {
-		t.Fatalf("ForceRefreshCredential = (%q, %v, %v)", account.Token, refreshed, err)
-	}
-	if _, _, needsRefresh, err := store.CredentialRefreshState(ctx, profile, time.Now()); err != nil || needsRefresh {
-		t.Fatalf("CredentialRefreshState = (needsRefresh=%v, %v)", needsRefresh, err)
-	}
-
-	// Once the recorded expiry passes the credential fails closed with the
-	// terminal phrase the proxy recognizes.
-	afterExpiry := time.UnixMilli(credential.ExpiresAt).Add(time.Minute)
-	if _, _, _, err := store.CredentialRefreshState(ctx, profile, afterExpiry); err == nil ||
-		!strings.Contains(err.Error(), "no usable credential") ||
-		!strings.Contains(err.Error(), "sr claude add work") {
-		t.Fatalf("expired CredentialRefreshState error = %v", err)
-	}
-	if err := longLivedCredentialError("work", &credential, afterExpiry); err == nil {
-		t.Fatal("expired long-lived credential must error")
-	}
-	if err := longLivedCredentialError("work", &CredentialInfo{AccessToken: "a", RefreshToken: "r", ExpiresAt: 1}, afterExpiry); err != nil {
-		t.Fatalf("refreshable credential must never hit the long-lived error: %v", err)
+	for _, live := range []bool{true, false} {
+		swapKeychain(t, newFakeKeychain())
+		store := Store{Dir: t.TempDir()}
+		if err := store.ImportProfileCredential("work", SetupTokenCredential(testSetupToken, time.Now())); err != nil {
+			t.Fatal(err)
+		}
+		if !live {
+			ended := SetupTokenCredential(testSetupToken, time.Now().AddDate(-1, 0, -2))
+			if err := store.WriteCredential(context.Background(), store.ClaudeConfigDir("work"), ended); err != nil {
+				t.Fatal(err)
+			}
+		}
+		profile, _ := store.FindProfile("work")
+		for name, refresh := range map[string]func(context.Context, *http.Client, Profile) (accounts.Account, bool, error){
+			"RefreshCredentialIfExpired": store.RefreshCredentialIfExpired, "ForceRefreshCredential": store.ForceRefreshCredential,
+		} {
+			account, refreshed, err := refresh(context.Background(), client, profile)
+			if live && (err != nil || refreshed || account.Token != testSetupToken) {
+				t.Errorf("%s = (%q, %v, %v)", name, account.Token, refreshed, err)
+			}
+			if !live && (err == nil || !strings.Contains(err.Error(), "no usable credential") || !strings.Contains(err.Error(), "sr claude add work")) {
+				t.Errorf("%s after its year: %v", name, err)
+			}
+		}
 	}
 }
 
@@ -172,32 +163,18 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
+// Anthropic refuses a setup token its usage for want of a scope. Any other 403
+// may pass, and must keep being retried.
 func TestFetchUsageReportsScopeDenialDistinctly(t *testing.T) {
-	var body string
-	client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
-		return &http.Response{
-			StatusCode: http.StatusForbidden,
-			Status:     "403 Forbidden",
-			Header:     http.Header{},
-			Body:       io.NopCloser(strings.NewReader(body)),
-		}, nil
-	})}
-
-	body = `{"type":"error","error":{"type":"permission_error","message":"OAuth token does not meet scope requirement user:profile","details":{"error_code":"oauth_scope_insufficient"}}}`
-	_, err := FetchUsage(context.Background(), client, testSetupToken)
-	var scope *UsageScopeError
-	if !errors.As(err, &scope) {
-		t.Fatalf("scope 403 err = %v, want UsageScopeError", err)
-	}
-	if err.Error() != "usage fetch failed: 403 Forbidden" {
-		t.Fatalf("scope error message = %q, want the generic usage failure text", err.Error())
-	}
-
-	// Any other 403 may be transient or account-level; it must keep being retried.
-	body = `{"type":"error","error":{"type":"permission_error","message":"account disabled"}}`
-	_, err = FetchUsage(context.Background(), client, testSetupToken)
-	if err == nil || errors.As(err, &scope) {
-		t.Fatalf("plain 403 err = %v, want a generic failure", err)
+	for body, denied := range map[string]bool{
+		`{"type":"error","error":{"type":"permission_error","message":"OAuth token does not meet scope requirement user:profile","details":{"error_code":"oauth_scope_insufficient"}}}`: true,
+		`{"type":"error","error":{"type":"permission_error","message":"account disabled"}}`:                                                                                             false,
+	} {
+		_, err := FetchUsage(context.Background(), answering(http.StatusForbidden, body), testSetupToken)
+		var scope *UsageScopeError
+		if err == nil || errors.As(err, &scope) != denied {
+			t.Errorf("%s: %v, want a scope error: %v", body, err, denied)
+		}
 	}
 }
 

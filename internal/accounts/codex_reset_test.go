@@ -32,35 +32,19 @@ func oauthAccountForTest() Account {
 	}
 }
 
+// OpenAI answers its own client only.
 func TestListRateLimitResetCredits(t *testing.T) {
-	var gotAuth, gotUA string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotAuth = r.Header.Get("Authorization")
-		gotUA = r.Header.Get("User-Agent")
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"credits":[
-			{"id":"RateLimitResetCredit_abc","reset_type":"codex_rate_limits","status":"available"},
-			{"id":"RateLimitResetCredit_xyz","reset_type":"codex_rate_limits","status":"redeemed"}
-		]}`))
+		if r.Header.Get("Authorization") != "Bearer tok-123" || r.Header.Get("User-Agent") != codexCLIUserAgent {
+			t.Errorf("the list was asked for with %v", r.Header)
+		}
+		_, _ = w.Write([]byte(`{"credits":[{"id":"RateLimitResetCredit_abc","reset_type":"codex_rate_limits","status":"available"}]}`))
 	}))
 	defer srv.Close()
 	useResetTestServer(t, srv)
-
 	credits, err := ListRateLimitResetCredits(context.Background(), srv.Client(), oauthAccountForTest())
-	if err != nil {
-		t.Fatalf("ListRateLimitResetCredits: %v", err)
-	}
-	if gotAuth != "Bearer tok-123" {
-		t.Errorf("Authorization = %q, want Bearer tok-123", gotAuth)
-	}
-	if gotUA != codexCLIUserAgent {
-		t.Errorf("User-Agent = %q, want %q", gotUA, codexCLIUserAgent)
-	}
-	if len(credits) != 2 {
-		t.Fatalf("expected 2 credits, got %d", len(credits))
-	}
-	if credits[0].ID != "RateLimitResetCredit_abc" || credits[0].Status != "available" {
-		t.Errorf("credit[0] = %+v", credits[0])
+	if err != nil || len(credits) != 1 || credits[0].ID != "RateLimitResetCredit_abc" || credits[0].Status != "available" {
+		t.Fatalf("credits %+v, %v", credits, err)
 	}
 }
 
@@ -127,35 +111,21 @@ func TestFirstAvailableRateLimitResetCreditPicksSoonestExpiry(t *testing.T) {
 	}
 }
 
-func TestRedeemRateLimitResetListsThenConsumes(t *testing.T) {
-	for _, answer := range []string{
-		`{"code":"reset","credit":{"id":"RateLimitResetCredit_abc","status":"redeemed"}}`,
-		`{"code":"reset","windows_reset":1}`, // as Codex's own client reads it
-	} {
-		var consumed bool
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			switch {
-			case strings.HasSuffix(r.URL.Path, "/consume"):
-				consumed = true
-				_, _ = w.Write([]byte(answer))
-			default:
-				_, _ = w.Write([]byte(`{"credits":[{"id":"RateLimitResetCredit_abc","status":"available"}]}`))
-			}
-		}))
-		defer srv.Close()
-		useResetTestServer(t, srv)
-
-		credit, err := RedeemRateLimitReset(context.Background(), srv.Client(), oauthAccountForTest())
-		if err != nil {
-			t.Fatalf("Redeem: %v", err)
+// OpenAI may answer a claim without naming the credit (PATCHES §170), as
+// Codex's own client reads it.
+func TestAClaimWhoseAnswerNamesNoCreditCounts(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/consume") {
+			_, _ = w.Write([]byte(`{"code":"reset","windows_reset":1}`))
+			return
 		}
-		if !consumed {
-			t.Error("consume endpoint was never called")
-		}
-		if credit.ID != "RateLimitResetCredit_abc" || credit.Status != "redeemed" {
-			t.Errorf("after %s the credit redeemed is %+v", answer, credit)
-		}
+		_, _ = w.Write([]byte(`{"credits":[{"id":"RateLimitResetCredit_abc","status":"available"}]}`))
+	}))
+	defer srv.Close()
+	useResetTestServer(t, srv)
+	credit, err := RedeemRateLimitReset(context.Background(), srv.Client(), oauthAccountForTest())
+	if err != nil || credit.ID != "RateLimitResetCredit_abc" || credit.Status != "redeemed" {
+		t.Fatalf("the credit redeemed is %+v, %v", credit, err)
 	}
 }
 

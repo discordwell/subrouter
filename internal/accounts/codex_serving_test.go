@@ -45,96 +45,39 @@ func writeServingGatePersonalLogin(t *testing.T, personal servingGatePersonalLog
 	}
 }
 
-// The serving daemon's isolation gate, over every origin a stored record can
-// carry, every state of the person's own Codex login, and every store flag
-// combination: a store refuses a record (CodexUnisolatedCredentialError, before
-// the fresh-token shortcut) exactly as the rule below says. The rule is the
-// gate's as it stood before CodexServingCheck existed; this table was written
-// against that code and pins it through the move (PATCHES §136). The account
-// manager's store refuses what came from ~/.codex or went there (§162.2).
-//
-// Every case reaches the gate. A store that writes ~/.codex (the account
-// manager's) keeps a fresh access token before it takes the lock the gate
-// sits behind, so its records carry an expired one, and a record it serves
-// gets as far as the refresh itself (errReachedRefresh).
-func TestServingGateRefusesByOriginAndSharedChainForEveryStoreFlag(t *testing.T) {
+// The gate through which a login goes before it is used or renewed. The daemon's
+// store serves only a login of its own, which the person's Codex does not hold
+// too, and says so of a token that is still fresh. The account manager's store
+// refuses what came from ~/.codex (PATCHES §162.2). The reasons stand in the
+// next test.
+func TestServingGateRefusesByOriginAndSharedChain(t *testing.T) {
+	daemon := CodexStore{DisableActiveAuthSync: true, RequireIsolatedOAuth: true}
 	errReachedRefresh := errors.New("reached the refresh")
-	origins := []CodexOAuthCredentialOrigin{
-		"", // legacy: stored before provenance existed
-		CodexOAuthOriginInteractiveImport,
-		CodexOAuthOriginIsolatedServerLogin,
-		CodexOAuthOriginServerAttested,
-		"some-later-origin",
-	}
-	personals := []servingGatePersonalLogin{
-		personalLoginMissing, personalLoginSameChain, personalLoginOtherChain, personalLoginUnreadable,
-	}
-	stores := []struct {
-		name                 string
-		disableActiveSync    bool
-		requireIsolatedOAuth bool
+	for _, tc := range []struct {
+		store    CodexStore
+		origin   CodexOAuthCredentialOrigin
+		personal servingGatePersonalLogin
+		left     time.Duration
+		refused  bool
 	}{
-		{"serving store", true, true},
-		{"sync off, provenance not required", true, false},
-		{"account-manager store", false, false},
-	}
-	for _, flags := range stores {
-		for _, origin := range origins {
-			for _, personal := range personals {
-				name := flags.name + "/" + string(origin) + "/" + string(personal)
-				if origin == "" {
-					name = flags.name + "/legacy/" + string(personal)
-				}
-				t.Run(name, func(t *testing.T) {
-					t.Setenv("HOME", t.TempDir())
-					t.Setenv("CODEX_HOME", "")
-					store := CodexStore{
-						Dir:                   t.TempDir(),
-						DisableActiveAuthSync: flags.disableActiveSync,
-						RequireIsolatedOAuth:  flags.requireIsolatedOAuth,
-					}
-					expiry := time.Now().Add(time.Hour)
-					if !flags.disableActiveSync {
-						expiry = time.Now().Add(-time.Hour)
-					}
-					record := storedOAuthAccount("alice@example.com", "pool", expiry)
-					record.OAuthCredentialOrigin = origin
-					if err := store.SaveStored(record); err != nil {
-						t.Fatal(err)
-					}
-					writeServingGatePersonalLogin(t, personal, record)
-
-					trusted := origin == CodexOAuthOriginIsolatedServerLogin || origin == CodexOAuthOriginServerAttested
-					shared := personal == personalLoginSameChain
-					wantRefused := false
-					switch {
-					case !flags.disableActiveSync:
-						wantRefused = origin == CodexOAuthOriginInteractiveImport || trusted && shared
-					case flags.requireIsolatedOAuth:
-						wantRefused = !trusted || shared
-					default:
-						wantRefused = shared
-					}
-
-					_, refreshed, err := store.RefreshStoredIfExpiredBeforeRefresh(context.Background(), nil, record,
-						func() error { return errReachedRefresh })
-					var unisolated *CodexUnisolatedCredentialError
-					gotRefused := errors.As(err, &unisolated)
-					served := err == nil
-					if !flags.disableActiveSync {
-						served = errors.Is(err, errReachedRefresh)
-					}
-					if !gotRefused && !served {
-						t.Fatalf("refresh error = %v, want CodexUnisolatedCredentialError or a served record", err)
-					}
-					if gotRefused != wantRefused {
-						t.Fatalf("refused = %v (err %v), want %v", gotRefused, err, wantRefused)
-					}
-					if refreshed {
-						t.Fatal("a record was refreshed")
-					}
-				})
-			}
+		{daemon, "", personalLoginMissing, time.Hour, true},
+		{daemon, CodexOAuthOriginIsolatedServerLogin, personalLoginUnreadable, time.Hour, false},
+		{daemon, CodexOAuthOriginIsolatedServerLogin, personalLoginSameChain, time.Hour, true},
+		{CodexStore{}, CodexOAuthOriginInteractiveImport, personalLoginMissing, -time.Hour, true},
+	} {
+		t.Setenv("HOME", t.TempDir())
+		t.Setenv("CODEX_HOME", "")
+		tc.store.Dir = t.TempDir()
+		record := storedOAuthAccount("alice@example.com", "pool", time.Now().Add(tc.left))
+		record.OAuthCredentialOrigin = tc.origin
+		if err := tc.store.SaveStored(record); err != nil {
+			t.Fatal(err)
+		}
+		writeServingGatePersonalLogin(t, tc.personal, record)
+		_, _, err := tc.store.RefreshStoredIfExpiredBeforeRefresh(context.Background(), nil, record, func() error { return errReachedRefresh })
+		var unisolated *CodexUnisolatedCredentialError
+		if refused := errors.As(err, &unisolated); refused != tc.refused || !refused && err != nil {
+			t.Errorf("origin %q, %s: %v, want refused %v", tc.origin, tc.personal, err, tc.refused)
 		}
 	}
 }

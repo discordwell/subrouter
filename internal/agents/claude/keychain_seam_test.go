@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -313,64 +312,10 @@ func (s *slowRefreshTransport) RoundTrip(req *http.Request) (*http.Response, err
 	}, nil
 }
 
-// A stale .credentials.json used to shadow the keychain unconditionally, so
-// every `sr claude add` re-auth of that profile was a silent no-op and the
-// account stayed invalid_grant. ten-alpha lost a day to exactly this.
-func TestReadCredentialPrefersTheFresherStore(t *testing.T) {
-	payload := func(token string, expiresAt int64) []byte {
-		body, err := json.Marshal(map[string]any{
-			"claudeAiOauth": map[string]any{
-				"accessToken": token, "refreshToken": token + "-r", "expiresAt": expiresAt,
-			},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return body
-	}
-	u, err := user.Current()
-	if err != nil {
-		t.Skip("no current user")
-	}
-
-	setup := func(t *testing.T, fileExpiry, keyExpiry int64) *CredentialInfo {
-		t.Helper()
-		dir := t.TempDir()
-		kc := newFakeKeychain()
-		swapKeychain(t, kc)
-		if fileExpiry > 0 {
-			if err := os.WriteFile(filepath.Join(dir, ".credentials.json"),
-				payload("from-file", fileExpiry), 0o600); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if keyExpiry > 0 {
-			if err := kc.write(context.Background(), keychainService(dir), u.Username,
-				payload("from-keychain", keyExpiry)); err != nil {
-				t.Fatal(err)
-			}
-		}
-		got, err := Store{Dir: dir}.readCredential(context.Background(), dir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return got
-	}
-
-	if got := setup(t, 1000, 2000); got == nil || got.AccessToken != "from-keychain" {
-		t.Fatalf("a STALE file must not shadow a fresher keychain credential; got %+v", got)
-	}
-	if got := setup(t, 3000, 2000); got == nil || got.AccessToken != "from-file" {
-		t.Fatalf("a fresher file must still win; got %+v", got)
-	}
-	if got := setup(t, 1000, 0); got == nil || got.AccessToken != "from-file" {
-		t.Fatalf("file-only must still resolve; got %+v", got)
-	}
-	if got := setup(t, 0, 2000); got == nil || got.AccessToken != "from-keychain" {
-		t.Fatalf("keychain-only must still resolve; got %+v", got)
-	}
-}
-
+// Of a login in the file and one in the Keychain the fresher one counts: a stale
+// file used to win, so every new sign-in was a silent no-op, and ten-alpha lost a
+// day to that (2026-08-28).
+//
 // A setup token's recorded expiry is issue+365d, so comparing ExpiresAt across
 // credential kinds would let a setup-token file shadow every later OAuth
 // re-auth (which Claude Code writes to the keychain) for a year -- the
@@ -414,6 +359,12 @@ func TestReadCredentialComparesExpiryOnlyWithinACredentialKind(t *testing.T) {
 		return got
 	}
 
+	if got := read(t, oauth("stale-file", now.Add(-time.Hour)), oauth("fresh-keychain", now.Add(time.Hour))); got == nil || got.AccessToken != "fresh-keychain" {
+		t.Fatalf("a stale file must not shadow a fresher keychain credential; got %+v", got)
+	}
+	if got := read(t, oauth("fresh-file", now.Add(time.Hour)), oauth("stale-keychain", now.Add(-time.Hour))); got == nil || got.AccessToken != "fresh-file" {
+		t.Fatalf("a fresher file must still win; got %+v", got)
+	}
 	if got := read(t, setupToken("setup-file", now.Add(-time.Hour)), oauth("oauth-keychain", now.Add(time.Hour))); got == nil || got.AccessToken != "oauth-keychain" {
 		t.Fatalf("a setup-token file must not shadow an OAuth re-auth in the keychain; got %+v", got)
 	}

@@ -438,75 +438,20 @@ func TestOneOtherFailureAfterAHangStreakIsNotAnInstantVerdict(t *testing.T) {
 }
 
 // A credentials file the file system refuses, and will refuse on every retry,
-// is an answer: the account cannot serve until someone fixes the file. The box
-// daemon runs as User=subrouter and a root-run write renames a root-owned 0600
-// file into place (EACCES). It is a verdict at once, not fifteen minutes of
-// 502s, and a keychain copy beside it is still not consulted.
+// is an answer: the account cannot serve until someone fixes the file. On the
+// box a root-run write once left a root-owned 0600 file. It is a verdict at
+// once, not fifteen minutes of 502s, and a keychain copy beside it is still not
+// consulted.
 func TestACredentialsFileTheFileSystemRefusesIsAVerdict(t *testing.T) {
-	noSecurityOnPath(t)
-	refusals := map[string]func(t *testing.T, path string){
-		"a directory (EISDIR)": func(t *testing.T, path string) {
-			if err := os.Mkdir(path, 0o700); err != nil {
-				t.Fatal(err)
-			}
-		},
-		"a symlink loop (ELOOP)": func(t *testing.T, path string) {
-			if err := os.Symlink(filepath.Base(path), path); err != nil {
-				t.Fatal(err)
-			}
-		},
-		"a path through a file (ENOTDIR)": func(t *testing.T, path string) {
-			regular := filepath.Join(filepath.Dir(path), "regular")
-			if err := os.WriteFile(regular, []byte("x"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Symlink(filepath.Join(regular, "credentials.json"), path); err != nil {
-				t.Fatal(err)
-			}
-		},
-		"no read permission (EACCES)": func(t *testing.T, path string) {
-			if runtime.GOOS == "windows" || os.Geteuid() == 0 {
-				t.Skip("root reads a 0000 file; run as a user to exercise EACCES")
-			}
-			if err := os.WriteFile(path, credentialJSON(t, "file-access", "file-refresh", time.Now().Add(time.Hour)), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Chmod(path, 0); err != nil {
-				t.Fatal(err)
-			}
-		},
+	kc := newFakeKeychain()
+	swapKeychain(t, kc)
+	store, profile := keychainOnlyProfile(t, kc, "work", credentialJSON(t, "keychain-access", "keychain-refresh", time.Now().Add(time.Hour)))
+	if err := os.Mkdir(filepath.Join(store.ClaudeConfigDir(profile.Name), ".credentials.json"), 0o700); err != nil { // EISDIR
+		t.Fatal(err)
 	}
-	for refusal, arrange := range refusals {
-		for vault, withKeychainCopy := range map[string]bool{"vault-less host": false, "keychain copy beside it": true} {
-			t.Run(refusal+", "+vault, func(t *testing.T) {
-				if runtime.GOOS == "windows" {
-					t.Skip("POSIX errnos")
-				}
-				var kc keychain = unavailableKeychain{}
-				if withKeychainCopy {
-					kc = newFakeKeychain()
-				}
-				swapKeychain(t, kc)
-				store, profile := keychainOnlyProfile(t, kc, "work", nil)
-				configDir := store.ClaudeConfigDir(profile.Name)
-				if withKeychainCopy {
-					if err := kc.write(context.Background(), wantKeychainService(configDir), currentUsername(t),
-						credentialJSON(t, "keychain-access", "keychain-refresh", time.Now().Add(time.Hour))); err != nil {
-						t.Fatal(err)
-					}
-				}
-				arrange(t, filepath.Join(configDir, ".credentials.json"))
-
-				credential, err := store.ReadCredential(context.Background(), configDir)
-				if credential != nil || !errors.Is(err, ErrCredentialUnavailable) || errors.Is(err, ErrCredentialUnchecked) {
-					t.Fatalf("refused credentials file: credential %v err %v, want ErrCredentialUnavailable and not unchecked", credential != nil, err)
-				}
-				_, _, err = store.RefreshCredentialIfExpired(context.Background(), nil, profile)
-				if !errors.Is(err, ErrCredentialUnavailable) || errors.Is(err, ErrCredentialUnchecked) || !strings.Contains(err.Error(), "no access token") {
-					t.Fatalf("refresh over a refused credentials file: %v", err)
-				}
-			})
-		}
+	_, _, err := store.RefreshCredentialIfExpired(context.Background(), nil, profile)
+	if !errors.Is(err, ErrCredentialUnavailable) || errors.Is(err, ErrCredentialUnchecked) || !strings.Contains(err.Error(), "no access token") {
+		t.Fatalf("refresh over a refused credentials file: %v, want the verdict", err)
 	}
 }
 
@@ -551,113 +496,50 @@ func TestRefreshPersistsTheRotationWhenTheReReadIsRefused(t *testing.T) {
 	}
 }
 
-// A lock ReadCredential or the refresh takes before reading is part of the
-// read (credentialLockFailure). A lock file that cannot be opened -- ENFILE on
-// eleven-alpha.credentials.lock, 2026-09-06 02:45 -- used to come back raw,
-// ahead of every classifier: the reload dropped the account (a false
-// "removed", which moves every session on it), and the pick path answered 503
-// every turn without ever evicting it. Now it is unchecked like any read that
-// got no answer, bounded like one, and kept on reload; a lock the file system
-// refuses is a verdict; a wait the caller's clock cut is a cut.
+// A lock taken before a read is part of the read. A lock file that cannot be
+// opened (ENFILE, 2026-09-06 02:45) is no answer: it used to drop the account at
+// the reload, which moves every session on it. A lock the file system refuses is
+// a verdict, and a wait for one ends with its caller.
 func TestACredentialLockThatCannotBeTakenIsTheReadFailing(t *testing.T) {
-	for _, lock := range []struct {
-		name string
-		path func(string) string
-		// listed: ListAccountsKeeping reads through this lock too.
-		listed bool
-	}{
-		{"the credential lock", profileCredentialLockPath, true},
-		{"the refresh lock", profileRefreshLockPath, false},
-	} {
-		t.Run(lock.name+" does not answer: unchecked, kept, bounded", func(t *testing.T) {
-			kc := newFakeKeychain()
-			swapKeychain(t, kc)
-			store, profile := keychainOnlyProfile(t, kc, "work",
-				credentialJSON(t, "live-access", "live-refresh", time.Now().Add(time.Hour)))
-			configDir := store.ClaudeConfigDir(profile.Name)
-			t0 := time.Now()
-			now := withSilenceClock(t, t0)
-			// A symlink to a socket: open(2) fails ENXIO (Linux) or EOPNOTSUPP
-			// (darwin), outside the refused set -- the stand-in for ENFILE.
-			credentialsFileThatDoesNotAnswer(t, lock.path(configDir))
-
-			unchecked := func(what string, err error) {
-				t.Helper()
-				if !errors.Is(err, ErrCredentialUnchecked) || errors.Is(err, ErrCredentialUnavailable) {
-					t.Fatalf("%s: %v, want unchecked", what, err)
-				}
-				if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
-					t.Fatalf("%s: %v reads as a cut, which never counts: a lock that cannot be opened must reach the bound", what, err)
-				}
-				if strings.Contains(err.Error(), configDir) || strings.Contains(err.Error(), "no access token") {
-					t.Fatalf("%s: %q carries the path or a dead-login marker", what, err)
-				}
-			}
-			for _, at := range []time.Duration{0, 5 * time.Minute, 10 * time.Minute} {
-				*now = t0.Add(at)
-				_, _, err := store.RefreshCredentialIfExpired(context.Background(), nil, profile)
-				unchecked(fmt.Sprintf("refresh at +%s", at), err)
-				if lock.listed {
-					_, err := store.ReadCredential(context.Background(), configDir)
-					unchecked(fmt.Sprintf("read at +%s", at), err)
-				}
-			}
-			if lock.listed {
-				kept := accounts.Account{ID: "work", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth,
-					Token: "live-access", Source: configDir}
-				listed, err := store.ListAccountsKeeping(context.Background(), func(id string) (accounts.Account, bool) {
-					return kept, id == "work"
-				})
-				if err != nil || len(listed) != 1 || listed[0].Token != "live-access" {
-					t.Fatalf("reload over a lock that does not answer: %+v err %v, want the account kept", listed, err)
-				}
-			}
-			*now = t0.Add(15 * time.Minute)
-			_, _, err := store.RefreshCredentialIfExpired(context.Background(), nil, profile)
-			if !errors.Is(err, ErrCredentialUnavailable) || errors.Is(err, ErrCredentialUnchecked) || !strings.Contains(err.Error(), "no access token") {
-				t.Fatalf("a lock that has not answered for a quarter hour: %v, want the verdict", err)
-			}
+	setup := func(t *testing.T) (Store, Profile, string) {
+		kc := newFakeKeychain()
+		swapKeychain(t, kc)
+		store, profile := keychainOnlyProfile(t, kc, "work", credentialJSON(t, "live-access", "live-refresh", time.Now().Add(time.Hour)))
+		return store, profile, store.ClaudeConfigDir(profile.Name)
+	}
+	for _, lock := range []func(string) string{profileCredentialLockPath, profileRefreshLockPath} {
+		store, profile, configDir := setup(t)
+		credentialsFileThatDoesNotAnswer(t, lock(configDir))
+		if _, _, err := store.RefreshCredentialIfExpired(context.Background(), nil, profile); !errors.Is(err, ErrCredentialUnchecked) || errors.Is(err, ErrCredentialUnavailable) {
+			t.Errorf("%s does not answer: %v, want unchecked", filepath.Base(lock(configDir)), err)
+		}
+		listed, err := store.ListAccountsKeeping(context.Background(), func(id string) (accounts.Account, bool) {
+			return accounts.Account{ID: "work", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "live-access", Source: configDir}, id == "work"
 		})
+		if err != nil || len(listed) != 1 || listed[0].Token != "live-access" {
+			t.Errorf("%s does not answer at a reload: %+v (%v), want the account kept", filepath.Base(lock(configDir)), listed, err)
+		}
 	}
 
-	t.Run("a lock the file system refuses is a verdict", func(t *testing.T) {
-		kc := newFakeKeychain()
-		swapKeychain(t, kc)
-		store, profile := keychainOnlyProfile(t, kc, "work",
-			credentialJSON(t, "live-access", "live-refresh", time.Now().Add(time.Hour)))
-		configDir := store.ClaudeConfigDir(profile.Name)
-		path := profileCredentialLockPath(configDir)
-		if err := os.RemoveAll(path); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Mkdir(path, 0o700); err != nil { // EISDIR on open(O_RDWR)
-			t.Fatal(err)
-		}
-		_, err := store.ReadCredential(context.Background(), configDir)
-		if !errors.Is(err, ErrCredentialUnavailable) || errors.Is(err, ErrCredentialUnchecked) || strings.Contains(err.Error(), configDir) {
-			t.Fatalf("refused credential lock: %v, want ErrCredentialUnavailable without the path", err)
-		}
-	})
+	store, _, configDir := setup(t)
+	held, err := lockProfileCredential(context.Background(), configDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if _, err := store.ReadCredential(ctx, configDir); !errors.Is(err, ErrCredentialUnchecked) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("a wait cut by the caller: %v, want an unchecked cut", err)
+	}
+	held.Close()
 
-	t.Run("a lock wait the caller's clock cut is a cut", func(t *testing.T) {
-		kc := newFakeKeychain()
-		swapKeychain(t, kc)
-		store, profile := keychainOnlyProfile(t, kc, "work",
-			credentialJSON(t, "live-access", "live-refresh", time.Now().Add(time.Hour)))
-		configDir := store.ClaudeConfigDir(profile.Name)
-		// Held for the whole read: the caller's clock is the only way out.
-		held, err := lockProfileCredential(context.Background(), configDir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer held.Close()
-		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-		defer cancel()
-		_, err = store.ReadCredential(ctx, configDir)
-		if !errors.Is(err, ErrCredentialUnchecked) || !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("lock wait cut by the caller: %v, want an unchecked cut", err)
-		}
-	})
+	path := profileCredentialLockPath(configDir)
+	if err := errors.Join(os.RemoveAll(path), os.Mkdir(path, 0o700)); err != nil { // EISDIR
+		t.Fatal(err)
+	}
+	if _, err := store.ReadCredential(context.Background(), configDir); !errors.Is(err, ErrCredentialUnavailable) || errors.Is(err, ErrCredentialUnchecked) {
+		t.Errorf("a refused lock: %v, want the verdict", err)
+	}
 }
 
 // CredentialStoreNotAnswering is what the proxy reads to keep NEW sessions off

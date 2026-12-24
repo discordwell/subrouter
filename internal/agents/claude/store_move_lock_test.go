@@ -3,12 +3,9 @@ package claude
 import (
 	"context"
 	"errors"
-	"io"
-	"net/http"
-	"net/http/httptest"
+	"fmt"
 	"os"
 	"path/filepath"
-	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -84,58 +81,33 @@ func TestRemoveProfileIfCredentialKeepsAProfileItCannotConfirm(t *testing.T) {
 // move's read, upload and removal see no rotation. A refresh that waited
 // through the removal finds the profile gone and presents nothing.
 func TestHoldProfileRefreshHoldsOffARefreshThroughTheRemoval(t *testing.T) {
-	KeychainWithNoItemsForTest(t)
-	originalURL := oauthTokenURL
-	defer func() { oauthTokenURL = originalURL }()
-	var exchanges atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		exchanges.Add(1)
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"access_token":"rotated-access","refresh_token":"rotated-refresh","expires_in":3600}`)
-	}))
-	defer server.Close()
-	oauthTokenURL = server.URL
-
-	store := Store{Dir: t.TempDir()}
-	const name = "held@example.com"
-	uploaded := CredentialInfo{AccessToken: "uploaded-access", RefreshToken: "uploaded-refresh", ExpiresAt: time.Now().Add(time.Hour).UnixMilli()}
-	if err := store.ImportProfileCredential(name, uploaded); err != nil {
+	store, profile, configDir := dueProfile(t)
+	uploaded, err := store.ReadCredential(context.Background(), configDir)
+	if err != nil {
 		t.Fatal(err)
 	}
-	profile, ok := store.FindProfile(name)
-	if !ok {
-		t.Fatal("profile not found")
-	}
-
+	endpoint := &countingEndpoint{}
 	refreshed := make(chan error, 1)
-	err := store.HoldProfileRefresh(context.Background(), name, func() error {
+	err = store.HoldProfileRefresh(context.Background(), profile.Name, func() error {
 		go func() {
-			_, _, err := store.ForceRefreshCredential(context.Background(), server.Client(), profile)
+			_, _, err := store.ForceRefreshCredential(context.Background(), endpoint.client(), profile)
 			refreshed <- err
 		}()
 		select {
 		case err := <-refreshed:
-			return errors.Join(errors.New("a refresh ran while the refresh lock was held"), err)
-		case <-time.After(500 * time.Millisecond):
+			return fmt.Errorf("a refresh ended while the refresh lock was held: %v", err)
+		case <-time.After(50 * time.Millisecond):
 		}
-		removed, err := store.RemoveProfileIfCredentialContext(context.Background(), name, uploaded)
+		removed, err := store.RemoveProfileIfCredentialContext(context.Background(), profile.Name, *uploaded)
 		if err != nil || !removed {
-			return errors.Join(errors.New("the held removal did not remove the profile"), err)
+			return fmt.Errorf("the held removal: removed %v, %v", removed, err)
 		}
 		return nil
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case err := <-refreshed:
-		if err == nil {
-			t.Fatal("the refresh that waited out the removal reported success for a removed profile")
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("the refresh never finished after the hold ended")
-	}
-	if got := exchanges.Load(); got != 0 {
-		t.Fatalf("the token endpoint was asked %d times; a removed profile's refresh token must not be presented", got)
+	if err := <-refreshed; err == nil || endpoint.posts.Load() != 0 {
+		t.Fatalf("a refresh that waited out the removal: %v, and %d refresh tokens were presented", err, endpoint.posts.Load())
 	}
 }
