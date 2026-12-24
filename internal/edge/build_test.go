@@ -39,7 +39,7 @@ type patch struct{ file, at, text string }
 var patches = []patch{
 	{"runtime/rand.go", "func rand() uint64 {\n", "func rand() uint64 {\n\tif b := getg().bubble; b != nil {\n\t\treturn edgeRand(b.now, 0)\n\t}\n"},
 	{"runtime/rand.go", "func cheaprand() uint32 {\n", "func cheaprand() uint32 {\n\tif b := getg().bubble; b != nil {\n\t\treturn uint32(edgeRand(b.now, 1))\n\t}\n"},
-	{"runtime/rand.go", "// rand32 is uint32(rand()), called from compiler-generated code.\n", `var edgeDraws [4]struct{ now, n int64 }
+	{"runtime/rand.go", "// rand32 is uint32(rand()), called from compiler-generated code.\n", `var edgeDraws [5]struct{ now, n int64 }
 
 // edgeRand is the n-th draw of its kind at one instant of a bubble.
 //
@@ -99,6 +99,9 @@ func edgeStep(gp *g) {
 `},
 	{"crypto/internal/sysrand/rand.go", "func Read(b []byte) {\n", "func Read(b []byte) {\n\tif runtime.EdgeFill(b) {\n\t\treturn\n\t}\n"},
 	{"crypto/internal/sysrand/rand.go", "import (\n", "import (\n\t\"runtime\"\n"},
+	// Which of two ready ways a select takes must not depend on what else the runtime draws: its caches of code positions draw
+	// too, and there is one for each thread.
+	{"runtime/select.go", "\t\tj := cheaprandn(uint32(norder + 1))\n", "\t\tj := cheaprandn(uint32(norder + 1))\n\t\tif b := getg().bubble; b != nil {\n\t\t\tj = uint32(edgeRand(b.now, 4) % uint64(norder+1))\n\t\t}\n"},
 	{"runtime/time.go", "\t\t\tt.rand = cheaprand()\n", "\t\t\tt.rand = uint32(edgeRand(getg().bubble.now, 2))\n"},
 	{"runtime/mprof.go", "var MemProfileRate int = 512 * 1024", "var MemProfileRate int = 0"},
 	{"runtime/proc.go", "const forcePreemptNS = 10 * 1000 * 1000 // 10ms", "const forcePreemptNS = 1 << 60"},
