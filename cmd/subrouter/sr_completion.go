@@ -485,8 +485,8 @@ const completionDaemonBudget = 300 * time.Millisecond
 
 // daemonAccountNames is the Claude profiles and Codex login emails this
 // machine's daemon serves, which may be a store other than the one on disk
-// here (sr daemon bind-state). It is GET /_subrouter/accounts on loopback,
-// which the daemon answers with no credential: a listing of the accounts it
+// here (the systemd service's). It is GET /_subrouter/accounts, which the
+// daemon answers its own machine with no credential: a listing of the accounts it
 // has loaded that refreshes nothing and reaches no other machine
 // (handleAccounts). /_subrouter/peers/usage-status is not read: it starts a
 // read of each peer's usage, which can make the peer sweep its accounts.
@@ -533,8 +533,7 @@ func daemonPeerAccountNames(ctx context.Context) (claude, codex []string) {
 	return claude, codex
 }
 
-// daemonGet decodes a GET of path on this machine's daemon, over loopback
-// with no credential, into into. Any failure, a daemon address off loopback,
+// daemonGet decodes a GET of path on this machine's daemon, with no credential, into into. Any failure, a daemon address off loopback,
 // or no answer before ctx ends is false; nothing here starts the daemon.
 func daemonGet(ctx context.Context, path string, into any) bool {
 	base := localBaseURL()
@@ -550,9 +549,12 @@ func daemonGet(ctx context.Context, path string, into any) bool {
 	if err != nil {
 		return false
 	}
-	client := &http.Client{
-		Transport:     &http.Transport{DisableKeepAlives: true},
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	client := localDaemon().requestClient
+	if client == nil {
+		client = &http.Client{
+			Transport:     &http.Transport{DisableKeepAlives: true},
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		}
 	}
 	response, err := client.Do(request)
 	if err != nil {

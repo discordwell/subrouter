@@ -246,10 +246,10 @@ func TestPeerTokenIsNeverAdmin(t *testing.T) {
 			if route.public && !route.publicAdmin {
 				continue // health, ready and the proxy
 			}
-			if route.pattern == "/_subrouter/usage-status" || route.pattern == StoreHandshakePath ||
+			if route.pattern == "/_subrouter/usage-status" ||
 				route.pattern == "/_subrouter/stream-stats" || route.pattern == "/_subrouter/traffic" ||
 				route.pattern == "/_subrouter/" {
-				// the peer's one read; self-authenticating; unauthenticated
+				// the peer's one read; unauthenticated
 				// (stream-stats, and upstream #428's traffic counts, which name
 				// accounts only by hash); the 404 catch-all
 				continue
@@ -351,7 +351,7 @@ func TestPublicAdminMountsOnlyTheMarkedRoutes(t *testing.T) {
 	// The routes whose gates grant on network position, prove same-machine
 	// possession or relay a peer's roster stay off the public listener.
 	for _, path := range []string{
-		"/internal/v1/session-leases", StoreHandshakePath, "/_subrouter/stream-stats",
+		"/internal/v1/session-leases", "/_subrouter/stream-stats",
 		"/_subrouter/reload-accounts", "/_subrouter/cutover-challenge",
 		"/_subrouter/pool", "/_subrouter/pool.json", "/_subrouter/pool/pin", "/_subrouter/dashboard",
 		PeersUsageStatusPath,

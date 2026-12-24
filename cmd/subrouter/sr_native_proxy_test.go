@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -22,7 +21,6 @@ import (
 
 	"github.com/discordwell/subrouter/internal/accounts"
 	"github.com/discordwell/subrouter/internal/broker"
-	"github.com/discordwell/subrouter/internal/proxy"
 )
 
 func TestNativeProxyRelayComposesProviderPathAndScrubsClientCredentials(t *testing.T) {
@@ -34,7 +32,6 @@ func TestNativeProxyRelayComposesProviderPathAndScrubsClientCredentials(t *testi
 		_, _ = io.WriteString(w, `{"ok":true}`)
 	}))
 	defer upstream.Close()
-	attachPrivateLocalTestListener(t, upstream)
 
 	relay, err := startNativeProxyRelay(upstream.URL+"/t/srt_test", kimiNativeProxy, "sr-native-test-session", "local-proxy-token", "")
 	if err != nil {
@@ -212,38 +209,10 @@ func TestNativeProxyRelayInjectsOnlyValidatedPinnedAccount(t *testing.T) {
 	}
 }
 
-func TestLocalStoreAttestedProxyRelayKeepsDurableTokenOutOfChildAndReattests(t *testing.T) {
-	store := accounts.CodexStore{Dir: filepath.Join(t.TempDir(), "accounts")}
-	initializeLocalDataTestStore(t, store)
-	var attestations atomic.Int32
+func TestLocalProxyRelayKeepsTheDurableTokenFromItsChild(t *testing.T) {
 	var routed atomic.Int32
 	const durableToken = "durable-local-proxy-token-must-not-reach-child"
 	upstream := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
-		if request.URL.Path == proxy.StoreHandshakePath {
-			writeLocalStoreAuthorityHealth(t, response, request, store, "enabled")
-			return
-		}
-		if request.URL.Path == "/_subrouter/health" {
-			challenge := request.Header.Get(accounts.StoreAuthorityChallengeHeader)
-			proof, err := accounts.StoreAuthorityProof(store.Dir, challenge)
-			if err != nil {
-				t.Errorf("store proof: %v", err)
-				http.Error(response, "proof", http.StatusInternalServerError)
-				return
-			}
-			id, err := accounts.StoreAuthorityID(store.Dir)
-			if err != nil {
-				t.Errorf("store id: %v", err)
-				http.Error(response, "id", http.StatusInternalServerError)
-				return
-			}
-			attestations.Add(1)
-			response.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(response).Encode(map[string]string{
-				"account_store_id": id, "account_store_proof": proof,
-			})
-			return
-		}
 		if request.URL.Path != "/v1/messages" {
 			http.NotFound(response, request)
 			return
@@ -265,11 +234,8 @@ func TestLocalStoreAttestedProxyRelayKeepsDurableTokenOutOfChildAndReattests(t *
 		response.WriteHeader(http.StatusNoContent)
 	}))
 	defer upstream.Close()
-	attachPrivateLocalTestListener(t, upstream)
 
-	relay, err := startLocalStoreAttestedProxyRelay(
-		upstream.URL, "v1", "claude", "", durableToken, "", "claude-preferred", store,
-	)
+	relay, err := startLocalProxyRelay(upstream.URL, "v1", "claude", "", durableToken, "", "claude-preferred")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -296,9 +262,6 @@ func TestLocalStoreAttestedProxyRelayKeepsDurableTokenOutOfChildAndReattests(t *
 	}
 	if got := routed.Load(); got != 2 {
 		t.Fatalf("routed requests = %d, want 2", got)
-	}
-	if got := attestations.Load(); got != 0 {
-		t.Fatalf("private data channel unexpectedly requested %d public proof(s)", got)
 	}
 	relay.Close()
 	if _, err := http.Post(childURL, "application/json", strings.NewReader(`{}`)); err == nil {
@@ -399,7 +362,6 @@ func TestTeamNativeProxyLaunchUsesBrokerForPooledAndPinnedQwen(t *testing.T) {
 	// developer's PATH. State the unlock.
 	unlockRemoteGateForTest(t)
 	localStore := accounts.CodexStore{Dir: filepath.Join(t.TempDir(), "local-state", "codex", "accounts")}
-	initializeLocalDataTestStore(t, localStore)
 	var accountRequests atomic.Int32
 	var pinnedRequests atomic.Int32
 	var credentialSinkRequests atomic.Int32
@@ -415,21 +377,8 @@ func TestTeamNativeProxyLaunchUsesBrokerForPooledAndPinnedQwen(t *testing.T) {
 	t.Setenv("no_proxy", "")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		switch request.URL.Path {
-		case proxy.StoreHandshakePath:
-			writeLocalStoreAuthorityHealth(t, w, request, localStore, "enabled")
 		case "/_subrouter/health":
-			authorityID, err := accounts.StoreAuthorityID(localStore.Dir)
-			if err != nil {
-				t.Fatal(err)
-			}
-			proof := ""
-			if challenge := request.Header.Get(accounts.StoreAuthorityChallengeHeader); challenge != "" {
-				proof, err = accounts.StoreAuthorityProof(localStore.Dir, challenge)
-				if err != nil {
-					t.Fatal(err)
-				}
-			}
-			_, _ = fmt.Fprintf(w, `{"ok":true,"account_store_id":%q,"account_store_proof":%q}`, authorityID, proof)
+			_, _ = io.WriteString(w, `{"ok":true}`)
 		case "/":
 			if request.Method != http.MethodHead {
 				t.Errorf("data-plane preflight method = %s", request.Method)
@@ -452,7 +401,6 @@ func TestTeamNativeProxyLaunchUsesBrokerForPooledAndPinnedQwen(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	attachPrivateLocalTestListener(t, server)
 	var toolRequests atomic.Int32
 	toolServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		if request.URL.Path != "/tool-check" {
@@ -637,12 +585,6 @@ func TestRemoteTenantNativeProxyAuthenticatesPreflightAndRelayWithoutExposingKey
 		Default: "tenant",
 		Servers: []srServerConfig{{Name: "tenant", URL: remote.URL, TenantKey: testTenantKey}},
 	}); err != nil {
-		t.Fatal(err)
-	}
-	// A named remote is authoritative before any loopback serving-store
-	// metadata is inspected. This intentionally malformed, public pointer would
-	// fail closed if the remote launch accidentally consulted local authority.
-	if err := os.WriteFile(localServingStoreBindingPath(store), []byte(`{"schema":`), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	cloudPath := filepath.Join(t.TempDir(), "cloud.json")
@@ -834,7 +776,6 @@ func TestNativeProxyServerIgnoresStaleRemoteDefaultForLocalStorage(t *testing.T)
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer local.Close()
-	attachPrivateLocalTestListener(t, local)
 	var staleRequests atomic.Int32
 	stale := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		staleRequests.Add(1)
@@ -905,21 +846,9 @@ func TestNativeProxyServerUsesReadyLocalServingAuthorityForUnselectedLegacy(t *t
 			http.NotFound(w, request)
 			return
 		}
-		authorityID, err := accounts.StoreAuthorityID(store.Dir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		proof := ""
-		if challenge := request.Header.Get(accounts.StoreAuthorityChallengeHeader); challenge != "" {
-			proof, err = accounts.StoreAuthorityProof(store.Dir, challenge)
-			if err != nil {
-				t.Fatal(err)
-			}
-		}
-		_, _ = fmt.Fprintf(w, `{"ok":true,"account_store_id":%q,"account_store_proof":%q}`, authorityID, proof)
+		_, _ = io.WriteString(w, `{"ok":true}`)
 	}))
 	defer local.Close()
-	attachPrivateLocalTestListener(t, local, store)
 	t.Setenv("SUBROUTER_LOCAL_BASE_URL", local.URL)
 	cloudPath := filepath.Join(t.TempDir(), "cloud.json")
 	t.Setenv("SUBROUTER_CLOUD_CONFIG", cloudPath)
@@ -936,52 +865,6 @@ func TestNativeProxyServerUsesReadyLocalServingAuthorityForUnselectedLegacy(t *t
 	}
 	if localRequests.Load() == 0 {
 		t.Fatal("unselected legacy authority did not health-check the local daemon")
-	}
-}
-
-func TestNativeProxyRejectsUnattestedLocalAuthorityBeforeInventoryOrToken(t *testing.T) {
-	home := t.TempDir()
-	store := accounts.CodexStore{Dir: filepath.Join(home, ".subrouter", "codex", "accounts")}
-	otherStore := accounts.CodexStore{Dir: filepath.Join(home, "rogue-state", "codex", "accounts")}
-	otherAuthority, err := accounts.StoreAuthorityID(otherStore.Dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var nonHealthRequests atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-		if request.URL.Path != "/_subrouter/health" {
-			nonHealthRequests.Add(1)
-			http.Error(w, "credential sink", http.StatusUnauthorized)
-			return
-		}
-		proof := ""
-		if challenge := request.Header.Get(accounts.StoreAuthorityChallengeHeader); challenge != "" {
-			var proofErr error
-			proof, proofErr = accounts.StoreAuthorityProof(otherStore.Dir, challenge)
-			if proofErr != nil {
-				t.Fatal(proofErr)
-			}
-		}
-		_, _ = fmt.Fprintf(w, `{"ok":true,"account_import":"enabled","account_store_id":%q,"account_store_proof":%q}`, otherAuthority, proof)
-	}))
-	defer server.Close()
-	t.Setenv("SUBROUTER_LOCAL_BASE_URL", server.URL)
-	cloudPath := filepath.Join(home, "cloud.json")
-	t.Setenv("SUBROUTER_CLOUD_CONFIG", cloudPath)
-	if err := broker.SaveConfig(cloudPath, broker.Config{
-		CredentialSource: broker.CredentialSourceLocal,
-		LocalProxyToken:  "must-not-be-sent",
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	runner := srRunner{store: store, client: server.Client(), in: strings.NewReader(""), out: io.Discard, errOut: io.Discard}
-	err = runner.launchNativeProxy(t.Context(), qwenNativeProxy, nil, nativeProxyLaunchOptions{})
-	if err == nil || (!strings.Contains(err.Error(), "published private local data socket") && !strings.Contains(err.Error(), "data-plane preflight failed")) {
-		t.Fatalf("unattested local launcher error = %v", err)
-	}
-	if nonHealthRequests.Load() != 0 {
-		t.Fatalf("unattested local listener received %d inventory or credential-bearing request(s)", nonHealthRequests.Load())
 	}
 }
 

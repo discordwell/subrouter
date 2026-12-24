@@ -540,11 +540,7 @@ say which tier prints `Pro`, with no number. Signing in again as an
 account the pool already stores says `Signed in again as alice@example.com
 (Plus ($20)): this machine's pool has the new login.` When the stored record
 was one the daemon refused, the next line is `It was not serving the pool
-before, and now it is.` When `sr daemon bind-state` binds this machine's
-daemon to another account store, every add on this machine, a first add too,
-says after its first line that the daemon serves that store and so does not
-serve this account, and never prints the line above. When the binding cannot
-be read, the add says nothing about serving. An add to a server says
+before, and now it is.` An add to a server says
 `✓ Added Codex account alice@example.com (Plus ($20)) to server box.` and that
 the new refresh token is stored on the server. A server that already held the
 account says `✓ Signed in again as alice@example.com (Plus ($20)): server box

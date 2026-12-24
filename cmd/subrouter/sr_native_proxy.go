@@ -516,20 +516,6 @@ func (r srRunner) launchNativeProxy(ctx context.Context, spec nativeProxySpec, a
 	if err != nil {
 		return err
 	}
-	servingStore := r.store
-	if !remote {
-		servingStore, err = localServingStore(r.store)
-		if err != nil {
-			return fmt.Errorf("resolve local %s serving store: %w", spec.display, err)
-		}
-		authority, authorityErr := r.localServingStoreAuthorityForStore(ctx, server, servingStore)
-		if authorityErr != nil {
-			return fmt.Errorf("verify local %s proxy authority: %w", spec.display, authorityErr)
-		}
-		if !authority.storeMatches {
-			return fmt.Errorf("local proxy account store does not match this CLI; no %s account inventory or proxy credential was sent", spec.display)
-		}
-	}
 	root, err := secureNativeProxyRoot(ctx, server)
 	if err != nil {
 		return fmt.Errorf("secure %s proxy transport: %w", spec.display, err)
@@ -576,15 +562,7 @@ func (r srRunner) launchNativeProxy(ctx context.Context, spec nativeProxySpec, a
 	if forcedAccountID != "" {
 		sessionID = nativeProxyPinnedSessionID(sessionID, forcedAccountID)
 	}
-	var relayTransport *http.Transport
-	if remote {
-		relayTransport, err = nativeProxyRelayTransport(root)
-	} else {
-		// Build the connection-attesting transport before the durable local
-		// data-plane token is loaded. Its DialContext proves every connection
-		// before a credential-bearing request can leave this process.
-		relayTransport, err = localServingRelayTransport(root, r.store)
-	}
+	relayTransport, err := nativeProxyRelayTransport(root)
 	if err != nil {
 		return fmt.Errorf("secure %s proxy relay transport: %w", spec.display, err)
 	}
@@ -789,7 +767,7 @@ func (r srRunner) nativeProxyServer(ctx context.Context) (srServerConfig, bool, 
 			// no selected remote uses the healthy local daemon as its serving
 			// authority. This remains an HTTP control/data-plane boundary; the
 			// launcher never treats its own default disk store as authoritative.
-			server, resolveErr = r.readyLocalServingServer(ctx, defaultDaemonStarter())
+			server, resolveErr = r.readyLocalDaemon(ctx, defaultDaemonStarter())
 			if resolveErr != nil {
 				return srServerConfig{}, false, resolveErr
 			}
@@ -799,7 +777,7 @@ func (r srRunner) nativeProxyServer(ctx context.Context) (srServerConfig, bool, 
 	if !ensureLocalHealthy(ctx, fallbackHTTPClient(), localBaseURL(), defaultDaemonStarter(), r.errOut) {
 		return srServerConfig{}, false, fmt.Errorf("local proxy is unavailable; run '%s doctor'", r.programOrSubrouter())
 	}
-	return srServerConfig{Name: "local", URL: localBaseURL()}, false, nil
+	return localDaemon(), false, nil
 }
 
 func secureNativeProxyRoot(ctx context.Context, server srServerConfig) (string, error) {
@@ -1067,67 +1045,8 @@ func nativeProxyRelayTransport(targetRoot string) (*http.Transport, error) {
 	return transport, nil
 }
 
-func localStoreAttestedRelayTransportWithResolvers(
-	targetRoot string,
-	resolveBindingStore func() (accounts.CodexStore, error),
-	resolveServingStore func() (accounts.CodexStore, error),
-) (*http.Transport, error) {
-	client, err := newLocalDataClientWithStoreResolvers(
-		&http.Client{Timeout: 15 * time.Second}, targetRoot, resolveBindingStore, resolveServingStore,
-	)
-	if err != nil {
-		return nil, err
-	}
-	transport, ok := client.Transport.(*http.Transport)
-	if !ok || transport == nil {
-		return nil, errors.New("local proxy relay requires a direct attested HTTP transport")
-	}
-	return transport, nil
-}
-
-func localServingStoreResolver(store accounts.CodexStore) func() (accounts.CodexStore, error) {
-	return func() (accounts.CodexStore, error) { return localServingStore(store) }
-}
-
-func localServingRelayTransport(targetRoot string, bindingStore accounts.CodexStore) (*http.Transport, error) {
-	binding, found, err := readLocalServingStoreBinding(bindingStore)
-	if err != nil {
-		return nil, err
-	}
-	private := strings.TrimSpace(os.Getenv("SUBROUTER_LOCAL_DATA_SOCKET")) != "" ||
-		strings.TrimSpace(os.Getenv("SUBROUTER_STATE_DIR")) != "" ||
-		(found && binding.Schema == localServingStoreSchema)
-	if private {
-		return localStoreAttestedRelayTransportWithResolvers(
-			targetRoot,
-			func() (accounts.CodexStore, error) { return bindingStore, nil },
-			localServingStoreResolver(bindingStore),
-		)
-	}
-	client, err := newLegacyLocalStoreAttestedClientWithResolver(
-		&http.Client{Timeout: 15 * time.Second}, targetRoot, localServingStoreResolver(bindingStore),
-	)
-	if err != nil {
-		return nil, err
-	}
-	transport, ok := client.Transport.(*http.Transport)
-	if !ok || transport == nil {
-		return nil, errors.New("legacy local proxy relay requires a direct attested HTTP transport")
-	}
-	return transport, nil
-}
-
-func startLocalServingProxyRelay(
-	targetRoot string,
-	route string,
-	agent string,
-	sessionID string,
-	proxyToken string,
-	forcedAccountID string,
-	preferredAccountID string,
-	bindingStore accounts.CodexStore,
-) (*nativeProxyRelay, error) {
-	transport, err := localServingRelayTransport(targetRoot, bindingStore)
+func startLocalProxyRelay(targetRoot, route, agent, sessionID, proxyToken, forcedAccountID, preferredAccountID string) (*nativeProxyRelay, error) {
+	transport, err := nativeProxyRelayTransport(targetRoot)
 	if err != nil {
 		return nil, fmt.Errorf("secure local proxy target transport: %w", err)
 	}

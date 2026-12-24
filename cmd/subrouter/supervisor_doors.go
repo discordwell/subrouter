@@ -108,7 +108,7 @@ func openStableDoors(publicAddr string) (*stableDoors, error) {
 	path, err := drainSocketPath(os.Getenv)
 	if err == nil && path != "" {
 		var listener net.Listener
-		if listener, err = openPrivateDrainSocketListener(path, drainSocketPeerAllowed, slog.Default()); err == nil {
+		if listener, err = openPrivateDrainSocketListener(path, daemonsOwn, slog.Default()); err == nil {
 			doors.add(drainDoor, listener)
 		}
 	}

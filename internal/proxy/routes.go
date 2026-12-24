@@ -61,7 +61,7 @@ type serverRoute struct {
 // drift into disagreeing about which surface a path belongs to.
 //
 // Every route added here is PRIVATE unless it says public:true. That includes
-// the routes merged from upstream (store-handshake, cutover-challenge,
+// the routes merged from upstream (cutover-challenge,
 // qwen-console, azure-codex-cost):
 // upstream mounts them on a flat mux, and pasting that mux in place of this
 // table would silently drop the fail-closed default for the whole surface.
@@ -92,10 +92,6 @@ func (s Server) routeTable() []serverRoute {
 			describesDaemon: true,
 		},
 		fn("/_subrouter/ready", s.handleReady, true),
-		// Self-authenticating (the store directory's secret) and it grants the
-		// CONNECTION admin, so it is private: a same-machine proof has no
-		// business on a listener the internet reaches.
-		fn(StoreHandshakePath, s.handleStoreHandshake, false),
 		// stream-stats is unauthenticated but NOT public -- it reports dropped
 		// stream counts, which is operational detail the internet has no claim
 		// to.
@@ -281,7 +277,7 @@ func (s Server) PublicHandler() http.Handler {
 	// throttle real work.
 	// Traffic counting (upstream #428) sees the public listener's client
 	// requests too; it skips /_subrouter/* and counts a request once.
-	return newRateLimiter(s.PublicRateLimit, s.Logger).middleware(withoutLocalDataConnection(s.Traffic.trafficCounted(mux)))
+	return newRateLimiter(s.PublicRateLimit, s.Logger).middleware(s.Traffic.trafficCounted(mux))
 }
 
 // publicSurfaceServer is the copy of s that serves the public listener: every
@@ -342,6 +338,20 @@ func (s Server) Handler() http.Handler {
 		mux.Handle(route.pattern, route.handler)
 	}
 	return s.Traffic.trafficCounted(mux)
+}
+
+// ControlHandler serves control.sock: every command and every page of this daemon, with no token, for whoever the socket lets in,
+// and those are root and the daemon's own user. It takes no turns.
+func (s Server) ControlHandler() http.Handler {
+	s = s.normalized()
+	s.control = true
+	mux := http.NewServeMux()
+	for _, route := range s.routeTable() {
+		if strings.HasPrefix(route.pattern, "/_subrouter/") || strings.HasPrefix(route.pattern, "/internal/") {
+			mux.Handle(route.pattern, route.handler)
+		}
+	}
+	return mux
 }
 
 // parseBoolParam accepts a few truthy spellings ("1", "true", "yes", "on") for

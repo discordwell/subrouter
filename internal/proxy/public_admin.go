@@ -47,14 +47,14 @@ import "net/http"
 //	named admin       public + opt-in    no      yes            yes
 
 // loopbackPeer reports a caller whose socket peer is loopback, on the PRIVATE
-// listener. On the public one, position is no credential (publicSurfaceServer):
+// listener, or one of control.sock. On the public one, position is no credential (publicSurfaceServer):
 // a relay or a curl on the box itself presents 127.0.0.1 there, and must not
 // pass the loopback-only controls because of it. Every gate
 // that grants on loopback position alone asks this rather than
 // isLoopbackRemote, so a route that --public-admin mounts, or one promoted to
 // public later, cannot inherit the grant.
 func (s Server) loopbackPeer(r *http.Request) bool {
-	return !s.publicSurface && isLoopbackRemote(r.RemoteAddr)
+	return s.control || !s.publicSurface && isLoopbackRemote(r.RemoteAddr)
 }
 
 // publicAdminGranted is every admin grant on the public listener -- authorizeAdmin

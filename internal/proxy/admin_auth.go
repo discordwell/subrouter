@@ -155,8 +155,7 @@ func (s Server) requireAdmin(next func(http.ResponseWriter, *http.Request)) http
 //     name a loopback host or the configured public host.
 //
 // The Host check is waived where the request proves more than position: the
-// admin token, a store-handshake connection (a same-machine secret), or a
-// tenant-scoped server, which the MultiTenant router reaches only after
+// admin token, or a tenant-scoped server, which the MultiTenant router reaches only after
 // validating the tenant key. None of those is ambient authority a page can
 // borrow, and demanding a loopback Host of them would only break a loopback
 // reverse proxy in front of a hosted deployment.
@@ -166,7 +165,6 @@ func (s Server) adminRequestRejection(r *http.Request) string {
 	}
 	if isLoopbackRemote(r.RemoteAddr) &&
 		!s.tenantControlAuthorized &&
-		!localDataConnectionAuthorized(r) &&
 		!s.loopbackAdminHostAllowed(r.Host) &&
 		!s.matchesConfiguredAdminToken(r) {
 		return "admin request host must be a loopback address"
@@ -272,7 +270,7 @@ func normalizedHostname(hostHeader string) string {
 // token-bearing request, and these callers are asking about position alone.
 func (s Server) trustedLoopbackAdminRequest(r *http.Request) bool {
 	return s.loopbackPeer(r) && s.adminRequestRejection(r) == "" &&
-		s.loopbackAdminHostAllowed(r.Host)
+		(s.control || s.loopbackAdminHostAllowed(r.Host))
 }
 
 // requireProxyToken gates a route on the SPEND credential rather than the admin
@@ -356,8 +354,7 @@ func (s Server) requireAccountImportAuth(next func(http.ResponseWriter, *http.Re
 			// PATCHES §43.1) the import gate is the admin gate and nothing
 			// more: a named admin-role token that passes the browser checks.
 			// None of the grants below applies there -- the static tokens are
-			// blanked on this copy, the tailnet authorizer and the handshake
-			// mark are stripped, and no tenant is routed here -- and asking
+			// blanked on this copy, the tailnet authorizer is stripped, and no tenant is routed here -- and asking
 			// only publicAdminGranted keeps it that way.
 			if s.publicAdminGranted(r) {
 				s.logAdminCredentialUse(r)
@@ -368,11 +365,7 @@ func (s Server) requireAccountImportAuth(next func(http.ResponseWriter, *http.Re
 			http.Error(w, "protected account import credential required", http.StatusUnauthorized)
 			return
 		}
-		if s.tenantAccountImportAuthorized {
-			next(w, r)
-			return
-		}
-		if localDataConnectionAuthorized(r) {
+		if s.tenantAccountImportAuthorized || s.control {
 			next(w, r)
 			return
 		}
@@ -448,8 +441,8 @@ func (s Server) authorizeAdmin(r *http.Request) bool {
 func (s Server) adminGranted(r *http.Request) bool {
 	if s.publicSurface {
 		// Nothing is admin on the internet-facing listener: not loopback (a
-		// relay on the box presents 127.0.0.1), not a store-handshake
-		// connection, and not the tokenless fallback below. A named admin-role
+		// relay on the box presents 127.0.0.1), and not the tokenless fallback
+		// below. A named admin-role
 		// token is, over the tailnet or with --public-admin, and nothing else
 		// (PATCHES §43.1).
 		return s.publicAdminGranted(r)
@@ -466,13 +459,7 @@ func (s Server) adminGranted(r *http.Request) bool {
 		// and only the tenant-visible control paths are routed here at all.
 		return true
 	}
-	// A store handshake proves the caller shares this machine's account store
-	// and marks only its own connection. PublicHandler masks that mark, so it
-	// can never authorize anything on the public listener.
-	if localDataConnectionAuthorized(r) {
-		return true
-	}
-	if isLoopbackRemote(r.RemoteAddr) {
+	if s.loopbackPeer(r) {
 		// adminRequestRejection above already refused a loopback peer naming
 		// a foreign Host without the admin token, so what reaches here is a
 		// local client that named this machine.

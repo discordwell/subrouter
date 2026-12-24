@@ -100,13 +100,10 @@ func newSocketGuardRig(t *testing.T, opts socketGuardOptions) *socketGuardRig {
 	}
 	handler := rig.guard.Handler(rig.server.Handler())
 	rig.socket = httptest.NewUnstartedServer(handler)
-	rig.socket.Config.ConnContext = func(ctx context.Context, conn net.Conn) context.Context {
-		return ClaudeSocketConnContext(LocalDataConnContext(ctx, conn))
-	}
+	rig.socket.Config.ConnContext = func(ctx context.Context, _ net.Conn) context.Context { return ClaudeSocketConnContext(ctx) }
 	rig.socket.Start()
 	t.Cleanup(rig.socket.Close)
 	rig.tcp = httptest.NewUnstartedServer(handler)
-	rig.tcp.Config.ConnContext = LocalDataConnContext
 	rig.tcp.Start()
 	t.Cleanup(rig.tcp.Close)
 	return rig

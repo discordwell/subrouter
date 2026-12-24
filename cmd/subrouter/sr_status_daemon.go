@@ -86,7 +86,7 @@ func (r srRunner) daemonPage(ctx context.Context, path string, into any) (availa
 		}
 		path += mark + "detail=1"
 	}
-	local := srServerConfig{Name: "local", URL: localBaseURL()}
+	local := localDaemon()
 	if !loopbackEndpoint(local.URL) {
 		// Any other address needs a credential and TLS.
 		return false, fmt.Errorf("its address %s is not on this machine", redactedServerURL(local.URL))

@@ -36,10 +36,14 @@
 # From the laptop, push-box.sh uploads the build and this script, and runs it:
 #   push-box.sh deploy <linux-binary> --host <ssh-target>
 #
-# "-" (or nothing) reads the admin token from the box's env file
-# (SUBROUTER_ADMIN_TOKEN), as the proxy and import tokens always were. Passing
-# the token itself still works, but puts it in argv, where `ps` shows it to
-# every user on the box for the whole deploy -- up to a 600 s drain.
+# The daemon is asked over its control.sock, as root and with no token, and its
+# public listener with a peer token "deploy-check" that this script mints for an
+# hour and revokes at the end, or with the shared proxy token where the build is
+# too old to mint one. A build from before that socket is asked with the admin
+# token: "-" (or nothing) reads it from the box's env file
+# (SUBROUTER_ADMIN_TOKEN). Passing the token itself still works, but puts it in
+# argv, where `ps` shows it to every user on the box for the whole deploy -- up
+# to a 600 s drain.
 #
 # The private listener it verifies is SUBROUTER_BOX_ADDR (host:port), else the
 # env file's SUBROUTER_ADDR, which install-systemd always writes. With neither,
@@ -273,7 +277,6 @@ env_val() { sudo env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin sh -c '. "$1" 2>/dev/
 
 # Read from the box's own env file rather than the command line: a token in argv
 # is visible in `ps` to every user on the machine for the life of the deploy.
-PROXY_TOKEN="$(env_val SUBROUTER_PROXY_TOKEN)"
 IMPORT_TOKEN="$(env_val SUBROUTER_ACCOUNT_IMPORT_TOKEN)"
 ADMIN_FROM_ENV=0
 if [ -z "$ADMIN_TOKEN" ] || [ "$ADMIN_TOKEN" = "-" ]; then
@@ -489,6 +492,9 @@ as_svc() { # <binary> <args...>
     HOME="$SVC_HOME" SUBROUTER_STATE_DIR="$SVC_STATE" ${extra[@]+"${extra[@]}"} "$@")
 }
 
+# Whether a build takes commands over control.sock.
+has_control_sock() { sudo env LC_ALL=C grep -aq 'control\.sock uid=' "$1" 2>/dev/null; }
+
 # Every build past the credential-isolation boundary carries the attest-legacy
 # verb; none before it does.
 is_post_isolation() { sudo env LC_ALL=C grep -aq attest-legacy "$1" 2>/dev/null; }
@@ -699,10 +705,25 @@ host_port_ok() {
   esac
 }
 
-# GET /_subrouter/accounts -> how many accounts the running build lists.
-account_count() {
-  curl -s -m 20 -H "Authorization: Bearer $ADMIN_TOKEN" "http://$BOX/_subrouter/accounts" \
-    | grep -o '"provider"' | wc -l | tr -d ' '
+# The running build's account list: over control.sock, else with the admin token.
+# ASKED_BY says which; it is empty when neither got a 200.
+COMMAND_SOCK="$SVC_STATE/control.sock"
+ask_accounts() {
+  ASKED_BY=control.sock
+  ACCOUNTS=$(ask_socket "$COMMAND_SOCK" 20 GET /_subrouter/accounts) && return
+  ASKED_BY="the admin token"
+  [ -n "$ADMIN_TOKEN" ] && ACCOUNTS=$(curl -sf -m 20 -H "Authorization: Bearer $ADMIN_TOKEN" "http://$BOX/_subrouter/accounts") && return
+  ASKED_BY=""; ACCOUNTS=""
+}
+account_count() { printf '%s' "$ACCOUNTS" | grep -o '"provider"' | wc -l | tr -d ' '; }
+
+# A peer's token for the checks of the public listener.
+CHECK_TOKEN=""
+check_token() { # mint|revoke
+  local sessions; sessions="$(svc_env SUBROUTER_SESSIONS)"
+  set -- "$1" deploy-check --sessions "${sessions:-$SVC_STATE/sessions.json}"
+  as_svc "$DEST" token revoke "${@:2}" >/dev/null 2>&1
+  [ "$1" = revoke ] || CHECK_TOKEN=$(as_svc "$DEST" token "$@" --role peer --expires 1h 2>/dev/null) || CHECK_TOKEN=""
 }
 
 # Both a deploy and bootstrap.sh replace $DEST and restart the service. A
@@ -728,11 +749,11 @@ fi
 printf 'deploy-box.sh, pid %s, log %s\n' "$$" "${DEPLOY_BOX_LOG:-none, in the foreground}" | sudo tee "$LOCK" >/dev/null
 
 echo "== 1. verify the payload =="
-if [ -z "$ADMIN_TOKEN" ]; then
-  fail "no admin token: $ENV_FILE sets no SUBROUTER_ADMIN_TOKEN for \"-\", and step 6 cannot check the admin path without one. Nothing was changed."
+if [ -z "$ADMIN_TOKEN" ] && ! has_control_sock "$NEW"; then
+  fail "no admin token: $ENV_FILE sets no SUBROUTER_ADMIN_TOKEN for \"-\", and $NEW is from before control.sock, so step 6 could not check that it takes commands. Nothing was changed."
   exit 1
 fi
-[ "$ADMIN_FROM_ENV" = 1 ] && echo "   admin token: from $ENV_FILE (SUBROUTER_ADMIN_TOKEN)"
+[ "$ADMIN_FROM_ENV" = 1 ] && [ -n "$ADMIN_TOKEN" ] && echo "   admin token: from $ENV_FILE (SUBROUTER_ADMIN_TOKEN)"
 if [ -z "$BOX" ]; then
   fail "no box address: SUBROUTER_BOX_ADDR is unset and $ENV_FILE sets no SUBROUTER_ADDR, so the checks after the restart have no private listener to probe. Set SUBROUTER_BOX_ADDR=<host:port>. Nothing was changed."
   exit 1
@@ -777,8 +798,9 @@ echo "== 2. count the pool, then back up the running binary =="
 # Step 7's floor: the accounts the running build lists now. A pool of any size
 # passes as long as the new build lists no fewer, an empty one included. 0
 # when the running build does not answer, which sets no floor.
+ask_accounts
 BASE_COUNT=$(account_count)
-echo "   accounts visible before the swap: ${BASE_COUNT:-0}"
+echo "   accounts visible before the swap: ${BASE_COUNT:-0}   (asked by ${ASKED_BY:-nothing that it answers})"
 sudo cp "$DEST" "$BACKUP" || { fail "backup failed"; exit 1; }
 echo "   backup: $BACKUP"
 
@@ -1062,6 +1084,7 @@ rollback() {
     echo "   $BACKUP predates Codex credential isolation, but $why; restoring it is safe." >&2
   fi
   echo "!! ROLLING BACK: $1" >&2
+  [ -z "$CHECK_TOKEN" ] || check_token revoke
   restore_binary
   case "$ROUTE" in
     reload) reload_service >&2 || echo "!! the supervisor did not take the old build back: sudo journalctl -u subrouter -n 50" >&2 ;;
@@ -1104,11 +1127,25 @@ provider_route() { # a listener's URL
 }
 provider_route "http://$BOX"
 
-ADMIN=$(curl -s -m 10 -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $ADMIN_TOKEN" "http://$BOX/_subrouter/accounts")
-echo "   GET  /_subrouter/accounts -> $ADMIN"
-if [ "$ADMIN" != "200" ]; then
-  rollback "admin surface is not served on the PRIVATE listener (got $ADMIN)"
+# Under a supervisor this is its worker, which the journal names by its own pid.
+MAIN_PID=$(systemctl show subrouter.service -p MainPID --value 2>/dev/null)
+[ -n "$UNIT_BIN" ] && body=$(ask_socket "$CONTROL_SOCK" 5 GET /_subrouter/supervisor-status) && MAIN_PID=$(status_field pid "$body")
+# The worker before this one answers on control.sock until the new one takes the
+# path, seconds after it is ready.
+if has_control_sock "$DEST"; then
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    SOCK_PID=$(status_field pid "$(ask_socket "$COMMAND_SOCK" 5 GET /_subrouter/health)")
+    [ "$SOCK_PID" = "$MAIN_PID" ] && break
+    sleep 1
+  done
+  [ "$SOCK_PID" = "$MAIN_PID" ] || {
+    echo "   WARNING: control.sock is not answered by the new build, pid $MAIN_PID (got ${SOCK_PID:-nobody}); its log says why"
+    COMMAND_SOCK=/nonexistent/control.sock
+  }
 fi
+ask_accounts
+echo "   the account list, asked by ${ASKED_BY:-control.sock and the admin token} -> $([ -n "$ASKED_BY" ] && echo 200 || echo refused)"
+[ -n "$ASKED_BY" ] || rollback "the new build takes no command from this machine, by control.sock or with the admin token on the private listener"
 
 echo "== 7. the pool still answers with every account it had =="
 COUNT=$(account_count)
@@ -1134,13 +1171,19 @@ if ! sudo ss -ltn | awk '{print $4}' | grep ":$PUBLIC_PORT\$" >/dev/null; then
 else
   pub() { curl -sk -m 10 -o /dev/null -w '%{http_code}' "$@"; }
 
-  SPEND=$(pub -H "Authorization: Bearer $PROXY_TOKEN" "https://$PUBLIC/_subrouter/usage-status")
-  echo "   usage-status + PROXY token -> $SPEND   (want 200: the scheduler reads peer capacity here)"
-  [ "$SPEND" = "200" ] || rollback "public stats unreadable with the proxy token (got $SPEND); a publicly-reached peer is invisible to the scheduler"
+  check_token mint
+  CHECK_NAME="a peer"
+  [ -n "$CHECK_TOKEN" ] || { CHECK_NAME="the shared proxy"; CHECK_TOKEN="$(env_val SUBROUTER_PROXY_TOKEN)"; }
+  [ -n "$CHECK_TOKEN" ] || rollback "no token for the checks of the public listener: the build mints none, and $ENV_FILE sets no SUBROUTER_PROXY_TOKEN"
+  SPEND=$(pub -H "Authorization: Bearer $CHECK_TOKEN" "https://$PUBLIC/_subrouter/usage-status")
+  echo "   usage-status + $CHECK_NAME token -> $SPEND   (want 200: the scheduler reads peer capacity here)"
+  [ "$SPEND" = "200" ] || rollback "public stats unreadable with $CHECK_NAME token (got $SPEND); a publicly-reached peer is invisible to the scheduler"
 
-  ADMIN_PUB=$(pub -H "Authorization: Bearer $ADMIN_TOKEN" "https://$PUBLIC/_subrouter/usage-status")
-  echo "   usage-status + ADMIN token -> $ADMIN_PUB   (want 401: admin is not a credential out here)"
-  [ "$ADMIN_PUB" = "401" ] || rollback "the ADMIN token was accepted on the public listener (got $ADMIN_PUB); the more powerful secret must never be usable across the public wire"
+  if [ -n "$ADMIN_TOKEN" ]; then
+    ADMIN_PUB=$(pub -H "Authorization: Bearer $ADMIN_TOKEN" "https://$PUBLIC/_subrouter/usage-status")
+    echo "   usage-status + ADMIN token -> $ADMIN_PUB   (want 401: the shared one is no credential out here)"
+    [ "$ADMIN_PUB" = "401" ] || rollback "the ADMIN token was accepted on the public listener (got $ADMIN_PUB); the more powerful secret must never be usable across the public wire"
+  fi
 
   NO_TOKEN=$(pub "https://$PUBLIC/_subrouter/usage-status")
   echo "   usage-status, no token     -> $NO_TOKEN   (want 401)"
@@ -1179,8 +1222,9 @@ else
       rollback "/_subrouter/ready is not served publicly (got $CODE); peers cannot distinguish a down box from a refusing one" ;;
   esac
 
-  # The private-only routes. Probed WITH the admin token, so a pass cannot be
-  # explained away as "it 404d because the caller was unauthorized".
+  # The private-only routes. Probed WITH a credential that is good here, a
+  # peer's, and with the shared admin token while the box has one, so a pass
+  # cannot be explained away as "it 404d because the caller was unauthorized".
   #
   # --public-admin (PATCHES §43.1) mounts some admin routes here for NAMED
   # admin-role access tokens, which this script does not hold. Whether it is
@@ -1199,9 +1243,6 @@ else
   #   asked for, not confirmed (a build that predates the setting, or an
   #     unreadable journal): 401 or 404 there, with a warning.
   #   off: every probed route must be 404, as before.
-  # Under a supervisor that is its worker, which the journal names by its own pid.
-  MAIN_PID=$(systemctl show subrouter.service -p MainPID --value 2>/dev/null)
-  [ -n "$UNIT_BIN" ] && body=$(ask_socket "$CONTROL_SOCK" 5 GET /_subrouter/supervisor-status) && MAIN_PID=$(status_field pid "$body")
   PUBLIC_ADMIN=off
   if [ -n "$MAIN_PID" ] && [ "$MAIN_PID" != 0 ] &&
     sudo journalctl "_PID=$MAIN_PID" --since "@$RESTARTED_AT" -o cat --no-pager 2>/dev/null | grep 'PUBLIC ADMIN IS ON' >/dev/null; then
@@ -1217,26 +1258,31 @@ else
       echo "   a build that predates it ignores it, or the journal could not be read. The marked routes may answer 401 or 404." ;;
   esac
   # Session leases are served under /internal/v1/, not /_subrouter/.
-  for path in /_subrouter/sessions /_subrouter/pool.json /_subrouter/drain-status /_subrouter/transcripts \
-    /internal/v1/session-leases /_subrouter/dashboard /_subrouter/stream-stats /_subrouter/account-status \
-    /_subrouter/reload-accounts /_subrouter/account-import /_subrouter/claude-reset; do
-    CODE=$(pub -H "Authorization: Bearer $ADMIN_TOKEN" "https://$PUBLIC$path")
-    echo "   $path -> $CODE"
-    case "$PUBLIC_ADMIN:${path##*/}" in
-      on:sessions|on:drain-status|on:account-status|on:account-import|on:claude-reset|asked:sessions|asked:drain-status|asked:account-status|asked:account-import|asked:claude-reset)
-        case "$PUBLIC_ADMIN:$CODE" in
-          *:401|asked:404) ;;
-          on:404) echo "   WARNING: $path is not mounted on the public listener, although the daemon says public admin is on" ;;
-          *) rollback "$path answered $CODE to the STATIC admin token on the public listener; with --public-admin only a named admin token may open it" ;;
-        esac ;;
-      *)
-        if [ "$CODE" != 404 ]; then
-          HINT=""
-          [ "$CODE" = 401 ] && HINT=" (if SUBROUTER_PUBLIC_ADMIN is set where this script does not look, the daemon did not say so either: check the journal for PUBLIC ADMIN IS ON)"
-          rollback "$path is reachable on the public listener (got $CODE); it must not be mounted there$HINT"
-        fi ;;
-    esac
-  done
+  no_commands() { # WHO TOKEN
+    local path
+    for path in /_subrouter/sessions /_subrouter/pool.json /_subrouter/drain-status /_subrouter/transcripts \
+      /internal/v1/session-leases /_subrouter/dashboard /_subrouter/stream-stats /_subrouter/account-status \
+      /_subrouter/reload-accounts /_subrouter/account-import /_subrouter/claude-reset; do
+      CODE=$(pub -H "Authorization: Bearer $2" "https://$PUBLIC$path")
+      echo "   $path -> $CODE   ($1 token)"
+      case "$PUBLIC_ADMIN:${path##*/}" in
+        on:sessions|on:drain-status|on:account-status|on:account-import|on:claude-reset|asked:sessions|asked:drain-status|asked:account-status|asked:account-import|asked:claude-reset)
+          case "$PUBLIC_ADMIN:$CODE" in
+            *:401|asked:404) ;;
+            on:404) echo "   WARNING: $path is not mounted on the public listener, although the daemon says public admin is on" ;;
+            *) rollback "$path answered $CODE to $1 token on the public listener; with --public-admin only a named admin token may open it" ;;
+          esac ;;
+        *)
+          if [ "$CODE" != 404 ]; then
+            HINT=""
+            [ "$CODE" = 401 ] && HINT=" (if SUBROUTER_PUBLIC_ADMIN is set where this script does not look, the daemon did not say so either: check the journal for PUBLIC ADMIN IS ON)"
+            rollback "$path is reachable on the public listener (got $CODE); it must not be mounted there$HINT"
+          fi ;;
+      esac
+    done
+  }
+  no_commands "$CHECK_NAME" "$CHECK_TOKEN"
+  [ -z "$ADMIN_TOKEN" ] || no_commands "the STATIC admin" "$ADMIN_TOKEN"
   # The Claude reset claim with NO credential at all: with public admin on it
   # is mounted and the gate must answer 401 (PATCHES §46.9); off, 404.
   CODE=$(pub "https://$PUBLIC/_subrouter/claude-reset")
@@ -1261,6 +1307,7 @@ else
 
   # And the whole point of the listener: it serves the provider path.
   provider_route "https://$PUBLIC"
+  check_token revoke
 fi
 
 # Nothing from here on rolls back: every route check has passed, and what is

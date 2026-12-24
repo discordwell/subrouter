@@ -51,7 +51,7 @@ var (
 		{"addr", "claude", "work"}, {"import"}, {"add-key", "codex"}, {"add-api-key"}, {"usage"}, {"usage", "7"},
 		{"login"}, {"logout"}, {"team", "list"}, {"account", "list"}, {"accounts"}, {"storage"}, {"storage", "local"},
 		{"setup"}, {"cleanup", "--yes"},
-		{"daemon", "start"}, {"daemon", "up"}, {"daemon", "stop"}, {"daemon", "restart"}, {"daemon", "bind-state", "/x"}, {"daemon", "unbind-state"},
+		{"daemon", "start"}, {"daemon", "up"}, {"daemon", "stop"}, {"daemon", "restart"},
 		{"server", "install", "box"}, {"server", "use", "box"}, {"server", "add", "box"}, {"server", "status", "box"}, {"server", "up"},
 		{"server", "restart"}, {"server", "login", "box"}, {"server", "sync", "box"}, {"server", "remove", "box"},
 		{"remote", "use", "box"}, {"remote", "add", "box", "http://100.64.0.9:31415"}, {"remote", "rm", "box"},

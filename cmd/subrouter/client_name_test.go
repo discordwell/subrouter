@@ -82,7 +82,6 @@ func TestNativeProxyRelayReportsItsOwnClientVersion(t *testing.T) {
 		_, _ = io.WriteString(w, `{}`)
 	}))
 	defer upstream.Close()
-	attachPrivateLocalTestListener(t, upstream)
 
 	relay, err := startNativeProxyRelay(upstream.URL, kimiNativeProxy, "session", "router-token", "")
 	if err != nil {
@@ -162,7 +161,6 @@ func TestNativeProxyRelayForwardsClientName(t *testing.T) {
 		_, _ = io.WriteString(w, `{}`)
 	}))
 	defer upstream.Close()
-	attachPrivateLocalTestListener(t, upstream)
 
 	relay, err := startNativeProxyRelay(upstream.URL, kimiNativeProxy, "session", "router-token", "")
 	if err != nil {

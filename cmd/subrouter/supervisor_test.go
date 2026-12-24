@@ -224,7 +224,7 @@ func runFakeWorker() {
 		})
 	}
 	server := &http.Server{Handler: handler}
-	claudeSock.startGuarded(server, "", nil)
+	claudeSock.startGuarded(server, nil)
 	signals := make(chan os.Signal, 2)
 	signal.Notify(signals, syscall.SIGTERM)
 	if retireSignal != nil {
@@ -367,7 +367,7 @@ func TestOpenPrivateLocalDataListenerPermissionsAndStaleSafety(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(directory) })
 	socket := filepath.Join(directory, "data.sock")
-	listener, err := openPrivateLocalDataListener(socket)
+	listener, err := openPrivateServedSocket(socket, "local data socket")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -388,7 +388,7 @@ func TestOpenPrivateLocalDataListenerPermissionsAndStaleSafety(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = stale.Close()
-	if _, err := openPrivateLocalDataListener(socket); err == nil || !strings.Contains(err.Error(), "refuse unsafe stale socket") {
+	if _, err := openPrivateServedSocket(socket, "local data socket"); err == nil || !strings.Contains(err.Error(), "refuse unsafe stale socket") {
 		t.Fatalf("unsafe stale socket open = %v", err)
 	}
 	if _, err := os.Lstat(socket); err != nil {
@@ -403,7 +403,7 @@ func TestPrivateLocalDataListenerLifetimeLockRejectsSecondOwner(t *testing.T) {
 	}
 	defer os.RemoveAll(directory)
 	socket := filepath.Join(directory, "data.sock")
-	first, err := openPrivateLocalDataListener(socket)
+	first, err := openPrivateServedSocket(socket, "local data socket")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -412,7 +412,7 @@ func TestPrivateLocalDataListenerLifetimeLockRejectsSecondOwner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := openPrivateLocalDataListener(socket); err == nil || !strings.Contains(err.Error(), "already owned") {
+	if _, err := openPrivateServedSocket(socket, "local data socket"); err == nil || !strings.Contains(err.Error(), "already owned") {
 		t.Fatalf("second opener = %v", err)
 	}
 	after, err := os.Lstat(socket)
@@ -431,7 +431,7 @@ func TestPrivateLocalDataListenerDoesNotUnlinkSuccessor(t *testing.T) {
 	}
 	defer os.RemoveAll(directory)
 	socket := filepath.Join(directory, "data.sock")
-	first, err := openPrivateLocalDataListener(socket)
+	first, err := openPrivateServedSocket(socket, "local data socket")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -520,55 +520,12 @@ func TestOpenPrivateLocalDataListenerRejectsSymlinkPath(t *testing.T) {
 	if err := os.Symlink(target, link); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := openPrivateLocalDataListener(link); err == nil {
+	if _, err := openPrivateServedSocket(link, "local data socket"); err == nil {
 		t.Fatal("symlink local-data socket path was accepted")
 	}
 	body, err := os.ReadFile(target)
 	if err != nil || string(body) != "keep" {
 		t.Fatalf("symlink target changed: body=%q err=%v", body, err)
-	}
-}
-
-func TestPrivateLocalDataListenerFailureIsFatal(t *testing.T) {
-	extraErr := make(chan error, 1)
-	extraErr <- errors.New("injected local listener failure")
-	server := &http.Server{Addr: "127.0.0.1:0", Handler: http.NotFoundHandler()}
-	err := listenAndServeWithSignalsExtra(server, nil, nil, time.Second, nil, nil, extraErr)
-	if err == nil || !strings.Contains(err.Error(), "injected local listener failure") {
-		t.Fatalf("listener failure = %v, want fatal propagation", err)
-	}
-}
-
-func TestStableLocalDataRouterFollowsGenerationSwitchAndRollback(t *testing.T) {
-	backendA := startSupervisorLineBackend(t, "a")
-	backendB := startSupervisorLineBackend(t, "b")
-	router, err := front.NewRouter(front.Backend{ID: "a", Address: backendA})
-	if err != nil {
-		t.Fatal(err)
-	}
-	directory, err := os.MkdirTemp(privateSocketTempRoot(t), "sr-router-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(directory) })
-	listener, err := openPrivateLocalDataListener(filepath.Join(directory, "data.sock"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer listener.Close()
-	go func() { _ = router.Serve(listener) }()
-	for _, step := range []struct{ id, address, want string }{{"a", backendA, "a:x"}, {"b", backendB, "b:x"}, {"a", backendA, "a:x"}} {
-		if router.Active().ID != step.id {
-			if err := router.Switch(front.Backend{ID: step.id, Address: step.address}); err != nil {
-				t.Fatal(err)
-			}
-		}
-		connection, err := net.Dial("unix", listener.Addr().String())
-		if err != nil {
-			t.Fatal(err)
-		}
-		assertSupervisorLineReply(t, connection, "x", step.want)
-		_ = connection.Close()
 	}
 }
 
@@ -1180,46 +1137,6 @@ func TestStartWorkerGenerationKeepsSocketPathDialable(t *testing.T) {
 	}
 	if !strings.Contains(status, "200") {
 		t.Fatalf("worker ready status = %q", status)
-	}
-}
-
-func TestStartWorkerGenerationScopesPrivateRouterEnvToConfiguredSocket(t *testing.T) {
-	t.Setenv("SUBROUTER_TEST_FAKE_WORKER", "1")
-	readValue := func(localDataSocket string) string {
-		t.Helper()
-		generation, err := startWorkerGeneration(supervisorConfig{
-			WorkerBin: os.Args[0], ReadyTimeout: 10 * time.Second,
-			LocalDataSocket: localDataSocket,
-		}, generationInitial)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer terminateWorker(generation, time.Second)
-		connection, err := net.DialTimeout(generation.network, generation.address, time.Second)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer connection.Close()
-		if err := front.WriteProxyProtocolHeader(connection, nil, nil); err != nil {
-			t.Fatal(err)
-		}
-		_, _ = fmt.Fprint(connection, "GET /_subrouter/test-private-data-router HTTP/1.0\r\nHost: worker\r\n\r\n")
-		response, err := http.ReadResponse(bufio.NewReader(connection), nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer response.Body.Close()
-		body, err := io.ReadAll(response.Body)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return string(body)
-	}
-	if got := readValue(""); got != "" {
-		t.Fatalf("worker without local data socket inherited private-router mode %q", got)
-	}
-	if got := readValue("/unused/test-data.sock"); got != "1" {
-		t.Fatalf("worker with local data socket inherited private-router mode %q, want 1", got)
 	}
 }
 

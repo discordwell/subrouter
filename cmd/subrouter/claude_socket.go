@@ -65,12 +65,10 @@ const (
 
 // claudeSocket owns the opt-in listener and its health word.
 //
-// Its failures are SOFT, unlike --local-data-socket's: an open or serve failure
-// is logged and reported, and TCP keeps serving. The local-data socket is fatal
-// because the credential-bearing CLI cannot work without it; this socket is an
-// optional second door onto a handler that TCP still serves, and a fatal policy
-// would turn a bad path or a stale lock into a launchd respawn loop that takes
-// every TCP client down with it.
+// Its failures are SOFT: an open or serve failure is logged and reported, and
+// TCP keeps serving. This socket is an optional second door onto a handler that
+// TCP still serves, and a fatal policy would turn a bad path or a stale lock
+// into a launchd respawn loop that takes every TCP client down with it.
 type claudeSocket struct {
 	path       string
 	supervised bool
@@ -171,15 +169,15 @@ func claudeSocketConn(conn net.Conn, supervised bool) bool {
 	return ok && peer.Port == socket.Port && peer.IP.Equal(socket.IP)
 }
 
-func (c *claudeSocket) startGuarded(server *http.Server, localDataSocket string, logger *slog.Logger) {
+func (c *claudeSocket) startGuarded(server *http.Server, logger *slog.Logger) {
 	if c == nil {
 		return
 	}
 	guardServer(server, c.guard, c.supervised)
-	c.start(server.Serve, localDataSocket, logger)
+	c.start(server.Serve, logger)
 }
 
-func (c *claudeSocket) start(serve func(net.Listener) error, localDataSocket string, logger *slog.Logger) {
+func (c *claudeSocket) start(serve func(net.Listener) error, logger *slog.Logger) {
 	if c == nil {
 		return
 	}
@@ -188,10 +186,6 @@ func (c *claudeSocket) start(serve func(net.Listener) error, localDataSocket str
 	}
 	if c.supervised {
 		logger.Info("leaving "+claudeSocketEnv+" to the supervisor", "path", c.path)
-		return
-	}
-	if local := filepath.Clean(strings.TrimSpace(localDataSocket)); local != "." && local == c.path {
-		logger.Error("claude socket not served: it names the --local-data-socket path", "path", c.path)
 		return
 	}
 	// A path the opener refuses before it takes the lock is a fault in the
@@ -275,7 +269,7 @@ func openPrivateServedSocket(socket, what string) (net.Listener, error) {
 	// listens there: a foreign process (or a hand-run `nc -lU`) could. A stale
 	// socket is removed only when a dial finds nobody behind it, so a live
 	// listener is never silently stolen from.
-	if claudeSocketAnswers(socket) {
+	if unixAnswers(socket) {
 		return nil, errors.New("refuse to replace a socket another process is listening on")
 	}
 	if err := lease.removeStaleSocket(); err != nil {
@@ -309,7 +303,7 @@ func servedSocketParent(socket string) (string, os.FileInfo, error) {
 	if err := checkPrivateSocketPathLength(socket); err != nil {
 		return "", nil, err
 	}
-	parent, err := validatePrivateLocalServingStorePath(filepath.Dir(socket), true)
+	parent, err := privateFolder(filepath.Dir(socket))
 	if err != nil || parent != filepath.Dir(socket) {
 		return "", nil, errors.New("parent must be canonical, current-user-owned, and not group/world writable")
 	}
@@ -320,9 +314,9 @@ func servedSocketParent(socket string) (string, os.FileInfo, error) {
 	return parent, parentInfo, nil
 }
 
-// claudeSocketAnswers reports whether something accepts connections at socket.
+// unixAnswers reports whether something accepts connections at socket.
 // A missing path and a dead socket (ECONNREFUSED) both answer false.
-func claudeSocketAnswers(socket string) bool {
+func unixAnswers(socket string) bool {
 	conn, err := net.DialTimeout("unix", socket, 250*time.Millisecond)
 	if err != nil {
 		return false

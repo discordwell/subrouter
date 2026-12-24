@@ -14,7 +14,6 @@ import (
 	"github.com/discordwell/subrouter/internal/accesstoken"
 	"github.com/discordwell/subrouter/internal/config"
 	"github.com/discordwell/subrouter/internal/proxy"
-	"github.com/discordwell/subrouter/internal/storepath"
 )
 
 // `sr config` shows what this machine's daemon runs with, and changes config.json:
@@ -64,7 +63,7 @@ var fetchSettings = func(r srRunner, ctx context.Context) (report proxy.Settings
 }
 
 func (r srRunner) showConfig(ctx context.Context) error {
-	stateDir := storepath.StateDir()
+	stateDir := daemonFolder()
 	report, available, err := fetchSettings(r, ctx)
 	if err != nil || !available {
 		if !config.Exists(stateDir) {
@@ -211,7 +210,7 @@ func nextWorker(report proxy.SettingsReport, program string) string {
 
 // changeConfig sets key, or with no value puts it back to its default.
 func (r srRunner) changeConfig(ctx context.Context, key string, value *string) error {
-	stateDir := storepath.StateDir()
+	stateDir := daemonFolder()
 	startsWeeks := false
 	if !config.Exists(stateDir) {
 		runs, err := r.mayBegin(ctx)

@@ -314,27 +314,13 @@ func TestCodexUtilityRunsWithoutResolvingProxyOrPublishingResumeMetadata(t *test
 func TestCodexLocalLaunchKeepsDurableProxyTokenInShortLivedRelay(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	store := accounts.DefaultCodexStore()
 	upstream := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
 		if request.URL.Path != "/_subrouter/health" {
 			http.NotFound(response, request)
 			return
 		}
 		response.Header().Set("Content-Type", "application/json")
-		challenge := request.Header.Get(accounts.StoreAuthorityChallengeHeader)
-		if challenge == "" {
-			_, _ = fmt.Fprint(response, `{"status":"ok"}`)
-			return
-		}
-		id, err := accounts.StoreAuthorityID(store.Dir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		proof, err := accounts.StoreAuthorityProof(store.Dir, challenge)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, _ = fmt.Fprintf(response, `{"account_store_id":%q,"account_store_proof":%q}`, id, proof)
+		_, _ = fmt.Fprint(response, `{"status":"ok"}`)
 	}))
 	defer upstream.Close()
 	t.Setenv("SUBROUTER_LOCAL_BASE_URL", upstream.URL+"/v1")

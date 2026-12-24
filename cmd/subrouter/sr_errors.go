@@ -144,10 +144,10 @@ func (r srRunner) errorsServer(ctx context.Context) (srServerConfig, error) {
 		// through the serving API (useServingAPI); this fork's srRunner has
 		// no such switch (sr.go), and the daemon on this machine is what
 		// keeps this machine's error log, so it is asked directly.
-		return r.readyLocalServingServer(ctx, defaultDaemonStarter())
+		return r.readyLocalDaemon(ctx, defaultDaemonStarter())
 	case broker.CredentialSourceLocal:
 		if !explicitLocalStateAuthority() {
-			return r.readyLocalServingServer(ctx, defaultDaemonStarter())
+			return r.readyLocalDaemon(ctx, defaultDaemonStarter())
 		}
 	}
 	return srServerConfig{}, unavailable

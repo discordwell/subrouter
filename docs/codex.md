@@ -135,10 +135,6 @@ does not serve. These commands show and repair such records:
   own login again, and prints the line for that copied-over record even when
   the switch is then refused or fails. Using an account interactively is an
   explicit act of taking it out of the pool.
-- When `sr daemon bind-state` binds this machine's daemon to another account
-  store, an add says that the daemon serves that store, so it does not serve
-  the account just added, and a switch or import says nothing about serving.
-  When the binding cannot be read, none of them says anything about serving.
 
 See [upgrades.md](upgrades.md#credential-origin-rollback-boundary) before
 rolling back to a binary that predates the provenance field.

@@ -8,8 +8,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-
-	"github.com/discordwell/subrouter/internal/accounts"
 )
 
 // The public listener exists so a box is reachable without the tailnet. It must
@@ -128,7 +126,6 @@ func TestPublicHandlerHealthServesTheFullBody(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/_subrouter/health", nil)
 		req.RemoteAddr = "203.0.113.9:5555"
 		req.Header.Set(ShadowHealthChallengeHeader, challenge)
-		req.Header.Set(accounts.StoreAuthorityChallengeHeader, challenge)
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)
 		if rec.Code != http.StatusOK {

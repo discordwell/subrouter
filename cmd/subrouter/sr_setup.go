@@ -397,6 +397,13 @@ func runDoctorWith(ctx context.Context, controller serviceController, controller
 	} else {
 		checks = append(checks, doctorCheck{"warn", "local daemon", fmt.Sprintf("%s is not answering; run '%s daemon start'", local, programBase())})
 	}
+	if localOK && strings.TrimSpace(os.Getenv("SUBROUTER_LOCAL_BASE_URL")) == "" && runtime.GOOS != "windows" {
+		if path := controlSockHere(); path != "" {
+			checks = append(checks, doctorCheck{"ok", "commands", path})
+		} else {
+			checks = append(checks, doctorCheck{"warn", "commands", "the daemon answers no " + controlSockName + "; it is of a build from before it, or its log says why"})
+		}
+	}
 	if report, available, err := fetchSettings(srRunner{store: store, client: client}, ctx); err == nil && available {
 		for _, note := range settingsNotes(report, programBase()) {
 			checks = append(checks, doctorCheck{"warn", "settings", note})

@@ -249,7 +249,7 @@ func (r srRunner) agentRunner() agentrun.Runner {
 // that name. A Codex one's is a hash, so its login is looked up, once: names
 // keeps it.
 func (r srRunner) agentAccount(ctx context.Context, cli agentrun.CLI, conversation string, names map[string]string) string {
-	local := srServerConfig{Name: "local", URL: localBaseURL()}
+	local := localDaemon()
 	rows, _ := r.fetchServerSessionAssignments(ctx, local, string(cli), conversation)
 	row, _ := assignmentForSession(rows, string(cli), conversation)
 	id, on := row.AccountID, ""

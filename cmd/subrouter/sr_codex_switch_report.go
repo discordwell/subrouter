@@ -17,12 +17,8 @@ import (
 // codexServingBefore is the daemon's answer for each record of store, read
 // before a command changes their provenance, from the serving report sr
 // status reads (readCodexServing), and whether a line may say a record
-// started or stopped serving: only when this machine's daemon serves store
-// (readCodexDaemonStore) and the report could be read.
+// started or stopped serving: only when the report could be read.
 func codexServingBefore(store accounts.CodexStore) (codexServingReport, bool) {
-	if !readCodexDaemonStore(store).servesWritten() {
-		return codexServingReport{}, false
-	}
 	report, err := readCodexServing(store)
 	if err != nil {
 		return codexServingReport{}, false

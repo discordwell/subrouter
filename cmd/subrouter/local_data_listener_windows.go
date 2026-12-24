@@ -8,7 +8,7 @@ import (
 	"os"
 )
 
-func localDataSocketIdentity(string) (string, error) {
+func privateFolder(string) (string, error) {
 	return "", errors.New("local data sockets are unsupported on Windows")
 }
 
@@ -32,7 +32,4 @@ func wrapOwnedLocalDataListener(net.Listener, string, *localDataSocketLease) (ne
 }
 func (l *localDataSocketLease) listenPrivate(string, os.FileMode, func() bool) (net.Listener, error) {
 	return nil, errors.New("local data sockets are unsupported on Windows")
-}
-func unixFchmodatLocalDataSocket(*localDataSocketLease, os.FileMode) error {
-	return errors.New("local data sockets are unsupported on Windows")
 }

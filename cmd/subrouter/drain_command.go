@@ -19,8 +19,6 @@ import (
 	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
-
-	"github.com/discordwell/subrouter/internal/storepath"
 )
 
 // systemdServiceHome is install-systemd's default --home, the state directory
@@ -37,7 +35,7 @@ var drainSocketDialed = func() {}
 
 // errDrainSocketUnanswered: the drain socket accepted the connection and then
 // closed it without an answer, which is how its listener refuses a peer
-// (drainSocketListener closes it before reading a byte). Which error that
+// (peerListener closes it before reading a byte). Which error that
 // surfaces as is a race between the close and this side's write: a reset or
 // EOF when it reads, EPIPE or (darwin) ENOTCONN when it writes, net/http's
 // unexported "server closed idle connection" when the close lands first. So
@@ -190,17 +188,17 @@ func resolveDrainSocket(flagValue string, getenv func(string) string) (string, [
 		}
 		candidates = append(candidates, path)
 	}
-	add(filepath.Join(storepath.StateDir(), drainSocketName))
 	envFile := systemdDefaultPath(systemdConfig{ServiceName: defaultSystemdServiceName})
+	folders := daemonFolders(getenv)
+	add(filepath.Join(folders[0], drainSocketName))
 	// serviceNone says why the service serves no socket, when its env file
 	// says so.
 	var serviceNone error
 	switch value := strings.TrimSpace(readDefaultValue(envFile, drainSocketEnv)); {
 	case value == "":
-		if state := readDefaultValue(envFile, "SUBROUTER_STATE_DIR"); filepath.IsAbs(state) {
-			add(filepath.Join(state, drainSocketName))
+		for _, folder := range folders[1:] {
+			add(filepath.Join(folder, drainSocketName))
 		}
-		add(filepath.Join(systemdServiceHome, drainSocketName))
 	case drainSocketDisabled(value):
 		serviceNone = fmt.Errorf("%s sets %s=%s: the daemon serves no drain socket. Drain with the admin token, or set it to a path and restart", envFile, drainSocketEnv, value)
 	case !filepath.IsAbs(value):
@@ -283,7 +281,7 @@ func drainSocketDialError(socket string, err error) error {
 		return fmt.Errorf("nothing is listening on %s: the daemon that left it there is not running", socket)
 	case errors.Is(err, errDrainSocketUnanswered):
 		// The listener closes a peer whose uid is neither root's nor its own
-		// before reading a byte (drainSocketListener).
+		// before reading a byte (peerListener).
 		return fmt.Errorf("the daemon refused this user on %s: only root and the daemon's own user may use its drain socket (%v)", socket, err)
 	}
 	return fmt.Errorf("drain socket %s: %w", socket, err)

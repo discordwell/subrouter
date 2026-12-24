@@ -187,7 +187,7 @@ func (r srRunner) readPeerToken(source string) (string, error) {
 // serve's default, as `subrouter token` finds it), which must be one serve has
 // run with: a peers file beside any other is one no daemon reads.
 func resolvePeersFile() (string, error) {
-	if stateDir := storepath.StateDir(); config.Exists(stateDir) {
+	if stateDir := daemonFolder(); config.Exists(stateDir) {
 		return config.PathIn(stateDir), nil
 	}
 	setting, _ := workerSettings(filepath.Join(storepath.StateDir(), "worker-config.json"), os.Getenv)

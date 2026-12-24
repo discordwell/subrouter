@@ -89,7 +89,7 @@ func codexPickerServer(localTarget bool, baseURL string) (srServerConfig, error)
 // the launch did, and starts no Tailscale heal of its own.
 func codexResolvedServer(localTarget bool, baseURL string) (srServerConfig, bool) {
 	if localTarget {
-		return srServerConfig{Name: "local", URL: localBaseURL()}, true
+		return localDaemon(), true
 	}
 	servers, err := (srRunner{store: accounts.DefaultCodexStore()}).configuredRemoteServers()
 	if err != nil {
