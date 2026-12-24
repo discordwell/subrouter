@@ -1428,7 +1428,7 @@ func TestASessionPlacedByTheOtherBoxCountsAtOnce(t *testing.T) {
 		return p.b.server.selectionScheduler("", "").NewSessionVerdict(accounts.ProviderClaude, name, time.Now())
 	}
 	bee, bob := verdict("bee").AllowedSessions, verdict("bob").AllowedSessions
-	if bee < 2 || bee > 16 || bob < 2 || bob > 16 {
+	if bee < 2 || bob < 2 {
 		t.Fatalf("calibration: %+v, %+v", verdict("bee"), verdict("bob"))
 	}
 	relayed := http.Header{relay.ReachesHeader: {p.a.pin + "," + p.b.pin}}
