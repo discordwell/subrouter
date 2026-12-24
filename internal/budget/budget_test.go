@@ -430,7 +430,7 @@ func TestWhyAFullAccountIsFull(t *testing.T) {
 	for want, a := range map[string]*Account{
 		"its 5 chats are expected to use the 8% of a week it has left":    full(0.08, 60, 5, 0),
 		"its chat is expected to use the 8% of a week it has left":        full(0.08, 60, 1, 0),
-		"the provider lately refused it more than 9 chats at once":        full(0.9, 20, 9, 9),
+		"no more than 9 chats can be served on it at once now":            full(0.9, 20, 9, 9),
 		"it has 64 chats, as many as an account takes":                    full(0.9, 0.5, 64, 0),
 		"its 4 chats are expected to use what its 5-hour window has left": full(0.9, 60, 4, 0, fiveHours),
 	} {

@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"cmp"
 	"slices"
 	"sync"
 	"time"
@@ -166,11 +167,24 @@ func (a *admissionControl) runningOn(claudeAccount string) int {
 	return a.admittedSessionCounts()[selectacct.ScoreKey(accounts.ProviderClaude, claudeAccount)]
 }
 
+// sessionCapsAt is the most sessions that a Claude account takes now, by ID, where
+// that is less than its budget has room for: what the provider was found to serve,
+// and the usual number while a turn waits at the account's gate. With more sessions
+// the gate would send turns to other accounts, where they run cold. It starts low,
+// climbs while turns wait (admission_tune.go), and then lets more on.
 func (a *admissionControl) sessionCapsAt(now time.Time) map[string]int {
 	if a == nil {
 		return nil
 	}
-	return a.caps.at(now)
+	caps := a.caps.at(now)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for key, bucket := range a.buckets {
+		if waits := len(bucket.waiters) > 0 || bucket.bound && a.limits.tunes(key); waits && key.provider == accounts.ProviderClaude {
+			caps[key.account] = min(cmp.Or(caps[key.account], budget.UsualSessions), budget.UsualSessions)
+		}
+	}
+	return caps
 }
 
 // logRisenCaps logs each step a found cap took back up.
