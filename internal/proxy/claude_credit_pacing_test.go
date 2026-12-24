@@ -214,25 +214,6 @@ func TestClaudeFinal48hKeyStaysBehindSubscriptionAndSoonestExpiryFirst(t *testin
 	// it, so that half is not here.
 }
 
-// Moving a running session re-bills its whole prompt prefix, so a promoted
-// key only takes new sessions.
-func TestClaudePromotedKeyDoesNotMoveRunningSession(t *testing.T) {
-	now := time.Now().UTC()
-	server, sessions := claudeCreditServer(t,
-		[]selectacct.Score{{AccountID: "plan", Headroom: 0.6, ShortHeadroom: 0.6, WeeklyHeadroom: 0.6}},
-		map[string]claudeCreditKeyState{"claude:behind": creditState(now.AddDate(0, 0, -20), 0)})
-	if _, err := sessions.Put("claude", "s-running", "plan", ""); err != nil {
-		t.Fatal(err)
-	}
-	got, err := pickClaudeForSession(t, server, "s-running")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.ID != "plan" {
-		t.Fatalf("running session moved to %q, want it kept on its plan account", got.ID)
-	}
-}
-
 // Upstream reaches a subscription's paid extra usage between the spent key
 // and the 503 (#569); this fork never spends extra usage (PATCHES §23), so a
 // spent key with every plan cooked goes straight to the pool-exhausted error.

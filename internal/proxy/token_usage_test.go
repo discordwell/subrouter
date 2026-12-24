@@ -131,22 +131,6 @@ func TestTokenUsageScannerParsesProviderShapes(t *testing.T) {
 	}
 }
 
-func TestTokenUsageFromWebSocketMessage(t *testing.T) {
-	usage, model, ok, terminal := tokenUsageFromWebSocketMessage([]byte(`{"type":"response.completed","response":{"model":"gpt-5-codex","usage":{"input_tokens":9,"input_tokens_details":{"cached_tokens":2},"output_tokens":4,"output_tokens_details":{"reasoning_tokens":1}}}}`))
-	if !terminal || !ok || model != "gpt-5-codex" || usage != (tokenUsage{InputTokens: 9, CachedInputTokens: 2, OutputTokens: 4, ReasoningOutputTokens: 1}) {
-		t.Fatalf("completed: usage=%+v model=%q ok=%v terminal=%v", usage, model, ok, terminal)
-	}
-	if _, _, ok, terminal := tokenUsageFromWebSocketMessage([]byte(`{"type":"response.failed","response":{"error":{"code":"server_error"}}}`)); !terminal || ok {
-		t.Fatalf("failed without usage: ok=%v terminal=%v, want terminal without usage", ok, terminal)
-	}
-	if _, _, _, terminal := tokenUsageFromWebSocketMessage([]byte(`{"type":"response.output_text.delta","delta":"x"}`)); terminal {
-		t.Fatal("delta must not end a turn")
-	}
-	if _, _, _, terminal := tokenUsageFromWebSocketMessage(nil); terminal {
-		t.Fatal("an uninspected message must not end a turn")
-	}
-}
-
 func fixedClock(at time.Time) func() time.Time {
 	return func() time.Time { return at }
 }

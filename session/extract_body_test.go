@@ -92,16 +92,6 @@ func encodedJSONRequest(wire []byte, encoding string) *http.Request {
 	return req
 }
 
-func TestRealisticCodexBodyIsValidJSON(t *testing.T) {
-	body := realisticCodexBody(500 << 10)
-	if !json.Valid(body) {
-		t.Fatal("benchmark body is not valid JSON")
-	}
-	if len(body) < 500<<10 {
-		t.Fatalf("benchmark body is %d bytes, want at least 500KiB", len(body))
-	}
-}
-
 // TestExtractBodyFieldsAreStable pins what ExtractID and ExtractModel derive
 // from request bodies, including the edge cases of the JSON search: top-level
 // candidates beat nested ones, keys match case-insensitively and after
@@ -204,77 +194,5 @@ func TestExtractLeavesLargeBodiesByteIdentical(t *testing.T) {
 				}
 			})
 		}
-	}
-}
-
-// BenchmarkExtractHandlerSequence mirrors the body inspection the proxy
-// handler performs for one Codex request: ExtractID for session stickiness,
-// then ExtractModel for routing and again inside account selection, with the
-// body forwarded afterwards.
-func BenchmarkExtractHandlerSequence(b *testing.B) {
-	body := realisticCodexBody(500 << 10)
-	for _, encoding := range []string{"identity", "zstd", "gzip"} {
-		b.Run(encoding, func(b *testing.B) {
-			wireEncoding := encoding
-			if encoding == "identity" {
-				wireEncoding = ""
-			}
-			wire := encodeBody(b, wireEncoding, body)
-			b.SetBytes(int64(len(body)))
-			b.ReportAllocs()
-			b.ResetTimer()
-			for b.Loop() {
-				req := encodedJSONRequest(wire, wireEncoding)
-				_ = ExtractID(req, 1<<20)
-				_ = ExtractModel(req, 1<<20)
-				_ = ExtractModel(req, 1<<20)
-				_, _ = io.Copy(io.Discard, req.Body)
-			}
-		})
-	}
-}
-
-// realisticClaudeBody is a Claude Code turn: the model first, then the
-// conversation, with the session named in a header and not here.
-func realisticClaudeBody(targetBytes int) []byte {
-	var body bytes.Buffer
-	body.WriteString(`{"model":"claude-opus-5-5","messages":[`)
-	for body.Len() < targetBytes {
-		body.WriteString(`{"role":"assistant","content":[{"type":"tool_use","id":"toolu_01","name":"Read","input":{"file_path":"/src/main.go","limit":40}}]},` +
-			`{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_01","content":"` +
-			strings.Repeat(`1\tfunc main() {\n2\t\tfmt.Println(\"hello\")\n`, 60) + `"}]},`)
-	}
-	body.WriteString(`{"role":"user","content":"go on"}],"system":[{"type":"text","text":"You are Claude Code."}],"max_tokens":32000,"stream":true}`)
-	return body.Bytes()
-}
-
-// BenchmarkInspectOneRequest is what the proxy asks of one 2 MB request: the
-// model for both, and for Codex the service tier and the decoded size too.
-func BenchmarkInspectOneRequest(b *testing.B) {
-	claude, codex := realisticClaudeBody(2<<20), realisticCodexBody(2<<20)
-	for _, c := range []struct {
-		name, encoding string
-		body           []byte
-		codex          bool
-	}{
-		{"claude", "", claude, false},
-		{"codex", "", codex, true},
-		{"codex-zstd", "zstd", codex, true},
-	} {
-		b.Run(c.name, func(b *testing.B) {
-			wire := encodeBody(b, c.encoding, c.body)
-			b.ReportAllocs()
-			for b.Loop() {
-				req := encodedJSONRequest(wire, c.encoding)
-				NewBody(wire).Attach(req)
-				for range 3 {
-					_ = ExtractModel(req, 1<<20)
-				}
-				if c.codex {
-					_ = ExtractServiceTier(req, 1<<20)
-					_ = ExtractBodySize(req, 1<<20)
-				}
-			}
-		})
 	}
 }

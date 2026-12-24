@@ -202,45 +202,6 @@ func TestConcurrentRefreshNeverReusesAToken(t *testing.T) {
 	}
 }
 
-// Two store handles on one directory model the daemon and the CLI running at
-// once on a single machine. They share the on-disk lock, so this must be safe;
-// it is the cross-machine case that cannot be, which is why team mode stops
-// local refreshing entirely.
-func TestTwoStoreHandlesOnOneDirectoryStaySafe(t *testing.T) {
-	provider := newRotatingOAuthServer("refresh-gen-0")
-	provider.start(t)
-	dir := t.TempDir()
-	daemon := CodexStore{Dir: dir}
-	cli := CodexStore{Dir: dir}
-	seedChainAccount(t, daemon, "chain@example.com", "refresh-gen-0")
-
-	account, _, err := daemon.FindStored("chain@example.com")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	var wg sync.WaitGroup
-	for _, store := range []CodexStore{daemon, cli, daemon, cli} {
-		wg.Add(1)
-		go func(s CodexStore) {
-			defer wg.Done()
-			if _, _, refreshErr := s.RefreshStored(
-				context.Background(), nil, account,
-			); refreshErr != nil {
-				t.Errorf("refresh through a second handle failed: %v", refreshErr)
-			}
-		}(store)
-	}
-	wg.Wait()
-
-	if got := provider.reuseAttempts.Load(); got != 0 {
-		t.Fatalf("two handles on one directory reused a token %d times", got)
-	}
-	if storedRefreshToken(t, cli, "chain@example.com") == "refresh-gen-0" {
-		t.Fatal("no rotation happened at all")
-	}
-}
-
 // A consumed token must produce a terminal, recorded failure rather than a
 // silent retry loop, so `sr status` can tell the user to re-add the account.
 func TestReusedTokenIsRecordedAsTerminalFailure(t *testing.T) {

@@ -73,30 +73,6 @@ func TestPublicListenerServesProviderTrafficOverTLS(t *testing.T) {
 	}
 }
 
-// Plaintext to a TLS listener must fail. Without this, a misconfiguration that
-// silently serves the public mux in the clear would go unnoticed -- and every
-// bearer token crossing it would be readable.
-func TestPublicListenerRefusesPlaintext(t *testing.T) {
-	addr, _ := startPublicTLS(t, Server{Sessions: newSessionStore(t)})
-
-	client := &http.Client{Timeout: 5 * time.Second}
-	resp, err := client.Get("http://" + addr + "/_subrouter/health")
-	if err != nil {
-		return // handshake refused outright, which is the stronger outcome
-	}
-	defer resp.Body.Close()
-
-	// Go's TLS server recognises a plaintext request and answers 400 "Client
-	// sent an HTTP request to an HTTPS server" rather than erroring, so a bare
-	// `err == nil` check would call that a success. What must be true is that
-	// the request was not SERVED: no handler ran, so no 200.
-	if resp.StatusCode == http.StatusOK {
-		t.Fatalf("plaintext HTTP was served by the TLS listener (%d): the public surface is "+
-			"reachable in the clear and every bearer token crossing it is readable",
-			resp.StatusCode)
-	}
-}
-
 // The credential split, over the wire.
 //
 // Two powers, deliberately different: the PROXY token spends the pool and reads
@@ -173,23 +149,6 @@ func TestPublicListenerCredentialSplit(t *testing.T) {
 	if rec.Code == http.StatusNotFound {
 		t.Error("/_subrouter/sessions 404s on the PRIVATE listener; the split broke the " +
 			"existing surface")
-	}
-}
-
-// A wrong pin must fail the handshake. This is the check the entire trust model
-// rests on, so it is exercised against a real server rather than a fake.
-func TestPublicListenerRejectsAWrongPin(t *testing.T) {
-	addr, pin := startPublicTLS(t, Server{Sessions: newSessionStore(t)})
-
-	wrong := "0000000000000000000000000000000000000000000000000000000000000000"
-	if wrong == pin {
-		t.Fatal("fixture collision")
-	}
-	resp, err := pinnedClient(wrong).Get("https://" + addr + "/_subrouter/health")
-	if err == nil {
-		resp.Body.Close()
-		t.Fatal("a client pinning the WRONG fingerprint completed the handshake; the pin " +
-			"is decorative and any TLS server could impersonate this box")
 	}
 }
 

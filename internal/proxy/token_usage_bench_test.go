@@ -2,9 +2,7 @@ package proxy
 
 import (
 	"bytes"
-	"fmt"
 	"runtime"
-	"strings"
 	"testing"
 	"time"
 )
@@ -25,55 +23,6 @@ func feedTokenUsageStream(scanner *tokenUsageScanner, stream []byte) time.Durati
 		data = data[n:]
 	}
 	return inWrite
-}
-
-// BenchmarkTokenUsageScannerCodexStream measures one realistic long Codex
-// HTTP turn (about 866 KB). client-ns/op is the time spent inside Write,
-// before the bytes reach the client; the rest of ns/op happens at EOF.
-func BenchmarkTokenUsageScannerCodexStream(b *testing.B) {
-	for _, usageFirst := range []bool{false, true} {
-		name := "usage_last"
-		if usageFirst {
-			name = "usage_first"
-		}
-		b.Run(name, func(b *testing.B) {
-			stream := []byte(realisticCodexStream(b, usageFirst))
-			b.SetBytes(int64(len(stream)))
-			b.ReportAllocs()
-			var client time.Duration
-			b.ResetTimer()
-			for range b.N {
-				scanner := newTokenUsageScanner("text/event-stream")
-				client += feedTokenUsageStream(scanner, stream)
-				scanner.Finish()
-			}
-			b.ReportMetric(float64(client.Nanoseconds())/float64(b.N), "client-ns/op")
-		})
-	}
-}
-
-// BenchmarkTokenUsageScannerLargeTerminalEvent measures a response.completed
-// event under and over the whole-line bound. Past the bound the scanner falls
-// back to head and tail, so memory stays bounded however large the event is.
-func BenchmarkTokenUsageScannerLargeTerminalEvent(b *testing.B) {
-	for _, size := range []int{512 << 10, 3 << 20, 16 << 20} {
-		b.Run(fmt.Sprintf("%dKiB", size>>10), func(b *testing.B) {
-			reasoning := map[string]any{"id": "rs_1", "type": "reasoning", "encrypted_content": strings.Repeat("g", size)}
-			stream := []byte(codexSSEEvent(b, "response.completed", 1, realisticCodexResponse("completed", map[string]any{
-				"input_tokens": 1, "output_tokens": 1,
-			}, []any{reasoning}, false), nil))
-			b.SetBytes(int64(len(stream)))
-			b.ReportAllocs()
-			var client time.Duration
-			b.ResetTimer()
-			for range b.N {
-				scanner := newTokenUsageScanner("text/event-stream")
-				client += feedTokenUsageStream(scanner, stream)
-				scanner.Finish()
-			}
-			b.ReportMetric(float64(client.Nanoseconds())/float64(b.N), "client-ns/op")
-		})
-	}
 }
 
 // A realistic long Codex stream must cost about what the old head and tail

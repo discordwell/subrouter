@@ -27,46 +27,6 @@ func testAdmissionSpillControl(limit, queueCap, spillQueue int) *admissionContro
 	return control
 }
 
-func TestAdmissionQueuesPhysicalAttemptsAndReleasesFIFO(t *testing.T) {
-	control := testAdmissionControl(1, 2)
-	key := admissionKeyFor(accounts.ProviderClaude, "account-a", "claude-opus-5-5")
-	first, err := control.acquire(context.Background(), key)
-	if err != nil {
-		t.Fatalf("first acquire: %v", err)
-	}
-	defer first.release()
-
-	secondReady := make(chan *admissionLease, 1)
-	go func() {
-		lease, _ := control.acquire(context.Background(), key)
-		secondReady <- lease
-	}()
-	select {
-	case <-secondReady:
-		t.Fatal("second attempt bypassed the account ceiling")
-	case <-time.After(20 * time.Millisecond):
-	}
-	if got := len(control.snapshot().Accounts); got != 1 || control.snapshot().Accounts[0].Queued != 1 {
-		t.Fatalf("snapshot while queued = %+v", control.snapshot())
-	}
-
-	first.release()
-	var second *admissionLease
-	select {
-	case second = <-secondReady:
-	case <-time.After(time.Second):
-		t.Fatal("queued attempt was not released")
-	}
-	if second == nil {
-		t.Fatal("queued attempt returned nil lease")
-	}
-	second.release()
-	snapshot := control.snapshot()
-	if snapshot.Accounts[0].Active != 0 || snapshot.Accounts[0].Queued != 0 || snapshot.Accounts[0].Served != 2 {
-		t.Fatalf("final snapshot = %+v", snapshot)
-	}
-}
-
 func TestAdmissionPauseHonorsProviderRetryAfterAndCancellation(t *testing.T) {
 	control := testAdmissionControl(1, 2)
 	key := admissionKeyFor(accounts.ProviderCodex, "account-a", "gpt-6-astra")

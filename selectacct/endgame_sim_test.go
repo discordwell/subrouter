@@ -386,8 +386,7 @@ func endgameSimMean(rs []endgameSimRun, perDrain bool, metric func(endgameSimRun
 
 // TestEndgameSimulation prices §55, §60 and §62 each at its own margin with
 // §72's paced allowance off: every bound below is the trade the owner accepted
-// for that patch on the legacy taper. §72's own trade is priced by
-// TestPacedAllowanceTradeTable and its forfeit by
+// for that patch on the legacy taper. What §72 saves is in
 // TestThePacedAllowanceSpendsWhatTheTaperForfeits.
 func TestEndgameSimulation(t *testing.T) {
 	setPacedAllowanceForTest(t, false)

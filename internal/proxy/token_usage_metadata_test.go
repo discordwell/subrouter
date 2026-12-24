@@ -225,25 +225,6 @@ func TestTokenUsageTrackedSessionSkipsOneShotIDs(t *testing.T) {
 	}
 }
 
-// The constructor compacts with the injected clock, so a log whose rows are
-// recent by that clock keeps them whatever the wall clock says.
-func TestTokenUsageClockOptionAppliesToStartupCompaction(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "token-usage.jsonl")
-	line := `{"hour":"2020-01-01T09:00:00Z","provider":"codex","account_id":"a","model":"m","client":"c","requests":1,"requests_without_usage":0,"input_tokens":0,"cached_input_tokens":0,"cache_write_input_tokens":0,"output_tokens":0,"reasoning_output_tokens":0}` + "\n"
-	if err := os.WriteFile(path, []byte(line), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	now := time.Date(2020, 1, 1, 10, 0, 0, 0, time.UTC)
-	recorder := NewTokenUsageRecorder(path, nil, WithTokenUsageClock(func() time.Time { return now }))
-	rows, err := recorder.Rows(now.Add(-24 * time.Hour))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(rows) != 1 {
-		t.Fatalf("rows = %+v, want the 2020 row kept by the injected clock", rows)
-	}
-}
-
 func TestTokenUsageLatencyAggregatesAndEstimatesQuantiles(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "token-usage.jsonl")

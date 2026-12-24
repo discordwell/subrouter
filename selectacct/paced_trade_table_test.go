@@ -1,21 +1,9 @@
 package selectacct
 
 import (
-	"flag"
-	"fmt"
 	"math"
-	"strings"
 	"testing"
 )
-
-var (
-	pacedTradeTable = flag.Bool("paced-trade-table", false, "print PATCHES §72's trade table over the endgame sim's scenarios")
-	pacedTradeSeeds = flag.Int("paced-trade-seeds", endgameSimSeeds, "seeds per row of the §72 trade table")
-)
-
-// endgameSimCostPerForcedMove is the research figure for one cold move, in
-// points of a week: a rehome rewrites the session's whole cache.
-const endgameSimCostPerForcedMove = 0.05
 
 type pacedSimVariant struct {
 	name  string
@@ -105,111 +93,6 @@ func pacedSimRun(t *testing.T, v pacedSimVariant, sc int, cell endgameSimCell, m
 	row.burnPerLive = burned / live
 	row.weekly, row.short, row.raised = weekly/drains, short/drains, raised/math.Max(samples, 1)
 	return row
-}
-
-// TestPacedAllowanceTradeTable prices §72 against the legacy taper on every
-// endgame sim scenario: forced moves and forfeit at the roll per drain, and
-// the net points each variant spends. It judges nothing; run it with
-//
-//	go test ./selectacct -run TestPacedAllowanceTradeTable -v -paced-trade-table [-paced-trade-seeds 24]
-func TestPacedAllowanceTradeTable(t *testing.T) {
-	if !*pacedTradeTable {
-		t.Skip("prices §72's trade; run with -paced-trade-table")
-	}
-	const s1a, s1b, s4, s5 = 0, 1, 2, 3
-	central, twiceW, twice5, weekly12 := endgameSimCell{0.12, 0.02}, endgameSimCell{0.12, 0.04}, endgameSimCell{0.24, 0.02}, endgameSimCell{0.12, 0.12}
-	type rowKey struct {
-		sc   int
-		cell endgameSimCell
-	}
-	rows := []rowKey{{s1a, central}, {s1a, twiceW}, {s1b, central}, {s1b, twiceW}, {s1b, twice5},
-		{s4, central}, {s4, twiceW}, {s5, central}, {s5, twiceW}, {s5, weekly12},
-		{-1, central}, {-2, central}, {-2, twiceW}}
-	seeds := *pacedTradeSeeds
-
-	var b strings.Builder
-	fmt.Fprintf(&b, "\n§55 on, §60 on (shipped), %d seeds. Per drain: forced moves [seed range], points forfeited at the roll, net points vs A (forfeit avoided - extra moves x %.2f).\n", seeds, endgameSimCostPerForcedMove)
-	net := make([]float64, len(pacedSimVariants))
-	forcedSum := make([]float64, len(pacedSimVariants))
-	maxMarginal := make([]float64, len(pacedSimVariants))
-	netSim := make([]float64, len(pacedSimVariants))
-	seedNet := make([][]float64, len(pacedSimVariants)) // per variant, per seed: net summed over rows
-	for i := range seedNet {
-		seedNet[i] = make([]float64, seeds)
-	}
-	for _, k := range rows {
-		var base pacedSimRow
-		fmt.Fprintf(&b, "%-26s r5 %.2f rW %.2f\n", pacedSimRowName(k.sc), k.cell.r5, k.cell.rW)
-		for i, v := range pacedSimVariants {
-			r := pacedSimRun(t, v, k.sc, k.cell, true, true, seeds)
-			if i == 0 {
-				base = r
-			}
-			n := (base.forfeit-r.forfeit)*100 - (r.forced-base.forced)*endgameSimCostPerForcedMove
-			net[i] += n
-			if k.sc >= 0 {
-				netSim[i] += n
-			}
-			for s := range seeds {
-				seedNet[i][s] += (base.seedForfeit[s]-r.seedForfeit[s])*100 - (r.seedForced[s]-base.seedForced[s])*endgameSimCostPerForcedMove
-			}
-			forcedSum[i] += r.forced
-			maxMarginal[i] = math.Max(maxMarginal[i], r.forced-base.forced)
-			fmt.Fprintf(&b, "  %-12s forced %5.2f [%5.2f-%5.2f] (weekly wall %5.2f, 5h wall %5.2f)  forfeit %5.2f pts  net %+5.2f pts  raised %3.0f%%  D1 burn/live-h %.4f\n",
-				v.name, r.forced, r.forcedLo, r.forcedHi, r.weekly, r.short, r.forfeit*100, n, 100*r.raised, r.burnPerLive)
-		}
-	}
-	meanSE := func(xs []float64) (float64, float64) {
-		var sum, sq float64
-		for _, x := range xs {
-			sum += x
-		}
-		mean := sum / float64(len(xs))
-		for _, x := range xs {
-			sq += (x - mean) * (x - mean)
-		}
-		return mean, math.Sqrt(sq / float64(len(xs)-1) / float64(len(xs)))
-	}
-	fmt.Fprintf(&b, "Totals over the %d rows (s6 included):\n", len(rows))
-	for i, v := range pacedSimVariants {
-		paired := make([]float64, seeds)
-		for s := range seeds {
-			paired[s] = seedNet[i][s] - seedNet[1][s]
-		}
-		m, se := meanSE(seedNet[i])
-		pm, pse := meanSE(paired)
-		fmt.Fprintf(&b, "  %-12s per-seed net %+6.2f +- %.2f (SE); minus B's, paired %+5.2f +- %.2f\n", v.name, m, se, pm, pse)
-	}
-	for i, v := range pacedSimVariants {
-		fmt.Fprintf(&b, "  %-12s net %+6.2f pts (%+5.2f without s6a/b)  forced %6.2f  most moves added to one row over A %+5.2f\n", v.name, net[i], netSim[i], forcedSum[i], maxMarginal[i])
-	}
-
-	// The sim's owner-accepted guards, each as written but under the variant.
-	fmt.Fprintf(&b, "\nGuards under each variant (%d seeds):\n", seeds)
-	for _, v := range pacedSimVariants {
-		worst55, worstAt := math.Inf(-1), ""
-		for sc := range endgameSimScenarios {
-			for _, cell := range []endgameSimCell{central, twiceW} {
-				d := pacedSimRun(t, v, sc, cell, true, false, seeds).forced - pacedSimRun(t, v, sc, cell, false, false, seeds).forced
-				if d > worst55 {
-					worst55, worstAt = d, fmt.Sprintf("%s rW %.2f", endgameSimScenarios[sc][:3], cell.rW)
-				}
-			}
-		}
-		var s60 []string
-		for _, cell := range []endgameSimCell{central, twiceW} {
-			off, on := pacedSimRun(t, v, s4, cell, true, false, seeds), pacedSimRun(t, v, s4, cell, true, true, seeds)
-			s60 = append(s60, fmt.Sprintf("%+.2f", on.forced-off.forced))
-		}
-		var s62 []string
-		for _, cell := range []endgameSimCell{central, twiceW, weekly12} {
-			r := pacedSimRun(t, v, s5, cell, true, false, seeds)
-			s62 = append(s62, fmt.Sprintf("%.2f/%.2fpts", r.forced, r.forfeit*100))
-		}
-		fmt.Fprintf(&b, "  %-12s §55 worst %+5.2f (%s, bound 4.0)  §60 %s (bound 4.0)  §62 s5 forced/forfeit %s (bounds 5.0 / 2pts)\n",
-			v.name, worst55, worstAt, strings.Join(s60, " "), strings.Join(s62, " "))
-	}
-	t.Log(b.String())
 }
 
 // PATCHES §72 exists to spend what the taper carries to the roll. On the sim's

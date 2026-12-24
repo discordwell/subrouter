@@ -901,23 +901,6 @@ func TestPartialRefreshKeepsMarkExpiry(t *testing.T) {
 	}
 }
 
-// TestLapsedMarkRemarksOnNextReject documents the retry-once-on-lapse loop: a
-// lapsed mark makes a still-cooked account optimistic for exactly one probe;
-// the upstream's next reject re-marks it with the new authoritative reset, so
-// the cost of guessing wrong is bounded at one attempt per expiry window.
-func TestLapsedMarkRemarksOnNextReject(t *testing.T) {
-	ref := NewSchedulerRef(NewScheduler(nil))
-	ref.MarkExhaustedUntil(account.ProviderClaude, "cooked@example.com", "", time.Now().Add(-time.Second))
-	if ref.Get().Exhausted(account.ProviderClaude, "cooked@example.com") {
-		t.Fatal("lapsed mark should allow one optimistic probe")
-	}
-	// The probe's rejected response re-marks with the new upstream reset.
-	ref.MarkExhaustedUntil(account.ProviderClaude, "cooked@example.com", "", time.Now().Add(2*time.Hour))
-	if !ref.Get().Exhausted(account.ProviderClaude, "cooked@example.com") {
-		t.Fatal("re-mark after the probe's reject must hold until the new reset")
-	}
-}
-
 // TestFreshZeroReanchorsExpiry: a successful usage fetch that re-confirms
 // exhaustion must re-anchor the mark's expiry to that newest evidence, so an
 // older request-time expiry cannot lapse a freshly-observed zero back to

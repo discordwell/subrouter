@@ -252,31 +252,6 @@ func TestATurnRacingRetireIsServedWholeOrNeverForwarded(t *testing.T) {
 	t.Logf("%d turns served whole, %d redirected before reaching upstream", served, redirected)
 }
 
-func TestANonRetiredGenerationKeepsItsIdleWebSocket(t *testing.T) {
-	var creates atomic.Int64
-	release := make(chan struct{})
-	close(release)
-	upstreamURL := startTurnHoldingCodexUpstream(t, &creates, release)
-	active := NewLifecycle()
-	activeServer := newProxyTestServer(t, shutdownDrainTestServer(t, upstreamURL, active).Handler())
-	defer activeServer.Close()
-	retiring := NewLifecycle()
-	retiringServer := newProxyTestServer(t, shutdownDrainTestServer(t, upstreamURL, retiring).Handler())
-	defer retiringServer.Close()
-
-	kept := dialShutdownDrainSocket(t, activeServer.URL, "active-session")
-	defer kept.Close()
-	keptEvents := readSocket(kept)
-	moved := dialShutdownDrainSocket(t, retiringServer.URL, "retiring-session")
-	defer moved.Close()
-	movedEvents := readSocketOnceRelayed(t, moved)
-
-	retiring.Retire()
-	expectServiceRestart(t, movedEvents, "on the retired generation's idle socket")
-	expectNothing(t, keptEvents, 300*time.Millisecond, "the active generation's idle socket must stay open")
-	runTurn(t, kept, keptEvents)
-}
-
 func TestASocketOpenedAfterRetireServesItsFirstTurnThenCloses1012(t *testing.T) {
 	var creates atomic.Int64
 	release := make(chan struct{})

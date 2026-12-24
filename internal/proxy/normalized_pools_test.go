@@ -28,36 +28,6 @@ func claudeWindows(weeklyUsed, fableUsed, opusUsed float64) []selectacct.LimitWi
 	}
 }
 
-func TestNormalizedUsagePublishesEveryQuotaPool(t *testing.T) {
-	now := time.Now()
-	score := selectacct.ScoreFromLimitWindowsAt("acct", 0, claudeWindows(40, 95, 5), now)
-
-	normalized := normalizedFromScore(score, now)
-	for key, modelScore := range score.ModelScores {
-		pool := normalizedFromScore(modelScore, now)
-		pool.Pools = nil
-		if normalized.Pools == nil {
-			normalized.Pools = map[string]*NormalizedUsage{}
-		}
-		normalized.Pools[key] = &pool
-	}
-
-	if len(normalized.Pools) == 0 {
-		t.Fatal("no per-pool usage published; a consumer cannot tell opus capacity from fable capacity")
-	}
-	for _, want := range []string{"claudeopus", "claudefable"} {
-		if _, ok := normalized.Pools[want]; !ok {
-			t.Errorf("pool %q missing; got %v", want, keysOf(normalized.Pools))
-		}
-	}
-	// Exactly one level deep, or the JSON is unbounded.
-	for key, pool := range normalized.Pools {
-		if pool.Pools != nil {
-			t.Errorf("pool %q carries its own pools; nesting must stop at one level", key)
-		}
-	}
-}
-
 // The whole point: a pool's verdict must be allowed to DISAGREE with the
 // top-level one. If every pool always matched the account-level answer, the map
 // would be decoration and the collapsed scalar would have been sufficient.

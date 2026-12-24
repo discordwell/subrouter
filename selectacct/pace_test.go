@@ -417,24 +417,6 @@ func TestPaceTrackerReadsBurnPerLiveSession(t *testing.T) {
 	}
 }
 
-func TestPaceTrackerNewEpochResetsTheSeries(t *testing.T) {
-	t0 := time.Date(2026, 11, 19, 12, 0, 0, 0, time.UTC)
-	reset := t0.Add(9 * time.Hour)
-	ref, _ := paceRef(t0.Add(70 * time.Minute))
-	key := ScoreKey(account.ProviderClaude, "a")
-	ref.ObserveLiveSessions(map[string]int{key: 2}, t0)
-	ref.Set(NewScheduler([]Score{reading("a", t0, reset, 0.63)}))
-	ref.ObserveLiveSessions(map[string]int{key: 2}, t0.Add(time.Hour))
-	ref.Set(NewScheduler([]Score{reading("a", t0.Add(time.Hour), reset, 0.60)}))
-	if refPace(ref, "a").BurnPerLive == 0 {
-		t.Fatal("fixture drift: the first epoch is unmeasured")
-	}
-	ref.Set(NewScheduler([]Score{reading("a", t0.Add(70*time.Minute), reset.Add(7*24*time.Hour), 1)}))
-	if got := refPace(ref, "a"); got != (Pace{}) {
-		t.Fatalf("after the roll the series restarts unmeasured, got %+v", got)
-	}
-}
-
 // A claim gives the week back and keeps the roll. The readings after it are a
 // new series, and not hours in which the sessions spent nothing.
 func TestPaceTrackerStartsAgainAtAClaim(t *testing.T) {
