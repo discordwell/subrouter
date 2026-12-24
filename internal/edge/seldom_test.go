@@ -147,6 +147,9 @@ var seldom = []Scenario{
 				by = (<-done).By
 			}
 		})
+		if by == "" { // its eight minutes were over at that very moment, and an agent asks for a title again
+			s.quietly(func() { by = title.turn().By })
+		}
 		s.say("it goes on on %s, and so does the title: %v", c.was, by == c.was)
 		s.quietly(func() {
 			for range 5 {

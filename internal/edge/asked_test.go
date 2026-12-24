@@ -79,7 +79,7 @@ var unseen = []Scenario{
 		s.say("the provider thinks for 30 seconds. Meanwhile the path from the tunnel to the box dies without a word, and new connections work")
 		began := time.Now()
 		_, gaveUp := c.persists()
-		s.say("the agent has its answer after %d seconds, gave up: %v", int(time.Since(began).Seconds()), gaveUp)
+		s.say("the agent has its answer %s, gave up: %v", roughly(time.Since(began)), gaveUp)
 	}},
 	{"a-path-dies-under-a-codex-socket", virtual, func(s *Stage) {
 		one, two := s.lab.boxes([]*Account{{Name: "bx", Codex: true, Week: 20, WeekRolls: hours(60)}}, []*Account{{Name: "cx", Codex: true, Week: 60, WeekRolls: hours(120)}})
