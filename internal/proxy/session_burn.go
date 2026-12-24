@@ -18,6 +18,10 @@ import (
 // one comes, as after a night without work.
 const poolBurnKept = 24 * time.Hour
 
+// agentsKept is for how long the count of the daemon before this one says how many
+// agents run: over an update or a restart, and not over a night.
+const agentsKept = 10 * time.Minute
+
 // sessionBurnFile is the measured burn on disk.
 type sessionBurnFile struct {
 	// At is when it was saved, and Accounts what each account's sessions had
@@ -28,6 +32,10 @@ type sessionBurnFile struct {
 	// standard plan, as last measured on enough of them at PoolAt.
 	Pool   float64   `json:"pool_burn"`
 	PoolAt time.Time `json:"pool_burn_at"`
+	// Agents is how many agents ran on this machine on average, over Counts counts
+	// (SchedulerRef.AgentCounts). A build from before 2026-12-25 leaves them out.
+	Agents map[accounts.Provider]float64 `json:"agents,omitempty"`
+	Counts int                           `json:"agent_counts,omitempty"`
 }
 
 // RestoreSessionBurn starts from the burn a daemon before this one measured. A
@@ -43,6 +51,9 @@ func (s Server) RestoreSessionBurn(now time.Time) {
 	}
 	s.SchedulerRef.RestoreBurned(saved.Accounts, saved.At)
 	s.SchedulerRef.NotePoolBurn(saved.Pool, saved.PoolAt)
+	if now.Sub(saved.At) < agentsKept {
+		s.SchedulerRef.RestoreAgents(saved.Agents, saved.Counts)
+	}
 	if s.Logger != nil {
 		s.Logger.Info("restored what sessions were measured to spend", "accounts", len(saved.Accounts), "pool", roundPace(saved.Pool), "saved", saved.At)
 	}
@@ -56,10 +67,11 @@ func (s Server) keepSessionBurn(rows []AccountUsageStatus, now time.Time) error 
 		s.SchedulerRef.NotePoolBurn(pool.Spent/pool.Hours, now)
 	}
 	burn, at := s.SchedulerRef.PoolBurn()
-	if s.SessionBurnFile == "" || len(burned) == 0 && at.IsZero() {
+	agents, counts := s.SchedulerRef.AgentCounts()
+	if s.SessionBurnFile == "" || len(burned) == 0 && at.IsZero() && counts == 0 {
 		return nil
 	}
-	return writeFileAtomic(s.SessionBurnFile, sessionBurnFile{At: now, Accounts: burned, Pool: burn, PoolAt: at})
+	return writeFileAtomic(s.SessionBurnFile, sessionBurnFile{At: now, Accounts: burned, Pool: burn, PoolAt: at, Agents: agents, Counts: counts})
 }
 
 // poolBurned is what all the Claude accounts of rows spent, in weeks of the
