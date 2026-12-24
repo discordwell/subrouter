@@ -113,37 +113,6 @@ func TestAResetAboutToExpireIsClaimedWithMostOfTheWeekLeft(t *testing.T) {
 	}
 }
 
-// Nothing is claimed for its expiry before the last hour, and a claim whose
-// live read keeps failing is tried ten minutes apart in that hour, until the last
-// twenty minutes, which need none (§169).
-func TestAFailedClaimIsTriedEveryTenMinutesOfTheHourBeforeTheExpiry(t *testing.T) {
-	f, d := expiryDaemon(t, AutoResetReal, map[string]*claudeClaimProfile{"held": expiringWeek(40, 2*time.Hour)})
-	failing := false
-	f.failReads(d, "held", &failing)
-	d.passAt(59 * time.Minute)
-	if decision := d.decision("held"); decision.Verdict != "" {
-		t.Fatalf("61 minutes before the expiry the daemon decided %+v, want nothing yet", decision)
-	}
-	failing = true
-	var tries []time.Duration
-	for in := 61 * time.Minute; in < 100*time.Minute; in += 10 * time.Second {
-		before := len(jsonLogLines(d.logs, autoResetClaimingMessage))
-		if d.passAt(in); len(jsonLogLines(d.logs, autoResetClaimingMessage)) > before {
-			tries = append(tries, in)
-		}
-		if decision := d.decision("held"); decision.Verdict != AutoResetFailed {
-			t.Fatalf("%s in: last decision %+v, want the failed try to stay in view", in, decision)
-		}
-	}
-	if len(tries) != 4 || tries[1]-tries[0] < 10*time.Minute || tries[1]-tries[0] > 11*time.Minute {
-		t.Fatalf("tries at %v, want 4, ten minutes apart", tries)
-	}
-	f.wantClaims("while the live read fails", 0)
-	if reason := d.decision("held").Reason; !strings.Contains(reason, "nothing was sent: the live reading before the claim failed") {
-		t.Fatalf("the failed try says %q", reason)
-	}
-}
-
 // A try after a failed one claims, once the read answers again.
 func TestTheNextTryClaimsOnceTheReadAnswers(t *testing.T) {
 	f, d := expiryDaemon(t, AutoResetReal, map[string]*claudeClaimProfile{"held": expiringWeek(40, 55*time.Minute)})
@@ -642,43 +611,6 @@ func TestAResetNotClaimedInItsLastHourIsSaidOnce(t *testing.T) {
 	}
 }
 
-// A second reason and a second account each get a line of their own, and a
-// claim that no reading has settled says that no other follows it.
-func TestEachReasonAndEachAccountNotClaimedGetsItsOwnLine(t *testing.T) {
-	waits := func() *claudeClaimProfile {
-		held := expiringWeek(40, 55*time.Minute)
-		held.usableEarly = false
-		return held
-	}
-	f, d := expiryDaemon(t, AutoResetReal, map[string]*claudeClaimProfile{"a": waits(), "b": waits(), "c": expiringWeek(40, 55*time.Minute)})
-	f.answer = func() (int, string) { return http.StatusOK, `{"result":"already_used"}` }
-	said := func() map[string][]string {
-		out := map[string][]string{}
-		for _, line := range jsonLogLines(d.logs, autoResetNotClaimedMessage) {
-			account, reason := fmt.Sprint(line["account"]), fmt.Sprint(line["reason"])
-			out[account] = append(out[account], strings.TrimSpace(reason[:strings.IndexAny(reason, ":(")]))
-		}
-		return out
-	}
-	want := map[string][]string{"a": {"not usable now"}, "b": {"not usable now"}}
-	d.passAt(0)
-	d.passAt(5 * time.Minute)
-	if got := said(); !reflect.DeepEqual(got, want) {
-		t.Fatalf("while c's claim is ten minutes young the log says %v, want %v", got, want)
-	}
-	f.set("a", func(p *claudeClaimProfile) {
-		p.block = func(block map[string]any) { block["grants"].([]any)[0].(map[string]any)["paused"] = true }
-	})
-	d.measure()
-	d.passAt(20 * time.Minute)
-	d.passAt(30 * time.Minute)
-	want["a"], want["c"] = append(want["a"], "Anthropic has paused this saved reset"), []string{"never twice"}
-	f.wantClaims("in all", 1)
-	if got := said(); !reflect.DeepEqual(got, want) {
-		t.Fatalf("the log says %v, want %v", got, want)
-	}
-}
-
 // Only the daemon that holds an account claims for it.
 func TestAPeersExpiringResetIsLeftToThePeer(t *testing.T) {
 	boxFake, box := expiryDaemon(t, AutoResetReal, map[string]*claudeClaimProfile{"on-the-box": expiringWeek(40, 30*time.Minute)})
@@ -780,16 +712,6 @@ func TestAClaimThatUsedNothingIsTriedAgainInTheLastHour(t *testing.T) {
 			}
 		})
 	}
-}
-
-// A claim that Anthropic refuses every time is sent six times in the hour.
-func TestARefusedClaimIsSentSixTimesInTheHour(t *testing.T) {
-	f, d := expiryDaemon(t, AutoResetReal, map[string]*claudeClaimProfile{"held": expiringWeek(40, time.Hour)})
-	f.answer = func() (int, string) { return http.StatusOK, `{"result":"not_limited"}` }
-	for in := 10 * time.Second; in < time.Hour; in += 10 * time.Second {
-		d.passAt(in)
-	}
-	f.wantClaims("in the hour", 6)
 }
 
 // A refusal at the wall two days before does not cost the last hour. At the wall

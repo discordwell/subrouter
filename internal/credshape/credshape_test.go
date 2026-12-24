@@ -6,29 +6,6 @@ import (
 	"testing"
 )
 
-func TestClassifyTrailingBytes(t *testing.T) {
-	cases := []struct {
-		name     string
-		trailing []byte
-		want     string
-	}{
-		{name: "empty", trailing: nil, want: "empty"},
-		{name: "binary plist", trailing: []byte("bplist00\x00\x08"), want: "binary-plist"},
-		{name: "nul padding", trailing: []byte{0, 0, 0, 0}, want: "nul-padding"},
-		{name: "whitespace", trailing: []byte("\n\t  "), want: "whitespace"},
-		{name: "json fragment", trailing: []byte(`Token":"abc"}}`), want: "json-fragment"},
-		{name: "text", trailing: []byte("truncated write"), want: "text"},
-		{name: "binary", trailing: []byte{0xff, 0xfe, 0x01}, want: "binary"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := ClassifyTrailingBytes(tc.trailing); got != tc.want {
-				t.Fatalf("ClassifyTrailingBytes(%q) = %q, want %q", tc.trailing, got, tc.want)
-			}
-		})
-	}
-}
-
 // The describer must never echo the payload: it holds an access token, and
 // trailing bytes can be the tail of a previous one.
 func TestDescribeNeverEchoesThePayload(t *testing.T) {

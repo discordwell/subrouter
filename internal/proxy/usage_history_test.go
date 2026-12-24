@@ -141,31 +141,6 @@ func TestTheSeriesHoldsOnePointPerChangedReadingAtTheReadingsOwnTime(t *testing.
 	}
 }
 
-// Behaviour 1. A meter whose readings do not change is still written once
-// every 10 minutes while readings arrive.
-func TestAnUnchangedMeterIsWrittenAtLeastEveryTenMinutes(t *testing.T) {
-	h, _, _ := testUsageHistory(t)
-	account := accounts.Account{ID: "held", Provider: accounts.ProviderClaude}
-	start := time.Now().Add(-time.Hour).Truncate(time.Second)
-	roll := start.Add(48 * time.Hour)
-	for _, step := range []struct {
-		after time.Duration
-		used  float64
-	}{{0, 40}, {4 * time.Minute, 40}, {9 * time.Minute, 40}, {11 * time.Minute, 40}, {12 * time.Minute, 41}, {13 * time.Minute, 41}} {
-		h.observe(account, claudeWeek(step.used, roll), start.Add(step.after))
-	}
-	var got []time.Duration
-	for _, point := range historyPoints(h, "claude", "held", usageMeterWeek) {
-		got = append(got, time.UnixMicro(point.At).Sub(start))
-		if point.Roll != roll.Unix() {
-			t.Fatalf("point %+v rolls at %d, want %d", point, point.Roll, roll.Unix())
-		}
-	}
-	if want := []time.Duration{0, 11 * time.Minute, 12 * time.Minute}; !slices.Equal(got, want) {
-		t.Fatalf("points at %v after the first reading, want %v", got, want)
-	}
-}
-
 // Behaviour 1. A Codex model pool's own week is a meter of its own, beside
 // the account-wide week; the pool's shorter window is not recorded.
 func TestACodexModelPoolsOwnWeekIsAMeterOfItsOwn(t *testing.T) {

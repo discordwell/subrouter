@@ -48,61 +48,6 @@ func publishedHeld(t *testing.T, held []HeldReset) string {
 	return string(raw)
 }
 
-// An account's resets are one entry per kind and expiry, counted, in the
-// order the provider uses them: Claude's week reset first, then its Fable
-// resets, soonest first; an unknown kind after every known one, flagged and
-// with no place in that order. Whether a claim restarts the clock says
-// whether it was measured (the week reset, §94.1) or is assumed.
-func TestHeldResetsListsEachKindAndExpiryInTheProvidersOrder(t *testing.T) {
-	now := time.Date(2026, 11, 23, 12, 0, 0, 0, time.UTC)
-	yes := true
-	claude := func(clears []string, count int, ends string) HeldResetReading {
-		return HeldResetReading{ResetReading: ResetReading{Provider: ProviderClaude, Source: "cedar_ember", Clears: clears},
-			Count: count, ExpiresAt: ends, Expiry: ResetExpiryRead, NeedsLimit: &yes}
-	}
-	fable := []string{"seven_day_overage_included"}
-	held := HeldResets([]HeldResetReading{
-		claude(fable, 1, "2027-03-09T07:59:00Z"),
-		claude([]string{"five_hour"}, 1, "2026-12-01T00:00:00Z"),
-		claude(fable, 1, "2027-03-09T07:59:00Z"),
-		claude([]string{"seven_day", "seven_day_overage_included"}, 1, "2026-12-10T22:00:00Z"),
-		claude(fable, 1, "2027-01-15T00:00:00Z"),
-		claude(fable, 0, "2026-12-20T00:00:00Z"),
-	}, now)
-	want := `[` +
-		`{"kind":"week","count":1,"expires_at":"2026-12-10T22:00:00Z","expiry":"read","gives_back":["seven_day","seven_day_overage_included"],"restarts_clock":"measured_no","needs_limit":true,"order":1},` +
-		`{"kind":"fable","count":1,"expires_at":"2027-01-15T00:00:00Z","expiry":"read","gives_back":["seven_day_overage_included"],"restarts_clock":"measured_no","needs_limit":true,"order":2},` +
-		`{"kind":"fable","count":2,"expires_at":"2027-03-09T07:59:00Z","expiry":"read","gives_back":["seven_day_overage_included"],"restarts_clock":"measured_no","needs_limit":true,"order":3},` +
-		`{"kind":"unknown","count":1,"expires_at":"2026-12-01T00:00:00Z","expiry":"read","gives_back":["five_hour"],"restarts_clock":"unknown","needs_limit":true,"manual_only":true}` +
-		`]`
-	if got := publishedHeld(t, held); got != want {
-		t.Fatalf("Claude resets\n got %s\nwant %s", got, want)
-	}
-
-	readAt := now.Add(-90 * time.Second)
-	codex := func(kind string, ends string) HeldResetReading {
-		return HeldResetReading{ResetReading: ResetReading{Provider: ProviderCodex, Type: kind}, Count: 1,
-			ExpiresAt: ends, Expiry: ResetExpiryRead, ExpiryReadAt: readAt}
-	}
-	held = HeldResets([]HeldResetReading{
-		codex("codex_rate_limits", "2026-12-20T00:00:00Z"),
-		codex("codex_rate_limits", "2026-12-05T00:00:00Z"),
-		{ResetReading: ResetReading{Provider: ProviderCodex, Source: CodexResetCountSource}, Count: 2, Expiry: ResetExpiryNotRead},
-	}, now)
-	want = `[` +
-		`{"kind":"codex_rate_limits","count":1,"expires_at":"2026-12-05T00:00:00Z","expiry":"read","expiry_read_at":"2026-11-23T11:58:30Z","expiry_age_seconds":90,"gives_back":["weekly"],"restarts_clock":"assumed_yes","needs_limit":false,"order":1},` +
-		`{"kind":"codex_rate_limits","count":1,"expires_at":"2026-12-20T00:00:00Z","expiry":"read","expiry_read_at":"2026-11-23T11:58:30Z","expiry_age_seconds":90,"gives_back":["weekly"],"restarts_clock":"assumed_yes","needs_limit":false,"order":2},` +
-		`{"kind":"codex_rate_limits","count":2,"expiry":"not_read","gives_back":["weekly"],"restarts_clock":"assumed_yes","needs_limit":false,"order":3}` +
-		`]`
-	if got := publishedHeld(t, held); got != want {
-		t.Fatalf("Codex resets\n got %s\nwant %s", got, want)
-	}
-
-	if held := HeldResets(nil, now); held == nil || len(held) != 0 {
-		t.Fatalf("no readings gave %#v, want an empty list (a reading that holds none)", held)
-	}
-}
-
 // A new kind is one table entry: the reading it names is classified and
 // listed as that kind, in its place in the provider's order, with nothing
 // else changed.

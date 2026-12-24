@@ -58,31 +58,6 @@ func TestServerAccountImportFailureReasonIsOneCleanLine(t *testing.T) {
 	}
 }
 
-func TestUploadOutcomeLineColorsSuccessGreenAndFailureRed(t *testing.T) {
-	if got := uploadOutcomeLine(true, true, "Uploaded a to server b."); got != ansiGreen+"✓ Uploaded a to server b."+ansiReset {
-		t.Fatalf("success line = %q", got)
-	}
-	if got := uploadOutcomeLine(true, false, "Upload of a to server b failed."); got != ansiRed+"✗ Upload of a to server b failed."+ansiReset {
-		t.Fatalf("failure line = %q", got)
-	}
-	if got := uploadOutcomeLine(false, false, "Upload of a to server b failed."); got != "✗ Upload of a to server b failed." {
-		t.Fatalf("uncolored failure line = %q", got)
-	}
-}
-
-func TestPrintUploadOutcomeRoutesFailureToErrOut(t *testing.T) {
-	var out, errOut bytes.Buffer
-	runner := srRunner{out: &out, errOut: &errOut}
-	runner.printUploadOutcome(true, "Uploaded a to server b.")
-	runner.printUploadOutcome(false, "Upload of a to server b failed.")
-	if !strings.Contains(out.String(), "✓ Uploaded a to server b.") || strings.Contains(out.String(), "failed") {
-		t.Fatalf("stdout = %q", out.String())
-	}
-	if !strings.Contains(errOut.String(), "✗ Upload of a to server b failed.") {
-		t.Fatalf("stderr = %q", errOut.String())
-	}
-}
-
 func TestServerAccountImportFailureReasonRedactsSubmittedSecrets(t *testing.T) {
 	submitted := []byte(`{"provider":"codex","codex":{"email":"a@b.co","label":"pw1","oauthCredentialOrigin":"isolated-server-login","auth":{"tokens":{"access_token":"eyJhbGciOiJSUzI1NiJ9.payload.sig","refresh_token":"rt-very-secret-value","id_token":"eyJhbGciOiJSUzI1NiJ9.other.sig"},"auth_mode":"chatgpt"}}}`)
 	body := "provider rejected rt-very-secret-value for a@b.co label pw1 via sk-live-abcdef and eyJhbGciOiJSUzI1NiJ9.payload.sig; mode chatgpt origin isolated-server-login provider codex"

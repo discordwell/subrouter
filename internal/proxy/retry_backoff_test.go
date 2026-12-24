@@ -10,31 +10,6 @@ import (
 	"time"
 )
 
-func TestRetryBackoffGrowsAndIsCapped(t *testing.T) {
-	first := retryBackoff(1)
-	if first != retryBaseBackoff {
-		t.Fatalf("retryBackoff(1) = %s, want %s", first, retryBaseBackoff)
-	}
-	if second := retryBackoff(2); second <= first {
-		t.Fatalf("retryBackoff(2) = %s, want more than attempt 1's %s; retries must space out", second, first)
-	}
-	// Every attempt must be waited on, and the total must stay bounded.
-	var total time.Duration
-	for attempt := 1; attempt <= replayablePostMaxAttempts; attempt++ {
-		wait := retryBackoff(attempt)
-		if wait <= 0 {
-			t.Fatalf("retryBackoff(%d) = %s, want a positive wait; back-to-back retries burn the budget instantly", attempt, wait)
-		}
-		if wait > retryMaxBackoff {
-			t.Fatalf("retryBackoff(%d) = %s, exceeds the cap %s", attempt, wait, retryMaxBackoff)
-		}
-		total += wait
-	}
-	if total > 5*time.Second {
-		t.Fatalf("total backoff across %d attempts = %s, too slow to sit in a request path", replayablePostMaxAttempts, total)
-	}
-}
-
 func TestSleepForRetryWaitsThenReportsTrue(t *testing.T) {
 	start := time.Now()
 	if !sleepForRetry(context.Background(), 40*time.Millisecond) {

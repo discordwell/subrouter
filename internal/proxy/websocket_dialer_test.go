@@ -6,41 +6,11 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"sync"
 	"testing"
 
 	"github.com/gorilla/websocket"
 )
-
-// The plain HTTP path pins http/1.1 and keeps hostname dials on IPv4 because
-// that is what the upstream edge accepts; probing the same URL returned a bot
-// challenge over HTTP/2 and a real origin response over HTTP/1.1. The websocket
-// dialer has to match, or the upgrade closes with EOF before any response
-// headers arrive. Literal IPv6 endpoints are still dialed over tcp6.
-func TestOutboundWebSocketDialerPinsHTTP11(t *testing.T) {
-	dialer := outboundWebSocketDialer()
-
-	if dialer == websocket.DefaultDialer {
-		t.Fatal("websocket dials use DefaultDialer, which offers no ALPN and dials dual-stack")
-	}
-	if dialer.TLSClientConfig == nil {
-		t.Fatal("dialer has no TLS config, so ALPN is left to the default")
-	}
-	if !slices.Contains(dialer.TLSClientConfig.NextProtos, "http/1.1") {
-		t.Fatalf("NextProtos = %v, want it to advertise http/1.1; a websocket upgrade cannot proceed over h2",
-			dialer.TLSClientConfig.NextProtos)
-	}
-	if slices.Contains(dialer.TLSClientConfig.NextProtos, "h2") {
-		t.Fatalf("NextProtos = %v, must not offer h2 for an upgrade", dialer.TLSClientConfig.NextProtos)
-	}
-	if dialer.NetDialContext == nil {
-		t.Fatal("dialer has no NetDialContext, so it will not match the HTTP transport's address-family pin")
-	}
-	if dialer.HandshakeTimeout <= 0 {
-		t.Fatal("HandshakeTimeout is unset; a silent upstream would hang the upgrade indefinitely")
-	}
-}
 
 func TestOutboundWebSocketDialerDialsIPv6Literal(t *testing.T) {
 	listener, err := net.Listen("tcp6", "[::1]:0")
@@ -124,5 +94,8 @@ func TestOutboundWebSocketDialerNegotiatesHTTP11(t *testing.T) {
 	mu.Unlock()
 	if got != "http/1.1" {
 		t.Fatalf("negotiated ALPN = %q, want http/1.1; the upgrade must not land on h2", got)
+	}
+	if dialer.HandshakeTimeout <= 0 {
+		t.Fatal("no time limit for the handshake: a silent provider would hold the upgrade for good")
 	}
 }

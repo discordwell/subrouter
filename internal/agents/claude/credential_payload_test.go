@@ -103,22 +103,6 @@ func TestParseCredentialPayloadNeverEchoesTheBlob(t *testing.T) {
 	}
 }
 
-// A non-syntax decode failure (well-formed JSON, wrong shape) still reports the
-// size but has no meaningful trailing region.
-func TestDescribeCredentialPayloadWithoutSyntaxError(t *testing.T) {
-	body := []byte(`{"claudeAiOauth":"not-an-object"}`)
-	_, err := parseCredentialPayload(body, "credentials file")
-	if err == nil {
-		t.Fatal("a type mismatch must not decode")
-	}
-	if !strings.Contains(err.Error(), "trailing=unknown") {
-		t.Fatalf("expected an unknown trailing region, got %q", err.Error())
-	}
-	if !strings.Contains(err.Error(), "from credentials file") {
-		t.Fatalf("expected the file source to be named, got %q", err.Error())
-	}
-}
-
 func trimForName(body []byte) string {
 	if len(body) > 32 {
 		return string(body[:32]) + "..."

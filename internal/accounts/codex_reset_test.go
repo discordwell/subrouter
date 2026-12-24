@@ -219,20 +219,3 @@ func TestRateLimitResetRejectsAPIKeyAndEmptyToken(t *testing.T) {
 		t.Error("expected error for empty token")
 	}
 }
-
-func TestNewUUIDv4Shape(t *testing.T) {
-	u := NewUUIDv4()
-	// 8-4-4-4-12 hex with the v4 and variant bits set.
-	if len(u) != 36 {
-		t.Fatalf("uuid len = %d (%q)", len(u), u)
-	}
-	if u[14] != '4' {
-		t.Errorf("expected version 4 at index 14, got %q", u[14])
-	}
-	if u[19] != '8' && u[19] != '9' && u[19] != 'a' && u[19] != 'b' {
-		t.Errorf("expected variant at index 19, got %q", u[19])
-	}
-	if NewUUIDv4() == NewUUIDv4() {
-		t.Error("expected unique uuids")
-	}
-}

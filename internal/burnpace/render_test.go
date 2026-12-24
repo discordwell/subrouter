@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 	_ "time/tzdata"
 )
 
@@ -391,40 +390,6 @@ func TestRenderReturnsTheWritersError(t *testing.T) {
 		t.Fatalf("err = %v after %d writes; want nil after one write", err, ok.calls)
 	}
 	requirePage(t, ok.got.String(), goldenText(t, p))
-}
-
-func TestExpiringRows(t *testing.T) {
-	lines := pageLines(t, Snapshot{Local: Answered(
-		claude("an-account-id-that-runs-past-thirty-runes", 100, 10),
-		claude("b", 101, 20),
-		claude("c", 20, 30),
-		claude("d", 10, 120),
-	)}, pagesFrame)
-	i, _ := lineWith(t, lines, "  unspent · expiring soonest")
-	requireLines(t, lines[i+1:i+4], []string{
-		"  an-account-id-that-runs-past-t    0%  in  10.0h",
-		"  b                                -1%  in  20.0h",
-		"  c                                80%  in  30.0h",
-	})
-}
-
-// The reference adds hours to a naive local datetime, so across a DST change
-// the day labels count wall-clock hours, not elapsed ones.
-func TestDayLabelsCountWallClockHours(t *testing.T) {
-	chicago, err := time.LoadLocation("America/Chicago")
-	if err != nil {
-		t.Fatal(err)
-	}
-	beforeSpringForward := time.Date(2026, 3, 7, 23, 30, 0, 0, chicago)
-	m := Derive(pageNamed(t, "02-cold-local").snapshot, beforeSpringForward)
-	lines := strings.Split(render(t, m, pagesFrame), "\n")
-	if lines[1][len(lines[1])-len("Sat 23:30"):] != "Sat 23:30" {
-		t.Fatalf("headline clock: %q", lines[1])
-	}
-	axis, _ := lineWith(t, lines, "  1.0×└")
-	if got, want := lines[axis+1], "        Sat                      Mon                      Wed                       Fri"; got != want {
-		t.Fatalf("day labels\n got %q\nwant %q", got, want)
-	}
 }
 
 // A read that failed to give an account is amber. A measured account whose

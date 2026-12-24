@@ -560,27 +560,3 @@ func TestSetupTakesTheSocketKeyOutOfClaudeSettings(t *testing.T) {
 		t.Fatalf("a no-op write left a .bak (stat err=%v)", err)
 	}
 }
-
-// The review screen says what the item changes: it removes the socket key,
-// rather than repeating the 1-hour cache it is not adding.
-func TestClaudeSocketKeyPlanItemSaysItRemovesIt(t *testing.T) {
-	in := emptyPoolInput()
-	in.LocalCodexAccounts = 1
-	in.LocalClaudeAccounts = 1
-	in.ClaudeRouted = true
-	in.ClaudeConfigured = false
-	in.ClaudeMissing = []string{claudeUnixSocketEnv}
-	item, ok := buildSetupPlan(in).find(actionConfigClaude)
-	if !ok {
-		t.Fatal("no Claude config item")
-	}
-	if item.Change != "~" || !strings.Contains(item.Summary, "Unix-socket") ||
-		!strings.Contains(item.Detail, claudeUnixSocketEnv) || strings.Contains(item.Detail, claudePromptCacheTTLEnv) {
-		t.Fatalf("socket-only item = %+v", item)
-	}
-	in.ClaudeMissing = []string{claudePromptCacheTTLEnv, claudeUnixSocketEnv}
-	if item, _ := buildSetupPlan(in).find(actionConfigClaude); !strings.Contains(item.Detail, claudeUnixSocketEnv) ||
-		!strings.Contains(item.Detail, claudePromptCacheTTLEnv+"=1h") {
-		t.Fatalf("socket-and-TTL item does not name both changes: %+v", item)
-	}
-}

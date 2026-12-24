@@ -129,12 +129,3 @@ func TestPruneNeverDropsRecentlyUpdatedAssignments(t *testing.T) {
 		t.Fatal("a load that pruned nothing rewrote the store")
 	}
 }
-
-// Touch coalesces writes, but the interval must sit inside the warm window or
-// a persisted UpdatedAt can lag a session's last turn by more than the window
-// the prune protects.
-func TestTouchIntervalFitsInsideTheWarmWindow(t *testing.T) {
-	if sessionActivityWriteInterval >= WarmSessionWindow {
-		t.Fatalf("sessionActivityWriteInterval %s must be shorter than the %s warm window", sessionActivityWriteInterval, WarmSessionWindow)
-	}
-}

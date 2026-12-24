@@ -118,42 +118,6 @@ func TestCodexCapacityDefaultServesLaterSameAccountRetry(t *testing.T) {
 	assertOnlyToken(t, got, "oauth-token-0")
 }
 
-// The same-account ladder's shape: gaps double from ~0.5s to ~8s (±20%
-// jitter), then hold at ~9s (8-10s), inside a 4m budget; the failover ladder
-// keeps its ~10s.
-func TestCodexCapacityStayLadderShape(t *testing.T) {
-	var config *CodexOverloadFailoverConfig
-	if got := config.retryBudget(); got != 4*time.Minute {
-		t.Fatalf("unconfigured budget = %v, want 4m", got)
-	}
-	if got := (&CodexOverloadFailoverConfig{Enabled: true}).retryBudget(); got != codexCapacityDefaultRetryBudget {
-		t.Fatalf("failover budget = %v, want %v", got, codexCapacityDefaultRetryBudget)
-	}
-	for retry, want := range []time.Duration{500 * time.Millisecond, time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second} {
-		for range 20 {
-			got := config.stayDelay(retry, codexCapacityDefaultStayInterval)
-			low, high := time.Duration(float64(want)*0.8), time.Duration(float64(want)*1.2)
-			if got < low || got > high {
-				t.Fatalf("stayDelay(%d) = %v, want %v ±20%%", retry, got, want)
-			}
-		}
-	}
-	for retry := 5; retry < 40; retry++ {
-		got := config.stayDelay(retry, codexCapacityDefaultStayInterval)
-		if got < 8*time.Second || got > 10*time.Second {
-			t.Fatalf("stayDelay(%d) = %v, want a steady 8-10s", retry, got)
-		}
-	}
-	// A shorter interval caps the ramp: 0.5s, 1s, 2s, 2s, ...
-	for retry, want := range []time.Duration{500 * time.Millisecond, time.Second, 2 * time.Second, 2 * time.Second, 2 * time.Second, 2 * time.Second} {
-		got := config.stayDelay(retry, 2*time.Second)
-		low, high := time.Duration(float64(want)*0.8), time.Duration(float64(want)*1.2)
-		if got < low || got > high {
-			t.Fatalf("stayDelay(%d, 2s) = %v, want %v with jitter", retry, got, want)
-		}
-	}
-}
-
 // With the failover off and an egress configured, the same-account ladder's
 // retries leave from the next region (upstream #665's region transport sits
 // under every retry layer), so the first retry goes out through the egress

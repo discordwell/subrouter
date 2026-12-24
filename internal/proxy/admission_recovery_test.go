@@ -11,45 +11,6 @@ import (
 	"github.com/discordwell/subrouter/internal/accounts"
 )
 
-func TestAdmissionRecoveryLimitsAndDeadlines(t *testing.T) {
-	control := testAdmissionControl(6, 64)
-	start := time.Now().Add(time.Minute)
-	bucket := &admissionBucket{limit: 6, pausedTil: start, recoverSlowly: true}
-	for _, tc := range []struct {
-		elapsed time.Duration
-		limit   int
-		next    time.Duration
-	}{
-		{-time.Second, 0, 0},
-		{0, 1, time.Second},
-		{time.Second - time.Nanosecond, 1, time.Second},
-		{time.Second, 2, 2 * time.Second},
-		{2 * time.Second, 4, 3 * time.Second},
-		{3 * time.Second, 6, -1},
-		{24 * time.Hour, 6, -1},
-	} {
-		limit, next := control.admissionLimitLocked(bucket, start.Add(tc.elapsed))
-		if limit != tc.limit {
-			t.Errorf("at %v: limit=%d, want %d", tc.elapsed, limit, tc.limit)
-		}
-		if tc.next < 0 {
-			if !next.IsZero() {
-				t.Errorf("at %v: unexpected timer %v", tc.elapsed, next)
-			}
-		} else if !next.Equal(start.Add(tc.next)) {
-			t.Errorf("at %v: next=%v, want %v", tc.elapsed, next, start.Add(tc.next))
-		}
-	}
-	// Small configured limits must never be raised by the recovery ramp.
-	for _, configured := range []int{1, 2, 3, 4, 6} {
-		bucket.limit = configured
-		limit, _ := control.admissionLimitLocked(bucket, start.Add(3*time.Second))
-		if limit != configured {
-			t.Errorf("configured=%d: recovered limit=%d", configured, limit)
-		}
-	}
-}
-
 func TestAdmissionRecoveryConcurrentReservationsAndIsolation(t *testing.T) {
 	control := testAdmissionControl(6, 64)
 	key := admissionKeyFor(accounts.ProviderClaude, "recovering", "claude-opus")

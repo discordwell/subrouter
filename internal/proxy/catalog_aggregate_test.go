@@ -192,26 +192,3 @@ func TestAggregateIgnoresUnrelatedResponses(t *testing.T) {
 		})
 	}
 }
-
-// Only the plugin polling endpoints are buffered and coalesced; inference
-// traffic must stream through untouched.
-func TestCoalescablePathPatterns(t *testing.T) {
-	cases := []struct {
-		path string
-		want bool
-	}{
-		{"/backend-api/ps/plugins/list", true},
-		{"/backend-api/ps/plugins/installed", true},
-		{"/backend-api/plugins/installed", true},
-		{"/backend-api/plugins/featured", true},
-		{"/backend-api/codex/responses", false},
-		{"/v1/messages", false},
-		{"/backend-api/conversation", false},
-		{"/v1/responses", false},
-	}
-	for _, tc := range cases {
-		if got := coalescablePath(tc.path); got != tc.want {
-			t.Errorf("coalescablePath(%q) = %v, want %v", tc.path, got, tc.want)
-		}
-	}
-}

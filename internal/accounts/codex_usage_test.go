@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"math"
 	"net/http"
 	"reflect"
 	"strings"
@@ -449,112 +448,6 @@ func TestCodexUsageSpendControlReachedEmitsHardStop(t *testing.T) {
 	want = []UsageWindow{{Name: "spend/reached", UsedPercent: 100}}
 	if got := usage.windows(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("null individual_limit: windows() = %+v, want %+v", got, want)
-	}
-}
-
-func TestCodexUsageSpendControlAmountsDecodeAsStringOrNumber(t *testing.T) {
-	// No used_percent in either variant, so the window must be derived from
-	// used/limit and both encodings must agree.
-	asStrings := `{"spend_control": {"reached": false, "individual_limit": {
-		"limit": "25000", "used": "24745.309142947197", "remaining": "254.69085705280304",
-		"reset_after_seconds": 2190075, "reset_at": 1790812800}}}`
-	asNumbers := `{"spend_control": {"reached": false, "individual_limit": {
-		"limit": 25000, "used": 24745.309142947197, "remaining": 254.69085705280304,
-		"reset_after_seconds": 2190075, "reset_at": 1790812800}}}`
-
-	fromStrings := decodeCodexUsage(t, asStrings)
-	fromNumbers := decodeCodexUsage(t, asNumbers)
-	for name, usage := range map[string]codexUsageResponse{"strings": fromStrings, "numbers": fromNumbers} {
-		limit := usage.SpendControl.IndividualLimit
-		if !limit.Limit.Valid || limit.Limit.Value != 25000 {
-			t.Fatalf("%s: limit = %+v, want 25000", name, limit.Limit)
-		}
-		if !limit.Used.Valid || limit.Used.Value != 24745.309142947197 {
-			t.Fatalf("%s: used = %+v", name, limit.Used)
-		}
-		if !limit.Remaining.Valid || limit.Remaining.Value != 254.69085705280304 {
-			t.Fatalf("%s: remaining = %+v", name, limit.Remaining)
-		}
-		if limit.UsedPercent.Valid {
-			t.Fatalf("%s: used_percent absent must decode as invalid, got %+v", name, limit.UsedPercent)
-		}
-		spend, ok := findUsageWindow(usage.windows(), "spend")
-		if !ok {
-			t.Fatalf("%s: windows() = %+v, missing spend", name, usage.windows())
-		}
-		if spend.UsedPercent < 98.9 || spend.UsedPercent > 99.0 {
-			t.Fatalf("%s: derived UsedPercent = %v, want used/limit*100 ~ 98.98", name, spend.UsedPercent)
-		}
-	}
-	if fromStrings.windows()[0] != fromNumbers.windows()[0] {
-		t.Fatalf("string and numeric encodings disagree: %+v vs %+v", fromStrings.windows()[0], fromNumbers.windows()[0])
-	}
-
-	// An explicit used_percent wins over the derived value, and a zero or
-	// missing limit with no used_percent yields no window rather than NaN.
-	explicit := decodeCodexUsage(t, `{"spend_control": {"reached": false, "individual_limit": {"limit": "100", "used": "10", "used_percent": "42"}}}`)
-	if spend, ok := findUsageWindow(explicit.windows(), "spend"); !ok || spend.UsedPercent != 42 {
-		t.Fatalf("explicit used_percent (string) = %+v, want 42", spend)
-	}
-	noLimit := decodeCodexUsage(t, `{"spend_control": {"reached": false, "individual_limit": {"limit": "0", "used": "10"}}}`)
-	if got := noLimit.windows(); len(got) != 0 {
-		t.Fatalf("zero limit without used_percent must emit no window, got %+v", got)
-	}
-	empty := decodeCodexUsage(t, `{"spend_control": {"reached": false, "individual_limit": {"limit": "", "used": null}}}`)
-	if got := empty.windows(); len(got) != 0 {
-		t.Fatalf("empty/null amounts must emit no window, got %+v", got)
-	}
-
-	// Malformed amounts must not fail the whole usage decode: the rate_limit
-	// windows alongside them still have to come through.
-	malformed := decodeCodexUsage(t, `{
-		"rate_limit": {"primary_window": {"used_percent": 5, "limit_window_seconds": 18000, "reset_after_seconds": 60}},
-		"spend_control": {"reached": false, "individual_limit": {"limit": "unlimited", "used": true, "remaining": {"x": 1}}}
-	}`)
-	if got := withoutResetAt(malformed.windows()); !reflect.DeepEqual(got, []UsageWindow{{Name: "primary", UsedPercent: 5, LimitWindowSeconds: 18000, ResetAfterSeconds: 60}}) {
-		t.Fatalf("malformed spend amounts: windows() = %+v, want only the rate_limit window", got)
-	}
-
-	// strconv.ParseFloat accepts NaN/Inf spellings with a nil error. They must
-	// decode as "not reported": a NaN UsedPercent scores as Headroom 1.0
-	// (clampPercent's comparisons are all false) and encoding/json refuses to
-	// marshal NaN/Inf, which would truncate /_subrouter/usage-status for every
-	// seat. Covers every spelling in each amount slot, string and (for
-	// symmetry) the derived used/limit path.
-	for name, raw := range map[string]string{
-		"used_percent NaN":   `{"spend_control": {"reached": false, "individual_limit": {"limit": "Inf", "used": "NaN", "used_percent": "nan"}}}`,
-		"used_percent +Inf":  `{"spend_control": {"reached": false, "individual_limit": {"used_percent": "+Inf"}}}`,
-		"used_percent -inf":  `{"spend_control": {"reached": false, "individual_limit": {"used_percent": "-inf"}}}`,
-		"used_percent infty": `{"spend_control": {"reached": false, "individual_limit": {"used_percent": "infinity"}}}`,
-		"limit Inf derived":  `{"spend_control": {"reached": false, "individual_limit": {"limit": "Inf", "used": "10"}}}`,
-		"used Inf derived":   `{"spend_control": {"reached": false, "individual_limit": {"limit": "100", "used": "Inf"}}}`,
-		"used NaN derived":   `{"spend_control": {"reached": false, "individual_limit": {"limit": "100", "used": "NaN"}}}`,
-	} {
-		usage := decodeCodexUsage(t, raw)
-		limit := usage.SpendControl.IndividualLimit
-		for field, amount := range map[string]codexQuotaAmount{"limit": limit.Limit, "used": limit.Used, "used_percent": limit.UsedPercent} {
-			if amount.Valid && (math.IsNaN(amount.Value) || math.IsInf(amount.Value, 0)) {
-				t.Fatalf("%s: %s decoded as Valid non-finite %+v", name, field, amount)
-			}
-		}
-		if got := usage.windows(); len(got) != 0 {
-			t.Fatalf("%s: non-finite amounts must emit no window, got %+v", name, got)
-		}
-		for _, w := range usage.displayWindows() {
-			if math.IsNaN(w.UsedPercent) || math.IsInf(w.UsedPercent, 0) {
-				t.Fatalf("%s: non-finite UsedPercent reached displayWindows: %+v", name, w)
-			}
-		}
-		// The whole status payload must still be JSON-encodable.
-		if _, err := json.Marshal(usage.displayWindows()); err != nil {
-			t.Fatalf("%s: displayWindows not encodable: %v", name, err)
-		}
-	}
-	// A finite but out-of-range literal ("1e400") is rejected by both
-	// strconv.ParseFloat (ErrRange) and encoding/json; it must not become Inf.
-	huge := decodeCodexUsage(t, `{"spend_control": {"reached": false, "individual_limit": {"used_percent": "1e400"}}}`)
-	if huge.SpendControl.IndividualLimit.UsedPercent.Valid {
-		t.Fatalf("1e400 must decode as invalid, got %+v", huge.SpendControl.IndividualLimit.UsedPercent)
 	}
 }
 

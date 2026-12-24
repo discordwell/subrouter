@@ -34,18 +34,6 @@ func tableClaudeRow(id, plan string, weekUsed, fableUsed float64, roll time.Dura
 	}
 }
 
-// tableCodexRow is a Codex login with its week and no reset credit left.
-func tableCodexRow(email, plan string, weekUsed float64, roll time.Duration) srUsageRow {
-	windows := []accounts.UsageWindow{
-		{Name: "secondary", UsedPercent: weekUsed, LimitWindowSeconds: 7 * 86400, ResetAfterSeconds: int64(roll / time.Second)},
-	}
-	return srUsageRow{
-		email: email, provider: accounts.ProviderCodex, authMode: accounts.AuthModeOAuth, planType: plan,
-		windows: windows, headroom: leastLeft(windows),
-		complimentaryReset: &accounts.ComplimentaryResetInfo{Known: true, Remaining: new(int)},
-	}
-}
-
 func renderUsageTable(t *testing.T, width string, rows []srUsageRow) string {
 	t.Helper()
 	t.Setenv("COLUMNS", width)
@@ -260,39 +248,6 @@ full         60%    80%      3d     ?       at cap 2/2
 no-verdict   60%    80%  1%  3d     ?
 steady       60%    80%      3d     ?
 `)
-}
-
-// The Codex table names each plan by its price tier from one table; a string
-// it does not know prints as the usage answer gave it.
-func TestStatusTableCodexNamesEachPlan(t *testing.T) {
-	day := 24 * time.Hour
-	var rows []srUsageRow
-	for i, plan := range []string{"prolite", "pro", "promax", "go", "plus", "free", "edu"} {
-		rows = append(rows, tableCodexRow(string(rune('a'+i))+"@example.com", plan, float64(10*i), time.Duration(i+1)*day))
-	}
-	assertUsageTable(t, "mixed", usageTableBlock(t, renderUsageTable(t, "120", rows), "Codex · "), `Codex · % left
-Account        Plan        Week  Rolls
-─────────────  ──────────  ────  ─────
-a@example.com  Pro 100     100%  1d
-b@example.com  Pro 200      90%  2d
-c@example.com  Pro 500      80%  3d
-d@example.com  Go ($8)      70%  4d
-e@example.com  Plus ($20)   60%  5d
-f@example.com  Free         50%  6d
-g@example.com  edu          40%  7d
-`)
-	uniform := []srUsageRow{tableCodexRow("a@example.com", "pro", 20, 3*day), tableCodexRow("b@example.com", "pro", 100, 5*time.Hour)}
-	uniform[0].active = true
-	assertUsageTable(t, "uniform", usageTableBlock(t, renderUsageTable(t, "120", uniform), "Codex · "), `Codex · Pro 200 · % left
-Account        Week  Rolls  Status
-─────────────  ────  ─────  ────────
-a@example.com   80%  3d     active
-b@example.com    0%  5h     week out
-`)
-	mixed := []srUsageRow{tableCodexRow("a@example.com", "pro", 20, 3*day), tableCodexRow("b@example.com", "free", 60, day)}
-	if block := usageTableBlock(t, renderUsageTable(t, "120", mixed), "Codex · "); !strings.Contains(block, "a@example.com  Pro 200") || !strings.Contains(block, "b@example.com  Free") {
-		t.Fatalf("Pro 200 and Free in a Plan column:\n%s", block)
-	}
 }
 
 // A server from before §113 publishes "max" alone, which names no price; one

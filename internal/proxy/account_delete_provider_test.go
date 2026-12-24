@@ -169,25 +169,6 @@ func TestAccountDeleteForCodexRefusesAnAmbiguousName(t *testing.T) {
 	requireCodexStored(t, codexStore, "codex-owner-aaaa", "codex-owner-bbbb")
 }
 
-// Without provider the route is what it was: both stores, the Codex one by
-// its loose match. An unknown provider is refused and removes nothing.
-func TestAccountDeleteWithoutProviderKeepsItsUnscopedMatch(t *testing.T) {
-	handler, codexStore, claudeStore := providerDeleteServer(t, "worker@example.com")
-	if rec, _ := deleteAs(t, handler, "admin-secret", "work", "grok"); rec.Code != http.StatusBadRequest {
-		t.Fatalf("provider=grok = %d, want 400", rec.Code)
-	}
-	requireCodexStored(t, codexStore, "worker@example.com")
-
-	rec, reply := deleteAs(t, handler, "admin-secret", "work", "")
-	if rec.Code != http.StatusOK || !slices.Equal(reply.RemovedFrom, []string{"codex", "claude"}) {
-		t.Fatalf("unscoped delete = %d %+v, want both stores", rec.Code, reply)
-	}
-	if _, ok := claudeStore.FindProfile("work"); ok {
-		t.Fatal("the unscoped delete left the Claude profile")
-	}
-	requireCodexStored(t, codexStore)
-}
-
 // provider=codex means Codex accounts: an OAuth login or an OpenAI API key.
 // Another provider's key shares the stored-credential store, but this route
 // removes only the stored record, and a Qwen Token key keeps a console

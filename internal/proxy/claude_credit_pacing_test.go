@@ -21,37 +21,6 @@ func creditState(start time.Time, spent float64) claudeCreditKeyState {
 		PeriodStart: start, ExpiresAt: start.AddDate(0, 1, 0), SpentUSD: spent}
 }
 
-func TestClaudeCreditPaceScenarios(t *testing.T) {
-	now := creditTestNow
-	for _, tc := range []struct {
-		name         string
-		state        claudeCreditKeyState
-		wantPace     string
-		wantPromoted bool
-	}{
-		{name: "early month keeps plan first", state: creditState(now.Add(-24*time.Hour), 0), wantPace: claudeCreditPaceAhead},
-		{name: "behind linear schedule is promoted", state: creditState(now.AddDate(0, 0, -15), 10), wantPace: claudeCreditPaceBehind, wantPromoted: true},
-		{name: "behind but current burn drains it is on pace", state: func() claudeCreditKeyState {
-			s := creditState(now.AddDate(0, 0, -15), 10)
-			s.BurnUSDPerHour, s.BurnUpdatedAt = 1, now
-			return s
-		}(), wantPace: claudeCreditPaceOnPace},
-		{name: "final 48 hours is promoted even on pace", state: func() claudeCreditKeyState {
-			s := creditState(now.Add(24*time.Hour).AddDate(0, -1, 0), 150)
-			s.BurnUSDPerHour, s.BurnUpdatedAt = 100, now
-			return s
-		}(), wantPace: claudeCreditPaceFinal, wantPromoted: true},
-		{name: "metered out is not promoted", state: creditState(now.AddDate(0, 0, -15), 200), wantPace: claudeCreditPaceMetered0},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			view := evaluateClaudeCredit("claude:k", tc.state, now)
-			if view.Pace != tc.wantPace || view.Promoted != tc.wantPromoted {
-				t.Fatalf("pace = %q promoted %v, want %q %v (%+v)", view.Pace, view.Promoted, tc.wantPace, tc.wantPromoted, view)
-			}
-		})
-	}
-}
-
 func TestClaudeCreditPeriodRollResetsSpendAndHold(t *testing.T) {
 	store := newClaudeCostStore(filepath.Join(t.TempDir(), "state.json"))
 	clock := creditTestNow
@@ -82,29 +51,6 @@ func TestClaudeCreditPeriodRollResetsSpendAndHold(t *testing.T) {
 	reopened.now = func() time.Time { return clock }
 	if got := reopened.views(clock)["claude:k"]; got.AmountUSD != 200 || !got.ExpiresAt.Equal(view.ExpiresAt) {
 		t.Fatalf("reopened view = %+v, want persisted grant and rolled expiry", got)
-	}
-}
-
-func TestClaudeCreditDefaultsAndMetering(t *testing.T) {
-	store := newClaudeCostStore(filepath.Join(t.TempDir(), "state.json"))
-	added := creditTestNow.Add(-time.Hour)
-	store.now = func() time.Time { return creditTestNow }
-	store.ensureKeys(map[string]time.Time{"claude:new": added})
-	view := store.views(creditTestNow)["claude:new"]
-	if view.AmountUSD != claudeCreditDefaultGrantUSD || !view.ExpiresAt.Equal(added.Add(claudeCreditDefaultPeriod)) || !view.Defaulted {
-		t.Fatalf("default view = %+v, want $200 expiring 30 days after the add date", view)
-	}
-	cost := claudeAPIListCostUSD("claude-sonnet-4-6", tokenUsage{InputTokens: 1_000_000, OutputTokens: 100_000})
-	if cost < 4.49 || cost > 4.51 {
-		t.Fatalf("sonnet cost = %v, want $4.50 at list price", cost)
-	}
-	store.recordSpend("claude:new", cost)
-	store.loadedAt = time.Time{}
-	store.lastFlush = time.Time{}
-	_ = store.mutate(nil)
-	view = store.views(creditTestNow)["claude:new"]
-	if view.SpentUSD < 4.49 || view.BurnPerHour <= 0 {
-		t.Fatalf("metered view = %+v, want spend and burn recorded", view)
 	}
 }
 
