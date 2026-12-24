@@ -24,8 +24,8 @@ turn tunnel-5 gpt-5.6-codex -> 200 hello from bx (x-subrouter-pool local)
 turn tunnel-6 claude-opus-5-6 -> 200 hello from b1 (x-subrouter-pool local)
 each chat has been answered on the box, and a claim ended a minute ago: 1 reset used
 the box was away for 420 seconds
-mac-cla: answered within twelve minutes 502 "peer one could not be reached" within twelve minutes
-mac-gpt: answered within twelve minutes 502 "peer one could not be reached" within twelve minutes
+mac-cla: answered within twelve minutes 502 "peer one could not be reached" within three minutes
+mac-gpt: answered within twelve minutes 502 "peer one could not be reached" within three minutes
 tunnel-0: ITS AGENT GAVE UP within twelve minutes, and the last that it got was no answer
 tunnel-1: ITS AGENT GAVE UP within three minutes, and the last that it got was no answer
 tunnel-2: ITS AGENT GAVE UP within twelve minutes, and the last that it got was no answer
@@ -230,6 +230,7 @@ turn tunnel-5 gpt-5.6-codex -> 200 hello from bx (x-subrouter-pool local)
 turn tunnel-6 claude-opus-5-6 -> 200 hello from b1 (x-subrouter-pool local)
   provider messages as m1 (model claude-fable-5; changed max_tokens; changed messages; changed model; changed system; without stream)
   provider renews cx
+  provider renews b2
 almost three hours later: mac-cla on b1, mac-gpt on bx, tunnel-0 on b1, tunnel-1 on bx, tunnel-2 on b1, tunnel-3 on b1, tunnel-4 on b1, tunnel-5 on bx, tunnel-6 on b1, two-cla on b1, two-gpt on bx. 2 resets of b2 used
 b1: its login works: true
 b2: its login works: true

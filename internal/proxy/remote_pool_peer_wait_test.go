@@ -158,6 +158,53 @@ func TestAHeldTurnItsBoxMayBeRunningIsNotSentToItWhenLocalCannotServe(t *testing
 	}
 }
 
+// The connection breaks after the box had the whole turn. It may be running it,
+// so only the client may send it again, and the client hears of it at once,
+// whether or not this daemon could serve the turn. What it sends then is a new
+// request, which the box takes.
+func TestATurnWhoseConnectionBreaksGoesBackToTheClientAtOnce(t *testing.T) {
+	for _, spent := range []bool{false, true} {
+		t.Run("local spent "+strconv.FormatBool(spent), func(t *testing.T) {
+			var peerSeen atomic.Int64
+			rig := newHoldRig(t, holdRigOptions{
+				hold:      holdTestPolicy(20 * time.Second),
+				upstream:  noLocalUpstream(t),
+				exhausted: spent,
+				peer: func(w http.ResponseWriter, r *http.Request) {
+					_, _ = io.Copy(io.Discard, r.Body)
+					if peerSeen.Add(1) == 1 {
+						panic(http.ErrAbortHandler)
+					}
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(`{"id":"msg_box","type":"message"}`))
+				},
+			})
+			cutPeer(t, rig.pool, func(int64) error { return nil })
+			holdOn(t, rig.pool, "hold-session", "peer-acct")
+			started := time.Now()
+			resp, body, err := rig.turn(t, context.Background(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if took := time.Since(started); resp.StatusCode != http.StatusBadGateway || took > 10*time.Second || peerSeen.Load() != 1 || rig.countLog("proxy hold started") != 0 {
+				t.Fatalf("status = %d body = %q after %v, the box saw it %d times, want a 502 at once and one turn there; logs:\n%s",
+					resp.StatusCode, body, took, peerSeen.Load(), rig.logs.String())
+			}
+			if account, held := holdAccount(rig.pool, "hold-session"); !held || account != "peer-acct" {
+				t.Fatalf("hold = %q/%v, want peer-acct kept", account, held)
+			}
+			resp, body, err = rig.turn(t, context.Background(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rig.settle(t, 2)
+			if resp.StatusCode != http.StatusOK || !strings.Contains(body, "msg_box") || peerSeen.Load() != 2 {
+				t.Fatalf("sent again: status = %d body = %q, the box saw %d turns, want its answer; logs:\n%s", resp.StatusCode, body, peerSeen.Load(), rig.logs.String())
+			}
+		})
+	}
+}
+
 // A side request (count_tokens) of a session held on a box, warm there, is
 // served locally at once when it cannot reach the box, because the box's
 // breaker is open or the dial fails. It never waits for the box (design C11).
