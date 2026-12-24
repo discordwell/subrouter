@@ -436,6 +436,10 @@ func (s Server) claudeReset(work, caller context.Context, request ClaudeResetReq
 	// only blocks this login read after the account's last claim POST.
 	now := time.Now()
 	cached := ref.cachedClaudeResetState(account.ID, account.Token)
+	if answered, at, ok := ref.cachedClaudeSupplementalWithObservation(account, now); ok && cached.status != nil && !at.Before(cached.at) {
+		// The answers' Fable figure, which the row shows too.
+		cached.windows = mergeUsageWindows(cached.windows, answered)
+	}
 	var state claudeResetState
 	var grant *agentclaude.ResetGrant
 	refusal := ""
