@@ -1,0 +1,267 @@
+package proxy
+
+import (
+	"context"
+	"net/http"
+	"slices"
+	"time"
+
+	"github.com/discordwell/subrouter/internal/accounts"
+	agentclaude "github.com/discordwell/subrouter/internal/agents/claude"
+	"github.com/discordwell/subrouter/selectacct"
+)
+
+func (s Server) handleAccountStatus(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	forceRefresh := r.Method == http.MethodPost
+	if s.AccountRef != nil {
+		statuses := s.AccountRef.Statuses(r.Context(), forceRefresh)
+		if s.SchedulerRef != nil {
+			loaded, generation, credentialRevision := s.AccountRef.CredentialSnapshot()
+			s.SchedulerRef.SyncAccountCredentials(generation, credentialRevision, SchedulerAccounts(loaded))
+		}
+		writeJSON(w, statuses)
+		return
+	}
+	accounts := s.accountListContext(r.Context())
+	out := make([]AccountStatus, 0, len(accounts))
+	for _, account := range accounts {
+		out = append(out, AccountStatus{
+			ID:       account.ID,
+			Provider: account.Provider,
+			AuthMode: account.AuthMode,
+			Label:    account.Label,
+			Email:    account.Email,
+			Source:   account.Source,
+		})
+	}
+	writeJSON(w, out)
+}
+
+func (s Server) handleUsageStatus(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if s.AccountRef != nil {
+		snapshotOnly := parseBoolParam(r, "snapshot")
+		if snapshotOnly {
+			// A snapshot read stays upstream-free, but still notices an account
+			// generation published by another worker before serving cached rows.
+			s.accountListSnapshotContext(r.Context())
+		}
+		// The sweep and the scheduler refresh outlive a caller that hangs up:
+		// both feed shared state (the 30 s cache, the router's scores), and a
+		// short-capped reader must not be able to leave either half-filled.
+		// See usageSweepTimeout.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), usageSweepTimeout)
+		defer cancel()
+		var statuses []AccountUsageStatus
+		ok := true
+		if snapshotOnly {
+			var cached bool
+			statuses, cached = s.AccountRef.UsageStatusSnapshot()
+			if !cached {
+				// Seed the controller once when no snapshot exists. Once seeded,
+				// status reads remain read-only and use the last-known state.
+				statuses, ok = s.AccountRef.UsageStatusesAvailable(ctx)
+			}
+		} else {
+			// Captured before the sweep: a partial refresh that published while
+			// this sweep ran must not be overwritten by its older view.
+			scoreRevision := uint64(0)
+			if s.SchedulerRef != nil {
+				scoreRevision = s.SchedulerRef.ScoreRevision()
+			}
+			if r.URL.Query().Get("refresh") == "1" {
+				statuses, ok = s.AccountRef.UsageStatusesFreshAvailable(ctx)
+			} else {
+				statuses, ok = s.AccountRef.UsageStatusesAvailable(ctx)
+			}
+			if ok {
+				if s.SchedulerRef != nil {
+					loaded, generation, credentialRevision := s.AccountRef.CredentialSnapshot()
+					s.SchedulerRef.SyncAccountCredentials(generation, credentialRevision, SchedulerAccounts(loaded))
+				}
+				// Scheduler first: normalization reads the scores this call refreshes.
+				s.updateSchedulerFromUsageStatusesAtScoreRevision(ctx, statuses, scoreRevision)
+			}
+		}
+		if !ok {
+			// No snapshot and the sweep did not land in time. An error, not
+			// an empty list: readers take a non-200 as "unmeasured" and keep
+			// their last reading, and an empty list as a measured-empty pool.
+			http.Error(w, "usage sweep in progress", http.StatusServiceUnavailable)
+			return
+		}
+		statuses = s.withResetChoices(s.withAutoResets(s.withHeldResets(s.withNewSessionVerdicts(s.withNormalizedUsage(s.withCodexCapacityMarks(s.withClaudeCostTiers(s.AccountRef.withResetAdvice(withWeeklyCooked(s.withSessionActivity(s.withSessionCounts(s.withRequestTimeExhaustionWindows(statuses))))))))))))
+		statuses = s.withResetWindows(s.AccountRef.withUsageBurn(statuses))
+		if parseBoolParam(r, "detail") {
+			statuses = s.withTokenomics(statuses)
+		}
+		writeLargeJSON(w, r, statuses)
+		return
+	}
+	accounts := s.accountListContext(r.Context())
+	out := make([]AccountUsageStatus, 0, len(accounts))
+	for _, account := range accounts {
+		out = append(out, AccountUsageStatus{
+			AccountStatus: AccountStatus{
+				ID:       account.ID,
+				Provider: account.Provider,
+				AuthMode: account.AuthMode,
+				Label:    account.Label,
+				Email:    account.Email,
+				Source:   account.Source,
+			},
+		})
+	}
+	out = s.withKeyedProviderHealth(r.Context(), out)
+	writeJSON(w, s.withCodexCapacityMarks(s.withClaudeCostTiers(withWeeklyCooked(s.withSessionActivity(s.withSessionCounts(s.withRequestTimeExhaustionWindows(out)))))))
+}
+
+func (s Server) withSessionCounts(statuses []AccountUsageStatus) []AccountUsageStatus {
+	if s.Sessions == nil {
+		return statuses
+	}
+	counts := SchedulerSessionCounts(s.Sessions)
+	out := append([]AccountUsageStatus(nil), statuses...)
+	for i := range out {
+		out[i].AssignedSessions = counts[selectacct.ScoreKey(accountProviderFor(out[i].Provider), out[i].ID)]
+		out[i].SessionsKnown = true
+		if out[i].Provider == accounts.ProviderKimi ||
+			(out[i].Provider == accounts.ProviderGrok && out[i].AuthMode == accounts.AuthModeOAuth) {
+			out[i].Active = out[i].AssignedSessions > 0
+		}
+	}
+	return out
+}
+
+const recentSessionActivityWindow = 24 * time.Hour
+
+// withSessionActivity adds bounded, assignment-level metadata to the private
+// usage view. It deliberately reports timestamps for retained sticky
+// assignments rather than request bodies, user emails, or session IDs.
+func (s Server) withSessionActivity(statuses []AccountUsageStatus) []AccountUsageStatus {
+	if s.Sessions == nil {
+		return statuses
+	}
+	now := time.Now().UTC()
+	type aggregate struct {
+		active int
+		recent int
+		first  time.Time
+		last   time.Time
+	}
+	aggregates := map[string]aggregate{}
+	for _, assignment := range s.Sessions.All() {
+		provider := providerForStoredSession(assignment.AgentType)
+		key := selectacct.ScoreKey(provider, assignment.AccountID)
+		item := aggregates[key]
+		if s.activeSession(assignment.AgentType, assignment.SessionID) {
+			item.active++
+		}
+		if !assignment.UpdatedAt.IsZero() && now.Sub(assignment.UpdatedAt) <= recentSessionActivityWindow {
+			item.recent++
+		}
+		if item.first.IsZero() || (!assignment.CreatedAt.IsZero() && assignment.CreatedAt.Before(item.first)) {
+			item.first = assignment.CreatedAt
+		}
+		if assignment.UpdatedAt.After(item.last) {
+			item.last = assignment.UpdatedAt
+		}
+		aggregates[key] = item
+	}
+	out := append([]AccountUsageStatus(nil), statuses...)
+	for i := range out {
+		item, ok := aggregates[selectacct.ScoreKey(accountProviderFor(out[i].Provider), out[i].ID)]
+		if !ok {
+			continue
+		}
+		out[i].ActiveSessions = item.active
+		out[i].RecentSessions = item.recent
+		if !item.first.IsZero() {
+			first := item.first
+			out[i].FirstSessionAt = &first
+		}
+		if !item.last.IsZero() {
+			last := item.last
+			out[i].LastSessionAt = &last
+		}
+	}
+	return out
+}
+
+func (s Server) withRequestTimeExhaustionWindows(statuses []AccountUsageStatus) []AccountUsageStatus {
+	if s.SchedulerRef == nil {
+		return statuses
+	}
+	now := time.Now()
+	out := append([]AccountUsageStatus(nil), statuses...)
+	for i := range out {
+		status := &out[i]
+		if status.AuthMode != accounts.AuthModeOAuth {
+			continue
+		}
+		until, ok := s.SchedulerRef.ExhaustedUntilFor(status.Provider, status.ID, "")
+		if !ok || !until.After(now) {
+			continue
+		}
+		resetAfter := int64(until.Sub(now).Seconds())
+		if resetAfter < 0 {
+			resetAfter = 0
+		}
+		name := "request-limit"
+		windowSeconds := int64(7 * 24 * 60 * 60)
+		feature := ""
+		if status.Provider == accounts.ProviderClaude {
+			name = agentclaude.FableWindowName
+			feature = agentclaude.FableModel
+		}
+		exhausted := accounts.UsageWindow{
+			Name:               name,
+			UsedPercent:        100,
+			LimitWindowSeconds: windowSeconds,
+			ResetAfterSeconds:  resetAfter,
+			ResetAt:            until,
+			Feature:            feature,
+		}
+		// Copy before writing: out copies only the rows, so Windows still
+		// shares its array with the caller's -- the usage-status cache, the
+		// last-good snapshots, the persisted file -- and replacing the
+		// measured window in place wrote this synthetic 100% into them
+		// (and raced concurrent readers of the same array).
+		status.MeasuredWindows = append([]accounts.UsageWindow{}, status.Windows...)
+		status.Windows = slices.Clone(status.MeasuredWindows)
+		if cause, refused := s.SchedulerRef.CredentialRefused(schedulerAccountProvider(status.Provider), status.ID); refused {
+			status.LoginUnusable = "the provider answered 401 Unauthorized to a turn"
+			if cause != nil {
+				status.LoginUnusable = cause.Error()
+			}
+		}
+		updated := false
+		for j := range status.Windows {
+			if status.Windows[j].Name == name {
+				status.Windows[j] = exhausted
+				updated = true
+				break
+			}
+		}
+		if !updated {
+			status.Windows = append(status.Windows, exhausted)
+		}
+	}
+	return out
+}
+
+func usageWindowNamed(windows []accounts.UsageWindow, name string) bool {
+	for _, window := range windows {
+		if window.Name == name {
+			return true
+		}
+	}
+	return false
+}
