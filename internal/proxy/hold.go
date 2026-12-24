@@ -608,6 +608,11 @@ type holdMark struct {
 	account string
 	// stranded: a chat's wait whose chain of holds gives up, or notStranded.
 	stranded strandedWait
+	// brokeOff: the box had the whole turn when the connection to it broke. It
+	// may be running it, so the hold never sends it there again, and does not
+	// wait either: what the client sends now is a new request, which that box
+	// takes. A box that only says nothing may be slow, and that wait goes on.
+	brokeOff bool
 	// peers is the boxes a turn held for want of one (waitsForABox) could
 	// not reach, which it waits for (PATCHES §133).
 	peers []string
@@ -1010,6 +1015,8 @@ func (s Server) holdOnTransientFailure(next http.Handler) http.Handler {
 				giveUp = "draining"
 			case !giveUpAt.IsZero() && !now.Before(giveUpAt):
 				giveUp = strandedGaveUpReason
+			case last.brokeOff:
+				giveUp = "broke_off"
 			case !now.Before(deadline):
 				giveUp = "deadline"
 			}

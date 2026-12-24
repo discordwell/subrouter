@@ -2204,6 +2204,8 @@ type peerForwardOutcome struct {
 	// this machine's token (refusesToken).
 	Unreachable bool
 	NeverSent   bool
+	// BrokeOff: the peer had the whole request when the connection broke.
+	BrokeOff bool
 	// PinNotHeld: the turn carried a client's pin (peerPin), and the peer
 	// answered that it does not hold that account (PATCHES §124).
 	PinNotHeld bool
@@ -2420,9 +2422,12 @@ func (s Server) forwardToPeer(pool *RemotePool, r *http.Request, agentType, sess
 		}
 		pool.wakeOnSilence(err, s.Logger, s.Hold.peerAnswered)
 		_, neverSent, _ := transientNetworkCause(err)
+		neverSent = neverSent || checkFailed || handing || !written.Load()
+		var slow net.Error
 		return notServed(peerForwardOutcome{
 			Unreachable: true,
-			NeverSent:   neverSent || checkFailed || handing || !written.Load(),
+			NeverSent:   neverSent,
+			BrokeOff:    !neverSent && !(errors.As(err, &slow) && slow.Timeout()),
 			Switch:      classifyAccountSwitch(accountSwitchEvidence{PeerErr: err, PeerBreakerOpened: opened, PeerOutageUnattributed: opened && !peerDown}),
 		})
 	}

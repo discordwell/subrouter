@@ -674,7 +674,7 @@ Take the pin only from bootstrap's output or from `sudo subrouter fingerprint --
 
 ### A held turn
 
-A long silence from the daemon can be a hold, not a hang (§58). When the upstream cannot be reached and nothing has reached the client yet, the daemon waits and runs the turn again. The wait starts at 1 second, doubles to 30 seconds, and has jitter. It continues for up to 8 minutes from the request's arrival. Then the client gets the failure it would have got at once.
+A long silence from the daemon can be a hold, not a hang (§58). When the upstream cannot be reached and nothing has reached the client yet, the daemon waits and runs the turn again. The wait starts at 1 second, doubles to 30 seconds, and has jitter. It continues for up to 8 minutes from the request's arrival. Then the client gets the failure it would have got at once. A turn that had left for the box of its chat when the connection broke does not wait: the box may be running it, so the client gets a 502 and sends it again.
 
 The daemon holds failed lookups, refused or timed-out dials, connection resets, a token refresh with no answer, and an upstream 500, 502, 503, or 504. It answers at once on a 429, a 529, an exhausted pool, a refusal, a drain, a 401, and anything after the first byte. It never holds a websocket turn (most Codex turns), a request a peer forwarded, or anything on the public listener. Nothing runs while the Mac sleeps.
 

@@ -1561,11 +1561,12 @@ func (s Server) transportStageAcrossPools(r *http.Request, ranking *crossPoolRan
 // target, or declines. A warm session below the new-session floor or at the
 // endgame cap is NOT moved: the continuing-session criterion is eviction
 // (PATCHES §20). A TRANSIENT failure keeps the hold. A model turn the peer
-// cannot take -- the breaker is open, the dial failed, or the peer may be
-// running it already -- waits for its account until the peer is found down,
-// and is then placed as a refugee, or the chat gives up (noteStrandedAttempt)
-// (strandedOnPeer, PATCHES §67); one the peer
-// answered but could not serve is served locally this once (turn.stayLocal).
+// cannot take -- the breaker is open, or the dial failed -- waits for its
+// account until the peer is found down, and is then placed as a refugee, or
+// the chat gives up (noteStrandedAttempt) (strandedOnPeer, PATCHES §67). So
+// does one the peer took and says nothing of. One whose connection broke after
+// the peer had it goes back to the client at once. One the peer answered but
+// could not serve is served locally this once (turn.stayLocal).
 // A model turn of a chat another turn is placing as a refugee, with no hold
 // or only that placement's pending claim, waits for it (waitForPlacement).
 //
@@ -1696,6 +1697,8 @@ func (s Server) serveHeldTurn(w http.ResponseWriter, r *http.Request, provider a
 		if out.Unreachable {
 			why := "peer_unreachable"
 			switch {
+			case out.BrokeOff:
+				why = "peer_broke_off"
 			case !out.NeverSent:
 				why = "peer_may_run"
 			case out.Switch.Reason == tokenRefusedReason:
@@ -1716,9 +1719,12 @@ func (s Server) serveHeldTurn(w http.ResponseWriter, r *http.Request, provider a
 // the hold (PATCHES §58) runs it again there instead of moving it to a cold
 // cache, across the client's retries, until the peer answers or is found
 // down, or the chat gives up (noteStrandedAttempt). Found down, it is a refugee
-// (placeRefugee). A Codex websocket upgrade is
-// never held, but its HTTP fallback is: Codex 0.170.0 retries a 502 upgrade
-// for about 7 s, then falls back to HTTPS (measured), so it is answered 502.
+// (placeRefugee). A turn whose connection broke after the peer had the whole of
+// it is not held (holdMark.brokeOff): it could never go there again, and none of
+// the 328 that waited on the laptop for a box that may have been running them,
+// from 2026-12-07 to 12-23, was answered. A Codex websocket upgrade is never
+// held, but its HTTP fallback is: Codex 0.170.0 retries a 502 upgrade for about
+// 7 s, then falls back to HTTPS (measured), so it is answered 502.
 // A side request, a session the peer has only been claimed for, a turn whose
 // peer goes on refusing this machine's token, or a turn no hold carries
 // (holding off, or a request the hold cannot carry) moves: ranked across every
@@ -1756,7 +1762,9 @@ func (s Server) strandedOnPeer(w http.ResponseWriter, r *http.Request, provider 
 	if why == tokenRefusedReason {
 		message = "peer " + p.name() + " did not take this machine's token"
 	}
-	holdStranded(w, r, waitsForItsCache, agentType, sessionID, p.name(), hold.Account, "warm_wait:"+why, message)
+	noteHoldable(r.Context(), holdMark{status: http.StatusBadGateway, reason: "warm_wait:" + why, agent: agentType, session: sessionID,
+		peer: p.name(), account: hold.Account, stranded: waitsForItsCache, brokeOff: why == "peer_broke_off"})
+	http.Error(w, message, http.StatusBadGateway)
 	return true
 }
 
