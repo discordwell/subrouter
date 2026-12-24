@@ -63,11 +63,12 @@ const claudeSubagentFableAsOpusMessage = "claude subagent fable served as opus o
 
 // pinSubagentFableToOpus rewrites a subagent's Fable turn to Opus in place
 // (rewriteRequestToClaudeOpus) when its session is pinned, warm, to a local
-// account whose Fable pool is spent and whose Opus pool is not evicted. It
-// reports whether it rewrote; the caller then routes the turn on the Opus
-// pool. A session held on a peer is left to serveHeldTurn: its local pin is
-// only a placeholder. A cold session has no cache to keep, and selection
-// re-ranks it on any turn (P9), so its Fable turn goes where Fable is left.
+// account whose Fable pool is spent and whose Opus pool is neither spent nor
+// evicted: an account that awaits its reset gets Fable back with it. It reports
+// whether it rewrote; the caller then routes the turn on the Opus pool. A session
+// held on a peer is left to serveHeldTurn: its local pin is only a placeholder. A
+// cold session has no cache to keep, and selection re-ranks it on any turn (P9), so
+// its Fable turn goes where Fable is left.
 func (s Server) pinSubagentFableToOpus(r *http.Request, agentType, sessionID string) bool {
 	if s.Sessions == nil || !s.sessionWarm(agentType, sessionID) {
 		return false
@@ -83,9 +84,9 @@ func (s Server) pinSubagentFableToOpus(r *http.Request, agentType, sessionID str
 	if !ok || account.AuthMode != accounts.AuthModeOAuth {
 		return false
 	}
-	scoreProvider := schedulerAccountProvider(account.Provider)
+	scoreProvider, opus := schedulerAccountProvider(account.Provider), s.selectionScheduler(agentclaude.OpusFeature, "")
 	if !s.selectionScheduler(agentclaude.FableFeature, "").Exhausted(scoreProvider, account.ID) ||
-		s.selectionScheduler(agentclaude.OpusFeature, "").Evicted(scoreProvider, account.ID) {
+		opus.Exhausted(scoreProvider, account.ID) || opus.Evicted(scoreProvider, account.ID) {
 		return false
 	}
 	from, to, _, ok := s.rewriteRequestToClaudeOpus(r)
@@ -190,9 +191,9 @@ func (s Server) fableLeftAnywhere(r *http.Request, turn *remotePoolTurn, held *R
 // peer's cached usage body, trusted for as long as cachedHoldVerdict trusts
 // it: true when the account's claudefable verdict is exhausted and its Opus
 // pool (its claudeopus entry, else the account's own verdict, as
-// decisionCandidates reads it) is not evicted. A body without a claudefable
-// verdict, a stale body or an unmeasured row says nothing, and the Fable turn
-// is sent as it is.
+// decisionCandidates reads it) is neither exhausted nor evicted. A body without a
+// claudefable verdict, a stale body or an unmeasured row says nothing, and the
+// Fable turn is sent as it is.
 func (p *RemotePool) cachedFableSpentOpusServes(snapshot AdminSnapshot, account string) bool {
 	if len(snapshot.Body) == 0 || snapshot.At.IsZero() || time.Since(snapshot.At) > remotePoolHoldVerdictMaxAge {
 		return false
@@ -216,7 +217,7 @@ func (p *RemotePool) cachedFableSpentOpusServes(snapshot AdminSnapshot, account 
 		if pool, ok := row.Normalized.Pools[selectacct.ModelKey(agentclaude.OpusFeature)]; ok {
 			opus = inheritPeerAccountFacts(pool, row.Normalized)
 		}
-		return opus.NewSession != nil && !opus.NewSession.Evicted
+		return opus.NewSession != nil && !opus.NewSession.Evicted && opus.NewSession.Reason != selectacct.VerdictExhausted
 	}
 	return false
 }

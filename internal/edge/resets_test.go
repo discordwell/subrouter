@@ -490,6 +490,48 @@ var resets = []Scenario{
 			s.judge.broke(burstFits, "%d of twelve chats begin on an account whose owner keeps a share, and %d without its reset", with, without)
 		}
 	}},
+	{"a-fork-sends-fable-while-its-account-awaits-its-reset", virtual, func(s *Stage) {
+		// A reading says that the week of the chat's account is spent, and its reset comes next. Most of its Fable was left.
+		for n, boxed := range []bool{false, true} {
+			mac := s.lab.machine(fmt.Sprintf("mac%d", n))
+			mac.up()
+			at := mac
+			if boxed {
+				at = s.lab.machine(fmt.Sprintf("box%d", n)).box()
+				at.up()
+				mac.hold(&Account{Name: fmt.Sprintf("z%d", n), Week: 95, Fable: 100, WeekRolls: hours(160)})
+				mac.knows(at)
+			}
+			x := &Account{Name: fmt.Sprintf("x%d", n), Week: 50, Fable: 40, WeekRolls: hours(100), Resets: []*Reset{reset(fmt.Sprintf("week_reset_%d", n), 40)}}
+			at.hold(x, &Account{Name: fmt.Sprintf("y%d", n), Week: 30, Fable: 30, WeekRolls: hours(120)})
+			as := ""
+			s.quietly(func() {
+				c := mac.chat(fmt.Sprintf("s%d", n), fable)
+				if c.turn(); c.was != x.Name {
+					mac.stuck("the chat begins on %s", c.was)
+				}
+				time.Sleep(3 * time.Minute)
+				s.set(x.Name, func(a *Account) { a.Week = 100 })
+				at.settle()
+				mac.settle()
+				mac.chat(fmt.Sprintf("s%d", n), fable, "X-Claude-Code-Agent-Id", "agent-1", "X-Claude-Code-Agent-Type", "fork").turn()
+				s.mu.Lock()
+				for _, call := range s.calls {
+					if call.Kind == "begun" && call.Turn != "" {
+						as = call.Model
+					}
+				}
+				s.mu.Unlock()
+			})
+			if s.say("on a box: %v. The fork is answered by %s, and the reset is used %s times", boxed, as, x.used()); as != fable {
+				s.judge.broke(fableLast, "a fork is answered by %s while %s awaits a reset that gives Fable back", as, x.Name)
+			}
+			mac.leaves()
+			if boxed {
+				at.leaves()
+			}
+		}
+	}},
 	{"a-chat-from-elsewhere-meets-the-limit-of-an-account-with-a-reset", virtual, func(s *Stage) {
 		// The account lives on a box, and its chat comes from a laptop, from a rented machine or through a tunnel.
 		for n, from := range []string{"the box itself", "a laptop", "a rented machine", "a tunnel"} {
