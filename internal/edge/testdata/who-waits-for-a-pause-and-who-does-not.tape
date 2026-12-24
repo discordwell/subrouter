@@ -40,4 +40,6 @@ the laptop's daemon stops and starts while the turn waits. That took less than 5
   provider messages as near (model claude-opus-5-6)
   provider messages as far (model claude-opus-5-6)
 turn lives-on-the-box claude-opus-5-6 -> 200 hello from far (x-subrouter-account far; x-subrouter-peer box; x-subrouter-pool remote)
+two turns in a row are refused: 429 and 503
+the laptop has nothing left, and the box's account pauses for ten minutes. That took less than 5 seconds: true
 read usage: a b far kept near spent
