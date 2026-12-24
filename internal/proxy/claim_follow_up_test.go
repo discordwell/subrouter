@@ -504,7 +504,7 @@ func TestAFollowUpStops(t *testing.T) {
 		pastTheHold(d.server, reads)
 		reads.set(func(r *followUpFake) { r.usage = "serve" })
 		followUpPassAt(t, d.server, 100*time.Second)
-		if err := d.server.Lifecycle.ResumeDrain(); err != nil {
+		if err := d.server.Lifecycle.Resume(); err != nil {
 			t.Fatal(err)
 		}
 		followUpPassAt(t, d.server, 110*time.Second)

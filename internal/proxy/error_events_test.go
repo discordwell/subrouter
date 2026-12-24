@@ -72,7 +72,7 @@ func TestErrorEventsRecordFailedAttemptsWithPoolState(t *testing.T) {
 		{AccountID: "cooked@example.com", Provider: accounts.ProviderClaude, Headroom: 1, ShortHeadroom: 1},
 		{AccountID: "fresh@example.com", Provider: accounts.ProviderClaude, Headroom: 0.6, ShortHeadroom: 0.6},
 	}))
-	handler := Server{
+	server := Server{
 		ClaudeUpstream: upstreamURL,
 		Accounts: []accounts.Account{
 			{ID: "cooked@example.com", Provider: accounts.ProviderClaude, AuthMode: accounts.AuthModeOAuth, Token: "tok-cooked"},
@@ -82,7 +82,8 @@ func TestErrorEventsRecordFailedAttemptsWithPoolState(t *testing.T) {
 		SchedulerRef: schedulerRef,
 		MaxBodyBytes: 1 << 20,
 		ErrorEvents:  events,
-	}.Handler()
+	}
+	handler := server.Handler()
 	subrouter := httptest.NewServer(handler)
 	defer subrouter.Close()
 
@@ -154,17 +155,11 @@ func TestErrorEventsRecordFailedAttemptsWithPoolState(t *testing.T) {
 	for i := 0; i < 6; i++ {
 		defer schedulerRef.BeginInflight(accounts.ProviderClaude, "fresh@example.com")()
 	}
-	response, err = http.Get(subrouter.URL + AccountStatePath + "?provider=claude")
-	if err != nil {
-		t.Fatal(err)
+	busy := server.accountPoolSnapshot(context.Background(), accounts.ProviderClaude, "")
+	if busy.Total != 2 {
+		t.Fatalf("snapshot = %+v, want one Claude pool of 2", busy)
 	}
-	var pools []AccountPoolSnapshot
-	err = json.NewDecoder(response.Body).Decode(&pools)
-	response.Body.Close()
-	if err != nil || len(pools) != 1 || pools[0].Total != 2 {
-		t.Fatalf("GET %s = %+v, err %v; want one Claude pool of 2", AccountStatePath, pools, err)
-	}
-	for _, state := range pools[0].Accounts {
+	for _, state := range busy.Accounts {
 		if state.Account == "fresh@example.com" && (!state.UsableNew || state.Inflight != 6) {
 			t.Fatalf("busy fresh account state = %+v, want usable_new with 6 in flight", state)
 		}

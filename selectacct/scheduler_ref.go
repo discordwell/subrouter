@@ -132,10 +132,7 @@ type SchedulerRef struct {
 	// routedSinceRefresh it survives refreshes, so it answers "is anyone
 	// asking right now?".
 	lastDemand map[account.Provider]time.Time
-	// placement counts where work actually went since process start
-	// (upstream #388); it has its own lock (see placement_stats.go).
-	placement placementStats
-	pace      paceTracker
+	pace       paceTracker
 }
 
 func NewSchedulerRef(scheduler Scheduler) *SchedulerRef {
@@ -144,7 +141,6 @@ func NewSchedulerRef(scheduler Scheduler) *SchedulerRef {
 		scheduler: scheduler,
 		updatedAt: now,
 		scored:    true,
-		placement: placementStats{since: now},
 	}
 }
 
@@ -325,7 +321,6 @@ func (r *SchedulerRef) commitPlacementReservation(key string, provider account.P
 	r.routedSinceRefresh[key]++
 	r.noteDemandLocked(provider, time.Now())
 	r.mu.Unlock()
-	r.noteRoutedStat(provider, accountID)
 }
 
 // releasePlacementReservation removes one pending reservation without
@@ -1925,8 +1920,7 @@ func (r *SchedulerRef) finishRefreshLocked(scheduler Scheduler, update bool) {
 
 // NoteRouted records that one request was routed to the account, debiting its
 // live score until the next successful usage refresh. It also feeds the
-// provider's demand clock (LastDemand) and the cumulative routed-request count
-// in PlacementStats.
+// provider's demand clock (LastDemand).
 func (r *SchedulerRef) NoteRouted(provider account.Provider, accountID string) {
 	if r == nil || accountID == "" {
 		return
@@ -1938,7 +1932,6 @@ func (r *SchedulerRef) NoteRouted(provider account.Provider, accountID string) {
 	r.routedSinceRefresh[ScoreKey(provider, accountID)]++
 	r.noteDemandLocked(provider, time.Now())
 	r.mu.Unlock()
-	r.noteRoutedStat(provider, accountID)
 }
 
 // NoteUnserved records a request for provider that no account could take.

@@ -641,8 +641,8 @@ func heldByAHold(r *http.Request) bool {
 }
 
 // holdRetry reports an attempt the hold makes after the request's first. The
-// hold admitted it against a quiesce (holdOnTransientFailure), and a drain
-// turns away new requests, not this one, which the attempt's failure then
+// hold counts it as active (holdOnTransientFailure), and a drain turns away
+// new requests, not this one, which the attempt's failure then
 // ends with the answer the hold kept (PATCHES §67).
 func holdRetry(r *http.Request) bool {
 	attempt, ok := r.Context().Value(holdAttemptKey{}).(*holdAttempt)
@@ -1048,7 +1048,6 @@ func (s Server) holdOnTransientFailure(next http.Handler) http.Handler {
 				if remaining := attemptDeadline.Sub(policy.clock()); wait > remaining {
 					wait = remaining
 				}
-				var admitted bool
 				// A wait for peers ends when one of them answers again; every
 				// other wait keeps its backoff (PATCHES §126, §133).
 				switch {
@@ -1059,13 +1058,8 @@ func (s Server) holdOnTransientFailure(next http.Handler) http.Handler {
 					// chat answered during the sleep ends the chain.
 					giveUp = strandedGaveUpReason
 				default:
-					// Admitted here, in one step with a quiesce, and not by
-					// the handler's gate: a quiesce admits no attempt after
-					// it, and the hold ends with the answer it kept.
-					if endAdmission, admitted = s.Lifecycle.TryBeginProxyRequest(); admitted {
-						continue
-					}
-					giveUp = "quiesced"
+					endAdmission = s.Lifecycle.BeginProxyRequest()
+					continue
 				}
 			}
 			if giveUp == "client_canceled" {
@@ -1108,7 +1102,7 @@ func (s Server) holdOnTransientFailure(next http.Handler) http.Handler {
 }
 
 // logHoldEnded is the hold's second line: how it ended (answered, deadline,
-// client_canceled, draining, quiesced), the status the client got, and how
+// client_canceled, draining), the status the client got, and how
 // long it was held, which is from the first failure, not from the request's
 // arrival.
 func (s Server) logHoldEnded(r *http.Request, first, last holdMark, outcome string, status, attempts int, heldSince time.Time) {

@@ -352,7 +352,7 @@ func TestPublicAdminMountsOnlyTheMarkedRoutes(t *testing.T) {
 	// possession or relay a peer's roster stay off the public listener.
 	for _, path := range []string{
 		"/internal/v1/session-leases", StoreHandshakePath, "/_subrouter/stream-stats",
-		"/_subrouter/quiesce", "/_subrouter/reload-accounts", "/_subrouter/cutover-challenge",
+		"/_subrouter/reload-accounts", "/_subrouter/cutover-challenge",
 		"/_subrouter/pool", "/_subrouter/pool.json", "/_subrouter/pool/pin", "/_subrouter/dashboard",
 		PeersUsageStatusPath,
 	} {
@@ -364,8 +364,7 @@ func TestPublicAdminMountsOnlyTheMarkedRoutes(t *testing.T) {
 
 // On the public listener position is no credential, flag or not. A relay on
 // the box reaches it from 127.0.0.1: with no token that is 401, not the
-// loopback admin it would be privately; and with a named admin token, resume
-// undoes a drain but not a quiesce, which is loopback-only to set and to undo.
+// loopback admin it would be privately.
 func TestPublicAdminGrantsNothingForLoopbackPosition(t *testing.T) {
 	server, tokens := rolePoolServer(t, okUpstream(t))
 	server.Lifecycle = NewLifecycle()
@@ -384,13 +383,6 @@ func TestPublicAdminGrantsNothingForLoopbackPosition(t *testing.T) {
 		t.Fatalf("calibration: private loopback GET /_subrouter/sessions = %d, want 200", got)
 	}
 
-	server.Lifecycle.Quiesce()
-	rec := roleRequest(on, http.MethodPost, "/_subrouter/resume", boxRelay,
-		map[string]string{"Host": "127.0.0.1:31415", "Authorization": "Bearer " + tokens.admin})
-	if rec.Code != code403 || !server.Lifecycle.Draining() {
-		t.Fatalf("flag on: resume of a quiesce from a box relay = %d (draining %v), want 403 and still quiesced",
-			rec.Code, server.Lifecycle.Draining())
-	}
 	if got := roleRequest(on, http.MethodPost, "/_subrouter/drain", publicRemote, bearer(tokens.admin)).Code; got != codeOK {
 		t.Fatalf("flag on: drain with the named admin token = %d, want 200", got)
 	}

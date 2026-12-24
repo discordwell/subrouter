@@ -202,7 +202,7 @@ func (s Server) RunSelfStartWeek(ctx context.Context, every time.Duration) {
 func (s Server) selfStartWeeks(ctx context.Context, starts *selfStarts, now time.Time) {
 	on, model := SelfStartWeek()
 	if !on || ctx.Err() != nil || s.SchedulerRef == nil || s.CredentialBroker != nil ||
-		s.Lifecycle.Draining() || s.Lifecycle.Quiesced() {
+		s.Lifecycle.Draining() {
 		return
 	}
 	held := oauthAccounts(filterAccountsForProvider(s.accountList(), accounts.ProviderCodex))

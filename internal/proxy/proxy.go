@@ -652,9 +652,8 @@ type Lifecycle struct {
 	startedAt time.Time
 	gateMu    sync.Mutex
 	draining  atomic.Bool
-	quiesced  atomic.Bool
-	// stopping is set once, by Stop, and never cleared. Written under gateMu
-	// like quiesced, so every websocket turn either started before it (and is
+	// stopping is set once, by Stop, and never cleared. Written under gateMu,
+	// so every websocket turn either started before it (and is
 	// counted) or is refused after it.
 	stopping atomic.Bool
 	active   atomic.Int64
@@ -692,22 +691,16 @@ func (l *Lifecycle) Leaving() <-chan struct{} {
 	return l.leaving
 }
 
-// TryBeginProxyRequest atomically admits a request against strict quiescence.
-// A successful quiesce therefore partitions requests cleanly: every request
-// either incremented active before the gate closed, or is rejected afterward.
-func (l *Lifecycle) TryBeginProxyRequest() (func(), bool) {
+// BeginProxyRequest counts a request as active until the function that it
+// returns is called.
+func (l *Lifecycle) BeginProxyRequest() func() {
 	if l == nil {
-		return func() {}, true
-	}
-	l.gateMu.Lock()
-	defer l.gateMu.Unlock()
-	if l.quiesced.Load() {
-		return func() {}, false
+		return func() {}
 	}
 	l.active.Add(1)
 	return func() {
 		l.active.Add(-1)
-	}, true
+	}
 }
 
 func (l *Lifecycle) Drain() {
@@ -780,21 +773,8 @@ func (l *Lifecycle) WaitBackground(ctx context.Context) bool {
 	}
 }
 
-func (l *Lifecycle) Quiesce() {
-	if l == nil {
-		return
-	}
-	l.gateMu.Lock()
-	l.draining.Store(true)
-	l.quiesced.Store(true)
-	l.gateMu.Unlock()
-}
-
 // Why a resume was refused.
 var (
-	// ErrResumeQuiesced: ResumeDrain never lifts a quiesce, which is set from
-	// loopback only and so is undone from loopback only (Resume).
-	ErrResumeQuiesced = errors.New("subrouter is quiesced, and a quiesce is only resumed from loopback")
 	// ErrResumeShuttingDown: no resume undoes the drain BeginShutdown made. The
 	// process is leaving; the drain socket answers until it exits, and a resume
 	// there would make drain-status call it ready and let StartBackground admit
@@ -802,8 +782,10 @@ var (
 	ErrResumeShuttingDown = errors.New("subrouter is shutting down; a resume would not keep it serving")
 )
 
-// Resume undoes a Drain and a Quiesce: loopback's resume. It refuses, with
-// ErrResumeShuttingDown, once BeginShutdown has run.
+// Resume undoes a Drain. It refuses, with ErrResumeShuttingDown, once
+// BeginShutdown has run. The check and the resume are one step under gateMu,
+// and BeginShutdown sets its drain and its mark under the same lock, so no
+// resume lands between the two.
 func (l *Lifecycle) Resume() error {
 	if l == nil {
 		return nil
@@ -812,30 +794,6 @@ func (l *Lifecycle) Resume() error {
 	defer l.gateMu.Unlock()
 	if l.shuttingDown.Load() {
 		return ErrResumeShuttingDown
-	}
-	l.quiesced.Store(false)
-	l.draining.Store(false)
-	return nil
-}
-
-// ResumeDrain undoes a Drain but never a Quiesce: while the process is
-// quiesced it changes nothing and returns ErrResumeQuiesced. It is the resume
-// a caller gets from off the machine (handleResume) and over the drain socket,
-// because quiesce is loopback-only and so is its undo. Like Resume it refuses
-// once BeginShutdown has run (ErrResumeShuttingDown). The check and the
-// resume are one step under gateMu, and BeginShutdown sets its drain and its
-// mark under the same lock, so no resume lands between the two.
-func (l *Lifecycle) ResumeDrain() error {
-	if l == nil {
-		return nil
-	}
-	l.gateMu.Lock()
-	defer l.gateMu.Unlock()
-	if l.shuttingDown.Load() {
-		return ErrResumeShuttingDown
-	}
-	if l.quiesced.Load() {
-		return ErrResumeQuiesced
 	}
 	l.draining.Store(false)
 	return nil
@@ -860,7 +818,7 @@ func (l *Lifecycle) Stop() {
 
 // BeginShutdown is the Drain serve makes on SIGTERM. It also marks the
 // process as leaving for good, which drain-status reports as shutting_down
-// and which no resume undoes (Resume, ResumeDrain): the drain socket, unlike
+// and which no resume undoes (Resume): the drain socket, unlike
 // the listeners, answers until the process exits, so a deploy can watch the
 // old process drain (PATCHES section 38.1). The drain and the mark are set in
 // one step under gateMu. Set apart, a resume that took the gate between them
@@ -905,8 +863,7 @@ func (l *Lifecycle) Retired() <-chan struct{} {
 	return l.retired
 }
 
-// TryBeginWebSocketTurn admits one websocket turn against Stop, as
-// TryBeginProxyRequest admits a request against Quiesce.
+// TryBeginWebSocketTurn admits one websocket turn, unless Stop has run.
 func (l *Lifecycle) TryBeginWebSocketTurn() (func(), bool) {
 	if l == nil {
 		return func() {}, true
@@ -954,10 +911,6 @@ func (l *Lifecycle) Draining() bool {
 	return l != nil && l.draining.Load()
 }
 
-func (l *Lifecycle) Quiesced() bool {
-	return l != nil && l.quiesced.Load()
-}
-
 func (l *Lifecycle) ActiveProxyRequests() int64 {
 	if l == nil {
 		return 0
@@ -968,18 +921,14 @@ func (l *Lifecycle) ActiveProxyRequests() int64 {
 func (l *Lifecycle) Status() map[string]any {
 	if l == nil {
 		return map[string]any{
-			"draining":                 false,
-			"quiesced":                 false,
-			"accepting_proxy_requests": true,
-			"active_proxy_requests":    int64(0),
-			"active_websocket_turns":   int64(0),
-			"shutting_down":            false,
+			"draining":               false,
+			"active_proxy_requests":  int64(0),
+			"active_websocket_turns": int64(0),
+			"shutting_down":          false,
 		}
 	}
 	return map[string]any{
-		"draining":                 l.Draining(),
-		"quiesced":                 l.Quiesced(),
-		"accepting_proxy_requests": !l.Quiesced(),
+		"draining": l.Draining(),
 		// Includes every open websocket, idle ones too, so on a daemon with
 		// Codex clients it does not reach 0. active_websocket_turns is the part
 		// of it a shutdown waits for.
@@ -4551,8 +4500,8 @@ func (s Server) normalized() Server {
 // drift into disagreeing about which surface a path belongs to.
 //
 // Every route added here is PRIVATE unless it says public:true. That includes
-// the routes merged from upstream (store-handshake, quiesce/resume,
-// cutover-challenge, qwen-console, azure-codex-cost):
+// the routes merged from upstream (store-handshake, cutover-challenge,
+// qwen-console, azure-codex-cost):
 // upstream mounts them on a flat mux, and pasting that mux in place of this
 // table would silently drop the fail-closed default for the whole surface.
 func (s Server) routeTable() []serverRoute {
@@ -4592,7 +4541,6 @@ func (s Server) routeTable() []serverRoute {
 		fn("/_subrouter/stream-stats", s.handleStreamStats, false),
 		admin("/_subrouter/drain", s.requireAdmin(s.handleDrain)),
 		admin("/_subrouter/drain-status", s.requireAdmin(s.handleDrainStatus)),
-		fn("/_subrouter/quiesce", s.requireAdmin(s.handleQuiesce), false),
 		admin("/_subrouter/resume", s.requireAdmin(s.handleResume)),
 		// STATS. Readable publicly with the SPEND credential, because a peer has
 		// to see capacity to be rankable at all -- the cross-pool ranking reads usage-status,
@@ -4648,8 +4596,8 @@ func (s Server) routeTable() []serverRoute {
 		fn("/_subrouter/dashboard", s.requireAdmin(s.handleDashboard), false),
 		// Switchboard. The two reads are admin-gated like every other read, which
 		// on this daemon means loopback authorizes a browser for free. The three
-		// writes take the same loopback-only gate handleQuiesce and
-		// handleReloadAccounts use: they rewrite sessions.json, which the daemon
+		// writes take the same loopback-only gate
+		// handleReloadAccounts uses: they rewrite sessions.json, which the daemon
 		// re-reads on every proxied request, and that is not something a bearer
 		// token from across the tailnet should be able to do.
 		fn("/_subrouter/pool", s.requireAdmin(s.handlePoolPage), false),
@@ -4682,16 +4630,11 @@ func (s Server) routeTable() []serverRoute {
 		// hashes (#428), for an admin or this machine (PATCHES §120).
 		fn("/_subrouter/traffic", s.requireTrafficReader(s.handleTraffic), false),
 		fn("/_subrouter/claude-key-credit", s.requireAdmin(s.handleClaudeKeyCredit), false),
-		fn("/_subrouter/codex-capacity", s.requireAdmin(s.handleCodexCapacity), false),
 		// Transcript analytics stay with the transcripts: private only
 		// (PATCHES §43.2).
 		fn("/_subrouter/transcript-stats", s.requireAdmin(s.handleTranscriptStats), false),
-		fn(PlacementStatsPath, s.requireAdmin(s.handlePlacementStats), false),
-		fn(MetricsPath, s.requireAdmin(s.handleMetrics), false),
 		fn("/_subrouter/token-usage", s.requireAdmin(s.handleTokenUsage), false),
 		fn(ErrorEventsPath, s.requireAdmin(s.handleErrorEvents), false),
-		fn(AccountStatePath, s.requireAdmin(s.handleAccountState), false),
-		fn(ClaudeCredentialDeathsPath, s.requireAdmin(s.handleClaudeCredentialDeaths), false),
 		fn("/_subrouter/device-usage", s.requireAdmin(s.handleDeviceUsage), false),
 		// The pool's burn (PATCHES §92.2) and its budgets (§146.2): private
 		// and admin-gated, as pool.json is, since they relay every peer's
@@ -5099,61 +5042,23 @@ func (s Server) handleDrainStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, s.lifecycleStatus(false))
 }
 
-func (s Server) handleQuiesce(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	if !s.loopbackPeer(r) {
-		http.Error(w, "quiesce is only available from loopback", http.StatusForbidden)
-		return
-	}
-	if s.Lifecycle != nil {
-		s.Lifecycle.Quiesce()
-	}
-	writeJSON(w, s.lifecycleStatus(true))
-}
-
 func (s Server) handleResume(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 	// The same gate as drain: a drain started remotely must be undoable from
-	// where it was started. A quiesce is not: it was loopback-only to set, so
-	// from anywhere else resume undoes a drain and refuses to touch a quiesce.
+	// where it was started.
 	if !s.drainControlAuthorized(r) {
 		http.Error(w, "resume is only available from loopback or with the admin token", http.StatusForbidden)
 		return
 	}
-	if s.Lifecycle != nil {
-		var err error
-		if s.loopbackPeer(r) {
-			err = s.Lifecycle.Resume()
-		} else {
-			err = s.Lifecycle.ResumeDrain()
-		}
-		if writeResumeRefusal(w, err) {
-			return
-		}
+	if err := s.Lifecycle.Resume(); err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
 	}
 	s.logLifecycleControl("resume", r)
 	writeJSON(w, s.lifecycleStatus(true))
-}
-
-// writeResumeRefusal answers a refused resume and reports whether it did: 409
-// for a process that is shutting down, 403 for a quiesce resumed from off the
-// machine.
-func writeResumeRefusal(w http.ResponseWriter, err error) bool {
-	switch {
-	case err == nil:
-		return false
-	case errors.Is(err, ErrResumeShuttingDown):
-		http.Error(w, err.Error(), http.StatusConflict)
-	default:
-		http.Error(w, err.Error(), http.StatusForbidden)
-	}
-	return true
 }
 
 func (s Server) lifecycleStatus(ok bool) map[string]any {
@@ -5776,7 +5681,7 @@ func (s Server) handleAccountsPublic(w http.ResponseWriter, r *http.Request) {
 // Claude profile registry, or both, then reloads so the in-memory view matches.
 //
 // Deviates from this file's convention of gating destructive writes on loopback
-// (handleQuiesce, handlePoolPin). Loopback-only would mean a shell ON the box,
+// (handlePoolPin). Loopback-only would mean a shell ON the box,
 // which is the exact cost this route exists to remove. It is admin-gated, the
 // admin surface is not mounted on the public mux unless serve runs with
 // --public-admin (PATCHES §43.1) -- and then only a named admin-role token
@@ -7827,7 +7732,7 @@ func (s Server) requireAdmin(next func(http.ResponseWriter, *http.Request)) http
 // listens on 127.0.0.1:31415 and trusts every loopback peer, and the owner's
 // browser IS a loopback peer, whichever page it is showing. Before this, any
 // page could blind-POST rate-limit-reset?all=true (redeeming every cooked
-// account's reset credit, which does not come back), drain or quiesce the
+// account's reset credit, which does not come back), drain the
 // daemon, unpin every session on the board, or mint a tenant key -- a no-cors
 // request needs no response to do that. A page that DNS-rebinds its own name
 // to 127.0.0.1 could also READ the admin surface (sessions, accounts, usage),
@@ -8034,8 +7939,8 @@ func (s Server) logRosterRead(caller string, r *http.Request) {
 	}
 }
 
-// requireLoopback is the same gate handleQuiesce and handleReloadAccounts
-// apply inline, as a wrapper. A bearer token proves possession of a secret; it
+// requireLoopback is the same gate handleReloadAccounts applies inline, as a
+// wrapper. A bearer token proves possession of a secret; it
 // does not prove the caller is sitting at this machine, and these handlers
 // mutate state the local daemon reads on every proxied request.
 func (s Server) requireLoopback(next func(http.ResponseWriter, *http.Request)) http.HandlerFunc {
@@ -8562,26 +8467,13 @@ func (s Server) proxyHandler() http.Handler {
 		// can hand this request to the peer checks it.
 		peerAllowed := !noRetry && !forcedAccountSelection
 
-		// A hold's retry was admitted against a quiesce by the hold
-		// (holdRetry), which a quiesce ends with the answer it kept.
-		if s.Lifecycle != nil && s.Lifecycle.Quiesced() && !holdRetry(r) {
-			w.Header().Set(relay.ReasonHeader, relay.ReasonDraining)
-			http.Error(w, "subrouter is quiesced", http.StatusServiceUnavailable)
-			return
-		}
 		if s.Lifecycle != nil && s.Lifecycle.Draining() && !holdRetry(r) && !s.allowDrainingProxyRequest(agentType, sessionID) {
 			w.Header().Set(relay.ReasonHeader, relay.ReasonDraining)
 			http.Error(w, "subrouter is draining", http.StatusServiceUnavailable)
 			return
 		}
 		if !holdRetry(r) && !countedByItsFront(r) {
-			endProxyRequest, admitted := s.Lifecycle.TryBeginProxyRequest()
-			if !admitted {
-				w.Header().Set(relay.ReasonHeader, relay.ReasonDraining)
-				http.Error(w, "subrouter is quiesced", http.StatusServiceUnavailable)
-				return
-			}
-			defer endProxyRequest()
+			defer s.Lifecycle.BeginProxyRequest()()
 		}
 		progress := progressOf(r.Context())
 		progress.identify(agentType, sessionID)
@@ -13643,12 +13535,6 @@ func (s Server) accountForSessionProviderWithOptions(provider accounts.Provider,
 			moveReason = accountMoveRetention
 		}
 	}
-	if previousAccountID != "" && previousAccountID != account.ID && s.SchedulerRef != nil {
-		// Placement statistics (upstream #388): selection released a sticky
-		// session from its account. Counted when decided, as upstream does,
-		// whether or not the move is later committed; it decides nothing.
-		s.SchedulerRef.NoteStickyEviction(schedulerAccountProvider(provider), previousAccountID)
-	}
 	if left := moveReason; !options.forcedSwitch {
 		if stored.Chosen.On != "" && left != accountMoveMainModel {
 			left = accountMovePlacement // it was on a peer, not on the pin here
@@ -13680,10 +13566,6 @@ func (s Server) accountForSessionProviderWithOptions(provider accounts.Provider,
 		// A new session here: it starts the account's week if that has not
 		// started (PATCHES §86.2).
 		s.noteNewLocalSession(options.crossPool, scheduler, account, agentType, sessionID)
-	}
-	if previousAccountID == "" && s.SchedulerRef != nil {
-		// Placement statistics (upstream #388); they decide nothing.
-		s.SchedulerRef.NotePlacement(schedulerAccountProvider(account.Provider), account.ID, placementPool(base, provider, poolModel))
 	}
 	return account, sessionID, assignment.UserEmail, capacity, nil
 }
@@ -16760,10 +16642,6 @@ func (t usageLimitRetryTransport) roundTrip(req *http.Request, walls *[]autoRese
 			failoverReason = accountMoveCredential
 		} else if modelUnsupported {
 			failoverReason = accountMoveModel
-		}
-		if t.server != nil && t.server.SchedulerRef != nil {
-			// Failover statistics (upstream #388); they decide nothing.
-			t.server.SchedulerRef.NoteFailover(schedulerAccountProvider(t.provider), previousAccount, usageFailoverReason(credentialFailure, modelUnsupported))
 		}
 		accountID = nextAccount.ID
 		accountCredential = nextAccount.CredentialIdentity()

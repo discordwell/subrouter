@@ -551,12 +551,6 @@ func (t codexOverloadFailoverTransport) RoundTrip(req *http.Request) (*http.Resp
 			t.server.codexCapacityCounters.add(codexCapacityCounterSameAccountRetry)
 		}
 		if plan.next != nil {
-			if switching && t.server.SchedulerRef != nil {
-				// Placement stats (upstream #388): a capacity failover off
-				// the account that shed. Not for the retarget above, which
-				// retries the account the layer below already moved to.
-				t.server.SchedulerRef.NoteFailover(accounts.ProviderCodex, accountID, selectacct.FailoverCapacity)
-			}
 			accountID = plan.next.ID
 			tried[accountID] = struct{}{}
 			if t.server.SchedulerRef != nil {

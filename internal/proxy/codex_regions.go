@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -217,53 +216,6 @@ func (h *codexRegionHealth) egressOrder(model string, count, start, limit int, k
 		indexes = append(indexes, slot-1)
 	}
 	return indexes
-}
-
-// CodexRegionReport is one (model, region) row of /_subrouter/codex-capacity.
-type CodexRegionReport struct {
-	Model         string    `json:"model"`
-	Region        string    `json:"region"`
-	Cooling       bool      `json:"cooling"`
-	Failures15m   int       `json:"failures_15m"`
-	Successes15m  int       `json:"successes_15m"`
-	Failures1h    int       `json:"failures_1h"`
-	Successes1h   int       `json:"successes_1h"`
-	TotalFailures uint64    `json:"total_failures"`
-	TotalServed   uint64    `json:"total_successes"`
-	LastFailure   time.Time `json:"last_failure,omitzero"`
-	LastSuccess   time.Time `json:"last_success,omitzero"`
-}
-
-func (h *codexRegionHealth) snapshot() []CodexRegionReport {
-	if h == nil {
-		return nil
-	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	now := h.now()
-	var rows []CodexRegionReport
-	for model, states := range h.models {
-		for slot, st := range states {
-			if st == nil {
-				continue
-			}
-			f15, s15 := st.window(now, 15*time.Minute)
-			f1h, s1h := st.window(now, time.Hour)
-			rows = append(rows, CodexRegionReport{
-				Model: model, Region: h.names[slot], Cooling: st.cooling(now),
-				Failures15m: f15, Successes15m: s15, Failures1h: f1h, Successes1h: s1h,
-				TotalFailures: st.failures, TotalServed: st.successes,
-				LastFailure: st.lastFailure, LastSuccess: st.lastSuccess,
-			})
-		}
-	}
-	sort.Slice(rows, func(i, j int) bool {
-		if rows[i].Model != rows[j].Model {
-			return rows[i].Model < rows[j].Model
-		}
-		return rows[i].Region < rows[j].Region
-	})
-	return rows
 }
 
 // Per-request region state, kept on the shared upstreamAttempt.

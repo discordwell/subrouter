@@ -267,18 +267,6 @@ func TestCodexRegionsRecordsClientVisibleFailure(t *testing.T) {
 		countEvents(events, codexCapacityOutcomeAttempt, rig.server.CodexEgress.Proxies[0].Host) < 1 {
 		t.Fatalf("events=%+v, want attempt failures in both regions", events)
 	}
-	response, err := http.Get(proxy.URL + "/_subrouter/codex-capacity")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close()
-	var report CodexCapacityReport
-	if err := json.NewDecoder(response.Body).Decode(&report); err != nil {
-		t.Fatalf("decode report: %v", err)
-	}
-	if report.Events == nil || len(report.Events.ClientVisible) != 1 || len(report.Regions) < 2 {
-		t.Fatalf("report events=%+v regions=%+v, want the client-visible event and both regions", report.Events, report.Regions)
-	}
 }
 
 // The test fault is honored only when enabled, and only from loopback; it

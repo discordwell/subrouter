@@ -13,10 +13,8 @@ import (
 	"github.com/discordwell/subrouter/selectacct"
 )
 
-// Live Codex capacity visibility. /_subrouter/codex-capacity is admin-only
-// and keyed by account; this is the unauthenticated view in
-// /_subrouter/traffic (accounts hashed, never emails) plus process-lifetime
-// counters of what the capacity retry did, and the per-account marks in
+// Live Codex capacity visibility: the view in /_subrouter/traffic (accounts
+// hashed, never emails) plus process-lifetime counters of what the capacity retry did, and the per-account marks in
 // usage-status.
 
 // Counter kinds for codexCapacityCounterStore.add.

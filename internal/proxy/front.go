@@ -53,7 +53,7 @@ func (s Server) NewFront(life context.Context) *relay.Front {
 	f.NewToken = "\"sr peer add\" puts a new one in here."
 	if s.Lifecycle != nil {
 		f.Leaving = s.Lifecycle.Leaving()
-		f.Draining = func() bool { return s.Lifecycle.Draining() || s.Lifecycle.Quiesced() }
+		f.Draining = s.Lifecycle.Draining
 	}
 	f.Socket = s.carrySocket
 	f.Stamp = func(in *http.Request, box string, header http.Header) {
@@ -124,12 +124,7 @@ func (s Server) fronted(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r) // too large to be sent twice, or cut on its way here
 			return
 		}
-		end, admitted := s.Lifecycle.TryBeginProxyRequest()
-		if !admitted {
-			next.ServeHTTP(w, r) // which says so
-			return
-		}
-		defer end()
+		defer s.Lifecycle.BeginProxyRequest()()
 		r = withRequestCaller(r, caller)
 		if servingAccountHidden(r) { // a client's token, which names no account either
 			dropAccountSelectors(r.Header)

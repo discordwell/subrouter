@@ -14,7 +14,7 @@ import (
 // PATCHES §38.1. The drain socket's handler serves drain, resume, drain-status
 // and what `subrouter status` reads with no credential -- the socket's file
 // mode is the credential -- and 404s everything else, whatever the caller
-// presents: the rest of the admin surface, the proxy, and quiesce.
+// presents: the rest of the admin surface and the proxy.
 func TestDrainSocketHandlerServesOnlyDrainResumeAndStatus(t *testing.T) {
 	lifecycle := NewLifecycle()
 	var logs bytes.Buffer
@@ -67,7 +67,7 @@ func TestDrainSocketHandlerServesOnlyDrainResumeAndStatus(t *testing.T) {
 	}
 
 	for _, path := range []string{
-		"/_subrouter/quiesce", "/_subrouter/accounts", "/_subrouter/sessions", ClaudeResetPath, FirstPath,
+		"/_subrouter/accounts", "/_subrouter/sessions", ClaudeResetPath, FirstPath,
 		"/_subrouter/health", "/_subrouter/pool.json", "/_subrouter/account-import", "/_subrouter/reload-accounts",
 		"/_subrouter/drain/", "/v1/messages", "/v1/responses", "/backend-api/codex/responses", "/",
 	} {
@@ -77,22 +77,8 @@ func TestDrainSocketHandlerServesOnlyDrainResumeAndStatus(t *testing.T) {
 			}
 		}
 	}
-	if lifecycle.Quiesced() || lifecycle.Draining() {
+	if lifecycle.Draining() {
 		t.Fatalf("a 404 route changed the lifecycle: %v", lifecycle.Status())
-	}
-}
-
-// Resume over the socket lifts a drain and never a quiesce, as a resume from
-// off the machine does: a quiesce is set from loopback only.
-func TestDrainSocketResumeNeverLiftsAQuiesce(t *testing.T) {
-	lifecycle := NewLifecycle()
-	handler := Server{Lifecycle: lifecycle}.DrainSocketHandler(nil)
-	lifecycle.Quiesce()
-	req := httptest.NewRequest(http.MethodPost, "/_subrouter/resume", nil)
-	resp := httptest.NewRecorder()
-	handler.ServeHTTP(resp, req)
-	if resp.Code != http.StatusForbidden || !lifecycle.Quiesced() || !lifecycle.Draining() {
-		t.Fatalf("resume over the socket of a quiesce = %d (quiesced=%v draining=%v), want 403 and still quiesced", resp.Code, lifecycle.Quiesced(), lifecycle.Draining())
 	}
 }
 
@@ -117,7 +103,7 @@ func TestDrainSocketResumeRefusedOnceShutdownBegan(t *testing.T) {
 
 // A resume whose check ran just before SIGTERM must not land after it. The
 // handler used to read ShuttingDown() outside gateMu and then call
-// ResumeDrain: a BeginShutdown that ran in between was undone, and
+// Resume: a BeginShutdown that ran in between was undone, and
 // drain-status then read shutting_down with draining false until Stop, while
 // StartBackground admitted new sweeps. Here the test holds gateMu, as
 // BeginShutdown does while it drains and marks, so the resume is parked at
@@ -165,7 +151,7 @@ func TestShutdownDrainSurvivesAConcurrentResume(t *testing.T) {
 				case <-stop:
 					return
 				default:
-					_ = lifecycle.ResumeDrain()
+					_ = lifecycle.Resume()
 				}
 			}
 		}()
@@ -182,7 +168,7 @@ func TestShutdownDrainSurvivesAConcurrentResume(t *testing.T) {
 // No door undoes a shutdown's drain: the tailnet's resume (admin token) and
 // loopback's answer 409 once BeginShutdown has run, as the drain socket does.
 // A listener in Shutdown still finishes the requests it has read, so a resume
-// in flight at SIGTERM reached ResumeDrain or Resume after the drain.
+// in flight at SIGTERM reached Resume after the drain.
 //
 // Watched red: before the change both answered 200 and cleared draining.
 func TestResumeFromAnyDoorRefusedOnceShutdownBegan(t *testing.T) {

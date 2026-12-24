@@ -1,8 +1,12 @@
 package proxy
 
 import (
+	"bufio"
 	"context"
+	"encoding/json"
 	"net/http"
+	"os"
+	"sort"
 	"time"
 
 	"github.com/discordwell/subrouter/internal/accounts"
@@ -294,4 +298,96 @@ func setAccountRollbackActive(storeDir string) error {
 		Target:   accountRollbackTargetGeneric,
 		Progress: accountRollbackPrepared,
 	})
+}
+
+// ClaudeDeadCredential is one account whose current credential is dead.
+type ClaudeDeadCredential struct {
+	Account      string     `json:"account"`
+	Kind         string     `json:"kind"`
+	FirstSeen    time.Time  `json:"first_seen"`
+	Status       int        `json:"status,omitempty"`
+	ErrorType    string     `json:"error_type,omitempty"`
+	ErrorMessage string     `json:"error_message,omitempty"`
+	RequestID    string     `json:"request_id,omitempty"`
+	Source       string     `json:"source,omitempty"`
+	LastOKAt     *time.Time `json:"last_ok_at,omitempty"`
+}
+
+// ClaudeCredentialDeathReport is the ClaudeCredentialDeathsPath payload.
+type ClaudeCredentialDeathReport struct {
+	Dead   []ClaudeDeadCredential  `json:"dead"`
+	Events []ClaudeCredentialEvent `json:"events"`
+}
+
+// readLedger returns the newest ledger lines, oldest first.
+func (h *claudeCredentialHealth) readLedger(account string, limit int) []ClaudeCredentialEvent {
+	out := []ClaudeCredentialEvent{}
+	if h == nil || h.ledgerPath == "" {
+		return out
+	}
+	file, err := os.Open(h.ledgerPath)
+	if err != nil {
+		return out
+	}
+	defer file.Close()
+	scanner := bufio.NewScanner(file)
+	scanner.Buffer(make([]byte, 64<<10), 1<<20)
+	for scanner.Scan() {
+		var event ClaudeCredentialEvent
+		if json.Unmarshal(scanner.Bytes(), &event) != nil {
+			continue
+		}
+		if account != "" && event.Account != account {
+			continue
+		}
+		out = append(out, event)
+		if len(out) > 2*limit {
+			out = append(out[:0:0], out[len(out)-limit:]...)
+		}
+	}
+	if len(out) > limit {
+		out = out[len(out)-limit:]
+	}
+	return out
+}
+
+// claudeDeadCredentials lists accounts whose current credential is dead.
+func (s Server) claudeDeadCredentials(account string) []ClaudeDeadCredential {
+	costs := s.claudeCosts
+	if costs == nil {
+		costs = s.AccountRef.claudeCostStore()
+	}
+	out := []ClaudeDeadCredential{}
+	if costs == nil {
+		return out
+	}
+	file := costs.snapshot()
+	health := s.claudeHealth()
+	for id, state := range file.Revoked {
+		if account != "" && id != account {
+			continue
+		}
+		if _, dead := claudeRevokedSince(file, id, s.claudeCredentialIdentity(id)); !dead {
+			continue
+		}
+		out = append(out, ClaudeDeadCredential{
+			Account: id, Kind: state.kind(), FirstSeen: state.FirstSeen.UTC(), Status: state.Status,
+			ErrorType: state.ErrorType, ErrorMessage: state.ErrorMessage, RequestID: state.RequestID,
+			Source: state.Source, LastOKAt: health.lastOKAt(id),
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].FirstSeen.Equal(out[j].FirstSeen) {
+			return out[i].FirstSeen.Before(out[j].FirstSeen)
+		}
+		return out[i].Account < out[j].Account
+	})
+	return out
+}
+
+// credentialDeaths is what this daemon wrote down of logins that ended, and
+// which accounts are dead now.
+func (s Server) credentialDeaths() ClaudeCredentialDeathReport {
+	s = s.normalized()
+	return ClaudeCredentialDeathReport{Dead: s.claudeDeadCredentials(""), Events: s.claudeHealth().readLedger("", 1000)}
 }

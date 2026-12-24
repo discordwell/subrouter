@@ -57,11 +57,11 @@ func TestLoopbackAdminRejectsBrowserCrossSiteRequests(t *testing.T) {
 		host    string
 		headers map[string]string
 	}{
-		{"cross-site origin", "/_subrouter/quiesce", "127.0.0.1:31415", map[string]string{"Origin": "https://evil.example"}},
-		{"null origin", "/_subrouter/quiesce", "127.0.0.1:31415", map[string]string{"Origin": "null"}},
+		{"cross-site origin", "/_subrouter/drain", "127.0.0.1:31415", map[string]string{"Origin": "https://evil.example"}},
+		{"null origin", "/_subrouter/drain", "127.0.0.1:31415", map[string]string{"Origin": "null"}},
 		{"sec-fetch-site cross-site", "/_subrouter/rate-limit-reset", "localhost:31415", map[string]string{"Sec-Fetch-Site": "cross-site"}},
 		{"sec-fetch-site same-site", "/_subrouter/drain", "localhost:31415", map[string]string{"Sec-Fetch-Site": "same-site"}},
-		{"non-loopback host", "/_subrouter/quiesce", "rebind.evil.example:31415", nil},
+		{"non-loopback host", "/_subrouter/drain", "rebind.evil.example:31415", nil},
 		{"non-loopback host with matching origin", "/_subrouter/drain", "attacker.example", map[string]string{"Origin": "http://attacker.example"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -73,9 +73,8 @@ func TestLoopbackAdminRejectsBrowserCrossSiteRequests(t *testing.T) {
 			}
 			// The status alone would also pass if some later handler refused;
 			// what matters is that the control did not run.
-			if server.Lifecycle.Quiesced() || server.Lifecycle.Draining() {
-				t.Fatalf("%s was refused but still changed the lifecycle: quiesced=%v draining=%v",
-					test.path, server.Lifecycle.Quiesced(), server.Lifecycle.Draining())
+			if server.Lifecycle.Draining() {
+				t.Fatalf("%s was refused but still drained the daemon", test.path)
 			}
 		})
 	}
